@@ -27,6 +27,7 @@ use crate::mcp::protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -188,6 +189,162 @@ pub struct McpStdioClient {
     stderr_task: JoinHandle<()>,
 }
 
+/// Danh sách biến môi trường tối thiểu được phép chuyển tiếp sang tiến trình
+/// MCP con trên Unix (macOS / Linux) sau khi gọi `Command::env_clear()` (K141).
+///
+/// Tuyệt đối không chuyển tiếp bí mật của tiến trình cha (`LIVA_ENCRYPTION_KEY`,
+/// `TELEGRAM_BOT_TOKEN`, khoá API, v.v.). Mọi biến riêng cho từng server phải
+/// khai báo tường minh trong mục `env` của `mcp_config.json`.
+pub const UNIX_CHILD_ENV_ALLOWLIST: &[&str] = &[
+    // Tìm file thực thi (`node`, `npx`, `python3`, `docker`, lệnh hệ thống).
+    "PATH",
+    // Thư mục nhà người dùng cho cache `~/.npm`, `os.homedir()` và cấu hình CLI.
+    "HOME",
+    // Thư mục tạm chuẩn macOS/POSIX để `node`/`npx` giải nén gói tạm.
+    "TMPDIR",
+    // Locale mặc định giữ mã hoá UTF-8 cho luồng JSON-RPC qua stdio.
+    "LANG",
+    // Ghi đè locale tổng (nếu người dùng cấu hình) để tránh lỗi UTF-8 trong Node/Python.
+    "LC_ALL",
+    // Phân loại ký tự UTF-8 (macOS thường chỉ đặt `LC_CTYPE=UTF-8` thay vì `LANG`).
+    "LC_CTYPE",
+    // Tên tài khoản POSIX mà một số công cụ CLI/Node dùng để tạo đường dẫn cache.
+    "USER",
+    // Thư mục cache XDG trên Linux (nơi `npm`/`uv`/`pip` lưu cache ngoài `$HOME/.cache`).
+    "XDG_CACHE_HOME",
+];
+
+/// Danh sách biến môi trường tối thiểu được phép chuyển tiếp sang tiến trình
+/// MCP con trên Windows sau khi gọi `Command::env_clear()` (K141).
+///
+/// Thiếu các biến hệ thống như `SystemRoot` hoặc `ComSpec` sẽ khiến WinSock của
+/// Node.js hoặc wrapper `npx.cmd` thất bại; ngược lại mọi bí mật của tiến trình
+/// cha (`LIVA_ENCRYPTION_KEY`, `TELEGRAM_BOT_TOKEN`, khoá API...) đều bị chặn.
+pub const WINDOWS_CHILD_ENV_ALLOWLIST: &[&str] = &[
+    // Thư mục hệ thống Windows (`C:\Windows`), bắt buộc cho WinSock/TCP, DLL lõi và `cmd.exe`.
+    "SystemRoot",
+    // Bí danh của `SystemRoot`, nhiều script `.cmd`/`.bat` (gồm wrapper npm) đọc `%WINDIR%`.
+    "WINDIR",
+    // Ổ đĩa hệ thống (`C:`), được nhiều script và thư viện Windows dùng để suy ra đường dẫn gốc.
+    "SystemDrive",
+    // Đường dẫn `cmd.exe`, bắt buộc để chạy wrapper `.cmd`/`.bat` như `npx.cmd`.
+    "ComSpec",
+    // Danh sách thư mục tìm binary (`node.exe`, `npx.cmd`, `docker.exe`) và DLL.
+    "PATH",
+    // Phần mở rộng thực thi (`.COM;.EXE;.BAT;.CMD;...`) cho `cmd.exe` và `npx.cmd`.
+    "PATHEXT",
+    // Thư mục tạm Win32 cho `node`/`npm`/`npx` khi tải và giải nén gói tạm.
+    "TEMP",
+    // Biến thư mục tạm dự phòng mà một số công cụ/gói Node ưu tiên đọc cùng `TEMP`.
+    "TMP",
+    // Thư mục hồ sơ người dùng (`os.homedir()` của Node.js và đường dẫn cấu hình CLI).
+    "USERPROFILE",
+    // Ổ thư mục nhà (dự phòng cho `USERPROFILE` trong một số thư viện Windows cũ).
+    "HOMEDRIVE",
+    // Đường dẫn thư mục nhà đi kèm `HOMEDRIVE`.
+    "HOMEPATH",
+    // `%USERPROFILE%\AppData\Roaming`, nơi `npm` lưu gói global (`%APPDATA%\npm`) và cấu hình.
+    "APPDATA",
+    // `%USERPROFILE%\AppData\Local`, nơi `npm`/`npx` lưu cache (`%LOCALAPPDATA%\npm-cache`).
+    "LOCALAPPDATA",
+    // `C:\Program Files`, nơi cài đặt `nodejs` và công cụ 64-bit.
+    "ProgramFiles",
+    // `C:\Program Files (x86)`, dùng khi script/runtime tra cứu công cụ 32-bit.
+    "ProgramFiles(x86)",
+    // `C:\Program Files\Common Files`, thư mục thư viện dùng chung của hệ thống.
+    "CommonProgramFiles",
+    // `C:\ProgramData`, cấu hình dùng chung mức máy (ví dụ Docker/công cụ hệ thống).
+    "ProgramData",
+    // Định danh HĐH (`Windows_NT`), nhiều script `.cmd` kiểm tra `%OS%`.
+    "OS",
+    // Số lõi CPU để `libuv`/Node.js cấu hình kích thước threadpool.
+    "NUMBER_OF_PROCESSORS",
+];
+
+/// Danh sách cho phép đang áp dụng theo nền tảng biên dịch hiện tại.
+pub fn active_child_env_allowlist() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        WINDOWS_CHILD_ENV_ALLOWLIST
+    }
+    #[cfg(not(windows))]
+    {
+        UNIX_CHILD_ENV_ALLOWLIST
+    }
+}
+
+/// Lọc môi trường của tiến trình cha theo `allowlist` rồi phủ `server_env` lên trên.
+///
+/// - Trên Windows (`case_insensitive = true`), so khớp tên biến không phân biệt
+///   hoa/thường để giữ đúng quy ước Win32 (`Path` vs `PATH`) và tránh trùng khoá
+///   khi `server_env` ghi đè một biến trong danh sách cho phép.
+/// - Tên biến không phải UTF-8 hợp lệ bị bỏ qua theo nguyên tắc fail-closed; giá trị
+///   giữ nguyên `OsString` để không hỏng đường dẫn hệ thống.
+fn collect_child_env<I>(
+    allowlist: &[&str],
+    parent_env: I,
+    server_env: &BTreeMap<String, String>,
+    case_insensitive: bool,
+) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    let keys_match = |a: &str, b: &str| -> bool {
+        if case_insensitive {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+
+    let mut out: Vec<(OsString, OsString)> = Vec::new();
+    for (raw_key, raw_val) in parent_env {
+        let Some(key_str) = raw_key.to_str() else {
+            continue;
+        };
+        let is_allowed = allowlist.iter().any(|allowed| keys_match(key_str, allowed));
+        if !is_allowed {
+            continue;
+        }
+        let overridden_by_server = server_env.keys().any(|k| keys_match(key_str, k));
+        if !overridden_by_server {
+            out.push((raw_key, raw_val));
+        }
+    }
+
+    for (k, v) in server_env {
+        out.push((OsString::from(k), OsString::from(v)));
+    }
+    out
+}
+
+/// Dựng `tokio::process::Command` cho tiến trình MCP con với môi trường sạch:
+/// gọi `env_clear()`, chỉ nạp lại các biến trong [`active_child_env_allowlist`]
+/// đang có ở tiến trình cha, rồi cộng thêm `cfg.env` của riêng server đó.
+fn build_mcp_command(program: &str, cfg: &McpServerConfig) -> Command {
+    let child_env = collect_child_env(
+        active_child_env_allowlist(),
+        std::env::vars_os(),
+        &cfg.env,
+        cfg!(windows),
+    );
+    let mut cmd = Command::new(program);
+    cmd.args(&cfg.args)
+        .env_clear()
+        .envs(child_env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Lưới an toàn thứ hai sau `impl Drop`: nếu tiến trình LIVA đi
+        // xuống bất thường, tokio vẫn kill con.
+        .kill_on_drop(true);
+    // Không để cửa sổ console đen nháy lên mỗi lần spawn `npx` trong app
+    // desktop.
+    #[cfg(windows)]
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    cmd
+}
+
 impl McpStdioClient {
     /// Spawn server con và handshake xong mới trả về.
     ///
@@ -195,19 +352,7 @@ impl McpStdioClient {
     /// kill tiến trình con.
     pub async fn connect(name: &str, cfg: &McpServerConfig) -> Result<Self, String> {
         let program = resolve_program(&cfg.command);
-        let mut cmd = Command::new(&program);
-        cmd.args(&cfg.args)
-            .envs(&cfg.env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Lưới an toàn thứ hai sau `impl Drop`: nếu tiến trình LIVA đi
-            // xuống bất thường, tokio vẫn kill con.
-            .kill_on_drop(true);
-        // Không để cửa sổ console đen nháy lên mỗi lần spawn `npx` trong app
-        // desktop.
-        #[cfg(windows)]
-        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        let mut cmd = build_mcp_command(&program, cfg);
 
         let mut child = cmd
             .spawn()
@@ -1369,5 +1514,220 @@ mod tests {
             summarize_orphan_for_log(&serde_json::json!([1, 2, 3])),
             "non-object JSON-RPC frame"
         );
+    }
+
+    // ---- K141: cô lập biến môi trường tiến trình MCP con ----
+
+    #[test]
+    fn k141_allowlist_khong_chua_bien_bi_mat() {
+        for list in [UNIX_CHILD_ENV_ALLOWLIST, WINDOWS_CHILD_ENV_ALLOWLIST] {
+            assert!(!list.is_empty());
+            for key in list {
+                let upper = key.to_ascii_uppercase();
+                assert!(
+                    !upper.starts_with("LIVA_")
+                        && !upper.contains("SECRET")
+                        && !upper.contains("TOKEN")
+                        && !upper.contains("PASSWORD")
+                        && !upper.contains("API_KEY"),
+                    "allowlist không được chứa biến nhạy cảm: {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn k141_collect_child_env_chan_bi_mat_va_giu_allowlist_cung_cfg_env() {
+        let parent = vec![
+            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+            (OsString::from("HOME"), OsString::from("/Users/test")),
+            (
+                OsString::from("LIVA_ENCRYPTION_KEY"),
+                OsString::from("super-secret-master-key"),
+            ),
+            (
+                OsString::from("TELEGRAM_BOT_TOKEN"),
+                OsString::from("123456:ABC-DEF"),
+            ),
+            (
+                OsString::from("OPENAI_API_KEY"),
+                OsString::from("sk-secret-value"),
+            ),
+            (
+                OsString::from("LIVA_TEST_SECRET"),
+                OsString::from("parent-secret"),
+            ),
+        ];
+        let mut server_env = BTreeMap::new();
+        server_env.insert(
+            "GITHUB_PERSONAL_ACCESS_TOKEN".to_string(),
+            "ghp_explicit_only".to_string(),
+        );
+        server_env.insert("PATH".to_string(), "/custom/bin".to_string());
+
+        let got = collect_child_env(UNIX_CHILD_ENV_ALLOWLIST, parent, &server_env, false);
+        let map: BTreeMap<String, String> = got
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+
+        assert_eq!(got.len(), 3, "chỉ gồm HOME + PATH (ghi đè) + token cfg.env");
+        assert_eq!(map.get("HOME").map(String::as_str), Some("/Users/test"));
+        assert_eq!(map.get("PATH").map(String::as_str), Some("/custom/bin"));
+        assert_eq!(
+            map.get("GITHUB_PERSONAL_ACCESS_TOKEN").map(String::as_str),
+            Some("ghp_explicit_only")
+        );
+        assert!(!map.contains_key("LIVA_ENCRYPTION_KEY"));
+        assert!(!map.contains_key("TELEGRAM_BOT_TOKEN"));
+        assert!(!map.contains_key("OPENAI_API_KEY"));
+        assert!(!map.contains_key("LIVA_TEST_SECRET"));
+    }
+
+    #[test]
+    fn k141_collect_child_env_windows_khong_phan_biet_hoa_thuong() {
+        let parent = vec![
+            (OsString::from("SystemRoot"), OsString::from("C:\\Windows")),
+            (
+                OsString::from("Path"),
+                OsString::from("C:\\Windows\\System32"),
+            ),
+            (
+                OsString::from("ComSpec"),
+                OsString::from("C:\\Windows\\System32\\cmd.exe"),
+            ),
+            (
+                OsString::from("LIVA_ENCRYPTION_KEY"),
+                OsString::from("win-secret"),
+            ),
+            (
+                OsString::from("liva_test_secret"),
+                OsString::from("win-secret-lower"),
+            ),
+        ];
+        let mut server_env = BTreeMap::new();
+        server_env.insert("PATH".to_string(), "C:\\CustomBin".to_string());
+        server_env.insert("MCP_ONLY".to_string(), "ok".to_string());
+
+        let got = collect_child_env(WINDOWS_CHILD_ENV_ALLOWLIST, parent, &server_env, true);
+        let keys_upper: Vec<String> = got
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().to_ascii_uppercase())
+            .collect();
+
+        assert_eq!(
+            keys_upper.iter().filter(|k| k.as_str() == "PATH").count(),
+            1,
+            "PATH từ cfg.env phải ghi đè Path từ cha, không trùng khoá"
+        );
+        assert!(keys_upper.contains(&"SYSTEMROOT".to_string()));
+        assert!(keys_upper.contains(&"COMSPEC".to_string()));
+        assert!(keys_upper.contains(&"MCP_ONLY".to_string()));
+        assert!(!keys_upper.contains(&"LIVA_ENCRYPTION_KEY".to_string()));
+        assert!(!keys_upper.contains(&"LIVA_TEST_SECRET".to_string()));
+    }
+
+    /// Kiểm chứng bằng tiến trình con THẬT trên cả Windows (`cmd /C set`) lẫn
+    /// Unix (`/usr/bin/env`):
+    /// - Biến giả `LIVA_TEST_SECRET` đặt trong tiến trình cha KHÔNG lọt xuống con.
+    /// - Biến khai báo tường minh trong `cfg.env` CÓ mặt ở tiến trình con.
+    /// - Negative Control: bỏ `.env_clear()` trong [`build_mcp_command`] sẽ làm
+    ///   `LIVA_TEST_SECRET` lộ trong stdout và test này lập tức ĐỎ.
+    #[tokio::test]
+    async fn k141_tien_trinh_con_khong_ke_thua_liva_test_secret_nhung_giu_cfg_env() {
+        static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        const SECRET_KEY: &str = "LIVA_TEST_SECRET";
+        const SECRET_VAL: &str = "k141-parent-secret-must-not-leak-9f3a";
+        const EXPLICIT_KEY: &str = "LIVA_K141_EXPLICIT_CFG_VAR";
+        const EXPLICIT_VAL: &str = "k141-explicit-from-cfg-env";
+
+        struct EnvRestoreGuard {
+            prev: Option<OsString>,
+        }
+        impl Drop for EnvRestoreGuard {
+            fn drop(&mut self) {
+                match &self.prev {
+                    Some(v) => unsafe { std::env::set_var(SECRET_KEY, v) },
+                    None => unsafe { std::env::remove_var(SECRET_KEY) },
+                }
+            }
+        }
+
+        let _lock = ENV_LOCK.lock().await;
+        let _restore = EnvRestoreGuard {
+            prev: std::env::var_os(SECRET_KEY),
+        };
+        unsafe {
+            std::env::set_var(SECRET_KEY, SECRET_VAL);
+        }
+
+        let mut env = BTreeMap::new();
+        env.insert(EXPLICIT_KEY.to_string(), EXPLICIT_VAL.to_string());
+
+        #[cfg(windows)]
+        let cfg = McpServerConfig {
+            command: std::env::var("ComSpec").unwrap_or_else(|_| "cmd".to_string()),
+            args: vec!["/C".to_string(), "set".to_string()],
+            env,
+            disabled: false,
+        };
+        #[cfg(not(windows))]
+        let cfg = McpServerConfig {
+            command: if Path::new("/usr/bin/env").is_file() {
+                "/usr/bin/env".to_string()
+            } else {
+                "env".to_string()
+            },
+            args: Vec::new(),
+            env,
+            disabled: false,
+        };
+
+        let program = resolve_program(&cfg.command);
+        let output = build_mcp_command(&program, &cfg)
+            .output()
+            .await
+            .expect("phải spawn được tiến trình con in biến môi trường");
+        assert!(
+            output.status.success(),
+            "tiến trình con in môi trường phải thoát 0, nhận: {:?}, stderr={}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut child_vars: Vec<(String, String)> = Vec::new();
+        for line in stdout.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                child_vars.push((k.to_string(), v.to_string()));
+            }
+        }
+
+        assert!(
+            !stdout.contains(SECRET_VAL)
+                && !child_vars
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(SECRET_KEY)),
+            "LIVA_TEST_SECRET từ tiến trình cha KHÔNG được lọt sang tiến trình MCP con! stdout:\n{stdout}"
+        );
+        assert!(
+            child_vars
+                .iter()
+                .any(|(k, v)| k == EXPLICIT_KEY && v == EXPLICIT_VAL),
+            "biến khai báo trong cfg.env phải có mặt ở tiến trình MCP con! stdout:\n{stdout}"
+        );
+        if std::env::var_os("PATH").is_some() {
+            assert!(
+                child_vars
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("PATH") && !v.is_empty()),
+                "PATH tối thiểu phải được chuyển tiếp để npx/node chạy được"
+            );
+        }
     }
 }

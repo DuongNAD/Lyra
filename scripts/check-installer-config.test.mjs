@@ -230,10 +230,53 @@ test('bắt được manifest có file không tải được mà cũng không c�
   const goc = repoGia()
   const p = path.join(goc, 'data/models-manifest.json')
   const m = JSON.parse(fs.readFileSync(p, 'utf8'))
-  m.files.push({ group: 'stt', profile: 'full', dest: 'models/bi-an.onnx', url: null, bytes: 5 })
+  m.files.push({
+    group: 'stt',
+    profile: 'full',
+    dest: 'models/bi-an.onnx',
+    url: null,
+    license: 'unknown',
+    license_url: null,
+    bytes: 5,
+  })
   fs.writeFileSync(p, JSON.stringify(m, null, 2))
   const { loi } = kiemTra(goc)
   assert.ok(cham(loi, 'manual'), loi.join('\n'))
+})
+
+test('bắt được entry trong manifest thiếu trường license (K122)', () => {
+  const goc = repoGia()
+  const p = path.join(goc, 'data/models-manifest.json')
+  const m = JSON.parse(fs.readFileSync(p, 'utf8'))
+  delete m.files[0].license
+  fs.writeFileSync(p, JSON.stringify(m, null, 2))
+  const { loi } = kiemTra(goc)
+  assert.ok(cham(loi, 'THIẾU trường "license"'), loi.join('\n'))
+})
+
+test('bắt được trường license sai định dạng trong manifest (K122)', () => {
+  const goc = repoGia()
+  const p = path.join(goc, 'data/models-manifest.json')
+  const m = JSON.parse(fs.readFileSync(p, 'utf8'))
+  m.files[0].license = 'tự do dùng thử'
+  fs.writeFileSync(p, JSON.stringify(m, null, 2))
+  const { loi } = kiemTra(goc)
+  assert.ok(cham(loi, 'sai định dạng'), loi.join('\n'))
+})
+
+test('bắt được entry có license cụ thể nhưng thiếu license_url hợp lệ, chấp nhận unknown + null (K122)', () => {
+  const goc = repoGia()
+  const p = path.join(goc, 'data/models-manifest.json')
+  const m = JSON.parse(fs.readFileSync(p, 'utf8'))
+  m.files[0].license_url = null
+  fs.writeFileSync(p, JSON.stringify(m, null, 2))
+  const { loi: loiThieuUrl } = kiemTra(goc)
+  assert.ok(cham(loiThieuUrl, 'license_url'), loiThieuUrl.join('\n'))
+
+  m.files[0].license = 'unknown'
+  fs.writeFileSync(p, JSON.stringify(m, null, 2))
+  const { loi: loiUnknown } = kiemTra(goc)
+  assert.deepEqual(loiUnknown, [], loiUnknown.join('\n'))
 })
 
 test('profile full phan phoi du Parakeet-vi tu URL bat bien', () => {

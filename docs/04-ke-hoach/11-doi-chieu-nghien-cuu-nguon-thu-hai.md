@@ -2,6 +2,7 @@
 title: "Đối chiếu nguồn thứ hai: ba báo cáo nghiên cứu ngoài so với R2, R3, R6"
 updated: 2026-12-02
 commit: bdf30538
+stale-ok: eef617b4
 status: living
 covers:
   - liva-native-core/src/llm/kv_cache_file.rs

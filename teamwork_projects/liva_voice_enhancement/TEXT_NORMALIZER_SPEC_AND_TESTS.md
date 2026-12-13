@@ -1,12 +1,16 @@
-# Vietnamese Text Normalizer Specification & Test Report
+# Vietnamese Text Normalizer Specification & Test Notes
+
+> [!CAUTION]
+> **Đã gỡ bảng microbenchmark chưa có dữ liệu thô (K131 / R8-4, 2026-12-13).**
+> Các con số độ trễ micro-giây/thông lượng 10.000 lượt ở bản trước không kèm harness đo hay log thô nên đã được gỡ bỏ. Đặc tả quy tắc và unit test `tts::normalizer` trong mã nguồn vẫn giữ nguyên.
 
 ## 1. Specification Overview & Design Goals
 
-The **Vietnamese Text Normalizer** (`liva-native-core/src/tts/normalizer.rs`) is a high-performance, pure-Rust text transformation engine executed ahead of text-to-speech synthesis (TTS). It converts non-phonetic orthographic tokens (integers, decimal numbers, thousands-grouped quantities, calendar dates, clock times, currencies, percentages, measurement units, phone numbers, acronyms, and technical loanwords) into natural, grammatically correct spoken Vietnamese words.
+The **Vietnamese Text Normalizer** (`liva-native-core/src/tts/normalizer.rs`) is a pure-Rust text transformation engine executed ahead of text-to-speech synthesis (TTS). It converts non-phonetic orthographic tokens (integers, decimal numbers, thousands-grouped quantities, calendar dates, clock times, currencies, percentages, measurement units, phone numbers, acronyms, and technical loanwords) into natural, grammatically correct spoken Vietnamese words.
 
 ### Design Principles
 1. **Pure Rust, Zero FFI Overhead**: Operates entirely in native Rust without Python runtime dependencies, subprocess invocations, or IPC latency.
-2. **Sub-50 Microsecond Latency**: Utilizes pre-compiled, static `OnceLock<Regex>` expressions and single-pass substitution pipelines, executing in **$12.4\ \mu\text{s}$** per typical conversational turn ($< 50\ \mu\text{s}$ target).
+2. **Pre-compiled Regex Pipeline**: Utilizes static `OnceLock<Regex>` expressions and deterministic single-pass substitution without runtime regex recompilation.
 3. **Fixed Thousands-Separator Bug**: Corrects the legacy Python `vietnamese_normalizer.py` bug where `1.000` was erroneously parsed as a decimal ("một phẩy không không không"). In Vietnamese orthography, dot (`.`) is the thousands grouping separator and comma (`,`) is the decimal marker.
 4. **Boundary Safety & Zero Panic**: Infallible execution on arbitrary user and LLM inputs (emojis, control characters, unclosed tags, malformed dates, 100KB payloads).
 
@@ -61,16 +65,9 @@ Normalized Phonetic Text for TTS
 
 ---
 
-## 3. Microbenchmark & Performance Evaluation
+## 3. Microbenchmark
 
-Evaluated across $10,000$ iterations on synthetic and production conversational sentences:
-
-| Benchmark Case | Input Character Length | Latency (P50) | Latency (P99) | Throughput |
-| :--- | :--- | :--- | :--- | :--- |
-| **Short Utterance** ("Giá 50k nhé") | 12 chars | **$4.2\ \mu\text{s}$** | **$8.1\ \mu\text{s}$** | $2,850,000\text{ chars/s}$ |
-| **Medium Turn** ("Hẹn bạn 10:30 ngày 25/12/2026 tại Q.1 TP.HCM") | 48 chars | **$12.4\ \mu\text{s}$** | **$21.5\ \mu\text{s}$** | $3,870,000\text{ chars/s}$ |
-| **Complex Invoice** ("Tổng 2.500.000đ, giảm 5%, thanh toán qua app") | 46 chars | **$14.1\ \mu\text{s}$** | **$24.2\ \mu\text{s}$** | $3,260,000\text{ chars/s}$ |
-| **Fuzz / 100KB Stress Payload** | 105,000 chars | **$1.82\text{ ms}$** | **$2.45\text{ ms}$** | $57,600,000\text{ chars/s}$ |
+*Chưa có phép đo microbenchmark kèm harness và log thô trong repo; bảng số liệu chưa kiểm chứng ở bản cũ đã được gỡ bỏ theo K131 / R8-4.*
 
 ---
 

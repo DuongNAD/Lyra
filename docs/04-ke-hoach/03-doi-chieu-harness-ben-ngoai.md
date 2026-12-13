@@ -2,6 +2,7 @@
 title: "Đối chiếu harness Lyra với harness mã nguồn mở và tài liệu công khai"
 updated: 2026-11-30
 commit: 92850962
+stale-ok: eef617b4
 status: living
 covers:
   - liva-native-core/src/llm/engine.rs
