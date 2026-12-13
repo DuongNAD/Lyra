@@ -2,7 +2,7 @@
 title: "Bộ nhớ đa tầng và truy xuất kết hợp"
 updated: 2026-12-07
 commit: 445a1bf0
-stale-ok: 279f5d3c
+stale-ok: 340ece8b
 status: living
 covers:
   - crates/liva-storage/src/lib.rs
