@@ -267,7 +267,7 @@ async fn test_adversarial_shell_classes_and_uac_dialog_bypass() {
     for &(hwnd, class, title) in &shell_targets {
         mock.insert_window(CuaWindowInfo {
             hwnd,
-            pid: 1000,
+            pid: crate::safe_mock_pid(1000),
             title: title.into(),
             class_name: class.into(),
             process_name: Some("explorer.exe".into()),
@@ -291,7 +291,7 @@ async fn test_adversarial_shell_classes_and_uac_dialog_bypass() {
     for &(hwnd, title, class) in &security_dialogs {
         mock.insert_window(CuaWindowInfo {
             hwnd,
-            pid: 1001,
+            pid: crate::safe_mock_pid(1001),
             title: title.into(),
             class_name: class.into(),
             process_name: Some("consent.exe".into()),
@@ -355,7 +355,7 @@ async fn test_adversarial_custom_denylist_precedence() {
 
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x501,
-        pid: 501,
+        pid: crate::safe_mock_pid(501),
         title: "Confidential Accounting App".into(),
         class_name: "FinanceClass".into(),
         process_name: Some("finance_app.exe".into()),
@@ -399,7 +399,7 @@ async fn test_adversarial_dangerous_hotkeys_exhaustive_alias_matrix() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x601,
-        pid: 601,
+        pid: crate::safe_mock_pid(601),
         title: "Notepad".into(),
         class_name: "Notepad".into(),
         process_name: Some("notepad.exe".into()),
@@ -495,7 +495,7 @@ async fn test_adversarial_safe_hotkeys_are_not_falsely_rejected() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x701,
-        pid: 701,
+        pid: crate::safe_mock_pid(701),
         title: "Notepad".into(),
         class_name: "Notepad".into(),
         process_name: Some("notepad.exe".into()),
@@ -561,7 +561,7 @@ async fn test_adversarial_non_client_coordinate_clicks_and_boundaries() {
     // Close button region: x >= 750 && y < 40.
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x801,
-        pid: 801,
+        pid: crate::safe_mock_pid(801),
         title: "Test Window".into(),
         class_name: "AppClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -750,7 +750,7 @@ async fn test_adversarial_drag_and_move_coordinate_containment() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x901,
-        pid: 901,
+        pid: crate::safe_mock_pid(901),
         title: "Test Window".into(),
         class_name: "AppClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -848,7 +848,7 @@ async fn test_adversarial_standard_mode_blocks_all_mutating_actions_fail_closed(
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xa01,
-        pid: 1001,
+        pid: crate::safe_mock_pid(1001),
         title: "Test Target".into(),
         class_name: "AppClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -999,7 +999,7 @@ async fn test_adversarial_uipi_elevation_matrix_across_all_actions() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xb01,
-        pid: 1101,
+        pid: crate::safe_mock_pid(1101),
         title: "Administrator Command Prompt".into(),
         class_name: "ConsoleWindowClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -1138,7 +1138,7 @@ async fn test_adversarial_uipi_integrity_levels_hierarchy() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xc01,
-        pid: 1201,
+        pid: crate::safe_mock_pid(1201),
         title: "Test App".into(),
         class_name: "AppClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -1210,7 +1210,7 @@ async fn test_adversarial_uipi_enforcement_in_unrestricted_mode() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xd01,
-        pid: 1301,
+        pid: crate::safe_mock_pid(1301),
         title: "Elevated Notepad".into(),
         class_name: "Notepad".into(),
         process_name: Some("notepad.exe".into()),

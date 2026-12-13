@@ -39,7 +39,7 @@
     "digestInterestsEnabled": true,
     "digestInterestsHour": 7,
     "digestInterestsMinute": 0,
-    "geolocationEnabled": true,
+    "geolocationEnabled": false,
     "proactiveDeliverEmail": false,
     "proactiveDeliverTelegram": true,
     "proactiveDeliverUI": false,
@@ -50,7 +50,7 @@
     "proactiveMinute": 0
   },
   "tts": {
-    "vieneuEnabled": true,
+    "vieneuEnabled": false,
     "vieneuVoice": "Trúc Ly"
   },
   "ui": {

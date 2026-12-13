@@ -93,7 +93,7 @@ fn test_cua_security_governor_lock_poison_immunity() {
     // Final action evaluation must work perfectly
     let target = CuaWindowInfo {
         hwnd: 0x1000,
-        pid: 500,
+        pid: crate::safe_mock_pid(500),
         title: "Notepad".into(),
         class_name: "Notepad".into(),
         process_name: Some("notepad.exe".into()),

@@ -532,22 +532,32 @@ fn tts_config_section() -> serde_json::Value {
 /// đường của người phát triển và của `vieneu_probe`. Nếu một cú bấm nút trên
 /// giao diện ghi đè được env, thì mọi phép đo chạy sau đó không tái lập nổi —
 /// đúng loại "xanh giả" mà dự án đã dính hai lần ở CI.
-fn vieneu_settings() -> (bool, Option<String>) {
-    let cfg = tts_config_section();
-    let enabled = if std::env::var("LIVA_TTS_VIENEU").is_ok() {
-        crate::env_flag("LIVA_TTS_VIENEU", false)
-    } else {
+fn vieneu_settings_from_config(
+    env_enabled: Option<bool>,
+    env_voice: Option<String>,
+    cfg: &serde_json::Value,
+) -> (bool, Option<String>) {
+    let enabled = env_enabled.unwrap_or_else(|| {
         cfg.get("vieneuEnabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
-    };
-    let voice = std::env::var("LIVA_VIENEU_VOICE").ok().or_else(|| {
+    });
+    let voice = env_voice.or_else(|| {
         cfg.get("vieneuVoice")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
     });
     (enabled, voice)
+}
+
+fn vieneu_settings() -> (bool, Option<String>) {
+    let cfg = tts_config_section();
+    let env_enabled = std::env::var("LIVA_TTS_VIENEU")
+        .ok()
+        .map(|_| crate::env_flag("LIVA_TTS_VIENEU", false));
+    let env_voice = std::env::var("LIVA_VIENEU_VOICE").ok();
+    vieneu_settings_from_config(env_enabled, env_voice, &cfg)
 }
 
 /// Đường dẫn tệp lưu giọng VieNeu tự tạo (`LIVA_VIENEU_CUSTOM_VOICES_PATH` thắng `<data_dir>/vieneu_custom_voices.json`).
@@ -1697,5 +1707,44 @@ mod tts_manager_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn k131_vieneu_mac_dinh_tat_opt_in_va_env_thang_cau_hinh() {
+        assert_eq!(
+            super::vieneu_settings_from_config(None, None, &serde_json::Value::Null),
+            (false, None)
+        );
+        assert_eq!(
+            super::vieneu_settings_from_config(
+                Some(true),
+                None,
+                &serde_json::json!({ "vieneuEnabled": false, "vieneuVoice": "Trúc Ly" })
+            ),
+            (true, Some("Trúc Ly".to_string()))
+        );
+        assert_eq!(
+            super::vieneu_settings_from_config(
+                Some(false),
+                Some("Bình".to_string()),
+                &serde_json::json!({ "vieneuEnabled": true, "vieneuVoice": "Trúc Ly" })
+            ),
+            (false, Some("Bình".to_string()))
+        );
+
+        let repo_cfg_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data/liva-config.json");
+        let raw = std::fs::read_to_string(&repo_cfg_path).expect("đọc data/liva-config.json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("JSON hợp lệ");
+        let tts_cfg = parsed
+            .get("tts")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let (enabled, voice) = super::vieneu_settings_from_config(None, None, &tts_cfg);
+        assert!(
+            !enabled,
+            "data/liva-config.json mặc định phải giữ vieneuEnabled=false (opt-in)"
+        );
+        assert_eq!(voice.as_deref(), Some("Trúc Ly"));
     }
 }
