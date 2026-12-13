@@ -745,6 +745,32 @@ if ! grep -qE '^\[FAIL\] 6\.' /tmp/selftest_nc.log; then
 fi
 echo "[step5] NC PASS: vcgencmd throttle=0x50005 làm bước 6 [FAIL] và selftest thoát exit=${nc_rc}."
 
+echo "[step5] Kiểm tra --skip-display (headless không có wlr-randr -> bước 1 SKIP, exit 0) + NC không cờ -> bước 1 FAIL..."
+MOCK_BIN_NO_DISP="/tmp/mock-pi-bin-no-display"
+mkdir -p "$MOCK_BIN_NO_DISP"
+cp -a "$MOCK_BIN"/* "$MOCK_BIN_NO_DISP"/
+rm -f "$MOCK_BIN_NO_DISP/wlr-randr"
+PATH="$MOCK_BIN_NO_DISP:$PATH" \
+  MOCK_THROTTLED="0x0" \
+  /usr/local/bin/liva-cup-selftest --non-interactive --skip-display --skip-audio --skip-button --skip-led \
+    --state-dir /var/lib/liva-cup-bridge >/tmp/selftest_skip_disp.log 2>&1
+if ! grep -qE '^\[SKIP\] 1\.' /tmp/selftest_skip_disp.log; then
+  echo "[FAIL] --skip-display không đánh dấu [SKIP] cho bước 1!" >&2
+  cat /tmp/selftest_skip_disp.log >&2
+  exit 1
+fi
+nc_disp_rc=0
+PATH="$MOCK_BIN_NO_DISP:$PATH" \
+  MOCK_THROTTLED="0x0" \
+  /usr/local/bin/liva-cup-selftest --non-interactive --skip-audio --skip-button --skip-led \
+    --state-dir /var/lib/liva-cup-bridge >/tmp/selftest_nc_disp.log 2>&1 || nc_disp_rc=$?
+if [[ "$nc_disp_rc" -eq 0 ]] || ! grep -qE '^\[FAIL\] 1\.' /tmp/selftest_nc_disp.log; then
+  echo "[FAIL] NC --skip-display thất bại: thiếu wlr-randr mà không báo [FAIL] ở bước 1 (exit=${nc_disp_rc})!" >&2
+  cat /tmp/selftest_nc_disp.log >&2
+  exit 1
+fi
+echo "[step5] --skip-display + NC PASS (có cờ: bước 1 SKIP exit=0; bỏ cờ thiếu wlr-randr: bước 1 FAIL exit=${nc_disp_rc})."
+
 echo "[step5] Kiểm tra chặn SSRF URL WLED ở bước 4 (IP công cộng, fe80::, path/query, 169.254, loopback mặc định)..."
 for bad_url in \
   "http://example.com" \

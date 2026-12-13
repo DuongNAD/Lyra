@@ -2,14 +2,13 @@
 <html lang="vi">
   <head>
     <meta charset="utf-8" />
-    <title>LIVA — Chuẩn bị lần đầu</title>
+    <title>Lyra — Chuẩn bị lần đầu</title>
     <!--
       Trang tĩnh, cố ý KHÔNG phải component Vue.
 
-      Nó chạy ở đúng lúc LIVA còn thiếu model, nên nó phải là thứ ít phụ thuộc
-      nhất có thể: không router, không store, không build step riêng. File trong
-      `public/` được Vite chép nguyên xi vào `dist/`, nên nó cũng không nằm trong
-      đường đi của vue-tsc/eslint — thêm một màn hình thiết lập không kéo theo
+      Nó chạy ở đúng lúc Lyra còn thiếu mô hình AI, nên nó phải là thứ ít phụ
+      thuộc nhất có thể: không router, không store, không build step riêng. File
+      trong `public/` được Vite chép nguyên xi vào `dist/`, nên không kéo theo
       rủi ro cho phần còn lại của UI.
 
       Mọi việc thật đều nằm ở lõi Rust (`setup:status` / `setup:fetch`); ở đây
@@ -18,11 +17,11 @@
     <link rel="stylesheet" href="./setup.css" />
   </head>
   <body>
-    <h1>Chuẩn bị LIVA</h1>
+    <h1>Chuẩn bị Lyra</h1>
     <p class="sub" id="mota">Đang kiểm tra…</p>
 
     <fieldset class="profiles" id="profile-fieldset">
-      <legend class="trangthai profiles-legend">Chọn gói mô hình (dung lượng lấy từ manifest):</legend>
+      <legend class="trangthai profiles-legend">Chọn gói mô hình AI:</legend>
       <div id="profile-list"></div>
     </fieldset>
 
@@ -37,19 +36,23 @@
     </div>
 
     <div class="hang">
-      <button id="tai" disabled>Tải model</button>
+      <button id="tai" disabled>Tải mô hình</button>
       <button id="huy" class="huy" hidden>Huỷ tải</button>
+      <button id="chon-thu-muc" class="phu" type="button">Chọn thư mục model có sẵn…</button>
       <button id="bo" class="phu">Bỏ qua, dùng luôn</button>
       <span class="trangthai" id="ghichu"></span>
     </div>
 
+    <div id="thongbao-thumuc" class="thongbao-thumuc" role="status" hidden></div>
+
     <details>
-      <summary>Model được lưu ở đâu?</summary>
+      <summary>Mô hình được lưu ở đâu?</summary>
       <pre id="duongdan">…</pre>
       <p class="trangthai">
-        Các thư mục này nằm ngoài thư mục cài, nên chúng KHÔNG mất khi bạn gỡ
-        hoặc nâng cấp LIVA. Muốn để sang ổ khác thì đặt biến môi trường
-        <code>LIVA_HOME</code> trước khi mở LIVA.
+        Các thư mục này nằm ngoài thư mục cài đặt, nên dữ liệu KHÔNG bị mất khi
+        bạn gỡ hoặc nâng cấp Lyra. Nếu máy bạn đã có sẵn mô hình ở ổ đĩa khác,
+        hãy bấm &ldquo;Chọn thư mục model có sẵn…&rdquo; ở trên hoặc chỉnh trong
+        Cài đặt → Mô hình AI.
       </p>
     </details>
 

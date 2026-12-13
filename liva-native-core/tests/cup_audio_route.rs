@@ -590,6 +590,7 @@ async fn cup_hardware_aec_isolated_per_session_and_presence_is_state_only() {
         VoiceSessionOptions {
             aec_override: Some(true),
             enable_wasapi_loopback: false,
+            ..VoiceSessionOptions::desktop()
         },
     )
     .await;
