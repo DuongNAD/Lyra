@@ -2,6 +2,7 @@
 title: "Hướng dẫn người dùng Cốc Lyra"
 updated: 2026-12-06
 commit: 9310d97b
+stale-ok: 6bdc937b
 status: living
 covers:
   - liva-ui/src/cup/CupApp.vue

@@ -2,6 +2,7 @@
 title: "Đặc tả giao thức Body Link v1 (Lyra trong cốc — giai đoạn 2)"
 updated: 2026-12-05
 commit: 497ba586
+stale-ok: 6bdc937b
 status: living
 covers:
   - liva-native-core/src/webrtc/frame.rs
