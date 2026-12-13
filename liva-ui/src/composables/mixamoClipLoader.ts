@@ -22,9 +22,9 @@ export const DEFAULT_MIXAMO_CLIP_PATHS: Partial<Record<AvatarClipState, string>>
   thinking: "/animations/mixamo/thinking.fbx",
 };
 
-/** Các clip đầu/cổ VRMA sẵn có trong `public/animations/vrma/` (K190). */
+/** Các clip đầu/cổ VRMA sẵn có trong `public/animations/vrma/` (K190, K206). */
 export const DEFAULT_VRMA_HEAD_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
-  nod: "/animations/vrma/nod.vrma",
+  nod: "/animations/vrma/lyra_nod_yes.vrma",
   head_shake: "/animations/vrma/head_shake.vrma",
   listen: "/animations/vrma/listen.vrma",
 };

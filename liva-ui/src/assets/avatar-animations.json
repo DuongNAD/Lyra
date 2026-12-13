@@ -147,7 +147,7 @@
     "id": 202,
     "key": "nod",
     "kind": "action",
-    "clip": null,
+    "clip": "/animations/vrma/lyra_nod_yes.vrma",
     "layer": "upper_body",
     "loop": false,
     "durationMs": 900,

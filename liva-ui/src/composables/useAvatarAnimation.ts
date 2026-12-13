@@ -442,14 +442,27 @@ function applyGesture(pose: Pose, gesture: GestureName | null, progress: number)
   }
 
   if (gesture === "shake") {
-    const shake = Math.sin(progress * Math.PI * 4) * 0.16 * envelope;
-    const hips = pose.hips ?? ([0, 0, 0] as const);
-    return { ...pose, hips: [hips[0], hips[1] + shake, hips[2]] };
+    // K206: lắc đầu bằng cổ (40%) + đầu (60%) quanh trục Y, giữ nguyên xương hông (`hips === 0`).
+    const shakeTotal = Math.sin(progress * Math.PI * 4) * 0.28 * envelope;
+    const neck = pose.neck ?? ([0, 0, 0] as const);
+    const head = pose.head ?? ([0, 0, 0] as const);
+    return {
+      ...pose,
+      neck: [neck[0], neck[1] + shakeTotal * 0.4, neck[2]],
+      head: [head[0], head[1] + shakeTotal * 0.6, head[2]],
+    };
   }
 
-  const nod = Math.sin(progress * Math.PI * 4) * 0.06 * envelope;
-  const hips = pose.hips ?? ([0, 0, 0] as const);
-  return { ...pose, hips: [hips[0] + nod, hips[1], hips[2]] };
+  // K206: gật đầu 2 nhịp bằng cổ (40%) + đầu (60%), góc +X cúi cằm ~13° (khớp lyra_nod_yes.vrma), giữ nguyên hông.
+  const nodCycle = Math.sin(progress * Math.PI * 2);
+  const nodTotal = nodCycle * nodCycle * 0.23 * envelope;
+  const neck = pose.neck ?? ([0, 0, 0] as const);
+  const head = pose.head ?? ([0, 0, 0] as const);
+  return {
+    ...pose,
+    neck: [neck[0] + nodTotal * 0.4, neck[1], neck[2]],
+    head: [head[0] + nodTotal * 0.6, head[1], head[2]],
+  };
 }
 
 function applyInspection(pose: Pose): Pose {
