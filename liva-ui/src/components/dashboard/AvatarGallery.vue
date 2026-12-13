@@ -195,7 +195,7 @@ onActivated(() => syncFromGateway());
 <template>
   <div class="avatar-gallery animate-fadeIn">
     <div class="page-header">
-      <h1 class="section-title">🎭 {{ t('av_title') }}</h1>
+      <h1 class="section-title">{{ t('av_title') }}</h1>
       <p class="page-desc">{{ t('av_desc') }}</p>
     </div>
 
@@ -230,11 +230,11 @@ onActivated(() => syncFromGateway());
     </div>
 
     <!-- Upload Error -->
-    <div v-if="uploadError" class="upload-error">
-      ⚠️ {{ uploadError }}
+    <div v-if="uploadError" class="upload-error" role="alert">
+      {{ uploadError }}
     </div>
-    <div v-if="selectFolderError" class="upload-error">
-      ⚠️ {{ selectFolderError }}
+    <div v-if="selectFolderError" class="upload-error" role="alert">
+      {{ selectFolderError }}
     </div>
 
 
@@ -254,7 +254,7 @@ onActivated(() => syncFromGateway());
         <!-- Preview -->
         <div class="model-preview">
           <div class="model-preview-placeholder">
-            {{ model.type === '3d' ? (model.format === 'fbx' ? '📦' : '🧊') : '🎨' }}
+            {{ (model.format || model.type || '3D').toUpperCase() }}
           </div>
           <div v-if="model.isActive" class="model-active-badge badge badge-success">{{ t('av_active') }}</div>
           <!-- Format Badge -->
@@ -289,7 +289,7 @@ onActivated(() => syncFromGateway());
             :title="t('a11y_delete_avatar')"
             :aria-label="t('a11y_delete_avatar')"
           >
-            🗑️
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
           </button>
         </div>
       </div>
@@ -304,7 +304,6 @@ onActivated(() => syncFromGateway());
 
     <!-- FBX Notice -->
     <div v-if="activeTab === '3d'" class="fbx-notice card">
-      <span class="notice-icon">💡</span>
       <div class="notice-content" v-html="t('av_notice_fbx')"></div>
     </div>
 

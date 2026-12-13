@@ -21,19 +21,19 @@ const { t } = useI18n(() => props.currentLang);
 <template>
   <div class="stats-grid five-cols">
     <div class="stat-card l0-stat" :class="{ active: activeTab === 'l0' }" @click="$emit('update:activeTab', 'l0')">
-      <div class="stat-icon">🧠</div><div class="stat-info"><h3>{{ l0Count }}</h3><p>{{ t("mem_stat_l0") }}</p></div>
+      <div class="stat-info"><h3>{{ l0Count }}</h3><p>{{ t("mem_stat_l0") }}</p></div>
     </div>
     <div class="stat-card l0-5-stat" :class="{ active: activeTab === 'l0_5', 'chua-noi-day': l05NotWired }" @click="$emit('update:activeTab', 'l0_5')">
-      <div class="stat-icon">📑</div><div class="stat-info"><h3>{{ l05Size }}</h3><p>{{ t("mem_stat_l05") }} <span v-if="l05NotWired" class="chua-co-badge">{{ t("mem_stat_not_wired") }}</span></p></div>
+      <div class="stat-info"><h3>{{ l05Size }}</h3><p>{{ t("mem_stat_l05") }} <span v-if="l05NotWired" class="chua-co-badge">{{ t("mem_stat_not_wired") }}</span></p></div>
     </div>
     <div class="stat-card facts-stat" :class="{ active: activeTab === 'facts' }" @click="$emit('update:activeTab', 'facts')">
-      <div class="stat-icon">💾</div><div class="stat-info"><h3>{{ factsCount }}</h3><p>{{ t("mem_stat_l3") }}</p></div>
+      <div class="stat-info"><h3>{{ factsCount }}</h3><p>{{ t("mem_stat_l3") }}</p></div>
     </div>
     <div class="stat-card events-stat" :class="{ active: activeTab === 'events' }" @click="$emit('update:activeTab', 'events')">
-      <div class="stat-icon">⚡</div><div class="stat-info"><h3>{{ eventsCount }}</h3><p>{{ t("mem_stat_l2") }}</p></div>
+      <div class="stat-info"><h3>{{ eventsCount }}</h3><p>{{ t("mem_stat_l2") }}</p></div>
     </div>
     <div class="stat-card vectors-stat" :class="{ active: activeTab === 'vectors' }" @click="$emit('update:activeTab', 'vectors')">
-      <div class="stat-icon">🌐</div><div class="stat-info"><h3>{{ vectorsCount }}</h3><p>{{ t("mem_stat_l1") }}</p></div>
+      <div class="stat-info"><h3>{{ vectorsCount }}</h3><p>{{ t("mem_stat_l1") }}</p></div>
     </div>
   </div>
 </template>

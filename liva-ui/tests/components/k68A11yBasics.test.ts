@@ -559,7 +559,7 @@ describe('K68 (A11Y-BASICS) — aria-label cho nút chỉ-icon & cỡ chữ 3 m�
       expect(document.documentElement.style.getPropertyValue('--liva-root-font-size')).toBe(
         '18.4px',
       );
-      expect(toastMock.success).toHaveBeenCalledWith('✓ Đã đổi cỡ chữ sang Lớn');
+      expect(toastMock.success).toHaveBeenCalledWith('Đã đổi cỡ chữ sang Lớn');
 
       // Chọn Nhỏ (small)
       await wrapper.get('[data-testid="font-size-btn-small"]').trigger('click');

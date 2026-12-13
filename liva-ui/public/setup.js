@@ -328,7 +328,7 @@ async function chonThuMucModel() {
   const tauri = layTauri()
   if (!tauri) {
     hienThongBaoThuMuc(
-      'Hãy mở Cài đặt Lyra → Mô hình AI → bấm nút chọn thư mục (📂) ở ô Thư mục chứa model để chọn ổ đĩa đã có mô hình.'
+      'Hãy mở Cài đặt Lyra → Mô hình AI → bấm nút chọn thư mục ở ô Thư mục chứa model để chọn ổ đĩa đã có mô hình.'
     )
     return
   }
@@ -356,7 +356,7 @@ async function chonThuMucModel() {
   }
 
   hienThongBaoThuMuc(
-    'Đang mở Cài đặt Lyra — hãy vào mục Mô hình AI → bấm nút chọn thư mục (📂) ở ô Thư mục chứa model để trỏ tới ổ đĩa đã có sẵn mô hình rồi bấm Lưu cấu hình.'
+    'Đang mở Cài đặt Lyra — hãy vào mục Mô hình AI → bấm nút chọn thư mục ở ô Thư mục chứa model để trỏ tới ổ đĩa đã có sẵn mô hình rồi bấm Lưu cấu hình.'
   )
   if (tauri.core && typeof tauri.core.invoke === 'function') {
     tauri.core.invoke('open_dashboard').catch(() => {})

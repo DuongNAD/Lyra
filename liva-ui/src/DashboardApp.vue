@@ -198,7 +198,7 @@ onUnmounted(() => {
     <!-- GPU Setup Splash Screen (Overlay) -->
     <div v-if="gpuSetupStatus" class="gpu-setup-overlay animate-fadeIn">
       <div class="gpu-setup-card">
-        <div class="gpu-icon-pulse">🎮</div>
+        <div class="gpu-icon-pulse" aria-hidden="true">GPU</div>
         <h2 class="gpu-setup-title">{{ t('dash_gpu_wizard_title') }}</h2>
         <p class="gpu-setup-text">{{ gpuSetupStatus }}</p>
         <div class="gpu-setup-loader"></div>

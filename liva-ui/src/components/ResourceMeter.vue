@@ -116,7 +116,7 @@ const hienThi = computed(() => daNhanSo.value || os.value !== undefined);
     <span class="o">
       <span class="nhan">GPU</span><span class="so">{{ gpu }}</span>
     </span>
-    <span v-if="dangNhuong" class="co-nhuong" :title="t('res_meter_yield_title')">⏬</span>
+    <span v-if="dangNhuong" class="co-nhuong" :title="t('res_meter_yield_title')" :aria-label="t('res_meter_yield_title')">↓</span>
   </div>
 </template>
 

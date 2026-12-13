@@ -125,12 +125,6 @@ const audioSettingsError = ref<string>("");
 const audioSettingsBusy = ref<boolean>(false);
 
 const ttsVolumePercent = computed(() => Math.round(clampTtsVolume(ttsVolume.value) * 100));
-const ttsVolumeIcon = computed(() => {
-  const pct = ttsVolumePercent.value;
-  if (pct <= 0) return "🔇";
-  if (pct < 50) return "🔉";
-  return "🔊";
-});
 
 const clampWakeModel = (raw: number): number => {
   if (!Number.isFinite(raw)) return DEFAULT_WAKE_MODEL_THRESHOLD;
@@ -624,13 +618,13 @@ const getProfileLang = (profile: ProfileLike): string => {
 
 const getLangFlag = (lang: string): string => {
   const map: Record<string, string> = {
-    "vi-VN": "🇻🇳",
-    "en-US": "🇺🇸",
-    "ja-JP": "🇯🇵",
-    "ko-KR": "🇰🇷",
-    "zh-CN": "🇨🇳",
+    "vi-VN": "VI",
+    "en-US": "EN",
+    "ja-JP": "JA",
+    "ko-KR": "KO",
+    "zh-CN": "ZH",
   };
-  return map[lang] || "🌐";
+  return map[lang] || (lang ? lang.slice(0, 2).toUpperCase() : "ALL");
 };
 
 let detachAudioStorageSync: (() => void) | null = null;
@@ -690,12 +684,12 @@ onUnmounted(() => {
 <template>
   <div class="voice-view animate-fadeIn">
     <div class="page-header">
-      <h1 class="section-title">🎙️ {{ t('vm_title') }}</h1>
+      <h1 class="section-title">{{ t('vm_title') }}</h1>
       <p class="page-desc">{{ t('vm_desc') }}</p>
     </div>
 
     <div class="card section">
-      <div class="section-subtitle">🇻🇳 {{ t('vm_vieneu_title') }}</div>
+      <div class="section-subtitle">{{ t('vm_vieneu_title') }}</div>
       <p class="hint" data-testid="vieneu-intro-hint">
         {{ t('vm_vieneu_intro') }}
       </p>
@@ -710,12 +704,12 @@ onUnmounted(() => {
           />
           {{ t('vm_vieneu_enable') }}
         </label>
-        <button class="btn btn-secondary" :disabled="vieneuBusy" @click="refreshVieneu">🔄 {{ t('vm_vieneu_refresh') }}</button>
-        <button class="btn btn-primary" :disabled="!vieneuEnabled || vieneuBusy" @click="ngheThu">🔊 {{ t('vm_vieneu_preview') }}</button>
+        <button class="btn btn-secondary" :disabled="vieneuBusy" @click="refreshVieneu">{{ t('vm_vieneu_refresh') }}</button>
+        <button class="btn btn-primary" :disabled="!vieneuEnabled || vieneuBusy" @click="ngheThu">{{ t('vm_vieneu_preview') }}</button>
       </div>
 
-      <p v-if="vieneuBusy" class="hint">⏳ {{ t('vm_vieneu_busy') }}</p>
-      <p v-else-if="vieneuNotice" class="hint" data-testid="vieneu-notice">ℹ️ {{ vieneuNotice }}</p>
+      <p v-if="vieneuBusy" class="hint">{{ t('vm_vieneu_busy') }}</p>
+      <p v-else-if="vieneuNotice" class="hint" data-testid="vieneu-notice">{{ vieneuNotice }}</p>
       <p v-if="vieneuVoices.length === 0" class="hint" data-testid="vieneu-missing-hint">
         {{ t('vm_vieneu_missing') }}
       </p>
@@ -735,7 +729,7 @@ onUnmounted(() => {
             @click="chonGiong(v.name)"
           >
             <div class="profile-header">
-              <span class="profile-flag">{{ v.source === 'custom' ? '🧬' : '🇻🇳' }}</span>
+              <span class="profile-flag">{{ v.source === 'custom' ? 'CUSTOM' : 'VI' }}</span>
               <span class="voice-badges">
                 <span v-if="v.source === 'custom'" class="voice-source-badge custom">{{ t('vm_badge_custom') }}</span>
                 <span v-else class="voice-source-badge preset">{{ t('vm_badge_preset') }}</span>
@@ -776,7 +770,7 @@ onUnmounted(() => {
               :disabled="vieneuBusy"
               @click="requestDeleteCustomVoice(v.name)"
             >
-              🗑️ {{ t('vm_delete_voice_btn') }}
+              {{ t('vm_delete_voice_btn') }}
             </button>
           </div>
         </div>
@@ -785,7 +779,7 @@ onUnmounted(() => {
 
     <!-- D25 / QD-U17B: Luồng nhân bản giọng VieNeu dưới 2 phút (100% cục bộ) -->
     <div class="card section clone-section" data-testid="voice-clone-section">
-      <div class="section-subtitle">🧬 {{ t('vm_clone_title') }}</div>
+      <div class="section-subtitle">{{ t('vm_clone_title') }}</div>
       <p class="hint">
         {{ t('vm_clone_desc_before') }}
         <code>vieneu_custom_voices.json</code>{{ t('vm_clone_desc_after') }}
@@ -797,14 +791,14 @@ onUnmounted(() => {
         class="clone-status-banner ready"
         data-testid="clone-models-ready"
       >
-        ✅ {{ t('vm_clone_models_ready_before') }} <code>tts-voice-clone</code> {{ t('vm_clone_models_ready_mid') }} <code>denoiser.onnx</code>).
+        {{ t('vm_clone_models_ready_before') }} <code>tts-voice-clone</code> {{ t('vm_clone_models_ready_mid') }} <code>denoiser.onnx</code>).
       </div>
       <div
         v-else-if="vieneuCloneModels && vieneuCloneModels.core_ready && !vieneuCloneModels.denoiser_ready"
         class="clone-status-banner warn"
         data-testid="clone-models-partial"
       >
-        ⚠️ {{ t('vm_clone_models_partial_before') }} <code>denoiser.onnx</code> ({{ vieneuCloneModels.missing.join(', ') }}).
+        {{ t('vm_clone_models_partial_before') }} <code>denoiser.onnx</code> ({{ vieneuCloneModels.missing.join(', ') }}).
         {{ t('vm_clone_models_partial_after') }} <code>tts-voice-clone</code> (+116 MB).
       </div>
       <div
@@ -835,7 +829,7 @@ onUnmounted(() => {
             :disabled="clone.enrolling.value || cloneModelsBlocking"
             @click="startRecording"
           >
-            🎙️ {{ t('vm_clone_record_btn') }}
+            {{ t('vm_clone_record_btn') }}
           </button>
           <button
             v-else
@@ -844,11 +838,11 @@ onUnmounted(() => {
             data-testid="clone-stop-record-btn"
             @click="stopRecording"
           >
-            ⏹️ {{ t('vm_clone_stop_record_btn', { sec: recordingSec, max: MAX_CLONE_SECS }) }}
+            {{ t('vm_clone_stop_record_btn', { sec: recordingSec, max: MAX_CLONE_SECS }) }}
           </button>
 
           <label class="btn btn-secondary clone-file-label">
-            📁 {{ t('vm_clone_choose_wav') }}
+            {{ t('vm_clone_choose_wav') }}
             <input
               type="file"
               accept=".wav,audio/wav"
@@ -867,13 +861,13 @@ onUnmounted(() => {
             :disabled="clone.enrolling.value"
             @click="clearSampleWav"
           >
-            ✕ {{ t('vm_clone_clear_sample') }}
+            {{ t('vm_clone_clear_sample') }}
           </button>
         </div>
 
         <div v-if="cloneWavBytes" class="clone-sample-box" data-testid="clone-sample-info">
           <div class="clone-sample-meta">
-            <span>🎵 <strong>{{ cloneSampleLabel }}</strong></span>
+            <span><strong>{{ cloneSampleLabel }}</strong></span>
             <span>{{ cloneSampleSizeKb }}<template v-if="cloneSampleDurationSec"> · {{ cloneSampleDurationSec }}s</template></span>
           </div>
           <audio
@@ -949,7 +943,7 @@ onUnmounted(() => {
           :disabled="!canSubmitClone"
           @click="submitCloneVoice"
         >
-          {{ clone.enrolling.value ? `⏳ ${t('vm_clone_enrolling')}` : `🧬 ${t('vm_clone_submit')}` }}
+          {{ clone.enrolling.value ? t('vm_clone_enrolling') : t('vm_clone_submit') }}
         </button>
       </div>
 
@@ -959,7 +953,7 @@ onUnmounted(() => {
         role="alert"
         data-testid="clone-error"
       >
-        ❌ {{ displayedCloneError }}
+        {{ displayedCloneError }}
       </div>
 
       <div
@@ -967,7 +961,7 @@ onUnmounted(() => {
         class="clone-alert success"
         data-testid="clone-success"
       >
-        <span>✅ {{ t('vm_clone_saved_before') }} <strong>{{ clone.lastEnrolledVoice.value.name }}</strong> {{ t('vm_clone_saved_after') }}</span>
+        <span>{{ t('vm_clone_saved_before') }} <strong>{{ clone.lastEnrolledVoice.value.name }}</strong> {{ t('vm_clone_saved_after') }}</span>
         <div class="actions">
           <button
             type="button"
@@ -976,7 +970,7 @@ onUnmounted(() => {
             :disabled="vieneuBusy"
             @click="chonGiong(clone.lastEnrolledVoice.value!.name)"
           >
-            ✨ {{ t('vm_clone_select_new') }}
+            {{ t('vm_clone_select_new') }}
           </button>
           <button
             type="button"
@@ -985,7 +979,7 @@ onUnmounted(() => {
             :disabled="vieneuBusy"
             @click="previewEnrolledVoice(clone.lastEnrolledVoice.value!.name)"
           >
-            🔊 {{ t('vm_clone_preview_new') }}
+            {{ t('vm_clone_preview_new') }}
           </button>
         </div>
       </div>
@@ -993,7 +987,7 @@ onUnmounted(() => {
 
     <!-- K88 / N61: Thiết bị âm thanh & Cài đặt thoại (Mic, Độ nhạy Wake 2 tầng, Tốc độ & Âm lượng TTS) -->
     <div class="card section audio-settings-section" data-testid="voice-audio-settings-card">
-      <div class="section-subtitle">🎚️ {{ t('vm_audio_settings_title') }}</div>
+      <div class="section-subtitle">{{ t('vm_audio_settings_title') }}</div>
       <p class="hint">{{ t('vm_audio_settings_desc') }}</p>
 
       <!-- 1. Chọn micro đầu vào (Desktop) -->
@@ -1022,7 +1016,7 @@ onUnmounted(() => {
             data-testid="mic-refresh-btn"
             @click="refreshAudioInputDevices"
           >
-            🔄 {{ t('vm_mic_refresh') }}
+            {{ t('vm_mic_refresh') }}
           </button>
         </div>
         <p class="hint">{{ t('vm_mic_desktop_hint') }}</p>
@@ -1160,7 +1154,7 @@ onUnmounted(() => {
 
         <div class="audio-setting-group">
           <div class="audio-setting-header">
-            <span class="form-label">{{ ttsVolumeIcon }} {{ t('vm_tts_volume_label') }}</span>
+            <span class="form-label">{{ t('vm_tts_volume_label') }}</span>
             <span class="audio-value-badge" data-testid="tts-volume-value">{{ ttsVolumePercent }}%</span>
           </div>
           <input
@@ -1192,7 +1186,7 @@ onUnmounted(() => {
           data-testid="voice-settings-preview-btn"
           @click="previewAudioSettings"
         >
-          🔊 {{ t('vm_audio_preview_btn') }}
+          {{ t('vm_audio_preview_btn') }}
         </button>
         <button
           type="button"
@@ -1201,7 +1195,7 @@ onUnmounted(() => {
           :disabled="audioSettingsBusy"
           @click="resetAudioSettingsDefaults"
         >
-          ↺ {{ t('vm_audio_reset_btn') }}
+          {{ t('vm_audio_reset_btn') }}
         </button>
       </div>
     </div>
@@ -1216,8 +1210,8 @@ onUnmounted(() => {
       </div>
       <label class="toggle-row"><input type="checkbox" v-model="trainingEnabled" /> {{ t('vm_enable_training') }}</label>
       <div class="actions">
-        <button class="btn btn-primary" @click="saveVoice">💾 {{ t('vm_save_voice') }}</button>
-        <button class="btn btn-secondary" @click="refreshProfiles">🔄 {{ t('vm_refresh_profiles') }}</button>
+        <button class="btn btn-primary" @click="saveVoice">{{ t('vm_save_voice') }}</button>
+        <button class="btn btn-secondary" @click="refreshProfiles">{{ t('vm_refresh_profiles') }}</button>
       </div>
     </div>
 
@@ -1318,7 +1312,15 @@ onUnmounted(() => {
   width: 100%;
 }
 
-.profile-flag { font-size: 22px; }
+.profile-flag {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-secondary);
+}
 
 .profile-active-badge {
   font-size: 11px;

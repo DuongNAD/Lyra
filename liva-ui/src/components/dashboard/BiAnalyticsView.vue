@@ -228,7 +228,7 @@ onMounted(() => {
     <!-- Header -->
     <div class="page-header flex justify-between items-center flex-wrap gap-4">
       <div>
-        <h1 class="section-title">📊 {{ t('nav_bi') || 'BI Analytics & Telemetry' }}</h1>
+        <h1 class="section-title">{{ t('nav_bi') || 'BI Analytics & Telemetry' }}</h1>
         <p class="page-desc">Real-time system telemetry, agent execution velocity, token throughput & SQL intelligence.</p>
       </div>
 
@@ -272,7 +272,6 @@ onMounted(() => {
         <div class="card kpi-card">
           <div class="kpi-header">
             <span class="kpi-title">Total Queries</span>
-            <span class="kpi-icon text-sky-400">⚡</span>
           </div>
           <div class="kpi-value">{{ kpiData.queries.toLocaleString() }}</div>
           <div class="kpi-footer">
@@ -285,7 +284,6 @@ onMounted(() => {
         <div class="card kpi-card">
           <div class="kpi-header">
             <span class="kpi-title">Avg Latency (P95)</span>
-            <span class="kpi-icon text-emerald-400">⏱️</span>
           </div>
           <div class="kpi-value">{{ kpiData.avgLat }} <span class="kpi-unit">ms</span></div>
           <div class="kpi-footer">
@@ -298,7 +296,6 @@ onMounted(() => {
         <div class="card kpi-card">
           <div class="kpi-header">
             <span class="kpi-title">Token Throughput</span>
-            <span class="kpi-icon text-purple-400">🔤</span>
           </div>
           <div class="kpi-value">{{ kpiData.tokens }}</div>
           <div class="kpi-footer">
@@ -311,7 +308,6 @@ onMounted(() => {
         <div class="card kpi-card">
           <div class="kpi-header">
             <span class="kpi-title">Swarm Tasks Executed</span>
-            <span class="kpi-icon text-amber-400">🤖</span>
           </div>
           <div class="kpi-value">{{ kpiData.tasks.toLocaleString() }}</div>
           <div class="kpi-footer">
@@ -382,8 +378,8 @@ onMounted(() => {
               :style="{ left: `${(hoveredPoint.x / 560) * 100}%`, top: `${(hoveredPoint.y / 180) * 100 - 15}%` }"
             >
               <div class="font-semibold text-xs text-white">{{ hoveredPoint.label }}</div>
-              <div class="text-xs text-sky-400">⚡ {{ hoveredPoint.latency }} ms latency</div>
-              <div class="text-xs text-purple-400">🔤 {{ hoveredPoint.tokens }} tokens</div>
+              <div class="text-xs text-sky-400">{{ hoveredPoint.latency }} ms latency</div>
+              <div class="text-xs text-purple-400">{{ hoveredPoint.tokens }} tokens</div>
             </div>
           </div>
         </div>
@@ -465,12 +461,10 @@ onMounted(() => {
 
           <div class="flex items-center gap-2">
             <button class="btn btn-secondary text-xs" @click="exportCsv">
-              📥 Export CSV
+              Export CSV
             </button>
             <button class="btn btn-primary text-xs flex items-center gap-1" @click="executeQuery" :disabled="isExecutingQuery">
-              <span v-if="isExecutingQuery" class="animate-spin">⏳</span>
-              <span v-else>▶</span>
-              Run Query
+              {{ isExecutingQuery ? 'Running…' : 'Run Query' }}
             </button>
           </div>
         </div>
@@ -508,7 +502,7 @@ onMounted(() => {
         <div class="result-container border border-default rounded-lg overflow-hidden bg-secondary">
           <div class="table-header-bar flex justify-between items-center px-4 py-2 bg-tertiary border-b border-default text-xs text-muted">
             <span>Results ({{ sampleResults.length }} rows)</span>
-            <span v-if="queryExecutionTime !== null" class="text-emerald-400">⚡ {{ queryExecutionTime }}ms</span>
+            <span v-if="queryExecutionTime !== null" class="text-emerald-400">{{ queryExecutionTime }}ms</span>
           </div>
 
           <div class="overflow-x-auto">
