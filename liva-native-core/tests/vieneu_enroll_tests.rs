@@ -1,13 +1,16 @@
 //! Unit & integration tests for VieNeu-TTS v3 Turbo voice cloning core (U17b PR A).
 
+use liva_native_core::crypto::EncryptionEngine;
 use liva_native_core::tts::vieneu::enroll::{
-    CustomVoiceEntry, CustomVoicesFile, MAX_WAV_BYTES, MOSS_DOWNSAMPLE, delete_custom_voice_entry,
-    load_custom_voices, read_wav_bytes, read_wav_file, resample_audio, save_custom_voices_atomic,
+    CustomVoiceEntry, CustomVoicesFile, ENCRYPTED_CUSTOM_VOICES_VERSION, MAX_WAV_BYTES,
+    MOSS_DOWNSAMPLE, delete_custom_voice_entry_with_crypto, is_custom_voices_file_encrypted,
+    load_custom_voices, load_custom_voices_with_crypto, migrate_plaintext_custom_voices,
+    read_wav_bytes, read_wav_file, resample_audio, save_custom_voices_atomic_with_crypto,
     trim_and_cap_speech, truncate_moss_pad_frame, validate_safe_input_path, validate_voice_name,
     write_wav_pcm16,
 };
 use liva_native_core::tts::vieneu::fbank::extract_kaldi_fbank_flat;
-use liva_native_core::tts::vieneu::{list_voices, list_voices_with_custom};
+use liva_native_core::tts::vieneu::{list_voices, list_voices_with_custom_and_crypto};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::path::Path;
@@ -243,14 +246,22 @@ fn vieneu_enroll_custom_store_isolates_presets_and_hides_weights() {
             codes: vec![vec![7; 16]; 12],
         },
     );
+    let crypto = EncryptionEngine::new("k135-test-voice-store-key-32-bytes!");
     store.voices = voices;
-    save_custom_voices_atomic(&custom_path, &store).expect("atomic save custom store");
+    save_custom_voices_atomic_with_crypto(&custom_path, &store, &crypto)
+        .expect("atomic encrypted save custom store");
 
-    let loaded = load_custom_voices(&custom_path).expect("reload custom store");
+    let raw_on_disk = std::fs::read_to_string(&custom_path).expect("read encrypted custom store");
+    assert!(!raw_on_disk.contains("speaker_emb"));
+    assert!(!raw_on_disk.contains("Giọng Của Tôi"));
+
+    let loaded = load_custom_voices_with_crypto(&custom_path, &crypto)
+        .expect("reload encrypted custom store");
     assert_eq!(loaded.voices.len(), 1);
     assert!(loaded.voices["Giọng Của Tôi"].consent_confirmed);
 
-    let catalog = list_voices_with_custom(&dir, &custom_path).expect("list preset + custom");
+    let catalog = list_voices_with_custom_and_crypto(&dir, &custom_path, &crypto)
+        .expect("list preset + custom");
     assert_eq!(catalog.len(), 2);
     let serialized = serde_json::to_string(&catalog).expect("serialize VoiceInfo");
     assert!(!serialized.contains("speaker_emb"));
@@ -266,7 +277,8 @@ fn vieneu_enroll_custom_store_isolates_presets_and_hides_weights() {
             .any(|v| v.name == "Giọng Của Tôi" && v.source == "custom" && !v.is_default)
     );
 
-    delete_custom_voice_entry(&custom_path, "Giọng Của Tôi").expect("delete custom voice");
+    delete_custom_voice_entry_with_crypto(&custom_path, "Giọng Của Tôi", &crypto)
+        .expect("delete custom voice");
     let after_del = list_voices(&dir).expect("presets remain intact");
     assert_eq!(after_del.len(), 1);
     assert_eq!(std::fs::read_to_string(&preset_path).unwrap(), preset_raw);
@@ -334,4 +346,258 @@ fn vieneu_enroll_manifest_declares_optional_voice_clone_group() {
         assert_eq!(sha.len(), 64);
         assert!(sha.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
     }
+}
+
+fn sample_custom_voice(name: &str, emb_val: f32, code_val: i64) -> CustomVoiceEntry {
+    CustomVoiceEntry {
+        name: name.to_string(),
+        description: format!("Mẫu giọng riêng {name}"),
+        gender: String::new(),
+        region: String::new(),
+        style: "tu_nhien".to_string(),
+        created_at_utc: "2026-12-13T02:45:00Z".to_string(),
+        consent_confirmed: true,
+        denoised: true,
+        speaker_emb: vec![emb_val; 192],
+        codes: vec![vec![code_val; 16]; 8],
+    }
+}
+
+#[test]
+fn k135_luu_ma_hoa_aes_gcm_va_khong_lo_embedding_dang_ro_tren_dia() {
+    let dir = temp_test_dir("k135_enc");
+    let custom_path = dir.join("vieneu_custom_voices.json");
+    let crypto = EncryptionEngine::new("k135-biometric-secret-key-32-bytes!");
+
+    let mut store = CustomVoicesFile::default();
+    store.voices.insert(
+        "Giọng Riêng K135".to_string(),
+        sample_custom_voice("Giọng Riêng K135", 0.4219, 777),
+    );
+
+    save_custom_voices_atomic_with_crypto(&custom_path, &store, &crypto)
+        .expect("lưu tệp giọng mã hoá AES-256-GCM");
+
+    assert!(
+        is_custom_voices_file_encrypted(&custom_path).expect("kiểm vỏ mã hoá"),
+        "tệp trên đĩa phải ở định dạng mã hoá v2"
+    );
+
+    let raw_disk_1 = std::fs::read_to_string(&custom_path).expect("đọc raw trên đĩa");
+    let parsed_env: serde_json::Value =
+        serde_json::from_str(&raw_disk_1).expect("vỏ mã hoá phải là JSON hợp lệ");
+    assert_eq!(parsed_env["version"], ENCRYPTED_CUSTOM_VOICES_VERSION);
+    assert_eq!(parsed_env["encrypted"], true);
+    let ct1 = parsed_env["ciphertext"]
+        .as_str()
+        .expect("ciphertext dạng chuỗi");
+    assert!(
+        ct1.starts_with("v2:"),
+        "phải dùng định dạng EncryptionEngine v2"
+    );
+
+    // Tuyệt đối không lộ embedding, mã MOSS hay tên giọng dạng rõ trên đĩa
+    for secret_needle in [
+        "speaker_emb",
+        "codes",
+        "0.4219",
+        "777",
+        "Giọng Riêng K135",
+        "Mẫu giọng riêng",
+    ] {
+        assert!(
+            !raw_disk_1.contains(secret_needle),
+            "tệp trên đĩa không được chứa chuỗi rõ '{secret_needle}'"
+        );
+    }
+
+    // Không sót tệp tạm .tmp trong thư mục
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read_dir")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "không được sót tệp .tmp sau khi lưu nguyên tử"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&custom_path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "tệp sinh trắc học phải đặt quyền 0600");
+    }
+
+    // Lưu lại lần 2 phải ra ciphertext khác (salt + IV ngẫu nhiên mỗi lần ghi)
+    save_custom_voices_atomic_with_crypto(&custom_path, &store, &crypto).expect("lưu lần 2");
+    let raw_disk_2 = std::fs::read_to_string(&custom_path).expect("đọc raw lần 2");
+    assert_ne!(
+        raw_disk_1, raw_disk_2,
+        "salt/IV ngẫu nhiên phải cho ciphertext khác nhau"
+    );
+
+    // Giải mã đọc lại khớp nguyên vẹn toàn bộ embedding và codes
+    let loaded = load_custom_voices_with_crypto(&custom_path, &crypto)
+        .expect("đọc lại tệp mã hoá thành công");
+    let entry = &loaded.voices["Giọng Riêng K135"];
+    assert_eq!(entry.speaker_emb.len(), 192);
+    assert!((entry.speaker_emb[0] - 0.4219).abs() < 1e-6);
+    assert_eq!(entry.codes.len(), 8);
+    assert_eq!(entry.codes[0][0], 777);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn k135_tep_cu_dang_ro_doc_duoc_ghi_lai_ma_hoa_va_xoa_ban_ro() {
+    let dir = temp_test_dir("k135_legacy");
+    let custom_path = dir.join("vieneu_custom_voices.json");
+    let crypto = EncryptionEngine::new("k135-legacy-migration-key-32-bytes!");
+
+    // Dựng tệp cũ dạng rõ (định dạng trước K135)
+    let mut legacy = CustomVoicesFile::default();
+    legacy.voices.insert(
+        "Giọng Cũ".to_string(),
+        sample_custom_voice("Giọng Cũ", 0.9137, 555),
+    );
+    legacy.voices.insert(
+        "Giọng Sẽ Xoá".to_string(),
+        sample_custom_voice("Giọng Sẽ Xoá", 0.1234, 333),
+    );
+    let legacy_plain = serde_json::to_string_pretty(&legacy).expect("serialize legacy plaintext");
+    std::fs::write(&custom_path, &legacy_plain).expect("write legacy plaintext");
+    assert!(
+        !is_custom_voices_file_encrypted(&custom_path).expect("check unencrypted"),
+        "tệp cũ trước khi lưu lại phải ở dạng rõ"
+    );
+    assert!(
+        std::fs::read_to_string(&custom_path)
+            .unwrap()
+            .contains("speaker_emb")
+    );
+
+    // 1. Đọc được tệp cũ dạng rõ mà không lỗi
+    let loaded = load_custom_voices_with_crypto(&custom_path, &crypto)
+        .expect("phải đọc được tệp cũ dạng rõ");
+    assert_eq!(loaded.voices.len(), 2);
+    assert!((loaded.voices["Giọng Cũ"].speaker_emb[0] - 0.9137).abs() < 1e-6);
+
+    // 2. Ở lần lưu kế tiếp (ví dụ xoá 1 giọng hoặc lưu lại), bản rõ bị thay hoàn toàn bằng bản mã hoá
+    delete_custom_voice_entry_with_crypto(&custom_path, "Giọng Sẽ Xoá", &crypto)
+        .expect("lần lưu kế tiếp phải thành công và mã hoá tệp");
+    assert!(
+        is_custom_voices_file_encrypted(&custom_path).expect("check migrated encrypted"),
+        "sau lần lưu kế tiếp tệp phải ở dạng mã hoá v2"
+    );
+    let raw_after = std::fs::read_to_string(&custom_path).expect("đọc tệp sau khi lưu");
+    assert!(!raw_after.contains("speaker_emb"));
+    assert!(!raw_after.contains("0.9137"));
+    assert!(!raw_after.contains("Giọng Cũ"));
+    assert!(!raw_after.contains("Giọng Sẽ Xoá"));
+
+    // Chỉ còn đúng 1 tệp (bản mã hoá) trong thư mục, không sót tệp rõ hay .tmp
+    let entries: Vec<String> = std::fs::read_dir(&dir)
+        .expect("read_dir")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(entries, vec!["vieneu_custom_voices.json".to_string()]);
+
+    // Đọc lại bản đã mã hoá vẫn còn nguyên "Giọng Cũ"
+    let reloaded =
+        load_custom_voices_with_crypto(&custom_path, &crypto).expect("đọc lại sau migrate");
+    assert_eq!(reloaded.voices.len(), 1);
+    assert!((reloaded.voices["Giọng Cũ"].speaker_emb[0] - 0.9137).abs() < 1e-6);
+
+    // migrate_plaintext_custom_voices trả false khi tệp đã mã hoá, và true khi gặp tệp rõ
+    assert!(!migrate_plaintext_custom_voices(&custom_path, &crypto).expect("no-op on encrypted"));
+    let legacy2 = dir.join("legacy_direct.json");
+    std::fs::write(&legacy2, &legacy_plain).expect("write legacy2");
+    assert!(migrate_plaintext_custom_voices(&legacy2, &crypto).expect("migrate legacy2"));
+    assert!(is_custom_voices_file_encrypted(&legacy2).expect("legacy2 encrypted"));
+    assert!(
+        !std::fs::read_to_string(&legacy2)
+            .unwrap()
+            .contains("speaker_emb")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn k135_sai_khoa_hoac_sua_ciphertext_bao_loi_ro_khong_xoa_du_lieu() {
+    let dir = temp_test_dir("k135_wrong_key");
+    let custom_path = dir.join("vieneu_custom_voices.json");
+    let key_a = EncryptionEngine::new("k135-correct-key-A-32-bytes-00001!");
+    let key_b = EncryptionEngine::new("k135-wrong---key-B-32-bytes-00002!");
+
+    let mut store = CustomVoicesFile::default();
+    store.voices.insert(
+        "Giọng Bảo Vệ".to_string(),
+        sample_custom_voice("Giọng Bảo Vệ", 0.618, 901),
+    );
+    save_custom_voices_atomic_with_crypto(&custom_path, &store, &key_a).expect("save with key_a");
+    let bytes_before = std::fs::read(&custom_path).expect("snapshot encrypted bytes");
+
+    // 1. Đọc sai khoá -> báo lỗi rõ ràng, KHÔNG xoá hay sửa tệp trên đĩa
+    let load_err = load_custom_voices_with_crypto(&custom_path, &key_b)
+        .expect_err("sai khoá bắt buộc phải trả Err");
+    assert!(
+        load_err.contains("không giải mã được") && load_err.contains("giữ nguyên"),
+        "thông báo lỗi phải rõ nguyên nhân và xác nhận giữ nguyên dữ liệu, nhận: {load_err}"
+    );
+    assert_eq!(
+        std::fs::read(&custom_path).expect("bytes after failed load"),
+        bytes_before,
+        "đọc sai khoá tuyệt đối không được xoá hay sửa tệp gốc"
+    );
+
+    // 2. Xoá giọng khi sai khoá -> cũng fail-closed, KHÔNG ghi đè hay xoá tệp gốc
+    let del_err = delete_custom_voice_entry_with_crypto(&custom_path, "Giọng Bảo Vệ", &key_b)
+        .expect_err("xoá khi sai khoá phải trả Err");
+    assert!(del_err.contains("không giải mã được"), "got: {del_err}");
+    assert_eq!(
+        std::fs::read(&custom_path).expect("bytes after failed delete"),
+        bytes_before,
+        "xoá thất bại do sai khoá tuyệt đối không được xoá tệp gốc"
+    );
+
+    // 3. Sửa 1 byte trong ciphertext (giả mạo/hỏng) -> AES-GCM tag phát hiện & từ chối
+    let tampered_path = dir.join("tampered.json");
+    let mut env_val: serde_json::Value =
+        serde_json::from_slice(&bytes_before).expect("parse envelope");
+    let orig_ct = env_val["ciphertext"].as_str().unwrap().to_string();
+    let mut chars: Vec<char> = orig_ct.chars().collect();
+    let last = chars.last_mut().unwrap();
+    *last = if *last == '0' { '1' } else { '0' };
+    env_val["ciphertext"] = serde_json::Value::String(chars.into_iter().collect());
+    std::fs::write(
+        &tampered_path,
+        serde_json::to_string_pretty(&env_val).unwrap(),
+    )
+    .expect("write tampered");
+    let tamper_err = load_custom_voices_with_crypto(&tampered_path, &key_a)
+        .expect_err("ciphertext bị sửa phải bị thẻ GCM từ chối");
+    assert!(
+        tamper_err.contains("không giải mã được"),
+        "got: {tamper_err}"
+    );
+
+    // 4. Trả lại đúng key_a trên tệp gốc vẫn mở đọc được 100%
+    let recovered = load_custom_voices_with_crypto(&custom_path, &key_a)
+        .expect("khôi phục đúng khoá phải đọc lại được nguyên vẹn");
+    assert_eq!(recovered.voices.len(), 1);
+    assert!((recovered.voices["Giọng Bảo Vệ"].speaker_emb[0] - 0.618).abs() < 1e-6);
+
+    // 5. Đường thiếu tệp không đòi khoá và trả kho rỗng
+    let missing_path = dir.join("khong_ton_tai.json");
+    let empty = load_custom_voices(&missing_path).expect("thiếu tệp trả rỗng không cần khoá");
+    assert!(empty.voices.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

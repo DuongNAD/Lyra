@@ -334,10 +334,11 @@ pub fn build_app_state() -> Result<Boot, BootError> {
     let shared_sink = sink.map(Arc::new);
     let tts_player = tts::audio::TtsAudioPlayer::new(shared_sink);
     tts_player.set_volume(tts::configured_tts_volume().0);
-    let tts_manager = match tts::TtsManager::from_bin_with_player(
+    let tts_manager = match tts::TtsManager::from_bin_with_player_and_crypto(
         &tts_model_path,
         &tts_voice_path,
         tts_player.clone(),
+        &boot_crypto.engine,
     ) {
         Ok(m) => Some(m),
         Err(e) => {
