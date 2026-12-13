@@ -7,6 +7,7 @@
 //!   và mở cầu WebSocket `/ws` chỉ trên loopback với xác thực `Sec-WebSocket-Protocol` (Phương án A)
 //!   hoặc `Authorization: Bearer`.
 
+pub mod discovery;
 pub mod error;
 pub mod health;
 pub mod local_ws;
@@ -33,6 +34,17 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::{Context, Filter};
 use tracing_subscriber::prelude::*;
 
+pub use crate::discovery::{
+    DEFAULT_DISCOVERY_INITIAL_COOLDOWN, DEFAULT_DISCOVERY_MAX_COOLDOWN,
+    DEFAULT_DISCOVERY_TRIGGER_FAILURES, DEFAULT_FULL_SUBNET_SCAN_MIN_INTERVAL,
+    DEFAULT_MAX_CONCURRENT_PROBES, DEFAULT_PROBE_SHUTDOWN_TIMEOUT,
+    DEFAULT_REFUSED_ESCALATION_DURATION, DEFAULT_TCP_PROBE_TIMEOUT, DEFAULT_TLS_PROBE_TIMEOUT,
+    DialFailureKind, DiscoveryCandidates, DiscoveryConfig, DiscoveryOutcome, DiscoveryPlan,
+    DiscoveryScheduler, LanCandidateProvider, MAX_SUBNET_SCAN_HOSTS, ProbeTarget,
+    SystemLanCandidateProvider, build_slash24_candidates, classify_tcp_connect_error,
+    detect_local_lan_ipv4, discover_pinned_server, is_allowed_lan_ipv4, parse_ip_addr_output,
+    parse_proc_net_arp, probe_candidate_tls,
+};
 pub use crate::error::BridgeError;
 pub use crate::health::{
     AudioProbe, CAPABILITY_HARDWARE_AEC, DEFAULT_AUDIO_PROBE_TIMEOUT, DEFAULT_HEALTH_TIMEOUT,
@@ -177,6 +189,8 @@ pub struct BridgeConfig {
     pub hardware_aec: HardwareAecMode,
     /// Timeout khi dò thiết bị âm thanh mặc định trước mỗi khung `HELLO`.
     pub audio_probe_timeout: Duration,
+    /// Cấu hình tự tìm lại máy chủ LIVA trong mạng LAN riêng khi địa chỉ cũ không nối được (K195).
+    pub discovery: DiscoveryConfig,
 }
 
 impl Default for BridgeConfig {
@@ -196,6 +210,7 @@ impl Default for BridgeConfig {
             mute_debounce: DEFAULT_MUTE_DEBOUNCE,
             hardware_aec: HardwareAecMode::Auto,
             audio_probe_timeout: DEFAULT_AUDIO_PROBE_TIMEOUT,
+            discovery: DiscoveryConfig::default(),
         }
     }
 }
@@ -281,6 +296,22 @@ impl BridgeServer {
         cfg: BridgeConfig,
         button_reader: Option<Box<dyn MuteButtonReader>>,
         audio_probe: std::sync::Arc<dyn AudioProbe>,
+    ) -> Result<BridgeHandle, BridgeError> {
+        Self::start_with_all_providers(
+            cfg,
+            button_reader,
+            audio_probe,
+            std::sync::Arc::new(SystemLanCandidateProvider),
+        )
+        .await
+    }
+
+    /// Khởi chạy cầu nối với toàn bộ provider tiêm vào (nút tắt mic, bộ dò âm thanh, nguồn ứng viên LAN).
+    pub async fn start_with_all_providers(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        audio_probe: std::sync::Arc<dyn AudioProbe>,
+        candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
     ) -> Result<BridgeHandle, BridgeError> {
         let static_web = match &cfg.web_dir {
             Some(dir) => Some(StaticWebDir::open(dir)?),
@@ -392,6 +423,7 @@ impl BridgeServer {
             max_backoff,
             hardware_aec_mode: cfg.hardware_aec,
             audio_probe_timeout: cfg.audio_probe_timeout,
+            discovery: cfg.discovery,
         };
         let upstream_identity = identity.clone();
         let upstream_shutdown = shutdown_rx.clone();
@@ -407,6 +439,7 @@ impl BridgeServer {
                 mcp_server,
                 upstream_mic_mute,
                 audio_probe,
+                candidate_provider,
                 cmd_rx,
                 upstream_status_tx,
                 upstream_downstream_tx,

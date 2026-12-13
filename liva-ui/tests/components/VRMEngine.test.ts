@@ -155,6 +155,22 @@ describe('VRMEngine.vue', () => {
     expect(loadModelMock).toHaveBeenCalledWith('file:///C:/models/my-avatar.vrm');
   });
 
+  it('thử bellatrix-0.2.0-k184.vrm trước rồi rơi về Liva.vrm khi bật preferBellatrix nhưng thiếu tệp', async () => {
+    loadModelMock
+      .mockRejectedValueOnce(new Error('404 Not Found'))
+      .mockResolvedValueOnce(true);
+
+    mount(VRMEngine, {
+      props: {
+        modelConfig: { filename: 'Liva.vrm', preferBellatrix: true },
+      },
+    });
+    await flushPromises();
+
+    expect(loadModelMock).toHaveBeenNthCalledWith(1, '/models/vrm/bellatrix-0.2.0-k184.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(2, '/models/vrm/Liva.vrm');
+  });
+
   it('should expose start/stop lip sync APIs', async () => {
     const wrapper = mount(VRMEngine, {
       props: { modelConfig: { filename: 'avatar.vrm' } },

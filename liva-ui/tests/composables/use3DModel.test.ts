@@ -48,6 +48,7 @@ const {
 
 vi.mock('../../src/composables/mixamoClipLoader', () => ({
   DEFAULT_MIXAMO_CLIP_PATHS: {},
+  DEFAULT_FULL_AVATAR_CLIP_PATHS: {},
   loadMixamoAnimationSet: loadMixamoAnimationSetMock,
 }));
 

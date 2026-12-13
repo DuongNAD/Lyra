@@ -2,7 +2,7 @@
 title: "Tổng quan kiến trúc LIVA"
 updated: 2026-12-08
 commit: 9310d97b
-stale-ok: a3759e22
+stale-ok: 3de576b6
 status: living
 covers:
   - Cargo.toml
@@ -75,7 +75,7 @@ Cổng WebSocket 8002 cũ đã bị xoá ở `f041c08` (21/09/2026); không còn
 | Công tắc ngắt CUA | Luồng riêng hỏi phím Esc mỗi 5 ms và dừng hành động đang chạy (`crates/liva-cua/src/kill_switch.rs#KillSwitchController::start_poller`); tắt bằng `LIVA_CUA_KILL_SWITCH=0` | **[OK]** |
 | Nhật ký CUA | Ghi bảng `cua_audit_ledger` (`crates/liva-cua/src/audit.rs#CuaAuditStore::init_tables`) qua DbActor, nối ở `liva-native-core/src/boot.rs#build_app_state`; tắt bằng `LIVA_CUA_AUDIT_LOGGING=0` | **[OK]** |
 | Sổ cái `action_audit_ledger` | Bảng có sẵn, nhưng hàm ghi duy nhất nằm trong `ScopedToolRegistry` và không có call-site nào ngoài test | **[THIẾU]** |
-| Thoát chuỗi phân cách prompt | `liva-native-core/src/llm/prompt/persona.rs#sanitize_untrusted` lọc ký tự điều khiển/Bidi/zero-width/Unicode Tag rồi đổi `<` thành `&lt;` (hoặc `[` thành `&#91;`) không phân biệt hoa/thường cho 34 chuỗi phân cách (ChatML, Gemma, Llama/Mistral, thinking, cặp thẻ mở/đóng dữ liệu nội bộ) trước khi ghép vào prompt; giảm rủi ro chèn phân cách vai trò, không chặn được mọi dạng prompt injection | **[OK]** |
+| Thoát chuỗi phân cách prompt | `liva-native-core/src/llm/prompt/persona.rs#sanitize_untrusted` lọc ký tự điều khiển/Bidi/zero-width/Unicode Tag rồi đổi `<` thành `&lt;` (hoặc `[` thành `&#91;`) không phân biệt hoa/thường cho 35 chuỗi phân cách (ChatML, Gemma 4 / Nemotron-SEA-LION gồm `<|think|>`, Llama/Mistral, thinking, cặp thẻ mở/đóng dữ liệu nội bộ) trước khi ghép vào prompt; giảm rủi ro chèn phân cách vai trò, không chặn được mọi dạng prompt injection | **[OK]** |
 | Job Object cho tiến trình con | `WindowsProcessGuard` (KILL_ON_JOB_CLOSE, trần `liva-native-core/src/llm/sidecar.rs#DEFAULT_JOB_MEMORY_LIMIT_BYTES` = 512 MB) có code nhưng không được gọi ở đường chạy nào | **[THIẾU]** |
 
 ## 6. Tài nguyên phần cứng
