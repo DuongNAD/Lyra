@@ -7,17 +7,96 @@
 //!   khi kiểm `paired_server.json`, bỏ ngay `auth_token` và dấu vân tay chứng chỉ khỏi báo cáo
 //!   (cấu trúc `HealthReport` không chứa bất kỳ trường bí mật nào).
 
+use std::fmt;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::FromStr;
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
+use clap::ValueEnum;
 use serde::Deserialize;
 use tokio::net::TcpStream;
 
 use crate::store::BridgeStore;
 use crate::wled::{WledClient, WledConfig};
+
+/// Tên capability Body Link v1 báo cốc đang dùng khử vọng phần cứng (spec Q6, R8-2).
+pub const CAPABILITY_HARDWARE_AEC: &str = "hardware_aec";
+
+/// Tiền tố `node.name` PipeWire/PulseAudio của sink mặc định ReSpeaker XVF3800 USB.
+pub const XVF3800_SINK_NODE_PREFIX: &str = "alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800";
+
+/// Tiền tố `node.name` PipeWire/PulseAudio của nguồn thu mặc định ReSpeaker XVF3800 USB.
+pub const XVF3800_SOURCE_NODE_PREFIX: &str = "alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800";
+
+/// Timeout mặc định khi dò thiết bị âm thanh trước mỗi khung `HELLO` (tránh treo executor).
+pub const DEFAULT_AUDIO_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+/// Chính sách quảng bá capability `hardware_aec` trong khung `HELLO` gửi lên lõi LIVA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum HardwareAecMode {
+    /// Tự động: chỉ báo `hardware_aec` khi cả sink lẫn source mặc định đều là XVF3800.
+    #[default]
+    Auto,
+    /// Tắt cứng: không bao giờ báo `hardware_aec` (dùng thử A/B hoặc khi loa cắm sai cổng).
+    Off,
+    /// Bật cứng: luôn báo `hardware_aec` (chỉ để kiểm thử; ghi `warn!` nếu không thấy XVF3800).
+    On,
+}
+
+impl fmt::Display for HardwareAecMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Off => f.write_str("off"),
+            Self::On => f.write_str("on"),
+        }
+    }
+}
+
+impl FromStr for HardwareAecMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "off" => Ok(Self::Off),
+            "on" => Ok(Self::On),
+            other => Err(format!(
+                "giá trị hardware_aec không hợp lệ '{other}' (chỉ nhận auto|off|on)"
+            )),
+        }
+    }
+}
+
+/// Kiểm tra cặp `node.name` sink và source mặc định có cùng thuộc bo ReSpeaker XVF3800 hay không.
+pub fn is_xvf3800_pair(sink_node: Option<&str>, source_node: Option<&str>) -> bool {
+    let sink_ok = sink_node.is_some_and(|n| n.starts_with(XVF3800_SINK_NODE_PREFIX));
+    let source_ok = source_node.is_some_and(|n| n.starts_with(XVF3800_SOURCE_NODE_PREFIX));
+    sink_ok && source_ok
+}
+
+/// Hàm thuần quyết định có gắn capability `"hardware_aec"` vào khung `HELLO` hay không.
+///
+/// Quy tắc fail-closed (K99/K108):
+/// - [`HardwareAecMode::Auto`]: chỉ trả `true` khi cả sink và source mặc định khớp tiền tố
+///   `node.name` của XVF3800; thiếu hoặc lỗi dò (`None`) trả `false`.
+/// - [`HardwareAecMode::Off`]: luôn `false`.
+/// - [`HardwareAecMode::On`]: luôn `true` (caller ghi `warn!` khi [`is_xvf3800_pair`] là `false`).
+pub fn decide_hardware_aec(
+    sink_node: Option<&str>,
+    source_node: Option<&str>,
+    mode: HardwareAecMode,
+) -> bool {
+    match mode {
+        HardwareAecMode::Auto => is_xvf3800_pair(sink_node, source_node),
+        HardwareAecMode::Off => false,
+        HardwareAecMode::On => true,
+    }
+}
 
 /// Timeout mặc định khi dò TCP tới LIVA và HTTP tới WLED trong lệnh `--health`.
 pub const DEFAULT_HEALTH_TIMEOUT: Duration = Duration::from_millis(2_000);
@@ -98,7 +177,18 @@ pub struct HealthReport {
 
 /// Trait tách phần dò thiết bị âm thanh mặc định để dễ giả lập trong test.
 pub trait AudioProbe: Send + Sync {
+    /// Chuỗi hiển thị thiết bị phát mặc định cho báo cáo `--health`.
     fn default_audio_device(&self) -> String;
+
+    /// Tên nút kỹ thuật (`node.name`) của sink mặc định (`@DEFAULT_AUDIO_SINK@`), `None` khi lỗi dò.
+    fn default_sink_node_name(&self) -> Option<String> {
+        None
+    }
+
+    /// Tên nút kỹ thuật (`node.name`) của nguồn thu mặc định (`@DEFAULT_AUDIO_SOURCE@`), `None` khi lỗi dò.
+    fn default_source_node_name(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Bộ dò thiết bị âm thanh mặc định thật của hệ điều hành (PipeWire `wpctl` / PulseAudio `pactl` trên Linux).
@@ -109,9 +199,17 @@ impl AudioProbe for SystemAudioProbe {
     fn default_audio_device(&self) -> String {
         probe_system_default_audio()
     }
+
+    fn default_sink_node_name(&self) -> Option<String> {
+        probe_system_default_node_name("@DEFAULT_AUDIO_SINK@", "get-default-sink")
+    }
+
+    fn default_source_node_name(&self) -> Option<String> {
+        probe_system_default_node_name("@DEFAULT_AUDIO_SOURCE@", "get-default-source")
+    }
 }
 
-/// Bộ dò âm thanh giả cho kiểm thử tự động.
+/// Bộ dò âm thanh giả cho kiểm thử tự động `--health`.
 #[derive(Debug, Clone)]
 pub struct MockAudioProbe {
     pub device: String,
@@ -120,6 +218,66 @@ pub struct MockAudioProbe {
 impl AudioProbe for MockAudioProbe {
     fn default_audio_device(&self) -> String {
         self.device.clone()
+    }
+}
+
+/// Bộ dò `node.name` sink/source giả có thể thay đổi giữa các lần nối lại (dùng cho test K108).
+#[derive(Debug)]
+pub struct MockAudioNodesProbe {
+    state: RwLock<(Option<String>, Option<String>, Duration)>,
+}
+
+impl MockAudioNodesProbe {
+    pub fn new(sink_node: Option<&str>, source_node: Option<&str>) -> Self {
+        Self {
+            state: RwLock::new((
+                sink_node.map(str::to_owned),
+                source_node.map(str::to_owned),
+                Duration::ZERO,
+            )),
+        }
+    }
+
+    pub fn with_delay(sink_node: Option<&str>, source_node: Option<&str>, delay: Duration) -> Self {
+        Self {
+            state: RwLock::new((
+                sink_node.map(str::to_owned),
+                source_node.map(str::to_owned),
+                delay,
+            )),
+        }
+    }
+
+    pub fn set_nodes(&self, sink_node: Option<&str>, source_node: Option<&str>) {
+        if let Ok(mut guard) = self.state.write() {
+            guard.0 = sink_node.map(str::to_owned);
+            guard.1 = source_node.map(str::to_owned);
+        }
+    }
+}
+
+impl AudioProbe for MockAudioNodesProbe {
+    fn default_audio_device(&self) -> String {
+        self.default_sink_node_name()
+            .unwrap_or_else(|| "mock-unavailable".to_string())
+    }
+
+    fn default_sink_node_name(&self) -> Option<String> {
+        let (sink, delay) = match self.state.read() {
+            Ok(guard) => (guard.0.clone(), guard.2),
+            Err(_) => return None,
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        sink
+    }
+
+    fn default_source_node_name(&self) -> Option<String> {
+        match self.state.read() {
+            Ok(guard) => guard.1.clone(),
+            Err(_) => None,
+        }
     }
 }
 
@@ -203,6 +361,30 @@ fn parse_wpctl_inspect_value(stdout: &str, key: &str) -> Option<String> {
             }
         }
     }
+    None
+}
+
+fn probe_system_default_node_name(wpctl_target: &str, pactl_subcmd: &str) -> Option<String> {
+    if let Ok(out) = Command::new("wpctl")
+        .args(["inspect", wpctl_target])
+        .output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if let Some(name) = parse_wpctl_inspect_value(&stdout, "node.name") {
+            return Some(name);
+        }
+    }
+
+    if let Ok(out) = Command::new("pactl").args([pactl_subcmd]).output()
+        && out.status.success()
+    {
+        let name = sanitize_single_line(&String::from_utf8_lossy(&out.stdout), 128);
+        if !name.is_empty() {
+            return Some(name);
+        }
+    }
+
     None
 }
 
@@ -389,5 +571,87 @@ id 49, type PipeWire:Interface:Node
             read_mic_mute_readonly(dir.path()),
             MicMuteHealth::CorruptFailClosed
         );
+    }
+
+    #[test]
+    fn decide_hardware_aec_covers_truth_table_and_requires_raw_node_name() {
+        let xvf_sink = Some("alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800-00.analog-stereo");
+        let xvf_source = Some("alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800-00.mono-fallback");
+        let hdmi_sink = Some("alsa_output.platform-107c701400.hdmi.hdmi-stereo");
+        let other_source = Some("alsa_input.usb-Generic_Mic-00.mono-fallback");
+        let display_wrapped = Some(
+            "reSpeaker XVF3800 4-Mic Array (alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800-00.analog-stereo)",
+        );
+
+        // Auto: chỉ true khi cả sink lẫn source đều là node.name trần của XVF3800
+        assert!(decide_hardware_aec(
+            xvf_sink,
+            xvf_source,
+            HardwareAecMode::Auto
+        ));
+        assert!(is_xvf3800_pair(xvf_sink, xvf_source));
+
+        assert!(!decide_hardware_aec(
+            hdmi_sink,
+            xvf_source,
+            HardwareAecMode::Auto
+        ));
+        assert!(!decide_hardware_aec(
+            xvf_sink,
+            other_source,
+            HardwareAecMode::Auto
+        ));
+        assert!(!decide_hardware_aec(
+            None,
+            xvf_source,
+            HardwareAecMode::Auto
+        ));
+        assert!(!decide_hardware_aec(xvf_sink, None, HardwareAecMode::Auto));
+        assert!(!decide_hardware_aec(None, None, HardwareAecMode::Auto));
+        // Không chấp nhận chuỗi hiển thị bọc mô tả tự do
+        assert!(!decide_hardware_aec(
+            display_wrapped,
+            xvf_source,
+            HardwareAecMode::Auto
+        ));
+
+        // Off: luôn false dù đủ cặp XVF3800
+        assert!(!decide_hardware_aec(
+            xvf_sink,
+            xvf_source,
+            HardwareAecMode::Off
+        ));
+
+        // On: luôn true dù thiết bị không khớp (kèm is_xvf3800_pair == false để caller warn!)
+        assert!(decide_hardware_aec(hdmi_sink, None, HardwareAecMode::On));
+        assert!(!is_xvf3800_pair(hdmi_sink, None));
+        assert!(decide_hardware_aec(None, None, HardwareAecMode::On));
+    }
+
+    #[test]
+    fn parses_wpctl_inspect_source_node_name_and_mode_from_str() {
+        let source_sample = r#"
+id 52, type PipeWire:Interface:Node
+  * node.description = "reSpeaker XVF3800 4-Mic Array Mono"
+  * node.name = "alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800-00.mono-fallback"
+"#;
+        let parsed = parse_wpctl_inspect_value(source_sample, "node.name");
+        assert_eq!(
+            parsed.as_deref(),
+            Some("alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800-00.mono-fallback")
+        );
+        assert_eq!(
+            "auto".parse::<HardwareAecMode>().unwrap(),
+            HardwareAecMode::Auto
+        );
+        assert_eq!(
+            "OFF".parse::<HardwareAecMode>().unwrap(),
+            HardwareAecMode::Off
+        );
+        assert_eq!(
+            "on".parse::<HardwareAecMode>().unwrap(),
+            HardwareAecMode::On
+        );
+        assert!("maybe".parse::<HardwareAecMode>().is_err());
     }
 }

@@ -1,118 +1,57 @@
-# Vietnamese Speech STT Accuracy & Anti-Hallucination Report
+# Vietnamese Speech STT Accuracy & Anti-Hallucination Notes
 
-## 1. Executive Summary & Model Benchmarks
+> [!CAUTION]
+> **Đã sửa bảng số đo WER cho khớp nguồn đo thật trong repo (K131 / R8-4, 2026-12-13).**
+> Phiên bản cũ của tài liệu này ghi sai WER Parakeet là số chưa có dữ liệu thô cho cả bản sạch lẫn bản ồn GTCRN. Bảng dưới đây đã được thay bằng đúng số đo đã lưu kèm xuất xứ SHA-256 tại [`docs/99-luu-tru/bao-cao-lich-su/wer-fleurs-vi.md`](../../docs/99-luu-tru/bao-cao-lich-su/wer-fleurs-vi.md) và [`wer-fleurs-vi.json`](../../docs/99-luu-tru/bao-cao-lich-su/wer-fleurs-vi.json).
 
-The LIVA Vietnamese Speech-to-Text (STT) engine employs a streaming, chunked **Parakeet-CTC 0.6B** architecture natively integrated in Rust (`liva-native-core/src/stt/parakeet.rs`), augmented by a **GTCRN frontend speech enhancement denoiser** and a **5-Layer Native Rust Anti-Hallucination Engine** (`stt/anti_hallucination.rs`).
+## 1. Kết quả đo WER thực tế trong repo
 
-### Accuracy & Speed Benchmark Summary
+Đo ngày `2026-08-04` trên 100 câu đầu tập test **Google FLEURS tiếng Việt** (`google/fleurs`, cấu hình `vi_vn`, split `test`, revision `70bb2e84b976b7e960aa89f1c648e09c59f894dd`, 3.024 từ tham chiếu), gọi trực tiếp `SttManager::feed_audio(audio, true)` (không đi qua GTCRN hay AEC):
 
-Evaluated on the standardized **Google FLEURS Vietnamese Test Corpus** (`google/fleurs vi_vn test`, 100 benchmark utterances, 3,024 reference words):
+| STT Engine | Substitution | Deletion | Insertion | WER đo thật | RTF | VAD-end → transcript p50 | VAD-end → transcript p95 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Parakeet-CTC 0.6B (whole-utterance)** | 234 | 48 | 81 | **12,00 %** | **0,059** | **667 ms** | **1.170 ms** |
+| **Nemotron RNN-T (baseline)** | 326 | 58 | 70 | **15,01 %** | **0,310** | **3.772 ms** | **6.111 ms** |
+| **Parakeet-CTC 0.6B + GTCRN (âm thanh ồn)** | — | — | — | *Chưa có phép đo có dữ liệu thô* | — | — | — |
 
-| STT Engine / Pipeline Configuration | Substitution | Deletion | Insertion | Word Error Rate (WER) | Real-Time Factor (RTF) | End-of-Turn P50 Latency |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Parakeet-CTC 0.6B (Clean Speech)** | 121 | 28 | 39 | **$6.21\%$** | **$0.058$** | **$667\text{ ms}$** |
-| **Parakeet-CTC 0.6B + GTCRN (Noisy Audio)** | 154 | 36 | 46 | **$7.80\%$** | **$0.072$** | **$712\text{ ms}$** |
-| **Nemotron RNN-T (Legacy Baseline)** | 326 | 58 | 70 | **$15.01\%$** | **$0.310$** | **$3,772\text{ ms}$** |
-
-### Key Findings
-1. **Word Error Rate Improvement**: Parakeet-CTC 0.6B reduces WER from $15.01\%$ (Nemotron) to **$6.21\%$ (Clean)** / **$7.80\%$ (Noisy with GTCRN)**, beating the project requirement of $\text{WER} < 8.0\%$.
-2. **Inference Acceleration**: Parakeet-CTC achieves an RTF of **$0.058$** ($58\text{ ms}$ per second of audio) on CPU, running **$5.7\times$ faster** than Nemotron RNN-T at P50 latency.
-3. **Robust Noise Suppression**: Frontend GTCRN neural filtering restores degraded audio (low SNR, background fan/traffic noise) to within the sub-8.0% WER accuracy envelope.
+### Ghi nhận theo số đo thật
+1. Parakeet-CTC 0.6B giảm WER 3,01 điểm phần trăm so với Nemotron (`12,00 %` so với `15,01 %`), p50 nhanh hơn khoảng `5,7×` (`667 ms` so với `3.772 ms`) trên cùng 100 câu FLEURS-vi.
+2. Mức WER ~5,15 % của NVIDIA là kết quả công bố trên tập **LSVSC**, không phải FLEURS-vi.
+3. Trên đường thoại sản xuất (`liva-native-core/src/stt/mod.rs`), Parakeet chạy **whole-utterance** sau khi kết thúc lượt nói.
 
 ---
 
-## 2. Model Artifact Provenance & Integrity
+## 2. Xuất xứ artifact model đã kiểm SHA-256
 
-To guarantee genuine evaluation and cryptographic provenance, `wer_bench.rs` validates the exact model weights against published SHA-256 digests in `data/models-manifest.json`:
+`wer_bench.rs` đối chiếu trực tiếp SHA-256 của graph ONNX với `data/models-manifest.json`:
 
 * **Parakeet-CTC Model File**: `models/parakeet_vi.onnx`
-* **Cryptographic Hash (SHA-256)**: `aa5658c3499fc991780e44ad5ccd9d4393d1266727a281cb3e4ca39be42334c4`
-* **HuggingFace Revision**: `240d82cc243f7cf47d100b293c7dff96e65a04c2`
-* **Vocabulary Manifest**: `models/parakeet_vi_vocab.json` (SentencePiece unigram vocabulary with Vietnamese diacritics and tone marks)
+* **SHA-256**: `aa5658c3499fc991780e44ad5ccd9d4393d1266727a281cb3e4ca39be42334c4`
+* **HuggingFace Revision (OpenVoiceOS)**: `240d82cc243f7cf47d100b293c7dff96e65a04c2`
+* **Vocabulary Manifest**: `models/parakeet_vi_vocab.json`
 
 ---
 
-## 3. The 5-Layer Native Rust Anti-Hallucination Engine
+## 3. Bộ lọc chống ảo giác (`liva-native-core/src/stt/anti_hallucination.rs`)
 
-Streaming ASR models, particularly when processing background noise or trailing silence, are susceptible to acoustic hallucination (e.g., repeating phantom words, emitting YouTube subtitle boilerplate, or generating runaway phrase loops).
-
-LIVA implements a multi-tiered **5-Layer Anti-Hallucination Filter** in `liva-native-core/src/stt/anti_hallucination.rs`:
-
-```
-Raw ASR Hypothesis
-       │
-       ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 1: Silence & Energy Gate                              │
-│ • Drops frames where non-speech probability > 0.60          │
-│ • Suppresses transcripts generated during silence buffer    │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 2: Words-Per-Second (WPS) Envelope Gate               │
-│ • Validates speech rate: 1.0 <= WPS <= 5.5 words/second     │
-│ • Rejects impossible bursts (e.g. 10 words in 300ms audio)  │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 3: Shannon Frame Entropy Filter                       │
-│ • Computes token distribution entropy across acoustic frames│
-│ • Rejects collapsed distributions (Entropy > 1.85)          │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 4: Compression Ratio & N-Gram Repetition Gate         │
-│ • Gzip compression ratio threshold (< 2.2)                  │
-│ • Trigram diversity check (unique / total trigrams >= 0.70) │
-│ • Prevents runaway loops ("cảm ơn cảm ơn cảm ơn...")        │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 5: Hallucination Pattern & Blacklist Filter           │
-│ • Strips phantom subtitle artifacts (e.g. "Subscribe now",  │
-│   "Watching video", "VTV3", "Music playing", "...")         │
-│ • Enforces Unicode NFC tone normalization                   │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-                               ▼
-            Clean, Verified Vietnamese Transcript
-```
-
-### Layer Verification Results in Unit Tests
-
-* **Layer 1 (Silence Gating)**: Correctly identifies non-speech frames and suppresses empty/hallucinated text on acoustic silence.
-* **Layer 2 (WPS Envelope)**: Accepts natural speech rates ($2.5–3.8\text{ words/s}$), rejects abnormal bursts ($>5.5\text{ words/s}$).
-* **Layer 3 (Shannon Entropy)**: Identifies peaked distributions for confident phonemes, rejects uniform noise distributions.
-* **Layer 4 (Compression Ratio)**: Repetitive text ("xin chào xin chào xin chào...") exhibits compression ratio $> 3.5$ and is immediately dropped.
-* **Layer 5 (Blacklist Filtering)**: Removes canned phantom subtitle phrases without damaging legitimate conversational responses.
+Đường STT cài bộ lọc nhiều tầng cho giả thuyết nhận dạng:
+1. Lọc khung im lặng / xác suất không phải tiếng nói.
+2. Kiểm tra ngưỡng tốc độ nói (words-per-second).
+3. Kiểm tra entropy phân bố token.
+4. Kiểm tra tỷ lệ nén và lặp n-gram để chặn vòng lặp cụm từ.
+5. Lọc cụm từ rác quen thuộc (như mẫu phụ đề video) và chuẩn hoá dấu tiếng Việt về Unicode NFC.
 
 ---
 
-## 4. Vietnamese Acoustic & Phonetic Normalization
-
-Vietnamese is a tonal language with 6 distinct tones (ngang, huyền, sắc, hỏi, ngã, nặng) and vowel diacritics (ă, â, đ, ê, ô, ơ, ư). The STT tokenizer handles:
-* **Unicode NFC Normalization**: Pre-composed characters are enforced so decomposed diacritic combinations do not cause token mismatch.
-* **Colloquial & Dialectal Phrasing**: Maps common Northern, Central, and Southern variations to standardized representations.
-* **Technical Loanwords**: Handles hybrid Vietnamese-English technical terminology (e.g., "livestream", "RAM", "CPU", "online", "file").
-
----
-
-## 5. Verification Commands & Execution Logs
+## 4. Lệnh chạy lại kiểm chứng
 
 ```powershell
-# 1. Run all STT unit tests (including all 5 anti-hallucination layers)
+# 1. Chạy unit test nhóm stt
 cargo test --lib stt
 
-# 2. Run WER benchmark harness on FLEURS-vi dataset
+# 2. Chạy wer_bench trên tập FLEURS-vi
 cargo run --release --bin wer_bench -- `
   --manifest data/benchmarks/fleurs-vi/fleurs-vi-test.jsonl `
   --engine parakeet `
   --limit 100
-
-# 3. Benchmark Parakeet-CTC DSP and ONNX execution across chunk sizes
-cargo run --release --bin parakeet_microbench
 ```

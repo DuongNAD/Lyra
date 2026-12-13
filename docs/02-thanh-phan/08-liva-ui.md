@@ -1,8 +1,8 @@
 ---
 title: "Thành phần liva-ui: giao diện Vue 3"
-updated: 2026-12-05
+updated: 2026-12-08
 commit: cbd1020
-stale-ok: b686f253
+stale-ok: b60d4d1e
 status: living
 covers:
   - liva-ui/package.json
@@ -210,6 +210,13 @@ npx vue-tsc --noEmit -p tsconfig.app.json
 ```
 
 `test:coverage` áp ngưỡng độ phủ toàn cục và ngưỡng riêng cho một số file (`liva-ui/vitest.config.ts:40`); `src/main.ts` và `src/App.vue` bị loại khỏi phép đo. Số đo độ phủ hiện tại ở [Kiểm thử và CI](../03-phat-trien-van-hanh/04-kiem-thu-va-ci.md).
+
+**Đo từng khung hình trang Cốc từ bên ngoài (`scripts/cup-frame-trace.mjs`, K128).** Chế độ `?fps=1&fpswin=` (`liva-ui/src/cup/cupFpsMonitor.ts#installCupFpsMonitorIfEnabled`, `liva-ui/src/cup/cupFpsWindow.ts#CupFpsWindowRecorder`) đọc `FPS_METRICS` gộp mỗi giây từ worker nên không thấy từng khung lỡ. Để đo nhịp từng khung hình thật sự hiện lên màn hình mà không sửa mã avatar hay `CupApp.vue`, dùng Chrome DevTools Trace qua `scripts/cup-frame-trace.mjs` (module tách số liệu thuần ở `scripts/lib/cup-frame-trace-parser.mjs#analyzeChromeTrace`, unit test `node --test scripts/cup-frame-trace.test.mjs`):
+
+- **Sự kiện khung chọn:** ưu tiên `Display::FrameDisplayed` (mốc presentation feedback của `viz::Display`, hỗ trợ `OffscreenCanvas` trong Worker và độc lập OS; dự phòng `Graphics.Pipeline.DrawAndSwap` và `Display::DrawAndSwap`). Thời gian bận GPU mỗi khung lấy từ tiến trình GPU (`CrGpuMain`, hợp khoảng chống đếm trùng) và luôn là số gần đúng.
+- **Kiểm bộ đo tổng hợp (25 FPS, bỏ 1/10 khung, yêu cầu 10 % ± 1 %):** `node scripts/cup-frame-trace.mjs --synthetic --seconds 20`.
+- **Đo cục bộ `liva-ui/dist` (mặc định 180 giây, đối chiếu `?fps=1&fpswin=`):** `node scripts/cup-frame-trace.mjs --seconds 180 --hz 50 --vrm <đường-dẫn-Liva.vrm>`.
+- **Đo trên Raspberry Pi 5 qua đường hầm SSH (chạy một lần, không sửa `deploy/cup/kiosk-autostart.sh`):** trên Pi chỉ mở cổng gỡ lỗi loopback một lần khi đo (`LIVA_CUP_REMOTE_DEBUG_PORT=9222 /usr/local/bin/liva-cup-kiosk` — mặc định biến này rỗng và cổng tắt, hoặc chạy tay `chromium --ozone-platform=wayland --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 http://127.0.0.1:9444/cup.html?profile=pi&fps=1&fpswin=180`), trên máy đo mở đường hầm `ssh -N -L 9222:127.0.0.1:9222 <user>@<pi-ip>`, rồi chạy `node scripts/cup-frame-trace.mjs --cdp http://127.0.0.1:9222 --seconds 180 --hz 50` (script từ chối mọi `--cdp` ngoài loopback và không đóng Chromium của Pi khi kết thúc).
 
 ## 8. Hạn chế đã biết
 
