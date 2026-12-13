@@ -62,19 +62,24 @@ fn saved_profile_location() -> Option<String> {
     non_empty(value.get("location").and_then(serde_json::Value::as_str))
 }
 
-fn geolocation_enabled() -> bool {
-    if let Ok(raw) = std::env::var("LIVA_GEOLOCATION_ENABLED") {
+fn geolocation_enabled_from_config(raw_env: Option<&str>, config_json: Option<&str>) -> bool {
+    if let Some(raw) = raw_env {
         return matches!(
             raw.trim().to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"
         );
     }
 
-    std::fs::read_to_string(crate::config_file_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    config_json
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
         .and_then(|config| config.get("system")?.get("geolocationEnabled")?.as_bool())
         .unwrap_or(false)
+}
+
+fn geolocation_enabled() -> bool {
+    let raw_env = std::env::var("LIVA_GEOLOCATION_ENABLED").ok();
+    let config_raw = std::fs::read_to_string(crate::config_file_path()).ok();
+    geolocation_enabled_from_config(raw_env.as_deref(), config_raw.as_deref())
 }
 
 fn cached_location() -> Option<String> {
@@ -178,6 +183,36 @@ mod tests {
         .unwrap();
 
         assert_eq!(location, "Hanoi, Vietnam");
+    }
+
+    #[test]
+    fn k131_geolocation_mac_dinh_tat_opt_in_va_env_thang_cau_hinh() {
+        assert!(!geolocation_enabled_from_config(None, None));
+        assert!(!geolocation_enabled_from_config(None, Some("{}")));
+        assert!(geolocation_enabled_from_config(
+            None,
+            Some(r#"{"system":{"geolocationEnabled":true}}"#)
+        ));
+        assert!(geolocation_enabled_from_config(
+            Some("1"),
+            Some(r#"{"system":{"geolocationEnabled":false}}"#)
+        ));
+        assert!(!geolocation_enabled_from_config(
+            Some("0"),
+            Some(r#"{"system":{"geolocationEnabled":true}}"#)
+        ));
+
+        let repo_cfg_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data/liva-config.json");
+        let raw = std::fs::read_to_string(&repo_cfg_path).expect("đọc data/liva-config.json");
+        assert!(
+            !geolocation_enabled_from_config(None, Some(&raw)),
+            "data/liva-config.json mặc định phải giữ geolocation ở trạng thái tắt (opt-in)"
+        );
+
+        let err = choose_known_location(None, None, false, Some("Hanoi, Vietnam"))
+            .expect_err("khi geolocation tắt phải từ chối tra IP/cache");
+        assert!(err.contains("định vị IP đang tắt"), "unexpected err: {err}");
     }
 
     #[tokio::test]
