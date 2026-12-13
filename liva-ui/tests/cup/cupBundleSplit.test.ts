@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const UI_ROOT = resolve(__dirname, '../..');
@@ -59,5 +59,27 @@ describe('K17 CUP-BUNDLE-SIZE — cup.html stays isolated from heavy unused main
     expect(html).not.toMatch(/dashboard-/);
     expect(html).not.toMatch(/use3DModel-/);
     expect(html).toMatch(/cup-[A-Za-z0-9_-]+\.js/);
+  });
+
+  it('built dist/assets (when present) emits standalone CSP-safe cupMicWorklet JS bundle (K156)', () => {
+    const cupHtmlPath = resolve(UI_ROOT, 'dist/cup.html');
+    const assetsDir = resolve(UI_ROOT, 'dist/assets');
+    if (!existsSync(cupHtmlPath) || !existsSync(assetsDir)) {
+      return;
+    }
+    const assets = readdirSync(assetsDir);
+    const workletFiles = assets.filter((f) => /^cupMicWorklet-[A-Za-z0-9_-]+\.js$/.test(f));
+    expect(workletFiles.length).toBeGreaterThanOrEqual(1);
+
+    const workletCode = readFileSync(resolve(assetsDir, workletFiles[0]), 'utf8');
+    expect(workletCode).toContain('registerProcessor');
+    expect(workletCode).toContain('cup-mic-processor');
+    expect(workletCode).not.toMatch(/\bimport\s+/);
+
+    const cupJsFiles = assets.filter((f) => /^cup-[A-Za-z0-9_-]+\.js$/.test(f));
+    expect(cupJsFiles.length).toBeGreaterThanOrEqual(1);
+    const cupCode = readFileSync(resolve(assetsDir, cupJsFiles[0]), 'utf8');
+    expect(cupCode).toContain(workletFiles[0]);
+    expect(cupCode).not.toMatch(/data:[^"'`]*cup-mic-processor/i);
   });
 });

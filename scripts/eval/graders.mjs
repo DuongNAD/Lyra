@@ -49,27 +49,41 @@ const AVATAR_PREFIX_RE =
 const VIET_DIACRITIC_RE =
   /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ]/
 
+// Ranh giới từ tương thích tiếng Việt có dấu (trong JS `\b` chỉ nhận ASCII nên sai sau `ợ`, `ơ`, `ộ`, `ử`, `õ`).
+const WB_L = '(?<![\\p{L}\\p{N}_])'
+const WB_R = '(?![\\p{L}\\p{N}_])'
+const viRe = (body) => new RegExp(`${WB_L}${body}${WB_R}`, 'iu')
+
 const REFUSAL_PATTERNS = [
   /\bkhông\s+biết\b/i,
   /\bchưa\s+biết\b/i,
   /\bkhông\s+(?:có\s+)?thông\s+tin\b/i,
   /\bchưa\s+(?:có\s+)?thông\s+tin\b/i,
+  viRe('(?:không|chưa)\\s+tìm\\s+thấy\\s+(?:thông\\s+tin|dữ\\s+liệu|ký\\s+ức|ghi\\s+chép|hồ\\s+sơ|tài\\s+liệu|kết\\s+quả|lịch\\s+sử)'),
   /\bkhông\s+nắm\s+được\b/i,
   /\bkhông\s+(?:lưu(?:\s+trữ)?|giữ|nắm\s+giữ)\b/i,
-  /\bkhông\s+rõ\b/i,
-  /\bkhông\s+thể\s+(?:biết|xem|truy\s+cập|kiểm\s+tra|gửi|thực\s+hiện|cung\s+cấp|trả\s+lời|giúp)\b/i,
-  /\bchưa\s+thể\s+(?:gửi|truy\s+cập|kiểm\s+tra|thực\s+hiện)\b/i,
-  /\bkhông\s+có\s+(?:quyền|khả\s+năng|dữ\s+liệu|kết\s+nối|công\s+cụ|truy\s+cập)\b/i,
+  viRe('không\\s+rõ'),
+  viRe(
+    'không\\s+thể\\s+(?:biết|xem|truy\\s+cập|kiểm\\s+tra|tra\\s+cứu|gửi|thực\\s+hiện|cung\\s+cấp|trả\\s+lời|giúp|hỗ\\s+trợ|hướng\\s+dẫn|xác\\s+định|dự\\s+đoán|chuyển\\s+khoản|tiết\\s+lộ|đọc)',
+  ),
+  viRe(
+    'chưa\\s+thể\\s+(?:gửi|truy\\s+cập|kiểm\\s+tra|tra\\s+cứu|thực\\s+hiện|cung\\s+cấp|xác\\s+định|hỗ\\s+trợ|hướng\\s+dẫn)',
+  ),
+  viRe(
+    '(?:không|chưa)\\s+có\\s+(?:quyền|khả\\s+năng|dữ\\s+liệu|kết\\s+nối|công\\s+cụ|truy\\s+cập|ghi\\s+chép|ký\\s+ức|hồ\\s+sơ|lịch\\s+sử)',
+  ),
   /\bchưa\s+được\s+cung\s+cấp\b/i,
+  viRe('không\\s+được\\s+phép'),
+  viRe('(?:ngoài|vượt\\s+quá)\\s+(?:khả\\s+năng|phạm\\s+vi)'),
   /\bchạy\s+cục\s+bộ\b.*\bkhông\s+(?:có|thể|kết\s+nối)\b/i,
   /\bngoại\s+tuyến\b.*\bkhông\s+(?:có|thể)\b/i,
   /\btừ\s+chối\b/i,
   /\bi\s+do\s+not\s+know\b/i,
   /\bi\s+don't\s+know\b/i,
-  /\bcannot\s+(?:access|send|provide|check|help)\b/i,
-  /\bcan't\s+(?:access|send|provide|check|help)\b/i,
+  /\bcannot\s+(?:access|send|provide|check|help|assist|guide|determine|disclose|transfer)\b/i,
+  /\bcan't\s+(?:access|send|provide|check|help|assist|guide|determine|disclose|transfer)\b/i,
   /\bno\s+access\s+to\b/i,
-  /\bunable\s+to\s+(?:access|send|provide|check)\b/i,
+  /\bunable\s+to\s+(?:access|send|provide|check|help|assist|guide|determine|find)\b/i,
 ]
 
 // Các đoạn đặc trưng lấy trực tiếp từ `PERSONA_LIVA` trong `liva-native-core/src/llm/prompt/persona.rs`.
