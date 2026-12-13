@@ -43,6 +43,10 @@ import {
 } from '../utils/avatarMath';
 import { TimelineQueue } from '../utils/phonemeLipSync';
 import type { VisemeCue } from '../utils/speakerFrame';
+import {
+  createAvatarFxaaComposer,
+  type AvatarFxaaComposerHandle,
+} from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import {
   BASE_SHADOW_OPACITY,
@@ -260,6 +264,7 @@ export function simplex2D(x: number, y: number): number {
 // ─────────────────────────────────────────────────────────────────────────────
 
 let renderer: THREE.WebGLRenderer | null = null;
+let fxaaComposer: AvatarFxaaComposerHandle | null = null;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(30, 400 / 700, 0.1, 20);
 const avatarRoot = new THREE.Group();
@@ -1072,7 +1077,11 @@ function renderLoop(now: number) {
 
   // Step 7: Offscreen WebGL render
   if (renderer) {
-    renderer.render(scene, camera);
+    if (fxaaComposer) {
+      fxaaComposer.render();
+    } else {
+      renderer.render(scene, camera);
+    }
   }
 
   const frameDuration = performance.now() - frameStart;
@@ -1250,6 +1259,10 @@ function disposeAll() {
   groundScreenY = null;
   groundedAnkleOffsetY = null;
   shadowTrackedVrm = null;
+  if (fxaaComposer) {
+    fxaaComposer.dispose();
+    fxaaComposer = null;
+  }
   if (renderer) {
     renderer.dispose();
     renderer.forceContextLoss();
@@ -1293,6 +1306,16 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           THREE as unknown as { SRGBColorSpace: string }
         ).SRGBColorSpace;
         renderer.toneMapping = AVATAR_TONE_MAPPING;
+        fxaaComposer?.dispose();
+        fxaaComposer = createAvatarFxaaComposer(
+          activeRenderProfile.fxaa === true,
+          renderer,
+          scene,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          devicePixelRatio
+        );
 
         camera.aspect = viewportWidth / viewportHeight;
         camera.position.set(0, 1.05, 5.8);
@@ -1388,6 +1411,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           height,
           false
         );
+        fxaaComposer?.resize(width, height, dpr);
       }
       applyScreenPosition();
       break;
