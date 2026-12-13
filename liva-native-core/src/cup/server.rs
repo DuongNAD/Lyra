@@ -47,7 +47,9 @@ use crate::cup::announce::{
     CupAnnounceChannel, CupAnnounceConfig, CupAnnounceOutcome, sanitize_announcement_text,
     synthesize_tts_for_announce,
 };
-use crate::cup::audio::{CtrlFrame, CupAudioSession, CupSessionWriter, VoiceRouteController};
+use crate::cup::audio::{
+    CtrlFrame, CupAudioSession, CupSessionWriter, VoiceRouteController, log_cup_session_aec,
+};
 use crate::cup::mcp::{BodyLinkMcpClient, CUP_MCP_CAPABILITY, CUP_MCP_SERVER_NAME};
 use crate::cup::store::{CupTrustStore, PairedDeviceEntry};
 use crate::cup::win_net::{
@@ -2608,6 +2610,7 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
             )
             .await;
             let aec_flag = sess.has_aec();
+            log_cup_session_aec(&peer.device_id, session_id, sess.aec_mode());
             let mut active = shared.active_session.lock().expect("active mutex");
             if let Some(curr) = active.as_mut()
                 && curr.session_id == session_id

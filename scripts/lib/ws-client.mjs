@@ -1,5 +1,5 @@
-// Client WebSocket tối giản cho các bộ kiểm chứng đầu-cuối (e2e-gateway,
-// e2e-memory). Tách riêng để hai script không mang hai bản sao 100 dòng —
+// Client WebSocket tối giản cho các bộ kiểm chứng đầu-cuối còn chờ port (ví dụ
+// e2e-memory). Tách riêng để các script không mang nhiều bản sao 100 dòng —
 // bản sao là cách chắc chắn nhất để một bên được sửa còn bên kia thì không.
 //
 // Tự dựng bằng `node:net` để KHÔNG thêm dependency (`ws`) chỉ cho kiểm chứng.

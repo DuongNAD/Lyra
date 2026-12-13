@@ -5,7 +5,7 @@
 //! chuẩn hoá và tương quan id bằng `Value` dựng tay. Không cái nào chứng minh
 //! được rằng `Command::spawn` chạy, handshake đi qua pipe thật, stderr được
 //! drain nên server con không treo, và vòng đọc sống sót qua rác. Đúng khoảng
-//! trống mà `scripts/e2e-gateway.mjs` lấp cho tầng WebSocket.
+//! trống mà `scripts/e2e-gateway-ci.mjs` lấp cho tầng IPC stdin.
 //!
 //! Bia thử: `scripts/e2e-mcp-server.mjs` — nó CỐ TÌNH thô bạo (id kiểu số, dòng
 //! không phải JSON, notification không ai gọi, hồi âm về ngược thứ tự,
