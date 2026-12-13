@@ -11,6 +11,10 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm';
 import {
+  createBlinkReopenTracker,
+  type BlinkTelemetrySnapshot,
+} from '../utils/blinkReopenTracker';
+import {
   EMOTION_EXPRESSIONS,
   applyVrmaChannelsToVrm,
   blendVrmaExpressions,
@@ -113,6 +117,8 @@ export interface Use3DModelReturn {
   setAliveContactPreset?: (preset: ContactMaskPreset) => void;
   isHeadDrivenByClip?: () => boolean;
   getLightRig?: () => AvatarLightRig;
+  getBlinkTelemetry?: () => BlinkTelemetrySnapshot | null;
+  getLoadedClips?: () => AvatarClipState[];
   lookAtScreenPoint: (
     nx: number,
     ny: number,
@@ -395,6 +401,7 @@ export function use3DModel(
   const naturalBlink = createNaturalBlinkController({ rng: () => Math.random() }); // NOSONAR
   let currentAutoBlinkWeight = 0;
   let lastAutoBlinkWeight = 0;
+  let lastAppliedBlinkWeight = 0;
   let isBlinking = false;
   const springDtStepper = createSpringBoneDtStepper();
   let lastClipChangeVersion = 0;
@@ -427,6 +434,8 @@ export function use3DModel(
 
   // Idle animation state (K210 lớp "sống" cộng thêm)
   const aliveLayer = createAvatarAliveLayer();
+  const blinkTracker = createBlinkReopenTracker();
+  const loadedClipSet = new Set<AvatarClipState>();
   let aliveElapsed = 0;
   let manualContactPreset: ContactMaskPreset = 'none';
   const ALIVE_FADE_IN_S = 0.25;
@@ -815,8 +824,11 @@ export function use3DModel(
           // không làm gì mới là lựa chọn tệ hơn.
           VRMUtils.rotateVRM0(loadedVRM);
           naturalBlink.reset();
+          blinkTracker.reset();
+          loadedClipSet.clear();
           currentAutoBlinkWeight = 0;
           lastAutoBlinkWeight = 0;
+          lastAppliedBlinkWeight = 0;
           isBlinking = false;
           springDtStepper.resetClockForNewModel();
           lastClipChangeVersion = animation.getClipChangeVersion?.() ?? 0;
@@ -872,7 +884,10 @@ export function use3DModel(
     const loaded = Object.keys(result.clips) as AvatarClipState[];
     for (const state of loaded) {
       const clip = result.clips[state];
-      if (clip) animation.registerClip(state, clip);
+      if (clip) {
+        animation.registerClip(state, clip);
+        loadedClipSet.add(state);
+      }
     }
     return { loaded, failures: result.failures };
   }
@@ -1096,6 +1111,7 @@ export function use3DModel(
 
         // K212: Trộn kênh biểu cảm + lookAt của clip VRMA với cảm xúc hội thoại, lip-sync và nhịp chớp nền
         applyVrmaAuxChannels();
+        blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
 
         // Trạng thái viền sáng theo nghe / nghĩ / nói (no-op nếu model không có rim*)
         rimState.update(vrm.value.expressionManager, delta);
@@ -1341,6 +1357,7 @@ export function use3DModel(
       if (autoWeight > 0 || lastAutoBlinkWeight > 0) {
         em.setValue('blink', autoWeight);
       }
+      lastAppliedBlinkWeight = autoWeight;
     }
     lastAutoBlinkWeight = autoWeight;
   }
@@ -1385,6 +1402,7 @@ export function use3DModel(
     });
 
     applyVrmaChannelsToVrm(currentVrm as never, blended, lookAtDecision);
+    lastAppliedBlinkWeight = blended.weights.blink ?? 0;
     if (lookAtDecision.mode === 'clip' && currentVrm.lookAt?.applier) {
       currentVrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
     }
@@ -2054,6 +2072,8 @@ export function use3DModel(
     },
     isHeadDrivenByClip,
     getLightRig: () => avatarLightRig,
+    getBlinkTelemetry: () => blinkTracker.snapshot(),
+    getLoadedClips: () => Array.from(loadedClipSet),
     lookAtScreenPoint,
     getScreenPosition,
     getScreenBounds,
