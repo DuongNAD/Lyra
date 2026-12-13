@@ -729,7 +729,12 @@ export function computeAvatarArmRestPose(
   const includeFingers = options.includeFingers ?? true;
 
   const humanoid = vrm?.humanoid;
-  if (!vrm?.scene || !humanoid) {
+  if (
+    !vrm?.scene ||
+    !humanoid ||
+    typeof humanoid.getNormalizedBoneNode !== 'function' ||
+    typeof humanoid.getRawBoneNode !== 'function'
+  ) {
     return createDefaultAvatarArmRestPose(options);
   }
 
