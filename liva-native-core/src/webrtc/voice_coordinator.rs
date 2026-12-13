@@ -343,10 +343,12 @@ impl VoiceCoordinator {
 
         let voice_session_capture = self.voice_session.clone();
         let samples_vec = samples;
-        let (events, cleaned_samples) =
+        let mic_output =
             tokio::task::spawn_blocking(move || voice_session_capture.process_mic(samples_vec))
                 .await
                 .map_err(|e| format!("Audio pipeline task panicked: {e}"))??;
+        let events = mic_output.events;
+        let cleaned_samples = mic_output.speech_samples;
 
         if let Ok(mut gate) = self.wake_gate.lock() {
             if let Some((name, score)) = gate.check_streaming(&cleaned_samples) {
@@ -892,6 +894,16 @@ impl VoiceCoordinator {
     /// Inspect whether software AEC3 is enabled on this coordinator's session.
     pub fn has_aec(&self) -> bool {
         self.voice_session.has_aec()
+    }
+
+    /// Inspect whether GTCRN denoiser is enabled on this coordinator's session.
+    pub fn has_denoiser(&self) -> bool {
+        self.voice_session.has_denoiser()
+    }
+
+    /// Inspect whether GTCRN denoiser runs in VAD-only mode on this coordinator's session.
+    pub fn is_denoise_vad_only(&self) -> bool {
+        self.voice_session.is_denoise_vad_only()
     }
 
     /// Reset DSP states across session.
