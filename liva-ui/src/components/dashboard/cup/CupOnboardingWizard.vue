@@ -85,7 +85,7 @@ watch(
   },
 );
 
-const networkDiag = computed(() => diagnoseCupNetwork(props.status));
+const networkDiag = computed(() => diagnoseCupNetwork(props.status, t));
 const isStep1Done = computed(() => Boolean(props.status?.enabled));
 const isStep2Done = computed(() => networkDiag.value.canProceed && isStep1Done.value);
 const isPaired = computed(
