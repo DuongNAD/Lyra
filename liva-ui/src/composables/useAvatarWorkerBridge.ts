@@ -88,6 +88,7 @@ export type AvatarWorkerInbound =
   | { type: 'PLAY_GESTURE'; name: 'wave' | 'nod' | 'shake' }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_THINKING'; active: boolean }
+  | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'LOOK_AT'; yaw: number; pitch: number }
   | {
       type: 'LOOK_AT_SCREEN_POINT';
@@ -503,6 +504,7 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   error: Ref<string | null>;
 
   // Lifecycle & High-Resolution Clock Sync APIs
+  setListening: (active: boolean) => void;
   initBridge: (canvasEl?: HTMLCanvasElement | null, width?: number, height?: number) => boolean;
   syncClock: (clockOffset: number) => void;
   scheduleChunk: (startTimeSec: number, durationSec: number) => void;
@@ -1231,6 +1233,14 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'SET_THINKING', active });
   }
 
+  function setListening(active: boolean) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setListening?.(active));
+      return;
+    }
+    postToWorker({ type: 'SET_LISTENING', active });
+  }
+
   function lookAtScreenPoint(
     nx: number,
     ny: number,
@@ -1660,6 +1670,7 @@ export function useAvatarWorkerBridge(
     playGesture,
     setInspecting,
     setThinking,
+    setListening,
     lookAtScreenPoint,
     getScreenPosition,
     getScreenBounds,

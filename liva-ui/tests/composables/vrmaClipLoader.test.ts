@@ -11,6 +11,7 @@ import {
 } from "@pixiv/three-vrm-animation";
 import {
   CONTROLLED_BONES,
+  sampleHipsPosition,
   sampleRetargetedClip,
 } from "../../src/composables/mixamoRetarget";
 import {
@@ -81,39 +82,57 @@ describe("vrmaClipLoader", () => {
     ).toHaveLength(1);
   });
 
-  it("converts a synthetic THREE.AnimationClip keeping only CONTROLLED_BONES quaternion tracks", () => {
-    const vrm = createSyntheticVrm("1", false, [...CONTROLLED_BONES, "head", "neck"]);
+  it("converts a synthetic THREE.AnimationClip keeping CONTROLLED_BONES (incl. head/neck/fingers) and hipsPosition delta", () => {
+    const vrm = createSyntheticVrm("1", false, CONTROLLED_BONES);
     const syntheticClip = new THREE.AnimationClip("synth_wave", 2.0, [
       new THREE.QuaternionKeyframeTrack(
         "J_Bip_leftUpperArm.quaternion",
         [0, 1],
         [0, 0, 0, 1, 0, 0.5, 0, 0.8660254],
       ),
-      new THREE.VectorKeyframeTrack("J_Bip_hips.position", [0, 1], [0, 0.9, 0, 0, 1.0, 0]),
+      new THREE.VectorKeyframeTrack("J_Bip_hips.position", [0, 1], [0, 0.9, 0, 0.05, 0.85, -0.02]),
       new THREE.QuaternionKeyframeTrack("J_Bip_head.quaternion", [0], [0, 0.2, 0, 0.98]),
       new THREE.QuaternionKeyframeTrack("J_Bip_neck.quaternion", [0], [0, 0, 0, 1]),
+      new THREE.QuaternionKeyframeTrack("J_Bip_rightIndexProximal.quaternion", [0], [0, 0, 0.4, 0.9165]),
       new THREE.QuaternionKeyframeTrack("J_Bip_spine.quaternion", [0], [0, 0, 0, 1]),
+      new THREE.QuaternionKeyframeTrack("Unmapped_Bone.quaternion", [0], [0, 0, 0, 1]),
     ]);
 
     const retargeted = vrmAnimationClipToRetargetedClip(syntheticClip, vrm);
     expect(retargeted.name).toBe("synth_wave");
     expect(retargeted.duration).toBe(2.0);
-    expect(Object.keys(retargeted.tracks)).toEqual(["leftUpperArm", "spine"]);
-    expect(retargeted.tracks.leftUpperArm?.times).toEqual([0, 1]);
-
-    const headOnlyClip = new THREE.AnimationClip("head_only", 1.0, [
-      new THREE.QuaternionKeyframeTrack("J_Bip_head.quaternion", [0], [0, 0, 0, 1]),
+    expect(Object.keys(retargeted.tracks)).toEqual([
+      "leftUpperArm",
+      "head",
+      "neck",
+      "rightIndexProximal",
+      "spine",
     ]);
-    expect(() => vrmAnimationClipToRetargetedClip(headOnlyClip, vrm)).toThrow(
+    expect(retargeted.tracks.leftUpperArm?.times).toEqual([0, 1]);
+    expect(retargeted.hipsPosition).toBeDefined();
+    const hipsAt1 = sampleHipsPosition(retargeted, 1, false);
+    expect(hipsAt1?.[0]).toBeCloseTo(0.05, 5);
+    expect(hipsAt1?.[1]).toBeCloseTo(-0.05, 5);
+    expect(hipsAt1?.[2]).toBeCloseTo(-0.02, 5);
+
+    const unmappedOnlyClip = new THREE.AnimationClip("unmapped_only", 1.0, [
+      new THREE.QuaternionKeyframeTrack("Unmapped_Bone.quaternion", [0], [0, 0, 0, 1]),
+    ]);
+    expect(() => vrmAnimationClipToRetargetedClip(unmappedOnlyClip, vrm)).toThrow(
       /no mapped controlled humanoid quaternion tracks/i,
     );
   });
 
-  it("extracts VRMAnimation via createVRMAnimationClip with zero lookAt warnings and VRM 0.x flip", () => {
+  it("extracts VRMAnimation via createVRMAnimationClip with zero lookAt warnings, VRM 0.x flip, head/fingers and hipsPosition", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const vrmAnimation = new VRMAnimation();
       vrmAnimation.duration = 1.5;
+      vrmAnimation.restHipsPosition.set(0, 0.9, 0);
+      vrmAnimation.humanoidTracks.translation.set(
+        "hips",
+        new THREE.VectorKeyframeTrack("hips.position", [0, 1.5], [0, 0.9, 0, 0.04, 0.84, 0.02]),
+      );
       vrmAnimation.humanoidTracks.rotation.set(
         "leftUpperArm",
         new THREE.QuaternionKeyframeTrack(
@@ -135,35 +154,50 @@ describe("vrmaClipLoader", () => {
         new THREE.QuaternionKeyframeTrack("neck.quaternion", [0], [0, 0, 0, 1]),
       );
       vrmAnimation.humanoidTracks.rotation.set(
+        "rightIndexProximal",
+        new THREE.QuaternionKeyframeTrack("rightIndexProximal.quaternion", [0], [0, 0, 0.3, 0.95]),
+      );
+      vrmAnimation.humanoidTracks.rotation.set(
         "spine",
         new THREE.QuaternionKeyframeTrack("spine.quaternion", [0], [0, 0, 0, 1]),
       );
 
-      const vrm1 = createSyntheticVrm("1", true, [...CONTROLLED_BONES, "head", "neck"]);
+      const vrm1 = createSyntheticVrm("1", true, CONTROLLED_BONES);
       const clip1 = extractVrmaRetargetedClip(vrmAnimation, vrm1, "custom");
       expect(warnSpy).not.toHaveBeenCalled();
       expect(clip1.name).toBe("custom");
       expect(clip1.duration).toBe(1.5);
-      expect(Object.keys(clip1.tracks)).toEqual(["leftUpperArm", "spine"]);
+      expect(Object.keys(clip1.tracks)).toEqual([
+        "leftUpperArm",
+        "head",
+        "neck",
+        "rightIndexProximal",
+        "spine",
+      ]);
       expect(clip1.tracks.leftUpperArm?.values.slice(0, 4)).toEqual(
         [0.1, 0.2, 0.3, 0.9].map(Math.fround),
       );
+      const hips1 = sampleHipsPosition(clip1, 1.5, false);
+      expect(hips1?.[0]).toBeCloseTo(0.04, 4);
+      expect(hips1?.[1]).toBeCloseTo(-0.06, 4);
+      expect(hips1?.[2]).toBeCloseTo(0.02, 4);
 
-      const vrm0 = createSyntheticVrm("0", true, [...CONTROLLED_BONES, "head"]);
+      const vrm0 = createSyntheticVrm("0", true, CONTROLLED_BONES);
       const clip0 = extractVrmaRetargetedClip(vrmAnimation, vrm0, "v0");
       expect(warnSpy).not.toHaveBeenCalled();
       // VRM 0.x negates x and z (even indices 0 and 2) while preserving y and w
       expect(clip0.tracks.leftUpperArm?.values.slice(0, 4)).toEqual(
         [-0.1, 0.2, -0.3, 0.9].map(Math.fround),
       );
+      // VRM 0.x also negates hips translation X and Z while preserving Y delta
+      const hips0 = sampleHipsPosition(clip0, 1.5, false);
+      expect(hips0?.[0]).toBeCloseTo(-0.04, 4);
+      expect(hips0?.[1]).toBeCloseTo(-0.06, 4);
+      expect(hips0?.[2]).toBeCloseTo(-0.02, 4);
 
       const emptyAnim = new VRMAnimation();
       emptyAnim.duration = 1.0;
-      emptyAnim.humanoidTracks.rotation.set(
-        "head",
-        new THREE.QuaternionKeyframeTrack("head.quaternion", [0], [0, 0, 0, 1]),
-      );
-      expect(() => extractVrmaRetargetedClip(emptyAnim, vrm1, "head_only")).toThrow(
+      expect(() => extractVrmaRetargetedClip(emptyAnim, vrm1, "empty_anim")).toThrow(
         /no mapped controlled humanoid quaternion tracks/i,
       );
     } finally {
@@ -171,36 +205,37 @@ describe("vrmaClipLoader", () => {
     }
   });
 
-  it("parses real wave.vrma buffer into controlled tracks without leaking head/neck", async () => {
-    const wavePath = path.resolve(
-      __dirname,
-      "../../public/animations/vrma/wave.vrma",
-    );
-    const bytes = fs.readFileSync(wavePath);
-    const buffer = bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength,
-    );
-    const vrm = createSyntheticVrm("1", true, [
-      ...CONTROLLED_BONES,
-      "neck",
-      "head",
-    ]);
+  it("parses real wave.vrma, nod.vrma, and walk.vrma buffers including head/neck and hipsPosition", async () => {
+    const loadReal = async (filename: string) => {
+      const fullPath = path.resolve(__dirname, "../../public/animations/vrma", filename);
+      const bytes = fs.readFileSync(fullPath);
+      const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const vrm = createSyntheticVrm("1", true, CONTROLLED_BONES);
+      const clip = await parseVrmaBuffer(buffer, vrm, `/animations/vrma/${filename}`);
+      return { clip, vrm };
+    };
 
-    const clip = await parseVrmaBuffer(buffer, vrm, "/animations/vrma/wave.vrma");
-    expect(clip.name).toBe("wave");
-    expect(clip.duration).toBeGreaterThan(0);
-    expect(Object.keys(clip.tracks)).toContain("rightUpperArm");
-    expect(Object.keys(clip.tracks)).toContain("spine");
-    expect(Object.keys(clip.tracks)).not.toContain("head");
-    expect(Object.keys(clip.tracks)).not.toContain("neck");
+    const { clip: waveClip, vrm: waveVrm } = await loadReal("wave.vrma");
+    expect(waveClip.name).toBe("wave");
+    expect(waveClip.duration).toBeGreaterThan(0);
+    expect(Object.keys(waveClip.tracks)).toContain("rightUpperArm");
+    expect(Object.keys(waveClip.tracks)).toContain("spine");
     expect(
-      vrm.scene.children.some((c) => c instanceof VRMLookAtQuaternionProxy),
+      waveVrm.scene.children.some((c) => c instanceof VRMLookAtQuaternionProxy),
     ).toBe(true);
+    const wavePose = sampleRetargetedClip(waveClip, waveClip.duration * 0.5, false);
+    expect(wavePose.rightUpperArm?.every((n) => Number.isFinite(n))).toBe(true);
 
-    const pose = sampleRetargetedClip(clip, clip.duration * 0.5, false);
-    expect(pose.rightUpperArm).toBeDefined();
-    expect(pose.rightUpperArm?.every((n) => Number.isFinite(n))).toBe(true);
+    const { clip: nodClip } = await loadReal("nod.vrma");
+    expect(Object.keys(nodClip.tracks)).toContain("head");
+    expect(Object.keys(nodClip.tracks)).toContain("neck");
+
+    const { clip: walkClip } = await loadReal("walk.vrma");
+    expect(walkClip.hipsPosition).toBeDefined();
+    expect(walkClip.hipsPosition!.times.length).toBeGreaterThan(1);
+    const walkHips = sampleHipsPosition(walkClip, walkClip.duration * 0.25, true);
+    expect(walkHips).not.toBeNull();
+    expect(Math.abs(walkHips![1])).toBeGreaterThan(0.01);
   });
 
   it("rejects invalid buffers and glTF scenes without VRMAnimation", async () => {
