@@ -33,6 +33,10 @@ import {
 } from '../utils/avatarLighting';
 import { captureFixedStepAlpha } from './fixedLocomotionStep';
 import {
+  createAvatarFxaaComposer,
+  type AvatarFxaaComposerHandle,
+} from '../utils/avatarFxaaComposer';
+import {
   easeOutQuad,
   lerp,
   randomBlinkInterval,
@@ -300,6 +304,7 @@ export function use3DModel(
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(30, 400 / 700, 0.1, 20);
   let renderer: THREE.WebGLRenderer | null = null;
+  let fxaaComposer: AvatarFxaaComposerHandle | null = null;
   let animFrameId: number | null = null;
   const clock = new THREE.Clock();
   let frameUpdate: ((delta: number) => void) | null = null;
@@ -548,6 +553,16 @@ export function use3DModel(
       THREE as unknown as { SRGBColorSpace: string }
     ).SRGBColorSpace;
     renderer.toneMapping = AVATAR_TONE_MAPPING;
+    fxaaComposer?.dispose();
+    fxaaComposer = createAvatarFxaaComposer(
+      activeProfile.fxaa === true,
+      renderer,
+      scene,
+      camera,
+      width,
+      height,
+      pixelRatio
+    );
     logger.info('[use3DModel]', 'Renderer created', {
       width,
       height,
@@ -736,8 +751,10 @@ export function use3DModel(
     viewportHeight = height;
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer?.setPixelRatio(getRenderPixelRatio(width, height));
+    const nextDpr = getRenderPixelRatio(width, height);
+    renderer?.setPixelRatio(nextDpr);
     renderer?.setSize(width, height);
+    fxaaComposer?.resize(width, height, nextDpr);
     applyScreenPosition();
   }
 
@@ -1151,7 +1168,11 @@ export function use3DModel(
           debugProbe.rotation.x += delta * 0.8;
           debugProbe.rotation.y += delta * 1.2;
         }
-        renderer.render(scene, camera);
+        if (fxaaComposer) {
+          fxaaComposer.render();
+        } else {
+          renderer.render(scene, camera);
+        }
       }
     }
     animate(performance.now());
@@ -1927,6 +1948,10 @@ export function use3DModel(
     shadowAnkleOffsetY = null;
     shadowTrackedVrm = null;
 
+    if (fxaaComposer) {
+      fxaaComposer.dispose();
+      fxaaComposer = null;
+    }
     if (renderer) {
       renderer.dispose();
       renderer.forceContextLoss();

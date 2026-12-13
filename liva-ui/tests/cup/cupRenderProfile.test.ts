@@ -51,6 +51,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(pi.maxFps).toBe(CUP_PI_MAX_FPS);
     expect(pi.maxFps).toBe(30);
     expect(pi.antialias).toBe(false);
+    expect(pi.fxaa).toBe(false);
     expect(pi.contactShadow).toBe(false);
     expect(pi.maxPhysicsSubsteps).toBe(1);
     expect(pi.boundsPolling).toBe(false);
@@ -65,6 +66,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(def.maxRenderScale).toBeNull();
     expect(def.maxFps).toBeNull();
     expect(def.antialias).toBe(true);
+    expect(def.fxaa).toBe(false);
     expect(def.contactShadow).toBe(true);
     expect(def.maxPhysicsSubsteps).toBe(2);
     expect(def.boundsPolling).toBe(true);
@@ -138,9 +140,20 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(offScale1.antialias).toBe(false);
     expect(offScale1.maxRenderScale).toBe(1);
 
-    // Giá trị lạ -> rơi về mặc định (antialias=false, maxRenderScale=0.75)
+    // Bật hậu kỳ FXAA trên hồ sơ pi (K202 Phần 2: antialias WebGL tắt, fxaa bật)
+    const fxaaScale85 = resolveCupRenderProfile({
+      search: '?profile=pi&aa=fxaa&scale=0.85',
+      metaContent: '',
+    });
+    expect(fxaaScale85.profile).toBe('pi');
+    expect(fxaaScale85.antialias).toBe(false);
+    expect(fxaaScale85.fxaa).toBe(true);
+    expect(fxaaScale85.maxRenderScale).toBe(0.85);
+    expect(fxaaScale85.maxFps).toBe(CUP_PI_MAX_FPS);
+
+    // Giá trị lạ -> rơi về mặc định (antialias=false, fxaa=false, maxRenderScale=0.75)
     for (const badSearch of [
-      '?profile=pi&aa=fxaa&scale=2',
+      '?profile=pi&aa=smaa&scale=2',
       '?profile=pi&aa=4x&scale=0.5',
       '?profile=pi&aa=&scale=abc',
       '?profile=pi&aa=true&scale=-1',
@@ -160,7 +173,8 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(CUP_PI_ALLOWED_RENDER_SCALES).toEqual([0.75, 0.85, 1]);
     expect(parseCupPiAntialias('off')).toBe('off');
     expect(parseCupPiAntialias('  MSAA ')).toBe('msaa');
-    expect(parseCupPiAntialias('fxaa')).toBeNull();
+    expect(parseCupPiAntialias('  FxAa ')).toBe('fxaa');
+    expect(parseCupPiAntialias('smaa')).toBeNull();
     expect(parseCupPiAntialias('')).toBeNull();
     expect(parseCupPiAntialias(null)).toBeNull();
     expect(parseCupPiAntialias(undefined)).toBeNull();
@@ -198,6 +212,13 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     const queryWins = resolveCupRenderProfile({ search: '?aa=off&scale=1', doc });
     expect(queryWins.antialias).toBe(false);
     expect(queryWins.maxRenderScale).toBe(1);
+
+    // Đọc <meta name="liva-cup-aa" content="fxaa">
+    mAa.setAttribute('content', 'fxaa');
+    const fxaaMeta = resolveCupRenderProfile({ search: '', doc });
+    expect(fxaaMeta.antialias).toBe(false);
+    expect(fxaaMeta.fxaa).toBe(true);
+    expect(fxaaMeta.maxRenderScale).toBe(0.85);
 
     // Query truyền giá trị lạ vẫn rơi về mặc định (không mù quáng lấy meta cũ)
     const badQueryFallsBack = resolveCupRenderProfile({ search: '?aa=invalid&scale=9', doc });

@@ -5,9 +5,9 @@
  * Hồ sơ `pi` (`?profile=pi` hoặc `<meta name="liva-cup-profile" content="pi">`) áp các trần
  * tiết kiệm GPU/CPU mà KHÔNG làm đổi hành vi hồ sơ mặc định của desktop:
  * - Trần tỉ lệ điểm ảnh (`maxRenderScale = 0.75` → 810×1800 thay vì 966×2147, giảm ~29.7% pixel);
- *   Hỗ trợ thử nghiệm/tuỳ chọn cho hồ sơ `pi` qua `?aa=off|msaa` (hoặc `<meta name="liva-cup-aa">`)
+ *   Hỗ trợ thử nghiệm/tuỳ chọn cho hồ sơ `pi` qua `?aa=off|msaa|fxaa` (hoặc `<meta name="liva-cup-aa">`)
  *   và `?scale=0.75|0.85|1` (hoặc `<meta name="liva-cup-scale">`) cho K202; mặc định giữ nguyên
- *   `off` (`antialias = false`) và `0.75` cho tới khi chốt số đo FPS thực trên Pi 5.
+ *   `off` (`antialias = false`, `fxaa = false`) và `0.75` cho tới khi chốt số đo FPS thực trên Pi 5.
  * - Trần 30 FPS (`maxFps = 30`, cả lúc đang nói/khẩu hình lẫn vòng đọc FFT RMS).
  *   Lưu ý trên màn DFR1262 50 Hz (20 ms mỗi lần làm tươi): `computeMinFrameIntervalMs(30) = 33 ms`
  *   nên khung chỉ vẽ được cách một lần làm tươi (40 ms), cho ra thực tế **25 FPS ổn định**
@@ -22,8 +22,8 @@
  */
 
 export type CupRenderProfileName = 'default' | 'pi';
-/** Chế độ khử răng cưa cho hồ sơ `pi` (K202: `off` mặc định, `msaa` bật WebGL MSAA; phần FXAA tách sau #327). */
-export type CupPiAntialiasMode = 'off' | 'msaa';
+/** Chế độ khử răng cưa cho hồ sơ `pi` (K202: `off` mặc định, `msaa` bật WebGL MSAA, `fxaa` bật hậu kỳ FXAA). */
+export type CupPiAntialiasMode = 'off' | 'msaa' | 'fxaa';
 
 export const CUP_RENDER_PROFILE_META_NAME = 'liva-cup-profile';
 export const CUP_RENDER_AA_META_NAME = 'liva-cup-aa';
@@ -46,6 +46,8 @@ export interface AvatarRenderProfileConfig {
   readonly maxFps: number | null;
   /** Bật/tắt WebGL antialias (MSAA). */
   readonly antialias: boolean;
+  /** Bật/tắt hậu kỳ FXAA qua `EffectComposer` + `FXAAShader` (K202 Phần 2, mặc định `false`). */
+  readonly fxaa: boolean;
   /** Bật/tắt mesh bóng tiếp xúc dưới chân avatar. */
   readonly contactShadow: boolean;
   /** Số bước phụ tối đa cho `vrm.update()` mỗi khung hình. */
@@ -61,6 +63,7 @@ export const DEFAULT_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> 
   maxRenderScale: null,
   maxFps: null,
   antialias: true,
+  fxaa: false,
   contactShadow: true,
   maxPhysicsSubsteps: 2,
   boundsPolling: true,
@@ -72,6 +75,7 @@ export const PI_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> = Obj
   maxRenderScale: CUP_PI_MAX_RENDER_SCALE,
   maxFps: CUP_PI_MAX_FPS,
   antialias: false,
+  fxaa: false,
   contactShadow: false,
   maxPhysicsSubsteps: 1,
   boundsPolling: false,
@@ -102,13 +106,13 @@ export function parseCupRenderProfileName(raw: string | null | undefined): CupRe
 }
 
 /**
- * Đọc tham số khử răng cưa cho hồ sơ `pi` (`off` | `msaa`).
+ * Đọc tham số khử răng cưa cho hồ sơ `pi` (`off` | `msaa` | `fxaa`).
  * Mọi giá trị lạ trả `null` để giữ mặc định (`off`).
  */
 export function parseCupPiAntialias(raw: string | null | undefined): CupPiAntialiasMode | null {
   if (typeof raw !== 'string') return null;
   const normalized = raw.trim().toLowerCase();
-  if (normalized === 'off' || normalized === 'msaa') {
+  if (normalized === 'off' || normalized === 'msaa' || normalized === 'fxaa') {
     return normalized;
   }
   return null;
@@ -209,10 +213,12 @@ export function resolveCupRenderProfile(
   const parsedScale = parseCupPiRenderScale(rawScale);
 
   const antialias = parsedAa === 'msaa';
+  const fxaa = parsedAa === 'fxaa';
   const maxRenderScale = parsedScale ?? CUP_PI_MAX_RENDER_SCALE;
 
   if (
     antialias === PI_AVATAR_RENDER_PROFILE.antialias &&
+    fxaa === PI_AVATAR_RENDER_PROFILE.fxaa &&
     maxRenderScale === PI_AVATAR_RENDER_PROFILE.maxRenderScale
   ) {
     return PI_AVATAR_RENDER_PROFILE;
@@ -221,6 +227,7 @@ export function resolveCupRenderProfile(
   return Object.freeze({
     ...PI_AVATAR_RENDER_PROFILE,
     antialias,
+    fxaa,
     maxRenderScale,
   });
 }
