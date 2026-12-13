@@ -88,7 +88,7 @@ type LivaWindow = typeof window & {
 };
 
 const DEFAULT_WIDGET_MODEL = {
-  filename: 'models/vrm/Liva.vrm',
+  filename: 'models/vrm/bellatrix-0.2.0-k184.vrm',
   type: '3d',
   format: 'vrm',
 };

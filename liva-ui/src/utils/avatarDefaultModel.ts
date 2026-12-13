@@ -1,12 +1,11 @@
 /**
- * avatarDefaultModel.ts — Chuẩn bị chuyển đổi model 3D mặc định sang Bellatrix (K190)
- * ====================================================================================
- * Theo QD-LYRA-MAC-DINH-1312 (13/12/2026):
- * - Chưa thay `Liva.vrm` thành mặc định cho tới khi chủ dự án duyệt ảnh K184.
- * - Chuẩn bị sẵn đường dẫn và danh sách ứng viên dự phòng để chỉ cần thả tệp
- *   `liva-ui/public/models/vrm/bellatrix-0.2.0-k184.vrm` (và bật `BELLATRIX_DEFAULT_ENABLED`
- *   hoặc chọn `bellatrix` qua cấu hình / `?model=bellatrix` / `LIVA_PREFER_BELLATRIX`)
- *   là app chạy ngay trên Bellatrix (kèm fallback sạch về `Liva.vrm` nếu thiếu tệp).
+ * avatarDefaultModel.ts — Model 3D mặc định Bellatrix K184 kèm đường lùi Liva.vrm (K190)
+ * =======================================================================================
+ * Theo QD-LYRA-MAC-DINH-1312 (bổ sung 15:41 13/12/2026 — chủ dự án đã duyệt Bellatrix K184):
+ * - `bellatrix-0.2.0-k184.vrm` là model mặc định của Lyra (widget & cốc).
+ * - Tệp `.vrm` không commit vào git (đặt ngoài tại `liva-ui/public/models/vrm/`).
+ * - Bắt buộc có đường lùi: nếu thiếu tệp Bellatrix trên máy, `VRMEngine.vue` tự rơi về
+ *   `/models/vrm/Liva.vrm` và ghi log cảnh báo, không bao giờ để trắng màn hình.
  */
 
 export const LEGACY_DEFAULT_VRM_FILENAME = 'Liva.vrm';
@@ -14,12 +13,12 @@ export const LEGACY_DEFAULT_VRM_PATH = '/models/vrm/Liva.vrm';
 
 export const BELLATRIX_VRM_FILENAME = 'bellatrix-0.2.0-k184.vrm';
 export const BELLATRIX_VRM_PATH = '/models/vrm/bellatrix-0.2.0-k184.vrm';
+export const BELLATRIX_VRM_RELATIVE_PATH = 'models/vrm/bellatrix-0.2.0-k184.vrm';
 
 /**
- * Công tắc đổi mặc định sang Bellatrix sau khi chủ dự án duyệt ảnh K184.
- * Giữ `false` ở K190 để không đổi model mặc định trước khi có quyết định duyệt K184.
+ * Đã bật `true` sau quyết định duyệt Bellatrix K184 lúc 15:41 13/12/2026 (`QD-LYRA-MAC-DINH-1312`).
  */
-export const BELLATRIX_DEFAULT_ENABLED = false;
+export const BELLATRIX_DEFAULT_ENABLED = true;
 
 export interface AvatarModelConfigLike {
   filename?: string;
@@ -100,6 +99,9 @@ export function shouldPreferBellatrix(
   if (search) {
     const params = new URLSearchParams(search);
     const modelParam = (params.get('model') ?? params.get('vrm') ?? '').trim().toLowerCase();
+    if (modelParam === 'liva' || modelParam === LEGACY_DEFAULT_VRM_FILENAME.toLowerCase()) {
+      return false;
+    }
     if (modelParam === 'bellatrix' || modelParam === BELLATRIX_VRM_FILENAME.toLowerCase()) {
       return true;
     }
@@ -108,20 +110,25 @@ export function shouldPreferBellatrix(
 }
 
 /**
- * Chuẩn hoá đường dẫn model từ `modelConfig` kèm đường sẵn sàng cho Bellatrix:
- * - Khi chưa bật `preferBellatrix`: giữ nguyên hành vi cũ (`Liva.vrm` hoặc đúng đường dẫn cấu hình).
- * - Khi bật `preferBellatrix` (hoặc cấu hình đặt `'bellatrix'`): thử `/models/vrm/bellatrix-0.2.0-k184.vrm`
- *   trước và tự rơi về `/models/vrm/Liva.vrm` nếu tệp Bellatrix chưa được thả vào thư mục.
+ * Chuẩn hoá đường dẫn model từ `modelConfig` kèm đường lùi bắt buộc cho Bellatrix:
+ * - Đường dẫn trỏ tới `bellatrix-0.2.0-k184.vrm` (hoặc bí danh `'bellatrix'`) luôn trả về
+ *   `['/models/vrm/bellatrix-0.2.0-k184.vrm', '/models/vrm/Liva.vrm']` để tự lùi khi thiếu tệp.
+ * - Nếu người dùng đặt tường minh `preferBellatrix: true` (hoặc `?model=bellatrix`) trên cấu hình
+ *   cũ `Liva.vrm`, vẫn ưu tiên thử Bellatrix trước rồi rơi về `Liva.vrm`.
+ * - Nếu cấu hình để trống (`{}` / `undefined`), chỉ dùng mặc định khi có `preferBellatrix: true`
+ *   tường minh, giữ nguyên thông báo lỗi thiếu cấu hình của `VRMEngine`.
  */
 export function resolveAvatarModelCandidates(
   config: AvatarModelConfigLike | undefined,
   options?: ResolveAvatarModelOptions,
 ): ResolvedAvatarModelCandidates {
   const preferBellatrix = shouldPreferBellatrix(config, options);
+  const explicitPreferBellatrix =
+    options?.preferBellatrix === true || config?.preferBellatrix === true;
   const raw = config?.filename ?? config?.vrmModel ?? config?.path ?? config?.mainModel;
 
   if (!raw || !raw.trim()) {
-    if (preferBellatrix) {
+    if (explicitPreferBellatrix) {
       return {
         primaryPath: BELLATRIX_VRM_PATH,
         candidates: [BELLATRIX_VRM_PATH, LEGACY_DEFAULT_VRM_PATH],
