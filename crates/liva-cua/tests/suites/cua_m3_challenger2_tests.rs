@@ -52,7 +52,7 @@ fn create_test_router(
     // Seed mock window (100, 100, 800, 600)
     let window = CuaWindowInfo {
         hwnd: 0x1234,
-        pid: 1000,
+        pid: crate::safe_mock_pid(1000),
         title: "Test Application".into(),
         class_name: "TestClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -642,7 +642,7 @@ async fn test_adversarial_kill_switch_mid_plan_abort_latency_and_cancellation() 
     let driver = Arc::new(MockCuaDriver::new());
     driver.insert_window(CuaWindowInfo {
         hwnd: 0x1234,
-        pid: 1000,
+        pid: crate::safe_mock_pid(1000),
         title: "Test Application".into(),
         class_name: "TestClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -910,7 +910,7 @@ fn test_adversarial_defect_report_json_roundtrip_all_categories_and_remedies() {
 
     let dummy_window = CuaWindowInfo {
         hwnd: 0x9999,
-        pid: 1234,
+        pid: crate::safe_mock_pid(1234),
         title: "Test App".into(),
         class_name: "AppClass".into(),
         process_name: Some("test.exe".into()),
@@ -981,7 +981,7 @@ async fn test_adversarial_defect_report_diagnostics_completeness() {
     // Insert an occluding modal dialog
     let modal = CuaWindowInfo {
         hwnd: 0x9999,
-        pid: 2000,
+        pid: crate::safe_mock_pid(2000),
         title: "Modal Block".into(),
         class_name: "ModalClass".into(),
         process_name: Some("modal.exe".into()),
