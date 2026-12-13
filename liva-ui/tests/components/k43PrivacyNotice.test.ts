@@ -113,21 +113,35 @@ function collectRuntimeOutboundHosts(repoRoot: string): Map<string, string[]> {
 
   for (const r of scanRoots) walk(r);
 
-  // Thêm mọi tên miền trong data/models-manifest.json
+  // Thêm mọi tên miền tải runtime trong data/models-manifest.json
+  // (bỏ qua trường metadata tài liệu `license_url` vì app không gọi mạng tới trang đọc giấy phép).
   const manifestPath = path.join(repoRoot, "data", "models-manifest.json");
   if (fs.existsSync(manifestPath)) {
     const manifestRaw = fs.readFileSync(manifestPath, "utf-8");
-    for (const match of manifestRaw.matchAll(urlRe)) {
-      const hostMatch = match[0].match(/^https?:\/\/([^/:?#{]+)/i);
-      if (!hostMatch) continue;
-      const host = hostMatch[1].toLowerCase();
-      if (!host || ignoreHosts.has(host)) continue;
-      const list = found.get(host) ?? [];
-      if (!list.includes("data/models-manifest.json")) {
-        list.push("data/models-manifest.json");
+    const manifestJson: unknown = JSON.parse(manifestRaw);
+    const scanManifestValue = (val: unknown, keyName?: string) => {
+      if (keyName === "license_url") return;
+      if (typeof val === "string") {
+        for (const match of val.matchAll(urlRe)) {
+          const hostMatch = match[0].match(/^https?:\/\/([^/:?#{]+)/i);
+          if (!hostMatch) continue;
+          const host = hostMatch[1].toLowerCase();
+          if (!host || ignoreHosts.has(host)) continue;
+          const list = found.get(host) ?? [];
+          if (!list.includes("data/models-manifest.json")) {
+            list.push("data/models-manifest.json");
+          }
+          found.set(host, list);
+        }
+      } else if (Array.isArray(val)) {
+        for (const item of val) scanManifestValue(item);
+      } else if (val && typeof val === "object") {
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          scanManifestValue(v, k);
+        }
       }
-      found.set(host, list);
-    }
+    };
+    scanManifestValue(manifestJson);
   }
 
   return found;

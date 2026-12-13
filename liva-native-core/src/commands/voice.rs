@@ -294,8 +294,9 @@ async fn list_vieneu_voices(state: Arc<AppState>) -> Result<Value, String> {
     // Chỉ đọc JSON, không nạp ONNX — nên trả lời được cả khi VieNeu
     // đang TẮT. Đó là điều kiện để màn chọn giọng hiện danh sách trước
     // khi người dùng quyết định bật.
-    let (voices, clone_models) = tokio::task::spawn_blocking(|| {
-        let voices = tts::list_vieneu_voices()?;
+    let crypto = state.crypto.clone();
+    let (voices, clone_models) = tokio::task::spawn_blocking(move || {
+        let voices = tts::list_vieneu_voices_with_crypto(&crypto)?;
         let clone_models = tts::vieneu_clone_models_status();
         Ok::<_, String>((voices, clone_models))
     })
@@ -385,6 +386,7 @@ async fn enroll_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Val
         }
     };
 
+    let crypto = state.crypto.clone();
     let (voice_info, voices, clone_models) = tokio::task::spawn_blocking(move || {
         let wav_bytes = match source {
             AudioSource::Bytes(b) => b,
@@ -402,8 +404,15 @@ async fn enroll_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Val
                     .map_err(|e| format!("Không đọc được tệp WAV {}: {e}", p.display()))?
             }
         };
-        let voice_info = tts::enroll_vieneu_voice(&name, &description, &wav_bytes, true, denoise)?;
-        let voices = tts::list_vieneu_voices()?;
+        let voice_info = tts::enroll_vieneu_voice_with_crypto(
+            &name,
+            &description,
+            &wav_bytes,
+            true,
+            denoise,
+            &crypto,
+        )?;
+        let voices = tts::list_vieneu_voices_with_crypto(&crypto)?;
         let clone_models = tts::vieneu_clone_models_status();
         Ok::<_, String>((voice_info, voices, clone_models))
     })
@@ -435,8 +444,9 @@ async fn delete_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Val
 
     let cfg_path = config_file_path();
     let name_for_task = name.clone();
+    let crypto = state.crypto.clone();
     let (voices, clone_models) = tokio::task::spawn_blocking(move || {
-        tts::delete_vieneu_custom_voice(&name_for_task)?;
+        tts::delete_vieneu_custom_voice_with_crypto(&name_for_task, &crypto)?;
         // Nếu liva-config.json đang lưu tên giọng vừa xoá, đưa về null để lần khởi động sau không trỏ nhầm.
         if let Ok(raw_cfg) = std::fs::read_to_string(&cfg_path)
             && let Ok(cfg) = serde_json::from_str::<Value>(&raw_cfg)
@@ -448,7 +458,7 @@ async fn delete_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Val
         {
             let _ = update_config_file_at(&cfg_path, &json!({ "tts": { "vieneuVoice": null } }));
         }
-        let voices = tts::list_vieneu_voices()?;
+        let voices = tts::list_vieneu_voices_with_crypto(&crypto)?;
         let clone_models = tts::vieneu_clone_models_status();
         Ok::<_, String>((voices, clone_models))
     })
@@ -486,9 +496,11 @@ async fn set_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Value,
     // liva-config.json thì lần khởi động sau VieNeu nạp thất bại rồi
     // im lặng rơi về Piper — triệu chứng hiện ra rất xa nguyên nhân.
     if let Some(ref name) = voice {
-        let known = tokio::task::spawn_blocking(tts::list_vieneu_voices)
-            .await
-            .map_err(|error| format!("Voice catalogue task failed: {error}"))??;
+        let crypto = state.crypto.clone();
+        let known =
+            tokio::task::spawn_blocking(move || tts::list_vieneu_voices_with_crypto(&crypto))
+                .await
+                .map_err(|error| format!("Voice catalogue task failed: {error}"))??;
         if !known.iter().any(|info| &info.name == name) {
             return Err(format!(
                 "Giọng '{name}' không có trong danh mục — gọi voice:list_vieneu_voices để xem danh sách"
@@ -529,7 +541,7 @@ async fn set_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Value,
             if let Some(ref name) = voice {
                 let mut guard = state.tts.lock().await;
                 let manager = guard.as_mut().ok_or("TTS engine not initialized")?;
-                manager.set_vieneu_voice(name)?;
+                manager.set_vieneu_voice_with_crypto(name, &state.crypto)?;
             }
             "đã đổi giọng ngay"
         }
@@ -537,10 +549,12 @@ async fn set_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Value,
             // Nạp ~500 MB trọng số: bắt buộc ra khỏi luồng async, nếu
             // không sẽ chẹn cả runtime trong ~2 giây.
             let wanted = voice.clone();
-            let engine =
-                tokio::task::spawn_blocking(move || tts::load_vieneu_engine(wanted.as_deref()))
-                    .await
-                    .map_err(|error| format!("VieNeu load task failed: {error}"))??;
+            let crypto = state.crypto.clone();
+            let engine = tokio::task::spawn_blocking(move || {
+                tts::load_vieneu_engine_with_crypto(wanted.as_deref(), &crypto)
+            })
+            .await
+            .map_err(|error| format!("VieNeu load task failed: {error}"))??;
             let mut guard = state.tts.lock().await;
             let manager = guard.as_mut().ok_or("TTS engine not initialized")?;
             manager.set_vieneu_engine(Some(engine));
