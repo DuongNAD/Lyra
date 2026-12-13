@@ -31,9 +31,9 @@ pub use idempotency::{
 };
 pub use markdown_sync::{MarkdownSyncConfig, MarkdownSyncManager, MarkdownSyncReport, SyncReport};
 pub use memory::{
-    CognitiveFact, CognitiveMemoryCoordinator, ConflictResolutionAction, FactDeletionCounts,
-    FactHistoryRecord, FactUpsertOutcome, MemoryConflictRecord, MemoryDeleteCoordinator,
-    MemoryProvenance,
+    CognitiveFact, CognitiveMemoryCoordinator, ConflictResolutionAction, FactCascadeTarget,
+    FactDeletionCounts, FactHistoryRecord, FactUpsertOutcome, MemoryConflictRecord,
+    MemoryDeleteCoordinator, MemoryProvenance,
 };
 pub use observation::{AuditTrace, ObservationStatus, SideEffectRecord, ToolObservation};
 pub use policy::{

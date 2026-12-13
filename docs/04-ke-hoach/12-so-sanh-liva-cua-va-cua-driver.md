@@ -2,6 +2,7 @@
 title: "So sánh kỹ thuật N21: giữ liva-cua hay thay driver cấp thấp bằng Cua Driver (trycua/cua)"
 updated: 2026-12-03
 commit: 4df0cb01
+stale-ok: eef617b4
 status: living
 covers:
   - crates/liva-cua/Cargo.toml
