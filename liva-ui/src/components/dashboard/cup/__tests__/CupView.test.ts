@@ -93,14 +93,39 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
     sessionStorage.clear();
   });
 
+  /**
+   * Dựng mock dispatch theo `command` để `cup:get_memory_mode` (K181) không chen vào hàng đợi
+   * tuần tự của các lệnh ghép đôi/trạng thái trong từng kịch bản kiểm thử.
+   */
+  const mockCupIpc = (
+    handlers: Record<string, Array<() => Promise<unknown>>>,
+    defaultMemoryMode: Record<string, unknown> = { mode: 'guest', ttlMinutes: null, envLocked: false },
+  ) => {
+    invokeBackendMock.mockImplementation(async (_invoke: string, args?: { command?: string }) => {
+      const cmd = args?.command ?? '';
+      const queue = handlers[cmd];
+      if (queue && queue.length > 0) {
+        const next = queue.shift()!;
+        return next();
+      }
+      if (cmd === 'cup:get_memory_mode') {
+        return defaultMemoryMode;
+      }
+      throw new Error(`Unexpected IPC command in test: ${cmd}`);
+    });
+  };
+
   afterEach(() => {
     vi.useRealTimers();
   });
 
   it('hiển thị trạng thái tắt và khoá nút ghép đôi khi server Body Link tắt', async () => {
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({ enabled: false, running: false, connected: false, pairedDevices: [], lastPresence: null }),
-    );
+    mockCupIpc({
+      'cup:status': [
+        async () =>
+          makeStatus({ enabled: false, running: false, connected: false, pairedDevices: [], lastPresence: null }),
+      ],
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 
@@ -112,15 +137,19 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
   });
 
   it('hiển thị startupError trong alert và phục hồi sau khi thử lại lỗi tải cup:status', async () => {
-    invokeBackendMock.mockRejectedValueOnce(new Error('principal TauriWidget is not authorized'));
+    mockCupIpc({
+      'cup:status': [
+        async () => {
+          throw new Error('principal TauriWidget is not authorized');
+        },
+        async () => makeStatus({ running: false, connected: false, startupError: 'Port 9443 already in use' }),
+      ],
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 
     expect(wrapper.get('[data-test="cup-error"]').text()).toContain('TauriWidget');
 
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({ running: false, connected: false, startupError: 'Port 9443 already in use' }),
-    );
     await wrapper.get('[data-test="cup-retry"]').trigger('click');
     await flushPromises();
 
@@ -140,11 +169,11 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
       bindAddr: '192.168.1.25:9443',
     };
 
-    invokeBackendMock
-      .mockResolvedValueOnce(makeStatus())
-      .mockResolvedValueOnce(ticket)
-      .mockResolvedValueOnce({ cancelled: true, wasOpen: true })
-      .mockResolvedValueOnce(ticket);
+    mockCupIpc({
+      'cup:status': [async () => makeStatus()],
+      'cup:pair_start': [async () => ticket, async () => ticket],
+      'cup:pair_cancel': [async () => ({ cancelled: true, wasOpen: true })],
+    });
 
     // Bảo mật: rình toàn bộ console, logger, localStorage, sessionStorage
     const consoleSpies = [
@@ -223,12 +252,18 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
   });
 
   it('gỡ từng thiết bị ngay lập tức, còn gỡ tất cả bắt buộc xác nhận trước khi gửi cup:unpair { all: true }', async () => {
-    invokeBackendMock
-      .mockResolvedValueOnce(makeStatus())
-      .mockResolvedValueOnce({ unpaired: true, removedDeviceIds: ['cup-pi-02'], disconnectedActive: false })
-      .mockResolvedValueOnce(makeStatus({ pairedDevices: [makeStatus().pairedDevices[0]] }))
-      .mockResolvedValueOnce({ unpaired: true, removedDeviceIds: ['cup-pi-01'], disconnectedActive: true })
-      .mockResolvedValueOnce(makeStatus({ connected: false, activeDeviceId: null, activeDeviceName: null, pairedDevices: [] }));
+    mockCupIpc({
+      'cup:status': [
+        async () => makeStatus(),
+        async () => makeStatus({ pairedDevices: [makeStatus().pairedDevices[0]] }),
+        async () =>
+          makeStatus({ connected: false, activeDeviceId: null, activeDeviceName: null, pairedDevices: [] }),
+      ],
+      'cup:unpair': [
+        async () => ({ unpaired: true, removedDeviceIds: ['cup-pi-02'], disconnectedActive: false }),
+        async () => ({ unpaired: true, removedDeviceIds: ['cup-pi-01'], disconnectedActive: true }),
+      ],
+    });
 
     const wrapper = mount(CupView);
     await flushPromises();
@@ -271,9 +306,9 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
 
   it('D48: hiển thị đủ 3 trạng thái micro (đang nghe / đang tắt mic / không rõ) và tuyệt đối không có nút bật mic từ xa', async () => {
     // 1. Cốc đời cũ hoặc chưa gửi 0x22 (micMuted: null) -> PHẢI là 'unknown' (không suy thành 'listening')
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({ connected: true, micMuted: null, micMuteSeq: null, statusSeq: 1 }),
-    );
+    mockCupIpc({
+      'cup:status': [async () => makeStatus({ connected: true, micMuted: null, micMuteSeq: null, statusSeq: 1 })],
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 
@@ -333,9 +368,12 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
   });
 
   it('D48: bỏ qua tin có statusSeq hoặc micMuteSeq cũ đến trễ (kể cả đua RPC/event) và nhận đúng khi nối lại', async () => {
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({ connected: true, micMuted: true, micMuteSeq: 5, statusSeq: 20 }),
-    );
+    mockCupIpc({
+      'cup:status': [
+        async () => makeStatus({ connected: true, micMuted: true, micMuteSeq: 5, statusSeq: 20 }),
+        async () => makeStatus({ connected: true, micMuted: false, micMuteSeq: 2, statusSeq: 19 }),
+      ],
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 
@@ -372,9 +410,6 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
     expect(wrapper.get('[data-test="cup-mic-status-badge"]').attributes('data-mic-state')).toBe('muted');
 
     // 5. RPC làm mới trả ảnh chụp cũ hơn (statusSeq 19 < 20) -> PHẢI BỊ BỎ
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({ connected: true, micMuted: false, micMuteSeq: 2, statusSeq: 19 }),
-    );
     await wrapper.get('[data-test="cup-refresh"]').trigger('click');
     await flushPromises();
     expect(wrapper.get('[data-test="cup-mic-status-badge"]').attributes('data-mic-state')).toBe('muted');
@@ -403,9 +438,20 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
   });
 
   it('D48: hồi quy Lagged/onActivated — cùng activeDeviceId nối lại bỏ qua connected:false vẫn reset lastMicMuteSeq', async () => {
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({ connected: true, activeDeviceId: 'cup-pi-01', micMuted: true, micMuteSeq: 5, statusSeq: 20 }),
-    );
+    mockCupIpc({
+      'cup:status': [
+        async () =>
+          makeStatus({ connected: true, activeDeviceId: 'cup-pi-01', micMuted: true, micMuteSeq: 5, statusSeq: 20 }),
+        async () =>
+          makeStatus({
+            connected: true,
+            activeDeviceId: 'cup-pi-01',
+            micMuted: true,
+            micMuteSeq: 1,
+            statusSeq: 28,
+          }),
+      ],
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 
@@ -452,15 +498,6 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
     await flushPromises();
     expect(wrapper.get('[data-test="cup-mic-status-badge"]').attributes('data-mic-state')).toBe('listening');
 
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({
-        connected: true,
-        activeDeviceId: 'cup-pi-01',
-        micMuted: true,
-        micMuteSeq: 1,
-        statusSeq: 28,
-      }),
-    );
     await wrapper.get('[data-test="cup-refresh"]').trigger('click');
     await flushPromises();
     expect(wrapper.get('[data-test="cup-mic-status-badge"]').attributes('data-mic-state')).toBe('muted');
