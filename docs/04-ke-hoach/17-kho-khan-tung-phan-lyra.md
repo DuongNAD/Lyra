@@ -90,14 +90,14 @@ Tài liệu này lưu báo cáo "Khó khăn từng phần của Lyra" mà chủ 
 - **22 lần `main` đỏ** trong khoảng 30/11–08/12: 16 lần ở workflow kiểm thử, 3 lần ở bản phát hành chạy theo lịch, 3 lần ở CI của Body Link.
 - **Bảng "Bảy chỗ tài liệu trước nói sai":** bốn chỗ kiểm được trên repo đều đúng (88 US$, K60, khử vọng phần cứng, khung hình). Ba chỗ về điều khoản Tripo, bằng sáng chế Pison và con số 18,1 % là nguồn ngoài, lượt này chưa kiểm lại.
 
-### 0.4 Màn không cảm ứng: tài liệu hướng dẫn trong repo chưa theo kịp
+### 0.4 Màn không cảm ứng
 
 Báo cáo nói đúng là màn DFR1262 không có cảm ứng. Trang sản phẩm của DFRobot xác nhận điều này ("This display does not feature a touch interface"). Trang đó cũng ghi:
 
 - độ sáng điển hình 450 cd/m², tần số quét 50 Hz;
 - nhận hình qua bo HDMI đi kèm, cấp nguồn 5 V qua cổng Micro USB.
 
-Báo cáo đã nêu trang cốc còn mang nút bấm. Điều báo cáo chưa nêu là [Hướng dẫn người dùng Cốc Lyra](../03-phat-trien-van-hanh/06-huong-dan-nguoi-dung-coc-lyra.md) cũng hướng dẫn thao tác chạm: vuốt từ mép trên, "chạm 3 lần liên tiếp" vào thanh trạng thái, và thanh trạng thái "sáng lại ngay khi chạm". Lượt này chưa sửa tài liệu hướng dẫn.
+Báo cáo đã nêu trang cốc còn mang nút bấm. Điều báo cáo chưa nêu là ở `c5cc194f`, [Hướng dẫn người dùng Cốc Lyra](../03-phat-trien-van-hanh/06-huong-dan-nguoi-dung-coc-lyra.md) cũng hướng dẫn thao tác chạm: vuốt từ mép trên, "chạm 3 lần liên tiếp" vào thanh trạng thái, và thanh trạng thái "sáng lại ngay khi chạm". Ngày 12/12, PR #284 (thẻ K120) đã bỏ các hướng dẫn chạm đó khỏi tài liệu.
 
 ### 0.5 Bối cảnh sau ngày chụp
 
