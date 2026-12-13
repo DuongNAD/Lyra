@@ -116,6 +116,100 @@ const MAX_WORDS: usize = 25;
 const FIRST_CHUNK_COMMA_MIN_WORDS: usize = 2;
 const FIRST_CHUNK_MAX_WORDS: usize = 9;
 
+/// Danh sách viết tắt kết thúc bằng dấu chấm KHÔNG được cắt câu trong [`TtsChunker`] (K139).
+///
+/// - So khớp không phân biệt hoa/thường ASCII (zero-allocation trên đường nóng).
+/// - Cố ý không đưa các từ thường có thể kết thúc câu (như `"no"` trong `"Tôi ăn no."`
+///   hay `"đ"` viết thường trong `"Giá 5000 đ."`) vào danh sách để tránh nuốt ranh giới câu thật.
+/// - Các viết tắt 1 chữ cái viết HOA (`Q.`, `P.`, `H.`, `X.`, `Đ.` và chữ cái viết tắt tên người
+///   như `Ông A. Nguyễn`) được xử lý riêng trong [`is_single_uppercase_initial`].
+const DOT_ABBREVIATIONS: &[&str] = &[
+    // Hành chính Việt Nam
+    "TP", // Thành phố (VD: TP. Hồ Chí Minh, TP. Hà Nội)
+    "TX", // Thị xã (VD: TX. Sơn Tây)
+    "TT", // Thị trấn (VD: TT. Sa Pa)
+    // Học hàm, học vị và chức danh Việt Nam
+    "ThS", // Thạc sĩ (VD: ThS. Nguyễn Văn A)
+    "TS",  // Tiến sĩ (VD: TS. Trần Văn B)
+    "PGS", // Phó Giáo sư (VD: PGS. TS. Lê Văn C)
+    "GS",  // Giáo sư (VD: GS. Ngô Bảo Châu)
+    "KS",  // Kỹ sư (VD: KS. Phạm Minh)
+    "BS",  // Bác sĩ (VD: BS. Nguyễn Lan)
+    "KTS", // Kiến trúc sư (VD: KTS. Hoàng Trọng)
+    // Danh xưng tiếng Anh hay gặp trong câu trộn Anh-Việt
+    "Mr",   // Mister (VD: Mr. Smith)
+    "Mrs",  // Missus (VD: Mrs. Brown)
+    "Ms",   // Ms. (VD: Ms. Linh)
+    "Dr",   // Doctor (VD: Dr. House)
+    "Prof", // Professor (VD: Prof. Nguyen)
+    "St",   // Street / Saint (VD: St. Joseph)
+    // Tham chiếu ngắn
+    "VD", // Ví dụ (VD: VD. trường hợp này)
+    "Tr", // Trang (VD: Tr. 12)
+];
+
+/// Trả `true` nếu `token` là đúng một chữ cái viết HOA (bao gồm chữ cái có dấu
+/// như `Đ` trong `Đ. Lê Lợi`, viết tắt hành chính `Q.`/`P.`/`H.`/`X.`, và chữ
+/// cái viết tắt tên người như `Ông A. Nguyễn`). Không khớp chữ thường (`đ.`).
+#[inline]
+fn is_single_uppercase_initial(token: &str) -> bool {
+    let mut chars = token.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => c.is_uppercase(),
+        _ => false,
+    }
+}
+
+/// Quyết định dấu chấm `.` tại vị trí byte `dot_idx` trong `buf` có kết thúc câu hay không.
+///
+/// Chạy O(1) không cấp phát heap trên đường nóng của [`TtsChunker::push`]:
+/// 1. Không cắt khi dấu chấm nằm giữa hai chữ số ASCII (`2.500.000`, `3.5`, `13.12`),
+///    hoặc đứng ngay sau chữ số ở cuối `buf` đang stream (đợi token tiếp theo xem có
+///    phải chữ số nối tiếp hay không; nếu hết lượt thì [`TtsChunker::flush`] sẽ xả ra).
+/// 2. Không cắt khi từ chữ cái đứng ngay trước dấu chấm là một viết tắt trong
+///    [`DOT_ABBREVIATIONS`] hoặc một chữ cái viết HOA đơn ([`is_single_uppercase_initial`]).
+#[inline]
+fn should_split_at_period(buf: &str, dot_idx: usize) -> bool {
+    let before = &buf[..dot_idx];
+    let after = &buf[dot_idx + 1..];
+
+    // 1. Dấu chấm trong số thập phân, dấu phân cách hàng nghìn, ngày tháng, phiên bản.
+    if before.as_bytes().last().is_some_and(|b| b.is_ascii_digit()) {
+        match after.as_bytes().first() {
+            Some(b) if b.is_ascii_digit() => return false,
+            None => return false,
+            Some(_) => {}
+        }
+    }
+
+    // 2. Viết tắt (`TP.`, `Q.`, `P.`, `ThS.`, `TS.`...) hoặc chữ cái tên viết tắt (`Ông A. Nguyễn`).
+    let mut token_start = before.len();
+    for (i, ch) in before.char_indices().rev() {
+        if ch.is_alphabetic() {
+            token_start = i;
+        } else {
+            break;
+        }
+    }
+    let token = &before[token_start..];
+    if !token.is_empty() {
+        let preceded_by_alnum = before[..token_start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric());
+        if !preceded_by_alnum
+            && (is_single_uppercase_initial(token)
+                || DOT_ABBREVIATIONS
+                    .iter()
+                    .any(|abbr| token.eq_ignore_ascii_case(abbr)))
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
 impl Default for TtsChunker {
     fn default() -> Self {
         Self::new()
@@ -161,8 +255,11 @@ impl TtsChunker {
                     word_count += 1;
                 }
 
-                // Terminal punctuation always splits
-                if ch == '.' || ch == '!' || ch == '?' {
+                // Terminal punctuation splits unless `.` belongs to a number or abbreviation (K139)
+                if ch == '!'
+                    || ch == '?'
+                    || (ch == '.' && should_split_at_period(&self.buffer, idx))
+                {
                     split_at = Some((idx + ch.len_utf8(), true));
                     break;
                 }
@@ -1250,6 +1347,122 @@ mod tests {
 
         // Lượt mới: luật mẫu-đầu có hiệu lực trở lại.
         assert_eq!(chunker.push("Xin chào,"), vec!["Xin chào,"]);
+    }
+
+    // ════════ K139 — không cắt câu sai ở dấu chấm trong số và viết tắt ═════
+
+    /// Helper mô phỏng trọn lượt: đẩy văn bản rồi `flush()` phần dư cuối lượt.
+    fn tach_toan_bo(text: &str) -> Vec<String> {
+        let mut chunker = TtsChunker::new();
+        let mut out = chunker.push(text);
+        if let Some(rem) = chunker.flush() {
+            out.push(rem);
+        }
+        out
+    }
+
+    #[test]
+    fn k139_khong_cat_giua_so_va_viet_tat() {
+        // 5 câu tái hiện bắt buộc từ K139: mỗi câu phải giữ nguyên 1 mẩu, không bị chặt ở dấu chấm số/viết tắt.
+        assert_eq!(
+            tach_toan_bo("Giá là 2.500.000 đồng."),
+            vec!["Giá là 2.500.000 đồng."]
+        );
+        assert_eq!(
+            tach_toan_bo("Phiên bản 3.5 đã ra."),
+            vec!["Phiên bản 3.5 đã ra."]
+        );
+        assert_eq!(
+            tach_toan_bo("Tôi ở TP. Hồ Chí Minh."),
+            vec!["Tôi ở TP. Hồ Chí Minh."]
+        );
+        assert_eq!(
+            tach_toan_bo("Ngày 13.12 trời mưa."),
+            vec!["Ngày 13.12 trời mưa."]
+        );
+        assert_eq!(
+            tach_toan_bo("Ông A. Nguyễn đến."),
+            vec!["Ông A. Nguyễn đến."]
+        );
+
+        // Các viết tắt hành chính / học hàm / danh xưng khác trong danh sách (≤ 9 từ để không chạm trần VC-6).
+        assert_eq!(
+            tach_toan_bo("ThS. TS. Trần ở Q. 1."),
+            vec!["ThS. TS. Trần ở Q. 1."]
+        );
+        assert_eq!(
+            tach_toan_bo("P. Bến Nghé có PGS. BS. Lan."),
+            vec!["P. Bến Nghé có PGS. BS. Lan."]
+        );
+        assert_eq!(
+            tach_toan_bo("Gặp Dr. House và Prof. Minh."),
+            vec!["Gặp Dr. House và Prof. Minh."]
+        );
+    }
+
+    #[test]
+    fn k139_van_cat_dung_nhieu_cau_thuong_va_cau_ket_thuc_bang_so() {
+        // Câu thường nhiều câu: vẫn tách đúng ranh giới câu.
+        assert_eq!(
+            tach_toan_bo("Hôm nay trời đẹp. Ngày mai cũng vậy! Bạn đi đâu?"),
+            vec!["Hôm nay trời đẹp.", "Ngày mai cũng vậy!", "Bạn đi đâu?"]
+        );
+
+        // Kết hợp số + viết tắt + nhiều câu liên tiếp.
+        assert_eq!(
+            tach_toan_bo("Giá là 2.500.000 đồng. Tôi ở TP. Hồ Chí Minh. Phiên bản 3.5 đã ra."),
+            vec![
+                "Giá là 2.500.000 đồng.",
+                "Tôi ở TP. Hồ Chí Minh.",
+                "Phiên bản 3.5 đã ra."
+            ]
+        );
+
+        // Từ thường trùng gần viết tắt ("no.", "đ." viết thường) vẫn phải cắt đúng ranh giới câu.
+        assert_eq!(
+            tach_toan_bo("Tôi ăn no. Đi ngủ thôi."),
+            vec!["Tôi ăn no.", "Đi ngủ thôi."]
+        );
+        assert_eq!(
+            tach_toan_bo("Giá 5000 đ. Cảm ơn bạn."),
+            vec!["Giá 5000 đ.", "Cảm ơn bạn."]
+        );
+
+        // Câu kết thúc bằng chữ số rồi tới khoảng trắng và câu mới vẫn cắt bình thường.
+        assert_eq!(
+            tach_toan_bo("Tôi chọn mức 3. Bạn chọn mức 5."),
+            vec!["Tôi chọn mức 3.", "Bạn chọn mức 5."]
+        );
+    }
+
+    #[test]
+    fn k139_luong_stream_tung_token_khong_vo_so_va_normalizer_chay_sau_chunker() {
+        // Giả lập luồng token BPE cắt rời từng chữ số và dấu chấm (`2`, `.`, `500`, `.`, `000`).
+        let mut chunker = TtsChunker::new();
+        let tokens = [
+            "Giá", " là", " 2", ".", "500", ".", "000", " đồng", ".", " Tôi", " ở", " TP", ".",
+            " Hồ", " Chí", " Minh", ".",
+        ];
+        let mut emitted = Vec::new();
+        for tok in tokens {
+            emitted.extend(chunker.push(tok));
+        }
+        if let Some(rem) = chunker.flush() {
+            emitted.push(rem);
+        }
+        assert_eq!(
+            emitted,
+            vec!["Giá là 2.500.000 đồng.", "Tôi ở TP. Hồ Chí Minh."]
+        );
+
+        // Chứng minh thứ tự thực thi: `TtsChunker` chạy TRƯỚC `normalizer::normalize`
+        // (gọi trong `TtsManager::synthesis_plan_with_speed`), nên giữ nguyên `"2.500.000 đồng"`
+        // trong một mẩu giúp normalizer đọc đúng thành chữ tiếng Việt.
+        let normalized = super::normalizer::normalize(&emitted[0], "vi");
+        assert!(
+            normalized.contains("hai triệu năm trăm nghìn đồng"),
+            "mẩu giữ nguyên phải được normalizer đọc thành 'hai triệu năm trăm nghìn đồng', nhận: {normalized}"
+        );
     }
 }
 
