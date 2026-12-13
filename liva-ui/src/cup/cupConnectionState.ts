@@ -12,6 +12,7 @@
  * `isSleeping = true` để nhân vật "ngủ" và màn tối dần; tự tỉnh (`isSleeping = false`) khi nối lại.
  */
 import type { CupConnectionState, CupControlStatusInbound } from './CupTransport';
+import { translateCup } from './cupI18n';
 
 export type CupUiConnectionState = 'connecting' | 'reconnecting' | 'unpaired' | 'connected';
 
@@ -31,7 +32,7 @@ export function deriveCupUiState(
   connectFailed = false,
 ): CupUiStateSnapshot {
   const paired = bridgeStatus?.paired ?? false;
-  const pairedLabel = paired ? 'Đã ghép đôi' : 'Chưa ghép đôi';
+  const pairedLabel = paired ? translateCup('cup_paired') : translateCup('cup_unpaired');
 
   // Trước khi lượt kết nối đầu tiên bắt đầu/thất bại: hiển thị đang nối, chưa ngủ.
   if (transportState === 'disconnected' && !hasEverConnected && !connectFailed && !bridgeStatus) {
@@ -39,8 +40,8 @@ export function deriveCupUiState(
       connectionState: 'connecting',
       paired: false,
       isSleeping: false,
-      connectionLabel: 'Đang nối…',
-      pairedLabel: 'Chưa ghép đôi',
+      connectionLabel: translateCup('cup_conn_connecting'),
+      pairedLabel: translateCup('cup_unpaired'),
       reconnectDetail: null,
     };
   }
@@ -52,8 +53,8 @@ export function deriveCupUiState(
         connectionState: 'unpaired',
         paired: false,
         isSleeping: true,
-        connectionLabel: 'Chưa ghép đôi',
-        pairedLabel: 'Chưa ghép đôi',
+        connectionLabel: translateCup('cup_unpaired'),
+        pairedLabel: translateCup('cup_unpaired'),
         reconnectDetail: null,
       };
     }
@@ -61,7 +62,8 @@ export function deriveCupUiState(
       connectionState: hasEverConnected || paired ? 'reconnecting' : 'reconnecting',
       paired,
       isSleeping: true,
-      connectionLabel: hasEverConnected || paired ? 'Đang nối lại…' : 'Mất kết nối LIVA',
+      connectionLabel:
+        hasEverConnected || paired ? translateCup('cup_conn_reconnecting') : translateCup('cup_conn_lost'),
       pairedLabel,
       reconnectDetail: null,
     };
@@ -72,7 +74,7 @@ export function deriveCupUiState(
       connectionState: 'connecting',
       paired,
       isSleeping: false,
-      connectionLabel: 'Đang nối…',
+      connectionLabel: translateCup('cup_conn_connecting'),
       pairedLabel,
       reconnectDetail: null,
     };
@@ -83,22 +85,23 @@ export function deriveCupUiState(
       connectionState: 'unpaired',
       paired: false,
       isSleeping: false,
-      connectionLabel: bridgeStatus.connection === 'pairing' ? 'Đang ghép đôi…' : 'Chưa ghép đôi',
-      pairedLabel: 'Chưa ghép đôi',
+      connectionLabel:
+        bridgeStatus.connection === 'pairing' ? translateCup('cup_conn_pairing') : translateCup('cup_unpaired'),
+      pairedLabel: translateCup('cup_unpaired'),
       reconnectDetail: null,
     };
   }
 
   if (bridgeStatus.connection === 'reconnecting') {
     const attempt = typeof bridgeStatus.attempt === 'number' && bridgeStatus.attempt > 0
-      ? `Lần thử #${bridgeStatus.attempt}`
+      ? translateCup('cup_reconnect_attempt', { attempt: bridgeStatus.attempt })
       : null;
     return {
       connectionState: 'reconnecting',
       paired: true,
       isSleeping: true,
-      connectionLabel: 'Đang nối lại…',
-      pairedLabel: 'Đã ghép đôi',
+      connectionLabel: translateCup('cup_conn_reconnecting'),
+      pairedLabel: translateCup('cup_paired'),
       reconnectDetail: attempt,
     };
   }
@@ -108,8 +111,8 @@ export function deriveCupUiState(
       connectionState: 'connecting',
       paired: true,
       isSleeping: false,
-      connectionLabel: 'Đang nối…',
-      pairedLabel: 'Đã ghép đôi',
+      connectionLabel: translateCup('cup_conn_connecting'),
+      pairedLabel: translateCup('cup_paired'),
       reconnectDetail: null,
     };
   }
@@ -118,8 +121,8 @@ export function deriveCupUiState(
     connectionState: 'connected',
     paired: true,
     isSleeping: false,
-    connectionLabel: 'Đã nối LIVA',
-    pairedLabel: 'Đã ghép đôi',
+    connectionLabel: translateCup('cup_conn_connected'),
+    pairedLabel: translateCup('cup_paired'),
     reconnectDetail: null,
   };
 }

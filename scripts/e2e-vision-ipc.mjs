@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // e2e-vision-ipc.mjs — đo NĂNG LỰC THỊ GIÁC thật, qua đường IPC stdin.
 //
-// # Vì sao tồn tại, thay vì kiểm trong `e2e-gateway.mjs`
+// # Vì sao tồn tại riêng (thay vì gộp vào bộ kiểm gateway WebSocket đã xoá)
 //
 // `vision:ask` KHÔNG nằm trong allow-list của principal `WebSocketRemote` kể từ
 // `98efc55` (khép C1 — authorization theo principal), và điều đó là ĐÚNG:
@@ -13,7 +13,7 @@
 //
 // Đường stdin của lõi chạy dưới principal `LocalCli` (được phép mọi lệnh), nên
 // đó là chỗ đúng để đo năng lực. Bộ này KHÔNG kiểm phân quyền — phần đó thuộc
-// `e2e-gateway.mjs`.
+// các bài kiểm authorization trong lõi và `scripts/e2e-gateway-ci.mjs`.
 //
 // # Chạy
 //   node scripts/e2e-vision-ipc.mjs                 # binary debug

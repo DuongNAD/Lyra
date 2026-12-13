@@ -12,6 +12,7 @@ pub mod health;
 pub mod local_ws;
 pub mod mcp;
 pub mod mute;
+pub mod offline_command;
 pub mod protocol;
 pub mod static_files;
 pub mod store;
@@ -34,9 +35,11 @@ use tracing_subscriber::prelude::*;
 
 pub use crate::error::BridgeError;
 pub use crate::health::{
-    AudioProbe, DEFAULT_HEALTH_TIMEOUT, HealthConfig, HealthReport, LivaReachability,
-    MicMuteHealth, MockAudioProbe, PairingHealth, SystemAudioProbe, WledHealth,
-    format_health_report, run_health_check, run_health_check_with_audio,
+    AudioProbe, CAPABILITY_HARDWARE_AEC, DEFAULT_AUDIO_PROBE_TIMEOUT, DEFAULT_HEALTH_TIMEOUT,
+    HardwareAecMode, HealthConfig, HealthReport, LivaReachability, MicMuteHealth,
+    MockAudioNodesProbe, MockAudioProbe, PairingHealth, SystemAudioProbe, WledHealth,
+    XVF3800_SINK_NODE_PREFIX, XVF3800_SOURCE_NODE_PREFIX, decide_hardware_aec,
+    format_health_report, is_xvf3800_pair, run_health_check, run_health_check_with_audio,
 };
 pub use crate::local_ws::is_allowed_peer_ip;
 pub use crate::mcp::{
@@ -170,6 +173,10 @@ pub struct BridgeConfig {
     pub mute_button_chip: Option<PathBuf>,
     /// Thời gian chống dội phần mềm cho nút tắt mic (mặc định 40 ms).
     pub mute_debounce: Duration,
+    /// Chính sách quảng bá capability `hardware_aec` trong `HELLO` (`auto` | `off` | `on`).
+    pub hardware_aec: HardwareAecMode,
+    /// Timeout khi dò thiết bị âm thanh mặc định trước mỗi khung `HELLO`.
+    pub audio_probe_timeout: Duration,
 }
 
 impl Default for BridgeConfig {
@@ -187,6 +194,8 @@ impl Default for BridgeConfig {
             mute_button_gpio: None,
             mute_button_chip: None,
             mute_debounce: DEFAULT_MUTE_DEBOUNCE,
+            hardware_aec: HardwareAecMode::Auto,
+            audio_probe_timeout: DEFAULT_AUDIO_PROBE_TIMEOUT,
         }
     }
 }
@@ -263,6 +272,15 @@ impl BridgeServer {
     pub async fn start_with_mute_button(
         cfg: BridgeConfig,
         button_reader: Option<Box<dyn MuteButtonReader>>,
+    ) -> Result<BridgeHandle, BridgeError> {
+        Self::start_with_probes(cfg, button_reader, std::sync::Arc::new(SystemAudioProbe)).await
+    }
+
+    /// Khởi chạy cầu nối với nguồn nút tắt mic và bộ dò âm thanh tuỳ biến (dùng cho kiểm thử).
+    pub async fn start_with_probes(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        audio_probe: std::sync::Arc<dyn AudioProbe>,
     ) -> Result<BridgeHandle, BridgeError> {
         let static_web = match &cfg.web_dir {
             Some(dir) => Some(StaticWebDir::open(dir)?),
@@ -372,6 +390,8 @@ impl BridgeServer {
             device_name: cfg.device_name,
             initial_backoff,
             max_backoff,
+            hardware_aec_mode: cfg.hardware_aec,
+            audio_probe_timeout: cfg.audio_probe_timeout,
         };
         let upstream_identity = identity.clone();
         let upstream_shutdown = shutdown_rx.clone();
@@ -386,6 +406,7 @@ impl BridgeServer {
                 upstream_identity,
                 mcp_server,
                 upstream_mic_mute,
+                audio_probe,
                 cmd_rx,
                 upstream_status_tx,
                 upstream_downstream_tx,

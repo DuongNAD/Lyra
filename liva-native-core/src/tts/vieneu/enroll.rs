@@ -5,6 +5,7 @@
 //! are loaded lazily on demand and dropped immediately after enrollment so ~120 MB
 //! of cloning weights never sit idle in resident RAM.
 
+use crate::crypto::{DEFAULT_ENCRYPTION_KEY, DecryptError, EncryptionEngine};
 use crate::tts::vieneu::fbank::{KALDI_SAMPLE_RATE, extract_kaldi_fbank_flat};
 use ort::{session::Session, value::Value};
 use rustfft::{FftPlanner, num_complex::Complex};
@@ -797,21 +798,147 @@ pub fn roundtrip_moss_wav(
     })
 }
 
-/// Load custom voices JSON (`<app_data>/vieneu_custom_voices.json`). Missing file -> empty store.
-pub fn load_custom_voices(custom_path: &Path) -> Result<CustomVoicesFile, String> {
+/// Phiên bản vỏ tệp giọng tự tạo đã mã hoá AES-256-GCM (dùng đúng `EncryptionEngine` của lõi).
+pub const ENCRYPTED_CUSTOM_VOICES_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EncryptedCustomVoicesEnvelope {
+    version: u32,
+    encrypted: bool,
+    ciphertext: String,
+}
+
+/// Dựng `EncryptionEngine` cho kho giọng tuỳ chỉnh theo đúng thứ tự khoá của lõi:
+/// 1. `LIVA_ENCRYPTION_KEY` (nếu khác rỗng và khác khoá mặc định công khai);
+/// 2. Khoá thiết bị DPAPI tại `.device_key` cạnh DB (`crate::keystore::load_or_create_device_key`).
+///
+/// Fail-closed: KHÔNG tự lùi im lặng về khoá mặc định công khai `0000...0000` khi ghi đĩa.
+pub fn resolve_voice_store_crypto() -> Result<EncryptionEngine, String> {
+    if let Ok(key) = std::env::var("LIVA_ENCRYPTION_KEY")
+        && !key.is_empty()
+        && key != DEFAULT_ENCRYPTION_KEY
+    {
+        return Ok(EncryptionEngine::new(&key));
+    }
+    let db_path = crate::paths::database_path();
+    let (hex, _) = crate::keystore::load_or_create_device_key(&db_path).map_err(|e| {
+        format!(
+            "không lấy được khoá mã hoá giọng tuỳ chỉnh (cần LIVA_ENCRYPTION_KEY hoặc khoá DPAPI Windows): {e}"
+        )
+    })?;
+    Ok(EncryptionEngine::new(&hex))
+}
+
+/// Đọc tệp giọng tuỳ chỉnh (`<app_data>/vieneu_custom_voices.json`) với `EncryptionEngine` tường minh.
+///
+/// - Thiếu tệp → kho rỗng (`Ok(CustomVoicesFile::default())`).
+/// - Tệp đã mã hoá (`encrypted == true`) → giải mã fail-closed bằng `crypto.try_decrypt`.
+///   Sai khoá hoặc ciphertext bị sửa → trả `Err` rõ ràng, **KHÔNG xoá hay ghi đè tệp trên đĩa**.
+/// - Tệp cũ dạng rõ (v1 chưa mã hoá) → đọc được để tương thích ngược; lần lưu kế tiếp qua
+///   [`save_custom_voices_atomic_with_crypto`] sẽ ghi đè nguyên tử bằng bản mã hoá AES-256-GCM.
+pub fn load_custom_voices_with_crypto(
+    custom_path: &Path,
+    crypto: &EncryptionEngine,
+) -> Result<CustomVoicesFile, String> {
     if !custom_path.exists() {
         return Ok(CustomVoicesFile::default());
     }
     let raw = std::fs::read_to_string(custom_path)
         .map_err(|e| format!("không đọc được {}: {e}", custom_path.display()))?;
-    serde_json::from_str::<CustomVoicesFile>(&raw)
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("lỗi phân tích {}: {e}", custom_path.display()))?;
+
+    let is_encrypted = val
+        .get("encrypted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if is_encrypted || val.get("ciphertext").is_some() {
+        let ciphertext = val
+            .get("ciphertext")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                format!(
+                    "tệp giọng tuỳ chỉnh {} đánh dấu mã hoá nhưng thiếu chuỗi ciphertext hợp lệ; dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+                    custom_path.display()
+                )
+            })?;
+        let plain_json = crypto.try_decrypt(ciphertext).map_err(|err| match err {
+            DecryptError::AuthFailed => format!(
+                "không giải mã được {} (sai khoá LIVA_ENCRYPTION_KEY / DPAPI hoặc tệp đã bị sửa đổi); dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+                custom_path.display()
+            ),
+            DecryptError::BadFormat | DecryptError::NotEncrypted => format!(
+                "định dạng ciphertext trong {} không hợp lệ ({err:?}); dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+                custom_path.display()
+            ),
+            DecryptError::NotUtf8 => format!(
+                "nội dung giải mã của {} không phải UTF-8 hợp lệ; dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+                custom_path.display()
+            ),
+        })?;
+        return serde_json::from_str::<CustomVoicesFile>(&plain_json).map_err(|e| {
+            format!(
+                "lỗi phân tích nội dung giải mã của {}: {e}",
+                custom_path.display()
+            )
+        });
+    }
+
+    tracing::warn!(
+        "{} đang lưu dạng rõ cũ (chưa mã hoá); sẽ tự động chuyển sang AES-256-GCM ở lần lưu kế",
+        custom_path.display()
+    );
+    serde_json::from_value::<CustomVoicesFile>(val)
         .map_err(|e| format!("lỗi phân tích {}: {e}", custom_path.display()))
 }
 
-/// Persist custom voices atomically (write temp file in same dir -> flush -> rename).
-pub fn save_custom_voices_atomic(
+/// Kiểm tra tệp trên đĩa hiện có đang nằm trong vỏ mã hoá v2 (`encrypted == true`) không.
+pub fn is_custom_voices_file_encrypted(custom_path: &Path) -> Result<bool, String> {
+    if !custom_path.exists() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(custom_path)
+        .map_err(|e| format!("không đọc được {}: {e}", custom_path.display()))?;
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("lỗi phân tích {}: {e}", custom_path.display()))?;
+    Ok(val.get("encrypted").and_then(|v| v.as_bool()) == Some(true)
+        && val
+            .get("ciphertext")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.starts_with("v2:")))
+}
+
+/// Load custom voices (`<app_data>/vieneu_custom_voices.json`) using env/DPAPI key.
+/// Missing file -> empty store without requiring a key.
+pub fn load_custom_voices(custom_path: &Path) -> Result<CustomVoicesFile, String> {
+    if !custom_path.exists() {
+        return Ok(CustomVoicesFile::default());
+    }
+    let crypto = resolve_voice_store_crypto()?;
+    load_custom_voices_with_crypto(custom_path, &crypto)
+}
+
+/// Tạo tệp tạm với quyền hạn chế ngay từ lúc mở (`0o600` trên Unix, `create_new` chống đè).
+fn create_restricted_temp_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+/// Ghi tệp giọng tuỳ chỉnh nguyên tử ở dạng **mã hoá AES-256-GCM** (`v2:salt:iv:tag:cipher`).
+///
+/// Tệp tạm `.<name>.<pid>.<nanos>.tmp` chỉ nhận chuỗi ciphertext đã mã hoá (không bao giờ ghi
+/// embedding hay mã MOSS dạng rõ xuống đĩa), được `sync_all()` rồi đổi tên nguyên tử đè lên
+/// `custom_path` (loại bỏ hoàn toàn bản rõ cũ nếu có). Mọi lỗi ghi/đổi tên đều dọn tệp tạm.
+pub fn save_custom_voices_atomic_with_crypto(
     custom_path: &Path,
     store: &CustomVoicesFile,
+    crypto: &EncryptionEngine,
 ) -> Result<(), String> {
     if let Some(parent) = custom_path.parent()
         && !parent.as_os_str().is_empty()
@@ -819,38 +946,82 @@ pub fn save_custom_voices_atomic(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("tạo thư mục {}: {e}", parent.display()))?;
     }
-    let json = serde_json::to_string_pretty(store)
+    let plain_json = serde_json::to_string(store)
         .map_err(|e| format!("lỗi tuần tự hoá giọng tuỳ chỉnh: {e}"))?;
+    let ciphertext = crypto
+        .encrypt(&plain_json)
+        .map_err(|e| format!("lỗi mã hoá giọng tuỳ chỉnh: {e}"))?;
+    let envelope = EncryptedCustomVoicesEnvelope {
+        version: ENCRYPTED_CUSTOM_VOICES_VERSION,
+        encrypted: true,
+        ciphertext,
+    };
+    let encoded = serde_json::to_string_pretty(&envelope)
+        .map_err(|e| format!("lỗi tuần tự hoá vỏ mã hoá giọng tuỳ chỉnh: {e}"))?;
+
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.{}.{}.tmp",
+        ".{}.{}.{}.{}.tmp",
         custom_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("vieneu_custom_voices.json"),
         pid,
-        nanos
+        nanos,
+        seq
     );
     let tmp_path = custom_path.with_file_name(tmp_name);
-    let mut f = std::fs::File::create(&tmp_path)
-        .map_err(|e| format!("tạo tệp tạm {}: {e}", tmp_path.display()))?;
-    f.write_all(json.as_bytes())
-        .map_err(|e| format!("ghi tệp tạm {}: {e}", tmp_path.display()))?;
-    f.sync_all()
-        .map_err(|e| format!("đồng bộ tệp tạm {}: {e}", tmp_path.display()))?;
-    drop(f);
-    std::fs::rename(&tmp_path, custom_path).map_err(|e| {
-        format!(
-            "đổi tên tệp {} -> {}: {e}",
-            tmp_path.display(),
-            custom_path.display()
-        )
-    })?;
-    Ok(())
+
+    let write_res = (|| -> Result<(), String> {
+        let mut f = create_restricted_temp_file(&tmp_path)
+            .map_err(|e| format!("tạo tệp tạm {}: {e}", tmp_path.display()))?;
+        f.write_all(encoded.as_bytes())
+            .map_err(|e| format!("ghi tệp tạm {}: {e}", tmp_path.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("đồng bộ tệp tạm {}: {e}", tmp_path.display()))?;
+        drop(f);
+        std::fs::rename(&tmp_path, custom_path).map_err(|e| {
+            format!(
+                "đổi tên tệp {} -> {}: {e}",
+                tmp_path.display(),
+                custom_path.display()
+            )
+        })
+    })();
+
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+/// Persist custom voices atomically (encrypted via env/DPAPI key).
+pub fn save_custom_voices_atomic(
+    custom_path: &Path,
+    store: &CustomVoicesFile,
+) -> Result<(), String> {
+    let crypto = resolve_voice_store_crypto()?;
+    save_custom_voices_atomic_with_crypto(custom_path, store, &crypto)
+}
+
+/// Chuyển tệp giọng tuỳ chỉnh dạng rõ cũ sang định dạng mã hoá AES-256-GCM tại chỗ.
+/// Trả `Ok(true)` nếu vừa nâng cấp từ bản rõ, `Ok(false)` nếu tệp chưa tồn tại hoặc đã mã hoá.
+pub fn migrate_plaintext_custom_voices(
+    custom_path: &Path,
+    crypto: &EncryptionEngine,
+) -> Result<bool, String> {
+    if !custom_path.exists() || is_custom_voices_file_encrypted(custom_path)? {
+        return Ok(false);
+    }
+    let store = load_custom_voices_with_crypto(custom_path, crypto)?;
+    save_custom_voices_atomic_with_crypto(custom_path, &store, crypto)?;
+    Ok(true)
 }
 
 fn check_preset_collision(model_dir: &Path, name: &str) -> Result<(), String> {
@@ -872,9 +1043,10 @@ fn check_preset_collision(model_dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Core local voice-cloning enrollment flow (`consent_confirmed` MUST be `true`).
+/// Core local voice-cloning enrollment flow (`consent_confirmed` MUST be `true`) with explicit crypto.
+/// Mọi bước giải mã/cắt/khử ồn WAV và trích embedding đều chạy hoàn toàn trong RAM — không ghi WAV ra đĩa.
 #[allow(clippy::too_many_arguments)]
-pub fn enroll_custom_voice(
+pub fn enroll_custom_voice_with_crypto(
     model_dir: &Path,
     custom_path: &Path,
     name: &str,
@@ -883,6 +1055,7 @@ pub fn enroll_custom_voice(
     consent_confirmed: bool,
     denoise: bool,
     intra_threads: usize,
+    crypto: &EncryptionEngine,
 ) -> Result<CustomVoiceEntry, String> {
     if !consent_confirmed {
         return Err(
@@ -930,18 +1103,62 @@ pub fn enroll_custom_voice(
         codes,
     };
 
-    let mut store = load_custom_voices(custom_path)?;
+    let mut store = load_custom_voices_with_crypto(custom_path, crypto)?;
     store.voices.insert(valid_name, entry.clone());
-    save_custom_voices_atomic(custom_path, &store)?;
+    save_custom_voices_atomic_with_crypto(custom_path, &store, crypto)?;
     Ok(entry)
+}
+
+/// Core local voice-cloning enrollment flow (`consent_confirmed` MUST be `true`, uses env/DPAPI key).
+#[allow(clippy::too_many_arguments)]
+pub fn enroll_custom_voice(
+    model_dir: &Path,
+    custom_path: &Path,
+    name: &str,
+    description: &str,
+    wav_bytes: &[u8],
+    consent_confirmed: bool,
+    denoise: bool,
+    intra_threads: usize,
+) -> Result<CustomVoiceEntry, String> {
+    if !consent_confirmed {
+        return Err(
+            "từ chối nhân bản giọng: bắt buộc xác nhận đồng ý của chủ giọng (consent_confirmed=true)"
+                .to_string(),
+        );
+    }
+    let valid_name = validate_voice_name(name)?;
+    check_preset_collision(model_dir, &valid_name)?;
+    let crypto = resolve_voice_store_crypto()?;
+    enroll_custom_voice_with_crypto(
+        model_dir,
+        custom_path,
+        &valid_name,
+        description,
+        wav_bytes,
+        consent_confirmed,
+        denoise,
+        intra_threads,
+        &crypto,
+    )
+}
+
+/// Delete a custom voice from `vieneu_custom_voices.json` using explicit crypto (never touches presets).
+pub fn delete_custom_voice_entry_with_crypto(
+    custom_path: &Path,
+    name: &str,
+    crypto: &EncryptionEngine,
+) -> Result<(), String> {
+    let trimmed = validate_voice_name(name)?;
+    let mut store = load_custom_voices_with_crypto(custom_path, crypto)?;
+    if store.voices.remove(&trimmed).is_none() {
+        return Err(format!("không tìm thấy giọng tuỳ chỉnh '{trimmed}'"));
+    }
+    save_custom_voices_atomic_with_crypto(custom_path, &store, crypto)
 }
 
 /// Delete a custom voice from `vieneu_custom_voices.json` (never touches preset voices).
 pub fn delete_custom_voice_entry(custom_path: &Path, name: &str) -> Result<(), String> {
-    let trimmed = validate_voice_name(name)?;
-    let mut store = load_custom_voices(custom_path)?;
-    if store.voices.remove(&trimmed).is_none() {
-        return Err(format!("không tìm thấy giọng tuỳ chỉnh '{trimmed}'"));
-    }
-    save_custom_voices_atomic(custom_path, &store)
+    let crypto = resolve_voice_store_crypto()?;
+    delete_custom_voice_entry_with_crypto(custom_path, name, &crypto)
 }

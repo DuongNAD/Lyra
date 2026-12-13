@@ -2,6 +2,7 @@
 title: "Đề xuất: avatar thay được trang phục, và nghiên cứu lỗi mô hình và hoạt ảnh"
 updated: 2026-12-06
 commit: a835ece4
+stale-ok: 6bdc937b
 status: living
 covers:
   - liva-ui/src/composables/mixamoRetarget.ts
