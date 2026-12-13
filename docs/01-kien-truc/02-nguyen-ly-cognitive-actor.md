@@ -2,7 +2,7 @@
 title: "Mô hình actor và vòng một lượt hội thoại"
 updated: 2026-12-08
 commit: f80b6876
-stale-ok: 443448c5
+stale-ok: 13946864
 status: living
 covers:
   - crates/liva-llm/src/actor.rs

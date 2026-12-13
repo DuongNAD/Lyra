@@ -1,8 +1,8 @@
 ---
 title: "Bộ nhớ đa tầng và truy xuất kết hợp"
-updated: 2026-12-07
+updated: 2026-12-13
 commit: 445a1bf0
-stale-ok: bef2ca01
+stale-ok: 13946864
 status: living
 covers:
   - crates/liva-storage/src/lib.rs
@@ -107,8 +107,9 @@ Dữ liệu được mã hoá:
 
 - `facts.value` (`liva-native-core/src/db.rs#set_fact`).
 - `vectors_meta.content` khi `type = "conversation_turn"` (`liva-native-core/src/db.rs#upsert_vector`); các lượt này cũng **không** được chép vào `vectors_fts`, nên chỉ tìm được bằng vector.
+- Đồ thị tri thức L3 (`l3_nodes`, `l3_edges`) từ K170-1 + K170-2 (`liva-native-core/src/db/l3_crypto.rs#encrypt_l3_node`, `liva-native-core/src/memory_consolidation.rs#process_pending_batch`, `liva-native-core/src/db_actor.rs#DbActorHandle::try_new_with_crypto`): `l3_nodes.id` và `l3_edges.source`/`target` là blind index có khoá `k3:<64hex>` (keyed BLAKE3, giữ nguyên khoá ngoại), `l3_nodes.label`/`properties` và `l3_edges.relation_enc` (migration 21) là AES-256-GCM `v2:...`, còn `l3_edges.relation` là blind index `r3:<64hex>`. Lúc khởi động, `liva-native-core/src/db.rs#DatabasePool::attach_crypto_and_reload_l3` gắn khoá cho pool + DbActor và giải mã fail-closed vào RAM qua `liva-native-core/src/db/csr_graph.rs#CsrGraph::from_db_with_crypto` (bản ghi sai/thiếu khoá bị bỏ qua, không lọt ciphertext vào `CsrGraph`).
 
-Các loại vector khác và phần lớn các bảng còn lại lưu ở dạng rõ.
+Các loại vector khác và phần lớn các bảng cấu hình còn lại lưu ở dạng rõ.
 
 Kho bí mật của vỏ desktop (khoá API…) là Stronghold, khoá dẫn xuất bằng Argon2id (`liva-desktop/src-tauri/src/lib.rs#derive_vault_key`, tham số mặc định của `rust-argon2` 2.1.0: 19 MiB, 2 lượt) từ một bí mật máy niêm phong DPAPI (`.vault_secret`) hoặc `LIVA_STRONGHOLD_PASSWORD`. Không có bước nào hỏi mật khẩu người dùng.
 
@@ -120,7 +121,7 @@ Kho bí mật của vỏ desktop (khoá API…) là Stronghold, khoá dẫn xu�
 ## 8. Hạn chế đã biết
 
 - Thiếu model embedding thì L2, L3 trên đường trả lời và việc lưu lượt hội thoại đều tắt mà không báo lỗi cho người dùng (chỉ có log `WARN` lúc khởi động).
-- Mã hoá chỉ phủ `facts.value` và nội dung lượt hội thoại; các loại ký ức khác — gồm `l3_nodes`/`l3_edges` — hiện vẫn lưu dạng rõ trên SQLite (K51 đã ghi phương án mã hoá L3 cho vòng sau: mã hoá `label`/`properties` bằng AES-256-GCM `v2:` kèm `id` là keyed BLAKE3 để giữ khoá ngoại, giải mã khi nạp vào CSR trên RAM; chưa cài trong K51).
+- Đường ghi mới của `l3_nodes`/`l3_edges` đã được mã hoá (K170-1 + K170-2), nhưng dữ liệu L3 plaintext cũ còn trên đĩa từ bản trước chưa tự động chuyển đổi/rekey (sẽ xử lý ở K170-3); các loại vector không phải `conversation_turn` và phần lớn bảng cấu hình khác vẫn lưu dạng rõ trên SQLite.
 - Hàm suy giảm `compute_ebbinghaus_decay` và bản RRF có suy giảm trong `fts_vietnamese.rs` chỉ có test gọi; suy giảm thật trên đường trả lời nằm trong `search_similar_vectors` (mục 7).
 - Khối đồ thị L3 và các đoạn ký ức tìm được vẫn **cùng chịu một trần** `liva-native-core/src/llm/prompt/chat_prompt.rs#MAX_RECALLED_MEMORY_CHARS` = 1 500 ký tự, cắt từ đuôi (`liva-native-core/src/llm/prompt/chat_prompt.rs#recalled_memory_block`); không có ngân sách ký tự riêng cho đồ thị. **Thứ tự đã đổi hai lần.** U13c (`f10f1ab2`) đặt đồ thị trước RAG để trần không cắt mất nó; số đo lặp lại cho thấy thứ tự đó làm câu trả lời bỏ tên "Zeta Labs" (xem hàng U13 ở §3 và §4.1 của [lộ trình](../04-ke-hoach/01-lo-trinh.md)). U13d (`84dac6a0`) đưa về **RAG trước, đồ thị sau**: `liva-native-core/src/agent/graph/memory_scope.rs#combine_memory_parts` đo tổng độ dài như `recalled_memory_block` (số ký tự sau `neutralize_block_tags`, nay `pub(crate)` ở `chat_prompt.rs`); nếu RAG + `\n` + đồ thị vượt trần thì bỏ dần dòng **cuối** của RAG tới khi vừa, không cắt giữa dòng, nên đồ thị không bị trần cắt; nếu riêng đồ thị đã vượt trần thì trả chỉ đồ thị và `recalled_memory_block` cắt như cũ; một trong hai phần rỗng thì giữ nguyên phần kia. `recalled_memory_block` khi phải cắt vẫn lùi về ranh giới dòng gần nhất (nếu phần giữ lại không có dòng nào thì cắt cứng). Test khoá: `rag_dai_vuot_tran_van_giu_du_ba_su_that_do_thi`, `ca_hai_vua_tran_thi_rag_dung_truoc_do_thi` và `rag_dai_chi_bo_nguyen_dong_va_khong_cat_do_thi` (đều trong `memory_scope.rs`), `khoi_ky_uc_cat_o_ranh_gioi_muc_khong_cat_giua_su_that` (trong `chat_prompt.rs`). Hệ quả chưa đo: một đồ thị đủ lớn tự nó vượt 1 500 ký tự thì vẫn bị cắt từ đuôi. Trần này chưa đo (comment trên hằng ghi "chưa đo, chốt sau"). Ảnh hưởng của thứ tự lên chất lượng câu trả lời: sau U13d tiêu chí "nhắc đủ ba chi tiết" đo được 3/5 lần trên model thật, chưa đủ để kết luận (U13 vẫn mở ở §3 của lộ trình).
 - U13b đã đổi dữ liệu mẫu của `liva-native-core/tests/semantic_consolidation_tests.rs` bằng cách dời sự thật từ dòng trợ lý sang dòng người dùng (vì dòng trợ lý nay không sinh bộ ba), và thêm `liva-native-core/src/memory_consolidation.rs#luot_tro_ly_khong_sinh_thuc_the_l3`. Lượt phản biện của U13b ghi "CẦN SỬA", trong đó có nhận xét (mức nhỏ) rằng test mới chưa kiểm đúng điều nó tuyên bố; điểm này chưa được sửa và đợt tài liệu này không xác định test nào.
