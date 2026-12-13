@@ -4,6 +4,7 @@ pub mod csr_graph;
 mod deletion;
 pub mod fts_vietnamese;
 pub mod history;
+pub mod l3_crypto;
 pub mod reports;
 pub mod turn_events;
 pub mod turn_ledger;
@@ -744,8 +745,9 @@ fn ensure_foreign_key_integrity(conn: &Connection) -> Result<(), rusqlite::Error
 ///
 /// Lưu ý: migration 18 thuộc K51 (`L3-SCOPE-DELETE`, PR #223); migration 19 thuộc
 /// K56 (`EMBED-MODEL-VERSION`, PR #225); migration 20 thuộc K59 PR 1
-/// (`HISTORY-BUILD`, `QD-K46-0712`).
-pub const SCHEMA_VERSION: i64 = 20;
+/// (`HISTORY-BUILD`, `QD-K46-0712`); migration 21 thuộc K170-1
+/// (`L3-CRYPTO-CODEC-SCHEMA` — bổ sung cột `l3_edges.relation_enc`).
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// Các bước migration tuyến tính. Mỗi mục là `(phiên_bản_đích, sql)` và được
 /// áp khi DB đang ở phiên bản < đích, theo thứ tự tăng dần, mỗi bước một
@@ -1301,6 +1303,9 @@ const MIGRATIONS: &[(i64, &str)] = &[
          CREATE INDEX IF NOT EXISTS idx_conv_messages_created
              ON conversation_messages(owner_domain, created_at_ms DESC);",
     ),
+    // K170-1 (`L3-CRYPTO-CODEC-SCHEMA`): thêm cột `relation_enc` trên `l3_edges`
+    // bằng `migrate_v21_l3_relation_enc` (kiểm `PRAGMA table_info`, idempotent).
+    (21, ""),
 ];
 
 fn migrate_v18_l3_edges_scope(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
@@ -1397,6 +1402,26 @@ fn migrate_v19_vectors_meta_embed_model(tx: &Connection) -> Result<(), rusqlite:
     Ok(())
 }
 
+/// Migration 21 (`K170-1` `L3-CRYPTO-CODEC-SCHEMA`): bổ sung cột `relation_enc`
+/// (lưu ciphertext `v2:...` của nhãn quan hệ cạnh L3) lên bảng `l3_edges`.
+///
+/// Idempotent: kiểm tra `PRAGMA table_info(l3_edges)` trước khi `ALTER TABLE`
+/// nên an toàn khi chạy lại; giữ nguyên toàn bộ bản ghi cạnh plaintext cũ với
+/// giá trị mặc định `''` để đọc song song trong giai đoạn chuyển tiếp.
+fn migrate_v21_l3_relation_enc(tx: &Connection) -> Result<(), rusqlite::Error> {
+    let mut stmt = tx.prepare("PRAGMA table_info(l3_edges)")?;
+    let has_col = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == "relation_enc");
+    drop(stmt);
+
+    if !has_col {
+        tx.execute_batch("ALTER TABLE l3_edges ADD COLUMN relation_enc TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
+
 /// Đưa schema từ phiên bản hiện tại của DB lên [`SCHEMA_VERSION`].
 ///
 /// Vì sao cần (lộ trình 0.2): trước đây toàn bộ schema dựng bằng
@@ -1436,6 +1461,8 @@ fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
                 migrate_v18_l3_edges_scope(&tx)?;
             } else if target == 19 {
                 migrate_v19_vectors_meta_embed_model(&tx)?;
+            } else if target == 21 {
+                migrate_v21_l3_relation_enc(&tx)?;
             } else if !sql.is_empty() {
                 tx.execute_batch(sql)?;
             }

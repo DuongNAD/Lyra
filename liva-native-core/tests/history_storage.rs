@@ -83,7 +83,7 @@ fn k59_migration_v17_to_v20_preserves_data_idempotent_and_rejects_future_version
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, db::SCHEMA_VERSION);
-        assert_eq!(v, 20);
+        assert!(v >= 20);
 
         let legacy_val_enc: String = conn
             .query_row(
