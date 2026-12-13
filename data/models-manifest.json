@@ -135,8 +135,8 @@
     "chat-alt": {
       "name": "Chat — router thay thế (không tải mặc định)",
       "required": false,
-      "broken": "Không ảnh hưởng gì khi thiếu: đây là router DỰ PHÒNG, chỉ cần khi bạn tự trỏ ai.routerModel sang nó.",
-      "note": "Giữ trong manifest để verify_model_artifact vẫn tin nó. Xoá hẳn thì đổi config về Qwen sẽ bị từ chối nạp, và thông điệp đọc như một cảnh báo bảo mật chứ không như “bạn đang dùng model cũ”."
+      "broken": "Không ảnh hưởng gì khi thiếu: đây là router DỰ PHÒNG/TUỲ CHỌN, chỉ cần khi bạn tự trỏ ai.routerModel sang nó.",
+      "note": "Giữ trong manifest (profile: none, không tải mặc định) để verify_model_artifact vẫn tin các router thay thế (Qwen3-VL-2B và Nemotron-SEA-LION-v5-E4B). Gemma 4 E4B vẫn là router mặc định."
     },
     "vision-alt": {
       "name": "Vision — projector thay thế (không tải mặc định)",
@@ -157,6 +157,19 @@
       "bytes": 1107410624,
       "exactSize": true,
       "sha256": "858fcf2a39dc73b26dd86592cb0a5f949b59d1edb365d1dea98e46b02e955e56"
+    },
+    {
+      "group": "chat-alt",
+      "profile": "none",
+      "llm": true,
+      "dest": "Nemotron-SEA-LION-v5-E4B-GGUF/Nemotron-SEA-LION-v5-E4B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/aisingapore/Nemotron-SEA-LION-v5-E4B-GGUF/resolve/2687a9faedfd0ffcc691caaeeb7518bbb9d851ef/Nemotron-SEA-LION-v5-E4B-Q4_K_M.gguf",
+      "license": "LicenseRef-OpenMDW-1.1",
+      "license_url": "https://openmdw.ai/license/1-1/",
+      "bytes": 5335289184,
+      "exactSize": true,
+      "note": "Router thay thế tuỳ chọn (N33 / QD-LEAD-CHON-5-VIEC-1312; Gemma 4 E4B vẫn là mặc định). GGUF Q4_K_M chính chủ AI Singapore lượng tử hoá (MIT) trên nền nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16 (OpenMDW-1.1) hậu huấn luyện từ google/gemma-4-E4B-it (Apache-2.0). Dùng chung mmproj-F16.gguf của Gemma 4; ghi công và 3 văn bản giấy phép xem THIRD_PARTY_NOTICES.md.",
+      "sha256": "6f19e7b9a254e675240c4ccf6c71510d4048ab7bb8ab0c93432f230d3aacb2b0"
     },
     {
       "group": "vision-alt",

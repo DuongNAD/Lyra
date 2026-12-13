@@ -58,3 +58,44 @@ test('fetch chấp nhận profile full dạng positional do npm chuyển tiếp'
 
   assert.match(result.stdout, /profile "full"/u)
 })
+
+test('fetch --profile full loại toàn bộ mục profile none và giữ nguyên minimal', (t) => {
+  const root = repoGia()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  const fullRes = spawnSync(
+    process.execPath,
+    ['scripts/models.mjs', 'fetch', '--profile', 'full', '--dry-run'],
+    { cwd: root, encoding: 'utf8' },
+  )
+  assert.equal(fullRes.status, 0, fullRes.stderr)
+  assert.match(fullRes.stdout, /Cần tải\s*:\s*34 file/u)
+  assert.doesNotMatch(fullRes.stdout, /Nemotron-SEA-LION-v5-E4B-Q4_K_M\.gguf/u)
+  assert.doesNotMatch(fullRes.stdout, /Qwen3-VL-2B-Instruct-Q4_K_M\.gguf/u)
+  assert.doesNotMatch(fullRes.stdout, /Qwen3-VL-2B-Instruct-GGUF\/mmproj-F16\.gguf/u)
+
+  const minRes = spawnSync(
+    process.execPath,
+    ['scripts/models.mjs', 'fetch', '--profile', 'minimal', '--dry-run'],
+    { cwd: root, encoding: 'utf8' },
+  )
+  assert.equal(minRes.status, 0, minRes.stderr)
+  assert.match(minRes.stdout, /Cần tải\s*:\s*13 file/u)
+  assert.match(minRes.stdout, /gemma-4-E4B-it-qat-UD-Q4_K_XL\.gguf/u)
+  assert.doesNotMatch(minRes.stdout, /Nemotron-SEA-LION-v5-E4B-Q4_K_M\.gguf/u)
+})
+
+test('fetch --only chat-alt vẫn cho phép tải tường minh các model profile none', (t) => {
+  const root = repoGia()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  const altRes = spawnSync(
+    process.execPath,
+    ['scripts/models.mjs', 'fetch', '--only', 'chat-alt', '--dry-run'],
+    { cwd: root, encoding: 'utf8' },
+  )
+  assert.equal(altRes.status, 0, altRes.stderr)
+  assert.match(altRes.stdout, /Cần tải\s*:\s*2 file/u)
+  assert.match(altRes.stdout, /Nemotron-SEA-LION-v5-E4B-Q4_K_M\.gguf/u)
+  assert.match(altRes.stdout, /Qwen3-VL-2B-Instruct-Q4_K_M\.gguf/u)
+})
