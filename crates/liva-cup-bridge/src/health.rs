@@ -128,6 +128,7 @@ pub enum PairingHealth {
     Unpaired,
     Paired {
         host: String,
+        pinned_host: String,
         port: u16,
         device_id: String,
     },
@@ -435,6 +436,7 @@ pub async fn run_health_check_with_audio(
             // Chỉ giữ thông tin không nhạy cảm; `rec` (chứa auth_token Zeroizing và server_fp) được drop ngay.
             PairingHealth::Paired {
                 host: rec.host,
+                pinned_host: rec.pinned_host,
                 port: rec.port,
                 device_id: rec.device_id,
             }
@@ -481,10 +483,12 @@ pub fn format_health_report(report: &HealthReport) -> String {
     match &report.pairing {
         PairingHealth::Paired {
             host,
+            pinned_host,
             port,
             device_id,
         } => {
             let _ = writeln!(out, "paired               : yes (device_id={device_id})");
+            let _ = writeln!(out, "liva_pinned_endpoint : {pinned_host}:{port}");
             let _ = writeln!(out, "liva_endpoint        : {host}:{port}");
         }
         PairingHealth::Unpaired => {

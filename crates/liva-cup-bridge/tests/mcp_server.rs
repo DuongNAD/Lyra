@@ -249,6 +249,7 @@ async fn t1_hello_capability_and_mcp_handshake() {
     store
         .save_paired_server(&liva_cup_bridge::PairedServerRecord {
             host: "127.0.0.1".into(),
+            pinned_host: "127.0.0.1".into(),
             port: server_addr.port(),
             server_fp: server_id.fingerprint(),
             server_fp_hex: server_id.fingerprint_hex(),
@@ -659,6 +660,7 @@ async fn t4_malformed_unknown_and_v1_camera_disabled() {
     store
         .save_paired_server(&liva_cup_bridge::PairedServerRecord {
             host: "127.0.0.1".into(),
+            pinned_host: "127.0.0.1".into(),
             port: server_addr.port(),
             server_fp: server_id.fingerprint(),
             server_fp_hex: server_id.fingerprint_hex(),

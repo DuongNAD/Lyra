@@ -16,22 +16,49 @@ pub struct TurnVerdict {
     pub complete: bool,
 }
 
+/// Ngưỡng xác suất mặc định cho `AdaptiveTurnDecision::ImmediateCutoff` (`p > 0.92`).
+/// Giữ nguyên `0.92` cho tới khi hoàn tất đo giọng hội thoại thật (P4 / K175-2).
+pub const DEFAULT_IMMEDIATE_CUTOFF_THRESHOLD: f32 = 0.92;
+
+/// Ngưỡng xác suất tối thiểu cho `AdaptiveTurnDecision::HesitationWait` (`p >= 0.50`).
+pub const MIN_HESITATION_THRESHOLD: f32 = 0.50;
+
+/// Kiểm tra ngưỡng `ImmediateCutoff` hợp lệ: số hữu hạn nằm trong khoảng mở `(0.50, 1.0)`.
+#[inline]
+pub fn is_valid_cutoff_threshold(cutoff: f32) -> bool {
+    cutoff.is_finite() && cutoff > MIN_HESITATION_THRESHOLD && cutoff < 1.0
+}
+
 /// Adaptive end-of-turn decision for the Two-Stage Turn Gate.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum AdaptiveTurnDecision {
-    /// Turn clearly complete (p > 0.92). Immediate cutoff at ~200ms silence.
+    /// Turn clearly complete (`p > cutoff`, mặc định `0.92`). Immediate cutoff at ~200ms silence.
     ImmediateCutoff { probability: f32 },
-    /// Hesitation / thinking pause (0.50 <= p <= 0.92). Extend silence window up to ~450ms.
+    /// Hesitation / thinking pause (`0.50 <= p <= cutoff`). Extend silence window up to ~450ms.
     HesitationWait { probability: f32 },
-    /// User still actively speaking / incomplete (p < 0.50). Continue accumulating.
+    /// User still actively speaking / incomplete (`p < 0.50`). Continue accumulating.
     Incomplete { probability: f32 },
 }
 
 impl AdaptiveTurnDecision {
+    /// Phân loại xác suất kết thúc lượt bằng ngưỡng `ImmediateCutoff` mặc định (`0.92`).
     pub fn from_probability(p: f32) -> Self {
-        if p > 0.92 {
+        Self::from_probability_with_threshold(p, DEFAULT_IMMEDIATE_CUTOFF_THRESHOLD)
+    }
+
+    /// Phân loại xác suất kết thúc lượt bằng ngưỡng `ImmediateCutoff` tuỳ chỉnh.
+    ///
+    /// Fail-safe: mọi `cutoff` ngoài khoảng mở `(0.50, 1.0)` hoặc `NaN`/`±Inf` đều
+    /// quay về `DEFAULT_IMMEDIATE_CUTOFF_THRESHOLD` (`0.92`).
+    pub fn from_probability_with_threshold(p: f32, cutoff: f32) -> Self {
+        let effective_cutoff = if is_valid_cutoff_threshold(cutoff) {
+            cutoff
+        } else {
+            DEFAULT_IMMEDIATE_CUTOFF_THRESHOLD
+        };
+        if p > effective_cutoff {
             Self::ImmediateCutoff { probability: p }
-        } else if p >= 0.50 {
+        } else if p >= MIN_HESITATION_THRESHOLD {
             Self::HesitationWait { probability: p }
         } else {
             Self::Incomplete { probability: p }
@@ -853,6 +880,85 @@ mod tests {
         );
         assert!(d_one.is_immediate());
         assert_eq!(d_one.probability(), 1.0);
+    }
+
+    #[test]
+    fn test_adaptive_turn_decision_with_custom_threshold() {
+        let cutoff = 0.85;
+        let d_above = AdaptiveTurnDecision::from_probability_with_threshold(0.86, cutoff);
+        assert_eq!(
+            d_above,
+            AdaptiveTurnDecision::ImmediateCutoff { probability: 0.86 }
+        );
+        assert!(d_above.is_immediate());
+
+        let d_exact = AdaptiveTurnDecision::from_probability_with_threshold(0.85, cutoff);
+        assert_eq!(
+            d_exact,
+            AdaptiveTurnDecision::HesitationWait { probability: 0.85 }
+        );
+        assert!(!d_exact.is_immediate());
+
+        let d_below = AdaptiveTurnDecision::from_probability_with_threshold(0.84, cutoff);
+        assert_eq!(
+            d_below,
+            AdaptiveTurnDecision::HesitationWait { probability: 0.84 }
+        );
+
+        let d_half = AdaptiveTurnDecision::from_probability_with_threshold(0.50, cutoff);
+        assert_eq!(
+            d_half,
+            AdaptiveTurnDecision::HesitationWait { probability: 0.50 }
+        );
+
+        let d_incomp = AdaptiveTurnDecision::from_probability_with_threshold(0.49, cutoff);
+        assert_eq!(
+            d_incomp,
+            AdaptiveTurnDecision::Incomplete { probability: 0.49 }
+        );
+
+        let d_nan = AdaptiveTurnDecision::from_probability_with_threshold(f32::NAN, cutoff);
+        assert!(matches!(
+            d_nan,
+            AdaptiveTurnDecision::Incomplete { probability } if probability.is_nan()
+        ));
+    }
+
+    #[test]
+    fn test_adaptive_turn_decision_invalid_threshold_falls_back_to_default() {
+        let invalid_cutoffs = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -0.50,
+            0.0,
+            0.30,
+            0.50,
+            1.00,
+            1.50,
+        ];
+        for bad_cutoff in invalid_cutoffs {
+            assert!(
+                !is_valid_cutoff_threshold(bad_cutoff),
+                "bad_cutoff={bad_cutoff:?} phải bị từ chối"
+            );
+            // Với fallback mặc định 0.92: p=0.90 và p=0.92 vẫn là HesitationWait, p=0.93 mới ImmediateCutoff
+            assert_eq!(
+                AdaptiveTurnDecision::from_probability_with_threshold(0.90, bad_cutoff),
+                AdaptiveTurnDecision::HesitationWait { probability: 0.90 },
+                "p=0.90 với cutoff không hợp lệ {bad_cutoff:?} phải giữ HesitationWait"
+            );
+            assert_eq!(
+                AdaptiveTurnDecision::from_probability_with_threshold(0.92, bad_cutoff),
+                AdaptiveTurnDecision::HesitationWait { probability: 0.92 },
+                "p=0.92 với cutoff không hợp lệ {bad_cutoff:?} phải giữ HesitationWait"
+            );
+            assert_eq!(
+                AdaptiveTurnDecision::from_probability_with_threshold(0.93, bad_cutoff),
+                AdaptiveTurnDecision::ImmediateCutoff { probability: 0.93 },
+                "p=0.93 với cutoff không hợp lệ {bad_cutoff:?} phải cắt sớm theo mặc định 0.92"
+            );
+        }
     }
 
     #[test]

@@ -18,6 +18,7 @@ umask 077
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 NON_INTERACTIVE=0
+SKIP_DISPLAY=0
 SKIP_AUDIO=0
 SKIP_BUTTON=0
 SKIP_LED=0
@@ -53,6 +54,7 @@ Tuỳ chọn:
   --non-interactive           Chế độ CI/container: các câu hỏi (c/k) thành SKIP
   --display-output <tên>      Tên cổng màn hình cần kiểm (mặc định: HDMI-A-1)
   --display-transform <góc>   Phép xoay màn hình kỳ vọng: normal, 90, 180, 270 (mặc định: 180)
+  --skip-display              Bỏ qua bước 1 (khi chạy Pi không cắm màn hình / headless; đánh dấu SKIP)
   --skip-audio                Bỏ qua bước 2 (khi chưa gắn mic XVF3800 / loa; đánh dấu SKIP)
   --skip-button               Bỏ qua bước 3 (khi chưa gắn nút tắt mic GPIO17; đánh dấu SKIP)
   --skip-led                  Bỏ qua bước 4 và không kiểm WLED ở bước 7 (đánh dấu SKIP)
@@ -84,6 +86,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 && -n "${2:-}" ]] || { echo "[error] --display-transform cần giá trị (normal|90|180|270)." >&2; exit 2; }
       DISPLAY_TRANSFORM="$2"
       shift 2
+      ;;
+    --skip-display)
+      SKIP_DISPLAY=1
+      shift
       ;;
     --skip-audio)
       SKIP_AUDIO=1
@@ -494,6 +500,10 @@ validate_wled_url() {
 step_1_display() {
   echo ""
   echo "=== ${STEP_TITLES[0]} ==="
+  if [[ "$SKIP_DISPLAY" -eq 1 ]]; then
+    record_step 0 "SKIP" "Đã bỏ qua kiểm tra màn hình theo cờ --skip-display (Pi chạy không màn hình / headless)."
+    return 0
+  fi
   if ! command -v wlr-randr >/dev/null 2>&1; then
     record_step 0 "FAIL" \
       "Không tìm thấy lệnh wlr-randr." \

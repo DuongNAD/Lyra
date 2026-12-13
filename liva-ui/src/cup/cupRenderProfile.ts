@@ -5,6 +5,9 @@
  * Hồ sơ `pi` (`?profile=pi` hoặc `<meta name="liva-cup-profile" content="pi">`) áp các trần
  * tiết kiệm GPU/CPU mà KHÔNG làm đổi hành vi hồ sơ mặc định của desktop:
  * - Trần tỉ lệ điểm ảnh (`maxRenderScale = 0.75` → 810×1800 thay vì 966×2147, giảm ~29.7% pixel);
+ *   Hỗ trợ thử nghiệm/tuỳ chọn cho hồ sơ `pi` qua `?aa=off|msaa|fxaa` (hoặc `<meta name="liva-cup-aa">`)
+ *   và `?scale=0.75|0.85|1` (hoặc `<meta name="liva-cup-scale">`) cho K202; mặc định giữ nguyên
+ *   `off` (`antialias = false`, `fxaa = false`) và `0.75` cho tới khi chốt số đo FPS thực trên Pi 5.
  * - Trần 30 FPS (`maxFps = 30`, cả lúc đang nói/khẩu hình lẫn vòng đọc FFT RMS).
  *   Lưu ý trên màn DFR1262 50 Hz (20 ms mỗi lần làm tươi): `computeMinFrameIntervalMs(30) = 33 ms`
  *   nên khung chỉ vẽ được cách một lần làm tươi (40 ms), cho ra thực tế **25 FPS ổn định**
@@ -19,9 +22,18 @@
  */
 
 export type CupRenderProfileName = 'default' | 'pi';
+/** Chế độ khử răng cưa cho hồ sơ `pi` (K202: `off` mặc định, `msaa` bật WebGL MSAA, `fxaa` bật hậu kỳ FXAA). */
+export type CupPiAntialiasMode = 'off' | 'msaa' | 'fxaa';
 
 export const CUP_RENDER_PROFILE_META_NAME = 'liva-cup-profile';
+export const CUP_RENDER_AA_META_NAME = 'liva-cup-aa';
+export const CUP_RENDER_SCALE_META_NAME = 'liva-cup-scale';
 export const CUP_PI_MAX_RENDER_SCALE = 0.75;
+export const CUP_PI_ALLOWED_RENDER_SCALES: readonly number[] = Object.freeze([0.75, 0.85, 1]);
+/** Mức lọc dị hướng (anisotropic filtering) cho desktop (KA7: đạt đỉnh nét như 16× trên khung chân dung). */
+export const CUP_DESKTOP_TEXTURE_ANISOTROPY = 8;
+/** Mức lọc dị hướng cho hồ sơ Pi 5 (KA7: giữ 97–98 % độ nét góc xiên với một nửa số lần lấy mẫu). */
+export const CUP_PI_TEXTURE_ANISOTROPY = 4;
 /**
  * Trần FPS cho hồ sơ `pi` (giữ ở `30` → khoảng tối thiểu `33 ms`).
  * Trên màn 50 Hz (20 ms/nhịp), khung chỉ vẽ được cách một nhịp nên thực tế đạt tối đa 25 FPS
@@ -38,6 +50,8 @@ export interface AvatarRenderProfileConfig {
   readonly maxFps: number | null;
   /** Bật/tắt WebGL antialias (MSAA). */
   readonly antialias: boolean;
+  /** Bật/tắt hậu kỳ FXAA qua `EffectComposer` + `FXAAShader` (K202 Phần 2, mặc định `false`). */
+  readonly fxaa: boolean;
   /** Bật/tắt mesh bóng tiếp xúc dưới chân avatar. */
   readonly contactShadow: boolean;
   /** Số bước phụ tối đa cho `vrm.update()` mỗi khung hình. */
@@ -46,6 +60,10 @@ export interface AvatarRenderProfileConfig {
   readonly boundsPolling: boolean;
   /** Tắt `backdrop-filter: blur(...)` và glow `box-shadow` nặng trên trang Cốc. */
   readonly disableBackdropBlur: boolean;
+  /** Bật mipmap trilinear (`LinearMipmapLinearFilter`) cho ảnh 2D của VRM (KA7). */
+  readonly textureMipmaps: boolean;
+  /** Mức lọc dị hướng mong muốn cho ảnh VRM, sẽ kẹp vào `renderer.capabilities.getMaxAnisotropy()` (KA7). */
+  readonly textureAnisotropy: number;
 }
 
 export const DEFAULT_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> = Object.freeze({
@@ -53,10 +71,13 @@ export const DEFAULT_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> 
   maxRenderScale: null,
   maxFps: null,
   antialias: true,
+  fxaa: false,
   contactShadow: true,
   maxPhysicsSubsteps: 2,
   boundsPolling: true,
   disableBackdropBlur: false,
+  textureMipmaps: true,
+  textureAnisotropy: CUP_DESKTOP_TEXTURE_ANISOTROPY,
 });
 
 export const PI_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> = Object.freeze({
@@ -64,10 +85,13 @@ export const PI_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> = Obj
   maxRenderScale: CUP_PI_MAX_RENDER_SCALE,
   maxFps: CUP_PI_MAX_FPS,
   antialias: false,
+  fxaa: false,
   contactShadow: false,
   maxPhysicsSubsteps: 1,
   boundsPolling: false,
   disableBackdropBlur: true,
+  textureMipmaps: true,
+  textureAnisotropy: CUP_PI_TEXTURE_ANISOTROPY,
 });
 
 export interface ResolveCupRenderProfileOptions {
@@ -77,7 +101,11 @@ export interface ResolveCupRenderProfileOptions {
   search?: string | null;
   /** Giá trị thẻ `<meta name="liva-cup-profile">` (tuỳ chọn cho test hoặc cầu nối). */
   metaContent?: string | null;
-  /** Tài liệu DOM dùng để đọc thẻ meta khi `metaContent` không truyền. */
+  /** Giá trị thẻ `<meta name="liva-cup-aa">` (tuỳ chọn cho test hoặc cầu nối). */
+  aaMetaContent?: string | null;
+  /** Giá trị thẻ `<meta name="liva-cup-scale">` (tuỳ chọn cho test hoặc cầu nối). */
+  scaleMetaContent?: string | null;
+  /** Tài liệu DOM dùng để đọc thẻ meta khi các `*MetaContent` không truyền. */
   doc?: Document | null;
 }
 
@@ -89,6 +117,34 @@ export function parseCupRenderProfileName(raw: string | null | undefined): CupRe
   return 'default';
 }
 
+/**
+ * Đọc tham số khử răng cưa cho hồ sơ `pi` (`off` | `msaa` | `fxaa`).
+ * Mọi giá trị lạ trả `null` để giữ mặc định (`off`).
+ */
+export function parseCupPiAntialias(raw: string | null | undefined): CupPiAntialiasMode | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'off' || normalized === 'msaa' || normalized === 'fxaa') {
+    return normalized;
+  }
+  return null;
+}
+
+/**
+ * Đọc tham số tỉ lệ dựng hình cho hồ sơ `pi` (`0.75` | `0.85` | `1`).
+ * Chấp nhận dạng thập phân tương đương (vd. `1.0`). Mọi giá trị ngoài danh sách trả `null`
+ * để rơi về mặc định `0.75`.
+ */
+export function parseCupPiRenderScale(raw: string | null | undefined): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) return null;
+  const matched = CUP_PI_ALLOWED_RENDER_SCALES.find((allowed) => Math.abs(allowed - value) < 1e-9);
+  return matched ?? null;
+}
+
 /** Trả cấu hình hồ sơ hiển thị bất biến tương ứng với tên hồ sơ. */
 export function getAvatarRenderProfile(
   profile: CupRenderProfileName | string | null | undefined
@@ -98,48 +154,94 @@ export function getAvatarRenderProfile(
     : DEFAULT_AVATAR_RENDER_PROFILE;
 }
 
+function readMetaContent(
+  explicit: string | null | undefined,
+  metaName: string,
+  docOption: Document | null | undefined
+): string {
+  if (explicit !== undefined) {
+    return explicit?.trim() ?? '';
+  }
+  const doc = docOption ?? (typeof document !== 'undefined' ? document : null);
+  if (!doc) return '';
+  const metaEl = doc.querySelector(`meta[name="${metaName}"]`);
+  return metaEl?.getAttribute('content')?.trim() ?? '';
+}
+
 /**
  * Phân giải hồ sơ hiển thị cho `cup.html` theo thứ tự ưu tiên:
  * 1. `profileProp` (nếu có giá trị khác rỗng);
  * 2. Tham số query `?profile=<tên>` trên URL;
  * 3. Thẻ `<meta name="liva-cup-profile" content="<tên>">` (nếu cầu nối chèn vào);
  * 4. Mặc định `'default'` (giữ nguyên hành vi desktop).
+ *
+ * Riêng với hồ sơ `'pi'`, đọc thêm tuỳ chọn khử răng cưa (`?aa=off|msaa` hoặc `<meta name="liva-cup-aa">`)
+ * và tỉ lệ dựng hình (`?scale=0.75|0.85|1` hoặc `<meta name="liva-cup-scale">`). Giá trị lạ hoặc trống
+ * luôn giữ nguyên mặc định (`antialias: false`, `maxRenderScale: 0.75`).
  */
 export function resolveCupRenderProfile(
   options: ResolveCupRenderProfileOptions = {}
 ): AvatarRenderProfileConfig {
-  const propValue = options.profileProp?.trim();
-  if (propValue) {
-    return getAvatarRenderProfile(propValue);
-  }
-
   const rawSearch =
     options.search !== undefined
       ? options.search
       : typeof window !== 'undefined'
         ? window.location?.search ?? ''
         : '';
-  if (rawSearch) {
-    const params = new URLSearchParams(rawSearch);
-    const queryProfile = params.get('profile')?.trim();
+  const params = rawSearch ? new URLSearchParams(rawSearch) : null;
+
+  let resolvedName: CupRenderProfileName = 'default';
+  const propValue = options.profileProp?.trim();
+  if (propValue) {
+    resolvedName = parseCupRenderProfileName(propValue);
+  } else {
+    const queryProfile = params?.get('profile')?.trim();
     if (queryProfile) {
-      return getAvatarRenderProfile(queryProfile);
+      resolvedName = parseCupRenderProfileName(queryProfile);
+    } else {
+      const metaValue = readMetaContent(options.metaContent, CUP_RENDER_PROFILE_META_NAME, options.doc);
+      if (metaValue) {
+        resolvedName = parseCupRenderProfileName(metaValue);
+      }
     }
   }
 
-  let metaValue = options.metaContent?.trim() ?? '';
-  if (!metaValue && options.metaContent === undefined) {
-    const doc = options.doc ?? (typeof document !== 'undefined' ? document : null);
-    if (doc) {
-      const metaEl = doc.querySelector(`meta[name="${CUP_RENDER_PROFILE_META_NAME}"]`);
-      metaValue = metaEl?.getAttribute('content')?.trim() ?? '';
-    }
-  }
-  if (metaValue) {
-    return getAvatarRenderProfile(metaValue);
+  if (resolvedName !== 'pi') {
+    return DEFAULT_AVATAR_RENDER_PROFILE;
   }
 
-  return DEFAULT_AVATAR_RENDER_PROFILE;
+  const queryAa = params?.get('aa');
+  const rawAa =
+    queryAa !== null && queryAa !== undefined
+      ? queryAa
+      : readMetaContent(options.aaMetaContent, CUP_RENDER_AA_META_NAME, options.doc);
+  const parsedAa = parseCupPiAntialias(rawAa);
+
+  const queryScale = params?.get('scale');
+  const rawScale =
+    queryScale !== null && queryScale !== undefined
+      ? queryScale
+      : readMetaContent(options.scaleMetaContent, CUP_RENDER_SCALE_META_NAME, options.doc);
+  const parsedScale = parseCupPiRenderScale(rawScale);
+
+  const antialias = parsedAa === 'msaa';
+  const fxaa = parsedAa === 'fxaa';
+  const maxRenderScale = parsedScale ?? CUP_PI_MAX_RENDER_SCALE;
+
+  if (
+    antialias === PI_AVATAR_RENDER_PROFILE.antialias &&
+    fxaa === PI_AVATAR_RENDER_PROFILE.fxaa &&
+    maxRenderScale === PI_AVATAR_RENDER_PROFILE.maxRenderScale
+  ) {
+    return PI_AVATAR_RENDER_PROFILE;
+  }
+
+  return Object.freeze({
+    ...PI_AVATAR_RENDER_PROFILE,
+    antialias,
+    fxaa,
+    maxRenderScale,
+  });
 }
 
 /**

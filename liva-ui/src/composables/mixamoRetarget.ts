@@ -1,10 +1,31 @@
+import type { VrmaAuxChannels } from "../utils/avatarVrmaChannels";
+
+/** Nhóm xương đầu & cổ có thể được clip VRMA/Mixamo lái (K190). */
+export const HEAD_CLIP_BONES = ["neck", "head"] as const;
+
+/** 30 xương ngón tay chuẩn VRM 1.0 (15 trái + 15 phải, K190). */
+export const FINGER_BONES = [
+  "leftThumbMetacarpal", "leftThumbProximal", "leftThumbDistal",
+  "leftIndexProximal", "leftIndexIntermediate", "leftIndexDistal",
+  "leftMiddleProximal", "leftMiddleIntermediate", "leftMiddleDistal",
+  "leftRingProximal", "leftRingIntermediate", "leftRingDistal",
+  "leftLittleProximal", "leftLittleIntermediate", "leftLittleDistal",
+  "rightThumbMetacarpal", "rightThumbProximal", "rightThumbDistal",
+  "rightIndexProximal", "rightIndexIntermediate", "rightIndexDistal",
+  "rightMiddleProximal", "rightMiddleIntermediate", "rightMiddleDistal",
+  "rightRingProximal", "rightRingIntermediate", "rightRingDistal",
+  "rightLittleProximal", "rightLittleIntermediate", "rightLittleDistal",
+] as const;
+
+export type FingerBone = (typeof FINGER_BONES)[number];
+export type HeadClipBone = (typeof HEAD_CLIP_BONES)[number];
+
 /**
- * Các xương mà lớp animation điều khiển (U32: chi, hông, cổ tay, vai và chuỗi thân giữa).
+ * Các xương mà lớp animation điều khiển (50 xương: 18 thân/chi + 2 cổ/đầu + 30 ngón tay, K190).
  *
- * Cố tình giữ `neck` và `head` ngoài danh sách này để `updateSpringLookAt`,
- * `useFaceTracking` và lớp nghiêng đầu thủ tục giữ toàn quyền điều khiển đầu/cổ.
- * Tư thế công thức không đặt cổ tay, vai hay chuỗi cột sống, nên khi không có
- * clip thì các xương đó vẫn đứng yên như trước.
+ * Việc phân quyền cổ/đầu giữa clip và nhìn theo người (lookAt / face tracking) được
+ * điều phối trong `useAvatarAnimation` (`isHeadDrivenByClip`): clip đầu (`nod`,
+ * `head_shake`, `listen`) thắng khi đang phát; nhìn theo người thắng khi `idle`.
  */
 export const CONTROLLED_BONES = [
   "leftUpperLeg", "leftLowerLeg", "leftFoot",
@@ -12,6 +33,8 @@ export const CONTROLLED_BONES = [
   "leftShoulder", "leftUpperArm", "leftLowerArm", "leftHand",
   "rightShoulder", "rightUpperArm", "rightLowerArm", "rightHand",
   "hips", "spine", "chest", "upperChest",
+  ...HEAD_CLIP_BONES,
+  ...FINGER_BONES,
 ] as const;
 
 export type ControlledBone = (typeof CONTROLLED_BONES)[number];
@@ -72,6 +95,8 @@ export interface RetargetedClip {
   tracks: Partial<Record<ControlledBone, RetargetedTrack>>;
   /** Độ lệch vị trí `hips` [dx, dy, dz] trong không gian xương chuẩn hoá VRM (tuỳ chọn). */
   hipsPosition?: RetargetedPositionTrack;
+  /** K212: Kênh biểu cảm (preset + tuỳ biến) & hướng nhìn (`VRMLookAtQuaternionProxy`) của clip VRMA. */
+  auxChannels?: VrmaAuxChannels;
 }
 
 const MIXAMO_TO_VRM: Record<string, ControlledBone> = {
@@ -79,6 +104,8 @@ const MIXAMO_TO_VRM: Record<string, ControlledBone> = {
   spine: "spine",
   spine1: "chest",
   spine2: "upperChest",
+  neck: "neck",
+  head: "head",
   leftupleg: "leftUpperLeg",
   leftleg: "leftLowerLeg",
   leftfoot: "leftFoot",
@@ -93,6 +120,36 @@ const MIXAMO_TO_VRM: Record<string, ControlledBone> = {
   rightarm: "rightUpperArm",
   rightforearm: "rightLowerArm",
   righthand: "rightHand",
+  lefthandthumb1: "leftThumbMetacarpal",
+  lefthandthumb2: "leftThumbProximal",
+  lefthandthumb3: "leftThumbDistal",
+  lefthandindex1: "leftIndexProximal",
+  lefthandindex2: "leftIndexIntermediate",
+  lefthandindex3: "leftIndexDistal",
+  lefthandmiddle1: "leftMiddleProximal",
+  lefthandmiddle2: "leftMiddleIntermediate",
+  lefthandmiddle3: "leftMiddleDistal",
+  lefthandring1: "leftRingProximal",
+  lefthandring2: "leftRingIntermediate",
+  lefthandring3: "leftRingDistal",
+  lefthandpinky1: "leftLittleProximal",
+  lefthandpinky2: "leftLittleIntermediate",
+  lefthandpinky3: "leftLittleDistal",
+  righthandthumb1: "rightThumbMetacarpal",
+  righthandthumb2: "rightThumbProximal",
+  righthandthumb3: "rightThumbDistal",
+  righthandindex1: "rightIndexProximal",
+  righthandindex2: "rightIndexIntermediate",
+  righthandindex3: "rightIndexDistal",
+  righthandmiddle1: "rightMiddleProximal",
+  righthandmiddle2: "rightMiddleIntermediate",
+  righthandmiddle3: "rightMiddleDistal",
+  righthandring1: "rightRingProximal",
+  righthandring2: "rightRingIntermediate",
+  righthandring3: "rightRingDistal",
+  righthandpinky1: "rightLittleProximal",
+  righthandpinky2: "rightLittleIntermediate",
+  righthandpinky3: "rightLittleDistal",
 };
 
 export function mixamoBoneToVrm(name: string): ControlledBone | null {

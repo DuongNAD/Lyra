@@ -109,9 +109,40 @@ fn ensure_config_patch_has_no_skills_override(value: &Value) -> Result<(), Strin
     Ok(())
 }
 
+fn validate_history_config_patch(value: &Value) -> Result<(), String> {
+    let Some(history) = value.get("history") else {
+        return Ok(());
+    };
+    let Some(obj) = history.as_object() else {
+        return Err("Field 'history' must be a JSON object".to_string());
+    };
+    if let Some(enabled) = obj.get("enabled")
+        && !enabled.is_boolean()
+    {
+        return Err("Field 'history.enabled' must be a boolean".to_string());
+    }
+    for key in ["retentionDays", "retention_days"] {
+        if let Some(val) = obj.get(key) {
+            if val.is_null() {
+                continue;
+            }
+            let valid = val
+                .as_u64()
+                .is_some_and(|days| (1..=36_500).contains(&days));
+            if !valid {
+                return Err(format!(
+                    "Field 'history.{key}' must be null or an integer from 1 through 36500"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_update_config_patch(value: &Value) -> Result<(), String> {
     ensure_config_patch_has_no_secrets(value)?;
     ensure_config_patch_has_no_skills_override(value)?;
+    validate_history_config_patch(value)?;
     Ok(())
 }
 
@@ -336,6 +367,10 @@ fn default_config_json() -> Value {
         "memory": {
             "profileMode": "auto",
             "autoExtractNoticeShown": false
+        },
+        "history": {
+            "enabled": DEFAULT_HISTORY_ENABLED,
+            "retentionDays": DEFAULT_HISTORY_RETENTION_DAYS
         }
     })
 }
@@ -351,6 +386,79 @@ fn get_config() -> Result<Value, String> {
     } else {
         Ok(default_config_json())
     }
+}
+
+/// Cấu hình lưu trữ lịch sử hội thoại theo `QD-K46-0712`:
+/// - `enabled`: mặc định `true` (bật lưu cục bộ, tắt được trong Cài đặt).
+/// - `retention_days`: mặc định `Some(90)` ngày (`None` = không tự dọn).
+pub const DEFAULT_HISTORY_ENABLED: bool = true;
+pub const DEFAULT_HISTORY_RETENTION_DAYS: Option<u32> = Some(90);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryConfig {
+    pub enabled: bool,
+    pub retention_days: Option<u32>,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: DEFAULT_HISTORY_ENABLED,
+            retention_days: DEFAULT_HISTORY_RETENTION_DAYS,
+        }
+    }
+}
+
+/// Đọc cấu hình lưu lịch sử hội thoại từ tệp cấu hình cụ thể (`QD-K46-0712`).
+pub fn load_history_config_from(path: &std::path::Path) -> HistoryConfig {
+    let mut cfg = HistoryConfig::default();
+    if !path.exists() {
+        return cfg;
+    }
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return cfg;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&content) else {
+        return cfg;
+    };
+    if let Some(enabled) = val.pointer("/history/enabled").and_then(Value::as_bool) {
+        cfg.enabled = enabled;
+    }
+    if let Some(retention_val) = val
+        .pointer("/history/retentionDays")
+        .or_else(|| val.pointer("/history/retention_days"))
+    {
+        if retention_val.is_null() {
+            cfg.retention_days = None;
+        } else if let Some(days) = retention_val.as_u64().filter(|d| (1..=36_500).contains(d)) {
+            cfg.retention_days = Some(days as u32);
+        }
+    }
+    cfg
+}
+
+/// Đọc cấu hình lịch sử hội thoại hiện hành (hỗ trợ biến môi trường `LIVA_HISTORY_ENABLED`,
+/// `LIVA_HISTORY_RETENTION_DAYS`, sau đó tệp `liva-config.json`; mặc định `enabled=true`, `90` ngày).
+pub fn load_history_config() -> HistoryConfig {
+    let mut cfg = load_history_config_from(&config_file_path());
+    if let Ok(env_enabled) = std::env::var("LIVA_HISTORY_ENABLED") {
+        match env_enabled.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "off" | "no" => cfg.enabled = false,
+            "1" | "true" | "on" | "yes" => cfg.enabled = true,
+            _ => {}
+        }
+    }
+    if let Ok(env_days) = std::env::var("LIVA_HISTORY_RETENTION_DAYS") {
+        let trimmed = env_days.trim().to_ascii_lowercase();
+        if matches!(trimmed.as_str(), "null" | "none" | "off" | "0") {
+            cfg.retention_days = None;
+        } else if let Ok(days) = trimmed.parse::<u32>()
+            && (1..=36_500).contains(&days)
+        {
+            cfg.retention_days = Some(days);
+        }
+    }
+    cfg
 }
 
 /// Đọc chế độ tự rút ký ức hồ sơ từ tệp cấu hình cụ thể (`QD-MEMORY-0712`: mặc định `Auto`).
@@ -391,6 +499,357 @@ pub fn load_profile_memory_mode() -> crate::cognitive::deterministic_writer::Pro
         return ProfileMemoryMode::from_config_str(&env_val);
     }
     load_profile_memory_mode_from(&config_file_path())
+}
+
+/// Biến môi trường khoá chế độ bộ nhớ của Cốc Lyra (`guest` hoặc `owner`; `QD-COC-KHACH-1312`).
+pub const CUP_MEMORY_MODE_ENV: &str = "LIVA_CUP_MEMORY_MODE";
+
+/// Trần TTL tối đa (phút) cho chế độ `Owner` có hẹn giờ (24 giờ).
+pub const MAX_CUP_MEMORY_OWNER_TTL_MINUTES: u64 = 24 * 60;
+
+/// Chế độ bộ nhớ của Cốc Lyra (`K180` / `K144-1`, `QD-COC-KHACH-1312`).
+///
+/// Mặc định và mọi trường hợp lỗi/hết hạn đều **fail-closed về [`CupMemoryMode::Guest`]**
+/// để ngăn rò rỉ ký ức chủ máy ra loa phòng chung và chặn đầu độc hồ sơ qua không khí.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CupMemoryMode {
+    #[default]
+    Guest,
+    Owner,
+}
+
+impl CupMemoryMode {
+    /// Phân tích cấu hình fail-closed: chỉ đúng chuỗi `"owner"` (không phân biệt hoa/thường)
+    /// mới bật chế độ chủ máy; mọi giá trị khác đều trả [`CupMemoryMode::Guest`].
+    pub fn from_config_str(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("owner") {
+            Self::Owner
+        } else {
+            Self::Guest
+        }
+    }
+
+    /// Phân tích nghiêm ngặt cho lệnh IPC `cup:set_memory_mode` (từ chối giá trị lạ).
+    pub fn parse_strict(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "guest" => Ok(Self::Guest),
+            "owner" => Ok(Self::Owner),
+            other => Err(format!(
+                "giá trị mode không hợp lệ '{other}' (chỉ chấp nhận 'guest' hoặc 'owner')"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Guest => "guest",
+            Self::Owner => "owner",
+        }
+    }
+}
+
+/// Ảnh chụp trạng thái chế độ bộ nhớ Cốc trả cho Dashboard (`cup:get_memory_mode` / `cup:set_memory_mode`).
+///
+/// Khớp 100% hợp đồng JSON camelCase của UI `K181` (`cupMemoryMode.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupMemoryModeSnapshot {
+    pub mode: String,
+    pub ttl_minutes: Option<u64>,
+    pub expires_at_ms: Option<i64>,
+    pub remaining_secs: Option<u64>,
+    pub env_locked: bool,
+}
+
+impl CupMemoryModeSnapshot {
+    pub fn guest(env_locked: bool) -> Self {
+        Self {
+            mode: CupMemoryMode::Guest.as_str().to_string(),
+            ttl_minutes: None,
+            expires_at_ms: None,
+            remaining_secs: None,
+            env_locked,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CupMemoryRuntimeState {
+    /// Ghi đè runtime đặt qua Dashboard (`None` = dùng cấu hình tệp / mặc định `Guest`).
+    override_mode: Option<CupMemoryMode>,
+    ttl_minutes: Option<u64>,
+    expires_at_ms: Option<i64>,
+    /// `true` khi chủ chọn "Chủ máy (tới khi ngắt kết nối)" (`ttlMinutes: null`).
+    revert_on_disconnect: bool,
+}
+
+static CUP_MEMORY_RUNTIME: std::sync::OnceLock<std::sync::Mutex<CupMemoryRuntimeState>> =
+    std::sync::OnceLock::new();
+
+fn cup_memory_runtime_lock() -> std::sync::MutexGuard<'static, CupMemoryRuntimeState> {
+    CUP_MEMORY_RUNTIME
+        .get_or_init(|| std::sync::Mutex::new(CupMemoryRuntimeState::default()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+/// Đọc chế độ bộ nhớ Cốc từ tệp cấu hình JSON cụ thể (`/cup/memoryMode` hoặc `/cup/memory_mode`).
+///
+/// Thiếu tệp / lỗi đọc / JSON hỏng / giá trị không hợp lệ → **fail-closed về [`CupMemoryMode::Guest`]**.
+pub fn load_cup_memory_mode_from(path: &std::path::Path) -> CupMemoryMode {
+    if !path.exists() {
+        return CupMemoryMode::Guest;
+    }
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return CupMemoryMode::Guest;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&content) else {
+        return CupMemoryMode::Guest;
+    };
+    let raw = val
+        .pointer("/cup/memoryMode")
+        .or_else(|| val.pointer("/cup/memory_mode"))
+        .and_then(Value::as_str);
+    match raw {
+        Some(s) => {
+            let trimmed = s.trim();
+            if !trimmed.eq_ignore_ascii_case("guest") && !trimmed.eq_ignore_ascii_case("owner") {
+                tracing::warn!(
+                    raw_value = %trimmed,
+                    "Giá trị /cup/memoryMode không hợp lệ; fail-closed về guest"
+                );
+            }
+            CupMemoryMode::from_config_str(trimmed)
+        }
+        None => CupMemoryMode::Guest,
+    }
+}
+
+/// Phân giải ảnh chụp trạng thái chế độ bộ nhớ Cốc tại thời điểm `now_ms` với env, file và runtime state cụ thể.
+///
+/// Thứ tự ưu tiên:
+/// 1. Biến môi trường `LIVA_CUP_MEMORY_MODE` (nếu có và khác rỗng → `envLocked = true`, fail-closed nếu lạ).
+/// 2. Ghi đè runtime từ Dashboard (`cup:set_memory_mode`): nếu là `Owner` có TTL đã hết hạn (`now_ms >= expires_at_ms`),
+///    tự động thu hồi về `Guest` và ghi log kiểm toán không chứa nội dung hội thoại.
+/// 3. Khóa `/cup/memoryMode` (hoặc `/cup/memory_mode`) trong `liva-config.json`.
+/// 4. Mặc định fail-closed [`CupMemoryMode::Guest`].
+pub fn resolve_cup_memory_mode_snapshot_at(
+    env_val: Option<&str>,
+    config_path: &std::path::Path,
+    runtime: &mut CupMemoryRuntimeState,
+    now_ms: i64,
+) -> CupMemoryModeSnapshot {
+    if let Some(raw_env) = env_val.map(str::trim).filter(|s| !s.is_empty()) {
+        let mode = CupMemoryMode::from_config_str(raw_env);
+        if !raw_env.eq_ignore_ascii_case("guest") && !raw_env.eq_ignore_ascii_case("owner") {
+            tracing::warn!(
+                env = CUP_MEMORY_MODE_ENV,
+                raw_value = %raw_env,
+                "Giá trị LIVA_CUP_MEMORY_MODE không hợp lệ; fail-closed về guest"
+            );
+        }
+        return CupMemoryModeSnapshot {
+            mode: mode.as_str().to_string(),
+            ttl_minutes: None,
+            expires_at_ms: None,
+            remaining_secs: None,
+            env_locked: true,
+        };
+    }
+
+    if let Some(rt_mode) = runtime.override_mode {
+        match rt_mode {
+            CupMemoryMode::Guest => return CupMemoryModeSnapshot::guest(false),
+            CupMemoryMode::Owner => {
+                if let Some(exp_ms) = runtime.expires_at_ms {
+                    if now_ms >= exp_ms {
+                        // TTL hết hạn → tự động hoàn về Guest và ghi kiểm toán (không chứa nội dung hội thoại).
+                        runtime.override_mode = Some(CupMemoryMode::Guest);
+                        runtime.ttl_minutes = None;
+                        runtime.expires_at_ms = None;
+                        runtime.revert_on_disconnect = false;
+                        tracing::info!(
+                            target: "liva_audit",
+                            event = "cup_memory_mode_ttl_expired",
+                            previous_mode = "owner",
+                            new_mode = "guest",
+                            "Chế độ chủ máy của Cốc Lyra đã hết hạn TTL; tự động chuyển về chế độ khách"
+                        );
+                        return CupMemoryModeSnapshot::guest(false);
+                    }
+                    let remaining_ms = (exp_ms - now_ms) as u64;
+                    let remaining_secs = remaining_ms.div_ceil(1000).max(1);
+                    return CupMemoryModeSnapshot {
+                        mode: CupMemoryMode::Owner.as_str().to_string(),
+                        ttl_minutes: runtime.ttl_minutes,
+                        expires_at_ms: Some(exp_ms),
+                        remaining_secs: Some(remaining_secs),
+                        env_locked: false,
+                    };
+                }
+                return CupMemoryModeSnapshot {
+                    mode: CupMemoryMode::Owner.as_str().to_string(),
+                    ttl_minutes: None,
+                    expires_at_ms: None,
+                    remaining_secs: None,
+                    env_locked: false,
+                };
+            }
+        }
+    }
+
+    let cfg_mode = load_cup_memory_mode_from(config_path);
+    CupMemoryModeSnapshot {
+        mode: cfg_mode.as_str().to_string(),
+        ttl_minutes: None,
+        expires_at_ms: None,
+        remaining_secs: None,
+        env_locked: false,
+    }
+}
+
+/// Cập nhật trạng thái runtime của chế độ bộ nhớ Cốc (có kiểm khoá env, kiểm tra TTL và ghi sự kiện kiểm toán).
+pub fn apply_cup_memory_mode_at(
+    env_val: Option<&str>,
+    runtime: &mut CupMemoryRuntimeState,
+    mode: CupMemoryMode,
+    ttl_minutes: Option<u64>,
+    now_ms: i64,
+) -> Result<CupMemoryModeSnapshot, String> {
+    if let Some(raw_env) = env_val.map(str::trim).filter(|s| !s.is_empty()) {
+        return Err(format!(
+            "Biến môi trường {CUP_MEMORY_MODE_ENV}=\"{raw_env}\" đang khoá chế độ bộ nhớ Cốc; gỡ biến môi trường để đổi từ Dashboard"
+        ));
+    }
+
+    if let Some(ttl) = ttl_minutes
+        && (ttl == 0 || ttl > MAX_CUP_MEMORY_OWNER_TTL_MINUTES)
+    {
+        return Err(format!(
+            "ttlMinutes phải nằm trong khoảng 1..={MAX_CUP_MEMORY_OWNER_TTL_MINUTES} phút (hoặc null)"
+        ));
+    }
+
+    let previous = runtime
+        .override_mode
+        .map(CupMemoryMode::as_str)
+        .unwrap_or("default_guest");
+
+    match mode {
+        CupMemoryMode::Guest => {
+            runtime.override_mode = Some(CupMemoryMode::Guest);
+            runtime.ttl_minutes = None;
+            runtime.expires_at_ms = None;
+            runtime.revert_on_disconnect = false;
+            tracing::info!(
+                target: "liva_audit",
+                event = "cup_memory_mode_changed",
+                previous_mode = previous,
+                new_mode = "guest",
+                "Dashboard đã chuyển chế độ bộ nhớ Cốc Lyra sang chế độ khách"
+            );
+            Ok(CupMemoryModeSnapshot::guest(false))
+        }
+        CupMemoryMode::Owner => {
+            let (expires_at_ms, remaining_secs, revert_on_disconnect) = match ttl_minutes {
+                Some(mins) => {
+                    let ttl_ms = (mins as i64).saturating_mul(60_000);
+                    let exp = now_ms.saturating_add(ttl_ms);
+                    (Some(exp), Some(mins.saturating_mul(60)), false)
+                }
+                None => (None, None, true),
+            };
+            runtime.override_mode = Some(CupMemoryMode::Owner);
+            runtime.ttl_minutes = ttl_minutes;
+            runtime.expires_at_ms = expires_at_ms;
+            runtime.revert_on_disconnect = revert_on_disconnect;
+            tracing::info!(
+                target: "liva_audit",
+                event = "cup_memory_mode_changed",
+                previous_mode = previous,
+                new_mode = "owner",
+                ttl_minutes = ?ttl_minutes,
+                revert_on_disconnect = revert_on_disconnect,
+                "Dashboard đã bật chế độ chủ máy cho Cốc Lyra"
+            );
+            Ok(CupMemoryModeSnapshot {
+                mode: CupMemoryMode::Owner.as_str().to_string(),
+                ttl_minutes,
+                expires_at_ms,
+                remaining_secs,
+                env_locked: false,
+            })
+        }
+    }
+}
+
+/// Hoàn chế độ `Owner (tới khi ngắt kết nối)` về `Guest` khi phiên Cốc đóng.
+pub fn revert_cup_session_owner_mode_in(runtime: &mut CupMemoryRuntimeState) -> bool {
+    if runtime.override_mode == Some(CupMemoryMode::Owner) && runtime.revert_on_disconnect {
+        runtime.override_mode = Some(CupMemoryMode::Guest);
+        runtime.ttl_minutes = None;
+        runtime.expires_at_ms = None;
+        runtime.revert_on_disconnect = false;
+        tracing::info!(
+            target: "liva_audit",
+            event = "cup_memory_mode_reverted_on_disconnect",
+            previous_mode = "owner",
+            new_mode = "guest",
+            "Phiên Cốc Lyra đã ngắt kết nối; tự động hoàn chế độ bộ nhớ về chế độ khách"
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// Trả ảnh chụp chế độ bộ nhớ Cốc hiện hành cho IPC `cup:get_memory_mode`.
+pub fn get_cup_memory_mode_snapshot() -> CupMemoryModeSnapshot {
+    let env_val = std::env::var(CUP_MEMORY_MODE_ENV).ok();
+    let cfg_path = config_file_path();
+    let mut rt = cup_memory_runtime_lock();
+    resolve_cup_memory_mode_snapshot_at(env_val.as_deref(), &cfg_path, &mut rt, now_unix_ms())
+}
+
+/// Trả chế độ bộ nhớ Cốc có hiệu lực tại thời điểm gọi (fail-closed về `Guest`).
+pub fn effective_cup_memory_mode() -> CupMemoryMode {
+    let snap = get_cup_memory_mode_snapshot();
+    CupMemoryMode::from_config_str(&snap.mode)
+}
+
+/// Đặt chế độ bộ nhớ Cốc qua IPC `cup:set_memory_mode` (chỉ Dashboard).
+pub fn set_cup_memory_mode(
+    mode: CupMemoryMode,
+    ttl_minutes: Option<u64>,
+) -> Result<CupMemoryModeSnapshot, String> {
+    let env_val = std::env::var(CUP_MEMORY_MODE_ENV).ok();
+    let mut rt = cup_memory_runtime_lock();
+    apply_cup_memory_mode_at(
+        env_val.as_deref(),
+        &mut rt,
+        mode,
+        ttl_minutes,
+        now_unix_ms(),
+    )
+}
+
+/// Gọi khi phiên Cốc ngắt kết nối để tự hoàn chế độ `Owner (tới khi ngắt kết nối)` về `Guest`.
+pub fn revert_cup_session_owner_mode_on_disconnect() -> bool {
+    let mut rt = cup_memory_runtime_lock();
+    revert_cup_session_owner_mode_in(&mut rt)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_cup_memory_mode_runtime_for_test() {
+    let mut rt = cup_memory_runtime_lock();
+    *rt = CupMemoryRuntimeState::default();
 }
 
 /// Khối `ai` mặc định. Trước đây khai HAI lần y hệt nhau (`get_config` và
@@ -2273,6 +2732,82 @@ mod tests {
             parsed["tts"]["vieneuEnabled"],
             json!(false),
             "data/liva-config.json phải để vieneuEnabled=false (opt-in)"
+        );
+    }
+
+    #[test]
+    fn k180_cup_memory_mode_mac_dinh_guest_fail_closed_ttl_va_ngat_ket_noi() {
+        let (_guard, dir) = tao_thu_muc_tam("k180_cup_mem_mode");
+        let cfg = dir.join("liva-config.json");
+        let mut rt = CupMemoryRuntimeState::default();
+        let t0: i64 = 1_797_170_000_000;
+
+        // 1. Không có tệp, không env, không runtime -> mặc định Guest (fail-closed)
+        let snap0 = resolve_cup_memory_mode_snapshot_at(None, &cfg, &mut rt, t0);
+        assert_eq!(snap0, CupMemoryModeSnapshot::guest(false));
+
+        // 2. Giá trị hỏng / JSON lỗi trong liva-config.json -> fail-closed về Guest
+        std::fs::write(&cfg, r#"{"cup":{"memoryMode":"admin_bypass"}}"#).unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Guest);
+        std::fs::write(&cfg, "{broken json").unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Guest);
+
+        // 3. Tệp cấu hình đặt owner (cả camelCase & snake_case)
+        std::fs::write(&cfg, r#"{"cup":{"memoryMode":"owner"}}"#).unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Owner);
+        std::fs::write(&cfg, r#"{"cup":{"memory_mode":"OWNER"}}"#).unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Owner);
+
+        // 4. Env LIVA_CUP_MEMORY_MODE ưu tiên cao nhất và khoá envLocked=true (giá trị lạ -> fail-closed Guest)
+        let env_bad = resolve_cup_memory_mode_snapshot_at(Some("nonsense"), &cfg, &mut rt, t0);
+        assert_eq!(env_bad.mode, "guest");
+        assert!(env_bad.env_locked);
+        assert!(
+            apply_cup_memory_mode_at(Some("guest"), &mut rt, CupMemoryMode::Owner, Some(30), t0)
+                .is_err(),
+            "khi env đang khoá phải từ chối đổi chế độ từ Dashboard"
+        );
+
+        // 5. Đặt Owner với TTL 30 phút -> hoạt động trong TTL, tự hoàn Guest khi hết hạn
+        let owned = apply_cup_memory_mode_at(None, &mut rt, CupMemoryMode::Owner, Some(30), t0)
+            .expect("đặt Owner 30 phút thành công");
+        assert_eq!(owned.mode, "owner");
+        assert_eq!(owned.ttl_minutes, Some(30));
+        assert_eq!(owned.expires_at_ms, Some(t0 + 30 * 60_000));
+        assert_eq!(owned.remaining_secs, Some(1800));
+        assert!(!owned.env_locked);
+
+        let mid = resolve_cup_memory_mode_snapshot_at(None, &cfg, &mut rt, t0 + 10 * 60_000);
+        assert_eq!(mid.mode, "owner");
+        assert_eq!(mid.remaining_secs, Some(1200));
+
+        // Đúng mốc hết TTL -> tự động hoàn về Guest (kể cả khi tệp config cũ ghi owner!)
+        let expired = resolve_cup_memory_mode_snapshot_at(None, &cfg, &mut rt, t0 + 30 * 60_000);
+        assert_eq!(expired, CupMemoryModeSnapshot::guest(false));
+
+        // 6. Đặt Owner "tới khi ngắt kết nối" (ttlMinutes = None) -> tự hoàn Guest ngay khi Cốc ngắt kết nối
+        let session_owned = apply_cup_memory_mode_at(None, &mut rt, CupMemoryMode::Owner, None, t0)
+            .expect("đặt Owner tới khi ngắt kết nối");
+        assert_eq!(session_owned.mode, "owner");
+        assert_eq!(session_owned.ttl_minutes, None);
+        assert_eq!(session_owned.expires_at_ms, None);
+        assert!(revert_cup_session_owner_mode_in(&mut rt));
+        let after_disc = resolve_cup_memory_mode_snapshot_at(None, &cfg, &mut rt, t0 + 1000);
+        assert_eq!(after_disc, CupMemoryModeSnapshot::guest(false));
+
+        // 7. Từ chối ttlMinutes = 0 hoặc vượt trần 1440 phút
+        assert!(
+            apply_cup_memory_mode_at(None, &mut rt, CupMemoryMode::Owner, Some(0), t0).is_err()
+        );
+        assert!(
+            apply_cup_memory_mode_at(
+                None,
+                &mut rt,
+                CupMemoryMode::Owner,
+                Some(MAX_CUP_MEMORY_OWNER_TTL_MINUTES + 1),
+                t0
+            )
+            .is_err()
         );
     }
 }
