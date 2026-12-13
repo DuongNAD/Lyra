@@ -1,7 +1,7 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
-updated: 2026-12-12
-commit: cb146e93
+updated: 2026-12-13
+commit: 021386ff
 status: living
 covers:
   - crates/liva-cup-bridge/Cargo.toml
@@ -122,11 +122,11 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 
 - **Nút tắt mic vật lý (`crates/liva-cup-bridge/src/mute.rs`):** **[MỘT PHẦN]** (tắt mặc định khi không truyền `--mute-button-gpio`). Trên Linux dùng `gpiocdev 0.8` (`LinuxGpioButtonReader::open`, `open_platform_mute_button`), chống rung `DEFAULT_MUTE_DEBOUNCE_MS = 40 ms` (`MuteDebouncer`), lưu trạng thái vào `mic_mute_state.json`, cập nhật `MicMuteState` để chặn cứng mọi khung `MIC_IN` ở cầu nối, đẩy `BridgeControlEvent::Status { mic_muted }` ra `cup.html`, và đặt WLED sang preset đỏ tĩnh `muted`. Nền tảng ngoài Linux dùng `NoopPlatformButtonReader`.
 - **Chế độ kiểm tra sức khoẻ (`crates/liva-cup-bridge/src/health.rs`):** **[OK]** — chạy `liva-cup-bridge --health` (`run_health_check`, `format_health_report`) kiểm chỉ-đọc: trạng thái ghép đôi (`PairingHealth`), khả năng nối TCP tới LIVA (`LivaReachability`), WLED (`WledHealth`), trạng thái tắt mic (`MicMuteHealth`), thiết bị âm thanh hệ thống (`SystemAudioProbe`), và không bao giờ in bí mật hay token.
-- **Bộ phân tích câu lệnh tiếng Việt ngoại tuyến (`crates/liva-cup-bridge/src/offline_command.rs`):** **[MỘT PHẦN]** *(N44 bước 1 / K89)* — module thuần Rust, tất định (`crates/liva-cup-bridge/src/offline_command.rs#parse_offline_command`, `crates/liva-cup-bridge/src/offline_command.rs#OfflineCommand`) chuẩn hoá chuỗi tiếng Việt (hoa/thường, có dấu/không dấu/NFD/lỗi dấu nhẹ, bỏ từ đệm lịch sự, đọc chữ số và số bằng chữ gồm `"mốt"`, `"tư"`, `"lăm"`, `"linh"`, `"lẻ"`, `"rưỡi"`, `"nửa tiếng"`) và phân tích 3 nhóm lệnh: hỏi giờ (`GetTime`), chỉnh âm lượng loa (`VolumeCommand`, biên `0..=100`), hẹn giờ cục bộ (`TimerCommand`, biên `5 s..=24 h`), trả `None` với câu mơ hồ/ngoài phạm vi. Riêng từ `"sáu"` viết có dấu được giữ thành token riêng trước khi bỏ dấu (`crates/liva-cup-bridge/src/offline_command.rs#normalize_to_tokens`), để không bị cắt như từ nối `"sau"` (`"hẹn giờ sáu mươi giây"` = 60 s); câu không dấu `"hen gio sau muoi giay"` vẫn mơ hồ và đọc như cũ. **Hiện mới có module và unit test, chưa nối vào `main.rs` hay bất kỳ đường chạy nào** (việc nối ASR cục bộ, `wpctl`, đồng hồ hẹn giờ và hiển thị lên `cup.html` thực hiện sau K77 và đo thực địa trên Pi 5).
+- **Bộ phân tích câu lệnh tiếng Việt ngoại tuyến (`crates/liva-cup-bridge/src/offline_command.rs`):** **[MỘT PHẦN]** *(N44 bước 1 / K89, K106)* — module thuần Rust, tất định (`crates/liva-cup-bridge/src/offline_command.rs#parse_offline_command`, `crates/liva-cup-bridge/src/offline_command.rs#OfflineCommand`) chuẩn hoá chuỗi tiếng Việt (hoa/thường, có dấu/không dấu/NFD/lỗi dấu nhẹ, bỏ từ đệm lịch sự, đọc chữ số và số bằng chữ gồm `"mốt"`, `"tư"`, `"lăm"`, `"linh"`, `"lẻ"`, `"chục"`, `"hăm"`, `"rưỡi"`, `"nửa tiếng"`) và phân tích 3 nhóm lệnh: hỏi giờ (`GetTime`), chỉnh âm lượng loa (`VolumeCommand`, biên `0..=100`), hẹn giờ cục bộ (`TimerCommand`, biên `5 s..=24 h`), trả `None` với câu mơ hồ/ngoài phạm vi. Hai ngoại lệ còn dấu được giữ thành token riêng trước khi bỏ dấu (`crates/liva-cup-bridge/src/offline_command.rs#normalize_to_tokens`): `"sáu"` (số 6, tránh bị cắt như từ nối `"sau"`) và `"mốt"` (chữ số 1 sau hàng chục ≥ 20, cho phép nói gọn `"hai mốt"`..`"chín mốt"` trong câu có tiền tố và đơn vị mà vẫn từ chối `"hai một"`, `"mốt phút"`, `"mười mốt"`, `"năm mốt"` đứng lẻ hay câu không dấu `"hen gio hai mot giay"`); `"hăm"` chỉ nhận khi có chữ số đơn vị đi sau (`21..=29`) và `"chục"` nhận `<1..=9> chục`. **Hiện mới có module và kiểm thử, chưa nối vào `main.rs` hay bất kỳ đường chạy nào** (việc nối ASR cục bộ, `wpctl`, đồng hồ hẹn giờ và hiển thị lên `cup.html` thực hiện sau K77 và đo thực địa trên Pi 5).
 
 ## 8. Kiểm thử có sẵn
 
-`crates/liva-cup-bridge/tests/` gồm 7 bộ test tích hợp (cùng các unit test nội bộ trong từng module):
+`crates/liva-cup-bridge/tests/` gồm 8 bộ test tích hợp (cùng các unit test nội bộ trong từng module):
 
 - `e2e_bridge.rs`: luồng đầy đủ `cup.html` (WS giả lập) ↔ `liva-cup-bridge` ↔ `SimServer` (TLS 1.3 + SPAKE2 + âm thanh/viseme/flush/unpair). **[OK]**
 - `e2e_reconnect.rs`: ngắt/nối lại backoff khi máy chủ LIVA tắt mở giữa chừng. **[OK]**
@@ -134,6 +134,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 - `led_state_consistency.rs`: nhất quán trạng thái LED giữa `STATE`, `cup_set_led`, và ưu tiên `mic_muted`. **[OK]**
 - `mute_button.rs`: chống rung `MuteDebouncer`, chặn khung `MIC_IN`, lưu/đọc `mic_mute_state.json`, WLED đỏ tĩnh. **[OK]**
 - `health_cli.rs`: đầu ra `--health` / `--status` ở các trạng thái chưa ghép, đã ghép, LIVA tắt/bật, khẳng định 0 rò bí mật. **[OK]**
+- `offline_command_grammar.rs`: bộ dữ liệu 1511 câu ngữ pháp Vosk K105/K106 (`tests/data/vosk_ngu_phap_mong_doi.jsonl`), 12 câu bẫy K105, 24 chốt chặn mơ hồ K106 và 60 câu ngoài miền. **[OK]**
 - `trace_redaction.rs`: xác minh `SafeBridgeFilter` không rò `liva-token.*` kể cả khi `RUST_LOG=trace`. **[OK]**
 
 ## 9. Giới hạn còn lại
