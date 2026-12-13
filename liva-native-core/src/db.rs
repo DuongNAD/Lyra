@@ -21,7 +21,7 @@ pub use history::{
 };
 
 use crate::crypto::EncryptionEngine;
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{
@@ -113,6 +113,7 @@ pub struct DatabasePool {
     pub(crate) csr_graph_generation: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) csr_db_generation: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) csr_rebuild_lock: Arc<std::sync::Mutex<()>>,
+    pub(crate) crypto: Arc<ArcSwapOption<EncryptionEngine>>,
 }
 
 impl DatabasePool {
@@ -147,8 +148,13 @@ impl DatabasePool {
         let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
         graph.compile_csr();
         let csr_graph = Arc::new(ArcSwap::from_pointee(graph.clone()));
-        let writer_actor =
-            crate::db_actor::DbActorHandle::new(writer.clone(), csr_graph.clone(), graph);
+        let crypto = Arc::new(ArcSwapOption::empty());
+        let writer_actor = crate::db_actor::DbActorHandle::new_with_crypto(
+            writer.clone(),
+            csr_graph.clone(),
+            graph,
+            crypto.clone(),
+        );
 
         Ok(DatabasePool {
             writer,
@@ -158,6 +164,7 @@ impl DatabasePool {
             csr_graph_generation: Arc::new(std::sync::atomic::AtomicU64::new(gen_before_load)),
             csr_db_generation,
             csr_rebuild_lock: Arc::new(std::sync::Mutex::new(())),
+            crypto,
         })
     }
 
@@ -198,8 +205,13 @@ impl DatabasePool {
         let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
         graph.compile_csr();
         let csr_graph = Arc::new(ArcSwap::from_pointee(graph.clone()));
-        let writer_actor =
-            crate::db_actor::DbActorHandle::new(writer.clone(), csr_graph.clone(), graph);
+        let crypto = Arc::new(ArcSwapOption::empty());
+        let writer_actor = crate::db_actor::DbActorHandle::new_with_crypto(
+            writer.clone(),
+            csr_graph.clone(),
+            graph,
+            crypto.clone(),
+        );
 
         Ok(DatabasePool {
             writer,
@@ -209,7 +221,32 @@ impl DatabasePool {
             csr_graph_generation: Arc::new(std::sync::atomic::AtomicU64::new(gen_before_load)),
             csr_db_generation,
             csr_rebuild_lock: Arc::new(std::sync::Mutex::new(())),
+            crypto,
         })
+    }
+
+    /// Trả về `EncryptionEngine` đang gắn cho tầng đồ thị L3 của pool (nếu đã cấu hình).
+    pub fn crypto_engine(&self) -> Option<Arc<EncryptionEngine>> {
+        self.crypto.load_full()
+    }
+
+    /// Gắn `EncryptionEngine` cho cả đường đọc/dựng `CsrGraph` lẫn `DbActor` nếu pool chưa có khoá.
+    pub(crate) fn ensure_crypto(&self, crypto: &EncryptionEngine) {
+        if self.crypto.load().is_none() {
+            self.crypto.store(Some(Arc::new(crypto.clone())));
+        }
+    }
+
+    /// Gắn `EncryptionEngine` vào `DatabasePool` + `DbActor` và dựng lại toàn bộ `CsrGraph` L3 từ đĩa (K170-2).
+    ///
+    /// Luôn lưu khoá trước khi dựng lại để mọi lượt ghi tiếp theo qua `DbActor` đều được mã hoá ngay cả khi
+    /// đọc lại đồ thị gặp lỗi tạm thời.
+    pub fn attach_crypto_and_reload_l3(
+        &self,
+        crypto: &EncryptionEngine,
+    ) -> Result<(), rusqlite::Error> {
+        self.crypto.store(Some(Arc::new(crypto.clone())));
+        self.rebuild_csr_graph()
     }
 
     /// Check out a pooled SQLite reader connection with proper error conversion.
@@ -320,7 +357,8 @@ impl DatabasePool {
             .csr_db_generation
             .load(std::sync::atomic::Ordering::Acquire);
         let conn = self.read_conn()?;
-        let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
+        let crypto = self.crypto.load_full();
+        let mut graph = csr_graph::CsrGraph::from_db_with_crypto(&conn, crypto.as_deref())?;
         graph.compile_csr();
         self.csr_graph.store(Arc::new(graph));
         self.csr_graph_generation
@@ -344,7 +382,8 @@ impl DatabasePool {
             return Ok(());
         }
         let conn = self.read_conn()?;
-        let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
+        let crypto = self.crypto.load_full();
+        let mut graph = csr_graph::CsrGraph::from_db_with_crypto(&conn, crypto.as_deref())?;
         graph.compile_csr();
         self.csr_graph.store(Arc::new(graph));
         self.csr_graph_generation
