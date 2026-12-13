@@ -2,7 +2,7 @@
 title: "Bộ nhớ đa tầng và truy xuất kết hợp"
 updated: 2026-12-13
 commit: 6bdc937b
-stale-ok: 804c3349
+stale-ok: 2275021b
 status: living
 covers:
   - crates/liva-storage/src/lib.rs
@@ -85,6 +85,8 @@ $$\text{Score}(d) = \frac{w_{\text{vec}}}{60 + \text{Rank}_{\text{vec}}(d)} + \f
 Đường RAG gọi với `w_vec = w_fts = 1.0` và `top_k` lấy từ `LIVA_RAG_TOP_K` (1–20, mặc định 3) (`liva-native-core/src/agent/graph/memory_scope.rs#recall_context_scoped`, qua `liva-native-core/src/agent/graph/memory_scope.rs#ConversationMemoryScope::search_recalled_hits`). Từ K52 (`d0a8e51c`), truy hồi áp ba lớp lọc trước khi chèn prompt: (1) ngưỡng độ tương đồng cosine ước lượng `LIVA_RAG_MIN_SIMILARITY` (mặc định `0.832`, đặt `0` để tắt; tính bằng `liva-native-core/src/db.rs#vector_distance_to_similarity` và áp trong `liva-native-core/src/db.rs#search_similar_vectors_with_min_similarity` **trước** bước sắp theo suy giảm Ebbinghaus để nhiễu mới không đẩy mất ký ức cũ liên quan); (2) loại `LIVA_RAG_EXCLUDE_RECENT_TURNS` (mặc định `5`, `0–50`) lượt gần nhất cùng `(owner_domain, conversation_category)` qua `liva-native-core/src/db.rs#list_recent_conversation_vec_ids` để tránh lặp lại lượt đang nằm sẵn trong cửa sổ ngắn hạn; và (3) gắn tiền tố ngày tuyệt đối UTC `[YYYY-MM-DD]` cho mỗi ký ức qua `liva-native-core/src/agent/graph/memory_scope.rs#ConversationMemoryScope::format_recalled_hits`. Không có bước xếp hạng lại (reranker) nào.
 
 **Ghi nhận truy cập.** Mỗi lần RAG trả kết quả, DbActor cập nhật `last_accessed_at` và tăng `access_count` của các vector được dùng (`liva-native-core/src/db_actor.rs#DbActorHandle::reinforce_memories`).
+
+**Chế độ Khách mặc định cho Cốc Lyra (K180 / `K144-1`, fail-closed).** `liva-native-core/src/commands/config.rs#effective_cup_memory_mode` mặc định trả `Guest` (`CupMemoryMode`); thứ tự ưu tiên là biến môi trường khoá cứng `liva-native-core/src/commands/config.rs#CUP_MEMORY_MODE_ENV` (`LIVA_CUP_MEMORY_MODE=guest|owner`) → ghi đè runtime từ Dashboard (`cup:set_memory_mode`, hỗ trợ TTL `1..=1440` phút tự hoàn về `Guest` khi hết hạn, hoặc không đặt TTL sẽ tự hoàn về `Guest` khi phiên Cốc ngắt kết nối qua `liva-native-core/src/commands/config.rs#revert_cup_session_owner_mode_on_disconnect`) → `/cup/memoryMode` trong `liva-config.json` → mặc định `Guest`. Khi `liva-native-core/src/agent/graph/memory_scope.rs#is_guest_memory_blocked` đúng (mọi phạm vi `cup-*` hoặc `ConversationMemoryScope::new_ephemeral_guest` ở chế độ `Guest`), lõi chặn triệt để đọc RAG/L3 và `reinforce_memories` (`liva-native-core/src/agent/graph/memory_scope.rs#recall_memory_from_db_with_cup_mode`), chặn ghi hồ sơ `facts` (`liva-native-core/src/agent/graph/memory_scope.rs#classify_profile_write_clearance_with_cup_mode` trả `UntrustedBlocked`), và chặn lưu `vectors_meta`/`events` (`liva-native-core/src/agent/graph/memory_scope.rs#persist_turn_scoped_with_cup_mode`). Ghi chú giới hạn phạm vi: phần lịch sử ngắn hạn `agent_checkpoints` trên đường thoại Cốc (`liva-native-core/src/webrtc/pipeline.rs`) sẽ được tách ở `K144-2` sau khi `#41` merge.
 
 ## 5. L3 — Đồ thị tri thức CSR
 
