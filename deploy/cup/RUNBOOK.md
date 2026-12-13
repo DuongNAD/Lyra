@@ -315,7 +315,7 @@ Kiến trúc cốc áp dụng mô hình outbound duy nhất (`10-body-link-spec.
    nc -zv -w 3 <IP_WINDOWS_LIVA> 9443
    ```
 2. Trên **LIVA Dashboard (Windows)**, mở phiên ghép đôi (`cup:pair_start`) để lấy **mã ghép 6 chữ số** (có thời hạn TTL ngắn; nhập sai sẽ tự huỷ mã `ErrPairLocked` và buộc phải mở mã mới).
-3. Trên **màn hình `cup.html` (kiosk Pi 5, cần gắn tạm bàn phím/chuột USB vì màn DFR1262 không cảm ứng; luồng nhập mã ghép đôi không cần bàn phím/SSH hiện chờ chủ dự án)**: nhập `<IP_WINDOWS_LIVA>`, cổng `9443` và mã 6 số, rồi xác nhận ghép đôi.
+3. Từ máy tính, mở đường hầm SSH tạm tới cầu nối cục bộ trên Pi 5 (`ssh -N -L 9444:127.0.0.1:9444 <user>@lyra-cup.local`), rồi chạy **`node scripts/cup-pair.mjs <IP_WINDOWS_LIVA> 9443`** và gõ mã PIN 6 số (ẩn trên màn hình) để gửi `pair_submit` tới `liva-cup-bridge` *(trang `cup.html` trên nhánh `main` chỉ hiển thị trạng thái, chưa có form nhập mã ghép đôi; luồng ghép đôi không cần SSH hiện chờ chủ dự án)*. Chờ dòng `ĐÃ NỐI LIVA.` rồi đóng đường hầm SSH.
 4. Khi màn hình chuyển trạng thái **Đã nối**, mở lượt nói trên `cup.html` bằng phím `Space`/chuột gỡ lỗi (cách kích hoạt lượt nói trên Cốc thật khi không gắn bàn phím — nút cứng hai chức năng hoặc nghe liên tục — hiện **chờ chủ dự án**) rồi nói một câu tiếng Việt qua mic XVF3800, chờ Lyra trả lời có tiếng qua loa cốc + khẩu hình viseme đồng bộ; sau đó thử **nói chen giữa câu** để xác nhận `FLUSH (barge_in)` cắt loa ngay lập tức.
 
 - **Kiểm tra đúng / sai:**
@@ -330,7 +330,7 @@ Kiến trúc cốc áp dụng mô hình outbound duy nhất (`10-body-link-spec.
     - Cả 3 tệp trạng thái đều tồn tại với quyền **`600 liva:liva`**.
     - Log `journalctl` cho thấy bắt tay TLS 1.3 + ghim vân tay thành công và **tuyệt đối không in mã ghép đôi 6 số hay `session.token`**.
     - Trên Windows LIVA, `cup:status` trả `connected: true`, `pairedDevices` có 1 thiết bị hợp lệ (`cup-trust` đã lưu `<data_dir>/cup_trust.enc`).
-  - **Sai:** `nc` timeout/refused (lỗi Windows Firewall, sai IP LAN hoặc chưa đặt `LIVA_CUP_ENABLE=1` + `LIVA_CUP_BIND=0.0.0.0:9443`); báo `không thể quảng bá địa chỉ không xác định '0.0.0.0'` (chưa đặt `LIVA_CUP_ADVERTISE_HOST`); báo `ErrPairLocked` (nhập sai mã 6 số hoặc quá TTL — gọi lại `cup:pair_start` để lấy mã mới); thiếu `paired_server.json`.
+  - **Sai:** `nc` timeout/refused (lỗi Windows Firewall, sai IP LAN hoặc chưa đặt `LIVA_CUP_ENABLE=1` + `LIVA_CUP_BIND=lan:9443`); báo `không thể quảng bá địa chỉ không xác định '0.0.0.0'` (chưa đặt `LIVA_CUP_ADVERTISE_HOST`); báo `ErrPairLocked` (nhập sai mã 6 số hoặc quá TTL — gọi lại `cup:pair_start` để lấy mã mới); thiếu `paired_server.json`.
 
 ---
 
