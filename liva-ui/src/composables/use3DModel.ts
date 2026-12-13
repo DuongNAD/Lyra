@@ -10,6 +10,15 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm';
+import {
+  EMOTION_EXPRESSIONS,
+  applyVrmaChannelsToVrm,
+  blendVrmaExpressions,
+  createNaturalBlinkController,
+  createSpringBoneDtStepper,
+  resolveVrmaLookAt,
+  type LipSyncExpressionName,
+} from '../utils/avatarVrmaChannels';
 import { ref, shallowRef, type Ref, type ShallowRef } from 'vue';
 import type { FaceExpressions } from './useFaceTracking';
 import {
@@ -35,7 +44,6 @@ import { captureFixedStepAlpha } from './fixedLocomotionStep';
 import {
   easeOutQuad,
   lerp,
-  randomBlinkInterval,
   weightedRandom,
   MAX_SACCADE_AMPLITUDE_DEG,
   SACCADE_JUMP_DURATION_S,
@@ -469,13 +477,23 @@ export function use3DModel(
     }
   }
 
-  // Blink state
-  let blinkTimer = 0;
-  let nextBlinkAt = randomBlinkInterval();
-  let blinkPhase: 'idle' | 'closing' | 'opening' | 'closed' = 'idle';
-  let blinkProgress = 0;
-  let pendingDoubleBlink = false;
+  // Blink state & K212 VRMA aux channels + spring bone dt stepper
+  const naturalBlink = createNaturalBlinkController({ rng: () => Math.random() }); // NOSONAR
+  let currentAutoBlinkWeight = 0;
+  let lastAutoBlinkWeight = 0;
   let isBlinking = false;
+  const springDtStepper = createSpringBoneDtStepper();
+  let lastClipChangeVersion = 0;
+  let wasClipAuxActive = false;
+  let lastClipExprKeys: string[] = [];
+  let savedLookAtTarget: THREE.Object3D | null = null;
+  const currentLipSyncWeights: Record<LipSyncExpressionName, number> = {
+    aa: 0,
+    ih: 0,
+    ou: 0,
+    ee: 0,
+    oh: 0,
+  };
 
   // Lip-sync state (procedural fallback)
   let lipSyncActive = false;
@@ -861,6 +879,15 @@ export function use3DModel(
           // thế do chính thư viện chỉ định cho một hàm đã deprecated, nên
           // không làm gì mới là lựa chọn tệ hơn.
           VRMUtils.rotateVRM0(loadedVRM);
+          naturalBlink.reset();
+          currentAutoBlinkWeight = 0;
+          lastAutoBlinkWeight = 0;
+          isBlinking = false;
+          springDtStepper.resetClockForNewModel();
+          lastClipChangeVersion = animation.getClipChangeVersion?.() ?? 0;
+          wasClipAuxActive = false;
+          lastClipExprKeys = [];
+          savedLookAtTarget = null;
 
           if (loadedVRM.lookAt) {
             loadedVRM.lookAt.target = undefined;
@@ -1127,15 +1154,29 @@ export function use3DModel(
         // Barge-in physical feedback (zero-mouth clamp + surprised expression flash)
         updateBargeIn(delta);
 
+        // K212: Trộn kênh biểu cảm + lookAt của clip VRMA với cảm xúc hội thoại, lip-sync và nhịp chớp nền
+        applyVrmaAuxChannels();
+
         // Trạng thái viền sáng theo nghe / nghĩ / nói (no-op nếu model không có rim*)
         rimState.update(vrm.value.expressionManager, delta);
 
-        // ── 6. VRM secondary animation / spring bone physics update (F8) ──
-        const maxPhysicsSubsteps = Math.max(1, Math.min(2, activeProfile.maxPhysicsSubsteps));
-        const physicsSteps = Math.min(maxPhysicsSubsteps, Math.max(1, Math.ceil(delta / (1 / 60))));
-        const physicsDelta = delta / physicsSteps;
-        for (let step = 0; step < physicsSteps; step += 1) {
-          vrm.value.update(physicsDelta);
+        // ── 6. VRM secondary animation / spring bone physics update (K212 dt thật, không reset khi đổi clip) ──
+        const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
+        if (nextClipVer !== lastClipChangeVersion) {
+          lastClipChangeVersion = nextClipVer;
+          springDtStepper.notifyClipChanged();
+        }
+        if (Number.isFinite(delta)) {
+          const springStep = springDtStepper.sanitizeRealDt(delta);
+          const maxPhysicsSubsteps = Math.max(1, Math.min(2, activeProfile.maxPhysicsSubsteps));
+          const physicsSteps = Math.min(
+            maxPhysicsSubsteps,
+            Math.max(1, Math.ceil(springStep.dtS / (1 / 60)))
+          );
+          const physicsDelta = springStep.dtS / physicsSteps;
+          for (let step = 0; step < physicsSteps; step += 1) {
+            vrm.value.update(physicsDelta);
+          }
         }
       }
 
@@ -1309,78 +1350,79 @@ export function use3DModel(
   }
 
   // ═══════════════════════════════════════════
-  //  Organic Auto-Blink (easeOutQuad curve)
+  //  Organic Auto-Blink (K212 NaturalBlinkController 2.2–5.5 s, 12% double, 75/35/130 ms)
   // ═══════════════════════════════════════════
   function startAutoBlink() {
-    // Reset blink state — the actual blinking runs inside render loop
-    blinkTimer = 0;
-    nextBlinkAt = randomBlinkInterval();
-    blinkPhase = 'idle';
+    naturalBlink.reset();
+    currentAutoBlinkWeight = 0;
+    lastAutoBlinkWeight = 0;
     isBlinking = false;
   }
 
   function updateBlink(delta: number) {
     if (!vrm.value?.expressionManager) return;
     const em = vrm.value.expressionManager;
+    const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
+    const autoWeight = naturalBlink.advance(safeDelta);
+    currentAutoBlinkWeight = autoWeight;
+    isBlinking = autoWeight > 0;
 
-    blinkTimer += delta;
-
-    switch (blinkPhase) {
-      case 'idle':
-        if (blinkTimer >= nextBlinkAt) {
-          blinkPhase = 'closing';
-          blinkProgress = 0;
-          isBlinking = true;
-          // 20% chance of double-blink
-          pendingDoubleBlink = Math.random() < 0.2;
-          // NOSONAR
-        }
-        break;
-
-      case 'closing':
-        // Close in ~60ms (easeOutQuad for natural speed)
-        blinkProgress += delta / 0.06;
-        if (blinkProgress >= 1) {
-          blinkProgress = 1;
-          blinkPhase = 'closed';
-        }
-        em.setValue('blink', easeOutQuad(blinkProgress));
-        break;
-
-      case 'closed':
-        // Stay closed for 30-60ms (natural closed duration)
-        blinkProgress += delta / (0.03 + Math.random() * 0.03);
-        // NOSONAR
-        if (blinkProgress >= 2) {
-          blinkPhase = 'opening';
-          blinkProgress = 0;
-        }
-        em.setValue('blink', 1);
-        break;
-
-      case 'opening':
-        // Open in ~100ms (slower than close — asymmetric = natural)
-        blinkProgress += delta / 0.1;
-        if (blinkProgress >= 1) {
-          blinkProgress = 0;
-          em.setValue('blink', 0);
-          isBlinking = false;
-
-          if (pendingDoubleBlink) {
-            // Double-blink: blink again after tiny pause
-            pendingDoubleBlink = false;
-            blinkPhase = 'closing';
-            blinkTimer = nextBlinkAt - 0.15; // Re-trigger in ~150ms
-          } else {
-            blinkPhase = 'idle';
-            blinkTimer = 0;
-            nextBlinkAt = randomBlinkInterval();
-          }
-          return;
-        }
-        em.setValue('blink', 1 - easeOutQuad(blinkProgress));
-        break;
+    // Không đọc getValue('blink'); khi clip VRMA không mang kênh phụ thì ghi thẳng autoWeight
+    const hasClipAux = Boolean(animation.getActiveAuxChannelsSample?.());
+    if (!hasClipAux && !wasClipAuxActive) {
+      if (autoWeight > 0 || lastAutoBlinkWeight > 0) {
+        em.setValue('blink', autoWeight);
+      }
     }
+    lastAutoBlinkWeight = autoWeight;
+  }
+
+  function applyVrmaAuxChannels() {
+    const currentVrm = vrm.value;
+    if (!currentVrm) return;
+    const clipSample = animation.getActiveAuxChannelsSample?.() ?? null;
+    if (!clipSample && !wasClipAuxActive) return;
+
+    if (currentVrm.lookAt?.target && !wasClipAuxActive) {
+      savedLookAtTarget = currentVrm.lookAt.target as THREE.Object3D;
+    }
+
+    const chatEmotions: Record<string, number> = {};
+    if (!faceTrackingActive) {
+      for (const name of EMOTION_EXPRESSIONS) {
+        const w = emotionLayer.getWeight(name);
+        if (w > 0) chatEmotions[name] = w;
+      }
+      if (bargeInTimer > 0) {
+        const progress = Math.max(0, bargeInTimer / BARGE_IN_DURATION_S);
+        chatEmotions.surprised = Math.max(chatEmotions.surprised ?? 0, 0.45 * progress);
+      }
+    }
+
+    const blended = blendVrmaExpressions({
+      clipSample,
+      chatEmotions,
+      lipSyncWeights: currentLipSyncWeights,
+      autoBlinkWeight: !faceTrackingActive ? currentAutoBlinkWeight : 0,
+      managedExpressions: lastClipExprKeys,
+    });
+
+    const lookAtDecision = resolveVrmaLookAt({
+      clipSample,
+      cameraTarget: savedLookAtTarget,
+      fallbackGazeDeg: {
+        yawDeg: currentYaw + saccadeYaw,
+        pitchDeg: currentPitch + saccadePitch,
+      },
+    });
+
+    applyVrmaChannelsToVrm(currentVrm as never, blended, lookAtDecision);
+    if (lookAtDecision.mode === 'clip' && currentVrm.lookAt?.applier) {
+      currentVrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
+    }
+
+    wasClipAuxActive = Boolean(clipSample);
+    lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
   }
 
   // ═══════════════════════════════════════════
@@ -1414,16 +1456,19 @@ export function use3DModel(
     const vowelPhase = (lipTime * speed * 0.5) % 4;
 
     // 'aa' — open mouth (primary talking shape)
-    em.setValue('aa', jaw * 0.8);
-
+    currentLipSyncWeights.aa = jaw * 0.8;
     // 'ih' — slight smile shape (secondary)
-    em.setValue('ih', vowelPhase > 1 && vowelPhase < 2 ? jaw * 0.3 : 0);
-
+    currentLipSyncWeights.ih = vowelPhase > 1 && vowelPhase < 2 ? jaw * 0.3 : 0;
     // 'ou' — rounded lips
-    em.setValue('ou', vowelPhase > 2 && vowelPhase < 3 ? jaw * 0.4 : 0);
-
+    currentLipSyncWeights.ou = vowelPhase > 2 && vowelPhase < 3 ? jaw * 0.4 : 0;
     // 'ee' — wide mouth
-    em.setValue('ee', vowelPhase > 3 ? jaw * 0.3 : 0);
+    currentLipSyncWeights.ee = vowelPhase > 3 ? jaw * 0.3 : 0;
+    currentLipSyncWeights.oh = 0;
+
+    em.setValue('aa', currentLipSyncWeights.aa);
+    em.setValue('ih', currentLipSyncWeights.ih);
+    em.setValue('ou', currentLipSyncWeights.ou);
+    em.setValue('ee', currentLipSyncWeights.ee);
   }
 
   function stopLipSync() {
@@ -1433,6 +1478,11 @@ export function use3DModel(
       cancelAnimationFrame(lipSyncRAF);
       lipSyncRAF = null;
     }
+    currentLipSyncWeights.aa = 0;
+    currentLipSyncWeights.ih = 0;
+    currentLipSyncWeights.ou = 0;
+    currentLipSyncWeights.ee = 0;
+    currentLipSyncWeights.oh = 0;
     if (!vrm.value?.expressionManager) return;
     const em = vrm.value.expressionManager;
     // Smooth close (don't snap to 0)
@@ -1569,7 +1619,9 @@ export function use3DModel(
     }
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
-      em.setValue(BAND_EXPRESSIONS[band], values[band]);
+      const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;
+      currentLipSyncWeights[expr] = values[band];
+      em.setValue(expr, values[band]);
     }
   }
 
@@ -1585,6 +1637,9 @@ export function use3DModel(
     audioFreqData = null;
     audioAnalyserActive = false;
     smoothedBandRMS.fill(0);
+    for (const expr of BAND_EXPRESSIONS) {
+      currentLipSyncWeights[expr as LipSyncExpressionName] = 0;
+    }
 
     // Zero all mouth expressions
     if (vrm.value?.expressionManager) {
@@ -1787,6 +1842,7 @@ export function use3DModel(
    */
   function updateSpringLookAt(delta: number) {
     if (!vrm.value?.lookAt) return;
+    if (animation.getActiveAuxChannelsSample?.()?.clipOwnsLookAt) return;
 
     const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
     const clipDrivesHead = isHeadDrivenByClip();
@@ -1866,7 +1922,8 @@ export function use3DModel(
     faceTrackingActive = active;
     if (active) {
       // Disable auto-blink — real blinks from camera
-      blinkPhase = 'idle';
+      currentAutoBlinkWeight = 0;
+      lastAutoBlinkWeight = 0;
       isBlinking = false;
     } else {
       // Re-enable auto-blink
@@ -1893,6 +1950,14 @@ export function use3DModel(
     stopLipSync();
     stopAudioDrivenLipSync();
     animation.reset();
+    naturalBlink.reset();
+    currentAutoBlinkWeight = 0;
+    lastAutoBlinkWeight = 0;
+    springDtStepper.resetClockForNewModel();
+    lastClipChangeVersion = 0;
+    wasClipAuxActive = false;
+    lastClipExprKeys = [];
+    savedLookAtTarget = null;
     rimState.reset();
     setAvatarRimState('idle');
     frameUpdate = null;
@@ -1907,7 +1972,6 @@ export function use3DModel(
     saccadePhase = 'drift';
     if (isBlinking) {
       isBlinking = false;
-      blinkPhase = 'idle';
     }
     emotionLayer.reset();
 

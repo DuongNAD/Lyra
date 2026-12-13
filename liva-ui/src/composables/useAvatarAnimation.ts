@@ -16,6 +16,10 @@
 import type { VRM } from "@pixiv/three-vrm";
 import { Vector3 } from "three";
 import {
+  sampleVrmaChannels,
+  type SampledVrmaChannels,
+} from "../utils/avatarVrmaChannels";
+import {
   sampleHipsPosition,
   sampleRetargetedClip,
   type RetargetedClip,
@@ -281,6 +285,10 @@ export interface AvatarAnimationApi {
   isUpperBodyDrivenByClip: () => boolean;
   /** `true` khi tư thế đang áp có xương cổ/đầu (`neck`/`head`) đến từ clip (vd. nod/head_shake/listen). */
   isHeadDrivenByClip?: () => boolean;
+  /** K212: Mẫu kênh biểu cảm & hướng nhìn (lookAt) của clip VRMA đang phát (theo trọng số hiện tại). */
+  getActiveAuxChannelsSample?: () => SampledVrmaChannels | null;
+  /** K212: Bộ đếm tăng mỗi khi clip đang phát thay đổi (để nuôi lò xo liên tục, không reset). */
+  getClipChangeVersion?: () => number;
   /** Ảnh chụp tư thế đang áp — dùng để kiểm thử, không dùng khi chạy thật. */
   debugPose: () => Pose;
   reset: () => void;
@@ -521,6 +529,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   let listening = false;
   let listeningWeight = 0;
   let listeningTime = 0;
+  let lastAuxChannelsSample: SampledVrmaChannels | null = null;
+  let lastActiveClipKey = "";
+  let clipChangeVersion = 0;
 
   let lastApplied: Pose = {};
   let upperBodyDrivenByClip = false;
@@ -813,6 +824,64 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     return blendSampledPose(idleSample, walkSample, weights.walkWeight);
   }
 
+  function sampleActiveAuxChannels(): SampledVrmaChannels | null {
+    // Ưu tiên khớp đúng thứ tự ghi đè trong update(): gesture -> listen -> thinking -> locomotion/idle
+    if (gesture) {
+      const gestureClip = clips.get(gestureToClipState(gesture));
+      if (gestureClip?.auxChannels) {
+        return sampleVrmaChannels(gestureClip.auxChannels, gestureTime, {
+          loop: false,
+          clipWeight: 1,
+        });
+      }
+    }
+
+    const listenClip = clips.get("listen");
+    if (listenClip?.auxChannels && listeningWeight > 0) {
+      return sampleVrmaChannels(listenClip.auxChannels, listeningTime, {
+        loop: true,
+        clipWeight: listeningWeight,
+      });
+    }
+
+    const thinkingClip = clips.get("thinking");
+    if (thinkingClip?.auxChannels && (thinkingWeight > 0 || inspecting)) {
+      const w = thinkingWeight > 0 ? thinkingWeight : 1;
+      const t = thinkingWeight > 0 ? thinkingTime : clock;
+      return sampleVrmaChannels(thinkingClip.auxChannels, t, {
+        loop: true,
+        clipWeight: w,
+      });
+    }
+
+    const currentClip = clips.get(state);
+    if (currentClip?.auxChannels) {
+      const loop = state !== "jump";
+      const t =
+        state === "walk" || state === "run"
+          ? ((getRenderGaitPhase() + (state === "walk" ? walkPhaseOffset : runPhaseOffset)) % 1) *
+            currentClip.duration
+          : stateTime;
+      return sampleVrmaChannels(currentClip.auxChannels, t, {
+        loop,
+        clipWeight: crossfade,
+      });
+    }
+
+    if (crossfade < 1) {
+      const prevClip = clips.get(previousState);
+      if (prevClip?.auxChannels) {
+        const loop = previousState !== "jump";
+        return sampleVrmaChannels(prevClip.auxChannels, previousStateTime, {
+          loop,
+          clipWeight: 1 - crossfade,
+        });
+      }
+    }
+
+    return null;
+  }
+
   function update(vrm: VRM | null, delta: number) {
     const safeDelta = Number.isFinite(delta) && delta > 0 ? Math.min(delta, 1.0) : 0;
     clock += safeDelta;
@@ -1004,6 +1073,16 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     upperBodyDrivenByClip = UPPER_BODY_CLIP_BONES.some((bone) => Boolean(pose[bone]));
     headDrivenByClip = HEAD_CLIP_BONES.some((bone) => Boolean(pose[bone]));
 
+    // K212: Cập nhật mẫu kênh phụ (biểu cảm + lookAt) & bộ đếm đổi clip cho bộ lò xo dt thật
+    const nextClipKey = `${gesture ?? ""}|${listening ? 1 : 0}|${thinking ? 1 : 0}|${state}`;
+    if (nextClipKey !== lastActiveClipKey) {
+      if (lastActiveClipKey !== "") {
+        clipChangeVersion += 1;
+      }
+      lastActiveClipKey = nextClipKey;
+    }
+    lastAuxChannelsSample = sampleActiveAuxChannels();
+
     const humanoid = vrm?.humanoid;
     if (!humanoid) return;
 
@@ -1090,6 +1169,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     lastApplied = {};
     upperBodyDrivenByClip = false;
     headDrivenByClip = false;
+    lastAuxChannelsSample = null;
+    lastActiveClipKey = "";
+    clipChangeVersion = 0;
     activeTransientBones.clear();
   }
 
@@ -1130,6 +1212,8 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     hasClip: (s) => clips.has(s),
     isUpperBodyDrivenByClip: () => upperBodyDrivenByClip,
     isHeadDrivenByClip: () => headDrivenByClip,
+    getActiveAuxChannelsSample: () => lastAuxChannelsSample,
+    getClipChangeVersion: () => clipChangeVersion,
     debugPose: () => lastApplied,
     reset,
   };
