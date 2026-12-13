@@ -402,7 +402,7 @@ async fn test_adversarial_engine_fail_closed_on_sentinel_and_degenerate() {
     // Register 1: Window with iconic size at sentinel (-32000, -32000, 160, 28)
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xA1,
-        pid: 101,
+        pid: crate::safe_mock_pid(101),
         title: "Minimized App 1".into(),
         class_name: "AppClass".into(),
         process_name: Some("app.exe".into()),
@@ -417,7 +417,7 @@ async fn test_adversarial_engine_fail_closed_on_sentinel_and_degenerate() {
     // Register 2: Window not marked iconic, but coordinates are sentinel (-32000, -32000, 800, 600)
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xA2,
-        pid: 102,
+        pid: crate::safe_mock_pid(102),
         title: "Sneaky Sentinel App".into(),
         class_name: "AppClass".into(),
         process_name: Some("app2.exe".into()),
@@ -432,7 +432,7 @@ async fn test_adversarial_engine_fail_closed_on_sentinel_and_degenerate() {
     // Register 3: Degenerate width=0
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xA3,
-        pid: 103,
+        pid: crate::safe_mock_pid(103),
         title: "Zero Width App".into(),
         class_name: "AppClass".into(),
         process_name: Some("app3.exe".into()),

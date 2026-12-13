@@ -65,7 +65,7 @@ fn create_window(
 ) -> CuaWindowInfo {
     CuaWindowInfo {
         hwnd,
-        pid: 2000,
+        pid: crate::safe_mock_pid(2000),
         title: title.to_string(),
         class_name: class_name.to_string(),
         process_name: Some(process_name.to_string()),

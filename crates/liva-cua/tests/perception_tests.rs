@@ -1,3 +1,5 @@
+include!("mock_pid.rs");
+
 use liva_cua::mock::MockCuaDriver;
 use liva_cua::perception::{
     PerceptionEngine, PerceptionMockFixtures, PerceptionResolver, PerceptionResult, SoMIndexer,
@@ -127,7 +129,7 @@ async fn test_automatic_visual_roi_fallback_on_empty_tree() {
     let window_bounds = CuaRect::new(200, 200, 640, 480);
     let window_info = CuaWindowInfo {
         hwnd: 0x2001,
-        pid: 4321,
+        pid: safe_mock_pid(4321),
         title: "WebGL Canvas Window".to_string(),
         class_name: "CustomSurface".to_string(),
         process_name: Some("game.exe".to_string()),
@@ -188,7 +190,7 @@ async fn test_router_som_index_coordinate_resolution() {
 
     let window_info = CuaWindowInfo {
         hwnd: 0x4001,
-        pid: 5678,
+        pid: safe_mock_pid(5678),
         title: "Test Form".to_string(),
         class_name: "FormApp".to_string(),
         process_name: Some("form.exe".to_string()),
@@ -255,7 +257,7 @@ async fn test_cua_engine_perception_facade() {
 
     let window_info = CuaWindowInfo {
         hwnd: 0x6001,
-        pid: 9999,
+        pid: safe_mock_pid(9999),
         title: "Dialog Facade".to_string(),
         class_name: "DialogClass".to_string(),
         process_name: Some("facade.exe".to_string()),

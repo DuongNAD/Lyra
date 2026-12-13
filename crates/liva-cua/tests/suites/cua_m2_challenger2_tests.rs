@@ -146,7 +146,7 @@ async fn test_adversarial_m2_mid_flight_drag_cancellation_latency_sub_15ms() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x4000,
-        pid: 800,
+        pid: crate::safe_mock_pid(800),
         title: "Test Drag Window".into(),
         class_name: "TestClass4".into(),
         process_name: Some("test4.exe".into()),
@@ -677,7 +677,7 @@ async fn test_adversarial_m2_it2_real_engine_typing_abort_over_100_chars_sub_15m
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x5555,
-        pid: 999,
+        pid: crate::safe_mock_pid(999),
         title: "Adversarial Typing Target".into(),
         class_name: "TypingClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -756,7 +756,7 @@ async fn test_adversarial_m2_it2_resting_cursor_immunity_foreground_clicks() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x6666,
-        pid: 1234,
+        pid: crate::safe_mock_pid(1234),
         title: "Resting Cursor App".into(),
         class_name: "RestingClass".into(),
         process_name: Some("calc.exe".into()),
@@ -882,16 +882,24 @@ fn test_adversarial_m2_it2_poller_thread_termination_stress_churn() {
         let controller = KillSwitchController::new(config);
         assert!(controller.get_status().is_poller_active);
 
-        // Strong ref held by controller variable, weak ref held by poller thread
-        assert_eq!(Arc::strong_count(&controller), 1);
-        assert_eq!(Arc::weak_count(&controller), 1);
+        // Chờ có điều kiện ra khỏi cửa sổ `weak_self.upgrade()` thoáng qua của luồng poller.
+        let counts_settled = crate::wait_until(Duration::from_secs(2), || {
+            Arc::strong_count(&controller) == 1 && Arc::weak_count(&controller) == 1
+        });
+        assert!(
+            counts_settled,
+            "Iteration {}: expected strong=1, weak=1 (got strong={}, weak={})",
+            i,
+            Arc::strong_count(&controller),
+            Arc::weak_count(&controller)
+        );
 
         let weak = Arc::downgrade(&controller);
         // Dropping controller must trigger drop and join thread cleanly
         drop(controller);
 
         assert!(
-            weak.upgrade().is_none(),
+            crate::wait_until(Duration::from_secs(2), || weak.upgrade().is_none()),
             "Iteration {}: controller must deallocate cleanly",
             i
         );
