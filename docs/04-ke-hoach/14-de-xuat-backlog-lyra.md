@@ -2,6 +2,7 @@
 title: "Đề xuất backlog Lyra (06/12/2026): Mốc 4–6 và ánh xạ N37–N81"
 updated: 2026-12-06
 commit: 9310d97b
+stale-ok: 6bdc937b
 status: living
 covers:
   - data/models-manifest.json
