@@ -142,6 +142,36 @@ Chip XMOS trên ReSpeaker XVF3800 gom cả **4 micro** lẫn **kênh phát loa L
      ```
 4. *(Tham chiếu nâng cao)* Nếu cần kiểm tra nút Mute cứng (`X1D09` / LED đỏ `X0D30`) hoặc đọc thanh ghi mức khuếch đại/AEC, dùng công cụ `host_control/rpi_64bit/xvf_host` của Seeed. Firmware USB **`16 kHz` (`16k6ch`)** khớp trực tiếp đường thu âm 16 kHz của LIVA (không cần resample); với PipeWire chia sẻ giữa Chromium và cầu nối, giữ rate sạch (`16000` / `48000`).
 
+### 3.1 Cấu hình kênh ASR của ReSpeaker XVF3800 (`configure-xvf3800-asr.sh`, R8-14 / K178)
+
+Theo tài liệu XMOS XVF3800 (`XM-014888-PC`), đầu ra hội thoại mặc định (`AUDIO_MGR_OP_L 8 0`) đi qua bộ xử lý hậu kỳ phi tuyến (khử ồn / AGC), dễ làm giảm độ chính xác nhận dạng tiếng nói (ASR). Khi bật `AEC_ASROUTONOFF 1` và định tuyến `7 3`, XVF3800 xuất luồng **hậu-AEC + beamformer tự chọn, bỏ qua hậu xử lý phi tuyến**.
+
+> **Trạng thái nghiệm thu & chốt phương án (`QD-PI-0812`):** Script `deploy/cup/configure-xvf3800-asr.sh` mới được kiểm bằng mock `xvf_host` (`deploy/cup/test-configure-xvf3800-asr.sh`), **chưa chạy trên Raspberry Pi 5 + bo XVF3800 thật**. Phương án mặc định `--routing both-asr` (**Phương án A**) **đang chờ chủ dự án xác nhận** (câu 2 mục 5 trong `test_runs/liva-dell_K175_PLAN.md`):
+> - **`--routing both-asr` (Phương án A — mặc định khuyến nghị, chờ chủ dự án xác nhận):** đặt cả kênh Trái lẫn Phải bằng đầu ra ASR (`AUDIO_MGR_OP_L 7 3`, `AUDIO_MGR_OP_R 7 3`). Vì Chromium trên Cốc mở `getUserMedia` với `channelCount: 1` (`liva-ui/src/cup/cupMicAecPolicy.ts`) và đọc kênh `0` (`liva-ui/src/cup/cupMicCapture.ts`), định tuyến cả hai kênh giúp tránh đọc nhầm kênh Trái hội thoại hoặc bị PipeWire trộn `(L+R)/2`.
+> - **`--routing right-asr` (Phương án B):** giữ kênh Trái là hội thoại (`AUDIO_MGR_OP_L 8 0`) và chỉ đặt kênh Phải là ASR (`AUDIO_MGR_OP_R 7 3`). Nếu chủ dự án chọn phương án này, cần tách riêng kênh Phải ở PipeWire hoặc phía UI trước khi dùng cho STT.
+
+```bash
+# 1) Đọc firmware và thanh ghi hiện tại (chỉ đọc, không ghi thiết bị):
+./deploy/cup/configure-xvf3800-asr.sh --status --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 2) Mô phỏng lệnh dự kiến (0 ghi thiết bị; không cần xvf_host để xem kế hoạch):
+./deploy/cup/configure-xvf3800-asr.sh --apply --dry-run
+
+# 3) Áp dụng Phương án A mặc định (both-asr; có thể truyền thêm --gain <0.0..1000.0> sau khi đo RMS):
+./deploy/cup/configure-xvf3800-asr.sh --apply --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 4) Hoặc áp dụng Phương án B (right-asr):
+./deploy/cup/configure-xvf3800-asr.sh --apply --routing right-asr --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 5) Khôi phục mặc định XMOS (AEC_ASROUTONOFF 0, L=8 0, R=0 0, AEC_ASROUTGAIN 1.0):
+./deploy/cup/configure-xvf3800-asr.sh --restore-default --xvf-host ~/host_control/rpi_64bit/xvf_host
+```
+
+- **Lưu ý quan trọng khi chạy trên Pi thật:**
+  - Nếu thiếu `xvf_host`, script báo lỗi và thoát mã `1` mà **không** sửa PipeWire/WirePlumber hay `liva-cup-bridge`.
+  - Thanh ghi ghi qua `xvf_host` thường mất sau khi rút nguồn USB/reboot — khi có bo XVF3800 thật, cần kiểm tra lại bằng `--status` sau reboot trước khi gắn udev/systemd tự nạp.
+  - Nếu phiên bản firmware Seeed trên bo thật có chỉ số kênh khác `"7 3"`, truyền `--asr-route "<cat> <src>"` sau khi đối chiếu `xvf_host VERSION`.
+
 - **Kiểm tra đúng / sai (tại bước này dùng công cụ sẵn có trên Pi OS; sau Bước 4.2 sẽ xác nhận thêm bằng `/usr/local/bin/liva-cup-check-audio`):**
   1. Kiểm tra thiết bị mặc định hiện tại của PipeWire/ALSA:
      ```bash
