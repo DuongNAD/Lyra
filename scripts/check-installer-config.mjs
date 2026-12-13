@@ -239,6 +239,13 @@ export function kiemTra(root = ROOT) {
     const m = doc(G('data/models-manifest.json'))
     if (!m.files?.length) loi.push('data/models-manifest.json không có file nào')
     const laHex = (s) => typeof s === 'string' && /^[0-9a-fA-F]{64}$/.test(s)
+    const laGiayPhepHopLe = (s) =>
+      typeof s === 'string' &&
+      s.length > 0 &&
+      (s === 'unknown' ||
+        /^LicenseRef-[A-Za-z0-9.-]+$/.test(s) ||
+        /^[A-Za-z0-9][A-Za-z0-9.+-]*(\s+(OR|AND|WITH)\s+[A-Za-z0-9][A-Za-z0-9.+-]*)*$/.test(s))
+    const laUrlHttp = (s) => typeof s === 'string' && /^https?:\/\/\S+$/.test(s)
     // K42 (R6-10): sqlite-vec đã liên kết tĩnh vào binary, không còn bắt buộc
     // `runtimeArtifacts.vec0` trong manifest; tuy nhiên bất kỳ mục `runtimeArtifacts`
     // nào còn khai báo đều phải giữ SHA-256 64 hex hợp lệ (fail-closed).
@@ -251,6 +258,21 @@ export function kiemTra(root = ROOT) {
       if (!m.groups?.[f.group]) loi.push(`manifest: ${f.dest} thuộc nhóm "${f.group}" chưa khai báo`)
       if (!f.url && !f.manual) loi.push(`manifest: ${f.dest} không có url thì phải có "manual"`)
       if (!(f.bytes > 0)) loi.push(`manifest: ${f.dest} thiếu kích thước tham chiếu`)
+      if (!laGiayPhepHopLe(f.license)) {
+        loi.push(
+          `manifest: ${f.dest} ${f.license ? 'có trường "license" sai định dạng' : 'THIẾU trường "license"'} — ` +
+            'mọi model phải khai báo mã SPDX, LicenseRef-... hoặc "unknown"',
+        )
+      }
+      if (!Object.hasOwn(f, 'license_url')) {
+        loi.push(`manifest: ${f.dest} THIẾU trường "license_url" (URL nguồn giấy phép hoặc null khi unknown)`)
+      } else if (f.license === 'unknown') {
+        if (f.license_url !== null && !laUrlHttp(f.license_url)) {
+          loi.push(`manifest: ${f.dest} có license "unknown" nên "license_url" phải là null hoặc URL hợp lệ`)
+        }
+      } else if (laGiayPhepHopLe(f.license) && !laUrlHttp(f.license_url)) {
+        loi.push(`manifest: ${f.dest} có license "${f.license}" nhưng "license_url" không phải URL hợp lệ`)
+      }
       if (f.url && !laHex(f.sha256)) {
         loi.push(
           `manifest: ${f.dest} có url nhưng sha256 ${f.sha256 ? 'sai định dạng' : 'bị THIẾU'} — ` +
