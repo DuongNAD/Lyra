@@ -82,6 +82,8 @@ const {
   locomotionSetWander,
   onLocomotionSnapshot,
   getLocomotionSnapshot,
+  getBlinkTelemetry,
+  getLoadedClips,
   setDangleState,
   playGesture,
   getScreenBounds,
@@ -820,6 +822,9 @@ defineExpose({
   flush,
   resetVisemes,
   setEcoMode,
+  isLoaded,
+  getBlinkTelemetry,
+  getLoadedClips,
 });
 </script>
 

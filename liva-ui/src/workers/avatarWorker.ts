@@ -21,9 +21,14 @@ import {
   type LipSyncExpressionName,
 } from '../utils/avatarVrmaChannels';
 import {
+  createBlinkReopenTracker,
+  type BlinkTelemetrySnapshot,
+} from '../utils/blinkReopenTracker';
+import {
   useAvatarAnimation,
   type AvatarAnimationApi,
   type AvatarClipState,
+  type GestureName,
   type LocomotionState,
 } from '../composables/useAvatarAnimation';
 import {
@@ -137,7 +142,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_CONTACT_PRESET'; preset: ContactMaskPreset }
-  | { type: 'PLAY_GESTURE'; name: 'wave' | 'nod' | 'shake' }
+  | { type: 'PLAY_GESTURE'; name: GestureName }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_EXPRESSION'; emotion: string; intensity?: number; holdMs?: number }
   | { type: 'SET_RIM_STATE'; state: AvatarRimState }
@@ -175,7 +180,13 @@ export type AvatarWorkerOutbound =
       motion: number;
       stepDistance: number;
     }
-  | { type: 'FPS_METRICS'; currentFps: number; drawCalls: number; frameTimeMs: number }
+  | {
+      type: 'FPS_METRICS';
+      currentFps: number;
+      drawCalls: number;
+      frameTimeMs: number;
+      blink?: BlinkTelemetrySnapshot;
+    }
   | { type: 'ERROR'; message: string; stack?: string };
 
 const workerScope = self as unknown as {
@@ -509,8 +520,10 @@ const UPPER_BODY_BONES = [
 // Blink & K212 VRMA aux channels + spring bone dt stepper
 let autoBlinkEnabled = true;
 const naturalBlink = createNaturalBlinkController({ rng: () => Math.random() }); // NOSONAR
+const blinkTracker = createBlinkReopenTracker();
 let currentAutoBlinkWeight = 0;
 let lastAutoBlinkWeight = 0;
+let lastAppliedBlinkWeight = 0;
 const springDtStepper = createSpringBoneDtStepper();
 let lastClipChangeVersion = 0;
 let wasClipAuxActive = false;
@@ -736,6 +749,7 @@ function updateBlink(delta: number) {
     if (autoWeight > 0 || lastAutoBlinkWeight > 0) {
       em.setValue('blink', autoWeight);
     }
+    lastAppliedBlinkWeight = autoWeight;
   }
   lastAutoBlinkWeight = autoWeight;
 }
@@ -779,6 +793,7 @@ function applyVrmaAuxChannels() {
   });
 
   applyVrmaChannelsToVrm(vrm as never, blended, lookAtDecision);
+  lastAppliedBlinkWeight = blended.weights.blink ?? 0;
   if (lookAtDecision.mode === 'clip' && vrm.lookAt?.applier) {
     vrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
   }
@@ -1144,6 +1159,7 @@ function renderLoop(now: number) {
     updateEmotions(delta);
     updateBargeIn(delta);
     applyVrmaAuxChannels();
+    blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
 
     // Step 6: VRM secondary animation / spring bone physics (K212 dt thật, không reset khi đổi clip)
@@ -1216,6 +1232,7 @@ function renderLoop(now: number) {
       currentFps,
       drawCalls,
       frameTimeMs: Math.round(avgFrameTimeMs * 100) / 100,
+      blink: blinkTracker.snapshot(),
     });
 
     telemetryLastEmit = now;
@@ -1259,8 +1276,10 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         VRMUtils.combineSkeletons(gltf.scene);
         VRMUtils.rotateVRM0(loadedVRM);
         naturalBlink.reset();
+        blinkTracker.reset();
         currentAutoBlinkWeight = 0;
         lastAutoBlinkWeight = 0;
+        lastAppliedBlinkWeight = 0;
         springDtStepper.resetClockForNewModel();
         lastClipChangeVersion = animation.getClipChangeVersion?.() ?? 0;
         wasClipAuxActive = false;
