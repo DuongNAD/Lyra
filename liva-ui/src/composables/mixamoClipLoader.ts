@@ -11,27 +11,37 @@ import {
   type SourceAnimationClip,
 } from "./mixamoRetarget";
 import type { AvatarClipState, ControlledBone } from "./useAvatarAnimation";
+import { getLyraClipPaths } from "../utils/avatarAnimationRegistry";
 import { isVrmaPath, loadVrmaClip } from "./vrmaClipLoader";
 
+/**
+ * 6 trạng thái clip cơ bản. Từ K217, `wave` và `thinking` đã thay bằng clip sống động VRMA
+ * của Lyra (`/animations/lyra/`) thay cho hai tệp Mixamo trùng việc.
+ */
 export const DEFAULT_MIXAMO_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
   idle: "/animations/mixamo/idle.fbx",
   walk: "/animations/mixamo/walk.fbx",
   run: "/animations/mixamo/run.fbx",
   jump: "/animations/mixamo/jump.fbx",
-  wave: "/animations/mixamo/wave.fbx",
-  thinking: "/animations/mixamo/thinking.fbx",
+  wave: "/animations/lyra/lyra_wave_hello.vrma",
+  thinking: "/animations/lyra/lyra_thinking.vrma",
 };
 
-/** Các clip đầu/cổ VRMA sẵn có trong `public/animations/vrma/` (K190, K206). */
+/** 20 clip sống động VRMA của Lyra tại `public/animations/lyra/` (K217). */
+export const DEFAULT_LYRA_CLIP_PATHS: Partial<Record<AvatarClipState, string>> =
+  getLyraClipPaths();
+
+/** Các clip đầu/cổ VRMA (K190, K206, K217). */
 export const DEFAULT_VRMA_HEAD_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
   nod: "/animations/vrma/lyra_nod_yes.vrma",
-  head_shake: "/animations/vrma/head_shake.vrma",
-  listen: "/animations/vrma/listen.vrma",
+  head_shake: "/animations/lyra/lyra_shake_no.vrma",
+  listen: "/animations/lyra/lyra_listen_attentive.vrma",
 };
 
-/** Bộ đường dẫn đầy đủ (giữ tương thích 6 clip cũ + bổ sung 3 clip đầu VRMA). */
+/** Bộ đường dẫn đầy đủ (6 clip cơ bản + 20 clip sống động Lyra + clip đầu VRMA). */
 export const DEFAULT_FULL_AVATAR_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
   ...DEFAULT_MIXAMO_CLIP_PATHS,
+  ...DEFAULT_LYRA_CLIP_PATHS,
   ...DEFAULT_VRMA_HEAD_CLIP_PATHS,
 };
 

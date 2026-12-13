@@ -100,6 +100,8 @@ import {
   type CupTimerBannerState,
 } from '../composables/useTimerNotifications';
 import { cupEnUS, cupViVN, useI18n } from './cupI18n';
+import { resolveLyraClipForEmotion } from '../utils/avatarAnimationRegistry';
+import type { GestureName } from '../composables/useAvatarAnimation';
 
 const { t } = useI18n();
 
@@ -108,6 +110,8 @@ interface CupAvatarEngineApi {
   stopAudioLipSync?: () => void;
   onBargeIn?: () => void;
   setThinking?: (active: boolean) => void;
+  setListening?: (active: boolean) => void;
+  playGesture?: (name: GestureName) => void;
   setExpression?: (emotion: string, intensity?: number, holdMs?: number) => void;
   setVisemeTimeline?: (turnEpoch: number, cues: VisemeCue[]) => void;
   scheduleChunk?: (startTimeSec: number, durationSec: number) => void;
@@ -548,6 +552,10 @@ const mcpDelegate = new CupMcpUiDelegate({
   applyExpression: (emotion, intensity, holdMs) => {
     activeExpression.value = emotion;
     engineRef.value?.setExpression?.(emotion, intensity, holdMs);
+    const clip = resolveLyraClipForEmotion(emotion);
+    if (clip) {
+      engineRef.value?.playGesture?.(clip);
+    }
   },
   getUiState: () => ({
     sleeping: isSleeping.value,
@@ -740,8 +748,10 @@ watch(isSleeping, (sleeping, wasSleeping) => {
     resetVisemes();
     setAvatarRimState('idle');
     engineRef.value?.setThinking?.(false);
+    engineRef.value?.setListening?.(false);
     activeExpression.value = 'relaxed';
     engineRef.value?.setExpression?.('relaxed');
+    engineRef.value?.playGesture?.('sleepy');
   } else if (wasSleeping) {
     activeExpression.value = 'neutral';
     engineRef.value?.setExpression?.('neutral');
@@ -801,6 +811,10 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
       brainState.value = state;
       setAvatarRimState(mapBrainStateToRimState(state));
       engineRef.value?.setThinking?.(state === 'thinking');
+      engineRef.value?.setListening?.(state === 'listening');
+      if (state === 'speaking') {
+        engineRef.value?.playGesture?.('explain');
+      }
       const parsedTimer = parseCupTimerDetail(detail);
       if (parsedTimer) {
         cupTimerOverlay.value = parsedTimer.mode === 'clear' ? null : parsedTimer;
