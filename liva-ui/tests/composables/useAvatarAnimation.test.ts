@@ -274,7 +274,7 @@ describe("useAvatarAnimation", () => {
     const firstFrame = nodes.get("leftUpperLeg")!.rotation.x;
     expect(Math.abs(firstFrame - before)).toBeLessThan(0.2);
 
-    advance(anim, vrm, 0.4);
+    advance(anim, vrm, 0.65);
     expect(nodes.get("leftUpperLeg")!.rotation.x).toBeCloseTo(angle, 2);
   });
 
@@ -498,7 +498,7 @@ describe("useAvatarAnimation", () => {
     });
 
     anim.setThinking(true);
-    advance(anim, vrm, 0.4);
+    advance(anim, vrm, 0.65);
 
     expect(nodes.get("rightUpperArm")!.rotation.x).toBeCloseTo(angle, 2);
     expect(nodes.get("rightUpperArm")!.rotation.z).toBeCloseTo(0, 2);
@@ -520,15 +520,16 @@ describe("useAvatarAnimation", () => {
       },
     });
     anim.setThinking(true);
-    advance(anim, vrm, 0.4);
+    advance(anim, vrm, 0.65);
     const thinkingPose = nodes.get("rightUpperArm")!.rotation.x;
 
     anim.setThinking(false);
     anim.update(vrm, 1 / 60);
 
     expect(Math.abs(nodes.get("rightUpperArm")!.rotation.x - thinkingPose)).toBeLessThan(0.1);
-    advance(anim, vrm, 0.4);
-    expect(nodes.get("rightUpperArm")!.rotation.x).toBeCloseTo(0, 1);
+    advance(anim, vrm, 0.65);
+    const restForwardX = anim.getArmRestPose?.().upperArmForwardX ?? 0;
+    expect(nodes.get("rightUpperArm")!.rotation.x).toBeCloseTo(restForwardX, 1);
   });
 
   it("crossfades smoothly across clip walk, clip run and procedural idle", () => {
@@ -550,14 +551,14 @@ describe("useAvatarAnimation", () => {
     anim.registerClip("walk", constantClip("walk", 0.9));
     anim.registerClip("run", constantClip("run", -0.9));
     anim.setState("walk");
-    advance(anim, vrm, 0.5);
+    advance(anim, vrm, 0.65);
 
     const walkPose = nodes.get("leftUpperLeg")!.rotation.x;
     anim.setState("run");
     anim.update(vrm, 1 / 60);
     const firstRunFrame = nodes.get("leftUpperLeg")!.rotation.x;
     expect(Math.abs(firstRunFrame - walkPose)).toBeLessThan(0.2);
-    advance(anim, vrm, 0.4);
+    advance(anim, vrm, 0.65);
 
     const runPose = nodes.get("leftUpperLeg")!.rotation.x;
     anim.setState("idle");
@@ -694,9 +695,9 @@ describe("useAvatarAnimation", () => {
       const phaseAfterRun = anim.getStridePhase();
       expect(phaseAfterRun).toBeGreaterThan(0);
 
-      // Chuyển sang idle và cho trôi qua toàn bộ thời gian crossfade (0.28s)
+      // Chuyển sang idle và cho trôi qua toàn bộ thời gian crossfade (K210: 0.60 s)
       anim.setState("idle");
-      anim.update(null, 0.5);
+      anim.update(null, 0.65);
       const phaseAfterIdle = anim.getStridePhase();
 
       // Đặt motionWeight > 0 khi đang ở idle và cập nhật tiếp
@@ -714,8 +715,8 @@ describe("useAvatarAnimation", () => {
       const phaseBeforeJump = anim.getStridePhase();
 
       anim.setState("jump");
-      // Trôi qua crossfade
-      anim.update(null, 0.3);
+      // Trôi qua crossfade (K210: 0.60 s)
+      anim.update(null, 0.65);
       const phaseInJump = anim.getStridePhase();
 
       anim.update(null, 0.5);
@@ -1034,12 +1035,12 @@ describe("useAvatarAnimation", () => {
 
       // Chuyển sang dangle (không có clip) và hết crossfade -> cờ trả về false
       anim.setState("dangle");
-      advance(anim, vrm, 0.5);
+      advance(anim, vrm, 0.65);
       expect(anim.isUpperBodyDrivenByClip()).toBe(false);
 
       // Reset trả cờ về false
       anim.setState("walk");
-      advance(anim, vrm, 0.5);
+      advance(anim, vrm, 0.65);
       expect(anim.isUpperBodyDrivenByClip()).toBe(true);
       anim.reset();
       expect(anim.isUpperBodyDrivenByClip()).toBe(false);
@@ -1086,7 +1087,7 @@ describe("useAvatarAnimation", () => {
 
       // Walk với FootPlantIK bật: baseHipsPos = rest + walk offset vẫn được giữ nguyên trên X/Z
       anim.setState("walk");
-      advance(anim, vrm, 0.5);
+      advance(anim, vrm, 0.65);
       expect(hips.position.x).toBeCloseTo(0.03, 4);
       expect(hips.position.z).toBeCloseTo(0.02, 4);
       expect(hips.position.y).toBeLessThan(0.99);
@@ -1114,7 +1115,7 @@ describe("useAvatarAnimation", () => {
       });
 
       anim.setState("jump");
-      advance(anim, vrm, 0.5); // qua hết crossfade
+      advance(anim, vrm, 0.65); // qua hết crossfade
 
       expect(hips.position.x).toBeCloseTo(0.02, 4);
       expect(hips.position.y).toBeCloseTo(1.0, 5); // trục Y bị bỏ hoàn toàn
@@ -1273,7 +1274,7 @@ describe("useAvatarAnimation", () => {
 
         // 4. Nhảy (airborne) -> bỏ trục Y của jump clip; hạ cánh sang walk -> crossfade mượt sang walk
         anim.updateLocomotionStep?.(0, 0, true, dt);
-        advance(anim, vrm, 0.3);
+        advance(anim, vrm, 0.65);
         expect(hips.position.y).toBeCloseTo(1.0, 5);
 
         anim.updateLocomotionStep?.(WALK_SPEED * dt, WALK_SPEED, false, dt);
