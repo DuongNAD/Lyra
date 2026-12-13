@@ -121,6 +121,16 @@ export function ganTach(suite) {
   return { ...truoc, tasks: suite.tasks.map((t) => ({ ...t, tach: tach.get(t.id) })) }
 }
 
+/** Chuẩn hoá dòng kết thúc CRLF (Windows core.autocrlf=true) sang LF trước khi so sánh. */
+export function chuanHoaLf(text) {
+  return text.replace(/\r\n/g, '\n')
+}
+
+/** So khớp nội dung tệp bộ việc gốc và kết quả sinh tất định, bỏ qua khác biệt CRLF/LF. */
+export function khopBoViec(goc, moi) {
+  return chuanHoaLf(goc) === chuanHoaLf(moi)
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const kiem = process.argv.includes('--check')
   const goc = fs.readFileSync(DUONG_DAN_BO_VIEC, 'utf8')
@@ -137,6 +147,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (kiem) process.exit(1)
   }
   const moi = vietBoViec(ganTach(suite))
+  const khop = khopBoViec(goc, moi)
   const dem = {}
   for (const t of JSON.parse(moi).tasks) {
     dem[t.nhom] ??= { dev: 0, test: 0 }
@@ -144,13 +155,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   for (const [nhom, d] of Object.entries(dem)) console.log(`${nhom}: dev=${d.dev} test=${d.test}`)
   if (kiem) {
-    if (moi !== goc) {
+    if (!khop) {
       console.error('LỆCH: lyra-tasks.json khác kết quả tách tất định — chạy lại không có --check để ghi.')
       process.exit(1)
     }
-    console.log('KHỚP: lyra-tasks.json trùng từng byte với kết quả tách tất định (idempotent).')
+    console.log('KHỚP: lyra-tasks.json trùng kết quả tách tất định sau chuẩn hoá LF (idempotent).')
+  } else if (khop) {
+    console.log('Không đổi gì.')
   } else {
-    fs.writeFileSync(DUONG_DAN_BO_VIEC, moi)
-    console.log(moi === goc ? 'Không đổi gì.' : 'Đã ghi trường "tach" vào lyra-tasks.json.')
+    const eolMoi = goc.includes('\r\n') ? moi.replace(/\n/g, '\r\n') : moi
+    fs.writeFileSync(DUONG_DAN_BO_VIEC, eolMoi)
+    console.log('Đã ghi trường "tach" vào lyra-tasks.json.')
   }
 }

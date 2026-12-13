@@ -18,7 +18,14 @@ import {
   soCauToiDa,
   tongHopKetQua,
 } from './graders.mjs'
-import { HAT_GIONG_MAC_DINH, TI_LE_TEST_MAC_DINH, tinhTach } from './tach-dev-test.mjs'
+import {
+  HAT_GIONG_MAC_DINH,
+  TI_LE_TEST_MAC_DINH,
+  ganTach,
+  khopBoViec,
+  tinhTach,
+  vietBoViec,
+} from './tach-dev-test.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
@@ -248,4 +255,13 @@ test('lyra-tasks.json: mọi việc dap_an_kiem_duoc đạt với chính đáp �
     // Đối chứng: câu không chứa đáp án phải trượt, nếu không phép chấm vô nghĩa.
     assert.equal(chamViec(t, 'Tôi nghĩ là một con số khác.').dat, false, `${t.id} đạt cả khi không có đáp án`)
   }
+})
+
+test('khopBoViec: chấp nhận cả LF lẫn CRLF (Windows core.autocrlf) và từ chối khi nội dung lệch', () => {
+  const goc = fs.readFileSync(path.join(HERE, 'lyra-tasks.json'), 'utf8')
+  const moi = vietBoViec(ganTach(JSON.parse(goc)))
+  assert.equal(khopBoViec(goc, moi), true)
+  const banCrlf = moi.replace(/\n/g, '\r\n')
+  assert.equal(khopBoViec(banCrlf, moi), true)
+  assert.equal(khopBoViec(banCrlf.replace('"tach": "dev"', '"tach": "test"'), moi), false)
 })
