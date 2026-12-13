@@ -83,6 +83,7 @@ async fn health_cli_binary_reports_all_fields_and_never_leaks_secrets() {
     store
         .save_paired_server(&PairedServerRecord {
             host: "127.0.0.1".to_string(),
+            pinned_host: "192.168.1.49".to_string(),
             port: liva_addr.port(),
             server_fp: server_id.fingerprint(),
             server_fp_hex: server_fp_hex.clone(),
@@ -192,6 +193,20 @@ async fn health_cli_binary_reports_all_fields_and_never_leaks_secrets() {
         "thiếu trạng thái ghép đôi: {stdout}"
     );
     assert!(
+        stdout.contains(&format!(
+            "liva_pinned_endpoint : 192.168.1.49:{}",
+            liva_addr.port()
+        )),
+        "thiếu địa chỉ ghim ban đầu (K195): {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "liva_endpoint        : 127.0.0.1:{}",
+            liva_addr.port()
+        )),
+        "thiếu địa chỉ đang dùng (K195): {stdout}"
+    );
+    assert!(
         stdout.contains("liva_reachable       : yes"),
         "thiếu trạng thái nối LIVA: {stdout}"
     );
@@ -264,6 +279,7 @@ async fn health_check_reports_unreachable_liva_ssrf_wled_and_mock_audio() {
     store
         .save_paired_server(&PairedServerRecord {
             host: "127.0.0.1".to_string(),
+            pinned_host: "127.0.0.1".to_string(),
             port: closed_port,
             server_fp: server_id.fingerprint(),
             server_fp_hex: server_id.fingerprint_hex(),

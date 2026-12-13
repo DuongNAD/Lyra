@@ -1,13 +1,13 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
 updated: 2026-12-13
-commit: 2687e035
-stale-ok: 20cb72fb
+commit: 05bc951f
 status: living
 covers:
   - crates/liva-cup-bridge/Cargo.toml
   - crates/liva-cup-bridge/src/main.rs
   - crates/liva-cup-bridge/src/lib.rs
+  - crates/liva-cup-bridge/src/discovery.rs
   - crates/liva-cup-bridge/src/local_ws.rs
   - crates/liva-cup-bridge/src/upstream.rs
   - crates/liva-cup-bridge/src/store.rs
@@ -22,7 +22,7 @@ covers:
 
 # Crate `liva-cup-bridge`: cầu nối cốc Lyra trên Raspberry Pi
 
-`crates/liva-cup-bridge` (binary `liva-cup-bridge`, edition 2024, `#![forbid(unsafe_code)]`) là tiến trình nền chạy trên Raspberry Pi 5 bên trong "Lyra trong cốc". Cầu nối giữ kênh TLS 1.3 mTLS bền vững tới lõi LIVA trên máy tính, phục vụ giao diện `cup.html` + WebSocket cục bộ trên loopback `127.0.0.1:9444`, xử lý ghép đôi SPAKE2, chạy máy chủ MCP cục bộ điều khiển LED WLED/biểu cảm avatar, quản lý nút tắt mic phần cứng GPIO, và cung cấp chế độ kiểm tra sức khoẻ chỉ-đọc `--health`. Tài liệu này mô tả hiện trạng tại commit `95a09fe8`.
+`crates/liva-cup-bridge` (binary `liva-cup-bridge`, edition 2024, `#![forbid(unsafe_code)]`) là tiến trình nền chạy trên Raspberry Pi 5 bên trong "Lyra trong cốc". Cầu nối giữ kênh TLS 1.3 mTLS bền vững tới lõi LIVA trên máy tính, phục vụ giao diện `cup.html` + WebSocket cục bộ trên loopback `127.0.0.1:9444`, xử lý ghép đôi SPAKE2, chạy máy chủ MCP cục bộ điều khiển LED WLED/biểu cảm avatar, quản lý nút tắt mic phần cứng GPIO, và cung cấp chế độ kiểm tra sức khoẻ chỉ-đọc `--health`. Tài liệu này mô tả hiện trạng tại commit `05bc951f`.
 
 ## 1. Vai trò và sơ đồ luồng
 
@@ -42,6 +42,7 @@ covers:
 │    ├── mute.rs      : nút GPIO vật lý (chống rung 40 ms) -> cắt MIC_IN + LED đỏ tĩnh      │
 │    ├── mcp.rs       : JSON-RPC 2.0 trên khung 0x30 (uỷ quyền UI qua UiMcpBroker)          │
 │    ├── wled.rs      : HTTP LAN tới ESP32 WLED (chỉ /json/state, /json/info, sáng <= 128)  │
+│    ├── discovery.rs : tự dò LAN 2 tầng (pinned/ARP + /24) ghim server_fp khi LIVA đổi IP  │
 │    └── upstream.rs  : tự nối lại backoff + jitter, heartbeat PING/PONG, SPAKE2 pairing    │
 │           │                                                                               │
 └───────────┼───────────────────────────────────────────────────────────────────────────────┘
@@ -70,11 +71,12 @@ covers:
 - `crates/liva-cup-bridge/src/upstream.rs#run_upstream_manager` đọc hồ sơ đã ghép từ `BridgeStore::load_paired_server`:
   - Khi chưa ghép (`ConnectionState::Unpaired`): chờ lệnh `UpstreamCommand::PairSubmit` từ giao diện, mở kết nối TLS 1.3 ghim vân tay máy chủ (`ServerCertPolicy::Pinned`), thực hiện SPAKE2 qua `liva_body_link::ClientPairingSession`, lưu `PairedServerRecord` xuống đĩa quyền `0600` rồi chuyển sang phiên chính.
   - Khi đã ghép: tự động nối lại theo cấp số nhân có jitter (`crates/liva-cup-bridge/src/upstream.rs#compute_backoff_with_jitter`, sàn `MIN_BACKOFF_FLOOR = 250 ms`), gửi `HELLO` với capability `CUP_MCP_CAPABILITY = "mcp_2024_11_05"`, `CAPABILITY_MIC_STATUS`, và tuỳ điều kiện `CAPABILITY_HARDWARE_AEC = "hardware_aec"` (`crates/liva-cup-bridge/src/health.rs#decide_hardware_aec`: dò lại cặp `node.name` sink/source mặc định trong `spawn_blocking` có timeout `1,5 s` ngay trước mỗi `HELLO`, fail-closed khi dò lỗi hoặc không khớp XVF3800, cấu hình qua `--hardware-aec auto|off|on`), giữ sống bằng `PING`/`PONG` mỗi `10 s` (ngắt sau 3 nhịp lỡ = `30 s`, `crates/liva-cup-bridge/src/upstream.rs:37-40`).
-  - Khi máy chủ trả lỗi thu hồi ghép đôi hoặc nhận lệnh `unpair`: xoá `paired_server.json` (`BridgeStore::delete_paired_server`), chuyển về `Unpaired` và không tự nối lại. **[OK]**
+  - Khi máy chủ trả lỗi thu hồi ghép đôi hoặc nhận lệnh `unpair`: xoá `paired_server.json` (`BridgeStore::delete_paired_server`), chuyển về `Unpaired` và không tự nối lại (cũng không kích hoạt dò LAN). **[OK]**
+  - **Tự tìm lại máy chủ LIVA khi đổi IP DHCP (`crates/liva-cup-bridge/src/discovery.rs`, K195):** sau `DEFAULT_DISCOVERY_TRIGGER_FAILURES = 3` lần nối thất bại liên tiếp tới `active_host` (không phải `UnpairedByServer` hay lỗi `fatal`), `DiscoveryScheduler` tách rõ hai nhánh: lỗi từ chối cổng `DialFailureKind::ConnectionRefused` (`ECONNREFUSED`, thường là Lyra đang tắt) chỉ dò **Tầng 1** (`pinned_host` gốc + hàng xóm `/proc/net/arp`, chỉ leo lên `/24` sau `30 phút` bị từ chối liên tục); lỗi hết giờ/không tới được máy `DialFailureKind::TimeoutOrUnreachable` (`timeout`/`EHOSTUNREACH`) mới mở thêm **Tầng 2** (quét phần còn lại trong cùng dải `/24` RFC1918 của Pi, kẹp tối đa `MAX_SUBNET_SCAN_HOSTS = 254` host qua `is_allowed_lan_ipv4`, song song tối đa `16`, timeout TCP `300 ms` / TLS `1 500 ms`), kèm **trần cứng tối đa 1 lần quét đủ `/24` mỗi 30 phút** (`DEFAULT_FULL_SUBNET_SCAN_MIN_INTERVAL`) và cooldown Tầng 1 tăng bậc `60 s → 300 s`. Hàm `probe_candidate_tls` chỉ bắt tay TLS 1.3 ghim `ServerCertPolicy::Pinned(server_fp)` + kiểm ALPN `"liva-body-link/1"` rồi gửi TLS `close_notify` sạch (0 byte `HELLO`/`auth_token` gửi ra, 0 hiệu ứng phụ phía `liva-native-core/src/cup/server.rs:1818`). Khi tìm thấy ứng viên khớp vân tay: cập nhật nguyên tử `host` trong `paired_server.json` (`BridgeStore::update_active_host_atomic`, giữ nguyên `pinned_host` và quyền `0600`), ghi đúng 1 dòng log không bí mật `"đã tìm lại LIVA ở <ip>"` và nối lại ngay. **[OK]**
 
 ## 4. Các cờ dòng lệnh (`main.rs`)
 
-Tất cả 17 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs:21-92`:
+Tất cả 18 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs:21-96`:
 
 | Cờ dòng lệnh | Mặc định | Ý nghĩa |
 |---|---|---|
@@ -94,6 +96,7 @@ Tất cả 17 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs:21-92
 | `--health` (bí danh `--status`) | `false` | Chế độ chỉ-đọc in báo cáo tình trạng cốc rồi thoát (`health.rs`) |
 | `--health-timeout-ms <MS>` | `2000` (kẹp ≥ 200) | Timeout thăm dò TCP tới LIVA trong `--health` |
 | `--hardware-aec <auto\|off\|on>` | `auto` (`HardwareAecMode::Auto`) | Chính sách quảng bá capability `hardware_aec` trong `HELLO` (`auto`: chỉ khi cả sink và source mặc định là XVF3800; `off`: tắt; `on`: ép bật cho kiểm thử) |
+| `--disable-lan-discovery` | `false` | Tắt cơ chế tự tìm lại máy chủ LIVA trên mạng LAN riêng khi địa chỉ cũ không nối được (K195) |
 | `--allow-loopback-wled-for-test` *(ẩn, chỉ dev/test)* | `false` | Mở ngoại lệ loopback cho `--wled-url` khi test cục bộ (`SEC-CUP-01`; cấm dùng trên Pi production; `*.local` về loopback vẫn luôn bị chặn) |
 
 ## 5. File trạng thái và quyền truy cập (`store.rs`)
@@ -103,7 +106,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 | Tệp trong `--state-dir` | Nội dung | Bảo vệ |
 |---|---|---|
 | `cup_identity.json` | Chứng chỉ X.509 tự ký + khoá riêng Ed25519 của cốc (`load_or_generate_identity`) | Quyền `0600`, bộ đệm bọc `Zeroizing` |
-| `paired_server.json` | `PairedServerRecord`: host, port, vân tay máy chủ, `device_id`, `auth_token` | Quyền `0600`, `auth_token` bọc `Zeroizing`, xoá khi `unpair` |
+| `paired_server.json` | `PairedServerRecord`: `host` đang dùng, `pinned_host` gốc lúc ghép đôi (tương thích ngược JSON cũ), `port`, vân tay máy chủ, `device_id`, `auth_token` | Quyền `0600`, `auth_token` bọc `Zeroizing`, cập nhật nguyên tử qua `update_active_host_atomic`, xoá khi `unpair` |
 | `mic_mute_state.json` | Trạng thái `mic_muted: bool` của nút tắt mic phần cứng (`load_mic_muted` / `save_mic_muted`) | Quyền `0600` (giữ trạng thái tắt mic qua khởi động lại) |
 | `--session-token-file` *(tuỳ chọn)* | Token phiên WS cục bộ sinh ngẫu nhiên mỗi lần chạy (`generate_session_token`) | Quyền `0600`, ghi nguyên tử, tuyệt đối không in ra log |
 
@@ -123,20 +126,21 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 ## 7. Nút tắt mic phần cứng GPIO và lệnh `--health` (`mute.rs`, `health.rs`)
 
 - **Nút tắt mic vật lý (`crates/liva-cup-bridge/src/mute.rs`):** **[MỘT PHẦN]** (tắt mặc định khi không truyền `--mute-button-gpio`). Trên Linux dùng `gpiocdev 0.8` (`LinuxGpioButtonReader::open`, `open_platform_mute_button`), chống rung `DEFAULT_MUTE_DEBOUNCE_MS = 40 ms` (`MuteDebouncer`), lưu trạng thái vào `mic_mute_state.json`, cập nhật `MicMuteState` để chặn cứng mọi khung `MIC_IN` ở cầu nối, đẩy `BridgeControlEvent::Status { mic_muted }` ra `cup.html`, và đặt WLED sang preset đỏ tĩnh `muted`. Nền tảng ngoài Linux dùng `NoopPlatformButtonReader`.
-- **Chế độ kiểm tra sức khoẻ (`crates/liva-cup-bridge/src/health.rs`):** **[OK]** — chạy `liva-cup-bridge --health` (`run_health_check`, `format_health_report`) kiểm chỉ-đọc: trạng thái ghép đôi (`PairingHealth`), khả năng nối TCP tới LIVA (`LivaReachability`), WLED (`WledHealth`), trạng thái tắt mic (`MicMuteHealth`), thiết bị âm thanh hệ thống (`SystemAudioProbe`), và không bao giờ in bí mật hay token.
+- **Chế độ kiểm tra sức khoẻ (`crates/liva-cup-bridge/src/health.rs`):** **[OK]** — chạy `liva-cup-bridge --health` (`run_health_check`, `format_health_report`) kiểm chỉ-đọc: trạng thái ghép đôi (`PairingHealth`, in đủ cả địa chỉ ghim `liva_pinned_endpoint` và địa chỉ đang dùng `liva_endpoint`), khả năng nối TCP tới LIVA (`LivaReachability`), WLED (`WledHealth`), trạng thái tắt mic (`MicMuteHealth`), thiết bị âm thanh hệ thống (`SystemAudioProbe`), và không bao giờ in bí mật hay token.
 - **Bộ phân tích câu lệnh tiếng Việt ngoại tuyến (`crates/liva-cup-bridge/src/offline_command.rs`):** **[MỘT PHẦN]** *(N44 bước 1 / K89, K106)* — module thuần Rust, tất định (`crates/liva-cup-bridge/src/offline_command.rs#parse_offline_command`, `crates/liva-cup-bridge/src/offline_command.rs#OfflineCommand`) chuẩn hoá chuỗi tiếng Việt (hoa/thường, có dấu/không dấu/NFD/lỗi dấu nhẹ, bỏ từ đệm lịch sự, đọc chữ số và số bằng chữ gồm `"mốt"`, `"tư"`, `"lăm"`, `"linh"`, `"lẻ"`, `"chục"`, `"hăm"`, `"rưỡi"`, `"nửa tiếng"`) và phân tích 3 nhóm lệnh: hỏi giờ (`GetTime`), chỉnh âm lượng loa (`VolumeCommand`, biên `0..=100`), hẹn giờ cục bộ (`TimerCommand`, biên `5 s..=24 h`), trả `None` với câu mơ hồ/ngoài phạm vi. Hai ngoại lệ còn dấu được giữ thành token riêng trước khi bỏ dấu (`crates/liva-cup-bridge/src/offline_command.rs#normalize_to_tokens`): `"sáu"` (số 6, tránh bị cắt như từ nối `"sau"`) và `"mốt"` (chữ số 1 sau hàng chục ≥ 20, cho phép nói gọn `"hai mốt"`..`"chín mốt"` trong câu có tiền tố và đơn vị mà vẫn từ chối `"hai một"`, `"mốt phút"`, `"mười mốt"`, `"năm mốt"` đứng lẻ hay câu không dấu `"hen gio hai mot giay"`); `"hăm"` chỉ nhận khi có chữ số đơn vị đi sau (`21..=29`) và `"chục"` nhận `<1..=9> chục`. **Hiện mới có module và kiểm thử, chưa nối vào `main.rs` hay bất kỳ đường chạy nào** (việc nối ASR cục bộ, `wpctl`, đồng hồ hẹn giờ và hiển thị lên `cup.html` thực hiện sau K77 và đo thực địa trên Pi 5).
 
 ## 8. Kiểm thử có sẵn
 
-`crates/liva-cup-bridge/tests/` gồm 8 bộ test tích hợp (cùng các unit test nội bộ trong từng module):
+`crates/liva-cup-bridge/tests/` gồm 10 bộ test tích hợp (cùng các unit test nội bộ trong từng module):
 
 - `e2e_bridge.rs`: luồng đầy đủ `cup.html` (WS giả lập) ↔ `liva-cup-bridge` ↔ `SimServer` (TLS 1.3 + SPAKE2 + âm thanh/viseme/flush/unpair). **[OK]**
 - `e2e_reconnect.rs`: ngắt/nối lại backoff khi máy chủ LIVA tắt mở giữa chừng. **[OK]**
 - `hardware_aec.rs`: quảng bá capability `hardware_aec` trong `HELLO` (`auto`/`off`/`on`, timeout fail-closed, dò lại khi nối lại đổi sink XVF3800→HDMI, tương thích ngược lõi cũ). **[OK]**
-- `mcp_server.rs`: 4 công cụ MCP, uỷ quyền `UiMcpBroker`, kẹp sáng WLED, khoá cứng `cup_take_photo` ở v1, giới hạn đồng thời. **[OK]**
+- `health_cli.rs`: đầu ra `--health` / `--status` ở các trạng thái chưa ghép, đã ghép (gồm `liva_pinned_endpoint` & `liva_endpoint`), LIVA tắt/bật, khẳng định 0 rò bí mật. **[OK]**
+- `lan_discovery.rs`: tự dò máy chủ LIVA trên LAN khi đổi IP (K195) — từ chối ứng viên sai vân tay với 0 byte ứng dụng/token, đóng TLS `close_notify` sạch với máy chủ khớp vân tay, chặn loopback/public/link-local ở production, tách nhánh `Tier1Only` (`ECONNREFUSED`) vs `Tier1ThenFullSubnet` (`timeout`/`EHOSTUNREACH`), tự nối lại + cập nhật nguyên tử `paired_server.json`, không dò khi `UnpairedByServer`. **[OK]**
 - `led_state_consistency.rs`: nhất quán trạng thái LED giữa `STATE`, `cup_set_led`, và ưu tiên `mic_muted`. **[OK]**
+- `mcp_server.rs`: 4 công cụ MCP, uỷ quyền `UiMcpBroker`, kẹp sáng WLED, khoá cứng `cup_take_photo` ở v1, giới hạn đồng thời. **[OK]**
 - `mute_button.rs`: chống rung `MuteDebouncer`, chặn khung `MIC_IN`, lưu/đọc `mic_mute_state.json`, WLED đỏ tĩnh. **[OK]**
-- `health_cli.rs`: đầu ra `--health` / `--status` ở các trạng thái chưa ghép, đã ghép, LIVA tắt/bật, khẳng định 0 rò bí mật. **[OK]**
 - `offline_command_grammar.rs`: bộ dữ liệu 1511 câu ngữ pháp Vosk K105/K106 (`tests/data/vosk_ngu_phap_mong_doi.jsonl`), 12 câu bẫy K105, 24 chốt chặn mơ hồ K106 và 60 câu ngoài miền. **[OK]**
 - `trace_redaction.rs`: xác minh `SafeBridgeFilter` không rò `liva-token.*` kể cả khi `RUST_LOG=trace`. **[OK]**
 
