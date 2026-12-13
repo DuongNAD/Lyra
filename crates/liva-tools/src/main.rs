@@ -1387,11 +1387,13 @@ async fn execute_bench_target(target: BenchTarget) -> anyhow::Result<()> {
                 // 2. Process microphone capture: AEC3 cancellation + GTCRN denoiser + VAD classification
                 let session_clone = voice_session.clone();
                 let chunk_clone = mic_chunk.clone();
-                let (events, cleaned) =
-                    tokio::task::spawn_blocking(move || session_clone.process_mic(chunk_clone))
-                        .await
-                        .map_err(|e| anyhow::anyhow!("Voice task panicked: {e}"))?
-                        .map_err(|e| anyhow::anyhow!("Voice DSP processing failed: {e}"))?;
+                let liva_native_core::webrtc::session::MicProcessingOutput {
+                    events,
+                    speech_samples: cleaned,
+                } = tokio::task::spawn_blocking(move || session_clone.process_mic(chunk_clone))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("Voice task panicked: {e}"))?
+                    .map_err(|e| anyhow::anyhow!("Voice DSP processing failed: {e}"))?;
 
                 // 3. Compute Stage 0 acoustic energy metrics
                 let metrics = liva_native_core::webrtc::vad::compute_stage0_metrics(
