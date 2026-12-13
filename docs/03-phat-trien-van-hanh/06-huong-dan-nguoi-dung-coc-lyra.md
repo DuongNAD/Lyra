@@ -1,7 +1,7 @@
 ---
 title: "Hướng dẫn người dùng Cốc Lyra"
-updated: 2026-12-09
-commit: 9310d97b
+updated: 2026-12-13
+commit: cc86ae73
 status: living
 covers:
   - liva-ui/src/cup/CupApp.vue
@@ -45,9 +45,10 @@ Tài liệu này hướng dẫn người dùng cuối vận hành **Cốc Lyra**
 Cốc Lyra gồm hai phần chạy cục bộ trong mạng LAN nội bộ, không đi qua đám mây:
 
 - **Trên Cốc (Raspberry Pi 5):** dịch vụ cầu nối `liva-cup-bridge` lắng nghe cục bộ trên loopback (`127.0.0.1:9444`, xem `crates/liva-cup-bridge/src/main.rs`) phục vụ trang web `cup.html` (`liva-ui/src/cup/CupApp.vue`) chạy toàn màn hình dọc `1080×2400` trên Chromium kiosk, đồng thời giữ kênh TLS 1.3 Body Link tới máy tính chạy LIVA.
+- **Lưu ý phần cứng màn hình không cảm ứng:** Màn hình AMOLED **DFR1262** (`1080×2400 @ 50 Hz`) **không có lớp cảm ứng** (xác nhận theo trang sản phẩm DFRobot: *"This display does not feature a touch interface"*). Trên Cốc thật không chạm hay vuốt lên màn hình được; các đường điều khiển hiện có trong mã gồm **nút tắt mic vật lý PBS-11B (`GPIO17`, mục 3.2b)**, **barge-in bằng giọng nói** khi mic đang mở, **Dashboard trên máy tính LIVA** (`CupView.vue`), và **SSH / bàn phím-chuột gỡ lỗi** khi cần thao tác kỹ thuật trên Pi 5. Cách kích hoạt lượt nói / mở trang thông tin trực tiếp trên Cốc thật mà không gắn bàn phím hoặc chuột hiện **chờ chủ dự án** chốt.
 - **Trên máy tính cá nhân (LIVA Desktop):** lõi `liva-native-core` xử lý giọng nói, LLM, bộ nhớ, công cụ MCP và điều phối quyền riêng tư (`liva-ui/src/components/dashboard/ObservationConsentPanel.vue`).
 
-Trạng thái tích hợp hiện có trên nhánh `main` (đối chiếu tại `9310d97b`):
+Trạng thái tích hợp hiện có trên nhánh `main` (đối chiếu tại `cc86ae73`):
 
 - **Đã có sẵn `[OK]`:** máy chủ Body Link TLS 1.3 trên `liva-native-core` (`liva-native-core/src/cup/server.rs#CupServer::start`, mặc định tắt cho tới khi đặt `LIVA_CUP_ENABLE=1`), chốt tường lửa Windows chỉ nhận mạng `Private` & giữ máy không ngủ (`#72`), miền lệnh IPC `cup:*` chỉ cấp cho Dashboard (`liva-native-core/src/commands/cup.rs#handle`), màn hình ghép đôi, trình hướng dẫn thiết lập 5 bước (`#97`) & đồng bộ hiển thị trạng thái nút tắt mic Cốc (`0x22 MicStatus`, `#148`/`#172`) trong Dashboard (`liva-ui/src/components/dashboard/CupView.vue`), định tuyến âm thanh tự tắt mic máy tính khi Cốc đang nối (`liva-native-core/src/cup/server.rs#CupHandle::voice_route_controller`), dịch vụ cầu nối `liva-cup-bridge` kèm kiểm tra sức khoẻ chỉ-đọc `--health` (`crates/liva-cup-bridge/src/health.rs#run_health_check`), nút tắt mic vật lý `GPIO17`, kịch bản cập nhật từ xa `update.sh` (`#153`), gom log chẩn đoán `collect-logs.sh` (`#155`), chế độ thử không cần Pi `npm run cup:demo` (`#164`), giao diện màn hình Cốc (`liva-ui/src/cup/CupApp.vue`) kèm hồ sơ nhẹ `?profile=pi` (`liva-ui/src/cup/cupRenderProfile.ts#PI_AVATAR_RENDER_PROFILE`), lớp phủ đo `?fps=1` opt-in (`#179`) và bộ chống lưu ảnh AMOLED (`liva-ui/src/cup/cupAmoledGuard.ts#CupAmoledGuardController`), hộp thoại thông tin (`liva-ui/src/cup/CupInfoOverlay.vue`), cùng toàn bộ chuỗi quan sát thụ động U20 (thu thập chỉ-chữ UIA, bộ lọc 4 lớp, thống kê dung lượng `consent:stats`, thu hồi fail-closed kèm xoá byte `liva-native-core/src/commands/consent.rs#revoke_and_purge_at_with_runtime`).
 - **Đang hoàn thiện tiếp `[MỘT PHẦN]`:** kiểm chứng trực tiếp trên phần cứng Raspberry Pi 5 thật (dự kiến sau khi nhận bộ Pi; hướng dẫn dựng sớm ở `deploy/cup/EARLY-BRINGUP.md`, `#181`).
@@ -72,12 +73,12 @@ LIVA ghép đôi Cốc theo giao thức trao đổi khoá SPAKE2 hai vòng, ràn
 
 > **Tham chiếu giao thức:** Đặc tả đầy đủ khung Body Link v1 và ghép đôi SPAKE2 xem tại [10-body-link-spec.md](../04-ke-hoach/10-body-link-spec.md).
 
-### 2.3 Kiểm tra trạng thái ghép đôi trên màn hình Cốc
+### 2.3 Kiểm tra trạng thái ghép đôi của Cốc
 
-Bạn có thể xem nhanh địa chỉ IP máy chủ LIVA, địa chỉ Cốc, dấu vân tay TLS rút gọn, phiên bản ứng dụng và trạng thái **`Đã ghép đôi` / `Chưa ghép đôi`** ngay trên trang thông tin nhỏ (`liva-ui/src/cup/CupInfoOverlay.vue` và `liva-ui/src/cup/cupInfoPanel.ts#buildCupInfoSnapshot`):
+Do màn hình **DFR1262 không có cảm ứng**, bạn kiểm tra trạng thái ghép đôi và kết nối theo các đường sau:
 
-- **Trên màn cảm ứng:** vuốt từ mép trên cùng (`96 px` đầu màn hình) xuống tối thiểu `64 px`, hoặc **chạm 3 lần liên tiếp trong `900 ms`** vào thanh trạng thái trên cùng (`liva-ui/src/cup/cupInfoPanel.ts#CupInfoGestureDetector`). Vuốt ngược lên để đóng.
-- **Khi gắn bàn phím:** nhấn phím `I` hoặc `F1` để bật/tắt; nhấn `Esc` để đóng (`liva-ui/src/cup/cupInfoPanel.ts#resolveInfoShortcutAction`).
+- **Trên Cốc thật (không gắn bàn phím/chuột):** xem trạng thái thiết bị ngay tại **Dashboard → Cốc Lyra** trên máy tính LIVA (`liva-ui/src/components/dashboard/CupView.vue`, lệnh `cup:status`), hoặc chạy qua SSH trên Raspberry Pi 5 lệnh `liva-cup-bridge --health` (`crates/liva-cup-bridge/src/health.rs#run_health_check`, chỉ đọc, không lộ bí mật). Cách mở trang thông tin trực tiếp trên màn hình Cốc thật mà không cần bàn phím/SSH hiện **chờ chủ dự án**.
+- **Khi gắn bàn phím gỡ lỗi trên Pi 5 hoặc chạy thử trên máy tính (`npm run cup:demo`):** nhấn phím `I` hoặc `F1` để bật/tắt trang thông tin nhỏ (`liva-ui/src/cup/CupInfoOverlay.vue`, `liva-ui/src/cup/cupInfoPanel.ts#buildCupInfoSnapshot`), nhấn `Esc` để đóng (`liva-ui/src/cup/cupInfoPanel.ts#resolveInfoShortcutAction`). *(Lưu ý: trong mã giao diện vẫn còn lớp nhận kéo/nhấp chuột `liva-ui/src/cup/cupInfoPanel.ts#CupInfoGestureDetector` chỉ dùng được khi có con trỏ chuột lúc thử trên máy tính, không dùng được bằng tay trên màn DFR1262.)*
 - Trang thông tin tự động lọc bỏ mọi token phiên và tuyệt đối không hiển thị mã PIN ghép đôi (`liva-ui/src/cup/cupInfoPanel.ts#buildCupInfoSnapshot`).
 
 ### 2.4 Huỷ ghép đôi hoặc xoá cấu hình đã lưu trên Cốc
@@ -91,7 +92,7 @@ Bạn có thể xem nhanh địa chỉ IP máy chủ LIVA, địa chỉ Cốc, d
 
 ---
 
-## 3. Ý nghĩa màn hình Cốc, thao tác chạm và đèn LED
+## 3. Ý nghĩa màn hình Cốc, điều khiển hiện có và đèn LED
 
 ### 3.1 Thanh trạng thái kết nối & chế độ ngủ của nhân vật
 
@@ -104,11 +105,11 @@ Hàm `liva-ui/src/cup/cupConnectionState.ts#deriveCupUiState` tổng hợp trạ
 | `connected` | `Đã nối LIVA` | `Đã ghép đôi` | Hoạt động bình thường: truyền mic/loa, biểu cảm VRM, viền sáng và MCP. |
 | `reconnecting` | `Đang nối lại…` (kèm `Lần thử #N`) hoặc `Mất kết nối LIVA` | `Đã ghép đôi` | **Bật chế độ ngủ (`isSleeping = true`):** hiện lớp phủ `Z z z — Lyra đang nghỉ — chờ nối lại với LIVA`, xả hàng đợi loa đang phát, đưa nhân vật về biểu cảm `relaxed`, và tự tỉnh (`neutral`) ngay khi nối lại (`liva-ui/src/cup/CupApp.vue`). |
 
-### 3.2 Nút nói, phím Space & đèn báo "Đang nghe"
+### 3.2 Điều khiển micro trên trang Cốc (gỡ lỗi/mô phỏng) & đèn báo "Đang nghe"
 
-Điều khiển micro trên trang Cốc do `liva-ui/src/cup/cupTalkButton.ts#CupTalkButtonController` đảm nhiệm với ngưỡng giữ `650 ms` (`liva-ui/src/cup/cupTalkButton.ts#HOLD_TO_MUTE_MS`), dùng chung cho nút cảm ứng đáy màn hình lẫn phím `Space`:
+> **Lưu ý phần cứng:** Màn hình DFR1262 **không có cảm ứng**. Trên Cốc thật vận hành hằng ngày, khoá/mở micro dùng **nút cứng PBS-11B (`GPIO17`, mục 3.2b)**; phương án mở lượt nói không cần bàn phím/chuột (nút cứng hai chức năng bấm-để-nói hoặc truyền mic liên tục kết hợp từ đánh thức) hiện **chờ chủ dự án** chốt. Bảng dưới đây mô tả bộ điều khiển trong trang `cup.html` (`liva-ui/src/cup/cupTalkButton.ts#CupTalkButtonController`, ngưỡng giữ `650 ms` `liva-ui/src/cup/cupTalkButton.ts#HOLD_TO_MUTE_MS`) chỉ thao tác được khi **gắn bàn phím gỡ lỗi (phím `Space`)** hoặc **nhấp chuột lúc chạy thử trên máy tính (`npm run cup:demo`)**:
 
-| Thao tác của bạn | Trạng thái `micMode` | Nhãn trên nút | Gợi ý hiển thị |
+| Thao tác (phím `Space` / chuột khi thử trên PC) | Trạng thái `micMode` | Nhãn trên nút | Gợi ý hiển thị |
 |---|---|---|---|
 | Trạng thái mặc định | `idle` | `Bấm để nói` | `Bấm nói · Giữ tắt mic (Space)` |
 | **Bấm nhanh (`< 650 ms`)** từ `idle` hoặc `muted` | `talking` | `Đang nói…` | `Bấm dừng · Giữ tắt mic (Space)` |
@@ -118,12 +119,12 @@ Hàm `liva-ui/src/cup/cupConnectionState.ts#deriveCupUiState` tổng hợp trạ
 **Đèn báo "Đang nghe" trên màn hình (`liva-ui/src/cup/cupInfoPanel.ts#deriveCupListeningIndicator`):**
 
 - Đèn chấm xanh + nhãn **`Đang nghe`** chỉ sáng khi **không ngủ** (`!isSleeping`) và **không tắt mic** (`micMode !== 'muted'`) trong hai trường hợp:
-  1. Bạn vừa mở mic bằng nút nói (`micMode === 'talking'`): chú thích `Mic đang mở` (hoặc `Mic đang mở · chờ nối LIVA` nếu chưa kết nối xong).
+  1. Phiên thu mic trên trang đang mở (`micMode === 'talking'`, qua phím `Space`/chuột khi gỡ lỗi hoặc mô phỏng): chú thích `Mic đang mở` (hoặc `Mic đang mở · chờ nối LIVA` nếu chưa kết nối xong).
   2. Máy chủ LIVA báo trạng thái `listening` khi đang kết nối (`Đã nối LIVA`): chú thích `Lyra đang lắng nghe`.
 
 ### 3.2b Nút tắt mic vật lý trên đế cốc (`GPIO17`)
 
-Ngoài thao tác giữ nút trên màn hình, đế Cốc Lyra có **nút nhấn vật lý PBS-11B** nối vào chân `GPIO17` (pin 11) ↔ `GND` (pin 9) của Raspberry Pi 5 (`crates/liva-cup-bridge/src/mute.rs#DEFAULT_MUTE_DEBOUNCE_MS` = `40 ms`, bật bằng cờ `--mute-button-gpio 17`):
+Do màn hình DFR1262 không có cảm ứng, trên Cốc Lyra thật việc khoá/mở micro thực hiện bằng **nút nhấn vật lý PBS-11B** nối vào chân `GPIO17` (pin 11) ↔ `GND` (pin 9) của Raspberry Pi 5 (`crates/liva-cup-bridge/src/mute.rs#DEFAULT_MUTE_DEBOUNCE_MS` = `40 ms`, bật bằng cờ `--mute-button-gpio 17`):
 
 - **Ý nghĩa thao tác:** Bấm một lần để **tắt mic hoàn toàn ở tầng cầu nối** (`crates/liva-cup-bridge/src/mute.rs#should_block_relay_frame` chặn 100% khung `MIC_IN` trước khi ra kết nối TLS tới máy tính LIVA, không phụ thuộc trình duyệt); bấm lại một lần nữa để mở mic trở lại.
 - **Giữ trạng thái qua lần khởi động lại:** Trạng thái tắt mic được lưu vào `/var/lib/liva-cup-bridge/mic_mute_state.json` với quyền `0600` (`crates/liva-cup-bridge/src/store.rs#BridgeStore::save_mic_muted`). Nếu đọc GPIO gặp lỗi phần cứng, cầu nối giữ nguyên trạng thái tắt mic hiện hành và không bao giờ tự bật mic.
@@ -145,11 +146,11 @@ Bộ điều khiển độ sáng (`liva-ui/src/cup/cupScreenDimmer.ts#CupScreenD
 |---|---|---|
 | Có người (`present`) hoặc chưa bật theo dõi (`unknown`) | `bright` (`100%`) | Sáng đầy đủ |
 | Sau **`30 giây`** (`DEFAULT_AWAY_DIM_START_MS`) | `dimming` (`48%`) | Bắt đầu tối nhẹ để dịu mắt |
-| Sau **`60 giây`** (`DEFAULT_AWAY_DEEP_DIM_MS`) | `dimmed` (`18%`) | Tối sâu kèm dòng nhắc *"Vắng người · chạm màn hình hoặc tiến lại gần để sáng lại"* |
+| Sau **`60 giây`** (`DEFAULT_AWAY_DEEP_DIM_MS`) | `dimmed` (`18%`) | Tối sâu *(chuỗi UI hiện có trong mã ghi "Vắng người · chạm màn hình hoặc tiến lại gần để sáng lại", nhưng màn DFR1262 không cảm ứng nên không đánh thức bằng tay)* |
 
-Chỉ cần chạm màn hình, bấm phím, bật nghe hoặc Lyra đang trả lời (`speaking`), màn hình lập tức trở về mức sáng `bright` (`100%`) (`liva-ui/src/cup/cupScreenDimmer.ts#DEFAULT_AWAY_DIM_START_MS`, `liva-ui/src/cup/cupScreenDimmer.ts#DEFAULT_AWAY_DEEP_DIM_MS`, `liva-ui/src/cup/cupScreenDimmer.ts#DIM_LEVEL_BRIGHTNESS`).
+Trên Cốc thật (màn DFR1262 không cảm ứng), màn hình trở về mức sáng `bright` (`100%`) khi có tín hiệu hiện diện (`present`), khi bật nghe hoặc Lyra đang trả lời (`speaking`), hoặc khi bấm phím nếu đang gắn bàn phím gỡ lỗi (`liva-ui/src/cup/cupScreenDimmer.ts#DEFAULT_AWAY_DIM_START_MS`, `liva-ui/src/cup/cupScreenDimmer.ts#DEFAULT_AWAY_DEEP_DIM_MS`, `liva-ui/src/cup/cupScreenDimmer.ts#DIM_LEVEL_BRIGHTNESS`). Cách đánh thức màn hình bằng thao tác vật lý khi không lắp camera hiện **chờ chủ dự án**.
 
-- **Chống lưu ảnh AMOLED (`liva-ui/src/cup/cupAmoledGuard.ts#CupAmoledGuardController`):** Để chống lưu ảnh (burn-in) trên màn hình AMOLED DFR1262, trang Cốc tự dịch toàn khung theo vòng tròn nhỏ bán kính `3 px` (kẹp trần `4 px`) mỗi `3 phút`, làm mờ thanh trạng thái/nút tĩnh sau `5 phút` không tương tác (sáng lại ngay khi chạm hoặc đổi trạng thái), và giữ nền đen thật `#000000` ở hồ sơ `?profile=pi`.
+- **Chống lưu ảnh AMOLED (`liva-ui/src/cup/cupAmoledGuard.ts#CupAmoledGuardController`):** Để chống lưu ảnh (burn-in) trên màn hình AMOLED DFR1262, trang Cốc tự dịch toàn khung theo vòng tròn nhỏ bán kính `3 px` (kẹp trần `4 px`) mỗi `3 phút`, làm mờ thanh trạng thái/nút tĩnh sau `5 phút` không tương tác (sáng lại ngay khi trạng thái hội thoại thay đổi, hoặc khi có phím/chuột lúc gỡ lỗi), và giữ nền đen thật `#000000` ở hồ sơ `?profile=pi`.
 - **Hồ sơ hiển thị nhẹ cho Raspberry Pi 5 (`liva-ui/src/cup/cupRenderProfile.ts#PI_AVATAR_RENDER_PROFILE`):** Script `kiosk-autostart.sh` mặc định mở `cup.html?profile=pi` với trần tỉ lệ điểm ảnh `1,0` (không vẽ to hơn màn), trần `30 FPS`, bật WebGL MSAA (bản đầu đặt `0,75` và tắt MSAA, đo trên Pi 5 thật thấy hình mờ và răng cưa nên đổi), tắt bóng tiếp xúc dưới chân, quét hộp bao click-through và `backdrop-filter: blur` nhằm giữ nhiệt độ/FPS ổn định trên Pi 5 mà không làm đổi cấu hình desktop (`liva-ui/src/cup/cupRenderProfile.ts#DEFAULT_AVATAR_RENDER_PROFILE`).
 
 ### 3.5 Vòng đèn LED phần cứng (WLED trên ESP32)
@@ -212,9 +213,9 @@ Tính năng quan sát thụ động (bộ nhớ thị giác chỉ-chữ U20) ghi
 
 | Hiện tượng | Cách kiểm tra & xử lý nhanh |
 |---|---|
-| Cốc kẹt ở **`Chưa ghép đôi`** hoặc **`Đang nối lại…`** | Kiểm tra máy tính LIVA và Pi 5 có chung mạng LAN không (trên Windows bật `LIVA_CUP_ENABLE=1`); mở trang thông tin nhỏ (`CupInfoOverlay.vue`, chạm 3 lần thanh trên hoặc bấm `I`) xem IP máy chủ và nhãn ghép đôi; trên Pi 5 chạy `liva-cup-bridge --health` (`crates/liva-cup-bridge/src/health.rs#run_health_check`, chỉ đọc, không lộ bí mật), `liva-cup-selftest` hoặc `systemctl is-active liva-cup-bridge.service` (`deploy/cup/RUNBOOK.md`). |
-| Màn hình Cốc tự tối dần khi không thao tác | Do bộ làm tối vắng mặt (`30 giây` tối nhẹ `48%`, `60 giây` tối sâu `18%`). Chạm nhẹ vào màn hình hoặc bấm phím bất kỳ để sáng lại `100%` ngay (`liva-ui/src/cup/cupScreenDimmer.ts#CupScreenDimmerController`). |
-| Bấm nói nhưng không nghe thấy thu âm, nút ghi **`Mic đang tắt`** | Bạn đã bật khoá mic bằng **nút trên đế cốc** (biểu ngữ đỏ *"Mic đang tắt — Đã khoá bằng nút trên đế"*, LED vòng đỏ tĩnh) hoặc lỡ giữ nút màn hình/`Space` quá **`650 ms`**. Bấm lại nút trên đế (nếu khoá phần cứng) hoặc nhấn giữ lại **`≥ 650 ms`** trên màn hình; nếu vẫn mất tiếng trên Pi 5, chạy `liva-cup-check-audio` kiểm tra thiết bị USB XVF3800 (`deploy/cup/README.md`). |
+| Cốc kẹt ở **`Chưa ghép đôi`** hoặc **`Đang nối lại…`** | Kiểm tra máy tính LIVA và Pi 5 có chung mạng LAN không (trên Windows bật `LIVA_CUP_ENABLE=1`); xem trạng thái tại **Dashboard → Cốc Lyra** trên máy tính, hoặc trên Pi 5 chạy qua SSH `liva-cup-bridge --health` (`crates/liva-cup-bridge/src/health.rs#run_health_check`, chỉ đọc, không lộ bí mật), `liva-cup-selftest` hoặc `systemctl is-active liva-cup-bridge.service` (`deploy/cup/RUNBOOK.md`). Nếu đang gắn bàn phím gỡ lỗi trên Pi (hoặc chạy `cup:demo`), có thể bấm phím `I` / `F1` để mở `CupInfoOverlay.vue` xem IP máy chủ và nhãn ghép đôi. |
+| Màn hình Cốc tự tối dần khi không có người | Do bộ làm tối vắng mặt (`30 giây` tối nhẹ `48%`, `60 giây` tối sâu `18%`). Màn DFR1262 không cảm ứng: màn tự sáng lại `100%` khi có tín hiệu hiện diện (`PRESENCE`), khi Lyra trả lời (`speaking`), hoặc khi bấm phím nếu đang gắn bàn phím gỡ lỗi (`liva-ui/src/cup/cupScreenDimmer.ts#CupScreenDimmerController`; cách đánh thức vật lý không cần camera **chờ chủ dự án**). |
+| Không thu được tiếng, màn hình báo **`Mic đang tắt`** | Bạn đã bật khoá mic bằng **nút cứng PBS-11B trên đế cốc (`GPIO17`)** (biểu ngữ đỏ *"Mic đang tắt — Đã khoá bằng nút trên đế"*, LED vòng đỏ tĩnh) hoặc lỡ nhấn giữ `Space` quá **`650 ms`** khi đang gắn bàn phím gỡ lỗi / chạy `cup:demo`. Bấm lại nút cứng trên đế để mở khoá phần cứng (hoặc giữ lại `Space` `≥ 650 ms` nếu đang khoá trên giao diện thử nghiệm); nếu vẫn mất tiếng trên Pi 5, chạy `liva-cup-check-audio` kiểm tra thiết bị USB XVF3800 (`deploy/cup/README.md`). |
 | Muốn chắc chắn máy tính không ghi ngầm màn hình | Mở Dashboard → thẻ **"Quan sát thụ động"**: kiểm tra nhãn là **`ĐANG TẮT`** và dòng dưới cùng ghi **`Không có gì đang được ghi`** (`liva-ui/src/components/dashboard/ObservationConsentPanel.vue`). |
 
 ---
