@@ -7,10 +7,76 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 pub type SessionAec = Arc<Mutex<Option<SelfEchoCanceller>>>;
-type MicProcessingResult = (Vec<(VadEvent, f32)>, Vec<f32>);
+
+/// Biến môi trường tách luồng GTCRN chỉ phục vụ Silero VAD (`K176 / K175-1`).
+///
+/// Mặc định `false` để không đổi hành vi production trước khi có số đo A/B WER
+/// và không thoái lui `C31b` trên WIN1 (`K179`).
+pub const DENOISE_VAD_ONLY_ENV: &str = "LIVA_DENOISE_VAD_ONLY";
+
+/// Biến môi trường chọn chế độ GTCRN cho phiên Cốc khi Cốc khai báo `hardware_aec` (`K176 / K175-1`).
+///
+/// Giá trị hợp lệ: `off` (mặc định — tắt GTCRN vì XVF3800 đã khử vọng/lọc phần cứng),
+/// `vad_only` (chỉ nuôi Silero VAD, giữ âm gốc cho STT/Smart Turn/Wake), `full` (như desktop).
+pub const CUP_HARDWARE_AEC_DENOISE_ENV: &str = "LIVA_CUP_HARDWARE_AEC_DENOISE";
+
+/// Đầu ra của chuỗi xử lý micro [`VoiceSessionAudio::process_mic`].
+#[derive(Debug, Clone)]
+pub struct MicProcessingOutput {
+    /// Sự kiện VAD (kèm độ tin cậy) sinh từ Silero VAD (luôn nhận âm đã qua GTCRN nếu GTCRN bật).
+    pub events: Vec<(VadEvent, f32)>,
+    /// Âm thanh đưa vào `WakeGate` và `TurnAudioBuffer` (STT, Smart Turn, Tier-2 wake).
+    /// - Khi `denoise_vad_only = true`: giữ nguyên âm hậu-AEC3 (không bị GTCRN bóp phổ).
+    /// - Khi `denoise_vad_only = false`: âm đã qua GTCRN (hoặc hậu-AEC3 nếu GTCRN tắt).
+    pub speech_samples: Vec<f32>,
+}
+
+/// Chế độ GTCRN dành riêng cho phiên Cốc khai báo capability `hardware_aec`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CupHardwareAecDenoiseMode {
+    /// Tắt hẳn GTCRN trên phiên Cốc có `hardware_aec` (mặc định khuyến nghị R8-14).
+    Off,
+    /// Giữ GTCRN chỉ nuôi Silero VAD; STT/Smart Turn/Wake dùng âm gốc từ XVF3800.
+    VadOnly,
+    /// Dùng GTCRN cho toàn bộ đường VAD + STT giống desktop.
+    Full,
+}
+
+/// Phân tích giá trị cấu hình `LIVA_CUP_HARDWARE_AEC_DENOISE` (thuần để test tất định).
+pub fn parse_cup_hardware_aec_denoise_mode(raw: Option<&str>) -> CupHardwareAecDenoiseMode {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return CupHardwareAecDenoiseMode::Off;
+    };
+    match val.to_ascii_lowercase().as_str() {
+        "off" | "0" | "false" | "no" => CupHardwareAecDenoiseMode::Off,
+        "vad_only" | "vad-only" => CupHardwareAecDenoiseMode::VadOnly,
+        "full" | "on" | "1" | "true" | "yes" => CupHardwareAecDenoiseMode::Full,
+        other => {
+            tracing::warn!(
+                "{CUP_HARDWARE_AEC_DENOISE_ENV}=\"{other}\" không hợp lệ (chỉ nhận off|vad_only|full); dùng mặc định off"
+            );
+            CupHardwareAecDenoiseMode::Off
+        }
+    }
+}
+
+/// Đọc chế độ GTCRN cho phiên Cốc có `hardware_aec` từ biến môi trường.
+pub fn cup_hardware_aec_denoise_mode() -> CupHardwareAecDenoiseMode {
+    let raw = std::env::var(CUP_HARDWARE_AEC_DENOISE_ENV).ok();
+    parse_cup_hardware_aec_denoise_mode(raw.as_deref())
+}
+
+/// Kiểm tra có bật chế độ GTCRN chỉ phục vụ VAD (`LIVA_DENOISE_VAD_ONLY`) hay không.
+/// Mặc định `false` cho tới khi hoàn tất đo A/B trên WIN1.
+pub fn denoise_vad_only_enabled() -> bool {
+    crate::env_flag(DENOISE_VAD_ONLY_ENV, false)
+}
 
 #[cfg(any(test, feature = "test-voice-hooks"))]
 pub type TestVadHook = Arc<dyn Fn(&[f32]) -> Vec<(VadEvent, f32)> + Send + Sync>;
+
+#[cfg(any(test, feature = "test-voice-hooks"))]
+pub type TestDenoiserHook = Arc<dyn Fn(&[f32]) -> Vec<f32> + Send + Sync>;
 
 /// Tuỳ chọn âm thanh cho một phiên `VoiceSessionAudio`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +84,12 @@ pub struct VoiceSessionOptions {
     /// `Some(true)` ép bật AEC3 phần mềm; `Some(false)` ép tắt (ví dụ Cốc khai báo `hardware_aec`);
     /// `None` kế thừa cấu hình `state.aec` của tiến trình.
     pub aec_override: Option<bool>,
+    /// `Some(false)` ép tắt GTCRN (ví dụ Cốc khai báo `hardware_aec` / XVF3800);
+    /// `Some(true)` hoặc `None` kế thừa `state.denoiser` của tiến trình.
+    pub denoise_override: Option<bool>,
+    /// `Some(true)` ép GTCRN chỉ nuôi Silero VAD (giữ âm hậu-AEC cho STT/Smart Turn/Wake);
+    /// `Some(false)` ép GTCRN nuôi cả VAD lẫn STT; `None` kế thừa `LIVA_DENOISE_VAD_ONLY`.
+    pub denoise_vad_only_override: Option<bool>,
     /// Bật thu loopback WASAPI cục bộ trên Windows để làm tín hiệu tham chiếu cho AEC3.
     /// `true` với phiên desktop; `false` với phiên Cốc vì loa Cốc nằm từ xa qua LAN.
     pub enable_wasapi_loopback: bool,
@@ -27,20 +99,56 @@ impl VoiceSessionOptions {
     pub const fn desktop() -> Self {
         Self {
             aec_override: None,
+            denoise_override: None,
+            denoise_vad_only_override: None,
             enable_wasapi_loopback: true,
         }
     }
 
-    /// Cấu hình phiên cho Cốc (`QD-CUP-SPEAKER`):
-    /// - Khi Cốc v1 khai báo capability `"hardware_aec"` (dải mic/DSP XVF3800 tự triệt vọng phần cứng),
-    ///   server tắt AEC3 (`aec_override = Some(false)`) cô lập riêng cho phiên Cốc, không ảnh hưởng desktop.
-    /// - Khi Cốc không khai báo `"hardware_aec"`, phiên kế thừa AEC3 phần mềm nhận render từ `OP_SPEAKER_OUT`
-    ///   (`SelfEchoCanceller::push_render`); tinh chỉnh trễ mạng + phát lớn (~150 ms) là việc nối tiếp sau B6b.
-    pub const fn cup(hardware_aec: bool) -> Self {
+    /// Dựng tuỳ chọn phiên Cốc với chế độ GTCRN tường minh (thuần để test tất định không phụ thuộc env).
+    pub const fn cup_with_denoise_mode(
+        hardware_aec: bool,
+        hw_denoise_mode: CupHardwareAecDenoiseMode,
+    ) -> Self {
+        if !hardware_aec {
+            return Self {
+                aec_override: None,
+                denoise_override: None,
+                denoise_vad_only_override: None,
+                enable_wasapi_loopback: false,
+            };
+        }
+        let (denoise_override, denoise_vad_only_override) = match hw_denoise_mode {
+            CupHardwareAecDenoiseMode::Off => (Some(false), None),
+            CupHardwareAecDenoiseMode::VadOnly => (None, Some(true)),
+            CupHardwareAecDenoiseMode::Full => (None, Some(false)),
+        };
         Self {
-            aec_override: if hardware_aec { Some(false) } else { None },
+            aec_override: Some(false),
+            denoise_override,
+            denoise_vad_only_override,
             enable_wasapi_loopback: false,
         }
+    }
+
+    /// Cấu hình phiên cho Cốc (`QD-CUP-SPEAKER` + `K176 / R8-14`):
+    /// - Khi Cốc v1 khai báo capability `"hardware_aec"` (dải mic/DSP XVF3800 tự triệt vọng phần cứng),
+    ///   server tắt AEC3 (`aec_override = Some(false)`) và mặc định tắt luôn GTCRN (`denoise_override = Some(false)`,
+    ///   đổi được bằng `LIVA_CUP_HARDWARE_AEC_DENOISE=off|vad_only|full` để A/B trên Pi), cô lập riêng cho phiên Cốc.
+    /// - Khi Cốc không khai báo `"hardware_aec"`, phiên kế thừa AEC3 và GTCRN của lõi.
+    pub fn cup(hardware_aec: bool) -> Self {
+        Self::cup_with_denoise_mode(hardware_aec, cup_hardware_aec_denoise_mode())
+    }
+}
+
+/// Quyết định phiên có sử dụng GTCRN từ `AppState` hay không theo `VoiceSessionOptions`.
+pub(crate) fn should_enable_session_denoiser(
+    options: &VoiceSessionOptions,
+    state_has_denoiser: bool,
+) -> bool {
+    match options.denoise_override {
+        Some(false) => false,
+        Some(true) | None => state_has_denoiser,
     }
 }
 
@@ -441,11 +549,14 @@ impl TurnAudioBuffer {
 pub struct VoiceSessionAudio {
     vad: Arc<Mutex<Option<VadEngine>>>,
     denoiser: Arc<Mutex<Option<GtcrnDenoiser>>>,
+    denoise_vad_only: bool,
     turn_shadow: Arc<Mutex<Option<SmartTurnClassifier>>>,
     aec: SessionAec,
     loopback: Arc<Mutex<Option<WasapiLoopbackCapturer>>>,
     #[cfg(any(test, feature = "test-voice-hooks"))]
     test_vad: Option<TestVadHook>,
+    #[cfg(any(test, feature = "test-voice-hooks"))]
+    test_denoiser: Option<TestDenoiserHook>,
 }
 
 impl VoiceSessionAudio {
@@ -467,11 +578,14 @@ impl VoiceSessionAudio {
         Self {
             vad: Arc::new(Mutex::new(vad)),
             denoiser: Arc::new(Mutex::new(denoiser)),
+            denoise_vad_only: false,
             turn_shadow: Arc::new(Mutex::new(turn_shadow)),
             aec: Arc::new(Mutex::new(aec)),
             loopback: Arc::new(Mutex::new(loopback)),
             #[cfg(any(test, feature = "test-voice-hooks"))]
             test_vad: None,
+            #[cfg(any(test, feature = "test-voice-hooks"))]
+            test_denoiser: None,
         }
     }
 
@@ -480,18 +594,23 @@ impl VoiceSessionAudio {
         Self::from_app_state_with_options(state, VoiceSessionOptions::desktop()).await
     }
 
-    /// Fork the process-level model holders into state owned by one session with explicit AEC/loopback options.
+    /// Fork the process-level model holders into state owned by one session with explicit AEC/denoise/loopback options.
     pub async fn from_app_state_with_options(
         state: &AppState,
         options: VoiceSessionOptions,
     ) -> Self {
         let vad = state.vad.lock().await.as_ref().map(VadEngine::fork_session);
-        let denoiser = state
-            .denoiser
-            .lock()
-            .await
-            .as_ref()
-            .map(GtcrnDenoiser::fork_session);
+        let denoiser = {
+            let guard = state.denoiser.lock().await;
+            if should_enable_session_denoiser(&options, guard.is_some()) {
+                guard.as_ref().map(GtcrnDenoiser::fork_session)
+            } else {
+                None
+            }
+        };
+        let denoise_vad_only = options
+            .denoise_vad_only_override
+            .unwrap_or_else(denoise_vad_only_enabled);
         let turn_shadow = state
             .turn_shadow
             .lock()
@@ -537,12 +656,21 @@ impl VoiceSessionAudio {
         Self {
             vad: Arc::new(Mutex::new(vad)),
             denoiser: Arc::new(Mutex::new(denoiser)),
+            denoise_vad_only,
             turn_shadow: Arc::new(Mutex::new(turn_shadow)),
             aec: aec_arc,
             loopback: Arc::new(Mutex::new(loopback)),
             #[cfg(any(test, feature = "test-voice-hooks"))]
             test_vad: None,
+            #[cfg(any(test, feature = "test-voice-hooks"))]
+            test_denoiser: None,
         }
+    }
+
+    /// Cấu hình cờ `denoise_vad_only` trực tiếp cho phiên (tiện cho test và pipeline-wer).
+    pub fn with_denoise_vad_only(mut self, enabled: bool) -> Self {
+        self.denoise_vad_only = enabled;
+        self
     }
 
     #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -552,9 +680,26 @@ impl VoiceSessionAudio {
         self
     }
 
+    #[cfg(any(test, feature = "test-voice-hooks"))]
+    #[doc(hidden)]
+    pub fn with_test_denoiser(mut self, hook: TestDenoiserHook) -> Self {
+        self.test_denoiser = Some(hook);
+        self
+    }
+
     /// Kiểm tra phiên này có đang bật AEC3 phần mềm hay không.
     pub fn has_aec(&self) -> bool {
         self.aec.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// Kiểm tra phiên này có đang bật bộ khử ồn GTCRN hay không.
+    pub fn has_denoiser(&self) -> bool {
+        self.denoiser.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// Kiểm tra phiên này có đang chạy chế độ GTCRN chỉ phục vụ VAD (giữ âm hậu-AEC cho STT/Wake) hay không.
+    pub fn is_denoise_vad_only(&self) -> bool {
+        self.denoise_vad_only
     }
 
     pub fn evaluate_turn(&self, samples: &[f32]) -> Option<Result<AdaptiveTurnDecision, String>> {
@@ -619,9 +764,32 @@ impl VoiceSessionAudio {
         }
     }
 
+    fn run_vad_on_slice(&self, audio: &[f32]) -> Result<Vec<(VadEvent, f32)>, String> {
+        #[cfg(any(test, feature = "test-voice-hooks"))]
+        if let Some(ref hook) = self.test_vad {
+            return Ok(hook(audio));
+        }
+
+        let mut guard = self
+            .vad
+            .lock()
+            .map_err(|_| "WebSocket VAD mutex poisoned".to_string())?;
+        match guard.as_mut() {
+            Some(vad) => vad.process_audio(audio),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Run the synchronous capture chain. Call only from `spawn_blocking`.
-    pub fn process_mic(&self, samples: Vec<f32>) -> Result<MicProcessingResult, String> {
-        let mut working = samples;
+    ///
+    /// Thứ tự xử lý (`K176 / R8-14`):
+    /// 1. `AEC3` luôn chạy trước điểm rẽ nhánh để cả VAD lẫn STT/Smart Turn/Wake đều được khử vọng loa ngoài.
+    /// 2. `GTCRN` chạy trên âm hậu-AEC:
+    ///    - Khi `denoise_vad_only = true`: âm sau GTCRN **chỉ** đưa vào Silero VAD; `speech_samples` trả về
+    ///      giữ nguyên âm hậu-AEC (0 sao chép thừa khi GTCRN tắt).
+    ///    - Khi `denoise_vad_only = false`: âm sau GTCRN nuôi cả VAD lẫn `speech_samples` (hành vi mặc định cũ).
+    pub fn process_mic(&self, samples: Vec<f32>) -> Result<MicProcessingOutput, String> {
+        let mut post_aec = samples;
 
         {
             let mut guard = self
@@ -629,43 +797,49 @@ impl VoiceSessionAudio {
                 .lock()
                 .map_err(|_| "WebSocket AEC mutex poisoned".to_string())?;
             if let Some(aec) = guard.as_mut() {
-                match aec.process_capture(&working) {
-                    Ok(output) => working = output,
+                match aec.process_capture(&post_aec) {
+                    Ok(output) => post_aec = output,
                     Err(error) => tracing::error!("AEC process_capture failed: {}", error),
                 }
             }
         }
 
-        {
+        #[cfg(any(test, feature = "test-voice-hooks"))]
+        let mut denoised_opt: Option<Vec<f32>> = self.test_denoiser.as_ref().map(|h| h(&post_aec));
+        #[cfg(not(any(test, feature = "test-voice-hooks")))]
+        let mut denoised_opt: Option<Vec<f32>> = None;
+
+        if denoised_opt.is_none() {
             let mut guard = self
                 .denoiser
                 .lock()
                 .map_err(|_| "WebSocket denoiser mutex poisoned".to_string())?;
             if let Some(denoiser) = guard.as_mut() {
-                match denoiser.process_audio(&working) {
-                    Ok(output) => working = output,
+                match denoiser.process_audio(&post_aec) {
+                    Ok(output) => denoised_opt = Some(output),
                     Err(error) => tracing::error!("GTCRN denoise failed: {}", error),
                 }
             }
         }
 
-        #[cfg(any(test, feature = "test-voice-hooks"))]
-        if let Some(ref hook) = self.test_vad {
-            return Ok((hook(&working), working));
+        if let Some(denoised) = denoised_opt {
+            let events = self.run_vad_on_slice(&denoised)?;
+            let speech_samples = if self.denoise_vad_only {
+                post_aec
+            } else {
+                denoised
+            };
+            return Ok(MicProcessingOutput {
+                events,
+                speech_samples,
+            });
         }
 
-        let events = {
-            let mut guard = self
-                .vad
-                .lock()
-                .map_err(|_| "WebSocket VAD mutex poisoned".to_string())?;
-            match guard.as_mut() {
-                Some(vad) => vad.process_audio(&working)?,
-                None => Vec::new(),
-            }
-        };
-
-        Ok((events, working))
+        let events = self.run_vad_on_slice(&post_aec)?;
+        Ok(MicProcessingOutput {
+            events,
+            speech_samples: post_aec,
+        })
     }
 }
 
@@ -947,5 +1121,140 @@ mod tests {
         let ended = buffer.force_end();
         assert!(ended.is_some());
         assert_eq!(ended.unwrap().len(), 2080);
+    }
+
+    // ---- K176 / K175-1: GTCRN VAD-only split & Cup hardware_aec denoise control ----
+
+    #[test]
+    fn k176_denoise_vad_only_tach_luong_vad_va_speech_samples() {
+        use std::sync::Mutex;
+
+        // Tín hiệu tổng hợp hậu-AEC rõ rệt: 512 mẫu giá trị 0.80.
+        // Bộ khử ồn giả lập biến đổi tín hiệu thành 0.25 để phân biệt tuyệt đối hai luồng.
+        let input = vec![0.80_f32; 512];
+        let denoiser_hook = Arc::new(|src: &[f32]| src.iter().map(|s| s * 0.3125).collect());
+
+        // 1. Chế độ denoise_vad_only = true: VAD nhận âm sau GTCRN (0.25), speech_samples giữ nguyên hậu-AEC (0.80).
+        let vad_seen_only = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let vad_capture_only = Arc::clone(&vad_seen_only);
+        let session_vad_only = VoiceSessionAudio::new(None, None, None)
+            .with_denoise_vad_only(true)
+            .with_test_denoiser(denoiser_hook.clone())
+            .with_test_vad(Arc::new(move |samples: &[f32]| {
+                *vad_capture_only.lock().unwrap() = samples.to_vec();
+                vec![(VadEvent::SpeechStart, 0.99)]
+            }));
+
+        assert!(session_vad_only.is_denoise_vad_only());
+        let out_vad_only = session_vad_only
+            .process_mic(input.clone())
+            .expect("process_mic vad_only");
+        assert_eq!(out_vad_only.events.len(), 1);
+        assert_eq!(
+            out_vad_only.speech_samples, input,
+            "khi denoise_vad_only=true, speech_samples cho STT/Smart Turn/Wake phải giữ nguyên tín hiệu hậu-AEC"
+        );
+        let vad_buf = vad_seen_only.lock().unwrap();
+        assert_eq!(
+            *vad_buf,
+            vec![0.25_f32; 512],
+            "khi denoise_vad_only=true, Silero VAD phải nhận tín hiệu đã qua GTCRN"
+        );
+        assert_ne!(
+            out_vad_only.speech_samples, *vad_buf,
+            "luồng VAD và luồng STT phải tách biệt khi denoise_vad_only=true"
+        );
+
+        // 2. Chế độ mặc định denoise_vad_only = false: cả VAD lẫn speech_samples đều nhận âm sau GTCRN (0.25).
+        let vad_seen_full = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let vad_capture_full = Arc::clone(&vad_seen_full);
+        let session_full = VoiceSessionAudio::new(None, None, None)
+            .with_denoise_vad_only(false)
+            .with_test_denoiser(denoiser_hook)
+            .with_test_vad(Arc::new(move |samples: &[f32]| {
+                *vad_capture_full.lock().unwrap() = samples.to_vec();
+                vec![(VadEvent::SpeechStart, 0.95)]
+            }));
+
+        assert!(!session_full.is_denoise_vad_only());
+        let out_full = session_full.process_mic(input).expect("process_mic full");
+        assert_eq!(
+            out_full.speech_samples,
+            vec![0.25_f32; 512],
+            "khi denoise_vad_only=false, speech_samples phải giữ hành vi cũ (sau GTCRN)"
+        );
+        assert_eq!(*vad_seen_full.lock().unwrap(), vec![0.25_f32; 512]);
+    }
+
+    #[test]
+    fn k176_cup_hardware_aec_options_va_che_do_denoise() {
+        use super::{
+            CupHardwareAecDenoiseMode, VoiceSessionOptions, parse_cup_hardware_aec_denoise_mode,
+            should_enable_session_denoiser,
+        };
+
+        // 1. Parse LIVA_CUP_HARDWARE_AEC_DENOISE
+        assert_eq!(
+            parse_cup_hardware_aec_denoise_mode(None),
+            CupHardwareAecDenoiseMode::Off
+        );
+        assert_eq!(
+            parse_cup_hardware_aec_denoise_mode(Some("off")),
+            CupHardwareAecDenoiseMode::Off
+        );
+        assert_eq!(
+            parse_cup_hardware_aec_denoise_mode(Some("vad_only")),
+            CupHardwareAecDenoiseMode::VadOnly
+        );
+        assert_eq!(
+            parse_cup_hardware_aec_denoise_mode(Some("vad-only")),
+            CupHardwareAecDenoiseMode::VadOnly
+        );
+        assert_eq!(
+            parse_cup_hardware_aec_denoise_mode(Some("full")),
+            CupHardwareAecDenoiseMode::Full
+        );
+        assert_eq!(
+            parse_cup_hardware_aec_denoise_mode(Some("bogus_mode")),
+            CupHardwareAecDenoiseMode::Off
+        );
+
+        // 2. Cup hardware_aec = true (mặc định Off): tắt cả AEC3 lẫn GTCRN cô lập cho phiên Cốc.
+        let cup_hw_off =
+            VoiceSessionOptions::cup_with_denoise_mode(true, CupHardwareAecDenoiseMode::Off);
+        assert_eq!(cup_hw_off.aec_override, Some(false));
+        assert_eq!(cup_hw_off.denoise_override, Some(false));
+        assert!(!cup_hw_off.enable_wasapi_loopback);
+        assert!(
+            !should_enable_session_denoiser(&cup_hw_off, true),
+            "Cup hardware_aec=true mặc định phải tắt GTCRN kể cả khi AppState có denoiser"
+        );
+
+        // 3. Cup hardware_aec = true với vad_only / full: bật lại GTCRN để A/B trên Pi.
+        let cup_hw_vad =
+            VoiceSessionOptions::cup_with_denoise_mode(true, CupHardwareAecDenoiseMode::VadOnly);
+        assert_eq!(cup_hw_vad.aec_override, Some(false));
+        assert_eq!(cup_hw_vad.denoise_override, None);
+        assert_eq!(cup_hw_vad.denoise_vad_only_override, Some(true));
+        assert!(should_enable_session_denoiser(&cup_hw_vad, true));
+
+        let cup_hw_full =
+            VoiceSessionOptions::cup_with_denoise_mode(true, CupHardwareAecDenoiseMode::Full);
+        assert_eq!(cup_hw_full.denoise_vad_only_override, Some(false));
+        assert!(should_enable_session_denoiser(&cup_hw_full, true));
+
+        // 4. Cup không có hardware_aec và Desktop giữ nguyên hành vi kế thừa denoiser của lõi.
+        let cup_sw =
+            VoiceSessionOptions::cup_with_denoise_mode(false, CupHardwareAecDenoiseMode::Off);
+        assert_eq!(cup_sw.aec_override, None);
+        assert_eq!(cup_sw.denoise_override, None);
+        assert!(should_enable_session_denoiser(&cup_sw, true));
+
+        let desktop = VoiceSessionOptions::desktop();
+        assert_eq!(desktop.aec_override, None);
+        assert_eq!(desktop.denoise_override, None);
+        assert_eq!(desktop.denoise_vad_only_override, None);
+        assert!(desktop.enable_wasapi_loopback);
+        assert!(should_enable_session_denoiser(&desktop, true));
     }
 }

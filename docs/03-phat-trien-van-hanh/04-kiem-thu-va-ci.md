@@ -158,13 +158,17 @@ Nguồn: `.github/workflows/release.yml:16-149` (từ C58, các biến `RUSTC_WR
 - **Vì sao giữ đóng gói CUDA thủ công trên máy phát hành Windows (`WIN1`) thay vì thêm job CI:**
   - Không dùng runner tự host (`self-hosted`) chừng nào kho `DuongNAD/LIVA` ở chế độ công khai (`PUBLIC`) do rủi ro thực thi mã tuỳ ý từ PR ngoài lên máy cá nhân và mạng LAN.
   - Chưa thêm job cài CUDA Toolkit trên runner `windows-latest` vì dung lượng đỉnh biên dịch multi-arch CUDA sát trần `~14 GB` đĩa trống của runner, thời gian biên dịch `nvcc` 9 kiến trúc trên 4 vCPU dài (`~60–95 phút`), và image `windows-2025-vs2026` dùng MSVC VC145 có rủi ro tương thích `nvcc` CUDA 12.8.
-- **SOP 5 bước bắt buộc khi cắt bản phát hành `vX.Y.Z` (trên máy Windows có CUDA Toolkit 12.8+ và VS Build Tools):**
-  1. **Tạo worktree sạch đúng tag `vX.Y.Z` và để trống `CUDAARCHS`:**
+- **SOP 5 bước bắt buộc khi cắt bản phát hành `vX.Y.Z` (trên máy Windows có CUDA Toolkit 12.8+ và VS Build Tools; đã kiểm chứng toàn trình ở K116 / N67):**
+  1. **Kiểm tài nguyên, tạo worktree sạch, bật `sccache` và để trống `CUDAARCHS`:**
+     - Yêu cầu tối thiểu trước khi build: ổ chứa `target/` còn `>= 30 GB` trống, ổ `C:` còn `>= 15 GB` trống, RAM trống `>= 4 GB` (không chạy thêm tiến trình `cargo`/model song song).
      ```powershell
      git fetch origin --tags
      git worktree add E:\teamwork_projects\release-cuda-vX.Y.Z vX.Y.Z
      Set-Location E:\teamwork_projects\release-cuda-vX.Y.Z
      Remove-Item Env:CUDAARCHS -ErrorAction SilentlyContinue
+     $env:RUSTC_WRAPPER = "sccache"
+     $env:CARGO_INCREMENTAL = "0"
+     $env:CARGO_BUILD_JOBS = "2"
      ```
      *Bắt buộc để trống `CUDAARCHS`* để `llama-cpp-sys-2` biên dịch đủ dải kiến trúc phát hành (`sm_50`–`sm_120a`, gồm RTX 30xx `sm_86`, RTX 40xx `sm_89`, RTX 50xx `sm_120a`; xem `liva-desktop/src-tauri/Cargo.toml:25-37`).
   2. **Kiểm tiền điều kiện & dàn dựng trước DLL runtime:**
@@ -181,12 +185,14 @@ Nguồn: `.github/workflows/release.yml:16-149` (từ C58, các biến `RUSTC_WR
      npm run installer:windows:cuda
      ```
      Lệnh này (script `installer:windows:cuda` ở `package.json` gốc) lần lượt chạy `check:installer`, `scripts/stage-vc-runtime.mjs` (4 DLL VC++ retail), `scripts/stage-cuda-redist.mjs` (3 DLL CUDA 12.8: `cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`, tổng `~752 MB`), `npm run build:ui`, và `npx tauri build -- --features cuda` (kích hoạt `/DELAYLOAD:nvcuda.dll` qua `liva-desktop/src-tauri/build.rs#main`). Nếu phát hành kèm binary gateway bản CUDA độc lập, biên dịch thêm `cargo build --release -j 2 --features cuda` trong `liva-native-core` (kích hoạt `/DELAYLOAD:nvcuda.dll` qua `liva-native-core/build.rs#main`).
+     - *Mốc thực đo K116 (13/12/2026 trên WIN1, RTX 5060 Ti, CUDA 12.8, `sccache 0.21.0`, `CARGO_BUILD_JOBS=2`):* dựng trọn gói từ cache lạnh phần CUDA hết `2h 01m 52s`, ra `Lyra_1.0.0_x64-setup.exe` kích thước `925 580 164 B` (`882,70 MiB`, trong đó `liva-desktop.exe` `228,37 MB`).
   4. **Kiểm chặt `installer.nsi` và bảng import PE bằng `scripts/check-dll-deps.mjs`:**
      - Xác nhận `target/release/nsis/x64/installer.nsi` có đủ 4 DLL VC++ (`msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`) và 3 DLL CUDA (`cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`) đóng vào gốc `$INSTDIR`.
-     - Chạy `node scripts/check-dll-deps.mjs` trên `target/release/liva-desktop.exe` (và `target/release/liva-native-core.exe` nếu có), 4 DLL trong `liva-desktop/src-tauri/vc-runtime/` và 3 DLL trong `liva-desktop/src-tauri/cuda-redist/`. Yêu cầu: thoát mã **`0`**, `0` DLL `[LẠ]`, `0` dòng `[PHẢI DELAY-LOAD]`, và `nvcuda.dll` hiển thị **`[ok, delay-load]`**.
-  5. **Xuất cặp bộ cài tách biệt, `SHA256SUMS.txt` và smoke test sạch:**
-     - Ghép cặp bộ cài CPU từ artifact `release.yml` CI của đúng tag `vX.Y.Z` (`Lyra_<ver>_x64-cpu-setup.exe`) với bộ cài CUDA vừa đóng (`Lyra_<ver>_x64-cuda-setup.exe`) và sinh `SHA256SUMS.txt` bằng `Get-FileHash -Algorithm SHA256`.
-     - Chạy smoke test cài đặt & khởi động trên **Windows Sandbox sạch** (không cài sẵn `vc_redist.x64.exe`, không có `nvcuda.dll` để xác nhận tự lùi về CPU sạch, theo bộ script `scripts/u2-sandbox/`), rồi mới đính kèm lên GitHub Release `vX.Y.Z` và gỡ worktree tạm (kèm `node scripts/stage-cuda-redist.mjs --clean` nếu tái dùng).
+     - Chạy `node scripts/check-dll-deps.mjs` trên `target/release/liva-desktop.exe` (và `target/release/liva-native-core.exe` nếu có), 4 DLL trong `liva-desktop/src-tauri/vc-runtime/` và 3 DLL trong `liva-desktop/src-tauri/cuda-redist/`. Yêu cầu: thoát mã **`0`**, `0` DLL `[LẠ]`, `0` dòng `[PHẢI DELAY-LOAD]`, và `nvcuda.dll` hiển thị **`[ok, delay-load]`**. (Thực đo K116: `liva-desktop.exe` 64 DLL, `liva-native-core.exe` 63 DLL, 3 DLL CUDA đều `exit 0`, `0` DLL lạ.)
+  5. **Smoke test cài đặt người dùng, kiểm GPU offload, `SHA256SUMS.txt` và dọn sạch:**
+     - **Smoke test cài đặt người dùng không cần UAC (`RequestExecutionLevel user`):** cài vào thư mục user riêng (`/S /D=%LOCALAPPDATA%\Lyra-Smoke`), chạy lại `node scripts/check-dll-deps.mjs` ngay trên `liva-desktop.exe` trong thư mục đã cài (`exit 0`, `0` DLL lạ). Khởi động binary đã cài với `PATH` đã loại bỏ mọi đường dẫn CUDA Toolkit cục bộ (chứng minh dùng đúng 3 CUDA DLL đóng kèm), `LIVA_DB_IN_MEMORY=1`, `LIVA_OPENAI_PORT` + `LIVA_OPENAI_TOKEN` tạm trong RAM để xác nhận log GPU offload (`offloaded N/N layers to GPU`, `CUDA : ARCHS = 500,610,700,750,800,860,890,900,1200`) và nhận 1 câu trả lời thật có số token thật; xong gỡ thư mục smoke và khôi phục khoá Uninstall HKCU nếu máy đã cài sẵn bản chính. (Thực đo K116 trên `gemma-4-E4B`: cài `64,6 s`, `offloaded 43/43 layers to GPU`, câu trả lời thật `prompt_tokens=597`, `completion_tokens=15`, `total_tokens=612`, `1 074 ms`.)
+     - **Smoke test máy không có driver NVIDIA / VC++:** chạy thêm trên **Windows Sandbox sạch** (không cài sẵn `vc_redist.x64.exe`, không có `nvcuda.dll` để xác nhận tự lùi về CPU sạch, theo bộ script `scripts/u2-sandbox/`).
+     - **Xuất checksum & ranh giới phát hành (OWNER-GATE):** ghép cặp bộ cài CPU từ artifact `release.yml` CI của đúng tag `vX.Y.Z` (`Lyra_<ver>_x64-cpu-setup.exe`) với bộ cài CUDA vừa đóng (`Lyra_<ver>_x64-cuda-setup.exe`) và sinh `SHA256SUMS.txt` bằng `Get-FileHash -Algorithm SHA256`. Việc tạo tag công khai, GitHub Release và tải bộ cài lên Release luôn là bước do chủ dự án trực tiếp xác nhận. Dọn worktree tạm (chạy `node scripts/stage-cuda-redist.mjs --clean` và hoàn nguyên các tệp tự sinh trong `liva-desktop/src-tauri/` nếu tái dùng worktree).
 
 ## 5. Hiện trạng đo được
 
