@@ -1,7 +1,9 @@
 //! NVIDIA Parakeet-CTC-0.6B Vietnamese — Streaming & Offline STT.
 //!
 //! Complements the streaming Nemotron RNN-T path with a highly accurate
-//! Vietnamese recognizer (FLEURS-vi WER ~5.15% vs Nemotron 14.45%).
+//! Vietnamese recognizer (measured FLEURS-vi WER 12.00% vs Nemotron 15.01% on
+//! 100 test utterances in `docs/99-luu-tru/bao-cao-lich-su/wer-fleurs-vi.md`;
+//! NVIDIA's ~5.15% figure is from LSVSC, not FLEURS-vi).
 //!
 //! Implements Overlapping Chunked CTC Streaming:
 //! - 160ms chunk frames (2,560 samples @ 16kHz) with 40ms context overlap.

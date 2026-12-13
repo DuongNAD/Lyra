@@ -80,7 +80,7 @@ vcgencmd get_throttled
 
 ## 2. Xoay màn hình DFR1262 `180°` trên Wayland `labwc`
 
-- DFR1262 tự nhận EDID **`2400×1080 @ 50 Hz`** qua micro-HDMI → HDMI (**tần số `60 Hz` không được hỗ trợ chuẩn**). **Không** cần chỉnh `/boot/firmware/config.txt`, và **không** đặt `rotate=180` trong `cmdline.txt` vì dễ gây lệch/ngược con trỏ trên Wayland.
+- DFR1262 tự nhận EDID **`2400×1080 @ 50 Hz`** qua micro-HDMI → HDMI (**tần số `60 Hz` không được hỗ trợ chuẩn**, và **màn hình không có cảm ứng** theo trang sản phẩm DFRobot `DFR1262`). **Không** cần chỉnh `/boot/firmware/config.txt`, và **không** đặt `rotate=180` trong `cmdline.txt` vì dễ gây lệch/ngược con trỏ trên Wayland khi cắm chuột gỡ lỗi.
 - Đuôi FPC trong vỏ cốc quay lên `+Z`, nên giao diện trên màn hình cần xoay **`180°`**:
 
 1. Kiểm tra tên cổng hiển thị đang hoạt động (thường là `HDMI-A-1`):
@@ -315,8 +315,8 @@ Kiến trúc cốc áp dụng mô hình outbound duy nhất (`10-body-link-spec.
    nc -zv -w 3 <IP_WINDOWS_LIVA> 9443
    ```
 2. Trên **LIVA Dashboard (Windows)**, mở phiên ghép đôi (`cup:pair_start`) để lấy **mã ghép 6 chữ số** (có thời hạn TTL ngắn; nhập sai sẽ tự huỷ mã `ErrPairLocked` và buộc phải mở mã mới).
-3. Trên **màn hình `cup.html` (hoặc kiosk Pi 5)**: nhập `<IP_WINDOWS_LIVA>`, cổng `9443` và mã 6 số, rồi bấm ghép đôi.
-4. Khi màn hình chuyển trạng thái **Đã nối**, thử bấm nút nói (hoặc nói một câu tiếng Việt qua mic XVF3800), chờ Lyra trả lời có tiếng qua loa cốc + khẩu hình viseme đồng bộ; sau đó thử **nói chen giữa câu** để xác nhận `FLUSH (barge_in)` cắt loa ngay lập tức.
+3. Trên **màn hình `cup.html` (kiosk Pi 5, cần gắn tạm bàn phím/chuột USB vì màn DFR1262 không cảm ứng; luồng nhập mã ghép đôi không cần bàn phím/SSH hiện chờ chủ dự án)**: nhập `<IP_WINDOWS_LIVA>`, cổng `9443` và mã 6 số, rồi xác nhận ghép đôi.
+4. Khi màn hình chuyển trạng thái **Đã nối**, mở lượt nói trên `cup.html` bằng phím `Space`/chuột gỡ lỗi (cách kích hoạt lượt nói trên Cốc thật khi không gắn bàn phím — nút cứng hai chức năng hoặc nghe liên tục — hiện **chờ chủ dự án**) rồi nói một câu tiếng Việt qua mic XVF3800, chờ Lyra trả lời có tiếng qua loa cốc + khẩu hình viseme đồng bộ; sau đó thử **nói chen giữa câu** để xác nhận `FLUSH (barge_in)` cắt loa ngay lập tức.
 
 - **Kiểm tra đúng / sai:**
   ```bash
