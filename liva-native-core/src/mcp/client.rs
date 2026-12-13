@@ -345,12 +345,420 @@ fn build_mcp_command(program: &str, cfg: &McpServerConfig) -> Command {
     cmd
 }
 
+/// Biến môi trường cho phép tạm bỏ qua kiểm tra ghim phiên bản/digest MCP (chỉ dùng
+/// khi phát triển cục bộ). Mặc định `false` (fail-closed — K153 / K143-1).
+pub const ALLOW_UNPINNED_ENV: &str = "LIVA_MCP_ALLOW_UNPINNED";
+
+fn allow_unpinned_from_env() -> bool {
+    crate::env_flag(ALLOW_UNPINNED_ENV, false)
+}
+
+/// Chuẩn hoá tên lệnh chạy về tên gốc chữ thường không phần mở rộng thực thi
+/// (hỗ trợ cả đường dẫn POSIX `/` lẫn Windows `\`, ví dụ `C:\...\NPX.CMD` -> `"npx"`).
+fn normalize_command_basename(command: &str) -> String {
+    let trimmed = command.trim().trim_matches('"').trim_matches('\'');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat", ".com", ".ps1"] {
+        if let Some(stripped) = base.strip_suffix(ext) {
+            return stripped.to_string();
+        }
+    }
+    base
+}
+
+fn is_exact_semver(ver: &str) -> bool {
+    if ver.is_empty()
+        || ver.starts_with(['^', '~', '>', '<', '=', 'v', 'V', '*', '.'])
+        || ver.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    // Tách phần prerelease nếu có (`1.2.3-rc.1`), bỏ qua mọi biểu thức phạm vi (`||`, ` - `).
+    let (core, pre_opt) = match ver.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (ver, None),
+    };
+    // Không cho phép metadata build hay toán tử phạm vi (`+`, `*`, `x`, `X`).
+    if core.contains('+') || ver.contains(['^', '~', '>', '<', '=', '*', '|']) {
+        return false;
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    if !parts
+        .iter()
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    if let Some(pre) = pre_opt {
+        if pre.is_empty() {
+            return false;
+        }
+        // Mỗi định danh prerelease cách nhau bằng `.`, chỉ gồm ASCII alnum hoặc `-`.
+        if !pre.split('.').all(|seg| {
+            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
+fn validate_npm_package_spec(spec: &str) -> Result<(), String> {
+    let s = spec.trim();
+    if s.is_empty() {
+        return Err("tên gói trống".to_string());
+    }
+    let lower = s.to_ascii_lowercase();
+    const FORBIDDEN_PREFIXES: &[&str] = &[
+        "http://",
+        "https://",
+        "git+",
+        "git://",
+        "github:",
+        "gitlab:",
+        "bitbucket:",
+        "file:",
+        "npm:",
+        "jsr:",
+        "link:",
+        "workspace:",
+    ];
+    if FORBIDDEN_PREFIXES.iter().any(|p| lower.starts_with(p))
+        || lower.contains("://")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".tar.gz")
+    {
+        return Err(format!(
+            "gói '{s}' dùng URL/VCS/tarball không ghim phiên bản semver tĩnh"
+        ));
+    }
+
+    let (pkg_name, version) = if let Some(rest) = s.strip_prefix('@') {
+        let Some(slash) = rest.find('/') else {
+            return Err(format!("tên gói có scope '{s}' không hợp lệ"));
+        };
+        let after_slash = &rest[slash + 1..];
+        let Some(at_pos) = after_slash.rfind('@') else {
+            return Err(format!(
+                "gói '{s}' chưa ghim phiên bản chính xác (cần dạng @scope/pkg@<major>.<minor>.<patch>)"
+            ));
+        };
+        let name = &s[..1 + slash + 1 + at_pos];
+        let ver = &after_slash[at_pos + 1..];
+        (name, ver)
+    } else {
+        let Some(at_pos) = s.rfind('@') else {
+            return Err(format!(
+                "gói '{s}' chưa ghim phiên bản chính xác (cần dạng pkg@<major>.<minor>.<patch>)"
+            ));
+        };
+        (&s[..at_pos], &s[at_pos + 1..])
+    };
+
+    if pkg_name.is_empty() || pkg_name.ends_with('/') || pkg_name.chars().any(char::is_whitespace) {
+        return Err(format!("tên gói '{s}' không hợp lệ"));
+    }
+    if !is_exact_semver(version) {
+        return Err(format!(
+            "gói '{s}' có phiên bản '{version}' không phải semver tĩnh chính xác (<major>.<minor>.<patch>; cấm @latest/@next/^/~)"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
+    let slice = args.get(skip_prefix..).unwrap_or(&[]);
+    let mut explicit_packages: Vec<&str> = Vec::new();
+    let mut positional_pkg: Option<&str> = None;
+    let mut i = 0usize;
+    let mut after_double_dash = false;
+
+    while i < slice.len() {
+        let arg = slice[i].as_str();
+        if after_double_dash {
+            if positional_pkg.is_none() && explicit_packages.is_empty() {
+                positional_pkg = Some(arg);
+            }
+            break;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            i += 1;
+            continue;
+        }
+        if let Some(pkg) = arg
+            .strip_prefix("--package=")
+            .or_else(|| arg.strip_prefix("-p="))
+        {
+            explicit_packages.push(pkg);
+            i += 1;
+            continue;
+        }
+        if arg == "-p" || arg == "--package" {
+            let Some(val) = slice.get(i + 1) else {
+                return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
+            };
+            explicit_packages.push(val.as_str());
+            i += 2;
+            continue;
+        }
+        // Cờ nhận 1 đối số đi kèm (không phải tên gói)
+        if matches!(
+            arg,
+            "-c" | "--call"
+                | "--cache"
+                | "--userconfig"
+                | "--prefix"
+                | "--registry"
+                | "--shell"
+                | "-n"
+                | "--node-arg"
+                | "--workspace"
+                | "-w"
+        ) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        positional_pkg = Some(arg);
+        break;
+    }
+
+    if !explicit_packages.is_empty() {
+        for pkg in explicit_packages {
+            validate_npm_package_spec(pkg)?;
+        }
+        return Ok(());
+    }
+
+    match positional_pkg {
+        Some(pkg) => validate_npm_package_spec(pkg),
+        None => Err("thiếu tên gói ghim phiên bản trong danh sách tham số runner".to_string()),
+    }
+}
+
+fn is_docker_run_bool_flag(arg: &str) -> bool {
+    if matches!(
+        arg,
+        "-i" | "--interactive"
+            | "-t"
+            | "--tty"
+            | "-d"
+            | "--detach"
+            | "-P"
+            | "--publish-all"
+            | "-q"
+            | "--quiet"
+            | "--rm"
+            | "--init"
+            | "--privileged"
+            | "--read-only"
+            | "--sig-proxy"
+            | "--oom-kill-disable"
+            | "--no-healthcheck"
+            | "--disable-content-trust"
+    ) {
+        return true;
+    }
+    // Nhóm cờ ngắn gộp chỉ gồm các cờ boolean chuẩn (`-it`, `-ti`, `-itd`, ...)
+    if let Some(cluster) = arg.strip_prefix('-') {
+        return !cluster.is_empty()
+            && !cluster.starts_with('-')
+            && cluster
+                .bytes()
+                .all(|b| matches!(b, b'i' | b't' | b'd' | b'P' | b'q'));
+    }
+    false
+}
+
+fn is_lower_hex_64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn validate_docker_image_ref(image: &str) -> Result<(), String> {
+    let img = image.trim();
+    if img.is_empty() || img.chars().any(char::is_whitespace) {
+        return Err("tên Docker image không hợp lệ".to_string());
+    }
+    let Some((name_part, digest)) = img.split_once("@sha256:") else {
+        return Err(format!(
+            "Docker image '{img}' chưa ghim digest bất biến @sha256:<64 hex> (cấm dùng :latest hoặc thiếu digest)"
+        ));
+    };
+    if name_part.is_empty() {
+        return Err(format!(
+            "Docker image '{img}' thiếu tên kho chứa trước @sha256:"
+        ));
+    }
+    if name_part.to_ascii_lowercase().ends_with(":latest") {
+        return Err(format!(
+            "Docker image '{img}' dùng thẻ :latest không được phép; bỏ :latest và ghim bằng @sha256:<64 hex>"
+        ));
+    }
+    if !is_lower_hex_64(digest) {
+        return Err(format!(
+            "Docker image '{img}' có digest @sha256 không hợp lệ (cần đúng 64 ký tự hex thường)"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_docker_args(args: &[String]) -> Result<(), String> {
+    // 1. Tìm subcommand (`run` hoặc `container run`), bỏ qua cờ toàn cục đứng trước subcommand.
+    let mut i = 0usize;
+    let mut run_args_start: Option<usize> = None;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg.starts_with("--") && arg.contains('=') {
+            i += 1;
+            continue;
+        }
+        if matches!(
+            arg,
+            "--config"
+                | "-c"
+                | "--context"
+                | "-H"
+                | "--host"
+                | "-l"
+                | "--log-level"
+                | "--tlscacert"
+                | "--tlscert"
+                | "--tlskey"
+        ) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if arg == "run" {
+            run_args_start = Some(i + 1);
+        } else if arg == "container" && args.get(i + 1).map(String::as_str) == Some("run") {
+            run_args_start = Some(i + 2);
+        }
+        break;
+    }
+
+    let Some(start) = run_args_start else {
+        return Ok(());
+    };
+
+    // 2. Tìm đối số vị trí đầu tiên của `docker run` -> chính là tên image.
+    let mut j = start;
+    while j < args.len() {
+        let arg = args[j].as_str();
+        if arg == "--" {
+            let Some(img) = args.get(j + 1) else {
+                return Err("lệnh docker run thiếu tên image cần ghim @sha256:".to_string());
+            };
+            return validate_docker_image_ref(img);
+        }
+        if arg.starts_with("--") && arg.contains('=') {
+            j += 1;
+            continue;
+        }
+        if is_docker_run_bool_flag(arg) {
+            j += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            // Các cờ còn lại của `docker run` đều nhận 1 đối số (`-e KEY`, `-v a:b`, `--network ...`)
+            j += 2;
+            continue;
+        }
+        return validate_docker_image_ref(arg);
+    }
+
+    Err("lệnh docker run thiếu tên image cần ghim @sha256:".to_string())
+}
+
+fn find_subcommand_index(args: &[String], targets: &[&str]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            return None;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return if targets.contains(&arg) {
+            Some(i)
+        } else {
+            None
+        };
+    }
+    None
+}
+
+/// Kiểm định lệnh khởi chạy MCP server theo nguyên tắc **fail-closed** (`K153 / K143-1`):
+/// - Chặn `npx`, `pnpx`, `bunx`, `pnpm dlx`, `npm exec`/`npm x` nếu gói không ghim
+///   phiên bản semver tĩnh chính xác `@<major>.<minor>.<patch>` (cấm không có `@`, `@latest`,
+///   `@next`, `^`/`~`, URL `http(s)://`/`git+`/`github:`).
+/// - Chặn `docker run` nếu image không ghim digest bất biến `@sha256:<64 hex>` hoặc dùng `:latest`.
+/// - Binary cục bộ không phải runner tải mạng (`node`, `python3`, binary tự build...) luôn đi qua.
+/// - Chỉ bỏ qua khi `allow_unpinned = true` (`LIVA_MCP_ALLOW_UNPINNED=1`), kèm `warn!` rõ ràng.
+pub fn validate_server_command(
+    name: &str,
+    cfg: &McpServerConfig,
+    allow_unpinned: bool,
+) -> Result<(), String> {
+    let cmd = normalize_command_basename(&cfg.command);
+    let check_res = match cmd.as_str() {
+        "npx" | "pnpx" | "bunx" => validate_npm_runner_args(&cfg.args, 0),
+        "pnpm" => match find_subcommand_index(&cfg.args, &["dlx"]) {
+            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
+            None => Ok(()),
+        },
+        "npm" => match find_subcommand_index(&cfg.args, &["exec", "x"]) {
+            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
+            None => Ok(()),
+        },
+        "docker" => validate_docker_args(&cfg.args),
+        _ => Ok(()),
+    };
+
+    match check_res {
+        Ok(()) => Ok(()),
+        Err(reason) if allow_unpinned => {
+            warn!(
+                server = %name,
+                command = %cfg.command,
+                reason = %reason,
+                "MCP server '{}' không ghim phiên bản/digest nhưng được bỏ qua do {}=1 — chỉ dùng khi phát triển cục bộ",
+                name,
+                ALLOW_UNPINNED_ENV
+            );
+            Ok(())
+        }
+        Err(reason) => Err(format!(
+            "MCP server '{name}' bị chặn vì chưa ghim phiên bản an toàn: {reason}. \
+             Hãy ghim phiên bản semver tĩnh (@x.y.z) hoặc digest Docker (@sha256:<64hex>), \
+             hoặc đặt {ALLOW_UNPINNED_ENV}=1 nếu đang thử nghiệm cục bộ"
+        )),
+    }
+}
+
 impl McpStdioClient {
     /// Spawn server con và handshake xong mới trả về.
     ///
     /// Trả `Err` là đã dọn sạch: `Self` chưa kịp ra khỏi hàm thì `Drop` cũng đã
     /// kill tiến trình con.
     pub async fn connect(name: &str, cfg: &McpServerConfig) -> Result<Self, String> {
+        validate_server_command(name, cfg, allow_unpinned_from_env())?;
         let program = resolve_program(&cfg.command);
         let mut cmd = build_mcp_command(&program, cfg);
 
@@ -1729,5 +2137,224 @@ mod tests {
                 "PATH tối thiểu phải được chuyển tiếp để npx/node chạy được"
             );
         }
+    }
+
+    // ---- K153 / K143-1: MCP-PIN-GUARD ----
+
+    fn cfg_for(command: &str, args: &[&str]) -> McpServerConfig {
+        McpServerConfig {
+            command: command.to_string(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: BTreeMap::new(),
+            disabled: false,
+        }
+    }
+
+    #[test]
+    fn k153_chan_npx_pnpx_bunx_pnpm_dlx_npm_exec_chua_ghim_phien_ban() {
+        let blocked_cases: &[(&str, &[&str])] = &[
+            ("npx", &["-y", "@modelcontextprotocol/server-postgres"]),
+            ("npx.cmd", &["-y", "@modelcontextprotocol/server-redis"]),
+            (
+                r"C:\Program Files\nodejs\NPX.CMD",
+                &["-y", "@scope/pkg@latest"],
+            ),
+            ("/usr/local/bin/npx", &["-y", "@scope/pkg@next"]),
+            ("npx", &["-y", "mcp-server-sqlite"]),
+            ("npx", &["-y", "mcp-server-sqlite@^1.2.3"]),
+            ("npx", &["-y", "mcp-server-sqlite@~1.2.3"]),
+            ("npx", &["-y", "mcp-server-sqlite@1.2"]),
+            ("npx", &["-y", "mcp-server-sqlite@1.2.x"]),
+            ("npx", &["-y", "mcp-server-sqlite@v1.2.3"]),
+            ("npx", &["-y", "https://evil.example/mcp.tgz"]),
+            ("npx", &["-y", "git+https://github.com/org/repo.git"]),
+            ("npx", &["-y", "github:org/repo"]),
+            ("npx", &["-y", "-p", "@scope/pkg@latest", "some-bin"]),
+            ("npx", &["-y", "--package=@scope/pkg", "some-bin"]),
+            (
+                "npx",
+                &["-y", "-p", "@scope/ok@1.0.0", "-p", "@scope/bad@latest"],
+            ),
+            ("npx", &["-y", "--", "@scope/pkg"]),
+            ("npx", &["-y"]),
+            ("pnpx", &["@scope/pkg"]),
+            ("bunx", &["@scope/pkg@next"]),
+            ("pnpm", &["dlx", "@scope/pkg"]),
+            ("npm", &["exec", "--", "@scope/pkg"]),
+        ];
+
+        for (cmd, args) in blocked_cases {
+            let cfg = cfg_for(cmd, args);
+            let err = match validate_server_command("srv", &cfg, false) {
+                Ok(()) => panic!("phải chặn {cmd} {args:?}"),
+                Err(e) => e,
+            };
+            assert!(
+                err.contains(ALLOW_UNPINNED_ENV),
+                "thông báo lỗi phải nêu {ALLOW_UNPINNED_ENV}, nhận: {err}"
+            );
+            // Khi allow_unpinned = true thì phải cho qua (để dev cục bộ thử nghiệm)
+            if let Err(e) = validate_server_command("srv", &cfg, true) {
+                panic!("allow_unpinned=true phải cho qua {cmd} {args:?}, nhận lỗi: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn k153_cho_qua_npx_va_runner_da_ghim_semver_tinh_chinh_xac() {
+        let ok_cases: &[(&str, &[&str])] = &[
+            (
+                "npx",
+                &[
+                    "-y",
+                    "@modelcontextprotocol/server-postgres@0.6.2",
+                    "postgresql://localhost:5432/db",
+                ],
+            ),
+            ("npx.cmd", &["-y", "mcp-server-demo@1.2.3"]),
+            ("npx", &["-y", "@scope/pkg@2.0.1-rc.1"]),
+            ("npx", &["-y", "-p", "@scope/pkg@1.4.0", "mcp-bin"]),
+            ("npx", &["-y", "--package=@scope/pkg@1.4.0", "mcp-bin"]),
+            ("pnpx", &["@scope/pkg@0.9.0"]),
+            ("bunx", &["@scope/pkg@3.1.4"]),
+            ("pnpm", &["dlx", "@scope/pkg@0.6.2"]),
+            ("npm", &["exec", "--yes", "--", "@scope/pkg@0.6.2"]),
+            // Binary cục bộ không phải runner tải mạng luôn đi qua
+            ("node", &["scripts/e2e-mcp-server.mjs"]),
+            ("/usr/bin/python3", &["-m", "my_local_mcp"]),
+            (r"C:\Tools\my-mcp-server.exe", &["--stdio"]),
+            // pnpm/npm chạy lệnh nội bộ (không phải dlx/exec) không bị chặn nhầm
+            ("pnpm", &["run", "mcp"]),
+        ];
+
+        for (cmd, args) in ok_cases {
+            let cfg = cfg_for(cmd, args);
+            if let Err(e) = validate_server_command("srv", &cfg, false) {
+                panic!("phải cho qua {cmd} {args:?}, nhận lỗi: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn k153_chan_docker_run_khong_ghim_sha256_va_cho_qua_digest_hop_le() {
+        let valid_digest = "a".repeat(64);
+        let pinned_img = format!("ghcr.io/github/github-mcp-server@sha256:{valid_digest}");
+        let pinned_with_tag =
+            format!("ghcr.io/github/github-mcp-server:v0.4.0@sha256:{valid_digest}");
+        let latest_with_digest =
+            format!("ghcr.io/github/github-mcp-server:latest@sha256:{valid_digest}");
+
+        let blocked: &[&[&str]] = &[
+            &[
+                "run",
+                "-i",
+                "--rm",
+                "-e",
+                "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "ghcr.io/github/github-mcp-server",
+            ],
+            &["run", "-it", "ghcr.io/github/github-mcp-server:latest"],
+            &["run", "--rm", "ghcr.io/github/github-mcp-server:v1.0.0"],
+            &[
+                "run",
+                "--rm",
+                "ghcr.io/github/github-mcp-server@sha256:1234",
+            ],
+            &[
+                "run",
+                "--rm",
+                "ghcr.io/github/github-mcp-server@sha256:ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+            ],
+            &["run", "--rm", &latest_with_digest],
+            &["container", "run", "-i", "ghcr.io/github/github-mcp-server"],
+            &["run", "-i", "--rm"],
+        ];
+
+        for args in blocked {
+            let cfg = cfg_for("docker", args);
+            assert!(
+                validate_server_command("gh", &cfg, false).is_err(),
+                "docker {args:?} phải bị chặn"
+            );
+            assert!(
+                validate_server_command("gh", &cfg, true).is_ok(),
+                "allow_unpinned=true phải cho qua docker {args:?}"
+            );
+        }
+
+        let allowed: &[(&str, Vec<String>)] = &[
+            (
+                "docker",
+                vec![
+                    "run".into(),
+                    "-i".into(),
+                    "--rm".into(),
+                    "-e".into(),
+                    "TOKEN".into(),
+                    pinned_img.clone(),
+                ],
+            ),
+            (
+                "docker.exe",
+                vec![
+                    "--context".into(),
+                    "default".into(),
+                    "container".into(),
+                    "run".into(),
+                    "-it".into(),
+                    "--network=none".into(),
+                    pinned_with_tag,
+                ],
+            ),
+        ];
+
+        for (cmd, args) in allowed {
+            let cfg = McpServerConfig {
+                command: (*cmd).to_string(),
+                args: args.clone(),
+                env: BTreeMap::new(),
+                disabled: false,
+            };
+            if let Err(e) = validate_server_command("gh", &cfg, false) {
+                panic!("phải cho qua {cmd} {args:?}, nhận lỗi: {e}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn k153_connect_tu_choi_npx_chua_ghim_truoc_khi_spawn() {
+        // Test này là mục tiêu NC: dùng đường dẫn không tồn tại kết thúc bằng `/npx`
+        // để khi tắt lời gọi validate_server_command trong McpStdioClient::connect,
+        // spawn thất bại tức thì (0 gọi mạng) và KHÔNG chứa ALLOW_UNPINNED_ENV -> test đỏ ngay.
+        let cfg = cfg_for(
+            "/nonexistent-liva-k153-nc/npx",
+            &["-y", "@modelcontextprotocol/server-postgres"],
+        );
+        let err = match McpStdioClient::connect("postgres", &cfg).await {
+            Ok(_) => panic!("connect() KHÔNG được phép spawn npx chưa ghim phiên bản"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains(ALLOW_UNPINNED_ENV) && err.contains("chưa ghim phiên bản"),
+            "connect() phải fail-closed ngay từ bước validate_server_command, nhận: {err}"
+        );
+    }
+
+    #[test]
+    fn k153_file_mcp_config_example_hop_le_va_ghim_phien_ban_npx() {
+        let example_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("mcp_config.example.json");
+        let parsed = load_config(&example_path).expect("mcp_config.example.json phải parse sạch");
+        validate_server_command("postgres", &parsed["postgres"], false)
+            .expect("ví dụ postgres trong mcp_config.example.json phải ghim phiên bản semver");
+        validate_server_command("redis", &parsed["redis"], false)
+            .expect("ví dụ redis trong mcp_config.example.json phải ghim phiên bản semver");
+        // github-mcp-server dùng placeholder @sha256:REPLACE_... nên fail-closed cho tới khi người dùng dán digest thật
+        assert!(
+            validate_server_command("github-mcp-server", &parsed["github-mcp-server"], false)
+                .is_err(),
+            "placeholder digest trong mcp_config.example.json phải bị fail-closed cho tới khi người dùng điền digest thật"
+        );
     }
 }
