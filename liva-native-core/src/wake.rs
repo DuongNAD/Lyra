@@ -38,9 +38,10 @@ pub enum WakeMode {
     Off,
     /// Transcribe-and-match gate as described in the module docs.
     AsrPrefix,
-    /// Continuous streaming classifier trained with the Python
-    /// livekit-wakeword toolkit (see `wake_model.rs`) — scans ambient audio
-    /// directly, independent of VAD/STT.
+    /// Continuous streaming classifier trained with the openWakeWord-based
+    /// `livekit-wakeword` toolkit (see `wake_model.rs`; upstream openWakeWord
+    /// backend is deprecated and wheel 2.1.4 no longer bundles ONNX files) —
+    /// scans ambient audio directly, independent of VAD/STT.
     TrainedModel,
     /// Two-tier: trained classifier (tier 1) OR transcript match (tier 2).
     /// See the module docs — best for bilingual vi+en.
@@ -125,10 +126,17 @@ pub fn configured_wake_mode_str() -> &'static str {
 
 /// Classifier tuỳ chọn (opt-in qua `LIVA_WAKE_MODEL_PATHS`; người dùng phải tự đặt
 /// `LIVA_WAKE_THRESHOLD=0.85`, mã không tự đổi ngưỡng từ mặc định 0,58):
-/// artifact C28c (`Hey Lyra` medium bổ sung hard-negative nhạc MUSAN, đặc trưng ACAV100M
-/// `CC-BY-NC-SA`, `url: null`, chỉ dùng cục bộ không phân phối công khai theo QD-C17/QD-C28C).
-/// KHÔNG bật làm mặc định vì nhạc nền `musan_music` vẫn đo được 1,00 FPPH ở 0,85 (trên đích 0,50;
-/// tiếng Việt 0,00 FPPH trên 4,889 h).
+/// artifact C28c (`Hey Lyra` medium bổ sung hard-negative nhạc MUSAN shard 1–3; nguồn dữ liệu
+/// gồm đặc trưng ACAV100M `CC-BY-NC-SA-4.0`, nhạc MUSAN lẫn `CC-BY-SA`/`CC-BY-ND` theo từng
+/// bài, MIT RIR chưa rõ giấy phép, mẫu dương tổng hợp có dùng `edge-tts` bị cấm huấn luyện AI
+/// theo MSA 14.s.iv và Piper TTS phụ thuộc giấy phép từng giọng — `url: null`, chỉ dùng cục bộ
+/// phi thương mại, không phân phối công khai theo QD-C17/QD-C28C).
+/// KHÔNG bật làm mặc định theo `QD-C28C` vì C28c đo được `1,00 FPPH` trên `musan_music` shard 0
+/// ở 0,85 (trên đích `0,50`; tiếng Việt `0,00 FPPH` trên `4,889 h`). Đo lại C41 cho thấy con số
+/// `1,00 FPPH` đến từ `366` lát 10 s có đệm `1,5 s` im lặng ở đầu (phát liên tục `66` bài gốc
+/// `4,2701 h` cho `0` báo nhầm ở `0,80`/`0,85`/`0,90`, cận trên Poisson 95 % `≈ 0,70 FPPH` riêng
+/// nhạc nên chưa đủ khẳng định dưới `0,50`; số C41 chưa chạy lại độc lập và quyết định opt-in
+/// chưa được xét lại).
 pub const OPT_IN_LYRA_MEDIUM_MODEL: &str = "wake_lyra_best_medium.onnx";
 pub const OPT_IN_LYRA_MEDIUM_THRESHOLD: f32 = 0.85;
 /// Cụm đánh thức mặc định (C16, từ kết quả thực nghiệm C12): gồm tên hiển thị Lyra,
