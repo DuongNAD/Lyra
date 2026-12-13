@@ -7,8 +7,33 @@ import { a11yEnUS, a11yViVN, previewLang } from '../composables/a11yLabels';
  * Intentionally avoids importing `useGateway` or `platform` (`@tauri-apps/*`)
  * so `dist/cup.html` stays strictly isolated per K17 (`cupBundleSplit.test.ts`)
  * while sharing `previewLang` with desktop/tests via `a11yLabels.ts`.
+ *
+ * Notes:
+ * - `?lang=` query and `<html lang>` are boot-time fallbacks; runtime switching
+ *   is reactive through `previewLang` (`setPreviewLanguage`).
+ * - Debug-only `?fps=1` HUD (`cupFpsMonitor.ts`, `cupFpsWindow.ts`) is
+ *   intentionally kept outside user-facing i18n scope.
  */
 export const cupEnUS = {
+  // Status bar & pairing (cupConnectionState.ts)
+  cup_paired: 'Paired',
+  cup_unpaired: 'Unpaired',
+  cup_conn_connecting: 'Connecting…',
+  cup_conn_reconnecting: 'Reconnecting…',
+  cup_conn_lost: 'Lost connection to LIVA',
+  cup_conn_pairing: 'Pairing…',
+  cup_conn_connected: 'Connected to LIVA',
+  cup_reconnect_attempt: 'Attempt #{attempt}',
+  // Listening indicator & device info defaults (cupInfoPanel.ts)
+  cup_listening_label: 'Listening',
+  cup_listening_mic_waiting: 'Mic open · waiting for LIVA',
+  cup_listening_mic_open: 'Mic open',
+  cup_listening_brain: 'Lyra is listening',
+  cup_info_no_server_ip: 'No server IP yet',
+  cup_info_unknown_host: 'Unknown',
+  // Camera privacy notice defaults (cupMcpDelegate.ts)
+  cup_camera_notice_preparing: 'Preparing to take photo as requested…',
+  cup_camera_notice_capturing: 'Taking photo as requested…',
   // CupInfoOverlay (K80 PR B / N62)
   cup_info_eyebrow: 'LYRA IN A CUP',
   cup_info_title: 'Device Information',
@@ -45,6 +70,25 @@ export const cupEnUS = {
 } as const;
 
 export const cupViVN: Record<keyof typeof cupEnUS, string> = {
+  // Status bar & pairing (cupConnectionState.ts)
+  cup_paired: 'Đã ghép đôi',
+  cup_unpaired: 'Chưa ghép đôi',
+  cup_conn_connecting: 'Đang nối…',
+  cup_conn_reconnecting: 'Đang nối lại…',
+  cup_conn_lost: 'Mất kết nối LIVA',
+  cup_conn_pairing: 'Đang ghép đôi…',
+  cup_conn_connected: 'Đã nối LIVA',
+  cup_reconnect_attempt: 'Lần thử #{attempt}',
+  // Listening indicator & device info defaults (cupInfoPanel.ts)
+  cup_listening_label: 'Đang nghe',
+  cup_listening_mic_waiting: 'Mic đang mở · chờ nối LIVA',
+  cup_listening_mic_open: 'Mic đang mở',
+  cup_listening_brain: 'Lyra đang lắng nghe',
+  cup_info_no_server_ip: 'Chưa có IP máy chủ',
+  cup_info_unknown_host: 'Không xác định',
+  // Camera privacy notice defaults (cupMcpDelegate.ts)
+  cup_camera_notice_preparing: 'Đang chuẩn bị chụp ảnh theo yêu cầu…',
+  cup_camera_notice_capturing: 'Đang chụp ảnh theo yêu cầu…',
   // CupInfoOverlay (K80 PR B / N62)
   cup_info_eyebrow: 'LYRA IN A CUP',
   cup_info_title: 'Thông tin thiết bị',
@@ -112,6 +156,22 @@ export function resolveCupLanguage(): 'en-US' | 'vi-VN' {
   return 'vi-VN';
 }
 
+export function translateCup(
+  key: CupI18nKey | string,
+  params?: Record<string, string | number>,
+  langOverride?: 'en-US' | 'vi-VN',
+): string {
+  const lang = langOverride ?? resolveCupLanguage();
+  const dict = cupDictionaries[lang] || cupDictionaries['vi-VN'];
+  let text = dict[key] || key;
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      text = text.replace(`{${k}}`, String(v));
+    }
+  }
+  return text;
+}
+
 export function useI18n() {
   const setPreviewLanguage = (lang: string | null) => {
     previewLang.value = lang;
@@ -119,18 +179,8 @@ export function useI18n() {
 
   const currentLang = computed<'en-US' | 'vi-VN'>(() => resolveCupLanguage());
 
-  const t = (key: CupI18nKey | string, params?: Record<string, string | number>): string => {
-    const dict = cupDictionaries[currentLang.value] || cupDictionaries['vi-VN'];
-    let text = dict[key] || key;
-    if (params) {
-      for (const [k, v] of Object.entries(params)) {
-        text = text.replace(`{${k}}`, String(v));
-      }
-    }
-    return text;
-  };
+  const t = (key: CupI18nKey | string, params?: Record<string, string | number>): string =>
+    translateCup(key, params, currentLang.value);
 
   return { t, currentLang, setPreviewLanguage };
 }
-
-export const useCupI18n = useI18n;

@@ -62,8 +62,8 @@ import {
 } from './cupInfoPanel';
 import {
   CupMcpUiDelegate,
-  DEFAULT_CAMERA_NOTICE_MESSAGE,
   DEFAULT_CAMERA_TOOL_ENABLED,
+  getDefaultCameraNoticeMessage,
   type CapturedJpegFrame,
   type CupCameraNoticeState,
   type CupExpressionName,
@@ -99,7 +99,7 @@ import {
   parseCupTimerDetail,
   type CupTimerBannerState,
 } from '../composables/useTimerNotifications';
-import { useI18n } from './cupI18n';
+import { cupEnUS, cupViVN, useI18n } from './cupI18n';
 
 const { t } = useI18n();
 
@@ -525,6 +525,22 @@ const cameraNotice = ref<CupCameraNoticeState>({
   phase: 'idle',
   message: '',
 });
+const cameraNoticeText = computed(() => {
+  const msg = cameraNotice.value.message;
+  if (
+    msg === cupViVN.cup_camera_notice_preparing ||
+    msg === cupEnUS.cup_camera_notice_preparing
+  ) {
+    return t('cup_camera_notice_preparing');
+  }
+  if (
+    msg === cupViVN.cup_camera_notice_capturing ||
+    msg === cupEnUS.cup_camera_notice_capturing
+  ) {
+    return t('cup_camera_notice_capturing');
+  }
+  return msg;
+});
 
 // ── Uỷ quyền MCP từ `liva-cup-bridge` (`QD-D21-CUP-MCP` Phương án C) ──────────
 const mcpDelegate = new CupMcpUiDelegate({
@@ -890,7 +906,7 @@ onMounted(() => {
             params: {
               visible: true,
               phase: 'capturing',
-              message: DEFAULT_CAMERA_NOTICE_MESSAGE,
+              message: getDefaultCameraNoticeMessage('capturing'),
             },
           });
         }
@@ -1159,7 +1175,7 @@ defineExpose({
         aria-live="assertive"
       >
         <span class="cup-camera-notice-dot" aria-hidden="true" />
-        <span class="cup-camera-notice-text">{{ cameraNotice.message }}</span>
+        <span class="cup-camera-notice-text">{{ cameraNoticeText }}</span>
       </div>
 
       <!-- Lớp phủ ngủ & màn tối dần khi mất kết nối LIVA (GĐ5) -->
