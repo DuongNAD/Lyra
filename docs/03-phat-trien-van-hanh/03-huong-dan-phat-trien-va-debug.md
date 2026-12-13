@@ -54,12 +54,12 @@ npm run build:ui
 
 `npm run setup` (script `setup` trong `package.json` gốc) gộp bước 1 và 4.
 
-**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:174`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của các mục đó được khoảng 5,2 GiB (đếm từ manifest ngày 28/11/2026, không phải đo thời gian tải). Tuỳ chọn hay dùng:
+**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:191`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của các mục đó được khoảng 5,2 GiB (đếm từ manifest ngày 28/11/2026, không phải đo thời gian tải). Tuỳ chọn hay dùng:
 
 | Lệnh | Tác dụng |
 |---|---|
-| `npm run setup:models -- --profile full` | Tải thêm các nhóm tuỳ chọn (vision, VieNeu, wake word, Parakeet…) |
-| `npm run setup:models -- --only stt,rag` | Chỉ tải các nhóm được nêu |
+| `npm run setup:models -- --profile full` | Tải thêm các nhóm tuỳ chọn (vision, VieNeu, wake word, Parakeet…; không gồm các model thay thế đánh dấu `profile: "none"`) |
+| `npm run setup:models -- --only stt,rag` | Chỉ tải các nhóm được nêu (kể cả nhóm `profile: "none"` như `--only chat-alt` cho Nemotron-SEA-LION-v5-E4B / Qwen3-VL-2B) |
 | `npm run setup:models -- --llm-dir <thư mục>` | Đặt thư mục chứa GGUF; mặc định là `ai.localModelsDir` trong `data/liva-config.json`, nếu không có thì `models/llm` |
 | `npm run setup:models -- --dry-run` | Chỉ in danh sách sẽ tải |
 
