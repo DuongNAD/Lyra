@@ -565,41 +565,53 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
   });
 
   it('K193: khi startupErrorKind=trust_store_corrupt hiện nút Đặt lại ghép đôi, bắt buộc xác nhận 2 bước và làm mới trạng thái', async () => {
-    invokeBackendMock
-      .mockResolvedValueOnce(
-        makeStatus({
-          running: false,
-          connected: false,
-          activeDeviceId: null,
-          activeDeviceName: null,
-          pairedDevices: [],
-          lastPresence: null,
-          serverFingerprint: null,
-          startupError: 'không tải được trust store cup_trust.enc: giải mã thất bại',
-          startupErrorKind: 'trust_store_corrupt',
-          statusSeq: 1,
-        }),
-      )
-      .mockResolvedValueOnce({
-        reset: true,
-        backupFileName: 'cup_trust.enc.bak-20261213',
-        restarted: true,
-        requiresRepair: true,
-        serverFingerprint: 'f'.repeat(64),
-      })
-      .mockResolvedValueOnce(
-        makeStatus({
-          running: true,
-          connected: false,
-          activeDeviceId: null,
-          activeDeviceName: null,
-          pairedDevices: [],
-          lastPresence: null,
+    mockCupIpc({
+      'cup:status': [
+        async () =>
+          makeStatus({
+            running: false,
+            connected: false,
+            activeDeviceId: null,
+            activeDeviceName: null,
+            pairedDevices: [],
+            lastPresence: null,
+            serverFingerprint: null,
+            startupError: 'không tải được trust store cup_trust.enc: giải mã thất bại',
+            startupErrorKind: 'trust_store_corrupt',
+            statusSeq: 1,
+          }),
+        async () =>
+          makeStatus({
+            running: true,
+            connected: false,
+            activeDeviceId: null,
+            activeDeviceName: null,
+            pairedDevices: [],
+            lastPresence: null,
+            serverFingerprint: 'f'.repeat(64),
+            startupError: null,
+            startupErrorKind: null,
+            statusSeq: 2,
+          }),
+      ],
+      'cup:reset_trust_store': [
+        async () => ({
+          reset: true,
+          backupFileName: 'cup_trust.enc.bak-20261213',
+          restarted: true,
+          requiresRepair: true,
           serverFingerprint: 'f'.repeat(64),
-          startupError: null,
-          startupErrorKind: null,
-          statusSeq: 2,
         }),
+      ],
+    });
+
+    const resetCalls = () =>
+      invokeBackendMock.mock.calls.filter(
+        ([, args]) => (args as { command?: string } | undefined)?.command === 'cup:reset_trust_store',
+      );
+    const statusCalls = () =>
+      invokeBackendMock.mock.calls.filter(
+        ([, args]) => (args as { command?: string } | undefined)?.command === 'cup:status',
       );
 
     const wrapper = mount(CupView);
@@ -610,30 +622,40 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
     expect(wrapper.find('[data-test="cup-reset-trust-store"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="cup-reset-trust-confirm"]').exists()).toBe(false);
     expect((wrapper.get('[data-test="cup-pair-start"]').element as HTMLButtonElement).disabled).toBe(true);
+    expect(statusCalls()).toHaveLength(1);
 
     // Bước 1: bấm Đặt lại ghép đôi -> chỉ mở thanh xác nhận, CHƯA gọi IPC cup:reset_trust_store.
     await wrapper.get('[data-test="cup-reset-trust-store"]').trigger('click');
     expect(wrapper.find('[data-test="cup-reset-trust-confirm"]').exists()).toBe(true);
-    expect(invokeBackendMock).toHaveBeenCalledTimes(1);
+    expect(resetCalls()).toHaveLength(0);
 
     // Bấm Huỷ -> đóng thanh xác nhận, vẫn không gọi IPC.
     await wrapper.get('[data-test="cup-reset-trust-confirm-no"]').trigger('click');
     expect(wrapper.find('[data-test="cup-reset-trust-confirm"]').exists()).toBe(false);
-    expect(invokeBackendMock).toHaveBeenCalledTimes(1);
+    expect(resetCalls()).toHaveLength(0);
 
     // Bước 2: mở lại và bấm Xác nhận -> gọi cup:reset_trust_store { confirm: true } rồi load lại cup:status.
     await wrapper.get('[data-test="cup-reset-trust-store"]').trigger('click');
     await wrapper.get('[data-test="cup-reset-trust-confirm-yes"]').trigger('click');
     await flushPromises();
 
-    expect(invokeBackendMock).toHaveBeenNthCalledWith(2, 'native_ipc_call', {
-      command: 'cup:reset_trust_store',
-      payload: { confirm: true },
-    });
-    expect(invokeBackendMock).toHaveBeenNthCalledWith(3, 'native_ipc_call', {
-      command: 'cup:status',
-      payload: {},
-    });
+    expect(resetCalls()).toEqual([
+      [
+        'native_ipc_call',
+        {
+          command: 'cup:reset_trust_store',
+          payload: { confirm: true },
+        },
+      ],
+    ]);
+    expect(statusCalls()).toHaveLength(2);
+    expect(statusCalls()[1]).toEqual([
+      'native_ipc_call',
+      {
+        command: 'cup:status',
+        payload: {},
+      },
+    ]);
 
     // Khối lỗi hỏng trust store biến mất, banner thành công kèm tên tệp .bak hiện lên và nút ghép đôi mở lại.
     expect(wrapper.find('[data-test="cup-trust-corrupt-alert"]').exists()).toBe(false);
@@ -645,16 +667,19 @@ describe('CupView.vue — trạng thái Cốc, ghép đôi SPAKE2 + QR, gỡ thi
   });
 
   it('K193: lỗi khởi động thường (other/null) KHÔNG hiện nút Đặt lại ghép đôi', async () => {
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({
-        running: false,
-        connected: false,
-        pairedDevices: [],
-        startupError: 'Address already in use (port 9443)',
-        startupErrorKind: 'other',
-        statusSeq: 1,
-      }),
-    );
+    mockCupIpc({
+      'cup:status': [
+        async () =>
+          makeStatus({
+            running: false,
+            connected: false,
+            pairedDevices: [],
+            startupError: 'Address already in use (port 9443)',
+            startupErrorKind: 'other',
+            statusSeq: 1,
+          }),
+      ],
+    });
 
     const wrapper = mount(CupView);
     await flushPromises();
