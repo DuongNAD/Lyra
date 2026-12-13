@@ -843,6 +843,7 @@ impl Drop for SessionCleanupGuard {
             warn!("không giải phóng được awake lock khi đóng phiên Body Link: {err}");
         }
         if cleared {
+            crate::commands::config::revert_cup_session_owner_mode_on_disconnect();
             emit_status_snapshot(&self.shared);
         }
     }

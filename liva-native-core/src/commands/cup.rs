@@ -1,7 +1,7 @@
 //! Trình xử lý miền lệnh IPC `"cup:*"` (`cup:status`, `cup:pair_start`, `cup:pair_cancel`,
-//! `cup:unpair`, `cup:reset_trust_store`).
+//! `cup:unpair`, `cup:reset_trust_store`, `cup:get_memory_mode`, `cup:set_memory_mode`).
 //!
-//! Tuyệt đối không ghi payload phản hồi của `cup:pair_start` (`code`, `qrUri`) ra bất kỳ log nào.
+//! Tuyệt đối không ghi payload phản hồi của `cup:pair_start` (`code`, `qrUri`) hay nội dung hội thoại ra bất kỳ log nào.
 
 use std::sync::Arc;
 
@@ -88,6 +88,42 @@ pub(crate) async fn handle_verb(verb: &str, payload: Value) -> Result<Value, Str
             serde_json::to_value(outcome)
                 .map_err(|e| format!("lỗi tuần tự hoá cup:reset_trust_store: {e}"))
         }
+        "get_memory_mode" => {
+            let snap = crate::commands::config::get_cup_memory_mode_snapshot();
+            serde_json::to_value(snap)
+                .map_err(|e| format!("lỗi tuần tự hoá cup:get_memory_mode: {e}"))
+        }
+        "set_memory_mode" => {
+            let raw_mode = payload.get("mode").and_then(Value::as_str).ok_or_else(|| {
+                "cup:set_memory_mode bắt buộc có trường chuỗi mode ('guest' hoặc 'owner')"
+                    .to_string()
+            })?;
+            let mode = crate::commands::config::CupMemoryMode::parse_strict(raw_mode)?;
+            let raw_ttl = payload
+                .get("ttlMinutes")
+                .or_else(|| payload.get("ttl_minutes"));
+            let ttl_minutes = match raw_ttl {
+                None | Some(Value::Null) => None,
+                Some(Value::Number(num)) => {
+                    let Some(val) = num.as_u64() else {
+                        return Err(
+                            "trường ttlMinutes của cup:set_memory_mode phải là số nguyên dương hoặc null"
+                                .to_string(),
+                        );
+                    };
+                    Some(val)
+                }
+                Some(_) => {
+                    return Err(
+                        "trường ttlMinutes của cup:set_memory_mode phải là số nguyên dương hoặc null"
+                            .to_string(),
+                    );
+                }
+            };
+            let snap = crate::commands::config::set_cup_memory_mode(mode, ttl_minutes)?;
+            serde_json::to_value(snap)
+                .map_err(|e| format!("lỗi tuần tự hoá cup:set_memory_mode: {e}"))
+        }
         other => Err(format!("Unknown cup command: cup:{other}")),
     }
 }
@@ -169,5 +205,70 @@ mod tests {
             },
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn k180_cup_memory_mode_ipc_get_set_va_tu_choi_payload_loi() {
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+
+        // Mặc định fail-closed về guest
+        let initial = handle_verb("get_memory_mode", json!({}))
+            .await
+            .expect("cup:get_memory_mode thành công");
+        assert_eq!(initial["mode"], json!("guest"));
+        assert_eq!(initial["ttlMinutes"], json!(null));
+        assert_eq!(initial["expiresAtMs"], json!(null));
+        assert_eq!(initial["remainingSecs"], json!(null));
+
+        // Bật chế độ chủ máy 30 phút (camelCase)
+        let owner_30 = handle_verb(
+            "set_memory_mode",
+            json!({ "mode": "owner", "ttlMinutes": 30 }),
+        )
+        .await
+        .expect("cup:set_memory_mode owner 30m");
+        assert_eq!(owner_30["mode"], json!("owner"));
+        assert_eq!(owner_30["ttlMinutes"], json!(30));
+        assert!(owner_30["expiresAtMs"].as_i64().is_some());
+        assert!(owner_30["remainingSecs"].as_u64().unwrap_or(0) >= 1795);
+
+        // Chuyển sang chủ máy tới khi ngắt kết nối (ttlMinutes: null) và kiểm tra hoàn về guest khi ngắt
+        let owner_sess = handle_verb(
+            "set_memory_mode",
+            json!({ "mode": "owner", "ttlMinutes": null }),
+        )
+        .await
+        .expect("cup:set_memory_mode owner session");
+        assert_eq!(owner_sess["mode"], json!("owner"));
+        assert_eq!(owner_sess["ttlMinutes"], json!(null));
+        assert!(crate::commands::config::revert_cup_session_owner_mode_on_disconnect());
+        let after_disc = handle_verb("get_memory_mode", json!({})).await.unwrap();
+        assert_eq!(after_disc["mode"], json!("guest"));
+
+        // Chuyển về guest tường minh
+        let guest = handle_verb(
+            "set_memory_mode",
+            json!({ "mode": "guest", "ttlMinutes": null }),
+        )
+        .await
+        .expect("cup:set_memory_mode guest");
+        assert_eq!(guest["mode"], json!("guest"));
+
+        // Từ chối payload không hợp lệ
+        for bad in [
+            json!({}),
+            json!({ "mode": "root" }),
+            json!({ "mode": "owner", "ttlMinutes": 0 }),
+            json!({ "mode": "owner", "ttlMinutes": -5 }),
+            json!({ "mode": "owner", "ttlMinutes": "30" }),
+            json!({ "mode": "owner", "ttlMinutes": 99999 }),
+        ] {
+            assert!(
+                handle_verb("set_memory_mode", bad.clone()).await.is_err(),
+                "phải từ chối payload không hợp lệ: {bad}"
+            );
+        }
+
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
     }
 }
