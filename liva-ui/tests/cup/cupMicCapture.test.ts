@@ -122,4 +122,96 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     expect(disconnectProc).toHaveBeenCalledTimes(1);
     expect(closeCtx).toHaveBeenCalledTimes(1);
   });
+
+  it('createCupMicCapture tắt echoCancellation trình duyệt khi bridge quảng bá hardware_aec và giữ nguyên khi không rõ (K132)', async () => {
+    const getUserMedia = vi.fn().mockResolvedValue({
+      getTracks: () => [{ stop: vi.fn() }],
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        return {
+          sampleRate: 16_000,
+          state: 'running',
+          resume: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn().mockResolvedValue(undefined),
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+          createScriptProcessor: vi.fn(() => ({
+            onaudioprocess: null,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+          createGain: vi.fn(() => ({
+            gain: { value: 1 },
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+        };
+      }),
+    );
+
+    // 1. Không truyền hardwareAec → giữ hành vi cũ (echoCancellation: true)
+    const capDefault = createCupMicCapture({ onSamples: vi.fn() });
+    expect(await capDefault.start()).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    capDefault.stop();
+
+    // 2. Getter động đổi trạng thái giữa các lượt start(): null → có hardware_aec → tắt hardware_aec
+    let currentStatus: { hardware_aec?: boolean; capabilities?: string[] } | null = null;
+    const capDynamic = createCupMicCapture({
+      onSamples: vi.fn(),
+      hardwareAec: () => currentStatus,
+    });
+
+    expect(await capDynamic.start()).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    capDynamic.stop();
+
+    currentStatus = { capabilities: ['audio_s16le', 'hardware_aec'] };
+    expect(await capDynamic.start()).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(3, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    capDynamic.stop();
+
+    currentStatus = { hardware_aec: false, capabilities: ['audio_s16le', 'hardware_aec'] };
+    expect(await capDynamic.start()).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(4, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    capDynamic.stop();
+  });
 });
