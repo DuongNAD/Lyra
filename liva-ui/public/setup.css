@@ -34,7 +34,7 @@ button {
 }
 button.phu { background: #2a2e34; color: #c7ccd1; }
 button[disabled] { opacity: .5; cursor: default; }
-.hang { display: flex; gap: 10px; margin-top: 18px; align-items: center; }
+.hang { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; align-items: center; }
 pre {
   background: #1b1e23; padding: 10px 12px; border-radius: 7px;
   font-size: 12px; color: #b6bcc2; white-space: pre-wrap; word-break: break-all;
@@ -103,4 +103,13 @@ button.huy {
 .tiendo-tocdo {
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
+}
+.thongbao-thumuc {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: rgba(74, 158, 255, 0.12);
+  border: 1px solid rgba(74, 158, 255, 0.35);
+  color: #cfe4ff;
+  font-size: 13px;
 }

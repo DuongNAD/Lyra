@@ -1,7 +1,7 @@
 ---
 title: "Đề xuất cho harness LLM và system prompt"
-updated: 2026-12-01
-commit: 84dac6a0
+updated: 2026-12-13
+commit: 7f557616
 status: living
 covers:
   - liva-native-core/src/llm/prompt/persona.rs
@@ -42,7 +42,7 @@ Mỗi mục dưới đây được đối chiếu với code ở `445e30ca` (ghi
 - Bằng chứng: `liva-native-core/src/boot.rs#build_app_state` (`LIVA_LLM_N_CTX` mặc định 4096) và `liva-native-core/src/llm/engine.rs#RESERVE_FOR_COMPLETION` = 512 cho tối đa 3583 token prompt. Persona ghi nhận 2 239 token (comment, chưa đo lại) chiếm khoảng hai phần ba; phần còn lại khoảng 1 344 token (phép trừ hai số trên, ước tính) phải chứa tới 20 tin lịch sử (`max_history_messages`), top-3 ký ức, và ở đường chat thêm lược đồ 11 công cụ. Trên đường thoại ký ức là P0 nên khi chật thì chỉ lịch sử bị mất, và trước N10e (`f58957f3`) `dropped_slice_ids` không được log nên việc mất này im lặng (nay dòng `llm turn` có `dropped_slice_ids` và `n_ctx`; điểm (a) bên dưới đã làm).
 - Đề xuất, rủi ro thấp theo thứ tự: (a) log `dropped_slice_ids` và `prompt_tokens` ở mức `info`/`debug` khi cắt, để có số đo thật; (b) làm vấn đề 1 và 2 để giải phóng token; (c) cho ký ức đường thoại mang ưu tiên P3 như đường chat để hai đường nhất quán; (d) sau khi có số đo mới cân nhắc nâng mặc định `n_ctx` (ảnh hưởng RAM KV và thời gian prefill lượt nguội, cần đo trên máy beta).
 
-**Phát hiện thêm (chưa trong danh sách ban đầu):** `dropped_slice_ids` không được đọc (harness, mục 5); cờ huỷ toàn cục bị `reset_cancel` ở đầu lượt (harness, mục 9; đã sửa ở N11, `92850962`, xem thiết kế B); checkpoint giữ persona cũ (harness, mục 8); đường chat gõ chữ phân loại độ khó mà không dùng embedder (mục 2.1 dưới đây).
+**Phát hiện thêm (chưa trong danh sách ban đầu):** `dropped_slice_ids` không được đọc (harness, mục 5); cờ huỷ toàn cục bị `reset_cancel` ở đầu lượt (harness, mục 9; đã sửa ở N11, `92850962`, xem thiết kế B); checkpoint giữ persona cũ (harness, mục 8); đường chat gõ chữ phân loại độ khó mà không dùng embedder (đã khắc phục ở N2-T2, `26525098`, xem mục 2.1 dưới đây).
 
 ## 2. Thiết kế: định tuyến lát prompt theo từng lượt
 
@@ -59,7 +59,7 @@ Mục tiêu: mỗi lượt chỉ nạp những lát prompt mà lượt đó cầ
   3. Còn lại thì dùng heuristic.
 
   Kết quả hiện chỉ quyết định hai việc: có tráo router ↔ expert không (`liva-native-core/src/llm/engine.rs#maybe_auto_swap_blocking`, mặc định tắt từ U14a, `1b9c94fc`; bật bằng `LIVA_ENABLE_EXPERT_AUTOSWAP`) và cờ `goi_y_expert`. Nó không đổi nội dung prompt.
-- **Đường chat gõ chữ không dùng embedder khi phân loại.** `liva-native-core/src/lib.rs#handle_chat_completion_scoped` gọi `phan_loai_do_kho`, tức không truyền embedder. Vì vậy đường này luôn chỉ chạy heuristic, kể cả khi `state.embedder` đã nạp. Đường thoại thì có truyền (`liva-native-core/src/agent/graph/pipeline.rs`). Cách sửa: gọi `phan_loai_do_kho_with_embedder` với `state.embedder`, giống đường thoại.
+- **Đường chat gõ chữ đã dùng embedder khi phân loại (đã khắc phục ở N2-T2, `26525098`).** Trước đây `liva-native-core/src/lib.rs#handle_chat_completion_scoped` chỉ gọi `phan_loai_do_kho` (không truyền embedder, luôn chạy heuristic); từ `26525098`, hàm gọi `liva-native-core/src/lib.rs#phan_loai_do_kho_chat` chuyển tiếp sang `liva-native-core/src/agent/graph/complexity.rs#phan_loai_do_kho_with_embedder` với `state.embedder`, thống nhất với đường thoại (`liva-native-core/src/agent/graph/pipeline.rs`).
 - Embedding của câu hỏi có cache theo văn bản (`liva-native-core/src/llm/embedder.rs#EmbeddingEngine::embed_query`, tối đa 4096 mục). RAG và phân loại độ khó embed cùng một câu, nên lần gọi thứ hai lấy từ cache, không chạy lại model.
 - Mọi tầng dùng embedder đều cần file `models/embedding/` (harness, mục 4). Thiếu file thì tầng tâm mỏ neo và RAG cùng tắt.
 
@@ -143,7 +143,7 @@ Thứ tự làm, việc rủi ro thấp trước:
 
 1. Log `dropped_slice_ids` và `prompt_tokens` (vấn đề 4a).
 2. Bọc lát công cụ theo `LIVA_TOOL_CALLING` (vấn đề 2).
-3. Cho đường chat gõ chữ dùng embedder khi phân loại (mục 2.1).
+3. Cho đường chat gõ chữ dùng embedder khi phân loại (mục 2.1) — **đã làm ở N2-T2 (`26525098`)**.
 4. Dựng bộ câu có nhãn, rồi làm tầng 1 cho hai câu hỏi công cụ và ký ức.
 5. Chỉ sau đó mới thử Laya.
 
@@ -172,8 +172,8 @@ Bối cảnh khác nhau cần nhớ khi mượn: `dsh` là agent nhiều bước
 | Giới hạn cứng (bước, token, thời gian) | Ngân sách prompt `ContextTokenBudget` đo bằng tokenizer thật; một lần chọn công cụ mỗi lượt nên không có vòng lặp nhiều bước | Không có trần số bước (vòng lặp chạy tới khi một bước không còn lời gọi công cụ, chủ ý); timeout theo từng công cụ; kết thúc lượt mang lý do `max-tokens` | Không có trần token sinh cho văn bản (harness, hạn chế 10) → thiết kế E |
 | Ép cấu trúc đầu ra | Hợp đồng hai dòng `TOOL:`/`ARGS:` và bộ parse khoan dung `liva-native-core/src/llm/tool_calling.rs#parse_selection` | Kiểm tham số theo schema trước khi chạy công cụ, lỗi trả lại cho model như kết quả sửa được (`INVALID_ARGS`) | Đã khắc phục ở N12 (`41b48ca4`): bộ chọn công cụ dùng grammar (thiết kế C); chưa đo trên model thật |
 | Tách điều phối và worker | Không áp dụng: một lượt, một engine | Agent con có vòng đời và quyền sở hữu riêng | Không cần |
-| Nạp công cụ theo nhu cầu | Bộ chọn công cụ xếp hạng bằng embedder (`DEFAULT_TOP_K`); nhưng đường chat luôn chèn lược đồ 11 công cụ dù không chạy công cụ nào (hạn chế 2) | Lược đồ công cụ dựng cùng một lượt ghép prompt, nên lọc công cụ chỉ là sửa bản ghép đó | Bỏ lát lược đồ ở đường chat → thiết kế A |
-| Tách trạng thái khỏi lịch sử | Checkpoint hội thoại thoại; ký ức dài hạn trong SQLite | Mọi thứ model thấy đều được ghi bền; request là hàm thuần của sổ sự kiện | Không có sổ sự kiện theo lượt → thiết kế D |
+| Nạp công cụ theo nhu cầu | Bộ chọn công cụ xếp hạng bằng embedder (`DEFAULT_TOP_K`); đường chat chỉ chèn lược đồ khi bật tool-calling từ N10b (`607aee20`) | Lược đồ công cụ dựng cùng một lượt ghép prompt, nên lọc công cụ chỉ là sửa bản ghép đó | Đã bỏ lát lược đồ mặc định ở đường chat (N10b, thiết kế A) |
+| Tách trạng thái khỏi lịch sử | Checkpoint hội thoại thoại; ký ức dài hạn trong SQLite; từ N13a–N13f đã có bảng `turn_ledger` và `turn_events` (migration 15, `f5a00a85`) | Mọi thứ model thấy đều được ghi bền; request là hàm thuần của sổ sự kiện | Đã làm phần chính (N13a–N13f); phần đuôi (một số cột trống của đường chữ/thoại) → thiết kế D |
 | Nén ngữ cảnh | Cắt lịch sử cũ nhất theo nhóm nguyên tử | Đo áp lực sau mỗi lần gọi; cắt bớt kết quả công cụ quá dài trước, chỉ tóm tắt khi vẫn còn quá ngưỡng; mặc định `headroomTokens` 65 536 | Mặc định của `dsh` vô nghĩa với 4096 token; với Lyra ưu tiên cắt theo cửa sổ hơn là để model tóm tắt (tốn thêm một lần sinh) |
 | Thứ tự prompt thân thiện KV-cache | Warm-up persona sau mỗi lần nạp model; engine dùng lại tiền tố token chung | Phần đầu prompt cố định; ngữ cảnh động (giờ, chính sách) thêm vào **cuối** lịch sử và chỉ khi nội dung đổi; không bao giờ viết lại token đã gửi | Ký ức đứng trước lịch sử (hạn chế 8) → thiết kế A, đã làm ở cả hai đường (N10b/N10d, N10c); bộ chọn công cụ đè tiền tố (hạn chế 9) đã sửa ở N12 (thiết kế C) |
 | Cô lập thực thi | JobObject cho tiến trình con, chế độ quyền CUA, công tắc ngắt Esc | Sandbox và thư mục làm việc theo phiên | Không thuộc phạm vi mục này |
@@ -198,14 +198,14 @@ Nghiệm thu: test dựng prompt cho lượt N và N+1 của cùng hội thoại
 
 ### 3.4 Thiết kế B — huỷ theo lượt và lý do kết thúc lượt
 
-**Trạng thái: [OK] cho đường chat — đã hiện thực ở N11 (`92850962`).** Đã có: vé huỷ tăng dần cấp ngay khi nhận request (`liva-native-core/src/llm/engine.rs#issue_turn_ticket`, `liva-native-core/src/lib.rs#handle_chat_completion_scoped`), `request_cancel()` huỷ mọi vé đã cấp, `is_cancel_requested()` so vé của lượt đang giữ engine, `reset_cancel` đã bỏ; lượt bị huỷ ghi `aborted` ở `turn_ledger` và ở `turn_telemetry` (`outcome = "aborted"`, không `err_kind`); `test_llm_cancel_sets_atomic_flag` được viết lại theo ngữ nghĩa mới. Lệch so với thiết kế: lý do kết thúc đã có đủ `completed`/`aborted`/`error`/`max_tokens`/`interrupted` trong `turn_ledger` nhưng `aborted` không mang nhãn nguyên nhân (harness, hạn chế 18); đường thoại chưa dùng vé (vẫn epoch `session_id`); phần đã nói khi bị ngắt lời: lõi đã có (N23 `7532132d`, nối tracker N23b `4b3a10ed`) nhưng chưa có đường production nào đưa `OP_ACK_PLAYING` của client vào lõi, nên chưa hoạt động ở bản chạy thật (harness, hạn chế 17). Ngưỡng ngắt lời cũng đã có (N24 `ca15e598`, mặc định 300 ms, chưa đo; harness, hạn chế 16). Chưa chạy trên máy có model.
+**Trạng thái: [OK] cho đường chat — đã hiện thực ở N11 (`92850962`).** Đã có: vé huỷ tăng dần cấp ngay khi nhận request (`liva-native-core/src/llm/engine.rs#issue_turn_ticket`, `liva-native-core/src/lib.rs#handle_chat_completion_scoped`), `request_cancel()` huỷ mọi vé đã cấp, `is_cancel_requested()` so vé của lượt đang giữ engine, `reset_cancel` đã bỏ; lượt bị huỷ ghi `aborted` ở `turn_ledger` và ở `turn_telemetry` (`outcome = "aborted"`, không `err_kind`); `test_llm_cancel_sets_atomic_flag` được viết lại theo ngữ nghĩa mới. Lệch so với thiết kế: lý do kết thúc đã có đủ `completed`/`aborted`/`error`/`max_tokens`/`interrupted` trong `turn_ledger` nhưng `aborted` không mang nhãn nguyên nhân (harness, hạn chế 18); đường thoại chưa dùng vé (vẫn epoch `session_id`); phần đã nói khi bị ngắt lời: lõi và đường `ACK_PLAYING` thật đã được nối (N23 `7532132d`, N23b `4b3a10ed`, widget `voice:ack_playing` N23c `4faa0a5c`, Body Link Cốc `d9a3cbe7`, đồng bộ checkpoint và `turn_ledger` khi ngắt lời hậu-LLM `8d6ed220`, giữ `SpokenTracker` cho ACK trễ từ Cốc `0b464947`). Ngưỡng ngắt lời cũng đã có (N24 `ca15e598`, mặc định 300 ms, chưa đo; harness, hạn chế 16). Chưa chạy trên máy có model.
 
 Theo hướng của `dsh`: một tín hiệu huỷ cho mỗi lượt, tạo **trước khi** lượt chờ khoá engine.
 
 - Mỗi lượt lấy một số thứ tự tăng dần ngay khi nhận request (trước `blocking_lock`). Lệnh `llm:cancel` (`liva-native-core/src/commands/llm.rs#cancel`) huỷ mọi lượt có số thứ tự nhỏ hơn hoặc bằng số đã cấp gần nhất, kể cả lượt đang xếp hàng. Lượt cấp số sau lệnh huỷ không bị ảnh hưởng, nên không cần `reset_cancel()` ở `liva-native-core/src/llm/engine.rs#GeneratingGuard::enter` nữa — đó chính là chỗ làm mất lệnh huỷ đến sớm (harness, hạn chế 5).
 - Giữ chữ ký `request_cancel()` / `is_cancel_requested()` để không phải sửa mọi chỗ gọi; `is_cancel_requested()` so số của lượt đang giữ engine với mốc huỷ. `GeneratingGuard` lồng nhau (các hàm `generate_budgeted_*` gọi `generate_completion`) dùng chung số của lượt ngoài.
 - **Lý do kết thúc lượt** là một tập đóng, lấy theo `dsh`: `completed`, `aborted`, `error`, `max_tokens`, `interrupted`. Huỷ không còn là `Err` chung: telemetry ghi `aborted` và không lẫn với lỗi thật (harness, hạn chế 11).
-- **Phần đã nói khi bị ngắt lời**: `dsh` lưu phần văn bản đã giao cho người dùng thành tin trợ lý có cờ `interrupted`. Với Lyra, "đã giao" là phần đã gửi sang TTS; lưu phần đó (có cờ) giúp câu hỏi kiểu "bạn đang nói gì dở?" có ngữ cảnh. Không đưa lỗi hay vết ngăn xếp vào ngữ cảnh model.
+- **Phần đã nói khi bị ngắt lời** *(đã hiện thực ở N23/N23b/N23c và đồng bộ checkpoint + `turn_ledger` ở `8d6ed220`, `0b464947`)*: `dsh` lưu phần văn bản đã giao cho người dùng thành tin trợ lý có cờ `interrupted`. Với Lyra, "đã giao" là phần đã gửi sang TTS; lưu phần đó (có cờ) giúp câu hỏi kiểu "bạn đang nói gì dở?" có ngữ cảnh. Không đưa lỗi hay vết ngăn xếp vào ngữ cảnh model.
 
 Nghiệm thu: test huỷ trong lúc lượt còn chờ khoá thì lượt đó kết thúc `aborted` ngay khi vào engine; huỷ lúc rảnh không ảnh hưởng lượt kế tiếp; test hiện có `test_llm_cancel_sets_atomic_flag` vẫn qua hoặc được viết lại theo ngữ nghĩa mới; telemetry của lượt bị ngắt lời ghi `aborted`.
 

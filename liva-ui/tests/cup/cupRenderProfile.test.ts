@@ -3,11 +3,16 @@ import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeMinFrameIntervalMs,
+  CUP_PI_ALLOWED_RENDER_SCALES,
   CUP_PI_MAX_FPS,
   CUP_PI_MAX_RENDER_SCALE,
+  CUP_RENDER_AA_META_NAME,
   CUP_RENDER_PROFILE_META_NAME,
+  CUP_RENDER_SCALE_META_NAME,
   DEFAULT_AVATAR_RENDER_PROFILE,
   getAvatarRenderProfile,
+  parseCupPiAntialias,
+  parseCupPiRenderScale,
   parseCupRenderProfileName,
   PI_AVATAR_RENDER_PROFILE,
   resolveCupRenderProfile,
@@ -46,6 +51,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(pi.maxFps).toBe(CUP_PI_MAX_FPS);
     expect(pi.maxFps).toBe(30);
     expect(pi.antialias).toBe(false);
+    expect(pi.fxaa).toBe(false);
     expect(pi.contactShadow).toBe(false);
     expect(pi.maxPhysicsSubsteps).toBe(1);
     expect(pi.boundsPolling).toBe(false);
@@ -60,6 +66,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(def.maxRenderScale).toBeNull();
     expect(def.maxFps).toBeNull();
     expect(def.antialias).toBe(true);
+    expect(def.fxaa).toBe(false);
     expect(def.contactShadow).toBe(true);
     expect(def.maxPhysicsSubsteps).toBe(2);
     expect(def.boundsPolling).toBe(true);
@@ -100,6 +107,122 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(resolveCupRenderProfile({ search: '', metaContent: '' })).toEqual(
       DEFAULT_AVATAR_RENDER_PROFILE
     );
+  });
+
+  it('K202: hồ sơ pi nhận ?aa=off|msaa và ?scale=0.75|0.85|1 (giá trị lạ giữ mặc định, không đổi desktop)', () => {
+    // Mặc định pi vẫn giữ nguyên off (antialias=false) + scale=0.75
+    expect(resolveCupRenderProfile({ search: '?profile=pi', metaContent: '' })).toEqual(
+      PI_AVATAR_RENDER_PROFILE
+    );
+
+    // Bật MSAA và nâng scale trên hồ sơ pi
+    const msaaDefaultScale = resolveCupRenderProfile({
+      search: '?profile=pi&aa=msaa',
+      metaContent: '',
+    });
+    expect(msaaDefaultScale.profile).toBe('pi');
+    expect(msaaDefaultScale.antialias).toBe(true);
+    expect(msaaDefaultScale.maxRenderScale).toBe(0.75);
+    expect(msaaDefaultScale.maxFps).toBe(CUP_PI_MAX_FPS);
+    expect(msaaDefaultScale.contactShadow).toBe(false);
+
+    const msaaScale85 = resolveCupRenderProfile({
+      search: '?profile=pi&aa=MSAA&scale=0.85',
+      metaContent: '',
+    });
+    expect(msaaScale85.antialias).toBe(true);
+    expect(msaaScale85.maxRenderScale).toBe(0.85);
+
+    const offScale1 = resolveCupRenderProfile({
+      search: '?profile=pi&aa=off&scale=1.0',
+      metaContent: '',
+    });
+    expect(offScale1.antialias).toBe(false);
+    expect(offScale1.maxRenderScale).toBe(1);
+
+    // Bật hậu kỳ FXAA trên hồ sơ pi (K202 Phần 2: antialias WebGL tắt, fxaa bật)
+    const fxaaScale85 = resolveCupRenderProfile({
+      search: '?profile=pi&aa=fxaa&scale=0.85',
+      metaContent: '',
+    });
+    expect(fxaaScale85.profile).toBe('pi');
+    expect(fxaaScale85.antialias).toBe(false);
+    expect(fxaaScale85.fxaa).toBe(true);
+    expect(fxaaScale85.maxRenderScale).toBe(0.85);
+    expect(fxaaScale85.maxFps).toBe(CUP_PI_MAX_FPS);
+
+    // Giá trị lạ -> rơi về mặc định (antialias=false, fxaa=false, maxRenderScale=0.75)
+    for (const badSearch of [
+      '?profile=pi&aa=smaa&scale=2',
+      '?profile=pi&aa=4x&scale=0.5',
+      '?profile=pi&aa=&scale=abc',
+      '?profile=pi&aa=true&scale=-1',
+      '?profile=pi&aa=on&scale=NaN',
+    ]) {
+      const cfg = resolveCupRenderProfile({ search: badSearch, metaContent: '' });
+      expect(cfg).toEqual(PI_AVATAR_RENDER_PROFILE);
+    }
+
+    // Hồ sơ default (desktop) không bị ảnh hưởng bởi ?aa=off hay ?scale=0.75
+    expect(
+      resolveCupRenderProfile({ search: '?aa=off&scale=0.75', metaContent: '' })
+    ).toEqual(DEFAULT_AVATAR_RENDER_PROFILE);
+  });
+
+  it('K202: parseCupPiAntialias, parseCupPiRenderScale và đọc <meta> liva-cup-aa / liva-cup-scale (query thắng meta)', () => {
+    expect(CUP_PI_ALLOWED_RENDER_SCALES).toEqual([0.75, 0.85, 1]);
+    expect(parseCupPiAntialias('off')).toBe('off');
+    expect(parseCupPiAntialias('  MSAA ')).toBe('msaa');
+    expect(parseCupPiAntialias('  FxAa ')).toBe('fxaa');
+    expect(parseCupPiAntialias('smaa')).toBeNull();
+    expect(parseCupPiAntialias('')).toBeNull();
+    expect(parseCupPiAntialias(null)).toBeNull();
+    expect(parseCupPiAntialias(undefined)).toBeNull();
+
+    expect(parseCupPiRenderScale('0.75')).toBe(0.75);
+    expect(parseCupPiRenderScale(' 0.85 ')).toBe(0.85);
+    expect(parseCupPiRenderScale('1')).toBe(1);
+    expect(parseCupPiRenderScale('1.0')).toBe(1);
+    expect(parseCupPiRenderScale('0.5')).toBeNull();
+    expect(parseCupPiRenderScale('2')).toBeNull();
+    expect(parseCupPiRenderScale('1e0')).toBeNull();
+    expect(parseCupPiRenderScale('0x1')).toBeNull();
+    expect(parseCupPiRenderScale('abc')).toBeNull();
+    expect(parseCupPiRenderScale(null)).toBeNull();
+
+    // Đọc từ thẻ <meta> trong DOM khi URL không truyền query
+    const doc = document.implementation.createHTMLDocument('cup');
+    const mProfile = doc.createElement('meta');
+    mProfile.setAttribute('name', CUP_RENDER_PROFILE_META_NAME);
+    mProfile.setAttribute('content', 'pi');
+    const mAa = doc.createElement('meta');
+    mAa.setAttribute('name', CUP_RENDER_AA_META_NAME);
+    mAa.setAttribute('content', 'msaa');
+    const mScale = doc.createElement('meta');
+    mScale.setAttribute('name', CUP_RENDER_SCALE_META_NAME);
+    mScale.setAttribute('content', '0.85');
+    doc.head.append(mProfile, mAa, mScale);
+
+    const fromMeta = resolveCupRenderProfile({ search: '', doc });
+    expect(fromMeta.profile).toBe('pi');
+    expect(fromMeta.antialias).toBe(true);
+    expect(fromMeta.maxRenderScale).toBe(0.85);
+
+    // Query ?aa=off&scale=1 thắng <meta>
+    const queryWins = resolveCupRenderProfile({ search: '?aa=off&scale=1', doc });
+    expect(queryWins.antialias).toBe(false);
+    expect(queryWins.maxRenderScale).toBe(1);
+
+    // Đọc <meta name="liva-cup-aa" content="fxaa">
+    mAa.setAttribute('content', 'fxaa');
+    const fxaaMeta = resolveCupRenderProfile({ search: '', doc });
+    expect(fxaaMeta.antialias).toBe(false);
+    expect(fxaaMeta.fxaa).toBe(true);
+    expect(fxaaMeta.maxRenderScale).toBe(0.85);
+
+    // Query truyền giá trị lạ vẫn rơi về mặc định (không mù quáng lấy meta cũ)
+    const badQueryFallsBack = resolveCupRenderProfile({ search: '?aa=invalid&scale=9', doc });
+    expect(badQueryFallsBack).toBe(PI_AVATAR_RENDER_PROFILE);
   });
 });
 
@@ -303,6 +426,23 @@ describe('CupApp.vue — áp hồ sơ pi từ ?profile=pi và giữ mặc địn
     expect(stage.attributes('data-render-profile')).toBe('default');
     expect(stage.classes()).not.toContain('cup-stage--pi');
     expect(capturedRenderProfile).toEqual(DEFAULT_AVATAR_RENDER_PROFILE);
+    wrapper.unmount();
+  });
+
+  it('K202: khi mở /cup.html?profile=pi&aa=msaa&scale=0.85 → truyền antialias=true & maxRenderScale=0.85 xuống VRMEngine', () => {
+    window.history.replaceState({}, '', '/cup.html?profile=pi&aa=msaa&scale=0.85');
+    const transport = new MockCupTransport();
+    const wrapper = mount(CupApp, {
+      props: { transport },
+      global: { stubs: { VRMEngine: VRMEngineProbeStub } },
+    });
+
+    const stage = wrapper.find('[data-testid="cup-stage"]');
+    expect(stage.attributes('data-render-profile')).toBe('pi');
+    expect(stage.classes()).toContain('cup-stage--pi');
+    expect(capturedRenderProfile?.antialias).toBe(true);
+    expect(capturedRenderProfile?.maxRenderScale).toBe(0.85);
+    expect(capturedRenderProfile?.maxFps).toBe(CUP_PI_MAX_FPS);
     wrapper.unmount();
   });
 });

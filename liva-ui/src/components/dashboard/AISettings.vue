@@ -94,6 +94,26 @@ const applyPickedModelPath = (target: PickerTarget, fullPath: string) => {
   }
 };
 
+const openModelsDirPicker = async () => {
+  try {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const selected = await open({
+      multiple: false,
+      directory: true,
+      title: t('ai_pick_models_dir_dialog_title'),
+    });
+    if (!selected) return;
+
+    const dirPath = Array.isArray(selected) ? selected[0] : selected;
+    if (typeof dirPath === 'string' && dirPath.trim()) {
+      localModelsDir.value = dirPath.trim();
+    }
+  } catch (e) {
+    logger.debug('[AISettings]', 'Native directory picker unavailable', e);
+    toast.info(t('ai_pick_models_dir_unavailable'));
+  }
+};
+
 const openModelPicker = async (target: PickerTarget) => {
   currentPickerTarget = target;
   try {
@@ -250,7 +270,17 @@ onMounted(() => {
 
       <div class="form-group">
         <label class="form-label" for="local-models-dir">{{ t('ai_models_dir') }}</label>
-        <input id="local-models-dir" v-model="localModelsDir" class="input" placeholder="E:\AI_Models" />
+        <div class="input-with-btn">
+          <input id="local-models-dir" v-model="localModelsDir" class="input" placeholder="E:\AI_Models" />
+          <button
+            type="button"
+            class="btn btn-secondary"
+            data-testid="local-models-dir-picker-btn"
+            @click="openModelsDirPicker"
+            :title="t('ai_pick_models_dir')"
+            :aria-label="t('a11y_pick_models_dir')"
+          >📂</button>
+        </div>
       </div>
 
       <div class="grid-2">

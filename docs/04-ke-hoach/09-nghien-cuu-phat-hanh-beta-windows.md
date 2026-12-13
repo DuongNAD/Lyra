@@ -2,6 +2,7 @@
 title: "Nghiên cứu: danh mục kiểm phát hành bản Beta trên Windows"
 updated: 2026-12-02
 commit: bdf30538
+stale-ok: eef617b4
 status: living
 covers:
   - liva-desktop/src-tauri/tauri.conf.json

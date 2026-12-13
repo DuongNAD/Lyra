@@ -13,7 +13,7 @@ async fn test_emergency_halt_latency_and_action_blocking() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x1000,
-        pid: 500,
+        pid: crate::safe_mock_pid(500),
         title: "Test Window".into(),
         class_name: "TestClass".into(),
         process_name: Some("test.exe".into()),
@@ -60,7 +60,7 @@ async fn test_emergency_halt_reset() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x2000,
-        pid: 600,
+        pid: crate::safe_mock_pid(600),
         title: "Test Window 2".into(),
         class_name: "TestClass2".into(),
         process_name: Some("test2.exe".into()),
@@ -173,7 +173,7 @@ async fn test_mid_flight_typing_cancellation_latency() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x1000,
-        pid: 500,
+        pid: crate::safe_mock_pid(500),
         title: "Test Window".into(),
         class_name: "TestClass".into(),
         process_name: Some("test.exe".into()),
@@ -248,7 +248,7 @@ async fn test_mid_flight_driver_abort_via_engine_select_guard() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x3000,
-        pid: 700,
+        pid: crate::safe_mock_pid(700),
         title: "Test Select Window".into(),
         class_name: "TestClass3".into(),
         process_name: Some("test3.exe".into()),
@@ -304,25 +304,26 @@ fn test_kill_switch_poller_drops_cleanly_without_arc_cycle() {
     let controller = KillSwitchController::new(config);
     assert!(controller.get_status().is_poller_active);
 
-    // Strong count must be exactly 1 (held by caller), weak count must be 1 (held by poller thread)
-    assert_eq!(
+    // Chờ có điều kiện ra khỏi cửa sổ thoáng qua khi luồng poller tạm gọi `weak_self.upgrade()`.
+    // Nếu poller giữ strong Arc (Arc cycle) thì điều kiện này sẽ không bao giờ đạt trong 2 giây.
+    let counts_settled = crate::wait_until(Duration::from_secs(2), || {
+        Arc::strong_count(&controller) == 1 && Arc::weak_count(&controller) == 1
+    });
+    assert!(
+        counts_settled,
+        "Poller thread must NOT hold a persistent strong Arc (strong={}, weak={})",
         Arc::strong_count(&controller),
-        1,
-        "Poller thread must NOT hold a strong Arc reference"
-    );
-    assert_eq!(
-        Arc::weak_count(&controller),
-        1,
-        "Poller thread must hold a Weak reference"
+        Arc::weak_count(&controller)
     );
 
     let weak_ref = Arc::downgrade(&controller);
     // Dropping controller must trigger Drop::drop and terminate the poller thread cleanly
     drop(controller);
 
-    // Verify controller was dropped and cannot be upgraded
+    // Nếu drop xảy ra đúng lúc luồng poller đang tạm upgrade(), chờ có điều kiện luồng poller
+    // giải phóng bản sao tạm; nếu có Arc cycle thì sẽ hết hạn và báo lỗi.
     assert!(
-        weak_ref.upgrade().is_none(),
+        crate::wait_until(Duration::from_secs(2), || weak_ref.upgrade().is_none()),
         "Controller must be completely dropped and deallocated"
     );
 }
@@ -332,7 +333,7 @@ async fn test_foreground_click_resting_cursor_no_false_positive() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x2000,
-        pid: 2000,
+        pid: crate::safe_mock_pid(2000),
         title: "Calculator".into(),
         class_name: "CalcFrame".into(),
         process_name: Some("calc.exe".into()),

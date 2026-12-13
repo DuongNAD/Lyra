@@ -88,23 +88,48 @@ fn test_end_to_end_semantic_consolidation_populates_l3_nodes_and_edges() {
         "Expected at least 5 nodes, found {node_count}"
     );
 
+    let alice_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Alice");
+    let bob_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Bob");
+    let google_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Google");
+    let works_at_r3 = liva_native_core::db::l3_crypto::l3_relation_key(&crypto, "works_at");
+    let friend_of_r3 = liva_native_core::db::l3_crypto::l3_relation_key(&crypto, "friend_of");
+
     let alice_exists: bool = conn
         .query_row(
-            "SELECT count(*) FROM l3_nodes WHERE id = 'Alice'",
-            [],
+            "SELECT count(*) FROM l3_nodes WHERE id = ?1",
+            [&alice_id],
             |r| r.get::<_, i64>(0).map(|c| c > 0),
         )
         .expect("Alice exists");
-    assert!(alice_exists, "Node 'Alice' must exist in l3_nodes");
+    assert!(
+        alice_exists,
+        "Node 'Alice' must exist in l3_nodes (encrypted)"
+    );
 
     let google_exists: bool = conn
         .query_row(
-            "SELECT count(*) FROM l3_nodes WHERE id = 'Google'",
-            [],
+            "SELECT count(*) FROM l3_nodes WHERE id = ?1",
+            [&google_id],
             |r| r.get::<_, i64>(0).map(|c| c > 0),
         )
         .expect("Google exists");
-    assert!(google_exists, "Node 'Google' must exist in l3_nodes");
+    assert!(
+        google_exists,
+        "Node 'Google' must exist in l3_nodes (encrypted)"
+    );
+
+    // Ensure plaintext entity names are NOT stored raw on disk
+    let plain_count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM l3_nodes WHERE id IN ('Alice', 'Bob', 'Google')",
+            [],
+            |r| r.get(0),
+        )
+        .expect("check plaintext nodes");
+    assert_eq!(
+        plain_count, 0,
+        "Plaintext IDs must not be persisted on disk"
+    );
 
     // 3. Verify SQLite l3_edges contains extracted relationships
     let edge_count: i64 = conn
@@ -117,8 +142,8 @@ fn test_end_to_end_semantic_consolidation_populates_l3_nodes_and_edges() {
 
     let works_at_rel: bool = conn
         .query_row(
-            "SELECT count(*) FROM l3_edges WHERE source = 'Bob' AND target = 'Google' AND relation = 'works_at'",
-            [],
+            "SELECT count(*) FROM l3_edges WHERE source = ?1 AND target = ?2 AND relation = ?3",
+            rusqlite::params![&bob_id, &google_id, &works_at_r3],
             |r| r.get::<_, i64>(0).map(|c| c > 0),
         )
         .expect("Bob -> Google edge exists");
@@ -126,8 +151,8 @@ fn test_end_to_end_semantic_consolidation_populates_l3_nodes_and_edges() {
 
     let friend_of_rel: bool = conn
         .query_row(
-            "SELECT count(*) FROM l3_edges WHERE source = 'Alice' AND target = 'Bob' AND relation = 'friend_of'",
-            [],
+            "SELECT count(*) FROM l3_edges WHERE source = ?1 AND target = ?2 AND relation = ?3",
+            rusqlite::params![&alice_id, &bob_id, &friend_of_r3],
             |r| r.get::<_, i64>(0).map(|c| c > 0),
         )
         .expect("Alice -> Bob edge exists");
@@ -243,12 +268,14 @@ async fn test_async_consolidation_updates_in_memory_csr_cache() {
         );
 
         // Test seed matching on query
+        let eiffel_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Tháp Eiffel");
+        let paris_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Paris");
         let matched_seeds = graph.find_seed_nodes("Tháp Eiffel có ở đâu?", 3);
         assert!(
             !matched_seeds.is_empty(),
             "Expected seed matching for 'Tháp Eiffel'"
         );
-        assert!(matched_seeds.iter().any(|(id, _)| id == "Tháp Eiffel"));
+        assert!(matched_seeds.iter().any(|(id, _)| id == &eiffel_id));
 
         // Multi-hop retrieval on compiled CsrGraph
         let seed_refs: Vec<(&str, f32)> = matched_seeds
@@ -258,7 +285,7 @@ async fn test_async_consolidation_updates_in_memory_csr_cache() {
         let ppr = graph.personalized_pagerank_readonly(&seed_refs, 3, 0.85, 3);
         assert!(!ppr.is_empty());
         // Paris must be activated
-        assert!(ppr.iter().any(|(id, _)| id == "Paris"));
+        assert!(ppr.iter().any(|(id, _)| id == &paris_id));
     }
 }
 
@@ -306,17 +333,29 @@ async fn test_encrypted_conversation_turn_consolidation_populates_l3_graph() {
         "Decryption must succeed so triples can be extracted from encrypted turns"
     );
 
-    // Verify L3 nodes and edges were actually populated from the decrypted text
+    // Verify L3 nodes and edges were actually populated from the decrypted text (stored encrypted on disk)
     let conn = pool.writer.get().expect("writer connection");
+    let satoshi_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Satoshi Nakamoto");
     let satoshi_exists: bool = conn
         .query_row(
-            "SELECT count(*) FROM l3_nodes WHERE id = 'Satoshi Nakamoto'",
-            [],
+            "SELECT count(*) FROM l3_nodes WHERE id = ?1",
+            [&satoshi_id],
             |r| r.get::<_, i64>(0).map(|c| c > 0),
         )
         .expect("Satoshi exists");
     assert!(
         satoshi_exists,
         "Node 'Satoshi Nakamoto' must exist in l3_nodes"
+    );
+    let satoshi_plain: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM l3_nodes WHERE id = 'Satoshi Nakamoto'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("check plaintext Satoshi");
+    assert_eq!(
+        satoshi_plain, 0,
+        "Plaintext 'Satoshi Nakamoto' must not be written to l3_nodes.id"
     );
 }

@@ -521,10 +521,31 @@ impl CsrGraph {
     }
 
     /// Loads graph structure from SQLite `l3_nodes` and `l3_edges` tables.
+    ///
+    /// Đường đọc không có khoá: đọc nguyên vẹn bản ghi plaintext cũ và bỏ qua fail-closed
+    /// mọi bản ghi đã mã hoá (`k3:`/`r3:`/`v2:`). Khi có `EncryptionEngine`, dùng
+    /// [`CsrGraph::from_db_with_crypto`].
     pub fn from_db(conn: &Connection) -> Result<Self, rusqlite::Error> {
-        let mut graph = Self::new();
+        Self::from_db_with_crypto(conn, None)
+    }
 
-        // 1. Load nodes
+    /// Nạp đồ thị L3 từ SQLite có giải mã fail-closed và đọc song song bản ghi plaintext cũ
+    /// lẫn bản ghi mã hoá `k3:`/`r3:`/`v2:` (K170-1).
+    pub fn from_db_with_crypto(
+        conn: &Connection,
+        crypto: Option<&crate::crypto::EncryptionEngine>,
+    ) -> Result<Self, rusqlite::Error> {
+        use crate::db::l3_crypto::{
+            L3NodeDecode, L3RelationDecode, decrypt_l3_node, decrypt_l3_relation,
+            is_encrypted_node_id,
+        };
+        use std::collections::HashSet;
+
+        let mut graph = Self::new();
+        let mut locked_nodes: HashSet<String> = HashSet::new();
+        let mut locked_edges: usize = 0;
+
+        // 1. Nạp nút (fail-closed: nút Locked không vào RAM và không để cạnh tự dựng lại nút ma)
         let mut node_stmt = conn.prepare("SELECT id, label, properties FROM l3_nodes")?;
         let node_rows = node_stmt.query_map([], |row| {
             Ok((
@@ -535,29 +556,67 @@ impl CsrGraph {
         })?;
 
         for row in node_rows {
-            let (id, label, properties) = row?;
-            graph.add_node(id, label, properties);
+            let (id, raw_label, raw_properties) = row?;
+            match decrypt_l3_node(crypto, &id, &raw_label, &raw_properties) {
+                L3NodeDecode::Ok { label, properties } => {
+                    graph.add_node(id, label, properties);
+                }
+                L3NodeDecode::Locked { .. } => {
+                    locked_nodes.insert(id);
+                }
+            }
         }
 
-        // 2. Load active edges (obsolete = 0, valid_to IS NULL) kèm nhãn phạm vi (K51)
-        let mut edge_stmt = conn.prepare(
-            "SELECT source, target, relation, weight, owner_domain, category
+        // 2. Kiểm xem bảng `l3_edges` đã có cột `relation_enc` (migration v21) chưa
+        let has_relation_enc = {
+            let mut stmt = conn.prepare("PRAGMA table_info(l3_edges)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .any(|col| col == "relation_enc")
+        };
+
+        // 3. Nạp cạnh còn hiệu lực (obsolete = 0, valid_to IS NULL) kèm nhãn phạm vi (K51)
+        let edge_sql = if has_relation_enc {
+            "SELECT source, target, relation, relation_enc, weight, owner_domain, category
              FROM l3_edges
-             WHERE obsolete = 0 AND valid_to IS NULL",
-        )?;
+             WHERE obsolete = 0 AND valid_to IS NULL"
+        } else {
+            "SELECT source, target, relation, '', weight, owner_domain, category
+             FROM l3_edges
+             WHERE obsolete = 0 AND valid_to IS NULL"
+        };
+        let mut edge_stmt = conn.prepare(edge_sql)?;
         let edge_rows = edge_stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, f64>(3)? as f32,
-                row.get::<_, String>(4)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, f64>(4)? as f32,
                 row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
             ))
         })?;
 
         for row in edge_rows {
-            let (source, target, relation, weight, owner_domain, category) = row?;
+            let (source, target, raw_relation, raw_relation_enc, weight, owner_domain, category) =
+                row?;
+            // Bỏ qua cạnh gắn với nút bị khoá hoặc nút k3: không tồn tại (chống tạo nút ma chứa hash)
+            if locked_nodes.contains(&source)
+                || locked_nodes.contains(&target)
+                || (is_encrypted_node_id(&source) && !graph.node_to_idx.contains_key(&source))
+                || (is_encrypted_node_id(&target) && !graph.node_to_idx.contains_key(&target))
+            {
+                locked_edges += 1;
+                continue;
+            }
+            let relation = match decrypt_l3_relation(crypto, &raw_relation, &raw_relation_enc) {
+                L3RelationDecode::Ok(rel) => rel,
+                L3RelationDecode::Locked { .. } => {
+                    locked_edges += 1;
+                    continue;
+                }
+            };
             // By default, treat knowledge relations bidirectionally for HippoRAG multi-hop spreading
             graph.add_scoped_edge(
                 &source,
@@ -570,7 +629,15 @@ impl CsrGraph {
             );
         }
 
-        // 3. Compile into contiguous flat CSR arrays
+        if !locked_nodes.is_empty() || locked_edges > 0 {
+            tracing::warn!(
+                locked_nodes = locked_nodes.len(),
+                locked_edges = locked_edges,
+                "CsrGraph::from_db_with_crypto đã bỏ qua nút/cạnh L3 không giải mã được (fail-closed; bản gốc vẫn nguyên trên đĩa)"
+            );
+        }
+
+        // 4. Compile into contiguous flat CSR arrays
         graph.compile_csr();
 
         Ok(graph)
@@ -847,8 +914,12 @@ impl CsrGraph {
                 .map(|s| s.as_str())
                 .unwrap_or("");
 
-            // Match if query contains node id or label (word boundary or substring for compound words)
-            let matches_id = !id_lower.is_empty() && query_lower.contains(id_lower);
+            // Match if query contains node id or label (word boundary or substring for compound words).
+            // Với nút L3 đã mã hoá (`k3:<64hex>`), không bao giờ khớp trực tiếp chuỗi hash `id_lower`
+            // để tránh người dùng dò blind index qua truy vấn.
+            let matches_id = !id_lower.is_empty()
+                && !crate::db::l3_crypto::is_encrypted_node_id(id)
+                && query_lower.contains(id_lower);
             let matches_label = !label_lower.is_empty() && query_lower.contains(label_lower);
             if matches_id || matches_label {
                 // Heuristic score: length of match
@@ -1035,5 +1106,253 @@ mod tests {
         let seeds_rust = graph.find_seed_nodes("Learning Rust today", 5);
         assert_eq!(seeds_rust.len(), 1);
         assert_eq!(seeds_rust[0].0, "Rust");
+    }
+
+    #[test]
+    fn k170_1_dual_read_va_chan_khop_seed_bang_hash_k3() {
+        use crate::crypto::EncryptionEngine;
+        use crate::db::DatabasePool;
+        use crate::db::l3_crypto::{encrypt_l3_edge, encrypt_l3_node};
+
+        let pool = DatabasePool::new_in_memory().expect("db");
+        let conn = pool.writer.get().expect("conn");
+        let key = EncryptionEngine::new_rescue("k170-1-csr-dual-read-key");
+
+        // 1. Chèn 1 bộ ba plaintext cũ (trước migration)
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES ('minh', 'Minh', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES ('hà nội', 'Hà Nội', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_edges (source, target, relation, relation_enc, weight, obsolete, owner_domain, category)
+             VALUES ('minh', 'hà nội', 'lives_in', '', 1.0, 0, 'memory_owner:local', 'conversation:default')",
+            [],
+        )
+        .unwrap();
+
+        // 2. Chèn 1 bộ ba đã mã hoá k3:/r3:/v2:
+        let n_tram = encrypt_l3_node(&key, "Trâm", "Trâm", r#"{"team":"core"}"#).unwrap();
+        let n_zeta = encrypt_l3_node(&key, "Zeta Labs", "Zeta Labs", "{}").unwrap();
+        let e_work = encrypt_l3_edge(&key, "Trâm", "Zeta Labs", "works_at").unwrap();
+
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)",
+            rusqlite::params![n_tram.id, n_tram.label_enc, n_tram.properties_enc],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)",
+            rusqlite::params![n_zeta.id, n_zeta.label_enc, n_zeta.properties_enc],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_edges (source, target, relation, relation_enc, weight, obsolete, owner_domain, category)
+             VALUES (?1, ?2, ?3, ?4, 1.0, 0, 'memory_owner:local', 'conversation:default')",
+            rusqlite::params![
+                e_work.source_id,
+                e_work.target_id,
+                e_work.relation_key,
+                e_work.relation_enc
+            ],
+        )
+        .unwrap();
+
+        // Đọc song song với đúng khoá: cả 4 nút và 2 cạnh (4 cạnh hai chiều) đều nạp sạch
+        let graph = CsrGraph::from_db_with_crypto(&conn, Some(&key)).expect("from_db_with_crypto");
+        assert_eq!(graph.node_count(), 4);
+        assert_eq!(graph.edge_count(), 4);
+
+        // Khớp seed bằng tiếng Việt NFC & NFD đều tìm ra nút mã hoá `n_tram.id`
+        let seeds_nfc = graph.find_seed_nodes("Trâm đang làm ở đâu?", 5);
+        assert_eq!(seeds_nfc.len(), 1);
+        assert_eq!(seeds_nfc[0].0, n_tram.id);
+
+        let seeds_nfd = graph.find_seed_nodes("Tra\u{0302}m làm ở đâu?", 5);
+        assert_eq!(seeds_nfd.len(), 1);
+        assert_eq!(seeds_nfd[0].0, n_tram.id);
+
+        // KHÔNG ĐƯỢC khớp seed khi người dùng dán trực tiếp chuỗi hash `k3:...`
+        let seeds_hash = graph.find_seed_nodes(&format!("Tra cứu {}", n_tram.id), 5);
+        assert!(
+            seeds_hash.is_empty(),
+            "find_seed_nodes không được khớp chuỗi blind index k3:..., nhưng khớp: {seeds_hash:?}"
+        );
+
+        // edges_among trả đúng nhãn plaintext đã giải mã (không rò k3:/r3:/v2:)
+        let triples = graph.edges_among(&[n_tram.id.clone(), n_zeta.id.clone()]);
+        assert_eq!(
+            triples,
+            vec![(
+                "Trâm".to_string(),
+                "works_at".to_string(),
+                "Zeta Labs".to_string()
+            )]
+        );
+        let legacy_triples = graph.edges_among(&["minh".to_string(), "hà nội".to_string()]);
+        assert_eq!(
+            legacy_triples,
+            vec![(
+                "Minh".to_string(),
+                "lives_in".to_string(),
+                "Hà Nội".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn k170_1_fail_closed_bo_qua_locked_khong_tao_nut_ma_va_khong_ro_ciphertext() {
+        use crate::crypto::EncryptionEngine;
+        use crate::db::DatabasePool;
+        use crate::db::l3_crypto::{encrypt_l3_edge, encrypt_l3_node};
+
+        let pool = DatabasePool::new_in_memory().expect("db");
+        let conn = pool.writer.get().expect("conn");
+        let key_good = EncryptionEngine::new_rescue("k170-1-good-key");
+        let key_wrong = EncryptionEngine::new_rescue("k170-1-wrong-key");
+
+        // 1 cặp plaintext cũ + 1 cặp mã hoá
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES ('an', 'An', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES ('đà nẵng', 'Đà Nẵng', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_edges (source, target, relation, relation_enc, weight, obsolete, owner_domain, category)
+             VALUES ('an', 'đà nẵng', 'lives_in', '', 1.0, 0, 'memory_owner:local', 'conversation:default')",
+            [],
+        )
+        .unwrap();
+
+        let n1 = encrypt_l3_node(&key_good, "Bí Mật", "Bí Mật", "{}").unwrap();
+        let n2 = encrypt_l3_node(&key_good, "Dự Án X", "Dự Án X", "{}").unwrap();
+        let e = encrypt_l3_edge(&key_good, "Bí Mật", "Dự Án X", "belongs_to").unwrap();
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)",
+            rusqlite::params![n1.id, n1.label_enc, n1.properties_enc],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)",
+            rusqlite::params![n2.id, n2.label_enc, n2.properties_enc],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_edges (source, target, relation, relation_enc, weight, obsolete, owner_domain, category)
+             VALUES (?1, ?2, ?3, ?4, 1.0, 0, 'memory_owner:local', 'conversation:default')",
+            rusqlite::params![e.source_id, e.target_id, e.relation_key, e.relation_enc],
+        )
+        .unwrap();
+
+        // Đọc bằng sai khoá HOẶC không có khoá (`from_db`):
+        // - chỉ còn 2 nút plaintext cũ (`an`, `đà nẵng`) và 1 cạnh hai chiều (2 cạnh CSR)
+        // - 0 nút `k3:` ma, 0 nhãn bắt đầu bằng `v2:` hoặc `k3:`
+        for graph in [
+            CsrGraph::from_db_with_crypto(&conn, Some(&key_wrong)).expect("wrong key"),
+            CsrGraph::from_db(&conn).expect("no key"),
+        ] {
+            assert_eq!(graph.node_count(), 2, "nút Locked phải bị bỏ qua hoàn toàn");
+            assert_eq!(graph.edge_count(), 2, "cạnh gắn nút Locked phải bị bỏ qua");
+            assert!(graph.get_node_index(&n1.id).is_none());
+            assert!(graph.get_node_index(&n2.id).is_none());
+            for lbl in &graph.node_labels {
+                assert!(!lbl.starts_with("v2:") && !lbl.starts_with("k3:"));
+            }
+            for rel in &graph.edge_relations {
+                assert!(!rel.starts_with("v2:") && !rel.starts_with("r3:"));
+            }
+        }
+    }
+
+    #[test]
+    fn k170_1_migration_v20_len_v21_idempotent_va_bao_toan_canh_cu() {
+        use crate::db::{DatabasePool, SCHEMA_VERSION};
+
+        let path = std::env::temp_dir().join(format!(
+            "liva_k170_1_v20_to_v21_{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+
+        // Dựng DB giả lập v20 (bảng l3_edges CHƯA có cột relation_enc)
+        {
+            let conn = rusqlite::Connection::open(&path).expect("open raw");
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 CREATE TABLE l3_nodes (id TEXT PRIMARY KEY, label TEXT NOT NULL, properties TEXT DEFAULT '{}');
+                 CREATE TABLE l3_edges (
+                     source TEXT NOT NULL,
+                     target TEXT NOT NULL,
+                     relation TEXT NOT NULL,
+                     weight REAL DEFAULT 1.0,
+                     obsolete INTEGER DEFAULT 0,
+                     owner_domain TEXT NOT NULL DEFAULT 'memory_owner:local',
+                     category TEXT NOT NULL DEFAULT 'conversation:default',
+                     source_vec_id TEXT NOT NULL DEFAULT '',
+                     created_at INTEGER NOT NULL DEFAULT 0,
+                     valid_to INTEGER,
+                     PRIMARY KEY (source, target, relation),
+                     FOREIGN KEY(source) REFERENCES l3_nodes(id),
+                     FOREIGN KEY(target) REFERENCES l3_nodes(id)
+                 );
+                 INSERT INTO l3_nodes (id, label, properties) VALUES ('lan', 'Lan', '{}'), ('huế', 'Huế', '{}');
+                 INSERT INTO l3_edges (source, target, relation) VALUES ('lan', 'huế', 'visited');
+                 PRAGMA user_version = 20;",
+            )
+            .unwrap();
+        }
+
+        // Mở qua DatabasePool::new -> tự nâng v20 -> v21 và giữ nguyên dữ liệu cũ
+        {
+            let pool = DatabasePool::new(&path).expect("migrate v20 -> v21");
+            let conn = pool.writer.get().unwrap();
+            let v: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v, SCHEMA_VERSION);
+            assert_eq!(SCHEMA_VERSION, 21);
+
+            let (rel, rel_enc): (String, String) = conn
+                .query_row(
+                    "SELECT relation, relation_enc FROM l3_edges WHERE source = 'lan' AND target = 'huế'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(rel, "visited");
+            assert_eq!(rel_enc, "");
+
+            // Kiểm idempotent: hạ user_version về 20 và mở lại không lỗi, dữ liệu còn nguyên
+            conn.execute_batch("PRAGMA user_version = 20;").unwrap();
+        }
+        {
+            let pool = DatabasePool::new(&path).expect("idempotent re-run v21");
+            let conn = pool.writer.get().unwrap();
+            let v: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v, 21);
+            let cnt: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM l3_edges WHERE source = 'lan'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cnt, 1);
+        }
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
     }
 }

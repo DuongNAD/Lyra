@@ -69,7 +69,7 @@
    ping -c 3 <IP_WINDOWS_LIVA>
    vcgencmd get_throttled
    ```
-   *(Nếu Pi vừa bật `B4` lần đầu và màn hình đang dừng ở màn hình đăng nhập, chạy `sudo reboot`, chờ ~30 giây rồi SSH lại để Wayland `labwc` tự đăng nhập vào Desktop.)*
+   *(Nếu Pi vừa bật `B4` lần đầu và màn hình đang dừng ở màn hình đăng nhập, chạy `sudo reboot`, chờ ~30 giây rồi SSH lại để Wayland `labwc` tự đăng nhập vào Desktop. Lưu ý: gói `sysstat` (`mpstat`/`pidstat`) không có sẵn mặc định trên image Pi OS Trixie; kịch bản đo bền `deploy/cup/soak.sh` của repo đọc trực tiếp `/proc/meminfo` và `ps` nên không cần `sysstat`, còn nếu chạy script đo CPU từng nhân bên ngoài cần `mpstat`/`pidstat` thì cài thêm `sudo apt-get install -y sysstat`.)*
 
 ### Kết quả đúng
 - `uname -m` → **`aarch64`** *(nếu ra `armv7l` là flash nhầm bản 32-bit, phải flash lại Bước 1)*.
@@ -190,7 +190,7 @@ Bộ tự kiểm `liva-cup-selftest` gồm 7 bước thiết kế cho ngày lắ
 
 | Bước trong `liva-cup-selftest` | Kỳ vọng ngày 10/12 (bật sớm) | Giải thích |
 |---|---|---|
-| **1. Màn hình (`wlr-randr`)** | **BẮT BUỘC `PASS`** (với `--display-transform 90` hoặc `270`) | Nếu chạy không cờ sẽ báo `FAIL` do mặc định đòi `Transform: 180` của màn cốc |
+| **1. Màn hình (`wlr-randr`)** | **BẮT BUỘC `PASS`** khi có màn HDMI (`--display-transform 90`/`270`), hoặc **`SKIP`** khi chạy không màn (`--skip-display`) | Nếu chạy không cờ sẽ báo `FAIL` do mặc định đòi `Transform: 180` của màn cốc; dùng `--skip-display` cho Pi headless |
 | **2. Âm thanh (XVF3800 bíp + thu 3s)** | **ĐƯỢC PHÉP THIẾU / `SKIP`** (`--skip-audio`) | Chưa có ReSpeaker XVF3800 USB và loa `4 Ω 3 W` |
 | **3. Nút tắt mic trên đế (GPIO17)** | **ĐƯỢC PHÉP THIẾU / `SKIP`** (`--skip-button`) | Chưa có nút nhấn nhả PBS-11B nối chân 11/9 |
 | **4. LED vòng WLED** | **ĐƯỢC PHÉP THIẾU / `SKIP`** (`--skip-led`) | Chưa có ESP32 LOLIN32 Lite + vòng 20 LED WS2812B |
@@ -200,10 +200,14 @@ Bộ tự kiểm `liva-cup-selftest` gồm 7 bước thiết kế cho ngày lắ
 
 ### Lệnh (chạy qua SSH trên Pi 5)
 ```bash
-# Chạy tự kiểm dành cho giai đoạn bật sớm (đổi 90 thành 270 nếu Bước 3 chọn 270):
+# Chạy tự kiểm dành cho giai đoạn bật sớm có màn HDMI thường (đổi 90 thành 270 nếu Bước 3 chọn 270):
 WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" /usr/local/bin/liva-cup-selftest \
   --display-transform 90 \
   --skip-audio --skip-button --skip-led
+
+# Hoặc nếu Pi 5 đang chạy không cắm màn hình (headless), dùng thêm --skip-display (bước 1 thành SKIP -> exit 0):
+/usr/local/bin/liva-cup-selftest \
+  --skip-display --skip-audio --skip-button --skip-led
 
 # Kiểm tra thêm --health dưới user liva và thông số nhiệt/PMIC/V3D lúc nghỉ:
 sudo -u liva /usr/local/bin/liva-cup-bridge --health --state-dir /var/lib/liva-cup-bridge
@@ -212,7 +216,7 @@ vcgencmd measure_temp && vcgencmd measure_temp pmic && vcgencmd measure_clock v3
 *(Nếu bạn chạy thử `/usr/local/bin/liva-cup-selftest` không truyền cờ nào, việc Bước 1, 2, 3 báo `[FAIL]` và mã thoát `1` là **bình thường và được phép** do thiếu phần cứng cốc; nhưng Bước 6 và Bước 7 vẫn bắt buộc phải `[PASS]`.)*
 
 ### Kết quả đúng
-- Dòng tổng kết của `liva-cup-selftest`: **`PASS=3, SKIP=4, FAIL=0`** (Bước 1, 6, 7 là `PASS`; Bước 2, 3, 4, 5 là `SKIP`) và dòng cuối `[OK] Đủ 7/7 bước hoàn tất (không có FAIL).` (exit `0`).
+- Dòng tổng kết của `liva-cup-selftest`: **`PASS=3, SKIP=4, FAIL=0`** khi có màn HDMI (Bước 1, 6, 7 là `PASS`; Bước 2, 3, 4, 5 là `SKIP`) hoặc **`PASS=2, SKIP=5, FAIL=0`** khi chạy không màn với `--skip-display` (Bước 6, 7 là `PASS`), và dòng cuối `[OK] Đủ 7/7 bước hoàn tất (không có FAIL).` (exit `0`).
 - `liva-cup-bridge --health` dưới user `liva` thoát `0`, không báo `corrupt`/`fail-closed`.
 - `vcgencmd`: nhiệt nghỉ `< 60°C`, **`throttled=0x0`**.
 
@@ -267,13 +271,19 @@ Bước này chạy **đầy đủ 100% như bản chính thức** (vì chỉ c�
    ```bash
    nc -zv -w 3 <IP_WINDOWS_LIVA> 9443
    ```
-2. **Mở giao diện `cup.html` để nhập mã PIN 6 số:**
-   - **Nếu không cắm chuột/bàn phím vào Pi 5 (khuyến nghị):** mở **một cửa sổ terminal mới trên máy tính của bạn** và tạo đường hầm SSH tạm tới cổng loopback `9444` của Pi:
+2. **Ghép đôi bằng lệnh CLI `scripts/cup-pair.mjs` qua đường hầm SSH `127.0.0.1:9444`:**
+   > **Lưu ý hiện trạng trên `main`:** Trang `cup.html` chỉ hiển thị trạng thái kết nối và avatar — **không có form nhập IP/cổng/mã PIN trên giao diện web**. Việc gửi `pair_submit` tới `liva-cup-bridge` thực hiện bằng kịch bản `scripts/cup-pair.mjs` (đọc `<meta name="liva-cup-token">` cục bộ, nhập PIN ẩn, không bao giờ in mã PIN hay token phiên).
+   - **Cửa sổ 1 (trên máy tính của bạn):** mở đường hầm SSH tạm tới cổng loopback `9444` của Pi 5:
      ```bash
      ssh -N -L 9444:127.0.0.1:9444 <USER>@lyra-cup.local
      ```
-     Sau đó mở trình duyệt ngay trên máy tính vào **`http://127.0.0.1:9444/cup.html?profile=pi`** → nhập `<IP_WINDOWS_LIVA>`, cổng `9443` và mã 6 số vừa tạo trên Dashboard Windows → bấm **Ghép đôi**. Ghép xong bấm `Ctrl+C` để đóng đường hầm tạm.
-   - *(Hoặc nếu đã cắm chuột/bàn phím vào Pi 5, mở thẳng Chromium trên Pi ở Bước 7 và nhập trực tiếp trên màn hình.)*
+   - **Cửa sổ 2 (trên máy tính của bạn, tại thư mục gốc repo LIVA):** chạy lệnh ghép đôi và gõ mã PIN 6 số (dạng `123456` hoặc `123-456`, ẩn khi gõ) vừa tạo trên Dashboard Windows:
+     ```bash
+     node scripts/cup-pair.mjs <IP_WINDOWS_LIVA> 9443
+     # Hoặc qua npm script:
+     npm run cup:pair -- <IP_WINDOWS_LIVA> 9443
+     ```
+   - Chờ dòng `Ghép đôi: THÀNH CÔNG` và `ĐÃ NỐI LIVA.` (exit `0`). Ghép xong bấm `Ctrl+C` ở Cửa sổ 1 để đóng đường hầm tạm.
 3. **Kiểm tra tệp trạng thái & tình trạng kết nối trên Pi 5 (qua SSH):**
    ```bash
    sudo stat -c '%a %U:%G %n' \
@@ -430,8 +440,8 @@ Mỗi dòng dưới đây ánh xạ trực tiếp về số bước trong **[BRI
 | 2 | Flash Pi OS 64-bit Trixie *(hoặc Bookworm)*, hostname `lyra-cup`, Wi-Fi 5 GHz, SSH, B4 Autologin, `ping` Windows | **Làm xong ngay** | — | **Bước 1** (Flash OS & mạng) | `[ ]` |
 | 3 | Xoay màn hình dọc trên Wayland `labwc` (`wlr-randr`) | **Làm sơ bộ** (`1080×1920 @ 60 Hz`, `Transform: 90/270`) | **Màn cốc DFR1262** (`1080×2400 @ 50 Hz`, đổi `kanshi` về `Transform: 180`) | **Bước 1** (phần màn hình) & `RUNBOOK.md` §2 | `[ ]` |
 | 4 | Build `arm64` từ `main` mới nhất, cài `install.sh`, xác minh `liva-cup-bridge.service`, `127.0.0.1:9444`, quyền `700/600` | **Làm xong ngay** | — *(chạy lại `liva-cup-check-audio` khi XVF3800 về)* | **Bước 2** (Cài đặt `install.sh`) | `[ ]` |
-| 5 | `liva-cup-selftest` cho màn hình dọc, nhiệt/nguồn (`0x0`) và `--health` | **Làm xong ngay** (với `--display-transform 90 --skip-audio --skip-button --skip-led`) | **Màn DFR1262** (`180°`), **Mic XVF3800 + Loa `4 Ω 3 W`**, **Nút GPIO17**, **ESP32 WLED** (chạy lại không cờ `--skip-*`) | **Bước 3** (Tự kiểm phần cứng 7 bước) | `[ ]` |
-| 6 | Ghép đôi SPAKE2 (PIN 6 số) với Windows (`LIVA_CUP_ENABLE`, `LIVA_CUP_BIND=lan:9443`, Firewall Private) | **Làm xong ngay** (giữ bền `paired_server.json` cho về sau) | — | **Bước 4** (Ghép đôi SPAKE2) | `[ ]` |
+| 5 | `liva-cup-selftest` cho màn hình dọc (hoặc headless), nhiệt/nguồn (`0x0`) và `--health` | **Làm xong ngay** (`--display-transform 90` hoặc `--skip-display`, kèm `--skip-audio --skip-button --skip-led`) | **Màn DFR1262** (`180°`), **Mic XVF3800 + Loa `4 Ω 3 W`**, **Nút GPIO17**, **ESP32 WLED** (chạy lại không cờ `--skip-*`) | **Bước 3** (Tự kiểm phần cứng 7 bước) | `[ ]` |
+| 6 | Ghép đôi SPAKE2 (PIN 6 số) với Windows (`LIVA_CUP_ENABLE`, `LIVA_CUP_BIND=lan:9443`, Firewall Private, `node scripts/cup-pair.mjs`) | **Làm xong ngay** (giữ bền `paired_server.json` cho về sau) | — | **Bước 4** (Ghép đôi SPAKE2) | `[ ]` |
 | 7 | Kiểm GPU (`chrome://gpu` = `Hardware accelerated` + `ANGLE`) & đo FPS thật qua `?fps=1` | **Làm sơ bộ** *(màn `60 Hz` → `30 FPS`, ghi rõ `Hz`)* | **Màn cốc DFR1262** (`50 Hz` → `25 FPS`, chốt `≥ 24 FPS` & `p95 ≤ 42 ms`; thử A/B nếu cần) | **Bước 5b, 5c, 5d** (GPU, `?fps=1`, DevTools SSH) | `[ ]` |
 | 8 | Nói thử tiếng Việt, khớp khẩu hình viseme, loa `4 Ω 3 W` & nói chen (`barge-in`) + `liva-cup-check-audio` | **Chờ phần cứng** | **Mic ReSpeaker XVF3800 USB** + **Loa `4 Ω 3 W`** (cắm cổng JST PH 2,0 mm trên XVF3800) | **Bước 2** (`check-audio`), **Bước 3** (bước 2 selftest), **Bước 5a** (Thoại & barge-in) | `[ ]` |
 | 9 | Đấu nút tắt mic vật lý trên đế cốc (`GPIO17`, `mute-button.conf`) | **Chờ phần cứng** | **Nút nhấn nhả PBS-11B** + vỏ/đế cốc | **Bước 3** (bước 3 selftest) & `RUNBOOK.md` §6b | `[ ]` |

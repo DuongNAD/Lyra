@@ -217,21 +217,33 @@ onUnmounted(() => {
   height: 100vh;
   width: 100vw;
   background: var(--bg-primary);
-  overflow: hidden;
+  overflow: clip;
   position: relative;
 }
 
 .dashboard-body {
   display: flex;
   flex: 1;
-  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
 }
 
 .dashboard-content {
+  display: flex;
+  flex-direction: column;
   flex: 1;
-  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
   background: var(--bg-secondary);
   border-radius: var(--radius-md) 0 0 0;
+}
+
+.dashboard-content > :deep(*) {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
 }
 
 /* Loading State */
