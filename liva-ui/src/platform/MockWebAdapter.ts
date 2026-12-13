@@ -88,6 +88,7 @@ export class MockWebAdapter implements IPlatformAdapter {
           micMuteSeq: null,
           statusSeq: 1,
           startupError: null,
+          startupErrorKind: null,
         };
       }
       if (ipcCommand === 'cup:pair_start') {
@@ -120,6 +121,20 @@ export class MockWebAdapter implements IPlatformAdapter {
         this.mockCupDevices = this.mockCupDevices.filter((d) => d.deviceId !== targetId);
         const removed = this.mockCupDevices.length < before ? [targetId] : [];
         return { unpaired: removed.length > 0, removedDeviceIds: removed, disconnectedActive: removed.length > 0 };
+      }
+      if (ipcCommand === 'cup:reset_trust_store') {
+        if (payload.confirm !== true) {
+          throw new Error('Yêu cầu xác nhận tường minh (confirm=true) trước khi đặt lại dữ liệu ghép đôi Cốc.');
+        }
+        this.mockCupDevices = [];
+        this.mockCupPairingOpen = false;
+        return {
+          reset: true,
+          backupFileName: 'cup_trust.enc.bak-mock',
+          restarted: true,
+          requiresRepair: true,
+          serverFingerprint: '0'.repeat(64),
+        };
       }
       return { success: true };
     }
