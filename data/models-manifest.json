@@ -115,10 +115,10 @@
       "note": "Bật mặc định; tắt bằng LIVA_DENOISE_ENABLED=0."
     },
     "turn-shadow": {
-      "name": "End-of-turn ngữ nghĩa (shadow)",
+      "name": "End-of-turn ngữ nghĩa (Smart Turn)",
       "required": false,
-      "broken": "Không có gì hỏng — tính năng này tắt mặc định.",
-      "note": "Bật bằng LIVA_TURN_SHADOW_ENABLED=1."
+      "broken": "Không sập — thiếu model thì runtime tự lùi về cắt lượt theo khoảng lặng VAD.",
+      "note": "Bật mặc định khi có model (tắt bằng LIVA_TURN_GATE_ENABLED=0 hoặc LIVA_TURN_SHADOW_ENABLED=0)."
     },
     "wake": {
       "name": "Wake-word (\"Hey Lyra\" / \"hey LIVA\")",
