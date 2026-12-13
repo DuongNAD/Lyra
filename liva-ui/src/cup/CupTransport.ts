@@ -71,6 +71,10 @@ export interface CupControlStatusInbound {
   attempt?: number;
   backoff_ms?: number;
   mic_muted?: boolean;
+  /** Cờ khử vọng phần cứng do `liva-cup-bridge` báo (tuỳ chọn, K132). */
+  hardware_aec?: boolean;
+  /** Danh sách capability Body Link mà `liva-cup-bridge` đang quảng bá (tuỳ chọn, K132). */
+  capabilities?: string[];
 }
 
 export interface CupControlPairingResultInbound {
@@ -222,7 +226,11 @@ export function isCupControlInbound(value: unknown): value is CupControlInbound 
       return (
         typeof obj.connection === 'string' &&
         typeof obj.paired === 'boolean' &&
-        (obj.mic_muted === undefined || typeof obj.mic_muted === 'boolean')
+        (obj.mic_muted === undefined || typeof obj.mic_muted === 'boolean') &&
+        (obj.hardware_aec === undefined || typeof obj.hardware_aec === 'boolean') &&
+        (obj.capabilities === undefined ||
+          (Array.isArray(obj.capabilities) &&
+            obj.capabilities.every((item) => typeof item === 'string')))
       );
     case 'pairing_result':
       return typeof obj.ok === 'boolean';

@@ -1,0 +1,416 @@
+<!doctype html>
+<html>
+<body style="margin:0;background:#0b0f17;overflow:hidden">
+<canvas id="gl" style="display:none"></canvas>
+<canvas id="strip"></canvas>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/nm/three/build/three.module.js",
+    "three/addons/": "/nm/three/examples/jsm/",
+    "@pixiv/three-vrm": "/nm/@pixiv/three-vrm/lib/three-vrm.module.js",
+    "@pixiv/three-vrm-animation": "/nm/@pixiv/three-vrm-animation/lib/three-vrm-animation.module.js"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import {
+  VRMAnimationLoaderPlugin,
+  VRMLookAtQuaternionProxy,
+  createVRMAnimationClip,
+} from '@pixiv/three-vrm-animation';
+import {
+  selectClipKeyframes,
+  evaluateArmTorsoClipping,
+  evaluateHairFaceClipping,
+  classifyMatrixCell,
+} from '/lib/k209-clip-matrix-lib.mjs';
+
+const TW = 220, TH = 300;
+const STRIP_W = TW * 3, STRIP_H = TH;
+
+const glCanvas = document.getElementById('gl');
+glCanvas.width = STRIP_W;
+glCanvas.height = STRIP_H;
+const stripCanvas = document.getElementById('strip');
+stripCanvas.width = STRIP_W;
+stripCanvas.height = STRIP_H;
+const ctx = stripCanvas.getContext('2d');
+
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(STRIP_W, STRIP_H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.setScissorTest(true);
+
+const manifest = await (await fetch('/manifest')).json();
+const loader = new GLTFLoader();
+loader.register((p) => new VRMLoaderPlugin(p));
+loader.register((p) => new VRMAnimationLoaderPlugin(p));
+
+// Preload all VRMA clip data into RAM ONCE (tiny ~100KB each -> ~2.5MB total!)
+const loadedVrmas = [];
+for (let i = 0; i < manifest.clips.length; i++) {
+  const c = manifest.clips[i];
+  const g = await loader.loadAsync('/vrma/' + i);
+  const vrmAnim = g.userData.vrmAnimations?.[0] ?? null;
+  loadedVrmas.push({ ...c, vrmAnim });
+}
+
+const EXCLUDE_TORSO_RE = /(upperarm|lowerarm|hand|thumb|index|middle|ring|little|pinky|shoulder|head|neck|eye|jaw|hair|bang|braid|ponytail|wing|tail|leg|foot|toe)/i;
+const HAIR_NAME_RE = /(hair|bang|braid|ponytail|ahoge|twin|side_?l|side_?r|front_?hair|back_?hair)/i;
+
+function percentile(arr, p) {
+  if (!arr.length) return 0;
+  const s = arr.slice().sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.max(0, Math.floor((s.length - 1) * p)))];
+}
+
+function isDescendantOf(node, ancestor) {
+  let cur = node;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function calibrateCharacter(vrm) {
+  vrm.humanoid.resetNormalizedPose();
+  vrm.update(0);
+  vrm.scene.updateMatrixWorld(true);
+
+  const hipsNode = vrm.humanoid.getNormalizedBoneNode('hips');
+  const spineNode =
+    vrm.humanoid.getNormalizedBoneNode('spine') ||
+    vrm.humanoid.getNormalizedBoneNode('chest') ||
+    hipsNode;
+  const headNode = vrm.humanoid.getNormalizedBoneNode('head');
+  const upperChestNode =
+    vrm.humanoid.getNormalizedBoneNode('upperChest') ||
+    vrm.humanoid.getNormalizedBoneNode('chest') ||
+    spineNode;
+
+  const invSpine = new THREE.Matrix4().copy(spineNode.matrixWorld).invert();
+  const invHead = new THREE.Matrix4().copy(headNode.matrixWorld).invert();
+
+  const lowerX = [], lowerZ = [], upperX = [], upperZ = [];
+  const torsoYs = [];
+  const headXs = [], headYs = [], headZs = [];
+
+  const hipsW = new THREE.Vector3();
+  const headW = new THREE.Vector3();
+  const chestW = new THREE.Vector3();
+  hipsNode.getWorldPosition(hipsW);
+  headNode.getWorldPosition(headW);
+  upperChestNode.getWorldPosition(chestW);
+
+  const hipsLocal = hipsW.clone().applyMatrix4(invSpine);
+  const chestLocal = chestW.clone().applyMatrix4(invSpine);
+  const headLocalInSpine = headW.clone().applyMatrix4(invSpine);
+  const yMinHint = hipsLocal.y - 0.04;
+  const yMaxHint = Math.min(headLocalInSpine.y - 0.06, chestLocal.y + 0.16);
+  const yMid = 0.5 * (yMinHint + yMaxHint);
+
+  // Measure real torso & head volumes from SkinnedMesh rest geometry using exact applyBoneTransform
+  const v = new THREE.Vector3();
+  vrm.scene.traverse((obj) => {
+    if (!obj.isSkinnedMesh || !obj.geometry?.attributes?.position) return;
+    const pos = obj.geometry.attributes.position;
+    const skinIdx = obj.geometry.attributes.skinIndex;
+    const skinW = obj.geometry.attributes.skinWeight;
+    const bones = obj.skeleton?.bones || [];
+    const stride = Math.max(1, Math.floor(pos.count / 4000));
+
+    for (let i = 0; i < pos.count; i += stride) {
+      let domBoneName = '';
+      if (skinIdx && skinW && bones.length) {
+        let bestW = -1, bestB = 0;
+        const idx4 = [skinIdx.getX(i), skinIdx.getY(i), skinIdx.getZ(i), skinIdx.getW(i)];
+        const w4 = [skinW.getX(i), skinW.getY(i), skinW.getZ(i), skinW.getW(i)];
+        for (let k = 0; k < 4; k++) {
+          if (w4[k] > bestW) { bestW = w4[k]; bestB = idx4[k]; }
+        }
+        domBoneName = bones[bestB]?.name || '';
+      }
+      v.fromBufferAttribute(pos, i);
+      if (typeof obj.applyBoneTransform === 'function') {
+        obj.applyBoneTransform(i, v);
+      }
+      v.applyMatrix4(obj.matrixWorld);
+
+      if (!EXCLUDE_TORSO_RE.test(domBoneName)) {
+        const lp = v.clone().applyMatrix4(invSpine);
+        if (lp.y >= yMinHint && lp.y <= yMaxHint && Math.abs(lp.x) < 0.28 && Math.abs(lp.z) < 0.28) {
+          torsoYs.push(lp.y);
+          if (lp.y <= yMid) { lowerX.push(Math.abs(lp.x)); lowerZ.push(lp.z); }
+          else { upperX.push(Math.abs(lp.x)); upperZ.push(lp.z); }
+        }
+      }
+
+      if (/head/i.test(domBoneName) && !HAIR_NAME_RE.test(domBoneName)) {
+        const hp = v.clone().applyMatrix4(invHead);
+        if (Math.abs(hp.x) < 0.14 && hp.y > -0.04 && hp.y < 0.22 && Math.abs(hp.z) < 0.14) {
+          headXs.push(Math.abs(hp.x));
+          headYs.push(hp.y);
+          headZs.push(hp.z);
+        }
+      }
+    }
+  });
+
+  // Giới hạn mặt sau zMin >= -0.115 m để áo choàng/tóc dài sau lưng không kéo lệch tâm ngực về sau
+  const lZmin = Math.max(-0.115, lowerZ.length > 10 ? percentile(lowerZ, 0.10) : -0.085);
+  const lZmax = lowerZ.length > 10 ? percentile(lowerZ, 0.98) : 0.095;
+  const uZmin = Math.max(-0.115, upperZ.length > 10 ? percentile(upperZ, 0.10) : -0.09);
+  const uZmax = upperZ.length > 10 ? percentile(upperZ, 0.98) : 0.115;
+
+  const torsoBox = {
+    yMin: torsoYs.length > 20 ? percentile(torsoYs, 0.05) : yMinHint,
+    yMax: torsoYs.length > 20 ? percentile(torsoYs, 0.95) : yMaxHint,
+    cx: 0,
+    czLower: 0.5 * (lZmin + lZmax),
+    czUpper: 0.5 * (uZmin + uZmax),
+    rxLower: Math.max(0.08, Math.min(0.18, percentile(lowerX, 0.94) || 0.115)),
+    rzLower: Math.max(0.06, Math.min(0.15, 0.5 * (lZmax - lZmin))),
+    rxUpper: Math.max(0.085, Math.min(0.185, percentile(upperX, 0.94) || 0.12)),
+    rzUpper: Math.max(0.065, Math.min(0.16, 0.5 * (uZmax - uZmin))),
+  };
+
+  // Detect forward sign of head in normalized head space (+Z is forward)
+  const eyeL = vrm.humanoid.getNormalizedBoneNode('leftEye') || vrm.humanoid.getRawBoneNode('leftEye');
+  const eyeR = vrm.humanoid.getNormalizedBoneNode('rightEye') || vrm.humanoid.getRawBoneNode('rightEye');
+  let faceCy = 0.065, faceCz = 0.032, faceSignZ = 1;
+  if (eyeL && eyeR) {
+    const eL = new THREE.Vector3(), eR = new THREE.Vector3();
+    eyeL.getWorldPosition(eL).applyMatrix4(invHead);
+    eyeR.getWorldPosition(eR).applyMatrix4(invHead);
+    faceCy = 0.5 * (eL.y + eR.y) - 0.01;
+    const ez = 0.5 * (eL.z + eR.z);
+    faceSignZ = ez >= 0 ? 1 : -1;
+    faceCz = Math.abs(ez) * 0.65;
+  }
+  const headRx = Math.max(0.048, Math.min(0.08, (percentile(headXs, 0.80) || 0.068) * 0.82));
+  const headRy = headYs.length > 20 ? Math.max(0.055, Math.min(0.09, (percentile(headYs, 0.85) - percentile(headYs, 0.15)) * 0.36)) : 0.068;
+  const headRz = headZs.length > 20 ? Math.max(0.045, Math.min(0.08, (percentile(headZs.map(Math.abs), 0.85) || 0.072) * 0.82)) : 0.062;
+  const faceEllipsoid = {
+    cx: 0,
+    cy: faceCy,
+    cz: faceCz,
+    rx: headRx,
+    ry: headRy,
+    rz: headRz,
+    faceMinZ: Math.max(0.015, faceCz - headRz * 0.12),
+    faceSignZ,
+  };
+
+  // Collect hair spring-bone joints attached under raw head bone
+  const rawHeadNode = vrm.humanoid.getRawBoneNode('head') || headNode;
+  const hairJoints = [];
+  if (vrm.springBoneManager?.joints) {
+    for (const j of vrm.springBoneManager.joints) {
+      if (!j?.bone) continue;
+      if (isDescendantOf(j.bone, rawHeadNode) || HAIR_NAME_RE.test(j.bone.name || '')) {
+        hairJoints.push(j.bone);
+      }
+    }
+  }
+
+  // Framing box (character total height)
+  const box = new THREE.Box3().setFromObject(vrm.scene);
+  const height = Math.max(1.1, Math.min(2.1, box.max.y - box.min.y));
+  const centerY = box.min.y + height * 0.53;
+
+  return { spineNode, headNode, torsoBox, faceEllipsoid, hairJoints, height, centerY };
+}
+
+function sampleArmPointsInSpineLocal(vrm, spineNode) {
+  const invSpine = new THREE.Matrix4().copy(spineNode.matrixWorld).invert();
+  const pts = [];
+  const pairs = [
+    ['leftLowerArm', 'leftHand'],
+    ['rightLowerArm', 'rightHand'],
+  ];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), m = new THREE.Vector3();
+  for (const [elName, handName] of pairs) {
+    const el = vrm.humanoid.getNormalizedBoneNode(elName) || vrm.humanoid.getRawBoneNode(elName);
+    const hd = vrm.humanoid.getNormalizedBoneNode(handName) || vrm.humanoid.getRawBoneNode(handName);
+    if (!el || !hd) continue;
+    el.getWorldPosition(a);
+    hd.getWorldPosition(b);
+    for (const frac of [0.25, 0.5, 0.75, 1.0]) {
+      m.lerpVectors(a, b, frac).applyMatrix4(invSpine);
+      pts.push({ bone: frac === 1.0 ? handName : elName, x: m.x, y: m.y, z: m.z });
+    }
+    const fingerName = handName === 'leftHand' ? 'leftMiddleProximal' : 'rightMiddleProximal';
+    const fg = vrm.humanoid.getNormalizedBoneNode(fingerName) || vrm.humanoid.getRawBoneNode(fingerName);
+    if (fg) {
+      fg.getWorldPosition(m).applyMatrix4(invSpine);
+      pts.push({ bone: handName, x: m.x, y: m.y, z: m.z });
+    }
+  }
+  return pts;
+}
+
+function sampleHairPointsInHeadLocal(hairJoints, headNode, faceSignZ) {
+  if (!hairJoints.length) return [];
+  const invHead = new THREE.Matrix4().copy(headNode.matrixWorld).invert();
+  const pts = [];
+  const w = new THREE.Vector3();
+  for (const bone of hairJoints) {
+    bone.getWorldPosition(w).applyMatrix4(invHead);
+    pts.push({ joint: bone.name || 'hair', x: w.x, y: w.y, z: w.z * faceSignZ });
+  }
+  return pts;
+}
+
+const MOTION_BONES = ['chest', 'head', 'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftUpperLeg', 'rightUpperLeg'];
+const ID_QUAT = new THREE.Quaternion();
+
+function computePoseMotionScore(vrm) {
+  let score = 0;
+  for (const b of MOTION_BONES) {
+    const n = vrm.humanoid.getNormalizedBoneNode(b);
+    if (!n) continue;
+    score += 2 * Math.acos(Math.min(1, Math.abs(n.quaternion.dot(ID_QUAT))));
+  }
+  return score;
+}
+
+const allResults = [];
+
+for (let ci = 0; ci < manifest.characters.length; ci++) {
+  const ch = manifest.characters[ci];
+  const sc = new THREE.Scene();
+  sc.background = new THREE.Color(0x111724);
+  sc.add(new THREE.HemisphereLight(0xf6f8ff, 0x3b4456, 1.35));
+  const keyL = new THREE.DirectionalLight(0xffffff, 1.75); keyL.position.set(1.2, 2.2, 2.5); sc.add(keyL);
+  const fillL = new THREE.DirectionalLight(0xdce8ff, 0.75); fillL.position.set(-1.8, 1.2, 1.5); sc.add(fillL);
+
+  const g = await loader.loadAsync('/vrm/' + ci);
+  const vrm = g.userData.vrm;
+  VRMUtils.combineSkeletons(g.scene);
+  VRMUtils.rotateVRM0(vrm);
+  if (vrm.lookAt) {
+    const proxy = new VRMLookAtQuaternionProxy(vrm.lookAt);
+    proxy.name = 'VRMLookAtQuaternionProxy';
+    vrm.scene.add(proxy);
+  }
+  sc.add(vrm.scene);
+
+  const cal = calibrateCharacter(vrm);
+  const cam = new THREE.PerspectiveCamera(27, TW / TH, 0.1, 20);
+  const dist = cal.height * 1.92;
+  cam.position.set(0, cal.centerY + 0.04, dist);
+  cam.lookAt(0, cal.centerY, 0);
+
+  const mixer = new THREE.AnimationMixer(vrm.scene);
+
+  for (let vi = 0; vi < loadedVrmas.length; vi++) {
+    const clipMeta = loadedVrmas[vi];
+    if (!clipMeta.vrmAnim) continue;
+    vrm.humanoid.resetNormalizedPose();
+    mixer.stopAllAction();
+
+    const clip = createVRMAnimationClip(clipMeta.vrmAnim, vrm);
+    const dur = Math.max(0.1, clip.duration || 1.0);
+    const action = mixer.clipAction(clip);
+    action.setLoop(THREE.LoopRepeat, Infinity);
+    action.play();
+
+    // Scan 13 timestamps to find peak action moment automatically
+    const motionSamples = [];
+    for (let s = 0; s <= 12; s++) {
+      const ts = (dur * s) / 12;
+      mixer.setTime(ts);
+      motionSamples.push({ t: ts, score: computePoseMotionScore(vrm) });
+    }
+    const kf = selectClipKeyframes(dur, motionSamples);
+    const frameSpecs = [
+      { tag: 'start', label: 'Đầu', t: kf.startS },
+      { tag: 'mid', label: 'Giữa', t: kf.midS },
+      { tag: 'peak', label: 'Đỉnh', t: kf.peakS },
+    ];
+
+    const frameDiags = [];
+    for (let fi = 0; fi < 3; fi++) {
+      const fsSpec = frameSpecs[fi];
+      // Step 3 sub-frames into target time so spring bones settle naturally
+      for (let sub = 2; sub >= 0; sub--) {
+        const subT = Math.max(0, fsSpec.t - sub * (1 / 30));
+        mixer.setTime(subT);
+        vrm.update(1 / 30);
+      }
+      vrm.scene.updateMatrixWorld(true);
+
+      const armPts = sampleArmPointsInSpineLocal(vrm, cal.spineNode);
+      const hairPts = sampleHairPointsInHeadLocal(cal.hairJoints, cal.headNode, cal.faceEllipsoid.faceSignZ);
+      const armDiag = evaluateArmTorsoClipping(armPts, cal.torsoBox);
+      const hairDiag = evaluateHairFaceClipping(hairPts, cal.faceEllipsoid);
+      frameDiags.push({ tag: fsSpec.tag, t: fsSpec.t, arm: armDiag, hair: hairDiag });
+
+      renderer.setViewport(fi * TW, 0, TW, TH);
+      renderer.setScissor(fi * TW, 0, TW, TH);
+      renderer.render(sc, cam);
+    }
+
+    const cellSummary = classifyMatrixCell(frameDiags);
+
+    // Draw strip + frame divider lines + mini timestamp captions
+    ctx.drawImage(glCanvas, 0, 0);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(TW - 1, 0, 2, TH);
+    ctx.fillRect(TW * 2 - 1, 0, 2, TH);
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.72)';
+    ctx.fillRect(0, TH - 22, STRIP_W, 22);
+    ctx.font = '12px Consolas, "Segoe UI", sans-serif';
+    for (let fi = 0; fi < 3; fi++) {
+      const fd = frameDiags[fi];
+      const hasFlag = fd.arm.flagged || fd.hair.flagged;
+      ctx.fillStyle = hasFlag ? '#fca5a5' : '#cbd5e1';
+      ctx.fillText(frameSpecs[fi].label + ' ' + fd.t.toFixed(2) + 's', fi * TW + 8, TH - 7);
+    }
+
+    const dataUrl = stripCanvas.toDataURL('image/jpeg', 0.88);
+    await fetch(`/cell?clip=${encodeURIComponent(clipMeta.uniqueKey)}&char=${encodeURIComponent(ch.id)}`, {
+      method: 'POST',
+      body: dataUrl,
+    });
+
+    allResults.push({
+      clipId: clipMeta.uniqueKey,
+      clipGroup: clipMeta.group,
+      clipRelPath: clipMeta.relPath,
+      durationS: Number(dur.toFixed(3)),
+      charId: ch.id,
+      charName: ch.name,
+      keyframes: kf,
+      ...cellSummary,
+      frames: frameDiags,
+    });
+
+    mixer.uncacheClip(clip);
+    mixer.uncacheAction(clip);
+  }
+
+  // Free GPU buffers for this character before loading next one!
+  vrm.scene.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+    const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+    for (const m of mats) {
+      for (const k of Object.keys(m)) {
+        if (m[k]?.isTexture) m[k].dispose();
+      }
+      m.dispose?.();
+    }
+  });
+  await fetch('/progress', { method: 'POST', body: JSON.stringify({ doneChars: ci + 1, totalChars: manifest.characters.length, char: ch.name }) });
+}
+
+await fetch('/done', { method: 'POST', body: JSON.stringify(allResults) });
+</script>
+</body>
+</html>

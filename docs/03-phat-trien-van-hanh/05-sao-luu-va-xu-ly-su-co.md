@@ -1,7 +1,7 @@
 ---
 title: "Sao lưu dữ liệu và xử lý sự cố"
-updated: 2026-12-06
-commit: 9310d97b
+updated: 2026-12-13
+commit: 6bdc937b
 status: living
 covers:
   - liva-native-core/src/persistence_backup.rs
@@ -86,7 +86,7 @@ Ngưỡng RAM/VRAM "an toàn" chưa được đo; không có hằng số nào tr
 - **`LIVA_LLM_N_GPU_LAYERS`**: không đặt thì lõi tự chọn theo VRAM trống và kích thước model + projector (`liva-native-core/src/boot.rs#gpu_layers_mac_dinh`); không đọc được VRAM thì chạy CPU. Đặt tay một số lớn hơn mức VRAM cho phép sẽ gây thiếu VRAM — xoá biến này để quay về tự chọn, hoặc đặt `0` để chạy CPU.
 - **`LIVA_LLM_N_CTX`**: mặc định 4096 (`liva-native-core/src/boot.rs#build_app_state`). Tăng lên thì KV cache lớn theo; giảm hoặc bỏ biến nếu thiếu bộ nhớ.
 - **`LIVA_PROACTIVE`** (U29, **[MỘT PHẦN]**): vòng lặp chủ động tắt mặc định. Khi đặt `1`, sổ báo cáo có thể xuất hiện báo cáo `important` "Lyra nhắc: …" (`kind = proactive_reminder`) mỗi khi có báo cáo `urgent` chưa đọc, một lần cho mỗi sự kiện (`liva-native-core/src/proactive.rs#spawn`). Muốn dừng: bỏ biến rồi khởi động lại lõi; muốn thưa hơn: giảm `LIVA_PROACTIVE_MAX_PER_HOUR` hoặc `LIVA_PROACTIVE_MAX_PER_DAY` (`0` là không tick nào). Máy đang bận (toàn màn hình, GPU ngoài LIVA vượt `LIVA_BUSY_GPU_PERCENT`, hoặc `LIVA_GAME_MODE=on`) thì tick bị bỏ, log có dòng `skipped_load`.
-- **[THIẾU]** Tự xả model thị giác. `VisualGovernor` có thời gian nghỉ 15 giây gán cứng (`liva-native-core/src/governor.rs#VisualGovernor::default`), nhưng `VisualGovernor::should_unload_vlm` chỉ được đọc để báo trạng thái trong lệnh `governor_status` (`liva-native-core/src/commands/vision.rs#handle`). Không có code nào dỡ projector khỏi VRAM theo tín hiệu đó, và thời gian nghỉ không chỉnh được qua biến môi trường.
+- **[OK]** Tự xả projector thị giác (K87 / `N74`). `VisualGovernor` có thời gian nghỉ mặc định `15` giây, chỉnh qua `LIVA_VLM_COOLDOWN_SECS` (`liva-native-core/src/governor.rs#VisualGovernor::default`). Tác vụ nền trong `liva-native-core/src/boot.rs#spawn_background_services` (chu kỳ mặc định `5` giây, chỉnh qua `LIVA_VLM_IDLE_CHECK_INTERVAL_SECS`) gọi `liva-native-core/src/boot.rs#check_vlm_idle_unload` để giải phóng thật projector thị giác `mmproj` (`MtmdContext`) khỏi RAM/VRAM khi hết cửa sổ nghỉ; lượt `vision:ask` kế tiếp tự nạp lại từ `mmproj_path` đã giữ nguyên.
 
 Chạy `--preflight` để xem lõi quyết định số lớp GPU thế nào trên máy hiện tại.
 
@@ -126,7 +126,6 @@ Chạy `--preflight` để xem lõi quyết định số lớp GPU thế nào tr
 ## 5. Hạn chế đã biết
 
 - **[THIẾU]** Lệnh sao lưu/khôi phục cho người dùng: `backup_database` và `restore_database` chưa được nối vào `liva-tools`, IPC hay giao diện. Việc cần làm: thêm một điểm vào lấy `key_id` từ khoá đang dùng, dừng các tiến trình ghi trước khi khôi phục, và in đường dẫn bản rollback.
-- **[THIẾU]** Dỡ model thị giác khỏi VRAM sau thời gian nghỉ (mục 4.2).
 - **[MỘT PHẦN]** Wake word: có code nhưng tắt mặc định, bật bằng `LIVA_WAKE_MODE`.
 - `probe db --path` có thể tạo DB mới hoặc thêm một tiến trình ghi vào DB đang dùng (mục 4.4).
 

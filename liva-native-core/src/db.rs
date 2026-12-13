@@ -3217,9 +3217,9 @@ pub fn set_idempotency_record(
 // ── Cognitive Memory Architecture (Milestone 2) DB Accessors ──
 
 pub use crate::cognitive::memory::{
-    CognitiveFact, CognitiveMemoryCoordinator, ConflictResolutionAction, FactDeletionCounts,
-    FactHistoryRecord, FactUpsertOutcome, MemoryConflictRecord, MemoryDeleteCoordinator,
-    MemoryProvenance,
+    CognitiveFact, CognitiveMemoryCoordinator, ConflictResolutionAction, FactCascadeTarget,
+    FactDeletionCounts, FactHistoryRecord, FactUpsertOutcome, MemoryConflictRecord,
+    MemoryDeleteCoordinator, MemoryProvenance,
 };
 
 pub fn upsert_cognitive_fact(
@@ -3271,6 +3271,20 @@ pub fn delete_fact_cascade(
     domain: &str,
 ) -> Result<FactDeletionCounts, rusqlite::Error> {
     MemoryDeleteCoordinator::delete_fact_cascade(conn, key, domain)
+}
+
+pub fn preview_fact_cascade(
+    conn: &Connection,
+    target: &FactCascadeTarget<'_>,
+) -> Result<FactDeletionCounts, rusqlite::Error> {
+    MemoryDeleteCoordinator::preview_fact_cascade(conn, target)
+}
+
+pub fn delete_fact_cascade_for_target(
+    conn: &Connection,
+    target: &FactCascadeTarget<'_>,
+) -> Result<FactDeletionCounts, rusqlite::Error> {
+    MemoryDeleteCoordinator::delete_fact_cascade_for_target(conn, target)
 }
 
 // ─── Turn Telemetry Ledger (U21) ─────────────────────────────────────────────

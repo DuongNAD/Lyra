@@ -18,7 +18,19 @@ import {
   type AvatarClipState,
   type LocomotionState,
 } from './useAvatarAnimation';
-import { DEFAULT_MIXAMO_CLIP_PATHS, loadMixamoAnimationSet } from './mixamoClipLoader';
+import {
+  DEFAULT_FULL_AVATAR_CLIP_PATHS,
+  DEFAULT_MIXAMO_CLIP_PATHS,
+  loadMixamoAnimationSet,
+} from './mixamoClipLoader';
+import {
+  AVATAR_TONE_MAPPING,
+  addAvatarLights,
+  lightRigForModel,
+  setAvatarLightRig,
+  type AvatarLightRig,
+  type AvatarLights,
+} from '../utils/avatarLighting';
 import { captureFixedStepAlpha } from './fixedLocomotionStep';
 import {
   easeOutQuad,
@@ -177,6 +189,9 @@ export interface Use3DModelReturn {
   playGesture: (name: 'wave' | 'nod' | 'shake') => void;
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
+  setListening?: (active: boolean) => void;
+  isHeadDrivenByClip?: () => boolean;
+  getLightRig?: () => AvatarLightRig;
   lookAtScreenPoint: (
     nx: number,
     ny: number,
@@ -444,7 +459,15 @@ export function use3DModel(
   let fbxModel: THREE.Group | null = null;
   let mixer: THREE.AnimationMixer | null = null;
   let debugProbe: THREE.Mesh | null = null;
-  let lightsInitialized = false;
+  let avatarLights: AvatarLights | null = null;
+  let avatarLightRig: AvatarLightRig = 'pbr';
+
+  function applyLightRig(rig: AvatarLightRig) {
+    avatarLightRig = rig;
+    if (avatarLights) {
+      setAvatarLightRig(avatarLights, rig);
+    }
+  }
 
   // Blink state
   let blinkTimer = 0;
@@ -524,6 +547,7 @@ export function use3DModel(
     (renderer as unknown as Record<string, unknown>).outputColorSpace = (
       THREE as unknown as { SRGBColorSpace: string }
     ).SRGBColorSpace;
+    renderer.toneMapping = AVATAR_TONE_MAPPING;
     logger.info('[use3DModel]', 'Renderer created', {
       width,
       height,
@@ -554,29 +578,9 @@ export function use3DModel(
     camera.lookAt(0, 1.0, 0);
     camera.updateProjectionMatrix();
 
-    // Lighting — Enhanced for BOTH MToon (VRM) and PBR (FBX)
-    if (!lightsInitialized) {
-      const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
-      scene.add(ambientLight);
-
-      const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
-      scene.add(hemiLight);
-
-      const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
-      dirLight.position.set(1, 1.5, 1);
-      scene.add(dirLight);
-
-      // Subtle fill light from below (prevents dark underside on FBX PBR)
-      const fillLight = new THREE.DirectionalLight(0x8888ff, 0.4);
-      fillLight.position.set(-1, -0.5, 0.5);
-      scene.add(fillLight);
-
-      // Subtle rim light from rear-top pointing toward camera (silhouettes avatar against desktop)
-      const rimLight = new THREE.DirectionalLight(0xffffff, 0.6);
-      rimLight.position.set(0, 2.5, -2.0);
-      scene.add(rimLight);
-
-      lightsInitialized = true;
+    // Lighting — chọn bộ đèn theo vật liệu (MToon trung tính vs PBR cho Bellatrix/FBX)
+    if (!avatarLights) {
+      avatarLights = addAvatarLights(scene, avatarLightRig);
     }
 
     if (activeProfile.contactShadow) {
@@ -865,9 +869,11 @@ export function use3DModel(
           avatarRoot.add(loadedVRM.scene);
           vrm.value = loadedVRM;
           currentModelFormat.value = 'vrm';
+          applyLightRig(lightRigForModel(gltf.scene));
           applyScreenPosition();
           logger.info('[use3DModel]', 'VRM model added to scene', {
             path,
+            lightRig: avatarLightRig,
             sceneChildren: (scene as unknown as { children: unknown[] }).children.length,
           });
 
@@ -890,7 +896,9 @@ export function use3DModel(
     });
   }
 
-  async function loadAnimationClips(paths = DEFAULT_MIXAMO_CLIP_PATHS) {
+  async function loadAnimationClips(
+    paths = DEFAULT_FULL_AVATAR_CLIP_PATHS ?? DEFAULT_MIXAMO_CLIP_PATHS
+  ) {
     const currentVrm = vrm.value;
     if (!currentVrm) return { loaded: [], failures: {} };
 
@@ -940,6 +948,7 @@ export function use3DModel(
             avatarRoot.add(fbx);
             fbxModel = fbx;
             currentModelFormat.value = 'fbx';
+            applyLightRig('pbr');
             applyScreenPosition();
             logger.info('[use3DModel]', 'FBX model added to scene', {
               path,
@@ -1029,6 +1038,8 @@ export function use3DModel(
         animation.getState() === 'idle' &&
         (typeof animation.getMotionWeight !== 'function' || animation.getMotionWeight() <= 0.01) &&
         (typeof animation.getThinkingWeight !== 'function' || animation.getThinkingWeight() <= 0.01) &&
+        (typeof animation.getListeningWeight !== 'function' || animation.getListeningWeight() <= 0.01) &&
+        !isHeadDrivenByClip() &&
         facingCurrent === facingTarget;
       const baseThrottleInterval = isEcoMode
         ? ECO_FRAME_INTERVAL_MS
@@ -1174,6 +1185,13 @@ export function use3DModel(
     );
   }
 
+  function isHeadDrivenByClip(): boolean {
+    return (
+      typeof animation.isHeadDrivenByClip === 'function' &&
+      animation.isHeadDrivenByClip()
+    );
+  }
+
   /** Đặt lại tư thế chuẩn trước animation.update() để tránh góc cũ đọng lại khi đổi trạng thái/clip */
   function resetUpperBodyRestPose(vrmInstance: VRM) {
     const humanoid = vrmInstance.humanoid;
@@ -1231,7 +1249,7 @@ export function use3DModel(
       if (isDangling) {
         // Đầu hơi chúc xuống ngơ ngác khi bị nhấc gáy
         head.rotation.x -= 0.12;
-      } else {
+      } else if (!isHeadDrivenByClip()) {
         if (spine) {
           // Head pitch stabilization: levels gaze horizon during forward lean
           head.rotation.x += -spine.rotation.x * 0.6;
@@ -1260,8 +1278,8 @@ export function use3DModel(
       }
     }
 
-    // 2. OpenSimplex head micro-sway (natural, never repeats, additive offset)
-    if (!faceTrackingActive) {
+    // 2. OpenSimplex head micro-sway (nhường cho clip khi clip đang lái đầu/cổ như nod/head_shake/listen)
+    if (!faceTrackingActive && !isHeadDrivenByClip()) {
       const head = vrm.value.humanoid?.getNormalizedBoneNode('head');
       if (head) {
         // 2D simplex noise at different time scales for organic motion
@@ -1771,18 +1789,21 @@ export function use3DModel(
     if (!vrm.value?.lookAt) return;
 
     const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
-    // Exponential decay spring: 90% toward target per 100ms
-    // This creates a smooth, natural "drag" feeling
-    const springFactor = 1 - Math.pow(0.001, safeDelta); // ~0.1-0.15 per frame at 60fps
+    const clipDrivesHead = isHeadDrivenByClip();
+    // Khi clip đầu (nod/head_shake/listen) đang phát, nhường góc nhìn về 0 để clip thắng;
+    // khi idle thì targetYaw/targetPitch (nhìn theo người dùng) thắng.
+    const springFactor = 1 - Math.pow(clipDrivesHead ? 1e-6 : 0.001, safeDelta);
+    const effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
+    const effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
 
-    currentYaw = lerp(currentYaw, targetYaw, springFactor);
-    currentPitch = lerp(currentPitch, targetPitch, springFactor);
+    currentYaw = lerp(currentYaw, effectiveTargetYaw, springFactor);
+    currentPitch = lerp(currentPitch, effectiveTargetPitch, springFactor);
 
     const la = vrm.value.lookAt;
     if (la.applier) {
-      // Additive fixational micro-saccades on top of primary gaze vector
-      const finalYaw = currentYaw + saccadeYaw;
-      const finalPitch = currentPitch + saccadePitch;
+      // Additive fixational micro-saccades on top of primary gaze vector (tạm nhường khi clip lái đầu)
+      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
+      const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
       la.applier.applyYawPitch(finalYaw, finalPitch);
     }
   }
@@ -1986,6 +2007,9 @@ export function use3DModel(
     playGesture: animation.playGesture,
     setInspecting: animation.setInspecting,
     setThinking,
+    setListening: (active: boolean) => animation.setListening?.(active),
+    isHeadDrivenByClip,
+    getLightRig: () => avatarLightRig,
     lookAtScreenPoint,
     getScreenPosition,
     getScreenBounds,
