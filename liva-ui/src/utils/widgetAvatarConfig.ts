@@ -8,9 +8,10 @@
  */
 import type { EngineMode } from './HardwareDetector';
 import type { GatewayPayload, WidgetAvatarConfig, WidgetModelConfig } from '../types/gateway';
+import { BELLATRIX_VRM_RELATIVE_PATH } from './avatarDefaultModel';
 
 export const DEFAULT_WIDGET_MODEL: WidgetModelConfig = {
-  filename: 'models/vrm/Liva.vrm',
+  filename: BELLATRIX_VRM_RELATIVE_PATH,
   type: '3d',
   format: 'vrm',
 };
