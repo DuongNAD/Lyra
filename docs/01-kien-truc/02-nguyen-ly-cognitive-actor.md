@@ -1,8 +1,8 @@
 ---
 title: "Mô hình actor và vòng một lượt hội thoại"
-updated: 2026-12-08
+updated: 2026-12-13
 commit: f80b6876
-stale-ok: 90cf64aa
+stale-ok: 4d35959d
 status: living
 covers:
   - crates/liva-llm/src/actor.rs
@@ -86,10 +86,10 @@ Test dùng bộ giả mô phỏng bộ đệm của `ParakeetVi` (`liva-native-c
 
 **Cổng từ đánh thức `WakeGate`** **[MỘT PHẦN]**. `liva-native-core/src/wake.rs#WakeGate::from_env` nằm giữa lúc VAD kết thúc lượt và `on_vad_end` trong `liva-native-core/src/webrtc/voice_coordinator.rs`: khi cổng chưa mở thì ở chế độ `asr_prefix`/`hybrid` lượt được chép STT một lần (`transcribe_for_wake`) và đối chiếu cụm đánh thức theo ranh giới từ (`matches_phrase`), còn ở `trained_model` cổng mở qua classifier chạy theo dòng âm thanh (`check_streaming`); không khớp thì lượt bị bỏ, không tới LLM. Tắt mặc định (`LIVA_WAKE_MODE=off`, mọi lượt đi tiếp); `asr_prefix`, `trained_model` hoặc `hybrid` mới bật cổng. Cụm mặc định (`DEFAULT_WAKE_PHRASES`) gồm `hey lyra,lyra,hey lira,hai lyra,hey laira,laira,lire,lyra oi,chao lyra,hey liva` (`LIVA_WAKE_PHRASES` ghi đè được), cổng mở `LIVA_WAKE_WINDOW_SECS` mặc định 45 s sau khớp; classifier mặc định vẫn là `wake_liva_en_v3.onnx` (ngưỡng `0,58`), và bản C28c `wake_lyra_best_medium.onnx` chỉ là opt-in qua `LIVA_WAKE_MODEL_PATHS` kèm đặt tay `LIVA_WAKE_THRESHOLD=0.85` (đo `0,00 FPPH` tiếng Việt và `1,00 FPPH` nhạc nền `musan_music`, chưa đạt đích `0,50` nên không bật mặc định). Khi thiếu file classifier cục bộ (`url: null`), cả `trained_model` lẫn `hybrid` tự lùi về `asr_prefix` kèm một dòng `WARN` nêu tên file thiếu, không gây lỗi cứng.
 
-**Smart Turn v3.2** (`liva-native-core/src/webrtc/turn_shadow.rs#SmartTurnClassifier::evaluate_turn`) là bộ phân loại **âm thanh** dạng ONNX: nhận log-mel 80×800 của 8 giây cuối, trả xác suất người nói đã xong. `crates/liva-core-types/src/lib.rs#AdaptiveTurnDecision::from_probability` chia ba nhánh:
+**Smart Turn v3.2** (`liva-native-core/src/webrtc/turn_shadow.rs#SmartTurnClassifier::evaluate_turn`) là bộ phân loại **âm thanh** dạng ONNX: nhận log-mel 80×800 của 8 giây cuối, trả xác suất người nói đã xong. Từ K177 (`4d35959d`), ngưỡng cắt sớm được đọc qua `liva-native-core/src/webrtc/turn_taking.rs#immediate_cutoff_threshold` từ biến môi trường `LIVA_TURN_CUTOFF_THRESHOLD` (chấp nhận số hữu hạn trong khoảng mở `(0.50, 1.0)`; giá trị không hợp lệ ghi `WARN` và quay về mặc định `0.92` theo `crates/liva-core-types/src/lib.rs#DEFAULT_IMMEDIATE_CUTOFF_THRESHOLD`). `crates/liva-core-types/src/lib.rs#AdaptiveTurnDecision::from_probability_with_threshold` chia ba nhánh (và `VoiceCoordinator::ingest_mic_chunk` gắn thêm trường `cutoff_threshold` vào payload `voice:turn_arbitration`):
 
-- `p > 0.92` — `ImmediateCutoff`: kết thúc lượt ngay ở mốc dò.
-- `0.50 ≤ p ≤ 0.92` — `HesitationWait`; `p < 0.50` — `Incomplete`: chỉ phát sự kiện `voice:turn_arbitration`, chờ tiếp tới mốc kết thúc của VAD (trừ khi bật `LIVA_TURN_EXTEND_ENABLED`, xem bên dưới).
+- `p > cutoff` (mặc định `0.92`) — `ImmediateCutoff`: kết thúc lượt ngay ở mốc dò.
+- `0.50 ≤ p ≤ cutoff` — `HesitationWait`; `p < 0.50` — `Incomplete`: chỉ phát sự kiện `voice:turn_arbitration`, chờ tiếp tới mốc kết thúc của VAD (trừ khi bật `LIVA_TURN_EXTEND_ENABLED`, xem bên dưới).
 
 Trạng thái **[MỘT PHẦN]**: code bật mặc định (`LIVA_TURN_GATE_ENABLED`, rơi về `LIVA_TURN_SHADOW_ENABLED`, mặc định `true` — `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env`) nhưng cần file `models/smart_turn_v3.2_cpu.onnx`; thiếu file thì chỉ còn VAD. Hằng `liva-native-core/src/webrtc/turn_taking.rs#SLA_DEADLINE_MS` (225 ms) chỉ dùng để ghi cờ `sla_met` vào log; độ trễ suy luận thực tế của Smart Turn chưa đo. `ActiveTurnGate` (đọc `LIVA_TURN_SPECULATIVE_MS`) là mã không ai gọi lúc chạy và đã bị gỡ ở R55 (`11da2489`); đường chạy thật là `VoiceCoordinator::ingest_mic_chunk` và `VoiceSessionAudio::evaluate_turn`.
 

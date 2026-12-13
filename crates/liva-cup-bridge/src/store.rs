@@ -32,6 +32,8 @@ struct StoredIdentityJson {
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 struct StoredPairedJson {
     host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned_host: Option<String>,
     port: u16,
     server_fp_hex: String,
     device_id: String,
@@ -44,9 +46,13 @@ struct StoredMicMuteJson {
 }
 
 /// Hồ sơ máy chủ LIVA đã ghép đôi (chứa `auth_token` nhạy cảm được bọc `Zeroizing`).
+///
+/// - `host`: địa chỉ đang dùng để nối hiện tại (có thể tự cập nhật khi LIVA đổi IP LAN — K195).
+/// - `pinned_host`: địa chỉ gốc lúc ghép đôi SPAKE2 (giữ nguyên để đối chiếu trong `--health` và thử lại ưu tiên).
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairedServerRecord {
     pub host: String,
+    pub pinned_host: String,
     pub port: u16,
     pub server_fp: CertFingerprint,
     pub server_fp_hex: String,
@@ -58,6 +64,7 @@ impl fmt::Debug for PairedServerRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PairedServerRecord")
             .field("host", &self.host)
+            .field("pinned_host", &self.pinned_host)
             .field("port", &self.port)
             .field("server_fp_hex", &self.server_fp_hex)
             .field("device_id", &self.device_id)
@@ -133,8 +140,16 @@ impl BridgeStore {
                 "paired_server.json thiếu trường bắt buộc".to_string(),
             ));
         }
+        let host = std::mem::take(&mut parsed.host);
+        let pinned_host = parsed
+            .pinned_host
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| host.clone());
         Ok(Some(PairedServerRecord {
-            host: std::mem::take(&mut parsed.host),
+            host,
+            pinned_host,
             port: parsed.port,
             server_fp,
             server_fp_hex: canonical_fp_hex,
@@ -146,8 +161,14 @@ impl BridgeStore {
     /// Lưu thông tin máy chủ đã ghép đôi xuống đĩa với quyền `0600`.
     pub fn save_paired_server(&self, record: &PairedServerRecord) -> Result<(), BridgeError> {
         let path = self.state_dir.join(PAIRED_SERVER_FILE_NAME);
+        let pinned_host = if record.pinned_host.trim().is_empty() {
+            record.host.clone()
+        } else {
+            record.pinned_host.clone()
+        };
         let payload = StoredPairedJson {
             host: record.host.clone(),
+            pinned_host: Some(pinned_host),
             port: record.port,
             server_fp_hex: record.server_fp_hex.clone(),
             device_id: record.device_id.clone(),
@@ -155,6 +176,42 @@ impl BridgeStore {
         };
         let json_bytes = Zeroizing::new(serde_json::to_vec_pretty(&payload)?);
         write_secret_file_atomic(&path, &json_bytes, true)
+    }
+
+    /// Cập nhật nguyên tử `host` đang dùng khi tự tìm lại máy chủ LIVA trong LAN (K195).
+    ///
+    /// Giữ nguyên `pinned_host` gốc, `port`, `server_fp`, `device_id`, `auth_token` và quyền tệp `0600`.
+    /// Chỉ cập nhật `record` trong bộ nhớ sau khi ghi đĩa nguyên tử thành công.
+    pub fn update_active_host_atomic(
+        &self,
+        record: &mut PairedServerRecord,
+        new_host: String,
+    ) -> Result<(), BridgeError> {
+        self.update_active_endpoint_atomic(record, new_host, record.port)
+    }
+
+    /// Cập nhật nguyên tử địa chỉ `(host, port)` đang dùng (ở production `port` luôn giữ nguyên `record.port`).
+    pub fn update_active_endpoint_atomic(
+        &self,
+        record: &mut PairedServerRecord,
+        new_host: String,
+        new_port: u16,
+    ) -> Result<(), BridgeError> {
+        let trimmed = new_host.trim();
+        if trimmed.is_empty() || new_port == 0 {
+            return Err(BridgeError::Store(
+                "địa chỉ máy chủ mới không hợp lệ khi cập nhật paired_server.json".to_string(),
+            ));
+        }
+        let mut updated = record.clone();
+        if updated.pinned_host.trim().is_empty() {
+            updated.pinned_host = updated.host.clone();
+        }
+        updated.host = trimmed.to_string();
+        updated.port = new_port;
+        self.save_paired_server(&updated)?;
+        *record = updated;
+        Ok(())
     }
 
     /// Xoá hồ sơ máy chủ đã ghép (dùng khi `unpair`).
@@ -310,6 +367,7 @@ mod tests {
 
         let record = PairedServerRecord {
             host: "127.0.0.1".to_string(),
+            pinned_host: "127.0.0.1".to_string(),
             port: 9443,
             server_fp: id1.fingerprint(),
             server_fp_hex: id1.fingerprint_hex(),
@@ -391,6 +449,7 @@ mod tests {
 
         let mut paired_json = StoredPairedJson {
             host: "192.168.1.50".to_string(),
+            pinned_host: Some("192.168.1.49".to_string()),
             port: 9443,
             server_fp_hex: "cc".repeat(32),
             device_id: "cup-1".to_string(),
@@ -398,6 +457,75 @@ mod tests {
         };
         paired_json.zeroize();
         assert!(paired_json.auth_token.is_empty());
+        assert!(paired_json.pinned_host.is_none());
+    }
+
+    #[test]
+    fn k195_legacy_paired_json_backfills_pinned_host_and_atomic_update_preserves_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = BridgeStore::new(dir.path().to_path_buf());
+        let id = SelfSignedIdentity::generate("liva-k195-store", IdentityRole::Server)
+            .expect("gen server id");
+
+        // 1. Tệp paired_server.json kiểu cũ không có trường `pinned_host`
+        let legacy_json = serde_json::json!({
+            "host": "192.168.1.49",
+            "port": 9443,
+            "server_fp_hex": id.fingerprint_hex(),
+            "device_id": "cup-k195",
+            "auth_token": "tok-legacy-preserve-01234567"
+        });
+        fs::write(
+            dir.path().join(PAIRED_SERVER_FILE_NAME),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .expect("write legacy json");
+
+        let mut loaded = store
+            .load_paired_server()
+            .expect("load legacy")
+            .expect("present");
+        assert_eq!(loaded.host, "192.168.1.49");
+        assert_eq!(loaded.pinned_host, "192.168.1.49");
+
+        // 2. Cập nhật nguyên tử host mới khi LIVA đổi IP -> giữ nguyên pinned_host & bí mật
+        store
+            .update_active_host_atomic(&mut loaded, "192.168.1.88".to_string())
+            .expect("atomic update host");
+        assert_eq!(loaded.host, "192.168.1.88");
+        assert_eq!(loaded.pinned_host, "192.168.1.49");
+
+        let reloaded = store
+            .load_paired_server()
+            .expect("reload updated")
+            .expect("present");
+        assert_eq!(reloaded.host, "192.168.1.88");
+        assert_eq!(reloaded.pinned_host, "192.168.1.49");
+        assert_eq!(reloaded.port, 9443);
+        assert_eq!(reloaded.server_fp, id.fingerprint());
+        assert_eq!(reloaded.auth_token.as_str(), "tok-legacy-preserve-01234567");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join(PAIRED_SERVER_FILE_NAME))
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // 3. Không được để sót tệp tạm `.tmp`
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "không được để sót tệp .tmp: {leftovers:?}"
+        );
     }
 
     #[cfg(unix)]

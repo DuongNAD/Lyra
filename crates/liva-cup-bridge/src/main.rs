@@ -8,8 +8,8 @@ use std::time::Duration;
 use clap::Parser;
 use liva_cup_bridge::{
     BridgeConfig, BridgeServer, DEFAULT_MAX_LOCAL_CLIENTS, DEFAULT_WLED_MAX_BRIGHTNESS,
-    HardwareAecMode, HealthConfig, McpServerConfig, WledConfig, format_health_report,
-    run_health_check,
+    DiscoveryConfig, HardwareAecMode, HealthConfig, McpServerConfig, WledConfig,
+    format_health_report, run_health_check,
 };
 use tracing::{error, info};
 
@@ -85,6 +85,10 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = HardwareAecMode::Auto)]
     hardware_aec: HardwareAecMode,
 
+    /// Tắt tự dò lại máy chủ LIVA trong mạng LAN riêng khi địa chỉ cũ không nối được (K195).
+    #[arg(long, default_value_t = false)]
+    disable_lan_discovery: bool,
+
     /// CHỈ DÙNG CHO KIỂM THỬ/DEV: cho phép `--wled-url` trỏ tới loopback (127.0.0.1/localhost/[::1]).
     /// Mặc định tắt ở production (SEC-CUP-01); tên miền `*.local` phân giải về loopback vẫn luôn bị chặn.
     #[arg(long, default_value_t = false, hide = true)]
@@ -137,6 +141,10 @@ async fn main() {
         mute_button_gpio: cli.mute_button_gpio,
         mute_button_chip: cli.mute_button_chip,
         hardware_aec: cli.hardware_aec,
+        discovery: DiscoveryConfig {
+            enabled: !cli.disable_lan_discovery,
+            ..DiscoveryConfig::default()
+        },
         ..BridgeConfig::default()
     };
 
