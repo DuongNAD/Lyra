@@ -127,7 +127,7 @@ Lệnh `scripts/cup-demo.mjs` tự động thực hiện trọn gói:
 1. Build `liva-ui/dist/cup.html` (`npm run build:ui`) và hai binary Rust `liva-sim` + `liva-cup-bridge` (`cargo build -j 2 -p liva-body-sim -p liva-cup-bridge`) nếu chưa có sẵn (tôn trọng `CARGO_TARGET_DIR`).
 2. Khởi chạy `liva-sim --tls --pair` trên một cổng loopback trống (TLS 1.3 mTLS + SPAKE2 thật, không dùng `--insecure-loopback-dev`) và `liva-cup-bridge` tại `http://127.0.0.1:9444` với thư mục state tạm quyền `0700`.
 3. Tự ghép đôi SPAKE2 cục bộ qua WebSocket `/ws` (không in mã PIN hay token phiên ra terminal), rồi mở trình duyệt tới `http://127.0.0.1:9444/cup.html` ở trạng thái **Đã nối LIVA · Đã ghép đôi**.
-4. Nhấn nút nói (hoặc phím `Space`) để gửi âm thanh mẫu tới `liva-sim` và xem Lyra phản hồi + nhép môi; bấm phím `I`/`F1` (hoặc chạm 3 lần thanh trạng thái) để mở bảng thông tin; nhấn `Ctrl+C` để dừng sạch cả hai tiến trình và xoá thư mục state tạm. *(Lưu ý: checkout sạch không kèm tệp mô hình nặng `liva-ui/public/models/vrm/Liva.vrm`; kết nối, âm thanh và giao diện điều khiển vẫn hoạt động đầy đủ, đặt thêm tệp VRM trước khi build nếu muốn hiện hình đại diện 3D.)*
+4. Nhấp chuột vào nút nói (hoặc bấm phím `Space`) để gửi âm thanh mẫu tới `liva-sim` và xem Lyra phản hồi + nhép môi; bấm phím `I`/`F1` (hoặc nhấp chuột 3 lần vào thanh trạng thái khi thử trên máy tính — lưu ý màn hình DFR1262 trên Cốc thật **không có cảm ứng**) để mở bảng thông tin; nhấn `Ctrl+C` để dừng sạch cả hai tiến trình và xoá thư mục state tạm. *(Lưu ý: checkout sạch không kèm tệp mô hình nặng `liva-ui/public/models/vrm/Liva.vrm`; kết nối, âm thanh và giao diện điều khiển vẫn hoạt động đầy đủ, đặt thêm tệp VRM trước khi build nếu muốn hiện hình đại diện 3D.)*
 
 Một số cờ hữu ích:
 
