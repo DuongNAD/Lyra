@@ -35,50 +35,69 @@ fn is_audience_scoped_category(category: &str) -> bool {
 /// Đánh dấu `obsolete = 1` và `valid_to = edge_ts` cho các cạnh đơn trị đang hiệu lực
 /// của cùng `(source, relation)` nhưng khác `target`, tôn trọng ranh giới `owner_domain`
 /// và phạm vi nhóm (`conversation:telegram_chat:-...`).
+///
+/// K170-2: Khớp đồng thời cả cạnh mã hoá (`k3:`/`r3:`) lẫn cạnh plaintext cũ chưa migrate
+/// để quá trình chuyển tiếp không bao giờ để tồn tại hai cạnh đơn trị đang hiệu lực song song.
 fn supersede_single_valued_edges(
     conn: &Connection,
-    source: &str,
-    relation: &str,
-    new_target: &str,
-    owner_domain: &str,
-    category: &str,
+    crypto: &crate::crypto::EncryptionEngine,
+    triple: &crate::cognitive::triple_extractor::ExtractedTriple,
+    event: &PendingEvent,
     edge_ts: i64,
 ) -> Result<usize, rusqlite::Error> {
-    if !is_single_valued_relation(relation) {
+    if !is_single_valued_relation(&triple.relation) {
         return Ok(0);
     }
-    if is_audience_scoped_category(category) {
+    let src_k3 = crate::db::l3_crypto::l3_node_id(crypto, &triple.subject);
+    let rel_r3 = crate::db::l3_crypto::l3_relation_key(crypto, &triple.relation);
+    let tgt_k3 = crate::db::l3_crypto::l3_node_id(crypto, &triple.object);
+
+    if is_audience_scoped_category(&event.category) {
         conn.execute(
             "UPDATE l3_edges
              SET obsolete = 1, valid_to = ?1
-             WHERE source = ?2
-               AND relation = ?3
-               AND owner_domain = ?4
-               AND category = ?5
-               AND target != ?6
+             WHERE (
+                 (source = ?2 AND relation = ?3 AND target != ?4)
+                 OR (source = ?5 AND relation = ?6 AND target != ?7)
+             )
+               AND owner_domain = ?8
+               AND category = ?9
                AND obsolete = 0
                AND valid_to IS NULL",
             params![
                 edge_ts,
-                source,
-                relation,
-                owner_domain,
-                category,
-                new_target
+                src_k3,
+                rel_r3,
+                tgt_k3,
+                triple.subject,
+                triple.relation,
+                triple.object,
+                event.domain,
+                event.category,
             ],
         )
     } else {
         conn.execute(
             "UPDATE l3_edges
              SET obsolete = 1, valid_to = ?1
-             WHERE source = ?2
-               AND relation = ?3
-               AND owner_domain = ?4
+             WHERE (
+                 (source = ?2 AND relation = ?3 AND target != ?4)
+                 OR (source = ?5 AND relation = ?6 AND target != ?7)
+             )
+               AND owner_domain = ?8
                AND category NOT LIKE 'conversation:telegram_chat:-%'
-               AND target != ?5
                AND obsolete = 0
                AND valid_to IS NULL",
-            params![edge_ts, source, relation, owner_domain, new_target],
+            params![
+                edge_ts,
+                src_k3,
+                rel_r3,
+                tgt_k3,
+                triple.subject,
+                triple.relation,
+                triple.object,
+                event.domain,
+            ],
         )
     }
 }
@@ -106,6 +125,9 @@ pub async fn consume_pending_once(
     crypto: &crate::crypto::EncryptionEngine,
     batch_size: usize,
 ) -> Result<ConsolidationBatchResult, String> {
+    // K170-2: bảo đảm các lần tự dựng lại CsrGraph (sau delete_conversation / retention)
+    // đều có sẵn khoá giải mã tương ứng nếu caller chưa gọi attach_crypto_and_reload_l3.
+    db.ensure_crypto(crypto);
     let csr_graph = db.csr_graph.clone();
     let csr_graph_generation = db.csr_graph_generation.clone();
     let csr_db_generation = db.csr_db_generation.clone();
@@ -119,7 +141,9 @@ pub async fn consume_pending_once(
             #[allow(clippy::collapsible_if)]
             if result.l3_triples_extracted > 0 || result.l3_edges_superseded > 0 {
                 let gen_before = csr_db_generation.load(std::sync::atomic::Ordering::Acquire);
-                if let Ok(mut graph) = crate::db::csr_graph::CsrGraph::from_db(conn) {
+                if let Ok(mut graph) =
+                    crate::db::csr_graph::CsrGraph::from_db_with_crypto(conn, Some(&crypto))
+                {
                     graph.compile_csr();
                     csr_graph.store(Arc::new(graph));
                     csr_graph_generation.store(gen_before, std::sync::atomic::Ordering::Release);
@@ -240,18 +264,56 @@ pub fn process_pending_batch(
                     let triples =
                         crate::cognitive::triple_extractor::extract_triples(&turn_content);
                     for triple in &triples {
-                        // 1. Insert Subject Node
+                        let sub_enc = crate::db::l3_crypto::encrypt_l3_node(
+                            crypto,
+                            &triple.subject,
+                            &triple.subject,
+                            "{}",
+                        )
+                        .map_err(|e| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(
+                                std::io::Error::other(format!(
+                                    "encrypt l3 subject node failed: {e}"
+                                )),
+                            ))
+                        })?;
+                        let obj_enc = crate::db::l3_crypto::encrypt_l3_node(
+                            crypto,
+                            &triple.object,
+                            &triple.object,
+                            "{}",
+                        )
+                        .map_err(|e| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(
+                                std::io::Error::other(format!(
+                                    "encrypt l3 object node failed: {e}"
+                                )),
+                            ))
+                        })?;
+                        let edge_enc = crate::db::l3_crypto::encrypt_l3_edge(
+                            crypto,
+                            &triple.subject,
+                            &triple.object,
+                            &triple.relation,
+                        )
+                        .map_err(|e| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(
+                                std::io::Error::other(format!("encrypt l3 edge failed: {e}")),
+                            ))
+                        })?;
+
+                        // 1. Insert Subject Node (mã hoá k3:/v2:, không ghi plaintext lên đĩa — K170-2)
                         conn.execute(
-                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
+                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
                              ON CONFLICT(id) DO UPDATE SET label = excluded.label",
-                            [&triple.subject],
+                            params![sub_enc.id, sub_enc.label_enc, sub_enc.properties_enc],
                         )?;
 
-                        // 2. Insert Object Node
+                        // 2. Insert Object Node (mã hoá k3:/v2:, không ghi plaintext lên đĩa — K170-2)
                         conn.execute(
-                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
+                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
                              ON CONFLICT(id) DO UPDATE SET label = excluded.label",
-                            [&triple.object],
+                            params![obj_enc.id, obj_enc.label_enc, obj_enc.properties_enc],
                         )?;
 
                         // 3. Với quan hệ đơn trị (K55), đánh dấu obsolete = 1 + valid_to cho cạnh
@@ -261,28 +323,22 @@ pub fn process_pending_batch(
                         } else {
                             unix_time_millis()
                         };
-                        let superseded = supersede_single_valued_edges(
-                            conn,
-                            &triple.subject,
-                            &triple.relation,
-                            &triple.object,
-                            &event.domain,
-                            &event.category,
-                            edge_ts,
-                        )?;
+                        let superseded =
+                            supersede_single_valued_edges(conn, crypto, triple, event, edge_ts)?;
                         result.l3_edges_superseded += superseded;
 
-                        // 4. Insert Edge (Subject -> Object) gắn đúng phạm vi lượt nguồn (K51).
+                        // 4. Insert Edge (Subject -> Object) mã hoá k3:/r3:/v2: gắn đúng phạm vi lượt nguồn (K51 + K170-2).
                         // Dùng WHERE trên ON CONFLICT để chủ khác hoặc ranh giới nhóm/DM Telegram
                         // không bao giờ ghi đè quyền sở hữu cạnh đã tồn tại, đồng thời vẫn cho phép
                         // cùng một chủ kích hoạt lại giá trị cũ xuyên hội thoại (A -> B -> A).
                         conn.execute(
                             "INSERT INTO l3_edges (
-                                 source, target, relation, weight, obsolete,
+                                 source, target, relation, relation_enc, weight, obsolete,
                                  owner_domain, category, source_vec_id, created_at, valid_to
                              )
-                             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, NULL)
+                             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, NULL)
                              ON CONFLICT(source, target, relation) DO UPDATE SET
+                                 relation_enc = excluded.relation_enc,
                                  weight = excluded.weight,
                                  obsolete = 0,
                                  category = excluded.category,
@@ -298,9 +354,10 @@ pub fn process_pending_batch(
                                    )
                                )",
                             params![
-                                triple.subject,
-                                triple.object,
-                                triple.relation,
+                                edge_enc.source_id,
+                                edge_enc.target_id,
+                                edge_enc.relation_key,
+                                edge_enc.relation_enc,
                                 triple.weight as f64,
                                 event.domain,
                                 event.category,

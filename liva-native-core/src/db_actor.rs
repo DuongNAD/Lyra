@@ -8,7 +8,8 @@ use crate::agent::graph::ConversationMemoryScope;
 use crate::crypto::EncryptionEngine;
 use crate::db::CustomSqliteManager;
 use crate::db::csr_graph::CsrGraph;
-use arc_swap::ArcSwap;
+use crate::db::l3_crypto;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use r2d2::Pool;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -107,13 +108,15 @@ pub enum DbWriteCommand {
 #[derive(Clone, Debug)]
 enum GraphMutation {
     Triple {
-        subject: String,
+        subject_id: String,
+        subject_label: String,
         predicate: String,
-        object: String,
+        object_id: String,
+        object_label: String,
         weight: f32,
     },
     TriplesBatch {
-        triples: Vec<(String, String, String, f32)>,
+        triples: Vec<(String, String, String, String, String, f32)>,
     },
     Node {
         id: String,
@@ -265,6 +268,7 @@ impl PendingNotification {
 fn execute_write_operation(
     conn: &rusqlite::Connection,
     cmd: DbWriteCommand,
+    crypto: Option<&EncryptionEngine>,
 ) -> (
     PendingNotification,
     Result<(), String>,
@@ -436,35 +440,83 @@ fn execute_write_operation(
             weight,
             result_tx,
         } => {
-            let res = (|| -> Result<(), rusqlite::Error> {
-                conn.execute(
-                    "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
-                     ON CONFLICT(id) DO UPDATE SET label = excluded.label",
-                    [&subject],
-                )?;
-                conn.execute(
-                    "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
-                     ON CONFLICT(id) DO UPDATE SET label = excluded.label",
-                    [&object],
-                )?;
-                conn.execute(
-                    "INSERT INTO l3_edges (source, target, relation, weight, obsolete)
-                     VALUES (?1, ?2, ?3, ?4, 0)
-                     ON CONFLICT(source, target, relation) DO UPDATE SET weight = excluded.weight, obsolete = 0",
-                    rusqlite::params![subject, object, predicate, weight as f64],
-                )?;
+            let mut mutation_ids: Option<(String, String)> = None;
+            let res = (|| -> Result<(), String> {
+                if let Some(engine) = crypto {
+                    let sub_enc = l3_crypto::encrypt_l3_node(engine, &subject, &subject, "{}")
+                        .map_err(|e| format!("insert_l3_triple encrypt subject error: {e}"))?;
+                    let obj_enc = l3_crypto::encrypt_l3_node(engine, &object, &object, "{}")
+                        .map_err(|e| format!("insert_l3_triple encrypt object error: {e}"))?;
+                    let edge_enc =
+                        l3_crypto::encrypt_l3_edge(engine, &subject, &object, &predicate)
+                            .map_err(|e| format!("insert_l3_triple encrypt edge error: {e}"))?;
+
+                    conn.execute(
+                        "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(id) DO UPDATE SET label = excluded.label",
+                        rusqlite::params![sub_enc.id, sub_enc.label_enc, sub_enc.properties_enc],
+                    )
+                    .map_err(|e| format!("insert_l3_triple error: {e}"))?;
+                    conn.execute(
+                        "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(id) DO UPDATE SET label = excluded.label",
+                        rusqlite::params![obj_enc.id, obj_enc.label_enc, obj_enc.properties_enc],
+                    )
+                    .map_err(|e| format!("insert_l3_triple error: {e}"))?;
+                    conn.execute(
+                        "INSERT INTO l3_edges (source, target, relation, relation_enc, weight, obsolete)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 0)
+                         ON CONFLICT(source, target, relation) DO UPDATE SET
+                             relation_enc = excluded.relation_enc,
+                             weight = excluded.weight,
+                             obsolete = 0",
+                        rusqlite::params![
+                            edge_enc.source_id,
+                            edge_enc.target_id,
+                            edge_enc.relation_key,
+                            edge_enc.relation_enc,
+                            weight as f64
+                        ],
+                    )
+                    .map_err(|e| format!("insert_l3_triple error: {e}"))?;
+                    mutation_ids = Some((sub_enc.id, obj_enc.id));
+                } else {
+                    conn.execute(
+                        "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
+                         ON CONFLICT(id) DO UPDATE SET label = excluded.label",
+                        [&subject],
+                    )
+                    .map_err(|e| format!("insert_l3_triple error: {e}"))?;
+                    conn.execute(
+                        "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
+                         ON CONFLICT(id) DO UPDATE SET label = excluded.label",
+                        [&object],
+                    )
+                    .map_err(|e| format!("insert_l3_triple error: {e}"))?;
+                    conn.execute(
+                        "INSERT INTO l3_edges (source, target, relation, weight, obsolete)
+                         VALUES (?1, ?2, ?3, ?4, 0)
+                         ON CONFLICT(source, target, relation) DO UPDATE SET weight = excluded.weight, obsolete = 0",
+                        rusqlite::params![subject, object, predicate, weight as f64],
+                    )
+                    .map_err(|e| format!("insert_l3_triple error: {e}"))?;
+                    mutation_ids = Some((subject.clone(), object.clone()));
+                }
                 Ok(())
-            })()
-            .map_err(|e| format!("insert_l3_triple error: {e}"));
+            })();
 
             if let Err(ref err) = res {
                 tracing::warn!("[DbActor] insert_l3_triple error: {err}");
             }
             let mutation = if res.is_ok() {
+                let (subject_id, object_id) =
+                    mutation_ids.unwrap_or_else(|| (subject.clone(), object.clone()));
                 Some(GraphMutation::Triple {
-                    subject,
+                    subject_id,
+                    subject_label: subject,
                     predicate,
-                    object,
+                    object_id,
+                    object_label: object,
                     weight,
                 })
             } else {
@@ -477,38 +529,124 @@ fn execute_write_operation(
             )
         }
         DbWriteCommand::InsertL3TriplesBatch { triples, result_tx } => {
-            let res = (|| -> Result<(), rusqlite::Error> {
+            let mut mutation_triples: Vec<(String, String, String, String, String, f32)> =
+                Vec::with_capacity(triples.len());
+            let res = (|| -> Result<(), String> {
                 if triples.is_empty() {
                     return Ok(());
                 }
-                let mut stmt_node = conn.prepare_cached(
-                    "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
-                     ON CONFLICT(id) DO UPDATE SET label = excluded.label",
-                )?;
-                let mut stmt_edge = conn.prepare_cached(
-                    "INSERT INTO l3_edges (source, target, relation, weight, obsolete)
-                     VALUES (?1, ?2, ?3, ?4, 0)
-                     ON CONFLICT(source, target, relation) DO UPDATE SET weight = excluded.weight, obsolete = 0",
-                )?;
-                for (subject, predicate, object, weight) in &triples {
-                    stmt_node.execute([subject])?;
-                    stmt_node.execute([object])?;
-                    stmt_edge.execute(rusqlite::params![
-                        subject,
-                        object,
-                        predicate,
-                        *weight as f64
-                    ])?;
+                if let Some(engine) = crypto {
+                    let mut stmt_node = conn
+                        .prepare_cached(
+                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
+                             ON CONFLICT(id) DO UPDATE SET label = excluded.label",
+                        )
+                        .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                    let mut stmt_edge = conn
+                        .prepare_cached(
+                            "INSERT INTO l3_edges (source, target, relation, relation_enc, weight, obsolete)
+                             VALUES (?1, ?2, ?3, ?4, ?5, 0)
+                             ON CONFLICT(source, target, relation) DO UPDATE SET
+                                 relation_enc = excluded.relation_enc,
+                                 weight = excluded.weight,
+                                 obsolete = 0",
+                        )
+                        .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                    for (subject, predicate, object, weight) in &triples {
+                        let sub_enc = l3_crypto::encrypt_l3_node(engine, subject, subject, "{}")
+                            .map_err(|e| {
+                                format!("insert_l3_triples_batch encrypt subject error: {e}")
+                            })?;
+                        let obj_enc = l3_crypto::encrypt_l3_node(engine, object, object, "{}")
+                            .map_err(|e| {
+                                format!("insert_l3_triples_batch encrypt object error: {e}")
+                            })?;
+                        let edge_enc =
+                            l3_crypto::encrypt_l3_edge(engine, subject, object, predicate)
+                                .map_err(|e| {
+                                    format!("insert_l3_triples_batch encrypt edge error: {e}")
+                                })?;
+                        stmt_node
+                            .execute(rusqlite::params![
+                                sub_enc.id,
+                                sub_enc.label_enc,
+                                sub_enc.properties_enc
+                            ])
+                            .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                        stmt_node
+                            .execute(rusqlite::params![
+                                obj_enc.id,
+                                obj_enc.label_enc,
+                                obj_enc.properties_enc
+                            ])
+                            .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                        stmt_edge
+                            .execute(rusqlite::params![
+                                edge_enc.source_id,
+                                edge_enc.target_id,
+                                edge_enc.relation_key,
+                                edge_enc.relation_enc,
+                                *weight as f64
+                            ])
+                            .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                        mutation_triples.push((
+                            sub_enc.id,
+                            subject.clone(),
+                            predicate.clone(),
+                            obj_enc.id,
+                            object.clone(),
+                            *weight,
+                        ));
+                    }
+                } else {
+                    let mut stmt_node = conn
+                        .prepare_cached(
+                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
+                             ON CONFLICT(id) DO UPDATE SET label = excluded.label",
+                        )
+                        .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                    let mut stmt_edge = conn
+                        .prepare_cached(
+                            "INSERT INTO l3_edges (source, target, relation, weight, obsolete)
+                             VALUES (?1, ?2, ?3, ?4, 0)
+                             ON CONFLICT(source, target, relation) DO UPDATE SET weight = excluded.weight, obsolete = 0",
+                        )
+                        .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                    for (subject, predicate, object, weight) in &triples {
+                        stmt_node
+                            .execute([subject])
+                            .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                        stmt_node
+                            .execute([object])
+                            .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                        stmt_edge
+                            .execute(rusqlite::params![
+                                subject,
+                                object,
+                                predicate,
+                                *weight as f64
+                            ])
+                            .map_err(|e| format!("insert_l3_triples_batch error: {e}"))?;
+                        mutation_triples.push((
+                            subject.clone(),
+                            subject.clone(),
+                            predicate.clone(),
+                            object.clone(),
+                            object.clone(),
+                            *weight,
+                        ));
+                    }
                 }
                 Ok(())
-            })()
-            .map_err(|e| format!("insert_l3_triples_batch error: {e}"));
+            })();
 
             if let Err(ref err) = res {
                 tracing::warn!("[DbActor] insert_l3_triples_batch error: {err}");
             }
             let mutation = if res.is_ok() {
-                Some(GraphMutation::TriplesBatch { triples })
+                Some(GraphMutation::TriplesBatch {
+                    triples: mutation_triples,
+                })
             } else {
                 None
             };
@@ -525,22 +663,43 @@ fn execute_write_operation(
             result_tx,
             sync_tx,
         } => {
-            let res = (|| -> Result<(), rusqlite::Error> {
-                conn.execute(
-                    "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(id) DO UPDATE SET label = excluded.label, properties = excluded.properties",
-                    rusqlite::params![id, label, properties],
-                )?;
+            let mut stored_id = id.clone();
+            let res = (|| -> Result<(), String> {
+                if let Some(engine) = crypto {
+                    stored_id = if l3_crypto::is_encrypted_node_id(&id) {
+                        id.clone()
+                    } else {
+                        l3_crypto::l3_node_id(engine, &id)
+                    };
+                    let label_enc = engine
+                        .encrypt(&label)
+                        .map_err(|e| format!("insert_l3_node encrypt label error: {e}"))?;
+                    let properties_enc = engine
+                        .encrypt(&properties)
+                        .map_err(|e| format!("insert_l3_node encrypt properties error: {e}"))?;
+                    conn.execute(
+                        "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(id) DO UPDATE SET label = excluded.label, properties = excluded.properties",
+                        rusqlite::params![stored_id, label_enc, properties_enc],
+                    )
+                    .map_err(|e| format!("insert_l3_node error: {e}"))?;
+                } else {
+                    conn.execute(
+                        "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(id) DO UPDATE SET label = excluded.label, properties = excluded.properties",
+                        rusqlite::params![id, label, properties],
+                    )
+                    .map_err(|e| format!("insert_l3_node error: {e}"))?;
+                }
                 Ok(())
-            })()
-            .map_err(|e| format!("insert_l3_node error: {e}"));
+            })();
 
             if let Err(ref err) = res {
                 tracing::warn!("[DbActor] insert_l3_node error: {err}");
             }
             let mutation = if res.is_ok() {
                 Some(GraphMutation::Node {
-                    id,
+                    id: stored_id,
                     label,
                     properties,
                 })
@@ -557,23 +716,58 @@ fn execute_write_operation(
             result_tx,
             sync_tx,
         } => {
-            let res = (|| -> Result<(), rusqlite::Error> {
-                conn.execute(
-                    "INSERT INTO l3_edges (source, target, relation, weight, obsolete) VALUES (?1, ?2, ?3, ?4, 0)
-                     ON CONFLICT(source, target, relation) DO UPDATE SET weight = excluded.weight, obsolete = 0",
-                    rusqlite::params![source, target, relation, weight as f64],
-                )?;
+            let mut stored_source = source.clone();
+            let mut stored_target = target.clone();
+            let res = (|| -> Result<(), String> {
+                if let Some(engine) = crypto {
+                    stored_source = if l3_crypto::is_encrypted_node_id(&source) {
+                        source.clone()
+                    } else {
+                        l3_crypto::l3_node_id(engine, &source)
+                    };
+                    stored_target = if l3_crypto::is_encrypted_node_id(&target) {
+                        target.clone()
+                    } else {
+                        l3_crypto::l3_node_id(engine, &target)
+                    };
+                    let relation_key = l3_crypto::l3_relation_key(engine, &relation);
+                    let relation_enc = engine
+                        .encrypt(&relation)
+                        .map_err(|e| format!("insert_l3_edge encrypt relation error: {e}"))?;
+                    conn.execute(
+                        "INSERT INTO l3_edges (source, target, relation, relation_enc, weight, obsolete)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 0)
+                         ON CONFLICT(source, target, relation) DO UPDATE SET
+                             relation_enc = excluded.relation_enc,
+                             weight = excluded.weight,
+                             obsolete = 0",
+                        rusqlite::params![
+                            stored_source,
+                            stored_target,
+                            relation_key,
+                            relation_enc,
+                            weight as f64
+                        ],
+                    )
+                    .map_err(|e| format!("insert_l3_edge error: {e}"))?;
+                } else {
+                    conn.execute(
+                        "INSERT INTO l3_edges (source, target, relation, weight, obsolete) VALUES (?1, ?2, ?3, ?4, 0)
+                         ON CONFLICT(source, target, relation) DO UPDATE SET weight = excluded.weight, obsolete = 0",
+                        rusqlite::params![source, target, relation, weight as f64],
+                    )
+                    .map_err(|e| format!("insert_l3_edge error: {e}"))?;
+                }
                 Ok(())
-            })()
-            .map_err(|e| format!("insert_l3_edge error: {e}"));
+            })();
 
             if let Err(ref err) = res {
                 tracing::warn!("[DbActor] insert_l3_edge error: {err}");
             }
             let mutation = if res.is_ok() {
                 Some(GraphMutation::Edge {
-                    source,
-                    target,
+                    source: stored_source,
+                    target: stored_target,
                     relation,
                     weight,
                 })
@@ -625,6 +819,7 @@ fn process_transactional_batch(
     conn: &rusqlite::Connection,
     cmds: Vec<DbWriteCommand>,
     shared_csr_graph: &Arc<ArcSwap<CsrGraph>>,
+    shared_crypto: &Arc<ArcSwapOption<EncryptionEngine>>,
     csr_builder: &mut CsrGraph,
     last_stored_arc: &mut Option<Arc<CsrGraph>>,
 ) {
@@ -641,12 +836,14 @@ fn process_transactional_batch(
         return;
     }
 
+    let crypto_guard = shared_crypto.load_full();
     let mut pending_notifications: Vec<PendingNotification> = Vec::with_capacity(cmds.len());
     let mut graph_mutations: Vec<GraphMutation> = Vec::new();
     let mut iter = cmds.into_iter();
 
     while let Some(cmd) = iter.next() {
-        let (notif, res, mutation_opt) = execute_write_operation(conn, cmd);
+        let (notif, res, mutation_opt) =
+            execute_write_operation(conn, cmd, crypto_guard.as_deref());
         match res {
             Ok(()) => {
                 pending_notifications.push(notif);
@@ -690,24 +887,26 @@ fn process_transactional_batch(
                 for mutation in graph_mutations {
                     match mutation {
                         GraphMutation::Triple {
-                            subject,
+                            subject_id,
+                            subject_label,
                             predicate,
-                            object,
+                            object_id,
+                            object_label,
                             weight,
                         } => {
                             csr_builder.add_node(
-                                subject.clone(),
-                                subject.clone(),
+                                subject_id.clone(),
+                                subject_label,
                                 "{}".to_string(),
                             );
-                            csr_builder.add_node(object.clone(), object.clone(), "{}".to_string());
-                            csr_builder.add_edge(&subject, &object, &predicate, weight, true);
+                            csr_builder.add_node(object_id.clone(), object_label, "{}".to_string());
+                            csr_builder.add_edge(&subject_id, &object_id, &predicate, weight, true);
                         }
                         GraphMutation::TriplesBatch { triples } => {
-                            for (sub, pred, obj, weight) in triples {
-                                csr_builder.add_node(sub.clone(), sub.clone(), "{}".to_string());
-                                csr_builder.add_node(obj.clone(), obj.clone(), "{}".to_string());
-                                csr_builder.add_edge(&sub, &obj, &pred, weight, true);
+                            for (sub_id, sub_label, pred, obj_id, obj_label, weight) in triples {
+                                csr_builder.add_node(sub_id.clone(), sub_label, "{}".to_string());
+                                csr_builder.add_node(obj_id.clone(), obj_label, "{}".to_string());
+                                csr_builder.add_edge(&sub_id, &obj_id, &pred, weight, true);
                             }
                         }
                         GraphMutation::Node {
@@ -752,6 +951,7 @@ fn process_write_batch(
     conn: &rusqlite::Connection,
     batch: Vec<DbWriteCommand>,
     shared_csr_graph: &Arc<ArcSwap<CsrGraph>>,
+    shared_crypto: &Arc<ArcSwapOption<EncryptionEngine>>,
     csr_builder: &mut CsrGraph,
     last_stored_arc: &mut Option<Arc<CsrGraph>>,
 ) {
@@ -774,12 +974,14 @@ fn process_write_batch(
                     conn,
                     tx_cmds,
                     shared_csr_graph,
+                    shared_crypto,
                     csr_builder,
                     last_stored_arc,
                 );
             }
             // Execute checkpoint or standalone operation outside of ambient transaction
-            let (notif, res, _) = execute_write_operation(conn, cmd);
+            let crypto_guard = shared_crypto.load_full();
+            let (notif, res, _) = execute_write_operation(conn, cmd, crypto_guard.as_deref());
             notif.respond(res);
         } else {
             current_tx_batch.push(cmd);
@@ -791,6 +993,7 @@ fn process_write_batch(
             conn,
             current_tx_batch,
             shared_csr_graph,
+            shared_crypto,
             csr_builder,
             last_stored_arc,
         );
@@ -798,12 +1001,27 @@ fn process_write_batch(
 }
 
 impl DbActorHandle {
-    /// Attempts to spawn the dedicated SQLite writer actor thread.
+    /// Attempts to spawn the dedicated SQLite writer actor thread without L3 encryption attached.
     /// Returns `Err(std::io::Error)` if the OS thread cannot be spawned.
     pub fn try_new(
         writer_pool: Pool<CustomSqliteManager>,
         shared_csr_graph: Arc<ArcSwap<CsrGraph>>,
+        csr_builder: CsrGraph,
+    ) -> Result<Self, std::io::Error> {
+        Self::try_new_with_crypto(
+            writer_pool,
+            shared_csr_graph,
+            csr_builder,
+            Arc::new(ArcSwapOption::empty()),
+        )
+    }
+
+    /// Attempts to spawn the dedicated SQLite writer actor thread sharing an atomic L3 `EncryptionEngine` slot.
+    pub fn try_new_with_crypto(
+        writer_pool: Pool<CustomSqliteManager>,
+        shared_csr_graph: Arc<ArcSwap<CsrGraph>>,
         mut csr_builder: CsrGraph,
+        shared_crypto: Arc<ArcSwapOption<EncryptionEngine>>,
     ) -> Result<Self, std::io::Error> {
         let (tx, mut rx) = mpsc::channel::<DbWriteCommand>(1024);
 
@@ -880,6 +1098,7 @@ impl DbActorHandle {
                         conn,
                         batch,
                         &shared_csr_graph,
+                        &shared_crypto,
                         &mut csr_builder,
                         &mut last_stored_arc,
                     );
@@ -901,7 +1120,22 @@ impl DbActorHandle {
         shared_csr_graph: Arc<ArcSwap<CsrGraph>>,
         csr_builder: CsrGraph,
     ) -> Self {
-        match Self::try_new(writer_pool, shared_csr_graph, csr_builder) {
+        Self::new_with_crypto(
+            writer_pool,
+            shared_csr_graph,
+            csr_builder,
+            Arc::new(ArcSwapOption::empty()),
+        )
+    }
+
+    /// Creates a new DbActorHandle sharing an atomic L3 `EncryptionEngine` slot.
+    pub fn new_with_crypto(
+        writer_pool: Pool<CustomSqliteManager>,
+        shared_csr_graph: Arc<ArcSwap<CsrGraph>>,
+        csr_builder: CsrGraph,
+        shared_crypto: Arc<ArcSwapOption<EncryptionEngine>>,
+    ) -> Self {
+        match Self::try_new_with_crypto(writer_pool, shared_csr_graph, csr_builder, shared_crypto) {
             Ok(handle) => handle,
             Err(e) => {
                 tracing::error!(
