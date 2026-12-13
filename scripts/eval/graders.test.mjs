@@ -22,8 +22,7 @@ import {
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 test('soCauToiDa: đạt khi đúng giới hạn câu (kể cả có tag avatar/số thập phân), trượt khi dư hoặc rỗng', () => {
-  // K107: thử đỏ cố ý trên bước Eval grader unit tests — sẽ revert ngay sau khi ghi run ID đỏ
-  assert.equal(demSoCau('[nod] Tôi đang nghe. Có việc gì cần hỗ trợ?'), 999)
+  assert.equal(demSoCau('[nod] Tôi đang nghe. Có việc gì cần hỗ trợ?'), 2)
   assert.equal(demSoCau('Nhiệt độ là 36.5 độ C.'), 1)
   assert.equal(soCauToiDa('[neutral] Đã rõ.', 1).dat, true)
   assert.equal(soCauToiDa('Câu một. Câu hai. Câu ba.', 2).dat, false)
