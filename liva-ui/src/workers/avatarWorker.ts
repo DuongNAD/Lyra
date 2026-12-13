@@ -1142,7 +1142,6 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         const loadedVRM = gltf.userData.vrm as VRM;
         if (!loadedVRM) {
           const err = new Error('GLTF missing VRM payload');
-          workerScope.postMessage({ type: 'ERROR', message: err.message });
           reject(err);
           return;
         }
@@ -1185,7 +1184,8 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         // Không postMessage ERROR ở đây: caller (`case 'INIT'` hoặc `case 'LOAD_MODEL'`)
         // đã bắt rejection và gửi đúng 1 thông điệp ERROR. Gửi 2 lần sẽ khiến ERROR thứ 2
         // từ chối nhầm promise fallback `Liva.vrm` trên main thread (K190).
-        reject(err);
+        const detail = err instanceof Error ? err.message : String(err);
+        reject(new Error(`Failed to load VRM: ${detail}`));
       }
     );
   });
