@@ -299,6 +299,47 @@ fn liet_ke_avatar(path: &std::path::Path, la_2d: bool) -> Vec<Value> {
     ra
 }
 
+fn default_config_json() -> Value {
+    json!({
+        "avatar": {
+            "engineMode": "auto",
+            "live2dModel": "models/live2d/pio/index.json",
+            "vrmModel": "",
+            "autoBlinkEnabled": true,
+            "lookAtMouseEnabled": true,
+            "lipSyncEnabled": true,
+            "activeModel": "",
+            "activeType": "2d",
+            "activeFormat": "json"
+        },
+        "ai": mac_dinh_ai(),
+        "ui": {
+            "widgetPosition": "bottom-right",
+            "dashboardTheme": "dark",
+            "avatarMode": "auto"
+        },
+        "system": {
+            "geolocationEnabled": false,
+            "proactiveEnabled": true
+        },
+        "tts": {
+            "vieneuEnabled": false
+        },
+        "voice": {
+            "enabled": true,
+            "provider": "hybrid",
+            "activeProfile": "",
+            "language": "vi-VN",
+            "sampleRate": 16000,
+            "trainingEnabled": false
+        },
+        "memory": {
+            "profileMode": "auto",
+            "autoExtractNoticeShown": false
+        }
+    })
+}
+
 fn get_config() -> Result<Value, String> {
     let path = config_file_path();
     if path.exists() {
@@ -308,41 +349,7 @@ fn get_config() -> Result<Value, String> {
             .map_err(|e| format!("Failed to parse config file: {}", e))?;
         Ok(redact_config_secrets(parsed))
     } else {
-        Ok(json!({
-            "avatar": {
-                "engineMode": "auto",
-                "live2dModel": "models/live2d/pio/index.json",
-                "vrmModel": "",
-                "autoBlinkEnabled": true,
-                "lookAtMouseEnabled": true,
-                "lipSyncEnabled": true,
-                "activeModel": "",
-                "activeType": "2d",
-                "activeFormat": "json"
-            },
-            "ai": mac_dinh_ai(),
-            "ui": {
-                "widgetPosition": "bottom-right",
-                "dashboardTheme": "dark",
-                "avatarMode": "auto"
-            },
-            "system": {
-                "geolocationEnabled": true,
-                "proactiveEnabled": true
-            },
-            "voice": {
-                "enabled": true,
-                "provider": "hybrid",
-                "activeProfile": "",
-                "language": "vi-VN",
-                "sampleRate": 16000,
-                "trainingEnabled": false
-            },
-            "memory": {
-                "profileMode": "auto",
-                "autoExtractNoticeShown": false
-            }
-        }))
+        Ok(default_config_json())
     }
 }
 
@@ -2235,5 +2242,37 @@ mod tests {
 
         std::fs::write(&cfg, r#"{"memory":{"profileMode":"auto"}}"#).unwrap();
         assert_eq!(load_profile_memory_mode_from(&cfg), ProfileMemoryMode::Auto);
+    }
+
+    #[test]
+    fn k131_cau_hinh_mac_dinh_tat_geolocation_va_vieneu_opt_in() {
+        let defaults = default_config_json();
+        assert_eq!(
+            defaults["system"]["geolocationEnabled"],
+            json!(false),
+            "get_config mặc định phải tắt geolocation (opt-in)"
+        );
+        assert_eq!(
+            defaults["tts"]["vieneuEnabled"],
+            json!(false),
+            "get_config mặc định phải tắt VieNeu (opt-in)"
+        );
+
+        let repo_cfg_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data/liva-config.json");
+        let raw = std::fs::read_to_string(&repo_cfg_path)
+            .expect("đọc được data/liva-config.json trong repo");
+        let parsed: Value =
+            serde_json::from_str(&raw).expect("data/liva-config.json là JSON hợp lệ");
+        assert_eq!(
+            parsed["system"]["geolocationEnabled"],
+            json!(false),
+            "data/liva-config.json phải để geolocationEnabled=false (opt-in)"
+        );
+        assert_eq!(
+            parsed["tts"]["vieneuEnabled"],
+            json!(false),
+            "data/liva-config.json phải để vieneuEnabled=false (opt-in)"
+        );
     }
 }
