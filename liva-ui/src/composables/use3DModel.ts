@@ -25,6 +25,7 @@ import {
   useAvatarAnimation,
   type AvatarAnimationApi,
   type AvatarClipState,
+  type GestureName,
   type LocomotionState,
 } from './useAvatarAnimation';
 import {
@@ -104,7 +105,7 @@ export interface Use3DModelReturn {
   setLocomotionState: (state: LocomotionState, motionWeight?: number) => void;
   stepLocomotion?: (stepDistance: number, speed: number, airborne: boolean, fixedDelta: number) => void;
   setDangleState: (active: boolean, velocityX?: number) => void;
-  playGesture: (name: 'wave' | 'nod' | 'shake') => void;
+  playGesture: (name: GestureName) => void;
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
