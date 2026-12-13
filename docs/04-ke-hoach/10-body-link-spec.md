@@ -2,7 +2,6 @@
 title: "Đặc tả giao thức Body Link v1 (Lyra trong cốc — giai đoạn 2)"
 updated: 2026-12-05
 commit: 497ba586
-stale-ok: 6bdc937b
 status: living
 covers:
   - liva-native-core/src/webrtc/frame.rs
@@ -205,7 +204,7 @@ Bảng tổng hợp tất cả `frame_type` của Body Link v1:
 
 ### 4.3 `0x03` — `FLUSH` (ngắt lời / huỷ phát tức thì)
 
-- **Chiều:** Hai chiều (chủ yếu **LIVA → Cốc** khi phát hiện người dùng nói chen `barge-in` hoặc đổi lượt; **Cốc → LIVA** khi người dùng bấm nút im lặng / chạm dừng trên cốc).
+- **Chiều:** Hai chiều (chủ yếu **LIVA → Cốc** khi phát hiện người dùng nói chen `barge-in` hoặc đổi lượt; **Cốc → LIVA** khi người dùng bấm nút cứng im lặng trên đế cốc — màn DFR1262 không cảm ứng — hoặc gửi lệnh dừng từ điều khiển hợp lệ).
 - **Payload nhị phân cố định 5 byte:**
   ```text
   [min_turn_epoch: u32 LE (4 B)][reason: u8 (1 B)]
