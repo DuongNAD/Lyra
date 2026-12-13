@@ -51,7 +51,7 @@ use crate::cup::audio::{
     CtrlFrame, CupAudioSession, CupSessionWriter, VoiceRouteController, log_cup_session_aec,
 };
 use crate::cup::mcp::{BodyLinkMcpClient, CUP_MCP_CAPABILITY, CUP_MCP_SERVER_NAME};
-use crate::cup::store::{CupTrustStore, PairedDeviceEntry};
+use crate::cup::store::{CupTrustStore, PairedDeviceEntry, TrustStoreLoadError};
 use crate::cup::win_net::{
     NetworkProfileProvider, default_firewall_guard, default_network_profile_provider,
     default_sleep_inhibitor, is_uac_cancelled_error, validate_explicit_private_bind,
@@ -270,6 +270,59 @@ impl MicMuteTracker {
     }
 }
 
+/// Phân loại nguyên nhân lỗi khởi động máy chủ Body Link (`K193`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CupStartupErrorKind {
+    /// Tệp `cup_trust.enc` hỏng hoặc không giải mã được bằng khoá hiện tại (ví dụ `AuthFailed`).
+    TrustStoreCorrupt,
+    /// Lỗi mạng, tường lửa, cổng bận hoặc cấu hình khác.
+    Other,
+}
+
+/// Lỗi có phân loại khi khởi động [`CupServer`] (`K193`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CupStartError {
+    TrustStoreCorrupt(String),
+    Other(String),
+}
+
+impl CupStartError {
+    pub fn kind(&self) -> CupStartupErrorKind {
+        match self {
+            Self::TrustStoreCorrupt(_) => CupStartupErrorKind::TrustStoreCorrupt,
+            Self::Other(_) => CupStartupErrorKind::Other,
+        }
+    }
+
+    pub fn into_message(self) -> String {
+        match self {
+            Self::TrustStoreCorrupt(msg) | Self::Other(msg) => msg,
+        }
+    }
+}
+
+impl fmt::Display for CupStartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TrustStoreCorrupt(msg) | Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for CupStartError {}
+
+/// Kết quả đặt lại tệp dữ liệu ghép đôi `cup_trust.enc` hỏng (`K193`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetTrustStoreOutcome {
+    pub reset: bool,
+    pub backup_file_name: Option<String>,
+    pub restarted: bool,
+    pub requires_repair: bool,
+    pub server_fingerprint: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CupStatus {
@@ -291,6 +344,8 @@ pub struct CupStatus {
     pub status_seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_error_kind: Option<CupStartupErrorKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lan_fallback_reason: Option<String>,
 }
@@ -313,12 +368,22 @@ impl CupStatus {
             mic_mute_seq: None,
             status_seq: 0,
             startup_error: None,
+            startup_error_kind: None,
             lan_fallback_reason: None,
         }
     }
 
     /// Trạng thái khi tính năng Cốc đã bật (`enabled: true`) nhưng khởi động thất bại (`N14`).
     pub fn failed_start(bind_addr: SocketAddr, error: String) -> Self {
+        Self::failed_start_with_kind(bind_addr, error, CupStartupErrorKind::Other)
+    }
+
+    /// Trạng thái khi khởi động thất bại kèm phân loại nguyên nhân (`K193`).
+    pub fn failed_start_with_kind(
+        bind_addr: SocketAddr,
+        error: String,
+        kind: CupStartupErrorKind,
+    ) -> Self {
         Self {
             enabled: true,
             running: false,
@@ -334,6 +399,7 @@ impl CupStatus {
             mic_mute_seq: None,
             status_seq: 0,
             startup_error: Some(error),
+            startup_error_kind: Some(kind),
             lan_fallback_reason: None,
         }
     }
@@ -982,6 +1048,7 @@ fn build_status_snapshot(shared: &ServerShared) -> CupStatus {
         mic_mute_seq,
         status_seq: shared.status_seq.load(Ordering::SeqCst),
         startup_error: None,
+        startup_error_kind: None,
         lan_fallback_reason: shared.lan_fallback_reason.clone(),
     }
 }
@@ -1410,16 +1477,31 @@ impl CupServer {
         crypto: EncryptionEngine,
         options: CupServerOptions,
     ) -> Result<Self, String> {
-        let firewall: Arc<dyn FirewallGuard> =
-            if !cfg.bind_addr.ip().is_loopback() && cfg.enforce_private_lan_guard {
-                default_firewall_guard()
-                    .map_err(|e| format!("không khởi tạo được FirewallGuard Body Link: {e}"))?
-            } else {
-                Arc::new(UnsupportedPlatform)
-            };
+        let mut opts = Some(options);
+        Self::start_with_options_typed(cfg, crypto, &mut opts)
+            .await
+            .map_err(CupStartError::into_message)
+    }
+
+    /// Phiên bản có phân loại lỗi khởi động (`K193`); giữ nguyên `options` trong `Option` nếu
+    /// thất bại trước bước mở listener để caller có thể khởi động lại ngay sau khi đặt lại `cup_trust.enc`.
+    pub async fn start_with_options_typed(
+        cfg: CupConfig,
+        crypto: EncryptionEngine,
+        options: &mut Option<CupServerOptions>,
+    ) -> Result<Self, CupStartError> {
+        let firewall: Arc<dyn FirewallGuard> = if !cfg.bind_addr.ip().is_loopback()
+            && cfg.enforce_private_lan_guard
+        {
+            default_firewall_guard().map_err(|e| {
+                CupStartError::Other(format!("không khởi tạo được FirewallGuard Body Link: {e}"))
+            })?
+        } else {
+            Arc::new(UnsupportedPlatform)
+        };
         let sleep_inhibitor = default_sleep_inhibitor();
         let net_provider = default_network_profile_provider();
-        Self::start_with_platform_and_options(
+        Self::start_with_platform_and_options_typed(
             cfg,
             crypto,
             firewall,
@@ -1459,14 +1541,43 @@ impl CupServer {
         net_provider: Arc<dyn NetworkProfileProvider>,
         options: CupServerOptions,
     ) -> Result<Self, String> {
+        let mut opts = Some(options);
+        Self::start_with_platform_and_options_typed(
+            cfg,
+            crypto,
+            firewall,
+            sleep_inhibitor,
+            net_provider,
+            &mut opts,
+        )
+        .await
+        .map_err(CupStartError::into_message)
+    }
+
+    /// Phiên bản có phân loại lỗi khởi động (`K193`), chỉ tiêu thụ `options` sau khi đã nạp
+    /// thành công `cup_trust.enc`, dựng cấu hình TLS và bind listener.
+    pub async fn start_with_platform_and_options_typed(
+        cfg: CupConfig,
+        crypto: EncryptionEngine,
+        firewall: Arc<dyn FirewallGuard>,
+        sleep_inhibitor: Arc<dyn SleepInhibitor>,
+        net_provider: Arc<dyn NetworkProfileProvider>,
+        options: &mut Option<CupServerOptions>,
+    ) -> Result<Self, CupStartError> {
         if cfg.max_concurrent_connections == 0 {
-            return Err("max_concurrent_connections phải >= 1".to_string());
+            return Err(CupStartError::Other(
+                "max_concurrent_connections phải >= 1".to_string(),
+            ));
         }
         if cfg.max_connections_per_ip == 0 {
-            return Err("max_connections_per_ip phải >= 1".to_string());
+            return Err(CupStartError::Other(
+                "max_connections_per_ip phải >= 1".to_string(),
+            ));
         }
         if cfg.max_reconnects_per_device_window == 0 {
-            return Err("max_reconnects_per_device_window phải >= 1".to_string());
+            return Err(CupStartError::Other(
+                "max_reconnects_per_device_window phải >= 1".to_string(),
+            ));
         }
 
         let mut effective_bind_addr = cfg.bind_addr;
@@ -1474,7 +1585,7 @@ impl CupServer {
 
         if !cfg.bind_addr.ip().is_loopback() && cfg.enforce_private_lan_guard {
             validate_explicit_private_bind(cfg.bind_addr, net_provider.as_ref())
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| CupStartError::Other(e.to_string()))?;
 
             match firewall.ensure_private_port_allowed(cfg.bind_addr.port()) {
                 Ok(()) => {}
@@ -1491,29 +1602,40 @@ impl CupServer {
                     lan_fallback_reason = Some(reason);
                 }
                 Err(err) => {
-                    return Err(format!(
+                    return Err(CupStartError::Other(format!(
                         "không mở được quy tắc tường lửa Private LAN cho Body Link (từ chối mở socket LAN): {err}"
-                    ));
+                    )));
                 }
             }
         }
 
         let trust_path = cfg.trust_store_path.clone();
-        let (store, identity, paired_devices) =
-            tokio::task::spawn_blocking(move || CupTrustStore::load_or_init(trust_path, crypto))
-                .await
-                .map_err(|e| format!("tác vụ nạp cup_trust.enc bị gián đoạn: {e}"))??;
+        let (store, identity, paired_devices) = tokio::task::spawn_blocking(move || {
+            CupTrustStore::load_or_init_typed(trust_path, crypto)
+        })
+        .await
+        .map_err(|e| CupStartError::Other(format!("tác vụ nạp cup_trust.enc bị gián đoạn: {e}")))?
+        .map_err(|err| match err {
+            TrustStoreLoadError::CorruptOrKeyMismatch(msg) => CupStartError::TrustStoreCorrupt(msg),
+            TrustStoreLoadError::Io(msg) => CupStartError::Other(msg),
+        })?;
 
         let tls_cfg = build_server_config(&identity, ClientCertPolicy::AnySelfSignedWithKeyProof)
-            .map_err(|e| format!("không dựng được cấu hình TLS 1.3 Body Link: {e}"))?;
+            .map_err(|e| {
+            CupStartError::Other(format!("không dựng được cấu hình TLS 1.3 Body Link: {e}"))
+        })?;
         let acceptor = TlsAcceptor::from(tls_cfg);
 
-        let listener = TcpListener::bind(effective_bind_addr)
-            .await
-            .map_err(|e| format!("không bind được Body Link tại {effective_bind_addr}: {e}"))?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|e| format!("không lấy được local_addr Body Link: {e}"))?;
+        let listener = TcpListener::bind(effective_bind_addr).await.map_err(|e| {
+            CupStartError::Other(format!(
+                "không bind được Body Link tại {effective_bind_addr}: {e}"
+            ))
+        })?;
+        let local_addr = listener.local_addr().map_err(|e| {
+            CupStartError::Other(format!("không lấy được local_addr Body Link: {e}"))
+        })?;
+
+        let options = options.take().unwrap_or_default();
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (status_tx, _) = broadcast::channel(64);
@@ -3953,6 +4075,7 @@ mod tests {
 
     #[test]
     fn m38_active_status_snapshot_preserves_monotonic_seq_across_disabled_and_failed() {
+        let _test_guard = crate::cup::global_cup_test_lock().blocking_lock();
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9443);
         crate::cup::install_global_startup_error(addr, "port busy".to_string());
         let failed = crate::cup::active_status_snapshot();

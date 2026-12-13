@@ -6,9 +6,11 @@
 //! [`crate::crypto::EncryptionEngine`] — tuyệt đối không lưu văn bản thô trên đĩa.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use liva_body_link::{
     IdentityRole, PairedDeviceRecord, SelfSignedIdentity, fingerprint_to_hex,
@@ -53,6 +55,113 @@ pub struct PairedDeviceEntry {
     pub paired_at_ms: i64,
 }
 
+/// Phân loại lỗi khi nạp `cup_trust.enc` (`K193`): tách biệt tệp hỏng / sai khoá mã hoá
+/// với lỗi I/O hệ thống để UI hướng dẫn đúng và tuyệt đối không tự xoá tệp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustStoreLoadError {
+    /// Tệp `cup_trust.enc` tồn tại nhưng không giải mã được (ví dụ `AuthFailed` do sai khoá
+    /// mã hoá / tệp cũ) hoặc cấu trúc dữ liệu bên trong bị hỏng.
+    CorruptOrKeyMismatch(String),
+    /// Lỗi đọc/ghi hệ thống tệp hoặc sinh chứng chỉ ban đầu (không phải tệp ghép đôi cũ hỏng).
+    Io(String),
+}
+
+impl TrustStoreLoadError {
+    pub fn is_corrupt_or_key_mismatch(&self) -> bool {
+        matches!(self, Self::CorruptOrKeyMismatch(_))
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::CorruptOrKeyMismatch(msg) | Self::Io(msg) => msg,
+        }
+    }
+}
+
+impl fmt::Display for TrustStoreLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for TrustStoreLoadError {}
+
+/// Tạo thẻ ngày UTC dạng `YYYYMMDD` thuần chuẩn (không cần phụ thuộc crate ngoài).
+pub fn utc_date_tag_from_unix_secs(secs: u64) -> String {
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}{m:02}{d:02}")
+}
+
+/// Thẻ ngày UTC hiện tại dạng `YYYYMMDD`.
+pub fn utc_date_tag_now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    utc_date_tag_from_unix_secs(secs)
+}
+
+/// Đổi tên an toàn tệp `cup_trust.enc` hiện có sang `<ten>.bak-<date_tag>` (hoặc `-2`, `-3`, ... nếu trùng)
+/// ngay trong cùng thư mục — tuyệt đối không xoá hay ghi đè bản sao lưu cũ (`K193`).
+pub fn backup_trust_store_file(path: &Path, date_tag: &str) -> Result<Option<PathBuf>, String> {
+    let tag = date_tag.trim();
+    if tag.is_empty()
+        || tag.len() > 32
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(format!("nhãn ngày sao lưu không hợp lệ: '{date_tag}'"));
+    }
+    if !path.exists() {
+        return Ok(None);
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("không xác định được thư mục chứa {}", path.display()))?;
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("tên tệp không hợp lệ: {}", path.display()))?;
+
+    for idx in 1u32..=999 {
+        let candidate_name = if idx == 1 {
+            format!("{base_name}.bak-{tag}")
+        } else {
+            format!("{base_name}.bak-{tag}-{idx}")
+        };
+        let candidate = parent.join(&candidate_name);
+        if !candidate.exists() {
+            fs::rename(path, &candidate).map_err(|e| {
+                format!(
+                    "không đổi tên được {} sang {}: {e}",
+                    path.display(),
+                    candidate.display()
+                )
+            })?;
+            return Ok(Some(candidate));
+        }
+    }
+    Err(format!(
+        "đã có quá nhiều bản sao lưu .bak-{tag} trong {}",
+        parent.display()
+    ))
+}
+
+/// Đổi tên `cup_trust.enc` hiện có sang `.bak-<YYYYMMDD>` theo ngày UTC hiện tại (`K193`).
+pub fn backup_trust_store_file_today(path: &Path) -> Result<Option<PathBuf>, String> {
+    backup_trust_store_file(path, &utc_date_tag_now())
+}
+
 /// Quản lý tệp `<data_dir>/cup_trust.enc` (đọc fail-closed, ghi nguyên tử `0600`/`0700` trên Unix,
 /// DACL bảo vệ chỉ người dùng hiện tại + `MoveFileExW` trên Windows).
 #[derive(Clone)]
@@ -82,51 +191,79 @@ impl CupTrustStore {
 
     /// Nạp `cup_trust.enc` hiện có (giải mã fail-closed qua `try_decrypt`) hoặc
     /// sinh mới danh tính ECDSA P-256 cho LIVA rồi ghi tệp mã hoá lần đầu.
-    pub fn load_or_init(
+    ///
+    /// Giữ nguyên lỗi có phân loại [`TrustStoreLoadError`] để phân biệt tệp hỏng/khác khoá
+    /// với lỗi I/O hệ thống (`K193`), và tuyệt đối **không tự xoá tệp** khi gặp lỗi.
+    pub fn load_or_init_typed(
         path: PathBuf,
         crypto: EncryptionEngine,
-    ) -> Result<(Self, SelfSignedIdentity, HashMap<String, PairedDeviceEntry>), String> {
+    ) -> Result<(Self, SelfSignedIdentity, HashMap<String, PairedDeviceEntry>), TrustStoreLoadError>
+    {
         let store = Self::new(path, crypto);
         if store.path.exists() {
-            let ciphertext = fs::read_to_string(&store.path)
-                .map_err(|e| format!("không đọc được {}: {e}", store.path.display()))?;
+            let ciphertext = fs::read_to_string(&store.path).map_err(|e| {
+                TrustStoreLoadError::Io(format!("không đọc được {}: {e}", store.path.display()))
+            })?;
             let plaintext =
                 Zeroizing::new(store.crypto.try_decrypt(ciphertext.trim()).map_err(|err| {
-                    format!(
+                    TrustStoreLoadError::CorruptOrKeyMismatch(format!(
                         "không giải mã được {} ({err:?}) — sai khoá mã hoá hoặc dữ liệu đã bị sửa",
                         store.path.display()
-                    )
+                    ))
                 })?);
-            let mut disk: TrustStoreDiskV1 = serde_json::from_str(&plaintext)
-                .map_err(|e| format!("cup_trust.enc hỏng cấu trúc JSON: {e}"))?;
+            let mut disk: TrustStoreDiskV1 = serde_json::from_str(&plaintext).map_err(|e| {
+                TrustStoreLoadError::CorruptOrKeyMismatch(format!(
+                    "cup_trust.enc hỏng cấu trúc JSON: {e}"
+                ))
+            })?;
             if disk.version != TRUST_STORE_VERSION {
-                return Err(format!(
+                return Err(TrustStoreLoadError::CorruptOrKeyMismatch(format!(
                     "phiên bản cup_trust.enc không được hỗ trợ: {}",
                     disk.version
-                ));
+                )));
             }
-            let cert_der = hex::decode(disk.server_cert_der_hex.trim())
-                .map_err(|e| format!("server_cert_der_hex không hợp lệ: {e}"))?;
+            let cert_der = hex::decode(disk.server_cert_der_hex.trim()).map_err(|e| {
+                TrustStoreLoadError::CorruptOrKeyMismatch(format!(
+                    "server_cert_der_hex không hợp lệ: {e}"
+                ))
+            })?;
             let mut key_der = Zeroizing::new(
-                hex::decode(disk.server_key_pkcs8_der_hex.trim())
-                    .map_err(|e| format!("server_key_pkcs8_der_hex không hợp lệ: {e}"))?,
+                hex::decode(disk.server_key_pkcs8_der_hex.trim()).map_err(|e| {
+                    TrustStoreLoadError::CorruptOrKeyMismatch(format!(
+                        "server_key_pkcs8_der_hex không hợp lệ: {e}"
+                    ))
+                })?,
             );
             let identity = SelfSignedIdentity::from_der(
                 CertificateDer::from(cert_der),
                 std::mem::take(&mut *key_der),
             )
-            .map_err(|e| format!("chứng chỉ server trong cup_trust.enc hỏng: {e}"))?;
+            .map_err(|e| {
+                TrustStoreLoadError::CorruptOrKeyMismatch(format!(
+                    "chứng chỉ server trong cup_trust.enc hỏng: {e}"
+                ))
+            })?;
 
             let paired_items = std::mem::take(&mut disk.paired_devices);
             let mut paired = HashMap::with_capacity(paired_items.len());
             for item in paired_items {
                 validate_device_id(&item.device_id).map_err(|reason| {
-                    format!("cup_trust.enc chứa device_id không hợp lệ: {reason}")
+                    TrustStoreLoadError::CorruptOrKeyMismatch(format!(
+                        "cup_trust.enc chứa device_id không hợp lệ: {reason}"
+                    ))
                 })?;
-                let token_sha256 = parse_fingerprint_hex(item.token_sha256_hex.trim())
-                    .map_err(|e| format!("token_sha256_hex hỏng: {e}"))?;
+                let token_sha256 =
+                    parse_fingerprint_hex(item.token_sha256_hex.trim()).map_err(|e| {
+                        TrustStoreLoadError::CorruptOrKeyMismatch(format!(
+                            "token_sha256_hex hỏng: {e}"
+                        ))
+                    })?;
                 let client_cert_sha256 = parse_fingerprint_hex(item.client_cert_sha256_hex.trim())
-                    .map_err(|e| format!("client_cert_sha256_hex hỏng: {e}"))?;
+                    .map_err(|e| {
+                        TrustStoreLoadError::CorruptOrKeyMismatch(format!(
+                            "client_cert_sha256_hex hỏng: {e}"
+                        ))
+                    })?;
                 paired.insert(
                     item.device_id.clone(),
                     PairedDeviceEntry {
@@ -143,11 +280,26 @@ impl CupTrustStore {
             return Ok((store, identity, paired));
         }
 
-        let identity = SelfSignedIdentity::generate("liva-brain", IdentityRole::Server)
-            .map_err(|e| format!("không sinh được chứng chỉ Body Link cho LIVA: {e}"))?;
+        let identity =
+            SelfSignedIdentity::generate("liva-brain", IdentityRole::Server).map_err(|e| {
+                TrustStoreLoadError::Io(format!(
+                    "không sinh được chứng chỉ Body Link cho LIVA: {e}"
+                ))
+            })?;
         let paired = HashMap::new();
-        store.save(&identity, &paired)?;
+        store
+            .save(&identity, &paired)
+            .map_err(TrustStoreLoadError::Io)?;
         Ok((store, identity, paired))
+    }
+
+    /// Nạp `cup_trust.enc` hiện có (giải mã fail-closed qua `try_decrypt`) hoặc
+    /// sinh mới danh tính ECDSA P-256 cho LIVA rồi ghi tệp mã hoá lần đầu.
+    pub fn load_or_init(
+        path: PathBuf,
+        crypto: EncryptionEngine,
+    ) -> Result<(Self, SelfSignedIdentity, HashMap<String, PairedDeviceEntry>), String> {
+        Self::load_or_init_typed(path, crypto).map_err(|e| e.to_string())
     }
 
     /// Mã hoá AES-256-GCM v2 toàn bộ danh tính + thiết bị đã ghép rồi ghi nguyên tử `0600`.
@@ -889,5 +1041,84 @@ mod tests {
         };
         disk_struct.server_key_pkcs8_der_hex.zeroize();
         assert!(disk_struct.server_key_pkcs8_der_hex.is_empty());
+    }
+
+    #[test]
+    fn k193_corrupt_or_wrong_key_classified_without_deleting_file_and_backup_preserves_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cup_trust.enc");
+        let key_old = EncryptionEngine::new_rescue("k193-old-master-key-0123456789abcdef");
+        let key_new = EncryptionEngine::new_rescue("k193-new-master-key-fedcba9876543210");
+
+        let (_store, old_id, _) =
+            CupTrustStore::load_or_init_typed(path.clone(), key_old).expect("init with old key");
+        let original_bytes = fs::read(&path).expect("read original cup_trust.enc");
+
+        // 1. Nạp bằng khoá khác -> trả CorruptOrKeyMismatch và KHÔNG tự xoá / sửa tệp gốc
+        let err = CupTrustStore::load_or_init_typed(path.clone(), key_new.clone())
+            .expect_err("khoá mới không được giải mã tệp cũ");
+        assert!(
+            err.is_corrupt_or_key_mismatch(),
+            "phải phân loại là CorruptOrKeyMismatch: {err:?}"
+        );
+        assert!(path.exists(), "tuyệt đối không tự xoá cup_trust.enc");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            original_bytes,
+            "byte gốc của cup_trust.enc phải còn nguyên"
+        );
+
+        // 2. Sao lưu bằng đổi tên sang .bak-<ngày> (giữ nguyên nội dung cũ) và tạo mới sạch
+        let bak1 = backup_trust_store_file(&path, "20261213")
+            .expect("backup lần 1")
+            .expect("phải trả đường dẫn sao lưu");
+        assert_eq!(
+            bak1.file_name().and_then(|n| n.to_str()),
+            Some("cup_trust.enc.bak-20261213")
+        );
+        assert!(!path.exists(), "tệp gốc đã được đổi tên sang .bak");
+        assert_eq!(
+            fs::read(&bak1).unwrap(),
+            original_bytes,
+            "bản sao lưu phải giữ nguyên byte gốc"
+        );
+
+        // 3. Tạo mới sau khi sao lưu -> chứng chỉ mới khác chứng chỉ cũ
+        let (_new_store, new_id, paired) =
+            CupTrustStore::load_or_init_typed(path.clone(), key_new.clone())
+                .expect("init mới sau backup");
+        assert!(paired.is_empty());
+        assert_ne!(new_id.fingerprint(), old_id.fingerprint());
+
+        // 4. Nếu sao lưu lần thứ hai cùng ngày: không ghi đè bak1 mà tạo hậu tố -2
+        fs::write(&path, b"corrupt-second-payload").unwrap();
+        let err2 = CupTrustStore::load_or_init_typed(path.clone(), key_new)
+            .expect_err("payload hỏng phải báo lỗi");
+        assert!(err2.is_corrupt_or_key_mismatch());
+        let bak2 = backup_trust_store_file(&path, "20261213")
+            .expect("backup lần 2")
+            .expect("phải tạo bak thứ 2");
+        assert_eq!(
+            bak2.file_name().and_then(|n| n.to_str()),
+            Some("cup_trust.enc.bak-20261213-2")
+        );
+        assert_eq!(
+            fs::read(&bak1).unwrap(),
+            original_bytes,
+            "bak1 tuyệt đối không được bị ghi đè"
+        );
+        assert_eq!(fs::read(&bak2).unwrap(), b"corrupt-second-payload");
+    }
+
+    #[test]
+    fn k193_utc_date_tag_and_invalid_tag_guard() {
+        // 2026-12-13T00:00:00Z = 1797120000
+        assert_eq!(utc_date_tag_from_unix_secs(1_797_120_000), "20261213");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cup_trust.enc");
+        fs::write(&path, b"x").unwrap();
+        assert!(backup_trust_store_file(&path, "../escape").is_err());
+        assert!(backup_trust_store_file(&path, "").is_err());
+        assert!(path.exists());
     }
 }

@@ -198,6 +198,7 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "cup:pair_cancel",
     "cup:status",
     "cup:unpair",
+    "cup:reset_trust_store",
     "cup:get_memory_mode",
     "cup:set_memory_mode",
 ];
@@ -416,6 +417,7 @@ mod tests {
             "cup:pair_cancel",
             "cup:status",
             "cup:unpair",
+            "cup:reset_trust_store",
             "cup:get_memory_mode",
             "cup:set_memory_mode",
         ];

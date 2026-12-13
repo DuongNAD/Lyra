@@ -1,5 +1,5 @@
-//! Trình xử lý miền lệnh IPC `"cup:*"` (`cup:status`, `cup:pair_start`, `cup:pair_cancel`, `cup:unpair`,
-//! `cup:get_memory_mode`, `cup:set_memory_mode`).
+//! Trình xử lý miền lệnh IPC `"cup:*"` (`cup:status`, `cup:pair_start`, `cup:pair_cancel`,
+//! `cup:unpair`, `cup:reset_trust_store`, `cup:get_memory_mode`, `cup:set_memory_mode`).
 //!
 //! Tuyệt đối không ghi payload phản hồi của `cup:pair_start` (`code`, `qrUri`) hay nội dung hội thoại ra bất kỳ log nào.
 
@@ -73,6 +73,21 @@ pub(crate) async fn handle_verb(verb: &str, payload: Value) -> Result<Value, Str
                 "disconnectedActive": outcome.disconnected_active,
             }))
         }
+        "reset_trust_store" => {
+            let confirmed = payload
+                .get("confirm")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !confirmed {
+                return Err(
+                    "cup:reset_trust_store bắt buộc truyền confirm: true để xác nhận sao lưu và đặt lại dữ liệu ghép đôi"
+                        .to_string(),
+                );
+            }
+            let outcome = cup::reset_corrupt_trust_store().await?;
+            serde_json::to_value(outcome)
+                .map_err(|e| format!("lỗi tuần tự hoá cup:reset_trust_store: {e}"))
+        }
         "get_memory_mode" => {
             let snap = crate::commands::config::get_cup_memory_mode_snapshot();
             serde_json::to_value(snap)
@@ -143,6 +158,53 @@ mod tests {
                 "bộ phân quyền IPC phải từ chối {full_cmd} từ Dashboard"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn k193_reset_trust_store_requires_explicit_confirm_and_rejects_other_startup_errors() {
+        let addr: std::net::SocketAddr = "127.0.0.1:9443".parse().unwrap();
+
+        // 1. Thiếu confirm: true -> từ chối ngay cả khi đang ở trạng thái TrustStoreCorrupt
+        cup::with_scoped_startup_failure_with_kind(
+            addr,
+            "không giải mã được cup_trust.enc (AuthFailed)".to_string(),
+            cup::CupStartupErrorKind::TrustStoreCorrupt,
+            async {
+                let st = handle_verb("status", json!({})).await.expect("status");
+                assert_eq!(st["startupErrorKind"], json!("trust_store_corrupt"));
+
+                let err_missing = handle_verb("reset_trust_store", json!({}))
+                    .await
+                    .expect_err("thiếu confirm phải bị từ chối");
+                assert!(err_missing.contains("confirm: true"), "{err_missing}");
+
+                let err_false = handle_verb("reset_trust_store", json!({ "confirm": false }))
+                    .await
+                    .expect_err("confirm: false phải bị từ chối");
+                assert!(err_false.contains("confirm: true"), "{err_false}");
+            },
+        )
+        .await;
+
+        // 2. Lỗi khởi động không phải TrustStoreCorrupt (ví dụ cổng bận) -> từ chối đặt lại fail-closed
+        cup::with_scoped_startup_failure_with_kind(
+            addr,
+            "Address already in use".to_string(),
+            cup::CupStartupErrorKind::Other,
+            async {
+                let st = handle_verb("status", json!({})).await.expect("status");
+                assert_eq!(st["startupErrorKind"], json!("other"));
+
+                let err = handle_verb("reset_trust_store", json!({ "confirm": true }))
+                    .await
+                    .expect_err("lỗi Other không được phép đặt lại cup_trust.enc");
+                assert!(
+                    err.contains("không phải do tệp dữ liệu ghép đôi hỏng"),
+                    "{err}"
+                );
+            },
+        )
+        .await;
     }
 
     #[tokio::test]

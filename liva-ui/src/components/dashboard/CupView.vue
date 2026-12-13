@@ -26,6 +26,7 @@ const {
   error,
   actionError,
   busyAction,
+  resetNotice,
   ticket,
   remainingSecs,
   loadStatus,
@@ -34,12 +35,19 @@ const {
   cancelPairing,
   unpairDevice,
   unpairAll,
+  resetTrustStore,
+  clearResetNotice,
 } = useCup();
 
 const pairingHost = ref('');
 const confirmUnpairAll = ref(false);
+const confirmResetTrustStore = ref(false);
 const showOnboarding = ref(false);
 const onboardingDismissed = ref(false);
+
+const isTrustStoreCorrupt = computed(
+  () => Boolean(status.value && !status.value.running && status.value.startupErrorKind === 'trust_store_corrupt'),
+);
 
 const isOnboardingVisible = computed(
   () =>
@@ -160,6 +168,22 @@ const onConfirmUnpairAll = async () => {
   if (ok) confirmUnpairAll.value = false;
 };
 
+const onRequestResetTrustStore = () => {
+  confirmUnpairAll.value = false;
+  confirmResetTrustStore.value = true;
+};
+
+const onCancelResetTrustStore = () => {
+  confirmResetTrustStore.value = false;
+};
+
+const onConfirmResetTrustStore = async () => {
+  const res = await resetTrustStore();
+  if (res) {
+    confirmResetTrustStore.value = false;
+  }
+};
+
 onMounted(() => {
   // Đăng ký lắng nghe sự kiện `cup:status` trước khi hỏi `cup:status` RPC để không bỏ lỡ chuyển đổi micMuted.
   void subscribeStatusEvents().finally(() => {
@@ -241,12 +265,87 @@ onActivated(() => {
         </div>
 
         <div
-          v-if="status.startupError"
+          v-if="isTrustStoreCorrupt"
+          class="cup-alert cup-alert-error cup-trust-corrupt-box"
+          data-test="cup-trust-corrupt-alert"
+          role="alert"
+        >
+          <div class="cup-trust-corrupt-body">
+            <strong>{{ t('cup_trust_corrupt_title') }}</strong>
+            <p class="cup-trust-corrupt-desc">{{ t('cup_trust_corrupt_desc') }}</p>
+            <p v-if="status.startupError" class="cup-trust-corrupt-detail" data-test="cup-startup-error">
+              {{ status.startupError }}
+            </p>
+            <div v-if="!confirmResetTrustStore" class="cup-trust-corrupt-actions">
+              <button
+                type="button"
+                class="btn btn-danger btn-sm"
+                data-test="cup-reset-trust-store"
+                :disabled="Boolean(busyAction)"
+                @click="onRequestResetTrustStore"
+              >
+                {{ t('cup_reset_trust_btn') }}
+              </button>
+            </div>
+            <div v-else class="cup-confirm-bar" data-test="cup-reset-trust-confirm">
+              <span>{{ t('cup_reset_trust_confirm_prompt') }}</span>
+              <button
+                type="button"
+                class="btn btn-danger btn-sm"
+                data-test="cup-reset-trust-confirm-yes"
+                :disabled="busyAction === 'reset_trust_store'"
+                @click="onConfirmResetTrustStore"
+              >
+                {{
+                  busyAction === 'reset_trust_store'
+                    ? t('cup_reset_trust_busy')
+                    : t('cup_reset_trust_confirm_yes')
+                }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                data-test="cup-reset-trust-confirm-no"
+                :disabled="busyAction === 'reset_trust_store'"
+                @click="onCancelResetTrustStore"
+              >
+                {{ t('cup_confirm_no') }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else-if="status.startupError"
           class="cup-alert cup-alert-error"
           data-test="cup-startup-error"
           role="alert"
         >
           <span>{{ status.startupError }}</span>
+        </div>
+
+        <div
+          v-if="resetNotice && status.running"
+          class="cup-alert cup-alert-success"
+          data-test="cup-reset-success-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span>
+            {{
+              resetNotice.backupFileName
+                ? t('cup_reset_trust_success_with_backup', { file: resetNotice.backupFileName })
+                : t('cup_reset_trust_success')
+            }}
+          </span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-test="cup-reset-success-dismiss"
+            @click="clearResetNotice"
+          >
+            {{ t('cup_confirm_no') }}
+          </button>
         </div>
 
         <!-- Biểu ngữ nổi bật khi Cốc đang tắt mic bằng nút trên đế (D48 / QD-BODYLINK-MUTED; tuyệt đối không có nút bật mic từ xa) -->
@@ -552,6 +651,36 @@ onActivated(() => {
   background: rgba(239, 68, 68, 0.12);
   border: 1px solid rgba(239, 68, 68, 0.4);
   color: #fca5a5;
+}
+.cup-alert-success {
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  color: #86efac;
+}
+.cup-trust-corrupt-box {
+  align-items: flex-start;
+}
+.cup-trust-corrupt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.cup-trust-corrupt-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cup-trust-corrupt-detail {
+  margin: 0;
+  font-size: 11px;
+  opacity: 0.85;
+  word-break: break-word;
+}
+.cup-trust-corrupt-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .cup-alert-mic-muted {
   background: rgba(239, 68, 68, 0.14);
