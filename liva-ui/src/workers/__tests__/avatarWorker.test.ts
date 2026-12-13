@@ -413,15 +413,19 @@ describe('avatarWorker.ts', () => {
       failures: { idle: 'bad fbx' },
     });
 
-    // LOAD_MODEL lỗi thiếu vrm & lỗi mạng
+    // LOAD_MODEL lỗi thiếu vrm & lỗi mạng (chỉ gửi đúng 1 ERROR mỗi lần thất bại, tránh phá fallback K190)
+    mockPostMessage.mockClear();
     mockLoadBehavior = 'no-vrm';
     await dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath: '/missing.vrm' });
+    expect(mockPostMessage.mock.calls.filter(([m]) => m?.type === 'ERROR')).toHaveLength(1);
     expect(mockPostMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'ERROR', message: expect.stringContaining('GLTF missing VRM') })
     );
 
+    mockPostMessage.mockClear();
     mockLoadBehavior = 'error';
     await dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath: '/err.vrm' });
+    expect(mockPostMessage.mock.calls.filter(([m]) => m?.type === 'ERROR')).toHaveLength(1);
     expect(mockPostMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'ERROR',

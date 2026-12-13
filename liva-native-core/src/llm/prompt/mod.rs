@@ -188,7 +188,7 @@ fn compile_gemma_prompt_inner(
                     msg.role.as_str()
                 };
                 let raw_content = if role != "model" {
-                    persona::sanitize_untrusted(&msg.content)
+                    chat_prompt::sanitize_user_turn_preserving_trusted_memory(&msg.content)
                 } else {
                     msg.content.clone()
                 };
@@ -273,7 +273,7 @@ pub fn compile_chatml_prompt(messages: &[ChatMessage]) -> Result<String, String>
                 let is_assistant = role == "assistant" || role == "model";
                 let target_role = if is_assistant { "assistant" } else { "user" };
                 let content = if !is_assistant {
-                    persona::sanitize_untrusted(&msg.content)
+                    chat_prompt::sanitize_user_turn_preserving_trusted_memory(&msg.content)
                 } else {
                     msg.content.clone()
                 };
