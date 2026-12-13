@@ -52,7 +52,7 @@ fn create_test_router(
     // Seed mock window (100, 100, 800, 600)
     let window = CuaWindowInfo {
         hwnd: 0x1234,
-        pid: 1000,
+        pid: crate::safe_mock_pid(1000),
         title: "Test Application".into(),
         class_name: "TestClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -250,7 +250,7 @@ async fn test_precheck_minimized_window_refusal() {
     // Register minimized window
     let min_window = CuaWindowInfo {
         hwnd: 0x5555,
-        pid: 2000,
+        pid: crate::safe_mock_pid(2000),
         title: "Minimized App".into(),
         class_name: "MinClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -297,7 +297,7 @@ async fn test_precheck_occlusion_detection() {
     // Insert an overlapping modal window on top of target (z_index: 0, covering screen 150..350, 150..350)
     let modal_window = CuaWindowInfo {
         hwnd: 0x7777,
-        pid: 3000,
+        pid: crate::safe_mock_pid(3000),
         title: "Confirmation Dialog".into(),
         class_name: "ModalClass".into(),
         process_name: Some("popup.exe".into()),

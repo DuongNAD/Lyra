@@ -2,7 +2,7 @@
 title: "Bộ nhớ đa tầng và truy xuất kết hợp"
 updated: 2026-12-13
 commit: 6bdc937b
-stale-ok: 340ece8b
+stale-ok: 804c3349
 status: living
 covers:
   - crates/liva-storage/src/lib.rs
@@ -104,6 +104,7 @@ Engine: `EncryptionEngine` (`liva-native-core/src/crypto.rs#EncryptionEngine::ne
 | Khoá mỗi bản ghi | HKDF-SHA256(khoá gốc, salt ngẫu nhiên 16 byte của bản ghi, `info = "liva-facts-encryption-v2"`) (`liva-native-core/src/crypto.rs#EncryptionEngine::derive_key`) |
 | Định dạng | `v2:salt:iv:tag:cipher` (hex) (`liva-native-core/src/crypto.rs#EncryptionEngine::encrypt`); định dạng v1 cũ chỉ còn đọc và được nâng lên v2 lúc khởi động (`liva-native-core/src/db.rs#migrate_facts_encryption`) |
 | Khoá gốc | Khoá thiết bị 32 byte sinh tự động, niêm phong bằng Windows DPAPI trong file `.device_key` cạnh DB (`liva-native-core/src/keystore.rs#DEVICE_KEY_FILE`), hoặc `LIVA_ENCRYPTION_KEY` để khôi phục |
+| Xoá khoá khỏi RAM | `legacy_key`, `passphrase` trong `EncryptionEngine` (`liva-native-core/src/crypto.rs#EncryptionEngine::new_rescue`), khoá dẫn xuất ở `derive_key`/`keyed_blake3_hex`, và bộ đệm khoá thô trong `keystore.rs` đều bọc `Zeroizing` + cài `ZeroizeOnDrop` để tự xoá về 0 khi drop (K168) |
 
 Dữ liệu được mã hoá:
 

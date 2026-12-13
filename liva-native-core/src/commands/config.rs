@@ -109,9 +109,40 @@ fn ensure_config_patch_has_no_skills_override(value: &Value) -> Result<(), Strin
     Ok(())
 }
 
+fn validate_history_config_patch(value: &Value) -> Result<(), String> {
+    let Some(history) = value.get("history") else {
+        return Ok(());
+    };
+    let Some(obj) = history.as_object() else {
+        return Err("Field 'history' must be a JSON object".to_string());
+    };
+    if let Some(enabled) = obj.get("enabled")
+        && !enabled.is_boolean()
+    {
+        return Err("Field 'history.enabled' must be a boolean".to_string());
+    }
+    for key in ["retentionDays", "retention_days"] {
+        if let Some(val) = obj.get(key) {
+            if val.is_null() {
+                continue;
+            }
+            let valid = val
+                .as_u64()
+                .is_some_and(|days| (1..=36_500).contains(&days));
+            if !valid {
+                return Err(format!(
+                    "Field 'history.{key}' must be null or an integer from 1 through 36500"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_update_config_patch(value: &Value) -> Result<(), String> {
     ensure_config_patch_has_no_secrets(value)?;
     ensure_config_patch_has_no_skills_override(value)?;
+    validate_history_config_patch(value)?;
     Ok(())
 }
 
@@ -299,6 +330,51 @@ fn liet_ke_avatar(path: &std::path::Path, la_2d: bool) -> Vec<Value> {
     ra
 }
 
+fn default_config_json() -> Value {
+    json!({
+        "avatar": {
+            "engineMode": "auto",
+            "live2dModel": "models/live2d/pio/index.json",
+            "vrmModel": "",
+            "autoBlinkEnabled": true,
+            "lookAtMouseEnabled": true,
+            "lipSyncEnabled": true,
+            "activeModel": "",
+            "activeType": "2d",
+            "activeFormat": "json"
+        },
+        "ai": mac_dinh_ai(),
+        "ui": {
+            "widgetPosition": "bottom-right",
+            "dashboardTheme": "dark",
+            "avatarMode": "auto"
+        },
+        "system": {
+            "geolocationEnabled": false,
+            "proactiveEnabled": true
+        },
+        "tts": {
+            "vieneuEnabled": false
+        },
+        "voice": {
+            "enabled": true,
+            "provider": "hybrid",
+            "activeProfile": "",
+            "language": "vi-VN",
+            "sampleRate": 16000,
+            "trainingEnabled": false
+        },
+        "memory": {
+            "profileMode": "auto",
+            "autoExtractNoticeShown": false
+        },
+        "history": {
+            "enabled": DEFAULT_HISTORY_ENABLED,
+            "retentionDays": DEFAULT_HISTORY_RETENTION_DAYS
+        }
+    })
+}
+
 fn get_config() -> Result<Value, String> {
     let path = config_file_path();
     if path.exists() {
@@ -308,42 +384,81 @@ fn get_config() -> Result<Value, String> {
             .map_err(|e| format!("Failed to parse config file: {}", e))?;
         Ok(redact_config_secrets(parsed))
     } else {
-        Ok(json!({
-            "avatar": {
-                "engineMode": "auto",
-                "live2dModel": "models/live2d/pio/index.json",
-                "vrmModel": "",
-                "autoBlinkEnabled": true,
-                "lookAtMouseEnabled": true,
-                "lipSyncEnabled": true,
-                "activeModel": "",
-                "activeType": "2d",
-                "activeFormat": "json"
-            },
-            "ai": mac_dinh_ai(),
-            "ui": {
-                "widgetPosition": "bottom-right",
-                "dashboardTheme": "dark",
-                "avatarMode": "auto"
-            },
-            "system": {
-                "geolocationEnabled": true,
-                "proactiveEnabled": true
-            },
-            "voice": {
-                "enabled": true,
-                "provider": "hybrid",
-                "activeProfile": "",
-                "language": "vi-VN",
-                "sampleRate": 16000,
-                "trainingEnabled": false
-            },
-            "memory": {
-                "profileMode": "auto",
-                "autoExtractNoticeShown": false
-            }
-        }))
+        Ok(default_config_json())
     }
+}
+
+/// Cấu hình lưu trữ lịch sử hội thoại theo `QD-K46-0712`:
+/// - `enabled`: mặc định `true` (bật lưu cục bộ, tắt được trong Cài đặt).
+/// - `retention_days`: mặc định `Some(90)` ngày (`None` = không tự dọn).
+pub const DEFAULT_HISTORY_ENABLED: bool = true;
+pub const DEFAULT_HISTORY_RETENTION_DAYS: Option<u32> = Some(90);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryConfig {
+    pub enabled: bool,
+    pub retention_days: Option<u32>,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: DEFAULT_HISTORY_ENABLED,
+            retention_days: DEFAULT_HISTORY_RETENTION_DAYS,
+        }
+    }
+}
+
+/// Đọc cấu hình lưu lịch sử hội thoại từ tệp cấu hình cụ thể (`QD-K46-0712`).
+pub fn load_history_config_from(path: &std::path::Path) -> HistoryConfig {
+    let mut cfg = HistoryConfig::default();
+    if !path.exists() {
+        return cfg;
+    }
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return cfg;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&content) else {
+        return cfg;
+    };
+    if let Some(enabled) = val.pointer("/history/enabled").and_then(Value::as_bool) {
+        cfg.enabled = enabled;
+    }
+    if let Some(retention_val) = val
+        .pointer("/history/retentionDays")
+        .or_else(|| val.pointer("/history/retention_days"))
+    {
+        if retention_val.is_null() {
+            cfg.retention_days = None;
+        } else if let Some(days) = retention_val.as_u64().filter(|d| (1..=36_500).contains(d)) {
+            cfg.retention_days = Some(days as u32);
+        }
+    }
+    cfg
+}
+
+/// Đọc cấu hình lịch sử hội thoại hiện hành (hỗ trợ biến môi trường `LIVA_HISTORY_ENABLED`,
+/// `LIVA_HISTORY_RETENTION_DAYS`, sau đó tệp `liva-config.json`; mặc định `enabled=true`, `90` ngày).
+pub fn load_history_config() -> HistoryConfig {
+    let mut cfg = load_history_config_from(&config_file_path());
+    if let Ok(env_enabled) = std::env::var("LIVA_HISTORY_ENABLED") {
+        match env_enabled.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "off" | "no" => cfg.enabled = false,
+            "1" | "true" | "on" | "yes" => cfg.enabled = true,
+            _ => {}
+        }
+    }
+    if let Ok(env_days) = std::env::var("LIVA_HISTORY_RETENTION_DAYS") {
+        let trimmed = env_days.trim().to_ascii_lowercase();
+        if matches!(trimmed.as_str(), "null" | "none" | "off" | "0") {
+            cfg.retention_days = None;
+        } else if let Ok(days) = trimmed.parse::<u32>()
+            && (1..=36_500).contains(&days)
+        {
+            cfg.retention_days = Some(days);
+        }
+    }
+    cfg
 }
 
 /// Đọc chế độ tự rút ký ức hồ sơ từ tệp cấu hình cụ thể (`QD-MEMORY-0712`: mặc định `Auto`).
@@ -2235,5 +2350,37 @@ mod tests {
 
         std::fs::write(&cfg, r#"{"memory":{"profileMode":"auto"}}"#).unwrap();
         assert_eq!(load_profile_memory_mode_from(&cfg), ProfileMemoryMode::Auto);
+    }
+
+    #[test]
+    fn k131_cau_hinh_mac_dinh_tat_geolocation_va_vieneu_opt_in() {
+        let defaults = default_config_json();
+        assert_eq!(
+            defaults["system"]["geolocationEnabled"],
+            json!(false),
+            "get_config mặc định phải tắt geolocation (opt-in)"
+        );
+        assert_eq!(
+            defaults["tts"]["vieneuEnabled"],
+            json!(false),
+            "get_config mặc định phải tắt VieNeu (opt-in)"
+        );
+
+        let repo_cfg_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data/liva-config.json");
+        let raw = std::fs::read_to_string(&repo_cfg_path)
+            .expect("đọc được data/liva-config.json trong repo");
+        let parsed: Value =
+            serde_json::from_str(&raw).expect("data/liva-config.json là JSON hợp lệ");
+        assert_eq!(
+            parsed["system"]["geolocationEnabled"],
+            json!(false),
+            "data/liva-config.json phải để geolocationEnabled=false (opt-in)"
+        );
+        assert_eq!(
+            parsed["tts"]["vieneuEnabled"],
+            json!(false),
+            "data/liva-config.json phải để vieneuEnabled=false (opt-in)"
+        );
     }
 }
