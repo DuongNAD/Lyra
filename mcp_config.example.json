@@ -1,22 +1,25 @@
 {
   "mcpServers": {
     "postgres": {
+      "_comment": "Kiểm tra phiên bản mới nhất đã xác minh trên npmjs trước khi dùng. LIVA bắt buộc ghim @<major>.<minor>.<patch> (trừ khi đặt LIVA_MCP_ALLOW_UNPINNED=1 khi dev cục bộ).",
       "command": "npx",
       "args": [
         "-y",
-        "@modelcontextprotocol/server-postgres",
+        "@modelcontextprotocol/server-postgres@0.6.2",
         "postgresql://localhost:5432/your_database"
       ]
     },
     "redis": {
+      "_comment": "Kiểm tra phiên bản mới nhất đã xác minh trên npmjs trước khi dùng. LIVA bắt buộc ghim @<major>.<minor>.<patch>.",
       "command": "npx",
       "args": [
         "-y",
-        "@modelcontextprotocol/server-redis",
+        "@modelcontextprotocol/server-redis@0.6.2",
         "redis://localhost:6379"
       ]
     },
     "github-mcp-server": {
+      "_comment": "Thay REPLACE_WITH_64_HEX_IMAGE_DIGEST bằng digest SHA-256 64 ký tự hex thật (lấy qua `docker pull ... && docker inspect --format='{{index .RepoDigests 0}}'`). LIVA chặn image không ghim @sha256: hoặc dùng :latest.",
       "command": "docker",
       "args": [
         "run",
@@ -24,18 +27,18 @@
         "--rm",
         "-e",
         "GITHUB_PERSONAL_ACCESS_TOKEN",
-        "ghcr.io/github/github-mcp-server"
+        "ghcr.io/github/github-mcp-server@sha256:REPLACE_WITH_64_HEX_IMAGE_DIGEST"
       ],
       "env": {
         "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_your_personal_access_token_here"
       }
     },
     "_clerk_VERIFY_PACKAGE": {
-      "_comment": "VERIFY: Check https://clerk.com/docs for the current MCP server package before use. The package name below is a placeholder.",
+      "_comment": "VERIFY: Check https://clerk.com/docs for the current MCP server package and pin its exact @x.y.z version before use. The package name below is a placeholder.",
       "command": "npx",
       "args": [
         "-y",
-        "YOUR_CLERK_MCP_PACKAGE_NAME_HERE"
+        "YOUR_CLERK_MCP_PACKAGE_NAME_HERE@0.0.0"
       ],
       "env": {
         "CLERK_SECRET_KEY": "sk_test_your_clerk_secret_key_here"
