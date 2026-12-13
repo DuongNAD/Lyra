@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_WIDGET_MODEL } from '../../src/utils/widgetAvatarConfig';
 import {
   BELLATRIX_DEFAULT_ENABLED,
   BELLATRIX_VRM_FILENAME,
@@ -31,9 +32,8 @@ describe('avatarDefaultModel (K190 — mặc định Bellatrix K184 sau duyệt 
     expect(fromLegacyDefault.primaryPath).toBe(BELLATRIX_VRM_PATH);
     expect(fromLegacyDefault.candidates).toEqual([BELLATRIX_VRM_PATH, LEGACY_DEFAULT_VRM_PATH]);
 
-    const widgetSrc = fs.readFileSync(path.resolve(__dirname, '../../src/WidgetApp.vue'), 'utf8');
     const cupSrc = fs.readFileSync(path.resolve(__dirname, '../../src/cup/CupApp.vue'), 'utf8');
-    expect(widgetSrc).toContain(`filename: '${BELLATRIX_VRM_RELATIVE_PATH}'`);
+    expect(DEFAULT_WIDGET_MODEL.filename).toBe(BELLATRIX_VRM_RELATIVE_PATH);
     expect(cupSrc).toContain(`filename: '${BELLATRIX_VRM_RELATIVE_PATH}'`);
     expect(cupSrc).toContain(`path: '${BELLATRIX_VRM_RELATIVE_PATH}'`);
   });

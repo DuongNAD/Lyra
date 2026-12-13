@@ -48,7 +48,6 @@ import type {
   GatewayMessage,
   GatewayPayload,
   MessageDraft,
-  WidgetAvatarConfig,
   WidgetModelConfig,
 } from './types/gateway';
 import { useWidgetWindow } from './composables/useWidgetWindow';
@@ -87,11 +86,13 @@ type LivaWindow = typeof window & {
   LIVA_AVATAR_DEMOTE_LEVEL: string;
 };
 
-const DEFAULT_WIDGET_MODEL = {
-  filename: 'models/vrm/bellatrix-0.2.0-k184.vrm',
-  type: '3d',
-  format: 'vrm',
-};
+import {
+  DEFAULT_WIDGET_MODEL as BASE_DEFAULT_WIDGET_MODEL,
+  normalizeModelConfig,
+  resolveEngineFromConfig,
+} from './utils/widgetAvatarConfig';
+
+const DEFAULT_WIDGET_MODEL = BASE_DEFAULT_WIDGET_MODEL;
 
 // ═══════════════════════════════════════════════════════
 //  Lazy Load Engines (defineAsyncComponent = 0 byte khi không dùng)
@@ -105,43 +106,9 @@ const activeModelConfig = ref<WidgetModelConfig | null>(null);
 const hardwareInfo = ref<string>('');
 const engineStatus = ref<string>('booting');
 
-const resolveEngineFromConfig = (config: GatewayPayload) => {
-  const avatarMode = config?.ui?.avatarMode ?? config?.avatarMode ?? config?.avatar?.engineMode;
-  const activeModel = config?.ui?.activeModel ?? config?.activeModel ?? config?.avatar?.activeModel;
-
-  if (avatarMode === '2D' || avatarMode === '3D') {
-    return avatarMode;
-  }
-
-  if (activeModel?.type === '3d' || activeModel?.format === 'vrm' || activeModel?.format === 'fbx')
-    return '3D';
-  if (activeModel?.type === '2d') return '2D';
-
-  return '3D';
-};
-
-const normalizeModelConfig = (config: GatewayPayload) => {
-  const activeModel = config?.ui?.activeModel ?? config?.activeModel ?? config?.avatar?.activeModel;
-  const avatar: WidgetAvatarConfig = config?.avatar ?? {};
-
-  if (activeModel?.filename) return activeModel;
-
-  const candidate = avatar.vrmModel || avatar.live2dModel;
-  if (candidate) {
-    const lower = String(candidate).toLowerCase();
-    return {
-      filename: candidate,
-      type: lower.includes('/live2d/') ? '2d' : '3d',
-      format: lower.endsWith('.fbx') ? 'fbx' : lower.endsWith('.vrm') ? 'vrm' : 'json',
-    };
-  }
-
-  return DEFAULT_WIDGET_MODEL;
-};
-
 const applyWidgetConfig = (config: GatewayPayload, source: string) => {
   const nextEngine = resolveEngineFromConfig(config);
-  const nextModelConfig = normalizeModelConfig(config);
+  const nextModelConfig = normalizeModelConfig(config, nextEngine);
 
   engineMode.value = nextEngine;
   activeModelConfig.value = nextModelConfig;
