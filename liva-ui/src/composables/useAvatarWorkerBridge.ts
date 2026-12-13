@@ -21,7 +21,7 @@ import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type
 import type * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import type { ModelFormat, Use3DModelReturn } from './use3DModel';
-import type { AvatarClipState, LocomotionState } from './useAvatarAnimation';
+import type { AvatarClipState, GestureName, LocomotionState } from './useAvatarAnimation';
 import type { LocomotionSnapshot, MoveOptions } from './useAvatarLocomotion';
 import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
 import type { FaceExpressions } from './useFaceTracking';
@@ -86,7 +86,7 @@ export type AvatarWorkerInbound =
   | { type: 'LOCOMOTION_STOP' }
   | { type: 'LOCOMOTION_SET_WANDER'; enabled: boolean }
   | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
-  | { type: 'PLAY_GESTURE'; name: 'wave' | 'nod' | 'shake' }
+  | { type: 'PLAY_GESTURE'; name: GestureName }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
@@ -1228,7 +1228,7 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'SET_DANGLE', active, velocityX });
   }
 
-  function playGesture(name: 'wave' | 'nod' | 'shake') {
+  function playGesture(name: GestureName) {
     if (!isWorkerActive.value) {
       runFallback((m) => m.playGesture(name));
       return;

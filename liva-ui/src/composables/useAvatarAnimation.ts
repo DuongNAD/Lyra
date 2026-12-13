@@ -33,6 +33,7 @@ import {
   type Vector3Tuple,
 } from "./mixamoRetarget";
 import { FootPlantIK, type LocomotionState } from "./footPlantIK";
+import { LYRA_CLIP_KEYS, type LyraClipKey } from "../utils/avatarAnimationRegistry";
 import {
   buildIdleArmRestOverlay,
   createDefaultAvatarArmRestPose,
@@ -46,9 +47,9 @@ import {
   smootherstep,
 } from "../utils/avatarMotionSoftener";
 
-export type { LocomotionState };
+export type { LocomotionState, LyraClipKey };
 
-export type GestureName = "wave" | "nod" | "shake";
+export type GestureName = "wave" | "nod" | "shake" | LyraClipKey;
 
 export type AvatarClipState =
   | LocomotionState
@@ -56,13 +57,15 @@ export type AvatarClipState =
   | "thinking"
   | "nod"
   | "head_shake"
-  | "listen";
+  | "listen"
+  | LyraClipKey;
 
-/** Các trạng thái clip đầu/cổ ưu tiên clip thắng hơn look-at của người dùng (K190). */
+/** Các trạng thái clip đầu/cổ ưu tiên clip thắng hơn look-at của người dùng (K190, K217). */
 export const HEAD_PRIORITY_CLIP_STATES: ReadonlySet<AvatarClipState> = new Set([
   "nod",
   "head_shake",
   "listen",
+  ...LYRA_CLIP_KEYS,
 ]);
 
 const TRANSIENT_CLIP_BONES: ReadonlySet<ControlledBone> = new Set<ControlledBone>([
@@ -492,16 +495,21 @@ function applyGesture(
     };
   }
 
-  // K206: gật đầu 2 nhịp bằng cổ (40%) + đầu (60%), góc +X cúi cằm ~13° (khớp lyra_nod_yes.vrma), giữ nguyên hông.
-  const nodCycle = Math.sin(progress * Math.PI * 2);
-  const nodTotal = nodCycle * nodCycle * 0.23 * envelope;
-  const neck = pose.neck ?? ([0, 0, 0] as const);
-  const head = pose.head ?? ([0, 0, 0] as const);
-  return {
-    ...pose,
-    neck: [neck[0] + nodTotal * 0.4, neck[1], neck[2]],
-    head: [head[0] + nodTotal * 0.6, head[1], head[2]],
-  };
+  if (gesture === "nod") {
+    // K206: gật đầu 2 nhịp bằng cổ (40%) + đầu (60%), góc +X cúi cằm ~13° (khớp lyra_nod_yes.vrma), giữ nguyên hông.
+    const nodCycle = Math.sin(progress * Math.PI * 2);
+    const nodTotal = nodCycle * nodCycle * 0.23 * envelope;
+    const neck = pose.neck ?? ([0, 0, 0] as const);
+    const head = pose.head ?? ([0, 0, 0] as const);
+    return {
+      ...pose,
+      neck: [neck[0] + nodTotal * 0.4, neck[1], neck[2]],
+      head: [head[0] + nodTotal * 0.6, head[1], head[2]],
+    };
+  }
+
+  // Các clip Lyra K217 phát hoàn toàn qua file VRMA; nếu chưa nạp clip thì giữ nguyên tư thế nền an toàn.
+  return pose;
 }
 
 function applyInspection(pose: Pose): Pose {
@@ -531,9 +539,8 @@ function stripLowerBodyBones(pose: Pose): Pose {
 }
 
 function gestureToClipState(name: GestureName): AvatarClipState {
-  if (name === "wave") return "wave";
-  if (name === "nod") return "nod";
-  return "head_shake";
+  if (name === "shake") return "head_shake";
+  return name;
 }
 
 const GESTURE_SECONDS = 1.6;
