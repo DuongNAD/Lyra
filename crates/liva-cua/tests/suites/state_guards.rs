@@ -20,7 +20,7 @@ async fn test_minimized_sentinel_refusal() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x1234,
-        pid: 1000,
+        pid: crate::safe_mock_pid(1000),
         title: "Minimized Notepad".into(),
         class_name: "Notepad".into(),
         process_name: Some("notepad.exe".into()),
@@ -56,7 +56,7 @@ async fn test_degenerate_bounds_refusal() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x5678,
-        pid: 2000,
+        pid: crate::safe_mock_pid(2000),
         title: "Zero-size Window".into(),
         class_name: "DummyClass".into(),
         process_name: Some("app.exe".into()),
@@ -92,10 +92,12 @@ async fn test_degenerate_bounds_refusal() {
 
 #[tokio::test]
 async fn test_exact_pid_guard_rejection() {
+    let expected = crate::safe_mock_pid(1000);
+    let actual = crate::safe_mock_pid(4000);
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x9999,
-        pid: 4000, // True PID
+        pid: actual, // True PID
         title: "Banking Client".into(),
         class_name: "FinanceApp".into(),
         process_name: Some("bank.exe".into()),
@@ -118,8 +120,8 @@ async fn test_exact_pid_guard_rejection() {
         delivery_mode: CuaDeliveryMode::Background,
     };
 
-    // Caller expected PID 1000, but window actually belongs to PID 4000
-    let guard = ExactPidWindowTargetGuard::new(1000);
+    // Caller expected PID `expected`, but window actually belongs to PID `actual`
+    let guard = ExactPidWindowTargetGuard::new(expected);
     let result = engine.execute_action_guarded(action, guard).await;
 
     assert!(result.is_err());
@@ -130,8 +132,8 @@ async fn test_exact_pid_guard_rejection() {
             actual_pid,
         } => {
             assert_eq!(hwnd, 0x9999);
-            assert_eq!(expected_pid, 1000);
-            assert_eq!(actual_pid, 4000);
+            assert_eq!(expected_pid, expected);
+            assert_eq!(actual_pid, actual);
         }
         other => panic!("Expected TargetPidMismatch error, got: {:?}", other),
     }

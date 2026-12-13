@@ -439,6 +439,9 @@ impl KillSwitchController {
                     }
 
                     drop(controller);
+                    if shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
                     std::thread::sleep(poll_interval);
                 }
                 info!("Dedicated CUA Kill-Switch 5ms polling thread stopped");
@@ -455,7 +458,9 @@ impl KillSwitchController {
         self.poller_shutdown.store(true, Ordering::SeqCst);
         if let Ok(mut lock) = self.poller_thread.lock() {
             if let Some(handle) = lock.take() {
-                let _ = handle.join();
+                if handle.thread().id() != std::thread::current().id() {
+                    let _ = handle.join();
+                }
             }
         }
         self.is_poller_running.store(false, Ordering::SeqCst);
