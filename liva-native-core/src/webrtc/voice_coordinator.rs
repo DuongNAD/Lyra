@@ -478,6 +478,7 @@ impl VoiceCoordinator {
                         turn_guard.note_turn_incomplete(incomplete);
                     }
 
+                    let cutoff_threshold = crate::webrtc::turn_taking::immediate_cutoff_threshold();
                     let inference_duration_ms = probe_start.elapsed().as_secs_f64() * 1000.0;
                     let silence_duration_ms = (consecutive_silence_frames as u64) * 32;
                     let t_gate_ms = (silence_duration_ms as f64) + inference_duration_ms;
@@ -490,9 +491,10 @@ impl VoiceCoordinator {
                             },
                         )) => {
                             info!(
-                                "[smart-turn:adaptive] early cutoff at frame {} (p={:.3} > 0.92, silence: ~{}ms, T_gate: {:.2}ms, SLA: {})",
+                                "[smart-turn:adaptive] early cutoff at frame {} (p={:.3} > {:.2}, silence: ~{}ms, T_gate: {:.2}ms, SLA: {})",
                                 consecutive_silence_frames,
                                 probability,
+                                cutoff_threshold,
                                 silence_duration_ms,
                                 t_gate_ms,
                                 if sla_met { "PASS" } else { "EXCEEDED" }
@@ -500,15 +502,16 @@ impl VoiceCoordinator {
 
                             self.emit_event(VoiceIpcEvent::TextEvent {
                                 event: "voice:turn_arbitration".to_string(),
-                                payload: serde_json::json!({
-                                    "stage": "stage_1_fast",
-                                    "confidence_score": probability,
-                                    "silence_duration_ms": silence_duration_ms,
-                                    "inference_duration_ms": inference_duration_ms,
-                                    "t_gate_ms": t_gate_ms,
-                                    "sla_met": sla_met,
-                                    "is_turn_complete": true
-                                }),
+                                payload: build_turn_arbitration_payload(
+                                    "stage_1_fast",
+                                    probability,
+                                    cutoff_threshold,
+                                    silence_duration_ms,
+                                    inference_duration_ms,
+                                    t_gate_ms,
+                                    sla_met,
+                                    true,
+                                ),
                             });
 
                             let speech_audio = {
@@ -574,20 +577,21 @@ impl VoiceCoordinator {
                             },
                         )) => {
                             info!(
-                                "[smart-turn:adaptive] model says hesitation at frame {} (p={:.3}); only logged, turn still ends when VAD counts 14 frames",
-                                consecutive_silence_frames, probability
+                                "[smart-turn:adaptive] model says hesitation at frame {} (p={:.3} <= {:.2}); only logged, turn still ends when VAD counts 14 frames",
+                                consecutive_silence_frames, probability, cutoff_threshold
                             );
                             self.emit_event(VoiceIpcEvent::TextEvent {
                                 event: "voice:turn_arbitration".to_string(),
-                                payload: serde_json::json!({
-                                    "stage": "stage_2_hold",
-                                    "confidence_score": probability,
-                                    "silence_duration_ms": silence_duration_ms,
-                                    "inference_duration_ms": inference_duration_ms,
-                                    "t_gate_ms": t_gate_ms,
-                                    "sla_met": sla_met,
-                                    "is_turn_complete": false
-                                }),
+                                payload: build_turn_arbitration_payload(
+                                    "stage_2_hold",
+                                    probability,
+                                    cutoff_threshold,
+                                    silence_duration_ms,
+                                    inference_duration_ms,
+                                    t_gate_ms,
+                                    sla_met,
+                                    false,
+                                ),
                             });
                         }
                         Some(Ok(
@@ -596,20 +600,21 @@ impl VoiceCoordinator {
                             },
                         )) => {
                             info!(
-                                "[smart-turn:adaptive] model says incomplete utterance (p={:.3} < 0.50); only logged, turn still ends when VAD counts 14 frames",
-                                probability
+                                "[smart-turn:adaptive] model says incomplete utterance (p={:.3} < 0.50, cutoff={:.2}); only logged, turn still ends when VAD counts 14 frames",
+                                probability, cutoff_threshold
                             );
                             self.emit_event(VoiceIpcEvent::TextEvent {
                                 event: "voice:turn_arbitration".to_string(),
-                                payload: serde_json::json!({
-                                    "stage": "stage_2_hold",
-                                    "confidence_score": probability,
-                                    "silence_duration_ms": silence_duration_ms,
-                                    "inference_duration_ms": inference_duration_ms,
-                                    "t_gate_ms": t_gate_ms,
-                                    "sla_met": sla_met,
-                                    "is_turn_complete": false
-                                }),
+                                payload: build_turn_arbitration_payload(
+                                    "stage_2_hold",
+                                    probability,
+                                    cutoff_threshold,
+                                    silence_duration_ms,
+                                    inference_duration_ms,
+                                    t_gate_ms,
+                                    sla_met,
+                                    false,
+                                ),
                             });
                         }
                         _ => {}
@@ -1088,6 +1093,29 @@ fn spawn_event_forwarder(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_turn_arbitration_payload(
+    stage: &str,
+    probability: f32,
+    cutoff_threshold: f32,
+    silence_duration_ms: u64,
+    inference_duration_ms: f64,
+    t_gate_ms: f64,
+    sla_met: bool,
+    is_turn_complete: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "stage": stage,
+        "confidence_score": probability,
+        "cutoff_threshold": cutoff_threshold,
+        "silence_duration_ms": silence_duration_ms,
+        "inference_duration_ms": inference_duration_ms,
+        "t_gate_ms": t_gate_ms,
+        "sla_met": sla_met,
+        "is_turn_complete": is_turn_complete
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1418,5 +1446,42 @@ mod tests {
         .await
         .expect("probe 2");
         assert!(!r2.matched, "0.70 <= 0.80 phải matched=false");
+    }
+
+    #[test]
+    fn k177_turn_arbitration_payload_includes_cutoff_threshold() {
+        let payload = build_turn_arbitration_payload(
+            "stage_1_fast",
+            0.86,
+            0.85,
+            192,
+            12.5,
+            204.5,
+            true,
+            true,
+        );
+        assert_eq!(payload["stage"], "stage_1_fast");
+        let cutoff = payload["cutoff_threshold"]
+            .as_f64()
+            .expect("cutoff_threshold must be a number");
+        assert!((cutoff - 0.85).abs() < 1e-6);
+        assert_eq!(payload["is_turn_complete"], true);
+
+        let hold = build_turn_arbitration_payload(
+            "stage_2_hold",
+            0.84,
+            0.85,
+            192,
+            12.5,
+            204.5,
+            true,
+            false,
+        );
+        assert_eq!(hold["stage"], "stage_2_hold");
+        let hold_cutoff = hold["cutoff_threshold"]
+            .as_f64()
+            .expect("cutoff_threshold must be a number");
+        assert!((hold_cutoff - 0.85).abs() < 1e-6);
+        assert_eq!(hold["is_turn_complete"], false);
     }
 }
