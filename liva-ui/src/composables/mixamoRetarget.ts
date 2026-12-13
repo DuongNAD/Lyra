@@ -1,3 +1,5 @@
+import type { VrmaAuxChannels } from "../utils/avatarVrmaChannels";
+
 /** Nhóm xương đầu & cổ có thể được clip VRMA/Mixamo lái (K190). */
 export const HEAD_CLIP_BONES = ["neck", "head"] as const;
 
@@ -93,6 +95,8 @@ export interface RetargetedClip {
   tracks: Partial<Record<ControlledBone, RetargetedTrack>>;
   /** Độ lệch vị trí `hips` [dx, dy, dz] trong không gian xương chuẩn hoá VRM (tuỳ chọn). */
   hipsPosition?: RetargetedPositionTrack;
+  /** K212: Kênh biểu cảm (preset + tuỳ biến) & hướng nhìn (`VRMLookAtQuaternionProxy`) của clip VRMA. */
+  auxChannels?: VrmaAuxChannels;
 }
 
 const MIXAMO_TO_VRM: Record<string, ControlledBone> = {

@@ -1,12 +1,13 @@
 /**
  * useCup.ts — Quản lý Cốc Body Link qua các lệnh Tauri IPC của cửa sổ Dashboard
  * =============================================================================
- * Hợp đồng khớp `liva-native-core/src/commands/cup.rs` (PR #43 / M19 B6a) và
+ * Hợp đồng khớp `liva-native-core/src/commands/cup.rs` (PR #43 / M19 B6a, K193) và
  * sự kiện thời gian thực `cup:status` (`liva-desktop/src-tauri/src/lib.rs`, M38 / D48):
  *   - `cup:status` (RPC + sự kiện Tauri `"cup:status"`)
  *   - `cup:pair_start` (`{ host? }` -> `PairingTicket` với `code`, `qrUri`, `expiresInSecs`)
  *   - `cup:pair_cancel`
  *   - `cup:unpair` (`{ deviceId }` hoặc `{ all: true }`)
+ *   - `cup:reset_trust_store` (`{ confirm: true }` — chỉ chạy khi lỗi `trust_store_corrupt`)
  *
  * BẤT BIẾN BẢO MẬT (QD-BODYLINK / QD-BODYLINK-B6 / QD-BODYLINK-MUTED / D14 / D48):
  *   1. Tuyệt đối KHÔNG ghi `ticket.code`, `ticket.qrUri` hay đối tượng `ticket`
@@ -23,6 +24,8 @@ import { logger } from '../../../utils/logger';
 export const CUP_STATUS_EVENT = 'cup:status';
 
 export type CupMicStatusKind = 'listening' | 'muted' | 'unknown';
+
+export type CupStartupErrorKind = 'trust_store_corrupt' | 'other';
 
 export interface PairedDeviceSummary {
   deviceId: string;
@@ -56,6 +59,8 @@ export interface CupStatus {
   /** Số thứ tự đơn điệu của ảnh chụp `CupStatus` dùng chống đua giữa RPC và sự kiện `"cup:status"`. */
   statusSeq?: number;
   startupError?: string | null;
+  /** Phân loại lỗi khởi động (`K193`): `'trust_store_corrupt'` khi `cup_trust.enc` hỏng/sai khoá. */
+  startupErrorKind?: CupStartupErrorKind | null;
 }
 
 export type CupStatusEventSubscriber = (
@@ -84,6 +89,14 @@ export interface UnpairResponse {
   unpaired: boolean;
   removedDeviceIds: string[];
   disconnectedActive: boolean;
+}
+
+export interface ResetTrustStoreResponse {
+  reset: boolean;
+  backupFileName: string | null;
+  restarted: boolean;
+  requiresRepair: boolean;
+  serverFingerprint: string | null;
 }
 
 export interface UseCupOptions {
@@ -123,6 +136,11 @@ export function normalizeCupStatus(raw: unknown): CupStatus | null {
       ? Math.trunc(obj.statusSeq)
       : 0;
 
+  const startupErrorKind: CupStartupErrorKind | null =
+    obj.startupErrorKind === 'trust_store_corrupt' || obj.startupErrorKind === 'other'
+      ? obj.startupErrorKind
+      : null;
+
   return {
     enabled: obj.enabled,
     running: Boolean(obj.running),
@@ -138,6 +156,7 @@ export function normalizeCupStatus(raw: unknown): CupStatus | null {
     micMuteSeq,
     statusSeq,
     startupError: typeof obj.startupError === 'string' ? obj.startupError : null,
+    startupErrorKind,
   };
 }
 
@@ -230,6 +249,7 @@ export function useCup(options: UseCupOptions = {}) {
   const error = ref<string | null>(null);
   const actionError = ref<string | null>(null);
   const busyAction = ref<string | null>(null);
+  const resetNotice = ref<ResetTrustStoreResponse | null>(null);
 
   // Vé ghép đôi chỉ sống trong bộ nhớ phiên hiện tại; tự xoá khi hết hạn / huỷ / unmount.
   const ticket = ref<PairingTicket | null>(null);
@@ -280,6 +300,9 @@ export function useCup(options: UseCupOptions = {}) {
     }
 
     status.value = normalized;
+    if (normalized.startupErrorKind === 'trust_store_corrupt') {
+      resetNotice.value = null;
+    }
     if (!normalized.pairingOpen && ticket.value) {
       clearTicket();
     }
@@ -462,6 +485,37 @@ export function useCup(options: UseCupOptions = {}) {
     }
   };
 
+  const clearResetNotice = () => {
+    resetNotice.value = null;
+  };
+
+  const resetTrustStore = async (): Promise<ResetTrustStoreResponse | null> => {
+    actionError.value = null;
+    busyAction.value = 'reset_trust_store';
+    try {
+      const raw = (await ipc('cup:reset_trust_store', { confirm: true })) as Partial<ResetTrustStoreResponse> | null;
+      if (!raw || raw.reset !== true) {
+        throw new Error('Phản hồi đặt lại dữ liệu ghép đôi không hợp lệ');
+      }
+      const outcome: ResetTrustStoreResponse = {
+        reset: true,
+        backupFileName: typeof raw.backupFileName === 'string' ? raw.backupFileName : null,
+        restarted: Boolean(raw.restarted),
+        requiresRepair: raw.requiresRepair !== false,
+        serverFingerprint: typeof raw.serverFingerprint === 'string' ? raw.serverFingerprint : null,
+      };
+      clearTicket();
+      resetNotice.value = outcome;
+      await loadStatus();
+      return outcome;
+    } catch (e) {
+      actionError.value = errorText(e);
+      return null;
+    } finally {
+      busyAction.value = null;
+    }
+  };
+
   const stopStatusEvents = () => {
     if (statusEventUnlisten) {
       const fn = statusEventUnlisten;
@@ -486,6 +540,7 @@ export function useCup(options: UseCupOptions = {}) {
     error,
     actionError,
     busyAction,
+    resetNotice,
     ticket,
     remainingSecs,
     loadStatus,
@@ -495,6 +550,8 @@ export function useCup(options: UseCupOptions = {}) {
     cancelPairing,
     unpairDevice,
     unpairAll,
+    resetTrustStore,
+    clearResetNotice,
     clearTicket,
   };
 }

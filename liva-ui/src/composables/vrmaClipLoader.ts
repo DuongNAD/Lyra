@@ -13,6 +13,7 @@ import {
   type RetargetedPositionTrack,
   type Vector3Tuple,
 } from "./mixamoRetarget";
+import { extractVrmaChannels } from "../utils/avatarVrmaChannels";
 
 const DEFAULT_LOOKAT_PROXY_NAME = "VRMLookAtQuaternionProxy";
 const QUATERNION_SUFFIX = ".quaternion";
@@ -175,18 +176,27 @@ export function vrmAnimationClipToRetargetedClip(
     throw new Error(`VRMA clip "${clipName}" has no mapped controlled humanoid quaternion tracks`);
   }
 
-  return hipsPosition
-    ? {
-      name: clipName,
-      duration: animationClip.duration,
-      tracks,
-      hipsPosition,
-    }
-    : {
-      name: clipName,
-      duration: animationClip.duration,
-      tracks,
-    };
+  // K212: Trích kênh biểu cảm (preset + custom), blink & hướng nhìn (VRMLookAtQuaternionProxy) từ clip VRMA.
+  const extractedAux = extractVrmaChannels(animationClip, {
+    expressionManager: targetVrm.expressionManager as never,
+  });
+  const hasAuxChannels =
+    extractedAux.hasExpressionChannel ||
+    extractedAux.hasBlinkChannel ||
+    extractedAux.hasLookAtChannel;
+
+  const retargeted: RetargetedClip = {
+    name: clipName,
+    duration: animationClip.duration,
+    tracks,
+  };
+  if (hipsPosition) {
+    retargeted.hipsPosition = hipsPosition;
+  }
+  if (hasAuxChannels) {
+    retargeted.auxChannels = extractedAux;
+  }
+  return retargeted;
 }
 
 /** Chuyển `VRMAnimation` sang `RetargetedClip` qua `createVRMAnimationClip` (đã tạo sẵn lookAt proxy). */

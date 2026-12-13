@@ -470,34 +470,37 @@ async fn stress_test_memory_consolidation_aes_decryption_and_corrupt_payload_res
         "Triples from valid events must be populated"
     );
 
-    // Verify L3 Graph in SQLite
+    // Verify L3 Graph in SQLite (encrypted blind-index k3: IDs — K170-2)
     let conn = pool.writer.get().expect("writer connection");
+    let elon_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Elon Musk");
+    let hanoi_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Hà Nội");
+    let nvidia_id = liva_native_core::db::l3_crypto::l3_node_id(&crypto, "Nvidia");
 
     // Nodes from Event 1
     let elon_exists: bool = conn
         .query_row(
-            "SELECT count(*) FROM l3_nodes WHERE id = 'Elon Musk'",
-            [],
+            "SELECT count(*) FROM l3_nodes WHERE id = ?1",
+            [&elon_id],
             |r| r.get::<_, i64>(0).map(|c| c > 0),
         )
         .expect("check Elon Musk");
     assert!(elon_exists, "Decrypted node 'Elon Musk' must exist");
 
-    // Nodes from Event 3 (plaintext)
+    // Nodes from Event 3 (plaintext turn consolidated into encrypted L3)
     let hanoi_exists: bool = conn
         .query_row(
-            "SELECT count(*) FROM l3_nodes WHERE id = 'Hà Nội'",
-            [],
+            "SELECT count(*) FROM l3_nodes WHERE id = ?1",
+            [&hanoi_id],
             |r| r.get::<_, i64>(0).map(|c| c > 0),
         )
         .expect("check Hà Nội");
-    assert!(hanoi_exists, "Plaintext node 'Hà Nội' must exist");
+    assert!(hanoi_exists, "Node 'Hà Nội' must exist");
 
     // Nodes from Event 4
     let nvidia_exists: bool = conn
         .query_row(
-            "SELECT count(*) FROM l3_nodes WHERE id = 'Nvidia'",
-            [],
+            "SELECT count(*) FROM l3_nodes WHERE id = ?1",
+            [&nvidia_id],
             |r| r.get::<_, i64>(0).map(|c| c > 0),
         )
         .expect("check Nvidia");
@@ -506,9 +509,12 @@ async fn stress_test_memory_consolidation_aes_decryption_and_corrupt_payload_res
     // In-memory CsrGraph Cache must be compiled with these entities
     let csr = pool.csr_graph.load();
     assert!(csr.node_count() >= 5);
-    assert!(csr.get_node_index("Elon Musk").is_some());
-    assert!(csr.get_node_index("Hà Nội").is_some());
-    assert!(csr.get_node_index("Nvidia").is_some());
+    assert!(csr.get_node_index(&elon_id).is_some());
+    assert!(csr.get_node_index(&hanoi_id).is_some());
+    assert!(csr.get_node_index(&nvidia_id).is_some());
+    assert!(!csr.find_seed_nodes("Elon Musk", 3).is_empty());
+    assert!(!csr.find_seed_nodes("Hà Nội", 3).is_empty());
+    assert!(!csr.find_seed_nodes("Nvidia", 3).is_empty());
 }
 
 // =========================================================================

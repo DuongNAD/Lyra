@@ -61,6 +61,14 @@ const enUS = {
   cup_unpair_all_prompt: 'Remove all paired devices and disconnect active session?',
   cup_confirm_yes: 'Confirm remove all',
   cup_confirm_no: 'Cancel',
+  cup_trust_corrupt_title: 'Old pairing data cannot be read',
+  cup_trust_corrupt_desc: 'The encrypted pairing file (cup_trust.enc) is damaged or belongs to another machine key. Lyra will not delete it automatically. Resetting renames the old file to a .bak-<date> backup and restarts Body Link so you can pair your Cup again.',
+  cup_reset_trust_btn: 'Reset pairing',
+  cup_reset_trust_confirm_prompt: 'Rename old cup_trust.enc to .bak-<date> and restart Body Link? You will need to pair the Cup again.',
+  cup_reset_trust_confirm_yes: 'Confirm reset pairing',
+  cup_reset_trust_busy: 'Resetting...',
+  cup_reset_trust_success_with_backup: 'Saved old pairing file as {file} and restarted Body Link. Please pair your Cup again.',
+  cup_reset_trust_success: 'Pairing data has been reset and Body Link restarted. Please pair your Cup again.',
 
   // Reports (Lyra's report ledger)
   rep_title: "Lyra's reports",
@@ -902,6 +910,14 @@ const viVN = {
   cup_unpair_all_prompt: 'Xoá toàn bộ thiết bị đã ghép và ngắt kết nối hiện tại?',
   cup_confirm_yes: 'Xác nhận gỡ tất cả',
   cup_confirm_no: 'Huỷ',
+  cup_trust_corrupt_title: 'Dữ liệu ghép đôi cũ không đọc được',
+  cup_trust_corrupt_desc: 'Tệp dữ liệu ghép đôi mã hoá (cup_trust.enc) bị hỏng hoặc thuộc khoá máy khác. Lyra không tự xoá tệp này. Bấm đặt lại để đổi tên bản cũ sang bản sao lưu .bak-<ngày> và khởi động lại máy chủ Body Link để ghép đôi lại Cốc.',
+  cup_reset_trust_btn: 'Đặt lại ghép đôi',
+  cup_reset_trust_confirm_prompt: 'Đổi tên tệp cup_trust.enc cũ sang .bak-<ngày> và khởi động lại Body Link? Sau đó bạn cần ghép đôi lại Cốc.',
+  cup_reset_trust_confirm_yes: 'Xác nhận đặt lại ghép đôi',
+  cup_reset_trust_busy: 'Đang đặt lại...',
+  cup_reset_trust_success_with_backup: 'Đã lưu tệp ghép đôi cũ thành {file} và khởi động lại Body Link. Hãy ghép đôi lại Cốc.',
+  cup_reset_trust_success: 'Đã đặt lại dữ liệu ghép đôi và khởi động lại Body Link. Hãy ghép đôi lại Cốc.',
 
   // Sổ báo cáo của Lyra
   rep_title: 'Báo cáo của Lyra',
