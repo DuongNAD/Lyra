@@ -107,22 +107,53 @@ pub fn parse_offline_command(input: &str) -> Option<OfflineCommand> {
 /// - Giữ dấu `-` đi liền trước chữ số để số âm (ví dụ `"-5"`) bị bắt và từ chối rõ ràng.
 /// - Giữ dấu `.` nằm giữa hai chữ số để số thập phân (ví dụ `"4.5"`) không bị tách nhầm thành hai số.
 /// - Mở rộng `%` thành hai token `"phan"`, `"tram"`.
-/// - Ngoại lệ duy nhất còn dấu: từ `"sáu"` (số 6) viết có dấu giữ nguyên token [`SAU_SO_SAU`],
-///   vì bỏ dấu xong nó trùng từ nối `"sau"` và bị cắt mất ở tiền tố hẹn giờ
-///   (`"hẹn giờ sáu mươi giây"` từng ra 10 s). Câu không dấu vẫn mơ hồ và giữ cách đọc cũ.
+/// - Hai ngoại lệ còn dấu để tránh mơ hồ đồng âm khi bỏ dấu:
+///   - `"sáu"` (số 6) viết có dấu giữ nguyên token [`SAU_SO_SAU`], vì bỏ dấu xong nó trùng
+///     từ nối `"sau"` và bị cắt mất ở tiền tố hẹn giờ (`"hẹn giờ sáu mươi giây"` từng ra 10 s);
+///   - `"mốt"` (chữ số 1 sau hàng chục ≥ 20) viết có dấu giữ nguyên token [`MOT_SO_MOT`],
+///     để nhận dạng nói gọn `"<2..=9> mốt"` (`"hai mốt"` = 21) mà không nhận nhầm `"hai một"`,
+///     `"mốt phút"`, `"mười mốt phút"` hay câu không dấu mơ hồ `"hen gio hai mot giay"`.
 fn normalize_to_tokens(input: &str) -> Vec<String> {
     let chars: Vec<char> = input.chars().collect();
     let mut normalized = String::with_capacity(input.len() + 16);
     // Bản song song giữ chữ thường còn dấu, khoảng trắng đúng chỗ với `normalized`,
-    // chỉ dùng để nhận ra `"sáu"`.
+    // chỉ dùng để nhận ra `"sáu"` và `"mốt"`.
     let mut accented = String::with_capacity(input.len() + 16);
 
     for (idx, &ch) in chars.iter().enumerate() {
         if ('\u{0300}'..='\u{036F}').contains(&ch) {
-            // NFD: dấu sắc tổ hợp sau `a` ghi lại thành `á` trong bản còn dấu.
-            if ch == '\u{0301}' && accented.ends_with('a') {
-                accented.pop();
-                accented.push('á');
+            // NFD: giữ lại tổ hợp dấu để nhận đúng `"sáu"` (`a` + sắc) và `"mốt"` (`o` + mũ + sắc),
+            // đồng thời giữ `â`/`ă` để NFD của `"sấu"` / `"sắu"` không bị gộp nhầm thành `"sáu"`.
+            match ch {
+                '\u{0301}' => {
+                    if accented.ends_with('a') {
+                        accented.pop();
+                        accented.push('á');
+                    } else if accented.ends_with('ô') {
+                        accented.pop();
+                        accented.push('ố');
+                    } else if accented.ends_with('o') {
+                        accented.pop();
+                        accented.push('ó');
+                    }
+                }
+                '\u{0302}' => {
+                    if accented.ends_with('a') {
+                        accented.pop();
+                        accented.push('â');
+                    } else if accented.ends_with('o') {
+                        accented.pop();
+                        accented.push('ô');
+                    } else if accented.ends_with('ó') {
+                        accented.pop();
+                        accented.push('ố');
+                    }
+                }
+                '\u{0306}' if accented.ends_with('a') => {
+                    accented.pop();
+                    accented.push('ă');
+                }
+                _ => {}
             }
             continue;
         }
@@ -165,6 +196,8 @@ fn normalize_to_tokens(input: &str) -> Vec<String> {
         .map(|(tok, acc)| {
             if tok == "sau" && acc == SAU_SO_SAU {
                 SAU_SO_SAU.to_owned()
+            } else if tok == "mot" && acc == MOT_SO_MOT {
+                MOT_SO_MOT.to_owned()
             } else {
                 tok.to_owned()
             }
@@ -175,6 +208,11 @@ fn normalize_to_tokens(input: &str) -> Vec<String> {
 /// Token dành riêng cho số 6 viết có dấu (`"sáu"`), khác từ nối `"sau"`.
 /// Không token ASCII nào trùng được với nó.
 const SAU_SO_SAU: &str = "sáu";
+
+/// Token dành riêng cho chữ số 1 viết có dấu `"mốt"` (chỉ hợp lệ sau hàng chục ≥ 20).
+/// Giữ tách biệt khỏi `"một"` / `"mot"` để nhận nói gọn `"hai mốt"` mà không nhận nhầm
+/// `"hai một"`, `"mốt phút"`, hay `"mười mốt"`.
+const MOT_SO_MOT: &str = "mốt";
 
 /// Chuyển một ký tự chữ/số tiếng Việt (hoa hoặc thường, có dấu hoặc không dấu) sang ASCII thường.
 fn fold_vietnamese_char(ch: char) -> Option<char> {
@@ -740,7 +778,7 @@ fn parse_number_prefix(tokens: &[&str]) -> Option<(u32, usize)> {
 /// Đọc số tiếng Việt viết bằng chữ ở đầu lát token (hỗ trợ `0..=99_999`).
 ///
 /// Phủ các biến thể spoken Vietnamese: `"mốt"`, `"tư"`, `"lăm"`, `"linh"`, `"lẻ"`,
-/// `"mười"`, `"mươi"`, `"trăm"`, `"nghìn"`, `"ngàn"`.
+/// `"mười"`, `"mươi"`, `"chục"`, `"hăm"`, `"trăm"`, `"nghìn"`, `"ngàn"`.
 fn parse_vietnamese_word_number(tokens: &[&str]) -> Option<(u32, usize)> {
     if tokens.is_empty() {
         return None;
@@ -839,7 +877,12 @@ fn parse_below_hundred(tokens: &[&str]) -> Option<(u32, usize)> {
     Some((digit, 1))
 }
 
-/// Đọc số `10..=99`: `"mười [đơn vị]"`, `"<2..=9> mươi [đơn vị]"`, hoặc rút gọn `"<2..=9> tư|lăm"`.
+/// Đọc số `10..=99`:
+/// - `"mười [đơn vị]"` (`10..=19`);
+/// - `"<1..=9> chục"` (`10, 20, ..., 90`);
+/// - `"hăm <đơn vị>"` (`21..=29`, yêu cầu có chữ số đơn vị đi sau);
+/// - `"<2..=9> mươi [đơn vị]"` (`20..=99`);
+/// - rút gọn không mơ hồ `"<2..=9> mốt|tư|lăm"` (chỉ nhận `"mốt"` có dấu).
 fn parse_tens_or_teens(tokens: &[&str]) -> Option<(u32, usize)> {
     let first = *tokens.first()?;
 
@@ -853,23 +896,42 @@ fn parse_tens_or_teens(tokens: &[&str]) -> Option<(u32, usize)> {
         return Some((10, 1));
     }
 
-    // 20..=99: "<2..=9> mươi [đơn vị]" hoặc "<2..=9> tư|lăm"
+    // 21..=29: "hăm <đơn vị>" ("hăm mốt".."hăm chín").
+    // Không nhận "hăm" đứng riêng để tránh đồng âm bỏ dấu ("hầm", "hâm", "hàm", "ham")
+    // và chặn câu lỗi vòng lặp từ kiểu "hẹn sau hăm phút" của Vosk.
+    if first == "ham" {
+        if let Some(&next) = tokens.get(1)
+            && let Some(unit) = parse_unit_after_muoi_tens(next)
+        {
+            return Some((20 + unit, 2));
+        }
+        return None;
+    }
+
     if let Some(tens) = parse_basic_digit(first)
-        && tens >= 2
+        && tens >= 1
     {
-        if tokens.get(1) == Some(&"muoi") {
-            if let Some(&next) = tokens.get(2)
-                && let Some(unit) = parse_unit_after_muoi_tens(next)
-            {
-                return Some((tens * 10 + unit, 3));
-            }
+        // 10, 20, ..., 90: "<1..=9> chục" (không nối thêm chữ số đơn vị).
+        if tokens.get(1) == Some(&"chuc") {
             return Some((tens * 10, 2));
         }
-        // Dạng nói gọn không mơ hồ: "hai tư" (24), "hai lăm" (25), "ba lăm" (35)...
-        if let Some(&next) = tokens.get(1)
-            && let Some(unit) = parse_unambiguous_shorthand_unit(next)
-        {
-            return Some((tens * 10 + unit, 2));
+
+        // 20..=99: "<2..=9> mươi [đơn vị]" hoặc rút gọn "<2..=9> mốt|tư|lăm"
+        if tens >= 2 {
+            if tokens.get(1) == Some(&"muoi") {
+                if let Some(&next) = tokens.get(2)
+                    && let Some(unit) = parse_unit_after_muoi_tens(next)
+                {
+                    return Some((tens * 10 + unit, 3));
+                }
+                return Some((tens * 10, 2));
+            }
+            // Dạng nói gọn không mơ hồ: "hai mốt" (21, chỉ có dấu), "hai tư" (24), "hai lăm" (25)...
+            if let Some(&next) = tokens.get(1)
+                && let Some(unit) = parse_unambiguous_shorthand_unit(next)
+            {
+                return Some((tens * 10 + unit, 2));
+            }
         }
     }
 
@@ -908,10 +970,10 @@ fn parse_unit_after_muoi_ten(tok: &str) -> Option<u32> {
     }
 }
 
-/// Đơn vị sau `"<2..=9> mươi"` (21..=99): chấp nhận `"mốt"`, `"tư"`, `"lăm"`.
+/// Đơn vị sau `"<2..=9> mươi"` hoặc `"hăm"` (21..=99): chấp nhận `"mốt"`, `"tư"`, `"lăm"`.
 fn parse_unit_after_muoi_tens(tok: &str) -> Option<u32> {
     match tok {
-        "mot" => Some(1),
+        "mot" | MOT_SO_MOT => Some(1),
         "hai" => Some(2),
         "ba" => Some(3),
         "bon" | "tu" => Some(4),
@@ -942,6 +1004,7 @@ fn parse_unit_after_linh(tok: &str) -> Option<u32> {
 
 fn parse_unambiguous_shorthand_unit(tok: &str) -> Option<u32> {
     match tok {
+        MOT_SO_MOT => Some(1),
         "tu" => Some(4),
         "lam" => Some(5),
         _ => None,
@@ -1532,6 +1595,62 @@ mod tests {
                 &parse_offline_command(utterance),
                 expected,
                 "câu: {utterance:?}"
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // K106: ba dạng số đếm khẩu ngữ ("chục", "hăm", "<2..=9> mốt") và chốt an toàn
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn k106_chuc_ham_va_gon_mot_hoat_dong_va_giu_chot_an_toan() {
+        let set = |secs: u32| {
+            Some(OfflineCommand::Timer(TimerCommand::Set {
+                duration_secs: secs,
+            }))
+        };
+        let cases: &[(&str, Option<OfflineCommand>)] = &[
+            // Dạng "chục"
+            ("hẹn giờ một chục giây", set(10)),
+            ("hẹn giờ hai chục giây", set(20)),
+            ("hẹn giờ sáu chục giây", set(60)),
+            ("hẹn giờ sau sáu chục phút rưỡi", set(3630)),
+            ("hẹn giờ chín chục phút", set(5400)),
+            ("hẹn giờ hai chục tiếng", set(72_000)),
+            ("hẹn giờ ba chục tiếng", None), // > 24h
+            ("hẹn giờ chục phút", None),
+            ("hẹn giờ không chục giây", None),
+            ("hẹn giờ hai chục năm giây", None),
+            // Dạng "hăm" (21..=29)
+            ("hẹn giờ hăm mốt giây", set(21)),
+            ("hẹn giờ hăm tư tiếng", set(86_400)),
+            ("hẹn giờ hăm tư tiếng rưỡi", None), // > 24h
+            ("hẹn giờ hăm lăm phút", set(1500)),
+            ("hẹn giờ sau hăm sáu giây", set(26)),
+            ("hẹn giờ hăm chín phút rưỡi", set(1770)),
+            ("hẹn giờ hăm phút", None),
+            ("hẹn sau hăm phút", None),
+            // Dạng nói gọn "<2..=9> mốt" (chỉ nhận "mốt" có dấu)
+            ("hẹn giờ hai mốt giây", set(21)),
+            ("hẹn giờ năm mốt giây", set(51)),
+            ("hẹn giờ sáu mốt phút", set(3660)),
+            ("hẹn giờ chín mốt phút rưỡi", set(5490)),
+            ("hẹn giờ hai mốt tiếng rưỡi", set(77_400)),
+            ("hẹn giờ ba mốt tiếng", None), // > 24h
+            ("hẹn giờ hai một giây", None),
+            ("hen gio hai mot giay", None),
+            ("hẹn giờ mốt phút", None),
+            ("hẹn giờ sau mốt phút", None),
+            ("hẹn giờ mười mốt phút", None),
+            ("hẹn giờ năm mốt", None),
+            ("năm mốt", None),
+        ];
+        for (utterance, expected) in cases {
+            assert_eq!(
+                &parse_offline_command(utterance),
+                expected,
+                "K106 câu: {utterance:?}"
             );
         }
     }
