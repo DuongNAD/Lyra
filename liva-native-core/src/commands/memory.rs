@@ -823,24 +823,55 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
                 .db
                 .writer_actor
                 .execute(move |conn| {
+                    use crate::crypto::FactRead;
                     use rusqlite::OptionalExtension;
-                    let existing: Option<(String, Option<String>, String)> =
+
+                    type ExistingFactRow = (
+                        String,
+                        Option<String>,
+                        String,
+                        String,
+                        String,
+                        String,
+                    );
+
+                    let existing: Option<ExistingFactRow> =
                         if let Some(ref fid) = fact_id_req {
                             conn.query_row(
-                                "SELECT fact_id, key, value FROM facts WHERE fact_id = ?1",
+                                "SELECT fact_id, key, value, subject, predicate, object_value
+                                 FROM facts WHERE fact_id = ?1",
                                 rusqlite::params![fid],
-                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                                |r| {
+                                    Ok((
+                                        r.get(0)?,
+                                        r.get(1)?,
+                                        r.get(2)?,
+                                        r.get(3)?,
+                                        r.get(4)?,
+                                        r.get(5)?,
+                                    ))
+                                },
                             )
                             .optional()
                             .map_err(|e| format!("Query fact failed: {}", e))?
                         } else if let Some(ref k) = key_req {
                             conn.query_row(
-                                "SELECT fact_id, key, value FROM facts
+                                "SELECT fact_id, key, value, subject, predicate, object_value
+                                 FROM facts
                                  WHERE key = ?1
                                  ORDER BY CASE WHEN valid_to IS NULL AND expired_at IS NULL THEN 0 ELSE 1 END
                                  LIMIT 1",
                                 rusqlite::params![k],
-                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                                |r| {
+                                    Ok((
+                                        r.get(0)?,
+                                        r.get(1)?,
+                                        r.get(2)?,
+                                        r.get(3)?,
+                                        r.get(4)?,
+                                        r.get(5)?,
+                                    ))
+                                },
                             )
                             .optional()
                             .map_err(|e| format!("Query fact failed: {}", e))?
@@ -855,16 +886,59 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
                             "deletedFacts": 0,
                             "deletedEvidenceLinks": 0,
                             "tombstonedEvidence": 0,
+                            "deletedHistory": 0,
+                            "deletedBackups": 0,
+                            "deletedConflicts": 0,
+                            "deletedVectors": 0,
+                            "deletedVecIdx": 0,
+                            "deletedVectorsFts": 0,
+                            "deletedL3Edges": 0,
+                            "deletedL3Nodes": 0,
+                            "walTruncated": false,
                         })),
-                        Some((fact_id, row_key, v)) if crypto.read_fact(&v).is_locked() => {
+                        Some((fact_id, row_key, v, subject, predicate, raw_object)) => {
                             let label = row_key.as_deref().unwrap_or(&fact_id);
-                            Err(format!(
-                                "Không xoá được ký ức '{label}' vì đang KHOÁ (không giải mã được bằng \
-                                 khoá hiện tại). Đặt đúng LIVA_ENCRYPTION_KEY để đọc/xoá, hoặc dữ liệu \
-                                 gốc vẫn còn nguyên."
-                            ))
-                        }
-                        Some((fact_id, row_key, _)) => {
+                            let plaintext_val = match crypto.read_fact(&v) {
+                                FactRead::Ok(plain) => plain,
+                                FactRead::Locked { .. } => {
+                                    return Err(format!(
+                                        "Không xoá được ký ức '{label}' vì đang KHOÁ (không giải mã được bằng \
+                                         khoá hiện tại). Đặt đúng LIVA_ENCRYPTION_KEY để đọc/xoá, hoặc dữ liệu \
+                                         gốc vẫn còn nguyên."
+                                    ));
+                                }
+                            };
+                            let effective_object = if raw_object.trim().is_empty() {
+                                plaintext_val
+                            } else {
+                                match crypto.read_fact(&raw_object) {
+                                    FactRead::Ok(plain) if !plain.trim().is_empty() => plain,
+                                    FactRead::Ok(_) => plaintext_val,
+                                    FactRead::Locked { .. } => {
+                                        return Err(format!(
+                                            "Không xoá được ký ức '{label}' vì đang KHOÁ (không giải mã được bằng \
+                                             khoá hiện tại). Đặt đúng LIVA_ENCRYPTION_KEY để đọc/xoá, hoặc dữ liệu \
+                                             gốc vẫn còn nguyên."
+                                        ));
+                                    }
+                                }
+                            };
+
+                            // Command plane bị khoá cứng ở phạm vi `memory_owner:local`
+                            // (giống `memory:delete_conversation` và `memory:delete_subject`),
+                            // đảm bảo không bao giờ xoá lan sang dữ liệu kênh Telegram khác.
+                            let owner_domain = "memory_owner:local";
+                            let target = db::FactCascadeTarget {
+                                fact_id: Some(&fact_id),
+                                key: row_key.as_deref(),
+                                subject: (!subject.trim().is_empty()).then_some(subject.as_str()),
+                                predicate: (!predicate.trim().is_empty())
+                                    .then_some(predicate.as_str()),
+                                object_value: (!effective_object.trim().is_empty())
+                                    .then_some(effective_object.as_str()),
+                                domain: owner_domain,
+                            };
+
                             let mut evidence_ids: Vec<String> = Vec::new();
                             if let Ok(mut stmt_ev) = conn.prepare(
                                 "SELECT evidence_id FROM fact_evidence WHERE fact_id = ?1",
@@ -879,84 +953,117 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
                             }
 
                             if dry_run {
+                                let preview = db::preview_fact_cascade(conn, &target)
+                                    .map_err(|e| format!("Preview fact cascade failed: {e}"))?;
                                 return Ok(serde_json::json!({
                                     "success": true,
                                     "dryRun": true,
                                     "factId": fact_id,
                                     "key": row_key,
-                                    "wouldDeleteFacts": 1,
+                                    "wouldDeleteFacts": preview.facts_deleted,
                                     "wouldDeleteEvidenceLinks": evidence_ids.len(),
+                                    "wouldDeleteHistory": preview.history_deleted,
+                                    "wouldDeleteBackups": preview.backups_deleted,
+                                    "wouldDeleteConflicts": preview.conflicts_deleted,
+                                    "wouldDeleteVectors": preview.vectors_meta_deleted,
+                                    "wouldDeleteVecIdx": preview.vec_idx_deleted,
+                                    "wouldDeleteVectorsFts": preview.vectors_fts_deleted,
+                                    "wouldDeleteL3Edges": preview.l3_edges_deleted,
+                                    "wouldDeleteL3Nodes": preview.l3_nodes_deleted,
                                 }));
                             }
 
+                            let _ = conn.execute_batch("PRAGMA secure_delete = ON;");
                             let sp_id = uuid::Uuid::new_v4().to_string().replace('-', "");
                             let sp_name = format!("sp_del_fact_{}", &sp_id[..12]);
                             conn.execute_batch(&format!("SAVEPOINT {sp_name};"))
                                 .map_err(|e| format!("Begin delete savepoint failed: {e}"))?;
 
-                            let del_res: Result<(usize, usize, usize), String> = (|| {
-                                conn.execute(
-                                    "UPDATE facts SET superseded_by = NULL WHERE superseded_by = ?1",
-                                    rusqlite::params![&fact_id],
-                                )
-                                .map_err(|e| format!("Detach superseded_by failed: {e}"))?;
-
-                                let deleted_links = conn
-                                    .execute(
-                                        "DELETE FROM fact_evidence WHERE fact_id = ?1",
+                            let del_res: Result<(db::FactDeletionCounts, usize, usize), String> =
+                                (|| {
+                                    conn.execute(
+                                        "UPDATE facts SET superseded_by = NULL WHERE superseded_by = ?1",
                                         rusqlite::params![&fact_id],
                                     )
-                                    .map_err(|e| format!("Delete fact_evidence failed: {e}"))?;
+                                    .map_err(|e| format!("Detach superseded_by failed: {e}"))?;
 
-                                let _ = conn.execute(
-                                    "DELETE FROM facts_fts WHERE fact_id = ?1",
-                                    rusqlite::params![&fact_id],
-                                );
+                                    let deleted_links = conn
+                                        .execute(
+                                            "DELETE FROM fact_evidence WHERE fact_id = ?1",
+                                            rusqlite::params![&fact_id],
+                                        )
+                                        .map_err(|e| format!("Delete fact_evidence failed: {e}"))?;
 
-                                let deleted_facts = conn
-                                    .execute(
-                                        "DELETE FROM facts WHERE fact_id = ?1",
+                                    let _ = conn.execute(
+                                        "DELETE FROM facts_fts WHERE fact_id = ?1",
                                         rusqlite::params![&fact_id],
-                                    )
-                                    .map_err(|e| format!("Delete fact failed: {e}"))?;
+                                    );
 
-                                let mut tombstoned = 0usize;
-                                for eid in &evidence_ids {
-                                    let remaining: i64 = conn
-                                        .query_row(
-                                            "SELECT COUNT(*) FROM fact_evidence WHERE evidence_id = ?1",
-                                            rusqlite::params![eid],
-                                            |r| r.get(0),
-                                        )
-                                        .unwrap_or(0);
-                                    if remaining == 0
-                                        && db::bitemporal::tombstone_evidence(
-                                            conn,
-                                            eid,
-                                            "user_deleted_fact",
-                                            now_ms,
-                                        )
-                                        .unwrap_or(false)
-                                    {
-                                        tombstoned += 1;
+                                    let cascade = db::delete_fact_cascade_for_target(conn, &target)
+                                        .map_err(|e| format!("Delete fact cascade failed: {e}"))?;
+
+                                    let mut tombstoned = 0usize;
+                                    for eid in &evidence_ids {
+                                        let remaining: i64 = conn
+                                            .query_row(
+                                                "SELECT COUNT(*) FROM fact_evidence WHERE evidence_id = ?1",
+                                                rusqlite::params![eid],
+                                                |r| r.get(0),
+                                            )
+                                            .unwrap_or(0);
+                                        if remaining == 0
+                                            && db::bitemporal::tombstone_evidence(
+                                                conn,
+                                                eid,
+                                                "user_deleted_fact",
+                                                now_ms,
+                                            )
+                                            .unwrap_or(false)
+                                        {
+                                            tombstoned += 1;
+                                        }
                                     }
-                                }
 
-                                Ok((deleted_facts, deleted_links, tombstoned))
-                            })();
+                                    Ok((cascade, deleted_links, tombstoned))
+                                })();
 
                             match del_res {
-                                Ok((deleted_facts, deleted_links, tombstoned)) => {
+                                Ok((cascade, deleted_links, tombstoned)) => {
                                     conn.execute_batch(&format!("RELEASE SAVEPOINT {sp_name};"))
                                         .map_err(|e| format!("Release delete savepoint failed: {e}"))?;
+                                    let wal_truncated = match conn.query_row(
+                                        "PRAGMA wal_checkpoint(TRUNCATE)",
+                                        [],
+                                        |r| {
+                                            Ok((
+                                                r.get::<_, i64>(0)?,
+                                                r.get::<_, i64>(1)?,
+                                                r.get::<_, i64>(2)?,
+                                            ))
+                                        },
+                                    ) {
+                                        Ok((busy, log, checkpointed)) => {
+                                            busy == 0 && (log < 0 || log == checkpointed)
+                                        }
+                                        Err(_) => false,
+                                    };
                                     crate::active_recall::mark_facts_mutated();
                                     Ok(serde_json::json!({
                                         "success": true,
                                         "factId": fact_id,
                                         "key": row_key,
-                                        "deletedFacts": deleted_facts,
+                                        "deletedFacts": cascade.facts_deleted,
                                         "deletedEvidenceLinks": deleted_links,
                                         "tombstonedEvidence": tombstoned,
+                                        "deletedHistory": cascade.history_deleted,
+                                        "deletedBackups": cascade.backups_deleted,
+                                        "deletedConflicts": cascade.conflicts_deleted,
+                                        "deletedVectors": cascade.vectors_meta_deleted,
+                                        "deletedVecIdx": cascade.vec_idx_deleted,
+                                        "deletedVectorsFts": cascade.vectors_fts_deleted,
+                                        "deletedL3Edges": cascade.l3_edges_deleted,
+                                        "deletedL3Nodes": cascade.l3_nodes_deleted,
+                                        "walTruncated": wal_truncated,
                                     }))
                                 }
                                 Err(err) => {

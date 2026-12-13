@@ -2,6 +2,7 @@
 title: "Nghiên cứu: giảm độ trễ prefill của llama.cpp trên CPU Windows"
 updated: 2026-11-30
 commit: 6c7357cf
+stale-ok: eef617b4
 status: living
 covers:
   - liva-native-core/src/llm/engine.rs
