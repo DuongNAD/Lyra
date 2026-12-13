@@ -1370,8 +1370,9 @@ describe('use3DModel', () => {
       await model.loadModel('models/avatar.vrm');
 
       model.startRenderLoop();
-      // randomBlinkInterval() with Math.random=0.9 returns 8.03s -> 260 frames (10.4s)
-      stepFrames(260);
+      // K212 NaturalBlinkController (initialDelay=0.9s, interval=2.2..5.5s, Math.random=0.9 -> next at 5.98s):
+      // 100 frames (4.0s) chỉ có đúng 1 nhịp chớp đơn (không chớp đôi vì 0.9 >= 0.12).
+      stepFrames(100);
       model.stopRenderLoop();
 
       let zeroCountAfterPeak = 0;
@@ -1398,9 +1399,9 @@ describe('use3DModel', () => {
       await model.loadModel('models/avatar.vrm');
 
       model.startRenderLoop();
-      // randomBlinkInterval() = 2.2075s (next single blink would wait another ~2.21s -> ~4.66s total).
-      // Stepping 85 frames (3.40s) only finishes 2 blinks if pendingDoubleBlink re-triggers in 0.15s.
-      stepFrames(85);
+      // K212 NaturalBlinkController (Math.random=0.05 < 0.12 doubleBlinkChance):
+      // 60 frames (2.4s) có 2 nhịp liên tiếp tại 0.90s và 1.20s (nhịp kế tiếp ở 3.17s > 2.4s).
+      stepFrames(60);
       model.stopRenderLoop();
 
       let zeroAfterPeak = 0;
