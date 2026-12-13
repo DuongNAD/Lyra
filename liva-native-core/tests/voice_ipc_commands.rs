@@ -697,4 +697,20 @@ async fn voice_ipc_enroll_wav_path_va_delete_reset_config() {
         Value::Null,
         "deleting voice saved in liva-config.json must clear tts.vieneuVoice to null"
     );
+
+    // K135: tệp giọng tự tạo bắt đầu ở dạng rõ cũ, sau lần lưu kế (delete) phải tự mã hoá AES-256-GCM.
+    let raw_after_del =
+        std::fs::read_to_string(env.custom_voices_path()).expect("read encrypted custom voices");
+    assert!(
+        !raw_after_del.contains("speaker_emb") && !raw_after_del.contains("GiongXoa"),
+        "tệp trên đĩa sau khi lưu lại không được còn dữ liệu giọng dạng rõ"
+    );
+    let parsed_after_del: Value =
+        serde_json::from_str(&raw_after_del).expect("vỏ mã hoá là JSON hợp lệ");
+    assert_eq!(parsed_after_del["encrypted"], json!(true));
+    assert!(
+        parsed_after_del["ciphertext"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("v2:"))
+    );
 }
