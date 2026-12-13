@@ -30,6 +30,10 @@ export const CUP_RENDER_AA_META_NAME = 'liva-cup-aa';
 export const CUP_RENDER_SCALE_META_NAME = 'liva-cup-scale';
 export const CUP_PI_MAX_RENDER_SCALE = 0.75;
 export const CUP_PI_ALLOWED_RENDER_SCALES: readonly number[] = Object.freeze([0.75, 0.85, 1]);
+/** Mức lọc dị hướng (anisotropic filtering) cho desktop (KA7: đạt đỉnh nét như 16× trên khung chân dung). */
+export const CUP_DESKTOP_TEXTURE_ANISOTROPY = 8;
+/** Mức lọc dị hướng cho hồ sơ Pi 5 (KA7: giữ 97–98 % độ nét góc xiên với một nửa số lần lấy mẫu). */
+export const CUP_PI_TEXTURE_ANISOTROPY = 4;
 /**
  * Trần FPS cho hồ sơ `pi` (giữ ở `30` → khoảng tối thiểu `33 ms`).
  * Trên màn 50 Hz (20 ms/nhịp), khung chỉ vẽ được cách một nhịp nên thực tế đạt tối đa 25 FPS
@@ -56,6 +60,10 @@ export interface AvatarRenderProfileConfig {
   readonly boundsPolling: boolean;
   /** Tắt `backdrop-filter: blur(...)` và glow `box-shadow` nặng trên trang Cốc. */
   readonly disableBackdropBlur: boolean;
+  /** Bật mipmap trilinear (`LinearMipmapLinearFilter`) cho ảnh 2D của VRM (KA7). */
+  readonly textureMipmaps: boolean;
+  /** Mức lọc dị hướng mong muốn cho ảnh VRM, sẽ kẹp vào `renderer.capabilities.getMaxAnisotropy()` (KA7). */
+  readonly textureAnisotropy: number;
 }
 
 export const DEFAULT_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> = Object.freeze({
@@ -68,6 +76,8 @@ export const DEFAULT_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> 
   maxPhysicsSubsteps: 2,
   boundsPolling: true,
   disableBackdropBlur: false,
+  textureMipmaps: true,
+  textureAnisotropy: CUP_DESKTOP_TEXTURE_ANISOTROPY,
 });
 
 export const PI_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> = Object.freeze({
@@ -80,6 +90,8 @@ export const PI_AVATAR_RENDER_PROFILE: Readonly<AvatarRenderProfileConfig> = Obj
   maxPhysicsSubsteps: 1,
   boundsPolling: false,
   disableBackdropBlur: true,
+  textureMipmaps: true,
+  textureAnisotropy: CUP_PI_TEXTURE_ANISOTROPY,
 });
 
 export interface ResolveCupRenderProfileOptions {
