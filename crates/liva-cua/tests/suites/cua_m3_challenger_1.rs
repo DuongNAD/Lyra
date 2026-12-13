@@ -46,7 +46,7 @@ fn create_test_router(
     // Seed default target mock window (100, 100, 800, 600)
     let window = CuaWindowInfo {
         hwnd: 0x1234,
-        pid: 1000,
+        pid: crate::safe_mock_pid(1000),
         title: "Test Application".into(),
         class_name: "TestClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -283,7 +283,7 @@ async fn test_adversarial_negative_virtual_desktop_origins_multi_monitor() {
     // Place target window on Monitor 2: (-1600, 100, 800, 600)
     let neg_window = CuaWindowInfo {
         hwnd: 0x9999,
-        pid: 2000,
+        pid: crate::safe_mock_pid(2000),
         title: "Secondary Monitor App".into(),
         class_name: "SecClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -385,7 +385,7 @@ async fn test_adversarial_degenerate_bounding_boxes_zero_and_negative_dimensions
     // 1. Zero-sized window (width = 0, height = 0)
     let zero_window = CuaWindowInfo {
         hwnd: 0x2222,
-        pid: 3000,
+        pid: crate::safe_mock_pid(3000),
         title: "Zero Sized App".into(),
         class_name: "ZeroClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -414,7 +414,7 @@ async fn test_adversarial_degenerate_bounding_boxes_zero_and_negative_dimensions
     // 2. Negative-sized window (width = -100, height = -50)
     let neg_window = CuaWindowInfo {
         hwnd: 0x3333,
-        pid: 3001,
+        pid: crate::safe_mock_pid(3001),
         title: "Negative Bounds App".into(),
         class_name: "NegClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -652,7 +652,7 @@ async fn test_adversarial_zorder_occlusion_and_modal_dialogs() {
     // Modal dialog at z_index = 0 covering screen (150, 150, 200, 200)
     let modal = CuaWindowInfo {
         hwnd: 0x8888,
-        pid: 4000,
+        pid: crate::safe_mock_pid(4000),
         title: "Security Alert Modal".into(),
         class_name: "ModalClass".into(),
         process_name: Some("dialog.exe".into()),
@@ -730,7 +730,7 @@ async fn test_adversarial_zorder_occlusion_and_modal_dialogs() {
     // 3. Window BEHIND target at z_index = 2 covering (200, 200) -> MUST NOT occlude target
     let behind = CuaWindowInfo {
         hwnd: 0x7777,
-        pid: 5000,
+        pid: crate::safe_mock_pid(5000),
         title: "Background Window".into(),
         class_name: "BgClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -772,7 +772,7 @@ async fn test_adversarial_zorder_occlusion_and_modal_dialogs() {
     // 4. Minimized window at z_index = 0 covering (200, 200) -> MUST NOT occlude target
     let min_modal = CuaWindowInfo {
         hwnd: 0x8889,
-        pid: 4001,
+        pid: crate::safe_mock_pid(4001),
         title: "Minimized Dialog".into(),
         class_name: "ModalClass".into(),
         process_name: Some("dialog.exe".into()),
@@ -807,7 +807,7 @@ async fn test_adversarial_window_state_invariants_minimized_and_hidden() {
     // 1. Explicitly minimized window (is_minimized: true)
     let min_window = CuaWindowInfo {
         hwnd: 0x4444,
-        pid: 6000,
+        pid: crate::safe_mock_pid(6000),
         title: "Minimized App".into(),
         class_name: "MinClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -844,7 +844,7 @@ async fn test_adversarial_window_state_invariants_minimized_and_hidden() {
     // 2. Classic Win32 minimized sentinel (-32000, -32000)
     let sentinel_window = CuaWindowInfo {
         hwnd: 0x4445,
-        pid: 6001,
+        pid: crate::safe_mock_pid(6001),
         title: "Sentinel Minimized App".into(),
         class_name: "SentinelClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -876,7 +876,7 @@ async fn test_adversarial_window_state_invariants_minimized_and_hidden() {
     // 3. Hidden window (is_on_screen: false)
     let hidden_window = CuaWindowInfo {
         hwnd: 0x4446,
-        pid: 6002,
+        pid: crate::safe_mock_pid(6002),
         title: "Hidden App".into(),
         class_name: "HiddenClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -1126,7 +1126,7 @@ async fn test_adversarial_bounded_mode_process_governance_allowlist_denylist_hot
     // 1. Process not in allowlist (calc.exe)
     let calc_window = CuaWindowInfo {
         hwnd: 0x5001,
-        pid: 7001,
+        pid: crate::safe_mock_pid(7001),
         title: "Calculator".into(),
         class_name: "CalcClass".into(),
         process_name: Some("calc.exe".into()),
@@ -1162,7 +1162,7 @@ async fn test_adversarial_bounded_mode_process_governance_allowlist_denylist_hot
     // 2. Denylisted process (taskmgr.exe) - denylist takes precedence over allowlist
     let taskmgr_window = CuaWindowInfo {
         hwnd: 0x5002,
-        pid: 7002,
+        pid: crate::safe_mock_pid(7002),
         title: "Task Manager".into(),
         class_name: "TaskManagerWindow".into(),
         process_name: Some("taskmgr.exe".into()),
@@ -1440,7 +1440,7 @@ async fn test_adversarial_drag_cross_window_dual_target_governor_enforcement() {
     // Insert Window B (code.exe)
     let window_b = CuaWindowInfo {
         hwnd: 0x5678,
-        pid: 2000,
+        pid: crate::safe_mock_pid(2000),
         title: "Visual Studio Code".into(),
         class_name: "CodeWindowClass".into(),
         process_name: Some("code.exe".into()),
@@ -1456,7 +1456,7 @@ async fn test_adversarial_drag_cross_window_dual_target_governor_enforcement() {
     // Insert Window C (cmd.exe - denylisted shell)
     let window_c = CuaWindowInfo {
         hwnd: 0x6666,
-        pid: 3000,
+        pid: crate::safe_mock_pid(3000),
         title: "Command Prompt".into(),
         class_name: "ConsoleWindowClass".into(),
         process_name: Some("cmd.exe".into()),
@@ -1633,7 +1633,7 @@ async fn test_adversarial_drag_dual_target_occlusion_and_containment_refusals() 
     // Insert modal dialog overlapping center of window: (300, 300, 300, 300) with z_index: 0
     let modal = CuaWindowInfo {
         hwnd: 0x9999,
-        pid: 1000,
+        pid: crate::safe_mock_pid(1000),
         title: "Security Alert Modal".into(),
         class_name: "ModalDialog".into(),
         process_name: Some("notepad.exe".into()),
@@ -1649,7 +1649,7 @@ async fn test_adversarial_drag_dual_target_occlusion_and_containment_refusals() 
     // Target window 0x1234 is at z_index: 1 (behind modal)
     let base_window = CuaWindowInfo {
         hwnd: 0x1234,
-        pid: 1000,
+        pid: crate::safe_mock_pid(1000),
         title: "Test Application".into(),
         class_name: "TestClass".into(),
         process_name: Some("notepad.exe".into()),

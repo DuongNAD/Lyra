@@ -1,7 +1,7 @@
 ---
 title: "Mô hình AI và tài nguyên"
-updated: 2026-12-06
-commit: 9310d97b
+updated: 2026-12-13
+commit: 6bdc937b
 status: living
 covers:
   - data/models-manifest.json
@@ -70,7 +70,7 @@ Dòng cụ thể trong manifest: Nemotron `data/models-manifest.json:195`, Piper
 
 ### 2.2. Từ bộ cài: cửa sổ setup
 
-Bản cài không có Node và `scripts/`. Vỏ desktop mở cửa sổ `setup` khi thiếu model bắt buộc của profile `minimal`; cửa sổ gọi `setup:status`, `setup:paths`, `setup:fetch` (`liva-native-core/src/commands/setup.rs#handle`), dùng cùng manifest và cùng quy tắc profile (`liva-native-core/src/setup/mod.rs#for_profile`, `liva-native-core/src/setup/mod.rs#status`). Binary độc lập có cờ `--setup-models` cho cùng việc (`liva-native-core/src/main.rs#main`).
+Bản cài không có Node và `scripts/`. Vỏ desktop mở cửa sổ `setup` khi thiếu model bắt buộc của profile `minimal`; cửa sổ gọi `setup:status`, `setup:paths`, `setup:fetch` (`liva-native-core/src/commands/setup.rs#handle`), dùng cùng manifest và cùng quy tắc profile (`liva-native-core/src/setup/mod.rs#for_profile`, `liva-native-core/src/setup/mod.rs#status`). Từ K41 (`R6-8`), `liva-native-core/src/setup/mod.rs#fetch_missing` luôn đối chiếu bắt buộc URL và SHA-256 của từng tệp tải với `EMBEDDED_MANIFEST` nhúng trong binary (`liva-native-core/src/artifact_trust.rs#embedded_download_spec`, fail-closed nếu manifest trên đĩa bị sửa lệch); từ K86 (`N65`), tiến độ tải còn tính thêm tốc độ trung bình trượt và thời gian ước lượng còn lại (ETA). Binary độc lập có cờ `--setup-models` cho cùng việc (`liva-native-core/src/main.rs#main`).
 
 ## 3. Kiểm tra model: `npm run doctor`
 
