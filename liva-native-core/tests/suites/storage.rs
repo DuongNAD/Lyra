@@ -20,6 +20,8 @@ pub mod hipporag_m1_adversarial_benchmark;
 pub mod history_ipc_export;
 #[path = "../history_storage.rs"]
 pub mod history_storage;
+#[path = "../k118_delete_memory_fact_cascade.rs"]
+pub mod k118_delete_memory_fact_cascade;
 #[path = "../l3_scope_delete.rs"]
 pub mod l3_scope_delete;
 #[path = "../l3_supersede.rs"]

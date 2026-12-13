@@ -17,7 +17,7 @@
 //! (Báo lỗi boot thì KHÔNG lệch: `die_tauri_boot` vốn đã bồi `db_error_hint`
 //! y như gateway. Ghi lại ở đây để bảng trên không bị đọc rộng hơn sự thật.)
 //!
-//! Và điều làm nó nguy hiểm: `scripts/e2e-gateway.mjs` kiểm **gateway**, còn
+//! Và điều làm nó nguy hiểm: `scripts/e2e-gateway-ci.mjs` kiểm **gateway**, còn
 //! người dùng chạy **app desktop**. Nghĩa là mọi thứ lệch đều nằm đúng ở phía
 //! không ai kiểm.
 //!
@@ -334,10 +334,11 @@ pub fn build_app_state() -> Result<Boot, BootError> {
     let shared_sink = sink.map(Arc::new);
     let tts_player = tts::audio::TtsAudioPlayer::new(shared_sink);
     tts_player.set_volume(tts::configured_tts_volume().0);
-    let tts_manager = match tts::TtsManager::from_bin_with_player(
+    let tts_manager = match tts::TtsManager::from_bin_with_player_and_crypto(
         &tts_model_path,
         &tts_voice_path,
         tts_player.clone(),
+        &boot_crypto.engine,
     ) {
         Ok(m) => Some(m),
         Err(e) => {

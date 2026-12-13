@@ -1,7 +1,7 @@
 ---
 title: "Thành phần liva-ui: giao diện Vue 3"
-updated: 2026-12-08
-commit: cbd1020
+updated: 2026-12-12
+commit: 61e49430
 stale-ok: b60d4d1e
 status: living
 covers:
@@ -55,6 +55,14 @@ Cấu hình khác trong `liva-ui/vite.config.ts`:
 - `base: './'` để đường dẫn tài nguyên là tương đối, chạy được dưới giao thức của Tauri (`liva-ui/vite.config.ts:27`).
 - Chia vendor thành năm chunk theo đường dẫn module: `vendor-three` (three, `@pixiv`), `vendor-pixi`, `vendor-ai` (`@mediapipe`), `vendor-vue`, `vendor` (`liva-ui/vite.config.ts#vendorChunkName`); ngưỡng cảnh báo kích thước chunk 1000 kB (`liva-ui/vite.config.ts:29`).
 - `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:32`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
+
+**Thị sai lệch trục của Cốc (N43, chưa nối).** `liva-ui/src/cup/cupOffAxisParallax.ts` (đưa vào từ gói vỏ Rev 6.2.1 tại `61e49430`) là module TypeScript thuần, không phụ thuộc runtime:
+
+- Đầu vào chuẩn là quan sát thô trong hệ camera do `liva-ui/src/cup/cupOffAxisParallax.ts#faceObservationFromNormalized` tạo từ hộp mặt chuẩn hoá (mô hình pinhole, ảnh đã khử méo). Không đưa đầu ra của bộ lọc ánh nhìn `cupGazeFilter.ts` vào đây, vì góc của bộ lọc đó đã tính từ mắt avatar.
+- `liva-ui/src/cup/cupOffAxisParallax.ts#CupOffAxisParallaxController` được gọi mỗi khung vẽ. Nó chọn người xem (DoA chỉ khi người dùng nói và Lyra im, có trễ chuyển mục tiêu, ghép lại theo vị trí khi bộ dò đổi id), lọc One-Euro 3D theo dấu thời gian khung camera, rồi ngoại suy tới lúc vẽ.
+- Đầu ra là ma trận chiếu lệch trục 4×4 column-major theo đơn vị cảnh (`liva-ui/src/cup/cupOffAxisParallax.ts#buildOffAxisProjectionMatrix`), vị trí camera, và góc xoay đầu cùng độ dịch UV mắt cho Lyra.
+- Không có đồng ý dùng camera hoặc nắp che đang đóng thì module xoá trạng thái theo dõi (fail-closed). Từ hai người xem gần trở lên thì tắt dần thị sai.
+- Module **chưa được nối** vào `CupApp.vue` hay đường vẽ; việc nối cần camera trên Pi. Test: `liva-ui/tests/cup/cupOffAxisParallax.test.ts`.
 
 ## 3. Lớp nền tảng và vận chuyển lệnh
 
@@ -210,6 +218,13 @@ npx vue-tsc --noEmit -p tsconfig.app.json
 ```
 
 `test:coverage` áp ngưỡng độ phủ toàn cục và ngưỡng riêng cho một số file (`liva-ui/vitest.config.ts:40`); `src/main.ts` và `src/App.vue` bị loại khỏi phép đo. Số đo độ phủ hiện tại ở [Kiểm thử và CI](../03-phat-trien-van-hanh/04-kiem-thu-va-ci.md).
+
+**Đo từng khung hình trang Cốc từ bên ngoài (`scripts/cup-frame-trace.mjs`, K128).** Chế độ `?fps=1&fpswin=` (`liva-ui/src/cup/cupFpsMonitor.ts#installCupFpsMonitorIfEnabled`, `liva-ui/src/cup/cupFpsWindow.ts#CupFpsWindowRecorder`) đọc `FPS_METRICS` gộp mỗi giây từ worker nên không thấy từng khung lỡ. Để đo nhịp từng khung hình thật sự hiện lên màn hình mà không sửa mã avatar hay `CupApp.vue`, dùng Chrome DevTools Trace qua `scripts/cup-frame-trace.mjs` (module tách số liệu thuần ở `scripts/lib/cup-frame-trace-parser.mjs#analyzeChromeTrace`, unit test `node --test scripts/cup-frame-trace.test.mjs`):
+
+- **Sự kiện khung chọn:** ưu tiên `Display::FrameDisplayed` (mốc presentation feedback của `viz::Display`, hỗ trợ `OffscreenCanvas` trong Worker và độc lập OS; dự phòng `Graphics.Pipeline.DrawAndSwap` và `Display::DrawAndSwap`). Thời gian bận GPU mỗi khung lấy từ tiến trình GPU (`CrGpuMain`, hợp khoảng chống đếm trùng) và luôn là số gần đúng.
+- **Kiểm bộ đo tổng hợp (25 FPS, bỏ 1/10 khung, yêu cầu 10 % ± 1 %):** `node scripts/cup-frame-trace.mjs --synthetic --seconds 20`.
+- **Đo cục bộ `liva-ui/dist` (mặc định 180 giây, đối chiếu `?fps=1&fpswin=`):** `node scripts/cup-frame-trace.mjs --seconds 180 --hz 50 --vrm <đường-dẫn-Liva.vrm>`.
+- **Đo trên Raspberry Pi 5 qua đường hầm SSH (chạy một lần, không sửa `deploy/cup/kiosk-autostart.sh`):** trên Pi chỉ mở cổng gỡ lỗi loopback một lần khi đo (`LIVA_CUP_REMOTE_DEBUG_PORT=9222 /usr/local/bin/liva-cup-kiosk` — mặc định biến này rỗng và cổng tắt, hoặc chạy tay `chromium --ozone-platform=wayland --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 http://127.0.0.1:9444/cup.html?profile=pi&fps=1&fpswin=180`), trên máy đo mở đường hầm `ssh -N -L 9222:127.0.0.1:9222 <user>@<pi-ip>`, rồi chạy `node scripts/cup-frame-trace.mjs --cdp http://127.0.0.1:9222 --seconds 180 --hz 50` (script từ chối mọi `--cdp` ngoài loopback và không đóng Chromium của Pi khi kết thúc).
 
 ## 8. Hạn chế đã biết
 
