@@ -850,8 +850,12 @@ mod tests {
             .copied()
             .filter(|f| f.url.is_some())
             .collect();
-        assert_eq!(real_full.len(), 40);
-        assert_eq!(real_dl.len(), 36);
+        assert_eq!(real_full.len(), 38);
+        assert_eq!(real_dl.len(), 34);
+        assert!(
+            real_full.iter().all(|f| f.profile != "none"),
+            "profile full không được kéo các mục profile none"
+        );
 
         let body1 = b"k36-full-profile-file-1-payload".to_vec();
         let mut h1 = Sha256::new();

@@ -48,6 +48,7 @@ const {
 
 vi.mock('../../src/composables/mixamoClipLoader', () => ({
   DEFAULT_MIXAMO_CLIP_PATHS: {},
+  DEFAULT_FULL_AVATAR_CLIP_PATHS: {},
   loadMixamoAnimationSet: loadMixamoAnimationSetMock,
 }));
 
@@ -659,7 +660,7 @@ describe('use3DModel', () => {
       model.dispose();
     });
 
-    it('VRM có vật liệu MToon bật bộ đèn toon (trắng, tổng π); nạp FBX thì quay về bộ đèn cũ', async () => {
+    it('VRM có vật liệu MToon bật bộ đèn toon (trắng, tổng π); nạp FBX thì chuyển sang bộ đèn pbr', async () => {
       const vrmScene = new THREE.Object3D();
       const mtoonLike = new THREE.MeshBasicMaterial();
       (mtoonLike as unknown as { isMToonMaterial: boolean }).isMToonMaterial = true;
@@ -697,8 +698,9 @@ describe('use3DModel', () => {
       await model.loadModel('models/avatar.fbx');
       const pbr = visibleLights();
       expect(pbr).toHaveLength(5);
-      expect(pbr.some((l) => l.color.getHex() === 0x8888ff)).toBe(true);
       expect(pbr.some((l) => l instanceof THREE.HemisphereLight)).toBe(true);
+      // Bộ pbr K190 đã bỏ fill tím 0x8888ff của bộ đèn cũ.
+      expect(pbr.some((l) => l.color.getHex() === 0x8888ff)).toBe(false);
 
       model.dispose();
     });

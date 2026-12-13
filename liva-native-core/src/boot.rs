@@ -17,7 +17,7 @@
 //! (Báo lỗi boot thì KHÔNG lệch: `die_tauri_boot` vốn đã bồi `db_error_hint`
 //! y như gateway. Ghi lại ở đây để bảng trên không bị đọc rộng hơn sự thật.)
 //!
-//! Và điều làm nó nguy hiểm: `scripts/e2e-gateway.mjs` kiểm **gateway**, còn
+//! Và điều làm nó nguy hiểm: `scripts/e2e-gateway-ci.mjs` kiểm **gateway**, còn
 //! người dùng chạy **app desktop**. Nghĩa là mọi thứ lệch đều nằm đúng ở phía
 //! không ai kiểm.
 //!
@@ -292,6 +292,11 @@ pub fn build_app_state() -> Result<Boot, BootError> {
             )
         })?;
 
+    // K170-2: Gắn khoá mã hoá cho tầng đồ thị L3 (DbActor + DatabasePool) và nạp lại CsrGraph.
+    if let Err(err) = db.attach_crypto_and_reload_l3(&boot_crypto.engine) {
+        tracing::warn!(%err, "Không dựng lại được đồ thị tri thức L3 sau khi gắn khoá mã hoá");
+    }
+
     let (audio_stream, audio_handle) = match rodio::OutputStream::try_default() {
         Ok((s, h)) => (Some(s), Some(h)),
         // Không có thiết bị ra âm thanh KHÔNG phải lỗi chí mạng: chat, bộ nhớ,
@@ -332,9 +337,14 @@ pub fn build_app_state() -> Result<Boot, BootError> {
 
     let stt_manager = stt::SttManager::new(&stt_model_dir);
     let shared_sink = sink.map(Arc::new);
-    let tts_player = tts::audio::TtsAudioPlayer::new(shared_sink.clone());
-    let tts_manager = match tts::TtsManager::from_bin(&tts_model_path, &tts_voice_path, shared_sink)
-    {
+    let tts_player = tts::audio::TtsAudioPlayer::new(shared_sink);
+    tts_player.set_volume(tts::configured_tts_volume().0);
+    let tts_manager = match tts::TtsManager::from_bin_with_player_and_crypto(
+        &tts_model_path,
+        &tts_voice_path,
+        tts_player.clone(),
+        &boot_crypto.engine,
+    ) {
         Ok(m) => Some(m),
         Err(e) => {
             error!("Không khởi tạo được TtsManager: {e}. Lệnh TTS sẽ báo lỗi.");

@@ -1,38 +1,19 @@
 /**
- * avatarLighting.ts — Bộ đèn và tone mapping của trình vẽ avatar, tách theo loại vật liệu
- * ======================================================================================
+ * avatarLighting.ts — Bộ đèn và tone mapping của trình vẽ avatar, chọn theo loại vật liệu
+ * =======================================================================================
  * Dùng chung cho cả hai đường vẽ: worker (`avatarWorker.ts`) và đường dự phòng (`use3DModel.ts`).
  *
- * **Vì sao MToon cần bộ đèn riêng.** Trong three-vrm 3.x, MToon không nhân màu với cos góc như
- * vật liệu PBR. Mỗi đèn hướng cộng `màuĐèn / π` nhân với màu vật liệu vào MỌI điểm ảnh: phía
- * được chiếu lấy màu lit (texture), phía khuất lấy `shadeColorFactor` × texture. Ambient và
- * hemisphere cũng cộng `cường độ / π` × texture. Vậy màu ra ≈ texture × (tổng cường độ / π).
+ * - Bộ `toon` (tham khảo PR #266): dành cho model có vật liệu chủ đạo là MToon (`Liva.vrm`, VRoid).
+ *   Một đèn chính trắng gần chính diện (`2.7`) + ambient trắng (`π − 2.7`), tổng cường độ đúng `π`
+ *   để phía sáng giữ nguyên màu texture và không bị ngả xanh tím bởi đèn phụ.
+ * - Bộ `pbr` (hiệu chỉnh đơn vị vật lý Three.js r155+ cho Bellatrix K184 PBR & FBX):
+ *   dành cho model VRM vật liệu chủ đạo là glTF/PBR (`MeshStandardMaterial`, vd. Bellatrix có
+ *   14/15 vật liệu PBR và chỉ 1 vật liệu MToon ở khoang miệng) và FBX. Bộ đèn 5 nguồn cũ trên
+ *   `main` chỉ cho bức xạ mặt trước `~1,38 / π ≈ 0,44` kèm fill tím `0x8888ff` làm áo trắng và da
+ *   Bellatrix bị tối/xám tím. Bộ `pbr` hiệu chỉnh đưa bức xạ phía sáng lên `~π` với đèn chính ấm nhẹ
+ *   gần trục camera, đèn phụ trung tính `0xf4f7ff`, hemisphere sàn sáng `0xd8dee9` và rim tách viền.
  *
- * Bộ đèn cũ (ambient 0.5 + hemisphere 0.6 + đèn chính 1.2 + fill `#8888ff` 0.4 + đèn sau 0.6)
- * cho Lyra (texture Tripo đã vẽ sẵn bóng) lệch trung bình 12 mức trên 255 so với texture gốc, và
- * ngả xanh tím: B−R +15.9, trong khi chính texture chỉ +2.8 (đo 09/12/2026 bằng trang thử riêng,
- * three r184, ảnh 810×1440, so với cùng cảnh vẽ bằng `MeshBasicMaterial`). Nguyên nhân: đèn fill
- * ngả xanh, đèn sau cộng `shadeColorFactor` (vốn hơi tím) lên cả mặt trước, nửa dưới hemisphere
- * xám đậm.
- *
- * Bộ `toon`: một đèn chính trắng gần chính diện + ambient nhỏ, tổng đúng π. Phía được chiếu ra
- * đúng màu texture; phía khuất chỉ tối đi theo `shadeColorFactor` của chính model. Đo cùng cảnh:
- * lệch trung bình 2.3 mức, B−R +3.8 (phần chênh còn lại gần như toàn bộ đến từ viền rim của vật
- * liệu, do file VRM quyết định chứ không phải app).
- *
- * Bộ `pbr` giữ nguyên bộ đèn cũ cho model FBX/PBR (Tripo FBX), vì `MeshStandardMaterial` có nhân
- * cos góc nên cần đèn phụ để mặt dưới không tối.
- *
- * Hai bộ cùng nằm sẵn trong scene và chỉ bật/tắt `visible`. three.js bỏ qua đèn ẩn khi dựng
- * shader, nên bộ `toon` chỉ tính 1 đèn hướng thay vì 3 (shader MToon rẻ hơn), và không thêm
- * draw call nào.
- *
- * **Tone mapping: `NoToneMapping`.** Đã so `AgXToneMapping` (MToon của three-vrm có
- * `#include <tonemapping_fragment>` nên AgX có tác dụng): ở exposure 1 Lyra xám và nhạt hẳn
- * (lệch 35 mức), tăng exposure lên 1.7 vẫn lệch 15–19 mức và mất sắc ấm của da (B−R +1.6);
- * `NeutralToneMapping` tối đi khoảng 7 mức. Texture Tripo là ảnh màu đã vẽ sẵn cho màn hình,
- * MToon với tổng đèn π cho giá trị không vượt 1, nên đường cong tone mapping chỉ nén và làm
- * nhạt màu. Không tone mapping là chuẩn của MToon và cũng rẻ nhất trên Pi 5.
+ * Hai bộ cùng nằm sẵn trong scene và chỉ bật/tắt `visible` (không thêm draw call hay PMREM tốn GPU Pi).
  */
 import * as THREE from 'three';
 
@@ -42,13 +23,20 @@ export type AvatarLightRig = 'toon' | 'pbr';
 export const TOON_KEY_INTENSITY = 2.7;
 /** Ambient của bộ `toon`: phần còn lại để tổng đúng π, làm dịu phía khuất mà không đổi màu phía sáng. */
 export const TOON_AMBIENT_INTENSITY = Math.PI - TOON_KEY_INTENSITY;
-/**
- * Hướng đèn chính `toon`: hơi phải, hơi cao, gần trục camera (camera ở z = 5.8). Gần chính diện để
- * mặt và thân không bị chồng thêm một vùng bóng toon lên phần bóng đã vẽ trong texture.
- */
+/** Hướng đèn chính `toon`: hơi phải, hơi cao, gần trục camera (z = 5.8). */
 export const TOON_KEY_POSITION: Readonly<[number, number, number]> = [0.5, 1.5, 2];
 
-/** Tone mapping của renderer avatar (xem chú thích đầu file vì sao không dùng AgX). */
+/** Cường độ & màu bộ đèn `pbr` chuẩn đơn vị vật lý Three.js r155+ cho Bellatrix PBR / FBX. */
+export const PBR_AMBIENT_INTENSITY = 0.95;
+export const PBR_HEMI_INTENSITY = 0.85;
+export const PBR_HEMI_GROUND_COLOR = 0xd8dee9;
+export const PBR_KEY_INTENSITY = 1.75;
+export const PBR_KEY_COLOR = 0xfffbf6;
+export const PBR_FILL_INTENSITY = 0.7;
+export const PBR_FILL_COLOR = 0xf4f7ff;
+export const PBR_RIM_INTENSITY = 0.7;
+
+/** Tone mapping của renderer avatar: NoToneMapping giữ đúng màu texture đã vẽ sẵn & nhẹ GPU. */
 export const AVATAR_TONE_MAPPING = THREE.NoToneMapping;
 
 export interface AvatarLights {
@@ -65,19 +53,23 @@ function createToonLights(): THREE.Light[] {
   return [key, ambient];
 }
 
-/** Bộ đèn cũ, giữ nguyên số liệu cho FBX/PBR. */
 function createPbrLights(): THREE.Light[] {
-  const ambient = new THREE.AmbientLight(0xffffff, 0.5);
-  const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
-  const dir = new THREE.DirectionalLight(0xffffff, 1.2);
-  dir.position.set(1, 1.5, 1);
-  // Đèn phụ từ dưới (giúp mặt dưới của FBX PBR không bị tối).
-  const fill = new THREE.DirectionalLight(0x8888ff, 0.4);
-  fill.position.set(-1, -0.5, 0.5);
-  // Đèn viền từ sau-trên chiếu về camera (tách bóng avatar khỏi desktop).
-  const rim = new THREE.DirectionalLight(0xffffff, 0.6);
-  rim.position.set(0, 2.5, -2.0);
-  return [ambient, hemi, dir, fill, rim];
+  const ambient = new THREE.AmbientLight(0xffffff, PBR_AMBIENT_INTENSITY);
+  ambient.name = 'avatarPbrAmbient';
+  const hemi = new THREE.HemisphereLight(0xffffff, PBR_HEMI_GROUND_COLOR, PBR_HEMI_INTENSITY);
+  hemi.name = 'avatarPbrHemi';
+  const key = new THREE.DirectionalLight(PBR_KEY_COLOR, PBR_KEY_INTENSITY);
+  key.name = 'avatarPbrKey';
+  key.position.set(0.9, 1.5, 2.4);
+  // Đèn phụ trung tính từ trước-trái: làm sáng da & áo trắng Bellatrix tự nhiên, bỏ hoàn toàn ám tím 0x8888ff.
+  const fill = new THREE.DirectionalLight(PBR_FILL_COLOR, PBR_FILL_INTENSITY);
+  fill.name = 'avatarPbrFill';
+  fill.position.set(-1.6, 0.5, 1.6);
+  // Đèn viền từ sau-trên: tách đường nét nhân vật khỏi nền tối của cốc/desktop.
+  const rim = new THREE.DirectionalLight(0xffffff, PBR_RIM_INTENSITY);
+  rim.name = 'avatarPbrRim';
+  rim.position.set(0, 2.4, -2.0);
+  return [ambient, hemi, key, fill, rim];
 }
 
 /** Bật đúng một bộ đèn, tắt bộ còn lại. */
@@ -95,19 +87,33 @@ export function addAvatarLights(scene: THREE.Object3D, rig: AvatarLightRig): Ava
 }
 
 /**
- * Chọn bộ đèn theo vật liệu thực có trong model: có ít nhất một vật liệu MToon thì `toon`,
- * còn lại (VRM toàn vật liệu glTF chuẩn, FBX) thì `pbr`.
+ * Chọn bộ đèn theo vật liệu chủ đạo thực có trong model (đếm từng vật liệu duy nhất):
+ * - Đa số là MToon (`mtoonCount > 0 && mtoonCount >= pbrCount`, vd. `Liva.vrm`, VRoid) → `'toon'`
+ * - Đa số là PBR (`MeshStandardMaterial` / `MeshPhysicalMaterial` không phải MToon, vd. Bellatrix
+ *   có 14 vật liệu PBR + 1 vật liệu MToon ở khoang miệng, hoặc FBX) → `'pbr'`
  */
 export function lightRigForModel(root: THREE.Object3D | null | undefined): AvatarLightRig {
   if (!root || typeof root.traverse !== 'function') return 'pbr';
-  let hasMToon = false;
+  const seen = new Set<unknown>();
+  let mtoonCount = 0;
+  let pbrCount = 0;
   root.traverse((obj) => {
-    if (hasMToon) return;
     const material = (obj as { material?: unknown }).material;
     const materials = Array.isArray(material) ? material : [material];
-    hasMToon = materials.some(
-      (m) => !!m && (m as { isMToonMaterial?: boolean }).isMToonMaterial === true
-    );
+    for (const m of materials) {
+      if (!m || typeof m !== 'object' || seen.has(m)) continue;
+      seen.add(m);
+      const mat = m as {
+        isMToonMaterial?: boolean;
+        isMeshStandardMaterial?: boolean;
+        isMeshPhysicalMaterial?: boolean;
+      };
+      if (mat.isMToonMaterial === true) {
+        mtoonCount += 1;
+      } else if (mat.isMeshStandardMaterial === true || mat.isMeshPhysicalMaterial === true) {
+        pbrCount += 1;
+      }
+    }
   });
-  return hasMToon ? 'toon' : 'pbr';
+  return mtoonCount > 0 && mtoonCount >= pbrCount ? 'toon' : 'pbr';
 }

@@ -92,26 +92,35 @@ const navigate = (page: string) => {
 
 <style scoped>
 .sidebar {
-  width: var(--sidebar-width, 64px);
+  width: var(--sidebar-width, 84px);
   height: 100%;
+  min-height: 0;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border-default);
   display: flex;
   flex-direction: column;
   padding: 8px 0;
   flex-shrink: 0;
+  overflow: clip;
 }
 
 .sidebar-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 0 6px;
+  padding: 0 4px;
 }
 
 .sidebar-footer {
-  margin-top: auto;
-  padding: 0 6px;
+  flex-shrink: 0;
+  margin-top: 4px;
+  padding: 6px 4px 0;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .sidebar-btn {
@@ -121,8 +130,9 @@ const navigate = (page: string) => {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  width: 76px;
+  width: 100%;
   height: 56px;
+  flex-shrink: 0;
   border: none;
   background: transparent;
   cursor: pointer;
@@ -172,6 +182,10 @@ const navigate = (page: string) => {
   font-size: 9px;
   font-weight: 500;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 2px;
   opacity: 0.8;
 }
 </style>

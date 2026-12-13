@@ -222,16 +222,64 @@ describe("useAvatarAnimation", () => {
     expect(nodes.get("rightLowerLeg")!.rotation.x).toBeGreaterThanOrEqual(0);
   });
 
-  it("lắc người phủ định khi tool lỗi rồi tự trở về tư thế nền", () => {
+  it("K206: lắc đầu phủ định xoay cổ (40%) + đầu (60%), giữ nguyên hông và tạm nhường lookAt rồi tự về 0", () => {
     const anim = useAvatarAnimation();
     const { vrm, nodes } = makeVRM();
 
     anim.playGesture("shake");
-    advance(anim, vrm, 0.45);
-    expect(Math.abs(nodes.get("hips")!.rotation.y)).toBeGreaterThan(0.04);
+    let maxNeckY = 0;
+    let maxHeadY = 0;
+    let maxHipsY = 0;
+    let sawHeadDriven = false;
+    for (let i = 0; i < 90; i++) {
+      anim.update(vrm, 1 / 60);
+      if (anim.isHeadDrivenByClip()) sawHeadDriven = true;
+      maxNeckY = Math.max(maxNeckY, Math.abs(nodes.get("neck")?.rotation.y ?? 0));
+      maxHeadY = Math.max(maxHeadY, Math.abs(nodes.get("head")?.rotation.y ?? 0));
+      maxHipsY = Math.max(maxHipsY, Math.abs(nodes.get("hips")?.rotation.y ?? 0));
+    }
 
-    advance(anim, vrm, 1.7);
-    expect(Math.abs(nodes.get("hips")!.rotation.y)).toBeLessThan(0.01);
+    expect(sawHeadDriven).toBe(true);
+    expect(maxHipsY).toBeLessThan(1e-6);
+    expect(maxNeckY).toBeGreaterThan(0.05);
+    expect(maxHeadY).toBeGreaterThan(maxNeckY);
+    expect(maxHeadY / maxNeckY).toBeCloseTo(1.5, 2);
+
+    advance(anim, vrm, 1.0);
+    expect(anim.isHeadDrivenByClip()).toBe(false);
+    expect(Math.abs(nodes.get("neck")?.rotation.y ?? 0)).toBeLessThan(1e-5);
+    expect(Math.abs(nodes.get("head")?.rotation.y ?? 0)).toBeLessThan(1e-5);
+    expect(Math.abs(nodes.get("hips")?.rotation.y ?? 0)).toBeLessThan(1e-6);
+  });
+
+  it("K206: gật đầu đồng ý (nod) xoay cổ (40%) + đầu (60%) cúi cằm xuống (+X), giữ nguyên hông và tự về 0", () => {
+    const anim = useAvatarAnimation();
+    const { vrm, nodes } = makeVRM();
+
+    anim.playGesture("nod");
+    let maxNeckX = 0;
+    let maxHeadX = 0;
+    let maxHipsX = 0;
+    let sawHeadDriven = false;
+    for (let i = 0; i < 90; i++) {
+      anim.update(vrm, 1 / 60);
+      if (anim.isHeadDrivenByClip()) sawHeadDriven = true;
+      maxNeckX = Math.max(maxNeckX, nodes.get("neck")?.rotation.x ?? 0);
+      maxHeadX = Math.max(maxHeadX, nodes.get("head")?.rotation.x ?? 0);
+      maxHipsX = Math.max(maxHipsX, Math.abs(nodes.get("hips")?.rotation.x ?? 0));
+    }
+
+    expect(sawHeadDriven).toBe(true);
+    expect(maxHipsX).toBeLessThan(1e-6);
+    expect(maxNeckX).toBeGreaterThan(0.04);
+    expect(maxHeadX).toBeGreaterThan(maxNeckX);
+    expect(maxHeadX / maxNeckX).toBeCloseTo(1.5, 2);
+
+    advance(anim, vrm, 1.0);
+    expect(anim.isHeadDrivenByClip()).toBe(false);
+    expect(Math.abs(nodes.get("neck")?.rotation.x ?? 0)).toBeLessThan(1e-5);
+    expect(Math.abs(nodes.get("head")?.rotation.x ?? 0)).toBeLessThan(1e-5);
+    expect(Math.abs(nodes.get("hips")?.rotation.x ?? 0)).toBeLessThan(1e-6);
   });
 
   it("reset đưa về idle", () => {

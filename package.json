@@ -64,6 +64,8 @@
     "test:e2e-live-models": "node --test scripts/e2e-live-models.test.mjs",
     "cup:demo": "node scripts/cup-demo.mjs",
     "test:cup-demo": "node --test scripts/cup-demo.test.mjs",
+    "cup:pair": "node scripts/cup-pair.mjs",
+    "test:cup-pair": "node --test scripts/cup-pair.test.mjs",
     "test:conflict-markers": "node --test scripts/conflict-markers.test.mjs"
   },
   "devDependencies": {

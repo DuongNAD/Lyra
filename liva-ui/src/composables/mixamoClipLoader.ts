@@ -22,6 +22,19 @@ export const DEFAULT_MIXAMO_CLIP_PATHS: Partial<Record<AvatarClipState, string>>
   thinking: "/animations/mixamo/thinking.fbx",
 };
 
+/** Các clip đầu/cổ VRMA sẵn có trong `public/animations/vrma/` (K190, K206). */
+export const DEFAULT_VRMA_HEAD_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
+  nod: "/animations/vrma/lyra_nod_yes.vrma",
+  head_shake: "/animations/vrma/head_shake.vrma",
+  listen: "/animations/vrma/listen.vrma",
+};
+
+/** Bộ đường dẫn đầy đủ (giữ tương thích 6 clip cũ + bổ sung 3 clip đầu VRMA). */
+export const DEFAULT_FULL_AVATAR_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
+  ...DEFAULT_MIXAMO_CLIP_PATHS,
+  ...DEFAULT_VRMA_HEAD_CLIP_PATHS,
+};
+
 const toTuple = (value: THREE.Quaternion): QuaternionTuple => [value.x, value.y, value.z, value.w];
 const NORMALIZED_REST: QuaternionTuple = [0, 0, 0, 1];
 
@@ -121,7 +134,7 @@ export function loadAvatarClip(path: string, targetVrm: VRM): Promise<Retargeted
 
 export async function loadMixamoAnimationSet(
   targetVrm: VRM,
-  paths: Partial<Record<AvatarClipState, string>> = DEFAULT_MIXAMO_CLIP_PATHS,
+  paths: Partial<Record<AvatarClipState, string>> = DEFAULT_FULL_AVATAR_CLIP_PATHS,
   loader: (path: string, vrm: VRM) => Promise<RetargetedClip> = loadAvatarClip,
 ): Promise<{
   clips: Partial<Record<AvatarClipState, RetargetedClip>>;

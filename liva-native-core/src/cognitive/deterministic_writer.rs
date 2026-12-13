@@ -27,20 +27,28 @@ use unicode_normalization::UnicodeNormalization;
 // COMPILED REGEXES CHO BỘ TRÍCH XUẤT LUẬT (< 5MS)
 // ============================================================================
 
-/// Lệnh nhớ tường minh của người dùng
-static RE_EXPLICIT_REMEMBER: LazyLock<Regex> = LazyLock::new(|| {
+/// Lệnh nhớ tường minh ở vị trí mệnh lệnh (chạy trên chuỗi đã gấp dấu ASCII chữ thường — hỗ trợ cả có dấu lẫn không dấu).
+///
+/// Chỉ khớp ở đầu câu hoặc ngay sau dấu ngắt mệnh đề (`.` `!` `?` `;` `,` `\n`), cho phép lời gọi trợ lý
+/// (`Lyra ơi,`, `Liva,`, `Bạn ơi,`) và từ lịch sự (`làm ơn`, `vui lòng`). Không khớp ngôi thứ nhất/ba tường thuật
+/// (`Em nhớ anh quá`, `Tôi nhớ là...`, `Mình đã lưu lại...`) hay lời dặn dò trần (`Nhớ ăn cơm nhé`).
+static RE_EXPLICIT_REMEMBER_FOLDED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[,.\s]+)(?:hãy\s+)?(?:ghi\s*nhớ|nhớ|lưu\s*lại|note)(?:\s+(?:rằng|là|giúp\s+tôi|hộ\s+tôi))?\s*[:,\s]+(.+)",
+        r"(?:^|[.!?;,\n]\s*)(?:(?:(?:nay|alo|chao|hey|hi)\s+)?(?:lyra|liva|tro\s+ly|bot)(?:\s+(?:oi|a))?(?:\s*[,:]\s*|\s+)|(?:ban|em|cau)\s+oi(?:\s*[,:]\s*|\s+))?(?:(?:lam\s+on|vui\s+long)\s+)?(?:(?:hay\s+)?(?:ghi\s*nho|luu\s+lai|note(?:\s+lai)?)(?:\s+(?:giup|ho|gium)\s+(?:toi|minh|anh|chi|em))?(?:\s+(?:rang|la))?|hay\s+nho(?:\s+(?:giup|ho|gium)\s+(?:toi|minh|anh|chi|em))?(?:\s+(?:rang|la))?|nho(?:\s+(?:giup|ho|gium)\s+(?:toi|minh|anh|chi|em)(?:\s+(?:rang|la))?|\s+(?:rang|la)|\s*:))(?:\s*[:,-]\s*|\s+)(.+)",
     )
-    .expect("valid remember regex")
+    .expect("valid folded remember regex")
 });
 
-/// Lệnh quên tường minh của người dùng
-static RE_EXPLICIT_FORGET: LazyLock<Regex> = LazyLock::new(|| {
+/// Lệnh quên tường minh ở vị trí mệnh lệnh (chạy trên chuỗi đã gấp dấu ASCII chữ thường — hỗ trợ cả có dấu lẫn không dấu).
+///
+/// - `quên` / `đừng nhớ`: chỉ khớp ở vị trí mệnh lệnh (chặn `"quên mất..."` ở bước hậu kiểm).
+/// - `xoá` / `huỷ` / `bỏ`: bắt buộc đi kèm danh từ chỉ ký ức (`ký ức`, `ghi nhớ`, `thông tin`, `dữ liệu`, `hồ sơ`, `fact`, `mục nhớ`),
+///   tuyệt đối không khớp `"Tôi bỏ thuốc lá"`, `"Tôi hủy chuyến đi"`, `"Tôi xoá nhầm ảnh"`.
+static RE_EXPLICIT_FORGET_FOLDED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[,.\s]+)(?:hãy\s+)?(?:quên|xoá|hủy|bỏ|đừng\s+nhớ)(?:\s+(?:rằng|là|đi))?\s*[:,\s]+(.+)",
+        r"(?:^|[.!?;,\n]\s*)(?:(?:(?:nay|alo|chao|hey|hi)\s+)?(?:lyra|liva|tro\s+ly|bot)(?:\s+(?:oi|a))?(?:\s*[,:]\s*|\s+)|(?:ban|em|cau)\s+oi(?:\s*[,:]\s*|\s+))?(?:(?:lam\s+on|vui\s+long)\s+)?(?:hay\s+)?(?:(?:quen|dung\s+nho)(?:\s+(?:giup|ho|gium)\s+(?:toi|minh|anh|chi|em))?(?:\s+(?:di|rang|la|ve|thong\s+tin\s+ve|ky\s+uc\s+ve|chuyen|viec))?|(?:xoa|huy|bo)\s+(?:ky\s+uc|ghi\s+nho|thong\s+tin|du\s+lieu|ho\s+so|fact|muc\s+nho)(?:\s+(?:giup|ho|gium)\s+(?:toi|minh|anh|chi|em))?(?:\s+(?:ve|cua|nay|do))?)(?:\s*[:,-]\s*|\s+)(.+)",
     )
-    .expect("valid forget regex")
+    .expect("valid folded forget regex")
 });
 
 /// Biểu thức sở thích trực tiếp của người dùng
@@ -203,6 +211,179 @@ pub fn fold_vietnamese_ascii(text: &str) -> String {
         }
     }
     out
+}
+
+/// Gấp dấu tiếng Việt kèm ánh xạ vị trí byte ngược về chuỗi NFC gốc để trích đúng phần có dấu ban đầu.
+fn fold_vietnamese_with_byte_map(nfc_text: &str) -> (String, Vec<usize>) {
+    let mut folded = String::with_capacity(nfc_text.len());
+    let mut byte_map = Vec::with_capacity(nfc_text.len() + 1);
+    for (orig_idx, ch) in nfc_text.char_indices() {
+        match ch {
+            'đ' | 'Đ' => {
+                folded.push('d');
+                byte_map.push(orig_idx);
+            }
+            c if c.is_ascii() => {
+                folded.push(c.to_ascii_lowercase());
+                byte_map.push(orig_idx);
+            }
+            other => {
+                for decomposed in other.nfd() {
+                    if decomposed.is_ascii() {
+                        folded.push(decomposed.to_ascii_lowercase());
+                        byte_map.push(orig_idx);
+                    }
+                }
+            }
+        }
+    }
+    byte_map.push(nfc_text.len());
+    (folded, byte_map)
+}
+
+/// Trích mục tiêu lệnh quên tường minh từ chuỗi NFC đã trim; trả `None` nếu là câu kể/thán từ (`quên mất...`).
+fn extract_explicit_forget_command(trimmed_nfc: &str) -> Option<String> {
+    let (folded, byte_map) = fold_vietnamese_with_byte_map(trimmed_nfc);
+    let caps = RE_EXPLICIT_FORGET_FOLDED.captures(&folded)?;
+    let m = caps.get(1)?;
+    let orig_slice = &trimmed_nfc[byte_map[m.start()]..byte_map[m.end()]];
+    let orig_trimmed = orig_slice.trim_start();
+    // Chặn thán từ tự thuật "quên mất...", "quên bẵng...", "quên béng..." nhưng KHÔNG chặn "quên mật khẩu / mật mã..."
+    let first_orig_word = orig_trimmed
+        .split(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let is_accented_non_imperative = matches!(
+        first_orig_word.as_str(),
+        "mất" | "bẵng" | "béng" | "khuấy" | "tiệt"
+    );
+    let is_unaccented_non_imperative = if first_orig_word == "mat" {
+        let mut words = m
+            .as_str()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty());
+        let _first = words.next();
+        !matches!(words.next(), Some("khau" | "ma"))
+    } else {
+        matches!(first_orig_word.as_str(), "bang" | "beng" | "khuay" | "tiet")
+    };
+    if is_accented_non_imperative || is_unaccented_non_imperative {
+        return None;
+    }
+    let cleaned = clean_forget_target(orig_slice);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Trích nội dung lệnh ghi nhớ tường minh từ chuỗi NFC đã trim.
+fn extract_explicit_remember_command(trimmed_nfc: &str) -> Option<String> {
+    let (folded, byte_map) = fold_vietnamese_with_byte_map(trimmed_nfc);
+    let caps = RE_EXPLICIT_REMEMBER_FOLDED.captures(&folded)?;
+    let m = caps.get(1)?;
+    let orig_slice = &trimmed_nfc[byte_map[m.start()]..byte_map[m.end()]];
+    let cleaned = clean_extracted_value(orig_slice);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Bỏ các tiểu từ mệnh lệnh ở cuối mục tiêu quên (`đi`, `nữa`, `giúp tôi`, `hộ tôi`, cả có dấu và không dấu).
+fn clean_forget_target(raw: &str) -> String {
+    let mut current = clean_extracted_value(raw);
+    loop {
+        let (folded, byte_map) = fold_vietnamese_with_byte_map(&current);
+        let mut stripped = false;
+        for suffix in [
+            " giup toi",
+            " ho toi",
+            " gium toi",
+            " giup minh",
+            " ho minh",
+            " gium minh",
+            " di nhe",
+            " di nha",
+            " di",
+            " nua",
+            " nhe",
+            " nha",
+        ] {
+            if folded.ends_with(suffix) && folded.len() > suffix.len() + 1 {
+                let cut_folded = folded.len() - suffix.len();
+                let orig_cut = byte_map[cut_folded];
+                if current.is_char_boundary(orig_cut) {
+                    current.truncate(orig_cut);
+                    current = clean_extracted_value(&current);
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    current
+}
+
+/// Tách chuỗi thành danh sách từ ASCII chữ thường không dấu (chỉ giữ chữ cái và chữ số).
+fn tokenize_folded_words(text: &str) -> Vec<String> {
+    fold_vietnamese_ascii(text)
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn contains_contiguous_tokens(haystack: &[String], needle: &[String]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Kiểm tra mục tiêu lệnh quên có khớp an toàn với một fact hay không (K140).
+///
+/// Chống xoá lây qua khớp chuỗi con một từ hoặc khớp ngược chuỗi ngắn:
+/// 1. Khớp chính xác tên `predicate` (ví dụ `Quên works_at đi`).
+/// 2. Khớp chính xác toàn bộ dãy từ của giá trị (không phân biệt dấu/hoa thường; hỗ trợ cả fact 1 từ như `An`).
+/// 3. Khớp cụm từ liên tiếp `target` nằm trong `plain`: bắt buộc `target` có ≥ 3 từ, hoặc 2 từ chiếm ≥ 50% độ dài `plain`.
+/// 4. Khớp ngược `plain` nằm trong `target` (ví dụ `"Quên việc làm ở công ty Alpha"` khớp `"công ty Alpha"`):
+///    bắt buộc `plain` có ≥ 3 từ và chiếm ≥ 50% độ dài `target` — nên fact ngắn như `"Hà Nội"` (2 từ)
+///    không bao giờ bị xoá lây bởi `"Quên mật khẩu wifi nhà ở Hà Nội đi"`.
+fn forget_target_matches_fact(target: &str, fact_predicate: &str, fact_plain_value: &str) -> bool {
+    let target_lower = target.trim().to_lowercase();
+    if target_lower.chars().count() < 2 {
+        return false;
+    }
+    if fact_predicate.trim().to_lowercase() == target_lower {
+        return true;
+    }
+
+    let target_tokens = tokenize_folded_words(target);
+    let plain_tokens = tokenize_folded_words(fact_plain_value);
+    if target_tokens.is_empty() || plain_tokens.is_empty() {
+        return false;
+    }
+
+    if target_tokens == plain_tokens {
+        return true;
+    }
+
+    let forward_match = (target_tokens.len() >= 3
+        || (target_tokens.len() == 2 && target_tokens.len() * 2 >= plain_tokens.len()))
+        && contains_contiguous_tokens(&plain_tokens, &target_tokens);
+    if forward_match {
+        return true;
+    }
+
+    plain_tokens.len() >= 3
+        && plain_tokens.len() * 2 >= target_tokens.len()
+        && contains_contiguous_tokens(&target_tokens, &plain_tokens)
 }
 
 /// Tạo slug ngắn (tối đa 24 ký tự ASCII) cho predicate đa mục như `preference:<slug>` / `allergy:<slug>`.
@@ -456,59 +637,47 @@ pub fn extract_profile_signals(input_text: &str, mode: ProfileMemoryMode) -> Vec
     let mut signals = Vec::new();
     let mut handled_explicit = false;
 
-    // 1. Lệnh quên tường minh ("Quên...", "Đừng nhớ...")
-    if let Some(caps) = RE_EXPLICIT_FORGET.captures(trimmed)
-        && let Some(m) = caps.get(1)
-    {
-        let target = clean_extracted_value(m.as_str());
-        if !target.is_empty() {
-            signals.push(ProfileSignal::Forget {
-                target,
+    // 1. Lệnh quên tường minh ("Quên...", "Đừng nhớ...", "Xoá ký ức về...")
+    if let Some(target) = extract_explicit_forget_command(trimmed) {
+        signals.push(ProfileSignal::Forget {
+            target,
+            confidence: 1.0,
+        });
+        handled_explicit = true;
+    } else if let Some(inner) = extract_explicit_remember_command(trimmed) {
+        // 2. Lệnh nhớ tường minh ("Nhớ là...", "Ghi nhớ:...", hỗ trợ cả không dấu)
+        handled_explicit = true;
+        let is_bank_pii = RE_BANK_ACCOUNT.is_match(&inner)
+            || (RE_BANK_CONTEXT.is_match(&inner) && RE_LONG_ACCOUNT_DIGITS.is_match(&inner));
+        let is_phone_pii = RE_VIETNAMESE_PHONE.is_match(&inner);
+        if is_bank_pii || is_phone_pii {
+            // Người dùng chủ động bảo nhớ PII -> lưu mã hoá nhưng gắn cứng SensitivePii
+            let pred = if is_bank_pii {
+                "default_bank_account".to_string()
+            } else {
+                "phone_number".to_string()
+            };
+            signals.push(ProfileSignal::Upsert {
+                predicate: pred,
+                value: inner,
+                origin: FactOrigin::Explicit,
                 confidence: 1.0,
+                sensitivity: FactSensitivity::SensitivePii,
             });
-            handled_explicit = true;
-        }
-    }
-
-    // 2. Lệnh nhớ tường minh ("Nhớ là...", "Ghi nhớ:...")
-    if let Some(caps) = RE_EXPLICIT_REMEMBER.captures(trimmed)
-        && let Some(m) = caps.get(1)
-    {
-        let inner = clean_extracted_value(m.as_str());
-        if !inner.is_empty() {
-            handled_explicit = true;
-            let is_bank_pii = RE_BANK_ACCOUNT.is_match(&inner)
-                || (RE_BANK_CONTEXT.is_match(&inner) && RE_LONG_ACCOUNT_DIGITS.is_match(&inner));
-            let is_phone_pii = RE_VIETNAMESE_PHONE.is_match(&inner);
-            if is_bank_pii || is_phone_pii {
-                // Người dùng chủ động bảo nhớ PII -> lưu mã hoá nhưng gắn cứng SensitivePii
-                let pred = if is_bank_pii {
-                    "default_bank_account".to_string()
-                } else {
-                    "phone_number".to_string()
-                };
+        } else {
+            let structured =
+                extract_structured_first_person(&inner, FactOrigin::Explicit, Some(1.0));
+            if !structured.is_empty() {
+                signals.extend(structured);
+            } else {
+                let slug = short_predicate_slug(&inner);
                 signals.push(ProfileSignal::Upsert {
-                    predicate: pred,
+                    predicate: format!("note:{slug}"),
                     value: inner,
                     origin: FactOrigin::Explicit,
                     confidence: 1.0,
-                    sensitivity: FactSensitivity::SensitivePii,
+                    sensitivity: FactSensitivity::Normal,
                 });
-            } else {
-                let structured =
-                    extract_structured_first_person(&inner, FactOrigin::Explicit, Some(1.0));
-                if !structured.is_empty() {
-                    signals.extend(structured);
-                } else {
-                    let slug = short_predicate_slug(&inner);
-                    signals.push(ProfileSignal::Upsert {
-                        predicate: format!("note:{slug}"),
-                        value: inner,
-                        origin: FactOrigin::Explicit,
-                        confidence: 1.0,
-                        sensitivity: FactSensitivity::Normal,
-                    });
-                }
             }
         }
     }
@@ -635,28 +804,22 @@ pub fn extract_rule_based_signals(input_text: &str) -> Vec<ExtractedSlot> {
     let trimmed = nfc_text.trim();
     let mut slots = Vec::new();
 
-    // 1. Kiểm tra lệnh nhớ tường minh
-    if let Some(caps) = RE_EXPLICIT_REMEMBER.captures(trimmed) {
-        if let Some(m) = caps.get(1) {
-            slots.push(ExtractedSlot {
-                slot_type: SlotType::ExplicitRemember,
-                raw_text: m.as_str().to_string(),
-                normalized_value: m.as_str().trim().to_string(),
-                confidence: 1.0,
-            });
-        }
-    }
-
-    // 2. Kiểm tra lệnh quên tường minh
-    if let Some(caps) = RE_EXPLICIT_FORGET.captures(trimmed) {
-        if let Some(m) = caps.get(1) {
-            slots.push(ExtractedSlot {
-                slot_type: SlotType::ExplicitForget,
-                raw_text: m.as_str().to_string(),
-                normalized_value: m.as_str().trim().to_string(),
-                confidence: 1.0,
-            });
-        }
+    // 1. Kiểm tra lệnh quên tường minh trước (để "Đừng nhớ..." / "Huỷ ghi nhớ..." không khớp nhầm thành nhớ)
+    if let Some(target) = extract_explicit_forget_command(trimmed) {
+        slots.push(ExtractedSlot {
+            slot_type: SlotType::ExplicitForget,
+            raw_text: target.clone(),
+            normalized_value: target,
+            confidence: 1.0,
+        });
+    } else if let Some(inner) = extract_explicit_remember_command(trimmed) {
+        // 2. Kiểm tra lệnh nhớ tường minh
+        slots.push(ExtractedSlot {
+            slot_type: SlotType::ExplicitRemember,
+            raw_text: inner.clone(),
+            normalized_value: inner,
+            confidence: 1.0,
+        });
     }
 
     // 3. Sở thích người dùng
@@ -1630,9 +1793,7 @@ impl DeterministicPostTurnWriter {
                         continue;
                     }
 
-                    let target_lower = target.trim().to_lowercase();
-                    let target_folded = fold_vietnamese_ascii(&target);
-                    if target_lower.chars().count() < 2 {
+                    if target.trim().chars().count() < 2 {
                         continue;
                     }
 
@@ -1646,20 +1807,8 @@ impl DeterministicPostTurnWriter {
                         if plain == "[FORGOTTEN]" {
                             continue;
                         }
-                        let plain_lower = plain.trim().to_lowercase();
-                        let plain_folded = fold_vietnamese_ascii(&plain);
-                        let pred_lower = fact.predicate.to_lowercase();
 
-                        let exact_pred = pred_lower == target_lower;
-                        let matched_val = (target_lower.chars().count() >= 3
-                            && (plain_lower.contains(&target_lower)
-                                || target_lower.contains(&plain_lower)))
-                            || (target_folded.len() >= 4
-                                && plain_folded.len() >= 4
-                                && (plain_folded.contains(&target_folded)
-                                    || target_folded.contains(&plain_folded)));
-
-                        if exact_pred || matched_val {
+                        if forget_target_matches_fact(&target, &fact.predicate, &plain) {
                             let enc_forgotten = crypto.encrypt("[FORGOTTEN]").map_err(|e| {
                                 rusqlite::Error::ToSqlConversionFailure(
                                     format!("Encrypt forgotten marker failed: {e}").into(),
@@ -2494,5 +2643,289 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[derive(Deserialize)]
+    struct K140Dataset {
+        cau_thu: Vec<K140Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct K140Case {
+        id: String,
+        nhom: String,
+        cau: String,
+        ky_vong: String,
+        chua_chuoi: Option<String>,
+    }
+
+    #[test]
+    fn k140_bo_50_cau_thu_lenh_nho_quen_va_cau_thuong() {
+        let raw = include_str!("../../tests/data/k140_ghi_nho_cau_thu.json");
+        let ds: K140Dataset = serde_json::from_str(raw).expect("parse k140 dataset");
+        assert!(
+            ds.cau_thu.len() >= 40,
+            "bộ câu thử K140 phải có >= 40 câu, hiện có {}",
+            ds.cau_thu.len()
+        );
+
+        let mut failures = Vec::new();
+        for c in &ds.cau_thu {
+            let prof = extract_profile_signals(&c.cau, ProfileMemoryMode::ExplicitOnly);
+            let slots = extract_rule_based_signals(&c.cau);
+
+            let prof_kind = if prof
+                .iter()
+                .any(|s| matches!(s, ProfileSignal::Forget { .. }))
+            {
+                "forget"
+            } else if prof
+                .iter()
+                .any(|s| matches!(s, ProfileSignal::Upsert { .. }))
+            {
+                "remember"
+            } else {
+                "none"
+            };
+            let slot_kind = if slots
+                .iter()
+                .any(|s| s.slot_type == SlotType::ExplicitForget)
+            {
+                "forget"
+            } else if slots
+                .iter()
+                .any(|s| s.slot_type == SlotType::ExplicitRemember)
+            {
+                "remember"
+            } else {
+                "none"
+            };
+
+            let mut ok = prof_kind == c.ky_vong && slot_kind == c.ky_vong;
+            let extracted_val: String = prof
+                .iter()
+                .map(|s| match s {
+                    ProfileSignal::Upsert { value, .. } => value.clone(),
+                    ProfileSignal::Forget { target, .. } => target.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            if ok && let Some(ref needle) = c.chua_chuoi {
+                let hay = fold_vietnamese_ascii(&extracted_val);
+                let ndl = fold_vietnamese_ascii(needle);
+                if !hay.contains(&ndl) {
+                    ok = false;
+                }
+            }
+            if !ok {
+                failures.push(format!(
+                    "[{}][{}] '{}': expected={}, got_prof={} ({}), got_slot={}",
+                    c.id, c.nhom, c.cau, c.ky_vong, prof_kind, extracted_val, slot_kind
+                ));
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "K140 bộ 50 câu có {}/{} ca sai:\n{}",
+            failures.len(),
+            ds.cau_thu.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn k140_khong_xoa_nham_fact_ha_noi_va_khong_khop_chuoi_con_mot_tu() {
+        let conn = setup_test_db();
+        let crypto = EncryptionEngine::new_rescue("k140-test-secret-key-32-bytes-00");
+
+        // Gieo các fact thật: sống ở Hà Nội, tên An, làm ở công ty Alpha, thích cà phê sữa đá, ghi chú mật khẩu wifi
+        for (i, text) in [
+            "Tôi sống ở Hà Nội",
+            "Tôi tên là An",
+            "Tôi làm ở công ty Alpha",
+            "Tôi thích cà phê sữa đá",
+            "Ghi nhớ: mật khẩu wifi nhà ở Hà Nội là 12345678",
+        ]
+        .iter()
+        .enumerate()
+        {
+            DeterministicPostTurnWriter::process_turn_encrypted(
+                &conn,
+                &crypto,
+                text,
+                "Ok",
+                CommandPrincipal::TauriDashboard,
+                SourceChannel::Tauri,
+                false,
+                ProfileMemoryMode::Auto,
+                Some("s1"),
+                Some(&format!("t_seed_{i}")),
+            )
+            .unwrap();
+        }
+
+        // 1. Câu tường thuật "Tôi quên mất mật khẩu wifi nhà ở Hà Nội" -> KHÔNG được xoá bất kỳ fact nào!
+        let out_narr = DeterministicPostTurnWriter::process_turn_encrypted(
+            &conn,
+            &crypto,
+            "Tôi quên mất mật khẩu wifi nhà ở Hà Nội",
+            "Ok",
+            CommandPrincipal::TauriDashboard,
+            SourceChannel::Tauri,
+            false,
+            ProfileMemoryMode::Auto,
+            Some("s1"),
+            Some("t_narr"),
+        )
+        .unwrap();
+        assert!(
+            out_narr.is_empty(),
+            "Câu tường thuật 'Tôi quên mất...' không được tạo lệnh quên: {out_narr:?}"
+        );
+
+        // 2. Câu "Em nhớ anh quá" và "Tôi bỏ thuốc lá được ba tháng" -> KHÔNG tạo fact hay lệnh quên
+        for (idx, trap) in ["Em nhớ anh quá", "Tôi bỏ thuốc lá được ba tháng"]
+            .iter()
+            .enumerate()
+        {
+            let out = DeterministicPostTurnWriter::process_turn_encrypted(
+                &conn,
+                &crypto,
+                trap,
+                "Ok",
+                CommandPrincipal::TauriDashboard,
+                SourceChannel::Tauri,
+                false,
+                ProfileMemoryMode::Auto,
+                Some("s1"),
+                Some(&format!("t_trap_{idx}")),
+            )
+            .unwrap();
+            assert!(
+                out.is_empty(),
+                "Câu bẫy '{trap}' không được ghi/xoá ký ức: {out:?}"
+            );
+        }
+
+        // 3. Lệnh quên tường minh "Quên mật khẩu wifi nhà ở Hà Nội đi" -> CHỈ xoá ghi chú wifi, KHÔNG xoá lives_in = "Hà Nội"!
+        let out_wifi = DeterministicPostTurnWriter::process_turn_encrypted(
+            &conn,
+            &crypto,
+            "Quên mật khẩu wifi nhà ở Hà Nội đi",
+            "Ok",
+            CommandPrincipal::TauriDashboard,
+            SourceChannel::Tauri,
+            false,
+            ProfileMemoryMode::Auto,
+            Some("s1"),
+            Some("t_forget_wifi"),
+        )
+        .unwrap();
+        assert_eq!(
+            out_wifi.len(),
+            1,
+            "Chỉ được vô hiệu đúng 1 ghi chú mật khẩu wifi, không xoá lây 'Hà Nội': {out_wifi:?}"
+        );
+        let lives_in = get_active_fact(&conn, "user", "lives_in", "personal")
+            .unwrap()
+            .expect("lives_in Hà Nội phải còn tồn tại");
+        assert_eq!(
+            crypto.read_fact(&lives_in.value),
+            FactRead::Ok("Hà Nội".to_string()),
+            "Quên mật khẩu wifi nhà ở Hà Nội KHÔNG được xoá lây lives_in = Hà Nội"
+        );
+
+        // 4. Lệnh quên 1 từ ngắn "Quên An đi" -> chỉ khớp chính xác fact có giá trị "An" (name),
+        //    KHÔNG xoá lây "công ty Alpha" hay "Hà Nội" hay "cà phê sữa đá"!
+        let out_an = DeterministicPostTurnWriter::process_turn_encrypted(
+            &conn,
+            &crypto,
+            "Quên An đi",
+            "Ok",
+            CommandPrincipal::TauriDashboard,
+            SourceChannel::Tauri,
+            false,
+            ProfileMemoryMode::Auto,
+            Some("s1"),
+            Some("t_forget_an"),
+        )
+        .unwrap();
+        assert_eq!(
+            out_an.len(),
+            1,
+            "Quên An chỉ được vô hiệu đúng fact name=An: {out_an:?}"
+        );
+        let name_after = get_active_fact(&conn, "user", "name", "personal")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            crypto.read_fact(&name_after.value),
+            FactRead::Ok("[FORGOTTEN]".to_string())
+        );
+        let works_after = get_active_fact(&conn, "user", "works_at", "personal")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            crypto.read_fact(&works_after.value),
+            FactRead::Ok("công ty Alpha".to_string())
+        );
+
+        // 5. Lệnh quên 1 từ "Quên cà đi" -> KHÔNG khớp chuỗi con một từ của "cà phê sữa đá"
+        let out_one_word = DeterministicPostTurnWriter::process_turn_encrypted(
+            &conn,
+            &crypto,
+            "Quên cà đi",
+            "Ok",
+            CommandPrincipal::TauriDashboard,
+            SourceChannel::Tauri,
+            false,
+            ProfileMemoryMode::Auto,
+            Some("s1"),
+            Some("t_forget_one_word"),
+        )
+        .unwrap();
+        assert!(
+            out_one_word.is_empty(),
+            "Khớp chuỗi con 1 từ 'cà' không được vô hiệu 'cà phê sữa đá': {out_one_word:?}"
+        );
+
+        // 6. Lệnh quên thật theo predicate "Quên works_at đi" và theo cụm "Quên cà phê sữa đá đi" hoạt động đúng
+        let out_pred = DeterministicPostTurnWriter::process_turn_encrypted(
+            &conn,
+            &crypto,
+            "Quên works_at đi",
+            "Ok",
+            CommandPrincipal::TauriDashboard,
+            SourceChannel::Tauri,
+            false,
+            ProfileMemoryMode::Auto,
+            Some("s1"),
+            Some("t_forget_pred"),
+        )
+        .unwrap();
+        assert_eq!(out_pred.len(), 1);
+        let works_forgotten = get_active_fact(&conn, "user", "works_at", "personal")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            crypto.read_fact(&works_forgotten.value),
+            FactRead::Ok("[FORGOTTEN]".to_string())
+        );
+
+        let out_pref = DeterministicPostTurnWriter::process_turn_encrypted(
+            &conn,
+            &crypto,
+            "Quên cà phê sữa đá đi",
+            "Ok",
+            CommandPrincipal::TauriDashboard,
+            SourceChannel::Tauri,
+            false,
+            ProfileMemoryMode::Auto,
+            Some("s1"),
+            Some("t_forget_pref"),
+        )
+        .unwrap();
+        assert_eq!(out_pref.len(), 1);
     }
 }

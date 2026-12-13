@@ -16,6 +16,7 @@ import {
 import type { CupControlStatusInbound } from './CupTransport';
 import type { CupUiConnectionState, CupUiStateSnapshot } from './cupConnectionState';
 import type { CupMicMode } from './cupTalkButton';
+import { translateCup } from './cupI18n';
 
 export const CUP_APP_VERSION = '1.0.0';
 export const CUP_PROTOCOL_VERSION = `Body Link v${PROTOCOL_VERSION_MAJOR}.${PROTOCOL_VERSION_MINOR}`;
@@ -57,8 +58,10 @@ export function deriveCupListeningIndicator(
       active: true,
       micOpen: true,
       source: 'mic',
-      label: 'Đang nghe',
-      detail: waitingReconnect ? 'Mic đang mở · chờ nối LIVA' : 'Mic đang mở',
+      label: translateCup('cup_listening_label'),
+      detail: waitingReconnect
+        ? translateCup('cup_listening_mic_waiting')
+        : translateCup('cup_listening_mic_open'),
     };
   }
 
@@ -67,8 +70,8 @@ export function deriveCupListeningIndicator(
       active: true,
       micOpen: false,
       source: 'brain',
-      label: 'Đang nghe',
-      detail: 'Lyra đang lắng nghe',
+      label: translateCup('cup_listening_label'),
+      detail: translateCup('cup_listening_brain'),
     };
   }
 
@@ -110,13 +113,14 @@ export interface CupInfoSnapshot {
 
 /** Lọc sạch thông tin đăng nhập, query string (`?token=...`) và fragment trước khi hiển thị địa chỉ. */
 export function sanitizeHostDisplay(raw: string | null | undefined): string {
+  const unknown = translateCup('cup_info_unknown_host');
   const trimmed = (raw ?? '').trim();
-  if (!trimmed) return 'Không xác định';
+  if (!trimmed) return unknown;
 
   if (trimmed.includes('://')) {
     try {
       const parsed = new URL(trimmed);
-      return parsed.host || parsed.hostname || 'Không xác định';
+      return parsed.host || parsed.hostname || unknown;
     } catch {
       // Rơi xuống nhánh tách ký tự thô bên dưới
     }
@@ -127,7 +131,7 @@ export function sanitizeHostDisplay(raw: string | null | undefined): string {
     ? withoutQueryOrHash.slice(withoutQueryOrHash.lastIndexOf('@') + 1)
     : withoutQueryOrHash;
   const hostOnly = withoutUserInfo.split('/', 1)[0]?.trim() ?? '';
-  return hostOnly || 'Không xác định';
+  return hostOnly || unknown;
 }
 
 export function formatShortFingerprint(raw: string | null | undefined): string | null {
@@ -140,7 +144,7 @@ export function formatShortFingerprint(raw: string | null | undefined): string |
 export function buildCupInfoSnapshot(input: CupInfoSnapshotInput): CupInfoSnapshot {
   const hostRaw = input.bridgeStatus?.server_host?.trim() ?? '';
   const port = input.bridgeStatus?.server_port;
-  let serverEndpoint = 'Chưa có IP máy chủ';
+  let serverEndpoint = translateCup('cup_info_no_server_ip');
   if (hostRaw) {
     const cleanHost = sanitizeHostDisplay(hostRaw);
     serverEndpoint =
@@ -151,7 +155,7 @@ export function buildCupInfoSnapshot(input: CupInfoSnapshotInput): CupInfoSnapsh
 
   let pairingLabel = input.uiState.pairedLabel;
   if (input.bridgeStatus?.connection === 'pairing') {
-    pairingLabel = 'Đang ghép đôi…';
+    pairingLabel = translateCup('cup_conn_pairing');
   }
 
   const connectionLabel = input.uiState.reconnectDetail

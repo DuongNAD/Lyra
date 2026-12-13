@@ -3,6 +3,8 @@ pub mod bitemporal;
 pub mod csr_graph;
 mod deletion;
 pub mod fts_vietnamese;
+pub mod history;
+pub mod l3_crypto;
 pub mod reports;
 pub mod turn_events;
 pub mod turn_ledger;
@@ -13,9 +15,13 @@ pub use deletion::{
     SubjectDeletionCounts, SubjectDeletionReport, delete_conversation, delete_subject,
     sweep_conversation_retention,
 };
+pub use history::{
+    ConversationDetail, ConversationMessage, ConversationPage, ConversationSummary,
+    HistoryRetentionSweepReport, sweep_history_retention,
+};
 
 use crate::crypto::EncryptionEngine;
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{
@@ -107,6 +113,7 @@ pub struct DatabasePool {
     pub(crate) csr_graph_generation: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) csr_db_generation: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) csr_rebuild_lock: Arc<std::sync::Mutex<()>>,
+    pub(crate) crypto: Arc<ArcSwapOption<EncryptionEngine>>,
 }
 
 impl DatabasePool {
@@ -141,8 +148,13 @@ impl DatabasePool {
         let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
         graph.compile_csr();
         let csr_graph = Arc::new(ArcSwap::from_pointee(graph.clone()));
-        let writer_actor =
-            crate::db_actor::DbActorHandle::new(writer.clone(), csr_graph.clone(), graph);
+        let crypto = Arc::new(ArcSwapOption::empty());
+        let writer_actor = crate::db_actor::DbActorHandle::new_with_crypto(
+            writer.clone(),
+            csr_graph.clone(),
+            graph,
+            crypto.clone(),
+        );
 
         Ok(DatabasePool {
             writer,
@@ -152,6 +164,7 @@ impl DatabasePool {
             csr_graph_generation: Arc::new(std::sync::atomic::AtomicU64::new(gen_before_load)),
             csr_db_generation,
             csr_rebuild_lock: Arc::new(std::sync::Mutex::new(())),
+            crypto,
         })
     }
 
@@ -192,8 +205,13 @@ impl DatabasePool {
         let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
         graph.compile_csr();
         let csr_graph = Arc::new(ArcSwap::from_pointee(graph.clone()));
-        let writer_actor =
-            crate::db_actor::DbActorHandle::new(writer.clone(), csr_graph.clone(), graph);
+        let crypto = Arc::new(ArcSwapOption::empty());
+        let writer_actor = crate::db_actor::DbActorHandle::new_with_crypto(
+            writer.clone(),
+            csr_graph.clone(),
+            graph,
+            crypto.clone(),
+        );
 
         Ok(DatabasePool {
             writer,
@@ -203,7 +221,32 @@ impl DatabasePool {
             csr_graph_generation: Arc::new(std::sync::atomic::AtomicU64::new(gen_before_load)),
             csr_db_generation,
             csr_rebuild_lock: Arc::new(std::sync::Mutex::new(())),
+            crypto,
         })
+    }
+
+    /// Trả về `EncryptionEngine` đang gắn cho tầng đồ thị L3 của pool (nếu đã cấu hình).
+    pub fn crypto_engine(&self) -> Option<Arc<EncryptionEngine>> {
+        self.crypto.load_full()
+    }
+
+    /// Gắn `EncryptionEngine` cho cả đường đọc/dựng `CsrGraph` lẫn `DbActor` nếu pool chưa có khoá.
+    pub(crate) fn ensure_crypto(&self, crypto: &EncryptionEngine) {
+        if self.crypto.load().is_none() {
+            self.crypto.store(Some(Arc::new(crypto.clone())));
+        }
+    }
+
+    /// Gắn `EncryptionEngine` vào `DatabasePool` + `DbActor` và dựng lại toàn bộ `CsrGraph` L3 từ đĩa (K170-2).
+    ///
+    /// Luôn lưu khoá trước khi dựng lại để mọi lượt ghi tiếp theo qua `DbActor` đều được mã hoá ngay cả khi
+    /// đọc lại đồ thị gặp lỗi tạm thời.
+    pub fn attach_crypto_and_reload_l3(
+        &self,
+        crypto: &EncryptionEngine,
+    ) -> Result<(), rusqlite::Error> {
+        self.crypto.store(Some(Arc::new(crypto.clone())));
+        self.rebuild_csr_graph()
     }
 
     /// Check out a pooled SQLite reader connection with proper error conversion.
@@ -314,7 +357,8 @@ impl DatabasePool {
             .csr_db_generation
             .load(std::sync::atomic::Ordering::Acquire);
         let conn = self.read_conn()?;
-        let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
+        let crypto = self.crypto.load_full();
+        let mut graph = csr_graph::CsrGraph::from_db_with_crypto(&conn, crypto.as_deref())?;
         graph.compile_csr();
         self.csr_graph.store(Arc::new(graph));
         self.csr_graph_generation
@@ -338,7 +382,8 @@ impl DatabasePool {
             return Ok(());
         }
         let conn = self.read_conn()?;
-        let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
+        let crypto = self.crypto.load_full();
+        let mut graph = csr_graph::CsrGraph::from_db_with_crypto(&conn, crypto.as_deref())?;
         graph.compile_csr();
         self.csr_graph.store(Arc::new(graph));
         self.csr_graph_generation
@@ -738,8 +783,10 @@ fn ensure_foreign_key_integrity(conn: &Connection) -> Result<(), rusqlite::Error
 /// vào [`MIGRATIONS`].
 ///
 /// Lưu ý: migration 18 thuộc K51 (`L3-SCOPE-DELETE`, PR #223); migration 19 thuộc
-/// K56 (`EMBED-MODEL-VERSION`).
-pub const SCHEMA_VERSION: i64 = 19;
+/// K56 (`EMBED-MODEL-VERSION`, PR #225); migration 20 thuộc K59 PR 1
+/// (`HISTORY-BUILD`, `QD-K46-0712`); migration 21 thuộc K170-1
+/// (`L3-CRYPTO-CODEC-SCHEMA` — bổ sung cột `l3_edges.relation_enc`).
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// Các bước migration tuyến tính. Mỗi mục là `(phiên_bản_đích, sql)` và được
 /// áp khi DB đang ở phiên bản < đích, theo thứ tự tăng dần, mỗi bước một
@@ -1258,6 +1305,46 @@ const MIGRATIONS: &[(i64, &str)] = &[
     // model (ví dụ bản lượng tử int8 hoặc model 384 chiều khác). Thực thi idempotent
     // trong `migrate_v19_vectors_meta_embed_model`.
     (19, ""),
+    // Migration 20 (K59 PR 1 / QD-K46-0712): hai bảng lịch sử hội thoại hiển thị
+    // tách biệt khỏi chỉ mục RAG (`events`, `vectors_meta`, `facts`).
+    // - Mọi nội dung người dùng (`title_enc`, `content_enc`) mã hoá AES-256-GCM v2.
+    // - KHÔNG tạo bảng FTS5 plaintext cho nội dung hội thoại.
+    // - KHÔNG có cột `thinking_enc`: `QD-K46-0712` mục 4 chốt không lưu phần suy nghĩ.
+    (
+        20,
+        "CREATE TABLE IF NOT EXISTS conversations (
+             conversation_id TEXT PRIMARY KEY,
+             owner_domain TEXT NOT NULL DEFAULT 'memory_owner:local',
+             channel TEXT NOT NULL DEFAULT 'widget',
+             title_enc TEXT NOT NULL DEFAULT '',
+             message_count INTEGER NOT NULL DEFAULT 0,
+             created_at_ms INTEGER NOT NULL,
+             updated_at_ms INTEGER NOT NULL,
+             pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))
+         );
+         CREATE INDEX IF NOT EXISTS idx_conversations_owner_updated
+             ON conversations(owner_domain, updated_at_ms DESC, conversation_id);
+
+         CREATE TABLE IF NOT EXISTS conversation_messages (
+             message_id TEXT PRIMARY KEY,
+             conversation_id TEXT NOT NULL,
+             owner_domain TEXT NOT NULL DEFAULT 'memory_owner:local',
+             seq INTEGER NOT NULL,
+             role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+             content_enc TEXT NOT NULL,
+             source_event_id TEXT,
+             model_id TEXT,
+             created_at_ms INTEGER NOT NULL,
+             UNIQUE(conversation_id, seq)
+         );
+         CREATE INDEX IF NOT EXISTS idx_conv_messages_conv_seq
+             ON conversation_messages(owner_domain, conversation_id, seq ASC);
+         CREATE INDEX IF NOT EXISTS idx_conv_messages_created
+             ON conversation_messages(owner_domain, created_at_ms DESC);",
+    ),
+    // K170-1 (`L3-CRYPTO-CODEC-SCHEMA`): thêm cột `relation_enc` trên `l3_edges`
+    // bằng `migrate_v21_l3_relation_enc` (kiểm `PRAGMA table_info`, idempotent).
+    (21, ""),
 ];
 
 fn migrate_v18_l3_edges_scope(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
@@ -1354,6 +1441,26 @@ fn migrate_v19_vectors_meta_embed_model(tx: &Connection) -> Result<(), rusqlite:
     Ok(())
 }
 
+/// Migration 21 (`K170-1` `L3-CRYPTO-CODEC-SCHEMA`): bổ sung cột `relation_enc`
+/// (lưu ciphertext `v2:...` của nhãn quan hệ cạnh L3) lên bảng `l3_edges`.
+///
+/// Idempotent: kiểm tra `PRAGMA table_info(l3_edges)` trước khi `ALTER TABLE`
+/// nên an toàn khi chạy lại; giữ nguyên toàn bộ bản ghi cạnh plaintext cũ với
+/// giá trị mặc định `''` để đọc song song trong giai đoạn chuyển tiếp.
+fn migrate_v21_l3_relation_enc(tx: &Connection) -> Result<(), rusqlite::Error> {
+    let mut stmt = tx.prepare("PRAGMA table_info(l3_edges)")?;
+    let has_col = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == "relation_enc");
+    drop(stmt);
+
+    if !has_col {
+        tx.execute_batch("ALTER TABLE l3_edges ADD COLUMN relation_enc TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
+
 /// Đưa schema từ phiên bản hiện tại của DB lên [`SCHEMA_VERSION`].
 ///
 /// Vì sao cần (lộ trình 0.2): trước đây toàn bộ schema dựng bằng
@@ -1393,6 +1500,8 @@ fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
                 migrate_v18_l3_edges_scope(&tx)?;
             } else if target == 19 {
                 migrate_v19_vectors_meta_embed_model(&tx)?;
+            } else if target == 21 {
+                migrate_v21_l3_relation_enc(&tx)?;
             } else if !sql.is_empty() {
                 tx.execute_batch(sql)?;
             }
@@ -1767,6 +1876,8 @@ pub fn rekey_personal_data_encryption(
     };
     let mut checkpoint_updates = Vec::<(String, String, String)>::new();
     let mut conversation_updates = Vec::<(i64, String, String)>::new();
+    let mut history_title_updates = Vec::<(String, String, String)>::new();
+    let mut history_msg_updates = Vec::<(String, String, String)>::new();
     let mut report = PersonalDataRekeyReport::default();
 
     {
@@ -1817,6 +1928,53 @@ pub fn rekey_personal_data_encryption(
         }
     }
 
+    {
+        let mut stmt = conn.prepare(
+            "SELECT conversation_id, title_enc FROM conversations \
+             WHERE title_enc != '' ORDER BY conversation_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (conv_id, original) = row?;
+            match replacement(&original, live, extra_decryptors) {
+                Ok(Some(encrypted)) => history_title_updates.push((conv_id, original, encrypted)),
+                Ok(None) => {}
+                Err(true) => {
+                    report.locked += 1;
+                    tracing::warn!(
+                        "rekey_personal_data_encryption: conversation title '{conv_id}' bị khóa; giữ nguyên"
+                    );
+                }
+                Err(false) => return Err(encryption_error()),
+            }
+        }
+    }
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT message_id, content_enc FROM conversation_messages ORDER BY message_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (msg_id, original) = row?;
+            match replacement(&original, live, extra_decryptors) {
+                Ok(Some(encrypted)) => history_msg_updates.push((msg_id, original, encrypted)),
+                Ok(None) => {}
+                Err(true) => {
+                    report.locked += 1;
+                    tracing::warn!(
+                        "rekey_personal_data_encryption: conversation message '{msg_id}' bị khóa; giữ nguyên"
+                    );
+                }
+                Err(false) => return Err(encryption_error()),
+            }
+        }
+    }
+
     conn.execute_batch("PRAGMA secure_delete = ON;")?;
     let tx = conn.unchecked_transaction()?;
     {
@@ -1833,6 +1991,24 @@ pub fn rekey_personal_data_encryption(
             tx.prepare("UPDATE vectors_meta SET content = ?1 WHERE id = ?2 AND content = ?3")?;
         for (id, original, encrypted) in &conversation_updates {
             report.rekeyed += update_conversation.execute((encrypted, id, original))?;
+        }
+    }
+    {
+        let mut update_title = tx.prepare(
+            "UPDATE conversations SET title_enc = ?1 \
+             WHERE conversation_id = ?2 AND title_enc = ?3",
+        )?;
+        for (conv_id, original, encrypted) in &history_title_updates {
+            report.rekeyed += update_title.execute((encrypted, conv_id, original))?;
+        }
+    }
+    {
+        let mut update_msg = tx.prepare(
+            "UPDATE conversation_messages SET content_enc = ?1 \
+             WHERE message_id = ?2 AND content_enc = ?3",
+        )?;
+        for (msg_id, original, encrypted) in &history_msg_updates {
+            report.rekeyed += update_msg.execute((encrypted, msg_id, original))?;
         }
     }
     report.fts_removed = tx.execute(
@@ -3032,9 +3208,9 @@ pub fn set_idempotency_record(
 // ── Cognitive Memory Architecture (Milestone 2) DB Accessors ──
 
 pub use crate::cognitive::memory::{
-    CognitiveFact, CognitiveMemoryCoordinator, ConflictResolutionAction, FactDeletionCounts,
-    FactHistoryRecord, FactUpsertOutcome, MemoryConflictRecord, MemoryDeleteCoordinator,
-    MemoryProvenance,
+    CognitiveFact, CognitiveMemoryCoordinator, ConflictResolutionAction, FactCascadeTarget,
+    FactDeletionCounts, FactHistoryRecord, FactUpsertOutcome, MemoryConflictRecord,
+    MemoryDeleteCoordinator, MemoryProvenance,
 };
 
 pub fn upsert_cognitive_fact(
@@ -3086,6 +3262,20 @@ pub fn delete_fact_cascade(
     domain: &str,
 ) -> Result<FactDeletionCounts, rusqlite::Error> {
     MemoryDeleteCoordinator::delete_fact_cascade(conn, key, domain)
+}
+
+pub fn preview_fact_cascade(
+    conn: &Connection,
+    target: &FactCascadeTarget<'_>,
+) -> Result<FactDeletionCounts, rusqlite::Error> {
+    MemoryDeleteCoordinator::preview_fact_cascade(conn, target)
+}
+
+pub fn delete_fact_cascade_for_target(
+    conn: &Connection,
+    target: &FactCascadeTarget<'_>,
+) -> Result<FactDeletionCounts, rusqlite::Error> {
+    MemoryDeleteCoordinator::delete_fact_cascade_for_target(conn, target)
 }
 
 // ─── Turn Telemetry Ledger (U21) ─────────────────────────────────────────────

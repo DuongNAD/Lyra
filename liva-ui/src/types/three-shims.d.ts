@@ -188,3 +188,57 @@ declare module "three/examples/jsm/loaders/FBXLoader.js" {
     ) => void;
   }
 }
+
+declare module "three/examples/jsm/postprocessing/EffectComposer.js" {
+  import type { WebGLRenderer } from "three";
+
+  export class EffectComposer {
+    constructor(renderer: WebGLRenderer);
+    addPass: (pass: unknown) => void;
+    setPixelRatio: (pixelRatio: number) => void;
+    setSize: (width: number, height: number) => void;
+    render: (deltaTime?: number) => void;
+    dispose: () => void;
+  }
+}
+
+declare module "three/examples/jsm/postprocessing/RenderPass.js" {
+  import type { PerspectiveCamera, Scene } from "three";
+
+  export class RenderPass {
+    constructor(scene: Scene, camera: PerspectiveCamera);
+    dispose?: () => void;
+  }
+}
+
+declare module "three/examples/jsm/postprocessing/OutputPass.js" {
+  export class OutputPass {
+    constructor();
+    dispose: () => void;
+  }
+}
+
+declare module "three/examples/jsm/postprocessing/ShaderPass.js" {
+  export interface FxaaResolutionUniform {
+    value: {
+      x: number;
+      y: number;
+      set: (x: number, y: number) => void;
+    };
+  }
+
+  export class ShaderPass {
+    constructor(shader: unknown);
+    material: {
+      uniforms: Record<string, { value: unknown } | undefined> & {
+        resolution?: FxaaResolutionUniform;
+      };
+      dispose?: () => void;
+    };
+    dispose?: () => void;
+  }
+}
+
+declare module "three/examples/jsm/shaders/FXAAShader.js" {
+  export const FXAAShader: Record<string, unknown>;
+}

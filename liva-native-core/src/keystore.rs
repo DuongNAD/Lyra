@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 /// Độ dài khoá thiết bị (byte). 32 byte = khoá đối xứng đầy đủ cho HKDF.
 pub const DEVICE_KEY_LEN: usize = 32;
@@ -137,7 +138,14 @@ pub fn dpapi_unseal(sealed: &[u8]) -> Result<Vec<u8>, KeyError> {
     }
     let plain =
         unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
-    unsafe { LocalFree(out_blob.pbData as _) };
+    // Xoá bộ đệm plaintext do DPAPI cấp phát trước khi trả về hệ điều hành (K168).
+    unsafe {
+        zeroize::Zeroize::zeroize(std::slice::from_raw_parts_mut(
+            out_blob.pbData,
+            out_blob.cbData as usize,
+        ));
+        LocalFree(out_blob.pbData as _);
+    }
     Ok(plain)
 }
 
@@ -158,7 +166,7 @@ pub fn dpapi_unseal(sealed: &[u8]) -> Result<Vec<u8>, KeyError> {
 /// phục — TUYỆT ĐỐI không sinh khoá mới đè lên (sẽ khoá chết dữ liệu cũ).
 pub fn load_or_create_device_key(db_path: &Path) -> Result<(String, bool), KeyError> {
     let (raw, generated) = load_or_create_sealed(&device_key_path(db_path), DEVICE_KEY_LEN)?;
-    Ok((hex::encode(raw), generated))
+    Ok((hex::encode(raw.as_slice()), generated))
 }
 
 /// Tên file bí mật vault, đặt CẠNH snapshot `liva_vault.app`.
@@ -191,10 +199,10 @@ pub fn load_or_create_vault_secret(dir: &Path) -> Result<(Vec<u8>, Vec<u8>, bool
 /// Dùng chung cho khoá thiết bị (DB) lẫn bí mật vault. KHÔNG ghi đè file
 /// mở-không-được: trả `Err(Locked)` để caller quyết (fail-fast cho DB, fail-soft
 /// reset cho vault). Race first-boot: `create_new` thua → đọc lại bản đã persist.
-fn load_or_create_sealed(path: &Path, len: usize) -> Result<(Vec<u8>, bool), KeyError> {
+fn load_or_create_sealed(path: &Path, len: usize) -> Result<(Zeroizing<Vec<u8>>, bool), KeyError> {
     if path.exists() {
         let sealed = std::fs::read(path).map_err(|e| KeyError::Io(e.to_string()))?;
-        let raw = dpapi_unseal(&sealed)?;
+        let raw = Zeroizing::new(dpapi_unseal(&sealed)?);
         if raw.len() != len {
             return Err(KeyError::Locked(format!(
                 "bí mật giải ra {} byte, cần {len}",
@@ -204,9 +212,9 @@ fn load_or_create_sealed(path: &Path, len: usize) -> Result<(Vec<u8>, bool), Key
         return Ok((raw, false));
     }
 
-    let mut raw = vec![0u8; len];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut raw);
-    let sealed = dpapi_seal(&raw)?;
+    let mut raw = Zeroizing::new(vec![0u8; len]);
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, raw.as_mut_slice());
+    let sealed = dpapi_seal(raw.as_slice())?;
 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| KeyError::Io(e.to_string()))?;
@@ -215,7 +223,7 @@ fn load_or_create_sealed(path: &Path, len: usize) -> Result<(Vec<u8>, bool), Key
         Ok(()) => Ok((raw, true)),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let sealed2 = std::fs::read(path).map_err(|e| KeyError::Io(e.to_string()))?;
-            let raw2 = dpapi_unseal(&sealed2)?;
+            let raw2 = Zeroizing::new(dpapi_unseal(&sealed2)?);
             if raw2.len() != len {
                 return Err(KeyError::Locked("bí mật (đọc lại) sai độ dài".into()));
             }

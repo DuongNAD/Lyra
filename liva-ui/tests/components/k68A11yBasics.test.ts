@@ -384,24 +384,27 @@ describe('K68 (A11Y-BASICS) — aria-label cho nút chỉ-icon & cỡ chữ 3 m�
       wrapper.unmount();
     });
 
-    it.each(languages)('AISettings.vue có aria-label cho cả 3 nút chọn tệp 📂 (%s)', async (lang) => {
+    it.each(languages)('AISettings.vue có aria-label cho cả 4 nút chọn thư mục/tệp 📂 (%s)', async (lang) => {
       useI18n().setPreviewLanguage(lang);
       const wrapper = mount(AISettings);
       await flushPromises();
       const pickers = wrapper.findAll('.input-with-btn button.btn-secondary');
-      expect(pickers.length).toBeGreaterThanOrEqual(3);
+      expect(pickers.length).toBeGreaterThanOrEqual(4);
       for (const btn of pickers) {
         const label = btn.attributes('aria-label');
         expect(label).toBeTruthy();
         expect(label).not.toMatch(/^a11y_/);
       }
       expect(pickers[0].attributes('aria-label')).toBe(
-        translateA11y('a11y_pick_router_model', lang),
+        translateA11y('a11y_pick_models_dir', lang),
       );
       expect(pickers[1].attributes('aria-label')).toBe(
-        translateA11y('a11y_pick_expert_model', lang),
+        translateA11y('a11y_pick_router_model', lang),
       );
       expect(pickers[2].attributes('aria-label')).toBe(
+        translateA11y('a11y_pick_expert_model', lang),
+      );
+      expect(pickers[3].attributes('aria-label')).toBe(
         translateA11y('a11y_pick_mmproj_model', lang),
       );
       wrapper.unmount();
