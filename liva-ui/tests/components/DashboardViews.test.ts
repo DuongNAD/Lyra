@@ -353,7 +353,10 @@ describe("Dashboard Views", () => {
     expect(vm.l0_5Size).toBe("7 B");
 
     vm.deleteFact("locked");
+    expect(vm.pendingDeleteKey).toBeNull();
     vm.deleteFact("name");
+    expect(vm.pendingDeleteKey).toBe("name");
+    await vm.confirmDeleteFact(memoryDataRef.value.facts[0]);
     expect(gatewayMock.sendMsg).toHaveBeenCalledWith("delete_memory_fact", { key: "name" });
     expect(vm.formatPercent(null)).toBe("100%");
     expect(vm.formatPercent(0.456)).toBe("46%");
@@ -610,7 +613,7 @@ describe("Dashboard Views", () => {
       wrapper.findAll("button").find((btn) => btn.text().includes(label));
 
     // Save voice config
-    const saveBtn = byLabel("Lưu voice");
+    const saveBtn = byLabel("Lưu voice") ?? byLabel("vm_save_voice");
     if (saveBtn?.exists()) {
       await saveBtn.trigger("click");
       expect(gatewayMock.sendMsg).toHaveBeenCalledWith("update_config", expect.any(Object));

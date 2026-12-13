@@ -50,12 +50,14 @@ const WIDGET_COMMANDS: &[&str] = &[
     "get_user_profile",
     "get_avatar_models",
     "llm:health_check",
+    "llm:cancel",
     "chat:completion",
     "vision:capture",
     "vision:ask",
     "voice:stt_start",
     "voice:stt_chunk",
     "voice:stt_stop",
+    "voice:get_settings",
     "voice:tts_speak",
     "voice:tts_stop",
     "message:draft",
@@ -68,11 +70,15 @@ const WIDGET_COMMANDS: &[&str] = &[
     // granting consent remains strictly Dashboard-only)
     "consent:get",
     "consent:revoke",
-    // CUA Subsystem (Read-Only Inspection & One-Way Emergency Halt Only)
+    // CUA Subsystem (Read-Only Inspection, Click-Through Show-Me-How & One-Way Emergency Halt Only)
+    // K63: `cua:show_me` nằm ở WIDGET_COMMANDS và DASHBOARD_COMMANDS (từ chối TauriSetup & Telegram)
+    // vì chỉ đọc cây UIA (đã lọc trường mật khẩu & chặn cửa sổ LIVA/denylist) rồi vẽ khung click-xuyên-qua
+    // tự tắt, tuyệt đối không tổng hợp chuột/phím hay đổi focus — cùng mức rủi ro với `cua:inspect_ui_tree`.
     "cua:list_windows",
     "cua:emergency_stop",
     "cua:get_status",
     "cua:inspect_ui_tree",
+    "cua:show_me",
     "cua:list_devices",
 ];
 
@@ -110,11 +116,14 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "integrations:list",
     "llm:embed",
     "llm:health_check",
+    "llm:cancel",
     "chat:completion",
     "task_plan_chat",
     "get_memory_data",
     "memory:set_fact",
     "memory:get_fact",
+    "memory:update_fact",
+    "memory:preview_profile_block",
     "delete_memory_fact",
     "memory:delete_conversation",
     "memory:delete_subject",
@@ -155,6 +164,8 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "voice:set_vieneu_voice",
     "voice:enroll_vieneu_voice",
     "voice:delete_vieneu_voice",
+    "voice:get_settings",
+    "voice:set_settings",
     "voice:tts_speak",
     "voice:tts_stop",
     "mcp:list_tools",
@@ -174,6 +185,7 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "cua:get_status",
     "cua:query_audit_logs",
     "cua:inspect_ui_tree",
+    "cua:show_me",
     "cua:execute_som_action",
     "cua:run_profile",
     "cua:list_devices",
@@ -286,6 +298,7 @@ mod tests {
             "cua:list_windows",
             "cua:get_status",
             "cua:inspect_ui_tree",
+            "cua:show_me",
             "cua:list_devices",
             "cua:emergency_stop",
         ] {
@@ -318,6 +331,7 @@ mod tests {
             "cua:get_status",
             "cua:query_audit_logs",
             "cua:inspect_ui_tree",
+            "cua:show_me",
             "cua:execute_som_action",
             "cua:run_profile",
             "cua:list_devices",
@@ -332,6 +346,27 @@ mod tests {
             authorize_command(CommandPrincipal::TauriSetup, "cua:reset_emergency_stop").is_err()
         );
         assert!(authorize_command(CommandPrincipal::Telegram, "cua:reset_emergency_stop").is_err());
+    }
+
+    #[test]
+    fn k63_cua_show_me_chi_mo_cho_widget_va_dashboard_tu_choi_setup_va_telegram() {
+        assert!(is_known_command("cua:show_me"));
+        assert!(
+            authorize_command(CommandPrincipal::TauriWidget, "cua:show_me").is_ok(),
+            "TauriWidget phải gọi được cua:show_me (chỉ-đọc + khung click-xuyên-qua)"
+        );
+        assert!(
+            authorize_command(CommandPrincipal::TauriDashboard, "cua:show_me").is_ok(),
+            "TauriDashboard phải gọi được cua:show_me"
+        );
+        assert!(
+            authorize_command(CommandPrincipal::TauriSetup, "cua:show_me").is_err(),
+            "TauriSetup phải bị từ chối cua:show_me"
+        );
+        assert!(
+            authorize_command(CommandPrincipal::Telegram, "cua:show_me").is_err(),
+            "Telegram (kênh từ xa) phải bị từ chối cua:show_me"
+        );
     }
 
     #[test]
@@ -375,5 +410,96 @@ mod tests {
         }
         assert!(authorize_command(CommandPrincipal::TauriDashboard, "cup:unknown").is_err());
         assert!(authorize_command(CommandPrincipal::LocalCli, "cup:unknown").is_err());
+    }
+
+    #[test]
+    fn llm_cancel_cho_widget_va_dashboard_cam_telegram_va_setup() {
+        let cmd = "llm:cancel";
+        assert!(
+            is_known_command(cmd),
+            "{cmd} phải nằm trong is_known_command"
+        );
+        for allowed in [
+            CommandPrincipal::TauriWidget,
+            CommandPrincipal::TauriDashboard,
+            CommandPrincipal::LocalCli,
+            CommandPrincipal::Test,
+        ] {
+            assert!(
+                authorize_command(allowed, cmd).is_ok(),
+                "{allowed:?} phải được phép gọi {cmd} (nút dừng K31)"
+            );
+        }
+        for denied in [CommandPrincipal::TauriSetup, CommandPrincipal::Telegram] {
+            assert!(
+                authorize_command(denied, cmd).is_err(),
+                "{denied:?} phải bị từ chối với {cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_memory_commands_chi_mo_cho_dashboard() {
+        for cmd in ["memory:update_fact", "memory:preview_profile_block"] {
+            assert!(
+                is_known_command(cmd),
+                "{cmd} phải nằm trong is_known_command"
+            );
+            assert!(
+                authorize_command(CommandPrincipal::TauriDashboard, cmd).is_ok(),
+                "TauriDashboard phải được phép gọi {cmd}"
+            );
+            for denied in [
+                CommandPrincipal::TauriWidget,
+                CommandPrincipal::TauriSetup,
+                CommandPrincipal::Telegram,
+            ] {
+                assert!(
+                    authorize_command(denied, cmd).is_err(),
+                    "{denied:?} phải bị từ chối với {cmd}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn k88_phan_quyen_voice_get_va_set_settings_an_ninh() {
+        // voice:get_settings — chỉ đọc: mở cho Widget, Dashboard, LocalCli; chặn Setup & Telegram
+        assert!(is_known_command("voice:get_settings"));
+        for allowed in [
+            CommandPrincipal::TauriWidget,
+            CommandPrincipal::TauriDashboard,
+            CommandPrincipal::LocalCli,
+        ] {
+            assert!(
+                authorize_command(allowed, "voice:get_settings").is_ok(),
+                "{allowed:?} phải được phép gọi voice:get_settings"
+            );
+        }
+        for denied in [CommandPrincipal::TauriSetup, CommandPrincipal::Telegram] {
+            assert!(
+                authorize_command(denied, "voice:get_settings").is_err(),
+                "{denied:?} phải bị từ chối với voice:get_settings"
+            );
+        }
+
+        // voice:set_settings — ghi cấu hình bền: CHỈ Dashboard & LocalCli; chặn Widget, Setup, Telegram
+        assert!(is_known_command("voice:set_settings"));
+        for allowed in [CommandPrincipal::TauriDashboard, CommandPrincipal::LocalCli] {
+            assert!(
+                authorize_command(allowed, "voice:set_settings").is_ok(),
+                "{allowed:?} phải được phép gọi voice:set_settings"
+            );
+        }
+        for denied in [
+            CommandPrincipal::TauriWidget,
+            CommandPrincipal::TauriSetup,
+            CommandPrincipal::Telegram,
+        ] {
+            assert!(
+                authorize_command(denied, "voice:set_settings").is_err(),
+                "{denied:?} phải bị từ chối với voice:set_settings (ranh giới an ninh K88)"
+            );
+        }
     }
 }

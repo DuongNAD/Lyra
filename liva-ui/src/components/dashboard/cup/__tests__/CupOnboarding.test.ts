@@ -29,10 +29,9 @@ vi.mock('../../../../platform', () => ({
   detectPlatform: () => mockPlatform,
 }));
 
-vi.mock('../../../../composables/useI18n', () => ({
-  useI18n: () => ({
-    t: (key: string) => key,
-    currentLang: ref('vi-VN'),
+vi.mock('../../../../composables/useGateway', () => ({
+  useGateway: () => ({
+    userProfile: ref({ language: 'vi-VN' }),
   }),
 }));
 
@@ -152,7 +151,9 @@ describe('D26 CupOnboardingWizard & CupView — luồng 5 bước đầu tiên',
 
     expect(wrapper.find('[data-test="cup-onboarding-wizard"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="wizard-panel-1"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="wizard-step1-error"]').text()).toContain('LIVA_CUP_ENABLE=true');
+    const step1ErrText = wrapper.get('[data-test="wizard-step1-error"]').text();
+    expect(step1ErrText).toContain('cần bản cài mới');
+    expect(step1ErrText).not.toContain('LIVA_CUP_ENABLE');
     expect((wrapper.get('[data-test="wizard-next-1"]').element as HTMLButtonElement).disabled).toBe(
       true,
     );

@@ -1,20 +1,28 @@
 <script setup lang="ts">
-import { ref, watch, onActivated, onMounted, onDeactivated, onUnmounted } from 'vue';
-import type { LivaConfig } from 'liva-common';
+import { ref, computed, watch, onActivated, onMounted, onDeactivated, onUnmounted } from 'vue';
+import type { LivaConfig, ProfileMemoryMode } from 'liva-common';
 import { useGateway } from '../../composables/useGateway';
 import { useI18n } from '../../composables/useI18n';
+import { useFontSize, type FontSizeLevel } from '../../composables/useFontSize';
 import { useToast } from '../../composables/useToast';
 import { logger } from '../../utils/logger';
 // U20 bước 1 — công tắc đồng ý quan sát thụ động. Đặt ở Cài đặt vì đây là quyết
 // định quyền riêng tư, không phải một tuỳ chọn tính năng.
 import ObservationConsentPanel from './ObservationConsentPanel.vue';
+import PrivacyNoticePanel from '../PrivacyNoticePanel.vue';
 
 // Track pending reset timeout for cleanup
 let resetTimeout: ReturnType<typeof setTimeout> | null = null;
 
 const gateway = useGateway();
 const { t, currentLang } = useI18n();
+const { fontSize, options: fontSizeOptions, initFontSize, setFontSize } = useFontSize();
 const toast = useToast();
+
+const selectFontSize = (level: FontSizeLevel) => {
+    const applied = setFontSize(level);
+    toast.success(t('set_font_size_toast', { size: t(applied.labelKey) }));
+};
 const isOpeningSetup = ref(false);
 const isDesktopTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -57,6 +65,24 @@ const digestFocusTopics = ref("");
 const isSaving = ref(false);
 let lastConfirmedGeo = false;
 
+// K57 PR 4 / QD-MEMORY-0712: chế độ tự rút hồ sơ từ trò chuyện (mặc định `auto`)
+const profileMemoryMode = ref<ProfileMemoryMode>('auto');
+const autoExtractNoticeShown = ref(false);
+const isSavingProfileMemory = ref(false);
+let lastConfirmedProfileMode: ProfileMemoryMode = 'auto';
+let lastConfirmedNoticeShown = false;
+
+const showAutoExtractNotice = computed(
+    () => profileMemoryMode.value === 'auto' && !autoExtractNoticeShown.value,
+);
+
+const normalizeProfileMode = (raw: unknown): ProfileMemoryMode => {
+    if (raw === 'explicit_only' || raw === 'off' || raw === 'auto') {
+        return raw;
+    }
+    return 'auto';
+};
+
 // K49 (BL-26 phần 1): Khởi động cùng Windows (mặc định tắt) & trạng thái phím tắt toàn cục Ctrl+Shift+S
 interface GlobalShortcutStatus {
     shortcut: string;
@@ -71,6 +97,9 @@ const desktopRuntime = ref(isTauriDesktop());
 const autostartEnabled = ref(false);
 const autostartBusy = ref(false);
 const globalShortcutStatus = ref<GlobalShortcutStatus | null>(null);
+// K64 (N60): Thông báo hệ thống khi hẹn giờ/báo thức đổ chuông (mặc định bật)
+const timerNotifyEnabled = ref(true);
+const timerNotifyBusy = ref(false);
 let shortcutStatusUnlisten: (() => void) | null = null;
 let settingsUnmounted = false;
 
@@ -79,6 +108,7 @@ const syncDesktopStartupAndHotkey = async () => {
     if (!desktopRuntime.value) {
         autostartEnabled.value = false;
         globalShortcutStatus.value = null;
+        timerNotifyEnabled.value = true;
         return;
     }
 
@@ -103,6 +133,47 @@ const syncDesktopStartupAndHotkey = async () => {
         }
     } catch (error) {
         logger.warn('[SettingsView]', 'Không đọc được trạng thái phím tắt toàn cục:', error);
+    }
+
+    try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const enabled = await invoke<boolean>('get_timer_notification_enabled');
+        if (!settingsUnmounted && typeof enabled === 'boolean') {
+            timerNotifyEnabled.value = enabled;
+        }
+    } catch (error) {
+        logger.warn('[SettingsView]', 'Không đọc được trạng thái thông báo hẹn giờ:', error);
+    }
+};
+
+const onTimerNotifyChange = async (event: Event) => {
+    const input = event.target as HTMLInputElement | null;
+    if (!input || !desktopRuntime.value || timerNotifyBusy.value) return;
+
+    const targetEnabled = input.checked;
+    const prevEnabled = timerNotifyEnabled.value;
+    timerNotifyBusy.value = true;
+    try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const saved = await invoke<boolean>('set_timer_notification_enabled', {
+            enabled: targetEnabled,
+        });
+        timerNotifyEnabled.value = typeof saved === 'boolean' ? saved : targetEnabled;
+        toast.success(
+            t(
+                timerNotifyEnabled.value
+                    ? 'set_timer_notify_enabled_toast'
+                    : 'set_timer_notify_disabled_toast',
+            ),
+        );
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        logger.error('[SettingsView]', 'Cập nhật thông báo hẹn giờ thất bại:', detail);
+        timerNotifyEnabled.value = prevEnabled;
+        input.checked = prevEnabled;
+        toast.error(t('set_timer_notify_err', { error: detail }));
+    } finally {
+        timerNotifyBusy.value = false;
     }
 };
 
@@ -161,11 +232,18 @@ const syncConfig = () => {
     digestFocusDeliverZalo.value = sys?.digestFocusDeliverZalo ?? false;
     digestFocusDeliverEmail.value = sys?.digestFocusDeliverEmail ?? false;
     digestFocusTopics.value = sys?.digestFocusTopics ?? "";
+
+    const mem = gateway.configData.value?.memory;
+    profileMemoryMode.value = normalizeProfileMode(mem?.profileMode);
+    autoExtractNoticeShown.value = Boolean(mem?.autoExtractNoticeShown ?? false);
+    lastConfirmedProfileMode = profileMemoryMode.value;
+    lastConfirmedNoticeShown = autoExtractNoticeShown.value;
 };
 
 // ANTI-ZOMBIE RAM (Rule 4.8): Component trong <KeepAlive> phải sync dữ liệu khi quay lại tab
 onMounted(() => {
     settingsUnmounted = false;
+    initFontSize();
     // If config isn't loaded yet, request it
     if (!gateway.configData.value || Object.keys(gateway.configData.value).length === 0) {
         gateway.sendMsg('get_config');
@@ -248,6 +326,50 @@ watch(() => gateway.configData.value?.system, (newVal) => {
         if (newVal.digestFocusTopics !== undefined) digestFocusTopics.value = newVal.digestFocusTopics;
     }
 }, { deep: true });
+
+watch(() => gateway.configData.value?.memory, (newMem) => {
+    if (newMem) {
+        if (newMem.profileMode !== undefined) {
+            profileMemoryMode.value = normalizeProfileMode(newMem.profileMode);
+            lastConfirmedProfileMode = profileMemoryMode.value;
+        }
+        if (newMem.autoExtractNoticeShown !== undefined) {
+            autoExtractNoticeShown.value = Boolean(newMem.autoExtractNoticeShown);
+            lastConfirmedNoticeShown = autoExtractNoticeShown.value;
+        }
+    }
+}, { deep: true });
+
+const saveProfileMemorySettings = async (markNoticeShown = true) => {
+    isSavingProfileMemory.value = true;
+    const nextNoticeShown = markNoticeShown ? true : autoExtractNoticeShown.value;
+    try {
+        const payload = {
+            memory: {
+                profileMode: profileMemoryMode.value,
+                autoExtractNoticeShown: nextNoticeShown,
+            },
+        };
+        logger.info('[SettingsView]', 'Saving profile memory settings', payload);
+        await gateway.updateConfig(payload as unknown as Partial<LivaConfig>);
+        autoExtractNoticeShown.value = nextNoticeShown;
+        lastConfirmedProfileMode = profileMemoryMode.value;
+        lastConfirmedNoticeShown = nextNoticeShown;
+        toast.success(t('set_saved'));
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        logger.error('[SettingsView]', 'Cập nhật chế độ hồ sơ thất bại', detail);
+        profileMemoryMode.value = lastConfirmedProfileMode;
+        autoExtractNoticeShown.value = lastConfirmedNoticeShown;
+        toast.error(t('set_save_err', { error: detail }));
+    } finally {
+        isSavingProfileMemory.value = false;
+    }
+};
+
+const dismissAutoExtractNotice = async () => {
+    await saveProfileMemorySettings(true);
+};
 
 const saveSettings = async () => {
     isSaving.value = true;
@@ -332,6 +454,36 @@ const cancelReset = () => {
 
     <ObservationConsentPanel />
 
+    <!-- K68 (N62 phần 2): Tuỳ chọn cỡ chữ 3 mức (Nhỏ / Mặc định / Lớn) qua biến CSS gốc & localStorage -->
+    <div class="card settings-section animate-fadeIn" data-testid="font-size-setting-card">
+        <h2 class="section-subtitle mb-2">{{ t('set_font_size_section') }}</h2>
+        <div class="font-size-row">
+            <div class="flex flex-col gap-1">
+                <span id="fontSizeGroupLabel" class="font-medium">{{ t('set_font_size_label') }}</span>
+                <p class="form-help text-xs">{{ t('set_font_size_desc') }}</p>
+            </div>
+            <div
+                class="font-size-group"
+                role="radiogroup"
+                aria-labelledby="fontSizeGroupLabel"
+                data-testid="font-size-radiogroup"
+            >
+                <button
+                    v-for="opt in fontSizeOptions"
+                    :key="opt.id"
+                    type="button"
+                    role="radio"
+                    :aria-checked="fontSize === opt.id ? 'true' : 'false'"
+                    :data-testid="`font-size-btn-${opt.id}`"
+                    :class="['font-size-btn', { 'font-size-btn--active': fontSize === opt.id }]"
+                    @click="selectFontSize(opt.id)"
+                >
+                    {{ t(opt.labelKey) }}
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- K49 (BL-26 phần 1): Khởi động cùng Windows (mặc định tắt) & Phím tắt toàn cục Ctrl+Shift+S -->
     <div class="card settings-section animate-fadeIn" data-testid="desktop-startup-hotkey-card">
         <h2 class="section-subtitle mb-4">{{ t('set_desktop_section') }}</h2>
@@ -354,6 +506,27 @@ const cancelReset = () => {
                 </label>
                 <p class="form-help text-xs ml-8">
                     {{ desktopRuntime ? t('set_autostart_desc') : t('set_autostart_desktop_only') }}
+                </p>
+            </div>
+
+            <!-- K64 (N60): Thông báo hệ thống khi hẹn giờ / báo thức đổ chuông (mặc định bật) -->
+            <div class="hotkey-status-row flex flex-col gap-1" data-testid="timer-notify-row">
+                <label class="toggle-label cursor-pointer" for="timerNotifyEnabled">
+                    <input
+                        type="checkbox"
+                        id="timerNotifyEnabled"
+                        name="timerNotifyEnabled"
+                        data-testid="timer-notify-toggle"
+                        :checked="timerNotifyEnabled"
+                        :disabled="!desktopRuntime || timerNotifyBusy"
+                        @change="onTimerNotifyChange"
+                        class="form-checkbox h-5 w-5 disabled-opacity"
+                    />
+                    <span class="font-medium">{{ t('set_timer_notify_label') }}</span>
+                    <span v-if="timerNotifyBusy" class="saving-text">({{ t('set_saving') }})</span>
+                </label>
+                <p class="form-help text-xs ml-8">
+                    {{ desktopRuntime ? t('set_timer_notify_desc') : t('set_timer_notify_desktop_only') }}
                 </p>
             </div>
 
@@ -550,6 +723,47 @@ const cancelReset = () => {
         </div>
     </div>
 
+    <!-- K57 PR 4 (QD-MEMORY-0712): Chế độ tự rút hồ sơ từ trò chuyện -->
+    <div class="card settings-section animate-fadeIn" data-testid="profile-memory-settings-card">
+        <h2 class="section-subtitle mb-2">{{ t('set_profile_mem_title') }}</h2>
+        <p class="text-xs text-gray-400 mb-3">{{ t('set_profile_mem_desc') }}</p>
+
+        <div
+            v-if="showAutoExtractNotice"
+            class="profile-memory-notice mb-3"
+            data-testid="profile-memory-first-notice"
+        >
+            <p class="profile-memory-notice-text">{{ t('set_profile_mem_first_notice') }}</p>
+            <button
+                type="button"
+                class="btn-notice-ack"
+                data-testid="btn-dismiss-profile-notice"
+                :disabled="isSavingProfileMemory"
+                @click="dismissAutoExtractNotice"
+            >
+                {{ t('set_profile_mem_notice_ack') }}
+            </button>
+        </div>
+
+        <div class="profile-memory-mode-row">
+            <label for="profileMemoryMode" class="font-medium">{{ t('set_profile_mem_mode_label') }}</label>
+            <select
+                id="profileMemoryMode"
+                name="profileMemoryMode"
+                data-testid="profile-memory-mode-select"
+                v-model="profileMemoryMode"
+                class="input profile-mode-select"
+                :disabled="isSavingProfileMemory"
+                @change="saveProfileMemorySettings(true)"
+            >
+                <option value="auto">{{ t('set_profile_mem_mode_auto') }}</option>
+                <option value="explicit_only">{{ t('set_profile_mem_mode_explicit') }}</option>
+                <option value="off">{{ t('set_profile_mem_mode_off') }}</option>
+            </select>
+            <span v-if="isSavingProfileMemory" class="saving-text">({{ t('set_saving') }})</span>
+        </div>
+    </div>
+
     <div class="card settings-section animate-fadeIn">
         <h2 class="section-subtitle mb-4">{{ t('set_privacy') }}</h2>
         
@@ -571,6 +785,9 @@ const cancelReset = () => {
             <p class="warning-text" v-html="t('set_geo_warn')"></p>
         </div>
     </div>
+
+    <!-- K43 / R6-9: Thông báo quyền riêng tư (đường ra mạng, nơi lưu trữ, cách xoá dữ liệu) -->
+    <PrivacyNoticePanel />
 
     <!-- [P5] Danger Zone — Memory Reset -->
     <div class="card danger-section animate-fadeIn">
@@ -738,6 +955,49 @@ const cancelReset = () => {
     padding: 10px;
     border-radius: var(--radius-sm);
     border-left: 3px solid #3b82f6;
+}
+.profile-memory-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: rgba(59, 130, 246, 0.08);
+    border-left: 3px solid #3b82f6;
+    flex-wrap: wrap;
+}
+.profile-memory-notice-text {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--text-primary);
+    margin: 0;
+    flex: 1;
+}
+.btn-notice-ack {
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(59, 130, 246, 0.45);
+    background: rgba(59, 130, 246, 0.16);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.profile-memory-mode-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.profile-mode-select {
+    max-width: 380px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-default);
+    color: var(--text-primary);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    font-size: 13.5px;
 }
 
 /* ═══ Danger Zone ═══ */
@@ -915,5 +1175,44 @@ const cancelReset = () => {
     background: rgba(34, 197, 94, 0.15);
     border: 1px solid rgba(34, 197, 94, 0.35);
     color: #86efac;
+}
+.font-size-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+.font-size-group {
+    display: inline-flex;
+    gap: 6px;
+    padding: 4px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--bg-inset, rgba(0, 0, 0, 0.25));
+    border: 1px solid var(--border-default, rgba(255, 255, 255, 0.08));
+}
+.font-size-btn {
+    padding: 6px 14px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary, #94a3b8);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+}
+.font-size-btn:hover {
+    color: var(--text-primary, #f1f5f9);
+    background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+.font-size-btn:focus-visible {
+    outline: 2px solid var(--accent-start, #a855f7);
+    outline-offset: 2px;
+}
+.font-size-btn--active {
+    background: var(--accent-gradient, linear-gradient(135deg, #a855f7, #6366f1));
+    color: #ffffff;
+    box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.4));
 }
 </style>
