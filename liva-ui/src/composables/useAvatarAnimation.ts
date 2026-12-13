@@ -20,6 +20,8 @@ import {
   sampleRetargetedClip,
   type RetargetedClip,
   CONTROLLED_BONES,
+  FINGER_BONES,
+  HEAD_CLIP_BONES,
   UPPER_BODY_CLIP_BONES,
   type ControlledBone,
   type Euler3,
@@ -32,11 +34,41 @@ export type { LocomotionState };
 
 export type GestureName = "wave" | "nod" | "shake";
 
-export type AvatarClipState = LocomotionState | "wave" | "thinking";
+export type AvatarClipState =
+  | LocomotionState
+  | "wave"
+  | "thinking"
+  | "nod"
+  | "head_shake"
+  | "listen";
 
-/** Các xương mà lớp này điều khiển (U32: chi, hông, cổ tay, vai và chuỗi thân giữa; giữ neck/head ngoài danh sách). */
+/** Các trạng thái clip đầu/cổ ưu tiên clip thắng hơn look-at của người dùng (K190). */
+export const HEAD_PRIORITY_CLIP_STATES: ReadonlySet<AvatarClipState> = new Set([
+  "nod",
+  "head_shake",
+  "listen",
+]);
+
+const TRANSIENT_CLIP_BONES: ReadonlySet<ControlledBone> = new Set<ControlledBone>([
+  ...HEAD_CLIP_BONES,
+  ...FINGER_BONES,
+]);
+
+const LOWER_BODY_LOCOMOTION_BONES: ReadonlySet<ControlledBone> = new Set<ControlledBone>([
+  "hips",
+  "leftUpperLeg",
+  "rightUpperLeg",
+  "leftLowerLeg",
+  "rightLowerLeg",
+  "leftFoot",
+  "rightFoot",
+]);
+
+/** Các xương mà lớp này điều khiển (K190: 50 xương gồm thân/chi + cổ/đầu + 30 xương ngón tay). */
 export {
   CONTROLLED_BONES,
+  FINGER_BONES,
+  HEAD_CLIP_BONES,
   UPPER_BODY_CLIP_BONES,
   type ControlledBone,
   type Euler3,
@@ -230,13 +262,16 @@ export interface AvatarAnimationApi {
   getBlendspaceWeights?: () => BlendspaceWeights;
   getClipPhaseOffset?: (state: "walk" | "run") => number;
   getThinkingWeight?: () => number;
+  getListeningWeight?: () => number;
   motionWeight?: number;
   stridePhase?: number;
   thinkingWeight?: number;
+  listeningWeight?: number;
   getState: () => LocomotionState;
   playGesture: (name: GestureName) => void;
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
+  setListening?: (active: boolean) => void;
   /** Áp tư thế cho khung hình hiện tại. Gọi từ vòng lặp render. */
   update: (vrm: VRM | null, delta: number) => void;
   /** Đăng ký clip ngoài (Mixamo/VRMA) cho một trạng thái; ghi đè tư thế công thức. */
@@ -244,6 +279,8 @@ export interface AvatarAnimationApi {
   hasClip: (state: AvatarClipState) => boolean;
   /** `true` khi tư thế đang áp có xương thân giữa (`spine`/`chest`/`upperChest`) đến từ clip. */
   isUpperBodyDrivenByClip: () => boolean;
+  /** `true` khi tư thế đang áp có xương cổ/đầu (`neck`/`head`) đến từ clip (vd. nod/head_shake/listen). */
+  isHeadDrivenByClip?: () => boolean;
   /** Ảnh chụp tư thế đang áp — dùng để kiểm thử, không dùng khi chạy thật. */
   debugPose: () => Pose;
   reset: () => void;
@@ -425,6 +462,28 @@ function applyInspection(pose: Pose): Pose {
   };
 }
 
+function stripHeadBones(pose: Pose): Pose {
+  if (!pose.neck && !pose.head) return pose;
+  const next = { ...pose };
+  delete next.neck;
+  delete next.head;
+  return next;
+}
+
+function stripLowerBodyBones(pose: Pose): Pose {
+  const next: Record<string, Euler3 | undefined> = { ...pose };
+  for (const bone of LOWER_BODY_LOCOMOTION_BONES) {
+    delete next[bone];
+  }
+  return next as Pose;
+}
+
+function gestureToClipState(name: GestureName): AvatarClipState {
+  if (name === "wave") return "wave";
+  if (name === "nod") return "nod";
+  return "head_shake";
+}
+
 const GESTURE_SECONDS = 1.6;
 
 function isGroundState(s: LocomotionState): s is "idle" | "walk" | "run" {
@@ -459,9 +518,14 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   let thinking = false;
   let thinkingWeight = 0;
   let thinkingTime = 0;
+  let listening = false;
+  let listeningWeight = 0;
+  let listeningTime = 0;
 
   let lastApplied: Pose = {};
   let upperBodyDrivenByClip = false;
+  let headDrivenByClip = false;
+  const activeTransientBones = new Set<ControlledBone>();
   const clips = new Map<AvatarClipState, RetargetedClip>();
   const footPlantIk = new FootPlantIK();
   let footPlantVrm: VRM | null = null;
@@ -591,6 +655,11 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     thinking = active;
   }
 
+  function setListening(active: boolean) {
+    if (active && !listening) listeningTime = 0;
+    listening = active;
+  }
+
   function registerClip(clipState: AvatarClipState, clip: RetargetedClip) {
     clips.set(clipState, clip);
     if (clipState === "walk") {
@@ -711,7 +780,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const offset = clipState === "walk" ? walkPhaseOffset : runPhaseOffset;
     const syncedTime = ((renderPhase + offset) % 1) * clip.duration;
     return {
-      pose: { ...procedural, ...sampleRetargetedClip(clip, syncedTime, true) },
+      pose: { ...procedural, ...stripHeadBones(sampleRetargetedClip(clip, syncedTime, true)) },
       hipsOffset: sampleClipHipsAtTime(clip, syncedTime, true),
     };
   }
@@ -722,8 +791,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     if (!clip) {
       return { pose: procedural, hipsOffset: ZERO_VEC };
     }
+    // Khi idle: tách neck/head khỏi clip để nhìn theo người dùng (lookAt) luôn thắng (K190).
     return {
-      pose: { ...procedural, ...sampleRetargetedClip(clip, time, true) },
+      pose: { ...procedural, ...stripHeadBones(sampleRetargetedClip(clip, time, true)) },
       hipsOffset: sampleClipHipsAtTime(clip, time, true),
     };
   }
@@ -797,13 +867,21 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
     if (thinking || thinkingWeight > 0) thinkingTime += safeDelta;
 
+    const listeningTarget = listening ? 1 : 0;
+    if (listeningWeight < listeningTarget) {
+      listeningWeight = Math.min(listeningTarget, listeningWeight + safeDelta / CROSSFADE_SECONDS);
+    } else if (listeningWeight > listeningTarget) {
+      listeningWeight = Math.max(listeningTarget, listeningWeight - safeDelta / CROSSFADE_SECONDS);
+    }
+    if (listening || listeningWeight > 0) listeningTime += safeDelta;
+
     const legacySampleForState = (poseState: LocomotionState, time: number): SampledPose => {
       const procedural = basePose(poseState, clock, stridePhase, motionWeight);
       const clip = clips.get(poseState);
       if (!clip) return { pose: procedural, hipsOffset: ZERO_VEC };
       const loop = poseState !== "jump";
       return {
-        pose: { ...procedural, ...sampleRetargetedClip(clip, time, loop) },
+        pose: { ...procedural, ...stripHeadBones(sampleRetargetedClip(clip, time, loop)) },
         hipsOffset: sampleClipHipsAtTime(clip, time, loop, poseState === "jump"),
       };
     };
@@ -874,6 +952,25 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       }
     }
 
+    const isMoving = state === "walk" || state === "run" || state === "jump";
+
+    const listenClip = clips.get("listen");
+    if (listenClip && listeningWeight > 0) {
+      const sampledListen = sampleRetargetedClip(listenClip, listeningTime, true);
+      const listenOverlay = isMoving ? stripLowerBodyBones(sampledListen) : sampledListen;
+      const listenPose = {
+        ...pose,
+        ...listenOverlay,
+      };
+      pose = blendPose(pose, listenPose, listeningWeight);
+      if (!isMoving) {
+        const listenHips = sampleHipsPosition(listenClip, listeningTime, true);
+        if (listenHips) {
+          hipsOffset = lerpVec3(hipsOffset, listenHips, listeningWeight);
+        }
+      }
+    }
+
     if (inspecting) {
       if (thinkingClip && thinkingWeight <= 0) {
         pose = { ...pose, ...sampleRetargetedClip(thinkingClip, clock, true) };
@@ -885,15 +982,19 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
 
     if (gesture) {
       gestureTime += safeDelta;
-      const gestureClip = gesture === "wave" ? clips.get("wave") : undefined;
+      const gestureClip = clips.get(gestureToClipState(gesture));
       const gestureDuration = Math.max(gestureClip?.duration ?? GESTURE_SECONDS, Number.EPSILON);
       const progress = gestureTime / gestureDuration;
       if (progress >= 1) {
         gesture = null;
       } else if (gestureClip) {
-        pose = { ...pose, ...sampleRetargetedClip(gestureClip, gestureTime, false) };
-        const gestureHips = sampleHipsPosition(gestureClip, gestureTime, false);
-        if (gestureHips) hipsOffset = gestureHips;
+        const sampledGesture = sampleRetargetedClip(gestureClip, gestureTime, false);
+        const gestureOverlay = isMoving ? stripLowerBodyBones(sampledGesture) : sampledGesture;
+        pose = { ...pose, ...gestureOverlay };
+        if (!isMoving) {
+          const gestureHips = sampleHipsPosition(gestureClip, gestureTime, false);
+          if (gestureHips) hipsOffset = gestureHips;
+        }
       } else {
         pose = applyGesture(pose, gesture, progress);
       }
@@ -901,18 +1002,33 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
 
     lastApplied = pose;
     upperBodyDrivenByClip = UPPER_BODY_CLIP_BONES.some((bone) => Boolean(pose[bone]));
+    headDrivenByClip = HEAD_CLIP_BONES.some((bone) => Boolean(pose[bone]));
 
     const humanoid = vrm?.humanoid;
     if (!humanoid) return;
 
     for (const bone of CONTROLLED_BONES) {
       const angles = pose[bone];
-      if (!angles) continue;
+      if (!angles) {
+        if (activeTransientBones.has(bone)) {
+          const node = humanoid.getNormalizedBoneNode(bone);
+          if (node) {
+            node.rotation.x = 0;
+            node.rotation.y = 0;
+            node.rotation.z = 0;
+          }
+          activeTransientBones.delete(bone);
+        }
+        continue;
+      }
       const node = humanoid.getNormalizedBoneNode(bone);
       if (!node) continue;
       node.rotation.x = angles[0];
       node.rotation.y = angles[1];
       node.rotation.z = angles[2];
+      if (TRANSIENT_CLIP_BONES.has(bone)) {
+        activeTransientBones.add(bone);
+      }
     }
 
     // Vị trí trọng tâm hông: nếu đang ở chế độ clip (hoặc có hipsOffset từ clip) thì áp hipsOffset lên rest;
@@ -965,11 +1081,16 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     thinking = false;
     thinkingWeight = 0;
     thinkingTime = 0;
+    listening = false;
+    listeningWeight = 0;
+    listeningTime = 0;
     footPlantIk.reset();
     footPlantVrm = null;
     hipsRestPosition = null;
     lastApplied = {};
     upperBodyDrivenByClip = false;
+    headDrivenByClip = false;
+    activeTransientBones.clear();
   }
 
   return {
@@ -986,6 +1107,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     getBlendspaceWeights: () => ({ ...lastBlendWeights }),
     getClipPhaseOffset: (s) => (s === "walk" ? walkPhaseOffset : runPhaseOffset),
     getThinkingWeight: () => thinkingWeight,
+    getListeningWeight: () => listeningWeight,
     get motionWeight() {
       return motionWeight;
     },
@@ -995,14 +1117,19 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     get thinkingWeight() {
       return thinkingWeight;
     },
+    get listeningWeight() {
+      return listeningWeight;
+    },
     getState: () => state,
     playGesture,
     setInspecting: (active) => { inspecting = active; },
     setThinking,
+    setListening,
     update,
     registerClip,
     hasClip: (s) => clips.has(s),
     isUpperBodyDrivenByClip: () => upperBodyDrivenByClip,
+    isHeadDrivenByClip: () => headDrivenByClip,
     debugPose: () => lastApplied,
     reset,
   };
