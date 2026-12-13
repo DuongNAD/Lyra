@@ -1,0 +1,1514 @@
+# Sinh tự động bằng sinh_ngu_phap.py (K105/K106), KHÔNG gõ tay.
+# Lệnh sinh: (cd ~/Documents/project/LIVA-assets/cup-voice/vosk-thu && .venv/bin/python -I sinh_ngu_phap.py) -> ngu_phap_mong_doi.jsonl
+# SHA-256 sinh_ngu_phap.py: 15abf3c45bc724a4de7eb1b300b60d4be11a596fcbefa0f4aefc00717863f265
+{"cau": "mấy giờ rồi", "y": "hoi_gio", "giay": null, "dang": "hoi_gio"}
+{"cau": "bây giờ là mấy giờ", "y": "hoi_gio", "giay": null, "dang": "hoi_gio"}
+{"cau": "bây giờ mấy giờ rồi", "y": "hoi_gio", "giay": null, "dang": "hoi_gio"}
+{"cau": "bây giờ là mấy giờ rồi", "y": "hoi_gio", "giay": null, "dang": "hoi_gio"}
+{"cau": "giờ là mấy giờ", "y": "hoi_gio", "giay": null, "dang": "hoi_gio"}
+{"cau": "hiện tại là mấy giờ", "y": "hoi_gio", "giay": null, "dang": "hoi_gio"}
+{"cau": "xem giờ", "y": "hoi_gio", "giay": null, "dang": "hoi_gio"}
+{"cau": "tăng âm lượng", "y": "tang_am_luong", "giay": null, "dang": "tang"}
+{"cau": "tăng âm lượng lên", "y": "tang_am_luong", "giay": null, "dang": "tang"}
+{"cau": "âm lượng to lên", "y": "tang_am_luong", "giay": null, "dang": "tang"}
+{"cau": "to lên", "y": "tang_am_luong", "giay": null, "dang": "tang"}
+{"cau": "mở to lên", "y": "tang_am_luong", "giay": null, "dang": "tang"}
+{"cau": "tăng tiếng", "y": "tang_am_luong", "giay": null, "dang": "tang"}
+{"cau": "tăng tiếng lên", "y": "tang_am_luong", "giay": null, "dang": "tang"}
+{"cau": "giảm âm lượng", "y": "giam_am_luong", "giay": null, "dang": "giam"}
+{"cau": "giảm âm lượng xuống", "y": "giam_am_luong", "giay": null, "dang": "giam"}
+{"cau": "âm lượng nhỏ lại", "y": "giam_am_luong", "giay": null, "dang": "giam"}
+{"cau": "nhỏ lại", "y": "giam_am_luong", "giay": null, "dang": "giam"}
+{"cau": "nhỏ xuống", "y": "giam_am_luong", "giay": null, "dang": "giam"}
+{"cau": "vặn nhỏ xuống", "y": "giam_am_luong", "giay": null, "dang": "giam"}
+{"cau": "giảm tiếng", "y": "giam_am_luong", "giay": null, "dang": "giam"}
+{"cau": "hẹn giờ một giây", "y": "hen_gio", "giay": 1, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau một giây", "y": "hen_gio", "giay": 1, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ một phút", "y": "hen_gio", "giay": 60, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ một phút rưỡi", "y": "hen_gio", "giay": 90, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau một phút", "y": "hen_gio", "giay": 60, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau một phút rưỡi", "y": "hen_gio", "giay": 90, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ một tiếng", "y": "hen_gio", "giay": 3600, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ một tiếng rưỡi", "y": "hen_gio", "giay": 5400, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau một tiếng", "y": "hen_gio", "giay": 3600, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau một tiếng rưỡi", "y": "hen_gio", "giay": 5400, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai giây", "y": "hen_gio", "giay": 2, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai giây", "y": "hen_gio", "giay": 2, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ hai phút", "y": "hen_gio", "giay": 120, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ hai phút rưỡi", "y": "hen_gio", "giay": 150, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai phút", "y": "hen_gio", "giay": 120, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau hai phút rưỡi", "y": "hen_gio", "giay": 150, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai tiếng", "y": "hen_gio", "giay": 7200, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai tiếng rưỡi", "y": "hen_gio", "giay": 9000, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai tiếng", "y": "hen_gio", "giay": 7200, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau hai tiếng rưỡi", "y": "hen_gio", "giay": 9000, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba giây", "y": "hen_gio", "giay": 3, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba giây", "y": "hen_gio", "giay": 3, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ ba phút", "y": "hen_gio", "giay": 180, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ ba phút rưỡi", "y": "hen_gio", "giay": 210, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba phút", "y": "hen_gio", "giay": 180, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau ba phút rưỡi", "y": "hen_gio", "giay": 210, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba tiếng", "y": "hen_gio", "giay": 10800, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba tiếng rưỡi", "y": "hen_gio", "giay": 12600, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba tiếng", "y": "hen_gio", "giay": 10800, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau ba tiếng rưỡi", "y": "hen_gio", "giay": 12600, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn giây", "y": "hen_gio", "giay": 4, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn giây", "y": "hen_gio", "giay": 4, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ bốn phút", "y": "hen_gio", "giay": 240, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ bốn phút rưỡi", "y": "hen_gio", "giay": 270, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn phút", "y": "hen_gio", "giay": 240, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau bốn phút rưỡi", "y": "hen_gio", "giay": 270, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn tiếng", "y": "hen_gio", "giay": 14400, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn tiếng rưỡi", "y": "hen_gio", "giay": 16200, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn tiếng", "y": "hen_gio", "giay": 14400, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn tiếng rưỡi", "y": "hen_gio", "giay": 16200, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm giây", "y": "hen_gio", "giay": 5, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm giây", "y": "hen_gio", "giay": 5, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ năm phút", "y": "hen_gio", "giay": 300, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ năm phút rưỡi", "y": "hen_gio", "giay": 330, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm phút", "y": "hen_gio", "giay": 300, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau năm phút rưỡi", "y": "hen_gio", "giay": 330, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm tiếng", "y": "hen_gio", "giay": 18000, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm tiếng rưỡi", "y": "hen_gio", "giay": 19800, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm tiếng", "y": "hen_gio", "giay": 18000, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau năm tiếng rưỡi", "y": "hen_gio", "giay": 19800, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu giây", "y": "hen_gio", "giay": 6, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu giây", "y": "hen_gio", "giay": 6, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ sáu phút", "y": "hen_gio", "giay": 360, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ sáu phút rưỡi", "y": "hen_gio", "giay": 390, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu phút", "y": "hen_gio", "giay": 360, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau sáu phút rưỡi", "y": "hen_gio", "giay": 390, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu tiếng", "y": "hen_gio", "giay": 21600, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu tiếng rưỡi", "y": "hen_gio", "giay": 23400, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu tiếng", "y": "hen_gio", "giay": 21600, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu tiếng rưỡi", "y": "hen_gio", "giay": 23400, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy giây", "y": "hen_gio", "giay": 7, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy giây", "y": "hen_gio", "giay": 7, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ bảy phút", "y": "hen_gio", "giay": 420, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ bảy phút rưỡi", "y": "hen_gio", "giay": 450, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy phút", "y": "hen_gio", "giay": 420, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau bảy phút rưỡi", "y": "hen_gio", "giay": 450, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy tiếng", "y": "hen_gio", "giay": 25200, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy tiếng rưỡi", "y": "hen_gio", "giay": 27000, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy tiếng", "y": "hen_gio", "giay": 25200, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy tiếng rưỡi", "y": "hen_gio", "giay": 27000, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám giây", "y": "hen_gio", "giay": 8, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám giây", "y": "hen_gio", "giay": 8, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ tám phút", "y": "hen_gio", "giay": 480, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ tám phút rưỡi", "y": "hen_gio", "giay": 510, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám phút", "y": "hen_gio", "giay": 480, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau tám phút rưỡi", "y": "hen_gio", "giay": 510, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám tiếng", "y": "hen_gio", "giay": 28800, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám tiếng rưỡi", "y": "hen_gio", "giay": 30600, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám tiếng", "y": "hen_gio", "giay": 28800, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau tám tiếng rưỡi", "y": "hen_gio", "giay": 30600, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín giây", "y": "hen_gio", "giay": 9, "dang": "don|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín giây", "y": "hen_gio", "giay": 9, "dang": "don|giây|sau"}
+{"cau": "hẹn giờ chín phút", "y": "hen_gio", "giay": 540, "dang": "don|phút|khong_sau"}
+{"cau": "hẹn giờ chín phút rưỡi", "y": "hen_gio", "giay": 570, "dang": "don|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín phút", "y": "hen_gio", "giay": 540, "dang": "don|phút|sau"}
+{"cau": "hẹn giờ sau chín phút rưỡi", "y": "hen_gio", "giay": 570, "dang": "don|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín tiếng", "y": "hen_gio", "giay": 32400, "dang": "don|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín tiếng rưỡi", "y": "hen_gio", "giay": 34200, "dang": "don|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín tiếng", "y": "hen_gio", "giay": 32400, "dang": "don|tiếng|sau"}
+{"cau": "hẹn giờ sau chín tiếng rưỡi", "y": "hen_gio", "giay": 34200, "dang": "don|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười giây", "y": "hen_gio", "giay": 10, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười giây", "y": "hen_gio", "giay": 10, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười phút", "y": "hen_gio", "giay": 600, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười phút rưỡi", "y": "hen_gio", "giay": 630, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười phút", "y": "hen_gio", "giay": 600, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười phút rưỡi", "y": "hen_gio", "giay": 630, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười tiếng", "y": "hen_gio", "giay": 36000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười tiếng rưỡi", "y": "hen_gio", "giay": 37800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười tiếng", "y": "hen_gio", "giay": 36000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười tiếng rưỡi", "y": "hen_gio", "giay": 37800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ một chục giây", "y": "hen_gio", "giay": 10, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau một chục giây", "y": "hen_gio", "giay": 10, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ một chục phút", "y": "hen_gio", "giay": 600, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ một chục phút rưỡi", "y": "hen_gio", "giay": 630, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau một chục phút", "y": "hen_gio", "giay": 600, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau một chục phút rưỡi", "y": "hen_gio", "giay": 630, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ một chục tiếng", "y": "hen_gio", "giay": 36000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ một chục tiếng rưỡi", "y": "hen_gio", "giay": 37800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau một chục tiếng", "y": "hen_gio", "giay": 36000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau một chục tiếng rưỡi", "y": "hen_gio", "giay": 37800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười một giây", "y": "hen_gio", "giay": 11, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười một giây", "y": "hen_gio", "giay": 11, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười một phút", "y": "hen_gio", "giay": 660, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười một phút rưỡi", "y": "hen_gio", "giay": 690, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười một phút", "y": "hen_gio", "giay": 660, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười một phút rưỡi", "y": "hen_gio", "giay": 690, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười một tiếng", "y": "hen_gio", "giay": 39600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười một tiếng rưỡi", "y": "hen_gio", "giay": 41400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười một tiếng", "y": "hen_gio", "giay": 39600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười một tiếng rưỡi", "y": "hen_gio", "giay": 41400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười hai giây", "y": "hen_gio", "giay": 12, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười hai giây", "y": "hen_gio", "giay": 12, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười hai phút", "y": "hen_gio", "giay": 720, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười hai phút rưỡi", "y": "hen_gio", "giay": 750, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười hai phút", "y": "hen_gio", "giay": 720, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười hai phút rưỡi", "y": "hen_gio", "giay": 750, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười hai tiếng", "y": "hen_gio", "giay": 43200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười hai tiếng rưỡi", "y": "hen_gio", "giay": 45000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười hai tiếng", "y": "hen_gio", "giay": 43200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười hai tiếng rưỡi", "y": "hen_gio", "giay": 45000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười ba giây", "y": "hen_gio", "giay": 13, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười ba giây", "y": "hen_gio", "giay": 13, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười ba phút", "y": "hen_gio", "giay": 780, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười ba phút rưỡi", "y": "hen_gio", "giay": 810, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười ba phút", "y": "hen_gio", "giay": 780, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười ba phút rưỡi", "y": "hen_gio", "giay": 810, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười ba tiếng", "y": "hen_gio", "giay": 46800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười ba tiếng rưỡi", "y": "hen_gio", "giay": 48600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười ba tiếng", "y": "hen_gio", "giay": 46800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười ba tiếng rưỡi", "y": "hen_gio", "giay": 48600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười bốn giây", "y": "hen_gio", "giay": 14, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười bốn giây", "y": "hen_gio", "giay": 14, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười bốn phút", "y": "hen_gio", "giay": 840, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười bốn phút rưỡi", "y": "hen_gio", "giay": 870, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười bốn phút", "y": "hen_gio", "giay": 840, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười bốn phút rưỡi", "y": "hen_gio", "giay": 870, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười bốn tiếng", "y": "hen_gio", "giay": 50400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười bốn tiếng rưỡi", "y": "hen_gio", "giay": 52200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười bốn tiếng", "y": "hen_gio", "giay": 50400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười bốn tiếng rưỡi", "y": "hen_gio", "giay": 52200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười lăm giây", "y": "hen_gio", "giay": 15, "dang": "muoi_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười lăm giây", "y": "hen_gio", "giay": 15, "dang": "muoi_lam|giây|sau"}
+{"cau": "hẹn giờ mười lăm phút", "y": "hen_gio", "giay": 900, "dang": "muoi_lam|phút|khong_sau"}
+{"cau": "hẹn giờ mười lăm phút rưỡi", "y": "hen_gio", "giay": 930, "dang": "muoi_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười lăm phút", "y": "hen_gio", "giay": 900, "dang": "muoi_lam|phút|sau"}
+{"cau": "hẹn giờ sau mười lăm phút rưỡi", "y": "hen_gio", "giay": 930, "dang": "muoi_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười lăm tiếng", "y": "hen_gio", "giay": 54000, "dang": "muoi_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười lăm tiếng rưỡi", "y": "hen_gio", "giay": 55800, "dang": "muoi_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười lăm tiếng", "y": "hen_gio", "giay": 54000, "dang": "muoi_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau mười lăm tiếng rưỡi", "y": "hen_gio", "giay": 55800, "dang": "muoi_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười sáu giây", "y": "hen_gio", "giay": 16, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười sáu giây", "y": "hen_gio", "giay": 16, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười sáu phút", "y": "hen_gio", "giay": 960, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười sáu phút rưỡi", "y": "hen_gio", "giay": 990, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười sáu phút", "y": "hen_gio", "giay": 960, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười sáu phút rưỡi", "y": "hen_gio", "giay": 990, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười sáu tiếng", "y": "hen_gio", "giay": 57600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười sáu tiếng rưỡi", "y": "hen_gio", "giay": 59400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười sáu tiếng", "y": "hen_gio", "giay": 57600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười sáu tiếng rưỡi", "y": "hen_gio", "giay": 59400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười bảy giây", "y": "hen_gio", "giay": 17, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười bảy giây", "y": "hen_gio", "giay": 17, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười bảy phút", "y": "hen_gio", "giay": 1020, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười bảy phút rưỡi", "y": "hen_gio", "giay": 1050, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười bảy phút", "y": "hen_gio", "giay": 1020, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười bảy phút rưỡi", "y": "hen_gio", "giay": 1050, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười bảy tiếng", "y": "hen_gio", "giay": 61200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười bảy tiếng rưỡi", "y": "hen_gio", "giay": 63000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười bảy tiếng", "y": "hen_gio", "giay": 61200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười bảy tiếng rưỡi", "y": "hen_gio", "giay": 63000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười tám giây", "y": "hen_gio", "giay": 18, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười tám giây", "y": "hen_gio", "giay": 18, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười tám phút", "y": "hen_gio", "giay": 1080, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười tám phút rưỡi", "y": "hen_gio", "giay": 1110, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười tám phút", "y": "hen_gio", "giay": 1080, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười tám phút rưỡi", "y": "hen_gio", "giay": 1110, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười tám tiếng", "y": "hen_gio", "giay": 64800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười tám tiếng rưỡi", "y": "hen_gio", "giay": 66600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười tám tiếng", "y": "hen_gio", "giay": 64800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười tám tiếng rưỡi", "y": "hen_gio", "giay": 66600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ mười chín giây", "y": "hen_gio", "giay": 19, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau mười chín giây", "y": "hen_gio", "giay": 19, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ mười chín phút", "y": "hen_gio", "giay": 1140, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ mười chín phút rưỡi", "y": "hen_gio", "giay": 1170, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười chín phút", "y": "hen_gio", "giay": 1140, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau mười chín phút rưỡi", "y": "hen_gio", "giay": 1170, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ mười chín tiếng", "y": "hen_gio", "giay": 68400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ mười chín tiếng rưỡi", "y": "hen_gio", "giay": 70200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau mười chín tiếng", "y": "hen_gio", "giay": 68400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau mười chín tiếng rưỡi", "y": "hen_gio", "giay": 70200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi giây", "y": "hen_gio", "giay": 20, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi giây", "y": "hen_gio", "giay": 20, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ hai mươi phút", "y": "hen_gio", "giay": 1200, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi phút rưỡi", "y": "hen_gio", "giay": 1230, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi phút", "y": "hen_gio", "giay": 1200, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi phút rưỡi", "y": "hen_gio", "giay": 1230, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi tiếng", "y": "hen_gio", "giay": 72000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi tiếng rưỡi", "y": "hen_gio", "giay": 73800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi tiếng", "y": "hen_gio", "giay": 72000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi tiếng rưỡi", "y": "hen_gio", "giay": 73800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai chục giây", "y": "hen_gio", "giay": 20, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai chục giây", "y": "hen_gio", "giay": 20, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ hai chục phút", "y": "hen_gio", "giay": 1200, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ hai chục phút rưỡi", "y": "hen_gio", "giay": 1230, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai chục phút", "y": "hen_gio", "giay": 1200, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau hai chục phút rưỡi", "y": "hen_gio", "giay": 1230, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai chục tiếng", "y": "hen_gio", "giay": 72000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai chục tiếng rưỡi", "y": "hen_gio", "giay": 73800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai chục tiếng", "y": "hen_gio", "giay": 72000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau hai chục tiếng rưỡi", "y": "hen_gio", "giay": 73800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi mốt giây", "y": "hen_gio", "giay": 21, "dang": "mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi mốt giây", "y": "hen_gio", "giay": 21, "dang": "mot|giây|sau"}
+{"cau": "hẹn giờ hai mươi mốt phút", "y": "hen_gio", "giay": 1260, "dang": "mot|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi mốt phút rưỡi", "y": "hen_gio", "giay": 1290, "dang": "mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi mốt phút", "y": "hen_gio", "giay": 1260, "dang": "mot|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi mốt phút rưỡi", "y": "hen_gio", "giay": 1290, "dang": "mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi mốt tiếng", "y": "hen_gio", "giay": 75600, "dang": "mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 77400, "dang": "mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi mốt tiếng", "y": "hen_gio", "giay": 75600, "dang": "mot|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 77400, "dang": "mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mốt giây", "y": "hen_gio", "giay": 21, "dang": "gon_mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mốt giây", "y": "hen_gio", "giay": 21, "dang": "gon_mot|giây|sau"}
+{"cau": "hẹn giờ hai mốt phút", "y": "hen_gio", "giay": 1260, "dang": "gon_mot|phút|khong_sau"}
+{"cau": "hẹn giờ hai mốt phút rưỡi", "y": "hen_gio", "giay": 1290, "dang": "gon_mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mốt phút", "y": "hen_gio", "giay": 1260, "dang": "gon_mot|phút|sau"}
+{"cau": "hẹn giờ sau hai mốt phút rưỡi", "y": "hen_gio", "giay": 1290, "dang": "gon_mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mốt tiếng", "y": "hen_gio", "giay": 75600, "dang": "gon_mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mốt tiếng rưỡi", "y": "hen_gio", "giay": 77400, "dang": "gon_mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mốt tiếng", "y": "hen_gio", "giay": 75600, "dang": "gon_mot|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mốt tiếng rưỡi", "y": "hen_gio", "giay": 77400, "dang": "gon_mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm mốt giây", "y": "hen_gio", "giay": 21, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm mốt giây", "y": "hen_gio", "giay": 21, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm mốt phút", "y": "hen_gio", "giay": 1260, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm mốt phút rưỡi", "y": "hen_gio", "giay": 1290, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm mốt phút", "y": "hen_gio", "giay": 1260, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm mốt phút rưỡi", "y": "hen_gio", "giay": 1290, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm mốt tiếng", "y": "hen_gio", "giay": 75600, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm mốt tiếng rưỡi", "y": "hen_gio", "giay": 77400, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm mốt tiếng", "y": "hen_gio", "giay": 75600, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm mốt tiếng rưỡi", "y": "hen_gio", "giay": 77400, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi hai giây", "y": "hen_gio", "giay": 22, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi hai giây", "y": "hen_gio", "giay": 22, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ hai mươi hai phút", "y": "hen_gio", "giay": 1320, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi hai phút rưỡi", "y": "hen_gio", "giay": 1350, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi hai phút", "y": "hen_gio", "giay": 1320, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi hai phút rưỡi", "y": "hen_gio", "giay": 1350, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi hai tiếng", "y": "hen_gio", "giay": 79200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 81000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi hai tiếng", "y": "hen_gio", "giay": 79200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 81000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm hai giây", "y": "hen_gio", "giay": 22, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm hai giây", "y": "hen_gio", "giay": 22, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm hai phút", "y": "hen_gio", "giay": 1320, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm hai phút rưỡi", "y": "hen_gio", "giay": 1350, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm hai phút", "y": "hen_gio", "giay": 1320, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm hai phút rưỡi", "y": "hen_gio", "giay": 1350, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm hai tiếng", "y": "hen_gio", "giay": 79200, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm hai tiếng rưỡi", "y": "hen_gio", "giay": 81000, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm hai tiếng", "y": "hen_gio", "giay": 79200, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm hai tiếng rưỡi", "y": "hen_gio", "giay": 81000, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi ba giây", "y": "hen_gio", "giay": 23, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi ba giây", "y": "hen_gio", "giay": 23, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ hai mươi ba phút", "y": "hen_gio", "giay": 1380, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi ba phút rưỡi", "y": "hen_gio", "giay": 1410, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi ba phút", "y": "hen_gio", "giay": 1380, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi ba phút rưỡi", "y": "hen_gio", "giay": 1410, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi ba tiếng", "y": "hen_gio", "giay": 82800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 84600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi ba tiếng", "y": "hen_gio", "giay": 82800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 84600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm ba giây", "y": "hen_gio", "giay": 23, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm ba giây", "y": "hen_gio", "giay": 23, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm ba phút", "y": "hen_gio", "giay": 1380, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm ba phút rưỡi", "y": "hen_gio", "giay": 1410, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm ba phút", "y": "hen_gio", "giay": 1380, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm ba phút rưỡi", "y": "hen_gio", "giay": 1410, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm ba tiếng", "y": "hen_gio", "giay": 82800, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm ba tiếng rưỡi", "y": "hen_gio", "giay": 84600, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm ba tiếng", "y": "hen_gio", "giay": 82800, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm ba tiếng rưỡi", "y": "hen_gio", "giay": 84600, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi bốn giây", "y": "hen_gio", "giay": 24, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi bốn giây", "y": "hen_gio", "giay": 24, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ hai mươi bốn phút", "y": "hen_gio", "giay": 1440, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi bốn phút rưỡi", "y": "hen_gio", "giay": 1470, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi bốn phút", "y": "hen_gio", "giay": 1440, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi bốn phút rưỡi", "y": "hen_gio", "giay": 1470, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi bốn tiếng", "y": "hen_gio", "giay": 86400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 88200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi bốn tiếng", "y": "hen_gio", "giay": 86400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 88200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi tư giây", "y": "hen_gio", "giay": 24, "dang": "tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi tư giây", "y": "hen_gio", "giay": 24, "dang": "tu|giây|sau"}
+{"cau": "hẹn giờ hai mươi tư phút", "y": "hen_gio", "giay": 1440, "dang": "tu|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi tư phút rưỡi", "y": "hen_gio", "giay": 1470, "dang": "tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi tư phút", "y": "hen_gio", "giay": 1440, "dang": "tu|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi tư phút rưỡi", "y": "hen_gio", "giay": 1470, "dang": "tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi tư tiếng", "y": "hen_gio", "giay": 86400, "dang": "tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 88200, "dang": "tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi tư tiếng", "y": "hen_gio", "giay": 86400, "dang": "tu|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 88200, "dang": "tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai tư giây", "y": "hen_gio", "giay": 24, "dang": "gon_tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai tư giây", "y": "hen_gio", "giay": 24, "dang": "gon_tu|giây|sau"}
+{"cau": "hẹn giờ hai tư phút", "y": "hen_gio", "giay": 1440, "dang": "gon_tu|phút|khong_sau"}
+{"cau": "hẹn giờ hai tư phút rưỡi", "y": "hen_gio", "giay": 1470, "dang": "gon_tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai tư phút", "y": "hen_gio", "giay": 1440, "dang": "gon_tu|phút|sau"}
+{"cau": "hẹn giờ sau hai tư phút rưỡi", "y": "hen_gio", "giay": 1470, "dang": "gon_tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai tư tiếng", "y": "hen_gio", "giay": 86400, "dang": "gon_tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai tư tiếng rưỡi", "y": "hen_gio", "giay": 88200, "dang": "gon_tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai tư tiếng", "y": "hen_gio", "giay": 86400, "dang": "gon_tu|tiếng|sau"}
+{"cau": "hẹn giờ sau hai tư tiếng rưỡi", "y": "hen_gio", "giay": 88200, "dang": "gon_tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm tư giây", "y": "hen_gio", "giay": 24, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm tư giây", "y": "hen_gio", "giay": 24, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm tư phút", "y": "hen_gio", "giay": 1440, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm tư phút rưỡi", "y": "hen_gio", "giay": 1470, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm tư phút", "y": "hen_gio", "giay": 1440, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm tư phút rưỡi", "y": "hen_gio", "giay": 1470, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm tư tiếng", "y": "hen_gio", "giay": 86400, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm tư tiếng rưỡi", "y": "hen_gio", "giay": 88200, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm tư tiếng", "y": "hen_gio", "giay": 86400, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm tư tiếng rưỡi", "y": "hen_gio", "giay": 88200, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi lăm giây", "y": "hen_gio", "giay": 25, "dang": "lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi lăm giây", "y": "hen_gio", "giay": 25, "dang": "lam|giây|sau"}
+{"cau": "hẹn giờ hai mươi lăm phút", "y": "hen_gio", "giay": 1500, "dang": "lam|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi lăm phút rưỡi", "y": "hen_gio", "giay": 1530, "dang": "lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi lăm phút", "y": "hen_gio", "giay": 1500, "dang": "lam|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi lăm phút rưỡi", "y": "hen_gio", "giay": 1530, "dang": "lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi lăm tiếng", "y": "hen_gio", "giay": 90000, "dang": "lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 91800, "dang": "lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi lăm tiếng", "y": "hen_gio", "giay": 90000, "dang": "lam|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 91800, "dang": "lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai lăm giây", "y": "hen_gio", "giay": 25, "dang": "gon_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai lăm giây", "y": "hen_gio", "giay": 25, "dang": "gon_lam|giây|sau"}
+{"cau": "hẹn giờ hai lăm phút", "y": "hen_gio", "giay": 1500, "dang": "gon_lam|phút|khong_sau"}
+{"cau": "hẹn giờ hai lăm phút rưỡi", "y": "hen_gio", "giay": 1530, "dang": "gon_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai lăm phút", "y": "hen_gio", "giay": 1500, "dang": "gon_lam|phút|sau"}
+{"cau": "hẹn giờ sau hai lăm phút rưỡi", "y": "hen_gio", "giay": 1530, "dang": "gon_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai lăm tiếng", "y": "hen_gio", "giay": 90000, "dang": "gon_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai lăm tiếng rưỡi", "y": "hen_gio", "giay": 91800, "dang": "gon_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai lăm tiếng", "y": "hen_gio", "giay": 90000, "dang": "gon_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau hai lăm tiếng rưỡi", "y": "hen_gio", "giay": 91800, "dang": "gon_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm lăm giây", "y": "hen_gio", "giay": 25, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm lăm giây", "y": "hen_gio", "giay": 25, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm lăm phút", "y": "hen_gio", "giay": 1500, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm lăm phút rưỡi", "y": "hen_gio", "giay": 1530, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm lăm phút", "y": "hen_gio", "giay": 1500, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm lăm phút rưỡi", "y": "hen_gio", "giay": 1530, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm lăm tiếng", "y": "hen_gio", "giay": 90000, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm lăm tiếng rưỡi", "y": "hen_gio", "giay": 91800, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm lăm tiếng", "y": "hen_gio", "giay": 90000, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm lăm tiếng rưỡi", "y": "hen_gio", "giay": 91800, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi sáu giây", "y": "hen_gio", "giay": 26, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi sáu giây", "y": "hen_gio", "giay": 26, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ hai mươi sáu phút", "y": "hen_gio", "giay": 1560, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi sáu phút rưỡi", "y": "hen_gio", "giay": 1590, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi sáu phút", "y": "hen_gio", "giay": 1560, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi sáu phút rưỡi", "y": "hen_gio", "giay": 1590, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi sáu tiếng", "y": "hen_gio", "giay": 93600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 95400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi sáu tiếng", "y": "hen_gio", "giay": 93600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 95400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm sáu giây", "y": "hen_gio", "giay": 26, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm sáu giây", "y": "hen_gio", "giay": 26, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm sáu phút", "y": "hen_gio", "giay": 1560, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm sáu phút rưỡi", "y": "hen_gio", "giay": 1590, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm sáu phút", "y": "hen_gio", "giay": 1560, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm sáu phút rưỡi", "y": "hen_gio", "giay": 1590, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm sáu tiếng", "y": "hen_gio", "giay": 93600, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm sáu tiếng rưỡi", "y": "hen_gio", "giay": 95400, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm sáu tiếng", "y": "hen_gio", "giay": 93600, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm sáu tiếng rưỡi", "y": "hen_gio", "giay": 95400, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi bảy giây", "y": "hen_gio", "giay": 27, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi bảy giây", "y": "hen_gio", "giay": 27, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ hai mươi bảy phút", "y": "hen_gio", "giay": 1620, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi bảy phút rưỡi", "y": "hen_gio", "giay": 1650, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi bảy phút", "y": "hen_gio", "giay": 1620, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi bảy phút rưỡi", "y": "hen_gio", "giay": 1650, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi bảy tiếng", "y": "hen_gio", "giay": 97200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 99000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi bảy tiếng", "y": "hen_gio", "giay": 97200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 99000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm bảy giây", "y": "hen_gio", "giay": 27, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm bảy giây", "y": "hen_gio", "giay": 27, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm bảy phút", "y": "hen_gio", "giay": 1620, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm bảy phút rưỡi", "y": "hen_gio", "giay": 1650, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm bảy phút", "y": "hen_gio", "giay": 1620, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm bảy phút rưỡi", "y": "hen_gio", "giay": 1650, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm bảy tiếng", "y": "hen_gio", "giay": 97200, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm bảy tiếng rưỡi", "y": "hen_gio", "giay": 99000, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm bảy tiếng", "y": "hen_gio", "giay": 97200, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm bảy tiếng rưỡi", "y": "hen_gio", "giay": 99000, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi tám giây", "y": "hen_gio", "giay": 28, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi tám giây", "y": "hen_gio", "giay": 28, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ hai mươi tám phút", "y": "hen_gio", "giay": 1680, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi tám phút rưỡi", "y": "hen_gio", "giay": 1710, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi tám phút", "y": "hen_gio", "giay": 1680, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi tám phút rưỡi", "y": "hen_gio", "giay": 1710, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi tám tiếng", "y": "hen_gio", "giay": 100800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 102600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi tám tiếng", "y": "hen_gio", "giay": 100800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 102600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm tám giây", "y": "hen_gio", "giay": 28, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm tám giây", "y": "hen_gio", "giay": 28, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm tám phút", "y": "hen_gio", "giay": 1680, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm tám phút rưỡi", "y": "hen_gio", "giay": 1710, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm tám phút", "y": "hen_gio", "giay": 1680, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm tám phút rưỡi", "y": "hen_gio", "giay": 1710, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm tám tiếng", "y": "hen_gio", "giay": 100800, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm tám tiếng rưỡi", "y": "hen_gio", "giay": 102600, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm tám tiếng", "y": "hen_gio", "giay": 100800, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm tám tiếng rưỡi", "y": "hen_gio", "giay": 102600, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi chín giây", "y": "hen_gio", "giay": 29, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi chín giây", "y": "hen_gio", "giay": 29, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ hai mươi chín phút", "y": "hen_gio", "giay": 1740, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ hai mươi chín phút rưỡi", "y": "hen_gio", "giay": 1770, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi chín phút", "y": "hen_gio", "giay": 1740, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau hai mươi chín phút rưỡi", "y": "hen_gio", "giay": 1770, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ hai mươi chín tiếng", "y": "hen_gio", "giay": 104400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ hai mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 106200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hai mươi chín tiếng", "y": "hen_gio", "giay": 104400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau hai mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 106200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ hăm chín giây", "y": "hen_gio", "giay": 29, "dang": "ham|giây|khong_sau"}
+{"cau": "hẹn giờ sau hăm chín giây", "y": "hen_gio", "giay": 29, "dang": "ham|giây|sau"}
+{"cau": "hẹn giờ hăm chín phút", "y": "hen_gio", "giay": 1740, "dang": "ham|phút|khong_sau"}
+{"cau": "hẹn giờ hăm chín phút rưỡi", "y": "hen_gio", "giay": 1770, "dang": "ham|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm chín phút", "y": "hen_gio", "giay": 1740, "dang": "ham|phút|sau"}
+{"cau": "hẹn giờ sau hăm chín phút rưỡi", "y": "hen_gio", "giay": 1770, "dang": "ham|phút_ruoi|sau"}
+{"cau": "hẹn giờ hăm chín tiếng", "y": "hen_gio", "giay": 104400, "dang": "ham|tiếng|khong_sau"}
+{"cau": "hẹn giờ hăm chín tiếng rưỡi", "y": "hen_gio", "giay": 106200, "dang": "ham|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau hăm chín tiếng", "y": "hen_gio", "giay": 104400, "dang": "ham|tiếng|sau"}
+{"cau": "hẹn giờ sau hăm chín tiếng rưỡi", "y": "hen_gio", "giay": 106200, "dang": "ham|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi giây", "y": "hen_gio", "giay": 30, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi giây", "y": "hen_gio", "giay": 30, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ ba mươi phút", "y": "hen_gio", "giay": 1800, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi phút rưỡi", "y": "hen_gio", "giay": 1830, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi phút", "y": "hen_gio", "giay": 1800, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi phút rưỡi", "y": "hen_gio", "giay": 1830, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi tiếng", "y": "hen_gio", "giay": 108000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi tiếng rưỡi", "y": "hen_gio", "giay": 109800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi tiếng", "y": "hen_gio", "giay": 108000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi tiếng rưỡi", "y": "hen_gio", "giay": 109800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba chục giây", "y": "hen_gio", "giay": 30, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba chục giây", "y": "hen_gio", "giay": 30, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ ba chục phút", "y": "hen_gio", "giay": 1800, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ ba chục phút rưỡi", "y": "hen_gio", "giay": 1830, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba chục phút", "y": "hen_gio", "giay": 1800, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau ba chục phút rưỡi", "y": "hen_gio", "giay": 1830, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba chục tiếng", "y": "hen_gio", "giay": 108000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba chục tiếng rưỡi", "y": "hen_gio", "giay": 109800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba chục tiếng", "y": "hen_gio", "giay": 108000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau ba chục tiếng rưỡi", "y": "hen_gio", "giay": 109800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi mốt giây", "y": "hen_gio", "giay": 31, "dang": "mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi mốt giây", "y": "hen_gio", "giay": 31, "dang": "mot|giây|sau"}
+{"cau": "hẹn giờ ba mươi mốt phút", "y": "hen_gio", "giay": 1860, "dang": "mot|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi mốt phút rưỡi", "y": "hen_gio", "giay": 1890, "dang": "mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi mốt phút", "y": "hen_gio", "giay": 1860, "dang": "mot|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi mốt phút rưỡi", "y": "hen_gio", "giay": 1890, "dang": "mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi mốt tiếng", "y": "hen_gio", "giay": 111600, "dang": "mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 113400, "dang": "mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi mốt tiếng", "y": "hen_gio", "giay": 111600, "dang": "mot|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 113400, "dang": "mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mốt giây", "y": "hen_gio", "giay": 31, "dang": "gon_mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mốt giây", "y": "hen_gio", "giay": 31, "dang": "gon_mot|giây|sau"}
+{"cau": "hẹn giờ ba mốt phút", "y": "hen_gio", "giay": 1860, "dang": "gon_mot|phút|khong_sau"}
+{"cau": "hẹn giờ ba mốt phút rưỡi", "y": "hen_gio", "giay": 1890, "dang": "gon_mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mốt phút", "y": "hen_gio", "giay": 1860, "dang": "gon_mot|phút|sau"}
+{"cau": "hẹn giờ sau ba mốt phút rưỡi", "y": "hen_gio", "giay": 1890, "dang": "gon_mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mốt tiếng", "y": "hen_gio", "giay": 111600, "dang": "gon_mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mốt tiếng rưỡi", "y": "hen_gio", "giay": 113400, "dang": "gon_mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mốt tiếng", "y": "hen_gio", "giay": 111600, "dang": "gon_mot|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mốt tiếng rưỡi", "y": "hen_gio", "giay": 113400, "dang": "gon_mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi hai giây", "y": "hen_gio", "giay": 32, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi hai giây", "y": "hen_gio", "giay": 32, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ ba mươi hai phút", "y": "hen_gio", "giay": 1920, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi hai phút rưỡi", "y": "hen_gio", "giay": 1950, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi hai phút", "y": "hen_gio", "giay": 1920, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi hai phút rưỡi", "y": "hen_gio", "giay": 1950, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi hai tiếng", "y": "hen_gio", "giay": 115200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 117000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi hai tiếng", "y": "hen_gio", "giay": 115200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 117000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi ba giây", "y": "hen_gio", "giay": 33, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi ba giây", "y": "hen_gio", "giay": 33, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ ba mươi ba phút", "y": "hen_gio", "giay": 1980, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi ba phút rưỡi", "y": "hen_gio", "giay": 2010, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi ba phút", "y": "hen_gio", "giay": 1980, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi ba phút rưỡi", "y": "hen_gio", "giay": 2010, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi ba tiếng", "y": "hen_gio", "giay": 118800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 120600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi ba tiếng", "y": "hen_gio", "giay": 118800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 120600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi bốn giây", "y": "hen_gio", "giay": 34, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi bốn giây", "y": "hen_gio", "giay": 34, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ ba mươi bốn phút", "y": "hen_gio", "giay": 2040, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi bốn phút rưỡi", "y": "hen_gio", "giay": 2070, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi bốn phút", "y": "hen_gio", "giay": 2040, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi bốn phút rưỡi", "y": "hen_gio", "giay": 2070, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi bốn tiếng", "y": "hen_gio", "giay": 122400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 124200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi bốn tiếng", "y": "hen_gio", "giay": 122400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 124200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi tư giây", "y": "hen_gio", "giay": 34, "dang": "tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi tư giây", "y": "hen_gio", "giay": 34, "dang": "tu|giây|sau"}
+{"cau": "hẹn giờ ba mươi tư phút", "y": "hen_gio", "giay": 2040, "dang": "tu|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi tư phút rưỡi", "y": "hen_gio", "giay": 2070, "dang": "tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi tư phút", "y": "hen_gio", "giay": 2040, "dang": "tu|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi tư phút rưỡi", "y": "hen_gio", "giay": 2070, "dang": "tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi tư tiếng", "y": "hen_gio", "giay": 122400, "dang": "tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 124200, "dang": "tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi tư tiếng", "y": "hen_gio", "giay": 122400, "dang": "tu|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 124200, "dang": "tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba tư giây", "y": "hen_gio", "giay": 34, "dang": "gon_tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba tư giây", "y": "hen_gio", "giay": 34, "dang": "gon_tu|giây|sau"}
+{"cau": "hẹn giờ ba tư phút", "y": "hen_gio", "giay": 2040, "dang": "gon_tu|phút|khong_sau"}
+{"cau": "hẹn giờ ba tư phút rưỡi", "y": "hen_gio", "giay": 2070, "dang": "gon_tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba tư phút", "y": "hen_gio", "giay": 2040, "dang": "gon_tu|phút|sau"}
+{"cau": "hẹn giờ sau ba tư phút rưỡi", "y": "hen_gio", "giay": 2070, "dang": "gon_tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba tư tiếng", "y": "hen_gio", "giay": 122400, "dang": "gon_tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba tư tiếng rưỡi", "y": "hen_gio", "giay": 124200, "dang": "gon_tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba tư tiếng", "y": "hen_gio", "giay": 122400, "dang": "gon_tu|tiếng|sau"}
+{"cau": "hẹn giờ sau ba tư tiếng rưỡi", "y": "hen_gio", "giay": 124200, "dang": "gon_tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi lăm giây", "y": "hen_gio", "giay": 35, "dang": "lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi lăm giây", "y": "hen_gio", "giay": 35, "dang": "lam|giây|sau"}
+{"cau": "hẹn giờ ba mươi lăm phút", "y": "hen_gio", "giay": 2100, "dang": "lam|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi lăm phút rưỡi", "y": "hen_gio", "giay": 2130, "dang": "lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi lăm phút", "y": "hen_gio", "giay": 2100, "dang": "lam|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi lăm phút rưỡi", "y": "hen_gio", "giay": 2130, "dang": "lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi lăm tiếng", "y": "hen_gio", "giay": 126000, "dang": "lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 127800, "dang": "lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi lăm tiếng", "y": "hen_gio", "giay": 126000, "dang": "lam|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 127800, "dang": "lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba lăm giây", "y": "hen_gio", "giay": 35, "dang": "gon_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba lăm giây", "y": "hen_gio", "giay": 35, "dang": "gon_lam|giây|sau"}
+{"cau": "hẹn giờ ba lăm phút", "y": "hen_gio", "giay": 2100, "dang": "gon_lam|phút|khong_sau"}
+{"cau": "hẹn giờ ba lăm phút rưỡi", "y": "hen_gio", "giay": 2130, "dang": "gon_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba lăm phút", "y": "hen_gio", "giay": 2100, "dang": "gon_lam|phút|sau"}
+{"cau": "hẹn giờ sau ba lăm phút rưỡi", "y": "hen_gio", "giay": 2130, "dang": "gon_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba lăm tiếng", "y": "hen_gio", "giay": 126000, "dang": "gon_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba lăm tiếng rưỡi", "y": "hen_gio", "giay": 127800, "dang": "gon_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba lăm tiếng", "y": "hen_gio", "giay": 126000, "dang": "gon_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau ba lăm tiếng rưỡi", "y": "hen_gio", "giay": 127800, "dang": "gon_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi sáu giây", "y": "hen_gio", "giay": 36, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi sáu giây", "y": "hen_gio", "giay": 36, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ ba mươi sáu phút", "y": "hen_gio", "giay": 2160, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi sáu phút rưỡi", "y": "hen_gio", "giay": 2190, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi sáu phút", "y": "hen_gio", "giay": 2160, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi sáu phút rưỡi", "y": "hen_gio", "giay": 2190, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi sáu tiếng", "y": "hen_gio", "giay": 129600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 131400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi sáu tiếng", "y": "hen_gio", "giay": 129600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 131400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi bảy giây", "y": "hen_gio", "giay": 37, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi bảy giây", "y": "hen_gio", "giay": 37, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ ba mươi bảy phút", "y": "hen_gio", "giay": 2220, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi bảy phút rưỡi", "y": "hen_gio", "giay": 2250, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi bảy phút", "y": "hen_gio", "giay": 2220, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi bảy phút rưỡi", "y": "hen_gio", "giay": 2250, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi bảy tiếng", "y": "hen_gio", "giay": 133200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 135000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi bảy tiếng", "y": "hen_gio", "giay": 133200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 135000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi tám giây", "y": "hen_gio", "giay": 38, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi tám giây", "y": "hen_gio", "giay": 38, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ ba mươi tám phút", "y": "hen_gio", "giay": 2280, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi tám phút rưỡi", "y": "hen_gio", "giay": 2310, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi tám phút", "y": "hen_gio", "giay": 2280, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi tám phút rưỡi", "y": "hen_gio", "giay": 2310, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi tám tiếng", "y": "hen_gio", "giay": 136800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 138600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi tám tiếng", "y": "hen_gio", "giay": 136800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 138600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi chín giây", "y": "hen_gio", "giay": 39, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi chín giây", "y": "hen_gio", "giay": 39, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ ba mươi chín phút", "y": "hen_gio", "giay": 2340, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ ba mươi chín phút rưỡi", "y": "hen_gio", "giay": 2370, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi chín phút", "y": "hen_gio", "giay": 2340, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau ba mươi chín phút rưỡi", "y": "hen_gio", "giay": 2370, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ ba mươi chín tiếng", "y": "hen_gio", "giay": 140400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ ba mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 142200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau ba mươi chín tiếng", "y": "hen_gio", "giay": 140400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau ba mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 142200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi giây", "y": "hen_gio", "giay": 40, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi giây", "y": "hen_gio", "giay": 40, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bốn mươi phút", "y": "hen_gio", "giay": 2400, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi phút rưỡi", "y": "hen_gio", "giay": 2430, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi phút", "y": "hen_gio", "giay": 2400, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi phút rưỡi", "y": "hen_gio", "giay": 2430, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi tiếng", "y": "hen_gio", "giay": 144000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi tiếng rưỡi", "y": "hen_gio", "giay": 145800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi tiếng", "y": "hen_gio", "giay": 144000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi tiếng rưỡi", "y": "hen_gio", "giay": 145800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn chục giây", "y": "hen_gio", "giay": 40, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn chục giây", "y": "hen_gio", "giay": 40, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ bốn chục phút", "y": "hen_gio", "giay": 2400, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ bốn chục phút rưỡi", "y": "hen_gio", "giay": 2430, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn chục phút", "y": "hen_gio", "giay": 2400, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau bốn chục phút rưỡi", "y": "hen_gio", "giay": 2430, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn chục tiếng", "y": "hen_gio", "giay": 144000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn chục tiếng rưỡi", "y": "hen_gio", "giay": 145800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn chục tiếng", "y": "hen_gio", "giay": 144000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn chục tiếng rưỡi", "y": "hen_gio", "giay": 145800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi mốt giây", "y": "hen_gio", "giay": 41, "dang": "mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi mốt giây", "y": "hen_gio", "giay": 41, "dang": "mot|giây|sau"}
+{"cau": "hẹn giờ bốn mươi mốt phút", "y": "hen_gio", "giay": 2460, "dang": "mot|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi mốt phút rưỡi", "y": "hen_gio", "giay": 2490, "dang": "mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi mốt phút", "y": "hen_gio", "giay": 2460, "dang": "mot|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi mốt phút rưỡi", "y": "hen_gio", "giay": 2490, "dang": "mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi mốt tiếng", "y": "hen_gio", "giay": 147600, "dang": "mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 149400, "dang": "mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi mốt tiếng", "y": "hen_gio", "giay": 147600, "dang": "mot|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 149400, "dang": "mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mốt giây", "y": "hen_gio", "giay": 41, "dang": "gon_mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mốt giây", "y": "hen_gio", "giay": 41, "dang": "gon_mot|giây|sau"}
+{"cau": "hẹn giờ bốn mốt phút", "y": "hen_gio", "giay": 2460, "dang": "gon_mot|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mốt phút rưỡi", "y": "hen_gio", "giay": 2490, "dang": "gon_mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mốt phút", "y": "hen_gio", "giay": 2460, "dang": "gon_mot|phút|sau"}
+{"cau": "hẹn giờ sau bốn mốt phút rưỡi", "y": "hen_gio", "giay": 2490, "dang": "gon_mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mốt tiếng", "y": "hen_gio", "giay": 147600, "dang": "gon_mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mốt tiếng rưỡi", "y": "hen_gio", "giay": 149400, "dang": "gon_mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mốt tiếng", "y": "hen_gio", "giay": 147600, "dang": "gon_mot|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mốt tiếng rưỡi", "y": "hen_gio", "giay": 149400, "dang": "gon_mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi hai giây", "y": "hen_gio", "giay": 42, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi hai giây", "y": "hen_gio", "giay": 42, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bốn mươi hai phút", "y": "hen_gio", "giay": 2520, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi hai phút rưỡi", "y": "hen_gio", "giay": 2550, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi hai phút", "y": "hen_gio", "giay": 2520, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi hai phút rưỡi", "y": "hen_gio", "giay": 2550, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi hai tiếng", "y": "hen_gio", "giay": 151200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 153000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi hai tiếng", "y": "hen_gio", "giay": 151200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 153000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi ba giây", "y": "hen_gio", "giay": 43, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi ba giây", "y": "hen_gio", "giay": 43, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bốn mươi ba phút", "y": "hen_gio", "giay": 2580, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi ba phút rưỡi", "y": "hen_gio", "giay": 2610, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi ba phút", "y": "hen_gio", "giay": 2580, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi ba phút rưỡi", "y": "hen_gio", "giay": 2610, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi ba tiếng", "y": "hen_gio", "giay": 154800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 156600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi ba tiếng", "y": "hen_gio", "giay": 154800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 156600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi bốn giây", "y": "hen_gio", "giay": 44, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi bốn giây", "y": "hen_gio", "giay": 44, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bốn mươi bốn phút", "y": "hen_gio", "giay": 2640, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi bốn phút rưỡi", "y": "hen_gio", "giay": 2670, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi bốn phút", "y": "hen_gio", "giay": 2640, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi bốn phút rưỡi", "y": "hen_gio", "giay": 2670, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi bốn tiếng", "y": "hen_gio", "giay": 158400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 160200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi bốn tiếng", "y": "hen_gio", "giay": 158400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 160200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi tư giây", "y": "hen_gio", "giay": 44, "dang": "tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi tư giây", "y": "hen_gio", "giay": 44, "dang": "tu|giây|sau"}
+{"cau": "hẹn giờ bốn mươi tư phút", "y": "hen_gio", "giay": 2640, "dang": "tu|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi tư phút rưỡi", "y": "hen_gio", "giay": 2670, "dang": "tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi tư phút", "y": "hen_gio", "giay": 2640, "dang": "tu|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi tư phút rưỡi", "y": "hen_gio", "giay": 2670, "dang": "tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi tư tiếng", "y": "hen_gio", "giay": 158400, "dang": "tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 160200, "dang": "tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi tư tiếng", "y": "hen_gio", "giay": 158400, "dang": "tu|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 160200, "dang": "tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn tư giây", "y": "hen_gio", "giay": 44, "dang": "gon_tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn tư giây", "y": "hen_gio", "giay": 44, "dang": "gon_tu|giây|sau"}
+{"cau": "hẹn giờ bốn tư phút", "y": "hen_gio", "giay": 2640, "dang": "gon_tu|phút|khong_sau"}
+{"cau": "hẹn giờ bốn tư phút rưỡi", "y": "hen_gio", "giay": 2670, "dang": "gon_tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn tư phút", "y": "hen_gio", "giay": 2640, "dang": "gon_tu|phút|sau"}
+{"cau": "hẹn giờ sau bốn tư phút rưỡi", "y": "hen_gio", "giay": 2670, "dang": "gon_tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn tư tiếng", "y": "hen_gio", "giay": 158400, "dang": "gon_tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn tư tiếng rưỡi", "y": "hen_gio", "giay": 160200, "dang": "gon_tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn tư tiếng", "y": "hen_gio", "giay": 158400, "dang": "gon_tu|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn tư tiếng rưỡi", "y": "hen_gio", "giay": 160200, "dang": "gon_tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi lăm giây", "y": "hen_gio", "giay": 45, "dang": "lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi lăm giây", "y": "hen_gio", "giay": 45, "dang": "lam|giây|sau"}
+{"cau": "hẹn giờ bốn mươi lăm phút", "y": "hen_gio", "giay": 2700, "dang": "lam|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi lăm phút rưỡi", "y": "hen_gio", "giay": 2730, "dang": "lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi lăm phút", "y": "hen_gio", "giay": 2700, "dang": "lam|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi lăm phút rưỡi", "y": "hen_gio", "giay": 2730, "dang": "lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi lăm tiếng", "y": "hen_gio", "giay": 162000, "dang": "lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 163800, "dang": "lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi lăm tiếng", "y": "hen_gio", "giay": 162000, "dang": "lam|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 163800, "dang": "lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn lăm giây", "y": "hen_gio", "giay": 45, "dang": "gon_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn lăm giây", "y": "hen_gio", "giay": 45, "dang": "gon_lam|giây|sau"}
+{"cau": "hẹn giờ bốn lăm phút", "y": "hen_gio", "giay": 2700, "dang": "gon_lam|phút|khong_sau"}
+{"cau": "hẹn giờ bốn lăm phút rưỡi", "y": "hen_gio", "giay": 2730, "dang": "gon_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn lăm phút", "y": "hen_gio", "giay": 2700, "dang": "gon_lam|phút|sau"}
+{"cau": "hẹn giờ sau bốn lăm phút rưỡi", "y": "hen_gio", "giay": 2730, "dang": "gon_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn lăm tiếng", "y": "hen_gio", "giay": 162000, "dang": "gon_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn lăm tiếng rưỡi", "y": "hen_gio", "giay": 163800, "dang": "gon_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn lăm tiếng", "y": "hen_gio", "giay": 162000, "dang": "gon_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn lăm tiếng rưỡi", "y": "hen_gio", "giay": 163800, "dang": "gon_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi sáu giây", "y": "hen_gio", "giay": 46, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi sáu giây", "y": "hen_gio", "giay": 46, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bốn mươi sáu phút", "y": "hen_gio", "giay": 2760, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi sáu phút rưỡi", "y": "hen_gio", "giay": 2790, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi sáu phút", "y": "hen_gio", "giay": 2760, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi sáu phút rưỡi", "y": "hen_gio", "giay": 2790, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi sáu tiếng", "y": "hen_gio", "giay": 165600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 167400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi sáu tiếng", "y": "hen_gio", "giay": 165600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 167400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi bảy giây", "y": "hen_gio", "giay": 47, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi bảy giây", "y": "hen_gio", "giay": 47, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bốn mươi bảy phút", "y": "hen_gio", "giay": 2820, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi bảy phút rưỡi", "y": "hen_gio", "giay": 2850, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi bảy phút", "y": "hen_gio", "giay": 2820, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi bảy phút rưỡi", "y": "hen_gio", "giay": 2850, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi bảy tiếng", "y": "hen_gio", "giay": 169200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 171000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi bảy tiếng", "y": "hen_gio", "giay": 169200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 171000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi tám giây", "y": "hen_gio", "giay": 48, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi tám giây", "y": "hen_gio", "giay": 48, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bốn mươi tám phút", "y": "hen_gio", "giay": 2880, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi tám phút rưỡi", "y": "hen_gio", "giay": 2910, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi tám phút", "y": "hen_gio", "giay": 2880, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi tám phút rưỡi", "y": "hen_gio", "giay": 2910, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi tám tiếng", "y": "hen_gio", "giay": 172800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 174600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi tám tiếng", "y": "hen_gio", "giay": 172800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 174600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi chín giây", "y": "hen_gio", "giay": 49, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi chín giây", "y": "hen_gio", "giay": 49, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bốn mươi chín phút", "y": "hen_gio", "giay": 2940, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bốn mươi chín phút rưỡi", "y": "hen_gio", "giay": 2970, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi chín phút", "y": "hen_gio", "giay": 2940, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bốn mươi chín phút rưỡi", "y": "hen_gio", "giay": 2970, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bốn mươi chín tiếng", "y": "hen_gio", "giay": 176400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bốn mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 178200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bốn mươi chín tiếng", "y": "hen_gio", "giay": 176400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bốn mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 178200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi giây", "y": "hen_gio", "giay": 50, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi giây", "y": "hen_gio", "giay": 50, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ năm mươi phút", "y": "hen_gio", "giay": 3000, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi phút rưỡi", "y": "hen_gio", "giay": 3030, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi phút", "y": "hen_gio", "giay": 3000, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi phút rưỡi", "y": "hen_gio", "giay": 3030, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi tiếng", "y": "hen_gio", "giay": 180000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi tiếng rưỡi", "y": "hen_gio", "giay": 181800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi tiếng", "y": "hen_gio", "giay": 180000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi tiếng rưỡi", "y": "hen_gio", "giay": 181800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm chục giây", "y": "hen_gio", "giay": 50, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm chục giây", "y": "hen_gio", "giay": 50, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ năm chục phút", "y": "hen_gio", "giay": 3000, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ năm chục phút rưỡi", "y": "hen_gio", "giay": 3030, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm chục phút", "y": "hen_gio", "giay": 3000, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau năm chục phút rưỡi", "y": "hen_gio", "giay": 3030, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm chục tiếng", "y": "hen_gio", "giay": 180000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm chục tiếng rưỡi", "y": "hen_gio", "giay": 181800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm chục tiếng", "y": "hen_gio", "giay": 180000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau năm chục tiếng rưỡi", "y": "hen_gio", "giay": 181800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi mốt giây", "y": "hen_gio", "giay": 51, "dang": "mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi mốt giây", "y": "hen_gio", "giay": 51, "dang": "mot|giây|sau"}
+{"cau": "hẹn giờ năm mươi mốt phút", "y": "hen_gio", "giay": 3060, "dang": "mot|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi mốt phút rưỡi", "y": "hen_gio", "giay": 3090, "dang": "mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi mốt phút", "y": "hen_gio", "giay": 3060, "dang": "mot|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi mốt phút rưỡi", "y": "hen_gio", "giay": 3090, "dang": "mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi mốt tiếng", "y": "hen_gio", "giay": 183600, "dang": "mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 185400, "dang": "mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi mốt tiếng", "y": "hen_gio", "giay": 183600, "dang": "mot|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 185400, "dang": "mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mốt giây", "y": "hen_gio", "giay": 51, "dang": "gon_mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mốt giây", "y": "hen_gio", "giay": 51, "dang": "gon_mot|giây|sau"}
+{"cau": "hẹn giờ năm mốt phút", "y": "hen_gio", "giay": 3060, "dang": "gon_mot|phút|khong_sau"}
+{"cau": "hẹn giờ năm mốt phút rưỡi", "y": "hen_gio", "giay": 3090, "dang": "gon_mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mốt phút", "y": "hen_gio", "giay": 3060, "dang": "gon_mot|phút|sau"}
+{"cau": "hẹn giờ sau năm mốt phút rưỡi", "y": "hen_gio", "giay": 3090, "dang": "gon_mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mốt tiếng", "y": "hen_gio", "giay": 183600, "dang": "gon_mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mốt tiếng rưỡi", "y": "hen_gio", "giay": 185400, "dang": "gon_mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mốt tiếng", "y": "hen_gio", "giay": 183600, "dang": "gon_mot|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mốt tiếng rưỡi", "y": "hen_gio", "giay": 185400, "dang": "gon_mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi hai giây", "y": "hen_gio", "giay": 52, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi hai giây", "y": "hen_gio", "giay": 52, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ năm mươi hai phút", "y": "hen_gio", "giay": 3120, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi hai phút rưỡi", "y": "hen_gio", "giay": 3150, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi hai phút", "y": "hen_gio", "giay": 3120, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi hai phút rưỡi", "y": "hen_gio", "giay": 3150, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi hai tiếng", "y": "hen_gio", "giay": 187200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 189000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi hai tiếng", "y": "hen_gio", "giay": 187200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 189000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi ba giây", "y": "hen_gio", "giay": 53, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi ba giây", "y": "hen_gio", "giay": 53, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ năm mươi ba phút", "y": "hen_gio", "giay": 3180, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi ba phút rưỡi", "y": "hen_gio", "giay": 3210, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi ba phút", "y": "hen_gio", "giay": 3180, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi ba phút rưỡi", "y": "hen_gio", "giay": 3210, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi ba tiếng", "y": "hen_gio", "giay": 190800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 192600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi ba tiếng", "y": "hen_gio", "giay": 190800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 192600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi bốn giây", "y": "hen_gio", "giay": 54, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi bốn giây", "y": "hen_gio", "giay": 54, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ năm mươi bốn phút", "y": "hen_gio", "giay": 3240, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi bốn phút rưỡi", "y": "hen_gio", "giay": 3270, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi bốn phút", "y": "hen_gio", "giay": 3240, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi bốn phút rưỡi", "y": "hen_gio", "giay": 3270, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi bốn tiếng", "y": "hen_gio", "giay": 194400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 196200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi bốn tiếng", "y": "hen_gio", "giay": 194400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 196200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi tư giây", "y": "hen_gio", "giay": 54, "dang": "tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi tư giây", "y": "hen_gio", "giay": 54, "dang": "tu|giây|sau"}
+{"cau": "hẹn giờ năm mươi tư phút", "y": "hen_gio", "giay": 3240, "dang": "tu|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi tư phút rưỡi", "y": "hen_gio", "giay": 3270, "dang": "tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi tư phút", "y": "hen_gio", "giay": 3240, "dang": "tu|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi tư phút rưỡi", "y": "hen_gio", "giay": 3270, "dang": "tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi tư tiếng", "y": "hen_gio", "giay": 194400, "dang": "tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 196200, "dang": "tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi tư tiếng", "y": "hen_gio", "giay": 194400, "dang": "tu|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 196200, "dang": "tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm tư giây", "y": "hen_gio", "giay": 54, "dang": "gon_tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm tư giây", "y": "hen_gio", "giay": 54, "dang": "gon_tu|giây|sau"}
+{"cau": "hẹn giờ năm tư phút", "y": "hen_gio", "giay": 3240, "dang": "gon_tu|phút|khong_sau"}
+{"cau": "hẹn giờ năm tư phút rưỡi", "y": "hen_gio", "giay": 3270, "dang": "gon_tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm tư phút", "y": "hen_gio", "giay": 3240, "dang": "gon_tu|phút|sau"}
+{"cau": "hẹn giờ sau năm tư phút rưỡi", "y": "hen_gio", "giay": 3270, "dang": "gon_tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm tư tiếng", "y": "hen_gio", "giay": 194400, "dang": "gon_tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm tư tiếng rưỡi", "y": "hen_gio", "giay": 196200, "dang": "gon_tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm tư tiếng", "y": "hen_gio", "giay": 194400, "dang": "gon_tu|tiếng|sau"}
+{"cau": "hẹn giờ sau năm tư tiếng rưỡi", "y": "hen_gio", "giay": 196200, "dang": "gon_tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi lăm giây", "y": "hen_gio", "giay": 55, "dang": "lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi lăm giây", "y": "hen_gio", "giay": 55, "dang": "lam|giây|sau"}
+{"cau": "hẹn giờ năm mươi lăm phút", "y": "hen_gio", "giay": 3300, "dang": "lam|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi lăm phút rưỡi", "y": "hen_gio", "giay": 3330, "dang": "lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi lăm phút", "y": "hen_gio", "giay": 3300, "dang": "lam|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi lăm phút rưỡi", "y": "hen_gio", "giay": 3330, "dang": "lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi lăm tiếng", "y": "hen_gio", "giay": 198000, "dang": "lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 199800, "dang": "lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi lăm tiếng", "y": "hen_gio", "giay": 198000, "dang": "lam|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 199800, "dang": "lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm lăm giây", "y": "hen_gio", "giay": 55, "dang": "gon_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm lăm giây", "y": "hen_gio", "giay": 55, "dang": "gon_lam|giây|sau"}
+{"cau": "hẹn giờ năm lăm phút", "y": "hen_gio", "giay": 3300, "dang": "gon_lam|phút|khong_sau"}
+{"cau": "hẹn giờ năm lăm phút rưỡi", "y": "hen_gio", "giay": 3330, "dang": "gon_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm lăm phút", "y": "hen_gio", "giay": 3300, "dang": "gon_lam|phút|sau"}
+{"cau": "hẹn giờ sau năm lăm phút rưỡi", "y": "hen_gio", "giay": 3330, "dang": "gon_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm lăm tiếng", "y": "hen_gio", "giay": 198000, "dang": "gon_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm lăm tiếng rưỡi", "y": "hen_gio", "giay": 199800, "dang": "gon_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm lăm tiếng", "y": "hen_gio", "giay": 198000, "dang": "gon_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau năm lăm tiếng rưỡi", "y": "hen_gio", "giay": 199800, "dang": "gon_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi sáu giây", "y": "hen_gio", "giay": 56, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi sáu giây", "y": "hen_gio", "giay": 56, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ năm mươi sáu phút", "y": "hen_gio", "giay": 3360, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi sáu phút rưỡi", "y": "hen_gio", "giay": 3390, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi sáu phút", "y": "hen_gio", "giay": 3360, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi sáu phút rưỡi", "y": "hen_gio", "giay": 3390, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi sáu tiếng", "y": "hen_gio", "giay": 201600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 203400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi sáu tiếng", "y": "hen_gio", "giay": 201600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 203400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi bảy giây", "y": "hen_gio", "giay": 57, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi bảy giây", "y": "hen_gio", "giay": 57, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ năm mươi bảy phút", "y": "hen_gio", "giay": 3420, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi bảy phút rưỡi", "y": "hen_gio", "giay": 3450, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi bảy phút", "y": "hen_gio", "giay": 3420, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi bảy phút rưỡi", "y": "hen_gio", "giay": 3450, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi bảy tiếng", "y": "hen_gio", "giay": 205200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 207000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi bảy tiếng", "y": "hen_gio", "giay": 205200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 207000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi tám giây", "y": "hen_gio", "giay": 58, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi tám giây", "y": "hen_gio", "giay": 58, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ năm mươi tám phút", "y": "hen_gio", "giay": 3480, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi tám phút rưỡi", "y": "hen_gio", "giay": 3510, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi tám phút", "y": "hen_gio", "giay": 3480, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi tám phút rưỡi", "y": "hen_gio", "giay": 3510, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi tám tiếng", "y": "hen_gio", "giay": 208800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 210600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi tám tiếng", "y": "hen_gio", "giay": 208800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 210600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi chín giây", "y": "hen_gio", "giay": 59, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi chín giây", "y": "hen_gio", "giay": 59, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ năm mươi chín phút", "y": "hen_gio", "giay": 3540, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ năm mươi chín phút rưỡi", "y": "hen_gio", "giay": 3570, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi chín phút", "y": "hen_gio", "giay": 3540, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau năm mươi chín phút rưỡi", "y": "hen_gio", "giay": 3570, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ năm mươi chín tiếng", "y": "hen_gio", "giay": 212400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ năm mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 214200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau năm mươi chín tiếng", "y": "hen_gio", "giay": 212400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau năm mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 214200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi giây", "y": "hen_gio", "giay": 60, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi giây", "y": "hen_gio", "giay": 60, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ sáu mươi phút", "y": "hen_gio", "giay": 3600, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi phút rưỡi", "y": "hen_gio", "giay": 3630, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi phút", "y": "hen_gio", "giay": 3600, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi phút rưỡi", "y": "hen_gio", "giay": 3630, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi tiếng", "y": "hen_gio", "giay": 216000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi tiếng rưỡi", "y": "hen_gio", "giay": 217800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi tiếng", "y": "hen_gio", "giay": 216000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi tiếng rưỡi", "y": "hen_gio", "giay": 217800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu chục giây", "y": "hen_gio", "giay": 60, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu chục giây", "y": "hen_gio", "giay": 60, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ sáu chục phút", "y": "hen_gio", "giay": 3600, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ sáu chục phút rưỡi", "y": "hen_gio", "giay": 3630, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu chục phút", "y": "hen_gio", "giay": 3600, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau sáu chục phút rưỡi", "y": "hen_gio", "giay": 3630, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu chục tiếng", "y": "hen_gio", "giay": 216000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu chục tiếng rưỡi", "y": "hen_gio", "giay": 217800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu chục tiếng", "y": "hen_gio", "giay": 216000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu chục tiếng rưỡi", "y": "hen_gio", "giay": 217800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi mốt giây", "y": "hen_gio", "giay": 61, "dang": "mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi mốt giây", "y": "hen_gio", "giay": 61, "dang": "mot|giây|sau"}
+{"cau": "hẹn giờ sáu mươi mốt phút", "y": "hen_gio", "giay": 3660, "dang": "mot|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi mốt phút rưỡi", "y": "hen_gio", "giay": 3690, "dang": "mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi mốt phút", "y": "hen_gio", "giay": 3660, "dang": "mot|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi mốt phút rưỡi", "y": "hen_gio", "giay": 3690, "dang": "mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi mốt tiếng", "y": "hen_gio", "giay": 219600, "dang": "mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 221400, "dang": "mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi mốt tiếng", "y": "hen_gio", "giay": 219600, "dang": "mot|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 221400, "dang": "mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mốt giây", "y": "hen_gio", "giay": 61, "dang": "gon_mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mốt giây", "y": "hen_gio", "giay": 61, "dang": "gon_mot|giây|sau"}
+{"cau": "hẹn giờ sáu mốt phút", "y": "hen_gio", "giay": 3660, "dang": "gon_mot|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mốt phút rưỡi", "y": "hen_gio", "giay": 3690, "dang": "gon_mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mốt phút", "y": "hen_gio", "giay": 3660, "dang": "gon_mot|phút|sau"}
+{"cau": "hẹn giờ sau sáu mốt phút rưỡi", "y": "hen_gio", "giay": 3690, "dang": "gon_mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mốt tiếng", "y": "hen_gio", "giay": 219600, "dang": "gon_mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mốt tiếng rưỡi", "y": "hen_gio", "giay": 221400, "dang": "gon_mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mốt tiếng", "y": "hen_gio", "giay": 219600, "dang": "gon_mot|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mốt tiếng rưỡi", "y": "hen_gio", "giay": 221400, "dang": "gon_mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi hai giây", "y": "hen_gio", "giay": 62, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi hai giây", "y": "hen_gio", "giay": 62, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ sáu mươi hai phút", "y": "hen_gio", "giay": 3720, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi hai phút rưỡi", "y": "hen_gio", "giay": 3750, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi hai phút", "y": "hen_gio", "giay": 3720, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi hai phút rưỡi", "y": "hen_gio", "giay": 3750, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi hai tiếng", "y": "hen_gio", "giay": 223200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 225000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi hai tiếng", "y": "hen_gio", "giay": 223200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 225000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi ba giây", "y": "hen_gio", "giay": 63, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi ba giây", "y": "hen_gio", "giay": 63, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ sáu mươi ba phút", "y": "hen_gio", "giay": 3780, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi ba phút rưỡi", "y": "hen_gio", "giay": 3810, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi ba phút", "y": "hen_gio", "giay": 3780, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi ba phút rưỡi", "y": "hen_gio", "giay": 3810, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi ba tiếng", "y": "hen_gio", "giay": 226800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 228600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi ba tiếng", "y": "hen_gio", "giay": 226800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 228600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi bốn giây", "y": "hen_gio", "giay": 64, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi bốn giây", "y": "hen_gio", "giay": 64, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ sáu mươi bốn phút", "y": "hen_gio", "giay": 3840, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi bốn phút rưỡi", "y": "hen_gio", "giay": 3870, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi bốn phút", "y": "hen_gio", "giay": 3840, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi bốn phút rưỡi", "y": "hen_gio", "giay": 3870, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi bốn tiếng", "y": "hen_gio", "giay": 230400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 232200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi bốn tiếng", "y": "hen_gio", "giay": 230400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 232200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi tư giây", "y": "hen_gio", "giay": 64, "dang": "tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi tư giây", "y": "hen_gio", "giay": 64, "dang": "tu|giây|sau"}
+{"cau": "hẹn giờ sáu mươi tư phút", "y": "hen_gio", "giay": 3840, "dang": "tu|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi tư phút rưỡi", "y": "hen_gio", "giay": 3870, "dang": "tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi tư phút", "y": "hen_gio", "giay": 3840, "dang": "tu|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi tư phút rưỡi", "y": "hen_gio", "giay": 3870, "dang": "tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi tư tiếng", "y": "hen_gio", "giay": 230400, "dang": "tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 232200, "dang": "tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi tư tiếng", "y": "hen_gio", "giay": 230400, "dang": "tu|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 232200, "dang": "tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu tư giây", "y": "hen_gio", "giay": 64, "dang": "gon_tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu tư giây", "y": "hen_gio", "giay": 64, "dang": "gon_tu|giây|sau"}
+{"cau": "hẹn giờ sáu tư phút", "y": "hen_gio", "giay": 3840, "dang": "gon_tu|phút|khong_sau"}
+{"cau": "hẹn giờ sáu tư phút rưỡi", "y": "hen_gio", "giay": 3870, "dang": "gon_tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu tư phút", "y": "hen_gio", "giay": 3840, "dang": "gon_tu|phút|sau"}
+{"cau": "hẹn giờ sau sáu tư phút rưỡi", "y": "hen_gio", "giay": 3870, "dang": "gon_tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu tư tiếng", "y": "hen_gio", "giay": 230400, "dang": "gon_tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu tư tiếng rưỡi", "y": "hen_gio", "giay": 232200, "dang": "gon_tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu tư tiếng", "y": "hen_gio", "giay": 230400, "dang": "gon_tu|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu tư tiếng rưỡi", "y": "hen_gio", "giay": 232200, "dang": "gon_tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi lăm giây", "y": "hen_gio", "giay": 65, "dang": "lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi lăm giây", "y": "hen_gio", "giay": 65, "dang": "lam|giây|sau"}
+{"cau": "hẹn giờ sáu mươi lăm phút", "y": "hen_gio", "giay": 3900, "dang": "lam|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi lăm phút rưỡi", "y": "hen_gio", "giay": 3930, "dang": "lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi lăm phút", "y": "hen_gio", "giay": 3900, "dang": "lam|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi lăm phút rưỡi", "y": "hen_gio", "giay": 3930, "dang": "lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi lăm tiếng", "y": "hen_gio", "giay": 234000, "dang": "lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 235800, "dang": "lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi lăm tiếng", "y": "hen_gio", "giay": 234000, "dang": "lam|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 235800, "dang": "lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu lăm giây", "y": "hen_gio", "giay": 65, "dang": "gon_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu lăm giây", "y": "hen_gio", "giay": 65, "dang": "gon_lam|giây|sau"}
+{"cau": "hẹn giờ sáu lăm phút", "y": "hen_gio", "giay": 3900, "dang": "gon_lam|phút|khong_sau"}
+{"cau": "hẹn giờ sáu lăm phút rưỡi", "y": "hen_gio", "giay": 3930, "dang": "gon_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu lăm phút", "y": "hen_gio", "giay": 3900, "dang": "gon_lam|phút|sau"}
+{"cau": "hẹn giờ sau sáu lăm phút rưỡi", "y": "hen_gio", "giay": 3930, "dang": "gon_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu lăm tiếng", "y": "hen_gio", "giay": 234000, "dang": "gon_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu lăm tiếng rưỡi", "y": "hen_gio", "giay": 235800, "dang": "gon_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu lăm tiếng", "y": "hen_gio", "giay": 234000, "dang": "gon_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu lăm tiếng rưỡi", "y": "hen_gio", "giay": 235800, "dang": "gon_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi sáu giây", "y": "hen_gio", "giay": 66, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi sáu giây", "y": "hen_gio", "giay": 66, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ sáu mươi sáu phút", "y": "hen_gio", "giay": 3960, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi sáu phút rưỡi", "y": "hen_gio", "giay": 3990, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi sáu phút", "y": "hen_gio", "giay": 3960, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi sáu phút rưỡi", "y": "hen_gio", "giay": 3990, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi sáu tiếng", "y": "hen_gio", "giay": 237600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 239400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi sáu tiếng", "y": "hen_gio", "giay": 237600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 239400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi bảy giây", "y": "hen_gio", "giay": 67, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi bảy giây", "y": "hen_gio", "giay": 67, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ sáu mươi bảy phút", "y": "hen_gio", "giay": 4020, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi bảy phút rưỡi", "y": "hen_gio", "giay": 4050, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi bảy phút", "y": "hen_gio", "giay": 4020, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi bảy phút rưỡi", "y": "hen_gio", "giay": 4050, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi bảy tiếng", "y": "hen_gio", "giay": 241200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 243000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi bảy tiếng", "y": "hen_gio", "giay": 241200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 243000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi tám giây", "y": "hen_gio", "giay": 68, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi tám giây", "y": "hen_gio", "giay": 68, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ sáu mươi tám phút", "y": "hen_gio", "giay": 4080, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi tám phút rưỡi", "y": "hen_gio", "giay": 4110, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi tám phút", "y": "hen_gio", "giay": 4080, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi tám phút rưỡi", "y": "hen_gio", "giay": 4110, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi tám tiếng", "y": "hen_gio", "giay": 244800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 246600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi tám tiếng", "y": "hen_gio", "giay": 244800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 246600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi chín giây", "y": "hen_gio", "giay": 69, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi chín giây", "y": "hen_gio", "giay": 69, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ sáu mươi chín phút", "y": "hen_gio", "giay": 4140, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ sáu mươi chín phút rưỡi", "y": "hen_gio", "giay": 4170, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi chín phút", "y": "hen_gio", "giay": 4140, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau sáu mươi chín phút rưỡi", "y": "hen_gio", "giay": 4170, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ sáu mươi chín tiếng", "y": "hen_gio", "giay": 248400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ sáu mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 250200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau sáu mươi chín tiếng", "y": "hen_gio", "giay": 248400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau sáu mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 250200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi giây", "y": "hen_gio", "giay": 70, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi giây", "y": "hen_gio", "giay": 70, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bảy mươi phút", "y": "hen_gio", "giay": 4200, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi phút rưỡi", "y": "hen_gio", "giay": 4230, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi phút", "y": "hen_gio", "giay": 4200, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi phút rưỡi", "y": "hen_gio", "giay": 4230, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi tiếng", "y": "hen_gio", "giay": 252000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi tiếng rưỡi", "y": "hen_gio", "giay": 253800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi tiếng", "y": "hen_gio", "giay": 252000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi tiếng rưỡi", "y": "hen_gio", "giay": 253800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy chục giây", "y": "hen_gio", "giay": 70, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy chục giây", "y": "hen_gio", "giay": 70, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ bảy chục phút", "y": "hen_gio", "giay": 4200, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ bảy chục phút rưỡi", "y": "hen_gio", "giay": 4230, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy chục phút", "y": "hen_gio", "giay": 4200, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau bảy chục phút rưỡi", "y": "hen_gio", "giay": 4230, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy chục tiếng", "y": "hen_gio", "giay": 252000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy chục tiếng rưỡi", "y": "hen_gio", "giay": 253800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy chục tiếng", "y": "hen_gio", "giay": 252000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy chục tiếng rưỡi", "y": "hen_gio", "giay": 253800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi mốt giây", "y": "hen_gio", "giay": 71, "dang": "mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi mốt giây", "y": "hen_gio", "giay": 71, "dang": "mot|giây|sau"}
+{"cau": "hẹn giờ bảy mươi mốt phút", "y": "hen_gio", "giay": 4260, "dang": "mot|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi mốt phút rưỡi", "y": "hen_gio", "giay": 4290, "dang": "mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi mốt phút", "y": "hen_gio", "giay": 4260, "dang": "mot|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi mốt phút rưỡi", "y": "hen_gio", "giay": 4290, "dang": "mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi mốt tiếng", "y": "hen_gio", "giay": 255600, "dang": "mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 257400, "dang": "mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi mốt tiếng", "y": "hen_gio", "giay": 255600, "dang": "mot|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 257400, "dang": "mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mốt giây", "y": "hen_gio", "giay": 71, "dang": "gon_mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mốt giây", "y": "hen_gio", "giay": 71, "dang": "gon_mot|giây|sau"}
+{"cau": "hẹn giờ bảy mốt phút", "y": "hen_gio", "giay": 4260, "dang": "gon_mot|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mốt phút rưỡi", "y": "hen_gio", "giay": 4290, "dang": "gon_mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mốt phút", "y": "hen_gio", "giay": 4260, "dang": "gon_mot|phút|sau"}
+{"cau": "hẹn giờ sau bảy mốt phút rưỡi", "y": "hen_gio", "giay": 4290, "dang": "gon_mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mốt tiếng", "y": "hen_gio", "giay": 255600, "dang": "gon_mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mốt tiếng rưỡi", "y": "hen_gio", "giay": 257400, "dang": "gon_mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mốt tiếng", "y": "hen_gio", "giay": 255600, "dang": "gon_mot|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mốt tiếng rưỡi", "y": "hen_gio", "giay": 257400, "dang": "gon_mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi hai giây", "y": "hen_gio", "giay": 72, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi hai giây", "y": "hen_gio", "giay": 72, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bảy mươi hai phút", "y": "hen_gio", "giay": 4320, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi hai phút rưỡi", "y": "hen_gio", "giay": 4350, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi hai phút", "y": "hen_gio", "giay": 4320, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi hai phút rưỡi", "y": "hen_gio", "giay": 4350, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi hai tiếng", "y": "hen_gio", "giay": 259200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 261000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi hai tiếng", "y": "hen_gio", "giay": 259200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 261000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi ba giây", "y": "hen_gio", "giay": 73, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi ba giây", "y": "hen_gio", "giay": 73, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bảy mươi ba phút", "y": "hen_gio", "giay": 4380, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi ba phút rưỡi", "y": "hen_gio", "giay": 4410, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi ba phút", "y": "hen_gio", "giay": 4380, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi ba phút rưỡi", "y": "hen_gio", "giay": 4410, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi ba tiếng", "y": "hen_gio", "giay": 262800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 264600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi ba tiếng", "y": "hen_gio", "giay": 262800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 264600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi bốn giây", "y": "hen_gio", "giay": 74, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi bốn giây", "y": "hen_gio", "giay": 74, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bảy mươi bốn phút", "y": "hen_gio", "giay": 4440, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi bốn phút rưỡi", "y": "hen_gio", "giay": 4470, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi bốn phút", "y": "hen_gio", "giay": 4440, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi bốn phút rưỡi", "y": "hen_gio", "giay": 4470, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi bốn tiếng", "y": "hen_gio", "giay": 266400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 268200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi bốn tiếng", "y": "hen_gio", "giay": 266400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 268200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi tư giây", "y": "hen_gio", "giay": 74, "dang": "tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi tư giây", "y": "hen_gio", "giay": 74, "dang": "tu|giây|sau"}
+{"cau": "hẹn giờ bảy mươi tư phút", "y": "hen_gio", "giay": 4440, "dang": "tu|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi tư phút rưỡi", "y": "hen_gio", "giay": 4470, "dang": "tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi tư phút", "y": "hen_gio", "giay": 4440, "dang": "tu|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi tư phút rưỡi", "y": "hen_gio", "giay": 4470, "dang": "tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi tư tiếng", "y": "hen_gio", "giay": 266400, "dang": "tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 268200, "dang": "tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi tư tiếng", "y": "hen_gio", "giay": 266400, "dang": "tu|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 268200, "dang": "tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy tư giây", "y": "hen_gio", "giay": 74, "dang": "gon_tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy tư giây", "y": "hen_gio", "giay": 74, "dang": "gon_tu|giây|sau"}
+{"cau": "hẹn giờ bảy tư phút", "y": "hen_gio", "giay": 4440, "dang": "gon_tu|phút|khong_sau"}
+{"cau": "hẹn giờ bảy tư phút rưỡi", "y": "hen_gio", "giay": 4470, "dang": "gon_tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy tư phút", "y": "hen_gio", "giay": 4440, "dang": "gon_tu|phút|sau"}
+{"cau": "hẹn giờ sau bảy tư phút rưỡi", "y": "hen_gio", "giay": 4470, "dang": "gon_tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy tư tiếng", "y": "hen_gio", "giay": 266400, "dang": "gon_tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy tư tiếng rưỡi", "y": "hen_gio", "giay": 268200, "dang": "gon_tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy tư tiếng", "y": "hen_gio", "giay": 266400, "dang": "gon_tu|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy tư tiếng rưỡi", "y": "hen_gio", "giay": 268200, "dang": "gon_tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi lăm giây", "y": "hen_gio", "giay": 75, "dang": "lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi lăm giây", "y": "hen_gio", "giay": 75, "dang": "lam|giây|sau"}
+{"cau": "hẹn giờ bảy mươi lăm phút", "y": "hen_gio", "giay": 4500, "dang": "lam|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi lăm phút rưỡi", "y": "hen_gio", "giay": 4530, "dang": "lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi lăm phút", "y": "hen_gio", "giay": 4500, "dang": "lam|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi lăm phút rưỡi", "y": "hen_gio", "giay": 4530, "dang": "lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi lăm tiếng", "y": "hen_gio", "giay": 270000, "dang": "lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 271800, "dang": "lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi lăm tiếng", "y": "hen_gio", "giay": 270000, "dang": "lam|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 271800, "dang": "lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy lăm giây", "y": "hen_gio", "giay": 75, "dang": "gon_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy lăm giây", "y": "hen_gio", "giay": 75, "dang": "gon_lam|giây|sau"}
+{"cau": "hẹn giờ bảy lăm phút", "y": "hen_gio", "giay": 4500, "dang": "gon_lam|phút|khong_sau"}
+{"cau": "hẹn giờ bảy lăm phút rưỡi", "y": "hen_gio", "giay": 4530, "dang": "gon_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy lăm phút", "y": "hen_gio", "giay": 4500, "dang": "gon_lam|phút|sau"}
+{"cau": "hẹn giờ sau bảy lăm phút rưỡi", "y": "hen_gio", "giay": 4530, "dang": "gon_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy lăm tiếng", "y": "hen_gio", "giay": 270000, "dang": "gon_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy lăm tiếng rưỡi", "y": "hen_gio", "giay": 271800, "dang": "gon_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy lăm tiếng", "y": "hen_gio", "giay": 270000, "dang": "gon_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy lăm tiếng rưỡi", "y": "hen_gio", "giay": 271800, "dang": "gon_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi sáu giây", "y": "hen_gio", "giay": 76, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi sáu giây", "y": "hen_gio", "giay": 76, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bảy mươi sáu phút", "y": "hen_gio", "giay": 4560, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi sáu phút rưỡi", "y": "hen_gio", "giay": 4590, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi sáu phút", "y": "hen_gio", "giay": 4560, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi sáu phút rưỡi", "y": "hen_gio", "giay": 4590, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi sáu tiếng", "y": "hen_gio", "giay": 273600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 275400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi sáu tiếng", "y": "hen_gio", "giay": 273600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 275400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi bảy giây", "y": "hen_gio", "giay": 77, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi bảy giây", "y": "hen_gio", "giay": 77, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bảy mươi bảy phút", "y": "hen_gio", "giay": 4620, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi bảy phút rưỡi", "y": "hen_gio", "giay": 4650, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi bảy phút", "y": "hen_gio", "giay": 4620, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi bảy phút rưỡi", "y": "hen_gio", "giay": 4650, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi bảy tiếng", "y": "hen_gio", "giay": 277200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 279000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi bảy tiếng", "y": "hen_gio", "giay": 277200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 279000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi tám giây", "y": "hen_gio", "giay": 78, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi tám giây", "y": "hen_gio", "giay": 78, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bảy mươi tám phút", "y": "hen_gio", "giay": 4680, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi tám phút rưỡi", "y": "hen_gio", "giay": 4710, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi tám phút", "y": "hen_gio", "giay": 4680, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi tám phút rưỡi", "y": "hen_gio", "giay": 4710, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi tám tiếng", "y": "hen_gio", "giay": 280800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 282600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi tám tiếng", "y": "hen_gio", "giay": 280800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 282600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi chín giây", "y": "hen_gio", "giay": 79, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi chín giây", "y": "hen_gio", "giay": 79, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ bảy mươi chín phút", "y": "hen_gio", "giay": 4740, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ bảy mươi chín phút rưỡi", "y": "hen_gio", "giay": 4770, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi chín phút", "y": "hen_gio", "giay": 4740, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau bảy mươi chín phút rưỡi", "y": "hen_gio", "giay": 4770, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ bảy mươi chín tiếng", "y": "hen_gio", "giay": 284400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ bảy mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 286200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau bảy mươi chín tiếng", "y": "hen_gio", "giay": 284400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau bảy mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 286200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi giây", "y": "hen_gio", "giay": 80, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi giây", "y": "hen_gio", "giay": 80, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ tám mươi phút", "y": "hen_gio", "giay": 4800, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi phút rưỡi", "y": "hen_gio", "giay": 4830, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi phút", "y": "hen_gio", "giay": 4800, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi phút rưỡi", "y": "hen_gio", "giay": 4830, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi tiếng", "y": "hen_gio", "giay": 288000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi tiếng rưỡi", "y": "hen_gio", "giay": 289800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi tiếng", "y": "hen_gio", "giay": 288000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi tiếng rưỡi", "y": "hen_gio", "giay": 289800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám chục giây", "y": "hen_gio", "giay": 80, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám chục giây", "y": "hen_gio", "giay": 80, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ tám chục phút", "y": "hen_gio", "giay": 4800, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ tám chục phút rưỡi", "y": "hen_gio", "giay": 4830, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám chục phút", "y": "hen_gio", "giay": 4800, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau tám chục phút rưỡi", "y": "hen_gio", "giay": 4830, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám chục tiếng", "y": "hen_gio", "giay": 288000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám chục tiếng rưỡi", "y": "hen_gio", "giay": 289800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám chục tiếng", "y": "hen_gio", "giay": 288000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau tám chục tiếng rưỡi", "y": "hen_gio", "giay": 289800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi mốt giây", "y": "hen_gio", "giay": 81, "dang": "mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi mốt giây", "y": "hen_gio", "giay": 81, "dang": "mot|giây|sau"}
+{"cau": "hẹn giờ tám mươi mốt phút", "y": "hen_gio", "giay": 4860, "dang": "mot|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi mốt phút rưỡi", "y": "hen_gio", "giay": 4890, "dang": "mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi mốt phút", "y": "hen_gio", "giay": 4860, "dang": "mot|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi mốt phút rưỡi", "y": "hen_gio", "giay": 4890, "dang": "mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi mốt tiếng", "y": "hen_gio", "giay": 291600, "dang": "mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 293400, "dang": "mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi mốt tiếng", "y": "hen_gio", "giay": 291600, "dang": "mot|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 293400, "dang": "mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mốt giây", "y": "hen_gio", "giay": 81, "dang": "gon_mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mốt giây", "y": "hen_gio", "giay": 81, "dang": "gon_mot|giây|sau"}
+{"cau": "hẹn giờ tám mốt phút", "y": "hen_gio", "giay": 4860, "dang": "gon_mot|phút|khong_sau"}
+{"cau": "hẹn giờ tám mốt phút rưỡi", "y": "hen_gio", "giay": 4890, "dang": "gon_mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mốt phút", "y": "hen_gio", "giay": 4860, "dang": "gon_mot|phút|sau"}
+{"cau": "hẹn giờ sau tám mốt phút rưỡi", "y": "hen_gio", "giay": 4890, "dang": "gon_mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mốt tiếng", "y": "hen_gio", "giay": 291600, "dang": "gon_mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mốt tiếng rưỡi", "y": "hen_gio", "giay": 293400, "dang": "gon_mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mốt tiếng", "y": "hen_gio", "giay": 291600, "dang": "gon_mot|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mốt tiếng rưỡi", "y": "hen_gio", "giay": 293400, "dang": "gon_mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi hai giây", "y": "hen_gio", "giay": 82, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi hai giây", "y": "hen_gio", "giay": 82, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ tám mươi hai phút", "y": "hen_gio", "giay": 4920, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi hai phút rưỡi", "y": "hen_gio", "giay": 4950, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi hai phút", "y": "hen_gio", "giay": 4920, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi hai phút rưỡi", "y": "hen_gio", "giay": 4950, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi hai tiếng", "y": "hen_gio", "giay": 295200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 297000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi hai tiếng", "y": "hen_gio", "giay": 295200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 297000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi ba giây", "y": "hen_gio", "giay": 83, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi ba giây", "y": "hen_gio", "giay": 83, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ tám mươi ba phút", "y": "hen_gio", "giay": 4980, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi ba phút rưỡi", "y": "hen_gio", "giay": 5010, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi ba phút", "y": "hen_gio", "giay": 4980, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi ba phút rưỡi", "y": "hen_gio", "giay": 5010, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi ba tiếng", "y": "hen_gio", "giay": 298800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 300600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi ba tiếng", "y": "hen_gio", "giay": 298800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 300600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi bốn giây", "y": "hen_gio", "giay": 84, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi bốn giây", "y": "hen_gio", "giay": 84, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ tám mươi bốn phút", "y": "hen_gio", "giay": 5040, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi bốn phút rưỡi", "y": "hen_gio", "giay": 5070, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi bốn phút", "y": "hen_gio", "giay": 5040, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi bốn phút rưỡi", "y": "hen_gio", "giay": 5070, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi bốn tiếng", "y": "hen_gio", "giay": 302400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 304200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi bốn tiếng", "y": "hen_gio", "giay": 302400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 304200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi tư giây", "y": "hen_gio", "giay": 84, "dang": "tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi tư giây", "y": "hen_gio", "giay": 84, "dang": "tu|giây|sau"}
+{"cau": "hẹn giờ tám mươi tư phút", "y": "hen_gio", "giay": 5040, "dang": "tu|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi tư phút rưỡi", "y": "hen_gio", "giay": 5070, "dang": "tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi tư phút", "y": "hen_gio", "giay": 5040, "dang": "tu|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi tư phút rưỡi", "y": "hen_gio", "giay": 5070, "dang": "tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi tư tiếng", "y": "hen_gio", "giay": 302400, "dang": "tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 304200, "dang": "tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi tư tiếng", "y": "hen_gio", "giay": 302400, "dang": "tu|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 304200, "dang": "tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám tư giây", "y": "hen_gio", "giay": 84, "dang": "gon_tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám tư giây", "y": "hen_gio", "giay": 84, "dang": "gon_tu|giây|sau"}
+{"cau": "hẹn giờ tám tư phút", "y": "hen_gio", "giay": 5040, "dang": "gon_tu|phút|khong_sau"}
+{"cau": "hẹn giờ tám tư phút rưỡi", "y": "hen_gio", "giay": 5070, "dang": "gon_tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám tư phút", "y": "hen_gio", "giay": 5040, "dang": "gon_tu|phút|sau"}
+{"cau": "hẹn giờ sau tám tư phút rưỡi", "y": "hen_gio", "giay": 5070, "dang": "gon_tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám tư tiếng", "y": "hen_gio", "giay": 302400, "dang": "gon_tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám tư tiếng rưỡi", "y": "hen_gio", "giay": 304200, "dang": "gon_tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám tư tiếng", "y": "hen_gio", "giay": 302400, "dang": "gon_tu|tiếng|sau"}
+{"cau": "hẹn giờ sau tám tư tiếng rưỡi", "y": "hen_gio", "giay": 304200, "dang": "gon_tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi lăm giây", "y": "hen_gio", "giay": 85, "dang": "lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi lăm giây", "y": "hen_gio", "giay": 85, "dang": "lam|giây|sau"}
+{"cau": "hẹn giờ tám mươi lăm phút", "y": "hen_gio", "giay": 5100, "dang": "lam|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi lăm phút rưỡi", "y": "hen_gio", "giay": 5130, "dang": "lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi lăm phút", "y": "hen_gio", "giay": 5100, "dang": "lam|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi lăm phút rưỡi", "y": "hen_gio", "giay": 5130, "dang": "lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi lăm tiếng", "y": "hen_gio", "giay": 306000, "dang": "lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 307800, "dang": "lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi lăm tiếng", "y": "hen_gio", "giay": 306000, "dang": "lam|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 307800, "dang": "lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám lăm giây", "y": "hen_gio", "giay": 85, "dang": "gon_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám lăm giây", "y": "hen_gio", "giay": 85, "dang": "gon_lam|giây|sau"}
+{"cau": "hẹn giờ tám lăm phút", "y": "hen_gio", "giay": 5100, "dang": "gon_lam|phút|khong_sau"}
+{"cau": "hẹn giờ tám lăm phút rưỡi", "y": "hen_gio", "giay": 5130, "dang": "gon_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám lăm phút", "y": "hen_gio", "giay": 5100, "dang": "gon_lam|phút|sau"}
+{"cau": "hẹn giờ sau tám lăm phút rưỡi", "y": "hen_gio", "giay": 5130, "dang": "gon_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám lăm tiếng", "y": "hen_gio", "giay": 306000, "dang": "gon_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám lăm tiếng rưỡi", "y": "hen_gio", "giay": 307800, "dang": "gon_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám lăm tiếng", "y": "hen_gio", "giay": 306000, "dang": "gon_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau tám lăm tiếng rưỡi", "y": "hen_gio", "giay": 307800, "dang": "gon_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi sáu giây", "y": "hen_gio", "giay": 86, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi sáu giây", "y": "hen_gio", "giay": 86, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ tám mươi sáu phút", "y": "hen_gio", "giay": 5160, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi sáu phút rưỡi", "y": "hen_gio", "giay": 5190, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi sáu phút", "y": "hen_gio", "giay": 5160, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi sáu phút rưỡi", "y": "hen_gio", "giay": 5190, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi sáu tiếng", "y": "hen_gio", "giay": 309600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 311400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi sáu tiếng", "y": "hen_gio", "giay": 309600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 311400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi bảy giây", "y": "hen_gio", "giay": 87, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi bảy giây", "y": "hen_gio", "giay": 87, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ tám mươi bảy phút", "y": "hen_gio", "giay": 5220, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi bảy phút rưỡi", "y": "hen_gio", "giay": 5250, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi bảy phút", "y": "hen_gio", "giay": 5220, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi bảy phút rưỡi", "y": "hen_gio", "giay": 5250, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi bảy tiếng", "y": "hen_gio", "giay": 313200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 315000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi bảy tiếng", "y": "hen_gio", "giay": 313200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 315000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi tám giây", "y": "hen_gio", "giay": 88, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi tám giây", "y": "hen_gio", "giay": 88, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ tám mươi tám phút", "y": "hen_gio", "giay": 5280, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi tám phút rưỡi", "y": "hen_gio", "giay": 5310, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi tám phút", "y": "hen_gio", "giay": 5280, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi tám phút rưỡi", "y": "hen_gio", "giay": 5310, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi tám tiếng", "y": "hen_gio", "giay": 316800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 318600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi tám tiếng", "y": "hen_gio", "giay": 316800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 318600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi chín giây", "y": "hen_gio", "giay": 89, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi chín giây", "y": "hen_gio", "giay": 89, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ tám mươi chín phút", "y": "hen_gio", "giay": 5340, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ tám mươi chín phút rưỡi", "y": "hen_gio", "giay": 5370, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi chín phút", "y": "hen_gio", "giay": 5340, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau tám mươi chín phút rưỡi", "y": "hen_gio", "giay": 5370, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ tám mươi chín tiếng", "y": "hen_gio", "giay": 320400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ tám mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 322200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau tám mươi chín tiếng", "y": "hen_gio", "giay": 320400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau tám mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 322200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi giây", "y": "hen_gio", "giay": 90, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi giây", "y": "hen_gio", "giay": 90, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ chín mươi phút", "y": "hen_gio", "giay": 5400, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi phút rưỡi", "y": "hen_gio", "giay": 5430, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi phút", "y": "hen_gio", "giay": 5400, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi phút rưỡi", "y": "hen_gio", "giay": 5430, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi tiếng", "y": "hen_gio", "giay": 324000, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi tiếng rưỡi", "y": "hen_gio", "giay": 325800, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi tiếng", "y": "hen_gio", "giay": 324000, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi tiếng rưỡi", "y": "hen_gio", "giay": 325800, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín chục giây", "y": "hen_gio", "giay": 90, "dang": "chuc|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín chục giây", "y": "hen_gio", "giay": 90, "dang": "chuc|giây|sau"}
+{"cau": "hẹn giờ chín chục phút", "y": "hen_gio", "giay": 5400, "dang": "chuc|phút|khong_sau"}
+{"cau": "hẹn giờ chín chục phút rưỡi", "y": "hen_gio", "giay": 5430, "dang": "chuc|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín chục phút", "y": "hen_gio", "giay": 5400, "dang": "chuc|phút|sau"}
+{"cau": "hẹn giờ sau chín chục phút rưỡi", "y": "hen_gio", "giay": 5430, "dang": "chuc|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín chục tiếng", "y": "hen_gio", "giay": 324000, "dang": "chuc|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín chục tiếng rưỡi", "y": "hen_gio", "giay": 325800, "dang": "chuc|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín chục tiếng", "y": "hen_gio", "giay": 324000, "dang": "chuc|tiếng|sau"}
+{"cau": "hẹn giờ sau chín chục tiếng rưỡi", "y": "hen_gio", "giay": 325800, "dang": "chuc|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi mốt giây", "y": "hen_gio", "giay": 91, "dang": "mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi mốt giây", "y": "hen_gio", "giay": 91, "dang": "mot|giây|sau"}
+{"cau": "hẹn giờ chín mươi mốt phút", "y": "hen_gio", "giay": 5460, "dang": "mot|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi mốt phút rưỡi", "y": "hen_gio", "giay": 5490, "dang": "mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi mốt phút", "y": "hen_gio", "giay": 5460, "dang": "mot|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi mốt phút rưỡi", "y": "hen_gio", "giay": 5490, "dang": "mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi mốt tiếng", "y": "hen_gio", "giay": 327600, "dang": "mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 329400, "dang": "mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi mốt tiếng", "y": "hen_gio", "giay": 327600, "dang": "mot|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi mốt tiếng rưỡi", "y": "hen_gio", "giay": 329400, "dang": "mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mốt giây", "y": "hen_gio", "giay": 91, "dang": "gon_mot|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mốt giây", "y": "hen_gio", "giay": 91, "dang": "gon_mot|giây|sau"}
+{"cau": "hẹn giờ chín mốt phút", "y": "hen_gio", "giay": 5460, "dang": "gon_mot|phút|khong_sau"}
+{"cau": "hẹn giờ chín mốt phút rưỡi", "y": "hen_gio", "giay": 5490, "dang": "gon_mot|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mốt phút", "y": "hen_gio", "giay": 5460, "dang": "gon_mot|phút|sau"}
+{"cau": "hẹn giờ sau chín mốt phút rưỡi", "y": "hen_gio", "giay": 5490, "dang": "gon_mot|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mốt tiếng", "y": "hen_gio", "giay": 327600, "dang": "gon_mot|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mốt tiếng rưỡi", "y": "hen_gio", "giay": 329400, "dang": "gon_mot|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mốt tiếng", "y": "hen_gio", "giay": 327600, "dang": "gon_mot|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mốt tiếng rưỡi", "y": "hen_gio", "giay": 329400, "dang": "gon_mot|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi hai giây", "y": "hen_gio", "giay": 92, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi hai giây", "y": "hen_gio", "giay": 92, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ chín mươi hai phút", "y": "hen_gio", "giay": 5520, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi hai phút rưỡi", "y": "hen_gio", "giay": 5550, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi hai phút", "y": "hen_gio", "giay": 5520, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi hai phút rưỡi", "y": "hen_gio", "giay": 5550, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi hai tiếng", "y": "hen_gio", "giay": 331200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 333000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi hai tiếng", "y": "hen_gio", "giay": 331200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi hai tiếng rưỡi", "y": "hen_gio", "giay": 333000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi ba giây", "y": "hen_gio", "giay": 93, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi ba giây", "y": "hen_gio", "giay": 93, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ chín mươi ba phút", "y": "hen_gio", "giay": 5580, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi ba phút rưỡi", "y": "hen_gio", "giay": 5610, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi ba phút", "y": "hen_gio", "giay": 5580, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi ba phút rưỡi", "y": "hen_gio", "giay": 5610, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi ba tiếng", "y": "hen_gio", "giay": 334800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 336600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi ba tiếng", "y": "hen_gio", "giay": 334800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi ba tiếng rưỡi", "y": "hen_gio", "giay": 336600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi bốn giây", "y": "hen_gio", "giay": 94, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi bốn giây", "y": "hen_gio", "giay": 94, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ chín mươi bốn phút", "y": "hen_gio", "giay": 5640, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi bốn phút rưỡi", "y": "hen_gio", "giay": 5670, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi bốn phút", "y": "hen_gio", "giay": 5640, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi bốn phút rưỡi", "y": "hen_gio", "giay": 5670, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi bốn tiếng", "y": "hen_gio", "giay": 338400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 340200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi bốn tiếng", "y": "hen_gio", "giay": 338400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi bốn tiếng rưỡi", "y": "hen_gio", "giay": 340200, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi tư giây", "y": "hen_gio", "giay": 94, "dang": "tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi tư giây", "y": "hen_gio", "giay": 94, "dang": "tu|giây|sau"}
+{"cau": "hẹn giờ chín mươi tư phút", "y": "hen_gio", "giay": 5640, "dang": "tu|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi tư phút rưỡi", "y": "hen_gio", "giay": 5670, "dang": "tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi tư phút", "y": "hen_gio", "giay": 5640, "dang": "tu|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi tư phút rưỡi", "y": "hen_gio", "giay": 5670, "dang": "tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi tư tiếng", "y": "hen_gio", "giay": 338400, "dang": "tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 340200, "dang": "tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi tư tiếng", "y": "hen_gio", "giay": 338400, "dang": "tu|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi tư tiếng rưỡi", "y": "hen_gio", "giay": 340200, "dang": "tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín tư giây", "y": "hen_gio", "giay": 94, "dang": "gon_tu|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín tư giây", "y": "hen_gio", "giay": 94, "dang": "gon_tu|giây|sau"}
+{"cau": "hẹn giờ chín tư phút", "y": "hen_gio", "giay": 5640, "dang": "gon_tu|phút|khong_sau"}
+{"cau": "hẹn giờ chín tư phút rưỡi", "y": "hen_gio", "giay": 5670, "dang": "gon_tu|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín tư phút", "y": "hen_gio", "giay": 5640, "dang": "gon_tu|phút|sau"}
+{"cau": "hẹn giờ sau chín tư phút rưỡi", "y": "hen_gio", "giay": 5670, "dang": "gon_tu|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín tư tiếng", "y": "hen_gio", "giay": 338400, "dang": "gon_tu|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín tư tiếng rưỡi", "y": "hen_gio", "giay": 340200, "dang": "gon_tu|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín tư tiếng", "y": "hen_gio", "giay": 338400, "dang": "gon_tu|tiếng|sau"}
+{"cau": "hẹn giờ sau chín tư tiếng rưỡi", "y": "hen_gio", "giay": 340200, "dang": "gon_tu|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi lăm giây", "y": "hen_gio", "giay": 95, "dang": "lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi lăm giây", "y": "hen_gio", "giay": 95, "dang": "lam|giây|sau"}
+{"cau": "hẹn giờ chín mươi lăm phút", "y": "hen_gio", "giay": 5700, "dang": "lam|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi lăm phút rưỡi", "y": "hen_gio", "giay": 5730, "dang": "lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi lăm phút", "y": "hen_gio", "giay": 5700, "dang": "lam|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi lăm phút rưỡi", "y": "hen_gio", "giay": 5730, "dang": "lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi lăm tiếng", "y": "hen_gio", "giay": 342000, "dang": "lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 343800, "dang": "lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi lăm tiếng", "y": "hen_gio", "giay": 342000, "dang": "lam|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi lăm tiếng rưỡi", "y": "hen_gio", "giay": 343800, "dang": "lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín lăm giây", "y": "hen_gio", "giay": 95, "dang": "gon_lam|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín lăm giây", "y": "hen_gio", "giay": 95, "dang": "gon_lam|giây|sau"}
+{"cau": "hẹn giờ chín lăm phút", "y": "hen_gio", "giay": 5700, "dang": "gon_lam|phút|khong_sau"}
+{"cau": "hẹn giờ chín lăm phút rưỡi", "y": "hen_gio", "giay": 5730, "dang": "gon_lam|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín lăm phút", "y": "hen_gio", "giay": 5700, "dang": "gon_lam|phút|sau"}
+{"cau": "hẹn giờ sau chín lăm phút rưỡi", "y": "hen_gio", "giay": 5730, "dang": "gon_lam|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín lăm tiếng", "y": "hen_gio", "giay": 342000, "dang": "gon_lam|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín lăm tiếng rưỡi", "y": "hen_gio", "giay": 343800, "dang": "gon_lam|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín lăm tiếng", "y": "hen_gio", "giay": 342000, "dang": "gon_lam|tiếng|sau"}
+{"cau": "hẹn giờ sau chín lăm tiếng rưỡi", "y": "hen_gio", "giay": 343800, "dang": "gon_lam|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi sáu giây", "y": "hen_gio", "giay": 96, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi sáu giây", "y": "hen_gio", "giay": 96, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ chín mươi sáu phút", "y": "hen_gio", "giay": 5760, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi sáu phút rưỡi", "y": "hen_gio", "giay": 5790, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi sáu phút", "y": "hen_gio", "giay": 5760, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi sáu phút rưỡi", "y": "hen_gio", "giay": 5790, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi sáu tiếng", "y": "hen_gio", "giay": 345600, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 347400, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi sáu tiếng", "y": "hen_gio", "giay": 345600, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi sáu tiếng rưỡi", "y": "hen_gio", "giay": 347400, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi bảy giây", "y": "hen_gio", "giay": 97, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi bảy giây", "y": "hen_gio", "giay": 97, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ chín mươi bảy phút", "y": "hen_gio", "giay": 5820, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi bảy phút rưỡi", "y": "hen_gio", "giay": 5850, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi bảy phút", "y": "hen_gio", "giay": 5820, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi bảy phút rưỡi", "y": "hen_gio", "giay": 5850, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi bảy tiếng", "y": "hen_gio", "giay": 349200, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 351000, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi bảy tiếng", "y": "hen_gio", "giay": 349200, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi bảy tiếng rưỡi", "y": "hen_gio", "giay": 351000, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi tám giây", "y": "hen_gio", "giay": 98, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi tám giây", "y": "hen_gio", "giay": 98, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ chín mươi tám phút", "y": "hen_gio", "giay": 5880, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi tám phút rưỡi", "y": "hen_gio", "giay": 5910, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi tám phút", "y": "hen_gio", "giay": 5880, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi tám phút rưỡi", "y": "hen_gio", "giay": 5910, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi tám tiếng", "y": "hen_gio", "giay": 352800, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 354600, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi tám tiếng", "y": "hen_gio", "giay": 352800, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi tám tiếng rưỡi", "y": "hen_gio", "giay": 354600, "dang": "muoi|tiếng_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi chín giây", "y": "hen_gio", "giay": 99, "dang": "muoi|giây|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi chín giây", "y": "hen_gio", "giay": 99, "dang": "muoi|giây|sau"}
+{"cau": "hẹn giờ chín mươi chín phút", "y": "hen_gio", "giay": 5940, "dang": "muoi|phút|khong_sau"}
+{"cau": "hẹn giờ chín mươi chín phút rưỡi", "y": "hen_gio", "giay": 5970, "dang": "muoi|phút_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi chín phút", "y": "hen_gio", "giay": 5940, "dang": "muoi|phút|sau"}
+{"cau": "hẹn giờ sau chín mươi chín phút rưỡi", "y": "hen_gio", "giay": 5970, "dang": "muoi|phút_ruoi|sau"}
+{"cau": "hẹn giờ chín mươi chín tiếng", "y": "hen_gio", "giay": 356400, "dang": "muoi|tiếng|khong_sau"}
+{"cau": "hẹn giờ chín mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 358200, "dang": "muoi|tiếng_ruoi|khong_sau"}
+{"cau": "hẹn giờ sau chín mươi chín tiếng", "y": "hen_gio", "giay": 356400, "dang": "muoi|tiếng|sau"}
+{"cau": "hẹn giờ sau chín mươi chín tiếng rưỡi", "y": "hen_gio", "giay": 358200, "dang": "muoi|tiếng_ruoi|sau"}
