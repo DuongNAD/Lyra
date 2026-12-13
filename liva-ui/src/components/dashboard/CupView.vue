@@ -6,14 +6,16 @@
  * `cup:pair_cancel`, `cup:unpair`). Mã ghép đôi 6 số và URI QR chỉ hiển thị trong
  * phiên bộ nhớ hiện tại và không bao giờ được ghi vào log, console hay localStorage.
  */
-import { computed, onActivated, onMounted, ref } from 'vue';
+import { computed, onActivated, onMounted, ref, watch } from 'vue';
 import { useI18n } from '../../composables/useI18n';
 import { renderQrSvg, type QrSvgRender } from '../../utils/qrSvg';
 import {
+  deriveCupMemoryPreset,
   deriveCupMicStatus,
   formatCountdown,
   shortFingerprint,
   useCup,
+  type CupMemoryModePreset,
   type CupMicStatusKind,
   type PairedDeviceSummary,
 } from './cup/useCup';
@@ -29,7 +31,13 @@ const {
   resetNotice,
   ticket,
   remainingSecs,
+  memoryMode,
+  memoryModeLoading,
+  memoryModeError,
+  memoryModeRemainingSecs,
   loadStatus,
+  loadMemoryMode,
+  setMemoryMode,
   subscribeStatusEvents,
   startPairing,
   cancelPairing,
@@ -134,6 +142,31 @@ const qrRender = computed<QrSvgRender | null>(() => {
 
 const countdownText = computed(() => formatCountdown(remainingSecs.value));
 
+const activeMemoryPreset = computed<CupMemoryModePreset>(() =>
+  deriveCupMemoryPreset(memoryMode.value),
+);
+
+const memoryModeCountdownText = computed(() =>
+  memoryModeRemainingSecs.value !== null ? formatCountdown(memoryModeRemainingSecs.value) : '',
+);
+
+const isMemoryModeDisabled = computed(
+  () =>
+    Boolean(memoryMode.value.envLocked) ||
+    memoryModeLoading.value ||
+    busyAction.value === 'memory_mode',
+);
+
+const onSelectMemoryMode = async (preset: CupMemoryModePreset) => {
+  if (isMemoryModeDisabled.value) return;
+  await setMemoryMode(preset);
+};
+
+const onRefreshAll = () => {
+  void loadStatus();
+  void loadMemoryMode();
+};
+
 const pairedDevices = computed<PairedDeviceSummary[]>(() => status.value?.pairedDevices ?? []);
 
 const formatPairedAt = (ms: number): string => {
@@ -188,12 +221,24 @@ onMounted(() => {
   // Đăng ký lắng nghe sự kiện `cup:status` trước khi hỏi `cup:status` RPC để không bỏ lỡ chuyển đổi micMuted.
   void subscribeStatusEvents().finally(() => {
     void loadStatus();
+    void loadMemoryMode();
   });
 });
 
 onActivated(() => {
   void loadStatus();
+  void loadMemoryMode();
 });
+
+// Khi Cốc ngắt kết nối, đồng bộ lại chế độ bộ nhớ từ lõi (chế độ "tới khi ngắt kết nối" sẽ tự về Khách).
+watch(
+  () => status.value?.connected,
+  (connected, prevConnected) => {
+    if (prevConnected === true && connected === false) {
+      void loadMemoryMode();
+    }
+  },
+);
 </script>
 
 <template>
@@ -217,7 +262,7 @@ onActivated(() => {
           class="btn btn-secondary btn-sm"
           data-test="cup-refresh"
           :disabled="loading"
-          @click="loadStatus"
+          @click="onRefreshAll"
         >
           {{ t('cup_refresh') }}
         </button>
@@ -408,6 +453,119 @@ onActivated(() => {
             <dd>{{ status.lastPresence.state }} ({{ status.lastPresence.source }})</dd>
           </div>
         </dl>
+      </section>
+
+      <!-- 1b. Khối chế độ bộ nhớ Cốc Lyra (K181 / QD-COC-KHACH-1312: mặc định Khách, fail-closed) -->
+      <section class="card cup-card" data-test="cup-memory-mode-card">
+        <div class="card-head">
+          <h2 class="section-subtitle">{{ t('cup_memory_mode_heading') }}</h2>
+          <span
+            :class="[
+              'cup-badge',
+              memoryMode.mode === 'owner' ? 'badge-memory-owner' : 'badge-memory-guest',
+            ]"
+            data-test="cup-memory-mode-badge"
+            :data-memory-mode="memoryMode.mode"
+          >
+            {{
+              memoryMode.mode === 'owner'
+                ? t('cup_memory_mode_badge_owner')
+                : t('cup_memory_mode_badge_guest')
+            }}
+          </span>
+        </div>
+
+        <p class="cup-hint" data-test="cup-memory-mode-privacy-note">
+          {{ t('cup_memory_mode_privacy_note') }}
+        </p>
+
+        <div
+          v-if="memoryModeError"
+          class="cup-alert cup-alert-error"
+          data-test="cup-memory-mode-error"
+          role="alert"
+        >
+          <span>{{ t('cup_memory_mode_error', { error: memoryModeError }) }}</span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-test="cup-memory-mode-retry"
+            :disabled="memoryModeLoading || busyAction === 'memory_mode'"
+            @click="loadMemoryMode"
+          >
+            {{ t('cup_memory_mode_retry') }}
+          </button>
+        </div>
+
+        <p
+          v-if="memoryMode.envLocked"
+          class="cup-hint cup-memory-env-note"
+          data-test="cup-memory-mode-env-locked"
+        >
+          {{ t('cup_memory_mode_env_locked') }}
+        </p>
+
+        <div
+          class="cup-memory-options"
+          role="radiogroup"
+          :aria-label="t('cup_memory_mode_group_aria')"
+          data-test="cup-memory-mode-options"
+        >
+          <button
+            type="button"
+            role="radio"
+            :aria-checked="activeMemoryPreset === 'guest'"
+            :class="['cup-memory-opt', { 'is-active': activeMemoryPreset === 'guest' }]"
+            data-test="cup-memory-mode-guest"
+            :disabled="isMemoryModeDisabled"
+            @click="onSelectMemoryMode('guest')"
+          >
+            <span class="cup-memory-opt-title">{{ t('cup_memory_mode_opt_guest') }}</span>
+            <span class="cup-memory-opt-desc">{{ t('cup_memory_mode_opt_guest_desc') }}</span>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            :aria-checked="activeMemoryPreset === 'owner_30m'"
+            :class="['cup-memory-opt', { 'is-active': activeMemoryPreset === 'owner_30m' }]"
+            data-test="cup-memory-mode-owner-30m"
+            :disabled="isMemoryModeDisabled"
+            @click="onSelectMemoryMode('owner_30m')"
+          >
+            <span class="cup-memory-opt-title">{{ t('cup_memory_mode_opt_owner_30m') }}</span>
+            <span class="cup-memory-opt-desc">{{ t('cup_memory_mode_opt_owner_30m_desc') }}</span>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            :aria-checked="activeMemoryPreset === 'owner_session'"
+            :class="['cup-memory-opt', { 'is-active': activeMemoryPreset === 'owner_session' }]"
+            data-test="cup-memory-mode-owner-session"
+            :disabled="isMemoryModeDisabled"
+            @click="onSelectMemoryMode('owner_session')"
+          >
+            <span class="cup-memory-opt-title">{{ t('cup_memory_mode_opt_owner_session') }}</span>
+            <span class="cup-memory-opt-desc">{{ t('cup_memory_mode_opt_owner_session_desc') }}</span>
+          </button>
+        </div>
+
+        <div
+          v-if="busyAction === 'memory_mode'"
+          class="cup-hint"
+          data-test="cup-memory-mode-saving"
+        >
+          {{ t('cup_memory_mode_saving') }}
+        </div>
+
+        <div
+          v-if="memoryMode.mode === 'owner' && memoryModeRemainingSecs !== null"
+          class="cup-countdown"
+          data-test="cup-memory-mode-ttl"
+        >
+          {{ t('cup_memory_mode_ttl_remaining', { time: memoryModeCountdownText }) }}
+        </div>
       </section>
 
       <!-- 2. Khối ghép đôi (mã 6 chữ số + QR SVG + đếm ngược TTL 120s) -->
@@ -716,6 +874,56 @@ onActivated(() => {
 .badge-mic-unknown {
   background: rgba(148, 163, 184, 0.18);
   color: var(--text-secondary);
+}
+.badge-memory-guest {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+.badge-memory-owner {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+.cup-memory-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.cup-memory-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.cup-memory-opt:hover:not(:disabled) {
+  border-color: var(--accent-primary, #818cf8);
+}
+.cup-memory-opt.is-active {
+  border-color: var(--accent-primary, #818cf8);
+  background: rgba(99, 102, 241, 0.14);
+}
+.cup-memory-opt:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.cup-memory-opt-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.cup-memory-opt-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.cup-memory-env-note {
+  color: #fbbf24;
 }
 .cup-hint {
   font-size: 12px;
