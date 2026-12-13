@@ -17,7 +17,7 @@
 //! (Báo lỗi boot thì KHÔNG lệch: `die_tauri_boot` vốn đã bồi `db_error_hint`
 //! y như gateway. Ghi lại ở đây để bảng trên không bị đọc rộng hơn sự thật.)
 //!
-//! Và điều làm nó nguy hiểm: `scripts/e2e-gateway.mjs` kiểm **gateway**, còn
+//! Và điều làm nó nguy hiểm: `scripts/e2e-gateway-ci.mjs` kiểm **gateway**, còn
 //! người dùng chạy **app desktop**. Nghĩa là mọi thứ lệch đều nằm đúng ở phía
 //! không ai kiểm.
 //!
