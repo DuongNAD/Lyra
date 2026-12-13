@@ -397,11 +397,12 @@ fn k135_luu_ma_hoa_aes_gcm_va_khong_lo_embedding_dang_ro_tren_dia() {
     );
 
     // Tuyệt đối không lộ embedding, mã MOSS hay tên giọng dạng rõ trên đĩa
+    // (dùng "777," có dấu phẩy ngoài bảng hex để không trùng ngẫu nhiên trong ciphertext hex)
     for secret_needle in [
         "speaker_emb",
         "codes",
         "0.4219",
-        "777",
+        "777,",
         "Giọng Riêng K135",
         "Mẫu giọng riêng",
     ] {
