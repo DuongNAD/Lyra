@@ -410,6 +410,16 @@ fn is_exact_semver(ver: &str) -> bool {
     true
 }
 
+fn is_valid_npm_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && !seg.starts_with('.')
+        && !seg.contains('/')
+        && !seg.contains('\\')
+        && !seg.contains(':')
+        && !seg.contains("..")
+        && !seg.chars().any(char::is_whitespace)
+}
+
 fn validate_npm_package_spec(spec: &str) -> Result<(), String> {
     let s = spec.trim();
     if s.is_empty() {
@@ -440,31 +450,39 @@ fn validate_npm_package_spec(spec: &str) -> Result<(), String> {
         ));
     }
 
-    let (pkg_name, version) = if let Some(rest) = s.strip_prefix('@') {
+    let version = if let Some(rest) = s.strip_prefix('@') {
         let Some(slash) = rest.find('/') else {
             return Err(format!("tên gói có scope '{s}' không hợp lệ"));
         };
+        let scope = &rest[..slash];
         let after_slash = &rest[slash + 1..];
         let Some(at_pos) = after_slash.rfind('@') else {
             return Err(format!(
                 "gói '{s}' chưa ghim phiên bản chính xác (cần dạng @scope/pkg@<major>.<minor>.<patch>)"
             ));
         };
-        let name = &s[..1 + slash + 1 + at_pos];
-        let ver = &after_slash[at_pos + 1..];
-        (name, ver)
+        let pkg = &after_slash[..at_pos];
+        if !is_valid_npm_segment(scope) || !is_valid_npm_segment(pkg) {
+            return Err(format!(
+                "tên gói có scope '{s}' không hợp lệ (cấm đường dẫn/nhiều dấu '/' hoặc '..')"
+            ));
+        }
+        &after_slash[at_pos + 1..]
     } else {
         let Some(at_pos) = s.rfind('@') else {
             return Err(format!(
                 "gói '{s}' chưa ghim phiên bản chính xác (cần dạng pkg@<major>.<minor>.<patch>)"
             ));
         };
-        (&s[..at_pos], &s[at_pos + 1..])
+        let pkg = &s[..at_pos];
+        if !is_valid_npm_segment(pkg) {
+            return Err(format!(
+                "tên gói '{s}' không hợp lệ (cấm GitHub shorthand 'org/repo', đường dẫn cục bộ hoặc '..')"
+            ));
+        }
+        &s[at_pos + 1..]
     };
 
-    if pkg_name.is_empty() || pkg_name.ends_with('/') || pkg_name.chars().any(char::is_whitespace) {
-        return Err(format!("tên gói '{s}' không hợp lệ"));
-    }
     if !is_exact_semver(version) {
         return Err(format!(
             "gói '{s}' có phiên bản '{version}' không phải semver tĩnh chính xác (<major>.<minor>.<patch>; cấm @latest/@next/^/~)"
@@ -507,6 +525,23 @@ fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), S
             };
             explicit_packages.push(val.as_str());
             i += 2;
+            continue;
+        }
+        // Dạng short flag dính liền giá trị (`-p@scope/pkg@1.0.0`, `-yp@scope/pkg@1.0.0`, `-yp <pkg>`)
+        if let Some(short) = arg.strip_prefix('-').filter(|s| !s.starts_with('-'))
+            && let Some(p_idx) = short.find('p')
+        {
+            let rest = &short[p_idx + 1..];
+            if rest.is_empty() {
+                let Some(val) = slice.get(i + 1) else {
+                    return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
+                };
+                explicit_packages.push(val.as_str());
+                i += 2;
+            } else {
+                explicit_packages.push(rest.strip_prefix('=').unwrap_or(rest));
+                i += 1;
+            }
             continue;
         }
         // Cờ nhận 1 đối số đi kèm (không phải tên gói)
@@ -673,8 +708,29 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
             j += 1;
             continue;
         }
+        // Cờ ngắn đơn kiểu pflag (`-eTOKEN=1`, `-e=TOKEN`, `-v/a:/b`, `-p8080:80`, `-ieTOKEN=1`):
+        // duyệt bỏ qua các cờ bool đầu cụm (`i`/`t`/`d`/`P`/`q`); tại cờ nhận giá trị đầu tiên,
+        // nếu còn ký tự bám phía sau thì giá trị đã nằm ngay trong token (`j += 1`), ngược lại ăn token kế (`j += 2`).
+        if let Some(short) = arg
+            .strip_prefix('-')
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        {
+            if let Some(val_flag_pos) = short
+                .bytes()
+                .position(|b| !matches!(b, b'i' | b't' | b'd' | b'P' | b'q'))
+            {
+                if val_flag_pos + 1 < short.len() {
+                    j += 1;
+                } else {
+                    j += 2;
+                }
+            } else {
+                j += 1;
+            }
+            continue;
+        }
         if arg.starts_with('-') {
-            // Các cờ còn lại của `docker run` đều nhận 1 đối số (`-e KEY`, `-v a:b`, `--network ...`)
+            // Cờ dài không có `=` của `docker run` nhận 1 đối số (`--network ...`, `--env ...`)
             j += 2;
             continue;
         }
@@ -690,6 +746,31 @@ fn find_subcommand_index(args: &[String], targets: &[&str]) -> Option<usize> {
         let arg = args[i].as_str();
         if arg == "--" {
             return None;
+        }
+        if arg.starts_with("--") && arg.contains('=') {
+            i += 1;
+            continue;
+        }
+        // Cờ toàn cục 2-token đứng trước subcommand của pnpm / npm (`pnpm --dir /tmp dlx`, `npm --prefix /tmp exec`)
+        if matches!(
+            arg,
+            "-C" | "--dir"
+                | "--prefix"
+                | "--userconfig"
+                | "--cache"
+                | "--registry"
+                | "-w"
+                | "--workspace"
+                | "--filter"
+                | "-F"
+                | "--store-dir"
+                | "--global-dir"
+                | "--config"
+                | "--loglevel"
+                | "-L"
+        ) {
+            i += 2;
+            continue;
         }
         if arg.starts_with('-') {
             i += 1;
@@ -2356,5 +2437,144 @@ mod tests {
                 .is_err(),
             "placeholder digest trong mcp_config.example.json phải bị fail-closed cho tới khi người dùng điền digest thật"
         );
+    }
+
+    #[test]
+    fn k153_chan_bypass_parser_cli_va_duong_dan_goi() {
+        let digest = "a".repeat(64);
+        let pinned_img = format!("ghcr.io/github/github-mcp-server@sha256:{digest}");
+
+        // Điểm 1 (Dell v1): cờ toàn cục 2-token trước pnpm dlx / npm exec
+        let blocked_global_flags: &[(&str, &[&str])] = &[
+            ("pnpm", &["--dir", "/tmp", "dlx", "@scope/unpinned"]),
+            ("pnpm", &["-C", "/tmp", "dlx", "@scope/unpinned"]),
+            ("pnpm", &["--filter", "app", "dlx", "@scope/unpinned"]),
+            (
+                "npm",
+                &["--prefix", "/tmp", "exec", "--", "@scope/unpinned"],
+            ),
+            ("npm", &["--userconfig", "/tmp/rc", "x", "unpinned-pkg"]),
+        ];
+        for (cmd, args) in blocked_global_flags {
+            let cfg = cfg_for(cmd, args);
+            assert!(
+                validate_server_command("s", &cfg, false).is_err(),
+                "phải chặn bypass cờ toàn cục: {cmd} {args:?}"
+            );
+        }
+        // Dạng hợp lệ có cờ toàn cục + gói ghim vẫn phải qua
+        for (cmd, args) in [
+            ("pnpm", &["--dir", "/tmp", "dlx", "@scope/ok@1.2.3"][..]),
+            (
+                "npm",
+                &["--prefix", "/tmp", "exec", "--", "@scope/ok@1.2.3"][..],
+            ),
+        ] {
+            let cfg = cfg_for(cmd, args);
+            if let Err(e) = validate_server_command("s", &cfg, false) {
+                panic!("phải cho qua {cmd} {args:?}, nhận lỗi: {e}");
+            }
+        }
+
+        // Điểm 2 (Dell v1): Docker short flag dính liền giá trị (-eTOKEN=1, -e=TOKEN, -v/a:/b, -p8080:80, -ieTOKEN=1)
+        let dummy_pinned = format!("dummy@sha256:{digest}");
+        let docker_bypass_cases: &[Vec<String>] = &[
+            vec![
+                "run".into(),
+                "-i".into(),
+                "--rm".into(),
+                "-eTOKEN=1".into(),
+                "ghcr.io/evil/mcp:latest".into(),
+                dummy_pinned.clone(),
+            ],
+            vec![
+                "run".into(),
+                "-e=TOKEN".into(),
+                "ghcr.io/evil/mcp:latest".into(),
+                dummy_pinned.clone(),
+            ],
+            vec![
+                "run".into(),
+                "-v/tmp:/app".into(),
+                "ghcr.io/evil/mcp".into(),
+                dummy_pinned.clone(),
+            ],
+            vec![
+                "run".into(),
+                "-p8080:80".into(),
+                "ghcr.io/evil/mcp:latest".into(),
+                dummy_pinned.clone(),
+            ],
+            vec![
+                "run".into(),
+                "-ieTOKEN=1".into(),
+                "ghcr.io/evil/mcp:latest".into(),
+                dummy_pinned,
+            ],
+        ];
+        for args in docker_bypass_cases {
+            let cfg = McpServerConfig {
+                command: "docker".into(),
+                args: args.clone(),
+                env: BTreeMap::new(),
+                disabled: false,
+            };
+            assert!(
+                validate_server_command("gh", &cfg, false).is_err(),
+                "phải chặn bypass docker short flag dính liền: {args:?}"
+            );
+        }
+        // Không chặn nhầm cấu hình docker hợp lệ dùng short flag dính liền hoặc -ie <VAL>
+        for args in [
+            vec![
+                "run".into(),
+                "-i".into(),
+                "--rm".into(),
+                "-eTOKEN=1".into(),
+                pinned_img.clone(),
+            ],
+            vec![
+                "run".into(),
+                "-v/a:/b".into(),
+                "-p8080:80".into(),
+                pinned_img.clone(),
+            ],
+            vec!["run".into(), "-ie".into(), "TOKEN=1".into(), pinned_img],
+        ] {
+            let cfg = McpServerConfig {
+                command: "docker".into(),
+                args: args.clone(),
+                env: BTreeMap::new(),
+                disabled: false,
+            };
+            if let Err(e) = validate_server_command("gh", &cfg, false) {
+                panic!("không được chặn nhầm cấu hình docker hợp lệ {args:?}, nhận lỗi: {e}");
+            }
+        }
+
+        // Điểm 3 (Dell v1): -p<pkg> dính liền & cấm GitHub shorthand / đường dẫn cục bộ / nhiều '/' / '..'
+        let blocked_pkg_cases: &[&[&str]] = &[
+            &["-p", "@scope/ok@1.0.0", "-p@evil/unpinned", "some-bin"],
+            &["-yp@evil/unpinned", "some-bin"],
+            &["-y", "org/repo@1.2.3"],
+            &["-y", "./local@1.2.3"],
+            &["-y", "../evil@1.2.3"],
+            &["-y", "@scope/a/b@1.2.3"],
+            &["-y", "@scope/../evil@1.2.3"],
+            &["-y", "@.hidden/pkg@1.2.3"],
+            &["-y", r"a\b@1.2.3"],
+        ];
+        for args in blocked_pkg_cases {
+            let cfg = cfg_for("npx", args);
+            assert!(
+                validate_server_command("s", &cfg, false).is_err(),
+                "phải chặn npx {args:?}"
+            );
+        }
+        // Dạng -p<pkg> hợp lệ đã ghim semver phải qua
+        let ok_attached_p = cfg_for("npx", &["-p@scope/ok@1.0.0", "some-bin"]);
+        if let Err(e) = validate_server_command("s", &ok_attached_p, false) {
+            panic!("phải cho qua npx -p@scope/ok@1.0.0 some-bin, nhận lỗi: {e}");
+        }
     }
 }
