@@ -1182,11 +1182,9 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         }
       },
       (err) => {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        workerScope.postMessage({
-          type: 'ERROR',
-          message: `Failed to load VRM: ${errorMsg}`,
-        });
+        // Không postMessage ERROR ở đây: caller (`case 'INIT'` hoặc `case 'LOAD_MODEL'`)
+        // đã bắt rejection và gửi đúng 1 thông điệp ERROR. Gửi 2 lần sẽ khiến ERROR thứ 2
+        // từ chối nhầm promise fallback `Liva.vrm` trên main thread (K190).
         reject(err);
       }
     );

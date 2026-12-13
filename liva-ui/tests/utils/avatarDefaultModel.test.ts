@@ -51,6 +51,13 @@ describe('avatarDefaultModel (K190 — mặc định Bellatrix K184 sau duyệt 
       { search: '' }
     );
     expect(byFlagFalse.candidates).toEqual([LEGACY_DEFAULT_VRM_PATH]);
+
+    const byQueryLivaOverridesBellatrix = resolveAvatarModelCandidates(
+      { filename: BELLATRIX_VRM_RELATIVE_PATH },
+      { search: '?model=liva' }
+    );
+    expect(byQueryLivaOverridesBellatrix.primaryPath).toBe(LEGACY_DEFAULT_VRM_PATH);
+    expect(byQueryLivaOverridesBellatrix.candidates).toEqual([LEGACY_DEFAULT_VRM_PATH]);
   });
 
   it('hỗ trợ bí danh bellatrix và giữ nguyên đường dẫn tuỳ chỉnh / lỗi khi thiếu cấu hình', () => {

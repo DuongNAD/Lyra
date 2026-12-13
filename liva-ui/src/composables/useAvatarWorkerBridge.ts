@@ -815,6 +815,7 @@ export function useAvatarWorkerBridge(
         modelFormat.value = msg.format;
         isLoaded.value = true;
         isLoading.value = false;
+        error.value = null;
         if (loadModelResolve) {
           loadModelResolve();
           loadModelResolve = null;

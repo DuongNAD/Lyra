@@ -140,6 +140,13 @@ export function resolveAvatarModelCandidates(
 
   const normalized = normalizeModelAssetPath(raw);
   if (normalized.path === BELLATRIX_VRM_PATH) {
+    if (!preferBellatrix) {
+      return {
+        primaryPath: LEGACY_DEFAULT_VRM_PATH,
+        candidates: [LEGACY_DEFAULT_VRM_PATH],
+        reason: 'explicit legacy override',
+      };
+    }
     return {
       primaryPath: BELLATRIX_VRM_PATH,
       candidates: [BELLATRIX_VRM_PATH, LEGACY_DEFAULT_VRM_PATH],
