@@ -19,6 +19,7 @@ pub use history::{
     ConversationDetail, ConversationMessage, ConversationPage, ConversationSummary,
     HistoryRetentionSweepReport, sweep_history_retention,
 };
+pub use l3_crypto::{L3GraphRekeyReport, rekey_l3_graph_encryption};
 
 use crate::crypto::EncryptionEngine;
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -2017,6 +2018,14 @@ pub fn rekey_personal_data_encryption(
         [],
     )?;
     tx.commit()?;
+
+    // K170-3: Nâng cấp plaintext cũ & xoay khoá đồ thị tri thức L3 (`l3_nodes`, `l3_edges`)
+    // tự động trong luồng `resolve_and_rekey` (không cần sửa `lib.rs` vùng `#41`).
+    // Khi `l3.migrated_nodes + l3.migrated_edges > 0`, `report.rekeyed > 0` kích hoạt sẵn
+    // `purge_personal_data_plaintext_remnants` để dọn sạch byte plaintext khỏi trang SQLite/WAL.
+    let l3_report = l3_crypto::rekey_l3_graph_encryption(conn, live, extra_decryptors)?;
+    report.rekeyed += l3_report.migrated_nodes + l3_report.migrated_edges;
+    report.locked += l3_report.locked_nodes + l3_report.locked_edges;
 
     if report.rekeyed > 0 || report.fts_removed > 0 {
         tracing::info!(
