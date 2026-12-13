@@ -2,6 +2,7 @@
 title: "Nghiên cứu nhận biết hết lượt và ngắt lời cho tiếng Việt"
 updated: 2026-11-30
 commit: 79907642
+stale-ok: eef617b4
 status: living
 covers:
   - liva-native-core/src/webrtc/vad.rs

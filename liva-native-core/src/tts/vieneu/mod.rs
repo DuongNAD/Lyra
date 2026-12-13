@@ -25,6 +25,7 @@ pub mod fbank;
 mod g2p;
 mod punc;
 
+use crate::crypto::EncryptionEngine;
 use g2p::G2PEngine;
 use ndarray::{Array0, Array1, Array2, Array3, ArrayView1, Axis};
 use ndarray_npy::NpzReader;
@@ -147,7 +148,7 @@ impl VieNeuVoice {
     /// Load the engine from a model directory. `voice` picks a preset by name;
     /// `None` uses the `default_voice` from `voices_v3_turbo.json`.
     pub fn load(model_dir: &Path, voice: Option<&str>) -> Result<Self, String> {
-        Self::load_inner(model_dir, None, voice)
+        Self::load_inner(model_dir, None, None, voice)
     }
 
     /// Load the engine supporting both presets and custom cloned voices stored in `custom_path`.
@@ -156,12 +157,23 @@ impl VieNeuVoice {
         custom_path: &Path,
         voice: Option<&str>,
     ) -> Result<Self, String> {
-        Self::load_inner(model_dir, Some(custom_path), voice)
+        Self::load_inner(model_dir, Some(custom_path), None, voice)
+    }
+
+    /// Load the engine supporting encrypted custom cloned voices using an explicit `EncryptionEngine`.
+    pub fn load_with_custom_and_crypto(
+        model_dir: &Path,
+        custom_path: &Path,
+        voice: Option<&str>,
+        crypto: &EncryptionEngine,
+    ) -> Result<Self, String> {
+        Self::load_inner(model_dir, Some(custom_path), Some(crypto), voice)
     }
 
     fn load_inner(
         model_dir: &Path,
         custom_path: Option<&Path>,
+        crypto: Option<&EncryptionEngine>,
         voice: Option<&str>,
     ) -> Result<Self, String> {
         let need = |name: &str| -> std::path::PathBuf { model_dir.join(name) };
@@ -229,7 +241,10 @@ impl VieNeuVoice {
             Ok(sel) => sel,
             Err(preset_err) => {
                 if let (Some(cp), Some(w)) = (custom_path, voice) {
-                    let store = enroll::load_custom_voices(cp)?;
+                    let store = match crypto {
+                        Some(engine) => enroll::load_custom_voices_with_crypto(cp, engine)?,
+                        None => enroll::load_custom_voices(cp)?,
+                    };
                     let custom = store.voices.get(w).ok_or_else(|| {
                             format!(
                                 "không tìm thấy giọng '{w}' trong preset hay giọng tự tạo ({preset_err})"
@@ -377,6 +392,28 @@ impl VieNeuVoice {
             return Ok(());
         }
         let store = enroll::load_custom_voices(custom_path)?;
+        self.apply_custom_voice_from_store(name, &store)
+    }
+
+    /// Đổi giọng hỗ trợ kho giọng tuỳ chỉnh mã hoá bằng `EncryptionEngine` tường minh.
+    pub fn set_voice_from_custom_store_with_crypto(
+        &mut self,
+        name: &str,
+        custom_path: &Path,
+        crypto: &EncryptionEngine,
+    ) -> Result<(), String> {
+        if let Ok(()) = self.set_voice(name) {
+            return Ok(());
+        }
+        let store = enroll::load_custom_voices_with_crypto(custom_path, crypto)?;
+        self.apply_custom_voice_from_store(name, &store)
+    }
+
+    fn apply_custom_voice_from_store(
+        &mut self,
+        name: &str,
+        store: &enroll::CustomVoicesFile,
+    ) -> Result<(), String> {
         let entry = store.voices.get(name).ok_or_else(|| {
             format!("không tìm thấy giọng '{name}' trong preset hay giọng tự tạo")
         })?;
@@ -1111,6 +1148,27 @@ pub fn list_voices_with_custom(
         Vec::new()
     };
     let store = enroll::load_custom_voices(custom_path)?;
+    append_custom_voice_infos(&mut out, store);
+    Ok(out)
+}
+
+/// Liệt kê giọng preset + giọng tự tạo giải mã bằng `EncryptionEngine` tường minh.
+pub fn list_voices_with_custom_and_crypto(
+    model_dir: &Path,
+    custom_path: &Path,
+    crypto: &EncryptionEngine,
+) -> Result<Vec<VoiceInfo>, String> {
+    let mut out = if model_dir.join("voices_v3_turbo.json").exists() {
+        list_voices(model_dir)?
+    } else {
+        Vec::new()
+    };
+    let store = enroll::load_custom_voices_with_crypto(custom_path, crypto)?;
+    append_custom_voice_infos(&mut out, store);
+    Ok(out)
+}
+
+fn append_custom_voice_infos(out: &mut Vec<VoiceInfo>, store: enroll::CustomVoicesFile) {
     for entry in store.voices.into_values() {
         out.push(VoiceInfo {
             name: entry.name,
@@ -1122,7 +1180,6 @@ pub fn list_voices_with_custom(
             source: "custom".to_string(),
         });
     }
-    Ok(out)
 }
 
 /// Nhân bản một giọng từ WAV cục bộ, lưu riêng vào `custom_path` và trả `VoiceInfo` (không lộ trọng số).
@@ -1160,9 +1217,56 @@ pub fn enroll_voice_from_wav(
     })
 }
 
+/// Nhân bản một giọng từ WAV cục bộ, lưu mã hoá bằng `EncryptionEngine` tường minh.
+#[allow(clippy::too_many_arguments)]
+pub fn enroll_voice_from_wav_with_crypto(
+    model_dir: &Path,
+    custom_path: &Path,
+    name: &str,
+    description: &str,
+    wav_bytes: &[u8],
+    consent_confirmed: bool,
+    denoise: bool,
+    crypto: &EncryptionEngine,
+) -> Result<VoiceInfo, String> {
+    let intra = std::env::var("LIVA_VIENEU_THREADS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(4);
+    let entry = enroll::enroll_custom_voice_with_crypto(
+        model_dir,
+        custom_path,
+        name,
+        description,
+        wav_bytes,
+        consent_confirmed,
+        denoise,
+        intra,
+        crypto,
+    )?;
+    Ok(VoiceInfo {
+        name: entry.name,
+        description: entry.description,
+        gender: entry.gender,
+        region: entry.region,
+        style: entry.style,
+        is_default: false,
+        source: "custom".to_string(),
+    })
+}
+
 /// Xoá một giọng tự tạo khỏi `custom_path` (giọng preset gốc luôn bất biến).
 pub fn delete_custom_voice(custom_path: &Path, name: &str) -> Result<(), String> {
     enroll::delete_custom_voice_entry(custom_path, name)
+}
+
+/// Xoá một giọng tự tạo khỏi `custom_path` bằng `EncryptionEngine` tường minh.
+pub fn delete_custom_voice_with_crypto(
+    custom_path: &Path,
+    name: &str,
+    crypto: &EncryptionEngine,
+) -> Result<(), String> {
+    enroll::delete_custom_voice_entry_with_crypto(custom_path, name, crypto)
 }
 
 fn resolve_style_id(cfg_json: &serde_json::Value, style_str: &str) -> i64 {
@@ -1970,13 +2074,14 @@ mod pure_and_store_tests {
     fn list_voices_with_custom_va_delete_custom_voice_gop_chinh_xac() {
         let dir = TempModelDir::new("list_custom");
         let custom_path = dir.path().join("custom_voices.json");
+        let crypto = crate::crypto::EncryptionEngine::new("k135-unit-test-key-list-custom");
 
         // 1. Empty model dir + missing custom file -> empty list without error.
-        let empty = list_voices_with_custom(dir.path(), &custom_path)
+        let empty = list_voices_with_custom_and_crypto(dir.path(), &custom_path, &crypto)
             .expect("empty dir + missing custom file must return empty vec");
         assert!(empty.is_empty());
 
-        // 2. Presets + custom voices merged cleanly, preserving source and is_default.
+        // 2. Presets + custom voices (legacy plaintext v1) merged cleanly, preserving source and is_default.
         dir.write(
             "voices_v3_turbo.json",
             serde_json::to_string(&valid_voices_json())
@@ -1990,7 +2095,7 @@ mod pure_and_store_tests {
                 .as_bytes(),
         );
 
-        let merged = list_voices_with_custom(dir.path(), &custom_path)
+        let merged = list_voices_with_custom_and_crypto(dir.path(), &custom_path, &crypto)
             .expect("merge presets + custom voices");
         assert_eq!(merged.len(), 3);
         let an = merged.iter().find(|v| v.name == "An").expect("preset An");
@@ -2010,22 +2115,29 @@ mod pure_and_store_tests {
         assert!(!custom.is_default);
         assert_eq!(custom.region, "Trung");
 
-        // 3. Delete custom voice succeeds; deleting nonexistent voice fails cleanly.
-        delete_custom_voice(&custom_path, "Giọng Riêng").expect("delete existing custom voice");
-        assert!(delete_custom_voice(&custom_path, "Giọng Riêng").is_err());
-        let after_del = list_voices_with_custom(dir.path(), &custom_path).unwrap();
+        // 3. Delete custom voice succeeds (and upgrades file on disk to AES-256-GCM); deleting nonexistent fails cleanly.
+        delete_custom_voice_with_crypto(&custom_path, "Giọng Riêng", &crypto)
+            .expect("delete existing custom voice");
+        assert!(
+            enroll::is_custom_voices_file_encrypted(&custom_path).unwrap(),
+            "sau khi ghi đè tệp giọng tuỳ chỉnh phải ở dạng mã hoá v2"
+        );
+        assert!(delete_custom_voice_with_crypto(&custom_path, "Giọng Riêng", &crypto).is_err());
+        let after_del =
+            list_voices_with_custom_and_crypto(dir.path(), &custom_path, &crypto).unwrap();
         assert_eq!(after_del.len(), 2);
         assert!(after_del.iter().all(|v| v.source == "preset"));
 
         // 4. Corrupt custom JSON surfaces clean Err.
         dir.write("custom_voices.json", b"{corrupt custom json");
-        assert!(list_voices_with_custom(dir.path(), &custom_path).is_err());
+        assert!(list_voices_with_custom_and_crypto(dir.path(), &custom_path, &crypto).is_err());
     }
 
     #[test]
     fn vieneu_voice_load_switch_embed_rows_va_check_idle_unload_khong_can_trong_so_that() {
         let dir = TempModelDir::new("lifecycle");
         populate_synthetic_model_dir(&dir);
+        let crypto = crate::crypto::EncryptionEngine::new("k135-unit-test-key-lifecycle");
         let custom_path = dir.write(
             "custom_voices.json",
             serde_json::to_string(&valid_custom_voices_json())
@@ -2066,19 +2178,19 @@ mod pure_and_store_tests {
         assert!(engine.set_voice("GiọngKhôngCó").is_err());
         assert_eq!(engine.voice_name(), "Bình");
 
-        // 5. set_voice_from_custom_store (preset hit, custom hit, unknown miss).
+        // 5. set_voice_from_custom_store_with_crypto (preset hit, custom hit, unknown miss).
         engine
-            .set_voice_from_custom_store("An", &custom_path)
+            .set_voice_from_custom_store_with_crypto("An", &custom_path, &crypto)
             .expect("preset hit via custom store");
         assert_eq!(engine.voice_name(), "An");
         engine
-            .set_voice_from_custom_store("Giọng Riêng", &custom_path)
+            .set_voice_from_custom_store_with_crypto("Giọng Riêng", &custom_path, &crypto)
             .expect("custom voice hit");
         assert_eq!(engine.voice_name(), "Giọng Riêng");
         assert_eq!(engine.style_id, 21);
         assert!(
             engine
-                .set_voice_from_custom_store("BiếnMất", &custom_path)
+                .set_voice_from_custom_store_with_crypto("BiếnMất", &custom_path, &crypto)
                 .is_err()
         );
         assert_eq!(engine.voice_name(), "Giọng Riêng");
@@ -2090,10 +2202,14 @@ mod pure_and_store_tests {
         assert_eq!(restored, "An");
         assert_eq!(engine.voice_name(), "An");
 
-        // 7. load_with_custom directly selecting a custom voice.
-        let custom_engine =
-            VieNeuVoice::load_with_custom(dir.path(), &custom_path, Some("Giọng Riêng"))
-                .expect("load_with_custom must pick custom voice");
+        // 7. load_with_custom_and_crypto directly selecting a custom voice.
+        let custom_engine = VieNeuVoice::load_with_custom_and_crypto(
+            dir.path(),
+            &custom_path,
+            Some("Giọng Riêng"),
+            &crypto,
+        )
+        .expect("load_with_custom_and_crypto must pick custom voice");
         assert_eq!(custom_engine.voice_name(), "Giọng Riêng");
 
         // 8. embed_rows numerical check (text_emb + non-pad audio_emb + anchor) & error guards.
@@ -2176,6 +2292,7 @@ mod pure_and_store_tests {
         // Unknown voice in both preset and custom store.
         let dir = TempModelDir::new("load_unknown_voice");
         populate_synthetic_model_dir(&dir);
+        let crypto = crate::crypto::EncryptionEngine::new("k135-unit-test-key-unknown-voice");
         let custom_path = dir.write(
             "custom_voices.json",
             serde_json::to_string(&valid_custom_voices_json())
@@ -2183,10 +2300,18 @@ mod pure_and_store_tests {
                 .as_bytes(),
         );
         assert!(VieNeuVoice::load(dir.path(), Some("KhongCo")).is_err());
-        assert!(VieNeuVoice::load_with_custom(dir.path(), &custom_path, Some("KhongCo")).is_err());
+        assert!(
+            VieNeuVoice::load_with_custom_and_crypto(
+                dir.path(),
+                &custom_path,
+                Some("KhongCo"),
+                &crypto
+            )
+            .is_err()
+        );
 
-        // enroll_voice_from_wav rejects missing consent cleanly without ONNX models.
-        let Err(enroll_err) = enroll_voice_from_wav(
+        // enroll_voice_from_wav_with_crypto rejects missing consent cleanly without ONNX models.
+        let Err(enroll_err) = enroll_voice_from_wav_with_crypto(
             dir.path(),
             &custom_path,
             "Test",
@@ -2194,6 +2319,7 @@ mod pure_and_store_tests {
             b"RIFF",
             false,
             false,
+            &crypto,
         ) else {
             panic!("missing consent must error");
         };

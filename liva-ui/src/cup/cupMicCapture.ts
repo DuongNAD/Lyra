@@ -6,6 +6,11 @@
  * để gửi qua khung `MIC_IN` (`0x01`) của Body Link v1.
  */
 
+import {
+  buildCupMicAudioConstraints,
+  type CupHardwareAecSource,
+} from './cupMicAecPolicy';
+
 export const CUP_MIC_TARGET_SAMPLE_RATE = 16_000;
 export const CUP_MIC_CHUNK_SAMPLES = 320; // 20 ms @ 16 kHz
 
@@ -18,6 +23,12 @@ export interface CupMicCaptureOptions {
   chunkSamples?: number;
   /** Tần số lấy mẫu đích (mặc định 16 000 Hz). */
   targetSampleRate?: number;
+  /**
+   * Nguồn capability `hardware_aec` từ `liva-cup-bridge` (#279) hoặc hàm đọc động
+   * mỗi lần `start()` (ví dụ `() => bridgeStatus.value`).
+   * Bỏ trống hoặc không rõ → fail-closed, giữ nguyên `echoCancellation: true`.
+   */
+  hardwareAec?: CupHardwareAecSource | (() => CupHardwareAecSource);
 }
 
 export interface CupMicCaptureHandle {
@@ -161,14 +172,15 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
       active = true;
 
       try {
+        const hardwareAecSource =
+          typeof options.hardwareAec === 'function'
+            ? options.hardwareAec()
+            : options.hardwareAec;
         const mediaStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            channelCount: 1,
-            sampleRate: targetSampleRate,
-            echoCancellation: true,
-            noiseSuppression: false,
-            autoGainControl: false,
-          },
+          audio: buildCupMicAudioConstraints({
+            targetSampleRate,
+            hardwareAec: hardwareAecSource,
+          }),
         });
 
         if (!active || myGen !== startGeneration) {
