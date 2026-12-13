@@ -16,7 +16,7 @@ async fn test_standard_mode_read_only_enforcement() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x3000,
-        pid: 700,
+        pid: crate::safe_mock_pid(700),
         title: "Target App".into(),
         class_name: "AppClass".into(),
         process_name: Some("app.exe".into()),
@@ -61,7 +61,7 @@ async fn test_standard_mode_blocks_all_mutating_inputs() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x1000,
-        pid: 100,
+        pid: crate::safe_mock_pid(100),
         title: "Target".into(),
         class_name: "AppClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -144,7 +144,7 @@ async fn test_bounded_mode_process_allowlist_matching() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x2001,
-        pid: 201,
+        pid: crate::safe_mock_pid(201),
         title: "Notepad".into(),
         class_name: "Notepad".into(),
         process_name: Some("NOTEPAD.EXE".into()), // Test uppercase normalization
@@ -157,7 +157,7 @@ async fn test_bounded_mode_process_allowlist_matching() {
     });
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x2002,
-        pid: 202,
+        pid: crate::safe_mock_pid(202),
         title: "Malicious App".into(),
         class_name: "HackerClass".into(),
         process_name: Some("trojan.exe".into()),
@@ -210,7 +210,7 @@ async fn test_denylist_takes_precedence_over_allowlist() {
     // Inadvertently allowlisted Taskmgr
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x3001,
-        pid: 301,
+        pid: crate::safe_mock_pid(301),
         title: "Task Manager".into(),
         class_name: "TaskManagerWindow".into(),
         process_name: Some("taskmgr.exe".into()),
@@ -249,7 +249,7 @@ async fn test_protected_window_classes_denylist() {
     // Windows Taskbar
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x4001,
-        pid: 50,
+        pid: crate::safe_mock_pid(50),
         title: "".into(),
         class_name: "Shell_TrayWnd".into(),
         process_name: Some("explorer.exe".into()),
@@ -290,7 +290,7 @@ async fn test_bounded_mode_dangerous_hotkeys_filter() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x4000,
-        pid: 800,
+        pid: crate::safe_mock_pid(800),
         title: "Target App 2".into(),
         class_name: "AppClass2".into(),
         process_name: Some("app2.exe".into()),
@@ -344,7 +344,7 @@ async fn test_dangerous_hotkeys_exhaustive_matrix() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x5001,
-        pid: 501,
+        pid: crate::safe_mock_pid(501),
         title: "Target".into(),
         class_name: "AppClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -420,7 +420,7 @@ async fn test_client_coordinate_containment_and_title_bar_exclusion() {
     // Title bar region: y in [100..130).
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x6001,
-        pid: 601,
+        pid: crate::safe_mock_pid(601),
         title: "Target Window".into(),
         class_name: "AppClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -502,7 +502,7 @@ async fn test_engine_level_uipi_blocks_scroll_and_hotkey() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x7001,
-        pid: 701,
+        pid: crate::safe_mock_pid(701),
         title: "Elevated Admin Console".into(),
         class_name: "AdminClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -570,7 +570,7 @@ async fn test_liva_desktop_blocked_in_all_modes() {
         let hwnd = 0x8100 + idx as u64;
         mock.insert_window(CuaWindowInfo {
             hwnd,
-            pid: 810 + idx as u32,
+            pid: crate::safe_mock_pid(810 + idx as u32),
             title: "LIVA".into(),
             class_name: "TauriWindow".into(),
             process_name: Some((*proc_name).into()),
@@ -622,7 +622,7 @@ async fn test_standard_mode_enforces_protected_denylist() {
         let hwnd = 0x8200 + idx as u64;
         mock.insert_window(CuaWindowInfo {
             hwnd,
-            pid: 820 + idx as u32,
+            pid: crate::safe_mock_pid(820 + idx as u32),
             title: (*title).into(),
             class_name: (*class_name).into(),
             process_name: Some((*proc_name).into()),
@@ -659,7 +659,7 @@ async fn test_standard_mode_enforces_protected_denylist() {
     // Normal allowlisted/non-protected app (notepad.exe) remains permitted for RestoreWindow in Standard
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x8299,
-        pid: 899,
+        pid: crate::safe_mock_pid(899),
         title: "Notepad".into(),
         class_name: "Notepad".into(),
         process_name: Some("notepad.exe".into()),
@@ -691,7 +691,7 @@ async fn test_press_key_sequence_blocks_dangerous_modifier_combinations() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x8300,
-        pid: 830,
+        pid: crate::safe_mock_pid(830),
         title: "Notepad".into(),
         class_name: "Notepad".into(),
         process_name: Some("notepad.exe".into()),
@@ -792,7 +792,7 @@ async fn c38_self_pid_window_blocked_across_all_modes_even_without_process_name(
     // 3. UWP host wrapping self PID
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xC383,
-        pid: 4242,
+        pid: crate::safe_mock_pid(4242),
         title: "Hosted Self".into(),
         class_name: "ApplicationFrameWindow".into(),
         process_name: Some("ApplicationFrameHost.exe".into()),
@@ -962,7 +962,7 @@ async fn c38_self_liva_process_names_blocked_across_windows_and_unix_paths() {
         let hwnd = 0xC390 + idx as u64;
         mock.insert_window(CuaWindowInfo {
             hwnd,
-            pid: 99_100 + idx as u32,
+            pid: crate::safe_mock_pid(99_100 + idx as u32),
             title: "Dialog".into(),
             class_name: "#32770".into(),
             process_name: Some((*proc_path).into()),

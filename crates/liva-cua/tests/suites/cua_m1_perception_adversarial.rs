@@ -39,7 +39,7 @@ async fn test_adversarial_perceive_empty_tree_clean_fallback() {
     let window_bounds = CuaRect::new(100, 100, 500, 400);
     let window_info = CuaWindowInfo {
         hwnd: 0x7001,
-        pid: 1111,
+        pid: crate::safe_mock_pid(1111),
         title: "Empty Window Host".to_string(),
         class_name: "HostApp".to_string(),
         process_name: Some("host.exe".to_string()),
@@ -96,7 +96,7 @@ async fn test_adversarial_perceive_noninteractive_containers_only() {
     let window_bounds = CuaRect::new(50, 50, 600, 500);
     let window_info = CuaWindowInfo {
         hwnd: 0x7002,
-        pid: 2222,
+        pid: crate::safe_mock_pid(2222),
         title: "Containers Host".to_string(),
         class_name: "ContainerApp".to_string(),
         process_name: Some("container.exe".to_string()),
@@ -149,7 +149,7 @@ async fn test_adversarial_perceive_all_invisible_or_disabled_elements() {
     let window_bounds = CuaRect::new(0, 0, 800, 600);
     let window_info = CuaWindowInfo {
         hwnd: 0x7003,
-        pid: 3333,
+        pid: crate::safe_mock_pid(3333),
         title: "Ghost Controls".to_string(),
         class_name: "GhostApp".to_string(),
         process_name: Some("ghost.exe".to_string()),
@@ -334,7 +334,7 @@ async fn test_adversarial_perceive_minimized_window_avoids_invalid_roi_capture()
 
     let window_info = CuaWindowInfo {
         hwnd: 0x7006,
-        pid: 4444,
+        pid: crate::safe_mock_pid(4444),
         title: "Minimized App".to_string(),
         class_name: "MinAppClass".to_string(),
         process_name: Some("min.exe".to_string()),
@@ -462,7 +462,7 @@ async fn test_adversarial_perceive_without_capturer_clean_fallback() {
     let window_bounds = CuaRect::new(100, 100, 400, 300);
     let window_info = CuaWindowInfo {
         hwnd: 0x7007,
-        pid: 5555,
+        pid: crate::safe_mock_pid(5555),
         title: "Headless Canvas".to_string(),
         class_name: "HeadlessApp".to_string(),
         process_name: Some("headless.exe".to_string()),
@@ -541,7 +541,7 @@ async fn test_adversarial_resolve_som_index_zero() {
     let driver = Arc::new(MockCuaDriver::new());
     let window_info = CuaWindowInfo {
         hwnd: 0x8001,
-        pid: 6666,
+        pid: crate::safe_mock_pid(6666),
         title: "Dialog 8001".to_string(),
         class_name: "DialogApp".to_string(),
         process_name: Some("dialog.exe".to_string()),
@@ -890,7 +890,7 @@ async fn test_adversarial_router_som_index_in_empty_tree() {
 
     let window_info = CuaWindowInfo {
         hwnd: 0xA001,
-        pid: 7777,
+        pid: crate::safe_mock_pid(7777),
         title: "Empty Surface".to_string(),
         class_name: "SurfaceApp".to_string(),
         process_name: Some("surf.exe".to_string()),
@@ -930,7 +930,7 @@ async fn test_adversarial_router_som_index_override_with_expected_roi() {
 
     let window_info = CuaWindowInfo {
         hwnd: 0xA002,
-        pid: 8888,
+        pid: crate::safe_mock_pid(8888),
         title: "Roi Override Host".to_string(),
         class_name: "OverrideApp".to_string(),
         process_name: Some("override.exe".to_string()),
@@ -966,7 +966,7 @@ async fn test_adversarial_cua_engine_facade_som_error_handling() {
 
     let window_info = CuaWindowInfo {
         hwnd: 0xA003,
-        pid: 9999,
+        pid: crate::safe_mock_pid(9999),
         title: "Facade Error Host".to_string(),
         class_name: "FacadeClass".to_string(),
         process_name: Some("facade.exe".to_string()),
