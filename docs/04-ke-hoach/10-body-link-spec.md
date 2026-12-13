@@ -1,7 +1,7 @@
 ---
 title: "Đặc tả giao thức Body Link v1 (Lyra trong cốc — giai đoạn 2)"
-updated: 2026-12-05
-commit: 497ba586
+updated: 2026-12-13
+commit: 7f557616
 status: living
 covers:
   - liva-native-core/src/webrtc/frame.rs
@@ -19,7 +19,7 @@ Tài liệu này là bản đặc tả dây dẫn (wire protocol) cho **Body Lin
 
 > **Ranh giới thiết kế:** Đặc tả này chỉ mô tả giao thức và các giao diện biên; **không sửa** mã nguồn trong `liva-native-core` ở đợt M15. Các tham chiếu tới mã nguồn LIVA hiện tại dùng để bảo đảm hợp đồng dây dẫn ánh xạ thẳng 1-1 khi nối vào lõi ở thẻ sau.
 >
-> **Trạng thái B6a & B6b:** B6a (`liva-native-core/src/cup/server.rs`) và định tuyến âm thanh B6b (`liva-native-core/src/cup/audio.rs`) đã được nối vào `liva-native-core`. Trên dây dẫn: `SpeakerOut.chunk_seq` giữ nguyên `seq_id` khung lõi (`N23b`/`N23c`, tách khỏi `Envelope.seq_id`); `MIC_IN` đi qua hàng đợi 64 gói (tràn bỏ gói mới nhất, trả `ERR_BACKPRESSURE` không chí mạng để không nghẽn `PING`/`FLUSH`); `SPEAKER_OUT`/`VISEME` giữ backpressure thật qua `VoiceAsyncMediaSink` và `FLUSH` đi qua `FlushSignal` nguyên tử; `hardware_aec` tắt AEC3 riêng cho phiên Cốc theo `QD-CUP-SPEAKER` (cốc không có `hardware_aec` dùng `SelfEchoCanceller::push_render`, tinh chỉnh trễ lớn ~150 ms là việc nối tiếp).
+> **Trạng thái tích hợp trên `main` (đối chiếu tại `7f557616`):** B6a (`liva-native-core/src/cup/server.rs`) và định tuyến âm thanh B6b (`liva-native-core/src/cup/audio.rs`) đã được nối vào `liva-native-core`. Trên dây dẫn: `SpeakerOut.chunk_seq` giữ nguyên `seq_id` khung lõi (`N23b`/`N23c`, tách khỏi `Envelope.seq_id`); `MIC_IN` đi qua hàng đợi 64 gói (tràn bỏ gói mới nhất, trả `ERR_BACKPRESSURE` không chí mạng để không nghẽn `PING`/`FLUSH`); `SPEAKER_OUT`/`VISEME` giữ backpressure thật qua `VoiceAsyncMediaSink` và `FLUSH` đi qua `FlushSignal` nguyên tử; `hardware_aec` tắt AEC3 riêng cho phiên Cốc theo `QD-CUP-SPEAKER` (cốc không có `hardware_aec` dùng `SelfEchoCanceller::push_render`, tinh chỉnh trễ lớn ~150 ms là việc nối tiếp). Các phần đã lên `main` tiếp sau B6a/B6b gồm: **B7 MCP qua Body Link** (`6ea7f6bf`, `9d2dade6`: client MCP lồng kênh, chặn tiền tố `cup_` từ server ngoài và chặn `get_or_connect("cup")`), **C22 bảo vệ mạng Windows** (`d3ed19e5`: tường lửa chỉ mạng `Private`, giữ máy không ngủ, kiểm NIC bind), **M38 `0x22 MIC_STATUS`** (`0e25bb53`: đồng bộ nút tắt mic phần cứng về Dashboard qua `cup:status`), **K28 `LIVA_CUP_ANNOUNCE`** (`16d3ee49`: đọc báo cáo mức cao ra loa Cốc ngoài lượt, mặc định tắt), và **K108 PR 2** (`11d1ff54`: ghi log `cup session aec=hardware|software|off`).
 
 ---
 
@@ -69,7 +69,7 @@ flowchart LR
 | **Giao thức nền** | TCP + TLS 1.3 (`rustls`) | Chuẩn v1 | Đảm bảo thứ tự FIFO cho cặp `VISEME` → `SPEAKER_OUT` và `FLUSH`; tránh phụ thuộc OpenSSL trên 3 OS/Pi 5 |
 | **ALPN** | `"liva-body-link/1"` | Chuẩn v1 | Từ chối sớm kết nối nhầm giao thức ngay ở bước TLS handshake |
 | **Socket flag** | `TCP_NODELAY = true` | Bắt buộc | Tránh thuật toán Nagle giữ gói audio `20 ms` / `FLUSH` thêm tới `40–200 ms` |
-| **Cổng mặc định phía LIVA** | **`TCP 9443`** (`LIVA_BODY_LINK_PORT`) | **`[Đề xuất]`** | Không đụng các cổng cũ/hiện có (`8000` `liva_eval`, `8002` WS cũ bỏ ở `f041c08`, `9222` CDP, `5173` Vite, `1420` Tauri) và không cần quyền root/admin trên Linux/macOS |
+| **Cổng mặc định phía LIVA** | **`127.0.0.1:9443`** (`LIVA_CUP_BIND`, `liva-native-core/src/cup/mod.rs#CUP_BIND_ENV`) | **Đã triển khai** | Không đụng các cổng cũ/hiện có (`8000` `liva_eval`, `8002` WS cũ bỏ ở `f041c08`, `9222` CDP, `5173` Vite, `1420` Tauri) và không cần quyền root/admin trên Linux/macOS; hỗ trợ `LIVA_CUP_BIND=lan` / `lan:<port>` qua chốt NIC Private |
 | **Trạng thái mặc định** | Tắt cho tới khi người dùng bật tính năng Cốc (`QD-BODYLINK` Q8) | Đã chốt v1 | Giữ nguyên bề mặt mạng tối giản mặc định của LIVA; Windows Firewall chỉ mở Private và gỡ khi tắt |
 | **Số kết nối hoạt động** | **1 kết nối hoạt động/phiên LIVA** (`QD-BODYLINK` Q2) | Đã chốt v1 | Cùng `device_id` thì kết nối mới thay kết nối cũ (`ERR_SESSION_SUPERSEDED`); thiết bị khác bị từ chối khi đang bận (`ERR_DEVICE_BUSY`) |
 | **Chế độ phát triển B3** | TCP thuần **chỉ** `loopback` (`127.0.0.1`/`::1`) sau feature/cờ dev (`QD-BODYLINK` Q5) | Đã chốt B3 | Phải từ chối mọi địa chỉ khác loopback (có test); sản phẩm chính thức & B5 luôn bắt buộc TLS 1.3 + SPAKE2 |
@@ -526,7 +526,7 @@ Cả ghép đôi lần đầu lẫn phiên thường đều chạy qua **cùng m
 
 | Trait | Nhiệm vụ | Bản Windows (tích hợp sau) | Bản macOS / Linux (M15) |
 |---|---|---|---|
-| `KeyStore` | Lưu/đọc khoá riêng TLS, `client_cert_sha256` & bảng `token_sha256` | DPAPI + ACL thư mục người dùng | Ở bản lõi desktop trả `Err(OsUnsupported)` theo Luật 3; với `liva-sim` dùng kho tạm trong bộ nhớ / thư mục test chỉ rõ bởi cờ CLI |
+| `KeyStore` | Lưu/đọc khoá riêng TLS, `client_cert_sha256` & bảng `token_sha256` | **Đã triển khai (`c6798490`)**: `liva-native-core/src/cup/store.rs` lưu `cup_trust.enc` mã hoá AES-256-GCM kèm DACL bảo vệ chỉ chủ sở hữu & ghi nguyên tử `MoveFileExW` | **Đã triển khai**: `cup_trust.enc` mã hoá AES-256-GCM quyền tệp `0o600` trên Unix; riêng `liva-sim` dùng kho tạm trong bộ nhớ / thư mục test chỉ rõ bởi cờ CLI |
 | `FirewallGuard` | Mở rule TCP port chỉ cho mạng **Private**, và **gỡ** khi tắt tính năng Cốc (`QD-BODYLINK` Q8) | `netsh` / COM Windows Firewall | Trả `Err(OsUnsupported)` |
 | `SleepInhibitor` | Giữ máy không ngủ khi đang giữ phiên cốc hoạt động | `SetThreadExecutionState` | Trả `Err(OsUnsupported)` |
 
@@ -545,7 +545,7 @@ Cả ghép đôi lần đầu lẫn phiên thường đều chạy qua **cùng m
 
 | Thông số | Giá trị | Trạng thái | Lý do chọn |
 |---|---|---|---|
-| Cổng Body Link phía LIVA | `TCP 9443` (`LIVA_BODY_LINK_PORT`) | `[Đề xuất]` | Tránh xung đột các cổng cũ/hiện hành (`8000`, `8002`, `9222`, `5173`, `1420`); không cần quyền admin |
+| Cổng Body Link phía LIVA | `127.0.0.1:9443` (`LIVA_CUP_BIND`) | **Đã triển khai** | Tránh xung đột các cổng cũ/hiện hành (`8000`, `8002`, `9222`, `5173`, `1420`); không cần quyền admin (đổi địa chỉ/cổng qua `LIVA_CUP_BIND`) |
 | Cổng cầu nối nội bộ trên cốc | `127.0.0.1:9444` | `[Đề xuất]` | Tách biệt UI web khỏi TLS tự ký ngoài Wi-Fi; chỉ bind loopback |
 | Header khung | `12 byte` Little-Endian | Chuẩn v1 | Đủ `version` + `frame_type` + `flags` + `seq_id` + `payload_len`, căn biên 4 byte |
 | Trần `payload_len` chung | `262_144 B` (`256 KiB`) | `[Đề xuất]` | Đủ lớn cho `MCP_MESSAGE` `tools/list` và audio chunk; an toàn RAM cho thiết bị nhúng |

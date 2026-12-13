@@ -12,7 +12,7 @@
 //! - Chống prompt injection: trung hoà mọi thẻ delimiter LLM (`persona::sanitize_untrusted`)
 //!   và các thẻ khối `<user_profile>` / `</user_profile>` / `<recalled_memory>` / `</recalled_memory>`.
 
-use super::chat_prompt::{RECALLED_MEMORY_CLOSE, RECALLED_MEMORY_OPEN, truncate_chars};
+use super::chat_prompt::truncate_chars;
 use super::persona;
 use crate::crypto::{EncryptionEngine, FactRead};
 use crate::db::bitemporal::{FactOrigin, FactSensitivity, query_active_facts};
@@ -98,28 +98,14 @@ pub struct ProfileBlockReport {
     pub blake3_hash: String,
 }
 
-/// Trung hoà mọi ký tự xuống dòng và thẻ đóng/mở khối dữ liệu trong một giá trị hồ sơ.
+/// Trung hoà mọi ký tự xuống dòng, ký tự ẩn nguy hiểm và thẻ đóng/mở khối dữ liệu trong một giá trị hồ sơ.
 pub fn sanitize_profile_value(raw: &str) -> String {
     let single_line = raw
         .replace(['\r', '\n'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let mut out = persona::sanitize_untrusted(&single_line);
-    for tag in [
-        USER_PROFILE_CLOSE,
-        USER_PROFILE_OPEN,
-        RECALLED_MEMORY_CLOSE,
-        RECALLED_MEMORY_OPEN,
-    ] {
-        let escaped = tag.replacen('<', "&lt;", 1);
-        loop {
-            let lower = out.to_ascii_lowercase();
-            let Some(pos) = lower.find(tag) else { break };
-            out.replace_range(pos..pos + tag.len(), &escaped);
-        }
-    }
-    out
+    persona::sanitize_untrusted(&single_line)
 }
 
 /// Kiểm tra một fact có bị cấm đưa vào khối `<user_profile>` gửi lên LLM hay không.
