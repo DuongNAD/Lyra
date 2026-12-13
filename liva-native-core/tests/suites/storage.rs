@@ -18,6 +18,8 @@ pub mod embed_model_version;
 pub mod hipporag_m1_adversarial_benchmark;
 #[path = "../history_storage.rs"]
 pub mod history_storage;
+#[path = "../k148_memory_reembed_core.rs"]
+pub mod k148_memory_reembed_core;
 #[path = "../l3_scope_delete.rs"]
 pub mod l3_scope_delete;
 #[path = "../l3_supersede.rs"]

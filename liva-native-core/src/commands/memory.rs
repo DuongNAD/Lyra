@@ -39,6 +39,8 @@ const OWNED: &[&str] = &[
     "reset_memory",
     "memory:search_hybrid",
     "memory:upsert_vector",
+    "memory:embedding_status",
+    "memory:reembed_mismatched",
 ];
 
 /// Lệnh này có thuộc miền bộ nhớ không.
@@ -1260,6 +1262,138 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
 
             Ok(serde_json::json!({ "success": true }))
         }
+        "memory:embedding_status" => {
+            let (active_model_id, embedder_loaded) = match state.embedder.as_ref() {
+                Some(emb) => (emb.model_id().to_string(), true),
+                None => (crate::llm::embedder::active_embedding_model_id(), false),
+            };
+            let conn = state
+                .db
+                .readers
+                .get()
+                .map_err(|e| format!("DB pool error: {e}"))?;
+            let inv = db::get_embedding_model_inventory_with_crypto(
+                &conn,
+                Some(&state.crypto),
+                &active_model_id,
+            )
+            .map_err(|e| format!("Failed to inspect embedding inventory: {e}"))?;
+            let models: Vec<Value> = inv
+                .models
+                .iter()
+                .map(|(model_id, count)| {
+                    serde_json::json!({
+                        "modelId": model_id,
+                        "count": count,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "activeModelId": inv.active_model_id,
+                "embedderLoaded": embedder_loaded,
+                "matchingVectors": inv.matching_vectors,
+                "mismatchedVectors": inv.mismatched_vectors,
+                "lockedVectors": inv.locked_vectors,
+                "models": models,
+            }))
+        }
+        "memory:reembed_mismatched" => {
+            let Some(embedder) = state.embedder.as_ref().map(Arc::clone) else {
+                return Err(
+                    "Chưa nạp model embedding (models/embedding/); không thể nhúng lại vector."
+                        .to_string(),
+                );
+            };
+            let batch_size = payload
+                .get("batchSize")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(db::DEFAULT_REEMBED_BATCH_SIZE)
+                .clamp(1, db::MAX_REEMBED_BATCH_SIZE);
+            let max_vectors = payload
+                .get("maxVectors")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(128)
+                .clamp(1, 2048);
+            let max_duration_ms = payload
+                .get("maxDurationMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(15_000)
+                .clamp(100, 60_000);
+            let mut cursor_id = payload
+                .get("afterId")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .max(0);
+
+            let active_model_id = embedder.model_id().to_string();
+            let started = std::time::Instant::now();
+            let mut batches_run = 0usize;
+            let mut total_scanned = 0usize;
+            let mut total_reembedded = 0usize;
+            let mut total_skipped_locked = 0usize;
+            let mut remaining_mismatched = 0usize;
+
+            let stopped_reason = loop {
+                let remaining_budget = max_vectors.saturating_sub(total_scanned);
+                if remaining_budget == 0 {
+                    break "max_vectors_reached";
+                }
+                let step_limit = batch_size.min(remaining_budget);
+                let crypto = state.crypto.clone();
+                let emb = Arc::clone(&embedder);
+                let after = cursor_id;
+                let report = state
+                    .db
+                    .writer_actor
+                    .execute(move |conn| {
+                        db::reembed_mismatched_batch_after_with(
+                            conn,
+                            &crypto,
+                            emb.model_id(),
+                            step_limit,
+                            after,
+                            |text| emb.embed_passage(text),
+                        )
+                    })
+                    .await?;
+
+                batches_run += 1;
+                total_scanned += report.scanned;
+                total_reembedded += report.reembedded;
+                total_skipped_locked += report.skipped_locked;
+                remaining_mismatched = report.remaining_mismatched;
+                cursor_id = report.last_scanned_id;
+
+                if report.scanned < step_limit {
+                    break "completed";
+                }
+                if total_scanned >= max_vectors {
+                    break "max_vectors_reached";
+                }
+                if started.elapsed().as_millis() as u64 >= max_duration_ms {
+                    break "time_budget_reached";
+                }
+                tokio::task::yield_now().await;
+            };
+
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let done = stopped_reason == "completed" || remaining_mismatched == 0;
+            Ok(serde_json::json!({
+                "success": true,
+                "done": done,
+                "activeModelId": active_model_id,
+                "batchesRun": batches_run,
+                "scanned": total_scanned,
+                "reembedded": total_reembedded,
+                "skippedLocked": total_skipped_locked,
+                "remainingMismatched": remaining_mismatched,
+                "lastScannedId": cursor_id,
+                "elapsedMs": elapsed_ms,
+                "stoppedReason": stopped_reason,
+            }))
+        }
         _ => Err(format!("Unknown command: {command}")),
     }
 }
@@ -1306,7 +1440,7 @@ mod tests {
 
     #[test]
     fn owns_dung_tam_lenh_va_khong_om_lenh_khac() {
-        assert_eq!(OWNED.len(), 13);
+        assert_eq!(OWNED.len(), 15);
         for name in OWNED {
             assert!(owns(name));
         }
@@ -1318,6 +1452,8 @@ mod tests {
         assert!(owns("memory:delete_conversation"));
         assert!(owns("memory:delete_subject"));
         assert!(owns("memory:sweep_retention"));
+        assert!(owns("memory:embedding_status"));
+        assert!(owns("memory:reembed_mismatched"));
         assert!(owns("consolidate_memory"));
         assert!(owns("reset_memory"));
         // Nhưng không ôm lệnh của miền khác:
