@@ -7,6 +7,8 @@
 //! 4. Bounded `ActionHistoryTracker` circular FIFO eviction and prompt formatting.
 //! 5. Security barrier protection: UAC elevation modals halt immediately without dismissal.
 
+include!("mock_pid.rs");
+
 use liva_cua::audit::SecurityVerdict;
 use liva_cua::execution::{
     ActionHistoryTracker, CompactActionSummary, CuaExecutionOrchestrator, ExecutionAnomaly,
@@ -46,7 +48,7 @@ fn create_test_window(
 ) -> CuaWindowInfo {
     CuaWindowInfo {
         hwnd,
-        pid: 1000,
+        pid: safe_mock_pid(1000),
         title: title.to_string(),
         class_name: "TestWindowClass".to_string(),
         process_name: Some(process_name.to_string()),

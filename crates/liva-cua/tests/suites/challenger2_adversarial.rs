@@ -27,7 +27,7 @@ async fn test_challenger2_emergency_halt_latency_and_state_transition() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x1111,
-        pid: 100,
+        pid: crate::safe_mock_pid(100),
         title: "Test Window".into(),
         class_name: "TestClass".into(),
         process_name: Some("test.exe".into()),
@@ -103,7 +103,7 @@ async fn test_challenger2_emergency_halt_reset_and_restoration() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x2222,
-        pid: 200,
+        pid: crate::safe_mock_pid(200),
         title: "Test Window".into(),
         class_name: "TestClass".into(),
         process_name: Some("test.exe".into()),
@@ -155,7 +155,7 @@ async fn test_challenger2_emergency_halt_concurrent_storm() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x3333,
-        pid: 300,
+        pid: crate::safe_mock_pid(300),
         title: "Storm Window".into(),
         class_name: "StormClass".into(),
         process_name: Some("storm.exe".into()),
@@ -261,7 +261,7 @@ async fn test_challenger2_uipi_elevation_matrix() {
     // Target A: Low (0x1000) -> Allowed
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xAAAA,
-        pid: 101,
+        pid: crate::safe_mock_pid(101),
         title: "Low Integrity App".into(),
         class_name: "LowClass".into(),
         process_name: Some("low.exe".into()),
@@ -280,7 +280,7 @@ async fn test_challenger2_uipi_elevation_matrix() {
     // Target B: Medium (0x2000) -> Allowed
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xBBBB,
-        pid: 102,
+        pid: crate::safe_mock_pid(102),
         title: "Medium Integrity App".into(),
         class_name: "MedClass".into(),
         process_name: Some("med.exe".into()),
@@ -299,7 +299,7 @@ async fn test_challenger2_uipi_elevation_matrix() {
     // Target C: High (0x3000) -> Blocked
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xCCCC,
-        pid: 103,
+        pid: crate::safe_mock_pid(103),
         title: "Elevated High App".into(),
         class_name: "HighClass".into(),
         process_name: Some("high.exe".into()),
@@ -318,7 +318,7 @@ async fn test_challenger2_uipi_elevation_matrix() {
     // Target D: System (0x4000) -> Blocked
     mock.insert_window(CuaWindowInfo {
         hwnd: 0xDDDD,
-        pid: 104,
+        pid: crate::safe_mock_pid(104),
         title: "System App".into(),
         class_name: "SysClass".into(),
         process_name: Some("sys.exe".into()),
@@ -687,10 +687,12 @@ fn test_challenger2_exact_pid_guard_mismatch_verification() {
 
 #[tokio::test]
 async fn test_challenger2_guarded_vs_unguarded_pid_behavior() {
+    let actual_pid = crate::safe_mock_pid(8888);
+    let wrong_pid = crate::safe_mock_pid(1111);
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x5555,
-        pid: 8888, // Actual PID in window info
+        pid: actual_pid, // Actual PID in window info
         title: "Protected Bank".into(),
         class_name: "BankClass".into(),
         process_name: Some("bank.exe".into()),
@@ -713,8 +715,8 @@ async fn test_challenger2_guarded_vs_unguarded_pid_behavior() {
         delivery_mode: CuaDeliveryMode::Background,
     };
 
-    // 1. Guarded execution with WRONG expected PID (1111 != 8888) -> Must be refused!
-    let guard = ExactPidWindowTargetGuard::new(1111);
+    // 1. Guarded execution with WRONG expected PID -> Must be refused!
+    let guard = ExactPidWindowTargetGuard::new(wrong_pid);
     let guarded_res = engine.execute_action_guarded(action.clone(), guard).await;
     assert!(
         guarded_res.is_err(),
@@ -723,14 +725,14 @@ async fn test_challenger2_guarded_vs_unguarded_pid_behavior() {
     assert!(matches!(
         guarded_res.unwrap_err(),
         CuaError::TargetPidMismatch {
-            expected_pid: 1111,
-            actual_pid: 8888,
+            expected_pid,
+            actual_pid: got_actual,
             ..
-        }
+        } if expected_pid == wrong_pid && got_actual == actual_pid
     ));
 
-    // 2. Guarded execution with CORRECT expected PID (8888 == 8888) -> Must succeed!
-    let correct_guard = ExactPidWindowTargetGuard::new(8888);
+    // 2. Guarded execution with CORRECT expected PID -> Must succeed!
+    let correct_guard = ExactPidWindowTargetGuard::new(actual_pid);
     let success_res = engine
         .execute_action_guarded(action.clone(), correct_guard)
         .await;
