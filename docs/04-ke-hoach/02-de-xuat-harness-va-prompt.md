@@ -2,6 +2,7 @@
 title: "Đề xuất cho harness LLM và system prompt"
 updated: 2026-12-01
 commit: 84dac6a0
+stale-ok: eef617b4
 status: living
 covers:
   - liva-native-core/src/llm/prompt/persona.rs

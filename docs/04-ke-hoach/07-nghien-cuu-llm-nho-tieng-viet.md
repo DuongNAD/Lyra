@@ -2,6 +2,7 @@
 title: "Nghiên cứu: LLM nhỏ cho trợ lý giọng nói tiếng Việt trên CPU"
 updated: 2026-11-30
 commit: 79907642
+stale-ok: eef617b4
 status: living
 covers:
   - data/models-manifest.json

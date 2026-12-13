@@ -2,6 +2,7 @@
 title: "Nghiên cứu ASR và TTS tiếng Việt chạy cục bộ trên CPU"
 updated: 2026-11-30
 commit: 6c7357cf
+stale-ok: eef617b4
 status: living
 covers:
   - data/models-manifest.json
