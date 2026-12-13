@@ -217,7 +217,7 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
     wrapper.unmount();
   });
 
-  it("sau PR A chỉ còn đúng 5 tệp .vue thiếu useI18n (3 tệp miễn + 2 tệp Cốc PR B)", () => {
+  it("sau K80 PR A + PR B chỉ còn đúng 3 tệp .vue miễn thiếu useI18n (0 tệp sản phẩm)", () => {
     const srcRoot = resolve(__dirname, "../../src");
     const missing = collectVueFiles(srcRoot)
       .filter((abs) => !readFileSync(abs, "utf-8").includes("useI18n"))
@@ -228,8 +228,6 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
       "components/HelloWorld.vue",
       "components/Live2DEngine.vue",
       "components/VRMEngine.vue",
-      "cup/CupApp.vue",
-      "cup/CupInfoOverlay.vue",
     ]);
   });
 });

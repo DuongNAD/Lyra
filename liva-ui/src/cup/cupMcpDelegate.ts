@@ -18,6 +18,7 @@ import type {
   CupControlMcpUiRequestInbound,
   CupControlMcpUiResponseOutbound,
 } from './CupTransport';
+import { translateCup } from './cupI18n';
 
 export const CUP_MCP_SERVER_NAME = 'cup';
 export const CUP_MCP_PROTOCOL_VERSION = '2024-11-05';
@@ -71,6 +72,14 @@ export const DEFAULT_CAMERA_NOTICE_MESSAGE = 'Đang chụp ảnh theo yêu cầu
 const MAX_NOTICE_MESSAGE_CHARS = 120;
 
 export type CupCameraNoticePhase = 'idle' | 'preparing' | 'capturing' | 'done';
+
+export function getDefaultCameraNoticeMessage(
+  phase: CupCameraNoticePhase = 'capturing',
+): string {
+  return phase === 'preparing'
+    ? translateCup('cup_camera_notice_preparing')
+    : translateCup('cup_camera_notice_capturing');
+}
 
 export interface CupCameraNoticeState {
   visible: boolean;
@@ -276,13 +285,13 @@ export function parseCameraNoticeParams(
     }
     phase = phaseRaw as CupCameraNoticePhase;
   }
-  let message = raw.visible ? DEFAULT_CAMERA_NOTICE_MESSAGE : '';
+  let message = raw.visible ? getDefaultCameraNoticeMessage(phase) : '';
   if (raw.message !== undefined) {
     if (typeof raw.message !== 'string') {
       return { ok: false, error: 'message của camera_notice phải là chuỗi' };
     }
     const trimmed = raw.message.trim().slice(0, MAX_NOTICE_MESSAGE_CHARS);
-    message = trimmed || (raw.visible ? DEFAULT_CAMERA_NOTICE_MESSAGE : '');
+    message = trimmed || (raw.visible ? getDefaultCameraNoticeMessage(phase) : '');
   }
   let durationMs: number | null = null;
   if (raw.duration_ms !== undefined) {
@@ -650,7 +659,7 @@ export class CupMcpUiDelegate {
       this.onCameraNoticeChange({
         visible: true,
         phase: 'preparing',
-        message: 'Đang chuẩn bị chụp ảnh theo yêu cầu…',
+        message: getDefaultCameraNoticeMessage('preparing'),
       });
       await this.sleep(this.preCaptureNoticeMs);
 
@@ -658,7 +667,7 @@ export class CupMcpUiDelegate {
       this.onCameraNoticeChange({
         visible: true,
         phase: 'capturing',
-        message: DEFAULT_CAMERA_NOTICE_MESSAGE,
+        message: getDefaultCameraNoticeMessage('capturing'),
       });
 
       const qualitySteps = Array.from(

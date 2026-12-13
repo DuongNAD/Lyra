@@ -695,9 +695,56 @@ pub(crate) async fn send_media_with_flush_preempt(
 }
 
 /// Phiên định tuyến âm thanh đang gắn với một kết nối Cốc đã xác thực.
+/// Phân loại nhánh khử vọng thực tế của một phiên Cốc (K99 §3 / K108 PR 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CupSessionAecMode {
+    /// Cốc khai báo capability `"hardware_aec"` → lõi tắt AEC3 phần mềm riêng cho phiên này.
+    Hardware,
+    /// Cốc không khai báo `"hardware_aec"` và lõi đang chạy AEC3 phần mềm.
+    Software,
+    /// Cốc không khai báo `"hardware_aec"` và AEC3 phần mềm của tiến trình cũng đang tắt.
+    Off,
+}
+
+impl CupSessionAecMode {
+    pub(crate) const fn as_log_value(self) -> &'static str {
+        match self {
+            Self::Hardware => "hardware",
+            Self::Software => "software",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// Phân loại trạng thái `aec=` cho log phiên Cốc (`hardware` | `software` | `off`).
+pub(crate) fn classify_cup_session_aec(
+    hardware_aec_cap: bool,
+    software_aec_active: bool,
+) -> CupSessionAecMode {
+    if hardware_aec_cap {
+        CupSessionAecMode::Hardware
+    } else if software_aec_active {
+        CupSessionAecMode::Software
+    } else {
+        CupSessionAecMode::Off
+    }
+}
+
+/// Ghi một dòng log chuẩn `cup session aec=hardware|software|off` cho phiên Cốc (K99 §3).
+pub(crate) fn log_cup_session_aec(device_id: &str, session_id: u64, mode: CupSessionAecMode) {
+    let aec = mode.as_log_value();
+    tracing::info!(
+        device_id = %device_id,
+        session_id,
+        aec,
+        "cup session aec={aec}"
+    );
+}
+
 pub(crate) struct CupAudioSession {
     device_id: String,
     session_id: u64,
+    hardware_aec_cap: bool,
     coordinator: Arc<VoiceCoordinator>,
     mic_tx: mpsc::Sender<(u32, Vec<f32>)>,
     ctrl_tx: mpsc::Sender<CtrlFrame>,
@@ -896,6 +943,7 @@ impl CupAudioSession {
         Self {
             device_id,
             session_id,
+            hardware_aec_cap: hardware_aec,
             coordinator,
             mic_tx,
             ctrl_tx,
@@ -911,6 +959,10 @@ impl CupAudioSession {
 
     pub(crate) fn has_aec(&self) -> bool {
         self.coordinator.has_aec()
+    }
+
+    pub(crate) fn aec_mode(&self) -> CupSessionAecMode {
+        classify_cup_session_aec(self.hardware_aec_cap, self.has_aec())
     }
 
     pub(crate) fn coordinator(&self) -> Arc<VoiceCoordinator> {
@@ -1272,5 +1324,205 @@ mod tests {
         writer.shutdown().await;
         let expected: Vec<u32> = (0..total_frames).collect();
         assert_eq!(seqs, expected);
+    }
+
+    fn test_app_state_with_aec(
+        aec: Option<crate::webrtc::aec::SelfEchoCanceller>,
+    ) -> Arc<AppState> {
+        let db = crate::db::DatabasePool::new_in_memory().expect("in-memory db");
+        let stt_manager = crate::stt::SttManager::new("non-existent-model");
+        let mock_capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            64,
+            64,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        Arc::new(AppState {
+            db,
+            crypto: crate::crypto::EncryptionEngine::new_rescue("k108-aec-test-key-01234567890123"),
+            stt: tokio::sync::Mutex::new(stt_manager),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(aec),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            embedder: AppState::empty_embedder(),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                mock_capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        })
+    }
+
+    async fn start_test_cup_audio_session(
+        state: Arc<AppState>,
+        hello_capabilities: &[String],
+    ) -> CupAudioSession {
+        let route = Arc::new(VoiceRouteController::new());
+        let lease = route.acquire_cup("cup-k108".to_string(), 7);
+        let (ctrl_tx, _ctrl_rx) = mpsc::channel(CTRL_CHANNEL_CAPACITY);
+        let (media_tx, _media_rx) = mpsc::channel(MEDIA_CHANNEL_CAPACITY);
+        let flush_signal = Arc::new(FlushSignal::new());
+        let dropped = Arc::new(AtomicU64::new(0));
+        CupAudioSession::start(
+            state,
+            "cup-k108".to_string(),
+            7,
+            hello_capabilities,
+            lease,
+            ctrl_tx,
+            media_tx,
+            flush_signal,
+            dropped,
+            None,
+            None,
+            false,
+        )
+        .await
+    }
+
+    #[test]
+    fn classify_cup_session_aec_covers_hardware_software_off_and_log_output() {
+        assert_eq!(
+            classify_cup_session_aec(true, false),
+            CupSessionAecMode::Hardware
+        );
+        assert_eq!(CupSessionAecMode::Hardware.as_log_value(), "hardware");
+        assert_eq!(
+            classify_cup_session_aec(false, true),
+            CupSessionAecMode::Software
+        );
+        assert_eq!(CupSessionAecMode::Software.as_log_value(), "software");
+        assert_eq!(
+            classify_cup_session_aec(false, false),
+            CupSessionAecMode::Off
+        );
+        assert_eq!(CupSessionAecMode::Off.as_log_value(), "off");
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+        struct BufWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for BufWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuf {
+            type Writer = BufWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                BufWriter(Arc::clone(&self.0))
+            }
+        }
+
+        let buf = SharedBuf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(buf.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            log_cup_session_aec("cup-1", 10, CupSessionAecMode::Hardware);
+            log_cup_session_aec("cup-2", 11, CupSessionAecMode::Software);
+            log_cup_session_aec("cup-3", 12, CupSessionAecMode::Off);
+        });
+        let logged = String::from_utf8(buf.0.lock().unwrap().clone()).expect("utf8 logs");
+        assert!(
+            logged.contains("cup session aec=hardware"),
+            "thiếu dòng log aec=hardware: {logged}"
+        );
+        assert!(
+            logged.contains("cup session aec=software"),
+            "thiếu dòng log aec=software: {logged}"
+        );
+        assert!(
+            logged.contains("cup session aec=off"),
+            "thiếu dòng log aec=off: {logged}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cup_audio_session_aec_mode_distinguishes_hardware_software_and_off() {
+        let state_with_aec =
+            test_app_state_with_aec(Some(crate::webrtc::aec::SelfEchoCanceller::new()));
+        let sess_hw = start_test_cup_audio_session(
+            Arc::clone(&state_with_aec),
+            &["audio_s16le".to_string(), "hardware_aec".to_string()],
+        )
+        .await;
+        assert!(!sess_hw.has_aec());
+        assert_eq!(sess_hw.aec_mode(), CupSessionAecMode::Hardware);
+        drop(sess_hw);
+
+        let sess_sw = start_test_cup_audio_session(
+            state_with_aec,
+            &["audio_s16le".to_string(), "presence_v1".to_string()],
+        )
+        .await;
+        assert!(sess_sw.has_aec());
+        assert_eq!(sess_sw.aec_mode(), CupSessionAecMode::Software);
+        drop(sess_sw);
+
+        let state_without_aec = test_app_state_with_aec(None);
+        let sess_off = start_test_cup_audio_session(
+            state_without_aec,
+            &["audio_s16le".to_string(), "presence_v1".to_string()],
+        )
+        .await;
+        assert!(!sess_off.has_aec());
+        assert_eq!(sess_off.aec_mode(), CupSessionAecMode::Off);
+        drop(sess_off);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_default_aec_enabled_without_test_override_activates_software_aec() {
+        // Khi không đặt biến môi trường ghi đè, DEFAULT_AEC_ENABLED trên Windows là true.
+        if std::env::var_os("LIVA_AEC_ENABLED").is_some() {
+            return;
+        }
+        let runtime_cfg = crate::webrtc::session::VoiceRuntimeConfig::from_env();
+        assert!(
+            runtime_cfg.aec_enabled,
+            "mặc định Windows phải bật DEFAULT_AEC_ENABLED=true"
+        );
+        let components = crate::webrtc::session::VoiceRuntimeComponents::load(
+            "",
+            crate::webrtc::session::VoiceRuntimeConfig {
+                vad_enabled: false,
+                denoise_enabled: false,
+                turn_shadow_enabled: false,
+                aec_enabled: runtime_cfg.aec_enabled,
+            },
+        );
+        assert!(components.aec.is_some());
+        let state = test_app_state_with_aec(components.aec);
+
+        // Không có capability hardware_aec và test_default_aec_on=false -> bật AEC3 phần mềm.
+        let sess_no_cap = start_test_cup_audio_session(
+            Arc::clone(&state),
+            &["audio_s16le".to_string(), "presence_v1".to_string()],
+        )
+        .await;
+        assert!(sess_no_cap.has_aec());
+        assert_eq!(sess_no_cap.aec_mode(), CupSessionAecMode::Software);
+        drop(sess_no_cap);
+
+        // Có capability hardware_aec -> tắt AEC3 phần mềm dù Windows bật mặc định.
+        let sess_with_cap = start_test_cup_audio_session(
+            state,
+            &["audio_s16le".to_string(), "hardware_aec".to_string()],
+        )
+        .await;
+        assert!(!sess_with_cap.has_aec());
+        assert_eq!(sess_with_cap.aec_mode(), CupSessionAecMode::Hardware);
+        drop(sess_with_cap);
     }
 }
