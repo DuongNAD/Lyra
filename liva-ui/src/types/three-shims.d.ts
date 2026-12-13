@@ -54,6 +54,9 @@ declare module "three" {
 
   export class WebGLRenderer {
     constructor(parameters: { canvas: HTMLCanvasElement; alpha?: boolean; antialias?: boolean });
+    capabilities?: {
+      getMaxAnisotropy: () => number;
+    };
     dispose: () => void;
     forceContextLoss: () => void;
     render: (scene: Scene, camera: PerspectiveCamera) => void;
@@ -65,6 +68,8 @@ declare module "three" {
 
   export type ToneMapping = number;
   export const NoToneMapping: 0;
+  export const LinearFilter: number;
+  export const LinearMipmapLinearFilter: number;
 
   export class Clock {
     getDelta: () => number;
@@ -128,6 +133,19 @@ declare module "three" {
   export class Texture {
     dispose: () => void;
     needsUpdate: boolean;
+    isTexture?: boolean;
+    anisotropy?: number;
+    generateMipmaps?: boolean;
+    minFilter?: number;
+    magFilter?: number;
+    isDataTexture?: boolean;
+    isCompressedTexture?: boolean;
+    isCubeTexture?: boolean;
+    isDepthTexture?: boolean;
+    isFramebufferTexture?: boolean;
+    isRenderTargetTexture?: boolean;
+    isVideoTexture?: boolean;
+    mipmaps?: unknown[];
   }
 
   export class CanvasTexture extends Texture {

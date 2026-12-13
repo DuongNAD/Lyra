@@ -38,6 +38,7 @@ import {
   type AvatarLightRig,
   type AvatarLights,
 } from '../utils/avatarLighting';
+import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
 import type { FaceExpressions } from '../composables/useFaceTracking';
 import {
   easeOutQuad,
@@ -1277,6 +1278,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         aliveLayer.reset();
         aliveElapsed = 0;
         applyLightRig(lightRigForModel(gltf.scene));
+        applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeRenderProfile);
         applyScreenPosition();
 
         workerScope.postMessage({ type: 'READY', format: 'vrm', hasClips: false });

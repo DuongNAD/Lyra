@@ -40,6 +40,7 @@ import {
   type AvatarLightRig,
   type AvatarLights,
 } from '../utils/avatarLighting';
+import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
 import { captureFixedStepAlpha } from './fixedLocomotionStep';
 import {
   createAvatarFxaaComposer,
@@ -833,6 +834,7 @@ export function use3DModel(
           aliveLayer.reset();
           aliveElapsed = 0;
           applyLightRig(lightRigForModel(gltf.scene));
+          applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeProfile);
           applyScreenPosition();
           logger.info('[use3DModel]', 'VRM model added to scene', {
             path,
@@ -912,6 +914,7 @@ export function use3DModel(
             fbxModel = fbx;
             currentModelFormat.value = 'fbx';
             applyLightRig('pbr');
+            applyAvatarTexturePolicy(fbx, renderer, activeProfile);
             applyScreenPosition();
             logger.info('[use3DModel]', 'FBX model added to scene', {
               path,

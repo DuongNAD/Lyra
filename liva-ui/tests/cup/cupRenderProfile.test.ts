@@ -3,9 +3,11 @@ import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeMinFrameIntervalMs,
+  CUP_DESKTOP_TEXTURE_ANISOTROPY,
   CUP_PI_ALLOWED_RENDER_SCALES,
   CUP_PI_MAX_FPS,
   CUP_PI_MAX_RENDER_SCALE,
+  CUP_PI_TEXTURE_ANISOTROPY,
   CUP_RENDER_AA_META_NAME,
   CUP_RENDER_PROFILE_META_NAME,
   CUP_RENDER_SCALE_META_NAME,
@@ -56,6 +58,9 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(pi.maxPhysicsSubsteps).toBe(1);
     expect(pi.boundsPolling).toBe(false);
     expect(pi.disableBackdropBlur).toBe(true);
+    expect(pi.textureMipmaps).toBe(true);
+    expect(pi.textureAnisotropy).toBe(CUP_PI_TEXTURE_ANISOTROPY);
+    expect(pi.textureAnisotropy).toBe(4);
     expect(computeMinFrameIntervalMs(pi.maxFps)).toBe(33);
   });
 
@@ -71,6 +76,9 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(def.maxPhysicsSubsteps).toBe(2);
     expect(def.boundsPolling).toBe(true);
     expect(def.disableBackdropBlur).toBe(false);
+    expect(def.textureMipmaps).toBe(true);
+    expect(def.textureAnisotropy).toBe(CUP_DESKTOP_TEXTURE_ANISOTROPY);
+    expect(def.textureAnisotropy).toBe(8);
     expect(computeMinFrameIntervalMs(def.maxFps)).toBe(0);
     expect(computeMinFrameIntervalMs(0)).toBe(0);
     expect(computeMinFrameIntervalMs(-10)).toBe(0);
