@@ -3,9 +3,12 @@ import {
   DEFAULT_CHAT_EMOTION_ADDITIVE_CAP,
   DEFAULT_LOOKAT_PROXY_NAME,
   LIP_SYNC_EXPRESSIONS,
+  NATURAL_BLINK_CONFIG,
   applyVrmaChannelsToVrm,
   blendVrmaExpressions,
+  createNaturalBlinkController,
   createSpringBoneDtStepper,
+  evaluateNaturalBlinkShape,
   extractVrmaChannels,
   quaternionToLookAtDegrees,
   resolveVrmaLookAt,
@@ -140,24 +143,24 @@ describe("K212 avatarVrmaChannels", () => {
     expect(LIP_SYNC_EXPRESSIONS).toHaveLength(5);
   });
 
-  it("tắt chớp mắt tự động khi clip có kênh blink và bật lại khi clip không có kênh blink", () => {
+  it("giữ nhịp chớp mắt nền và lấy max với kênh blink của clip (KHÔNG tắt khi clip có kênh blink)", () => {
     const rich = extractVrmaChannels(makeRichVrmaClip());
-    // Tại t = 0.5s, clip blink = 0 nhưng autoBlink = 0.9 -> phải dùng blink clip (= 0) & tắt autoBlink!
-    const sampleWithBlink = sampleVrmaChannels(rich, 0.5, { clipWeight: 1.0 });
+    // Tại t = 0.5s, clip blink = 0 nhưng nhịp chớp nền = 0.9 -> phải lấy max(0, 0.9) = 0.9 & autoBlinkEnabled = true!
+    const sampleWithZeroClipBlink = sampleVrmaChannels(rich, 0.5, { clipWeight: 1.0 });
     const res1 = blendVrmaExpressions({
-      clipSample: sampleWithBlink,
+      clipSample: sampleWithZeroClipBlink,
       autoBlinkWeight: 0.9,
     });
-    expect(res1.autoBlinkEnabled).toBe(false);
-    expect(res1.weights.blink).toBe(0);
+    expect(res1.autoBlinkEnabled).toBe(true);
+    expect(res1.weights.blink).toBeCloseTo(0.9, 5);
 
-    // Tại t = 1.0s, clip blink = 1.0
+    // Tại t = 1.0s, clip blink = 1.0, nền = 0.2 -> lấy max(1.0, 0.2) = 1.0
     const samplePeakBlink = sampleVrmaChannels(rich, 1.0, { clipWeight: 1.0 });
     const resPeak = blendVrmaExpressions({
       clipSample: samplePeakBlink,
-      autoBlinkWeight: 0.0,
+      autoBlinkWeight: 0.2,
     });
-    expect(resPeak.autoBlinkEnabled).toBe(false);
+    expect(resPeak.autoBlinkEnabled).toBe(true);
     expect(resPeak.weights.blink).toBeCloseTo(1.0, 5);
 
     // Clip chỉ có xương (không có kênh blink và không có kênh biểu cảm)
@@ -175,6 +178,86 @@ describe("K212 avatarVrmaChannels", () => {
     expect(res2.weights.blink).toBeCloseTo(0.77, 5);
     // Khi clip không có lớp biểu cảm, cảm xúc hội thoại đạt toàn dải [0, 1]
     expect(res2.weights.happy).toBeCloseTo(0.8, 5);
+  });
+
+  it("chớp xong mắt mở lại (K212 bổ sung: nhịp nền 2,2–5,5s / 75-35-130ms, tránh kẹt nhắm PropertyMixer)", () => {
+    // 1. Kiểm tra hình dạng một nhịp chớp 75ms nhắm / 35ms giữ / 130ms mở (tổng 240ms)
+    expect(evaluateNaturalBlinkShape(-0.01)).toBe(0);
+    expect(evaluateNaturalBlinkShape(0)).toBe(0);
+    expect(evaluateNaturalBlinkShape(0.0375)).toBeCloseTo(0.5, 4);
+    expect(evaluateNaturalBlinkShape(0.075)).toBe(1);
+    expect(evaluateNaturalBlinkShape(0.095)).toBe(1);
+    expect(evaluateNaturalBlinkShape(0.11)).toBe(1);
+    expect(evaluateNaturalBlinkShape(0.175)).toBeGreaterThan(0);
+    expect(evaluateNaturalBlinkShape(0.175)).toBeLessThan(1);
+    expect(evaluateNaturalBlinkShape(0.24)).toBeCloseTo(0, 5);
+    expect(evaluateNaturalBlinkShape(0.30)).toBe(0);
+
+    // 2. Kiểm tra thống kê nhịp nền 2,2–5,5 s (trung bình ~3,5 s, có chớp đôi 0,3 s)
+    const blinkCtrl = createNaturalBlinkController({ initialDelayS: 0.9 });
+    blinkCtrl.sampleAt(200);
+    const times = blinkCtrl.getScheduledTimes();
+    let doubleCount = 0;
+    const mainGaps: number[] = [];
+    for (let i = 1; i < times.length; i += 1) {
+      const gap = times[i] - times[i - 1];
+      if (Math.abs(gap - NATURAL_BLINK_CONFIG.doubleBlinkGapS) < 1e-4) {
+        doubleCount += 1;
+      } else {
+        // Khoảng cách từ lần chớp chính trước (nếu trước đó là chớp đôi thì cộng thêm 0,3s)
+        const prevIsDouble =
+          i >= 2 && Math.abs(times[i - 1] - times[i - 2] - NATURAL_BLINK_CONFIG.doubleBlinkGapS) < 1e-4;
+        mainGaps.push(prevIsDouble ? gap + NATURAL_BLINK_CONFIG.doubleBlinkGapS : gap);
+      }
+    }
+    const meanGap = mainGaps.reduce((a, b) => a + b, 0) / mainGaps.length;
+    expect(Math.min(...mainGaps)).toBeGreaterThanOrEqual(NATURAL_BLINK_CONFIG.minIntervalS - 1e-6);
+    expect(Math.max(...mainGaps)).toBeLessThanOrEqual(NATURAL_BLINK_CONFIG.maxIntervalS + 1e-6);
+    expect(meanGap).toBeGreaterThan(3.0);
+    expect(meanGap).toBeLessThan(4.2);
+    expect(doubleCount).toBeGreaterThan(0);
+
+    // 3. Mô phỏng khung hình thực tế với clip có kênh blink toàn 0 (bẫy PropertyMixer)
+    const zeroBlinkClip = extractVrmaChannels({
+      name: "clip_no_bg_blink",
+      duration: 5.0,
+      tracks: [
+        { name: "VRMExpression_happy.weight", times: [0, 5], values: [0.25, 0.25] },
+        { name: "VRMExpression_blink.weight", times: [0, 5], values: [0, 0] },
+      ],
+    });
+    const written: Record<string, number> = {};
+    const mockVrm = {
+      expressionManager: {
+        setValue: (name: string, w: number) => {
+          written[name] = w;
+        },
+      },
+      lookAt: { target: null, yaw: 0, pitch: 0 },
+    };
+
+    const ctrl = createNaturalBlinkController({ initialDelayS: 0.9 });
+    let sawFullClose = false;
+    let openedAfterClose = false;
+    const dt = 1 / 60;
+    for (let frame = 0; frame < 180; frame += 1) {
+      const t = frame * dt;
+      const bgBlink = ctrl.sampleAt(t);
+      const clipSample = sampleVrmaChannels(zeroBlinkClip, t, { loop: true, clipWeight: 1 });
+      const blended = blendVrmaExpressions({ clipSample, autoBlinkWeight: bgBlink });
+      applyVrmaChannelsToVrm(mockVrm, blended, resolveVrmaLookAt({ clipSample }));
+
+      if (written.blink >= 0.99) sawFullClose = true;
+      if (sawFullClose && t > 1.25 && written.blink === 0) {
+        openedAfterClose = true;
+      }
+    }
+    expect(sawFullClose).toBe(true);
+    expect(openedAfterClose).toBe(true);
+    // Đảm bảo ở cuối chu kỳ chớp, mắt đang mở hoàn toàn (không bao giờ kẹt nhắm!)
+    expect(written.blink).toBe(0);
+    ctrl.reset();
+    expect(ctrl.advance(0.99)).toBe(1);
   });
 
   it("nhường lookAt cho clip (gỡ lookAt.target) khi clip có kênh lookAt và trả lại camera khi clip không có", () => {

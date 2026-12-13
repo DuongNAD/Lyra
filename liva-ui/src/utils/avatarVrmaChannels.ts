@@ -43,10 +43,129 @@ export const CHANNEL_OWNERSHIP_EPS = 1e-3;
 /** Trần cộng thêm mặc định của lớp cảm xúc hội thoại khi clip đang mang lớp biểu cảm nền. */
 export const DEFAULT_CHAT_EMOTION_ADDITIVE_CAP = 0.45;
 
+/** Tham số nhịp chớp mắt nền tự nhiên chuẩn K212 bổ sung (khớp `anim-kit/render_mat.mjs`). */
+export const NATURAL_BLINK_CONFIG = {
+  /** Khoảng cách tối thiểu giữa hai lần chớp (giây). */
+  minIntervalS: 2.2,
+  /** Khoảng cách tối đa giữa hai lần chớp (giây; 2,2 + 3,3 = 5,5 s). */
+  maxIntervalS: 5.5,
+  /** Số mũ lệch phải giúp trung bình ~3,5 s (`2,2 + 3,3 * u^1,3`). */
+  intervalSkewExp: 1.3,
+  /** Xác suất chớp đôi (12%). */
+  doubleBlinkChance: 0.12,
+  /** Độ trễ lần chớp thứ hai trong chớp đôi (giây). */
+  doubleBlinkGapS: 0.3,
+  /** Thời gian nhắm mí (75 ms). */
+  closeDurationS: 0.075,
+  /** Thời gian giữ mí nhắm (35 ms). */
+  holdDurationS: 0.035,
+  /** Thời gian mở mí (130 ms; tổng 240 ms). */
+  openDurationS: 0.13,
+  /** Số mũ làm tròn pha mở mí. */
+  openCurveExp: 0.8,
+} as const;
+
+export interface NaturalBlinkController {
+  /** Lấy trọng số chớp mắt nền `[0, 1]` tại mốc thời gian liên tục `timeS` (không phụ thuộc `getValue`). */
+  sampleAt: (timeS: number) => number;
+  /** Tiến đồng hồ thêm `dtS` giây và trả về trọng số chớp mắt nền `[0, 1]`. */
+  advance: (dtS: number) => number;
+  /** Danh sách mốc bắt đầu các lần chớp đã sinh (phục vụ kiểm thử thống kê). */
+  getScheduledTimes: () => readonly number[];
+  /** Đặt lại đồng hồ về 0. */
+  reset: () => void;
+}
+
 /** Giới hạn bước `dt` tối đa khi tab trình duyệt ngủ để tránh nổ lò xo (không reset lò xo). */
 export const DEFAULT_SPRING_MAX_DT_S = 0.1;
 
 const RAD2DEG = 180 / Math.PI;
+
+function smootherstep01(u: number): number {
+  const x = clamp(u, 0, 1);
+  return x * x * x * (x * (6 * x - 15) + 10);
+}
+
+/**
+ * Đường cong một nhịp chớp mắt tự nhiên (75 ms nhắm, 35 ms giữ, 130 ms mở; tổng 240 ms),
+ * khớp chính xác `_bshape` trong `artifacts/anim-kit/render_mat.mjs`.
+ */
+export function evaluateNaturalBlinkShape(elapsedSinceStartS: number): number {
+  const x = finiteOr(elapsedSinceStartS, -1);
+  const { closeDurationS, holdDurationS, openDurationS, openCurveExp } = NATURAL_BLINK_CONFIG;
+  const holdEnd = closeDurationS + holdDurationS;
+  const total = holdEnd + openDurationS;
+  if (x < 0 || x > total) return 0;
+  if (x < closeDurationS) return smootherstep01(x / closeDurationS);
+  if (x < holdEnd) return 1;
+  return 1 - Math.pow(smootherstep01((x - holdEnd) / openDurationS), openCurveExp);
+}
+
+/**
+ * Bộ sinh nhịp chớp mắt nền liên tục của app (2,2–5,5 s, trung bình ~3,5 s, 12% chớp đôi;
+ * 75/35/130 ms). Luôn chạy độc lập và lấy `max` với kênh blink của clip (K212 bổ sung 19:04).
+ */
+export function createNaturalBlinkController(
+  options: { rng?: () => number; initialDelayS?: number } = {},
+): NaturalBlinkController {
+  let state = 12345;
+  const defaultRng = () => {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    return state / 2147483648;
+  };
+  const rng = options.rng ?? defaultRng;
+  const initialDelay = Math.max(0, finiteOr(options.initialDelayS, 0.9));
+
+  let blinkTimes: number[] = [];
+  let cursorTimeS = initialDelay;
+  let elapsedS = 0;
+
+  const ensureHorizon = (targetTimeS: number) => {
+    const horizon = Math.max(targetTimeS + 6.0, 20.0);
+    while (cursorTimeS <= horizon) {
+      blinkTimes.push(cursorTimeS);
+      if (rng() < NATURAL_BLINK_CONFIG.doubleBlinkChance) {
+        blinkTimes.push(cursorTimeS + NATURAL_BLINK_CONFIG.doubleBlinkGapS);
+      }
+      const span = NATURAL_BLINK_CONFIG.maxIntervalS - NATURAL_BLINK_CONFIG.minIntervalS;
+      const u = clamp01(rng());
+      cursorTimeS += NATURAL_BLINK_CONFIG.minIntervalS + span * Math.pow(u, NATURAL_BLINK_CONFIG.intervalSkewExp);
+    }
+  };
+
+  ensureHorizon(initialDelay);
+
+  const sampleAt = (timeS: number): number => {
+    const t = Math.max(0, finiteOr(timeS, 0));
+    ensureHorizon(t);
+    let w = 0;
+    for (let i = 0; i < blinkTimes.length; i += 1) {
+      const start = blinkTimes[i];
+      if (start > t) break;
+      const val = evaluateNaturalBlinkShape(t - start);
+      if (val > w) w = val;
+    }
+    return clamp01(w);
+  };
+
+  return {
+    sampleAt,
+    advance(dtS: number): number {
+      elapsedS += Math.max(0, finiteOr(dtS, 0));
+      return sampleAt(elapsedS);
+    },
+    getScheduledTimes() {
+      return blinkTimes;
+    },
+    reset() {
+      state = 12345;
+      blinkTimes = [];
+      cursorTimeS = initialDelay;
+      elapsedS = 0;
+      ensureHorizon(initialDelay);
+    },
+  };
+}
 
 export interface VrmaTrackLike {
   name: string;
@@ -540,11 +659,12 @@ export function sampleVrmaChannels(
 }
 
 /**
- * Trộn biểu cảm theo đúng quy tắc ưu tiên K212:
+ * Trộn biểu cảm theo đúng quy tắc ưu tiên K212 (kèm bổ sung 19:04):
  * 1. Khẩu hình (`aa`, `ih`, `ou`, `ee`, `oh`) luôn do `lipSyncWeights` kiểm soát độc quyền.
  * 2. Biểu cảm trong clip là lớp nền; cảm xúc hội thoại cộng thêm có giới hạn `maxChatAdditive`
  *    (mặc định `0,45` khi clip có kênh biểu cảm; giữ nguyên `[0, 1]` khi clip không có biểu cảm).
- * 3. Khi clip có kênh chớp mắt (`blink`/`blinkLeft`/`blinkRight`), tắt chớp mắt tự động của app.
+ * 3. Nhịp chớp mắt nền của app KHÔNG bao giờ bị tắt khi clip có kênh blink: lấy `max(clipBlink, autoBlinkWeight)`
+ *    và ghi đè trực tiếp giá trị cuối mỗi khung (tránh lỗi `PropertyMixer` làm mắt kẹt nhắm).
  */
 export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedVrmaExpressions {
   const clipSample = input.clipSample ?? null;
@@ -566,20 +686,17 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
   ]);
 
   const clipHasExprLayer = Boolean(clipSample?.hasActiveExpressions);
-  const clipOwnsBlink = Boolean(clipSample?.clipOwnsBlink);
 
   for (const key of allNonMouthKeys) {
     if (LIP_SYNC_SET.has(key)) continue;
 
     if (BLINK_SET.has(key)) {
-      if (clipOwnsBlink) {
-        const clipBlinkVal = clamp01(clipSample?.expressions[key] ?? 0);
-        weights[key] = clipBlinkVal;
-        if (clipBlinkVal > 0) activeClipExpressions.push(key);
-      } else if (key === "blink") {
-        weights[key] = autoBlinkWeight;
+      const clipBlinkVal = clamp01(clipSample?.expressions[key] ?? 0);
+      if (clipBlinkVal > 0) activeClipExpressions.push(key);
+      if (key === "blink") {
+        weights[key] = Math.max(clipBlinkVal, autoBlinkWeight);
       } else {
-        weights[key] = 0;
+        weights[key] = clipBlinkVal;
       }
       continue;
     }
@@ -599,7 +716,7 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
 
   return {
     weights,
-    autoBlinkEnabled: !clipOwnsBlink,
+    autoBlinkEnabled: true,
     activeClipExpressions,
   };
 }
@@ -648,12 +765,11 @@ export function applyVrmaChannelsToVrm<TTarget = unknown>(
     // Tránh lỗi bước nhảy nhị phân `overrideBlink: "block"` giết 100% kênh blink của clip khi
     // biểu cảm nền như `happy` chỉ mang trọng số nhỏ (vd. 0,10–0,33 trong `lyra_speak_explain_v2`):
     // chuyển sang `"blend"` vẫn chặn hoàn toàn ở w=1,0 nhưng cho phép chớp mắt tự nhiên ở 0<w<1.
-    const hasClipBlink =
-      !blended.autoBlinkEnabled &&
-      ((blended.weights.blink ?? 0) > 0 ||
-        (blended.weights.blinkLeft ?? 0) > 0 ||
-        (blended.weights.blinkRight ?? 0) > 0);
-    if (hasClipBlink) {
+    const hasAnyBlink =
+      (blended.weights.blink ?? 0) > 0 ||
+      (blended.weights.blinkLeft ?? 0) > 0 ||
+      (blended.weights.blinkRight ?? 0) > 0;
+    if (hasAnyBlink) {
       for (const exprName of EMOTION_EXPRESSIONS) {
         const expr =
           typeof mgr.getExpression === "function"
