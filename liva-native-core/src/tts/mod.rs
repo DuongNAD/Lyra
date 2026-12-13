@@ -517,9 +517,38 @@ pub fn load_vieneu_engine(voice: Option<&str>) -> Result<Arc<Mutex<vieneu::VieNe
     Ok(Arc::new(Mutex::new(v)))
 }
 
+/// Nạp engine VieNeu giải mã kho giọng tuỳ chỉnh bằng `EncryptionEngine` của lõi.
+pub fn load_vieneu_engine_with_crypto(
+    voice: Option<&str>,
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<Arc<Mutex<vieneu::VieNeuVoice>>, String> {
+    let v = vieneu::VieNeuVoice::load_with_custom_and_crypto(
+        &vieneu_model_dir(),
+        &vieneu_custom_voices_path(),
+        voice,
+        crypto,
+    )?;
+    tracing::info!(
+        "VieNeu-TTS premium tier enabled (voice '{}')",
+        v.voice_name()
+    );
+    Ok(Arc::new(Mutex::new(v)))
+}
+
 /// Danh mục giọng (cả preset gốc lẫn giọng tự tạo, không lộ embedding/codes).
 pub fn list_vieneu_voices() -> Result<Vec<vieneu::VoiceInfo>, String> {
     vieneu::list_voices_with_custom(&vieneu_model_dir(), &vieneu_custom_voices_path())
+}
+
+/// Danh mục giọng dùng `EncryptionEngine` tường minh của lõi.
+pub fn list_vieneu_voices_with_crypto(
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<Vec<vieneu::VoiceInfo>, String> {
+    vieneu::list_voices_with_custom_and_crypto(
+        &vieneu_model_dir(),
+        &vieneu_custom_voices_path(),
+        crypto,
+    )
 }
 
 /// Nhân bản giọng cục bộ từ bytes WAV (`consent_confirmed == true` bắt buộc) và lưu riêng.
@@ -541,8 +570,28 @@ pub fn enroll_vieneu_voice(
     )
 }
 
-/// Xoá một giọng tự tạo (từ chối xoá nếu tên trùng giọng preset gốc).
-pub fn delete_vieneu_custom_voice(name: &str) -> Result<(), String> {
+/// Nhân bản giọng cục bộ từ bytes WAV và lưu mã hoá AES-256-GCM bằng `EncryptionEngine` của lõi.
+pub fn enroll_vieneu_voice_with_crypto(
+    name: &str,
+    description: &str,
+    wav_bytes: &[u8],
+    consent_confirmed: bool,
+    denoise: bool,
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<vieneu::VoiceInfo, String> {
+    vieneu::enroll_voice_from_wav_with_crypto(
+        &vieneu_model_dir(),
+        &vieneu_custom_voices_path(),
+        name,
+        description,
+        wav_bytes,
+        consent_confirmed,
+        denoise,
+        crypto,
+    )
+}
+
+fn ensure_not_preset_voice(name: &str) -> Result<String, String> {
     let valid = vieneu::enroll::validate_voice_name(name)?;
     let presets_path = vieneu_model_dir().join("voices_v3_turbo.json");
     if presets_path.is_file()
@@ -555,7 +604,22 @@ pub fn delete_vieneu_custom_voice(name: &str) -> Result<(), String> {
     {
         return Err(format!("không thể xoá giọng preset gốc '{valid}'"));
     }
+    Ok(valid)
+}
+
+/// Xoá một giọng tự tạo (từ chối xoá nếu tên trùng giọng preset gốc).
+pub fn delete_vieneu_custom_voice(name: &str) -> Result<(), String> {
+    let valid = ensure_not_preset_voice(name)?;
     vieneu::delete_custom_voice(&vieneu_custom_voices_path(), &valid)
+}
+
+/// Xoá một giọng tự tạo bằng `EncryptionEngine` tường minh của lõi.
+pub fn delete_vieneu_custom_voice_with_crypto(
+    name: &str,
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<(), String> {
+    let valid = ensure_not_preset_voice(name)?;
+    vieneu::delete_custom_voice_with_crypto(&vieneu_custom_voices_path(), &valid, crypto)
 }
 
 impl TtsManager {
@@ -574,6 +638,16 @@ impl TtsManager {
         voice_data: Vec<f32>,
         player: TtsAudioPlayer,
     ) -> Result<Self, String> {
+        Self::new_with_player_and_crypto(model_path, voice_data, player, None)
+    }
+
+    /// Dựng `TtsManager` nhận kèm `EncryptionEngine` để giải mã giọng VieNeu tự tạo lúc boot.
+    pub fn new_with_player_and_crypto<P: AsRef<Path>>(
+        model_path: P,
+        voice_data: Vec<f32>,
+        player: TtsAudioPlayer,
+        crypto: Option<&crate::crypto::EncryptionEngine>,
+    ) -> Result<Self, String> {
         let engine = TtsEngine::new(model_path, voice_data)?;
         let tokenizer = TtsTokenizer::new();
         let chunker = TtsChunker::new();
@@ -586,7 +660,7 @@ impl TtsManager {
             std::env::var("LIVA_TTS_PIPER_DIR").unwrap_or_else(|_| "models/piper".to_string());
         let (piper_vi, piper_en) = Self::load_piper_voices(&piper_dir);
         let language = std::env::var("LIVA_TTS_LANGUAGE").unwrap_or_else(|_| "vi".to_string());
-        let vieneu = Self::load_vieneu();
+        let vieneu = Self::load_vieneu(crypto);
 
         Ok(Self {
             engine: Arc::new(Mutex::new(engine)),
@@ -614,12 +688,18 @@ impl TtsManager {
     /// Load the premium VieNeu-TTS engine when it is switched on.
     /// Heavy (~500 MB, ~2 s) so it stays opt-in; any failure logs and falls back
     /// to the Piper/Kokoro path (returns `None`).
-    fn load_vieneu() -> Option<Arc<Mutex<vieneu::VieNeuVoice>>> {
+    fn load_vieneu(
+        crypto: Option<&crate::crypto::EncryptionEngine>,
+    ) -> Option<Arc<Mutex<vieneu::VieNeuVoice>>> {
         let (enabled, voice) = vieneu_settings();
         if !enabled {
             return None;
         }
-        match load_vieneu_engine(voice.as_deref()) {
+        let res = match crypto {
+            Some(c) => load_vieneu_engine_with_crypto(voice.as_deref(), c),
+            None => load_vieneu_engine(voice.as_deref()),
+        };
+        match res {
             Ok(v) => Some(v),
             Err(e) => {
                 tracing::error!("VieNeu-TTS enabled but failed to load ({}); using Piper", e);
@@ -649,6 +729,22 @@ impl TtsManager {
             .lock()
             .map_err(|_| "VieNeu TTS mutex poisoned".to_string())?;
         guard.set_voice_from_custom_store(name, &vieneu_custom_voices_path())
+    }
+
+    /// Đổi giọng của engine VieNeu đang nạp bằng `EncryptionEngine` tường minh của lõi.
+    pub fn set_vieneu_voice_with_crypto(
+        &mut self,
+        name: &str,
+        crypto: &crate::crypto::EncryptionEngine,
+    ) -> Result<(), String> {
+        let engine = self
+            .vieneu
+            .as_ref()
+            .ok_or("VieNeu đang tắt — chưa có engine để đổi giọng")?;
+        let mut guard = engine
+            .lock()
+            .map_err(|_| "VieNeu TTS mutex poisoned".to_string())?;
+        guard.set_voice_from_custom_store_with_crypto(name, &vieneu_custom_voices_path(), crypto)
     }
 
     /// Nếu giọng đang chạy vừa bị xoá khỏi store tự tạo, chuyển engine về giọng preset mặc định.
@@ -807,6 +903,25 @@ impl TtsManager {
         bin_path: P,
         player: TtsAudioPlayer,
     ) -> Result<Self, String> {
+        Self::from_bin_with_player_inner(model_path, bin_path, player, None)
+    }
+
+    /// Giống [`Self::from_bin_with_player`] kèm `EncryptionEngine` để giải mã kho giọng VieNeu lúc boot.
+    pub fn from_bin_with_player_and_crypto<P: AsRef<Path>>(
+        model_path: P,
+        bin_path: P,
+        player: TtsAudioPlayer,
+        crypto: &crate::crypto::EncryptionEngine,
+    ) -> Result<Self, String> {
+        Self::from_bin_with_player_inner(model_path, bin_path, player, Some(crypto))
+    }
+
+    fn from_bin_with_player_inner<P: AsRef<Path>>(
+        model_path: P,
+        bin_path: P,
+        player: TtsAudioPlayer,
+        crypto: Option<&crate::crypto::EncryptionEngine>,
+    ) -> Result<Self, String> {
         // Voice embedding NÀY CHỈ DÙNG CHO KOKORO. Thiếu file thì trước đây cả
         // `from_bin` trả Err, khiến hai điểm vào đặt `TtsManager = None` và mất
         // LUÔN Piper lẫn VieNeu — tức là thiếu một file fallback tiếng Anh làm
@@ -845,7 +960,7 @@ impl TtsManager {
                 voice_data.len()
             );
         }
-        Self::new_with_player(model_path, voice_data, player)
+        Self::new_with_player_and_crypto(model_path, voice_data, player, crypto)
     }
 
     pub fn from_wav<P: AsRef<Path>>(
