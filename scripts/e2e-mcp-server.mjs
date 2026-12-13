@@ -4,7 +4,7 @@
 // Vì sao cần: mọi test khác của tầng MCP gọi hàm trong tiến trình. Không cái nào
 // chứng minh được rằng LIVA spawn được một tiến trình con thật, handshake xong,
 // và ghép đúng hồi âm với đúng request khi chúng về ngược thứ tự. Cùng lý do
-// `scripts/e2e-gateway.mjs` tồn tại cho tầng WebSocket.
+// `scripts/e2e-gateway-ci.mjs` tồn tại cho tầng IPC stdin.
 //
 // Server này KHÔNG phải server mẫu mực. Nó cố tình làm những việc mà một MCP
 // server thật ngoài kia có quyền làm và client phải sống sót:
