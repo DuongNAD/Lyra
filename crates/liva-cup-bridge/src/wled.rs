@@ -13,11 +13,19 @@
 //! - Allowlist cứng đường dẫn: chỉ `/json/state` và `/json/info`.
 //! - Kẹp độ sáng theo trần ABL `500 mA` (`DEFAULT_WLED_MAX_BRIGHTNESS`).
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use liva_body_link::BrainState;
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+/// Nguồn màu trạng thái duy nhất (SSOT) dùng chung với TypeScript (`K223`).
+const SHARED_STATUS_COLORS_JSON: &str =
+    include_str!("../../../packages/liva-common/status-colors.json");
 
 /// Các đường dẫn WLED duy nhất được phép gọi (`QD-D21-CUP-MCP` mục 4).
 pub const WLED_ALLOWED_PATHS: &[&str] = &["/json/state", "/json/info"];
@@ -27,6 +35,74 @@ pub const DEFAULT_WLED_TIMEOUT: Duration = Duration::from_millis(2_500);
 
 /// Trần độ sáng mặc định tôn trọng giới hạn dòng USB `500 mA` trên Raspberry Pi 5 (`CR14`).
 pub const DEFAULT_WLED_MAX_BRIGHTNESS: u8 = 128;
+
+/// Dải độ sáng LED khi màn hình đang hiển thị (`K223`, bước 11 tài liệu 17): `10..=30 / 255`.
+pub const SCREEN_ACTIVE_LED_BRIGHTNESS_MIN: u8 = 10;
+pub const SCREEN_ACTIVE_LED_BRIGHTNESS_MAX: u8 = 30;
+
+/// Dải độ sáng LED khi màn đang hiển thị đọc từ tệp JSON dùng chung.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenActiveBrightnessRange {
+    pub min: u8,
+    pub max: u8,
+}
+
+/// Thông số màu & WLED cho một trạng thái từ `packages/liva-common/status-colors.json`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusColorSpec {
+    pub on: bool,
+    pub rgb: Option<[u8; 3]>,
+    pub hex: Option<String>,
+    pub led_brightness: u8,
+    pub wled_fx: Option<u8>,
+    pub wled_fx_name: Option<String>,
+}
+
+/// Bảng màu trạng thái dùng chung cho cả Rust (`liva-cup-bridge`) và TypeScript (`liva-ui`).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusColorPalette {
+    pub version: u32,
+    pub screen_active_led_brightness_range: ScreenActiveBrightnessRange,
+    pub wled_max_brightness_abl: u8,
+    pub preset_order: Vec<String>,
+    pub status_aliases: BTreeMap<String, String>,
+    pub states: BTreeMap<String, StatusColorSpec>,
+}
+
+/// Tải bảng màu trạng thái dùng chung từ `packages/liva-common/status-colors.json` (một lần).
+pub fn status_color_palette() -> &'static StatusColorPalette {
+    static PALETTE: OnceLock<StatusColorPalette> = OnceLock::new();
+    PALETTE.get_or_init(|| {
+        serde_json::from_str::<StatusColorPalette>(SHARED_STATUS_COLORS_JSON)
+            .expect("packages/liva-common/status-colors.json phải là JSON hợp lệ")
+    })
+}
+
+/// Tra cấu hình màu & LED từ bảng màu dùng chung theo tên preset hoặc alias (`listen`, `think`, `speak`, `error`).
+pub fn status_color_spec(name: &str) -> Option<&'static StatusColorSpec> {
+    let palette = status_color_palette();
+    let key = name.trim().to_ascii_lowercase();
+    if let Some(spec) = palette.states.get(&key) {
+        return Some(spec);
+    }
+    palette
+        .status_aliases
+        .get(&key)
+        .and_then(|canonical| palette.states.get(canonical))
+}
+
+/// Ánh xạ `BrainState` từ khung Body Link `STATE` sang tên preset WLED chuẩn trong bảng màu dùng chung.
+pub const fn brain_state_to_wled_preset(state: BrainState) -> &'static str {
+    match state {
+        BrainState::Idle | BrainState::Interrupted => "idle",
+        BrainState::Listening => "listening",
+        BrainState::Thinking => "thinking",
+        BrainState::Speaking => "speaking",
+    }
+}
 
 /// Kích thước phản hồi HTTP tối đa đọc từ ESP32 WLED (64 KiB).
 pub const MAX_WLED_RESPONSE_BYTES: usize = 64 * 1024;
@@ -681,56 +757,35 @@ fn apply_preset(
     preset: &str,
     max_brightness: u8,
 ) {
-    let clamp = |v: u8| v.min(max_brightness);
-    match preset {
-        "off" => {
-            state.insert("on".to_string(), serde_json::Value::Bool(false));
-            state.insert("bri".to_string(), serde_json::Value::from(0));
-        }
-        "idle" => {
-            state.insert("on".to_string(), serde_json::Value::Bool(true));
-            state.insert("bri".to_string(), serde_json::Value::from(clamp(64)));
-            seg.insert("col".to_string(), serde_json::json!([[110, 180, 255]]));
-            seg.insert("fx".to_string(), serde_json::Value::from(2)); // Breathe
-        }
-        "listening" => {
-            state.insert("on".to_string(), serde_json::Value::Bool(true));
-            state.insert("bri".to_string(), serde_json::Value::from(clamp(120)));
-            seg.insert("col".to_string(), serde_json::json!([[40, 220, 180]]));
-            seg.insert("fx".to_string(), serde_json::Value::from(0));
-        }
-        "thinking" => {
-            state.insert("on".to_string(), serde_json::Value::Bool(true));
-            state.insert("bri".to_string(), serde_json::Value::from(clamp(100)));
-            seg.insert("col".to_string(), serde_json::json!([[160, 110, 255]]));
-            seg.insert("fx".to_string(), serde_json::Value::from(11)); // Scan
-        }
-        "speaking" => {
-            state.insert("on".to_string(), serde_json::Value::Bool(true));
-            state.insert("bri".to_string(), serde_json::Value::from(clamp(128)));
-            seg.insert("col".to_string(), serde_json::json!([[60, 200, 255]]));
-            seg.insert("fx".to_string(), serde_json::Value::from(2));
-        }
-        "sleep" => {
-            state.insert("on".to_string(), serde_json::Value::Bool(true));
-            state.insert("bri".to_string(), serde_json::Value::from(clamp(20)));
-            seg.insert("col".to_string(), serde_json::json!([[60, 75, 130]]));
-            seg.insert("fx".to_string(), serde_json::Value::from(0));
-        }
-        "alert" => {
-            state.insert("on".to_string(), serde_json::Value::Bool(true));
-            state.insert("bri".to_string(), serde_json::Value::from(clamp(160)));
-            seg.insert("col".to_string(), serde_json::json!([[255, 70, 20]]));
-            seg.insert("fx".to_string(), serde_json::Value::from(0));
-        }
-        "muted" => {
-            state.insert("on".to_string(), serde_json::Value::Bool(true));
-            state.insert("bri".to_string(), serde_json::Value::from(clamp(96)));
-            seg.insert("col".to_string(), serde_json::json!([[220, 20, 40]]));
-            seg.insert("fx".to_string(), serde_json::Value::from(0)); // Solid crimson red
-        }
-        _ => {}
+    let Some(spec) = status_color_spec(preset) else {
+        return;
+    };
+    state.insert("on".to_string(), serde_json::Value::Bool(spec.on));
+    let bri = if spec.on {
+        spec.led_brightness.min(max_brightness)
+    } else {
+        0
+    };
+    state.insert("bri".to_string(), serde_json::Value::from(bri));
+    if let Some([r, g, b]) = spec.rgb {
+        seg.insert("col".to_string(), serde_json::json!([[r, g, b]]));
     }
+    if let Some(fx) = spec.wled_fx {
+        seg.insert("fx".to_string(), serde_json::Value::from(fx));
+    }
+}
+
+/// Dựng payload `/json/state` trực tiếp từ một tên preset trong bảng màu dùng chung (`K223`).
+pub fn build_preset_wled_payload(
+    preset: &str,
+    max_brightness: u8,
+) -> Result<serde_json::Value, String> {
+    let mut args = serde_json::Map::new();
+    args.insert(
+        "preset".to_string(),
+        serde_json::Value::String(preset.to_string()),
+    );
+    build_wled_state_payload(&args, max_brightness)
 }
 
 /// Dựng payload `/json/state` cho vòng LED WLED khi nút phần cứng tắt hoặc mở lại mic (`M34`).

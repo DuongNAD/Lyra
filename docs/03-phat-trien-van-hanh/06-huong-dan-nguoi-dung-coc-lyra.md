@@ -157,17 +157,17 @@ Trên Cốc thật (màn DFR1262 không cảm ứng), màn hình trở về mứ
 
 Vòng LED chân đế giao tiếp qua hợp đồng `cup_set_led` của MCP server `"cup"` (`liva-ui/src/cup/cupMcpDelegate.ts#buildCupMcpToolManifest` và `crates/liva-cup-bridge/src/wled.rs#build_wled_state_payload`):
 
-- **8 preset trạng thái chuẩn (`crates/liva-cup-bridge/src/wled.rs#WLED_ALLOWED_PRESETS`, `crates/liva-cup-bridge/src/wled.rs#apply_preset`):** hỗ trợ thêm ghi đè bật/tắt `on`, màu `color` `[R, G, B]` (`0..=255`), độ sáng `brightness` (`0..=255`, tự kẹp trần `DEFAULT_WLED_MAX_BRIGHTNESS = 128`) và hiệu ứng `effect` (`0..=186`). Payload thực tế gửi tới `POST /json/state` ở trần độ sáng mặc định `128`:
+- **8 preset trạng thái chuẩn (`crates/liva-cup-bridge/src/wled.rs#WLED_ALLOWED_PRESETS`, nạp từ bảng màu nguồn duy nhất `packages/liva-common/status-colors.json` dùng chung với `liva-ui`, `K223`):** hỗ trợ thêm ghi đè bật/tắt `on`, màu `color` `[R, G, B]` (`0..=255`), độ sáng `brightness` (`0..=255`, tự kẹp trần ABL `DEFAULT_WLED_MAX_BRIGHTNESS = 128`) và hiệu ứng `effect` (`0..=186`). Khi màn hình đang hiển thị, các preset giữ độ sáng LED trong dải **`10–30 / 255`** để cùng tông với viền sáng và bệ trên màn mà không hắt chói qua phim khói:
 
-| Preset (`preset`) | Bật (`on`) | Độ sáng gửi đi (`bri`, trần `128`) | Màu `[R, G, B]` | Hiệu ứng WLED (`fx`) |
+| Preset (`preset`) | Bật (`on`) | Độ sáng gửi đi (`bri`, dải màn bật `10–30`, trần ABL `128`) | Màu `[R, G, B]` | Hiệu ứng WLED (`fx`) |
 |---|---|---|---|---|
-| `idle` | `true` | `64` | `[110, 180, 255]` | `2` (Breathe) |
-| `listening` | `true` | `120` | `[40, 220, 180]` | `0` (Solid) |
-| `thinking` | `true` | `100` | `[160, 110, 255]` | `11` (Scan) |
-| `speaking` | `true` | `128` | `[60, 200, 255]` | `2` (Breathe) |
-| `sleep` | `true` | `20` | `[60, 75, 130]` | `0` (Solid) |
-| `alert` | `true` | `128` *(gốc `160`, kẹp trần `128`)* | `[255, 70, 20]` | `0` (Solid) |
-| `muted` | `true` | `96` | `[220, 20, 40]` | `0` (Solid — đỏ đậm tĩnh khi mic đang tắt) |
+| `idle` | `true` | `14` | `[110, 180, 255]` | `2` (Breathe) |
+| `listening` | `true` | `24` | `[40, 220, 180]` | `0` (Solid) |
+| `thinking` | `true` | `20` | `[160, 110, 255]` | `11` (Scan) |
+| `speaking` | `true` | `26` | `[60, 200, 255]` | `2` (Breathe) |
+| `sleep` | `true` | `10` | `[60, 75, 130]` | `0` (Solid) |
+| `alert` | `true` | `30` | `[255, 70, 20]` | `0` (Solid) |
+| `muted` | `true` | `22` | `[220, 20, 40]` | `0` (Solid — đỏ đậm tĩnh khi mic đang tắt) |
 | `off` | `false` | `0` | — *(không gửi `seg`)* | — *(không gửi `seg`)* |
 
 - **Giới hạn bảo vệ nguồn & mạng:**
