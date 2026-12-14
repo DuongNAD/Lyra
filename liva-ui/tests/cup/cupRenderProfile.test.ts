@@ -44,7 +44,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(parseCupRenderProfileName(undefined)).toBe('default');
   });
 
-  it('hồ sơ pi áp đúng toàn bộ trần (scale 0.75, 30 FPS, tắt antialias/contactShadow/boundsPolling/blur, 1 bước vật lý)', () => {
+  it('hồ sơ pi áp đúng toàn bộ trần (scale 0.75, 30 FPS, bật MSAA mặc định KA25, tắt contactShadow/boundsPolling/blur, 1 bước vật lý)', () => {
     const pi = getAvatarRenderProfile('pi');
     expect(pi).toEqual(PI_AVATAR_RENDER_PROFILE);
     expect(pi.profile).toBe('pi');
@@ -52,7 +52,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(pi.maxRenderScale).toBe(0.75);
     expect(pi.maxFps).toBe(CUP_PI_MAX_FPS);
     expect(pi.maxFps).toBe(30);
-    expect(pi.antialias).toBe(false);
+    expect(pi.antialias).toBe(true);
     expect(pi.fxaa).toBe(false);
     expect(pi.contactShadow).toBe(false);
     expect(pi.maxPhysicsSubsteps).toBe(1);
@@ -118,7 +118,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
   });
 
   it('K202: hồ sơ pi nhận ?aa=off|msaa và ?scale=0.75|0.85|1 (giá trị lạ giữ mặc định, không đổi desktop)', () => {
-    // Mặc định pi vẫn giữ nguyên off (antialias=false) + scale=0.75
+    // Mặc định pi bật MSAA (antialias=true, fxaa=false) + scale=0.75 + maxFps=30 (KA25)
     expect(resolveCupRenderProfile({ search: '?profile=pi', metaContent: '' })).toEqual(
       PI_AVATAR_RENDER_PROFILE
     );
@@ -159,7 +159,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(fxaaScale85.maxRenderScale).toBe(0.85);
     expect(fxaaScale85.maxFps).toBe(CUP_PI_MAX_FPS);
 
-    // Giá trị lạ -> rơi về mặc định (antialias=false, fxaa=false, maxRenderScale=0.75)
+    // Giá trị lạ -> rơi về mặc định (antialias=true MSAA KA25, fxaa=false, maxRenderScale=0.75)
     for (const badSearch of [
       '?profile=pi&aa=smaa&scale=2',
       '?profile=pi&aa=4x&scale=0.5',

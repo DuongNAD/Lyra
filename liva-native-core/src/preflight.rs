@@ -339,15 +339,13 @@ pub fn thu_thap() -> Vec<Muc> {
     });
 
     // ── Telegram ────────────────────────────────────────────────────────
-    let token = std::env::var("TELEGRAM_BOT_TOKEN")
-        .ok()
-        .filter(|t| !t.trim().is_empty());
+    let has_token = crate::telegram::bot_token_configured_in_env();
     let allow = std::env::var("TELEGRAM_ALLOWED_IDS")
         .unwrap_or_default()
         .split(',')
         .filter(|s| !s.trim().is_empty())
         .count();
-    muc.push(match (token.is_some(), allow) {
+    muc.push(match (has_token, allow) {
         (false, _) => Muc::moi("Bot Telegram", None, "không đặt token — bot sẽ không chạy"),
         (true, 0) => Muc::moi(
             "Bot Telegram",
