@@ -6,26 +6,15 @@ declare module "three" {
     geometry?: { dispose: () => void };
     isMesh?: boolean;
     material?: unknown;
-    position: {
-      x: number;
-      y: number;
-      z: number;
-      set: (x: number, y: number, z: number) => void;
-      sub: (vector: Vector3) => void;
-    };
+    position: Vector3;
     rotation: {
       x: number;
       y: number;
       z: number;
     };
     quaternion: Quaternion;
-    scale: {
-      x: number;
-      y: number;
-      z: number;
-      set: (x: number, y: number, z: number) => void;
-      multiplyScalar: (scale: number) => void;
-    };
+    scale: Vector3;
+    matrixWorld?: { elements: ArrayLike<number> };
     visible: boolean;
     skeleton?: { dispose: () => void };
     add: (...objects: unknown[]) => void;
@@ -81,11 +70,42 @@ declare module "three" {
     y: number;
     z: number;
     set: (x: number, y: number, z: number) => this;
+    copy: (v: Vector3) => this;
     add: (vector: Vector3) => this;
+    addScaledVector: (vector: Vector3, scale: number) => this;
     sub: (vector: Vector3) => this;
+    subVectors: (a: Vector3, b: Vector3) => this;
+    multiplyScalar: (scalar: number) => this;
+    divideScalar: (scalar: number) => this;
+    dot: (v: Vector3) => number;
+    length: () => number;
+    distanceTo: (v: Vector3) => number;
+    lerp: (v: Vector3, alpha: number) => this;
+    applyQuaternion: (q: Quaternion) => this;
+    applyMatrix4: (m: Matrix4) => this;
+    fromArray: (array: ArrayLike<number>, offset?: number) => this;
     clone: () => Vector3;
     /** Chiếu điểm world → toạ độ clip [-1,1] của camera (dùng để suy ra hộp bao trên màn hình) */
     project: (camera: PerspectiveCamera) => this;
+  }
+
+  export class Euler {
+    constructor(x?: number, y?: number, z?: number, order?: string);
+    x: number;
+    y: number;
+    z: number;
+    order: string;
+    set: (x: number, y: number, z: number, order?: string) => this;
+    setFromQuaternion: (q: Quaternion, order?: string) => this;
+  }
+
+  export class Matrix4 {
+    constructor();
+    elements: number[];
+    fromArray: (array: ArrayLike<number>, offset?: number) => this;
+    decompose: (position: Vector3, quaternion: Quaternion, scale: Vector3) => this;
+    copy: (m: Matrix4) => this;
+    clone: () => Matrix4;
   }
 
   export class Quaternion {
@@ -94,6 +114,19 @@ declare module "three" {
     y: number;
     z: number;
     w: number;
+    set: (x: number, y: number, z: number, w: number) => this;
+    copy: (q: Quaternion) => this;
+    clone: () => Quaternion;
+    identity: () => this;
+    multiply: (q: Quaternion) => this;
+    premultiply: (q: Quaternion) => this;
+    invert: () => this;
+    normalize: () => this;
+    dot: (q: Quaternion) => number;
+    length: () => number;
+    slerp: (qb: Quaternion, t: number) => this;
+    setFromEuler: (euler: Euler) => this;
+    fromArray: (array: ArrayLike<number>, offset?: number) => this;
   }
 
   export class Box3 {
