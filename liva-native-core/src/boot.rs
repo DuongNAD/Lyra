@@ -753,10 +753,7 @@ pub fn spawn_background_services(
     //    desktop thì bot **không chạy và không báo gì**. Nay hễ có token là bot
     //    chạy, ở bất kỳ vỏ nào — `get_system_status` phân biệt được
     //    "đã cấu hình" với "đang chạy" qua `telegram::bot_running()`.
-    if let Some(token) = std::env::var("TELEGRAM_BOT_TOKEN")
-        .ok()
-        .filter(|t| !t.trim().is_empty())
-    {
+    if let Some(token) = telegram::read_bot_token_from_env() {
         let allowed_ids: std::collections::HashSet<String> = std::env::var("TELEGRAM_ALLOWED_IDS")
             .unwrap_or_default()
             .split(',')

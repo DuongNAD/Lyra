@@ -13,6 +13,11 @@ import type { CupAmoledGuardSnapshot } from './cupAmoledGuard';
 import {
   AMOLED_TRUE_BLACK_HEX,
 } from './cupAmoledGuard';
+import {
+  computeTargetFrameIntervalMs,
+  createFramePacer,
+  CUP_PI_MAX_FPS,
+} from './cupRenderProfile';
 import { useI18n } from './cupI18n';
 import {
   computeCupStageDrift,
@@ -51,7 +56,7 @@ const particles = createCupDustParticles(CUP_STAGE_PARTICLE_MAX);
 
 let rafId: number | null = null;
 let startWallMs = 0;
-let lastFrameWallMs = 0;
+const stageFramePacer = createFramePacer();
 let lastEmitElapsedMs = -Infinity;
 let lastEmittedMode: CupStageMode = props.mode;
 let virtualElapsedMs: number | null = null;
@@ -70,11 +75,13 @@ let drawSampleCursor = 0;
 let lastDrawMs = 0;
 let framesRendered = 0;
 
-function getMinIntervalMs(): number {
+function getTargetIntervalMs(): number {
   if (typeof props.maxFps === 'number' && Number.isFinite(props.maxFps) && props.maxFps > 0) {
-    return Math.floor(1000 / props.maxFps);
+    return computeTargetFrameIntervalMs(props.maxFps);
   }
-  return props.isPiProfile ? 33 : 16;
+  return props.isPiProfile
+    ? computeTargetFrameIntervalMs(CUP_PI_MAX_FPS)
+    : computeTargetFrameIntervalMs(60);
 }
 
 function syncCanvasBackingSize(): void {
@@ -154,11 +161,9 @@ function tick(nowMs: number): void {
   if (virtualElapsedMs !== null) {
     return;
   }
-  const minInterval = getMinIntervalMs();
-  if (lastFrameWallMs > 0 && nowMs - lastFrameWallMs < minInterval) {
+  if (!stageFramePacer.shouldRun(nowMs, getTargetIntervalMs())) {
     return;
   }
-  lastFrameWallMs = nowMs;
   renderAtElapsed(Math.max(0, nowMs - startWallMs));
 }
 
@@ -214,6 +219,7 @@ watch(
 
 onMounted(() => {
   startWallMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  stageFramePacer.reset();
   syncCanvasBackingSize();
   renderAtElapsed(0, true);
   const ctx = canvasRef.value?.getContext('2d') ?? null;
@@ -226,6 +232,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  stageFramePacer.reset();
   if (rafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(rafId);
     rafId = null;

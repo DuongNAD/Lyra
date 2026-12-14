@@ -57,15 +57,13 @@ async fn gui_telegram(draft: &Draft) -> Result<String, String> {
         )
     })?;
 
-    let token = zeroize::Zeroizing::new(
-        std::env::var("TELEGRAM_BOT_TOKEN")
-            .map_err(|_| "Thiếu TELEGRAM_BOT_TOKEN — chưa cấu hình bot Telegram".to_string())?,
-    );
+    let token = crate::telegram::read_bot_token_from_env()
+        .ok_or_else(|| "Thiếu TELEGRAM_BOT_TOKEN — chưa cấu hình bot Telegram".to_string())?;
 
     teloxide::prelude::Bot::new(token.as_str())
         .send_message(teloxide::prelude::ChatId(chat_id), &draft.text)
         .await
-        .map_err(|e| format_messaging_telegram_error(&e.to_string(), &token))?;
+        .map_err(|e| format_messaging_telegram_error(&e.to_string(), token.as_str()))?;
 
     Ok(format!("Đã gửi Telegram cho {}", draft.display_name))
 }
