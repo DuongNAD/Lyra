@@ -113,6 +113,14 @@ import {
   resolveCupSubtitlesEnabled,
   shouldShowCupTouchControls,
 } from './cupTextLayer';
+import CupStageBackdrop from './CupStageBackdrop.vue';
+import {
+  computeCupStageDrift,
+  deriveCupStageMode,
+  type CupStageDriftSnapshot,
+  type CupStageMode,
+  type CupStageTelemetry,
+} from './cupStageScene';
 import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
 import { resolveLyraClipForEmotion } from '../utils/avatarAnimationRegistry';
 import type { GestureName } from '../composables/useAvatarAnimation';
@@ -157,6 +165,9 @@ interface CupMockHarnessApi {
   setBrainState: (state: BrainState, detail?: string) => void;
   setSubtitle: (text: string | null) => void;
   setMicMuted: (muted: boolean, source?: 'hardware' | 'ui') => void;
+  setStageModeOverride: (mode: CupStageMode | null) => void;
+  setStageTimeMs: (elapsedMs: number | null) => CupStageDriftSnapshot | null;
+  getStageTelemetry: () => CupStageTelemetry | null;
 }
 
 const props = withDefaults(
@@ -205,6 +216,10 @@ const LOOPBACK_PREVIEW_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'
 
 const frameRef = ref<HTMLElement | null>(null);
 const engineRef = ref<CupAvatarEngineApi | null>(null);
+const stageBackdropRef = ref<{
+  setVirtualTimeMs: (elapsedMs: number | null) => CupStageDriftSnapshot;
+  getTelemetry: () => CupStageTelemetry;
+} | null>(null);
 const presenceVideoRef = ref<HTMLVideoElement | null>(null);
 const renderProfileConfig: AvatarRenderProfileConfig = resolveCupRenderProfile({
   profileProp: props.renderProfile,
@@ -736,12 +751,34 @@ const amoledGuard = new CupAmoledGuardController({
   },
 });
 const amoledSnapshot = ref<CupAmoledGuardSnapshot>(amoledGuard.getSnapshot());
+const stageModeOverride = ref<CupStageMode | null>(null);
+const stageMode = computed<CupStageMode>(() =>
+  deriveCupStageMode({
+    isSleeping: isSleeping.value,
+    presenceState: presenceState.value,
+    dimLevel: dimSnapshot.value.level,
+    overrideMode: stageModeOverride.value,
+  }),
+);
+const stageDrift = ref<CupStageDriftSnapshot>(
+  computeCupStageDrift(0, stageMode.value, amoledSnapshot.value),
+);
+function handleStageDriftChange(next: CupStageDriftSnapshot): void {
+  stageDrift.value = next;
+}
+const stageAvatarDriftStyle = computed<Record<string, string>>(() => ({
+  transform: `translate3d(calc(var(--cup-stage-unit, 1px) * ${stageDrift.value.driftX}), calc(var(--cup-stage-unit, 1px) * ${stageDrift.value.driftY}), 0)`,
+  opacity: String(stageDrift.value.avatarOpacity),
+}));
 const amoledFrameStyle = computed<Record<string, string>>(() => ({
   ...CUP_PALETTE_CSS_VARS,
   transform: `translate3d(${amoledSnapshot.value.shiftX}px, ${amoledSnapshot.value.shiftY}px, 0)`,
   '--cup-amoled-static-opacity': String(amoledSnapshot.value.staticElementsOpacity),
   '--cup-status-rgb': formatRgbCssTuple(activeStatusColor.value.rgb),
   '--cup-status-hex': activeStatusColor.value.hex ?? '#6EB4FF',
+  '--cup-stage-hud-x': `${stageDrift.value.hudShiftX}px`,
+  '--cup-stage-hud-y': `${stageDrift.value.hudShiftY}px`,
+  '--cup-stage-hud-breath': String(stageDrift.value.hudBreathFactor),
 }));
 
 function wakeScreen(): void {
@@ -1070,6 +1107,11 @@ onMounted(() => {
                 micMode.value = muted ? 'muted' : 'idle';
               }
             },
+            setStageModeOverride: (mode) => {
+              stageModeOverride.value = mode;
+            },
+            setStageTimeMs: (elapsedMs) => stageBackdropRef.value?.setVirtualTimeMs(elapsedMs) ?? null,
+            getStageTelemetry: () => stageBackdropRef.value?.getTelemetry() ?? null,
           };
           (window as unknown as { __LIVA_CUP_MOCK__?: CupMockHarnessApi }).__LIVA_CUP_MOCK__ =
             mockApi;
@@ -1165,6 +1207,8 @@ defineExpose({
   dimSnapshot,
   isPresenceDimmed,
   amoledSnapshot,
+  stageMode,
+  stageDrift,
   isInfoOpen,
   infoSnapshot,
   openInfoPanel,
@@ -1216,10 +1260,21 @@ defineExpose({
       :data-dim-level="dimSnapshot.level"
       :data-amoled-shift="`${amoledSnapshot.shiftX},${amoledSnapshot.shiftY}`"
       :data-amoled-static-faded="String(amoledSnapshot.staticElementsFaded)"
+      :data-stage-mode="stageMode"
+      :data-stage-drift="`${stageDrift.driftX},${stageDrift.driftY}`"
       @pointerdown="handleFramePointerDown"
       @pointerup="handleFramePointerUp"
       @pointercancel="handleFramePointerCancel"
     >
+      <CupStageBackdrop
+        ref="stageBackdropRef"
+        :mode="stageMode"
+        :is-pi-profile="renderProfileConfig.profile === 'pi'"
+        :max-fps="renderProfileConfig.maxFps"
+        :amoled-snapshot="amoledSnapshot"
+        @drift-change="handleStageDriftChange"
+      />
+
       <!-- K223: Bệ phát sáng dưới chân nhân vật đồng tông với viền sáng & LED đế -->
       <div
         class="cup-pedestal-glow"
@@ -1230,14 +1285,21 @@ defineExpose({
       />
 
       <div class="cup-avatar-layer">
-        <VRMEngine
-          ref="engineRef"
-          :model-config="modelConfig"
-          :full-screen="true"
-          :screen-pos="{ x: 0.5, y: 0.96 }"
-          :avatar-scale="0.72"
-          :render-profile="renderProfileConfig"
-        />
+        <div
+          class="cup-avatar-drift"
+          data-testid="cup-avatar-drift"
+          :data-drift-radius="String(stageDrift.driftRadiusPx)"
+          :style="stageAvatarDriftStyle"
+        >
+          <VRMEngine
+            ref="engineRef"
+            :model-config="modelConfig"
+            :full-screen="true"
+            :screen-pos="{ x: 0.5, y: 0.96 }"
+            :avatar-scale="0.72"
+            :render-profile="renderProfileConfig"
+          />
+        </div>
       </div>
 
       <!-- Thanh trạng thái nối & ghép đôi (D20; chạm 3 lần để mở trang thông tin D27) -->
@@ -1434,15 +1496,23 @@ defineExpose({
   position: relative;
   overflow: hidden;
   will-change: transform;
+  --cup-stage-unit: calc(min(100vw, 1080px, calc(100vh * 0.45)) / 1080);
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
 .cup-avatar-layer {
   position: absolute;
   inset: 0;
+  z-index: 2;
   opacity: 1;
   filter: none;
   transition: opacity 1.8s ease, filter 1.8s ease;
+}
+
+.cup-avatar-drift {
+  position: absolute;
+  inset: 0;
+  will-change: transform, opacity;
 }
 
 .cup-frame--sleeping .cup-avatar-layer {
@@ -2009,7 +2079,7 @@ defineExpose({
   position: absolute;
   bottom: 14px;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate3d(calc(-50% + var(--cup-stage-hud-x, 0px)), var(--cup-stage-hud-y, 0px), 0);
   color: rgba(255, 255, 255, 0.45);
   font-family: monospace;
   font-size: 11px;
@@ -2077,8 +2147,13 @@ defineExpose({
 .cup-listening-banner,
 .cup-thinking-banner,
 .cup-speaking-banner {
-  opacity: var(--cup-amoled-static-opacity, 1);
+  opacity: calc(var(--cup-amoled-static-opacity, 1) * var(--cup-stage-hud-breath, 1));
   transition: opacity 1.2s ease;
+}
+
+.cup-status-bar,
+.cup-controls {
+  transform: translate3d(var(--cup-stage-hud-x, 0px), var(--cup-stage-hud-y, 0px), 0);
 }
 
 .cup-stage--pi .cup-status-bar,
@@ -2095,5 +2170,11 @@ defineExpose({
 .cup-stage--pi,
 .cup-stage--pi .cup-frame {
   background: #000000;
+}
+
+/* Giảm nền xám tĩnh của nút đáy trên màn AMOLED Pi để tránh lưu ảnh vùng phẳng (K237). */
+.cup-stage--pi .cup-talk-btn,
+.cup-stage--pi .cup-presence-btn {
+  background: rgba(8, 12, 20, 0.78);
 }
 </style>
