@@ -1,11 +1,14 @@
 //! Hộp chờ xác nhận bền vững giữa “LIVA hiểu ý” và “tin nhắn rời khỏi máy”.
 //!
 //! Bản nháp nằm trong SQLite nên không mất khi tiến trình khởi động lại. Nội
-//! dung tin được mã hóa bằng cùng khóa dữ liệu của LIVA; metadata người nhận
-//! giữ nguyên để khớp với bảng `contacts`. Mọi thao tác thay đổi trạng thái dùng
-//! transaction `IMMEDIATE`, vì `take` phải là cửa tiêu thụ đúng một lần ngay cả
-//! khi hai yêu cầu xác nhận đến đồng thời.
+//! dung tin (`text_ciphertext`) cùng thông tin người nhận (`display_name`,
+//! `handle`) đều được mã hóa AES-256-GCM (`v2:`) bằng cùng khóa dữ liệu của LIVA
+//! (đọc ngược tương thích bản rõ cũ và fail-closed `Locked` khi sai khóa,
+//! `KM14-1` / `R8-23`). Mọi thao tác thay đổi trạng thái dùng transaction
+//! `IMMEDIATE`, vì `take` phải là cửa tiêu thụ đúng một lần ngay cả khi hai yêu
+//! cầu xác nhận đến đồng thời.
 
+use crate::commands::timer::{decrypt_stored_field, encrypt_stored_field};
 use crate::crypto::{EncryptionEngine, FactRead};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -79,12 +82,18 @@ fn decrypt_stored(stored: StoredDraft, crypto: &EncryptionEngine) -> Result<Opti
         FactRead::Ok(text) => text,
         FactRead::Locked { .. } => return Ok(None),
     };
+    let Ok(display_name) = decrypt_stored_field(crypto, &stored.display_name) else {
+        return Ok(None);
+    };
+    let Ok(handle) = decrypt_stored_field(crypto, &stored.handle) else {
+        return Ok(None);
+    };
     let platform = Platform::parse(&stored.platform)?;
     Ok(Some(Draft {
         draft_id: stored.draft_id,
         platform,
-        display_name: stored.display_name,
-        handle: stored.handle,
+        display_name,
+        handle,
         text,
         created_at: stored.created_at.max(0) as u64,
     }))
@@ -114,6 +123,8 @@ pub fn stage(
 ) -> Result<Draft, String> {
     let now = bay_gio();
     let draft_id = format!("dr_{}", rand::random::<u64>());
+    let display_name_ciphertext = encrypt_stored_field(crypto, display_name)?;
+    let handle_ciphertext = encrypt_stored_field(crypto, handle)?;
     let text_ciphertext = crypto
         .encrypt(text)
         .map_err(|e| format!("Không mã hóa được bản nháp: {e}"))?;
@@ -144,8 +155,8 @@ pub fn stage(
         params![
             draft_id,
             platform.as_str(),
-            display_name,
-            handle,
+            display_name_ciphertext,
+            handle_ciphertext,
             text_ciphertext,
             now
         ],
@@ -434,6 +445,79 @@ mod tests {
         assert!(matches!(
             take(&conn, &crypto, &d.draft_id).unwrap(),
             TakeResult::Taken(_)
+        ));
+    }
+
+    #[test]
+    fn km14_outbox_stage_encrypts_display_name_and_handle_at_rest() {
+        let (pool, crypto) = fixture();
+        let conn = pool.writer.get().unwrap();
+        let d = moi(&conn, &crypto);
+
+        let (raw_name, raw_handle, raw_text): (String, String, String) = conn
+            .query_row(
+                "SELECT display_name, handle, text_ciphertext FROM message_outbox WHERE draft_id = ?1",
+                [&d.draft_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("read raw outbox row");
+        assert!(raw_name.starts_with("v2:"), "raw display_name={raw_name}");
+        assert!(raw_handle.starts_with("v2:"), "raw handle={raw_handle}");
+        assert!(raw_text.starts_with("v2:"), "raw text={raw_text}");
+        assert!(!raw_name.contains("Minh"));
+        assert!(!raw_handle.contains("12345"));
+        assert!(!raw_text.contains("ngủ"));
+    }
+
+    #[test]
+    fn km14_outbox_legacy_plaintext_recipient_dual_read() {
+        let (pool, crypto) = fixture();
+        let conn = pool.writer.get().unwrap();
+        let text_cipher = crypto.encrypt("tin nhắn cũ").expect("encrypt text");
+        let now = bay_gio();
+        conn.execute(
+            "INSERT INTO message_outbox
+             (draft_id, platform, display_name, handle, text_ciphertext, created_at)
+             VALUES (?1, 'telegram', 'Minh Hiến', '98765', ?2, ?3)",
+            params!["dr_legacy_1", text_cipher, now],
+        )
+        .expect("insert legacy outbox row");
+
+        let list = pending(&conn, &crypto).expect("pending legacy");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].display_name, "Minh Hiến");
+        assert_eq!(list[0].handle, "98765");
+        assert_eq!(list[0].text, "tin nhắn cũ");
+
+        match take(&conn, &crypto, "dr_legacy_1").expect("take legacy") {
+            TakeResult::Taken(taken) => {
+                assert_eq!(taken.display_name, "Minh Hiến");
+                assert_eq!(taken.handle, "98765");
+                assert_eq!(taken.text, "tin nhắn cũ");
+            }
+            other => panic!("phải lấy được bản nháp cũ, nhận được {other:?}"),
+        }
+    }
+
+    #[test]
+    fn km14_outbox_corrupted_recipient_v2_fail_closed_locked() {
+        let (pool, crypto) = fixture();
+        let conn = pool.writer.get().unwrap();
+        let d = moi(&conn, &crypto);
+
+        // Làm hỏng riêng cột handle (text_ciphertext vẫn hợp lệ) — phải khoá fail-closed,
+        // không bao giờ trả ciphertext handle ra adapter gửi tin.
+        conn.execute(
+            "UPDATE message_outbox SET handle = 'v2:tampered-handle' WHERE draft_id = ?1",
+            [&d.draft_id],
+        )
+        .expect("corrupt outbox handle");
+
+        assert!(peek(&conn, &crypto, &d.draft_id).unwrap().is_none());
+        assert!(pending(&conn, &crypto).is_err());
+        assert!(matches!(
+            take(&conn, &crypto, &d.draft_id).unwrap(),
+            TakeResult::Locked
         ));
     }
 }
