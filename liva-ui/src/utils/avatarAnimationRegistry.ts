@@ -13,6 +13,10 @@ export interface AvatarAnimationDefinition {
   cooldownMs: number;
   modelSelectable: boolean;
   context: string;
+  /** Thời gian crossfade vào riêng cho clip (giây, KA26 K210). */
+  crossfadeInS?: number;
+  /** Thời gian crossfade ra riêng cho clip (giây, KA26 K210). */
+  crossfadeOutS?: number;
 }
 
 /** 20 khoá clip sống động đợt đầu của Lyra tại `public/animations/lyra/` (K217). */
@@ -100,6 +104,27 @@ export function getAvatarAnimation(id: number): AvatarAnimationDefinition | unde
 
 export function getAvatarAnimationByKey(key: string): AvatarAnimationDefinition | undefined {
   return animationByKey.get(key.trim().toLowerCase());
+}
+
+/**
+ * Tra thời gian chuyển tiếp K210 vào/ra theo từng clip trong registry (KA26).
+ * Khi clip không khai báo riêng (hoặc giá trị không dương), trả về ngưỡng mặc định truyền vào.
+ */
+export function resolveClipCrossfadeSeconds(
+  key: string,
+  defaultFadeInS: number,
+  defaultFadeOutS: number,
+): { fadeInS: number; fadeOutS: number } {
+  const def = getAvatarAnimationByKey(key);
+  const fadeInS =
+    typeof def?.crossfadeInS === 'number' && Number.isFinite(def.crossfadeInS) && def.crossfadeInS > 0
+      ? def.crossfadeInS
+      : defaultFadeInS;
+  const fadeOutS =
+    typeof def?.crossfadeOutS === 'number' && Number.isFinite(def.crossfadeOutS) && def.crossfadeOutS > 0
+      ? def.crossfadeOutS
+      : defaultFadeOutS;
+  return { fadeInS, fadeOutS };
 }
 
 export function isLyraClipKey(value: string): value is LyraClipKey {
