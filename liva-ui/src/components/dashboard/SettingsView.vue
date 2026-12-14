@@ -10,6 +10,7 @@ import { logger } from '../../utils/logger';
 // định quyền riêng tư, không phải một tuỳ chọn tính năng.
 import ObservationConsentPanel from './ObservationConsentPanel.vue';
 import PrivacyNoticePanel from '../PrivacyNoticePanel.vue';
+import HistorySettingsCard from './memory/HistorySettingsCard.vue';
 
 // Track pending reset timeout for cleanup
 let resetTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -763,6 +764,9 @@ const cancelReset = () => {
             <span v-if="isSavingProfileMemory" class="saving-text">({{ t('set_saving') }})</span>
         </div>
     </div>
+
+    <!-- K234 (K59 PR 4 / QD-K46-0712): Lịch sử hội thoại, thời hạn dọn & xuất dữ liệu cá nhân -->
+    <HistorySettingsCard />
 
     <div class="card settings-section animate-fadeIn">
         <h2 class="section-subtitle mb-4">{{ t('set_privacy') }}</h2>

@@ -899,6 +899,10 @@ async fn run_pinned_session(
     let mut ping_nonce: u64 = 1;
     let (mcp_reply_tx, mut mcp_reply_rx) = mpsc::channel::<BodyLinkMessage>(64);
     let mut mcp_tasks: JoinSet<()> = JoinSet::new();
+    let mut led_sync_tasks: JoinSet<()> = JoinSet::new();
+    // Trạng thái khởi đầu sau handshake là `idle`; chỉ đẩy WLED khi trạng thái thực sự chuyển đổi
+    // để tránh bắn HTTP thừa trên khung `STATE: idle` khởi tạo hay khung lặp cùng trạng thái.
+    let mut last_synced_led_preset: &'static str = "idle";
 
     loop {
         tokio::select! {
@@ -936,6 +940,7 @@ async fn run_pinned_session(
                 }
             }
             Some(_) = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {}
+            Some(_) = led_sync_tasks.join_next(), if !led_sync_tasks.is_empty() => {}
             _ = ping_ticker.tick() => {
                 if last_activity.elapsed() > HEARTBEAT_MISS_TIMEOUT {
                     let _ = tls_write.shutdown().await;
@@ -1046,11 +1051,24 @@ async fn run_pinned_session(
                             }
                             ft if is_allowed_liva_to_web(ft) => {
                                 let mut fatal_reason: Option<String> = None;
+                                let mut synced_led_preset: Option<&'static str> = None;
+                                if ft == FrameType::State && !mic_mute.is_muted() {
+                                    let mut parse_buf = BytesMut::from(exact_bytes.as_ref());
+                                    if let Ok(Some(env)) = decode_envelope(&mut parse_buf)
+                                        && let BodyLinkMessage::State(st) = env.message
+                                    {
+                                        synced_led_preset =
+                                            Some(crate::wled::brain_state_to_wled_preset(st.state));
+                                    }
+                                }
                                 if ft == FrameType::Error {
                                     let mut parse_buf = BytesMut::from(exact_bytes.as_ref());
                                     if let Ok(Some(env)) = decode_envelope(&mut parse_buf)
                                         && let BodyLinkMessage::Error(err_payload) = env.message
                                     {
+                                        if !mic_mute.is_muted() {
+                                            synced_led_preset = Some("alert");
+                                        }
                                         emit_control(
                                             downstream_tx,
                                             BridgeControlEvent::Error {
@@ -1068,6 +1086,29 @@ async fn run_pinned_session(
                                     }
                                 }
                                 let _ = downstream_tx.send(DownstreamPacket::Frame(exact_bytes));
+                                // K223: đồng bộ vòng LED WLED cùng lúc khi màn Cốc chuyển trạng thái
+                                // (độ sáng 10–30/255 từ bảng màu nguồn duy nhất; chạy trên JoinSet riêng).
+                                if let (Some(preset), Some(wled_client)) =
+                                    (synced_led_preset, mcp_server.wled_client())
+                                    && preset != last_synced_led_preset
+                                {
+                                    last_synced_led_preset = preset;
+                                    if let Ok(payload) = crate::wled::build_preset_wled_payload(
+                                        preset,
+                                        wled_client.max_brightness(),
+                                    ) {
+                                        led_sync_tasks.spawn(async move {
+                                            if let Err(err) = wled_client.post_state(&payload).await
+                                            {
+                                                debug!(
+                                                    preset,
+                                                    error = %err,
+                                                    "không đồng bộ được màu WLED theo trạng thái Body Link"
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
                                 if let Some(reason) = fatal_reason {
                                     let _ = tls_write.shutdown().await;
                                     return SessionOutcome::Disconnected {
