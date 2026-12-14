@@ -104,7 +104,11 @@ const sendMessage = () => {
   messages.value.push({ role: "user", text });
   triggerRef(messages);
 
-  sendMsg("user_voice_command", { text });
+  // K235: nối vào lệnh lõi thật `chat:completion` thay vì lệnh chết `user_voice_command`
+  sendMsg("chat:completion", {
+    prompt: text,
+    messages: [{ role: "user", content: text }],
+  });
 
   inputText.value = "";
   scrollToBottom();

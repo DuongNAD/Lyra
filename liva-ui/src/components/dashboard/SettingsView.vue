@@ -6,6 +6,7 @@ import { useI18n } from '../../composables/useI18n';
 import { useFontSize, type FontSizeLevel } from '../../composables/useFontSize';
 import { useToast } from '../../composables/useToast';
 import { logger } from '../../utils/logger';
+import { formatMemoryResetError } from '../../utils/memoryResetError';
 // U20 bước 1 — công tắc đồng ý quan sát thụ động. Đặt ở Cài đặt vì đây là quyết
 // định quyền riêng tư, không phải một tuỳ chọn tính năng.
 import ObservationConsentPanel from './ObservationConsentPanel.vue';
@@ -405,7 +406,11 @@ const openResetConfirm = () => {
 
 // Gateway trả callback kiểu unknown, nên ép về MemoryResetResult ngay tại điểm dùng
 const onMemoryResetResult = (payload: unknown) => {
-    const res = payload as MemoryResetResult;
+    const raw = (payload ?? {}) as MemoryResetResult;
+    const res: MemoryResetResult =
+        raw.success === false && raw.error
+            ? { ...raw, error: formatMemoryResetError(raw.error) }
+            : raw;
     resetResult.value = res;
     isResetting.value = false;
     gateway.offMemoryResetResult();
@@ -426,8 +431,18 @@ const confirmReset = () => {
     // Register callback
     gateway.onMemoryResetResult(onMemoryResetResult);
 
-    // Send reset command via WebSocket
-    gateway.sendMsg('memory:delete_subject', { dryRun: false });
+    // Gửi lệnh qua Tauri IPC — nếu không gửi được (ngoài desktop/mất kết nối), báo lỗi ngay thay vì đợi 15s
+    const sent = gateway.sendMsg('memory:delete_subject', { dryRun: false });
+    if (sent === false) {
+        const disconnectedRaw = t('set_wipe_disconnected');
+        onMemoryResetResult({
+            success: false,
+            error: disconnectedRaw === 'set_wipe_disconnected'
+                ? 'Chưa kết nối tới Lyra Core. Vui lòng thử lại trong ứng dụng desktop.'
+                : disconnectedRaw,
+        });
+        return;
+    }
 
     // Cleanup after 15s (timeout)
     resetTimeout = setTimeout(() => {
@@ -435,8 +450,12 @@ const confirmReset = () => {
         if (resetTimeout) { clearTimeout(resetTimeout); resetTimeout = null; }
         if (isResetting.value) {
             isResetting.value = false;
-            resetResult.value = { success: false, error: 'Timeout — không nhận được phản hồi từ Gateway.' };
-            toast.error('Timeout — không nhận được phản hồi từ Gateway.');
+            const timeoutRaw = t('set_wipe_timeout');
+            const timeoutMsg = timeoutRaw === 'set_wipe_timeout'
+                ? 'Timeout — không nhận được phản hồi từ Lyra Core.'
+                : timeoutRaw;
+            resetResult.value = { success: false, error: timeoutMsg };
+            toast.error(timeoutMsg);
         }
     }, 15000);
 };

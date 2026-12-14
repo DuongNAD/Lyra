@@ -1,5 +1,7 @@
 import { ref } from "vue";
 import { logger } from "../utils/logger";
+import { formatMemoryResetError } from "../utils/memoryResetError";
+export { formatMemoryResetError };
 import { useToast } from "./useToast";
 import {
   DEFAULT_VOICE_CORE_LANGUAGE,
@@ -187,6 +189,7 @@ const finishVision = (text: string, err = '') => {
 // lệch DPI so với px vật lý — và (2) mồi luôn baseline so sánh.
 const WATCH_REGION_ID = 'ui-watch';
 const WATCH_POLL_MS = 3000;
+/** Ngưỡng "có thay đổi": 2% điểm ảnh khác — đủ nhạy với cửa sổ bật lên, đủ lì với nhiễu con trỏ. */
 const WATCH_THRESHOLD = 0.02;
 const MAX_WATCH_EVENTS = 20;
 
@@ -210,7 +213,7 @@ const failScreenWatch = (reason: string) => {
   stopWatchTimer();
   watchActive.value = false;
   watchStarting.value = false;
-  watchError.value = reason;
+  watchError.value = reason || 'Không thể canh chừng màn hình.';
 };
 
 export interface MemoryL0Item {
@@ -510,9 +513,17 @@ const mapTauriResponse = (
       }
       break;
     case 'reset_memory':
-    case 'memory:delete_subject':
+    case 'memory:delete_subject': {
+      if (res && typeof res === 'object' && !Array.isArray(res)) {
+        const rec = res as Record<string, unknown>;
+        if (rec.success === false && rec.error !== undefined) {
+          emitMemoryResetResult({ ...rec, error: formatMemoryResetError(rec.error) });
+          break;
+        }
+      }
       emitMemoryResetResult(res);
       break;
+    }
     case 'memory_updated':
       emitMemoryUpdated();
       break;
@@ -520,7 +531,7 @@ const mapTauriResponse = (
       finishVision((res as { text?: string })?.text ?? '');
       break;
     case 'vision:capture': {
-      // Chỉ xử lý bước khởi động canh chừng: lấy kích thước khung vật lý rồi đăng ký vùng toàn màn hình.
+      // K172/K235: nối lại luồng canh chừng màn hình qua Tauri IPC — lấy kích thước khung vật lý rồi đăng ký vùng toàn màn hình.
       if (!watchStarting.value) break;
       const frame = res as { width?: unknown; height?: unknown } | null;
       const w = frame?.width;
@@ -563,17 +574,19 @@ const mapTauriResponse = (
           stopWatchTimer();
           return;
         }
-        sendMsg('vision:get_changed_regions', {});
+        if (!sendMsg('vision:get_changed_regions', {})) {
+          failScreenWatch('Mất kết nối tới Lyra Core khi đang canh chừng màn hình.');
+        }
       }, WATCH_POLL_MS);
       break;
     }
     case 'vision:get_changed_regions': {
       if (!watchActive.value) break;
       const ket = Array.isArray(res)
-        ? (res as Array<{ region_id: string; difference: number; is_changed: boolean }>)
-            .find((r) => r.region_id === WATCH_REGION_ID)
+        ? (res as Array<{ region_id?: string; difference?: number; is_changed?: boolean }>)
+            .find((r) => r?.region_id === WATCH_REGION_ID)
         : undefined;
-      if (!ket) break;
+      if (!ket || typeof ket.difference !== 'number') break;
       watchLastDiff.value = ket.difference;
       if (ket.is_changed) {
         watchEvents.value.unshift({
@@ -842,14 +855,24 @@ const sendMsg = (event: IpcClientCommand | string, payload: unknown = {}): boole
       })
       .catch((err) => {
         logger.error(`[useGateway] Tauri IPC error: ${event}`, err);
-        const reason = err instanceof Error ? err.message : String(err);
+        const errMsg = err instanceof Error ? err.message : String(err);
         if (event === 'vision:ask') {
-          finishVision('', reason);
+          finishVision('', errMsg);
         } else if (
           (event === 'vision:capture' || event === 'vision:add_region' || event === 'vision:get_changed_regions') &&
           (watchStarting.value || watchActive.value)
         ) {
-          failScreenWatch(reason);
+          failScreenWatch(errMsg);
+        } else if (event === 'reset_memory' || event === 'memory:delete_subject') {
+          emitMemoryResetResult({ success: false, error: formatMemoryResetError(err) });
+        } else if (event === 'task_plan_chat') {
+          const taskId =
+            payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).taskId === 'string'
+              ? String((payload as Record<string, unknown>).taskId)
+              : '';
+          if (taskId) {
+            emitTaskPlanReply({ taskId, message: errMsg, done: false });
+          }
         }
       });
   });
