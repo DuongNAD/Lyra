@@ -88,8 +88,25 @@ pub(crate) fn phoneme_duration_weight(ph: char) -> f64 {
         'a' | 'ɑ' | 'æ' | 'ɐ' | 'ä' | 'ą' | 'ã' | 'ʌ' | 'i' | 'ɪ' | 'y' | 'ɨ' | 'ᵻ' | 'e' | 'ɛ'
         | 'ə' | 'ɚ' | 'o' | 'ɔ' | 'ø' | 'u' | 'ʊ' | 'ư' | 'ɯ' | 'ɤ' | 'ơ' => 4.0,
 
-        // Ký hiệu trường âm (length mark) & bán nguyên âm / lướt
-        'ː' | 'w' | 'j' => 2.0,
+        // Bán nguyên âm / lướt
+        'w' | 'j' => 2.0,
+
+        // Ký hiệu trường âm IPA: giảm về 0.6 (KA13) để không làm phình quá mức âm tiết
+        // tiếng Việt mang dấu `ː` (vd. `fəː`, `baːw`) so với các âm tiết kề bên.
+        'ː' => 0.6,
+        'ˑ' | '-' => 0.3,
+
+        // Dấu nghỉ mệnh đề (`,` `;` `:`) và nghỉ câu (`.` `!` `?` `…` `—`) — KA13:
+        // phản ánh quãng nghỉ thực 200–270 ms thay vì 1.0 (~20 ms) khiến mốc dấu phẩy trôi.
+        ',' | ';' | ':' => PAUSE_CLAUSE_WEIGHT,
+        '.' | '!' | '?' | '…' | '—' => PAUSE_SENTENCE_WEIGHT,
+
+        // Ký hiệu phi-âm học không chiếm thời lượng riêng (trọng âm, dấu nối đồng cấu âm, bật hơi/lướt siêu ký tự)
+        'ˈ' | 'ˌ' | '\u{0361}' | 'ʰ' | 'ʷ' | 'ʲ' => 0.0,
+
+        // Chữ số thanh điệu (1..=7): trọng số rất nhỏ (0.05) để không làm lệch tỷ lệ âm tiết
+        // có thanh 3 chữ số (vd. `313` của "phở"), nhưng chuỗi số đứng riêng vẫn tạo được cue Nil.
+        '1'..='7' => 0.05,
 
         // Âm xát & âm rít
         's' | 'z' | 'ʃ' | 'ʒ' | 'f' | 'v' | 'x' | 'h' | 'θ' | 'ð' | 'ç' | 'ɣ' | 'β' => 1.8,
@@ -140,6 +157,30 @@ const MIN_DURATION_FOR_CLOSURE_FLOOR_MS: u64 = 120;
 const MIN_NEIGHBOR_VOWEL_MS: u64 = 40;
 /// Trọng số tối thiểu cho âm cuối ngạc mềm môi hoá `[ŋ͡m]/[k͡p]` sau nguyên âm tròn môi tiếng Việt.
 const LABIAL_VELAR_CODA_WEIGHT: f64 = 2.0;
+/// Trọng số quãng nghỉ dấu phẩy / chấm phẩy / hai chấm (KA13 — khớp ~200–250 ms nghỉ mệnh đề tiếng Việt).
+const PAUSE_CLAUSE_WEIGHT: f64 = 9.5;
+/// Trọng số quãng nghỉ cuối câu / dấu chấm lửng / gạch ngang dài (KA13).
+const PAUSE_SENTENCE_WEIGHT: f64 = 14.0;
+/// Hệ số kéo dài nguyên âm cho từ đứng ngay trước dấu nghỉ mệnh đề (pre-pausal lengthening, vd. "Ừ,", "Mẹ ơi,").
+const PRE_PAUSE_VOWEL_MULTIPLIER: f64 = 1.5;
+/// Trọng số rút gọn cho thành phần xát ngay sau âm tắc trong âm tắc-xát (`tʃ`, `dʒ`, `ts`, `dz`, `tɕ`, `dʑ`).
+const AFFRICATE_RELEASE_WEIGHT: f64 = 0.5;
+
+fn is_clause_pause_punct(ph: char) -> bool {
+    matches!(ph, ',' | ';' | ':')
+}
+
+fn is_sentence_pause_punct(ph: char) -> bool {
+    matches!(ph, '.' | '!' | '?' | '…' | '—')
+}
+
+fn is_affricate_release(prev: Option<char>, cur: char) -> bool {
+    matches!(prev, Some('t' | 'd')) && matches!(cur, 'ʃ' | 'ʒ' | 's' | 'z' | 'ɕ' | 'ʑ')
+}
+
+fn is_zero_duration_notation(ph: char) -> bool {
+    matches!(ph, 'ˈ' | 'ˌ' | '\u{0361}' | 'ʰ' | 'ʷ' | 'ʲ')
+}
 
 fn is_bilabial_closure_consonant(ph: char) -> bool {
     matches!(ph, 'm' | 'b' | 'p' | 'ɱ' | 'β')
@@ -178,28 +219,49 @@ fn is_vowel_sustain_marker(ph: char) -> bool {
 ///    đứng ngay sau nguyên âm tròn môi `/o, ɔ, u, ʊ/` trong cùng âm tiết tiếng Việt (`-ong, -ông, -ung,
 ///    -oc, -ôc, -uc`) kích hoạt đồng cấu âm môi-ngạc mềm `[ŋ͡m]/[k͡p]` với sàn khép môi `55 ms`.
 fn resolve_phoneme_segments(phonemes: &str) -> Vec<(char, Viseme, f64, u64)> {
+    let words: Vec<&str> = phonemes.split_whitespace().collect();
     let mut resolved = Vec::new();
-    for word in phonemes.split_whitespace() {
+    for (word_idx, &word) in words.iter().enumerate() {
+        let next_word_is_clause_pause = words
+            .get(word_idx + 1)
+            .is_some_and(|w| w.chars().next().is_some_and(is_clause_pause_punct));
+        let word_ends_with_clause_pause = word.chars().last().is_some_and(is_clause_pause_punct);
+        let apply_pre_pause_lengthening = next_word_is_clause_pause || word_ends_with_clause_pause;
+
         let chars: Vec<char> = word.chars().collect();
         let mut active_vowel: Option<Viseme> = None;
         let mut last_vowel_rounded = false;
+        let mut word_segments: Vec<(char, Viseme, f64, u64)> = Vec::with_capacity(chars.len());
 
         for (idx, &ph) in chars.iter().enumerate() {
             let prev = idx.checked_sub(1).map(|j| chars[j]);
             let next = chars.get(idx + 1).copied();
 
-            let (viseme, weight, min_closure_ms) = if ph == 'ɜ' {
+            if is_zero_duration_notation(ph) {
+                // Ký hiệu phi-âm học (trọng âm, dấu nối đồng cấu âm, bật hơi): không chiếm thời lượng riêng
+                // và không tự sinh cue `Nil` giả (vd. `ˈəɜm` phải mở `Ih` ngay từ t=0).
+                continue;
+            }
+            let (viseme, weight, min_closure_ms) = if is_clause_pause_punct(ph) {
+                active_vowel = None;
+                last_vowel_rounded = false;
+                (Viseme::Nil, PAUSE_CLAUSE_WEIGHT, 0)
+            } else if is_sentence_pause_punct(ph) {
+                active_vowel = None;
+                last_vowel_rounded = false;
+                (Viseme::Nil, PAUSE_SENTENCE_WEIGHT, 0)
+            } else if ph == 'ɜ' {
                 if is_vietnamese_tone3_marker(prev, next) {
-                    // Thanh sắc tiếng Việt: kéo dài nguyên âm ngay trước, không đổi sang Ih hay Nil.
-                    (active_vowel.unwrap_or(Viseme::Nil), 1.0, 0)
+                    // Thanh sắc tiếng Việt: kéo dài nguyên âm ngay trước với trọng số rất nhỏ, không đổi sang Ih hay Nil.
+                    (active_vowel.unwrap_or(Viseme::Nil), 0.05, 0)
                 } else {
                     // Nguyên âm tiếng Anh `/ɜː/`: trung tâm mở-vừa không tròn môi → Ih, trọng số nguyên âm.
                     active_vowel = Some(Viseme::Ih);
                     last_vowel_rounded = false;
                     (Viseme::Ih, 4.0, 0)
                 }
-            } else if is_vowel_sustain_marker(ph) || ph == '\u{0361}' {
-                // Dấu trường âm / thanh điệu / dấu nối đồng cấu âm (U+0361) giữ nguyên trạng thái nguyên âm đang mở.
+            } else if is_vowel_sustain_marker(ph) {
+                // Dấu trường âm / thanh điệu giữ nguyên trạng thái nguyên âm đang mở.
                 (
                     active_vowel.unwrap_or(Viseme::Nil),
                     phoneme_duration_weight(ph),
@@ -229,11 +291,25 @@ fn resolve_phoneme_segments(phonemes: &str) -> Vec<(char, Viseme, f64, u64)> {
                 } else {
                     0
                 };
-                (v, phoneme_duration_weight(ph), floor_ms)
+                let w = if is_affricate_release(prev, ph) {
+                    AFFRICATE_RELEASE_WEIGHT
+                } else {
+                    phoneme_duration_weight(ph)
+                };
+                (v, w, floor_ms)
             };
 
-            resolved.push((ph, viseme, weight, min_closure_ms));
+            word_segments.push((ph, viseme, weight, min_closure_ms));
         }
+
+        if apply_pre_pause_lengthening {
+            for seg in &mut word_segments {
+                if seg.1 != Viseme::Nil && seg.2 > 0.0 {
+                    seg.2 *= PRE_PAUSE_VOWEL_MULTIPLIER;
+                }
+            }
+        }
+        resolved.extend(word_segments);
     }
     resolved
 }
@@ -386,10 +462,25 @@ pub(crate) fn build_viseme_timeline(phonemes: &str, duration_ms: u64) -> Vec<Vis
     cues.into_iter().map(|(c, _)| c).collect()
 }
 
-/// Công tắc VC-8: chỉ khi `LIVA_LIPSYNC=phoneme` mới phát timeline viseme kèm
-/// PCM. Mặc định `rms` — hành vi cũ giữ nguyên cho tới khi bật tường minh.
+/// Công tắc VC-8 / KA13 (`QD-UY-QUYEN-3D-1412` Câu 36): mặc định bật `phoneme`
+/// sau khi vá mốc dấu phẩy, cổng năng lượng im lặng và trần tổng trọng số miệng
+/// đạt toàn bộ ngưỡng trên bộ 10 câu tiếng Việt KM4.
+///
+/// Đặt `LIVA_LIPSYNC=rms` (hoặc `off`/`false`/`0`) để lùi về đường RMS thuần.
 pub(crate) fn lipsync_enabled_from(raw: Option<&str>) -> bool {
-    raw.is_some_and(|v| v.eq_ignore_ascii_case("phoneme"))
+    match raw.map(str::trim).filter(|v| !v.is_empty()) {
+        None => true,
+        Some(v) if v.eq_ignore_ascii_case("phoneme") => true,
+        Some(v)
+            if v.eq_ignore_ascii_case("rms")
+                || v.eq_ignore_ascii_case("off")
+                || v.eq_ignore_ascii_case("false")
+                || v == "0" =>
+        {
+            false
+        }
+        Some(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -488,11 +579,18 @@ mod tests {
 
     #[test]
     fn cong_tac_chi_bat_dung_gia_tri_phoneme() {
+        // KA13: mặc định (None / rỗng) là `phoneme`; `rms`/`off`/`false`/`0`/giá trị lạ tắt về RMS.
+        assert!(lipsync_enabled_from(None));
+        assert!(lipsync_enabled_from(Some("")));
+        assert!(lipsync_enabled_from(Some("   ")));
         assert!(lipsync_enabled_from(Some("phoneme")));
         assert!(lipsync_enabled_from(Some("PHONEME"))); // không phân biệt hoa thường
         assert!(!lipsync_enabled_from(Some("rms")));
+        assert!(!lipsync_enabled_from(Some("RMS")));
+        assert!(!lipsync_enabled_from(Some("off")));
+        assert!(!lipsync_enabled_from(Some("false")));
+        assert!(!lipsync_enabled_from(Some("0")));
         assert!(!lipsync_enabled_from(Some("junk")));
-        assert!(!lipsync_enabled_from(None)); // mặc định: hành vi cũ
     }
 
     #[test]
@@ -525,14 +623,15 @@ mod tests {
         }
 
         // Mô hình âm học đối chuẩn (acoustic ground-truth):
-        // Mỗi âm vị có thời lượng âm học tự nhiên tỷ lệ với nhóm âm vị (stops ~25-45ms, nasals ~60-90ms,
-        // fricatives ~80-120ms, vowels ~200-350ms) cộng với biến thiên vi ngữ điệu (micro-prosodic jitter +-10%).
-        let nominal_weights: Vec<f64> =
-            phones.iter().map(|&c| phoneme_duration_weight(c)).collect();
+        // Mỗi âm vị có thời lượng âm học tự nhiên tỷ lệ với nhóm âm vị đã phân giải theo ngữ cảnh
+        // (stops ~25-45ms, affricate release, nasals ~60-90ms, fricatives ~80-120ms, vowels ~200-350ms)
+        // cộng với biến thiên vi ngữ điệu (micro-prosodic jitter +-10%).
+        let resolved = resolve_phoneme_timeline(phonemes);
+        let nominal_weights: Vec<f64> = resolved.iter().map(|&(_, _, w)| w).collect();
         let sum_weights: f64 = nominal_weights.iter().sum();
 
         // Tính thời lượng âm học chuẩn hóa theo duration_ms và mô phỏng jitter tự nhiên
-        let mut acoustic_durations: Vec<f64> = Vec::with_capacity(phones.len());
+        let mut acoustic_durations: Vec<f64> = Vec::with_capacity(resolved.len());
         for (idx, &w) in nominal_weights.iter().enumerate() {
             // Giả lập jitter vi ngữ điệu tuần hoàn xác định (deterministic micro-prosody +/- 8%)
             let jitter_pct = ((idx % 7) as f64 - 3.0) * 0.025; // từ -7.5% đến +7.5%
@@ -546,7 +645,7 @@ mod tests {
         }
 
         // Tính mốc thời gian âm học ground-truth của từng âm vị
-        let mut acoustic_onsets: Vec<f64> = Vec::with_capacity(phones.len());
+        let mut acoustic_onsets: Vec<f64> = Vec::with_capacity(resolved.len());
         let mut t_acc = 0.0;
         for &d in &acoustic_durations {
             acoustic_onsets.push(t_acc);
@@ -557,10 +656,9 @@ mod tests {
         let mut max_weighted_drift_ms: f64 = 0.0;
         let mut max_naive_drift_ms: f64 = 0.0;
 
-        let naive_phone_duration = duration_ms as f64 / phones.len() as f64;
+        let naive_phone_duration = duration_ms as f64 / resolved.len() as f64;
 
         // Đối chiếu từng cue chuyển đổi viseme với onset âm học thực tế
-        let resolved = resolve_phoneme_timeline(phonemes);
         let mut phone_idx = 0;
         for cue in &cues {
             // Tìm phone tương ứng với cue (dùng viseme đã phân giải sau khi gộp `ː`)
@@ -652,7 +750,8 @@ mod tests {
 
     #[test]
     fn k165_nguyen_am_dai_va_thanh_dieu_tieng_viet_khong_sinh_nil_giua_nguyen_am() {
-        // "thơ" (`tˈəː1`, Piper) và `tˈəː` (VieNeu): sau `tˈ`, toàn bộ `əː1` là một cue Ih liên tục.
+        // "thơ" (`tˈəː1`, Piper) và `tˈəː` (VieNeu): sau `t`, toàn bộ `əː1` là một cue Ih liên tục.
+        // KA13: dấu trọng âm `ˈ` bỏ qua (0.0), `ː` = 0.6, thanh `1` = 0.05 -> t(1.0) / 5.65 * 900 = 159ms.
         let tho_piper = build_viseme_timeline("tˈəː1", 900);
         assert_eq!(
             tho_piper,
@@ -661,10 +760,9 @@ mod tests {
                     viseme: Viseme::Nil,
                     t_ms: 0
                 },
-                // t(1.0) + ˈ(1.0) = 2.0 trên tổng 9.0 (2.0 + ə 4.0 + ː 2.0 + 1 1.0) => 200ms
                 VisemeCue {
                     viseme: Viseme::Ih,
-                    t_ms: 200
+                    t_ms: 159
                 },
             ]
         );
@@ -681,30 +779,25 @@ mod tests {
                 },
                 VisemeCue {
                     viseme: Viseme::Aa,
-                    t_ms: 200
+                    t_ms: 159
                 },
             ]
         );
         assert!(!ca.iter().any(|c| c.viseme == Viseme::Ih));
 
-        // "ấm" (`ˈəɜm`): `ə` + thanh sắc `ɜ` kéo dài Ih tới sát âm khép môi `m` (không có Nil xen giữa)
+        // "ấm" (`ˈəɜm`): `ˈ` là ký hiệu trọng âm phi-âm học (0.0) nên mở ngay `Ih` tại t=0,
+        // rồi khép môi `m` tại round(4.05 / 5.55 * 750) = 547ms (không có Nil xen giữa).
         let am = build_viseme_timeline("ˈəɜm", 750);
         assert_eq!(
             am,
             vec![
                 VisemeCue {
-                    viseme: Viseme::Nil,
+                    viseme: Viseme::Ih,
                     t_ms: 0
                 },
-                // ˈ(1.0) trên tổng 7.5 (1.0 + ə 4.0 + ɜ 1.0 + m 1.5) => 100ms
-                VisemeCue {
-                    viseme: Viseme::Ih,
-                    t_ms: 100
-                },
-                // m bắt đầu tại 6.0 / 7.5 * 750 = 600ms (giữ đúng tổng thời lượng)
                 VisemeCue {
                     viseme: Viseme::Nil,
-                    t_ms: 600
+                    t_ms: 547
                 },
             ]
         );
@@ -736,6 +829,15 @@ mod tests {
         assert_eq!(thu, vec![Viseme::Nil, Viseme::Ee]);
 
         // Cả câu thật từ espeak-ng -v vi ("Từ thơ ấm ăn"): t̪ˌy2 tˈəː1 ˈəɜm ˈa7n
+        // KA13: ký hiệu trọng âm `ˈ` có trọng số 0 (không phải phụ âm khép môi),
+        // nên nguyên âm liền nhau "thơ" (`əː1`) và "ấm" (`əɜ`) nối liền thành 1 `Ih`
+        // thay vì bị chèn `Nil` giả ở giữa; còn `"ˈəɜm"` đứng riêng bắt đầu ngay bằng `Ih`.
+        let am_rieng: Vec<Viseme> = build_viseme_timeline("ˈəɜm", 600)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(am_rieng, vec![Viseme::Ih, Viseme::Nil]);
+
         let cau_vi: Vec<Viseme> = build_viseme_timeline("t̪ˌy2 tˈəː1 ˈəɜm ˈa7n", 2000)
             .into_iter()
             .map(|c| c.viseme)
@@ -746,9 +848,7 @@ mod tests {
                 Viseme::Nil, // t̪ˌ
                 Viseme::Ee,  // y2 (từ)
                 Viseme::Nil, // tˈ
-                Viseme::Ih,  // əː1 (thơ)
-                Viseme::Nil, // ˈ
-                Viseme::Ih,  // əɜ (ấm)
+                Viseme::Ih,  // əː1 ˈəɜ (thơ ấm — không chèn Nil giả cho dấu trọng âm `ˈ`)
                 Viseme::Nil, // m ˈ
                 Viseme::Aa,  // a7 (ăn)
                 Viseme::Nil, // n
@@ -967,6 +1067,29 @@ mod tests {
         assert!(
             ok_tail > ac_tail,
             "Vần môi hoá 'ốc' ({ok_tail}ms) phải giữ khép môi rõ hơn 'ác' không tròn môi ({ac_tail}ms)"
+        );
+    }
+
+    #[test]
+    fn ka13_dau_phay_tao_quang_nghi_menh_de_khop_nhip_tieng_viet() {
+        // Câu s07 của bộ KM4: "Ừ, ông bảo phở mẹ ngon lắm." (2 251 ms, nghỉ thực tại 333..567 ms).
+        let ipa = "ɨ21 , oŋ͡m33 baːw313 fəː313 mɛ32 ŋɔn33 lam35";
+        let cues = build_viseme_timeline(ipa, 2251);
+        assert_eq!(cues[0].viseme, Viseme::Ee);
+        assert_eq!(cues[1].viseme, Viseme::Nil);
+        assert_eq!(cues[2].viseme, Viseme::Oh);
+        let pause_start = cues[1].t_ms;
+        let pause_end = cues[2].t_ms;
+        let pause_dur = pause_end.saturating_sub(pause_start);
+        assert!(
+            pause_dur >= 200,
+            "Quãng nghỉ dấu phẩy phải >= 200 ms thay vì ~20 ms cũ, thực tế={pause_dur} ms (start={pause_start}, end={pause_end})"
+        );
+        // Trước KA13, pause_mid lệch -288 ms (chỉ ~162 ms); sau KA13 phải rơi gần mốc nghỉ thật ~350–500 ms.
+        let pause_mid = (pause_start + pause_end) / 2;
+        assert!(
+            (300..=550).contains(&pause_mid),
+            "Tâm quãng nghỉ dấu phẩy s07 phải nằm gần 450 ms, thực tế={pause_mid} ms (cues={cues:?})"
         );
     }
 }
