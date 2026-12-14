@@ -1,13 +1,13 @@
 ---
 title: "Lộ trình avatar 3D sống động: nghiên cứu, phép thử và kết quả đợt 13–14/12"
 updated: 2026-12-14
-commit: 564cc577
+commit: 7c888819
 status: living
 ---
 
-# Lộ trình avatar 3D sống động (cập nhật 14/12/2026 — Đợt 3)
+# Lộ trình avatar 3D sống động (cập nhật chiều 14/12/2026)
 
-Tài liệu này tổng hợp lộ trình hình ảnh và chuyển động 3D của Lyra trong repo: báo cáo nghiên cứu "Lyra sống động: nối dây trước, dựng lại sau", phép thử thân gốc và mặc đồ bằng Tripo, chuỗi thẻ "thay đồ không VRoid" (`TD1–TD12`), chuỗi thẻ `KA2–KA10`, kết quả đối chiếu tệp FBX gốc Tripo (`FBX-SOI`) cùng bộ 33 clip `K217`, `K218`, `K219`, `K221` tính tới trưa `14/12/2026`. Đây là tài liệu kế hoạch và tổng hợp quyết định; mô tả hiện trạng mã đã xây nằm trong `docs/02-thanh-phan/`.
+Tài liệu này tổng hợp lộ trình hình ảnh và chuyển động 3D của Lyra trong repo: báo cáo nghiên cứu "Lyra sống động: nối dây trước, dựng lại sau", phép thử thân gốc và mặc đồ bằng Tripo, chuỗi thẻ "thay đồ không VRoid" (`TD1–TD12`), chuỗi thẻ `KA2–KA10`, kết quả đối chiếu tệp FBX gốc Tripo (`FBX-SOI`), bộ 33 clip `K217–K221` cùng các bản gộp chiều `14/12/2026` (`K222`, `K223`, `K224`, `KM3`). Đây là tài liệu kế hoạch và tổng hợp quyết định; mô tả hiện trạng mã đã xây nằm trong `docs/02-thanh-phan/`.
 
 Nguyên tắc chung đang có hiệu lực:
 - **Mô hình mặc định**: từ PR `#353` (`684437ae`, theo chốt `08:59 ICT 14/12/2026` của chủ dự án), mã trên `origin/main` (`564cc577`) đã đặt **`bellatrix-0.2.3-mieng-to15.vrm`** ("0.2.3 miệng to") làm mô hình mặc định cho bản thử nghiệm (lùi về `Liva.vrm` khi thiếu tệp). Các nhánh thay đồ (`TD8`, `KA2`, `KA10`) nằm hoàn toàn ngoài repo và không đổi mặc định.
@@ -27,15 +27,15 @@ Nguyên tắc chung đang có hiệu lực:
 | Bộ clip Lyra & bằng chứng sống (`K217`, `K218`, `K219`, `K221`) | `liva-ui/public/animations/lyra/`, Hub `artifacts/anim-v1/k219_k221_ui_proof/` | 33 tệp `.vrma`, ảnh & video đối chiếu trước/sau trên `0.2.3 miệng to` và `k184` |
 | Bảng câu hỏi chờ chủ dự án | `~/Documents/project/lyra-hoan-thien/README.md` (ngoài repo) | Giữ nguyên các câu **32–36** chờ chủ dự án chốt |
 
-## 2. Hiện trạng mã nguồn (`origin/main` @ `564cc577`, 14/12 11:36 ICT)
+## 2. Hiện trạng mã nguồn (`origin/main` @ `7c888819`, 14/12 18:15 ICT)
 
 | Phần | Trạng thái | Nguồn / Commit |
 |---|---|---|
 | Hình mặc định trong mã | **`bellatrix-0.2.3-mieng-to15.vrm`** (đã gộp theo chốt `08:59 ICT 14/12`), lùi về `Liva.vrm` khi thiếu tệp; bộ cài thử Windows đã dựng lại ở `564cc577` trên Hub (`artifacts/ban-thu-nghiem-1312/`, E2E GGUF `10/10` đạt) | PR #353 (`684437ae`, `liva-ui/src/utils/avatarDefaultModel.ts`) |
-| Đèn & hậu kỳ | Đèn PBR cho Bellatrix (#327); khử răng cưa FXAA hậu kỳ tuỳ chọn (#344); mipmap trilinear và lọc dị hướng `Pi = 4×` / `Desktop = 8×` (#351) | PR #327, #332, #344, #351 (`ba0f04f0`) |
-| Lõi hoạt ảnh, biểu cảm & lớp sống | Đủ 50 xương gồm ngón/cổ/đầu (#327); tay nghỉ tự nhiên và chuyển clip mềm `smootherstep` C² `0,6 s` (#345 `K203+K210`); bộ trộn kênh biểu cảm, `lookAt` từ clip và chớp mắt mở lại (#347 `K212`); gật/lắc đầu (#343 `K206`); lớp thở bổ trợ 4 pha, 6 tư thế đứng rời rạc và lịch 8 fidget không lặp (#352 `KA6`) | PR #327, #343, #345, #347, #352 (`98143030`) |
+| Đèn & hậu kỳ | Đèn PBR cho Bellatrix (#327); khử răng cưa FXAA hậu kỳ tuỳ chọn (#344); mipmap trilinear và lọc dị hướng `Pi = 4×` / `Desktop = 8×` (#351); bảng màu trạng thái nguồn duy nhất `packages/liva-common/status-colors.json` (#365 `K223`); **đèn viền và đèn phụ đổi màu theo trạng thái cho bản máy bàn sau cờ tắt mặc định** (`liva-ui/src/utils/avatarStateLighting.ts#createDesktopStateLightController`, auto-degrade FPS, fail-closed Pi, #378 `KM3`) | PR #327, #332, #344, #351 (`ba0f04f0`), #365 (`da756477`), #378 (`107d32d1`) |
+| Lõi hoạt ảnh, biểu cảm & lớp sống | Đủ 50 xương gồm ngón/cổ/đầu (#327); tay nghỉ tự nhiên và chuyển clip mềm `smootherstep` C² `0,6 s` (#345 `K203+K210`); bộ trộn kênh biểu cảm, `lookAt` từ clip và chớp mắt mở lại (#347 `K212`); gật/lắc đầu (#343 `K206`); lớp thở bổ trợ 4 pha, 6 tư thế đứng rời rạc và lịch 8 fidget không lặp (#352 `KA6`); sửa 4 lỗi khẩu hình theo âm vị (#363 `K222`, vẫn giữ mặc định `rms`) | PR #327, #343, #345, #347, #352 (`98143030`), #363 (`254e01f7`) |
 | Bộ clip sống động Lyra (`liva-ui`) | **Đủ 33 clip VRMA đã gộp vào `main`**: 20 clip đầu `K217` (#349 `64e01f4c`) + 8 clip trạng thái `K219` và 5 clip di chuyển `K221` (#354 `3fac4e67`, `0` trỏ `mixamo/*.fbx`, giữ nguyên tệp cũ trên đĩa, thêm kênh `setSpeaking`) | PR #349 (`64e01f4c`), PR #354 (`3fac4e67`) |
-| Kiểm thử E2E UI cốc headless | Kịch bản `scripts/e2e-ban-thu-ui.mjs` đo `FPS_METRICS` và cổng mắt mở lại sau chớp (`BlinkReopenTracker`) trên `cup.html?mock=1` | PR #350 (`7b91814e`, thẻ `K218`) |
+| Kiểm thử E2E UI cốc headless & tờ ảnh chuẩn | Kịch bản `scripts/e2e-ban-thu-ui.mjs` đo `FPS_METRICS` và cổng mắt mở lại sau chớp (`BlinkReopenTracker`) trên `cup.html?mock=1` (#350); công cụ chụp tờ ảnh chuẩn 4 góc/biểu cảm/FPS `scripts/avatar-standard-sheet.mjs` (`npm run avatar:sheet`, #366 `K224`) | PR #350 (`7b91814e`), PR #366 (`edd8a61b`) |
 | Mặt 2.5D & tài sản giấy phép | Tiện ích mặt 2.5D `liva-ui/src/utils/avatarFace25d.ts` đã gộp (#341 `TD4`, chưa nối vào worker — Bellatrix chạy như cũ); bản giữ chỗ CC0 Quaternius (#340 `TD3`); `LICENSE-ASSETS.md` và `CREDITS.md` đã gộp (#342 `TD6`) | PR #340, #341, #342 (`c9aec765`) |
 | PR của lead còn mở liên quan | #264, #265, #266, #267, #269, #274; tài liệu #270, #271, #275 (chỉ owner xử lý, agent không gộp) | Quy tắc `QD-TU-MERGE-1312` |
 | Số đo trên Pi 5 | Chưa có số đo mới cho Bellatrix `k184`/`0.2.3-to15` hay bản thay đồ `TD8`/`KA2`/`KA10`. Điểm đo cũ duy nhất: Lyra 0.3.1, trung vị 46 FPS ở trần 60, tỉ lệ dựng 0,75, không khử răng cưa. Phiếu đo đầy đủ đã sẵn sàng (`KA8`) chờ chủ dự án bật Pi | Báo cáo nghiên cứu; `test_runs/liva-dell_TD11_PHIEU_DO_PI_THAY_DO.md` |
@@ -107,10 +107,10 @@ Các đợt 2 và 3 bám tên xương và tên biểu cảm chuẩn VRM 1.0 nên
 | 3. Hành vi bám hội thoại | Ánh nhìn theo lượt lời, hành vi người nghe, che độ trễ (tư thế nghĩ 2 s) | **Xong Bước 1 kế hoạch** (`test_runs/liva-dell_KA5_KE_HOACH.md`, có trích nguồn từng thông số); chưa viết mã Bước 2 (chờ lead duyệt) | `KA5` (Bước 1 xong; câu đệm bằng tiếng thuộc lõi, để sau) |
 | 3 | Nối thị sai theo vị trí người xem vào trang cốc | Đã kiểm hiện trạng ở `KA5`: có sẵn `liva-ui/src/cup/cupOffAxisParallax.ts` và unit test nhưng **chưa có call-site/import nào** trong `CupApp.vue`/`VRMEngine.vue`/worker; đề xuất tách thành thẻ riêng sau `KA5` | Ghi nhận ở `KA5` |
 | 3 | Lớp thở cộng thêm, đổi tư thế rời rạc, cử động vặt không lặp | **Xong** (`avatarIdleLifeLayer.ts`, 4 pha thở, 6 tư thế, 8 fidget chống lặp cửa sổ 3, video 60 s `Δpx +40%`, chớp `24/24`) | `KA6` — PR #352 (**Đã gộp** `98143030`) |
-| 3 | Khẩu hình theo âm vị | **Xong khảo sát** (`KA9`): tiếng Việt chạy `Piper`/`VieNeu` (không phải Kokoro), chỉ ra 4 lỗi đường `LIVA_LIPSYNC=phoneme` và đề xuất bật mặc định 2 bước | `KA9` (**Xong**); chốt chọn ở **Câu 36** |
+| 3 | Khẩu hình theo âm vị | **Xong khảo sát (`KA9`) + đã gộp bản sửa 4 lỗi (`K222`, PR #363 `254e01f7`)**; vẫn giữ mặc định `rms`, đổi mặc định sang `phoneme` chờ chốt | `KA9`, `K222` — PR #363 (**Đã gộp** `254e01f7`); chốt chọn ở **Câu 36** |
 | 4. Tài sản & clip | Miệng, tay Bellatrix; clip Lyra; soát giấy phép | Mặc định bản thử **`bellatrix-0.2.3-mieng-to15.vrm`** đã gộp (#353 `684437ae`) và dựng xong bộ cài Windows (`564cc577`, E2E GGUF `10/10`); **đủ 33 clip VRMA Lyra** (`K217` #349 + `K219`/`K221` #354 `3fac4e67`) đã gộp vào `main`; giấy phép `TD6` đã gộp (#342); PR #269 của lead còn mở | #342, #349, #353, #354 (**Đã gộp**); #269 (lead) |
 | 4 | Thân gốc: giảm lưới, gắn xương, sửa thẩm mỹ, ghép KA10, soi FBX, đo Pi, so mù | **Xong phần tạo, sửa thẩm mỹ & ghép không tốn credit** (`TD1–TD8`, `KA2`, `KA3`, `KA10`); tệp gốc Tripo đã tải lưu Hub (`artifacts/than-goc/tripo-goc-1412/`); **`FBX-SOI` xong** (không khác biệt cận mặt, không làm lại `TD1`/`TD2`). Còn lại: chọn kiểu mặt (**Câu 34**), đo trên Pi 5 (`KA8`), so mù (`TD12`) tới mốc `10/01/2027` | `KA2`, `KA3`, `KA10`, `FBX-SOI` (**Xong**); **Câu 34**; mốc `10/01/2027` |
-| 4 | Hậu kỳ cho máy bàn, đèn đổi theo trạng thái | Chưa làm, ưu tiên thấp | Chưa giao |
+| 4 | Hậu kỳ cho máy bàn, đèn đổi theo trạng thái | **Đã gộp phần đèn viền và đèn phụ đổi màu theo trạng thái cho bản máy bàn (`KM3`, PR #378 `107d32d1`)**: dùng bảng màu nguồn duy nhất `packages/liva-common/status-colors.json` (`K223` `#365`), cờ **TẮT mặc định** (`liva-ui/src/utils/avatarStateLighting.ts#resolveDesktopStateLightingEnabled`), tự hạ mức khi khung chậm (`33,33 ms` duy trì `3 s`), fail-closed trên hồ sơ Pi (`0` tăng tải Pi, `dist/cup.html` giữ 0 `vendor-three`), ảnh trước/sau `QD-3D-DEP-1312` tại `artifacts/lo-trinh-3d/km3/`; phần hậu kỳ nâng cao khác cho máy bàn giữ ưu tiên thấp | `KM3` — PR #378 (**Đã gộp** `107d32d1`) |
 
 Mốc quyết định nhánh thay đồ giữ nguyên: **10/01/2027** chủ dự án chốt dựa trên 10 tư thế, số đo thật trên Pi 5 (`KA8`) và so mù (`TD12`); nếu thua so mù hai lần thì Bellatrix giữ mặc định, bản thay đồ chỉ chạy trên PC.
 
