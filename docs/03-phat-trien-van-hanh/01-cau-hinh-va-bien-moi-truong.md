@@ -185,7 +185,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_ESPEAK_PATH` | tìm trong `PATH`, rồi thư mục cài mặc định trên Windows | Đường dẫn `espeak-ng` cho G2P | `liva-native-core/src/tts/espeak.rs#resolve_espeak`, `liva-native-core/src/preflight.rs#thu_thap` |
 | `LIVA_ESPEAK_TIMEOUT_SECS` | `10` | Timeout gọi `espeak-ng` một lần | `liva-native-core/src/tts/espeak.rs#espeak_ipa_oneshot` |
 | `LIVA_ESPEAK_DAEMON_TIMEOUT_MS` | `1500` | Timeout của tiến trình `espeak-ng` chạy thường trực | `liva-native-core/src/tts/espeak.rs#EspeakDaemon::phonemize` |
-| `LIVA_LIPSYNC` | tắt | Chỉ giá trị `phoneme` mới bật khẩu hình theo âm vị | `liva-native-core/src/tts/viseme.rs#lipsync_enabled_from`, `liva-native-core/src/webrtc/pipeline.rs#lipsync_phoneme_enabled` |
+| `LIVA_LIPSYNC` | `phoneme` | Mặc định bật khẩu hình theo âm vị (`KA13`); đặt `rms` (hoặc `off`/`false`/`0`) để quay về đường RMS thuần | `liva-native-core/src/tts/viseme.rs#lipsync_enabled_from`, `liva-native-core/src/webrtc/pipeline.rs#lipsync_phoneme_enabled` |
 
 ### 3.8. Xử lý âm thanh: VAD, khử ồn, lượt nói, AEC
 

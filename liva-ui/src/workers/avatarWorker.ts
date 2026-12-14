@@ -382,6 +382,7 @@ let devicePixelRatio = 1;
 let animFrameId: number | null = null;
 const clock = new THREE.Clock();
 let isRunningRenderLoop = false;
+let isDisposed = false;
 
 // Positioning
 let avatarScreenX = 0.5;
@@ -1225,7 +1226,7 @@ export function computeScreenBounds(): ScreenBoundsRect | null {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function renderLoop(now: number) {
-  if (!isRunningRenderLoop) return;
+  if (!isRunningRenderLoop || isDisposed) return;
   animFrameId = requestAnimationFrame(renderLoop);
 
   // Level 0: Freeze
@@ -1438,6 +1439,13 @@ async function loadVRMModel(modelPath: string): Promise<void> {
           return;
         }
 
+        // KA24: Nếu DISPOSE đến trong lúc nạp VRM đang chờ mạng, giải phóng ngay và bỏ qua gắn vào scene.
+        if (isDisposed) {
+          deepDispose(loadedVRM.scene);
+          resolve();
+          return;
+        }
+
         if (vrm) {
           deepDispose(vrm.scene);
           avatarRoot.remove(vrm.scene);
@@ -1527,6 +1535,8 @@ export function deepDispose(root: THREE.Object3D) {
 }
 
 function disposeAll() {
+  if (isDisposed) return;
+  isDisposed = true;
   isRunningRenderLoop = false;
   if (animFrameId !== null) {
     cancelAnimationFrame(animFrameId);
@@ -1577,6 +1587,15 @@ function disposeAll() {
   }
   if (renderer) {
     renderer.dispose();
+    // KA24: Đẩy sạch hàng đợi lệnh glDelete* sang tiến trình GPU trước khi ép mất ngữ cảnh WebGL.
+    try {
+      const gl = (
+        renderer as unknown as { getContext?: () => { finish?: () => void } | null }
+      ).getContext?.();
+      gl?.finish?.();
+    } catch {
+      // Bỏ qua nếu ngữ cảnh WebGL đã mất trước đó
+    }
     renderer.forceContextLoss();
     renderer = null;
   }
@@ -1597,6 +1616,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
   switch (msg.type) {
     case 'INIT': {
       try {
+        isDisposed = false;
         const { canvas, width, height, dpr, modelPath, renderProfile, desktopStateLighting } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
         stateLightController.setEnabled(
@@ -1651,6 +1671,8 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         } else {
           workerScope.postMessage({ type: 'READY', format: 'vrm', hasClips: false });
         }
+
+        if (isDisposed) break;
 
         // Start render loop
         isRunningRenderLoop = true;
@@ -2095,7 +2117,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     }
 
     case 'START_RENDER_LOOP': {
-      if (!isRunningRenderLoop) {
+      if (!isRunningRenderLoop && !isDisposed) {
         isRunningRenderLoop = true;
         renderFramePacer.reset();
         renderLoop(performance.now());

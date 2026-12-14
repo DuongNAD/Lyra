@@ -577,6 +577,14 @@ export function use3DModel(
       ensureContactShadow();
     }
     applyScreenPosition();
+
+    // KA24: Giải phóng ngữ cảnh WebGL trực tiếp trên luồng chính khi trang rời/nạp lại (`pagehide`).
+    if (typeof window !== 'undefined' && !pageHideHandler) {
+      pageHideHandler = () => {
+        dispose();
+      };
+      window.addEventListener('pagehide', pageHideHandler, { capture: true });
+    }
   }
 
   // ═══════════════════════════════════════════
@@ -1026,6 +1034,7 @@ export function use3DModel(
   // ═══════════════════════════════════════════
   let isWindowVisible = true;
   let visibilityHandler: (() => void) | null = null;
+  let pageHideHandler: (() => void) | null = null;
   const renderFramePacer = createFramePacer();
   const ecoTargetIntervalMs = computeTargetFrameIntervalMs(30);
   const hiddenTargetIntervalMs = computeTargetFrameIntervalMs(15);
@@ -1649,7 +1658,7 @@ export function use3DModel(
   const RMS_DEAD_ZONE = 0.05;
   /** Asymmetric attack/decay filter coefficients for real-time acoustic envelope tracking (F7) */
   const RMS_ATTACK_FACTOR = 0.8; // Fast rise: opening mouth quickly (<15ms)
-  const RMS_DECAY_FACTOR = 0.25; // Smooth release: closing mouth naturally without jitter
+  const RMS_DECAY_FACTOR = 0.65; // KA13: xả nhanh về <0.05 trong khoảng lặng dấu phẩy (~200 ms) thay vì giữ mở 330 ms
 
   /**
    * Start real-time audio-driven lip-sync by reading an analyser that the
@@ -1673,7 +1682,14 @@ export function use3DModel(
 
     // BAND_RANGES above indexes bins of THIS fftSize — the two move together.
     analyser.fftSize = 256; // 128 frequency bins
-    analyser.smoothingTimeConstant = 0.4; // Moderate temporal smoothing in the analyser itself
+    analyser.smoothingTimeConstant = 0.15; // KA13: xả gọn trong khoảng lặng 200 ms thay vì đuôi 330 ms ở 0.4
+    if ('minDecibels' in analyser) {
+      try {
+        analyser.minDecibels = -62;
+      } catch {
+        // Bỏ qua nếu môi trường test mock đặt maxDecibels thấp hơn
+      }
+    }
 
     audioAnalyserNode = analyser;
     audioFreqData = new Uint8Array(analyser.frequencyBinCount); // 128 bins
@@ -2119,6 +2135,15 @@ export function use3DModel(
     }
     if (renderer) {
       renderer.dispose();
+      // KA24: Đẩy sạch hàng đợi lệnh glDelete* trước khi ép mất ngữ cảnh WebGL.
+      try {
+        const gl = (
+          renderer as unknown as { getContext?: () => { finish?: () => void } | null }
+        ).getContext?.();
+        gl?.finish?.();
+      } catch {
+        // Bỏ qua nếu ngữ cảnh WebGL đã mất trước đó
+      }
       renderer.forceContextLoss();
       renderer = null;
     }
@@ -2126,6 +2151,10 @@ export function use3DModel(
     if (visibilityHandler && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', visibilityHandler);
       visibilityHandler = null;
+    }
+    if (pageHideHandler && typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', pageHideHandler, { capture: true });
+      pageHideHandler = null;
     }
   }
 
