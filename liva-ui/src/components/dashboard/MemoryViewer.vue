@@ -546,7 +546,6 @@ onDeactivated(() => {
     <div v-if="activeTab === 'l0'" class="tab-content animate-fadeIn">
       <div class="filter-bar">
         <div class="search-box">
-          <span class="search-icon">🔍</span>
           <input
             v-model="l0Query"
             class="input search-input"
@@ -556,7 +555,6 @@ onDeactivated(() => {
       </div>
 
       <div v-if="filteredL0.length === 0" class="empty-state">
-        <div class="empty-icon">🧠</div>
         <p>{{ currentLang === 'vi-VN' ? 'Không có tin nhắn nào trong bộ nhớ đệm RAM hiện tại.' : 'No messages in active RAM working memory.' }}</p>
       </div>
 
@@ -586,7 +584,7 @@ onDeactivated(() => {
     <div v-if="activeTab === 'l0_5'" class="tab-content animate-fadeIn">
       <div class="session-state-container card">
         <div class="session-state-header">
-          <div class="file-name">📄 SESSION-STATE.md</div>
+          <div class="file-name">SESSION-STATE.md</div>
           <div class="file-status">{{ currentLang === 'vi-VN' ? 'Bộ nhớ đệm Phiên làm việc (Active)' : 'Active Session State Buffer' }}</div>
         </div>
         <div class="session-state-body">
@@ -619,7 +617,6 @@ onDeactivated(() => {
     <div v-if="activeTab === 'facts'" class="tab-content animate-fadeIn">
       <div class="filter-bar facts-toolbar">
         <div class="search-box">
-          <span class="search-icon">🔍</span>
           <input
             v-model="factQuery"
             class="input search-input"
@@ -644,7 +641,7 @@ onDeactivated(() => {
             {{
               showProfilePreview
                 ? (currentLang === 'vi-VN' ? 'Đóng xem trước' : 'Hide preview')
-                : (currentLang === 'vi-VN' ? '👁️ Xem trước <user_profile>' : '👁️ Preview <user_profile>')
+                : (currentLang === 'vi-VN' ? 'Xem trước <user_profile>' : 'Preview <user_profile>')
             }}
           </button>
         </div>
@@ -704,7 +701,7 @@ onDeactivated(() => {
           data-testid="filter-pill-locked"
           @click="factFilter = 'locked'"
         >
-          {{ currentLang === 'vi-VN' ? 'Đang khoá 🔒' : 'Locked 🔒' }}
+          {{ currentLang === 'vi-VN' ? 'Đang khoá' : 'Locked' }}
         </button>
       </div>
 
@@ -784,18 +781,16 @@ onDeactivated(() => {
       </div>
 
       <div v-if="factActionError" class="locked-banner" data-testid="fact-action-error">
-        ⚠️ {{ factActionError }}
+        {{ factActionError }}
       </div>
 
       <div v-if="lockedCount > 0" class="locked-banner">
-        🔒
         {{ currentLang === 'vi-VN'
           ? `${lockedCount} ký ức không mở được — sai LIVA_ENCRYPTION_KEY. Dữ liệu gốc vẫn còn nguyên; đặt đúng khóa để đọc lại.`
           : `${lockedCount} memories can't be decrypted — wrong LIVA_ENCRYPTION_KEY. Original data is intact; set the correct key to read them.` }}
       </div>
 
       <div v-if="filteredFacts.length === 0" class="empty-state">
-        <div class="empty-icon">📭</div>
         <p>{{ currentLang === 'vi-VN' ? 'Không tìm thấy sự thật nào khớp với bộ lọc.' : 'No structured facts found.' }}</p>
       </div>
 
@@ -823,7 +818,7 @@ onDeactivated(() => {
                 class="fact-prompt-badge"
                 data-testid="fact-in-prompt-badge"
               >
-                {{ currentLang === 'vi-VN' ? '📌 Trong hồ sơ prompt' : '📌 In prompt profile' }}
+                {{ currentLang === 'vi-VN' ? 'Trong hồ sơ prompt' : 'In prompt profile' }}
               </span>
               <span
                 v-if="(fact.supersededCount ?? 0) > 0"
@@ -832,8 +827,8 @@ onDeactivated(() => {
               >
                 {{
                   currentLang === 'vi-VN'
-                    ? `🕒 Đã cập nhật ${fact.supersededCount} lần`
-                    : `🕒 Updated ${fact.supersededCount}x`
+                    ? `Đã cập nhật ${fact.supersededCount} lần`
+                    : `Updated ${fact.supersededCount}x`
                 }}
               </span>
             </div>
@@ -851,7 +846,20 @@ onDeactivated(() => {
                   ? (currentLang === 'vi-VN' ? 'Không thể sửa ký ức đang khóa' : 'Cannot edit a locked memory')
                   : (currentLang === 'vi-VN' ? 'Sửa sự thật này' : 'Edit this fact')"
               >
-                ✏️
+                <svg
+                  aria-hidden="true"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                </svg>
               </button>
               <button
                 type="button"
@@ -861,14 +869,30 @@ onDeactivated(() => {
                 :title="fact.locked ? t('a11y_fact_locked_delete') : t('a11y_delete_fact')"
                 :aria-label="fact.locked ? t('a11y_fact_locked_delete') : t('a11y_delete_fact')"
               >
-                🗑️
+                <svg
+                  aria-hidden="true"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <polyline points="3 6 5 6 21 6" />
+                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                  <path d="M10 11v6" />
+                  <path d="M14 11v6" />
+                  <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                </svg>
               </button>
             </div>
           </div>
 
           <div class="fact-body">
             <h3 class="fact-key">
-              <span v-if="fact.locked" class="lock-badge">🔒</span>
+              <span v-if="fact.locked" class="lock-badge">{{ currentLang === 'vi-VN' ? 'Khoá' : 'Locked' }}</span>
               {{ fact.key }}
             </h3>
             <p v-if="fact.locked" class="fact-value fact-value-locked">
@@ -964,8 +988,8 @@ onDeactivated(() => {
 
             <!-- Meta telemetry data -->
             <div class="fact-meta">
-              <span>👤 Source: {{ fact.source }}</span>
-              <span>🕒 Created: {{ formatISO(fact.createdAt) }}</span>
+              <span>Source: {{ fact.source }}</span>
+              <span>Created: {{ formatISO(fact.createdAt) }}</span>
             </div>
           </div>
         </div>
@@ -978,7 +1002,6 @@ onDeactivated(() => {
     <div v-if="activeTab === 'events'" class="tab-content animate-fadeIn">
       <div class="filter-bar">
         <div class="search-box">
-          <span class="search-icon">🔍</span>
           <input
             v-model="eventQuery"
             class="input search-input"
@@ -988,7 +1011,6 @@ onDeactivated(() => {
       </div>
 
       <div v-if="filteredEvents.length === 0" class="empty-state">
-        <div class="empty-icon">⏳</div>
         <p>{{ currentLang === 'vi-VN' ? 'Không có sự kiện nhận thức nào trong cơ sở dữ liệu.' : 'No cognitive event telemetry logs found.' }}</p>
       </div>
 
@@ -1008,25 +1030,25 @@ onDeactivated(() => {
             
             <div class="event-content">
               <div class="msg-bubble user-bubble">
-                <span class="bubble-sender">👤 {{ currentLang === 'vi-VN' ? 'Người dùng' : 'User' }}</span>
+                <span class="bubble-sender">{{ currentLang === 'vi-VN' ? 'Người dùng' : 'User' }}</span>
                 <p>{{ event.rawUserMsg }}</p>
               </div>
               <div class="msg-bubble ai-bubble">
-                <span class="bubble-sender">🤖 Lyra</span>
+                <span class="bubble-sender">Lyra</span>
                 <p>{{ event.rawAiReply }}</p>
               </div>
             </div>
 
             <!-- Cognitive Insights Extracted Layer -->
             <div class="event-insights">
-              <h4 class="insight-title">👁️ {{ currentLang === 'vi-VN' ? 'Phân tích Nhận thức (Dual-Perspective Φ/Ψ)' : 'Cognitive Insights (Dual-Perspective)' }}</h4>
+              <h4 class="insight-title">{{ currentLang === 'vi-VN' ? 'Phân tích Nhận thức (Dual-Perspective Φ/Ψ)' : 'Cognitive Insights (Dual-Perspective)' }}</h4>
               
               <div class="insight-row">
                 <div class="insight-col">
                   <strong>Φ Factual Core:</strong>
                   <div class="insight-tag-list">
-                    <span v-for="fact in event.phi?.facts || []" :key="fact" class="tag tag-phi">💡 {{ fact }}</span>
-                    <span v-for="ent in event.phi?.entities || []" :key="ent" class="tag tag-ent">🔑 {{ ent }}</span>
+                    <span v-for="fact in event.phi?.facts || []" :key="fact" class="tag tag-phi">{{ fact }}</span>
+                    <span v-for="ent in event.phi?.entities || []" :key="ent" class="tag tag-ent">{{ ent }}</span>
                     <span v-if="!(event.phi?.facts?.length) && !(event.phi?.entities?.length)" class="no-insights">
                       {{ currentLang === 'vi-VN' ? 'Không có dữ liệu sự kiện cụ thể' : 'No core facts extracted' }}
                     </span>
@@ -1036,9 +1058,9 @@ onDeactivated(() => {
                 <div class="insight-col">
                   <strong>Ψ Psychological Intent:</strong>
                   <div class="insight-metrics">
-                    <span v-if="event.psi?.sentiment" class="tag tag-psi-s">🎭 {{ event.psi.sentiment }}</span>
-                    <span v-if="event.psi?.intent" class="tag tag-psi-i">🎯 {{ event.psi.intent }}</span>
-                    <span v-if="event.psi?.relational" class="tag tag-psi-r">💞 {{ event.psi.relational }}</span>
+                    <span v-if="event.psi?.sentiment" class="tag tag-psi-s">{{ event.psi.sentiment }}</span>
+                    <span v-if="event.psi?.intent" class="tag tag-psi-i">{{ event.psi.intent }}</span>
+                    <span v-if="event.psi?.relational" class="tag tag-psi-r">{{ event.psi.relational }}</span>
                   </div>
                 </div>
               </div>
@@ -1062,7 +1084,6 @@ onDeactivated(() => {
     <div v-if="activeTab === 'vectors'" class="tab-content animate-fadeIn">
       <div class="filter-bar">
         <div class="search-box">
-          <span class="search-icon">🔍</span>
           <input
             v-model="vectorQuery"
             class="input search-input"
@@ -1072,7 +1093,6 @@ onDeactivated(() => {
       </div>
 
       <div v-if="filteredVectors.length === 0" class="empty-state">
-        <div class="empty-icon">🌀</div>
         <p>{{ currentLang === 'vi-VN' ? 'Không có dữ liệu vector embeddings nào được ghi nhận.' : 'No semantic vectors cached.' }}</p>
       </div>
 
@@ -1098,12 +1118,12 @@ onDeactivated(() => {
             
             <div class="vector-meta">
               <span class="vec-id-short">ID: {{ String(vec.vecId || '').substring(0, 8) }}...</span>
-              <span class="vec-time">📅 {{ formatTime(vec.createdAt) }}</span>
+              <span class="vec-time">{{ formatTime(vec.createdAt) }}</span>
             </div>
 
             <!-- Position pointer link to parent consolidated event -->
             <div v-if="vec.sourceEventIds && vec.sourceEventIds.length > 0" class="vector-pointers">
-              <span>🔗 Pointers: </span>
+              <span>Pointers: </span>
               <span 
                 v-for="pId in vec.sourceEventIds" 
                 :key="pId" 
@@ -1512,7 +1532,15 @@ onDeactivated(() => {
 }
 
 .lock-badge {
-  margin-right: 0.35rem;
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.1rem 0.45rem;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--color-warning, #F59E0B);
+  margin-right: 0.4rem;
+  vertical-align: middle;
 }
 
 .fact-value-locked {
@@ -2306,14 +2334,19 @@ onDeactivated(() => {
 .btn-edit {
   background: transparent;
   border: none;
+  color: var(--text-secondary);
   cursor: pointer;
   padding: 4px 6px;
   border-radius: 6px;
   opacity: 0.8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .btn-edit:hover:not(:disabled) {
   opacity: 1;
+  color: var(--text-primary);
   background: rgba(99, 102, 241, 0.14);
 }
 

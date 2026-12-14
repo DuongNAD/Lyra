@@ -112,6 +112,7 @@ describe('K67 — useCup.ts pure helpers & edge branches', () => {
       micMuteSeq: 0,
       statusSeq: -3,
       startupError: 99,
+      startupErrorKind: 'unknown_kind',
     });
     expect(norm).toEqual({
       enabled: true,
@@ -128,6 +129,7 @@ describe('K67 — useCup.ts pure helpers & edge branches', () => {
       micMuteSeq: null,
       statusSeq: 0,
       startupError: null,
+      startupErrorKind: null,
     });
   });
 

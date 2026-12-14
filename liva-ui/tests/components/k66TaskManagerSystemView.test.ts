@@ -235,7 +235,13 @@ describe("K66 — TaskManager.vue", () => {
     expect(wrapper.findAll(".badge-danger")).toHaveLength(1);
     expect(wrapper.findAll(".badge-warning")).toHaveLength(1);
     expect(wrapper.findAll(".badge-info")).toHaveLength(3);
-    expect(wrapper.findAll(".tc-icon").map((n) => n.text())).toEqual(["⏹️", "⏳", "⏳", "✅", "✅"]);
+    expect(wrapper.findAll(".tc-icon").map((n) => n.text())).toEqual([
+      "Chờ xử lý",
+      "Đang chạy",
+      "Đang chạy",
+      "Hoàn thành",
+      "Hoàn thành",
+    ]);
     expect(wrapper.findAll(".tc-date")[0].text().length).toBeGreaterThan(0);
     expect(wrapper.findAll(".tc-date")[1].text()).toBe("");
 

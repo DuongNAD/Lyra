@@ -94,6 +94,26 @@ const applyPickedModelPath = (target: PickerTarget, fullPath: string) => {
   }
 };
 
+const openModelsDirPicker = async () => {
+  try {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const selected = await open({
+      multiple: false,
+      directory: true,
+      title: t('ai_pick_models_dir_dialog_title'),
+    });
+    if (!selected) return;
+
+    const dirPath = Array.isArray(selected) ? selected[0] : selected;
+    if (typeof dirPath === 'string' && dirPath.trim()) {
+      localModelsDir.value = dirPath.trim();
+    }
+  } catch (e) {
+    logger.debug('[AISettings]', 'Native directory picker unavailable', e);
+    toast.info(t('ai_pick_models_dir_unavailable'));
+  }
+};
+
 const openModelPicker = async (target: PickerTarget) => {
   currentPickerTarget = target;
   try {
@@ -203,7 +223,7 @@ onMounted(() => {
 <template>
   <div class="ai-settings animate-fadeIn">
     <div class="page-header">
-      <h1 class="section-title">🤖 {{ t('ai_title') }}</h1>
+      <h1 class="section-title">{{ t('ai_title') }}</h1>
       <p class="page-desc">{{ t('ai_desc') }}</p>
     </div>
 
@@ -217,7 +237,6 @@ onMounted(() => {
           :class="['provider-btn', { active: provider === 'local' }]"
           @click="toggleProvider('local')"
         >
-          <span class="provider-icon">💻</span>
           <span class="provider-name">{{ t('ai_local_title') }}</span>
           <span class="provider-desc">{{ t('ai_local_desc') }}</span>
         </button>
@@ -228,7 +247,6 @@ onMounted(() => {
           disabled
           aria-disabled="true"
         >
-          <span class="provider-icon">☁️</span>
           <span class="provider-name">
             {{ t('ai_cloud_title') }}
             <span class="badge badge-muted">{{ t('not_active_badge') }}</span>
@@ -250,7 +268,19 @@ onMounted(() => {
 
       <div class="form-group">
         <label class="form-label" for="local-models-dir">{{ t('ai_models_dir') }}</label>
-        <input id="local-models-dir" v-model="localModelsDir" class="input" placeholder="E:\AI_Models" />
+        <div class="input-with-btn">
+          <input id="local-models-dir" v-model="localModelsDir" class="input" placeholder="E:\AI_Models" />
+          <button
+            type="button"
+            class="btn btn-secondary"
+            data-testid="local-models-dir-picker-btn"
+            @click="openModelsDirPicker"
+            :title="t('ai_pick_models_dir')"
+            :aria-label="t('a11y_pick_models_dir')"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          </button>
+        </div>
       </div>
 
       <div class="grid-2">
@@ -258,7 +288,9 @@ onMounted(() => {
           <label class="form-label" for="router-model">Router Model (Light)</label>
           <div class="input-with-btn">
             <input id="router-model" v-model="routerModel" class="input" placeholder="gemma-4..." />
-            <button class="btn btn-secondary" @click="openModelPicker('router')" :title="t('ai_pick_gguf')" :aria-label="t('a11y_pick_router_model')">📂</button>
+            <button class="btn btn-secondary" @click="openModelPicker('router')" :title="t('ai_pick_gguf')" :aria-label="t('a11y_pick_router_model')">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+            </button>
           </div>
           <span class="form-help">{{ t('ai_router_label') }}</span>
         </div>
@@ -267,7 +299,9 @@ onMounted(() => {
           <label class="form-label" for="expert-model">Expert Model (Heavy)</label>
           <div class="input-with-btn">
             <input id="expert-model" v-model="expertModel" class="input" placeholder="(optional)" />
-            <button class="btn btn-secondary" @click="openModelPicker('expert')" :title="t('ai_pick_gguf')" :aria-label="t('a11y_pick_expert_model')">📂</button>
+            <button class="btn btn-secondary" @click="openModelPicker('expert')" :title="t('ai_pick_gguf')" :aria-label="t('a11y_pick_expert_model')">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+            </button>
           </div>
           <span class="form-help">{{ t('ai_deep_label') }}</span>
         </div>
@@ -290,7 +324,9 @@ onMounted(() => {
             @click="openModelPicker('mmproj')"
             :title="t('ai_pick_gguf')"
             :aria-label="t('a11y_pick_mmproj_model')"
-          >📂</button>
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          </button>
         </div>
         <span class="form-help" data-testid="mmproj-model-help">{{ t('ai_mmproj_label') }}</span>
       </div>
@@ -369,7 +405,6 @@ onMounted(() => {
       <div :class="['feature-grid', { 'features-disabled': isFBX }]">
         <div class="feature-item">
           <div class="feature-info">
-            <span class="feature-icon">👄</span>
             <div>
               <span class="feature-name">{{ t('ai_lipsync') }}</span>
               <span class="feature-desc">{{ t('ai_lipsync_desc') }}</span>
@@ -383,7 +418,6 @@ onMounted(() => {
 
         <div class="feature-item">
           <div class="feature-info">
-            <span class="feature-icon">👁️</span>
             <div>
               <span class="feature-name">{{ t('ai_blink') }}</span>
               <span class="feature-desc">{{ t('ai_blink_desc') }}</span>
@@ -397,7 +431,6 @@ onMounted(() => {
 
         <div class="feature-item">
           <div class="feature-info">
-            <span class="feature-icon">📸</span>
             <div>
               <span class="feature-name">{{ t('ai_track') }}</span>
               <span class="feature-desc">{{ t('ai_track_desc') }}</span>
@@ -411,7 +444,6 @@ onMounted(() => {
 
         <div class="feature-item">
           <div class="feature-info">
-            <span class="feature-icon">🫁</span>
             <div>
               <span class="feature-name">{{ t('ai_idle') }}</span>
               <span class="feature-desc">{{ t('ai_idle_desc') }}</span>
@@ -419,7 +451,7 @@ onMounted(() => {
           </div>
           <div class="feature-status">
             <span v-if="isFBX" class="badge badge-info">FBX Mixer</span>
-            <span v-else class="badge badge-success">✓ Procedural</span>
+            <span v-else class="badge badge-success">Procedural</span>
           </div>
         </div>
       </div>

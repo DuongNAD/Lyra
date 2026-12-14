@@ -100,6 +100,9 @@ import {
   type CupTimerBannerState,
 } from '../composables/useTimerNotifications';
 import { cupEnUS, cupViVN, useI18n } from './cupI18n';
+import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
+import { resolveLyraClipForEmotion } from '../utils/avatarAnimationRegistry';
+import type { GestureName } from '../composables/useAvatarAnimation';
 
 const { t } = useI18n();
 
@@ -108,12 +111,36 @@ interface CupAvatarEngineApi {
   stopAudioLipSync?: () => void;
   onBargeIn?: () => void;
   setThinking?: (active: boolean) => void;
+  setListening?: (active: boolean) => void;
+  setSpeaking?: (active: boolean) => void;
+  moveTo?: (x: number, y: number, options?: { run?: boolean }) => void;
+  jump?: () => void;
+  stopMoving?: () => void;
+  playGesture?: (name: GestureName) => void;
   setExpression?: (emotion: string, intensity?: number, holdMs?: number) => void;
   setVisemeTimeline?: (turnEpoch: number, cues: VisemeCue[]) => void;
   scheduleChunk?: (startTimeSec: number, durationSec: number) => void;
   syncClock?: (clockOffset: number) => void;
   flush?: (seqId?: number) => void;
   resetVisemes?: () => void;
+  isLoaded?: { value: boolean } | boolean;
+  getBlinkTelemetry?: () => BlinkTelemetrySnapshot | null;
+  getLoadedClips?: () => string[];
+}
+
+interface CupMockHarnessApi {
+  playGesture: (name: GestureName) => void;
+  setExpression: (emotion: string, intensity?: number, holdMs?: number) => void;
+  setListening: (active: boolean) => void;
+  setThinking: (active: boolean) => void;
+  setSpeaking: (active: boolean) => void;
+  moveTo: (x: number, y: number, options?: { run?: boolean }) => void;
+  jump: () => void;
+  stopMoving: () => void;
+  getFpsSnapshot: () => CupFpsSnapshot | null;
+  getBlinkTelemetry: () => BlinkTelemetrySnapshot | null;
+  getLoadedClips: () => string[];
+  isModelReady: () => boolean;
 }
 
 const props = defineProps<{
@@ -188,8 +215,8 @@ const fpsWindowSummaryLines = computed(() =>
     : [],
 );
 const modelConfig = ref({
-  filename: 'models/vrm/Liva.vrm',
-  path: 'models/vrm/Liva.vrm',
+  filename: 'models/vrm/bellatrix-0.2.3-mieng-to15.vrm',
+  path: 'models/vrm/bellatrix-0.2.3-mieng-to15.vrm',
   format: 'vrm',
 });
 const bridgeStatus = ref<CupControlStatusInbound | null>(null);
@@ -548,6 +575,10 @@ const mcpDelegate = new CupMcpUiDelegate({
   applyExpression: (emotion, intensity, holdMs) => {
     activeExpression.value = emotion;
     engineRef.value?.setExpression?.(emotion, intensity, holdMs);
+    const clip = resolveLyraClipForEmotion(emotion);
+    if (clip) {
+      engineRef.value?.playGesture?.(clip);
+    }
   },
   getUiState: () => ({
     sleeping: isSleeping.value,
@@ -740,11 +771,15 @@ watch(isSleeping, (sleeping, wasSleeping) => {
     resetVisemes();
     setAvatarRimState('idle');
     engineRef.value?.setThinking?.(false);
+    engineRef.value?.setListening?.(false);
+    engineRef.value?.setSpeaking?.(false);
     activeExpression.value = 'relaxed';
     engineRef.value?.setExpression?.('relaxed');
+    engineRef.value?.playGesture?.('sleep_in');
   } else if (wasSleeping) {
     activeExpression.value = 'neutral';
     engineRef.value?.setExpression?.('neutral');
+    engineRef.value?.playGesture?.('wake_up');
   }
 });
 
@@ -801,6 +836,8 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
       brainState.value = state;
       setAvatarRimState(mapBrainStateToRimState(state));
       engineRef.value?.setThinking?.(state === 'thinking');
+      engineRef.value?.setListening?.(state === 'listening');
+      engineRef.value?.setSpeaking?.(state === 'speaking');
       const parsedTimer = parseCupTimerDetail(detail);
       if (parsedTimer) {
         cupTimerOverlay.value = parsedTimer.mode === 'clear' ? null : parsedTimer;
@@ -809,6 +846,7 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
         pendingSpeakerAcks.length = 0;
         speaker.flush();
         resetVisemes();
+        engineRef.value?.setSpeaking?.(false);
         engineRef.value?.flush?.();
       }
       break;
@@ -836,6 +874,7 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
       resetVisemes();
       hasQueuedAudio = false;
       speaker.flush();
+      engineRef.value?.setSpeaking?.(false);
       engineRef.value?.flush?.();
       if (message.data.reason === 'barge_in') {
         engineRef.value?.onBargeIn?.();
@@ -898,6 +937,28 @@ onMounted(() => {
       activeTransport.sendControl({ type: 'get_status' });
       if (resolvedTransport.demoMockStatus && activeTransport instanceof MockCupTransport) {
         activeTransport.emitControl(resolvedTransport.demoMockStatus);
+        if (typeof window !== 'undefined') {
+          const mockApi: CupMockHarnessApi = {
+            playGesture: (name) => engineRef.value?.playGesture?.(name),
+            setExpression: (emotion, intensity, holdMs) =>
+              engineRef.value?.setExpression?.(emotion, intensity, holdMs),
+            setListening: (active) => engineRef.value?.setListening?.(active),
+            setThinking: (active) => engineRef.value?.setThinking?.(active),
+            setSpeaking: (active) => engineRef.value?.setSpeaking?.(active),
+            moveTo: (x, y, options) => engineRef.value?.moveTo?.(x, y, options),
+            jump: () => engineRef.value?.jump?.(),
+            stopMoving: () => engineRef.value?.stopMoving?.(),
+            getFpsSnapshot: () => getCupFpsMonitor().getSnapshot(),
+            getBlinkTelemetry: () => engineRef.value?.getBlinkTelemetry?.() ?? null,
+            getLoadedClips: () => engineRef.value?.getLoadedClips?.() ?? [],
+            isModelReady: () => {
+              const loaded = engineRef.value?.isLoaded;
+              return typeof loaded === 'boolean' ? loaded : Boolean(loaded?.value);
+            },
+          };
+          (window as unknown as { __LIVA_CUP_MOCK__?: CupMockHarnessApi }).__LIVA_CUP_MOCK__ =
+            mockApi;
+        }
         if (resolvedTransport.demoCameraNotice) {
           activeTransport.emitControl({
             type: 'mcp_ui_request',
@@ -927,6 +988,7 @@ onMounted(() => {
 onUnmounted(() => {
   isMounted = false;
   if (typeof window !== 'undefined') {
+    delete (window as unknown as { __LIVA_CUP_MOCK__?: CupMockHarnessApi }).__LIVA_CUP_MOCK__;
     window.removeEventListener('keydown', handleWindowKeyDown);
     window.removeEventListener('keyup', handleWindowKeyUp);
     window.removeEventListener('blur', handleWindowBlur);

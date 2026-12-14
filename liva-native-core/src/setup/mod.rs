@@ -126,11 +126,12 @@ pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathB
     }
 }
 
-/// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` là tất cả.
+/// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` là mọi tệp
+/// trừ các mục đánh dấu `profile == "none"` (model tuỳ chọn chỉ tải khi người dùng chọn rõ).
 pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
     m.files
         .iter()
-        .filter(|f| profile == "full" || f.profile == "minimal")
+        .filter(|f| (profile == "full" && f.profile != "none") || f.profile == "minimal")
         .collect()
 }
 
@@ -821,6 +822,37 @@ mod tests {
         let it = for_profile(&m, "minimal").len();
         let het = for_profile(&m, "full").len();
         assert!(it > 0 && it < het, "minimal={it} full={het}");
+    }
+
+    #[test]
+    fn profile_full_khong_chua_none_va_minimal_giu_nguyen() {
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push(MANIFEST_REL);
+        let m = parse_manifest(&std::fs::read_to_string(&p).unwrap()).unwrap();
+
+        let none_count = m.files.iter().filter(|f| f.profile == "none").count();
+        assert!(
+            none_count >= 3,
+            "manifest phải có ít nhất 3 mục profile none (Qwen3-VL + SEA-LION)"
+        );
+
+        let full = for_profile(&m, "full");
+        assert!(
+            full.iter().all(|f| f.profile != "none"),
+            "profile full tuyệt đối không được kéo các mục profile none"
+        );
+        assert_eq!(full.len() + none_count, m.files.len());
+
+        let minimal = for_profile(&m, "minimal");
+        assert!(
+            minimal.iter().all(|f| f.profile == "minimal"),
+            "profile minimal chỉ gồm các mục minimal"
+        );
+        assert_eq!(
+            minimal.len(),
+            m.files.iter().filter(|f| f.profile == "minimal").count()
+        );
     }
 
     /// Thiếu file của nhóm BẮT BUỘC phải là `blocking` — đó là tín hiệu UI dùng

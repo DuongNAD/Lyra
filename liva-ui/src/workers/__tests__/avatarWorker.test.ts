@@ -413,15 +413,19 @@ describe('avatarWorker.ts', () => {
       failures: { idle: 'bad fbx' },
     });
 
-    // LOAD_MODEL lỗi thiếu vrm & lỗi mạng
+    // LOAD_MODEL lỗi thiếu vrm & lỗi mạng (chỉ gửi đúng 1 ERROR mỗi lần thất bại, tránh phá fallback K190)
+    mockPostMessage.mockClear();
     mockLoadBehavior = 'no-vrm';
     await dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath: '/missing.vrm' });
+    expect(mockPostMessage.mock.calls.filter(([m]) => m?.type === 'ERROR')).toHaveLength(1);
     expect(mockPostMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'ERROR', message: expect.stringContaining('GLTF missing VRM') })
     );
 
+    mockPostMessage.mockClear();
     mockLoadBehavior = 'error';
     await dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath: '/err.vrm' });
+    expect(mockPostMessage.mock.calls.filter(([m]) => m?.type === 'ERROR')).toHaveLength(1);
     expect(mockPostMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'ERROR',
@@ -1029,7 +1033,8 @@ describe('avatarWorker.ts', () => {
 
     const head = latestVrm!.humanoid.getNormalizedBoneNode('head')!;
     const spine = latestVrm!.humanoid.getNormalizedBoneNode('spine')!;
-    expect(spine.rotation.x).not.toBe(0);
+    // K210: thinkingWeight > 0 bật mặt nạ tiếp xúc 'chin' khoá spine = 0 (không làm trượt tay chạm cằm)
+    expect(spine.rotation.x).toBe(0);
     expect(head.rotation.x).toBe(0);
     expect(head.rotation.y).toBe(0);
     expect(head.rotation.z).toBe(0);
@@ -1266,13 +1271,19 @@ describe('avatarWorker.ts', () => {
     // Thêm 0.016s để idleTime = 0.116s -> sin(0.116 * π/2) * 0.008 ≈ +0.001450
     stepFrame(0.016, 50);
 
-    expect(chest.rotation).toEqual({ x: 0, y: 0, z: 0 });
-    expect(upperChest.rotation).toEqual({ x: 0, y: 0, z: 0 });
-    expect(leftShoulder.rotation).toEqual({ x: 0, y: 0, z: 0 });
-    expect(rightShoulder.rotation).toEqual({ x: 0, y: 0, z: 0 });
-    expect(spine.rotation.x).toBeCloseTo(Math.sin(0.116 * Math.PI * 0.5) * 0.008, 6);
-    expect(spine.rotation.y).toBe(0);
-    expect(spine.rotation.z).toBe(0);
+    // Chuyển về chế độ thủ tục (thinkingWeight = 0 -> gỡ mặt nạ 'chin'):
+    // resetUpperBodyRestPose đã xoá sạch góc clip cũ (0.11, 0.07, -0.15), lớp sống K210 áp thở nhẹ lên ngực & lắc lư rất nhỏ lên cột sống.
+    expect(Math.abs(chest.rotation.x)).toBeLessThan(0.02);
+    expect(chest.rotation.x).toBeLessThan(0);
+    expect(chest.rotation.y).toBe(0);
+    expect(chest.rotation.z).toBe(0);
+    expect(Math.abs(upperChest.rotation.x)).toBeLessThan(0.01);
+    expect(upperChest.rotation.x).toBeLessThan(0);
+    expect(Math.abs(leftShoulder.rotation.z)).toBeLessThan(0.005);
+    expect(Math.abs(rightShoulder.rotation.z)).toBeLessThan(0.005);
+    expect(Math.abs(spine.rotation.x)).toBeLessThan(0.01);
+    expect(Math.abs(spine.rotation.y)).toBeLessThan(0.01);
+    expect(Math.abs(spine.rotation.z)).toBeLessThan(0.01);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
@@ -1319,12 +1330,12 @@ describe('avatarWorker.ts', () => {
     expect(head.rotation.x).toBeCloseTo(-0.12 * 0.6, 6);
     expect(head.rotation.y).toBeCloseTo(Math.sin(Math.PI / 4) * 0.03, 6);
 
-    // 2. Fallback thủ tục khi walk không có clip: cộng đủ lean (+0.06), yaw (-0.08) và thở sine
+    // 2. Fallback thủ tục khi walk không có clip: cộng đủ lean (+0.06) và yaw (-0.08) (thở K210 đã chuyển sang ngực)
     mockAnimApi.isUpperBodyDrivenByClip.mockReturnValue(false);
     mockAnimApi.update.mockImplementation(() => {});
     stepFrame(0.016, 50);
     expect(spine.rotation.y).toBeCloseTo(-0.08, 6);
-    expect(spine.rotation.x).toBeCloseTo(0.06 + Math.sin(0.116 * Math.PI * 0.5) * 0.008, 6);
+    expect(spine.rotation.x).toBeCloseTo(0.06, 6);
     expect(head.rotation.x).toBeCloseTo(-0.06 * 0.6, 6);
 
     // 3. Trạng thái bị xách gáy (dangle): luôn áp góc uốn lưng +0.16 và chúc đầu -0.12
@@ -1332,7 +1343,7 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 0 });
     mockAnimApi.getState.mockReturnValue('dangle');
     stepFrame(0.016, 50);
-    expect(spine.rotation.x).toBeCloseTo(0.16 + Math.sin(0.132 * Math.PI * 0.5) * 0.008, 6);
+    expect(spine.rotation.x).toBeCloseTo(0.16, 6);
     expect(head.rotation.x).toBeCloseTo(-0.12, 6);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });

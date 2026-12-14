@@ -187,7 +187,7 @@ const markMicIssue = () => {
   <section class="card cup-onboarding-card" data-test="cup-onboarding-wizard">
     <div class="wizard-header">
       <div>
-        <h2 class="section-subtitle">🧭 {{ t('cup_wiz_title') }}</h2>
+        <h2 class="section-subtitle">{{ t('cup_wiz_title') }}</h2>
         <p class="wizard-subtitle">
           {{ t('cup_wiz_subtitle') }}
         </p>
@@ -199,7 +199,7 @@ const markMicIssue = () => {
         :disabled="loading"
         @click="emit('refresh')"
       >
-        🔄 {{ t('cup_wiz_refresh') }}
+        {{ t('cup_wiz_refresh') }}
       </button>
     </div>
 
@@ -230,7 +230,7 @@ const markMicIssue = () => {
       </p>
 
       <div v-if="isStep1Done" class="wizard-alert is-ok" data-test="wizard-step1-ok">
-        ✅ {{ t('cup_wiz_s1_ok') }}
+        {{ t('cup_wiz_s1_ok') }}
       </div>
       <div v-else class="wizard-alert is-error" role="alert" data-test="wizard-step1-error">
         <strong>{{ t('cup_wiz_s1_err_title') }}</strong>
@@ -308,11 +308,11 @@ const markMicIssue = () => {
       </div>
 
       <div v-if="ticketExpiredNotice" class="wizard-alert is-warning" data-test="wizard-ticket-expired">
-        ⚠️ {{ t('cup_wiz_ticket_expired_pre') }} <strong>{{ t('cup_wiz_ticket_expired_btn') }}</strong> {{ t('cup_wiz_ticket_expired_post') }}
+        {{ t('cup_wiz_ticket_expired_pre') }} <strong>{{ t('cup_wiz_ticket_expired_btn') }}</strong> {{ t('cup_wiz_ticket_expired_post') }}
       </div>
 
       <div v-if="isPaired" class="wizard-alert is-ok" data-test="wizard-step3-paired">
-        ✅ {{ t('cup_wiz_paired_prefix') }}
+        {{ t('cup_wiz_paired_prefix') }}
         <strong>{{ status?.activeDeviceName || status?.pairedDevices[0]?.deviceName || t('cup_wiz_default_device') }}</strong>.
       </div>
 
@@ -393,7 +393,7 @@ const markMicIssue = () => {
       </p>
 
       <div v-if="!status?.connected" class="wizard-alert is-warning" data-test="wizard-cup-offline">
-        ⚠️ {{ t('cup_wiz_offline_pre') }} <strong>{{ t('cup_wiz_refresh') }}</strong>{{ t('cup_wiz_offline_post') }}
+        {{ t('cup_wiz_offline_pre') }} <strong>{{ t('cup_wiz_refresh') }}</strong>{{ t('cup_wiz_offline_post') }}
       </div>
 
       <div class="wizard-audio-grid">
@@ -410,7 +410,7 @@ const markMicIssue = () => {
             {{ speakerState === 'testing' ? t('cup_wiz_speaker_testing') : t('cup_wiz_speaker_btn') }}
           </button>
           <div v-if="speakerState === 'ok'" class="wizard-alert is-ok" data-test="wizard-speaker-ok">
-            ✅ {{ t('cup_wiz_speaker_ok') }}
+            {{ t('cup_wiz_speaker_ok') }}
           </div>
           <div v-else-if="speakerState === 'error'" class="wizard-alert is-error" role="alert" data-test="wizard-speaker-error">
             <strong>{{ t('cup_wiz_speaker_err_label') }}</strong> {{ speakerError }}
@@ -445,7 +445,7 @@ const markMicIssue = () => {
             </button>
           </div>
           <div v-if="micState === 'ok'" class="wizard-alert is-ok" data-test="wizard-mic-ok">
-            ✅ {{ t('cup_wiz_mic_ok') }}
+            {{ t('cup_wiz_mic_ok') }}
             <label class="wizard-confirm-wake">
               <input
                 v-model="wakeConfirmed"

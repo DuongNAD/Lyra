@@ -189,7 +189,7 @@ watch(() => form.value.language, (newLang, oldLang) => {
 <template>
   <div class="profile-settings animate-fadeIn">
     <div class="page-header">
-      <h1 class="section-title">👤 {{ t('pr_title') }}</h1>
+      <h1 class="section-title">{{ t('pr_title') }}</h1>
       <p class="page-desc">{{ t('pr_desc') }}</p>
     </div>
 
@@ -280,7 +280,7 @@ watch(() => form.value.language, (newLang, oldLang) => {
     <div class="card settings-section remembered-card animate-fadeIn" data-testid="profile-remembered-card">
       <div class="remembered-header">
         <div>
-          <h2 class="remembered-title">🧠 {{ t('pr_remembered_title') }}</h2>
+          <h2 class="remembered-title">{{ t('pr_remembered_title') }}</h2>
           <p class="remembered-desc">{{ t('pr_remembered_desc') }}</p>
         </div>
         <button
