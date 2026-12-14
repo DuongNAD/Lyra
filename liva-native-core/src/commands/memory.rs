@@ -15,15 +15,145 @@
 //! Nên bước này **chỉ dời**. Việc chẻ nhỏ, nếu làm, là một commit riêng có thể
 //! đọc diff mà không phải phân biệt "dòng này đổi chỗ" với "dòng này đổi nghĩa".
 //!
-//! ## `reset_memory` vẫn là một `Err` có chủ đích
+//! ## `reset_memory` (K225 — an ninh)
 //!
-//! Xem chú thích tại nhánh: xoá sạch ký ức trải trên 17 bảng, không hoàn tác
-//! được, và theo nguyên tắc của dự án thì phải thiết kế sao lưu + escrow trước.
-//! Trả lỗi RÕ RÀNG còn hơn để UI quay spinner rồi im lặng hết giờ.
+//! Xoá toàn bộ ký ức nguyên tử trải trên **28** bảng ký ức/hội thoại (tự kiểm kê
+//! từ `db.rs` schema v21, khắc phục đủ các bảng sót của `A3`) theo quy trình **hai pha**:
+//! - Pha 1 (`dryRun: true`, mặc định fail-closed): đếm số dòng thật + cấp mã xác nhận
+//!   dùng 1 lần (TTL 5 phút);
+//! - Pha 2 (`dryRun: false` + `confirmationToken` + `confirmPhrase`): bắt buộc tạo và
+//!   xác minh bản sao lưu SQLite kèm SHA-256 **trước** khi xoá (fail-closed theo mẫu
+//!   `VACUUM INTO` của K170-3), sau đó xoá trong đúng 1 giao dịch `IMMEDIATE`.
+//!
+//! Chỉ mở cho Dashboard cục bộ trên PC; chặn tuyệt đối Cốc ở chế độ khách (`QD-COC-KHACH-1312`)
+//! cùng mọi kênh ngoài Dashboard.
 
 use crate::{AppState, db, parse_untrusted_memory_search_filter};
 use serde_json::Value;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+const RESET_TOKEN_TTL_MS: i64 = 300_000;
+const MAX_PENDING_RESET_TOKENS: usize = 16;
+
+#[derive(Debug, Clone)]
+struct PendingResetToken {
+    expires_at_ms: i64,
+    preserve_user_edited: bool,
+}
+
+fn pending_reset_tokens() -> &'static Mutex<HashMap<String, PendingResetToken>> {
+    static TOKENS: OnceLock<Mutex<HashMap<String, PendingResetToken>>> = OnceLock::new();
+    TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn now_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn issue_reset_confirmation_token(preserve_user_edited: bool) -> (String, i64) {
+    let now = now_epoch_ms();
+    let expires_at_ms = now.saturating_add(RESET_TOKEN_TTL_MS);
+    let token = format!("rst_{}", uuid::Uuid::new_v4().simple());
+    if let Ok(mut guard) = pending_reset_tokens().lock() {
+        guard.retain(|_, v| v.expires_at_ms > now);
+        while guard.len() >= MAX_PENDING_RESET_TOKENS {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at_ms)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+        guard.insert(
+            token.clone(),
+            PendingResetToken {
+                expires_at_ms,
+                preserve_user_edited,
+            },
+        );
+    }
+    (token, expires_at_ms)
+}
+
+fn consume_reset_confirmation_token(token: &str, preserve_user_edited: bool) -> Result<(), String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "Thiếu mã xác nhận Pha 1 ('confirmationToken'). Hãy chạy bước xem trước (dryRun: true) trước khi xoá."
+                .to_string(),
+        );
+    }
+    let now = now_epoch_ms();
+    let mut guard = pending_reset_tokens()
+        .lock()
+        .map_err(|_| "Không thể truy cập bộ đệm mã xác nhận reset_memory.".to_string())?;
+    guard.retain(|_, v| v.expires_at_ms > now);
+    let Some(entry) = guard.get(trimmed).cloned() else {
+        return Err(
+            "Mã xác nhận reset_memory không hợp lệ, đã hết hạn hoặc đã được sử dụng. Hãy mở lại bước xem trước (Pha 1)."
+                .to_string(),
+        );
+    };
+    if entry.preserve_user_edited != preserve_user_edited {
+        return Err(
+            "Tuỳ chọn 'preserveUserEdited' ở Pha 2 không khớp với kết quả đã xem trước ở Pha 1. Hãy chạy lại bước xem trước."
+                .to_string(),
+        );
+    }
+    guard.remove(trimmed);
+    Ok(())
+}
+
+/// Kiểm tra nguồn gọi `reset_memory` theo `QD-COC-KHACH-1312` (phòng thủ lớp 4 tại điểm xử lý lệnh).
+///
+/// Từ chối fail-closed mọi yêu cầu khai báo kênh/nguồn từ Cốc (đặc biệt ở chế độ khách),
+/// Widget, Telegram, Setup hoặc kênh từ xa — `reset_memory` chỉ được thực hiện trực tiếp
+/// trên cửa sổ Dashboard cục bộ của PC.
+pub(crate) fn authorize_reset_memory_payload(
+    payload: &Value,
+    cup_mode: crate::commands::config::CupMemoryMode,
+) -> Result<(), String> {
+    for field in [
+        "channel",
+        "source",
+        "origin",
+        "callerChannel",
+        "caller",
+        "principal",
+    ] {
+        if let Some(raw) = payload.get(field).and_then(Value::as_str) {
+            let norm = raw.trim().to_ascii_lowercase();
+            if norm.is_empty()
+                || matches!(
+                    norm.as_str(),
+                    "dashboard" | "tauri_dashboard" | "local_dashboard"
+                )
+            {
+                continue;
+            }
+            let is_cup_or_guest = norm.contains("cup")
+                || norm.contains("guest")
+                || norm.contains("body_link")
+                || norm == "pi";
+            if is_cup_or_guest && cup_mode == crate::commands::config::CupMemoryMode::Guest {
+                return Err(format!(
+                    "Cốc đang ở chế độ khách (QD-COC-KHACH-1312) — không được phép gọi `reset_memory` từ kênh '{raw}'."
+                ));
+            }
+            return Err(format!(
+                "`reset_memory` chỉ được phép thực hiện trực tiếp tại Dashboard cục bộ trên PC (từ chối nguồn '{raw}')."
+            ));
+        }
+    }
+    Ok(())
+}
 
 const OWNED: &[&str] = &[
     "get_memory_data",
@@ -1430,22 +1560,110 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
 
             serde_json::to_value(output).map_err(|e| format!("Serialize export output failed: {e}"))
         }
-        // Hai màn hình (SettingsView, SystemView) gửi lệnh này và chờ
-        // `{success, error}`, nhưng lõi chưa từng có nhánh nào cho nó — nên UI
-        // chỉ quay spinner rồi im lặng hết giờ. Trả lỗi RÕ RÀNG còn hơn im
-        // lặng: người dùng biết nút không làm gì, thay vì tưởng đã xoá xong.
-        //
-        // Cố ý CHƯA cài thật: xoá sạch ký ức là thao tác không hoàn tác được,
-        // trải trên 17 bảng (facts, vectors_meta, vec_idx, vectors_fts, events,
-        // turn_layer_nodes, l3_*, agent_checkpoints, facts_locked_backup…) và
-        // theo đúng nguyên tắc của dự án thì phải sao lưu + escrow trước. Đó là
-        // một quyết định về mất dữ liệu, không phải một mục dọn dẹp.
-        "reset_memory" => Err(
-            "`reset_memory` chưa được cài đặt ở lõi. Xoá từng ký ức bằng \
-         `delete_memory_fact` (Dashboard → Memory). Xoá toàn bộ cần thiết kế sao lưu \
-         trước — chưa làm, không hoàn tác được."
-                .to_string(),
-        ),
+        // K225 (an ninh, tài liệu 17 mục A3): xoá toàn bộ 28 bảng ký ức theo quy trình hai pha:
+        // - Pha 1 (`dryRun: true`, mặc định fail-closed): đếm số dòng thật trên 28 bảng và cấp
+        //   `confirmationToken` dùng 1 lần có hạn 5 phút.
+        // - Pha 2 (`dryRun: false` + `confirmationToken` + `confirmPhrase`): bắt buộc tạo & xác minh
+        //   bản sao lưu SQLite có SHA-256 TRƯỚC khi xoá, rồi xoá nguyên tử trong 1 giao dịch IMMEDIATE.
+        // Chặn tuyệt đối nguồn từ Cốc ở chế độ khách (`QD-COC-KHACH-1312`) và mọi kênh ngoài Dashboard.
+        "reset_memory" => {
+            let cup_mode = crate::commands::config::effective_cup_memory_mode();
+            authorize_reset_memory_payload(&payload, cup_mode)?;
+
+            let dry_run = payload
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let preserve_user_edited = payload
+                .get("preserveUserEdited")
+                .and_then(Value::as_bool)
+                .unwrap_or(db::DEFAULT_PRESERVE_USER_EDITED);
+
+            if dry_run {
+                let report = state
+                    .db
+                    .writer_actor
+                    .execute(move |conn| {
+                        db::preview_memory_reset(conn, preserve_user_edited)
+                            .map_err(|e| format!("Xem trước xoá toàn bộ ký ức thất bại: {e}"))
+                    })
+                    .await?;
+                let (token, expires_at_ms) = issue_reset_confirmation_token(preserve_user_edited);
+                return Ok(serde_json::json!({
+                    "success": true,
+                    "dryRun": true,
+                    "phase": "preview",
+                    "requestId": report.request_id,
+                    "confirmationToken": token,
+                    "expiresAtMs": expires_at_ms,
+                    "requiredPhrase": db::REQUIRED_CONFIRM_PHRASE_VI,
+                    "preserveUserEdited": report.preserve_user_edited,
+                    "tableCount": report.table_count,
+                    "totalRows": report.total_rows,
+                    "factsUserEdited": report.counts.facts_user_edited,
+                    "factsUserEditedPreserved": report.counts.facts_user_edited_preserved,
+                    "counts": report.counts,
+                }));
+            }
+
+            let confirm_phrase = payload
+                .get("confirmPhrase")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !db::is_valid_confirm_phrase(confirm_phrase) {
+                return Err(format!(
+                    "Cụm từ xác nhận không khớp. Vui lòng nhập chính xác '{}' (hoặc 'DELETE ALL') để xác nhận xoá toàn bộ ký ức.",
+                    db::REQUIRED_CONFIRM_PHRASE_VI
+                ));
+            }
+
+            let confirmation_token = payload
+                .get("confirmationToken")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            consume_reset_confirmation_token(confirmation_token, preserve_user_edited)?;
+
+            let report = state
+                .db
+                .writer_actor
+                .execute(move |conn| db::execute_memory_reset(conn, preserve_user_edited, None))
+                .await?;
+
+            let warning = (!report.wal_truncated).then_some(
+                "Đã xoá xong toàn bộ ký ức trong SQLite, nhưng tệp WAL vẫn đang bị luồng đọc giữ; \
+                 hãy khởi động lại ứng dụng để hoàn tất giải phóng byte trên đĩa.",
+            );
+            let backup_path = report.backup.as_ref().map(|b| b.backup_path.clone());
+            let backup_sha256 = report.backup.as_ref().map(|b| b.backup_sha256.clone());
+            let backup_sidecar = report
+                .backup
+                .as_ref()
+                .map(|b| b.sha256_sidecar_path.clone());
+            let backup_bytes = report.backup.as_ref().map(|b| b.backup_bytes);
+
+            let mut out = serde_json::json!({
+                "success": true,
+                "dryRun": false,
+                "phase": "executed",
+                "requestId": report.request_id,
+                "scopeHash": report.scope_hash,
+                "preserveUserEdited": report.preserve_user_edited,
+                "tableCount": report.table_count,
+                "totalRowsDeleted": report.total_rows,
+                "factsUserEdited": report.counts.facts_user_edited,
+                "factsUserEditedPreserved": report.counts.facts_user_edited_preserved,
+                "counts": report.counts,
+                "backupPath": backup_path,
+                "backupSha256": backup_sha256,
+                "backupSha256Sidecar": backup_sidecar,
+                "backupBytes": backup_bytes,
+                "walTruncated": report.wal_truncated,
+            });
+            if let (Some(warn), Some(obj)) = (warning, out.as_object_mut()) {
+                obj.insert("warning".to_string(), Value::String(warn.to_string()));
+            }
+            Ok(out)
+        }
         "memory:search_hybrid" => {
             let query_text = payload["query_text"]
                 .as_str()
@@ -1945,5 +2163,207 @@ mod tests {
                 "PII Secret tuyet doi khong vao preview"
             );
         }
+    }
+
+    fn test_memory_state_on_disk(db_path: &std::path::Path) -> Arc<AppState> {
+        let db = crate::db::DatabasePool::new(db_path.to_str().unwrap()).expect("file db");
+        let stt = tokio::sync::Mutex::new(crate::stt::SttManager::new("non-existent-model"));
+        let llm = AppState::mock_llm();
+        let mock_capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            64,
+            64,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        Arc::new(AppState {
+            db,
+            crypto: crate::crypto::EncryptionEngine::new("k225-reset-test-key-32-bytes-ok!!"),
+            stt,
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm,
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                mock_capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            embedder: crate::AppState::empty_embedder(),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        })
+    }
+
+    #[tokio::test]
+    async fn k225_reset_memory_two_phase_flow_backup_restore_and_negative_controls() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("liva_memory.db");
+        let state = test_memory_state_on_disk(&db_path);
+
+        // Nạp fact (user_edited) + conversation + evidence_log + session_events
+        let _ = handle(
+            state.clone(),
+            "memory:set_fact",
+            serde_json::json!({
+                "predicate": "favorite_drink",
+                "value": "Trà sen",
+                "category": "profile"
+            }),
+        )
+        .await
+        .expect("set_fact");
+        let _ = handle(
+            state.clone(),
+            "memory:create_conversation",
+            serde_json::json!({ "title": "Hội thoại K225", "channel": "dashboard" }),
+        )
+        .await
+        .expect("create_conversation");
+        state
+            .db
+            .writer_actor
+            .execute(|conn| {
+                conn.execute(
+                    "INSERT INTO evidence_log (evidence_id, content, blake3_hash)
+                     VALUES ('ev_k225', 'Bang chung goc K225', 'b3_k225')",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+                conn.execute(
+                    "INSERT INTO session_events (session_id, event_seq, event_type, payload, created_at)
+                     VALUES ('s_k225', 1, 'turn', '{}', 1000)",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .expect("seed extra tables");
+
+        // NC1: Cốc ở chế độ khách (QD-COC-KHACH-1312) bị từ chối ở cả Pha 1 và Pha 2
+        let err_cup = authorize_reset_memory_payload(
+            &serde_json::json!({ "channel": "cup_guest", "dryRun": true }),
+            crate::commands::config::CupMemoryMode::Guest,
+        )
+        .expect_err("coc che do khach phai bi tu choi");
+        assert!(err_cup.contains("QD-COC-KHACH-1312"), "{err_cup}");
+
+        let err_cup_cmd = handle(
+            state.clone(),
+            "reset_memory",
+            serde_json::json!({ "channel": "cup", "dryRun": true }),
+        )
+        .await
+        .expect_err("lenh tu kenh cup phai bi tu choi");
+        assert!(
+            err_cup_cmd.contains("QD-COC-KHACH-1312") || err_cup_cmd.contains("Dashboard"),
+            "{err_cup_cmd}"
+        );
+
+        // NC2: Gọi Pha 2 bỏ qua Pha 1 (thiếu token) -> bị từ chối, không xoá dữ liệu
+        let err_no_token = handle(
+            state.clone(),
+            "reset_memory",
+            serde_json::json!({ "dryRun": false, "confirmPhrase": "XOA TOAN BO" }),
+        )
+        .await
+        .expect_err("thieu confirmationToken phai bi tu choi");
+        assert!(err_no_token.contains("confirmationToken"), "{err_no_token}");
+
+        // Pha 1 (mặc định fail-closed khi không truyền dryRun): xem trước số dòng thật
+        let preview = handle(state.clone(), "reset_memory", serde_json::json!({}))
+            .await
+            .expect("preview phase 1");
+        assert_eq!(preview["success"], true);
+        assert_eq!(preview["dryRun"], true);
+        assert_eq!(preview["phase"], "preview");
+        assert_eq!(preview["tableCount"], 28);
+        assert_eq!(preview["factsUserEdited"], 1);
+        assert!(preview["totalRows"].as_i64().unwrap() >= 4);
+        let token = preview["confirmationToken"]
+            .as_str()
+            .expect("confirmationToken")
+            .to_string();
+        assert!(token.starts_with("rst_"));
+
+        // NC3: Sai cụm từ xác nhận -> bị từ chối, không tiêu thụ/không xoá dữ liệu
+        let err_bad_phrase = handle(
+            state.clone(),
+            "reset_memory",
+            serde_json::json!({
+                "dryRun": false,
+                "confirmationToken": token,
+                "confirmPhrase": "xoa tam"
+            }),
+        )
+        .await
+        .expect_err("sai cum xac nhan phai bi tu choi");
+        assert!(err_bad_phrase.contains("XOA TOAN BO"), "{err_bad_phrase}");
+
+        // NC4: TOCTOU — Pha 2 đổi `preserveUserEdited` khác Pha 1 -> bị từ chối
+        let err_mismatch_opt = handle(
+            state.clone(),
+            "reset_memory",
+            serde_json::json!({
+                "dryRun": false,
+                "confirmationToken": token,
+                "confirmPhrase": "XOA TOAN BO",
+                "preserveUserEdited": true
+            }),
+        )
+        .await
+        .expect_err("doi preserveUserEdited giua pha 1 va pha 2 phai bi tu choi");
+        assert!(
+            err_mismatch_opt.contains("preserveUserEdited"),
+            "{err_mismatch_opt}"
+        );
+
+        // Pha 2 hợp lệ: sao lưu SHA-256 + xoá sạch toàn bộ 28/28 bảng
+        let executed = handle(
+            state.clone(),
+            "reset_memory",
+            serde_json::json!({
+                "dryRun": false,
+                "confirmationToken": token,
+                "confirmPhrase": "xoa toan bo"
+            }),
+        )
+        .await
+        .expect("execute phase 2");
+        assert_eq!(executed["success"], true);
+        assert_eq!(executed["dryRun"], false);
+        assert_eq!(executed["phase"], "executed");
+        assert_eq!(executed["tableCount"], 28);
+        let bak_path = executed["backupPath"].as_str().expect("backupPath");
+        let bak_sha = executed["backupSha256"].as_str().expect("backupSha256");
+        assert_eq!(bak_sha.len(), 64);
+        assert!(std::path::Path::new(bak_path).is_file());
+
+        // Kiểm chứng dữ liệu đã về 0 trên toàn bộ 28 bảng
+        {
+            let conn = state.db.readers.get().unwrap();
+            for table in crate::db::MEMORY_RESET_TABLES {
+                let n: i64 = conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(n, 0, "bang {table} phai bang 0 sau Pha 2");
+            }
+        }
+
+        // NC5: Tái sử dụng token đã tiêu thụ -> bị từ chối
+        let err_replay = handle(
+            state.clone(),
+            "reset_memory",
+            serde_json::json!({
+                "dryRun": false,
+                "confirmationToken": token,
+                "confirmPhrase": "XOA TOAN BO"
+            }),
+        )
+        .await
+        .expect_err("tai su dung token da dung phai bi tu choi");
+        assert!(err_replay.contains("không hợp lệ"), "{err_replay}");
     }
 }

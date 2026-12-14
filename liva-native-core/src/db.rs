@@ -6,6 +6,7 @@ pub mod fts_vietnamese;
 pub mod history;
 pub mod l3_crypto;
 pub mod reports;
+pub mod reset_memory;
 pub mod turn_events;
 pub mod turn_ledger;
 
@@ -20,6 +21,11 @@ pub use history::{
     HistoryRetentionSweepReport, sweep_history_retention,
 };
 pub use l3_crypto::{L3GraphRekeyReport, rekey_l3_graph_encryption};
+pub use reset_memory::{
+    BackupReceipt, DEFAULT_PRESERVE_USER_EDITED, MEMORY_RESET_TABLES, MemoryResetCounts,
+    MemoryResetReport, REQUIRED_CONFIRM_PHRASE_VI, execute_memory_reset, is_valid_confirm_phrase,
+    preview_memory_reset,
+};
 
 use crate::crypto::EncryptionEngine;
 use arc_swap::{ArcSwap, ArcSwapOption};

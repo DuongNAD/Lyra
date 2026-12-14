@@ -443,16 +443,37 @@ describe("Dashboard Views", () => {
     await vm.saveSettings();
     expect(vm.isGeoEnabled).toBe(geoBefore);
 
+    // K225 two-phase reset flow: Phase 1 preview -> Phase 2 phrase + token -> backup receipt stays open until closed
     vm.openResetConfirm();
+    const previewCallback = gatewayMock.onMemoryResetResult.mock.calls.at(-1)?.[0];
+    previewCallback({
+      success: true,
+      dryRun: true,
+      phase: "preview",
+      confirmationToken: "rst_dash_1",
+      tableCount: 28,
+      totalRows: 5,
+      factsUserEdited: 1,
+      preserveUserEdited: false,
+    });
+    vm.proceedToResetStep2();
+    vm.resetConfirmInput = "XOA TOAN BO";
     vm.confirmReset();
     const successCallback = gatewayMock.onMemoryResetResult.mock.calls.at(-1)?.[0];
-    successCallback({ success: true });
+    successCallback({
+      success: true,
+      dryRun: false,
+      phase: "executed",
+      backupPath: "/tmp/backups/pre-reset.sqlite.bak",
+      backupSha256: "b".repeat(64),
+    });
     expect(vm.isResetting).toBe(false);
-    await vi.advanceTimersByTimeAsync(2000);
+    expect(vm.resetResult.backupSha256).toBe("b".repeat(64));
+    expect(vm.showResetConfirm).toBe(true);
+    vm.cancelReset();
     expect(vm.showResetConfirm).toBe(false);
 
     vm.openResetConfirm();
-    vm.confirmReset();
     await vi.advanceTimersByTimeAsync(15000);
     expect(vm.resetResult.success).toBe(false);
     vm.cancelReset();

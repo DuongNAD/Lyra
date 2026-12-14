@@ -506,6 +506,14 @@ const mapTauriResponse = (
       }
       break;
     case 'reset_memory':
+      emitMemoryResetResult(res);
+      if (
+        (res as { success?: boolean; dryRun?: boolean })?.success &&
+        (res as { dryRun?: boolean })?.dryRun === false
+      ) {
+        emitMemoryUpdated();
+      }
+      break;
     case 'memory:delete_subject':
       emitMemoryResetResult(res);
       break;
@@ -771,8 +779,11 @@ const sendMsg = (event: IpcClientCommand | string, payload: unknown = {}): boole
       })
       .catch((err) => {
         logger.error(`[useGateway] Tauri IPC error: ${event}`, err);
+        const detail = err instanceof Error ? err.message : String(err);
         if (event === 'vision:ask') {
-          finishVision('', err instanceof Error ? err.message : String(err));
+          finishVision('', detail);
+        } else if (event === 'reset_memory' || event === 'memory:delete_subject') {
+          emitMemoryResetResult({ success: false, error: detail });
         }
       });
   });
