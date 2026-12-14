@@ -417,9 +417,10 @@ const engineRef = ref<AvatarEngineApi | null>(null);
 const {
   avatarControlStream,
   restoreWanderWhenIdle,
-  applyAvatarEmotion,
-  executeAvatarAction,
-  executeRegisteredAvatarAnimation,
+  handleAvatarControl,
+  feedAvatarSpokenText,
+  flushAvatarEmotionStream,
+  resetAvatarEmotionStream,
 } = useWidgetAvatarControl({
   isThinking,
   toolPresentationActive,
@@ -471,13 +472,10 @@ const streamBatcher = new StreamBatcher<Message>({
     const parsed = avatarControlStream.push(chunk);
     chunk = parsed.text;
     for (const control of parsed.controls) {
-      if (control.type === 'emotion') {
-        applyAvatarEmotion(control.value);
-      } else if (control.type === 'action') {
-        executeAvatarAction(control.value);
-      } else {
-        executeRegisteredAvatarAnimation(control.value);
-      }
+      handleAvatarControl(control);
+    }
+    if (chunk.length > 0) {
+      feedAvatarSpokenText(chunk);
     }
     return chunk.replace(/\n/g, '<br/>');
   },
@@ -560,6 +558,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       if (speaker.isPlaying()) {
         engineRef.value?.onBargeIn?.();
       }
+      resetAvatarEmotionStream();
       isThinking.value = true;
       isStreaming.value = false;
       speaker.stop();
@@ -575,6 +574,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       }
       isStreaming.value = false;
       avatarControlStream.reset();
+      resetAvatarEmotionStream();
       streamBatcher.reset();
       if (
         messages.value.length > 0 &&
@@ -585,6 +585,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       }
     } else if (data.event === 'ai_stream_start') {
       avatarControlStream.reset();
+      resetAvatarEmotionStream();
       streamBatcher.reset();
       speaker.unblock();
       isThinking.value = false;
@@ -666,6 +667,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       const cleanFinalReply = isNoModel
         ? t('wg_no_model_loaded')
         : stripAvatarControlTags(rawPayload.text);
+      flushAvatarEmotionStream();
       avatarControlStream.reset();
       const finalReply = cleanFinalReply.replace(/\n/g, '<br/>');
 
@@ -776,6 +778,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       const vol = typeof data.payload?.volume === 'number' ? data.payload.volume : 1.0;
       speaker.setMasterVolume(vol);
       if (vol < 0.6) {
+        resetAvatarEmotionStream();
         engineRef.value?.onBargeIn?.();
       }
     } else if (data.event === 'vision_inspect') {
