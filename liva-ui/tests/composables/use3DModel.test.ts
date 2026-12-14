@@ -377,9 +377,11 @@ describe('use3DModel', () => {
     expect(model.getConversationalSnapshot?.().state).toBe('thinking');
     expect(animationSetThinkingMock).not.toHaveBeenCalledWith(true);
 
-    // Chạy qua mốc 2,0 s (mock THREE.Clock.getDelta = 0,016 s → 140 khung = 2,24 s) → kích clip tư thế nghĩ
+    // Chạy qua mốc 2,0 s (mock THREE.Clock.getDelta = 0,016 s → 140 khung = 2,24 s) → kích clip tư thế nghĩ.
+    // Khởi tạo `t` từ `performance.now()` vì `startRenderLoop()` ghi `lastFrameTime = performance.now()`;
+    // nếu đặt `t = 0`, khi worker Vitest trên CI Linux chạy > 7 s thì `t - lastFrameTime < 33 ms` làm mọi khung bị throttle.
     model.startRenderLoop();
-    let t = 0;
+    let t = performance.now();
     for (let i = 0; i < 140; i += 1) {
       t += 50;
       rafCb?.(t);
