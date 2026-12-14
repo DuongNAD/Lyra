@@ -78,6 +78,45 @@ pub type TestVadHook = Arc<dyn Fn(&[f32]) -> Vec<(VadEvent, f32)> + Send + Sync>
 #[cfg(any(test, feature = "test-voice-hooks"))]
 pub type TestDenoiserHook = Arc<dyn Fn(&[f32]) -> Vec<f32> + Send + Sync>;
 
+/// Biến môi trường đặt độ trễ bù tham chiếu render AEC3 (ms) cho phiên Cốc không có `hardware_aec` (`N42` / `KM14-2`).
+pub const CUP_AEC_RENDER_DELAY_MS_ENV: &str = "LIVA_CUP_AEC_RENDER_DELAY_MS";
+/// Độ trễ bù tham chiếu render mặc định cho phiên Cốc không có `hardware_aec` (`0` ms).
+///
+/// Đo thực nghiệm trên Sonora WebRTC AEC3: bộ ước lượng trễ nội bộ xử lý tốt dải `10..=500 ms`
+/// (suy giảm `>= 48 dB` tại cả `150 ms` lẫn `250 ms`). Nếu đệm sẵn `150 ms` mặc định sẽ làm
+/// mất biên nhân quả (`>= ~10 ms`) và tạo vùng chết `< 1 dB` cho mọi độ trễ thật `<= 150 ms`.
+/// Biến môi trường [`CUP_AEC_RENDER_DELAY_MS_ENV`] được giữ làm công tắc opt-in (`0..=500 ms`)
+/// cho thiết bị có độ trễ loa vượt cửa sổ ~500 ms của AEC3 (ví dụ loa Bluetooth/Wi-Fi ~600 ms).
+pub const DEFAULT_CUP_AEC_RENDER_DELAY_MS: u32 = 0;
+
+/// Phân tích giá trị độ trễ bù render AEC3 (ms) cho phiên Cốc không có `hardware_aec`:
+/// - Thiếu hoặc rỗng → [`DEFAULT_CUP_AEC_RENDER_DELAY_MS`] (`0` ms).
+/// - Số nguyên không âm hợp lệ → kẹp trong `0..=SelfEchoCanceller::MAX_RENDER_DELAY_MS` (`500` ms).
+/// - Chuỗi không hợp lệ / âm → lùi an toàn về mặc định `0` ms và ghi cảnh báo.
+pub fn parse_cup_aec_render_delay_ms(raw: Option<&str>) -> u32 {
+    let Some(value) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFAULT_CUP_AEC_RENDER_DELAY_MS;
+    };
+    match value.parse::<u32>() {
+        Ok(ms) => ms.min(SelfEchoCanceller::MAX_RENDER_DELAY_MS),
+        Err(_) => {
+            tracing::warn!(
+                env = CUP_AEC_RENDER_DELAY_MS_ENV,
+                value,
+                default_ms = DEFAULT_CUP_AEC_RENDER_DELAY_MS,
+                "Giá trị LIVA_CUP_AEC_RENDER_DELAY_MS không hợp lệ; dùng mặc định 0 ms"
+            );
+            DEFAULT_CUP_AEC_RENDER_DELAY_MS
+        }
+    }
+}
+
+/// Đọc độ trễ bù render AEC3 (ms) từ biến môi trường [`CUP_AEC_RENDER_DELAY_MS_ENV`].
+pub fn cup_aec_render_delay_ms() -> u32 {
+    let raw = std::env::var(CUP_AEC_RENDER_DELAY_MS_ENV).ok();
+    parse_cup_aec_render_delay_ms(raw.as_deref())
+}
+
 /// Tuỳ chọn âm thanh cho một phiên `VoiceSessionAudio`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoiceSessionOptions {
@@ -93,6 +132,10 @@ pub struct VoiceSessionOptions {
     /// Bật thu loopback WASAPI cục bộ trên Windows để làm tín hiệu tham chiếu cho AEC3.
     /// `true` với phiên desktop; `false` với phiên Cốc vì loa Cốc nằm từ xa qua LAN.
     pub enable_wasapi_loopback: bool,
+    /// Độ trễ bù tham chiếu render AEC3 (ms): `0` cho desktop và Cốc có `hardware_aec`;
+    /// mặc định `0` ms (opt-in qua `LIVA_CUP_AEC_RENDER_DELAY_MS`, kẹp `0..=500` ms cho thiết bị
+    /// trễ vượt cửa sổ ~500 ms của AEC3) cho Cốc không có `hardware_aec` (`N42` / `KM14-2`).
+    pub aec_render_delay_ms: u32,
 }
 
 impl VoiceSessionOptions {
@@ -102,20 +145,28 @@ impl VoiceSessionOptions {
             denoise_override: None,
             denoise_vad_only_override: None,
             enable_wasapi_loopback: true,
+            aec_render_delay_ms: 0,
         }
     }
 
-    /// Dựng tuỳ chọn phiên Cốc với chế độ GTCRN tường minh (thuần để test tất định không phụ thuộc env).
-    pub const fn cup_with_denoise_mode(
+    /// Dựng tuỳ chọn phiên Cốc với chế độ GTCRN và độ trễ bù render AEC3 tường minh (thuần để test).
+    pub const fn cup_with_options(
         hardware_aec: bool,
         hw_denoise_mode: CupHardwareAecDenoiseMode,
+        render_delay_ms: u32,
     ) -> Self {
         if !hardware_aec {
+            let clamped = if render_delay_ms > SelfEchoCanceller::MAX_RENDER_DELAY_MS {
+                SelfEchoCanceller::MAX_RENDER_DELAY_MS
+            } else {
+                render_delay_ms
+            };
             return Self {
                 aec_override: None,
                 denoise_override: None,
                 denoise_vad_only_override: None,
                 enable_wasapi_loopback: false,
+                aec_render_delay_ms: clamped,
             };
         }
         let (denoise_override, denoise_vad_only_override) = match hw_denoise_mode {
@@ -128,16 +179,36 @@ impl VoiceSessionOptions {
             denoise_override,
             denoise_vad_only_override,
             enable_wasapi_loopback: false,
+            aec_render_delay_ms: 0,
         }
     }
 
-    /// Cấu hình phiên cho Cốc (`QD-CUP-SPEAKER` + `K176 / R8-14`):
+    /// Dựng tuỳ chọn phiên Cốc với chế độ GTCRN tường minh (thuần để test tất định không phụ thuộc env).
+    pub const fn cup_with_denoise_mode(
+        hardware_aec: bool,
+        hw_denoise_mode: CupHardwareAecDenoiseMode,
+    ) -> Self {
+        Self::cup_with_options(
+            hardware_aec,
+            hw_denoise_mode,
+            DEFAULT_CUP_AEC_RENDER_DELAY_MS,
+        )
+    }
+
+    /// Cấu hình phiên cho Cốc (`QD-CUP-SPEAKER` + `K176 / R8-14` + `N42 / KM14-2`):
     /// - Khi Cốc v1 khai báo capability `"hardware_aec"` (dải mic/DSP XVF3800 tự triệt vọng phần cứng),
-    ///   server tắt AEC3 (`aec_override = Some(false)`) và mặc định tắt luôn GTCRN (`denoise_override = Some(false)`,
-    ///   đổi được bằng `LIVA_CUP_HARDWARE_AEC_DENOISE=off|vad_only|full` để A/B trên Pi), cô lập riêng cho phiên Cốc.
-    /// - Khi Cốc không khai báo `"hardware_aec"`, phiên kế thừa AEC3 và GTCRN của lõi.
+    ///   server tắt AEC3 (`aec_override = Some(false)`, `aec_render_delay_ms = 0`) và mặc định tắt luôn GTCRN
+    ///   (`denoise_override = Some(false)`, đổi được bằng `LIVA_CUP_HARDWARE_AEC_DENOISE=off|vad_only|full`
+    ///   để A/B trên Pi), cô lập riêng cho phiên Cốc.
+    /// - Khi Cốc không khai báo `"hardware_aec"`, phiên kế thừa AEC3/GTCRN của lõi và áp độ trễ bù
+    ///   render từ `LIVA_CUP_AEC_RENDER_DELAY_MS` (mặc định `0` ms để giữ biên nhân quả cho cửa sổ
+    ///   `10..=500 ms` của Sonora AEC3; opt-in kẹp `0..=500` ms cho thiết bị trễ `> 500 ms`).
     pub fn cup(hardware_aec: bool) -> Self {
-        Self::cup_with_denoise_mode(hardware_aec, cup_hardware_aec_denoise_mode())
+        Self::cup_with_options(
+            hardware_aec,
+            cup_hardware_aec_denoise_mode(),
+            cup_aec_render_delay_ms(),
+        )
     }
 }
 
@@ -617,15 +688,16 @@ impl VoiceSessionAudio {
             .await
             .as_ref()
             .map(SmartTurnClassifier::fork_session);
+        let aec_delay_ms = options.aec_render_delay_ms;
         let aec = match options.aec_override {
             Some(false) => None,
-            Some(true) => Some(SelfEchoCanceller::new()),
+            Some(true) => Some(SelfEchoCanceller::with_render_delay_ms(aec_delay_ms)),
             None => state
                 .aec
                 .lock()
                 .await
                 .as_ref()
-                .map(|_| SelfEchoCanceller::new()),
+                .map(|_| SelfEchoCanceller::with_render_delay_ms(aec_delay_ms)),
         };
 
         let aec_arc = Arc::new(Mutex::new(aec));
@@ -690,6 +762,14 @@ impl VoiceSessionAudio {
     /// Kiểm tra phiên này có đang bật AEC3 phần mềm hay không.
     pub fn has_aec(&self) -> bool {
         self.aec.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// Độ trễ bù tham chiếu render (ms) của bộ AEC3 trên phiên này; `None` nếu AEC3 tắt.
+    pub fn aec_render_delay_ms(&self) -> Option<u32> {
+        self.aec
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(SelfEchoCanceller::render_delay_ms))
     }
 
     /// Kiểm tra phiên này có đang bật bộ khử ồn GTCRN hay không.
