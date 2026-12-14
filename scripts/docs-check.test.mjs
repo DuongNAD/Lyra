@@ -6,8 +6,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 import {
   REQUIRED,
   hasUtf8Bom,
@@ -16,12 +18,14 @@ import {
   stripCode,
   slugify,
   extractAnchorsFromText,
+  isExecutedAsMain,
 } from './docs-check.mjs'
 import {
   DEPRECATED_WEBSOCKET_EXIT_CODE,
   REPLACEMENT_E2E_COMMAND,
   REPLACEMENT_E2E_SCRIPT,
   buildDeprecatedSuiteMessage,
+  isExecutedAsMain as isE2eExecutedAsMain,
 } from './e2e-test-suite.mjs'
 
 const REPO = path.resolve(import.meta.dirname, '..')
@@ -261,4 +265,54 @@ test('scripts/e2e-test-suite.mjs: thoát mã khác 0 ngay lập tức và chỉ 
 
   // Kiểm hàm tạo thông điệp thuần.
   assert.match(buildDeprecatedSuiteMessage({ json: false }), /npm run e2e:gateway/)
+})
+
+test('isExecutedAsMain: nhận diện đúng khi chạy qua symlink/junction và khác chữ hoa/thường trên Windows', () => {
+  const docsCheckAbs = path.join(REPO, 'scripts', 'docs-check.mjs')
+  const e2eAbs = path.join(REPO, 'scripts', 'e2e-test-suite.mjs')
+  const docsCheckUrl = pathToFileURL(docsCheckAbs).href
+  const e2eUrl = pathToFileURL(e2eAbs).href
+
+  assert.equal(isExecutedAsMain('', docsCheckUrl), false)
+  assert.equal(isExecutedAsMain(e2eAbs, docsCheckUrl), false)
+  assert.equal(isExecutedAsMain(docsCheckAbs, docsCheckUrl), true)
+  assert.equal(isE2eExecutedAsMain(e2eAbs, e2eUrl), true)
+
+  if (process.platform === 'win32') {
+    assert.equal(isExecutedAsMain(docsCheckAbs.toLowerCase(), docsCheckUrl), true)
+    assert.equal(isE2eExecutedAsMain(e2eAbs.toUpperCase(), e2eUrl), true)
+  }
+
+  // Tạo symlink (macOS/Linux) hoặc junction (Windows) trỏ tới thư mục scripts/ và chạy thật qua alias đó.
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-k248-link-'))
+  const linkDir = path.join(tmpBase, 'scripts-alias')
+  try {
+    fs.symlinkSync(
+      path.join(REPO, 'scripts'),
+      linkDir,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    const viaLinkDocsCheck = path.join(linkDir, 'docs-check.mjs')
+    const viaLinkE2e = path.join(linkDir, 'e2e-test-suite.mjs')
+
+    assert.equal(isExecutedAsMain(viaLinkDocsCheck, docsCheckUrl), true)
+    assert.equal(isE2eExecutedAsMain(viaLinkE2e, e2eUrl), true)
+
+    // Chạy thật e2e-test-suite.mjs qua alias symlink/junction → PHẢI thoát mã 2 (không được âm thầm thoát 0).
+    const resE2e = spawnSync(process.execPath, [viaLinkE2e], {
+      cwd: REPO,
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+    assert.equal(resE2e.status, DEPRECATED_WEBSOCKET_EXIT_CODE)
+    assert.match(resE2e.stderr, /npm run e2e:gateway/)
+  } finally {
+    try {
+      if (process.platform === 'win32') fs.rmdirSync(linkDir)
+      else fs.unlinkSync(linkDir)
+    } catch {
+      // đã gỡ trước đó
+    }
+    fs.rmSync(tmpBase, { recursive: true, force: true })
+  }
 })

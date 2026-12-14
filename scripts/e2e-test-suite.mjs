@@ -187,11 +187,23 @@ async function main() {
   process.exit(success ? 0 : 1)
 }
 
-const isMainModule =
-  Boolean(process.argv[1]) &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+function normalizeModulePath(filePath) {
+  const resolved = path.resolve(filePath)
+  let canonical = resolved
+  try {
+    canonical = fs.realpathSync(resolved)
+  } catch {
+    canonical = resolved
+  }
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+}
 
-if (isMainModule) {
+export function isExecutedAsMain(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false
+  return normalizeModulePath(argv1) === normalizeModulePath(fileURLToPath(moduleUrl))
+}
+
+if (isExecutedAsMain()) {
   main().catch((err) => {
     console.error('Lỗi nghiêm trọng:', err)
     process.exit(1)
