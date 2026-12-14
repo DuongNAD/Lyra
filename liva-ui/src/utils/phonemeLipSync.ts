@@ -13,6 +13,38 @@
  */
 import type { VisemeCue } from "./speakerFrame";
 
+/**
+ * K222: Khoảng đón trước khẩu hình mặc định (coarticulation anticipation, ms)
+ * theo JALI/TalkingHead và chuẩn ITU-R BT.1359-1 (người xem nhạy với tiếng đi trước
+ * hình ở +45 ms nhưng tự nhiên khi hình đi trước tiếng ~60 ms).
+ */
+export const DEFAULT_VISEME_ANTICIPATION_MS = 60;
+
+/**
+ * K222: Trộn biên độ RMS 5 dải tần với viseme hiện hành từ đường `LIVA_LIPSYNC=phoneme`.
+ * - Khi `viseme === null`: giữ nguyên đường RMS mặc định.
+ * - Khi `viseme === 'nil'` (âm môi `/m, b, p/` hoặc âm cuối môi hoá `-ong/-ung/-oc/-uc`):
+ *   ép cứng toàn bộ 5 kênh khẩu hình về `0.0` (không để lọt ~12% từ RMS âm mũi `/m/`).
+ * - Khi là nguyên âm (`aa`, `oh`, `ee`, `ih`, `ou`): tăng kênh khớp và hạ mềm kênh khác.
+ */
+export function applyPhonemeVisemeToBands(
+  values: number[],
+  bandExpressions: readonly string[],
+  viseme: string | null,
+): void {
+  if (viseme === null) return;
+  const matchedBand = bandExpressions.indexOf(viseme);
+  for (let band = 0; band < values.length; band++) {
+    if (viseme === "nil") {
+      values[band] = 0;
+    } else if (band === matchedBand) {
+      values[band] = Math.min(values[band] * 1.35 + 0.25, 1.0);
+    } else {
+      values[band] *= 0.55;
+    }
+  }
+}
+
 export interface AnchoredTimeline {
   cues: VisemeCue[];
   /** ctx.currentTime lúc mẫu PCM đầu tiên của chunk bắt đầu phát. */
@@ -83,18 +115,31 @@ export class TimelineQueue {
   /**
    * Viseme đang hiệu lực tại `ctxTimeSec`, hoặc `null` khi không có timeline /
    * chưa neo / audio của mẩu đã phát hết (⇒ caller rơi về RMS).
+   *
+   * K222: tham số `anticipationMs` (mặc định `0` cho tra cứu thô; vòng render
+   * truyền `DEFAULT_VISEME_ANTICIPATION_MS = 60` ms) dịch sớm thời điểm tra cứu
+   * sang `lookaheadSec = ctxTimeSec + anticipationMs / 1000` để:
+   * - Đón trước âm môi mở đầu (`tMs = 0`, ví dụ `/m/` trong "mẹ") sớm `60 ms` trước
+   *   khi audio chạm loa (`lookaheadSec >= anchorSec`) mà không nuốt mất nhịp khép đầu câu;
+   * - Đón trước mọi mốc chuyển âm vị kế tiếp sớm `60 ms`, giữ nguyên tới `endSec`.
    */
-  currentViseme(ctxTimeSec: number): string | null {
+  currentViseme(ctxTimeSec: number, anticipationMs: number = 0): string | null {
     // Dọn dẹp các timeline đã kết thúc hoàn toàn trong quá khứ (>1.0s)
     while (this.queue.length > 1 && this.queue[0].endSec + 1.0 < ctxTimeSec) {
       this.queue.shift();
     }
 
-    // Tìm timeline đang hiệu lực trong queue (ưu tiên timeline sau nếu có crossfade)
+    const safeAnticipationSec =
+      Number.isFinite(anticipationMs) && anticipationMs > 0
+        ? anticipationMs / 1000
+        : 0;
+    const lookaheadSec = ctxTimeSec + safeAnticipationSec;
+
+    // Tìm timeline đang hiệu lực trong queue (ưu tiên timeline sau nếu có crossfade/đón trước)
     let activeTimeline: AnchoredTimeline | null = null;
     for (let i = this.queue.length - 1; i >= 0; i--) {
       const item = this.queue[i];
-      if (ctxTimeSec >= item.anchorSec && ctxTimeSec <= item.endSec) {
+      if (lookaheadSec >= item.anchorSec && ctxTimeSec <= item.endSec) {
         activeTimeline = item;
         break;
       }
@@ -102,7 +147,10 @@ export class TimelineQueue {
 
     if (!activeTimeline) return null;
 
-    const elapsedMs = Math.round((ctxTimeSec - activeTimeline.anchorSec) * 1000);
+    const elapsedMs = Math.max(
+      0,
+      Math.round((lookaheadSec - activeTimeline.anchorSec) * 1000),
+    );
 
     // Tìm cue cuối có tMs <= elapsedMs (cues tăng ngặt theo bất biến từ parser).
     let lo = 0;
@@ -155,8 +203,11 @@ export function noteChunkScheduled(
  * Viseme đang hiệu lực tại `ctxTimeSec`, hoặc `null` khi không có timeline /
  * chưa neo / audio của mẩu đã phát hết (⇒ caller rơi về RMS).
  */
-export function currentViseme(ctxTimeSec: number): string | null {
-  return defaultTimelineQueue.currentViseme(ctxTimeSec);
+export function currentViseme(
+  ctxTimeSec: number,
+  anticipationMs: number = 0,
+): string | null {
+  return defaultTimelineQueue.currentViseme(ctxTimeSec, anticipationMs);
 }
 
 /** Barge-in / lượt mới: xoá sạch trạng thái viseme. */
@@ -185,7 +236,9 @@ export function setVisemeClock(fn: (() => number | null) | null): void {
 }
 
 /** Tiện ích cho vòng render: viseme hiện tại theo clock đã cắm, hoặc `null`. */
-export function currentVisemeFromClock(): string | null {
+export function currentVisemeFromClock(
+  anticipationMs: number = 0,
+): string | null {
   const t = clockFn?.() ?? null;
-  return t === null ? null : currentViseme(t);
+  return t === null ? null : currentViseme(t, anticipationMs);
 }

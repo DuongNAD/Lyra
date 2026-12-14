@@ -132,11 +132,8 @@ pub async fn run_upstream_manager(
             publish_status(
                 &status_tx,
                 &downstream_tx,
-                state,
-                paired.as_ref(),
-                0,
-                0,
                 &mic_mute,
+                StatusUpdate::disconnected(state, paired.as_ref(), 0, 0),
             );
 
             tokio::select! {
@@ -161,11 +158,13 @@ pub async fn run_upstream_manager(
                             publish_status(
                                 &status_tx,
                                 &downstream_tx,
-                                ConnectionState::Pairing,
-                                paired.as_ref(),
-                                0,
-                                0,
                                 &mic_mute,
+                                StatusUpdate::disconnected(
+                                    ConnectionState::Pairing,
+                                    paired.as_ref(),
+                                    0,
+                                    0,
+                                ),
                             );
                             match execute_pairing(
                                 &identity,
@@ -253,11 +252,8 @@ pub async fn run_upstream_manager(
         publish_status(
             &status_tx,
             &downstream_tx,
-            dial_state,
-            Some(&rec),
-            attempt,
-            0,
             &mic_mute,
+            StatusUpdate::disconnected(dial_state, Some(&rec), attempt, 0),
         );
 
         let session_outcome = run_pinned_session(
@@ -313,11 +309,8 @@ pub async fn run_upstream_manager(
                 publish_status(
                     &status_tx,
                     &downstream_tx,
-                    ConnectionState::Pairing,
-                    paired.as_ref(),
-                    0,
-                    0,
                     &mic_mute,
+                    StatusUpdate::disconnected(ConnectionState::Pairing, paired.as_ref(), 0, 0),
                 );
                 match execute_pairing(
                     &identity,
@@ -431,11 +424,13 @@ pub async fn run_upstream_manager(
                 publish_status(
                     &status_tx,
                     &downstream_tx,
-                    ConnectionState::Reconnecting,
-                    Some(&rec),
-                    attempt,
-                    wait.as_millis() as u64,
                     &mic_mute,
+                    StatusUpdate::disconnected(
+                        ConnectionState::Reconnecting,
+                        Some(&rec),
+                        attempt,
+                        wait.as_millis() as u64,
+                    ),
                 );
 
                 let sleep = tokio::time::sleep(wait);
@@ -474,11 +469,13 @@ pub async fn run_upstream_manager(
                                 publish_status(
                                     &status_tx,
                                     &downstream_tx,
-                                    ConnectionState::Pairing,
-                                    paired.as_ref(),
-                                    0,
-                                    0,
                                     &mic_mute,
+                                    StatusUpdate::disconnected(
+                                        ConnectionState::Pairing,
+                                        paired.as_ref(),
+                                        0,
+                                        0,
+                                    ),
                                 );
                                 match execute_pairing(
                                     &identity,
@@ -725,9 +722,12 @@ async fn run_pinned_session(
         CUP_MCP_CAPABILITY.into(),
         CAPABILITY_MIC_STATUS.into(),
     ];
-    if resolve_hardware_aec_for_hello(audio_probe, hardware_aec_mode, audio_probe_timeout).await {
+    let advertised_hardware_aec =
+        resolve_hardware_aec_for_hello(audio_probe, hardware_aec_mode, audio_probe_timeout).await;
+    if advertised_hardware_aec {
         capabilities.push(CAPABILITY_HARDWARE_AEC.into());
     }
+    let advertised_capabilities = capabilities.clone();
 
     let mut hello = BodyLinkMessage::Hello(Hello {
         protocol_major: PROTOCOL_VERSION_MAJOR,
@@ -856,11 +856,15 @@ async fn run_pinned_session(
     publish_status(
         status_tx,
         downstream_tx,
-        ConnectionState::Connected,
-        Some(rec),
-        0,
-        0,
         mic_mute,
+        StatusUpdate {
+            connection: ConnectionState::Connected,
+            paired: Some(rec),
+            attempt: 0,
+            backoff_ms: 0,
+            hardware_aec: advertised_hardware_aec,
+            capabilities: &advertised_capabilities,
+        },
     );
 
     // M38 (`QD-BODYLINK-MUTED`): đăng ký theo dõi nút tắt mic TRƯỚC khi gửi ảnh chụp ban đầu
@@ -895,6 +899,10 @@ async fn run_pinned_session(
     let mut ping_nonce: u64 = 1;
     let (mcp_reply_tx, mut mcp_reply_rx) = mpsc::channel::<BodyLinkMessage>(64);
     let mut mcp_tasks: JoinSet<()> = JoinSet::new();
+    let mut led_sync_tasks: JoinSet<()> = JoinSet::new();
+    // Trạng thái khởi đầu sau handshake là `idle`; chỉ đẩy WLED khi trạng thái thực sự chuyển đổi
+    // để tránh bắn HTTP thừa trên khung `STATE: idle` khởi tạo hay khung lặp cùng trạng thái.
+    let mut last_synced_led_preset: &'static str = "idle";
 
     loop {
         tokio::select! {
@@ -932,6 +940,7 @@ async fn run_pinned_session(
                 }
             }
             Some(_) = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {}
+            Some(_) = led_sync_tasks.join_next(), if !led_sync_tasks.is_empty() => {}
             _ = ping_ticker.tick() => {
                 if last_activity.elapsed() > HEARTBEAT_MISS_TIMEOUT {
                     let _ = tls_write.shutdown().await;
@@ -1042,11 +1051,24 @@ async fn run_pinned_session(
                             }
                             ft if is_allowed_liva_to_web(ft) => {
                                 let mut fatal_reason: Option<String> = None;
+                                let mut synced_led_preset: Option<&'static str> = None;
+                                if ft == FrameType::State && !mic_mute.is_muted() {
+                                    let mut parse_buf = BytesMut::from(exact_bytes.as_ref());
+                                    if let Ok(Some(env)) = decode_envelope(&mut parse_buf)
+                                        && let BodyLinkMessage::State(st) = env.message
+                                    {
+                                        synced_led_preset =
+                                            Some(crate::wled::brain_state_to_wled_preset(st.state));
+                                    }
+                                }
                                 if ft == FrameType::Error {
                                     let mut parse_buf = BytesMut::from(exact_bytes.as_ref());
                                     if let Ok(Some(env)) = decode_envelope(&mut parse_buf)
                                         && let BodyLinkMessage::Error(err_payload) = env.message
                                     {
+                                        if !mic_mute.is_muted() {
+                                            synced_led_preset = Some("alert");
+                                        }
                                         emit_control(
                                             downstream_tx,
                                             BridgeControlEvent::Error {
@@ -1064,6 +1086,29 @@ async fn run_pinned_session(
                                     }
                                 }
                                 let _ = downstream_tx.send(DownstreamPacket::Frame(exact_bytes));
+                                // K223: đồng bộ vòng LED WLED cùng lúc khi màn Cốc chuyển trạng thái
+                                // (độ sáng 10–30/255 từ bảng màu nguồn duy nhất; chạy trên JoinSet riêng).
+                                if let (Some(preset), Some(wled_client)) =
+                                    (synced_led_preset, mcp_server.wled_client())
+                                    && preset != last_synced_led_preset
+                                {
+                                    last_synced_led_preset = preset;
+                                    if let Ok(payload) = crate::wled::build_preset_wled_payload(
+                                        preset,
+                                        wled_client.max_brightness(),
+                                    ) {
+                                        led_sync_tasks.spawn(async move {
+                                            if let Err(err) = wled_client.post_state(&payload).await
+                                            {
+                                                debug!(
+                                                    preset,
+                                                    error = %err,
+                                                    "không đồng bộ được màu WLED theo trạng thái Body Link"
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
                                 if let Some(reason) = fatal_reason {
                                     let _ = tls_write.shutdown().await;
                                     return SessionOutcome::Disconnected {
@@ -1324,24 +1369,52 @@ async fn read_raw_frame<R: AsyncRead + Unpin>(
     }
 }
 
+struct StatusUpdate<'a> {
+    connection: ConnectionState,
+    paired: Option<&'a PairedServerRecord>,
+    attempt: u32,
+    backoff_ms: u64,
+    hardware_aec: bool,
+    capabilities: &'a [String],
+}
+
+impl<'a> StatusUpdate<'a> {
+    /// Trạng thái khi chưa vào phiên `Connected`: luôn fail-closed `hardware_aec = false` và
+    /// danh sách capability rỗng để trang web không tin dữ liệu của phiên đã rớt.
+    fn disconnected(
+        connection: ConnectionState,
+        paired: Option<&'a PairedServerRecord>,
+        attempt: u32,
+        backoff_ms: u64,
+    ) -> Self {
+        Self {
+            connection,
+            paired,
+            attempt,
+            backoff_ms,
+            hardware_aec: false,
+            capabilities: &[],
+        }
+    }
+}
+
 fn publish_status(
     status_tx: &watch::Sender<BridgeControlEvent>,
     downstream_tx: &broadcast::Sender<DownstreamPacket>,
-    connection: ConnectionState,
-    paired: Option<&PairedServerRecord>,
-    attempt: u32,
-    backoff_ms: u64,
     mic_mute: &MicMuteState,
+    update: StatusUpdate<'_>,
 ) {
     let event = BridgeControlEvent::Status {
-        connection,
-        paired: paired.is_some(),
-        server_host: paired.map(|p| p.host.clone()),
-        server_port: paired.map(|p| p.port),
-        server_fp: paired.map(|p| p.server_fp_hex.clone()),
-        attempt,
-        backoff_ms,
+        connection: update.connection,
+        paired: update.paired.is_some(),
+        server_host: update.paired.map(|p| p.host.clone()),
+        server_port: update.paired.map(|p| p.port),
+        server_fp: update.paired.map(|p| p.server_fp_hex.clone()),
+        attempt: update.attempt,
+        backoff_ms: update.backoff_ms,
         mic_muted: mic_mute.is_muted(),
+        hardware_aec: update.hardware_aec,
+        capabilities: update.capabilities.to_vec(),
     };
     let _ = status_tx.send(event.clone());
     let _ = downstream_tx.send(DownstreamPacket::Control(event));

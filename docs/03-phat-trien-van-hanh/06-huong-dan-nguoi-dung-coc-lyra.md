@@ -1,6 +1,6 @@
 ---
 title: "Hướng dẫn người dùng Cốc Lyra"
-updated: 2026-12-13
+updated: 2026-12-14
 commit: e1aabef1
 status: living
 covers:
@@ -48,9 +48,9 @@ Cốc Lyra gồm hai phần chạy cục bộ trong mạng LAN nội bộ, khôn
 - **Lưu ý phần cứng màn hình không cảm ứng:** Màn hình AMOLED **DFR1262** (`1080×2400 @ 50 Hz`) **không có lớp cảm ứng** (xác nhận theo trang sản phẩm DFRobot: *"This display does not feature a touch interface"*). Trên Cốc thật không chạm hay vuốt lên màn hình được; các đường điều khiển hiện có trong mã gồm **nút tắt mic vật lý PBS-11B (`GPIO17`, mục 3.2b)**, **barge-in bằng giọng nói** khi mic đang mở, **Dashboard trên máy tính LIVA** (`CupView.vue`), và **SSH / bàn phím-chuột gỡ lỗi** khi cần thao tác kỹ thuật trên Pi 5. Cách kích hoạt lượt nói / mở trang thông tin trực tiếp trên Cốc thật mà không gắn bàn phím hoặc chuột hiện **chờ chủ dự án** chốt.
 - **Trên máy tính cá nhân (LIVA Desktop):** lõi `liva-native-core` xử lý giọng nói, LLM, bộ nhớ, công cụ MCP và điều phối quyền riêng tư (`liva-ui/src/components/dashboard/ObservationConsentPanel.vue`).
 
-Trạng thái tích hợp hiện có trên nhánh `main` (đối chiếu tại `7f557616`):
+Trạng thái tích hợp hiện có trên nhánh `main` (cập nhật phần giao diện Cốc tới `a4dd7821` / `#359`):
 
-- **Đã có sẵn `[OK]`:** máy chủ Body Link TLS 1.3 trên `liva-native-core` (`liva-native-core/src/cup/server.rs#CupServer::start`, mặc định tắt cho tới khi đặt `LIVA_CUP_ENABLE=1`), chốt tường lửa Windows chỉ nhận mạng `Private` & giữ máy không ngủ (`#72`), miền lệnh IPC `cup:*` chỉ cấp cho Dashboard (`liva-native-core/src/commands/cup.rs#handle`), màn hình ghép đôi, trình hướng dẫn thiết lập 5 bước (`#97`) & đồng bộ hiển thị trạng thái nút tắt mic Cốc (`0x22 MicStatus`, `#148`/`#172`) trong Dashboard (`liva-ui/src/components/dashboard/CupView.vue`), định tuyến âm thanh tự tắt mic máy tính khi Cốc đang nối (`liva-native-core/src/cup/server.rs#CupHandle::voice_route_controller`), ghi log chẩn đoán `cup session aec=hardware|software|off` (`liva-native-core/src/cup/audio.rs`, K108 PR 2 `11d1ff54`), đọc báo cáo mức cao ra loa Cốc ngoài lượt khi người dùng chủ động bật `LIVA_CUP_ANNOUNCE` (mặc định tắt, fail-closed; `liva-native-core/src/cup/announce.rs#CUP_ANNOUNCE_ENV`, K28 `16d3ee49`), đẩy thông báo hẹn giờ/báo thức lên Cốc (K27 `9162d77a`), dịch vụ cầu nối `liva-cup-bridge` kèm kiểm tra sức khoẻ chỉ-đọc `--health` (`crates/liva-cup-bridge/src/health.rs#run_health_check`), đường cài đặt chính trên Raspberry Pi OS **Trixie** 64-bit và giữ tương thích Bookworm (`deploy/cup/`, K72 `932f465c`), nút tắt mic vật lý `GPIO17`, kịch bản `selftest` / `update.sh` (`#153`) / `collect-logs.sh` (`#155`) đã cứng hoá an ninh (SEC-A2 `bb7c3f31`), chế độ thử không cần Pi `npm run cup:demo` (`#164`), giao diện màn hình Cốc (`liva-ui/src/cup/CupApp.vue`) kèm hồ sơ nhẹ `?profile=pi` (`liva-ui/src/cup/cupRenderProfile.ts#PI_AVATAR_RENDER_PROFILE`), lớp phủ đo `?fps=1` opt-in (`#179`) có chế độ ghi và tổng kết FPS theo cửa sổ thời gian (K74 `88faebb4`) và bộ chống lưu ảnh AMOLED (`liva-ui/src/cup/cupAmoledGuard.ts#CupAmoledGuardController`), hộp thoại thông tin (`liva-ui/src/cup/CupInfoOverlay.vue`), cùng toàn bộ chuỗi quan sát thụ động U20 (thu thập chỉ-chữ UIA, bộ lọc 4 lớp, thống kê dung lượng `consent:stats`, thu hồi fail-closed kèm xoá byte `liva-native-core/src/commands/consent.rs#revoke_and_purge_at_with_runtime`).
+- **Đã có sẵn `[OK]`:** máy chủ Body Link TLS 1.3 trên `liva-native-core` (`liva-native-core/src/cup/server.rs#CupServer::start`, mặc định tắt cho tới khi đặt `LIVA_CUP_ENABLE=1`), chốt tường lửa Windows chỉ nhận mạng `Private` & giữ máy không ngủ (`#72`), miền lệnh IPC `cup:*` chỉ cấp cho Dashboard (`liva-native-core/src/commands/cup.rs#handle`), màn hình ghép đôi, trình hướng dẫn thiết lập 5 bước (`#97`) & đồng bộ hiển thị trạng thái nút tắt mic Cốc (`0x22 MicStatus`, `#148`/`#172`) trong Dashboard (`liva-ui/src/components/dashboard/CupView.vue`), định tuyến âm thanh tự tắt mic máy tính khi Cốc đang nối (`liva-native-core/src/cup/server.rs#CupHandle::voice_route_controller`), ghi log chẩn đoán `cup session aec=hardware|software|off` (`liva-native-core/src/cup/audio.rs`, K108 PR 2 `11d1ff54`), đọc báo cáo mức cao ra loa Cốc ngoài lượt khi người dùng chủ động bật `LIVA_CUP_ANNOUNCE` (mặc định tắt, fail-closed; `liva-native-core/src/cup/announce.rs#CUP_ANNOUNCE_ENV`, K28 `16d3ee49`), đẩy thông báo hẹn giờ/báo thức lên Cốc (K27 `9162d77a`), dịch vụ cầu nối `liva-cup-bridge` kèm kiểm tra sức khoẻ chỉ-đọc `--health` (`crates/liva-cup-bridge/src/health.rs#run_health_check`), đường cài đặt chính trên Raspberry Pi OS **Trixie** 64-bit và giữ tương thích Bookworm (`deploy/cup/`, K72 `932f465c`), nút tắt mic vật lý `GPIO17`, kịch bản `selftest` / `update.sh` (`#153`) / `collect-logs.sh` (`#155`) đã cứng hoá an ninh (SEC-A2 `bb7c3f31`), chế độ thử không cần Pi `npm run cup:demo` (`#164`), giao diện màn hình Cốc (`liva-ui/src/cup/CupApp.vue`) kèm hồ sơ nhẹ `?profile=pi` (`liva-ui/src/cup/cupRenderProfile.ts#PI_AVATAR_RENDER_PROFILE`), lớp chữ màn hình Cốc `K236` (`#359` `a4dd7821`: `liva-ui/src/cup/CupTextLayer.vue`, phông Việt nhúng cục bộ `Be Vietnam Pro` SIL OFL 1.1 cỡ `64 px`, ẩn cụm nút cảm ứng ở hồ sơ Pi, cảnh báo tắt mic tức thì `< 1 s`, phụ đề tuỳ chọn mặc định tắt), bảng màu trạng thái nguồn duy nhất `K223` (`#365` `da756477`, `packages/liva-common/status-colors.json`), lớp phủ đo `?fps=1` opt-in (`#179`) có chế độ ghi và tổng kết FPS theo cửa sổ thời gian (K74 `88faebb4`) và bộ chống lưu ảnh AMOLED (`liva-ui/src/cup/cupAmoledGuard.ts#CupAmoledGuardController`), hộp thoại thông tin (`liva-ui/src/cup/CupInfoOverlay.vue`), cùng toàn bộ chuỗi quan sát thụ động U20 (thu thập chỉ-chữ UIA, bộ lọc 4 lớp, thống kê dung lượng `consent:stats`, thu hồi fail-closed kèm xoá byte `liva-native-core/src/commands/consent.rs#revoke_and_purge_at_with_runtime`).
 - **Đang hoàn thiện tiếp `[MỘT PHẦN]`:** kiểm chứng trực tiếp trên phần cứng Raspberry Pi 5 thật (dự kiến sau khi nhận bộ Pi; hướng dẫn dựng sớm ở `deploy/cup/EARLY-BRINGUP.md`, `#181`).
 
 ---
@@ -107,7 +107,7 @@ Hàm `liva-ui/src/cup/cupConnectionState.ts#deriveCupUiState` tổng hợp trạ
 
 ### 3.2 Điều khiển micro trên trang Cốc (gỡ lỗi/mô phỏng) & đèn báo "Đang nghe"
 
-> **Lưu ý phần cứng:** Màn hình DFR1262 **không có cảm ứng**. Trên Cốc thật vận hành hằng ngày, khoá/mở micro dùng **nút cứng PBS-11B (`GPIO17`, mục 3.2b)**; phương án mở lượt nói không cần bàn phím/chuột (nút cứng hai chức năng bấm-để-nói hoặc truyền mic liên tục kết hợp từ đánh thức) hiện **chờ chủ dự án** chốt. Bảng dưới đây mô tả bộ điều khiển trong trang `cup.html` (`liva-ui/src/cup/cupTalkButton.ts#CupTalkButtonController`, ngưỡng giữ `650 ms` `liva-ui/src/cup/cupTalkButton.ts#HOLD_TO_MUTE_MS`) chỉ thao tác được khi **gắn bàn phím gỡ lỗi (phím `Space`)** hoặc **nhấp chuột lúc chạy thử trên máy tính (`npm run cup:demo`)**:
+> **Lưu ý phần cứng:** Màn hình DFR1262 **không có cảm ứng**. Kể từ `K236` (PR `#359` `a4dd7821`), ở hồ sơ Pi (`?profile=pi`), cụm nút cảm ứng đáy (`cup-controls`) bị **ẩn hoàn toàn** qua `liva-ui/src/cup/cupTextLayer.ts#shouldShowCupTouchControls` (chỉ hiển thị ở hồ sơ desktop/mô phỏng `default`). Trên Cốc thật vận hành hằng ngày, khoá/mở micro dùng **nút cứng PBS-11B (`GPIO17`, mục 3.2b)**; phương án mở lượt nói không cần bàn phím/chuột (nút cứng hai chức năng bấm-để-nói hoặc truyền mic liên tục kết hợp từ đánh thức) hiện **chờ chủ dự án** chốt. Bảng dưới đây mô tả bộ điều khiển trong trang `cup.html` (`liva-ui/src/cup/cupTalkButton.ts#CupTalkButtonController`, ngưỡng giữ `650 ms` `liva-ui/src/cup/cupTalkButton.ts#HOLD_TO_MUTE_MS`) chỉ thao tác được khi **gắn bàn phím gỡ lỗi (phím `Space`)** hoặc **nhấp chuột lúc chạy thử trên máy tính (`npm run cup:demo`)**:
 
 | Thao tác (phím `Space` / chuột khi thử trên PC) | Trạng thái `micMode` | Nhãn trên nút | Gợi ý hiển thị |
 |---|---|---|---|
@@ -129,7 +129,7 @@ Do màn hình DFR1262 không có cảm ứng, trên Cốc Lyra thật việc kho
 - **Ý nghĩa thao tác:** Bấm một lần để **tắt mic hoàn toàn ở tầng cầu nối** (`crates/liva-cup-bridge/src/mute.rs#should_block_relay_frame` chặn 100% khung `MIC_IN` trước khi ra kết nối TLS tới máy tính LIVA, không phụ thuộc trình duyệt); bấm lại một lần nữa để mở mic trở lại.
 - **Giữ trạng thái qua lần khởi động lại:** Trạng thái tắt mic được lưu vào `/var/lib/liva-cup-bridge/mic_mute_state.json` với quyền `0600` (`crates/liva-cup-bridge/src/store.rs#BridgeStore::save_mic_muted`). Nếu đọc GPIO gặp lỗi phần cứng, cầu nối giữ nguyên trạng thái tắt mic hiện hành và không bao giờ tự bật mic.
 - **Dấu hiệu nhận biết khi mic đang tắt:**
-  - **Trên màn hình Cốc (`liva-ui/src/cup/CupApp.vue`):** Hiện biểu ngữ đỏ nổi bật **`Mic đang tắt`** (*"Đã khoá bằng nút trên đế"*), đồng thời tắt đèn báo xanh *"Đang nghe"*.
+  - **Trên màn hình Cốc (`liva-ui/src/cup/CupApp.vue`, `liva-ui/src/cup/CupTextLayer.vue`):** Hiện tức thì (`transition: none`, không bị AMOLED static-fade làm mờ) biểu ngữ đỏ nổi bật cỡ lớn (`64 px` tại `1080×2400`) kèm biểu tượng micro gạch chéo **`Mic đang tắt`** (*"Đã khoá bằng nút trên đế"* hoặc *"Đã tắt mic · nhấn nút trên đế hoặc phím Space để mở"* ở hồ sơ Pi), đồng thời ưu tiên tuyệt đối trên mọi biểu ngữ khác (`liva-ui/src/cup/cupTextLayer.ts#deriveCupTextLayerMode`) và tắt đèn báo xanh *"Đang nghe"*.
   - **Trên vòng đèn LED WLED (nếu đã cấu hình `--wled-url`):** Vòng LED tự chuyển sang trạng thái riêng **`muted` — màu đỏ đậm sáng tĩnh** (`RGB [220, 20, 40]`, hiệu ứng tĩnh `fx = 0`, độ sáng kẹp tối đa `96` theo trần ABL `500 mA`, xem `crates/liva-cup-bridge/src/wled.rs#build_mic_muted_wled_payload`). Khi bấm mở lại mic, vòng LED tự trở về trạng thái `idle` (xanh nhạt nhịp thở).
   - **Qua công cụ MCP `cup_get_status`:** Trả thêm trường `"mic_muted": true/false`.
 
@@ -146,9 +146,13 @@ Bộ điều khiển độ sáng (`liva-ui/src/cup/cupScreenDimmer.ts#CupScreenD
 |---|---|---|
 | Có người (`present`) hoặc chưa bật theo dõi (`unknown`) | `bright` (`100%`) | Sáng đầy đủ |
 | Sau **`30 giây`** (`DEFAULT_AWAY_DIM_START_MS`) | `dimming` (`48%`) | Bắt đầu tối nhẹ để dịu mắt |
-| Sau **`60 giây`** (`DEFAULT_AWAY_DEEP_DIM_MS`) | `dimmed` (`18%`) | Tối sâu *(chuỗi UI hiện có trong mã ghi "Vắng người · chạm màn hình hoặc tiến lại gần để sáng lại", nhưng màn DFR1262 không cảm ứng nên không đánh thức bằng tay)* |
+| Sau **`60 giây`** (`DEFAULT_AWAY_DEEP_DIM_MS`) | `dimmed` (`18%`) | Tối sâu — ở hồ sơ Pi (`?profile=pi`, từ `K236` `#359`), hiển thị chuỗi riêng *"Vắng người · tiến lại gần hoặc nói để sáng lại"* (`cup_presence_dim_hint_pi`, không nhắc chạm màn hình); chỉ bản desktop mặc định mới giữ chuỗi *"chạm màn hình hoặc tiến lại gần"* (`cup_presence_dim_hint`) |
 
 Trên Cốc thật (màn DFR1262 không cảm ứng), màn hình trở về mức sáng `bright` (`100%`) khi có tín hiệu hiện diện (`present`), khi bật nghe hoặc Lyra đang trả lời (`speaking`), hoặc khi bấm phím nếu đang gắn bàn phím gỡ lỗi (`liva-ui/src/cup/cupScreenDimmer.ts#DEFAULT_AWAY_DIM_START_MS`, `liva-ui/src/cup/cupScreenDimmer.ts#DEFAULT_AWAY_DEEP_DIM_MS`, `liva-ui/src/cup/cupScreenDimmer.ts#DIM_LEVEL_BRIGHTNESS`). Cách đánh thức màn hình bằng thao tác vật lý khi không lắp camera hiện **chờ chủ dự án**.
+
+- **Lớp chữ 64 px, phông Việt cục bộ & phụ đề tuỳ chọn (`K236`, PR `#359` `a4dd7821`):**
+  - Toàn bộ biểu ngữ trạng thái và phụ đề trên Cốc nằm trong `liva-ui/src/cup/CupTextLayer.vue`, đặt trong vùng nền đen phía trên đầu nhân vật (không che khuôn mặt), dùng phông tiếng Việt nhúng cục bộ **`Be Vietnam Pro`** (`SIL OFL 1.1`, 4 tệp `.woff2` tại `liva-ui/src/cup/fonts/` khai báo trong `liva-ui/src/cup/cupFont.css`, 0 gọi CDN ngoài), đạt cỡ chữ chính `64 px` và chi tiết phụ `52 px` (vượt ngưỡng tối thiểu `51 px` ở độ phân giải `1080×2400`, xem `liva-ui/src/cup/cupTextLayer.ts#computeCupFontSizePx`).
+  - **Phụ đề trực tiếp giữ mặc định TẮT (`false`):** kiểm soát qua `liva-ui/src/cup/cupTextLayer.ts#resolveCupSubtitlesEnabled` (thứ tự ưu tiên: prop tường minh → query `?subtitles=1` → thẻ `<meta name="liva-cup-subtitles" content="1">` → mặc định `false`). Khi bật, phụ đề trích an toàn từ `STATE.detail` (bỏ qua chuỗi hẹn giờ/báo thức, cắt gọn tối đa `220` ký tự tại `liva-ui/src/cup/cupTextLayer.ts#extractCupSubtitleFromStateDetail`) và tự xoá khi nhận `idle`, `interrupted`, `flush` hoặc vào chế độ ngủ.
 
 - **Chống lưu ảnh AMOLED (`liva-ui/src/cup/cupAmoledGuard.ts#CupAmoledGuardController`):** Để chống lưu ảnh (burn-in) trên màn hình AMOLED DFR1262, trang Cốc tự dịch toàn khung theo vòng tròn nhỏ bán kính `3 px` (kẹp trần `4 px`) mỗi `3 phút`, làm mờ thanh trạng thái/nút tĩnh sau `5 phút` không tương tác (sáng lại ngay khi trạng thái hội thoại thay đổi, hoặc khi có phím/chuột lúc gỡ lỗi), và giữ nền đen thật `#000000` ở hồ sơ `?profile=pi`.
 - **Hồ sơ hiển thị nhẹ cho Raspberry Pi 5 (`liva-ui/src/cup/cupRenderProfile.ts#PI_AVATAR_RENDER_PROFILE`):** Script `kiosk-autostart.sh` mặc định mở `cup.html?profile=pi` với trần tỉ lệ điểm ảnh `0,75`, trần `30 FPS`, tắt WebGL MSAA, bóng tiếp xúc dưới chân, quét hộp bao click-through và `backdrop-filter: blur` nhằm giữ nhiệt độ/FPS ổn định trên Pi 5 mà không làm đổi cấu hình desktop (`liva-ui/src/cup/cupRenderProfile.ts#DEFAULT_AVATAR_RENDER_PROFILE`).
@@ -157,17 +161,17 @@ Trên Cốc thật (màn DFR1262 không cảm ứng), màn hình trở về mứ
 
 Vòng LED chân đế giao tiếp qua hợp đồng `cup_set_led` của MCP server `"cup"` (`liva-ui/src/cup/cupMcpDelegate.ts#buildCupMcpToolManifest` và `crates/liva-cup-bridge/src/wled.rs#build_wled_state_payload`):
 
-- **8 preset trạng thái chuẩn (`crates/liva-cup-bridge/src/wled.rs#WLED_ALLOWED_PRESETS`, `crates/liva-cup-bridge/src/wled.rs#apply_preset`):** hỗ trợ thêm ghi đè bật/tắt `on`, màu `color` `[R, G, B]` (`0..=255`), độ sáng `brightness` (`0..=255`, tự kẹp trần `DEFAULT_WLED_MAX_BRIGHTNESS = 128`) và hiệu ứng `effect` (`0..=186`). Payload thực tế gửi tới `POST /json/state` ở trần độ sáng mặc định `128`:
+- **8 preset trạng thái chuẩn (`crates/liva-cup-bridge/src/wled.rs#WLED_ALLOWED_PRESETS`, nạp từ bảng màu nguồn duy nhất `packages/liva-common/status-colors.json` dùng chung với `liva-ui`, `K223`):** hỗ trợ thêm ghi đè bật/tắt `on`, màu `color` `[R, G, B]` (`0..=255`), độ sáng `brightness` (`0..=255`, tự kẹp trần ABL `DEFAULT_WLED_MAX_BRIGHTNESS = 128`) và hiệu ứng `effect` (`0..=186`). Khi màn hình đang hiển thị, các preset giữ độ sáng LED trong dải **`10–30 / 255`** để cùng tông với viền sáng và bệ trên màn mà không hắt chói qua phim khói:
 
-| Preset (`preset`) | Bật (`on`) | Độ sáng gửi đi (`bri`, trần `128`) | Màu `[R, G, B]` | Hiệu ứng WLED (`fx`) |
+| Preset (`preset`) | Bật (`on`) | Độ sáng gửi đi (`bri`, dải màn bật `10–30`, trần ABL `128`) | Màu `[R, G, B]` | Hiệu ứng WLED (`fx`) |
 |---|---|---|---|---|
-| `idle` | `true` | `64` | `[110, 180, 255]` | `2` (Breathe) |
-| `listening` | `true` | `120` | `[40, 220, 180]` | `0` (Solid) |
-| `thinking` | `true` | `100` | `[160, 110, 255]` | `11` (Scan) |
-| `speaking` | `true` | `128` | `[60, 200, 255]` | `2` (Breathe) |
-| `sleep` | `true` | `20` | `[60, 75, 130]` | `0` (Solid) |
-| `alert` | `true` | `128` *(gốc `160`, kẹp trần `128`)* | `[255, 70, 20]` | `0` (Solid) |
-| `muted` | `true` | `96` | `[220, 20, 40]` | `0` (Solid — đỏ đậm tĩnh khi mic đang tắt) |
+| `idle` | `true` | `14` | `[110, 180, 255]` | `2` (Breathe) |
+| `listening` | `true` | `24` | `[40, 220, 180]` | `0` (Solid) |
+| `thinking` | `true` | `20` | `[160, 110, 255]` | `11` (Scan) |
+| `speaking` | `true` | `26` | `[60, 200, 255]` | `2` (Breathe) |
+| `sleep` | `true` | `10` | `[60, 75, 130]` | `0` (Solid) |
+| `alert` | `true` | `30` | `[255, 70, 20]` | `0` (Solid) |
+| `muted` | `true` | `22` | `[220, 20, 40]` | `0` (Solid — đỏ đậm tĩnh khi mic đang tắt) |
 | `off` | `false` | `0` | — *(không gửi `seg`)* | — *(không gửi `seg`)* |
 
 - **Giới hạn bảo vệ nguồn & mạng:**

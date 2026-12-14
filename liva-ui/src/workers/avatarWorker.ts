@@ -43,6 +43,10 @@ import {
   type AvatarLightRig,
   type AvatarLights,
 } from '../utils/avatarLighting';
+import {
+  createDesktopStateLightController,
+  resolveDesktopStateLightingEnabled,
+} from '../utils/avatarStateLighting';
 import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
 import type { FaceExpressions } from '../composables/useFaceTracking';
 import {
@@ -55,7 +59,11 @@ import {
   randomSaccadeInterval,
   randomSaccadeDisplacement,
 } from '../utils/avatarMath';
-import { TimelineQueue } from '../utils/phonemeLipSync';
+import {
+  applyPhonemeVisemeToBands,
+  DEFAULT_VISEME_ANTICIPATION_MS,
+  TimelineQueue,
+} from '../utils/phonemeLipSync';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
   createAvatarFxaaComposer,
@@ -116,6 +124,7 @@ export type AvatarWorkerInbound =
       modelPath?: string;
       timeOrigin?: number;
       renderProfile?: AvatarRenderProfileConfig;
+      desktopStateLighting?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -208,8 +217,11 @@ const workerScope = self as unknown as {
 // 2. OpenSimplex 2D Noise (Inline Zero-Dep)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const STRETCH_2D = (Math.sqrt(3) - 1) / 2;
-const SQUISH_2D = (1 / Math.sqrt(3) - 1) / 2;
+// Bản chép của `utils/openSimplexNoise.ts` (OpenSimplex 2D của Kurt Spencer).
+// Sửa ở đây thì sửa cả bên đó: kiểm thử ép hai bản cho cùng kết quả.
+const STRETCH_2D = (1 / Math.sqrt(3) - 1) / 2;
+const SQUISH_2D = (Math.sqrt(3) - 1) / 2;
+const NORM_2D = 47;
 const GRADIENTS_2D = [5, 2, 2, 5, -5, 2, -2, 5, 5, -2, 2, -5, -5, -2, -2, -5];
 
 export function buildPerm(seed: number): Int16Array {
@@ -235,63 +247,110 @@ export function extrapolate(xsb: number, ysb: number, dx: number, dy: number): n
 }
 
 export function simplex2D(x: number, y: number): number {
+  // Đặt toạ độ vào lưới hình thoi (stretch), lấy gốc ô.
   const stretchOffset = (x + y) * STRETCH_2D;
   const xs = x + stretchOffset;
   const ys = y + stretchOffset;
-  const xsb = Math.floor(xs);
-  const ysb = Math.floor(ys);
+  let xsb = Math.floor(xs);
+  let ysb = Math.floor(ys);
   const squishOffset = (xsb + ysb) * SQUISH_2D;
-  const dx0 = x - (xsb + squishOffset);
-  const dy0 = y - (ysb + squishOffset);
   const xins = xs - xsb;
   const yins = ys - ysb;
+  const inSum = xins + yins;
+  let dx0 = x - (xsb + squishOffset);
+  let dy0 = y - (ysb + squishOffset);
 
+  let dxExt: number;
+  let dyExt: number;
+  let xsvExt: number;
+  let ysvExt: number;
   let value = 0;
-  const attn0 = 2 - dx0 * dx0 - dy0 * dy0;
-  if (attn0 > 0) {
-    const attn0sq = attn0 * attn0;
-    value += attn0sq * attn0sq * extrapolate(xsb, ysb, dx0, dy0);
+
+  // Contribution (1,0)
+  const dx1 = dx0 - 1 - SQUISH_2D;
+  const dy1 = dy0 - SQUISH_2D;
+  let attn1 = 2 - dx1 * dx1 - dy1 * dy1;
+  if (attn1 > 0) {
+    attn1 *= attn1;
+    value += attn1 * attn1 * extrapolate(xsb + 1, ysb, dx1, dy1);
   }
 
-  if (xins + yins <= 1) {
-    const dx1 = dx0 - 1 - SQUISH_2D;
-    const dy1 = dy0 - SQUISH_2D;
-    const attn1 = 2 - dx1 * dx1 - dy1 * dy1;
-    if (attn1 > 0) {
-      const attn1sq = attn1 * attn1;
-      value += attn1sq * attn1sq * extrapolate(xsb + 1, ysb, dx1, dy1);
-    }
-    const dx2 = dx0 - SQUISH_2D;
-    const dy2 = dy0 - 1 - SQUISH_2D;
-    const attn2 = 2 - dx2 * dx2 - dy2 * dy2;
-    if (attn2 > 0) {
-      const attn2sq = attn2 * attn2;
-      value += attn2sq * attn2sq * extrapolate(xsb, ysb + 1, dx2, dy2);
+  // Contribution (0,1)
+  const dx2 = dx0 - SQUISH_2D;
+  const dy2 = dy0 - 1 - SQUISH_2D;
+  let attn2 = 2 - dx2 * dx2 - dy2 * dy2;
+  if (attn2 > 0) {
+    attn2 *= attn2;
+    value += attn2 * attn2 * extrapolate(xsb, ysb + 1, dx2, dy2);
+  }
+
+  if (inSum <= 1) {
+    // Trong tam giác có đỉnh (0,0).
+    const zins = 1 - inSum;
+    if (zins > xins || zins > yins) {
+      // (0,0) là một trong hai đỉnh gần nhất: đỉnh phụ nằm ngoài ô.
+      if (xins > yins) {
+        xsvExt = xsb + 1;
+        ysvExt = ysb - 1;
+        dxExt = dx0 - 1;
+        dyExt = dy0 + 1;
+      } else {
+        xsvExt = xsb - 1;
+        ysvExt = ysb + 1;
+        dxExt = dx0 + 1;
+        dyExt = dy0 - 1;
+      }
+    } else {
+      // (1,0) và (0,1) là hai đỉnh gần nhất: đỉnh phụ là (1,1).
+      xsvExt = xsb + 1;
+      ysvExt = ysb + 1;
+      dxExt = dx0 - 1 - 2 * SQUISH_2D;
+      dyExt = dy0 - 1 - 2 * SQUISH_2D;
     }
   } else {
-    const dx1 = dx0 - 1 - 2 * SQUISH_2D;
-    const dy1 = dy0 - 1 - 2 * SQUISH_2D;
-    const attn1 = 2 - dx1 * dx1 - dy1 * dy1;
-    if (attn1 > 0) {
-      const attn1sq = attn1 * attn1;
-      value += attn1sq * attn1sq * extrapolate(xsb + 1, ysb + 1, dx1, dy1);
+    // Trong tam giác có đỉnh (1,1).
+    const zins = 2 - inSum;
+    if (zins < xins || zins < yins) {
+      // (1,1) là một trong hai đỉnh gần nhất: đỉnh phụ là (2,0) hoặc (0,2).
+      if (xins > yins) {
+        xsvExt = xsb + 2;
+        ysvExt = ysb;
+        dxExt = dx0 - 2 - 2 * SQUISH_2D;
+        dyExt = dy0 - 2 * SQUISH_2D;
+      } else {
+        xsvExt = xsb;
+        ysvExt = ysb + 2;
+        dxExt = dx0 - 2 * SQUISH_2D;
+        dyExt = dy0 - 2 - 2 * SQUISH_2D;
+      }
+    } else {
+      // (1,0) và (0,1) là hai đỉnh gần nhất: đỉnh phụ là (0,0).
+      dxExt = dx0;
+      dyExt = dy0;
+      xsvExt = xsb;
+      ysvExt = ysb;
     }
-    const dx2 = dx0 - SQUISH_2D;
-    const dy2 = dy0 - 1 - SQUISH_2D;
-    const attn2 = 2 - dx2 * dx2 - dy2 * dy2;
-    if (attn2 > 0) {
-      const attn2sq = attn2 * attn2;
-      value += attn2sq * attn2sq * extrapolate(xsb, ysb + 1, dx2, dy2);
-    }
-    const dx3 = dx0 - 1 - SQUISH_2D;
-    const dy3 = dy0 - SQUISH_2D;
-    const attn3 = 2 - dx3 * dx3 - dy3 * dy3;
-    if (attn3 > 0) {
-      const attn3sq = attn3 * attn3;
-      value += attn3sq * attn3sq * extrapolate(xsb + 1, ysb, dx3, dy3);
-    }
+    xsb += 1;
+    ysb += 1;
+    dx0 = dx0 - 1 - 2 * SQUISH_2D;
+    dy0 = dy0 - 1 - 2 * SQUISH_2D;
   }
-  return value / 6;
+
+  // Contribution (0,0) hoặc (1,1)
+  let attn0 = 2 - dx0 * dx0 - dy0 * dy0;
+  if (attn0 > 0) {
+    attn0 *= attn0;
+    value += attn0 * attn0 * extrapolate(xsb, ysb, dx0, dy0);
+  }
+
+  // Đỉnh phụ
+  let attnExt = 2 - dxExt * dxExt - dyExt * dyExt;
+  if (attnExt > 0) {
+    attnExt *= attnExt;
+    value += attnExt * attnExt * extrapolate(xsvExt, ysvExt, dxExt, dyExt);
+  }
+
+  return value / NORM_2D;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -584,6 +643,9 @@ const emotionLayer = new EmotionLayer();
 const TRIGGER_MOTION_HOLD_S = 0.6;
 // Trạng thái viền sáng (rimListen / rimThink / rimSpeak) dùng lại logic từ useAvatarRimState.
 const rimState = useAvatarRimState();
+// KM3: đèn viền/phụ đổi theo trạng thái cho máy bàn (tắt mặc định, không chạy trên hồ sơ Pi).
+const stateLightController = createDesktopStateLightController({ enabled: false });
+let lastRenderDurationMs = 0;
 
 // Audio & Lip-sync
 let audioClockOffset = 0;
@@ -955,7 +1017,10 @@ function updateAudioLipSync(delta: number) {
 
   const epochNowSec = ((performance.timeOrigin || 0) + performance.now()) / 1000;
   const currentAudioTime = epochNowSec + audioClockOffset;
-  const phonemeViseme = timelineQueue.currentViseme(currentAudioTime);
+  const phonemeViseme = timelineQueue.currentViseme(
+    currentAudioTime,
+    DEFAULT_VISEME_ANTICIPATION_MS,
+  );
 
   if (hasIncomingRms) {
     isAudioActive = true;
@@ -966,19 +1031,7 @@ function updateAudioLipSync(delta: number) {
       values[band] = Math.max(0, Math.min(smoothedBandRMS[band], 1.0));
     }
 
-    if (phonemeViseme !== null) {
-      const matchedBand = BAND_EXPRESSIONS.indexOf(phonemeViseme);
-      for (let band = 0; band < values.length; band++) {
-        if (phonemeViseme === 'nil') {
-          // Âm môi/không phát — ép miệng gần khép bất kể năng lượng RMS (khớp use3DModel.ts).
-          values[band] *= 0.12;
-        } else if (band === matchedBand) {
-          values[band] = Math.min(values[band] * 1.35 + 0.25, 1.0);
-        } else {
-          values[band] *= 0.55;
-        }
-      }
-    }
+    applyPhonemeVisemeToBands(values, BAND_EXPRESSIONS, phonemeViseme);
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
       const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;
@@ -1161,6 +1214,7 @@ function renderLoop(now: number) {
     !hasIncomingRms &&
     !proceduralLipSyncActive &&
     !rimState.isTransitioning() &&
+    !stateLightController.isTransitioning() &&
     !faceTrackingActive &&
     (!workerLocomotionActive || workerLocomotion.snapshot().state === 'idle') &&
     animation.getState() === 'idle' &&
@@ -1249,6 +1303,13 @@ function renderLoop(now: number) {
     applyVrmaAuxChannels();
     blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
+    stateLightController.update(
+      avatarLights,
+      avatarLightRig,
+      rimState.getState(),
+      delta,
+      lastRenderDurationMs
+    );
 
     // Step 6: VRM secondary animation / spring bone physics (K212 dt thật, không reset khi đổi clip)
     const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
@@ -1282,6 +1343,7 @@ function renderLoop(now: number) {
   }
 
   const frameDuration = performance.now() - frameStart;
+  lastRenderDurationMs = frameDuration;
   telemetryFrames++;
   telemetryFrameTimeSum += frameDuration;
 
@@ -1459,6 +1521,7 @@ function disposeAll() {
   manualContactPreset = 'none';
   animation.setArmRestPose?.(null);
   rimState.reset();
+  stateLightController.reset(avatarLights);
   workerLocomotion.reset();
   locomotionStepper.snapTo(workerLocomotion.snapshot());
   workerLocomotionActive = false;
@@ -1510,8 +1573,15 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
   switch (msg.type) {
     case 'INIT': {
       try {
-        const { canvas, width, height, dpr, modelPath, renderProfile } = msg;
+        const { canvas, width, height, dpr, modelPath, renderProfile, desktopStateLighting } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
+        stateLightController.setEnabled(
+          resolveDesktopStateLightingEnabled({
+            profile: activeRenderProfile.profile,
+            explicit: desktopStateLighting === true,
+          }),
+          avatarLights
+        );
         viewportWidth = width;
         viewportHeight = height;
         devicePixelRatio = dpr;

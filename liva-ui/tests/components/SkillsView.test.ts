@@ -6,30 +6,11 @@ const isConnectedRef = ref(true);
 const skillsListRef = ref<Record<string, unknown>[]>([]);
 const sendMsgMock = vi.fn();
 
-let skillCheckCb: ((payload: unknown) => void) | null = null;
-let allSkillsCompleteCb: (() => void) | null = null;
-const onSkillCheckResultMock = vi.fn((cb: (payload: unknown) => void) => {
-  skillCheckCb = cb;
-});
-const offSkillCheckResultMock = vi.fn(() => {
-  skillCheckCb = null;
-});
-const onAllSkillsCheckCompleteMock = vi.fn((cb: () => void) => {
-  allSkillsCompleteCb = cb;
-});
-const offAllSkillsCheckCompleteMock = vi.fn(() => {
-  allSkillsCompleteCb = null;
-});
-
 vi.mock("../../src/composables/useGateway", () => ({
   useGateway: () => ({
     isConnected: isConnectedRef,
     skillsList: skillsListRef,
     sendMsg: sendMsgMock,
-    onSkillCheckResult: onSkillCheckResultMock,
-    offSkillCheckResult: offSkillCheckResultMock,
-    onAllSkillsCheckComplete: onAllSkillsCheckCompleteMock,
-    offAllSkillsCheckComplete: offAllSkillsCheckCompleteMock,
   }),
 }));
 
@@ -65,8 +46,6 @@ import SkillsView from "../../src/components/dashboard/SkillsView.vue";
 describe("SkillsView.vue — governance policies, filters, accordions, store & KeepAlive", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    skillCheckCb = null;
-    allSkillsCompleteCb = null;
     isConnectedRef.value = true;
     storeSkillsRef.value = [];
     storeLoadingRef.value = false;
@@ -274,7 +253,7 @@ describe("SkillsView.vue — governance policies, filters, accordions, store & K
     wrapper.unmount();
   });
 
-  it("registers and cleans up KeepAlive lifecycle callbacks and displays incoming skill check results", async () => {
+  it("loads skills and sends get_skills_list on KeepAlive activation without dead skill-check callbacks (K172)", async () => {
     const show = ref(true);
     const Host = defineComponent({
       setup() {
@@ -286,35 +265,9 @@ describe("SkillsView.vue — governance policies, filters, accordions, store & K
     await nextTick();
     expect(storeLoadMock).toHaveBeenCalledTimes(1);
     expect(sendMsgMock).toHaveBeenCalledWith("get_skills_list");
-    expect(onSkillCheckResultMock).toHaveBeenCalledTimes(1);
-    expect(onAllSkillsCheckCompleteMock).toHaveBeenCalledTimes(1);
 
-    // Emit pass and fail check results via registered callback
-    skillCheckCb?.({
-      name: "read_markdown",
-      success: true,
-      message: "Healthy",
-      details: "Vault readable",
-    });
-    skillCheckCb?.({
-      name: "control_smarthome",
-      success: false,
-      message: "Unreachable",
-      details: "Bridge offline",
-    });
-    allSkillsCompleteCb?.();
-    await nextTick();
-
-    expect(wrapper.find(".skill-test-result.test-ok").text()).toContain("Healthy");
-    expect(wrapper.find(".skill-test-result.test-fail").text()).toContain("Unreachable");
-    expect(wrapper.text()).toContain("Vault readable");
-
-    // Deactivate under KeepAlive -> unregisters callbacks
     show.value = false;
     await nextTick();
-    expect(offSkillCheckResultMock).toHaveBeenCalledTimes(1);
-    expect(offAllSkillsCheckCompleteMock).toHaveBeenCalledTimes(1);
-
     wrapper.unmount();
   });
 });

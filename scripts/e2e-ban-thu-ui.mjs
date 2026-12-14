@@ -259,18 +259,21 @@ export function resolveChromeExecutable(explicitPath = '') {
   return undefined;
 }
 
-function sha256Short(filePath) {
+export function sha256Short(filePath) {
   const hash = crypto.createHash('sha256');
   hash.update(fs.readFileSync(filePath));
   return hash.digest('hex').slice(0, 16);
 }
 
-function buildStaticServer({ distDir, modelPath, clipsDir, stats }) {
+export function buildStaticServer({ distDir, modelPath, clipsDir, stats, extraHandler = null }) {
   const safeDist = path.resolve(distDir);
   const safeClips = clipsDir ? path.resolve(clipsDir) : null;
 
   return http.createServer((req, res) => {
     const reqUrl = (req.url || '/').split('?')[0];
+    if (extraHandler && extraHandler(req, res, reqUrl) === true) {
+      return;
+    }
     if (reqUrl === '/favicon.ico') {
       res.writeHead(204);
       res.end();

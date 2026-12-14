@@ -202,7 +202,7 @@ describe("K32 UI-BUGS regression tests (BL-13, BL-14, BL-15)", () => {
     await nextTick();
 
     const tabBtns = wrapper.findAll(".tab-btn");
-    await tabBtns[0].trigger("click");
+    await tabBtns[1].trigger("click"); // l0 (sau tab Lịch sử)
     await nextTick();
 
     const cards = wrapper.findAll(".l0-message-card");

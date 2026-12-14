@@ -148,20 +148,23 @@ describe("K166 — cupOnboarding.ts nhánh biên (validate IP, mọi nhánh diag
       canProceed: true,
     });
 
-    // Fallback cuối (dòng 217–224): đang chạy nhưng bindAddr ngoài RFC1918/loopback hoặc null
+    // K172 fail-closed: bindAddr ngoài RFC1918 (vd. CGNAT) trả custom_addr + warning; bindAddr=null trả unknown + warning
     const customBind = diagnoseCupNetwork(
       makeCupStatus({ running: true, bindAddr: "100.64.0.2:9443" }),
     );
     expect(customBind).toMatchObject({
-      kind: "private_lan_ready",
-      severity: "ok",
-      canProceed: true,
+      kind: "custom_addr",
+      severity: "warning",
+      canProceed: false,
     });
     expect(customBind.headline).toContain("100.64.0.2:9443");
 
     const nullBind = diagnoseCupNetwork(makeCupStatus({ running: true, bindAddr: null }));
-    expect(nullBind.kind).toBe("private_lan_ready");
-    expect(nullBind.headline).toContain("địa chỉ đã cấu hình");
+    expect(nullBind).toMatchObject({
+      kind: "unknown",
+      severity: "warning",
+      canProceed: false,
+    });
   });
 
   it("computeInitialOnboardingStep chọn đúng bước 1..4 theo trạng thái thực tế", () => {
