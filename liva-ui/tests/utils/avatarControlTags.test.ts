@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { AvatarControlTagStream, stripAvatarControlTags } from '../../src/utils/avatarControlTags';
 
 describe('AvatarControlTagStream', () => {
+  // [K254] Kiểm chứng run đỏ cố ý (pool_2026-12-14d.md#K254 mục 3) — sẽ revert ở commit kế tiếp
+  it('K254 intentional red UI check to prove Windows and all sibling jobs still run', () => {
+    expect('k254-intentional-red').toBe('k254-must-fail-then-revert');
+  });
+
   it('keeps a split action tag out of visible text until the tag is complete', () => {
     const stream = new AvatarControlTagStream();
 
