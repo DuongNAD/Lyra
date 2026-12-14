@@ -236,6 +236,9 @@ const props = withDefaults(
     parallaxConfig?: Partial<CupOffAxisConfig>;
   }>(),
   {
+    // Vue tự ép prop boolean vắng mặt thành `false`. Để `undefined` thì khi `cup-main.ts` mount không
+    // truyền prop, cờ `?fps=1` trên URL mới bật được dòng FPS (đo trên Pi 5 thật 09/12/2026, K74).
+    fpsHud: undefined,
     subtitlesEnabled: null,
     parallaxEnabled: null,
   },
