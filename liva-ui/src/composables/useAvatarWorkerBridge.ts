@@ -62,6 +62,7 @@ export type AvatarWorkerInbound =
       modelPath?: string;
       timeOrigin?: number;
       renderProfile?: AvatarRenderProfileConfig;
+      desktopStateLighting?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -492,6 +493,7 @@ export interface UseAvatarWorkerBridgeOptions {
   workerFactory?: () => Worker;
   forceFallback?: boolean;
   renderProfile?: AvatarRenderProfileConfig;
+  desktopStateLighting?: boolean;
   onReady?: (info: { format: 'vrm' | 'fbx'; hasClips: boolean }) => void;
   onBoundsUpdated?: (bounds: ScreenBoundsRect) => void;
   onFpsMetrics?: (metrics: {
@@ -575,7 +577,11 @@ export function useAvatarWorkerBridge(
       const epoch = fallbackEpoch;
       fallbackLoadPromise = import('./use3DModel')
         .then(({ use3DModel }) => {
-          const model = options.renderProfile ? use3DModel(options.renderProfile) : use3DModel();
+          const model = options.desktopStateLighting
+            ? use3DModel(options.renderProfile, { desktopStateLighting: true })
+            : options.renderProfile
+              ? use3DModel(options.renderProfile)
+              : use3DModel();
           if (epoch !== fallbackEpoch) {
             model.dispose();
             return model;
@@ -1057,6 +1063,7 @@ export function useAvatarWorkerBridge(
           modelPath,
           timeOrigin: typeof performance !== 'undefined' ? performance.timeOrigin : undefined,
           ...(options.renderProfile ? { renderProfile: options.renderProfile } : {}),
+          ...(options.desktopStateLighting ? { desktopStateLighting: true } : {}),
         },
         [offscreen]
       );
