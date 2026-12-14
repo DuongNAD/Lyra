@@ -576,6 +576,14 @@ export function use3DModel(
       ensureContactShadow();
     }
     applyScreenPosition();
+
+    // KA24: Giải phóng ngữ cảnh WebGL trực tiếp trên luồng chính khi trang rời/nạp lại (`pagehide`).
+    if (typeof window !== 'undefined' && !pageHideHandler) {
+      pageHideHandler = () => {
+        dispose();
+      };
+      window.addEventListener('pagehide', pageHideHandler, { capture: true });
+    }
   }
 
   // ═══════════════════════════════════════════
@@ -1025,6 +1033,7 @@ export function use3DModel(
   // ═══════════════════════════════════════════
   let isWindowVisible = true;
   let visibilityHandler: (() => void) | null = null;
+  let pageHideHandler: (() => void) | null = null;
   let lastFrameTime = 0;
 
   function setFrameUpdate(callback: ((delta: number) => void) | null) {
@@ -2117,6 +2126,15 @@ export function use3DModel(
     }
     if (renderer) {
       renderer.dispose();
+      // KA24: Đẩy sạch hàng đợi lệnh glDelete* trước khi ép mất ngữ cảnh WebGL.
+      try {
+        const gl = (
+          renderer as unknown as { getContext?: () => { finish?: () => void } | null }
+        ).getContext?.();
+        gl?.finish?.();
+      } catch {
+        // Bỏ qua nếu ngữ cảnh WebGL đã mất trước đó
+      }
       renderer.forceContextLoss();
       renderer = null;
     }
@@ -2124,6 +2142,10 @@ export function use3DModel(
     if (visibilityHandler && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', visibilityHandler);
       visibilityHandler = null;
+    }
+    if (pageHideHandler && typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', pageHideHandler, { capture: true });
+      pageHideHandler = null;
     }
   }
 
