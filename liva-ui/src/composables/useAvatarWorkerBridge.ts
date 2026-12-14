@@ -66,6 +66,7 @@ export type AvatarWorkerInbound =
       timeOrigin?: number;
       renderProfile?: AvatarRenderProfileConfig;
       desktopStateLighting?: boolean;
+      speechGesturesEnabled?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -95,6 +96,8 @@ export type AvatarWorkerInbound =
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_SPEAKING'; active: boolean }
+  | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number }
+  | { type: 'SET_SPEECH_GESTURES_ENABLED'; enabled: boolean }
   | { type: 'NOTIFY_USER_SPEECH_PAUSE'; pauseDurationMs?: number }
   | { type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY'; pauseDurationMs?: number }
   | { type: 'NOTIFY_TURN_YIELD' }
@@ -502,6 +505,7 @@ export interface UseAvatarWorkerBridgeOptions {
   forceFallback?: boolean;
   renderProfile?: AvatarRenderProfileConfig;
   desktopStateLighting?: boolean;
+  speechGesturesEnabled?: boolean;
   onReady?: (info: { format: 'vrm' | 'fbx'; hasClips: boolean }) => void;
   onBoundsUpdated?: (bounds: ScreenBoundsRect) => void;
   onFpsMetrics?: (metrics: {
@@ -538,6 +542,8 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   // Lifecycle & High-Resolution Clock Sync APIs
   setListening: (active: boolean) => void;
   setSpeaking: (active: boolean) => void;
+  setSpeechText: (text: string, durationMs?: number) => void;
+  setSpeechGesturesEnabled: (enabled: boolean) => void;
   initBridge: (canvasEl?: HTMLCanvasElement | null, width?: number, height?: number) => boolean;
   syncClock: (clockOffset: number) => void;
   scheduleChunk: (startTimeSec: number, durationSec: number) => void;
@@ -596,8 +602,17 @@ export function useAvatarWorkerBridge(
       const epoch = fallbackEpoch;
       fallbackLoadPromise = import('./use3DModel')
         .then(({ use3DModel }) => {
-          const model = options.desktopStateLighting
-            ? use3DModel(options.renderProfile, { desktopStateLighting: true })
+          const fallbackOpts =
+            options.desktopStateLighting || options.speechGesturesEnabled !== undefined
+              ? {
+                  ...(options.desktopStateLighting ? { desktopStateLighting: true } : {}),
+                  ...(options.speechGesturesEnabled !== undefined
+                    ? { speechGesturesEnabled: options.speechGesturesEnabled }
+                    : {}),
+                }
+              : undefined;
+          const model = fallbackOpts
+            ? use3DModel(options.renderProfile, fallbackOpts)
             : options.renderProfile
               ? use3DModel(options.renderProfile)
               : use3DModel();
@@ -1099,6 +1114,9 @@ export function useAvatarWorkerBridge(
           timeOrigin: typeof performance !== 'undefined' ? performance.timeOrigin : undefined,
           ...(options.renderProfile ? { renderProfile: options.renderProfile } : {}),
           ...(options.desktopStateLighting ? { desktopStateLighting: true } : {}),
+          ...(options.speechGesturesEnabled !== undefined
+            ? { speechGesturesEnabled: options.speechGesturesEnabled }
+            : {}),
         },
         [offscreen]
       );
@@ -1628,6 +1646,25 @@ export function useAvatarWorkerBridge(
 
   function setVisemeTimeline(turnEpoch: number, cues: VisemeCue[]): void {
     postToWorker({ type: 'SET_VISEME_TIMELINE', turnEpoch, cues });
+    if (!isWorkerActive.value && fallbackModel) {
+      fallbackModel.setVisemeTimeline?.(turnEpoch, cues);
+    }
+  }
+
+  function setSpeechText(text: string, durationMs?: number): void {
+    if (isWorkerActive.value) {
+      postToWorker({ type: 'SET_SPEECH_TEXT', text, durationMs });
+    } else if (fallbackModel) {
+      fallbackModel.setSpeechText?.(text, durationMs);
+    }
+  }
+
+  function setSpeechGesturesEnabled(enabled: boolean): void {
+    if (isWorkerActive.value) {
+      postToWorker({ type: 'SET_SPEECH_GESTURES_ENABLED', enabled });
+    } else if (fallbackModel) {
+      fallbackModel.setSpeechGesturesEnabled?.(enabled);
+    }
   }
 
   function sendAudioRms(bands: Float32Array): void {
@@ -1805,6 +1842,8 @@ export function useAvatarWorkerBridge(
     setThinking,
     setListening,
     setSpeaking,
+    setSpeechText,
+    setSpeechGesturesEnabled,
     notifyUserSpeechPause,
     notifySpeechSegmentBoundary,
     notifyTurnYield,

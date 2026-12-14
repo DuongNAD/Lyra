@@ -112,6 +112,12 @@ import {
   type IdleLifeBoneName,
 } from '../utils/avatarIdleLifeLayer';
 import {
+  createAvatarSpeechGestureLayer,
+  resolveSpeechGesturesEnabled,
+  SPEECH_GESTURE_BONES,
+  type SpeechGestureBoneName,
+} from '../utils/avatarSpeechGestureLayer';
+import {
   createConversationalBehaviorController,
   type ConversationalBehaviorSample,
   type ConversationalBehaviorSnapshot,
@@ -139,6 +145,7 @@ export type AvatarWorkerInbound =
       timeOrigin?: number;
       renderProfile?: AvatarRenderProfileConfig;
       desktopStateLighting?: boolean;
+      speechGesturesEnabled?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -173,6 +180,8 @@ export type AvatarWorkerInbound =
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_SPEAKING'; active: boolean }
+  | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number }
+  | { type: 'SET_SPEECH_GESTURES_ENABLED'; enabled: boolean }
   | { type: 'NOTIFY_USER_SPEECH_PAUSE'; pauseDurationMs?: number }
   | { type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY'; pauseDurationMs?: number }
   | { type: 'NOTIFY_TURN_YIELD' }
@@ -661,9 +670,10 @@ let targetPitch = 0;
 let hasExternalLookAtTarget = false;
 let faceTrackingActive = false;
 
-// Idle & Personality (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + K241 hành vi hội thoại)
+// Idle & Personality (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + KA18 cử chỉ khi nói + K241 hành vi hội thoại)
 const aliveLayer = createAvatarAliveLayer();
 const idleLifeLayer = createAvatarIdleLifeLayer();
+const speechGestureLayer = createAvatarSpeechGestureLayer();
 const conversationalBehavior = createConversationalBehaviorController();
 let lastBehaviorSample: ConversationalBehaviorSample | null = null;
 let lastThinkingPoseActive = false;
@@ -782,7 +792,7 @@ function updateLocomotionUpperBody(vrmInstance: VRM) {
 
 function applyAliveBoneOffset(
   vrmInstance: VRM,
-  boneName: IdleLifeBoneName,
+  boneName: IdleLifeBoneName | SpeechGestureBoneName,
   offset: readonly [number, number, number] | undefined,
   scale: number
 ) {
@@ -917,7 +927,22 @@ function updateIdle(delta: number) {
     animation.playGesture(lifeSample.triggeredFidget);
   }
 
-  // 6. K241 (KA5 Bước 2): Hành vi hội thoại bám lượt lời & che độ trễ (mắt 60% / đầu 40%, clip nghĩ >= 2 s, chớp qua K212)
+  // 6. KA18: Cử chỉ tay & vai theo nhịp lời nói (cộng lên KA6, tự tắt trên hồ sơ Pi/clip toàn thân/dangle)
+  const speechSample = speechGestureLayer.update(safeDelta, {
+    isSpeaking: speakingWeight > 0.01 || isAudioActive || proceduralLipSyncActive,
+    isTalkClipActive: speakingWeight > 0.01,
+    isDangling: dangleActive || currentState === 'dangle',
+    isLocomotion:
+      currentState === 'walk' || currentState === 'run' || currentState === 'jump',
+    activeGestureKey: activeGesture,
+    isInspecting: workerInspecting,
+    maskedBones: aliveLayer.getMaskedBones(),
+  });
+  for (const bone of SPEECH_GESTURE_BONES) {
+    applyAliveBoneOffset(vrm, bone, speechSample.boneOffsets[bone], aliveScale);
+  }
+
+  // 7. K241 (KA5 Bước 2): Hành vi hội thoại bám lượt lời & che độ trễ (mắt 60% / đầu 40%, clip nghĩ >= 2 s, chớp qua K212)
   const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
   const gestureOwnsLookAt = Boolean(animation.isGestureActive?.() && clipAux?.clipOwnsLookAt);
   const headForAngle = vrm.humanoid?.getNormalizedBoneNode('head');
@@ -1552,6 +1577,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         animation.setArmRestPose?.(computeAvatarArmRestPose(loadedVRM));
         aliveLayer.reset();
         idleLifeLayer.reset();
+        speechGestureLayer.reset();
         conversationalBehavior.reset();
         lastBehaviorSample = null;
         lastThinkingPoseActive = false;
@@ -1632,6 +1658,7 @@ function disposeAll() {
   emotionLayer.reset();
   aliveLayer.reset();
   idleLifeLayer.reset();
+  speechGestureLayer.reset();
   conversationalBehavior.reset();
   lastBehaviorSample = null;
   lastThinkingPoseActive = false;
@@ -1703,7 +1730,16 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'INIT': {
       try {
         isDisposed = false;
-        const { canvas, width, height, dpr, modelPath, renderProfile, desktopStateLighting } = msg;
+        const {
+          canvas,
+          width,
+          height,
+          dpr,
+          modelPath,
+          renderProfile,
+          desktopStateLighting,
+          speechGesturesEnabled,
+        } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
         stateLightController.setEnabled(
           resolveDesktopStateLightingEnabled({
@@ -1711,6 +1747,13 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
             explicit: desktopStateLighting === true,
           }),
           avatarLights
+        );
+        speechGestureLayer.setEnabled(
+          resolveSpeechGesturesEnabled({
+            profile: activeRenderProfile.profile,
+            explicit: speechGesturesEnabled,
+            search: '',
+          })
         );
         viewportWidth = width;
         viewportHeight = height;
@@ -2013,10 +2056,21 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_SPEAKING': {
       conversationalBehavior.setSpeaking(msg.active);
       animation.setSpeaking?.(msg.active);
+      speechGestureLayer.notifySpeakingState(msg.active);
       if (msg.active) {
         hasExternalLookAtTarget = false;
         idleLifeLayer.notifyActivity();
       }
+      break;
+    }
+
+    case 'SET_SPEECH_TEXT': {
+      speechGestureLayer.notifySpeechText(msg.text, msg.durationMs);
+      break;
+    }
+
+    case 'SET_SPEECH_GESTURES_ENABLED': {
+      speechGestureLayer.setEnabled(msg.enabled);
       break;
     }
 
@@ -2197,6 +2251,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'ON_BARGE_IN': {
       proceduralLipSyncActive = false;
       timelineQueue.reset();
+      speechGestureLayer.flush();
       hasIncomingRms = false;
       isAudioActive = false;
       smoothedBandRMS.fill(0);
@@ -2254,14 +2309,21 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_VISEME_TIMELINE': {
       timelineQueue.setPending(msg.cues);
+      speechGestureLayer.notifyVisemeTimeline(msg.cues);
       break;
     }
 
     case 'AUDIO_RMS': {
       hasIncomingRms = true;
+      let peakRms = 0;
       for (let i = 0; i < 5 && i < msg.bands.length; i++) {
         const raw = msg.bands[i];
-        smoothedBandRMS[i] = Number.isFinite(raw) ? Math.max(0, Math.min(raw, 1.0)) : 0;
+        const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(raw, 1.0)) : 0;
+        smoothedBandRMS[i] = clamped;
+        if (clamped > peakRms) peakRms = clamped;
+      }
+      if (peakRms > 0) {
+        speechGestureLayer.notifyAudioEnergy(peakRms);
       }
       break;
     }
@@ -2269,6 +2331,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'STOP_AUDIO_LIP_SYNC': {
       hasIncomingRms = false;
       smoothedBandRMS.fill(0);
+      speechGestureLayer.notifySpeakingState(false);
       if (!proceduralLipSyncActive) {
         isAudioActive = false;
         resetLipSyncWeights();
@@ -2284,6 +2347,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'FLUSH': {
       // FLUSH chỉ xoá hàng đợi viseme và đưa 5 band khẩu hình về 0 — KHÔNG kích giật mình barge-in.
       timelineQueue.reset();
+      speechGestureLayer.flush();
       hasIncomingRms = false;
       smoothedBandRMS.fill(0);
       if (!proceduralLipSyncActive) {
