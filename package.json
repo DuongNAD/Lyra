@@ -67,6 +67,8 @@
     "test:cup-demo": "node --test scripts/cup-demo.test.mjs",
     "cup:pair": "node scripts/cup-pair.mjs",
     "test:cup-pair": "node --test scripts/cup-pair.test.mjs",
+    "avatar:qa:visual": "node scripts/avatar-visual-qa.mjs",
+    "test:avatar-visual-qa": "node --test scripts/avatar-visual-qa.test.mjs",
     "avatar:sheet": "node scripts/avatar-standard-sheet.mjs",
     "test:avatar-sheet": "node --test scripts/avatar-standard-sheet.test.mjs",
     "test:conflict-markers": "node --test scripts/conflict-markers.test.mjs",
