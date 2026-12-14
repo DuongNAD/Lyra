@@ -70,7 +70,9 @@
     "avatar:sheet": "node scripts/avatar-standard-sheet.mjs",
     "test:avatar-sheet": "node --test scripts/avatar-standard-sheet.test.mjs",
     "test:conflict-markers": "node --test scripts/conflict-markers.test.mjs",
-    "avatar:qa": "node scripts/avatar-qa.mjs"
+    "avatar:qa": "node scripts/avatar-qa.mjs",
+    "pi:bench": "node scripts/pi-bench-matrix.mjs",
+    "test:pi-bench-matrix": "node --test scripts/pi-bench-matrix.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
