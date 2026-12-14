@@ -81,6 +81,13 @@ import {
   smootherstep,
   type ContactMaskPreset,
 } from '../utils/avatarMotionSoftener';
+import {
+  createAvatarIdleLifeLayer,
+  IDLE_LIFE_BONES,
+  KA6_IDLE_FIDGET_POOL,
+  resolveIdleLifeContactPreset,
+  type IdleLifeBoneName,
+} from '../utils/avatarIdleLifeLayer';
 
 /**
  * Khoảng cách khung hình tối thiểu khi ECO Mode bật, tính bằng mili-giây.
@@ -375,9 +382,10 @@ export function use3DModel(
   let facingTarget = 0;
   let facingCurrent = 0;
 
-  // Trạng thái bị xách gáy (scruff grab dangle)
+  // Trạng thái bị xách gáy (scruff grab dangle) và chế độ soi
   let dangleActive = false;
   let dangleVelocityX = 0;
+  let inspecting = false;
 
   // Tư thế thân thể (đi/chạy/nhảy/vẫy) — xem useAvatarAnimation.ts
   const animation: AvatarAnimationApi = useAvatarAnimation();
@@ -432,8 +440,9 @@ export function use3DModel(
   const emotionLayer = new EmotionLayer();
   const TRIGGER_MOTION_HOLD_S = 0.6;
 
-  // Idle animation state (K210 lớp "sống" cộng thêm)
+  // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp)
   const aliveLayer = createAvatarAliveLayer();
+  const idleLifeLayer = createAvatarIdleLifeLayer();
   const blinkTracker = createBlinkReopenTracker();
   const loadedClipSet = new Set<AvatarClipState>();
   let aliveElapsed = 0;
@@ -708,6 +717,7 @@ export function use3DModel(
   function disposePreviousModel() {
     emotionLayer.reset();
     aliveLayer.reset();
+    idleLifeLayer.reset();
     aliveElapsed = 0;
     manualContactPreset = 'none';
     animation.setArmRestPose?.(null);
@@ -845,6 +855,7 @@ export function use3DModel(
           currentModelFormat.value = 'vrm';
           animation.setArmRestPose?.(computeAvatarArmRestPose(loadedVRM));
           aliveLayer.reset();
+          idleLifeLayer.reset();
           aliveElapsed = 0;
           applyLightRig(lightRigForModel(gltf.scene));
           applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeProfile);
@@ -1262,11 +1273,11 @@ export function use3DModel(
   }
 
   // ═══════════════════════════════════════════
-  //  Procedural Idle — K210 Alive Layer (Breathing + OpenSimplex Sway + Contact Mask)
+  //  Procedural Idle — K210 Alive Layer + KA6 Posture Shift & Non-Repeating Fidgets
   // ═══════════════════════════════════════════
   function applyAliveBoneOffset(
     vrmInstance: VRM,
-    boneName: (typeof UPPER_BODY_BONES)[number],
+    boneName: IdleLifeBoneName,
     offset: readonly [number, number, number] | undefined,
     scale: number
   ) {
@@ -1293,22 +1304,70 @@ export function use3DModel(
       Number.isFinite(rawThinkingWeight) && rawThinkingWeight > 0
         ? Math.min(1, rawThinkingWeight)
         : 0;
+    const rawListeningWeight =
+      typeof animation.getListeningWeight === 'function'
+        ? animation.getListeningWeight()
+        : (animation.listeningWeight ?? 0);
+    const listeningWeight =
+      Number.isFinite(rawListeningWeight) && rawListeningWeight > 0
+        ? Math.min(1, rawListeningWeight)
+        : 0;
 
-    // K210: đồng bộ mặt nạ xương tiếp xúc trước khi cập nhật lớp "sống" để không làm trượt điểm chạm
-    const contactPreset: ContactMaskPreset = thinkingWeight > 0 ? 'chin' : manualContactPreset;
-    aliveLayer.setContactPreset(contactPreset);
-    const aliveSample = aliveLayer.update(safeDelta, { suppressBlink: true });
-
+    const activeGesture = animation.getActiveGesture?.() ?? null;
+    const isGesturePlaying = Boolean(animation.isGestureActive?.());
     const currentState = animation.getState();
     const isLocomotionOrDangle =
       dangleActive ||
       currentState === 'walk' ||
       currentState === 'run' ||
+      currentState === 'jump' ||
       currentState === 'dangle';
+    // Chỉ tính là đang phát clip khi có cử chỉ/thinking/listening/di chuyển/soi — không tính clip nền `idle.fbx`
+    const isClipPlaying =
+      isGesturePlaying ||
+      thinkingWeight > 0.01 ||
+      listeningWeight > 0.01 ||
+      isLocomotionOrDangle ||
+      inspecting;
+    const isCalmIdle =
+      !isLocomotionOrDangle &&
+      !isGesturePlaying &&
+      thinkingWeight <= 0.01 &&
+      listeningWeight <= 0.01 &&
+      !inspecting &&
+      !lipSyncActive &&
+      !audioAnalyserActive &&
+      !faceTrackingActive &&
+      !emotionLayer.isActive() &&
+      bargeInTimer <= 0;
 
-    // 1. Nhịp thở ngực 1° / ~4 s (chest 65% + upperChest 35% + vai ±18%), tự tắt trên xương tiếp xúc
+    // K210 + KA6: đồng bộ mặt nạ xương tiếp xúc trước khi cập nhật lớp "sống" & đổi tư thế
+    const contactPreset: ContactMaskPreset = resolveIdleLifeContactPreset(
+      thinkingWeight,
+      activeGesture,
+      manualContactPreset
+    );
+    aliveLayer.setContactPreset(contactPreset);
+    const aliveSample = aliveLayer.update(safeDelta, { suppressBlink: true });
+
+    const hasAnimationClip = (key: AvatarClipState): boolean =>
+      typeof animation.hasClip === 'function' && animation.hasClip(key);
+    const availableFidgets = KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) =>
+      hasAnimationClip(key)
+    );
+    const lifeSample = idleLifeLayer.update(safeDelta, {
+      isCalmIdle,
+      isClipPlaying,
+      isHeadDrivenByClip: faceTrackingActive || isHeadDrivenByClip(),
+      maskedBones: aliveLayer.getMaskedBones(),
+      availableFidgets,
+      breathPhase01: aliveSample.breathPhase,
+    });
+
+    // 1. Nhịp thở ngực 1° / ~4 s cộng thêm lên cả clip đang phát (dịu theo breathScale, tự tắt trên xương tiếp xúc)
+    const effectiveBreathScale = aliveScale * lifeSample.breathScale;
     for (const bone of ALIVE_BREATH_BONES) {
-      applyAliveBoneOffset(currentVrm, bone, aliveSample.boneOffsets[bone], aliveScale);
+      applyAliveBoneOffset(currentVrm, bone, aliveSample.boneOffsets[bone], effectiveBreathScale);
     }
 
     // 2. Lắc lư nhẹ cột sống khi đứng yên (không đè lên xoay/nghiêng lúc đi, chạy hoặc bị xách)
@@ -1330,6 +1389,22 @@ export function use3DModel(
           head.rotation.y += -0.03 * thinkingWeight; // Xoay nhẹ góc tò mò
         }
       }
+    }
+
+    // 4. KA6: Đổi tư thế đứng rời rạc (tương quan dọc chuỗi + dịch ngang hông) & bù phản ngược cổ
+    for (const bone of IDLE_LIFE_BONES) {
+      applyAliveBoneOffset(currentVrm, bone, lifeSample.boneOffsets[bone], aliveScale);
+    }
+    if (!isLocomotionOrDangle && Math.abs(lifeSample.hipsOffsetX) > 1e-8) {
+      const hipsNode = currentVrm.humanoid?.getNormalizedBoneNode('hips');
+      if (hipsNode?.position) {
+        hipsNode.position.x += lifeSample.hipsOffsetX * aliveScale;
+      }
+    }
+
+    // 5. KA6: Cử động vặt không lặp từ bộ clip K207/K217 (chỉ khi rảnh hoàn toàn)
+    if (lifeSample.triggeredFidget && hasAnimationClip(lifeSample.triggeredFidget)) {
+      animation.playGesture(lifeSample.triggeredFidget);
     }
   }
 
@@ -1961,6 +2036,7 @@ export function use3DModel(
     }
     emotionLayer.reset();
     aliveLayer.reset();
+    idleLifeLayer.reset();
     aliveElapsed = 0;
     manualContactPreset = 'none';
     animation.setArmRestPose?.(null);
@@ -2000,6 +2076,9 @@ export function use3DModel(
   function setLocomotionState(state: LocomotionState, motionWeight = state === 'idle' ? 0 : 1) {
     animation.setMotionWeight(motionWeight);
     animation.setState(state);
+    if (state !== 'idle') {
+      idleLifeLayer.notifyActivity();
+    }
   }
 
   function stepLocomotion(
@@ -2039,6 +2118,9 @@ export function use3DModel(
 
   function setThinking(active: boolean) {
     animation.setThinking(active);
+    if (active) {
+      idleLifeLayer.notifyActivity();
+    }
     if (active && !faceTrackingActive) {
       // Pre-TTFT Anticipation: Hướng tầm mắt về phía người dùng/camera ngay lập tức
       updateLookAt(0, 4);
@@ -2062,10 +2144,20 @@ export function use3DModel(
     setLocomotionState,
     stepLocomotion,
     setDangleState,
-    playGesture: animation.playGesture,
-    setInspecting: animation.setInspecting,
+    playGesture: (name: GestureName) => {
+      idleLifeLayer.notifyActivity();
+      animation.playGesture(name);
+    },
+    setInspecting: (active: boolean) => {
+      inspecting = active;
+      if (active) idleLifeLayer.notifyActivity();
+      animation.setInspecting(active);
+    },
     setThinking,
-    setListening: (active: boolean) => animation.setListening?.(active),
+    setListening: (active: boolean) => {
+      if (active) idleLifeLayer.notifyActivity();
+      animation.setListening?.(active);
+    },
     setAliveContactPreset: (preset: ContactMaskPreset) => {
       manualContactPreset = preset;
       aliveLayer.setContactPreset(preset);

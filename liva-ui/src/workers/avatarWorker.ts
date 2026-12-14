@@ -87,6 +87,13 @@ import {
   smootherstep,
   type ContactMaskPreset,
 } from '../utils/avatarMotionSoftener';
+import {
+  createAvatarIdleLifeLayer,
+  IDLE_LIFE_BONES,
+  KA6_IDLE_FIDGET_POOL,
+  resolveIdleLifeContactPreset,
+  type IdleLifeBoneName,
+} from '../utils/avatarIdleLifeLayer';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Types & Message Protocol
@@ -558,8 +565,9 @@ let targetYaw = 0;
 let targetPitch = 0;
 let faceTrackingActive = false;
 
-// Idle & Personality (K210 lớp "sống" cộng thêm)
+// Idle & Personality (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp)
 const aliveLayer = createAvatarAliveLayer();
+const idleLifeLayer = createAvatarIdleLifeLayer();
 let aliveElapsed = 0;
 let manualContactPreset: ContactMaskPreset = 'none';
 const ALIVE_FADE_IN_S = 0.25;
@@ -671,7 +679,7 @@ function updateLocomotionUpperBody(vrmInstance: VRM) {
 
 function applyAliveBoneOffset(
   vrmInstance: VRM,
-  boneName: (typeof UPPER_BODY_BONES)[number],
+  boneName: IdleLifeBoneName,
   offset: readonly [number, number, number] | undefined,
   scale: number
 ) {
@@ -695,19 +703,71 @@ function updateIdle(delta: number) {
     Number.isFinite(rawThinkingWeight) && rawThinkingWeight > 0
       ? Math.min(1, rawThinkingWeight)
       : 0;
+  const rawListeningWeight =
+    typeof animation.getListeningWeight === 'function' ? animation.getListeningWeight() : 0;
+  const listeningWeight =
+    Number.isFinite(rawListeningWeight) && rawListeningWeight > 0
+      ? Math.min(1, rawListeningWeight)
+      : 0;
 
-  // K210: đồng bộ mặt nạ xương tiếp xúc trước khi cập nhật lớp "sống" để không làm trượt điểm chạm
-  const contactPreset: ContactMaskPreset = thinkingWeight > 0 ? 'chin' : manualContactPreset;
+  const activeGesture = animation.getActiveGesture?.() ?? null;
+  const isGesturePlaying = Boolean(animation.isGestureActive?.());
+  const currentState = animation.getState();
+  const isLocomotionOrDangle =
+    dangleActive ||
+    currentState === 'walk' ||
+    currentState === 'run' ||
+    currentState === 'jump' ||
+    currentState === 'dangle';
+  // Chỉ tính là đang phát clip khi có cử chỉ/thinking/listening/di chuyển/soi — không tính clip nền `idle.fbx`
+  const isClipPlaying =
+    isGesturePlaying ||
+    thinkingWeight > 0.01 ||
+    listeningWeight > 0.01 ||
+    isLocomotionOrDangle ||
+    workerInspecting;
+  const isCalmIdle =
+    !isLocomotionOrDangle &&
+    !isGesturePlaying &&
+    thinkingWeight <= 0.01 &&
+    listeningWeight <= 0.01 &&
+    !workerInspecting &&
+    !isAudioActive &&
+    !proceduralLipSyncActive &&
+    !faceTrackingActive &&
+    !emotionLayer.isActive() &&
+    bargeInTimer <= 0 &&
+    isWindowVisible &&
+    demoteLevel !== 'freeze' &&
+    demoteLevel !== 'preempted';
+
+  // K210 + KA6: đồng bộ mặt nạ xương tiếp xúc trước khi cập nhật lớp "sống" & đổi tư thế
+  const contactPreset: ContactMaskPreset = resolveIdleLifeContactPreset(
+    thinkingWeight,
+    activeGesture,
+    manualContactPreset
+  );
   aliveLayer.setContactPreset(contactPreset);
   const aliveSample = aliveLayer.update(safeDelta, { suppressBlink: true });
 
-  const currentState = animation.getState();
-  const isLocomotionOrDangle =
-    dangleActive || currentState === 'walk' || currentState === 'run' || currentState === 'dangle';
+  const hasAnimationClip = (key: AvatarClipState): boolean =>
+    typeof animation.hasClip === 'function' && animation.hasClip(key);
+  const availableFidgets = KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) =>
+    hasAnimationClip(key)
+  );
+  const lifeSample = idleLifeLayer.update(safeDelta, {
+    isCalmIdle,
+    isClipPlaying,
+    isHeadDrivenByClip: faceTrackingActive || isHeadDrivenByClip(),
+    maskedBones: aliveLayer.getMaskedBones(),
+    availableFidgets,
+    breathPhase01: aliveSample.breathPhase,
+  });
 
-  // 1. Nhịp thở ngực 1° / ~4 s (chest 65% + upperChest 35% + vai ±18%), tự tắt trên xương tiếp xúc
+  // 1. Nhịp thở ngực 1° / ~4 s cộng thêm lên cả clip đang phát (dịu theo breathScale, tự tắt trên xương tiếp xúc)
+  const effectiveBreathScale = aliveScale * lifeSample.breathScale;
   for (const bone of ALIVE_BREATH_BONES) {
-    applyAliveBoneOffset(vrm, bone, aliveSample.boneOffsets[bone], aliveScale);
+    applyAliveBoneOffset(vrm, bone, aliveSample.boneOffsets[bone], effectiveBreathScale);
   }
 
   // 2. Lắc lư nhẹ cột sống khi đứng yên (không đè lên xoay/nghiêng lúc đi, chạy hoặc bị xách)
@@ -728,6 +788,22 @@ function updateIdle(delta: number) {
         head.rotation.y += -0.03 * thinkingWeight;
       }
     }
+  }
+
+  // 4. KA6: Đổi tư thế đứng rời rạc (tương quan dọc chuỗi + dịch ngang hông) & bù phản ngược cổ
+  for (const bone of IDLE_LIFE_BONES) {
+    applyAliveBoneOffset(vrm, bone, lifeSample.boneOffsets[bone], aliveScale);
+  }
+  if (!isLocomotionOrDangle && Math.abs(lifeSample.hipsOffsetX) > 1e-8) {
+    const hipsNode = vrm.humanoid?.getNormalizedBoneNode('hips');
+    if (hipsNode?.position) {
+      hipsNode.position.x += lifeSample.hipsOffsetX * aliveScale;
+    }
+  }
+
+  // 5. KA6: Cử động vặt không lặp từ bộ clip K207/K217 (chỉ khi rảnh hoàn toàn)
+  if (lifeSample.triggeredFidget && hasAnimationClip(lifeSample.triggeredFidget)) {
+    animation.playGesture(lifeSample.triggeredFidget);
   }
 }
 
@@ -1082,6 +1158,7 @@ function renderLoop(now: number) {
     animation.getMotionWeight() <= 0.01 &&
     (typeof animation.getThinkingWeight !== 'function' || animation.getThinkingWeight() <= 0.01) &&
     (typeof animation.getListeningWeight !== 'function' || animation.getListeningWeight() <= 0.01) &&
+    !(animation.isGestureActive?.()) &&
     !isHeadDrivenByClip() &&
     facingCurrent === facingTarget;
 
@@ -1295,6 +1372,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         vrm = loadedVRM;
         animation.setArmRestPose?.(computeAvatarArmRestPose(loadedVRM));
         aliveLayer.reset();
+        idleLifeLayer.reset();
         aliveElapsed = 0;
         applyLightRig(lightRigForModel(gltf.scene));
         applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeRenderProfile);
@@ -1366,6 +1444,7 @@ function disposeAll() {
   }
   emotionLayer.reset();
   aliveLayer.reset();
+  idleLifeLayer.reset();
   aliveElapsed = 0;
   manualContactPreset = 'none';
   animation.setArmRestPose?.(null);
@@ -1572,6 +1651,9 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_LOCOMOTION': {
       animation.setState(msg.state);
+      if (msg.state !== 'idle') {
+        idleLifeLayer.notifyActivity();
+      }
       if (typeof msg.motionWeight === 'number') {
         animation.setMotionWeight(msg.motionWeight);
       }
@@ -1692,6 +1774,9 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_THINKING': {
       animation.setThinking(msg.active);
+      if (msg.active) {
+        idleLifeLayer.notifyActivity();
+      }
       if (msg.active && !faceTrackingActive) {
         targetYaw = 0;
         targetPitch = 4;
@@ -1701,6 +1786,9 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_LISTENING': {
       animation.setListening?.(msg.active);
+      if (msg.active) {
+        idleLifeLayer.notifyActivity();
+      }
       break;
     }
 
@@ -1711,6 +1799,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     }
 
     case 'PLAY_GESTURE': {
+      idleLifeLayer.notifyActivity();
       animation.playGesture(msg.name);
       break;
     }
