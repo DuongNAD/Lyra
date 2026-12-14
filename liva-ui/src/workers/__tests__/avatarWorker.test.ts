@@ -501,8 +501,28 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: false });
     expect(latestVrm?.expressionManager.values.surprised).toBe(0);
 
+    mockAnimApi.setThinking.mockClear();
     await dispatchWorkerMessage({ type: 'SET_THINKING', active: true });
+    // K241: < 2.0 s chưa kích ngay clip thinking (đang ở tầng 1 ack)
+    expect(mockAnimApi.setThinking).not.toHaveBeenCalledWith(true);
+    // Đẩy qua 2,0 s (renderLoop kẹp delta <= 0,1 s -> 22 khung = 2,2 s) để kích hoạt clip tư thế nghĩ
+    mockDeltaQueue = [0.1];
+    for (let step = 0; step < 22; step++) {
+      const cb = rafQueue.shift();
+      if (!cb) break;
+      nowMs += 100;
+      cb(nowMs);
+    }
     expect(mockAnimApi.setThinking).toHaveBeenCalledWith(true);
+    await dispatchWorkerMessage({ type: 'SET_THINKING', active: false });
+    expect(mockAnimApi.setThinking).toHaveBeenCalledWith(false);
+    await dispatchWorkerMessage({ type: 'SET_LISTENING', active: true });
+    await dispatchWorkerMessage({ type: 'NOTIFY_USER_SPEECH_PAUSE', pauseDurationMs: 200 });
+    await dispatchWorkerMessage({ type: 'SET_LISTENING', active: false });
+    await dispatchWorkerMessage({ type: 'SET_SPEAKING', active: true });
+    await dispatchWorkerMessage({ type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY', pauseDurationMs: 220 });
+    await dispatchWorkerMessage({ type: 'NOTIFY_TURN_YIELD' });
+    await dispatchWorkerMessage({ type: 'SET_SPEAKING', active: false });
     await dispatchWorkerMessage({ type: 'PLAY_GESTURE', name: 'wave' });
     expect(mockAnimApi.playGesture).toHaveBeenCalledWith('wave');
     await dispatchWorkerMessage({ type: 'SET_INSPECTING', active: true });

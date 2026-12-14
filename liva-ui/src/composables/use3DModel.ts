@@ -102,6 +102,11 @@ import {
   resolveIdleLifeContactPreset,
   type IdleLifeBoneName,
 } from '../utils/avatarIdleLifeLayer';
+import {
+  createConversationalBehaviorController,
+  type ConversationalBehaviorSample,
+  type ConversationalBehaviorSnapshot,
+} from '../utils/conversationalBehavior';
 
 /**
  * Khoảng cách khung hình tối thiểu khi ECO Mode bật, tính bằng mili-giây.
@@ -136,6 +141,10 @@ export interface Use3DModelReturn {
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
   setSpeaking?: (active: boolean) => void;
+  notifyUserSpeechPause?: (pauseDurationMs?: number) => void;
+  notifySpeechSegmentBoundary?: (pauseDurationMs?: number) => void;
+  notifyTurnYield?: () => void;
+  getConversationalSnapshot?: () => ConversationalBehaviorSnapshot | null;
   setAliveContactPreset?: (preset: ContactMaskPreset) => void;
   isHeadDrivenByClip?: () => boolean;
   getLightRig?: () => AvatarLightRig;
@@ -464,9 +473,13 @@ export function use3DModel(
   const emotionLayer = new EmotionLayer();
   const TRIGGER_MOTION_HOLD_S = 0.6;
 
-  // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp)
+  // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + K241 hành vi hội thoại)
   const aliveLayer = createAvatarAliveLayer();
   const idleLifeLayer = createAvatarIdleLifeLayer();
+  const conversationalBehavior = createConversationalBehaviorController();
+  let lastBehaviorSample: ConversationalBehaviorSample | null = null;
+  let lastThinkingPoseActive = false;
+  let hasExternalLookAtTarget = false;
   const blinkTracker = createBlinkReopenTracker();
   const loadedClipSet = new Set<AvatarClipState>();
   let aliveElapsed = 0;
@@ -770,6 +783,10 @@ export function use3DModel(
     emotionLayer.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
+    conversationalBehavior.reset();
+    lastBehaviorSample = null;
+    lastThinkingPoseActive = false;
+    hasExternalLookAtTarget = false;
     aliveElapsed = 0;
     manualContactPreset = 'none';
     animation.setArmRestPose?.(null);
@@ -1480,6 +1497,51 @@ export function use3DModel(
     if (lifeSample.triggeredFidget && hasAnimationClip(lifeSample.triggeredFidget)) {
       animation.playGesture(lifeSample.triggeredFidget);
     }
+
+    // 6. K241 (KA5 Bước 2): Hành vi hội thoại bám lượt lời & che độ trễ (mắt 60% / đầu 40%, clip nghĩ >= 2 s, chớp qua K212)
+    const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
+    const gestureOwnsLookAt = Boolean(animation.isGestureActive?.() && clipAux?.clipOwnsLookAt);
+    const headForAngle = currentVrm.humanoid?.getNormalizedBoneNode('head');
+    const clipHeadAngleDeg = headForAngle
+      ? (Math.hypot(headForAngle.rotation.x, headForAngle.rotation.y) * 180) / Math.PI
+      : 0;
+    const behaviorSample = conversationalBehavior.update(safeDelta, {
+      clipOwnsHeadOrLookAt: faceTrackingActive || gestureOwnsLookAt,
+      clipHeadAngleDeg,
+      hasEyeGaze: Boolean(currentVrm.lookAt?.applier),
+    });
+    lastBehaviorSample = behaviorSample;
+
+    if (behaviorSample.thinkingPoseActive !== lastThinkingPoseActive) {
+      lastThinkingPoseActive = behaviorSample.thinkingPoseActive;
+      animation.setThinking(behaviorSample.thinkingPoseActive);
+    }
+    if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
+      animation.playGesture('nod_small');
+    } else if (behaviorSample.triggeredClip === 'think_curious' && hasAnimationClip('think_curious')) {
+      animation.playGesture('think_curious');
+    }
+    if (behaviorSample.contextualBlinkDelayS !== null) {
+      naturalBlink.requestContextualBlink(behaviorSample.contextualBlinkDelayS);
+    }
+    if (
+      !faceTrackingActive &&
+      behaviorSample.authorityWeight > 0.01 &&
+      (conversationalBehavior.isActiveTurn() || (!isHeadDrivenByClip() && !hasExternalLookAtTarget))
+    ) {
+      const headNode = currentVrm.humanoid?.getNormalizedBoneNode('head');
+      const neckNode = currentVrm.humanoid?.getNormalizedBoneNode('neck');
+      if (headNode) {
+        headNode.rotation.x += behaviorSample.headPitchRad * 0.7;
+        headNode.rotation.y += behaviorSample.headYawRad * 0.7;
+        headNode.rotation.z += behaviorSample.headRollRad * 0.7;
+      }
+      if (neckNode) {
+        neckNode.rotation.x += behaviorSample.headPitchRad * 0.3;
+        neckNode.rotation.y += behaviorSample.headYawRad * 0.3;
+        neckNode.rotation.z += behaviorSample.headRollRad * 0.3;
+      }
+    }
   }
 
   // ═══════════════════════════════════════════
@@ -1541,8 +1603,9 @@ export function use3DModel(
       managedExpressions: lastClipExprKeys,
     });
 
+    const gestureOwnsLookAt = Boolean(animation.isGestureActive?.() && clipSample?.clipOwnsLookAt);
     const lookAtDecision = resolveVrmaLookAt({
-      clipSample,
+      clipSample: gestureOwnsLookAt ? clipSample : null,
       cameraTarget: savedLookAtTarget,
       fallbackGazeDeg: {
         yawDeg: currentYaw + saccadeYaw,
@@ -1795,6 +1858,10 @@ export function use3DModel(
     stopAudioDrivenLipSync();
     stopLipSync();
     bargeInTimer = BARGE_IN_DURATION_S;
+    conversationalBehavior.onBargeIn();
+    lastThinkingPoseActive = false;
+    animation.setThinking(false);
+    hasExternalLookAtTarget = false;
     updateLookAt(0, 0);
     if (vrm.value?.expressionManager) {
       const em = vrm.value.expressionManager;
@@ -1913,6 +1980,7 @@ export function use3DModel(
     // Set target — actual movement happens in updateSpringLookAt()
     targetYaw = yaw;
     targetPitch = pitch;
+    hasExternalLookAtTarget = Math.abs(yaw) > 0.01 || Math.abs(pitch) > 0.01;
   }
 
   /**
@@ -1972,15 +2040,29 @@ export function use3DModel(
    */
   function updateSpringLookAt(delta: number) {
     if (!vrm.value?.lookAt) return;
-    if (animation.getActiveAuxChannelsSample?.()?.clipOwnsLookAt) return;
+    const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
+    if (animation.isGestureActive?.() && clipAux?.clipOwnsLookAt) return;
 
     const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
     const clipDrivesHead = isHeadDrivenByClip();
+    const behaviorDrivesTurn =
+      !faceTrackingActive &&
+      Boolean(lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) &&
+      conversationalBehavior.isActiveTurn();
     // Khi clip đầu (nod/head_shake/listen) đang phát, nhường góc nhìn về 0 để clip thắng;
     // khi idle thì targetYaw/targetPitch (nhìn theo người dùng) thắng.
-    const springFactor = 1 - Math.pow(clipDrivesHead ? 1e-6 : 0.001, safeDelta);
-    const effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
-    const effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
+    const springFactor = 1 - Math.pow(clipDrivesHead && !behaviorDrivesTurn ? 1e-6 : 0.001, safeDelta);
+    let effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
+    let effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
+    if (!faceTrackingActive && lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) {
+      if (behaviorDrivesTurn) {
+        effectiveTargetYaw = lastBehaviorSample.eyeYawDeg;
+        effectiveTargetPitch = lastBehaviorSample.eyePitchDeg;
+      } else if (!clipDrivesHead && !hasExternalLookAtTarget) {
+        effectiveTargetYaw = targetYaw + lastBehaviorSample.eyeYawDeg;
+        effectiveTargetPitch = targetPitch + lastBehaviorSample.eyePitchDeg;
+      }
+    }
 
     currentYaw = lerp(currentYaw, effectiveTargetYaw, springFactor);
     currentPitch = lerp(currentPitch, effectiveTargetPitch, springFactor);
@@ -2107,6 +2189,10 @@ export function use3DModel(
     emotionLayer.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
+    conversationalBehavior.reset();
+    lastBehaviorSample = null;
+    lastThinkingPoseActive = false;
+    hasExternalLookAtTarget = false;
     aliveElapsed = 0;
     manualContactPreset = 'none';
     animation.setArmRestPose?.(null);
@@ -2200,13 +2286,18 @@ export function use3DModel(
   }
 
   function setThinking(active: boolean) {
-    animation.setThinking(active);
+    conversationalBehavior.setThinking(active);
     if (active) {
+      hasExternalLookAtTarget = false;
       idleLifeLayer.notifyActivity();
-    }
-    if (active && !faceTrackingActive) {
-      // Pre-TTFT Anticipation: Hướng tầm mắt về phía người dùng/camera ngay lập tức
-      updateLookAt(0, 4);
+      if (!faceTrackingActive) {
+        // K241 tầng 1 (0–0,5 s): hướng mắt xác nhận "đã nghe" ngay trước khi sang rời mắt nhận thức
+        targetYaw = 0;
+        targetPitch = 0;
+      }
+    } else {
+      lastThinkingPoseActive = false;
+      animation.setThinking(false);
     }
   }
 
@@ -2238,13 +2329,31 @@ export function use3DModel(
     },
     setThinking,
     setListening: (active: boolean) => {
-      if (active) idleLifeLayer.notifyActivity();
+      conversationalBehavior.setListening(active);
+      if (active) {
+        hasExternalLookAtTarget = false;
+        idleLifeLayer.notifyActivity();
+      }
       animation.setListening?.(active);
     },
     setSpeaking: (active: boolean) => {
-      if (active) idleLifeLayer.notifyActivity();
+      conversationalBehavior.setSpeaking(active);
+      if (active) {
+        hasExternalLookAtTarget = false;
+        idleLifeLayer.notifyActivity();
+      }
       animation.setSpeaking?.(active);
     },
+    notifyUserSpeechPause: (pauseDurationMs?: number) => {
+      conversationalBehavior.notifyUserSpeechPause(pauseDurationMs);
+    },
+    notifySpeechSegmentBoundary: (pauseDurationMs?: number) => {
+      conversationalBehavior.notifySpeechSegmentBoundary(pauseDurationMs);
+    },
+    notifyTurnYield: () => {
+      conversationalBehavior.notifyTurnYield();
+    },
+    getConversationalSnapshot: () => conversationalBehavior.getSnapshot(),
     setAliveContactPreset: (preset: ContactMaskPreset) => {
       manualContactPreset = preset;
       aliveLayer.setContactPreset(preset);

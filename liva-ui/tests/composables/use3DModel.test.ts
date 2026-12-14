@@ -343,14 +343,66 @@ describe('use3DModel', () => {
     expect(animationSetStateMock).toHaveBeenCalledWith('walk');
   });
 
-  it('forwards conversational thinking state to the avatar animation', () => {
+  it('forwards conversational thinking state with K241 2.0s pose threshold to the avatar animation', async () => {
+    const scene = new THREE.Object3D();
+    const headNode = new THREE.Object3D();
+    const neckNode = new THREE.Object3D();
+    const vrmInstance = {
+      scene,
+      humanoid: {
+        getNormalizedBoneNode: vi.fn((bone: string) =>
+          bone === 'head' ? headNode : bone === 'neck' ? neckNode : null,
+        ),
+      },
+      expressionManager: { setValue: vi.fn(), getValue: vi.fn(), update: vi.fn() },
+      lookAt: { applier: { lookAt: vi.fn(), applyYawPitch: vi.fn() } },
+      update: vi.fn(),
+    };
+    mockLoadGLTF.mockImplementation((_url, onLoad) => {
+      onLoad({ userData: { vrm: vrmInstance }, scene });
+    });
+
+    let rafCb: FrameRequestCallback | null = null;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCb = cb;
+      return 1;
+    });
+    vi.spyOn(THREE.Clock.prototype, 'getDelta').mockReturnValue(0.2);
+
     const model = use3DModel();
+    model.initRenderer(document.createElement('canvas'), 800, 600);
+    await model.loadModel('models/avatar.vrm');
 
     model.setThinking(true);
-    model.setThinking(false);
+    expect(model.getConversationalSnapshot?.().state).toBe('thinking');
+    expect(animationSetThinkingMock).not.toHaveBeenCalledWith(true);
 
-    expect(animationSetThinkingMock).toHaveBeenNthCalledWith(1, true);
-    expect(animationSetThinkingMock).toHaveBeenNthCalledWith(2, false);
+    // Chạy qua mốc 2,0 s (mock THREE.Clock.getDelta = 0,016 s → 140 khung = 2,24 s) → kích clip tư thế nghĩ
+    model.startRenderLoop();
+    let t = 0;
+    for (let i = 0; i < 140; i += 1) {
+      t += 50;
+      rafCb?.(t);
+    }
+    expect(animationSetThinkingMock).toHaveBeenCalledWith(true);
+
+    // Kiểm luôn tín hiệu backchannel & nhường lượt trên engine
+    model.setThinking(false);
+    expect(animationSetThinkingMock).toHaveBeenLastCalledWith(false);
+    model.setListening?.(true);
+    model.notifyUserSpeechPause?.(200);
+    t += 100;
+    rafCb?.(t);
+    model.setListening?.(false);
+    model.setSpeaking?.(true);
+    model.notifySpeechSegmentBoundary?.(200);
+    model.notifyTurnYield?.();
+    t += 100;
+    rafCb?.(t);
+    expect(model.getConversationalSnapshot?.().turnYieldLocked).toBe(true);
+
+    model.stopRenderLoop();
+    model.dispose();
   });
 
   it('triggers barge-in reaction: stops lip-sync, flashes surprised and zeros mouth', async () => {
@@ -1141,13 +1193,15 @@ describe('use3DModel', () => {
       model.dispose();
     });
 
-    it('setThinking kích hoạt animation và hướng ánh nhìn lên camera', () => {
+    it('setThinking đưa máy trạng thái K241 vào pha ack và tắt ngay khi setThinking(false)', () => {
       const model = use3DModel();
       model.setThinking(true);
-      expect(animationSetThinkingMock).toHaveBeenCalledWith(true);
+      expect(model.getConversationalSnapshot?.().state).toBe('thinking');
+      expect(model.getConversationalSnapshot?.().thinkingTier).toBe('ack');
 
       model.setThinking(false);
       expect(animationSetThinkingMock).toHaveBeenCalledWith(false);
+      expect(model.getConversationalSnapshot?.().state).toBe('idle');
       model.dispose();
     });
 

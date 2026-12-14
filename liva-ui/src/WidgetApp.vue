@@ -376,6 +376,7 @@ const speaker = useSpeakerPlayback({
   },
   onQueueDrained: () => {
     isSpeaking.value = false;
+    engineRef.value?.notifyTurnYield?.();
     if (engineRef.value?.stopAudioLipSync) {
       engineRef.value.stopAudioLipSync();
     }
@@ -652,6 +653,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       speaker.unblock();
       isThinking.value = false;
       isStreaming.value = false;
+      engineRef.value?.notifyTurnYield?.();
       // Only transition back to PASSIVE immediately if no audio is currently playing/queued.
       // Otherwise, let the source.onended handler switch it to PASSIVE once playback finishes
       // to prevent the microphone from feeding LIVA's own voice back to the wake worker.
