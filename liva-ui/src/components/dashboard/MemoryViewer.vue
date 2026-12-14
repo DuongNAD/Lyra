@@ -22,6 +22,7 @@ import { useI18n } from "../../composables/useI18n";
 import MemoryViewerHeader from "./memory/MemoryViewerHeader.vue";
 import MemoryViewerStats from "./memory/MemoryViewerStats.vue";
 import MemoryViewerTabs from "./memory/MemoryViewerTabs.vue";
+import ConversationHistoryTab from "./memory/ConversationHistoryTab.vue";
 import type { MemoryTab } from "./memory/memoryTypes";
 
 const gateway = useGateway();
@@ -537,6 +538,16 @@ onDeactivated(() => {
       :vectors-count="vectorsCount"
     />
     <MemoryViewerTabs v-model:active-tab="activeTab" :current-lang="currentLang" />
+
+    <!-- ========================================== -->
+    <!-- TAB LỊCH SỬ: Hội thoại, Xoá 2 bước & Xuất  -->
+    <!-- ========================================== -->
+    <ConversationHistoryTab
+      v-if="activeTab === 'history'"
+      :current-lang="currentLang"
+      :is-connected="gateway.isConnected.value"
+      @mutated="refreshMemory"
+    />
 
 
 
