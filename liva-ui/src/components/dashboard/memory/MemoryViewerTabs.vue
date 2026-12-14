@@ -10,6 +10,7 @@ const { t } = useI18n(() => props.currentLang);
 
 <template>
   <div class="tab-nav">
+    <button class="tab-btn" data-testid="mem-tab-history" :class="{ active: activeTab === 'history' }" @click="$emit('update:activeTab', 'history')">{{ t("mem_tab_history") }}</button>
     <button class="tab-btn" :class="{ active: activeTab === 'l0' }" @click="$emit('update:activeTab', 'l0')">{{ t("mem_tab_l0") }}</button>
     <button class="tab-btn" :class="{ active: activeTab === 'l0_5' }" @click="$emit('update:activeTab', 'l0_5')">{{ t("mem_tab_l05") }}</button>
     <button class="tab-btn" :class="{ active: activeTab === 'vectors' }" @click="$emit('update:activeTab', 'vectors')">{{ t("mem_tab_l1") }}</button>
@@ -19,7 +20,7 @@ const { t } = useI18n(() => props.currentLang);
 </template>
 
 <style scoped>
-.tab-nav { display: flex; gap: 0.5rem; border-bottom: 1px solid var(--border-default); overflow-x: auto; }
+.tab-nav { display: flex; flex-shrink: 0; gap: 0.5rem; border-bottom: 1px solid var(--border-default); overflow-x: auto; }
 .tab-btn { padding: 0.75rem 1rem; border: none; border-bottom: 2px solid transparent; background: transparent; color: var(--text-secondary); cursor: pointer; white-space: nowrap; transition: color var(--transition-fast), border-color var(--transition-fast); }
 .tab-btn:hover { color: var(--text-primary); }
 .tab-btn.active { color: var(--accent-start); border-bottom-color: var(--accent-start); }

@@ -54,7 +54,7 @@ describe("MemoryViewer extracted components", () => {
     ]);
   });
 
-  it("selects all five memory layers from tab navigation", async () => {
+  it("selects history and all five memory layers from tab navigation", async () => {
     const wrapper = mount(MemoryViewerTabs, {
       props: { activeTab: "facts", currentLang: "vi-VN" },
     });
@@ -62,6 +62,7 @@ describe("MemoryViewer extracted components", () => {
       await button.trigger("click");
     }
     expect(wrapper.emitted("update:activeTab")?.map(([value]) => value)).toEqual([
+      "history",
       "l0",
       "l0_5",
       "vectors",
