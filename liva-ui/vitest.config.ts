@@ -38,10 +38,25 @@ export default defineConfig({
       // 50/50 là số ước lệ chưa từng được kiểm: func 50 thực ra KHÔNG đạt
       // (48,6%), nên bật cổng mà giữ nguyên là CI đỏ ngay.
       thresholds: {
-        statements: 85,
-        branches: 78,
-        functions: 82,
-        lines: 87,
+        statements: 95,
+        branches: 87,
+        functions: 93,
+        lines: 96,
+        // K240 (DO-PHU-UI-3): chốt độ phủ theo thư mục cho `src/cup/**` và `src/composables/**`
+        // bằng đúng mức nguyên đã đạt ngày 14/12/2026 (src/cup: 98,65/93,93/96,68/99,12%;
+        // src/composables: 97,59/90,53/97,91/98,48%). Không hạ bất kỳ chốt cũ nào.
+        'src/cup/**': {
+          statements: 98,
+          branches: 93,
+          functions: 96,
+          lines: 99,
+        },
+        'src/composables/**': {
+          statements: 97,
+          branches: 90,
+          functions: 97,
+          lines: 98,
+        },
         // A31-06: tổng số đẹp từng che ba đường UI rủi ro cao. Giữ chốt
         // per-file để reconnect/command transport/vision không âm thầm tụt lại
         // dưới mức đã nghiệm thu ngày 31/07/2026.
