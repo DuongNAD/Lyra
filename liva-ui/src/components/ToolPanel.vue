@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from "vue";
+import { translateA11y } from "../composables/a11yLabels";
+import { useI18n } from "../composables/useI18n";
+
+const { t, currentLang } = useI18n();
 
 const props = defineProps<{
   tool: string;
@@ -45,16 +49,6 @@ const toolText = computed(() => {
   return "";
 });
 
-const weatherIcon = (description: string) => {
-  const normalized = description.toLocaleLowerCase("vi");
-  if (normalized.includes("dông")) return "⛈️";
-  if (normalized.includes("mưa")) return "🌧️";
-  if (normalized.includes("tuyết")) return "🌨️";
-  if (normalized.includes("sương")) return "🌫️";
-  if (normalized.includes("quang")) return "☀️";
-  return "🌤️";
-};
-
 const weather = computed(() => {
   const data = isRecord(props.payload) ? props.payload : {};
   const parsed = toolText.value.match(
@@ -63,8 +57,8 @@ const weather = computed(() => {
   const parsedDescription = parsed?.[3]?.trim() ?? "";
 
   return {
-    location: typeof data.location === "string" ? data.location : (parsed?.[1]?.trim() ?? "Thời tiết hiện tại"),
-    icon: typeof data.icon === "string" ? data.icon : weatherIcon(parsedDescription),
+    location: typeof data.location === "string" ? data.location : (parsed?.[1]?.trim() ?? t("tp_weather_default_location")),
+    icon: typeof data.icon === "string" ? data.icon : "",
     temperature: typeof data.temperature === "number"
       ? data.temperature
       : parsed?.[2]
@@ -72,7 +66,7 @@ const weather = computed(() => {
         : null,
     description: typeof data.description === "string"
       ? data.description
-      : parsedDescription || "Chưa có mô tả",
+      : parsedDescription || t("tp_weather_no_desc"),
   };
 });
 
@@ -84,18 +78,18 @@ const errorMessage = computed(() => {
       if (typeof value === "string" && value.trim()) return value;
     }
   }
-  return "Công cụ không hoàn tất. Vui lòng thử lại.";
+  return t("tp_error_fallback");
 });
 
 const loadingLabel = computed(() => {
   if (isRecord(props.payload) && typeof props.payload.label === "string" && props.payload.label.trim()) {
     return props.payload.label;
   }
-  return `Đang xử lý ${props.tool}…`;
+  return t("tp_loading_default", { tool: props.tool });
 });
 
 const formattedPayload = computed(() => {
-  if (props.payload === null || props.payload === undefined) return "Không có dữ liệu trả về.";
+  if (props.payload === null || props.payload === undefined) return t("tp_no_data");
   if (typeof props.payload === "string") return props.payload;
   try {
     return JSON.stringify(props.payload, null, 2);
@@ -115,7 +109,7 @@ const formattedPayload = computed(() => {
     <button
       class="tool-panel__close"
       type="button"
-      aria-label="Đóng bảng công cụ"
+      :aria-label="translateA11y('a11y_close_tool_panel', currentLang)"
       @click="emit('close')"
     >
       ×
@@ -125,12 +119,12 @@ const formattedPayload = computed(() => {
       <span>{{ loadingLabel }}</span>
     </div>
     <div v-else-if="state === 'error'" class="tool-panel__error" role="alert">
-      <strong>Không thể hoàn tất</strong>
+      <strong>{{ t("tp_error_heading") }}</strong>
       <span>{{ errorMessage }}</span>
     </div>
     <div v-else-if="tool === 'get_weather'" class="tool-panel__weather">
       <span class="tool-panel__eyebrow">{{ weather.location }}</span>
-      <span class="tool-panel__weather-icon" aria-hidden="true">{{ weather.icon }}</span>
+      <span v-if="weather.icon" class="tool-panel__weather-icon" aria-hidden="true">{{ weather.icon }}</span>
       <strong class="tool-panel__temperature">
         {{ weather.temperature === null ? "—" : `${weather.temperature}°C` }}
       </strong>

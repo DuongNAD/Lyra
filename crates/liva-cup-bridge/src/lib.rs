@@ -7,11 +7,13 @@
 //!   và mở cầu WebSocket `/ws` chỉ trên loopback với xác thực `Sec-WebSocket-Protocol` (Phương án A)
 //!   hoặc `Authorization: Bearer`.
 
+pub mod discovery;
 pub mod error;
 pub mod health;
 pub mod local_ws;
 pub mod mcp;
 pub mod mute;
+pub mod offline_command;
 pub mod protocol;
 pub mod static_files;
 pub mod store;
@@ -32,11 +34,24 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::{Context, Filter};
 use tracing_subscriber::prelude::*;
 
+pub use crate::discovery::{
+    DEFAULT_DISCOVERY_INITIAL_COOLDOWN, DEFAULT_DISCOVERY_MAX_COOLDOWN,
+    DEFAULT_DISCOVERY_TRIGGER_FAILURES, DEFAULT_FULL_SUBNET_SCAN_MIN_INTERVAL,
+    DEFAULT_MAX_CONCURRENT_PROBES, DEFAULT_PROBE_SHUTDOWN_TIMEOUT,
+    DEFAULT_REFUSED_ESCALATION_DURATION, DEFAULT_TCP_PROBE_TIMEOUT, DEFAULT_TLS_PROBE_TIMEOUT,
+    DialFailureKind, DiscoveryCandidates, DiscoveryConfig, DiscoveryOutcome, DiscoveryPlan,
+    DiscoveryScheduler, LanCandidateProvider, MAX_SUBNET_SCAN_HOSTS, ProbeTarget,
+    SystemLanCandidateProvider, build_slash24_candidates, classify_tcp_connect_error,
+    detect_local_lan_ipv4, discover_pinned_server, is_allowed_lan_ipv4, parse_ip_addr_output,
+    parse_proc_net_arp, probe_candidate_tls,
+};
 pub use crate::error::BridgeError;
 pub use crate::health::{
-    AudioProbe, DEFAULT_HEALTH_TIMEOUT, HealthConfig, HealthReport, LivaReachability,
-    MicMuteHealth, MockAudioProbe, PairingHealth, SystemAudioProbe, WledHealth,
-    format_health_report, run_health_check, run_health_check_with_audio,
+    AudioProbe, CAPABILITY_HARDWARE_AEC, DEFAULT_AUDIO_PROBE_TIMEOUT, DEFAULT_HEALTH_TIMEOUT,
+    HardwareAecMode, HealthConfig, HealthReport, LivaReachability, MicMuteHealth,
+    MockAudioNodesProbe, MockAudioProbe, PairingHealth, SystemAudioProbe, WledHealth,
+    XVF3800_SINK_NODE_PREFIX, XVF3800_SOURCE_NODE_PREFIX, decide_hardware_aec,
+    format_health_report, is_xvf3800_pair, run_health_check, run_health_check_with_audio,
 };
 pub use crate::local_ws::is_allowed_peer_ip;
 pub use crate::mcp::{
@@ -60,8 +75,11 @@ pub use crate::store::{
 use crate::upstream::{DownstreamPacket, UpstreamConfig, run_upstream_manager};
 pub use crate::upstream::{MIN_BACKOFF_FLOOR, compute_backoff_with_jitter};
 pub use crate::wled::{
-    DEFAULT_WLED_MAX_BRIGHTNESS, DEFAULT_WLED_TIMEOUT, WLED_ALLOWED_PATHS, WLED_ALLOWED_PRESETS,
-    WLED_MIC_MUTED_PRESET, WledConfig, build_mic_muted_wled_payload,
+    DEFAULT_WLED_MAX_BRIGHTNESS, DEFAULT_WLED_TIMEOUT, SCREEN_ACTIVE_LED_BRIGHTNESS_MAX,
+    SCREEN_ACTIVE_LED_BRIGHTNESS_MIN, StatusColorPalette, StatusColorSpec, WLED_ALLOWED_PATHS,
+    WLED_ALLOWED_PRESETS, WLED_MIC_MUTED_PRESET, WledConfig, brain_state_to_wled_preset,
+    build_mic_muted_wled_payload, build_preset_wled_payload, status_color_palette,
+    status_color_spec,
 };
 
 /// Trả `true` cho mọi target thuộc `tungstenite`, `tokio_tungstenite` hoặc `hyper`.
@@ -170,6 +188,12 @@ pub struct BridgeConfig {
     pub mute_button_chip: Option<PathBuf>,
     /// Thời gian chống dội phần mềm cho nút tắt mic (mặc định 40 ms).
     pub mute_debounce: Duration,
+    /// Chính sách quảng bá capability `hardware_aec` trong `HELLO` (`auto` | `off` | `on`).
+    pub hardware_aec: HardwareAecMode,
+    /// Timeout khi dò thiết bị âm thanh mặc định trước mỗi khung `HELLO`.
+    pub audio_probe_timeout: Duration,
+    /// Cấu hình tự tìm lại máy chủ LIVA trong mạng LAN riêng khi địa chỉ cũ không nối được (K195).
+    pub discovery: DiscoveryConfig,
 }
 
 impl Default for BridgeConfig {
@@ -187,6 +211,9 @@ impl Default for BridgeConfig {
             mute_button_gpio: None,
             mute_button_chip: None,
             mute_debounce: DEFAULT_MUTE_DEBOUNCE,
+            hardware_aec: HardwareAecMode::Auto,
+            audio_probe_timeout: DEFAULT_AUDIO_PROBE_TIMEOUT,
+            discovery: DiscoveryConfig::default(),
         }
     }
 }
@@ -264,6 +291,31 @@ impl BridgeServer {
         cfg: BridgeConfig,
         button_reader: Option<Box<dyn MuteButtonReader>>,
     ) -> Result<BridgeHandle, BridgeError> {
+        Self::start_with_probes(cfg, button_reader, std::sync::Arc::new(SystemAudioProbe)).await
+    }
+
+    /// Khởi chạy cầu nối với nguồn nút tắt mic và bộ dò âm thanh tuỳ biến (dùng cho kiểm thử).
+    pub async fn start_with_probes(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        audio_probe: std::sync::Arc<dyn AudioProbe>,
+    ) -> Result<BridgeHandle, BridgeError> {
+        Self::start_with_all_providers(
+            cfg,
+            button_reader,
+            audio_probe,
+            std::sync::Arc::new(SystemLanCandidateProvider),
+        )
+        .await
+    }
+
+    /// Khởi chạy cầu nối với toàn bộ provider tiêm vào (nút tắt mic, bộ dò âm thanh, nguồn ứng viên LAN).
+    pub async fn start_with_all_providers(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        audio_probe: std::sync::Arc<dyn AudioProbe>,
+        candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
+    ) -> Result<BridgeHandle, BridgeError> {
         let static_web = match &cfg.web_dir {
             Some(dir) => Some(StaticWebDir::open(dir)?),
             None => None,
@@ -324,6 +376,8 @@ impl BridgeServer {
                 attempt: 0,
                 backoff_ms: 0,
                 mic_muted: initial_mic_muted,
+                hardware_aec: false,
+                capabilities: Vec::new(),
             },
             None => BridgeControlEvent::Status {
                 connection: ConnectionState::Unpaired,
@@ -334,6 +388,8 @@ impl BridgeServer {
                 attempt: 0,
                 backoff_ms: 0,
                 mic_muted: initial_mic_muted,
+                hardware_aec: false,
+                capabilities: Vec::new(),
             },
         };
 
@@ -372,6 +428,9 @@ impl BridgeServer {
             device_name: cfg.device_name,
             initial_backoff,
             max_backoff,
+            hardware_aec_mode: cfg.hardware_aec,
+            audio_probe_timeout: cfg.audio_probe_timeout,
+            discovery: cfg.discovery,
         };
         let upstream_identity = identity.clone();
         let upstream_shutdown = shutdown_rx.clone();
@@ -386,6 +445,8 @@ impl BridgeServer {
                 upstream_identity,
                 mcp_server,
                 upstream_mic_mute,
+                audio_probe,
+                candidate_provider,
                 cmd_rx,
                 upstream_status_tx,
                 upstream_downstream_tx,

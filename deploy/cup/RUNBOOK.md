@@ -39,7 +39,7 @@ vcgencmd get_throttled
 
 1. Dùng **Raspberry Pi Imager** trên máy tính:
    - *Raspberry Pi Device:* **Raspberry Pi 5**
-   - *Operating System:* **Raspberry Pi OS (64-bit)** (bản Desktop, Debian **Bookworm**, dùng Wayland `labwc`)
+   - *Operating System:* **Raspberry Pi OS (64-bit)** *(bản Desktop, Debian **Trixie** — bản mặc định của Pi Imager, đã chốt ở `QD-PI-0812`, dùng Wayland `labwc`; bộ cài cũng giữ tương thích **Bookworm**)*
    - *Storage:* Thẻ microSD 64 GB
 2. Bấm **Edit Settings** (*OS Customisation*):
    - **Hostname:** `lyra-cup`
@@ -69,7 +69,7 @@ vcgencmd get_throttled
   ```
   - **Đúng:**
     - `uname -m` → `aarch64`
-    - `VERSION_CODENAME=bookworm`
+    - `VERSION_CODENAME=trixie` *(bản chọn chính thức theo `QD-PI-0812`; cũng chấp nhận `VERSION_CODENAME=bookworm`)*
     - `wlan0` có địa chỉ `inet <IPv4_PI>/...`
     - `nmcli` hiện `yes:<TEN_WIFI>:<SIGNAL>` (nên ≥ 55)
     - `ping -c 3 <IP_WINDOWS_LIVA>` → `0% packet loss`
@@ -80,7 +80,7 @@ vcgencmd get_throttled
 
 ## 2. Xoay màn hình DFR1262 `180°` trên Wayland `labwc`
 
-- DFR1262 tự nhận EDID **`2400×1080 @ 50 Hz`** qua micro-HDMI → HDMI (**tần số `60 Hz` không được hỗ trợ chuẩn**). **Không** cần chỉnh `/boot/firmware/config.txt`, và **không** đặt `rotate=180` trong `cmdline.txt` vì dễ gây lệch/ngược con trỏ trên Wayland.
+- DFR1262 tự nhận EDID **`2400×1080 @ 50 Hz`** qua micro-HDMI → HDMI (**tần số `60 Hz` không được hỗ trợ chuẩn**, và **màn hình không có cảm ứng** theo trang sản phẩm DFRobot `DFR1262`). **Không** cần chỉnh `/boot/firmware/config.txt`, và **không** đặt `rotate=180` trong `cmdline.txt` vì dễ gây lệch/ngược con trỏ trên Wayland khi cắm chuột gỡ lỗi.
 - Đuôi FPC trong vỏ cốc quay lên `+Z`, nên giao diện trên màn hình cần xoay **`180°`**:
 
 1. Kiểm tra tên cổng hiển thị đang hoạt động (thường là `HDMI-A-1`):
@@ -124,20 +124,53 @@ Chip XMOS trên ReSpeaker XVF3800 gom cả **4 micro** lẫn **kênh phát loa L
    lsusb | grep -i '2886:001a'
    wpctl status
    ```
-3. **Tự động đặt ReSpeaker XVF3800 làm Sink & Source mặc định (WirePlumber `0.4.13` trên Pi OS Bookworm):**
-   - `install.sh` (Bước 4) tự cài tệp quy tắc Lua `/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua` nâng `priority.session` / `priority.driver` cho ReSpeaker XVF3800 (`2500` cho Audio Sink, `3000` cho Audio Source — cao hơn mức mặc định `1009`/`2009` trong `alsa.lua` của WirePlumber `0.4.13`, thắng cổng HDMI `vc4hdmi`).
-   - *Lưu ý hiện trạng:* tệp quy tắc đã kiểm nạp và đối khớp bằng `wpexec` trong container Debian Bookworm `arm64` (`wireplumber 0.4.13-1`), **chưa chạy trên Pi 5 thật**.
+3. **Tự động đặt ReSpeaker XVF3800 làm Sink & Source mặc định (WirePlumber `0.5.x` trên Trixie & `0.4.x` trên Bookworm):**
+   - `install.sh` (Bước 4) tự đọc phiên bản `wireplumber --version` và cài đúng định dạng:
+     - **Pi OS Trixie (`wireplumber 0.5.x`, đường chính):** cài quy tắc SPA-JSON `/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf` (gỡ tệp `.lua` cũ nếu nâng cấp từ Bookworm).
+     - **Pi OS Bookworm (`wireplumber 0.4.x`):** cài quy tắc Lua `/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua`.
+     - Cả hai bản cùng nâng `priority.session` / `priority.driver` cho ReSpeaker XVF3800 (`2500` cho Audio Sink, `3000` cho Audio Source — cao hơn mức mặc định `1009`/`2009` trong `alsa.lua`, thắng cổng HDMI `vc4hdmi`).
+   - *Lưu ý hiện trạng:* cả hai tệp quy tắc đã kiểm nạp và đối khớp bằng `wpexec` trong container `debian:trixie` (`wireplumber 0.5.8`) và `debian:bookworm` (`wireplumber 0.4.13`) `arm64`, **chưa chạy trên Pi 5 thật**.
    - Sau khi cài (hoặc nếu trước đó từng chọn nhầm HDMI), tải lại WirePlumber và xoá lựa chọn mặc định cũ đã lưu:
      ```bash
      wpctl clear-default
      systemctl --user restart wireplumber
      ```
-   - *(Dự phòng thủ công hoặc nếu nâng cấp hệ điều hành lên WirePlumber `0.5+` dùng SPA-JSON `.conf`)*: tìm ID của `reSpeaker XVF3800` trong `wpctl status` và đặt trực tiếp:
+   - *(Dự phòng thủ công)*: tìm ID của `reSpeaker XVF3800` trong `wpctl status` và đặt trực tiếp:
      ```bash
      wpctl set-default <SINK_ID_XVF3800>
      wpctl set-default <SOURCE_ID_XVF3800>
      ```
 4. *(Tham chiếu nâng cao)* Nếu cần kiểm tra nút Mute cứng (`X1D09` / LED đỏ `X0D30`) hoặc đọc thanh ghi mức khuếch đại/AEC, dùng công cụ `host_control/rpi_64bit/xvf_host` của Seeed. Firmware USB **`16 kHz` (`16k6ch`)** khớp trực tiếp đường thu âm 16 kHz của LIVA (không cần resample); với PipeWire chia sẻ giữa Chromium và cầu nối, giữ rate sạch (`16000` / `48000`).
+
+### 3.1 Cấu hình kênh ASR của ReSpeaker XVF3800 (`configure-xvf3800-asr.sh`, R8-14 / K178)
+
+Theo tài liệu XMOS XVF3800 (`XM-014888-PC`), đầu ra hội thoại mặc định (`AUDIO_MGR_OP_L 8 0`) đi qua bộ xử lý hậu kỳ phi tuyến (khử ồn / AGC), dễ làm giảm độ chính xác nhận dạng tiếng nói (ASR). Khi bật `AEC_ASROUTONOFF 1` và định tuyến `7 3`, XVF3800 xuất luồng **hậu-AEC + beamformer tự chọn, bỏ qua hậu xử lý phi tuyến**.
+
+> **Trạng thái nghiệm thu & chốt phương án (`QD-PI-0812`):** Script `deploy/cup/configure-xvf3800-asr.sh` mới được kiểm bằng mock `xvf_host` (`deploy/cup/test-configure-xvf3800-asr.sh`), **chưa chạy trên Raspberry Pi 5 + bo XVF3800 thật**. Phương án mặc định `--routing both-asr` (**Phương án A**) **đang chờ chủ dự án xác nhận** (câu 2 mục 5 trong `test_runs/liva-dell_K175_PLAN.md`):
+> - **`--routing both-asr` (Phương án A — mặc định khuyến nghị, chờ chủ dự án xác nhận):** đặt cả kênh Trái lẫn Phải bằng đầu ra ASR (`AUDIO_MGR_OP_L 7 3`, `AUDIO_MGR_OP_R 7 3`). Vì Chromium trên Cốc mở `getUserMedia` với `channelCount: 1` (`liva-ui/src/cup/cupMicAecPolicy.ts`) và đọc kênh `0` (`liva-ui/src/cup/cupMicCapture.ts`), định tuyến cả hai kênh giúp tránh đọc nhầm kênh Trái hội thoại hoặc bị PipeWire trộn `(L+R)/2`.
+> - **`--routing right-asr` (Phương án B):** giữ kênh Trái là hội thoại (`AUDIO_MGR_OP_L 8 0`) và chỉ đặt kênh Phải là ASR (`AUDIO_MGR_OP_R 7 3`). Nếu chủ dự án chọn phương án này, cần tách riêng kênh Phải ở PipeWire hoặc phía UI trước khi dùng cho STT.
+
+```bash
+# 1) Đọc firmware và thanh ghi hiện tại (chỉ đọc, không ghi thiết bị):
+./deploy/cup/configure-xvf3800-asr.sh --status --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 2) Mô phỏng lệnh dự kiến (0 ghi thiết bị; không cần xvf_host để xem kế hoạch):
+./deploy/cup/configure-xvf3800-asr.sh --apply --dry-run
+
+# 3) Áp dụng Phương án A mặc định (both-asr; có thể truyền thêm --gain <0.0..1000.0> sau khi đo RMS):
+./deploy/cup/configure-xvf3800-asr.sh --apply --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 4) Hoặc áp dụng Phương án B (right-asr):
+./deploy/cup/configure-xvf3800-asr.sh --apply --routing right-asr --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 5) Khôi phục mặc định XMOS (AEC_ASROUTONOFF 0, L=8 0, R=0 0, AEC_ASROUTGAIN 1.0):
+./deploy/cup/configure-xvf3800-asr.sh --restore-default --xvf-host ~/host_control/rpi_64bit/xvf_host
+```
+
+- **Lưu ý quan trọng khi chạy trên Pi thật:**
+  - Nếu thiếu `xvf_host`, script báo lỗi và thoát mã `1` mà **không** sửa PipeWire/WirePlumber hay `liva-cup-bridge`.
+  - Thanh ghi ghi qua `xvf_host` thường mất sau khi rút nguồn USB/reboot — khi có bo XVF3800 thật, cần kiểm tra lại bằng `--status` sau reboot trước khi gắn udev/systemd tự nạp.
+  - Nếu phiên bản firmware Seeed trên bo thật có chỉ số kênh khác `"7 3"`, truyền `--asr-route "<cat> <src>"` sau khi đối chiếu `xvf_host VERSION`.
 
 - **Kiểm tra đúng / sai (tại bước này dùng công cụ sẵn có trên Pi OS; sau Bước 4.2 sẽ xác nhận thêm bằng `/usr/local/bin/liva-cup-check-audio`):**
   1. Kiểm tra thiết bị mặc định hiện tại của PipeWire/ALSA:
@@ -312,8 +345,8 @@ Kiến trúc cốc áp dụng mô hình outbound duy nhất (`10-body-link-spec.
    nc -zv -w 3 <IP_WINDOWS_LIVA> 9443
    ```
 2. Trên **LIVA Dashboard (Windows)**, mở phiên ghép đôi (`cup:pair_start`) để lấy **mã ghép 6 chữ số** (có thời hạn TTL ngắn; nhập sai sẽ tự huỷ mã `ErrPairLocked` và buộc phải mở mã mới).
-3. Trên **màn hình `cup.html` (hoặc kiosk Pi 5)**: nhập `<IP_WINDOWS_LIVA>`, cổng `9443` và mã 6 số, rồi bấm ghép đôi.
-4. Khi màn hình chuyển trạng thái **Đã nối**, thử bấm nút nói (hoặc nói một câu tiếng Việt qua mic XVF3800), chờ Lyra trả lời có tiếng qua loa cốc + khẩu hình viseme đồng bộ; sau đó thử **nói chen giữa câu** để xác nhận `FLUSH (barge_in)` cắt loa ngay lập tức.
+3. Từ máy tính, mở đường hầm SSH tạm tới cầu nối cục bộ trên Pi 5 (`ssh -N -L 9444:127.0.0.1:9444 <user>@lyra-cup.local`), rồi chạy **`node scripts/cup-pair.mjs <IP_WINDOWS_LIVA> 9443`** và gõ mã PIN 6 số (ẩn trên màn hình) để gửi `pair_submit` tới `liva-cup-bridge` *(trang `cup.html` trên nhánh `main` chỉ hiển thị trạng thái, chưa có form nhập mã ghép đôi; luồng ghép đôi không cần SSH hiện chờ chủ dự án)*. Chờ dòng `ĐÃ NỐI LIVA.` rồi đóng đường hầm SSH.
+4. Khi màn hình chuyển trạng thái **Đã nối**, mở lượt nói trên `cup.html` bằng phím `Space`/chuột gỡ lỗi (cách kích hoạt lượt nói trên Cốc thật khi không gắn bàn phím — nút cứng hai chức năng hoặc nghe liên tục — hiện **chờ chủ dự án**) rồi nói một câu tiếng Việt qua mic XVF3800, chờ Lyra trả lời có tiếng qua loa cốc + khẩu hình viseme đồng bộ; sau đó thử **nói chen giữa câu** để xác nhận `FLUSH (barge_in)` cắt loa ngay lập tức.
 
 - **Kiểm tra đúng / sai:**
   ```bash
@@ -327,7 +360,7 @@ Kiến trúc cốc áp dụng mô hình outbound duy nhất (`10-body-link-spec.
     - Cả 3 tệp trạng thái đều tồn tại với quyền **`600 liva:liva`**.
     - Log `journalctl` cho thấy bắt tay TLS 1.3 + ghim vân tay thành công và **tuyệt đối không in mã ghép đôi 6 số hay `session.token`**.
     - Trên Windows LIVA, `cup:status` trả `connected: true`, `pairedDevices` có 1 thiết bị hợp lệ (`cup-trust` đã lưu `<data_dir>/cup_trust.enc`).
-  - **Sai:** `nc` timeout/refused (lỗi Windows Firewall, sai IP LAN hoặc chưa đặt `LIVA_CUP_ENABLE=1` + `LIVA_CUP_BIND=0.0.0.0:9443`); báo `không thể quảng bá địa chỉ không xác định '0.0.0.0'` (chưa đặt `LIVA_CUP_ADVERTISE_HOST`); báo `ErrPairLocked` (nhập sai mã 6 số hoặc quá TTL — gọi lại `cup:pair_start` để lấy mã mới); thiếu `paired_server.json`.
+  - **Sai:** `nc` timeout/refused (lỗi Windows Firewall, sai IP LAN hoặc chưa đặt `LIVA_CUP_ENABLE=1` + `LIVA_CUP_BIND=lan:9443`); báo `không thể quảng bá địa chỉ không xác định '0.0.0.0'` (chưa đặt `LIVA_CUP_ADVERTISE_HOST`); báo `ErrPairLocked` (nhập sai mã 6 số hoặc quá TTL — gọi lại `cup:pair_start` để lấy mã mới); thiếu `paired_server.json`.
 
 ---
 
@@ -390,19 +423,35 @@ Vì không có đường phần mềm nào bấm hộ nút Mute cứng trên bo 
    - Nối chân còn lại vào **chân vật lý 9 (`GND`)**.
    - Không cần điện trở ngoài (`liva-cup-bridge` bật pull-up nội `Bias::PullUp`; bấm nút sẽ kéo chân về `GND`).
 2. **Thử phần cứng trước khi bật dịch vụ bằng `gpiod` (`gpiodetect`, `gpioget`, `gpiomon`):**
-   ```bash
-   sudo apt-get install -y gpiod
-   gpiodetect
-   # Tìm chip 40-pin (trên Pi 5 Bookworm thường là pinctrl-rp1 ở gpiochip4 hoặc symlink gpiochip0):
-   CHIP=$(gpiofind GPIO17 | awk '{print $1}')
-   echo "Chip chứa GPIO17: ${CHIP:-gpiochip0}"
+   > *Lưu ý hiện trạng:* cú pháp `libgpiod` v2 (`gpiod 2.2.1` trên Trixie) và v1.6 (`gpiod 1.6.3` trên Bookworm) đã kiểm tra đối chiếu trong container `arm64`, **chưa chạy trực tiếp với nút PBS-11B trên Raspberry Pi 5 thật** (kiểm phiên bản bằng `gpiomon --version`; `selftest.sh` tự chọn đúng cú pháp theo phiên bản `gpiomon`).
+   - **Trên Pi OS Trixie (`libgpiod` v2 — đường chính, không còn lệnh `gpiofind`):**
+     ```bash
+     sudo apt-get install -y gpiod
+     gpiodetect
+     # Tìm chip chứa line GPIO17 (trên Pi 5 thường là pinctrl-rp1 ở gpiochip0 hoặc gpiochip4):
+     gpioinfo | grep -B 2 -E 'GPIO17|gpiochip'
+     CHIP=gpiochip0   # thay bằng gpiochip4 nếu gpioinfo chỉ ra chip đó
 
-   # Đọc trạng thái lúc nhả (phải ra 1 / active-high nhờ pull-up) và lúc giữ nút (phải ra 0):
-   gpioget --bias=pull-up "${CHIP:-gpiochip0}" 17
+     # Đọc trạng thái lúc nhả (1 = active nhờ pull-up) và lúc giữ nút (0 = inactive):
+     gpioget -c "$CHIP" --bias=pull-up --numeric 17
+     # (hoặc trực tiếp theo tên line nếu kernel gắn tên GPIO17: gpioget --bias=pull-up --numeric GPIO17)
 
-   # Theo dõi cạnh trực tiếp khi bấm/nhả nút (nhấn Ctrl+C để dừng):
-   gpiomon --bias=pull-up --falling-edge "${CHIP:-gpiochip0}" 17
-   ```
+     # Theo dõi cạnh nhấn nút trực tiếp (nhấn Ctrl+C để dừng):
+     gpiomon -c "$CHIP" --bias=pull-up --edges=falling 17
+     ```
+   - **Trên Pi OS Bookworm (`libgpiod` v1.6):**
+     ```bash
+     sudo apt-get install -y gpiod
+     gpiodetect
+     CHIP=$(gpiofind GPIO17 | awk '{print $1}')
+     echo "Chip chứa GPIO17: ${CHIP:-gpiochip0}"
+
+     # Đọc trạng thái lúc nhả (phải ra 1) và lúc giữ nút (phải ra 0):
+     gpioget --bias=pull-up "${CHIP:-gpiochip0}" 17
+
+     # Theo dõi cạnh trực tiếp khi bấm/nhả nút (nhấn Ctrl+C để dừng):
+     gpiomon --bias=pull-up --falling-edge "${CHIP:-gpiochip0}" 17
+     ```
 3. **Kích hoạt cờ `--mute-button-gpio 17` qua drop-in systemd:**
    - `install.sh` đã tự thêm tài khoản `liva` vào nhóm `gpio` (`id -nG liva` có `gpio`).
    - Kiểm tra binary hỗ trợ cờ mới, rồi cài drop-in mẫu `deploy/cup/mute-button.conf.example`:
@@ -438,7 +487,7 @@ Trước khi nghiệm thu vỏ & phần mềm GĐ0, đo thực nghiệm khi Chro
    - Xác nhận mục **WebGL** và **WebGL2** ghi **`Hardware accelerated`** (không rơi về *Software only* / *SwiftShader*), sau đó đóng cửa sổ này và khởi động lại kiosk (`/usr/local/bin/liva-cup-kiosk &` hoặc reboot).
    - Khi cần đo FPS khung hình thực tế, kiểm qua DevTools (*Rendering → Frame Rendering Stats*) khi mở cửa sổ thường hoặc log perf của trang.
 2. **Chạy đo bền nhiệt độ, throttle, CPU và RAM 30 phút bằng `deploy/cup/soak.sh` (trên một phiên SSH riêng):**
-   > *Lưu ý hiện trạng:* `deploy/cup/soak.sh` đã được kiểm thử trong container Debian Bookworm `arm64` với `vcgencmd` giả và `shellcheck`; **chưa chạy trên Pi 5 thật** (chủ dự án chạy lần đầu khi phần cứng về).
+   > *Lưu ý hiện trạng:* `deploy/cup/soak.sh` đã được kiểm thử trong container Debian Trixie & Bookworm `arm64` với `vcgencmd` giả và `shellcheck`; **chưa chạy trên Pi 5 thật** (chủ dự án chạy lần đầu khi phần cứng về).
    ```bash
    # Mặc định: --minutes 30 --interval 10 (180 mẫu) -> /var/tmp/liva-cup-soak-<YYYYMMDD-HHMMSS>.csv
    ./deploy/cup/soak.sh --minutes 30 --interval 10
@@ -453,7 +502,7 @@ Trước khi nghiệm thu vỏ & phần mềm GĐ0, đo thực nghiệm khi Chro
 
 | Hạng mục đo | Tiêu chí **Đúng** | Dấu hiệu **Sai** & cách xử lý |
 |---|---|---|
-| `chrome://gpu` WebGL/WebGL2 | `Hardware accelerated` | `Software only` / `SwiftShader` → kiểm flag `--ozone-platform=wayland`, thử cập nhật hệ điều hành Pi OS Bookworm mới nhất |
+| `chrome://gpu` WebGL/WebGL2 | `Hardware accelerated` | `Software only` / `SwiftShader` → kiểm flag `--ozone-platform=wayland`, thử `LIVA_CUP_USE_ANGLE=gles` hoặc cập nhật hệ điều hành Pi OS Trixie mới nhất |
 | FPS VRM `1080×2400 @ 50 Hz` | Ổn định mượt (≥ `24–30 FPS`, không khựng lúc nói/viseme) | `< 20 FPS` → kiểm DPR của canvas (đặt `renderer.setPixelRatio(1)`) |
 | Nhiệt SoC (`measure_temp`) | `< 75,0°C` suốt 30 phút | `≥ 80°C` → kiểm tra miếng tản nhiệt & quạt Active Cooler, khe thoát gió đế cốc |
 | Xung ARM (`measure_clock arm`) | Giữ ổn định `~2400000000` khi tải, `thr=0x0` | Tụt xuống `1500000000` hoặc `thr != 0x0` → quá nhiệt hoặc sụt áp nguồn 27 W |

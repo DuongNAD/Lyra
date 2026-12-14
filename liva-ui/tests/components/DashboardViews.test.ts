@@ -201,10 +201,6 @@ const gatewayMock = {
   onMemoryUpdated: vi.fn(),
   offMemoryUpdated: vi.fn(),
   onTaskPlanReply: vi.fn(),
-  onSkillCheckResult: vi.fn(),
-  onAllSkillsCheckComplete: vi.fn(),
-  offSkillCheckResult: vi.fn(),
-  offAllSkillsCheckComplete: vi.fn(),
   onEnvConfigData: vi.fn((cb) => { registeredCallbacks.set("onEnvConfigData", cb); }),
   offEnvConfigData: vi.fn(),
   onMemoryResetResult: vi.fn((cb) => { registeredCallbacks.set("onMemoryResetResult", cb); }),
@@ -353,7 +349,10 @@ describe("Dashboard Views", () => {
     expect(vm.l0_5Size).toBe("7 B");
 
     vm.deleteFact("locked");
+    expect(vm.pendingDeleteKey).toBeNull();
     vm.deleteFact("name");
+    expect(vm.pendingDeleteKey).toBe("name");
+    await vm.confirmDeleteFact(memoryDataRef.value.facts[0]);
     expect(gatewayMock.sendMsg).toHaveBeenCalledWith("delete_memory_fact", { key: "name" });
     expect(vm.formatPercent(null)).toBe("100%");
     expect(vm.formatPercent(0.456)).toBe("46%");
@@ -496,7 +495,7 @@ describe("Dashboard Views", () => {
     reply({ taskId: "2", message: "done", done: true });
     await vi.advanceTimersByTimeAsync(3000);
     expect(vm.activePlanId).toBeNull();
-    expect(vm.statusIcon("done")).toBe("✅");
+    expect(vm.statusIcon("done")).toBe("translated_tm_done");
     expect(vm.priorityBadge("high")).toBe("badge-danger");
     expect(vm.priorityBadge("low")).toBe("badge-info");
     expect(vm.fmtDate()).toBe("");
@@ -610,7 +609,7 @@ describe("Dashboard Views", () => {
       wrapper.findAll("button").find((btn) => btn.text().includes(label));
 
     // Save voice config
-    const saveBtn = byLabel("Lưu voice");
+    const saveBtn = byLabel("Lưu voice") ?? byLabel("vm_save_voice");
     if (saveBtn?.exists()) {
       await saveBtn.trigger("click");
       expect(gatewayMock.sendMsg).toHaveBeenCalledWith("update_config", expect.any(Object));

@@ -126,11 +126,12 @@ pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathB
     }
 }
 
-/// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` là tất cả.
+/// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` là mọi tệp
+/// trừ các mục đánh dấu `profile == "none"` (model tuỳ chọn chỉ tải khi người dùng chọn rõ).
 pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
     m.files
         .iter()
-        .filter(|f| profile == "full" || f.profile == "minimal")
+        .filter(|f| (profile == "full" && f.profile != "none") || f.profile == "minimal")
         .collect()
 }
 
@@ -342,6 +343,8 @@ pub struct Progress {
     /// Byte đã tải của TOÀN bộ lượt, để vẽ thanh tổng.
     pub overall_downloaded: u64,
     pub overall_total: u64,
+    /// Byte thực sự tải qua mạng trong phiên hiện tại (không tính phần có sẵn từ `.dangtai`).
+    pub session_downloaded: u64,
 }
 
 /// Kết quả một lượt tải.
@@ -362,7 +365,7 @@ async fn tai_mot_file(
     dich: &Path,
     sha256: &str,
     so_lan: u32,
-    mut bao_tien_do: impl FnMut(u64, u64),
+    mut bao_tien_do: impl FnMut(u64, u64, u64),
 ) -> Result<u64, String> {
     use sha2::{Digest, Sha256};
     use tokio::io::AsyncWriteExt;
@@ -422,8 +425,16 @@ async fn tai_mot_file(
 
             // 206 = máy chủ chấp nhận Range ⇒ ghi tiếp. 200 = không ⇒ làm lại từ đầu.
             let tiep_tuc = res.status().as_u16() == 206 && da_co > 0;
-            let con_lai = res.content_length().unwrap_or(0);
-            let tong = if tiep_tuc { da_co + con_lai } else { con_lai };
+            let tong = res
+                .content_length()
+                .map(|con_lai| {
+                    if tiep_tuc {
+                        da_co.saturating_add(con_lai)
+                    } else {
+                        con_lai
+                    }
+                })
+                .unwrap_or(0);
 
             // Băm TOÀN BỘ file, kể cả phần đã tải từ lần trước — nếu không, một
             // lượt tải nối tiếp sẽ chỉ băm phần đuôi và cổng hash mất tác dụng
@@ -447,8 +458,9 @@ async fn tai_mot_file(
             while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
                 h.update(&chunk);
                 f.write_all(&chunk).await.map_err(|e| e.to_string())?;
-                da_ghi += chunk.len() as u64;
-                bao_tien_do(da_ghi, tong);
+                let chunk_bytes = chunk.len() as u64;
+                da_ghi += chunk_bytes;
+                bao_tien_do(da_ghi, tong, chunk_bytes);
             }
             f.flush().await.map_err(|e| e.to_string())?;
             drop(f);
@@ -513,6 +525,7 @@ async fn doc_vao_hash(p: &Path, h: &mut sha2::Sha256) -> Result<(), String> {
 /// Chọn lối **từ chối cả URL lẫn SHA-256 lệch** (fail-closed) thay vì âm thầm lấy URL nhúng:
 /// nếu manifest trên đĩa đã bị sửa sang host lạ, phải chặn ngay trước khi mở kết nối mạng
 /// để không rò request ra ngoài và báo rõ bất thường cho người dùng.
+#[cfg(test)]
 fn doi_chieu_manifest_nhung(
     f: &ModelFile,
 ) -> Result<crate::artifact_trust::EmbeddedDownloadSpec, String> {
@@ -547,13 +560,58 @@ fn doi_chieu_voi_neo(
 /// Tải mọi file còn thiếu của `profile`.
 ///
 /// `bao_tien_do` được gọi rất nhiều lần; người gọi tự giảm tần suất trước khi
-/// đẩy ra socket.
+/// đẩy ra socket. Luôn đối chiếu URL và SHA-256 với `EMBEDDED_MANIFEST` nhúng trong binary (K41).
 pub async fn fetch_missing(
     m: &Manifest,
     profile: &str,
     llm_dir: &Path,
     resource_root: &Path,
     force: bool,
+    bao_tien_do: impl FnMut(Progress),
+) -> FetchSummary {
+    fetch_missing_with_trust_resolver(
+        m,
+        profile,
+        llm_dir,
+        resource_root,
+        force,
+        crate::artifact_trust::embedded_download_spec,
+        bao_tien_do,
+    )
+    .await
+}
+
+/// Chỉ biên dịch trong `#[cfg(test)]`: cho phép test cục bộ (như `k36_full_profile_fetch_stops_cleanly_after_first_file`)
+/// nạp bảng neo tin cậy khớp mock HTTP server nội bộ mà không làm yếu ranh giới K41 của bản phát hành.
+#[cfg(test)]
+pub(crate) async fn fetch_missing_for_test_with_trust(
+    m: &Manifest,
+    profile: &str,
+    llm_dir: &Path,
+    resource_root: &Path,
+    force: bool,
+    tra_neo: impl Fn(&str) -> Result<crate::artifact_trust::EmbeddedDownloadSpec, String>,
+    bao_tien_do: impl FnMut(Progress),
+) -> FetchSummary {
+    fetch_missing_with_trust_resolver(
+        m,
+        profile,
+        llm_dir,
+        resource_root,
+        force,
+        tra_neo,
+        bao_tien_do,
+    )
+    .await
+}
+
+async fn fetch_missing_with_trust_resolver(
+    m: &Manifest,
+    profile: &str,
+    llm_dir: &Path,
+    resource_root: &Path,
+    force: bool,
+    tra_neo: impl Fn(&str) -> Result<crate::artifact_trust::EmbeddedDownloadSpec, String>,
     mut bao_tien_do: impl FnMut(Progress),
 ) -> FetchSummary {
     let ds = for_profile(m, profile);
@@ -574,6 +632,7 @@ pub async fn fetch_missing(
 
     let overall_total: u64 = can_tai.iter().map(|f| f.bytes).sum();
     let mut overall_done: u64 = 0;
+    let mut session_downloaded: u64 = 0;
     let mut downloaded = 0usize;
     let mut failed = Vec::new();
 
@@ -592,9 +651,9 @@ pub async fn fetch_missing(
         let dest = f.dest.clone();
 
         // K41 (BL-38 / R6-8): Manifest trên đĩa nằm trong thư mục cài người dùng ghi được.
-        // Đối chiếu sự tồn tại, SHA-256 và URL với `EMBEDDED_MANIFEST` nhúng trong binary
-        // TRƯỚC khi gửi bất kỳ yêu cầu HTTP nào, rồi chỉ dùng URL và hash từ manifest nhúng.
-        let trusted = match doi_chieu_manifest_nhung(f) {
+        // Đối chiếu sự tồn tại, SHA-256 và URL với neo tin cậy nhúng trong binary
+        // TRƯỚC khi gửi bất kỳ yêu cầu HTTP nào, rồi chỉ dùng URL và hash từ neo tin cậy.
+        let trusted = match doi_chieu_voi_neo(f, &tra_neo) {
             Ok(spec) => spec,
             Err(e) => {
                 overall_done += f.bytes;
@@ -609,15 +668,17 @@ pub async fn fetch_missing(
             &dich,
             &trusted.sha256,
             3,
-            |da, tong| {
+            |da, tong, chunk_bytes| {
+                session_downloaded = session_downloaded.saturating_add(chunk_bytes);
                 bao_tien_do(Progress {
                     index: i + 1,
                     total_files: tong_file,
                     dest: dest.clone(),
                     downloaded: da,
                     total: tong,
-                    overall_downloaded: da_xong_truoc + da,
+                    overall_downloaded: da_xong_truoc.saturating_add(da),
                     overall_total,
+                    session_downloaded,
                 });
             },
         )
@@ -761,6 +822,37 @@ mod tests {
         let it = for_profile(&m, "minimal").len();
         let het = for_profile(&m, "full").len();
         assert!(it > 0 && it < het, "minimal={it} full={het}");
+    }
+
+    #[test]
+    fn profile_full_khong_chua_none_va_minimal_giu_nguyen() {
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push(MANIFEST_REL);
+        let m = parse_manifest(&std::fs::read_to_string(&p).unwrap()).unwrap();
+
+        let none_count = m.files.iter().filter(|f| f.profile == "none").count();
+        assert!(
+            none_count >= 3,
+            "manifest phải có ít nhất 3 mục profile none (Qwen3-VL + SEA-LION)"
+        );
+
+        let full = for_profile(&m, "full");
+        assert!(
+            full.iter().all(|f| f.profile != "none"),
+            "profile full tuyệt đối không được kéo các mục profile none"
+        );
+        assert_eq!(full.len() + none_count, m.files.len());
+
+        let minimal = for_profile(&m, "minimal");
+        assert!(
+            minimal.iter().all(|f| f.profile == "minimal"),
+            "profile minimal chỉ gồm các mục minimal"
+        );
+        assert_eq!(
+            minimal.len(),
+            m.files.iter().filter(|f| f.profile == "minimal").count()
+        );
     }
 
     /// Thiếu file của nhóm BẮT BUỘC phải là `blocking` — đó là tín hiệu UI dùng

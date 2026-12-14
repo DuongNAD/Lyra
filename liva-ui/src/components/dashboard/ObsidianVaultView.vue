@@ -293,16 +293,16 @@ onMounted(() => {
     <!-- Header -->
     <div class="page-header flex justify-between items-center flex-wrap gap-4">
       <div>
-        <h1 class="section-title">🔮 {{ t('nav_vault') || 'Obsidian PKM Knowledge Vault' }}</h1>
+        <h1 class="section-title">{{ t('nav_vault') || 'Obsidian PKM Knowledge Vault' }}</h1>
         <p class="page-desc">Explore personal knowledge, markdown documentation, frontmatter schemas & bidirectional links.</p>
       </div>
 
       <div class="header-controls flex items-center gap-3">
         <button class="btn btn-secondary text-xs flex items-center gap-1.5" @click="syncVault" :disabled="isLoading">
-          <span>🔄</span> Sync Vault
+          Sync Vault
         </button>
         <button class="btn btn-primary text-xs flex items-center gap-1.5" @click="createNewNote">
-          <span>➕</span> New Note
+          New Note
         </button>
       </div>
     </div>
@@ -311,7 +311,7 @@ onMounted(() => {
     <div class="card vault-meta-banner flex justify-between items-center flex-wrap gap-3 py-2.5 px-4 mb-4 bg-tertiary">
       <div class="flex items-center gap-3 text-xs">
         <span class="vault-path-badge font-mono px-2 py-1 rounded bg-inset border border-default">
-          📁 teamwork_projects/obsidian_llm_wiki/vault/
+          teamwork_projects/obsidian_llm_wiki/vault/
         </span>
         <span class="text-secondary">{{ notes.length }} notes indexed</span>
         <span class="text-muted">•</span>
@@ -339,7 +339,7 @@ onMounted(() => {
             v-model="searchQuery"
             type="text"
             class="input w-full text-xs"
-            placeholder="🔍 Search notes, tags, content..."
+            placeholder="Search notes, tags, content..."
           />
         </div>
 
@@ -424,7 +424,7 @@ onMounted(() => {
                 {{ showFrontmatter ? 'Hide YAML' : 'Show YAML' }}
               </button>
               <button class="btn btn-primary text-xs py-1 px-2.5 flex items-center gap-1" @click="copyNoteContent">
-                📋 Copy
+                Copy
               </button>
             </div>
           </div>
@@ -449,7 +449,7 @@ onMounted(() => {
             <!-- Outgoing Links -->
             <div class="outgoing-card p-2.5 rounded bg-tertiary border border-default">
               <div class="font-semibold text-secondary mb-1 flex items-center gap-1">
-                <span>🔗</span> Outgoing Links ({{ selectedNote.outgoingLinks.length }})
+                Outgoing Links ({{ selectedNote.outgoingLinks.length }})
               </div>
               <div class="flex flex-wrap gap-1.5">
                 <button
@@ -467,7 +467,7 @@ onMounted(() => {
             <!-- Backlinks -->
             <div class="backlinks-card p-2.5 rounded bg-tertiary border border-default">
               <div class="font-semibold text-secondary mb-1 flex items-center gap-1">
-                <span>↩️</span> Backlinks ({{ selectedNote.backlinks.length }})
+                Backlinks ({{ selectedNote.backlinks.length }})
               </div>
               <div class="flex flex-wrap gap-1.5">
                 <button

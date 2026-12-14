@@ -12,17 +12,46 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, type VRM, VRMUtils } from '@pixiv/three-vrm';
 import {
+  EMOTION_EXPRESSIONS,
+  applyVrmaChannelsToVrm,
+  blendVrmaExpressions,
+  createNaturalBlinkController,
+  createSpringBoneDtStepper,
+  resolveVrmaLookAt,
+  type LipSyncExpressionName,
+} from '../utils/avatarVrmaChannels';
+import {
+  createBlinkReopenTracker,
+  type BlinkTelemetrySnapshot,
+} from '../utils/blinkReopenTracker';
+import {
   useAvatarAnimation,
   type AvatarAnimationApi,
   type AvatarClipState,
+  type GestureName,
   type LocomotionState,
 } from '../composables/useAvatarAnimation';
-import { loadMixamoAnimationSet } from '../composables/mixamoClipLoader';
+import {
+  DEFAULT_FULL_AVATAR_CLIP_PATHS,
+  loadMixamoAnimationSet,
+} from '../composables/mixamoClipLoader';
+import {
+  AVATAR_TONE_MAPPING,
+  addAvatarLights,
+  lightRigForModel,
+  setAvatarLightRig,
+  type AvatarLightRig,
+  type AvatarLights,
+} from '../utils/avatarLighting';
+import {
+  createDesktopStateLightController,
+  resolveDesktopStateLightingEnabled,
+} from '../utils/avatarStateLighting';
+import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
 import type { FaceExpressions } from '../composables/useFaceTracking';
 import {
   easeOutQuad,
   lerp,
-  randomBlinkInterval,
   weightedRandom,
   MAX_SACCADE_AMPLITUDE_DEG,
   SACCADE_JUMP_DURATION_S,
@@ -30,8 +59,16 @@ import {
   randomSaccadeInterval,
   randomSaccadeDisplacement,
 } from '../utils/avatarMath';
-import { TimelineQueue } from '../utils/phonemeLipSync';
+import {
+  applyPhonemeVisemeToBands,
+  DEFAULT_VISEME_ANTICIPATION_MS,
+  TimelineQueue,
+} from '../utils/phonemeLipSync';
 import type { VisemeCue } from '../utils/speakerFrame';
+import {
+  createAvatarFxaaComposer,
+  type AvatarFxaaComposerHandle,
+} from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import {
   BASE_SHADOW_OPACITY,
@@ -52,6 +89,25 @@ import {
   DEFAULT_AVATAR_RENDER_PROFILE,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
+import {
+  applyCameraProjectionWithParallax,
+  DEFAULT_AVATAR_CAMERA_POSITION,
+  type CupCameraParallaxPayload,
+  type OffAxisCameraLike,
+} from '../cup/cupParallaxWiring';
+import { computeAvatarArmRestPose } from '../utils/avatarArmRest';
+import {
+  createAvatarAliveLayer,
+  smootherstep,
+  type ContactMaskPreset,
+} from '../utils/avatarMotionSoftener';
+import {
+  createAvatarIdleLifeLayer,
+  IDLE_LIFE_BONES,
+  KA6_IDLE_FIDGET_POOL,
+  resolveIdleLifeContactPreset,
+  type IdleLifeBoneName,
+} from '../utils/avatarIdleLifeLayer';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Types & Message Protocol
@@ -74,6 +130,7 @@ export type AvatarWorkerInbound =
       modelPath?: string;
       timeOrigin?: number;
       renderProfile?: AvatarRenderProfileConfig;
+      desktopStateLighting?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -106,7 +163,10 @@ export type AvatarWorkerInbound =
     }
   | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
   | { type: 'SET_THINKING'; active: boolean }
-  | { type: 'PLAY_GESTURE'; name: 'wave' | 'nod' | 'shake' }
+  | { type: 'SET_LISTENING'; active: boolean }
+  | { type: 'SET_SPEAKING'; active: boolean }
+  | { type: 'SET_CONTACT_PRESET'; preset: ContactMaskPreset }
+  | { type: 'PLAY_GESTURE'; name: GestureName }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_EXPRESSION'; emotion: string; intensity?: number; holdMs?: number }
   | { type: 'SET_RIM_STATE'; state: AvatarRimState }
@@ -114,6 +174,7 @@ export type AvatarWorkerInbound =
   | { type: 'TRIGGER_SACCADE'; targetYaw?: number; targetPitch?: number }
   | { type: 'UPDATE_EXPRESSIONS'; expressions: FaceExpressions }
   | { type: 'SET_FACE_TRACKING_ACTIVE'; active: boolean }
+  | { type: 'SET_OFF_AXIS_PARALLAX'; payload: CupCameraParallaxPayload | null }
   | { type: 'START_AUTO_BLINK' }
   | { type: 'START_LIP_SYNC' }
   | { type: 'STOP_LIP_SYNC' }
@@ -144,7 +205,13 @@ export type AvatarWorkerOutbound =
       motion: number;
       stepDistance: number;
     }
-  | { type: 'FPS_METRICS'; currentFps: number; drawCalls: number; frameTimeMs: number }
+  | {
+      type: 'FPS_METRICS';
+      currentFps: number;
+      drawCalls: number;
+      frameTimeMs: number;
+      blink?: BlinkTelemetrySnapshot;
+    }
   | { type: 'ERROR'; message: string; stack?: string };
 
 const workerScope = self as unknown as {
@@ -157,8 +224,11 @@ const workerScope = self as unknown as {
 // 2. OpenSimplex 2D Noise (Inline Zero-Dep)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const STRETCH_2D = (Math.sqrt(3) - 1) / 2;
-const SQUISH_2D = (1 / Math.sqrt(3) - 1) / 2;
+// Bản chép của `utils/openSimplexNoise.ts` (OpenSimplex 2D của Kurt Spencer).
+// Sửa ở đây thì sửa cả bên đó: kiểm thử ép hai bản cho cùng kết quả.
+const STRETCH_2D = (1 / Math.sqrt(3) - 1) / 2;
+const SQUISH_2D = (Math.sqrt(3) - 1) / 2;
+const NORM_2D = 47;
 const GRADIENTS_2D = [5, 2, 2, 5, -5, 2, -2, 5, 5, -2, 2, -5, -5, -2, -2, -5];
 
 export function buildPerm(seed: number): Int16Array {
@@ -184,63 +254,110 @@ export function extrapolate(xsb: number, ysb: number, dx: number, dy: number): n
 }
 
 export function simplex2D(x: number, y: number): number {
+  // Đặt toạ độ vào lưới hình thoi (stretch), lấy gốc ô.
   const stretchOffset = (x + y) * STRETCH_2D;
   const xs = x + stretchOffset;
   const ys = y + stretchOffset;
-  const xsb = Math.floor(xs);
-  const ysb = Math.floor(ys);
+  let xsb = Math.floor(xs);
+  let ysb = Math.floor(ys);
   const squishOffset = (xsb + ysb) * SQUISH_2D;
-  const dx0 = x - (xsb + squishOffset);
-  const dy0 = y - (ysb + squishOffset);
   const xins = xs - xsb;
   const yins = ys - ysb;
+  const inSum = xins + yins;
+  let dx0 = x - (xsb + squishOffset);
+  let dy0 = y - (ysb + squishOffset);
 
+  let dxExt: number;
+  let dyExt: number;
+  let xsvExt: number;
+  let ysvExt: number;
   let value = 0;
-  const attn0 = 2 - dx0 * dx0 - dy0 * dy0;
-  if (attn0 > 0) {
-    const attn0sq = attn0 * attn0;
-    value += attn0sq * attn0sq * extrapolate(xsb, ysb, dx0, dy0);
+
+  // Contribution (1,0)
+  const dx1 = dx0 - 1 - SQUISH_2D;
+  const dy1 = dy0 - SQUISH_2D;
+  let attn1 = 2 - dx1 * dx1 - dy1 * dy1;
+  if (attn1 > 0) {
+    attn1 *= attn1;
+    value += attn1 * attn1 * extrapolate(xsb + 1, ysb, dx1, dy1);
   }
 
-  if (xins + yins <= 1) {
-    const dx1 = dx0 - 1 - SQUISH_2D;
-    const dy1 = dy0 - SQUISH_2D;
-    const attn1 = 2 - dx1 * dx1 - dy1 * dy1;
-    if (attn1 > 0) {
-      const attn1sq = attn1 * attn1;
-      value += attn1sq * attn1sq * extrapolate(xsb + 1, ysb, dx1, dy1);
-    }
-    const dx2 = dx0 - SQUISH_2D;
-    const dy2 = dy0 - 1 - SQUISH_2D;
-    const attn2 = 2 - dx2 * dx2 - dy2 * dy2;
-    if (attn2 > 0) {
-      const attn2sq = attn2 * attn2;
-      value += attn2sq * attn2sq * extrapolate(xsb, ysb + 1, dx2, dy2);
+  // Contribution (0,1)
+  const dx2 = dx0 - SQUISH_2D;
+  const dy2 = dy0 - 1 - SQUISH_2D;
+  let attn2 = 2 - dx2 * dx2 - dy2 * dy2;
+  if (attn2 > 0) {
+    attn2 *= attn2;
+    value += attn2 * attn2 * extrapolate(xsb, ysb + 1, dx2, dy2);
+  }
+
+  if (inSum <= 1) {
+    // Trong tam giác có đỉnh (0,0).
+    const zins = 1 - inSum;
+    if (zins > xins || zins > yins) {
+      // (0,0) là một trong hai đỉnh gần nhất: đỉnh phụ nằm ngoài ô.
+      if (xins > yins) {
+        xsvExt = xsb + 1;
+        ysvExt = ysb - 1;
+        dxExt = dx0 - 1;
+        dyExt = dy0 + 1;
+      } else {
+        xsvExt = xsb - 1;
+        ysvExt = ysb + 1;
+        dxExt = dx0 + 1;
+        dyExt = dy0 - 1;
+      }
+    } else {
+      // (1,0) và (0,1) là hai đỉnh gần nhất: đỉnh phụ là (1,1).
+      xsvExt = xsb + 1;
+      ysvExt = ysb + 1;
+      dxExt = dx0 - 1 - 2 * SQUISH_2D;
+      dyExt = dy0 - 1 - 2 * SQUISH_2D;
     }
   } else {
-    const dx1 = dx0 - 1 - 2 * SQUISH_2D;
-    const dy1 = dy0 - 1 - 2 * SQUISH_2D;
-    const attn1 = 2 - dx1 * dx1 - dy1 * dy1;
-    if (attn1 > 0) {
-      const attn1sq = attn1 * attn1;
-      value += attn1sq * attn1sq * extrapolate(xsb + 1, ysb + 1, dx1, dy1);
+    // Trong tam giác có đỉnh (1,1).
+    const zins = 2 - inSum;
+    if (zins < xins || zins < yins) {
+      // (1,1) là một trong hai đỉnh gần nhất: đỉnh phụ là (2,0) hoặc (0,2).
+      if (xins > yins) {
+        xsvExt = xsb + 2;
+        ysvExt = ysb;
+        dxExt = dx0 - 2 - 2 * SQUISH_2D;
+        dyExt = dy0 - 2 * SQUISH_2D;
+      } else {
+        xsvExt = xsb;
+        ysvExt = ysb + 2;
+        dxExt = dx0 - 2 * SQUISH_2D;
+        dyExt = dy0 - 2 - 2 * SQUISH_2D;
+      }
+    } else {
+      // (1,0) và (0,1) là hai đỉnh gần nhất: đỉnh phụ là (0,0).
+      dxExt = dx0;
+      dyExt = dy0;
+      xsvExt = xsb;
+      ysvExt = ysb;
     }
-    const dx2 = dx0 - SQUISH_2D;
-    const dy2 = dy0 - 1 - SQUISH_2D;
-    const attn2 = 2 - dx2 * dx2 - dy2 * dy2;
-    if (attn2 > 0) {
-      const attn2sq = attn2 * attn2;
-      value += attn2sq * attn2sq * extrapolate(xsb, ysb + 1, dx2, dy2);
-    }
-    const dx3 = dx0 - 1 - SQUISH_2D;
-    const dy3 = dy0 - SQUISH_2D;
-    const attn3 = 2 - dx3 * dx3 - dy3 * dy3;
-    if (attn3 > 0) {
-      const attn3sq = attn3 * attn3;
-      value += attn3sq * attn3sq * extrapolate(xsb + 1, ysb, dx3, dy3);
-    }
+    xsb += 1;
+    ysb += 1;
+    dx0 = dx0 - 1 - 2 * SQUISH_2D;
+    dy0 = dy0 - 1 - 2 * SQUISH_2D;
   }
-  return value / 6;
+
+  // Contribution (0,0) hoặc (1,1)
+  let attn0 = 2 - dx0 * dx0 - dy0 * dy0;
+  if (attn0 > 0) {
+    attn0 *= attn0;
+    value += attn0 * attn0 * extrapolate(xsb, ysb, dx0, dy0);
+  }
+
+  // Đỉnh phụ
+  let attnExt = 2 - dxExt * dxExt - dyExt * dyExt;
+  if (attnExt > 0) {
+    attnExt *= attnExt;
+    value += attnExt * attnExt * extrapolate(xsvExt, ysvExt, dxExt, dyExt);
+  }
+
+  return value / NORM_2D;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -248,6 +365,7 @@ export function simplex2D(x: number, y: number): number {
 // ─────────────────────────────────────────────────────────────────────────────
 
 let renderer: THREE.WebGLRenderer | null = null;
+let fxaaComposer: AvatarFxaaComposerHandle | null = null;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(30, 400 / 700, 0.1, 20);
 const avatarRoot = new THREE.Group();
@@ -330,7 +448,15 @@ let groundedAnkleOffsetY: number | null = null;
 let shadowTrackedVrm: VRM | null = null;
 const shadowLeftFootPos = new THREE.Vector3();
 const shadowRightFootPos = new THREE.Vector3();
-let lightsInitialized = false;
+let avatarLights: AvatarLights | null = null;
+let avatarLightRig: AvatarLightRig = 'pbr';
+
+function applyLightRig(rig: AvatarLightRig) {
+  avatarLightRig = rig;
+  if (avatarLights) {
+    setAvatarLightRig(avatarLights, rig);
+  }
+}
 
 function createRadialShadowTexture(): THREE.Texture {
   if (typeof OffscreenCanvas !== 'undefined') {
@@ -431,34 +557,36 @@ function updateContactShadow() {
 }
 
 function ensureLighting() {
-  if (lightsInitialized) return;
-  const ambient = new THREE.AmbientLight(0xffffff, 0.5);
-  scene.add(ambient);
-  const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
-  scene.add(hemi);
-  const dir = new THREE.DirectionalLight(0xffffff, 1.2);
-  dir.position.set(1, 1.5, 1);
-  scene.add(dir);
-  const fill = new THREE.DirectionalLight(0x8888ff, 0.4);
-  fill.position.set(-1, -0.5, 0.5);
-  scene.add(fill);
-  const rim = new THREE.DirectionalLight(0xffffff, 0.6);
-  rim.position.set(0, 2.5, -2.0);
-  scene.add(rim);
-  lightsInitialized = true;
+  if (avatarLights) return;
+  avatarLights = addAvatarLights(scene, avatarLightRig);
 }
 
-// Projection math
+// Projection math & KD16 opt-in off-axis parallax camera state (default OFF = null)
+let activeOffAxisParallax: CupCameraParallaxPayload | null = null;
+
 export function getViewSize(): { width: number; height: number } {
-  const distance = Math.abs(camera.position.z);
+  const distance = activeOffAxisParallax?.active
+    ? Math.abs(DEFAULT_AVATAR_CAMERA_POSITION.z)
+    : Math.abs(camera.position.z);
   const height = 2 * distance * Math.tan((camera.fov * Math.PI) / 360);
   return { width: height * camera.aspect, height };
+}
+
+function applyCameraProjection() {
+  applyCameraProjectionWithParallax(
+    camera as unknown as OffAxisCameraLike,
+    activeOffAxisParallax,
+    getViewSize(),
+  );
 }
 
 export function applyScreenPosition() {
   const view = getViewSize();
   const worldX = (avatarScreenX - 0.5) * view.width;
-  const topY = camera.position.y + view.height / 2;
+  const baseCameraY = activeOffAxisParallax?.active
+    ? DEFAULT_AVATAR_CAMERA_POSITION.y
+    : camera.position.y;
+  const topY = baseCameraY + view.height / 2;
   const worldY = topY - avatarScreenY * view.height;
   avatarRoot.position.set(worldX, worldY, 0);
   avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
@@ -479,13 +607,25 @@ const UPPER_BODY_BONES = [
   'head',
 ] as const;
 
-// Blink
+// Blink & K212 VRMA aux channels + spring bone dt stepper
 let autoBlinkEnabled = true;
-let blinkTimer = 0;
-let nextBlinkAt = randomBlinkInterval();
-let blinkPhase: 'idle' | 'closing' | 'opening' | 'closed' = 'idle';
-let blinkProgress = 0;
-let pendingDoubleBlink = false;
+const naturalBlink = createNaturalBlinkController({ rng: () => Math.random() }); // NOSONAR
+const blinkTracker = createBlinkReopenTracker();
+let currentAutoBlinkWeight = 0;
+let lastAutoBlinkWeight = 0;
+let lastAppliedBlinkWeight = 0;
+const springDtStepper = createSpringBoneDtStepper();
+let lastClipChangeVersion = 0;
+let wasClipAuxActive = false;
+let lastClipExprKeys: string[] = [];
+let savedLookAtTarget: THREE.Object3D | null = null;
+const currentLipSyncWeights: Record<LipSyncExpressionName, number> = {
+  aa: 0,
+  ih: 0,
+  ou: 0,
+  ee: 0,
+  oh: 0,
+};
 
 // Saccades
 let saccadesEnabled = true;
@@ -507,8 +647,14 @@ let targetYaw = 0;
 let targetPitch = 0;
 let faceTrackingActive = false;
 
-// Idle & Personality
-let idleTime = 0;
+// Idle & Personality (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp)
+const aliveLayer = createAvatarAliveLayer();
+const idleLifeLayer = createAvatarIdleLifeLayer();
+let aliveElapsed = 0;
+let manualContactPreset: ContactMaskPreset = 'none';
+const ALIVE_FADE_IN_S = 0.25;
+const ALIVE_BREATH_BONES = ['chest', 'upperChest', 'leftShoulder', 'rightShoulder'] as const;
+const ALIVE_HEAD_BONES = ['neck', 'head'] as const;
 let microExprTimer = 0;
 let nextMicroExprAt = 5 + Math.random() * 8;
 let activeMicroExpr: string | null = null;
@@ -519,6 +665,9 @@ const emotionLayer = new EmotionLayer();
 const TRIGGER_MOTION_HOLD_S = 0.6;
 // Trạng thái viền sáng (rimListen / rimThink / rimSpeak) dùng lại logic từ useAvatarRimState.
 const rimState = useAvatarRimState();
+// KM3: đèn viền/phụ đổi theo trạng thái cho máy bàn (tắt mặc định, không chạy trên hồ sơ Pi).
+const stateLightController = createDesktopStateLightController({ enabled: false });
+let lastRenderDurationMs = 0;
 
 // Audio & Lip-sync
 let audioClockOffset = 0;
@@ -569,6 +718,13 @@ function isUpperBodyDrivenByClip(): boolean {
   );
 }
 
+function isHeadDrivenByClip(): boolean {
+  return (
+    typeof animation.isHeadDrivenByClip === 'function' &&
+    animation.isHeadDrivenByClip()
+  );
+}
+
 function updateLocomotionUpperBody(vrmInstance: VRM) {
   const humanoid = vrmInstance.humanoid;
   if (!humanoid) return;
@@ -597,7 +753,7 @@ function updateLocomotionUpperBody(vrmInstance: VRM) {
   if (head) {
     if (dangleActive) {
       head.rotation.x -= 0.12;
-    } else {
+    } else if (!isHeadDrivenByClip()) {
       if (spine) {
         head.rotation.x += -spine.rotation.x * 0.6;
       }
@@ -606,90 +762,214 @@ function updateLocomotionUpperBody(vrmInstance: VRM) {
   }
 }
 
+function applyAliveBoneOffset(
+  vrmInstance: VRM,
+  boneName: IdleLifeBoneName,
+  offset: readonly [number, number, number] | undefined,
+  scale: number
+) {
+  if (!offset || scale <= 0) return;
+  const node = vrmInstance.humanoid?.getNormalizedBoneNode(boneName);
+  if (!node) return;
+  node.rotation.x += offset[0] * scale;
+  node.rotation.y += offset[1] * scale;
+  node.rotation.z += offset[2] * scale;
+}
+
 function updateIdle(delta: number) {
   if (!vrm) return;
   const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
-  idleTime += safeDelta;
+  aliveElapsed += safeDelta;
+  const aliveScale = smootherstep(aliveElapsed / ALIVE_FADE_IN_S);
 
-  if (!isUpperBodyDrivenByClip()) {
-    const spine = vrm.humanoid?.getNormalizedBoneNode('spine');
-    if (spine) {
-      const breathCycle = Math.sin(idleTime * Math.PI * 0.5) * 0.008;
-      spine.rotation.x += breathCycle;
-    }
+  const rawThinkingWeight =
+    typeof animation.getThinkingWeight === 'function' ? animation.getThinkingWeight() : 0;
+  const thinkingWeight =
+    Number.isFinite(rawThinkingWeight) && rawThinkingWeight > 0
+      ? Math.min(1, rawThinkingWeight)
+      : 0;
+  const rawListeningWeight =
+    typeof animation.getListeningWeight === 'function' ? animation.getListeningWeight() : 0;
+  const listeningWeight =
+    Number.isFinite(rawListeningWeight) && rawListeningWeight > 0
+      ? Math.min(1, rawListeningWeight)
+      : 0;
+  const rawSpeakingWeight =
+    typeof animation.getSpeakingWeight === 'function' ? animation.getSpeakingWeight() : 0;
+  const speakingWeight =
+    Number.isFinite(rawSpeakingWeight) && rawSpeakingWeight > 0
+      ? Math.min(1, rawSpeakingWeight)
+      : 0;
+
+  const activeGesture = animation.getActiveGesture?.() ?? null;
+  const isGesturePlaying = Boolean(animation.isGestureActive?.());
+  const currentState = animation.getState();
+  const isLocomotionOrDangle =
+    dangleActive ||
+    currentState === 'walk' ||
+    currentState === 'run' ||
+    currentState === 'jump' ||
+    currentState === 'dangle';
+  // Chỉ tính là đang phát clip khi có cử chỉ/thinking/listening/speaking/di chuyển/soi — không tính clip nền `idle`
+  const isClipPlaying =
+    isGesturePlaying ||
+    thinkingWeight > 0.01 ||
+    listeningWeight > 0.01 ||
+    speakingWeight > 0.01 ||
+    isLocomotionOrDangle ||
+    workerInspecting;
+  const isCalmIdle =
+    !isLocomotionOrDangle &&
+    !isGesturePlaying &&
+    thinkingWeight <= 0.01 &&
+    listeningWeight <= 0.01 &&
+    speakingWeight <= 0.01 &&
+    !workerInspecting &&
+    !isAudioActive &&
+    !proceduralLipSyncActive &&
+    !faceTrackingActive &&
+    !emotionLayer.isActive() &&
+    bargeInTimer <= 0 &&
+    isWindowVisible &&
+    demoteLevel !== 'freeze' &&
+    demoteLevel !== 'preempted';
+
+  // K210 + KA6: đồng bộ mặt nạ xương tiếp xúc trước khi cập nhật lớp "sống" & đổi tư thế
+  const contactPreset: ContactMaskPreset = resolveIdleLifeContactPreset(
+    thinkingWeight,
+    activeGesture,
+    manualContactPreset
+  );
+  aliveLayer.setContactPreset(contactPreset);
+  const aliveSample = aliveLayer.update(safeDelta, { suppressBlink: true });
+
+  const hasAnimationClip = (key: AvatarClipState): boolean =>
+    typeof animation.hasClip === 'function' && animation.hasClip(key);
+  const availableFidgets = KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) =>
+    hasAnimationClip(key)
+  );
+  const lifeSample = idleLifeLayer.update(safeDelta, {
+    isCalmIdle,
+    isClipPlaying,
+    isHeadDrivenByClip: faceTrackingActive || isHeadDrivenByClip(),
+    maskedBones: aliveLayer.getMaskedBones(),
+    availableFidgets,
+    breathPhase01: aliveSample.breathPhase,
+  });
+
+  // 1. Nhịp thở ngực 1° / ~4 s cộng thêm lên cả clip đang phát (dịu theo breathScale, tự tắt trên xương tiếp xúc)
+  const effectiveBreathScale = aliveScale * lifeSample.breathScale;
+  for (const bone of ALIVE_BREATH_BONES) {
+    applyAliveBoneOffset(vrm, bone, aliveSample.boneOffsets[bone], effectiveBreathScale);
   }
 
-  if (!faceTrackingActive) {
-    const head = vrm.humanoid?.getNormalizedBoneNode('head');
-    if (head) {
-      const swayX = simplex2D(idleTime * 0.15, 0) * 0.005 + simplex2D(idleTime * 0.4, 1.7) * 0.002;
-      const swayY = simplex2D(0, idleTime * 0.12) * 0.004 + simplex2D(2.3, idleTime * 0.35) * 0.002;
-      head.rotation.x += swayX;
-      head.rotation.y += swayY;
+  // 2. Lắc lư nhẹ cột sống khi đứng yên (không đè lên xoay/nghiêng lúc đi, chạy hoặc bị xách)
+  if (!isLocomotionOrDangle) {
+    applyAliveBoneOffset(vrm, 'spine', aliveSample.boneOffsets.spine, aliveScale);
+  }
 
-      const rawThinkingWeight =
-        typeof animation.getThinkingWeight === 'function' ? animation.getThinkingWeight() : 0;
-      const thinkingWeight =
-        Number.isFinite(rawThinkingWeight) && rawThinkingWeight > 0
-          ? Math.min(1, rawThinkingWeight)
-          : 0;
-      if (thinkingWeight > 0) {
+  // 3. Lắc lư đầu/cổ tần thấp & nghiêng đầu suy nghĩ (nhường cho face tracking và clip đầu)
+  if (!faceTrackingActive && !isHeadDrivenByClip()) {
+    for (const bone of ALIVE_HEAD_BONES) {
+      applyAliveBoneOffset(vrm, bone, aliveSample.boneOffsets[bone], aliveScale);
+    }
+    if (thinkingWeight > 0) {
+      const head = vrm.humanoid?.getNormalizedBoneNode('head');
+      if (head) {
         head.rotation.z += 0.1 * thinkingWeight;
         head.rotation.x += 0.04 * thinkingWeight;
         head.rotation.y += -0.03 * thinkingWeight;
       }
     }
   }
+
+  // 4. KA6: Đổi tư thế đứng rời rạc (tương quan dọc chuỗi + dịch ngang hông) & bù phản ngược cổ
+  for (const bone of IDLE_LIFE_BONES) {
+    applyAliveBoneOffset(vrm, bone, lifeSample.boneOffsets[bone], aliveScale);
+  }
+  if (!isLocomotionOrDangle && Math.abs(lifeSample.hipsOffsetX) > 1e-8) {
+    const hipsNode = vrm.humanoid?.getNormalizedBoneNode('hips');
+    if (hipsNode?.position) {
+      hipsNode.position.x += lifeSample.hipsOffsetX * aliveScale;
+    }
+  }
+
+  // 5. KA6: Cử động vặt không lặp từ bộ clip K207/K217 (chỉ khi rảnh hoàn toàn)
+  if (lifeSample.triggeredFidget && hasAnimationClip(lifeSample.triggeredFidget)) {
+    animation.playGesture(lifeSample.triggeredFidget);
+  }
+}
+
+function resetLipSyncWeights() {
+  currentLipSyncWeights.aa = 0;
+  currentLipSyncWeights.ih = 0;
+  currentLipSyncWeights.ou = 0;
+  currentLipSyncWeights.ee = 0;
+  currentLipSyncWeights.oh = 0;
 }
 
 function updateBlink(delta: number) {
   if (!autoBlinkEnabled || faceTrackingActive || !vrm?.expressionManager) return;
   const em = vrm.expressionManager;
-  blinkTimer += delta;
-
-  switch (blinkPhase) {
-    case 'idle':
-      if (blinkTimer >= nextBlinkAt) {
-        blinkPhase = 'closing';
-        blinkProgress = 0;
-        pendingDoubleBlink = Math.random() < 0.2;
-      }
-      break;
-    case 'closing':
-      blinkProgress += delta / 0.06;
-      if (blinkProgress >= 1) {
-        blinkProgress = 1;
-        blinkPhase = 'closed';
-      }
-      em.setValue('blink', easeOutQuad(blinkProgress));
-      break;
-    case 'closed':
-      blinkProgress += delta / (0.03 + Math.random() * 0.03);
-      if (blinkProgress >= 2) {
-        blinkPhase = 'opening';
-        blinkProgress = 0;
-      }
-      em.setValue('blink', 1);
-      break;
-    case 'opening':
-      blinkProgress += delta / 0.1;
-      if (blinkProgress >= 1) {
-        blinkProgress = 0;
-        em.setValue('blink', 0);
-        if (pendingDoubleBlink) {
-          pendingDoubleBlink = false;
-          blinkPhase = 'closing';
-          blinkTimer = nextBlinkAt - 0.15;
-        } else {
-          blinkPhase = 'idle';
-          blinkTimer = 0;
-          nextBlinkAt = randomBlinkInterval();
-        }
-        return;
-      }
-      em.setValue('blink', 1 - easeOutQuad(blinkProgress));
-      break;
+  const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
+  const autoWeight = naturalBlink.advance(safeDelta);
+  currentAutoBlinkWeight = autoWeight;
+  const hasClipAux = Boolean(animation.getActiveAuxChannelsSample?.());
+  if (!hasClipAux && !wasClipAuxActive) {
+    if (autoWeight > 0 || lastAutoBlinkWeight > 0) {
+      em.setValue('blink', autoWeight);
+    }
+    lastAppliedBlinkWeight = autoWeight;
   }
+  lastAutoBlinkWeight = autoWeight;
+}
+
+function applyVrmaAuxChannels() {
+  if (!vrm) return;
+  const clipSample = animation.getActiveAuxChannelsSample?.() ?? null;
+  if (!clipSample && !wasClipAuxActive) return;
+
+  if (vrm.lookAt?.target && !wasClipAuxActive) {
+    savedLookAtTarget = vrm.lookAt.target as THREE.Object3D;
+  }
+
+  const chatEmotions: Record<string, number> = {};
+  if (!faceTrackingActive) {
+    for (const name of EMOTION_EXPRESSIONS) {
+      const w = emotionLayer.getWeight(name);
+      if (w > 0) chatEmotions[name] = w;
+    }
+    if (bargeInTimer > 0) {
+      const progress = Math.max(0, bargeInTimer / BARGE_IN_DURATION_S);
+      chatEmotions.surprised = Math.max(chatEmotions.surprised ?? 0, 0.45 * progress);
+    }
+  }
+
+  const blended = blendVrmaExpressions({
+    clipSample,
+    chatEmotions,
+    lipSyncWeights: currentLipSyncWeights,
+    autoBlinkWeight: !faceTrackingActive && autoBlinkEnabled ? currentAutoBlinkWeight : 0,
+    managedExpressions: lastClipExprKeys,
+  });
+
+  const lookAtDecision = resolveVrmaLookAt({
+    clipSample,
+    cameraTarget: savedLookAtTarget,
+    fallbackGazeDeg: {
+      yawDeg: currentYaw + saccadeYaw,
+      pitchDeg: currentPitch + saccadePitch,
+    },
+  });
+
+  applyVrmaChannelsToVrm(vrm as never, blended, lookAtDecision);
+  lastAppliedBlinkWeight = blended.weights.blink ?? 0;
+  if (lookAtDecision.mode === 'clip' && vrm.lookAt?.applier) {
+    vrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
+  }
+
+  wasClipAuxActive = Boolean(clipSample);
+  lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
 }
 
 function updateEyeSaccades(delta: number) {
@@ -738,14 +1018,18 @@ function updateEyeSaccades(delta: number) {
 
 function updateSpringLookAt(delta: number) {
   if (!vrm?.lookAt?.applier) return;
+  if (animation.getActiveAuxChannelsSample?.()?.clipOwnsLookAt) return;
   const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
-  const springFactor = 1 - Math.pow(0.001, safeDelta);
+  const clipDrivesHead = isHeadDrivenByClip();
+  const springFactor = 1 - Math.pow(clipDrivesHead ? 1e-6 : 0.001, safeDelta);
+  const effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
+  const effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
 
-  currentYaw = lerp(currentYaw, targetYaw, springFactor);
-  currentPitch = lerp(currentPitch, targetPitch, springFactor);
+  currentYaw = lerp(currentYaw, effectiveTargetYaw, springFactor);
+  currentPitch = lerp(currentPitch, effectiveTargetPitch, springFactor);
 
-  const finalYaw = currentYaw + saccadeYaw;
-  const finalPitch = currentPitch + saccadePitch;
+  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
+  const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
   vrm.lookAt.applier.applyYawPitch(finalYaw, finalPitch);
 }
 
@@ -755,7 +1039,10 @@ function updateAudioLipSync(delta: number) {
 
   const epochNowSec = ((performance.timeOrigin || 0) + performance.now()) / 1000;
   const currentAudioTime = epochNowSec + audioClockOffset;
-  const phonemeViseme = timelineQueue.currentViseme(currentAudioTime);
+  const phonemeViseme = timelineQueue.currentViseme(
+    currentAudioTime,
+    DEFAULT_VISEME_ANTICIPATION_MS,
+  );
 
   if (hasIncomingRms) {
     isAudioActive = true;
@@ -766,33 +1053,19 @@ function updateAudioLipSync(delta: number) {
       values[band] = Math.max(0, Math.min(smoothedBandRMS[band], 1.0));
     }
 
-    if (phonemeViseme !== null) {
-      const matchedBand = BAND_EXPRESSIONS.indexOf(phonemeViseme);
-      for (let band = 0; band < values.length; band++) {
-        if (phonemeViseme === 'nil') {
-          // Âm môi/không phát — ép miệng gần khép bất kể năng lượng RMS (khớp use3DModel.ts).
-          values[band] *= 0.12;
-        } else if (band === matchedBand) {
-          values[band] = Math.min(values[band] * 1.35 + 0.25, 1.0);
-        } else {
-          values[band] *= 0.55;
-        }
-      }
-    }
+    applyPhonemeVisemeToBands(values, BAND_EXPRESSIONS, phonemeViseme);
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
-      em.setValue(BAND_EXPRESSIONS[band], values[band]);
+      const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;
+      currentLipSyncWeights[expr] = values[band];
+      em.setValue(expr, values[band]);
     }
   } else if (phonemeViseme !== null) {
     isAudioActive = true;
     for (const expr of BAND_EXPRESSIONS) {
-      if (phonemeViseme === 'nil') {
-        em.setValue(expr, 0);
-      } else if (expr === phonemeViseme) {
-        em.setValue(expr, 0.85);
-      } else {
-        em.setValue(expr, 0);
-      }
+      const v = phonemeViseme === 'nil' ? 0 : expr === phonemeViseme ? 0.85 : 0;
+      currentLipSyncWeights[expr as LipSyncExpressionName] = v;
+      em.setValue(expr, v);
     }
   } else if (proceduralLipSyncActive) {
     isAudioActive = true;
@@ -805,13 +1078,19 @@ function updateAudioLipSync(delta: number) {
         Math.sin(proceduralLipTime * speed * 0.6 + 1.2) * 0.15
     );
     const vowelPhase = (proceduralLipTime * speed * 0.5) % 4;
-    em.setValue('aa', jaw * 0.8);
-    em.setValue('ih', vowelPhase > 1 && vowelPhase < 2 ? jaw * 0.3 : 0);
-    em.setValue('ou', vowelPhase > 2 && vowelPhase < 3 ? jaw * 0.4 : 0);
-    em.setValue('ee', vowelPhase > 3 ? jaw * 0.3 : 0);
+    currentLipSyncWeights.aa = jaw * 0.8;
+    currentLipSyncWeights.ih = vowelPhase > 1 && vowelPhase < 2 ? jaw * 0.3 : 0;
+    currentLipSyncWeights.ou = vowelPhase > 2 && vowelPhase < 3 ? jaw * 0.4 : 0;
+    currentLipSyncWeights.ee = vowelPhase > 3 ? jaw * 0.3 : 0;
+    currentLipSyncWeights.oh = 0;
+    em.setValue('aa', currentLipSyncWeights.aa);
+    em.setValue('ih', currentLipSyncWeights.ih);
+    em.setValue('ou', currentLipSyncWeights.ou);
+    em.setValue('ee', currentLipSyncWeights.ee);
   } else if (isAudioActive) {
     isAudioActive = false;
     for (const expr of BAND_EXPRESSIONS) {
+      currentLipSyncWeights[expr as LipSyncExpressionName] = 0;
       em.setValue(expr, 0);
     }
   }
@@ -957,11 +1236,16 @@ function renderLoop(now: number) {
     !hasIncomingRms &&
     !proceduralLipSyncActive &&
     !rimState.isTransitioning() &&
+    !stateLightController.isTransitioning() &&
     !faceTrackingActive &&
     (!workerLocomotionActive || workerLocomotion.snapshot().state === 'idle') &&
     animation.getState() === 'idle' &&
     animation.getMotionWeight() <= 0.01 &&
     (typeof animation.getThinkingWeight !== 'function' || animation.getThinkingWeight() <= 0.01) &&
+    (typeof animation.getListeningWeight !== 'function' || animation.getListeningWeight() <= 0.01) &&
+    (typeof animation.getSpeakingWeight !== 'function' || animation.getSpeakingWeight() <= 0.01) &&
+    !(animation.isGestureActive?.()) &&
+    !isHeadDrivenByClip() &&
     facingCurrent === facingTarget;
 
   const baseThrottleInterval = isEcoMode
@@ -1038,14 +1322,34 @@ function renderLoop(now: number) {
     updateMicroExpressions(delta);
     updateEmotions(delta);
     updateBargeIn(delta);
+    applyVrmaAuxChannels();
+    blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
+    stateLightController.update(
+      avatarLights,
+      avatarLightRig,
+      rimState.getState(),
+      delta,
+      lastRenderDurationMs
+    );
 
-    // Step 6: VRM secondary animation / spring bone physics (Verlet sub-stepping)
-    const maxPhysicsSubsteps = Math.max(1, Math.min(2, activeRenderProfile.maxPhysicsSubsteps));
-    const physicsSteps = Math.min(maxPhysicsSubsteps, Math.max(1, Math.ceil(delta / (1 / 60))));
-    const physicsDelta = delta / physicsSteps;
-    for (let step = 0; step < physicsSteps; step += 1) {
-      vrm.update(physicsDelta);
+    // Step 6: VRM secondary animation / spring bone physics (K212 dt thật, không reset khi đổi clip)
+    const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
+    if (nextClipVer !== lastClipChangeVersion) {
+      lastClipChangeVersion = nextClipVer;
+      springDtStepper.notifyClipChanged();
+    }
+    if (Number.isFinite(delta)) {
+      const springStep = springDtStepper.sanitizeRealDt(delta);
+      const maxPhysicsSubsteps = Math.max(1, Math.min(2, activeRenderProfile.maxPhysicsSubsteps));
+      const physicsSteps = Math.min(
+        maxPhysicsSubsteps,
+        Math.max(1, Math.ceil(springStep.dtS / (1 / 60)))
+      );
+      const physicsDelta = springStep.dtS / physicsSteps;
+      for (let step = 0; step < physicsSteps; step += 1) {
+        vrm.update(physicsDelta);
+      }
     }
   }
 
@@ -1053,10 +1357,15 @@ function renderLoop(now: number) {
 
   // Step 7: Offscreen WebGL render
   if (renderer) {
-    renderer.render(scene, camera);
+    if (fxaaComposer) {
+      fxaaComposer.render();
+    } else {
+      renderer.render(scene, camera);
+    }
   }
 
   const frameDuration = performance.now() - frameStart;
+  lastRenderDurationMs = frameDuration;
   telemetryFrames++;
   telemetryFrameTimeSum += frameDuration;
 
@@ -1095,6 +1404,7 @@ function renderLoop(now: number) {
       currentFps,
       drawCalls,
       frameTimeMs: Math.round(avgFrameTimeMs * 100) / 100,
+      blink: blinkTracker.snapshot(),
     });
 
     telemetryLastEmit = now;
@@ -1123,7 +1433,6 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         const loadedVRM = gltf.userData.vrm as VRM;
         if (!loadedVRM) {
           const err = new Error('GLTF missing VRM payload');
-          workerScope.postMessage({ type: 'ERROR', message: err.message });
           reject(err);
           return;
         }
@@ -1138,6 +1447,16 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         VRMUtils.removeUnnecessaryVertices(gltf.scene);
         VRMUtils.combineSkeletons(gltf.scene);
         VRMUtils.rotateVRM0(loadedVRM);
+        naturalBlink.reset();
+        blinkTracker.reset();
+        currentAutoBlinkWeight = 0;
+        lastAutoBlinkWeight = 0;
+        lastAppliedBlinkWeight = 0;
+        springDtStepper.resetClockForNewModel();
+        lastClipChangeVersion = animation.getClipChangeVersion?.() ?? 0;
+        wasClipAuxActive = false;
+        lastClipExprKeys = [];
+        savedLookAtTarget = null;
 
         if (loadedVRM.lookAt) {
           loadedVRM.lookAt.target = undefined;
@@ -1145,6 +1464,12 @@ async function loadVRMModel(modelPath: string): Promise<void> {
 
         avatarRoot.add(loadedVRM.scene);
         vrm = loadedVRM;
+        animation.setArmRestPose?.(computeAvatarArmRestPose(loadedVRM));
+        aliveLayer.reset();
+        idleLifeLayer.reset();
+        aliveElapsed = 0;
+        applyLightRig(lightRigForModel(gltf.scene));
+        applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeRenderProfile);
         applyScreenPosition();
 
         workerScope.postMessage({ type: 'READY', format: 'vrm', hasClips: false });
@@ -1162,12 +1487,11 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         }
       },
       (err) => {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        workerScope.postMessage({
-          type: 'ERROR',
-          message: `Failed to load VRM: ${errorMsg}`,
-        });
-        reject(err);
+        // Không postMessage ERROR ở đây: caller (`case 'INIT'` hoặc `case 'LOAD_MODEL'`)
+        // đã bắt rejection và gửi đúng 1 thông điệp ERROR. Gửi 2 lần sẽ khiến ERROR thứ 2
+        // từ chối nhầm promise fallback `Liva.vrm` trên main thread (K190).
+        const detail = err instanceof Error ? err.message : String(err);
+        reject(new Error(`Failed to load VRM: ${detail}`));
       }
     );
   });
@@ -1213,13 +1537,27 @@ function disposeAll() {
     vrm = null;
   }
   emotionLayer.reset();
+  aliveLayer.reset();
+  idleLifeLayer.reset();
+  aliveElapsed = 0;
+  manualContactPreset = 'none';
+  animation.setArmRestPose?.(null);
   rimState.reset();
+  stateLightController.reset(avatarLights);
   workerLocomotion.reset();
   locomotionStepper.snapTo(workerLocomotion.snapshot());
   workerLocomotionActive = false;
   workerInspecting = false;
   lastEmittedScreenPos = null;
   lastScreenPosEmitTime = 0;
+  naturalBlink.reset();
+  currentAutoBlinkWeight = 0;
+  lastAutoBlinkWeight = 0;
+  springDtStepper.resetClockForNewModel();
+  lastClipChangeVersion = 0;
+  wasClipAuxActive = false;
+  lastClipExprKeys = [];
+  savedLookAtTarget = null;
   if (contactShadowMesh) {
     scene.remove(contactShadowMesh);
     contactShadowMesh.geometry.dispose();
@@ -1232,6 +1570,10 @@ function disposeAll() {
   groundScreenY = null;
   groundedAnkleOffsetY = null;
   shadowTrackedVrm = null;
+  if (fxaaComposer) {
+    fxaaComposer.dispose();
+    fxaaComposer = null;
+  }
   if (renderer) {
     renderer.dispose();
     renderer.forceContextLoss();
@@ -1253,8 +1595,15 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
   switch (msg.type) {
     case 'INIT': {
       try {
-        const { canvas, width, height, dpr, modelPath, renderProfile } = msg;
+        const { canvas, width, height, dpr, modelPath, renderProfile, desktopStateLighting } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
+        stateLightController.setEnabled(
+          resolveDesktopStateLightingEnabled({
+            profile: activeRenderProfile.profile,
+            explicit: desktopStateLighting === true,
+          }),
+          avatarLights
+        );
         viewportWidth = width;
         viewportHeight = height;
         devicePixelRatio = dpr;
@@ -1274,11 +1623,20 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         (renderer as unknown as Record<string, unknown>).outputColorSpace = (
           THREE as unknown as { SRGBColorSpace: string }
         ).SRGBColorSpace;
+        renderer.toneMapping = AVATAR_TONE_MAPPING;
+        fxaaComposer?.dispose();
+        fxaaComposer = createAvatarFxaaComposer(
+          activeRenderProfile.fxaa === true,
+          renderer,
+          scene,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          devicePixelRatio
+        );
 
         camera.aspect = viewportWidth / viewportHeight;
-        camera.position.set(0, 1.05, 5.8);
-        camera.lookAt(0, 1.0, 0);
-        camera.updateProjectionMatrix();
+        applyCameraProjection();
 
         ensureLighting();
         if (activeRenderProfile.contactShadow) {
@@ -1329,7 +1687,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         break;
       }
       try {
-        const result = await loadMixamoAnimationSet(vrm, msg.paths);
+        const result = await loadMixamoAnimationSet(vrm, msg.paths ?? DEFAULT_FULL_AVATAR_CLIP_PATHS);
         const loadedKeys = Object.keys(result.clips) as AvatarClipState[];
         loadedKeys.forEach((key) => {
           const clip = result.clips[key];
@@ -1361,7 +1719,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       viewportHeight = height;
       devicePixelRatio = dpr;
       camera.aspect = width / height;
-      camera.updateProjectionMatrix();
+      applyCameraProjection();
       if (renderer) {
         renderer.setPixelRatio(dpr);
         (renderer.setSize as (w: number, h: number, updateStyle?: boolean) => void)(
@@ -1369,6 +1727,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           height,
           false
         );
+        fxaaComposer?.resize(width, height, dpr);
       }
       applyScreenPosition();
       break;
@@ -1392,6 +1751,9 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_LOCOMOTION': {
       animation.setState(msg.state);
+      if (msg.state !== 'idle') {
+        idleLifeLayer.notifyActivity();
+      }
       if (typeof msg.motionWeight === 'number') {
         animation.setMotionWeight(msg.motionWeight);
       }
@@ -1467,6 +1829,12 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       break;
     }
 
+    case 'SET_OFF_AXIS_PARALLAX': {
+      activeOffAxisParallax = msg.payload?.active ? msg.payload : null;
+      applyCameraProjection();
+      break;
+    }
+
     case 'LOOK_AT_SCREEN_POINT': {
       const offsetX = msg.windowOffset?.x ?? 0;
       const offsetY = msg.windowOffset?.y ?? 0;
@@ -1512,6 +1880,9 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_THINKING': {
       animation.setThinking(msg.active);
+      if (msg.active) {
+        idleLifeLayer.notifyActivity();
+      }
       if (msg.active && !faceTrackingActive) {
         targetYaw = 0;
         targetPitch = 4;
@@ -1519,7 +1890,30 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       break;
     }
 
+    case 'SET_LISTENING': {
+      animation.setListening?.(msg.active);
+      if (msg.active) {
+        idleLifeLayer.notifyActivity();
+      }
+      break;
+    }
+
+    case 'SET_SPEAKING': {
+      animation.setSpeaking?.(msg.active);
+      if (msg.active) {
+        idleLifeLayer.notifyActivity();
+      }
+      break;
+    }
+
+    case 'SET_CONTACT_PRESET': {
+      manualContactPreset = msg.preset;
+      aliveLayer.setContactPreset(msg.preset);
+      break;
+    }
+
     case 'PLAY_GESTURE': {
+      idleLifeLayer.notifyActivity();
       animation.playGesture(msg.name);
       break;
     }
@@ -1621,9 +2015,11 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_FACE_TRACKING_ACTIVE': {
       faceTrackingActive = msg.active;
       if (msg.active) {
-        blinkPhase = 'idle';
+        currentAutoBlinkWeight = 0;
+        lastAutoBlinkWeight = 0;
       } else {
         autoBlinkEnabled = true;
+        naturalBlink.reset();
         if (vrm?.expressionManager) {
           const em = vrm.expressionManager;
           em.setValue('happy', 0);
@@ -1639,9 +2035,9 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'START_AUTO_BLINK': {
       autoBlinkEnabled = true;
-      blinkTimer = 0;
-      blinkPhase = 'idle';
-      nextBlinkAt = randomBlinkInterval();
+      naturalBlink.reset();
+      currentAutoBlinkWeight = 0;
+      lastAutoBlinkWeight = 0;
       break;
     }
 
@@ -1657,6 +2053,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       proceduralLipTime = 0;
       if (!hasIncomingRms) {
         isAudioActive = false;
+        resetLipSyncWeights();
       }
       if (vrm?.expressionManager) {
         const em = vrm.expressionManager;
@@ -1674,6 +2071,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       hasIncomingRms = false;
       isAudioActive = false;
       smoothedBandRMS.fill(0);
+      resetLipSyncWeights();
       bargeInTimer = BARGE_IN_DURATION_S;
       targetYaw = 0;
       targetPitch = 0;
@@ -1740,6 +2138,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       smoothedBandRMS.fill(0);
       if (!proceduralLipSyncActive) {
         isAudioActive = false;
+        resetLipSyncWeights();
       }
       if (vrm?.expressionManager) {
         for (const expr of BAND_EXPRESSIONS) {
@@ -1756,6 +2155,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       smoothedBandRMS.fill(0);
       if (!proceduralLipSyncActive) {
         isAudioActive = false;
+        resetLipSyncWeights();
       }
       if (vrm?.expressionManager) {
         for (const expr of BAND_EXPRESSIONS) {

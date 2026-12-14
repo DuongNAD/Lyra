@@ -4,6 +4,7 @@ pub mod csr_graph;
 mod deletion;
 pub mod fts_vietnamese;
 pub mod history;
+pub mod l3_crypto;
 pub mod reports;
 pub mod turn_events;
 pub mod turn_ledger;
@@ -18,9 +19,10 @@ pub use history::{
     ConversationDetail, ConversationMessage, ConversationPage, ConversationSummary,
     HistoryRetentionSweepReport, sweep_history_retention,
 };
+pub use l3_crypto::{L3GraphRekeyReport, rekey_l3_graph_encryption};
 
 use crate::crypto::EncryptionEngine;
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{
@@ -109,6 +111,10 @@ pub struct DatabasePool {
     pub readers: Pool<CustomSqliteManager>,
     pub writer_actor: crate::db_actor::DbActorHandle,
     pub csr_graph: Arc<ArcSwap<csr_graph::CsrGraph>>,
+    pub(crate) csr_graph_generation: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) csr_db_generation: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) csr_rebuild_lock: Arc<std::sync::Mutex<()>>,
+    pub(crate) crypto: Arc<ArcSwapOption<EncryptionEngine>>,
 }
 
 impl DatabasePool {
@@ -138,17 +144,28 @@ impl DatabasePool {
         let conn = writer.get()?;
         init_schemas(&conn)?;
 
+        let csr_db_generation = csr_graph::l3_generation_counter_for_conn(&conn, true);
+        let gen_before_load = csr_db_generation.load(std::sync::atomic::Ordering::Acquire);
         let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
         graph.compile_csr();
         let csr_graph = Arc::new(ArcSwap::from_pointee(graph.clone()));
-        let writer_actor =
-            crate::db_actor::DbActorHandle::new(writer.clone(), csr_graph.clone(), graph);
+        let crypto = Arc::new(ArcSwapOption::empty());
+        let writer_actor = crate::db_actor::DbActorHandle::new_with_crypto(
+            writer.clone(),
+            csr_graph.clone(),
+            graph,
+            crypto.clone(),
+        );
 
         Ok(DatabasePool {
             writer,
             readers,
             writer_actor,
             csr_graph,
+            csr_graph_generation: Arc::new(std::sync::atomic::AtomicU64::new(gen_before_load)),
+            csr_db_generation,
+            csr_rebuild_lock: Arc::new(std::sync::Mutex::new(())),
+            crypto,
         })
     }
 
@@ -184,18 +201,53 @@ impl DatabasePool {
         let conn = writer.get()?;
         init_schemas(&conn)?;
 
+        let csr_db_generation = csr_graph::l3_generation_counter_for_conn(&conn, true);
+        let gen_before_load = csr_db_generation.load(std::sync::atomic::Ordering::Acquire);
         let mut graph = csr_graph::CsrGraph::from_db(&conn)?;
         graph.compile_csr();
         let csr_graph = Arc::new(ArcSwap::from_pointee(graph.clone()));
-        let writer_actor =
-            crate::db_actor::DbActorHandle::new(writer.clone(), csr_graph.clone(), graph);
+        let crypto = Arc::new(ArcSwapOption::empty());
+        let writer_actor = crate::db_actor::DbActorHandle::new_with_crypto(
+            writer.clone(),
+            csr_graph.clone(),
+            graph,
+            crypto.clone(),
+        );
 
         Ok(DatabasePool {
             writer,
             readers,
             writer_actor,
             csr_graph,
+            csr_graph_generation: Arc::new(std::sync::atomic::AtomicU64::new(gen_before_load)),
+            csr_db_generation,
+            csr_rebuild_lock: Arc::new(std::sync::Mutex::new(())),
+            crypto,
         })
+    }
+
+    /// Trả về `EncryptionEngine` đang gắn cho tầng đồ thị L3 của pool (nếu đã cấu hình).
+    pub fn crypto_engine(&self) -> Option<Arc<EncryptionEngine>> {
+        self.crypto.load_full()
+    }
+
+    /// Gắn `EncryptionEngine` cho cả đường đọc/dựng `CsrGraph` lẫn `DbActor` nếu pool chưa có khoá.
+    pub(crate) fn ensure_crypto(&self, crypto: &EncryptionEngine) {
+        if self.crypto.load().is_none() {
+            self.crypto.store(Some(Arc::new(crypto.clone())));
+        }
+    }
+
+    /// Gắn `EncryptionEngine` vào `DatabasePool` + `DbActor` và dựng lại toàn bộ `CsrGraph` L3 từ đĩa (K170-2).
+    ///
+    /// Luôn lưu khoá trước khi dựng lại để mọi lượt ghi tiếp theo qua `DbActor` đều được mã hoá ngay cả khi
+    /// đọc lại đồ thị gặp lỗi tạm thời.
+    pub fn attach_crypto_and_reload_l3(
+        &self,
+        crypto: &EncryptionEngine,
+    ) -> Result<(), rusqlite::Error> {
+        self.crypto.store(Some(Arc::new(crypto.clone())));
+        self.rebuild_csr_graph()
     }
 
     /// Check out a pooled SQLite reader connection with proper error conversion.
@@ -296,13 +348,70 @@ impl DatabasePool {
             .await
     }
 
+    /// Dựng lại toàn bộ ảnh chụp `CsrGraph` trong RAM từ bảng `l3_nodes`/`l3_edges` trên SQLite (K51).
+    pub fn rebuild_csr_graph(&self) -> Result<(), rusqlite::Error> {
+        let _guard = self
+            .csr_rebuild_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let gen_before = self
+            .csr_db_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        let conn = self.read_conn()?;
+        let crypto = self.crypto.load_full();
+        let mut graph = csr_graph::CsrGraph::from_db_with_crypto(&conn, crypto.as_deref())?;
+        graph.compile_csr();
+        self.csr_graph.store(Arc::new(graph));
+        self.csr_graph_generation
+            .store(gen_before, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    fn rebuild_csr_graph_if_stale(&self) -> Result<(), rusqlite::Error> {
+        let _guard = self
+            .csr_rebuild_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let gen_before = self
+            .csr_db_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        if self
+            .csr_graph_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            == gen_before
+        {
+            return Ok(());
+        }
+        let conn = self.read_conn()?;
+        let crypto = self.crypto.load_full();
+        let mut graph = csr_graph::CsrGraph::from_db_with_crypto(&conn, crypto.as_deref())?;
+        graph.compile_csr();
+        self.csr_graph.store(Arc::new(graph));
+        self.csr_graph_generation
+            .store(gen_before, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
     /// Returns an atomic wait-free reference guard to the pre-compiled CsrGraph snapshot.
     ///
     /// Invariants guaranteed:
-    /// - Zero lock contention (ArcSwap load).
-    /// - Snapshot is always pre-compiled and clean (is_dirty() == false) because compilation
-    ///   happens in DbActor immediately after SQLite WAL commit.
+    /// - Zero lock contention on steady-state reads (1 AtomicU64 Acquire + ArcSwap load).
+    /// - Snapshot is always pre-compiled and clean (is_dirty() == false).
+    /// - Nếu `delete_conversation` / `delete_subject` / retention vừa xoá cạnh L3 trên đúng DB này,
+    ///   lần đọc tiếp theo tự dựng lại `CsrGraph` đúng một lần trước khi trả ảnh chụp (K51).
     pub fn get_compiled_csr_graph(&self) -> arc_swap::Guard<Arc<csr_graph::CsrGraph>> {
+        let db_gen = self
+            .csr_db_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        if self
+            .csr_graph_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            != db_gen
+        {
+            if let Err(err) = self.rebuild_csr_graph_if_stale() {
+                tracing::warn!(%err, "rebuild_csr_graph failed after L3 mutation");
+            }
+        }
         self.csr_graph.load()
     }
 
@@ -436,7 +545,9 @@ fn init_schemas(conn: &Connection) -> Result<(), rusqlite::Error> {
             priority TEXT DEFAULT 'medium',
             result TEXT DEFAULT '',
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            due_at INTEGER,
+            due_reminded_at INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_tasks_status_created ON tasks(status, created_at DESC);
 
@@ -617,8 +728,33 @@ fn init_schemas(conn: &Connection) -> Result<(), rusqlite::Error> {
     }
 
     run_migrations(conn)?;
+    migrate_tasks_due_columns(conn)?;
     ensure_foreign_key_integrity(conn)?;
 
+    Ok(())
+}
+
+/// Migration idempotent (K71 `TASK-DUE`): bổ sung hai cột `due_at` (UNIX giây, có thể trống)
+/// và `due_reminded_at` (UNIX giây, chống nhắc lặp) lên bảng `tasks` cho các DB cũ trước K71.
+/// Chạy an toàn theo `PRAGMA table_info(tasks)` để không tranh số `PRAGMA user_version` với
+/// chuỗi migration L3/embedding/lịch sử đang chờ gộp song song.
+pub(crate) fn migrate_tasks_due_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let existing_cols: std::collections::HashSet<String> = {
+        let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        rows.collect::<Result<_, _>>()?
+    };
+
+    if !existing_cols.contains("due_at") {
+        conn.execute_batch("ALTER TABLE tasks ADD COLUMN due_at INTEGER;")?;
+    }
+    if !existing_cols.contains("due_reminded_at") {
+        conn.execute_batch("ALTER TABLE tasks ADD COLUMN due_reminded_at INTEGER;")?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_due_pending \
+         ON tasks(due_at) WHERE due_at IS NOT NULL AND due_reminded_at IS NULL;",
+    )?;
     Ok(())
 }
 
@@ -647,11 +783,11 @@ fn ensure_foreign_key_integrity(conn: &Connection) -> Result<(), rusqlite::Error
 /// trên) là **1**. Mỗi lần đổi schema về sau: tăng số này lên và thêm một mục
 /// vào [`MIGRATIONS`].
 ///
-/// Lưu ý: migration 18 được dành cho K51 (`L3-SCOPE-DELETE`, PR #223) và
-/// migration 19 được dành cho K56 (`EMBED-MODEL-VERSION`, PR #225); K59 PR 1
-/// (`HISTORY-BUILD`, `QD-K46-0712`) đánh số 20 để rebase sạch sau khi hai PR đó
-/// vào `main`.
-pub const SCHEMA_VERSION: i64 = 20;
+/// Lưu ý: migration 18 thuộc K51 (`L3-SCOPE-DELETE`, PR #223); migration 19 thuộc
+/// K56 (`EMBED-MODEL-VERSION`, PR #225); migration 20 thuộc K59 PR 1
+/// (`HISTORY-BUILD`, `QD-K46-0712`); migration 21 thuộc K170-1
+/// (`L3-CRYPTO-CODEC-SCHEMA` — bổ sung cột `l3_edges.relation_enc`).
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// Các bước migration tuyến tính. Mỗi mục là `(phiên_bản_đích, sql)` và được
 /// áp khi DB đang ở phiên bản < đích, theo thứ tự tăng dần, mỗi bước một
@@ -1159,10 +1295,17 @@ const MIGRATIONS: &[(i64, &str)] = &[
              reason TEXT
          );",
     ),
-    // Migration 18 dành cho K51 (L3-SCOPE-DELETE, PR #223); migration 19 dành cho
-    // K56 (EMBED-MODEL-VERSION, PR #225). Khi hai PR đó vào `main`, bước rebase sẽ
-    // chèn (18, ...) và (19, ...) ngay trước mục 20 này mà không đổi số hiệu.
-    //
+    // K51 (`L3-SCOPE-DELETE`, an ninh / BL-53 / N77): bổ sung phạm vi chủ sở hữu,
+    // hội thoại, nguồn lượt (`source_vec_id`), thời gian tạo (`created_at`) và `valid_to`
+    // (sẵn cho K55) lên `l3_edges`. Phần ALTER TABLE được chạy idempotent qua
+    // `migrate_v18_l3_edges_scope` trong `run_migrations` để an toàn khi nâng cấp
+    // hoặc chạy lại migration.
+    (18, ""),
+    // K56 (EMBED-MODEL-VERSION): gắn định danh model embedding (`<tên>@<sha256>`)
+    // cho từng vector trong `vectors_meta` để tránh trộn không gian vector khi đổi
+    // model (ví dụ bản lượng tử int8 hoặc model 384 chiều khác). Thực thi idempotent
+    // trong `migrate_v19_vectors_meta_embed_model`.
+    (19, ""),
     // Migration 20 (K59 PR 1 / QD-K46-0712): hai bảng lịch sử hội thoại hiển thị
     // tách biệt khỏi chỉ mục RAG (`events`, `vectors_meta`, `facts`).
     // - Mọi nội dung người dùng (`title_enc`, `content_enc`) mã hoá AES-256-GCM v2.
@@ -1200,7 +1343,124 @@ const MIGRATIONS: &[(i64, &str)] = &[
          CREATE INDEX IF NOT EXISTS idx_conv_messages_created
              ON conversation_messages(owner_domain, created_at_ms DESC);",
     ),
+    // K170-1 (`L3-CRYPTO-CODEC-SCHEMA`): thêm cột `relation_enc` trên `l3_edges`
+    // bằng `migrate_v21_l3_relation_enc` (kiểm `PRAGMA table_info`, idempotent).
+    (21, ""),
 ];
+
+fn migrate_v18_l3_edges_scope(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    let existing_cols: std::collections::HashSet<String> = {
+        let mut stmt = tx.prepare("PRAGMA table_info(l3_edges)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        rows.collect::<Result<_, _>>()?
+    };
+
+    let added_owner = !existing_cols.contains("owner_domain");
+    if added_owner {
+        tx.execute_batch(
+            "ALTER TABLE l3_edges ADD COLUMN owner_domain TEXT NOT NULL DEFAULT 'memory_owner:local';",
+        )?;
+    }
+    if !existing_cols.contains("category") {
+        tx.execute_batch(
+            "ALTER TABLE l3_edges ADD COLUMN category TEXT NOT NULL DEFAULT 'conversation:default';",
+        )?;
+    }
+    if !existing_cols.contains("source_vec_id") {
+        tx.execute_batch(
+            "ALTER TABLE l3_edges ADD COLUMN source_vec_id TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    if !existing_cols.contains("created_at") {
+        tx.execute_batch("ALTER TABLE l3_edges ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !existing_cols.contains("valid_to") {
+        tx.execute_batch("ALTER TABLE l3_edges ADD COLUMN valid_to INTEGER;")?;
+    }
+
+    // Dữ liệu L3 cũ trước K51 (chưa có nhãn nguồn/phạm vi): gán rõ `memory_owner:local`
+    // + `conversation:legacy` + mốc thời gian nâng cấp để chủ máy desktop không mất dữ
+    // liệu đột ngột nhưng cô lập tuyệt đối khỏi Telegram DM/nhóm và bị xoá sạch khi
+    // `delete_subject("local")`.
+    if added_owner {
+        tx.execute_batch(
+            "UPDATE l3_edges
+             SET owner_domain = 'memory_owner:local',
+                 category = 'conversation:legacy',
+                 source_vec_id = '',
+                 created_at = strftime('%s', 'now') * 1000
+             WHERE source_vec_id = '' AND created_at = 0;",
+        )?;
+    }
+
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_l3_edges_scope ON l3_edges(owner_domain, category, obsolete);
+         CREATE INDEX IF NOT EXISTS idx_l3_edges_source_vec ON l3_edges(source_vec_id);",
+    )?;
+    Ok(())
+}
+
+fn sql_default_embedding_model_id() -> &'static str {
+    let id = crate::llm::embedder::default_embedding_model_id();
+    assert!(
+        !id.is_empty() && !id.contains('\''),
+        "default_embedding_model_id khong hop le cho SQL DEFAULT: {id:?}"
+    );
+    id
+}
+
+/// Migration 19 (K56): bổ sung cột `embedding_model_id` cho `vectors_meta`,
+/// gán định danh model mặc định từ `data/models-manifest.json` cho toàn bộ
+/// vector cũ chưa có nhãn, và tạo chỉ mục lọc nhanh theo model.
+///
+/// Idempotent: kiểm tra `PRAGMA table_info(vectors_meta)` trước khi `ALTER TABLE`
+/// nên an toàn khi chạy lại (ví dụ test hạ `PRAGMA user_version`).
+fn migrate_v19_vectors_meta_embed_model(tx: &Connection) -> Result<(), rusqlite::Error> {
+    let mut stmt = tx.prepare("PRAGMA table_info(vectors_meta)")?;
+    let has_col = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == "embedding_model_id");
+    drop(stmt);
+
+    let default_model_id = sql_default_embedding_model_id();
+    if !has_col {
+        tx.execute_batch(&format!(
+            "ALTER TABLE vectors_meta ADD COLUMN embedding_model_id TEXT NOT NULL DEFAULT '{default_model_id}';"
+        ))?;
+    }
+
+    tx.execute(
+        "UPDATE vectors_meta SET embedding_model_id = ?1 WHERE embedding_model_id IS NULL OR trim(embedding_model_id) = ''",
+        [default_model_id],
+    )?;
+
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_vectors_meta_embed_model ON vectors_meta(embedding_model_id);",
+    )?;
+
+    Ok(())
+}
+
+/// Migration 21 (`K170-1` `L3-CRYPTO-CODEC-SCHEMA`): bổ sung cột `relation_enc`
+/// (lưu ciphertext `v2:...` của nhãn quan hệ cạnh L3) lên bảng `l3_edges`.
+///
+/// Idempotent: kiểm tra `PRAGMA table_info(l3_edges)` trước khi `ALTER TABLE`
+/// nên an toàn khi chạy lại; giữ nguyên toàn bộ bản ghi cạnh plaintext cũ với
+/// giá trị mặc định `''` để đọc song song trong giai đoạn chuyển tiếp.
+fn migrate_v21_l3_relation_enc(tx: &Connection) -> Result<(), rusqlite::Error> {
+    let mut stmt = tx.prepare("PRAGMA table_info(l3_edges)")?;
+    let has_col = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == "relation_enc");
+    drop(stmt);
+
+    if !has_col {
+        tx.execute_batch("ALTER TABLE l3_edges ADD COLUMN relation_enc TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
 
 /// Đưa schema từ phiên bản hiện tại của DB lên [`SCHEMA_VERSION`].
 ///
@@ -1237,7 +1497,15 @@ fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
     for &(target, sql) in MIGRATIONS {
         if version < target {
             let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(sql)?;
+            if target == 18 {
+                migrate_v18_l3_edges_scope(&tx)?;
+            } else if target == 19 {
+                migrate_v19_vectors_meta_embed_model(&tx)?;
+            } else if target == 21 {
+                migrate_v21_l3_relation_enc(&tx)?;
+            } else if !sql.is_empty() {
+                tx.execute_batch(sql)?;
+            }
             tx.execute_batch(&format!("PRAGMA user_version = {target};"))?;
             tx.commit()?;
             version = target;
@@ -1751,6 +2019,14 @@ pub fn rekey_personal_data_encryption(
     )?;
     tx.commit()?;
 
+    // K170-3: Nâng cấp plaintext cũ & xoay khoá đồ thị tri thức L3 (`l3_nodes`, `l3_edges`)
+    // tự động trong luồng `resolve_and_rekey` (không cần sửa `lib.rs` vùng `#41`).
+    // Khi `l3.migrated_nodes + l3.migrated_edges > 0`, `report.rekeyed > 0` kích hoạt sẵn
+    // `purge_personal_data_plaintext_remnants` để dọn sạch byte plaintext khỏi trang SQLite/WAL.
+    let l3_report = l3_crypto::rekey_l3_graph_encryption(conn, live, extra_decryptors)?;
+    report.rekeyed += l3_report.migrated_nodes + l3_report.migrated_edges;
+    report.locked += l3_report.locked_nodes + l3_report.locked_edges;
+
     if report.rekeyed > 0 || report.fts_removed > 0 {
         tracing::info!(
             "rekey_personal_data_encryption: rekeyed={}, fts_removed={}, locked={}",
@@ -1916,7 +2192,48 @@ pub fn upsert_vector(
     file_target: Option<&str>,
     source_event_ids: Option<&[String]>,
 ) -> Result<(), rusqlite::Error> {
+    let model_id = crate::llm::embedder::active_embedding_model_id();
+    upsert_vector_with_model(
+        conn,
+        engine,
+        vec_id,
+        r#type,
+        content,
+        vector,
+        domain,
+        category,
+        trace_keywords,
+        file_target,
+        source_event_ids,
+        &model_id,
+    )
+}
+
+/// Biến thể [`upsert_vector`] cho phép truyền tường minh `embedding_model_id`
+/// (`<tên>@<sha256>` của model đã tạo ra vector). Dùng khi nạp nhiều model trong
+/// kiểm thử hoặc quy trình nhúng lại (re-embed) về sau.
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_vector_with_model(
+    conn: &Connection,
+    engine: &EncryptionEngine,
+    vec_id: &str,
+    r#type: &str,
+    content: &str,
+    vector: &[f32],
+    domain: Option<&str>,
+    category: Option<&str>,
+    trace_keywords: Option<&[String]>,
+    file_target: Option<&str>,
+    source_event_ids: Option<&[String]>,
+    embedding_model_id: &str,
+) -> Result<(), rusqlite::Error> {
     check_vector_dim(vector, "upsert_vector")?;
+    let embedding_model_id = embedding_model_id.trim();
+    if embedding_model_id.is_empty() {
+        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+            std::io::Error::other("upsert_vector: embedding_model_id khong duoc rong"),
+        )));
+    }
     let stored_content = if r#type == "conversation_turn" {
         engine.encrypt(content).map_err(|error| {
             rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(error)))
@@ -1950,8 +2267,8 @@ pub fn upsert_vector(
 
     // 1. Insert or ignore into vectors_meta
     let changes = conn.execute(
-        "INSERT OR IGNORE INTO vectors_meta (vec_id, type, content, domain, category, trace_keywords, file_target, source_event_ids, created_at, last_accessed_at, decay_weight, access_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 1.0, 0)",
+        "INSERT OR IGNORE INTO vectors_meta (vec_id, type, content, domain, category, trace_keywords, file_target, source_event_ids, created_at, last_accessed_at, decay_weight, access_count, embedding_model_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 1.0, 0, ?10)",
         (
             vec_id,
             r#type,
@@ -1962,6 +2279,7 @@ pub fn upsert_vector(
             &file_target,
             &source_event_ids_json,
             now,
+            embedding_model_id,
         ),
     )?;
 
@@ -1972,11 +2290,11 @@ pub fn upsert_vector(
         |row| row.get(0),
     )?;
 
-    // 3. If INSERT was ignored, force UPDATE
+    // 3. If INSERT was ignored, force UPDATE (including embedding_model_id)
     if changes == 0 {
         conn.execute(
-            "UPDATE vectors_meta SET type=?1, content=?2, domain=?3, category=?4, trace_keywords=?5, file_target=?6, source_event_ids=?7, last_accessed_at=?8, decay_weight=1.0, access_count=access_count+1
-             WHERE id=?9",
+            "UPDATE vectors_meta SET type=?1, content=?2, domain=?3, category=?4, trace_keywords=?5, file_target=?6, source_event_ids=?7, last_accessed_at=?8, decay_weight=1.0, access_count=access_count+1, embedding_model_id=?9
+             WHERE id=?10",
             (
                 r#type,
                 &stored_content,
@@ -1986,6 +2304,7 @@ pub fn upsert_vector(
                 &file_target,
                 &source_event_ids_json,
                 now,
+                embedding_model_id,
                 row_id,
             ),
         )?;
@@ -2163,6 +2482,331 @@ fn persist_conversation_event_vectors_batch_tx(
     Ok(())
 }
 
+fn count_mismatched_embedding_vectors_with_conds(
+    conn: &Connection,
+    meta_conditions: &str,
+    meta_params: &[Value],
+    embedding_model_id: &str,
+) -> Result<usize, rusqlite::Error> {
+    let sql = format!(
+        "SELECT COUNT(*) \
+         FROM vectors_meta m \
+         WHERE ({meta_conditions}) \
+           AND (m.embedding_model_id IS NULL OR m.embedding_model_id != ?)"
+    );
+    let mut params = meta_params.to_vec();
+    params.push(Value::Text(embedding_model_id.to_string()));
+    let refs: Vec<&dyn ToSql> = params.iter().map(|p| p as &dyn ToSql).collect();
+    let count: i64 = conn.query_row(&sql, &refs[..], |row| row.get(0))?;
+    Ok(count.max(0) as usize)
+}
+
+/// Đếm số vector khớp `filter` nhưng thuộc model embedding KHÁC với `embedding_model_id`.
+pub fn count_mismatched_embedding_vectors(
+    conn: &Connection,
+    filter: &MetadataFilter,
+    embedding_model_id: &str,
+) -> Result<usize, rusqlite::Error> {
+    let (meta_conditions, meta_params) = build_metadata_conditions(filter);
+    count_mismatched_embedding_vectors_with_conds(
+        conn,
+        &meta_conditions,
+        &meta_params,
+        embedding_model_id,
+    )
+}
+
+/// Kích thước lô mặc định khi nhúng lại các vector lệch model embedding (K148 / K144-4).
+pub const DEFAULT_REEMBED_BATCH_SIZE: usize = 32;
+/// Giới hạn trên số vector mỗi lô để giữ transaction `SAVEPOINT` gọn và không nghẽn writer.
+pub const MAX_REEMBED_BATCH_SIZE: usize = 256;
+
+/// Kiểm kê số lượng vector theo `embedding_model_id` so với model đang nạp (K148 / K144-4).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmbeddingInventory {
+    pub active_model_id: String,
+    pub matching_vectors: usize,
+    pub mismatched_vectors: usize,
+    pub locked_vectors: usize,
+    pub models: Vec<(String, usize)>,
+}
+
+/// Kết quả chạy một lô nhúng lại các vector lệch model embedding (K148 / K144-4).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReembedBatchReport {
+    pub active_model_id: String,
+    pub scanned: usize,
+    pub reembedded: usize,
+    pub skipped_locked: usize,
+    pub remaining_mismatched: usize,
+    pub last_scanned_id: i64,
+}
+
+/// Kiểm kê phân bố `embedding_model_id` trong `vectors_meta` so với `active_model_id`.
+///
+/// Phiên bản 2 tham số theo hợp đồng K144-4 (không giải mã `conversation_turn`, nên
+/// `locked_vectors = 0`); để đếm chính xác cả các hàng `conversation_turn` bị khoá
+/// bằng khoá mã hoá hiện hành, gọi [`get_embedding_model_inventory_with_crypto`].
+pub fn get_embedding_model_inventory(
+    conn: &Connection,
+    active_model_id: &str,
+) -> Result<EmbeddingInventory, rusqlite::Error> {
+    get_embedding_model_inventory_with_crypto(conn, None, active_model_id)
+}
+
+/// Kiểm kê phân bố `embedding_model_id` trong `vectors_meta`, tuỳ chọn kiểm tra
+/// số hàng `conversation_turn` ở trạng thái [`crate::crypto::FactRead::Locked`] khi có `crypto`.
+pub fn get_embedding_model_inventory_with_crypto(
+    conn: &Connection,
+    crypto: Option<&EncryptionEngine>,
+    active_model_id: &str,
+) -> Result<EmbeddingInventory, rusqlite::Error> {
+    let active = active_model_id.trim().to_string();
+    let mut stmt = conn.prepare(
+        "SELECT type, content, COALESCE(embedding_model_id, '') \
+         FROM vectors_meta",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+
+    let mut matching_vectors = 0usize;
+    let mut mismatched_vectors = 0usize;
+    let mut locked_vectors = 0usize;
+    let mut model_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+
+    for row in rows {
+        let (r#type, stored_content, model_id) = row?;
+        if model_id == active {
+            matching_vectors += 1;
+        } else {
+            mismatched_vectors += 1;
+        }
+        *model_counts.entry(model_id).or_insert(0) += 1;
+
+        if let Some(engine) = crypto
+            && r#type == "conversation_turn"
+            && matches!(
+                engine.read_fact(&stored_content),
+                crate::crypto::FactRead::Locked { .. }
+            )
+        {
+            locked_vectors += 1;
+        }
+    }
+
+    let mut models: Vec<(String, usize)> = model_counts.into_iter().collect();
+    models.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    Ok(EmbeddingInventory {
+        active_model_id: active,
+        matching_vectors,
+        mismatched_vectors,
+        locked_vectors,
+        models,
+    })
+}
+
+/// Nhúng lại tối đa `batch_size` (mặc định `32`) vector có `embedding_model_id != embedder.model_id()`
+/// trong một `SAVEPOINT` nguyên tử (K148 / K144-4).
+///
+/// - Giải mã `content` nếu `type == "conversation_turn"`; hàng `Locked` bị bỏ qua fail-closed
+///   (tăng `skipped_locked`, không ghi đè, không xoá).
+/// - Kiểm tra nghiêm ngặt chiều vector `MEMORY_VECTOR_DIM` (`384`) và hữu hạn trước khi ghi.
+/// - Cập nhật `vec_idx` và `vectors_meta.embedding_model_id`, giữ nguyên `created_at`,
+///   `last_accessed_at`, `access_count`, `decay_weight`.
+pub fn reembed_mismatched_batch(
+    conn: &Connection,
+    crypto: &EncryptionEngine,
+    embedder: &crate::llm::embedder::EmbeddingEngine,
+    batch_size: usize,
+) -> Result<ReembedBatchReport, String> {
+    reembed_mismatched_batch_after_with(conn, crypto, embedder.model_id(), batch_size, 0, |text| {
+        embedder.embed_passage(text)
+    })
+}
+
+/// Phiên bản tách hàm nhúng `embed_fn` để chạy được cả trong kiểm thử không cần tệp ONNX
+/// lẫn vòng lặp phân trang theo `after_id`.
+pub fn reembed_mismatched_batch_with<F>(
+    conn: &Connection,
+    crypto: &EncryptionEngine,
+    active_model_id: &str,
+    batch_size: usize,
+    embed_fn: F,
+) -> Result<ReembedBatchReport, String>
+where
+    F: FnMut(&str) -> Result<Vec<f32>, String>,
+{
+    reembed_mismatched_batch_after_with(conn, crypto, active_model_id, batch_size, 0, embed_fn)
+}
+
+/// Phiên bản có con trỏ `after_id` để vòng lặp nhiều lô đi qua được các hàng `Locked` mà
+/// không bị kẹt quét lại cùng một nhóm hàng khoá.
+pub fn reembed_mismatched_batch_after_with<F>(
+    conn: &Connection,
+    crypto: &EncryptionEngine,
+    active_model_id: &str,
+    batch_size: usize,
+    after_id: i64,
+    mut embed_fn: F,
+) -> Result<ReembedBatchReport, String>
+where
+    F: FnMut(&str) -> Result<Vec<f32>, String>,
+{
+    let active = active_model_id.trim();
+    if active.is_empty() {
+        return Err("reembed_mismatched_batch: active_model_id khong duoc rong".to_string());
+    }
+    let effective_limit = if batch_size == 0 {
+        DEFAULT_REEMBED_BATCH_SIZE
+    } else {
+        batch_size.min(MAX_REEMBED_BATCH_SIZE)
+    };
+
+    let candidates: Vec<(i64, String, String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, vec_id, type, content \
+                 FROM vectors_meta \
+                 WHERE id > ?1 \
+                   AND (embedding_model_id IS NULL OR embedding_model_id != ?2) \
+                 ORDER BY id ASC \
+                 LIMIT ?3",
+            )
+            .map_err(|e| format!("Chuan bi truy van re-embed that bai: {e}"))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![after_id, active, effective_limit as i64],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .map_err(|e| format!("Truy van vector lech model that bai: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Doc dong vector lech model that bai: {e}"))?
+    };
+
+    let scanned = candidates.len();
+    let last_scanned_id = candidates
+        .last()
+        .map(|(id, _, _, _)| *id)
+        .unwrap_or(after_id);
+
+    let mut skipped_locked = 0usize;
+    let mut ready_updates: Vec<(i64, Vec<f32>)> = Vec::with_capacity(scanned);
+
+    for (row_id, vec_id, r#type, stored_content) in candidates {
+        let plain = if r#type == "conversation_turn" {
+            match crypto.read_fact(&stored_content) {
+                crate::crypto::FactRead::Ok(p) => p,
+                crate::crypto::FactRead::Locked { .. } => {
+                    tracing::warn!(
+                        vec_id = %vec_id,
+                        "Bo qua re-embed vector conversation_turn dang KHOA (fail-closed)"
+                    );
+                    skipped_locked += 1;
+                    continue;
+                }
+            }
+        } else {
+            stored_content
+        };
+
+        let vector = embed_fn(&plain)
+            .map_err(|e| format!("Loi tinh embedding cho vector '{vec_id}': {e}"))?;
+        check_vector_dim(&vector, "reembed_mismatched_batch")
+            .map_err(|e| format!("Vector '{vec_id}' sai chieu: {e}"))?;
+        if !vector.iter().all(|v| v.is_finite()) {
+            return Err(format!(
+                "reembed_mismatched_batch: vector '{vec_id}' chua gia tri khong huu han (NaN/Inf)"
+            ));
+        }
+        ready_updates.push((row_id, vector));
+    }
+
+    let reembedded = ready_updates.len();
+    if !ready_updates.is_empty() {
+        let sp_id = uuid::Uuid::new_v4().to_string().replace('-', "");
+        let sp_name = format!("sp_reembed_{}", &sp_id[..12]);
+        conn.execute_batch(&format!("SAVEPOINT {sp_name};"))
+            .map_err(|e| format!("Mo SAVEPOINT re-embed that bai: {e}"))?;
+
+        let write_res: Result<(), String> = (|| {
+            for (row_id, vector) in &ready_updates {
+                let blob = bytemuck::cast_slice::<f32, u8>(vector);
+                conn.execute("DELETE FROM vec_idx WHERE rowid = ?1", [row_id])
+                    .map_err(|e| format!("Xoa vec_idx cu cho rowid {row_id} that bai: {e}"))?;
+                conn.execute(
+                    "INSERT INTO vec_idx (rowid, embedding) VALUES (?1, vec_quantize_int8(?2, 'unit'))",
+                    rusqlite::params![row_id, blob],
+                )
+                .map_err(|e| format!("Chen vec_idx moi cho rowid {row_id} that bai: {e}"))?;
+                // Chi cap nhat embedding_model_id; giu nguyen created_at, last_accessed_at,
+                // access_count, decay_weight.
+                conn.execute(
+                    "UPDATE vectors_meta SET embedding_model_id = ?1 WHERE id = ?2",
+                    rusqlite::params![active, row_id],
+                )
+                .map_err(|e| {
+                    format!("Cap nhat embedding_model_id cho rowid {row_id} that bai: {e}")
+                })?;
+            }
+            Ok(())
+        })();
+
+        match write_res {
+            Ok(()) => {
+                conn.execute_batch(&format!("RELEASE SAVEPOINT {sp_name};"))
+                    .map_err(|e| format!("Release SAVEPOINT re-embed that bai: {e}"))?;
+            }
+            Err(err) => {
+                let _ = conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {sp_name}; RELEASE SAVEPOINT {sp_name};"
+                ));
+                return Err(err);
+            }
+        }
+    }
+
+    let remaining_mismatched =
+        count_mismatched_embedding_vectors(conn, &MetadataFilter::default(), active)
+            .map_err(|e| format!("Dem vector lech con lai that bai: {e}"))?;
+
+    Ok(ReembedBatchReport {
+        active_model_id: active.to_string(),
+        scanned,
+        reembedded,
+        skipped_locked,
+        remaining_mismatched,
+        last_scanned_id,
+    })
+}
+
+/// Đổi khoảng cách L2 lượng tử int8 (`vec_quantize_int8(..., 'unit')`) sang
+/// độ tương đồng cosine ước lượng trong `[0.0, 1.0]`.
+///
+/// Khớp công thức chuẩn của `search_similar_vectors`:
+/// `similarity = max(0, 1 - (distance / 120)^2 / 2)`.
+/// Với kết quả FTS-only (`distance = 999.0`) hoặc giá trị không hữu hạn, trả về `0.0`.
+pub fn vector_distance_to_similarity(distance: f64) -> f64 {
+    if !distance.is_finite() || distance < 0.0 {
+        return 0.0;
+    }
+    let dist_f32 = distance / 120.0;
+    (1.0 - (dist_f32 * dist_f32) / 2.0).max(0.0)
+}
+
 pub fn search_similar_vectors(
     conn: &Connection,
     engine: &EncryptionEngine,
@@ -2170,15 +2814,120 @@ pub fn search_similar_vectors(
     top_k: usize,
     filter: &MetadataFilter,
 ) -> Result<Vec<VectorSearchResult>, rusqlite::Error> {
+    let model_id = crate::llm::embedder::active_embedding_model_id();
+    search_similar_vectors_for_model_with_min_similarity(
+        conn,
+        engine,
+        query_vector,
+        top_k,
+        filter,
+        &model_id,
+        0.0,
+    )
+}
+
+/// Tìm vector gần nhất nhưng CHỈ xét các vector được tạo bởi đúng `embedding_model_id`.
+///
+/// Nếu trong phạm vi `filter` có vector thuộc model khác, hàm bỏ qua chúng và ghi
+/// log mức `WARN` kèm số lượng để người vận hành biết cần nhúng lại (re-embed).
+pub fn search_similar_vectors_for_model(
+    conn: &Connection,
+    engine: &EncryptionEngine,
+    query_vector: &[f32],
+    top_k: usize,
+    filter: &MetadataFilter,
+    embedding_model_id: &str,
+) -> Result<Vec<VectorSearchResult>, rusqlite::Error> {
+    search_similar_vectors_for_model_with_min_similarity(
+        conn,
+        engine,
+        query_vector,
+        top_k,
+        filter,
+        embedding_model_id,
+        0.0,
+    )
+}
+
+/// Tìm vector gần nhất kèm ngưỡng độ tương đồng cosine tối thiểu (`min_similarity`
+/// trong `[0.0, 1.0]`, đặt `0.0` để tắt cổng lọc), luôn lọc theo đúng model embedding đang nạp (K56).
+///
+/// Ngưỡng được áp trực tiếp trên `similarity` thuần (bất biến theo tuổi ký ức)
+/// **trước** bước sắp theo điểm có suy giảm Ebbinghaus và cắt `top_k`, giúp ký ức
+/// nhiễu mới tạo không đẩy ký ức cũ nhưng rất liên quan ra khỏi danh sách ứng viên.
+pub fn search_similar_vectors_with_min_similarity(
+    conn: &Connection,
+    engine: &EncryptionEngine,
+    query_vector: &[f32],
+    top_k: usize,
+    filter: &MetadataFilter,
+    min_similarity: f64,
+) -> Result<Vec<VectorSearchResult>, rusqlite::Error> {
+    let model_id = crate::llm::embedder::active_embedding_model_id();
+    search_similar_vectors_for_model_with_min_similarity(
+        conn,
+        engine,
+        query_vector,
+        top_k,
+        filter,
+        &model_id,
+        min_similarity,
+    )
+}
+
+/// Cài đặt lõi kết hợp cả lọc `embedding_model_id` (K56) lẫn ngưỡng `min_similarity` (K52).
+pub fn search_similar_vectors_for_model_with_min_similarity(
+    conn: &Connection,
+    engine: &EncryptionEngine,
+    query_vector: &[f32],
+    top_k: usize,
+    filter: &MetadataFilter,
+    embedding_model_id: &str,
+    min_similarity: f64,
+) -> Result<Vec<VectorSearchResult>, rusqlite::Error> {
     check_vector_dim(query_vector, "search_similar_vectors")?;
+    let embedding_model_id = embedding_model_id.trim();
+    if embedding_model_id.is_empty() {
+        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+            std::io::Error::other("search_similar_vectors: embedding_model_id khong duoc rong"),
+        )));
+    }
+    if top_k == 0 {
+        return Ok(Vec::new());
+    }
+    let min_sim = if min_similarity.is_finite() {
+        min_similarity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let blob = bytemuck::cast_slice::<f32, u8>(query_vector);
 
-    // As in JS: if there are filter conditions, fetch top_k * 3 to allow post-filtering.
-    let has_filter =
-        filter.r#type.is_some() || filter.domain.is_some() || filter.category.is_some();
-    let fetch_k = if has_filter { top_k * 3 } else { top_k };
-
     let (meta_conditions, meta_params) = build_metadata_conditions(filter);
+    let mismatched_count = count_mismatched_embedding_vectors_with_conds(
+        conn,
+        &meta_conditions,
+        &meta_params,
+        embedding_model_id,
+    )?;
+    if mismatched_count > 0 {
+        tracing::warn!(
+            skipped_vectors = mismatched_count,
+            active_embedding_model = %embedding_model_id,
+            "Bo qua {} vector thuoc model embedding khac voi model dang nap ({}); can nhung lai (re-embed) de truy hoi cac vector cu",
+            mismatched_count,
+            embedding_model_id,
+        );
+    }
+
+    // As in JS: if there are filter conditions (or skipped mismatched vectors), fetch top_k * 3
+    // to leave headroom for Ebbinghaus decay re-ranking and locked-row skipping.
+    let has_filter = filter.r#type.is_some()
+        || filter.domain.is_some()
+        || filter.category.is_some()
+        || filter.created_after.is_some()
+        || filter.created_before.is_some()
+        || mismatched_count > 0;
+    let fetch_k = if has_filter { top_k * 3 } else { top_k };
 
     let sql = format!(
         "SELECT v.rowid, v.distance, m.vec_id, m.content, m.type, m.domain, m.category, m.trace_keywords, m.source_event_ids, m.decay_weight, m.created_at, m.last_accessed_at, m.access_count \
@@ -2186,14 +2935,19 @@ pub fn search_similar_vectors(
          INNER JOIN vectors_meta m ON m.id = v.rowid \
          WHERE v.embedding MATCH vec_quantize_int8(?, 'unit') \
            AND v.k = ? \
-           AND v.rowid IN (SELECT id FROM vectors_meta m WHERE {})",
-        meta_conditions
+           AND m.embedding_model_id = ? \
+           AND v.rowid IN (SELECT id FROM vectors_meta m WHERE ({meta_conditions}) AND m.embedding_model_id = ?)"
     );
 
     let mut stmt = conn.prepare(&sql)?;
 
-    let mut params: Vec<Value> = vec![Value::Blob(blob.to_vec()), Value::Integer(fetch_k as i64)];
+    let mut params: Vec<Value> = vec![
+        Value::Blob(blob.to_vec()),
+        Value::Integer(fetch_k as i64),
+        Value::Text(embedding_model_id.to_string()),
+    ];
     params.extend(meta_params);
+    params.push(Value::Text(embedding_model_id.to_string()));
 
     let params_refs: Vec<&dyn ToSql> = params.iter().map(|p| p as &dyn ToSql).collect();
     let mut rows = stmt.query(&params_refs[..])?;
@@ -2243,15 +2997,17 @@ pub fn search_similar_vectors(
             created_at
         };
         let delta_days = ((now_ms - ref_time).max(0) as f64) / 86_400_000.0;
-        let tau = 30.0; // 30-day baseline retention half-life
+        let tau = 30.0; // 30-day baseline time constant tau (exp(-1) ~= 0.368 at day 30; actual half-life ~= 20.8 days)
         let n_access = access_count.max(0) as f64;
         let stability = tau * (1.0 + 0.2 * (1.0 + n_access).ln());
         let decay_factor = (-delta_days / stability).exp().clamp(0.05, 1.0);
 
         // Calculate similarity matching JS:
         // similarity = Math.max(0, 1.0 - (distF32 * distF32) / 2.0) where distF32 = distance / 120.0
-        let dist_f32 = distance / 120.0;
-        let similarity = (1.0 - (dist_f32 * dist_f32) / 2.0).max(0.0);
+        let similarity = vector_distance_to_similarity(distance);
+        if min_sim > 0.0 && similarity < min_sim {
+            continue;
+        }
         let score = similarity * decay_weight * decay_factor;
 
         results.push(VectorSearchResult {
@@ -2281,6 +3037,36 @@ pub fn search_similar_vectors(
     }
 
     Ok(results)
+}
+
+/// Lấy tối đa `limit` mã `vec_id` của các lượt hội thoại (`conversation_turn`) gần nhất
+/// trong cùng `(domain, category)`, sắp mới nhất trước (`created_at DESC, id DESC`).
+///
+/// Dùng cho K52 (`MEMORY-RELEVANCE-GATE`) để loại các lượt đang nằm sẵn trong cửa sổ
+/// lịch sử ngắn hạn của chính hội thoại đang trò chuyện, tránh chèn trùng vào prompt.
+pub fn list_recent_conversation_vec_ids(
+    conn: &Connection,
+    domain: &str,
+    category: &str,
+    limit: usize,
+) -> Result<Vec<String>, rusqlite::Error> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT vec_id FROM vectors_meta \
+         WHERE type = 'conversation_turn' AND domain = ?1 AND category = ?2 \
+         ORDER BY created_at DESC, id DESC \
+         LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![domain, category, limit as i64], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let mut ids = Vec::with_capacity(limit);
+    for row in rows {
+        ids.push(row?);
+    }
+    Ok(ids)
 }
 
 fn prepare_fts_query(query_text: &str) -> String {
@@ -2424,9 +3210,106 @@ pub fn search_hybrid_vectors(
     dense_weight: f64,
     sparse_weight: f64,
 ) -> Result<Vec<VectorSearchResult>, rusqlite::Error> {
+    let model_id = crate::llm::embedder::active_embedding_model_id();
+    search_hybrid_vectors_for_model_with_min_similarity(
+        conn,
+        engine,
+        query_text,
+        query_vector,
+        top_k,
+        filter,
+        dense_weight,
+        sparse_weight,
+        &model_id,
+        0.0,
+    )
+}
+
+/// Biến thể [`search_hybrid_vectors`] truyền tường minh `embedding_model_id` cho nhánh dense.
+/// Nhánh sparse FTS là tìm từ khoá trên văn bản (không phụ thuộc không gian vector).
+#[allow(clippy::too_many_arguments)]
+pub fn search_hybrid_vectors_for_model(
+    conn: &Connection,
+    engine: &EncryptionEngine,
+    query_text: &str,
+    query_vector: &[f32],
+    top_k: usize,
+    filter: &MetadataFilter,
+    dense_weight: f64,
+    sparse_weight: f64,
+    embedding_model_id: &str,
+) -> Result<Vec<VectorSearchResult>, rusqlite::Error> {
+    search_hybrid_vectors_for_model_with_min_similarity(
+        conn,
+        engine,
+        query_text,
+        query_vector,
+        top_k,
+        filter,
+        dense_weight,
+        sparse_weight,
+        embedding_model_id,
+        0.0,
+    )
+}
+
+/// Truy xuất kết hợp dense + FTS5 kèm ngưỡng độ tương đồng tối thiểu `min_similarity` (K52),
+/// luôn lọc nhánh dense theo đúng model embedding đang nạp (K56).
+#[allow(clippy::too_many_arguments)]
+pub fn search_hybrid_vectors_with_min_similarity(
+    conn: &Connection,
+    engine: &EncryptionEngine,
+    query_text: &str,
+    query_vector: &[f32],
+    top_k: usize,
+    filter: &MetadataFilter,
+    dense_weight: f64,
+    sparse_weight: f64,
+    min_similarity: f64,
+) -> Result<Vec<VectorSearchResult>, rusqlite::Error> {
+    let model_id = crate::llm::embedder::active_embedding_model_id();
+    search_hybrid_vectors_for_model_with_min_similarity(
+        conn,
+        engine,
+        query_text,
+        query_vector,
+        top_k,
+        filter,
+        dense_weight,
+        sparse_weight,
+        &model_id,
+        min_similarity,
+    )
+}
+
+/// Cài đặt lõi hybrid search kết hợp cả `embedding_model_id` (K56) lẫn `min_similarity` (K52).
+#[allow(clippy::too_many_arguments)]
+pub fn search_hybrid_vectors_for_model_with_min_similarity(
+    conn: &Connection,
+    engine: &EncryptionEngine,
+    query_text: &str,
+    query_vector: &[f32],
+    top_k: usize,
+    filter: &MetadataFilter,
+    dense_weight: f64,
+    sparse_weight: f64,
+    embedding_model_id: &str,
+    min_similarity: f64,
+) -> Result<Vec<VectorSearchResult>, rusqlite::Error> {
+    if top_k == 0 {
+        return Ok(Vec::new());
+    }
     // In hybrid search, we want to fetch a larger pool for fusion, top_k * 3
     let fusion_limit = top_k * 3;
-    let dense_results = search_similar_vectors(conn, engine, query_vector, fusion_limit, filter)?;
+    let dense_results = search_similar_vectors_for_model_with_min_similarity(
+        conn,
+        engine,
+        query_vector,
+        fusion_limit,
+        filter,
+        embedding_model_id,
+        min_similarity,
+    )?;
     let sparse_results = search_fts_vectors(conn, query_text, fusion_limit, filter)?;
 
     let mut results: Vec<VectorSearchResult> = Vec::new();
@@ -2611,9 +3494,9 @@ pub fn set_idempotency_record(
 // ── Cognitive Memory Architecture (Milestone 2) DB Accessors ──
 
 pub use crate::cognitive::memory::{
-    CognitiveFact, CognitiveMemoryCoordinator, ConflictResolutionAction, FactDeletionCounts,
-    FactHistoryRecord, FactUpsertOutcome, MemoryConflictRecord, MemoryDeleteCoordinator,
-    MemoryProvenance,
+    CognitiveFact, CognitiveMemoryCoordinator, ConflictResolutionAction, FactCascadeTarget,
+    FactDeletionCounts, FactHistoryRecord, FactUpsertOutcome, MemoryConflictRecord,
+    MemoryDeleteCoordinator, MemoryProvenance,
 };
 
 pub fn upsert_cognitive_fact(
@@ -2665,6 +3548,20 @@ pub fn delete_fact_cascade(
     domain: &str,
 ) -> Result<FactDeletionCounts, rusqlite::Error> {
     MemoryDeleteCoordinator::delete_fact_cascade(conn, key, domain)
+}
+
+pub fn preview_fact_cascade(
+    conn: &Connection,
+    target: &FactCascadeTarget<'_>,
+) -> Result<FactDeletionCounts, rusqlite::Error> {
+    MemoryDeleteCoordinator::preview_fact_cascade(conn, target)
+}
+
+pub fn delete_fact_cascade_for_target(
+    conn: &Connection,
+    target: &FactCascadeTarget<'_>,
+) -> Result<FactDeletionCounts, rusqlite::Error> {
+    MemoryDeleteCoordinator::delete_fact_cascade_for_target(conn, target)
 }
 
 // ─── Turn Telemetry Ledger (U21) ─────────────────────────────────────────────

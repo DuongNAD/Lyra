@@ -59,6 +59,11 @@
   --transition-fast: 0.12s cubic-bezier(0.4, 0, 0.2, 1);
   --transition-normal: 0.22s cubic-bezier(0.4, 0, 0.2, 1);
   --transition-slow: 0.38s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Typography scale tokens (K68 / N62 part 2) */
+  --liva-font-scale: 1;
+  --liva-font-size-base: 14px;
+  --liva-root-font-size: 16px;
 }
 
 /* ── Design Tokens (Light Mode Override) ── */
@@ -106,15 +111,19 @@ body[data-theme="light"],
 /* ── Reset & Base ── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
+html {
+  font-size: var(--liva-root-font-size, 16px);
+}
+
 body {
   background-color: var(--bg-primary);
   color: var(--text-primary);
   font-family: "Outfit", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  font-size: 14px;
+  font-size: var(--liva-font-size-base, 14px);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow: hidden;
+  overflow: clip;
   user-select: none;
   transition: background-color var(--transition-normal), color var(--transition-normal);
 }
@@ -122,6 +131,8 @@ body {
 #app {
   width: 100vw;
   height: 100vh;
+  min-height: 0;
+  overflow: clip;
   display: flex;
   flex-direction: column;
 }

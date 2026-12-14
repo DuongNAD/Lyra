@@ -20,10 +20,15 @@
 
 use crate::{
     AppState, DEFAULT_EXPERT_MODEL, DEFAULT_ROUTER_MODEL, config_file_path,
+    crypto::{DEFAULT_ENCRYPTION_KEY, DecryptError, EncryptionEngine},
     load_configured_router_model, resolve_resource_path, system_status, update_config_file_at,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const CONFIG_SECRET_FIELDS: &[&str] = &[
     "apiKey",
@@ -219,16 +224,24 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
         }
         "toggle_skill" => toggle_skill(state, payload).await,
         "toggle_all_skills" => toggle_all_skills(state, payload).await,
-        "get_user_profile" => tokio::task::spawn_blocking(get_user_profile)
-            .await
-            .map_err(|error| format!("User profile reader task failed: {error}"))?,
+        "get_user_profile" => {
+            let crypto = state.crypto.clone();
+            tokio::task::spawn_blocking(move || get_user_profile_with_state_crypto(&crypto))
+                .await
+                .map_err(|error| format!("User profile reader task failed: {error}"))?
+        }
         // Ba nhánh dưới đây chạm đĩa, nên phải rời khỏi worker async — cùng lý do
         // `update_config` (:267) và `toggle_skill` (:384) đã làm. `import_avatar_folder`
         // là ca xấu nhất: nó copy tới 200 file, giữ worker hàng giây và làm nghẽn cả
         // audio lẫn nhịp WebSocket đang chạy trên cùng runtime.
-        "update_user_profile" => tokio::task::spawn_blocking(move || update_user_profile(&payload))
+        "update_user_profile" => {
+            let crypto = state.crypto.clone();
+            tokio::task::spawn_blocking(move || {
+                update_user_profile_with_state_crypto(&payload, &crypto)
+            })
             .await
-            .map_err(|error| format!("User profile writer task failed: {error}"))?,
+            .map_err(|error| format!("User profile writer task failed: {error}"))?
+        }
         "get_avatar_models" => tokio::task::spawn_blocking(|| {
             Ok(json!({
                 "models2d": liet_ke_avatar(&resolve_resource_path("models/live2d"), true),
@@ -330,6 +343,51 @@ fn liet_ke_avatar(path: &std::path::Path, la_2d: bool) -> Vec<Value> {
     ra
 }
 
+fn default_config_json() -> Value {
+    json!({
+        "avatar": {
+            "engineMode": "auto",
+            "live2dModel": "models/live2d/pio/index.json",
+            "vrmModel": "",
+            "autoBlinkEnabled": true,
+            "lookAtMouseEnabled": true,
+            "lipSyncEnabled": true,
+            "activeModel": "",
+            "activeType": "2d",
+            "activeFormat": "json"
+        },
+        "ai": mac_dinh_ai(),
+        "ui": {
+            "widgetPosition": "bottom-right",
+            "dashboardTheme": "dark",
+            "avatarMode": "auto"
+        },
+        "system": {
+            "geolocationEnabled": false,
+            "proactiveEnabled": true
+        },
+        "tts": {
+            "vieneuEnabled": false
+        },
+        "voice": {
+            "enabled": true,
+            "provider": "hybrid",
+            "activeProfile": "",
+            "language": "vi-VN",
+            "sampleRate": 16000,
+            "trainingEnabled": false
+        },
+        "memory": {
+            "profileMode": "auto",
+            "autoExtractNoticeShown": false
+        },
+        "history": {
+            "enabled": DEFAULT_HISTORY_ENABLED,
+            "retentionDays": DEFAULT_HISTORY_RETENTION_DAYS
+        }
+    })
+}
+
 fn get_config() -> Result<Value, String> {
     let path = config_file_path();
     if path.exists() {
@@ -339,45 +397,7 @@ fn get_config() -> Result<Value, String> {
             .map_err(|e| format!("Failed to parse config file: {}", e))?;
         Ok(redact_config_secrets(parsed))
     } else {
-        Ok(json!({
-            "avatar": {
-                "engineMode": "auto",
-                "live2dModel": "models/live2d/pio/index.json",
-                "vrmModel": "",
-                "autoBlinkEnabled": true,
-                "lookAtMouseEnabled": true,
-                "lipSyncEnabled": true,
-                "activeModel": "",
-                "activeType": "2d",
-                "activeFormat": "json"
-            },
-            "ai": mac_dinh_ai(),
-            "ui": {
-                "widgetPosition": "bottom-right",
-                "dashboardTheme": "dark",
-                "avatarMode": "auto"
-            },
-            "system": {
-                "geolocationEnabled": true,
-                "proactiveEnabled": true
-            },
-            "voice": {
-                "enabled": true,
-                "provider": "hybrid",
-                "activeProfile": "",
-                "language": "vi-VN",
-                "sampleRate": 16000,
-                "trainingEnabled": false
-            },
-            "memory": {
-                "profileMode": "auto",
-                "autoExtractNoticeShown": false
-            },
-            "history": {
-                "enabled": DEFAULT_HISTORY_ENABLED,
-                "retentionDays": DEFAULT_HISTORY_RETENTION_DAYS
-            }
-        }))
+        Ok(default_config_json())
     }
 }
 
@@ -494,6 +514,357 @@ pub fn load_profile_memory_mode() -> crate::cognitive::deterministic_writer::Pro
     load_profile_memory_mode_from(&config_file_path())
 }
 
+/// Biến môi trường khoá chế độ bộ nhớ của Cốc Lyra (`guest` hoặc `owner`; `QD-COC-KHACH-1312`).
+pub const CUP_MEMORY_MODE_ENV: &str = "LIVA_CUP_MEMORY_MODE";
+
+/// Trần TTL tối đa (phút) cho chế độ `Owner` có hẹn giờ (24 giờ).
+pub const MAX_CUP_MEMORY_OWNER_TTL_MINUTES: u64 = 24 * 60;
+
+/// Chế độ bộ nhớ của Cốc Lyra (`K180` / `K144-1`, `QD-COC-KHACH-1312`).
+///
+/// Mặc định và mọi trường hợp lỗi/hết hạn đều **fail-closed về [`CupMemoryMode::Guest`]**
+/// để ngăn rò rỉ ký ức chủ máy ra loa phòng chung và chặn đầu độc hồ sơ qua không khí.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CupMemoryMode {
+    #[default]
+    Guest,
+    Owner,
+}
+
+impl CupMemoryMode {
+    /// Phân tích cấu hình fail-closed: chỉ đúng chuỗi `"owner"` (không phân biệt hoa/thường)
+    /// mới bật chế độ chủ máy; mọi giá trị khác đều trả [`CupMemoryMode::Guest`].
+    pub fn from_config_str(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("owner") {
+            Self::Owner
+        } else {
+            Self::Guest
+        }
+    }
+
+    /// Phân tích nghiêm ngặt cho lệnh IPC `cup:set_memory_mode` (từ chối giá trị lạ).
+    pub fn parse_strict(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "guest" => Ok(Self::Guest),
+            "owner" => Ok(Self::Owner),
+            other => Err(format!(
+                "giá trị mode không hợp lệ '{other}' (chỉ chấp nhận 'guest' hoặc 'owner')"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Guest => "guest",
+            Self::Owner => "owner",
+        }
+    }
+}
+
+/// Ảnh chụp trạng thái chế độ bộ nhớ Cốc trả cho Dashboard (`cup:get_memory_mode` / `cup:set_memory_mode`).
+///
+/// Khớp 100% hợp đồng JSON camelCase của UI `K181` (`cupMemoryMode.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupMemoryModeSnapshot {
+    pub mode: String,
+    pub ttl_minutes: Option<u64>,
+    pub expires_at_ms: Option<i64>,
+    pub remaining_secs: Option<u64>,
+    pub env_locked: bool,
+}
+
+impl CupMemoryModeSnapshot {
+    pub fn guest(env_locked: bool) -> Self {
+        Self {
+            mode: CupMemoryMode::Guest.as_str().to_string(),
+            ttl_minutes: None,
+            expires_at_ms: None,
+            remaining_secs: None,
+            env_locked,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CupMemoryRuntimeState {
+    /// Ghi đè runtime đặt qua Dashboard (`None` = dùng cấu hình tệp / mặc định `Guest`).
+    override_mode: Option<CupMemoryMode>,
+    ttl_minutes: Option<u64>,
+    expires_at_ms: Option<i64>,
+    /// `true` khi chủ chọn "Chủ máy (tới khi ngắt kết nối)" (`ttlMinutes: null`).
+    revert_on_disconnect: bool,
+}
+
+static CUP_MEMORY_RUNTIME: std::sync::OnceLock<std::sync::Mutex<CupMemoryRuntimeState>> =
+    std::sync::OnceLock::new();
+
+fn cup_memory_runtime_lock() -> std::sync::MutexGuard<'static, CupMemoryRuntimeState> {
+    CUP_MEMORY_RUNTIME
+        .get_or_init(|| std::sync::Mutex::new(CupMemoryRuntimeState::default()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+/// Đọc chế độ bộ nhớ Cốc từ tệp cấu hình JSON cụ thể (`/cup/memoryMode` hoặc `/cup/memory_mode`).
+///
+/// Thiếu tệp / lỗi đọc / JSON hỏng / giá trị không hợp lệ → **fail-closed về [`CupMemoryMode::Guest`]**.
+pub fn load_cup_memory_mode_from(path: &std::path::Path) -> CupMemoryMode {
+    if !path.exists() {
+        return CupMemoryMode::Guest;
+    }
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return CupMemoryMode::Guest;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&content) else {
+        return CupMemoryMode::Guest;
+    };
+    let raw = val
+        .pointer("/cup/memoryMode")
+        .or_else(|| val.pointer("/cup/memory_mode"))
+        .and_then(Value::as_str);
+    match raw {
+        Some(s) => {
+            let trimmed = s.trim();
+            if !trimmed.eq_ignore_ascii_case("guest") && !trimmed.eq_ignore_ascii_case("owner") {
+                tracing::warn!(
+                    raw_value = %trimmed,
+                    "Giá trị /cup/memoryMode không hợp lệ; fail-closed về guest"
+                );
+            }
+            CupMemoryMode::from_config_str(trimmed)
+        }
+        None => CupMemoryMode::Guest,
+    }
+}
+
+/// Phân giải ảnh chụp trạng thái chế độ bộ nhớ Cốc tại thời điểm `now_ms` với env, file và runtime state cụ thể.
+///
+/// Thứ tự ưu tiên:
+/// 1. Biến môi trường `LIVA_CUP_MEMORY_MODE` (nếu có và khác rỗng → `envLocked = true`, fail-closed nếu lạ).
+/// 2. Ghi đè runtime từ Dashboard (`cup:set_memory_mode`): nếu là `Owner` có TTL đã hết hạn (`now_ms >= expires_at_ms`),
+///    tự động thu hồi về `Guest` và ghi log kiểm toán không chứa nội dung hội thoại.
+/// 3. Khóa `/cup/memoryMode` (hoặc `/cup/memory_mode`) trong `liva-config.json`.
+/// 4. Mặc định fail-closed [`CupMemoryMode::Guest`].
+pub fn resolve_cup_memory_mode_snapshot_at(
+    env_val: Option<&str>,
+    config_path: &std::path::Path,
+    runtime: &mut CupMemoryRuntimeState,
+    now_ms: i64,
+) -> CupMemoryModeSnapshot {
+    if let Some(raw_env) = env_val.map(str::trim).filter(|s| !s.is_empty()) {
+        let mode = CupMemoryMode::from_config_str(raw_env);
+        if !raw_env.eq_ignore_ascii_case("guest") && !raw_env.eq_ignore_ascii_case("owner") {
+            tracing::warn!(
+                env = CUP_MEMORY_MODE_ENV,
+                raw_value = %raw_env,
+                "Giá trị LIVA_CUP_MEMORY_MODE không hợp lệ; fail-closed về guest"
+            );
+        }
+        return CupMemoryModeSnapshot {
+            mode: mode.as_str().to_string(),
+            ttl_minutes: None,
+            expires_at_ms: None,
+            remaining_secs: None,
+            env_locked: true,
+        };
+    }
+
+    if let Some(rt_mode) = runtime.override_mode {
+        match rt_mode {
+            CupMemoryMode::Guest => return CupMemoryModeSnapshot::guest(false),
+            CupMemoryMode::Owner => {
+                if let Some(exp_ms) = runtime.expires_at_ms {
+                    if now_ms >= exp_ms {
+                        // TTL hết hạn → tự động hoàn về Guest và ghi kiểm toán (không chứa nội dung hội thoại).
+                        runtime.override_mode = Some(CupMemoryMode::Guest);
+                        runtime.ttl_minutes = None;
+                        runtime.expires_at_ms = None;
+                        runtime.revert_on_disconnect = false;
+                        tracing::info!(
+                            target: "liva_audit",
+                            event = "cup_memory_mode_ttl_expired",
+                            previous_mode = "owner",
+                            new_mode = "guest",
+                            "Chế độ chủ máy của Cốc Lyra đã hết hạn TTL; tự động chuyển về chế độ khách"
+                        );
+                        return CupMemoryModeSnapshot::guest(false);
+                    }
+                    let remaining_ms = (exp_ms - now_ms) as u64;
+                    let remaining_secs = remaining_ms.div_ceil(1000).max(1);
+                    return CupMemoryModeSnapshot {
+                        mode: CupMemoryMode::Owner.as_str().to_string(),
+                        ttl_minutes: runtime.ttl_minutes,
+                        expires_at_ms: Some(exp_ms),
+                        remaining_secs: Some(remaining_secs),
+                        env_locked: false,
+                    };
+                }
+                return CupMemoryModeSnapshot {
+                    mode: CupMemoryMode::Owner.as_str().to_string(),
+                    ttl_minutes: None,
+                    expires_at_ms: None,
+                    remaining_secs: None,
+                    env_locked: false,
+                };
+            }
+        }
+    }
+
+    let cfg_mode = load_cup_memory_mode_from(config_path);
+    CupMemoryModeSnapshot {
+        mode: cfg_mode.as_str().to_string(),
+        ttl_minutes: None,
+        expires_at_ms: None,
+        remaining_secs: None,
+        env_locked: false,
+    }
+}
+
+/// Cập nhật trạng thái runtime của chế độ bộ nhớ Cốc (có kiểm khoá env, kiểm tra TTL và ghi sự kiện kiểm toán).
+pub fn apply_cup_memory_mode_at(
+    env_val: Option<&str>,
+    runtime: &mut CupMemoryRuntimeState,
+    mode: CupMemoryMode,
+    ttl_minutes: Option<u64>,
+    now_ms: i64,
+) -> Result<CupMemoryModeSnapshot, String> {
+    if let Some(raw_env) = env_val.map(str::trim).filter(|s| !s.is_empty()) {
+        return Err(format!(
+            "Biến môi trường {CUP_MEMORY_MODE_ENV}=\"{raw_env}\" đang khoá chế độ bộ nhớ Cốc; gỡ biến môi trường để đổi từ Dashboard"
+        ));
+    }
+
+    if let Some(ttl) = ttl_minutes
+        && (ttl == 0 || ttl > MAX_CUP_MEMORY_OWNER_TTL_MINUTES)
+    {
+        return Err(format!(
+            "ttlMinutes phải nằm trong khoảng 1..={MAX_CUP_MEMORY_OWNER_TTL_MINUTES} phút (hoặc null)"
+        ));
+    }
+
+    let previous = runtime
+        .override_mode
+        .map(CupMemoryMode::as_str)
+        .unwrap_or("default_guest");
+
+    match mode {
+        CupMemoryMode::Guest => {
+            runtime.override_mode = Some(CupMemoryMode::Guest);
+            runtime.ttl_minutes = None;
+            runtime.expires_at_ms = None;
+            runtime.revert_on_disconnect = false;
+            tracing::info!(
+                target: "liva_audit",
+                event = "cup_memory_mode_changed",
+                previous_mode = previous,
+                new_mode = "guest",
+                "Dashboard đã chuyển chế độ bộ nhớ Cốc Lyra sang chế độ khách"
+            );
+            Ok(CupMemoryModeSnapshot::guest(false))
+        }
+        CupMemoryMode::Owner => {
+            let (expires_at_ms, remaining_secs, revert_on_disconnect) = match ttl_minutes {
+                Some(mins) => {
+                    let ttl_ms = (mins as i64).saturating_mul(60_000);
+                    let exp = now_ms.saturating_add(ttl_ms);
+                    (Some(exp), Some(mins.saturating_mul(60)), false)
+                }
+                None => (None, None, true),
+            };
+            runtime.override_mode = Some(CupMemoryMode::Owner);
+            runtime.ttl_minutes = ttl_minutes;
+            runtime.expires_at_ms = expires_at_ms;
+            runtime.revert_on_disconnect = revert_on_disconnect;
+            tracing::info!(
+                target: "liva_audit",
+                event = "cup_memory_mode_changed",
+                previous_mode = previous,
+                new_mode = "owner",
+                ttl_minutes = ?ttl_minutes,
+                revert_on_disconnect = revert_on_disconnect,
+                "Dashboard đã bật chế độ chủ máy cho Cốc Lyra"
+            );
+            Ok(CupMemoryModeSnapshot {
+                mode: CupMemoryMode::Owner.as_str().to_string(),
+                ttl_minutes,
+                expires_at_ms,
+                remaining_secs,
+                env_locked: false,
+            })
+        }
+    }
+}
+
+/// Hoàn chế độ `Owner (tới khi ngắt kết nối)` về `Guest` khi phiên Cốc đóng.
+pub fn revert_cup_session_owner_mode_in(runtime: &mut CupMemoryRuntimeState) -> bool {
+    if runtime.override_mode == Some(CupMemoryMode::Owner) && runtime.revert_on_disconnect {
+        runtime.override_mode = Some(CupMemoryMode::Guest);
+        runtime.ttl_minutes = None;
+        runtime.expires_at_ms = None;
+        runtime.revert_on_disconnect = false;
+        tracing::info!(
+            target: "liva_audit",
+            event = "cup_memory_mode_reverted_on_disconnect",
+            previous_mode = "owner",
+            new_mode = "guest",
+            "Phiên Cốc Lyra đã ngắt kết nối; tự động hoàn chế độ bộ nhớ về chế độ khách"
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// Trả ảnh chụp chế độ bộ nhớ Cốc hiện hành cho IPC `cup:get_memory_mode`.
+pub fn get_cup_memory_mode_snapshot() -> CupMemoryModeSnapshot {
+    let env_val = std::env::var(CUP_MEMORY_MODE_ENV).ok();
+    let cfg_path = config_file_path();
+    let mut rt = cup_memory_runtime_lock();
+    resolve_cup_memory_mode_snapshot_at(env_val.as_deref(), &cfg_path, &mut rt, now_unix_ms())
+}
+
+/// Trả chế độ bộ nhớ Cốc có hiệu lực tại thời điểm gọi (fail-closed về `Guest`).
+pub fn effective_cup_memory_mode() -> CupMemoryMode {
+    let snap = get_cup_memory_mode_snapshot();
+    CupMemoryMode::from_config_str(&snap.mode)
+}
+
+/// Đặt chế độ bộ nhớ Cốc qua IPC `cup:set_memory_mode` (chỉ Dashboard).
+pub fn set_cup_memory_mode(
+    mode: CupMemoryMode,
+    ttl_minutes: Option<u64>,
+) -> Result<CupMemoryModeSnapshot, String> {
+    let env_val = std::env::var(CUP_MEMORY_MODE_ENV).ok();
+    let mut rt = cup_memory_runtime_lock();
+    apply_cup_memory_mode_at(
+        env_val.as_deref(),
+        &mut rt,
+        mode,
+        ttl_minutes,
+        now_unix_ms(),
+    )
+}
+
+/// Gọi khi phiên Cốc ngắt kết nối để tự hoàn chế độ `Owner (tới khi ngắt kết nối)` về `Guest`.
+pub fn revert_cup_session_owner_mode_on_disconnect() -> bool {
+    let mut rt = cup_memory_runtime_lock();
+    revert_cup_session_owner_mode_in(&mut rt)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_cup_memory_mode_runtime_for_test() {
+    let mut rt = cup_memory_runtime_lock();
+    *rt = CupMemoryRuntimeState::default();
+}
+
 /// Khối `ai` mặc định. Trước đây khai HAI lần y hệt nhau (`get_config` và
 /// `get_ai_config`); tách ra để hai lệnh không thể trả hai mặc định khác nhau.
 fn mac_dinh_ai() -> Value {
@@ -507,6 +878,7 @@ fn mac_dinh_ai() -> Value {
         "localModelsDir": crate::models_dir_fallback().to_string_lossy(),
         "routerModel": DEFAULT_ROUTER_MODEL,
         "expertModel": DEFAULT_EXPERT_MODEL,
+        "mmprojModel": "",
         "temperature": 0.3,
         "maxTokens": 2048,
         "topP": 0.9
@@ -1020,14 +1392,31 @@ async fn select_voice_profile(payload: Value) -> Result<Value, String> {
         .map_err(|error| format!("Config writer task failed: {error}"))?
 }
 
-pub fn get_user_profile_from(path: &std::path::Path) -> Result<Value, String> {
-    if path.exists() {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read user profile: {}", e))?;
-        return serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse user profile: {}", e));
-    }
-    Ok(json!({
+/// Phiên bản vỏ mã hoá AES-256-GCM của `user_profile.json` (`K226` / `R8-23`),
+/// đồng bộ cùng cấu trúc vỏ với `vieneu_custom_voices.json` (`K135`).
+pub const ENCRYPTED_USER_PROFILE_VERSION: u32 = 2;
+
+/// Hậu tố tệp sao lưu một lần trước khi chuyển `user_profile.json` bản rõ cũ sang mã hoá (`K226`).
+pub const USER_PROFILE_MIGRATION_BACKUP_SUFFIX: &str = ".pre-enc.bak";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EncryptedUserProfileEnvelope {
+    version: u32,
+    encrypted: bool,
+    ciphertext: String,
+}
+
+/// Báo cáo kết quả chuyển đổi `user_profile.json` bản rõ cũ sang mã hoá AES-256-GCM (`K226`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserProfileMigrationReport {
+    /// `true` nếu vừa nâng cấp từ tệp bản rõ sang bản mã hoá `v2:`.
+    pub migrated: bool,
+    /// Đường dẫn bản sao lưu `<user_profile.json>.pre-enc.bak` đã tạo trước khi ghi đè (nếu có).
+    pub backup_path: Option<PathBuf>,
+}
+
+fn default_user_profile_json() -> Value {
+    json!({
         "name": "Nguyễn Anh Dương",
         "birthYear": 2006,
         "nationality": "Việt Nam",
@@ -1037,16 +1426,347 @@ pub fn get_user_profile_from(path: &std::path::Path) -> Result<Value, String> {
         "age": 30,
         "profession": "Engineer",
         "location": "Hanoi"
-    }))
+    })
+}
+
+/// Đường dẫn tệp sao lưu một lần trước khi mã hoá `user_profile.json`.
+pub fn user_profile_backup_path(profile_path: &Path) -> PathBuf {
+    let mut os = profile_path.as_os_str().to_os_string();
+    os.push(USER_PROFILE_MIGRATION_BACKUP_SUFFIX);
+    PathBuf::from(os)
+}
+
+fn is_encrypted_user_profile_value(val: &Value) -> bool {
+    val.get("encrypted").and_then(Value::as_bool) == Some(true) || val.get("ciphertext").is_some()
+}
+
+/// Kiểm tra tệp `user_profile.json` trên đĩa có đang nằm trong vỏ mã hoá AES-256-GCM `v2:` không.
+pub fn is_user_profile_file_encrypted(path: &Path) -> Result<bool, String> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("không đọc được hồ sơ người dùng '{}': {e}", path.display()))?;
+    let val: Value = serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "lỗi phân tích JSON hồ sơ người dùng '{}': {e}",
+            path.display()
+        )
+    })?;
+    Ok(val.get("encrypted").and_then(Value::as_bool) == Some(true)
+        && val
+            .get("ciphertext")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("v2:")))
+}
+
+/// Dựng `EncryptionEngine` cho các đường gọi ngoài `AppState` theo đúng thứ tự khoá của lõi:
+/// 1. `LIVA_ENCRYPTION_KEY` (khác rỗng và khác khoá mặc định công khai);
+/// 2. Khoá thiết bị DPAPI tại `.device_key` cạnh DB (`crate::keystore::load_or_create_device_key`).
+///
+/// Fail-closed ở bản chạy thật: KHÔNG tự lùi im lặng về khoá công khai `"0"×32` khi ghi đĩa
+/// (trừ môi trường kiểm thử `cfg(test)` hoặc `LIVA_DB_IN_MEMORY=1` khớp `resolve_and_rekey`).
+pub fn resolve_user_profile_crypto() -> Result<EncryptionEngine, String> {
+    if let Ok(key) = std::env::var("LIVA_ENCRYPTION_KEY")
+        && !key.is_empty()
+        && key != DEFAULT_ENCRYPTION_KEY
+    {
+        return Ok(EncryptionEngine::new(&key));
+    }
+    let db_path = crate::paths::database_path();
+    match crate::keystore::load_or_create_device_key(&db_path) {
+        Ok((hex, _)) => Ok(EncryptionEngine::new(&hex)),
+        Err(err) => {
+            let in_memory = std::env::var("LIVA_DB_IN_MEMORY")
+                .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+                .unwrap_or(false);
+            if cfg!(test) || in_memory {
+                let fallback = std::env::var("LIVA_ENCRYPTION_KEY")
+                    .ok()
+                    .filter(|k| !k.is_empty())
+                    .unwrap_or_else(|| DEFAULT_ENCRYPTION_KEY.to_string());
+                Ok(EncryptionEngine::new_rescue(&fallback))
+            } else {
+                Err(format!(
+                    "không lấy được khoá mã hoá hồ sơ người dùng (cần LIVA_ENCRYPTION_KEY hoặc khoá DPAPI Windows): {err}"
+                ))
+            }
+        }
+    }
+}
+
+fn create_restricted_temp_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn write_bytes_atomic_restricted(target_path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = target_path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory '{}': {}", parent.display(), e))?;
+    }
+
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let base_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("user_profile.json");
+    let tmp_path = target_path.with_file_name(format!(".{base_name}.{pid}.{nanos}.{seq}.tmp"));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut f = create_restricted_temp_file(&tmp_path)
+            .map_err(|e| format!("không tạo được tệp tạm '{}': {e}", tmp_path.display()))?;
+        f.write_all(bytes)
+            .map_err(|e| format!("không ghi được tệp tạm '{}': {e}", tmp_path.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("không đồng bộ được tệp tạm '{}': {e}", tmp_path.display()))?;
+        drop(f);
+        std::fs::rename(&tmp_path, target_path).map_err(|e| {
+            format!(
+                "không đổi tên tệp '{}' -> '{}': {e}",
+                tmp_path.display(),
+                target_path.display()
+            )
+        })
+    })();
+
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+fn encode_encrypted_user_profile(
+    payload: &Value,
+    crypto: &EncryptionEngine,
+) -> Result<String, String> {
+    if !payload.is_object() {
+        return Err("Payload must be a JSON object".to_string());
+    }
+    let plain_json = serde_json::to_string(payload)
+        .map_err(|e| format!("Failed to serialize user profile: {e}"))?;
+    let ciphertext = crypto
+        .encrypt(&plain_json)
+        .map_err(|e| format!("không mã hoá được hồ sơ người dùng: {e}"))?;
+    let envelope = EncryptedUserProfileEnvelope {
+        version: ENCRYPTED_USER_PROFILE_VERSION,
+        encrypted: true,
+        ciphertext,
+    };
+    serde_json::to_string_pretty(&envelope)
+        .map_err(|e| format!("lỗi tuần tự hoá vỏ mã hoá hồ sơ người dùng: {e}"))
+}
+
+fn decrypt_user_profile_envelope(
+    path: &Path,
+    val: &Value,
+    crypto: &EncryptionEngine,
+) -> Result<Value, String> {
+    let ciphertext = val
+        .get("ciphertext")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            format!(
+                "tệp hồ sơ người dùng '{}' đánh dấu mã hoá nhưng thiếu chuỗi ciphertext hợp lệ; dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+                path.display()
+            )
+        })?;
+    let plain_json = crypto.try_decrypt(ciphertext).map_err(|err| match err {
+        DecryptError::AuthFailed => format!(
+            "không giải mã được hồ sơ người dùng '{}' (sai khoá LIVA_ENCRYPTION_KEY / DPAPI hoặc tệp đã bị sửa đổi); dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+            path.display()
+        ),
+        DecryptError::BadFormat | DecryptError::NotEncrypted => format!(
+            "định dạng ciphertext trong hồ sơ người dùng '{}' không hợp lệ; dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+            path.display()
+        ),
+        DecryptError::NotUtf8 => format!(
+            "nội dung sau giải mã của hồ sơ người dùng '{}' không phải UTF-8 hợp lệ; dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+            path.display()
+        ),
+    })?;
+    let decoded: Value = serde_json::from_str(&plain_json).map_err(|e| {
+        format!(
+            "nội dung giải mã của hồ sơ người dùng '{}' không phải JSON hợp lệ: {e}; dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+            path.display()
+        )
+    })?;
+    if !decoded.is_object() {
+        return Err(format!(
+            "nội dung giải mã của hồ sơ người dùng '{}' không phải đối tượng JSON; dữ liệu gốc trên đĩa vẫn được giữ nguyên",
+            path.display()
+        ));
+    }
+    Ok(decoded)
+}
+
+/// Chuyển đổi tệp `user_profile.json` bản rõ cũ sang bản mã hoá AES-256-GCM **đúng một lần**,
+/// tạo bản sao lưu `<path>.pre-enc.bak` (quyền `0600` trên Unix) **trước** khi ghi đè nguyên tử.
+///
+/// - Nếu tệp chưa tồn tại hoặc đã mã hoá → không làm gì (`migrated = false`).
+/// - Mã hoá xong trong RAM trước khi tạo bản sao lưu hay đụng đĩa để bảo đảm fail-closed.
+pub fn migrate_plaintext_user_profile_with_crypto(
+    path: &Path,
+    crypto: &EncryptionEngine,
+) -> Result<UserProfileMigrationReport, String> {
+    if !path.exists() {
+        return Ok(UserProfileMigrationReport {
+            migrated: false,
+            backup_path: None,
+        });
+    }
+    let raw_bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed to read user profile '{}': {e}", path.display()))?;
+    let raw_str = String::from_utf8(raw_bytes.clone()).map_err(|e| {
+        format!(
+            "Failed to parse user profile '{}' as UTF-8: {e}",
+            path.display()
+        )
+    })?;
+    let val: Value = serde_json::from_str(&raw_str)
+        .map_err(|e| format!("Failed to parse user profile '{}': {e}", path.display()))?;
+
+    if is_encrypted_user_profile_value(&val) {
+        return Ok(UserProfileMigrationReport {
+            migrated: false,
+            backup_path: None,
+        });
+    }
+    if !val.is_object() {
+        return Err(format!(
+            "tệp hồ sơ người dùng '{}' không phải đối tượng JSON nên không thể chuyển đổi mã hoá",
+            path.display()
+        ));
+    }
+
+    // Mã hoá trước trong RAM: nếu có lỗi thì tuyệt đối chưa tạo backup hay ghi đĩa.
+    let encoded_envelope = encode_encrypted_user_profile(&val, crypto)?;
+
+    let backup_path = user_profile_backup_path(path);
+    let created_backup = if !backup_path.exists() {
+        write_bytes_atomic_restricted(&backup_path, &raw_bytes)?;
+        tracing::info!(
+            backup = %backup_path.display(),
+            profile = %path.display(),
+            "K226: đã tạo bản sao lưu trước khi chuyển user_profile.json sang mã hoá AES-256-GCM"
+        );
+        Some(backup_path)
+    } else {
+        Some(backup_path)
+    };
+
+    write_bytes_atomic_restricted(path, encoded_envelope.as_bytes())?;
+    Ok(UserProfileMigrationReport {
+        migrated: true,
+        backup_path: created_backup,
+    })
+}
+
+/// Đọc chỉ-đọc `user_profile.json` với `EncryptionEngine` tường minh (không tự nâng cấp/ghi đĩa).
+/// Dùng cho các đường đọc nền như dựng khối `<user_profile>` prompt và đọc địa điểm geolocation.
+/// Trả `Ok(None)` nếu tệp chưa tồn tại; fail-closed `Err` nếu sai khoá hoặc tệp hỏng.
+pub fn read_user_profile_readonly_with_crypto(
+    path: &Path,
+    crypto: &EncryptionEngine,
+) -> Result<Option<Value>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content =
+        std::fs::read_to_string(path).map_err(|e| format!("Failed to read user profile: {e}"))?;
+    let val: Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse user profile: {e}"))?;
+    if is_encrypted_user_profile_value(&val) {
+        return decrypt_user_profile_envelope(path, &val, crypto).map(Some);
+    }
+    if !val.is_object() {
+        return Err("Failed to parse user profile: root value is not a JSON object".to_string());
+    }
+    Ok(Some(val))
+}
+
+/// Đọc chỉ-đọc `user_profile.json` bằng bộ khoá chuẩn của lõi (`resolve_user_profile_crypto`).
+pub fn read_user_profile_readonly(path: &Path) -> Result<Option<Value>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content =
+        std::fs::read_to_string(path).map_err(|e| format!("Failed to read user profile: {e}"))?;
+    let val: Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse user profile: {e}"))?;
+    if is_encrypted_user_profile_value(&val) {
+        let crypto = resolve_user_profile_crypto()?;
+        return decrypt_user_profile_envelope(path, &val, &crypto).map(Some);
+    }
+    if !val.is_object() {
+        return Err("Failed to parse user profile: root value is not a JSON object".to_string());
+    }
+    Ok(Some(val))
+}
+
+/// Đọc `user_profile.json` với `EncryptionEngine` tường minh (`K226`):
+/// - Tệp đã mã hoá: giải mã fail-closed, sai khoá báo lỗi rõ và giữ nguyên tệp trên đĩa.
+/// - Tệp bản rõ cũ: tự động chuyển đổi một lần sang mã hoá AES-256-GCM kèm sao lưu `.pre-enc.bak`.
+/// - Thiếu tệp: trả đối tượng hồ sơ mặc định.
+pub fn get_user_profile_with_crypto(
+    path: &Path,
+    crypto: &EncryptionEngine,
+) -> Result<Value, String> {
+    if !path.exists() {
+        return Ok(default_user_profile_json());
+    }
+    let content =
+        std::fs::read_to_string(path).map_err(|e| format!("Failed to read user profile: {e}"))?;
+    let val: Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse user profile: {e}"))?;
+
+    if is_encrypted_user_profile_value(&val) {
+        return decrypt_user_profile_envelope(path, &val, crypto);
+    }
+    if !val.is_object() {
+        return Err("Failed to parse user profile: root value is not a JSON object".to_string());
+    }
+
+    if let Err(err) = migrate_plaintext_user_profile_with_crypto(path, crypto) {
+        tracing::warn!(
+            path = %path.display(),
+            error = %err,
+            "K226: không thể tự động chuyển user_profile.json bản rõ sang mã hoá khi đọc"
+        );
+    }
+    Ok(val)
+}
+
+pub fn get_user_profile_from(path: &Path) -> Result<Value, String> {
+    if !path.exists() {
+        return Ok(default_user_profile_json());
+    }
+    let crypto = resolve_user_profile_crypto()?;
+    get_user_profile_with_crypto(path, &crypto)
 }
 
 /// Đường dẫn tuyệt đối tới `user_profile.json` dưới thư mục dữ liệu của lõi
 /// (`crate::data_dir()`), không phụ thuộc đường dẫn tương đối `"data/user_profile.json"` theo CWD.
-pub fn user_profile_path() -> std::path::PathBuf {
+pub fn user_profile_path() -> PathBuf {
     user_profile_path_in(&crate::data_dir())
 }
 
-fn user_profile_path_in(data_dir: &std::path::Path) -> std::path::PathBuf {
+fn user_profile_path_in(data_dir: &Path) -> PathBuf {
     let abs_dir = if data_dir.is_absolute() {
         data_dir.to_path_buf()
     } else if let Ok(canonical) = data_dir.canonicalize() {
@@ -1059,28 +1779,41 @@ fn user_profile_path_in(data_dir: &std::path::Path) -> std::path::PathBuf {
     abs_dir.join("user_profile.json")
 }
 
-fn get_user_profile() -> Result<Value, String> {
+fn get_user_profile_with_state_crypto(crypto: &EncryptionEngine) -> Result<Value, String> {
     let path = user_profile_path();
-    get_user_profile_from(&path)
+    get_user_profile_with_crypto(&path, crypto)
 }
 
-pub fn update_user_profile_at(payload: &Value, path: &std::path::Path) -> Result<Value, String> {
-    if !payload.is_object() {
-        return Err("Payload must be a JSON object".to_string());
+/// Ghi `user_profile.json` nguyên tử dưới dạng vỏ mã hoá AES-256-GCM (`v2:`) với `EncryptionEngine`
+/// tường minh (`K226`). Nếu tệp cũ trên đĩa đang ở dạng bản rõ, tạo bản sao lưu `.pre-enc.bak`
+/// một lần trước khi ghi đè.
+pub fn update_user_profile_with_crypto(
+    payload: &Value,
+    path: &Path,
+    crypto: &EncryptionEngine,
+) -> Result<Value, String> {
+    let encoded_envelope = encode_encrypted_user_profile(payload, crypto)?;
+
+    // Nếu trên đĩa đang có bản rõ cũ và chưa từng sao lưu thì lưu một lần trước khi thay bằng bản mã hoá.
+    if path.exists() {
+        let backup_path = user_profile_backup_path(path);
+        if !backup_path.exists()
+            && let Ok(existing_bytes) = std::fs::read(path)
+            && let Ok(existing_str) = std::str::from_utf8(&existing_bytes)
+            && let Ok(existing_val) = serde_json::from_str::<Value>(existing_str)
+            && existing_val.is_object()
+            && !is_encrypted_user_profile_value(&existing_val)
+        {
+            write_bytes_atomic_restricted(&backup_path, &existing_bytes)?;
+            tracing::info!(
+                backup = %backup_path.display(),
+                profile = %path.display(),
+                "K226: đã sao lưu bản rõ cũ trước khi ghi user_profile.json mã hoá"
+            );
+        }
     }
 
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create directory '{}': {}", parent.display(), e))?;
-    }
-
-    let serialized = serde_json::to_string_pretty(payload)
-        .map_err(|e| format!("Failed to serialize user profile: {}", e))?;
-
-    std::fs::write(path, serialized).map_err(|e| {
+    write_bytes_atomic_restricted(path, encoded_envelope.as_bytes()).map_err(|e| {
         format!(
             "Failed to write user profile to '{}': {}",
             path.display(),
@@ -1091,9 +1824,20 @@ pub fn update_user_profile_at(payload: &Value, path: &std::path::Path) -> Result
     Ok(json!({ "success": true }))
 }
 
-fn update_user_profile(payload: &Value) -> Result<Value, String> {
+pub fn update_user_profile_at(payload: &Value, path: &Path) -> Result<Value, String> {
+    if !payload.is_object() {
+        return Err("Payload must be a JSON object".to_string());
+    }
+    let crypto = resolve_user_profile_crypto()?;
+    update_user_profile_with_crypto(payload, path, &crypto)
+}
+
+fn update_user_profile_with_state_crypto(
+    payload: &Value,
+    crypto: &EncryptionEngine,
+) -> Result<Value, String> {
     let path = user_profile_path();
-    update_user_profile_at(payload, &path)
+    update_user_profile_with_crypto(payload, &path, crypto)
 }
 
 const MAX_AVATAR_FILE_BYTES: u64 = 100 * 1024 * 1024;
@@ -1484,6 +2228,7 @@ mod tests {
     fn get_config_va_get_ai_config_cung_mot_mac_dinh() {
         let ai = mac_dinh_ai();
         assert_eq!(ai["routerModel"], DEFAULT_ROUTER_MODEL);
+        assert_eq!(ai["mmprojModel"], "");
         assert_eq!(
             ai["localModelsDir"],
             crate::models_dir_fallback().to_string_lossy().to_string()
@@ -1991,6 +2736,207 @@ mod tests {
     }
 
     #[test]
+    fn k226_user_profile_ma_hoa_roundtrip_va_khong_con_ban_ro_tren_dia() {
+        let (_guard, temp_dir) = tao_thu_muc_tam("k226_profile_encrypt_roundtrip");
+        let profile_path = temp_dir.join("user_profile.json");
+        let crypto = EncryptionEngine::new_rescue("k226-secret-profile-key-32-bytes!");
+
+        let profile = json!({
+            "name": "Nguyễn Văn Bí Mật",
+            "birthYear": 1998,
+            "nationality": "Việt Nam",
+            "language": "vi-VN",
+            "hobbies": "Chạy bộ đường dài",
+            "profession": "Kỹ sư bảo mật",
+            "location": "Đà Nẵng"
+        });
+
+        let res = update_user_profile_with_crypto(&profile, &profile_path, &crypto).unwrap();
+        assert_eq!(res["success"], true);
+        assert!(is_user_profile_file_encrypted(&profile_path).unwrap());
+
+        let raw_on_disk = std::fs::read_to_string(&profile_path).unwrap();
+        for forbidden in [
+            "Nguyễn Văn Bí Mật",
+            "Chạy bộ đường dài",
+            "Kỹ sư bảo mật",
+            "Đà Nẵng",
+            "birthYear",
+            "profession",
+        ] {
+            assert!(
+                !raw_on_disk.contains(forbidden),
+                "user_profile.json trên đĩa vẫn rò chuỗi bản rõ '{forbidden}'"
+            );
+        }
+        let envelope: Value = serde_json::from_str(&raw_on_disk).unwrap();
+        assert_eq!(envelope["version"], ENCRYPTED_USER_PROFILE_VERSION);
+        assert_eq!(envelope["encrypted"], true);
+        let cipher_first = envelope["ciphertext"].as_str().unwrap().to_string();
+        assert!(cipher_first.starts_with("v2:"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&profile_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "user_profile.json phải có quyền 0600 trên Unix"
+            );
+        }
+
+        let read_back = get_user_profile_with_crypto(&profile_path, &crypto).unwrap();
+        assert_eq!(read_back, profile);
+
+        // Ghi lại cùng payload phải sinh ciphertext khác (salt + nonce ngẫu nhiên mỗi lần ghi).
+        update_user_profile_with_crypto(&profile, &profile_path, &crypto).unwrap();
+        let envelope_second: Value =
+            serde_json::from_str(&std::fs::read_to_string(&profile_path).unwrap()).unwrap();
+        assert_ne!(
+            envelope_second["ciphertext"].as_str().unwrap(),
+            cipher_first
+        );
+        // Ghi mới chưa từng có bản rõ cũ nên không tạo .pre-enc.bak thừa.
+        assert!(!user_profile_backup_path(&profile_path).exists());
+    }
+
+    #[test]
+    fn k226_user_profile_sai_khoa_va_sua_ciphertext_bao_loi_ro_khong_xoa_du_lieu() {
+        let (_guard, temp_dir) = tao_thu_muc_tam("k226_profile_wrong_key");
+        let profile_path = temp_dir.join("user_profile.json");
+        let key_ok = EncryptionEngine::new_rescue("k226-correct-key-0123456789abcdef");
+        let key_wrong = EncryptionEngine::new_rescue("k226-wrong-key---fedcba9876543210");
+
+        let profile = json!({
+            "name": "Hồ Sơ Bảo Vệ",
+            "location": "Hà Nội"
+        });
+        update_user_profile_with_crypto(&profile, &profile_path, &key_ok).unwrap();
+        let original_bytes = std::fs::read(&profile_path).unwrap();
+
+        let err = get_user_profile_with_crypto(&profile_path, &key_wrong)
+            .expect_err("khoá sai bắt buộc phải trả Err fail-closed");
+        assert!(
+            err.contains("sai khoá") && err.contains("giữ nguyên"),
+            "thông báo lỗi phải rõ ràng và khẳng định giữ nguyên dữ liệu, nhận được: {err}"
+        );
+        assert!(profile_path.exists(), "không được xoá tệp khi sai khoá");
+        assert_eq!(
+            std::fs::read(&profile_path).unwrap(),
+            original_bytes,
+            "không được sửa đổi tệp gốc khi sai khoá"
+        );
+
+        // Đọc lại bằng khoá đúng vẫn phục hồi trọn vẹn.
+        assert_eq!(
+            get_user_profile_with_crypto(&profile_path, &key_ok).unwrap(),
+            profile
+        );
+
+        // Thử sửa 1 ký tự hex trong ciphertext (kiểm xác thực GCM tag).
+        let mut tampered_env: Value = serde_json::from_slice(&original_bytes).unwrap();
+        let mut ct = tampered_env["ciphertext"].as_str().unwrap().to_string();
+        let last = ct.pop().unwrap();
+        ct.push(if last == '0' { '1' } else { '0' });
+        tampered_env["ciphertext"] = json!(ct);
+        let tampered_bytes = serde_json::to_vec_pretty(&tampered_env).unwrap();
+        std::fs::write(&profile_path, &tampered_bytes).unwrap();
+
+        let tamper_err = get_user_profile_with_crypto(&profile_path, &key_ok)
+            .expect_err("ciphertext bị sửa phải bị GCM từ chối");
+        assert!(tamper_err.contains("giữ nguyên"));
+        assert_eq!(std::fs::read(&profile_path).unwrap(), tampered_bytes);
+    }
+
+    #[test]
+    fn k226_user_profile_chuyen_doi_ban_ro_cu_mot_lan_co_sao_luu() {
+        let (_guard, temp_dir) = tao_thu_muc_tam("k226_profile_legacy_migrate");
+        let profile_path = temp_dir.join("user_profile.json");
+        let backup_path = user_profile_backup_path(&profile_path);
+        let crypto = EncryptionEngine::new_rescue("k226-migrate-key-0123456789abcdef");
+
+        let legacy = json!({
+            "name": "Người Dùng Bản Cũ",
+            "birthYear": 2000,
+            "location": "Huế",
+            "language": "vi-VN"
+        });
+        let legacy_raw = serde_json::to_string_pretty(&legacy).unwrap();
+        std::fs::write(&profile_path, &legacy_raw).unwrap();
+        assert!(!is_user_profile_file_encrypted(&profile_path).unwrap());
+        assert!(!backup_path.exists());
+
+        // Lần đọc đầu tự động nâng cấp một lần + tạo bản sao lưu .pre-enc.bak.
+        let loaded = get_user_profile_with_crypto(&profile_path, &crypto).unwrap();
+        assert_eq!(loaded, legacy);
+        assert!(is_user_profile_file_encrypted(&profile_path).unwrap());
+
+        let encrypted_raw = std::fs::read_to_string(&profile_path).unwrap();
+        assert!(!encrypted_raw.contains("Người Dùng Bản Cũ"));
+        assert!(!encrypted_raw.contains("Huế"));
+
+        assert!(
+            backup_path.exists(),
+            "phải tạo bản sao lưu trước khi nâng cấp"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&backup_path).unwrap(),
+            legacy_raw,
+            "bản sao lưu phải khớp từng byte với bản rõ gốc"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&backup_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "tệp sao lưu phải có quyền 0600 trên Unix");
+        }
+
+        // Gọi chuyển đổi lần 2 phải là no-op (đúng một lần).
+        let second = migrate_plaintext_user_profile_with_crypto(&profile_path, &crypto).unwrap();
+        assert!(!second.migrated);
+        assert!(second.backup_path.is_none());
+        assert_eq!(
+            get_user_profile_with_crypto(&profile_path, &crypto).unwrap(),
+            legacy
+        );
+    }
+
+    #[test]
+    fn k226_update_user_profile_tren_ban_ro_cu_tao_sao_luu_truoc_khi_ghi_de() {
+        let (_guard, temp_dir) = tao_thu_muc_tam("k226_profile_update_from_legacy");
+        let profile_path = temp_dir.join("user_profile.json");
+        let backup_path = user_profile_backup_path(&profile_path);
+        let crypto = EncryptionEngine::new_rescue("k226-update-legacy-key-0123456789");
+
+        let legacy_raw = r#"{"name":"Bản Cũ Trước Sửa","location":"Cần Thơ"}"#;
+        std::fs::write(&profile_path, legacy_raw).unwrap();
+
+        let updated = json!({
+            "name": "Bản Mới Đã Mã Hoá",
+            "location": "TP.HCM"
+        });
+        update_user_profile_with_crypto(&updated, &profile_path, &crypto).unwrap();
+
+        assert!(is_user_profile_file_encrypted(&profile_path).unwrap());
+        assert_eq!(std::fs::read_to_string(&backup_path).unwrap(), legacy_raw);
+        let on_disk = std::fs::read_to_string(&profile_path).unwrap();
+        assert!(!on_disk.contains("Bản Mới Đã Mã Hoá"));
+        assert!(!on_disk.contains("TP.HCM"));
+        assert_eq!(
+            get_user_profile_with_crypto(&profile_path, &crypto).unwrap(),
+            updated
+        );
+    }
+
+    #[test]
     fn select_voice_profile_cap_nhat_dung_active_profile() {
         let (_guard, temp_dir) = tao_thu_muc_tam("select_voice_profile");
         let config_file = temp_dir.join("liva-config.json");
@@ -2341,5 +3287,113 @@ mod tests {
 
         std::fs::write(&cfg, r#"{"memory":{"profileMode":"auto"}}"#).unwrap();
         assert_eq!(load_profile_memory_mode_from(&cfg), ProfileMemoryMode::Auto);
+    }
+
+    #[test]
+    fn k131_cau_hinh_mac_dinh_tat_geolocation_va_vieneu_opt_in() {
+        let defaults = default_config_json();
+        assert_eq!(
+            defaults["system"]["geolocationEnabled"],
+            json!(false),
+            "get_config mặc định phải tắt geolocation (opt-in)"
+        );
+        assert_eq!(
+            defaults["tts"]["vieneuEnabled"],
+            json!(false),
+            "get_config mặc định phải tắt VieNeu (opt-in)"
+        );
+
+        let repo_cfg_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data/liva-config.json");
+        let raw = std::fs::read_to_string(&repo_cfg_path)
+            .expect("đọc được data/liva-config.json trong repo");
+        let parsed: Value =
+            serde_json::from_str(&raw).expect("data/liva-config.json là JSON hợp lệ");
+        assert_eq!(
+            parsed["system"]["geolocationEnabled"],
+            json!(false),
+            "data/liva-config.json phải để geolocationEnabled=false (opt-in)"
+        );
+        assert_eq!(
+            parsed["tts"]["vieneuEnabled"],
+            json!(false),
+            "data/liva-config.json phải để vieneuEnabled=false (opt-in)"
+        );
+    }
+
+    #[test]
+    fn k180_cup_memory_mode_mac_dinh_guest_fail_closed_ttl_va_ngat_ket_noi() {
+        let (_guard, dir) = tao_thu_muc_tam("k180_cup_mem_mode");
+        let cfg = dir.join("liva-config.json");
+        let mut rt = CupMemoryRuntimeState::default();
+        let t0: i64 = 1_797_170_000_000;
+
+        // 1. Không có tệp, không env, không runtime -> mặc định Guest (fail-closed)
+        let snap0 = resolve_cup_memory_mode_snapshot_at(None, &cfg, &mut rt, t0);
+        assert_eq!(snap0, CupMemoryModeSnapshot::guest(false));
+
+        // 2. Giá trị hỏng / JSON lỗi trong liva-config.json -> fail-closed về Guest
+        std::fs::write(&cfg, r#"{"cup":{"memoryMode":"admin_bypass"}}"#).unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Guest);
+        std::fs::write(&cfg, "{broken json").unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Guest);
+
+        // 3. Tệp cấu hình đặt owner (cả camelCase & snake_case)
+        std::fs::write(&cfg, r#"{"cup":{"memoryMode":"owner"}}"#).unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Owner);
+        std::fs::write(&cfg, r#"{"cup":{"memory_mode":"OWNER"}}"#).unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Owner);
+
+        // 4. Env LIVA_CUP_MEMORY_MODE ưu tiên cao nhất và khoá envLocked=true (giá trị lạ -> fail-closed Guest)
+        let env_bad = resolve_cup_memory_mode_snapshot_at(Some("nonsense"), &cfg, &mut rt, t0);
+        assert_eq!(env_bad.mode, "guest");
+        assert!(env_bad.env_locked);
+        assert!(
+            apply_cup_memory_mode_at(Some("guest"), &mut rt, CupMemoryMode::Owner, Some(30), t0)
+                .is_err(),
+            "khi env đang khoá phải từ chối đổi chế độ từ Dashboard"
+        );
+
+        // 5. Đặt Owner với TTL 30 phút -> hoạt động trong TTL, tự hoàn Guest khi hết hạn
+        let owned = apply_cup_memory_mode_at(None, &mut rt, CupMemoryMode::Owner, Some(30), t0)
+            .expect("đặt Owner 30 phút thành công");
+        assert_eq!(owned.mode, "owner");
+        assert_eq!(owned.ttl_minutes, Some(30));
+        assert_eq!(owned.expires_at_ms, Some(t0 + 30 * 60_000));
+        assert_eq!(owned.remaining_secs, Some(1800));
+        assert!(!owned.env_locked);
+
+        let mid = resolve_cup_memory_mode_snapshot_at(None, &cfg, &mut rt, t0 + 10 * 60_000);
+        assert_eq!(mid.mode, "owner");
+        assert_eq!(mid.remaining_secs, Some(1200));
+
+        // Đúng mốc hết TTL -> tự động hoàn về Guest (kể cả khi tệp config cũ ghi owner!)
+        let expired = resolve_cup_memory_mode_snapshot_at(None, &cfg, &mut rt, t0 + 30 * 60_000);
+        assert_eq!(expired, CupMemoryModeSnapshot::guest(false));
+
+        // 6. Đặt Owner "tới khi ngắt kết nối" (ttlMinutes = None) -> tự hoàn Guest ngay khi Cốc ngắt kết nối
+        let session_owned = apply_cup_memory_mode_at(None, &mut rt, CupMemoryMode::Owner, None, t0)
+            .expect("đặt Owner tới khi ngắt kết nối");
+        assert_eq!(session_owned.mode, "owner");
+        assert_eq!(session_owned.ttl_minutes, None);
+        assert_eq!(session_owned.expires_at_ms, None);
+        assert!(revert_cup_session_owner_mode_in(&mut rt));
+        let after_disc = resolve_cup_memory_mode_snapshot_at(None, &cfg, &mut rt, t0 + 1000);
+        assert_eq!(after_disc, CupMemoryModeSnapshot::guest(false));
+
+        // 7. Từ chối ttlMinutes = 0 hoặc vượt trần 1440 phút
+        assert!(
+            apply_cup_memory_mode_at(None, &mut rt, CupMemoryMode::Owner, Some(0), t0).is_err()
+        );
+        assert!(
+            apply_cup_memory_mode_at(
+                None,
+                &mut rt,
+                CupMemoryMode::Owner,
+                Some(MAX_CUP_MEMORY_OWNER_TTL_MINUTES + 1),
+                t0
+            )
+            .is_err()
+        );
     }
 }

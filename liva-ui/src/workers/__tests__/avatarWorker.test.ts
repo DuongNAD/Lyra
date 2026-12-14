@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AvatarWorkerInbound, AvatarWorkerOutbound } from '../avatarWorker';
+import { simplex2D as sharedSimplex2D } from '../../utils/openSimplexNoise';
 
 interface MockExpressionManager {
   values: Record<string, number>;
@@ -322,6 +323,12 @@ describe('avatarWorker.ts', () => {
     expect(Number.isFinite(n1)).toBe(true);
     expect(Number.isFinite(n2)).toBe(true);
     expect(workerMod.simplex2D(0.15, 0.25)).toBe(n1);
+    // Worker giữ bản chép của utils/openSimplexNoise.ts: hai bản phải cho cùng kết quả.
+    for (let i = 0; i < 200; i++) {
+      const x = i * 0.173 - 7.1;
+      const y = i * 0.311 + 2.3;
+      expect(workerMod.simplex2D(x, y)).toBe(sharedSimplex2D(x, y));
+    }
 
     const viewBeforeInit = workerMod.getViewSize();
     expect(viewBeforeInit.height).toBe(0);
@@ -413,15 +420,19 @@ describe('avatarWorker.ts', () => {
       failures: { idle: 'bad fbx' },
     });
 
-    // LOAD_MODEL lỗi thiếu vrm & lỗi mạng
+    // LOAD_MODEL lỗi thiếu vrm & lỗi mạng (chỉ gửi đúng 1 ERROR mỗi lần thất bại, tránh phá fallback K190)
+    mockPostMessage.mockClear();
     mockLoadBehavior = 'no-vrm';
     await dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath: '/missing.vrm' });
+    expect(mockPostMessage.mock.calls.filter(([m]) => m?.type === 'ERROR')).toHaveLength(1);
     expect(mockPostMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'ERROR', message: expect.stringContaining('GLTF missing VRM') })
     );
 
+    mockPostMessage.mockClear();
     mockLoadBehavior = 'error';
     await dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath: '/err.vrm' });
+    expect(mockPostMessage.mock.calls.filter(([m]) => m?.type === 'ERROR')).toHaveLength(1);
     expect(mockPostMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'ERROR',
@@ -813,19 +824,34 @@ describe('avatarWorker.ts', () => {
       cb(nowMs);
     };
 
-    // 1. RMS thuần (không có viseme): giữ nguyên giá trị đã scale từ bridge, không nhân BAND_SENSITIVITY lần hai
+    // 1. RMS thuần (không có viseme): không nhân BAND_SENSITIVITY lần hai và kẹp tổng ≤ 1.0 (KA13)
+    await dispatchWorkerMessage({
+      type: 'AUDIO_RMS',
+      bands: new Float32Array([0.3, 0.2, 0.15, 0.1, 0.05]),
+    });
+    runStep();
+    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.3, 5);
+    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.2, 5);
+    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.15, 5);
+    expect(latestVrm?.expressionManager.values.ih).toBeCloseTo(0.1, 5);
+    expect(latestVrm?.expressionManager.values.ou).toBeCloseTo(0.05, 5);
+
+    // RMS tổng cao (> 1.05) phải bị kẹp về tổng đúng 1.05 (giữ nguyên kênh chủ đạo aa=0.6 <= 0.88)
     await dispatchWorkerMessage({
       type: 'AUDIO_RMS',
       bands: new Float32Array([0.6, 0.4, 0.3, 0.2, 0.1]),
     });
     runStep();
+    const rmsCapSum =
+      (latestVrm?.expressionManager.values.aa ?? 0) +
+      (latestVrm?.expressionManager.values.oh ?? 0) +
+      (latestVrm?.expressionManager.values.ee ?? 0) +
+      (latestVrm?.expressionManager.values.ih ?? 0) +
+      (latestVrm?.expressionManager.values.ou ?? 0);
+    expect(rmsCapSum).toBeCloseTo(1.05, 5);
     expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.6, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.4, 5);
-    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.3, 5);
-    expect(latestVrm?.expressionManager.values.ih).toBeCloseTo(0.2, 5);
-    expect(latestVrm?.expressionManager.values.ou).toBeCloseTo(0.1, 5);
 
-    // 2. VC-8 + RMS: khớp công thức use3DModel.ts (khớp: *1.35 + 0.25, khác: *0.55, nil: *0.12)
+    // 2. VC-8 + KA13 + RMS: khớp công thức applyPhonemeVisemeToBands (cổng năng lượng + bảo toàn kênh chủ đạo + kẹp tổng ≤ 1.05)
     const timeOrigin = performance.timeOrigin || 0;
     const baseAudioSec = (timeOrigin + nowMs) / 1000;
     await dispatchWorkerMessage({ type: 'SYNC_CLOCK', clockOffset: 0 });
@@ -847,20 +873,30 @@ describe('avatarWorker.ts', () => {
       bands: new Float32Array([0.4, 0.4, 0.4, 0.4, 0.4]),
     });
 
-    // t = +50 ms -> cue 'aa'
+    // t = +50 ms -> +60 ms anticipation = 110 ms < 200 ms -> vẫn là cue 'aa'
+    // raw: aa = 0.4*1.35 + 0.25 = 0.79 (<= 0.88 giữ nguyên), 4 kênh khác nén vào 1.05 - 0.79 = 0.26 (0.065 mỗi kênh)
     runStep(0.016, 50);
-    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.4 * 1.35 + 0.25, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.4 * 0.55, 5);
-    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.4 * 0.55, 5);
+    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.79, 5);
+    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.065, 5);
+    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.065, 5);
 
-    // t = +250 ms -> cue 'nil', ngay cả khi RMS cao 0.8 miệng vẫn bị ép * 0.12 = 0.096
+    // t = +150 ms (trước mốc 200 ms đúng 50 ms — trong cửa sổ đón trước 60 ms của K222 lỗi 2)
+    // -> worker đã đón trước cue 'nil' và ép cứng 0.0 (K222 lỗi 1) dù RMS cao 0.8
     await dispatchWorkerMessage({
       type: 'AUDIO_RMS',
       bands: new Float32Array([0.8, 0.8, 0.8, 0.8, 0.8]),
     });
-    runStep(0.016, 200);
-    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.8 * 0.12, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.8 * 0.12, 5);
+    runStep(0.016, 100);
+    expect(latestVrm?.expressionManager.values.aa).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
+    expect(latestVrm?.expressionManager.values.ee).toBe(0);
+    expect(latestVrm?.expressionManager.values.ih).toBe(0);
+    expect(latestVrm?.expressionManager.values.ou).toBe(0);
+
+    // t = +250 ms -> vẫn giữ cue 'nil' ép cứng 0.0
+    runStep(0.016, 100);
+    expect(latestVrm?.expressionManager.values.aa).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
 
     // 3. Không có RMS nhưng có phonemeViseme -> fallback cố định 0.85
     await dispatchWorkerMessage({ type: 'STOP_AUDIO_LIP_SYNC' });
@@ -1029,7 +1065,8 @@ describe('avatarWorker.ts', () => {
 
     const head = latestVrm!.humanoid.getNormalizedBoneNode('head')!;
     const spine = latestVrm!.humanoid.getNormalizedBoneNode('spine')!;
-    expect(spine.rotation.x).not.toBe(0);
+    // K210: thinkingWeight > 0 bật mặt nạ tiếp xúc 'chin' khoá spine = 0 (không làm trượt tay chạm cằm)
+    expect(spine.rotation.x).toBe(0);
     expect(head.rotation.x).toBe(0);
     expect(head.rotation.y).toBe(0);
     expect(head.rotation.z).toBe(0);
@@ -1266,13 +1303,19 @@ describe('avatarWorker.ts', () => {
     // Thêm 0.016s để idleTime = 0.116s -> sin(0.116 * π/2) * 0.008 ≈ +0.001450
     stepFrame(0.016, 50);
 
-    expect(chest.rotation).toEqual({ x: 0, y: 0, z: 0 });
-    expect(upperChest.rotation).toEqual({ x: 0, y: 0, z: 0 });
-    expect(leftShoulder.rotation).toEqual({ x: 0, y: 0, z: 0 });
-    expect(rightShoulder.rotation).toEqual({ x: 0, y: 0, z: 0 });
-    expect(spine.rotation.x).toBeCloseTo(Math.sin(0.116 * Math.PI * 0.5) * 0.008, 6);
-    expect(spine.rotation.y).toBe(0);
-    expect(spine.rotation.z).toBe(0);
+    // Chuyển về chế độ thủ tục (thinkingWeight = 0 -> gỡ mặt nạ 'chin'):
+    // resetUpperBodyRestPose đã xoá sạch góc clip cũ (0.11, 0.07, -0.15), lớp sống K210 áp thở nhẹ lên ngực & lắc lư rất nhỏ lên cột sống.
+    expect(Math.abs(chest.rotation.x)).toBeLessThan(0.02);
+    expect(chest.rotation.x).toBeLessThan(0);
+    expect(chest.rotation.y).toBe(0);
+    expect(chest.rotation.z).toBe(0);
+    expect(Math.abs(upperChest.rotation.x)).toBeLessThan(0.01);
+    expect(upperChest.rotation.x).toBeLessThan(0);
+    expect(Math.abs(leftShoulder.rotation.z)).toBeLessThan(0.005);
+    expect(Math.abs(rightShoulder.rotation.z)).toBeLessThan(0.005);
+    expect(Math.abs(spine.rotation.x)).toBeLessThan(0.01);
+    expect(Math.abs(spine.rotation.y)).toBeLessThan(0.01);
+    expect(Math.abs(spine.rotation.z)).toBeLessThan(0.01);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
@@ -1319,12 +1362,12 @@ describe('avatarWorker.ts', () => {
     expect(head.rotation.x).toBeCloseTo(-0.12 * 0.6, 6);
     expect(head.rotation.y).toBeCloseTo(Math.sin(Math.PI / 4) * 0.03, 6);
 
-    // 2. Fallback thủ tục khi walk không có clip: cộng đủ lean (+0.06), yaw (-0.08) và thở sine
+    // 2. Fallback thủ tục khi walk không có clip: cộng đủ lean (+0.06) và yaw (-0.08) (thở K210 đã chuyển sang ngực)
     mockAnimApi.isUpperBodyDrivenByClip.mockReturnValue(false);
     mockAnimApi.update.mockImplementation(() => {});
     stepFrame(0.016, 50);
     expect(spine.rotation.y).toBeCloseTo(-0.08, 6);
-    expect(spine.rotation.x).toBeCloseTo(0.06 + Math.sin(0.116 * Math.PI * 0.5) * 0.008, 6);
+    expect(spine.rotation.x).toBeCloseTo(0.06, 6);
     expect(head.rotation.x).toBeCloseTo(-0.06 * 0.6, 6);
 
     // 3. Trạng thái bị xách gáy (dangle): luôn áp góc uốn lưng +0.16 và chúc đầu -0.12
@@ -1332,7 +1375,7 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 0 });
     mockAnimApi.getState.mockReturnValue('dangle');
     stepFrame(0.016, 50);
-    expect(spine.rotation.x).toBeCloseTo(0.16 + Math.sin(0.132 * Math.PI * 0.5) * 0.008, 6);
+    expect(spine.rotation.x).toBeCloseTo(0.16, 6);
     expect(head.rotation.x).toBeCloseTo(-0.12, 6);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });

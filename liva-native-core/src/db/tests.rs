@@ -1688,11 +1688,11 @@ mod tests {
     fn turn_ledger_db_moi_co_bang_va_version_13() {
         let pool = DatabasePool::new_in_memory().expect("db");
         let conn = pool.writer.get().unwrap();
-        assert_eq!(SCHEMA_VERSION, 20);
+        assert_eq!(SCHEMA_VERSION, 21);
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 20);
+        assert_eq!(v, SCHEMA_VERSION);
         let n: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='turn_ledger'",
@@ -2150,5 +2150,177 @@ mod tests {
             )
             .unwrap();
         assert_eq!(d3, "denied", "không ghi đè quyết định có sẵn");
+    }
+
+    // ---- K170-2: L3-WRITE-BOOT-WIRE ----
+
+    #[tokio::test]
+    async fn k170_2_db_actor_ma_hoa_l3_tren_dia_va_giu_plaintext_trong_ram() {
+        use crate::db::l3_crypto::{
+            is_encrypted_node_id, is_encrypted_relation_key, l3_node_id, l3_relation_key,
+        };
+        use crate::db::{insert_l3_edge, insert_l3_node};
+
+        let path =
+            std::env::temp_dir().join(format!("liva_k170_2_actor_{}.sqlite", uuid::Uuid::new_v4()));
+        let crypto = crate::crypto::EncryptionEngine::new("k170-2-actor-secret-key-32bytes!");
+
+        {
+            let pool = DatabasePool::new(&path).expect("tao db");
+            pool.attach_crypto_and_reload_l3(&crypto)
+                .expect("attach crypto");
+
+            // 1. insert_l3_triple
+            pool.insert_l3_triple("Trâm", "works_at", "Zeta Labs", 0.95)
+                .await
+                .expect("insert_l3_triple");
+
+            // 2. insert_l3_triples_batch
+            pool.insert_l3_triples_batch(&[
+                (
+                    "Zeta Labs".to_string(),
+                    "located_in".to_string(),
+                    "Đà Nẵng".to_string(),
+                    0.9,
+                ),
+                (
+                    "Trâm".to_string(),
+                    "likes".to_string(),
+                    "Cà phê sữa".to_string(),
+                    0.8,
+                ),
+            ])
+            .await
+            .expect("insert_l3_triples_batch");
+
+            // 3. insert_l3_node + insert_l3_edge
+            insert_l3_node(&pool, "Minh", "Minh", r#"{"team":"core"}"#)
+                .await
+                .expect("insert_l3_node");
+            insert_l3_edge(&pool, "Minh", "Zeta Labs", "works_at", 0.85)
+                .await
+                .expect("insert_l3_edge");
+
+            // Quét toàn bộ raw SQLite l3_nodes & l3_edges: 0 xuất hiện plaintext
+            let conn = pool.read_conn().expect("reader");
+            let mut nstmt = conn
+                .prepare("SELECT id, label, properties FROM l3_nodes")
+                .unwrap();
+            let nodes: Vec<(String, String, String)> = nstmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(nodes.len(), 5);
+            let forbidden = [
+                "Trâm",
+                "Zeta Labs",
+                "Đà Nẵng",
+                "Cà phê sữa",
+                "Minh",
+                "core",
+                "works_at",
+                "located_in",
+                "likes",
+            ];
+            for (id, label, props) in &nodes {
+                assert!(is_encrypted_node_id(id), "id phải là k3:, got {id}");
+                assert!(label.starts_with("v2:"), "label phải là v2:, got {label}");
+                assert!(props.starts_with("v2:"), "props phải là v2:, got {props}");
+                for raw in [id, label, props] {
+                    for s in forbidden {
+                        assert!(!raw.contains(s), "rò plaintext '{s}' trong l3_nodes: {raw}");
+                    }
+                }
+            }
+
+            let mut estmt = conn
+                .prepare("SELECT source, target, relation, relation_enc FROM l3_edges")
+                .unwrap();
+            let edges: Vec<(String, String, String, String)> = estmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(edges.len(), 4);
+            for (src, dst, rel, rel_enc) in &edges {
+                assert!(is_encrypted_node_id(src));
+                assert!(is_encrypted_node_id(dst));
+                assert!(is_encrypted_relation_key(rel));
+                assert!(rel_enc.starts_with("v2:"));
+                for raw in [src, dst, rel, rel_enc] {
+                    for s in forbidden {
+                        assert!(!raw.contains(s), "rò plaintext '{s}' trong l3_edges: {raw}");
+                    }
+                }
+            }
+
+            // Kiểm CsrGraph trong RAM ngay sau DbActor commit trả đúng plaintext
+            let csr = pool.get_compiled_csr_graph();
+            let tram_id = l3_node_id(&crypto, "Trâm");
+            let zeta_id = l3_node_id(&crypto, "Zeta Labs");
+            let minh_id = l3_node_id(&crypto, "Minh");
+            let seeds = csr.find_seed_nodes("Trâm đang làm ở đâu?", 3);
+            assert!(seeds.iter().any(|(id, _)| id == &tram_id));
+            let triples = csr.edges_among(&[tram_id.clone(), zeta_id.clone(), minh_id.clone()]);
+            assert!(
+                triples
+                    .iter()
+                    .any(|(s, r, o)| s == "Trâm" && r == "works_at" && o == "Zeta Labs"),
+                "RAM CSR thiếu bộ ba Trâm works_at Zeta Labs: {triples:?}"
+            );
+            assert!(
+                triples
+                    .iter()
+                    .any(|(s, r, o)| s == "Minh" && r == "works_at" && o == "Zeta Labs"),
+                "RAM CSR thiếu bộ ba Minh works_at Zeta Labs: {triples:?}"
+            );
+            let minh_idx = csr.get_node_index(&minh_id).expect("minh node idx");
+            assert_eq!(
+                csr.get_node_properties(minh_idx),
+                Some(r#"{"team":"core"}"#)
+            );
+
+            // Kiểm relation blind index tồn tại trên đĩa
+            let works_r3 = l3_relation_key(&crypto, "works_at");
+            let cnt: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM l3_edges WHERE source = ?1 AND target = ?2 AND relation = ?3",
+                    rusqlite::params![&tram_id, &zeta_id, &works_r3],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cnt, 1);
+        }
+
+        // 4. Mở lại DB từ đĩa KHÔNG gắn khoá -> fail-closed (0 nút mã hoá lọt vào RAM)
+        {
+            let reopened = DatabasePool::new(&path).expect("reopen db");
+            assert_eq!(
+                reopened.get_compiled_csr_graph().node_count(),
+                0,
+                "mở lại DB chưa gắn khoá phải fail-closed ẩn toàn bộ nút mã hoá"
+            );
+
+            // Gắn khoá và dựng lại -> khôi phục đủ 5 nút & 4 cạnh trong RAM
+            reopened
+                .attach_crypto_and_reload_l3(&crypto)
+                .expect("attach and reload");
+            let csr = reopened.get_compiled_csr_graph();
+            assert_eq!(csr.node_count(), 5);
+            let tram_id = l3_node_id(&crypto, "Trâm");
+            let zeta_id = l3_node_id(&crypto, "Zeta Labs");
+            let triples = csr.edges_among(&[tram_id, zeta_id]);
+            assert!(
+                triples
+                    .iter()
+                    .any(|(s, r, o)| s == "Trâm" && r == "works_at" && o == "Zeta Labs")
+            );
+        }
+
+        for ext in ["", "-wal", "-shm"] {
+            let p = format!("{}{}", path.display(), ext);
+            let _ = std::fs::remove_file(p);
+        }
     }
 }

@@ -7,7 +7,7 @@
  *       AI auto-asks clarifying questions within the Dashboard.
  *       User answers inline → AI auto-updates the task with a detailed plan.
  */
-import { computed, onActivated, onDeactivated, ref, nextTick, onMounted } from "vue";
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, nextTick } from "vue";
 import { useGateway } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
 
@@ -32,6 +32,8 @@ interface TaskRow {
   priority?: string;
   result?: string;
   createdAt?: number;
+  dueAt?: number | null;
+  dueRemindedAt?: number | null;
 }
 
 const tasks = computed<TaskRow[]>(() => gateway.tasksList.value || []);
@@ -65,7 +67,59 @@ const filteredTasks = computed<TaskRow[]>(() => {
 const newTitle = ref('');
 const newDesc = ref('');
 const newPriority = ref<'low' | 'medium' | 'high'>('medium');
+const newDueAt = ref('');
 const showForm = ref(false);
+
+// Due date editing & overdue tracking (K71)
+const nowTickMs = ref(Date.now());
+let overdueTicker: ReturnType<typeof setInterval> | null = null;
+const editingDueTaskId = ref<string | null>(null);
+const editingDueInput = ref('');
+
+const parseDueInputToUnixSecs = (raw: string): number | null => {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ms = new Date(trimmed).getTime();
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  return Math.floor(ms / 1000);
+};
+
+const formatUnixSecsToDueInput = (secs?: number | null): string => {
+  if (typeof secs !== 'number' || !Number.isFinite(secs) || secs <= 0) return '';
+  const d = new Date(secs * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+const isTaskOverdue = (task: TaskRow): boolean => {
+  if (typeof task.dueAt !== 'number' || !Number.isFinite(task.dueAt) || task.dueAt <= 0) {
+    return false;
+  }
+  if (normalizeStatus(task.status) === 'done') return false;
+  return task.dueAt * 1000 <= nowTickMs.value;
+};
+
+const openDueEditor = (task: TaskRow) => {
+  editingDueTaskId.value = task.id;
+  editingDueInput.value = formatUnixSecsToDueInput(task.dueAt);
+};
+
+const closeDueEditor = () => {
+  editingDueTaskId.value = null;
+  editingDueInput.value = '';
+};
+
+const saveTaskDue = (task: TaskRow) => {
+  const parsed = parseDueInputToUnixSecs(editingDueInput.value);
+  if (parsed === null) return;
+  gateway.sendMsg('update_task', { id: task.id, updates: { dueAt: parsed } });
+  closeDueEditor();
+};
+
+const clearTaskDue = (task: TaskRow) => {
+  gateway.sendMsg('update_task', { id: task.id, updates: { dueAt: null } });
+  closeDueEditor();
+};
 
 // ═══════════════════════════════════════════
 // [v25] Inline Planning Chat State
@@ -140,16 +194,22 @@ const addTask = () => {
   
   const title = newTitle.value.trim();
   const desc = newDesc.value.trim();
+  const parsedDue = parseDueInputToUnixSecs(newDueAt.value);
   
-  gateway.sendMsg('add_task', {
+  const payload: Record<string, unknown> = {
     title,
     description: desc,
     priority: newPriority.value,
-  });
+  };
+  if (parsedDue !== null) {
+    payload.dueAt = parsedDue;
+  }
+  gateway.sendMsg('add_task', payload);
   
   newTitle.value = '';
   newDesc.value = '';
   newPriority.value = 'medium';
+  newDueAt.value = '';
   showForm.value = false;
   
   // If description was provided, auto-open planning chat after a brief delay
@@ -191,20 +251,42 @@ const completeTask = (task: TaskRow) => {
 
 const deleteTask = (id: string) => {
   if (activePlanId.value === id) closePlanning();
+  if (editingDueTaskId.value === id) closeDueEditor();
   gateway.sendMsg('delete_task', { id });
 };
 
-const statusIcon = (s: string) => normalizeStatus(s) === 'done' ? '✅' : normalizeStatus(s) === 'in-progress' ? '⏳' : '⏹️';
+const statusIcon = (s: string) =>
+  normalizeStatus(s) === 'done'
+    ? t('tm_done')
+    : normalizeStatus(s) === 'in-progress'
+      ? t('tm_progress')
+      : t('tm_pending');
 const priorityBadge = (p?: string) => p === 'high' ? 'badge-danger' : p === 'medium' ? 'badge-warning' : 'badge-info';
 // `ts` là GIÂY (backend dùng `as_secs()`), `Date` nhận MILI — thiếu ×1000 thì mọi
 // mốc rơi về tháng 1/1970 mà không có gì báo sai.
 const fmtDate = (ts?: number) => ts ? new Date(ts * 1000).toLocaleString(t('lang_code') || 'vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
 
-onActivated(() => { gateway.sendMsg('get_tasks'); });
-onMounted(() => { gateway.sendMsg('get_tasks'); });
+onActivated(() => {
+  nowTickMs.value = Date.now();
+  gateway.sendMsg('get_tasks');
+});
+onMounted(() => {
+  nowTickMs.value = Date.now();
+  overdueTicker = setInterval(() => {
+    nowTickMs.value = Date.now();
+  }, 30_000);
+  gateway.sendMsg('get_tasks');
+});
 onDeactivated(() => {
-    // Clear active plan when tab is deactivated to stop pending timers
-    activePlanId.value = null;
+  // Clear active plan when tab is deactivated to stop pending timers
+  activePlanId.value = null;
+  closeDueEditor();
+});
+onUnmounted(() => {
+  if (overdueTicker !== null) {
+    clearInterval(overdueTicker);
+    overdueTicker = null;
+  }
 });
 </script>
 
@@ -213,7 +295,7 @@ onDeactivated(() => {
     <div class="page-header">
       <div class="hdr-top">
         <div>
-          <h1 class="section-title">📝 {{ t('tm_title') }}</h1>
+          <h1 class="section-title">{{ t('tm_title') }}</h1>
           <p class="page-desc">{{ t('tm_desc') }}</p>
         </div>
         <button class="btn btn-primary" @click="showForm = !showForm">
@@ -258,6 +340,27 @@ onDeactivated(() => {
         <label class="form-label">{{ t('tm_desc_label') }} <span class="form-hint">{{ t('tm_desc_hint') }}</span></label>
         <textarea v-model="newDesc" class="input textarea" :placeholder="t('tm_desc_ph')" rows="2"></textarea>
       </div>
+      <div class="f-due-row">
+        <label class="form-label" for="tm-new-due">{{ t('tm_due_label') }} <span class="form-hint">{{ t('tm_due_hint') }}</span></label>
+        <div class="f-due-controls">
+          <input
+            id="tm-new-due"
+            v-model="newDueAt"
+            data-testid="task-due-input"
+            type="datetime-local"
+            class="input due-input"
+          />
+          <button
+            v-if="newDueAt"
+            type="button"
+            class="due-edit-btn"
+            data-testid="task-due-clear-new"
+            @click="newDueAt = ''"
+          >
+            {{ t('tm_due_clear') }}
+          </button>
+        </div>
+      </div>
       <div class="f-actions">
         <button class="btn btn-ghost" @click="showForm = false">{{ t('tm_cancel') }}</button>
         <button class="btn btn-primary" @click="addTask" :disabled="!newTitle.trim()">{{ t('tm_create') }}</button>
@@ -280,13 +383,17 @@ onDeactivated(() => {
     <div v-if="activePlanId" class="plan-panel card animate-fadeIn">
       <div class="plan-header">
         <div class="plan-header-left">
-          <span class="plan-icon">🤖</span>
           <div>
             <h3 class="plan-title">{{ t('tm_ai_plan_title') }}</h3>
             <p class="plan-subtitle">{{ tasks.find((t: TaskRow) => t.id === activePlanId)?.title || '' }}</p>
           </div>
         </div>
-        <button class="btn btn-ghost btn-sm" @click="closePlanning" title="Đóng">✕</button>
+        <button
+          class="btn btn-ghost btn-sm"
+          @click="closePlanning"
+          :title="t('a11y_close_planning')"
+          :aria-label="t('a11y_close_planning')"
+        >✕</button>
       </div>
       
       <div class="plan-chat" ref="chatContainerRef">
@@ -295,13 +402,13 @@ onDeactivated(() => {
           :key="idx"
           :class="['plan-msg', msg.role === 'ai' ? 'msg-ai' : 'msg-user']"
         >
-          <div class="msg-avatar">{{ msg.role === 'ai' ? '🤖' : '👤' }}</div>
+          <div class="msg-avatar">{{ msg.role === 'ai' ? 'AI' : 'U' }}</div>
           <div class="msg-bubble">{{ msg.content }}</div>
         </div>
         
         <!-- Loading indicator -->
         <div v-if="planLoading" class="plan-msg msg-ai">
-          <div class="msg-avatar">🤖</div>
+          <div class="msg-avatar">AI</div>
           <div class="msg-bubble typing-indicator">
             <span></span><span></span><span></span>
           </div>
@@ -317,7 +424,13 @@ onDeactivated(() => {
           :disabled="planLoading"
           autofocus
         />
-        <button class="btn btn-primary plan-send" @click="sendPlanMessage" :disabled="!planInput.trim() || planLoading">
+        <button
+          class="btn btn-primary plan-send"
+          @click="sendPlanMessage"
+          :disabled="!planInput.trim() || planLoading"
+          :title="t('a11y_send_plan_msg')"
+          :aria-label="t('a11y_send_plan_msg')"
+        >
           ➤
         </button>
       </div>
@@ -325,7 +438,7 @@ onDeactivated(() => {
 
     <!-- Task List -->
     <div class="task-list">
-      <div v-for="task in filteredTasks" :key="task.id" :class="['task-card', `st-${normalizeStatus(task.status)}`]">
+      <div v-for="task in filteredTasks" :key="task.id" :class="['task-card', `st-${normalizeStatus(task.status)}`, { 'st-overdue': isTaskOverdue(task) }]">
         <div class="tc-strip" :class="task.status"></div>
         <div class="tc-body">
           <div class="tc-top">
@@ -333,27 +446,83 @@ onDeactivated(() => {
             <div class="tc-info">
               <h3 :class="['tc-title', { 'tc-done': normalizeStatus(task.status) === 'done' }]">{{ task.title }}</h3>
               <p v-if="task.description" class="tc-desc">{{ task.description }}</p>
-              <p v-if="task.result" class="tc-result">💡 {{ task.result }}</p>
+              <p v-if="task.result" class="tc-result">{{ task.result }}</p>
             </div>
           </div>
           <div class="tc-footer">
             <div class="tc-meta">
               <span :class="['badge', priorityBadge(task.priority)]">{{ t(task.priority === 'high' ? 'tm_high' : task.priority === 'medium' ? 'tm_medium' : 'tm_low') }}</span>
               <span class="tc-date">{{ fmtDate(task.createdAt) }}</span>
+              <span
+                v-if="task.dueAt"
+                data-testid="task-due-badge"
+                :class="['due-badge', { 'is-overdue': isTaskOverdue(task) }]"
+              >
+                {{ t('tm_due_prefix') }}: {{ fmtDate(task.dueAt) }}<template v-if="isTaskOverdue(task)"> · {{ t('tm_overdue') }}</template>
+              </span>
+              <button
+                v-if="normalizeStatus(task.status) !== 'done'"
+                type="button"
+                class="due-edit-btn"
+                data-testid="task-due-edit-btn"
+                @click="openDueEditor(task)"
+              >
+                {{ task.dueAt ? t('tm_due_edit') : t('tm_due_set') }}
+              </button>
             </div>
             <div class="tc-actions">
               <button v-if="normalizeStatus(task.status) !== 'done'" class="btn btn-accent btn-sm" @click="startPlanning(task)">{{ t('tm_btn_plan') }}</button>
               <button v-if="normalizeStatus(task.status) === 'pending'" class="btn btn-primary btn-sm" @click="executeTask(task)">{{ t('tm_btn_exec') }}</button>
               <button v-if="normalizeStatus(task.status) === 'in-progress'" class="btn btn-secondary btn-sm animate-pulse" @click="completeTask(task)">{{ t('tm_btn_done') }}</button>
-              <button class="btn btn-ghost btn-sm" @click="deleteTask(task.id)">🗑️</button>
+              <button
+                class="btn btn-ghost btn-sm"
+                @click="deleteTask(task.id)"
+                :title="t('a11y_delete_task')"
+                :aria-label="t('a11y_delete_task')"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+              </button>
             </div>
+          </div>
+          <div v-if="editingDueTaskId === task.id" class="due-editor" data-testid="task-due-editor">
+            <input
+              v-model="editingDueInput"
+              data-testid="task-due-edit-input"
+              type="datetime-local"
+              class="input due-input-sm"
+            />
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              data-testid="task-due-save-btn"
+              :disabled="parseDueInputToUnixSecs(editingDueInput) === null"
+              @click="saveTaskDue(task)"
+            >
+              {{ t('tm_due_save') }}
+            </button>
+            <button
+              v-if="task.dueAt"
+              type="button"
+              class="due-edit-btn due-clear-btn"
+              data-testid="task-due-clear-btn"
+              @click="clearTaskDue(task)"
+            >
+              {{ t('tm_due_clear') }}
+            </button>
+            <button
+              type="button"
+              class="due-edit-btn"
+              data-testid="task-due-cancel-btn"
+              @click="closeDueEditor"
+            >
+              {{ t('tm_cancel') }}
+            </button>
           </div>
         </div>
       </div>
 
       <!-- Empty State -->
       <div v-if="filteredTasks.length === 0" class="empty-state">
-        <div class="empty-icon">📋</div>
         <p v-if="_filter === 'all'">{{ t('tm_empty_all') }}</p>
         <p v-else>{{ t('tm_empty_filter', { status: _filter }) }}</p>
       </div>
@@ -516,7 +685,34 @@ onDeactivated(() => {
   border-radius: var(--radius-md); transition: all var(--transition-fast);
 }
 .task-card:hover { border-color: rgba(124,58,237,.3); }
+.task-card.st-overdue { border-color: rgba(239, 68, 68, 0.55); }
 .task-card.st-done { opacity: 0.55; }
+
+.f-due-row { margin-top: 8px; }
+.f-due-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.due-input { max-width: 240px; }
+.due-input-sm { max-width: 220px; padding: 4px 8px; font-size: 12px; }
+.due-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500;
+  background: rgba(59, 130, 246, 0.14); color: var(--text-primary);
+  border: 1px solid rgba(59, 130, 246, 0.3);
+}
+.due-badge.is-overdue {
+  background: rgba(239, 68, 68, 0.16); color: #f87171;
+  border-color: rgba(239, 68, 68, 0.5); font-weight: 600;
+}
+.due-edit-btn {
+  padding: 3px 9px; border-radius: var(--radius-sm); font-size: 11px; font-weight: 500;
+  background: var(--bg-tertiary); border: 1px solid var(--border-default);
+  color: var(--text-secondary); cursor: pointer; transition: all var(--transition-fast);
+}
+.due-edit-btn:hover { border-color: var(--accent-start); color: var(--text-primary); }
+.due-clear-btn { color: #f87171; border-color: rgba(239, 68, 68, 0.35); }
+.due-editor {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding-top: 8px; border-top: 1px dashed var(--border-default);
+}
 
 .tc-strip { width: 3px; flex-shrink: 0; }
 .tc-strip.pending { background: var(--color-info); }
@@ -525,7 +721,19 @@ onDeactivated(() => {
 
 .tc-body { flex: 1; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
 .tc-top { display: flex; gap: var(--space-sm); align-items: flex-start; }
-.tc-icon { font-size: 18px; margin-top: 1px; flex-shrink: 0; }
+.tc-icon {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-tertiary, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  margin-top: 1px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .tc-info { flex: 1; min-width: 0; }
 .tc-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
 .tc-title.tc-done { text-decoration: line-through; color: var(--text-muted); }

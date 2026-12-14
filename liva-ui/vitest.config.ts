@@ -18,7 +18,7 @@ export default defineConfig({
       reportsDirectory: './coverage',
       reporter: ['text-summary', 'lcov', 'text'],
       reportOnFailure: true,
-      include: ['src/**/*.ts', 'src/**/*.vue'],
+      include: ['src/**/*.ts', 'src/**/*.vue', 'public/setup.js'],
       exclude: [
         'src/**/*.d.ts',
         'src/vite-env.d.ts',
@@ -38,10 +38,26 @@ export default defineConfig({
       // 50/50 là số ước lệ chưa từng được kiểm: func 50 thực ra KHÔNG đạt
       // (48,6%), nên bật cổng mà giữ nguyên là CI đỏ ngay.
       thresholds: {
-        statements: 85,
-        branches: 78,
-        functions: 82,
-        lines: 87,
+        statements: 95,
+        branches: 87,
+        functions: 93,
+        lines: 96,
+        // K240 (DO-PHU-UI-3): chốt độ phủ theo thư mục cho `src/cup/**` và `src/composables/**`
+        // bằng đúng mức nguyên đã đạt ngày 14/12/2026 trên `origin/main @ 3606db84` sau khi
+        // cụm K236/K237/KM3/KD9 gộp (src/cup: 97,03/90,47/94,53/97,42%;
+        // src/composables: >= 97/90/97/98%). Không hạ bất kỳ chốt cũ nào trên main.
+        'src/cup/**': {
+          statements: 97,
+          branches: 90,
+          functions: 94,
+          lines: 97,
+        },
+        'src/composables/**': {
+          statements: 97,
+          branches: 90,
+          functions: 97,
+          lines: 98,
+        },
         // A31-06: tổng số đẹp từng che ba đường UI rủi ro cao. Giữ chốt
         // per-file để reconnect/command transport/vision không âm thầm tụt lại
         // dưới mức đã nghiệm thu ngày 31/07/2026.

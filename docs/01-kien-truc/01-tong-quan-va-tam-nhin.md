@@ -1,8 +1,8 @@
 ---
 title: "Tổng quan kiến trúc LIVA"
-updated: 2026-12-06
+updated: 2026-12-08
 commit: 9310d97b
-stale-ok: 9086af0a
+stale-ok: f5d3208e
 status: living
 covers:
   - Cargo.toml
@@ -53,7 +53,7 @@ Cả ba dựng `AppState` qua cùng `liva-native-core/src/boot.rs#build_app_stat
 | Vỏ Tauri `liva-desktop` | Gọi hàm trong tiến trình qua `liva-native-core/src/lib.rs#handle_command_as`, có kiểm quyền theo cửa sổ | **[OK]** |
 | Binary độc lập `liva-native-core` | Mỗi dòng stdin là một JSON `{id, command, payload}` (`liva-native-core/src/main.rs#IpcRequest`), đi qua `handle_command_as(CommandPrincipal::LocalCli, ...)` (`liva-native-core/src/main.rs#async_main`, cho phép mọi lệnh trừ nhóm `cup:*`), trả một dòng `{id, status, data?, error?}` trên stdout (`liva-native-core/src/main.rs#IpcResponse`); thoát khi stdin đóng (EOF) | **[OK]** |
 | Máy chủ Body Link v1 (`cup`) | Kết nối phần cứng ngoài qua TLS 1.3 + mTLS và ghép đôi SPAKE2 (`liva-native-core/src/cup/server.rs#CupServer::start`); chỉ mở khi `LIVA_CUP_ENABLE` bật, mặc định bind `127.0.0.1:9443` (`liva-native-core/src/cup/mod.rs#configured_bind_addr`). Khi đặt `LIVA_CUP_BIND=lan` / `lan:<port>` trên Windows, lõi chọn IPv4 RFC1918 trên mạng `Private` (`liva-native-core/src/cup/win_net.rs#resolve_cup_bind_addr`), quản lý quy tắc Windows Firewall chỉ cho profile `Private` và `remoteip=localsubnet` (`liva-native-core/src/cup/win_net.rs#ManagedFirewallGuard::new`, đã hoàn tất Q8 ở PR #72 `d3ed19e5`), và giữ máy không ngủ khi có phiên Cốc (`liva-native-core/src/cup/win_net.rs#WinSleepInhibitor::new`) | **[MỘT PHẦN]** — tắt mặc định |
-| API HTTP tương thích OpenAI | `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/audio/speech`; chỉ mở khi đặt `LIVA_OPENAI_PORT` kèm `LIVA_OPENAI_TOKEN` (tối thiểu 32 ký tự, xác thực Bearer so theo thời gian hằng), host lấy từ `LIVA_SERVER_HOST`, mặc định `127.0.0.1` (`liva-native-core/src/openai_api.rs#configured_addr`); từ chối request có `Origin`, kiểm `Host` loopback khi bind loopback, bắt buộc `Content-Type: application/json` và cắt thân request vượt 4 MiB theo từng chunk (`liva-native-core/src/openai_api.rs#read_body_with_limit`). Request có `max_completion_tokens` (ưu tiên) hoặc `max_tokens` thì giá trị đó là trần token sinh, và lượt dừng vì chạm trần trả `finish_reason: "length"` (`liva-native-core/src/openai_api.rs#doc_tran_token`, `liva-native-core/src/openai_api.rs#finish_reason`) | **[MỘT PHẦN]** — tắt mặc định |
+| API HTTP tương thích OpenAI | `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/audio/speech`; chỉ mở khi đặt `LIVA_OPENAI_PORT` kèm `LIVA_OPENAI_TOKEN` (tối thiểu 32 ký tự, xác thực Bearer so theo thời gian hằng), host lấy từ `LIVA_SERVER_HOST`, mặc định `127.0.0.1` (`liva-native-core/src/openai_api.rs#configured_addr`); từ chối request có `Origin`, kiểm `Host` loopback khi bind loopback, bắt buộc `Content-Type: application/json` và cắt thân request vượt 4 MiB theo từng chunk (`liva-native-core/src/openai_api.rs#read_body_with_limit`). Request có `max_completion_tokens` (ưu tiên) hoặc `max_tokens` thì giá trị đó là trần token sinh, và lượt dừng vì chạm trần trả `finish_reason: "length"` (`liva-native-core/src/openai_api.rs#doc_tran_token`, `liva-native-core/src/openai_api.rs#finish_reason`); ngân sách thời gian sinh tuỳ chọn (`LIVA_OPENAI_GEN_TIMEOUT_MS` / `LIVA_GEN_TIME_BUDGET_MS`, mặc định tắt) khi hết hạn đóng kênh stream riêng và trả phần đã có kèm `finish_reason: "time_budget"` (`liva-native-core/src/openai_api.rs#openai_gen_time_budget`) | **[MỘT PHẦN]** — tắt mặc định |
 
 Cổng WebSocket 8002 cũ đã bị xoá ở `f041c08` (21/09/2026); không còn đường nào dùng nó.
 
@@ -75,7 +75,7 @@ Cổng WebSocket 8002 cũ đã bị xoá ở `f041c08` (21/09/2026); không còn
 | Công tắc ngắt CUA | Luồng riêng hỏi phím Esc mỗi 5 ms và dừng hành động đang chạy (`crates/liva-cua/src/kill_switch.rs#KillSwitchController::start_poller`); tắt bằng `LIVA_CUA_KILL_SWITCH=0` | **[OK]** |
 | Nhật ký CUA | Ghi bảng `cua_audit_ledger` (`crates/liva-cua/src/audit.rs#CuaAuditStore::init_tables`) qua DbActor, nối ở `liva-native-core/src/boot.rs#build_app_state`; tắt bằng `LIVA_CUA_AUDIT_LOGGING=0` | **[OK]** |
 | Sổ cái `action_audit_ledger` | Bảng có sẵn, nhưng hàm ghi duy nhất nằm trong `ScopedToolRegistry` và không có call-site nào ngoài test | **[THIẾU]** |
-| Thoát chuỗi phân cách prompt | `liva-native-core/src/llm/prompt/persona.rs#sanitize_untrusted` đổi ký tự `<` đầu của 14 chuỗi phân cách (ChatML, Gemma, thẻ dữ liệu nội bộ) thành `&lt;` trước khi ghép vào prompt; giảm rủi ro chèn phân cách vai trò, không chặn được mọi dạng prompt injection | **[OK]** |
+| Thoát chuỗi phân cách prompt | `liva-native-core/src/llm/prompt/persona.rs#sanitize_untrusted` lọc ký tự điều khiển/Bidi/zero-width/Unicode Tag rồi đổi `<` thành `&lt;` (hoặc `[` thành `&#91;`) không phân biệt hoa/thường cho 35 chuỗi phân cách (ChatML, Gemma 4 / Nemotron-SEA-LION gồm `<|think|>`, Llama/Mistral, thinking, cặp thẻ mở/đóng dữ liệu nội bộ) trước khi ghép vào prompt; giảm rủi ro chèn phân cách vai trò, không chặn được mọi dạng prompt injection | **[OK]** |
 | Job Object cho tiến trình con | `WindowsProcessGuard` (KILL_ON_JOB_CLOSE, trần `liva-native-core/src/llm/sidecar.rs#DEFAULT_JOB_MEMORY_LIMIT_BYTES` = 512 MB) có code nhưng không được gọi ở đường chạy nào | **[THIẾU]** |
 
 ## 6. Tài nguyên phần cứng
@@ -86,13 +86,13 @@ Chưa có số đo RAM/VRAM nào được ghi nhận làm chuẩn trong code; t�
 - **Governor.** Mỗi 5 giây kiểm tra cửa sổ toàn màn hình hoặc tải CPU/GPU đạt ngưỡng (mặc định 80%, `liva-native-core/src/governor.rs#DEFAULT_BUSY_CPU_PERCENT`). Khi chưa tách được phần GPU của chính LIVA, nhánh GPU bỏ tín hiệu nếu LIVA có thể đang dùng GPU. "Đang dùng GPU" lấy từ số lớp THẬT của model đã nạp (`n_gpu_layers > 0`); chỉ khi chưa nạp model mới rơi về biến `LIVA_LLM_N_GPU_LAYERS` (`liva-native-core/src/governor.rs#liva_dang_dung_gpu`). Trong lúc nạp model lần đầu, metadata chưa cập nhật nên có một khoảng ngắn hàm có thể trả `false`. Khi bận thì hạ tiến trình xuống `BELOW_NORMAL_PRIORITY_CLASS` (`liva-native-core/src/governor.rs#Governor::game_mode_active`). **[OK]** trên Windows. Từ U29 còn một cách đọc tải không đổi priority tiến trình: `liva-native-core/src/governor.rs#load_reading_now` trả một `LoadReading` (`liva-native-core/src/governor.rs#LoadReading::exceeded`; gồm toàn màn hình, ép bật `LIVA_GAME_MODE=on`, GPU ngoài LIVA; CPU cố ý không đọc để khỏi rút ngắn cửa sổ đo của governor chính); chỉ vòng lặp chủ động dùng, và `LoadReading::exceeded` đúng thì tick bị bỏ mà không tốn ngân sách (`liva-native-core/src/proactive.rs#tick_once`).
 - **Giảm lớp GPU khi chơi game.** Chỉ khi số lớp GPU đã giải quyết lúc khởi động > 0 (đặt tay bằng `LIVA_LLM_N_GPU_LAYERS`, hoặc tự dò theo VRAM trống khi không đặt biến) và `LIVA_GAME_N_GPU_LAYERS` (mặc định 0) khác giá trị đó: nạp lại model với ít lớp hơn khi có cửa sổ toàn màn hình. **[MỘT PHẦN]**
 - **Giải phóng model thoại rảnh.** TTS/STT không dùng quá `LIVA_MODEL_IDLE_TIMEOUT_SECS` (mặc định 300 s) thì bị gỡ khỏi RAM, nạp lại khi cần (`liva-native-core/src/boot.rs#check_voice_idle_unload`). **[OK]**
-- **`VisualGovernor`.** Đếm phiên thị giác và báo `should_unload` sau 15 s không dùng (`liva-native-core/src/governor.rs#VisualGovernor::should_unload_vlm`), nhưng chỉ được đọc trong lệnh trạng thái; thị giác dùng chung model LLM (Qwen3-VL + projector) nên không có VLM riêng để gỡ. **[THIẾU]**
+- **`VisualGovernor` & giải phóng projector thị giác (`mmproj`).** Đếm phiên thị giác và báo `should_unload` sau cửa sổ cooldown (mặc định 15 s, cấu hình qua `LIVA_VLM_COOLDOWN_SECS`; `liva-native-core/src/governor.rs#VisualGovernor::should_unload_vlm`). Từ K87 (N74), khi `should_unload_vlm` trả `true`, vòng dọn nền định kỳ (`liva-native-core/src/boot.rs#check_vlm_idle_unload`, mặc định 5 s qua `LIVA_VLM_IDLE_CHECK_INTERVAL_SECS`) và lệnh `vision:governor_status` giải phóng thật `MtmdContext` khỏi RAM/VRAM qua `liva-native-core/src/llm/service.rs#LlmService::unload_vlm_projector_guarded` (`drop` chạy trên `spawn_blocking` ngoài mutex router, giữ nguyên `mmproj_path` và model ngôn ngữ); lượt `vision:ask` kế tiếp tự nạp lại sạch. **[OK]**
 
 ## 7. Hạn chế đã biết
 
 - API HTTP tương thích OpenAI yêu cầu `Authorization: Bearer <LIVA_OPENAI_TOKEN>` (`>= 32` ký tự) và chỉ mặc định bind loopback (`127.0.0.1`); đặt `LIVA_SERVER_HOST` khác `127.0.0.1` sẽ mở cổng ra mạng ngoài mà bản thân server chưa bật TLS nội tại, nên cần đặt sau reverse proxy TLS.
 - Thông báo lỗi DB vẫn khuyên chạy `npm ci` để lấy `vec0.dll` (`liva-native-core/src/lib.rs#db_error_hint`), trong khi sqlite-vec đã được biên dịch tĩnh vào binary.
-- Các mục **[THIẾU]** ở mục 5 và 6 (`action_audit_ledger`, Job Object, gỡ VLM) là code có sẵn nhưng chưa nối dây.
+- Các mục **[THIẾU]** ở mục 5 (`action_audit_ledger`, Job Object) là code có sẵn nhưng chưa nối dây.
 
 ## Liên quan
 

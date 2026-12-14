@@ -6,6 +6,7 @@ use aes_gcm::{
 use hkdf::Hkdf;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 type Aes256Gcm16 = AesGcm<aes_gcm::aes::Aes256, U16>;
 
@@ -36,10 +37,23 @@ const SALT_LEN: usize = 16;
 #[derive(Clone)]
 pub struct EncryptionEngine {
     /// Khoá v1: bytes passphrase pad `0x00` (chỉ để giải mã dữ liệu cũ).
-    legacy_key: [u8; 32],
+    /// Bọc [`Zeroizing`] để tự xoá về 0 khi `EncryptionEngine` (và mọi bản `.clone()`) bị drop.
+    legacy_key: Zeroizing<[u8; 32]>,
     /// Passphrase gốc, để dẫn xuất khoá v2 qua HKDF với salt mỗi bản ghi.
-    passphrase: Vec<u8>,
+    /// Bọc [`Zeroizing`] để tự xoá bộ đệm heap về 0 khi bị drop.
+    passphrase: Zeroizing<Vec<u8>>,
 }
+
+impl Zeroize for EncryptionEngine {
+    fn zeroize(&mut self) {
+        self.legacy_key.zeroize();
+        self.passphrase.zeroize();
+    }
+}
+
+// Mọi trường bí mật của `EncryptionEngine` đều bọc `Zeroizing<...>` và tự gọi
+// `zeroize()` trong `Drop`, bảo đảm xoá khoá khi kết thúc vòng đời (kể cả mọi bản `.clone()`).
+impl ZeroizeOnDrop for EncryptionEngine {}
 
 /// Vì sao decrypt thất bại — để tầng gọi phân biệt "chưa mã hoá" (hợp lệ,
 /// migration) với "bị sửa đổi" (tấn công) thay vì gộp tất cả thành passthrough.
@@ -106,13 +120,13 @@ impl EncryptionEngine {
     /// Khởi tạo engine dùng cho mục đích giải mã cứu hộ (rekey / recovery).
     /// Tuyệt đối KHÔNG phát cảnh báo giả khi sử dụng khoá mặc định để đọc bản ghi cũ.
     pub fn new_rescue(key_str: &str) -> Self {
-        let mut legacy_key = [0u8; 32];
+        let mut legacy_key = Zeroizing::new([0u8; 32]);
         let bytes = key_str.as_bytes();
         let len = bytes.len().min(32);
         legacy_key[..len].copy_from_slice(&bytes[..len]);
         Self {
             legacy_key,
-            passphrase: bytes.to_vec(),
+            passphrase: Zeroizing::new(bytes.to_vec()),
         }
     }
 
@@ -124,7 +138,7 @@ impl EncryptionEngine {
     pub fn key_id(&self) -> String {
         let mut digest = Sha256::new();
         digest.update(b"liva-data-key-id-v1\0");
-        digest.update(&self.passphrase);
+        digest.update(self.passphrase.as_slice());
         hex::encode(&digest.finalize()[..16])
     }
 
@@ -132,9 +146,9 @@ impl EncryptionEngine {
     /// miền (`domain`) và ghép các phần có tiền tố độ dài. Dùng cho khử trùng lặp
     /// có bảo mật (kẻ không có khoá không thể dò/đối chiếu nội dung đoán trước).
     pub fn keyed_blake3_hex(&self, domain: &str, parts: &[&[u8]]) -> String {
-        let hk = Hkdf::<Sha256>::new(Some(b"liva-keyed-blake3-v1"), &self.passphrase);
-        let mut key = [0u8; 32];
-        hk.expand(domain.as_bytes(), &mut key)
+        let hk = Hkdf::<Sha256>::new(Some(b"liva-keyed-blake3-v1"), self.passphrase.as_slice());
+        let mut key = Zeroizing::new([0u8; 32]);
+        hk.expand(domain.as_bytes(), key.as_mut())
             .expect("HKDF-expand 32 byte cho keyed BLAKE3 không thể fail");
         let mut hasher = blake3::Hasher::new_keyed(&key);
         for part in parts {
@@ -146,10 +160,11 @@ impl EncryptionEngine {
 
     /// Dẫn xuất khoá 32 byte từ passphrase + salt qua HKDF-SHA256. Không bao
     /// giờ fail với salt/ikm hợp lệ (HKDF-expand chỉ fail khi độ dài ra > 255*32).
-    fn derive_key(&self, salt: &[u8]) -> [u8; 32] {
-        let hk = Hkdf::<Sha256>::new(Some(salt), &self.passphrase);
-        let mut okm = [0u8; 32];
-        hk.expand(HKDF_INFO, &mut okm)
+    /// Trả về [`Zeroizing<[u8; 32]>`] để khoá tạm tự xoá khỏi stack khi rời hàm gọi.
+    fn derive_key(&self, salt: &[u8]) -> Zeroizing<[u8; 32]> {
+        let hk = Hkdf::<Sha256>::new(Some(salt), self.passphrase.as_slice());
+        let mut okm = Zeroizing::new([0u8; 32]);
+        hk.expand(HKDF_INFO, okm.as_mut())
             .expect("HKDF-expand 32 byte không thể fail");
         okm
     }
@@ -163,7 +178,7 @@ impl EncryptionEngine {
         rand::rngs::OsRng.fill_bytes(&mut iv);
 
         let key = self.derive_key(&salt);
-        let cipher = Aes256Gcm16::new_from_slice(&key).map_err(|e| e.to_string())?;
+        let cipher = Aes256Gcm16::new_from_slice(key.as_slice()).map_err(|e| e.to_string())?;
         let nonce = Nonce::<U16>::from_slice(&iv);
 
         let ciphertext_with_tag = cipher
@@ -286,7 +301,7 @@ impl EncryptionEngine {
             return Err(DecryptError::BadFormat);
         }
         let key = self.derive_key(&salt);
-        self.open(&key, &iv, &tag, cipher_bytes)
+        self.open(key.as_slice(), &iv, &tag, cipher_bytes)
     }
 
     /// v1 (cũ): `iv:tag:cipher`, khoá = passphrase pad `0x00`. Chỉ để đọc.
@@ -301,7 +316,7 @@ impl EncryptionEngine {
         if iv.len() != 16 || tag.len() != 16 {
             return Err(DecryptError::BadFormat);
         }
-        self.open(&self.legacy_key, &iv, &tag, cipher_bytes)
+        self.open(self.legacy_key.as_slice(), &iv, &tag, cipher_bytes)
     }
 
     /// Bước AES-GCM chung: dựng cipher, ghép tag vào cuối, giải mã. `Err` từ
@@ -319,7 +334,10 @@ impl EncryptionEngine {
         let plain = cipher
             .decrypt(nonce, cipher_bytes.as_slice())
             .map_err(|_| DecryptError::AuthFailed)?;
-        String::from_utf8(plain).map_err(|_| DecryptError::NotUtf8)
+        String::from_utf8(plain).map_err(|e| {
+            e.into_bytes().zeroize();
+            DecryptError::NotUtf8
+        })
     }
 }
 
@@ -614,5 +632,59 @@ mod tests {
         assert_eq!(engine_new.key_id(), engine_rescue.key_id());
         let encrypted = engine_new.encrypt("secret_message").unwrap();
         assert_eq!(engine_rescue.decrypt_read(&encrypted), "secret_message");
+    }
+
+    #[test]
+    fn k168_truong_khoa_va_khoa_dan_xuat_dung_zeroizing_va_zeroize_on_drop() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<EncryptionEngine>();
+
+        let mut engine = EncryptionEngine::new_rescue("k168-secret-passphrase-32-bytes!");
+        let mut cloned = engine.clone();
+
+        // Khẳng định kiểu dữ liệu tại compile-time: trường khoá và khoá dẫn xuất đều bọc Zeroizing.
+        let legacy_ref: &Zeroizing<[u8; 32]> = &engine.legacy_key;
+        let pass_ref: &Zeroizing<Vec<u8>> = &engine.passphrase;
+        assert_ne!(&legacy_ref[..], &[0u8; 32]);
+        assert!(!pass_ref.is_empty());
+
+        let mut derived: Zeroizing<[u8; 32]> = engine.derive_key(&[0x5Au8; SALT_LEN]);
+        assert_ne!(&derived[..], &[0u8; 32]);
+        derived.zeroize();
+        assert_eq!(&derived[..], &[0u8; 32]);
+
+        let mac_before = engine.keyed_blake3_hex("k168-domain", &[b"payload"]);
+        assert_eq!(mac_before.len(), 64);
+        let ct = engine.encrypt("du lieu bi mat k168").unwrap();
+        assert_eq!(cloned.try_decrypt(&ct).unwrap(), "du lieu bi mat k168");
+
+        // Gọi zeroize() tường minh trên engine phải xoá sạch cả legacy_key lẫn passphrase về 0/rỗng.
+        engine.zeroize();
+        assert_eq!(&engine.legacy_key[..], &[0u8; 32]);
+        assert!(engine.passphrase.is_empty());
+        assert_eq!(
+            engine.try_decrypt(&ct),
+            Err(DecryptError::AuthFailed),
+            "engine sau zeroize không được giải mã lại được ciphertext cũ"
+        );
+        assert_ne!(
+            engine.keyed_blake3_hex("k168-domain", &[b"payload"]),
+            mac_before
+        );
+
+        // Bản clone độc lập vẫn hoạt động bình thường cho tới khi chính nó bị zeroize/drop.
+        assert_eq!(cloned.try_decrypt(&ct).unwrap(), "du lieu bi mat k168");
+        cloned.zeroize();
+        assert_eq!(&cloned.legacy_key[..], &[0u8; 32]);
+        assert!(cloned.passphrase.is_empty());
+    }
+
+    #[test]
+    fn km5_cipher_aes256gcm_cai_zeroize_on_drop() {
+        // Khẳng định ở mức biên dịch: bật feature `zeroize` trên `aes-gcm` kích hoạt
+        // `aes/zeroize` + `ghash/zeroize`, làm `aes_gcm::aes::Aes256` (lịch khoá mở rộng
+        // AES-256 round keys bên trong `Aes256Gcm16`) cài `ZeroizeOnDrop` (KM5 / R8-23).
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<aes_gcm::aes::Aes256>();
     }
 }

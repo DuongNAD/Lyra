@@ -29,10 +29,9 @@ vi.mock('../../../../platform', () => ({
   detectPlatform: () => mockPlatform,
 }));
 
-vi.mock('../../../../composables/useI18n', () => ({
-  useI18n: () => ({
-    t: (key: string) => key,
-    currentLang: ref('vi-VN'),
+vi.mock('../../../../composables/useGateway', () => ({
+  useGateway: () => ({
+    userProfile: ref({ language: 'vi-VN' }),
   }),
 }));
 
@@ -144,15 +143,23 @@ describe('D26 CupOnboardingWizard & CupView — luồng 5 bước đầu tiên',
   });
 
   it('tự mở wizard cho người dùng lần đầu: Bước 1 báo lỗi khi Cốc tắt và khoá nút tiếp tục', async () => {
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({ enabled: false, running: false, bindAddr: null }),
-    );
+    invokeBackendMock.mockImplementation(async (_cmd: string, args?: { command?: string }) => {
+      if (args?.command === 'cup:status') {
+        return makeStatus({ enabled: false, running: false, bindAddr: null });
+      }
+      if (args?.command === 'cup:get_memory_mode') {
+        return { mode: 'guest', ttlMinutes: null, envLocked: false };
+      }
+      return { success: true };
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 
     expect(wrapper.find('[data-test="cup-onboarding-wizard"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="wizard-panel-1"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="wizard-step1-error"]').text()).toContain('LIVA_CUP_ENABLE=true');
+    const step1ErrText = wrapper.get('[data-test="wizard-step1-error"]').text();
+    expect(step1ErrText).toContain('cần bản cài mới');
+    expect(step1ErrText).not.toContain('LIVA_CUP_ENABLE');
     expect((wrapper.get('[data-test="wizard-next-1"]').element as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -160,14 +167,20 @@ describe('D26 CupOnboardingWizard & CupView — luồng 5 bước đầu tiên',
   });
 
   it('Bước 2 hiện lỗi mạng Public (C22) kèm hướng dẫn đổi sang Private và khoá bước 3', async () => {
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({
-        enabled: true,
-        running: false,
-        bindAddr: null,
-        startupError: 'tìm thấy 1 kết nối mạng nhưng tất cả đều đang ở chế độ Public',
-      }),
-    );
+    invokeBackendMock.mockImplementation(async (_cmd: string, args?: { command?: string }) => {
+      if (args?.command === 'cup:status') {
+        return makeStatus({
+          enabled: true,
+          running: false,
+          bindAddr: null,
+          startupError: 'tìm thấy 1 kết nối mạng nhưng tất cả đều đang ở chế độ Public',
+        });
+      }
+      if (args?.command === 'cup:get_memory_mode') {
+        return { mode: 'guest', ttlMinutes: null, envLocked: false };
+      }
+      return { success: true };
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 

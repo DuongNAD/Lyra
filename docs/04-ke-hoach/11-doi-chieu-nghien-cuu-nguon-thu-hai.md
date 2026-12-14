@@ -2,6 +2,7 @@
 title: "Đối chiếu nguồn thứ hai: ba báo cáo nghiên cứu ngoài so với R2, R3, R6"
 updated: 2026-12-02
 commit: bdf30538
+stale-ok: eef617b4
 status: living
 covers:
   - liva-native-core/src/llm/kv_cache_file.rs
@@ -52,7 +53,7 @@ Cột "Mức tin" nói mức chắc chắn của **điểm đó áp vào LIVA**,
 
 | # | Điểm | Nguồn thứ hai nói | LIVA ở `bdf30538` | Mức tin | Đi đâu |
 |---|---|---|---|---|---|
-| N1 | KV `Q8_0` và flash attention khi prefill | G3: lượng tử hoá KV làm chậm prefill trên CPU ở dải 500–1 500 token, nên giữ KV `f16`. G3 tự nhận không có số đo cho `q8_0` | `LlamaRouterManager::swap_model` đặt K và V là `Q8_0` (`liva-native-core/src/llm/engine.rs:1343-1344`); nhãn file KV là `liva-native-core/src/llm/kv_cache_file.rs#KV_TYPE_LABEL`. Trong bản llama.cpp đóng gói, V lượng tử bắt flash attention bật (`llama-context.cpp`, nhánh "required for quantized V cache"). Kernel CPU `ggml_compute_forward_flash_attn_ext_f16` (`ops.cpp`) chỉ chọn đường tiled khi K/V là F32 hoặc F16; `Q8_0` đi đường `..._one_chunk`. 05 mục 3.7 ghi "chưa có lý do đổi" vì chưa biết cơ chế này | Cơ chế: chắc, đã đọc mã. Lợi thực: chưa đo | R7-2 |
+| N1 | KV `Q8_0` và flash attention khi prefill | G3: lượng tử hoá KV làm chậm prefill trên CPU ở dải 500–1 500 token, nên giữ KV `f16`. G3 tự nhận không có số đo cho `q8_0` | `LlamaRouterManager::swap_model` đặt K và V là `Q8_0` (`liva-native-core/src/llm/engine.rs#LlamaRouterManager::swap_model`); nhãn file KV là `liva-native-core/src/llm/kv_cache_file.rs#KV_TYPE_LABEL`. Trong bản llama.cpp đóng gói, V lượng tử bắt flash attention bật (`llama-context.cpp`, nhánh "required for quantized V cache"). Kernel CPU `ggml_compute_forward_flash_attn_ext_f16` (`ops.cpp`) chỉ chọn đường tiled khi K/V là F32 hoặc F16; `Q8_0` đi đường `..._one_chunk`. 05 mục 3.7 ghi "chưa có lý do đổi" vì chưa biết cơ chế này | Cơ chế: chắc, đã đọc mã. Lợi thực: chưa đo | R7-2 |
 | N2 | Pool luồng dùng một lần | G3 không nói. Điểm này lộ ra khi đọc mã để kiểm G3 | LIVA tắt OpenMP (05 mục 2.2) và không gắn threadpool. Vì vậy `ggml_graph_compute` (`ggml-cpu.c` bản đóng gói) đi nhánh `disposable_threadpool`: tạo rồi huỷ một pool luồng ở mỗi khúc `n_ubatch` khi prefill và ở mỗi token khi sinh | Cơ chế: chắc. Chi phí: chưa đo | R7-7 |
 | N3 | AVX-VNNI trong bản Windows | G3 khuyên build bằng Clang và bật đủ tập lệnh của CPU | `build.rs` của `llama-cpp-sys-2` 0.1.156 chỉ bật AVX-VNNI khi cờ đích Rust có `avxvnni`, và phần dò ISA của nhánh MSVC không dò VNNI. LIVA không đặt cờ đó | Suy từ mã, chưa có log Windows | R7-4 |
 | N4 | Phiên bản ggml đóng gói | G3: PR #27851 thêm kernel tiled cho K-quant và làm prefill CPU nhanh hơn. Con số "3×–7×" là của tác giả PR, đo ở mức một phép toán, trích qua Reddit | Crate 0.1.156 đóng gói GGML 0.19.0 (`ggml/CMakeLists.txt` của crate). Điều này trả lời một nửa mục 6.5 của 05 | Phiên bản: chắc. Con số của G3: yếu | Câu hỏi P3 (mục 8) |

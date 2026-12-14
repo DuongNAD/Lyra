@@ -3,8 +3,11 @@ import {
   CUP_MIC_CHUNK_SAMPLES,
   createCupMicCapture,
   drainPcmChunks,
+  getCupMicWorkletUrl,
+  isSafeSameOriginWorkletUrl,
   resampleAndQuantizePcm16,
 } from '../../src/cup/cupMicCapture';
+import { logger } from '../../src/utils/logger';
 
 describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
   beforeEach(() => {
@@ -121,5 +124,430 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     expect(stopTrack).toHaveBeenCalledTimes(1);
     expect(disconnectProc).toHaveBeenCalledTimes(1);
     expect(closeCtx).toHaveBeenCalledTimes(1);
+  });
+
+  it('createCupMicCapture tắt echoCancellation trình duyệt khi bridge quảng bá hardware_aec và giữ nguyên khi không rõ (K132)', async () => {
+    const getUserMedia = vi.fn().mockResolvedValue({
+      getTracks: () => [{ stop: vi.fn() }],
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        return {
+          sampleRate: 16_000,
+          state: 'running',
+          resume: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn().mockResolvedValue(undefined),
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+          createScriptProcessor: vi.fn(() => ({
+            onaudioprocess: null,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+          createGain: vi.fn(() => ({
+            gain: { value: 1 },
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+        };
+      }),
+    );
+
+    // 1. Không truyền hardwareAec → giữ hành vi cũ (echoCancellation: true)
+    const capDefault = createCupMicCapture({ onSamples: vi.fn() });
+    expect(await capDefault.start()).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    capDefault.stop();
+
+    // 2. Getter động đổi trạng thái giữa các lượt start(): null → có hardware_aec → tắt hardware_aec
+    let currentStatus: { hardware_aec?: boolean; capabilities?: string[] } | null = null;
+    const capDynamic = createCupMicCapture({
+      onSamples: vi.fn(),
+      hardwareAec: () => currentStatus,
+    });
+
+    expect(await capDynamic.start()).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    capDynamic.stop();
+
+    currentStatus = { capabilities: ['audio_s16le', 'hardware_aec'] };
+    expect(await capDynamic.start()).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(3, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    capDynamic.stop();
+
+    currentStatus = { hardware_aec: false, capabilities: ['audio_s16le', 'hardware_aec'] };
+    expect(await capDynamic.start()).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(4, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    capDynamic.stop();
+  });
+
+  it('isSafeSameOriginWorkletUrl cho phép URL cùng nguồn và chặn tuyệt đối data:/blob:/cross-origin (K156)', () => {
+    expect(isSafeSameOriginWorkletUrl('./assets/cupMicWorklet-abc.js')).toBe(true);
+    expect(isSafeSameOriginWorkletUrl('/assets/cupMicWorklet.js')).toBe(true);
+    expect(isSafeSameOriginWorkletUrl(getCupMicWorkletUrl())).toBe(true);
+
+    expect(isSafeSameOriginWorkletUrl('')).toBe(false);
+    expect(isSafeSameOriginWorkletUrl('   ')).toBe(false);
+    expect(isSafeSameOriginWorkletUrl('blob:http://127.0.0.1:9444/uuid')).toBe(false);
+    expect(isSafeSameOriginWorkletUrl('data:application/javascript;base64,YWxlcnQoMSk=')).toBe(false);
+    expect(isSafeSameOriginWorkletUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeSameOriginWorkletUrl('//evil.example/worklet.js')).toBe(false);
+    expect(isSafeSameOriginWorkletUrl('https://evil.example/worklet.js')).toBe(false);
+  });
+
+  it('createCupMicCapture ưu tiên AudioWorkletNode (0 lần gọi createScriptProcessor), nhận PCM 320 mẫu và dọn sạch khi stop() (K156)', async () => {
+    const stopTrack = vi.fn();
+    const closeCtx = vi.fn().mockResolvedValue(undefined);
+    const addModule = vi.fn().mockResolvedValue(undefined);
+    const createScriptProcessor = vi.fn();
+    const srcConnect = vi.fn();
+    const srcDisconnect = vi.fn();
+    const gainConnect = vi.fn();
+    const gainDisconnect = vi.fn();
+    const workletConnect = vi.fn();
+    const workletDisconnect = vi.fn();
+    const portPostMessage = vi.fn();
+    const portClose = vi.fn();
+
+    interface FakePort {
+      onmessage: ((ev: MessageEvent) => void) | null;
+      postMessage: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }
+    let capturedPort: FakePort | null = null;
+    const workletCtorSpy = vi.fn();
+
+    class MockAudioWorkletNode {
+      port: FakePort;
+      connect = workletConnect;
+      disconnect = workletDisconnect;
+      constructor(ctx: unknown, name: string, opts?: unknown) {
+        workletCtorSpy(ctx, name, opts);
+        this.port = {
+          onmessage: null,
+          postMessage: portPostMessage,
+          close: portClose,
+        };
+        capturedPort = this.port;
+      }
+    }
+
+    const getUserMedia = vi.fn().mockResolvedValue({
+      getTracks: () => [{ stop: stopTrack }],
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    vi.stubGlobal('AudioWorkletNode', MockAudioWorkletNode);
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        return {
+          sampleRate: 48_000,
+          state: 'running',
+          resume: vi.fn().mockResolvedValue(undefined),
+          close: closeCtx,
+          destination: { kind: 'destination' },
+          audioWorklet: { addModule },
+          createMediaStreamSource: vi.fn(() => ({
+            connect: srcConnect,
+            disconnect: srcDisconnect,
+          })),
+          createScriptProcessor,
+          createGain: vi.fn(() => ({
+            gain: { value: 1 },
+            connect: gainConnect,
+            disconnect: gainDisconnect,
+          })),
+        };
+      }),
+    );
+
+    const onSamples = vi.fn();
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const cap = createCupMicCapture({ onSamples });
+    expect(await cap.start()).toBe(true);
+    expect(cap.isCapturing()).toBe(true);
+
+    // 1. Đã nạp module AudioWorklet bằng URL an toàn cùng nguồn, 0 lần dùng ScriptProcessorNode
+    expect(addModule).toHaveBeenCalledTimes(1);
+    const loadedUrl = String(addModule.mock.calls[0][0]);
+    expect(isSafeSameOriginWorkletUrl(loadedUrl)).toBe(true);
+    expect(loadedUrl.startsWith('blob:')).toBe(false);
+    expect(loadedUrl.startsWith('data:')).toBe(false);
+    expect(createScriptProcessor).not.toHaveBeenCalled();
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    // 2. Tạo đúng processor 'cup-mic-processor' kèm processorOptions
+    expect(workletCtorSpy).toHaveBeenCalledTimes(1);
+    expect(workletCtorSpy.mock.calls[0][1]).toBe('cup-mic-processor');
+    expect(workletCtorSpy.mock.calls[0][2]).toEqual({
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      processorOptions: {
+        targetSampleRate: 16_000,
+        chunkSamples: 320,
+      },
+    });
+    expect(srcConnect).toHaveBeenCalledTimes(1);
+    expect(workletConnect).toHaveBeenCalledTimes(1);
+    expect(gainConnect).toHaveBeenCalledTimes(1);
+
+    // 3. Nhận khung ArrayBuffer 640 byte (320 mẫu i16) từ port và bỏ qua tin sai định dạng
+    expect(capturedPort).not.toBeNull();
+    capturedPort!.onmessage?.({ data: { type: 'unknown' } } as MessageEvent);
+    capturedPort!.onmessage?.({
+      data: { type: 'pcm', buffer: new ArrayBuffer(4), sampleCount: 320 },
+    } as MessageEvent);
+    expect(onSamples).not.toHaveBeenCalled();
+
+    const frame = new Int16Array(320);
+    for (let i = 0; i < 320; i += 1) {
+      frame[i] = i - 160;
+    }
+    capturedPort!.onmessage?.({
+      data: { type: 'pcm', buffer: frame.buffer, sampleCount: 320 },
+    } as MessageEvent);
+    expect(onSamples).toHaveBeenCalledTimes(1);
+    expect(onSamples.mock.calls[0][0]).toHaveLength(320);
+    expect(onSamples.mock.calls[0][0][0]).toBe(-160);
+    expect(onSamples.mock.calls[0][0][319]).toBe(159);
+
+    // 4. Dọn sạch: gửi { type: 'stop' }, đóng port, disconnect node, dừng track, đóng AudioContext
+    cap.stop();
+    expect(cap.isCapturing()).toBe(false);
+    expect(portPostMessage).toHaveBeenCalledWith({ type: 'stop' });
+    expect(capturedPort!.onmessage).toBeNull();
+    expect(portClose).toHaveBeenCalledTimes(1);
+    expect(workletDisconnect).toHaveBeenCalledTimes(1);
+    expect(srcDisconnect).toHaveBeenCalledTimes(1);
+    expect(gainDisconnect).toHaveBeenCalledTimes(1);
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(closeCtx).toHaveBeenCalledTimes(1);
+  });
+
+  it('createCupMicCapture chống race khi gọi stop() giữa lúc await audioWorklet.addModule() (K156)', async () => {
+    const stopTrack = vi.fn();
+    const closeCtx = vi.fn().mockResolvedValue(undefined);
+    let resolveAddModule!: () => void;
+    const addModule = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAddModule = resolve;
+        }),
+    );
+    const workletCtorSpy = vi.fn();
+
+    class MockAudioWorkletNode {
+      constructor(...args: unknown[]) {
+        workletCtorSpy(...args);
+      }
+    }
+
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: stopTrack }],
+        }),
+      },
+    });
+    vi.stubGlobal('AudioWorkletNode', MockAudioWorkletNode);
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        return {
+          sampleRate: 48_000,
+          state: 'running',
+          resume: vi.fn().mockResolvedValue(undefined),
+          close: closeCtx,
+          destination: {},
+          audioWorklet: { addModule },
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createGain: vi.fn(() => ({
+            gain: { value: 1 },
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+        };
+      }),
+    );
+
+    const cap = createCupMicCapture({ onSamples: vi.fn() });
+    const startPromise = cap.start();
+    // Chờ tới lúc addModule đã được gọi nhưng chưa hoàn tất
+    await vi.waitFor(() => {
+      expect(addModule).toHaveBeenCalledTimes(1);
+    });
+
+    cap.stop();
+    resolveAddModule();
+
+    expect(await startPromise).toBe(false);
+    expect(cap.isCapturing()).toBe(false);
+    expect(workletCtorSpy).not.toHaveBeenCalled();
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(closeCtx).toHaveBeenCalled();
+  });
+
+  it('createCupMicCapture từ chối fail-closed URL blob:/data: thay vì lén chạy addModule hay lùi về ScriptProcessorNode (K156)', async () => {
+    const stopTrack = vi.fn();
+    const addModule = vi.fn();
+    const createScriptProcessor = vi.fn();
+    const onError = vi.fn();
+
+    class MockAudioWorkletNode {}
+
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: stopTrack }],
+        }),
+      },
+    });
+    vi.stubGlobal('AudioWorkletNode', MockAudioWorkletNode);
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        return {
+          sampleRate: 48_000,
+          state: 'running',
+          resume: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn().mockResolvedValue(undefined),
+          destination: {},
+          audioWorklet: { addModule },
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createScriptProcessor,
+          createGain: vi.fn(() => ({
+            gain: { value: 1 },
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+        };
+      }),
+    );
+
+    const cap = createCupMicCapture({
+      onSamples: vi.fn(),
+      onError,
+      workletModuleUrl: 'blob:http://127.0.0.1:9444/fake-worklet',
+    });
+
+    expect(await cap.start()).toBe(false);
+    expect(cap.isCapturing()).toBe(false);
+    expect(addModule).not.toHaveBeenCalled();
+    expect(createScriptProcessor).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+  });
+
+  it('nhánh dự phòng ScriptProcessorNode (Q145-1) ghi logger.warn và dùng StreamingPcm16Resampler lọc dập 12 kHz >= 45 dB (K156)', async () => {
+    const fakeProc: {
+      onaudioprocess: ((ev: AudioProcessingEvent) => void) | null;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    } = {
+      onaudioprocess: null,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: vi.fn() }],
+        }),
+      },
+    });
+    vi.stubGlobal('AudioWorkletNode', undefined);
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        return {
+          sampleRate: 48_000,
+          state: 'running',
+          resume: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn().mockResolvedValue(undefined),
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createScriptProcessor: vi.fn(() => fakeProc),
+          createGain: vi.fn(() => ({
+            gain: { value: 1 },
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+        };
+      }),
+    );
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const collected: number[] = [];
+    const cap = createCupMicCapture({
+      onSamples: (samples) => {
+        collected.push(...samples);
+      },
+    });
+
+    expect(await cap.start()).toBe(true);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    // Đẩy 4 khối 1024 mẫu (4096 mẫu @ 48 kHz) sóng sin 12 kHz biên độ 0.8 (nội suy cũ sẽ gập nguyên về 4 kHz ~26 214)
+    let sampleIdx = 0;
+    for (let blk = 0; blk < 4; blk += 1) {
+      const buf = new Float32Array(1024);
+      for (let i = 0; i < buf.length; i += 1) {
+        buf[i] = 0.8 * Math.sin((2 * Math.PI * 12_000 * sampleIdx) / 48_000);
+        sampleIdx += 1;
+      }
+      fakeProc.onaudioprocess?.({
+        inputBuffer: { getChannelData: () => buf },
+      } as unknown as AudioProcessingEvent);
+    }
+
+    // Bỏ qua 16 mẫu khởi động đầu (trễ nhóm FIR), đo biên độ đỉnh dải chặn: phải suy giảm >= 45 dB (< 147 so với 26 214)
+    expect(collected.length).toBeGreaterThanOrEqual(960);
+    let steadyPeak = 0;
+    for (let i = 32; i < collected.length; i += 1) {
+      steadyPeak = Math.max(steadyPeak, Math.abs(collected[i]));
+    }
+    const attenuationDb = 20 * Math.log10((0.8 * 32767) / Math.max(1, steadyPeak));
+    expect(attenuationDb).toBeGreaterThanOrEqual(45);
+
+    cap.stop();
   });
 });

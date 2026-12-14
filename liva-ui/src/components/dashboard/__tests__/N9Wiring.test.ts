@@ -25,10 +25,6 @@ const gw = {
     },
   ]),
   sendMsg: vi.fn(),
-  onSkillCheckResult: vi.fn(),
-  offSkillCheckResult: vi.fn(),
-  onAllSkillsCheckComplete: vi.fn(),
-  offAllSkillsCheckComplete: vi.fn(),
 };
 vi.mock('../../../composables/useGateway', () => ({ useGateway: () => gw }));
 
@@ -66,7 +62,7 @@ describe('N9: màn dashboard không còn giả lập', () => {
     await byLabel('Lưu voice')!.trigger('click');
     expect(commandsSent()).toContain('update_config');
     gw.sendMsg.mockClear();
-    await byLabel('Refresh profiles')!.trigger('click');
+    await (byLabel('Tải lại hồ sơ') ?? byLabel('Refresh profiles'))!.trigger('click');
     expect(commandsSent()).toEqual(['get_voice_profiles', 'get_voice_status']);
   });
 

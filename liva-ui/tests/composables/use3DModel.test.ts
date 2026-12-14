@@ -48,6 +48,7 @@ const {
 
 vi.mock('../../src/composables/mixamoClipLoader', () => ({
   DEFAULT_MIXAMO_CLIP_PATHS: {},
+  DEFAULT_FULL_AVATAR_CLIP_PATHS: {},
   loadMixamoAnimationSet: loadMixamoAnimationSetMock,
 }));
 
@@ -655,6 +656,51 @@ describe('use3DModel', () => {
       expect(rimLight!.intensity).toBeGreaterThan(0);
       expect(rimLight!.position.z).toBeLessThan(0); // phía sau avatar
       expect(rimLight!.position.y).toBeGreaterThan(1.0); // phía trên đỉnh đầu avatar
+
+      model.dispose();
+    });
+
+    it('VRM có vật liệu MToon bật bộ đèn toon (trắng, tổng π); nạp FBX thì chuyển sang bộ đèn pbr', async () => {
+      const vrmScene = new THREE.Object3D();
+      const mtoonLike = new THREE.MeshBasicMaterial();
+      (mtoonLike as unknown as { isMToonMaterial: boolean }).isMToonMaterial = true;
+      vrmScene.add(new THREE.Mesh(new THREE.BufferGeometry(), mtoonLike));
+      mockLoadGLTF.mockImplementation((_url, onLoad) => {
+        onLoad({
+          userData: {
+            vrm: {
+              scene: vrmScene,
+              update: vi.fn(),
+              expressionManager: { setValue: vi.fn(), getValue: vi.fn(), update: vi.fn() },
+              lookAt: { applier: { lookAt: vi.fn(), applyYawPitch: vi.fn() } },
+            },
+          },
+          scene: vrmScene,
+        });
+      });
+      mockLoadFBX.mockImplementation((_url, onLoad) => {
+        onLoad(new THREE.Group());
+      });
+
+      const model = use3DModel();
+      model.initRenderer(document.createElement('canvas'), 800, 600);
+      const visibleLights = () =>
+        model.scene.children.filter(
+          (child): child is THREE.Light => child instanceof THREE.Light && child.visible
+        );
+
+      await model.loadModel('models/avatar.vrm');
+      const toon = visibleLights();
+      expect(toon.map((l) => l.type).sort()).toEqual(['AmbientLight', 'DirectionalLight']);
+      expect(toon.every((l) => l.color.getHex() === 0xffffff)).toBe(true);
+      expect(toon.reduce((sum, l) => sum + l.intensity, 0)).toBeCloseTo(Math.PI, 5);
+
+      await model.loadModel('models/avatar.fbx');
+      const pbr = visibleLights();
+      expect(pbr).toHaveLength(5);
+      expect(pbr.some((l) => l instanceof THREE.HemisphereLight)).toBe(true);
+      // Bộ pbr K190 đã bỏ fill tím 0x8888ff của bộ đèn cũ.
+      expect(pbr.some((l) => l.color.getHex() === 0x8888ff)).toBe(false);
 
       model.dispose();
     });
@@ -1369,8 +1415,9 @@ describe('use3DModel', () => {
       await model.loadModel('models/avatar.vrm');
 
       model.startRenderLoop();
-      // randomBlinkInterval() with Math.random=0.9 returns 8.03s -> 260 frames (10.4s)
-      stepFrames(260);
+      // K212 NaturalBlinkController (initialDelay=0.9s, interval=2.2..5.5s, Math.random=0.9 -> next at 5.98s):
+      // 100 frames (4.0s) chỉ có đúng 1 nhịp chớp đơn (không chớp đôi vì 0.9 >= 0.12).
+      stepFrames(100);
       model.stopRenderLoop();
 
       let zeroCountAfterPeak = 0;
@@ -1397,9 +1444,9 @@ describe('use3DModel', () => {
       await model.loadModel('models/avatar.vrm');
 
       model.startRenderLoop();
-      // randomBlinkInterval() = 2.2075s (next single blink would wait another ~2.21s -> ~4.66s total).
-      // Stepping 85 frames (3.40s) only finishes 2 blinks if pendingDoubleBlink re-triggers in 0.15s.
-      stepFrames(85);
+      // K212 NaturalBlinkController (Math.random=0.05 < 0.12 doubleBlinkChance):
+      // 60 frames (2.4s) có 2 nhịp liên tiếp tại 0.90s và 1.20s (nhịp kế tiếp ở 3.17s > 2.4s).
+      stepFrames(60);
       model.stopRenderLoop();
 
       let zeroAfterPeak = 0;
@@ -1538,12 +1585,16 @@ describe('use3DModel', () => {
       model.startRenderLoop();
       model.stopRenderLoop();
 
-      expect(bones.get('chest')!.rotation.x).toBe(0);
-      expect(bones.get('upperChest')!.rotation.x).toBe(0);
-      expect(bones.get('leftShoulder')!.rotation.z).toBe(0);
-      expect(bones.get('rightShoulder')!.rotation.z).toBe(0);
-      expect(bones.get('spine')!.rotation.x).toBeCloseTo(Math.sin(0.116 * Math.PI * 0.5) * 0.008, 6);
-      expect(bones.get('spine')!.rotation.y).toBe(0);
+      // Chuyển sang fallback thủ tục (thinkingWeight = 0 -> gỡ mặt nạ 'chin'):
+      // resetUpperBodyRestPose đã xoá sạch góc clip cũ (0.09, 0.06, -0.14), lớp sống K210 áp thở nhẹ lên ngực & lắc lư rất nhỏ lên cột sống.
+      expect(Math.abs(bones.get('chest')!.rotation.x)).toBeLessThan(0.02);
+      expect(bones.get('chest')!.rotation.x).toBeLessThan(0);
+      expect(Math.abs(bones.get('upperChest')!.rotation.x)).toBeLessThan(0.01);
+      expect(bones.get('upperChest')!.rotation.x).toBeLessThan(0);
+      expect(Math.abs(bones.get('leftShoulder')!.rotation.z)).toBeLessThan(0.005);
+      expect(Math.abs(bones.get('rightShoulder')!.rotation.z)).toBeLessThan(0.005);
+      expect(Math.abs(bones.get('spine')!.rotation.x)).toBeLessThan(0.01);
+      expect(Math.abs(bones.get('spine')!.rotation.y)).toBeLessThan(0.01);
 
       model.dispose();
     });
@@ -1585,7 +1636,8 @@ describe('use3DModel', () => {
       model.startRenderLoop();
       model.stopRenderLoop();
 
-      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0.16 + Math.sin(0.116 * Math.PI * 0.5) * 0.008, 6);
+      // Dangle: spine giữ góc uốn lưng thuần +0.16 (thở K210 đã chuyển sang chest/upperChest, không đè lên spine)
+      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0.16, 6);
       expect(bones.get('head')!.rotation.x).toBeCloseTo(-0.12, 6);
 
       model.dispose();

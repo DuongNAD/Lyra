@@ -10,6 +10,7 @@ import type { Component } from "vue";
 import type { SystemStatus } from "liva-common";
 import { useGateway } from "./composables/useGateway";
 import { useI18n } from "./composables/useI18n";
+import { attachFontSizeStorageSync, initFontSize } from "./composables/useFontSize";
 import { logger } from "./utils/logger";
 
 const globalError = ref<string | null>(null);
@@ -126,7 +127,11 @@ const needsOnboarding = computed(() => {
   return name.length === 0;
 });
 
+let detachFontSizeSync: (() => void) | null = null;
+
 onMounted(() => {
+  initFontSize();
+  detachFontSizeSync = attachFontSizeStorageSync();
   gateway.init();
   setTimeout(() => {
     profileChecked.value = true;
@@ -137,6 +142,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  detachFontSizeSync?.();
+  detachFontSizeSync = null;
   gateway.destroy();
 });
 </script>
@@ -162,7 +169,7 @@ onUnmounted(() => {
           </div>
           <Transition v-else name="page" mode="out-in">
             <KeepAlive>
-              <component :is="activePage" :key="activePageId" />
+              <component :is="activePage" :key="activePageId" @navigate="onNavigate" />
             </KeepAlive>
           </Transition>
         </main>
@@ -191,7 +198,7 @@ onUnmounted(() => {
     <!-- GPU Setup Splash Screen (Overlay) -->
     <div v-if="gpuSetupStatus" class="gpu-setup-overlay animate-fadeIn">
       <div class="gpu-setup-card">
-        <div class="gpu-icon-pulse">🎮</div>
+        <div class="gpu-icon-pulse" aria-hidden="true">GPU</div>
         <h2 class="gpu-setup-title">{{ t('dash_gpu_wizard_title') }}</h2>
         <p class="gpu-setup-text">{{ gpuSetupStatus }}</p>
         <div class="gpu-setup-loader"></div>
@@ -210,21 +217,33 @@ onUnmounted(() => {
   height: 100vh;
   width: 100vw;
   background: var(--bg-primary);
-  overflow: hidden;
+  overflow: clip;
   position: relative;
 }
 
 .dashboard-body {
   display: flex;
   flex: 1;
-  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
 }
 
 .dashboard-content {
+  display: flex;
+  flex-direction: column;
   flex: 1;
-  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
   background: var(--bg-secondary);
   border-radius: var(--radius-md) 0 0 0;
+}
+
+.dashboard-content > :deep(*) {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
 }
 
 /* Loading State */

@@ -24,7 +24,7 @@ Theo `liva-desktop/src-tauri/tauri.conf.json` (`bundle.resources` và `bundle.wi
 
 ---
 
-## 2. Mô hình AI trong `data/models-manifest.json` (16 nhóm, 40 mục tệp)
+## 2. Mô hình AI trong `data/models-manifest.json` (16 nhóm, 41 mục tệp)
 
 Các mô hình AI **không** đóng gói sẵn trong bộ cài NSIS mà được tải về theo `data/models-manifest.json` ở lần chạy đầu (trừ 4 tệp classifier wake-word đặt `url: null` — không tải tự động). Cột **Giấy phép** chỉ ghi những gì có nguồn trực tiếp trong `data/models-manifest.json` hoặc các tài liệu nghiên cứu đã kiểm (`02`, `06`, `07`); các mục còn lại ghi trung thực **`chưa rõ`**.
 
@@ -32,7 +32,8 @@ Các mô hình AI **không** đóng gói sẵn trong bộ cài NSIS mà được
 |---|---|---|---|---|
 | `chat` (`minimal`, bắt buộc) | `gemma-4-E4B-it-qat-GGUF/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf` | Tải lúc setup (HF `unsloth/gemma-4-E4B-it-qat-GGUF`) | `Apache-2.0` (theo thẻ model; manifest không ghi) | `docs/04-ke-hoach/07-nghien-cuu-llm-nho-tieng-viet.md` nguồn G1, G3 (đọc 30/11/2026; chưa đọc văn bản pháp lý đầy đủ). |
 | `vision` (`full`) | `gemma-4-E4B-it-qat-GGUF/mmproj-F16.gguf` | Tải lúc setup (cùng repo QAT với `chat`) | `Apache-2.0` (theo thẻ model; manifest không ghi) | `docs/04-ke-hoach/07-nghien-cuu-llm-nho-tieng-viet.md` nguồn G1, G3. |
-| `chat-alt` (`none`), `vision-alt` (`none`) | `Qwen3-VL-2B-Instruct-Q4_K_M.gguf`, `mmproj-F16.gguf` (router dự phòng, không tải mặc định) | Không tải mặc định (HF `unsloth/Qwen3-VL-2B-Instruct-GGUF`) | **chưa rõ** | `data/models-manifest.json` không ghi giấy phép; `07-nghien-cuu-llm-nho-tieng-viet.md` chỉ kiểm Qwen3.5, chưa kiểm thẻ `Qwen3-VL-2B-Instruct`. |
+| `chat-alt` (`none`), `vision-alt` (`none`) | `Qwen3-VL-2B-Instruct-Q4_K_M.gguf`, `mmproj-F16.gguf` (router dự phòng, không tải mặc định) | Không tải mặc định (HF `unsloth/Qwen3-VL-2B-Instruct-GGUF`) | `Apache-2.0` (ghi trong `data/models-manifest.json`) | `data/models-manifest.json` (`license: Apache-2.0`, `https://www.apache.org/licenses/LICENSE-2.0`). |
+| `chat-alt` (`none`, tuỳ chọn) | `Nemotron-SEA-LION-v5-E4B-GGUF/Nemotron-SEA-LION-v5-E4B-Q4_K_M.gguf` (router thay thế tuỳ chọn N33; Gemma 4 E4B vẫn là mặc định) | Không tải mặc định (HF `aisingapore/Nemotron-SEA-LION-v5-E4B-GGUF`, revision `2687a9faedfd0ffcc691caaeeb7518bbb9d851ef`) | Chuỗi 3 tầng: **`LicenseRef-OpenMDW-1.1`** (chi phối ở tầng NVIDIA) + **`Apache-2.0`** (nền gốc Google Gemma 4) + **`MIT`** (tầng hậu huấn luyện & GGUF AI Singapore) | Ghi `LicenseRef-OpenMDW-1.1` (`https://openmdw.ai/license/1-1/`) trong `data/models-manifest.json`. Xem mục **2.1** bên dưới cho ghi công 3 tầng và đủ 3 văn bản giấy phép. |
 | `stt` (`minimal`, bắt buộc) | `models/nemotron-asr/*` (7 tệp: encoder/decoder/joint ONNX INT4 + tokenizer) | Tải lúc setup (HF `onnx-community/nemotron-3.5-asr-streaming-0.6b-onnx-int4`) | **chưa rõ** (mâu thuẫn giữa thượng nguồn & bản chuyển ONNX) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn A3 (NVIDIA gốc ghi `OpenMDW-1.1`) vs A4 (repo `onnx-community` ghi `MIT`, chưa giải thích). Manifest không ghi. |
 | `stt-vi-hq` (`full`) | `models/parakeet_vi.onnx`, `model.onnx_data`, `parakeet_vi_vocab.json` | Tải lúc setup (HF `OpenVoiceOS/nvidia-parakeet-ctc-0.6b-vietnamese-onnx`) | **chưa rõ** ở bản chuyển ONNX (thượng nguồn NVIDIA: `NVIDIA Open Model License`) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn A1 (NVIDIA Open Model License) vs A2 (bản ONNX OpenVoiceOS ghi `other`, không có điều khoản riêng). Manifest không ghi. |
 | `tts-vi` (`minimal`, bắt buộc) | `models/piper/vi_VN-vais1000-medium.onnx` | Tải lúc setup (HF `rhasspy/piper-voices`) | Kho `piper-voices`: `MIT`; dữ liệu VAIS-1000: `CC-BY-4.0` (Piper không cấp giấy phép riêng cho giọng; manifest không ghi) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn T1, T2 và mục 2.2. Lyra không dùng mã nguồn GPL-3.0 của Piper. |
@@ -47,6 +48,108 @@ Các mô hình AI **không** đóng gói sẵn trong bộ cài NSIS mà được
 | `wake` (`full` — feature extractors) | `models/wakeword_melspec.onnx`, `models/wakeword_embedding.onnx` | Tải lúc setup (GitHub `livekit/rust-sdks`) | **chưa rõ** (tệp nhị phân ONNX chưa kiểm tệp LICENSE riêng tại commit `06371a33`; kiến trúc `livekit-wakeword`/`openWakeWord` được tài liệu 02 nêu `Apache-2.0`) | `data/models-manifest.json`; `docs/03-phat-trien-van-hanh/02-mo-hinh-ai-va-tai-nguyen.md`. |
 | `wake` (`full` — `wake_lyra_best_medium.onnx`) | `models/wake_lyra_best_medium.onnx` (`url: null`, opt-in cục bộ) | **KHÔNG phân phối công khai** (`url: null`, `QD-C17`) | **Phi thương mại (`CC-BY-NC-SA-4.0`)** do chứa đặc trưng ACAV100M (+ FLEURS / Speech Commands v2 / MUSAN / MIT RIR đều `CC-BY-4.0`) | **Ghi trực tiếp trong `data/models-manifest.json` (`groups.wake.note` & `files[].manual`)** và `docs/03-phat-trien-van-hanh/02-mo-hinh-ai-va-tai-nguyen.md`. |
 | `wake` (`full` — các bản tự huấn luyện cũ) | `wake_liva_en_v3.onnx`, `wake_liva_en_v2.onnx`, `wake_liva_en.onnx` (`url: null`) | **KHÔNG phân phối công khai** (`url: null`) | **chưa rõ** (tự huấn luyện cục bộ trên FLEURS + `data/wake-enrollment/` của chủ dự án) | `data/models-manifest.json` (`files[].manual`). |
+
+### 2.1. Ghi công 3 tầng và chuỗi 3 văn bản giấy phép cho `Nemotron-SEA-LION-v5-E4B-Q4_K_M.gguf` (N33)
+
+Mô hình tuỳ chọn `Nemotron-SEA-LION-v5-E4B-Q4_K_M.gguf` (`data/models-manifest.json`, nhóm `chat-alt`, `profile: "none"`, `required: false`) kế thừa chuỗi 3 tầng nguồn gốc và 3 văn bản giấy phép sau (nằm trong ngoại lệ trọng số bên thứ ba của `LICENSE`, không bị gộp dưới giấy phép mã nguồn của Lyra):
+
+1. **Tầng 1 — Google LLC (`Apache License, Version 2.0`):** mô hình gốc `google/gemma-4-E4B-it` (revision `4ecc2ba63bcac23ba4a767fc87025b1450f84c9c`, https://ai.google.dev/gemma/docs/gemma_4_license, https://www.apache.org/licenses/LICENSE-2.0; bản sao đầy đủ văn bản giấy phép nằm sẵn tại tệp [`LICENSE-APACHE`](./LICENSE-APACHE) ở thư mục gốc repo).
+2. **Tầng 2 — NVIDIA Corporation (`OpenMDW License Agreement, version 1.1` / `LicenseRef-OpenMDW-1.1`):** mô hình nền `nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16` (revision `45cdd367821cb229f1484dfa665954f738f710dc`, https://openmdw.ai/license/1-1/, https://github.com/OpenMDW/OpenMDW/blob/main/1.1/LICENSE.OpenMDW-1.1). Trích nguyên văn thông báo nguồn gốc & điều khoản chi phối của NVIDIA:
+   > *"Governing Terms: Use of this model is governed by the OpenMDW License Agreement, version 1.1. This model has been post-trained on the Google Gemma 4 model, and use of the Google Gemma 4 model is governed by Apache License, Version 2.0."*
+3. **Tầng 3 — AI Products Pillar, AI Singapore (`MIT License`):** bản hậu huấn luyện `aisingapore/Nemotron-SEA-LION-v5-E4B` (revision `2a0c16a598926b3ba0da0b65c5c6517f4e722a95`) và bản lượng tử hoá GGUF `aisingapore/Nemotron-SEA-LION-v5-E4B-GGUF` (revision `2687a9faedfd0ffcc691caaeeb7518bbb9d851ef`, https://mit-license.org/; bản sao văn bản MIT nằm tại [`LICENSE-MIT`](./LICENSE-MIT)). Trích nguyên văn thông báo nguồn gốc & lưu ý an toàn của AI Singapore:
+   > *"This project is supported by the National Research Foundation Singapore and Infocomm Media Development Authority (IMDA), Singapore under its National Large Language Model Funding Initiative. Nemotron-SEA-LION-v5-E4B-GGUF is converted from aisingapore/Nemotron-SEA-LION-v5-E4B, which is built on nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16, part of NVIDIA's Nemotron 3.5 family, which NVIDIA post-trained from Google DeepMind's google/gemma-4-E4B-it."*
+   > *"The model has not been aligned for safety. Developers and users should perform their own safety fine-tuning and related security measures. In no event shall the authors be held liable for any claims, damages, or other liabilities arising from the use of the released weights and codes."*
+
+<details>
+<summary>Văn bản 1/3 — Toàn văn nguyên bản <code>OpenMDW License Agreement, version 1.1 (OpenMDW-1.1)</code> (NVIDIA; commit <code>9067ba54</code>)</summary>
+
+```text
+OpenMDW License Agreement, version 1.1 (OpenMDW-1.1)
+
+By exercising rights granted to you under this agreement, you accept and agree
+to its terms.
+
+As used in this agreement, "Model Materials" means the materials provided to
+you under this agreement, consisting of: (1) one or more machine learning
+models (including architecture and parameters); and (2) all related artifacts
+(including associated data, documentation and software) that are provided to
+you hereunder.
+
+Subject to your compliance with this agreement, permission is hereby granted,
+free of charge, to deal in the Model Materials without restriction, including
+under all copyright, patent, database, and trade secret rights included or
+embodied therein.
+
+If you distribute any portion of the Model Materials, you shall retain in your
+distribution (1) a copy of this agreement, and (2) all copyright notices and
+other notices of origin included in the Model Materials that are applicable to
+your distribution.
+
+If you file, maintain, or voluntarily participate in a lawsuit against any
+person or entity asserting that the Model Materials directly or indirectly
+infringe any patent or copyright, then all rights and grants made to you
+hereunder are terminated, unless that lawsuit was in response to a
+corresponding lawsuit first brought against you.
+
+This agreement does not impose any restrictions or obligations with respect to
+any use, modification, or sharing of any outputs generated by using the Model
+Materials.
+
+THE MODEL MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE, NONINFRINGEMENT, ACCURACY, OR THE
+ABSENCE OF LATENT OR OTHER DEFECTS OR ERRORS, WHETHER OR NOT DISCOVERABLE, ALL
+TO THE GREATEST EXTENT PERMISSIBLE UNDER APPLICABLE LAW.
+
+YOU ARE SOLELY RESPONSIBLE FOR (1) CLEARING RIGHTS OF OTHER PERSONS THAT MAY
+APPLY TO THE MODEL MATERIALS OR ANY USE THEREOF, INCLUDING WITHOUT LIMITATION
+ANY PERSON'S COPYRIGHTS OR OTHER RIGHTS INCLUDED OR EMBODIED IN THE MODEL
+MATERIALS; (2) OBTAINING ANY NECESSARY CONSENTS, PERMISSIONS OR OTHER RIGHTS
+REQUIRED FOR ANY USE OF THE MODEL MATERIALS; OR (3) PERFORMING ANY DUE
+DILIGENCE OR UNDERTAKING ANY OTHER INVESTIGATIONS INTO THE MODEL MATERIALS OR
+ANYTHING INCORPORATED OR EMBODIED THEREIN.
+
+IN NO EVENT SHALL THE PROVIDERS OF THE MODEL MATERIALS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE MODEL MATERIALS, THE
+USE THEREOF OR OTHER DEALINGS THEREIN.
+```
+
+</details>
+
+<details>
+<summary>Văn bản 2/3 — <code>MIT License</code> (AI Singapore — tầng hậu huấn luyện &amp; GGUF; xem thêm <code>LICENSE-MIT</code>)</summary>
+
+```text
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>
+
+<details>
+<summary>Văn bản 3/3 — <code>Apache License, Version 2.0</code> (Google LLC — nền gốc Gemma 4; toàn văn nằm tại tệp <code>LICENSE-APACHE</code> ở thư mục gốc repo)</summary>
+
+Toàn văn nguyên bản **Apache License, Version 2.0** (January 2004, https://www.apache.org/licenses/LICENSE-2.0) được đính kèm đầy đủ tại [`LICENSE-APACHE`](./LICENSE-APACHE) trong thư mục gốc kho mã nguồn này (202 dòng, khớp bản chính thức của Apache Software Foundation). Điều khoản áp dụng cho mô hình gốc `google/gemma-4-E4B-it` của Google LLC theo tuyên bố tại https://ai.google.dev/gemma/docs/gemma_4_license.
+
+</details>
 
 ---
 
@@ -1444,6 +1547,24 @@ Các mô hình AI **không** đóng gói sẵn trong bộ cài NSIS mà được
 | `zod-to-json-schema` | `3.25.2` | `ISC` |
 
 </details>
+
+---
+
+## 4.1. Phông chữ nhúng cho màn hình Cốc (`liva-ui/src/cup/fonts/` — K236)
+
+Màn hình Cốc (`cup.html`) nhúng cục bộ phông tiếng Việt **Be Vietnam Pro** (tập con `vietnamese` + `latin`, nét `500` Medium và `700` Bold) dưới dạng tệp `.woff2` để hiển thị tiếng Việt đủ dấu ở cỡ chữ `51–64 px` hoàn toàn ngoại tuyến, không gọi CDN ngoài.
+
+- **Tác giả / bản quyền:** `Copyright 2021 The Be Vietnam Pro Project Authors (https://github.com/bettergui/BeVietnamPro)`
+- **Giấy phép:** **SIL Open Font License, Version 1.1 (`OFL-1.1`)** — toàn văn giấy phép được lưu trực tiếp trong kho mã tại [`liva-ui/src/cup/fonts/OFL-BeVietnamPro.txt`](./liva-ui/src/cup/fonts/OFL-BeVietnamPro.txt).
+- **Nguồn đóng gói WOFF2 đã xác minh:** `@fontsource/be-vietnam-pro@5.2.5` (từ tệp nguồn thượng nguồn `bettergui/BeVietnamPro`).
+
+| Tệp trong kho (`liva-ui/src/cup/fonts/`) | Kích thước | SHA-256 |
+|---|---:|---|
+| `be-vietnam-pro-vietnamese-500-normal.woff2` | `12 140 B` | `2ddb42e4f4368ac852f8b70f35ab0d07df9243f26112ced3e9baada0519adee3` |
+| `be-vietnam-pro-latin-500-normal.woff2` | `21 976 B` | `b40e4c8545842cf1f409821bba82666eb9f98589e206082e7a94c61608be2e93` |
+| `be-vietnam-pro-vietnamese-700-normal.woff2` | `12 428 B` | `390d020c9aa37584d7b389dde664d6d8e202013d0d5b13ba6d2297d6f1865f6b` |
+| `be-vietnam-pro-latin-700-normal.woff2` | `22 216 B` | `6ed20761ae0472f8f1ce186f64739c41787db04c881d5ba0530027dc4eddf4b6` |
+| `OFL-BeVietnamPro.txt` | `4 397 B` | `6b7f8f73609a25ea78c891e34cf37b06f8a676b7ea986e941e43b009110f2a85` |
 
 ---
 

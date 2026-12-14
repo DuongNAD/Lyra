@@ -2,6 +2,7 @@
 title: "Nghiên cứu nhận biết hết lượt và ngắt lời cho tiếng Việt"
 updated: 2026-11-30
 commit: 79907642
+stale-ok: eef617b4
 status: living
 covers:
   - liva-native-core/src/webrtc/vad.rs
@@ -80,7 +81,7 @@ Khung VAD mặc định 512 mẫu ở 16 kHz, tức 32 ms (`liva-native-core/src
 
 ### 2.4 Khử vọng (AEC) và ngắt lời
 
-- AEC là Sonora AEC3 (comment đầu `liva-native-core/src/webrtc/aec.rs`). Mặc định **bật trên Windows, tắt trên hệ khác** (hằng `DEFAULT_AEC_ENABLED` hai nhánh `cfg` ở `liva-native-core/src/webrtc/session.rs:20-24`, đọc ở `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env`). Tín hiệu tham chiếu được nạp ở `liva-native-core/src/webrtc/pipeline.rs#WebRTCActor::spawn_tts_receiver`; comment ngay đó vẫn ghi "opt-in, off by default", lệch với code.
+- AEC là Sonora AEC3 (comment đầu `liva-native-core/src/webrtc/aec.rs`). Mặc định **bật trên Windows, tắt trên hệ khác** (hằng `DEFAULT_AEC_ENABLED` hai nhánh `cfg` trong `liva-native-core/src/webrtc/session.rs`, đọc ở `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env`). Tín hiệu tham chiếu được nạp ở `liva-native-core/src/webrtc/pipeline.rs#WebRTCActor::spawn_tts_receiver`; comment ngay đó vẫn ghi "opt-in, off by default", lệch với code.
 - Khi đang nói và có ngưỡng ngắt lời, `VoiceCoordinator::ingest_mic_chunk` **giữ** tham chiếu AEC tới khi `SpeechSustained` xác nhận rồi mới xoá; lúc rảnh thì xoá ngay ở `Started`.
 - `.env.example` đặt `LIVA_AEC_ENABLED=0` và `LIVA_TURN_SHADOW_ENABLED=0`. Ai chép file đó thành `.env` thì chạy **không AEC và không Smart Turn**, khác mặc định của code. Trường `note` của nhóm `turn-shadow` trong `data/models-manifest.json` cũng ghi "tắt mặc định", trong khi `VoiceRuntimeConfig::from_env` mặc định bật.
 

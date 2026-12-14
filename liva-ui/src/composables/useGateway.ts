@@ -1,5 +1,7 @@
 import { ref } from "vue";
 import { logger } from "../utils/logger";
+import { formatMemoryResetError } from "../utils/memoryResetError";
+export { formatMemoryResetError };
 import { useToast } from "./useToast";
 import {
   DEFAULT_VOICE_CORE_LANGUAGE,
@@ -55,6 +57,58 @@ const vieneuCurrent = ref<string | null>(null);
 const vieneuEnabled = ref(false);
 /** Câu lõi trả về mô tả nó đã làm gì thật (đổi ngay / đã nạp / chỉ ghi cấu hình). */
 const vieneuNotice = ref('');
+
+/**
+ * Ảnh chụp cài đặt thoại trả về từ `voice:get_settings` / `voice:set_settings` (K88 / N61).
+ */
+export interface VoiceAudioSettingsSnapshot {
+  speechRate: number;
+  volume: number;
+  inputDeviceId: string;
+  wakeSpeechFloor: number;
+  wakeModelThreshold: number;
+  wakeMode: string;
+  wakeUsesModel: boolean;
+  envLocked: {
+    speechRate: boolean;
+    volume: boolean;
+    wakeModelThreshold: boolean;
+  };
+  speechRateBackends: string[];
+}
+
+const voiceAudioSettings = ref<VoiceAudioSettingsSnapshot | null>(null);
+
+const applyVoiceAudioSettingsPayload = (payload: unknown) => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+  const data = payload as Partial<VoiceAudioSettingsSnapshot> & {
+    envLocked?: Partial<VoiceAudioSettingsSnapshot['envLocked']>;
+  };
+  if (typeof data.speechRate !== 'number' || typeof data.volume !== 'number') return;
+  voiceAudioSettings.value = {
+    speechRate: data.speechRate,
+    volume: data.volume,
+    inputDeviceId: typeof data.inputDeviceId === 'string' ? data.inputDeviceId : '',
+    wakeSpeechFloor:
+      typeof data.wakeSpeechFloor === 'number' && Number.isFinite(data.wakeSpeechFloor)
+        ? data.wakeSpeechFloor
+        : 0.015,
+    wakeModelThreshold:
+      typeof data.wakeModelThreshold === 'number' && Number.isFinite(data.wakeModelThreshold)
+        ? data.wakeModelThreshold
+        : 0.58,
+    wakeMode: typeof data.wakeMode === 'string' ? data.wakeMode : 'asr_prefix',
+    wakeUsesModel: Boolean(data.wakeUsesModel),
+    envLocked: {
+      speechRate: Boolean(data.envLocked?.speechRate),
+      volume: Boolean(data.envLocked?.volume),
+      wakeModelThreshold: Boolean(data.envLocked?.wakeModelThreshold),
+    },
+    speechRateBackends: Array.isArray(data.speechRateBackends)
+      ? data.speechRateBackends.map(String)
+      : ['piper', 'kokoro', 'vieneu'],
+  };
+};
 
 export type { ObservationConsentState };
 
@@ -134,6 +188,10 @@ const finishVision = (text: string, err = '') => {
 // — `diff_region` TỪ CHỐI vùng vượt biên chứ không tự kẹp, mà CSS px của UI
 // lệch DPI so với px vật lý — và (2) mồi luôn baseline so sánh.
 const WATCH_REGION_ID = 'ui-watch';
+const WATCH_POLL_MS = 3000;
+/** Ngưỡng "có thay đổi": 2% điểm ảnh khác — đủ nhạy với cửa sổ bật lên, đủ lì với nhiễu con trỏ. */
+const WATCH_THRESHOLD = 0.02;
+const MAX_WATCH_EVENTS = 20;
 
 export interface WatchEvent {
   time: string;       // HH:MM:SS cho danh sách trong UI
@@ -151,6 +209,13 @@ const stopWatchTimer = () => {
   if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
 };
 
+const failScreenWatch = (reason: string) => {
+  stopWatchTimer();
+  watchActive.value = false;
+  watchStarting.value = false;
+  watchError.value = reason || 'Không thể canh chừng màn hình.';
+};
+
 export interface MemoryL0Item {
   id?: string;
   role?: string;
@@ -159,6 +224,8 @@ export interface MemoryL0Item {
   userMsg?: string;
   aiReply?: string;
 }
+export type MemoryFactOrigin = 'user_edited' | 'explicit' | 'inferred' | 'imported';
+
 export interface MemoryFactItem {
   key: string;
   value: string;
@@ -170,6 +237,26 @@ export interface MemoryFactItem {
   // Không giải mã được bằng khoá hiện tại (sai LIVA_ENCRYPTION_KEY). Khi true,
   // `value` luôn rỗng (backend không rò ciphertext). Bản gốc vẫn còn trên đĩa.
   locked?: boolean;
+  // Siêu dữ liệu bitemporal & nguồn gốc hồ sơ (K57 PR 4 / BL-53 / N77)
+  factId?: string;
+  subject?: string;
+  predicate?: string;
+  scope?: string;
+  origin?: MemoryFactOrigin | string;
+  sensitivity?: string;
+  inPromptProfile?: boolean;
+  supersededCount?: number;
+  sourceTurnId?: string | null;
+}
+
+export interface ProfileBlockPreview {
+  block: string | null;
+  entryCount: number;
+  truncatedEntries: number;
+  charCount: number;
+  maxChars: number;
+  estimatedTokens: number;
+  blake3Hash: string;
 }
 export interface MemoryEventItem {
   eventId: string;
@@ -248,12 +335,6 @@ const applyVieneuPayload = (payload: unknown) => {
 // Task Planning Chat — callback registry for inline AI planning (multi-listener Set)
 const _taskPlanReplyCallbacks = new Set<(payload: TaskPlanReplyPayload) => void>();
 
-// Skill Check Result — callback registry for self-test results (multi-listener Set)
-const _skillCheckResultCallbacks = new Set<(payload: unknown) => void>();
-
-// Bulk Skill Check Complete — callback registry (multi-listener Set)
-const _allSkillsCheckCompleteCallbacks = new Set<(payload: unknown) => void>();
-
 // Memory Reset Result — callback registry (multi-listener Set)
 const _memoryResetResultCallbacks = new Set<(payload: unknown) => void>();
 
@@ -317,7 +398,14 @@ const mapTauriResponse = (
       if (res && typeof res === 'object' && !Array.isArray(res) && ('ai' in res || 'voice' in res || 'general' in res || 'system' in res)) {
         applyConfigPayload(res);
       } else if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        configData.value = { ...configData.value, ...(payload as Partial<LivaConfig>) };
+        const patch = payload as Partial<LivaConfig>;
+        configData.value = {
+          ...configData.value,
+          ...patch,
+          ...(patch.memory
+            ? { memory: { ...(configData.value.memory ?? {}), ...patch.memory } }
+            : {}),
+        };
       }
       break;
     case 'get_ai_config':
@@ -340,6 +428,10 @@ const mapTauriResponse = (
     case 'voice:list_vieneu_voices':
     case 'voice:set_vieneu_voice':
       applyVieneuPayload(res);
+      break;
+    case 'voice:get_settings':
+    case 'voice:set_settings':
+      applyVoiceAudioSettingsPayload(res);
       break;
     case 'consent:get':
     case 'consent:grant':
@@ -392,8 +484,24 @@ const mapTauriResponse = (
       memoryData.value = (res as typeof memoryData.value) || { l0: [], l0_5: "", facts: [], events: [], vectors: [] };
       break;
     case 'delete_memory_fact':
-      if ((res as { success?: boolean })?.success && (payload as { key?: string })?.key) {
-        memoryData.value.facts = memoryData.value.facts.filter((f) => f.key !== (payload as { key: string }).key);
+      if (
+        (res as { success?: boolean; dryRun?: boolean })?.success &&
+        !(res as { dryRun?: boolean })?.dryRun
+      ) {
+        const p = payload as { key?: string; factId?: string } | null;
+        if (p?.factId || p?.key) {
+          memoryData.value.facts = memoryData.value.facts.filter((f) => {
+            if (p.factId && f.factId) return f.factId !== p.factId;
+            if (p.key) return f.key !== p.key;
+            return true;
+          });
+        }
+      }
+      break;
+    case 'memory:set_fact':
+    case 'memory:update_fact':
+      if ((res as { success?: boolean })?.success) {
+        emitMemoryUpdated();
       }
       break;
     case 'consolidate_memory':
@@ -405,15 +513,92 @@ const mapTauriResponse = (
       }
       break;
     case 'reset_memory':
-    case 'memory:delete_subject':
+    case 'memory:delete_subject': {
+      if (res && typeof res === 'object' && !Array.isArray(res)) {
+        const rec = res as Record<string, unknown>;
+        if (rec.success === false && rec.error !== undefined) {
+          emitMemoryResetResult({ ...rec, error: formatMemoryResetError(rec.error) });
+          break;
+        }
+      }
       emitMemoryResetResult(res);
       break;
+    }
     case 'memory_updated':
       emitMemoryUpdated();
       break;
     case 'vision:ask':
       finishVision((res as { text?: string })?.text ?? '');
       break;
+    case 'vision:capture': {
+      // K172/K235: nối lại luồng canh chừng màn hình qua Tauri IPC — lấy kích thước khung vật lý rồi đăng ký vùng toàn màn hình.
+      if (!watchStarting.value) break;
+      const frame = res as { width?: unknown; height?: unknown } | null;
+      const w = frame?.width;
+      const h = frame?.height;
+      if (typeof w !== 'number' || !Number.isInteger(w) || w <= 0 || typeof h !== 'number' || !Number.isInteger(h) || h <= 0) {
+        failScreenWatch('vision:capture không trả kích thước khung hợp lệ.');
+        break;
+      }
+      if (
+        !sendMsg('vision:add_region', {
+          id: WATCH_REGION_ID,
+          name: 'Toàn màn hình',
+          x: 0,
+          y: 0,
+          width: w,
+          height: h,
+          threshold: WATCH_THRESHOLD,
+        })
+      ) {
+        failScreenWatch('Chưa kết nối tới Lyra Core.');
+      }
+      break;
+    }
+    case 'vision:add_region': {
+      if (!watchStarting.value) break;
+      const rec = res as { success?: boolean; error?: string } | null;
+      if (rec?.success === false) {
+        failScreenWatch(
+          typeof rec.error === 'string' && rec.error.trim()
+            ? rec.error
+            : 'Không đăng ký được vùng canh chừng màn hình.',
+        );
+        break;
+      }
+      watchStarting.value = false;
+      watchActive.value = true;
+      stopWatchTimer();
+      watchTimer = setInterval(() => {
+        if (!watchActive.value) {
+          stopWatchTimer();
+          return;
+        }
+        if (!sendMsg('vision:get_changed_regions', {})) {
+          failScreenWatch('Mất kết nối tới Lyra Core khi đang canh chừng màn hình.');
+        }
+      }, WATCH_POLL_MS);
+      break;
+    }
+    case 'vision:get_changed_regions': {
+      if (!watchActive.value) break;
+      const ket = Array.isArray(res)
+        ? (res as Array<{ region_id?: string; difference?: number; is_changed?: boolean }>)
+            .find((r) => r?.region_id === WATCH_REGION_ID)
+        : undefined;
+      if (!ket || typeof ket.difference !== 'number') break;
+      watchLastDiff.value = ket.difference;
+      if (ket.is_changed) {
+        watchEvents.value.unshift({
+          time: new Date().toLocaleTimeString('vi-VN', { hour12: false }),
+          difference: ket.difference,
+        });
+        if (watchEvents.value.length > MAX_WATCH_EVENTS) {
+          watchEvents.value.length = MAX_WATCH_EVENTS;
+        }
+      }
+      break;
+    }
     case 'ai_expert_suggestion':
       expertSuggestion.value = (res as ExpertSuggestionPayload) ?? { goi_y_expert: true, do_kho: 'kho' };
       emitExpertSuggestion(expertSuggestion.value);
@@ -670,8 +855,24 @@ const sendMsg = (event: IpcClientCommand | string, payload: unknown = {}): boole
       })
       .catch((err) => {
         logger.error(`[useGateway] Tauri IPC error: ${event}`, err);
+        const errMsg = err instanceof Error ? err.message : String(err);
         if (event === 'vision:ask') {
-          finishVision('', err instanceof Error ? err.message : String(err));
+          finishVision('', errMsg);
+        } else if (
+          (event === 'vision:capture' || event === 'vision:add_region' || event === 'vision:get_changed_regions') &&
+          (watchStarting.value || watchActive.value)
+        ) {
+          failScreenWatch(errMsg);
+        } else if (event === 'reset_memory' || event === 'memory:delete_subject') {
+          emitMemoryResetResult({ success: false, error: formatMemoryResetError(err) });
+        } else if (event === 'task_plan_chat') {
+          const taskId =
+            payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).taskId === 'string'
+              ? String((payload as Record<string, unknown>).taskId)
+              : '';
+          if (taskId) {
+            emitTaskPlanReply({ taskId, message: errMsg, done: false });
+          }
         }
       });
   });
@@ -734,6 +935,8 @@ export function useGateway() {
     hasSyncedStartupVoiceLang = false;
     lastSyncedVoiceLanguage.value = null;
     stopWatchTimer();
+    watchActive.value = false;
+    watchStarting.value = false;
     if (visionTimeout) {
       clearTimeout(visionTimeout);
       visionTimeout = null;
@@ -762,8 +965,6 @@ export function useGateway() {
     consentChangedPromise = null;
     consentSync.resetOrdering();
     _taskPlanReplyCallbacks.clear();
-    _skillCheckResultCallbacks.clear();
-    _allSkillsCheckCompleteCallbacks.clear();
     _memoryResetResultCallbacks.clear();
     _memoryUpdatedCallbacks.clear();
     _expertSuggestionCallbacks.clear();
@@ -780,6 +981,25 @@ export function useGateway() {
 
   const setVoiceLanguage = async (uiLang: string): Promise<VoiceCoreLanguageCode> =>
     setVoiceLanguageCore(uiLang);
+
+  const setMemoryFact = async (payload: Record<string, unknown>): Promise<unknown> =>
+    sendMsgAsync('memory:set_fact', payload);
+
+  const updateMemoryFact = async (payload: {
+    factId?: string;
+    key?: string;
+    value: string;
+    category?: string;
+  }): Promise<unknown> => sendMsgAsync('memory:update_fact', payload);
+
+  const deleteMemoryFact = async (payload: {
+    factId?: string;
+    key?: string;
+    dryRun?: boolean;
+  }): Promise<unknown> => sendMsgAsync('delete_memory_fact', payload);
+
+  const previewProfileBlock = async (): Promise<ProfileBlockPreview> =>
+    (await sendMsgAsync('memory:preview_profile_block', {})) as ProfileBlockPreview;
 
   /** Giữ chữ ký tương thích ngược; luôn trả `null` sau khi gỡ đường WebSocket (N4). */
   const getRawWs = (): null => null;
@@ -841,33 +1061,6 @@ export function useGateway() {
     }
   };
 
-  /** [v26] Register callback for skill self-test results */
-  const onSkillCheckResult = (cb: (payload: unknown) => void) => {
-    _skillCheckResultCallbacks.add(cb);
-    return () => _skillCheckResultCallbacks.delete(cb);
-  };
-
-  const offSkillCheckResult = (cb?: (payload: unknown) => void) => {
-    if (cb) {
-      _skillCheckResultCallbacks.delete(cb);
-    } else {
-      _skillCheckResultCallbacks.clear();
-    }
-  };
-
-  const onAllSkillsCheckComplete = (cb: (payload: unknown) => void) => {
-    _allSkillsCheckCompleteCallbacks.add(cb);
-    return () => _allSkillsCheckCompleteCallbacks.delete(cb);
-  };
-
-  const offAllSkillsCheckComplete = (cb?: (payload: unknown) => void) => {
-    if (cb) {
-      _allSkillsCheckCompleteCallbacks.delete(cb);
-    } else {
-      _allSkillsCheckCompleteCallbacks.clear();
-    }
-  };
-
   const onMemoryResetResult = (cb: (payload: unknown) => void) => {
     _memoryResetResultCallbacks.add(cb);
     return () => _memoryResetResultCallbacks.delete(cb);
@@ -922,6 +1115,7 @@ export function useGateway() {
     vieneuCurrent,
     vieneuEnabled,
     vieneuNotice,
+    voiceAudioSettings,
     observationConsent,
     systemStatus,
     preflightReport,
@@ -947,17 +1141,18 @@ export function useGateway() {
     updateConfig,
     saveUserProfile,
     setVoiceLanguage,
+    setMemoryFact,
+    updateMemoryFact,
+    deleteMemoryFact,
+    previewProfileBlock,
     lastSyncedVoiceLanguage,
     sendMsg,
+    sendMsgAsync,
     cancelLlm,
     emergencyStopCua,
     getRawWs,
     onTaskPlanReply,
     offTaskPlanReply,
-    onSkillCheckResult,
-    offSkillCheckResult,
-    onAllSkillsCheckComplete,
-    offAllSkillsCheckComplete,
     onMemoryResetResult,
     offMemoryResetResult,
     onMemoryUpdated,

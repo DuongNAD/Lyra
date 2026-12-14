@@ -26,7 +26,7 @@ async fn test_uipi_elevation_barrier_refusal() {
     // Window 0x7777 belongs to an elevated High integrity process (0x3000)
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x7777,
-        pid: 999,
+        pid: crate::safe_mock_pid(999),
         title: "Administrator Taskmgr".into(),
         class_name: "TaskManagerWindow".into(),
         process_name: Some("taskmgr.exe".into()),

@@ -2,45 +2,26 @@
 <html lang="vi">
   <head>
     <meta charset="utf-8" />
-    <title>LIVA — Chuẩn bị lần đầu</title>
+    <title>Lyra — Chuẩn bị lần đầu</title>
     <!--
       Trang tĩnh, cố ý KHÔNG phải component Vue.
 
-      Nó chạy ở đúng lúc LIVA còn thiếu model, nên nó phải là thứ ít phụ thuộc
-      nhất có thể: không router, không store, không build step riêng. File trong
-      `public/` được Vite chép nguyên xi vào `dist/`, nên nó cũng không nằm trong
-      đường đi của vue-tsc/eslint — thêm một màn hình thiết lập không kéo theo
+      Nó chạy ở đúng lúc Lyra còn thiếu mô hình AI, nên nó phải là thứ ít phụ
+      thuộc nhất có thể: không router, không store, không build step riêng. File
+      trong `public/` được Vite chép nguyên xi vào `dist/`, nên không kéo theo
       rủi ro cho phần còn lại của UI.
 
       Mọi việc thật đều nằm ở lõi Rust (`setup:status` / `setup:fetch`); ở đây
       chỉ có phần hiển thị.
     -->
     <link rel="stylesheet" href="./setup.css" />
-    <style>
-      .profiles { display: flex; flex-direction: column; gap: 8px; margin: 0 0 16px; }
-      .profile-opt {
-        display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
-        border-radius: 8px; background: #1b1e23; border: 1px solid #2b3038; cursor: pointer;
-      }
-      .profile-opt:has(input:checked) { border-color: #4a9eff; background: #1a2433; }
-      .profile-opt input { margin-top: 3px; }
-      .profile-meta { display: flex; flex-direction: column; gap: 2px; flex: 1; }
-      .profile-title { font-weight: 600; color: #e6e8ea; }
-      .profile-size { color: #9aa0a6; font-size: 12.5px; }
-      .canhbao-dia {
-        margin: 10px 0 0; padding: 9px 12px; border-radius: 7px;
-        background: rgba(224, 86, 63, 0.14); border: 1px solid rgba(224, 86, 63, 0.45);
-        color: #ff9f90; font-size: 13px;
-      }
-      button.huy { background: #6b2626; color: #ffdede; }
-    </style>
   </head>
   <body>
-    <h1>Chuẩn bị LIVA</h1>
+    <h1>Chuẩn bị Lyra</h1>
     <p class="sub" id="mota">Đang kiểm tra…</p>
 
-    <fieldset class="profiles" id="profile-fieldset" style="border: 0; padding: 0;">
-      <legend class="trangthai" style="margin-bottom: 6px;">Chọn gói mô hình (dung lượng lấy từ manifest):</legend>
+    <fieldset class="profiles" id="profile-fieldset">
+      <legend class="trangthai profiles-legend">Chọn gói mô hình AI:</legend>
       <div id="profile-list"></div>
     </fieldset>
 
@@ -51,22 +32,27 @@
     <div id="khoitai" hidden>
       <progress id="thanh" max="100" value="0"></progress>
       <div class="trangthai" id="tiendo"></div>
+      <div class="trangthai tiendo-tocdo" id="tiendo-tocdo" hidden></div>
     </div>
 
     <div class="hang">
-      <button id="tai" disabled>Tải model</button>
+      <button id="tai" disabled>Tải mô hình</button>
       <button id="huy" class="huy" hidden>Huỷ tải</button>
+      <button id="chon-thu-muc" class="phu" type="button">Chọn thư mục model có sẵn…</button>
       <button id="bo" class="phu">Bỏ qua, dùng luôn</button>
       <span class="trangthai" id="ghichu"></span>
     </div>
 
+    <div id="thongbao-thumuc" class="thongbao-thumuc" role="status" hidden></div>
+
     <details>
-      <summary>Model được lưu ở đâu?</summary>
+      <summary>Mô hình được lưu ở đâu?</summary>
       <pre id="duongdan">…</pre>
       <p class="trangthai">
-        Các thư mục này nằm ngoài thư mục cài, nên chúng KHÔNG mất khi bạn gỡ
-        hoặc nâng cấp LIVA. Muốn để sang ổ khác thì đặt biến môi trường
-        <code>LIVA_HOME</code> trước khi mở LIVA.
+        Các thư mục này nằm ngoài thư mục cài đặt, nên dữ liệu KHÔNG bị mất khi
+        bạn gỡ hoặc nâng cấp Lyra. Nếu máy bạn đã có sẵn mô hình ở ổ đĩa khác,
+        hãy bấm &ldquo;Chọn thư mục model có sẵn…&rdquo; ở trên hoặc chỉnh trong
+        Cài đặt → Mô hình AI.
       </p>
     </details>
 

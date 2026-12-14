@@ -1,12 +1,14 @@
 //! Sổ báo cáo riêng của Lyra (`lyra_reports`): các hàm CSDL thuần.
 //!
-//! Lớp này KHÔNG biết mã hoá hay đẩy tin: `body` vào đây đã là bản mã (chuỗi
-//! `EncryptionEngine::encrypt`, lưu dạng BLOB), và việc xét đẩy do
-//! `crate::reports` làm.
+//! Lớp này KHÔNG biết mã hoá hay đẩy tin: cả `title` (chuỗi `v2:` từ `K244`,
+//! hoặc bản rõ ở dòng cũ trước `K244`) lẫn `body` (`EncryptionEngine::encrypt`,
+//! lưu dạng BLOB) vào đây đều đã được `crate::reports` xử lý, và việc xét đẩy
+//! cũng do `crate::reports` làm.
 
 use rusqlite::{Connection, params};
 
-/// Một dòng của sổ. `body` còn là bản mã (byte UTF-8 của chuỗi mã hoá).
+/// Một dòng của sổ. `title` là bản mã `v2:` (hoặc bản rõ ở dòng cũ) và `body`
+/// còn là bản mã (byte UTF-8 của chuỗi mã hoá).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportRow {
     pub id: i64,

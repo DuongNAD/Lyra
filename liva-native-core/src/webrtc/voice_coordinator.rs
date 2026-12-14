@@ -301,6 +301,31 @@ impl VoiceCoordinator {
         });
     }
 
+    /// Cập nhật nóng ngưỡng tin cậy của classifier đánh thức trên `WakeGate` đang chạy (K88 / N61).
+    pub fn set_wake_threshold(&self, threshold: f32) -> Result<f32, String> {
+        let mut gate = self
+            .wake_gate
+            .lock()
+            .map_err(|_| "WakeGate lock poisoned".to_string())?;
+        gate.set_model_threshold(threshold)
+    }
+
+    /// Ảnh chụp trạng thái thực tế của `WakeGate` (chế độ, có dùng ONNX classifier không, ngưỡng hiện tại).
+    pub fn wake_status_snapshot(&self) -> serde_json::Value {
+        match self.wake_gate.lock() {
+            Ok(gate) => serde_json::json!({
+                "wakeMode": gate.mode_str(),
+                "wakeUsesModel": gate.uses_model(),
+                "wakeModelThreshold": gate.model_threshold(),
+            }),
+            Err(_) => serde_json::json!({
+                "wakeMode": crate::wake::configured_wake_mode_str(),
+                "wakeUsesModel": false,
+                "wakeModelThreshold": crate::wake::configured_wake_threshold().0,
+            }),
+        }
+    }
+
     /// Helper to dispatch event to subscriber.
     fn emit_event(&self, event: VoiceIpcEvent) {
         if let Ok(guard) = self.event_sink.read() {
@@ -318,10 +343,12 @@ impl VoiceCoordinator {
 
         let voice_session_capture = self.voice_session.clone();
         let samples_vec = samples;
-        let (events, cleaned_samples) =
+        let mic_output =
             tokio::task::spawn_blocking(move || voice_session_capture.process_mic(samples_vec))
                 .await
                 .map_err(|e| format!("Audio pipeline task panicked: {e}"))??;
+        let events = mic_output.events;
+        let cleaned_samples = mic_output.speech_samples;
 
         if let Ok(mut gate) = self.wake_gate.lock() {
             if let Some((name, score)) = gate.check_streaming(&cleaned_samples) {
@@ -451,6 +478,7 @@ impl VoiceCoordinator {
                         turn_guard.note_turn_incomplete(incomplete);
                     }
 
+                    let cutoff_threshold = crate::webrtc::turn_taking::immediate_cutoff_threshold();
                     let inference_duration_ms = probe_start.elapsed().as_secs_f64() * 1000.0;
                     let silence_duration_ms = (consecutive_silence_frames as u64) * 32;
                     let t_gate_ms = (silence_duration_ms as f64) + inference_duration_ms;
@@ -463,9 +491,10 @@ impl VoiceCoordinator {
                             },
                         )) => {
                             info!(
-                                "[smart-turn:adaptive] early cutoff at frame {} (p={:.3} > 0.92, silence: ~{}ms, T_gate: {:.2}ms, SLA: {})",
+                                "[smart-turn:adaptive] early cutoff at frame {} (p={:.3} > {:.2}, silence: ~{}ms, T_gate: {:.2}ms, SLA: {})",
                                 consecutive_silence_frames,
                                 probability,
+                                cutoff_threshold,
                                 silence_duration_ms,
                                 t_gate_ms,
                                 if sla_met { "PASS" } else { "EXCEEDED" }
@@ -473,15 +502,16 @@ impl VoiceCoordinator {
 
                             self.emit_event(VoiceIpcEvent::TextEvent {
                                 event: "voice:turn_arbitration".to_string(),
-                                payload: serde_json::json!({
-                                    "stage": "stage_1_fast",
-                                    "confidence_score": probability,
-                                    "silence_duration_ms": silence_duration_ms,
-                                    "inference_duration_ms": inference_duration_ms,
-                                    "t_gate_ms": t_gate_ms,
-                                    "sla_met": sla_met,
-                                    "is_turn_complete": true
-                                }),
+                                payload: build_turn_arbitration_payload(
+                                    "stage_1_fast",
+                                    probability,
+                                    cutoff_threshold,
+                                    silence_duration_ms,
+                                    inference_duration_ms,
+                                    t_gate_ms,
+                                    sla_met,
+                                    true,
+                                ),
                             });
 
                             let speech_audio = {
@@ -547,20 +577,21 @@ impl VoiceCoordinator {
                             },
                         )) => {
                             info!(
-                                "[smart-turn:adaptive] model says hesitation at frame {} (p={:.3}); only logged, turn still ends when VAD counts 14 frames",
-                                consecutive_silence_frames, probability
+                                "[smart-turn:adaptive] model says hesitation at frame {} (p={:.3} <= {:.2}); only logged, turn still ends when VAD counts 14 frames",
+                                consecutive_silence_frames, probability, cutoff_threshold
                             );
                             self.emit_event(VoiceIpcEvent::TextEvent {
                                 event: "voice:turn_arbitration".to_string(),
-                                payload: serde_json::json!({
-                                    "stage": "stage_2_hold",
-                                    "confidence_score": probability,
-                                    "silence_duration_ms": silence_duration_ms,
-                                    "inference_duration_ms": inference_duration_ms,
-                                    "t_gate_ms": t_gate_ms,
-                                    "sla_met": sla_met,
-                                    "is_turn_complete": false
-                                }),
+                                payload: build_turn_arbitration_payload(
+                                    "stage_2_hold",
+                                    probability,
+                                    cutoff_threshold,
+                                    silence_duration_ms,
+                                    inference_duration_ms,
+                                    t_gate_ms,
+                                    sla_met,
+                                    false,
+                                ),
                             });
                         }
                         Some(Ok(
@@ -569,20 +600,21 @@ impl VoiceCoordinator {
                             },
                         )) => {
                             info!(
-                                "[smart-turn:adaptive] model says incomplete utterance (p={:.3} < 0.50); only logged, turn still ends when VAD counts 14 frames",
-                                probability
+                                "[smart-turn:adaptive] model says incomplete utterance (p={:.3} < 0.50, cutoff={:.2}); only logged, turn still ends when VAD counts 14 frames",
+                                probability, cutoff_threshold
                             );
                             self.emit_event(VoiceIpcEvent::TextEvent {
                                 event: "voice:turn_arbitration".to_string(),
-                                payload: serde_json::json!({
-                                    "stage": "stage_2_hold",
-                                    "confidence_score": probability,
-                                    "silence_duration_ms": silence_duration_ms,
-                                    "inference_duration_ms": inference_duration_ms,
-                                    "t_gate_ms": t_gate_ms,
-                                    "sla_met": sla_met,
-                                    "is_turn_complete": false
-                                }),
+                                payload: build_turn_arbitration_payload(
+                                    "stage_2_hold",
+                                    probability,
+                                    cutoff_threshold,
+                                    silence_duration_ms,
+                                    inference_duration_ms,
+                                    t_gate_ms,
+                                    sla_met,
+                                    false,
+                                ),
                             });
                         }
                         _ => {}
@@ -869,6 +901,16 @@ impl VoiceCoordinator {
         self.voice_session.has_aec()
     }
 
+    /// Inspect whether GTCRN denoiser is enabled on this coordinator's session.
+    pub fn has_denoiser(&self) -> bool {
+        self.voice_session.has_denoiser()
+    }
+
+    /// Inspect whether GTCRN denoiser runs in VAD-only mode on this coordinator's session.
+    pub fn is_denoise_vad_only(&self) -> bool {
+        self.voice_session.is_denoise_vad_only()
+    }
+
     /// Reset DSP states across session.
     pub fn reset_dsp(&self) -> Result<(), String> {
         self.pipeline_handle.reset_dsp()
@@ -1048,6 +1090,29 @@ fn spawn_event_forwarder(
                 }
             }
         }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_turn_arbitration_payload(
+    stage: &str,
+    probability: f32,
+    cutoff_threshold: f32,
+    silence_duration_ms: u64,
+    inference_duration_ms: f64,
+    t_gate_ms: f64,
+    sla_met: bool,
+    is_turn_complete: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "stage": stage,
+        "confidence_score": probability,
+        "cutoff_threshold": cutoff_threshold,
+        "silence_duration_ms": silence_duration_ms,
+        "inference_duration_ms": inference_duration_ms,
+        "t_gate_ms": t_gate_ms,
+        "sla_met": sla_met,
+        "is_turn_complete": is_turn_complete
     })
 }
 
@@ -1342,5 +1407,81 @@ mod tests {
                 "{mode:?} phải giữ short-circuit không chạy STT khi classifier đã khớp"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn k88_doi_nong_nguong_wake_tac_dong_ngay_len_probe() {
+        let gate = Arc::new(Mutex::new(crate::wake::WakeGate::for_mode_for_test(
+            crate::wake::WakeMode::TrainedModel,
+            0.60,
+        )));
+
+        // Cùng điểm 0.70: ở ngưỡng 0.60 -> khớp classifier
+        let r1 = VoiceCoordinator::evaluate_wake_probe_with(
+            &gate,
+            |_| {},
+            1,
+            vec![0.01f32; 16_000],
+            |_g, _a| Some(("wake_fake".to_string(), 0.70)),
+            |_a| async { None },
+        )
+        .await
+        .expect("probe 1");
+        assert!(r1.matched, "0.70 > 0.60 phải matched=true");
+        assert_eq!(r1.tier, "classifier");
+
+        // Đổi nóng ngưỡng lên 0.80 (không khởi tạo lại VoiceCoordinator) -> 0.70 bị từ chối
+        gate.lock()
+            .unwrap()
+            .set_model_threshold(0.80)
+            .expect("đổi ngưỡng nóng lên 0.80");
+        let r2 = VoiceCoordinator::evaluate_wake_probe_with(
+            &gate,
+            |_| {},
+            2,
+            vec![0.01f32; 16_000],
+            |_g, _a| Some(("wake_fake".to_string(), 0.70)),
+            |_a| async { None },
+        )
+        .await
+        .expect("probe 2");
+        assert!(!r2.matched, "0.70 <= 0.80 phải matched=false");
+    }
+
+    #[test]
+    fn k177_turn_arbitration_payload_includes_cutoff_threshold() {
+        let payload = build_turn_arbitration_payload(
+            "stage_1_fast",
+            0.86,
+            0.85,
+            192,
+            12.5,
+            204.5,
+            true,
+            true,
+        );
+        assert_eq!(payload["stage"], "stage_1_fast");
+        let cutoff = payload["cutoff_threshold"]
+            .as_f64()
+            .expect("cutoff_threshold must be a number");
+        assert!((cutoff - 0.85).abs() < 1e-6);
+        assert_eq!(payload["is_turn_complete"], true);
+
+        let hold = build_turn_arbitration_payload(
+            "stage_2_hold",
+            0.84,
+            0.85,
+            192,
+            12.5,
+            204.5,
+            true,
+            false,
+        );
+        assert_eq!(hold["stage"], "stage_2_hold");
+        let hold_cutoff = hold["cutoff_threshold"]
+            .as_f64()
+            .expect("cutoff_threshold must be a number");
+        assert!((hold_cutoff - 0.85).abs() < 1e-6);
+        assert_eq!(hold["is_turn_complete"], false);
     }
 }

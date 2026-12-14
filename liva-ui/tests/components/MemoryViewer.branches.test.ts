@@ -147,30 +147,37 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
     expect(wrapper.findAll(".fact-category")[1].text()).toBe("Chung");
 
     // Gọi delete trên ký ức khoá: nút bị disabled trên DOM, và kể cả khi gỡ thuộc tính disabled
-    // để kích thẳng handler deleteFact() thì chốt ở MemoryViewer.vue vẫn chặn confirm & sendMsg
+    // để kích thẳng handler deleteFact() thì chốt ở MemoryViewer.vue vẫn chặn xác nhận 2 bước & sendMsg
     const deleteBtns = wrapper.findAll(".btn-delete");
     expect(deleteBtns[2].attributes("disabled")).toBeDefined();
     deleteBtns[2].element.removeAttribute("disabled");
     await deleteBtns[2].trigger("click");
     expect(confirmSpy).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="delete-fact-confirm-box"]').exists()).toBe(false);
     expect(sendMsgMock).not.toHaveBeenCalledWith("delete_memory_fact", expect.anything());
 
-    // Huỷ xác nhận xoá ký ức mở -> không gửi delete_memory_fact
-    confirmSpy.mockReturnValueOnce(false);
+    // Xoá 2 bước (không dùng window.confirm): bước 1 mở hộp xác nhận VI, bấm Huỷ -> không gửi IPC
     await deleteBtns[0].trigger("click");
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(confirmSpy.mock.calls[0][0]).toContain("Bạn có chắc chắn");
+    await nextTick();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="delete-fact-confirm-box"]').text()).toContain("Xác nhận xoá");
+    await wrapper.get('[data-testid="btn-cancel-delete-fact"]').trigger("click");
+    await nextTick();
+    expect(wrapper.find('[data-testid="delete-fact-confirm-box"]').exists()).toBe(false);
     expect(sendMsgMock).not.toHaveBeenCalledWith("delete_memory_fact", expect.anything());
 
-    // Chuyển EN + xác nhận xoá -> gửi delete_memory_fact đúng key
+    // Chuyển EN + xác nhận xoá 2 bước -> gửi delete_memory_fact đúng key, không gọi window.confirm
     currentLangRef.value = "en-US";
     await nextTick();
     expect(wrapper.get(".locked-banner").text()).toContain("1 memories can't be decrypted");
     expect(wrapper.findAll(".fact-category")[1].text()).toBe("General");
 
-    confirmSpy.mockReturnValueOnce(true);
     await wrapper.findAll(".btn-delete")[0].trigger("click");
-    expect(confirmSpy.mock.calls[1][0]).toContain("Are you sure");
+    await nextTick();
+    expect(wrapper.get('[data-testid="delete-fact-confirm-box"]').text()).toContain("Confirm deleting");
+    await wrapper.get('[data-testid="btn-confirm-delete-fact"]').trigger("click");
+    await flushPromises();
+    expect(confirmSpy).not.toHaveBeenCalled();
     expect(sendMsgMock).toHaveBeenCalledWith("delete_memory_fact", { key: "user_city" });
 
     // Lọc theo từ khoá khớp category / value và khớp rỗng
@@ -236,9 +243,9 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
     const { wrapper } = mountInKeepAlive();
     await nextTick();
 
-    // Tab L0: hiện 2 tin, lọc theo role/content, rồi lọc rỗng (VI + EN)
+    // Tab L0: hiện 2 tin, lọc theo role/content, rồi lọc rỗng (VI + EN) (index 1 sau tab Lịch sử)
     const tabBtns = wrapper.findAll(".tab-btn");
-    await tabBtns[0].trigger("click"); // l0
+    await tabBtns[1].trigger("click"); // l0
     expect(wrapper.findAll(".l0-message-card")).toHaveLength(2);
     expect(wrapper.findAll(".msg-role-badge")[1].text()).toBe("SYSTEM");
     expect(wrapper.findAll(".msg-time")[1].text()).toBe("—");
@@ -252,7 +259,7 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
 
     // Tab L0.5: kiểm đủ 3 trạng thái size (<1024 B, >=1024 KB, và rỗng "--" chưa nối dây VI/EN)
     currentLangRef.value = "vi-VN";
-    await tabBtns[1].trigger("click"); // l0_5
+    await tabBtns[2].trigger("click"); // l0_5
     expect(wrapper.get(".markdown-code").text()).toBe("short");
     expect(wrapper.text()).toContain("5 B");
 
@@ -269,7 +276,7 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
 
     // Tab Events: hiện cả event có phi/psi lẫn event trống phi/psi, lọc theo intent & lọc rỗng
     currentLangRef.value = "vi-VN";
-    await tabBtns[3].trigger("click"); // events
+    await tabBtns[4].trigger("click"); // events
     expect(wrapper.findAll(".timeline-item")).toHaveLength(2);
     expect(wrapper.text()).toContain("Họp sáng mai");
     expect(wrapper.text()).toContain("Không có dữ liệu sự kiện cụ thể");
@@ -283,8 +290,8 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
     await wrapper.get(".search-input").setValue("");
     expect(wrapper.text()).toContain("No core facts extracted");
 
-    // Tab Vectors: hiện 1 vector, lọc theo domain/content, lọc rỗng VI/EN (index 2: l0, l0_5, vectors, events, facts)
-    await tabBtns[2].trigger("click"); // vectors
+    // Tab Vectors: hiện 1 vector, lọc theo domain/content, lọc rỗng VI/EN (index 3: history, l0, l0_5, vectors, events, facts)
+    await tabBtns[3].trigger("click"); // vectors
     expect(wrapper.findAll(".vector-card")).toHaveLength(1);
     await wrapper.get(".search-input").setValue("sqlite");
     expect(wrapper.findAll(".vector-card")).toHaveLength(1);

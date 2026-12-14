@@ -277,6 +277,7 @@ async function mountTauriWidget() {
     isCollapsed: boolean;
     isThinking: boolean;
     engineMode: string;
+    activeModelConfig: { filename?: string; type?: string; format?: string } | null;
     pendingDraft: { draft_id: string } | null;
     draftBusy: boolean;
     messages: { role: string; text: string; thinking?: string }[];
@@ -410,17 +411,25 @@ describe('WidgetApp.vue trong Tauri (không MockWebSocket)', () => {
     );
   });
 
-  it('lõi trả lỗi: lỗi hiện trong bong bóng thay vì bị nuốt', async () => {
+  it('lõi trả lỗi: lỗi No model loaded đổi sang tiếng Việt kèm nút open_setup thay vì bị nuốt', async () => {
     const { w, vm } = await mountTauriWidget();
     const call = await typeAndSend(w, 'Có ai không?');
 
     // `handle_chat_completion_scoped` không gửi mảnh `done` khi lỗi; `invoke` bị từ chối bằng chuỗi.
     call.reject('No model loaded');
 
-    await vi.waitFor(() => expect(lastAssistantBubble(w)).toContain('No model loaded'));
-    expect(lastAssistantBubble(w)).toContain('⚠️');
+    await vi.waitFor(() => expect(lastAssistantBubble(w)).toContain('wg_no_model_loaded'));
+    expect(lastAssistantBubble(w)).not.toContain('No model loaded');
     expect(vm.isThinking).toBe(false);
     expect(tauri.unlisteners.get(`ipc-stream:${call.reqId}`)).toHaveBeenCalledTimes(1);
+
+    // K35 (BL-19): nút mở màn tải model gọi `open_setup` (nếu bị từ chối quyền ở widget thì lùi về `open_dashboard`)
+    const setupBtn = w.get('[data-testid="open-setup-btn"]');
+    expect(setupBtn.text()).toContain('wg_open_setup_btn');
+    await setupBtn.trigger('click');
+    await vi.waitFor(() =>
+      expect(tauri.invoke.mock.calls.some((c) => c[0] === 'open_setup')).toBe(true),
+    );
   });
 
   it('kết quả lệnh khác tới đúng nhánh của widget: cấu hình avatar và thẻ xác nhận gửi tin', async () => {
@@ -457,6 +466,32 @@ describe('WidgetApp.vue trong Tauri (không MockWebSocket)', () => {
     await vi.waitFor(() => expect(vm.pendingDraft).toBeNull());
     expect(vm.draftBusy).toBe(false);
     expect(lastAssistantBubble(w)).toContain('Đã gửi cho Minh qua telegram');
+  });
+
+  it('K186: get_config mặc định từ lõi Rust (vrmModel rỗng, live2dModel=pio) không đẩy models/live2d/pio/index.json vào VRMEngine 3D', async () => {
+    ipcResults.get_config = {
+      avatar: {
+        engineMode: 'auto',
+        live2dModel: 'models/live2d/pio/index.json',
+        vrmModel: '',
+        activeModel: '',
+        activeType: '2d',
+        activeFormat: 'json',
+      },
+      ui: {
+        widgetPosition: 'bottom-right',
+        dashboardTheme: 'dark',
+        avatarMode: 'auto',
+      },
+    };
+
+    const { vm } = await mountTauriWidget();
+    await vi.waitFor(() => expect(nativeCommands()).toContain('get_config'));
+    await nextTick();
+
+    expect(vm.engineMode).toBe('3D');
+    expect(vm.activeModelConfig?.filename).toBe('models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
+    expect(vm.activeModelConfig?.filename).not.toContain('live2d');
   });
 
   it('lệnh thất bại thành sự kiện <lệnh>_error, không khoá nút gửi', async () => {

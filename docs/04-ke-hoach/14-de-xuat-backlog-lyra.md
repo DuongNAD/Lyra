@@ -2,6 +2,7 @@
 title: "Đề xuất backlog Lyra (06/12/2026): Mốc 4–6 và ánh xạ N37–N81"
 updated: 2026-12-06
 commit: 9310d97b
+stale-ok: 6bdc937b
 status: living
 covers:
   - data/models-manifest.json
@@ -29,7 +30,7 @@ Ba lần rà ngày 06/12/2026 trên `origin/main` `9310d97b`. Đường dẫn tr
 - **C. Dự án ngoài:** AIRI, Open-LLM-VTuber, Amica, OVOS, Home Assistant Voice, Pipecat/LiveKit, Kyutai, Copilot/ChatGPT/Replika/Character.AI. Cỡ `S/M/L` là ước lượng, chưa đo.
 
 **Đã bỏ sau khi kiểm trực tiếp trên mã (`9310d97b`):**
-- **"Bong bóng ý nghĩ" (lần rà C):** giao diện đã hiện phần `<think>` qua `<CoTAccordion v-if="msg.thinking">` (`liva-ui/src/App.vue:209`, `liva-ui/src/WidgetApp.vue:1473`) và nhận sự kiện `ai_thinking_start` (`liva-ui/src/composables/useWidgetTransport.ts#useWidgetTransport`, `liva-ui/src/WidgetApp.vue:558`).
+- **"Bong bóng ý nghĩ" (lần rà C):** giao diện đã hiện phần `<think>` qua `<CoTAccordion v-if="msg.thinking">` (`liva-ui/src/App.vue:209`, `liva-ui/src/WidgetApp.vue:1473`) và nhận sự kiện `ai_thinking_start` (`liva-ui/src/composables/useWidgetTransport.ts#useWidgetTransport`, `liva-ui/src/WidgetApp.vue#handleGatewayMessage`).
 - **"Gọi `WindowsProcessGuard`" (tách riêng):** `liva-native-core/src/llm/sidecar.rs#WindowsProcessGuard::assign_process` chưa có call-site nào và hiện chưa có tiến trình phụ nào được spawn; việc này gộp vào `BL-46`.
 
 ### 1.1 Đính chính bằng chứng khi kiểm trên `main` (`9310d97b`)

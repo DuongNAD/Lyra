@@ -4,7 +4,32 @@
  * [v25] Multi-voice profile support with Edge-TTS voice switching
  */
 import { computed, onActivated, onMounted, onUnmounted, ref, watch } from "vue";
-import { useGateway } from "../../composables/useGateway";
+import { useGateway, type VoiceAudioSettingsSnapshot } from "../../composables/useGateway";
+import { useI18n } from "../../composables/useI18n";
+import {
+  attachVoiceAudioSettingsSync,
+  clampTtsSpeed,
+  clampTtsVolume,
+  clampWakeSpeechFloor,
+  DEFAULT_TTS_SPEED,
+  DEFAULT_TTS_VOLUME,
+  DEFAULT_WAKE_SPEECH_FLOOR,
+  listAudioInputDevices,
+  MAX_TTS_SPEED,
+  MAX_WAKE_SPEECH_FLOOR,
+  MIN_TTS_SPEED,
+  MIN_WAKE_SPEECH_FLOOR,
+  normalizeInputDeviceId,
+  readStoredInputDeviceId,
+  readStoredTtsSpeed,
+  readStoredTtsVolume,
+  readStoredWakeSpeechFloor,
+  writeStoredInputDeviceId,
+  writeStoredTtsSpeed,
+  writeStoredTtsVolume,
+  writeStoredWakeSpeechFloor,
+  type AudioInputDeviceOption,
+} from "../../composables/useVoiceAudioSettings";
 import { useVieneuClone, type VieNeuVoiceEntry } from "./voice/useVieneuClone";
 import {
   concatFloat32Chunks,
@@ -27,6 +52,7 @@ interface ProfileLike {
 }
 
 const gateway = useGateway();
+const { t } = useI18n();
 const clone = useVieneuClone();
 const activeProfile = ref("vi-VN-HoaiMyNeural");
 const provider = ref("hybrid");
@@ -59,8 +85,6 @@ const vieneuBusy = computed(
   () => clone.loadingList.value || clone.switching.value || clone.enrolling.value || Boolean(clone.deletingName.value),
 );
 
-const CAU_NGHE_THU = "Xin chào, mình là Lyra. Đây là giọng bạn vừa chọn.";
-
 const refreshVieneu = async () => {
   gateway.sendMsg("voice:list_vieneu_voices");
   await clone.refreshVoices();
@@ -77,12 +101,194 @@ const batTatVieneu = async (on: boolean) => {
   await clone.setEnabled(on);
 };
 
-const ngheThu = async () => {
-  gateway.sendMsg("voice:tts_speak", { text: CAU_NGHE_THU, flush: true });
-  await clone.previewVoice(CAU_NGHE_THU);
+// ── Cài đặt Thiết bị âm thanh & Thoại (K88 / N61 phần 2) ──────────────────
+const MIN_WAKE_MODEL_THRESHOLD = 0.3;
+const MAX_WAKE_MODEL_THRESHOLD = 0.95;
+const DEFAULT_WAKE_MODEL_THRESHOLD = 0.58;
+
+const audioInputDevices = ref<AudioInputDeviceOption[]>([
+  { deviceId: "", label: t("vm_mic_default"), isDefault: true },
+]);
+const selectedInputDeviceId = ref<string>(readStoredInputDeviceId());
+const wakeSpeechFloor = ref<number>(readStoredWakeSpeechFloor());
+const wakeModelThreshold = ref<number>(DEFAULT_WAKE_MODEL_THRESHOLD);
+const wakeMode = ref<string>("asr_prefix");
+const wakeUsesModel = ref<boolean>(false);
+const ttsSpeed = ref<number>(readStoredTtsSpeed());
+const ttsVolume = ref<number>(readStoredTtsVolume());
+const envLocked = ref({
+  speechRate: false,
+  volume: false,
+  wakeModelThreshold: false,
+});
+const audioSettingsError = ref<string>("");
+const audioSettingsBusy = ref<boolean>(false);
+
+const ttsVolumePercent = computed(() => Math.round(clampTtsVolume(ttsVolume.value) * 100));
+
+const clampWakeModel = (raw: number): number => {
+  if (!Number.isFinite(raw)) return DEFAULT_WAKE_MODEL_THRESHOLD;
+  return Math.min(MAX_WAKE_MODEL_THRESHOLD, Math.max(MIN_WAKE_MODEL_THRESHOLD, raw));
 };
 
-const nhanGioiTinh = (gender: string) => (gender === "female" ? "Nữ" : gender === "male" ? "Nam" : "—");
+const showToast = (msg: string) => {
+  statusMessage.value = msg;
+  setTimeout(() => {
+    if (statusMessage.value === msg) {
+      statusMessage.value = "";
+    }
+  }, 3000);
+};
+
+const applyVoiceAudioSnapshot = (snap: Partial<VoiceAudioSettingsSnapshot> | null | undefined) => {
+  if (!snap || typeof snap !== "object") return;
+  if (typeof snap.speechRate === "number" && Number.isFinite(snap.speechRate)) {
+    ttsSpeed.value = writeStoredTtsSpeed(snap.speechRate);
+  }
+  if (typeof snap.volume === "number" && Number.isFinite(snap.volume)) {
+    ttsVolume.value = writeStoredTtsVolume(snap.volume);
+  }
+  if (typeof snap.wakeSpeechFloor === "number" && Number.isFinite(snap.wakeSpeechFloor)) {
+    wakeSpeechFloor.value = writeStoredWakeSpeechFloor(snap.wakeSpeechFloor);
+  }
+  if (typeof snap.wakeModelThreshold === "number" && Number.isFinite(snap.wakeModelThreshold)) {
+    wakeModelThreshold.value = clampWakeModel(snap.wakeModelThreshold);
+  }
+  if (typeof snap.inputDeviceId === "string") {
+    selectedInputDeviceId.value = writeStoredInputDeviceId(snap.inputDeviceId);
+  }
+  if (typeof snap.wakeMode === "string" && snap.wakeMode.trim()) {
+    wakeMode.value = snap.wakeMode;
+  }
+  if (typeof snap.wakeUsesModel === "boolean") {
+    wakeUsesModel.value = snap.wakeUsesModel;
+  }
+  if (snap.envLocked && typeof snap.envLocked === "object") {
+    envLocked.value = {
+      speechRate: Boolean(snap.envLocked.speechRate),
+      volume: Boolean(snap.envLocked.volume),
+      wakeModelThreshold: Boolean(snap.envLocked.wakeModelThreshold),
+    };
+  }
+};
+
+const refreshAudioInputDevices = async () => {
+  audioInputDevices.value = await listAudioInputDevices(
+    t("vm_mic_default"),
+    t("vm_mic_fallback_prefix"),
+  );
+};
+
+const loadVoiceAudioSettings = async () => {
+  if (typeof gateway.sendMsgAsync === "function") {
+    try {
+      const res = await gateway.sendMsgAsync("voice:get_settings", {});
+      applyVoiceAudioSnapshot(res as Partial<VoiceAudioSettingsSnapshot>);
+    } catch {
+      // Môi trường web/mock chưa có lệnh lõi -> giữ nguyên giá trị localStorage an toàn.
+    }
+  } else {
+    gateway.sendMsg?.("voice:get_settings");
+  }
+};
+
+const persistVoiceAudioSettings = async (patch: Record<string, unknown>) => {
+  audioSettingsError.value = "";
+  audioSettingsBusy.value = true;
+  try {
+    if (typeof gateway.sendMsgAsync === "function") {
+      const res = await gateway.sendMsgAsync("voice:set_settings", patch);
+      applyVoiceAudioSnapshot(res as Partial<VoiceAudioSettingsSnapshot>);
+    } else {
+      gateway.sendMsg?.("voice:set_settings", patch);
+    }
+    showToast(t("vm_audio_saved_toast"));
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    audioSettingsError.value = t("vm_audio_save_error", { error: detail });
+  } finally {
+    audioSettingsBusy.value = false;
+  }
+};
+
+const onSelectInputDevice = async (deviceId: string) => {
+  const normalized = writeStoredInputDeviceId(deviceId);
+  selectedInputDeviceId.value = normalized;
+  await persistVoiceAudioSettings({ inputDeviceId: normalized });
+};
+
+const onChangeWakeSpeechFloor = async (floor: number) => {
+  const clamped = Number(clampWakeSpeechFloor(floor).toFixed(3));
+  wakeSpeechFloor.value = writeStoredWakeSpeechFloor(clamped);
+  await persistVoiceAudioSettings({ wakeSpeechFloor: clamped });
+};
+
+const onChangeWakeModelThreshold = async (threshold: number) => {
+  if (!wakeUsesModel.value || envLocked.value.wakeModelThreshold) return;
+  const clamped = Number(clampWakeModel(threshold).toFixed(2));
+  wakeModelThreshold.value = clamped;
+  await persistVoiceAudioSettings({ wakeModelThreshold: clamped });
+};
+
+const onChangeTtsSpeed = async (speed: number) => {
+  if (envLocked.value.speechRate) return;
+  const clamped = Number(clampTtsSpeed(speed).toFixed(2));
+  ttsSpeed.value = writeStoredTtsSpeed(clamped);
+  await persistVoiceAudioSettings({ speechRate: clamped });
+};
+
+const onChangeTtsVolumePercent = async (percent: number) => {
+  if (envLocked.value.volume) return;
+  const normalized = Number(clampTtsVolume(percent / 100).toFixed(2));
+  ttsVolume.value = writeStoredTtsVolume(normalized);
+  await persistVoiceAudioSettings({ volume: normalized });
+};
+
+const resetAudioSettingsDefaults = async () => {
+  const patch: Record<string, unknown> = {
+    inputDeviceId: "",
+    wakeSpeechFloor: DEFAULT_WAKE_SPEECH_FLOOR,
+  };
+  selectedInputDeviceId.value = writeStoredInputDeviceId("");
+  wakeSpeechFloor.value = writeStoredWakeSpeechFloor(DEFAULT_WAKE_SPEECH_FLOOR);
+  if (!envLocked.value.speechRate) {
+    ttsSpeed.value = writeStoredTtsSpeed(DEFAULT_TTS_SPEED);
+    patch.speechRate = DEFAULT_TTS_SPEED;
+  }
+  if (!envLocked.value.volume) {
+    ttsVolume.value = writeStoredTtsVolume(DEFAULT_TTS_VOLUME);
+    patch.volume = DEFAULT_TTS_VOLUME;
+  }
+  if (wakeUsesModel.value && !envLocked.value.wakeModelThreshold) {
+    wakeModelThreshold.value = DEFAULT_WAKE_MODEL_THRESHOLD;
+    patch.wakeModelThreshold = DEFAULT_WAKE_MODEL_THRESHOLD;
+  }
+  await persistVoiceAudioSettings(patch);
+};
+
+const previewAudioSettings = () => {
+  const sampleText = t("vm_preview_sentence");
+  gateway.sendMsg("voice:tts_speak", {
+    text: sampleText,
+    flush: true,
+    speed: ttsSpeed.value,
+    volume: ttsVolume.value,
+  });
+};
+
+const ngheThu = async () => {
+  const sampleText = t("vm_preview_sentence");
+  gateway.sendMsg("voice:tts_speak", {
+    text: sampleText,
+    flush: true,
+    speed: ttsSpeed.value,
+    volume: ttsVolume.value,
+  });
+  await clone.previewVoice(sampleText);
+};
+
+const nhanGioiTinh = (gender: string) =>
+  gender === "female" ? t("vm_gender_female") : gender === "male" ? t("vm_gender_male") : "—";
 
 // ── Trạng thái luồng Clone giọng dưới 2 phút (D25 / QD-U17B) ──────────────
 const cloneVoiceName = ref("");
@@ -182,29 +388,47 @@ const stopRecording = () => {
 
   const merged = concatFloat32Chunks(chunks);
   if (merged.length === 0) {
-    cloneLocalError.value = "Chưa thu được tín hiệu âm thanh từ micro. Vui lòng thử lại.";
+    cloneLocalError.value = t("vm_err_no_mic_signal");
     return;
   }
   const wav = encodePcm16MonoWav(merged, rate);
   const secs = Number((merged.length / Math.max(rate, 1)).toFixed(1));
-  setSampleWav(wav, `Bản thu micro (${secs}s)`, secs);
+  setSampleWav(wav, t("vm_clone_mic_label", { sec: secs }), secs);
 };
 
 const startRecording = async () => {
   cloneLocalError.value = null;
   clone.error.value = null;
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-    cloneLocalError.value = "Trình duyệt hoặc thiết bị không hỗ trợ thu micro. Hãy chọn tệp .wav có sẵn.";
+    cloneLocalError.value = t("vm_err_no_mic_support");
     return;
   }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const requestedMicId = normalizeInputDeviceId(selectedInputDeviceId.value);
+    let stream: MediaStream;
+    if (requestedMicId) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { deviceId: { exact: requestedMicId } },
+        });
+      } catch (micErr) {
+        const errName = (micErr as { name?: string } | null)?.name ?? "";
+        if (errName === "OverconstrainedError" || errName === "NotFoundError") {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          showToast(t("vm_mic_clone_fallback"));
+        } else {
+          throw micErr;
+        }
+      }
+    } else {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
     const AudioCtxCtor =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtxCtor) {
-      for (const t of stream.getTracks()) t.stop();
-      cloneLocalError.value = "Không khởi tạo được AudioContext để mã hoá WAV.";
+      for (const track of stream.getTracks()) track.stop();
+      cloneLocalError.value = t("vm_err_no_audio_ctx");
       return;
     }
     const ctx = new AudioCtxCtor();
@@ -237,7 +461,9 @@ const startRecording = async () => {
     stopRecordingResources();
     isRecording.value = false;
     cloneLocalError.value =
-      err instanceof Error ? `Không mở được micro: ${err.message}` : "Không mở được micro.";
+      err instanceof Error
+        ? t("vm_err_mic_open_detail", { error: err.message })
+        : t("vm_err_mic_open");
   }
 };
 
@@ -248,7 +474,7 @@ const readFileAsBytes = async (file: File): Promise<Uint8Array> => {
   return await new Promise<Uint8Array>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-    reader.onerror = () => reject(new Error("Không đọc được tệp WAV đã chọn."));
+    reader.onerror = () => reject(new Error(t("vm_err_read_wav_selected")));
     reader.readAsArrayBuffer(file);
   });
 };
@@ -261,7 +487,7 @@ const onWavFileSelected = async (event: Event) => {
     const bytes = await readFileAsBytes(file);
     setSampleWav(bytes, file.name, null);
   } catch (err) {
-    cloneLocalError.value = err instanceof Error ? err.message : "Không đọc được tệp WAV.";
+    cloneLocalError.value = err instanceof Error ? err.message : t("vm_err_read_wav");
   } finally {
     if (input) input.value = "";
   }
@@ -285,8 +511,7 @@ const displayedCloneError = computed(() => cloneLocalError.value || clone.error.
 const submitCloneVoice = async () => {
   cloneLocalError.value = null;
   if (!cloneConsentConfirmed.value) {
-    cloneLocalError.value =
-      "Bắt buộc tích xác nhận đồng ý của chủ giọng trước khi nhân bản.";
+    cloneLocalError.value = t("vm_err_consent_required");
     return;
   }
   const nameErr = validateVoiceCloneName(cloneVoiceName.value);
@@ -344,8 +569,22 @@ const syncFromGateway = () => {
   trainingEnabled.value = Boolean(v.trainingEnabled ?? false);
 };
 
-const saveVoice = () => {
-  gateway.sendMsg("update_config", {
+const statusIsError = ref(false);
+let statusTimer: ReturnType<typeof setTimeout> | null = null;
+
+const showStatusToast = (message: string, isError = false) => {
+  statusMessage.value = message;
+  statusIsError.value = isError;
+  if (statusTimer) clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => {
+    statusMessage.value = "";
+    statusIsError.value = false;
+    statusTimer = null;
+  }, isError ? 5000 : 3000);
+};
+
+const saveVoice = async () => {
+  const payload = {
     voice: {
       enabled: true,
       provider: provider.value,
@@ -354,9 +593,21 @@ const saveVoice = () => {
       sampleRate: sampleRate.value,
       language: language.value,
     },
-  });
-  statusMessage.value = "✅ Đã lưu cấu hình voice.";
-  setTimeout(() => { statusMessage.value = ""; }, 3000);
+  };
+  try {
+    if (typeof gateway.sendMsgAsync === "function") {
+      await gateway.sendMsgAsync("update_config", payload);
+    } else {
+      const sent = gateway.sendMsg("update_config", payload);
+      if (sent === false) {
+        throw new Error("Chưa kết nối tới Lyra Core.");
+      }
+    }
+    showStatusToast(t("vm_toast_saved"), false);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    showStatusToast(t("vm_save_err", { error: detail }), true);
+  }
 };
 
 const refreshProfiles = () => {
@@ -367,13 +618,26 @@ const refreshProfiles = () => {
 // N9: đã gỡ nút Start/Stop training — lõi không có lệnh `start_voice_training`
 // / `stop_voice_training` (không nằm trong DASHBOARD_COMMANDS).
 
-const selectProfile = (id: string) => {
-  activeProfile.value = id;
-  gateway.sendMsg("select_voice_profile", { profile: id });
-  const profileInfo = profiles.value.find((p: ProfileLike) => (p.id || p.name || p) === id);
-  const displayName = profileInfo ? String(profileInfo.name || id) : id;
-  statusMessage.value = `🎤 Đã chuyển sang giọng: ${displayName}`;
-  setTimeout(() => { statusMessage.value = ""; }, 3000);
+const selectProfile = async (id: string) => {
+  const prevProfile = activeProfile.value;
+  try {
+    if (typeof gateway.sendMsgAsync === "function") {
+      await gateway.sendMsgAsync("select_voice_profile", { profile: id });
+    } else {
+      const sent = gateway.sendMsg("select_voice_profile", { profile: id });
+      if (sent === false) {
+        throw new Error("Chưa kết nối tới Lyra Core.");
+      }
+    }
+    activeProfile.value = id;
+    const profileInfo = profiles.value.find((p: ProfileLike) => (p.id || p.name || p) === id);
+    const displayName = profileInfo ? String(profileInfo.name || id) : id;
+    showStatusToast(t("vm_toast_switched", { name: displayName }), false);
+  } catch (err) {
+    activeProfile.value = prevProfile;
+    const detail = err instanceof Error ? err.message : String(err);
+    showStatusToast(t("vm_select_profile_err", { error: detail }), true);
+  }
 };
 
 // Đã gỡ `testVoice()` (22/07/2026): hàm không được gọi từ đâu — kể cả template,
@@ -393,26 +657,64 @@ const getProfileLang = (profile: ProfileLike): string => {
 
 const getLangFlag = (lang: string): string => {
   const map: Record<string, string> = {
-    "vi-VN": "🇻🇳",
-    "en-US": "🇺🇸",
-    "ja-JP": "🇯🇵",
-    "ko-KR": "🇰🇷",
-    "zh-CN": "🇨🇳",
+    "vi-VN": "VI",
+    "en-US": "EN",
+    "ja-JP": "JA",
+    "ko-KR": "KO",
+    "zh-CN": "ZH",
   };
-  return map[lang] || "🌐";
+  return map[lang] || (lang ? lang.slice(0, 2).toUpperCase() : "ALL");
+};
+
+let detachAudioStorageSync: (() => void) | null = null;
+const handleMediaDeviceChange = () => {
+  void refreshAudioInputDevices();
 };
 
 watch(() => gateway.voiceStatus.value, syncFromGateway, { deep: true, immediate: true });
+watch(
+  () => gateway.voiceAudioSettings?.value,
+  (snap) => {
+    applyVoiceAudioSnapshot(snap);
+  },
+  { deep: true, immediate: true },
+);
 onMounted(() => {
   if (!gateway.isConnected.value) gateway.init();
   void refreshVieneu();
+  void refreshAudioInputDevices();
+  void loadVoiceAudioSettings();
+  detachAudioStorageSync = attachVoiceAudioSettingsSync({
+    onInputDeviceChange: (id) => {
+      selectedInputDeviceId.value = id;
+    },
+    onTtsVolumeChange: (vol) => {
+      ttsVolume.value = vol;
+    },
+    onTtsSpeedChange: (spd) => {
+      ttsSpeed.value = spd;
+    },
+    onWakeSpeechFloorChange: (floor) => {
+      wakeSpeechFloor.value = floor;
+    },
+  });
+  if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.addEventListener === "function") {
+    navigator.mediaDevices.addEventListener("devicechange", handleMediaDeviceChange);
+  }
 });
 onActivated(() => {
   syncFromGateway();
   refreshProfiles();
   void refreshVieneu();
+  void refreshAudioInputDevices();
+  void loadVoiceAudioSettings();
 });
 onUnmounted(() => {
+  detachAudioStorageSync?.();
+  detachAudioStorageSync = null;
+  if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.removeEventListener === "function") {
+    navigator.mediaDevices.removeEventListener("devicechange", handleMediaDeviceChange);
+  }
   stopRecordingResources();
   revokePreviewUrl();
 });
@@ -421,15 +723,14 @@ onUnmounted(() => {
 <template>
   <div class="voice-view animate-fadeIn">
     <div class="page-header">
-      <h1 class="section-title">🎙️ Voice Management</h1>
-      <p class="page-desc">Quản lý voice profile, giọng VieNeu cục bộ, nhân bản giọng và cấu hình STT/TTS.</p>
+      <h1 class="section-title">{{ t('vm_title') }}</h1>
+      <p class="page-desc">{{ t('vm_desc') }}</p>
     </div>
 
     <div class="card section">
-      <div class="section-subtitle">🇻🇳 Giọng VieNeu — tổng hợp ngay trên máy</div>
-      <p class="hint">
-        Giọng tiếng Việt chất lượng cao, chạy hoàn toàn cục bộ. Chậm hơn thời gian thực
-        (~1,75×) nên Piper vẫn là giọng thường trực khi máy đang bận — VieNeu là tầng chất lượng.
+      <div class="section-subtitle">{{ t('vm_vieneu_title') }}</div>
+      <p class="hint" data-testid="vieneu-intro-hint">
+        {{ t('vm_vieneu_intro') }}
       </p>
 
       <div class="actions">
@@ -440,16 +741,16 @@ onUnmounted(() => {
             :disabled="vieneuBusy"
             @change="batTatVieneu(($event.target as HTMLInputElement).checked)"
           />
-          Dùng giọng VieNeu
+          {{ t('vm_vieneu_enable') }}
         </label>
-        <button class="btn btn-secondary" :disabled="vieneuBusy" @click="refreshVieneu">🔄 Tải lại danh sách</button>
-        <button class="btn btn-primary" :disabled="!vieneuEnabled || vieneuBusy" @click="ngheThu">🔊 Nghe thử</button>
+        <button class="btn btn-secondary" :disabled="vieneuBusy" @click="refreshVieneu">{{ t('vm_vieneu_refresh') }}</button>
+        <button class="btn btn-primary" :disabled="!vieneuEnabled || vieneuBusy" @click="ngheThu">{{ t('vm_vieneu_preview') }}</button>
       </div>
 
-      <p v-if="vieneuBusy" class="hint">⏳ Đang xử lý… (lần bật đầu tiên phải nạp ~500 MB trọng số)</p>
-      <p v-else-if="vieneuNotice" class="hint" data-testid="vieneu-notice">ℹ️ {{ vieneuNotice }}</p>
-      <p v-if="vieneuVoices.length === 0" class="hint">
-        Chưa đọc được danh mục giọng — có thể thiếu <code>models/vieneu/</code>. Chạy <code>npm run doctor</code> để biết thiếu file nào.
+      <p v-if="vieneuBusy" class="hint">{{ t('vm_vieneu_busy') }}</p>
+      <p v-else-if="vieneuNotice" class="hint" data-testid="vieneu-notice">{{ vieneuNotice }}</p>
+      <p v-if="vieneuVoices.length === 0" class="hint" data-testid="vieneu-missing-hint">
+        {{ t('vm_vieneu_missing') }}
       </p>
 
       <div class="profile-grid">
@@ -467,21 +768,21 @@ onUnmounted(() => {
             @click="chonGiong(v.name)"
           >
             <div class="profile-header">
-              <span class="profile-flag">{{ v.source === 'custom' ? '🧬' : '🇻🇳' }}</span>
+              <span class="profile-flag">{{ v.source === 'custom' ? 'CUSTOM' : 'VI' }}</span>
               <span class="voice-badges">
-                <span v-if="v.source === 'custom'" class="voice-source-badge custom">Tuỳ chỉnh</span>
-                <span v-else class="voice-source-badge preset">Mặc định</span>
-                <span v-if="v.name === vieneuCurrent" class="profile-active-badge">✓ Đang dùng</span>
+                <span v-if="v.source === 'custom'" class="voice-source-badge custom">{{ t('vm_badge_custom') }}</span>
+                <span v-else class="voice-source-badge preset">{{ t('vm_badge_preset') }}</span>
+                <span v-if="v.name === vieneuCurrent" class="profile-active-badge">{{ t('vm_badge_active') }}</span>
               </span>
             </div>
             <strong class="profile-name">{{ v.name }}</strong>
             <span class="profile-desc">{{ v.description || `${nhanGioiTinh(v.gender)} · ${v.region}` }}</span>
-            <span class="profile-id">{{ nhanGioiTinh(v.gender) }} · {{ v.region || 'cục bộ' }}</span>
+            <span class="profile-id">{{ nhanGioiTinh(v.gender) }} · {{ v.region || t('vm_region_local') }}</span>
           </button>
 
           <div v-if="v.source === 'custom'" class="vieneu-custom-actions">
             <template v-if="pendingDeleteName === v.name">
-              <span class="confirm-label">Xoá vĩnh viễn?</span>
+              <span class="confirm-label">{{ t('vm_delete_confirm_q') }}</span>
               <button
                 type="button"
                 class="clone-delete-confirm-btn"
@@ -489,7 +790,7 @@ onUnmounted(() => {
                 :disabled="vieneuBusy"
                 @click="confirmDeleteCustomVoice(v.name)"
               >
-                Xác nhận xoá
+                {{ t('vm_delete_confirm_btn') }}
               </button>
               <button
                 type="button"
@@ -497,7 +798,7 @@ onUnmounted(() => {
                 :disabled="vieneuBusy"
                 @click="cancelDeleteCustomVoice"
               >
-                Huỷ
+                {{ t('vm_delete_cancel_btn') }}
               </button>
             </template>
             <button
@@ -508,7 +809,7 @@ onUnmounted(() => {
               :disabled="vieneuBusy"
               @click="requestDeleteCustomVoice(v.name)"
             >
-              🗑️ Xoá giọng
+              {{ t('vm_delete_voice_btn') }}
             </button>
           </div>
         </div>
@@ -517,10 +818,10 @@ onUnmounted(() => {
 
     <!-- D25 / QD-U17B: Luồng nhân bản giọng VieNeu dưới 2 phút (100% cục bộ) -->
     <div class="card section clone-section" data-testid="voice-clone-section">
-      <div class="section-subtitle">🧬 Clone giọng VieNeu (dưới 2 phút — 100% cục bộ)</div>
+      <div class="section-subtitle">{{ t('vm_clone_title') }}</div>
       <p class="hint">
-        Tạo giọng nói tuỳ chỉnh ngay trên máy từ 3–15 giây mẫu giọng sạch. Mọi trọng số và embedding chỉ lưu cục bộ trong
-        <code>vieneu_custom_voices.json</code>, không bao giờ gửi ra mạng và không hỗ trợ xuất tệp.
+        {{ t('vm_clone_desc_before') }}
+        <code>vieneu_custom_voices.json</code>{{ t('vm_clone_desc_after') }}
       </p>
 
       <!-- Trạng thái gói model tuỳ chọn tts-voice-clone (+116 MB) -->
@@ -529,34 +830,34 @@ onUnmounted(() => {
         class="clone-status-banner ready"
         data-testid="clone-models-ready"
       >
-        ✅ Nhóm model <code>tts-voice-clone</code> đã sẵn sàng trên máy (gồm <code>denoiser.onnx</code>).
+        {{ t('vm_clone_models_ready_before') }} <code>tts-voice-clone</code> {{ t('vm_clone_models_ready_mid') }} <code>denoiser.onnx</code>).
       </div>
       <div
         v-else-if="vieneuCloneModels && vieneuCloneModels.core_ready && !vieneuCloneModels.denoiser_ready"
         class="clone-status-banner warn"
         data-testid="clone-models-partial"
       >
-        ⚠️ Model nhân bản lõi đã sẵn sàng nhưng thiếu <code>denoiser.onnx</code> ({{ vieneuCloneModels.missing.join(', ') }}).
-        Bạn có thể tắt tuỳ chọn lọc nhiễu bên dưới hoặc tải đủ nhóm <code>tts-voice-clone</code> (+116 MB).
+        {{ t('vm_clone_models_partial_before') }} <code>denoiser.onnx</code> ({{ vieneuCloneModels.missing.join(', ') }}).
+        {{ t('vm_clone_models_partial_after') }} <code>tts-voice-clone</code> (+116 MB).
       </div>
       <div
         v-else-if="vieneuCloneModels && !vieneuCloneModels.core_ready"
         class="clone-status-banner missing"
         data-testid="clone-models-missing"
       >
-        <strong>Thiếu model tuỳ chọn <code>tts-voice-clone</code> (+116 MB)</strong>
+        <strong>{{ t('vm_clone_models_missing_title') }} <code>tts-voice-clone</code> (+116 MB)</strong>
         <p class="hint">
-          Các tệp còn thiếu: <code>{{ vieneuCloneModels.missing.join(', ') || 'tts-voice-clone' }}</code>.
-          Hãy tải bằng trình chuẩn bị model (Setup) hoặc chạy lệnh
-          <code>node scripts/models.mjs fetch --group tts-voice-clone</code>, rồi nhấn <strong>Tải lại danh sách</strong>.
+          {{ t('vm_clone_models_missing_files') }} <code>{{ vieneuCloneModels.missing.join(', ') || 'tts-voice-clone' }}</code>.
+          {{ t('vm_clone_models_missing_hint_before') }}
+          <code>node scripts/models.mjs fetch --group tts-voice-clone</code>{{ t('vm_clone_models_missing_hint_after') }} <strong>{{ t('vm_vieneu_refresh') }}</strong>.
         </p>
       </div>
 
       <!-- Bước 1: Thu âm trực tiếp hoặc chọn tệp .wav -->
       <div class="clone-step">
-        <div class="clone-step-title">Bước 1 · Chọn mẫu giọng (3–15 giây, tệp .wav tối đa 10 MB)</div>
+        <div class="clone-step-title">{{ t('vm_clone_step1_title') }}</div>
         <p class="hint" data-testid="clone-reading-prompt">
-          Câu mẫu gợi ý đọc khoảng 5 giây: <em>“Xin chào, hôm nay trời thật đẹp. Mình đang thu mẫu giọng để trò chuyện cùng Lyra.”</em>
+          {{ t('vm_clone_reading_label') }} <em>{{ t('vm_clone_reading_sample') }}</em>
         </p>
         <div class="actions">
           <button
@@ -567,7 +868,7 @@ onUnmounted(() => {
             :disabled="clone.enrolling.value || cloneModelsBlocking"
             @click="startRecording"
           >
-            🎙️ Thu trực tiếp từ micro
+            {{ t('vm_clone_record_btn') }}
           </button>
           <button
             v-else
@@ -576,11 +877,11 @@ onUnmounted(() => {
             data-testid="clone-stop-record-btn"
             @click="stopRecording"
           >
-            ⏹️ Dừng thu ({{ recordingSec }}s / {{ MAX_CLONE_SECS }}s)
+            {{ t('vm_clone_stop_record_btn', { sec: recordingSec, max: MAX_CLONE_SECS }) }}
           </button>
 
           <label class="btn btn-secondary clone-file-label">
-            📁 Chọn tệp .wav
+            {{ t('vm_clone_choose_wav') }}
             <input
               type="file"
               accept=".wav,audio/wav"
@@ -599,13 +900,13 @@ onUnmounted(() => {
             :disabled="clone.enrolling.value"
             @click="clearSampleWav"
           >
-            ✕ Bỏ mẫu
+            {{ t('vm_clone_clear_sample') }}
           </button>
         </div>
 
         <div v-if="cloneWavBytes" class="clone-sample-box" data-testid="clone-sample-info">
           <div class="clone-sample-meta">
-            <span>🎵 <strong>{{ cloneSampleLabel }}</strong></span>
+            <span><strong>{{ cloneSampleLabel }}</strong></span>
             <span>{{ cloneSampleSizeKb }}<template v-if="cloneSampleDurationSec"> · {{ cloneSampleDurationSec }}s</template></span>
           </div>
           <audio
@@ -619,29 +920,29 @@ onUnmounted(() => {
 
       <!-- Bước 2: Đặt tên, ghi chú và công tắc denoiser.onnx -->
       <div class="clone-step">
-        <div class="clone-step-title">Bước 2 · Đặt tên giọng và tuỳ chọn lọc nhiễu</div>
+        <div class="clone-step-title">{{ t('vm_clone_step2_title') }}</div>
         <div class="grid-2">
           <div class="form-group">
-            <label class="form-label" for="clone-voice-name">Tên giọng (bắt buộc, tối đa {{ MAX_VOICE_NAME_LEN }} ký tự)</label>
+            <label class="form-label" for="clone-voice-name">{{ t('vm_clone_name_label', { max: MAX_VOICE_NAME_LEN }) }}</label>
             <input
               id="clone-voice-name"
               v-model="cloneVoiceName"
               class="input"
               data-testid="clone-name-input"
               :maxlength="MAX_VOICE_NAME_LEN"
-              placeholder="VD: GiongCuaToi"
+              :placeholder="t('vm_clone_name_ph')"
               :disabled="clone.enrolling.value"
             />
           </div>
           <div class="form-group">
-            <label class="form-label" for="clone-voice-desc">Ghi chú tuỳ chọn (tối đa {{ MAX_VOICE_DESC_LEN }} ký tự)</label>
+            <label class="form-label" for="clone-voice-desc">{{ t('vm_clone_desc_label', { max: MAX_VOICE_DESC_LEN }) }}</label>
             <input
               id="clone-voice-desc"
               v-model="cloneVoiceDesc"
               class="input"
               data-testid="clone-desc-input"
               :maxlength="MAX_VOICE_DESC_LEN"
-              placeholder="VD: Thu trong phòng yên tĩnh"
+              :placeholder="t('vm_clone_desc_ph')"
               :disabled="clone.enrolling.value"
             />
           </div>
@@ -654,7 +955,7 @@ onUnmounted(() => {
             data-testid="clone-denoise-checkbox"
             :disabled="clone.enrolling.value"
           />
-          Bật lọc nhiễu <code>denoiser.onnx</code> trước khi trích xuất đặc trưng (khuyên bật mặc định)
+          {{ t('vm_clone_denoise_before') }} <code>denoiser.onnx</code> {{ t('vm_clone_denoise_after') }}
         </label>
       </div>
 
@@ -668,9 +969,7 @@ onUnmounted(() => {
             :disabled="clone.enrolling.value"
           />
           <span>
-            <strong>Xác nhận đồng ý của chủ giọng (bắt buộc):</strong> Tôi xác nhận mẫu âm thanh này là giọng của chính tôi
-            hoặc đã được chủ giọng đồng ý rõ ràng. Mọi xử lý diễn ra 100% cục bộ trên máy này; giọng và embedding không bao giờ
-            được gửi ra ngoài và không có lệnh xuất.
+            <strong>{{ t('vm_clone_consent_strong') }}</strong> {{ t('vm_clone_consent_body') }}
           </span>
         </label>
       </div>
@@ -683,7 +982,7 @@ onUnmounted(() => {
           :disabled="!canSubmitClone"
           @click="submitCloneVoice"
         >
-          {{ clone.enrolling.value ? '⏳ Đang nhân bản giọng cục bộ…' : '🧬 Nhân bản giọng & Lưu' }}
+          {{ clone.enrolling.value ? t('vm_clone_enrolling') : t('vm_clone_submit') }}
         </button>
       </div>
 
@@ -693,7 +992,7 @@ onUnmounted(() => {
         role="alert"
         data-testid="clone-error"
       >
-        ❌ {{ displayedCloneError }}
+        {{ displayedCloneError }}
       </div>
 
       <div
@@ -701,7 +1000,7 @@ onUnmounted(() => {
         class="clone-alert success"
         data-testid="clone-success"
       >
-        <span>✅ Đã lưu giọng <strong>{{ clone.lastEnrolledVoice.value.name }}</strong> ngay trên máy.</span>
+        <span>{{ t('vm_clone_saved_before') }} <strong>{{ clone.lastEnrolledVoice.value.name }}</strong> {{ t('vm_clone_saved_after') }}</span>
         <div class="actions">
           <button
             type="button"
@@ -710,7 +1009,7 @@ onUnmounted(() => {
             :disabled="vieneuBusy"
             @click="chonGiong(clone.lastEnrolledVoice.value!.name)"
           >
-            ✨ Chọn giọng này
+            {{ t('vm_clone_select_new') }}
           </button>
           <button
             type="button"
@@ -719,35 +1018,250 @@ onUnmounted(() => {
             :disabled="vieneuBusy"
             @click="previewEnrolledVoice(clone.lastEnrolledVoice.value!.name)"
           >
-            🔊 Nghe thử ngay
+            {{ t('vm_clone_preview_new') }}
           </button>
         </div>
       </div>
     </div>
 
-    <div class="card section">
-      <div class="section-subtitle">Current Voice</div>
-      <div class="grid-2">
-        <div class="form-group"><label class="form-label">Provider</label><input v-model="provider" class="input" /></div>
-        <div class="form-group"><label class="form-label">Active Profile</label><input v-model="activeProfile" class="input" readonly /></div>
-        <div class="form-group"><label class="form-label">Language</label><input v-model="language" class="input" /></div>
-        <div class="form-group"><label class="form-label">Sample Rate</label><input v-model.number="sampleRate" class="input" type="number" min="8000" max="48000" step="1000" /></div>
+    <!-- K88 / N61: Thiết bị âm thanh & Cài đặt thoại (Mic, Độ nhạy Wake 2 tầng, Tốc độ & Âm lượng TTS) -->
+    <div class="card section audio-settings-section" data-testid="voice-audio-settings-card">
+      <div class="section-subtitle">{{ t('vm_audio_settings_title') }}</div>
+      <p class="hint">{{ t('vm_audio_settings_desc') }}</p>
+
+      <!-- 1. Chọn micro đầu vào (Desktop) -->
+      <div class="audio-setting-group">
+        <label class="form-label" for="voice-mic-select">{{ t('vm_mic_label') }}</label>
+        <div class="audio-mic-row">
+          <select
+            id="voice-mic-select"
+            class="input audio-mic-select"
+            data-testid="mic-device-select"
+            :value="selectedInputDeviceId"
+            :disabled="audioSettingsBusy"
+            @change="onSelectInputDevice(($event.target as HTMLSelectElement).value)"
+          >
+            <option
+              v-for="dev in audioInputDevices"
+              :key="dev.deviceId || '__default__'"
+              :value="dev.deviceId"
+            >
+              {{ dev.label }}
+            </option>
+          </select>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            data-testid="mic-refresh-btn"
+            @click="refreshAudioInputDevices"
+          >
+            {{ t('vm_mic_refresh') }}
+          </button>
+        </div>
+        <p class="hint">{{ t('vm_mic_desktop_hint') }}</p>
       </div>
-      <label class="toggle-row"><input type="checkbox" v-model="trainingEnabled" /> Enable training mode</label>
+
+      <!-- 2. Độ nhạy từ đánh thức (2 tầng trung thực) -->
+      <div class="audio-setting-group">
+        <div class="audio-setting-header">
+          <span class="form-label">{{ t('vm_wake_title') }} — {{ t('vm_wake_floor_label') }}</span>
+          <span class="audio-value-badge" data-testid="wake-floor-value">{{ wakeSpeechFloor.toFixed(3) }}</span>
+        </div>
+        <div class="audio-preset-row">
+          <button
+            type="button"
+            class="btn btn-secondary audio-preset-btn"
+            :class="{ active: Math.abs(wakeSpeechFloor - 0.008) < 0.0015 }"
+            data-testid="wake-preset-high"
+            @click="onChangeWakeSpeechFloor(0.008)"
+          >
+            {{ t('vm_wake_preset_high') }} (0.008)
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary audio-preset-btn"
+            :class="{ active: Math.abs(wakeSpeechFloor - 0.015) < 0.0015 }"
+            data-testid="wake-preset-balanced"
+            @click="onChangeWakeSpeechFloor(0.015)"
+          >
+            {{ t('vm_wake_preset_balanced') }} (0.015)
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary audio-preset-btn"
+            :class="{ active: Math.abs(wakeSpeechFloor - 0.03) < 0.0015 }"
+            data-testid="wake-preset-noisy"
+            @click="onChangeWakeSpeechFloor(0.03)"
+          >
+            {{ t('vm_wake_preset_noisy') }} (0.030)
+          </button>
+        </div>
+        <input
+          type="range"
+          class="audio-range-slider"
+          data-testid="wake-floor-slider"
+          :min="MIN_WAKE_SPEECH_FLOOR"
+          :max="MAX_WAKE_SPEECH_FLOOR"
+          step="0.001"
+          :value="wakeSpeechFloor"
+          @change="onChangeWakeSpeechFloor(parseFloat(($event.target as HTMLInputElement).value))"
+        />
+        <p class="hint">{{ t('vm_wake_floor_hint') }}</p>
+
+        <!-- Tầng 2: Ngưỡng classifier ONNX (trung thực theo wakeUsesModel / envLocked) -->
+        <div class="audio-sub-group">
+          <div class="audio-setting-header">
+            <span class="form-label">{{ t('vm_wake_model_label') }}</span>
+            <span class="audio-value-badge" data-testid="wake-model-value">{{ wakeModelThreshold.toFixed(2) }}</span>
+          </div>
+          <input
+            type="range"
+            class="audio-range-slider"
+            data-testid="wake-model-slider"
+            :min="MIN_WAKE_MODEL_THRESHOLD"
+            :max="MAX_WAKE_MODEL_THRESHOLD"
+            step="0.01"
+            :value="wakeModelThreshold"
+            :disabled="!wakeUsesModel || envLocked.wakeModelThreshold"
+            @change="onChangeWakeModelThreshold(parseFloat(($event.target as HTMLInputElement).value))"
+          />
+          <p v-if="!wakeUsesModel" class="hint audio-honest-note" data-testid="wake-model-inactive-note">
+            {{ t('vm_wake_model_inactive', { mode: wakeMode }) }}
+          </p>
+          <p v-else-if="envLocked.wakeModelThreshold" class="hint audio-honest-note" data-testid="wake-model-env-locked">
+            {{ t('vm_env_locked_hint', { env: 'LIVA_WAKE_THRESHOLD' }) }}
+          </p>
+          <p v-else class="hint">{{ t('vm_wake_model_hint') }}</p>
+        </div>
+      </div>
+
+      <!-- 3. Tốc độ & 4. Âm lượng giọng đọc TTS -->
+      <div class="grid-2 audio-tts-grid">
+        <div class="audio-setting-group">
+          <div class="audio-setting-header">
+            <span class="form-label">{{ t('vm_tts_speed_label') }}</span>
+            <span class="audio-value-badge" data-testid="tts-speed-value">{{ ttsSpeed.toFixed(2) }}×</span>
+          </div>
+          <div class="audio-preset-row">
+            <button
+              type="button"
+              class="btn btn-secondary audio-preset-btn"
+              :class="{ active: Math.abs(ttsSpeed - 0.85) < 0.02 }"
+              data-testid="tts-speed-slow"
+              :disabled="envLocked.speechRate"
+              @click="onChangeTtsSpeed(0.85)"
+            >
+              0.85× {{ t('vm_tts_speed_slow') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary audio-preset-btn"
+              :class="{ active: Math.abs(ttsSpeed - 1.0) < 0.02 }"
+              data-testid="tts-speed-normal"
+              :disabled="envLocked.speechRate"
+              @click="onChangeTtsSpeed(1.0)"
+            >
+              1.00× {{ t('vm_tts_speed_normal') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary audio-preset-btn"
+              :class="{ active: Math.abs(ttsSpeed - 1.2) < 0.02 }"
+              data-testid="tts-speed-fast"
+              :disabled="envLocked.speechRate"
+              @click="onChangeTtsSpeed(1.2)"
+            >
+              1.20× {{ t('vm_tts_speed_fast') }}
+            </button>
+          </div>
+          <input
+            type="range"
+            class="audio-range-slider"
+            data-testid="tts-speed-slider"
+            :min="MIN_TTS_SPEED"
+            :max="MAX_TTS_SPEED"
+            step="0.05"
+            :value="ttsSpeed"
+            :disabled="envLocked.speechRate"
+            @change="onChangeTtsSpeed(parseFloat(($event.target as HTMLInputElement).value))"
+          />
+          <p v-if="envLocked.speechRate" class="hint audio-honest-note" data-testid="tts-speed-env-locked">
+            {{ t('vm_env_locked_hint', { env: 'LIVA_TTS_SPEED' }) }}
+          </p>
+          <p v-else class="hint">{{ t('vm_tts_speed_hint') }}</p>
+        </div>
+
+        <div class="audio-setting-group">
+          <div class="audio-setting-header">
+            <span class="form-label">{{ t('vm_tts_volume_label') }}</span>
+            <span class="audio-value-badge" data-testid="tts-volume-value">{{ ttsVolumePercent }}%</span>
+          </div>
+          <input
+            type="range"
+            class="audio-range-slider"
+            data-testid="tts-volume-slider"
+            min="0"
+            max="100"
+            step="5"
+            :value="ttsVolumePercent"
+            :disabled="envLocked.volume"
+            @change="onChangeTtsVolumePercent(parseFloat(($event.target as HTMLInputElement).value))"
+          />
+          <p v-if="envLocked.volume" class="hint audio-honest-note" data-testid="tts-volume-env-locked">
+            {{ t('vm_env_locked_hint', { env: 'LIVA_TTS_VOLUME' }) }}
+          </p>
+          <p v-else class="hint">{{ t('vm_tts_volume_desktop_hint') }}</p>
+        </div>
+      </div>
+
+      <div v-if="audioSettingsError" class="clone-alert error" data-testid="audio-settings-error">
+        {{ audioSettingsError }}
+      </div>
+
       <div class="actions">
-        <button class="btn btn-primary" @click="saveVoice">💾 Lưu voice</button>
-        <button class="btn btn-secondary" @click="refreshProfiles">🔄 Refresh profiles</button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          data-testid="voice-settings-preview-btn"
+          @click="previewAudioSettings"
+        >
+          {{ t('vm_audio_preview_btn') }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          data-testid="voice-settings-reset-btn"
+          :disabled="audioSettingsBusy"
+          @click="resetAudioSettingsDefaults"
+        >
+          {{ t('vm_audio_reset_btn') }}
+        </button>
       </div>
     </div>
 
     <div class="card section">
-      <div class="section-subtitle">Training Control</div>
-      <p class="hint" data-testid="training-unavailable">Huấn luyện giọng đang phát triển: lõi chưa có lệnh huấn luyện nên giao diện không gửi yêu cầu nào.</p>
+      <div class="section-subtitle">{{ t('vm_current_voice_title') }}</div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">{{ t('vm_label_provider') }}</label><input v-model="provider" class="input" /></div>
+        <div class="form-group"><label class="form-label">{{ t('vm_label_active_profile') }}</label><input v-model="activeProfile" class="input" readonly /></div>
+        <div class="form-group"><label class="form-label">{{ t('vm_label_language') }}</label><input v-model="language" class="input" /></div>
+        <div class="form-group"><label class="form-label">{{ t('vm_label_sample_rate') }}</label><input v-model.number="sampleRate" class="input" type="number" min="8000" max="48000" step="1000" /></div>
+      </div>
+      <label class="toggle-row"><input type="checkbox" v-model="trainingEnabled" /> {{ t('vm_enable_training') }}</label>
+      <div class="actions">
+        <button class="btn btn-primary" @click="saveVoice">{{ t('vm_save_voice') }}</button>
+        <button class="btn btn-secondary" @click="refreshProfiles">{{ t('vm_refresh_profiles') }}</button>
+      </div>
     </div>
 
     <div class="card section">
-      <div class="section-subtitle">Voice Profiles</div>
-      <p class="hint" v-if="profiles.length === 0">Chưa có profile nào. Nhấn Refresh.</p>
+      <div class="section-subtitle">{{ t('vm_training_title') }}</div>
+      <p class="hint" data-testid="training-unavailable">{{ t('vm_training_unavailable') }}</p>
+    </div>
+
+    <div class="card section">
+      <div class="section-subtitle">{{ t('vm_profiles_title') }}</div>
+      <p class="hint" v-if="profiles.length === 0">{{ t('vm_profiles_empty') }}</p>
       <div class="profile-grid">
         <button
           v-for="profile in profiles"
@@ -758,17 +1272,23 @@ onUnmounted(() => {
         >
           <div class="profile-header">
             <span class="profile-flag">{{ getLangFlag(getProfileLang(profile)) }}</span>
-            <span class="profile-active-badge" v-if="activeProfile === getProfileId(profile)">✓ Active</span>
+            <span class="profile-active-badge" v-if="activeProfile === getProfileId(profile)">{{ t('vm_profile_active_badge') }}</span>
           </div>
           <strong class="profile-name">{{ String(profile.name ?? profile.id ?? profile) }}</strong>
-          <span class="profile-desc">{{ profile.description || getProfileLang(profile) || 'voice profile' }}</span>
+          <span class="profile-desc">{{ profile.description || getProfileLang(profile) || t('vm_profile_fallback_desc') }}</span>
           <span class="profile-id">{{ getProfileId(profile) }}</span>
         </button>
       </div>
     </div>
 
     <transition name="fade">
-      <div class="status-toast" v-if="statusMessage">
+      <div
+        class="status-toast"
+        :class="{ 'status-toast--error': statusIsError }"
+        :role="statusIsError ? 'alert' : 'status'"
+        data-testid="voice-status-toast"
+        v-if="statusMessage"
+      >
         {{ statusMessage }}
       </div>
     </transition>
@@ -837,7 +1357,15 @@ onUnmounted(() => {
   width: 100%;
 }
 
-.profile-flag { font-size: 22px; }
+.profile-flag {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-secondary);
+}
 
 .profile-active-badge {
   font-size: 11px;
@@ -1086,6 +1614,83 @@ onUnmounted(() => {
 }
 
 /* Status Toast */
+.audio-setting-group {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-default);
+}
+
+.audio-sub-group {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-default);
+}
+
+.audio-setting-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.audio-value-badge {
+  font-family: monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary, #7c6fe6);
+}
+
+.audio-mic-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.audio-mic-select {
+  flex: 1 1 240px;
+}
+
+.audio-preset-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.audio-preset-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.audio-preset-btn.active {
+  border-color: var(--color-primary, #7c6fe6);
+  background: rgba(124, 111, 230, 0.18);
+}
+
+.audio-range-slider {
+  width: 100%;
+  cursor: pointer;
+  accent-color: var(--color-primary, #7c6fe6);
+}
+
+.audio-range-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.audio-honest-note {
+  color: #fbbf24;
+}
+
+.audio-tts-grid {
+  margin-top: 4px;
+}
+
 .status-toast {
   position: fixed;
   bottom: 24px;
@@ -1099,6 +1704,12 @@ onUnmounted(() => {
   font-size: 13px;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3);
   z-index: 1000;
+}
+
+.status-toast--error {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(127, 29, 29, 0.92);
+  color: #fecaca;
 }
 
 .fade-enter-active, .fade-leave-active { transition: opacity 0.3s, transform 0.3s; }

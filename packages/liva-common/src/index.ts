@@ -17,6 +17,8 @@ export type {
     VoiceProfile,
     UIConfig,
     SystemConfig,
+    MemoryProfileConfig,
+    ProfileMemoryMode,
     SystemStatus,
     SkillInfo,
     TaskItem,
@@ -35,3 +37,24 @@ export type {
     AvatarModelsPayload,
     EnvConfigPayload,
 } from './types/websocket.js';
+
+// Shared Cup status color palette (K223 — SSOT for Rust & TypeScript)
+export {
+    CUP_STATUS_PALETTE,
+    CUP_STATUS_PRESETS,
+    SCREEN_ACTIVE_LED_BRIGHTNESS_MIN,
+    SCREEN_ACTIVE_LED_BRIGHTNESS_MAX,
+    normalizeCupStatusName,
+    resolveCupStatusColor,
+    formatRgbCssTuple,
+    rgbTupleToHex,
+} from './statusColors.js';
+
+export type {
+    RgbTuple,
+    CupStatusPresetName,
+    CupStatusAliasName,
+    CupStatusName,
+    CupStatusColorSpec,
+    CupStatusPalette,
+} from './statusColors.js';

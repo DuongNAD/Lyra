@@ -80,6 +80,7 @@ const navigate = (page: string) => {
         :class="['sidebar-btn', 'icon-only', { active: props.activePage === settingsItem.id }]"
         @click="navigate(settingsItem.id)"
         :title="t(settingsItem.labelKey)"
+        :aria-label="t(settingsItem.labelKey)"
       >
         <span class="sidebar-icon">
           <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -91,26 +92,35 @@ const navigate = (page: string) => {
 
 <style scoped>
 .sidebar {
-  width: var(--sidebar-width, 64px);
+  width: var(--sidebar-width, 84px);
   height: 100%;
+  min-height: 0;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border-default);
   display: flex;
   flex-direction: column;
   padding: 8px 0;
   flex-shrink: 0;
+  overflow: clip;
 }
 
 .sidebar-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 0 6px;
+  padding: 0 4px;
 }
 
 .sidebar-footer {
-  margin-top: auto;
-  padding: 0 6px;
+  flex-shrink: 0;
+  margin-top: 4px;
+  padding: 6px 4px 0;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .sidebar-btn {
@@ -120,8 +130,9 @@ const navigate = (page: string) => {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  width: 76px;
+  width: 100%;
   height: 56px;
+  flex-shrink: 0;
   border: none;
   background: transparent;
   cursor: pointer;
@@ -171,6 +182,10 @@ const navigate = (page: string) => {
   font-size: 9px;
   font-weight: 500;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 2px;
   opacity: 0.8;
 }
 </style>

@@ -7,6 +7,101 @@ const PROJECTION_WORKER_ID: &str = "event-projection-v1";
 const DEFAULT_BATCH_SIZE: usize = 25;
 const DEFAULT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Danh sách quan hệ đơn trị trong đồ thị tri thức L3 (`K55 / L3-SUPERSEDE`).
+///
+/// Với các quan hệ này, một chủ thể tại một thời điểm chỉ có một đích đang hiệu lực
+/// trong cùng phạm vi sở hữu (`works_at`, `located_in`, `capital_of`). Khi trích được
+/// đích mới khác đích cũ, cạnh cũ được đánh dấu `obsolete = 1` và ghi `valid_to` thay vì
+/// để nhiều cạnh cùng tồn tại song song.
+///
+/// Các quan hệ đa trị (`friend_of`, `likes`, `created`, `operates`, `is_a`, `part_of`,
+/// `links_to`) KHÔNG thuộc danh sách này và luôn giữ nhiều đích song song.
+pub const SINGLE_VALUED_RELATIONS: &[&str] = &["works_at", "located_in", "capital_of"];
+
+/// Kiểm tra quan hệ L3 có phải quan hệ đơn trị cần đánh dấu cũ (`obsolete = 1`) khi cập nhật hay không.
+pub fn is_single_valued_relation(relation: &str) -> bool {
+    SINGLE_VALUED_RELATIONS.contains(&relation)
+}
+
+/// Nhóm/kênh Telegram có chat ID âm (`conversation:telegram_chat:-...`) bị khoá theo từng
+/// phòng (audience-scoped): supersede chỉ diễn ra trong cùng `(owner_domain, category)`,
+/// không bao giờ chạm vào DM riêng hoặc nhóm khác.
+fn is_audience_scoped_category(category: &str) -> bool {
+    category
+        .strip_prefix("conversation:telegram_chat:")
+        .is_some_and(|chat_id| chat_id.trim().starts_with('-'))
+}
+
+/// Đánh dấu `obsolete = 1` và `valid_to = edge_ts` cho các cạnh đơn trị đang hiệu lực
+/// của cùng `(source, relation)` nhưng khác `target`, tôn trọng ranh giới `owner_domain`
+/// và phạm vi nhóm (`conversation:telegram_chat:-...`).
+///
+/// K170-2: Khớp đồng thời cả cạnh mã hoá (`k3:`/`r3:`) lẫn cạnh plaintext cũ chưa migrate
+/// để quá trình chuyển tiếp không bao giờ để tồn tại hai cạnh đơn trị đang hiệu lực song song.
+fn supersede_single_valued_edges(
+    conn: &Connection,
+    crypto: &crate::crypto::EncryptionEngine,
+    triple: &crate::cognitive::triple_extractor::ExtractedTriple,
+    event: &PendingEvent,
+    edge_ts: i64,
+) -> Result<usize, rusqlite::Error> {
+    if !is_single_valued_relation(&triple.relation) {
+        return Ok(0);
+    }
+    let src_k3 = crate::db::l3_crypto::l3_node_id(crypto, &triple.subject);
+    let rel_r3 = crate::db::l3_crypto::l3_relation_key(crypto, &triple.relation);
+    let tgt_k3 = crate::db::l3_crypto::l3_node_id(crypto, &triple.object);
+
+    if is_audience_scoped_category(&event.category) {
+        conn.execute(
+            "UPDATE l3_edges
+             SET obsolete = 1, valid_to = ?1
+             WHERE (
+                 (source = ?2 AND relation = ?3 AND target != ?4)
+                 OR (source = ?5 AND relation = ?6 AND target != ?7)
+             )
+               AND owner_domain = ?8
+               AND category = ?9
+               AND obsolete = 0
+               AND valid_to IS NULL",
+            params![
+                edge_ts,
+                src_k3,
+                rel_r3,
+                tgt_k3,
+                triple.subject,
+                triple.relation,
+                triple.object,
+                event.domain,
+                event.category,
+            ],
+        )
+    } else {
+        conn.execute(
+            "UPDATE l3_edges
+             SET obsolete = 1, valid_to = ?1
+             WHERE (
+                 (source = ?2 AND relation = ?3 AND target != ?4)
+                 OR (source = ?5 AND relation = ?6 AND target != ?7)
+             )
+               AND owner_domain = ?8
+               AND category NOT LIKE 'conversation:telegram_chat:-%'
+               AND obsolete = 0
+               AND valid_to IS NULL",
+            params![
+                edge_ts,
+                src_k3,
+                rel_r3,
+                tgt_k3,
+                triple.subject,
+                triple.relation,
+                triple.object,
+                event.domain,
+            ],
+        )
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ConsolidationBatchResult {
     pub processed: usize,
@@ -14,6 +109,7 @@ pub struct ConsolidationBatchResult {
     pub retried: usize,
     pub dead_lettered: usize,
     pub l3_triples_extracted: usize,
+    pub l3_edges_superseded: usize,
 }
 
 struct PendingEvent {
@@ -21,6 +117,7 @@ struct PendingEvent {
     retry_count: i64,
     domain: String,
     category: String,
+    timestamp: i64,
 }
 
 pub async fn consume_pending_once(
@@ -28,19 +125,28 @@ pub async fn consume_pending_once(
     crypto: &crate::crypto::EncryptionEngine,
     batch_size: usize,
 ) -> Result<ConsolidationBatchResult, String> {
+    // K170-2: bảo đảm các lần tự dựng lại CsrGraph (sau delete_conversation / retention)
+    // đều có sẵn khoá giải mã tương ứng nếu caller chưa gọi attach_crypto_and_reload_l3.
+    db.ensure_crypto(crypto);
     let csr_graph = db.csr_graph.clone();
+    let csr_graph_generation = db.csr_graph_generation.clone();
+    let csr_db_generation = db.csr_db_generation.clone();
     let crypto = crypto.clone();
     db.writer_actor
         .execute(move |conn| {
             let result = process_pending_batch(conn, &crypto, PROJECTION_WORKER_ID, batch_size)
                 .map_err(|error| format!("event projection consumer loi: {error}"))?;
 
-            // Re-synchronize In-Memory CsrGraph with newly extracted L3 knowledge triples
+            // Re-synchronize In-Memory CsrGraph with newly extracted or superseded L3 triples
             #[allow(clippy::collapsible_if)]
-            if result.l3_triples_extracted > 0 {
-                if let Ok(mut graph) = crate::db::csr_graph::CsrGraph::from_db(conn) {
+            if result.l3_triples_extracted > 0 || result.l3_edges_superseded > 0 {
+                let gen_before = csr_db_generation.load(std::sync::atomic::Ordering::Acquire);
+                if let Ok(mut graph) =
+                    crate::db::csr_graph::CsrGraph::from_db_with_crypto(conn, Some(&crypto))
+                {
                     graph.compile_csr();
                     csr_graph.store(Arc::new(graph));
+                    csr_graph_generation.store(gen_before, std::sync::atomic::Ordering::Release);
                 }
             }
 
@@ -82,6 +188,7 @@ pub async fn run_projection_consumer(
                     retried = result.retried,
                     dead_lettered = result.dead_lettered,
                     l3_triples = result.l3_triples_extracted,
+                    l3_superseded = result.l3_edges_superseded,
                     "event projection batch completed"
                 );
             }
@@ -110,7 +217,7 @@ pub fn process_pending_batch(
     let batch_size = batch_size.clamp(1, MAX_BATCH_SIZE) as i64;
     let events = {
         let mut statement = conn.prepare(
-            "SELECT eventId, retry_count, domain, category FROM events \
+            "SELECT eventId, retry_count, domain, category, timestamp FROM events \
              WHERE consolidation_status = 'pending' \
              ORDER BY timestamp, eventId \
              LIMIT ?1",
@@ -122,6 +229,7 @@ pub fn process_pending_batch(
                     retry_count: row.get(1)?,
                     domain: row.get(2)?,
                     category: row.get(3)?,
+                    timestamp: row.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?
@@ -156,26 +264,106 @@ pub fn process_pending_batch(
                     let triples =
                         crate::cognitive::triple_extractor::extract_triples(&turn_content);
                     for triple in &triples {
-                        // 1. Insert Subject Node
+                        let sub_enc = crate::db::l3_crypto::encrypt_l3_node(
+                            crypto,
+                            &triple.subject,
+                            &triple.subject,
+                            "{}",
+                        )
+                        .map_err(|e| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(
+                                std::io::Error::other(format!(
+                                    "encrypt l3 subject node failed: {e}"
+                                )),
+                            ))
+                        })?;
+                        let obj_enc = crate::db::l3_crypto::encrypt_l3_node(
+                            crypto,
+                            &triple.object,
+                            &triple.object,
+                            "{}",
+                        )
+                        .map_err(|e| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(
+                                std::io::Error::other(format!(
+                                    "encrypt l3 object node failed: {e}"
+                                )),
+                            ))
+                        })?;
+                        let edge_enc = crate::db::l3_crypto::encrypt_l3_edge(
+                            crypto,
+                            &triple.subject,
+                            &triple.object,
+                            &triple.relation,
+                        )
+                        .map_err(|e| {
+                            rusqlite::Error::ToSqlConversionFailure(Box::new(
+                                std::io::Error::other(format!("encrypt l3 edge failed: {e}")),
+                            ))
+                        })?;
+
+                        // 1. Insert Subject Node (mã hoá k3:/v2:, không ghi plaintext lên đĩa — K170-2)
                         conn.execute(
-                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
+                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
                              ON CONFLICT(id) DO UPDATE SET label = excluded.label",
-                            [&triple.subject],
+                            params![sub_enc.id, sub_enc.label_enc, sub_enc.properties_enc],
                         )?;
 
-                        // 2. Insert Object Node
+                        // 2. Insert Object Node (mã hoá k3:/v2:, không ghi plaintext lên đĩa — K170-2)
                         conn.execute(
-                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?1, '{}')
+                            "INSERT INTO l3_nodes (id, label, properties) VALUES (?1, ?2, ?3)
                              ON CONFLICT(id) DO UPDATE SET label = excluded.label",
-                            [&triple.object],
+                            params![obj_enc.id, obj_enc.label_enc, obj_enc.properties_enc],
                         )?;
 
-                        // 3. Insert Edge (Subject -> Object)
+                        // 3. Với quan hệ đơn trị (K55), đánh dấu obsolete = 1 + valid_to cho cạnh
+                        // cũ khác đích trong cùng phạm vi sở hữu trước khi ghi/kích hoạt lại cạnh mới.
+                        let edge_ts = if event.timestamp > 0 {
+                            event.timestamp
+                        } else {
+                            unix_time_millis()
+                        };
+                        let superseded =
+                            supersede_single_valued_edges(conn, crypto, triple, event, edge_ts)?;
+                        result.l3_edges_superseded += superseded;
+
+                        // 4. Insert Edge (Subject -> Object) mã hoá k3:/r3:/v2: gắn đúng phạm vi lượt nguồn (K51 + K170-2).
+                        // Dùng WHERE trên ON CONFLICT để chủ khác hoặc ranh giới nhóm/DM Telegram
+                        // không bao giờ ghi đè quyền sở hữu cạnh đã tồn tại, đồng thời vẫn cho phép
+                        // cùng một chủ kích hoạt lại giá trị cũ xuyên hội thoại (A -> B -> A).
                         conn.execute(
-                            "INSERT INTO l3_edges (source, target, relation, weight, obsolete)
-                             VALUES (?1, ?2, ?3, ?4, 0)
-                             ON CONFLICT(source, target, relation) DO UPDATE SET weight = excluded.weight, obsolete = 0",
-                            params![triple.subject, triple.object, triple.relation, triple.weight as f64],
+                            "INSERT INTO l3_edges (
+                                 source, target, relation, relation_enc, weight, obsolete,
+                                 owner_domain, category, source_vec_id, created_at, valid_to
+                             )
+                             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, NULL)
+                             ON CONFLICT(source, target, relation) DO UPDATE SET
+                                 relation_enc = excluded.relation_enc,
+                                 weight = excluded.weight,
+                                 obsolete = 0,
+                                 category = excluded.category,
+                                 source_vec_id = excluded.source_vec_id,
+                                 created_at = excluded.created_at,
+                                 valid_to = NULL
+                             WHERE l3_edges.owner_domain = excluded.owner_domain
+                               AND (
+                                   l3_edges.category = excluded.category
+                                   OR (
+                                       l3_edges.category NOT LIKE 'conversation:telegram_chat:-%'
+                                       AND excluded.category NOT LIKE 'conversation:telegram_chat:-%'
+                                   )
+                               )",
+                            params![
+                                edge_enc.source_id,
+                                edge_enc.target_id,
+                                edge_enc.relation_key,
+                                edge_enc.relation_enc,
+                                triple.weight as f64,
+                                event.domain,
+                                event.category,
+                                event.event_id,
+                                edge_ts,
+                            ],
                         )?;
                         result.l3_triples_extracted += 1;
                     }

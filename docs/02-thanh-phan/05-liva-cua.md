@@ -1,8 +1,8 @@
 ---
 title: "Crate liva-cua: tự động hoá máy tính (CUA)"
-updated: 2026-12-03
+updated: 2026-12-08
 commit: 6d951fdb
-stale-ok: dfd9c011
+stale-ok: c924724f
 status: living
 covers:
   - crates/liva-cua/Cargo.toml
@@ -23,8 +23,8 @@ covers:
 
 - Crate edition 2021, phụ thuộc `windows-sys` với các feature `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_HiDpi`, `Win32_Graphics_Dwm`, `Win32_Security`… và `liva-storage` để ghi sổ kiểm toán qua `DbActorHandle` (`crates/liva-cua/Cargo.toml:4`, `crates/liva-cua/Cargo.toml:10-28`).
 - Lõi tạo đúng một `CuaEngine` lúc khởi động, với driver Win32 và handle ghi của DB, rồi giao nó cho MCP server (`liva-native-core/src/boot.rs#build_app_state`, `crates/liva-cua/src/lib.rs#CuaEngine::new`, `liva-native-core/src/mcp/server.rs#NativeMcpServer::set_cua`). **[OK]**
-- Cấu hình lúc boot đọc từ biến môi trường: `LIVA_CUA_PERMISSION_MODE` (mặc định `bounded`), `LIVA_CUA_KILL_SWITCH` (mặc định bật), `LIVA_CUA_AUDIT_LOGGING` (mặc định bật), `LIVA_CUA_TIMEOUT_MS` (mặc định 5000) (`liva-native-core/src/boot.rs:382-408`).
-- Lệnh IPC `cua:*` đi qua `liva-native-core/src/commands/cua.rs#handle`: `list_windows`, `execute_action`, `emergency_stop` (chỉ kích hoạt dừng, từ chối `reset: true`), `reset_emergency_stop` (chỉ cấp cho `TauriDashboard`), `set_mode`, `get_status`, `query_audit_logs`, `inspect_ui_tree`, `execute_som_action`, `run_profile`, `list_devices`.
+- Cấu hình lúc boot đọc từ biến môi trường: `LIVA_CUA_PERMISSION_MODE` (mặc định `bounded`), `LIVA_CUA_KILL_SWITCH` (mặc định bật), `LIVA_CUA_AUDIT_LOGGING` (mặc định bật), `LIVA_CUA_TIMEOUT_MS` (mặc định 5000) (`liva-native-core/src/boot.rs#build_app_state`).
+- Lệnh IPC `cua:*` đi qua `liva-native-core/src/commands/cua.rs#handle`: `list_windows`, `execute_action`, `emergency_stop` (chỉ kích hoạt dừng, từ chối `reset: true`), `reset_emergency_stop` (chỉ cấp cho `TauriDashboard`), `set_mode`, `get_status`, `query_audit_logs`, `inspect_ui_tree`, `show_me` (chỉ-đọc tìm phần tử UIA + vẽ khung click-xuyên-qua tự tắt, cấp cho `TauriWidget` & `TauriDashboard`, từ chối `TauriSetup` & `Telegram`, không nối vào tool LLM hay `NATIVE_AUTOEXEC`), `read_window_text` (K91 / N78: chỉ-đọc văn bản cửa sổ đang mở qua UIA theo yêu cầu trực tiếp, đi qua đủ 4 lớp `liva-native-core/src/visual_memory/policy.rs`, chặn cửa sổ nhạy cảm/LIVA trước UIA, bỏ ô mật khẩu & phần ngoài màn hình, tẩy bí mật, không lưu DB, không vòng nền, độc lập cờ đồng ý U20, log chỉ ghi độ dài + số mục lọc, cấp cho `TauriWidget` & `TauriDashboard`, từ chối `TauriSetup`, `Telegram` & MCP ngoài, không đưa vào `NATIVE_AUTOEXEC`), `execute_som_action`, `run_profile`, `list_devices`.
 
 ## 2. Cấu trúc `CuaEngine`
 
@@ -44,7 +44,7 @@ Một thao tác đi qua `crates/liva-cua/src/lib.rs#CuaEngine::execute_action` t
 
 ### 3.1. Toạ độ và DPI
 
-Crate bật Per-Monitor V2 DPI awareness (rơi về V1 hoặc System-aware nếu không có) và quy đổi toạ độ bằng phép nhân chia số nguyên quanh `STANDARD_DPI = 96` (`crates/liva-cua/src/geometry/dpi.rs:21-38`, `crates/liva-cua/src/geometry/dpi.rs#DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`). Biên cửa sổ lấy từ `DwmGetWindowAttribute` (extended frame bounds) và `WindowFromPoint` được dùng để xác nhận điểm đích thuộc đúng cửa sổ (`crates/liva-cua/src/router.rs#TargetResolver::translate_coordinates`). **[OK]** trên Windows.
+Crate bật Per-Monitor V2 DPI awareness (rơi về V1 hoặc System-aware nếu không có) và quy đổi toạ độ bằng phép nhân chia số nguyên quanh `STANDARD_DPI = 96` (`crates/liva-cua/src/geometry/dpi.rs#STANDARD_DPI`, `crates/liva-cua/src/geometry/dpi.rs#DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`). Biên cửa sổ lấy từ `DwmGetWindowAttribute` (extended frame bounds) và `WindowFromPoint` được dùng để xác nhận điểm đích thuộc đúng cửa sổ (`crates/liva-cua/src/router.rs#TargetResolver::translate_coordinates`). **[OK]** trên Windows.
 
 ### 3.2. Công tắc ngắt khẩn cấp (`kill_switch.rs`)
 
@@ -63,18 +63,21 @@ Khi dừng, token huỷ được bật để cắt vòng gõ phím/kéo thả đ
 - **UIPI**: đọc integrity level của tiến trình LIVA và của tiến trình đích từ token; thao tác vào cửa sổ có mức cao hơn bị từ chối vì Windows sẽ âm thầm bỏ `SendInput`/`PostMessage` (`crates/liva-cua/src/input/uipi.rs#check_uipi_restriction`, `crates/liva-cua/src/input/uipi.rs#IntegrityLevel::from_rid`).
 - **Guard trạng thái** trong `guards.rs`: cửa sổ thu nhỏ (`IsIconic` hoặc toạ độ -32000), HWND không thuộc PID được uỷ quyền, phần tử nằm ngoài vùng nhìn cần cuộn (`crates/liva-cua/src/guards.rs#MinimizedWindowGuard::validate`, `crates/liva-cua/src/guards.rs#ExactPidWindowTargetGuard::validate`, `crates/liva-cua/src/guards.rs#OffscreenScrollRecovery::compute_scroll_delta`).
 
-### 3.4. Nhận thức giao diện (`perception/`)
+### 3.4. Nhận thức giao diện (`perception/`) và chỉ dẫn Show-Me-How (`uia_finder.rs`, `overlay.rs`)
 
-Hai đường lấy cây điều khiển:
+Ba đường đọc giao diện:
 
-- Windows: duyệt control con bằng `EnumChildWindows` (`crates/liva-cua/src/perception/win32.rs:1-10`). Crate **không** dùng UI Automation (`IUIAutomation`); dòng chú thích nhắc tới UIA ở `crates/liva-cua/src/window.rs:7` không có mã tương ứng.
+- Windows (`perception/`): duyệt control con bằng `EnumChildWindows` (`crates/liva-cua/src/perception/win32.rs:1-10`) để đánh số Set-of-Mark.
+- Windows UI Automation chỉ-đọc (`crates/liva-cua/src/uia_finder.rs#find_uia_elements_in_window`, K39): duyệt cây ControlView có giới hạn chiều sâu/node/thời gian, bỏ qua trường mật khẩu fail-closed để tìm toạ độ `CuaRect` của nút trong cửa sổ đang mở.
+- Lớp phủ Show-Me-How (`crates/liva-cua/src/overlay.rs#ShowMeOverlayController::show`, K63): tạo cửa sổ Win32 trong suốt luôn-ở-trên, **click xuyên qua** (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, `LWA_COLORKEY`, `WM_NCHITTEST -> HTTRANSPARENT`, `WM_MOUSEACTIVATE -> MA_NOACTIVATE`, `SW_SHOWNOACTIVATE`) khoanh đúng biên ngoài phần tử, tự tắt sau `duration_ms` (mặc định `5000` ms, kẹp `[200, 30000]`) hoặc tắt ngay khi gọi `cua:show_me` với `{"dismiss": true}` hay khi `CuaEngine::trigger_emergency_halt` / `CuaEngine::shutdown` chạy. Đường `cua:show_me` kiểm `CuaEngine::validate_show_me_target` (chặn cửa sổ LIVA, denylist bảo vệ, cửa sổ thu nhỏ/ẩn), tuyệt đối không gửi đầu vào chuột/phím và không đổi focus.
+- Đọc văn bản cửa sổ theo yêu cầu (`liva-native-core/src/commands/cua.rs#read_window_text_with_provider`, `liva-native-core/src/visual_memory/uia_win.rs#walk_window_uia_text`, K91): chỉ chạy khi có lời gọi IPC `cua:read_window_text` trực tiếp; kiểm kill-switch và hàng rào lớp 1 (`liva-native-core/src/visual_memory/policy.rs#PrivacyPolicy::check_window_allowed`) **trước** khi chạm COM/UIA, bỏ ô mật khẩu/ngoài màn hình/nhãn nhạy cảm trước khi đọc `TextPattern`/`ValuePattern`, kiểm TOCTOU đổi PID/tiêu đề sau duyệt, và đi qua đủ 4 lớp `liva-native-core/src/visual_memory/policy.rs#PrivacyPolicy::evaluate_and_sanitize_with_stats` (trả `persisted: false`, `0` dòng DB, log chỉ ghi `text_chars`/`filtered_items`/`redacted_items`/`truncated`).
 - Android: phân tích XML của `uiautomator dump` (`crates/liva-cua/src/adb/parser.rs#parse_uiautomator_xml`).
 
 Cây được đánh số Set-of-Mark để mô hình chọn phần tử theo chỉ số (`crates/liva-cua/src/perception/indexer.rs#SoMIndexer::index_tree`). Khi cây không có phần tử tương tác nào, `crates/liva-cua/src/perception/engine.rs#PerceptionEngine::perceive` chụp vùng cửa sổ qua `ScreenCapturerTrait` làm phương án dự phòng. Crate không có OCR và không gọi mô hình thị giác.
 
 ### 3.5. Hồ sơ thực thi Flash/Pro
 
-`ExecutionProfile` có hai mức: `Flash` (quan sát rồi hành động theo chỉ số SoM) và `Pro` (kiểm chứng trước/sau thao tác bằng so sánh cây UI và vùng ảnh, dò bất thường như hộp thoại bất ngờ, và tự hồi phục; mọi bước hồi phục của bộ tự hồi phục đều qua `SecurityGovernor`, kiểm tra công tắc ngắt khẩn cấp và ghi đúng `PermissionMode` hiện hành) (`crates/liva-cua/src/execution/profile.rs#ExecutionProfile`, `crates/liva-cua/src/execution/orchestrator.rs#CuaExecutionOrchestrator::execute_plan`). Gọi qua `cua:run_profile` và công cụ MCP `cua_run_profile`; lõi luôn truyền `visual_verifier = None` (`liva-native-core/src/commands/cua.rs:455-460`). **[MỘT PHẦN]**: chưa có bộ kiểm chứng hình ảnh nào được nối vào lõi.
+`ExecutionProfile` có hai mức: `Flash` (quan sát rồi hành động theo chỉ số SoM) và `Pro` (kiểm chứng trước/sau thao tác bằng so sánh cây UI và vùng ảnh, dò bất thường như hộp thoại bất ngờ, và tự hồi phục; mọi bước hồi phục của bộ tự hồi phục đều qua `SecurityGovernor`, kiểm tra công tắc ngắt khẩn cấp và ghi đúng `PermissionMode` hiện hành) (`crates/liva-cua/src/execution/profile.rs#ExecutionProfile`, `crates/liva-cua/src/execution/orchestrator.rs#CuaExecutionOrchestrator::execute_plan`). Gọi qua `cua:run_profile` và công cụ MCP `cua_run_profile`; lõi luôn truyền `visual_verifier = None` (`liva-native-core/src/commands/cua.rs#run_profile`). **[MỘT PHẦN]**: chưa có bộ kiểm chứng hình ảnh nào được nối vào lõi.
 
 ### 3.6. Sổ kiểm toán (`audit.rs`)
 

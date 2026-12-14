@@ -4,9 +4,10 @@
 
 use liva_native_core::agent::graph::{
     ConversationMemoryScope, persist_history_for_turn, persist_turn_scoped,
+    persist_turn_scoped_with_cup_mode,
 };
 use liva_native_core::boot::run_startup_history_retention_sweep;
-use liva_native_core::commands::config::HistoryConfig;
+use liva_native_core::commands::config::{CupMemoryMode, HistoryConfig};
 use liva_native_core::commands::llm::resolve_chat_conversation_id;
 use liva_native_core::crypto::EncryptionEngine;
 use liva_native_core::db::{self, history};
@@ -422,4 +423,81 @@ async fn k59_pr3a_end_to_end_persist_turn_then_delete_conversation_without_embed
         live_ev, 0,
         "mọi evidence_log của hội thoại phải được tombstone khi xoá"
     );
+}
+
+#[tokio::test]
+async fn k250_guest_mode_blocks_history_persistence_while_owner_mode_persists() {
+    let state = make_test_state("k250-guest-history-gate-32bytes!");
+
+    // 1) Phạm vi Cốc (`conversation:cup-*`) ở chế độ Khách (`CupMemoryMode::Guest`):
+    //    `persist_history_for_turn` nằm SAU cổng `is_guest_memory_blocked` nên TUYỆT ĐỐI
+    //    không được ghi bất kỳ dòng nào vào `conversations` hay `conversation_messages`.
+    let cup_scope = ConversationMemoryScope::new("local", "cup-pi5-phong-khach").unwrap();
+    persist_turn_scoped_with_cup_mode(
+        &state,
+        "Nhớ là mật khẩu cửa của tôi là 998877",
+        "Tôi không lưu thông tin riêng tư trong chế độ Khách.",
+        &cup_scope,
+        CupMemoryMode::Guest,
+    )
+    .await;
+
+    // 2) Phạm vi khách tạm thời tường minh (`new_ephemeral_guest`) cũng TUYỆT ĐỐI không ghi
+    //    lịch sử ngay cả khi cấu hình ở `CupMemoryMode::Owner`.
+    let ephemeral_scope =
+        ConversationMemoryScope::new_ephemeral_guest("pi5", "sess-guest-01").unwrap();
+    persist_turn_scoped_with_cup_mode(
+        &state,
+        "Xin chào Lyra, tôi là khách ghé thăm",
+        "Chào bạn, tôi đang nghe.",
+        &ephemeral_scope,
+        CupMemoryMode::Owner,
+    )
+    .await;
+
+    {
+        let conn = state.db.readers.get().unwrap();
+        let conv_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0))
+            .unwrap();
+        let msg_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM conversation_messages", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            conv_cnt, 0,
+            "chế độ Khách Cốc / ephemeral guest KHÔNG được ghi bản ghi vào conversations"
+        );
+        assert_eq!(
+            msg_cnt, 0,
+            "chế độ Khách Cốc / ephemeral guest KHÔNG được ghi tin nhắn vào conversation_messages"
+        );
+    }
+
+    // 3) Đối chứng dương: cùng phạm vi Cốc khi chuyển sang `CupMemoryMode::Owner`
+    //    vẫn ghi bình thường 1 hội thoại + 2 tin nhắn mã hoá `v2:` (chứng minh test không xanh rỗng).
+    persist_turn_scoped_with_cup_mode(
+        &state,
+        "Chào buổi tối Lyra",
+        "Chào buổi tối, tôi đang nghe.",
+        &cup_scope,
+        CupMemoryMode::Owner,
+    )
+    .await;
+
+    {
+        let conn = state.db.readers.get().unwrap();
+        let detail = history::get_conversation(
+            &conn,
+            &state.crypto,
+            "local",
+            "cup-pi5-phong-khach",
+            20,
+            None,
+        )
+        .unwrap()
+        .expect("chế độ Owner phải ghi lịch sử hội thoại bình thường");
+        assert_eq!(detail.messages.len(), 2);
+    }
 }
