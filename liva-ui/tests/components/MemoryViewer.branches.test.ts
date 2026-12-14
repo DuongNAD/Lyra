@@ -243,9 +243,9 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
     const { wrapper } = mountInKeepAlive();
     await nextTick();
 
-    // Tab L0: hiện 2 tin, lọc theo role/content, rồi lọc rỗng (VI + EN)
+    // Tab L0: hiện 2 tin, lọc theo role/content, rồi lọc rỗng (VI + EN) (index 1 sau tab Lịch sử)
     const tabBtns = wrapper.findAll(".tab-btn");
-    await tabBtns[0].trigger("click"); // l0
+    await tabBtns[1].trigger("click"); // l0
     expect(wrapper.findAll(".l0-message-card")).toHaveLength(2);
     expect(wrapper.findAll(".msg-role-badge")[1].text()).toBe("SYSTEM");
     expect(wrapper.findAll(".msg-time")[1].text()).toBe("—");
@@ -259,7 +259,7 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
 
     // Tab L0.5: kiểm đủ 3 trạng thái size (<1024 B, >=1024 KB, và rỗng "--" chưa nối dây VI/EN)
     currentLangRef.value = "vi-VN";
-    await tabBtns[1].trigger("click"); // l0_5
+    await tabBtns[2].trigger("click"); // l0_5
     expect(wrapper.get(".markdown-code").text()).toBe("short");
     expect(wrapper.text()).toContain("5 B");
 
@@ -276,7 +276,7 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
 
     // Tab Events: hiện cả event có phi/psi lẫn event trống phi/psi, lọc theo intent & lọc rỗng
     currentLangRef.value = "vi-VN";
-    await tabBtns[3].trigger("click"); // events
+    await tabBtns[4].trigger("click"); // events
     expect(wrapper.findAll(".timeline-item")).toHaveLength(2);
     expect(wrapper.text()).toContain("Họp sáng mai");
     expect(wrapper.text()).toContain("Không có dữ liệu sự kiện cụ thể");
@@ -290,8 +290,8 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
     await wrapper.get(".search-input").setValue("");
     expect(wrapper.text()).toContain("No core facts extracted");
 
-    // Tab Vectors: hiện 1 vector, lọc theo domain/content, lọc rỗng VI/EN (index 2: l0, l0_5, vectors, events, facts)
-    await tabBtns[2].trigger("click"); // vectors
+    // Tab Vectors: hiện 1 vector, lọc theo domain/content, lọc rỗng VI/EN (index 3: history, l0, l0_5, vectors, events, facts)
+    await tabBtns[3].trigger("click"); // vectors
     expect(wrapper.findAll(".vector-card")).toHaveLength(1);
     await wrapper.get(".search-input").setValue("sqlite");
     expect(wrapper.findAll(".vector-card")).toHaveLength(1);

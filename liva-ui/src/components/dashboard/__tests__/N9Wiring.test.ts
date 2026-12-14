@@ -25,10 +25,6 @@ const gw = {
     },
   ]),
   sendMsg: vi.fn(),
-  onSkillCheckResult: vi.fn(),
-  offSkillCheckResult: vi.fn(),
-  onAllSkillsCheckComplete: vi.fn(),
-  offAllSkillsCheckComplete: vi.fn(),
 };
 vi.mock('../../../composables/useGateway', () => ({ useGateway: () => gw }));
 

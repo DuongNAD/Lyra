@@ -17,6 +17,12 @@
  *   - Trang thông tin nhỏ (IP, trạng thái ghép đôi, phiên bản) mở bằng cử chỉ vuốt/chạm 3 lần hoặc phím `I`/`F1`.
  */
 import { computed, onMounted, onUnmounted, ref, unref, watch } from 'vue';
+import {
+  CUP_STATUS_PALETTE,
+  formatRgbCssTuple,
+  resolveCupStatusColor,
+  type CupStatusPresetName,
+} from 'liva-common';
 import VRMEngine from '../components/VRMEngine.vue';
 import { setAvatarRimState } from '../composables/useAvatarRimState';
 import { attachFontSizeStorageSync, initFontSize } from '../composables/useFontSize';
@@ -647,6 +653,12 @@ const listeningIndicator = computed(() =>
     connectionState: uiState.value.connectionState,
   }),
 );
+const isBrainThinking = computed(
+  () =>
+    !isSleeping.value &&
+    uiState.value.connectionState === 'connected' &&
+    brainState.value === 'thinking',
+);
 const isBrainSpeaking = computed(
   () =>
     !isSleeping.value &&
@@ -664,6 +676,44 @@ const sleepText = computed(() => t('cup_sleep_text'));
 const presenceDimHint = computed(() =>
   isPiProfile ? t('cup_presence_dim_hint_pi') : t('cup_presence_dim_hint'),
 );
+const isCupErrorState = computed(
+  () =>
+    !isSleeping.value &&
+    (Boolean(bridgeError.value) || uiState.value.connectionState === 'unpaired'),
+);
+
+/**
+ * Tông màu trạng thái thống nhất (K223) đọc từ nguồn duy nhất `packages/liva-common/status-colors.json`.
+ * Ưu tiên: tắt mic > ngủ > lỗi > đang nghe > đang nghĩ > đang nói > rảnh.
+ */
+const activeCupStatus = computed<CupStatusPresetName>(() => {
+  if (isMicMuted.value) return 'muted';
+  if (isSleeping.value) return 'sleep';
+  if (isCupErrorState.value) return 'alert';
+  if (listeningIndicator.value.active) return 'listening';
+  if (isBrainThinking.value) return 'thinking';
+  if (isBrainSpeaking.value) return 'speaking';
+  return 'idle';
+});
+
+const activeStatusColor = computed(() => resolveCupStatusColor(activeCupStatus.value));
+
+const CUP_PALETTE_CSS_VARS: Readonly<Record<string, string>> = {
+  '--cup-idle-rgb': formatRgbCssTuple(CUP_STATUS_PALETTE.states.idle.rgb),
+  '--cup-idle-hex': CUP_STATUS_PALETTE.states.idle.hex ?? '#6EB4FF',
+  '--cup-listening-rgb': formatRgbCssTuple(CUP_STATUS_PALETTE.states.listening.rgb),
+  '--cup-listening-hex': CUP_STATUS_PALETTE.states.listening.hex ?? '#28DCB4',
+  '--cup-thinking-rgb': formatRgbCssTuple(CUP_STATUS_PALETTE.states.thinking.rgb),
+  '--cup-thinking-hex': CUP_STATUS_PALETTE.states.thinking.hex ?? '#A06EFF',
+  '--cup-speaking-rgb': formatRgbCssTuple(CUP_STATUS_PALETTE.states.speaking.rgb),
+  '--cup-speaking-hex': CUP_STATUS_PALETTE.states.speaking.hex ?? '#3CC8FF',
+  '--cup-muted-rgb': formatRgbCssTuple(CUP_STATUS_PALETTE.states.muted.rgb),
+  '--cup-muted-hex': CUP_STATUS_PALETTE.states.muted.hex ?? '#DC1428',
+  '--cup-alert-rgb': formatRgbCssTuple(CUP_STATUS_PALETTE.states.alert.rgb),
+  '--cup-alert-hex': CUP_STATUS_PALETTE.states.alert.hex ?? '#FF4614',
+  '--cup-sleep-rgb': formatRgbCssTuple(CUP_STATUS_PALETTE.states.sleep.rgb),
+  '--cup-sleep-hex': CUP_STATUS_PALETTE.states.sleep.hex ?? '#3C4B82',
+};
 
 const screenDimmer = new CupScreenDimmerController({
   dimStartDelayMs: props.awayDimStartMs,
@@ -687,8 +737,11 @@ const amoledGuard = new CupAmoledGuardController({
 });
 const amoledSnapshot = ref<CupAmoledGuardSnapshot>(amoledGuard.getSnapshot());
 const amoledFrameStyle = computed<Record<string, string>>(() => ({
+  ...CUP_PALETTE_CSS_VARS,
   transform: `translate3d(${amoledSnapshot.value.shiftX}px, ${amoledSnapshot.value.shiftY}px, 0)`,
   '--cup-amoled-static-opacity': String(amoledSnapshot.value.staticElementsOpacity),
+  '--cup-status-rgb': formatRgbCssTuple(activeStatusColor.value.rgb),
+  '--cup-status-hex': activeStatusColor.value.hex ?? '#6EB4FF',
 }));
 
 function wakeScreen(): void {
@@ -1104,7 +1157,10 @@ defineExpose({
   sendMicSamples,
   togglePresenceCamera,
   brainState,
+  isBrainThinking,
   isBrainSpeaking,
+  activeCupStatus,
+  activeStatusColor,
   listeningIndicator,
   dimSnapshot,
   isPresenceDimmed,
@@ -1138,9 +1194,12 @@ defineExpose({
       class="cup-frame"
       :class="{
         'cup-frame--sleeping': isSleeping,
-        'cup-frame--muted': isMicMuted,
         'cup-frame--listening': listeningIndicator.active,
+        'cup-frame--thinking': isBrainThinking && !listeningIndicator.active && !isMicMuted,
         'cup-frame--speaking': isBrainSpeaking,
+        'cup-frame--muted': isMicMuted,
+        'cup-frame--alert': isCupErrorState && !isMicMuted,
+        'cup-frame--status-active': activeCupStatus !== 'idle' && activeCupStatus !== 'sleep',
         'cup-frame--presence-dimming': !isSleeping && dimSnapshot.level === 'dimming',
         'cup-frame--presence-dimmed': !isSleeping && dimSnapshot.level === 'dimmed',
         'cup-frame--static-faded': amoledSnapshot.staticElementsFaded,
@@ -1149,8 +1208,11 @@ defineExpose({
       data-testid="cup-frame"
       :data-sleeping="String(isSleeping)"
       :data-listening="String(listeningIndicator.active)"
+      :data-thinking="String(isBrainThinking)"
       :data-speaking="String(isBrainSpeaking)"
       :data-brain-state="brainState ?? 'idle'"
+      :data-status-tone="activeCupStatus"
+      :data-status-hex="activeStatusColor.hex ?? ''"
       :data-dim-level="dimSnapshot.level"
       :data-amoled-shift="`${amoledSnapshot.shiftX},${amoledSnapshot.shiftY}`"
       :data-amoled-static-faded="String(amoledSnapshot.staticElementsFaded)"
@@ -1158,6 +1220,15 @@ defineExpose({
       @pointerup="handleFramePointerUp"
       @pointercancel="handleFramePointerCancel"
     >
+      <!-- K223: Bệ phát sáng dưới chân nhân vật đồng tông với viền sáng & LED đế -->
+      <div
+        class="cup-pedestal-glow"
+        :class="[`cup-pedestal-glow--${activeCupStatus}`]"
+        data-testid="cup-pedestal-glow"
+        :data-status-tone="activeCupStatus"
+        aria-hidden="true"
+      />
+
       <div class="cup-avatar-layer">
         <VRMEngine
           ref="engineRef"
@@ -1219,7 +1290,7 @@ defineExpose({
         </template>
       </div>
 
-      <!-- Lớp chữ trạng thái, cảnh báo tắt mic tức thì và phụ đề tuỳ chọn (K236) -->
+      <!-- Lớp chữ trạng thái, cảnh báo tắt mic tức thì và phụ đề tuỳ chọn (K236, đồng tông K223) -->
       <CupTextLayer
         :is-pi-profile="isPiProfile"
         :is-mic-muted="isMicMuted"
@@ -1391,8 +1462,44 @@ defineExpose({
   transition: opacity 2.4s ease, filter 2.4s ease;
 }
 
-.cup-frame--listening {
-  box-shadow: inset 0 0 0 2px rgba(52, 211, 153, 0.72), inset 0 0 36px rgba(16, 185, 129, 0.28);
+/* K223: Bệ phát sáng dưới chân nhân vật đồng tông từ bảng màu nguồn duy nhất */
+.cup-pedestal-glow {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  width: min(76%, 360px);
+  height: 54px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(var(--cup-status-rgb, 110, 180, 255), 0.42) 0%,
+    rgba(var(--cup-status-rgb, 110, 180, 255), 0.16) 48%,
+    rgba(var(--cup-status-rgb, 110, 180, 255), 0) 76%
+  );
+  border: 1px solid rgba(var(--cup-status-rgb, 110, 180, 255), 0.48);
+  box-shadow: 0 0 28px rgba(var(--cup-status-rgb, 110, 180, 255), 0.36);
+  pointer-events: none;
+  z-index: 2;
+  transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease, opacity 0.4s ease;
+}
+
+.cup-pedestal-glow--idle {
+  opacity: 0.55;
+}
+
+.cup-pedestal-glow--sleep {
+  opacity: 0.28;
+}
+
+.cup-frame--listening,
+.cup-frame--thinking,
+.cup-frame--speaking,
+.cup-frame--muted,
+.cup-frame--alert {
+  box-shadow:
+    inset 0 0 0 2px rgba(var(--cup-status-rgb, 110, 180, 255), 0.78),
+    inset 0 0 38px rgba(var(--cup-status-rgb, 110, 180, 255), 0.3);
 }
 
 .cup-status-bar {
@@ -1463,12 +1570,53 @@ defineExpose({
   gap: 8px;
   padding: 7px 14px;
   border-radius: 999px;
-  background: rgba(6, 78, 59, 0.84);
-  border: 1px solid rgba(52, 211, 153, 0.78);
-  box-shadow: 0 0 22px rgba(16, 185, 129, 0.45);
+  background: rgba(var(--cup-listening-rgb, 40, 220, 180), 0.2);
+  border: 1px solid rgba(var(--cup-listening-rgb, 40, 220, 180), 0.82);
+  box-shadow: 0 0 22px rgba(var(--cup-listening-rgb, 40, 220, 180), 0.45);
   color: #ecfdf5;
   z-index: 14;
   pointer-events: none;
+}
+
+.cup-thinking-banner {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(var(--cup-thinking-rgb, 160, 110, 255), 0.22);
+  border: 1px solid rgba(var(--cup-thinking-rgb, 160, 110, 255), 0.85);
+  box-shadow: 0 0 22px rgba(var(--cup-thinking-rgb, 160, 110, 255), 0.45);
+  color: #f5f3ff;
+  z-index: 14;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.cup-thinking-led {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--cup-thinking-hex, #A06EFF);
+  box-shadow:
+    0 0 10px var(--cup-thinking-hex, #A06EFF),
+    0 0 20px rgba(var(--cup-thinking-rgb, 160, 110, 255), 0.9);
+  animation: cup-led-pulse 1.2s ease-in-out infinite;
+}
+
+.cup-thinking-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.cup-thinking-detail {
+  font-size: 11px;
+  color: rgba(237, 233, 254, 0.9);
 }
 
 .cup-mic-muted-banner {
@@ -1481,9 +1629,9 @@ defineExpose({
   gap: 8px;
   padding: 8px 16px;
   border-radius: 999px;
-  background: rgba(127, 29, 29, 0.9);
-  border: 1px solid rgba(248, 113, 113, 0.88);
-  box-shadow: 0 0 24px rgba(220, 38, 38, 0.5);
+  background: rgba(var(--cup-muted-rgb, 220, 20, 40), 0.28);
+  border: 1px solid rgba(var(--cup-muted-rgb, 220, 20, 40), 0.9);
+  box-shadow: 0 0 24px rgba(var(--cup-muted-rgb, 220, 20, 40), 0.5);
   color: #fef2f2;
   z-index: 15;
   pointer-events: none;
@@ -1494,8 +1642,8 @@ defineExpose({
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #f87171;
-  box-shadow: 0 0 10px rgba(248, 113, 113, 0.9);
+  background: var(--cup-muted-hex, #DC1428);
+  box-shadow: 0 0 10px rgba(var(--cup-muted-rgb, 220, 20, 40), 0.9);
   flex-shrink: 0;
 }
 
@@ -1511,17 +1659,19 @@ defineExpose({
 }
 
 .cup-listening-banner--mic {
-  background: rgba(4, 120, 87, 0.9);
-  border-color: rgba(110, 231, 183, 0.92);
-  box-shadow: 0 0 28px rgba(16, 185, 129, 0.65);
+  background: rgba(var(--cup-listening-rgb, 40, 220, 180), 0.28);
+  border-color: rgba(var(--cup-listening-rgb, 40, 220, 180), 0.95);
+  box-shadow: 0 0 28px rgba(var(--cup-listening-rgb, 40, 220, 180), 0.65);
 }
 
 .cup-listening-led {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 10px #34d399, 0 0 20px rgba(52, 211, 153, 0.9);
+  background: var(--cup-listening-hex, #28DCB4);
+  box-shadow:
+    0 0 10px var(--cup-listening-hex, #28DCB4),
+    0 0 20px rgba(var(--cup-listening-rgb, 40, 220, 180), 0.9);
   animation: cup-led-pulse 1.2s ease-in-out infinite;
 }
 
@@ -1546,9 +1696,9 @@ defineExpose({
   gap: 8px;
   padding: 7px 14px;
   border-radius: 999px;
-  background: rgba(12, 74, 110, 0.88);
-  border: 1px solid rgba(56, 189, 248, 0.82);
-  box-shadow: 0 0 22px rgba(14, 165, 233, 0.45);
+  background: rgba(var(--cup-speaking-rgb, 60, 200, 255), 0.22);
+  border: 1px solid rgba(var(--cup-speaking-rgb, 60, 200, 255), 0.85);
+  box-shadow: 0 0 22px rgba(var(--cup-speaking-rgb, 60, 200, 255), 0.45);
   color: #f0f9ff;
   z-index: 14;
   pointer-events: none;
@@ -1593,8 +1743,10 @@ defineExpose({
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #38bdf8;
-  box-shadow: 0 0 10px #38bdf8, 0 0 20px rgba(56, 189, 248, 0.9);
+  background: var(--cup-speaking-hex, #3CC8FF);
+  box-shadow:
+    0 0 10px var(--cup-speaking-hex, #3CC8FF),
+    0 0 20px rgba(var(--cup-speaking-rgb, 60, 200, 255), 0.9);
   animation: cup-led-pulse 1.2s ease-in-out infinite;
 }
 
@@ -1714,7 +1866,7 @@ defineExpose({
   font-size: 28px;
   font-weight: 600;
   letter-spacing: 0.22em;
-  color: rgba(148, 197, 255, 0.8);
+  color: rgba(var(--cup-sleep-rgb, 60, 75, 130), 0.95);
 }
 
 .cup-sleep-text {
@@ -1790,14 +1942,14 @@ defineExpose({
 }
 
 .cup-talk-btn--talking {
-  background: rgba(16, 185, 129, 0.28);
-  border-color: rgba(52, 211, 153, 0.85);
-  box-shadow: 0 0 22px rgba(16, 185, 129, 0.35);
+  background: rgba(var(--cup-listening-rgb, 40, 220, 180), 0.26);
+  border-color: rgba(var(--cup-listening-rgb, 40, 220, 180), 0.88);
+  box-shadow: 0 0 22px rgba(var(--cup-listening-rgb, 40, 220, 180), 0.35);
 }
 
 .cup-talk-btn--muted {
-  background: rgba(239, 68, 68, 0.24);
-  border-color: rgba(248, 113, 113, 0.8);
+  background: rgba(var(--cup-muted-rgb, 220, 20, 40), 0.24);
+  border-color: rgba(var(--cup-muted-rgb, 220, 20, 40), 0.85);
 }
 
 .cup-talk-label {
@@ -1877,9 +2029,16 @@ defineExpose({
 }
 
 .cup-stage--pi .cup-frame--listening,
+.cup-stage--pi .cup-frame--thinking,
+.cup-stage--pi .cup-frame--speaking,
+.cup-stage--pi .cup-frame--muted,
+.cup-stage--pi .cup-frame--alert,
+.cup-stage--pi .cup-pedestal-glow,
 .cup-stage--pi .cup-listening-banner,
 .cup-stage--pi .cup-listening-banner--mic,
 .cup-stage--pi .cup-listening-led,
+.cup-stage--pi .cup-thinking-banner,
+.cup-stage--pi .cup-thinking-led,
 .cup-stage--pi .cup-speaking-banner,
 .cup-stage--pi .cup-speaking-led,
 .cup-stage--pi .cup-pill--connected .cup-dot,
@@ -1889,12 +2048,17 @@ defineExpose({
   box-shadow: none;
 }
 
-.cup-stage--pi .cup-frame--listening {
-  outline: 2px solid rgba(52, 211, 153, 0.72);
+.cup-stage--pi .cup-frame--listening,
+.cup-stage--pi .cup-frame--thinking,
+.cup-stage--pi .cup-frame--speaking,
+.cup-stage--pi .cup-frame--muted,
+.cup-stage--pi .cup-frame--alert {
+  outline: 2px solid rgba(var(--cup-status-rgb, 110, 180, 255), 0.78);
   outline-offset: -2px;
 }
 
 .cup-stage--pi .cup-listening-led,
+.cup-stage--pi .cup-thinking-led,
 .cup-stage--pi .cup-speaking-led {
   animation: none;
 }
@@ -1911,6 +2075,7 @@ defineExpose({
 .cup-status-indicator,
 .cup-mic-muted-banner,
 .cup-listening-banner,
+.cup-thinking-banner,
 .cup-speaking-banner {
   opacity: var(--cup-amoled-static-opacity, 1);
   transition: opacity 1.2s ease;
@@ -1921,6 +2086,7 @@ defineExpose({
 .cup-stage--pi .cup-status-indicator,
 .cup-stage--pi .cup-mic-muted-banner,
 .cup-stage--pi .cup-listening-banner,
+.cup-stage--pi .cup-thinking-banner,
 .cup-stage--pi .cup-speaking-banner {
   transition: opacity 0.25s linear;
 }

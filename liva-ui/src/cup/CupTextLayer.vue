@@ -134,16 +134,17 @@ const visibleSubtitle = computed(() => {
       <span class="cup-text-secondary cup-speaking-detail">{{ speakingDetail }}</span>
     </div>
 
-    <!-- Biểu ngữ "đang suy nghĩ" khi LIVA đang xử lý (STATE: thinking) -->
+    <!-- Biểu ngữ "đang suy nghĩ" khi LIVA đang xử lý (STATE: thinking, K223/K236) -->
     <div
       v-if="activeMode === 'thinking'"
       class="cup-status-card cup-thinking-banner"
       data-testid="cup-thinking-indicator"
+      :data-thinking="String(activeMode === 'thinking')"
       role="status"
       aria-live="polite"
     >
       <div class="cup-status-head">
-        <span class="cup-thinking-led" aria-hidden="true" />
+        <span class="cup-thinking-led" data-testid="cup-thinking-led" aria-hidden="true" />
         <span class="cup-text-primary cup-thinking-label">{{ t('cup_thinking_label') }}</span>
       </div>
       <span class="cup-text-secondary cup-thinking-detail">{{ t('cup_thinking_detail') }}</span>
@@ -237,10 +238,10 @@ const visibleSubtitle = computed(() => {
   font-weight: 500;
 }
 
-/* Cảnh báo tắt mic: đỏ tương phản cao, hiện tức thì (0 ms), không bị AMOLED fade làm mờ */
+/* Cảnh báo tắt mic: đỏ tương phản cao đồng tông K223, hiện tức thì (0 ms), không bị AMOLED fade làm mờ */
 .cup-mic-muted-banner {
-  background: rgba(153, 27, 27, 0.96);
-  border: calc(var(--cup-scale-unit, 1px) * 6) solid #f87171;
+  background: rgba(var(--cup-muted-rgb, 220, 20, 40), 0.92);
+  border: calc(var(--cup-scale-unit, 1px) * 6) solid var(--cup-muted-hex, #DC1428);
   color: #ffffff;
   z-index: 16;
   opacity: 1;
@@ -258,7 +259,7 @@ const visibleSubtitle = computed(() => {
   width: calc(var(--cup-scale-unit, 1px) * 22);
   height: calc(var(--cup-scale-unit, 1px) * 22);
   border-radius: 50%;
-  background: #fecaca;
+  background: var(--cup-muted-hex, #DC1428);
   flex-shrink: 0;
 }
 
@@ -270,25 +271,25 @@ const visibleSubtitle = computed(() => {
   color: #fee2e2;
 }
 
-/* Đang nghe */
+/* Đang nghe (đồng tông K223) */
 .cup-listening-banner {
-  background: rgba(6, 78, 59, 0.92);
-  border: calc(var(--cup-scale-unit, 1px) * 4) solid rgba(52, 211, 153, 0.88);
+  background: rgba(var(--cup-listening-rgb, 40, 220, 180), 0.24);
+  border: calc(var(--cup-scale-unit, 1px) * 4) solid rgba(var(--cup-listening-rgb, 40, 220, 180), 0.88);
   color: #ecfdf5;
   opacity: var(--cup-amoled-static-opacity, 1);
   transition: opacity 0.25s linear;
 }
 
 .cup-listening-banner--mic {
-  background: rgba(4, 120, 87, 0.94);
-  border-color: #6ee7b7;
+  background: rgba(var(--cup-listening-rgb, 40, 220, 180), 0.32);
+  border-color: var(--cup-listening-hex, #28DCB4);
 }
 
 .cup-listening-led {
   width: calc(var(--cup-scale-unit, 1px) * 24);
   height: calc(var(--cup-scale-unit, 1px) * 24);
   border-radius: 50%;
-  background: #34d399;
+  background: var(--cup-listening-hex, #28DCB4);
   flex-shrink: 0;
 }
 
@@ -296,10 +297,10 @@ const visibleSubtitle = computed(() => {
   color: #d1fae5;
 }
 
-/* Đang nói */
+/* Đang nói (đồng tông K223) */
 .cup-speaking-banner {
-  background: rgba(12, 74, 110, 0.92);
-  border: calc(var(--cup-scale-unit, 1px) * 4) solid rgba(56, 189, 248, 0.88);
+  background: rgba(var(--cup-speaking-rgb, 60, 200, 255), 0.24);
+  border: calc(var(--cup-scale-unit, 1px) * 4) solid rgba(var(--cup-speaking-rgb, 60, 200, 255), 0.88);
   color: #f0f9ff;
   opacity: var(--cup-amoled-static-opacity, 1);
   transition: opacity 0.25s linear;
@@ -309,7 +310,7 @@ const visibleSubtitle = computed(() => {
   width: calc(var(--cup-scale-unit, 1px) * 24);
   height: calc(var(--cup-scale-unit, 1px) * 24);
   border-radius: 50%;
-  background: #38bdf8;
+  background: var(--cup-speaking-hex, #3CC8FF);
   flex-shrink: 0;
 }
 
@@ -317,10 +318,10 @@ const visibleSubtitle = computed(() => {
   color: #e0f2fe;
 }
 
-/* Đang suy nghĩ */
+/* Đang suy nghĩ (đồng tông K223) */
 .cup-thinking-banner {
-  background: rgba(59, 35, 96, 0.92);
-  border: calc(var(--cup-scale-unit, 1px) * 4) solid rgba(192, 132, 252, 0.85);
+  background: rgba(var(--cup-thinking-rgb, 160, 110, 255), 0.24);
+  border: calc(var(--cup-scale-unit, 1px) * 4) solid rgba(var(--cup-thinking-rgb, 160, 110, 255), 0.88);
   color: #faf5ff;
   opacity: var(--cup-amoled-static-opacity, 1);
   transition: opacity 0.25s linear;
@@ -330,7 +331,7 @@ const visibleSubtitle = computed(() => {
   width: calc(var(--cup-scale-unit, 1px) * 24);
   height: calc(var(--cup-scale-unit, 1px) * 24);
   border-radius: 50%;
-  background: #c084fc;
+  background: var(--cup-thinking-hex, #A06EFF);
   flex-shrink: 0;
 }
 
@@ -388,7 +389,7 @@ const visibleSubtitle = computed(() => {
   font-size: clamp(28px, calc(var(--cup-scale-unit, 1px) * 80), 80px);
   font-weight: 700;
   letter-spacing: 0.2em;
-  color: rgba(148, 197, 255, 0.92);
+  color: rgba(var(--cup-sleep-rgb, 60, 75, 130), 0.95);
 }
 
 .cup-sleep-text {
