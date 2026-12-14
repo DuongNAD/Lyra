@@ -44,6 +44,32 @@ pub enum ConnectionState {
     Pairing,
 }
 
+/// Nguồn kích hoạt mở tạm camera ghép đôi trên Cốc (`QD-K251-CAM-1412`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingCameraSource {
+    /// Từ đánh thức cục bộ ("Hey Lyra") theo sau bởi 2 tiếng vỗ tay tách biệt.
+    WakeDoubleClap,
+    /// Nút trên vòng tay Lyra (đường mở rộng tương lai).
+    WristButton,
+}
+
+/// Lý do đóng cửa sổ camera ghép đôi hoặc huỷ cửa sổ chờ (`QD-K251-CAM-1412`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingCameraCloseReason {
+    /// Hết thời lượng mở tạm camera (`<= 120 s`).
+    Timeout,
+    /// Cốc vừa chuyển sang trạng thái đã ghép đôi.
+    Paired,
+    /// Mic vừa bị tắt (nút phần cứng hoặc trạng thái tắt mic).
+    MicMuted,
+    /// Trang Cốc / người dùng yêu cầu đóng sớm (quét xong QR, đóng nắp che, bấm Huỷ).
+    Cancelled,
+    /// Hết cửa sổ chờ `5 s` sau từ đánh thức mà không nghe mẫu vỗ tay 2 lần hợp lệ.
+    Unarmed,
+}
+
 /// Thông điệp điều khiển JSON từ cầu nối gửi xuống trang web (`Bridge -> Web`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -110,6 +136,15 @@ pub enum BridgeControlEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timer_state: Option<String>,
     },
+    /// Cầu nối vừa nhận từ đánh thức cục bộ lúc `unpaired` và đang mở cửa sổ chờ vỗ tay (`QD-K251-CAM-1412`).
+    PairingCameraArm { ttl_ms: u64 },
+    /// Cầu nối đã xác nhận đủ điều kiện mở tạm camera ghép đôi (`<= 120 000 ms`, `QD-K251-CAM-1412`).
+    PairingCameraOpen {
+        ttl_ms: u64,
+        source: PairingCameraSource,
+    },
+    /// Cầu nối yêu cầu tắt ngay camera ghép đôi hoặc huỷ cửa sổ chờ (`QD-K251-CAM-1412`).
+    PairingCameraClose { reason: PairingCameraCloseReason },
 }
 
 /// Lệnh điều khiển JSON từ trang web gửi lên cầu nối (`Web -> Bridge`).
@@ -139,6 +174,10 @@ pub enum ClientControlCommand {
         #[serde(default)]
         error_code: Option<String>,
     },
+    /// `cup.html` báo vừa nghe từ đánh thức cục bộ lúc `unpaired` để mở cửa sổ chờ vỗ tay (`QD-K251-CAM-1412`).
+    PairingWakeDetected,
+    /// `cup.html` yêu cầu đóng sớm cửa sổ camera ghép đôi (quét xong QR / đóng nắp che / bấm Huỷ).
+    PairingCameraCancel,
 }
 
 impl fmt::Debug for ClientControlCommand {
@@ -174,6 +213,8 @@ impl fmt::Debug for ClientControlCommand {
                 .field("error_code", error_code)
                 .field("has_result", &result.is_some())
                 .finish(),
+            Self::PairingWakeDetected => f.write_str("PairingWakeDetected"),
+            Self::PairingCameraCancel => f.write_str("PairingCameraCancel"),
         }
     }
 }
@@ -403,5 +444,71 @@ mod tests {
             }
             other => panic!("kỳ vọng Status, nhận {other:?}"),
         }
+    }
+
+    #[test]
+    fn k251_pairing_camera_events_and_commands_match_locked_json_contract() {
+        let arm = BridgeControlEvent::PairingCameraArm { ttl_ms: 5_000 };
+        assert_eq!(
+            serde_json::to_string(&arm).unwrap(),
+            r#"{"type":"pairing_camera_arm","ttl_ms":5000}"#
+        );
+
+        let open_clap = BridgeControlEvent::PairingCameraOpen {
+            ttl_ms: 120_000,
+            source: PairingCameraSource::WakeDoubleClap,
+        };
+        assert_eq!(
+            serde_json::to_string(&open_clap).unwrap(),
+            r#"{"type":"pairing_camera_open","ttl_ms":120000,"source":"wake_double_clap"}"#
+        );
+
+        let open_wrist = BridgeControlEvent::PairingCameraOpen {
+            ttl_ms: 120_000,
+            source: PairingCameraSource::WristButton,
+        };
+        assert_eq!(
+            serde_json::to_string(&open_wrist).unwrap(),
+            r#"{"type":"pairing_camera_open","ttl_ms":120000,"source":"wrist_button"}"#
+        );
+
+        for (reason, wire) in [
+            (PairingCameraCloseReason::Timeout, "timeout"),
+            (PairingCameraCloseReason::Paired, "paired"),
+            (PairingCameraCloseReason::MicMuted, "mic_muted"),
+            (PairingCameraCloseReason::Cancelled, "cancelled"),
+            (PairingCameraCloseReason::Unarmed, "unarmed"),
+        ] {
+            let ev = BridgeControlEvent::PairingCameraClose { reason };
+            assert_eq!(
+                serde_json::to_string(&ev).unwrap(),
+                format!(r#"{{"type":"pairing_camera_close","reason":"{wire}"}}"#)
+            );
+        }
+
+        // Fail-closed: từ chối source hoặc reason không thuộc hợp đồng.
+        assert!(
+            serde_json::from_str::<BridgeControlEvent>(
+                r#"{"type":"pairing_camera_open","ttl_ms":1000,"source":"remote_lan"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<BridgeControlEvent>(
+                r#"{"type":"pairing_camera_close","reason":"unknown_reason"}"#
+            )
+            .is_err()
+        );
+
+        assert_eq!(
+            serde_json::from_str::<ClientControlCommand>(r#"{"type":"pairing_wake_detected"}"#)
+                .unwrap(),
+            ClientControlCommand::PairingWakeDetected
+        );
+        assert_eq!(
+            serde_json::from_str::<ClientControlCommand>(r#"{"type":"pairing_camera_cancel"}"#)
+                .unwrap(),
+            ClientControlCommand::PairingCameraCancel
+        );
     }
 }
