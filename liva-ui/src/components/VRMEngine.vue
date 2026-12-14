@@ -19,6 +19,7 @@ import {
 } from '../composables/useAvatarWorkerBridge';
 import type { AvatarRenderProfileConfig } from '../cup/cupRenderProfile';
 import { avatarRimState } from '../composables/useAvatarRimState';
+import { resolveDesktopStateLightingEnabled } from '../utils/avatarStateLighting';
 import {
   useAvatarLocomotion,
   type LocomotionSnapshot,
@@ -56,7 +57,14 @@ const props = defineProps<{
   avatarScale?: number;
   /** Hồ sơ hiển thị tuỳ chọn (vd. `pi` cho Cốc trên Raspberry Pi 5); bỏ trống = mặc định desktop. */
   renderProfile?: AvatarRenderProfileConfig;
+  /** Cờ bật đèn viền/phụ đổi màu theo trạng thái cho bản máy bàn (KM3, mặc định tắt). */
+  desktopStateLighting?: boolean;
 }>();
+
+const desktopStateLightingEnabled = resolveDesktopStateLightingEnabled({
+  profile: props.renderProfile?.profile,
+  explicit: props.desktopStateLighting,
+});
 
 // Global Mouse LookAt (eyes follow cursor across screen)
 // Runs when face tracking is OFF (face tracking takes priority)
@@ -115,6 +123,7 @@ const {
   dispose: disposeVRM,
 } = useAvatarWorkerBridge({
   ...(props.renderProfile ? { renderProfile: props.renderProfile } : {}),
+  ...(desktopStateLightingEnabled ? { desktopStateLighting: true } : {}),
   onError: (err: Error) => {
     logger.error('[VRMEngine]', 'Avatar worker error:', err.message, err);
     loadError.value = `Avatar worker error: ${err.message}`;

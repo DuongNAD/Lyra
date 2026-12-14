@@ -45,6 +45,10 @@ import {
   type AvatarLightRig,
   type AvatarLights,
 } from '../utils/avatarLighting';
+import {
+  createDesktopStateLightController,
+  resolveDesktopStateLightingEnabled,
+} from '../utils/avatarStateLighting';
 import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
 import { captureFixedStepAlpha } from './fixedLocomotionStep';
 import {
@@ -230,9 +234,17 @@ function createRadialShadowTexture(): THREE.Texture {
 }
 
 export function use3DModel(
-  renderProfile?: AvatarRenderProfileConfig
+  renderProfile?: AvatarRenderProfileConfig,
+  options?: { desktopStateLighting?: boolean }
 ): Use3DModelReturn {
   const activeProfile: AvatarRenderProfileConfig = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
+  const stateLightController = createDesktopStateLightController({
+    enabled: resolveDesktopStateLightingEnabled({
+      profile: activeProfile.profile,
+      explicit: options?.desktopStateLighting,
+    }),
+  });
+  let lastRenderDurationMs = 0;
   const profileMinFrameIntervalMs = computeMinFrameIntervalMs(activeProfile.maxFps);
   const vrm = shallowRef<VRM | null>(null);
   const currentModelFormat = ref<ModelFormat>(null);
@@ -1033,6 +1045,7 @@ export function use3DModel(
         !audioAnalyserActive &&
         !faceTrackingActive &&
         !rimState.isTransitioning() &&
+        !stateLightController.isTransitioning() &&
         animation.getState() === 'idle' &&
         (typeof animation.getMotionWeight !== 'function' || animation.getMotionWeight() <= 0.01) &&
         (typeof animation.getThinkingWeight !== 'function' || animation.getThinkingWeight() <= 0.01) &&
@@ -1131,6 +1144,14 @@ export function use3DModel(
 
         // Trạng thái viền sáng theo nghe / nghĩ / nói (no-op nếu model không có rim*)
         rimState.update(vrm.value.expressionManager, delta);
+        // KM3: đèn viền/phụ đổi theo trạng thái cho bản máy bàn (tắt mặc định, no-op khi cờ tắt)
+        stateLightController.update(
+          avatarLights,
+          avatarLightRig,
+          rimState.getState(),
+          delta,
+          lastRenderDurationMs
+        );
 
         // ── 6. VRM secondary animation / spring bone physics update (K212 dt thật, không reset khi đổi clip) ──
         const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
@@ -1160,6 +1181,7 @@ export function use3DModel(
       updateContactShadow();
 
       if (renderer) {
+        const renderStartMs = performance.now();
         if (debugProbe) {
           debugProbe.rotation.x += delta * 0.8;
           debugProbe.rotation.y += delta * 1.2;
@@ -1169,6 +1191,7 @@ export function use3DModel(
         } else {
           renderer.render(scene, camera);
         }
+        lastRenderDurationMs = performance.now() - renderStartMs;
       }
     }
     animate(performance.now());
@@ -2023,6 +2046,7 @@ export function use3DModel(
     lastClipExprKeys = [];
     savedLookAtTarget = null;
     rimState.reset();
+    stateLightController.reset(avatarLights);
     setAvatarRimState('idle');
     frameUpdate = null;
     facingTarget = 0;

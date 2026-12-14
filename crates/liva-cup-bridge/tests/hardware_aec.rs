@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::BytesMut;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use liva_body_link::{
     BodyLinkMessage, ClientCertPolicy, Hello, HelloAck, IdentityRole, PROTOCOL_VERSION_MAJOR,
     PROTOCOL_VERSION_MINOR, SelfSignedIdentity, build_server_config, decode_envelope,
@@ -21,8 +21,8 @@ use liva_body_link::{
 };
 use liva_cup_bridge::{
     BridgeConfig, BridgeControlEvent, BridgeHandle, BridgeServer, BridgeStore,
-    CAPABILITY_HARDWARE_AEC, ConnectionState, HardwareAecMode, MockAudioNodesProbe,
-    PairedServerRecord, WS_PATH,
+    CAPABILITY_HARDWARE_AEC, ClientControlCommand, ConnectionState, HardwareAecMode,
+    MockAudioNodesProbe, PairedServerRecord, WS_PATH,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -414,6 +414,268 @@ async fn backward_compat_old_core_ignoring_hardware_aec_completes_handshake() {
     );
     // Cầu nối vẫn kết nối bình thường với lõi đời cũ
     wait_local_ws_connected(&bridge).await;
+
+    bridge.shutdown().await;
+    server.shutdown();
+}
+
+async fn connect_local_ws(handle: &BridgeHandle) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+    let addr = handle.local_addr();
+    let uri = format!("ws://127.0.0.1:{}{WS_PATH}", addr.port());
+    let host = format!("127.0.0.1:{}", addr.port());
+    let req = Request::builder()
+        .uri(uri)
+        .header("Host", host)
+        .header("Upgrade", "websocket")
+        .header("Connection", "Upgrade")
+        .header("Sec-WebSocket-Key", generate_key())
+        .header("Sec-WebSocket-Version", "13")
+        .header(
+            "Authorization",
+            format!("Bearer {}", handle.session_token()),
+        )
+        .body(())
+        .expect("ws req");
+    let stream = TcpStream::connect(addr).await.expect("connect ws");
+    let (ws, _) = client_async_with_config(req, stream, None)
+        .await
+        .expect("ws handshake");
+    ws
+}
+
+async fn wait_status_matching(
+    ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+    mut predicate: impl FnMut(&BridgeControlEvent) -> bool,
+) -> BridgeControlEvent {
+    timeout(Duration::from_secs(5), async {
+        while let Some(msg) = ws.next().await {
+            if let Ok(Message::Text(txt)) = msg
+                && let Ok(ev) = serde_json::from_str::<BridgeControlEvent>(&txt)
+                && predicate(&ev)
+            {
+                return ev;
+            }
+        }
+        panic!("WS đóng trước khi nhận sự kiện Status khớp điều kiện");
+    })
+    .await
+    .expect("timeout chờ BridgeControlEvent::Status")
+}
+
+#[tokio::test]
+async fn status_event_reports_hardware_aec_and_capabilities_on_connect_and_get_status() {
+    // 1) Cặp XVF3800 ở chế độ Auto: Status Connected phải báo hardware_aec=true và đủ capabilities
+    {
+        let mut server = HelloSpyServer::start(vec!["mic_in".into()]).await;
+        let probe = Arc::new(MockAudioNodesProbe::new(Some(XVF_SINK), Some(XVF_SOURCE)));
+        let (_dir, bridge) = start_paired_bridge(
+            &server,
+            HardwareAecMode::Auto,
+            probe,
+            Duration::from_secs(1),
+        )
+        .await;
+
+        let mut ws = connect_local_ws(&bridge).await;
+        let hello = server.recv_hello().await;
+
+        let connected_ev = wait_status_matching(&mut ws, |ev| {
+            matches!(
+                ev,
+                BridgeControlEvent::Status {
+                    connection: ConnectionState::Connected,
+                    ..
+                }
+            )
+        })
+        .await;
+        match connected_ev {
+            BridgeControlEvent::Status {
+                hardware_aec,
+                capabilities,
+                ..
+            } => {
+                assert!(
+                    hardware_aec,
+                    "Status Connected với cặp XVF3800 phải báo hardware_aec=true"
+                );
+                assert_eq!(
+                    capabilities, hello.capabilities,
+                    "capabilities trong Status phải khớp chính xác gói HELLO đã gửi"
+                );
+                assert!(capabilities.iter().any(|c| c == CAPABILITY_HARDWARE_AEC));
+            }
+            other => panic!("kỳ vọng Status Connected, nhận {other:?}"),
+        }
+
+        // Gửi GetStatus: cầu nối vẫn giữ nguyên hardware_aec=true & capabilities
+        let get_status_json = serde_json::to_string(&ClientControlCommand::GetStatus).unwrap();
+        ws.send(Message::Text(get_status_json))
+            .await
+            .expect("send GetStatus");
+        let reply_ev = wait_status_matching(&mut ws, |ev| {
+            matches!(
+                ev,
+                BridgeControlEvent::Status {
+                    connection: ConnectionState::Connected,
+                    ..
+                }
+            )
+        })
+        .await;
+        match reply_ev {
+            BridgeControlEvent::Status {
+                hardware_aec,
+                capabilities,
+                ..
+            } => {
+                assert!(hardware_aec, "GetStatus phải bảo toàn hardware_aec=true");
+                assert_eq!(capabilities, hello.capabilities);
+            }
+            other => panic!("kỳ vọng Status từ GetStatus, nhận {other:?}"),
+        }
+
+        bridge.shutdown().await;
+        server.shutdown();
+    }
+
+    // 2) Chế độ Off dù cắm XVF3800: Status Connected phải báo hardware_aec=false & không chứa hardware_aec
+    {
+        let mut server = HelloSpyServer::start(vec!["mic_in".into()]).await;
+        let probe = Arc::new(MockAudioNodesProbe::new(Some(XVF_SINK), Some(XVF_SOURCE)));
+        let (_dir, bridge) =
+            start_paired_bridge(&server, HardwareAecMode::Off, probe, Duration::from_secs(1)).await;
+
+        let mut ws = connect_local_ws(&bridge).await;
+        let hello = server.recv_hello().await;
+
+        let connected_ev = wait_status_matching(&mut ws, |ev| {
+            matches!(
+                ev,
+                BridgeControlEvent::Status {
+                    connection: ConnectionState::Connected,
+                    ..
+                }
+            )
+        })
+        .await;
+        match connected_ev {
+            BridgeControlEvent::Status {
+                hardware_aec,
+                capabilities,
+                ..
+            } => {
+                assert!(
+                    !hardware_aec,
+                    "hardware_aec=off phải báo false trong Status"
+                );
+                assert_eq!(capabilities, hello.capabilities);
+                assert!(!capabilities.iter().any(|c| c == CAPABILITY_HARDWARE_AEC));
+                assert!(capabilities.iter().any(|c| c == "mic_in"));
+            }
+            other => panic!("kỳ vọng Status Connected, nhận {other:?}"),
+        }
+
+        bridge.shutdown().await;
+        server.shutdown();
+    }
+}
+
+#[tokio::test]
+async fn status_event_clears_hardware_aec_after_reconnect_to_hdmi() {
+    let mut server = HelloSpyServer::start(vec!["mic_in".into()]).await;
+    let probe = Arc::new(MockAudioNodesProbe::new(Some(XVF_SINK), Some(XVF_SOURCE)));
+    let (_dir, bridge) = start_paired_bridge(
+        &server,
+        HardwareAecMode::Auto,
+        Arc::clone(&probe),
+        Duration::from_secs(1),
+    )
+    .await;
+
+    let mut ws = connect_local_ws(&bridge).await;
+    let _hello_1 = server.recv_hello().await;
+
+    // Lần 1: Connected với XVF3800 -> hardware_aec = true
+    let ev_1 = wait_status_matching(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Connected,
+                hardware_aec: true,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(matches!(
+        ev_1,
+        BridgeControlEvent::Status {
+            hardware_aec: true,
+            ..
+        }
+    ));
+
+    // Đổi sink sang HDMI và ngắt phiên để cầu nối tự nối lại
+    probe.set_nodes(Some(HDMI_SINK), Some(XVF_SOURCE));
+    server.drop_active_session().await;
+
+    // Khi rơi về Reconnecting: phải fail-closed hardware_aec=false và capabilities rỗng
+    let reconnecting = wait_status_matching(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Reconnecting,
+                ..
+            }
+        )
+    })
+    .await;
+    match reconnecting {
+        BridgeControlEvent::Status {
+            hardware_aec,
+            capabilities,
+            ..
+        } => {
+            assert!(
+                !hardware_aec,
+                "khi Reconnecting phải fail-closed hardware_aec=false"
+            );
+            assert!(
+                capabilities.is_empty(),
+                "khi Reconnecting phải xoá capabilities phiên cũ"
+            );
+        }
+        other => panic!("kỳ vọng Reconnecting, nhận {other:?}"),
+    }
+
+    // Lần 2: Connected lại với HDMI -> hardware_aec = false và capabilities không còn hardware_aec
+    let hello_2 = server.recv_hello().await;
+    let ev_2 = wait_status_matching(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Connected,
+                ..
+            }
+        )
+    })
+    .await;
+    match ev_2 {
+        BridgeControlEvent::Status {
+            hardware_aec,
+            capabilities,
+            ..
+        } => {
+            assert!(
+                !hardware_aec,
+                "sau khi nối lại với sink HDMI phải báo hardware_aec=false"
+            );
+            assert_eq!(capabilities, hello_2.capabilities);
+            assert!(!capabilities.iter().any(|c| c == CAPABILITY_HARDWARE_AEC));
+        }
+        other => panic!("kỳ vọng Status Connected lần 2, nhận {other:?}"),
+    }
 
     bridge.shutdown().await;
     server.shutdown();
