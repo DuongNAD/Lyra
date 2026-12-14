@@ -9,6 +9,7 @@ export const previewLang = ref<string | null>(null);
 
 export const a11yEnUS = {
   wg_send: 'Send message',
+  a11y_pick_models_dir: 'Choose models folder',
   a11y_pick_router_model: 'Choose Router GGUF model file',
   a11y_pick_expert_model: 'Choose Expert GGUF model file',
   a11y_pick_mmproj_model: 'Choose mmproj vision projector GGUF file',
@@ -31,11 +32,12 @@ export const a11yEnUS = {
   set_font_size_small: 'Small',
   set_font_size_medium: 'Default',
   set_font_size_large: 'Large',
-  set_font_size_toast: '✓ Font size updated to {size}',
+  set_font_size_toast: 'Font size updated to {size}',
 } as const;
 
 export const a11yViVN: Record<keyof typeof a11yEnUS, string> = {
   wg_send: 'Gửi tin nhắn',
+  a11y_pick_models_dir: 'Chọn thư mục chứa mô hình',
   a11y_pick_router_model: 'Chọn tệp mô hình Router GGUF',
   a11y_pick_expert_model: 'Chọn tệp mô hình Expert GGUF',
   a11y_pick_mmproj_model: 'Chọn tệp máy chiếu thị giác mmproj GGUF',
@@ -58,7 +60,7 @@ export const a11yViVN: Record<keyof typeof a11yEnUS, string> = {
   set_font_size_small: 'Nhỏ',
   set_font_size_medium: 'Mặc định',
   set_font_size_large: 'Lớn',
-  set_font_size_toast: '✓ Đã đổi cỡ chữ sang {size}',
+  set_font_size_toast: 'Đã đổi cỡ chữ sang {size}',
 };
 
 export type A11yLabelKey = keyof typeof a11yEnUS;

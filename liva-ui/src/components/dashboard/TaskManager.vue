@@ -255,7 +255,12 @@ const deleteTask = (id: string) => {
   gateway.sendMsg('delete_task', { id });
 };
 
-const statusIcon = (s: string) => normalizeStatus(s) === 'done' ? '✅' : normalizeStatus(s) === 'in-progress' ? '⏳' : '⏹️';
+const statusIcon = (s: string) =>
+  normalizeStatus(s) === 'done'
+    ? t('tm_done')
+    : normalizeStatus(s) === 'in-progress'
+      ? t('tm_progress')
+      : t('tm_pending');
 const priorityBadge = (p?: string) => p === 'high' ? 'badge-danger' : p === 'medium' ? 'badge-warning' : 'badge-info';
 // `ts` là GIÂY (backend dùng `as_secs()`), `Date` nhận MILI — thiếu ×1000 thì mọi
 // mốc rơi về tháng 1/1970 mà không có gì báo sai.
@@ -290,7 +295,7 @@ onUnmounted(() => {
     <div class="page-header">
       <div class="hdr-top">
         <div>
-          <h1 class="section-title">📝 {{ t('tm_title') }}</h1>
+          <h1 class="section-title">{{ t('tm_title') }}</h1>
           <p class="page-desc">{{ t('tm_desc') }}</p>
         </div>
         <button class="btn btn-primary" @click="showForm = !showForm">
@@ -378,7 +383,6 @@ onUnmounted(() => {
     <div v-if="activePlanId" class="plan-panel card animate-fadeIn">
       <div class="plan-header">
         <div class="plan-header-left">
-          <span class="plan-icon">🤖</span>
           <div>
             <h3 class="plan-title">{{ t('tm_ai_plan_title') }}</h3>
             <p class="plan-subtitle">{{ tasks.find((t: TaskRow) => t.id === activePlanId)?.title || '' }}</p>
@@ -398,13 +402,13 @@ onUnmounted(() => {
           :key="idx"
           :class="['plan-msg', msg.role === 'ai' ? 'msg-ai' : 'msg-user']"
         >
-          <div class="msg-avatar">{{ msg.role === 'ai' ? '🤖' : '👤' }}</div>
+          <div class="msg-avatar">{{ msg.role === 'ai' ? 'AI' : 'U' }}</div>
           <div class="msg-bubble">{{ msg.content }}</div>
         </div>
         
         <!-- Loading indicator -->
         <div v-if="planLoading" class="plan-msg msg-ai">
-          <div class="msg-avatar">🤖</div>
+          <div class="msg-avatar">AI</div>
           <div class="msg-bubble typing-indicator">
             <span></span><span></span><span></span>
           </div>
@@ -442,7 +446,7 @@ onUnmounted(() => {
             <div class="tc-info">
               <h3 :class="['tc-title', { 'tc-done': normalizeStatus(task.status) === 'done' }]">{{ task.title }}</h3>
               <p v-if="task.description" class="tc-desc">{{ task.description }}</p>
-              <p v-if="task.result" class="tc-result">💡 {{ task.result }}</p>
+              <p v-if="task.result" class="tc-result">{{ task.result }}</p>
             </div>
           </div>
           <div class="tc-footer">
@@ -454,7 +458,7 @@ onUnmounted(() => {
                 data-testid="task-due-badge"
                 :class="['due-badge', { 'is-overdue': isTaskOverdue(task) }]"
               >
-                ⏰ {{ t('tm_due_prefix') }}: {{ fmtDate(task.dueAt) }}<template v-if="isTaskOverdue(task)"> · {{ t('tm_overdue') }}</template>
+                {{ t('tm_due_prefix') }}: {{ fmtDate(task.dueAt) }}<template v-if="isTaskOverdue(task)"> · {{ t('tm_overdue') }}</template>
               </span>
               <button
                 v-if="normalizeStatus(task.status) !== 'done'"
@@ -475,7 +479,9 @@ onUnmounted(() => {
                 @click="deleteTask(task.id)"
                 :title="t('a11y_delete_task')"
                 :aria-label="t('a11y_delete_task')"
-              >🗑️</button>
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+              </button>
             </div>
           </div>
           <div v-if="editingDueTaskId === task.id" class="due-editor" data-testid="task-due-editor">
@@ -517,7 +523,6 @@ onUnmounted(() => {
 
       <!-- Empty State -->
       <div v-if="filteredTasks.length === 0" class="empty-state">
-        <div class="empty-icon">📋</div>
         <p v-if="_filter === 'all'">{{ t('tm_empty_all') }}</p>
         <p v-else>{{ t('tm_empty_filter', { status: _filter }) }}</p>
       </div>
@@ -716,7 +721,19 @@ onUnmounted(() => {
 
 .tc-body { flex: 1; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
 .tc-top { display: flex; gap: var(--space-sm); align-items: flex-start; }
-.tc-icon { font-size: 18px; margin-top: 1px; flex-shrink: 0; }
+.tc-icon {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-tertiary, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  margin-top: 1px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .tc-info { flex: 1; min-width: 0; }
 .tc-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
 .tc-title.tc-done { text-decoration: line-through; color: var(--text-muted); }

@@ -20,6 +20,7 @@ pub const CLOSE_TAGS: &[&str] = &[
     "</analysis>",
     "</reasoning>",
     "</channel_thought>",
+    "<channel|>",
     "<|channel>final",
     "<|channel|>final<|message|>",
     "<|channel|>final",
@@ -476,5 +477,69 @@ mod tests {
 
         assert_eq!(visible, "Chào  bạn nhé!");
         assert_eq!(reasoning, "đang tính toán");
+    }
+
+    #[test]
+    fn k173_2_gemma4_nemotron_channel_thought_dong_bang_channel_pipe_khong_mat_cau_tra_loi() {
+        // Chia nhỏ qua nhiều chunk (gồm cắt đôi thẻ `<channel|>` và hoa/thường lẫn lộn)
+        let mut splitter = ReasoningStreamSplitter::new();
+        let mut emitted = Vec::new();
+        for piece in [
+            "<|chan",
+            "nel>thought\nphân tích bí mật",
+            "<cha",
+            "nnel|>Xin chào bạn!",
+            "<|channel>THOUGHT\nnghĩ tiếp",
+            "<CHANNEL|> Kết thúc.",
+        ] {
+            emitted.extend(splitter.process_token(piece));
+        }
+        emitted.extend(splitter.flush());
+
+        let visible: String = emitted
+            .iter()
+            .filter_map(|c| match c {
+                StreamChunk::VisibleText(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        let reasoning: String = emitted
+            .iter()
+            .filter_map(|c| match c {
+                StreamChunk::Reasoning(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(visible, "Xin chào bạn! Kết thúc.");
+        assert_eq!(reasoning, "\nphân tích bí mật\nnghĩ tiếp");
+        assert!(!splitter.is_in_thought());
+
+        // Trường hợp prompt đã mở sẵn `<|channel>thought` ở đuôi và model đóng bằng `<channel|>`
+        let mut filter = VisibleOutputFilter::from_prompt_tail("<|turn>model\n<|channel>thought\n");
+        let mut out = filter.push("suy luận nội bộ<channel|>Câu trả lời hiển thị");
+        out.push_str(&filter.finish());
+        assert_eq!(out, "Câu trả lời hiển thị");
+
+        // Fail-closed khi EOF cắt giữa `<channel|>` trong lúc đang ở chế độ suy luận
+        let mut eof_splitter = ReasoningStreamSplitter::with_initial_thought(true);
+        let mut eof_chunks = eof_splitter.process_token("đang nghĩ<chann");
+        eof_chunks.extend(eof_splitter.flush());
+        let eof_visible: String = eof_chunks
+            .iter()
+            .filter_map(|c| match c {
+                StreamChunk::VisibleText(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        let eof_reasoning: String = eof_chunks
+            .iter()
+            .filter_map(|c| match c {
+                StreamChunk::Reasoning(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(eof_visible.is_empty());
+        assert_eq!(eof_reasoning, "đang nghĩ");
     }
 }

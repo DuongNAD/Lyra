@@ -29,6 +29,7 @@ import {
   FIXED_STEP_SECONDS,
 } from '../composables/fixedLocomotionStep';
 import { useFaceTracking } from '../composables/useFaceTracking';
+import { resolveAvatarModelCandidates } from '../utils/avatarDefaultModel';
 import { logger } from '../utils/logger';
 
 const canvas = ref<HTMLCanvasElement | null>(null);
@@ -43,6 +44,7 @@ interface ModelConfig {
   vrmModel?: string;
   path?: string;
   mainModel?: string;
+  preferBellatrix?: boolean;
 }
 
 const props = defineProps<{
@@ -71,6 +73,8 @@ const {
   lookAtScreenPoint,
   setInspecting,
   setThinking,
+  setListening,
+  setSpeaking,
   stepLocomotion,
   locomotionMoveTo,
   locomotionTeleport,
@@ -79,6 +83,8 @@ const {
   locomotionSetWander,
   onLocomotionSnapshot,
   getLocomotionSnapshot,
+  getBlinkTelemetry,
+  getLoadedClips,
   setDangleState,
   playGesture,
   getScreenBounds,
@@ -175,6 +181,14 @@ function handleSetThinking(active: boolean) {
   }
 }
 
+function handleSetListening(active: boolean) {
+  setListening?.(active);
+}
+
+function handleSetSpeaking(active: boolean) {
+  setSpeaking?.(active);
+}
+
 function startMouseLookAt() {
   window.addEventListener('pointermove', onPointerMove, { passive: true });
   updatePointerGaze();
@@ -253,60 +267,46 @@ function captureFrameForAI(): string | null {
   return captureFrame();
 }
 
-const toFileUrl = (rawPath: string) => {
-  const normalized = rawPath.replace(/\\/g, '/');
-  if (/^file:\/\//i.test(normalized)) return normalized;
-  if (/^[a-zA-Z]:\//.test(normalized)) {
-    return `file:///${normalized}`;
-  }
-  return normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
-};
-
-const resolveModelPath = (config: ModelConfig | undefined) => {
-  const raw = config?.filename ?? config?.vrmModel ?? config?.path ?? config?.mainModel;
-
-  if (!raw) {
-    return { path: null, reason: 'missing model config' };
-  }
-
-  if (/^https?:\/\//i.test(raw) || /^file:\/\//i.test(raw)) {
-    return { path: raw, reason: 'absolute/url' };
-  }
-
-  if (/^[a-zA-Z]:[\\/]/.test(raw)) {
-    return { path: toFileUrl(raw), reason: 'windows absolute path' };
-  }
-
-  if (raw.startsWith('/')) {
-    return { path: raw, reason: 'absolute path' };
-  }
-
-  if (raw.startsWith('models/')) {
-    return { path: `/${raw}`, reason: 'public asset path' };
-  }
-
-  if (raw.includes('/')) {
-    return { path: `/${raw}`, reason: 'relative folder path' };
-  }
-
-  const path = `/models/vrm/${raw}`;
-  return { path, reason: 'config filename' };
-};
-
 const loadSelectedModel = async (config: ModelConfig | undefined) => {
-  const resolved = resolveModelPath(config);
-  const modelPath = resolved.path;
+  const resolved = resolveAvatarModelCandidates(config);
+  const candidates = resolved.candidates;
+  let activeModelPath: string | null = resolved.primaryPath;
 
   try {
     logger.info('[VRMEngine]', 'Loading model', {
       source: resolved.reason,
-      modelPath,
+      modelPath: activeModelPath,
+      candidates,
       config,
     });
-    if (!modelPath) {
+    if (candidates.length === 0) {
       throw new Error('No model path provided');
     }
-    await loadModel(modelPath);
+
+    let lastError: unknown = null;
+    let loaded = false;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidate = candidates[i];
+      activeModelPath = candidate;
+      try {
+        await loadModel(candidate);
+        loaded = true;
+        break;
+      } catch (err: unknown) {
+        lastError = err;
+        if (i < candidates.length - 1) {
+          logger.warn(
+            '[VRMEngine]',
+            `Model candidate "${candidate}" failed, falling back to "${candidates[i + 1]}"`,
+            err
+          );
+        }
+      }
+    }
+    if (!loaded) {
+      throw lastError ?? new Error('No model path provided');
+    }
+
     if (currentModelFormat.value === 'vrm') {
       const animations = await loadAnimationClips();
       logger.info('[VRMEngine]', 'Mixamo animation set resolved', {
@@ -317,12 +317,12 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     isLoaded.value = true;
     loadError.value = null;
     logger.info('[VRMEngine]', 'Model loaded successfully', {
-      modelPath,
+      modelPath: activeModelPath,
       currentModelFormat: currentModelFormat.value,
     });
   } catch (e: unknown) {
     const errMsg = e instanceof Error ? e.message : String(e);
-    logger.warn('[VRMEngine]', `Model "${modelPath}" load failed: ${errMsg}`, e);
+    logger.warn('[VRMEngine]', `Model "${activeModelPath}" load failed: ${errMsg}`, e);
 
     loadError.value = `Model load failed: ${errMsg}`;
 
@@ -817,6 +817,8 @@ defineExpose({
   dockToCorner,
   playGesture,
   setThinking: handleSetThinking,
+  setListening: handleSetListening,
+  setSpeaking: handleSetSpeaking,
   onBargeIn,
   inspectScreenPoint,
   clearInspection,
@@ -826,6 +828,9 @@ defineExpose({
   flush,
   resetVisemes,
   setEcoMode,
+  isLoaded,
+  getBlinkTelemetry,
+  getLoadedClips,
 });
 </script>
 

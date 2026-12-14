@@ -116,6 +116,100 @@ const MAX_WORDS: usize = 25;
 const FIRST_CHUNK_COMMA_MIN_WORDS: usize = 2;
 const FIRST_CHUNK_MAX_WORDS: usize = 9;
 
+/// Danh sách viết tắt kết thúc bằng dấu chấm KHÔNG được cắt câu trong [`TtsChunker`] (K139).
+///
+/// - So khớp không phân biệt hoa/thường ASCII (zero-allocation trên đường nóng).
+/// - Cố ý không đưa các từ thường có thể kết thúc câu (như `"no"` trong `"Tôi ăn no."`
+///   hay `"đ"` viết thường trong `"Giá 5000 đ."`) vào danh sách để tránh nuốt ranh giới câu thật.
+/// - Các viết tắt 1 chữ cái viết HOA (`Q.`, `P.`, `H.`, `X.`, `Đ.` và chữ cái viết tắt tên người
+///   như `Ông A. Nguyễn`) được xử lý riêng trong [`is_single_uppercase_initial`].
+const DOT_ABBREVIATIONS: &[&str] = &[
+    // Hành chính Việt Nam
+    "TP", // Thành phố (VD: TP. Hồ Chí Minh, TP. Hà Nội)
+    "TX", // Thị xã (VD: TX. Sơn Tây)
+    "TT", // Thị trấn (VD: TT. Sa Pa)
+    // Học hàm, học vị và chức danh Việt Nam
+    "ThS", // Thạc sĩ (VD: ThS. Nguyễn Văn A)
+    "TS",  // Tiến sĩ (VD: TS. Trần Văn B)
+    "PGS", // Phó Giáo sư (VD: PGS. TS. Lê Văn C)
+    "GS",  // Giáo sư (VD: GS. Ngô Bảo Châu)
+    "KS",  // Kỹ sư (VD: KS. Phạm Minh)
+    "BS",  // Bác sĩ (VD: BS. Nguyễn Lan)
+    "KTS", // Kiến trúc sư (VD: KTS. Hoàng Trọng)
+    // Danh xưng tiếng Anh hay gặp trong câu trộn Anh-Việt
+    "Mr",   // Mister (VD: Mr. Smith)
+    "Mrs",  // Missus (VD: Mrs. Brown)
+    "Ms",   // Ms. (VD: Ms. Linh)
+    "Dr",   // Doctor (VD: Dr. House)
+    "Prof", // Professor (VD: Prof. Nguyen)
+    "St",   // Street / Saint (VD: St. Joseph)
+    // Tham chiếu ngắn
+    "VD", // Ví dụ (VD: VD. trường hợp này)
+    "Tr", // Trang (VD: Tr. 12)
+];
+
+/// Trả `true` nếu `token` là đúng một chữ cái viết HOA (bao gồm chữ cái có dấu
+/// như `Đ` trong `Đ. Lê Lợi`, viết tắt hành chính `Q.`/`P.`/`H.`/`X.`, và chữ
+/// cái viết tắt tên người như `Ông A. Nguyễn`). Không khớp chữ thường (`đ.`).
+#[inline]
+fn is_single_uppercase_initial(token: &str) -> bool {
+    let mut chars = token.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => c.is_uppercase(),
+        _ => false,
+    }
+}
+
+/// Quyết định dấu chấm `.` tại vị trí byte `dot_idx` trong `buf` có kết thúc câu hay không.
+///
+/// Chạy O(1) không cấp phát heap trên đường nóng của [`TtsChunker::push`]:
+/// 1. Không cắt khi dấu chấm nằm giữa hai chữ số ASCII (`2.500.000`, `3.5`, `13.12`),
+///    hoặc đứng ngay sau chữ số ở cuối `buf` đang stream (đợi token tiếp theo xem có
+///    phải chữ số nối tiếp hay không; nếu hết lượt thì [`TtsChunker::flush`] sẽ xả ra).
+/// 2. Không cắt khi từ chữ cái đứng ngay trước dấu chấm là một viết tắt trong
+///    [`DOT_ABBREVIATIONS`] hoặc một chữ cái viết HOA đơn ([`is_single_uppercase_initial`]).
+#[inline]
+fn should_split_at_period(buf: &str, dot_idx: usize) -> bool {
+    let before = &buf[..dot_idx];
+    let after = &buf[dot_idx + 1..];
+
+    // 1. Dấu chấm trong số thập phân, dấu phân cách hàng nghìn, ngày tháng, phiên bản.
+    if before.as_bytes().last().is_some_and(|b| b.is_ascii_digit()) {
+        match after.as_bytes().first() {
+            Some(b) if b.is_ascii_digit() => return false,
+            None => return false,
+            Some(_) => {}
+        }
+    }
+
+    // 2. Viết tắt (`TP.`, `Q.`, `P.`, `ThS.`, `TS.`...) hoặc chữ cái tên viết tắt (`Ông A. Nguyễn`).
+    let mut token_start = before.len();
+    for (i, ch) in before.char_indices().rev() {
+        if ch.is_alphabetic() {
+            token_start = i;
+        } else {
+            break;
+        }
+    }
+    let token = &before[token_start..];
+    if !token.is_empty() {
+        let preceded_by_alnum = before[..token_start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric());
+        if !preceded_by_alnum
+            && (is_single_uppercase_initial(token)
+                || DOT_ABBREVIATIONS
+                    .iter()
+                    .any(|abbr| token.eq_ignore_ascii_case(abbr)))
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
 impl Default for TtsChunker {
     fn default() -> Self {
         Self::new()
@@ -161,8 +255,11 @@ impl TtsChunker {
                     word_count += 1;
                 }
 
-                // Terminal punctuation always splits
-                if ch == '.' || ch == '!' || ch == '?' {
+                // Terminal punctuation splits unless `.` belongs to a number or abbreviation (K139)
+                if ch == '!'
+                    || ch == '?'
+                    || (ch == '.' && should_split_at_period(&self.buffer, idx))
+                {
                     split_at = Some((idx + ch.len_utf8(), true));
                     break;
                 }
@@ -435,22 +532,32 @@ fn tts_config_section() -> serde_json::Value {
 /// đường của người phát triển và của `vieneu_probe`. Nếu một cú bấm nút trên
 /// giao diện ghi đè được env, thì mọi phép đo chạy sau đó không tái lập nổi —
 /// đúng loại "xanh giả" mà dự án đã dính hai lần ở CI.
-fn vieneu_settings() -> (bool, Option<String>) {
-    let cfg = tts_config_section();
-    let enabled = if std::env::var("LIVA_TTS_VIENEU").is_ok() {
-        crate::env_flag("LIVA_TTS_VIENEU", false)
-    } else {
+fn vieneu_settings_from_config(
+    env_enabled: Option<bool>,
+    env_voice: Option<String>,
+    cfg: &serde_json::Value,
+) -> (bool, Option<String>) {
+    let enabled = env_enabled.unwrap_or_else(|| {
         cfg.get("vieneuEnabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
-    };
-    let voice = std::env::var("LIVA_VIENEU_VOICE").ok().or_else(|| {
+    });
+    let voice = env_voice.or_else(|| {
         cfg.get("vieneuVoice")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
     });
     (enabled, voice)
+}
+
+fn vieneu_settings() -> (bool, Option<String>) {
+    let cfg = tts_config_section();
+    let env_enabled = std::env::var("LIVA_TTS_VIENEU")
+        .ok()
+        .map(|_| crate::env_flag("LIVA_TTS_VIENEU", false));
+    let env_voice = std::env::var("LIVA_VIENEU_VOICE").ok();
+    vieneu_settings_from_config(env_enabled, env_voice, &cfg)
 }
 
 /// Đường dẫn tệp lưu giọng VieNeu tự tạo (`LIVA_VIENEU_CUSTOM_VOICES_PATH` thắng `<data_dir>/vieneu_custom_voices.json`).
@@ -517,9 +624,38 @@ pub fn load_vieneu_engine(voice: Option<&str>) -> Result<Arc<Mutex<vieneu::VieNe
     Ok(Arc::new(Mutex::new(v)))
 }
 
+/// Nạp engine VieNeu giải mã kho giọng tuỳ chỉnh bằng `EncryptionEngine` của lõi.
+pub fn load_vieneu_engine_with_crypto(
+    voice: Option<&str>,
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<Arc<Mutex<vieneu::VieNeuVoice>>, String> {
+    let v = vieneu::VieNeuVoice::load_with_custom_and_crypto(
+        &vieneu_model_dir(),
+        &vieneu_custom_voices_path(),
+        voice,
+        crypto,
+    )?;
+    tracing::info!(
+        "VieNeu-TTS premium tier enabled (voice '{}')",
+        v.voice_name()
+    );
+    Ok(Arc::new(Mutex::new(v)))
+}
+
 /// Danh mục giọng (cả preset gốc lẫn giọng tự tạo, không lộ embedding/codes).
 pub fn list_vieneu_voices() -> Result<Vec<vieneu::VoiceInfo>, String> {
     vieneu::list_voices_with_custom(&vieneu_model_dir(), &vieneu_custom_voices_path())
+}
+
+/// Danh mục giọng dùng `EncryptionEngine` tường minh của lõi.
+pub fn list_vieneu_voices_with_crypto(
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<Vec<vieneu::VoiceInfo>, String> {
+    vieneu::list_voices_with_custom_and_crypto(
+        &vieneu_model_dir(),
+        &vieneu_custom_voices_path(),
+        crypto,
+    )
 }
 
 /// Nhân bản giọng cục bộ từ bytes WAV (`consent_confirmed == true` bắt buộc) và lưu riêng.
@@ -541,8 +677,28 @@ pub fn enroll_vieneu_voice(
     )
 }
 
-/// Xoá một giọng tự tạo (từ chối xoá nếu tên trùng giọng preset gốc).
-pub fn delete_vieneu_custom_voice(name: &str) -> Result<(), String> {
+/// Nhân bản giọng cục bộ từ bytes WAV và lưu mã hoá AES-256-GCM bằng `EncryptionEngine` của lõi.
+pub fn enroll_vieneu_voice_with_crypto(
+    name: &str,
+    description: &str,
+    wav_bytes: &[u8],
+    consent_confirmed: bool,
+    denoise: bool,
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<vieneu::VoiceInfo, String> {
+    vieneu::enroll_voice_from_wav_with_crypto(
+        &vieneu_model_dir(),
+        &vieneu_custom_voices_path(),
+        name,
+        description,
+        wav_bytes,
+        consent_confirmed,
+        denoise,
+        crypto,
+    )
+}
+
+fn ensure_not_preset_voice(name: &str) -> Result<String, String> {
     let valid = vieneu::enroll::validate_voice_name(name)?;
     let presets_path = vieneu_model_dir().join("voices_v3_turbo.json");
     if presets_path.is_file()
@@ -555,7 +711,22 @@ pub fn delete_vieneu_custom_voice(name: &str) -> Result<(), String> {
     {
         return Err(format!("không thể xoá giọng preset gốc '{valid}'"));
     }
+    Ok(valid)
+}
+
+/// Xoá một giọng tự tạo (từ chối xoá nếu tên trùng giọng preset gốc).
+pub fn delete_vieneu_custom_voice(name: &str) -> Result<(), String> {
+    let valid = ensure_not_preset_voice(name)?;
     vieneu::delete_custom_voice(&vieneu_custom_voices_path(), &valid)
+}
+
+/// Xoá một giọng tự tạo bằng `EncryptionEngine` tường minh của lõi.
+pub fn delete_vieneu_custom_voice_with_crypto(
+    name: &str,
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<(), String> {
+    let valid = ensure_not_preset_voice(name)?;
+    vieneu::delete_custom_voice_with_crypto(&vieneu_custom_voices_path(), &valid, crypto)
 }
 
 impl TtsManager {
@@ -574,6 +745,16 @@ impl TtsManager {
         voice_data: Vec<f32>,
         player: TtsAudioPlayer,
     ) -> Result<Self, String> {
+        Self::new_with_player_and_crypto(model_path, voice_data, player, None)
+    }
+
+    /// Dựng `TtsManager` nhận kèm `EncryptionEngine` để giải mã giọng VieNeu tự tạo lúc boot.
+    pub fn new_with_player_and_crypto<P: AsRef<Path>>(
+        model_path: P,
+        voice_data: Vec<f32>,
+        player: TtsAudioPlayer,
+        crypto: Option<&crate::crypto::EncryptionEngine>,
+    ) -> Result<Self, String> {
         let engine = TtsEngine::new(model_path, voice_data)?;
         let tokenizer = TtsTokenizer::new();
         let chunker = TtsChunker::new();
@@ -586,7 +767,7 @@ impl TtsManager {
             std::env::var("LIVA_TTS_PIPER_DIR").unwrap_or_else(|_| "models/piper".to_string());
         let (piper_vi, piper_en) = Self::load_piper_voices(&piper_dir);
         let language = std::env::var("LIVA_TTS_LANGUAGE").unwrap_or_else(|_| "vi".to_string());
-        let vieneu = Self::load_vieneu();
+        let vieneu = Self::load_vieneu(crypto);
 
         Ok(Self {
             engine: Arc::new(Mutex::new(engine)),
@@ -614,12 +795,18 @@ impl TtsManager {
     /// Load the premium VieNeu-TTS engine when it is switched on.
     /// Heavy (~500 MB, ~2 s) so it stays opt-in; any failure logs and falls back
     /// to the Piper/Kokoro path (returns `None`).
-    fn load_vieneu() -> Option<Arc<Mutex<vieneu::VieNeuVoice>>> {
+    fn load_vieneu(
+        crypto: Option<&crate::crypto::EncryptionEngine>,
+    ) -> Option<Arc<Mutex<vieneu::VieNeuVoice>>> {
         let (enabled, voice) = vieneu_settings();
         if !enabled {
             return None;
         }
-        match load_vieneu_engine(voice.as_deref()) {
+        let res = match crypto {
+            Some(c) => load_vieneu_engine_with_crypto(voice.as_deref(), c),
+            None => load_vieneu_engine(voice.as_deref()),
+        };
+        match res {
             Ok(v) => Some(v),
             Err(e) => {
                 tracing::error!("VieNeu-TTS enabled but failed to load ({}); using Piper", e);
@@ -649,6 +836,22 @@ impl TtsManager {
             .lock()
             .map_err(|_| "VieNeu TTS mutex poisoned".to_string())?;
         guard.set_voice_from_custom_store(name, &vieneu_custom_voices_path())
+    }
+
+    /// Đổi giọng của engine VieNeu đang nạp bằng `EncryptionEngine` tường minh của lõi.
+    pub fn set_vieneu_voice_with_crypto(
+        &mut self,
+        name: &str,
+        crypto: &crate::crypto::EncryptionEngine,
+    ) -> Result<(), String> {
+        let engine = self
+            .vieneu
+            .as_ref()
+            .ok_or("VieNeu đang tắt — chưa có engine để đổi giọng")?;
+        let mut guard = engine
+            .lock()
+            .map_err(|_| "VieNeu TTS mutex poisoned".to_string())?;
+        guard.set_voice_from_custom_store_with_crypto(name, &vieneu_custom_voices_path(), crypto)
     }
 
     /// Nếu giọng đang chạy vừa bị xoá khỏi store tự tạo, chuyển engine về giọng preset mặc định.
@@ -807,6 +1010,25 @@ impl TtsManager {
         bin_path: P,
         player: TtsAudioPlayer,
     ) -> Result<Self, String> {
+        Self::from_bin_with_player_inner(model_path, bin_path, player, None)
+    }
+
+    /// Giống [`Self::from_bin_with_player`] kèm `EncryptionEngine` để giải mã kho giọng VieNeu lúc boot.
+    pub fn from_bin_with_player_and_crypto<P: AsRef<Path>>(
+        model_path: P,
+        bin_path: P,
+        player: TtsAudioPlayer,
+        crypto: &crate::crypto::EncryptionEngine,
+    ) -> Result<Self, String> {
+        Self::from_bin_with_player_inner(model_path, bin_path, player, Some(crypto))
+    }
+
+    fn from_bin_with_player_inner<P: AsRef<Path>>(
+        model_path: P,
+        bin_path: P,
+        player: TtsAudioPlayer,
+        crypto: Option<&crate::crypto::EncryptionEngine>,
+    ) -> Result<Self, String> {
         // Voice embedding NÀY CHỈ DÙNG CHO KOKORO. Thiếu file thì trước đây cả
         // `from_bin` trả Err, khiến hai điểm vào đặt `TtsManager = None` và mất
         // LUÔN Piper lẫn VieNeu — tức là thiếu một file fallback tiếng Anh làm
@@ -845,7 +1067,7 @@ impl TtsManager {
                 voice_data.len()
             );
         }
-        Self::new_with_player(model_path, voice_data, player)
+        Self::new_with_player_and_crypto(model_path, voice_data, player, crypto)
     }
 
     pub fn from_wav<P: AsRef<Path>>(
@@ -1136,6 +1358,122 @@ mod tests {
         // Lượt mới: luật mẫu-đầu có hiệu lực trở lại.
         assert_eq!(chunker.push("Xin chào,"), vec!["Xin chào,"]);
     }
+
+    // ════════ K139 — không cắt câu sai ở dấu chấm trong số và viết tắt ═════
+
+    /// Helper mô phỏng trọn lượt: đẩy văn bản rồi `flush()` phần dư cuối lượt.
+    fn tach_toan_bo(text: &str) -> Vec<String> {
+        let mut chunker = TtsChunker::new();
+        let mut out = chunker.push(text);
+        if let Some(rem) = chunker.flush() {
+            out.push(rem);
+        }
+        out
+    }
+
+    #[test]
+    fn k139_khong_cat_giua_so_va_viet_tat() {
+        // 5 câu tái hiện bắt buộc từ K139: mỗi câu phải giữ nguyên 1 mẩu, không bị chặt ở dấu chấm số/viết tắt.
+        assert_eq!(
+            tach_toan_bo("Giá là 2.500.000 đồng."),
+            vec!["Giá là 2.500.000 đồng."]
+        );
+        assert_eq!(
+            tach_toan_bo("Phiên bản 3.5 đã ra."),
+            vec!["Phiên bản 3.5 đã ra."]
+        );
+        assert_eq!(
+            tach_toan_bo("Tôi ở TP. Hồ Chí Minh."),
+            vec!["Tôi ở TP. Hồ Chí Minh."]
+        );
+        assert_eq!(
+            tach_toan_bo("Ngày 13.12 trời mưa."),
+            vec!["Ngày 13.12 trời mưa."]
+        );
+        assert_eq!(
+            tach_toan_bo("Ông A. Nguyễn đến."),
+            vec!["Ông A. Nguyễn đến."]
+        );
+
+        // Các viết tắt hành chính / học hàm / danh xưng khác trong danh sách (≤ 9 từ để không chạm trần VC-6).
+        assert_eq!(
+            tach_toan_bo("ThS. TS. Trần ở Q. 1."),
+            vec!["ThS. TS. Trần ở Q. 1."]
+        );
+        assert_eq!(
+            tach_toan_bo("P. Bến Nghé có PGS. BS. Lan."),
+            vec!["P. Bến Nghé có PGS. BS. Lan."]
+        );
+        assert_eq!(
+            tach_toan_bo("Gặp Dr. House và Prof. Minh."),
+            vec!["Gặp Dr. House và Prof. Minh."]
+        );
+    }
+
+    #[test]
+    fn k139_van_cat_dung_nhieu_cau_thuong_va_cau_ket_thuc_bang_so() {
+        // Câu thường nhiều câu: vẫn tách đúng ranh giới câu.
+        assert_eq!(
+            tach_toan_bo("Hôm nay trời đẹp. Ngày mai cũng vậy! Bạn đi đâu?"),
+            vec!["Hôm nay trời đẹp.", "Ngày mai cũng vậy!", "Bạn đi đâu?"]
+        );
+
+        // Kết hợp số + viết tắt + nhiều câu liên tiếp.
+        assert_eq!(
+            tach_toan_bo("Giá là 2.500.000 đồng. Tôi ở TP. Hồ Chí Minh. Phiên bản 3.5 đã ra."),
+            vec![
+                "Giá là 2.500.000 đồng.",
+                "Tôi ở TP. Hồ Chí Minh.",
+                "Phiên bản 3.5 đã ra."
+            ]
+        );
+
+        // Từ thường trùng gần viết tắt ("no.", "đ." viết thường) vẫn phải cắt đúng ranh giới câu.
+        assert_eq!(
+            tach_toan_bo("Tôi ăn no. Đi ngủ thôi."),
+            vec!["Tôi ăn no.", "Đi ngủ thôi."]
+        );
+        assert_eq!(
+            tach_toan_bo("Giá 5000 đ. Cảm ơn bạn."),
+            vec!["Giá 5000 đ.", "Cảm ơn bạn."]
+        );
+
+        // Câu kết thúc bằng chữ số rồi tới khoảng trắng và câu mới vẫn cắt bình thường.
+        assert_eq!(
+            tach_toan_bo("Tôi chọn mức 3. Bạn chọn mức 5."),
+            vec!["Tôi chọn mức 3.", "Bạn chọn mức 5."]
+        );
+    }
+
+    #[test]
+    fn k139_luong_stream_tung_token_khong_vo_so_va_normalizer_chay_sau_chunker() {
+        // Giả lập luồng token BPE cắt rời từng chữ số và dấu chấm (`2`, `.`, `500`, `.`, `000`).
+        let mut chunker = TtsChunker::new();
+        let tokens = [
+            "Giá", " là", " 2", ".", "500", ".", "000", " đồng", ".", " Tôi", " ở", " TP", ".",
+            " Hồ", " Chí", " Minh", ".",
+        ];
+        let mut emitted = Vec::new();
+        for tok in tokens {
+            emitted.extend(chunker.push(tok));
+        }
+        if let Some(rem) = chunker.flush() {
+            emitted.push(rem);
+        }
+        assert_eq!(
+            emitted,
+            vec!["Giá là 2.500.000 đồng.", "Tôi ở TP. Hồ Chí Minh."]
+        );
+
+        // Chứng minh thứ tự thực thi: `TtsChunker` chạy TRƯỚC `normalizer::normalize`
+        // (gọi trong `TtsManager::synthesis_plan_with_speed`), nên giữ nguyên `"2.500.000 đồng"`
+        // trong một mẩu giúp normalizer đọc đúng thành chữ tiếng Việt.
+        let normalized = super::normalizer::normalize(&emitted[0], "vi");
+        assert!(
+            normalized.contains("hai triệu năm trăm nghìn đồng"),
+            "mẩu giữ nguyên phải được normalizer đọc thành 'hai triệu năm trăm nghìn đồng', nhận: {normalized}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1369,5 +1707,44 @@ mod tts_manager_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn k131_vieneu_mac_dinh_tat_opt_in_va_env_thang_cau_hinh() {
+        assert_eq!(
+            super::vieneu_settings_from_config(None, None, &serde_json::Value::Null),
+            (false, None)
+        );
+        assert_eq!(
+            super::vieneu_settings_from_config(
+                Some(true),
+                None,
+                &serde_json::json!({ "vieneuEnabled": false, "vieneuVoice": "Trúc Ly" })
+            ),
+            (true, Some("Trúc Ly".to_string()))
+        );
+        assert_eq!(
+            super::vieneu_settings_from_config(
+                Some(false),
+                Some("Bình".to_string()),
+                &serde_json::json!({ "vieneuEnabled": true, "vieneuVoice": "Trúc Ly" })
+            ),
+            (false, Some("Bình".to_string()))
+        );
+
+        let repo_cfg_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data/liva-config.json");
+        let raw = std::fs::read_to_string(&repo_cfg_path).expect("đọc data/liva-config.json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("JSON hợp lệ");
+        let tts_cfg = parsed
+            .get("tts")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let (enabled, voice) = super::vieneu_settings_from_config(None, None, &tts_cfg);
+        assert!(
+            !enabled,
+            "data/liva-config.json mặc định phải giữ vieneuEnabled=false (opt-in)"
+        );
+        assert_eq!(voice.as_deref(), Some("Trúc Ly"));
     }
 }

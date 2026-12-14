@@ -90,10 +90,9 @@ fn test_poller_weak_pointer_clean_exit_on_drop() {
     // Explicit drop
     drop(ks);
 
-    // Allow poller loop to hit weak_self.upgrade() == None and terminate
-    std::thread::sleep(Duration::from_millis(25));
+    // Chờ có điều kiện thay vì ngủ cố định 25ms để luồng poller thoát sạch và giải phóng Arc.
     assert!(
-        weak_ref.upgrade().is_none(),
+        crate::wait_until(Duration::from_secs(2), || weak_ref.upgrade().is_none()),
         "KillSwitchController must be completely dropped and deallocated"
     );
 }
@@ -103,7 +102,7 @@ async fn test_cua_engine_shutdown_sla_and_action_rejection() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x9000,
-        pid: 9999,
+        pid: crate::safe_mock_pid(9999),
         title: "Test".into(),
         class_name: "TestClass".into(),
         process_name: Some("test.exe".into()),

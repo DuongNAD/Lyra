@@ -44,6 +44,9 @@ const WIDGET_COMMANDS: &[&str] = &[
     "get_voice_profiles",
     "get_system_status",
     "get_memory_status",
+    "memory:list_conversations",
+    "memory:get_conversation",
+    "memory:create_conversation",
     "get_user_profile",
     "get_avatar_models",
     "llm:health_check",
@@ -128,6 +131,12 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "memory:delete_conversation",
     "memory:delete_subject",
     "memory:sweep_retention",
+    "memory:list_conversations",
+    "memory:get_conversation",
+    "memory:create_conversation",
+    "memory:set_conversation_pinned",
+    "memory:sweep_history_retention",
+    "memory:export_data",
     "consolidate_memory",
     "reset_memory",
     "memory:search_hybrid",
@@ -189,6 +198,9 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "cup:pair_cancel",
     "cup:status",
     "cup:unpair",
+    "cup:reset_trust_store",
+    "cup:get_memory_mode",
+    "cup:set_memory_mode",
 ];
 
 const TELEGRAM_COMMANDS: &[&str] = &["ping", "status", "chat:completion"];
@@ -405,6 +417,9 @@ mod tests {
             "cup:pair_cancel",
             "cup:status",
             "cup:unpair",
+            "cup:reset_trust_store",
+            "cup:get_memory_mode",
+            "cup:set_memory_mode",
         ];
         for cmd in cup_cmds {
             assert!(

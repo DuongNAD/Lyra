@@ -280,7 +280,7 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     // Lần 1: một phần file tải hỏng -> hiển thị số file lỗi & giữ thông báo nối tiếp
     await api.tai();
     expect(tauri.unlisten).toHaveBeenCalledTimes(1);
-    expect(document.getElementById('mota')?.textContent).toContain('LIVA còn thiếu model bắt buộc');
+    expect(document.getElementById('mota')?.textContent).toContain('Lyra còn thiếu mô hình bắt buộc');
     // Kiểm tra thông điệp trước khi veTrangThai() chạy lại bằng cách chắn setup:status thất bại ở finally:
     tauri.invoke.mockImplementation(async (cmd, args) => {
       if (cmd === 'native_ipc_call_stream' && args?.command === 'setup:fetch') {

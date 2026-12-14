@@ -11,15 +11,39 @@ import {
   type SourceAnimationClip,
 } from "./mixamoRetarget";
 import type { AvatarClipState, ControlledBone } from "./useAvatarAnimation";
+import { getLyraClipPaths } from "../utils/avatarAnimationRegistry";
 import { isVrmaPath, loadVrmaClip } from "./vrmaClipLoader";
 
+/**
+ * 6 trạng thái clip cơ bản. Từ K217 + K219 + K221, toàn bộ 6 trạng thái nền (`idle`, `walk`,
+ * `run`, `jump`, `wave`, `thinking`) đều dùng clip sống động VRMA nội bộ Lyra (`/animations/lyra/`)
+ * thay cho tệp Mixamo FBX.
+ */
 export const DEFAULT_MIXAMO_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
-  idle: "/animations/mixamo/idle.fbx",
-  walk: "/animations/mixamo/walk.fbx",
-  run: "/animations/mixamo/run.fbx",
-  jump: "/animations/mixamo/jump.fbx",
-  wave: "/animations/mixamo/wave.fbx",
-  thinking: "/animations/mixamo/thinking.fbx",
+  idle: "/animations/lyra/lyra_idle_breathe.vrma",
+  walk: "/animations/lyra/lyra_walk.vrma",
+  run: "/animations/lyra/lyra_run.vrma",
+  jump: "/animations/lyra/lyra_jump_small.vrma",
+  wave: "/animations/lyra/lyra_wave_hello.vrma",
+  thinking: "/animations/lyra/lyra_thinking.vrma",
+};
+
+/** 30 clip cử chỉ/trạng thái sống động VRMA của Lyra tại `public/animations/lyra/` (K217 + K219 + K221). */
+export const DEFAULT_LYRA_CLIP_PATHS: Partial<Record<AvatarClipState, string>> =
+  getLyraClipPaths();
+
+/** Các clip đầu/cổ VRMA (K190, K206, K217, K219). */
+export const DEFAULT_VRMA_HEAD_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
+  nod: "/animations/vrma/lyra_nod_yes.vrma",
+  head_shake: "/animations/lyra/lyra_shake_no.vrma",
+  listen: "/animations/lyra/lyra_listen_attentive.vrma",
+};
+
+/** Bộ đường dẫn đầy đủ (6 clip nền K219/K221 + 30 clip cử chỉ/trạng thái Lyra + clip đầu VRMA). */
+export const DEFAULT_FULL_AVATAR_CLIP_PATHS: Partial<Record<AvatarClipState, string>> = {
+  ...DEFAULT_MIXAMO_CLIP_PATHS,
+  ...DEFAULT_LYRA_CLIP_PATHS,
+  ...DEFAULT_VRMA_HEAD_CLIP_PATHS,
 };
 
 const toTuple = (value: THREE.Quaternion): QuaternionTuple => [value.x, value.y, value.z, value.w];
@@ -121,7 +145,7 @@ export function loadAvatarClip(path: string, targetVrm: VRM): Promise<Retargeted
 
 export async function loadMixamoAnimationSet(
   targetVrm: VRM,
-  paths: Partial<Record<AvatarClipState, string>> = DEFAULT_MIXAMO_CLIP_PATHS,
+  paths: Partial<Record<AvatarClipState, string>> = DEFAULT_FULL_AVATAR_CLIP_PATHS,
   loader: (path: string, vrm: VRM) => Promise<RetargetedClip> = loadAvatarClip,
 ): Promise<{
   clips: Partial<Record<AvatarClipState, RetargetedClip>>;

@@ -208,7 +208,7 @@ async function startListening() {
         if (consecutiveHighEnergy >= REQUIRED_DURATION) {
           lastDetection = now;
           consecutiveHighEnergy = 0;
-          log('🎉 VOICE ACTIVITY DETECTED! (Energy: ' + rms.toFixed(4) + ')', 'detect');
+          log('VOICE ACTIVITY DETECTED! (Energy: ' + rms.toFixed(4) + ')', 'detect');
           setStatus('VOICE ACTIVITY DETECTED! Energy: ' + rms.toFixed(4), 'success');
           playDing();
           flashDetection();
@@ -221,7 +221,7 @@ async function startListening() {
     source.connect(processor);
     processor.connect(audioContext.destination);
     isListening = true;
-    setStatus('🔴 Đang lắng nghe câu bắt đầu bằng “Hey Liva”...', 'listening');
+    setStatus('Đang lắng nghe câu bắt đầu bằng “Hey Liva”...', 'listening');
     log('Bắt đầu đo năng lượng microphone!', 'success');
     log('Ngưỡng energy: ' + ENERGY_THRESHOLD, 'info');
     log('Thời gian cần thiết: ' + REQUIRED_DURATION + 'ms', 'info');

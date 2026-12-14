@@ -15,12 +15,222 @@ export interface AvatarAnimationDefinition {
   context: string;
 }
 
+/** 20 khoá clip sống động đợt đầu của Lyra tại `public/animations/lyra/` (K217). */
+export const LYRA_K217_CLIP_KEYS = [
+  'greet',
+  'explain',
+  'happy',
+  'nod_yes',
+  'nod_small',
+  'nod_eager',
+  'nod_agree',
+  'shake_no',
+  'tilt_curious',
+  'shrug',
+  'bow',
+  'thinking',
+  'think_curious',
+  'listen',
+  'shy',
+  'sleepy',
+  'hands_on_hips',
+  'wave_hello',
+  'wave_small',
+  'wave_bye',
+] as const;
+
+/** 8 khoá clip trạng thái bản thử nghiệm của Lyra tại `public/animations/lyra/` (K219). */
+export const LYRA_K219_STATE_CLIP_KEYS = [
+  'idle_breathe',
+  'talk_idle',
+  'listen_nod',
+  'surprised_react',
+  'laugh',
+  'sad_comfort',
+  'sleep_in',
+  'wake_up',
+] as const;
+
+/** 5 khoá clip di chuyển sống động của Lyra tại `public/animations/lyra/` (K221). */
+export const LYRA_K221_LOCOMOTION_CLIP_KEYS = [
+  'walk',
+  'run',
+  'jump',
+  'come_closer',
+  'step_back',
+] as const;
+
+/**
+ * 30 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221)
+ * đóng gói tại `public/animations/lyra/`.
+ */
+export const LYRA_CLIP_KEYS = [
+  ...LYRA_K217_CLIP_KEYS,
+  ...LYRA_K219_STATE_CLIP_KEYS,
+  'come_closer',
+  'step_back',
+] as const;
+
+/** Toàn bộ 33 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221). */
+export const ALL_LYRA_VRMA_CLIP_KEYS = [
+  ...LYRA_CLIP_KEYS,
+  'walk',
+  'run',
+  'jump',
+] as const;
+
+export type LyraClipKey = (typeof LYRA_CLIP_KEYS)[number];
+export type AllLyraVrmaClipKey = (typeof ALL_LYRA_VRMA_CLIP_KEYS)[number];
+
+const lyraClipKeySet = new Set<string>(LYRA_CLIP_KEYS);
+
 export const AVATAR_ANIMATION_REGISTRY = registryJson as AvatarAnimationDefinition[];
 
 const animationById = new Map(
   AVATAR_ANIMATION_REGISTRY.map((definition) => [definition.id, definition] as const)
 );
 
+const animationByKey = new Map(
+  AVATAR_ANIMATION_REGISTRY.map((definition) => [definition.key, definition] as const)
+);
+
 export function getAvatarAnimation(id: number): AvatarAnimationDefinition | undefined {
   return animationById.get(id);
+}
+
+export function getAvatarAnimationByKey(key: string): AvatarAnimationDefinition | undefined {
+  return animationByKey.get(key.trim().toLowerCase());
+}
+
+export function isLyraClipKey(value: string): value is LyraClipKey {
+  return lyraClipKeySet.has(value);
+}
+
+/**
+ * Trả về bảng ánh xạ đầy đủ 30 khoá clip cử chỉ/trạng thái Lyra -> đường dẫn `/animations/lyra/*.vrma`
+ * đọc trực tiếp từ `avatar-animations.json` (nguồn sự thật duy nhất).
+ */
+export function getLyraClipPaths(): Record<LyraClipKey, string> {
+  const out = {} as Record<LyraClipKey, string>;
+  for (const key of LYRA_CLIP_KEYS) {
+    const def = animationByKey.get(key);
+    if (def?.clip) {
+      out[key] = def.clip;
+    }
+  }
+  return out;
+}
+
+/** Trả về bảng ánh xạ đủ 33 tệp `/animations/lyra/*.vrma` (gồm cả `walk`/`run`/`jump` K221). */
+export function getAllLyraClipPaths(): Record<AllLyraVrmaClipKey, string> {
+  const out = {} as Record<AllLyraVrmaClipKey, string>;
+  for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
+    const def = animationByKey.get(key);
+    if (def?.clip) {
+      out[key] = def.clip;
+    }
+  }
+  return out;
+}
+
+/** Ánh xạ cảm xúc hội thoại hiện có -> khoá clip cơ thể sống động tương ứng (K217 + K219). */
+export const EMOTION_TO_LYRA_CLIP: Readonly<Record<string, LyraClipKey>> = {
+  happy: 'happy',
+  sad: 'sad_comfort',
+  angry: 'hands_on_hips',
+  surprised: 'surprised_react',
+  relaxed: 'sleepy',
+};
+
+/** Ánh xạ ý định / trạng thái hội thoại -> khoá clip sống động tương ứng (K217 + K219 + K221). */
+export const INTENT_TO_LYRA_CLIP: Readonly<Record<string, LyraClipKey>> = {
+  greet: 'greet',
+  greeting: 'greet',
+  hello: 'wave_hello',
+  welcome: 'greet',
+  wave: 'wave_hello',
+  wave_hello: 'wave_hello',
+  wave_small: 'wave_small',
+  wave_bye: 'wave_bye',
+  bye: 'wave_bye',
+  goodbye: 'wave_bye',
+  farewell: 'wave_bye',
+  explain: 'explain',
+  talk_idle: 'talk_idle',
+  speaking: 'talk_idle',
+  talking: 'talk_idle',
+  idle_breathe: 'idle_breathe',
+  happy: 'happy',
+  celebrate: 'happy',
+  laugh: 'laugh',
+  giggle: 'laugh',
+  haha: 'laugh',
+  funny: 'laugh',
+  surprised: 'surprised_react',
+  surprised_react: 'surprised_react',
+  wow: 'surprised_react',
+  sad: 'sad_comfort',
+  sad_comfort: 'sad_comfort',
+  comfort: 'sad_comfort',
+  empathy: 'sad_comfort',
+  nod: 'nod_yes',
+  nod_yes: 'nod_yes',
+  yes: 'nod_yes',
+  confirm: 'nod_yes',
+  nod_small: 'nod_small',
+  ack: 'nod_small',
+  nod_eager: 'nod_eager',
+  eager: 'nod_eager',
+  nod_agree: 'nod_agree',
+  agree: 'nod_agree',
+  shake: 'shake_no',
+  shake_no: 'shake_no',
+  no: 'shake_no',
+  disagree: 'shake_no',
+  error: 'shake_no',
+  tilt_curious: 'tilt_curious',
+  curious: 'tilt_curious',
+  question: 'tilt_curious',
+  shrug: 'shrug',
+  dunno: 'shrug',
+  unsure: 'shrug',
+  unknown: 'shrug',
+  bow: 'bow',
+  thanks: 'bow',
+  thank_you: 'bow',
+  thinking: 'thinking',
+  think_curious: 'think_curious',
+  ponder: 'think_curious',
+  listen: 'listen',
+  listen_nod: 'listen_nod',
+  listening: 'listen_nod',
+  shy: 'shy',
+  bashful: 'shy',
+  sleepy: 'sleepy',
+  sleeping: 'sleep_in',
+  sleep: 'sleep_in',
+  sleep_in: 'sleep_in',
+  goodnight: 'sleep_in',
+  tired: 'sleepy',
+  wake: 'wake_up',
+  wake_up: 'wake_up',
+  good_morning: 'wake_up',
+  hands_on_hips: 'hands_on_hips',
+  confident: 'hands_on_hips',
+  come_closer: 'come_closer',
+  closer: 'come_closer',
+  step_back: 'step_back',
+  back_up: 'step_back',
+};
+
+export function resolveLyraClipForEmotion(emotion: string): LyraClipKey | null {
+  const key = EMOTION_TO_LYRA_CLIP[emotion.trim().toLowerCase()];
+  if (!key) return null;
+  return animationByKey.get(key)?.clip ? key : null;
+}
+
+export function resolveLyraClipForIntent(intent: string): LyraClipKey | null {
+  const key = INTENT_TO_LYRA_CLIP[intent.trim().toLowerCase()];
+  if (!key) return null;
+  return animationByKey.get(key)?.clip ? key : null;
 }

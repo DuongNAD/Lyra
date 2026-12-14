@@ -165,7 +165,7 @@ async fn test_empirical_bounded_mode_coordinate_containment_adversarial() {
     // Client bounds: [108..892], [132..692]
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x8888,
-        pid: 8888,
+        pid: crate::safe_mock_pid(8888),
         title: "Bounded Target".into(),
         class_name: "TestWindowClass".into(),
         process_name: Some("test_app.exe".into()),
@@ -314,7 +314,7 @@ async fn test_empirical_unrestricted_mode_multi_monitor_virtual_desktop_coordina
     // Secondary monitor positioned at negative X coordinates: [-1920, 0, 1920, 1080]
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x9999,
-        pid: 9999,
+        pid: crate::safe_mock_pid(9999),
         title: "Secondary Monitor Window".into(),
         class_name: "MultiMonClass".into(),
         process_name: Some("multimon_app.exe".into()),
@@ -550,7 +550,7 @@ async fn test_empirical_dangerous_hotkeys_case_insensitivity_and_variants() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x7777,
-        pid: 7777,
+        pid: crate::safe_mock_pid(7777),
         title: "Test App".into(),
         class_name: "AppClass".into(),
         process_name: Some("app.exe".into()),
@@ -682,7 +682,7 @@ async fn test_empirical_security_governor_protected_pids_and_denylist() {
     // 3. Security Elevation Denylist (consent.exe)
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x1010,
-        pid: 1010,
+        pid: crate::safe_mock_pid(1010),
         title: "User Account Control".into(),
         class_name: "Credential Dialog Xaml Host".into(),
         process_name: Some("consent.exe".into()),
@@ -697,7 +697,7 @@ async fn test_empirical_security_governor_protected_pids_and_denylist() {
     // 4. Protected Shell Window (Shell_TrayWnd - Taskbar)
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x1020,
-        pid: 1020,
+        pid: crate::safe_mock_pid(1020),
         title: "".into(),
         class_name: "Shell_TrayWnd".into(),
         process_name: Some("explorer.exe".into()),
@@ -766,7 +766,7 @@ async fn test_empirical_standard_mode_read_only_barrier() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x6666,
-        pid: 6666,
+        pid: crate::safe_mock_pid(6666),
         title: "Standard Mode Target".into(),
         class_name: "AppClass".into(),
         process_name: Some("notepad.exe".into()),
@@ -850,7 +850,7 @@ async fn test_empirical_uipi_elevation_interception_across_actions() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x4444,
-        pid: 4444,
+        pid: crate::safe_mock_pid(4444),
         title: "Elevated Target".into(),
         class_name: "ElevatedClass".into(),
         process_name: Some("elevated.exe".into()),
@@ -1032,7 +1032,7 @@ async fn test_empirical_bounded_mode_negative_multimon_containment_and_rejection
     // Client area: [-1912, -1048, 1904, 1040] -> x in [-1912..-8], y in [-1048..-8]
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x5555,
-        pid: 5555,
+        pid: crate::safe_mock_pid(5555),
         title: "Negative MultiMon Target".into(),
         class_name: "MultiMonTopLeft".into(),
         process_name: Some("multimon.exe".into()),
@@ -1099,7 +1099,7 @@ async fn test_empirical_kill_switch_emergency_halt_intercepts_all_actions() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x3333,
-        pid: 3333,
+        pid: crate::safe_mock_pid(3333),
         title: "Kill Switch Target".into(),
         class_name: "AppClass".into(),
         process_name: Some("app.exe".into()),
@@ -1177,7 +1177,7 @@ async fn test_empirical_denylist_path_normalization() {
     // Process specified with full Windows directory paths
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x2222,
-        pid: 2222,
+        pid: crate::safe_mock_pid(2222),
         title: "Elevated Security Prompt".into(),
         class_name: "Credential Dialog".into(),
         process_name: Some("C:\\Windows\\System32\\consent.exe".into()),

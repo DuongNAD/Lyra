@@ -499,7 +499,7 @@ describe("Dashboard Views", () => {
     reply({ taskId: "2", message: "done", done: true });
     await vi.advanceTimersByTimeAsync(3000);
     expect(vm.activePlanId).toBeNull();
-    expect(vm.statusIcon("done")).toBe("✅");
+    expect(vm.statusIcon("done")).toBe("translated_tm_done");
     expect(vm.priorityBadge("high")).toBe("badge-danger");
     expect(vm.priorityBadge("low")).toBe("badge-info");
     expect(vm.fmtDate()).toBe("");

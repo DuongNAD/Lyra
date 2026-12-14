@@ -88,7 +88,7 @@ Audio and speech code lives in `liva-native-core`; there is no separate voice cr
 
 - **Desktop app:** the UI calls Tauri commands; the shell calls the core in-process through `handle_command_as`. Streamed replies come back as window events named `ipc-stream:<req_id>`; voice events use a `tauri::ipc::Channel`.
 - **Standalone binary:** `liva-native-core` reads one JSON request per line on stdin (`{"id", "command", "payload"}`) and writes one JSON response per line on stdout (`{"id", "status", "data", "error"}`). It exits when stdin closes (`liva-native-core/src/main.rs`).
-- **No WebSocket gateway:** the gateway on port 8002 was removed in commit `f041c08` (2026-09-21). The only listener left is the opt-in OpenAI-compatible API (`LIVA_OPENAI_PORT`).
+- **No WebSocket gateway:** the gateway on port 8002 was removed in commit `f041c08` (2026-09-21). In the core (`liva-native-core`), the only network listeners are both opt-in and disabled by default: the OpenAI-compatible HTTP API (`LIVA_OPENAI_PORT` + `LIVA_OPENAI_TOKEN`) and the Body Link v1 TLS 1.3 mTLS server for the cup (`LIVA_CUP_ENABLE`, defaulting to `127.0.0.1:9443` via `LIVA_CUP_BIND`). Separate workspace binaries `liva-cup-bridge` (loopback web/WebSocket on the Pi, port `9444`) and `liva-body-sim` (dev simulator) bind their own sockets when launched.
 
 ### A chat turn in the desktop app
 
