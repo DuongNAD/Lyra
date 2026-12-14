@@ -417,10 +417,10 @@ jobs:
           const needs = JSON.parse(process.env.NEEDS_JSON);
           const failed = Object.entries(needs).filter(([, v]) => v.result !== "success");
           for (const [job, info] of Object.entries(needs)) {
-            console.log(`${job}: ${info.result}`);
+            console.log(job + ": " + info.result);
           }
           if (failed.length > 0) {
-            console.error("CI failed or incomplete jobs:", failed.map(([j, v]) => `${j}=${v.result}`).join(", "));
+            console.error("CI failed or incomplete jobs:", failed.map(([j, v]) => j + "=" + v.result).join(", "));
             process.exit(1);
           }
         '
