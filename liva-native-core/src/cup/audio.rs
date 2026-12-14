@@ -12,9 +12,10 @@
 //! - **Ánh xạ ACK chính xác:** `SpeakerOut.chunk_seq` mang đúng `VoiceIpcEvent::Speaker.seq_id` từ lõi
 //!   (`N23b`/`N23c`), tách biệt hoàn toàn với `Envelope.seq_id` của Body Link; `AckPlaying` chuyển thẳng cặp
 //!   `(turn_epoch, played_seq_id)` vào [`VoiceCoordinator::ack_playing`].
-//! - **Hardware AEC (`QD-CUP-SPEAKER`):** Cốc v1 khai báo capability `"hardware_aec"` để tắt AEC3 phần mềm
+//! - **Hardware AEC (`QD-CUP-SPEAKER`, `K253` / `N42`):** Cốc v1 khai báo capability `"hardware_aec"` để tắt AEC3 phần mềm
 //!   riêng cho phiên Cốc qua [`VoiceSessionOptions::cup`] (desktop giữ nguyên); cốc không có `"hardware_aec"` dùng
-//!   `SelfEchoCanceller::push_render` nhận render từ `OP_SPEAKER_OUT` (tinh chỉnh trễ lớn ~150 ms là việc nối tiếp).
+//!   `SelfEchoCanceller::push_render` nhận render từ `OP_SPEAKER_OUT` (Sonora WebRTC AEC3 đã khoá suy giảm `>= 15 dB`
+//!   tại trễ vòng 150 ms / 2 400 mẫu và 250 ms / 4 000 mẫu ở 16 kHz; đo `0/20` tự ngắt lời thực địa chờ `ASSIGN PI-ON`).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -1544,5 +1545,110 @@ mod tests {
         assert!(!sess_with_cap.has_aec());
         assert_eq!(sess_with_cap.aec_mode(), CupSessionAecMode::Hardware);
         drop(sess_with_cap);
+    }
+
+    #[tokio::test]
+    async fn k253_cup_session_without_hardware_aec_attenuates_150ms_and_250ms_wire_echo() {
+        use crate::webrtc::session::{VoiceSessionAudio, VoiceSessionOptions};
+
+        let app_state = test_app_state_with_aec(Some(crate::webrtc::aec::SelfEchoCanceller::new()));
+
+        // Phiên Cốc có `hardware_aec` vẫn tắt AEC3 phần mềm như QD-CUP-SPEAKER.
+        let hw_session = VoiceSessionAudio::from_app_state_with_options(
+            &app_state,
+            VoiceSessionOptions::cup(true),
+        )
+        .await;
+        assert!(!hw_session.has_aec());
+
+        // Phiên Cốc không có `hardware_aec`: bật AEC3 phần mềm, tắt WASAPI loopback desktop,
+        // đường render `OP_SPEAKER_OUT` (PCM i16) -> `push_render` và capture `MIC_IN` -> `process_mic`.
+        let cup_opts = VoiceSessionOptions::cup(false);
+        assert!(
+            !cup_opts.enable_wasapi_loopback,
+            "phiên Cốc không được thu WASAPI loopback cục bộ"
+        );
+
+        for &(delay_ms, delay_samples) in &[(150usize, 2_400usize), (250usize, 4_000usize)] {
+            let session =
+                VoiceSessionAudio::from_app_state_with_options(&app_state, cup_opts).await;
+            assert!(
+                session.has_aec(),
+                "phiên Cốc không hardware_aec phải bật AEC3"
+            );
+            let aec_handle = session.aec_handle();
+
+            // Tín hiệu băng rộng 4.0s @ 16 kHz qua lượng tử hoá i16 giống dây Body Link.
+            let total_samples = 64_000usize;
+            let mut rng: u32 = 0x5EED_2530u32 ^ (delay_ms as u32);
+            let far_end_f32: Vec<f32> = (0..total_samples)
+                .map(|i| {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    let white = ((rng as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
+                    let t = i as f32 / 16_000.0;
+                    let env = 0.6 + 0.4 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                    let raw = (0.4 * env * white).clamp(-0.9, 0.9);
+                    let pcm_i16 = (raw * 32_767.0).round() as i16;
+                    f32::from(pcm_i16) / 32_768.0
+                })
+                .collect();
+
+            let echo_gain = 0.45f32;
+            let render_pace = 1_600usize; // 100 ms mỗi khung OP_SPEAKER_OUT
+            let mic_chunk = 320usize; // 20 ms mỗi khung MIC_IN trên Body Link
+            let mut render_pos = 0usize;
+            let total_chunks = (total_samples - delay_samples) / mic_chunk;
+            let measure_from = total_chunks / 2;
+            let mut tail_in_energy = 0.0f64;
+            let mut tail_out_energy = 0.0f64;
+
+            for chunk_idx in 0..total_chunks {
+                let s0 = chunk_idx * mic_chunk;
+                {
+                    let mut guard = aec_handle.lock().expect("aec lock");
+                    let aec = guard.as_mut().expect("software aec active");
+                    while render_pos < s0 + render_pace && render_pos < far_end_f32.len() {
+                        let end = (render_pos + render_pace).min(far_end_f32.len());
+                        aec.push_render(&far_end_f32[render_pos..end], 16_000);
+                        render_pos = end;
+                    }
+                }
+
+                let mut mic = vec![0.0f32; mic_chunk];
+                for (i, sample) in mic.iter_mut().enumerate() {
+                    let idx = s0 + i;
+                    if idx >= delay_samples && idx - delay_samples < far_end_f32.len() {
+                        let echoed =
+                            (echo_gain * far_end_f32[idx - delay_samples]).clamp(-1.0, 1.0);
+                        let mic_i16 = (echoed * 32_767.0).round() as i16;
+                        *sample = f32::from(mic_i16) / 32_768.0;
+                    }
+                }
+
+                let out = session
+                    .process_mic(mic.clone())
+                    .expect("process_mic")
+                    .speech_samples;
+                if chunk_idx >= measure_from {
+                    tail_in_energy += mic
+                        .iter()
+                        .map(|&x| f64::from(x) * f64::from(x))
+                        .sum::<f64>();
+                    tail_out_energy += out
+                        .iter()
+                        .map(|&x| f64::from(x) * f64::from(x))
+                        .sum::<f64>();
+                }
+            }
+
+            assert!(tail_in_energy > 1.0, "năng lượng tiếng vọng phải khác 0");
+            let attenuation_db = 10.0 * (tail_in_energy / tail_out_energy.max(1e-12)).log10();
+            assert!(
+                attenuation_db >= 15.0,
+                "K253: phiên Cốc không hardware_aec phải triệt vọng trễ {delay_ms} ms ({delay_samples} mẫu) >= 15 dB, thực đo {attenuation_db:.2} dB"
+            );
+        }
     }
 }
