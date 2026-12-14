@@ -851,20 +851,29 @@ describe('avatarWorker.ts', () => {
       bands: new Float32Array([0.4, 0.4, 0.4, 0.4, 0.4]),
     });
 
-    // t = +50 ms -> cue 'aa'
+    // t = +50 ms -> +60 ms anticipation = 110 ms < 200 ms -> vẫn là cue 'aa'
     runStep(0.016, 50);
     expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.4 * 1.35 + 0.25, 5);
     expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.4 * 0.55, 5);
     expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.4 * 0.55, 5);
 
-    // t = +250 ms -> cue 'nil', ngay cả khi RMS cao 0.8 miệng vẫn bị ép * 0.12 = 0.096
+    // t = +150 ms (trước mốc 200 ms đúng 50 ms — trong cửa sổ đón trước 60 ms của K222 lỗi 2)
+    // -> worker đã đón trước cue 'nil' và ép cứng 0.0 (K222 lỗi 1) dù RMS cao 0.8
     await dispatchWorkerMessage({
       type: 'AUDIO_RMS',
       bands: new Float32Array([0.8, 0.8, 0.8, 0.8, 0.8]),
     });
-    runStep(0.016, 200);
-    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.8 * 0.12, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.8 * 0.12, 5);
+    runStep(0.016, 100);
+    expect(latestVrm?.expressionManager.values.aa).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
+    expect(latestVrm?.expressionManager.values.ee).toBe(0);
+    expect(latestVrm?.expressionManager.values.ih).toBe(0);
+    expect(latestVrm?.expressionManager.values.ou).toBe(0);
+
+    // t = +250 ms -> vẫn giữ cue 'nil' ép cứng 0.0
+    runStep(0.016, 100);
+    expect(latestVrm?.expressionManager.values.aa).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
 
     // 3. Không có RMS nhưng có phonemeViseme -> fallback cố định 0.85
     await dispatchWorkerMessage({ type: 'STOP_AUDIO_LIP_SYNC' });
