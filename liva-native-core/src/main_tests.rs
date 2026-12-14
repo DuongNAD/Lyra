@@ -55,15 +55,40 @@ mod tests {
         assert!(closed.is_none(), "all service senders must be released");
     }
 
-    /// Lộ trình 0.6: lỗi thiếu vec0 phải kèm hướng khắc phục npm ci; lỗi khác
-    /// thì không bịa gợi ý.
+    /// Lộ trình N72 (K257): lỗi thiếu/đăng ký `sqlite-vec` (`vec0`) không còn khuyên
+    /// chạy `npm ci` hay nạp `vec0.dll` rời từ npm mà chỉ rõ cơ chế biên dịch tĩnh
+    /// qua `liva-storage` cho cả bản đã cài lẫn bản dev; lỗi khác không bịa gợi ý.
     #[test]
     fn goi_y_loi_db() {
-        assert!(liva_native_core::db_error_hint("no such module: vec0").contains("npm ci"));
-        assert!(
-            liva_native_core::db_error_hint("khong nap duoc sqlite-vec (vec0.dll)")
-                .contains("npm ci")
-        );
+        for err in [
+            "no such module: vec0",
+            "khong nap duoc sqlite-vec (vec0.dll)",
+            "Failed to register sqlite-vec via sqlite3_auto_extension",
+        ] {
+            let hint = liva_native_core::db_error_hint(err);
+            let hint_lower = hint.to_ascii_lowercase();
+            assert!(!hint.is_empty(), "phải có gợi ý cho lỗi: {err}");
+            assert!(
+                !hint_lower.contains("npm ci"),
+                "N72: không được khuyên chạy npm ci nữa: {hint}"
+            );
+            assert!(
+                !hint_lower.contains("vec0.dll"),
+                "N72: không còn phụ thuộc vec0.dll rời từ npm: {hint}"
+            );
+            assert!(
+                hint.contains("biên dịch tĩnh") && hint.contains("liva-storage"),
+                "phải giải thích cơ chế biên dịch tĩnh qua liva-storage: {hint}"
+            );
+            assert!(
+                hint.contains("Repair"),
+                "phải có hướng khắc phục cho bản đã cài: {hint}"
+            );
+            assert!(
+                hint.contains("cargo clean -p liva-storage"),
+                "phải có hướng khắc phục cho bản dev: {hint}"
+            );
+        }
         assert_eq!(
             liva_native_core::db_error_hint("disk I/O error"),
             "",
