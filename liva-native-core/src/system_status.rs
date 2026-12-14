@@ -201,9 +201,7 @@ pub async fn system_status(state: Arc<AppState>) -> Result<serde_json::Value, St
     let skills_loaded = state.mcp_server.list_skills().len();
     let mcp_tools = state.mcp_server.list_tools().tools.len();
 
-    let tg_token = std::env::var("TELEGRAM_BOT_TOKEN")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
+    let tg_token = telegram::bot_token_configured_in_env();
     let tg_running = telegram::bot_running();
 
     // --- Số đo hệ thống ------------------------------------------------------
