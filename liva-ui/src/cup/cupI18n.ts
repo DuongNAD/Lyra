@@ -66,6 +66,7 @@ export const cupEnUS = {
   cup_presence_present: 'Present',
   cup_presence_away: 'Away',
   cup_presence_watching: 'Observing…',
+  cup_stage_backdrop_label: 'Lyra Cup ambient stage',
   ...a11yEnUS,
 } as const;
 
@@ -121,6 +122,7 @@ export const cupViVN: Record<keyof typeof cupEnUS, string> = {
   cup_presence_present: 'Có người',
   cup_presence_away: 'Vắng mặt',
   cup_presence_watching: 'Đang quan sát…',
+  cup_stage_backdrop_label: 'Sân khấu nền Cốc Lyra',
   ...a11yViVN,
 };
 
