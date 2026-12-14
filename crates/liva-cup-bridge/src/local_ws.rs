@@ -29,6 +29,8 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
+use liva_body_link::{FrameType, HEADER_BYTES};
+
 use crate::error::BridgeError;
 use crate::mcp::{UiMcpBroker, UiMcpResponse};
 use crate::mute::{MicMuteState, should_block_relay_frame};
@@ -67,6 +69,7 @@ pub(crate) struct LocalAppState {
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
 }
 
 /// Bind listener loopback trên `bind_addr` và khởi chạy vòng phục vụ HTTP + WS tới khi tắt.
@@ -81,6 +84,7 @@ pub(crate) async fn bind_and_prepare(
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
 ) -> Result<(SocketAddr, TcpListener, Arc<LocalAppState>), BridgeError> {
     ensure_loopback_bind(bind_addr)?;
     if max_clients == 0 {
@@ -105,6 +109,7 @@ pub(crate) async fn bind_and_prepare(
         downstream_tx,
         ui_broker,
         mic_mute,
+        offline_audio_tx,
     });
     Ok((bound_addr, listener, state))
 }
@@ -407,6 +412,7 @@ async fn handle_ws_upgrade_request(
     let downstream_rx = state.downstream_tx.subscribe();
     let ui_broker = Arc::clone(&state.ui_broker);
     let mic_mute = Arc::clone(&state.mic_mute);
+    let offline_audio_tx = state.offline_audio_tx.clone();
 
     tokio::spawn(async move {
         let _permit = permit;
@@ -426,6 +432,7 @@ async fn handle_ws_upgrade_request(
                     downstream_rx,
                     ui_broker,
                     mic_mute,
+                    offline_audio_tx,
                 )
                 .await;
             }
@@ -458,6 +465,7 @@ async fn serve_ws_client(
     mut downstream_rx: broadcast::Receiver<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
 ) {
     let _ui_guard = ui_broker.on_client_connected();
     let (mut ws_sink, mut ws_source) = ws_stream.split();
@@ -508,6 +516,15 @@ async fn serve_ws_client(
                                 if should_block_relay_frame(frame_type, mic_mute.is_muted()) {
                                     debug!("chặn khung MIC_IN tại cổng WS cục bộ vì mic đang tắt");
                                     continue;
+                                }
+                                if frame_type == FrameType::MicIn
+                                    && let Some(ref tx) = offline_audio_tx
+                                    && payload.len() >= HEADER_BYTES + 10
+                                {
+                                    let pcm = &payload[HEADER_BYTES + 8..];
+                                    if pcm.len().is_multiple_of(2) {
+                                        let _ = tx.try_send(Bytes::copy_from_slice(pcm));
+                                    }
                                 }
                                 if cmd_tx
                                     .send(UpstreamCommand::RelayFromWeb(Bytes::from(payload)))

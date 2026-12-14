@@ -85,6 +85,31 @@ pub enum BridgeControlEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<serde_json::Value>,
     },
+    /// Trạng thái chế độ lệnh ngoại tuyến cục bộ (K109 Phương án A / K252).
+    OfflineModeStatus {
+        active: bool,
+        sidecar_running: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Kết quả thực thi lệnh ngoại tuyến cục bộ gửi lên `cup.html` (hỏi giờ, âm lượng, hẹn giờ — K252).
+    OfflineCommandResult {
+        /// Loại lệnh: `"get_time"`, `"volume"`, hoặc `"timer"`.
+        kind: String,
+        ok: bool,
+        /// Nội dung tiếng Việt hiển thị hoặc đọc trên trang cốc.
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spoken_time_hm: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unix_timestamp_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume_percent: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timer_remaining_secs: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timer_state: Option<String>,
+    },
 }
 
 /// Lệnh điều khiển JSON từ trang web gửi lên cầu nối (`Web -> Bridge`).
