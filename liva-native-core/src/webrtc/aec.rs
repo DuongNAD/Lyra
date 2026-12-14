@@ -26,14 +26,28 @@ pub struct SelfEchoCanceller {
     render_queue: VecDeque<f32>,
     capture_pending: VecDeque<f32>,
     tts_queued: usize,
+    /// Số mẫu im lặng bù trễ đầu mỗi lượt phát TTS (0 cho desktop; mặc định 150 ms = 2 400 mẫu
+    /// @ 16 kHz cho phiên Cốc không có `hardware_aec`, thẻ `KM14-2` / `N42`).
+    render_delay_samples: usize,
 }
 
 impl SelfEchoCanceller {
     /// Bounded render delay queue ceiling: 2 seconds @ 16kHz (32,000 samples).
     /// Prevents delay drift between render reference and mic capture, and eliminates memory leaks.
     pub const MAX_RENDER_QUEUE_SAMPLES: usize = 16_000 * 2;
+    /// Trần trên an toàn cho độ trễ bù tham chiếu render (ms) của phiên Cốc không có `hardware_aec`.
+    pub const MAX_RENDER_DELAY_MS: u32 = 500;
 
     pub fn new() -> Self {
+        Self::with_render_delay_ms(0)
+    }
+
+    /// Khởi tạo bộ khử vọng AEC3 với độ trễ bù tham chiếu render `render_delay_ms` (kẹp trong
+    /// `0..=MAX_RENDER_DELAY_MS`). Khi `> 0`, mỗi đầu lượt phát TTS sẽ tự đệm đúng số mẫu im lặng
+    /// tương ứng ở 16 kHz trước khung tham chiếu đầu tiên để căn hàng với vòng trễ loa-micro qua LAN.
+    pub fn with_render_delay_ms(render_delay_ms: u32) -> Self {
+        let clamped_ms = render_delay_ms.min(Self::MAX_RENDER_DELAY_MS);
+        let render_delay_samples = (clamped_ms as usize) * (SAMPLE_RATE as usize / 1000);
         let stream_config = StreamConfig::new(SAMPLE_RATE, 1);
         // Use WebRTC's HMM transparent-mode classifier instead of Legacy:
         // when no acoustic echo is present (e.g. headset), Legacy stays in
@@ -59,7 +73,13 @@ impl SelfEchoCanceller {
             render_queue: VecDeque::new(),
             capture_pending: VecDeque::new(),
             tts_queued: 0,
+            render_delay_samples,
         }
+    }
+
+    /// Độ trễ bù tham chiếu render đã cấu hình cho phiên này (ms).
+    pub fn render_delay_ms(&self) -> u32 {
+        (self.render_delay_samples / (SAMPLE_RATE as usize / 1000)) as u32
     }
 
     /// Feed audio LIVA is about to play (any sample rate — TTS voices run at
@@ -77,6 +97,13 @@ impl SelfEchoCanceller {
             && self.render_queue.iter().all(|&s| s.abs() < SILENCE_EPSILON)
         {
             self.render_queue.clear();
+        }
+        // N42 (KM14-2): với phiên Cốc không có `hardware_aec`, chèn đúng một khoảng đệm im lặng
+        // ở đầu lượt phát TTS mới (khi hàng đợi đang rỗng) để căn hàng tham chiếu với trễ LAN/loa.
+        // Các khúc TTS kế tiếp trong cùng lượt nối liền không chèn thêm khoảng lặng.
+        if self.tts_queued == 0 && self.render_queue.is_empty() && self.render_delay_samples > 0 {
+            self.render_queue
+                .extend(std::iter::repeat_n(0.0f32, self.render_delay_samples));
         }
         let mut pushed = 0usize;
         if source_rate == SAMPLE_RATE {
@@ -898,5 +925,82 @@ mod tests {
             "loopback mixing into unmixed TTS tail must not append duplicate samples"
         );
         assert_eq!(aec.tts_queued, 0);
+    }
+
+    #[test]
+    fn km14_n42_render_delay_150ms_prepends_2400_zeros_only_at_utterance_start() {
+        let mut aec = SelfEchoCanceller::with_render_delay_ms(150);
+        assert_eq!(aec.render_delay_ms(), 150);
+
+        // Khúc TTS đầu tiên (100 ms = 1 600 mẫu @ 16 kHz) phải được đệm 2 400 mẫu im lặng (150 ms) phía trước.
+        aec.push_render(&vec![0.4f32; 1_600], 16_000);
+        assert_eq!(aec.render_queue_len(), 2_400 + 1_600);
+        assert_eq!(aec.tts_queued, 1_600);
+
+        // Khúc TTS thứ hai trong cùng lượt nối liên tiếp, KHÔNG chèn thêm 2 400 mẫu rỗng ở giữa.
+        aec.push_render(&vec![0.6f32; 800], 16_000);
+        assert_eq!(aec.render_queue_len(), 2_400 + 1_600 + 800);
+        assert_eq!(aec.tts_queued, 2_400);
+
+        let drained = aec.drain_render_for_test();
+        assert_eq!(drained.len(), 4_800);
+        assert!(
+            drained[..2_400].iter().all(|&s| s == 0.0),
+            "2 400 mẫu đầu phải là đệm trễ im lặng"
+        );
+        assert!(
+            drained[2_400..4_000]
+                .iter()
+                .all(|&s| (s - 0.4).abs() < 1e-6),
+            "khúc 1 phải nối ngay sau đệm 150 ms"
+        );
+        assert!(
+            drained[4_000..4_800]
+                .iter()
+                .all(|&s| (s - 0.6).abs() < 1e-6),
+            "khúc 2 phải nối liền khúc 1 không có khoảng trống"
+        );
+
+        // Sau clear_render() (barge-in), lượt phát kế tiếp đệm lại đúng 2 400 mẫu.
+        aec.push_render(&vec![0.3f32; 320], 16_000);
+        aec.clear_render();
+        assert_eq!(aec.render_queue_len(), 0);
+        aec.push_render(&vec![0.5f32; 320], 16_000);
+        assert_eq!(aec.render_queue_len(), 2_400 + 320);
+    }
+
+    #[test]
+    fn km14_n42_render_delay_clamped_to_max_and_desktop_default_is_zero() {
+        let mut desktop = SelfEchoCanceller::new();
+        assert_eq!(desktop.render_delay_ms(), 0);
+        desktop.push_render(&vec![0.2f32; 480], 16_000);
+        assert_eq!(desktop.render_queue_len(), 480);
+
+        let clamped = SelfEchoCanceller::with_render_delay_ms(10_000);
+        assert_eq!(
+            clamped.render_delay_ms(),
+            SelfEchoCanceller::MAX_RENDER_DELAY_MS
+        );
+    }
+
+    #[test]
+    fn km14_n42_delayed_render_aligns_with_150ms_delayed_echo_without_panic() {
+        let mut aec = SelfEchoCanceller::with_render_delay_ms(150);
+        let speech_samples = 6_400usize; // 400 ms @ 16 kHz
+        let far_end: Vec<f32> = (0..speech_samples)
+            .map(|i| 0.35 * ((i as f32) * 0.08).sin())
+            .collect();
+        aec.push_render(&far_end, 16_000);
+        assert_eq!(aec.render_queue_len(), 2_400 + speech_samples);
+
+        // Micro thu tín hiệu vọng trễ đúng 150 ms (2 400 mẫu) so với lúc phát.
+        let mut mic = vec![0.0f32; 2_400 + speech_samples];
+        for (i, &s) in far_end.iter().enumerate() {
+            mic[2_400 + i] = 0.5 * s;
+        }
+        let out = aec.process_capture(&mic).expect("process_capture");
+        assert_eq!(out.len(), mic.len());
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert_eq!(aec.render_queue_len(), 0);
     }
 }
