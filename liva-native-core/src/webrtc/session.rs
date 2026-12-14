@@ -80,13 +80,19 @@ pub type TestDenoiserHook = Arc<dyn Fn(&[f32]) -> Vec<f32> + Send + Sync>;
 
 /// Biến môi trường đặt độ trễ bù tham chiếu render AEC3 (ms) cho phiên Cốc không có `hardware_aec` (`N42` / `KM14-2`).
 pub const CUP_AEC_RENDER_DELAY_MS_ENV: &str = "LIVA_CUP_AEC_RENDER_DELAY_MS";
-/// Độ trễ mặc định ~150 ms cho phiên Cốc không có `hardware_aec` (LAN + phát loa/thu mic trên Pi).
-pub const DEFAULT_CUP_AEC_RENDER_DELAY_MS: u32 = 150;
+/// Độ trễ bù tham chiếu render mặc định cho phiên Cốc không có `hardware_aec` (`0` ms).
+///
+/// Đo thực nghiệm trên Sonora WebRTC AEC3: bộ ước lượng trễ nội bộ xử lý tốt dải `10..=500 ms`
+/// (suy giảm `>= 48 dB` tại cả `150 ms` lẫn `250 ms`). Nếu đệm sẵn `150 ms` mặc định sẽ làm
+/// mất biên nhân quả (`>= ~10 ms`) và tạo vùng chết `< 1 dB` cho mọi độ trễ thật `<= 150 ms`.
+/// Biến môi trường [`CUP_AEC_RENDER_DELAY_MS_ENV`] được giữ làm công tắc opt-in (`0..=500 ms`)
+/// cho thiết bị có độ trễ loa vượt cửa sổ ~500 ms của AEC3 (ví dụ loa Bluetooth/Wi-Fi ~600 ms).
+pub const DEFAULT_CUP_AEC_RENDER_DELAY_MS: u32 = 0;
 
 /// Phân tích giá trị độ trễ bù render AEC3 (ms) cho phiên Cốc không có `hardware_aec`:
-/// - Thiếu hoặc rỗng → [`DEFAULT_CUP_AEC_RENDER_DELAY_MS`] (`150` ms).
+/// - Thiếu hoặc rỗng → [`DEFAULT_CUP_AEC_RENDER_DELAY_MS`] (`0` ms).
 /// - Số nguyên không âm hợp lệ → kẹp trong `0..=SelfEchoCanceller::MAX_RENDER_DELAY_MS` (`500` ms).
-/// - Chuỗi không hợp lệ / âm → lùi an toàn về mặc định `150` ms và ghi cảnh báo.
+/// - Chuỗi không hợp lệ / âm → lùi an toàn về mặc định `0` ms và ghi cảnh báo.
 pub fn parse_cup_aec_render_delay_ms(raw: Option<&str>) -> u32 {
     let Some(value) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return DEFAULT_CUP_AEC_RENDER_DELAY_MS;
@@ -98,7 +104,7 @@ pub fn parse_cup_aec_render_delay_ms(raw: Option<&str>) -> u32 {
                 env = CUP_AEC_RENDER_DELAY_MS_ENV,
                 value,
                 default_ms = DEFAULT_CUP_AEC_RENDER_DELAY_MS,
-                "Giá trị LIVA_CUP_AEC_RENDER_DELAY_MS không hợp lệ; dùng mặc định 150 ms"
+                "Giá trị LIVA_CUP_AEC_RENDER_DELAY_MS không hợp lệ; dùng mặc định 0 ms"
             );
             DEFAULT_CUP_AEC_RENDER_DELAY_MS
         }
@@ -127,7 +133,8 @@ pub struct VoiceSessionOptions {
     /// `true` với phiên desktop; `false` với phiên Cốc vì loa Cốc nằm từ xa qua LAN.
     pub enable_wasapi_loopback: bool,
     /// Độ trễ bù tham chiếu render AEC3 (ms): `0` cho desktop và Cốc có `hardware_aec`;
-    /// mặc định `150` ms (kẹp `0..=500`) cho Cốc không có `hardware_aec` (`N42` / `KM14-2`).
+    /// mặc định `0` ms (opt-in qua `LIVA_CUP_AEC_RENDER_DELAY_MS`, kẹp `0..=500` ms cho thiết bị
+    /// trễ vượt cửa sổ ~500 ms của AEC3) cho Cốc không có `hardware_aec` (`N42` / `KM14-2`).
     pub aec_render_delay_ms: u32,
 }
 
@@ -194,7 +201,8 @@ impl VoiceSessionOptions {
     ///   (`denoise_override = Some(false)`, đổi được bằng `LIVA_CUP_HARDWARE_AEC_DENOISE=off|vad_only|full`
     ///   để A/B trên Pi), cô lập riêng cho phiên Cốc.
     /// - Khi Cốc không khai báo `"hardware_aec"`, phiên kế thừa AEC3/GTCRN của lõi và áp độ trễ bù
-    ///   render từ `LIVA_CUP_AEC_RENDER_DELAY_MS` (mặc định `150` ms, kẹp `0..=500` ms).
+    ///   render từ `LIVA_CUP_AEC_RENDER_DELAY_MS` (mặc định `0` ms để giữ biên nhân quả cho cửa sổ
+    ///   `10..=500 ms` của Sonora AEC3; opt-in kẹp `0..=500` ms cho thiết bị trễ `> 500 ms`).
     pub fn cup(hardware_aec: bool) -> Self {
         Self::cup_with_options(
             hardware_aec,

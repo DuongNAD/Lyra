@@ -1508,11 +1508,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn km14_n42_cup_without_hardware_aec_applies_default_150ms_render_delay() {
+    async fn km14_n42_cup_without_hardware_aec_defaults_zero_and_supports_opt_in_render_delay() {
+        assert_eq!(
+            crate::webrtc::session::DEFAULT_CUP_AEC_RENDER_DELAY_MS,
+            0,
+            "mặc định phải là 0 ms để không tạo vùng chết AEC3 tại 150 ms"
+        );
         let state_with_aec =
             test_app_state_with_aec(Some(crate::webrtc::aec::SelfEchoCanceller::new()));
 
-        // Không có capability `hardware_aec` -> bật AEC3 phần mềm kèm độ trễ bù render 150 ms mặc định.
+        // Không có capability `hardware_aec` -> bật AEC3 phần mềm kèm độ trễ bù render theo cấu hình (mặc định 0 ms).
         let sess_sw = start_test_cup_audio_session(
             Arc::clone(&state_with_aec),
             &["audio_s16le".to_string(), "presence_v1".to_string()],
@@ -1524,10 +1529,7 @@ mod tests {
             Some(crate::webrtc::session::cup_aec_render_delay_ms())
         );
         if std::env::var_os(crate::webrtc::session::CUP_AEC_RENDER_DELAY_MS_ENV).is_none() {
-            assert_eq!(
-                sess_sw.aec_render_delay_ms(),
-                Some(crate::webrtc::session::DEFAULT_CUP_AEC_RENDER_DELAY_MS)
-            );
+            assert_eq!(sess_sw.aec_render_delay_ms(), Some(0));
         }
         drop(sess_sw);
 

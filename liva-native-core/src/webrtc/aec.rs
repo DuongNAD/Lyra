@@ -1003,4 +1003,75 @@ mod tests {
         assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
         assert_eq!(aec.render_queue_len(), 0);
     }
+
+    fn measure_broadband_echo_attenuation_db(
+        render_delay_ms: u32,
+        acoustic_delay_ms: usize,
+    ) -> f64 {
+        let mut aec = SelfEchoCanceller::with_render_delay_ms(render_delay_ms);
+        // 4.0s tín hiệu băng rộng tất định @ 16 kHz để bộ ước lượng trễ AEC3 hội tụ ổn định.
+        let mut rng: u32 = 0x1234_5678;
+        let far_end: Vec<f32> = (0..64_000)
+            .map(|i| {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let white = ((rng as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
+                let t = i as f32 / 16_000.0;
+                let env = 0.6 + 0.4 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                (0.4 * env * white).clamp(-0.9, 0.9)
+            })
+            .collect();
+
+        let delay_samples = acoustic_delay_ms * 16;
+        let echo_gain = 0.45f32;
+        let mut render_pos = 0usize;
+        let mut tail_in_energy = 0.0f64;
+        let mut tail_out_energy = 0.0f64;
+
+        for chunk_idx in 0..120usize {
+            let s0 = chunk_idx * 512;
+            while aec.render_queue_len() < 1_600 && render_pos < far_end.len() {
+                let end = (render_pos + 1_600).min(far_end.len());
+                aec.push_render(&far_end[render_pos..end], 16_000);
+                render_pos = end;
+            }
+            let mut mic = vec![0.0f32; 512];
+            for (i, sample) in mic.iter_mut().enumerate() {
+                let idx = s0 + i;
+                if idx >= delay_samples && idx - delay_samples < far_end.len() {
+                    *sample = (echo_gain * far_end[idx - delay_samples]).clamp(-1.0, 1.0);
+                }
+            }
+            let out = aec.process_capture(&mic).expect("process_capture");
+            if chunk_idx >= 65 {
+                tail_in_energy += mic
+                    .iter()
+                    .map(|&x| f64::from(x) * f64::from(x))
+                    .sum::<f64>();
+                tail_out_energy += out
+                    .iter()
+                    .map(|&x| f64::from(x) * f64::from(x))
+                    .sum::<f64>();
+            }
+        }
+        10.0 * (tail_in_energy / tail_out_energy.max(1e-12)).log10()
+    }
+
+    #[test]
+    fn km14_n42_default_zero_attenuates_150ms_and_opt_in_150ms_attenuates_600ms() {
+        // Mặc định 0 ms phải khử mạnh vọng ở 150 ms (không tạo vùng chết).
+        let atten_150_default = measure_broadband_echo_attenuation_db(0, 150);
+        assert!(
+            atten_150_default >= 15.0,
+            "mặc định render_delay_ms=0 phải triệt vọng >= 15 dB tại 150 ms, thực tế {atten_150_default:.2} dB"
+        );
+
+        // Thiết bị trễ lớn 600 ms (vượt cửa sổ ~500 ms của AEC3): opt-in 150 ms đưa độ trễ dư về 450 ms và triệt >= 15 dB.
+        let atten_600_opt_in = measure_broadband_echo_attenuation_db(150, 600);
+        assert!(
+            atten_600_opt_in >= 15.0,
+            "opt-in render_delay_ms=150 phải triệt vọng >= 15 dB tại 600 ms, thực tế {atten_600_opt_in:.2} dB"
+        );
+    }
 }
