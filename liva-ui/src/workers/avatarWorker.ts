@@ -89,6 +89,12 @@ import {
   DEFAULT_AVATAR_RENDER_PROFILE,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
+import {
+  applyCameraProjectionWithParallax,
+  DEFAULT_AVATAR_CAMERA_POSITION,
+  type CupCameraParallaxPayload,
+  type OffAxisCameraLike,
+} from '../cup/cupParallaxWiring';
 import { computeAvatarArmRestPose } from '../utils/avatarArmRest';
 import {
   createAvatarAliveLayer,
@@ -168,6 +174,7 @@ export type AvatarWorkerInbound =
   | { type: 'TRIGGER_SACCADE'; targetYaw?: number; targetPitch?: number }
   | { type: 'UPDATE_EXPRESSIONS'; expressions: FaceExpressions }
   | { type: 'SET_FACE_TRACKING_ACTIVE'; active: boolean }
+  | { type: 'SET_OFF_AXIS_PARALLAX'; payload: CupCameraParallaxPayload | null }
   | { type: 'START_AUTO_BLINK' }
   | { type: 'START_LIP_SYNC' }
   | { type: 'STOP_LIP_SYNC' }
@@ -217,8 +224,11 @@ const workerScope = self as unknown as {
 // 2. OpenSimplex 2D Noise (Inline Zero-Dep)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const STRETCH_2D = (Math.sqrt(3) - 1) / 2;
-const SQUISH_2D = (1 / Math.sqrt(3) - 1) / 2;
+// Bản chép của `utils/openSimplexNoise.ts` (OpenSimplex 2D của Kurt Spencer).
+// Sửa ở đây thì sửa cả bên đó: kiểm thử ép hai bản cho cùng kết quả.
+const STRETCH_2D = (1 / Math.sqrt(3) - 1) / 2;
+const SQUISH_2D = (Math.sqrt(3) - 1) / 2;
+const NORM_2D = 47;
 const GRADIENTS_2D = [5, 2, 2, 5, -5, 2, -2, 5, 5, -2, 2, -5, -5, -2, -2, -5];
 
 export function buildPerm(seed: number): Int16Array {
@@ -244,63 +254,110 @@ export function extrapolate(xsb: number, ysb: number, dx: number, dy: number): n
 }
 
 export function simplex2D(x: number, y: number): number {
+  // Đặt toạ độ vào lưới hình thoi (stretch), lấy gốc ô.
   const stretchOffset = (x + y) * STRETCH_2D;
   const xs = x + stretchOffset;
   const ys = y + stretchOffset;
-  const xsb = Math.floor(xs);
-  const ysb = Math.floor(ys);
+  let xsb = Math.floor(xs);
+  let ysb = Math.floor(ys);
   const squishOffset = (xsb + ysb) * SQUISH_2D;
-  const dx0 = x - (xsb + squishOffset);
-  const dy0 = y - (ysb + squishOffset);
   const xins = xs - xsb;
   const yins = ys - ysb;
+  const inSum = xins + yins;
+  let dx0 = x - (xsb + squishOffset);
+  let dy0 = y - (ysb + squishOffset);
 
+  let dxExt: number;
+  let dyExt: number;
+  let xsvExt: number;
+  let ysvExt: number;
   let value = 0;
-  const attn0 = 2 - dx0 * dx0 - dy0 * dy0;
-  if (attn0 > 0) {
-    const attn0sq = attn0 * attn0;
-    value += attn0sq * attn0sq * extrapolate(xsb, ysb, dx0, dy0);
+
+  // Contribution (1,0)
+  const dx1 = dx0 - 1 - SQUISH_2D;
+  const dy1 = dy0 - SQUISH_2D;
+  let attn1 = 2 - dx1 * dx1 - dy1 * dy1;
+  if (attn1 > 0) {
+    attn1 *= attn1;
+    value += attn1 * attn1 * extrapolate(xsb + 1, ysb, dx1, dy1);
   }
 
-  if (xins + yins <= 1) {
-    const dx1 = dx0 - 1 - SQUISH_2D;
-    const dy1 = dy0 - SQUISH_2D;
-    const attn1 = 2 - dx1 * dx1 - dy1 * dy1;
-    if (attn1 > 0) {
-      const attn1sq = attn1 * attn1;
-      value += attn1sq * attn1sq * extrapolate(xsb + 1, ysb, dx1, dy1);
-    }
-    const dx2 = dx0 - SQUISH_2D;
-    const dy2 = dy0 - 1 - SQUISH_2D;
-    const attn2 = 2 - dx2 * dx2 - dy2 * dy2;
-    if (attn2 > 0) {
-      const attn2sq = attn2 * attn2;
-      value += attn2sq * attn2sq * extrapolate(xsb, ysb + 1, dx2, dy2);
+  // Contribution (0,1)
+  const dx2 = dx0 - SQUISH_2D;
+  const dy2 = dy0 - 1 - SQUISH_2D;
+  let attn2 = 2 - dx2 * dx2 - dy2 * dy2;
+  if (attn2 > 0) {
+    attn2 *= attn2;
+    value += attn2 * attn2 * extrapolate(xsb, ysb + 1, dx2, dy2);
+  }
+
+  if (inSum <= 1) {
+    // Trong tam giác có đỉnh (0,0).
+    const zins = 1 - inSum;
+    if (zins > xins || zins > yins) {
+      // (0,0) là một trong hai đỉnh gần nhất: đỉnh phụ nằm ngoài ô.
+      if (xins > yins) {
+        xsvExt = xsb + 1;
+        ysvExt = ysb - 1;
+        dxExt = dx0 - 1;
+        dyExt = dy0 + 1;
+      } else {
+        xsvExt = xsb - 1;
+        ysvExt = ysb + 1;
+        dxExt = dx0 + 1;
+        dyExt = dy0 - 1;
+      }
+    } else {
+      // (1,0) và (0,1) là hai đỉnh gần nhất: đỉnh phụ là (1,1).
+      xsvExt = xsb + 1;
+      ysvExt = ysb + 1;
+      dxExt = dx0 - 1 - 2 * SQUISH_2D;
+      dyExt = dy0 - 1 - 2 * SQUISH_2D;
     }
   } else {
-    const dx1 = dx0 - 1 - 2 * SQUISH_2D;
-    const dy1 = dy0 - 1 - 2 * SQUISH_2D;
-    const attn1 = 2 - dx1 * dx1 - dy1 * dy1;
-    if (attn1 > 0) {
-      const attn1sq = attn1 * attn1;
-      value += attn1sq * attn1sq * extrapolate(xsb + 1, ysb + 1, dx1, dy1);
+    // Trong tam giác có đỉnh (1,1).
+    const zins = 2 - inSum;
+    if (zins < xins || zins < yins) {
+      // (1,1) là một trong hai đỉnh gần nhất: đỉnh phụ là (2,0) hoặc (0,2).
+      if (xins > yins) {
+        xsvExt = xsb + 2;
+        ysvExt = ysb;
+        dxExt = dx0 - 2 - 2 * SQUISH_2D;
+        dyExt = dy0 - 2 * SQUISH_2D;
+      } else {
+        xsvExt = xsb;
+        ysvExt = ysb + 2;
+        dxExt = dx0 - 2 * SQUISH_2D;
+        dyExt = dy0 - 2 - 2 * SQUISH_2D;
+      }
+    } else {
+      // (1,0) và (0,1) là hai đỉnh gần nhất: đỉnh phụ là (0,0).
+      dxExt = dx0;
+      dyExt = dy0;
+      xsvExt = xsb;
+      ysvExt = ysb;
     }
-    const dx2 = dx0 - SQUISH_2D;
-    const dy2 = dy0 - 1 - SQUISH_2D;
-    const attn2 = 2 - dx2 * dx2 - dy2 * dy2;
-    if (attn2 > 0) {
-      const attn2sq = attn2 * attn2;
-      value += attn2sq * attn2sq * extrapolate(xsb, ysb + 1, dx2, dy2);
-    }
-    const dx3 = dx0 - 1 - SQUISH_2D;
-    const dy3 = dy0 - SQUISH_2D;
-    const attn3 = 2 - dx3 * dx3 - dy3 * dy3;
-    if (attn3 > 0) {
-      const attn3sq = attn3 * attn3;
-      value += attn3sq * attn3sq * extrapolate(xsb + 1, ysb, dx3, dy3);
-    }
+    xsb += 1;
+    ysb += 1;
+    dx0 = dx0 - 1 - 2 * SQUISH_2D;
+    dy0 = dy0 - 1 - 2 * SQUISH_2D;
   }
-  return value / 6;
+
+  // Contribution (0,0) hoặc (1,1)
+  let attn0 = 2 - dx0 * dx0 - dy0 * dy0;
+  if (attn0 > 0) {
+    attn0 *= attn0;
+    value += attn0 * attn0 * extrapolate(xsb, ysb, dx0, dy0);
+  }
+
+  // Đỉnh phụ
+  let attnExt = 2 - dxExt * dxExt - dyExt * dyExt;
+  if (attnExt > 0) {
+    attnExt *= attnExt;
+    value += attnExt * attnExt * extrapolate(xsvExt, ysvExt, dxExt, dyExt);
+  }
+
+  return value / NORM_2D;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -504,17 +561,32 @@ function ensureLighting() {
   avatarLights = addAvatarLights(scene, avatarLightRig);
 }
 
-// Projection math
+// Projection math & KD16 opt-in off-axis parallax camera state (default OFF = null)
+let activeOffAxisParallax: CupCameraParallaxPayload | null = null;
+
 export function getViewSize(): { width: number; height: number } {
-  const distance = Math.abs(camera.position.z);
+  const distance = activeOffAxisParallax?.active
+    ? Math.abs(DEFAULT_AVATAR_CAMERA_POSITION.z)
+    : Math.abs(camera.position.z);
   const height = 2 * distance * Math.tan((camera.fov * Math.PI) / 360);
   return { width: height * camera.aspect, height };
+}
+
+function applyCameraProjection() {
+  applyCameraProjectionWithParallax(
+    camera as unknown as OffAxisCameraLike,
+    activeOffAxisParallax,
+    getViewSize(),
+  );
 }
 
 export function applyScreenPosition() {
   const view = getViewSize();
   const worldX = (avatarScreenX - 0.5) * view.width;
-  const topY = camera.position.y + view.height / 2;
+  const baseCameraY = activeOffAxisParallax?.active
+    ? DEFAULT_AVATAR_CAMERA_POSITION.y
+    : camera.position.y;
+  const topY = baseCameraY + view.height / 2;
   const worldY = topY - avatarScreenY * view.height;
   avatarRoot.position.set(worldX, worldY, 0);
   avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
@@ -1564,9 +1636,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         );
 
         camera.aspect = viewportWidth / viewportHeight;
-        camera.position.set(0, 1.05, 5.8);
-        camera.lookAt(0, 1.0, 0);
-        camera.updateProjectionMatrix();
+        applyCameraProjection();
 
         ensureLighting();
         if (activeRenderProfile.contactShadow) {
@@ -1649,7 +1719,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       viewportHeight = height;
       devicePixelRatio = dpr;
       camera.aspect = width / height;
-      camera.updateProjectionMatrix();
+      applyCameraProjection();
       if (renderer) {
         renderer.setPixelRatio(dpr);
         (renderer.setSize as (w: number, h: number, updateStyle?: boolean) => void)(
@@ -1756,6 +1826,12 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'LOOK_AT': {
       targetYaw = msg.yaw;
       targetPitch = msg.pitch;
+      break;
+    }
+
+    case 'SET_OFF_AXIS_PARALLAX': {
+      activeOffAxisParallax = msg.payload?.active ? msg.payload : null;
+      applyCameraProjection();
       break;
     }
 
