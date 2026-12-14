@@ -26,7 +26,7 @@ const { t } = useI18n(() => props.currentLang);
     <div class="page-header">
       <div class="header-row">
         <div>
-          <h1 class="section-title">🧠 {{ t("mem_hdr_title") }}</h1>
+          <h1 class="section-title">{{ t("mem_hdr_title") }}</h1>
           <p class="page-desc">
             {{ t("mem_hdr_desc", { count: totalMemories }) }}
           </p>
@@ -34,11 +34,11 @@ const { t } = useI18n(() => props.currentLang);
         <div class="header-actions">
           <button class="btn btn-secondary btn-sm" :disabled="isConsolidating" @click="$emit('consolidate')">
             <span v-if="isConsolidating" class="spinner"></span>
-            <span v-else>⚡ {{ t("mem_hdr_validate_projections") }}</span>
+            <span v-else>{{ t("mem_hdr_validate_projections") }}</span>
           </button>
           <button class="btn btn-secondary btn-sm" :disabled="isRefreshing" @click="$emit('refresh')">
             <span v-if="isRefreshing" class="spinner"></span>
-            <span v-else>🔄 {{ t("mem_hdr_refresh") }}</span>
+            <span v-else>{{ t("mem_hdr_refresh") }}</span>
           </button>
           <button
             class="btn btn-secondary restart-btn"
@@ -46,22 +46,21 @@ const { t } = useI18n(() => props.currentLang);
             :disabled="isRestarting"
             @click="$emit('restart')"
           >
-            <span v-if="isRestarting">⏳ {{ t("mem_hdr_restarting") }}</span>
-            <span v-else-if="isRestartArmed">⚠️ {{ t("mem_hdr_restart_confirm") }}</span>
-            <span v-else>♻️ {{ t("mem_hdr_restart_btn") }}</span>
+            <span v-if="isRestarting">{{ t("mem_hdr_restarting") }}</span>
+            <span v-else-if="isRestartArmed">{{ t("mem_hdr_restart_confirm") }}</span>
+            <span v-else>{{ t("mem_hdr_restart_btn") }}</span>
           </button>
         </div>
       </div>
     </div>
 
     <div v-if="recentMemories > 0" class="vua-nho-banner">
-      🧠
       <strong>{{ t("mem_hdr_recent_banner", { count: recentMemories }) }}</strong>
       <span class="vua-nho-hint">
         {{ t("mem_hdr_recent_hint") }}
       </span>
     </div>
-    <div v-if="restartError" class="vua-nho-banner loi">⚠️ {{ restartError }}</div>
+    <div v-if="restartError" class="vua-nho-banner loi" role="alert">{{ restartError }}</div>
   </div>
 </template>
 

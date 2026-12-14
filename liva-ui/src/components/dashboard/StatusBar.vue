@@ -61,7 +61,6 @@ const latencyColor = computed(() => {
 
       <!-- AI Model -->
       <div class="status-item">
-        <span class="status-icon">🧠</span>
         <span class="status-text">{{ aiModel }}</span>
       </div>
     </div>
@@ -69,7 +68,6 @@ const latencyColor = computed(() => {
     <div class="statusbar-right">
       <!-- Engine Mode -->
       <div class="status-item">
-        <span class="status-icon">🎮</span>
         <span class="status-text">{{ engineMode }}</span>
       </div>
 

@@ -71,16 +71,16 @@ const services = computed<SvcCard[]>(() => {
     // latencyMs `undefined` (→ -1 → ẩn) chứ KHÔNG phải 0: "0ms" là một con số
     // đo được, mà ở đây chưa hề đo gì. Detail lấy thẳng từ backend để hai bên
     // không tự dựng hai chuỗi khác nhau từ cùng dữ liệu.
-    card('gateway', '🔗', 'Gateway', h.gateway?.status, undefined, h.gateway?.detail, '--', true),
+    card('gateway', '', 'Gateway', h.gateway?.status, undefined, h.gateway?.detail, '--', true),
     // Lõi chạy IN-PROCESS, không nghe cổng nào riêng: cột "port" cũ (8100/8000)
     // là cổng của kiến trúc Node.js đã bỏ từ lâu.
-    card('ai', '🧠', 'AI Engine', h.aiEngine?.status, h.aiEngine?.latencyMs, h.aiEngine?.detail, '--', true),
-    card('orchestrator', '⚡', 'Orchestrator', h.orchestrator?.status, -1, h.orchestrator?.detail, '--', true),
-    card('voice', '🎤', 'Voice Engine', h.voiceEngine?.status, h.voiceEngine?.latencyMs, h.voiceEngine?.detail, '--', false),
-    card('memory', '💾', 'Memory DB', h.memory?.status, -1, h.memory?.detail, '--', true),
-    card('vram', '🎮', 'VRAM Guard', h.vramGuard?.status || (h.vramGuard?.isYielded ? 'degraded' : 'online'), -1, h.vramGuard?.detail, '--', false),
-    card('whisper', '🗣️', 'Whisper STT', h.whisper?.status, -1, h.whisper?.detail, '--', false),
-    card('telegram', '📡', 'Remote Control',
+    card('ai', '', 'AI Engine', h.aiEngine?.status, h.aiEngine?.latencyMs, h.aiEngine?.detail, '--', true),
+    card('orchestrator', '', 'Orchestrator', h.orchestrator?.status, -1, h.orchestrator?.detail, '--', true),
+    card('voice', '', 'Voice Engine', h.voiceEngine?.status, h.voiceEngine?.latencyMs, h.voiceEngine?.detail, '--', false),
+    card('memory', '', 'Memory DB', h.memory?.status, -1, h.memory?.detail, '--', true),
+    card('vram', '', 'VRAM Guard', h.vramGuard?.status || (h.vramGuard?.isYielded ? 'degraded' : 'online'), -1, h.vramGuard?.detail, '--', false),
+    card('whisper', '', 'Whisper STT', h.whisper?.status, -1, h.whisper?.detail, '--', false),
+    card('telegram', '', 'Remote Control',
       h.remoteControl?.enabled ? (h.remoteControl.telegram?.status === 'online' ? 'online' : 'standby') : 'not_configured',
       -1,
       h.remoteControl?.enabled
@@ -96,14 +96,14 @@ function card(id: string, icon: string, name: string, status: string | undefined
 
 function defaultCards(s: SvcCard['status']): SvcCard[] {
   return [
-    card('gateway','🔗','Gateway',s,-1,s === 'loading' ? t('sys_checking') : 'Disconnected','--',true),
-    card('ai','🧠','AI Engine',s,-1,'--','--',true),
-    card('orchestrator','⚡','Orchestrator',s,-1,'--','--',true),
-    card('voice','🎤','Voice Engine',s,-1,'--','--',false),
-    card('memory','💾','Memory DB',s,-1,'--','--',true),
-    card('vram','🎮','VRAM Guard',s,-1,'--','--',false),
-    card('whisper','🗣️','Whisper STT',s,-1,'--','--',false),
-    card('telegram','📡','Remote Control',s,-1,'--','--',false),
+    card('gateway','','Gateway',s,-1,s === 'loading' ? t('sys_checking') : 'Disconnected','--',true),
+    card('ai','','AI Engine',s,-1,'--','--',true),
+    card('orchestrator','','Orchestrator',s,-1,'--','--',true),
+    card('voice','','Voice Engine',s,-1,'--','--',false),
+    card('memory','','Memory DB',s,-1,'--','--',true),
+    card('vram','','VRAM Guard',s,-1,'--','--',false),
+    card('whisper','','Whisper STT',s,-1,'--','--',false),
+    card('telegram','','Remote Control',s,-1,'--','--',false),
   ];
 }
 
@@ -178,7 +178,7 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
 <template>
   <div class="system-view animate-fadeIn">
     <div class="page-header">
-      <h1 class="section-title">📊 {{ t('sys_title') }}</h1>
+      <h1 class="section-title">{{ t('sys_title') }}</h1>
       <p class="page-desc">{{ t('sys_desc') }}</p>
     </div>
 
@@ -212,7 +212,6 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
         <div :class="['svc-strip', svc.status]"></div>
         <div class="svc-body">
           <div class="svc-top">
-            <span class="svc-icon">{{ svc.icon }}</span>
             <div class="svc-info"><h3 class="svc-name">{{ svc.name }}</h3><p class="svc-detail">{{ svc.detail }}</p></div>
             <span :class="['dot', svc.status]"></span>
           </div>
@@ -253,19 +252,19 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
     <div class="card hw-card" v-if="hardware">
       <div class="hw-grid">
         <div class="hw-box">
-          <div class="hw-hdr"><span>🖥️</span><span class="hw-title">{{ t('sys_system').toUpperCase() }}</span></div>
+          <div class="hw-hdr"><span class="hw-title">{{ t('sys_system').toUpperCase() }}</span></div>
           <div class="hw-row"><span class="hw-l">OS</span><span class="hw-v">{{ hardware.os }}</span></div>
           <div class="hw-row"><span class="hw-l">{{ t('sys_network') }}</span><span class="hw-v">{{ osStats.networkStatus || '...' }}</span></div>
           <div class="hw-row"><span class="hw-l">{{ t('sys_disk') }}</span><span class="hw-v hw-sm" :title="osStats.diskInfo">{{ osStats.diskInfo || '...' }}</span></div>
         </div>
         <div class="hw-box">
-          <div class="hw-hdr"><span>⚡</span><span class="hw-title">{{ t('sys_cpu').toUpperCase() }}</span></div>
+          <div class="hw-hdr"><span class="hw-title">{{ t('sys_cpu').toUpperCase() }}</span></div>
           <div class="hw-row"><span class="hw-l">CPU</span><span class="hw-v hw-sm" :title="osStats.cpuModel">{{ osStats.cpuModel || '...' }}</span></div>
           <div class="hw-row"><span class="hw-l">{{ t('sys_cores') }}</span><span class="hw-v">{{ hardware.cores }}</span></div>
           <div class="hw-row"><span class="hw-l">{{ t('sys_ram') }}</span><span class="hw-v">{{ osStats.totalRamGB || hardware.ram }} GB</span></div>
         </div>
         <div class="hw-box">
-          <div class="hw-hdr"><span>🎮</span><span class="hw-title">{{ t('sys_gpu').toUpperCase() }}</span></div>
+          <div class="hw-hdr"><span class="hw-title">{{ t('sys_gpu').toUpperCase() }}</span></div>
           <div class="hw-row"><span class="hw-l">GPU</span><span class="hw-v hw-sm" :title="hardware.gpu">{{ hardware.gpu }}</span></div>
           <div class="hw-row"><span class="hw-l">{{ t('sys_type') }}</span><span :class="['badge', hardware.isWeakGPU ? 'badge-warning' : 'badge-success']" style="font-size:10px">{{ hardware.isWeakGPU ? 'ONBOARD' : 'DISCRETE' }}</span></div>
           <div class="hw-row"><span class="hw-l">{{ t('sys_api') }}</span><span class="hw-v">{{ hardware.webglVersion }}</span></div>
@@ -276,7 +275,7 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
     <!-- Telemetry -->
     <div class="section-subtitle" style="margin-top:var(--space-lg)">{{ t('sys_event') }}</div>
     <div class="card logs-card">
-      <div v-if="!telemetry.length" class="empty-logs">✅ {{ t('sys_stable') }}</div>
+      <div v-if="!telemetry.length" class="empty-logs">{{ t('sys_stable') }}</div>
       <div v-else class="log-list">
         <div v-for="(log, i) in telemetry" :key="i" :class="['log-item', log.level]">
           <span class="log-t">{{ new Date(log.time).toLocaleTimeString() }}</span>

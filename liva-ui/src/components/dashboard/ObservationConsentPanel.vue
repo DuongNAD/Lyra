@@ -59,7 +59,6 @@ const coDuLieuDeXoa = computed(() => (consent.value.rows ?? 0) > 0);
 <template>
   <div class="consent-panel card" data-testid="u20-consent-panel">
     <div class="tieu-de">
-      <span class="icon">🔒</span>
       <h3>{{ vi ? "Quan sát thụ động (chỉ chữ UIA)" : "Passive observation (text-only UIA)" }}</h3>
       <span class="trang-thai" :class="consent.granted ? 'bat' : 'tat'" data-testid="u20-consent-status">
         {{ consent.granted ? (vi ? "ĐÃ CHO PHÉP" : "ALLOWED") : (vi ? "ĐANG TẮT" : "OFF") }}
@@ -108,7 +107,6 @@ const coDuLieuDeXoa = computed(() => (consent.value.rows ?? 0) > 0);
         }}
       </div>
       <div v-if="consent.diskWarning" class="canh-bao-dia" role="alert" data-testid="u20-disk-warning">
-        ⚠️
         {{
           vi
             ? `Cảnh báo ghi đĩa: ${consent.diskWarning}`
@@ -119,10 +117,10 @@ const coDuLieuDeXoa = computed(() => (consent.value.rows ?? 0) > 0);
 
     <div class="hang-nut">
       <button v-if="!consent.granted" class="btn btn-primary" data-testid="u20-grant-btn" @click="bat">
-        ✅ {{ vi ? "Cho phép quan sát" : "Allow observation" }}
+        {{ vi ? "Cho phép quan sát" : "Allow observation" }}
       </button>
       <button v-else class="btn btn-danger" data-testid="u20-revoke-btn" @click="tat">
-        ⛔ {{ vi ? "Thu hồi & xoá sạch ngay" : "Revoke & purge now" }}
+        {{ vi ? "Thu hồi & xoá sạch ngay" : "Revoke & purge now" }}
       </button>
       <button
         class="btn btn-secondary"
@@ -130,7 +128,7 @@ const coDuLieuDeXoa = computed(() => (consent.value.rows ?? 0) > 0);
         :disabled="!coDuLieuDeXoa"
         @click="xoaLichSu"
       >
-        🧹 {{ vi ? "Xoá toàn bộ lịch sử quan sát ngay" : "Purge all observation history now" }}
+        {{ vi ? "Xoá toàn bộ lịch sử quan sát ngay" : "Purge all observation history now" }}
       </button>
       <span v-if="thoiDiem" class="thoi-diem">
         {{ vi ? "Cập nhật:" : "Updated:" }} {{ thoiDiem }}
