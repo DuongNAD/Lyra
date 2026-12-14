@@ -2,7 +2,7 @@
 title: "Crate liva-desktop (src-tauri): vỏ ứng dụng Tauri v2"
 updated: 2026-12-08
 commit: 992917d2
-stale-ok: 772d369e
+stale-ok: 2ab74243
 status: living
 covers:
   - liva-desktop/src-tauri/Cargo.toml
@@ -83,10 +83,10 @@ Widget phủ toàn màn hình nên phải để click đi xuyên xuống ứng d
 
 ## 6. Kho bí mật (vault)
 
-Khoá vault 32 byte dẫn xuất bằng Argon2id (`liva-desktop/src-tauri/src/lib.rs#derive_vault_key`). Nguồn mật khẩu theo thứ tự (`liva-desktop/src-tauri/src/lib.rs#get_vault_key`):
+Khoá vault 32 byte dẫn xuất bằng Argon2id (`liva-desktop/src-tauri/src/lib.rs#derive_vault_key`) và lưu cache/chuyển tiếp dưới dạng `Zeroizing<Vec<u8>>` (`StrongholdKey`, KM5). Nguồn mật khẩu theo thứ tự (`liva-desktop/src-tauri/src/lib.rs#get_vault_key`):
 
-1. `LIVA_STRONGHOLD_PASSWORD` nếu khác rỗng; salt là `LIVA_STRONGHOLD_SALT` hoặc nhãn cố định `VAULT_SALT_LABEL`.
-2. Không có thì dùng bí mật riêng của máy, niêm phong bằng DPAPI (`liva-native-core/src/keystore.rs#load_or_create_vault_secret`). DPAPI không mở được thì đổi tên vault cũ sang `.bak-*` và tạo mới (`liva-desktop/src-tauri/src/lib.rs#fail_soft_reset_vault`).
+1. `LIVA_STRONGHOLD_PASSWORD` nếu khác rỗng; salt là `LIVA_STRONGHOLD_SALT` hoặc nhãn cố định `VAULT_SALT_LABEL` (đều bọc `Zeroizing`).
+2. Không có thì dùng bí mật riêng của máy, niêm phong bằng DPAPI và giải niêm qua `liva-native-core/src/keystore.rs#load_or_create_vault_secret_zeroizing` (giữ wrapper tương thích `liva-native-core/src/keystore.rs#load_or_create_vault_secret`). DPAPI không mở được thì đổi tên vault cũ sang `.bak-*` và tạo mới (`liva-desktop/src-tauri/src/lib.rs#fail_soft_reset_vault`).
 3. Vault tạo bởi bản cũ (khoá cố định) được chuyển sang khoá mới, có bản sao `.legacybak` (`liva-desktop/src-tauri/src/lib.rs#migrate_legacy_vault`).
 
 ## 7. Eco Mode
