@@ -140,6 +140,13 @@ import {
   resolveCupParallaxEnabled,
   type CupCameraParallaxPayload,
 } from './cupParallaxWiring';
+import {
+  resolveCupCameraFraming,
+  resolveCupCoolRimEnabled,
+  type CupCameraFramingMode,
+  type CupCameraFramingSnapshot,
+  type CupCoolRimMode,
+} from './cupCameraFraming';
 import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
 import { resolveLyraClipForEmotion } from '../utils/avatarAnimationRegistry';
 import type { GestureName } from '../composables/useAvatarAnimation';
@@ -193,6 +200,9 @@ interface CupAvatarEngineApi {
   getLoadedClips?: () => string[];
   updateLookAt?: (yaw: number, pitch: number) => void;
   setOffAxisParallax?: (payload: CupCameraParallaxPayload | null) => void;
+  setCameraFraming?: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
+  getCameraFramingSnapshot?: () => CupCameraFramingSnapshot | null;
+  setDangleState?: (active: boolean, velocityX?: number) => void;
 }
 
 interface CupMockHarnessApi {
@@ -229,6 +239,9 @@ interface CupMockHarnessApi {
     face: { centerX: number; centerY: number; faceWidth?: number } | null,
     nowMs?: number,
   ) => CupParallaxFrameOutput | null;
+  getCameraFramingSnapshot: () => CupCameraFramingSnapshot | null;
+  setCameraFraming: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
+  setDangleState: (active: boolean, velocityX?: number) => void;
   emitPairingCameraArm: (ttlMs?: number) => void;
   emitPairingCameraOpen: (ttlMs?: number, source?: PairingCameraSource) => void;
   emitPairingCameraClose: (reason?: PairingCameraCloseReason) => void;
@@ -276,6 +289,10 @@ const props = withDefaults(
     parallaxEnabled?: boolean | null;
     /** Tuỳ chỉnh cấu hình bộ điều khiển thị sai lệch trục (hiệu chuẩn / kiểm thử). */
     parallaxConfig?: Partial<CupOffAxisConfig>;
+    /** Khung hình máy ảnh trang Cốc (`'bust'` bán thân / `'full'` toàn thân; mặc định theo hồ sơ KA12: PC=`'bust'`, Pi=`'full'`). */
+    cameraFraming?: CupCameraFramingMode | null;
+    /** Bật/tắt đèn viền lạnh mức vừa cho khung bán thân trên PC (KA12; đọc `?rim=cool|default`). */
+    cupCoolRim?: boolean | CupCoolRimMode | null;
     /** Cho phép tiêm bộ quét QR giả trong test (mặc định tạo CupQrScannerController fail-closed). */
     qrScannerFactory?: (options: CupQrScannerOptions) => CupQrScannerLike;
   }>(),
@@ -285,6 +302,8 @@ const props = withDefaults(
     fpsHud: undefined,
     subtitlesEnabled: null,
     parallaxEnabled: null,
+    cameraFraming: null,
+    cupCoolRim: null,
   },
 );
 
@@ -301,6 +320,19 @@ const renderProfileConfig: AvatarRenderProfileConfig = resolveCupRenderProfile({
   profileProp: props.renderProfile,
 });
 const isPiProfile = renderProfileConfig.profile === 'pi';
+const cameraFramingMode = computed<CupCameraFramingMode>(() =>
+  resolveCupCameraFraming({
+    profile: renderProfileConfig.profile,
+    frameProp: props.cameraFraming,
+  }),
+);
+const cupCoolRimEnabled = computed<boolean>(() =>
+  resolveCupCoolRimEnabled({
+    profile: renderProfileConfig.profile,
+    framing: cameraFramingMode.value,
+    rimProp: props.cupCoolRim,
+  }),
+);
 const showTouchControls = shouldShowCupTouchControls(renderProfileConfig.profile);
 const subtitlesEnabled = computed(() =>
   resolveCupSubtitlesEnabled({
@@ -1649,6 +1681,9 @@ onMounted(() => {
                 : { timestampMs: ts, faces: [] };
               return stepParallaxFrame({ nowMs: ts, detection, consentOverride: face !== null });
             },
+            getCameraFramingSnapshot: () => engineRef.value?.getCameraFramingSnapshot?.() ?? null,
+            setCameraFraming: (mode, coolRim) => engineRef.value?.setCameraFraming?.(mode, coolRim),
+            setDangleState: (active, velocityX) => engineRef.value?.setDangleState?.(active, velocityX),
             emitPairingCameraArm: (ttlMs = 5_000) => {
               activeTransport.emitControl({ type: 'pairing_camera_arm', ttl_ms: ttlMs });
             },
@@ -1776,6 +1811,8 @@ defineExpose({
   toggleInfoPanel,
   wakeScreen,
   renderProfile: renderProfileConfig,
+  cameraFramingMode,
+  cupCoolRimEnabled,
   showTouchControls,
   subtitlesEnabled,
   subtitleText,
@@ -1835,6 +1872,8 @@ defineExpose({
       :data-stage-drift="`${stageDrift.driftX},${stageDrift.driftY}`"
       :data-parallax-enabled="String(parallaxEnabled)"
       :data-parallax-suppression="parallaxOutput?.parallaxSuppressionReason ?? 'disabled_by_user'"
+      :data-camera-framing="cameraFramingMode"
+      :data-cup-cool-rim="String(cupCoolRimEnabled)"
       @pointerdown="handleFramePointerDown"
       @pointerup="handleFramePointerUp"
       @pointercancel="handleFramePointerCancel"
@@ -1872,6 +1911,8 @@ defineExpose({
             :avatar-scale="0.72"
             :render-profile="renderProfileConfig"
             release-to="home"
+            :camera-framing="cameraFramingMode"
+            :cup-cool-rim="cupCoolRimEnabled"
           />
         </div>
       </div>
