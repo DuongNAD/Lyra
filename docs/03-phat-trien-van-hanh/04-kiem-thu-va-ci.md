@@ -1,6 +1,6 @@
 ---
 title: "Kiểm thử tự động và CI"
-updated: 2026-12-13
+updated: 2026-12-14
 commit: 793ea473
 status: living
 covers:
@@ -91,10 +91,11 @@ Quy tắc dự án: chạy tuần tự, luôn `-j 2` và `-- --test-threads 2` (
 | Test giao diện + độ phủ | `npm run test:coverage -w liva-ui` | Có |
 | ESLint | `cd liva-ui; npx eslint . --max-warnings 0 --no-warn-ignored` | Có |
 | Bộ gom độ trễ lượt thoại | `npm run test:voice-turn` | Có |
-| Cổng dấu xung đột git | `npm run test:conflict-markers` (`package.json:67`) | Có |
+| Cổng dấu xung đột git | `npm run test:conflict-markers` (`package.json:72`) | Có |
 | Kiểm cấu hình bộ cài & CSP `setup.html` | `npm run check:installer` (`package.json` gốc) | Có (từ K83) |
-| Unit test bộ kiểm bộ cài (3 tệp: cấu hình, VC++ runtime, DLL PE) | `npm run test:installer` (`package.json` gốc) | Có (từ K83) |
-| Hợp đồng ai-devkit + actionlint | `npm run devkit:lint` (`package.json:51`) | Có |
+| Unit test bộ kiểm bộ cài (4 tệp: cấu hình, VC++ runtime, DLL PE, trình đóng gói CUDA K227) | `npm run test:installer` (`package.json` gốc) | Có (từ K83, mở rộng K227 `#374`) |
+| Trình đóng gói Windows CUDA một bước (Lối C, K227 `#374`) | `npm run release:windows:cuda -- --dry-run ...` (`scripts/build-windows-cuda-release.mjs#validatePreflight`, `package.json` gốc) | **Không** (chạy thủ công trên máy phát hành Windows có CUDA) |
+| Hợp đồng ai-devkit + actionlint | `npm run devkit:lint` (`package.json:52`) | Có |
 | Lỗ hổng npm | `npm audit --audit-level=high` | Có |
 | Đầu-cuối qua stdin | `cargo build --bin liva-native-core -j 2`, rồi `npm run e2e:gateway` (chạy `scripts/e2e-gateway-ci.mjs`) | Có (bản debug) |
 | Đánh giá chất lượng trả lời model thật (N80 / K44) | `node scripts/eval-lyra.mjs --release --trials 3` (thêm `--bin`, `--temperature`, `--group`, `--tach dev\|test`, `--json`; thoát 2 nếu không có model) | **Không** (cần model thật) |
@@ -105,7 +106,7 @@ Quy tắc dự án: chạy tuần tự, luôn `-j 2` và `-- --test-threads 2` (
 | Chụp tờ ảnh chuẩn & số đo avatar 3D (`QD-3D-DEP-1312`, K224 — 4 góc đèn cốc `#327` + chớp mắt + nói + 3 biểu cảm + FPS PC/tam giác/VRAM ước) | `npm run avatar:sheet -- --model <đường-dẫn.vrm> --out-dir <thư-mục>` (chạy `scripts/avatar-standard-sheet.mjs`; cần `npm run build:ui` trước để đo FPS thật trên `cup.html`, hoặc thêm `--skip-fps`; tuyệt đối không đưa `.vrm` vào repo) | **Không** (cần tệp `.vrm` cục bộ) |
 | Unit test của script chụp ảnh chuẩn avatar | `npm run test:avatar-sheet` (chạy `node --test scripts/avatar-standard-sheet.test.mjs`: kiểm tham số CLI, tính VRAM/tam giác, bố cục & ghép lưới PNG, khóa khớp bộ đèn `#327`) | **Không** |
 | Tài liệu | `node scripts/docs-check.mjs --strict-stale=docs/01-kien-truc,docs/02-thanh-phan` | Có |
-| Trích dẫn mã nguồn | `node scripts/docs-citations.mjs --max-unchecked=207` (= `npm run docs:cite`, `package.json:42`) | Có |
+| Trích dẫn mã nguồn | `node scripts/docs-citations.mjs --max-unchecked=207` (= `npm run docs:cite`, `package.json:43`) | Có |
 
 `npm run docs:check` (script `docs:check` trong `package.json` gốc) chạy thêm các test Node của script tài liệu nhưng gọi `docs-check.mjs` **không** có `--strict-stale`, nên kết quả có thể xanh trong khi CI đỏ. Muốn tái hiện CI thì dùng đúng lệnh trong bảng.
 
@@ -153,7 +154,7 @@ Phạm vi mà CI **không** phủ:
 
 Kích hoạt khi push tag `v*`, khi chạy tay (`workflow_dispatch`), và hằng tuần lúc 03:00 UTC thứ Hai (`.github/workflows/release.yml:3-9`). Một job trên `windows-latest`:
 
-1. `npm run check:installer` và `npm run test:installer` (chạy `scripts/check-installer-config.test.mjs`, `scripts/stage-vc-runtime.test.mjs` và `scripts/check-dll-deps.test.mjs`).
+1. `npm run check:installer` và `npm run test:installer` (chạy 4 tệp: `scripts/check-installer-config.test.mjs`, `scripts/stage-vc-runtime.test.mjs`, `scripts/check-dll-deps.test.mjs` và `scripts/build-windows-cuda-release.test.mjs`).
 2. `cargo build --release -j 2` trong `liva-native-core` (bản CPU, không bật `cuda`).
 3. `node scripts/e2e-gateway-ci.mjs --release` trên binary release.
 4. **Đóng gói runtime VC++ app-local (`QD-VCRT`, phương án A):** `node scripts/stage-vc-runtime.mjs` (`scripts/stage-vc-runtime.mjs#timThuMucRedist`, `scripts/stage-vc-runtime.mjs#danDung`) dò thư mục redist chính thức mới nhất của Visual Studio / VS Build Tools (`VCToolsRedistDir` → `vswhere.exe` → đường dẫn mặc định, bỏ qua `debug_nonredist` và `onecore`) và chép 4 DLL retail x64 (`msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`) vào `liva-desktop/src-tauri/vc-runtime/`, rồi kiểm lại bằng `--verify-staged`. Trong `liva-desktop/src-tauri/tauri.conf.json`, `"vc-runtime": "./"` đặt 4 DLL cạnh `liva-desktop.exe`; `liva-desktop/src-tauri/build.rs#main` tạo sẵn thư mục rỗng và `.gitignore` loại trừ nó để `cargo check --workspace` trên hệ điều hành khác không lỗi và không commit nhầm DLL của Microsoft.
