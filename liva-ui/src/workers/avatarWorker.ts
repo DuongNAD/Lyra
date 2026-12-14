@@ -87,7 +87,8 @@ import {
   FIXED_STEP_SECONDS,
 } from '../composables/fixedLocomotionStep';
 import {
-  computeMinFrameIntervalMs,
+  computeTargetFrameIntervalMs,
+  createFramePacer,
   DEFAULT_AVATAR_RENDER_PROFILE,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
@@ -116,6 +117,11 @@ import {
   SPEECH_GESTURE_BONES,
   type SpeechGestureBoneName,
 } from '../utils/avatarSpeechGestureLayer';
+import {
+  createConversationalBehaviorController,
+  type ConversationalBehaviorSample,
+  type ConversationalBehaviorSnapshot,
+} from '../utils/conversationalBehavior';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Types & Message Protocol
@@ -176,6 +182,9 @@ export type AvatarWorkerInbound =
   | { type: 'SET_SPEAKING'; active: boolean }
   | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number }
   | { type: 'SET_SPEECH_GESTURES_ENABLED'; enabled: boolean }
+  | { type: 'NOTIFY_USER_SPEECH_PAUSE'; pauseDurationMs?: number }
+  | { type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY'; pauseDurationMs?: number }
+  | { type: 'NOTIFY_TURN_YIELD' }
   | { type: 'SET_CONTACT_PRESET'; preset: ContactMaskPreset }
   | { type: 'PLAY_GESTURE'; name: GestureName }
   | { type: 'SET_INSPECTING'; active: boolean }
@@ -222,6 +231,7 @@ export type AvatarWorkerOutbound =
       drawCalls: number;
       frameTimeMs: number;
       blink?: BlinkTelemetrySnapshot;
+      conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'ERROR'; message: string; stack?: string };
 
@@ -657,12 +667,16 @@ let currentYaw = 0;
 let currentPitch = 0;
 let targetYaw = 0;
 let targetPitch = 0;
+let hasExternalLookAtTarget = false;
 let faceTrackingActive = false;
 
-// Idle & Personality (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + KA18 cử chỉ khi nói)
+// Idle & Personality (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + KA18 cử chỉ khi nói + K241 hành vi hội thoại)
 const aliveLayer = createAvatarAliveLayer();
 const idleLifeLayer = createAvatarIdleLifeLayer();
 const speechGestureLayer = createAvatarSpeechGestureLayer();
+const conversationalBehavior = createConversationalBehaviorController();
+let lastBehaviorSample: ConversationalBehaviorSample | null = null;
+let lastThinkingPoseActive = false;
 let aliveElapsed = 0;
 let manualContactPreset: ContactMaskPreset = 'none';
 const ALIVE_FADE_IN_S = 0.25;
@@ -693,13 +707,14 @@ let hasIncomingRms = false;
 let proceduralLipSyncActive = false;
 let proceduralLipTime = 0;
 
-// Adaptive throttle & telemetry
-const ECO_FRAME_INTERVAL_MS = 33;
+// Adaptive throttle & telemetry (KA25: dùng bộ đếm cố định cộng dồn có dung sai thay lastFrameTime = now)
+const ECO_FRAME_INTERVAL_MS = computeTargetFrameIntervalMs(30);
+const HIDDEN_FRAME_INTERVAL_MS = computeTargetFrameIntervalMs(15);
 let activeRenderProfile: AvatarRenderProfileConfig = DEFAULT_AVATAR_RENDER_PROFILE;
 let isWindowVisible = true;
 let isEcoMode = false;
 let demoteLevel: 'normal' | 'eco' | 'freeze' | 'preempted' = 'normal';
-let lastFrameTime = 0;
+const renderFramePacer = createFramePacer();
 let telemetryLastEmit = 0;
 let telemetryFrames = 0;
 let telemetryFrameTimeSum = 0;
@@ -926,6 +941,51 @@ function updateIdle(delta: number) {
   for (const bone of SPEECH_GESTURE_BONES) {
     applyAliveBoneOffset(vrm, bone, speechSample.boneOffsets[bone], aliveScale);
   }
+
+  // 7. K241 (KA5 Bước 2): Hành vi hội thoại bám lượt lời & che độ trễ (mắt 60% / đầu 40%, clip nghĩ >= 2 s, chớp qua K212)
+  const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
+  const gestureOwnsLookAt = Boolean(animation.isGestureActive?.() && clipAux?.clipOwnsLookAt);
+  const headForAngle = vrm.humanoid?.getNormalizedBoneNode('head');
+  const clipHeadAngleDeg = headForAngle
+    ? (Math.hypot(headForAngle.rotation.x, headForAngle.rotation.y) * 180) / Math.PI
+    : 0;
+  const behaviorSample = conversationalBehavior.update(safeDelta, {
+    clipOwnsHeadOrLookAt: faceTrackingActive || gestureOwnsLookAt,
+    clipHeadAngleDeg,
+    hasEyeGaze: Boolean(vrm.lookAt?.applier),
+  });
+  lastBehaviorSample = behaviorSample;
+
+  if (behaviorSample.thinkingPoseActive !== lastThinkingPoseActive) {
+    lastThinkingPoseActive = behaviorSample.thinkingPoseActive;
+    animation.setThinking(behaviorSample.thinkingPoseActive);
+  }
+  if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
+    animation.playGesture('nod_small');
+  } else if (behaviorSample.triggeredClip === 'think_curious' && hasAnimationClip('think_curious')) {
+    animation.playGesture('think_curious');
+  }
+  if (behaviorSample.contextualBlinkDelayS !== null) {
+    naturalBlink.requestContextualBlink(behaviorSample.contextualBlinkDelayS);
+  }
+  if (
+    !faceTrackingActive &&
+    behaviorSample.authorityWeight > 0.01 &&
+    (conversationalBehavior.isActiveTurn() || (!isHeadDrivenByClip() && !hasExternalLookAtTarget))
+  ) {
+    const headNode = vrm.humanoid?.getNormalizedBoneNode('head');
+    const neckNode = vrm.humanoid?.getNormalizedBoneNode('neck');
+    if (headNode) {
+      headNode.rotation.x += behaviorSample.headPitchRad * 0.7;
+      headNode.rotation.y += behaviorSample.headYawRad * 0.7;
+      headNode.rotation.z += behaviorSample.headRollRad * 0.7;
+    }
+    if (neckNode) {
+      neckNode.rotation.x += behaviorSample.headPitchRad * 0.3;
+      neckNode.rotation.y += behaviorSample.headYawRad * 0.3;
+      neckNode.rotation.z += behaviorSample.headRollRad * 0.3;
+    }
+  }
 }
 
 function resetLipSyncWeights() {
@@ -981,8 +1041,9 @@ function applyVrmaAuxChannels() {
     managedExpressions: lastClipExprKeys,
   });
 
+  const gestureOwnsLookAt = Boolean(animation.isGestureActive?.() && clipSample?.clipOwnsLookAt);
   const lookAtDecision = resolveVrmaLookAt({
-    clipSample,
+    clipSample: gestureOwnsLookAt ? clipSample : null,
     cameraTarget: savedLookAtTarget,
     fallbackGazeDeg: {
       yawDeg: currentYaw + saccadeYaw,
@@ -1046,12 +1107,26 @@ function updateEyeSaccades(delta: number) {
 
 function updateSpringLookAt(delta: number) {
   if (!vrm?.lookAt?.applier) return;
-  if (animation.getActiveAuxChannelsSample?.()?.clipOwnsLookAt) return;
+  const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
+  if (animation.isGestureActive?.() && clipAux?.clipOwnsLookAt) return;
   const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
   const clipDrivesHead = isHeadDrivenByClip();
-  const springFactor = 1 - Math.pow(clipDrivesHead ? 1e-6 : 0.001, safeDelta);
-  const effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
-  const effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
+  const behaviorDrivesTurn =
+    !faceTrackingActive &&
+    Boolean(lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) &&
+    conversationalBehavior.isActiveTurn();
+  const springFactor = 1 - Math.pow(clipDrivesHead && !behaviorDrivesTurn ? 1e-6 : 0.001, safeDelta);
+  let effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
+  let effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
+  if (!faceTrackingActive && lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) {
+    if (behaviorDrivesTurn) {
+      effectiveTargetYaw = lastBehaviorSample.eyeYawDeg;
+      effectiveTargetPitch = lastBehaviorSample.eyePitchDeg;
+    } else if (!clipDrivesHead && !hasExternalLookAtTarget) {
+      effectiveTargetYaw = targetYaw + lastBehaviorSample.eyeYawDeg;
+      effectiveTargetPitch = targetPitch + lastBehaviorSample.eyePitchDeg;
+    }
+  }
 
   currentYaw = lerp(currentYaw, effectiveTargetYaw, springFactor);
   currentPitch = lerp(currentPitch, effectiveTargetPitch, springFactor);
@@ -1276,20 +1351,19 @@ function renderLoop(now: number) {
     !isHeadDrivenByClip() &&
     facingCurrent === facingTarget;
 
+  const profileFrameInterval = computeTargetFrameIntervalMs(activeRenderProfile.maxFps);
   const baseThrottleInterval = isEcoMode
     ? ECO_FRAME_INTERVAL_MS
     : !isWindowVisible
-      ? 66
-      : isAvatarIdle
+      ? HIDDEN_FRAME_INTERVAL_MS
+      : isAvatarIdle && profileFrameInterval <= 0
         ? ECO_FRAME_INTERVAL_MS
         : 0;
-  const profileFrameInterval = computeMinFrameIntervalMs(activeRenderProfile.maxFps);
   const throttleInterval = Math.max(baseThrottleInterval, profileFrameInterval);
 
-  if (throttleInterval > 0 && lastFrameTime > 0 && now - lastFrameTime < throttleInterval) {
+  if (!renderFramePacer.shouldRun(now, throttleInterval)) {
     return;
   }
-  lastFrameTime = now;
 
   const frameStart = performance.now();
   const rawDelta = clock.getDelta();
@@ -1433,6 +1507,7 @@ function renderLoop(now: number) {
       drawCalls,
       frameTimeMs: Math.round(avgFrameTimeMs * 100) / 100,
       blink: blinkTracker.snapshot(),
+      conversational: conversationalBehavior.getSnapshot(),
     });
 
     telemetryLastEmit = now;
@@ -1503,6 +1578,10 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         aliveLayer.reset();
         idleLifeLayer.reset();
         speechGestureLayer.reset();
+        conversationalBehavior.reset();
+        lastBehaviorSample = null;
+        lastThinkingPoseActive = false;
+        hasExternalLookAtTarget = false;
         aliveElapsed = 0;
         applyLightRig(lightRigForModel(gltf.scene));
         applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeRenderProfile);
@@ -1580,6 +1659,10 @@ function disposeAll() {
   aliveLayer.reset();
   idleLifeLayer.reset();
   speechGestureLayer.reset();
+  conversationalBehavior.reset();
+  lastBehaviorSample = null;
+  lastThinkingPoseActive = false;
+  hasExternalLookAtTarget = false;
   aliveElapsed = 0;
   manualContactPreset = 'none';
   animation.setArmRestPose?.(null);
@@ -1631,6 +1714,7 @@ function disposeAll() {
   }
   timelineQueue.reset();
   activeRenderProfile = DEFAULT_AVATAR_RENDER_PROFILE;
+  renderFramePacer.reset();
   workerScope.close();
 }
 
@@ -1721,9 +1805,10 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
         // Start render loop
         isRunningRenderLoop = true;
-        lastFrameTime = performance.now();
-        telemetryLastEmit = performance.now();
-        renderLoop(lastFrameTime);
+        renderFramePacer.reset();
+        const startNow = performance.now();
+        telemetryLastEmit = startNow;
+        renderLoop(startNow);
       } catch (err) {
         workerScope.postMessage({
           type: 'ERROR',
@@ -1895,6 +1980,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'LOOK_AT': {
       targetYaw = msg.yaw;
       targetPitch = msg.pitch;
+      hasExternalLookAtTarget = Math.abs(msg.yaw) > 0.01 || Math.abs(msg.pitch) > 0.01;
       break;
     }
 
@@ -1940,29 +2026,39 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     }
 
     case 'SET_THINKING': {
-      animation.setThinking(msg.active);
+      conversationalBehavior.setThinking(msg.active);
       if (msg.active) {
+        hasExternalLookAtTarget = false;
         idleLifeLayer.notifyActivity();
+      } else if (lastThinkingPoseActive) {
+        lastThinkingPoseActive = false;
+        animation.setThinking(false);
+      } else {
+        animation.setThinking(false);
       }
       if (msg.active && !faceTrackingActive) {
         targetYaw = 0;
-        targetPitch = 4;
+        targetPitch = 0;
       }
       break;
     }
 
     case 'SET_LISTENING': {
+      conversationalBehavior.setListening(msg.active);
       animation.setListening?.(msg.active);
       if (msg.active) {
+        hasExternalLookAtTarget = false;
         idleLifeLayer.notifyActivity();
       }
       break;
     }
 
     case 'SET_SPEAKING': {
+      conversationalBehavior.setSpeaking(msg.active);
       animation.setSpeaking?.(msg.active);
       speechGestureLayer.notifySpeakingState(msg.active);
       if (msg.active) {
+        hasExternalLookAtTarget = false;
         idleLifeLayer.notifyActivity();
       }
       break;
@@ -1975,6 +2071,21 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_SPEECH_GESTURES_ENABLED': {
       speechGestureLayer.setEnabled(msg.enabled);
+      break;
+    }
+
+    case 'NOTIFY_USER_SPEECH_PAUSE': {
+      conversationalBehavior.notifyUserSpeechPause(msg.pauseDurationMs);
+      break;
+    }
+
+    case 'NOTIFY_SPEECH_SEGMENT_BOUNDARY': {
+      conversationalBehavior.notifySpeechSegmentBoundary(msg.pauseDurationMs);
+      break;
+    }
+
+    case 'NOTIFY_TURN_YIELD': {
+      conversationalBehavior.notifyTurnYield();
       break;
     }
 
@@ -2146,6 +2257,10 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       smoothedBandRMS.fill(0);
       resetLipSyncWeights();
       bargeInTimer = BARGE_IN_DURATION_S;
+      conversationalBehavior.onBargeIn();
+      lastThinkingPoseActive = false;
+      animation.setThinking(false);
+      hasExternalLookAtTarget = false;
       targetYaw = 0;
       targetPitch = 0;
       if (vrm?.expressionManager) {
@@ -2167,8 +2282,8 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'START_RENDER_LOOP': {
       if (!isRunningRenderLoop && !isDisposed) {
         isRunningRenderLoop = true;
-        lastFrameTime = performance.now();
-        renderLoop(lastFrameTime);
+        renderFramePacer.reset();
+        renderLoop(performance.now());
       }
       break;
     }

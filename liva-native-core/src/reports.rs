@@ -422,7 +422,7 @@ impl std::fmt::Debug for PushTarget {
 }
 
 impl PushTarget {
-    pub fn from_values(token: Option<&str>, allowed_ids: Option<&str>) -> Self {
+    fn from_token_and_allowed(token: Option<Zeroizing<String>>, allowed_ids: Option<&str>) -> Self {
         let mut seen = HashSet::new();
         let mut chat_ids = Vec::new();
         let mut truncated = false;
@@ -445,20 +445,25 @@ impl PushTarget {
                 "TELEGRAM_ALLOWED_IDS vượt trần {MAX_PUSH_CHAT_IDS} chat_id cho sổ báo cáo; chỉ giữ {MAX_PUSH_CHAT_IDS} ID hợp lệ đầu tiên"
             );
         }
-        Self {
-            token: token
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(|t| Zeroizing::new(t.to_string())),
-            chat_ids,
-        }
+        Self { token, chat_ids }
+    }
+
+    pub fn from_values(token: Option<&str>, allowed_ids: Option<&str>) -> Self {
+        let token = token
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| Zeroizing::new(t.to_string()));
+        Self::from_token_and_allowed(token, allowed_ids)
+    }
+
+    fn from_env_vars(token_var: &str, allowed_var: &str) -> Self {
+        let token = crate::telegram::read_bot_token_from_env_var(token_var);
+        let allowed_ids = std::env::var(allowed_var).ok();
+        Self::from_token_and_allowed(token, allowed_ids.as_deref())
     }
 
     pub fn from_env() -> Self {
-        Self::from_values(
-            std::env::var("TELEGRAM_BOT_TOKEN").ok().as_deref(),
-            std::env::var("TELEGRAM_ALLOWED_IDS").ok().as_deref(),
-        )
+        Self::from_env_vars("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_IDS")
     }
 
     pub fn token_str(&self) -> Option<&str> {
@@ -1412,5 +1417,46 @@ mod tests {
             assert_eq!(dir_mode, 0o700, "thư mục Lyra_Reports phải có quyền 0700");
             assert_eq!(file_mode, 0o600, "tệp tóm tắt ngày phải có quyền 0600");
         }
+    }
+
+    #[test]
+    fn k243_push_target_from_env_vars_zeroizes_and_trims() {
+        struct EnvGuard(&'static str, &'static str);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    std::env::remove_var(self.0);
+                    std::env::remove_var(self.1);
+                }
+            }
+        }
+
+        const TOK_VAR: &str = "LIVA_TEST_K243_REPORTS_TG_TOKEN";
+        const IDS_VAR: &str = "LIVA_TEST_K243_REPORTS_TG_IDS";
+        let _guard = EnvGuard(TOK_VAR, IDS_VAR);
+
+        unsafe {
+            std::env::set_var(TOK_VAR, "   ");
+            std::env::set_var(IDS_VAR, "1001, 1002");
+        }
+        let blank = PushTarget::from_env_vars(TOK_VAR, IDS_VAR);
+        assert!(blank.token.is_none());
+        assert!(!blank.usable());
+        assert_eq!(blank.chat_ids, vec![1001, 1002]);
+
+        unsafe {
+            std::env::set_var(TOK_VAR, " 555666:AAH_REPORTS_SECRET \n");
+        }
+        let populated = PushTarget::from_env_vars(TOK_VAR, IDS_VAR);
+        let tok_ref: &Zeroizing<String> = populated
+            .token
+            .as_ref()
+            .expect("token hợp lệ phải được bọc Zeroizing<String>");
+        assert_eq!(tok_ref.as_str(), "555666:AAH_REPORTS_SECRET");
+        assert!(populated.usable());
+        assert!(
+            !format!("{populated:?}").contains("AAH_REPORTS_SECRET"),
+            "Debug của PushTarget không được lộ token"
+        );
     }
 }

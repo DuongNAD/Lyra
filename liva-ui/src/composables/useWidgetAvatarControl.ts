@@ -1,11 +1,24 @@
 import { ref, watch, onUnmounted, onDeactivated, type Ref } from 'vue';
-import { AvatarControlTagStream, type AvatarAction } from '../utils/avatarControlTags';
+import {
+  AvatarControlTagStream,
+  type AvatarAction,
+  type AvatarControl,
+} from '../utils/avatarControlTags';
 import {
   getAvatarAnimation,
   getAvatarAnimationByKey,
   resolveLyraClipForEmotion,
   resolveLyraClipForIntent,
+  type LyraClipKey,
 } from '../utils/avatarAnimationRegistry';
+import {
+  resolveEmotionIntensity,
+  type EmotionIntensityLevel,
+} from '../utils/avatarEmotionLayer';
+import {
+  AvatarEmotionScheduler,
+  type EmotionDispatchEvent,
+} from '../utils/avatarEmotionScheduler';
 import type { GestureName } from './useAvatarAnimation';
 
 import type { VisemeCue } from '../utils/speakerFrame';
@@ -15,7 +28,7 @@ export interface AvatarEngineApi {
   triggerMotion?: () => void;
   startAudioLipSync?: (analyser: AnalyserNode) => void;
   stopAudioLipSync?: () => void;
-  setExpression?: (emotion: string) => void;
+  setExpression?: (emotion: string, intensity?: number, holdMs?: number) => void;
   captureFrameForAI?: () => string | null;
   isCameraOn?: { value: boolean };
   setScreenPosition?: (nx: number, ny: number) => void;
@@ -31,6 +44,9 @@ export interface AvatarEngineApi {
   setSpeaking?: (active: boolean) => void;
   setSpeechText?: (text: string, durationMs?: number) => void;
   setSpeechGesturesEnabled?: (enabled: boolean) => void;
+  notifyUserSpeechPause?: (pauseDurationMs?: number) => void;
+  notifySpeechSegmentBoundary?: (pauseDurationMs?: number) => void;
+  notifyTurnYield?: () => void;
   onBargeIn?: () => void;
   inspectScreenPoint?: (x: number, y: number) => void;
   clearInspection?: () => void;
@@ -109,12 +125,88 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
     }
   };
 
-  const applyAvatarEmotion = (emotion: string) => {
-    engineRef.value?.setExpression?.(emotion);
-    const clipKey = resolveLyraClipForEmotion(emotion);
-    if (clipKey) {
-      engineRef.value?.playGesture?.(clipKey);
+  const canPlayBodyEmotionClip = (clipKey: LyraClipKey): boolean => {
+    if (isThinking.value || toolPresentationActive.value || avatarActionActive) {
+      return false;
     }
+    const definition = getAvatarAnimationByKey(clipKey);
+    if (!definition) return true;
+    const now = Date.now();
+    if ((avatarAnimationCooldowns.get(definition.id) ?? 0) > now) return false;
+    avatarAnimationCooldowns.set(definition.id, now + definition.cooldownMs);
+    return true;
+  };
+
+  const applyAvatarEmotion = (
+    emotion: string,
+    opts?: {
+      level?: EmotionIntensityLevel;
+      intensity?: number;
+      holdMs?: number;
+      clipKey?: LyraClipKey | null;
+      skipClip?: boolean;
+      respectClipCooldown?: boolean;
+    }
+  ) => {
+    const useExplicitIntensity =
+      opts?.intensity !== undefined ||
+      opts?.holdMs !== undefined ||
+      (opts?.level !== undefined && opts.level !== 'normal');
+    if (useExplicitIntensity) {
+      const intensity =
+        opts?.intensity ?? resolveEmotionIntensity(opts?.level ?? 'normal', false);
+      engineRef.value?.setExpression?.(emotion, intensity, opts?.holdMs);
+    } else {
+      engineRef.value?.setExpression?.(emotion);
+    }
+
+    if (opts?.skipClip) return;
+    const clipKey = opts?.clipKey !== undefined ? opts.clipKey : resolveLyraClipForEmotion(emotion);
+    if (!clipKey) return;
+    if (opts?.respectClipCooldown && !canPlayBodyEmotionClip(clipKey)) return;
+    engineRef.value?.playGesture?.(clipKey);
+  };
+
+  const handleScheduledEmotion = (event: EmotionDispatchEvent) => {
+    applyAvatarEmotion(event.emotion, {
+      level: event.level,
+      holdMs: event.holdMs,
+      clipKey: event.clipKey,
+      skipClip: event.intensityRefinementOnly && event.clipKey === null,
+      respectClipCooldown: true,
+    });
+  };
+
+  const avatarEmotionScheduler = new AvatarEmotionScheduler({
+    onApplyEmotion: handleScheduledEmotion,
+    onIntentClip: (clipKey) => {
+      if (canPlayBodyEmotionClip(clipKey)) {
+        engineRef.value?.playGesture?.(clipKey);
+      }
+    },
+  });
+
+  const handleAvatarControl = (control: AvatarControl) => {
+    if (control.type === 'emotion') {
+      avatarEmotionScheduler.onControlTag(control);
+    } else if (control.type === 'action') {
+      avatarEmotionScheduler.onControlTag(control);
+      executeAvatarAction(control.value);
+    } else {
+      executeRegisteredAvatarAnimation(control.value);
+    }
+  };
+
+  const feedAvatarSpokenText = (cleanTextChunk: string) => {
+    avatarEmotionScheduler.onVisibleText(cleanTextChunk);
+  };
+
+  const flushAvatarEmotionStream = () => {
+    avatarEmotionScheduler.flush();
+  };
+
+  const resetAvatarEmotionStream = () => {
+    avatarEmotionScheduler.reset();
   };
 
   const executeConversationIntent = (intent: string): boolean => {
@@ -202,6 +294,7 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
   });
 
   const cleanup = () => {
+    avatarEmotionScheduler.reset();
     if (avatarActionTimer) {
       clearTimeout(avatarActionTimer);
       avatarActionTimer = null;
@@ -214,10 +307,15 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
 
   return {
     avatarControlStream,
+    avatarEmotionScheduler,
     restoreWanderWhenIdle,
     applyAvatarEmotion,
     executeAvatarAction,
     executeConversationIntent,
     executeRegisteredAvatarAnimation,
+    handleAvatarControl,
+    feedAvatarSpokenText,
+    flushAvatarEmotionStream,
+    resetAvatarEmotionStream,
   };
 }

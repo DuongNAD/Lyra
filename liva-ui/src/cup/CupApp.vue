@@ -130,6 +130,10 @@ import {
   type FaceDetectionFrame,
 } from './cupOffAxisParallax';
 import {
+  createSpeechPauseDetector,
+  type ConversationalBehaviorSnapshot,
+} from '../utils/conversationalBehavior';
+import {
   buildCameraParallaxPayload,
   extractParallaxDetectionFromFaceData,
   gazeRigToLookAtDegrees,
@@ -151,6 +155,10 @@ interface CupAvatarEngineApi {
   setSpeaking?: (active: boolean) => void;
   setSpeechText?: (text: string, durationMs?: number) => void;
   setSpeechGesturesEnabled?: (enabled: boolean) => void;
+  notifyUserSpeechPause?: (pauseDurationMs?: number) => void;
+  notifySpeechSegmentBoundary?: (pauseDurationMs?: number) => void;
+  notifyTurnYield?: () => void;
+  getConversationalSnapshot?: () => ConversationalBehaviorSnapshot | null;
   moveTo?: (x: number, y: number, options?: { run?: boolean }) => void;
   jump?: () => void;
   stopMoving?: () => void;
@@ -177,6 +185,10 @@ interface CupMockHarnessApi {
   setSpeechText: (text: string, durationMs?: number) => void;
   setSpeechGesturesEnabled: (enabled: boolean) => void;
   setVisemeTimeline: (turnEpoch: number, cues: VisemeCue[]) => void;
+  notifyUserSpeechPause: (pauseDurationMs?: number) => void;
+  notifyTurnYield: () => void;
+  onBargeIn: () => void;
+  getConversationalSnapshot: () => ConversationalBehaviorSnapshot | null;
   moveTo: (x: number, y: number, options?: { run?: boolean }) => void;
   jump: () => void;
   stopMoving: () => void;
@@ -372,6 +384,7 @@ const speaker = useSpeakerPlayback({
     }
   },
   onQueueDrained: () => {
+    engineRef.value?.notifyTurnYield?.();
     engineRef.value?.stopAudioLipSync?.();
   },
 });
@@ -567,10 +580,18 @@ function handleWindowBlur(): void {
 }
 
 /** Gửi khung PCM 16 kHz (`MIC_IN`) khi và chỉ khi người dùng đang mở nói, mic không bị khoá và LIVA đang kết nối. */
+const speechPauseDetector = createSpeechPauseDetector();
+
 function sendMicSamples(samples: number[], timestampMs: number = Date.now()): boolean {
   if (isBridgeMicMuted.value || micMode.value !== 'talking') return false;
   if (isSleeping.value || uiState.value.connectionState !== 'connected') return false;
   if (activeTransport.state !== 'connected') return false;
+  if (brainState.value === 'listening' || effectiveMicMode.value === 'talking') {
+    const pauseResult = speechPauseDetector.feedPcm16(samples, timestampMs);
+    if (pauseResult.pauseDetected) {
+      engineRef.value?.notifyUserSpeechPause?.(pauseResult.pauseDurationMs);
+    }
+  }
   try {
     activeTransport.sendFrame(nextSeqId(), {
       type: 'mic_in',
@@ -1132,6 +1153,10 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
         resetVisemes();
         engineRef.value?.setSpeaking?.(false);
         engineRef.value?.flush?.();
+        engineRef.value?.onBargeIn?.();
+      }
+      if (state !== 'listening') {
+        speechPauseDetector.reset();
       }
       break;
     }
@@ -1236,6 +1261,12 @@ onMounted(() => {
               setVisemeTimeline(cues);
               engineRef.value?.setVisemeTimeline?.(turnEpoch, cues);
             },
+            notifyUserSpeechPause: (pauseDurationMs) =>
+              engineRef.value?.notifyUserSpeechPause?.(pauseDurationMs),
+            notifyTurnYield: () => engineRef.value?.notifyTurnYield?.(),
+            onBargeIn: () => engineRef.value?.onBargeIn?.(),
+            getConversationalSnapshot: () =>
+              engineRef.value?.getConversationalSnapshot?.() ?? null,
             moveTo: (x, y, options) => engineRef.value?.moveTo?.(x, y, options),
             jump: () => engineRef.value?.jump?.(),
             stopMoving: () => engineRef.value?.stopMoving?.(),

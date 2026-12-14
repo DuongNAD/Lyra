@@ -45,6 +45,11 @@ const engineMock = {
   stopAudioLipSync: vi.fn(),
   onBargeIn: vi.fn(),
   setThinking: vi.fn(),
+  setListening: vi.fn(),
+  setSpeaking: vi.fn(),
+  notifyUserSpeechPause: vi.fn(),
+  notifyTurnYield: vi.fn(),
+  getConversationalSnapshot: vi.fn(() => null),
   setExpression: vi.fn(),
   setVisemeTimeline: vi.fn(),
   scheduleChunk: vi.fn(),
@@ -1156,5 +1161,50 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
       vi.unstubAllGlobals();
       vi.useRealTimers();
     }
+  });
+
+  it('K241: sendMicSamples dò khoảng ngừng lời >= 150 ms gọi notifyUserSpeechPause và onQueueDrained gọi notifyTurnYield', async () => {
+    const transport = new MockCupTransport();
+    const wrapper = mount(CupApp, {
+      props: { transport, renderProfile: 'pc' },
+      global: { stubs: { VRMEngine: VRMEngineStub } },
+    });
+    await nextTick();
+    await Promise.resolve();
+
+    transport.emitControl({
+      type: 'status',
+      connection: 'connected',
+      paired: true,
+      server_host: '192.168.1.25',
+      server_port: 9443,
+    });
+    transport.emitEnvelope(1, { type: 'state', data: { state: 'listening', turn_epoch: 1 } });
+    await nextTick();
+
+    // Mở micro talking (bấm thả nút nói)
+    const btn = wrapper.get('[data-testid="cup-talk-button"]');
+    await btn.trigger('pointerdown');
+    await btn.trigger('pointerup');
+    await nextTick();
+
+    const exposed = wrapper.vm as unknown as {
+      sendMicSamples: (samples: number[], timestampMs?: number) => boolean;
+    };
+    const loud = Array.from({ length: 160 }, () => 6000);
+    const quiet = Array.from({ length: 160 }, () => 20);
+    engineMock.notifyUserSpeechPause.mockClear();
+    expect(exposed.sendMicSamples(loud, 1000)).toBe(true);
+    expect(exposed.sendMicSamples(loud, 1300)).toBe(true);
+    expect(exposed.sendMicSamples(quiet, 1320)).toBe(true);
+    expect(exposed.sendMicSamples(quiet, 1500)).toBe(true);
+    expect(engineMock.notifyUserSpeechPause).toHaveBeenCalledTimes(1);
+
+    // Khi hàng đợi loa cạn → báo nhường lượt cuối câu
+    engineMock.notifyTurnYield.mockClear();
+    speakerMock.__options?.onQueueDrained?.();
+    expect(engineMock.notifyTurnYield).toHaveBeenCalledTimes(1);
+
+    wrapper.unmount();
   });
 });

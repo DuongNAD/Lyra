@@ -899,4 +899,144 @@ mod tests {
         );
         assert_eq!(aec.tts_queued, 0);
     }
+
+    fn build_deterministic_broadband_signal(
+        num_samples: usize,
+        sample_rate: u32,
+        seed: u32,
+    ) -> Vec<f32> {
+        let mut rng = seed;
+        let sr = sample_rate as f32;
+        (0..num_samples)
+            .map(|i| {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let white = ((rng as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
+                let t = i as f32 / sr;
+                let env = 0.6 + 0.4 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                (0.4 * env * white).clamp(-0.9, 0.9)
+            })
+            .collect()
+    }
+
+    fn measure_cup_echo_attenuation_db(
+        aec: &mut SelfEchoCanceller,
+        delay_samples_16k: usize,
+        render_source_rate: u32,
+        seed: u32,
+    ) -> f64 {
+        // 4.0s tín hiệu băng rộng tại tần số gốc của TTS (`16_000`, `22_050` Piper hoặc `24_000` VieNeu).
+        let duration_sec = 4usize;
+        let far_end_src = build_deterministic_broadband_signal(
+            (render_source_rate as usize) * duration_sec,
+            render_source_rate,
+            seed,
+        );
+        // Phiên bản tham chiếu 16 kHz khớp bộ nội suy tuyến tính trong `push_render` để mô phỏng tiếng vọng mic 16 kHz.
+        let total_16k = 16_000 * duration_sec;
+        let far_end_16k: Vec<f32> = if render_source_rate == SAMPLE_RATE {
+            far_end_src.clone()
+        } else {
+            let ratio = f64::from(SAMPLE_RATE) / f64::from(render_source_rate);
+            (0..total_16k)
+                .map(|i| {
+                    let src_pos = (i as f64) / ratio;
+                    let idx = src_pos.floor() as usize;
+                    let frac = (src_pos - idx as f64) as f32;
+                    let a = far_end_src[idx.min(far_end_src.len() - 1)];
+                    let b = far_end_src[(idx + 1).min(far_end_src.len() - 1)];
+                    (a + (b - a) * frac).clamp(-1.0, 1.0)
+                })
+                .collect()
+        };
+
+        let echo_gain = 0.45f32;
+        let capture_chunk = 512usize; // 32 ms @ 16 kHz
+        let pace_16k = 1_600usize; // 100 ms @ 16 kHz
+        let pace_src = (render_source_rate as usize) / 10; // 100 ms @ source_rate
+        let mut render_pos_16k = 0usize;
+        let mut render_pos_src = 0usize;
+        let total_chunks = (total_16k - delay_samples_16k) / capture_chunk;
+        let measure_from = total_chunks / 2;
+        let mut tail_in_energy = 0.0f64;
+        let mut tail_out_energy = 0.0f64;
+
+        for chunk_idx in 0..total_chunks {
+            let s0 = chunk_idx * capture_chunk;
+            while render_pos_16k < s0 + pace_16k && render_pos_src < far_end_src.len() {
+                let end_src = (render_pos_src + pace_src).min(far_end_src.len());
+                aec.push_render(&far_end_src[render_pos_src..end_src], render_source_rate);
+                render_pos_src = end_src;
+                render_pos_16k += pace_16k;
+            }
+            let mut mic = vec![0.0f32; capture_chunk];
+            for (i, sample) in mic.iter_mut().enumerate() {
+                let idx = s0 + i;
+                if idx >= delay_samples_16k && idx - delay_samples_16k < far_end_16k.len() {
+                    *sample = (echo_gain * far_end_16k[idx - delay_samples_16k]).clamp(-1.0, 1.0);
+                }
+            }
+            let out = aec.process_capture(&mic).expect("process_capture");
+            if chunk_idx >= measure_from {
+                tail_in_energy += mic
+                    .iter()
+                    .map(|&x| f64::from(x) * f64::from(x))
+                    .sum::<f64>();
+                tail_out_energy += out
+                    .iter()
+                    .map(|&x| f64::from(x) * f64::from(x))
+                    .sum::<f64>();
+            }
+        }
+
+        assert!(tail_in_energy > 1.0, "test echo signal must be non-trivial");
+        10.0 * (tail_in_energy / tail_out_energy.max(1e-12)).log10()
+    }
+
+    #[test]
+    fn k253_cup_150ms_and_250ms_echo_attenuated_at_least_15db_across_tts_rates() {
+        for &(delay_ms, delay_samples) in &[(150usize, 2_400usize), (250usize, 4_000usize)] {
+            for &source_rate in &[16_000u32, 22_050u32, 24_000u32] {
+                let mut aec = SelfEchoCanceller::new();
+                let db = measure_cup_echo_attenuation_db(
+                    &mut aec,
+                    delay_samples,
+                    source_rate,
+                    0x1234_5678 ^ source_rate,
+                );
+                assert!(
+                    db >= 15.0,
+                    "K253: trễ {delay_ms} ms ({delay_samples} mẫu) ở TTS {source_rate} Hz phải giảm >= 15 dB, thực đo {db:.2} dB"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn k253_cup_multiturn_150ms_to_250ms_shift_after_barge_in_keeps_attenuation_and_no_panic() {
+        let mut aec = SelfEchoCanceller::new();
+        for (turn_idx, &(delay_ms, delay_samples)) in [
+            (150usize, 2_400usize),
+            (250usize, 4_000usize),
+            (150usize, 2_400usize),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let db = measure_cup_echo_attenuation_db(
+                &mut aec,
+                delay_samples,
+                16_000,
+                0xA5A5_0001u32.wrapping_add(turn_idx as u32),
+            );
+            assert!(
+                db >= 15.0,
+                "K253 lượt {turn_idx} (trễ {delay_ms} ms) phải đạt >= 15 dB, thực đo {db:.2} dB"
+            );
+            // Barge-in / kết thúc lượt xóa sạch hàng render trước lượt mới.
+            aec.clear_render();
+            assert_eq!(aec.render_queue_len(), 0);
+        }
+    }
 }
