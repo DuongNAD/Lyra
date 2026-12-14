@@ -288,6 +288,10 @@ export interface AvatarAnimationApi {
   listeningWeight?: number;
   getState: () => LocomotionState;
   playGesture: (name: GestureName) => void;
+  /** `true` khi đang phát một cử chỉ/clip tạm thời (K217 / KA6). */
+  isGestureActive?: () => boolean;
+  /** Khoá cử chỉ/clip đang phát hiện tại, hoặc `null` khi rảnh. */
+  getActiveGesture?: () => GestureName | null;
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
@@ -1272,6 +1276,8 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     },
     getState: () => state,
     playGesture,
+    isGestureActive: () => gesture !== null,
+    getActiveGesture: () => gesture,
     setInspecting: (active) => { inspecting = active; },
     setThinking,
     setListening,
