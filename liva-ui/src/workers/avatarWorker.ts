@@ -149,6 +149,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
+  | { type: 'SET_SPEAKING'; active: boolean }
   | { type: 'SET_CONTACT_PRESET'; preset: ContactMaskPreset }
   | { type: 'PLAY_GESTURE'; name: GestureName }
   | { type: 'SET_INSPECTING'; active: boolean }
@@ -709,6 +710,12 @@ function updateIdle(delta: number) {
     Number.isFinite(rawListeningWeight) && rawListeningWeight > 0
       ? Math.min(1, rawListeningWeight)
       : 0;
+  const rawSpeakingWeight =
+    typeof animation.getSpeakingWeight === 'function' ? animation.getSpeakingWeight() : 0;
+  const speakingWeight =
+    Number.isFinite(rawSpeakingWeight) && rawSpeakingWeight > 0
+      ? Math.min(1, rawSpeakingWeight)
+      : 0;
 
   const activeGesture = animation.getActiveGesture?.() ?? null;
   const isGesturePlaying = Boolean(animation.isGestureActive?.());
@@ -719,11 +726,12 @@ function updateIdle(delta: number) {
     currentState === 'run' ||
     currentState === 'jump' ||
     currentState === 'dangle';
-  // Chỉ tính là đang phát clip khi có cử chỉ/thinking/listening/di chuyển/soi — không tính clip nền `idle.fbx`
+  // Chỉ tính là đang phát clip khi có cử chỉ/thinking/listening/speaking/di chuyển/soi — không tính clip nền `idle`
   const isClipPlaying =
     isGesturePlaying ||
     thinkingWeight > 0.01 ||
     listeningWeight > 0.01 ||
+    speakingWeight > 0.01 ||
     isLocomotionOrDangle ||
     workerInspecting;
   const isCalmIdle =
@@ -731,6 +739,7 @@ function updateIdle(delta: number) {
     !isGesturePlaying &&
     thinkingWeight <= 0.01 &&
     listeningWeight <= 0.01 &&
+    speakingWeight <= 0.01 &&
     !workerInspecting &&
     !isAudioActive &&
     !proceduralLipSyncActive &&
@@ -1158,6 +1167,7 @@ function renderLoop(now: number) {
     animation.getMotionWeight() <= 0.01 &&
     (typeof animation.getThinkingWeight !== 'function' || animation.getThinkingWeight() <= 0.01) &&
     (typeof animation.getListeningWeight !== 'function' || animation.getListeningWeight() <= 0.01) &&
+    (typeof animation.getSpeakingWeight !== 'function' || animation.getSpeakingWeight() <= 0.01) &&
     !(animation.isGestureActive?.()) &&
     !isHeadDrivenByClip() &&
     facingCurrent === facingTarget;
@@ -1786,6 +1796,14 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_LISTENING': {
       animation.setListening?.(msg.active);
+      if (msg.active) {
+        idleLifeLayer.notifyActivity();
+      }
+      break;
+    }
+
+    case 'SET_SPEAKING': {
+      animation.setSpeaking?.(msg.active);
       if (msg.active) {
         idleLifeLayer.notifyActivity();
       }

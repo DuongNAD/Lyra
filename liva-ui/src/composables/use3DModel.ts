@@ -121,6 +121,7 @@ export interface Use3DModelReturn {
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
+  setSpeaking?: (active: boolean) => void;
   setAliveContactPreset?: (preset: ContactMaskPreset) => void;
   isHeadDrivenByClip?: () => boolean;
   getLightRig?: () => AvatarLightRig;
@@ -1312,6 +1313,14 @@ export function use3DModel(
       Number.isFinite(rawListeningWeight) && rawListeningWeight > 0
         ? Math.min(1, rawListeningWeight)
         : 0;
+    const rawSpeakingWeight =
+      typeof animation.getSpeakingWeight === 'function'
+        ? animation.getSpeakingWeight()
+        : (animation.speakingWeight ?? 0);
+    const speakingWeight =
+      Number.isFinite(rawSpeakingWeight) && rawSpeakingWeight > 0
+        ? Math.min(1, rawSpeakingWeight)
+        : 0;
 
     const activeGesture = animation.getActiveGesture?.() ?? null;
     const isGesturePlaying = Boolean(animation.isGestureActive?.());
@@ -1322,11 +1331,12 @@ export function use3DModel(
       currentState === 'run' ||
       currentState === 'jump' ||
       currentState === 'dangle';
-    // Chỉ tính là đang phát clip khi có cử chỉ/thinking/listening/di chuyển/soi — không tính clip nền `idle.fbx`
+    // Chỉ tính là đang phát clip khi có cử chỉ/thinking/listening/speaking/di chuyển/soi — không tính clip nền `idle`
     const isClipPlaying =
       isGesturePlaying ||
       thinkingWeight > 0.01 ||
       listeningWeight > 0.01 ||
+      speakingWeight > 0.01 ||
       isLocomotionOrDangle ||
       inspecting;
     const isCalmIdle =
@@ -1334,6 +1344,7 @@ export function use3DModel(
       !isGesturePlaying &&
       thinkingWeight <= 0.01 &&
       listeningWeight <= 0.01 &&
+      speakingWeight <= 0.01 &&
       !inspecting &&
       !lipSyncActive &&
       !audioAnalyserActive &&
@@ -2157,6 +2168,10 @@ export function use3DModel(
     setListening: (active: boolean) => {
       if (active) idleLifeLayer.notifyActivity();
       animation.setListening?.(active);
+    },
+    setSpeaking: (active: boolean) => {
+      if (active) idleLifeLayer.notifyActivity();
+      animation.setSpeaking?.(active);
     },
     setAliveContactPreset: (preset: ContactMaskPreset) => {
       manualContactPreset = preset;

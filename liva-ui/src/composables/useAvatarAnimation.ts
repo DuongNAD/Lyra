@@ -60,12 +60,12 @@ export type AvatarClipState =
   | "listen"
   | LyraClipKey;
 
-/** Các trạng thái clip đầu/cổ ưu tiên clip thắng hơn look-at của người dùng (K190, K217). */
+/** Các trạng thái clip đầu/cổ ưu tiên clip thắng hơn look-at của người dùng (K190, K217, K219). */
 export const HEAD_PRIORITY_CLIP_STATES: ReadonlySet<AvatarClipState> = new Set([
   "nod",
   "head_shake",
   "listen",
-  ...LYRA_CLIP_KEYS,
+  ...LYRA_CLIP_KEYS.filter((key) => key !== "idle_breathe"),
 ]);
 
 const TRANSIENT_CLIP_BONES: ReadonlySet<ControlledBone> = new Set<ControlledBone>([
@@ -282,10 +282,12 @@ export interface AvatarAnimationApi {
   getClipPhaseOffset?: (state: "walk" | "run") => number;
   getThinkingWeight?: () => number;
   getListeningWeight?: () => number;
+  getSpeakingWeight?: () => number;
   motionWeight?: number;
   stridePhase?: number;
   thinkingWeight?: number;
   listeningWeight?: number;
+  speakingWeight?: number;
   getState: () => LocomotionState;
   playGesture: (name: GestureName) => void;
   /** `true` khi đang phát một cử chỉ/clip tạm thời (K217 / KA6). */
@@ -295,6 +297,7 @@ export interface AvatarAnimationApi {
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
+  setSpeaking?: (active: boolean) => void;
   /** Áp tư thế cho khung hình hiện tại. Gọi từ vòng lặp render. */
   update: (vrm: VRM | null, delta: number) => void;
   /** K203: Đặt tư thế buông tay tự nhiên riêng cho model VRM hiện tại (đo 1 lần lúc nạp model). */
@@ -584,6 +587,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   let listening = false;
   let listeningWeight = 0;
   let listeningTime = 0;
+  let speaking = false;
+  let speakingWeight = 0;
+  let speakingTime = 0;
   let lastAuxChannelsSample: SampledVrmaChannels | null = null;
   let lastActiveClipKey = "";
   let clipChangeVersion = 0;
@@ -730,6 +736,11 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   function setListening(active: boolean) {
     if (active && !listening) listeningTime = 0;
     listening = active;
+  }
+
+  function setSpeaking(active: boolean) {
+    if (active && !speaking) speakingTime = 0;
+    speaking = active;
   }
 
   function registerClip(clipState: AvatarClipState, clip: RetargetedClip) {
@@ -897,11 +908,19 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       }
     }
 
-    const listenClip = clips.get("listen");
+    const listenClip = clips.get("listen_nod") ?? clips.get("listen");
     if (listenClip?.auxChannels && listeningWeight > 0) {
       return sampleVrmaChannels(listenClip.auxChannels, listeningTime, {
         loop: true,
         clipWeight: listeningWeight,
+      });
+    }
+
+    const speakingClip = clips.get("talk_idle");
+    if (speakingClip?.auxChannels && speakingWeight > 0) {
+      return sampleVrmaChannels(speakingClip.auxChannels, speakingTime, {
+        loop: true,
+        clipWeight: speakingWeight,
       });
     }
 
@@ -1009,6 +1028,15 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     if (listening || listeningWeight > 0) listeningTime += safeDelta;
     const smoothListeningWeight = smootherstep(listeningWeight);
 
+    const speakingTarget = speaking ? 1 : 0;
+    if (speakingWeight < speakingTarget) {
+      speakingWeight = Math.min(speakingTarget, speakingWeight + safeDelta / CROSSFADE_SECONDS);
+    } else if (speakingWeight > speakingTarget) {
+      speakingWeight = Math.max(speakingTarget, speakingWeight - safeDelta / CROSSFADE_SECONDS);
+    }
+    if (speaking || speakingWeight > 0) speakingTime += safeDelta;
+    const smoothSpeakingWeight = smootherstep(speakingWeight);
+
     const legacySampleForState = (poseState: LocomotionState, time: number): SampledPose => {
       const procedural = basePose(poseState, clock, stridePhase, motionWeight, armRestPose);
       const clip = clips.get(poseState);
@@ -1088,7 +1116,24 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
 
     const isMoving = state === "walk" || state === "run" || state === "jump";
 
-    const listenClip = clips.get("listen");
+    const speakingClip = clips.get("talk_idle");
+    if (speakingClip && smoothSpeakingWeight > 0) {
+      const sampledSpeak = sampleRetargetedClip(speakingClip, speakingTime, true);
+      const speakOverlay = isMoving ? stripLowerBodyBones(sampledSpeak) : sampledSpeak;
+      const speakPose = {
+        ...pose,
+        ...speakOverlay,
+      };
+      pose = blendPose(pose, speakPose, smoothSpeakingWeight);
+      if (!isMoving) {
+        const speakHips = sampleHipsPosition(speakingClip, speakingTime, true);
+        if (speakHips) {
+          hipsOffset = lerpVec3(hipsOffset, speakHips, smoothSpeakingWeight);
+        }
+      }
+    }
+
+    const listenClip = clips.get("listen_nod") ?? clips.get("listen");
     if (listenClip && smoothListeningWeight > 0) {
       const sampledListen = sampleRetargetedClip(listenClip, listeningTime, true);
       const listenOverlay = isMoving ? stripLowerBodyBones(sampledListen) : sampledListen;
@@ -1146,7 +1191,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     headDrivenByClip = HEAD_CLIP_BONES.some((bone) => Boolean(pose[bone]));
 
     // K212: Cập nhật mẫu kênh phụ (biểu cảm + lookAt) & bộ đếm đổi clip cho bộ lò xo dt thật
-    const nextClipKey = `${gesture ?? ""}|${listening ? 1 : 0}|${thinking ? 1 : 0}|${state}`;
+    const nextClipKey = `${gesture ?? ""}|${listening ? 1 : 0}|${speaking ? 1 : 0}|${thinking ? 1 : 0}|${state}`;
     if (nextClipKey !== lastActiveClipKey) {
       if (lastActiveClipKey !== "") {
         clipChangeVersion += 1;
@@ -1235,6 +1280,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     listening = false;
     listeningWeight = 0;
     listeningTime = 0;
+    speaking = false;
+    speakingWeight = 0;
+    speakingTime = 0;
     footPlantIk.reset();
     footPlantVrm = null;
     hipsRestPosition = null;
@@ -1262,6 +1310,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     getClipPhaseOffset: (s) => (s === "walk" ? walkPhaseOffset : runPhaseOffset),
     getThinkingWeight: () => smootherstep(thinkingWeight),
     getListeningWeight: () => smootherstep(listeningWeight),
+    getSpeakingWeight: () => smootherstep(speakingWeight),
     get motionWeight() {
       return motionWeight;
     },
@@ -1274,6 +1323,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     get listeningWeight() {
       return smootherstep(listeningWeight);
     },
+    get speakingWeight() {
+      return smootherstep(speakingWeight);
+    },
     getState: () => state,
     playGesture,
     isGestureActive: () => gesture !== null,
@@ -1281,6 +1333,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     setInspecting: (active) => { inspecting = active; },
     setThinking,
     setListening,
+    setSpeaking,
     setArmRestPose,
     getArmRestPose: () => armRestPose,
     update,
