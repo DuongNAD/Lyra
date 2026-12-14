@@ -23,9 +23,9 @@ Tài liệu này dành cho người dựng môi trường phát triển LIVA: c�
 
 | Công cụ | Yêu cầu | Nguồn trong repo |
 |---|---|---|
-| Rust | Ghim bản **`1.100.1`** qua `rust-toolchain.toml` (K102 `#276`; tối thiểu 1.91 cho edition 2024 let-chains như `liva-native-core/src/paths.rs#data_dir` và crate `sonora` 0.3). `rustup` tự tải đúng bản kèm `rustfmt` và `clippy` | `rust-toolchain.toml`, `liva-native-core/Cargo.toml:6`, `.github/workflows/test.yml:31-36` |
-| Node.js | Từ 20 trở lên theo trường `engines.node` của `package.json` gốc; CI dùng 22 | `.github/workflows/test.yml:25-29` |
-| LLVM/Clang | Cần `libclang` để sinh binding khi biên dịch llama.cpp; đặt `LIBCLANG_PATH` trỏ vào thư mục `bin` của LLVM. CI cài bằng `choco install llvm` | `.github/workflows/test.yml:204`, `.github/workflows/test.yml:225-226` |
+| Rust | Ghim bản **`1.100.1`** qua `rust-toolchain.toml` (K102 `#276`; tối thiểu 1.91 cho edition 2024 let-chains như `liva-native-core/src/paths.rs#data_dir` và crate `sonora` 0.3). `rustup` tự tải đúng bản kèm `rustfmt` và `clippy` | `rust-toolchain.toml`, `liva-native-core/Cargo.toml:6`, `.github/workflows/test.yml:92-96` |
+| Node.js | Từ 20 trở lên theo trường `engines.node` của `package.json` gốc; CI dùng 22 | `.github/workflows/test.yml:25-28` |
+| LLVM/Clang | Cần `libclang` để sinh binding khi biên dịch llama.cpp; đặt `LIBCLANG_PATH` trỏ vào thư mục `bin` của LLVM. CI cài bằng `choco install llvm` | `.github/workflows/test.yml:327`, `.github/workflows/test.yml:348-349` |
 | CMake | Llama.cpp được biên dịch từ mã C++ qua crate `cmake` | (khai báo trong `Cargo.lock`, gói `cmake`) |
 | Bộ biên dịch C++ | Trên Windows: MSVC (Visual Studio Build Tools, workload "Desktop development with C++") cho target `x86_64-pc-windows-msvc` | — |
 | `espeak-ng` | Trên `PATH` hoặc trỏ bằng `LIVA_ESPEAK_PATH`; TTS Piper/VieNeu dùng nó để chuyển chữ thành âm vị | `liva-native-core/src/tts/espeak.rs#resolve_espeak` |
@@ -104,7 +104,7 @@ Phải ghi `--bin` vì gói `liva-native-core` có chín binary (`liva-native-co
 Quy tắc dự án trong `AGENTS.md` (mục "RAM Guardrails"):
 
 1. Chạy `cargo check` / `cargo build` / `cargo test` tuần tự, không chạy song song nhiều lệnh ở nhiều terminal.
-2. Luôn thêm `-j 2`, và `-- --test-threads 2` khi chạy test. CI cũng dùng đúng các cờ này (`.github/workflows/test.yml:178`, `.github/workflows/test.yml:254-266`).
+2. Luôn thêm `-j 2`, và `-- --test-threads 2` khi chạy test. CI cũng dùng đúng các cờ này (`.github/workflows/test.yml:269`, `.github/workflows/test.yml:376-389`).
 
 ```powershell
 cargo check --workspace -j 2

@@ -2,7 +2,7 @@
 title: "Mô hình actor và vòng một lượt hội thoại"
 updated: 2026-12-13
 commit: f80b6876
-stale-ok: 9bc2172b
+stale-ok: 755b6e21
 status: living
 covers:
   - crates/liva-llm/src/actor.rs
@@ -105,7 +105,7 @@ Trạng thái **[MỘT PHẦN]**: code bật mặc định (`LIVA_TURN_GATE_ENAB
 
 ## 5. Chính sách chạy công cụ
 
-Cổng thật trên mọi lời gọi công cụ tới `mcp_tool_exec` là `ExecPolicy` (`auto` / `ask` / `block`) trong `liva-native-core/src/llm/tool_calling.rs#ExecPolicy::for_tool`: cấu hình người dùng thắng, rồi tới `LIVA_MCP_AUTOEXEC`, còn lại chỉ vài công cụ native trong `liva-native-core/src/llm/tool_calling.rs#NATIVE_AUTOEXEC` được tự chạy, mọi công cụ khác mặc định là `ask` (chỉ đề xuất). Ngoại lệ duy nhất ngoài danh sách đó từ N29: `find_file` của `liva-native-core/src/smart_drive.rs` (tìm file qua `ssd_search` của SmartDrive-OS, chỉ đọc) cũng là `auto`; mọi tên khác của cùng server ảo đó vẫn là `ask`. `liva-native-core/src/llm/tool_calling.rs#execute_call` từ chối công cụ không phải `auto`. **[OK]** cho nhánh từ khóa (`liva-native-core/src/agent/graph/intent.rs#route_intent`), là nhánh chạy mặc định. Nhánh để LLM tự chọn công cụ từ lược đồ (`liva-native-core/src/llm/tool_calling.rs#select_tool`) là **[MỘT PHẦN]**: tắt mặc định, bật bằng `LIVA_TOOL_CALLING=1` (`liva-native-core/src/llm/tool_calling.rs#enabled`); server MCP ngoài chỉ vào catalog qua `LIVA_TOOL_CALLING_SERVERS`.
+Cổng thật trên mọi lời gọi công cụ tới `mcp_tool_exec` là `ExecPolicy` (`auto` / `ask` / `block`) trong `liva-native-core/src/llm/tool_calling.rs#ExecPolicy::for_tool`: cấu hình người dùng thắng, rồi tới `LIVA_MCP_AUTOEXEC`, còn lại chỉ vài công cụ native trong `liva-native-core/src/llm/tool_calling.rs#NATIVE_AUTOEXEC` được tự chạy, mọi công cụ khác mặc định là `ask` (chỉ đề xuất). Ngoại lệ ngoài danh sách đó từ N29/N29b: `liva-native-core/src/smart_drive.rs#AUTO_TOOLS` gồm `find_file`, `drive_status` (chỉ đọc `ssd_search`/`ssd_status`/`ssd_audit`/`ssd_find_duplicates`) và `tidy_drive` (pha 1 chạy thử `dry_run=true`/`apply=false`) là `auto` trên lượt sạch (trên lượt mang dữ liệu không tin cậy của K231, mọi tool ngoài `LOCAL_READ_ONLY_TOOLS` fail-closed về `ask`); `tidy_drive_apply` (pha 2 chạy thật) và mọi tên khác của cùng server ảo đó luôn là `ask` (và đường thực thi từ chối gọi server kể cả khi ép `LIVA_MCP_AUTOEXEC=auto`). `liva-native-core/src/llm/tool_calling.rs#execute_call` từ chối công cụ không phải `auto`. **[OK]** cho nhánh từ khóa (`liva-native-core/src/agent/graph/intent.rs#route_intent`), là nhánh chạy mặc định. Nhánh để LLM tự chọn công cụ từ lược đồ (`liva-native-core/src/llm/tool_calling.rs#select_tool`) là **[MỘT PHẦN]**: tắt mặc định, bật bằng `LIVA_TOOL_CALLING=1` (`liva-native-core/src/llm/tool_calling.rs#enabled`); server MCP ngoài chỉ vào catalog qua `LIVA_TOOL_CALLING_SERVERS`.
 
 Trần độ dài kết quả công cụ (N26, `c367280e`): mọi nhánh đẩy kết quả vào hội thoại (`ap_dung_chinh_sach_tool` khi `ask`, `mcp_tool_exec`, `tool_exec` và nhánh nhà thông minh trong `liva-native-core/src/agent/graph/pipeline.rs`) cắt qua `liva-native-core/src/llm/prompt/chat_prompt.rs#cap_tool_result` còn tối đa `MAX_TOOL_RESULT_CHARS` = 1 500 ký tự, nối dấu `TOOL_RESULT_TRUNCATED_MARK`. Kết quả **cũ** (trước tin `user` cuối) chỉ bị rút xuống `TRIMMED_TOOL_RESULT_CHARS` = 300 ký tự đúng lúc `liva-native-core/src/agent/state.rs#trim_messages` cắt bậc, để giữa hai lần cắt đầu lịch sử đứng yên và tiền tố KV giữ được. Hai trần này do code chọn tay, chưa đo độ dài kết quả công cụ thật (chú thích ngay trên hằng số).
 
