@@ -536,6 +536,30 @@ pub async fn record_with(
     Ok(id)
 }
 
+/// Hằng số thay thế an toàn khi tiêu đề báo cáo mã hoá không thể giải mã (sai khoá / hỏng vỏ `v2:`).
+pub const LOCKED_REPORT_TITLE: &str = "[Báo cáo đã khoá]";
+
+/// Mã hoá tiêu đề báo cáo kiểu `v2:` (AES-256-GCM) trước khi lưu SQLite (`K244` / `R8-23`),
+/// tái sử dụng helper lưu trữ chuẩn của `#368`.
+pub(crate) fn encrypt_report_title(
+    crypto: &crate::crypto::EncryptionEngine,
+    scrubbed_title: &str,
+) -> Result<String, String> {
+    crate::commands::timer::encrypt_stored_field(crypto, scrubbed_title)
+        .map_err(|e| format!("Không mã hóa được tiêu đề báo cáo: {e}"))
+}
+
+/// Giải mã tiêu đề báo cáo theo chế độ song song + fail-closed (`K244` / `R8-23`):
+/// - Bản mã `v2:` hợp lệ → `Ok(plaintext)`.
+/// - Dòng bản rõ cũ trước `K244` → `Ok(stored)` (tương thích ngược).
+/// - Sai khoá / sửa ciphertext / vỏ `v2:` hỏng → `Err(reason)` (tuyệt đối không rò ciphertext).
+pub(crate) fn decrypt_report_title(
+    crypto: &crate::crypto::EncryptionEngine,
+    stored: &str,
+) -> Result<String, &'static str> {
+    crate::commands::timer::decrypt_stored_field(crypto, stored)
+}
+
 /// Future boxed cho kênh đẩy báo cáo (cho phép tiêm kênh gửi giả trong kiểm thử offline).
 pub type BoxedPushFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
@@ -557,7 +581,10 @@ pub async fn record_with_transport<F>(
 where
     F: FnOnce(PushTarget, String) -> BoxedPushFuture + Send + 'static,
 {
-    let title = truncate_title(title);
+    let raw_title = truncate_title(title);
+    let push_title = scrub_push_title(&raw_title);
+    let title_was_scrubbed = push_title != raw_title;
+    let title_cipher = encrypt_report_title(&state.crypto, &push_title)?;
     let body_cipher = if body.is_empty() {
         None
     } else {
@@ -569,7 +596,6 @@ where
         )
     };
     let (kind, source, level_str) = (kind.to_string(), source.to_string(), level.as_str());
-    let title_db = title.clone();
     let now = now_ms();
     let want_push = cfg.enabled && target.usable() && level != ReportLevel::Info;
     let limiter_for_db = limiter.clone();
@@ -584,7 +610,7 @@ where
                 now,
                 &kind,
                 level_str,
-                &title_db,
+                &title_cipher,
                 body_cipher.as_deref(),
                 &source,
             )
@@ -616,13 +642,12 @@ where
     crate::cup::announce::spawn_report_announce_if_eligible(
         Arc::clone(state),
         level,
-        scrub_push_title(&title),
+        push_title.clone(),
     );
 
     if push {
         let db = state.db.clone();
-        let push_title = scrub_push_title(&title);
-        if push_title != title {
+        if title_was_scrubbed {
             tracing::warn!(
                 "Đã che mẫu bí mật nghi ngờ trong tiêu đề báo cáo {id} trước khi đẩy ra Telegram"
             );

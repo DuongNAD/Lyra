@@ -533,3 +533,256 @@ fn sec_a2_01_va_02_log_warn_khi_gia_tri_la_va_che_token_khi_gui_loi() {
         "SEC-A2-02: log WARN lỗi đẩy phải chứa [REDACTED]: {captured}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn k244_title_trong_csdl_duoc_ma_hoa_v2_sau_scrub_va_doc_lai_dung() {
+    let s = state();
+    let plain_title = "Cảnh báo bộ nhớ cục bộ tiếng Việt";
+    let secret_token = "eyJSECRET_K244_BEARER_TOKEN";
+    let dirty_title = format!("Lỗi API Bearer {secret_token}");
+
+    let id1 = ghi(
+        &s,
+        "k244",
+        ReportLevel::Important,
+        plain_title,
+        "chi tiết 1",
+    )
+    .await;
+    let id2 = ghi(&s, "k244", ReportLevel::Urgent, &dirty_title, "chi tiết 2").await;
+
+    // 1. Kiểm tra thẳng trên SQLite: cả hai tiêu đề đều mang vỏ `v2:`, không lộ bản rõ hay token.
+    let raw_titles: Vec<(i64, String)> = {
+        let conn = s.db.writer.get().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT id, title FROM lyra_reports ORDER BY id ASC")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(raw_titles.len(), 2);
+    for (id, raw) in &raw_titles {
+        assert!(
+            raw.starts_with("v2:"),
+            "K244: cột title ở bản ghi {id} phải được mã hoá kiểu v2:, thực tế: {raw}"
+        );
+        assert!(
+            !raw.contains(plain_title) && !raw.contains(secret_token) && !raw.contains("Lỗi API"),
+            "K244: cột title trong SQLite tuyệt đối không được chứa bản rõ: {raw}"
+        );
+    }
+
+    // 2. Đọc lại qua reports:list phải giải mã đúng (và bản ghi có secret đã bị scrub trước mã hoá).
+    let rows = list(&s, json!({})).await;
+    assert_eq!(rows.len(), 2);
+    let r2 = rows
+        .iter()
+        .find(|r| r["id"] == id2)
+        .expect("có bản ghi id2");
+    let r1 = rows
+        .iter()
+        .find(|r| r["id"] == id1)
+        .expect("có bản ghi id1");
+    assert_eq!(r1["title"], plain_title);
+    assert_eq!(r1["locked"], false);
+    assert_eq!(r2["title"], "Lỗi API Bearer [REDACTED]");
+    assert_eq!(r2["locked"], false);
+
+    // 3. reports:export_daily_summary (dryRun) giải mã tiêu đề sạch, không rò v2: hay secret.
+    let preview = handle_command(
+        s.clone(),
+        "reports:export_daily_summary",
+        json!({ "dryRun": true }),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let md = preview["markdown"].as_str().unwrap();
+    assert!(
+        md.contains(plain_title),
+        "Markdown phải chứa tiêu đề đã giải mã: {md}"
+    );
+    assert!(
+        md.contains("Lỗi API Bearer [REDACTED]"),
+        "Markdown phải chứa tiêu đề đã scrub: {md}"
+    );
+    assert!(
+        !md.contains("v2:"),
+        "Markdown không được lộ bản mã v2:: {md}"
+    );
+    assert!(
+        !md.contains(secret_token),
+        "Markdown không được lộ token thô: {md}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn k244_doc_duoc_dong_title_ban_ro_cu_truoc_ma_hoa() {
+    let s = state();
+    let legacy_title = "10:30:00 Báo cáo bản rõ cũ trước K244";
+    let body_cipher = s.crypto.encrypt("nội dung cũ").unwrap();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    s.db.writer_actor
+        .execute(move |conn| {
+            liva_native_core::db::reports::insert(
+                conn,
+                now_ms,
+                "legacy",
+                "important",
+                legacy_title,
+                Some(&body_cipher),
+                "test_legacy",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap();
+
+    let rows = list(&s, json!({})).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["title"], legacy_title);
+    assert_eq!(rows[0]["body"], "nội dung cũ");
+    assert_eq!(rows[0]["locked"], false);
+
+    let preview = handle_command(
+        s.clone(),
+        "reports:export_daily_summary",
+        json!({ "dryRun": true }),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let md = preview["markdown"].as_str().unwrap();
+    assert!(
+        md.contains(legacy_title),
+        "export_daily_summary phải đọc được tiêu đề bản rõ cũ: {md}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn k244_title_sai_khoa_hoac_hong_v2_fail_closed_khong_lo_ciphertext() {
+    let s = state();
+    let other_crypto =
+        liva_native_core::crypto::EncryptionEngine::new("11111111111111111111111111111111");
+    let secret_title = "Tiêu đề mật chỉ khoá khác mở được";
+    let wrong_key_title = other_crypto.encrypt(secret_title).unwrap();
+    let wrong_key_body = other_crypto.encrypt("Nội dung mật").unwrap();
+    let tampered_title = "v2:tampered:not-valid-base64".to_string();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    let wrong_key_title_db = wrong_key_title.clone();
+    let tampered_title_db = tampered_title.clone();
+    s.db.writer_actor
+        .execute(move |conn| {
+            liva_native_core::db::reports::insert(
+                conn,
+                now_ms,
+                "secret",
+                "urgent",
+                &wrong_key_title_db,
+                Some(&wrong_key_body),
+                "test_wrong_key",
+            )
+            .map_err(|e| e.to_string())?;
+            liva_native_core::db::reports::insert(
+                conn,
+                now_ms + 1,
+                "secret",
+                "important",
+                &tampered_title_db,
+                None,
+                "test_tampered",
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // 1. reports:list phải fail-closed: locked=true, title là hằng an toàn, body=null, không lộ v2:.
+    let rows = list(&s, json!({})).await;
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(
+            row["locked"], true,
+            "bản ghi sai khoá/hỏng v2: phải báo locked=true"
+        );
+        assert_eq!(
+            row["title"],
+            liva_native_core::reports::LOCKED_REPORT_TITLE,
+            "tiêu đề sai khoá không được trả bản mã v2:"
+        );
+        assert!(
+            row["body"].is_null(),
+            "body của bản ghi bị khoá phải là null"
+        );
+        let serialized = row.to_string();
+        assert!(
+            !serialized.contains("v2:")
+                && !serialized.contains(&wrong_key_title)
+                && !serialized.contains(&tampered_title)
+                && !serialized.contains(secret_title),
+            "JSON trả về tuyệt đối không được rò ciphertext hoặc bản rõ: {serialized}"
+        );
+    }
+
+    // 2. reports:export_daily_summary (dryRun) cũng phải fail-closed, không ghi bản mã v2: ra Obsidian.
+    let preview = handle_command(
+        s.clone(),
+        "reports:export_daily_summary",
+        json!({ "dryRun": true }),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let md = preview["markdown"].as_str().unwrap();
+    assert!(md.contains(liva_native_core::reports::LOCKED_REPORT_TITLE));
+    assert!(
+        !md.contains("v2:"),
+        "export_daily_summary không được rò bản mã v2:: {md}"
+    );
+    assert!(!md.contains(secret_title));
+
+    // 3. proactive::tick_once gặp báo cáo urgent có title sai khoá phải bỏ qua (fail-closed),
+    //    không tạo lời nhắc chứa chuỗi ciphertext `v2:`.
+    let mut budget = liva_native_core::proactive::TickBudget::new(10, 10);
+    let gate = || liva_native_core::governor::LoadReading {
+        fullscreen: false,
+        cpu_percent: None,
+        cpu_threshold: 80,
+        gpu_percent: Some(5),
+        gpu_threshold: 80,
+        forced: false,
+    };
+    let refresh = || std::future::ready(());
+    let outcome = liva_native_core::proactive::tick_once(
+        &s,
+        &mut budget,
+        now_ms + 5_000,
+        &gate,
+        &refresh,
+        PushConfig::default(),
+        &PushTarget::default(),
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        liva_native_core::proactive::TickOutcome::Ran {
+            reminded: 0,
+            errors: 0,
+        },
+        "proactive phải bỏ qua báo cáo urgent có tiêu đề sai khoá, không tạo lời nhắc rò ciphertext"
+    );
+}
