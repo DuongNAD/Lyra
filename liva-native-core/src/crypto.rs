@@ -678,4 +678,13 @@ mod tests {
         assert_eq!(&cloned.legacy_key[..], &[0u8; 32]);
         assert!(cloned.passphrase.is_empty());
     }
+
+    #[test]
+    fn km5_cipher_aes256gcm_cai_zeroize_on_drop() {
+        // Khẳng định ở mức biên dịch: bật feature `zeroize` trên `aes-gcm` kích hoạt
+        // `aes/zeroize` + `ghash/zeroize`, làm `aes_gcm::aes::Aes256` (lịch khoá mở rộng
+        // AES-256 round keys bên trong `Aes256Gcm16`) cài `ZeroizeOnDrop` (KM5 / R8-23).
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<aes_gcm::aes::Aes256>();
+    }
 }

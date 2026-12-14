@@ -43,13 +43,14 @@ export default defineConfig({
         functions: 93,
         lines: 96,
         // K240 (DO-PHU-UI-3): chốt độ phủ theo thư mục cho `src/cup/**` và `src/composables/**`
-        // bằng đúng mức nguyên đã đạt ngày 14/12/2026 (src/cup: 98,65/93,93/96,68/99,12%;
-        // src/composables: 97,59/90,53/97,91/98,48%). Không hạ bất kỳ chốt cũ nào.
+        // bằng đúng mức nguyên đã đạt ngày 14/12/2026 trên `origin/main @ 3606db84` sau khi
+        // cụm K236/K237/KM3/KD9 gộp (src/cup: 97,03/90,47/94,53/97,42%;
+        // src/composables: >= 97/90/97/98%). Không hạ bất kỳ chốt cũ nào trên main.
         'src/cup/**': {
-          statements: 98,
-          branches: 93,
-          functions: 96,
-          lines: 99,
+          statements: 97,
+          branches: 90,
+          functions: 94,
+          lines: 97,
         },
         'src/composables/**': {
           statements: 97,

@@ -49,12 +49,12 @@ impl Viseme {
             'a' | 'ɑ' | 'æ' | 'ɐ' | 'ä' | 'ą' | 'ã' | 'ʌ' => Self::Aa,
             // Nguyên âm trước cao — môi dàn rộng (bổ sung `ᵻ` tiếng Anh yếu: indicates/boxes — gần cao không tròn môi, giữa `ɪ` và `ɨ`).
             'i' | 'ɪ' | 'y' | 'ɨ' | 'ᵻ' | 'j' => Self::Ee,
-            // Nguyên âm trước/giữa trung — dàn vừa (bổ sung `ɚ` tiếng Anh: better/server — schwa uốn lưỡi, tương đương `ə`).
-            'e' | 'ɛ' | 'ə' | 'ɚ' => Self::Ih,
+            // Nguyên âm trước/giữa trung và nguyên âm sau KHÔNG tròn môi tiếng Việt (`ư`/`ɯ`, `ơ`/`ɤ`) — dàn vừa, tuyệt đối không chu môi Ou.
+            'e' | 'ɛ' | 'ə' | 'ɚ' | 'ư' | 'ɯ' | 'ɤ' | 'ơ' => Self::Ih,
             // Nguyên âm sau trung/tròn mở.
             'o' | 'ɔ' | 'ø' => Self::Oh,
             // Nguyên âm sau cao tròn môi.
-            'u' | 'ʊ' | 'ư' | 'w' => Self::Ou,
+            'u' | 'ʊ' | 'w' => Self::Ou,
             // Âm môi phải khép miệng — chính là chỗ RMS không phân biệt được.
             'm' | 'b' | 'p' | 'f' | 'v' | 'ɱ' | 'ʋ' | 'β' => Self::Nil,
             // Mọi âm khác (xát, tắc, hơi, dấu cách, và `ɜ` đơn lẻ chưa rõ ngữ cảnh…) → miệng về trung tính.
@@ -84,9 +84,9 @@ pub(crate) struct VisemeCue {
 /// với sóng âm thực tế, triệt tiêu độ trôi tích lũy (>150ms) và bảo đảm SLA độ lệch <30ms.
 pub(crate) fn phoneme_duration_weight(ph: char) -> f64 {
     match ph {
-        // Nguyên âm mở/tròn/trung/cao — ngân vang dài nhất (gồm `ʌ`, `ɚ`, `ᵻ` tiếng Anh).
+        // Nguyên âm mở/tròn/trung/cao — ngân vang dài nhất (gồm `ʌ`, `ɚ`, `ᵻ` tiếng Anh và `ư`/`ɯ`, `ơ`/`ɤ` tiếng Việt).
         'a' | 'ɑ' | 'æ' | 'ɐ' | 'ä' | 'ą' | 'ã' | 'ʌ' | 'i' | 'ɪ' | 'y' | 'ɨ' | 'ᵻ' | 'e' | 'ɛ'
-        | 'ə' | 'ɚ' | 'o' | 'ɔ' | 'ø' | 'u' | 'ʊ' | 'ư' => 4.0,
+        | 'ə' | 'ɚ' | 'o' | 'ɔ' | 'ø' | 'u' | 'ʊ' | 'ư' | 'ɯ' | 'ɤ' | 'ơ' => 4.0,
 
         // Ký hiệu trường âm (length mark) & bán nguyên âm / lướt
         'ː' | 'w' | 'j' => 2.0,
@@ -111,8 +111,46 @@ pub(crate) fn phoneme_duration_weight(ph: char) -> f64 {
 fn is_vi_nucleus_before_tone3(ph: char) -> bool {
     matches!(
         ph,
-        'a' | 'e' | 'ɛ' | 'ə' | 'i' | 'ɪ' | 'o' | 'ɔ' | 'u' | 'y' | 'ː' | 'ˑ' | '-'
+        'a' | 'e'
+            | 'ɛ'
+            | 'ə'
+            | 'i'
+            | 'ɪ'
+            | 'o'
+            | 'ɔ'
+            | 'u'
+            | 'y'
+            | 'ư'
+            | 'ɯ'
+            | 'ɤ'
+            | 'ơ'
+            | 'ː'
+            | 'ˑ'
+            | '-'
     )
+}
+
+/// Sàn thời lượng khép môi tối thiểu cho âm môi `/m, b, p/` (K222 — đủ ~2 khung ở 30 FPS).
+const MIN_BILABIAL_CLOSURE_MS: u64 = 60;
+/// Sàn thời lượng khép môi cho âm cuối đồng cấu âm môi-ngạc mềm `-ong/-ông/-ung/-oc/-ôc/-uc` (`[ŋ͡m]/[k͡p]`).
+const MIN_LABIAL_VELAR_CODA_CLOSURE_MS: u64 = 55;
+/// Ngưỡng thời lượng mẩu âm thanh tối thiểu để áp sàn khép môi (tránh bóp méo câu kiểm thử cực ngắn).
+const MIN_DURATION_FOR_CLOSURE_FLOOR_MS: u64 = 120;
+/// Sàn thời lượng tối thiểu còn lại cho nguyên âm kề bên khi vay thời gian cho nhịp khép môi.
+const MIN_NEIGHBOR_VOWEL_MS: u64 = 40;
+/// Trọng số tối thiểu cho âm cuối ngạc mềm môi hoá `[ŋ͡m]/[k͡p]` sau nguyên âm tròn môi tiếng Việt.
+const LABIAL_VELAR_CODA_WEIGHT: f64 = 2.0;
+
+fn is_bilabial_closure_consonant(ph: char) -> bool {
+    matches!(ph, 'm' | 'b' | 'p' | 'ɱ' | 'β')
+}
+
+fn is_rounded_back_vowel(ph: char) -> bool {
+    matches!(ph, 'o' | 'ɔ' | 'u' | 'ʊ')
+}
+
+fn is_velar_coda_for_labialization(ph: char) -> bool {
+    matches!(ph, 'ŋ' | 'k' | 'c')
 }
 
 /// Phân biệt `ɜ` (`U+025C`) theo ngữ cảnh trong cùng một từ:
@@ -130,47 +168,82 @@ fn is_vowel_sustain_marker(ph: char) -> bool {
     matches!(ph, 'ː' | 'ˑ' | '1'..='7' | '-')
 }
 
-/// Phân giải chuỗi phoneme thành danh sách `(ký tự, viseme thực tế, trọng số thời lượng)`
+/// Phân giải chuỗi phoneme thành danh sách `(ký tự, viseme thực tế, trọng số thời lượng, sàn khép môi ms)`
 /// có xét ngữ cảnh trong phạm vi từng từ (reset qua khoảng trắng):
 /// 1. Dấu trường âm (`ː`, `ˑ`), dấu ngắn nguyên âm (`-`) và thanh điệu (`1..=7`, `ɜ` sắc)
 ///    kế thừa viseme của nguyên âm đang mở ngay trước đó (giữ nguyên tổng trọng số / `duration_ms`).
 /// 2. `ɜ` ở ngữ cảnh tiếng Anh (`/ɜː/` trong `bird`, `server`, `world`) ánh xạ sang
 ///    `Viseme::Ih` (nguyên âm trung tâm mở-vừa không tròn môi, giống `ə`/`ɚ`) với trọng số `4.0`.
-fn resolve_phoneme_timeline(phonemes: &str) -> Vec<(char, Viseme, f64)> {
+/// 3. K222: âm môi `/m, b, p, ɱ, β/` gắn sàn khép môi `60 ms`; âm cuối ngạc mềm `/ŋ, k, c/`
+///    đứng ngay sau nguyên âm tròn môi `/o, ɔ, u, ʊ/` trong cùng âm tiết tiếng Việt (`-ong, -ông, -ung,
+///    -oc, -ôc, -uc`) kích hoạt đồng cấu âm môi-ngạc mềm `[ŋ͡m]/[k͡p]` với sàn khép môi `55 ms`.
+fn resolve_phoneme_segments(phonemes: &str) -> Vec<(char, Viseme, f64, u64)> {
     let mut resolved = Vec::new();
     for word in phonemes.split_whitespace() {
         let chars: Vec<char> = word.chars().collect();
         let mut active_vowel: Option<Viseme> = None;
+        let mut last_vowel_rounded = false;
 
         for (idx, &ph) in chars.iter().enumerate() {
             let prev = idx.checked_sub(1).map(|j| chars[j]);
             let next = chars.get(idx + 1).copied();
 
-            let (viseme, weight) = if ph == 'ɜ' {
+            let (viseme, weight, min_closure_ms) = if ph == 'ɜ' {
                 if is_vietnamese_tone3_marker(prev, next) {
                     // Thanh sắc tiếng Việt: kéo dài nguyên âm ngay trước, không đổi sang Ih hay Nil.
-                    (active_vowel.unwrap_or(Viseme::Nil), 1.0)
+                    (active_vowel.unwrap_or(Viseme::Nil), 1.0, 0)
                 } else {
                     // Nguyên âm tiếng Anh `/ɜː/`: trung tâm mở-vừa không tròn môi → Ih, trọng số nguyên âm.
                     active_vowel = Some(Viseme::Ih);
-                    (Viseme::Ih, 4.0)
+                    last_vowel_rounded = false;
+                    (Viseme::Ih, 4.0, 0)
                 }
-            } else if is_vowel_sustain_marker(ph) {
-                // Dấu trường âm / thanh điệu kéo dài nguyên âm đang mở (nếu có) thay vì đóng miệng.
+            } else if is_vowel_sustain_marker(ph) || ph == '\u{0361}' {
+                // Dấu trường âm / thanh điệu / dấu nối đồng cấu âm (U+0361) giữ nguyên trạng thái nguyên âm đang mở.
                 (
                     active_vowel.unwrap_or(Viseme::Nil),
                     phoneme_duration_weight(ph),
+                    0,
+                )
+            } else if last_vowel_rounded && is_velar_coda_for_labialization(ph) {
+                // K222: Đồng cấu âm môi-ngạc mềm tiếng Việt (-ong/-ông/-ung/-oc/-ôc/-uc -> [ŋ͡m]/[k͡p]):
+                // ép mốc khép môi cuối vần với trọng số và sàn khép tối thiểu 55 ms.
+                active_vowel = None;
+                last_vowel_rounded = false;
+                (
+                    Viseme::Nil,
+                    phoneme_duration_weight(ph).max(LABIAL_VELAR_CODA_WEIGHT),
+                    MIN_LABIAL_VELAR_CODA_CLOSURE_MS,
                 )
             } else {
                 let v = Viseme::from_phoneme(ph);
-                active_vowel = if v != Viseme::Nil { Some(v) } else { None };
-                (v, phoneme_duration_weight(ph))
+                if v != Viseme::Nil {
+                    active_vowel = Some(v);
+                    last_vowel_rounded = is_rounded_back_vowel(ph);
+                } else {
+                    active_vowel = None;
+                    last_vowel_rounded = false;
+                }
+                let floor_ms = if is_bilabial_closure_consonant(ph) {
+                    MIN_BILABIAL_CLOSURE_MS
+                } else {
+                    0
+                };
+                (v, phoneme_duration_weight(ph), floor_ms)
             };
 
-            resolved.push((ph, viseme, weight));
+            resolved.push((ph, viseme, weight, min_closure_ms));
         }
     }
     resolved
+}
+
+#[cfg(test)]
+fn resolve_phoneme_timeline(phonemes: &str) -> Vec<(char, Viseme, f64)> {
+    resolve_phoneme_segments(phonemes)
+        .into_iter()
+        .map(|(ch, v, w, _)| (ch, v, w))
+        .collect()
 }
 
 /// Dựng timeline từ chuỗi phoneme của một mẩu audio sử dụng mô hình trọng số âm vị (F6).
@@ -181,30 +254,34 @@ fn resolve_phoneme_timeline(phonemes: &str) -> Vec<(char, Viseme, f64)> {
 /// tổng thời lượng câu. Dấu trường âm (`ː`) và ký hiệu thanh điệu (`1..=7`, `ɜ` sắc)
 /// được gộp vào nguyên âm đứng trước để không sinh khung `nil` cắt ngang nguyên âm dài.
 ///
+/// K222: giữ sàn khép môi tối thiểu `60 ms` cho `/m, b, p/` và `55 ms` cho âm cuối
+/// môi hoá `-ong/-ông/-ung/-oc/-ôc/-uc` (khi mẩu đủ dài `>= 120 ms` và vẫn giữ nguyên
+/// bất biến `t_ms` tăng ngặt cũng như sai lệch âm học `< 30 ms`).
+///
 /// Kết quả luôn bắt đầu ở t=0, tăng ngặt `t_ms`, và các ký tự liên tiếp cùng viseme
 /// được gộp lại (giữ mốc sớm nhất).
 pub(crate) fn build_viseme_timeline(phonemes: &str, duration_ms: u64) -> Vec<VisemeCue> {
     if duration_ms == 0 {
         return Vec::new();
     }
-    let resolved = resolve_phoneme_timeline(phonemes);
+    let resolved = resolve_phoneme_segments(phonemes);
     if resolved.is_empty() {
         return Vec::new();
     }
 
-    let total_weight: f64 = resolved.iter().map(|&(_, _, w)| w).sum();
+    let total_weight: f64 = resolved.iter().map(|&(_, _, w, _)| w).sum();
     if total_weight <= 0.0 {
         return Vec::new();
     }
 
-    let mut cues: Vec<VisemeCue> = Vec::new();
+    let mut cues: Vec<(VisemeCue, u64)> = Vec::new();
     let mut elapsed_weight = 0.0;
 
-    for &(_, viseme, weight) in &resolved {
+    for &(_, viseme, weight, min_closure_ms) in &resolved {
         let raw_t_ms = (elapsed_weight / total_weight * duration_ms as f64).round() as u64;
         let t_ms = raw_t_ms.min(duration_ms);
 
-        if let Some(last) = cues.last_mut() {
+        if let Some((last, last_floor)) = cues.last_mut() {
             if last.viseme != viseme {
                 // Bảo đảm t_ms tăng ngặt so với cue trước để thoả mãn wire protocol
                 let strictly_increasing_t_ms = if t_ms <= last.t_ms {
@@ -212,20 +289,101 @@ pub(crate) fn build_viseme_timeline(phonemes: &str, duration_ms: u64) -> Vec<Vis
                 } else {
                     t_ms
                 };
-                cues.push(VisemeCue {
-                    viseme,
-                    t_ms: strictly_increasing_t_ms,
-                });
+                cues.push((
+                    VisemeCue {
+                        viseme,
+                        t_ms: strictly_increasing_t_ms,
+                    },
+                    min_closure_ms,
+                ));
+            } else if min_closure_ms > *last_floor {
+                *last_floor = min_closure_ms;
             }
         } else {
             // Cue đầu tiên luôn bắt đầu tại t=0
-            cues.push(VisemeCue { viseme, t_ms: 0 });
+            cues.push((VisemeCue { viseme, t_ms: 0 }, min_closure_ms));
         }
 
         elapsed_weight += weight;
     }
 
-    cues
+    // K222: Bảo đảm sàn thời lượng khép môi (>= 60 ms cho /m, b, p/, >= 55 ms cho vần môi hoá -ong/-ung/-oc/-uc)
+    // bằng cách mở rộng đối xứng cục bộ từ 2 biên (không cộng dồn trôi thời gian cho các cue kế tiếp).
+    if duration_ms >= MIN_DURATION_FOR_CLOSURE_FLOOR_MS {
+        let len = cues.len();
+        for i in 0..len {
+            let (cue, min_floor) = cues[i];
+            if cue.viseme != Viseme::Nil || min_floor == 0 {
+                continue;
+            }
+            let next_t = if i + 1 < len {
+                cues[i + 1].0.t_ms
+            } else {
+                duration_ms
+            };
+            let current_span = next_t.saturating_sub(cue.t_ms);
+            if current_span >= min_floor {
+                continue;
+            }
+            let mut deficit = min_floor - current_span;
+
+            // 1. Nếu là cue cuối cùng (ví dụ vần cuối "-ong/-ung/-oc/-uc"): dịch mốc bắt đầu sớm hơn
+            //    để đuôi khép môi đủ min_floor mà vẫn chừa ít nhất MIN_NEIGHBOR_VOWEL_MS cho nguyên âm trước.
+            if i + 1 == len {
+                if i > 0 {
+                    let prev_t = cues[i - 1].0.t_ms;
+                    let earliest_allowed = prev_t.saturating_add(MIN_NEIGHBOR_VOWEL_MS);
+                    let target_t = duration_ms.saturating_sub(min_floor);
+                    let new_t = target_t.max(earliest_allowed).min(cue.t_ms);
+                    if new_t > prev_t {
+                        cues[i].0.t_ms = new_t;
+                    }
+                }
+                continue;
+            }
+
+            // 2. Cue khép môi nằm giữa câu: vay đối xứng nửa đầu từ cue trước và nửa sau từ cue kế tiếp
+            //    (giới hạn dịch mỗi biên <= 24 ms để luôn nằm gọn trong SLA < 30 ms).
+            let max_edge_shift = 24u64;
+            if i > 0 {
+                let prev_t = cues[i - 1].0.t_ms;
+                let prev_avail = cue
+                    .t_ms
+                    .saturating_sub(prev_t.saturating_add(MIN_NEIGHBOR_VOWEL_MS));
+                let borrow_left = (deficit.div_ceil(2)).min(prev_avail).min(max_edge_shift);
+                if borrow_left > 0 {
+                    cues[i].0.t_ms -= borrow_left;
+                    deficit = deficit.saturating_sub(borrow_left);
+                }
+            }
+            if deficit > 0 {
+                let next_next_t = if i + 2 < len {
+                    cues[i + 2].0.t_ms
+                } else {
+                    duration_ms
+                };
+                let next_avail = next_next_t
+                    .saturating_sub(cues[i + 1].0.t_ms.saturating_add(MIN_NEIGHBOR_VOWEL_MS));
+                let borrow_right = deficit.min(next_avail).min(max_edge_shift);
+                if borrow_right > 0 {
+                    cues[i + 1].0.t_ms += borrow_right;
+                    deficit = deficit.saturating_sub(borrow_right);
+                }
+            }
+            // Nếu vẫn thiếu nhỏ (như cue ở t=0), nới thêm phần còn lại vào biên đối diện nếu còn dư
+            if deficit > 0 && i > 0 {
+                let prev_t = cues[i - 1].0.t_ms;
+                let prev_avail = cues[i]
+                    .0
+                    .t_ms
+                    .saturating_sub(prev_t.saturating_add(MIN_NEIGHBOR_VOWEL_MS));
+                let extra_left = deficit.min(prev_avail).min(max_edge_shift);
+                cues[i].0.t_ms -= extra_left;
+            }
+        }
+    }
+
+    cues.into_iter().map(|(c, _)| c).collect()
 }
 
 /// Công tắc VC-8: chỉ khi `LIVA_LIPSYNC=phoneme` mới phát timeline viseme kèm
@@ -702,5 +860,113 @@ mod tests {
         let weird = build_viseme_timeline("🤖a🎉o🔥", 500);
         assert!(!weird.is_empty());
         assert_eq!(weird[0].t_ms, 0);
+    }
+
+    #[test]
+    fn k222_loi1_am_moi_mbp_giu_san_thoi_luong_khep_toi_thieu_60ms() {
+        // Câu có âm môi /m, b, p/ tốc độ nói thật ("a b a p a", 500 ms):
+        // Trên main cũ, /b/ và /p/ trọng số 1.0 chỉ còn ~36 ms -> lọt khe khung hình 30 FPS trên Pi.
+        // Sau K222, mỗi nhịp khép môi /m, b, p/ phải đạt sàn tối thiểu 60 ms.
+        let cues = build_viseme_timeline("a b a p a", 500);
+        let nil_spans: Vec<u64> = cues
+            .windows(2)
+            .filter(|w| w[0].viseme == Viseme::Nil)
+            .map(|w| w[1].t_ms - w[0].t_ms)
+            .collect();
+        assert_eq!(
+            nil_spans.len(),
+            2,
+            "Phải có đúng 2 nhịp khép môi cho /b/ và /p/, cues={cues:?}"
+        );
+        for (idx, span) in nil_spans.iter().enumerate() {
+            assert!(
+                *span >= 60,
+                "Nhịp khép môi #{idx} (/b/ hoặc /p/) chỉ dài {span} ms (< 60 ms sàn K222), cues={cues:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn k222_loi3_nguyen_am_khong_tron_moi_u_moc_va_o_moc_sang_ih() {
+        // Tiếng Việt: ⟨ư⟩ (/ɯ/) và ⟨ơ⟩ (/ɤ/) là nguyên âm sau KHÔNG tròn môi -> phải ánh xạ sang Ih,
+        // tuyệt đối không chu môi Ou và không đóng miệng Nil; giữ trọng số nguyên âm 4.0 và giữ mở qua thanh sắc ɜ.
+        assert_eq!(Viseme::from_phoneme('ư'), Viseme::Ih);
+        assert_eq!(Viseme::from_phoneme('ɯ'), Viseme::Ih);
+        assert_eq!(Viseme::from_phoneme('ɤ'), Viseme::Ih);
+        assert_eq!(Viseme::from_phoneme('ơ'), Viseme::Ih);
+        assert_eq!(phoneme_duration_weight('ɯ'), 4.0);
+        assert_eq!(phoneme_duration_weight('ɤ'), 4.0);
+        assert_eq!(phoneme_duration_weight('ơ'), 4.0);
+
+        // "phở ừ" (fɤ4 ɯ2): cả hai nguyên âm phải mở Ih, không rơi về Nil hay Ou
+        let pho_u: Vec<Viseme> = build_viseme_timeline("fɤ4 ɯ2", 600)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert!(
+            pho_u.contains(&Viseme::Ih) && !pho_u.contains(&Viseme::Ou),
+            "phở ừ phải mở Ih không chu môi Ou, thực tế={pho_u:?}"
+        );
+
+        // Thanh sắc ɜ đứng ngay sau ɯ / ɤ ("tứ" tɯɜ, "lớn" lɤɜn) phải giữ nguyên Ih, không chèn Nil giữa chừng
+        let tu_sac: Vec<Viseme> = build_viseme_timeline("tɯɜ", 400)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(tu_sac, vec![Viseme::Nil, Viseme::Ih]);
+    }
+
+    #[test]
+    fn k222_loi4_dong_cau_am_khep_moi_van_ong_ung_oc_uc() {
+        // Tiếng Việt: vần -ong/-ông/-ung/-oc/-ôc/-uc có đồng cấu âm môi-ngạc mềm [ŋ͡m]/[k͡p]
+        // phải có mốc khép môi (Nil) tối thiểu 55 ms ở cuối âm tiết (kể cả âm tiết cuối câu).
+        for (word, ipa, dur) in [
+            ("ông", "ˈoŋ", 240u64),
+            ("ong", "ˈɔŋ", 240u64),
+            ("ung", "ˈuŋ", 240u64),
+            ("ốc", "ˈok", 240u64),
+            ("óc", "ˈɔk", 240u64),
+            ("úc", "ˈuk", 240u64),
+        ] {
+            let cues = build_viseme_timeline(ipa, dur);
+            let last = cues.last().expect("cues không rỗng");
+            assert_eq!(
+                last.viseme,
+                Viseme::Nil,
+                "Vần môi hoá '{word}' ({ipa}) phải kết thúc bằng mốc khép môi Nil, cues={cues:?}"
+            );
+            let tail_ms = dur.saturating_sub(last.t_ms);
+            assert!(
+                tail_ms >= 55,
+                "Vần môi hoá '{word}' ({ipa}) có cửa sổ khép môi cuối chỉ {tail_ms} ms (< 55 ms), cues={cues:?}"
+            );
+        }
+
+        // Trong cả cụm "ông ung" (480 ms): cả 2 âm tiết đều phải có nhịp khép môi >= 55 ms.
+        let ong_ung = build_viseme_timeline("oŋ uŋ", 480);
+        assert!(
+            ong_ung.len() >= 4
+                && ong_ung[0].viseme == Viseme::Oh
+                && ong_ung[1].viseme == Viseme::Nil
+                && ong_ung[2].viseme == Viseme::Ou
+                && ong_ung[3].viseme == Viseme::Nil,
+            "oŋ uŋ phải có trình tự Oh -> Nil -> Ou -> Nil, thực tế={ong_ung:?}"
+        );
+        let mid_closure = ong_ung[2].t_ms - ong_ung[1].t_ms;
+        let end_closure = 480u64.saturating_sub(ong_ung[3].t_ms);
+        assert!(
+            mid_closure >= 55 && end_closure >= 55,
+            "Nhịp khép môi giữa/cuối của 'ông ung' quá ngắn: mid={mid_closure}ms, end={end_closure}ms, cues={ong_ung:?}"
+        );
+
+        // Kiểm tra phân biệt với vần không tròn môi "ác" (`ˈak`, 240 ms): không ép đồng cấu âm môi hoá.
+        let ac = build_viseme_timeline("ˈak", 240);
+        let ok = build_viseme_timeline("ˈok", 240);
+        let ac_tail = 240u64.saturating_sub(ac.last().unwrap().t_ms);
+        let ok_tail = 240u64.saturating_sub(ok.last().unwrap().t_ms);
+        assert!(
+            ok_tail > ac_tail,
+            "Vần môi hoá 'ốc' ({ok_tail}ms) phải giữ khép môi rõ hơn 'ác' không tròn môi ({ac_tail}ms)"
+        );
     }
 }
