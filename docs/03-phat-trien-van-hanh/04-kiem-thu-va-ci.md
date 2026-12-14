@@ -1,6 +1,6 @@
 ---
 title: "Kiểm thử tự động và CI"
-updated: 2026-12-14
+updated: 2026-12-15
 commit: 793ea473
 status: living
 covers:
@@ -125,29 +125,45 @@ node scripts/avatar-standard-sheet.mjs \
 - **Đầu ra:** `<prefix>_sheet.png` (1 tờ ảnh gồm 4 góc chuẩn `0° / 35° / 90° / cận mặt` dưới đèn `#327`, chuỗi chớp mắt `0→50→100→0%`, chuỗi khẩu hình nói `sil / aa / oh / ee`, 3 biểu cảm `happy / sad / surprised` và thẻ tóm tắt số đo) cùng `<prefix>_metrics.json` (FPS PC từ `cup.html?mock=1&fps=1&profile=pc`, số tam giác/đỉnh/mesh, VRAM ước tính `geometry + texture RGBA8/mipmap`, danh sách biểu cảm sẵn có).
 - **Quy tắc kho:** tệp `.vrm` truyền qua `--model` nằm ngoài repo (ví dụ trên Hub hoặc thư mục cục bộ) — tuyệt đối không commit `.vrm` vào Git. Nếu chỉ cần chụp hình học/biểu cảm mà chưa dựng `liva-ui/dist`, truyền thêm `--skip-fps`. Kiểm thử đơn vị phần tham số và phần ghép chạy bằng `npm run test:avatar-sheet`.
 
-## 3. Workflow `test.yml` — 4 job
+## 3. Workflow `test.yml` — 12 job (11 job song song + cổng `ci required`)
 
-Kích hoạt khi push hoặc mở PR vào `main` (file còn liệt kê `master`, nhánh này không tồn tại) (`.github/workflows/test.yml:3-7`). Khối `concurrency` ở đầu workflow (`.github/workflows/test.yml:9-11`) tự huỷ lượt chạy cũ của cùng một PR khi có commit mới (`cancel-in-progress` chỉ bật cho sự kiện `pull_request`; trên `main` đặt `false` để không huỷ lượt đang chạy, còn lượt đang chờ có thể bị lượt mới hơn thay theo ngữ nghĩa `concurrency` của GitHub). Ba job đầu chạy song song trên `ubuntu-latest`; job Windows chỉ chạy khi cả ba xanh (`.github/workflows/test.yml:181`).
+Kích hoạt khi push hoặc mở PR vào `main` (file còn liệt kê `master`, nhánh này không tồn tại) (`.github/workflows/test.yml:3-7`). Khối `concurrency` ở đầu workflow (`.github/workflows/test.yml:9-11`) tự huỷ lượt chạy cũ của cùng một PR khi có commit mới (`cancel-in-progress` chỉ bật cho sự kiện `pull_request`; trên `main` đặt `false` để không huỷ lượt đang chạy, còn lượt đang chờ có thể bị lượt mới hơn thay theo ngữ nghĩa `concurrency` của GitHub). Từ K254, toàn bộ **11 job kiểm tra** (10 job `ubuntu-latest` và 1 job `windows-latest`) đều **chạy song song ngay từ đầu** (bỏ `needs` khỏi `native-core-and-tauri` để một lỗi UI/docs không làm bỏ qua kiểm lõi Rust/CUA/Tauri trên Windows), và cùng đổ vào job tổng **`ci-required`** (`name: ci required`, `if: always()`, đỏ nếu bất kỳ job nào không `success`, `.github/workflows/test.yml:394-426`).
 
 ```
-lint-and-docs (ubuntu) ─┐
-web-and-ui    (ubuntu) ─┼──► native-core-and-tauri (windows)
-rust-check    (ubuntu) ─┘
+docs-gates            (ubuntu)  ──┐
+npm-lint-and-scripts  (ubuntu)  ──┤
+rust-fmt              (ubuntu)  ──┤
+ui-typecheck          (ubuntu)  ──┤
+ui-tests              (ubuntu)  ──┤
+web-build             (ubuntu)  ──┼──► ci-required ("ci required", ubuntu, if: always())
+knowledge-vault       (ubuntu)  ──┤
+rust-deny             (ubuntu)  ──┤
+rust-workspace-check  (ubuntu)  ──┤
+rust-clippy           (ubuntu)  ──┤
+native-core-and-tauri (windows) ──┘
 ```
 
-| Job | Các bước theo thứ tự | Nguồn |
-|---|---|---|
-| `lint-and-docs` | checkout đủ lịch sử → cài Rust theo bản ghim → kiểm `rustc --version` khớp `rust-toolchain.toml` → `docs-check --strict-stale=docs/01-kien-truc,docs/02-thanh-phan` → `docs-citations --max-unchecked=207` → `npm ci` → `npm run devkit:lint` (gồm actionlint) → `npm audit --audit-level=high` → `cargo fmt --all -- --check` → `npm run test:voice-turn` → `npm run test:conflict-markers` → `node --test scripts/eval/graders.test.mjs` → `npm run check:installer` → `npm run test:installer` → ESLint trong `liva-ui` | `.github/workflows/test.yml:14-74` |
-| `web-and-ui` | `npm ci` → `vue-tsc --noEmit -p tsconfig.app.json` → `npm run test:coverage -w liva-ui` → build `liva-ui`, `liva-desktop`, `liva-mobile-client` → `check-ui-dist` → typecheck và test `obsidian-llm-wiki` | `.github/workflows/test.yml:76-113` |
-| `rust-check` | cài thư viện hệ thống Linux bằng `apt-get` (GTK/WebKitGTK cho Tauri, ALSA, PipeWire/libspa, gbm/drm/wayland/dbus cho `xcap`, clang) → cài `cargo-deny` → `cargo deny check …` → `cargo check --workspace -j 2` → `cargo clippy --all-targets -- -D warnings` trong `liva-native-core` → `cargo check --all-targets --features experimental` → Clippy & `cargo test --test cup_audio_route` với `--features test-voice-hooks` → `cargo test -p liva-core-types -p liva-storage -p liva-llm -p liva-tools` | `.github/workflows/test.yml:129-198` |
-| `native-core-and-tauri` | `LIBCLANG_PATH`, sccache, `choco install llvm` → `npm ci --ignore-scripts` → build `liva-ui` → `check-ui-dist` → `cargo test -p liva-native-core` → `cargo test -p liva-cua` (bước "Run CUA Tests", đã xanh trên PR thật — xem §5) → `cargo test -p liva-desktop` → `cargo check -p liva-desktop` → `cargo build --bin liva-native-core` → `node scripts/e2e-gateway-ci.mjs` | `.github/workflows/test.yml:179-248` |
+| Job | Runner | Các bước chính theo thứ tự | Nguồn |
+|---|---|---|---|
+| `docs-gates` | `ubuntu-latest` | checkout đủ lịch sử (`fetch-depth: 0`) → `docs-check --strict-stale=docs/01-kien-truc,docs/02-thanh-phan` → `docs-citations --max-unchecked=207` → `npm run test:conflict-markers` | `.github/workflows/test.yml:14-37` |
+| `npm-lint-and-scripts` | `ubuntu-latest` | `npm ci` → cache `actionlint 1.7.12` → `npm run devkit:lint` (gồm actionlint) → `npm audit --audit-level=high` → `npm run test:voice-turn` → `node --test scripts/eval/graders.test.mjs` → `npm run check:installer` → `npm run test:installer` → ESLint trong `liva-ui` | `.github/workflows/test.yml:39-83` |
+| `rust-fmt` | `ubuntu-latest` | cài Rust theo bản ghim (`1.100.1`, `rustfmt`) → kiểm `rustc --version` khớp `rust-toolchain.toml` → `cargo fmt --all -- --check` | `.github/workflows/test.yml:85-107` |
+| `ui-typecheck` | `ubuntu-latest` | `npm ci` → `npx vue-tsc --noEmit -p tsconfig.app.json` trong `liva-ui` | `.github/workflows/test.yml:109-127` |
+| `ui-tests` | `ubuntu-latest` | `npm ci` → `npm run test:coverage -w liva-ui` | `.github/workflows/test.yml:129-146` |
+| `web-build` | `ubuntu-latest` | `npm ci` → build `liva-ui`, `liva-desktop`, `liva-mobile-client` → `check-ui-dist.test.mjs` & `check-ui-dist.mjs` → `avatar-qa.test.mjs` & `npm run avatar:qa -- --advisory --out-dir liva-ui/coverage/avatar-qa` | `.github/workflows/test.yml:148-178` |
+| `knowledge-vault` | `ubuntu-latest` | `npm ci` → `typecheck` và `test` `-w obsidian-llm-wiki` | `.github/workflows/test.yml:180-199` |
+| `rust-deny` | `ubuntu-latest` | cài Rust ghim `1.100.1` → cache Cargo → cài `cargo-deny` → `cargo deny check -W unmaintained -W unsound advisories licenses sources` | `.github/workflows/test.yml:201-226` |
+| `rust-workspace-check` | `ubuntu-latest` | cài thư viện hệ thống Linux bằng `apt-get` (GTK/WebKitGTK cho Tauri, ALSA, PipeWire/libspa, gbm/drm/wayland/dbus cho `xcap`, clang) → Rust `1.100.1` → `cargo check --workspace -j 2` → `cargo check --all-targets --features experimental` trong `liva-native-core` → `cargo test -p liva-core-types -p liva-storage -p liva-llm -p liva-tools -j 2 -- --test-threads 2` | `.github/workflows/test.yml:228-278` |
+| `rust-clippy` | `ubuntu-latest` | cài thư viện hệ thống Linux bằng `apt-get` → Rust `1.100.1` (`clippy`) → `cargo clippy --all-targets -- -D warnings` trong `liva-native-core` → Clippy & `cargo test --test cup_audio_route` với `--features test-voice-hooks` | `.github/workflows/test.yml:280-321` |
+| `native-core-and-tauri` | `windows-latest` | (chạy song song, không `needs`) `LIBCLANG_PATH`, sccache, `choco install llvm` → `npm ci --ignore-scripts` → build `liva-ui` → `check-ui-dist` → `cargo test -p liva-native-core` → `cargo test -p liva-cua` (bước "Run CUA Tests") → `cargo test -p liva-desktop` → `cargo check -p liva-desktop` → `cargo build --bin liva-native-core` → `node scripts/e2e-gateway-ci.mjs` | `.github/workflows/test.yml:323-392` |
+| `ci-required` (`ci required`) | `ubuntu-latest` | `if: always()`, `needs` toàn bộ 11 job trên → kiểm tra mọi `needs.<job>.result == 'success'`, thoát mã `1` nếu có bất kỳ job nào không `success` | `.github/workflows/test.yml:394-426` |
 
-Bước `npm run test:voice-turn` được thêm vào `lint-and-docs` ở commit `2772cf35` (`.github/workflows/test.yml:60-61`); nó chạy `node --test scripts/voice-turn-latency.test.mjs`. Từ K83 (`QD-CI-INSTALLER-0712`), hai bước `npm run check:installer` và `npm run test:installer` được thêm vào `lint-and-docs` (`.github/workflows/test.yml:66-70`) ngay trên CI của mọi PR để chặn sớm lỗi cấu hình bộ cài và vi phạm CSP trong `liva-ui/public/setup.html` thay vì để lọt tới lịch chạy `release.yml` (vẫn giữ nguyên hai bước này trong `release.yml`).
+Bước `npm run test:voice-turn` được thêm từ commit `2772cf35` (nay nằm ở `npm-lint-and-scripts`, `.github/workflows/test.yml:67-68`); nó chạy `node --test scripts/voice-turn-latency.test.mjs`. Từ K83 (`QD-CI-INSTALLER-0712`), hai bước `npm run check:installer` và `npm run test:installer` nằm ngay trên CI PR (nay ở `npm-lint-and-scripts`, `.github/workflows/test.yml:75-79`) để chặn sớm lỗi cấu hình bộ cài và vi phạm CSP trong `liva-ui/public/setup.html` thay vì để lọt tới lịch chạy `release.yml` (vẫn giữ nguyên hai bước này trong `release.yml`).
 
 Phạm vi mà CI **không** phủ:
 
-- Từ K102, test của `liva-core-types`, `liva-storage`, `liva-llm`, `liva-tools` chạy ở bước cuối của `rust-check` (`.github/workflows/test.yml:196-198`). Các crate khác của workspace không có bước test riêng trong `test.yml` ngoài những bước đã liệt kê ở bảng trên (Body Link có workflow riêng `body-link.yml`); `cargo check --workspace` không biên dịch mã test.
-- **Bản Rust được ghim** ở `rust-toolchain.toml` (K102): `1.100.1`, bản mà run xanh 48059528761 trên `main` `c5cc194f` in ra. Ba bước "Setup Rust Toolchain" trong `test.yml` dùng `dtolnay/rust-toolchain@1.100.1`; bước kiểm ở `lint-and-docs` đỏ nếu hai chỗ lệch nhau. `release.yml`, `body-link.yml` và `e2e-live-models.yml` vẫn cài `stable` nhưng lệnh `cargo` trong repo theo file ghim (rustup ưu tiên file ghim hơn `rustup default`). Máy dev chưa có `1.100.1` sẽ được rustup tự tải ở lần chạy `cargo` đầu tiên (cần mạng tới `static.rust-lang.org`). Nâng bản: sửa `channel` và ba dòng `uses:` trong cùng một PR.
+- Từ K102, test của `liva-core-types`, `liva-storage`, `liva-llm`, `liva-tools` chạy ở bước cuối của `rust-workspace-check` (`.github/workflows/test.yml:277-278`). Các crate khác của workspace không có bước test riêng trong `test.yml` ngoài những bước đã liệt kê ở bảng trên (Body Link có workflow riêng `body-link.yml`); `cargo check --workspace` không biên dịch mã test.
+- **Bản Rust được ghim** ở `rust-toolchain.toml` (K102): `1.100.1`, bản mà run xanh 48059528761 trên `main` `c5cc194f` in ra. Năm bước "Setup Rust Toolchain" trong `test.yml` (`rust-fmt`, `rust-deny`, `rust-workspace-check`, `rust-clippy`, `native-core-and-tauri`) đều dùng `dtolnay/rust-toolchain@1.100.1`; bước kiểm ở `rust-fmt` đỏ nếu hai chỗ lệch nhau. `release.yml`, `body-link.yml` và `e2e-live-models.yml` vẫn cài `stable` nhưng lệnh `cargo` trong repo theo file ghim (rustup ưu tiên file ghim hơn `rustup default`). Máy dev chưa có `1.100.1` sẽ được rustup tự tải ở lần chạy `cargo` đầu tiên (cần mạng tới `static.rust-lang.org`). Nâng bản: sửa `channel` và cả năm dòng `uses:` trong cùng một PR.
 - Job Windows không có model weights, không cài `espeak-ng`, và checkout không có dữ liệu bị `.gitignore` loại (mục 6).
 
 ## 4. Workflow `release.yml`

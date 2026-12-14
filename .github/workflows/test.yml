@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  lint-and-docs:
-    name: Lint & Documentation
+  docs-gates:
+    name: Docs Gates
     runs-on: ubuntu-latest
     steps:
     - name: Checkout Code
@@ -26,27 +26,28 @@ jobs:
       uses: actions/setup-node@v4
       with:
         node-version: '22'
-        cache: 'npm'
-
-    - name: Setup Rust Toolchain
-      # Cùng bản với rust-toolchain.toml (K102). Nâng bản thì sửa cả hai chỗ.
-      uses: dtolnay/rust-toolchain@1.100.1
-      with:
-        components: rustfmt
-
-    - name: Check rustc matches rust-toolchain.toml
-      shell: bash
-      run: |
-        want="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
-        got="$(rustc --version)"
-        echo "rust-toolchain.toml: ${want} | rustc: ${got}"
-        case "${got}" in "rustc ${want} "*) ;; *) echo "::error::rustc khác bản ghim ${want}"; exit 1;; esac
 
     - name: Check Documentation
       run: node scripts/docs-check.mjs --strict-stale=docs/01-kien-truc,docs/02-thanh-phan
 
     - name: Check Documentation Citations
       run: node scripts/docs-citations.mjs --max-unchecked=207
+
+    - name: Conflict marker gate tests
+      run: npm run test:conflict-markers
+
+  npm-lint-and-scripts:
+    name: Lint, Audit & Scripts
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: 'npm'
 
     - name: Install Dependencies
       run: npm ci
@@ -63,14 +64,8 @@ jobs:
     - name: Audit npm Dependencies
       run: npm audit --audit-level=high
 
-    - name: Check Rust Formatting
-      run: cargo fmt --all -- --check
-
     - name: Voice turn latency aggregator tests
       run: npm run test:voice-turn
-
-    - name: Conflict marker gate tests
-      run: npm run test:conflict-markers
 
     # K102 (R8-5): grader tests of the Vietnamese eval set (scripts/eval) were never run in CI.
     # On Mac: 10 tests, ~40 ms.
@@ -87,8 +82,32 @@ jobs:
       working-directory: liva-ui
       run: npx eslint . --max-warnings 0 --no-warn-ignored
 
-  web-and-ui:
-    name: Web & UI Tests
+  rust-fmt:
+    name: Rust Toolchain & Format
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Setup Rust Toolchain
+      # Cùng bản với rust-toolchain.toml (K102). Nâng bản thì sửa cả các job Rust trong test.yml.
+      uses: dtolnay/rust-toolchain@1.100.1
+      with:
+        components: rustfmt
+
+    - name: Check rustc matches rust-toolchain.toml
+      shell: bash
+      run: |
+        want="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+        got="$(rustc --version)"
+        echo "rust-toolchain.toml: ${want} | rustc: ${got}"
+        case "${got}" in "rustc ${want} "*) ;; *) echo "::error::rustc khác bản ghim ${want}"; exit 1;; esac
+
+    - name: Check Rust Formatting
+      run: cargo fmt --all -- --check
+
+  ui-typecheck:
+    name: UI TypeScript Typecheck
     runs-on: ubuntu-latest
     steps:
     - name: Checkout Code
@@ -107,8 +126,40 @@ jobs:
       working-directory: liva-ui
       run: npx vue-tsc --noEmit -p tsconfig.app.json
 
+  ui-tests:
+    name: UI Unit Tests & Coverage
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: 'npm'
+
+    - name: Install Dependencies
+      run: npm ci
+
     - name: Run UI Tests
       run: npm run test:coverage -w liva-ui
+
+  web-build:
+    name: Web Clients Build & QA
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: 'npm'
+
+    - name: Install Dependencies
+      run: npm ci
 
     - name: Build Web Clients
       run: |
@@ -121,18 +172,61 @@ jobs:
         node --test scripts/check-ui-dist.test.mjs
         node scripts/check-ui-dist.mjs
 
-    - name: Validate Knowledge Vault
-      run: |
-        npm run typecheck -w obsidian-llm-wiki
-        npm test -w obsidian-llm-wiki
-
     - name: Avatar Numeric QA (advisory)
       run: |
         node --test scripts/avatar-qa.test.mjs
         npm run avatar:qa -- --advisory --out-dir liva-ui/coverage/avatar-qa
 
-  rust-check:
-    name: Rust Workspace Quality
+  knowledge-vault:
+    name: Knowledge Vault Tests
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: 'npm'
+
+    - name: Install Dependencies
+      run: npm ci
+
+    - name: Validate Knowledge Vault
+      run: |
+        npm run typecheck -w obsidian-llm-wiki
+        npm test -w obsidian-llm-wiki
+
+  rust-deny:
+    name: Rust Dependency Audit (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Setup Rust Toolchain
+      # Cùng bản với rust-toolchain.toml (K102). Nâng bản thì sửa cả các job Rust trong test.yml.
+      uses: dtolnay/rust-toolchain@1.100.1
+
+    - name: Cache Cargo Dependencies
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ runner.os }}-cargo-check-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-cargo-check-
+
+    - name: Install cargo-deny
+      uses: taiki-e/install-action@cargo-deny
+
+    - name: Audit Rust Dependencies (cargo-deny)
+      run: cargo deny check -W unmaintained -W unsound advisories licenses sources
+
+  rust-workspace-check:
+    name: Rust Workspace & Experimental Check
     runs-on: ubuntu-latest
     steps:
     - name: Checkout Code
@@ -158,7 +252,50 @@ jobs:
           libdbus-1-dev libwayland-dev
 
     - name: Setup Rust Toolchain
-      # Cùng bản với rust-toolchain.toml (K102). Nâng bản thì sửa cả hai chỗ.
+      # Cùng bản với rust-toolchain.toml (K102). Nâng bản thì sửa cả các job Rust trong test.yml.
+      uses: dtolnay/rust-toolchain@1.100.1
+
+    - name: Cache Cargo Dependencies
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ runner.os }}-cargo-check-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-cargo-check-
+
+    - name: Workspace Cargo Check
+      run: cargo check --workspace -j 2
+
+    - name: Compile-check experimental modules
+      working-directory: liva-native-core
+      run: cargo check --all-targets --features experimental
+
+    # K102 (R8-5): tests of the 4 small crates were run by no job. On Mac (M5, warm cache):
+    # liva-core-types 23 test ~6 s, liva-storage 35 ~15 s, liva-llm 38 ~16 s, liva-tools 11 ~26 s.
+    - name: Test small crates (core-types, storage, llm, tools)
+      run: cargo test -p liva-core-types -p liva-storage -p liva-llm -p liva-tools -j 2 -- --test-threads 2
+
+  rust-clippy:
+    name: Rust Clippy & Cup Audio E2E
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Install Linux system libraries (Tauri, xcap, ALSA, bindgen)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          cmake clang libclang-dev pkg-config libssl-dev \
+          libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev \
+          librsvg2-dev libasound2-dev \
+          libpipewire-0.3-dev libspa-0.2-dev libgbm-dev libdrm-dev \
+          libdbus-1-dev libwayland-dev
+
+    - name: Setup Rust Toolchain
+      # Cùng bản với rust-toolchain.toml (K102). Nâng bản thì sửa cả các job Rust trong test.yml.
       uses: dtolnay/rust-toolchain@1.100.1
       with:
         components: clippy
@@ -173,22 +310,9 @@ jobs:
         key: ${{ runner.os }}-cargo-check-${{ hashFiles('Cargo.lock') }}
         restore-keys: ${{ runner.os }}-cargo-check-
 
-    - name: Install cargo-deny
-      uses: taiki-e/install-action@cargo-deny
-
-    - name: Audit Rust Dependencies (cargo-deny)
-      run: cargo deny check -W unmaintained -W unsound advisories licenses sources
-
-    - name: Workspace Cargo Check
-      run: cargo check --workspace -j 2
-
     - name: Clippy
       working-directory: liva-native-core
       run: cargo clippy --all-targets -- -D warnings
-
-    - name: Compile-check experimental modules
-      working-directory: liva-native-core
-      run: cargo check --all-targets --features experimental
 
     - name: Clippy (Cup audio route test-voice-hooks)
       run: cargo clippy -p liva-native-core --features test-voice-hooks --all-targets -j 2 -- -D warnings
@@ -196,14 +320,8 @@ jobs:
     - name: Test Cup audio route E2E (test-voice-hooks)
       run: cargo test -p liva-native-core --features test-voice-hooks --test cup_audio_route -j 2 -- --test-threads 2
 
-    # K102 (R8-5): tests of the 4 small crates were run by no job. On Mac (M5, warm cache):
-    # liva-core-types 23 test ~6 s, liva-storage 35 ~15 s, liva-llm 38 ~16 s, liva-tools 11 ~26 s.
-    - name: Test small crates (core-types, storage, llm, tools)
-      run: cargo test -p liva-core-types -p liva-storage -p liva-llm -p liva-tools -j 2 -- --test-threads 2
-
   native-core-and-tauri:
     name: Native Core & Tauri Desktop (Windows)
-    needs: [lint-and-docs, web-and-ui, rust-check]
     runs-on: windows-latest
     env:
       LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
@@ -218,7 +336,7 @@ jobs:
         cache: 'npm'
 
     - name: Setup Rust Toolchain
-      # Cùng bản với rust-toolchain.toml (K102). Nâng bản thì sửa cả hai chỗ.
+      # Cùng bản với rust-toolchain.toml (K102). Nâng bản thì sửa cả các job Rust trong test.yml.
       uses: dtolnay/rust-toolchain@1.100.1
 
     - name: Setup sccache
@@ -272,3 +390,37 @@ jobs:
 
     - name: E2E gateway over a real socket (debug)
       run: node scripts/e2e-gateway-ci.mjs
+
+  ci-required:
+    name: ci required
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - docs-gates
+      - npm-lint-and-scripts
+      - rust-fmt
+      - ui-typecheck
+      - ui-tests
+      - web-build
+      - knowledge-vault
+      - rust-deny
+      - rust-workspace-check
+      - rust-clippy
+      - native-core-and-tauri
+    steps:
+    - name: Verify all CI jobs succeeded
+      shell: bash
+      env:
+        NEEDS_JSON: ${{ toJSON(needs) }}
+      run: |
+        node -e '
+          const needs = JSON.parse(process.env.NEEDS_JSON);
+          const failed = Object.entries(needs).filter(([, v]) => v.result !== "success");
+          for (const [job, info] of Object.entries(needs)) {
+            console.log(`${job}: ${info.result}`);
+          }
+          if (failed.length > 0) {
+            console.error("CI failed or incomplete jobs:", failed.map(([j, v]) => `${j}=${v.result}`).join(", "));
+            process.exit(1);
+          }
+        '
