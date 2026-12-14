@@ -921,6 +921,7 @@ async fn run_pipeline_wer_mode(args: &Args, clips: &[ClipSpec]) -> Result<String
         denoise_override: None,
         denoise_vad_only_override: None,
         enable_wasapi_loopback: false,
+        aec_render_delay_ms: 0,
     };
     let voice_session = VoiceSessionAudio::from_app_state_with_options(&state, options).await;
 

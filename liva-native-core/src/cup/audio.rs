@@ -12,9 +12,11 @@
 //! - **Ánh xạ ACK chính xác:** `SpeakerOut.chunk_seq` mang đúng `VoiceIpcEvent::Speaker.seq_id` từ lõi
 //!   (`N23b`/`N23c`), tách biệt hoàn toàn với `Envelope.seq_id` của Body Link; `AckPlaying` chuyển thẳng cặp
 //!   `(turn_epoch, played_seq_id)` vào [`VoiceCoordinator::ack_playing`].
-//! - **Hardware AEC (`QD-CUP-SPEAKER`):** Cốc v1 khai báo capability `"hardware_aec"` để tắt AEC3 phần mềm
+//! - **Hardware AEC (`QD-CUP-SPEAKER`, `K253` / `KM14-2` / `N42`):** Cốc v1 khai báo capability `"hardware_aec"` để tắt AEC3 phần mềm
 //!   riêng cho phiên Cốc qua [`VoiceSessionOptions::cup`] (desktop giữ nguyên); cốc không có `"hardware_aec"` dùng
-//!   `SelfEchoCanceller::push_render` nhận render từ `OP_SPEAKER_OUT` (tinh chỉnh trễ lớn ~150 ms là việc nối tiếp).
+//!   `SelfEchoCanceller::push_render` nhận render từ `OP_SPEAKER_OUT` (Sonora WebRTC AEC3 đã khoá suy giảm `>= 15 dB`
+//!   tại trễ vòng 150 ms / 2 400 mẫu và 250 ms / 4 000 mẫu ở 16 kHz; đo `0/20` tự ngắt lời thực địa chờ `ASSIGN PI-ON`),
+//!   kèm độ trễ bù render opt-in cấu hình qua `LIVA_CUP_AEC_RENDER_DELAY_MS` (mặc định `0` ms, kẹp `0..=500` ms cho thiết bị trễ > 500 ms).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -840,6 +842,7 @@ impl CupAudioSession {
             session_id,
             hardware_aec,
             has_aec = coordinator.has_aec(),
+            aec_render_delay_ms = ?coordinator.aec_render_delay_ms(),
             has_denoiser = coordinator.has_denoiser(),
             denoise_vad_only = coordinator.is_denoise_vad_only(),
             "khởi tạo phiên âm thanh Cốc"
@@ -969,6 +972,11 @@ impl CupAudioSession {
 
     pub(crate) fn has_aec(&self) -> bool {
         self.coordinator.has_aec()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn aec_render_delay_ms(&self) -> Option<u32> {
+        self.coordinator.aec_render_delay_ms()
     }
 
     #[allow(dead_code)]
@@ -1501,6 +1509,94 @@ mod tests {
         drop(sess_off);
     }
 
+    #[tokio::test]
+    async fn km14_n42_cup_without_hardware_aec_defaults_zero_and_supports_opt_in_render_delay() {
+        assert_eq!(
+            crate::webrtc::session::DEFAULT_CUP_AEC_RENDER_DELAY_MS,
+            0,
+            "mặc định phải là 0 ms để không tạo vùng chết AEC3 tại 150 ms"
+        );
+        let state_with_aec =
+            test_app_state_with_aec(Some(crate::webrtc::aec::SelfEchoCanceller::new()));
+
+        // Không có capability `hardware_aec` -> bật AEC3 phần mềm kèm độ trễ bù render theo cấu hình (mặc định 0 ms).
+        let sess_sw = start_test_cup_audio_session(
+            Arc::clone(&state_with_aec),
+            &["audio_s16le".to_string(), "presence_v1".to_string()],
+        )
+        .await;
+        assert!(sess_sw.has_aec());
+        assert_eq!(
+            sess_sw.aec_render_delay_ms(),
+            Some(crate::webrtc::session::cup_aec_render_delay_ms())
+        );
+        if std::env::var_os(crate::webrtc::session::CUP_AEC_RENDER_DELAY_MS_ENV).is_none() {
+            assert_eq!(sess_sw.aec_render_delay_ms(), Some(0));
+        }
+        drop(sess_sw);
+
+        // Có capability `hardware_aec` -> tắt AEC3 phần mềm, không còn bộ đệm trễ render phần mềm.
+        let sess_hw = start_test_cup_audio_session(
+            state_with_aec,
+            &["audio_s16le".to_string(), "hardware_aec".to_string()],
+        )
+        .await;
+        assert!(!sess_hw.has_aec());
+        assert_eq!(sess_hw.aec_render_delay_ms(), None);
+        drop(sess_hw);
+    }
+
+    #[test]
+    fn km14_n42_cup_render_delay_parser_defaults_clamps_and_keeps_desktop_zero() {
+        use crate::webrtc::aec::SelfEchoCanceller;
+        use crate::webrtc::session::{
+            CupHardwareAecDenoiseMode, DEFAULT_CUP_AEC_RENDER_DELAY_MS,
+            parse_cup_aec_render_delay_ms,
+        };
+
+        assert_eq!(
+            parse_cup_aec_render_delay_ms(None),
+            DEFAULT_CUP_AEC_RENDER_DELAY_MS
+        );
+        assert_eq!(
+            parse_cup_aec_render_delay_ms(Some("  ")),
+            DEFAULT_CUP_AEC_RENDER_DELAY_MS
+        );
+        assert_eq!(parse_cup_aec_render_delay_ms(Some("0")), 0);
+        assert_eq!(parse_cup_aec_render_delay_ms(Some("175")), 175);
+        assert_eq!(
+            parse_cup_aec_render_delay_ms(Some("9999")),
+            SelfEchoCanceller::MAX_RENDER_DELAY_MS
+        );
+        assert_eq!(
+            parse_cup_aec_render_delay_ms(Some("-50")),
+            DEFAULT_CUP_AEC_RENDER_DELAY_MS
+        );
+        assert_eq!(
+            parse_cup_aec_render_delay_ms(Some("abc")),
+            DEFAULT_CUP_AEC_RENDER_DELAY_MS
+        );
+
+        let desktop = VoiceSessionOptions::desktop();
+        assert_eq!(desktop.aec_render_delay_ms, 0);
+
+        let cup_sw =
+            VoiceSessionOptions::cup_with_options(false, CupHardwareAecDenoiseMode::Off, 180);
+        assert_eq!(cup_sw.aec_render_delay_ms, 180);
+
+        let cup_clamped =
+            VoiceSessionOptions::cup_with_options(false, CupHardwareAecDenoiseMode::Off, 9_000);
+        assert_eq!(
+            cup_clamped.aec_render_delay_ms,
+            SelfEchoCanceller::MAX_RENDER_DELAY_MS
+        );
+
+        let cup_hw =
+            VoiceSessionOptions::cup_with_options(true, CupHardwareAecDenoiseMode::Off, 180);
+        assert_eq!(cup_hw.aec_render_delay_ms, 0);
+        assert_eq!(cup_hw.aec_override, Some(false));
+    }
+
     #[cfg(target_os = "windows")]
     #[tokio::test]
     async fn windows_default_aec_enabled_without_test_override_activates_software_aec() {
@@ -1544,5 +1640,110 @@ mod tests {
         assert!(!sess_with_cap.has_aec());
         assert_eq!(sess_with_cap.aec_mode(), CupSessionAecMode::Hardware);
         drop(sess_with_cap);
+    }
+
+    #[tokio::test]
+    async fn k253_cup_session_without_hardware_aec_attenuates_150ms_and_250ms_wire_echo() {
+        use crate::webrtc::session::{VoiceSessionAudio, VoiceSessionOptions};
+
+        let app_state = test_app_state_with_aec(Some(crate::webrtc::aec::SelfEchoCanceller::new()));
+
+        // Phiên Cốc có `hardware_aec` vẫn tắt AEC3 phần mềm như QD-CUP-SPEAKER.
+        let hw_session = VoiceSessionAudio::from_app_state_with_options(
+            &app_state,
+            VoiceSessionOptions::cup(true),
+        )
+        .await;
+        assert!(!hw_session.has_aec());
+
+        // Phiên Cốc không có `hardware_aec`: bật AEC3 phần mềm, tắt WASAPI loopback desktop,
+        // đường render `OP_SPEAKER_OUT` (PCM i16) -> `push_render` và capture `MIC_IN` -> `process_mic`.
+        let cup_opts = VoiceSessionOptions::cup(false);
+        assert!(
+            !cup_opts.enable_wasapi_loopback,
+            "phiên Cốc không được thu WASAPI loopback cục bộ"
+        );
+
+        for &(delay_ms, delay_samples) in &[(150usize, 2_400usize), (250usize, 4_000usize)] {
+            let session =
+                VoiceSessionAudio::from_app_state_with_options(&app_state, cup_opts).await;
+            assert!(
+                session.has_aec(),
+                "phiên Cốc không hardware_aec phải bật AEC3"
+            );
+            let aec_handle = session.aec_handle();
+
+            // Tín hiệu băng rộng 4.0s @ 16 kHz qua lượng tử hoá i16 giống dây Body Link.
+            let total_samples = 64_000usize;
+            let mut rng: u32 = 0x5EED_2530u32 ^ (delay_ms as u32);
+            let far_end_f32: Vec<f32> = (0..total_samples)
+                .map(|i| {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    let white = ((rng as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
+                    let t = i as f32 / 16_000.0;
+                    let env = 0.6 + 0.4 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                    let raw = (0.4 * env * white).clamp(-0.9, 0.9);
+                    let pcm_i16 = (raw * 32_767.0).round() as i16;
+                    f32::from(pcm_i16) / 32_768.0
+                })
+                .collect();
+
+            let echo_gain = 0.45f32;
+            let render_pace = 1_600usize; // 100 ms mỗi khung OP_SPEAKER_OUT
+            let mic_chunk = 320usize; // 20 ms mỗi khung MIC_IN trên Body Link
+            let mut render_pos = 0usize;
+            let total_chunks = (total_samples - delay_samples) / mic_chunk;
+            let measure_from = total_chunks / 2;
+            let mut tail_in_energy = 0.0f64;
+            let mut tail_out_energy = 0.0f64;
+
+            for chunk_idx in 0..total_chunks {
+                let s0 = chunk_idx * mic_chunk;
+                {
+                    let mut guard = aec_handle.lock().expect("aec lock");
+                    let aec = guard.as_mut().expect("software aec active");
+                    while render_pos < s0 + render_pace && render_pos < far_end_f32.len() {
+                        let end = (render_pos + render_pace).min(far_end_f32.len());
+                        aec.push_render(&far_end_f32[render_pos..end], 16_000);
+                        render_pos = end;
+                    }
+                }
+
+                let mut mic = vec![0.0f32; mic_chunk];
+                for (i, sample) in mic.iter_mut().enumerate() {
+                    let idx = s0 + i;
+                    if idx >= delay_samples && idx - delay_samples < far_end_f32.len() {
+                        let echoed =
+                            (echo_gain * far_end_f32[idx - delay_samples]).clamp(-1.0, 1.0);
+                        let mic_i16 = (echoed * 32_767.0).round() as i16;
+                        *sample = f32::from(mic_i16) / 32_768.0;
+                    }
+                }
+
+                let out = session
+                    .process_mic(mic.clone())
+                    .expect("process_mic")
+                    .speech_samples;
+                if chunk_idx >= measure_from {
+                    tail_in_energy += mic
+                        .iter()
+                        .map(|&x| f64::from(x) * f64::from(x))
+                        .sum::<f64>();
+                    tail_out_energy += out
+                        .iter()
+                        .map(|&x| f64::from(x) * f64::from(x))
+                        .sum::<f64>();
+                }
+            }
+
+            assert!(tail_in_energy > 1.0, "năng lượng tiếng vọng phải khác 0");
+            let attenuation_db = 10.0 * (tail_in_energy / tail_out_energy.max(1e-12)).log10();
+            assert!(
+                attenuation_db >= 15.0,
+                "K253: phiên Cốc không hardware_aec phải triệt vọng trễ {delay_ms} ms ({delay_samples} mẫu) >= 15 dB, thực đo {attenuation_db:.2} dB"
+            );
+        }
     }
 }

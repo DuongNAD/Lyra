@@ -1,8 +1,8 @@
 ---
 title: "Thành phần liva-ui: giao diện Vue 3"
-updated: 2026-12-14
+updated: 2026-12-15
 commit: 61e49430
-stale-ok: b624d7b7
+stale-ok: 3f55bdae
 status: living
 covers:
   - liva-ui/package.json
@@ -31,13 +31,13 @@ covers:
 
 ## 1. Chạy và build
 
-- **Dev.** `npm run dev` trong `liva-ui/` chạy Vite ở cổng 5173 với `strictPort` và `host: true`, tức nghe trên mọi địa chỉ mạng của máy (`liva-ui/vite.config.ts:42-46`). `tauri dev` trỏ `devUrl` vào `http://localhost:5173` và không có `beforeDevCommand`, nên Vite phải chạy trước (`liva-desktop/src-tauri/tauri.conf.json:6-10`). Quy trình đầy đủ ở [Hướng dẫn phát triển](../03-phat-trien-van-hanh/03-huong-dan-phat-trien-va-debug.md).
+- **Dev.** `npm run dev` trong `liva-ui/` chạy Vite ở cổng 5173 với `strictPort` và `host: true`, tức nghe trên mọi địa chỉ mạng của máy (`liva-ui/vite.config.ts:44-48`). `tauri dev` trỏ `devUrl` vào `http://localhost:5173` và không có `beforeDevCommand`, nên Vite phải chạy trước (`liva-desktop/src-tauri/tauri.conf.json:6-10`). Quy trình đầy đủ ở [Hướng dẫn phát triển](../03-phat-trien-van-hanh/03-huong-dan-phat-trien-va-debug.md).
 - **Build.** `npm run build` là `vue-tsc -b && vite build` (`liva-ui/package.json:8`). `tauri build` chạy `npm run build:ui --prefix ..` (`liva-desktop/src-tauri/tauri.conf.json:9`), tức script `build:ui` của `package.json` gốc, script này gọi `npm run build -w liva-ui`.
 - **Trình duyệt thường.** Mở trang bằng trình duyệt không có Tauri thì giao diện không có backend: lõi không mở cổng nào cho giao diện (mục 3.2 và 3.3).
 
 ## 2. Các trang HTML và cấu hình Vite
 
-Vite build ba lối vào, `widget`, `dashboard` và `cup` (`liva-ui/vite.config.ts:33-37`). Mọi file trong `liva-ui/public/` được chép nguyên vào `dist/` mà không qua Vue.
+Vite build ba lối vào, `widget`, `dashboard` và `cup` (`liva-ui/vite.config.ts:34-38`). Mọi file trong `liva-ui/public/` được chép nguyên vào `dist/` mà không qua Vue.
 
 | Trang | Script khởi động → component gốc | Có trong bản build | Cửa sổ dùng nó |
 |---|---|---|---|
@@ -52,9 +52,9 @@ Ba file khởi động làm cùng một việc: gắn `app.config.errorHandler`,
 
 Cấu hình khác trong `liva-ui/vite.config.ts`:
 
-- `base: './'` để đường dẫn tài nguyên là tương đối, chạy được dưới giao thức của Tauri (`liva-ui/vite.config.ts:27`).
-- Chia vendor thành năm chunk theo đường dẫn module: `vendor-three` (three, `@pixiv`), `vendor-pixi`, `vendor-ai` (`@mediapipe`), `vendor-vue`, `vendor` (`liva-ui/vite.config.ts#vendorChunkName`); ngưỡng cảnh báo kích thước chunk 1000 kB (`liva-ui/vite.config.ts:29`).
-- `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:32`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
+- `base: './'` để đường dẫn tài nguyên là tương đối, chạy được dưới giao thức của Tauri (`liva-ui/vite.config.ts:28`).
+- Chia vendor thành sáu chunk theo đường dẫn module: `vendor-three` (three, `@pixiv`), `vendor-pixi`, `vendor-ai` (`@mediapipe`), `vendor-qr` (`jsqr`, tải lười trong `liva-ui/src/workers/qrScanWorker.ts#loadJsQrDecoder` khi ghép đôi QR K251 và không preload trên `dist/cup.html`), `vendor-vue`, `vendor` (`liva-ui/vite.config.ts#vendorChunkName`); ngưỡng cảnh báo kích thước chunk 1000 kB (`liva-ui/vite.config.ts:30`).
+- `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:33`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
 
 **Thị sai lệch trục của Cốc (N43, chưa nối).** `liva-ui/src/cup/cupOffAxisParallax.ts` (đưa vào từ gói vỏ Rev 6.2.1 tại `61e49430`) là module TypeScript thuần, không phụ thuộc runtime:
 
@@ -201,7 +201,8 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
   - `liva-ui/src/utils/fetch.ts#safeFetch` bọc `fetch` với `AbortController`, hết giờ mặc định 5000 ms, không ném lỗi khi HTTP 4xx/5xx.
   - `liva-ui/src/utils/voiceFrame.ts#serializeVoiceFrame` và `liva-ui/src/utils/speakerFrame.ts#parseSpeakerPayload` mã hoá/giải mã khung nhị phân 9 byte đầu; trong Tauri chỉ còn dùng cho bộ đệm loa dựng lại ở mục 3.3.
   - `liva-ui/src/utils/streamBatcher.ts#StreamBatcher` gom mảnh chữ; `liva-ui/src/utils/richText.ts#renderSafeRichText` dựng HTML an toàn cho bong bóng chat.
-  - `liva-ui/src/utils/avatarControlTags.ts#AVATAR_EMOTIONS` và `liva-ui/src/utils/avatarControlTags.ts#AVATAR_ACTIONS` (6 + 5 thẻ) phải khớp danh sách 11 thẻ ở `liva-native-core/src/tts/avatar_control.rs#AVATAR_CONTROL_TAGS`; không có kiểm tra tự động nào giữa hai bên.
+  - `liva-ui/src/utils/avatarControlTags.ts#AVATAR_EMOTIONS` và `liva-ui/src/utils/avatarControlTags.ts#AVATAR_ACTIONS` (6 + 5 thẻ) phải khớp danh sách 11 thẻ ở `liva-native-core/src/tts/avatar_control.rs#AVATAR_CONTROL_TAGS`; có bảng ca kiểm chung giữa hai bên (`bang_ca_kiem_chung_voi_ban_typescript`).
+  - Điều phối cảm xúc theo nội dung (`KA17`): `liva-ui/src/utils/avatarVietnameseSentiment.ts#classifyVietnameseSentenceEmotion` (lớp dự phòng phân loại câu tiếng Việt 0 mạng, lọc phủ định và câu kỹ thuật, không đè thẻ rõ của LLM), `liva-ui/src/utils/avatarEmotionScheduler.ts#AvatarEmotionScheduler` (chốt chống nháy `MIN_EMOTION_SWITCH_INTERVAL_MS = 1 500 ms` có coalesce và nối 4 clip K219 `laugh`/`sad_comfort`/`surprised_react`/`think_curious`), cùng 3 mức cường độ `mild`/`normal`/`strong` co tỉ lệ theo trần nói `SPEAKING_EMOTION_CAP = 0.45` (`liva-ui/src/utils/avatarEmotionLayer.ts#resolveEmotionIntensity`, `#scaleEmotionForSpeaking`) truyền thẳng qua `useWidgetAvatarControl.ts` và `VRMEngine.vue`.
 
 ## 7. Quy tắc mã và kiểm thử
 

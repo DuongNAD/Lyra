@@ -24,6 +24,7 @@ import type { ModelFormat, Use3DModelReturn } from './use3DModel';
 import type { AvatarClipState, GestureName, LocomotionState } from './useAvatarAnimation';
 import type { LocomotionSnapshot, MoveOptions } from './useAvatarLocomotion';
 import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
+import type { ConversationalBehaviorSnapshot } from '../utils/conversationalBehavior';
 import type { FaceExpressions } from './useFaceTracking';
 import { logger } from '../utils/logger';
 import { lerp } from '../utils/avatarMath';
@@ -94,6 +95,9 @@ export type AvatarWorkerInbound =
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_SPEAKING'; active: boolean }
+  | { type: 'NOTIFY_USER_SPEECH_PAUSE'; pauseDurationMs?: number }
+  | { type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY'; pauseDurationMs?: number }
+  | { type: 'NOTIFY_TURN_YIELD' }
   | { type: 'LOOK_AT'; yaw: number; pitch: number }
   | {
       type: 'LOOK_AT_SCREEN_POINT';
@@ -144,6 +148,7 @@ export type AvatarWorkerOutbound =
       drawCalls: number;
       frameTimeMs: number;
       blink?: BlinkTelemetrySnapshot;
+      conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'ERROR'; message: string; stack?: string };
 
@@ -669,6 +674,7 @@ export function useAvatarWorkerBridge(
   let avatarScale = 0.45;
   const activeAnimationClips = new Set<AvatarClipState>();
   let lastWorkerBlinkTelemetry: BlinkTelemetrySnapshot | null = null;
+  let lastWorkerConversationalSnapshot: ConversationalBehaviorSnapshot | null = null;
   let lastWorkerLocomotion: LocomotionSnapshot | null = null;
   let locomotionSnapshotCb: ((snap: LocomotionSnapshot) => void) | null = null;
 
@@ -921,6 +927,9 @@ export function useAvatarWorkerBridge(
         frameTimeMs.value = msg.frameTimeMs;
         if (msg.blink) {
           lastWorkerBlinkTelemetry = msg.blink;
+        }
+        if (msg.conversational) {
+          lastWorkerConversationalSnapshot = msg.conversational;
         }
         if (options.onFpsMetrics) {
           options.onFpsMetrics(msg);
@@ -1302,6 +1311,30 @@ export function useAvatarWorkerBridge(
       return;
     }
     postToWorker({ type: 'SET_SPEAKING', active });
+  }
+
+  function notifyUserSpeechPause(pauseDurationMs?: number) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.notifyUserSpeechPause?.(pauseDurationMs));
+      return;
+    }
+    postToWorker({ type: 'NOTIFY_USER_SPEECH_PAUSE', pauseDurationMs });
+  }
+
+  function notifySpeechSegmentBoundary(pauseDurationMs?: number) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.notifySpeechSegmentBoundary?.(pauseDurationMs));
+      return;
+    }
+    postToWorker({ type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY', pauseDurationMs });
+  }
+
+  function notifyTurnYield() {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.notifyTurnYield?.());
+      return;
+    }
+    postToWorker({ type: 'NOTIFY_TURN_YIELD' });
   }
 
   function lookAtScreenPoint(
@@ -1754,6 +1787,12 @@ export function useAvatarWorkerBridge(
       }
       return lastWorkerBlinkTelemetry;
     },
+    getConversationalSnapshot: () => {
+      if (!isWorkerActive.value && fallbackModel?.getConversationalSnapshot) {
+        return fallbackModel.getConversationalSnapshot();
+      }
+      return lastWorkerConversationalSnapshot;
+    },
     getLoadedClips: () => {
       if (!isWorkerActive.value && fallbackModel?.getLoadedClips) {
         return fallbackModel.getLoadedClips();
@@ -1766,6 +1805,9 @@ export function useAvatarWorkerBridge(
     setThinking,
     setListening,
     setSpeaking,
+    notifyUserSpeechPause,
+    notifySpeechSegmentBoundary,
+    notifyTurnYield,
     lookAtScreenPoint,
     getScreenPosition,
     getScreenBounds,

@@ -21,6 +21,7 @@ SELFTEST_DEST="/usr/local/bin/liva-cup-selftest"
 LOG_COLLECT_DEST="/usr/local/bin/liva-cup-collect-logs"
 WIREPLUMBER_LUA_DEST="/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua"
 WIREPLUMBER_CONF_DEST="/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf"
+CHROMIUM_MEDIA_POLICY_DEST="/etc/chromium/policies/managed/liva-cup-media.json"
 STATE_DIR="/var/lib/liva-cup-bridge"
 WEB_DEST="/opt/liva-cup/web"
 
@@ -167,6 +168,7 @@ else
 fi
 install -D -m 0644 "$SCRIPT_DIR/liva-cup-bridge.service" "$SERVICE_DEST"
 install -D -m 0644 "$SCRIPT_DIR/liva-cup-kiosk.desktop" "$AUTOSTART_DEST"
+install -D -m 0644 "$SCRIPT_DIR/chromium-policies/liva-cup-media.json" "$CHROMIUM_MEDIA_POLICY_DEST"
 
 if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
