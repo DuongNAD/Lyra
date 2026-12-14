@@ -74,6 +74,7 @@ const {
   setInspecting,
   setThinking,
   setListening,
+  setSpeaking,
   stepLocomotion,
   locomotionMoveTo,
   locomotionTeleport,
@@ -182,6 +183,10 @@ function handleSetThinking(active: boolean) {
 
 function handleSetListening(active: boolean) {
   setListening?.(active);
+}
+
+function handleSetSpeaking(active: boolean) {
+  setSpeaking?.(active);
 }
 
 function startMouseLookAt() {
@@ -813,6 +818,7 @@ defineExpose({
   playGesture,
   setThinking: handleSetThinking,
   setListening: handleSetListening,
+  setSpeaking: handleSetSpeaking,
   onBargeIn,
   inspectScreenPoint,
   clearInspection,

@@ -53,13 +53,13 @@ describe("loadMixamoClip", () => {
   it("loads the standard animation set independently so missing clips keep the procedural fallback", async () => {
     const clip = { name: "idle", duration: 1, tracks: {} };
     const fakeLoader = vi.fn(async (path: string) => {
-      if (path.endsWith("run.fbx")) throw new Error("missing run");
+      if (path.endsWith("lyra_run.vrma")) throw new Error("missing run");
       return { ...clip, name: path };
     });
 
     const result = await loadMixamoAnimationSet({} as never, DEFAULT_MIXAMO_CLIP_PATHS, fakeLoader);
 
-    expect(result.clips.idle?.name).toBe("/animations/mixamo/idle.fbx");
+    expect(result.clips.idle?.name).toBe("/animations/lyra/lyra_idle_breathe.vrma");
     expect(result.clips.run).toBeUndefined();
     expect(result.failures.run).toBe("missing run");
     expect(fakeLoader).toHaveBeenCalledTimes(6);

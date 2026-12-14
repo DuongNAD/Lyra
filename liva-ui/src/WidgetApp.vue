@@ -426,6 +426,20 @@ const {
   engineRef,
 });
 
+watch(isListening, (val) => {
+  engineRef.value?.setListening?.(val);
+});
+
+watch(isSpeaking, (val) => {
+  engineRef.value?.setSpeaking?.(val);
+});
+
+watch(engineRef, (engine) => {
+  if (!engine) return;
+  engine.setListening?.(isListening.value);
+  engine.setSpeaking?.(isSpeaking.value);
+});
+
 let speakerEpochGate = new SpeakerEpochGate();
 
 const streamBatcher = new StreamBatcher<Message>({
@@ -1405,6 +1419,8 @@ onUnmounted(() => {
   pauseZonesInterval();
   clearToolPresentationTimer();
   engineRef.value?.setThinking?.(false);
+  engineRef.value?.setListening?.(false);
+  engineRef.value?.setSpeaking?.(false);
   engineRef.value?.clearInspection?.();
   setAvatarRimState('idle');
   // [Audit H-3, H-5] Clean zombie timers
