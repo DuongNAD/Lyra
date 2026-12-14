@@ -143,7 +143,7 @@ describe("K64 — System notifications for timers & alarms (default ON)", () => 
     expect(invokeMock).toHaveBeenCalledWith("set_timer_notification_enabled", { enabled: true });
     expect((checkbox.element as HTMLInputElement).checked).toBe(true);
     expect(toastSuccessMock).toHaveBeenCalledWith(
-      "✓ Đã bật thông báo hệ thống cho hẹn giờ và báo thức",
+      "Đã bật thông báo hệ thống cho hẹn giờ và báo thức",
     );
 
     // Tắt đi
@@ -152,7 +152,7 @@ describe("K64 — System notifications for timers & alarms (default ON)", () => 
     expect(invokeMock).toHaveBeenCalledWith("set_timer_notification_enabled", { enabled: false });
     expect((checkbox.element as HTMLInputElement).checked).toBe(false);
     expect(toastSuccessMock).toHaveBeenCalledWith(
-      "✓ Đã tắt thông báo hệ thống cho hẹn giờ và báo thức",
+      "Đã tắt thông báo hệ thống cho hẹn giờ và báo thức",
     );
 
     wrapper.unmount();

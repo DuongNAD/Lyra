@@ -349,7 +349,7 @@ async fn test_cua_engine_executes_all_new_actions_with_mock_driver() {
     let mock = Arc::new(MockCuaDriver::new());
     mock.insert_window(CuaWindowInfo {
         hwnd: 0x4321,
-        pid: 3000,
+        pid: crate::safe_mock_pid(3000),
         title: "Test Editor".into(),
         class_name: "EditorClass".into(),
         process_name: Some("editor.exe".into()),

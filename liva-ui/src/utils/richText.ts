@@ -1,7 +1,7 @@
 const CHANNELS = [
-  { name: "Zalo", label: "💬 Zalo" },
-  { name: "Messenger", label: "📘 Messenger" },
-  { name: "Email", label: "📧 Email" },
+  { name: "Zalo", label: "Zalo", matchIcon: "💬" },
+  { name: "Messenger", label: "Messenger", matchIcon: "📘" },
+  { name: "Email", label: "Email", matchIcon: "📧" },
 ] as const;
 
 export type RichTextChannel = (typeof CHANNELS)[number]["name"];
@@ -38,9 +38,8 @@ export function renderSafeRichText(text: string): string {
   if (containsAllChannels) {
     let replacedListItem = false;
     for (const channel of CHANNELS) {
-      const icon = channel.label.split(" ")[0];
       const pattern = new RegExp(
-        `(^|\\n)\\s*[-*•]\\s*${icon}\\s*${channel.name}`,
+        `(^|\\n)\\s*[-*•]\\s*(?:${channel.matchIcon}\\s*)?${channel.name}`,
         "gi",
       );
       rendered = rendered.replace(pattern, (_match, prefix: string) => {

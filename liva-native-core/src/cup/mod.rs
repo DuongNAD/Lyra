@@ -27,8 +27,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
 use liva_body_link::DEFAULT_PORT;
-use tokio::sync::broadcast;
-use tracing::{error, warn};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tracing::{error, info, warn};
 
 use crate::AppState;
 use crate::crypto::EncryptionEngine;
@@ -43,10 +43,14 @@ pub use audio::{
     is_cup_route_active, subscribe_voice_route,
 };
 pub use server::{
-    CupConfig, CupHandle, CupServer, CupServerOptions, CupStatus, MicMuteTracker,
-    PairedDeviceSummary, PairingTicket, PresenceSnapshot, UnpairOutcome,
+    CupConfig, CupHandle, CupServer, CupServerOptions, CupStartError, CupStartupErrorKind,
+    CupStatus, MicMuteTracker, PairedDeviceSummary, PairingTicket, PresenceSnapshot,
+    ResetTrustStoreOutcome, UnpairOutcome,
 };
-pub use store::{CupTrustStore, PairedDeviceEntry};
+pub use store::{
+    CupTrustStore, PairedDeviceEntry, TrustStoreLoadError, backup_trust_store_file,
+    backup_trust_store_file_today,
+};
 pub use win_net::{
     BindRequest, CUP_FIREWALL_RULE_NAME, FirewallCommandRunner, FirewallRuleCheck,
     FirewallRuleSpec, LanBindError, ManagedFirewallGuard, NetInterface, NetshShowOutput,
@@ -70,6 +74,13 @@ static GLOBAL_CUP: OnceLock<RwLock<CupRuntimeSlot>> = OnceLock::new();
 static GLOBAL_CUP_STATUS_EVENTS: OnceLock<broadcast::Sender<CupStatus>> = OnceLock::new();
 static GLOBAL_CUP_PUBLISH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static GLOBAL_CUP_STATUS_SEQ: AtomicU64 = AtomicU64::new(1);
+#[cfg(test)]
+static GLOBAL_CUP_TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn global_cup_test_lock() -> &'static tokio::sync::Mutex<()> {
+    GLOBAL_CUP_TEST_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 tokio::task_local! {
     static SCOPED_CUP_SLOT: CupRuntimeSlot;
@@ -111,6 +122,8 @@ pub(crate) fn is_global_cup_server_ptr(ptr: *const server::ServerShared) -> bool
     matches!(&*guard, CupRuntimeSlot::Running(active) if std::ptr::eq(active.server_ptr(), ptr))
 }
 
+type ResetTrustStoreRequest = oneshot::Sender<Result<ResetTrustStoreOutcome, String>>;
+
 /// Trạng thái khe chạy Body Link trong tiến trình hiện tại.
 #[derive(Clone)]
 enum CupRuntimeSlot {
@@ -121,7 +134,9 @@ enum CupRuntimeSlot {
     Failed {
         bind_addr: SocketAddr,
         error: String,
+        error_kind: CupStartupErrorKind,
         status_seq: u64,
+        reset_tx: Option<mpsc::Sender<ResetTrustStoreRequest>>,
     },
 }
 
@@ -162,14 +177,25 @@ pub fn install_global_handle(handle: Option<CupHandle>) {
 
 /// Ghi nhận lỗi khởi động Body Link ở mức toàn cục để `cup:status` phản ánh đúng (`N14`).
 pub fn install_global_startup_error(bind_addr: SocketAddr, error: String) {
+    install_global_startup_error_with_kind(bind_addr, error, CupStartupErrorKind::Other, None);
+}
+
+fn install_global_startup_error_with_kind(
+    bind_addr: SocketAddr,
+    error: String,
+    error_kind: CupStartupErrorKind,
+    reset_tx: Option<mpsc::Sender<ResetTrustStoreRequest>>,
+) {
     let _pub_guard = lock_global_status_publish();
     let seq = next_cup_status_seq();
-    let mut status = CupStatus::failed_start(bind_addr, error.clone());
+    let mut status = CupStatus::failed_start_with_kind(bind_addr, error.clone(), error_kind);
     status.status_seq = seq;
     write_global_slot(CupRuntimeSlot::Failed {
         bind_addr,
         error,
+        error_kind,
         status_seq: seq,
+        reset_tx,
     });
     publish_global_cup_status_locked(status);
 }
@@ -202,12 +228,27 @@ pub async fn with_scoped_startup_failure<F, T>(bind_addr: SocketAddr, error: Str
 where
     F: Future<Output = T>,
 {
+    with_scoped_startup_failure_with_kind(bind_addr, error, CupStartupErrorKind::Other, fut).await
+}
+
+/// Chạy future với trạng thái lỗi khởi động Body Link có phân loại nguyên nhân cô lập theo Tokio task (`K193`).
+pub async fn with_scoped_startup_failure_with_kind<F, T>(
+    bind_addr: SocketAddr,
+    error: String,
+    error_kind: CupStartupErrorKind,
+    fut: F,
+) -> T
+where
+    F: Future<Output = T>,
+{
     SCOPED_CUP_SLOT
         .scope(
             CupRuntimeSlot::Failed {
                 bind_addr,
                 error,
+                error_kind,
                 status_seq: 0,
+                reset_tx: None,
             },
             fut,
         )
@@ -253,8 +294,11 @@ pub fn active_status() -> CupStatus {
     match current_slot() {
         CupRuntimeSlot::Running(h) => h.status(),
         CupRuntimeSlot::Failed {
-            bind_addr, error, ..
-        } => CupStatus::failed_start(bind_addr, error),
+            bind_addr,
+            error,
+            error_kind,
+            ..
+        } => CupStatus::failed_start_with_kind(bind_addr, error, error_kind),
         CupRuntimeSlot::Disabled { .. } => CupStatus::disabled(),
     }
 }
@@ -268,9 +312,11 @@ pub fn active_status_snapshot() -> CupStatus {
         CupRuntimeSlot::Failed {
             bind_addr,
             error,
+            error_kind,
             status_seq,
+            ..
         } => {
-            let mut status = CupStatus::failed_start(bind_addr, error);
+            let mut status = CupStatus::failed_start_with_kind(bind_addr, error, error_kind);
             status.status_seq = status_seq;
             status
         }
@@ -278,6 +324,47 @@ pub fn active_status_snapshot() -> CupStatus {
             let mut status = CupStatus::disabled();
             status.status_seq = status_seq;
             status
+        }
+    }
+}
+
+/// Đặt lại tệp `cup_trust.enc` hỏng theo yêu cầu đã xác nhận từ Dashboard (`K193`):
+/// chỉ cho phép khi máy chủ đang dừng vì lỗi `TrustStoreCorrupt`; đổi tên tệp cũ sang
+/// `.bak-<YYYYMMDD>` (tuyệt đối không xoá), sinh mới `cup_trust.enc` và khởi động lại server.
+pub async fn reset_corrupt_trust_store() -> Result<ResetTrustStoreOutcome, String> {
+    match current_slot() {
+        CupRuntimeSlot::Running(_) => Err(
+            "Dữ liệu ghép đôi hiện đang hoạt động bình thường; hãy dùng chức năng gỡ thiết bị nếu muốn ghép lại."
+                .to_string(),
+        ),
+        CupRuntimeSlot::Disabled { .. } => {
+            Err("Body Link server chưa bật (đặt LIVA_CUP_ENABLE=1 để bật)".to_string())
+        }
+        CupRuntimeSlot::Failed {
+            error_kind,
+            reset_tx,
+            ..
+        } => {
+            if error_kind != CupStartupErrorKind::TrustStoreCorrupt {
+                return Err(
+                    "Lỗi khởi động hiện tại không phải do tệp dữ liệu ghép đôi hỏng; từ chối đặt lại cup_trust.enc."
+                        .to_string(),
+                );
+            }
+            let Some(tx) = reset_tx else {
+                return Err(
+                    "Không có tiến trình phục hồi trực tuyến cho máy chủ Body Link; hãy khởi động lại ứng dụng."
+                        .to_string(),
+                );
+            };
+            let (reply_tx, reply_rx) = oneshot::channel();
+            tx.send(reply_tx).await.map_err(|_| {
+                "Tiến trình máy chủ Body Link không còn nhận yêu cầu đặt lại; hãy khởi động lại ứng dụng."
+                    .to_string()
+            })?;
+            reply_rx.await.map_err(|_| {
+                "Tác vụ đặt lại dữ liệu ghép đôi bị gián đoạn trước khi trả kết quả.".to_string()
+            })?
         }
     }
 }
@@ -386,23 +473,117 @@ pub async fn serve_global_with_config(cfg: CupConfig, crypto: EncryptionEngine) 
 }
 
 /// Khởi chạy máy chủ Body Link toàn cục kèm [`CupServerOptions`].
+///
+/// Khi khởi động thất bại do tệp `cup_trust.enc` hỏng hoặc sai khoá mã hoá (`TrustStoreCorrupt`,
+/// `K193`), giữ task nền chờ yêu cầu `cup:reset_trust_store` đã xác nhận từ Dashboard để đổi tên
+/// tệp cũ thành `.bak-<YYYYMMDD>`, tạo tệp mới và khởi động lại ngay cổng Body Link mà không cần
+/// tắt ứng dụng (tuyệt đối không tự xoá tệp).
 pub async fn serve_global_with_options(
     cfg: CupConfig,
     crypto: EncryptionEngine,
     options: CupServerOptions,
 ) {
     let bind_addr = cfg.bind_addr;
-    let _guard = match CupServer::start_with_options(cfg, crypto, options).await {
+    let mut pending_options = Some(options);
+    let mut guard = GlobalCupGuard { _server: None };
+
+    match CupServer::start_with_options_typed(cfg.clone(), crypto.clone(), &mut pending_options)
+        .await
+    {
         Ok(srv) => {
             install_global_handle(Some(srv.handle()));
-            GlobalCupGuard { _server: Some(srv) }
+            guard._server = Some(srv);
+        }
+        Err(err) if err.kind() == CupStartupErrorKind::TrustStoreCorrupt => {
+            let msg = err.into_message();
+            error!(
+                "Không khởi động được LIVA Body Link server vì tệp dữ liệu ghép đôi hỏng/khác khoá (không tự xoá tệp; mở Dashboard -> Cốc Lyra để đặt lại): {msg}"
+            );
+            let (reset_tx, mut reset_rx) = mpsc::channel::<ResetTrustStoreRequest>(1);
+            install_global_startup_error_with_kind(
+                bind_addr,
+                msg,
+                CupStartupErrorKind::TrustStoreCorrupt,
+                Some(reset_tx),
+            );
+
+            while let Some(reply_tx) = reset_rx.recv().await {
+                let trust_path = cfg.trust_store_path.clone();
+                let backup_res =
+                    tokio::task::spawn_blocking(move || backup_trust_store_file_today(&trust_path))
+                        .await
+                        .map_err(|e| format!("tác vụ sao lưu cup_trust.enc bị gián đoạn: {e}"))
+                        .and_then(|r| r);
+
+                let backup_path = match backup_res {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = reply_tx.send(Err(e));
+                        continue;
+                    }
+                };
+
+                let backup_file_name = backup_path
+                    .as_deref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string);
+
+                info!(
+                    backup_file = backup_file_name.as_deref().unwrap_or("(none)"),
+                    "Đã đổi tên cup_trust.enc cũ sang bản sao lưu; khởi động lại LIVA Body Link server"
+                );
+
+                match CupServer::start_with_options_typed(
+                    cfg.clone(),
+                    crypto.clone(),
+                    &mut pending_options,
+                )
+                .await
+                {
+                    Ok(srv) => {
+                        let handle = srv.handle();
+                        let server_fp = handle.server_fingerprint_hex();
+                        install_global_handle(Some(handle));
+                        guard._server = Some(srv);
+                        let _ = reply_tx.send(Ok(ResetTrustStoreOutcome {
+                            reset: true,
+                            backup_file_name,
+                            restarted: true,
+                            requires_repair: true,
+                            server_fingerprint: Some(server_fp),
+                        }));
+                        break;
+                    }
+                    Err(restart_err) => {
+                        let restart_kind = restart_err.kind();
+                        let restart_msg = restart_err.into_message();
+                        error!(
+                            "Đã sao lưu cup_trust.enc cũ nhưng khởi động lại Body Link thất bại: {restart_msg}"
+                        );
+                        install_global_startup_error_with_kind(
+                            bind_addr,
+                            restart_msg.clone(),
+                            restart_kind,
+                            None,
+                        );
+                        let _ = reply_tx.send(Err(format!(
+                            "Đã sao lưu tệp cũ nhưng không khởi động lại được máy chủ Body Link: {restart_msg}"
+                        )));
+                        break;
+                    }
+                }
+            }
         }
         Err(err) => {
-            error!("Không khởi động được LIVA Body Link server: {err}");
-            install_global_startup_error(bind_addr, err);
-            GlobalCupGuard { _server: None }
+            let kind = err.kind();
+            let msg = err.into_message();
+            error!("Không khởi động được LIVA Body Link server: {msg}");
+            install_global_startup_error_with_kind(bind_addr, msg, kind, None);
         }
-    };
+    }
+
+    let _keep_alive = guard;
     std::future::pending::<()>().await;
 }
 
@@ -493,5 +674,112 @@ mod tests {
         assert!(!debug.contains("123456"));
         assert!(!debug.contains("liva-pair://"));
         assert!(debug.contains("[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn k193_serve_global_corrupt_trust_store_reports_kind_and_recovers_after_confirmed_reset()
+    {
+        let _test_guard = global_cup_test_lock().lock().await;
+        reset_global_handle();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let trust_path = dir.path().join("cup_trust.enc");
+
+        // Tạo cup_trust.enc hợp lệ bằng khoá cũ để giả lập tình huống đổi máy / sai khoá DPAPI.
+        let key_old = EncryptionEngine::new_rescue("k193-test-old-master-key-aaaaaaaaaaaa");
+        let key_new = EncryptionEngine::new_rescue("k193-test-new-master-key-bbbbbbbbbbbb");
+        CupTrustStore::load_or_init(trust_path.clone(), key_old).expect("seed old trust store");
+        let original_bytes = std::fs::read(&trust_path).expect("read original bytes");
+
+        let cfg = CupConfig {
+            bind_addr: "127.0.0.1:0".parse().expect("loopback"),
+            trust_store_path: trust_path.clone(),
+            ..CupConfig::default()
+        };
+
+        let task = tokio::spawn(serve_global_with_options(
+            cfg,
+            key_new.clone(),
+            CupServerOptions::default(),
+        ));
+
+        // Chờ task nền ghi nhận trạng thái lỗi TrustStoreCorrupt.
+        let mut initial_snap = active_status_snapshot();
+        for _ in 0..80 {
+            if initial_snap.startup_error_kind == Some(CupStartupErrorKind::TrustStoreCorrupt) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            initial_snap = active_status_snapshot();
+        }
+
+        assert!(initial_snap.enabled && !initial_snap.running);
+        assert_eq!(
+            initial_snap.startup_error_kind,
+            Some(CupStartupErrorKind::TrustStoreCorrupt),
+            "phải gắn startup_error_kind=trust_store_corrupt khi giải mã cup_trust.enc thất bại"
+        );
+        assert!(initial_snap.startup_error.is_some());
+        // Bất biến an toàn: tuyệt đối không tự xoá hoặc ghi đè tệp cũ khi chưa xác nhận.
+        assert_eq!(
+            std::fs::read(&trust_path).expect("old file untouched"),
+            original_bytes
+        );
+
+        // Chưa xác nhận (`confirm: true` vắng/false) phải bị từ chối fail-closed.
+        let denied = crate::commands::cup::handle_verb("reset_trust_store", serde_json::json!({}))
+            .await
+            .expect_err("thiếu confirm=true phải bị từ chối");
+        assert!(denied.contains("confirm"));
+        assert_eq!(
+            std::fs::read(&trust_path).expect("still untouched after denied"),
+            original_bytes
+        );
+
+        // Xác nhận đặt lại từ Dashboard -> đổi tên sang .bak-<YYYYMMDD> và khởi động lại ngay.
+        let reset_val = crate::commands::cup::handle_verb(
+            "reset_trust_store",
+            serde_json::json!({ "confirm": true }),
+        )
+        .await
+        .expect("reset_trust_store với confirm=true phải thành công");
+
+        assert_eq!(reset_val["reset"], serde_json::json!(true));
+        assert_eq!(reset_val["restarted"], serde_json::json!(true));
+        assert_eq!(reset_val["requiresRepair"], serde_json::json!(true));
+        let backup_name = reset_val["backupFileName"]
+            .as_str()
+            .expect("phải trả tên tệp sao lưu .bak-<YYYYMMDD>");
+        assert!(
+            backup_name.starts_with("cup_trust.enc.bak-"),
+            "tên sao lưu không đúng quy ước: {backup_name}"
+        );
+        let backup_path = dir.path().join(backup_name);
+        assert_eq!(
+            std::fs::read(&backup_path).expect("read backup file"),
+            original_bytes,
+            "bản sao lưu phải giữ nguyên 100% byte tệp cũ"
+        );
+
+        // Tệp cup_trust.enc mới phải đọc được bằng khoá mới và server đã chạy lại.
+        CupTrustStore::load_or_init(trust_path.clone(), key_new).expect("new trust store readable");
+        let recovered = active_status_snapshot();
+        assert!(recovered.enabled && recovered.running);
+        assert!(recovered.startup_error.is_none());
+        assert_eq!(recovered.startup_error_kind, None);
+        assert_eq!(
+            recovered.server_fingerprint.as_deref(),
+            reset_val["serverFingerprint"].as_str()
+        );
+
+        // Khi server đã chạy bình thường, gọi lại reset_corrupt_trust_store phải fail-closed.
+        let already_running = reset_corrupt_trust_store()
+            .await
+            .expect_err("đang chạy bình thường không được phép đặt lại trust store");
+        assert!(already_running.contains("hoạt động bình thường"));
+
+        task.abort();
+        let _ = task.await;
+        reset_global_handle();
     }
 }

@@ -164,6 +164,7 @@ async fn start_paired_bridge(
     store
         .save_paired_server(&PairedServerRecord {
             host: "127.0.0.1".to_string(),
+            pinned_host: "127.0.0.1".to_string(),
             port: server.addr.port(),
             server_fp: server.server_id.fingerprint(),
             server_fp_hex: server.server_id.fingerprint_hex(),

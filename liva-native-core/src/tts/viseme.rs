@@ -38,21 +38,26 @@ impl Viseme {
     }
 
     /// Phân rã một ký tự phoneme (IPA hoặc ASCII gần IPA) thành viseme.
+    ///
+    /// Lưu ý K165: `ɜ` (`U+025C`) KHÔNG được ánh xạ vô điều kiện ở hàm đơn ký tự này
+    /// vì trong tiếng Việt (`espeak-ng -v vi`, VieNeu `sea_g2p.bin`) `ɜ` là thanh sắc
+    /// (tone 3, 3.946 lần), còn trong tiếng Anh (`en-us` / `<en>`) `ɜ` là nguyên âm `/ɜː/`.
+    /// Phân biệt theo ngữ cảnh nằm ở [`resolve_phoneme_timeline`].
     pub(crate) fn from_phoneme(ph: char) -> Self {
         match ph {
-            // Nguyên âm mở/há rộng.
-            'a' | 'ɑ' | 'æ' | 'ɐ' | 'ä' | 'ą' | 'ã' => Self::Aa,
-            // Nguyên âm trước cao — môi dàn rộng.
-            'i' | 'ɪ' | 'y' | 'ɨ' | 'j' => Self::Ee,
-            // Nguyên âm trước trung — dàn vừa.
-            'e' | 'ɛ' | 'ə' => Self::Ih,
+            // Nguyên âm mở/há rộng (bổ sung `ʌ` tiếng Anh: cup/cut/up — mở hàm trung-mở không tròn môi, giống `ɐ`).
+            'a' | 'ɑ' | 'æ' | 'ɐ' | 'ä' | 'ą' | 'ã' | 'ʌ' => Self::Aa,
+            // Nguyên âm trước cao — môi dàn rộng (bổ sung `ᵻ` tiếng Anh yếu: indicates/boxes — gần cao không tròn môi, giữa `ɪ` và `ɨ`).
+            'i' | 'ɪ' | 'y' | 'ɨ' | 'ᵻ' | 'j' => Self::Ee,
+            // Nguyên âm trước/giữa trung — dàn vừa (bổ sung `ɚ` tiếng Anh: better/server — schwa uốn lưỡi, tương đương `ə`).
+            'e' | 'ɛ' | 'ə' | 'ɚ' => Self::Ih,
             // Nguyên âm sau trung/tròn mở.
             'o' | 'ɔ' | 'ø' => Self::Oh,
             // Nguyên âm sau cao tròn môi.
             'u' | 'ʊ' | 'ư' | 'w' => Self::Ou,
             // Âm môi phải khép miệng — chính là chỗ RMS không phân biệt được.
             'm' | 'b' | 'p' | 'f' | 'v' | 'ɱ' | 'ʋ' | 'β' => Self::Nil,
-            // Mọi âm khác (xát, tắc, hơi, dấu cách…) → miệng về trung tính.
+            // Mọi âm khác (xát, tắc, hơi, dấu cách, và `ɜ` đơn lẻ chưa rõ ngữ cảnh…) → miệng về trung tính.
             _ => Self::Nil,
         }
     }
@@ -79,9 +84,9 @@ pub(crate) struct VisemeCue {
 /// với sóng âm thực tế, triệt tiêu độ trôi tích lũy (>150ms) và bảo đảm SLA độ lệch <30ms.
 pub(crate) fn phoneme_duration_weight(ph: char) -> f64 {
     match ph {
-        // Nguyên âm mở/tròn/trung/cao — ngân vang dài nhất
-        'a' | 'ɑ' | 'æ' | 'ɐ' | 'ä' | 'ą' | 'ã' | 'i' | 'ɪ' | 'y' | 'ɨ' | 'e' | 'ɛ' | 'ə' | 'o'
-        | 'ɔ' | 'ø' | 'u' | 'ʊ' | 'ư' => 4.0,
+        // Nguyên âm mở/tròn/trung/cao — ngân vang dài nhất (gồm `ʌ`, `ɚ`, `ᵻ` tiếng Anh).
+        'a' | 'ɑ' | 'æ' | 'ɐ' | 'ä' | 'ą' | 'ã' | 'ʌ' | 'i' | 'ɪ' | 'y' | 'ɨ' | 'ᵻ' | 'e' | 'ɛ'
+        | 'ə' | 'ɚ' | 'o' | 'ɔ' | 'ø' | 'u' | 'ʊ' | 'ư' => 4.0,
 
         // Ký hiệu trường âm (length mark) & bán nguyên âm / lướt
         'ː' | 'w' | 'j' => 2.0,
@@ -100,26 +105,94 @@ pub(crate) fn phoneme_duration_weight(ph: char) -> f64 {
     }
 }
 
+/// Ký hiệu nhân âm tiết tiếng Việt có thể đứng ngay trước thanh sắc `ɜ` (`U+025C`)
+/// trong đầu ra của `espeak-ng -v vi` và VieNeu `sea_g2p.bin` (kiểm chứng trên
+/// toàn bộ 1.160.191 mục từ điển ở K160/K165: 3.937/3.937 âm tiết dấu sắc khớp 100%).
+fn is_vi_nucleus_before_tone3(ph: char) -> bool {
+    matches!(
+        ph,
+        'a' | 'e' | 'ɛ' | 'ə' | 'i' | 'ɪ' | 'o' | 'ɔ' | 'u' | 'y' | 'ː' | 'ˑ' | '-'
+    )
+}
+
+/// Phân biệt `ɜ` (`U+025C`) theo ngữ cảnh trong cùng một từ:
+/// - Thanh sắc tiếng Việt (tone 3): đứng ngay sau nhân nguyên âm/`ː`/`-` và KHÔNG có `ː` theo sau
+///   (ví dụ `cá -> kˈaːɜ`, `ấm -> ˈəɜm`, `thứ -> tˈyɜ`, `sánh -> sˈe-ɜɲ`).
+/// - Nguyên âm tiếng Anh `/ɜː/`: đứng sau trọng âm/phụ âm/đầu từ (`bˈɜːd`, `wˈɜːld`, `sˈɜːvɚ`,
+///   `nˈɛtwɜːk`) hoặc có `ː` đứng ngay sau (`ɜː`).
+fn is_vietnamese_tone3_marker(prev_in_word: Option<char>, next_in_word: Option<char>) -> bool {
+    prev_in_word.is_some_and(is_vi_nucleus_before_tone3) && next_in_word != Some('ː')
+}
+
+/// Ký hiệu trường âm và thanh điệu nối tiếp nguyên âm trong cùng một từ:
+/// giữ nguyên khẩu hình của nguyên âm đứng trước thay vì đóng miệng về `Nil`.
+fn is_vowel_sustain_marker(ph: char) -> bool {
+    matches!(ph, 'ː' | 'ˑ' | '1'..='7' | '-')
+}
+
+/// Phân giải chuỗi phoneme thành danh sách `(ký tự, viseme thực tế, trọng số thời lượng)`
+/// có xét ngữ cảnh trong phạm vi từng từ (reset qua khoảng trắng):
+/// 1. Dấu trường âm (`ː`, `ˑ`), dấu ngắn nguyên âm (`-`) và thanh điệu (`1..=7`, `ɜ` sắc)
+///    kế thừa viseme của nguyên âm đang mở ngay trước đó (giữ nguyên tổng trọng số / `duration_ms`).
+/// 2. `ɜ` ở ngữ cảnh tiếng Anh (`/ɜː/` trong `bird`, `server`, `world`) ánh xạ sang
+///    `Viseme::Ih` (nguyên âm trung tâm mở-vừa không tròn môi, giống `ə`/`ɚ`) với trọng số `4.0`.
+fn resolve_phoneme_timeline(phonemes: &str) -> Vec<(char, Viseme, f64)> {
+    let mut resolved = Vec::new();
+    for word in phonemes.split_whitespace() {
+        let chars: Vec<char> = word.chars().collect();
+        let mut active_vowel: Option<Viseme> = None;
+
+        for (idx, &ph) in chars.iter().enumerate() {
+            let prev = idx.checked_sub(1).map(|j| chars[j]);
+            let next = chars.get(idx + 1).copied();
+
+            let (viseme, weight) = if ph == 'ɜ' {
+                if is_vietnamese_tone3_marker(prev, next) {
+                    // Thanh sắc tiếng Việt: kéo dài nguyên âm ngay trước, không đổi sang Ih hay Nil.
+                    (active_vowel.unwrap_or(Viseme::Nil), 1.0)
+                } else {
+                    // Nguyên âm tiếng Anh `/ɜː/`: trung tâm mở-vừa không tròn môi → Ih, trọng số nguyên âm.
+                    active_vowel = Some(Viseme::Ih);
+                    (Viseme::Ih, 4.0)
+                }
+            } else if is_vowel_sustain_marker(ph) {
+                // Dấu trường âm / thanh điệu kéo dài nguyên âm đang mở (nếu có) thay vì đóng miệng.
+                (
+                    active_vowel.unwrap_or(Viseme::Nil),
+                    phoneme_duration_weight(ph),
+                )
+            } else {
+                let v = Viseme::from_phoneme(ph);
+                active_vowel = if v != Viseme::Nil { Some(v) } else { None };
+                (v, phoneme_duration_weight(ph))
+            };
+
+            resolved.push((ph, viseme, weight));
+        }
+    }
+    resolved
+}
+
 /// Dựng timeline từ chuỗi phoneme của một mẩu audio sử dụng mô hình trọng số âm vị (F6).
 ///
 /// Thay vì chia đều ngây thơ `t_ms = i * duration_ms / n` (khiến âm tắc bị kéo lê thê
 /// còn nguyên âm bị bóp nghẹt gây lệch nhịp >150ms), hàm này gán trọng số tự nhiên cho
 /// từng họ âm vị (tắc: 1.0x, xát: 1.8x, mũi: 1.5x, nguyên âm: 4.0x) và chuẩn hoá về
-/// tổng thời lượng câu.
+/// tổng thời lượng câu. Dấu trường âm (`ː`) và ký hiệu thanh điệu (`1..=7`, `ɜ` sắc)
+/// được gộp vào nguyên âm đứng trước để không sinh khung `nil` cắt ngang nguyên âm dài.
 ///
 /// Kết quả luôn bắt đầu ở t=0, tăng ngặt `t_ms`, và các ký tự liên tiếp cùng viseme
 /// được gộp lại (giữ mốc sớm nhất).
 pub(crate) fn build_viseme_timeline(phonemes: &str, duration_ms: u64) -> Vec<VisemeCue> {
-    let phones: Vec<char> = phonemes.chars().filter(|c| !c.is_whitespace()).collect();
-    if phones.is_empty() || duration_ms == 0 {
+    if duration_ms == 0 {
+        return Vec::new();
+    }
+    let resolved = resolve_phoneme_timeline(phonemes);
+    if resolved.is_empty() {
         return Vec::new();
     }
 
-    let weights: Vec<f64> = phones
-        .iter()
-        .map(|&ph| phoneme_duration_weight(ph))
-        .collect();
-    let total_weight: f64 = weights.iter().sum();
+    let total_weight: f64 = resolved.iter().map(|&(_, _, w)| w).sum();
     if total_weight <= 0.0 {
         return Vec::new();
     }
@@ -127,8 +200,7 @@ pub(crate) fn build_viseme_timeline(phonemes: &str, duration_ms: u64) -> Vec<Vis
     let mut cues: Vec<VisemeCue> = Vec::new();
     let mut elapsed_weight = 0.0;
 
-    for (i, &ph) in phones.iter().enumerate() {
-        let viseme = Viseme::from_phoneme(ph);
+    for &(_, viseme, weight) in &resolved {
         let raw_t_ms = (elapsed_weight / total_weight * duration_ms as f64).round() as u64;
         let t_ms = raw_t_ms.min(duration_ms);
 
@@ -150,7 +222,7 @@ pub(crate) fn build_viseme_timeline(phonemes: &str, duration_ms: u64) -> Vec<Vis
             cues.push(VisemeCue { viseme, t_ms: 0 });
         }
 
-        elapsed_weight += weights[i];
+        elapsed_weight += weight;
     }
 
     cues
@@ -330,14 +402,14 @@ mod tests {
         let naive_phone_duration = duration_ms as f64 / phones.len() as f64;
 
         // Đối chiếu từng cue chuyển đổi viseme với onset âm học thực tế
+        let resolved = resolve_phoneme_timeline(phonemes);
         let mut phone_idx = 0;
         for cue in &cues {
-            // Tìm phone tương ứng với cue
-            while phone_idx < phones.len() && Viseme::from_phoneme(phones[phone_idx]) != cue.viseme
-            {
+            // Tìm phone tương ứng với cue (dùng viseme đã phân giải sau khi gộp `ː`)
+            while phone_idx < resolved.len() && resolved[phone_idx].1 != cue.viseme {
                 phone_idx += 1;
             }
-            if phone_idx < phones.len() {
+            if phone_idx < resolved.len() {
                 let acoustic_onset = acoustic_onsets[phone_idx];
                 let weighted_drift = (cue.t_ms as f64 - acoustic_onset).abs();
                 if weighted_drift > max_weighted_drift_ms {
@@ -400,13 +472,12 @@ mod tests {
         assert!(cues.last().unwrap().t_ms <= duration_ms);
 
         // Kiểm tra độ trôi toán học giữa build_viseme_timeline và tỉ lệ trọng số lý tưởng
-        let weights: Vec<f64> = phones.iter().map(|&c| phoneme_duration_weight(c)).collect();
-        let total_w: f64 = weights.iter().sum();
+        let resolved = resolve_phoneme_timeline(long_text);
+        let total_w: f64 = resolved.iter().map(|&(_, _, w)| w).sum();
         let mut cur_w = 0.0;
         let mut cue_idx = 0;
 
-        for &ph in &phones {
-            let vis = Viseme::from_phoneme(ph);
+        for &(_, vis, w) in &resolved {
             if cue_idx < cues.len() && cues[cue_idx].viseme == vis {
                 let ideal_t = (cur_w / total_w * duration_ms as f64).round() as u64;
                 let drift = (cues[cue_idx].t_ms as i64 - ideal_t as i64).abs();
@@ -417,8 +488,193 @@ mod tests {
                 );
                 cue_idx += 1;
             }
-            cur_w += phoneme_duration_weight(ph);
+            cur_w += w;
         }
+    }
+
+    #[test]
+    fn k165_nguyen_am_dai_va_thanh_dieu_tieng_viet_khong_sinh_nil_giua_nguyen_am() {
+        // "thơ" (`tˈəː1`, Piper) và `tˈəː` (VieNeu): sau `tˈ`, toàn bộ `əː1` là một cue Ih liên tục.
+        let tho_piper = build_viseme_timeline("tˈəː1", 900);
+        assert_eq!(
+            tho_piper,
+            vec![
+                VisemeCue {
+                    viseme: Viseme::Nil,
+                    t_ms: 0
+                },
+                // t(1.0) + ˈ(1.0) = 2.0 trên tổng 9.0 (2.0 + ə 4.0 + ː 2.0 + 1 1.0) => 200ms
+                VisemeCue {
+                    viseme: Viseme::Ih,
+                    t_ms: 200
+                },
+            ]
+        );
+
+        // "cá" (`kˈaːɜ`): dấu trường âm `ː` VÀ thanh sắc `ɜ` đều kéo dài Aa,
+        // TUYỆT ĐỐI không sinh khung `Nil` và không đổi `ɜ` thành nguyên âm `Ih`!
+        let ca = build_viseme_timeline("kˈaːɜ", 900);
+        assert_eq!(
+            ca,
+            vec![
+                VisemeCue {
+                    viseme: Viseme::Nil,
+                    t_ms: 0
+                },
+                VisemeCue {
+                    viseme: Viseme::Aa,
+                    t_ms: 200
+                },
+            ]
+        );
+        assert!(!ca.iter().any(|c| c.viseme == Viseme::Ih));
+
+        // "ấm" (`ˈəɜm`): `ə` + thanh sắc `ɜ` kéo dài Ih tới sát âm khép môi `m` (không có Nil xen giữa)
+        let am = build_viseme_timeline("ˈəɜm", 750);
+        assert_eq!(
+            am,
+            vec![
+                VisemeCue {
+                    viseme: Viseme::Nil,
+                    t_ms: 0
+                },
+                // ˈ(1.0) trên tổng 7.5 (1.0 + ə 4.0 + ɜ 1.0 + m 1.5) => 100ms
+                VisemeCue {
+                    viseme: Viseme::Ih,
+                    t_ms: 100
+                },
+                // m bắt đầu tại 6.0 / 7.5 * 750 = 600ms (giữ đúng tổng thời lượng)
+                VisemeCue {
+                    viseme: Viseme::Nil,
+                    t_ms: 600
+                },
+            ]
+        );
+
+        // "cối" (`kˈoɜj`) và "mới" (`mˈəːɜj`): nguyên âm đôi có dấu sắc lướt thẳng Oh→Ee / Ih→Ee, không chèn Nil giữa chừng.
+        let coi: Vec<Viseme> = build_viseme_timeline("kˈoɜj", 900)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(coi, vec![Viseme::Nil, Viseme::Oh, Viseme::Ee]);
+
+        let moi: Vec<Viseme> = build_viseme_timeline("mˈəːɜj", 1000)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(moi, vec![Viseme::Nil, Viseme::Ih, Viseme::Ee]);
+
+        // "có" (`kˈɔɜ`) và "thứ" (`tˈyɜ`): `ɜ` thanh sắc không bao giờ biến thành Ih!
+        let co: Vec<Viseme> = build_viseme_timeline("kˈɔɜ", 800)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(co, vec![Viseme::Nil, Viseme::Oh]);
+
+        let thu: Vec<Viseme> = build_viseme_timeline("tˈyɜ", 800)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(thu, vec![Viseme::Nil, Viseme::Ee]);
+
+        // Cả câu thật từ espeak-ng -v vi ("Từ thơ ấm ăn"): t̪ˌy2 tˈəː1 ˈəɜm ˈa7n
+        let cau_vi: Vec<Viseme> = build_viseme_timeline("t̪ˌy2 tˈəː1 ˈəɜm ˈa7n", 2000)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(
+            cau_vi,
+            vec![
+                Viseme::Nil, // t̪ˌ
+                Viseme::Ee,  // y2 (từ)
+                Viseme::Nil, // tˈ
+                Viseme::Ih,  // əː1 (thơ)
+                Viseme::Nil, // ˈ
+                Viseme::Ih,  // əɜ (ấm)
+                Viseme::Nil, // m ˈ
+                Viseme::Aa,  // a7 (ăn)
+                Viseme::Nil, // n
+            ]
+        );
+    }
+
+    #[test]
+    fn k165_nguyen_am_tieng_anh_cup_cut_bird_server_indicates_khong_ra_nil() {
+        // Kiểm tra ánh xạ đơn ký tự: ʌ → Aa, ɚ → Ih, ᵻ → Ee; còn ɜ đơn lẻ giữ Nil (xét ngữ cảnh ở timeline)
+        assert_eq!(Viseme::from_phoneme('ʌ'), Viseme::Aa);
+        assert_eq!(Viseme::from_phoneme('ɚ'), Viseme::Ih);
+        assert_eq!(Viseme::from_phoneme('ᵻ'), Viseme::Ee);
+        assert_eq!(Viseme::from_phoneme('ɜ'), Viseme::Nil);
+        assert_eq!(phoneme_duration_weight('ʌ'), 4.0);
+        assert_eq!(phoneme_duration_weight('ɚ'), 4.0);
+        assert_eq!(phoneme_duration_weight('ᵻ'), 4.0);
+
+        // "cup" (`kˈʌp`), "cut" (`kˈʌt`), "bird" (`bˈɜːd`), "server" (`sˈɜːvɚ`)
+        for (word, ipa, expected_vowel) in [
+            ("cup", "kˈʌp", Viseme::Aa),
+            ("cut", "kˈʌt", Viseme::Aa),
+            ("bird", "bˈɜːd", Viseme::Ih),
+            ("server", "sˈɜːvɚ", Viseme::Ih),
+            ("world", "wˈɜːld", Viseme::Ih),
+            ("network", "nˈɛtwɜːk", Viseme::Ih),
+            ("indicates", "ˈɪndᵻkˌeɪts", Viseme::Ee),
+        ] {
+            let cues = build_viseme_timeline(ipa, 800);
+            assert!(
+                cues.iter().any(|c| c.viseme == expected_vowel),
+                "Từ tiếng Anh '{word}' ({ipa}) phải mở khẩu hình {expected_vowel:?}, thực tế: {cues:?}"
+            );
+        }
+
+        // Chuỗi ghép "cup cut bird server": mỗi từ đều mở miệng đúng khẩu hình, `bˈɜːd` không bị `ː` cắt Nil
+        let bird: Vec<Viseme> = build_viseme_timeline("bˈɜːd", 900)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(bird, vec![Viseme::Nil, Viseme::Ih, Viseme::Nil]);
+
+        let server: Vec<Viseme> = build_viseme_timeline("sˈɜːvɚ", 1200)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        // sˈ (Nil) → ɜː (Ih) → v (Nil) → ɚ (Ih)
+        assert_eq!(
+            server,
+            vec![Viseme::Nil, Viseme::Ih, Viseme::Nil, Viseme::Ih]
+        );
+
+        let phrase = build_viseme_timeline("kˈʌp kˈʌt bˈɜːd sˈɜːvɚ", 2000);
+        let open_vowels: Vec<Viseme> = phrase
+            .iter()
+            .map(|c| c.viseme)
+            .filter(|&v| v != Viseme::Nil)
+            .collect();
+        // cup(Aa), cut(Aa), bird(Ih), server(Ih, Ih) = đủ 5 âm tiết mở miệng
+        assert_eq!(
+            open_vowels,
+            vec![Viseme::Aa, Viseme::Aa, Viseme::Ih, Viseme::Ih, Viseme::Ih]
+        );
+    }
+
+    #[test]
+    fn k165_ranh_gioi_tu_va_so_doc_lap_khong_keo_dai_nham() {
+        // Số đứng độc lập (không có nguyên âm trước trong cùng từ) vẫn là Nil
+        let digits: Vec<Viseme> = build_viseme_timeline("123", 300)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(digits, vec![Viseme::Nil]);
+
+        // Khoảng trắng reset ngữ cảnh từ: từ tiếng Anh bắt đầu bằng `ɜː` đứng ngay sau `bˈaː`
+        // vẫn được nhận là nguyên âm tiếng Anh `Ih`, KHÔNG bị nhầm là thanh sắc của `bˈaː`!
+        let cross_word: Vec<Viseme> = build_viseme_timeline("bˈaː ɜːd", 1000)
+            .into_iter()
+            .map(|c| c.viseme)
+            .collect();
+        assert_eq!(
+            cross_word,
+            vec![Viseme::Nil, Viseme::Aa, Viseme::Ih, Viseme::Nil]
+        );
     }
 
     #[test]

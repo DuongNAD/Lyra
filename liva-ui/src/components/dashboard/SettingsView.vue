@@ -448,7 +448,7 @@ const cancelReset = () => {
 <template>
   <div class="settings-view animate-fadeIn">
     <div class="page-header">
-      <h1 class="section-title">⚙️ {{ t('set_title') }}</h1>
+      <h1 class="section-title">{{ t('set_title') }}</h1>
       <p class="page-desc">{{ t('set_desc') }}</p>
     </div>
 
@@ -551,7 +551,7 @@ const cancelReset = () => {
                     class="warning-text mt-2"
                     data-testid="global-shortcut-conflict-warning"
                 >
-                    ⚠️ {{ t('set_hotkey_conflict', { error: globalShortcutStatus.error }) }}
+                    {{ t('set_hotkey_conflict', { error: globalShortcutStatus.error }) }}
                 </p>
             </div>
         </div>
@@ -697,7 +697,7 @@ const cancelReset = () => {
         <div class="danger-item">
             <div class="danger-info">
                 <h2 class="section-subtitle mb-1">
-                    {{ currentLang === 'vi-VN' ? '📦 Gói mô hình AI (Setup)' : '📦 AI Model Packages (Setup)' }}
+                    {{ currentLang === 'vi-VN' ? 'Gói mô hình AI (Setup)' : 'AI Model Packages (Setup)' }}
                 </h2>
                 <p class="text-xs text-gray-400">
                     {{
@@ -812,7 +812,6 @@ const cancelReset = () => {
     <Teleport to="body">
       <div v-if="showResetConfirm" class="modal-overlay" @click.self="cancelReset">
         <div class="modal-card animate-fadeIn">
-          <div class="modal-icon">🧠</div>
           <h3 class="modal-title">{{ t('set_wipe_modal') }}</h3>
           <p class="modal-desc">{{ t('set_wipe_modal_desc') }}</p>
 

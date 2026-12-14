@@ -1,7 +1,7 @@
 ---
 title: "Hướng dẫn môi trường phát triển và debug"
-updated: 2026-12-07
-commit: fd48b5e2
+updated: 2026-12-13
+commit: 6bdc937b
 status: living
 covers:
   - liva-native-core/src/logging.rs
@@ -54,12 +54,12 @@ npm run build:ui
 
 `npm run setup` (script `setup` trong `package.json` gốc) gộp bước 1 và 4.
 
-**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:174`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của các mục đó được khoảng 5,2 GiB (đếm từ manifest ngày 28/11/2026, không phải đo thời gian tải). Tuỳ chọn hay dùng:
+**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:191`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của các mục đó được khoảng 5,2 GiB (đếm từ manifest ngày 28/11/2026, không phải đo thời gian tải). Tuỳ chọn hay dùng:
 
 | Lệnh | Tác dụng |
 |---|---|
-| `npm run setup:models -- --profile full` | Tải thêm các nhóm tuỳ chọn (vision, VieNeu, wake word, Parakeet…) |
-| `npm run setup:models -- --only stt,rag` | Chỉ tải các nhóm được nêu |
+| `npm run setup:models -- --profile full` | Tải thêm các nhóm tuỳ chọn (vision, VieNeu, wake word, Parakeet…; không gồm các model thay thế đánh dấu `profile: "none"`) |
+| `npm run setup:models -- --only stt,rag` | Chỉ tải các nhóm được nêu (kể cả nhóm `profile: "none"` như `--only chat-alt` cho Nemotron-SEA-LION-v5-E4B / Qwen3-VL-2B) |
 | `npm run setup:models -- --llm-dir <thư mục>` | Đặt thư mục chứa GGUF; mặc định là `ai.localModelsDir` trong `data/liva-config.json`, nếu không có thì `models/llm` |
 | `npm run setup:models -- --dry-run` | Chỉ in danh sách sẽ tải |
 
@@ -87,7 +87,7 @@ npm run build:ui
 cargo run -p liva-native-core --bin liva-native-core -j 2
 ```
 
-Phải ghi `--bin` vì gói `liva-native-core` có tám binary (`liva-native-core`, `ttft_bench`, `kv_snapshot_probe`, `wer_bench`, `token_count`, `smart_turn_eval`, `vieneu_probe`, `voice_turn_replay`), đặt `autobins = false` và không có `default-run` (`liva-native-core/Cargo.toml:8`, `liva-native-core/Cargo.toml:149-180`). Binary này nói JSON lines qua stdin/stdout và thoát khi stdin đóng; log đi ra stderr (`liva-native-core/src/main.rs#async_main`).
+Phải ghi `--bin` vì gói `liva-native-core` có chín binary (`liva-native-core`, `ttft_bench`, `kv_snapshot_probe`, `wer_bench`, `token_count`, `smart_turn_eval`, `vieneu_probe`, `voice_turn_replay`, `wakeword_benchmark`), đặt `autobins = false` và không có `default-run` (`liva-native-core/Cargo.toml:8`, `liva-native-core/Cargo.toml:149-183`). Binary này nói JSON lines qua stdin/stdout và thoát khi stdin đóng; log đi ra stderr (`liva-native-core/src/main.rs#async_main`).
 
 ## 4. Kiểm tra máy
 
@@ -121,7 +121,7 @@ Lõi và vỏ Tauri dùng `tracing` + `tracing-subscriber`. Bộ lọc đọc t�
 
 **Log file cục bộ (R6-5, `64caa8c0`, `d39257ec`).** Binary độc lập `liva-native-core` còn ghi cùng nội dung (không mã màu ANSI, cùng bộ lọc `RUST_LOG`) ra file xoay vòng trong `<data_dir>/logs/` (`liva-native-core/src/logging.rs#log_dir`; `data_dir` xem [cấu hình](./01-cau-hinh-va-bien-moi-truong.md)): `liva.log` là file hiện tại, `liva.1.log` … cũ dần, mỗi file tối đa 2 MiB (`MAX_LOG_FILE_BYTES`), tối đa 5 file (`MAX_LOG_FILES`); hai con số này là giá trị tạm, chưa đo. Mặc định chỉ mức `info` trở lên, và mức `info` trở lên không được chứa lời người dùng, nội dung trả lời hay khoá (test `liva-native-core/tests/log_privacy_tests.rs`). Không có đường tự gửi log đi: muốn đính kèm khi báo lỗi thì mở thư mục và gửi tay. Cửa sổ dashboard gọi lệnh `diagnostics:log_info` để lấy đường dẫn thư mục và tên, dung lượng từng file (không đọc nội dung). Giới hạn: vỏ Tauri vẫn khởi tạo `tracing` riêng (`liva-desktop/src-tauri/src/lib.rs`) và chưa ghi file này; chưa có giao diện nào gọi `diagnostics:log_info`.
 
-Từ R21 (`ada0cf7b`), mỗi lần nạp model (nạp lần đầu và tráo model) lõi ghi một dòng `info` "llama.cpp: thông tin hệ thống sau khi nạp model" với các trường `llama_system_info` (chuỗi của `llama_print_system_info`, gộp thành một dòng: cờ ISA như AVX2, AVX512), `n_threads`, `n_threads_batch`, `n_batch`, `n_ubatch` (`liva-native-core/src/llm/engine.rs#log_load_system_info`). Dùng dòng này để biết bản llama.cpp đang chạy có những tập lệnh CPU nào. `n_threads_batch` hiện luôn bằng `n_threads` (code ghi cùng một giá trị cho cả hai).
+Từ R21 (`ada0cf7b`), mỗi lần nạp model (nạp lần đầu và tráo model) lõi ghi một dòng `info` "llama.cpp: thông tin hệ thống sau khi nạp model" với các trường `llama_system_info` (chuỗi của `llama_print_system_info`, gộp thành một dòng: cờ ISA như AVX2, AVX512), `n_threads`, `n_threads_batch`, `n_batch`, `n_ubatch` (`liva-native-core/src/llm/engine.rs#log_load_system_info`). Dùng dòng này để biết bản llama.cpp đang chạy có những tập lệnh CPU nào. Từ R23 (`d9bd48ad`), `n_threads_batch` mặc định bằng `n_threads` và đổi riêng được qua `LIVA_LLM_THREADS_BATCH` (`liva-native-core/src/llm/engine.rs#llm_thread_batch_count`).
 
 ```powershell
 $env:RUST_LOG = "info,liva_native_core=debug,liva_storage=debug,liva_llm=debug,liva_cua=debug"

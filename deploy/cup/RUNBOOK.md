@@ -142,6 +142,36 @@ Chip XMOS trên ReSpeaker XVF3800 gom cả **4 micro** lẫn **kênh phát loa L
      ```
 4. *(Tham chiếu nâng cao)* Nếu cần kiểm tra nút Mute cứng (`X1D09` / LED đỏ `X0D30`) hoặc đọc thanh ghi mức khuếch đại/AEC, dùng công cụ `host_control/rpi_64bit/xvf_host` của Seeed. Firmware USB **`16 kHz` (`16k6ch`)** khớp trực tiếp đường thu âm 16 kHz của LIVA (không cần resample); với PipeWire chia sẻ giữa Chromium và cầu nối, giữ rate sạch (`16000` / `48000`).
 
+### 3.1 Cấu hình kênh ASR của ReSpeaker XVF3800 (`configure-xvf3800-asr.sh`, R8-14 / K178)
+
+Theo tài liệu XMOS XVF3800 (`XM-014888-PC`), đầu ra hội thoại mặc định (`AUDIO_MGR_OP_L 8 0`) đi qua bộ xử lý hậu kỳ phi tuyến (khử ồn / AGC), dễ làm giảm độ chính xác nhận dạng tiếng nói (ASR). Khi bật `AEC_ASROUTONOFF 1` và định tuyến `7 3`, XVF3800 xuất luồng **hậu-AEC + beamformer tự chọn, bỏ qua hậu xử lý phi tuyến**.
+
+> **Trạng thái nghiệm thu & chốt phương án (`QD-PI-0812`):** Script `deploy/cup/configure-xvf3800-asr.sh` mới được kiểm bằng mock `xvf_host` (`deploy/cup/test-configure-xvf3800-asr.sh`), **chưa chạy trên Raspberry Pi 5 + bo XVF3800 thật**. Phương án mặc định `--routing both-asr` (**Phương án A**) **đang chờ chủ dự án xác nhận** (câu 2 mục 5 trong `test_runs/liva-dell_K175_PLAN.md`):
+> - **`--routing both-asr` (Phương án A — mặc định khuyến nghị, chờ chủ dự án xác nhận):** đặt cả kênh Trái lẫn Phải bằng đầu ra ASR (`AUDIO_MGR_OP_L 7 3`, `AUDIO_MGR_OP_R 7 3`). Vì Chromium trên Cốc mở `getUserMedia` với `channelCount: 1` (`liva-ui/src/cup/cupMicAecPolicy.ts`) và đọc kênh `0` (`liva-ui/src/cup/cupMicCapture.ts`), định tuyến cả hai kênh giúp tránh đọc nhầm kênh Trái hội thoại hoặc bị PipeWire trộn `(L+R)/2`.
+> - **`--routing right-asr` (Phương án B):** giữ kênh Trái là hội thoại (`AUDIO_MGR_OP_L 8 0`) và chỉ đặt kênh Phải là ASR (`AUDIO_MGR_OP_R 7 3`). Nếu chủ dự án chọn phương án này, cần tách riêng kênh Phải ở PipeWire hoặc phía UI trước khi dùng cho STT.
+
+```bash
+# 1) Đọc firmware và thanh ghi hiện tại (chỉ đọc, không ghi thiết bị):
+./deploy/cup/configure-xvf3800-asr.sh --status --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 2) Mô phỏng lệnh dự kiến (0 ghi thiết bị; không cần xvf_host để xem kế hoạch):
+./deploy/cup/configure-xvf3800-asr.sh --apply --dry-run
+
+# 3) Áp dụng Phương án A mặc định (both-asr; có thể truyền thêm --gain <0.0..1000.0> sau khi đo RMS):
+./deploy/cup/configure-xvf3800-asr.sh --apply --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 4) Hoặc áp dụng Phương án B (right-asr):
+./deploy/cup/configure-xvf3800-asr.sh --apply --routing right-asr --xvf-host ~/host_control/rpi_64bit/xvf_host
+
+# 5) Khôi phục mặc định XMOS (AEC_ASROUTONOFF 0, L=8 0, R=0 0, AEC_ASROUTGAIN 1.0):
+./deploy/cup/configure-xvf3800-asr.sh --restore-default --xvf-host ~/host_control/rpi_64bit/xvf_host
+```
+
+- **Lưu ý quan trọng khi chạy trên Pi thật:**
+  - Nếu thiếu `xvf_host`, script báo lỗi và thoát mã `1` mà **không** sửa PipeWire/WirePlumber hay `liva-cup-bridge`.
+  - Thanh ghi ghi qua `xvf_host` thường mất sau khi rút nguồn USB/reboot — khi có bo XVF3800 thật, cần kiểm tra lại bằng `--status` sau reboot trước khi gắn udev/systemd tự nạp.
+  - Nếu phiên bản firmware Seeed trên bo thật có chỉ số kênh khác `"7 3"`, truyền `--asr-route "<cat> <src>"` sau khi đối chiếu `xvf_host VERSION`.
+
 - **Kiểm tra đúng / sai (tại bước này dùng công cụ sẵn có trên Pi OS; sau Bước 4.2 sẽ xác nhận thêm bằng `/usr/local/bin/liva-cup-check-audio`):**
   1. Kiểm tra thiết bị mặc định hiện tại của PipeWire/ALSA:
      ```bash
@@ -315,7 +345,7 @@ Kiến trúc cốc áp dụng mô hình outbound duy nhất (`10-body-link-spec.
    nc -zv -w 3 <IP_WINDOWS_LIVA> 9443
    ```
 2. Trên **LIVA Dashboard (Windows)**, mở phiên ghép đôi (`cup:pair_start`) để lấy **mã ghép 6 chữ số** (có thời hạn TTL ngắn; nhập sai sẽ tự huỷ mã `ErrPairLocked` và buộc phải mở mã mới).
-3. Trên **màn hình `cup.html` (kiosk Pi 5, cần gắn tạm bàn phím/chuột USB vì màn DFR1262 không cảm ứng; luồng nhập mã ghép đôi không cần bàn phím/SSH hiện chờ chủ dự án)**: nhập `<IP_WINDOWS_LIVA>`, cổng `9443` và mã 6 số, rồi xác nhận ghép đôi.
+3. Từ máy tính, mở đường hầm SSH tạm tới cầu nối cục bộ trên Pi 5 (`ssh -N -L 9444:127.0.0.1:9444 <user>@lyra-cup.local`), rồi chạy **`node scripts/cup-pair.mjs <IP_WINDOWS_LIVA> 9443`** và gõ mã PIN 6 số (ẩn trên màn hình) để gửi `pair_submit` tới `liva-cup-bridge` *(trang `cup.html` trên nhánh `main` chỉ hiển thị trạng thái, chưa có form nhập mã ghép đôi; luồng ghép đôi không cần SSH hiện chờ chủ dự án)*. Chờ dòng `ĐÃ NỐI LIVA.` rồi đóng đường hầm SSH.
 4. Khi màn hình chuyển trạng thái **Đã nối**, mở lượt nói trên `cup.html` bằng phím `Space`/chuột gỡ lỗi (cách kích hoạt lượt nói trên Cốc thật khi không gắn bàn phím — nút cứng hai chức năng hoặc nghe liên tục — hiện **chờ chủ dự án**) rồi nói một câu tiếng Việt qua mic XVF3800, chờ Lyra trả lời có tiếng qua loa cốc + khẩu hình viseme đồng bộ; sau đó thử **nói chen giữa câu** để xác nhận `FLUSH (barge_in)` cắt loa ngay lập tức.
 
 - **Kiểm tra đúng / sai:**
@@ -330,7 +360,7 @@ Kiến trúc cốc áp dụng mô hình outbound duy nhất (`10-body-link-spec.
     - Cả 3 tệp trạng thái đều tồn tại với quyền **`600 liva:liva`**.
     - Log `journalctl` cho thấy bắt tay TLS 1.3 + ghim vân tay thành công và **tuyệt đối không in mã ghép đôi 6 số hay `session.token`**.
     - Trên Windows LIVA, `cup:status` trả `connected: true`, `pairedDevices` có 1 thiết bị hợp lệ (`cup-trust` đã lưu `<data_dir>/cup_trust.enc`).
-  - **Sai:** `nc` timeout/refused (lỗi Windows Firewall, sai IP LAN hoặc chưa đặt `LIVA_CUP_ENABLE=1` + `LIVA_CUP_BIND=0.0.0.0:9443`); báo `không thể quảng bá địa chỉ không xác định '0.0.0.0'` (chưa đặt `LIVA_CUP_ADVERTISE_HOST`); báo `ErrPairLocked` (nhập sai mã 6 số hoặc quá TTL — gọi lại `cup:pair_start` để lấy mã mới); thiếu `paired_server.json`.
+  - **Sai:** `nc` timeout/refused (lỗi Windows Firewall, sai IP LAN hoặc chưa đặt `LIVA_CUP_ENABLE=1` + `LIVA_CUP_BIND=lan:9443`); báo `không thể quảng bá địa chỉ không xác định '0.0.0.0'` (chưa đặt `LIVA_CUP_ADVERTISE_HOST`); báo `ErrPairLocked` (nhập sai mã 6 số hoặc quá TTL — gọi lại `cup:pair_start` để lấy mã mới); thiếu `paired_server.json`.
 
 ---
 

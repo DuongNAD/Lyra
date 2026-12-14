@@ -69,7 +69,7 @@ onActivated(() => {
 <template>
   <div class="api-view animate-fadeIn">
     <div class="page-header">
-      <h1 class="section-title">🔌 {{ t("api_title") }}</h1>
+      <h1 class="section-title">{{ t("api_title") }}</h1>
       <p class="page-desc">
         {{ t("api_desc", { count: configuredSecretCount, total: SECRET_KEYS.length }) }}
       </p>
@@ -82,7 +82,7 @@ onActivated(() => {
     <div class="tab-content animate-fadeIn">
       <div class="grid-2 mt-4">
         <div class="col-section">
-          <h2 class="column-title">🧠 {{ t("api_col_core") }}</h2>
+          <h2 class="column-title">{{ t("api_col_core") }}</h2>
           <div class="flex flex-col gap-4">
             <div
               v-for="item in coreIntegrations"
@@ -111,7 +111,7 @@ onActivated(() => {
         </div>
 
         <div class="col-section">
-          <h2 class="column-title">💬 {{ t("api_col_integrations") }}</h2>
+          <h2 class="column-title">{{ t("api_col_integrations") }}</h2>
           <div class="flex flex-col gap-4">
             <div
               v-for="item in accountIntegrations"

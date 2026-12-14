@@ -17,8 +17,8 @@ const selected = computed<ReportItem | null>(
   () => reports.value.find((r) => r.id === selectedId.value) ?? null,
 );
 
-const LEVEL_ICON: Record<ReportLevel, string> = { info: 'ℹ️', important: '⚠️', urgent: '🚨' };
-const levelOf = (r: ReportItem): ReportLevel => (r.level in LEVEL_ICON ? r.level : 'info');
+const VALID_LEVELS: Record<ReportLevel, true> = { info: true, important: true, urgent: true };
+const levelOf = (r: ReportItem): ReportLevel => (r.level in VALID_LEVELS ? r.level : 'info');
 
 const relativeTime = (ms: number): string => {
   const diffMin = Math.floor((Date.now() - ms) / 60000);
@@ -47,7 +47,7 @@ onMounted(() => {
   <div class="reports-view animate-fadeIn">
     <div class="page-header header-row">
       <div>
-        <h1 class="section-title">📋 {{ t('rep_title') }}</h1>
+        <h1 class="section-title">{{ t('rep_title') }}</h1>
         <p class="page-desc">{{ t('rep_desc') }}</p>
       </div>
       <div class="header-actions">
@@ -92,7 +92,7 @@ onMounted(() => {
           @click="open(r)"
         >
           <span class="level-badge" :title="t(`rep_level_${levelOf(r)}`)">
-            {{ LEVEL_ICON[levelOf(r)] }} {{ t(`rep_level_${levelOf(r)}`) }}
+            {{ t(`rep_level_${levelOf(r)}`) }}
           </span>
           <span class="report-title">
             <span v-if="r.readAt == null" class="unread-dot" :title="t('rep_unread')"></span>

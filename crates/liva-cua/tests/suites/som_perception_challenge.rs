@@ -12,6 +12,8 @@
 //! 8. Coordinate resolution on boundary and out-of-bounds indices.
 //! 9. Visual ROI fallback triggers under degenerate trees (invisible, disabled, offscreen).
 
+include!("../mock_pid.rs");
+
 use liva_cua::mock::MockCuaDriver;
 use liva_cua::perception::{
     PerceptionEngine, PerceptionResolver, SoMIndexer, SoMIndexerConfig, UiElement, UiRole, UiState,
@@ -764,7 +766,7 @@ async fn test_pathological_visual_fallback_degenerate_trees() {
 
     let window_info = CuaWindowInfo {
         hwnd: 0x9001,
-        pid: 1234,
+        pid: safe_mock_pid(1234),
         title: "Fallback Test".to_string(),
         class_name: "FallbackWin".to_string(),
         process_name: Some("fallback.exe".to_string()),

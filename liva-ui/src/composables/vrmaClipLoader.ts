@@ -6,10 +6,18 @@ import {
   VRMAnimationLoaderPlugin,
   VRMLookAtQuaternionProxy,
 } from "@pixiv/three-vrm-animation";
-import { CONTROLLED_BONES, type ControlledBone, type RetargetedClip } from "./mixamoRetarget";
+import {
+  CONTROLLED_BONES,
+  type ControlledBone,
+  type RetargetedClip,
+  type RetargetedPositionTrack,
+  type Vector3Tuple,
+} from "./mixamoRetarget";
+import { extractVrmaChannels } from "../utils/avatarVrmaChannels";
 
 const DEFAULT_LOOKAT_PROXY_NAME = "VRMLookAtQuaternionProxy";
 const QUATERNION_SUFFIX = ".quaternion";
+const POSITION_SUFFIX = ".position";
 
 export interface VrmaKeyframeTrackLike {
   name: string;
@@ -75,9 +83,40 @@ export function ensureVrmLookAtQuaternionProxy(targetVrm: VRM): VRMLookAtQuatern
   return proxy;
 }
 
+function resolveTargetHipsRestPosition(targetVrm: VRM): Vector3Tuple {
+  const humanoidWithRest = targetVrm.humanoid as unknown as {
+    normalizedRestPose?: { hips?: { position?: readonly number[] } };
+  };
+  const restPose = humanoidWithRest?.normalizedRestPose?.hips?.position;
+  if (
+    Array.isArray(restPose) &&
+    restPose.length >= 3 &&
+    Number.isFinite(restPose[0]) &&
+    Number.isFinite(restPose[1]) &&
+    Number.isFinite(restPose[2])
+  ) {
+    return [restPose[0], restPose[1], restPose[2]];
+  }
+  const hipsNode = targetVrm.humanoid.getNormalizedBoneNode("hips");
+  if (
+    hipsNode?.position &&
+    Number.isFinite(hipsNode.position.x) &&
+    Number.isFinite(hipsNode.position.y) &&
+    Number.isFinite(hipsNode.position.z)
+  ) {
+    return [hipsNode.position.x, hipsNode.position.y, hipsNode.position.z];
+  }
+  return [0, 0, 0];
+}
+
 /**
- * Đổi các track `.quaternion` của xương chuẩn hoá trong `CONTROLLED_BONES` từ một `AnimationClip`
- * sang định dạng `RetargetedClip` dùng chung với `sampleRetargetedClip`.
+ * Đổi các track `.quaternion` của toàn bộ 50 xương chuẩn hoá trong `CONTROLLED_BONES`
+ * (thân, chi, 30 ngón tay, cổ/đầu) cùng track dịch hông `.position` của `hips`
+ * từ một `AnimationClip` sang định dạng `RetargetedClip` dùng chung với `sampleRetargetedClip`.
+ *
+ * `createVRMAnimationClip` trả track `<hipsNode>.position` ở toạ độ tuyệt đối đã nhân tỉ lệ
+ * theo chiều cao hông đích (`humanoidY / animationY`) và đổi dấu XZ cho VRM 0.x. Trừ đi
+ * `normalizedRestPose.hips.position` để lưu đúng độ lệch `[dx, dy, dz]` khớp `useAvatarAnimation`.
  */
 export function vrmAnimationClipToRetargetedClip(
   animationClip: VrmaAnimationClipLike,
@@ -90,27 +129,74 @@ export function vrmAnimationClipToRetargetedClip(
     if (node?.name) nodeToBone.set(node.name, bone);
   }
 
+  const hipsNodeName = targetVrm.humanoid.getNormalizedBoneNode("hips")?.name ?? null;
+  const hipsRest = resolveTargetHipsRestPosition(targetVrm);
+
   const tracks: RetargetedClip["tracks"] = {};
+  let hipsPosition: RetargetedPositionTrack | undefined;
+
   for (const track of animationClip.tracks) {
-    if (!track.name.endsWith(QUATERNION_SUFFIX)) continue;
-    const nodeName = track.name.slice(0, -QUATERNION_SUFFIX.length);
-    const bone = nodeToBone.get(nodeName);
-    if (!bone) continue;
-    tracks[bone] = {
-      times: Array.from(track.times),
-      values: Array.from(track.values),
-    };
+    if (track.name.endsWith(QUATERNION_SUFFIX)) {
+      const nodeName = track.name.slice(0, -QUATERNION_SUFFIX.length);
+      const bone = nodeToBone.get(nodeName);
+      if (!bone) continue;
+      tracks[bone] = {
+        times: Array.from(track.times),
+        values: Array.from(track.values),
+      };
+    } else if (
+      hipsNodeName &&
+      track.name === `${hipsNodeName}${POSITION_SUFFIX}` &&
+      track.times.length > 0 &&
+      track.values.length >= 3
+    ) {
+      const times: number[] = [];
+      const values: number[] = [];
+      const count = Math.min(track.times.length, Math.floor(track.values.length / 3));
+      let allFinite = true;
+      for (let i = 0; i < count; i += 1) {
+        const t = track.times[i];
+        const dx = track.values[i * 3] - hipsRest[0];
+        const dy = track.values[i * 3 + 1] - hipsRest[1];
+        const dz = track.values[i * 3 + 2] - hipsRest[2];
+        if (!Number.isFinite(t) || !Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+          allFinite = false;
+          break;
+        }
+        times.push(t);
+        values.push(dx, dy, dz);
+      }
+      if (allFinite && times.length > 0 && values.length >= 3) {
+        hipsPosition = { times, values };
+      }
+    }
   }
 
   if (Object.keys(tracks).length === 0) {
     throw new Error(`VRMA clip "${clipName}" has no mapped controlled humanoid quaternion tracks`);
   }
 
-  return {
+  // K212: Trích kênh biểu cảm (preset + custom), blink & hướng nhìn (VRMLookAtQuaternionProxy) từ clip VRMA.
+  const extractedAux = extractVrmaChannels(animationClip, {
+    expressionManager: targetVrm.expressionManager as never,
+  });
+  const hasAuxChannels =
+    extractedAux.hasExpressionChannel ||
+    extractedAux.hasBlinkChannel ||
+    extractedAux.hasLookAtChannel;
+
+  const retargeted: RetargetedClip = {
     name: clipName,
     duration: animationClip.duration,
     tracks,
   };
+  if (hipsPosition) {
+    retargeted.hipsPosition = hipsPosition;
+  }
+  if (hasAuxChannels) {
+    retargeted.auxChannels = extractedAux;
+  }
+  return retargeted;
 }
 
 /** Chuyển `VRMAnimation` sang `RetargetedClip` qua `createVRMAnimationClip` (đã tạo sẵn lookAt proxy). */

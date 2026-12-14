@@ -315,6 +315,7 @@ fn seed_paired_store(state_dir: &std::path::Path, spy: &SpyUpstreamServer) {
         .expect("gen cup id");
     let rec = PairedServerRecord {
         host: "127.0.0.1".to_string(),
+        pinned_host: "127.0.0.1".to_string(),
         port: spy.addr.port(),
         server_fp: spy.server_id.fingerprint(),
         server_fp_hex: spy.server_id.fingerprint_hex(),

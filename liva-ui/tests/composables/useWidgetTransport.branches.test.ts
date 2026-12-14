@@ -160,7 +160,7 @@ describe("useWidgetTransport.ts — D30 branch coverage (Tauri stream, errors, v
 
     expect(ctx.onJsonMessage).toHaveBeenCalledWith({
       event: "ai_spoken_response",
-      payload: { text: "⚠️ Backend timeout" },
+      payload: { text: "Backend timeout" },
     });
     expect(ctx.onJsonMessage).toHaveBeenCalledWith({ event: "ai_thinking_end", payload: {} });
 

@@ -623,10 +623,74 @@ impl CognitiveMemoryCoordinator {
     }
 }
 
+/// Target descriptor for single-fact cascading deletion across facts, vector embeddings,
+/// and L3 knowledge graph (K118 / N77).
+#[derive(Debug, Clone, Copy)]
+pub struct FactCascadeTarget<'a> {
+    pub fact_id: Option<&'a str>,
+    pub key: Option<&'a str>,
+    pub subject: Option<&'a str>,
+    pub predicate: Option<&'a str>,
+    pub object_value: Option<&'a str>,
+    pub domain: &'a str,
+}
+
+fn escape_like_pattern(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn non_empty(opt: Option<&str>) -> Option<&str> {
+    opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+struct FactCascadePlan {
+    facts_count: i64,
+    backups_count: i64,
+    history_count: i64,
+    conflicts_count: i64,
+    matched_vectors: Vec<(i64, String)>,
+    vec_idx_count: i64,
+    vectors_fts_count: i64,
+    doomed_edge_rowids: Vec<i64>,
+    candidate_l3_nodes: Vec<String>,
+    orphan_l3_nodes_count: i64,
+}
+
 /// Universal Cascading Delete Propagation Coordinator across all storage layers.
 pub struct MemoryDeleteCoordinator;
 
 impl MemoryDeleteCoordinator {
+    /// Inspects all rows across facts, backups, history, conflicts, vector projections,
+    /// and L3 knowledge graph that would be removed for `target`, without mutating the DB.
+    pub fn preview_fact_cascade(
+        conn: &Connection,
+        target: &FactCascadeTarget<'_>,
+    ) -> Result<FactDeletionCounts, rusqlite::Error> {
+        let plan = Self::plan_fact_cascade(conn, target)?;
+        Ok(FactDeletionCounts {
+            facts_deleted: plan.facts_count,
+            history_deleted: plan.history_count,
+            backups_deleted: plan.backups_count,
+            conflicts_deleted: plan.conflicts_count,
+            vectors_meta_deleted: plan.matched_vectors.len() as i64,
+            vec_idx_deleted: plan.vec_idx_count,
+            vectors_fts_deleted: plan.vectors_fts_count,
+            l3_nodes_deleted: plan.orphan_l3_nodes_count,
+            l3_edges_deleted: plan.doomed_edge_rowids.len() as i64,
+            wal_truncated: false,
+        })
+    }
+
     /// Cascades fact deletion across SQLite tables (facts, history, backups, conflicts),
     /// vector projections (vectors_meta, vec_idx, vectors_fts), and knowledge graph (l3_edges, l3_nodes).
     pub fn delete_fact_cascade(
@@ -634,57 +698,317 @@ impl MemoryDeleteCoordinator {
         key: &str,
         domain: &str,
     ) -> Result<FactDeletionCounts, rusqlite::Error> {
-        conn.execute_batch("PRAGMA secure_delete = ON;")?;
+        let target = FactCascadeTarget {
+            fact_id: None,
+            key: Some(key),
+            subject: None,
+            predicate: None,
+            object_value: None,
+            domain,
+        };
+        Self::delete_fact_cascade_for_target(conn, &target)
+    }
+
+    /// Cascades deletion for a specific fact target (supporting `fact_id`, `key`, and
+    /// `(subject, predicate, object_value)` triple matching within `target.domain`).
+    /// Safe to invoke either standalone (manages its own transaction + WAL truncate)
+    /// or inside an existing transaction/SAVEPOINT.
+    pub fn delete_fact_cascade_for_target(
+        conn: &Connection,
+        target: &FactCascadeTarget<'_>,
+    ) -> Result<FactDeletionCounts, rusqlite::Error> {
+        let _ = conn.execute_batch("PRAGMA secure_delete = ON;");
         if conn.is_autocommit() {
             let tx = conn.unchecked_transaction()?;
-            let counts = Self::delete_fact_cascade_inner(&tx, key, domain)?;
+            let mut counts = Self::delete_fact_cascade_inner(&tx, target)?;
             tx.commit()?;
-            // Truncate WAL
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            counts.wal_truncated = true;
             Ok(counts)
         } else {
-            Self::delete_fact_cascade_inner(conn, key, domain)
+            Self::delete_fact_cascade_inner(conn, target)
         }
+    }
+
+    fn plan_fact_cascade(
+        conn: &Connection,
+        target: &FactCascadeTarget<'_>,
+    ) -> Result<FactCascadePlan, rusqlite::Error> {
+        use std::collections::{BTreeSet, HashSet};
+
+        let fact_id = non_empty(target.fact_id);
+        let key = non_empty(target.key);
+        let subject = non_empty(target.subject);
+        let predicate = non_empty(target.predicate);
+        let object_value = non_empty(target.object_value);
+        let domain = target.domain;
+
+        let facts_count: i64 = if let Some(fid) = fact_id {
+            conn.query_row(
+                "SELECT COUNT(*) FROM facts WHERE fact_id = ?1",
+                params![fid],
+                |r| r.get(0),
+            )?
+        } else if let Some(k) = key {
+            conn.query_row(
+                "SELECT COUNT(*) FROM facts WHERE key = ?1",
+                params![k],
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
+
+        let (backups_count, history_count, conflicts_count) = if let Some(k) = key {
+            let b: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM facts_locked_backup WHERE key = ?1",
+                params![k],
+                |r| r.get(0),
+            )?;
+            let h: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM facts_history
+                 WHERE key = ?1
+                   AND (
+                       domain = ?2
+                       OR (?2 = 'memory_owner:local' AND (domain IS NULL OR domain = '' OR domain = 'General'))
+                   )",
+                params![k, domain],
+                |r| r.get(0),
+            )?;
+            let c: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM memory_conflict_queue
+                 WHERE fact_key = ?1
+                   AND (
+                       domain = ?2
+                       OR (?2 = 'memory_owner:local' AND (domain IS NULL OR domain = '' OR domain = 'General'))
+                   )",
+                params![k, domain],
+                |r| r.get(0),
+            )?;
+            (b, h, c)
+        } else {
+            (0, 0, 0)
+        };
+
+        // 1. Collect matching fact vector embeddings scoped strictly to `domain`
+        // (legacy empty/NULL domain only falls under `memory_owner:local`).
+        let mut exact_vec_ids: HashSet<String> = HashSet::new();
+        if let Some(fid) = fact_id {
+            exact_vec_ids.insert(fid.to_string());
+            exact_vec_ids.insert(format!("vec_fact_{fid}"));
+        }
+        if let Some(k) = key {
+            exact_vec_ids.insert(k.to_string());
+            exact_vec_ids.insert(format!("vec_fact_{k}"));
+        }
+        if let (Some(s), Some(p)) = (subject, predicate) {
+            exact_vec_ids.insert(format!("{s}:{p}"));
+            exact_vec_ids.insert(format!("vec_fact_{s}:{p}"));
+        }
+
+        let mut matched_vectors: Vec<(i64, String)> = Vec::new();
+        let mut seen_vids: HashSet<i64> = HashSet::new();
+
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, vec_id FROM vectors_meta
+                 WHERE type = 'fact'
+                   AND (
+                       domain = ?1
+                       OR (?1 = 'memory_owner:local' AND (domain IS NULL OR domain = '' OR domain = 'General'))
+                   )",
+            )?;
+            let rows = stmt.query_map(params![domain], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, vec_id) = row?;
+                if exact_vec_ids.contains(&vec_id) && seen_vids.insert(id) {
+                    matched_vectors.push((id, vec_id));
+                }
+            }
+        }
+
+        if let Some(k) = key {
+            let escaped = format!("%{}%", escape_like_pattern(k));
+            let mut stmt = conn.prepare(
+                "SELECT id, vec_id FROM vectors_meta
+                 WHERE type = 'fact'
+                   AND (
+                       domain = ?1
+                       OR (?1 = 'memory_owner:local' AND (domain IS NULL OR domain = '' OR domain = 'General'))
+                   )
+                   AND content LIKE ?2 ESCAPE '\\'",
+            )?;
+            let rows = stmt.query_map(params![domain, escaped], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, vec_id) = row?;
+                if seen_vids.insert(id) {
+                    matched_vectors.push((id, vec_id));
+                }
+            }
+        }
+
+        let mut vec_idx_count = 0i64;
+        let mut vectors_fts_count = 0i64;
+        for (vid, _) in &matched_vectors {
+            vec_idx_count += conn.query_row(
+                "SELECT COUNT(*) FROM vec_idx WHERE rowid = ?1",
+                params![vid],
+                |r| r.get::<_, i64>(0),
+            )?;
+            vectors_fts_count += conn.query_row(
+                "SELECT COUNT(*) FROM vectors_fts WHERE rowid = ?1",
+                params![vid],
+                |r| r.get::<_, i64>(0),
+            )?;
+        }
+
+        // 2. Collect matching L3 edges strictly within `owner_domain = domain`.
+        let mut source_vec_triggers: HashSet<String> =
+            matched_vectors.iter().map(|(_, v)| v.clone()).collect();
+        if let Some(fid) = fact_id {
+            source_vec_triggers.insert(fid.to_string());
+        }
+        if let Some(k) = key {
+            source_vec_triggers.insert(k.to_string());
+        }
+
+        let mut doomed_edge_rowids: Vec<i64> = Vec::new();
+        let mut doomed_edge_set: HashSet<i64> = HashSet::new();
+        let mut candidate_nodes: BTreeSet<String> = BTreeSet::new();
+
+        {
+            let mut stmt = conn.prepare(
+                "SELECT rowid, source, target, relation, source_vec_id
+                 FROM l3_edges
+                 WHERE owner_domain = ?1",
+            )?;
+            let rows = stmt.query_map(params![domain], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (rowid, src, tgt, rel, src_vec_id) = row?;
+                let matches_source_vec =
+                    !src_vec_id.is_empty() && source_vec_triggers.contains(&src_vec_id);
+                let matches_key = key.is_some_and(|k| src == k || tgt == k);
+                let matches_fact_id = fact_id.is_some_and(|fid| src == fid || tgt == fid);
+                let matches_triple = match (subject, predicate, object_value) {
+                    (Some(s), Some(p), Some(o)) => src == s && rel == p && tgt == o,
+                    _ => false,
+                };
+
+                if (matches_source_vec || matches_key || matches_fact_id || matches_triple)
+                    && doomed_edge_set.insert(rowid)
+                {
+                    doomed_edge_rowids.push(rowid);
+                    candidate_nodes.insert(src);
+                    candidate_nodes.insert(tgt);
+                }
+            }
+        }
+
+        // Also consider standalone node ids equal to `key` or `fact_id` if already orphaned.
+        for maybe_id in [key, fact_id].into_iter().flatten() {
+            let exists: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM l3_nodes WHERE id = ?1",
+                params![maybe_id],
+                |r| r.get(0),
+            )?;
+            if exists > 0 {
+                candidate_nodes.insert(maybe_id.to_string());
+            }
+        }
+
+        let mut orphan_l3_nodes_count = 0i64;
+        for node_id in &candidate_nodes {
+            let mut stmt =
+                conn.prepare("SELECT rowid FROM l3_edges WHERE source = ?1 OR target = ?1")?;
+            let incident: Vec<i64> = stmt
+                .query_map(params![node_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let survives = incident.iter().any(|rid| !doomed_edge_set.contains(rid));
+            if !survives {
+                let exists: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM l3_nodes WHERE id = ?1",
+                    params![node_id],
+                    |r| r.get(0),
+                )?;
+                if exists > 0 {
+                    orphan_l3_nodes_count += 1;
+                }
+            }
+        }
+
+        Ok(FactCascadePlan {
+            facts_count,
+            backups_count,
+            history_count,
+            conflicts_count,
+            matched_vectors,
+            vec_idx_count,
+            vectors_fts_count,
+            doomed_edge_rowids,
+            candidate_l3_nodes: candidate_nodes.into_iter().collect(),
+            orphan_l3_nodes_count,
+        })
     }
 
     fn delete_fact_cascade_inner(
         conn: &Connection,
-        key: &str,
-        domain: &str,
+        target: &FactCascadeTarget<'_>,
     ) -> Result<FactDeletionCounts, rusqlite::Error> {
-        let facts_deleted = conn.execute("DELETE FROM facts WHERE key = ?1", params![key])? as i64;
-        let backups_deleted = conn.execute(
-            "DELETE FROM facts_locked_backup WHERE key = ?1",
-            params![key],
-        )? as i64;
-        let history_deleted = conn.execute(
-            "DELETE FROM facts_history WHERE key = ?1 AND domain = ?2",
-            params![key, domain],
-        )? as i64;
-        let conflicts_deleted = conn.execute(
-            "DELETE FROM memory_conflict_queue WHERE fact_key = ?1 AND domain = ?2",
-            params![key, domain],
-        )? as i64;
+        let plan = Self::plan_fact_cascade(conn, target)?;
+        let fact_id = non_empty(target.fact_id);
+        let key = non_empty(target.key);
+        let domain = target.domain;
 
-        // Vector projections matching key
-        let target_vec_ids: Vec<i64> = {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM vectors_meta WHERE type = 'fact' AND (vec_id = ?1 OR content LIKE ?2)",
-            )?;
-            let pattern = format!("%{}%", key);
-            let rows = stmt.query_map(params![key, pattern], |r| r.get(0))?;
-            let mut ids = Vec::new();
-            for id in rows {
-                ids.push(id?);
-            }
-            ids
+        let facts_deleted = if let Some(fid) = fact_id {
+            conn.execute("DELETE FROM facts WHERE fact_id = ?1", params![fid])? as i64
+        } else if let Some(k) = key {
+            conn.execute("DELETE FROM facts WHERE key = ?1", params![k])? as i64
+        } else {
+            0
+        };
+
+        let (backups_deleted, history_deleted, conflicts_deleted) = if let Some(k) = key {
+            let b =
+                conn.execute("DELETE FROM facts_locked_backup WHERE key = ?1", params![k])? as i64;
+            let h = conn.execute(
+                "DELETE FROM facts_history
+                 WHERE key = ?1
+                   AND (
+                       domain = ?2
+                       OR (?2 = 'memory_owner:local' AND (domain IS NULL OR domain = '' OR domain = 'General'))
+                   )",
+                params![k, domain],
+            )? as i64;
+            let c = conn.execute(
+                "DELETE FROM memory_conflict_queue
+                 WHERE fact_key = ?1
+                   AND (
+                       domain = ?2
+                       OR (?2 = 'memory_owner:local' AND (domain IS NULL OR domain = '' OR domain = 'General'))
+                   )",
+                params![k, domain],
+            )? as i64;
+            (b, h, c)
+        } else {
+            (0, 0, 0)
         };
 
         let mut vec_idx_deleted = 0i64;
         let mut vectors_fts_deleted = 0i64;
         let mut vectors_meta_deleted = 0i64;
-
-        for vid in &target_vec_ids {
+        for (vid, _) in &plan.matched_vectors {
             vec_idx_deleted +=
                 conn.execute("DELETE FROM vec_idx WHERE rowid = ?1", params![vid])? as i64;
             vectors_fts_deleted +=
@@ -693,17 +1017,33 @@ impl MemoryDeleteCoordinator {
                 conn.execute("DELETE FROM vectors_meta WHERE id = ?1", params![vid])? as i64;
         }
 
-        // L3 Knowledge Graph
-        let l3_edges_deleted = conn.execute(
-            "DELETE FROM l3_edges WHERE source = ?1 OR target = ?1",
-            params![key],
-        )? as i64;
-        let l3_nodes_deleted =
-            conn.execute("DELETE FROM l3_nodes WHERE id = ?1", params![key])? as i64;
+        // L3 Knowledge Graph: remove scoped edges first, then prune orphaned nodes only.
+        let mut l3_edges_deleted = 0i64;
+        for rowid in &plan.doomed_edge_rowids {
+            l3_edges_deleted +=
+                conn.execute("DELETE FROM l3_edges WHERE rowid = ?1", params![rowid])? as i64;
+        }
+
+        let mut l3_nodes_deleted = 0i64;
+        for node_id in &plan.candidate_l3_nodes {
+            l3_nodes_deleted += conn.execute(
+                "DELETE FROM l3_nodes
+                 WHERE id = ?1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM l3_edges WHERE source = ?1 OR target = ?1
+                   )",
+                params![node_id],
+            )? as i64;
+        }
+
+        if l3_edges_deleted > 0 || l3_nodes_deleted > 0 {
+            crate::db::csr_graph::mark_l3_graph_mutated(conn);
+        }
 
         // Record audit trace
         let audit_id = format!("factdel_{}", uuid::Uuid::new_v4());
-        let scope_hash = format!("fact_{}_{}", domain, key);
+        let label = key.or(fact_id).unwrap_or("unknown");
+        let scope_hash = format!("fact_{}_{}", domain, label);
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -719,7 +1059,7 @@ impl MemoryDeleteCoordinator {
             vectors_fts_deleted,
             l3_nodes_deleted,
             l3_edges_deleted,
-            wal_truncated: true,
+            wal_truncated: false,
         };
 
         let counts_json = serde_json::to_string(&counts).unwrap_or_default();
