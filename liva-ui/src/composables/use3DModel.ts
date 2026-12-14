@@ -87,7 +87,8 @@ import {
 } from '../utils/contactShadow';
 import { getAvatarRimState, setAvatarRimState, useAvatarRimState } from './useAvatarRimState';
 import {
-  computeMinFrameIntervalMs,
+  computeTargetFrameIntervalMs,
+  createFramePacer,
   DEFAULT_AVATAR_RENDER_PROFILE,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
@@ -254,7 +255,7 @@ export function use3DModel(
     }),
   });
   let lastRenderDurationMs = 0;
-  const profileMinFrameIntervalMs = computeMinFrameIntervalMs(activeProfile.maxFps);
+  const profileTargetFrameIntervalMs = computeTargetFrameIntervalMs(activeProfile.maxFps);
   const vrm = shallowRef<VRM | null>(null);
   const currentModelFormat = ref<ModelFormat>(null);
   const scene = new THREE.Scene();
@@ -1039,7 +1040,9 @@ export function use3DModel(
   let isWindowVisible = true;
   let visibilityHandler: (() => void) | null = null;
   let pageHideHandler: (() => void) | null = null;
-  let lastFrameTime = 0;
+  const renderFramePacer = createFramePacer();
+  const ecoTargetIntervalMs = computeTargetFrameIntervalMs(30);
+  const hiddenTargetIntervalMs = computeTargetFrameIntervalMs(15);
 
   function setFrameUpdate(callback: ((delta: number) => void) | null) {
     frameUpdate = callback;
@@ -1047,7 +1050,7 @@ export function use3DModel(
 
   function startRenderLoop() {
     if (animFrameId !== null) return;
-    lastFrameTime = 0;
+    renderFramePacer.reset();
 
     // Adaptive throttle: reduce FPS when window hidden
     if (typeof document !== 'undefined') {
@@ -1094,15 +1097,14 @@ export function use3DModel(
         !isHeadDrivenByClip() &&
         facingCurrent === facingTarget;
       const baseThrottleInterval = isEcoMode
-        ? ECO_FRAME_INTERVAL_MS
+        ? ecoTargetIntervalMs
         : !isWindowVisible
-          ? 66
-          : isAvatarIdle
-            ? ECO_FRAME_INTERVAL_MS // Cap idle rendering to ~30 FPS (33ms) to save CPU/GPU
+          ? hiddenTargetIntervalMs
+          : isAvatarIdle && profileTargetFrameIntervalMs <= 0
+            ? ecoTargetIntervalMs // Cap idle rendering to ~30 FPS on desktop to save CPU/GPU
             : 0;
-      const throttleInterval = Math.max(baseThrottleInterval, profileMinFrameIntervalMs);
-      if (throttleInterval > 0 && lastFrameTime > 0 && now - lastFrameTime < throttleInterval) return;
-      lastFrameTime = now;
+      const throttleInterval = Math.max(baseThrottleInterval, profileTargetFrameIntervalMs);
+      if (!renderFramePacer.shouldRun(now, throttleInterval)) return;
 
       // Position, pose and mixer share this clock. Only cap very large wake-up jumps;
       // spring physics is sub-stepped separately below.
@@ -1243,7 +1245,7 @@ export function use3DModel(
       cancelAnimationFrame(animFrameId);
       animFrameId = null;
     }
-    lastFrameTime = 0;
+    renderFramePacer.reset();
   }
 
   // ═══════════════════════════════════════════

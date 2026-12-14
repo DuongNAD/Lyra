@@ -30,7 +30,8 @@ import { lerp } from '../utils/avatarMath';
 import type { VisemeCue } from '../utils/speakerFrame';
 import type { AvatarRimState } from './useAvatarRimState';
 import {
-  computeMinFrameIntervalMs,
+  computeTargetFrameIntervalMs,
+  createFramePacer,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
 import type { CupCameraParallaxPayload } from '../cup/cupParallaxWiring';
@@ -787,8 +788,8 @@ export function useAvatarWorkerBridge(
   let audioAnalyserNode: AnalyserNode | null = null;
   let audioFreqData: Uint8Array | null = null;
   let audioRafId: number | null = null;
-  let lastAudioRmsEmitMs = 0;
-  const audioRmsMinIntervalMs = computeMinFrameIntervalMs(options.renderProfile?.maxFps ?? null);
+  const audioRmsPacer = createFramePacer();
+  const audioRmsTargetIntervalMs = computeTargetFrameIntervalMs(options.renderProfile?.maxFps ?? null);
   const smoothedBandRMS = new Float32Array(5);
 
   // Saccades, Rim & Eco State Mirror
@@ -975,16 +976,11 @@ export function useAvatarWorkerBridge(
     }
 
     audioRafId = requestAnimationFrame(runAudioAnalysisLoop);
-    if (audioRmsMinIntervalMs > 0) {
+    if (audioRmsTargetIntervalMs > 0) {
       const ts = typeof now === 'number' && Number.isFinite(now) ? now : performance.now();
-      if (
-        lastAudioRmsEmitMs > 0 &&
-        ts >= lastAudioRmsEmitMs &&
-        ts - lastAudioRmsEmitMs < audioRmsMinIntervalMs
-      ) {
+      if (!audioRmsPacer.shouldRun(ts, audioRmsTargetIntervalMs)) {
         return;
       }
-      lastAudioRmsEmitMs = ts;
     }
     (audioAnalyserNode.getByteFrequencyData as (arr: Uint8Array) => void)(audioFreqData);
 
@@ -1441,6 +1437,7 @@ export function useAvatarWorkerBridge(
     audioFreqData = new Uint8Array(analyser.frequencyBinCount);
     smoothedBandRMS.fill(0);
     if (audioRafId === null) {
+      audioRmsPacer.reset();
       runAudioAnalysisLoop();
     }
   }
@@ -1456,7 +1453,7 @@ export function useAvatarWorkerBridge(
     }
     audioAnalyserNode = null;
     audioFreqData = null;
-    lastAudioRmsEmitMs = 0;
+    audioRmsPacer.reset();
     smoothedBandRMS.fill(0);
     postToWorker({ type: 'STOP_AUDIO_LIP_SYNC' });
   }

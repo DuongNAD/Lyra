@@ -1476,7 +1476,8 @@ describe('avatarWorker.ts', () => {
       renderProfile: PI_AVATAR_RENDER_PROFILE,
     });
 
-    expect(lastWebGLRendererParams?.antialias).toBe(false);
+    // KA25: hồ sơ pi bật MSAA mặc định theo số đo Pi 14/12
+    expect(lastWebGLRendererParams?.antialias).toBe(true);
     expect(mockRendererSetPixelRatio).toHaveBeenCalledWith(0.75);
 
     // Kích hoạt trạng thái đang nói (lip-sync + AUDIO_RMS) → isAvatarIdle = false
@@ -1553,6 +1554,54 @@ describe('avatarWorker.ts', () => {
     expect(desktopBoundsMsgs.length).toBeGreaterThanOrEqual(1);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
+  });
+
+  it('KA25: trên nhịp 60 Hz ±0,5 ms ở trạng thái idle, hồ sơ pi đạt ~30 FPS mặc định và ~50 FPS khi ?maxfps=50', async () => {
+    const { resolveCupRenderProfile } = await import('../../cup/cupRenderProfile');
+
+    for (const targetFps of [30, 50] as const) {
+      rafQueue = [];
+      nowMs = 1000;
+      mockRendererRender.mockClear();
+      const profile = resolveCupRenderProfile({
+        search: `?profile=pi&maxfps=${targetFps}`,
+        metaContent: '',
+      });
+      await dispatchWorkerMessage({
+        type: 'INIT',
+        canvas: {} as OffscreenCanvas,
+        width: 1080,
+        height: 2400,
+        dpr: 0.75,
+        modelPath: '/models/lyra.vrm',
+        renderProfile: profile,
+      });
+
+      // Giữ trạng thái idle (không lip-sync, không di chuyển) giống cup.html?profile=pi&mock=1
+      mockAnimApi.getState.mockReturnValue('idle');
+      mockAnimApi.getMotionWeight.mockReturnValue(0);
+      mockAnimApi.getThinkingWeight.mockReturnValue(0);
+      mockDeltaQueue = [1 / 60];
+
+      // Mô phỏng 4 giây ở 60 Hz ± 0,5 ms bằng LCG xác định
+      let lcg = 20261214;
+      const rendersBefore = mockRendererRender.mock.calls.length;
+      const startMs = nowMs;
+      const totalTicks = 240;
+      for (let i = 1; i <= totalTicks; i++) {
+        lcg = (Math.imul(lcg, 1664525) + 1013904223) >>> 0;
+        const jitter = ((lcg / 0xffffffff) * 2 - 1) * 0.5;
+        nowMs = startMs + i * (1000 / 60) + jitter;
+        mockDeltaQueue = [1 / 60];
+        const cb = rafQueue.shift();
+        cb?.(nowMs);
+      }
+      const rendered = mockRendererRender.mock.calls.length - rendersBefore;
+      const actualFps = rendered / ((nowMs - startMs) / 1000);
+      expect(Math.abs(actualFps - targetFps)).toBeLessThanOrEqual(1);
+
+      await dispatchWorkerMessage({ type: 'DISPOSE' });
+    }
   });
 
   it('keeps contact shadow horizontal in scene and attenuates size/opacity on jump', async () => {
