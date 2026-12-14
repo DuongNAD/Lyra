@@ -1,22 +1,26 @@
 /**
- * avatarDefaultModel.ts — Model 3D mặc định Bellatrix K184 kèm đường lùi Liva.vrm (K190)
- * =======================================================================================
- * Theo QD-LYRA-MAC-DINH-1312 (bổ sung 15:41 13/12/2026 — chủ dự án đã duyệt Bellatrix K184):
- * - `bellatrix-0.2.0-k184.vrm` là model mặc định của Lyra (widget & cốc).
- * - Tệp `.vrm` không commit vào git (đặt ngoài tại `liva-ui/public/models/vrm/`).
- * - Bắt buộc có đường lùi: nếu thiếu tệp Bellatrix trên máy, `VRMEngine.vue` tự rơi về
- *   `/models/vrm/Liva.vrm` và ghi log cảnh báo, không bao giờ để trắng màn hình.
+ * avatarDefaultModel.ts — Model 3D mặc định Bellatrix 0.2.3 miệng to (+15%) kèm đường lùi (K190 / lệnh 14/12)
+ * =============================================================================================================
+ * Theo lệnh chủ dự án lúc 08:59 ICT 14/12/2026 ("0.2.3 miệng to", ĐK 5 QD-TU-MERGE-1312):
+ * - `bellatrix-0.2.3-mieng-to15.vrm` là model mặc định của Lyra (widget & cốc).
+ * - Tệp `.vrm` không commit vào git (`.gitignore` loại `*.vrm`, đặt ngoài tại `liva-ui/public/models/vrm/`).
+ * - Bắt buộc có chuỗi đường lùi an toàn (không xoá hỗ trợ k184): nếu thiếu `bellatrix-0.2.3-mieng-to15.vrm`,
+ *   `VRMEngine.vue` thử tiếp `/models/vrm/bellatrix-0.2.0-k184.vrm` rồi rơi về `/models/vrm/Liva.vrm`,
+ *   không bao giờ để trắng màn hình.
  */
 
 export const LEGACY_DEFAULT_VRM_FILENAME = 'Liva.vrm';
 export const LEGACY_DEFAULT_VRM_PATH = '/models/vrm/Liva.vrm';
 
-export const BELLATRIX_VRM_FILENAME = 'bellatrix-0.2.0-k184.vrm';
-export const BELLATRIX_VRM_PATH = '/models/vrm/bellatrix-0.2.0-k184.vrm';
-export const BELLATRIX_VRM_RELATIVE_PATH = 'models/vrm/bellatrix-0.2.0-k184.vrm';
+export const LEGACY_BELLATRIX_K184_FILENAME = 'bellatrix-0.2.0-k184.vrm';
+export const LEGACY_BELLATRIX_K184_PATH = '/models/vrm/bellatrix-0.2.0-k184.vrm';
+
+export const BELLATRIX_VRM_FILENAME = 'bellatrix-0.2.3-mieng-to15.vrm';
+export const BELLATRIX_VRM_PATH = '/models/vrm/bellatrix-0.2.3-mieng-to15.vrm';
+export const BELLATRIX_VRM_RELATIVE_PATH = 'models/vrm/bellatrix-0.2.3-mieng-to15.vrm';
 
 /**
- * Đã bật `true` sau quyết định duyệt Bellatrix K184 lúc 15:41 13/12/2026 (`QD-LYRA-MAC-DINH-1312`).
+ * Đã bật `true` sau quyết định duyệt Bellatrix (`QD-LYRA-MAC-DINH-1312`, cập nhật 0.2.3-mieng-to15 ngày 14/12/2026).
  */
 export const BELLATRIX_DEFAULT_ENABLED = true;
 
@@ -102,7 +106,11 @@ export function shouldPreferBellatrix(
     if (modelParam === 'liva' || modelParam === LEGACY_DEFAULT_VRM_FILENAME.toLowerCase()) {
       return false;
     }
-    if (modelParam === 'bellatrix' || modelParam === BELLATRIX_VRM_FILENAME.toLowerCase()) {
+    if (
+      modelParam === 'bellatrix' ||
+      modelParam === BELLATRIX_VRM_FILENAME.toLowerCase() ||
+      modelParam === LEGACY_BELLATRIX_K184_FILENAME.toLowerCase()
+    ) {
       return true;
     }
   }
@@ -110,11 +118,12 @@ export function shouldPreferBellatrix(
 }
 
 /**
- * Chuẩn hoá đường dẫn model từ `modelConfig` kèm đường lùi bắt buộc cho Bellatrix:
- * - Đường dẫn trỏ tới `bellatrix-0.2.0-k184.vrm` (hoặc bí danh `'bellatrix'`) luôn trả về
- *   `['/models/vrm/bellatrix-0.2.0-k184.vrm', '/models/vrm/Liva.vrm']` để tự lùi khi thiếu tệp.
+ * Chuẩn hoá đường dẫn model từ `modelConfig` kèm chuỗi đường lùi bắt buộc cho Bellatrix:
+ * - Đường dẫn trỏ tới `bellatrix-0.2.3-mieng-to15.vrm`, `bellatrix-0.2.0-k184.vrm` hoặc bí danh
+ *   `'bellatrix'` trả về `['/models/vrm/bellatrix-0.2.3-mieng-to15.vrm', '/models/vrm/bellatrix-0.2.0-k184.vrm', '/models/vrm/Liva.vrm']`
+ *   để tự lùi an toàn khi máy chỉ có k184 hoặc Liva.vrm.
  * - Nếu người dùng đặt tường minh `preferBellatrix: true` (hoặc `?model=bellatrix`) trên cấu hình
- *   cũ `Liva.vrm`, vẫn ưu tiên thử Bellatrix trước rồi rơi về `Liva.vrm`.
+ *   cũ `Liva.vrm`, vẫn ưu tiên thử Bellatrix 0.2.3-mieng-to15 → k184 rồi rơi về `Liva.vrm`.
  * - Nếu cấu hình để trống (`{}` / `undefined`), chỉ dùng mặc định khi có `preferBellatrix: true`
  *   tường minh, giữ nguyên thông báo lỗi thiếu cấu hình của `VRMEngine`.
  */
@@ -131,15 +140,18 @@ export function resolveAvatarModelCandidates(
     if (explicitPreferBellatrix) {
       return {
         primaryPath: BELLATRIX_VRM_PATH,
-        candidates: [BELLATRIX_VRM_PATH, LEGACY_DEFAULT_VRM_PATH],
-        reason: 'bellatrix default with legacy fallback',
+        candidates: [BELLATRIX_VRM_PATH, LEGACY_BELLATRIX_K184_PATH, LEGACY_DEFAULT_VRM_PATH],
+        reason: 'bellatrix default with k184 and legacy fallback',
       };
     }
     return { primaryPath: null, candidates: [], reason: 'missing model config' };
   }
 
   const normalized = normalizeModelAssetPath(raw);
-  if (normalized.path === BELLATRIX_VRM_PATH) {
+  if (
+    normalized.path === BELLATRIX_VRM_PATH ||
+    normalized.path === LEGACY_BELLATRIX_K184_PATH
+  ) {
     if (!preferBellatrix) {
       return {
         primaryPath: LEGACY_DEFAULT_VRM_PATH,
@@ -149,15 +161,15 @@ export function resolveAvatarModelCandidates(
     }
     return {
       primaryPath: BELLATRIX_VRM_PATH,
-      candidates: [BELLATRIX_VRM_PATH, LEGACY_DEFAULT_VRM_PATH],
-      reason: 'bellatrix configured with legacy fallback',
+      candidates: [BELLATRIX_VRM_PATH, LEGACY_BELLATRIX_K184_PATH, LEGACY_DEFAULT_VRM_PATH],
+      reason: 'bellatrix configured with k184 and legacy fallback',
     };
   }
 
   if (preferBellatrix && isLegacyDefaultReference(normalized.path)) {
     return {
       primaryPath: BELLATRIX_VRM_PATH,
-      candidates: [BELLATRIX_VRM_PATH, normalized.path],
+      candidates: [BELLATRIX_VRM_PATH, LEGACY_BELLATRIX_K184_PATH, normalized.path],
       reason: 'bellatrix preferred over legacy default',
     };
   }

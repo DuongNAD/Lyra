@@ -341,7 +341,7 @@ describe('K190 — phát đầy đủ 30 xương ngón, cổ/đầu, dịch hôn
     await model.loadModel('/models/vrm/Liva.vrm');
     expect(model.getLightRig?.()).toBe('toon');
 
-    await model.loadModel('/models/vrm/bellatrix-0.2.0-k184.vrm');
+    await model.loadModel('/models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
     expect(model.getLightRig?.()).toBe('pbr');
 
     expect(canvas).toBeDefined();

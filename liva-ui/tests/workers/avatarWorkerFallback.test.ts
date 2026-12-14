@@ -95,8 +95,8 @@ describe('avatarWorker.ts — đường lùi Bellatrix 404 → Liva.vrm không g
         onError: (err: unknown) => void
       ) => {
         queueMicrotask(() => {
-          if (url.includes('bellatrix-0.2.0-k184.vrm')) {
-            onError(new Error('fetch for "/models/vrm/bellatrix-0.2.0-k184.vrm" responded with 404: Not Found'));
+          if (url.includes('bellatrix-0.2.3-mieng-to15.vrm')) {
+            onError(new Error('fetch for "/models/vrm/bellatrix-0.2.3-mieng-to15.vrm" responded with 404: Not Found'));
             return;
           }
           const scene = new THREE.Group();
@@ -179,7 +179,7 @@ describe('avatarWorker.ts — đường lùi Bellatrix 404 → Liva.vrm không g
       await Promise.resolve();
 
       // Tái hiện chính xác vòng thử ứng viên của VRMEngine.vue
-      const candidates = ['/models/vrm/bellatrix-0.2.0-k184.vrm', '/models/vrm/Liva.vrm'];
+      const candidates = ['/models/vrm/bellatrix-0.2.3-mieng-to15.vrm', '/models/vrm/Liva.vrm'];
       let fallbackError: unknown = null;
       let loadedPath: string | null = null;
 
