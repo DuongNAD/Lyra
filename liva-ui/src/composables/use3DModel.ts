@@ -106,6 +106,13 @@ import {
   type IdleLifeBoneName,
 } from '../utils/avatarIdleLifeLayer';
 import {
+  createAvatarSpeechGestureLayer,
+  resolveSpeechGesturesEnabled,
+  SPEECH_GESTURE_BONES,
+  type SpeechGestureBoneName,
+} from '../utils/avatarSpeechGestureLayer';
+import type { VisemeCue } from '../utils/speakerFrame';
+import {
   createConversationalBehaviorController,
   type ConversationalBehaviorSample,
   type ConversationalBehaviorSnapshot,
@@ -144,6 +151,9 @@ export interface Use3DModelReturn {
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
   setSpeaking?: (active: boolean) => void;
+  setSpeechText?: (text: string, durationMs?: number) => void;
+  setSpeechGesturesEnabled?: (enabled: boolean) => void;
+  setVisemeTimeline?: (turnEpoch: number, cues: VisemeCue[]) => void;
   notifyUserSpeechPause?: (pauseDurationMs?: number) => void;
   notifySpeechSegmentBoundary?: (pauseDurationMs?: number) => void;
   notifyTurnYield?: () => void;
@@ -254,13 +264,19 @@ function createRadialShadowTexture(): THREE.Texture {
 
 export function use3DModel(
   renderProfile?: AvatarRenderProfileConfig,
-  options?: { desktopStateLighting?: boolean }
+  options?: { desktopStateLighting?: boolean; speechGesturesEnabled?: boolean }
 ): Use3DModelReturn {
   const activeProfile: AvatarRenderProfileConfig = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
   const stateLightController = createDesktopStateLightController({
     enabled: resolveDesktopStateLightingEnabled({
       profile: activeProfile.profile,
       explicit: options?.desktopStateLighting,
+    }),
+  });
+  const speechGestureLayer = createAvatarSpeechGestureLayer({
+    enabled: resolveSpeechGesturesEnabled({
+      profile: activeProfile.profile,
+      explicit: options?.speechGesturesEnabled,
     }),
   });
   let lastRenderDurationMs = 0;
@@ -786,6 +802,7 @@ export function use3DModel(
     emotionLayer.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
+    speechGestureLayer.reset();
     conversationalBehavior.reset();
     lastBehaviorSample = null;
     lastThinkingPoseActive = false;
@@ -928,6 +945,7 @@ export function use3DModel(
           animation.setArmRestPose?.(computeAvatarArmRestPose(loadedVRM));
           aliveLayer.reset();
           idleLifeLayer.reset();
+          speechGestureLayer.reset();
           aliveElapsed = 0;
           applyLightRig(lightRigForModel(gltf.scene));
           applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeProfile);
@@ -1365,7 +1383,7 @@ export function use3DModel(
   // ═══════════════════════════════════════════
   function applyAliveBoneOffset(
     vrmInstance: VRM,
-    boneName: IdleLifeBoneName,
+    boneName: IdleLifeBoneName | SpeechGestureBoneName,
     offset: readonly [number, number, number] | undefined,
     scale: number
   ) {
@@ -1505,7 +1523,22 @@ export function use3DModel(
       animation.playGesture(lifeSample.triggeredFidget);
     }
 
-    // 6. K241 (KA5 Bước 2): Hành vi hội thoại bám lượt lời & che độ trễ (mắt 60% / đầu 40%, clip nghĩ >= 2 s, chớp qua K212)
+    // 6. KA18: Cử chỉ tay & vai theo nhịp lời nói (cộng lên KA6, tự tắt trên hồ sơ Pi/clip toàn thân/dangle)
+    const speechSample = speechGestureLayer.update(safeDelta, {
+      isSpeaking: speakingWeight > 0.01 || audioAnalyserActive || lipSyncActive,
+      isTalkClipActive: speakingWeight > 0.01,
+      isDangling: dangleActive || currentState === 'dangle',
+      isLocomotion:
+        currentState === 'walk' || currentState === 'run' || currentState === 'jump',
+      activeGestureKey: activeGesture,
+      isInspecting: inspecting,
+      maskedBones: aliveLayer.getMaskedBones(),
+    });
+    for (const bone of SPEECH_GESTURE_BONES) {
+      applyAliveBoneOffset(currentVrm, bone, speechSample.boneOffsets[bone], aliveScale);
+    }
+
+    // 7. K241 (KA5 Bước 2): Hành vi hội thoại bám lượt lời & che độ trễ (mắt 60% / đầu 40%, clip nghĩ >= 2 s, chớp qua K212)
     const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
     const gestureOwnsLookAt = Boolean(animation.isGestureActive?.() && clipAux?.clipOwnsLookAt);
     const headForAngle = currentVrm.humanoid?.getNormalizedBoneNode('head');
@@ -1864,6 +1897,7 @@ export function use3DModel(
   function onBargeIn() {
     stopAudioDrivenLipSync();
     stopLipSync();
+    speechGestureLayer.flush();
     bargeInTimer = BARGE_IN_DURATION_S;
     conversationalBehavior.onBargeIn();
     lastThinkingPoseActive = false;
@@ -2196,6 +2230,7 @@ export function use3DModel(
     emotionLayer.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
+    speechGestureLayer.reset();
     conversationalBehavior.reset();
     lastBehaviorSample = null;
     lastThinkingPoseActive = false;
@@ -2335,11 +2370,21 @@ export function use3DModel(
     },
     setSpeaking: (active: boolean) => {
       conversationalBehavior.setSpeaking(active);
+      speechGestureLayer.notifySpeakingState(active);
       if (active) {
         hasExternalLookAtTarget = false;
         idleLifeLayer.notifyActivity();
       }
       animation.setSpeaking?.(active);
+    },
+    setSpeechText: (text: string, durationMs?: number) => {
+      speechGestureLayer.notifySpeechText(text, durationMs);
+    },
+    setSpeechGesturesEnabled: (enabled: boolean) => {
+      speechGestureLayer.setEnabled(enabled);
+    },
+    setVisemeTimeline: (_turnEpoch: number, cues: VisemeCue[]) => {
+      speechGestureLayer.notifyVisemeTimeline(cues);
     },
     notifyUserSpeechPause: (pauseDurationMs?: number) => {
       conversationalBehavior.notifyUserSpeechPause(pauseDurationMs);
