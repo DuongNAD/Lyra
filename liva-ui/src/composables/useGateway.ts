@@ -1,5 +1,7 @@
 import { ref } from "vue";
 import { logger } from "../utils/logger";
+import { formatMemoryResetError } from "../utils/memoryResetError";
+export { formatMemoryResetError };
 import { useToast } from "./useToast";
 import {
   DEFAULT_VOICE_CORE_LANGUAGE,
@@ -186,6 +188,9 @@ const finishVision = (text: string, err = '') => {
 // — `diff_region` TỪ CHỐI vùng vượt biên chứ không tự kẹp, mà CSS px của UI
 // lệch DPI so với px vật lý — và (2) mồi luôn baseline so sánh.
 const WATCH_REGION_ID = 'ui-watch';
+const WATCH_POLL_MS = 3000;
+/** Ngưỡng "có thay đổi": 2% điểm ảnh khác — đủ nhạy với cửa sổ bật lên, đủ lì với nhiễu con trỏ. */
+const WATCH_THRESHOLD = 0.02;
 
 export interface WatchEvent {
   time: string;       // HH:MM:SS cho danh sách trong UI
@@ -201,6 +206,13 @@ let watchTimer: ReturnType<typeof setInterval> | null = null;
 
 const stopWatchTimer = () => {
   if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
+};
+
+const failScreenWatch = (reason: string) => {
+  stopWatchTimer();
+  watchActive.value = false;
+  watchStarting.value = false;
+  watchError.value = reason || 'Không thể canh chừng màn hình.';
 };
 
 export interface MemoryL0Item {
@@ -506,15 +518,74 @@ const mapTauriResponse = (
       }
       break;
     case 'reset_memory':
-    case 'memory:delete_subject':
+    case 'memory:delete_subject': {
+      if (res && typeof res === 'object' && !Array.isArray(res)) {
+        const rec = res as Record<string, unknown>;
+        if (rec.success === false && rec.error !== undefined) {
+          emitMemoryResetResult({ ...rec, error: formatMemoryResetError(rec.error) });
+          break;
+        }
+      }
       emitMemoryResetResult(res);
       break;
+    }
     case 'memory_updated':
       emitMemoryUpdated();
       break;
     case 'vision:ask':
       finishVision((res as { text?: string })?.text ?? '');
       break;
+    case 'vision:capture': {
+      // K235: nối lại luồng canh chừng màn hình qua Tauri IPC (bị rơi khi gỡ WS ở N4)
+      if (!watchStarting.value) break;
+      const frame = res as { width?: unknown; height?: unknown } | null;
+      const w = frame?.width;
+      const h = frame?.height;
+      if (typeof w !== 'number' || !Number.isInteger(w) || w <= 0 || typeof h !== 'number' || !Number.isInteger(h) || h <= 0) {
+        failScreenWatch('vision:capture không trả kích thước khung hợp lệ.');
+        break;
+      }
+      if (!sendMsg('vision:add_region', {
+        id: WATCH_REGION_ID,
+        name: 'Toàn màn hình',
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        threshold: WATCH_THRESHOLD,
+      })) {
+        failScreenWatch('Chưa kết nối tới Lyra Core.');
+      }
+      break;
+    }
+    case 'vision:add_region':
+      if (!watchStarting.value) break;
+      watchStarting.value = false;
+      watchActive.value = true;
+      stopWatchTimer();
+      watchTimer = setInterval(() => {
+        if (!sendMsg('vision:get_changed_regions', {})) {
+          failScreenWatch('Mất kết nối tới Lyra Core khi đang canh chừng màn hình.');
+        }
+      }, WATCH_POLL_MS);
+      break;
+    case 'vision:get_changed_regions': {
+      if (!watchActive.value) break;
+      const ket = Array.isArray(res)
+        ? (res as Array<{ region_id?: string; difference?: number; is_changed?: boolean }>)
+            .find((r) => r?.region_id === WATCH_REGION_ID)
+        : undefined;
+      if (!ket || typeof ket.difference !== 'number') break;
+      watchLastDiff.value = ket.difference;
+      if (ket.is_changed) {
+        watchEvents.value.unshift({
+          time: new Date().toLocaleTimeString('vi-VN', { hour12: false }),
+          difference: ket.difference,
+        });
+        if (watchEvents.value.length > 20) watchEvents.value.length = 20;
+      }
+      break;
+    }
     case 'ai_expert_suggestion':
       expertSuggestion.value = (res as ExpertSuggestionPayload) ?? { goi_y_expert: true, do_kho: 'kho' };
       emitExpertSuggestion(expertSuggestion.value);
@@ -771,8 +842,25 @@ const sendMsg = (event: IpcClientCommand | string, payload: unknown = {}): boole
       })
       .catch((err) => {
         logger.error(`[useGateway] Tauri IPC error: ${event}`, err);
+        const errMsg = err instanceof Error ? err.message : String(err);
         if (event === 'vision:ask') {
-          finishVision('', err instanceof Error ? err.message : String(err));
+          finishVision('', errMsg);
+        } else if (
+          event === 'vision:capture' ||
+          event === 'vision:add_region' ||
+          event === 'vision:get_changed_regions'
+        ) {
+          failScreenWatch(errMsg);
+        } else if (event === 'reset_memory' || event === 'memory:delete_subject') {
+          emitMemoryResetResult({ success: false, error: formatMemoryResetError(err) });
+        } else if (event === 'task_plan_chat') {
+          const taskId =
+            payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).taskId === 'string'
+              ? String((payload as Record<string, unknown>).taskId)
+              : '';
+          if (taskId) {
+            emitTaskPlanReply({ taskId, message: errMsg, done: false });
+          }
         }
       });
   });
