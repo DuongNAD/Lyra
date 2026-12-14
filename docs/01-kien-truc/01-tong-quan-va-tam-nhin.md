@@ -91,7 +91,6 @@ Chưa có số đo RAM/VRAM nào được ghi nhận làm chuẩn trong code; t�
 ## 7. Hạn chế đã biết
 
 - API HTTP tương thích OpenAI yêu cầu `Authorization: Bearer <LIVA_OPENAI_TOKEN>` (`>= 32` ký tự) và chỉ mặc định bind loopback (`127.0.0.1`); đặt `LIVA_SERVER_HOST` khác `127.0.0.1` sẽ mở cổng ra mạng ngoài mà bản thân server chưa bật TLS nội tại, nên cần đặt sau reverse proxy TLS.
-- Thông báo lỗi DB vẫn khuyên chạy `npm ci` để lấy `vec0.dll` (`liva-native-core/src/lib.rs#db_error_hint`), trong khi sqlite-vec đã được biên dịch tĩnh vào binary.
 - Các mục **[THIẾU]** ở mục 5 (`action_audit_ledger`, Job Object) là code có sẵn nhưng chưa nối dây.
 
 ## Liên quan
