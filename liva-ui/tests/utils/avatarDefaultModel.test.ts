@@ -7,15 +7,20 @@ import {
   BELLATRIX_VRM_FILENAME,
   BELLATRIX_VRM_PATH,
   BELLATRIX_VRM_RELATIVE_PATH,
+  LEGACY_BELLATRIX_K184_FILENAME,
+  LEGACY_BELLATRIX_K184_PATH,
   LEGACY_DEFAULT_VRM_PATH,
   normalizeModelAssetPath,
   resolveAvatarModelCandidates,
   shouldPreferBellatrix,
 } from '../../src/utils/avatarDefaultModel';
 
-describe('avatarDefaultModel (K190 — mặc định Bellatrix K184 sau duyệt 15:41 kèm đường lùi Liva.vrm)', () => {
-  it('bật mặc định Bellatrix K184 ở cả WidgetApp và CupApp kèm đường lùi bắt buộc về Liva.vrm', () => {
+describe('avatarDefaultModel (mặc định Bellatrix 0.2.3-mieng-to15 theo lệnh 14/12 kèm đường lùi k184 → Liva.vrm)', () => {
+  it('bật mặc định Bellatrix 0.2.3-mieng-to15 ở cả WidgetApp và CupApp kèm chuỗi đường lùi k184 → Liva.vrm', () => {
     expect(BELLATRIX_DEFAULT_ENABLED).toBe(true);
+    expect(BELLATRIX_VRM_FILENAME).toBe('bellatrix-0.2.3-mieng-to15.vrm');
+    expect(BELLATRIX_VRM_PATH).toBe('/models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
+    expect(LEGACY_BELLATRIX_K184_FILENAME).toBe('bellatrix-0.2.0-k184.vrm');
     expect(shouldPreferBellatrix({ filename: 'Liva.vrm' }, { search: '' })).toBe(true);
 
     const fromBellatrixPath = resolveAvatarModelCandidates(
@@ -23,14 +28,33 @@ describe('avatarDefaultModel (K190 — mặc định Bellatrix K184 sau duyệt 
       { search: '' }
     );
     expect(fromBellatrixPath.primaryPath).toBe(BELLATRIX_VRM_PATH);
-    expect(fromBellatrixPath.candidates).toEqual([BELLATRIX_VRM_PATH, LEGACY_DEFAULT_VRM_PATH]);
+    expect(fromBellatrixPath.candidates).toEqual([
+      BELLATRIX_VRM_PATH,
+      LEGACY_BELLATRIX_K184_PATH,
+      LEGACY_DEFAULT_VRM_PATH,
+    ]);
+
+    const fromLegacyK184 = resolveAvatarModelCandidates(
+      { filename: `models/vrm/${LEGACY_BELLATRIX_K184_FILENAME}` },
+      { search: '' }
+    );
+    expect(fromLegacyK184.primaryPath).toBe(BELLATRIX_VRM_PATH);
+    expect(fromLegacyK184.candidates).toEqual([
+      BELLATRIX_VRM_PATH,
+      LEGACY_BELLATRIX_K184_PATH,
+      LEGACY_DEFAULT_VRM_PATH,
+    ]);
 
     const fromLegacyDefault = resolveAvatarModelCandidates(
       { filename: 'Liva.vrm' },
       { search: '' }
     );
     expect(fromLegacyDefault.primaryPath).toBe(BELLATRIX_VRM_PATH);
-    expect(fromLegacyDefault.candidates).toEqual([BELLATRIX_VRM_PATH, LEGACY_DEFAULT_VRM_PATH]);
+    expect(fromLegacyDefault.candidates).toEqual([
+      BELLATRIX_VRM_PATH,
+      LEGACY_BELLATRIX_K184_PATH,
+      LEGACY_DEFAULT_VRM_PATH,
+    ]);
 
     const cupSrc = fs.readFileSync(path.resolve(__dirname, '../../src/cup/CupApp.vue'), 'utf8');
     expect(DEFAULT_WIDGET_MODEL.filename).toBe(BELLATRIX_VRM_RELATIVE_PATH);
@@ -63,7 +87,11 @@ describe('avatarDefaultModel (K190 — mặc định Bellatrix K184 sau duyệt 
   it('hỗ trợ bí danh bellatrix và giữ nguyên đường dẫn tuỳ chỉnh / lỗi khi thiếu cấu hình', () => {
     const byName = resolveAvatarModelCandidates({ filename: 'bellatrix' }, { search: '' });
     expect(byName.primaryPath).toBe(BELLATRIX_VRM_PATH);
-    expect(byName.candidates).toEqual([BELLATRIX_VRM_PATH, LEGACY_DEFAULT_VRM_PATH]);
+    expect(byName.candidates).toEqual([
+      BELLATRIX_VRM_PATH,
+      LEGACY_BELLATRIX_K184_PATH,
+      LEGACY_DEFAULT_VRM_PATH,
+    ]);
 
     expect(normalizeModelAssetPath(BELLATRIX_VRM_FILENAME).path).toBe(BELLATRIX_VRM_PATH);
     expect(normalizeModelAssetPath('http://example.com/a.vrm').path).toBe(
@@ -89,6 +117,7 @@ describe('avatarDefaultModel (K190 — mặc định Bellatrix K184 sau duyệt 
     });
     expect(emptyWithExplicitPrefer.candidates).toEqual([
       BELLATRIX_VRM_PATH,
+      LEGACY_BELLATRIX_K184_PATH,
       LEGACY_DEFAULT_VRM_PATH,
     ]);
   });

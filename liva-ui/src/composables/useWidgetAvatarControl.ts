@@ -28,6 +28,7 @@ export interface AvatarEngineApi {
   playGesture?: (name: GestureName) => void;
   setThinking?: (active: boolean) => void;
   setListening?: (active: boolean) => void;
+  setSpeaking?: (active: boolean) => void;
   onBargeIn?: () => void;
   inspectScreenPoint?: (x: number, y: number) => void;
   clearInspection?: () => void;
@@ -96,10 +97,12 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
       case 'come_closer':
         holdAvatarForAction(registryDurationMs ?? 4_000);
         engineRef.value?.moveTo?.(0.55, 0.9, { run: false });
+        engineRef.value?.playGesture?.('come_closer');
         break;
       case 'step_back':
         holdAvatarForAction(registryDurationMs ?? 4_000);
         engineRef.value?.moveTo?.(0.88, 1, { run: false });
+        engineRef.value?.playGesture?.('step_back');
         break;
     }
   };

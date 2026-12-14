@@ -229,15 +229,13 @@ export function discoverBellatrixTo15Path(explicitModelPath, allowDefaultModel =
     if (fs.existsSync(c)) return { modelPath: c, isBellatrixTo15: true };
   }
   if (allowDefaultModel) {
-    const fallback = path.join(
-      REPO_ROOT,
-      'liva-ui',
-      'public',
-      'models',
-      'vrm',
-      'bellatrix-0.2.0-k184.vrm'
-    );
-    if (fs.existsSync(fallback)) return { modelPath: fallback, isBellatrixTo15: false };
+    const publicVrmDir = path.join(REPO_ROOT, 'liva-ui', 'public', 'models', 'vrm');
+    for (const fname of ['bellatrix-0.2.3-mieng-to15.vrm', 'bellatrix-0.2.0-k184.vrm']) {
+      const fallback = path.join(publicVrmDir, fname);
+      if (fs.existsSync(fallback)) {
+        return { modelPath: fallback, isBellatrixTo15: fname.includes('to15') };
+      }
+    }
   }
   return { modelPath: null, isBellatrixTo15: false };
 }
@@ -279,8 +277,12 @@ function buildStaticServer({ distDir, modelPath, clipsDir, stats }) {
       return;
     }
 
-    // Tiêm Bellatrix to15 đúng vào đường dẫn mặc định của cup.html mà không sửa Git
-    if (reqUrl === '/models/vrm/bellatrix-0.2.0-k184.vrm' && modelPath) {
+    // Phục vụ model thử nghiệm cho cả đường dẫn mặc định mới (0.2.3-mieng-to15) và đường dẫn cũ (k184)
+    if (
+      (reqUrl === '/models/vrm/bellatrix-0.2.3-mieng-to15.vrm' ||
+        reqUrl === '/models/vrm/bellatrix-0.2.0-k184.vrm') &&
+      modelPath
+    ) {
       stats.modelRequests += 1;
       res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Cache-Control': 'no-store' });
       fs.createReadStream(modelPath).pipe(res);

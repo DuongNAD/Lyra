@@ -245,7 +245,7 @@ watch(
   <div class="cup-view animate-fadeIn">
     <div class="page-header header-row">
       <div>
-        <h1 class="section-title">☕ {{ t('cup_title') }}</h1>
+        <h1 class="section-title">{{ t('cup_title') }}</h1>
         <p class="page-desc">{{ t('cup_desc') }}</p>
       </div>
       <div class="header-actions">
@@ -255,7 +255,7 @@ watch(
           data-test="cup-onboarding-toggle"
           @click="toggleOnboarding"
         >
-          {{ isOnboardingVisible ? '✕ Ẩn hướng dẫn' : '🧭 Thiết lập lần đầu' }}
+          {{ isOnboardingVisible ? 'Ẩn hướng dẫn' : 'Thiết lập lần đầu' }}
         </button>
         <button
           type="button"
@@ -402,7 +402,6 @@ watch(
           aria-live="polite"
         >
           <span class="cup-mic-banner-content">
-            <span class="cup-mic-icon" aria-hidden="true">🔇</span>
             <span>
               <strong>{{ t('cup_mic_muted_banner_title') }}</strong>
               — {{ t('cup_mic_muted_hint') }}
@@ -440,9 +439,6 @@ watch(
                 data-test="cup-mic-status-badge"
                 :data-mic-state="micStatusKind"
               >
-                <span class="cup-mic-icon" aria-hidden="true">{{
-                  micStatusKind === 'muted' ? '🔇' : micStatusKind === 'listening' ? '🎙️' : '❔'
-                }}</span>
                 {{ micStatusLabel }}
               </span>
               <span class="cup-mic-hint" data-test="cup-mic-status-hint">{{ micStatusHint }}</span>

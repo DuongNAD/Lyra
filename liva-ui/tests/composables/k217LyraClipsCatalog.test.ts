@@ -7,8 +7,11 @@ import * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import avatarAnimations from '../../src/assets/avatar-animations.json';
 import {
+  ALL_LYRA_VRMA_CLIP_KEYS,
   AVATAR_ANIMATION_REGISTRY,
   LYRA_CLIP_KEYS,
+  LYRA_K217_CLIP_KEYS,
+  getAllLyraClipPaths,
   getAvatarAnimationByKey,
   getLyraClipPaths,
   resolveLyraClipForEmotion,
@@ -57,9 +60,9 @@ function createNormalizedVrmStub(): { vrm: VRM; nodes: Map<ControlledBone, THREE
 }
 
 describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo trùng việc và nối ý định/cảm xúc', () => {
-  it('có đủ đúng 20 tệp .vrma hợp lệ (magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
+  it('có đủ 33 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
     const files = fs.readdirSync(LYRA_DIR).filter((f) => f.endsWith('.vrma')).sort();
-    expect(files).toHaveLength(20);
+    expect(files).toHaveLength(33);
 
     for (const file of files) {
       const buf = fs.readFileSync(path.join(LYRA_DIR, file));
@@ -78,16 +81,26 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
     }
 
     const lyraPaths = getLyraClipPaths();
-    expect(Object.keys(lyraPaths)).toHaveLength(20);
-    const coveredFiles = new Set<string>();
+    expect(Object.keys(lyraPaths)).toHaveLength(30);
+    expect(LYRA_K217_CLIP_KEYS).toHaveLength(20);
     for (const key of LYRA_CLIP_KEYS) {
       const clipPath = lyraPaths[key];
       expect(clipPath).toMatch(/^\/animations\/lyra\/.+\.vrma$/);
       const diskPath = path.join(PUBLIC_DIR, clipPath.replace(/^\//, ''));
       expect(fs.existsSync(diskPath)).toBe(true);
+    }
+
+    const allPaths = getAllLyraClipPaths();
+    expect(Object.keys(allPaths)).toHaveLength(33);
+    const coveredFiles = new Set<string>();
+    for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
+      const clipPath = allPaths[key];
+      expect(clipPath).toMatch(/^\/animations\/lyra\/.+\.vrma$/);
+      const diskPath = path.join(PUBLIC_DIR, clipPath.replace(/^\//, ''));
+      expect(fs.existsSync(diskPath)).toBe(true);
       coveredFiles.add(path.basename(diskPath));
     }
-    expect(coveredFiles.size).toBe(20);
+    expect(coveredFiles.size).toBe(33);
   });
 
   it('thay hai clip Mixamo trùng việc (wave, thinking) sang clip sống động Lyra VRMA và giữ tương thích hợp đồng PERSONA_LIVA', () => {
@@ -155,8 +168,8 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
 
   it('ánh xạ cảm xúc và ý định hội thoại sang đúng clip Lyra và gọi xuống engine qua useWidgetAvatarControl', () => {
     expect(resolveLyraClipForEmotion('happy')).toBe('happy');
-    expect(resolveLyraClipForEmotion('sad')).toBe('shy');
-    expect(resolveLyraClipForEmotion('surprised')).toBe('tilt_curious');
+    expect(resolveLyraClipForEmotion('sad')).toBe('sad_comfort');
+    expect(resolveLyraClipForEmotion('surprised')).toBe('surprised_react');
     expect(resolveLyraClipForEmotion('angry')).toBe('hands_on_hips');
     expect(resolveLyraClipForEmotion('relaxed')).toBe('sleepy');
     expect(resolveLyraClipForEmotion('neutral')).toBeNull();
@@ -165,8 +178,8 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
     expect(resolveLyraClipForIntent('thanks')).toBe('bow');
     expect(resolveLyraClipForIntent('goodbye')).toBe('wave_bye');
     expect(resolveLyraClipForIntent('dunno')).toBe('shrug');
-    expect(resolveLyraClipForIntent('speaking')).toBe('explain');
-    expect(resolveLyraClipForIntent('listening')).toBe('listen');
+    expect(resolveLyraClipForIntent('speaking')).toBe('talk_idle');
+    expect(resolveLyraClipForIntent('listening')).toBe('listen_nod');
     expect(getAvatarAnimationByKey('think_curious')?.clip).toBe('/animations/lyra/lyra_think_curious.vrma');
 
     const engine: AvatarEngineApi = {

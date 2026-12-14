@@ -75,7 +75,7 @@ const activeProfileId = ref<string>("default");
 const agentProfiles: AgentProfilePreset[] = [
   {
     id: "default",
-    icon: "🤖",
+    icon: "",
     titleKey: "sk_agent_default",
     descKey: "sk_agent_default_desc",
     policies: {
@@ -90,7 +90,7 @@ const agentProfiles: AgentProfilePreset[] = [
   },
   {
     id: "pkm_vault",
-    icon: "📚",
+    icon: "",
     titleKey: "sk_agent_pkm",
     descKey: "sk_agent_pkm_desc",
     policies: {
@@ -105,7 +105,7 @@ const agentProfiles: AgentProfilePreset[] = [
   },
   {
     id: "os_operator",
-    icon: "🎛️",
+    icon: "",
     titleKey: "sk_agent_operator",
     descKey: "sk_agent_operator_desc",
     policies: {
@@ -120,7 +120,7 @@ const agentProfiles: AgentProfilePreset[] = [
   },
   {
     id: "strict_hitl",
-    icon: "🛡️",
+    icon: "",
     titleKey: "sk_agent_strict",
     descKey: "sk_agent_strict_desc",
     policies: {
@@ -271,19 +271,6 @@ const disableAll = () => {
   gateway.sendMsg("get_skills_list");
 };
 
-const categoryIcons: Record<string, string> = {
-  core: "🏠",
-  web: "🌤️",
-  social: "💬",
-  personal: "👤",
-  data: "📊",
-  devops: "🔧",
-  docs: "📓",
-  agentic: "🤖",
-  system: "🎛️",
-  extension: "🔌",
-};
-
 const categoryLabel = (cat: string): string => {
   const labels: Record<string, string> = {
     core: `SmartHome · ${t("sk_cat_core")}`,
@@ -320,7 +307,7 @@ const toolDisplayName = (name: string): string => {
     <div class="page-header">
       <div class="header-row">
         <div>
-          <h1 class="section-title">⚡ {{ t('sk_title') }}</h1>
+          <h1 class="section-title">{{ t('sk_title') }}</h1>
           <p class="page-desc">{{ t('sk_desc').replace('{total}', totalSkills.toString()) }}</p>
         </div>
         <div class="header-actions">
@@ -337,7 +324,7 @@ const toolDisplayName = (name: string): string => {
     <!-- Specialized Agent Profiles Bar -->
     <div class="agent-profiles-panel" data-testid="agent-profiles-panel">
       <div class="profiles-header">
-        <span class="profiles-title">🛡️ {{ t('sk_agent_profiles_title') }}</span>
+        <span class="profiles-title">{{ t('sk_agent_profiles_title') }}</span>
       </div>
       <div class="profiles-grid">
         <button
@@ -350,7 +337,6 @@ const toolDisplayName = (name: string): string => {
           @click="applyAgentProfile(profile)"
         >
           <div class="profile-preset-top">
-            <span class="profile-preset-icon">{{ profile.icon }}</span>
             <span class="profile-preset-name">{{ t(profile.titleKey) }}</span>
           </div>
           <p class="profile-preset-desc">{{ t(profile.descKey) }}</p>
@@ -374,7 +360,7 @@ const toolDisplayName = (name: string): string => {
         :class="{ selected: filterMode === 'auto' }"
       >
         <span class="stat-dot dot-auto"></span>
-        <span>⚡ {{ autoCount }} {{ t('sk_policy_auto') }}</span>
+        <span>{{ autoCount }} {{ t('sk_policy_auto') }}</span>
       </div>
       <div
         class="stat-chip stat-ask"
@@ -382,7 +368,7 @@ const toolDisplayName = (name: string): string => {
         :class="{ selected: filterMode === 'ask' }"
       >
         <span class="stat-dot dot-ask"></span>
-        <span>❓ {{ askCount }} {{ t('sk_policy_ask') }}</span>
+        <span>{{ askCount }} {{ t('sk_policy_ask') }}</span>
       </div>
       <div
         class="stat-chip stat-disabled"
@@ -390,14 +376,13 @@ const toolDisplayName = (name: string): string => {
         :class="{ selected: filterMode === 'disabled' }"
       >
         <span class="stat-dot dot-disabled"></span>
-        <span>🚫 {{ disabledCount }} {{ t('sk_policy_block') }}</span>
+        <span>{{ disabledCount }} {{ t('sk_policy_block') }}</span>
       </div>
       <div v-if="errorCount > 0" class="stat-chip stat-error">
         <span class="stat-dot dot-error"></span>
         <span>{{ errorCount }} {{ t('sk_error') }}</span>
       </div>
       <div class="search-box">
-        <span class="search-icon">🔍</span>
         <input
           v-model="searchQuery"
           class="input search-input"
@@ -436,7 +421,6 @@ const toolDisplayName = (name: string): string => {
           @click="toggleCategoryCollapse(category)"
         >
           <div class="accordion-title-group">
-            <span class="category-icon">{{ categoryIcons[category] || '📦' }}</span>
             <span class="category-name">{{ categoryLabel(category) }}</span>
             <span class="scope-meta">· {{ t('sk_per_user') }}</span>
             <span
@@ -469,8 +453,9 @@ const toolDisplayName = (name: string): string => {
                 class="action-kind-badge"
                 :class="skill.actionKind === 'read' ? 'kind-read' : 'kind-write'"
                 :title="skill.actionKind === 'read' ? t('sk_action_read') : t('sk_action_write')"
+                :aria-label="skill.actionKind === 'read' ? t('sk_action_read') : t('sk_action_write')"
               >
-                {{ skill.actionKind === 'read' ? '🔑' : '✏️' }}
+                {{ skill.actionKind === 'read' ? 'R' : 'W' }}
               </span>
               <div class="skill-info">
                 <div class="skill-title-line">
@@ -479,7 +464,7 @@ const toolDisplayName = (name: string): string => {
                   <span v-if="skill.isException" class="exception-dot" title="Custom policy override"></span>
                 </div>
                 <p class="skill-desc">{{ skill.description }}</p>
-                <p v-if="skill.errorMsg" class="skill-error-msg">⚠️ {{ skill.errorMsg }}</p>
+                <p v-if="skill.errorMsg" class="skill-error-msg">{{ skill.errorMsg }}</p>
               </div>
             </div>
 
@@ -493,7 +478,6 @@ const toolDisplayName = (name: string): string => {
                   :data-testid="`policy-auto-${skill.name}`"
                   @click="setSkillPolicy(skill.name, 'auto')"
                 >
-                  <span class="policy-icon">⚡</span>
                   <span>{{ t('sk_policy_auto') }}</span>
                 </button>
                 <button
@@ -503,7 +487,6 @@ const toolDisplayName = (name: string): string => {
                   :data-testid="`policy-ask-${skill.name}`"
                   @click="setSkillPolicy(skill.name, 'ask')"
                 >
-                  <span class="policy-icon">❓</span>
                   <span>{{ t('sk_policy_ask') }}</span>
                 </button>
                 <button
@@ -513,7 +496,6 @@ const toolDisplayName = (name: string): string => {
                   :data-testid="`policy-block-${skill.name}`"
                   @click="setSkillPolicy(skill.name, 'block')"
                 >
-                  <span class="policy-icon">🚫</span>
                   <span>{{ t('sk_policy_block') }}</span>
                 </button>
               </div>
@@ -524,7 +506,6 @@ const toolDisplayName = (name: string): string => {
 
       <!-- Empty state -->
       <div v-if="filteredSkills.length === 0" class="empty-state">
-        <span class="empty-icon">🔍</span>
         <p>{{ t('sk_empty') }}</p>
       </div>
     </div>
@@ -687,7 +668,7 @@ const toolDisplayName = (name: string): string => {
   pointer-events: none;
 }
 .search-input {
-  padding-left: 32px !important;
+  padding-left: 12px !important;
   height: 34px;
   font-size: 12px;
 }

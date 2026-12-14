@@ -49,16 +49,6 @@ const toolText = computed(() => {
   return "";
 });
 
-const weatherIcon = (description: string) => {
-  const normalized = description.toLocaleLowerCase("vi");
-  if (normalized.includes("dông")) return "⛈️";
-  if (normalized.includes("mưa")) return "🌧️";
-  if (normalized.includes("tuyết")) return "🌨️";
-  if (normalized.includes("sương")) return "🌫️";
-  if (normalized.includes("quang")) return "☀️";
-  return "🌤️";
-};
-
 const weather = computed(() => {
   const data = isRecord(props.payload) ? props.payload : {};
   const parsed = toolText.value.match(
@@ -68,7 +58,7 @@ const weather = computed(() => {
 
   return {
     location: typeof data.location === "string" ? data.location : (parsed?.[1]?.trim() ?? t("tp_weather_default_location")),
-    icon: typeof data.icon === "string" ? data.icon : weatherIcon(parsedDescription),
+    icon: typeof data.icon === "string" ? data.icon : "",
     temperature: typeof data.temperature === "number"
       ? data.temperature
       : parsed?.[2]
@@ -134,7 +124,7 @@ const formattedPayload = computed(() => {
     </div>
     <div v-else-if="tool === 'get_weather'" class="tool-panel__weather">
       <span class="tool-panel__eyebrow">{{ weather.location }}</span>
-      <span class="tool-panel__weather-icon" aria-hidden="true">{{ weather.icon }}</span>
+      <span v-if="weather.icon" class="tool-panel__weather-icon" aria-hidden="true">{{ weather.icon }}</span>
       <strong class="tool-panel__temperature">
         {{ weather.temperature === null ? "—" : `${weather.temperature}°C` }}
       </strong>

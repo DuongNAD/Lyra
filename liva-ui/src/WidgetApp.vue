@@ -426,6 +426,20 @@ const {
   engineRef,
 });
 
+watch(isListening, (val) => {
+  engineRef.value?.setListening?.(val);
+});
+
+watch(isSpeaking, (val) => {
+  engineRef.value?.setSpeaking?.(val);
+});
+
+watch(engineRef, (engine) => {
+  if (!engine) return;
+  engine.setListening?.(isListening.value);
+  engine.setSpeaking?.(isSpeaking.value);
+});
+
 let speakerEpochGate = new SpeakerEpochGate();
 
 const streamBatcher = new StreamBatcher<Message>({
@@ -735,7 +749,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       // bản nháp không còn nữa thì thẻ mới vô nghĩa, và lúc đó
       // `message:pending` ở lượt sau sẽ tự dọn.
       draftBusy.value = false;
-      pushAssistantLine(`⚠️ ${data.payload?.error || t('wg_draft_failed')}`);
+      pushAssistantLine(`${data.payload?.error || t('wg_draft_failed')}`);
     } else if (data.event === 'message:cancel_response') {
       pendingDraft.value = null;
       draftBusy.value = false;
@@ -746,16 +760,16 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       draftBusy.value = false;
     } else if (data.event === 'cua:emergency_stop_response') {
       cuaHalted.value = true;
-      pushAssistantLine(`🛑 ${t('wg_cua_stopped')}`);
+      pushAssistantLine(t('wg_cua_stopped'));
     } else if (data.event === 'cua:emergency_stop_error') {
-      pushAssistantLine(`⚠️ ${data.payload?.error || t('wg_cua_stop_failed')}`);
+      pushAssistantLine(`${data.payload?.error || t('wg_cua_stop_failed')}`);
     } else if (data.event === 'timer:fired') {
       pushTimerFired(data.payload);
     } else if (data.event === 'ai_expert_suggestion') {
       const expertPayload = data.payload as { goi_y_expert?: boolean } | undefined;
       if (expertPayload?.goi_y_expert) {
         logger.info('[Widget] AI Expert model suggestion received for complex query');
-        pushAssistantLine('💡 ' + (t('ai_expert_recommended') || 'Câu hỏi này có độ phức tạp cao, bạn có thể chuyển sang Expert Model để có kết quả phân tích chuyên sâu nhất.'));
+        pushAssistantLine(t('ai_expert_recommended') || 'Câu hỏi này có độ phức tạp cao, bạn có thể chuyển sang Expert Model để có kết quả phân tích chuyên sâu nhất.');
       }
     } else if (data.event === 'audio_ducking') {
       // [v26] Stage 1 Barge-in: backend reduces TTS volume when user starts speaking
@@ -1405,6 +1419,8 @@ onUnmounted(() => {
   pauseZonesInterval();
   clearToolPresentationTimer();
   engineRef.value?.setThinking?.(false);
+  engineRef.value?.setListening?.(false);
+  engineRef.value?.setSpeaking?.(false);
   engineRef.value?.clearInspection?.();
   setAvatarRimState('idle');
   // [Audit H-3, H-5] Clean zombie timers
@@ -1433,7 +1449,7 @@ onDeactivated(() => {
       style="position: fixed; top: 12px; left: 12px; z-index: 99999; background: rgba(30, 0, 0, 0.85); border: 1px solid #ff4444; border-radius: 8px; padding: 8px 12px; color: #ff8888; font-size: 11px; max-width: 320px; pointer-events: auto; backdrop-filter: blur(8px); box-shadow: 0 4px 12px rgba(0,0,0,0.5);"
     >
       <div style="font-weight: 600; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center;">
-        <span>⚠️ Shield: Component Error</span>
+        <span>Shield: Component Error</span>
         <button
           @click="widgetError = null"
           :title="t('a11y_dismiss_error')"
@@ -1595,7 +1611,7 @@ onDeactivated(() => {
         >
           <div class="flex flex-col min-w-0">
             <span class="font-semibold truncate">
-              ⏰ {{ alert.kind === 'alarm' ? t('wg_alarm_fired_title') : t('wg_timer_fired_title') }}:
+              {{ alert.kind === 'alarm' ? t('wg_alarm_fired_title') : t('wg_timer_fired_title') }}:
               {{ alert.label }}
             </span>
             <span v-if="alert.cupConnected" class="text-[10px] text-amber-200/80">
@@ -1677,7 +1693,7 @@ onDeactivated(() => {
       >
         <div class="flex justify-between items-center border-b border-white/10 pb-2">
           <strong class="text-purple-400 font-semibold tracking-wide flex items-center gap-1.5">
-            <span>🛠️</span> Lyra WAKE DIAGNOSTICS
+            Lyra WAKE DIAGNOSTICS
           </strong>
           <span
             class="px-2 py-0.5 rounded-full text-[10px] uppercase font-bold tracking-wider"
@@ -1708,7 +1724,7 @@ onDeactivated(() => {
           "
         >
           <strong>{{
-            pipelineErrorKind === 'failure' ? '⚠️ Lỗi thiết bị âm thanh:' : '🎙️ Chưa nghe được:'
+            pipelineErrorKind === 'failure' ? 'Lỗi thiết bị âm thanh:' : 'Chưa nghe được:'
           }}</strong>
           {{ pipelineError }}
           <div class="mt-1 opacity-80 text-[9px]">
@@ -1765,8 +1781,8 @@ onDeactivated(() => {
           <strong>
             {{
               wakeProbeFeedback.outcome === 'accepted'
-                ? '✅ Đã nhận “Hey Liva”'
-                : '⏳ Đã nghe nhưng chưa khớp'
+                ? 'Đã nhận “Hey Liva”'
+                : 'Đã nghe nhưng chưa khớp'
             }}
           </strong>
           <div class="mt-1 opacity-90">
@@ -1828,13 +1844,13 @@ onDeactivated(() => {
             @click="forceTriggerWakeWord"
             class="flex-1 py-1.5 px-3 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/30 text-[11px] font-semibold text-purple-200 transition-all active:scale-95 flex items-center justify-center gap-1.5"
           >
-            <span>⚡</span> Force Trigger
+            Force Trigger
           </button>
         </div>
 
         <!-- Architecture info -->
         <div class="text-[10px] text-slate-500 leading-relaxed border-t border-white/5 pt-2">
-          💡 Model chạy local offline trong Rust core; âm thanh chỉ đi qua Tauri IPC nội bộ, không
+          Model chạy local offline trong Rust core; âm thanh chỉ đi qua Tauri IPC nội bộ, không
           gửi lên cloud.
         </div>
       </div>
@@ -2052,10 +2068,31 @@ onDeactivated(() => {
           <!-- Camera indicator -->
           <div
             v-if="isCameraActive"
-            class="w-8 h-8 rounded-full bg-green-500/20 text-green-400 flex justify-center items-center text-xs"
+            class="w-8 h-8 rounded-full bg-green-500/20 text-green-400 flex justify-center items-center"
+            role="status"
             :title="t('wg_cam_on')"
+            :aria-label="t('wg_cam_on')"
           >
-            👁️
+            <svg
+              aria-hidden="true"
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke-width="1.75"
+              stroke="currentColor"
+              class="w-4 h-4"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"
+              />
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
+              />
+            </svg>
           </div>
 
           <button
