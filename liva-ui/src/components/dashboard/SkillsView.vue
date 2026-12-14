@@ -8,7 +8,7 @@
  * - Action-kind badges (`🔑` Read vs `✏️` Write)
  * - 3-tier segmented permission controls (`⚡ Auto` | `❓ Ask` | `🚫 Block`)
  */
-import { computed, ref, onActivated, onDeactivated } from "vue";
+import { computed, ref, onActivated } from "vue";
 import { useGateway } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
 import { useSkillStore } from "./skills/useSkillStore";
@@ -229,48 +229,15 @@ const askCount = computed(() => skills.value.filter(s => s.policy === "ask").len
 const disabledCount = computed(() => skills.value.filter(s => !s.enabled).length);
 const errorCount = computed(() => skills.value.filter(s => s.status === "error").length);
 
-const checkingSkill = ref<string | null>(null);
-const checkingSkills = ref<Set<string>>(new Set());
-const isCheckingAll = ref(false);
-const checkResults = ref<Record<string, { success: boolean; message: string; details: string; time: number }>>({});
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const onSkillCheckResult = (payload: any) => {
-  if (payload && payload.name) {
-    checkResults.value[payload.name] = {
-      success: payload.success,
-      message: payload.message,
-      details: payload.details,
-      time: Date.now()
-    };
-    checkingSkills.value.delete(payload.name);
-    if (checkingSkill.value === payload.name) {
-      checkingSkill.value = null;
-    }
-  }
-};
-
-const onAllSkillsCheckComplete = () => {
-  isCheckingAll.value = false;
-  checkingSkills.value.clear();
-};
-
 const store = useSkillStore();
 
 onActivated(() => {
   void store.load();
   gateway.sendMsg("get_skills_list");
-  gateway.onSkillCheckResult(onSkillCheckResult);
-  gateway.onAllSkillsCheckComplete(onAllSkillsCheckComplete);
 });
 
-onDeactivated(() => {
-  gateway.offSkillCheckResult();
-  gateway.offAllSkillsCheckComplete();
-});
-
-// N9: đã gỡ nút "Kiểm tra" skill — lõi không có lệnh kiểm skill (`check_skill`),
-// bản cũ chỉ chờ setTimeout rồi tự báo "khả dụng" từ trường status.
+// N9 & K172: lõi không có lệnh kiểm skill (`check_skill`), đã gỡ cả nút kiểm tra (N9)
+// lẫn đăng ký callback kiểm skill chết sau N4 (`onSkillCheckResult`/`onAllSkillsCheckComplete`).
 
 // Set 3-tier policy for a single skill
 const setSkillPolicy = (name: string, policy: SkillPolicy) => {
@@ -498,23 +465,6 @@ const toolDisplayName = (name: string): string => {
                 </div>
                 <p class="skill-desc">{{ skill.description }}</p>
                 <p v-if="skill.errorMsg" class="skill-error-msg">{{ skill.errorMsg }}</p>
-
-                <!-- Detailed Test Result -->
-                <div
-                  v-if="checkResults[skill.name]"
-                  class="skill-test-result"
-                  :class="{ 'test-ok': checkResults[skill.name].success, 'test-fail': !checkResults[skill.name].success }"
-                >
-                  <div class="test-header">
-                    <span
-                      class="stat-dot"
-                      :class="checkResults[skill.name].success ? 'dot-active' : 'dot-error'"
-                      aria-hidden="true"
-                    ></span>
-                    <span class="test-message">{{ checkResults[skill.name].message }}</span>
-                  </div>
-                  <p class="test-details" v-if="checkResults[skill.name].details">{{ checkResults[skill.name].details }}</p>
-                </div>
               </div>
             </div>
 

@@ -7,6 +7,7 @@
  */
 
 import type { CupStatus } from './useCup';
+import { useI18n } from '../../../composables/useI18n';
 
 export type CupOnboardingStep = 1 | 2 | 3 | 4 | 5;
 
@@ -15,6 +16,7 @@ export type CupNetworkKind =
   | 'disabled'
   | 'private_lan_ready'
   | 'loopback_only'
+  | 'custom_addr'
   | 'public_network'
   | 'uac_cancelled'
   | 'wildcard_rejected'
@@ -32,25 +34,49 @@ export interface CupNetworkDiagnostic {
   canProceed: boolean;
 }
 
-const RFC1918_IPV4_RE =
-  /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(:\d+)?$/;
+const IPV4_OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
 
-const LOOPBACK_RE = /^(127\.0\.0\.1|\[::1\]|localhost)(:\d+)?$/i;
+const RFC1918_IPV4_RE = new RegExp(
+  `^(?:10\\.${IPV4_OCTET}\\.${IPV4_OCTET}\\.${IPV4_OCTET}|172\\.(?:1[6-9]|2\\d|3[0-1])\\.${IPV4_OCTET}\\.${IPV4_OCTET}|192\\.168\\.${IPV4_OCTET}\\.${IPV4_OCTET})(?::(\\d{1,5}))?$`,
+);
+
+const LOOPBACK_RE = /^(?:127\.0\.0\.1|\[::1\]|localhost)(?::(\d{1,5}))?$/i;
+
+const WILDCARD_RE = /^(?:0\.0\.0\.0|\[::\]|::)(?::(\d{1,5}))?$/;
+
+function isValidOptionalPort(portStr: string | undefined): boolean {
+  if (portStr === undefined) return true;
+  const port = Number(portStr);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
 
 export function isPrivateLanBindAddr(bindAddr: string | null | undefined): boolean {
   if (!bindAddr) return false;
-  return RFC1918_IPV4_RE.test(bindAddr.trim());
+  const match = RFC1918_IPV4_RE.exec(bindAddr.trim());
+  return Boolean(match && isValidOptionalPort(match[1]));
 }
 
 export function isLoopbackBindAddr(bindAddr: string | null | undefined): boolean {
   if (!bindAddr) return false;
-  return LOOPBACK_RE.test(bindAddr.trim());
+  const match = LOOPBACK_RE.exec(bindAddr.trim());
+  return Boolean(match && isValidOptionalPort(match[1]));
 }
+
+export function isWildcardBindAddr(bindAddr: string | null | undefined): boolean {
+  if (!bindAddr) return false;
+  const match = WILDCARD_RE.exec(bindAddr.trim());
+  return Boolean(match && isValidOptionalPort(match[1]));
+}
+
+export type CupDiagTranslateFn = (key: string, params?: Record<string, string | number>) => string;
 
 /**
  * Classifies C22 Windows network / firewall status from `CupStatus`.
  */
-export function diagnoseCupNetwork(status: CupStatus | null): CupNetworkDiagnostic {
+export function diagnoseCupNetwork(
+  status: CupStatus | null,
+  translate?: CupDiagTranslateFn,
+): CupNetworkDiagnostic {
   if (!status) {
     return {
       kind: 'unknown',
@@ -214,13 +240,47 @@ export function diagnoseCupNetwork(status: CupStatus | null): CupNetworkDiagnost
     };
   }
 
+  const t: CupDiagTranslateFn = translate ?? useI18n().t;
+  const trimmedAddr = (status.bindAddr ?? '').trim();
+
+  if (!trimmedAddr) {
+    return {
+      kind: 'unknown',
+      severity: 'warning',
+      headline: t('cup_diag_missing_addr_headline'),
+      detail: t('cup_diag_missing_addr_detail'),
+      fixSteps: [
+        t('cup_diag_missing_addr_fix1'),
+        t('cup_diag_missing_addr_fix2'),
+      ],
+      canProceed: false,
+    };
+  }
+
+  if (isWildcardBindAddr(trimmedAddr)) {
+    return {
+      kind: 'custom_addr',
+      severity: 'warning',
+      headline: t('cup_diag_wildcard_headline', { addr: trimmedAddr }),
+      detail: t('cup_diag_wildcard_detail'),
+      fixSteps: [
+        t('cup_diag_wildcard_fix1'),
+        t('cup_diag_wildcard_fix2'),
+      ],
+      canProceed: false,
+    };
+  }
+
   return {
-    kind: 'private_lan_ready',
-    severity: 'ok',
-    headline: `Máy chủ Body Link đang lắng nghe tại ${status.bindAddr ?? 'địa chỉ đã cấu hình'}.`,
-    detail: 'Đảm bảo Cốc và máy tính đang cùng một mạng Wi-Fi Private.',
-    fixSteps: [],
-    canProceed: true,
+    kind: 'custom_addr',
+    severity: 'warning',
+    headline: t('cup_diag_custom_addr_headline', { addr: trimmedAddr }),
+    detail: t('cup_diag_custom_addr_detail'),
+    fixSteps: [
+      t('cup_diag_custom_addr_fix1'),
+      t('cup_diag_custom_addr_fix2'),
+    ],
+    canProceed: false,
   };
 }
 
