@@ -2516,6 +2516,283 @@ pub fn count_mismatched_embedding_vectors(
     )
 }
 
+/// Kích thước lô mặc định khi nhúng lại các vector lệch model embedding (K148 / K144-4).
+pub const DEFAULT_REEMBED_BATCH_SIZE: usize = 32;
+/// Giới hạn trên số vector mỗi lô để giữ transaction `SAVEPOINT` gọn và không nghẽn writer.
+pub const MAX_REEMBED_BATCH_SIZE: usize = 256;
+
+/// Kiểm kê số lượng vector theo `embedding_model_id` so với model đang nạp (K148 / K144-4).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmbeddingInventory {
+    pub active_model_id: String,
+    pub matching_vectors: usize,
+    pub mismatched_vectors: usize,
+    pub locked_vectors: usize,
+    pub models: Vec<(String, usize)>,
+}
+
+/// Kết quả chạy một lô nhúng lại các vector lệch model embedding (K148 / K144-4).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReembedBatchReport {
+    pub active_model_id: String,
+    pub scanned: usize,
+    pub reembedded: usize,
+    pub skipped_locked: usize,
+    pub remaining_mismatched: usize,
+    pub last_scanned_id: i64,
+}
+
+/// Kiểm kê phân bố `embedding_model_id` trong `vectors_meta` so với `active_model_id`.
+///
+/// Phiên bản 2 tham số theo hợp đồng K144-4 (không giải mã `conversation_turn`, nên
+/// `locked_vectors = 0`); để đếm chính xác cả các hàng `conversation_turn` bị khoá
+/// bằng khoá mã hoá hiện hành, gọi [`get_embedding_model_inventory_with_crypto`].
+pub fn get_embedding_model_inventory(
+    conn: &Connection,
+    active_model_id: &str,
+) -> Result<EmbeddingInventory, rusqlite::Error> {
+    get_embedding_model_inventory_with_crypto(conn, None, active_model_id)
+}
+
+/// Kiểm kê phân bố `embedding_model_id` trong `vectors_meta`, tuỳ chọn kiểm tra
+/// số hàng `conversation_turn` ở trạng thái [`crate::crypto::FactRead::Locked`] khi có `crypto`.
+pub fn get_embedding_model_inventory_with_crypto(
+    conn: &Connection,
+    crypto: Option<&EncryptionEngine>,
+    active_model_id: &str,
+) -> Result<EmbeddingInventory, rusqlite::Error> {
+    let active = active_model_id.trim().to_string();
+    let mut stmt = conn.prepare(
+        "SELECT type, content, COALESCE(embedding_model_id, '') \
+         FROM vectors_meta",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+
+    let mut matching_vectors = 0usize;
+    let mut mismatched_vectors = 0usize;
+    let mut locked_vectors = 0usize;
+    let mut model_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+
+    for row in rows {
+        let (r#type, stored_content, model_id) = row?;
+        if model_id == active {
+            matching_vectors += 1;
+        } else {
+            mismatched_vectors += 1;
+        }
+        *model_counts.entry(model_id).or_insert(0) += 1;
+
+        if let Some(engine) = crypto
+            && r#type == "conversation_turn"
+            && matches!(
+                engine.read_fact(&stored_content),
+                crate::crypto::FactRead::Locked { .. }
+            )
+        {
+            locked_vectors += 1;
+        }
+    }
+
+    let mut models: Vec<(String, usize)> = model_counts.into_iter().collect();
+    models.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    Ok(EmbeddingInventory {
+        active_model_id: active,
+        matching_vectors,
+        mismatched_vectors,
+        locked_vectors,
+        models,
+    })
+}
+
+/// Nhúng lại tối đa `batch_size` (mặc định `32`) vector có `embedding_model_id != embedder.model_id()`
+/// trong một `SAVEPOINT` nguyên tử (K148 / K144-4).
+///
+/// - Giải mã `content` nếu `type == "conversation_turn"`; hàng `Locked` bị bỏ qua fail-closed
+///   (tăng `skipped_locked`, không ghi đè, không xoá).
+/// - Kiểm tra nghiêm ngặt chiều vector `MEMORY_VECTOR_DIM` (`384`) và hữu hạn trước khi ghi.
+/// - Cập nhật `vec_idx` và `vectors_meta.embedding_model_id`, giữ nguyên `created_at`,
+///   `last_accessed_at`, `access_count`, `decay_weight`.
+pub fn reembed_mismatched_batch(
+    conn: &Connection,
+    crypto: &EncryptionEngine,
+    embedder: &crate::llm::embedder::EmbeddingEngine,
+    batch_size: usize,
+) -> Result<ReembedBatchReport, String> {
+    reembed_mismatched_batch_after_with(conn, crypto, embedder.model_id(), batch_size, 0, |text| {
+        embedder.embed_passage(text)
+    })
+}
+
+/// Phiên bản tách hàm nhúng `embed_fn` để chạy được cả trong kiểm thử không cần tệp ONNX
+/// lẫn vòng lặp phân trang theo `after_id`.
+pub fn reembed_mismatched_batch_with<F>(
+    conn: &Connection,
+    crypto: &EncryptionEngine,
+    active_model_id: &str,
+    batch_size: usize,
+    embed_fn: F,
+) -> Result<ReembedBatchReport, String>
+where
+    F: FnMut(&str) -> Result<Vec<f32>, String>,
+{
+    reembed_mismatched_batch_after_with(conn, crypto, active_model_id, batch_size, 0, embed_fn)
+}
+
+/// Phiên bản có con trỏ `after_id` để vòng lặp nhiều lô đi qua được các hàng `Locked` mà
+/// không bị kẹt quét lại cùng một nhóm hàng khoá.
+pub fn reembed_mismatched_batch_after_with<F>(
+    conn: &Connection,
+    crypto: &EncryptionEngine,
+    active_model_id: &str,
+    batch_size: usize,
+    after_id: i64,
+    mut embed_fn: F,
+) -> Result<ReembedBatchReport, String>
+where
+    F: FnMut(&str) -> Result<Vec<f32>, String>,
+{
+    let active = active_model_id.trim();
+    if active.is_empty() {
+        return Err("reembed_mismatched_batch: active_model_id khong duoc rong".to_string());
+    }
+    let effective_limit = if batch_size == 0 {
+        DEFAULT_REEMBED_BATCH_SIZE
+    } else {
+        batch_size.min(MAX_REEMBED_BATCH_SIZE)
+    };
+
+    let candidates: Vec<(i64, String, String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, vec_id, type, content \
+                 FROM vectors_meta \
+                 WHERE id > ?1 \
+                   AND (embedding_model_id IS NULL OR embedding_model_id != ?2) \
+                 ORDER BY id ASC \
+                 LIMIT ?3",
+            )
+            .map_err(|e| format!("Chuan bi truy van re-embed that bai: {e}"))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![after_id, active, effective_limit as i64],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .map_err(|e| format!("Truy van vector lech model that bai: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Doc dong vector lech model that bai: {e}"))?
+    };
+
+    let scanned = candidates.len();
+    let last_scanned_id = candidates
+        .last()
+        .map(|(id, _, _, _)| *id)
+        .unwrap_or(after_id);
+
+    let mut skipped_locked = 0usize;
+    let mut ready_updates: Vec<(i64, Vec<f32>)> = Vec::with_capacity(scanned);
+
+    for (row_id, vec_id, r#type, stored_content) in candidates {
+        let plain = if r#type == "conversation_turn" {
+            match crypto.read_fact(&stored_content) {
+                crate::crypto::FactRead::Ok(p) => p,
+                crate::crypto::FactRead::Locked { .. } => {
+                    tracing::warn!(
+                        vec_id = %vec_id,
+                        "Bo qua re-embed vector conversation_turn dang KHOA (fail-closed)"
+                    );
+                    skipped_locked += 1;
+                    continue;
+                }
+            }
+        } else {
+            stored_content
+        };
+
+        let vector = embed_fn(&plain)
+            .map_err(|e| format!("Loi tinh embedding cho vector '{vec_id}': {e}"))?;
+        check_vector_dim(&vector, "reembed_mismatched_batch")
+            .map_err(|e| format!("Vector '{vec_id}' sai chieu: {e}"))?;
+        if !vector.iter().all(|v| v.is_finite()) {
+            return Err(format!(
+                "reembed_mismatched_batch: vector '{vec_id}' chua gia tri khong huu han (NaN/Inf)"
+            ));
+        }
+        ready_updates.push((row_id, vector));
+    }
+
+    let reembedded = ready_updates.len();
+    if !ready_updates.is_empty() {
+        let sp_id = uuid::Uuid::new_v4().to_string().replace('-', "");
+        let sp_name = format!("sp_reembed_{}", &sp_id[..12]);
+        conn.execute_batch(&format!("SAVEPOINT {sp_name};"))
+            .map_err(|e| format!("Mo SAVEPOINT re-embed that bai: {e}"))?;
+
+        let write_res: Result<(), String> = (|| {
+            for (row_id, vector) in &ready_updates {
+                let blob = bytemuck::cast_slice::<f32, u8>(vector);
+                conn.execute("DELETE FROM vec_idx WHERE rowid = ?1", [row_id])
+                    .map_err(|e| format!("Xoa vec_idx cu cho rowid {row_id} that bai: {e}"))?;
+                conn.execute(
+                    "INSERT INTO vec_idx (rowid, embedding) VALUES (?1, vec_quantize_int8(?2, 'unit'))",
+                    rusqlite::params![row_id, blob],
+                )
+                .map_err(|e| format!("Chen vec_idx moi cho rowid {row_id} that bai: {e}"))?;
+                // Chi cap nhat embedding_model_id; giu nguyen created_at, last_accessed_at,
+                // access_count, decay_weight.
+                conn.execute(
+                    "UPDATE vectors_meta SET embedding_model_id = ?1 WHERE id = ?2",
+                    rusqlite::params![active, row_id],
+                )
+                .map_err(|e| {
+                    format!("Cap nhat embedding_model_id cho rowid {row_id} that bai: {e}")
+                })?;
+            }
+            Ok(())
+        })();
+
+        match write_res {
+            Ok(()) => {
+                conn.execute_batch(&format!("RELEASE SAVEPOINT {sp_name};"))
+                    .map_err(|e| format!("Release SAVEPOINT re-embed that bai: {e}"))?;
+            }
+            Err(err) => {
+                let _ = conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {sp_name}; RELEASE SAVEPOINT {sp_name};"
+                ));
+                return Err(err);
+            }
+        }
+    }
+
+    let remaining_mismatched =
+        count_mismatched_embedding_vectors(conn, &MetadataFilter::default(), active)
+            .map_err(|e| format!("Dem vector lech con lai that bai: {e}"))?;
+
+    Ok(ReembedBatchReport {
+        active_model_id: active.to_string(),
+        scanned,
+        reembedded,
+        skipped_locked,
+        remaining_mismatched,
+        last_scanned_id,
+    })
+}
+
 /// Đổi khoảng cách L2 lượng tử int8 (`vec_quantize_int8(..., 'unit')`) sang
 /// độ tương đồng cosine ước lượng trong `[0.0, 1.0]`.
 ///
@@ -2720,7 +2997,7 @@ pub fn search_similar_vectors_for_model_with_min_similarity(
             created_at
         };
         let delta_days = ((now_ms - ref_time).max(0) as f64) / 86_400_000.0;
-        let tau = 30.0; // 30-day baseline retention half-life
+        let tau = 30.0; // 30-day baseline time constant tau (exp(-1) ~= 0.368 at day 30; actual half-life ~= 20.8 days)
         let n_access = access_count.max(0) as f64;
         let stability = tau * (1.0 + 0.2 * (1.0 + n_access).ln());
         let decay_factor = (-delta_days / stability).exp().clamp(0.05, 1.0);

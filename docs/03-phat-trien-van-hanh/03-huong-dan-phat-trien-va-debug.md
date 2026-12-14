@@ -135,7 +135,7 @@ cargo run -p liva-native-core --bin liva-native-core 2> core.log
 Ở bản debug (`tauri dev`), mở DevTools của WebView bằng chuột phải → Inspect. Tab Console hiện log của `liva-ui/src/utils/logger.ts#logger`, mỗi dòng có tiền tố `[LIVA][<MỨC>]`:
 
 - Từng chunk của sự kiện `ipc-stream:<reqId>` được ghi ở mức debug (`liva-ui/src/composables/useGateway.ts#handleTauriStream`), nên chỉ thấy khi bật mức Verbose trong Console.
-- `TauriAdapter` chỉ ghi log khi một lệnh lỗi hoặc không khả dụng (`liva-ui/src/platform/TauriAdapter.ts:17`).
+- `TauriAdapter` chỉ ghi log khi một lệnh lỗi hoặc không khả dụng (`liva-ui/src/platform/TauriAdapter.ts#TauriAdapter`).
 - Không có log cho dữ liệu viseme của avatar.
 
 ## 7. Hạn chế đã biết

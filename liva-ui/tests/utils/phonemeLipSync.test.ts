@@ -3,10 +3,13 @@ import { parseVisemePayload } from "../../src/utils/speakerFrame";
 import {
   activeTimelineQueue,
   applyPhonemeVisemeToBands,
+  capMouthExpressionSum,
   currentViseme,
   currentVisemeFromClock,
   DEFAULT_VISEME_ANTICIPATION_MS,
+  MAX_TOTAL_MOUTH_WEIGHT,
   noteChunkScheduled,
+  PHONEME_ENERGY_GATE_MIN,
   resetVisemes,
   setVisemeClock,
   setVisemeTimeline,
@@ -141,24 +144,49 @@ describe("phonemeLipSync registry (VC-8)", () => {
     expect(tq.currentViseme(10.12, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("nil");
   });
 
-  it("K222 lỗi 1: applyPhonemeVisemeToBands ép cứng 0.0 cho 'nil' và giữ nguyên RMS khi null", () => {
+  it("K222 + KA13: applyPhonemeVisemeToBands ép cứng 0.0 cho 'nil', kẹp tổng ≤ 1.0 và chỉ cộng sàn khi có năng lượng", () => {
     const bands = ["aa", "oh", "ee", "ih", "ou"];
-    // Đường RMS mặc định (viseme === null): không đổi bất kỳ giá trị nào
-    const rmsOnly = [0.7, 0.5, 0.4, 0.3, 0.2];
-    applyPhonemeVisemeToBands(rmsOnly, bands, null);
-    expect(rmsOnly).toEqual([0.7, 0.5, 0.4, 0.3, 0.2]);
+    // Đường RMS (viseme === null) khi tổng <= 1.0: giữ nguyên giá trị
+    const rmsLow = [0.35, 0.25, 0.15, 0.1, 0.05];
+    applyPhonemeVisemeToBands(rmsLow, bands, null);
+    expect(rmsLow).toEqual([0.35, 0.25, 0.15, 0.1, 0.05]);
 
-    // Đường âm vị gặp 'nil' (/m, b, p/ hoặc âm cuối môi hoá): ép cứng 0.0 dù RMS cao
+    // Đường RMS khi tổng > 1.0 (KA13 lỗi 3): kẹp tỷ lệ về đúng MAX_TOTAL_MOUTH_WEIGHT = 1.0
+    const rmsHot = [0.7, 0.5, 0.4, 0.3, 0.2];
+    applyPhonemeVisemeToBands(rmsHot, bands, null);
+    const rmsHotSum = rmsHot.reduce((a, b) => a + b, 0);
+    expect(rmsHotSum).toBeCloseTo(MAX_TOTAL_MOUTH_WEIGHT, 5);
+    expect(rmsHot[0]).toBeGreaterThan(rmsHot[1]);
+
+    // Đường âm vị gặp 'nil' (/m, b, p/, âm cuối môi hoá, hoặc nghỉ dấu phẩy): ép cứng 0.0 dù RMS cao
     const closed = [0.9, 0.8, 0.7, 0.6, 0.5];
     applyPhonemeVisemeToBands(closed, bands, "nil");
     expect(closed).toEqual([0, 0, 0, 0, 0]);
 
-    // Nguyên âm 'ih' (ư/ơ): tăng kênh ih, hạ mềm kênh khác
+    // KA13 lỗi 2: khung im lặng (năng lượng <= PHONEME_ENERGY_GATE_MIN) tuyệt đối không cộng sàn +0.25
+    const silent = [0, 0, 0, 0, 0];
+    applyPhonemeVisemeToBands(silent, bands, "aa");
+    expect(silent.reduce((a, b) => a + b, 0)).toBe(0);
+
+    const quiet = [0.01, 0.01, 0.01, 0.01, 0.01];
+    expect(Math.max(...quiet)).toBeLessThanOrEqual(PHONEME_ENERGY_GATE_MIN);
+    applyPhonemeVisemeToBands(quiet, bands, "oh");
+    expect(quiet.reduce((a, b) => a + b, 0)).toBeLessThan(0.05);
+
+    // Nguyên âm 'ih' (ư/ơ) khi có năng lượng thoại thật: ưu tiên kênh ih, hạ kênh phụ, kẹp tổng ≤ 1.0
     const vowel = [0.4, 0.4, 0.4, 0.4, 0.4];
     applyPhonemeVisemeToBands(vowel, bands, "ih");
-    expect(vowel[3]).toBeCloseTo(0.4 * 1.35 + 0.25, 5);
-    expect(vowel[0]).toBeCloseTo(0.4 * 0.55, 5);
-    expect(vowel[4]).toBeCloseTo(0.4 * 0.55, 5);
+    const vowelSum = vowel.reduce((a, b) => a + b, 0);
+    expect(vowelSum).toBeLessThanOrEqual(MAX_TOTAL_MOUTH_WEIGHT + 1e-6);
+    expect(vowel[3]).toBeGreaterThan(vowel[0] * 3);
+    expect(vowel[0]).toBeCloseTo(vowel[4], 5);
+
+    // capMouthExpressionSum xử lý NaN / âm an toàn và kẹp tổng về <= maxTotal
+    const dirty = [Number.NaN, -0.5, 0.9, 0.8, 0.7];
+    capMouthExpressionSum(dirty, 1.0);
+    expect(dirty[0]).toBe(0);
+    expect(dirty[1]).toBe(0);
+    expect(dirty.reduce((a, b) => a + b, 0)).toBeCloseTo(1.0, 5);
   });
 
   it("F5: multi-chunk duration accumulation tích lũy thời lượng qua nhiều frame 100ms mà không đóng miệng sớm", () => {

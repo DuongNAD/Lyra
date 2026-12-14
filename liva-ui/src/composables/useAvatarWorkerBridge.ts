@@ -33,6 +33,7 @@ import {
   computeMinFrameIntervalMs,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
+import type { CupCameraParallaxPayload } from '../cup/cupParallaxWiring';
 
 // ═══════════════════════════════════════════════════════
 //  Worker Message Protocol Contracts (M2 Spec)
@@ -105,6 +106,7 @@ export type AvatarWorkerInbound =
   | { type: 'TRIGGER_SACCADE'; targetYaw?: number; targetPitch?: number }
   | { type: 'UPDATE_EXPRESSIONS'; expressions: FaceExpressions }
   | { type: 'SET_FACE_TRACKING_ACTIVE'; active: boolean }
+  | { type: 'SET_OFF_AXIS_PARALLAX'; payload: CupCameraParallaxPayload | null }
   | { type: 'START_AUTO_BLINK' }
   | { type: 'START_LIP_SYNC' }
   | { type: 'STOP_LIP_SYNC' }
@@ -159,7 +161,7 @@ const BAND_RANGES: ReadonlyArray<readonly [number, number]> = [
 const BAND_SENSITIVITY: ReadonlyArray<number> = [1.2, 0.8, 0.6, 0.5, 0.4];
 const RMS_DEAD_ZONE = 0.05;
 const RMS_ATTACK_FACTOR = 0.8;
-const RMS_DECAY_FACTOR = 0.25;
+const RMS_DECAY_FACTOR = 0.65;
 
 // ═══════════════════════════════════════════════════════
 //  Audio Clock Delta Sync & Timeline Helpers
@@ -1398,7 +1400,14 @@ export function useAvatarWorkerBridge(
     // Idempotent: gọi lại trên cùng analyser đang chạy không được reset smoothedBandRMS hay mở thêm vòng RAF.
     if (audioRafId !== null && audioAnalyserNode === analyser) return;
     analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.4;
+    analyser.smoothingTimeConstant = 0.15;
+    if ('minDecibels' in analyser) {
+      try {
+        analyser.minDecibels = -62;
+      } catch {
+        // Bỏ qua nếu mock analyser đặt maxDecibels khác chuẩn
+      }
+    }
     audioAnalyserNode = analyser;
     audioFreqData = new Uint8Array(analyser.frequencyBinCount);
     smoothedBandRMS.fill(0);
@@ -1476,6 +1485,14 @@ export function useAvatarWorkerBridge(
       runFallback((m) => m.setFaceTrackingActive(active));
     } else {
       postToWorker({ type: 'SET_FACE_TRACKING_ACTIVE', active });
+    }
+  }
+
+  function setOffAxisParallax(payload: CupCameraParallaxPayload | null) {
+    if (!isWorkerActive.value && (fallbackModel || fallbackLoadPromise)) {
+      runFallback((m) => m.setOffAxisParallax?.(payload));
+    } else {
+      postToWorker({ type: 'SET_OFF_AXIS_PARALLAX', payload });
     }
   }
 
@@ -1736,6 +1753,7 @@ export function useAvatarWorkerBridge(
     setExpression,
     updateLookAt,
     lookAt,
+    setOffAxisParallax,
     updateExpressions,
     setFaceTrackingActive,
     getSaccadeOffset,
