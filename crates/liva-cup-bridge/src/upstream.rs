@@ -132,11 +132,8 @@ pub async fn run_upstream_manager(
             publish_status(
                 &status_tx,
                 &downstream_tx,
-                state,
-                paired.as_ref(),
-                0,
-                0,
                 &mic_mute,
+                StatusUpdate::disconnected(state, paired.as_ref(), 0, 0),
             );
 
             tokio::select! {
@@ -161,11 +158,13 @@ pub async fn run_upstream_manager(
                             publish_status(
                                 &status_tx,
                                 &downstream_tx,
-                                ConnectionState::Pairing,
-                                paired.as_ref(),
-                                0,
-                                0,
                                 &mic_mute,
+                                StatusUpdate::disconnected(
+                                    ConnectionState::Pairing,
+                                    paired.as_ref(),
+                                    0,
+                                    0,
+                                ),
                             );
                             match execute_pairing(
                                 &identity,
@@ -253,11 +252,8 @@ pub async fn run_upstream_manager(
         publish_status(
             &status_tx,
             &downstream_tx,
-            dial_state,
-            Some(&rec),
-            attempt,
-            0,
             &mic_mute,
+            StatusUpdate::disconnected(dial_state, Some(&rec), attempt, 0),
         );
 
         let session_outcome = run_pinned_session(
@@ -313,11 +309,8 @@ pub async fn run_upstream_manager(
                 publish_status(
                     &status_tx,
                     &downstream_tx,
-                    ConnectionState::Pairing,
-                    paired.as_ref(),
-                    0,
-                    0,
                     &mic_mute,
+                    StatusUpdate::disconnected(ConnectionState::Pairing, paired.as_ref(), 0, 0),
                 );
                 match execute_pairing(
                     &identity,
@@ -431,11 +424,13 @@ pub async fn run_upstream_manager(
                 publish_status(
                     &status_tx,
                     &downstream_tx,
-                    ConnectionState::Reconnecting,
-                    Some(&rec),
-                    attempt,
-                    wait.as_millis() as u64,
                     &mic_mute,
+                    StatusUpdate::disconnected(
+                        ConnectionState::Reconnecting,
+                        Some(&rec),
+                        attempt,
+                        wait.as_millis() as u64,
+                    ),
                 );
 
                 let sleep = tokio::time::sleep(wait);
@@ -474,11 +469,13 @@ pub async fn run_upstream_manager(
                                 publish_status(
                                     &status_tx,
                                     &downstream_tx,
-                                    ConnectionState::Pairing,
-                                    paired.as_ref(),
-                                    0,
-                                    0,
                                     &mic_mute,
+                                    StatusUpdate::disconnected(
+                                        ConnectionState::Pairing,
+                                        paired.as_ref(),
+                                        0,
+                                        0,
+                                    ),
                                 );
                                 match execute_pairing(
                                     &identity,
@@ -725,9 +722,12 @@ async fn run_pinned_session(
         CUP_MCP_CAPABILITY.into(),
         CAPABILITY_MIC_STATUS.into(),
     ];
-    if resolve_hardware_aec_for_hello(audio_probe, hardware_aec_mode, audio_probe_timeout).await {
+    let advertised_hardware_aec =
+        resolve_hardware_aec_for_hello(audio_probe, hardware_aec_mode, audio_probe_timeout).await;
+    if advertised_hardware_aec {
         capabilities.push(CAPABILITY_HARDWARE_AEC.into());
     }
+    let advertised_capabilities = capabilities.clone();
 
     let mut hello = BodyLinkMessage::Hello(Hello {
         protocol_major: PROTOCOL_VERSION_MAJOR,
@@ -856,11 +856,15 @@ async fn run_pinned_session(
     publish_status(
         status_tx,
         downstream_tx,
-        ConnectionState::Connected,
-        Some(rec),
-        0,
-        0,
         mic_mute,
+        StatusUpdate {
+            connection: ConnectionState::Connected,
+            paired: Some(rec),
+            attempt: 0,
+            backoff_ms: 0,
+            hardware_aec: advertised_hardware_aec,
+            capabilities: &advertised_capabilities,
+        },
     );
 
     // M38 (`QD-BODYLINK-MUTED`): đăng ký theo dõi nút tắt mic TRƯỚC khi gửi ảnh chụp ban đầu
@@ -1324,24 +1328,52 @@ async fn read_raw_frame<R: AsyncRead + Unpin>(
     }
 }
 
+struct StatusUpdate<'a> {
+    connection: ConnectionState,
+    paired: Option<&'a PairedServerRecord>,
+    attempt: u32,
+    backoff_ms: u64,
+    hardware_aec: bool,
+    capabilities: &'a [String],
+}
+
+impl<'a> StatusUpdate<'a> {
+    /// Trạng thái khi chưa vào phiên `Connected`: luôn fail-closed `hardware_aec = false` và
+    /// danh sách capability rỗng để trang web không tin dữ liệu của phiên đã rớt.
+    fn disconnected(
+        connection: ConnectionState,
+        paired: Option<&'a PairedServerRecord>,
+        attempt: u32,
+        backoff_ms: u64,
+    ) -> Self {
+        Self {
+            connection,
+            paired,
+            attempt,
+            backoff_ms,
+            hardware_aec: false,
+            capabilities: &[],
+        }
+    }
+}
+
 fn publish_status(
     status_tx: &watch::Sender<BridgeControlEvent>,
     downstream_tx: &broadcast::Sender<DownstreamPacket>,
-    connection: ConnectionState,
-    paired: Option<&PairedServerRecord>,
-    attempt: u32,
-    backoff_ms: u64,
     mic_mute: &MicMuteState,
+    update: StatusUpdate<'_>,
 ) {
     let event = BridgeControlEvent::Status {
-        connection,
-        paired: paired.is_some(),
-        server_host: paired.map(|p| p.host.clone()),
-        server_port: paired.map(|p| p.port),
-        server_fp: paired.map(|p| p.server_fp_hex.clone()),
-        attempt,
-        backoff_ms,
+        connection: update.connection,
+        paired: update.paired.is_some(),
+        server_host: update.paired.map(|p| p.host.clone()),
+        server_port: update.paired.map(|p| p.port),
+        server_fp: update.paired.map(|p| p.server_fp_hex.clone()),
+        attempt: update.attempt,
+        backoff_ms: update.backoff_ms,
         mic_muted: mic_mute.is_muted(),
+        hardware_aec: update.hardware_aec,
+        capabilities: update.capabilities.to_vec(),
     };
     let _ = status_tx.send(event.clone());
     let _ = downstream_tx.send(DownstreamPacket::Control(event));

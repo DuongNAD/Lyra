@@ -58,6 +58,13 @@ pub enum BridgeControlEvent {
         backoff_ms: u64,
         #[serde(default)]
         mic_muted: bool,
+        /// Cờ khử vọng phần cứng đang quảng bá trong gói `HELLO` của phiên hiện tại (N42 / K132).
+        /// Luôn `false` (fail-closed) khi chưa kết nối hoặc không đủ cặp XVF3800.
+        #[serde(default)]
+        hardware_aec: bool,
+        /// Danh sách capability Body Link mà cầu nối quảng bá trong gói `HELLO` của phiên hiện tại.
+        #[serde(default)]
+        capabilities: Vec<String>,
     },
     PairingResult {
         ok: bool,
@@ -335,5 +342,41 @@ mod tests {
             "trang web tuyệt đối không được tự phát khung MIC_STATUS giả mạo trạng thái phần cứng"
         );
         assert!(validate_relay_frame(&mic_status_raw, false).is_err());
+    }
+
+    #[test]
+    fn status_event_serializes_hardware_aec_and_deserializes_legacy_json() {
+        let ev = BridgeControlEvent::Status {
+            connection: ConnectionState::Connected,
+            paired: true,
+            server_host: Some("192.168.1.50".into()),
+            server_port: Some(9443),
+            server_fp: Some("aa:bb".into()),
+            attempt: 0,
+            backoff_ms: 0,
+            mic_muted: false,
+            hardware_aec: true,
+            capabilities: vec!["mic_in".into(), "hardware_aec".into()],
+        };
+        let encoded = serde_json::to_string(&ev).expect("serialize status");
+        assert!(encoded.contains(r#""hardware_aec":true"#));
+        assert!(encoded.contains(r#""capabilities":["mic_in","hardware_aec"]"#));
+        let roundtrip: BridgeControlEvent = serde_json::from_str(&encoded).expect("roundtrip");
+        assert_eq!(roundtrip, ev);
+
+        // Tương thích ngược: JSON đời cũ thiếu `hardware_aec` và `capabilities` phải fail-closed về false / []
+        let legacy_json = r#"{"type":"status","connection":"connected","paired":true,"server_host":"127.0.0.1","server_port":9443,"server_fp":"aa","attempt":0,"backoff_ms":0,"mic_muted":false}"#;
+        let parsed: BridgeControlEvent = serde_json::from_str(legacy_json).expect("legacy status");
+        match parsed {
+            BridgeControlEvent::Status {
+                hardware_aec,
+                capabilities,
+                ..
+            } => {
+                assert!(!hardware_aec);
+                assert!(capabilities.is_empty());
+            }
+            other => panic!("kỳ vọng Status, nhận {other:?}"),
+        }
     }
 }

@@ -373,6 +373,8 @@ impl BridgeServer {
                 attempt: 0,
                 backoff_ms: 0,
                 mic_muted: initial_mic_muted,
+                hardware_aec: false,
+                capabilities: Vec::new(),
             },
             None => BridgeControlEvent::Status {
                 connection: ConnectionState::Unpaired,
@@ -383,6 +385,8 @@ impl BridgeServer {
                 attempt: 0,
                 backoff_ms: 0,
                 mic_muted: initial_mic_muted,
+                hardware_aec: false,
+                capabilities: Vec::new(),
             },
         };
 
