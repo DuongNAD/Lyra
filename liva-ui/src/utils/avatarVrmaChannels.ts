@@ -70,6 +70,11 @@ export interface NaturalBlinkController {
   sampleAt: (timeS: number) => number;
   /** Tiến đồng hồ thêm `dtS` giây và trả về trọng số chớp mắt nền `[0, 1]`. */
   advance: (dtS: number) => number;
+  /**
+   * KA5/K241: Xếp thêm 1 nhịp chớp theo ngữ cảnh (cuối lượt nghe / cuối câu nói)
+   * qua cùng đường cong K212 (75/35/130 ms → mở lại hoàn toàn về 0), tránh dồn chớp liên tiếp.
+   */
+  requestContextualBlink: (delayS?: number) => void;
   /** Danh sách mốc bắt đầu các lần chớp đã sinh (phục vụ kiểm thử thống kê). */
   getScheduledTimes: () => readonly number[];
   /** Đặt lại đồng hồ về 0. */
@@ -148,12 +153,31 @@ export function createNaturalBlinkController(
     return clamp01(w);
   };
 
+  const CONTEXTUAL_BLINK_MIN_GAP_S = 0.35;
+
+  const requestContextualBlink = (delayS = 0): void => {
+    const safeDelay = Math.max(0, finiteOr(delayS, 0));
+    const targetTime = elapsedS + safeDelay;
+    ensureHorizon(targetTime);
+    for (let i = 0; i < blinkTimes.length; i += 1) {
+      if (Math.abs(blinkTimes[i] - targetTime) < CONTEXTUAL_BLINK_MIN_GAP_S) {
+        return;
+      }
+      if (blinkTimes[i] > targetTime) {
+        blinkTimes.splice(i, 0, targetTime);
+        return;
+      }
+    }
+    blinkTimes.push(targetTime);
+  };
+
   return {
     sampleAt,
     advance(dtS: number): number {
       elapsedS += Math.max(0, finiteOr(dtS, 0));
       return sampleAt(elapsedS);
     },
+    requestContextualBlink,
     getScheduledTimes() {
       return blinkTimes;
     },

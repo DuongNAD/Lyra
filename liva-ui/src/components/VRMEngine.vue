@@ -94,6 +94,9 @@ const {
   setThinking,
   setListening,
   setSpeaking,
+  notifyUserSpeechPause,
+  notifySpeechSegmentBoundary,
+  notifyTurnYield,
   stepLocomotion,
   locomotionMoveTo,
   locomotionTeleport,
@@ -103,6 +106,7 @@ const {
   onLocomotionSnapshot,
   getLocomotionSnapshot,
   getBlinkTelemetry,
+  getConversationalSnapshot,
   getLoadedClips,
   setDangleState,
   playGesture,
@@ -239,8 +243,12 @@ function stopMouseLookAt() {
  * ramps it in, holds it ~4 s, then fades it out on its own (EmotionLayer).
  * Unknown names are ignored.
  */
-function setExpression(emotion: string) {
-  showExpression(emotion);
+function setExpression(emotion: string, intensity?: number, holdMs?: number) {
+  if (intensity === undefined && holdMs === undefined) {
+    showExpression(emotion);
+  } else {
+    showExpression(emotion, intensity, holdMs);
+  }
 }
 
 // ═══════════════════════════════════════════════════════
@@ -860,6 +868,9 @@ defineExpose({
   setThinking: handleSetThinking,
   setListening: handleSetListening,
   setSpeaking: handleSetSpeaking,
+  notifyUserSpeechPause,
+  notifySpeechSegmentBoundary,
+  notifyTurnYield,
   onBargeIn,
   inspectScreenPoint,
   clearInspection,
@@ -876,6 +887,7 @@ defineExpose({
   setDangleState,
   isLoaded,
   getBlinkTelemetry,
+  getConversationalSnapshot,
   getLoadedClips,
 });
 </script>

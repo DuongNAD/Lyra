@@ -24,13 +24,15 @@ import type { ModelFormat, Use3DModelReturn } from './use3DModel';
 import type { AvatarClipState, GestureName, LocomotionState } from './useAvatarAnimation';
 import type { LocomotionSnapshot, MoveOptions } from './useAvatarLocomotion';
 import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
+import type { ConversationalBehaviorSnapshot } from '../utils/conversationalBehavior';
 import type { FaceExpressions } from './useFaceTracking';
 import { logger } from '../utils/logger';
 import { lerp } from '../utils/avatarMath';
 import type { VisemeCue } from '../utils/speakerFrame';
 import type { AvatarRimState } from './useAvatarRimState';
 import {
-  computeMinFrameIntervalMs,
+  computeTargetFrameIntervalMs,
+  createFramePacer,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
 import type { CupCameraParallaxPayload } from '../cup/cupParallaxWiring';
@@ -96,6 +98,9 @@ export type AvatarWorkerInbound =
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_SPEAKING'; active: boolean }
+  | { type: 'NOTIFY_USER_SPEECH_PAUSE'; pauseDurationMs?: number }
+  | { type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY'; pauseDurationMs?: number }
+  | { type: 'NOTIFY_TURN_YIELD' }
   | { type: 'LOOK_AT'; yaw: number; pitch: number }
   | {
       type: 'LOOK_AT_SCREEN_POINT';
@@ -148,6 +153,7 @@ export type AvatarWorkerOutbound =
       frameTimeMs: number;
       blink?: BlinkTelemetrySnapshot;
       cameraFraming?: CupCameraFramingSnapshot;
+      conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
   | { type: 'ERROR'; message: string; stack?: string };
@@ -689,6 +695,7 @@ export function useAvatarWorkerBridge(
   const activeAnimationClips = new Set<AvatarClipState>();
   let lastWorkerBlinkTelemetry: BlinkTelemetrySnapshot | null = null;
   let lastWorkerCameraFraming: CupCameraFramingSnapshot | null = null;
+  let lastWorkerConversationalSnapshot: ConversationalBehaviorSnapshot | null = null;
   let lastWorkerLocomotion: LocomotionSnapshot | null = null;
   let locomotionSnapshotCb: ((snap: LocomotionSnapshot) => void) | null = null;
 
@@ -808,8 +815,8 @@ export function useAvatarWorkerBridge(
   let audioAnalyserNode: AnalyserNode | null = null;
   let audioFreqData: Uint8Array | null = null;
   let audioRafId: number | null = null;
-  let lastAudioRmsEmitMs = 0;
-  const audioRmsMinIntervalMs = computeMinFrameIntervalMs(options.renderProfile?.maxFps ?? null);
+  const audioRmsPacer = createFramePacer();
+  const audioRmsTargetIntervalMs = computeTargetFrameIntervalMs(options.renderProfile?.maxFps ?? null);
   const smoothedBandRMS = new Float32Array(5);
 
   // Saccades, Rim & Eco State Mirror
@@ -945,6 +952,9 @@ export function useAvatarWorkerBridge(
         if (msg.cameraFraming) {
           lastWorkerCameraFraming = msg.cameraFraming;
         }
+        if (msg.conversational) {
+          lastWorkerConversationalSnapshot = msg.conversational;
+        }
         if (options.onFpsMetrics) {
           options.onFpsMetrics(msg);
         }
@@ -1003,16 +1013,11 @@ export function useAvatarWorkerBridge(
     }
 
     audioRafId = requestAnimationFrame(runAudioAnalysisLoop);
-    if (audioRmsMinIntervalMs > 0) {
+    if (audioRmsTargetIntervalMs > 0) {
       const ts = typeof now === 'number' && Number.isFinite(now) ? now : performance.now();
-      if (
-        lastAudioRmsEmitMs > 0 &&
-        ts >= lastAudioRmsEmitMs &&
-        ts - lastAudioRmsEmitMs < audioRmsMinIntervalMs
-      ) {
+      if (!audioRmsPacer.shouldRun(ts, audioRmsTargetIntervalMs)) {
         return;
       }
-      lastAudioRmsEmitMs = ts;
     }
     (audioAnalyserNode.getByteFrequencyData as (arr: Uint8Array) => void)(audioFreqData);
 
@@ -1338,6 +1343,30 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'SET_SPEAKING', active });
   }
 
+  function notifyUserSpeechPause(pauseDurationMs?: number) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.notifyUserSpeechPause?.(pauseDurationMs));
+      return;
+    }
+    postToWorker({ type: 'NOTIFY_USER_SPEECH_PAUSE', pauseDurationMs });
+  }
+
+  function notifySpeechSegmentBoundary(pauseDurationMs?: number) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.notifySpeechSegmentBoundary?.(pauseDurationMs));
+      return;
+    }
+    postToWorker({ type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY', pauseDurationMs });
+  }
+
+  function notifyTurnYield() {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.notifyTurnYield?.());
+      return;
+    }
+    postToWorker({ type: 'NOTIFY_TURN_YIELD' });
+  }
+
   function lookAtScreenPoint(
     nx: number,
     ny: number,
@@ -1471,6 +1500,7 @@ export function useAvatarWorkerBridge(
     audioFreqData = new Uint8Array(analyser.frequencyBinCount);
     smoothedBandRMS.fill(0);
     if (audioRafId === null) {
+      audioRmsPacer.reset();
       runAudioAnalysisLoop();
     }
   }
@@ -1486,7 +1516,7 @@ export function useAvatarWorkerBridge(
     }
     audioAnalyserNode = null;
     audioFreqData = null;
-    lastAudioRmsEmitMs = 0;
+    audioRmsPacer.reset();
     smoothedBandRMS.fill(0);
     postToWorker({ type: 'STOP_AUDIO_LIP_SYNC' });
   }
@@ -1807,6 +1837,12 @@ export function useAvatarWorkerBridge(
       }
       return lastWorkerBlinkTelemetry;
     },
+    getConversationalSnapshot: () => {
+      if (!isWorkerActive.value && fallbackModel?.getConversationalSnapshot) {
+        return fallbackModel.getConversationalSnapshot();
+      }
+      return lastWorkerConversationalSnapshot;
+    },
     getLoadedClips: () => {
       if (!isWorkerActive.value && fallbackModel?.getLoadedClips) {
         return fallbackModel.getLoadedClips();
@@ -1819,6 +1855,9 @@ export function useAvatarWorkerBridge(
     setThinking,
     setListening,
     setSpeaking,
+    notifyUserSpeechPause,
+    notifySpeechSegmentBoundary,
+    notifyTurnYield,
     lookAtScreenPoint,
     getScreenPosition,
     getScreenBounds,

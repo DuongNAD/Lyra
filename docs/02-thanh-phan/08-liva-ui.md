@@ -201,7 +201,8 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
   - `liva-ui/src/utils/fetch.ts#safeFetch` bọc `fetch` với `AbortController`, hết giờ mặc định 5000 ms, không ném lỗi khi HTTP 4xx/5xx.
   - `liva-ui/src/utils/voiceFrame.ts#serializeVoiceFrame` và `liva-ui/src/utils/speakerFrame.ts#parseSpeakerPayload` mã hoá/giải mã khung nhị phân 9 byte đầu; trong Tauri chỉ còn dùng cho bộ đệm loa dựng lại ở mục 3.3.
   - `liva-ui/src/utils/streamBatcher.ts#StreamBatcher` gom mảnh chữ; `liva-ui/src/utils/richText.ts#renderSafeRichText` dựng HTML an toàn cho bong bóng chat.
-  - `liva-ui/src/utils/avatarControlTags.ts#AVATAR_EMOTIONS` và `liva-ui/src/utils/avatarControlTags.ts#AVATAR_ACTIONS` (6 + 5 thẻ) phải khớp danh sách 11 thẻ ở `liva-native-core/src/tts/avatar_control.rs#AVATAR_CONTROL_TAGS`; không có kiểm tra tự động nào giữa hai bên.
+  - `liva-ui/src/utils/avatarControlTags.ts#AVATAR_EMOTIONS` và `liva-ui/src/utils/avatarControlTags.ts#AVATAR_ACTIONS` (6 + 5 thẻ) phải khớp danh sách 11 thẻ ở `liva-native-core/src/tts/avatar_control.rs#AVATAR_CONTROL_TAGS`; có bảng ca kiểm chung giữa hai bên (`bang_ca_kiem_chung_voi_ban_typescript`).
+  - Điều phối cảm xúc theo nội dung (`KA17`): `liva-ui/src/utils/avatarVietnameseSentiment.ts#classifyVietnameseSentenceEmotion` (lớp dự phòng phân loại câu tiếng Việt 0 mạng, lọc phủ định và câu kỹ thuật, không đè thẻ rõ của LLM), `liva-ui/src/utils/avatarEmotionScheduler.ts#AvatarEmotionScheduler` (chốt chống nháy `MIN_EMOTION_SWITCH_INTERVAL_MS = 1 500 ms` có coalesce và nối 4 clip K219 `laugh`/`sad_comfort`/`surprised_react`/`think_curious`), cùng 3 mức cường độ `mild`/`normal`/`strong` co tỉ lệ theo trần nói `SPEAKING_EMOTION_CAP = 0.45` (`liva-ui/src/utils/avatarEmotionLayer.ts#resolveEmotionIntensity`, `#scaleEmotionForSpeaking`) truyền thẳng qua `useWidgetAvatarControl.ts` và `VRMEngine.vue`.
 
 ## 7. Quy tắc mã và kiểm thử
 
