@@ -43,6 +43,10 @@ import {
   type AvatarLightRig,
   type AvatarLights,
 } from '../utils/avatarLighting';
+import {
+  createDesktopStateLightController,
+  resolveDesktopStateLightingEnabled,
+} from '../utils/avatarStateLighting';
 import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
 import type { FaceExpressions } from '../composables/useFaceTracking';
 import {
@@ -116,6 +120,7 @@ export type AvatarWorkerInbound =
       modelPath?: string;
       timeOrigin?: number;
       renderProfile?: AvatarRenderProfileConfig;
+      desktopStateLighting?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -584,6 +589,9 @@ const emotionLayer = new EmotionLayer();
 const TRIGGER_MOTION_HOLD_S = 0.6;
 // Trạng thái viền sáng (rimListen / rimThink / rimSpeak) dùng lại logic từ useAvatarRimState.
 const rimState = useAvatarRimState();
+// KM3: đèn viền/phụ đổi theo trạng thái cho máy bàn (tắt mặc định, không chạy trên hồ sơ Pi).
+const stateLightController = createDesktopStateLightController({ enabled: false });
+let lastRenderDurationMs = 0;
 
 // Audio & Lip-sync
 let audioClockOffset = 0;
@@ -1161,6 +1169,7 @@ function renderLoop(now: number) {
     !hasIncomingRms &&
     !proceduralLipSyncActive &&
     !rimState.isTransitioning() &&
+    !stateLightController.isTransitioning() &&
     !faceTrackingActive &&
     (!workerLocomotionActive || workerLocomotion.snapshot().state === 'idle') &&
     animation.getState() === 'idle' &&
@@ -1249,6 +1258,13 @@ function renderLoop(now: number) {
     applyVrmaAuxChannels();
     blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
+    stateLightController.update(
+      avatarLights,
+      avatarLightRig,
+      rimState.getState(),
+      delta,
+      lastRenderDurationMs
+    );
 
     // Step 6: VRM secondary animation / spring bone physics (K212 dt thật, không reset khi đổi clip)
     const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
@@ -1282,6 +1298,7 @@ function renderLoop(now: number) {
   }
 
   const frameDuration = performance.now() - frameStart;
+  lastRenderDurationMs = frameDuration;
   telemetryFrames++;
   telemetryFrameTimeSum += frameDuration;
 
@@ -1459,6 +1476,7 @@ function disposeAll() {
   manualContactPreset = 'none';
   animation.setArmRestPose?.(null);
   rimState.reset();
+  stateLightController.reset(avatarLights);
   workerLocomotion.reset();
   locomotionStepper.snapTo(workerLocomotion.snapshot());
   workerLocomotionActive = false;
@@ -1510,8 +1528,15 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
   switch (msg.type) {
     case 'INIT': {
       try {
-        const { canvas, width, height, dpr, modelPath, renderProfile } = msg;
+        const { canvas, width, height, dpr, modelPath, renderProfile, desktopStateLighting } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
+        stateLightController.setEnabled(
+          resolveDesktopStateLightingEnabled({
+            profile: activeRenderProfile.profile,
+            explicit: desktopStateLighting === true,
+          }),
+          avatarLights
+        );
         viewportWidth = width;
         viewportHeight = height;
         devicePixelRatio = dpr;
