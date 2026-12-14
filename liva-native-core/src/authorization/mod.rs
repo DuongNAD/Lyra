@@ -8,6 +8,7 @@
 //! - F21: `principal` (Turn-Level Principal Identification) & `tool_pruning` (Dynamic Tool Pruning)
 //! - F22: `capability` (Attenuation-Only Capabilities, 7 Monotonic Invariants, CVE-2026-32922 fix)
 //! - F25: `kill_switch` (Emergency Kill Switch with Atomic Epoch Escalation)
+//! - K231 (R8-19): `untrusted_gate` (Turn-Level Untrusted Data Policy Downgrade)
 
 pub mod capability;
 pub mod executor_policy;
@@ -16,6 +17,7 @@ pub mod principal;
 pub mod session_mode;
 pub mod taint;
 pub mod tool_pruning;
+pub mod untrusted_gate;
 
 pub use capability::{CapabilityGrant, CapabilityToken, DelegationStep};
 pub use executor_policy::ExecutorPolicy;
@@ -24,6 +26,11 @@ pub use principal::{AuthorityTier, ContactTrustLevel, Principal, PrincipalProven
 pub use session_mode::{RuleOfTwoVertices, SessionMode, SessionModeGovernor};
 pub use taint::{DataOrigin, DeclassificationReceipt, IntegrityLevel, Labeled, TaintFlags};
 pub use tool_pruning::DynamicToolPruner;
+pub use untrusted_gate::{
+    ToolSideEffectClass, TurnUntrustedContext, UntrustedSource, classify_tool_side_effect,
+    detect_untrusted_markers_in_text, effective_policy_for_turn,
+    untrusted_source_for_channel_or_command, untrusted_source_for_tool,
+};
 
 pub use liva_core_types::{CommandPrincipal, SecurityError};
 
