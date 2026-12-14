@@ -121,6 +121,20 @@ import {
   type CupStageMode,
   type CupStageTelemetry,
 } from './cupStageScene';
+import {
+  CupOffAxisParallaxController,
+  DEFAULT_CUP_OFF_AXIS_CONFIG,
+  type CupOffAxisConfig,
+  type CupParallaxFrameOutput,
+  type FaceDetectionFrame,
+} from './cupOffAxisParallax';
+import {
+  buildCameraParallaxPayload,
+  extractParallaxDetectionFromFaceData,
+  gazeRigToLookAtDegrees,
+  resolveCupParallaxEnabled,
+  type CupCameraParallaxPayload,
+} from './cupParallaxWiring';
 import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
 import { resolveLyraClipForEmotion } from '../utils/avatarAnimationRegistry';
 import type { GestureName } from '../composables/useAvatarAnimation';
@@ -147,6 +161,8 @@ interface CupAvatarEngineApi {
   isLoaded?: { value: boolean } | boolean;
   getBlinkTelemetry?: () => BlinkTelemetrySnapshot | null;
   getLoadedClips?: () => string[];
+  updateLookAt?: (yaw: number, pitch: number) => void;
+  setOffAxisParallax?: (payload: CupCameraParallaxPayload | null) => void;
 }
 
 interface CupMockHarnessApi {
@@ -168,6 +184,14 @@ interface CupMockHarnessApi {
   setStageModeOverride: (mode: CupStageMode | null) => void;
   setStageTimeMs: (elapsedMs: number | null) => CupStageDriftSnapshot | null;
   getStageTelemetry: () => CupStageTelemetry | null;
+  getParallaxState: () => {
+    enabled: boolean;
+    output: CupParallaxFrameOutput | null;
+  };
+  setParallaxSyntheticFace: (
+    face: { centerX: number; centerY: number; faceWidth?: number } | null,
+    nowMs?: number,
+  ) => CupParallaxFrameOutput | null;
 }
 
 const props = withDefaults(
@@ -206,9 +230,14 @@ const props = withDefaults(
     fpsWindowSec?: number | null;
     /** Bật/tắt phụ đề tuỳ chọn trên màn Cốc (mặc định `null` → đọc `?subtitles=`/`<meta>`, rơi về `false`, K236). */
     subtitlesEnabled?: boolean | null;
+    /** Cờ bật thị sai lệch trục theo vị trí người xem (KD16 / A8 — mặc định TẮT `false`, chỉ bật qua prop/`?parallax=1`/`<meta>`). */
+    parallaxEnabled?: boolean | null;
+    /** Tuỳ chỉnh cấu hình bộ điều khiển thị sai lệch trục (hiệu chuẩn / kiểm thử). */
+    parallaxConfig?: Partial<CupOffAxisConfig>;
   }>(),
   {
     subtitlesEnabled: null,
+    parallaxEnabled: null,
   },
 );
 
@@ -231,6 +260,21 @@ const subtitlesEnabled = computed(() =>
     prop: typeof props.subtitlesEnabled === 'boolean' ? props.subtitlesEnabled : undefined,
   }),
 );
+const parallaxEnabled = computed(() =>
+  resolveCupParallaxEnabled({
+    prop: typeof props.parallaxEnabled === 'boolean' ? props.parallaxEnabled : undefined,
+  }),
+);
+const resolvedParallaxConfig: CupOffAxisConfig = {
+  ...DEFAULT_CUP_OFF_AXIS_CONFIG,
+  ...(props.parallaxConfig ?? {}),
+  screen: { ...DEFAULT_CUP_OFF_AXIS_CONFIG.screen, ...(props.parallaxConfig?.screen ?? {}) },
+  camera: { ...DEFAULT_CUP_OFF_AXIS_CONFIG.camera, ...(props.parallaxConfig?.camera ?? {}) },
+  micArray: { ...DEFAULT_CUP_OFF_AXIS_CONFIG.micArray, ...(props.parallaxConfig?.micArray ?? {}) },
+};
+let parallaxController: CupOffAxisParallaxController | null = null;
+let parallaxEverActivated = false;
+const parallaxOutput = ref<CupParallaxFrameOutput | null>(null);
 const subtitleText = ref<string | null>(null);
 const fpsHudEnabled = props.fpsHud !== undefined ? props.fpsHud : isCupFpsHudEnabled();
 const resolvedFpsWindowSec =
@@ -591,6 +635,73 @@ watch(
   },
 );
 
+function getOrCreateParallaxController(): CupOffAxisParallaxController {
+  if (!parallaxController) {
+    parallaxController = new CupOffAxisParallaxController(resolvedParallaxConfig);
+  }
+  return parallaxController;
+}
+
+/**
+ * Cập nhật một nhịp thị sai lệch trục (KD16 / A8).
+ * Khi cờ mặc định TẮT (`parallaxEnabled === false`), không gửi lệnh sang Worker (chỉ reset nếu trước đó đã bật).
+ */
+function stepParallaxFrame(options?: {
+  readonly nowMs?: number;
+  readonly detection?: FaceDetectionFrame | null;
+  readonly consentOverride?: boolean;
+}): CupParallaxFrameOutput | null {
+  if (!parallaxEnabled.value) {
+    if (parallaxEverActivated) {
+      parallaxController?.reset();
+      parallaxOutput.value = null;
+      engineRef.value?.setOffAxisParallax?.(null);
+      parallaxEverActivated = false;
+    }
+    return null;
+  }
+
+  const nowMs = options?.nowMs ?? (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const consentGranted =
+    typeof options?.consentOverride === 'boolean'
+      ? options.consentOverride && !isSleeping.value
+      : isPresenceCameraOn.value && !isSleeping.value;
+  const shutterClosed = Boolean(props.shutterClosed);
+  const detection =
+    options?.detection !== undefined
+      ? options.detection
+      : consentGranted && !shutterClosed
+        ? extractParallaxDetectionFromFaceData(
+            unref(faceTracking.faceData),
+            nowMs,
+            resolvedParallaxConfig.camera,
+            resolvedParallaxConfig.averageFaceWidthMm,
+            resolvedParallaxConfig.assumedViewerDistanceMm,
+          )
+        : null;
+
+  const ctrl = getOrCreateParallaxController();
+  const out = ctrl.update({
+    nowMs,
+    privacy: { consentGranted, shutterClosed },
+    detection,
+    lyraSpeaking: isBrainSpeaking.value,
+    parallaxEnabled: true,
+  });
+  parallaxEverActivated = true;
+  parallaxOutput.value = out;
+
+  const payload = buildCameraParallaxPayload(out, resolvedParallaxConfig);
+  engineRef.value?.setOffAxisParallax?.(payload);
+  if (out.cameraIndicatorActive) {
+    const { yawDeg, pitchDeg } = gazeRigToLookAtDegrees(out.gazeRig);
+    engineRef.value?.updateLookAt?.(yawDeg, pitchDeg);
+  } else {
+    engineRef.value?.updateLookAt?.(0, 0);
+  }
+  return out;
+}
+
 let hasQueuedAudio = false;
 const activeExpression = ref<CupExpressionName>('neutral');
 const cameraNotice = ref<CupCameraNoticeState>({
@@ -679,6 +790,27 @@ const isBrainSpeaking = computed(
     !isSleeping.value &&
     uiState.value.connectionState === 'connected' &&
     brainState.value === 'speaking',
+);
+
+watch(
+  () => {
+    const data = unref(faceTracking.faceData);
+    return [
+      parallaxEnabled.value,
+      isPresenceCameraOn.value,
+      isSleeping.value,
+      Boolean(props.shutterClosed),
+      isBrainSpeaking.value,
+      Boolean(data?.isDetected),
+      data?.faceBox?.centerX ?? -1,
+      data?.faceBox?.centerY ?? -1,
+      data?.faceBox?.faceWidth ?? -1,
+    ] as const;
+  },
+  ([enabled]) => {
+    if (!enabled && !parallaxEverActivated) return;
+    stepParallaxFrame();
+  },
 );
 const micMutedLabel = computed(() => t('cup_mic_muted_label'));
 const micMutedDetail = computed(() => {
@@ -1112,6 +1244,45 @@ onMounted(() => {
             },
             setStageTimeMs: (elapsedMs) => stageBackdropRef.value?.setVirtualTimeMs(elapsedMs) ?? null,
             getStageTelemetry: () => stageBackdropRef.value?.getTelemetry() ?? null,
+            getParallaxState: () => ({
+              enabled: parallaxEnabled.value,
+              output: parallaxOutput.value,
+            }),
+            setParallaxSyntheticFace: (face, nowMs) => {
+              if (!parallaxEnabled.value) return null;
+              const ts = nowMs ?? (typeof performance !== 'undefined' ? performance.now() : Date.now());
+              const detection: FaceDetectionFrame = face
+                ? extractParallaxDetectionFromFaceData(
+                    {
+                      isDetected: true,
+                      head: { yaw: 0, pitch: 0, roll: 0 },
+                      expressions: {
+                        happy: 0,
+                        sad: 0,
+                        surprised: 0,
+                        angry: 0,
+                        blink: 0,
+                        blinkLeft: 0,
+                        blinkRight: 0,
+                        mouthOpen: 0,
+                        browUpLeft: 0,
+                        browUpRight: 0,
+                      },
+                      confidence: 0.99,
+                      faceBox: {
+                        centerX: face.centerX,
+                        centerY: face.centerY,
+                        faceWidth: face.faceWidth ?? 0.22,
+                      },
+                    },
+                    ts,
+                    resolvedParallaxConfig.camera,
+                    resolvedParallaxConfig.averageFaceWidthMm,
+                    resolvedParallaxConfig.assumedViewerDistanceMm,
+                  )
+                : { timestampMs: ts, faces: [] };
+              return stepParallaxFrame({ nowMs: ts, detection, consentOverride: face !== null });
+            },
           };
           (window as unknown as { __LIVA_CUP_MOCK__?: CupMockHarnessApi }).__LIVA_CUP_MOCK__ =
             mockApi;
@@ -1160,6 +1331,11 @@ onUnmounted(() => {
   presenceTracker.dispose();
   screenDimmer.dispose();
   amoledGuard.dispose();
+  if (parallaxEverActivated) {
+    parallaxController?.reset();
+    parallaxOutput.value = null;
+    parallaxEverActivated = false;
+  }
   if (renderProfileConfig.profile === 'pi' && typeof document !== 'undefined') {
     if (prevHtmlBg !== null) {
       document.documentElement.style.backgroundColor = prevHtmlBg;
@@ -1219,6 +1395,9 @@ defineExpose({
   showTouchControls,
   subtitlesEnabled,
   subtitleText,
+  parallaxEnabled,
+  parallaxOutput,
+  stepParallaxFrame,
   fpsHudEnabled,
   fpsSnapshot,
   fpsWindowSnapshot,
@@ -1262,6 +1441,8 @@ defineExpose({
       :data-amoled-static-faded="String(amoledSnapshot.staticElementsFaded)"
       :data-stage-mode="stageMode"
       :data-stage-drift="`${stageDrift.driftX},${stageDrift.driftY}`"
+      :data-parallax-enabled="String(parallaxEnabled)"
+      :data-parallax-suppression="parallaxOutput?.parallaxSuppressionReason ?? 'disabled_by_user'"
       @pointerdown="handleFramePointerDown"
       @pointerup="handleFramePointerUp"
       @pointercancel="handleFramePointerCancel"

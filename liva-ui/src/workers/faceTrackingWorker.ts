@@ -10,6 +10,7 @@ import {
   type FaceLandmarkerResult,
 } from "@mediapipe/tasks-vision";
 import {
+  estimateFaceBox,
   estimateHeadPose,
   extractExpressions,
   defaultFaceData,
@@ -84,6 +85,7 @@ workerScope.onmessage = async (e: MessageEvent<WorkerInMessage>) => {
       if (result.faceLandmarks && result.faceLandmarks.length > 0) {
         const landmarks = result.faceLandmarks[0];
         const head = estimateHeadPose(landmarks);
+        const faceBox = estimateFaceBox(landmarks);
         const expressions =
           result.faceBlendshapes && result.faceBlendshapes.length > 0
             ? extractExpressions(result.faceBlendshapes[0].categories)
@@ -96,6 +98,7 @@ workerScope.onmessage = async (e: MessageEvent<WorkerInMessage>) => {
             head,
             expressions,
             confidence: 0.95,
+            ...(faceBox ? { faceBox } : {}),
           },
         });
       } else {
