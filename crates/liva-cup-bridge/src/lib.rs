@@ -75,8 +75,11 @@ pub use crate::store::{
 use crate::upstream::{DownstreamPacket, UpstreamConfig, run_upstream_manager};
 pub use crate::upstream::{MIN_BACKOFF_FLOOR, compute_backoff_with_jitter};
 pub use crate::wled::{
-    DEFAULT_WLED_MAX_BRIGHTNESS, DEFAULT_WLED_TIMEOUT, WLED_ALLOWED_PATHS, WLED_ALLOWED_PRESETS,
-    WLED_MIC_MUTED_PRESET, WledConfig, build_mic_muted_wled_payload,
+    DEFAULT_WLED_MAX_BRIGHTNESS, DEFAULT_WLED_TIMEOUT, SCREEN_ACTIVE_LED_BRIGHTNESS_MAX,
+    SCREEN_ACTIVE_LED_BRIGHTNESS_MIN, StatusColorPalette, StatusColorSpec, WLED_ALLOWED_PATHS,
+    WLED_ALLOWED_PRESETS, WLED_MIC_MUTED_PRESET, WledConfig, brain_state_to_wled_preset,
+    build_mic_muted_wled_payload, build_preset_wled_payload, status_color_palette,
+    status_color_spec,
 };
 
 /// Trả `true` cho mọi target thuộc `tungstenite`, `tokio_tungstenite` hoặc `hyper`.

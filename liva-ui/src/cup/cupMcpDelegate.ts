@@ -14,6 +14,7 @@
  *     dưới 256 KiB), và luôn tắt cảnh báo trong khối `finally`.
  */
 
+import { CUP_STATUS_PRESETS } from 'liva-common';
 import type {
   CupControlMcpUiRequestInbound,
   CupControlMcpUiResponseOutbound,
@@ -144,7 +145,7 @@ export function buildCupMcpToolManifest(options?: {
           on: { type: 'boolean' },
           preset: {
             type: 'string',
-            enum: ['idle', 'listening', 'thinking', 'speaking', 'sleep', 'alert', 'muted', 'off'],
+            enum: [...CUP_STATUS_PRESETS],
           },
           color: {
             type: 'array',

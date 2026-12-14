@@ -7,7 +7,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./config": "./src/types/config.ts",
-    "./websocket": "./src/types/websocket.ts"
+    "./websocket": "./src/types/websocket.ts",
+    "./status-colors": "./src/statusColors.ts",
+    "./status-colors.json": "./status-colors.json"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
