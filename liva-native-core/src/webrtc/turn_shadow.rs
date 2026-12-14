@@ -2,10 +2,12 @@
 //! classifier.
 //! Evaluates end-of-turn probability for `VoiceCoordinator::ingest_mic_chunk`
 //! (via `VoiceSessionAudio::evaluate_turn`). Only the `ImmediateCutoff` branch
-//! (p > 0.92) ends the turn early; `HesitationWait` and `Incomplete` are logged
-//! and emitted as `voice:turn_arbitration` events, but the turn still ends when
-//! the VAD counts enough silence frames (default 14 = 448 ms). The model can
-//! shorten a turn, never extend it.
+//! (`p > immediate_cutoff_threshold()`, default `0.92`, configurable via
+//! `LIVA_TURN_CUTOFF_THRESHOLD`) ends the turn early; `HesitationWait` and
+//! `Incomplete` are logged and emitted as `voice:turn_arbitration` events,
+//! while the turn still ends when the VAD counts enough silence frames
+//! (default 14 = 448 ms). The model can shorten a turn, never extend it
+//! unless `LIVA_TURN_EXTEND_ENABLED` is enabled.
 //!
 //! Model: `models/smart_turn_v3.2_cpu.onnx`. There are no feature-extraction
 //! ops in the ONNX graph itself (verified by inspecting the graph directly)
@@ -27,7 +29,7 @@
 //! Input tensor `input_features` [1, 80, 800] f32; output `logits` [1, 1] is
 //! already sigmoid-applied (despite the name) — >0.5 means turn complete.
 use crate::stt::dsp::compute_mel_filterbank;
-pub use liva_core_types::{AdaptiveTurnDecision, TurnVerdict};
+pub use liva_core_types::{AdaptiveTurnDecision, DEFAULT_IMMEDIATE_CUTOFF_THRESHOLD, TurnVerdict};
 use ort::{session::Session, value::Value};
 use rustfft::{Fft, FftPlanner, num_complex::Complex};
 use std::path::Path;
@@ -128,10 +130,27 @@ impl SmartTurnClassifier {
         })
     }
 
-    /// Evaluate audio samples and return an AdaptiveTurnDecision for the Two-Stage Gate.
-    pub fn evaluate_turn(&self, samples: &[f32]) -> Result<AdaptiveTurnDecision, String> {
+    /// Áp ngưỡng cắt sớm lên kết quả dự đoán Smart Turn.
+    #[inline]
+    pub fn decision_for_verdict(verdict: TurnVerdict, cutoff: f32) -> AdaptiveTurnDecision {
+        AdaptiveTurnDecision::from_probability_with_threshold(verdict.probability, cutoff)
+    }
+
+    /// Evaluate audio samples with an explicit `ImmediateCutoff` threshold.
+    pub fn evaluate_turn_with_threshold(
+        &self,
+        samples: &[f32],
+        cutoff: f32,
+    ) -> Result<AdaptiveTurnDecision, String> {
         let verdict = self.predict(samples)?;
-        Ok(AdaptiveTurnDecision::from_probability(verdict.probability))
+        Ok(Self::decision_for_verdict(verdict, cutoff))
+    }
+
+    /// Evaluate audio samples and return an AdaptiveTurnDecision for the Two-Stage Gate
+    /// using `LIVA_TURN_CUTOFF_THRESHOLD` (default `0.92`).
+    pub fn evaluate_turn(&self, samples: &[f32]) -> Result<AdaptiveTurnDecision, String> {
+        let cutoff = crate::webrtc::turn_taking::immediate_cutoff_threshold();
+        self.evaluate_turn_with_threshold(samples, cutoff)
     }
 
     fn log_mel_features(&self, samples: &[f32]) -> Vec<f32> {
@@ -260,6 +279,35 @@ mod tests {
             AdaptiveTurnDecision::Incomplete { probability: 0.30 }
         );
         assert!(!d_incomp.is_immediate());
+    }
+
+    #[test]
+    fn test_decision_for_verdict_respects_custom_cutoff_and_bounds() {
+        let cutoff = crate::webrtc::turn_taking::parse_immediate_cutoff_threshold(Some("0.85"));
+        let v_hi = TurnVerdict {
+            probability: 0.86,
+            complete: true,
+        };
+        let v_lo = TurnVerdict {
+            probability: 0.84,
+            complete: true,
+        };
+        assert_eq!(
+            SmartTurnClassifier::decision_for_verdict(v_hi, cutoff),
+            AdaptiveTurnDecision::ImmediateCutoff { probability: 0.86 }
+        );
+        assert_eq!(
+            SmartTurnClassifier::decision_for_verdict(v_lo, cutoff),
+            AdaptiveTurnDecision::HesitationWait { probability: 0.84 }
+        );
+
+        // Ngưỡng không hợp lệ quay về 0.92 -> p=0.86 không được cắt sớm
+        for bad in [f32::NAN, 0.50, 0.30, 1.00, 1.50] {
+            assert_eq!(
+                SmartTurnClassifier::decision_for_verdict(v_hi, bad),
+                AdaptiveTurnDecision::HesitationWait { probability: 0.86 }
+            );
+        }
     }
 
     #[test]

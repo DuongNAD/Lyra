@@ -417,6 +417,7 @@ const engineRef = ref<AvatarEngineApi | null>(null);
 const {
   avatarControlStream,
   restoreWanderWhenIdle,
+  applyAvatarEmotion,
   executeAvatarAction,
   executeRegisteredAvatarAnimation,
 } = useWidgetAvatarControl({
@@ -457,7 +458,7 @@ const streamBatcher = new StreamBatcher<Message>({
     chunk = parsed.text;
     for (const control of parsed.controls) {
       if (control.type === 'emotion') {
-        engineRef.value?.setExpression?.(control.value);
+        applyAvatarEmotion(control.value);
       } else if (control.type === 'action') {
         executeAvatarAction(control.value);
       } else {

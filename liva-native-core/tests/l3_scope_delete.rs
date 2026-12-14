@@ -196,18 +196,28 @@ async fn k51_delete_conversation_dry_run_execute_preserves_other_conv_and_shared
             )
             .unwrap();
         assert!(kept_edges >= 2);
+        let dalat_id = db::l3_crypto::l3_node_id(&crypto, "Đà Lạt");
         let dalat_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM l3_nodes WHERE id = ?1",
+                [&dalat_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dalat_exists, 1, "nút dùng chung phải được giữ lại");
+        let dalat_plain: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM l3_nodes WHERE id = 'Đà Lạt'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(dalat_exists, 1, "nút dùng chung phải được giữ lại");
+        assert_eq!(dalat_plain, 0, "không được lưu id plaintext trên đĩa");
+        let canary_id = db::l3_crypto::l3_node_id(&crypto, canary_org);
         let canary_exists: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM l3_nodes WHERE id = ?1",
-                [canary_org],
+                [&canary_id],
                 |r| r.get(0),
             )
             .unwrap();

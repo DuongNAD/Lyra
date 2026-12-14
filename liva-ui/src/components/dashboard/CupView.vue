@@ -6,14 +6,16 @@
  * `cup:pair_cancel`, `cup:unpair`). Mã ghép đôi 6 số và URI QR chỉ hiển thị trong
  * phiên bộ nhớ hiện tại và không bao giờ được ghi vào log, console hay localStorage.
  */
-import { computed, onActivated, onMounted, ref } from 'vue';
+import { computed, onActivated, onMounted, ref, watch } from 'vue';
 import { useI18n } from '../../composables/useI18n';
 import { renderQrSvg, type QrSvgRender } from '../../utils/qrSvg';
 import {
+  deriveCupMemoryPreset,
   deriveCupMicStatus,
   formatCountdown,
   shortFingerprint,
   useCup,
+  type CupMemoryModePreset,
   type CupMicStatusKind,
   type PairedDeviceSummary,
 } from './cup/useCup';
@@ -26,20 +28,34 @@ const {
   error,
   actionError,
   busyAction,
+  resetNotice,
   ticket,
   remainingSecs,
+  memoryMode,
+  memoryModeLoading,
+  memoryModeError,
+  memoryModeRemainingSecs,
   loadStatus,
+  loadMemoryMode,
+  setMemoryMode,
   subscribeStatusEvents,
   startPairing,
   cancelPairing,
   unpairDevice,
   unpairAll,
+  resetTrustStore,
+  clearResetNotice,
 } = useCup();
 
 const pairingHost = ref('');
 const confirmUnpairAll = ref(false);
+const confirmResetTrustStore = ref(false);
 const showOnboarding = ref(false);
 const onboardingDismissed = ref(false);
+
+const isTrustStoreCorrupt = computed(
+  () => Boolean(status.value && !status.value.running && status.value.startupErrorKind === 'trust_store_corrupt'),
+);
 
 const isOnboardingVisible = computed(
   () =>
@@ -126,6 +142,31 @@ const qrRender = computed<QrSvgRender | null>(() => {
 
 const countdownText = computed(() => formatCountdown(remainingSecs.value));
 
+const activeMemoryPreset = computed<CupMemoryModePreset>(() =>
+  deriveCupMemoryPreset(memoryMode.value),
+);
+
+const memoryModeCountdownText = computed(() =>
+  memoryModeRemainingSecs.value !== null ? formatCountdown(memoryModeRemainingSecs.value) : '',
+);
+
+const isMemoryModeDisabled = computed(
+  () =>
+    Boolean(memoryMode.value.envLocked) ||
+    memoryModeLoading.value ||
+    busyAction.value === 'memory_mode',
+);
+
+const onSelectMemoryMode = async (preset: CupMemoryModePreset) => {
+  if (isMemoryModeDisabled.value) return;
+  await setMemoryMode(preset);
+};
+
+const onRefreshAll = () => {
+  void loadStatus();
+  void loadMemoryMode();
+};
+
 const pairedDevices = computed<PairedDeviceSummary[]>(() => status.value?.pairedDevices ?? []);
 
 const formatPairedAt = (ms: number): string => {
@@ -160,16 +201,44 @@ const onConfirmUnpairAll = async () => {
   if (ok) confirmUnpairAll.value = false;
 };
 
+const onRequestResetTrustStore = () => {
+  confirmUnpairAll.value = false;
+  confirmResetTrustStore.value = true;
+};
+
+const onCancelResetTrustStore = () => {
+  confirmResetTrustStore.value = false;
+};
+
+const onConfirmResetTrustStore = async () => {
+  const res = await resetTrustStore();
+  if (res) {
+    confirmResetTrustStore.value = false;
+  }
+};
+
 onMounted(() => {
   // Đăng ký lắng nghe sự kiện `cup:status` trước khi hỏi `cup:status` RPC để không bỏ lỡ chuyển đổi micMuted.
   void subscribeStatusEvents().finally(() => {
     void loadStatus();
+    void loadMemoryMode();
   });
 });
 
 onActivated(() => {
   void loadStatus();
+  void loadMemoryMode();
 });
+
+// Khi Cốc ngắt kết nối, đồng bộ lại chế độ bộ nhớ từ lõi (chế độ "tới khi ngắt kết nối" sẽ tự về Khách).
+watch(
+  () => status.value?.connected,
+  (connected, prevConnected) => {
+    if (prevConnected === true && connected === false) {
+      void loadMemoryMode();
+    }
+  },
+);
 </script>
 
 <template>
@@ -193,7 +262,7 @@ onActivated(() => {
           class="btn btn-secondary btn-sm"
           data-test="cup-refresh"
           :disabled="loading"
-          @click="loadStatus"
+          @click="onRefreshAll"
         >
           {{ t('cup_refresh') }}
         </button>
@@ -241,12 +310,87 @@ onActivated(() => {
         </div>
 
         <div
-          v-if="status.startupError"
+          v-if="isTrustStoreCorrupt"
+          class="cup-alert cup-alert-error cup-trust-corrupt-box"
+          data-test="cup-trust-corrupt-alert"
+          role="alert"
+        >
+          <div class="cup-trust-corrupt-body">
+            <strong>{{ t('cup_trust_corrupt_title') }}</strong>
+            <p class="cup-trust-corrupt-desc">{{ t('cup_trust_corrupt_desc') }}</p>
+            <p v-if="status.startupError" class="cup-trust-corrupt-detail" data-test="cup-startup-error">
+              {{ status.startupError }}
+            </p>
+            <div v-if="!confirmResetTrustStore" class="cup-trust-corrupt-actions">
+              <button
+                type="button"
+                class="btn btn-danger btn-sm"
+                data-test="cup-reset-trust-store"
+                :disabled="Boolean(busyAction)"
+                @click="onRequestResetTrustStore"
+              >
+                {{ t('cup_reset_trust_btn') }}
+              </button>
+            </div>
+            <div v-else class="cup-confirm-bar" data-test="cup-reset-trust-confirm">
+              <span>{{ t('cup_reset_trust_confirm_prompt') }}</span>
+              <button
+                type="button"
+                class="btn btn-danger btn-sm"
+                data-test="cup-reset-trust-confirm-yes"
+                :disabled="busyAction === 'reset_trust_store'"
+                @click="onConfirmResetTrustStore"
+              >
+                {{
+                  busyAction === 'reset_trust_store'
+                    ? t('cup_reset_trust_busy')
+                    : t('cup_reset_trust_confirm_yes')
+                }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                data-test="cup-reset-trust-confirm-no"
+                :disabled="busyAction === 'reset_trust_store'"
+                @click="onCancelResetTrustStore"
+              >
+                {{ t('cup_confirm_no') }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else-if="status.startupError"
           class="cup-alert cup-alert-error"
           data-test="cup-startup-error"
           role="alert"
         >
           <span>{{ status.startupError }}</span>
+        </div>
+
+        <div
+          v-if="resetNotice && status.running"
+          class="cup-alert cup-alert-success"
+          data-test="cup-reset-success-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span>
+            {{
+              resetNotice.backupFileName
+                ? t('cup_reset_trust_success_with_backup', { file: resetNotice.backupFileName })
+                : t('cup_reset_trust_success')
+            }}
+          </span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-test="cup-reset-success-dismiss"
+            @click="clearResetNotice"
+          >
+            {{ t('cup_confirm_no') }}
+          </button>
         </div>
 
         <!-- Biểu ngữ nổi bật khi Cốc đang tắt mic bằng nút trên đế (D48 / QD-BODYLINK-MUTED; tuyệt đối không có nút bật mic từ xa) -->
@@ -305,6 +449,119 @@ onActivated(() => {
             <dd>{{ status.lastPresence.state }} ({{ status.lastPresence.source }})</dd>
           </div>
         </dl>
+      </section>
+
+      <!-- 1b. Khối chế độ bộ nhớ Cốc Lyra (K181 / QD-COC-KHACH-1312: mặc định Khách, fail-closed) -->
+      <section class="card cup-card" data-test="cup-memory-mode-card">
+        <div class="card-head">
+          <h2 class="section-subtitle">{{ t('cup_memory_mode_heading') }}</h2>
+          <span
+            :class="[
+              'cup-badge',
+              memoryMode.mode === 'owner' ? 'badge-memory-owner' : 'badge-memory-guest',
+            ]"
+            data-test="cup-memory-mode-badge"
+            :data-memory-mode="memoryMode.mode"
+          >
+            {{
+              memoryMode.mode === 'owner'
+                ? t('cup_memory_mode_badge_owner')
+                : t('cup_memory_mode_badge_guest')
+            }}
+          </span>
+        </div>
+
+        <p class="cup-hint" data-test="cup-memory-mode-privacy-note">
+          {{ t('cup_memory_mode_privacy_note') }}
+        </p>
+
+        <div
+          v-if="memoryModeError"
+          class="cup-alert cup-alert-error"
+          data-test="cup-memory-mode-error"
+          role="alert"
+        >
+          <span>{{ t('cup_memory_mode_error', { error: memoryModeError }) }}</span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-test="cup-memory-mode-retry"
+            :disabled="memoryModeLoading || busyAction === 'memory_mode'"
+            @click="loadMemoryMode"
+          >
+            {{ t('cup_memory_mode_retry') }}
+          </button>
+        </div>
+
+        <p
+          v-if="memoryMode.envLocked"
+          class="cup-hint cup-memory-env-note"
+          data-test="cup-memory-mode-env-locked"
+        >
+          {{ t('cup_memory_mode_env_locked') }}
+        </p>
+
+        <div
+          class="cup-memory-options"
+          role="radiogroup"
+          :aria-label="t('cup_memory_mode_group_aria')"
+          data-test="cup-memory-mode-options"
+        >
+          <button
+            type="button"
+            role="radio"
+            :aria-checked="activeMemoryPreset === 'guest'"
+            :class="['cup-memory-opt', { 'is-active': activeMemoryPreset === 'guest' }]"
+            data-test="cup-memory-mode-guest"
+            :disabled="isMemoryModeDisabled"
+            @click="onSelectMemoryMode('guest')"
+          >
+            <span class="cup-memory-opt-title">{{ t('cup_memory_mode_opt_guest') }}</span>
+            <span class="cup-memory-opt-desc">{{ t('cup_memory_mode_opt_guest_desc') }}</span>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            :aria-checked="activeMemoryPreset === 'owner_30m'"
+            :class="['cup-memory-opt', { 'is-active': activeMemoryPreset === 'owner_30m' }]"
+            data-test="cup-memory-mode-owner-30m"
+            :disabled="isMemoryModeDisabled"
+            @click="onSelectMemoryMode('owner_30m')"
+          >
+            <span class="cup-memory-opt-title">{{ t('cup_memory_mode_opt_owner_30m') }}</span>
+            <span class="cup-memory-opt-desc">{{ t('cup_memory_mode_opt_owner_30m_desc') }}</span>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            :aria-checked="activeMemoryPreset === 'owner_session'"
+            :class="['cup-memory-opt', { 'is-active': activeMemoryPreset === 'owner_session' }]"
+            data-test="cup-memory-mode-owner-session"
+            :disabled="isMemoryModeDisabled"
+            @click="onSelectMemoryMode('owner_session')"
+          >
+            <span class="cup-memory-opt-title">{{ t('cup_memory_mode_opt_owner_session') }}</span>
+            <span class="cup-memory-opt-desc">{{ t('cup_memory_mode_opt_owner_session_desc') }}</span>
+          </button>
+        </div>
+
+        <div
+          v-if="busyAction === 'memory_mode'"
+          class="cup-hint"
+          data-test="cup-memory-mode-saving"
+        >
+          {{ t('cup_memory_mode_saving') }}
+        </div>
+
+        <div
+          v-if="memoryMode.mode === 'owner' && memoryModeRemainingSecs !== null"
+          class="cup-countdown"
+          data-test="cup-memory-mode-ttl"
+        >
+          {{ t('cup_memory_mode_ttl_remaining', { time: memoryModeCountdownText }) }}
+        </div>
       </section>
 
       <!-- 2. Khối ghép đôi (mã 6 chữ số + QR SVG + đếm ngược TTL 120s) -->
@@ -549,6 +806,36 @@ onActivated(() => {
   border: 1px solid rgba(239, 68, 68, 0.4);
   color: #fca5a5;
 }
+.cup-alert-success {
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  color: #86efac;
+}
+.cup-trust-corrupt-box {
+  align-items: flex-start;
+}
+.cup-trust-corrupt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.cup-trust-corrupt-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cup-trust-corrupt-detail {
+  margin: 0;
+  font-size: 11px;
+  opacity: 0.85;
+  word-break: break-word;
+}
+.cup-trust-corrupt-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .cup-alert-mic-muted {
   background: rgba(239, 68, 68, 0.14);
   border: 1px solid rgba(248, 113, 113, 0.5);
@@ -583,6 +870,56 @@ onActivated(() => {
 .badge-mic-unknown {
   background: rgba(148, 163, 184, 0.18);
   color: var(--text-secondary);
+}
+.badge-memory-guest {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+.badge-memory-owner {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+.cup-memory-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.cup-memory-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.cup-memory-opt:hover:not(:disabled) {
+  border-color: var(--accent-primary, #818cf8);
+}
+.cup-memory-opt.is-active {
+  border-color: var(--accent-primary, #818cf8);
+  background: rgba(99, 102, 241, 0.14);
+}
+.cup-memory-opt:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.cup-memory-opt-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.cup-memory-opt-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.cup-memory-env-note {
+  color: #fbbf24;
 }
 .cup-hint {
   font-size: 12px;

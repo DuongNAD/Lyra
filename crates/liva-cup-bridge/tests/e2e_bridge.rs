@@ -863,6 +863,7 @@ async fn e2e_revoked_token_before_hello_ack_unpairs_cleanly() {
     store
         .save_paired_server(&liva_cup_bridge::PairedServerRecord {
             host: "127.0.0.1".to_string(),
+            pinned_host: "127.0.0.1".to_string(),
             port: sim.local_addr().port(),
             server_fp: sim_id.fingerprint(),
             server_fp_hex: sim_id.fingerprint_hex(),
