@@ -14,6 +14,7 @@ pub mod local_ws;
 pub mod mcp;
 pub mod mute;
 pub mod offline_command;
+pub mod pairing_clap;
 pub mod protocol;
 pub mod static_files;
 pub mod store;
@@ -63,10 +64,20 @@ pub use crate::mute::{
     MicMuteState, MockMuteButtonHandle, MockMuteButtonReader, MuteButtonReader, MuteDebouncer,
     MuteSnapshot, open_platform_mute_button, should_block_relay_frame,
 };
+pub use crate::pairing_clap::{
+    CLAP_BANDPASS_HIGH_HZ, CLAP_BANDPASS_LOW_HZ, CLAP_COOLDOWN_MS, CLAP_LOW_BAND_CUTOFF_HZ,
+    CLAP_MAX_ATTACK_MS, CLAP_MAX_DECAY_MS, CLAP_MAX_GAP_MS, CLAP_MIN_GAP_MS, CLAP_MIN_QUIET_GAP_MS,
+    CLAP_PEAK_MIN_DBFS, CLAP_SNR_MIN_DB, DoubleClapDetector, MAX_PAIR_CAMERA_TTL_MS,
+    PAIR_CAMERA_TTL_MS, PAIR_CLAP_FRAME_MS, PAIR_CLAP_FRAME_SAMPLES, PAIR_CLAP_SAMPLE_RATE_HZ,
+    PAIR_CLAP_WINDOW_MS, PairingCameraGate, PairingClapConfig, PairingGateContext,
+    PairingGateState,
+};
+use crate::pairing_clap::{PairingCameraHandle, spawn_pairing_camera_controller};
 pub use crate::protocol::{
     BridgeControlEvent, ClientControlCommand, ConnectionState, DEFAULT_MAX_LOCAL_CLIENTS,
-    MAX_CONTROL_TEXT_BYTES, MAX_STATIC_FILE_BYTES, MAX_WS_BINARY_FRAME_BYTES, WS_PATH,
-    WS_SUBPROTOCOL, WS_TOKEN_PREFIX, validate_relay_frame,
+    MAX_CONTROL_TEXT_BYTES, MAX_STATIC_FILE_BYTES, MAX_WS_BINARY_FRAME_BYTES,
+    PairingCameraCloseReason, PairingCameraSource, WS_PATH, WS_SUBPROTOCOL, WS_TOKEN_PREFIX,
+    validate_relay_frame,
 };
 use crate::static_files::StaticWebDir;
 pub use crate::store::{
@@ -194,6 +205,8 @@ pub struct BridgeConfig {
     pub audio_probe_timeout: Duration,
     /// Cấu hình tự tìm lại máy chủ LIVA trong mạng LAN riêng khi địa chỉ cũ không nối được (K195).
     pub discovery: DiscoveryConfig,
+    /// Cấu hình cổng camera ghép đôi bằng từ đánh thức + vỗ tay 2 lần cục bộ (`QD-K251-CAM-1412`).
+    pub pairing_camera: PairingClapConfig,
 }
 
 impl Default for BridgeConfig {
@@ -214,6 +227,7 @@ impl Default for BridgeConfig {
             hardware_aec: HardwareAecMode::Auto,
             audio_probe_timeout: DEFAULT_AUDIO_PROBE_TIMEOUT,
             discovery: DiscoveryConfig::default(),
+            pairing_camera: PairingClapConfig::default(),
         }
     }
 }
@@ -224,6 +238,7 @@ pub struct BridgeHandle {
     identity: SelfSignedIdentity,
     session_token: Zeroizing<String>,
     mic_mute: std::sync::Arc<MicMuteState>,
+    pairing_gate: PairingCameraHandle,
     shutdown_tx: watch::Sender<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -249,6 +264,16 @@ impl BridgeHandle {
     /// Trạng thái tắt mic hiện hành tại cầu nối (`true` = đang chặn mọi khung `MIC_IN`).
     pub fn is_mic_muted(&self) -> bool {
         self.mic_mute.is_muted()
+    }
+
+    /// Báo nguồn từ đánh thức cục bộ phía cầu nối để mở cửa sổ chờ vỗ tay `5 s` lúc `unpaired` (`QD-K251-CAM-1412`).
+    pub fn notify_pairing_wake(&self) {
+        self.pairing_gate.try_wake_detected();
+    }
+
+    /// Kích hoạt nguồn mở rộng nút vòng tay Lyra (`source: "wrist_button"`, `QD-K251-CAM-1412`).
+    pub fn trigger_pairing_wrist_button(&self) {
+        self.pairing_gate.try_wrist_button();
     }
 
     /// Gửi tín hiệu tắt sạch cho cả máy chủ cục bộ và trình quản lý chiều ra LIVA.
@@ -409,6 +434,14 @@ impl BridgeServer {
         );
         let mute_wled = mcp_server.wled_client();
 
+        let (pairing_gate, pairing_task) = spawn_pairing_camera_controller(
+            cfg.pairing_camera,
+            status_rx.clone(),
+            std::sync::Arc::clone(&mic_mute),
+            downstream_tx.clone(),
+            shutdown_rx.clone(),
+        );
+
         let (bound_addr, listener, local_state) = local_ws::bind_and_prepare(
             cfg.ws_bind,
             session_token.clone(),
@@ -419,6 +452,7 @@ impl BridgeServer {
             downstream_tx.clone(),
             ui_broker,
             std::sync::Arc::clone(&mic_mute),
+            pairing_gate.clone(),
         )
         .await?;
 
@@ -481,8 +515,9 @@ impl BridgeServer {
             identity,
             session_token,
             mic_mute,
+            pairing_gate,
             shutdown_tx,
-            tasks: vec![upstream_task, mute_task, local_task],
+            tasks: vec![upstream_task, mute_task, pairing_task, local_task],
         })
     }
 }

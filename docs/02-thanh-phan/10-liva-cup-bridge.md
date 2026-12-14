@@ -15,6 +15,7 @@ covers:
   - crates/liva-cup-bridge/src/mcp.rs
   - crates/liva-cup-bridge/src/mute.rs
   - crates/liva-cup-bridge/src/offline_command.rs
+  - crates/liva-cup-bridge/src/pairing_clap.rs
   - crates/liva-cup-bridge/src/wled.rs
   - crates/liva-cup-bridge/src/health.rs
   - crates/liva-cup-bridge/src/static_files.rs
@@ -64,7 +65,8 @@ covers:
   - Chiều web → LIVA (`is_allowed_web_to_liva`, `crates/liva-cup-bridge/src/protocol.rs:160`): **chỉ** cho phép `MIC_IN` (`0x01`), `ACK_PLAYING` (`0x04`), `PRESENCE` (`0x21`), `MCP_MESSAGE` (`0x30`); khi nút phần cứng đang khoá mic (`crates/liva-cup-bridge/src/mute.rs#should_block_relay_frame`), mọi khung `MIC_IN` bị thả cứng ngay tại cầu nối.
   - Chiều LIVA → web (`is_allowed_liva_to_web`, `crates/liva-cup-bridge/src/protocol.rs:170`): chỉ cho phép `SPEAKER_OUT` (`0x02`), `FLUSH` (`0x03`), `VISEME` (`0x06`), `STATE` (`0x20`), `ERROR` (`0x14`), `MCP_MESSAGE` (`0x30`).
   - Khung quản trị (`HELLO`, `HELLO_ACK`, `PING`, `PONG`, `PAIR_*`) do `upstream.rs` tự xử lý, không chuyển tiếp qua WebSocket trình duyệt. **[OK]**
-- **Kênh điều khiển JSON văn bản (`BridgeControlEvent`, `ClientControlCommand`):** báo trạng thái `ConnectionState` (`unpaired`, `connecting`, `connected`, `reconnecting`) kèm cờ `mic_muted`, `hardware_aec` và danh sách `capabilities` đang quảng bá trong gói `HELLO` của phiên hiện tại (fail-closed `false` / `[]` khi chưa kết nối hoặc đang nối lại, khớp hợp đồng `CupControlStatusInbound` ở `liva-ui/src/cup/CupTransport.ts`), nhận `pair_submit` / `unpair` / `mcp_ui_response` từ trang web. **[OK]**
+- **Kênh điều khiển JSON văn bản (`BridgeControlEvent`, `ClientControlCommand`):** báo trạng thái `ConnectionState` (`unpaired`, `connecting`, `connected`, `reconnecting`) kèm cờ `mic_muted`, `hardware_aec` và danh sách `capabilities` đang quảng bá trong gói `HELLO` của phiên hiện tại (fail-closed `false` / `[]` khi chưa kết nối hoặc đang nối lại, khớp hợp đồng `CupControlStatusInbound` ở `liva-ui/src/cup/CupTransport.ts`), nhận `pair_submit` / `unpair` / `mcp_ui_response` từ trang web, và điều phối cổng camera ghép đôi cục bộ `pairing_camera_arm` / `pairing_camera_open` / `pairing_camera_close` cùng 2 lệnh phản hồi `pairing_wake_detected` / `pairing_camera_cancel` (`crates/liva-cup-bridge/src/protocol.rs#PairingCameraSource`, `crates/liva-cup-bridge/src/protocol.rs#PairingCameraCloseReason`, `K251`). **[OK]**
+- **Cổng camera ghép đôi bằng từ đánh thức + vỗ tay 2 cái (`crates/liva-cup-bridge/src/pairing_clap.rs`, `K251` / `QD-K251-CAM-1412`):** **[OK]** — khi Cốc ở trạng thái `unpaired`, camera vẫn tắt cứng; chỉ khi đồng thời `connection == Unpaired`, `!paired`, `!mic_muted` và không trong `cooldown` (`CLAP_COOLDOWN_MS = 3 000 ms`), tín hiệu từ đánh thức cục bộ (`ClientControlCommand::PairingWakeDetected` từ `cup.html` hoặc `BridgeHandle::notify_pairing_wake`) mới mở cửa sổ chờ `PAIR_CLAP_WINDOW_MS = 5 000 ms` (`PairingCameraArm`). Trong cửa sổ này, `crates/liva-cup-bridge/src/local_ws.rs` giữ khung `MIC_IN` 100% cục bộ (không đẩy sang `upstream` khi chưa ghép đôi) và đưa qua bộ lọc thuần DSP 16 kHz `crates/liva-cup-bridge/src/pairing_clap.rs#DoubleClapDetector` (thông dải `1 000–4 500 Hz`, trừ nền thích nghi `>= 12 dB`, đỉnh `>= -24 dBFS`, suy giảm `< 30%` trong `<= 90 ms`, khoảng cách 2 tiếng `180..=700 ms`, khoảng lặng `>= 80 ms`, lọc tiếng nói/đóng cửa/gõ phím). Khi khớp 2 tiếng vỗ tay — hoặc kích hoạt nguồn mở rộng nút vòng tay `BridgeHandle::trigger_pairing_wrist_button` (`source: "wrist_button"`) — máy trạng thái `crates/liva-cup-bridge/src/pairing_clap.rs#PairingCameraGate` phát `PairingCameraOpen` với trần cứng `<= 120 000 ms` (`MAX_PAIR_CAMERA_TTL_MS`). Mọi thay đổi sang `paired == true`, `mic_muted == true`, `PairingCameraCancel`, hoặc hết hạn đều đóng ngay qua `PairingCameraClose`. **[OK]**
 
 ## 3. Kết nối ngược dòng và ghép đôi (`upstream.rs`)
 
@@ -132,7 +134,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 
 ## 8. Kiểm thử có sẵn
 
-`crates/liva-cup-bridge/tests/` gồm 11 bộ test tích hợp (cùng các unit test nội bộ trong từng module):
+`crates/liva-cup-bridge/tests/` gồm 12 bộ test tích hợp (cùng các unit test nội bộ trong từng module):
 
 - `e2e_bridge.rs`: luồng đầy đủ `cup.html` (WS giả lập) ↔ `liva-cup-bridge` ↔ `SimServer` (TLS 1.3 + SPAKE2 + âm thanh/viseme/flush/unpair). **[OK]**
 - `e2e_reconnect.rs`: ngắt/nối lại backoff khi máy chủ LIVA tắt mở giữa chừng. **[OK]**
@@ -143,6 +145,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 - `mcp_server.rs`: 4 công cụ MCP, uỷ quyền `UiMcpBroker`, kẹp sáng WLED, khoá cứng `cup_take_photo` ở v1, giới hạn đồng thời. **[OK]**
 - `mute_button.rs`: chống rung `MuteDebouncer`, chặn khung `MIC_IN`, lưu/đọc `mic_mute_state.json`, WLED đỏ tĩnh. **[OK]**
 - `offline_command_grammar.rs`: bộ dữ liệu 1511 câu ngữ pháp Vosk K105/K106 (`tests/data/vosk_ngu_phap_mong_doi.jsonl`), 12 câu bẫy K105, 24 chốt chặn mơ hồ K106 và 60 câu ngoài miền. **[OK]**
+- `pairing_camera_gate.rs`: đo định lượng TPR/FPR bộ phát hiện vỗ tay 2 lần 16 kHz (`36/36` tổ hợp TPR `100%`, `0%` FPR ngoài cửa sổ wake, `0/100` FPR trong cửa sổ wake trước giọng nói/gõ phím/đóng cửa/vỗ đơn/ho) và kiểm thử bảo mật WebSocket loopback đầu-cuối cho `PairingCameraArm`/`Open`/`Close`, `mic_muted`, `paired`, `wrist_button`, `Cancelled`, `cooldown`, `Unarmed`/`Timeout` (`K251`). **[OK]**
 - `status_colors_parity.rs`: đối chiếu từng preset giữa nguồn duy nhất `packages/liva-common/status-colors.json` và `wled.rs` (RGB, hiệu ứng, độ sáng khi màn hình bật `10..=30 / 255`, ánh xạ trạng thái não sang WLED). **[OK]**
 - `trace_redaction.rs`: xác minh `SafeBridgeFilter` không rò `liva-token.*` kể cả khi `RUST_LOG=trace`. **[OK]**
 
