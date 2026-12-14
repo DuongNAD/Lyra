@@ -191,6 +191,7 @@ const WATCH_REGION_ID = 'ui-watch';
 const WATCH_POLL_MS = 3000;
 /** Ngưỡng "có thay đổi": 2% điểm ảnh khác — đủ nhạy với cửa sổ bật lên, đủ lì với nhiễu con trỏ. */
 const WATCH_THRESHOLD = 0.02;
+const MAX_WATCH_EVENTS = 20;
 
 export interface WatchEvent {
   time: string;       // HH:MM:SS cho danh sách trong UI
@@ -333,12 +334,6 @@ const applyVieneuPayload = (payload: unknown) => {
 
 // Task Planning Chat — callback registry for inline AI planning (multi-listener Set)
 const _taskPlanReplyCallbacks = new Set<(payload: TaskPlanReplyPayload) => void>();
-
-// Skill Check Result — callback registry for self-test results (multi-listener Set)
-const _skillCheckResultCallbacks = new Set<(payload: unknown) => void>();
-
-// Bulk Skill Check Complete — callback registry (multi-listener Set)
-const _allSkillsCheckCompleteCallbacks = new Set<(payload: unknown) => void>();
 
 // Memory Reset Result — callback registry (multi-listener Set)
 const _memoryResetResultCallbacks = new Set<(payload: unknown) => void>();
@@ -536,7 +531,7 @@ const mapTauriResponse = (
       finishVision((res as { text?: string })?.text ?? '');
       break;
     case 'vision:capture': {
-      // K235: nối lại luồng canh chừng màn hình qua Tauri IPC (bị rơi khi gỡ WS ở N4)
+      // K172/K235: nối lại luồng canh chừng màn hình qua Tauri IPC — lấy kích thước khung vật lý rồi đăng ký vùng toàn màn hình.
       if (!watchStarting.value) break;
       const frame = res as { width?: unknown; height?: unknown } | null;
       const w = frame?.width;
@@ -545,30 +540,46 @@ const mapTauriResponse = (
         failScreenWatch('vision:capture không trả kích thước khung hợp lệ.');
         break;
       }
-      if (!sendMsg('vision:add_region', {
-        id: WATCH_REGION_ID,
-        name: 'Toàn màn hình',
-        x: 0,
-        y: 0,
-        width: w,
-        height: h,
-        threshold: WATCH_THRESHOLD,
-      })) {
+      if (
+        !sendMsg('vision:add_region', {
+          id: WATCH_REGION_ID,
+          name: 'Toàn màn hình',
+          x: 0,
+          y: 0,
+          width: w,
+          height: h,
+          threshold: WATCH_THRESHOLD,
+        })
+      ) {
         failScreenWatch('Chưa kết nối tới Lyra Core.');
       }
       break;
     }
-    case 'vision:add_region':
+    case 'vision:add_region': {
       if (!watchStarting.value) break;
+      const rec = res as { success?: boolean; error?: string } | null;
+      if (rec?.success === false) {
+        failScreenWatch(
+          typeof rec.error === 'string' && rec.error.trim()
+            ? rec.error
+            : 'Không đăng ký được vùng canh chừng màn hình.',
+        );
+        break;
+      }
       watchStarting.value = false;
       watchActive.value = true;
       stopWatchTimer();
       watchTimer = setInterval(() => {
+        if (!watchActive.value) {
+          stopWatchTimer();
+          return;
+        }
         if (!sendMsg('vision:get_changed_regions', {})) {
           failScreenWatch('Mất kết nối tới Lyra Core khi đang canh chừng màn hình.');
         }
       }, WATCH_POLL_MS);
       break;
+    }
     case 'vision:get_changed_regions': {
       if (!watchActive.value) break;
       const ket = Array.isArray(res)
@@ -582,7 +593,9 @@ const mapTauriResponse = (
           time: new Date().toLocaleTimeString('vi-VN', { hour12: false }),
           difference: ket.difference,
         });
-        if (watchEvents.value.length > 20) watchEvents.value.length = 20;
+        if (watchEvents.value.length > MAX_WATCH_EVENTS) {
+          watchEvents.value.length = MAX_WATCH_EVENTS;
+        }
       }
       break;
     }
@@ -846,9 +859,8 @@ const sendMsg = (event: IpcClientCommand | string, payload: unknown = {}): boole
         if (event === 'vision:ask') {
           finishVision('', errMsg);
         } else if (
-          event === 'vision:capture' ||
-          event === 'vision:add_region' ||
-          event === 'vision:get_changed_regions'
+          (event === 'vision:capture' || event === 'vision:add_region' || event === 'vision:get_changed_regions') &&
+          (watchStarting.value || watchActive.value)
         ) {
           failScreenWatch(errMsg);
         } else if (event === 'reset_memory' || event === 'memory:delete_subject') {
@@ -923,6 +935,8 @@ export function useGateway() {
     hasSyncedStartupVoiceLang = false;
     lastSyncedVoiceLanguage.value = null;
     stopWatchTimer();
+    watchActive.value = false;
+    watchStarting.value = false;
     if (visionTimeout) {
       clearTimeout(visionTimeout);
       visionTimeout = null;
@@ -951,8 +965,6 @@ export function useGateway() {
     consentChangedPromise = null;
     consentSync.resetOrdering();
     _taskPlanReplyCallbacks.clear();
-    _skillCheckResultCallbacks.clear();
-    _allSkillsCheckCompleteCallbacks.clear();
     _memoryResetResultCallbacks.clear();
     _memoryUpdatedCallbacks.clear();
     _expertSuggestionCallbacks.clear();
@@ -1049,33 +1061,6 @@ export function useGateway() {
     }
   };
 
-  /** [v26] Register callback for skill self-test results */
-  const onSkillCheckResult = (cb: (payload: unknown) => void) => {
-    _skillCheckResultCallbacks.add(cb);
-    return () => _skillCheckResultCallbacks.delete(cb);
-  };
-
-  const offSkillCheckResult = (cb?: (payload: unknown) => void) => {
-    if (cb) {
-      _skillCheckResultCallbacks.delete(cb);
-    } else {
-      _skillCheckResultCallbacks.clear();
-    }
-  };
-
-  const onAllSkillsCheckComplete = (cb: (payload: unknown) => void) => {
-    _allSkillsCheckCompleteCallbacks.add(cb);
-    return () => _allSkillsCheckCompleteCallbacks.delete(cb);
-  };
-
-  const offAllSkillsCheckComplete = (cb?: (payload: unknown) => void) => {
-    if (cb) {
-      _allSkillsCheckCompleteCallbacks.delete(cb);
-    } else {
-      _allSkillsCheckCompleteCallbacks.clear();
-    }
-  };
-
   const onMemoryResetResult = (cb: (payload: unknown) => void) => {
     _memoryResetResultCallbacks.add(cb);
     return () => _memoryResetResultCallbacks.delete(cb);
@@ -1168,10 +1153,6 @@ export function useGateway() {
     getRawWs,
     onTaskPlanReply,
     offTaskPlanReply,
-    onSkillCheckResult,
-    offSkillCheckResult,
-    onAllSkillsCheckComplete,
-    offAllSkillsCheckComplete,
     onMemoryResetResult,
     offMemoryResetResult,
     onMemoryUpdated,

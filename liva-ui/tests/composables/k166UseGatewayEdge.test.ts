@@ -329,18 +329,12 @@ describe("K166 — useGateway.ts nhánh biên (voiceAudioSettings, preflight fil
     gw.stopScreenWatch();
     expect(gw.watchStarting.value).toBe(false);
 
-    // Đăng ký & huỷ hàng loạt callback không tham số (dòng 960, 974, 987, 1000, 1013, 1026)
-    const unsubSkill = gw.onSkillCheckResult(vi.fn());
-    const unsubAll = gw.onAllSkillsCheckComplete(vi.fn());
+    // Đăng ký & huỷ hàng loạt callback không tham số (K172 đã bỏ bộ callback skill-check chết)
     gw.onTaskPlanReply(vi.fn());
     gw.onMemoryResetResult(vi.fn());
     gw.onMemoryUpdated(vi.fn());
     gw.onExpertSuggestion(vi.fn());
-    unsubSkill();
-    unsubAll();
     gw.offTaskPlanReply();
-    gw.offSkillCheckResult();
-    gw.offAllSkillsCheckComplete();
     gw.offMemoryResetResult();
     gw.offMemoryUpdated();
     gw.offExpertSuggestion();

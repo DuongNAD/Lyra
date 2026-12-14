@@ -120,18 +120,12 @@ describe('useGateway — principal boundary & N4 non-Tauri guard', () => {
 
     const cb = vi.fn();
     expect(() => gw.onTaskPlanReply(cb)).not.toThrow();
-    expect(() => gw.onSkillCheckResult(cb)).not.toThrow();
-    expect(() => gw.onAllSkillsCheckComplete(cb)).not.toThrow();
     expect(() => gw.onMemoryResetResult(cb)).not.toThrow();
     expect(() => gw.onMemoryUpdated(cb)).not.toThrow();
     expect(() => gw.onExpertSuggestion(cb)).not.toThrow();
 
     expect(() => {
       gw.offTaskPlanReply(cb);
-      gw.offSkillCheckResult(cb);
-      gw.offSkillCheckResult();
-      gw.offAllSkillsCheckComplete(cb);
-      gw.offAllSkillsCheckComplete();
       gw.offMemoryResetResult(cb);
       gw.offMemoryResetResult();
       gw.offMemoryUpdated(cb);
