@@ -30,7 +30,7 @@ import {
   useWidgetAvatarControl,
   type AvatarEngineApi,
 } from '../../src/composables/useWidgetAvatarControl';
-import { MockCupTransport } from '../../src/cup/cupTransport';
+import { MockCupTransport } from '../../src/cup/CupTransport';
 
 const { cupEngineMock } = vi.hoisted(() => ({
   cupEngineMock: {
