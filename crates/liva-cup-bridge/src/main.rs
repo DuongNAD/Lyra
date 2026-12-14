@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use clap::Parser;
 use liva_cup_bridge::{
-    BridgeConfig, BridgeServer, DEFAULT_MAX_LOCAL_CLIENTS, DEFAULT_WLED_MAX_BRIGHTNESS,
-    DiscoveryConfig, HardwareAecMode, HealthConfig, McpServerConfig, WledConfig,
-    format_health_report, run_health_check,
+    BridgeConfig, BridgeServer, DEFAULT_MAX_LOCAL_CLIENTS, DEFAULT_OFFLINE_TZ_OFFSET_MINUTES,
+    DEFAULT_WLED_MAX_BRIGHTNESS, DiscoveryConfig, HardwareAecMode, HealthConfig, McpServerConfig,
+    OfflineAsrConfig, WledConfig, format_health_report, run_health_check,
 };
 use tracing::{error, info};
 
@@ -89,6 +89,35 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     disable_lan_discovery: bool,
 
+    /// Đường dẫn tệp thực thi sidecar ASR ngoại tuyến (nhận PCM16 16 kHz mono qua stdin, xuất JSON qua stdout).
+    /// Mặc định TẮT: khi không truyền cờ này, chế độ ngoại tuyến hoàn toàn không chạy (K252).
+    #[arg(long)]
+    offline_asr_sidecar: Option<PathBuf>,
+
+    /// Thư mục chứa model ASR ngoại tuyến (bắt buộc khi bật `--offline-asr-sidecar`).
+    #[arg(long)]
+    offline_asr_model_dir: Option<PathBuf>,
+
+    /// Mã băm SHA-256 (64 ký tự hex) bắt buộc của thư mục model ngoại tuyến; sai hash từ chối fail-closed (K252).
+    #[arg(long)]
+    offline_asr_model_sha256: Option<String>,
+
+    /// Số giây mất nối PC liên tục trước khi bật chế độ lệnh ngoại tuyến (K109 §4: mặc định 30 s).
+    #[arg(long, default_value_t = 30)]
+    offline_grace_secs: u64,
+
+    /// Số giây chờ khi khởi động lạnh mà PC đang tắt sẵn trước khi bật chế độ ngoại tuyến (K109 §4: mặc định 20 s).
+    #[arg(long, default_value_t = 20)]
+    offline_cold_boot_grace_secs: u64,
+
+    /// Hạn tối đa (ms) cho lệnh ngoại tuyến đang chạy hoàn tất khi PC nối lại (K109 §4: mặc định 3000 ms, kẹp <= 3000).
+    #[arg(long, default_value_t = 3000)]
+    offline_drain_timeout_ms: u64,
+
+    /// Độ lệch múi giờ địa phương so với UTC tính bằng phút cho lệnh hỏi giờ ngoại tuyến (mặc định +420 = UTC+7).
+    #[arg(long, default_value_t = DEFAULT_OFFLINE_TZ_OFFSET_MINUTES, allow_hyphen_values = true)]
+    offline_tz_offset_minutes: i32,
+
     /// CHỈ DÙNG CHO KIỂM THỬ/DEV: cho phép `--wled-url` trỏ tới loopback (127.0.0.1/localhost/[::1]).
     /// Mặc định tắt ở production (SEC-CUP-01); tên miền `*.local` phân giải về loopback vẫn luôn bị chặn.
     #[arg(long, default_value_t = false, hide = true)]
@@ -144,6 +173,16 @@ async fn main() {
         discovery: DiscoveryConfig {
             enabled: !cli.disable_lan_discovery,
             ..DiscoveryConfig::default()
+        },
+        offline_asr: OfflineAsrConfig {
+            sidecar_bin: cli.offline_asr_sidecar,
+            model_dir: cli.offline_asr_model_dir,
+            model_sha256: cli.offline_asr_model_sha256,
+            offline_grace: Duration::from_secs(cli.offline_grace_secs),
+            cold_boot_grace: Duration::from_secs(cli.offline_cold_boot_grace_secs),
+            drain_timeout: Duration::from_millis(cli.offline_drain_timeout_ms.min(3000)),
+            tz_offset_minutes: cli.offline_tz_offset_minutes,
+            ..OfflineAsrConfig::default()
         },
         ..BridgeConfig::default()
     };

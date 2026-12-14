@@ -70,6 +70,7 @@ pub(crate) struct LocalAppState {
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
     pairing_gate: PairingCameraHandle,
 }
 
@@ -85,6 +86,7 @@ pub(crate) async fn bind_and_prepare(
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
     pairing_gate: PairingCameraHandle,
 ) -> Result<(SocketAddr, TcpListener, Arc<LocalAppState>), BridgeError> {
     ensure_loopback_bind(bind_addr)?;
@@ -110,6 +112,7 @@ pub(crate) async fn bind_and_prepare(
         downstream_tx,
         ui_broker,
         mic_mute,
+        offline_audio_tx,
         pairing_gate,
     });
     Ok((bound_addr, listener, state))
@@ -413,6 +416,7 @@ async fn handle_ws_upgrade_request(
     let downstream_rx = state.downstream_tx.subscribe();
     let ui_broker = Arc::clone(&state.ui_broker);
     let mic_mute = Arc::clone(&state.mic_mute);
+    let offline_audio_tx = state.offline_audio_tx.clone();
     let pairing_gate = state.pairing_gate.clone();
 
     tokio::spawn(async move {
@@ -433,6 +437,7 @@ async fn handle_ws_upgrade_request(
                     downstream_rx,
                     ui_broker,
                     mic_mute,
+                    offline_audio_tx,
                     pairing_gate,
                 )
                 .await;
@@ -459,6 +464,7 @@ async fn handle_ws_upgrade_request(
         .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "Lỗi nâng cấp 101"))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_ws_client(
     ws_stream: WebSocketStream<hyper::upgrade::Upgraded>,
     cmd_tx: mpsc::Sender<UpstreamCommand>,
@@ -466,6 +472,7 @@ async fn serve_ws_client(
     mut downstream_rx: broadcast::Receiver<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
     pairing_gate: PairingCameraHandle,
 ) {
     let _ui_guard = ui_broker.on_client_connected();
@@ -527,16 +534,24 @@ async fn serve_ws_client(
                                             ..
                                         }
                                     );
-                                    if is_unpaired {
-                                        if payload.len() >= HEADER_BYTES + 10 {
-                                            let pcm = &payload[HEADER_BYTES + 8..];
-                                            if pcm.len().is_multiple_of(2) {
-                                                pairing_gate
-                                                    .try_push_audio(Bytes::copy_from_slice(pcm));
+                                    if (is_unpaired || offline_audio_tx.is_some())
+                                        && payload.len() >= HEADER_BYTES + 10
+                                    {
+                                        let pcm = &payload[HEADER_BYTES + 8..];
+                                        if pcm.len().is_multiple_of(2) {
+                                            let pcm_bytes = Bytes::copy_from_slice(pcm);
+                                            if let Some(ref tx) = offline_audio_tx {
+                                                let _ = tx.try_send(pcm_bytes.clone());
+                                            }
+                                            if is_unpaired {
+                                                pairing_gate.try_push_audio(pcm_bytes);
                                             }
                                         }
-                                        // Khi chưa ghép đôi: giữ âm thanh 100% cục bộ cho cổng vỗ tay,
-                                        // không đẩy lên upstream (tránh spam publish_status và giữ riêng tư).
+                                    }
+                                    if is_unpaired {
+                                        // Khi chưa ghép đôi: giữ âm thanh 100% cục bộ cho cổng vỗ tay
+                                        // (và sidecar ngoại tuyến nếu được bật), không đẩy lên upstream
+                                        // để tránh spam publish_status và giữ riêng tư.
                                         continue;
                                     }
                                 }

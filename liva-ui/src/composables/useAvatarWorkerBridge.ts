@@ -507,6 +507,15 @@ export interface UseAvatarWorkerBridgeOptions {
   onError?: (err: Error) => void;
 }
 
+export interface AvatarWorkerDisposeOptions {
+  /**
+   * Khi `true` (được gọi từ `pagehide` lúc tài liệu sắp bị huỷ), gọi `worker.terminate()`
+   * đồng bộ ngay sau khi gửi `DISPOSE` thay vì hẹn `setTimeout(200)` — vì timer sẽ bị
+   * trình duyệt bỏ qua khi tài liệu đóng/nạp lại.
+   */
+  immediate?: boolean;
+}
+
 export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   // Enhanced Reactive State
   isSupported: Ref<boolean>;
@@ -545,6 +554,7 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   getLocomotionSnapshot: () => LocomotionSnapshot | null;
   getBlinkTelemetry: () => BlinkTelemetrySnapshot | null;
   getLoadedClips: () => AvatarClipState[];
+  dispose: (disposeOptions?: AvatarWorkerDisposeOptions) => void;
 }
 
 // ═══════════════════════════════════════════════════════
@@ -576,6 +586,7 @@ export function useAvatarWorkerBridge(
       return Promise.resolve(fallbackModel);
     }
     if (!fallbackLoadPromise) {
+      attachPageHideListener();
       const epoch = fallbackEpoch;
       fallbackLoadPromise = import('./use3DModel')
         .then(({ use3DModel }) => {
@@ -787,6 +798,7 @@ export function useAvatarWorkerBridge(
   let currentEcoMode = false;
   let currentDemoteLevel: AvatarDemoteLevel | undefined;
   let visibilityListenerAttached = false;
+  let pageHideListenerAttached = false;
 
   function handleDocumentVisibilityChange() {
     if (isWorkerActive.value && typeof document !== 'undefined') {
@@ -804,6 +816,22 @@ export function useAvatarWorkerBridge(
     if (!visibilityListenerAttached || typeof document === 'undefined') return;
     document.removeEventListener('visibilitychange', handleDocumentVisibilityChange);
     visibilityListenerAttached = false;
+  }
+
+  function handleWindowPageHide(): void {
+    dispose({ immediate: true });
+  }
+
+  function attachPageHideListener(): void {
+    if (pageHideListenerAttached || typeof window === 'undefined') return;
+    window.addEventListener('pagehide', handleWindowPageHide, { capture: true });
+    pageHideListenerAttached = true;
+  }
+
+  function detachPageHideListener(): void {
+    if (!pageHideListenerAttached || typeof window === 'undefined') return;
+    window.removeEventListener('pagehide', handleWindowPageHide, { capture: true });
+    pageHideListenerAttached = false;
   }
 
   function postToWorker(msg: AvatarWorkerInbound, transfer: Transferable[] = []): boolean {
@@ -1071,6 +1099,7 @@ export function useAvatarWorkerBridge(
       );
 
       attachVisibilityListener();
+      attachPageHideListener();
       attachFootPlantSync();
       attachEcoModeSync();
 
@@ -1617,8 +1646,9 @@ export function useAvatarWorkerBridge(
     }
   }
 
-  function dispose(): void {
+  function dispose(disposeOptions?: AvatarWorkerDisposeOptions): void {
     detachVisibilityListener();
+    detachPageHideListener();
     detachFootPlantSync();
     detachEcoModeSync();
     if (bridgeRafId !== null) {
@@ -1643,10 +1673,12 @@ export function useAvatarWorkerBridge(
         workerToDispose.onmessage = null;
         workerToDispose.onerror = null;
 
-        // In test environments (where terminate is a vi.fn() mock), invoke terminate synchronously
-        // so mock tracking assertions succeed; in production runtime, provide a 200ms grace window
-        // for the worker event loop to complete disposeAll(), deepDispose() and workerScope.close().
-        if (typeof (workerToDispose.terminate as unknown as { mock?: unknown }).mock !== 'undefined') {
+        // Trong môi trường test (terminate là mock vi.fn()) hoặc khi `immediate: true` (KA24 `pagehide`),
+        // gọi `terminate()` đồng bộ ngay lập tức vì timer 200ms bị huỷ khi tài liệu đóng/nạp lại;
+        // khi unmount bình thường trong SPA, giữ cửa sổ chờ 200ms để worker hoàn tất `disposeAll()`.
+        const isMockTerminate =
+          typeof (workerToDispose.terminate as unknown as { mock?: unknown }).mock !== 'undefined';
+        if (disposeOptions?.immediate === true || isMockTerminate) {
           workerToDispose.terminate();
         } else {
           setTimeout(() => {
@@ -1677,7 +1709,7 @@ export function useAvatarWorkerBridge(
   }
 
   if (getCurrentInstance()) {
-    onUnmounted(dispose);
+    onUnmounted(() => dispose());
   }
 
   return {

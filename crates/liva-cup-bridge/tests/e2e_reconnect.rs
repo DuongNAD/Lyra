@@ -225,6 +225,8 @@ fn assert_clean_reconnecting_events_with_capped_backoff(
             }
             BridgeControlEvent::Error { .. }
             | BridgeControlEvent::McpUiRequest { .. }
+            | BridgeControlEvent::OfflineModeStatus { .. }
+            | BridgeControlEvent::OfflineCommandResult { .. }
             | BridgeControlEvent::PairingCameraArm { .. }
             | BridgeControlEvent::PairingCameraOpen { .. }
             | BridgeControlEvent::PairingCameraClose { .. } => {}
