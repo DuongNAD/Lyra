@@ -24,13 +24,19 @@ const TS_ITEM =
 const TS_BINDING =
   /^(\s*)(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?:[:=]|<)/
 
+/** Python: `class Foo`, `def foo`, `async def foo`, hằng ở mức module `UPPER_CASE = ...`. */
+const PY_CLASS = /^([ \t]*)class\s+([A-Za-z_][A-Za-z0-9_]*)\b/
+const PY_DEF = /^([ \t]*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/
+const PY_CONST = /^(_?[A-Z][A-Z0-9_]*)\s*(?::[^=]+)?=(?!=)/
+
 const DUOI_RUST = new Set(['rs'])
 const DUOI_TS = new Set(['ts', 'tsx', 'js', 'mjs', 'cjs', 'vue'])
+const DUOI_PY = new Set(['py'])
 
 /** Đuôi file có hỗ trợ neo ký hiệu hay không (toml/json/yml thì không). */
 export const hoTroKyHieu = (rel) => {
   const d = rel.split('.').pop()?.toLowerCase()
-  return DUOI_RUST.has(d) || DUOI_TS.has(d)
+  return DUOI_RUST.has(d) || DUOI_TS.has(d) || DUOI_PY.has(d)
 }
 
 /**
@@ -88,6 +94,110 @@ export function bocKyHieu(rel, noiDung) {
       const capNgoai = m[1].length === 0 || /^\s*export\s/.test(l)
       if (!capNgoai) return
       ra.push({ id: m[2], ten: m[2], kind: 'ts', line: i + 1 })
+    })
+    return ra
+  }
+
+  if (DUOI_PY.has(d)) {
+    // Ngăn xếp khối theo thụt lề cho `class` và `def` để tách biệt phương thức
+    // trong class (`Class::method`), hàm mức module (`def`), và bỏ qua hàm/biến
+    // cục bộ lồng bên trong thân hàm. Đồng thời bỏ qua chuỗi 3 nháy nhiều dòng
+    // (docstring) để ví dụ code trong docstring không tạo ký hiệu giả.
+    const nganXep = []
+    let tripleQuote = null
+
+    const doThut = (rawIndent) => rawIndent.replace(/\t/g, '    ').length
+
+    const capNhatTripleQuote = (lineText) => {
+      let i = 0
+      while (i < lineText.length) {
+        if (tripleQuote === null) {
+          if (lineText[i] === '#') break
+          const tri = lineText.slice(i, i + 3)
+          if (tri === '"""' || tri === "'''") {
+            tripleQuote = tri
+            i += 3
+            continue
+          }
+          if (lineText[i] === '"' || lineText[i] === "'") {
+            const q = lineText[i]
+            i++
+            while (i < lineText.length) {
+              if (lineText[i] === '\\') { i += 2; continue }
+              if (lineText[i] === q) { i++; break }
+              i++
+            }
+            continue
+          }
+          i++
+        } else {
+          if (lineText[i] === '\\') { i += 2; continue }
+          if (lineText.slice(i, i + 3) === tripleQuote) {
+            tripleQuote = null
+            i += 3
+            continue
+          }
+          i++
+        }
+      }
+    }
+
+    dong.forEach((l, i) => {
+      const line = i + 1
+      if (tripleQuote !== null) {
+        capNhatTripleQuote(l)
+        return
+      }
+      const trimmed = l.trim()
+      if (!trimmed || trimmed.startsWith('#')) return
+
+      const indentMatch = l.match(/^([ \t]*)/)
+      const thut = doThut(indentMatch ? indentMatch[1] : '')
+      while (nganXep.length && thut <= nganXep.at(-1).thut) {
+        nganXep.pop()
+      }
+
+      const cha = nganXep.length ? nganXep.at(-1) : null
+      const mClass = l.match(PY_CLASS)
+      if (mClass) {
+        const ten = mClass[2]
+        if (!cha || cha.kind === 'class') {
+          const id = cha ? `${cha.id}::${ten}` : ten
+          ra.push({ id, ten, kind: 'class', line })
+          nganXep.push({ kind: 'class', id, thut })
+        } else {
+          nganXep.push({ kind: 'def', id: ten, thut })
+        }
+        capNhatTripleQuote(l)
+        return
+      }
+
+      const mDef = l.match(PY_DEF)
+      if (mDef) {
+        const ten = mDef[2]
+        if (!cha) {
+          ra.push({ id: ten, ten, kind: 'def', line })
+          nganXep.push({ kind: 'def', id: ten, thut })
+        } else if (cha.kind === 'class') {
+          const id = `${cha.id}::${ten}`
+          ra.push({ id, ten, kind: 'def', line })
+          nganXep.push({ kind: 'def', id, thut })
+        } else {
+          nganXep.push({ kind: 'def', id: ten, thut })
+        }
+        capNhatTripleQuote(l)
+        return
+      }
+
+      if (thut === 0) {
+        const mConst = l.match(PY_CONST)
+        if (mConst) {
+          const ten = mConst[1]
+          ra.push({ id: ten, ten, kind: 'const', line })
+        }
+      }
+
+      capNhatTripleQuote(l)
     })
     return ra
   }
