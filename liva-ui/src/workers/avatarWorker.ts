@@ -89,6 +89,12 @@ import {
   DEFAULT_AVATAR_RENDER_PROFILE,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
+import {
+  applyCameraProjectionWithParallax,
+  DEFAULT_AVATAR_CAMERA_POSITION,
+  type CupCameraParallaxPayload,
+  type OffAxisCameraLike,
+} from '../cup/cupParallaxWiring';
 import { computeAvatarArmRestPose } from '../utils/avatarArmRest';
 import {
   createAvatarAliveLayer,
@@ -168,6 +174,7 @@ export type AvatarWorkerInbound =
   | { type: 'TRIGGER_SACCADE'; targetYaw?: number; targetPitch?: number }
   | { type: 'UPDATE_EXPRESSIONS'; expressions: FaceExpressions }
   | { type: 'SET_FACE_TRACKING_ACTIVE'; active: boolean }
+  | { type: 'SET_OFF_AXIS_PARALLAX'; payload: CupCameraParallaxPayload | null }
   | { type: 'START_AUTO_BLINK' }
   | { type: 'START_LIP_SYNC' }
   | { type: 'STOP_LIP_SYNC' }
@@ -504,17 +511,32 @@ function ensureLighting() {
   avatarLights = addAvatarLights(scene, avatarLightRig);
 }
 
-// Projection math
+// Projection math & KD16 opt-in off-axis parallax camera state (default OFF = null)
+let activeOffAxisParallax: CupCameraParallaxPayload | null = null;
+
 export function getViewSize(): { width: number; height: number } {
-  const distance = Math.abs(camera.position.z);
+  const distance = activeOffAxisParallax?.active
+    ? Math.abs(DEFAULT_AVATAR_CAMERA_POSITION.z)
+    : Math.abs(camera.position.z);
   const height = 2 * distance * Math.tan((camera.fov * Math.PI) / 360);
   return { width: height * camera.aspect, height };
+}
+
+function applyCameraProjection() {
+  applyCameraProjectionWithParallax(
+    camera as unknown as OffAxisCameraLike,
+    activeOffAxisParallax,
+    getViewSize(),
+  );
 }
 
 export function applyScreenPosition() {
   const view = getViewSize();
   const worldX = (avatarScreenX - 0.5) * view.width;
-  const topY = camera.position.y + view.height / 2;
+  const baseCameraY = activeOffAxisParallax?.active
+    ? DEFAULT_AVATAR_CAMERA_POSITION.y
+    : camera.position.y;
+  const topY = baseCameraY + view.height / 2;
   const worldY = topY - avatarScreenY * view.height;
   avatarRoot.position.set(worldX, worldY, 0);
   avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
@@ -1564,9 +1586,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         );
 
         camera.aspect = viewportWidth / viewportHeight;
-        camera.position.set(0, 1.05, 5.8);
-        camera.lookAt(0, 1.0, 0);
-        camera.updateProjectionMatrix();
+        applyCameraProjection();
 
         ensureLighting();
         if (activeRenderProfile.contactShadow) {
@@ -1649,7 +1669,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       viewportHeight = height;
       devicePixelRatio = dpr;
       camera.aspect = width / height;
-      camera.updateProjectionMatrix();
+      applyCameraProjection();
       if (renderer) {
         renderer.setPixelRatio(dpr);
         (renderer.setSize as (w: number, h: number, updateStyle?: boolean) => void)(
@@ -1756,6 +1776,12 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'LOOK_AT': {
       targetYaw = msg.yaw;
       targetPitch = msg.pitch;
+      break;
+    }
+
+    case 'SET_OFF_AXIS_PARALLAX': {
+      activeOffAxisParallax = msg.payload?.active ? msg.payload : null;
+      applyCameraProjection();
       break;
     }
 

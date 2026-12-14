@@ -39,11 +39,19 @@ export interface FaceExpressions {
   browUpRight: number;// 0-1
 }
 
+export interface NormalizedFaceBox {
+  readonly centerX: number; // [0..1] across camera frame width
+  readonly centerY: number; // [0..1] across camera frame height
+  readonly faceWidth: number; // fraction of camera frame width
+}
+
 export interface FaceTrackingData {
   isDetected: boolean;
   head: HeadPose;
   expressions: FaceExpressions;
   confidence: number;
+  /** Hộp mặt chuẩn hoá [0..1] trong khung hình camera thô (dùng cho thị sai Cốc KD16). */
+  faceBox?: NormalizedFaceBox;
 }
 
 export interface UseFaceTrackingReturn {
@@ -116,6 +124,34 @@ export function estimateHeadPose(landmarks: { x: number; y: number; z: number }[
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
+}
+
+/**
+ * Ước lượng hộp mặt chuẩn hoá `[0..1]` trong ảnh camera thô từ tập mốc MediaPipe.
+ */
+export function estimateFaceBox(
+  landmarks: readonly { x: number; y: number }[]
+): NormalizedFaceBox | undefined {
+  if (!landmarks || landmarks.length === 0) return undefined;
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of landmarks) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) || maxX <= minX || maxY <= minY) {
+    return undefined;
+  }
+  return {
+    centerX: clamp((minX + maxX) * 0.5, 0, 1),
+    centerY: clamp((minY + maxY) * 0.5, 0, 1),
+    faceWidth: clamp(maxX - minX, 0, 1),
+  };
 }
 
 // ═══════════════════════════════════════════════════════
@@ -348,6 +384,7 @@ export function useFaceTracking(): UseFaceTrackingReturn {
 
         // Head pose from landmarks
         const head = estimateHeadPose(landmarks);
+        const faceBox = estimateFaceBox(landmarks);
 
         // Blendshapes
         const expressions = result.faceBlendshapes && result.faceBlendshapes.length > 0
@@ -359,6 +396,7 @@ export function useFaceTracking(): UseFaceTrackingReturn {
           head,
           expressions,
           confidence: 0.95,
+          ...(faceBox ? { faceBox } : {}),
         };
       } else {
         // No face → smoothly decay to default
