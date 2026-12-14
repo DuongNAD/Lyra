@@ -274,6 +274,7 @@ test -x /usr/local/bin/liva-cup-bridge
 test -x /usr/local/bin/liva-cup-selftest
 test -f /opt/liva-cup/web/cup.html
 test -f /etc/systemd/system/liva-cup-bridge.service
+test -f /etc/chromium/policies/managed/liva-cup-media.json
 
 WP_LUA="/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua"
 WP_CONF="/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf"
@@ -412,6 +413,7 @@ test ! -e /usr/local/bin/liva-cup-bridge
 test ! -e /etc/systemd/system/liva-cup-bridge.service
 test ! -e "$WP_LUA"
 test ! -e "$WP_CONF"
+test ! -e /etc/chromium/policies/managed/liva-cup-media.json
 
 echo "[step3] uninstall.sh lần 2 (idempotent)..."
 bash /tmp/cup-stage/uninstall.sh --no-systemctl
