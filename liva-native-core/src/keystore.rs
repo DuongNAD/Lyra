@@ -10,7 +10,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use zeroize::Zeroizing;
+pub use zeroize::{Zeroize, Zeroizing};
 
 /// Độ dài khoá thiết bị (byte). 32 byte = khoá đối xứng đầy đủ cho HKDF.
 pub const DEVICE_KEY_LEN: usize = 32;
@@ -176,6 +176,20 @@ pub const VAULT_PASSWORD_LEN: usize = 32;
 /// Độ dài salt vault (byte).
 pub const VAULT_SALT_LEN: usize = 16;
 
+/// Phiên bản bọc `Zeroizing<Vec<u8>>` của [`load_or_create_vault_secret`] để mật khẩu
+/// và salt Stronghold tự xoá sạch khỏi RAM khi kết thúc vòng đời (KM5 / R8-23).
+pub fn load_or_create_vault_secret_zeroizing(
+    dir: &Path,
+) -> Result<(Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>, bool), KeyError> {
+    let (raw, generated) = load_or_create_sealed(
+        &dir.join(VAULT_SECRET_FILE),
+        VAULT_PASSWORD_LEN + VAULT_SALT_LEN,
+    )?;
+    let password = Zeroizing::new(raw[..VAULT_PASSWORD_LEN].to_vec());
+    let salt = Zeroizing::new(raw[VAULT_PASSWORD_LEN..].to_vec());
+    Ok((password, salt, generated))
+}
+
 /// Bí mật cho Stronghold vault: `(password 32B, salt 16B)` per-machine, niêm
 /// phong DPAPI, lưu `.vault_secret` cạnh snapshot. Trả thêm `vừa_sinh_mới` để
 /// caller biết cần MIGRATE vault cũ (nếu snapshot đã tồn tại).
@@ -183,13 +197,8 @@ pub const VAULT_SALT_LEN: usize = 16;
 /// Tách khỏi khoá DB (`.device_key`) theo quyết định của người dùng — lộ khoá
 /// vault KHÔNG kéo mất khoá DB và ngược lại.
 pub fn load_or_create_vault_secret(dir: &Path) -> Result<(Vec<u8>, Vec<u8>, bool), KeyError> {
-    let (raw, generated) = load_or_create_sealed(
-        &dir.join(VAULT_SECRET_FILE),
-        VAULT_PASSWORD_LEN + VAULT_SALT_LEN,
-    )?;
-    let password = raw[..VAULT_PASSWORD_LEN].to_vec();
-    let salt = raw[VAULT_PASSWORD_LEN..].to_vec();
-    Ok((password, salt, generated))
+    let (password, salt, generated) = load_or_create_vault_secret_zeroizing(dir)?;
+    Ok((password.to_vec(), salt.to_vec(), generated))
 }
 
 /// Đọc + giải niêm (DPAPI) một khối bí mật `len` byte từ `path`, hoặc SINH mới

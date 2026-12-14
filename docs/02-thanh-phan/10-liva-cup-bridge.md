@@ -1,7 +1,7 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
 updated: 2026-12-14
-commit: 0f656992
+commit: a78e1adb
 status: living
 covers:
   - crates/liva-cup-bridge/Cargo.toml
@@ -22,7 +22,7 @@ covers:
 
 # Crate `liva-cup-bridge`: cầu nối cốc Lyra trên Raspberry Pi
 
-`crates/liva-cup-bridge` (binary `liva-cup-bridge`, edition 2024, `#![forbid(unsafe_code)]`) là tiến trình nền chạy trên Raspberry Pi 5 bên trong "Lyra trong cốc". Cầu nối giữ kênh TLS 1.3 mTLS bền vững tới lõi LIVA trên máy tính, phục vụ giao diện `cup.html` + WebSocket cục bộ trên loopback `127.0.0.1:9444`, xử lý ghép đôi SPAKE2, chạy máy chủ MCP cục bộ điều khiển LED WLED/biểu cảm avatar, quản lý nút tắt mic phần cứng GPIO, và cung cấp chế độ kiểm tra sức khoẻ chỉ-đọc `--health`. Tài liệu này mô tả hiện trạng tại commit `0f656992`.
+`crates/liva-cup-bridge` (binary `liva-cup-bridge`, edition 2024, `#![forbid(unsafe_code)]`) là tiến trình nền chạy trên Raspberry Pi 5 bên trong "Lyra trong cốc". Cầu nối giữ kênh TLS 1.3 mTLS bền vững tới lõi LIVA trên máy tính, phục vụ giao diện `cup.html` + WebSocket cục bộ trên loopback `127.0.0.1:9444`, xử lý ghép đôi SPAKE2, chạy máy chủ MCP cục bộ điều khiển LED WLED/biểu cảm avatar, quản lý nút tắt mic phần cứng GPIO, và cung cấp chế độ kiểm tra sức khoẻ chỉ-đọc `--health`. Tài liệu này mô tả hiện trạng tại commit `a78e1adb` (gộp K223 `da756477` và KM7 `88ee1a57`).
 
 ## 1. Vai trò và sơ đồ luồng
 
@@ -61,10 +61,10 @@ covers:
   - Khi phục vụ `/cup.html`, `crates/liva-cup-bridge/src/static_files.rs#StaticWebDir::resolve_safe_path` chặn path traversal / symlink thoát gốc, `crates/liva-cup-bridge/src/static_files.rs#inject_cup_token_meta` tiêm `<meta name="liva-cup-token" content="...">` vào `<head>`, và `crates/liva-cup-bridge/src/local_ws.rs#build_cup_html_csp` gắn header `Content-Security-Policy` (`frame-ancestors 'none'; object-src 'none'; base-uri 'none'; connect-src` khoá loopback cổng cầu nối, `SEC-CUP-04`).
   - Kết nối `WS_PATH = "/ws"` kiểm đồng bộ `Host` và `Origin` (hỗ trợ `http://127.0.0.1:<port>`, `http://localhost:<port>`, và `http://[::1]:<port>` khi bind IPv6, `SEC-CUP-04`) và bắt buộc gửi subprotocol `WS_SUBPROTOCOL = "liva-cup-v1"` kèm `WS_TOKEN_PREFIX = "liva-token."` khớp `crates/liva-cup-bridge/src/store.rs#ct_eq_str` (so sánh hằng thời gian); không nhận token trên query string. **[OK]**
 - **Danh sách cho phép khung nhị phân theo chiều (`crates/liva-cup-bridge/src/protocol.rs#validate_relay_frame`):**
-  - Chiều web → LIVA (`is_allowed_web_to_liva`, `crates/liva-cup-bridge/src/protocol.rs:153`): **chỉ** cho phép `MIC_IN` (`0x01`), `ACK_PLAYING` (`0x04`), `PRESENCE` (`0x21`), `MCP_MESSAGE` (`0x30`); khi nút phần cứng đang khoá mic (`crates/liva-cup-bridge/src/mute.rs#should_block_relay_frame`), mọi khung `MIC_IN` bị thả cứng ngay tại cầu nối.
-  - Chiều LIVA → web (`is_allowed_liva_to_web`, `crates/liva-cup-bridge/src/protocol.rs:163`): chỉ cho phép `SPEAKER_OUT` (`0x02`), `FLUSH` (`0x03`), `VISEME` (`0x06`), `STATE` (`0x20`), `ERROR` (`0x14`), `MCP_MESSAGE` (`0x30`).
+  - Chiều web → LIVA (`is_allowed_web_to_liva`, `crates/liva-cup-bridge/src/protocol.rs:160`): **chỉ** cho phép `MIC_IN` (`0x01`), `ACK_PLAYING` (`0x04`), `PRESENCE` (`0x21`), `MCP_MESSAGE` (`0x30`); khi nút phần cứng đang khoá mic (`crates/liva-cup-bridge/src/mute.rs#should_block_relay_frame`), mọi khung `MIC_IN` bị thả cứng ngay tại cầu nối.
+  - Chiều LIVA → web (`is_allowed_liva_to_web`, `crates/liva-cup-bridge/src/protocol.rs:170`): chỉ cho phép `SPEAKER_OUT` (`0x02`), `FLUSH` (`0x03`), `VISEME` (`0x06`), `STATE` (`0x20`), `ERROR` (`0x14`), `MCP_MESSAGE` (`0x30`).
   - Khung quản trị (`HELLO`, `HELLO_ACK`, `PING`, `PONG`, `PAIR_*`) do `upstream.rs` tự xử lý, không chuyển tiếp qua WebSocket trình duyệt. **[OK]**
-- **Kênh điều khiển JSON văn bản (`BridgeControlEvent`, `ClientControlCommand`):** báo trạng thái `ConnectionState` (`unpaired`, `connecting`, `connected`, `reconnecting`) kèm cờ `mic_muted`, nhận `pair_submit` / `unpair` / `mcp_ui_response` từ trang web. **[OK]**
+- **Kênh điều khiển JSON văn bản (`BridgeControlEvent`, `ClientControlCommand`):** báo trạng thái `ConnectionState` (`unpaired`, `connecting`, `connected`, `reconnecting`) kèm cờ `mic_muted`, `hardware_aec` và danh sách `capabilities` đang quảng bá trong gói `HELLO` của phiên hiện tại (fail-closed `false` / `[]` khi chưa kết nối hoặc đang nối lại, khớp hợp đồng `CupControlStatusInbound` ở `liva-ui/src/cup/CupTransport.ts`), nhận `pair_submit` / `unpair` / `mcp_ui_response` từ trang web. **[OK]**
 
 ## 3. Kết nối ngược dòng và ghép đôi (`upstream.rs`)
 
@@ -136,7 +136,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 
 - `e2e_bridge.rs`: luồng đầy đủ `cup.html` (WS giả lập) ↔ `liva-cup-bridge` ↔ `SimServer` (TLS 1.3 + SPAKE2 + âm thanh/viseme/flush/unpair). **[OK]**
 - `e2e_reconnect.rs`: ngắt/nối lại backoff khi máy chủ LIVA tắt mở giữa chừng. **[OK]**
-- `hardware_aec.rs`: quảng bá capability `hardware_aec` trong `HELLO` (`auto`/`off`/`on`, timeout fail-closed, dò lại khi nối lại đổi sink XVF3800→HDMI, tương thích ngược lõi cũ). **[OK]**
+- `hardware_aec.rs`: quảng bá capability `hardware_aec` trong `HELLO` (`auto`/`off`/`on`, timeout fail-closed, dò lại khi nối lại đổi sink XVF3800→HDMI, tương thích ngược lõi cũ) và phát đồng bộ `hardware_aec` + `capabilities` trong `BridgeControlEvent::Status` (kể cả `GetStatus` và xoá fail-closed khi `Reconnecting`). **[OK]**
 - `health_cli.rs`: đầu ra `--health` / `--status` ở các trạng thái chưa ghép, đã ghép (gồm `liva_pinned_endpoint` & `liva_endpoint`), LIVA tắt/bật, khẳng định 0 rò bí mật. **[OK]**
 - `lan_discovery.rs`: tự dò máy chủ LIVA trên LAN khi đổi IP (K195) — từ chối ứng viên sai vân tay với 0 byte ứng dụng/token, đóng TLS `close_notify` sạch với máy chủ khớp vân tay, chặn loopback/public/link-local ở production, tách nhánh `Tier1Only` (`ECONNREFUSED`) vs `Tier1ThenFullSubnet` (`timeout`/`EHOSTUNREACH`), tự nối lại + cập nhật nguyên tử `paired_server.json`, không dò khi `UnpairedByServer`. **[OK]**
 - `led_state_consistency.rs`: nhất quán trạng thái LED giữa `STATE`, `cup_set_led`, và ưu tiên `mic_muted`. **[OK]**
