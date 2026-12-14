@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { parseVisemePayload } from "../../src/utils/speakerFrame";
 import {
   activeTimelineQueue,
+  applyPhonemeVisemeToBands,
   currentViseme,
   currentVisemeFromClock,
+  DEFAULT_VISEME_ANTICIPATION_MS,
   noteChunkScheduled,
   resetVisemes,
   setVisemeClock,
@@ -115,6 +117,48 @@ describe("phonemeLipSync registry (VC-8)", () => {
 
     fakeClockSec = null; // AudioContext chưa sẵn sàng
     expect(currentVisemeFromClock()).toBeNull();
+  });
+
+  it("K222 lỗi 2: đón trước khẩu hình ~60 ms trước mốc âm học (kể cả âm môi mở đầu t=0)", () => {
+    const tq = new TimelineQueue();
+    tq.setPending([
+      { v: "nil", tMs: 0 },
+      { v: "aa", tMs: 200 },
+      { v: "oh", tMs: 400 },
+    ]);
+    tq.noteChunkScheduled(10.0, 0.6);
+
+    expect(DEFAULT_VISEME_ANTICIPATION_MS).toBe(60);
+    // 55 ms TRƯỚC khi mẩu audio bắt đầu (anchor=10.0s): đón trước âm môi mở đầu 'nil' không nuốt nhịp /m/
+    expect(tq.currentViseme(9.945, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("nil");
+    // 80 ms trước anchor (ngoài cửa sổ 60 ms) -> chưa áp
+    expect(tq.currentViseme(9.92, DEFAULT_VISEME_ANTICIPATION_MS)).toBeNull();
+    // 55 ms trước mốc 200 ms (trong cửa sổ đón trước 60 ms) -> mở sẵn 'aa'
+    expect(tq.currentViseme(10.145, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("aa");
+    // 55 ms trước mốc 400 ms -> chuyển sẵn 'oh'
+    expect(tq.currentViseme(10.345, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("oh");
+    // 80 ms trước mốc 200 ms (ngoài cửa sổ 60 ms) -> vẫn giữ 'nil'
+    expect(tq.currentViseme(10.12, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("nil");
+  });
+
+  it("K222 lỗi 1: applyPhonemeVisemeToBands ép cứng 0.0 cho 'nil' và giữ nguyên RMS khi null", () => {
+    const bands = ["aa", "oh", "ee", "ih", "ou"];
+    // Đường RMS mặc định (viseme === null): không đổi bất kỳ giá trị nào
+    const rmsOnly = [0.7, 0.5, 0.4, 0.3, 0.2];
+    applyPhonemeVisemeToBands(rmsOnly, bands, null);
+    expect(rmsOnly).toEqual([0.7, 0.5, 0.4, 0.3, 0.2]);
+
+    // Đường âm vị gặp 'nil' (/m, b, p/ hoặc âm cuối môi hoá): ép cứng 0.0 dù RMS cao
+    const closed = [0.9, 0.8, 0.7, 0.6, 0.5];
+    applyPhonemeVisemeToBands(closed, bands, "nil");
+    expect(closed).toEqual([0, 0, 0, 0, 0]);
+
+    // Nguyên âm 'ih' (ư/ơ): tăng kênh ih, hạ mềm kênh khác
+    const vowel = [0.4, 0.4, 0.4, 0.4, 0.4];
+    applyPhonemeVisemeToBands(vowel, bands, "ih");
+    expect(vowel[3]).toBeCloseTo(0.4 * 1.35 + 0.25, 5);
+    expect(vowel[0]).toBeCloseTo(0.4 * 0.55, 5);
+    expect(vowel[4]).toBeCloseTo(0.4 * 0.55, 5);
   });
 
   it("F5: multi-chunk duration accumulation tích lũy thời lượng qua nhiều frame 100ms mà không đóng miệng sớm", () => {
