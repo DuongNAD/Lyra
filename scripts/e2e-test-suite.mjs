@@ -48,6 +48,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { E2EReporter, spawnGatewayServer, DEFAULT_PORT, ROOT_DIR } from './e2e/helpers.mjs'
 import { runProtocolFramingTests } from './e2e/01-protocol-framing.mjs'
 import { runAuthorizationOriginTests } from './e2e/02-authorization-origin.mjs'
@@ -57,6 +58,48 @@ import { runVoiceLifecycleTests } from './e2e/05-voice-lifecycle.mjs'
 import { runConcurrencyTests } from './e2e/06-concurrency.mjs'
 import { runBoundaryAuditReport } from './e2e/07-boundary-audit.mjs'
 // KHÔNG import `08-real-world-scenarios.mjs` vào đây — cố ý, xem ghi chú ở đầu file.
+
+export const DEPRECATED_WEBSOCKET_EXIT_CODE = 2
+export const REPLACEMENT_E2E_COMMAND = 'npm run e2e:gateway'
+export const REPLACEMENT_E2E_SCRIPT = 'scripts/e2e-gateway-ci.mjs'
+
+/**
+ * Thông điệp chặn fail-closed cho bộ E2E WebSocket cũ (K248).
+ *
+ * Gateway WebSocket đã bị xoá ở commit `f041c08` khi LIVA chuyển sang giao thức
+ * JSON-RPC qua stdin (`liva-native-core`). Script này cố ý thoát ngay với mã khác 0
+ * thay vì treo chờ cổng hoặc báo lỗi kết nối khó hiểu.
+ */
+export function buildDeprecatedSuiteMessage({ json = false } = {}) {
+  if (json) {
+    return JSON.stringify(
+      {
+        ok: false,
+        deprecated: true,
+        exitCode: DEPRECATED_WEBSOCKET_EXIT_CODE,
+        removedInCommit: 'f041c08',
+        reason: 'Gateway WebSocket đã bị xoá ở commit f041c08; scripts/e2e-test-suite.mjs không còn dùng được.',
+        replacement: {
+          npmScript: REPLACEMENT_E2E_COMMAND,
+          script: REPLACEMENT_E2E_SCRIPT,
+          releaseNpmScript: 'npm run e2e:gateway:release',
+          liveModelsNpmScript: 'npm run e2e:live-models',
+        },
+      },
+      null,
+      2,
+    )
+  }
+
+  return [
+    '❌ `scripts/e2e-test-suite.mjs` (`npm run test:e2e`) đã ngừng hoạt động.',
+    '   Lý do: gateway WebSocket đã bị xoá ở commit `f041c08`; LIVA hiện giao tiếp qua stdin JSON-RPC.',
+    '   Hãy chuyển sang bộ kiểm thử đầu-cuối còn sống:',
+    `     • Debug   : ${REPLACEMENT_E2E_COMMAND}  (chạy node ${REPLACEMENT_E2E_SCRIPT})`,
+    '     • Release : npm run e2e:gateway:release',
+    '     • Model thật (TTS & vision): npm run e2e:live-models',
+  ].join('\n')
+}
 
 const argv = process.argv.slice(2)
 const getArg = (name) => {
@@ -75,6 +118,16 @@ const targetSection = getArg('--section') || getArg('--tier')
 const sectionNum = targetSection ? parseInt(targetSection, 10) : null
 
 async function main() {
+  // Chặn ngay trước khi spawn binary hay mở socket WebSocket (K248).
+  const msg = buildDeprecatedSuiteMessage({ json: isJson })
+  if (isJson) {
+    console.log(msg)
+  } else {
+    console.error(msg)
+  }
+  process.exit(DEPRECATED_WEBSOCKET_EXIT_CODE)
+
+  // Phần thân WebSocket cũ bên dưới được giữ nguyên làm tư liệu lịch sử (không bao giờ thực thi).
   const reporter = new E2EReporter({ json: isJson })
   reporter.startSuite()
 
@@ -134,7 +187,25 @@ async function main() {
   process.exit(success ? 0 : 1)
 }
 
-main().catch((err) => {
-  console.error('Lỗi nghiêm trọng:', err)
-  process.exit(1)
-})
+function normalizeModulePath(filePath) {
+  const resolved = path.resolve(filePath)
+  let canonical = resolved
+  try {
+    canonical = fs.realpathSync(resolved)
+  } catch {
+    canonical = resolved
+  }
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+export function isExecutedAsMain(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false
+  return normalizeModulePath(argv1) === normalizeModulePath(fileURLToPath(moduleUrl))
+}
+
+if (isExecutedAsMain()) {
+  main().catch((err) => {
+    console.error('Lỗi nghiêm trọng:', err)
+    process.exit(1)
+  })
+}

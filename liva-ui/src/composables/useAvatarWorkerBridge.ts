@@ -33,6 +33,7 @@ import {
   computeMinFrameIntervalMs,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
+import type { CupCameraParallaxPayload } from '../cup/cupParallaxWiring';
 
 // ═══════════════════════════════════════════════════════
 //  Worker Message Protocol Contracts (M2 Spec)
@@ -105,6 +106,7 @@ export type AvatarWorkerInbound =
   | { type: 'TRIGGER_SACCADE'; targetYaw?: number; targetPitch?: number }
   | { type: 'UPDATE_EXPRESSIONS'; expressions: FaceExpressions }
   | { type: 'SET_FACE_TRACKING_ACTIVE'; active: boolean }
+  | { type: 'SET_OFF_AXIS_PARALLAX'; payload: CupCameraParallaxPayload | null }
   | { type: 'START_AUTO_BLINK' }
   | { type: 'START_LIP_SYNC' }
   | { type: 'STOP_LIP_SYNC' }
@@ -1479,6 +1481,14 @@ export function useAvatarWorkerBridge(
     }
   }
 
+  function setOffAxisParallax(payload: CupCameraParallaxPayload | null) {
+    if (!isWorkerActive.value && (fallbackModel || fallbackLoadPromise)) {
+      runFallback((m) => m.setOffAxisParallax?.(payload));
+    } else {
+      postToWorker({ type: 'SET_OFF_AXIS_PARALLAX', payload });
+    }
+  }
+
   function getSaccadeOffset(): { yaw: number; pitch: number } {
     if (!isWorkerActive.value && fallbackModel) {
       return fallbackModel.getSaccadeOffset();
@@ -1736,6 +1746,7 @@ export function useAvatarWorkerBridge(
     setExpression,
     updateLookAt,
     lookAt,
+    setOffAxisParallax,
     updateExpressions,
     setFaceTrackingActive,
     getSaccadeOffset,
