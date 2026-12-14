@@ -824,19 +824,34 @@ describe('avatarWorker.ts', () => {
       cb(nowMs);
     };
 
-    // 1. RMS thuần (không có viseme): giữ nguyên giá trị đã scale từ bridge, không nhân BAND_SENSITIVITY lần hai
+    // 1. RMS thuần (không có viseme): không nhân BAND_SENSITIVITY lần hai và kẹp tổng ≤ 1.0 (KA13)
+    await dispatchWorkerMessage({
+      type: 'AUDIO_RMS',
+      bands: new Float32Array([0.3, 0.2, 0.15, 0.1, 0.05]),
+    });
+    runStep();
+    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.3, 5);
+    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.2, 5);
+    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.15, 5);
+    expect(latestVrm?.expressionManager.values.ih).toBeCloseTo(0.1, 5);
+    expect(latestVrm?.expressionManager.values.ou).toBeCloseTo(0.05, 5);
+
+    // RMS tổng cao (> 1.05) phải bị kẹp về tổng đúng 1.05 (giữ nguyên kênh chủ đạo aa=0.6 <= 0.88)
     await dispatchWorkerMessage({
       type: 'AUDIO_RMS',
       bands: new Float32Array([0.6, 0.4, 0.3, 0.2, 0.1]),
     });
     runStep();
+    const rmsCapSum =
+      (latestVrm?.expressionManager.values.aa ?? 0) +
+      (latestVrm?.expressionManager.values.oh ?? 0) +
+      (latestVrm?.expressionManager.values.ee ?? 0) +
+      (latestVrm?.expressionManager.values.ih ?? 0) +
+      (latestVrm?.expressionManager.values.ou ?? 0);
+    expect(rmsCapSum).toBeCloseTo(1.05, 5);
     expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.6, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.4, 5);
-    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.3, 5);
-    expect(latestVrm?.expressionManager.values.ih).toBeCloseTo(0.2, 5);
-    expect(latestVrm?.expressionManager.values.ou).toBeCloseTo(0.1, 5);
 
-    // 2. VC-8 + RMS: khớp công thức use3DModel.ts (khớp: *1.35 + 0.25, khác: *0.55, nil: *0.12)
+    // 2. VC-8 + KA13 + RMS: khớp công thức applyPhonemeVisemeToBands (cổng năng lượng + bảo toàn kênh chủ đạo + kẹp tổng ≤ 1.05)
     const timeOrigin = performance.timeOrigin || 0;
     const baseAudioSec = (timeOrigin + nowMs) / 1000;
     await dispatchWorkerMessage({ type: 'SYNC_CLOCK', clockOffset: 0 });
@@ -859,10 +874,11 @@ describe('avatarWorker.ts', () => {
     });
 
     // t = +50 ms -> +60 ms anticipation = 110 ms < 200 ms -> vẫn là cue 'aa'
+    // raw: aa = 0.4*1.35 + 0.25 = 0.79 (<= 0.88 giữ nguyên), 4 kênh khác nén vào 1.05 - 0.79 = 0.26 (0.065 mỗi kênh)
     runStep(0.016, 50);
-    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.4 * 1.35 + 0.25, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.4 * 0.55, 5);
-    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.4 * 0.55, 5);
+    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.79, 5);
+    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.065, 5);
+    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.065, 5);
 
     // t = +150 ms (trước mốc 200 ms đúng 50 ms — trong cửa sổ đón trước 60 ms của K222 lỗi 2)
     // -> worker đã đón trước cue 'nil' và ép cứng 0.0 (K222 lỗi 1) dù RMS cao 0.8

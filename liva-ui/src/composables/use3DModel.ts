@@ -26,6 +26,12 @@ import {
 import { ref, shallowRef, type Ref, type ShallowRef } from 'vue';
 import type { FaceExpressions } from './useFaceTracking';
 import {
+  applyCameraProjectionWithParallax,
+  DEFAULT_AVATAR_CAMERA_POSITION,
+  type CupCameraParallaxPayload,
+  type OffAxisCameraLike,
+} from '../cup/cupParallaxWiring';
+import {
   useAvatarAnimation,
   type AvatarAnimationApi,
   type AvatarClipState,
@@ -160,6 +166,7 @@ export interface Use3DModelReturn {
   /** Hiện một cảm xúc, giữ `holdMs` (mặc định 4 s) rồi tự tắt; `neutral` tắt dần. */
   setExpression: (emotion: string, intensity?: number, holdMs?: number) => void;
   updateLookAt: (yaw: number, pitch: number) => void;
+  setOffAxisParallax?: (payload: CupCameraParallaxPayload | null) => void;
   updateExpressions: (expressions: FaceExpressions) => void;
   setFaceTrackingActive: (active: boolean) => void;
   getSaccadeOffset: () => { yaw: number; pitch: number };
@@ -575,12 +582,29 @@ export function use3DModel(
   //  Định vị nhân vật theo toạ độ màn hình
   // ═══════════════════════════════════════════
 
+  let activeOffAxisParallax: CupCameraParallaxPayload | null = null;
+
+  function applyCameraProjection() {
+    applyCameraProjectionWithParallax(
+      camera as unknown as OffAxisCameraLike,
+      activeOffAxisParallax,
+      getViewSize(),
+    );
+  }
+
+  function setOffAxisParallax(payload: CupCameraParallaxPayload | null) {
+    activeOffAxisParallax = payload?.active ? payload : null;
+    applyCameraProjection();
+  }
+
   /**
    * Kích thước khung nhìn (đơn vị world) tại mặt phẳng z=0 — nơi nhân vật đứng.
    * Camera phối cảnh: chiều cao = 2·d·tan(fov/2); chiều rộng = chiều cao · aspect.
    */
   function getViewSize(): { width: number; height: number } {
-    const distance = Math.abs(camera.position.z);
+    const distance = activeOffAxisParallax?.active
+      ? Math.abs(DEFAULT_AVATAR_CAMERA_POSITION.z)
+      : Math.abs(camera.position.z);
     const height = 2 * distance * Math.tan((camera.fov * Math.PI) / 360);
     return { width: height * camera.aspect, height };
   }
@@ -590,7 +614,10 @@ export function use3DModel(
     const view = getViewSize();
     const worldX = (avatarScreenX - 0.5) * view.width;
     // Mép trên khung nhìn, rồi đi xuống theo tỉ lệ ny
-    const topY = camera.position.y + view.height / 2;
+    const baseCameraY = activeOffAxisParallax?.active
+      ? DEFAULT_AVATAR_CAMERA_POSITION.y
+      : camera.position.y;
+    const topY = baseCameraY + view.height / 2;
     const worldY = topY - avatarScreenY * view.height;
     avatarRoot.position.set(worldX, worldY, 0);
     avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
@@ -717,7 +744,7 @@ export function use3DModel(
     viewportWidth = width;
     viewportHeight = height;
     camera.aspect = width / height;
-    camera.updateProjectionMatrix();
+    applyCameraProjection();
     const nextDpr = getRenderPixelRatio(width, height);
     renderer?.setPixelRatio(nextDpr);
     renderer?.setSize(width, height);
@@ -1620,7 +1647,7 @@ export function use3DModel(
   const RMS_DEAD_ZONE = 0.05;
   /** Asymmetric attack/decay filter coefficients for real-time acoustic envelope tracking (F7) */
   const RMS_ATTACK_FACTOR = 0.8; // Fast rise: opening mouth quickly (<15ms)
-  const RMS_DECAY_FACTOR = 0.25; // Smooth release: closing mouth naturally without jitter
+  const RMS_DECAY_FACTOR = 0.65; // KA13: xả nhanh về <0.05 trong khoảng lặng dấu phẩy (~200 ms) thay vì giữ mở 330 ms
 
   /**
    * Start real-time audio-driven lip-sync by reading an analyser that the
@@ -1644,7 +1671,14 @@ export function use3DModel(
 
     // BAND_RANGES above indexes bins of THIS fftSize — the two move together.
     analyser.fftSize = 256; // 128 frequency bins
-    analyser.smoothingTimeConstant = 0.4; // Moderate temporal smoothing in the analyser itself
+    analyser.smoothingTimeConstant = 0.15; // KA13: xả gọn trong khoảng lặng 200 ms thay vì đuôi 330 ms ở 0.4
+    if ('minDecibels' in analyser) {
+      try {
+        analyser.minDecibels = -62;
+      } catch {
+        // Bỏ qua nếu môi trường test mock đặt maxDecibels thấp hơn
+      }
+    }
 
     audioAnalyserNode = analyser;
     audioFreqData = new Uint8Array(analyser.frequencyBinCount); // 128 bins
@@ -2212,6 +2246,7 @@ export function use3DModel(
     triggerMotion,
     setExpression,
     updateLookAt,
+    setOffAxisParallax,
     updateExpressions,
     setFaceTrackingActive,
     getSaccadeOffset: () => ({ yaw: saccadeYaw, pitch: saccadePitch }),

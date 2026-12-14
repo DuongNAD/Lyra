@@ -21,28 +21,129 @@ import type { VisemeCue } from "./speakerFrame";
 export const DEFAULT_VISEME_ANTICIPATION_MS = 60;
 
 /**
- * K222: Trộn biên độ RMS 5 dải tần với viseme hiện hành từ đường `LIVA_LIPSYNC=phoneme`.
- * - Khi `viseme === null`: giữ nguyên đường RMS mặc định.
- * - Khi `viseme === 'nil'` (âm môi `/m, b, p/` hoặc âm cuối môi hoá `-ong/-ung/-oc/-uc`):
- *   ép cứng toàn bộ 5 kênh khẩu hình về `0.0` (không để lọt ~12% từ RMS âm mũi `/m/`).
- * - Khi là nguyên âm (`aa`, `oh`, `ee`, `ih`, `ou`): tăng kênh khớp và hạ mềm kênh khác.
+ * KA13: Ngưỡng năng lượng dải tần tối thiểu để cộng sàn mở miệng `+0.25`.
+ * Khi mọi dải tần <= ngưỡng này (khung im lặng / nghỉ dấu phẩy), sàn = `0` để
+ * tuyệt đối không há miệng giả trong khoảng lặng.
+ */
+export const PHONEME_ENERGY_GATE_MIN = 0.05;
+/** Ngưỡng năng lượng đạt đủ 100% sàn `+0.25` (nội suy tuyến tính mượt từ MIN → FULL). */
+export const PHONEME_ENERGY_GATE_FULL = 0.15;
+/** Sàn cộng thêm cho kênh nguyên âm khớp khi có năng lượng thoại thật. */
+export const PHONEME_PRIMARY_FLOOR = 0.25;
+/** Hệ số giữ dịu cho các kênh nguyên âm phụ khác kênh khớp. */
+export const PHONEME_SECONDARY_SCALE = 0.35;
+/**
+ * KA13: Trần tổng trọng số 5 kênh khẩu hình (`aa + oh + ee + ih + ou`).
+ * Trên `bellatrix-0.2.3-mieng-to15.vrm`, cả 5 blendshape đều kéo hàm xuống;
+ * giữ tổng ≤ `1.05` (và kênh chủ đạo ≤ `0.88`) bảo đảm khoang miệng không bao giờ
+ * cộng dồn tràn qua đường cằm ở cả hai chế độ `phoneme` lẫn `rms`, trong khi vẫn
+ * giữ rõ biên độ nguyên âm chủ đạo.
+ */
+export const MAX_TOTAL_MOUTH_WEIGHT = 1.05;
+/** Trần tối đa cho một kênh nguyên âm chủ đạo đơn lẻ trên `bellatrix-0.2.3-mieng-to15.vrm`. */
+export const MAX_DOMINANT_MOUTH_WEIGHT = 0.88;
+
+/**
+ * Chuẩn hoá 5 kênh khẩu hình theo cơ chế bảo toàn kênh chủ đạo (KA13):
+ * - Nếu tổng <= `maxTotal`: giữ nguyên từng kênh (sau khi kẹp an toàn `[0, 1]`).
+ * - Nếu tổng > `maxTotal`: giữ nguyên kênh chủ đạo (kẹp trần `min(maxTotal, MAX_DOMINANT_MOUTH_WEIGHT)`)
+ *   và nén tỷ lệ các kênh phụ vào phần ngân sách còn lại `maxTotal - domVal`,
+ *   bảo đảm tổng cuối cùng <= `maxTotal` và hình nguyên âm luôn sắc nét.
+ */
+export function capMouthExpressionSum(
+  values: number[],
+  maxTotal: number = MAX_TOTAL_MOUTH_WEIGHT,
+  preferredIndex: number = -1,
+): void {
+  const safeCap = Number.isFinite(maxTotal) && maxTotal > 0 ? maxTotal : MAX_TOTAL_MOUTH_WEIGHT;
+  let total = 0;
+  let domIdx = -1;
+  let domRaw = -1;
+  for (let i = 0; i < values.length; i++) {
+    const raw = values[i];
+    const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(raw, 1.0)) : 0;
+    values[i] = clamped;
+    total += clamped;
+    if (clamped > domRaw) {
+      domRaw = clamped;
+      domIdx = i;
+    }
+  }
+  if (total <= safeCap || total <= 0) return;
+
+  if (preferredIndex >= 0 && preferredIndex < values.length && values[preferredIndex] > 0) {
+    domIdx = preferredIndex;
+  }
+  if (domIdx < 0) return;
+
+  const domCap = Math.min(safeCap, MAX_DOMINANT_MOUTH_WEIGHT);
+  const domVal = Math.min(values[domIdx], domCap);
+  const othersRaw = total - values[domIdx];
+  const remainingBudget = Math.max(0, safeCap - domVal);
+
+  values[domIdx] = domVal;
+  if (othersRaw > 0) {
+    const scale = Math.min(1, remainingBudget / othersRaw);
+    for (let i = 0; i < values.length; i++) {
+      if (i !== domIdx) {
+        values[i] *= scale;
+      }
+    }
+  }
+}
+
+/**
+ * K222 + KA13: Trộn biên độ RMS 5 dải tần với viseme hiện hành từ đường `LIVA_LIPSYNC=phoneme`:
+ * - Khi `viseme === null` (đường RMS thuần): giữ hình RMS nhưng vẫn kẹp tổng ≤ `MAX_TOTAL_MOUTH_WEIGHT`
+ *   để không tràn lòng miệng qua cằm trên `to15`.
+ * - Khi `viseme === 'nil'` (âm môi `/m, b, p/`, âm cuối môi hoá `-ong/-ung`, hoặc nghỉ dấu phẩy):
+ *   ép cứng toàn bộ 5 kênh khẩu hình về `0.0`.
+ * - Khi là nguyên âm (`aa`, `oh`, `ee`, `ih`, `ou`): tăng kênh khớp và chỉ cộng sàn `+0.25`
+ *   theo cổng năng lượng thực (`PHONEME_ENERGY_GATE_MIN..FULL`), hạ dịu kênh khác, rồi kẹp tổng ≤ `1.0`.
  */
 export function applyPhonemeVisemeToBands(
   values: number[],
   bandExpressions: readonly string[],
   viseme: string | null,
 ): void {
-  if (viseme === null) return;
-  const matchedBand = bandExpressions.indexOf(viseme);
-  for (let band = 0; band < values.length; band++) {
-    if (viseme === "nil") {
+  if (viseme === null) {
+    capMouthExpressionSum(values);
+    return;
+  }
+  if (viseme === "nil") {
+    for (let band = 0; band < values.length; band++) {
       values[band] = 0;
-    } else if (band === matchedBand) {
-      values[band] = Math.min(values[band] * 1.35 + 0.25, 1.0);
-    } else {
-      values[band] *= 0.55;
+    }
+    return;
+  }
+
+  let maxEnergy = 0;
+  for (let band = 0; band < values.length; band++) {
+    const v = values[band];
+    if (Number.isFinite(v) && v > maxEnergy) {
+      maxEnergy = v;
     }
   }
+  const energyGate =
+    maxEnergy <= PHONEME_ENERGY_GATE_MIN
+      ? 0
+      : Math.min(
+          1,
+          (maxEnergy - PHONEME_ENERGY_GATE_MIN) /
+            (PHONEME_ENERGY_GATE_FULL - PHONEME_ENERGY_GATE_MIN),
+        );
+  const floorBoost = PHONEME_PRIMARY_FLOOR * energyGate;
+
+  const matchedBand = bandExpressions.indexOf(viseme);
+  for (let band = 0; band < values.length; band++) {
+    const base = Number.isFinite(values[band]) ? Math.max(0, values[band]) : 0;
+    if (band === matchedBand) {
+      values[band] = Math.min(base * 1.35 + floorBoost, 1.0);
+    } else {
+      values[band] = base * PHONEME_SECONDARY_SCALE;
+    }
+  }
+  capMouthExpressionSum(values, MAX_TOTAL_MOUTH_WEIGHT, matchedBand);
 }
 
 export interface AnchoredTimeline {

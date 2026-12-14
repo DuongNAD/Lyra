@@ -148,6 +148,8 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "reset_memory",
     "memory:search_hybrid",
     "memory:upsert_vector",
+    "memory:embedding_status",
+    "memory:reembed_mismatched",
     "contacts:list",
     "contacts:upsert",
     "contacts:delete",
@@ -541,6 +543,30 @@ mod tests {
                 authorize_command(denied, "voice:set_settings").is_err(),
                 "{denied:?} phải bị từ chối với voice:set_settings (ranh giới an ninh K88)"
             );
+        }
+    }
+
+    #[test]
+    fn k148_reembed_commands_chi_mo_cho_dashboard() {
+        for cmd in ["memory:embedding_status", "memory:reembed_mismatched"] {
+            assert!(
+                is_known_command(cmd),
+                "{cmd} phải nằm trong is_known_command"
+            );
+            assert!(
+                authorize_command(CommandPrincipal::TauriDashboard, cmd).is_ok(),
+                "TauriDashboard phải được phép gọi {cmd}"
+            );
+            for denied in [
+                CommandPrincipal::TauriWidget,
+                CommandPrincipal::TauriSetup,
+                CommandPrincipal::Telegram,
+            ] {
+                assert!(
+                    authorize_command(denied, cmd).is_err(),
+                    "{denied:?} phải bị từ chối với {cmd} (ranh giới Dashboard K148)"
+                );
+            }
         }
     }
 }

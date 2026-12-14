@@ -772,7 +772,7 @@ mod tests {
         let now_ms = 1_000_000_000_000i64;
         let day_ms = 86_400_000i64;
 
-        // Fact: Inferred personal preference, age = 180 days (1 base half-life)
+        // Fact: Inferred personal preference, age = 180 days (1 base time constant tau; exp(-1) ~= 0.3679; half-life ~= 124.8 days)
         let mut meta = FactScoringMeta {
             fact_id: "fact_pref".into(),
             subject: "user".into(),
@@ -801,7 +801,7 @@ mod tests {
         let expected_5 = (-0.5f64).exp();
         assert!(
             (decay_5 - expected_5).abs() < 1e-4,
-            "access_count=5 must double half-life"
+            "access_count=5 must double time constant tau (and half-life)"
         );
         assert!(
             decay_5 > decay_0,

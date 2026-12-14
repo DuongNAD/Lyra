@@ -1,8 +1,8 @@
 ---
 title: "Crate liva-tools: CLI chẩn đoán, benchmark và đánh giá"
-updated: 2026-12-07
-commit: fd48b5e2
-stale-ok: e50b20c8
+updated: 2026-12-13
+commit: 4398ed33
+stale-ok: 644222f5
 status: living
 covers:
   - crates/liva-tools/Cargo.toml
@@ -25,7 +25,7 @@ Crate là thành viên workspace và phụ thuộc trực tiếp `liva-native-co
 
 ## 2. Cây lệnh
 
-Bốn nhóm lệnh cấp một (`crates/liva-tools/src/main.rs#Commands`):
+Năm nhóm lệnh cấp một (`crates/liva-tools/src/main.rs#Commands`):
 
 ```
 liva-tools
@@ -42,8 +42,9 @@ liva-tools
 ├── bench [đích]          đo độ trễ/thông lượng                (BenchTarget)
 │   └── ttft | wer | rag | fact_trie | voice | wakeword | router
 ├── doctor                kiểm tra trước khi chạy (5 mục)       (DoctorArgs)
-└── eval [đích]           đánh giá                              (EvalTarget)
-    └── tool_calling | recall | retrieval | stress | vietnamese
+├── eval [đích]           đánh giá                              (EvalTarget)
+│   └── tool_calling | recall | retrieval | stress | vietnamese
+└── reembed               kiểm kê & nhúng lại vector lệch model (ReembedArgs)
 ```
 
 ## 3. Chi tiết từng nhóm
@@ -94,6 +95,10 @@ Không kiểm CUDA/VRAM. Cờ `--check-models` được khai báo nhưng không 
 ### 3.4. `eval`
 
 `eval` không kèm đích chạy `recall`, `retrieval`, `stress`, `tool_calling`, `vietnamese` (`crates/liva-tools/src/main.rs#run_eval`). Các đích nhận tham số riêng: `tool_calling --dataset`, `recall --suite` (alias `liva`), `retrieval --queries`, `stress --rounds`, `vietnamese --out-markdown` (alias `vi`) (`crates/liva-tools/src/main.rs#EvalTarget`). Lưu ý: đích `vietnamese` gọi `liva-native-core/src/eval/vietnamese_suite.rs#run_vietnamese_evaluation_suite`, chỉ chấm bộ định tuyến mẫu `DeterministicToolRouter` trên các ca sinh theo khuôn (không chấm đường xử lý thật của lõi hay model GGUF cục bộ); riêng `eval retrieval` được đánh dấu rõ là kiểm khói đồ chơi dùng bảng tạm `knowledge_items` + `LIKE` trên 5 câu tiếng Anh, **không** đo `vec_idx` thật (để đo mốc truy hồi bộ nhớ tiếng Việt thật của K50, dùng `cargo test -p liva-native-core --test harness memory_eval -- --nocapture`, mã ở `liva-native-core/tests/memory_eval.rs`).
+
+### 3.5. `reembed`
+
+Định nghĩa ở `crates/liva-tools/src/main.rs#ReembedArgs`, xử lý ở `crates/liva-tools/src/main.rs#run_reembed` (K148 / K144-4). Hỗ trợ `--db <file>`, `--model-dir <dir>`, `--batch-size <n>` (mặc định `32`, tối đa `256`), `--max-vectors <n>`, `--dry-run` (chỉ kiểm kê bằng `liva-native-core/src/db.rs#get_embedding_model_inventory_with_crypto`, không ghi DB) và `--json`. Khi chạy thật, mở `EmbeddingEngine`, đọc khoá từ `LIVA_ENCRYPTION_KEY` hoặc `.device_key` cạnh DB (fail-closed nếu thiếu khoá), rồi gọi `liva-native-core/src/db.rs#reembed_mismatched_batch_after_with` theo từng lô `SAVEPOINT` (bỏ qua fail-closed các hàng `Locked`, giữ nguyên `created_at`/`last_accessed_at`/`access_count`/`decay_weight`).
 
 ## 4. Quan hệ với `liva-native-core/src/bin/`
 

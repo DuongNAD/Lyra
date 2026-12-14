@@ -268,6 +268,7 @@ struct PendingEvent {
 
 /// Báo cáo `urgent` chưa đọc, không do chính vòng lặp này sinh, chưa có lời nhắc.
 async fn pending_events(state: &Arc<AppState>) -> Result<Vec<PendingEvent>, String> {
+    let crypto = state.crypto.clone();
     state
         .db
         .writer_actor
@@ -293,7 +294,18 @@ async fn pending_events(state: &Arc<AppState>) -> Result<Vec<PendingEvent>, Stri
                 .map_err(|e| e.to_string())?;
             let mut out = Vec::new();
             for row in mapped {
-                let (id, title) = row.map_err(|e| e.to_string())?;
+                let (id, raw_title) = row.map_err(|e| e.to_string())?;
+                let title = match crate::reports::decrypt_report_title(&crypto, &raw_title) {
+                    Ok(plain) => plain,
+                    Err(reason) => {
+                        tracing::warn!(
+                            report_id = id,
+                            reason,
+                            "proactive: bỏ qua báo cáo urgent có tiêu đề không giải mã được (fail-closed)"
+                        );
+                        continue;
+                    }
+                };
                 out.push(PendingEvent {
                     key: event_key(id),
                     title,

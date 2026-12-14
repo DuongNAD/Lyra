@@ -126,6 +126,11 @@ jobs:
         npm run typecheck -w obsidian-llm-wiki
         npm test -w obsidian-llm-wiki
 
+    - name: Avatar Numeric QA (advisory)
+      run: |
+        node --test scripts/avatar-qa.test.mjs
+        npm run avatar:qa -- --advisory --out-dir liva-ui/coverage/avatar-qa
+
   rust-check:
     name: Rust Workspace Quality
     runs-on: ubuntu-latest
