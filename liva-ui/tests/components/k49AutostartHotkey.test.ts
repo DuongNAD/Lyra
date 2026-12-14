@@ -148,14 +148,14 @@ describe("K49 — Autostart (default OFF) & Global Shortcut Ctrl+Shift+S", () =>
     expect(enableMock).toHaveBeenCalledTimes(1);
     expect(disableMock).not.toHaveBeenCalled();
     expect((checkbox.element as HTMLInputElement).checked).toBe(true);
-    expect(toastSuccessMock).toHaveBeenCalledWith("✓ Đã bật khởi động cùng Windows");
+    expect(toastSuccessMock).toHaveBeenCalledWith("Đã bật khởi động cùng Windows");
 
     // Tắt lại
     await checkbox.setValue(false);
     await flushPromises();
     expect(disableMock).toHaveBeenCalledTimes(1);
     expect((checkbox.element as HTMLInputElement).checked).toBe(false);
-    expect(toastSuccessMock).toHaveBeenCalledWith("✓ Đã tắt khởi động cùng Windows");
+    expect(toastSuccessMock).toHaveBeenCalledWith("Đã tắt khởi động cùng Windows");
 
     wrapper.unmount();
   });

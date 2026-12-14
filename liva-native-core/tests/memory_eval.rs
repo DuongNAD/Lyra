@@ -2040,7 +2040,8 @@ fn k58_l3_graph_ab_live_llm_eval() {
         println!("  L3_EDGE: ({s}) --[{r}]--> ({o}) | dom={dom} cat={cat} src={src}");
     }
 
-    let mut csr_graph = db::csr_graph::CsrGraph::from_db(&conn).expect("CsrGraph::from_db");
+    let mut csr_graph = db::csr_graph::CsrGraph::from_db_with_crypto(&conn, Some(&crypto))
+        .expect("CsrGraph::from_db_with_crypto");
     csr_graph.compile_csr();
 
     let probe_scope = ConversationMemoryScope::new(&dataset.owner_id, "eval_probe")

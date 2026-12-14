@@ -292,6 +292,11 @@ pub fn build_app_state() -> Result<Boot, BootError> {
             )
         })?;
 
+    // K170-2: Gắn khoá mã hoá cho tầng đồ thị L3 (DbActor + DatabasePool) và nạp lại CsrGraph.
+    if let Err(err) = db.attach_crypto_and_reload_l3(&boot_crypto.engine) {
+        tracing::warn!(%err, "Không dựng lại được đồ thị tri thức L3 sau khi gắn khoá mã hoá");
+    }
+
     let (audio_stream, audio_handle) = match rodio::OutputStream::try_default() {
         Ok((s, h)) => (Some(s), Some(h)),
         // Không có thiết bị ra âm thanh KHÔNG phải lỗi chí mạng: chat, bộ nhớ,

@@ -10,11 +10,11 @@ const { t } = useI18n(() => props.currentLang);
 
 <template>
   <div class="tab-nav">
-    <button class="tab-btn" :class="{ active: activeTab === 'l0' }" @click="$emit('update:activeTab', 'l0')">🧠 {{ t("mem_tab_l0") }}</button>
-    <button class="tab-btn" :class="{ active: activeTab === 'l0_5' }" @click="$emit('update:activeTab', 'l0_5')">📑 {{ t("mem_tab_l05") }}</button>
-    <button class="tab-btn" :class="{ active: activeTab === 'vectors' }" @click="$emit('update:activeTab', 'vectors')">🌐 {{ t("mem_tab_l1") }}</button>
-    <button class="tab-btn" :class="{ active: activeTab === 'events' }" @click="$emit('update:activeTab', 'events')">🕰️ {{ t("mem_tab_l2") }}</button>
-    <button class="tab-btn" :class="{ active: activeTab === 'facts' }" @click="$emit('update:activeTab', 'facts')">💾 {{ t("mem_tab_l3") }}</button>
+    <button class="tab-btn" :class="{ active: activeTab === 'l0' }" @click="$emit('update:activeTab', 'l0')">{{ t("mem_tab_l0") }}</button>
+    <button class="tab-btn" :class="{ active: activeTab === 'l0_5' }" @click="$emit('update:activeTab', 'l0_5')">{{ t("mem_tab_l05") }}</button>
+    <button class="tab-btn" :class="{ active: activeTab === 'vectors' }" @click="$emit('update:activeTab', 'vectors')">{{ t("mem_tab_l1") }}</button>
+    <button class="tab-btn" :class="{ active: activeTab === 'events' }" @click="$emit('update:activeTab', 'events')">{{ t("mem_tab_l2") }}</button>
+    <button class="tab-btn" :class="{ active: activeTab === 'facts' }" @click="$emit('update:activeTab', 'facts')">{{ t("mem_tab_l3") }}</button>
   </div>
 </template>
 

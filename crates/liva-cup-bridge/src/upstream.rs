@@ -23,6 +23,10 @@ use tokio_rustls::TlsConnector;
 use tracing::{debug, info, warn};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::discovery::{
+    DialFailureKind, DiscoveryConfig, DiscoveryPlan, DiscoveryScheduler, LanCandidateProvider,
+    classify_tcp_connect_error, discover_pinned_server,
+};
 use crate::error::BridgeError;
 use crate::health::{
     AudioProbe, CAPABILITY_HARDWARE_AEC, HardwareAecMode, decide_hardware_aec, is_xvf3800_pair,
@@ -73,6 +77,7 @@ pub struct UpstreamConfig {
     pub max_backoff: Duration,
     pub hardware_aec_mode: HardwareAecMode,
     pub audio_probe_timeout: Duration,
+    pub discovery: DiscoveryConfig,
 }
 
 /// Chạy vòng điều phối chính của kết nối chiều ra LIVA tới khi nhận tín hiệu tắt.
@@ -84,6 +89,7 @@ pub async fn run_upstream_manager(
     mcp_server: Arc<CupMcpServer>,
     mic_mute: Arc<MicMuteState>,
     audio_probe: Arc<dyn AudioProbe>,
+    candidate_provider: Arc<dyn LanCandidateProvider>,
     mut cmd_rx: mpsc::Receiver<UpstreamCommand>,
     status_tx: watch::Sender<BridgeControlEvent>,
     downstream_tx: broadcast::Sender<DownstreamPacket>,
@@ -110,6 +116,7 @@ pub async fn run_upstream_manager(
     let mut next_backoff = cfg.initial_backoff;
     let mut manual_pair_mode = false;
     let mut in_reconnect_loop = false;
+    let mut discovery_scheduler = DiscoveryScheduler::new(cfg.discovery.clone());
 
     loop {
         if *shutdown_rx.borrow() {
@@ -179,6 +186,7 @@ pub async fn run_upstream_manager(
                                         attempt = 0;
                                         next_backoff = cfg.initial_backoff;
                                         in_reconnect_loop = false;
+                                        discovery_scheduler.reset();
                                         emit_control(
                                             &downstream_tx,
                                             BridgeControlEvent::PairingResult {
@@ -205,12 +213,14 @@ pub async fn run_upstream_manager(
                             attempt = 0;
                             next_backoff = cfg.initial_backoff;
                             in_reconnect_loop = false;
+                            discovery_scheduler.reset();
                         }
                         UpstreamCommand::Reconnect => {
                             manual_pair_mode = false;
                             attempt = 0;
                             next_backoff = cfg.initial_backoff;
                             in_reconnect_loop = false;
+                            discovery_scheduler.reset();
                         }
                         UpstreamCommand::RelayFromWeb(_) => {
                             emit_control(
@@ -272,6 +282,7 @@ pub async fn run_upstream_manager(
                 attempt = 0;
                 next_backoff = cfg.initial_backoff;
                 in_reconnect_loop = false;
+                discovery_scheduler.reset();
             }
             SessionOutcome::ResetAndUnpair | SessionOutcome::UnpairedByServer { .. } => {
                 if let SessionOutcome::UnpairedByServer { ref reason } = session_outcome {
@@ -285,10 +296,12 @@ pub async fn run_upstream_manager(
                 next_backoff = cfg.initial_backoff;
                 manual_pair_mode = false;
                 in_reconnect_loop = false;
+                discovery_scheduler.reset();
             }
             SessionOutcome::EnterPairing => {
                 manual_pair_mode = true;
                 in_reconnect_loop = false;
+                discovery_scheduler.reset();
             }
             SessionOutcome::ImmediatePairSubmit {
                 host,
@@ -327,6 +340,7 @@ pub async fn run_upstream_manager(
                             attempt = 0;
                             next_backoff = cfg.initial_backoff;
                             in_reconnect_loop = false;
+                            discovery_scheduler.reset();
                             emit_control(
                                 &downstream_tx,
                                 BridgeControlEvent::PairingResult {
@@ -347,6 +361,7 @@ pub async fn run_upstream_manager(
             SessionOutcome::Disconnected {
                 had_handshake,
                 fatal,
+                failure_kind,
                 reason,
             } => {
                 in_reconnect_loop = true;
@@ -354,9 +369,61 @@ pub async fn run_upstream_manager(
                 if had_handshake && !fatal {
                     attempt = 0;
                     next_backoff = cfg.initial_backoff;
+                    discovery_scheduler.reset();
                 } else if fatal {
                     // Sau lỗi nghiêm trọng từ server, tăng bậc backoff ngay thay vì quay về mức khởi đầu.
                     next_backoff = next_backoff.saturating_mul(2).min(cfg.max_backoff);
+                } else if !manual_pair_mode {
+                    let plan =
+                        discovery_scheduler.record_failure_and_plan(failure_kind, Instant::now());
+                    if plan != DiscoveryPlan::Skip {
+                        let outcome = discover_pinned_server(
+                            &rec,
+                            &identity,
+                            &cfg.discovery,
+                            plan,
+                            candidate_provider.as_ref(),
+                            &mut shutdown_rx,
+                        )
+                        .await;
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                        discovery_scheduler.record_attempt_finished(
+                            outcome.ran_full_subnet_scan,
+                            outcome.found.is_some(),
+                            Instant::now(),
+                        );
+                        if let Some(found_target) = outcome.found {
+                            let new_ip = found_target.host.to_string();
+                            let mut updated_rec = rec.clone();
+                            match store.update_active_endpoint_atomic(
+                                &mut updated_rec,
+                                new_ip.clone(),
+                                found_target.port,
+                            ) {
+                                Ok(()) => {
+                                    info!(
+                                        ip = %new_ip,
+                                        port = updated_rec.port,
+                                        "đã tìm lại LIVA ở {new_ip}"
+                                    );
+                                    paired = Some(updated_rec);
+                                    attempt = 0;
+                                    next_backoff = cfg.initial_backoff;
+                                    in_reconnect_loop = false;
+                                    continue;
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        ip = %new_ip,
+                                        error = %err,
+                                        "tìm thấy máy chủ LIVA khớp vân tay nhưng không lưu được paired_server.json"
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
                 let wait = compute_backoff_with_jitter(next_backoff, cfg.max_backoff);
                 next_backoff = next_backoff.saturating_mul(2).min(cfg.max_backoff);
@@ -395,11 +462,13 @@ pub async fn run_upstream_manager(
                                 attempt = 0;
                                 next_backoff = cfg.initial_backoff;
                                 in_reconnect_loop = false;
+                                discovery_scheduler.reset();
                             }
                             UpstreamCommand::Reconnect => {
                                 attempt = 0;
                                 next_backoff = cfg.initial_backoff;
                                 in_reconnect_loop = false;
+                                discovery_scheduler.reset();
                             }
                             UpstreamCommand::PairSubmit { host, port, code, server_fp } => {
                                 publish_status(
@@ -430,6 +499,7 @@ pub async fn run_upstream_manager(
                                             attempt = 0;
                                             next_backoff = cfg.initial_backoff;
                                             in_reconnect_loop = false;
+                                            discovery_scheduler.reset();
                                             emit_control(
                                                 &downstream_tx,
                                                 BridgeControlEvent::PairingResult {
@@ -473,6 +543,7 @@ enum SessionOutcome {
     Disconnected {
         had_handshake: bool,
         fatal: bool,
+        failure_kind: DialFailureKind,
         reason: String,
     },
 }
@@ -588,6 +659,7 @@ async fn run_pinned_session(
             return SessionOutcome::Disconnected {
                 had_handshake: false,
                 fatal: false,
+                failure_kind: DialFailureKind::Other,
                 reason: format!("lỗi cấu hình TLS ghim vân tay: {err}"),
             };
         }
@@ -597,26 +669,38 @@ async fn run_pinned_session(
     let connect_res = tokio::time::timeout(CONNECT_AND_HANDSHAKE_TIMEOUT, async {
         let tcp = TcpStream::connect((rec.host.as_str(), rec.port))
             .await
-            .map_err(|e| format!("lỗi TCP tới {}:{}: {e}", rec.host, rec.port))?;
+            .map_err(|e| {
+                let kind = classify_tcp_connect_error(&e);
+                (kind, format!("lỗi TCP tới {}:{}: {e}", rec.host, rec.port))
+            })?;
         tcp.set_nodelay(true)
-            .map_err(|e| format!("lỗi TCP_NODELAY: {e}"))?;
+            .map_err(|e| (DialFailureKind::Other, format!("lỗi TCP_NODELAY: {e}")))?;
         let tls = connector
             .connect(body_link_server_name(), tcp)
             .await
-            .map_err(|e| format!("lỗi bắt tay TLS 1.3 ghim vân tay: {e}"))?;
+            .map_err(|e| {
+                (
+                    DialFailureKind::Other,
+                    format!("lỗi bắt tay TLS 1.3 ghim vân tay: {e}"),
+                )
+            })?;
         if tls.get_ref().1.alpn_protocol() != Some(ALPN_PROTOCOL) {
-            return Err("ALPN không khớp liva-body-link/1".to_string());
+            return Err((
+                DialFailureKind::Other,
+                "ALPN không khớp liva-body-link/1".to_string(),
+            ));
         }
-        Ok::<_, String>(tls)
+        Ok::<_, (DialFailureKind, String)>(tls)
     })
     .await;
 
     let tls = match connect_res {
         Ok(Ok(stream)) => stream,
-        Ok(Err(reason)) => {
+        Ok(Err((failure_kind, reason))) => {
             return SessionOutcome::Disconnected {
                 had_handshake: false,
                 fatal: false,
+                failure_kind,
                 reason,
             };
         }
@@ -624,6 +708,7 @@ async fn run_pinned_session(
             return SessionOutcome::Disconnected {
                 had_handshake: false,
                 fatal: false,
+                failure_kind: DialFailureKind::TimeoutOrUnreachable,
                 reason: "hết thời gian kết nối TLS 1.3".to_string(),
             };
         }
@@ -661,6 +746,7 @@ async fn run_pinned_session(
         return SessionOutcome::Disconnected {
             had_handshake: false,
             fatal: false,
+            failure_kind: DialFailureKind::Other,
             reason: err.to_string(),
         };
     }
@@ -707,6 +793,7 @@ async fn run_pinned_session(
                         return SessionOutcome::Disconnected {
                             had_handshake: false,
                             fatal: err.fatal,
+                            failure_kind: DialFailureKind::Other,
                             reason: format!("HELLO bị từ chối ({:?}): {}", err.code, err.message),
                         };
                     }
@@ -714,6 +801,7 @@ async fn run_pinned_session(
                         return SessionOutcome::Disconnected {
                             had_handshake: false,
                             fatal: false,
+                            failure_kind: DialFailureKind::Other,
                             reason: format!("chờ HELLO_ACK nhưng nhận {:?}", other.frame_type()),
                         };
                     }
@@ -722,6 +810,7 @@ async fn run_pinned_session(
                     return SessionOutcome::Disconnected {
                         had_handshake: false,
                         fatal: false,
+                        failure_kind: DialFailureKind::Other,
                         reason: format!(
                             "khung {:?} không hoàn chỉnh khi chờ HELLO_ACK",
                             raw_frame.frame_type
@@ -732,6 +821,7 @@ async fn run_pinned_session(
                     return SessionOutcome::Disconnected {
                         had_handshake: false,
                         fatal: false,
+                        failure_kind: DialFailureKind::Other,
                         reason: format!("HELLO_ACK không hợp lệ: {err}"),
                     };
                 }
@@ -741,6 +831,7 @@ async fn run_pinned_session(
             return SessionOutcome::Disconnected {
                 had_handshake: false,
                 fatal: false,
+                failure_kind: DialFailureKind::Other,
                 reason: "máy chủ đóng kết nối trước HELLO_ACK".to_string(),
             };
         }
@@ -748,6 +839,7 @@ async fn run_pinned_session(
             return SessionOutcome::Disconnected {
                 had_handshake: false,
                 fatal: false,
+                failure_kind: DialFailureKind::Other,
                 reason: err.to_string(),
             };
         }
@@ -755,6 +847,7 @@ async fn run_pinned_session(
             return SessionOutcome::Disconnected {
                 had_handshake: false,
                 fatal: false,
+                failure_kind: DialFailureKind::Other,
                 reason: "hết thời gian chờ HELLO_ACK".to_string(),
             };
         }
@@ -784,6 +877,7 @@ async fn run_pinned_session(
             return SessionOutcome::Disconnected {
                 had_handshake: true,
                 fatal: false,
+                failure_kind: DialFailureKind::Other,
                 reason: err.to_string(),
             };
         }
@@ -821,6 +915,7 @@ async fn run_pinned_session(
                         return SessionOutcome::Disconnected {
                             had_handshake: true,
                             fatal: false,
+                            failure_kind: DialFailureKind::Other,
                             reason: err.to_string(),
                         };
                     }
@@ -831,6 +926,7 @@ async fn run_pinned_session(
                     return SessionOutcome::Disconnected {
                         had_handshake: true,
                         fatal: false,
+                        failure_kind: DialFailureKind::Other,
                         reason: err.to_string(),
                     };
                 }
@@ -842,6 +938,7 @@ async fn run_pinned_session(
                     return SessionOutcome::Disconnected {
                         had_handshake: true,
                         fatal: false,
+                        failure_kind: DialFailureKind::Other,
                         reason: "quá hạn heartbeat PONG".to_string(),
                     };
                 }
@@ -854,6 +951,7 @@ async fn run_pinned_session(
                     return SessionOutcome::Disconnected {
                         had_handshake: true,
                         fatal: false,
+                        failure_kind: DialFailureKind::Other,
                         reason: err.to_string(),
                     };
                 }
@@ -883,6 +981,7 @@ async fn run_pinned_session(
                             return SessionOutcome::Disconnected {
                                 had_handshake: true,
                                 fatal: false,
+                                failure_kind: DialFailureKind::Other,
                                 reason: format!("lỗi ghi khung lên LIVA: {err}"),
                             };
                         }
@@ -890,6 +989,7 @@ async fn run_pinned_session(
                             return SessionOutcome::Disconnected {
                                 had_handshake: true,
                                 fatal: false,
+                                failure_kind: DialFailureKind::Other,
                                 reason: format!("lỗi flush TLS tới LIVA: {err}"),
                             };
                         }
@@ -927,6 +1027,7 @@ async fn run_pinned_session(
                                     return SessionOutcome::Disconnected {
                                         had_handshake: true,
                                         fatal: false,
+                                        failure_kind: DialFailureKind::Other,
                                         reason: err.to_string(),
                                     };
                                 }
@@ -968,6 +1069,7 @@ async fn run_pinned_session(
                                     return SessionOutcome::Disconnected {
                                         had_handshake: true,
                                         fatal: true,
+                                        failure_kind: DialFailureKind::Other,
                                         reason,
                                     };
                                 }
@@ -981,6 +1083,7 @@ async fn run_pinned_session(
                         return SessionOutcome::Disconnected {
                             had_handshake: true,
                             fatal: false,
+                            failure_kind: DialFailureKind::Other,
                             reason: "LIVA đóng stream TLS sạch".to_string(),
                         };
                     }
@@ -988,6 +1091,7 @@ async fn run_pinned_session(
                         return SessionOutcome::Disconnected {
                             had_handshake: true,
                             fatal: false,
+                            failure_kind: DialFailureKind::Other,
                             reason: err.to_string(),
                         };
                     }
@@ -1117,6 +1221,7 @@ async fn execute_pairing(
 
     Ok(PairedServerRecord {
         host: trimmed_host.to_string(),
+        pinned_host: trimmed_host.to_string(),
         port,
         server_fp: creds.pinned_server_cert_sha256,
         server_fp_hex: fingerprint_to_hex(&creds.pinned_server_cert_sha256),

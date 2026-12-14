@@ -160,7 +160,7 @@ describe("K35 FRIENDLY-ERRORS (BL-19, BL-20)", () => {
     expect(onJsonMessage).toHaveBeenCalledWith({
       event: "ai_spoken_response",
       payload: {
-        text: `⚠️ ${NO_MODEL_LOADED_FRIENDLY_VI}`,
+        text: NO_MODEL_LOADED_FRIENDLY_VI,
         action: "open_setup",
       },
     });

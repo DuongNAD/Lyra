@@ -54,13 +54,22 @@ declare module "three" {
 
   export class WebGLRenderer {
     constructor(parameters: { canvas: HTMLCanvasElement; alpha?: boolean; antialias?: boolean });
+    capabilities?: {
+      getMaxAnisotropy: () => number;
+    };
     dispose: () => void;
     forceContextLoss: () => void;
     render: (scene: Scene, camera: PerspectiveCamera) => void;
     setClearColor: (color: number, alpha?: number) => void;
     setPixelRatio: (ratio: number) => void;
     setSize: (width: number, height: number) => void;
+    toneMapping: ToneMapping;
   }
+
+  export type ToneMapping = number;
+  export const NoToneMapping: 0;
+  export const LinearFilter: number;
+  export const LinearMipmapLinearFilter: number;
 
   export class Clock {
     getDelta: () => number;
@@ -104,21 +113,39 @@ declare module "three" {
     update: (delta: number) => void;
   }
 
-  export class AmbientLight extends Object3D {
+  export class Light extends Object3D {
+    intensity: number;
+    color: { getHex: () => number };
+  }
+
+  export class AmbientLight extends Light {
     constructor(color: number, intensity?: number);
   }
 
-  export class HemisphereLight extends Object3D {
+  export class HemisphereLight extends Light {
     constructor(skyColor: number, groundColor: number, intensity?: number);
   }
 
-  export class DirectionalLight extends Object3D {
+  export class DirectionalLight extends Light {
     constructor(color: number, intensity?: number);
   }
 
   export class Texture {
     dispose: () => void;
     needsUpdate: boolean;
+    isTexture?: boolean;
+    anisotropy?: number;
+    generateMipmaps?: boolean;
+    minFilter?: number;
+    magFilter?: number;
+    isDataTexture?: boolean;
+    isCompressedTexture?: boolean;
+    isCubeTexture?: boolean;
+    isDepthTexture?: boolean;
+    isFramebufferTexture?: boolean;
+    isRenderTargetTexture?: boolean;
+    isVideoTexture?: boolean;
+    mipmaps?: unknown[];
   }
 
   export class CanvasTexture extends Texture {
@@ -178,4 +205,58 @@ declare module "three/examples/jsm/loaders/FBXLoader.js" {
       onError?: (error: unknown) => void,
     ) => void;
   }
+}
+
+declare module "three/examples/jsm/postprocessing/EffectComposer.js" {
+  import type { WebGLRenderer } from "three";
+
+  export class EffectComposer {
+    constructor(renderer: WebGLRenderer);
+    addPass: (pass: unknown) => void;
+    setPixelRatio: (pixelRatio: number) => void;
+    setSize: (width: number, height: number) => void;
+    render: (deltaTime?: number) => void;
+    dispose: () => void;
+  }
+}
+
+declare module "three/examples/jsm/postprocessing/RenderPass.js" {
+  import type { PerspectiveCamera, Scene } from "three";
+
+  export class RenderPass {
+    constructor(scene: Scene, camera: PerspectiveCamera);
+    dispose?: () => void;
+  }
+}
+
+declare module "three/examples/jsm/postprocessing/OutputPass.js" {
+  export class OutputPass {
+    constructor();
+    dispose: () => void;
+  }
+}
+
+declare module "three/examples/jsm/postprocessing/ShaderPass.js" {
+  export interface FxaaResolutionUniform {
+    value: {
+      x: number;
+      y: number;
+      set: (x: number, y: number) => void;
+    };
+  }
+
+  export class ShaderPass {
+    constructor(shader: unknown);
+    material: {
+      uniforms: Record<string, { value: unknown } | undefined> & {
+        resolution?: FxaaResolutionUniform;
+      };
+      dispose?: () => void;
+    };
+    dispose?: () => void;
+  }
+}
+
+declare module "three/examples/jsm/shaders/FXAAShader.js" {
+  export const FXAAShader: Record<string, unknown>;
 }

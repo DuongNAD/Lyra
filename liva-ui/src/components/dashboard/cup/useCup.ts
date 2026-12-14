@@ -1,28 +1,53 @@
 /**
  * useCup.ts — Quản lý Cốc Body Link qua các lệnh Tauri IPC của cửa sổ Dashboard
  * =============================================================================
- * Hợp đồng khớp `liva-native-core/src/commands/cup.rs` (PR #43 / M19 B6a) và
+ * Hợp đồng khớp `liva-native-core/src/commands/cup.rs` (PR #43 / M19 B6a, K193) và
  * sự kiện thời gian thực `cup:status` (`liva-desktop/src-tauri/src/lib.rs`, M38 / D48):
  *   - `cup:status` (RPC + sự kiện Tauri `"cup:status"`)
  *   - `cup:pair_start` (`{ host? }` -> `PairingTicket` với `code`, `qrUri`, `expiresInSecs`)
  *   - `cup:pair_cancel`
  *   - `cup:unpair` (`{ deviceId }` hoặc `{ all: true }`)
+ *   - `cup:reset_trust_store` (`{ confirm: true }` — chỉ chạy khi lỗi `trust_store_corrupt`)
+ *   - `cup:get_memory_mode` / `cup:set_memory_mode` (`{ mode, ttlMinutes }` — K181 / K144-5)
  *
- * BẤT BIẾN BẢO MẬT (QD-BODYLINK / QD-BODYLINK-B6 / QD-BODYLINK-MUTED / D14 / D48):
+ * BẤT BIẾN BẢO MẬT (QD-BODYLINK / QD-BODYLINK-B6 / QD-BODYLINK-MUTED / D14 / D48 / QD-COC-KHACH-1312):
  *   1. Tuyệt đối KHÔNG ghi `ticket.code`, `ticket.qrUri` hay đối tượng `ticket`
  *      ra `logger`, `console`, `localStorage`, `sessionStorage` hoặc bất kỳ nơi lưu nào.
  *   2. Tuyệt đối KHÔNG cung cấp lệnh bật/tắt mic của Cốc từ Dashboard — chỉ hiển thị
  *      trạng thái nhận một chiều từ phần cứng Cốc (`micMuted: boolean | null`).
+ *   3. Chế độ bộ nhớ Cốc luôn fail-closed về `'guest'` khi chưa đọc được, payload lỗi hoặc hết TTL.
  */
 import { ref, onUnmounted } from 'vue';
 import { detectPlatform } from '../../../platform';
 import type { IPlatformAdapter } from '../../../platform/IPlatformAdapter';
 import { logger } from '../../../utils/logger';
+import {
+  buildCupMemoryModePayload,
+  createDefaultCupMemoryModeState,
+  normalizeCupMemoryMode,
+  type CupMemoryModePreset,
+  type CupMemoryModeState,
+  type CupSetMemoryModePayload,
+} from './cupMemoryMode';
+
+export {
+  buildCupMemoryModePayload,
+  createDefaultCupMemoryModeState,
+  deriveCupMemoryPreset,
+  normalizeCupMemoryMode,
+  CUP_MEMORY_OWNER_TTL_MINUTES,
+  type CupMemoryMode,
+  type CupMemoryModePreset,
+  type CupMemoryModeState,
+  type CupSetMemoryModePayload,
+} from './cupMemoryMode';
 
 /** Tên sự kiện Tauri phát ảnh chụp `CupStatus` theo thứ tự FIFO (`CUP_STATUS_EVENT`, M38). */
 export const CUP_STATUS_EVENT = 'cup:status';
 
 export type CupMicStatusKind = 'listening' | 'muted' | 'unknown';
+
+export type CupStartupErrorKind = 'trust_store_corrupt' | 'other';
 
 export interface PairedDeviceSummary {
   deviceId: string;
@@ -56,6 +81,8 @@ export interface CupStatus {
   /** Số thứ tự đơn điệu của ảnh chụp `CupStatus` dùng chống đua giữa RPC và sự kiện `"cup:status"`. */
   statusSeq?: number;
   startupError?: string | null;
+  /** Phân loại lỗi khởi động (`K193`): `'trust_store_corrupt'` khi `cup_trust.enc` hỏng/sai khoá. */
+  startupErrorKind?: CupStartupErrorKind | null;
 }
 
 export type CupStatusEventSubscriber = (
@@ -84,6 +111,14 @@ export interface UnpairResponse {
   unpaired: boolean;
   removedDeviceIds: string[];
   disconnectedActive: boolean;
+}
+
+export interface ResetTrustStoreResponse {
+  reset: boolean;
+  backupFileName: string | null;
+  restarted: boolean;
+  requiresRepair: boolean;
+  serverFingerprint: string | null;
 }
 
 export interface UseCupOptions {
@@ -123,6 +158,11 @@ export function normalizeCupStatus(raw: unknown): CupStatus | null {
       ? Math.trunc(obj.statusSeq)
       : 0;
 
+  const startupErrorKind: CupStartupErrorKind | null =
+    obj.startupErrorKind === 'trust_store_corrupt' || obj.startupErrorKind === 'other'
+      ? obj.startupErrorKind
+      : null;
+
   return {
     enabled: obj.enabled,
     running: Boolean(obj.running),
@@ -138,6 +178,7 @@ export function normalizeCupStatus(raw: unknown): CupStatus | null {
     micMuteSeq,
     statusSeq,
     startupError: typeof obj.startupError === 'string' ? obj.startupError : null,
+    startupErrorKind,
   };
 }
 
@@ -230,6 +271,16 @@ export function useCup(options: UseCupOptions = {}) {
   const error = ref<string | null>(null);
   const actionError = ref<string | null>(null);
   const busyAction = ref<string | null>(null);
+  const resetNotice = ref<ResetTrustStoreResponse | null>(null);
+
+  // Chế độ bộ nhớ Cốc (K181 / QD-COC-KHACH-1312): luôn khởi tạo fail-closed ở 'guest'.
+  const memoryMode = ref<CupMemoryModeState>(createDefaultCupMemoryModeState());
+  const memoryModeLoading = ref(false);
+  const memoryModeError = ref<string | null>(null);
+  const memoryModeRemainingSecs = ref<number | null>(null);
+  let memoryModeExpiresAtMs: number | null = null;
+  let memoryModeTimer: ReturnType<typeof setInterval> | null = null;
+  let memoryLoadSeq = 0;
 
   // Vé ghép đôi chỉ sống trong bộ nhớ phiên hiện tại; tự xoá khi hết hạn / huỷ / unmount.
   const ticket = ref<PairingTicket | null>(null);
@@ -280,6 +331,9 @@ export function useCup(options: UseCupOptions = {}) {
     }
 
     status.value = normalized;
+    if (normalized.startupErrorKind === 'trust_store_corrupt') {
+      resetNotice.value = null;
+    }
     if (!normalized.pairingOpen && ticket.value) {
       clearTicket();
     }
@@ -323,6 +377,96 @@ export function useCup(options: UseCupOptions = {}) {
     } catch (err) {
       statusSubscriptionStarted = false;
       logger.warn('[useCup] Không đăng ký được sự kiện cup:status:', err);
+    }
+  };
+
+  const clearMemoryModeTimer = () => {
+    memoryModeExpiresAtMs = null;
+    memoryModeRemainingSecs.value = null;
+    if (memoryModeTimer !== null) {
+      clearInterval(memoryModeTimer);
+      memoryModeTimer = null;
+    }
+  };
+
+  const applyMemoryModeState = (next: CupMemoryModeState) => {
+    memoryMode.value = next;
+    clearMemoryModeTimer();
+    if (next.mode === 'owner' && next.expiresAtMs !== null) {
+      const left = Math.ceil((next.expiresAtMs - nowFn()) / 1000);
+      if (left <= 0) {
+        // Fail-closed: đã quá hạn ngay lúc nhận -> chuyển về Guest.
+        memoryMode.value = { ...createDefaultCupMemoryModeState(), envLocked: next.envLocked };
+        return;
+      }
+      memoryModeExpiresAtMs = next.expiresAtMs;
+      memoryModeRemainingSecs.value = left;
+      memoryModeTimer = setInterval(() => {
+        if (memoryModeExpiresAtMs === null) {
+          clearMemoryModeTimer();
+          return;
+        }
+        const secsLeft = Math.ceil((memoryModeExpiresAtMs - nowFn()) / 1000);
+        if (secsLeft <= 0) {
+          const locked = memoryMode.value.envLocked;
+          clearMemoryModeTimer();
+          memoryMode.value = { ...createDefaultCupMemoryModeState(), envLocked: locked };
+        } else {
+          memoryModeRemainingSecs.value = secsLeft;
+        }
+      }, 1000);
+    }
+  };
+
+  const loadMemoryMode = async (): Promise<void> => {
+    const seq = ++memoryLoadSeq;
+    memoryModeLoading.value = true;
+    memoryModeError.value = null;
+    try {
+      const res = await ipc('cup:get_memory_mode', {});
+      if (seq !== memoryLoadSeq) return;
+      const normalized = normalizeCupMemoryMode(res, nowFn());
+      if (!normalized) {
+        applyMemoryModeState(createDefaultCupMemoryModeState());
+        memoryModeError.value = 'Phản hồi chế độ bộ nhớ Cốc không hợp lệ';
+        return;
+      }
+      applyMemoryModeState(normalized);
+    } catch (e) {
+      if (seq !== memoryLoadSeq) return;
+      // Fail-closed: lỗi RPC luôn đưa giao diện về chế độ Khách để tránh báo sai là Chủ máy.
+      applyMemoryModeState(createDefaultCupMemoryModeState());
+      memoryModeError.value = errorText(e);
+    } finally {
+      if (seq === memoryLoadSeq) {
+        memoryModeLoading.value = false;
+      }
+    }
+  };
+
+  const setMemoryMode = async (preset: CupMemoryModePreset): Promise<boolean> => {
+    memoryModeError.value = null;
+    busyAction.value = 'memory_mode';
+    const payload: CupSetMemoryModePayload = buildCupMemoryModePayload(preset);
+    try {
+      const res = await ipc('cup:set_memory_mode', {
+        mode: payload.mode,
+        ttlMinutes: payload.ttlMinutes,
+      });
+      const normalized = normalizeCupMemoryMode(res, nowFn());
+      if (!normalized) {
+        memoryModeError.value = 'Phản hồi cập nhật chế độ bộ nhớ Cốc không hợp lệ';
+        return false;
+      }
+      applyMemoryModeState(normalized);
+      return true;
+    } catch (e) {
+      memoryModeError.value = errorText(e);
+      return false;
+    } finally {
+      if (busyAction.value === 'memory_mode') {
+        busyAction.value = null;
+      }
     }
   };
 
@@ -462,6 +606,37 @@ export function useCup(options: UseCupOptions = {}) {
     }
   };
 
+  const clearResetNotice = () => {
+    resetNotice.value = null;
+  };
+
+  const resetTrustStore = async (): Promise<ResetTrustStoreResponse | null> => {
+    actionError.value = null;
+    busyAction.value = 'reset_trust_store';
+    try {
+      const raw = (await ipc('cup:reset_trust_store', { confirm: true })) as Partial<ResetTrustStoreResponse> | null;
+      if (!raw || raw.reset !== true) {
+        throw new Error('Phản hồi đặt lại dữ liệu ghép đôi không hợp lệ');
+      }
+      const outcome: ResetTrustStoreResponse = {
+        reset: true,
+        backupFileName: typeof raw.backupFileName === 'string' ? raw.backupFileName : null,
+        restarted: Boolean(raw.restarted),
+        requiresRepair: raw.requiresRepair !== false,
+        serverFingerprint: typeof raw.serverFingerprint === 'string' ? raw.serverFingerprint : null,
+      };
+      clearTicket();
+      resetNotice.value = outcome;
+      await loadStatus();
+      return outcome;
+    } catch (e) {
+      actionError.value = errorText(e);
+      return null;
+    } finally {
+      busyAction.value = null;
+    }
+  };
+
   const stopStatusEvents = () => {
     if (statusEventUnlisten) {
       const fn = statusEventUnlisten;
@@ -478,6 +653,7 @@ export function useCup(options: UseCupOptions = {}) {
     isDisposed = true;
     stopStatusEvents();
     clearTicket();
+    clearMemoryModeTimer();
   });
 
   return {
@@ -486,15 +662,24 @@ export function useCup(options: UseCupOptions = {}) {
     error,
     actionError,
     busyAction,
+    resetNotice,
     ticket,
     remainingSecs,
+    memoryMode,
+    memoryModeLoading,
+    memoryModeError,
+    memoryModeRemainingSecs,
     loadStatus,
+    loadMemoryMode,
+    setMemoryMode,
     subscribeStatusEvents,
     applyStatusEvent: (payload: unknown) => applyStatusSnapshot(payload, 'event'),
     startPairing,
     cancelPairing,
     unpairDevice,
     unpairAll,
+    resetTrustStore,
+    clearResetNotice,
     clearTicket,
   };
 }

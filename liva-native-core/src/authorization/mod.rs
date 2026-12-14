@@ -200,6 +200,9 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "cup:pair_cancel",
     "cup:status",
     "cup:unpair",
+    "cup:reset_trust_store",
+    "cup:get_memory_mode",
+    "cup:set_memory_mode",
 ];
 
 const TELEGRAM_COMMANDS: &[&str] = &["ping", "status", "chat:completion"];
@@ -416,6 +419,9 @@ mod tests {
             "cup:pair_cancel",
             "cup:status",
             "cup:unpair",
+            "cup:reset_trust_store",
+            "cup:get_memory_mode",
+            "cup:set_memory_mode",
         ];
         for cmd in cup_cmds {
             assert!(

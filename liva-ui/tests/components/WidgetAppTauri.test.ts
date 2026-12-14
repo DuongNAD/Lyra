@@ -277,6 +277,7 @@ async function mountTauriWidget() {
     isCollapsed: boolean;
     isThinking: boolean;
     engineMode: string;
+    activeModelConfig: { filename?: string; type?: string; format?: string } | null;
     pendingDraft: { draft_id: string } | null;
     draftBusy: boolean;
     messages: { role: string; text: string; thinking?: string }[];
@@ -465,6 +466,32 @@ describe('WidgetApp.vue trong Tauri (không MockWebSocket)', () => {
     await vi.waitFor(() => expect(vm.pendingDraft).toBeNull());
     expect(vm.draftBusy).toBe(false);
     expect(lastAssistantBubble(w)).toContain('Đã gửi cho Minh qua telegram');
+  });
+
+  it('K186: get_config mặc định từ lõi Rust (vrmModel rỗng, live2dModel=pio) không đẩy models/live2d/pio/index.json vào VRMEngine 3D', async () => {
+    ipcResults.get_config = {
+      avatar: {
+        engineMode: 'auto',
+        live2dModel: 'models/live2d/pio/index.json',
+        vrmModel: '',
+        activeModel: '',
+        activeType: '2d',
+        activeFormat: 'json',
+      },
+      ui: {
+        widgetPosition: 'bottom-right',
+        dashboardTheme: 'dark',
+        avatarMode: 'auto',
+      },
+    };
+
+    const { vm } = await mountTauriWidget();
+    await vi.waitFor(() => expect(nativeCommands()).toContain('get_config'));
+    await nextTick();
+
+    expect(vm.engineMode).toBe('3D');
+    expect(vm.activeModelConfig?.filename).toBe('models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
+    expect(vm.activeModelConfig?.filename).not.toContain('live2d');
   });
 
   it('lệnh thất bại thành sự kiện <lệnh>_error, không khoá nút gửi', async () => {

@@ -135,7 +135,6 @@ const submitForm = async () => {
   <div class="onboarding-container animate-fadeIn">
     <div class="onboarding-card">
       <div class="onboarding-header">
-        <div class="logo-icon">✨</div>
         <h2 class="onboarding-title">{{ t('ob_title') }}</h2>
         <p class="onboarding-subtitle">{{ t('ob_subtitle') }}</p>
       </div>
@@ -186,7 +185,7 @@ const submitForm = async () => {
               <option value="vi-VN">{{ t('pr_lang_vi') }}</option>
               <option value="en-US">{{ t('pr_lang_en') }}</option>
             </select>
-            <span class="hint">🌐 {{ t('ob_lang_hint') }}</span>
+            <span class="hint">{{ t('ob_lang_hint') }}</span>
           </div>
 
           <div class="form-group half">
