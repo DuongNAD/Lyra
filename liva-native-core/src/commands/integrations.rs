@@ -70,12 +70,8 @@ fn send_text(payload: Value) -> Result<Value, String> {
         );
     }
 
-    let token = std::env::var("TELEGRAM_BOT_TOKEN")
-        .ok()
-        .filter(|t| !t.trim().is_empty())
-        .ok_or("Bot token missing")?;
-    let token_for_redact = token.clone();
-    let bot = teloxide::prelude::Bot::new(token);
+    let token = crate::telegram::read_bot_token_from_env().ok_or("Bot token missing")?;
+    let bot = teloxide::prelude::Bot::new(token.as_str());
     tokio::spawn(async move {
         use teloxide::prelude::Requester;
         // Fire-and-forget là **có chủ đích** (xem ghi chú đầu module): lệnh trả
@@ -88,7 +84,7 @@ fn send_text(payload: Value) -> Result<Value, String> {
             .await
         {
             let safe_err =
-                crate::telegram::redact_bot_token(&error.to_string(), Some(&token_for_redact));
+                crate::telegram::redact_bot_token(&error.to_string(), Some(token.as_str()));
             tracing::warn!("telegram:send_text tới chat {chat_id} thất bại: {safe_err}");
         }
     });

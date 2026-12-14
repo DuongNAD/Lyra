@@ -3,8 +3,45 @@ use rusqlite::OptionalExtension;
 use std::sync::Arc;
 use teloxide::prelude::*;
 use tracing::{error, info, warn};
+use zeroize::Zeroizing;
 
 pub use command::TelegramCommand;
+
+/// Bọc và chuẩn hoá token bot Telegram trong [`Zeroizing<String>`].
+///
+/// Trả `None` nếu giá trị vắng mặt hoặc chỉ gồm khoảng trắng; mọi bản tạm bị loại
+/// (khoảng trắng thừa hoặc rỗng) đều được tự xoá về 0 khi rời hàm.
+pub(crate) fn normalize_bot_token(raw: Option<Zeroizing<String>>) -> Option<Zeroizing<String>> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() == raw.len() {
+        Some(raw)
+    } else {
+        Some(Zeroizing::new(trimmed.to_string()))
+    }
+}
+
+/// Đọc token bot Telegram từ một tên biến môi trường cụ thể vào [`Zeroizing<String>`].
+///
+/// Dùng chung cho mọi điểm đọc môi trường (và kiểm thử đơn vị dùng biến cách ly).
+pub(crate) fn read_bot_token_from_env_var(var_name: &str) -> Option<Zeroizing<String>> {
+    normalize_bot_token(std::env::var(var_name).ok().map(Zeroizing::new))
+}
+
+/// Đọc `TELEGRAM_BOT_TOKEN` từ môi trường vào [`Zeroizing<String>`] để bộ đệm tự xoá
+/// về 0 ngay khi rời phạm vi. Trả `None` nếu chưa đặt hoặc chỉ gồm khoảng trắng.
+pub(crate) fn read_bot_token_from_env() -> Option<Zeroizing<String>> {
+    read_bot_token_from_env_var("TELEGRAM_BOT_TOKEN")
+}
+
+/// Kiểm tra nhanh `TELEGRAM_BOT_TOKEN` đã được đặt (khác rỗng sau `trim`) chưa;
+/// bộ đệm bọc [`Zeroizing<String>`] bị drop và xoá về 0 ngay trước khi hàm trả về.
+pub(crate) fn bot_token_configured_in_env() -> bool {
+    read_bot_token_from_env().is_some()
+}
 
 /// Maximum compressed voice message size accepted from Telegram (20 MiB).
 const MAX_VOICE_DOWNLOAD_BYTES: usize = 20 * 1024 * 1024;
@@ -287,12 +324,14 @@ pub struct TelegramBotManager {
 
 impl TelegramBotManager {
     pub fn new(
-        token: String,
+        token: impl Into<Zeroizing<String>>,
         allowed_ids: std::collections::HashSet<String>,
         state: Arc<AppState>,
         ipc_tx: Option<tokio::sync::mpsc::Sender<String>>,
     ) -> Self {
-        let bot = Bot::new(token);
+        let token: Zeroizing<String> = token.into();
+        let bot = Bot::new(token.as_str());
+        drop(token);
         Self {
             bot,
             allowed_ids,
@@ -703,12 +742,6 @@ async fn process_voice_message(
     if file.size != u32::MAX {
         check_voice_declared_size(u64::from(file.size), MAX_VOICE_DOWNLOAD_BYTES)?;
     }
-    let file_url = format!(
-        "https://api.telegram.org/file/bot{}/{}",
-        bot.token(),
-        file.path
-    );
-
     // Hạn chờ tải file thoại từ Telegram API (mặc định 30 giây). Nếu mạng nghẽn hoặc mất kết nối,
     // reqwest::Client có timeout tường minh sẽ ngắt và cảnh báo thay vì treo vô hạn.
     let download_timeout_secs = std::env::var("LIVA_TELEGRAM_DOWNLOAD_TIMEOUT_SECS")
@@ -721,7 +754,15 @@ async fn process_voice_message(
         .build()
         .map_err(|e| format!("Failed to build reqwest client: {e}"))?;
 
-    let response = match client.get(&file_url).send().await {
+    let req = {
+        let file_url = Zeroizing::new(format!(
+            "https://api.telegram.org/file/bot{}/{}",
+            bot.token(),
+            file.path
+        ));
+        client.get(file_url.as_str())
+    };
+    let response = match req.send().await {
         Ok(resp) => resp,
         Err(e) => {
             let safe_err = format_reqwest_error_redacted(e, bot.token());
@@ -1667,6 +1708,7 @@ mod telegram_tests {
                 stop_reason: crate::llm::StopReason::EndOfTurn,
                 reused_prefix_tokens: 0,
                 prefill_ms: None,
+                dropped_slice_ids: Vec::new(),
             }))
         });
 
@@ -1682,5 +1724,76 @@ mod telegram_tests {
             .expect("lượt Dashboard phải hoàn tất Ok không bị huỷ");
         assert_eq!(dash_out.text, "Chào Dashboard nguyên vẹn!");
         assert_eq!(dash_collected, "Chào Dashboard nguyên vẹn!");
+    }
+
+    #[test]
+    fn k243_normalize_bot_token_wraps_zeroizing_trims_and_rejects_blank() {
+        use zeroize::Zeroizing;
+
+        assert!(super::normalize_bot_token(None).is_none());
+        assert!(super::normalize_bot_token(Some(Zeroizing::new(String::new()))).is_none());
+        assert!(
+            super::normalize_bot_token(Some(Zeroizing::new("  \t\r\n ".to_string()))).is_none()
+        );
+
+        let exact: Zeroizing<String> = super::normalize_bot_token(Some(Zeroizing::new(
+            "123456789:AAH_EXACT_TOKEN".to_string(),
+        )))
+        .expect("token hợp lệ phải trả Some(Zeroizing<String>)");
+        assert_eq!(exact.as_str(), "123456789:AAH_EXACT_TOKEN");
+
+        let padded: Zeroizing<String> = super::normalize_bot_token(Some(Zeroizing::new(
+            "  123456789:AAH_PADDED_TOKEN \n".to_string(),
+        )))
+        .expect("token có khoảng trắng hai đầu phải được cắt sạch");
+        assert_eq!(padded.as_str(), "123456789:AAH_PADDED_TOKEN");
+    }
+
+    #[test]
+    fn k243_read_bot_token_from_env_var_roundtrip_and_manager_signature() {
+        use super::TelegramBotManager;
+        use crate::AppState;
+        use std::sync::Arc;
+        use zeroize::Zeroizing;
+
+        struct EnvGuard(&'static str);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    std::env::remove_var(self.0);
+                }
+            }
+        }
+
+        const TEST_VAR: &str = "LIVA_TEST_K243_TELEGRAM_BOT_TOKEN";
+        let _guard = EnvGuard(TEST_VAR);
+
+        // Chưa đặt → None
+        unsafe {
+            std::env::remove_var(TEST_VAR);
+        }
+        assert!(super::read_bot_token_from_env_var(TEST_VAR).is_none());
+
+        // Toàn khoảng trắng → None
+        unsafe {
+            std::env::set_var(TEST_VAR, "   \t\n ");
+        }
+        assert!(super::read_bot_token_from_env_var(TEST_VAR).is_none());
+
+        // Có khoảng trắng bao quanh → trả Some(Zeroizing<String>) đã cắt sạch
+        unsafe {
+            std::env::set_var(TEST_VAR, "  987654321:AAH_K243_SECRET  ");
+        }
+        let token: Zeroizing<String> = super::read_bot_token_from_env_var(TEST_VAR)
+            .expect("đường đọc env phải trả Some(Zeroizing<String>)");
+        assert_eq!(token.as_str(), "987654321:AAH_K243_SECRET");
+
+        // Khẳng định tại compile-time: TelegramBotManager::new nhận trực tiếp Zeroizing<String>.
+        let _ctor: fn(
+            Zeroizing<String>,
+            std::collections::HashSet<String>,
+            Arc<AppState>,
+            Option<tokio::sync::mpsc::Sender<String>>,
+        ) -> TelegramBotManager = TelegramBotManager::new;
     }
 }

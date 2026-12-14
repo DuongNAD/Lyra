@@ -14,6 +14,8 @@ pub mod local_ws;
 pub mod mcp;
 pub mod mute;
 pub mod offline_command;
+pub mod offline_mode;
+pub mod pairing_clap;
 pub mod protocol;
 pub mod static_files;
 pub mod store;
@@ -63,10 +65,29 @@ pub use crate::mute::{
     MicMuteState, MockMuteButtonHandle, MockMuteButtonReader, MuteButtonReader, MuteDebouncer,
     MuteSnapshot, open_platform_mute_button, should_block_relay_frame,
 };
+pub use crate::offline_mode::{
+    DEFAULT_COLD_BOOT_GRACE, DEFAULT_OFFLINE_DRAIN_TIMEOUT, DEFAULT_OFFLINE_GRACE,
+    DEFAULT_OFFLINE_TZ_OFFSET_MINUTES, LocalTimerState, LocalWallTime, MAX_MODEL_DIR_BYTES,
+    MAX_MODEL_DIR_FILES, MAX_SIDECAR_LINE_BYTES, OFFLINE_AUDIO_CHANNEL_CAPACITY, OfflineAsrConfig,
+    OfflineClock, OfflineError, OfflineModeMachine, OfflineRuntimeTelemetry, SidecarTranscriptLine,
+    SystemOfflineClock, VolumeExecutor, WpctlVolumeExecutor, build_wpctl_args,
+    compute_model_dir_sha256, format_volume_result_text, handle_sidecar_transcript,
+    normalize_sha256_hex, verify_model_dir_sha256, wall_time_from_unix_secs,
+};
+pub use crate::pairing_clap::{
+    CLAP_BANDPASS_HIGH_HZ, CLAP_BANDPASS_LOW_HZ, CLAP_COOLDOWN_MS, CLAP_LOW_BAND_CUTOFF_HZ,
+    CLAP_MAX_ATTACK_MS, CLAP_MAX_DECAY_MS, CLAP_MAX_GAP_MS, CLAP_MIN_GAP_MS, CLAP_MIN_QUIET_GAP_MS,
+    CLAP_PEAK_MIN_DBFS, CLAP_SNR_MIN_DB, DoubleClapDetector, MAX_PAIR_CAMERA_TTL_MS,
+    PAIR_CAMERA_TTL_MS, PAIR_CLAP_FRAME_MS, PAIR_CLAP_FRAME_SAMPLES, PAIR_CLAP_SAMPLE_RATE_HZ,
+    PAIR_CLAP_WINDOW_MS, PairingCameraGate, PairingClapConfig, PairingGateContext,
+    PairingGateState,
+};
+use crate::pairing_clap::{PairingCameraHandle, spawn_pairing_camera_controller};
 pub use crate::protocol::{
     BridgeControlEvent, ClientControlCommand, ConnectionState, DEFAULT_MAX_LOCAL_CLIENTS,
-    MAX_CONTROL_TEXT_BYTES, MAX_STATIC_FILE_BYTES, MAX_WS_BINARY_FRAME_BYTES, WS_PATH,
-    WS_SUBPROTOCOL, WS_TOKEN_PREFIX, validate_relay_frame,
+    MAX_CONTROL_TEXT_BYTES, MAX_STATIC_FILE_BYTES, MAX_WS_BINARY_FRAME_BYTES,
+    PairingCameraCloseReason, PairingCameraSource, WS_PATH, WS_SUBPROTOCOL, WS_TOKEN_PREFIX,
+    validate_relay_frame,
 };
 use crate::static_files::StaticWebDir;
 pub use crate::store::{
@@ -194,6 +215,11 @@ pub struct BridgeConfig {
     pub audio_probe_timeout: Duration,
     /// Cấu hình tự tìm lại máy chủ LIVA trong mạng LAN riêng khi địa chỉ cũ không nối được (K195).
     pub discovery: DiscoveryConfig,
+    /// Cấu hình chế độ lệnh tiếng Việt ngoại tuyến qua sidecar ASR stdin/stdout (K109 Phương án A / K252).
+    /// Mặc định TẮT (`sidecar_bin: None`): không đổi hành vi cầu nối khi không bật cờ.
+    pub offline_asr: OfflineAsrConfig,
+    /// Cấu hình cổng camera ghép đôi bằng từ đánh thức + vỗ tay 2 lần cục bộ (`QD-K251-CAM-1412`).
+    pub pairing_camera: PairingClapConfig,
 }
 
 impl Default for BridgeConfig {
@@ -214,6 +240,8 @@ impl Default for BridgeConfig {
             hardware_aec: HardwareAecMode::Auto,
             audio_probe_timeout: DEFAULT_AUDIO_PROBE_TIMEOUT,
             discovery: DiscoveryConfig::default(),
+            offline_asr: OfflineAsrConfig::default(),
+            pairing_camera: PairingClapConfig::default(),
         }
     }
 }
@@ -224,6 +252,8 @@ pub struct BridgeHandle {
     identity: SelfSignedIdentity,
     session_token: Zeroizing<String>,
     mic_mute: std::sync::Arc<MicMuteState>,
+    offline_telemetry: std::sync::Arc<OfflineRuntimeTelemetry>,
+    pairing_gate: PairingCameraHandle,
     shutdown_tx: watch::Sender<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -249,6 +279,26 @@ impl BridgeHandle {
     /// Trạng thái tắt mic hiện hành tại cầu nối (`true` = đang chặn mọi khung `MIC_IN`).
     pub fn is_mic_muted(&self) -> bool {
         self.mic_mute.is_muted()
+    }
+
+    /// Cho biết chế độ lệnh ngoại tuyến cục bộ có đang hoạt động hay không (K252).
+    pub fn is_offline_mode_active(&self) -> bool {
+        self.offline_telemetry.is_active()
+    }
+
+    /// Trả PID hệ điều hành của tiến trình sidecar ASR đang chạy (`None` nếu đang dừng — K252).
+    pub fn offline_sidecar_pid(&self) -> Option<u32> {
+        self.offline_telemetry.sidecar_pid()
+    }
+
+    /// Báo nguồn từ đánh thức cục bộ phía cầu nối để mở cửa sổ chờ vỗ tay `5 s` lúc `unpaired` (`QD-K251-CAM-1412`).
+    pub fn notify_pairing_wake(&self) {
+        self.pairing_gate.try_wake_detected();
+    }
+
+    /// Kích hoạt nguồn mở rộng nút vòng tay Lyra (`source: "wrist_button"`, `QD-K251-CAM-1412`).
+    pub fn trigger_pairing_wrist_button(&self) {
+        self.pairing_gate.try_wrist_button();
     }
 
     /// Gửi tín hiệu tắt sạch cho cả máy chủ cục bộ và trình quản lý chiều ra LIVA.
@@ -315,6 +365,26 @@ impl BridgeServer {
         button_reader: Option<Box<dyn MuteButtonReader>>,
         audio_probe: std::sync::Arc<dyn AudioProbe>,
         candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
+    ) -> Result<BridgeHandle, BridgeError> {
+        Self::start_with_offline_executors(
+            cfg,
+            button_reader,
+            audio_probe,
+            candidate_provider,
+            std::sync::Arc::new(SystemOfflineClock),
+            std::sync::Arc::new(WpctlVolumeExecutor),
+        )
+        .await
+    }
+
+    /// Khởi chạy cầu nối với toàn bộ provider và bộ thực thi ngoại tuyến (đồng hồ, âm lượng) tiêm vào cho kiểm thử.
+    pub async fn start_with_offline_executors(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        audio_probe: std::sync::Arc<dyn AudioProbe>,
+        candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
+        offline_clock: std::sync::Arc<dyn OfflineClock>,
+        volume_executor: std::sync::Arc<dyn VolumeExecutor>,
     ) -> Result<BridgeHandle, BridgeError> {
         let static_web = match &cfg.web_dir {
             Some(dir) => Some(StaticWebDir::open(dir)?),
@@ -409,6 +479,23 @@ impl BridgeServer {
         );
         let mute_wled = mcp_server.wled_client();
 
+        let (pairing_gate, pairing_task) = spawn_pairing_camera_controller(
+            cfg.pairing_camera,
+            status_rx.clone(),
+            std::sync::Arc::clone(&mic_mute),
+            downstream_tx.clone(),
+            shutdown_rx.clone(),
+        );
+
+        let offline_telemetry = std::sync::Arc::new(OfflineRuntimeTelemetry::new());
+        let (offline_audio_tx, offline_audio_rx) = if cfg.offline_asr.is_enabled() {
+            let (tx, rx) = mpsc::channel(OFFLINE_AUDIO_CHANNEL_CAPACITY);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let offline_status_rx = status_rx.clone();
+
         let (bound_addr, listener, local_state) = local_ws::bind_and_prepare(
             cfg.ws_bind,
             session_token.clone(),
@@ -419,6 +506,8 @@ impl BridgeServer {
             downstream_tx.clone(),
             ui_broker,
             std::sync::Arc::clone(&mic_mute),
+            offline_audio_tx,
+            pairing_gate.clone(),
         )
         .await?;
 
@@ -458,6 +547,7 @@ impl BridgeServer {
         let mute_mic_state = std::sync::Arc::clone(&mic_mute);
         let mute_shutdown = shutdown_rx.clone();
         let mute_debounce = cfg.mute_debounce;
+        let mute_downstream_tx = downstream_tx.clone();
         let mute_task = tokio::spawn(async move {
             mute::run_mute_controller(
                 button_reader,
@@ -466,23 +556,51 @@ impl BridgeServer {
                 mute_mic_state,
                 mute_wled,
                 status_tx,
-                downstream_tx,
+                mute_downstream_tx,
                 mute_shutdown,
             )
             .await;
         });
 
+        let mut tasks = vec![upstream_task, mute_task];
+        if let Some(audio_rx) = offline_audio_rx {
+            let offline_cfg = cfg.offline_asr;
+            let offline_mic = std::sync::Arc::clone(&mic_mute);
+            let offline_downstream = downstream_tx;
+            let offline_tel = std::sync::Arc::clone(&offline_telemetry);
+            let offline_shutdown = shutdown_rx.clone();
+            let offline_task = tokio::spawn(async move {
+                offline_mode::run_offline_controller(
+                    offline_cfg,
+                    offline_mic,
+                    offline_status_rx,
+                    audio_rx,
+                    offline_downstream,
+                    offline_clock,
+                    volume_executor,
+                    offline_tel,
+                    offline_shutdown,
+                )
+                .await;
+            });
+            tasks.push(offline_task);
+        }
+
         let local_task = tokio::spawn(async move {
             local_ws::run_local_server(listener, local_state, shutdown_rx).await;
         });
+        tasks.push(pairing_task);
+        tasks.push(local_task);
 
         Ok(BridgeHandle {
             local_addr: bound_addr,
             identity,
             session_token,
             mic_mute,
+            offline_telemetry,
+            pairing_gate,
             shutdown_tx,
-            tasks: vec![upstream_task, mute_task, local_task],
+            tasks,
         })
     }
 }

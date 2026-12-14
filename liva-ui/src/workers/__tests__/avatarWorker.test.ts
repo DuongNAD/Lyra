@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AvatarWorkerInbound, AvatarWorkerOutbound } from '../avatarWorker';
 import { simplex2D as sharedSimplex2D } from '../../utils/openSimplexNoise';
+import { DANGLE_EXPRESSION_WEIGHTS } from '../../utils/avatarDangle';
 
 interface MockExpressionManager {
   values: Record<string, number>;
@@ -496,13 +497,38 @@ describe('avatarWorker.ts', () => {
     });
 
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 120 });
-    expect(latestVrm?.expressionManager.values.surprised).toBe(0.85);
+    expect(latestVrm?.expressionManager.values.surprised).toBe(DANGLE_EXPRESSION_WEIGHTS.surprised);
+    expect(latestVrm?.expressionManager.values.oh).toBe(DANGLE_EXPRESSION_WEIGHTS.oh);
+    expect(latestVrm?.expressionManager.values.aa).toBe(DANGLE_EXPRESSION_WEIGHTS.aa);
+    // K212 parity: SET_DANGLE không ghi đè kênh blink (tránh xung đột với naturalBlink).
+    expect(latestVrm?.expressionManager.values.blink).toBeUndefined();
     mockAnimApi.getState.mockReturnValue('dangle');
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: false });
     expect(latestVrm?.expressionManager.values.surprised).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
 
+    mockAnimApi.setThinking.mockClear();
     await dispatchWorkerMessage({ type: 'SET_THINKING', active: true });
+    // K241: < 2.0 s chưa kích ngay clip thinking (đang ở tầng 1 ack)
+    expect(mockAnimApi.setThinking).not.toHaveBeenCalledWith(true);
+    // Đẩy qua 2,0 s (renderLoop kẹp delta <= 0,1 s -> 22 khung = 2,2 s) để kích hoạt clip tư thế nghĩ
+    mockDeltaQueue = [0.1];
+    for (let step = 0; step < 22; step++) {
+      const cb = rafQueue.shift();
+      if (!cb) break;
+      nowMs += 100;
+      cb(nowMs);
+    }
     expect(mockAnimApi.setThinking).toHaveBeenCalledWith(true);
+    await dispatchWorkerMessage({ type: 'SET_THINKING', active: false });
+    expect(mockAnimApi.setThinking).toHaveBeenCalledWith(false);
+    await dispatchWorkerMessage({ type: 'SET_LISTENING', active: true });
+    await dispatchWorkerMessage({ type: 'NOTIFY_USER_SPEECH_PAUSE', pauseDurationMs: 200 });
+    await dispatchWorkerMessage({ type: 'SET_LISTENING', active: false });
+    await dispatchWorkerMessage({ type: 'SET_SPEAKING', active: true });
+    await dispatchWorkerMessage({ type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY', pauseDurationMs: 220 });
+    await dispatchWorkerMessage({ type: 'NOTIFY_TURN_YIELD' });
+    await dispatchWorkerMessage({ type: 'SET_SPEAKING', active: false });
     await dispatchWorkerMessage({ type: 'PLAY_GESTURE', name: 'wave' });
     expect(mockAnimApi.playGesture).toHaveBeenCalledWith('wave');
     await dispatchWorkerMessage({ type: 'SET_INSPECTING', active: true });
@@ -1470,7 +1496,8 @@ describe('avatarWorker.ts', () => {
       renderProfile: PI_AVATAR_RENDER_PROFILE,
     });
 
-    expect(lastWebGLRendererParams?.antialias).toBe(false);
+    // KA25: hồ sơ pi bật MSAA mặc định theo số đo Pi 14/12
+    expect(lastWebGLRendererParams?.antialias).toBe(true);
     expect(mockRendererSetPixelRatio).toHaveBeenCalledWith(0.75);
 
     // Kích hoạt trạng thái đang nói (lip-sync + AUDIO_RMS) → isAvatarIdle = false
@@ -1547,6 +1574,54 @@ describe('avatarWorker.ts', () => {
     expect(desktopBoundsMsgs.length).toBeGreaterThanOrEqual(1);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
+  });
+
+  it('KA25: trên nhịp 60 Hz ±0,5 ms ở trạng thái idle, hồ sơ pi đạt ~30 FPS mặc định và ~50 FPS khi ?maxfps=50', async () => {
+    const { resolveCupRenderProfile } = await import('../../cup/cupRenderProfile');
+
+    for (const targetFps of [30, 50] as const) {
+      rafQueue = [];
+      nowMs = 1000;
+      mockRendererRender.mockClear();
+      const profile = resolveCupRenderProfile({
+        search: `?profile=pi&maxfps=${targetFps}`,
+        metaContent: '',
+      });
+      await dispatchWorkerMessage({
+        type: 'INIT',
+        canvas: {} as OffscreenCanvas,
+        width: 1080,
+        height: 2400,
+        dpr: 0.75,
+        modelPath: '/models/lyra.vrm',
+        renderProfile: profile,
+      });
+
+      // Giữ trạng thái idle (không lip-sync, không di chuyển) giống cup.html?profile=pi&mock=1
+      mockAnimApi.getState.mockReturnValue('idle');
+      mockAnimApi.getMotionWeight.mockReturnValue(0);
+      mockAnimApi.getThinkingWeight.mockReturnValue(0);
+      mockDeltaQueue = [1 / 60];
+
+      // Mô phỏng 4 giây ở 60 Hz ± 0,5 ms bằng LCG xác định
+      let lcg = 20261214;
+      const rendersBefore = mockRendererRender.mock.calls.length;
+      const startMs = nowMs;
+      const totalTicks = 240;
+      for (let i = 1; i <= totalTicks; i++) {
+        lcg = (Math.imul(lcg, 1664525) + 1013904223) >>> 0;
+        const jitter = ((lcg / 0xffffffff) * 2 - 1) * 0.5;
+        nowMs = startMs + i * (1000 / 60) + jitter;
+        mockDeltaQueue = [1 / 60];
+        const cb = rafQueue.shift();
+        cb?.(nowMs);
+      }
+      const rendered = mockRendererRender.mock.calls.length - rendersBefore;
+      const actualFps = rendered / ((nowMs - startMs) / 1000);
+      expect(Math.abs(actualFps - targetFps)).toBeLessThanOrEqual(1);
+
+      await dispatchWorkerMessage({ type: 'DISPOSE' });
+    }
   });
 
   it('keeps contact shadow horizontal in scene and attenuates size/opacity on jump', async () => {

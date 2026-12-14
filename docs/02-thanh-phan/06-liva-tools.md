@@ -1,8 +1,8 @@
 ---
 title: "Crate liva-tools: CLI chẩn đoán, benchmark và đánh giá"
-updated: 2026-12-13
+updated: 2026-12-14
 commit: 4398ed33
-stale-ok: 644222f5
+stale-ok: c91912b5
 status: living
 covers:
   - crates/liva-tools/Cargo.toml
@@ -102,7 +102,7 @@ Không kiểm CUDA/VRAM. Cờ `--check-models` được khai báo nhưng không 
 
 ## 4. Quan hệ với `liva-native-core/src/bin/`
 
-Thư mục `liva-native-core/src/bin/` có 30 file (`verify_round2.rs`, `voice_stress.rs`, `wakeword_probe.rs`, `onnx_probe.rs`…). Vì `liva-native-core` đặt `autobins = false` (`liva-native-core/Cargo.toml:8`) và chỉ khai báo chín `[[bin]]` — `liva-native-core` (`src/main.rs`), `ttft_bench`, `kv_snapshot_probe` (thêm ở N27a, `5a02bc40`: công cụ đo chụp KV so với warm-up lại persona), `wer_bench`, `token_count` (thêm ở N32, `4d8324cc`: công cụ đo token/từ trên từ vựng GGUF), `smart_turn_eval` (thêm ở N34, `99b1d44e`: công cụ đo Smart Turn v3 trên tập kiểm tiếng Việt), `vieneu_probe`, `voice_turn_replay` và `wakeword_benchmark` (công cụ đo recall và FPPH của classifier wake word, gọi qua `npm run wake:benchmark`) (`liva-native-core/Cargo.toml:149-183`) — 22 file còn lại **không được build** (30 file trong thư mục, trừ tám file có khai báo). **[THIẾU]**: các lệnh dạng `.\target\debug\verify_round2.exe` không còn tạo ra được; phần lớn chức năng thăm dò tương ứng nay nằm trong `liva-tools`.
+Thư mục `liva-native-core/src/bin/` có 31 file (`verify_round2.rs`, `voice_stress.rs`, `wakeword_probe.rs`, `onnx_probe.rs`…). Vì `liva-native-core` đặt `autobins = false` (`liva-native-core/Cargo.toml:8`) và chỉ khai báo mười `[[bin]]` — `liva-native-core` (`src/main.rs`), `ttft_bench`, `kv_snapshot_probe` (thêm ở N27a, `5a02bc40`: công cụ đo chụp KV so với warm-up lại persona), `kv_side_call_probe` (thêm ở N27g / `K255`: công cụ đo đối chứng A/B/C bảo toàn tiền tố KV qua lời gọi phụ), `wer_bench`, `token_count` (thêm ở N32, `4d8324cc`: công cụ đo token/từ trên từ vựng GGUF), `smart_turn_eval` (thêm ở N34, `99b1d44e`: công cụ đo Smart Turn v3 trên tập kiểm tiếng Việt), `vieneu_probe`, `voice_turn_replay` và `wakeword_benchmark` (công cụ đo recall và FPPH của classifier wake word, gọi qua `npm run wake:benchmark`) (`liva-native-core/Cargo.toml:150-188`) — 22 file còn lại **không được build** (31 file trong thư mục, trừ chín file có khai báo). **[THIẾU]**: các lệnh dạng `.\target\debug\verify_round2.exe` không còn tạo ra được; phần lớn chức năng thăm dò tương ứng nay nằm trong `liva-tools`.
 
 ## 5. Hạn chế đã biết
 

@@ -1,8 +1,8 @@
 ---
 title: "Thành phần liva-ui: giao diện Vue 3"
-updated: 2026-12-14
+updated: 2026-12-15
 commit: 61e49430
-stale-ok: b624d7b7
+stale-ok: 3f55bdae
 status: living
 covers:
   - liva-ui/package.json
@@ -31,13 +31,13 @@ covers:
 
 ## 1. Chạy và build
 
-- **Dev.** `npm run dev` trong `liva-ui/` chạy Vite ở cổng 5173 với `strictPort` và `host: true`, tức nghe trên mọi địa chỉ mạng của máy (`liva-ui/vite.config.ts:42-46`). `tauri dev` trỏ `devUrl` vào `http://localhost:5173` và không có `beforeDevCommand`, nên Vite phải chạy trước (`liva-desktop/src-tauri/tauri.conf.json:6-10`). Quy trình đầy đủ ở [Hướng dẫn phát triển](../03-phat-trien-van-hanh/03-huong-dan-phat-trien-va-debug.md).
+- **Dev.** `npm run dev` trong `liva-ui/` chạy Vite ở cổng 5173 với `strictPort` và `host: true`, tức nghe trên mọi địa chỉ mạng của máy (`liva-ui/vite.config.ts:44-48`). `tauri dev` trỏ `devUrl` vào `http://localhost:5173` và không có `beforeDevCommand`, nên Vite phải chạy trước (`liva-desktop/src-tauri/tauri.conf.json:6-10`). Quy trình đầy đủ ở [Hướng dẫn phát triển](../03-phat-trien-van-hanh/03-huong-dan-phat-trien-va-debug.md).
 - **Build.** `npm run build` là `vue-tsc -b && vite build` (`liva-ui/package.json:8`). `tauri build` chạy `npm run build:ui --prefix ..` (`liva-desktop/src-tauri/tauri.conf.json:9`), tức script `build:ui` của `package.json` gốc, script này gọi `npm run build -w liva-ui`.
 - **Trình duyệt thường.** Mở trang bằng trình duyệt không có Tauri thì giao diện không có backend: lõi không mở cổng nào cho giao diện (mục 3.2 và 3.3).
 
 ## 2. Các trang HTML và cấu hình Vite
 
-Vite build ba lối vào, `widget`, `dashboard` và `cup` (`liva-ui/vite.config.ts:33-37`). Mọi file trong `liva-ui/public/` được chép nguyên vào `dist/` mà không qua Vue.
+Vite build ba lối vào, `widget`, `dashboard` và `cup` (`liva-ui/vite.config.ts:34-38`). Mọi file trong `liva-ui/public/` được chép nguyên vào `dist/` mà không qua Vue.
 
 | Trang | Script khởi động → component gốc | Có trong bản build | Cửa sổ dùng nó |
 |---|---|---|---|
@@ -52,9 +52,9 @@ Ba file khởi động làm cùng một việc: gắn `app.config.errorHandler`,
 
 Cấu hình khác trong `liva-ui/vite.config.ts`:
 
-- `base: './'` để đường dẫn tài nguyên là tương đối, chạy được dưới giao thức của Tauri (`liva-ui/vite.config.ts:27`).
-- Chia vendor thành năm chunk theo đường dẫn module: `vendor-three` (three, `@pixiv`), `vendor-pixi`, `vendor-ai` (`@mediapipe`), `vendor-vue`, `vendor` (`liva-ui/vite.config.ts#vendorChunkName`); ngưỡng cảnh báo kích thước chunk 1000 kB (`liva-ui/vite.config.ts:29`).
-- `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:32`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
+- `base: './'` để đường dẫn tài nguyên là tương đối, chạy được dưới giao thức của Tauri (`liva-ui/vite.config.ts:28`).
+- Chia vendor thành sáu chunk theo đường dẫn module: `vendor-three` (three, `@pixiv`), `vendor-pixi`, `vendor-ai` (`@mediapipe`), `vendor-qr` (`jsqr`, tải lười trong `liva-ui/src/workers/qrScanWorker.ts#loadJsQrDecoder` khi ghép đôi QR K251 và không preload trên `dist/cup.html`), `vendor-vue`, `vendor` (`liva-ui/vite.config.ts#vendorChunkName`); ngưỡng cảnh báo kích thước chunk 1000 kB (`liva-ui/vite.config.ts:30`).
+- `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:33`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
 
 **Thị sai lệch trục của Cốc (N43, chưa nối).** `liva-ui/src/cup/cupOffAxisParallax.ts` (đưa vào từ gói vỏ Rev 6.2.1 tại `61e49430`) là module TypeScript thuần, không phụ thuộc runtime:
 
@@ -127,7 +127,7 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
 `WidgetApp.vue` nạp lười hai engine bằng `defineAsyncComponent`: `liva-ui/src/WidgetApp.vue#VRMEngine` (three.js + `@pixiv/three-vrm`; FBX qua `FBXLoader` trong `liva-ui/src/composables/use3DModel.ts:11`) và `liva-ui/src/WidgetApp.vue#Live2DEngine` (pixi.js 6 + `pixi-live2d-display/cubism2`, nạp động ở `liva-ui/src/components/Live2DEngine.vue:37-39`).
 
 - Lúc mount, kết quả `liva-ui/src/utils/HardwareDetector.ts#profileHardware` chỉ được ghi log; engine bị ép về 3D với `liva-ui/src/WidgetApp.vue#DEFAULT_WIDGET_MODEL` = `models/vrm/Liva.vrm`. File đó không có trong repo: `.gitignore` loại `*.vrm`. Nạp hỏng thì `VRMEngine` chỉ đặt `loadError`, không có mô hình dự phòng (`liva-ui/src/components/VRMEngine.vue#loadSelectedModel`).
-- Tài nguyên có sẵn trong repo: hai mô hình `.fbx` trong `liva-ui/public/models/vrm/`, mô hình Live2D `pio` trong `liva-ui/public/assets/models/pio/`, sáu hoạt ảnh Mixamo `.fbx` trong `liva-ui/public/animations/mixamo/`, và 28 hoạt ảnh VRMA trong `liva-ui/public/animations/vrma/` (`liva-ui/src/composables/vrmaClipLoader.ts#loadVrmaClip` qua `@pixiv/three-vrm-animation`; `liva-ui/src/composables/mixamoClipLoader.ts#loadMixamoAnimationSet` chọn loader theo đuôi `.vrma`/`.fbx` và giữ nguyên `DEFAULT_MIXAMO_CLIP_PATHS`).
+- Tài nguyên có sẵn trong repo: hai mô hình `.fbx` trong `liva-ui/public/models/vrm/`, mô hình Live2D `pio` trong `liva-ui/public/assets/models/pio/`, 33 hoạt ảnh VRMA tự dựng trong `liva-ui/public/animations/lyra/` (K217/K219/K221 — 6 trạng thái mặc định `DEFAULT_MIXAMO_CLIP_PATHS` đã trỏ trực tiếp sang bộ này, còn 6 tệp Mixamo `.fbx` cũ trong `liva-ui/public/animations/mixamo/` đã được gỡ khỏi repo công khai ở `#269`/`KA11` vì điều khoản Mixamo; xem `liva-ui/public/animations/mixamo/README.md`), và 28 hoạt ảnh VRMA trong `liva-ui/public/animations/vrma/` (`liva-ui/src/composables/vrmaClipLoader.ts#loadVrmaClip` qua `@pixiv/three-vrm-animation`; `liva-ui/src/composables/mixamoClipLoader.ts#loadMixamoAnimationSet` chọn loader theo đuôi `.vrma`/`.fbx`).
 - Chỉ `config_data`/`config_updated` mới đổi được engine và mô hình. Trong Tauri, `config_data` là kết quả `get_config` lúc widget kết nối, nên cấu hình đã lưu được áp dụng ngay sau mặc định trên; không có `config_updated` (mục 3.4). `liva-ui/src/utils/HardwareDetector.ts#detectOptimalEngine` chỉ được `AvatarGallery.vue` dùng cho chế độ `auto`.
 
 ### 4.2 Vẽ avatar trong worker
@@ -201,13 +201,14 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
   - `liva-ui/src/utils/fetch.ts#safeFetch` bọc `fetch` với `AbortController`, hết giờ mặc định 5000 ms, không ném lỗi khi HTTP 4xx/5xx.
   - `liva-ui/src/utils/voiceFrame.ts#serializeVoiceFrame` và `liva-ui/src/utils/speakerFrame.ts#parseSpeakerPayload` mã hoá/giải mã khung nhị phân 9 byte đầu; trong Tauri chỉ còn dùng cho bộ đệm loa dựng lại ở mục 3.3.
   - `liva-ui/src/utils/streamBatcher.ts#StreamBatcher` gom mảnh chữ; `liva-ui/src/utils/richText.ts#renderSafeRichText` dựng HTML an toàn cho bong bóng chat.
-  - `liva-ui/src/utils/avatarControlTags.ts#AVATAR_EMOTIONS` và `liva-ui/src/utils/avatarControlTags.ts#AVATAR_ACTIONS` (6 + 5 thẻ) phải khớp danh sách 11 thẻ ở `liva-native-core/src/tts/avatar_control.rs#AVATAR_CONTROL_TAGS`; không có kiểm tra tự động nào giữa hai bên.
+  - `liva-ui/src/utils/avatarControlTags.ts#AVATAR_EMOTIONS` và `liva-ui/src/utils/avatarControlTags.ts#AVATAR_ACTIONS` (6 + 5 thẻ) phải khớp danh sách 11 thẻ ở `liva-native-core/src/tts/avatar_control.rs#AVATAR_CONTROL_TAGS`; có bảng ca kiểm chung giữa hai bên (`bang_ca_kiem_chung_voi_ban_typescript`).
+  - Điều phối cảm xúc theo nội dung (`KA17`): `liva-ui/src/utils/avatarVietnameseSentiment.ts#classifyVietnameseSentenceEmotion` (lớp dự phòng phân loại câu tiếng Việt 0 mạng, lọc phủ định và câu kỹ thuật, không đè thẻ rõ của LLM), `liva-ui/src/utils/avatarEmotionScheduler.ts#AvatarEmotionScheduler` (chốt chống nháy `MIN_EMOTION_SWITCH_INTERVAL_MS = 1 500 ms` có coalesce và nối 4 clip K219 `laugh`/`sad_comfort`/`surprised_react`/`think_curious`), cùng 3 mức cường độ `mild`/`normal`/`strong` co tỉ lệ theo trần nói `SPEAKING_EMOTION_CAP = 0.45` (`liva-ui/src/utils/avatarEmotionLayer.ts#resolveEmotionIntensity`, `#scaleEmotionForSpeaking`) truyền thẳng qua `useWidgetAvatarControl.ts` và `VRMEngine.vue`.
 
 ## 7. Quy tắc mã và kiểm thử
 
-**ESLint.** Cấu hình nằm ở `eslint.config.js` gốc repo. Với file TS/Vue: `no-console` là lỗi; `no-restricted-syntax` cấm gọi `fetch` thuần (phải dùng `safeFetch()`) và cấm `fs.*Sync`. File `.vue` được phân tích bằng `vue-eslint-parser` và cấm `any` tường minh; bộ quy tắc style của `eslint-plugin-vue` không bật. Bị loại khỏi lint: `liva-ui/tests/**`, mọi file `*.js` (gồm worklet và `public/*.js`), các file `*.config.*`. CI chạy `npx eslint . --max-warnings 0 --no-warn-ignored` trong `liva-ui/` (`.github/workflows/test.yml:63-65`); pre-commit chạy `eslint --max-warnings 0 --no-warn-ignored` trên các file `*.{ts,vue}` đã stage (`.lintstagedrc.json:2-4`). Chạy lại lúc viết (30/11/2026): exit 0.
+**ESLint.** Cấu hình nằm ở `eslint.config.js` gốc repo. Với file TS/Vue: `no-console` là lỗi; `no-restricted-syntax` cấm gọi `fetch` thuần (phải dùng `safeFetch()`) và cấm `fs.*Sync`. File `.vue` được phân tích bằng `vue-eslint-parser` và cấm `any` tường minh; bộ quy tắc style của `eslint-plugin-vue` không bật. Bị loại khỏi lint: `liva-ui/tests/**`, mọi file `*.js` (gồm worklet và `public/*.js`), các file `*.config.*`. CI chạy `npx eslint . --max-warnings 0 --no-warn-ignored` trong `liva-ui/` (`.github/workflows/test.yml:81-83`); pre-commit chạy `eslint --max-warnings 0 --no-warn-ignored` trên các file `*.{ts,vue}` đã stage (`.lintstagedrc.json:2-4`). Chạy lại lúc viết (30/11/2026): exit 0.
 
-**Kiểm kiểu.** Phải dùng `vue-tsc --noEmit -p tsconfig.app.json` như CI (`.github/workflows/test.yml:83-85`). `liva-ui/tsconfig.json` là cấu hình kiểu solution, `"files": []` chỉ kèm `references` (`liva-ui/tsconfig.json:1-7`), nên `tsc --noEmit` thường kiểm 0 file; `tsc` thường cũng không đọc được SFC `.vue`. `tsconfig.app.json` gom `src/**/*.ts`, `*.tsx`, `*.vue` (`liva-ui/tsconfig.app.json:13`). Script `build` dùng `vue-tsc -b`, chế độ build đi theo `references`. Chạy lại lúc viết: exit 0.
+**Kiểm kiểu.** Phải dùng `vue-tsc --noEmit -p tsconfig.app.json` như CI (`.github/workflows/test.yml:125-127`). `liva-ui/tsconfig.json` là cấu hình kiểu solution, `"files": []` chỉ kèm `references` (`liva-ui/tsconfig.json:1-7`), nên `tsc --noEmit` thường kiểm 0 file; `tsc` thường cũng không đọc được SFC `.vue`. `tsconfig.app.json` gom `src/**/*.ts`, `*.tsx`, `*.vue` (`liva-ui/tsconfig.app.json:13`). Script `build` dùng `vue-tsc -b`, chế độ build đi theo `references`. Chạy lại lúc viết: exit 0.
 
 **Test.** Vitest với `jsdom`, `globals: true`, file setup `liva-ui/tests/setup.ts` thay `WebSocket` toàn cục bằng một lớp giả (`liva-ui/vitest.config.ts:7-14`). Có **58** file test: 57 `*.test.ts` + 1 `*.spec.ts` (đếm bằng `find liva-ui/tests`), gồm `components/` 18, `composables/` 20, `utils/` 13, `workers/` 3, `worklets/` 2, `platform/` 1 và `vite.config.test.ts` ở gốc `tests/`. Chạy `npx vitest run` trong `liva-ui/` ngày 30/11/2026 trên macOS, trên cây làm việc mà sau đó được commit ở `ee055d11`: 58 file, 629 test đạt, 12,70 s. Lệnh:
 

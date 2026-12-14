@@ -2,7 +2,7 @@
 title: "Crate liva-desktop (src-tauri): vỏ ứng dụng Tauri v2"
 updated: 2026-12-08
 commit: 992917d2
-stale-ok: e50b20c8
+stale-ok: bf155811
 status: living
 covers:
   - liva-desktop/src-tauri/Cargo.toml
@@ -35,7 +35,7 @@ covers:
 |---|---|---|
 | `widget` | `tauri.conf.json`, `/widget.html` | Trong suốt, không viền, `alwaysOnTop`, `skipTaskbar`, `maximized`, không đổ bóng (`liva-desktop/src-tauri/tauri.conf.json:15-28`). Hiển thị avatar 3D (`three` + `@pixiv/three-vrm` trong `liva-ui/package.json`), mic và nút HITL (`liva-ui/src/WidgetApp.vue:2001`). |
 | `dashboard` | `tauri.conf.json`, `/dashboard.html` | 1200×800, tối thiểu 900×600, **`decorations: false`** — thanh tiêu đề là component Vue riêng (`liva-ui/src/components/dashboard/TitleBar.vue`), ẩn lúc tạo (`liva-desktop/src-tauri/tauri.conf.json:29-43`). Đóng rồi thì `open_dashboard` dựng lại với cùng cấu hình (`liva-desktop/src-tauri/src/lib.rs#open_dashboard`). |
-| `setup` | tạo động, `setup.html` | 680×620, tiêu đề "Lyra — Chuẩn bị lần đầu" (`liva-desktop/src-tauri/src/lib.rs#mo_cua_so_setup`). Chỉ làm một việc: tải model qua `setup:status`, `setup:paths`, `setup:fetch`. Không tạo mật khẩu. Không tự đóng: nút "Bỏ qua, dùng luôn" mở dashboard rồi đóng cửa sổ (`liva-ui/public/setup.js`, dòng 113–116). |
+| `setup` | tạo động, `setup.html` | 680×620, tiêu đề "Lyra — Chuẩn bị lần đầu" (`liva-desktop/src-tauri/src/lib.rs#mo_cua_so_setup`). Chỉ làm một việc: chuẩn bị/tải model qua `setup:status`, `setup:paths`, `setup:fetch`, `setup:set_models_dir`. Không tạo mật khẩu. Không tự đóng: nút "Bỏ qua, dùng luôn" mở dashboard rồi đóng cửa sổ (`liva-ui/public/setup.js`, dòng 113–116). |
 
 ## 3. Quyền theo cửa sổ và CSP
 
@@ -47,7 +47,7 @@ Ba capability gắn đúng một cửa sổ mỗi cái (`liva-desktop/src-tauri/
 | `dashboard` | `native_ipc_call(_stream)`, `open_setup`, ba lệnh vault, `get_global_shortcut_status`, `get_timer_notification_enabled`, `set_timer_notification_enabled`, `autostart:allow-is-enabled`/`allow-enable`/`allow-disable`, `notification:allow-is-permission-granted`/`allow-request-permission` (không cấp `notification:default`/`allow-notify`/`allow-show` trên cả ba cửa sổ), nghe sự kiện, thu nhỏ/phóng to/ẩn cửa sổ, `dialog:allow-open`, `process:allow-exit`/`allow-restart` (`liva-desktop/src-tauri/capabilities/dashboard.json:6-31`) |
 | `setup` | `native_ipc_call(_stream)`, `open_dashboard`, nghe sự kiện, đóng cửa sổ (`liva-desktop/src-tauri/capabilities/setup.json:6-13`) |
 
-Lớp thứ hai nằm ở lõi: `native_ipc_call` đổi label cửa sổ thành `CommandPrincipal` (`TauriWidget`, `TauriDashboard`, `TauriSetup`) rồi đối chiếu danh sách lệnh cho phép (`liva-desktop/src-tauri/src/lib.rs#authorize_tauri_principal`, `liva-native-core/src/authorization/mod.rs#authorize_command`). Cửa sổ `setup` chỉ gọi được `setup:status`, `setup:paths`, `setup:fetch` (`liva-native-core/src/authorization/mod.rs#SETUP_COMMANDS`). Các lệnh `voice_*` còn tự từ chối mọi cửa sổ khác `widget` (`liva-desktop/src-tauri/src/lib.rs#voice_subscribe`), và ba lệnh `vault_secret_*` tự từ chối mọi cửa sổ khác `dashboard` phía Rust.
+Lớp thứ hai nằm ở lõi: `native_ipc_call` đổi label cửa sổ thành `CommandPrincipal` (`TauriWidget`, `TauriDashboard`, `TauriSetup`) rồi đối chiếu danh sách lệnh cho phép (`liva-desktop/src-tauri/src/lib.rs#authorize_tauri_principal`, `liva-native-core/src/authorization/mod.rs#authorize_command`). Cửa sổ `setup` chỉ gọi được `setup:status`, `setup:paths`, `setup:fetch`, `setup:set_models_dir` (`liva-native-core/src/authorization/mod.rs#SETUP_COMMANDS`). Các lệnh `voice_*` còn tự từ chối mọi cửa sổ khác `widget` (`liva-desktop/src-tauri/src/lib.rs#voice_subscribe`), và ba lệnh `vault_secret_*` tự từ chối mọi cửa sổ khác `dashboard` phía Rust.
 
 CSP (`liva-desktop/src-tauri/tauri.conf.json:51`): `default-src 'self'`; `connect-src` chỉ gồm `'self'`, `ipc:` và Vite dev server `http://localhost:5173` / `ws://localhost:5173` (HMR khi chạy `tauri dev`, không phải lõi); `script-src`/`style-src` `'self'`; `img-src 'self' asset: data:`; `object-src 'none'`; `frame-ancestors 'none'`.
 

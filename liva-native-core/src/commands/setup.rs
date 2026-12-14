@@ -1,6 +1,6 @@
 //! Miền `setup:` — chuẩn bị model lần đầu, cho người dùng KHÔNG có Node/Rust/Git.
 //!
-//! Ba lệnh (đều đã khai báo trong `SETUP_COMMANDS`):
+//! Bốn lệnh (đều đã khai báo trong `SETUP_COMMANDS`):
 //!
 //! - `setup:status` — thiếu gì, mất năng lực gì, còn bao nhiêu byte, danh sách
 //!   profile từ manifest và dung lượng trống trên ổ đĩa. Rẻ, chỉ đọc đĩa.
@@ -8,12 +8,14 @@
 //!   `chat:completion`), có kiểm chỗ trống ổ đĩa trước khi tải; gửi
 //!   `{ "cancel": true }` để huỷ lượt đang tải mà vẫn giữ `.dangtai` nối tiếp.
 //! - `setup:paths`  — trả đường dẫn thật của thư mục model, dữ liệu và cấu hình.
+//! - `setup:set_models_dir` — kiểm định đường dẫn thư mục chứa model GGUF rồi cập nhật
+//!   nguyên tử `ai.localModelsDir` trong `liva-config.json` (KM1).
 
 use crate::{AppState, setup};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -535,6 +537,236 @@ where
     }
 }
 
+/// Giới hạn độ dài đường dẫn thư mục mô hình nhận qua IPC.
+const MAX_MODELS_DIR_LEN: usize = 4096;
+
+/// Bỏ tiền tố đường dẫn nguyên văn `\\?\` (sinh ra bởi `fs::canonicalize` trên Windows)
+/// để giữ tương thích với UI, SQLite và `llama.cpp`.
+///
+/// Với đường dẫn mạng `\\?\UNC\server\share` (không phân biệt hoa thường cho `UNC`),
+/// chuẩn hoá về `\\server\share` để cổng chặn UNC hậu-canonicalize (`K246`) luôn bắt được.
+pub fn strip_windows_verbatim_prefix_str(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if rest.len() >= 4
+            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"unc")
+            && matches!(rest.as_bytes()[3], b'\\' | b'/')
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        return rest.to_string();
+    }
+    raw.to_string()
+}
+
+/// Kiểm tra chuỗi đường dẫn có mang tiền tố mạng UNC (`\\`, `//`, `\/`, `/\`, `UNC\`, `UNC/`)
+/// hay đường dẫn thiết bị Windows (`\\.\...`) hay không (`K246`).
+pub fn is_unc_network_path_str(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/') {
+        return true;
+    }
+    if bytes.len() >= 4
+        && bytes[..3].eq_ignore_ascii_case(b"unc")
+        && matches!(bytes[3], b'\\' | b'/')
+    {
+        return true;
+    }
+    false
+}
+
+/// Kiểm định đường dẫn thu được sau `fs::canonicalize`: bỏ tiền tố `\\?\` rồi chặn cả
+/// tiền tố mạng UNC (chống junction/symlink cục bộ trỏ ra SMB — `K246`) lẫn thư mục gốc/hệ thống.
+pub fn validate_canonical_models_dir_str(canonical_raw: &str) -> Result<String, String> {
+    let normalized_str = strip_windows_verbatim_prefix_str(canonical_raw);
+    if is_unc_network_path_str(&normalized_str) {
+        return Err("Không hỗ trợ đường dẫn mạng UNC cho thư mục mô hình.".to_string());
+    }
+    if is_blocked_system_dir_str(&normalized_str) {
+        return Err(
+            "Không thể chọn thư mục gốc ổ đĩa hoặc thư mục hệ thống làm thư mục mô hình."
+                .to_string(),
+        );
+    }
+    Ok(normalized_str)
+}
+
+/// Kiểm tra một chuỗi đường dẫn đã chuẩn hoá có trỏ vào thư mục gốc ổ đĩa hay
+/// thư mục hệ điều hành nhạy cảm không (chặn chọn nhầm gây lỗi hoặc lộ tệp hệ thống).
+pub fn is_blocked_system_dir_str(raw: &str) -> bool {
+    let normalized = raw.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    // Gốc Unix "/" hoặc gốc ổ đĩa Windows "c:"
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.len() == 2 && lower.as_bytes()[0].is_ascii_alphabetic() && lower.as_bytes()[1] == b':'
+    {
+        return true;
+    }
+
+    const UNIX_BLOCKED: &[&str] = &[
+        "/etc",
+        "/private/etc",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/boot",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/system",
+        "/library",
+        "/applications",
+        "/private/var/db",
+    ];
+    for prefix in UNIX_BLOCKED {
+        if lower == *prefix || lower.starts_with(&format!("{prefix}/")) {
+            return true;
+        }
+    }
+
+    // Thư mục hệ thống Windows (kiểm tra độc lập hệ điều hành để test đồng nhất trên macOS/Linux/Win)
+    let win_after_drive = if lower.len() >= 3
+        && lower.as_bytes()[0].is_ascii_alphabetic()
+        && lower.as_bytes()[1] == b':'
+        && lower.as_bytes()[2] == b'/'
+    {
+        Some(&lower[2..])
+    } else {
+        None
+    };
+    if let Some(rel) = win_after_drive {
+        const WIN_BLOCKED: &[&str] = &[
+            "/windows",
+            "/program files",
+            "/program files (x86)",
+            "/programdata",
+        ];
+        for prefix in WIN_BLOCKED {
+            if rel == *prefix || rel.starts_with(&format!("{prefix}/")) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Kiểm định an toàn đường dẫn thư mục chứa model LLM trước khi ghi `liva-config.json`.
+///
+/// Chặn: rỗng, ký tự điều khiển/NUL, quá dài, UNC mạng (`\\server\share`), đường dẫn tương đối,
+/// thành phần `..`, không tồn tại, không phải thư mục, không có quyền đọc, và thư mục gốc/hệ thống
+/// (kiểm lại lần hai sau `canonicalize` để chống symlink trỏ vào `/etc` hoặc `/System`).
+pub fn validate_models_dir_input(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Đường dẫn thư mục mô hình không được để trống.".to_string());
+    }
+    if trimmed.len() > MAX_MODELS_DIR_LEN {
+        return Err("Đường dẫn thư mục mô hình quá dài.".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c == '\0' || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return Err("Đường dẫn thư mục mô hình chứa ký tự điều khiển không hợp lệ.".to_string());
+    }
+    if is_unc_network_path_str(trimmed) {
+        return Err("Không hỗ trợ đường dẫn mạng UNC cho thư mục mô hình.".to_string());
+    }
+
+    let path = Path::new(trimmed);
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err("Đường dẫn thư mục mô hình không được chứa '..'.".to_string());
+    }
+    if !path.is_absolute() {
+        return Err("Đường dẫn thư mục mô hình phải là đường dẫn tuyệt đối.".to_string());
+    }
+    if is_blocked_system_dir_str(trimmed) {
+        return Err(
+            "Không thể chọn thư mục gốc ổ đĩa hoặc thư mục hệ thống làm thư mục mô hình."
+                .to_string(),
+        );
+    }
+
+    let metadata = std::fs::metadata(path)
+        .map_err(|_| "Thư mục mô hình không tồn tại hoặc không truy cập được.".to_string())?;
+    if !metadata.is_dir() {
+        return Err("Đường dẫn đã chọn không phải là thư mục.".to_string());
+    }
+
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|e| format!("Không chuẩn hoá được đường dẫn thư mục mô hình: {e}"))?;
+    let normalized_str = validate_canonical_models_dir_str(&canonical.to_string_lossy())?;
+
+    let normalized_path = PathBuf::from(&normalized_str);
+    std::fs::read_dir(&normalized_path)
+        .map_err(|_| "Không có quyền đọc thư mục mô hình đã chọn.".to_string())?;
+
+    Ok(normalized_path)
+}
+
+/// Cập nhật nguyên tử `ai.localModelsDir` trong tệp `liva-config.json` mà vẫn bảo toàn
+/// toàn bộ các khoá cấu hình khác. Trả về `(đường_dẫn_mới, đường_dẫn_cũ)`.
+pub fn persist_models_dir_to_config(
+    config_path: &Path,
+    dir: &Path,
+) -> Result<(String, Option<String>), String> {
+    let previous = std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<Value>(&content).ok())
+        .and_then(|cfg| {
+            cfg.get("ai")
+                .and_then(|ai| ai.get("localModelsDir"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+
+    let normalized = strip_windows_verbatim_prefix_str(&dir.to_string_lossy());
+    let patch = json!({
+        "ai": {
+            "localModelsDir": normalized,
+        }
+    });
+    crate::update_config_file_at(config_path, &patch)?;
+    Ok((normalized, previous))
+}
+
+/// Xử lý toàn bộ lệnh `setup:set_models_dir` với đường dẫn tệp cấu hình tường minh
+/// (tách khỏi `crate::config_file_path()` để test không bao giờ đụng `data/liva-config.json` thật).
+pub async fn handle_set_models_dir_at(
+    payload: &Value,
+    config_path: PathBuf,
+) -> Result<Value, String> {
+    let raw_dir = payload
+        .get("llmDir")
+        .or_else(|| payload.get("llm_dir"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Thiếu tham số chuỗi 'llmDir' cho lệnh setup:set_models_dir.".to_string())?
+        .to_owned();
+
+    let (updated_dir, previous_dir) = tokio::task::spawn_blocking(move || {
+        let validated = validate_models_dir_input(&raw_dir)?;
+        persist_models_dir_to_config(&config_path, &validated)
+    })
+    .await
+    .map_err(|e| format!("Lỗi tác vụ lưu thư mục mô hình: {e}"))??;
+
+    Ok(json!({
+        "ok": true,
+        "llmDir": updated_dir,
+        "previousLlmDir": previous_dir,
+    }))
+}
+
 /// Hai gốc ghi: GGUF theo config (`ai.localModelsDir`), còn lại theo gốc tài nguyên.
 fn goc_ghi() -> (std::path::PathBuf, std::path::PathBuf) {
     (crate::configured_models_dir(), crate::resource_write_root())
@@ -683,6 +915,8 @@ pub async fn handle(
             "manifest": crate::resolve_resource_path(setup::MANIFEST_REL).display().to_string(),
         })),
 
+        "set_models_dir" => handle_set_models_dir_at(&payload, crate::config_file_path()).await,
+
         _ => Err(format!("Unknown setup command: {command}")),
     }
 }
@@ -695,6 +929,8 @@ mod tests {
     fn nhan_dung_mien() {
         assert!(owns("setup:status"));
         assert!(owns("setup:fetch"));
+        assert!(owns("setup:paths"));
+        assert!(owns("setup:set_models_dir"));
         assert!(!owns("get_config"));
         assert!(!owns("chat:completion"));
     }
@@ -1435,5 +1671,260 @@ mod tests {
         assert_eq!(payload["session_downloaded"], 512 * 1024);
         assert_eq!(payload["speed_bytes_per_sec"], 1024 * 1024);
         assert_eq!(payload["eta_seconds"], 2);
+    }
+
+    #[test]
+    fn km1_strip_windows_verbatim_prefix_xu_ly_dung_duong_dan_windows_va_unix() {
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\C:\AI_Models"),
+            r"C:\AI_Models"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\UNC\nas\models"),
+            r"\\nas\models"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str("/Users/lyra/AI_Models"),
+            "/Users/lyra/AI_Models"
+        );
+    }
+
+    #[test]
+    fn km1_is_blocked_system_dir_chan_goc_o_dia_va_thu_muc_he_dieu_hanh() {
+        for blocked in [
+            "/",
+            "/etc",
+            "/etc/ssl",
+            "/private/etc",
+            "/usr/local",
+            "/System/Library",
+            "C:\\",
+            "C:/Windows",
+            "C:\\Windows\\System32",
+            "C:\\Program Files\\Lyra",
+            "D:\\",
+        ] {
+            assert!(
+                is_blocked_system_dir_str(blocked),
+                "phải chặn thư mục hệ thống: {blocked}"
+            );
+        }
+        for allowed in [
+            "/Users/lyra/AI_Models",
+            "/tmp/lyra-models",
+            "/private/tmp/lyra-models",
+            "E:\\AI_Models",
+            "D:/Models/GGUF",
+        ] {
+            assert!(
+                !is_blocked_system_dir_str(allowed),
+                "phải cho phép thư mục người dùng hợp lệ: {allowed}"
+            );
+        }
+    }
+
+    #[test]
+    fn km1_validate_models_dir_chan_rong_tuong_doi_parent_file_unc_va_he_thong() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let valid_dir = tmp.path().join("my_models");
+        std::fs::create_dir_all(&valid_dir).expect("mkdir");
+        let regular_file = tmp.path().join("not_a_dir.gguf");
+        std::fs::write(&regular_file, b"fake").expect("write file");
+        let missing_dir = tmp.path().join("khong_ton_tai");
+        // Đường dẫn chứa '..' NHƯNG trỏ tới đúng thư mục đang tồn tại — buộc chốt Component::ParentDir phải chặn!
+        let existing_parent_traversal = format!("{}/../my_models", valid_dir.display());
+
+        assert!(validate_models_dir_input("").is_err());
+        assert!(validate_models_dir_input("   ").is_err());
+        assert!(validate_models_dir_input("models/llm").is_err());
+        assert!(
+            validate_models_dir_input(&existing_parent_traversal).is_err(),
+            "phải chặn '..' ngay cả khi đường dẫn giải ra thư mục tồn tại"
+        );
+        assert!(validate_models_dir_input(&format!("{}\0x", tmp.path().display())).is_err());
+        assert!(
+            validate_models_dir_input(r"\\server\share\models")
+                .expect_err("UNC backslash phải bị chặn")
+                .contains("UNC")
+        );
+        assert!(
+            validate_models_dir_input("//server/share/models")
+                .expect_err("UNC forward slash phải bị chặn")
+                .contains("UNC")
+        );
+        assert!(validate_models_dir_input(&regular_file.to_string_lossy()).is_err());
+        assert!(validate_models_dir_input(&missing_dir.to_string_lossy()).is_err());
+        assert!(validate_models_dir_input("/").is_err());
+        assert!(validate_models_dir_input("/etc").is_err());
+
+        // Thư mục hợp lệ phải đi qua và trả về đường dẫn chuẩn hoá
+        let validated = validate_models_dir_input(&valid_dir.to_string_lossy())
+            .expect("thư mục tạm hợp lệ phải được chấp nhận");
+        assert!(validated.is_dir());
+        assert!(validated.ends_with("my_models"));
+    }
+
+    #[test]
+    fn k246_validate_canonical_models_dir_chan_moi_tien_to_unc_sau_canonicalize() {
+        for unc_canonical in [
+            r"\\?\UNC\nas\models",
+            r"\\?\unc\nas\models",
+            r"\\?\Unc\nas\models",
+            r"\\?\UNC/nas/models",
+            r"\\nas\models",
+            "//nas/models",
+            r"\/nas\models",
+            r"/\nas\models",
+            r"UNC\nas\models",
+            "UNC/nas/models",
+            r"unc\nas\models",
+            r"\\.\UNC\nas\models",
+        ] {
+            let err = validate_canonical_models_dir_str(unc_canonical).expect_err(&format!(
+                "phải chặn đường dẫn UNC hậu-canonicalize: {unc_canonical}"
+            ));
+            assert!(err.contains("UNC"), "thông báo lỗi phải nêu UNC: {err}");
+        }
+
+        // Đường dẫn cục bộ sau canonicalize (kể cả mang tiền tố \\?\ của Windows) vẫn hợp lệ.
+        assert_eq!(
+            validate_canonical_models_dir_str(r"\\?\C:\AI_Models").expect("Windows local"),
+            r"C:\AI_Models"
+        );
+        assert_eq!(
+            validate_canonical_models_dir_str(r"\\?\E:\Models\UNC_folder")
+                .expect("thư mục cục bộ chứa chữ UNC không ở đầu vẫn hợp lệ"),
+            r"E:\Models\UNC_folder"
+        );
+        assert_eq!(
+            validate_canonical_models_dir_str("/Users/lyra/AI_Models").expect("Unix local"),
+            "/Users/lyra/AI_Models"
+        );
+
+        // Thư mục hệ thống sau canonicalize vẫn tiếp tục bị chặn.
+        assert!(validate_canonical_models_dir_str(r"\\?\C:\Windows\System32").is_err());
+        assert!(validate_canonical_models_dir_str("/private/etc").is_err());
+
+        // Kiểm tra đầu vào trực tiếp với tiền tố hỗn hợp / UNC\ cũng bị chặn ngay với thông báo UNC.
+        assert!(
+            validate_models_dir_input(r"UNC\nas\models")
+                .expect_err("UNC\\ đầu vào phải bị chặn")
+                .contains("UNC")
+        );
+        assert!(
+            validate_models_dir_input(r"\/nas\models")
+                .expect_err("\\/ đầu vào phải bị chặn")
+                .contains("UNC")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn km1_validate_models_dir_chan_symlink_tro_vao_thu_muc_he_thong() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let link_path = tmp.path().join("sneaky_etc");
+        std::os::unix::fs::symlink("/etc", &link_path).expect("symlink");
+        let err = validate_models_dir_input(&link_path.to_string_lossy())
+            .expect_err("symlink trỏ vào /etc phải bị chặn sau canonicalize");
+        assert!(err.contains("hệ thống"), "{err}");
+    }
+
+    #[test]
+    fn km1_persist_models_dir_cap_nhat_nguyen_tu_va_bao_toan_khoa_khac() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = tmp.path().join("liva-config.json");
+        let models_a = tmp.path().join("models_a");
+        let models_b = tmp.path().join("models_b");
+        std::fs::create_dir_all(&models_a).expect("mkdir a");
+        std::fs::create_dir_all(&models_b).expect("mkdir b");
+
+        std::fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "ai": {
+                    "provider": "local",
+                    "routerModel": "custom.gguf",
+                    "localModelsDir": models_a.to_string_lossy()
+                },
+                "cup": {
+                    "memoryMode": "guest"
+                }
+            }))
+            .expect("json"),
+        )
+        .expect("write initial config");
+
+        let (updated, prev) =
+            persist_models_dir_to_config(&cfg_path, &models_b).expect("persist models_b");
+        assert_eq!(updated, models_b.to_string_lossy());
+        assert_eq!(prev.as_deref(), Some(models_a.to_string_lossy().as_ref()));
+
+        let reloaded: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).expect("read"))
+                .expect("parse");
+        assert_eq!(
+            reloaded["ai"]["localModelsDir"].as_str(),
+            Some(models_b.to_string_lossy().as_ref())
+        );
+        // Bảo toàn khoá khác trong ai và ngoài ai
+        assert_eq!(reloaded["ai"]["provider"].as_str(), Some("local"));
+        assert_eq!(reloaded["ai"]["routerModel"].as_str(), Some("custom.gguf"));
+        assert_eq!(reloaded["cup"]["memoryMode"].as_str(), Some("guest"));
+    }
+
+    #[tokio::test]
+    async fn km1_handle_set_models_dir_at_end_to_end_va_tu_choi_dau_vao_sai() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = tmp.path().join("liva-config.json");
+        let dir_1 = tmp.path().join("models_one");
+        let dir_2 = tmp.path().join("models_two");
+        std::fs::create_dir_all(&dir_1).expect("mkdir 1");
+        std::fs::create_dir_all(&dir_2).expect("mkdir 2");
+
+        // Thiếu llmDir -> lỗi rõ ràng
+        let err_missing = handle_set_models_dir_at(&json!({}), cfg_path.clone())
+            .await
+            .expect_err("thiếu llmDir phải lỗi");
+        assert!(err_missing.contains("llmDir"), "{err_missing}");
+
+        // Đường dẫn tương đối -> lỗi rõ ràng, không tạo file config
+        let err_rel =
+            handle_set_models_dir_at(&json!({ "llmDir": "relative/models" }), cfg_path.clone())
+                .await
+                .expect_err("đường dẫn tương đối phải lỗi");
+        assert!(err_rel.contains("tuyệt đối"), "{err_rel}");
+        assert!(!cfg_path.exists());
+
+        // Gọi hợp lệ lần 1 với `llmDir`
+        let res1 = handle_set_models_dir_at(
+            &json!({ "llmDir": dir_1.to_string_lossy() }),
+            cfg_path.clone(),
+        )
+        .await
+        .expect("set_models_dir lần 1 phải thành công");
+        assert_eq!(res1["ok"], json!(true));
+        let expected_1 = strip_windows_verbatim_prefix_str(
+            &std::fs::canonicalize(&dir_1)
+                .expect("canon 1")
+                .to_string_lossy(),
+        );
+        assert_eq!(res1["llmDir"].as_str(), Some(expected_1.as_str()));
+        assert!(res1["previousLlmDir"].is_null());
+
+        // Gọi hợp lệ lần 2 với alias `llm_dir` -> trả lại `previousLlmDir` là lần 1
+        let res2 = handle_set_models_dir_at(
+            &json!({ "llm_dir": dir_2.to_string_lossy() }),
+            cfg_path.clone(),
+        )
+        .await
+        .expect("set_models_dir lần 2 phải thành công");
+        assert_eq!(res2["ok"], json!(true));
+        let expected_2 = strip_windows_verbatim_prefix_str(
+            &std::fs::canonicalize(&dir_2)
+                .expect("canon 2")
+                .to_string_lossy(),
+        );
+        assert_eq!(res2["llmDir"].as_str(), Some(expected_2.as_str()));
+        assert_eq!(res2["previousLlmDir"].as_str(), Some(expected_1.as_str()));
     }
 }

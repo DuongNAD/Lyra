@@ -25,9 +25,17 @@ export const CUP_PARALLAX_QUERY_PARAM = 'parallax';
 export const CUP_PARALLAX_META_NAME = 'liva-cup-parallax';
 export const DEFAULT_CUP_PARALLAX_ENABLED = false;
 
-/** Vị trí & điểm nhìn máy ảnh mặc định của `avatarWorker.ts` / `use3DModel.ts`. */
+/** Vị trí, điểm nhìn & góc nhìn máy ảnh mặc định của `avatarWorker.ts` / `use3DModel.ts`. */
 export const DEFAULT_AVATAR_CAMERA_POSITION: Vec3Mm = { x: 0, y: 1.05, z: 5.8 };
 export const DEFAULT_AVATAR_CAMERA_TARGET: Vec3Mm = { x: 0, y: 1.0, z: 0 };
+export const DEFAULT_AVATAR_CAMERA_FOV_DEG = 30;
+
+/** Tư thế máy ảnh nền (toàn thân / bán thân / nội suy thích ứng KA12) làm cơ sở cho cả tắt và bật thị sai. */
+export interface CameraFramingPose {
+  readonly position: Vec3Mm;
+  readonly target: Vec3Mm;
+  readonly fov?: number;
+}
 
 export interface CupCameraParallaxPayload {
   /** `true` khi có độ lệch thị sai cần áp vào máy ảnh; `false` để khôi phục máy ảnh đối xứng gốc. */
@@ -63,33 +71,40 @@ export interface OffAxisCameraLike {
 }
 
 /**
- * Áp trạng thái thị sai lệch trục (hoặc khôi phục máy ảnh đối xứng gốc khi tắt) lên `THREE.PerspectiveCamera`.
+ * Áp trạng thái thị sai lệch trục (hoặc khôi phục máy ảnh đối xứng theo tư thế `framing` hiện hành) lên `THREE.PerspectiveCamera`.
  * Không import runtime `three` (thuần cấu trúc) để giữ sạch tách gói K17 (`dist/cup.html` 0 `vendor-three`).
+ * Khi không truyền `framing`, giữ nguyên 100% vị trí/điểm nhìn mặc định toàn thân (`DEFAULT_AVATAR_CAMERA_*`).
  */
 export function applyCameraProjectionWithParallax(
   camera: OffAxisCameraLike,
   payload: CupCameraParallaxPayload | null,
   view: { readonly width: number; readonly height: number },
+  framing?: CameraFramingPose | null,
 ): void {
+  const basePosition = framing?.position ?? DEFAULT_AVATAR_CAMERA_POSITION;
+  const baseTarget = framing?.target ?? DEFAULT_AVATAR_CAMERA_TARGET;
+  if (typeof framing?.fov === 'number' && Number.isFinite(framing.fov) && framing.fov > 0) {
+    camera.fov = framing.fov;
+  }
+
   if (!payload || !payload.active) {
-    camera.position.set(
-      DEFAULT_AVATAR_CAMERA_POSITION.x,
-      DEFAULT_AVATAR_CAMERA_POSITION.y,
-      DEFAULT_AVATAR_CAMERA_POSITION.z,
-    );
-    camera.lookAt(
-      DEFAULT_AVATAR_CAMERA_TARGET.x,
-      DEFAULT_AVATAR_CAMERA_TARGET.y,
-      DEFAULT_AVATAR_CAMERA_TARGET.z,
-    );
+    camera.position.set(basePosition.x, basePosition.y, basePosition.z);
+    camera.lookAt(baseTarget.x, baseTarget.y, baseTarget.z);
     camera.updateProjectionMatrix();
     return;
   }
 
+  const effectiveViewHeight = framing
+    ? 2 * Math.abs(basePosition.z) * Math.tan((camera.fov * Math.PI) / 360)
+    : view.height;
+  const effectiveViewWidth = framing
+    ? effectiveViewHeight * (Number.isFinite(camera.aspect) && camera.aspect > 0 ? camera.aspect : 1)
+    : view.width;
+
   const transform = computeWorkerOffAxisCameraTransform({
-    basePosition: DEFAULT_AVATAR_CAMERA_POSITION,
-    viewWidth: view.width,
-    viewHeight: view.height,
+    basePosition,
+    viewWidth: effectiveViewWidth,
+    viewHeight: effectiveViewHeight,
     near: typeof camera.near === 'number' ? camera.near : 0.1,
     far: typeof camera.far === 'number' ? camera.far : 20,
     effectiveEyeMm: payload.effectiveEyeMm,
