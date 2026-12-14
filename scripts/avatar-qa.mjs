@@ -12,6 +12,7 @@
  *   npm run avatar:qa -- --model "to15=G:\...\bellatrix-0.2.3-mieng-to15.vrm" --out-dir "G:\...\artifacts\avatar-qa"
  */
 
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -358,10 +359,24 @@ export async function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-const isEntrypoint =
-  process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+export function isExecutedAsMain(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false;
+  const resolveCanonical = (targetPath) => {
+    try {
+      return fsSync.realpathSync(targetPath);
+    } catch {
+      return path.resolve(targetPath);
+    }
+  };
+  const invoked = resolveCanonical(argv1);
+  const current = resolveCanonical(fileURLToPath(moduleUrl));
+  if (process.platform === 'win32') {
+    return invoked.toLowerCase() === current.toLowerCase();
+  }
+  return invoked === current;
+}
 
-if (isEntrypoint) {
+if (isExecutedAsMain()) {
   main()
     .then((code) => {
       process.exitCode = code;

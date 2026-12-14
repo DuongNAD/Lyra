@@ -1,9 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { parseCliArgs } from './avatar-qa.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isExecutedAsMain, parseCliArgs } from './avatar-qa.mjs';
 
-describe('scripts/avatar-qa.mjs — parseCliArgs', () => {
+const SCRIPT_PATH = fileURLToPath(new URL('./avatar-qa.mjs', import.meta.url));
+const SCRIPT_URL = pathToFileURL(SCRIPT_PATH).href;
+
+describe('scripts/avatar-qa.mjs — parseCliArgs & isExecutedAsMain', () => {
   it('phân tích đúng các cờ mặc định và cờ tuỳ chọn', () => {
     const def = parseCliArgs([]);
     assert.equal(def.advisory, false);
@@ -34,5 +40,24 @@ describe('scripts/avatar-qa.mjs — parseCliArgs', () => {
 
   it('ném lỗi rõ ràng với cờ không hợp lệ', () => {
     assert.throws(() => parseCliArgs(['--flag-khong-ton-tai']), /không hợp lệ/);
+  });
+
+  it('isExecutedAsMain giải đúng đường dẫn chuẩn, đường dẫn tương đối và symlink (chống silent false-PASS)', () => {
+    assert.equal(isExecutedAsMain(undefined, SCRIPT_URL), false);
+    assert.equal(isExecutedAsMain(SCRIPT_PATH, SCRIPT_URL), true);
+    assert.equal(isExecutedAsMain(path.join(path.dirname(SCRIPT_PATH), 'avatar-qa.test.mjs'), SCRIPT_URL), false);
+
+    // Kiểm symlink tới thư mục chứa script (mô phỏng /tmp -> /private/tmp trên macOS & Linux)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-qa-sym-'));
+    const linkDir = path.join(tmpDir, 'scripts-link');
+    try {
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      fs.symlinkSync(path.dirname(SCRIPT_PATH), linkDir, linkType);
+      const viaLink = path.join(linkDir, 'avatar-qa.mjs');
+      assert.equal(isExecutedAsMain(viaLink, SCRIPT_URL), true);
+    } finally {
+      fs.rmSync(linkDir, { force: true, recursive: true });
+      fs.rmSync(tmpDir, { force: true, recursive: true });
+    }
   });
 });

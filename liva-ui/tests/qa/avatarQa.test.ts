@@ -530,4 +530,155 @@ describe('KA22 — Hiệu chuẩn (a) PR #274, (b) 8/8 tiêm lỗi, và các bi�
     // Tuyệt đối không chèn CDN/font/script ngoài mạng
     expect(html).not.toMatch(/https?:\/\//i);
   });
+
+  it('phủ toàn bộ nhánh trạng thái (pass/warn/fail/skip, thiếu calibration/gitCommit, lỗi hiệu chuẩn) của avatarQaReport & glbRigLoader', () => {
+    // 1. Nhánh avatarQaReport: không có calibration, không có gitCommit, có ô skip/pass/warn/fail và calibration trượt
+    const baseRep = runAvatarQaSuite([rig], [idleClip], {
+      sampleRateHz: 30,
+      runCalibration: false,
+    });
+    const skipClip = {
+      ...baseRep.models[0].clips[0],
+      loop: false,
+      status: 'skip' as const,
+      checks: {
+        ...baseRep.models[0].clips[0].checks,
+        nan_inf_bounds: {
+          ...baseRep.models[0].clips[0].checks.nan_inf_bounds,
+          status: 'skip' as const,
+          peakUnit: '',
+          issues: [],
+        },
+        joint_limits: {
+          ...baseRep.models[0].clips[0].checks.joint_limits,
+          status: 'warn' as const,
+        },
+        spring_bones: {
+          ...baseRep.models[0].clips[0].checks.spring_bones,
+          status: 'fail' as const,
+        },
+      },
+    };
+    const noCalHtml = renderAvatarQaReportHtml({
+      ...baseRep,
+      overallStatus: 'skip',
+      gitCommit: undefined,
+      calibration: undefined,
+      models: [{ ...baseRep.models[0], status: 'pass', clips: [skipClip] }],
+    });
+    expect(noCalHtml).toContain('BỎ QUA');
+    expect(noCalHtml).toContain('XANH');
+    expect(noCalHtml).toContain('unknown');
+    expect(noCalHtml).not.toContain('Hiệu chuẩn bắt buộc');
+
+    const failCalRep = runAvatarQaSuite([rig], [idleClip], {
+      sampleRateHz: 30,
+      runCalibration: true,
+      gitCommit: 'deadbeef',
+    });
+    const failCalHtml = renderAvatarQaReportHtml({
+      ...failCalRep,
+      overallStatus: 'fail',
+      calibration: {
+        ...failCalRep.calibration!,
+        pr274Contrast: { ...failCalRep.calibration!.pr274Contrast, passed: false },
+        faultInjections: failCalRep.calibration!.faultInjections.map((f, idx) =>
+          idx === 0 ? { ...f, passed: false } : f,
+        ),
+        allFaultsCaught: false,
+      },
+    });
+    expect(failCalHtml).toContain('TRƯỢT');
+    expect(failCalHtml).toContain('BỎ SÓT');
+
+    // 2. Nhánh glbRigLoader: VRMA thiếu animation channels & đọc đủ componentTypes (BYTE/UBYTE/SHORT/USHORT/UINT/CUBICSPLINE)
+    const noAnimVrma = buildTestGlb({
+      asset: { version: '2.0' },
+      nodes: [{ name: 'hips' }],
+      extensions: { VRMC_vrm_animation: { humanoid: { humanBones: { hips: { node: 0 } } } } },
+    });
+    expect(() => loadVrmaClipFromGlb(noAnimVrma, 'no_anim')).toThrow(/animation channels/);
+
+    // Tạo BIN chứa thời gian FLOAT [0, 1] (8B), rotation INT8 normalized (2×4 = 8B),
+    // translation CUBICSPLINE FLOAT (2×3×3 = 72B), expr UINT16 normalized (2×3 = 12B)
+    const bin = new Uint8Array(128);
+    const dv = new DataView(bin.buffer);
+    // off 0: times [0, 1] (2 float32 = 8B)
+    dv.setFloat32(0, 0.0, true);
+    dv.setFloat32(4, 1.0, true);
+    // off 8: INT8 normalized quat [0,0,0,127, 0,0,0,127] (8B)
+    dv.setInt8(8, 0); dv.setInt8(9, 0); dv.setInt8(10, 0); dv.setInt8(11, 127);
+    dv.setInt8(12, 0); dv.setInt8(13, 0); dv.setInt8(14, 0); dv.setInt8(15, 127);
+    // off 16: UINT8 normalized [0, 0, 0, 255, 0, 0, 0, 255] (8B)
+    bin.set([0, 0, 0, 255, 0, 0, 0, 255], 16);
+    // off 24: INT16 normalized (16B)
+    dv.setInt16(24, 0, true); dv.setInt16(26, 0, true); dv.setInt16(28, 0, true); dv.setInt16(30, 32767, true);
+    dv.setInt16(32, 0, true); dv.setInt16(34, 0, true); dv.setInt16(36, 0, true); dv.setInt16(38, 32767, true);
+    // off 40: UINT16 normalized expr [32767, 0, 0, 65535, 0, 0] (12B)
+    dv.setUint16(40, 32767, true); dv.setUint16(46, 65535, true);
+    // off 52: CUBICSPLINE vec3 (2 * 9 float32 = 72B -> đến 124B)
+    dv.setFloat32(52 + 12, 0, true); dv.setFloat32(52 + 16, 0.9, true); dv.setFloat32(52 + 20, 0, true);
+    dv.setFloat32(52 + 48, 0, true); dv.setFloat32(52 + 52, 0.92, true); dv.setFloat32(52 + 56, 0, true);
+
+    const multiTypeVrma = buildTestGlb(
+      {
+        asset: { version: '2.0' },
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: 8 },
+          { buffer: 0, byteOffset: 8, byteLength: 8 },
+          { buffer: 0, byteOffset: 16, byteLength: 8 },
+          { buffer: 0, byteOffset: 24, byteLength: 16 },
+          { buffer: 0, byteOffset: 40, byteLength: 12 },
+          { buffer: 0, byteOffset: 52, byteLength: 72 },
+        ],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 2, type: 'SCALAR' },
+          { bufferView: 1, componentType: 5120, normalized: true, count: 2, type: 'VEC4' },
+          { bufferView: 2, componentType: 5121, normalized: true, count: 2, type: 'VEC4' },
+          { bufferView: 3, componentType: 5122, normalized: true, count: 2, type: 'VEC4' },
+          { bufferView: 4, componentType: 5123, normalized: true, count: 2, type: 'VEC3' },
+          { bufferView: 5, componentType: 5126, count: 6, type: 'VEC3' },
+        ],
+        nodes: [
+          { name: 'hips', translation: [0, 0.9, 0], children: [1, 2] },
+          { name: 'spine', translation: [0, 0.1, 0] },
+          { name: 'head', translation: [0, 0.5, 0] },
+          { name: 'expr_aa' },
+          { name: 'lookAtNode' },
+        ],
+        extensions: {
+          VRMC_vrm_animation: {
+            humanoid: { humanBones: { hips: { node: 0 }, spine: { node: 1 }, head: { node: 2 } } },
+            expressions: { preset: { aa: { node: 3 } } },
+            lookAt: { node: 4 },
+          },
+        },
+        animations: [
+          {
+            samplers: [
+              { input: 0, output: 1, interpolation: 'LINEAR' },
+              { input: 0, output: 2, interpolation: 'LINEAR' },
+              { input: 0, output: 3, interpolation: 'LINEAR' },
+              { input: 0, output: 4, interpolation: 'LINEAR' },
+              { input: 0, output: 5, interpolation: 'CUBICSPLINE' },
+            ],
+            channels: [
+              { sampler: 0, target: { node: 0, path: 'rotation' } },
+              { sampler: 1, target: { node: 1, path: 'rotation' } },
+              { sampler: 2, target: { node: 2, path: 'rotation' } },
+              { sampler: 3, target: { node: 3, path: 'translation' } },
+              { sampler: 4, target: { node: 0, path: 'translation' } },
+              { sampler: 0, target: { node: 4, path: 'rotation' } },
+            ],
+          },
+        ],
+      },
+      bin,
+    );
+    const parsedMulti = loadVrmaClipFromGlb(multiTypeVrma, 'multi_type');
+    expect(parsedMulti.durationS).toBeCloseTo(1.0, 4);
+    expect(parsedMulti.hipsTranslation).not.toBeNull();
+    expect(parsedMulti.expressions.aa?.values[1]).toBeCloseTo(1.0, 3);
+    expect(parsedMulti.lookAtRotation).not.toBeNull();
+  });
 });
