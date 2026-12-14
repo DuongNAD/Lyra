@@ -89,17 +89,25 @@ const currentModels = () => (activeTab.value === '3d' ? models3D.value : models2
 
 
 
-const pushConfig = (patch: Record<string, unknown>) => {
-  gateway.updateConfig(patch);
+const pushConfig = async (patch: Record<string, unknown>) => {
+  uploadError.value = '';
+  try {
+    await gateway.updateConfig(patch);
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
+    logger.error('[AvatarGallery]', 'Config update failed', detail);
+    syncFromGateway();
+    uploadError.value = `Không thể lưu cấu hình avatar: ${detail}`;
+  }
 };
 
-const activateModel = (model: AvatarModelInfo) => {
+const activateModel = async (model: AvatarModelInfo) => {
   models3D.value = models3D.value.map((m) => ({ ...m, isActive: m.filename === model.filename }));
   models2D.value = models2D.value.map((m) => ({ ...m, isActive: m.filename === model.filename }));
-  pushConfig(buildAvatarConfigPatch(model, engineMode.value));
+  await pushConfig(buildAvatarConfigPatch(model, engineMode.value));
 };
 
-const setEngineMode = (mode: EnginePreference) => {
+const setEngineMode = async (mode: EnginePreference) => {
   engineMode.value = mode;
   
   const optimalMode = mode === 'auto' ? detectOptimalEngine('auto') : mode;
@@ -111,7 +119,7 @@ const setEngineMode = (mode: EnginePreference) => {
     ui: { avatarMode: mode }
   };
 
-  pushConfig(patch);
+  await pushConfig(patch);
 };
 
 
@@ -119,27 +127,49 @@ const triggerFolderPick = async () => {
   uploadError.value = '';
   selectFolderError.value = '';
 
-  // Use Tauri file dialog if available, otherwise fallback to Gateway WebSocket
+  // Use Tauri file dialog if available
+  let selected: string | string[] | null;
   try {
     const { open } = await import('@tauri-apps/plugin-dialog');
-    const selected = await open({ directory: true, title: 'Chọn thư mục chứa model (.fbx/.vrm)' });
-    if (!selected) return; // User canceled
-
-    isLoading.value = true;
-    loadProgress.value = 20;
-    gateway.sendMsg('import_avatar_folder', { folderPath: selected });
-    loadProgress.value = 80;
-    // Wait a moment then refresh
-    setTimeout(() => {
-      gateway.sendMsg('get_avatar_models');
-      gateway.sendMsg('get_config');
-      isLoading.value = false;
-      loadProgress.value = 0;
-    }, 1000);
+    selected = await open({ directory: true, title: 'Chọn thư mục chứa model (.fbx/.vrm)' });
   } catch (e) {
     // Tauri dialog not available — show instruction
     logger.error('[AvatarGallery]', 'Folder import failed', e instanceof Error ? e.message : String(e));
     selectFolderError.value = 'Chức năng import folder cần chạy trong Tauri Desktop.';
+    isLoading.value = false;
+    loadProgress.value = 0;
+    return;
+  }
+  if (!selected) return; // User canceled
+
+  isLoading.value = true;
+  loadProgress.value = 20;
+  try {
+    if (typeof gateway.sendMsgAsync === 'function') {
+      await gateway.sendMsgAsync('import_avatar_folder', { folderPath: selected });
+      loadProgress.value = 100;
+      gateway.sendMsg('get_avatar_models');
+      gateway.sendMsg('get_config');
+      isLoading.value = false;
+      loadProgress.value = 0;
+    } else {
+      const sent = gateway.sendMsg('import_avatar_folder', { folderPath: selected });
+      if (sent === false) {
+        throw new Error('Chưa kết nối tới Lyra Core.');
+      }
+      loadProgress.value = 80;
+      // Wait a moment then refresh
+      setTimeout(() => {
+        gateway.sendMsg('get_avatar_models');
+        gateway.sendMsg('get_config');
+        isLoading.value = false;
+        loadProgress.value = 0;
+      }, 1000);
+    }
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
+    logger.error('[AvatarGallery]', 'Folder import IPC failed', detail);
+    selectFolderError.value = `Không thể nhập thư mục model: ${detail}`;
     isLoading.value = false;
     loadProgress.value = 0;
   }
@@ -155,14 +185,24 @@ const deleteModel = async (model: AvatarModelInfo) => {
   isLoading.value = true;
   uploadError.value = '';
   try {
-    gateway.sendMsg('delete_avatar_model', { filename: model.filename });
-    setTimeout(() => {
+    if (typeof gateway.sendMsgAsync === 'function') {
+      await gateway.sendMsgAsync('delete_avatar_model', { filename: model.filename });
       gateway.sendMsg('get_avatar_models');
       isLoading.value = false;
-    }, 500);
+    } else {
+      const sent = gateway.sendMsg('delete_avatar_model', { filename: model.filename });
+      if (sent === false) {
+        throw new Error('Chưa kết nối tới Lyra Core.');
+      }
+      setTimeout(() => {
+        gateway.sendMsg('get_avatar_models');
+        isLoading.value = false;
+      }, 500);
+    }
   } catch (e) {
-    logger.error('[AvatarGallery]', 'Delete failed', e instanceof Error ? e.message : String(e));
-    uploadError.value = 'Không thể xóa model.';
+    const detail = e instanceof Error ? e.message : String(e);
+    logger.error('[AvatarGallery]', 'Delete failed', detail);
+    uploadError.value = detail ? `Không thể xóa model. (${detail})` : 'Không thể xóa model.';
     isLoading.value = false;
   }
 };

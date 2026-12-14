@@ -102,10 +102,27 @@ Quy tắc dự án: chạy tuần tự, luôn `-j 2` và `-- --test-threads 2` (
 | Đánh giá truy hồi bộ nhớ tiếng Việt nhiều phiên (K50 — 60 kịch bản / 5 nhóm LongMemEval trên `data/eval/memory_vi.json`, đi đúng đường `search_hybrid_vectors` + `recall_filter`) | `cargo test -p liva-native-core --test harness memory_eval -- --nocapture` (phần schema + NC chạy không cần model; đặt `LIVA_EMBEDDING_MODEL_DIR` để đo `recall@1/3/5` & `p50/p95` trên model `e5` thật, thêm `LIVA_EVAL_TOKENIZER_GGUF` để đếm token GGUF `vocab_only`, và `LIVA_MEMORY_EVAL_REQUIRE_LIVE=1` để buộc có model) | Có (phần CI không model chạy trong harness; phần `e5` sống tự bỏ qua nếu runner thiếu model) |
 | Đầu-cuối nội dung TTS & vision với model thật (G3.7) | `npm run e2e:live-models` (debug) hoặc `npm run e2e:live-models:release` (`--release`, hỗ trợ `--bin`, `--cwd`, `--vision-image`, `--vision-expect`, `--require-live`, `--json`; chạy `scripts/e2e-live-models.mjs`) | Có (bấm tay / theo lịch ở `.github/workflows/e2e-live-models.yml`; không chạy trên PR) |
 | Unit test của script `e2e-live-models.mjs` | `npm run test:e2e-live-models` (chạy `node --test scripts/e2e-live-models.test.mjs`, không cần model/binary) | Có (trong `.github/workflows/e2e-live-models.yml`) |
+| Chụp tờ ảnh chuẩn & số đo avatar 3D (`QD-3D-DEP-1312`, K224 — 4 góc đèn cốc `#327` + chớp mắt + nói + 3 biểu cảm + FPS PC/tam giác/VRAM ước) | `npm run avatar:sheet -- --model <đường-dẫn.vrm> --out-dir <thư-mục>` (chạy `scripts/avatar-standard-sheet.mjs`; cần `npm run build:ui` trước để đo FPS thật trên `cup.html`, hoặc thêm `--skip-fps`; tuyệt đối không đưa `.vrm` vào repo) | **Không** (cần tệp `.vrm` cục bộ) |
+| Unit test của script chụp ảnh chuẩn avatar | `npm run test:avatar-sheet` (chạy `node --test scripts/avatar-standard-sheet.test.mjs`: kiểm tham số CLI, tính VRAM/tam giác, bố cục & ghép lưới PNG, khóa khớp bộ đèn `#327`) | **Không** |
 | Tài liệu | `node scripts/docs-check.mjs --strict-stale=docs/01-kien-truc,docs/02-thanh-phan` | Có |
 | Trích dẫn mã nguồn | `node scripts/docs-citations.mjs --max-unchecked=207` (= `npm run docs:cite`, `package.json:42`) | Có |
 
 `npm run docs:check` (script `docs:check` trong `package.json` gốc) chạy thêm các test Node của script tài liệu nhưng gọi `docs-check.mjs` **không** có `--strict-stale`, nên kết quả có thể xanh trong khi CI đỏ. Muốn tái hiện CI thì dùng đúng lệnh trong bảng.
+
+### Chụp tờ ảnh chuẩn & số đo avatar 3D (`K224` / `QD-3D-DEP-1312`)
+
+Mọi thẻ chỉnh sửa mô hình 3D phải xuất ảnh trước/sau theo cùng một chuẩn bằng `scripts/avatar-standard-sheet.mjs` (tái sử dụng máy chủ tĩnh, bộ dò Chrome và tổng hợp FPS của `scripts/e2e-ban-thu-ui.mjs`, cùng thông số đèn app cốc `#327` trong `liva-ui/src/utils/avatarLighting.ts`). Một lệnh chạy thống nhất trên macOS và Windows:
+
+```bash
+npm run build:ui
+node scripts/avatar-standard-sheet.mjs \
+  --model "<đường-dẫn-tới/avatar.vrm>" \
+  --out-dir "<thư-mục-ra>" \
+  --label "Trước / Sau"
+```
+
+- **Đầu ra:** `<prefix>_sheet.png` (1 tờ ảnh gồm 4 góc chuẩn `0° / 35° / 90° / cận mặt` dưới đèn `#327`, chuỗi chớp mắt `0→50→100→0%`, chuỗi khẩu hình nói `sil / aa / oh / ee`, 3 biểu cảm `happy / sad / surprised` và thẻ tóm tắt số đo) cùng `<prefix>_metrics.json` (FPS PC từ `cup.html?mock=1&fps=1&profile=pc`, số tam giác/đỉnh/mesh, VRAM ước tính `geometry + texture RGBA8/mipmap`, danh sách biểu cảm sẵn có).
+- **Quy tắc kho:** tệp `.vrm` truyền qua `--model` nằm ngoài repo (ví dụ trên Hub hoặc thư mục cục bộ) — tuyệt đối không commit `.vrm` vào Git. Nếu chỉ cần chụp hình học/biểu cảm mà chưa dựng `liva-ui/dist`, truyền thêm `--skip-fps`. Kiểm thử đơn vị phần tham số và phần ghép chạy bằng `npm run test:avatar-sheet`.
 
 ## 3. Workflow `test.yml` — 4 job
 
