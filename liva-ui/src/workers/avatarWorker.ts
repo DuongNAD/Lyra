@@ -55,7 +55,11 @@ import {
   randomSaccadeInterval,
   randomSaccadeDisplacement,
 } from '../utils/avatarMath';
-import { TimelineQueue } from '../utils/phonemeLipSync';
+import {
+  applyPhonemeVisemeToBands,
+  DEFAULT_VISEME_ANTICIPATION_MS,
+  TimelineQueue,
+} from '../utils/phonemeLipSync';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
   createAvatarFxaaComposer,
@@ -955,7 +959,10 @@ function updateAudioLipSync(delta: number) {
 
   const epochNowSec = ((performance.timeOrigin || 0) + performance.now()) / 1000;
   const currentAudioTime = epochNowSec + audioClockOffset;
-  const phonemeViseme = timelineQueue.currentViseme(currentAudioTime);
+  const phonemeViseme = timelineQueue.currentViseme(
+    currentAudioTime,
+    DEFAULT_VISEME_ANTICIPATION_MS,
+  );
 
   if (hasIncomingRms) {
     isAudioActive = true;
@@ -966,19 +973,7 @@ function updateAudioLipSync(delta: number) {
       values[band] = Math.max(0, Math.min(smoothedBandRMS[band], 1.0));
     }
 
-    if (phonemeViseme !== null) {
-      const matchedBand = BAND_EXPRESSIONS.indexOf(phonemeViseme);
-      for (let band = 0; band < values.length; band++) {
-        if (phonemeViseme === 'nil') {
-          // Âm môi/không phát — ép miệng gần khép bất kể năng lượng RMS (khớp use3DModel.ts).
-          values[band] *= 0.12;
-        } else if (band === matchedBand) {
-          values[band] = Math.min(values[band] * 1.35 + 0.25, 1.0);
-        } else {
-          values[band] *= 0.55;
-        }
-      }
-    }
+    applyPhonemeVisemeToBands(values, BAND_EXPRESSIONS, phonemeViseme);
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
       const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;

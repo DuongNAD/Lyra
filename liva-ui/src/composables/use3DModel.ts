@@ -62,7 +62,11 @@ import {
   randomSaccadeDisplacement,
 } from '../utils/avatarMath';
 import { logger } from '../utils/logger';
-import { currentVisemeFromClock } from '../utils/phonemeLipSync';
+import {
+  applyPhonemeVisemeToBands,
+  currentVisemeFromClock,
+  DEFAULT_VISEME_ANTICIPATION_MS,
+} from '../utils/phonemeLipSync';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import {
   BASE_SHADOW_OPACITY,
@@ -1650,7 +1654,7 @@ export function use3DModel(
     // Read current frequency spectrum
     audioAnalyserNode.getByteFrequencyData(audioFreqData as unknown as Uint8Array<ArrayBuffer>);
 
-    const viseme = currentVisemeFromClock();
+    const viseme = currentVisemeFromClock(DEFAULT_VISEME_ANTICIPATION_MS);
     const values: number[] = new Array(BAND_EXPRESSIONS.length).fill(0);
 
     for (let band = 0; band < BAND_RANGES.length; band++) {
@@ -1676,19 +1680,7 @@ export function use3DModel(
       values[band] = Math.min(smoothedBandRMS[band] * BAND_SENSITIVITY[band], 1.0);
     }
 
-    if (viseme !== null) {
-      const matchedBand = BAND_EXPRESSIONS.indexOf(viseme);
-      for (let band = 0; band < values.length; band++) {
-        if (viseme === 'nil') {
-          // Âm môi/không phát — miệng gần khép bất kể năng lượng.
-          values[band] *= 0.12;
-        } else if (band === matchedBand) {
-          values[band] = Math.min(values[band] * 1.35 + 0.25, 1.0);
-        } else {
-          values[band] *= 0.55;
-        }
-      }
-    }
+    applyPhonemeVisemeToBands(values, BAND_EXPRESSIONS, viseme);
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
       const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;

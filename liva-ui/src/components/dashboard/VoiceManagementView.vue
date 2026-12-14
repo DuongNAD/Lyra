@@ -569,8 +569,22 @@ const syncFromGateway = () => {
   trainingEnabled.value = Boolean(v.trainingEnabled ?? false);
 };
 
-const saveVoice = () => {
-  gateway.sendMsg("update_config", {
+const statusIsError = ref(false);
+let statusTimer: ReturnType<typeof setTimeout> | null = null;
+
+const showStatusToast = (message: string, isError = false) => {
+  statusMessage.value = message;
+  statusIsError.value = isError;
+  if (statusTimer) clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => {
+    statusMessage.value = "";
+    statusIsError.value = false;
+    statusTimer = null;
+  }, isError ? 5000 : 3000);
+};
+
+const saveVoice = async () => {
+  const payload = {
     voice: {
       enabled: true,
       provider: provider.value,
@@ -579,9 +593,21 @@ const saveVoice = () => {
       sampleRate: sampleRate.value,
       language: language.value,
     },
-  });
-  statusMessage.value = t("vm_toast_saved");
-  setTimeout(() => { statusMessage.value = ""; }, 3000);
+  };
+  try {
+    if (typeof gateway.sendMsgAsync === "function") {
+      await gateway.sendMsgAsync("update_config", payload);
+    } else {
+      const sent = gateway.sendMsg("update_config", payload);
+      if (sent === false) {
+        throw new Error("Chưa kết nối tới Lyra Core.");
+      }
+    }
+    showStatusToast(t("vm_toast_saved"), false);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    showStatusToast(t("vm_save_err", { error: detail }), true);
+  }
 };
 
 const refreshProfiles = () => {
@@ -592,13 +618,26 @@ const refreshProfiles = () => {
 // N9: đã gỡ nút Start/Stop training — lõi không có lệnh `start_voice_training`
 // / `stop_voice_training` (không nằm trong DASHBOARD_COMMANDS).
 
-const selectProfile = (id: string) => {
-  activeProfile.value = id;
-  gateway.sendMsg("select_voice_profile", { profile: id });
-  const profileInfo = profiles.value.find((p: ProfileLike) => (p.id || p.name || p) === id);
-  const displayName = profileInfo ? String(profileInfo.name || id) : id;
-  statusMessage.value = t("vm_toast_switched", { name: displayName });
-  setTimeout(() => { statusMessage.value = ""; }, 3000);
+const selectProfile = async (id: string) => {
+  const prevProfile = activeProfile.value;
+  try {
+    if (typeof gateway.sendMsgAsync === "function") {
+      await gateway.sendMsgAsync("select_voice_profile", { profile: id });
+    } else {
+      const sent = gateway.sendMsg("select_voice_profile", { profile: id });
+      if (sent === false) {
+        throw new Error("Chưa kết nối tới Lyra Core.");
+      }
+    }
+    activeProfile.value = id;
+    const profileInfo = profiles.value.find((p: ProfileLike) => (p.id || p.name || p) === id);
+    const displayName = profileInfo ? String(profileInfo.name || id) : id;
+    showStatusToast(t("vm_toast_switched", { name: displayName }), false);
+  } catch (err) {
+    activeProfile.value = prevProfile;
+    const detail = err instanceof Error ? err.message : String(err);
+    showStatusToast(t("vm_select_profile_err", { error: detail }), true);
+  }
 };
 
 // Đã gỡ `testVoice()` (22/07/2026): hàm không được gọi từ đâu — kể cả template,
@@ -1243,7 +1282,13 @@ onUnmounted(() => {
     </div>
 
     <transition name="fade">
-      <div class="status-toast" v-if="statusMessage">
+      <div
+        class="status-toast"
+        :class="{ 'status-toast--error': statusIsError }"
+        :role="statusIsError ? 'alert' : 'status'"
+        data-testid="voice-status-toast"
+        v-if="statusMessage"
+      >
         {{ statusMessage }}
       </div>
     </transition>
@@ -1659,6 +1704,12 @@ onUnmounted(() => {
   font-size: 13px;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3);
   z-index: 1000;
+}
+
+.status-toast--error {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(127, 29, 29, 0.92);
+  color: #fecaca;
 }
 
 .fade-enter-active, .fade-leave-active { transition: opacity 0.3s, transform 0.3s; }
