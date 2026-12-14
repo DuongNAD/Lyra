@@ -155,8 +155,9 @@ describe('VRMEngine.vue', () => {
     expect(loadModelMock).toHaveBeenCalledWith('file:///C:/models/my-avatar.vrm');
   });
 
-  it('thử bellatrix-0.2.0-k184.vrm trước rồi rơi về Liva.vrm khi bật preferBellatrix nhưng thiếu tệp', async () => {
+  it('thử bellatrix-0.2.3-mieng-to15.vrm trước rồi rơi về k184 và Liva.vrm khi bật preferBellatrix nhưng thiếu tệp', async () => {
     loadModelMock
+      .mockRejectedValueOnce(new Error('404 Not Found'))
       .mockRejectedValueOnce(new Error('404 Not Found'))
       .mockResolvedValueOnce(true);
 
@@ -167,8 +168,9 @@ describe('VRMEngine.vue', () => {
     });
     await flushPromises();
 
-    expect(loadModelMock).toHaveBeenNthCalledWith(1, '/models/vrm/bellatrix-0.2.0-k184.vrm');
-    expect(loadModelMock).toHaveBeenNthCalledWith(2, '/models/vrm/Liva.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(1, '/models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(2, '/models/vrm/bellatrix-0.2.0-k184.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(3, '/models/vrm/Liva.vrm');
   });
 
   it('should expose start/stop lip sync APIs', async () => {

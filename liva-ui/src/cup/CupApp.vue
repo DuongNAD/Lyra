@@ -207,8 +207,8 @@ const fpsWindowSummaryLines = computed(() =>
     : [],
 );
 const modelConfig = ref({
-  filename: 'models/vrm/bellatrix-0.2.0-k184.vrm',
-  path: 'models/vrm/bellatrix-0.2.0-k184.vrm',
+  filename: 'models/vrm/bellatrix-0.2.3-mieng-to15.vrm',
+  path: 'models/vrm/bellatrix-0.2.3-mieng-to15.vrm',
   format: 'vrm',
 });
 const bridgeStatus = ref<CupControlStatusInbound | null>(null);
