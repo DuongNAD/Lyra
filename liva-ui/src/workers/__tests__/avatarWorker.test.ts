@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AvatarWorkerInbound, AvatarWorkerOutbound } from '../avatarWorker';
 import { simplex2D as sharedSimplex2D } from '../../utils/openSimplexNoise';
+import { DANGLE_EXPRESSION_WEIGHTS } from '../../utils/avatarDangle';
 
 interface MockExpressionManager {
   values: Record<string, number>;
@@ -496,10 +497,15 @@ describe('avatarWorker.ts', () => {
     });
 
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 120 });
-    expect(latestVrm?.expressionManager.values.surprised).toBe(0.85);
+    expect(latestVrm?.expressionManager.values.surprised).toBe(DANGLE_EXPRESSION_WEIGHTS.surprised);
+    expect(latestVrm?.expressionManager.values.oh).toBe(DANGLE_EXPRESSION_WEIGHTS.oh);
+    expect(latestVrm?.expressionManager.values.aa).toBe(DANGLE_EXPRESSION_WEIGHTS.aa);
+    // K212 parity: SET_DANGLE không ghi đè kênh blink (tránh xung đột với naturalBlink).
+    expect(latestVrm?.expressionManager.values.blink).toBeUndefined();
     mockAnimApi.getState.mockReturnValue('dangle');
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: false });
     expect(latestVrm?.expressionManager.values.surprised).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
 
     await dispatchWorkerMessage({ type: 'SET_THINKING', active: true });
     expect(mockAnimApi.setThinking).toHaveBeenCalledWith(true);
