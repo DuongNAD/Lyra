@@ -87,7 +87,8 @@ import {
   FIXED_STEP_SECONDS,
 } from '../composables/fixedLocomotionStep';
 import {
-  computeMinFrameIntervalMs,
+  computeTargetFrameIntervalMs,
+  createFramePacer,
   DEFAULT_AVATAR_RENDER_PROFILE,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
@@ -683,13 +684,14 @@ let hasIncomingRms = false;
 let proceduralLipSyncActive = false;
 let proceduralLipTime = 0;
 
-// Adaptive throttle & telemetry
-const ECO_FRAME_INTERVAL_MS = 33;
+// Adaptive throttle & telemetry (KA25: dùng bộ đếm cố định cộng dồn có dung sai thay lastFrameTime = now)
+const ECO_FRAME_INTERVAL_MS = computeTargetFrameIntervalMs(30);
+const HIDDEN_FRAME_INTERVAL_MS = computeTargetFrameIntervalMs(15);
 let activeRenderProfile: AvatarRenderProfileConfig = DEFAULT_AVATAR_RENDER_PROFILE;
 let isWindowVisible = true;
 let isEcoMode = false;
 let demoteLevel: 'normal' | 'eco' | 'freeze' | 'preempted' = 'normal';
-let lastFrameTime = 0;
+const renderFramePacer = createFramePacer();
 let telemetryLastEmit = 0;
 let telemetryFrames = 0;
 let telemetryFrameTimeSum = 0;
@@ -1251,20 +1253,19 @@ function renderLoop(now: number) {
     !isHeadDrivenByClip() &&
     facingCurrent === facingTarget;
 
+  const profileFrameInterval = computeTargetFrameIntervalMs(activeRenderProfile.maxFps);
   const baseThrottleInterval = isEcoMode
     ? ECO_FRAME_INTERVAL_MS
     : !isWindowVisible
-      ? 66
-      : isAvatarIdle
+      ? HIDDEN_FRAME_INTERVAL_MS
+      : isAvatarIdle && profileFrameInterval <= 0
         ? ECO_FRAME_INTERVAL_MS
         : 0;
-  const profileFrameInterval = computeMinFrameIntervalMs(activeRenderProfile.maxFps);
   const throttleInterval = Math.max(baseThrottleInterval, profileFrameInterval);
 
-  if (throttleInterval > 0 && lastFrameTime > 0 && now - lastFrameTime < throttleInterval) {
+  if (!renderFramePacer.shouldRun(now, throttleInterval)) {
     return;
   }
-  lastFrameTime = now;
 
   const frameStart = performance.now();
   const rawDelta = clock.getDelta();
@@ -1604,6 +1605,7 @@ function disposeAll() {
   }
   timelineQueue.reset();
   activeRenderProfile = DEFAULT_AVATAR_RENDER_PROFILE;
+  renderFramePacer.reset();
   workerScope.close();
 }
 
@@ -1678,9 +1680,10 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
         // Start render loop
         isRunningRenderLoop = true;
-        lastFrameTime = performance.now();
-        telemetryLastEmit = performance.now();
-        renderLoop(lastFrameTime);
+        renderFramePacer.reset();
+        const startNow = performance.now();
+        telemetryLastEmit = startNow;
+        renderLoop(startNow);
       } catch (err) {
         workerScope.postMessage({
           type: 'ERROR',
@@ -2112,8 +2115,8 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'START_RENDER_LOOP': {
       if (!isRunningRenderLoop && !isDisposed) {
         isRunningRenderLoop = true;
-        lastFrameTime = performance.now();
-        renderLoop(lastFrameTime);
+        renderFramePacer.reset();
+        renderLoop(performance.now());
       }
       break;
     }
