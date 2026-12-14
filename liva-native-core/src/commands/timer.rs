@@ -14,11 +14,59 @@
 //!   sau `#41`.
 
 use crate::AppState;
+use crate::crypto::{DecryptError, EncryptionEngine};
 use crate::db::DatabasePool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::broadcast;
+
+/// Tiền tố vỏ mã hoá v2 của [`EncryptionEngine`].
+const V2_PREFIX: &str = "v2:";
+
+/// Mã hoá trường văn bản lưu trữ trong SQLite bằng AES-256-GCM (`v2:`) — `KM5` / `R8-23`.
+/// Chuỗi rỗng giữ nguyên `""` để không phình các cột tuỳ chọn rỗng; mọi nội dung khác rỗng
+/// luôn được mã hoá với salt + nonce mới.
+pub(crate) fn encrypt_stored_field(
+    crypto: &EncryptionEngine,
+    plain: &str,
+) -> Result<String, String> {
+    if plain.is_empty() {
+        return Ok(String::new());
+    }
+    crypto
+        .encrypt(plain)
+        .map_err(|e| format!("Không mã hoá được dữ liệu lưu trữ: {e}"))
+}
+
+/// Giải mã trường văn bản lưu trữ trong SQLite theo nguyên tắc **song song + fail-closed**:
+/// - Chuỗi rỗng → `Ok("")`.
+/// - Ciphertext hợp lệ (`v2:` hoặc `v1:` cũ) → `Ok(plaintext)`.
+/// - Bản rõ cũ chưa mã hoá (`NotEncrypted`, hoặc `BadFormat` không mang tiền tố `v2:` như
+///   nhãn chứa mốc giờ `"10:30:00"`) → `Ok(stored)` để tương thích ngược dữ liệu cũ.
+/// - Sai khoá / sửa ciphertext (`AuthFailed`, `NotUtf8`) hoặc vỏ `v2:` hỏng (`BadFormat`)
+///   → `Err(reason)` (fail-closed, tuyệt đối không rò ciphertext ra UI/Cốc).
+pub(crate) fn decrypt_stored_field(
+    crypto: &EncryptionEngine,
+    stored: &str,
+) -> Result<String, &'static str> {
+    if stored.is_empty() {
+        return Ok(String::new());
+    }
+    match crypto.try_decrypt(stored) {
+        Ok(plain) => Ok(plain),
+        Err(DecryptError::NotEncrypted) => Ok(stored.to_string()),
+        Err(DecryptError::BadFormat) if !stored.starts_with(V2_PREFIX) => Ok(stored.to_string()),
+        Err(DecryptError::BadFormat) => Err("bad_format_v2"),
+        Err(DecryptError::AuthFailed) => Err("auth_failed"),
+        Err(DecryptError::NotUtf8) => Err("not_utf8"),
+    }
+}
+
+/// Kiểm tra một giá trị lưu trữ có cần nâng cấp sang mã hoá `v2:` hay không.
+pub(crate) fn needs_v2_encryption(stored: &str) -> bool {
+    !stored.is_empty() && !stored.starts_with(V2_PREFIX)
+}
 
 /// Ba lệnh IPC của miền hẹn giờ/báo thức.
 pub const TIMER_COMMANDS: &[&str] = &["timer:set", "timer:cancel", "timer:list"];
@@ -104,7 +152,7 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
     let now = now_ms();
     match command {
         "timer:set" | "set" => {
-            let record = set_timer(&state.db, payload, now).await?;
+            let record = set_timer_with_crypto(&state.db, &state.crypto, payload, now).await?;
             Ok(json!({ "success": true, "timer": record }))
         }
         "timer:cancel" | "cancel" => {
@@ -122,7 +170,8 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
                 .get("include_inactive")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let timers = list_timers(&state.db, include_inactive, now).await?;
+            let timers =
+                list_timers_with_crypto(&state.db, &state.crypto, include_inactive, now).await?;
             let count = timers.len();
             Ok(json!({ "timers": timers, "count": count, "now_ms": now }))
         }
@@ -277,6 +326,25 @@ pub async fn set_timer(
     payload: Value,
     now_ms: i64,
 ) -> Result<TimerRecord, String> {
+    set_timer_inner(db, None, payload, now_ms).await
+}
+
+/// Tạo và lưu bền một hẹn giờ/báo thức có mã hoá AES-256-GCM (`v2:`) cột `label` trong SQLite (`KM5` / `R8-23`).
+pub async fn set_timer_with_crypto(
+    db: &DatabasePool,
+    crypto: &EncryptionEngine,
+    payload: Value,
+    now_ms: i64,
+) -> Result<TimerRecord, String> {
+    set_timer_inner(db, Some(crypto), payload, now_ms).await
+}
+
+async fn set_timer_inner(
+    db: &DatabasePool,
+    crypto: Option<&EncryptionEngine>,
+    payload: Value,
+    now_ms: i64,
+) -> Result<TimerRecord, String> {
     let duration_opt = parse_positive_duration_ms(&payload)?;
     let fire_at_opt = parse_fire_at_ms(&payload, now_ms)?;
 
@@ -319,11 +387,15 @@ pub async fn set_timer(
     };
 
     let label = sanitize_label(payload.get("label").and_then(|v| v.as_str()), &kind);
+    let stored_label = match crypto {
+        Some(engine) => encrypt_stored_field(engine, &label)?,
+        None => label.clone(),
+    };
 
     let record = TimerRecord {
         id: id.clone(),
         kind: kind.clone(),
-        label: label.clone(),
+        label,
         fire_at_ms,
         duration_ms,
         status: "active".to_string(),
@@ -351,7 +423,7 @@ pub async fn set_timer(
                 "INSERT INTO timers (id, kind, label, fire_at_ms, duration_ms, status, \
                  created_at_ms, fired_at_ms, cancelled_at_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, NULL, NULL)",
-                rusqlite::params![id, kind, label, fire_at_ms, duration_ms, now_ms],
+                rusqlite::params![id, kind, stored_label, fire_at_ms, duration_ms, now_ms],
             )
             .map(|_| ())
             .map_err(|e| format!("Không lưu được hẹn giờ vào SQLite: {e}"))
@@ -391,6 +463,26 @@ pub async fn list_timers(
     include_inactive: bool,
     now_ms: i64,
 ) -> Result<Vec<TimerRecord>, String> {
+    list_timers_inner(db, None, include_inactive, now_ms).await
+}
+
+/// Liệt kê các hẹn giờ/báo thức có giải mã fail-closed cột `label` (`KM5` / `R8-23`).
+/// Bản ghi sai khoá hoặc ciphertext hỏng bị bỏ qua kèm cảnh báo (không rò `v2:...` ra UI).
+pub async fn list_timers_with_crypto(
+    db: &DatabasePool,
+    crypto: &EncryptionEngine,
+    include_inactive: bool,
+    now_ms: i64,
+) -> Result<Vec<TimerRecord>, String> {
+    list_timers_inner(db, Some(crypto.clone()), include_inactive, now_ms).await
+}
+
+async fn list_timers_inner(
+    db: &DatabasePool,
+    crypto: Option<EncryptionEngine>,
+    include_inactive: bool,
+    now_ms: i64,
+) -> Result<Vec<TimerRecord>, String> {
     db.spawn_reader(move |conn| {
         let sql = if include_inactive {
             "SELECT id, kind, label, fire_at_ms, duration_ms, status, created_at_ms, \
@@ -426,7 +518,21 @@ pub async fn list_timers(
 
         let mut list = Vec::new();
         for row in rows {
-            list.push(row?);
+            let mut rec = row?;
+            if let Some(ref engine) = crypto {
+                match decrypt_stored_field(engine, &rec.label) {
+                    Ok(plain) => rec.label = plain,
+                    Err(reason) => {
+                        tracing::warn!(
+                            timer_id = %rec.id,
+                            reason,
+                            "Bỏ qua hẹn giờ không giải mã được (fail-closed, giữ nguyên bản ghi trên đĩa)"
+                        );
+                        continue;
+                    }
+                }
+            }
+            list.push(rec);
         }
         Ok(list)
     })
@@ -449,9 +555,47 @@ pub async fn tick_due_timers(
     .await
 }
 
+/// Quét và kích hoạt mọi hẹn giờ/báo thức đến hạn có giải mã fail-closed cột `label` (`KM5` / `R8-23`).
+pub async fn tick_due_timers_with_crypto(
+    db: &DatabasePool,
+    crypto: &EncryptionEngine,
+    now_ms: i64,
+) -> Result<Vec<TimerFiredEvent>, String> {
+    let cup_status = crate::cup::active_status_snapshot();
+    tick_due_timers_with_cup_and_crypto(
+        db,
+        crypto,
+        now_ms,
+        cup_status.connected,
+        cup_status.active_device_id,
+    )
+    .await
+}
+
 /// Phiên bản tiêm trạng thái kết nối Cốc phục vụ kiểm thử tất định (cả khi Cốc đang nối và ngắt).
 pub async fn tick_due_timers_with_cup(
     db: &DatabasePool,
+    now_ms: i64,
+    cup_connected: bool,
+    cup_device_id: Option<String>,
+) -> Result<Vec<TimerFiredEvent>, String> {
+    tick_due_timers_inner(db, None, now_ms, cup_connected, cup_device_id).await
+}
+
+/// Phiên bản tiêm trạng thái kết nối Cốc kèm giải mã fail-closed cột `label` (`KM5` / `R8-23`).
+pub async fn tick_due_timers_with_cup_and_crypto(
+    db: &DatabasePool,
+    crypto: &EncryptionEngine,
+    now_ms: i64,
+    cup_connected: bool,
+    cup_device_id: Option<String>,
+) -> Result<Vec<TimerFiredEvent>, String> {
+    tick_due_timers_inner(db, Some(crypto), now_ms, cup_connected, cup_device_id).await
+}
+
+async fn tick_due_timers_inner(
+    db: &DatabasePool,
+    crypto: Option<&EncryptionEngine>,
     now_ms: i64,
     cup_connected: bool,
     cup_device_id: Option<String>,
@@ -500,7 +644,21 @@ pub async fn tick_due_timers_with_cup(
         .await?;
 
     let mut events = Vec::with_capacity(claimed.len());
-    for (id, kind, label, fire_at_ms) in claimed {
+    for (id, kind, raw_label, fire_at_ms) in claimed {
+        let label = match crypto {
+            Some(engine) => match decrypt_stored_field(engine, &raw_label) {
+                Ok(plain) => plain,
+                Err(reason) => {
+                    tracing::warn!(
+                        timer_id = %id,
+                        reason,
+                        "Không giải mã được nhãn hẹn giờ đến hạn — dùng nhãn chung (không rò ciphertext)"
+                    );
+                    sanitize_label(None, &kind)
+                }
+            },
+            None => raw_label,
+        };
         let cup_detail = format_cup_timer_fired_detail(&id, &kind, &label);
         let event = TimerFiredEvent {
             id,
@@ -529,6 +687,73 @@ pub async fn tick_due_timers_with_cup(
     }
 
     Ok(events)
+}
+
+/// Nâng cấp một lần (idempotent) mọi hàng bản rõ cũ trong bảng `timers` lên mã hoá AES-256-GCM (`v2:`).
+/// Hàng đã mã hoá `v2:` hoặc hàng sai khoá bị giữ nguyên từng byte (fail-closed).
+pub async fn migrate_timers_encryption(
+    db: &DatabasePool,
+    crypto: &EncryptionEngine,
+) -> Result<usize, String> {
+    let engine = crypto.clone();
+    db.writer_actor
+        .execute(move |conn| {
+            let rows: Vec<(String, String)> = {
+                let mut stmt = conn
+                    .prepare("SELECT id, label FROM timers")
+                    .map_err(|e| format!("Không đọc được bảng timers để migrate mã hoá: {e}"))?;
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| format!("Lỗi truy vấn bảng timers khi migrate: {e}"))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("Lỗi đọc hàng timers khi migrate: {e}"))?
+            };
+
+            let mut to_update: Vec<(String, String)> = Vec::new();
+            for (id, raw_label) in rows {
+                if !needs_v2_encryption(&raw_label) {
+                    continue;
+                }
+                let Ok(plain) = decrypt_stored_field(&engine, &raw_label) else {
+                    tracing::warn!(
+                        timer_id = %id,
+                        "Bỏ qua migrate hẹn giờ không giải mã được (giữ nguyên dữ liệu gốc)"
+                    );
+                    continue;
+                };
+                let enc = encrypt_stored_field(&engine, &plain)?;
+                to_update.push((id, enc));
+            }
+
+            if to_update.is_empty() {
+                return Ok(0);
+            }
+
+            let apply = |target: &rusqlite::Connection| -> Result<usize, String> {
+                let mut count = 0usize;
+                for (id, enc) in &to_update {
+                    count += target
+                        .execute(
+                            "UPDATE timers SET label = ?1 WHERE id = ?2",
+                            rusqlite::params![enc, id],
+                        )
+                        .map_err(|e| format!("Không cập nhật mã hoá timer '{id}': {e}"))?;
+                }
+                Ok(count)
+            };
+
+            if conn.is_autocommit() {
+                let tx = conn
+                    .unchecked_transaction()
+                    .map_err(|e| format!("Không mở giao dịch migrate timers: {e}"))?;
+                let migrated = apply(&tx)?;
+                tx.commit()
+                    .map_err(|e| format!("Không commit giao dịch migrate timers: {e}"))?;
+                Ok(migrated)
+            } else {
+                apply(conn)
+            }
+        })
+        .await
 }
 
 fn configured_tick_ms() -> u64 {
@@ -561,15 +786,28 @@ pub async fn tick_all_due_with_cup(
 pub fn spawn_timer_loop(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     let tick_ms = configured_tick_ms();
     tokio::spawn(async move {
+        // KM5 (R8-23): nâng cấp bản rõ cũ ở timers & tasks lên AES-256-GCM v2 một lần lúc khởi động.
+        if let Err(err) = migrate_timers_encryption(&state.db, &state.crypto).await {
+            tracing::warn!("Migrate mã hoá bảng timers lúc khởi động thất bại: {err}");
+        }
+        if let Err(err) =
+            crate::commands::task::migrate_tasks_encryption(&state.db, &state.crypto).await
+        {
+            tracing::warn!("Migrate mã hoá bảng tasks lúc khởi động thất bại: {err}");
+        }
+
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(tick_ms));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
             let now = now_ms();
-            if let Err(err) = tick_due_timers(&state.db, now).await {
+            if let Err(err) = tick_due_timers_with_crypto(&state.db, &state.crypto, now).await {
                 tracing::warn!("Vòng đếm giờ gặp lỗi đọc/cập nhật SQLite: {err}");
             }
-            if let Err(err) = crate::commands::task::tick_due_tasks(&state.db, now).await {
+            if let Err(err) =
+                crate::commands::task::tick_due_tasks_with_crypto(&state.db, &state.crypto, now)
+                    .await
+            {
                 tracing::warn!("Vòng đếm giờ gặp lỗi kiểm tra hạn công việc: {err}");
             }
         }
@@ -811,5 +1049,136 @@ mod tests {
                 "timer_fired:alarm_persist_1|alarm|Họp nhóm sáng"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn km5_ma_hoa_v2_nhan_timer_khong_ro_ban_ro_va_fail_closed_khi_sai_khoa() {
+        let db = DatabasePool::new_in_memory().expect("in-memory db");
+        let crypto = EncryptionEngine::new("km5-timer-secret-key-0123456789abcdef");
+        let wrong_crypto = EncryptionEngine::new("km5-timer-WRONG-key-9999999999999999");
+        let base_ms = 1_760_000_000_000_i64;
+        let secret_label = "Uống thuốc huyết áp 20h00";
+
+        let rec = set_timer_with_crypto(
+            &db,
+            &crypto,
+            json!({
+                "id": "tmr_enc_1",
+                "duration_secs": 30,
+                "label": secret_label
+            }),
+            base_ms,
+        )
+        .await
+        .expect("set encrypted timer");
+        assert_eq!(rec.label, secret_label);
+
+        // Kiểm tra trực tiếp cột `label` trên SQLite: phải mang vỏ v2: và KHÔNG chứa bản rõ
+        let raw_stored: String = db
+            .spawn_reader(|conn| {
+                conn.query_row("SELECT label FROM timers WHERE id = 'tmr_enc_1'", [], |r| {
+                    r.get(0)
+                })
+            })
+            .await
+            .expect("raw label");
+        assert!(
+            raw_stored.starts_with("v2:"),
+            "cột timers.label phải được mã hoá v2:, thực tế: {raw_stored}"
+        );
+        assert!(
+            !raw_stored.contains("thuốc") && !raw_stored.contains("huyết áp"),
+            "tuyệt đối không rò bản rõ nhãn hẹn giờ trên SQLite"
+        );
+
+        // Đọc đúng khoá → khớp 100% bản gốc
+        let ok_list = list_timers_with_crypto(&db, &crypto, false, base_ms + 5_000)
+            .await
+            .expect("list ok");
+        assert_eq!(ok_list.len(), 1);
+        assert_eq!(ok_list[0].label, secret_label);
+
+        // Đọc sai khoá → fail-closed (bỏ qua, không rò chuỗi v2:...)
+        let locked_list = list_timers_with_crypto(&db, &wrong_crypto, false, base_ms + 5_000)
+            .await
+            .expect("list wrong key");
+        assert!(
+            locked_list.is_empty(),
+            "sai khoá phải fail-closed, không trả ciphertext v2: ra UI"
+        );
+
+        // Kích hoạt đến hạn khi sai khoá → không rò ciphertext v2: ra thông báo hay Cốc
+        let fired_wrong = tick_due_timers_with_cup_and_crypto(
+            &db,
+            &wrong_crypto,
+            base_ms + 30_000,
+            true,
+            Some("cup-1".into()),
+        )
+        .await
+        .expect("fire wrong key");
+        assert_eq!(fired_wrong.len(), 1);
+        assert_eq!(fired_wrong[0].label, "Hẹn giờ");
+        assert!(!fired_wrong[0].cup_detail.contains("v2:"));
+    }
+
+    #[tokio::test]
+    async fn km5_migrate_timer_ban_ro_cu_len_v2_va_bao_toan_nhan_chua_gio() {
+        let db = DatabasePool::new_in_memory().expect("in-memory db");
+        let crypto = EncryptionEngine::new("km5-migrate-timer-key-0123456789abc");
+        let base_ms = 1_760_000_000_000_i64;
+
+        // Giả lập hàng cũ bản rõ có chứa hai dấu ':' giống định dạng giờ
+        set_timer(
+            &db,
+            json!({
+                "id": "tmr_legacy_1",
+                "duration_secs": 60,
+                "label": "Họp bác sĩ lúc 10:30:00"
+            }),
+            base_ms,
+        )
+        .await
+        .expect("insert legacy plaintext timer");
+
+        // Trước migrate vẫn đọc song song được bình thường
+        let before = list_timers_with_crypto(&db, &crypto, false, base_ms + 1_000)
+            .await
+            .expect("dual-read before migrate");
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].label, "Họp bác sĩ lúc 10:30:00");
+
+        // Chạy migrate lần 1 → nâng cấp 1 hàng lên v2:
+        let migrated = migrate_timers_encryption(&db, &crypto)
+            .await
+            .expect("migrate 1");
+        assert_eq!(migrated, 1);
+
+        let raw_after: String = db
+            .spawn_reader(|conn| {
+                conn.query_row(
+                    "SELECT label FROM timers WHERE id = 'tmr_legacy_1'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .await
+            .expect("raw after migrate");
+        assert!(raw_after.starts_with("v2:"));
+        assert!(!raw_after.contains("bác sĩ"));
+
+        // Chạy migrate lần 2 → idempotent (0 hàng đổi thêm)
+        let migrated2 = migrate_timers_encryption(&db, &crypto)
+            .await
+            .expect("migrate 2");
+        assert_eq!(migrated2, 0);
+
+        // Đọc lại & nổ hẹn giờ đúng khoá → giữ nguyên nhãn gốc
+        let fired =
+            tick_due_timers_with_cup_and_crypto(&db, &crypto, base_ms + 60_000, false, None)
+                .await
+                .expect("fire migrated timer");
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].label, "Họp bác sĩ lúc 10:30:00");
     }
 }
