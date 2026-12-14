@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "screenActiveLedBrightnessRange": {
+    "min": 10,
+    "max": 30
+  },
+  "wledMaxBrightnessAbl": 128,
+  "presetOrder": [
+    "idle",
+    "listening",
+    "thinking",
+    "speaking",
+    "sleep",
+    "alert",
+    "muted",
+    "off"
+  ],
+  "statusAliases": {
+    "listen": "listening",
+    "think": "thinking",
+    "speak": "speaking",
+    "error": "alert",
+    "interrupted": "idle"
+  },
+  "states": {
+    "idle": {
+      "on": true,
+      "rgb": [110, 180, 255],
+      "hex": "#6EB4FF",
+      "ledBrightness": 14,
+      "wledFx": 2,
+      "wledFxName": "Breathe"
+    },
+    "listening": {
+      "on": true,
+      "rgb": [40, 220, 180],
+      "hex": "#28DCB4",
+      "ledBrightness": 24,
+      "wledFx": 0,
+      "wledFxName": "Solid"
+    },
+    "thinking": {
+      "on": true,
+      "rgb": [160, 110, 255],
+      "hex": "#A06EFF",
+      "ledBrightness": 20,
+      "wledFx": 11,
+      "wledFxName": "Scan"
+    },
+    "speaking": {
+      "on": true,
+      "rgb": [60, 200, 255],
+      "hex": "#3CC8FF",
+      "ledBrightness": 26,
+      "wledFx": 2,
+      "wledFxName": "Breathe"
+    },
+    "sleep": {
+      "on": true,
+      "rgb": [60, 75, 130],
+      "hex": "#3C4B82",
+      "ledBrightness": 10,
+      "wledFx": 0,
+      "wledFxName": "Solid"
+    },
+    "alert": {
+      "on": true,
+      "rgb": [255, 70, 20],
+      "hex": "#FF4614",
+      "ledBrightness": 30,
+      "wledFx": 0,
+      "wledFxName": "Solid"
+    },
+    "muted": {
+      "on": true,
+      "rgb": [220, 20, 40],
+      "hex": "#DC1428",
+      "ledBrightness": 22,
+      "wledFx": 0,
+      "wledFxName": "Solid"
+    },
+    "off": {
+      "on": false,
+      "rgb": null,
+      "hex": null,
+      "ledBrightness": 0,
+      "wledFx": null,
+      "wledFxName": null
+    }
+  }
+}
