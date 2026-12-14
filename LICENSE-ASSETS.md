@@ -101,15 +101,15 @@ Mọi tệp `.vrm` do dự án xuất phải tuân thủ chuẩn `VRMC_vrm-1.0` 
 
 ## 7. Kiểm toán tệp tài sản cũ đang được Git theo dõi (chờ chủ dự án gỡ)
 
-Quy tắc `.gitignore` mới ngăn mọi tài sản Tripo/riêng tư mới đi vào Git, nhưng **không** tự gỡ các tệp đã được commit từ trước. Kiểm tra toàn bộ cây `origin/main` ghi nhận **11 tệp cũ** (tổng `10 997 784` byte) cần chủ dự án rà soát và gỡ khỏi Git khi chốt B0 / hợp nhất nhánh chuyển đổi hoạt ảnh:
+Quy tắc `.gitignore` mới ngăn mọi tài sản Tripo/riêng tư mới đi vào Git, nhưng **không** tự gỡ các tệp đã được commit từ trước. Kiểm tra toàn bộ cây `origin/main` ghi nhận **11 tệp cũ** (tổng `10 997 784` byte), trong đó **6 tệp Mixamo đã được gỡ khỏi Git**, còn lại **5 tệp `tripo_convert_*`** (`7 476 008` byte) chờ chủ dự án rà soát khi chốt B0:
 
-1. **6 tệp hoạt ảnh Mixamo `.fbx` (`3 521 776` byte — Adobe Mixamo cấm phân phối lại tệp thô công khai; đã có kế hoạch gỡ sau khi chuyển hoàn toàn sang 27 tệp `.vrma` tự keyframe):**
-   - `liva-ui/public/animations/mixamo/idle.fbx`
-   - `liva-ui/public/animations/mixamo/jump.fbx`
-   - `liva-ui/public/animations/mixamo/run.fbx`
-   - `liva-ui/public/animations/mixamo/thinking.fbx`
-   - `liva-ui/public/animations/mixamo/walk.fbx`
-   - `liva-ui/public/animations/mixamo/wave.fbx`
+1. **6 tệp hoạt ảnh Mixamo `.fbx` (`3 521 776` byte — Adobe Mixamo cấm phân phối lại tệp thô công khai) — ĐÃ GỠ KHỎI GIT (`#269` / `KA11`, thay thế hoàn toàn bởi 33 tệp `.vrma` tự keyframe trong `liva-ui/public/animations/lyra/`):**
+   - ~~`liva-ui/public/animations/mixamo/idle.fbx`~~ *(đã gỡ)*
+   - ~~`liva-ui/public/animations/mixamo/jump.fbx`~~ *(đã gỡ)*
+   - ~~`liva-ui/public/animations/mixamo/run.fbx`~~ *(đã gỡ)*
+   - ~~`liva-ui/public/animations/mixamo/thinking.fbx`~~ *(đã gỡ)*
+   - ~~`liva-ui/public/animations/mixamo/walk.fbx`~~ *(đã gỡ)*
+   - ~~`liva-ui/public/animations/mixamo/wave.fbx`~~ *(đã gỡ)*
 2. **5 tệp nguồn `tripo_convert_*` cũ (`7 476 008` byte — cần xác minh gói Tripo ở bước B0 hoặc gỡ khỏi Git):**
    - `liva-ui/public/models/live2d/tripo_convert_ad5c7e6f-b6b1-4813-8903-31ae61cb65cc.fbm/tripo_image_ad5c7e6f-b6b1-4813-8903-31ae61cb65cc_0_0.jpg`
    - `liva-ui/public/models/vrm/default_avatar/tripo_convert_648e4371-4299-44d8-94d8-e6a63e0e07a3.fbx`
