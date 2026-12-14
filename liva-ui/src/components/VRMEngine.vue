@@ -18,6 +18,7 @@ import {
   type AvatarDemoteLevel,
 } from '../composables/useAvatarWorkerBridge';
 import type { AvatarRenderProfileConfig } from '../cup/cupRenderProfile';
+import type { CupCameraFramingMode } from '../cup/cupCameraFraming';
 import { avatarRimState } from '../composables/useAvatarRimState';
 import { resolveDesktopStateLightingEnabled } from '../utils/avatarStateLighting';
 import { resolveSpeechGesturesEnabled } from '../utils/avatarSpeechGestureLayer';
@@ -68,6 +69,10 @@ const props = defineProps<{
    * - `home` (Cốc): đi bộ về lại `screenPos`; màn cốc hẹp, ra mép là khuất nửa người.
    */
   releaseTo?: 'corner' | 'home';
+  /** Chế độ khung hình máy ảnh (`full` toàn thân hoặc `bust` bán thân thích ứng KA12). */
+  cameraFraming?: CupCameraFramingMode;
+  /** Bật đèn viền lạnh mức vừa cho trang Cốc PC khung bán thân (KA12, mặc định tắt ở desktop & Pi). */
+  cupCoolRim?: boolean;
 }>();
 
 const desktopStateLightingEnabled = resolveDesktopStateLightingEnabled({
@@ -134,6 +139,8 @@ const {
   setExpression: showExpression,
   updateLookAt,
   setOffAxisParallax,
+  setCameraFraming,
+  getCameraFramingSnapshot,
   updateExpressions,
   setFaceTrackingActive,
   syncClock,
@@ -145,6 +152,8 @@ const {
 } = useAvatarWorkerBridge({
   ...(props.renderProfile ? { renderProfile: props.renderProfile } : {}),
   ...(desktopStateLightingEnabled ? { desktopStateLighting: true } : {}),
+  ...(props.cameraFraming ? { cameraFraming: props.cameraFraming } : {}),
+  ...(props.cupCoolRim ? { cupCoolRim: true } : {}),
   speechGesturesEnabled,
   onError: (err: Error) => {
     logger.error('[VRMEngine]', 'Avatar worker error:', err.message, err);
@@ -586,6 +595,15 @@ watch(
   { immediate: true }
 );
 
+watch(
+  () => [props.cameraFraming, props.cupCoolRim] as const,
+  ([framing, coolRim]) => {
+    if (framing !== undefined || coolRim !== undefined) {
+      setCameraFraming(framing ?? 'full', coolRim);
+    }
+  }
+);
+
 // ═══════════════════════════════════════════════════════
 //  Lifecycle
 // ═══════════════════════════════════════════════════════
@@ -877,6 +895,9 @@ defineExpose({
   setEcoMode,
   updateLookAt,
   setOffAxisParallax,
+  setCameraFraming,
+  getCameraFramingSnapshot,
+  setDangleState,
   isLoaded,
   getBlinkTelemetry,
   getConversationalSnapshot,
