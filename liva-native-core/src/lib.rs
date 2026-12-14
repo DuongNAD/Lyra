@@ -383,15 +383,21 @@ pub fn escrow_message(hex_key: &str) -> String {
 
 /// Hướng khắc phục thêm cho lỗi khởi tạo DB, hoặc rỗng nếu không nhận ra.
 ///
-/// Lỗi DB thường quy về một nguyên nhân mà thông điệp gốc giấu kín: thiếu `vec0`
-/// (sqlite-vec, do gói npm cung cấp). Tách thuần (nhận `&str`) để cả gateway
-/// standalone (`main.rs::die_db`) lẫn vỏ Tauri dùng chung — tránh trôi dạt (M4).
+/// Lỗi DB thường quy về một nguyên nhân mà thông điệp gốc giấu kín: lỗi khởi tạo
+/// `sqlite-vec` (`vec0`, đã biên dịch tĩnh qua `crates/liva-storage`). Tách thuần
+/// (nhận `&str`) để cả gateway standalone (`main.rs::die_db`) lẫn vỏ Tauri
+/// (`liva-desktop/src-tauri/src/lib.rs#die_tauri_boot`) dùng chung — tránh trôi dạt (M4).
 pub fn db_error_hint(err: &str) -> &'static str {
     let normalized = err.to_ascii_lowercase();
-    if normalized.contains("vec0") || normalized.contains("no such module") {
-        "\n\nNguyên nhân thường gặp: chưa chạy `npm ci` ở thư mục gốc repo — \
-         vec0.dll do gói npm sqlite-vec cung cấp. Với bản đã cài, chạy Repair \
-         hoặc cài lại đúng bộ cài LIVA; không tải DLL rời từ nguồn lạ."
+    if normalized.contains("vec0")
+        || normalized.contains("sqlite-vec")
+        || normalized.contains("no such module")
+    {
+        "\n\nPhần mở rộng vector `sqlite-vec` (`vec0`) đã được biên dịch tĩnh trực tiếp \
+         vào tệp thực thi LIVA qua crate `liva-storage` (không dùng DLL rời hay gói npm). \
+         Với bản đã cài, chạy Repair hoặc cài lại đúng bộ cài LIVA chính thức (không tải \
+         DLL rời từ nguồn lạ). Với bản dev, kiểm tra trình biên dịch C và chạy \
+         `cargo clean -p liva-storage && cargo build` để dựng lại `sqlite-vec` tích hợp sẵn."
     } else if normalized.contains("database disk image is malformed")
         || normalized.contains("file is not a database")
     {
