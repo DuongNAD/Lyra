@@ -100,6 +100,7 @@ import {
   parseCupFpsWindowSeconds,
   type CupFpsWindowSnapshot,
 } from './cupFpsWindow';
+import { isCupStatusBarVisible, resolveCupUiMode } from './cupBorderless';
 import {
   formatRemainingMs,
   parseCupTimerDetail,
@@ -236,6 +237,9 @@ const props = withDefaults(
     parallaxConfig?: Partial<CupOffAxisConfig>;
   }>(),
   {
+    // Vue tự ép prop boolean vắng mặt thành `false`. Để `undefined` thì khi `cup-main.ts` mount không
+    // truyền prop, cờ `?fps=1` trên URL mới bật được dòng FPS (đo trên Pi 5 thật 09/12/2026, K74).
+    fpsHud: undefined,
     subtitlesEnabled: null,
     parallaxEnabled: null,
   },
@@ -460,6 +464,17 @@ const uiState = computed(() =>
   deriveCupUiState(transportState.value, bridgeStatus.value, hasEverConnected.value, connectFailed.value),
 );
 const isSleeping = computed(() => uiState.value.isSleeping);
+
+// ── Chế độ không viền (cupBorderless.ts): trên cốc thật không vẽ gì chạy dọc mép màn ──
+const cupUiMode = resolveCupUiMode({ profile: renderProfileConfig.profile });
+const isBorderless = cupUiMode === 'borderless';
+const isStatusBarVisible = computed(() =>
+  isCupStatusBarVisible({
+    uiMode: cupUiMode,
+    connectionState: uiState.value.connectionState,
+    paired: uiState.value.paired,
+  }),
+);
 
 // ── Nút nói (bấm để nói, giữ >= 650 ms để tắt/mở mic) & trạng thái khoá mic từ cầu nối (M34) ──
 const micMode = ref<CupMicMode>('idle');
@@ -1411,6 +1426,7 @@ defineExpose({
     data-testid="cup-stage"
     :data-render-profile="renderProfileConfig.profile"
     :data-true-black="String(renderProfileConfig.profile === 'pi')"
+    :data-ui-mode="cupUiMode"
   >
     <div
       ref="frameRef"
@@ -1426,6 +1442,7 @@ defineExpose({
         'cup-frame--presence-dimming': !isSleeping && dimSnapshot.level === 'dimming',
         'cup-frame--presence-dimmed': !isSleeping && dimSnapshot.level === 'dimmed',
         'cup-frame--static-faded': amoledSnapshot.staticElementsFaded,
+        'cup-frame--borderless': isBorderless,
       }"
       :style="amoledFrameStyle"
       data-testid="cup-frame"
@@ -1479,6 +1496,7 @@ defineExpose({
             :screen-pos="{ x: 0.5, y: 0.96 }"
             :avatar-scale="0.72"
             :render-profile="renderProfileConfig"
+            release-to="home"
           />
         </div>
       </div>
@@ -1486,7 +1504,9 @@ defineExpose({
       <!-- Thanh trạng thái nối & ghép đôi (D20; chạm 3 lần để mở trang thông tin D27) -->
       <header
         class="cup-status-bar"
+        :class="{ 'cup-status-bar--hidden': !isStatusBarVisible }"
         data-testid="cup-status-bar"
+        :data-visible="String(isStatusBarVisible)"
         :data-ui-state="uiState.connectionState"
         :data-paired="String(uiState.paired)"
         :data-sleeping="String(isSleeping)"
@@ -2357,5 +2377,39 @@ defineExpose({
 .cup-stage--pi .cup-talk-btn,
 .cup-stage--pi .cup-presence-btn {
   background: rgba(8, 12, 20, 0.78);
+}
+
+/* Chế độ không viền (`cupBorderless.ts`, mặc định ở hồ sơ pi): không vẽ gì chạy dọc mép màn
+ * hay đóng thành hộp chữ nhật, để sau phim khói không lộ hình tấm màn. Đặt cuối khối style
+ * và thêm `.cup-stage` phía trước để thắng luật viền `outline` của hồ sơ pi ở trên; dùng
+ * `:deep(...)` cho các biểu ngữ bên trong component con `CupTextLayer.vue` (K236). */
+.cup-stage .cup-frame--borderless.cup-frame--listening,
+.cup-stage .cup-frame--borderless.cup-frame--thinking,
+.cup-stage .cup-frame--borderless.cup-frame--speaking,
+.cup-stage .cup-frame--borderless.cup-frame--muted,
+.cup-stage .cup-frame--borderless.cup-frame--alert {
+  box-shadow: none;
+  outline: none;
+}
+
+.cup-stage .cup-frame--borderless .cup-controls,
+.cup-stage .cup-frame--borderless .cup-status-indicator,
+.cup-stage .cup-frame--borderless :deep(.cup-speaking-banner),
+.cup-stage .cup-status-bar--hidden {
+  display: none;
+}
+
+.cup-stage .cup-frame--borderless :deep(.cup-listening-banner),
+.cup-stage .cup-frame--borderless :deep(.cup-thinking-banner),
+.cup-stage .cup-frame--borderless :deep(.cup-mic-muted-banner) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Bỏ hộp đỏ thì giữ chữ và biểu tượng "Mic đang tắt" màu đỏ sáng để vẫn nhận ra ngay (< 1 s). */
+.cup-stage .cup-frame--borderless :deep(.cup-mic-muted-banner),
+.cup-stage .cup-frame--borderless :deep(.cup-mic-muted-label) {
+  color: #fca5a5;
 }
 </style>
