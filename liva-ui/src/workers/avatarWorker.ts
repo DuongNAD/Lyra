@@ -40,8 +40,10 @@ import {
   addAvatarLights,
   lightRigForModel,
   setAvatarLightRig,
+  setCupCoolRimLights,
   type AvatarLightRig,
   type AvatarLights,
+  type CupCoolRimLights,
 } from '../utils/avatarLighting';
 import {
   createDesktopStateLightController,
@@ -91,10 +93,16 @@ import {
 } from '../cup/cupRenderProfile';
 import {
   applyCameraProjectionWithParallax,
+  DEFAULT_AVATAR_CAMERA_FOV_DEG,
   DEFAULT_AVATAR_CAMERA_POSITION,
   type CupCameraParallaxPayload,
   type OffAxisCameraLike,
 } from '../cup/cupParallaxWiring';
+import {
+  createAdaptiveCameraFramingController,
+  type CupCameraFramingMode,
+  type CupCameraFramingSnapshot,
+} from '../cup/cupCameraFraming';
 import { computeAvatarArmRestPose } from '../utils/avatarArmRest';
 import {
   createAvatarAliveLayer,
@@ -131,6 +139,8 @@ export type AvatarWorkerInbound =
       timeOrigin?: number;
       renderProfile?: AvatarRenderProfileConfig;
       desktopStateLighting?: boolean;
+      cameraFraming?: CupCameraFramingMode;
+      cupCoolRim?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -175,6 +185,7 @@ export type AvatarWorkerInbound =
   | { type: 'UPDATE_EXPRESSIONS'; expressions: FaceExpressions }
   | { type: 'SET_FACE_TRACKING_ACTIVE'; active: boolean }
   | { type: 'SET_OFF_AXIS_PARALLAX'; payload: CupCameraParallaxPayload | null }
+  | { type: 'SET_CAMERA_FRAMING'; mode: CupCameraFramingMode; coolRim?: boolean }
   | { type: 'START_AUTO_BLINK' }
   | { type: 'START_LIP_SYNC' }
   | { type: 'STOP_LIP_SYNC' }
@@ -211,7 +222,9 @@ export type AvatarWorkerOutbound =
       drawCalls: number;
       frameTimeMs: number;
       blink?: BlinkTelemetrySnapshot;
+      cameraFraming?: CupCameraFramingSnapshot;
     }
+  | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
   | { type: 'ERROR'; message: string; stack?: string };
 
 const workerScope = self as unknown as {
@@ -451,12 +464,19 @@ const shadowLeftFootPos = new THREE.Vector3();
 const shadowRightFootPos = new THREE.Vector3();
 let avatarLights: AvatarLights | null = null;
 let avatarLightRig: AvatarLightRig = 'pbr';
+let cupCoolRimLights: CupCoolRimLights | null = null;
+let cupCoolRimEnabled = false;
+
+function syncCupCoolRimLights() {
+  cupCoolRimLights = setCupCoolRimLights(scene, cupCoolRimLights, cupCoolRimEnabled, avatarLightRig);
+}
 
 function applyLightRig(rig: AvatarLightRig) {
   avatarLightRig = rig;
   if (avatarLights) {
     setAvatarLightRig(avatarLights, rig);
   }
+  syncCupCoolRimLights();
 }
 
 function createRadialShadowTexture(): THREE.Texture {
@@ -511,8 +531,8 @@ function updateContactShadow() {
     groundScreenY = avatarScreenY;
   }
 
-  const view = getViewSize();
-  const groundWorldY = camera.position.y + view.height / 2 - groundScreenY * view.height;
+  const view = getReferenceViewSize();
+  const groundWorldY = DEFAULT_AVATAR_CAMERA_POSITION.y + view.height / 2 - groundScreenY * view.height;
 
   const leftFootNode = vrm?.humanoid?.getNormalizedBoneNode('leftFoot');
   const rightFootNode = vrm?.humanoid?.getNormalizedBoneNode('rightFoot');
@@ -562,8 +582,19 @@ function ensureLighting() {
   avatarLights = addAvatarLights(scene, avatarLightRig);
 }
 
-// Projection math & KD16 opt-in off-axis parallax camera state (default OFF = null)
+// Projection math, KD16 off-axis parallax & KA12 adaptive camera framing
 let activeOffAxisParallax: CupCameraParallaxPayload | null = null;
+const adaptiveFraming = createAdaptiveCameraFramingController('full');
+let lastAppliedFramingKey = '';
+let lastEmittedFramingStateKey = '';
+let lastEmittedFramingTime = 0;
+const CAMERA_FRAMING_EMIT_INTERVAL_MS = 50;
+
+function getReferenceViewSize(): { width: number; height: number } {
+  const distance = Math.abs(DEFAULT_AVATAR_CAMERA_POSITION.z);
+  const height = 2 * distance * Math.tan((DEFAULT_AVATAR_CAMERA_FOV_DEG * Math.PI) / 360);
+  return { width: height * camera.aspect, height };
+}
 
 export function getViewSize(): { width: number; height: number } {
   const distance = activeOffAxisParallax?.active
@@ -573,25 +604,77 @@ export function getViewSize(): { width: number; height: number } {
   return { width: height * camera.aspect, height };
 }
 
+function framingPoseKey(snap: CupCameraFramingSnapshot): string {
+  const p = snap.pose;
+  return `${snap.configuredMode}:${p.fov.toFixed(3)}:${p.position.x.toFixed(4)},${p.position.y.toFixed(4)},${p.position.z.toFixed(4)}:${p.target.x.toFixed(4)},${p.target.y.toFixed(4)},${p.target.z.toFixed(4)}:${activeOffAxisParallax?.active ? 1 : 0}`;
+}
+
+function emitCameraFramingSnapshot(snap: CupCameraFramingSnapshot, nowMs: number, force = false) {
+  const stateKey = `${snap.configuredMode}:${snap.activeFrame}:${snap.fullBodyRequested ? 1 : 0}:${snap.transitioning ? 1 : 0}:${snap.pullbackWeight.toFixed(3)}`;
+  const stateChanged = stateKey !== lastEmittedFramingStateKey;
+  if (!force && !stateChanged) return;
+  if (
+    !force &&
+    snap.transitioning &&
+    nowMs - lastEmittedFramingTime < CAMERA_FRAMING_EMIT_INTERVAL_MS &&
+    lastEmittedFramingStateKey.startsWith(
+      `${snap.configuredMode}:${snap.activeFrame}:${snap.fullBodyRequested ? 1 : 0}:1:`,
+    )
+  ) {
+    return;
+  }
+  lastEmittedFramingStateKey = stateKey;
+  lastEmittedFramingTime = nowMs;
+  workerScope.postMessage({ type: 'CAMERA_FRAMING_UPDATED', snapshot: snap });
+}
+
 function applyCameraProjection() {
+  const snap = adaptiveFraming.getSnapshot();
+  const framingPose = snap.configuredMode === 'bust' ? snap.pose : null;
   applyCameraProjectionWithParallax(
     camera as unknown as OffAxisCameraLike,
     activeOffAxisParallax,
-    getViewSize(),
+    framingPose ? getReferenceViewSize() : getViewSize(),
+    framingPose,
   );
+  lastAppliedFramingKey = framingPoseKey(snap);
+}
+
+function resolveAdaptiveLocomotionState(): LocomotionState {
+  if (workerLocomotionActive) {
+    const snapState = workerLocomotion.snapshot().state;
+    if (snapState !== 'idle') return snapState;
+  }
+  return animation.getState();
+}
+
+function syncAdaptiveFraming(deltaS: number, nowMs: number, forceEmit = false) {
+  if (adaptiveFraming.getMode() !== 'bust') return;
+  const snap = adaptiveFraming.update(deltaS, {
+    locomotionState: resolveAdaptiveLocomotionState(),
+    activeGesture: animation.getActiveGesture?.() ?? null,
+    dangleActive,
+    rootPosition: avatarRoot.position,
+    avatarScale,
+  });
+  const nextKey = framingPoseKey(snap);
+  if (nextKey !== lastAppliedFramingKey) {
+    applyCameraProjection();
+  }
+  emitCameraFramingSnapshot(snap, nowMs, forceEmit);
 }
 
 export function applyScreenPosition() {
-  const view = getViewSize();
+  const view = getReferenceViewSize();
   const worldX = (avatarScreenX - 0.5) * view.width;
-  const baseCameraY = activeOffAxisParallax?.active
-    ? DEFAULT_AVATAR_CAMERA_POSITION.y
-    : camera.position.y;
-  const topY = baseCameraY + view.height / 2;
+  const topY = DEFAULT_AVATAR_CAMERA_POSITION.y + view.height / 2;
   const worldY = topY - avatarScreenY * view.height;
   avatarRoot.position.set(worldX, worldY, 0);
   avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
   animation.setStrideScale?.(avatarScale, view.width);
+  if (adaptiveFraming.getMode() === 'bust') {
+    syncAdaptiveFraming(0, performance.now());
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1247,6 +1330,7 @@ function renderLoop(now: number) {
     (typeof animation.getSpeakingWeight !== 'function' || animation.getSpeakingWeight() <= 0.01) &&
     !(animation.isGestureActive?.()) &&
     !isHeadDrivenByClip() &&
+    !adaptiveFraming.isTransitioning() &&
     facingCurrent === facingTarget;
 
   const baseThrottleInterval = isEcoMode
@@ -1355,6 +1439,7 @@ function renderLoop(now: number) {
   }
 
   updateContactShadow();
+  syncAdaptiveFraming(delta, now);
 
   // Step 7: Offscreen WebGL render
   if (renderer) {
@@ -1406,6 +1491,7 @@ function renderLoop(now: number) {
       drawCalls,
       frameTimeMs: Math.round(avgFrameTimeMs * 100) / 100,
       blink: blinkTracker.snapshot(),
+      cameraFraming: adaptiveFraming.getSnapshot(),
     });
 
     telemetryLastEmit = now;
@@ -1554,6 +1640,13 @@ function disposeAll() {
   animation.setArmRestPose?.(null);
   rimState.reset();
   stateLightController.reset(avatarLights);
+  cupCoolRimEnabled = false;
+  syncCupCoolRimLights();
+  adaptiveFraming.setMode('full');
+  camera.fov = DEFAULT_AVATAR_CAMERA_FOV_DEG;
+  lastAppliedFramingKey = '';
+  lastEmittedFramingStateKey = '';
+  lastEmittedFramingTime = 0;
   workerLocomotion.reset();
   locomotionStepper.snapTo(workerLocomotion.snapshot());
   workerLocomotionActive = false;
@@ -1615,8 +1708,20 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'INIT': {
       try {
         isDisposed = false;
-        const { canvas, width, height, dpr, modelPath, renderProfile, desktopStateLighting } = msg;
+        const {
+          canvas,
+          width,
+          height,
+          dpr,
+          modelPath,
+          renderProfile,
+          desktopStateLighting,
+          cameraFraming,
+          cupCoolRim,
+        } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
+        adaptiveFraming.setMode(cameraFraming ?? 'full');
+        cupCoolRimEnabled = cupCoolRim === true;
         stateLightController.setEnabled(
           resolveDesktopStateLightingEnabled({
             profile: activeRenderProfile.profile,
@@ -1659,10 +1764,16 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         applyCameraProjection();
 
         ensureLighting();
+        syncCupCoolRimLights();
         if (activeRenderProfile.contactShadow) {
           ensureContactShadow();
         }
         applyScreenPosition();
+        if (adaptiveFraming.getMode() === 'bust') {
+          syncAdaptiveFraming(0, performance.now(), true);
+        } else {
+          emitCameraFramingSnapshot(adaptiveFraming.getSnapshot(), performance.now(), true);
+        }
 
         if (modelPath) {
           await loadVRMModel(modelPath);
@@ -1854,6 +1965,22 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_OFF_AXIS_PARALLAX': {
       activeOffAxisParallax = msg.payload?.active ? msg.payload : null;
       applyCameraProjection();
+      break;
+    }
+
+    case 'SET_CAMERA_FRAMING': {
+      adaptiveFraming.setMode(msg.mode);
+      if (typeof msg.coolRim === 'boolean') {
+        cupCoolRimEnabled = msg.coolRim;
+        syncCupCoolRimLights();
+      }
+      if (adaptiveFraming.getMode() === 'bust') {
+        syncAdaptiveFraming(0, performance.now(), true);
+      } else {
+        camera.fov = DEFAULT_AVATAR_CAMERA_FOV_DEG;
+        applyCameraProjection();
+        emitCameraFramingSnapshot(adaptiveFraming.getSnapshot(), performance.now(), true);
+      }
       break;
     }
 

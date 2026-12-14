@@ -27,10 +27,16 @@ import { ref, shallowRef, type Ref, type ShallowRef } from 'vue';
 import type { FaceExpressions } from './useFaceTracking';
 import {
   applyCameraProjectionWithParallax,
+  DEFAULT_AVATAR_CAMERA_FOV_DEG,
   DEFAULT_AVATAR_CAMERA_POSITION,
   type CupCameraParallaxPayload,
   type OffAxisCameraLike,
 } from '../cup/cupParallaxWiring';
+import {
+  createAdaptiveCameraFramingController,
+  type CupCameraFramingMode,
+  type CupCameraFramingSnapshot,
+} from '../cup/cupCameraFraming';
 import {
   useAvatarAnimation,
   type AvatarAnimationApi,
@@ -48,8 +54,10 @@ import {
   addAvatarLights,
   lightRigForModel,
   setAvatarLightRig,
+  setCupCoolRimLights,
   type AvatarLightRig,
   type AvatarLights,
+  type CupCoolRimLights,
 } from '../utils/avatarLighting';
 import {
   createDesktopStateLightController,
@@ -167,6 +175,8 @@ export interface Use3DModelReturn {
   setExpression: (emotion: string, intensity?: number, holdMs?: number) => void;
   updateLookAt: (yaw: number, pitch: number) => void;
   setOffAxisParallax?: (payload: CupCameraParallaxPayload | null) => void;
+  setCameraFraming?: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
+  getCameraFramingSnapshot?: () => CupCameraFramingSnapshot | null;
   updateExpressions: (expressions: FaceExpressions) => void;
   setFaceTrackingActive: (active: boolean) => void;
   getSaccadeOffset: () => { yaw: number; pitch: number };
@@ -242,7 +252,11 @@ function createRadialShadowTexture(): THREE.Texture {
 
 export function use3DModel(
   renderProfile?: AvatarRenderProfileConfig,
-  options?: { desktopStateLighting?: boolean }
+  options?: {
+    desktopStateLighting?: boolean;
+    cameraFraming?: CupCameraFramingMode;
+    cupCoolRim?: boolean;
+  }
 ): Use3DModelReturn {
   const activeProfile: AvatarRenderProfileConfig = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
   const stateLightController = createDesktopStateLightController({
@@ -306,8 +320,9 @@ export function use3DModel(
       shadowGroundScreenY = avatarScreenY;
     }
 
-    const view = getViewSize();
-    const groundWorldY = camera.position.y + view.height / 2 - shadowGroundScreenY * view.height;
+    const view = getReferenceViewSize();
+    const groundWorldY =
+      DEFAULT_AVATAR_CAMERA_POSITION.y + view.height / 2 - shadowGroundScreenY * view.height;
 
     const leftFootNode = currentVrm?.humanoid?.getNormalizedBoneNode('leftFoot');
     const rightFootNode = currentVrm?.humanoid?.getNormalizedBoneNode('rightFoot');
@@ -421,12 +436,19 @@ export function use3DModel(
   let debugProbe: THREE.Mesh | null = null;
   let avatarLights: AvatarLights | null = null;
   let avatarLightRig: AvatarLightRig = 'pbr';
+  let cupCoolRimLights: CupCoolRimLights | null = null;
+  let cupCoolRimEnabled = options?.cupCoolRim === true;
+
+  function syncCupCoolRimLights() {
+    cupCoolRimLights = setCupCoolRimLights(scene, cupCoolRimLights, cupCoolRimEnabled, avatarLightRig);
+  }
 
   function applyLightRig(rig: AvatarLightRig) {
     avatarLightRig = rig;
     if (avatarLights) {
       setAvatarLightRig(avatarLights, rig);
     }
+    syncCupCoolRimLights();
   }
 
   // Blink state & K212 VRMA aux channels + spring bone dt stepper
@@ -571,11 +593,15 @@ export function use3DModel(
     if (!avatarLights) {
       avatarLights = addAvatarLights(scene, avatarLightRig);
     }
+    syncCupCoolRimLights();
 
     if (activeProfile.contactShadow) {
       ensureContactShadow();
     }
     applyScreenPosition();
+    if (adaptiveFraming.getMode() === 'bust') {
+      syncAdaptiveFraming(0);
+    }
 
     // KA24: Giải phóng ngữ cảnh WebGL trực tiếp trên luồng chính khi trang rời/nạp lại (`pagehide`).
     if (typeof window !== 'undefined' && !pageHideHandler) {
@@ -591,13 +617,59 @@ export function use3DModel(
   // ═══════════════════════════════════════════
 
   let activeOffAxisParallax: CupCameraParallaxPayload | null = null;
+  const adaptiveFraming = createAdaptiveCameraFramingController(options?.cameraFraming ?? 'full');
+  let lastAppliedFramingKey = '';
+
+  function getReferenceViewSize(): { width: number; height: number } {
+    const distance = Math.abs(DEFAULT_AVATAR_CAMERA_POSITION.z);
+    const height = 2 * distance * Math.tan((DEFAULT_AVATAR_CAMERA_FOV_DEG * Math.PI) / 360);
+    return { width: height * camera.aspect, height };
+  }
+
+  function framingPoseKey(snap: CupCameraFramingSnapshot): string {
+    const p = snap.pose;
+    return `${snap.configuredMode}:${p.fov.toFixed(3)}:${p.position.x.toFixed(4)},${p.position.y.toFixed(4)},${p.position.z.toFixed(4)}:${p.target.x.toFixed(4)},${p.target.y.toFixed(4)},${p.target.z.toFixed(4)}:${activeOffAxisParallax?.active ? 1 : 0}`;
+  }
 
   function applyCameraProjection() {
+    const snap = adaptiveFraming.getSnapshot();
+    const framingPose = snap.configuredMode === 'bust' ? snap.pose : null;
     applyCameraProjectionWithParallax(
       camera as unknown as OffAxisCameraLike,
       activeOffAxisParallax,
-      getViewSize(),
+      framingPose ? getReferenceViewSize() : getViewSize(),
+      framingPose,
     );
+    lastAppliedFramingKey = framingPoseKey(snap);
+  }
+
+  function syncAdaptiveFraming(deltaS: number) {
+    if (adaptiveFraming.getMode() !== 'bust') return;
+    const snap = adaptiveFraming.update(deltaS, {
+      locomotionState: animation.getState(),
+      activeGesture: animation.getActiveGesture?.() ?? null,
+      dangleActive,
+      rootPosition: avatarRoot.position,
+      avatarScale,
+    });
+    const nextKey = framingPoseKey(snap);
+    if (nextKey !== lastAppliedFramingKey) {
+      applyCameraProjection();
+    }
+  }
+
+  function setCameraFraming(mode: CupCameraFramingMode, coolRim?: boolean) {
+    adaptiveFraming.setMode(mode);
+    if (typeof coolRim === 'boolean') {
+      cupCoolRimEnabled = coolRim;
+      syncCupCoolRimLights();
+    }
+    if (adaptiveFraming.getMode() === 'bust') {
+      syncAdaptiveFraming(0);
+    } else {
+      camera.fov = DEFAULT_AVATAR_CAMERA_FOV_DEG;
+      applyCameraProjection();
+    }
   }
 
   function setOffAxisParallax(payload: CupCameraParallaxPayload | null) {
@@ -619,17 +691,17 @@ export function use3DModel(
 
   /** Đưa avatarRoot về đúng vị trí world ứng với toạ độ màn hình đã đặt. */
   function applyScreenPosition() {
-    const view = getViewSize();
+    const view = getReferenceViewSize();
     const worldX = (avatarScreenX - 0.5) * view.width;
-    // Mép trên khung nhìn, rồi đi xuống theo tỉ lệ ny
-    const baseCameraY = activeOffAxisParallax?.active
-      ? DEFAULT_AVATAR_CAMERA_POSITION.y
-      : camera.position.y;
-    const topY = baseCameraY + view.height / 2;
+    // Mép trên khung nhìn tham chiếu, rồi đi xuống theo tỉ lệ ny (giữ cố định khi đổi FOV KA12)
+    const topY = DEFAULT_AVATAR_CAMERA_POSITION.y + view.height / 2;
     const worldY = topY - avatarScreenY * view.height;
     avatarRoot.position.set(worldX, worldY, 0);
     avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
     animation.setStrideScale?.(avatarScale, view.width);
+    if (adaptiveFraming.getMode() === 'bust') {
+      syncAdaptiveFraming(0);
+    }
   }
 
   /**
@@ -1087,6 +1159,7 @@ export function use3DModel(
         (typeof animation.getThinkingWeight !== 'function' || animation.getThinkingWeight() <= 0.01) &&
         (typeof animation.getListeningWeight !== 'function' || animation.getListeningWeight() <= 0.01) &&
         !isHeadDrivenByClip() &&
+        !adaptiveFraming.isTransitioning() &&
         facingCurrent === facingTarget;
       const baseThrottleInterval = isEcoMode
         ? ECO_FRAME_INTERVAL_MS
@@ -1215,6 +1288,7 @@ export function use3DModel(
       }
 
       updateContactShadow();
+      syncAdaptiveFraming(delta);
 
       if (renderer) {
         const renderStartMs = performance.now();
@@ -2090,6 +2164,11 @@ export function use3DModel(
     savedLookAtTarget = null;
     rimState.reset();
     stateLightController.reset(avatarLights);
+    cupCoolRimEnabled = false;
+    syncCupCoolRimLights();
+    adaptiveFraming.setMode('full');
+    camera.fov = DEFAULT_AVATAR_CAMERA_FOV_DEG;
+    lastAppliedFramingKey = '';
     setAvatarRimState('idle');
     frameUpdate = null;
     facingTarget = 0;
@@ -2269,6 +2348,8 @@ export function use3DModel(
     setExpression,
     updateLookAt,
     setOffAxisParallax,
+    setCameraFraming,
+    getCameraFramingSnapshot: () => adaptiveFraming.getSnapshot(),
     updateExpressions,
     setFaceTrackingActive,
     getSaccadeOffset: () => ({ yaw: saccadeYaw, pitch: saccadePitch }),

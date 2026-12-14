@@ -34,6 +34,7 @@ import {
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
 import type { CupCameraParallaxPayload } from '../cup/cupParallaxWiring';
+import type { CupCameraFramingMode, CupCameraFramingSnapshot } from '../cup/cupCameraFraming';
 
 // ═══════════════════════════════════════════════════════
 //  Worker Message Protocol Contracts (M2 Spec)
@@ -64,6 +65,8 @@ export type AvatarWorkerInbound =
       timeOrigin?: number;
       renderProfile?: AvatarRenderProfileConfig;
       desktopStateLighting?: boolean;
+      cameraFraming?: CupCameraFramingMode;
+      cupCoolRim?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -107,6 +110,7 @@ export type AvatarWorkerInbound =
   | { type: 'UPDATE_EXPRESSIONS'; expressions: FaceExpressions }
   | { type: 'SET_FACE_TRACKING_ACTIVE'; active: boolean }
   | { type: 'SET_OFF_AXIS_PARALLAX'; payload: CupCameraParallaxPayload | null }
+  | { type: 'SET_CAMERA_FRAMING'; mode: CupCameraFramingMode; coolRim?: boolean }
   | { type: 'START_AUTO_BLINK' }
   | { type: 'START_LIP_SYNC' }
   | { type: 'STOP_LIP_SYNC' }
@@ -143,7 +147,9 @@ export type AvatarWorkerOutbound =
       drawCalls: number;
       frameTimeMs: number;
       blink?: BlinkTelemetrySnapshot;
+      cameraFraming?: CupCameraFramingSnapshot;
     }
+  | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
   | { type: 'ERROR'; message: string; stack?: string };
 
 // ═══════════════════════════════════════════════════════
@@ -496,6 +502,8 @@ export interface UseAvatarWorkerBridgeOptions {
   forceFallback?: boolean;
   renderProfile?: AvatarRenderProfileConfig;
   desktopStateLighting?: boolean;
+  cameraFraming?: CupCameraFramingMode;
+  cupCoolRim?: boolean;
   onReady?: (info: { format: 'vrm' | 'fbx'; hasClips: boolean }) => void;
   onBoundsUpdated?: (bounds: ScreenBoundsRect) => void;
   onFpsMetrics?: (metrics: {
@@ -554,6 +562,8 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   getLocomotionSnapshot: () => LocomotionSnapshot | null;
   getBlinkTelemetry: () => BlinkTelemetrySnapshot | null;
   getLoadedClips: () => AvatarClipState[];
+  setCameraFraming: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
+  getCameraFramingSnapshot: () => CupCameraFramingSnapshot | null;
   dispose: (disposeOptions?: AvatarWorkerDisposeOptions) => void;
 }
 
@@ -590,8 +600,18 @@ export function useAvatarWorkerBridge(
       const epoch = fallbackEpoch;
       fallbackLoadPromise = import('./use3DModel')
         .then(({ use3DModel }) => {
-          const model = options.desktopStateLighting
-            ? use3DModel(options.renderProfile, { desktopStateLighting: true })
+          const hasExtraOptions =
+            Boolean(options.desktopStateLighting) ||
+            options.cameraFraming !== undefined ||
+            options.cupCoolRim !== undefined;
+          const model = hasExtraOptions
+            ? use3DModel(options.renderProfile, {
+                ...(options.desktopStateLighting ? { desktopStateLighting: true } : {}),
+                ...(options.cameraFraming !== undefined
+                  ? { cameraFraming: options.cameraFraming }
+                  : {}),
+                ...(options.cupCoolRim !== undefined ? { cupCoolRim: options.cupCoolRim } : {}),
+              })
             : options.renderProfile
               ? use3DModel(options.renderProfile)
               : use3DModel();
@@ -668,6 +688,7 @@ export function useAvatarWorkerBridge(
   let avatarScale = 0.45;
   const activeAnimationClips = new Set<AvatarClipState>();
   let lastWorkerBlinkTelemetry: BlinkTelemetrySnapshot | null = null;
+  let lastWorkerCameraFraming: CupCameraFramingSnapshot | null = null;
   let lastWorkerLocomotion: LocomotionSnapshot | null = null;
   let locomotionSnapshotCb: ((snap: LocomotionSnapshot) => void) | null = null;
 
@@ -921,9 +942,16 @@ export function useAvatarWorkerBridge(
         if (msg.blink) {
           lastWorkerBlinkTelemetry = msg.blink;
         }
+        if (msg.cameraFraming) {
+          lastWorkerCameraFraming = msg.cameraFraming;
+        }
         if (options.onFpsMetrics) {
           options.onFpsMetrics(msg);
         }
+        break;
+
+      case 'CAMERA_FRAMING_UPDATED':
+        lastWorkerCameraFraming = msg.snapshot;
         break;
 
       case 'ERROR': {
@@ -1094,6 +1122,8 @@ export function useAvatarWorkerBridge(
           timeOrigin: typeof performance !== 'undefined' ? performance.timeOrigin : undefined,
           ...(options.renderProfile ? { renderProfile: options.renderProfile } : {}),
           ...(options.desktopStateLighting ? { desktopStateLighting: true } : {}),
+          ...(options.cameraFraming ? { cameraFraming: options.cameraFraming } : {}),
+          ...(options.cupCoolRim ? { cupCoolRim: true } : {}),
         },
         [offscreen]
       );
@@ -1525,6 +1555,25 @@ export function useAvatarWorkerBridge(
     }
   }
 
+  function setCameraFraming(mode: CupCameraFramingMode, coolRim?: boolean) {
+    if (!isWorkerActive.value && (!isSupported.value || fallbackModel || fallbackLoadPromise)) {
+      runFallback((m) => m.setCameraFraming?.(mode, coolRim));
+    } else {
+      postToWorker(
+        coolRim !== undefined
+          ? { type: 'SET_CAMERA_FRAMING', mode, coolRim }
+          : { type: 'SET_CAMERA_FRAMING', mode },
+      );
+    }
+  }
+
+  function getCameraFramingSnapshot(): CupCameraFramingSnapshot | null {
+    if (!isWorkerActive.value && fallbackModel?.getCameraFramingSnapshot) {
+      return fallbackModel.getCameraFramingSnapshot();
+    }
+    return lastWorkerCameraFraming;
+  }
+
   function getSaccadeOffset(): { yaw: number; pitch: number } {
     if (!isWorkerActive.value && fallbackModel) {
       return fallbackModel.getSaccadeOffset();
@@ -1662,6 +1711,7 @@ export function useAvatarWorkerBridge(
     audioAnalyserNode = null;
     audioFreqData = null;
     localFrameUpdate = null;
+    lastWorkerCameraFraming = null;
     lastWorkerLocomotion = null;
     locomotionSnapshotCb = null;
 
@@ -1786,6 +1836,8 @@ export function useAvatarWorkerBridge(
     updateLookAt,
     lookAt,
     setOffAxisParallax,
+    setCameraFraming,
+    getCameraFramingSnapshot,
     updateExpressions,
     setFaceTrackingActive,
     getSaccadeOffset,
