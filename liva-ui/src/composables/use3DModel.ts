@@ -102,6 +102,13 @@ import {
   resolveIdleLifeContactPreset,
   type IdleLifeBoneName,
 } from '../utils/avatarIdleLifeLayer';
+import {
+  createAvatarSpeechGestureLayer,
+  resolveSpeechGesturesEnabled,
+  SPEECH_GESTURE_BONES,
+  type SpeechGestureBoneName,
+} from '../utils/avatarSpeechGestureLayer';
+import type { VisemeCue } from '../utils/speakerFrame';
 
 /**
  * Khoảng cách khung hình tối thiểu khi ECO Mode bật, tính bằng mili-giây.
@@ -136,6 +143,9 @@ export interface Use3DModelReturn {
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
   setSpeaking?: (active: boolean) => void;
+  setSpeechText?: (text: string, durationMs?: number) => void;
+  setSpeechGesturesEnabled?: (enabled: boolean) => void;
+  setVisemeTimeline?: (turnEpoch: number, cues: VisemeCue[]) => void;
   setAliveContactPreset?: (preset: ContactMaskPreset) => void;
   isHeadDrivenByClip?: () => boolean;
   getLightRig?: () => AvatarLightRig;
@@ -242,13 +252,19 @@ function createRadialShadowTexture(): THREE.Texture {
 
 export function use3DModel(
   renderProfile?: AvatarRenderProfileConfig,
-  options?: { desktopStateLighting?: boolean }
+  options?: { desktopStateLighting?: boolean; speechGesturesEnabled?: boolean }
 ): Use3DModelReturn {
   const activeProfile: AvatarRenderProfileConfig = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
   const stateLightController = createDesktopStateLightController({
     enabled: resolveDesktopStateLightingEnabled({
       profile: activeProfile.profile,
       explicit: options?.desktopStateLighting,
+    }),
+  });
+  const speechGestureLayer = createAvatarSpeechGestureLayer({
+    enabled: resolveSpeechGesturesEnabled({
+      profile: activeProfile.profile,
+      explicit: options?.speechGesturesEnabled,
     }),
   });
   let lastRenderDurationMs = 0;
@@ -770,6 +786,7 @@ export function use3DModel(
     emotionLayer.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
+    speechGestureLayer.reset();
     aliveElapsed = 0;
     manualContactPreset = 'none';
     animation.setArmRestPose?.(null);
@@ -908,6 +925,7 @@ export function use3DModel(
           animation.setArmRestPose?.(computeAvatarArmRestPose(loadedVRM));
           aliveLayer.reset();
           idleLifeLayer.reset();
+          speechGestureLayer.reset();
           aliveElapsed = 0;
           applyLightRig(lightRigForModel(gltf.scene));
           applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeProfile);
@@ -1341,7 +1359,7 @@ export function use3DModel(
   // ═══════════════════════════════════════════
   function applyAliveBoneOffset(
     vrmInstance: VRM,
-    boneName: IdleLifeBoneName,
+    boneName: IdleLifeBoneName | SpeechGestureBoneName,
     offset: readonly [number, number, number] | undefined,
     scale: number
   ) {
@@ -1479,6 +1497,21 @@ export function use3DModel(
     // 5. KA6: Cử động vặt không lặp từ bộ clip K207/K217 (chỉ khi rảnh hoàn toàn)
     if (lifeSample.triggeredFidget && hasAnimationClip(lifeSample.triggeredFidget)) {
       animation.playGesture(lifeSample.triggeredFidget);
+    }
+
+    // 6. KA18: Cử chỉ tay & vai theo nhịp lời nói (cộng lên KA6, tự tắt trên hồ sơ Pi/clip toàn thân/dangle)
+    const speechSample = speechGestureLayer.update(safeDelta, {
+      isSpeaking: speakingWeight > 0.01 || audioAnalyserActive || lipSyncActive,
+      isTalkClipActive: speakingWeight > 0.01,
+      isDangling: dangleActive || currentState === 'dangle',
+      isLocomotion:
+        currentState === 'walk' || currentState === 'run' || currentState === 'jump',
+      activeGestureKey: activeGesture,
+      isInspecting: inspecting,
+      maskedBones: aliveLayer.getMaskedBones(),
+    });
+    for (const bone of SPEECH_GESTURE_BONES) {
+      applyAliveBoneOffset(currentVrm, bone, speechSample.boneOffsets[bone], aliveScale);
     }
   }
 
@@ -1794,6 +1827,7 @@ export function use3DModel(
   function onBargeIn() {
     stopAudioDrivenLipSync();
     stopLipSync();
+    speechGestureLayer.flush();
     bargeInTimer = BARGE_IN_DURATION_S;
     updateLookAt(0, 0);
     if (vrm.value?.expressionManager) {
@@ -2107,6 +2141,7 @@ export function use3DModel(
     emotionLayer.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
+    speechGestureLayer.reset();
     aliveElapsed = 0;
     manualContactPreset = 'none';
     animation.setArmRestPose?.(null);
@@ -2243,7 +2278,17 @@ export function use3DModel(
     },
     setSpeaking: (active: boolean) => {
       if (active) idleLifeLayer.notifyActivity();
+      speechGestureLayer.notifySpeakingState(active);
       animation.setSpeaking?.(active);
+    },
+    setSpeechText: (text: string, durationMs?: number) => {
+      speechGestureLayer.notifySpeechText(text, durationMs);
+    },
+    setSpeechGesturesEnabled: (enabled: boolean) => {
+      speechGestureLayer.setEnabled(enabled);
+    },
+    setVisemeTimeline: (_turnEpoch: number, cues: VisemeCue[]) => {
+      speechGestureLayer.notifyVisemeTimeline(cues);
     },
     setAliveContactPreset: (preset: ContactMaskPreset) => {
       manualContactPreset = preset;

@@ -29,6 +29,8 @@ export interface AvatarEngineApi {
   setThinking?: (active: boolean) => void;
   setListening?: (active: boolean) => void;
   setSpeaking?: (active: boolean) => void;
+  setSpeechText?: (text: string, durationMs?: number) => void;
+  setSpeechGesturesEnabled?: (enabled: boolean) => void;
   onBargeIn?: () => void;
   inspectScreenPoint?: (x: number, y: number) => void;
   clearInspection?: () => void;

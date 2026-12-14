@@ -149,6 +149,8 @@ interface CupAvatarEngineApi {
   setThinking?: (active: boolean) => void;
   setListening?: (active: boolean) => void;
   setSpeaking?: (active: boolean) => void;
+  setSpeechText?: (text: string, durationMs?: number) => void;
+  setSpeechGesturesEnabled?: (enabled: boolean) => void;
   moveTo?: (x: number, y: number, options?: { run?: boolean }) => void;
   jump?: () => void;
   stopMoving?: () => void;
@@ -172,6 +174,9 @@ interface CupMockHarnessApi {
   setListening: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setSpeaking: (active: boolean) => void;
+  setSpeechText: (text: string, durationMs?: number) => void;
+  setSpeechGesturesEnabled: (enabled: boolean) => void;
+  setVisemeTimeline: (turnEpoch: number, cues: VisemeCue[]) => void;
   moveTo: (x: number, y: number, options?: { run?: boolean }) => void;
   jump: () => void;
   stopMoving: () => void;
@@ -1117,6 +1122,9 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
         cupTimerOverlay.value = parsedTimer.mode === 'clear' ? null : parsedTimer;
       } else {
         subtitleText.value = extractCupSubtitleFromStateDetail(state, detail);
+        if (state === 'speaking' && subtitleText.value) {
+          engineRef.value?.setSpeechText?.(subtitleText.value);
+        }
       }
       if (state === 'interrupted') {
         pendingSpeakerAcks.length = 0;
@@ -1222,6 +1230,12 @@ onMounted(() => {
             setListening: (active) => engineRef.value?.setListening?.(active),
             setThinking: (active) => engineRef.value?.setThinking?.(active),
             setSpeaking: (active) => engineRef.value?.setSpeaking?.(active),
+            setSpeechText: (text, durationMs) => engineRef.value?.setSpeechText?.(text, durationMs),
+            setSpeechGesturesEnabled: (enabled) => engineRef.value?.setSpeechGesturesEnabled?.(enabled),
+            setVisemeTimeline: (turnEpoch, cues) => {
+              setVisemeTimeline(cues);
+              engineRef.value?.setVisemeTimeline?.(turnEpoch, cues);
+            },
             moveTo: (x, y, options) => engineRef.value?.moveTo?.(x, y, options),
             jump: () => engineRef.value?.jump?.(),
             stopMoving: () => engineRef.value?.stopMoving?.(),
