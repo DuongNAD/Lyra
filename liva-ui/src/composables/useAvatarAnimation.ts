@@ -33,7 +33,11 @@ import {
   type Vector3Tuple,
 } from "./mixamoRetarget";
 import { FootPlantIK, type LocomotionState } from "./footPlantIK";
-import { LYRA_CLIP_KEYS, type LyraClipKey } from "../utils/avatarAnimationRegistry";
+import {
+  LYRA_CLIP_KEYS,
+  resolveClipCrossfadeSeconds,
+  type LyraClipKey,
+} from "../utils/avatarAnimationRegistry";
 import {
   buildIdleArmRestOverlay,
   createDefaultAvatarArmRestPose,
@@ -1167,11 +1171,17 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       if (progress >= 1) {
         gesture = null;
       } else if (gestureClip) {
+        const gestureClipKey = gestureToClipState(gesture);
+        const { fadeInS, fadeOutS } = resolveClipCrossfadeSeconds(
+          gestureClipKey,
+          CROSSFADE_DURATION_S.gestureIn,
+          CROSSFADE_DURATION_S.gestureOut,
+        );
         const gestureWeight = evaluateGestureEnvelope(
           gestureTime,
           gestureDuration,
-          CROSSFADE_DURATION_S.gestureIn,
-          CROSSFADE_DURATION_S.gestureOut,
+          fadeInS,
+          fadeOutS,
         );
         const sampledGesture = sampleRetargetedClip(gestureClip, gestureTime, false);
         const gestureOverlay = isMoving ? stripLowerBodyBones(sampledGesture) : sampledGesture;
