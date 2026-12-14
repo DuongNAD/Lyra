@@ -1024,6 +1024,11 @@ impl ExecPolicy {
         {
             return Self::ProposeOnly;
         }
+        // N29b: khoá cứng `tidy_drive_apply` ở ProposeOnly (thao tác phá huỷ file thật,
+        // bắt buộc xác nhận hai pha), không cho `skill_policies` hay `LIVA_MCP_AUTOEXEC` ép tự chạy.
+        if server == crate::smart_drive::SERVER && name == crate::smart_drive::TOOL_TIDY_APPLY {
+            return Self::ProposeOnly;
+        }
         if let Some(policy) = explicit {
             return policy;
         }
@@ -2760,6 +2765,74 @@ mod tests {
                 ExecPolicy::ProposeOnly
             );
         }
+    }
+
+    /// N29b (defense-in-depth): `smart_drive/tidy_drive_apply` bị khoá cứng ở
+    /// `ProposeOnly`, không thể bị `skill_policies` hay `LIVA_MCP_AUTOEXEC` ép sang
+    /// `Auto`; nhưng `Block` vẫn phải thắng `ProposeOnly`.
+    #[test]
+    fn smart_drive_tidy_drive_apply_khoa_cung_propose_only_nhung_block_van_thang() {
+        use crate::smart_drive::{SERVER, TOOL_TIDY_APPLY};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_auto = dir.path().join("cfg_auto.json");
+        std::fs::write(
+            &cfg_auto,
+            r#"{
+                "skills": {
+                    "policies": {
+                        "smart_drive/tidy_drive_apply": "auto",
+                        "tidy_drive_apply": "auto"
+                    }
+                }
+            }"#,
+        )
+        .expect("write cfg_auto");
+
+        with_autoexec(Some("smart_drive/*,smart_drive/tidy_drive_apply"), || {
+            assert_eq!(
+                ExecPolicy::for_tool_from_path(SERVER, TOOL_TIDY_APPLY, &cfg_auto),
+                ExecPolicy::ProposeOnly,
+                "skill_policies=auto và LIVA_MCP_AUTOEXEC không được phép ép tidy_drive_apply thành Auto"
+            );
+        });
+
+        let cfg_block = dir.path().join("cfg_block.json");
+        std::fs::write(
+            &cfg_block,
+            r#"{
+                "skills": {
+                    "policies": {
+                        "smart_drive/tidy_drive_apply": "block"
+                    }
+                }
+            }"#,
+        )
+        .expect("write cfg_block");
+        with_autoexec(Some("smart_drive/*,smart_drive/tidy_drive_apply"), || {
+            assert_eq!(
+                ExecPolicy::for_tool_from_path(SERVER, TOOL_TIDY_APPLY, &cfg_block),
+                ExecPolicy::Block,
+                "Block trong cấu hình phải luôn thắng ProposeOnly"
+            );
+        });
+
+        let cfg_disabled = dir.path().join("cfg_disabled.json");
+        std::fs::write(
+            &cfg_disabled,
+            r#"{
+                "skills": {
+                    "disabled": ["smart_drive/tidy_drive_apply"]
+                }
+            }"#,
+        )
+        .expect("write cfg_disabled");
+        with_autoexec(Some("smart_drive/*"), || {
+            assert_eq!(
+                ExecPolicy::for_tool_from_path(SERVER, TOOL_TIDY_APPLY, &cfg_disabled),
+                ExecPolicy::Block,
+                "disabled phải luôn trả về Block"
+            );
+        });
     }
 
     #[test]
