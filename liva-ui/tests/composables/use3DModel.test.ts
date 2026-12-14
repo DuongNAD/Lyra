@@ -1670,7 +1670,8 @@ describe('use3DModel', () => {
       const piModel = use3DModel(PI_AVATAR_RENDER_PROFILE);
       piModel.initRenderer(document.createElement('canvas'), 1080, 2400);
       const piRenderer = rendererInstances.at(-1)!;
-      expect(piRenderer.params?.antialias).toBe(false);
+      // KA25: hồ sơ pi bật MSAA mặc định theo số đo thực tế 14/12
+      expect(piRenderer.params?.antialias).toBe(true);
       expect(piRenderer.setPixelRatio).toHaveBeenCalledWith(0.75);
 
       await piModel.loadModel('models/avatar.vrm');
