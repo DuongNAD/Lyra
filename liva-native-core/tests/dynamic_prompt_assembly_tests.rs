@@ -1258,4 +1258,103 @@ mod km11_hysteresis_budget {
         assert_eq!(out.prompt_tokens, 85);
         assert_eq!(out.dropped_slice_ids, vec!["h1".to_string()]);
     }
+
+    #[test]
+    fn k245_zero_p0_step_down_cutting_all_slices_returns_best_fitting_instead_of_empty() {
+        // Ca biên K245 (lưu ý Dell ở verdicts/KM11-*_dell.md):
+        // Caller truyền 0 lát P0 (toàn bộ là P4 tuỳ chọn, mandatory_ids rỗng).
+        // Ban đầu h1+h2 vượt max_prompt_tokens (=100); bỏ h1 thì còn h2 = 60 token (> low_water=40, <= 100);
+        // bước hạ bậc cắt nốt h2 khiến messages rỗng -> PHẢI trả best_fitting (h2), KHÔNG trả EmptyPrompt.
+        let budget = ContextTokenBudget::new(102, 1).unwrap(); // max = 100
+        let policy = HysteresisBudgetPolicy::new(&budget, 40).unwrap();
+        let slices = vec![
+            PromptSlice::new(
+                "h1",
+                SlicePriority::P4_DynamicContext,
+                0,
+                msg("user", &"A".repeat(60)),
+            ),
+            PromptSlice::new(
+                "h2",
+                SlicePriority::P4_DynamicContext,
+                1,
+                msg("user", &"B".repeat(55)),
+            ),
+        ];
+
+        let out = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &PromptSelection::default(),
+            &budget,
+            &policy,
+            join_compile,
+            char_measure,
+        )
+        .expect("0 lát P0 sau khi cắt bậc hết vẫn phải trả về best_fitting lọt max_prompt_tokens");
+        assert!(
+            out.prompt_tokens > 40 && out.prompt_tokens <= 100,
+            "prompt_tokens={} phải nằm trong (low_water=40, max=100]",
+            out.prompt_tokens
+        );
+        assert_eq!(out.dropped_slice_ids, vec!["h1".to_string()]);
+        assert!(out.prompt.contains(&"B".repeat(55)));
+    }
+
+    #[test]
+    fn k245_zero_p0_empty_compiled_prompt_after_step_down_falls_back_to_best_fitting() {
+        // Biến thể biên: sau bước hạ bậc vẫn còn 1 lát tuỳ chọn nhưng compile() trả chuỗi rỗng ""
+        // -> phải lùi về best_fitting trước đó thay vì trả EmptyPrompt; đồng thời ca không có
+        // ứng viên nào lọt trần vẫn phải trả EmptyPrompt như cũ.
+        let budget = ContextTokenBudget::new(102, 1).unwrap(); // max = 100
+        let policy = HysteresisBudgetPolicy::new(&budget, 40).unwrap();
+        let slices = vec![
+            PromptSlice::new(
+                "h1",
+                SlicePriority::P4_DynamicContext,
+                0,
+                msg("user", &"A".repeat(70)),
+            ),
+            PromptSlice::new(
+                "h2",
+                SlicePriority::P4_DynamicContext,
+                1,
+                msg("user", &"B".repeat(55)),
+            ),
+            PromptSlice::new("h3", SlicePriority::P4_DynamicContext, 2, msg("user", "")),
+        ];
+
+        let compile_empty_when_only_h3 = |msgs: &[ChatMessage]| -> Result<String, String> {
+            if msgs.len() == 1 && msgs[0].content.is_empty() {
+                return Ok(String::new());
+            }
+            join_compile(msgs)
+        };
+
+        let out = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &PromptSelection::default(),
+            &budget,
+            &policy,
+            compile_empty_when_only_h3,
+            char_measure,
+        )
+        .expect("khi bước hạ bậc tạo prompt rỗng vẫn phải trả best_fitting hợp lệ");
+        assert_eq!(out.dropped_slice_ids, vec!["h1".to_string()]);
+        assert!(out.prompt_tokens <= 100);
+        assert!(out.prompt.contains(&"B".repeat(55)));
+
+        // Kiểm ngược: nếu mọi lát đều vượt trần (chưa từng có best_fitting) thì vẫn trả EmptyPrompt.
+        let tiny_budget = ContextTokenBudget::new(12, 1).unwrap(); // max = 10
+        let tiny_policy = HysteresisBudgetPolicy::new(&tiny_budget, 5).unwrap();
+        let err = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices[..2],
+            &PromptSelection::default(),
+            &tiny_budget,
+            &tiny_policy,
+            join_compile,
+            char_measure,
+        )
+        .expect_err("không có ứng viên nào lọt trần thì phải vẫn trả EmptyPrompt");
+        assert!(matches!(err, PromptAssemblyError::EmptyPrompt));
+    }
 }

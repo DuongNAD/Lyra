@@ -545,12 +545,18 @@ impl DynamicPromptAssembler {
                 .map(|&idx| slices[idx].message.clone())
                 .collect();
             if messages.is_empty() {
+                if let Some(fit) = best_fitting {
+                    return Ok(fit);
+                }
                 return Err(PromptAssemblyError::EmptyPrompt);
             }
             let prompt = compile(&messages).map_err(|_| {
                 PromptAssemblyError::SlicingError("Template compilation failed".into())
             })?;
             if prompt.is_empty() {
+                if let Some(fit) = best_fitting {
+                    return Ok(fit);
+                }
                 return Err(PromptAssemblyError::EmptyPrompt);
             }
             let prompt_tokens = measure(&prompt).map_err(|_| {

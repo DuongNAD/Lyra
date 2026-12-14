@@ -23,9 +23,10 @@ rand = { workspace = true }
 rustls-pki-types = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 subtle = "2"
 thiserror = { workspace = true }
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "fs"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "fs", "process"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
@@ -39,6 +40,11 @@ gpiocdev = "0.8"
 liva-body-sim = { path = "../liva-body-sim" }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
+
+[[test]]
+name = "offline_mode_sidecar"
+path = "tests/offline_mode_sidecar.rs"
+harness = false
 
 [lints]
 workspace = true
