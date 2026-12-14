@@ -61,15 +61,39 @@ impl StaticUserProfile {
         }
     }
 
-    /// Đọc `user_profile.json` từ đường dẫn cụ thể; thiếu file hoặc JSON lỗi trả về rỗng.
+    /// Đọc `user_profile.json` từ đường dẫn cụ thể với `EncryptionEngine` tường minh (`K226`);
+    /// hỗ trợ cả bản mã hoá AES-256-GCM lẫn bản rõ cũ. Thiếu file, sai khoá hoặc JSON lỗi đều
+    /// trả về rỗng (fail-closed, không bao giờ đưa ciphertext vào `<user_profile>`).
+    pub fn load_from_path_with_crypto(path: &Path, crypto: &EncryptionEngine) -> Self {
+        match crate::commands::config::read_user_profile_readonly_with_crypto(path, crypto) {
+            Ok(Some(val)) => Self::from_json_value(&val),
+            Ok(None) => Self::default(),
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "K226: bỏ qua user_profile.json khi dựng khối <user_profile> (fail-closed)"
+                );
+                Self::default()
+            }
+        }
+    }
+
+    /// Đọc `user_profile.json` từ đường dẫn cụ thể (tự giải mã nếu là vỏ mã hoá K226);
+    /// thiếu file, sai khoá hoặc JSON lỗi trả về rỗng (fail-closed).
     pub fn load_from_path(path: &Path) -> Self {
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return Self::default();
-        };
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return Self::default();
-        };
-        Self::from_json_value(&val)
+        match crate::commands::config::read_user_profile_readonly(path) {
+            Ok(Some(val)) => Self::from_json_value(&val),
+            Ok(None) => Self::default(),
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "K226: bỏ qua user_profile.json khi dựng khối <user_profile> (fail-closed)"
+                );
+                Self::default()
+            }
+        }
     }
 }
 
@@ -329,7 +353,8 @@ pub fn build_profile_block_from_db(
     crypto: &EncryptionEngine,
     static_profile_path: Option<&Path>,
 ) -> Result<ProfileBlockReport, rusqlite::Error> {
-    let static_profile = static_profile_path.map(StaticUserProfile::load_from_path);
+    let static_profile =
+        static_profile_path.map(|path| StaticUserProfile::load_from_path_with_crypto(path, crypto));
     let facts = load_active_profile_facts(conn, crypto)?;
     Ok(build_profile_block_report(static_profile.as_ref(), &facts))
 }
@@ -707,5 +732,39 @@ mod tests {
             worst_rep.char_count,
             worst_toks
         );
+    }
+
+    #[test]
+    fn k226_profile_block_giai_ma_ho_so_va_fail_closed_khi_sai_khoa() {
+        let tmp = std::env::temp_dir().join(format!(
+            "liva_k226_profile_block_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let profile_path = tmp.join("user_profile.json");
+
+        let key_ok = EncryptionEngine::new_rescue("k226-profile-block-ok-key-0123456");
+        let key_wrong = EncryptionEngine::new_rescue("k226-profile-block-wrong-key-9876");
+        let payload = serde_json::json!({
+            "name": "Minh Bảo Mật",
+            "language": "vi-VN",
+            "assistantName": "Lyra"
+        });
+        crate::commands::config::update_user_profile_with_crypto(&payload, &profile_path, &key_ok)
+            .unwrap();
+
+        let ok_loaded = StaticUserProfile::load_from_path_with_crypto(&profile_path, &key_ok);
+        assert_eq!(ok_loaded.name.as_deref(), Some("Minh Bảo Mật"));
+        assert_eq!(ok_loaded.language.as_deref(), Some("vi-VN"));
+        assert_eq!(ok_loaded.assistant_name.as_deref(), Some("Lyra"));
+
+        let wrong_loaded = StaticUserProfile::load_from_path_with_crypto(&profile_path, &key_wrong);
+        assert_eq!(wrong_loaded, StaticUserProfile::default());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

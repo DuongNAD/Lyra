@@ -56,9 +56,8 @@ pub(crate) fn choose_known_location(
 }
 
 fn saved_profile_location() -> Option<String> {
-    let path = crate::data_dir().join("user_profile.json");
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let path = crate::commands::config::user_profile_path();
+    let value = crate::commands::config::read_user_profile_readonly(&path).ok()??;
     non_empty(value.get("location").and_then(serde_json::Value::as_str))
 }
 
