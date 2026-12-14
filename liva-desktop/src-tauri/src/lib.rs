@@ -419,7 +419,7 @@ struct EcoModeState {
     enabled: AtomicBool,
 }
 
-struct StrongholdKey(Mutex<Option<Vec<u8>>>);
+struct StrongholdKey(Mutex<Option<liva_native_core::keystore::Zeroizing<Vec<u8>>>>);
 
 #[derive(Default)]
 #[allow(dead_code)]
@@ -727,20 +727,25 @@ const VAULT_SALT_LABEL: &[u8] = b"LIVA_STRONGHOLD_PERSISTENT_SALT_KEY";
 /// cũ được mã hoá bằng ĐÚNG `Config { variant: Argon2id, hash_length: 32,
 /// ..Config::default() }` của phiên bản này. Đổi bất kỳ tham số nào = khoá tính
 /// sai = KHÔNG mở lại được vault (mất API key đã lưu + hỏng đường legacy rescue).
-fn derive_vault_key(password: &[u8], salt: &[u8]) -> Result<Vec<u8>, String> {
+fn derive_vault_key(
+    password: &[u8],
+    salt: &[u8],
+) -> Result<liva_native_core::keystore::Zeroizing<Vec<u8>>, String> {
     let config = argon2::Config {
         variant: argon2::Variant::Argon2id,
         hash_length: 32,
         ..argon2::Config::default()
     };
-    argon2::hash_raw(password, salt, &config).map_err(|e| format!("Argon2 fail: {}", e))
+    argon2::hash_raw(password, salt, &config)
+        .map(liva_native_core::keystore::Zeroizing::new)
+        .map_err(|e| format!("Argon2 fail: {}", e))
 }
 
 /// Khoá vault CŨ (hằng số hardcode công khai) — CHỈ để ĐỌC vault chưa migrate.
 /// KHÔNG bao giờ là khoá GHI (song song `DEFAULT_ENCRYPTION_KEY` làm khoá phụ
 /// cứu dữ liệu trong `resolve_and_rekey`). Đây là NƠI DUY NHẤT hai hằng cũ còn
 /// tồn tại; xoá được ở release sau khi mọi máy dev đã migrate.
-fn legacy_vault_key() -> Result<Vec<u8>, String> {
+fn legacy_vault_key() -> Result<liva_native_core::keystore::Zeroizing<Vec<u8>>, String> {
     derive_vault_key(b"LIVA_DEFAULT_SECURE_PASSWORD", VAULT_SALT_LABEL)
 }
 
@@ -783,7 +788,11 @@ fn die_tauri_boot(context: &str, err: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
-fn get_vault_key(app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
+fn get_vault_key(
+    app: &tauri::AppHandle,
+) -> Result<liva_native_core::keystore::Zeroizing<Vec<u8>>, String> {
+    use liva_native_core::keystore::Zeroizing;
+
     let key_state = app.state::<StrongholdKey>();
     let mut cached_key = key_state.0.lock().map_err(|e| e.to_string())?;
     if let Some(ref key) = *cached_key {
@@ -796,35 +805,37 @@ fn get_vault_key(app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
     // Env override (giữ contract cũ lenient): PASSWORD set → dùng nó; salt từ
     // LIVA_STRONGHOLD_SALT hoặc nhãn cố định. Byte-identical với hành vi cũ nên
     // ai đặt custom password mở vault thẳng, không cần migrate.
-    if let Ok(pw) = std::env::var("LIVA_STRONGHOLD_PASSWORD") {
+    if let Ok(pw) = std::env::var("LIVA_STRONGHOLD_PASSWORD").map(Zeroizing::new) {
         if !pw.is_empty() {
-            let salt = std::env::var("LIVA_STRONGHOLD_SALT")
-                .map(|s| s.into_bytes())
-                .unwrap_or_else(|_| VAULT_SALT_LABEL.to_vec());
-            let key = derive_vault_key(pw.as_bytes(), &salt)?;
+            let salt = Zeroizing::new(
+                std::env::var("LIVA_STRONGHOLD_SALT")
+                    .map(|s| s.into_bytes())
+                    .unwrap_or_else(|_| VAULT_SALT_LABEL.to_vec()),
+            );
+            let key = derive_vault_key(pw.as_bytes(), salt.as_slice())?;
             *cached_key = Some(key.clone());
             return Ok(key);
         }
     }
 
-    // Bí mật per-machine niêm phong DPAPI (BỎ hardcode). Mất DPAPI (Locked) →
-    // fail-soft reset rồi sinh lại.
-    let (pw, salt, generated) = match liva_native_core::keystore::load_or_create_vault_secret(&dir)
-    {
-        Ok(t) => t,
-        Err(liva_native_core::keystore::KeyError::Locked(_)) => {
-            fail_soft_reset_vault(&dir, &snapshot);
-            liva_native_core::keystore::load_or_create_vault_secret(&dir)
-                .map_err(|e| e.to_string())?
-        }
-        Err(e) => return Err(e.to_string()),
-    };
-    let key = derive_vault_key(&pw, &salt)?;
+    // Bí mật per-machine niêm phong DPAPI (BỎ hardcode), bọc Zeroizing end-to-end (KM5 / R8-23).
+    // Mất DPAPI (Locked) → fail-soft reset rồi sinh lại.
+    let (pw, salt, generated) =
+        match liva_native_core::keystore::load_or_create_vault_secret_zeroizing(&dir) {
+            Ok(t) => t,
+            Err(liva_native_core::keystore::KeyError::Locked(_)) => {
+                fail_soft_reset_vault(&dir, &snapshot);
+                liva_native_core::keystore::load_or_create_vault_secret_zeroizing(&dir)
+                    .map_err(|e| e.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+    let key = derive_vault_key(pw.as_slice(), salt.as_slice())?;
 
     // Vừa sinh .vault_secret mà snapshot ĐÃ tồn tại → vault cũ (khoá legacy).
     // Thử migrate lossless; lỗi bất kỳ → fail-soft reset (không kẹt boot).
     if generated && snapshot.exists() {
-        if let Err(e) = migrate_legacy_vault(&snapshot, &key) {
+        if let Err(e) = migrate_legacy_vault(&snapshot, key.as_slice()) {
             tracing::warn!("Migrate vault legacy thất bại ({e}) → reset an toàn");
             fail_soft_reset_vault(&dir, &snapshot);
         }
@@ -838,10 +849,12 @@ fn get_vault_key(app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
 /// crash-safe: ghi `.new` → verify round-trip đủ key → rename atomic, giữ
 /// `.legacybak`. Vault legacy rỗng → nghi ngờ, bỏ (không ghi đè rỗng).
 fn migrate_legacy_vault(snapshot: &std::path::Path, new_key: &[u8]) -> Result<(), String> {
+    use liva_native_core::keystore::Zeroizing;
     use tauri_plugin_stronghold::stronghold::Stronghold;
 
     let legacy = legacy_vault_key()?;
-    let old = Stronghold::new(snapshot, legacy).map_err(|e| format!("mở vault legacy: {:?}", e))?;
+    let old = Stronghold::new(snapshot, legacy.to_vec())
+        .map_err(|e| format!("mở vault legacy: {:?}", e))?;
     let client = old
         .load_client("liva_client")
         .map_err(|e| format!("load client legacy: {:?}", e))?;
@@ -852,10 +865,10 @@ fn migrate_legacy_vault(snapshot: &std::path::Path, new_key: &[u8]) -> Result<()
     if keys.is_empty() {
         return Err("vault legacy rỗng — nghi ngờ, bỏ migrate".into());
     }
-    let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut pairs: Vec<(Vec<u8>, Zeroizing<Vec<u8>>)> = Vec::new();
     for k in &keys {
         if let Some(v) = store.get(k).map_err(|e| format!("get: {:?}", e))? {
-            pairs.push((k.clone(), v));
+            pairs.push((k.clone(), Zeroizing::new(v)));
         }
     }
 
@@ -869,7 +882,7 @@ fn migrate_legacy_vault(snapshot: &std::path::Path, new_key: &[u8]) -> Result<()
             .map_err(|e| format!("create client mới: {:?}", e))?;
         for (k, v) in &pairs {
             nc.store()
-                .insert(k.clone(), v.clone(), None)
+                .insert(k.clone(), v.to_vec(), None)
                 .map_err(|e| format!("insert mới: {:?}", e))?;
         }
         newsh
@@ -947,7 +960,7 @@ fn read_vault_key(app: &tauri::AppHandle, key: &str) -> Result<Option<String>, S
 
     let vault_key = get_vault_key(app)?;
     let stronghold =
-        tauri_plugin_stronghold::stronghold::Stronghold::new(&snapshot_path, vault_key)
+        tauri_plugin_stronghold::stronghold::Stronghold::new(&snapshot_path, vault_key.to_vec())
             .map_err(|e| format!("Failed to load Stronghold: {:?}", e))?;
 
     let client_name = "liva_client";
@@ -961,7 +974,12 @@ fn read_vault_key(app: &tauri::AppHandle, key: &str) -> Result<Option<String>, S
 
     match client.store().get(key.as_bytes()) {
         Ok(Some(value_bytes)) => {
-            let value_str = String::from_utf8(value_bytes).map_err(|e| e.to_string())?;
+            let value_str = String::from_utf8(value_bytes).map_err(|e| {
+                use liva_native_core::keystore::Zeroize;
+                let msg = e.to_string();
+                e.into_bytes().zeroize();
+                msg
+            })?;
             Ok(Some(value_str))
         }
         Ok(None) => Ok(None),
@@ -982,7 +1000,7 @@ fn write_vault_key(app: &tauri::AppHandle, key: &str, value: &str) -> Result<(),
 
     let vault_key = get_vault_key(app)?;
     let stronghold =
-        tauri_plugin_stronghold::stronghold::Stronghold::new(&snapshot_path, vault_key)
+        tauri_plugin_stronghold::stronghold::Stronghold::new(&snapshot_path, vault_key.to_vec())
             .map_err(|e| format!("Failed to load/create Stronghold: {:?}", e))?;
 
     let client_name = "liva_client";
@@ -1019,7 +1037,7 @@ fn delete_vault_key(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
 
     let vault_key = get_vault_key(app)?;
     let stronghold =
-        tauri_plugin_stronghold::stronghold::Stronghold::new(&snapshot_path, vault_key)
+        tauri_plugin_stronghold::stronghold::Stronghold::new(&snapshot_path, vault_key.to_vec())
             .map_err(|e| format!("Failed to load Stronghold: {:?}", e))?;
     let client = match stronghold.get_client("liva_client") {
         Ok(client) => client,
@@ -2217,8 +2235,8 @@ mod h2_migration_tests {
 
         // 1. Dựng vault LEGACY (khoá hardcode cũ) có 2 API key.
         {
-            let old =
-                Stronghold::new(&snapshot, legacy_vault_key().unwrap()).expect("tạo vault legacy");
+            let old = Stronghold::new(&snapshot, legacy_vault_key().unwrap().to_vec())
+                .expect("tạo vault legacy");
             let c = old.create_client("liva_client").expect("create client");
             c.store()
                 .insert(b"OPENAI_KEY".to_vec(), b"sk-abc123".to_vec(), None)
@@ -2234,11 +2252,11 @@ mod h2_migration_tests {
             derive_vault_key(b"khoa-moi-per-machine-1234567890", b"salt-moi-16bytes").unwrap();
 
         // 3. Migrate.
-        migrate_legacy_vault(&snapshot, &new_key).expect("migrate phải thành công");
+        migrate_legacy_vault(&snapshot, new_key.as_slice()).expect("migrate phải thành công");
 
         // 4. Mở bằng khoá MỚI → 2 API key còn nguyên.
         {
-            let sh = Stronghold::new(&snapshot, new_key.clone()).expect("mở bằng khoá mới");
+            let sh = Stronghold::new(&snapshot, new_key.to_vec()).expect("mở bằng khoá mới");
             let c = sh.load_client("liva_client").expect("load client mới");
             assert_eq!(
                 c.store().get(b"OPENAI_KEY").unwrap(),
@@ -2258,7 +2276,7 @@ mod h2_migration_tests {
         );
         // Khoá legacy phải hết mở được: Stronghold từ chối khoá sai ngay ở new()
         // (BadFileKey) hoặc muộn nhất ở load_client — bắt cả hai.
-        let legacy_fails = match Stronghold::new(&snapshot, legacy_vault_key().unwrap()) {
+        let legacy_fails = match Stronghold::new(&snapshot, legacy_vault_key().unwrap().to_vec()) {
             Err(_) => true,
             Ok(sh) => sh.load_client("liva_client").is_err(),
         };
@@ -2276,17 +2294,34 @@ mod h2_migration_tests {
         let dir = tmp_dir();
         let snapshot = dir.join("liva_vault.app");
         {
-            let old = Stronghold::new(&snapshot, legacy_vault_key().unwrap()).unwrap();
+            let old = Stronghold::new(&snapshot, legacy_vault_key().unwrap().to_vec()).unwrap();
             old.create_client("liva_client").unwrap();
             old.save().unwrap();
         }
         let new_key =
             derive_vault_key(b"khoa-moi-1234567890123456789012", b"salt16byteslong!").unwrap();
         assert!(
-            migrate_legacy_vault(&snapshot, &new_key).is_err(),
+            migrate_legacy_vault(&snapshot, new_key.as_slice()).is_err(),
             "vault rỗng phải bị coi là nghi ngờ, không migrate"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn km5_vault_key_boc_zeroizing_va_xoa_sach_ram() {
+        use liva_native_core::keystore::{Zeroize, Zeroizing};
+
+        let mut derived: Zeroizing<Vec<u8>> =
+            derive_vault_key(b"km5-vault-password-32-bytes-test", b"km5-salt-16bytes")
+                .expect("derive_vault_key");
+        assert_eq!(derived.len(), 32);
+        assert_ne!(derived.as_slice(), &[0u8; 32]);
+
+        derived.zeroize();
+        assert!(
+            derived.is_empty(),
+            "khoá Stronghold sau zeroize phải rỗng hoàn toàn"
+        );
     }
 
     #[test]

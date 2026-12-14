@@ -54,6 +54,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::{info, warn};
+use zeroize::Zeroizing;
 
 /// Tên biến môi trường chứa Bearer token cho bề mặt OpenAI HTTP.
 pub const OPENAI_TOKEN_ENV: &str = "LIVA_OPENAI_TOKEN";
@@ -80,14 +81,15 @@ const DEFAULT_MODEL_ID: &str = "liva-local";
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Kiểm tra tính hợp lệ của `LIVA_OPENAI_TOKEN` (tách thuần để test không đụng env).
-fn validate_token(raw: Option<&str>) -> Result<String, &'static str> {
+/// Trả về `Zeroizing<String>` để bearer token tự xoá sạch khỏi RAM khi drop (KM5 / R8-23).
+fn validate_token(raw: Option<&str>) -> Result<Zeroizing<String>, &'static str> {
     let Some(token) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err("thiếu biến môi trường LIVA_OPENAI_TOKEN (cần tối thiểu 32 ký tự)");
     };
     if token.chars().count() < MIN_TOKEN_LEN {
         return Err("LIVA_OPENAI_TOKEN ngắn hơn 32 ký tự");
     }
-    Ok(token.to_string())
+    Ok(Zeroizing::new(token.to_string()))
 }
 
 fn configured_addr_from(
@@ -121,8 +123,12 @@ fn configured_addr_from(
 pub fn configured_addr() -> Option<SocketAddr> {
     let port = std::env::var("LIVA_OPENAI_PORT").ok();
     let host = std::env::var("LIVA_SERVER_HOST").ok();
-    let token = std::env::var(OPENAI_TOKEN_ENV).ok();
-    configured_addr_from(port.as_deref(), host.as_deref(), token.as_deref())
+    let token = std::env::var(OPENAI_TOKEN_ENV).ok().map(Zeroizing::new);
+    configured_addr_from(
+        port.as_deref(),
+        host.as_deref(),
+        token.as_deref().map(String::as_str),
+    )
 }
 
 /// So sánh hai chuỗi byte theo thời gian hằng bằng cách băm SHA-256 trước khi
@@ -214,8 +220,8 @@ fn has_json_content_type(headers: &hyper::HeaderMap) -> bool {
 
 /// Chạy máy chủ tới khi tiến trình dừng (chỉ khởi động khi `LIVA_OPENAI_TOKEN` hợp lệ).
 pub async fn serve(state: Arc<AppState>, addr: SocketAddr) -> Result<(), String> {
-    let raw_token = std::env::var(OPENAI_TOKEN_ENV).ok();
-    let token = match validate_token(raw_token.as_deref()) {
+    let raw_token = std::env::var(OPENAI_TOKEN_ENV).ok().map(Zeroizing::new);
+    let token = match validate_token(raw_token.as_deref().map(String::as_str)) {
         Ok(token) => Arc::new(token),
         Err(reason) => {
             warn!("Không khởi động OpenAI API: {reason}");
@@ -228,7 +234,7 @@ pub async fn serve(state: Arc<AppState>, addr: SocketAddr) -> Result<(), String>
 async fn serve_with_token(
     state: Arc<AppState>,
     addr: SocketAddr,
-    expected_token: Arc<String>,
+    expected_token: Arc<Zeroizing<String>>,
 ) -> Result<(), String> {
     let enforce_loopback_host = addr.ip().is_loopback();
     let make_service = make_service_fn(move |_conn| {
@@ -240,7 +246,13 @@ async fn serve_with_token(
                 let expected_token = Arc::clone(&expected_token);
                 async move {
                     Ok::<_, Infallible>(
-                        route_with_policy(state, req, &expected_token, enforce_loopback_host).await,
+                        route_with_policy(
+                            state,
+                            req,
+                            expected_token.as_str(),
+                            enforce_loopback_host,
+                        )
+                        .await,
                     )
                 }
             }))
@@ -1641,6 +1653,25 @@ mod tests {
         assert!(
             !crate::llm::engine::is_ticket_cancelled(other_ticket),
             "hết hạn ở OpenAI API không được huỷ vé của lượt sinh khác"
+        );
+    }
+
+    #[test]
+    fn km5_validate_token_tra_zeroizing_va_xoa_sach_ram() {
+        use zeroize::{Zeroize, ZeroizeOnDrop};
+
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<Zeroizing<String>>();
+
+        let mut token: Zeroizing<String> =
+            validate_token(Some("  0123456789abcdef0123456789abcdef  "))
+                .expect("token >= 32 ký tự phải hợp lệ");
+        assert_eq!(token.as_str(), "0123456789abcdef0123456789abcdef");
+
+        token.zeroize();
+        assert!(
+            token.is_empty(),
+            "bearer token sau zeroize phải rỗng hoàn toàn"
         );
     }
 }
