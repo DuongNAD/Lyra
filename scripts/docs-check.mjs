@@ -22,11 +22,140 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { scanTrackedFilesForConflictMarkers } from './lib/conflict-markers.mjs'
 
+export const REQUIRED = ['title', 'updated', 'commit', 'status']
+export const VALID_STATUS = new Set(['living', 'frozen', 'index'])
+
+/** Kiểm tra file văn bản có bắt đầu bằng UTF-8 BOM (`\uFEFF`) hay không. */
+export function hasUtf8Bom(text) {
+  return typeof text === 'string' && text.startsWith('\uFEFF')
+}
+
+/** Bộ phân tích YAML tối giản: chỉ đủ cho lược đồ phẳng + danh sách "- item". */
+export function parseFrontMatter(text) {
+  if (typeof text !== 'string' || !text.startsWith('---')) return null
+  const end = text.indexOf('\n---', 3)
+  if (end < 0) return null
+  const body = text.slice(text.indexOf('\n') + 1, end)
+  const out = {}
+  let key = null
+  for (const raw of body.split('\n')) {
+    const line = raw.replace(/\r$/, '')
+    if (!line.trim() || line.trim().startsWith('#')) continue
+    const item = line.match(/^\s+-\s+(.*)$/)
+    if (item && key) { out[key].push(item[1].trim().replace(/^["']|["']$/g, '')); continue }
+    // Cho phép `-` trong tên khoá để đọc được `stale-ok:`. Không khoá hiện có
+    // nào chứa `-`, nên nới ở đây không đổi hành vi với tài liệu cũ.
+    const kv = line.match(/^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$/)
+    if (!kv) continue
+    key = kv[1]
+    const v = kv[2].trim()
+    if (v === '') out[key] = []
+    else if (v === '[]') out[key] = []
+    else out[key] = v.replace(/^["']|["']$/g, '')
+  }
+  return { data: out, endIndex: end }
+}
+
+/** Kiểm lược đồ front-matter và UTF-8 BOM ở đầu tài liệu markdown. */
+export function validateFrontMatter(fm, rawText = '') {
+  const issues = []
+  if (hasUtf8Bom(rawText)) {
+    issues.push('file có UTF-8 BOM (\\uFEFF) ở đầu — hãy lưu lại UTF-8 không BOM')
+    return issues
+  }
+  if (!fm) {
+    issues.push('thiếu front-matter YAML ở đầu file')
+    return issues
+  }
+  for (const k of REQUIRED) {
+    if (!(k in fm)) issues.push(`front-matter thiếu trường \`${k}\``)
+  }
+  if (fm.status && !VALID_STATUS.has(fm.status)) {
+    issues.push(`status="${fm.status}" không hợp lệ (phải là living | frozen | index)`)
+  }
+  return issues
+}
+
+/**
+ * Gỡ khối ``` và inline `code` trước khi quét liên kết. Không làm việc này thì
+ * regex trong tài liệu (ví dụ `\b0[35789](?:[\s.\-]?[0-9]){8,9}\b`) và template
+ * đường dẫn trong ví dụ (`{03-ten-truoc}.md`) sẽ bị nhận nhầm là liên kết hỏng.
+ * Thay bằng khoảng trắng cùng độ dài để giữ nguyên số dòng khi báo lỗi.
+ */
+export const stripCode = (text, keepInline = false) => {
+  const out = []
+  let fence = null // dấu fence đang mở: ``` hoặc ~~~ (giữ nguyên độ dài để khớp fence đóng)
+  for (const line of text.split('\n')) {
+    const m = line.match(/^(\s*)(`{3,}|~{3,})(.*)$/)
+    if (fence) {
+      out.push(' '.repeat(line.length))
+      if (m && m[2][0] === fence[0] && m[2].length >= fence.length && !m[3].trim()) fence = null
+      continue
+    }
+    if (m) { fence = m[2]; out.push(' '.repeat(line.length)); continue }
+    // `keepInline`: GIỮ lại inline `code`. Bắt buộc cho bộ dò đường dẫn tuyệt đối —
+    // quy ước của bộ tài liệu là bọc mọi đường dẫn trong backtick, nên xoá inline
+    // code sẽ làm bộ dò mù đúng thứ nó cần thấy. Chính con trỏ chết trong
+    // `AGENTS.md` (bug sinh ra luật này) nằm trong backtick.
+    out.push(keepInline ? line : line.replace(/`[^`]*`/g, (s) => ' '.repeat(s.length)))
+  }
+  return out.join('\n')
+}
+
+/**
+ * Sinh slug đúng cách GitHub sinh neo tiêu đề.
+ *
+ * **Bẫy đã cắn khi viết bộ dò tay:** dùng `\s+` để gom khoảng trắng sẽ báo
+ * 26/26 liên kết hỏng trong khi thực tế chỉ 2. Em dash `—` bị **xoá**, nhưng hai
+ * khoảng trắng quanh nó **ở lại** và thành `--`. Phải thay TỪNG khoảng trắng
+ * bằng một `-`, không gộp. Cùng họ bẫy với `.` trong `` `Input.dispatchKeyEvent` ``:
+ * dấu chấm bị xoá hẳn (→ `inputdispatchkeyevent`), không đổi thành `-` như
+ * GitLab — đoán sai một ký tự là hỏng cả liên kết.
+ *
+ * **Bẫy thứ hai, do chính cổng này bắt được ở lần chạy đầu.** `trim()` phải chạy
+ * TRƯỚC bước xoá ký tự, đúng thứ tự của `github-slugger`. Bản đầu trim sau, nên
+ * `## 🔮 Future Roadmap` ra `future-roadmap` trong khi GitHub ra `-future-roadmap`
+ * (emoji bị xoá, **khoảng trắng sau nó ở lại**) — và cổng báo 2 liên kết ĐÚNG
+ * trong `README.md` là hỏng. Một cổng mới báo dương tính giả ngay ngày đầu là
+ * cách nhanh nhất để nó bị vô hiệu hoá, nên thứ tự hai dòng này là phần đắt
+ * nhất của cả khối.
+ */
+export const slugify = (raw) => raw
+  // `[text](url)` trong tiêu đề: GitHub slug theo TEXT hiển thị, không theo url.
+  .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  .toLowerCase()
+  .trim()
+  // Giữ chữ (mọi bảng mã — tài liệu này là tiếng Việt), số, `_`, `-`, khoảng
+  // trắng. Xoá phần còn lại: dấu câu, `**`, `~~`, backtick, emoji.
+  .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+  .replace(/\s/g, '-')
+
+/** Trích toàn bộ tập neo tiêu đề (gồm hậu tố trùng `-1`, `-2`…) và thẻ `<a id|name>` từ văn bản markdown. */
+export function extractAnchorsFromText(rawText) {
+  const text = rawText.replace(/\r\n/g, '\n')
+  const set = new Set()
+  const seen = new Map()
+  // `keepInline = true`: GIỮ inline `code`. Tiêu đề như "U21 — Sổ đo mỗi lượt
+  // — `turn_telemetry`" mà bị xoá inline code sẽ sinh slug thiếu hẳn phần đuôi.
+  for (const m of stripCode(text, true).matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*$/gm)) {
+    const base = slugify(m[1])
+    if (!base) continue
+    const n = seen.get(base) ?? 0
+    seen.set(base, n + 1)
+    set.add(n === 0 ? base : `${base}-${n}`)
+  }
+  // Neo HTML đặt tay (`<a id="x">`) cũng là neo hợp lệ trên GitHub.
+  for (const m of text.matchAll(/<a\s[^>]*\b(?:id|name)=["']([^"']+)["']/gi)) set.add(m[1])
+  return set
+}
+
+function runDocsCheck(argv = process.argv.slice(2)) {
 const REPO = path.resolve(path.join(import.meta.dirname, '..'))
 const DOCS = path.join(REPO, 'docs')
-const ARGS = new Set(process.argv.slice(2))
+const ARGS = new Set(argv)
 const QUIET = ARGS.has('--quiet')
 
 // `--strict-stale=docs/03-danh-gia[,docs/khac]` — với các thư mục này, LỖI THỜI
@@ -83,32 +212,6 @@ if (!fs.existsSync(DOCS)) { console.error('Không tìm thấy thư mục docs/')
 walk(DOCS)
 
 // ------------------------------------------------- phân tích front-matter
-/** Bộ phân tích YAML tối giản: chỉ đủ cho lược đồ phẳng + danh sách "- item". */
-function parseFrontMatter(text) {
-  if (!text.startsWith('---')) return null
-  const end = text.indexOf('\n---', 3)
-  if (end < 0) return null
-  const body = text.slice(text.indexOf('\n') + 1, end)
-  const out = {}
-  let key = null
-  for (const raw of body.split('\n')) {
-    const line = raw.replace(/\r$/, '')
-    if (!line.trim() || line.trim().startsWith('#')) continue
-    const item = line.match(/^\s+-\s+(.*)$/)
-    if (item && key) { out[key].push(item[1].trim().replace(/^["']|["']$/g, '')); continue }
-    // Cho phép `-` trong tên khoá để đọc được `stale-ok:`. Không khoá hiện có
-    // nào chứa `-`, nên nới ở đây không đổi hành vi với tài liệu cũ.
-    const kv = line.match(/^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$/)
-    if (!kv) continue
-    key = kv[1]
-    const v = kv[2].trim()
-    if (v === '' ) out[key] = []
-    else if (v === '[]') out[key] = []
-    else out[key] = v.replace(/^["']|["']$/g, '')
-  }
-  return { data: out, endIndex: end }
-}
-
 const docs = new Map() // relPath -> {fm, text}
 for (const f of docFiles) {
   // Chuẩn hoá CRLF -> LF. Trên Windows, git checkout với core.autocrlf=true trả
@@ -120,30 +223,23 @@ for (const f of docFiles) {
 }
 
 // Ba file markdown ở GỐC repo. Chúng không có front-matter (và không cần), nên
-// nằm ngoài `docs` Map — nhưng vẫn phải được kiểm liên kết.
-//
-// Vì sao thêm (26/07/2026, U6): đây là ba file được đọc NHIỀU NHẤT — mọi phiên
-// agent đọc `AGENTS.md` + `CLAUDE.md`, mọi người mới đọc `README.md` — mà lại là
-// ba file DUY NHẤT nằm ngoài mọi cổng kiểm liên kết. Hệ quả đo được: con trỏ
-// `AGENTS.md` → `LIVA_NATIVE_MIGRATION_PLAN.md` chết từ 21/07/2026 (file được
-// chuyển vào `docs/99-luu-tru/`) và sống sót 5 ngày, tốn thời gian của mọi phiên
-// đi tìm nó.
+// nằm ngoài `docs` Map — nhưng vẫn phải được kiểm liên kết và UTF-8 BOM.
 const ROOT_DOCS = ['AGENTS.md', 'CLAUDE.md', 'README.md']
 const rootDocs = new Map()
 for (const f of ROOT_DOCS) {
   const abs = path.join(REPO, f)
-  if (fs.existsSync(abs)) rootDocs.set(f, { text: fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n'), abs })
+  if (fs.existsSync(abs)) {
+    const text = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n')
+    rootDocs.set(f, { text, abs })
+    if (hasUtf8Bom(text)) err(f, 'file có UTF-8 BOM (\\uFEFF) ở đầu — hãy lưu lại UTF-8 không BOM')
+  }
 }
-
-const REQUIRED = ['title', 'updated', 'commit', 'status']
-const VALID_STATUS = new Set(['living', 'frozen', 'index'])
 
 // ------------------------------------------------------------ 1. lược đồ
 for (const [p, d] of docs) {
-  if (!d.fm) { err(p, 'thiếu front-matter YAML ở đầu file'); continue }
-  for (const k of REQUIRED) if (!(k in d.fm)) err(p, `front-matter thiếu trường \`${k}\``)
-  if (d.fm.status && !VALID_STATUS.has(d.fm.status))
-    err(p, `status="${d.fm.status}" không hợp lệ (phải là living | frozen | index)`)
+  for (const issue of validateFrontMatter(d.fm, d.text)) {
+    err(p, issue)
+  }
 }
 
 // ------------------------------------------------ 2. covers có thật + lỗi thời
@@ -246,93 +342,14 @@ for (const [p, d] of docs) {
 }
 
 // ------------------------------------------------------------- 3. liên kết
-/**
- * Gỡ khối ``` và inline `code` trước khi quét liên kết. Không làm việc này thì
- * regex trong tài liệu (ví dụ `\b0[35789](?:[\s.\-]?[0-9]){8,9}\b`) và template
- * đường dẫn trong ví dụ (`{03-ten-truoc}.md`) sẽ bị nhận nhầm là liên kết hỏng.
- * Thay bằng khoảng trắng cùng độ dài để giữ nguyên số dòng khi báo lỗi.
- */
-const stripCode = (text, keepInline = false) => {
-  const out = []
-  let fence = null // dấu fence đang mở: ``` hoặc ~~~ (giữ nguyên độ dài để khớp fence đóng)
-  for (const line of text.split('\n')) {
-    const m = line.match(/^(\s*)(`{3,}|~{3,})(.*)$/)
-    if (fence) {
-      out.push(' '.repeat(line.length))
-      if (m && m[2][0] === fence[0] && m[2].length >= fence.length && !m[3].trim()) fence = null
-      continue
-    }
-    if (m) { fence = m[2]; out.push(' '.repeat(line.length)); continue }
-    // `keepInline`: GIỮ lại inline `code`. Bắt buộc cho bộ dò đường dẫn tuyệt đối —
-    // quy ước của bộ tài liệu là bọc mọi đường dẫn trong backtick, nên xoá inline
-    // code sẽ làm bộ dò mù đúng thứ nó cần thấy. Chính con trỏ chết trong
-    // `AGENTS.md` (bug sinh ra luật này) nằm trong backtick.
-    out.push(keepInline ? line : line.replace(/`[^`]*`/g, (s) => ' '.repeat(s.length)))
-  }
-  return out.join('\n')
-}
-
 // --------------------------------------------------- 3a. neo `#anchor` có thật
-//
-// Vì sao cần (đo 01/08/2026): bản trước của vòng lặp §3 làm đúng một dòng
-// `t = t.split('#')[0]` — tức nó kiểm FILE rồi **vứt neo đi**. Quét tay hôm đó
-// tìm ra **4 neo hỏng / 5 chỗ dùng** trên 76 liên kết, và `docs-citations.mjs`
-// cũng không thấy vì nó chỉ kiểm trích dẫn MÃ NGUỒN. Tức là mục lục nội bộ của
-// bộ tài liệu chưa từng được kiểm bởi bất cứ cổng nào.
-//
-// Cả 4 đều cùng một chế độ hỏng: **đổi tiêu đề mà quên liên kết trỏ tới** — nối
-// thêm đuôi ("(đo lại đủ, thay bảng 26/07)"), gạch ngang tiêu đề khi đánh dấu
-// XONG, hoặc đổi hẳn chữ. Không lần nào người sửa biết mình vừa làm hỏng gì.
-/**
- * Sinh slug đúng cách GitHub sinh neo tiêu đề.
- *
- * **Bẫy đã cắn khi viết bộ dò tay:** dùng `\s+` để gom khoảng trắng sẽ báo
- * 26/26 liên kết hỏng trong khi thực tế chỉ 2. Em dash `—` bị **xoá**, nhưng hai
- * khoảng trắng quanh nó **ở lại** và thành `--`. Phải thay TỪNG khoảng trắng
- * bằng một `-`, không gộp. Cùng họ bẫy với `.` trong `` `Input.dispatchKeyEvent` ``:
- * dấu chấm bị xoá hẳn (→ `inputdispatchkeyevent`), không đổi thành `-` như
- * GitLab — đoán sai một ký tự là hỏng cả liên kết.
- *
- * **Bẫy thứ hai, do chính cổng này bắt được ở lần chạy đầu.** `trim()` phải chạy
- * TRƯỚC bước xoá ký tự, đúng thứ tự của `github-slugger`. Bản đầu trim sau, nên
- * `## 🔮 Future Roadmap` ra `future-roadmap` trong khi GitHub ra `-future-roadmap`
- * (emoji bị xoá, **khoảng trắng sau nó ở lại**) — và cổng báo 2 liên kết ĐÚNG
- * trong `README.md` là hỏng. Một cổng mới báo dương tính giả ngay ngày đầu là
- * cách nhanh nhất để nó bị vô hiệu hoá, nên thứ tự hai dòng này là phần đắt
- * nhất của cả khối.
- */
-const slugify = (raw) => raw
-  // `[text](url)` trong tiêu đề: GitHub slug theo TEXT hiển thị, không theo url.
-  .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-  .toLowerCase()
-  .trim()
-  // Giữ chữ (mọi bảng mã — tài liệu này là tiếng Việt), số, `_`, `-`, khoảng
-  // trắng. Xoá phần còn lại: dấu câu, `**`, `~~`, backtick, emoji.
-  .replace(/[^\p{L}\p{N}\s_-]/gu, '')
-  .replace(/\s/g, '-')
-
 /** Tập neo của một file .md; `null` nếu không đọc được. Có cache vì nhiều file cùng trỏ tới một đích. */
 const anchorCache = new Map()
 const anchorsOf = (abs) => {
   if (anchorCache.has(abs)) return anchorCache.get(abs)
   let set = null
   try {
-    const text = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n')
-    set = new Set()
-    // Trùng slug thì GitHub thêm hậu tố `-1`, `-2`… theo thứ tự xuất hiện.
-    // Thiếu bước này thì mọi liên kết tới tiêu đề trùng tên đều báo hỏng oan.
-    const seen = new Map()
-    // `keepInline = true`: GIỮ inline `code`. Tiêu đề như "U21 — Sổ đo mỗi lượt
-    // — `turn_telemetry`" mà bị xoá inline code sẽ sinh slug thiếu hẳn phần đuôi.
-    for (const m of stripCode(text, true).matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*#*$/gm)) {
-      const base = slugify(m[1])
-      if (!base) continue
-      const n = seen.get(base) ?? 0
-      seen.set(base, n + 1)
-      set.add(n === 0 ? base : `${base}-${n}`)
-    }
-    // Neo HTML đặt tay (`<a id="x">`) cũng là neo hợp lệ trên GitHub.
-    for (const m of text.matchAll(/<a\s[^>]*\b(?:id|name)=["']([^"']+)["']/gi)) set.add(m[1])
+    set = extractAnchorsFromText(fs.readFileSync(abs, 'utf8'))
   } catch { set = null }
   anchorCache.set(abs, set)
   return set
@@ -571,3 +588,28 @@ if (errors.length) {
 say('')
 say(staleReport.length ? '⚠️  Không có lỗi, nhưng có tài liệu cần rà lại (xem trên).' : '✅ Tài liệu sạch.')
 process.exit(0)
+}
+
+function normalizeModulePath(filePath) {
+  const resolved = path.resolve(filePath)
+  let canonical = resolved
+  try {
+    canonical = fs.realpathSync(resolved)
+  } catch {
+    canonical = resolved
+  }
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+/**
+ * Kiểm tra mô-đun có đang được chạy trực tiếp bằng CLI không — giải quyết symlink/junction
+ * qua `fs.realpathSync` (vd. `/tmp` → `/private/tmp` trên macOS) và không phân biệt hoa/thường trên Windows.
+ */
+export function isExecutedAsMain(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false
+  return normalizeModulePath(argv1) === normalizeModulePath(fileURLToPath(moduleUrl))
+}
+
+if (isExecutedAsMain()) {
+  runDocsCheck()
+}
