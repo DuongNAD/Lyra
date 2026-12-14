@@ -38,7 +38,12 @@ pub use liva_core_types::{CommandPrincipal, SecurityError};
 // Legacy Command Authorization Allow-Lists (Fail-Closed IPC Whitelist)
 // -----------------------------------------------------------------------------
 
-const SETUP_COMMANDS: &[&str] = &["setup:status", "setup:paths", "setup:fetch"];
+const SETUP_COMMANDS: &[&str] = &[
+    "setup:status",
+    "setup:paths",
+    "setup:fetch",
+    "setup:set_models_dir",
+];
 
 const WIDGET_COMMANDS: &[&str] = &[
     "ping",
@@ -567,6 +572,35 @@ mod tests {
                     "{denied:?} phải bị từ chối với {cmd} (ranh giới Dashboard K148)"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn km1_setup_set_models_dir_chi_mo_cho_setup_va_local_cli() {
+        let cmd = "setup:set_models_dir";
+        assert!(
+            is_known_command(cmd),
+            "{cmd} phải nằm trong is_known_command"
+        );
+        for allowed in [
+            CommandPrincipal::TauriSetup,
+            CommandPrincipal::LocalCli,
+            CommandPrincipal::Test,
+        ] {
+            assert!(
+                authorize_command(allowed, cmd).is_ok(),
+                "{allowed:?} phải được phép gọi {cmd}"
+            );
+        }
+        for denied in [
+            CommandPrincipal::TauriWidget,
+            CommandPrincipal::TauriDashboard,
+            CommandPrincipal::Telegram,
+        ] {
+            assert!(
+                authorize_command(denied, cmd).is_err(),
+                "{denied:?} phải bị từ chối với {cmd} (fail-closed KM1)"
+            );
         }
     }
 }
