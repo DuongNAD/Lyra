@@ -187,7 +187,7 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
       clearInspection: () => void;
       startAudioLipSync: (analyser: AnalyserNode) => void;
       stopAudioLipSync: () => void;
-      setExpression: (emotion: string) => void;
+      setExpression: (emotion: string, intensity?: number, holdMs?: number) => void;
     };
 
     expect(vm.captureFrameForAI()).toBe("data:image/jpeg;base64,ABC");
@@ -197,6 +197,8 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
     expect(bridgeMocks.startAudioDrivenLipSync).toHaveBeenCalledTimes(1);
     expect(bridgeMocks.stopAudioDrivenLipSync).toHaveBeenCalledTimes(1);
     expect(bridgeMocks.setExpression).toHaveBeenCalledWith("happy");
+    vm.setExpression("happy", 0.9, 5000);
+    expect(bridgeMocks.setExpression).toHaveBeenLastCalledWith("happy", 0.9, 5000);
 
     const exposed = (wrapper.vm.$ as unknown as { exposed: typeof vm }).exposed;
 

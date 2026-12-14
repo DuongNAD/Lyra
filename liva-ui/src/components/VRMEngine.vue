@@ -230,8 +230,12 @@ function stopMouseLookAt() {
  * ramps it in, holds it ~4 s, then fades it out on its own (EmotionLayer).
  * Unknown names are ignored.
  */
-function setExpression(emotion: string) {
-  showExpression(emotion);
+function setExpression(emotion: string, intensity?: number, holdMs?: number) {
+  if (intensity === undefined && holdMs === undefined) {
+    showExpression(emotion);
+  } else {
+    showExpression(emotion, intensity, holdMs);
+  }
 }
 
 // ═══════════════════════════════════════════════════════
