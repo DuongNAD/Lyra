@@ -83,10 +83,11 @@ const FROZEN = (() => {
   )
 })()
 
-const DUOI = '(?:rs|ts|tsx|vue|toml|json|yml|yaml|cjs|mjs|ps1|md)'
+const DUOI = '(?:rs|ts|tsx|vue|toml|json|yml|yaml|cjs|mjs|ps1|py|md)'
 // Dấu `.` được phép ở đầu để bắt `.github/workflows/test.yml:78`.
 const DUONG_DAN = `[.A-Za-z0-9_][A-Za-z0-9_/.\\\\-]*\\.${DUOI}`
-const CITATION = new RegExp(`(${DUONG_DAN})(?::(\\d+)(?:-(\\d+))?|#([A-Za-z_$][\\w$]*(?:::[A-Za-z_$][\\w$]*)?))`, 'g')
+// Hỗ trợ cả `Kiểu::tên` (Rust/Python) lẫn `Class.method` (Python); không nuốt dấu `.` kết câu vì yêu cầu ký tự định danh sau dấu chấm.
+const CITATION = new RegExp(`(${DUONG_DAN})(?::(\\d+)(?:-(\\d+))?|#([A-Za-z_$][\\w$]*(?:(?:::|\\.)[A-Za-z_$][\\w$]*)*))`, 'g')
 
 // Đường dẫn cố ý trỏ ra ngoài repo (mã crate bên thứ ba trong ~/.cargo, hoặc ví
 // dụ minh hoạ trong văn xuôi). Không phải lỗi tài liệu.
@@ -251,12 +252,13 @@ const ungVien = (raw) => {
 const timKyHieu = (rel, id) => {
   const f = docFile(rel)
   if (!f) return null
-  const khop = f.kyHieu.filter((k) => k.id === id)
+  const chuanHoa = rel.toLowerCase().endsWith('.py') ? id.replace(/\./g, '::') : id
+  const khop = f.kyHieu.filter((k) => k.id === chuanHoa)
   if (khop.length === 1) return khop[0]
   if (khop.length > 1) return { ...khop[0], trung: khop.length }
   // Tên trần: chấp nhận khi DUY NHẤT trong file (`#loaded_backends` thay vì
   // `#TtsManager::loaded_backends`) — tài liệu đọc dễ hơn, và trùng thì báo lỗi.
-  const theoTen = f.kyHieu.filter((k) => k.ten === id)
+  const theoTen = f.kyHieu.filter((k) => k.ten === chuanHoa)
   if (theoTen.length === 1) return theoTen[0]
   if (theoTen.length > 1) return { ...theoTen[0], trung: theoTen.length }
   return null

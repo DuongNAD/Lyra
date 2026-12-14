@@ -17,9 +17,11 @@ pub mod trust_cache;
 
 /// Dựng danh sách tin cho prompt của đường thoại từ `messages` của trạng thái
 /// (đã cắt cửa sổ). Dùng chung cho node `chat_completion` và prefill trước từ
-/// bản STT tạm (N25) để hai bên ra CÙNG tiền tố token. Không có tin `system`
-/// (checkpoint cũ) thì chèn persona. Chưa gồm ký ức RAG: ký ức nằm sau câu
-/// người dùng (thiết kế A) nên không đổi tiền tố.
+/// bản STT tạm (N25) để hai bên ra CÙNG tiền tố token. Mọi checkpoint cũ thiếu
+/// tin `system` hoặc mang `PERSONA_LIVA` bản cũ đều được chuẩn hoá về
+/// `persona::PERSONA_LIVA` hiện hành ở vị trí `0` (N2-T3) để không làm trượt
+/// KV-cache đã warm-up. Chưa gồm ký ức RAG: ký ức nằm sau câu người dùng
+/// (thiết kế A) nên không đổi tiền tố.
 pub fn chat_messages_from_state(messages: &[serde_json::Value]) -> Vec<ChatMessage> {
     let mut chat_messages: Vec<ChatMessage> = messages
         .iter()
@@ -36,14 +38,31 @@ pub fn chat_messages_from_state(messages: &[serde_json::Value]) -> Vec<ChatMessa
                 .to_string(),
         })
         .collect();
-    if !chat_messages.iter().any(|m| m.role == "system") {
-        chat_messages.insert(
-            0,
-            ChatMessage {
-                role: "system".to_string(),
-                content: persona::PERSONA_LIVA.to_string(),
-            },
-        );
+    match chat_messages.iter().position(|m| m.role == "system") {
+        Some(0) => {
+            if chat_messages[0].content != persona::PERSONA_LIVA {
+                chat_messages[0].content = persona::PERSONA_LIVA.to_string();
+            }
+        }
+        Some(idx) => {
+            chat_messages.remove(idx);
+            chat_messages.insert(
+                0,
+                ChatMessage {
+                    role: "system".to_string(),
+                    content: persona::PERSONA_LIVA.to_string(),
+                },
+            );
+        }
+        None => {
+            chat_messages.insert(
+                0,
+                ChatMessage {
+                    role: "system".to_string(),
+                    content: persona::PERSONA_LIVA.to_string(),
+                },
+            );
+        }
     }
     chat_messages
 }
@@ -86,3 +105,48 @@ pub use tool_insurance::{
     MAX_TOOL_CHAIN_DEPTH, ToolCallReceipt, ToolInsuranceEngine, canonical_json_hash,
     compute_hmac_sha256, verify_hmac_constant_time,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_messages_from_state_chuan_hoa_persona_cu_va_khop_tien_to_phien_moi() {
+        let stale = vec![
+            serde_json::json!({"role": "system", "content": "old persona before upgrade"}),
+            serde_json::json!({"role": "user", "content": "Xin chào"}),
+            serde_json::json!({"role": "assistant", "content": "Chào bạn!"}),
+        ];
+        let converted = chat_messages_from_state(&stale);
+        assert_eq!(converted.len(), 3);
+        assert_eq!(converted[0].role, "system");
+        assert_eq!(converted[0].content, persona::PERSONA_LIVA);
+        assert_eq!(converted[1].role, "user");
+        assert_eq!(converted[1].content, "Xin chào");
+        assert_eq!(converted[2].role, "assistant");
+        assert_eq!(converted[2].content, "Chào bạn!");
+
+        let fresh =
+            chat_messages_from_state(&[serde_json::json!({"role": "user", "content": "Xin chào"})]);
+        assert_eq!(
+            (&converted[0].role, &converted[0].content),
+            (&fresh[0].role, &fresh[0].content),
+            "tin system phải trùng khớp tuyệt đối để giữ KV warm-up prefix"
+        );
+    }
+
+    #[test]
+    fn chat_messages_from_state_chen_persona_khi_thieu_hoac_lech_vi_tri() {
+        let displaced = vec![
+            serde_json::json!({"role": "user", "content": "câu 1"}),
+            serde_json::json!({"role": "system", "content": "system sai vị trí"}),
+            serde_json::json!({"role": "assistant", "content": "đáp 1"}),
+        ];
+        let converted = chat_messages_from_state(&displaced);
+        assert_eq!(converted.len(), 3);
+        assert_eq!(converted[0].role, "system");
+        assert_eq!(converted[0].content, persona::PERSONA_LIVA);
+        assert_eq!(converted[1].content, "câu 1");
+        assert_eq!(converted[2].content, "đáp 1");
+    }
+}
