@@ -1550,6 +1550,24 @@ Toàn văn nguyên bản **Apache License, Version 2.0** (January 2004, https://
 
 ---
 
+## 4.1. Phông chữ nhúng cho màn hình Cốc (`liva-ui/src/cup/fonts/` — K236)
+
+Màn hình Cốc (`cup.html`) nhúng cục bộ phông tiếng Việt **Be Vietnam Pro** (tập con `vietnamese` + `latin`, nét `500` Medium và `700` Bold) dưới dạng tệp `.woff2` để hiển thị tiếng Việt đủ dấu ở cỡ chữ `51–64 px` hoàn toàn ngoại tuyến, không gọi CDN ngoài.
+
+- **Tác giả / bản quyền:** `Copyright 2021 The Be Vietnam Pro Project Authors (https://github.com/bettergui/BeVietnamPro)`
+- **Giấy phép:** **SIL Open Font License, Version 1.1 (`OFL-1.1`)** — toàn văn giấy phép được lưu trực tiếp trong kho mã tại [`liva-ui/src/cup/fonts/OFL-BeVietnamPro.txt`](./liva-ui/src/cup/fonts/OFL-BeVietnamPro.txt).
+- **Nguồn đóng gói WOFF2 đã xác minh:** `@fontsource/be-vietnam-pro@5.2.5` (từ tệp nguồn thượng nguồn `bettergui/BeVietnamPro`).
+
+| Tệp trong kho (`liva-ui/src/cup/fonts/`) | Kích thước | SHA-256 |
+|---|---:|---|
+| `be-vietnam-pro-vietnamese-500-normal.woff2` | `12 140 B` | `2ddb42e4f4368ac852f8b70f35ab0d07df9243f26112ced3e9baada0519adee3` |
+| `be-vietnam-pro-latin-500-normal.woff2` | `21 976 B` | `b40e4c8545842cf1f409821bba82666eb9f98589e206082e7a94c61608be2e93` |
+| `be-vietnam-pro-vietnamese-700-normal.woff2` | `12 428 B` | `390d020c9aa37584d7b389dde664d6d8e202013d0d5b13ba6d2297d6f1865f6b` |
+| `be-vietnam-pro-latin-700-normal.woff2` | `22 216 B` | `6ed20761ae0472f8f1ce186f64739c41787db04c881d5ba0530027dc4eddf4b6` |
+| `OFL-BeVietnamPro.txt` | `4 397 B` | `6b7f8f73609a25ea78c891e34cf37b06f8a676b7ea986e941e43b009110f2a85` |
+
+---
+
 ## 5. Đề xuất hoàn thiện trước Beta công khai (không tự cài công cụ trong K42)
 
 1. **Đóng các mục `chưa rõ` ở Mục 1 và Mục 2:** ưu tiên P4 (điều khoản phân phối 4 DLL VC++ từ runner GitHub Actions), nguyên văn EULA CUDA Toolkit 12.x Attachment A, điều khoản phân phối WebView2 offline installer, rủi ro thương mại của `en_US-lessac-medium.onnx`, sự khác biệt giấy phép Nemotron (`OpenMDW-1.1` vs `MIT`), và bản sao tệp `LICENSE` gốc của `sqlite-vec`, `ONNX Runtime`, `libsodium`.
