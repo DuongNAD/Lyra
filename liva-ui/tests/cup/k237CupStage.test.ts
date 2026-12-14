@@ -281,8 +281,8 @@ describe('K237 — Tích hợp CupApp.vue + CupStageBackdrop.vue qua 3 chế đ�
     expect(radius).toBeLessThanOrEqual(CUP_STAGE_DRIFT_MAX_PX);
     expect(frame.attributes('data-amoled-shift')).toBe('0,0');
 
-    // 2. Chế độ Vắng (`away`) qua PRESENCE
-    await wrapper.get('[data-testid="cup-presence-toggle"]').trigger('click');
+    // 2. Chế độ Vắng (`away`) qua PRESENCE (hồ sơ Pi ẩn nút cảm ứng theo K120/K236, kích qua hàm expose)
+    await (wrapper.vm as unknown as { togglePresenceCamera: () => Promise<void> }).togglePresenceCamera();
     await Promise.resolve();
     ft.faceData.value = { ...defaultFaceData(), isDetected: true, confidence: 0.92 };
     await nextTick();

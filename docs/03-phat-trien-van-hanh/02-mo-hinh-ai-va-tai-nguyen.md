@@ -1,7 +1,7 @@
 ---
 title: "Mô hình AI và tài nguyên"
-updated: 2026-12-13
-commit: 6bdc937b
+updated: 2026-12-14
+commit: fe1eb8f6
 status: living
 covers:
   - data/models-manifest.json
@@ -43,7 +43,7 @@ Khi config không ghi `routerModel`, lõi dùng cùng tên router ở trên (`li
 | `tts-vi` — Piper tiếng Việt | có | `models/piper/vi_VN-vais1000-medium.onnx` | 63 MB | `minimal` | Không nói tiếng Việt |
 | `tts-en` — Piper tiếng Anh | không | `models/piper/en_US-lessac-medium.onnx` | 63 MB | `full` | |
 | `tts-kokoro` — voice Kokoro `af_heart` (từ U7t2, `4873af3b`) | không | `models/af_heart.bin` | 0,52 MB (522 240 byte) | `full` | Kokoro không có voice embedding; Piper vẫn nói được |
-| `tts-premium` — VieNeu | không | 8 file trong `models/vieneu/` | 0,57 GB | `full` | Opt-in `LIVA_TTS_VIENEU`; thiếu thì dùng Piper |
+| `tts-premium` — VieNeu | không | 8 file trong `models/vieneu/` | 0,57 GB | `full` | Opt-in (`tts.vieneuEnabled: false` trong `data/liva-config.json:53` từ K131 `#289`, hoặc bật qua `LIVA_TTS_VIENEU`); thiếu thì dùng Piper |
 | `tts-voice-clone` — nhân bản giọng VieNeu (U17b, PR `#92` `9101c4bb`) | không | 4 file trong `models/vieneu/` (`moss_audio_tokenizer_encode.onnx`, `.data`, `speaker_encoder.onnx`, `denoiser.onnx`) | 0,12 GB (116 287 748 byte) | `full` | Không nhân bản giọng mới từ `.wav`; giọng sẵn có của VieNeu/Piper vẫn chạy |
 | `rag` — multilingual-e5-small (ONNX, 384 chiều) | có | `models/embedding/model.onnx`, `tokenizer.json` | 0,49 GB | `minimal` | Bộ nhớ dài hạn không ghi/tìm được, phần còn lại vẫn chạy |
 | `vad` — Silero VAD v6 | có | `models/silero_vad_v6.onnx` | 2,3 MB | `minimal` | Lùi về `silero_vad.onnx` trong thư mục Nemotron |
@@ -65,7 +65,7 @@ Dòng cụ thể trong manifest: Nemotron `data/models-manifest.json:216`, Piper
 - `--profile full`: mọi mục trong manifest **trừ** các mục đánh dấu `profile: "none"` (nhóm tuỳ chọn `chat-alt`, `vision-alt` như `Qwen3-VL-2B` và `Nemotron-SEA-LION-v5-E4B`), tổng 9,79 GB (9 791 944 001 byte, gồm 34 tệp tải tự động và 4 tệp classifier tự huấn luyện để `url: null`). Các file classifier tự huấn luyện (`wake_lyra_best_medium.onnx`, `wake_liva_en*.onnx`) chỉ dùng cục bộ, không phân phối công khai nên không tải tự động được.
 - Tuỳ chọn khác: `--only <nhóm,...>` (lọc trên toàn bộ manifest, nên dùng `npm run setup:models -- --only chat-alt` hoặc `node scripts/models.mjs fetch --only vision-alt` để tải tường minh các model `profile: "none"`), `--llm-dir <đường dẫn>` (khi `ai.localModelsDir` trỏ vào ổ không tồn tại), `--dry-run`, `--force` (`scripts/models.mjs:15-22`).
 - Nguồn tải là URL gốc trên HuggingFace và GitHub, phần lớn ghim theo commit; không có kho riêng của dự án.
-- Mỗi file tải về được băm SHA-256 trong lúc ghi và bị từ chối nếu lệch; mục có URL mà thiếu hash hợp lệ thì script dừng (fail closed) (`scripts/models.mjs#docManifest`, `scripts/models.mjs#taiMotFile`).
+- Mỗi file tải về được băm SHA-256 trong lúc ghi và bị từ chối nếu lệch; mục có URL mà thiếu hash hợp lệ thì script dừng (fail closed) (`scripts/models.mjs#docManifest`, `scripts/models.mjs#taiMotFile`). Toàn bộ `41/41` mục trong `data/models-manifest.json` đều khai báo trường `license` bắt buộc (`36/41` kèm `license_url`; `5` mục gắn `unknown` gồm 4 classifier wake cục bộ `url: null` và `wakeword_embedding.onnx`), được `scripts/license-policy.test.mjs` kiểm tự động (K122 `#286`). Ngoài ra `data/liva-config.json` trong repo đặt mặc định opt-in `system.geolocationEnabled = false` (`data/liva-config.json:42`) và `tts.vieneuEnabled = false` (`data/liva-config.json:53`, K131 `#289`).
 - Tải có resume và thử lại; chỉ tải file thiếu hoặc sai kích thước.
 
 ### 2.2. Từ bộ cài: cửa sổ setup

@@ -176,11 +176,27 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
     }
   });
 
+  // Xả hoạt ảnh chờ và khôi phục wander khi trình bày tool kết thúc (K172)
+  watch(toolPresentationActive, (val, previous) => {
+    if (val) {
+      engineRef.value?.setWander?.(false);
+    } else if (previous) {
+      if (pendingAvatarAnimationId !== null && !isThinking.value) {
+        const id = pendingAvatarAnimationId;
+        pendingAvatarAnimationId = null;
+        executeRegisteredAvatarAnimation(id);
+      }
+      restoreWanderWhenIdle();
+    }
+  });
+
   // Đi lang thang khi rảnh
   watch(engineRef, (engine) => {
     if (!engine) return;
     engine.setThinking?.(isThinking.value);
-    engine.setWander?.(wanderEnabled.value && !isThinking.value);
+    engine.setWander?.(
+      wanderEnabled.value && !isThinking.value && !toolPresentationActive.value && !avatarActionActive,
+    );
   });
 
   const cleanup = () => {
