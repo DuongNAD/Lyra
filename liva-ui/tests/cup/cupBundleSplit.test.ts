@@ -37,6 +37,17 @@ describe('K17 CUP-BUNDLE-SIZE — cup.html stays isolated from heavy unused main
     expect(src).toMatch(/import\(\s*['"]@mediapipe\/tasks-vision['"]\s*\)/);
   });
 
+  it('K251 keeps jsqr out of static main-thread imports and lazy-loads it inside qrScanWorker.ts', () => {
+    const cupApp = readUiFile('src/cup/CupApp.vue');
+    const scanner = readUiFile('src/cup/cupQrScanner.ts');
+    const qrParser = readUiFile('src/cup/cupPairQr.ts');
+    const worker = readUiFile('src/workers/qrScanWorker.ts');
+    for (const src of [cupApp, scanner, qrParser, worker]) {
+      expect(hasStaticValueImport(src, 'jsqr')).toBe(false);
+    }
+    expect(worker).toMatch(/import\(\s*['"]jsqr['"]\s*\)/);
+  });
+
   it('cup entry points never import Dashboard, Pixi/Live2D, or Tauri platform runtime', () => {
     const cupMain = readUiFile('src/cup/cup-main.ts');
     const cupApp = readUiFile('src/cup/CupApp.vue');
@@ -56,6 +67,7 @@ describe('K17 CUP-BUNDLE-SIZE — cup.html stays isolated from heavy unused main
     expect(html).not.toMatch(/vendor-three-/);
     expect(html).not.toMatch(/vendor-ai-/);
     expect(html).not.toMatch(/vendor-pixi-/);
+    expect(html).not.toMatch(/vendor-qr-/);
     expect(html).not.toMatch(/dashboard-/);
     expect(html).not.toMatch(/use3DModel-/);
     expect(html).toMatch(/cup-[A-Za-z0-9_-]+\.js/);
