@@ -150,6 +150,25 @@ import {
 import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
 import { resolveLyraClipForEmotion } from '../utils/avatarAnimationRegistry';
 import type { GestureName } from '../composables/useAvatarAnimation';
+import {
+  clampPairingArmTtlMs,
+  evaluatePairingCameraGate,
+  redactPairingSecrets,
+  type PairingCameraCloseReason,
+  type PairingCameraSource,
+  type ParsedPairingQr,
+} from './cupPairQr';
+import {
+  CupQrScannerController,
+  type CupQrScannerLike,
+  type CupQrScannerOptions,
+  type CupQrScannerSnapshot,
+} from './cupQrScanner';
+import {
+  shouldOpenPairFormOnKeyDown,
+  type ValidatedPairFormPayload,
+} from './cupPairForm';
+import CupPairFormOverlay from './CupPairFormOverlay.vue';
 
 const { t } = useI18n();
 
@@ -160,6 +179,8 @@ interface CupAvatarEngineApi {
   setThinking?: (active: boolean) => void;
   setListening?: (active: boolean) => void;
   setSpeaking?: (active: boolean) => void;
+  setSpeechText?: (text: string, durationMs?: number) => void;
+  setSpeechGesturesEnabled?: (enabled: boolean) => void;
   notifyUserSpeechPause?: (pauseDurationMs?: number) => void;
   notifySpeechSegmentBoundary?: (pauseDurationMs?: number) => void;
   notifyTurnYield?: () => void;
@@ -190,6 +211,9 @@ interface CupMockHarnessApi {
   setListening: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setSpeaking: (active: boolean) => void;
+  setSpeechText: (text: string, durationMs?: number) => void;
+  setSpeechGesturesEnabled: (enabled: boolean) => void;
+  setVisemeTimeline: (turnEpoch: number, cues: VisemeCue[]) => void;
   notifyUserSpeechPause: (pauseDurationMs?: number) => void;
   notifyTurnYield: () => void;
   onBargeIn: () => void;
@@ -218,6 +242,11 @@ interface CupMockHarnessApi {
   getCameraFramingSnapshot: () => CupCameraFramingSnapshot | null;
   setCameraFraming: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
   setDangleState: (active: boolean, velocityX?: number) => void;
+  emitPairingCameraArm: (ttlMs?: number) => void;
+  emitPairingCameraOpen: (ttlMs?: number, source?: PairingCameraSource) => void;
+  emitPairingCameraClose: (reason?: PairingCameraCloseReason) => void;
+  openPairForm: (notice?: string | null) => void;
+  closePairForm: () => void;
 }
 
 const props = withDefaults(
@@ -264,6 +293,8 @@ const props = withDefaults(
     cameraFraming?: CupCameraFramingMode | null;
     /** Bật/tắt đèn viền lạnh mức vừa cho khung bán thân trên PC (KA12; đọc `?rim=cool|default`). */
     cupCoolRim?: boolean | CupCoolRimMode | null;
+    /** Cho phép tiêm bộ quét QR giả trong test (mặc định tạo CupQrScannerController fail-closed). */
+    qrScannerFactory?: (options: CupQrScannerOptions) => CupQrScannerLike;
   }>(),
   {
     // Vue tự ép prop boolean vắng mặt thành `false`. Để `undefined` thì khi `cup-main.ts` mount không
@@ -580,6 +611,13 @@ function isEditableElement(target: EventTarget | null): boolean {
 function handleWindowKeyDown(event: KeyboardEvent): void {
   if (isEditableElement(event.target)) return;
   amoledGuard.notifyInteraction();
+  if (isPairFormOpen.value) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closePairForm();
+    }
+    return;
+  }
   const infoAction = resolveInfoShortcutAction(event, isInfoOpen.value);
   if (infoAction === 'toggle') {
     event.preventDefault();
@@ -589,6 +627,18 @@ function handleWindowKeyDown(event: KeyboardEvent): void {
   if (infoAction === 'close') {
     event.preventDefault();
     closeInfoPanel();
+    return;
+  }
+  if (
+    shouldOpenPairFormOnKeyDown(event, {
+      isUnpaired: isCupUnpaired.value,
+      isFormOpen: isPairFormOpen.value,
+      isInfoOpen: isInfoOpen.value,
+    })
+  ) {
+    event.preventDefault();
+    const initialChar = event.key.length === 1 && /^[A-Za-z0-9.]$/.test(event.key) ? event.key : '';
+    openPairForm(null, initialChar);
     return;
   }
   if (event.code !== 'Space' || event.repeat) return;
@@ -1110,6 +1160,239 @@ watch(isSleeping, (sleeping, wasSleeping) => {
   }
 });
 
+// ── Ghép đôi không chạm K251: camera tắt cứng lúc unpaired, chỉ mở sau pairing_camera_open ──
+const isCupUnpaired = computed(
+  () => uiState.value.connectionState === 'unpaired' && !uiState.value.paired,
+);
+const pairingArmActive = ref(false);
+const pairingArmRemainingSec = ref(0);
+let pairingArmTimer: ReturnType<typeof setTimeout> | null = null;
+let pairingArmTickTimer: ReturnType<typeof setInterval> | null = null;
+let pairingArmDeadlineMs = 0;
+
+const pairingCameraState = ref<CupQrScannerSnapshot>({
+  active: false,
+  phase: 'idle',
+  source: null,
+  remainingMs: 0,
+  totalMs: 0,
+  lastErrorCode: null,
+});
+const pairingCameraRemainingSec = computed(() =>
+  Math.max(1, Math.ceil(pairingCameraState.value.remainingMs / 1000)),
+);
+const pairingBannerMessage = ref<{ kind: 'info' | 'error'; text: string } | null>(null);
+const isPairFormOpen = ref(false);
+const pairFormSubmitting = ref(false);
+const pairFormNotice = ref<string | null>(null);
+const pairFormError = ref<string | null>(null);
+const pairFormInitialChar = ref('');
+
+function clearPairingArmTimers(): void {
+  if (pairingArmTimer !== null) {
+    clearTimeout(pairingArmTimer);
+    pairingArmTimer = null;
+  }
+  if (pairingArmTickTimer !== null) {
+    clearInterval(pairingArmTickTimer);
+    pairingArmTickTimer = null;
+  }
+  pairingArmActive.value = false;
+  pairingArmRemainingSec.value = 0;
+}
+
+function sendPairingCameraCancel(): void {
+  if (activeTransport.state !== 'connected') return;
+  try {
+    activeTransport.sendControl({ type: 'pairing_camera_cancel' });
+  } catch (err) {
+    logger.warn(
+      '[Cup]',
+      `Không gửi được pairing_camera_cancel: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+function openPairForm(notice: string | null = null, initialChar = ''): void {
+  if (!isCupUnpaired.value) return;
+  screenDimmer.wakeByInteraction();
+  amoledGuard.notifyInteraction();
+  pairFormNotice.value = notice;
+  pairFormError.value = null;
+  pairFormSubmitting.value = false;
+  pairFormInitialChar.value = initialChar;
+  isPairFormOpen.value = true;
+}
+
+function closePairForm(): void {
+  isPairFormOpen.value = false;
+  pairFormSubmitting.value = false;
+  pairFormNotice.value = null;
+  pairFormError.value = null;
+  pairFormInitialChar.value = '';
+}
+
+function handlePairingQrDetected(parsed: ParsedPairingQr): void {
+  clearPairingArmTimers();
+  pairingBannerMessage.value = { kind: 'info', text: t('cup_pair_submitting') };
+  if (activeTransport.state === 'connected') {
+    try {
+      activeTransport.sendControl({
+        type: 'pair_submit',
+        host: parsed.host,
+        port: parsed.port,
+        code: parsed.code,
+        server_fp: parsed.serverFp,
+      });
+    } catch {
+      pairingBannerMessage.value = { kind: 'error', text: t('cup_pair_failed') };
+    }
+    sendPairingCameraCancel();
+  }
+}
+
+const qrScannerOptions: CupQrScannerOptions = {
+  onStateChange: (next) => {
+    pairingCameraState.value = next;
+  },
+  onPairingQr: handlePairingQrDetected,
+  onInvalidQr: () => {
+    pairingBannerMessage.value = { kind: 'error', text: t('cup_pair_camera_invalid_qr') };
+  },
+  onTimeout: () => {
+    pairingBannerMessage.value = { kind: 'info', text: t('cup_pair_camera_timeout') };
+    sendPairingCameraCancel();
+  },
+  onCameraUnavailable: () => {
+    pairingBannerMessage.value = { kind: 'error', text: t('cup_pair_camera_no_device') };
+    sendPairingCameraCancel();
+    if (isCupUnpaired.value) {
+      openPairForm(t('cup_pair_camera_no_device'));
+    }
+  },
+  onError: () => {
+    pairingBannerMessage.value = { kind: 'error', text: t('cup_pair_camera_error') };
+    sendPairingCameraCancel();
+  },
+};
+
+const qrScanner: CupQrScannerLike = props.qrScannerFactory
+  ? props.qrScannerFactory(qrScannerOptions)
+  : new CupQrScannerController(qrScannerOptions);
+
+function closePairingCameraAndArm(reason: string, notifyBridge = false): void {
+  const wasActive = pairingCameraState.value.active || pairingArmActive.value;
+  clearPairingArmTimers();
+  qrScanner.stop(reason);
+  if (notifyBridge && wasActive) {
+    sendPairingCameraCancel();
+  }
+}
+
+function handlePairingCameraArm(ttlMs: number): void {
+  const gate = evaluatePairingCameraGate({
+    connectionState: uiState.value.connectionState,
+    paired: uiState.value.paired,
+    micMuted: isMicMuted.value,
+    shutterClosed: Boolean(props.shutterClosed),
+    ttlMs: clampPairingArmTtlMs(ttlMs),
+  });
+  if (!gate.allowed) {
+    clearPairingArmTimers();
+    return;
+  }
+  const armTtlMs = clampPairingArmTtlMs(ttlMs);
+  clearPairingArmTimers();
+  pairingBannerMessage.value = null;
+  pairingArmActive.value = true;
+  pairingArmDeadlineMs = Date.now() + armTtlMs;
+  pairingArmRemainingSec.value = Math.max(1, Math.ceil(armTtlMs / 1000));
+  pairingArmTickTimer = setInterval(() => {
+    const left = Math.max(0, pairingArmDeadlineMs - Date.now());
+    pairingArmRemainingSec.value = Math.max(1, Math.ceil(left / 1000));
+  }, 500);
+  pairingArmTimer = setTimeout(() => {
+    clearPairingArmTimers();
+  }, armTtlMs);
+}
+
+function handlePairingCameraOpen(ttlMs: number, source: PairingCameraSource): void {
+  const gate = evaluatePairingCameraGate({
+    connectionState: uiState.value.connectionState,
+    paired: uiState.value.paired,
+    micMuted: isMicMuted.value,
+    shutterClosed: Boolean(props.shutterClosed),
+    ttlMs,
+  });
+  if (!gate.allowed) {
+    closePairingCameraAndArm(`rejected_${gate.reason}`);
+    sendPairingCameraCancel();
+    return;
+  }
+  clearPairingArmTimers();
+  pairingBannerMessage.value = null;
+  screenDimmer.wakeByInteraction();
+  amoledGuard.notifyInteraction();
+  void qrScanner.open({ ttlMs: gate.ttlMs, source });
+}
+
+function handlePairFormSubmit(payload: ValidatedPairFormPayload): void {
+  if (!isCupUnpaired.value) {
+    closePairForm();
+    return;
+  }
+  closePairingCameraAndArm('form_submit', true);
+  pairFormSubmitting.value = true;
+  pairFormError.value = null;
+  pairingBannerMessage.value = { kind: 'info', text: t('cup_pair_submitting') };
+  if (activeTransport.state !== 'connected') {
+    pairFormSubmitting.value = false;
+    pairFormError.value = t('cup_pair_failed');
+    return;
+  }
+  try {
+    activeTransport.sendControl({
+      type: 'pair_submit',
+      host: payload.host,
+      port: payload.port,
+      code: payload.code,
+    });
+  } catch {
+    pairFormSubmitting.value = false;
+    pairFormError.value = t('cup_pair_failed');
+  }
+}
+
+function handleWindowPageHide(): void {
+  closePairingCameraAndArm('pagehide');
+}
+
+watch(
+  () => [
+    uiState.value.connectionState,
+    uiState.value.paired,
+    isMicMuted.value,
+    Boolean(props.shutterClosed),
+  ] as const,
+  ([conn, paired, muted, shutter]) => {
+    if (conn !== 'unpaired' || paired) {
+      closePairingCameraAndArm('left_unpaired');
+      closePairForm();
+      if (paired) {
+        pairingBannerMessage.value = null;
+      }
+      return;
+    }
+    if (muted) {
+      closePairingCameraAndArm('mic_muted', true);
+      return;
+    }
+    if (shutter) {
+      closePairingCameraAndArm('shutter_closed', true);
+    }
+  },
+);
+
 const unsubscribers: Array<() => void> = [];
 let isMounted = false;
 let prevHtmlBg: string | null = null;
@@ -1123,20 +1406,47 @@ function handleControl(message: CupControlInbound): void {
       if (message.connection === 'connected') {
         hasEverConnected.value = true;
       }
+      if (message.connection !== 'unpaired' || message.paired) {
+        closePairingCameraAndArm('status_change');
+        closePairForm();
+        if (message.paired) {
+          pairingBannerMessage.value = null;
+        }
+      } else if (message.mic_muted === true) {
+        closePairingCameraAndArm('mic_muted');
+      }
       break;
     case 'error':
       bridgeError.value = message;
-      logger.warn('[Cup]', `Bridge control error (${message.code}): ${message.message}`);
+      logger.warn('[Cup]', `Bridge control error (${message.code}): ${redactPairingSecrets(message.message)}`);
       break;
     case 'pairing_result':
+      closePairingCameraAndArm('pairing_result');
+      pairFormSubmitting.value = false;
       if (message.ok) {
+        closePairForm();
+        pairingBannerMessage.value = null;
         logger.info('[Cup]', `Ghép đôi thành công (${message.device_id ?? 'cup'})`);
       } else {
+        const safeMsg = redactPairingSecrets(message.message ?? '');
+        pairingBannerMessage.value = { kind: 'error', text: t('cup_pair_failed') };
+        if (isPairFormOpen.value) {
+          pairFormError.value = t('cup_pair_failed');
+        }
         logger.warn(
           '[Cup]',
-          `Ghép đôi thất bại (${message.error_code ?? 'unknown'}): ${message.message ?? ''}`,
+          `Ghép đôi thất bại (${message.error_code ?? 'unknown'}): ${safeMsg}`,
         );
       }
+      break;
+    case 'pairing_camera_arm':
+      handlePairingCameraArm(message.ttl_ms);
+      break;
+    case 'pairing_camera_open':
+      handlePairingCameraOpen(message.ttl_ms, message.source);
+      break;
+    case 'pairing_camera_close':
+      closePairingCameraAndArm(message.reason);
       break;
     case 'mcp_ui_request':
       void handleMcpUiRequest(message);
@@ -1170,6 +1480,9 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
         cupTimerOverlay.value = parsedTimer.mode === 'clear' ? null : parsedTimer;
       } else {
         subtitleText.value = extractCupSubtitleFromStateDetail(state, detail);
+        if (state === 'speaking' && subtitleText.value) {
+          engineRef.value?.setSpeechText?.(subtitleText.value);
+        }
       }
       if (state === 'interrupted') {
         pendingSpeakerAcks.length = 0;
@@ -1238,6 +1551,7 @@ onMounted(() => {
     window.addEventListener('keydown', handleWindowKeyDown);
     window.addEventListener('keyup', handleWindowKeyUp);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('pagehide', handleWindowPageHide);
   }
   if (fpsHudEnabled) {
     unsubscribers.push(
@@ -1279,6 +1593,12 @@ onMounted(() => {
             setListening: (active) => engineRef.value?.setListening?.(active),
             setThinking: (active) => engineRef.value?.setThinking?.(active),
             setSpeaking: (active) => engineRef.value?.setSpeaking?.(active),
+            setSpeechText: (text, durationMs) => engineRef.value?.setSpeechText?.(text, durationMs),
+            setSpeechGesturesEnabled: (enabled) => engineRef.value?.setSpeechGesturesEnabled?.(enabled),
+            setVisemeTimeline: (turnEpoch, cues) => {
+              setVisemeTimeline(cues);
+              engineRef.value?.setVisemeTimeline?.(turnEpoch, cues);
+            },
             notifyUserSpeechPause: (pauseDurationMs) =>
               engineRef.value?.notifyUserSpeechPause?.(pauseDurationMs),
             notifyTurnYield: () => engineRef.value?.notifyTurnYield?.(),
@@ -1364,6 +1684,21 @@ onMounted(() => {
             getCameraFramingSnapshot: () => engineRef.value?.getCameraFramingSnapshot?.() ?? null,
             setCameraFraming: (mode, coolRim) => engineRef.value?.setCameraFraming?.(mode, coolRim),
             setDangleState: (active, velocityX) => engineRef.value?.setDangleState?.(active, velocityX),
+            emitPairingCameraArm: (ttlMs = 5_000) => {
+              activeTransport.emitControl({ type: 'pairing_camera_arm', ttl_ms: ttlMs });
+            },
+            emitPairingCameraOpen: (ttlMs = 120_000, source: PairingCameraSource = 'wake_double_clap') => {
+              activeTransport.emitControl({ type: 'pairing_camera_open', ttl_ms: ttlMs, source });
+            },
+            emitPairingCameraClose: (reason: PairingCameraCloseReason = 'cancelled') => {
+              activeTransport.emitControl({ type: 'pairing_camera_close', reason });
+            },
+            openPairForm: (notice = null) => {
+              openPairForm(notice);
+            },
+            closePairForm: () => {
+              closePairForm();
+            },
           };
           (window as unknown as { __LIVA_CUP_MOCK__?: CupMockHarnessApi }).__LIVA_CUP_MOCK__ =
             mockApi;
@@ -1401,7 +1736,10 @@ onUnmounted(() => {
     window.removeEventListener('keydown', handleWindowKeyDown);
     window.removeEventListener('keyup', handleWindowKeyUp);
     window.removeEventListener('blur', handleWindowBlur);
+    window.removeEventListener('pagehide', handleWindowPageHide);
   }
+  closePairingCameraAndArm('unmount');
+  qrScanner.dispose();
   while (unsubscribers.length > 0) {
     const unsub = unsubscribers.pop();
     unsub?.();
@@ -1484,6 +1822,12 @@ defineExpose({
   fpsHudEnabled,
   fpsSnapshot,
   fpsWindowSnapshot,
+  pairingArmActive,
+  pairingCameraState,
+  pairingBannerMessage,
+  isPairFormOpen,
+  openPairForm,
+  closePairForm,
 });
 </script>
 
@@ -1686,6 +2030,64 @@ defineExpose({
         <span class="cup-camera-notice-dot" aria-hidden="true" />
         <span class="cup-camera-notice-text">{{ cameraNoticeText }}</span>
       </div>
+
+      <!-- K251: Biểu ngữ chờ vỗ tay 5 giây sau từ đánh thức lúc unpaired (camera vẫn tắt cứng) -->
+      <div
+        v-if="pairingArmActive && !pairingCameraState.active"
+        class="cup-pairing-arm-banner"
+        data-testid="cup-pairing-arm-banner"
+        role="status"
+        aria-live="polite"
+      >
+        <span class="cup-pairing-arm-dot" aria-hidden="true" />
+        <span class="cup-pairing-arm-text">
+          {{ t('cup_pair_arm_banner', { seconds: pairingArmRemainingSec }) }}
+        </span>
+      </div>
+
+      <!-- K251: Biểu ngữ riêng tư cỡ lớn khi camera đang bật quét mã QR ghép đôi (tuyệt đối giữ opacity 1) -->
+      <div
+        v-if="pairingCameraState.active"
+        class="cup-pairing-camera-banner"
+        data-testid="cup-pairing-camera-banner"
+        :data-phase="pairingCameraState.phase"
+        :data-source="pairingCameraState.source ?? ''"
+        role="alert"
+        aria-live="assertive"
+      >
+        <div class="cup-pairing-camera-head">
+          <span class="cup-pairing-camera-dot" aria-hidden="true" />
+          <span class="cup-pairing-camera-title">
+            {{ t('cup_pair_camera_banner', { seconds: pairingCameraRemainingSec }) }}
+          </span>
+        </div>
+        <span class="cup-pairing-camera-subhint">
+          {{ t('cup_pair_camera_subhint') }}
+        </span>
+      </div>
+
+      <!-- K251: Thông báo trạng thái ghép đôi an toàn (0 PIN / 0 URI) -->
+      <div
+        v-if="pairingBannerMessage && !isPairFormOpen"
+        class="cup-pairing-feedback"
+        :class="`cup-pairing-feedback--${pairingBannerMessage.kind}`"
+        data-testid="cup-pairing-feedback"
+        role="status"
+        aria-live="polite"
+      >
+        {{ pairingBannerMessage.text }}
+      </div>
+
+      <!-- K251 Câu 1(a): Đường dự phòng B — form bàn phím USB ẩn mặc định -->
+      <CupPairFormOverlay
+        v-if="isPairFormOpen"
+        :submitting="pairFormSubmitting"
+        :notice="pairFormNotice"
+        :error-message="pairFormError"
+        :initial-host-char="pairFormInitialChar"
+        @submit="handlePairFormSubmit"
+        @close="closePairForm"
+      />
 
       <!-- Trang thông tin nhỏ: IP, ghép đôi, phiên bản (mở bằng cử chỉ hoặc phím I / F1, D27) -->
       <CupInfoOverlay
@@ -2348,6 +2750,110 @@ defineExpose({
   text-align: center;
 }
 
+.cup-pairing-arm-banner {
+  position: absolute;
+  top: 72px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: rgba(30, 58, 138, 0.94);
+  border: 1px solid rgba(147, 197, 253, 0.9);
+  color: #eff6ff;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+  z-index: 21;
+  pointer-events: none;
+}
+
+.cup-pairing-arm-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #93c5fd;
+  flex-shrink: 0;
+}
+
+.cup-pairing-camera-banner {
+  position: absolute;
+  top: 72px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: rgba(153, 27, 27, 0.96);
+  border: 2px solid rgba(254, 202, 202, 0.95);
+  box-shadow: 0 0 28px rgba(239, 68, 68, 0.58);
+  color: #fef2f2;
+  z-index: 22;
+  pointer-events: none;
+}
+
+.cup-pairing-camera-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.cup-pairing-camera-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 12px #fecaca;
+  flex-shrink: 0;
+}
+
+.cup-pairing-camera-title {
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.cup-pairing-camera-subhint {
+  font-size: 13px;
+  font-weight: 500;
+  color: #fee2e2;
+  text-align: center;
+}
+
+.cup-pairing-feedback {
+  position: absolute;
+  top: 172px;
+  left: 20px;
+  right: 20px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+  z-index: 21;
+  pointer-events: none;
+}
+
+.cup-pairing-feedback--info {
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(125, 211, 252, 0.7);
+  color: #e0f2fe;
+}
+
+.cup-pairing-feedback--error {
+  background: rgba(127, 29, 29, 0.92);
+  border: 1px solid rgba(252, 165, 165, 0.8);
+  color: #fee2e2;
+}
+
 .cup-status-indicator {
   position: absolute;
   bottom: 14px;
@@ -2387,7 +2893,9 @@ defineExpose({
 .cup-stage--pi .cup-pill--connected .cup-dot,
 .cup-stage--pi .cup-talk-btn--talking,
 .cup-stage--pi .cup-camera-notice,
-.cup-stage--pi .cup-camera-notice-dot {
+.cup-stage--pi .cup-camera-notice-dot,
+.cup-stage--pi .cup-pairing-camera-banner,
+.cup-stage--pi .cup-pairing-camera-dot {
   box-shadow: none;
 }
 

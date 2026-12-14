@@ -21,6 +21,7 @@ import type { AvatarRenderProfileConfig } from '../cup/cupRenderProfile';
 import type { CupCameraFramingMode } from '../cup/cupCameraFraming';
 import { avatarRimState } from '../composables/useAvatarRimState';
 import { resolveDesktopStateLightingEnabled } from '../utils/avatarStateLighting';
+import { resolveSpeechGesturesEnabled } from '../utils/avatarSpeechGestureLayer';
 import {
   useAvatarLocomotion,
   type LocomotionSnapshot,
@@ -60,6 +61,8 @@ const props = defineProps<{
   renderProfile?: AvatarRenderProfileConfig;
   /** Cờ bật đèn viền/phụ đổi màu theo trạng thái cho bản máy bàn (KM3, mặc định tắt). */
   desktopStateLighting?: boolean;
+  /** Cờ bật cử chỉ tay & vai theo nhịp lời nói (KA18: PC mặc định bật, Pi mặc định tắt tới K232). */
+  speechGestures?: boolean;
   /**
    * Nơi nhân vật về sau khi được thả hoặc khi bấm đúp.
    * - `corner` (mặc định, widget desktop): ném theo quán tính về góc trái/phải màn hình.
@@ -75,6 +78,11 @@ const props = defineProps<{
 const desktopStateLightingEnabled = resolveDesktopStateLightingEnabled({
   profile: props.renderProfile?.profile,
   explicit: props.desktopStateLighting,
+});
+
+const speechGesturesEnabled = resolveSpeechGesturesEnabled({
+  profile: props.renderProfile?.profile,
+  explicit: props.speechGestures,
 });
 
 // Global Mouse LookAt (eyes follow cursor across screen)
@@ -94,6 +102,8 @@ const {
   setThinking,
   setListening,
   setSpeaking,
+  setSpeechText,
+  setSpeechGesturesEnabled,
   notifyUserSpeechPause,
   notifySpeechSegmentBoundary,
   notifyTurnYield,
@@ -144,6 +154,7 @@ const {
   ...(desktopStateLightingEnabled ? { desktopStateLighting: true } : {}),
   ...(props.cameraFraming ? { cameraFraming: props.cameraFraming } : {}),
   ...(props.cupCoolRim ? { cupCoolRim: true } : {}),
+  speechGesturesEnabled,
   onError: (err: Error) => {
     logger.error('[VRMEngine]', 'Avatar worker error:', err.message, err);
     loadError.value = `Avatar worker error: ${err.message}`;
@@ -868,6 +879,8 @@ defineExpose({
   setThinking: handleSetThinking,
   setListening: handleSetListening,
   setSpeaking: handleSetSpeaking,
+  setSpeechText,
+  setSpeechGesturesEnabled,
   notifyUserSpeechPause,
   notifySpeechSegmentBoundary,
   notifyTurnYield,

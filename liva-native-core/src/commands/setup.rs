@@ -542,17 +542,52 @@ const MAX_MODELS_DIR_LEN: usize = 4096;
 
 /// Bỏ tiền tố đường dẫn nguyên văn `\\?\` (sinh ra bởi `fs::canonicalize` trên Windows)
 /// để giữ tương thích với UI, SQLite và `llama.cpp`.
+///
+/// Với đường dẫn mạng `\\?\UNC\server\share` (không phân biệt hoa thường cho `UNC`),
+/// chuẩn hoá về `\\server\share` để cổng chặn UNC hậu-canonicalize (`K246`) luôn bắt được.
 pub fn strip_windows_verbatim_prefix_str(raw: &str) -> String {
-    if let Some(rest) = raw
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
-    {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        raw.to_string()
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if rest.len() >= 4
+            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"unc")
+            && matches!(rest.as_bytes()[3], b'\\' | b'/')
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        return rest.to_string();
     }
+    raw.to_string()
+}
+
+/// Kiểm tra chuỗi đường dẫn có mang tiền tố mạng UNC (`\\`, `//`, `\/`, `/\`, `UNC\`, `UNC/`)
+/// hay đường dẫn thiết bị Windows (`\\.\...`) hay không (`K246`).
+pub fn is_unc_network_path_str(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/') {
+        return true;
+    }
+    if bytes.len() >= 4
+        && bytes[..3].eq_ignore_ascii_case(b"unc")
+        && matches!(bytes[3], b'\\' | b'/')
+    {
+        return true;
+    }
+    false
+}
+
+/// Kiểm định đường dẫn thu được sau `fs::canonicalize`: bỏ tiền tố `\\?\` rồi chặn cả
+/// tiền tố mạng UNC (chống junction/symlink cục bộ trỏ ra SMB — `K246`) lẫn thư mục gốc/hệ thống.
+pub fn validate_canonical_models_dir_str(canonical_raw: &str) -> Result<String, String> {
+    let normalized_str = strip_windows_verbatim_prefix_str(canonical_raw);
+    if is_unc_network_path_str(&normalized_str) {
+        return Err("Không hỗ trợ đường dẫn mạng UNC cho thư mục mô hình.".to_string());
+    }
+    if is_blocked_system_dir_str(&normalized_str) {
+        return Err(
+            "Không thể chọn thư mục gốc ổ đĩa hoặc thư mục hệ thống làm thư mục mô hình."
+                .to_string(),
+        );
+    }
+    Ok(normalized_str)
 }
 
 /// Kiểm tra một chuỗi đường dẫn đã chuẩn hoá có trỏ vào thư mục gốc ổ đĩa hay
@@ -639,7 +674,7 @@ pub fn validate_models_dir_input(raw: &str) -> Result<PathBuf, String> {
     {
         return Err("Đường dẫn thư mục mô hình chứa ký tự điều khiển không hợp lệ.".to_string());
     }
-    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+    if is_unc_network_path_str(trimmed) {
         return Err("Không hỗ trợ đường dẫn mạng UNC cho thư mục mô hình.".to_string());
     }
 
@@ -668,13 +703,7 @@ pub fn validate_models_dir_input(raw: &str) -> Result<PathBuf, String> {
 
     let canonical = std::fs::canonicalize(path)
         .map_err(|e| format!("Không chuẩn hoá được đường dẫn thư mục mô hình: {e}"))?;
-    let normalized_str = strip_windows_verbatim_prefix_str(&canonical.to_string_lossy());
-    if is_blocked_system_dir_str(&normalized_str) {
-        return Err(
-            "Không thể chọn thư mục gốc ổ đĩa hoặc thư mục hệ thống làm thư mục mô hình."
-                .to_string(),
-        );
-    }
+    let normalized_str = validate_canonical_models_dir_str(&canonical.to_string_lossy())?;
 
     let normalized_path = PathBuf::from(&normalized_str);
     std::fs::read_dir(&normalized_path)
@@ -1713,8 +1742,16 @@ mod tests {
             "phải chặn '..' ngay cả khi đường dẫn giải ra thư mục tồn tại"
         );
         assert!(validate_models_dir_input(&format!("{}\0x", tmp.path().display())).is_err());
-        assert!(validate_models_dir_input(r"\\server\share\models").is_err());
-        assert!(validate_models_dir_input("//server/share/models").is_err());
+        assert!(
+            validate_models_dir_input(r"\\server\share\models")
+                .expect_err("UNC backslash phải bị chặn")
+                .contains("UNC")
+        );
+        assert!(
+            validate_models_dir_input("//server/share/models")
+                .expect_err("UNC forward slash phải bị chặn")
+                .contains("UNC")
+        );
         assert!(validate_models_dir_input(&regular_file.to_string_lossy()).is_err());
         assert!(validate_models_dir_input(&missing_dir.to_string_lossy()).is_err());
         assert!(validate_models_dir_input("/").is_err());
@@ -1725,6 +1762,60 @@ mod tests {
             .expect("thư mục tạm hợp lệ phải được chấp nhận");
         assert!(validated.is_dir());
         assert!(validated.ends_with("my_models"));
+    }
+
+    #[test]
+    fn k246_validate_canonical_models_dir_chan_moi_tien_to_unc_sau_canonicalize() {
+        for unc_canonical in [
+            r"\\?\UNC\nas\models",
+            r"\\?\unc\nas\models",
+            r"\\?\Unc\nas\models",
+            r"\\?\UNC/nas/models",
+            r"\\nas\models",
+            "//nas/models",
+            r"\/nas\models",
+            r"/\nas\models",
+            r"UNC\nas\models",
+            "UNC/nas/models",
+            r"unc\nas\models",
+            r"\\.\UNC\nas\models",
+        ] {
+            let err = validate_canonical_models_dir_str(unc_canonical).expect_err(&format!(
+                "phải chặn đường dẫn UNC hậu-canonicalize: {unc_canonical}"
+            ));
+            assert!(err.contains("UNC"), "thông báo lỗi phải nêu UNC: {err}");
+        }
+
+        // Đường dẫn cục bộ sau canonicalize (kể cả mang tiền tố \\?\ của Windows) vẫn hợp lệ.
+        assert_eq!(
+            validate_canonical_models_dir_str(r"\\?\C:\AI_Models").expect("Windows local"),
+            r"C:\AI_Models"
+        );
+        assert_eq!(
+            validate_canonical_models_dir_str(r"\\?\E:\Models\UNC_folder")
+                .expect("thư mục cục bộ chứa chữ UNC không ở đầu vẫn hợp lệ"),
+            r"E:\Models\UNC_folder"
+        );
+        assert_eq!(
+            validate_canonical_models_dir_str("/Users/lyra/AI_Models").expect("Unix local"),
+            "/Users/lyra/AI_Models"
+        );
+
+        // Thư mục hệ thống sau canonicalize vẫn tiếp tục bị chặn.
+        assert!(validate_canonical_models_dir_str(r"\\?\C:\Windows\System32").is_err());
+        assert!(validate_canonical_models_dir_str("/private/etc").is_err());
+
+        // Kiểm tra đầu vào trực tiếp với tiền tố hỗn hợp / UNC\ cũng bị chặn ngay với thông báo UNC.
+        assert!(
+            validate_models_dir_input(r"UNC\nas\models")
+                .expect_err("UNC\\ đầu vào phải bị chặn")
+                .contains("UNC")
+        );
+        assert!(
+            validate_models_dir_input(r"\/nas\models")
+                .expect_err("\\/ đầu vào phải bị chặn")
+                .contains("UNC")
+        );
     }
 
     #[cfg(unix)]
