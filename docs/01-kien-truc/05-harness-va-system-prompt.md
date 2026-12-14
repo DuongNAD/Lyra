@@ -1,8 +1,8 @@
 ---
 title: "Harness LLM và system prompt của trợ lý"
-updated: 2026-12-13
+updated: 2026-12-14
 commit: 445a1bf0
-stale-ok: 867619ae
+stale-ok: 5240fbef
 status: living
 covers:
   - liva-native-core/src/webrtc/prefill_ahead.rs
@@ -112,6 +112,7 @@ Trạng thái: **[MỘT PHẦN]** — phụ thuộc file embedding `models/embed
 - Đo **bằng tokenizer thật** sau mỗi lần cắt (biên dịch template rồi `str_to_token`), không dùng ước lượng `len/4`.
 - **Bắt buộc, không bao giờ bị cắt:** mọi lát có `mandatory_ids` hoặc ưu tiên P0 (persona, lượt người dùng mới nhất). Nếu chỉ riêng phần này đã quá biên, hàm trả `RequiredContentTooLarge` thay vì cắt thêm.
 - **Cắt trước:** nhóm tuỳ chọn có số ưu tiên **lớn nhất** (P4 rồi P3…), trong cùng mức thì `sequence_order` **nhỏ nhất** (cũ nhất) trước. Mỗi lượt hỏi–đáp trong lịch sử là một nhóm nguyên tử (`atomic_groups`): giữ cả hoặc bỏ cả.
+- **Ngân sách trễ (hysteresis, KM11 / N2-T6):** `liva-native-core/src/llm/prompt/dynamic_prompt.rs#HysteresisBudgetPolicy::for_budget` (mặc định `DEFAULT_HYSTERESIS_LOW_WATER_PERCENT = 70%`, sàn cắt bậc `SlicePriority::P4_DynamicContext`) và `liva-native-core/src/llm/prompt/dynamic_prompt.rs#DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis` giữ nguyên toàn bộ lát khi prompt vẫn nằm trong `(low_water, max_prompt_tokens]`, chỉ cắt theo bậc lùi về `low_water_tokens` khi vượt trần và không bao giờ cắt `P1`–`P3` sau khi đã lọt trần (giảm ≥ 50% số lần phá tiền tố KV cache; test `liva-native-core/tests/dynamic_prompt_assembly_tests.rs`). `llm/engine.rs` vẫn gọi `compile_exact_budgeted_prompt` cho tới khi nối dây sau `#41`.
 
 Bố cục ở đường chat gõ chữ (`handle_chat_completion_scoped`):
 
