@@ -15,8 +15,8 @@
 // Dùng:
 //   node scripts/models.mjs doctor
 //   node scripts/models.mjs fetch                     # profile minimal
-//   node scripts/models.mjs fetch --profile full
-//   node scripts/models.mjs fetch --only stt,rag
+//   node scripts/models.mjs fetch --profile full      # mọi tệp trừ profile "none"
+//   node scripts/models.mjs fetch --only stt,rag      # chỉ định rõ nhóm (gồm cả nhóm profile "none" như chat-alt)
 //   node scripts/models.mjs fetch --llm-dir D:/AI_Models
 //   node scripts/models.mjs fetch --dry-run
 //   node scripts/models.mjs fetch --force    # tải lại cả file lệch kích thước
@@ -168,7 +168,9 @@ function soKichThuoc(m, llmDir) {
 }
 
 const locTheoProfile = (profile) =>
-  profile === 'full' ? MANIFEST : MANIFEST.filter((m) => m.profile === 'minimal')
+  profile === 'full'
+    ? MANIFEST.filter((m) => m.profile !== 'none')
+    : MANIFEST.filter((m) => m.profile === 'minimal')
 
 // ---------------------------------------------------------------------------
 // doctor
@@ -248,7 +250,9 @@ function doctor({ argLlmDir }) {
     process.exit(1)
   }
   console.log('\n  ✅ Đủ model bắt buộc.')
-  const conThieu = MANIFEST.some((m) => soKichThuoc(m, llmDir).trangThai === 'thieu')
+  const conThieu = MANIFEST.some(
+    (m) => m.profile !== 'none' && soKichThuoc(m, llmDir).trangThai === 'thieu',
+  )
   if (conThieu) console.log('     Muốn đủ cả tính năng tuỳ chọn:  npm run setup:models -- --profile full')
 }
 
@@ -397,8 +401,9 @@ const canThuMucLlm = (ds) => ds.some((m) => m.llm)
 
 async function fetchModels({ profile, only, argLlmDir, dryRun, force }) {
   const { duongDan: llmDir, nguon } = thuMucLlm(argLlmDir)
-  let ds = locTheoProfile(profile)
-  if (only.length) ds = ds.filter((m) => only.includes(m.nhom))
+  // Khi chỉ định rõ `--only <nhóm>` thì lọc trên toàn bộ MANIFEST để người dùng
+  // tải tường minh được cả nhóm tuỳ chọn có `profile: "none"` (vd. `chat-alt`, `vision-alt`).
+  let ds = only.length ? MANIFEST.filter((m) => only.includes(m.nhom)) : locTheoProfile(profile)
 
   // Chỉ tải cái THIẾU hoặc HỎNG. File "lệch kích thước" thì để yên: nguồn ở
   // nhánh master có thể ra bản mới hợp lệ, và một `setup:models` tải lại vài

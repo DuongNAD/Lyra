@@ -835,6 +835,16 @@ impl CupAudioSession {
             .await,
         );
 
+        tracing::info!(
+            device_id = %device_id,
+            session_id,
+            hardware_aec,
+            has_aec = coordinator.has_aec(),
+            has_denoiser = coordinator.has_denoiser(),
+            denoise_vad_only = coordinator.is_denoise_vad_only(),
+            "khởi tạo phiên âm thanh Cốc"
+        );
+
         let worker_media_tx = media_tx;
         let worker_flush_signal = Arc::clone(&flush_signal);
         let media_worker = tokio::spawn(async move {
@@ -959,6 +969,16 @@ impl CupAudioSession {
 
     pub(crate) fn has_aec(&self) -> bool {
         self.coordinator.has_aec()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn has_denoiser(&self) -> bool {
+        self.coordinator.has_denoiser()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_denoise_vad_only(&self) -> bool {
+        self.coordinator.is_denoise_vad_only()
     }
 
     pub(crate) fn aec_mode(&self) -> CupSessionAecMode {

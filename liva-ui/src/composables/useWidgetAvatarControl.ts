@@ -1,6 +1,12 @@
 import { ref, watch, onUnmounted, onDeactivated, type Ref } from 'vue';
 import { AvatarControlTagStream, type AvatarAction } from '../utils/avatarControlTags';
-import { getAvatarAnimation } from '../utils/avatarAnimationRegistry';
+import {
+  getAvatarAnimation,
+  getAvatarAnimationByKey,
+  resolveLyraClipForEmotion,
+  resolveLyraClipForIntent,
+} from '../utils/avatarAnimationRegistry';
+import type { GestureName } from './useAvatarAnimation';
 
 import type { VisemeCue } from '../utils/speakerFrame';
 
@@ -19,8 +25,9 @@ export interface AvatarEngineApi {
   jump?: () => void;
   stopMoving?: () => void;
   setWander?: (enabled: boolean) => void;
-  playGesture?: (name: 'wave' | 'nod' | 'shake') => void;
+  playGesture?: (name: GestureName) => void;
   setThinking?: (active: boolean) => void;
+  setListening?: (active: boolean) => void;
   onBargeIn?: () => void;
   inspectScreenPoint?: (x: number, y: number) => void;
   clearInspection?: () => void;
@@ -97,6 +104,35 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
     }
   };
 
+  const applyAvatarEmotion = (emotion: string) => {
+    engineRef.value?.setExpression?.(emotion);
+    const clipKey = resolveLyraClipForEmotion(emotion);
+    if (clipKey) {
+      engineRef.value?.playGesture?.(clipKey);
+    }
+  };
+
+  const executeConversationIntent = (intent: string): boolean => {
+    const clipKey = resolveLyraClipForIntent(intent);
+    if (!clipKey) return false;
+    const definition = getAvatarAnimationByKey(clipKey);
+    if (!definition) return false;
+
+    if (isThinking.value || toolPresentationActive.value) {
+      return false;
+    }
+
+    const now = Date.now();
+    if ((avatarAnimationCooldowns.get(definition.id) ?? 0) > now) return false;
+    avatarAnimationCooldowns.set(definition.id, now + definition.cooldownMs);
+
+    if (definition.durationMs > 0 && !definition.loop) {
+      holdAvatarForAction(definition.durationMs);
+    }
+    engineRef.value?.playGesture?.(clipKey);
+    return true;
+  };
+
   const executeRegisteredAvatarAnimation = (id: number) => {
     const definition = getAvatarAnimation(id);
     if (!definition?.modelSelectable) return;
@@ -111,7 +147,7 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
     avatarAnimationCooldowns.set(id, now + definition.cooldownMs);
 
     if (definition.kind === 'emotion') {
-      engineRef.value?.setExpression?.(definition.key);
+      applyAvatarEmotion(definition.key);
     } else if (definition.kind === 'action') {
       executeAvatarAction(definition.key as AvatarAction, definition.durationMs);
     }
@@ -174,7 +210,9 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
   return {
     avatarControlStream,
     restoreWanderWhenIdle,
+    applyAvatarEmotion,
     executeAvatarAction,
+    executeConversationIntent,
     executeRegisteredAvatarAnimation,
   };
 }

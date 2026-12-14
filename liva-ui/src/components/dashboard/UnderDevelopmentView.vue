@@ -20,3 +20,17 @@ const { t } = useI18n();
     </div>
   </div>
 </template>
+
+<style scoped>
+.page-content {
+  padding: var(--space-lg);
+  height: 100%;
+  overflow-y: auto;
+}
+
+.page-desc {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin-top: 4px;
+}
+</style>

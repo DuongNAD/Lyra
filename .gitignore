@@ -213,3 +213,33 @@ models/embedding/
 
 # Scratch & backup test fixtures
 challenger_scratch_backup/
+
+# ==========================================
+# 7. TÀI SẢN 3D RIÊNG TƯ & NGUỒN TRIPO (LICENSE-ASSETS.md)
+# ==========================================
+# Thư mục tài sản 3D riêng tư (BOOTH / VN3 License cấm phân phối lại,
+# tài sản Tripo chưa chốt bước B0, hoá đơn/bản sao EULA cá nhân).
+# TUYỆT ĐỐI không commit nội dung bên trong; chỉ giữ README.md hướng dẫn.
+assets/private/**
+!assets/private/README.md
+liva-ui/public/assets/private/**
+!liva-ui/public/assets/private/README.md
+
+# Chặn toàn bộ tệp nguồn/trung gian Tripo (thân, tóc, váy và bản phái sinh)
+# cho tới khi chủ dự án xác nhận gói Tripo lúc sinh (B0).
+# Lưu ý: không chặn `*.glb` toàn cục để vẫn cho phép mẫu giữ chỗ CC0 công khai
+# tại `assets/placeholders/`. Các tệp đã lỡ commit trước đây cần chủ dự án gỡ
+# riêng bằng `git rm` (xem danh sách tại `LICENSE-ASSETS.md` Mục 7).
+**/tripo_*
+assets/thay-do/tripo-raw/**
+assets/thay-do/tripo-derived/**
+liva-ui/public/models/thay-do-private/**
+
+# Tệp dự án 3D dung lượng lớn / trung gian tạo tác (không đưa vào cây Git)
+*.blend
+*.blend1
+*.blend2
+*.vroid
+*.vroidcustomitem
+*.glb.bak
+*.gltf.bak

@@ -48,6 +48,7 @@ const {
 
 vi.mock('../../src/composables/mixamoClipLoader', () => ({
   DEFAULT_MIXAMO_CLIP_PATHS: {},
+  DEFAULT_FULL_AVATAR_CLIP_PATHS: {},
   loadMixamoAnimationSet: loadMixamoAnimationSetMock,
 }));
 
@@ -1369,8 +1370,9 @@ describe('use3DModel', () => {
       await model.loadModel('models/avatar.vrm');
 
       model.startRenderLoop();
-      // randomBlinkInterval() with Math.random=0.9 returns 8.03s -> 260 frames (10.4s)
-      stepFrames(260);
+      // K212 NaturalBlinkController (initialDelay=0.9s, interval=2.2..5.5s, Math.random=0.9 -> next at 5.98s):
+      // 100 frames (4.0s) chỉ có đúng 1 nhịp chớp đơn (không chớp đôi vì 0.9 >= 0.12).
+      stepFrames(100);
       model.stopRenderLoop();
 
       let zeroCountAfterPeak = 0;
@@ -1397,9 +1399,9 @@ describe('use3DModel', () => {
       await model.loadModel('models/avatar.vrm');
 
       model.startRenderLoop();
-      // randomBlinkInterval() = 2.2075s (next single blink would wait another ~2.21s -> ~4.66s total).
-      // Stepping 85 frames (3.40s) only finishes 2 blinks if pendingDoubleBlink re-triggers in 0.15s.
-      stepFrames(85);
+      // K212 NaturalBlinkController (Math.random=0.05 < 0.12 doubleBlinkChance):
+      // 60 frames (2.4s) có 2 nhịp liên tiếp tại 0.90s và 1.20s (nhịp kế tiếp ở 3.17s > 2.4s).
+      stepFrames(60);
       model.stopRenderLoop();
 
       let zeroAfterPeak = 0;
@@ -1538,12 +1540,16 @@ describe('use3DModel', () => {
       model.startRenderLoop();
       model.stopRenderLoop();
 
-      expect(bones.get('chest')!.rotation.x).toBe(0);
-      expect(bones.get('upperChest')!.rotation.x).toBe(0);
-      expect(bones.get('leftShoulder')!.rotation.z).toBe(0);
-      expect(bones.get('rightShoulder')!.rotation.z).toBe(0);
-      expect(bones.get('spine')!.rotation.x).toBeCloseTo(Math.sin(0.116 * Math.PI * 0.5) * 0.008, 6);
-      expect(bones.get('spine')!.rotation.y).toBe(0);
+      // Chuyển sang fallback thủ tục (thinkingWeight = 0 -> gỡ mặt nạ 'chin'):
+      // resetUpperBodyRestPose đã xoá sạch góc clip cũ (0.09, 0.06, -0.14), lớp sống K210 áp thở nhẹ lên ngực & lắc lư rất nhỏ lên cột sống.
+      expect(Math.abs(bones.get('chest')!.rotation.x)).toBeLessThan(0.02);
+      expect(bones.get('chest')!.rotation.x).toBeLessThan(0);
+      expect(Math.abs(bones.get('upperChest')!.rotation.x)).toBeLessThan(0.01);
+      expect(bones.get('upperChest')!.rotation.x).toBeLessThan(0);
+      expect(Math.abs(bones.get('leftShoulder')!.rotation.z)).toBeLessThan(0.005);
+      expect(Math.abs(bones.get('rightShoulder')!.rotation.z)).toBeLessThan(0.005);
+      expect(Math.abs(bones.get('spine')!.rotation.x)).toBeLessThan(0.01);
+      expect(Math.abs(bones.get('spine')!.rotation.y)).toBeLessThan(0.01);
 
       model.dispose();
     });
@@ -1585,7 +1591,8 @@ describe('use3DModel', () => {
       model.startRenderLoop();
       model.stopRenderLoop();
 
-      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0.16 + Math.sin(0.116 * Math.PI * 0.5) * 0.008, 6);
+      // Dangle: spine giữ góc uốn lưng thuần +0.16 (thở K210 đã chuyển sang chest/upperChest, không đè lên spine)
+      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0.16, 6);
       expect(bones.get('head')!.rotation.x).toBeCloseTo(-0.12, 6);
 
       model.dispose();

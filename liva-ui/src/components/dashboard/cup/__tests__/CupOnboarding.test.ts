@@ -143,9 +143,15 @@ describe('D26 CupOnboardingWizard & CupView — luồng 5 bước đầu tiên',
   });
 
   it('tự mở wizard cho người dùng lần đầu: Bước 1 báo lỗi khi Cốc tắt và khoá nút tiếp tục', async () => {
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({ enabled: false, running: false, bindAddr: null }),
-    );
+    invokeBackendMock.mockImplementation(async (_cmd: string, args?: { command?: string }) => {
+      if (args?.command === 'cup:status') {
+        return makeStatus({ enabled: false, running: false, bindAddr: null });
+      }
+      if (args?.command === 'cup:get_memory_mode') {
+        return { mode: 'guest', ttlMinutes: null, envLocked: false };
+      }
+      return { success: true };
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 
@@ -161,14 +167,20 @@ describe('D26 CupOnboardingWizard & CupView — luồng 5 bước đầu tiên',
   });
 
   it('Bước 2 hiện lỗi mạng Public (C22) kèm hướng dẫn đổi sang Private và khoá bước 3', async () => {
-    invokeBackendMock.mockResolvedValueOnce(
-      makeStatus({
-        enabled: true,
-        running: false,
-        bindAddr: null,
-        startupError: 'tìm thấy 1 kết nối mạng nhưng tất cả đều đang ở chế độ Public',
-      }),
-    );
+    invokeBackendMock.mockImplementation(async (_cmd: string, args?: { command?: string }) => {
+      if (args?.command === 'cup:status') {
+        return makeStatus({
+          enabled: true,
+          running: false,
+          bindAddr: null,
+          startupError: 'tìm thấy 1 kết nối mạng nhưng tất cả đều đang ở chế độ Public',
+        });
+      }
+      if (args?.command === 'cup:get_memory_mode') {
+        return { mode: 'guest', ttlMinutes: null, envLocked: false };
+      }
+      return { success: true };
+    });
     const wrapper = mount(CupView);
     await flushPromises();
 

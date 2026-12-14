@@ -117,8 +117,9 @@ describe("AISettings.vue", () => {
     const wrapper = mount(AISettings);
     await flushPromises();
 
-    const pickButtons = wrapper.findAll(".input-with-btn button");
-    expect(pickButtons).toHaveLength(3);
+    const allPickButtons = wrapper.findAll(".input-with-btn button");
+    expect(allPickButtons).toHaveLength(4);
+    const pickButtons = allPickButtons.slice(1); // [0] là nút chọn thư mục local-models-dir-picker-btn (K186)
 
     // 1. Cancel dialog
     dialogOpenMock.mockResolvedValueOnce(null);

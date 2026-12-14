@@ -21,8 +21,9 @@ import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type
 import type * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import type { ModelFormat, Use3DModelReturn } from './use3DModel';
-import type { AvatarClipState, LocomotionState } from './useAvatarAnimation';
+import type { AvatarClipState, GestureName, LocomotionState } from './useAvatarAnimation';
 import type { LocomotionSnapshot, MoveOptions } from './useAvatarLocomotion';
+import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
 import type { FaceExpressions } from './useFaceTracking';
 import { logger } from '../utils/logger';
 import { lerp } from '../utils/avatarMath';
@@ -85,9 +86,10 @@ export type AvatarWorkerInbound =
   | { type: 'LOCOMOTION_STOP' }
   | { type: 'LOCOMOTION_SET_WANDER'; enabled: boolean }
   | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
-  | { type: 'PLAY_GESTURE'; name: 'wave' | 'nod' | 'shake' }
+  | { type: 'PLAY_GESTURE'; name: GestureName }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_THINKING'; active: boolean }
+  | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'LOOK_AT'; yaw: number; pitch: number }
   | {
       type: 'LOOK_AT_SCREEN_POINT';
@@ -131,7 +133,13 @@ export type AvatarWorkerOutbound =
       motion: number;
       stepDistance: number;
     }
-  | { type: 'FPS_METRICS'; currentFps: number; drawCalls: number; frameTimeMs: number }
+  | {
+      type: 'FPS_METRICS';
+      currentFps: number;
+      drawCalls: number;
+      frameTimeMs: number;
+      blink?: BlinkTelemetrySnapshot;
+    }
   | { type: 'ERROR'; message: string; stack?: string };
 
 // ═══════════════════════════════════════════════════════
@@ -485,7 +493,12 @@ export interface UseAvatarWorkerBridgeOptions {
   renderProfile?: AvatarRenderProfileConfig;
   onReady?: (info: { format: 'vrm' | 'fbx'; hasClips: boolean }) => void;
   onBoundsUpdated?: (bounds: ScreenBoundsRect) => void;
-  onFpsMetrics?: (metrics: { currentFps: number; drawCalls: number; frameTimeMs: number }) => void;
+  onFpsMetrics?: (metrics: {
+    currentFps: number;
+    drawCalls: number;
+    frameTimeMs: number;
+    blink?: BlinkTelemetrySnapshot;
+  }) => void;
   onError?: (err: Error) => void;
 }
 
@@ -503,6 +516,7 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   error: Ref<string | null>;
 
   // Lifecycle & High-Resolution Clock Sync APIs
+  setListening: (active: boolean) => void;
   initBridge: (canvasEl?: HTMLCanvasElement | null, width?: number, height?: number) => boolean;
   syncClock: (clockOffset: number) => void;
   scheduleChunk: (startTimeSec: number, durationSec: number) => void;
@@ -523,6 +537,8 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   locomotionSetWander: (enabled: boolean) => void;
   onLocomotionSnapshot: (cb: ((snap: LocomotionSnapshot) => void) | null) => void;
   getLocomotionSnapshot: () => LocomotionSnapshot | null;
+  getBlinkTelemetry: () => BlinkTelemetrySnapshot | null;
+  getLoadedClips: () => AvatarClipState[];
 }
 
 // ═══════════════════════════════════════════════════════
@@ -630,6 +646,7 @@ export function useAvatarWorkerBridge(
   let avatarScreenY = 1.0;
   let avatarScale = 0.45;
   const activeAnimationClips = new Set<AvatarClipState>();
+  let lastWorkerBlinkTelemetry: BlinkTelemetrySnapshot | null = null;
   let lastWorkerLocomotion: LocomotionSnapshot | null = null;
   let locomotionSnapshotCb: ((snap: LocomotionSnapshot) => void) | null = null;
 
@@ -813,6 +830,7 @@ export function useAvatarWorkerBridge(
         modelFormat.value = msg.format;
         isLoaded.value = true;
         isLoading.value = false;
+        error.value = null;
         if (loadModelResolve) {
           loadModelResolve();
           loadModelResolve = null;
@@ -862,6 +880,9 @@ export function useAvatarWorkerBridge(
         fps.value = msg.currentFps;
         drawCalls.value = msg.drawCalls;
         frameTimeMs.value = msg.frameTimeMs;
+        if (msg.blink) {
+          lastWorkerBlinkTelemetry = msg.blink;
+        }
         if (options.onFpsMetrics) {
           options.onFpsMetrics(msg);
         }
@@ -1207,7 +1228,7 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'SET_DANGLE', active, velocityX });
   }
 
-  function playGesture(name: 'wave' | 'nod' | 'shake') {
+  function playGesture(name: GestureName) {
     if (!isWorkerActive.value) {
       runFallback((m) => m.playGesture(name));
       return;
@@ -1229,6 +1250,14 @@ export function useAvatarWorkerBridge(
       return;
     }
     postToWorker({ type: 'SET_THINKING', active });
+  }
+
+  function setListening(active: boolean) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setListening?.(active));
+      return;
+    }
+    postToWorker({ type: 'SET_LISTENING', active });
   }
 
   function lookAtScreenPoint(
@@ -1656,10 +1685,23 @@ export function useAvatarWorkerBridge(
     locomotionSetWander,
     onLocomotionSnapshot,
     getLocomotionSnapshot,
+    getBlinkTelemetry: () => {
+      if (!isWorkerActive.value && fallbackModel?.getBlinkTelemetry) {
+        return fallbackModel.getBlinkTelemetry();
+      }
+      return lastWorkerBlinkTelemetry;
+    },
+    getLoadedClips: () => {
+      if (!isWorkerActive.value && fallbackModel?.getLoadedClips) {
+        return fallbackModel.getLoadedClips();
+      }
+      return Array.from(activeAnimationClips);
+    },
     setDangleState,
     playGesture,
     setInspecting,
     setThinking,
+    setListening,
     lookAtScreenPoint,
     getScreenPosition,
     getScreenBounds,

@@ -245,8 +245,9 @@ pub use heard_reply::{
 pub use intent::{Intent, route_intent};
 pub use memory_scope::{
     ConversationMemoryScope, ProfileWriteClearance, classify_profile_write_clearance,
-    memory_system_message, persist_profile_facts_for_turn, persist_turn, persist_turn_scoped,
-    recall_context, recall_context_scoped,
+    classify_profile_write_clearance_with_cup_mode, is_cup_conversation_scope,
+    is_guest_memory_blocked, memory_system_message, persist_profile_facts_for_turn, persist_turn,
+    persist_turn_scoped, recall_context, recall_context_scoped,
 };
 pub use pipeline::{
     build_pipeline_graph, build_pipeline_graph_with_tracker, finish_streamed_completion,
