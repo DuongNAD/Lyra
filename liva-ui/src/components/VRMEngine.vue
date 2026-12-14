@@ -60,6 +60,12 @@ const props = defineProps<{
   renderProfile?: AvatarRenderProfileConfig;
   /** Cờ bật đèn viền/phụ đổi màu theo trạng thái cho bản máy bàn (KM3, mặc định tắt). */
   desktopStateLighting?: boolean;
+  /**
+   * Nơi nhân vật về sau khi được thả hoặc khi bấm đúp.
+   * - `corner` (mặc định, widget desktop): ném theo quán tính về góc trái/phải màn hình.
+   * - `home` (Cốc): đi bộ về lại `screenPos`; màn cốc hẹp, ra mép là khuất nửa người.
+   */
+  releaseTo?: 'corner' | 'home';
   /** Chế độ khung hình máy ảnh (`full` toàn thân hoặc `bust` bán thân thích ứng KA12). */
   cameraFraming?: CupCameraFramingMode;
   /** Bật đèn viền lạnh mức vừa cho trang Cốc PC khung bán thân (KA12, mặc định tắt ở desktop & Pi). */
@@ -733,15 +739,17 @@ function onAvatarPointerUp() {
   if (isAvatarDragging.value) {
     isAvatarDragging.value = false;
     setDangleState(false, 0);
-    const current = getAvatarLocomotionSnapshot();
-
-    // Ném theo quán tính hoặc vị trí thả
-    const targetX =
-      pointerVelocityX < -250 ? 0.08 : pointerVelocityX > 250 ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
-
-    // Hạ cánh êm ái xuống mặt sàn góc màn hình
     suppressWanderTemporarily(30000);
-    moveToAvatar(targetX, 1.0, { run: true });
+    if (props.releaseTo === 'home') {
+      // Cốc: hạ xuống rồi đi bộ về chỗ đứng quen thuộc giữa màn
+      moveToAvatar(props.screenPos?.x ?? 0.5, props.screenPos?.y ?? 1.0);
+    } else {
+      // Ném theo quán tính hoặc vị trí thả, hạ cánh êm ái xuống mặt sàn góc màn hình
+      const current = getAvatarLocomotionSnapshot();
+      const targetX =
+        pointerVelocityX < -250 ? 0.08 : pointerVelocityX > 250 ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
+      moveToAvatar(targetX, 1.0, { run: true });
+    }
     playGesture('nod');
   } else {
     // Click thông thường mà không kéo: kích hoạt tương tác
@@ -750,6 +758,11 @@ function onAvatarPointerUp() {
 }
 
 function onAvatarDoubleClick() {
+  // Cốc giữ nhân vật ở giữa màn: bấm đúp chỉ là một lần tương tác, không né ra góc
+  if (props.releaseTo === 'home') {
+    triggerMotion();
+    return;
+  }
   // Click đúp: nhanh chóng né sang góc đối diện
   const current = getAvatarLocomotionSnapshot();
   const oppositeCorner = current.x < 0.5 ? 'right' : 'left';

@@ -150,11 +150,11 @@ Khi nghi ngờ hoặc xác nhận một token hay khoá bí mật đã bị lộ
 - **[MỘT PHẦN]** Wake word: có code nhưng tắt mặc định, bật bằng `LIVA_WAKE_MODE`.
 - `probe db --path` có thể tạo DB mới hoặc thêm một tiến trình ghi vào DB đang dùng (mục 4.4).
 
-## 6. Kế hoạch chạy thử trên máy Windows sạch (U2, R6-2)
+## 6. Kế hoạch và kết quả chạy thử trên máy Windows sạch (U2, R6-2)
 
-**Trạng thái: KẾ HOẠCH, CHƯA CHẠY.** Mọi ô "Kết quả" bên dưới để trống cho đến khi có người chạy trên máy thật; tài liệu này không chứa kết quả nào và không suy kết quả từ code. Hàng U2 ở [lộ trình](../04-ke-hoach/01-lo-trinh.md) vẫn mở cho tới khi các ô được điền từ lần chạy thật. Nguồn các mục phải kiểm: R6-2 trong [nghiên cứu phát hành Beta](../04-ke-hoach/09-nghien-cuu-phat-hanh-beta-windows.md).
+**Trạng thái: ĐANG CHẠY — ĐÃ PHỦ PHẦN WINDOWS SANDBOX (KHÔNG VC++ / KHÔNG `nvcuda.dll` / OFFLINE, K230 14/12/2026), CHƯA ĐÓNG U2.** Hàng U2 ở [lộ trình](../04-ke-hoach/01-lo-trinh.md) vẫn mở cho tới khi đủ các máy thật/VM phủ các điều kiện còn lại ở §6.4 (máy **chưa có WebView2**, Windows 10, Smart App Control, SmartScreen Mark-of-the-Web và tải model đầu cuối). Nguồn các mục phải kiểm: R6-2 trong [nghiên cứu phát hành Beta](../04-ke-hoach/09-nghien-cuu-phat-hanh-beta-windows.md).
 
-> **Tham chiếu tiến độ (phần 1):** Phần kiểm máy sạch thật (không có VC++ Runtime và không có driver GPU) được thực hiện qua Windows Sandbox trên máy bàn thử nghiệm (C3b), còn buổi cài thử do người dùng tự bấm chạy trên Dell (D2, chờ đủ bộ cài CPU + CUDA / `OWNER-GATE`). Các ô "Kết quả" ở §6.1 và §6.2 giữ trống cho tới khi hoàn tất D2 và C3b ở phần 2; bảng §6.5 bên dưới ghi nhận các số đo thực tế đã có trên hai cấu hình phần cứng từ binary lõi độc lập.
+> **Tham chiếu tiến độ:** Đã hoàn tất 2 lượt kiểm máy sạch trên Windows Sandbox (`K230`, 14/12/2026 — bản CPU trước, bản CUDA kèm `-HideNvCuda` sau, xem §6.6 và báo cáo `test_runs/liva-case_K230_report.md` trên hub). Vì ảnh Windows Sandbox Windows 11 Build `26100` cài sẵn `WebView2 158.0.4370.61`, kết quả Sandbox **chưa đủ điều kiện "chưa có WebView2"** và chưa thay được buổi bấm cài có SmartScreen/Smart App Control (`OWNER-GATE`). Bảng §6.5 ghi nhận thêm số đo từ binary lõi độc lập trên hai cấu hình phần cứng.
 
 **Vì sao đặt ở tài liệu này** (không đặt ở `03-huong-dan-phat-trien-va-debug.md`): checklist là việc của người vận hành/người thử trên máy không có công cụ dev, và kết quả của nó là đầu vào cho mục xử lý sự cố (thiếu runtime, bị chặn, không nạp được model). Tài liệu `03-` dành cho người có mã nguồn; chỉ trỏ sang đó cho phần log (§6.1 của nó).
 
@@ -212,6 +212,29 @@ Các lượt đo dưới đây chạy trực tiếp bằng binary release độc
 
 - **Sàn RAM khuyến nghị (`16 GB` trên laptop CPU với `gemma-4-E4B Q4_K_XL`):** bản thân tiến trình lõi `liva-native-core` đạt đỉnh `~6,14 GB` WorkingSet (`~4,27 GB` PrivateBytes) khi nạp đủ GGUF + bộ ONNX tối thiểu; máy `8 GB` RAM sẽ thiếu khoảng trống bộ nhớ khi chạy song song Windows và ứng dụng khác (suy luận từ số đo trên, chưa thử trên máy `8 GB`).
 - **Đánh đổi CPU vs CUDA:** trên laptop CPU AVX2 (i7-1355U), tốc độ sinh chữ đạt trung vị `7,48 tok/s` nhưng prefill cho prompt `150–200` token mất `8–13 s` trước khi ra token đầu; khi offload đủ 43/43 lớp lên GPU CUDA rời (`RTX 5060 Ti`, `LIVA_LLM_N_GPU_LAYERS=99`), TTFT giảm xuống `p50 = 26,4 ms` và thông lượng đạt `98,7 tok/s`.
+
+### 6.6. Checklist máy sạch sinh từ chạy thực tế trên Windows Sandbox (K230, 14/12/2026)
+
+Hai lượt chạy tự động bằng bộ kịch bản [`scripts/u2-sandbox/`](../../scripts/u2-sandbox/README.md) trên `WIN1` (`Microsoft Windows 11 Enterprise 10.0.26100 Build 26100`, `<VGpu>Disable</VGpu>`, `<Networking>Disable</Networking>`, `<ProtectedClient>Enable</ProtectedClient>`, `8192 MB` RAM, không có VC++ Redistributable trong Registry hay `System32`) đã xác nhận hoạt động thực tế của cả bộ cài CPU lẫn bộ cài CUDA (lượt CUDA bật thêm `-HideNvCuda` trong Sandbox để ẩn hoàn toàn `System32\nvcuda.dll`):
+
+| Hạng mục kiểm | Lượt 1 — Bộ cài CPU (`564cc577`, 14/12) | Lượt 2 — Bộ cài CUDA (`59ff9ad4`, `-HideNvCuda`) |
+|---|---|---|
+| Bộ cài & SHA-256 | `Lyra_1.0.0_x64-setup_2026-12-14_023to15.exe` (`356,48 MB`, `74d31340…`) | `Lyra_1.0.0_x64-setup.exe` (`927,91 MB`, `e95546dc…`) |
+| Trước cài (môi trường Sandbox) | `VC++ = ABSENT` (`4/4` DLL `System32` vắng), `WebView2 = 158.0.4370.61` *(có sẵn)*, Offline | `VC++ = ABSENT`, **`nvcuda.dll = ABSENT`** (`RENAMED_OK`), `WebView2 = 158.0.4370.61` *(có sẵn)*, Offline |
+| Cài NSIS (`/S`) & tệp đích | `exit 0` (`27,8 s`) → `%LOCALAPPDATA%\Lyra` (`7` tệp, đủ `4/4` DLL VC++ `14.44.35211.0`, tạo `Lyra.lnk` ở Desktop & Start Menu) | `exit 0` (`75,1 s`) → `%LOCALAPPDATA%\Lyra` (`10` tệp, đủ `4/4` DLL VC++ + `3` DLL CUDA 12 `cublas64_12`/`cublasLt64_12`/`cudart64_12`, tạo `Lyra.lnk`) |
+| Khởi chạy `liva-desktop.exe` (30 s) | **Sống (`ALIVE=True`)**, `WS = 49,9 MB`, `6` tiến trình `msedgewebview2`, hiện hộp thoại **`Lyra — SAO LƯU khoá mã hoá`**, `0` lỗi Lyra trong Event Viewer | **Sống (`ALIVE=True`)**, `WS = 196,3 MB`, `6` tiến trình `msedgewebview2`, hiện hộp thoại **`Lyra — SAO LƯU khoá mã hoá`**, lùi sạch về CPU (`n_gpu_layers=0`, `DB migration v2..21`, `LlmActor started`, `0` lỗi Lyra trong Event Viewer) |
+| `e2e-gateway-ci.mjs --release` trong Sandbox | **`exit 0`, `8/8 đạt`** (`1,71 s`, khởi động IPC `159 ms`, `0` panic; binary ghép cặp `3ec39d0a…` đặt ngay cạnh DLL trong `%LOCALAPPDATA%\Lyra`) | **`exit 0`, `8/8 đạt`** (`4,18 s`, khởi động IPC `312 ms`, `0` panic; binary CUDA ghép cặp `2d424f4f…` chạy sạch khi vắng cả VC++ lẫn `nvcuda.dll`) |
+
+**Checklist thao tác chuẩn cho mỗi đợt kiểm tra máy sạch trước khi phát hành:**
+
+1. **Kiểm tồn kho trước cài:** ghi bản Windows (`BuildNumber`), xác nhận `HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64` và 4 tệp `msvcp140*.dll`/`vcruntime140*.dll` trong `System32` là `ABSENT`, ghi phiên bản `WebView2` (nếu có sẵn phải ghi rõ là *chưa kiểm nhánh chưa có WebView2*), và trạng thái `nvcuda.dll`.
+2. **Chạy cài đặt theo đúng thứ tự CPU → CUDA (mỗi bản một Sandbox sạch riêng):** xác nhận mã thoát `0`, không cần mạng, không ghi lên `Program Files` (`currentUser` vào `%LOCALAPPDATA%\Lyra`), đủ `4/4` DLL VC++ app-local và (với bản CUDA) đủ `3` DLL `cublas64_12.dll`, `cublasLt64_12.dll`, `cudart64_12.dll` cùng `data\models-manifest.json`.
+3. **Kiểm tra khởi chạy & chụp màn hình từng bước:** mở `liva-desktop.exe` (giữ handle tiến trình bằng `ProcessStartInfo` để bắt đúng mã thoát nếu chết sớm trong trình nạp PE `0xC0000135`), đợi `30 s`, chụp màn hình Desktop sau cài và màn hình lần chạy đầu **`Lyra — SAO LƯU khoá mã hoá`** (`liva-native-core/src/lib.rs#escrow_message`), xác nhận `msedgewebview2` đã khởi tạo và `0` mục lỗi từ Lyra trong `Application` Event Log.
+4. **Kiểm tra đường dự phòng không có driver NVIDIA (bắt buộc cho bản CUDA):** chạy trong Sandbox với công tắc `-HideNvCuda` (có khoá cứng chỉ chạy khi `USERNAME=WDAGUtilityAccount`) để xác nhận `/DELAYLOAD:nvcuda.dll` lùi sạch về `n_gpu_layers=0` mà không văng hộp thoại thiếu DLL.
+5. **Chạy đầu-cuối IPC ngay trong môi trường sạch:** gắn `node.exe` chỉ đọc cùng bản `liva-native-core.exe` ghép cặp vào `%LOCALAPPDATA%\Lyra` (dùng chung đúng bộ DLL vừa cài), chạy `node scripts/e2e-gateway-ci.mjs --release --bin <path>` và yêu cầu `exit 0` (`8/8` khi không có model, `0` panic).
+6. **Ghi rõ ranh giới chưa phủ để chuyển `OWNER-GATE`:** Windows Sandbox trên Windows 11 Build `26100` có sẵn WebView2 và chạy im lặng `/S` không qua SmartScreen/Smart App Control — các hạng mục *chưa có WebView2*, *Windows 10*, *SmartScreen (Mark-of-the-Web)* và *Smart App Control* phải được kiểm tiếp trên VM riêng (Hyper-V, cần quyền admin) hoặc máy vật lý trước khi đóng hàng U2 ở §6.4.
+
+*(Lưu ý UX ghi nhận từ ảnh chụp K230: khung viền ASCII trong `escrow_message` bị xuống dòng lệch trên phông chữ `Segoe UI` của hộp thoại Windows và thân thông báo còn viết tên cũ `"LIVA"` trong khi tiêu đề là `"Lyra — SAO LƯU khoá mã hoá"` — ghi nhận để chỉnh gọn ở thẻ UI/UX sau, không chặn độ ổn định cài đặt.)*
 
 ## Liên quan
 

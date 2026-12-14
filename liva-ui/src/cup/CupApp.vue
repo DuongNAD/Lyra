@@ -254,6 +254,9 @@ const props = withDefaults(
     cupCoolRim?: boolean | CupCoolRimMode | null;
   }>(),
   {
+    // Vue tự ép prop boolean vắng mặt thành `false`. Để `undefined` thì khi `cup-main.ts` mount không
+    // truyền prop, cờ `?fps=1` trên URL mới bật được dòng FPS (đo trên Pi 5 thật 09/12/2026, K74).
+    fpsHud: undefined,
     subtitlesEnabled: null,
     parallaxEnabled: null,
     cameraFraming: null,
@@ -1532,6 +1535,7 @@ defineExpose({
             :screen-pos="{ x: 0.5, y: 0.96 }"
             :avatar-scale="0.72"
             :render-profile="renderProfileConfig"
+            release-to="home"
             :camera-framing="cameraFramingMode"
             :cup-cool-rim="cupCoolRimEnabled"
           />

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import { DANGLE_EXPRESSION_WEIGHTS } from '../../src/utils/avatarDangle';
 
 const {
   loadMixamoAnimationSetMock,
@@ -275,10 +276,12 @@ describe('K240 — use3DModel.ts điều khiển công khai, aux VRMA, barge-in,
     model.stepLocomotion(0.25, 1.5, false, 1 / 60);
     expect(animationMocks.updateLocomotionStep).toHaveBeenCalledWith(0.25, 1.5, false, 1 / 60);
 
-    // Dangle bật → đặt state dangle & biểu cảm ngạc nhiên; tắt → phục hồi idle & xoá biểu cảm
+    // Dangle bật → đặt state dangle & biểu cảm ngạc nhiên dịu (#265 avatarDangle); tắt → phục hồi idle & xoá biểu cảm
     model.setDangleState(true, 120);
     expect(animationMocks.setState).toHaveBeenCalledWith('dangle');
-    expect(rich.exprValues.surprised).toBeCloseTo(0.85, 5);
+    expect(rich.exprValues.surprised).toBeCloseTo(DANGLE_EXPRESSION_WEIGHTS.surprised, 5);
+    expect(rich.exprValues.oh).toBeCloseTo(DANGLE_EXPRESSION_WEIGHTS.oh, 5);
+    expect(rich.exprValues.aa).toBeCloseTo(DANGLE_EXPRESSION_WEIGHTS.aa, 5);
 
     model.setDangleState(false);
     expect(animationMocks.setState).toHaveBeenCalledWith('idle');
