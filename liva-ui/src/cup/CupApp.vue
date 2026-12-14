@@ -100,6 +100,13 @@ import {
   type CupTimerBannerState,
 } from '../composables/useTimerNotifications';
 import { cupEnUS, cupViVN, useI18n } from './cupI18n';
+import './cupFont.css';
+import CupTextLayer from './CupTextLayer.vue';
+import {
+  extractCupSubtitleFromStateDetail,
+  resolveCupSubtitlesEnabled,
+  shouldShowCupTouchControls,
+} from './cupTextLayer';
 import type { BlinkTelemetrySnapshot } from '../utils/blinkReopenTracker';
 import { resolveLyraClipForEmotion } from '../utils/avatarAnimationRegistry';
 import type { GestureName } from '../composables/useAvatarAnimation';
@@ -141,42 +148,52 @@ interface CupMockHarnessApi {
   getBlinkTelemetry: () => BlinkTelemetrySnapshot | null;
   getLoadedClips: () => string[];
   isModelReady: () => boolean;
+  setBrainState: (state: BrainState, detail?: string) => void;
+  setSubtitle: (text: string | null) => void;
+  setMicMuted: (muted: boolean, source?: 'hardware' | 'ui') => void;
 }
 
-const props = defineProps<{
-  /** Cho phép tiêm transport trong test (mặc định tạo WebSocketCupTransport tới 127.0.0.1:9444/ws). */
-  transport?: CupTransport;
-  /** Token phiên tuỳ chọn khi nhúng trong test (ưu tiên `<meta name="liva-cup-token">` khi chạy thật). */
-  token?: string;
-  /** URL WebSocket cầu nối cục bộ (mặc định `ws://127.0.0.1:9444/ws`). */
-  wsUrl?: string;
-  /** Cho phép tiêm composable nhận diện mặt giả trong test (mặc định dùng `useFaceTracking`). */
-  faceTracking?: UseFaceTrackingReturn;
-  /** Độ trễ trước khi màn hình tối nhẹ sau khi `PRESENCE` vắng mặt (ms, tuỳ chỉnh trong test). */
-  awayDimStartMs?: number;
-  /** Độ trễ trước khi màn hình tối sâu sau khi `PRESENCE` vắng mặt (ms, tuỳ chỉnh trong test). */
-  awayDeepDimMs?: number;
-  /** Phiên bản hiển thị trong trang thông tin nhỏ. */
-  appVersion?: string;
-  /** Tắt cứng ở v1 (`false`, QD-BODYLINK Q7 & QD-D21-CUP-MCP); chỉ bật ở GĐ5 / test riêng tư. */
-  cameraToolEnabled?: boolean;
-  /** Trạng thái nắp che camera vật lý GĐ5 (nếu có cảm biến). */
-  shutterClosed?: boolean;
-  /** Cho phép tiêm hàm chụp đúng 1 khung ảnh khi kiểm thử GĐ5. */
-  capturePhotoFrame?: (opts: { maxWidth: number; quality: number }) => Promise<CapturedJpegFrame | null>;
-  /** Hồ sơ hiển thị (`'pi'` cho Raspberry Pi 5 hoặc `'default'`); mặc định đọc từ `?profile=` hoặc `<meta name="liva-cup-profile">`. */
-  renderProfile?: CupRenderProfileName;
-  /** Chu kỳ dịch điểm ảnh chống lưu ảnh AMOLED (ms, tuỳ chỉnh trong test). */
-  amoledShiftIntervalMs?: number;
-  /** Bán kính dịch điểm ảnh AMOLED (px, luôn bị kẹp trần `AMOLED_PIXEL_SHIFT_MAX_PX`). */
-  amoledShiftRadiusPx?: number;
-  /** Thời gian rảnh trước khi làm mờ phần tử tĩnh trên màn AMOLED (ms, tuỳ chỉnh trong test). */
-  amoledStaticFadeIdleMs?: number;
-  /** Bật/tắt dòng đo FPS góc màn hình (`?fps=1`, mặc định tắt — đọc `FPS_METRICS` thật từ worker). */
-  fpsHud?: boolean;
-  /** Cửa sổ đo FPS theo giây (`?fps=1&fpswin=600`, mặc định tắt — chốt bảng tổng kết cho K74). */
-  fpsWindowSec?: number | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    /** Cho phép tiêm transport trong test (mặc định tạo WebSocketCupTransport tới 127.0.0.1:9444/ws). */
+    transport?: CupTransport;
+    /** Token phiên tuỳ chọn khi nhúng trong test (ưu tiên `<meta name="liva-cup-token">` khi chạy thật). */
+    token?: string;
+    /** URL WebSocket cầu nối cục bộ (mặc định `ws://127.0.0.1:9444/ws`). */
+    wsUrl?: string;
+    /** Cho phép tiêm composable nhận diện mặt giả trong test (mặc định dùng `useFaceTracking`). */
+    faceTracking?: UseFaceTrackingReturn;
+    /** Độ trễ trước khi màn hình tối nhẹ sau khi `PRESENCE` vắng mặt (ms, tuỳ chỉnh trong test). */
+    awayDimStartMs?: number;
+    /** Độ trễ trước khi màn hình tối sâu sau khi `PRESENCE` vắng mặt (ms, tuỳ chỉnh trong test). */
+    awayDeepDimMs?: number;
+    /** Phiên bản hiển thị trong trang thông tin nhỏ. */
+    appVersion?: string;
+    /** Tắt cứng ở v1 (`false`, QD-BODYLINK Q7 & QD-D21-CUP-MCP); chỉ bật ở GĐ5 / test riêng tư. */
+    cameraToolEnabled?: boolean;
+    /** Trạng thái nắp che camera vật lý GĐ5 (nếu có cảm biến). */
+    shutterClosed?: boolean;
+    /** Cho phép tiêm hàm chụp đúng 1 khung ảnh khi kiểm thử GĐ5. */
+    capturePhotoFrame?: (opts: { maxWidth: number; quality: number }) => Promise<CapturedJpegFrame | null>;
+    /** Hồ sơ hiển thị (`'pi'` cho Raspberry Pi 5 hoặc `'default'`); mặc định đọc từ `?profile=` hoặc `<meta name="liva-cup-profile">`. */
+    renderProfile?: CupRenderProfileName;
+    /** Chu kỳ dịch điểm ảnh chống lưu ảnh AMOLED (ms, tuỳ chỉnh trong test). */
+    amoledShiftIntervalMs?: number;
+    /** Bán kính dịch điểm ảnh AMOLED (px, luôn bị kẹp trần `AMOLED_PIXEL_SHIFT_MAX_PX`). */
+    amoledShiftRadiusPx?: number;
+    /** Thời gian rảnh trước khi làm mờ phần tử tĩnh trên màn AMOLED (ms, tuỳ chỉnh trong test). */
+    amoledStaticFadeIdleMs?: number;
+    /** Bật/tắt dòng đo FPS góc màn hình (`?fps=1`, mặc định tắt — đọc `FPS_METRICS` thật từ worker). */
+    fpsHud?: boolean;
+    /** Cửa sổ đo FPS theo giây (`?fps=1&fpswin=600`, mặc định tắt — chốt bảng tổng kết cho K74). */
+    fpsWindowSec?: number | null;
+    /** Bật/tắt phụ đề tuỳ chọn trên màn Cốc (mặc định `null` → đọc `?subtitles=`/`<meta>`, rơi về `false`, K236). */
+    subtitlesEnabled?: boolean | null;
+  }>(),
+  {
+    subtitlesEnabled: null,
+  },
+);
 
 const LOOPBACK_PREVIEW_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -186,6 +203,14 @@ const presenceVideoRef = ref<HTMLVideoElement | null>(null);
 const renderProfileConfig: AvatarRenderProfileConfig = resolveCupRenderProfile({
   profileProp: props.renderProfile,
 });
+const isPiProfile = renderProfileConfig.profile === 'pi';
+const showTouchControls = shouldShowCupTouchControls(renderProfileConfig.profile);
+const subtitlesEnabled = computed(() =>
+  resolveCupSubtitlesEnabled({
+    prop: typeof props.subtitlesEnabled === 'boolean' ? props.subtitlesEnabled : undefined,
+  }),
+);
+const subtitleText = ref<string | null>(null);
 const fpsHudEnabled = props.fpsHud !== undefined ? props.fpsHud : isCupFpsHudEnabled();
 const resolvedFpsWindowSec =
   props.fpsWindowSec !== undefined
@@ -628,6 +653,17 @@ const isBrainSpeaking = computed(
     uiState.value.connectionState === 'connected' &&
     brainState.value === 'speaking',
 );
+const micMutedLabel = computed(() => t('cup_mic_muted_label'));
+const micMutedDetail = computed(() => {
+  if (isBridgeMicMuted.value) return t('cup_mic_muted_hw');
+  return isPiProfile ? t('cup_mic_muted_ui_pi') : t('cup_mic_muted_ui');
+});
+const speakingLabel = computed(() => t('cup_speaking_label'));
+const speakingDetail = computed(() => t('cup_speaking_detail'));
+const sleepText = computed(() => t('cup_sleep_text'));
+const presenceDimHint = computed(() =>
+  isPiProfile ? t('cup_presence_dim_hint_pi') : t('cup_presence_dim_hint'),
+);
 
 const screenDimmer = new CupScreenDimmerController({
   dimStartDelayMs: props.awayDimStartMs,
@@ -762,6 +798,7 @@ watch(isSleeping, (sleeping, wasSleeping) => {
   if (sleeping) {
     micCapture.stop();
     brainState.value = null;
+    subtitleText.value = null;
     talkController.forceIdleIfTalking();
     pendingSpeakerAcks.length = 0;
     if (hasQueuedAudio) {
@@ -841,6 +878,8 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
       const parsedTimer = parseCupTimerDetail(detail);
       if (parsedTimer) {
         cupTimerOverlay.value = parsedTimer.mode === 'clear' ? null : parsedTimer;
+      } else {
+        subtitleText.value = extractCupSubtitleFromStateDetail(state, detail);
       }
       if (state === 'interrupted') {
         pendingSpeakerAcks.length = 0;
@@ -871,6 +910,7 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
     case 'flush': {
       epochGate.observeFlush(message.data.min_turn_epoch);
       pendingSpeakerAcks.length = 0;
+      subtitleText.value = null;
       resetVisemes();
       hasQueuedAudio = false;
       speaker.flush();
@@ -954,6 +994,28 @@ onMounted(() => {
             isModelReady: () => {
               const loaded = engineRef.value?.isLoaded;
               return typeof loaded === 'boolean' ? loaded : Boolean(loaded?.value);
+            },
+            setBrainState: (state, detail) => {
+              activeTransport.emitEnvelope(nextSeqId(), {
+                type: 'state',
+                data: { state, turn_epoch: 1, ...(detail !== undefined ? { detail } : {}) },
+              });
+            },
+            setSubtitle: (text) => {
+              subtitleText.value =
+                typeof text === 'string' && text.trim().length > 0 ? text.trim() : null;
+            },
+            setMicMuted: (muted, source = 'hardware') => {
+              if (source === 'hardware') {
+                activeTransport.emitControl({
+                  type: 'status',
+                  connection: bridgeStatus.value?.connection ?? 'connected',
+                  paired: bridgeStatus.value?.paired ?? true,
+                  mic_muted: muted,
+                });
+              } else {
+                micMode.value = muted ? 'muted' : 'idle';
+              }
             },
           };
           (window as unknown as { __LIVA_CUP_MOCK__?: CupMockHarnessApi }).__LIVA_CUP_MOCK__ =
@@ -1054,6 +1116,9 @@ defineExpose({
   toggleInfoPanel,
   wakeScreen,
   renderProfile: renderProfileConfig,
+  showTouchControls,
+  subtitlesEnabled,
+  subtitleText,
   fpsHudEnabled,
   fpsSnapshot,
   fpsWindowSnapshot,
@@ -1073,6 +1138,7 @@ defineExpose({
       class="cup-frame"
       :class="{
         'cup-frame--sleeping': isSleeping,
+        'cup-frame--muted': isMicMuted,
         'cup-frame--listening': listeningIndicator.active,
         'cup-frame--speaking': isBrainSpeaking,
         'cup-frame--presence-dimming': !isSleeping && dimSnapshot.level === 'dimming',
@@ -1153,52 +1219,27 @@ defineExpose({
         </template>
       </div>
 
-      <!-- Biểu ngữ cảnh báo rõ ràng khi mic đang tắt (nút phần cứng trên đế hoặc khoá mic cục bộ, M34) -->
-      <div
-        v-if="isMicMuted"
-        class="cup-mic-muted-banner"
-        data-testid="cup-mic-muted-banner"
-        :data-source="isBridgeMicMuted ? 'hardware' : 'ui'"
-        role="status"
-        aria-live="polite"
-      >
-        <span class="cup-mic-muted-dot" aria-hidden="true" />
-        <span class="cup-mic-muted-label">{{ t('cup_mic_muted_label') }}</span>
-        <span class="cup-mic-muted-detail">
-          {{ isBridgeMicMuted ? t('cup_mic_muted_hw') : t('cup_mic_muted_ui') }}
-        </span>
-      </div>
-
-      <!-- Đèn báo "đang nghe" trên màn hình khi mic mở hoặc LIVA đang lắng nghe (D27) -->
-      <div
-        v-if="listeningIndicator.active"
-        class="cup-listening-banner"
-        :class="{ 'cup-listening-banner--mic': listeningIndicator.micOpen }"
-        data-testid="cup-listening-indicator"
-        :data-listening="String(listeningIndicator.active)"
-        :data-mic-open="String(listeningIndicator.micOpen)"
-        :data-source="listeningIndicator.source"
-        role="status"
-        aria-live="polite"
-      >
-        <span class="cup-listening-led" data-testid="cup-listening-led" aria-hidden="true" />
-        <span class="cup-listening-label">{{ listeningIndicator.label }}</span>
-        <span class="cup-listening-detail">{{ listeningIndicator.detail }}</span>
-      </div>
-
-      <!-- Biểu ngữ "đang nói" trên màn hình khi LIVA đang phát lời đáp (`STATE: speaking`, K16) -->
-      <div
-        v-if="isBrainSpeaking && !listeningIndicator.active && !isMicMuted"
-        class="cup-speaking-banner"
-        data-testid="cup-speaking-indicator"
-        :data-speaking="String(isBrainSpeaking)"
-        role="status"
-        aria-live="polite"
-      >
-        <span class="cup-speaking-led" data-testid="cup-speaking-led" aria-hidden="true" />
-        <span class="cup-speaking-label">{{ t('cup_speaking_label') }}</span>
-        <span class="cup-speaking-detail">{{ t('cup_speaking_detail') }}</span>
-      </div>
+      <!-- Lớp chữ trạng thái, cảnh báo tắt mic tức thì và phụ đề tuỳ chọn (K236) -->
+      <CupTextLayer
+        :is-pi-profile="isPiProfile"
+        :is-mic-muted="isMicMuted"
+        :is-bridge-mic-muted="isBridgeMicMuted"
+        :mic-muted-label="micMutedLabel"
+        :mic-muted-detail="micMutedDetail"
+        :listening-indicator="listeningIndicator"
+        :is-brain-speaking="isBrainSpeaking"
+        :speaking-label="speakingLabel"
+        :speaking-detail="speakingDetail"
+        :brain-state="brainState"
+        :connection-connected="uiState.connectionState === 'connected'"
+        :is-sleeping="isSleeping"
+        :sleep-text="sleepText"
+        :is-presence-dimmed="isPresenceDimmed"
+        :dim-snapshot="dimSnapshot"
+        :presence-dim-hint="presenceDimHint"
+        :subtitles-enabled="subtitlesEnabled"
+        :subtitle-text="subtitleText"
+      />
 
       <!-- K27 (BL-02): Đếm ngược / báo thức trên màn Cốc qua trường `STATE.detail` có sẵn -->
       <button
@@ -1240,27 +1281,6 @@ defineExpose({
         <span class="cup-camera-notice-text">{{ cameraNoticeText }}</span>
       </div>
 
-      <!-- Lớp phủ ngủ & màn tối dần khi mất kết nối LIVA (GĐ5) -->
-      <div v-if="isSleeping" class="cup-sleep-overlay" data-testid="cup-sleep-overlay" role="status">
-        <span class="cup-sleep-zzz" aria-hidden="true">Z z z</span>
-        <span class="cup-sleep-text">{{ t('cup_sleep_text') }}</span>
-      </div>
-
-      <!-- Lớp làm tối dần khi vắng người lâu theo PRESENCE (D27) -->
-      <div
-        v-if="isPresenceDimmed"
-        class="cup-presence-dim-overlay"
-        :class="`cup-presence-dim-overlay--${dimSnapshot.level}`"
-        data-testid="cup-presence-dim-overlay"
-        :data-dim-level="dimSnapshot.level"
-        :data-brightness="String(dimSnapshot.brightness)"
-        role="status"
-      >
-        <span v-if="dimSnapshot.level === 'dimmed'" class="cup-presence-dim-hint">
-          {{ t('cup_presence_dim_hint') }}
-        </span>
-      </div>
-
       <!-- Trang thông tin nhỏ: IP, ghép đôi, phiên bản (mở bằng cử chỉ hoặc phím I / F1, D27) -->
       <CupInfoOverlay
         v-if="isInfoOpen"
@@ -1268,8 +1288,8 @@ defineExpose({
         @close="closeInfoPanel"
       />
 
-      <!-- Cụm điều khiển đáy: nút nói / giữ tắt mic + nhận diện hiện diện cục bộ -->
-      <footer class="cup-controls" data-testid="cup-controls">
+      <!-- Cụm điều khiển đáy: nút nói / giữ tắt mic + nhận diện hiện diện cục bộ (ẩn ở hồ sơ Pi vì DFR1262 không cảm ứng, K120/K236) -->
+      <footer v-if="showTouchControls" class="cup-controls" data-testid="cup-controls">
         <button
           type="button"
           class="cup-presence-btn"
@@ -1311,6 +1331,7 @@ defineExpose({
       <div
         v-if="bridgeStatus"
         class="cup-status-indicator"
+        :class="{ 'cup-status-indicator--sr': !showTouchControls }"
         data-testid="cup-bridge-status"
         :data-connection="bridgeStatus.connection"
         :data-paired="String(bridgeStatus.paired)"
