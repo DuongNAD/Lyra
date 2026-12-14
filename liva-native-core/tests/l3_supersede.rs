@@ -7,6 +7,9 @@
 use liva_native_core::agent::graph::ConversationMemoryScope;
 use liva_native_core::crypto::EncryptionEngine;
 use liva_native_core::db::csr_graph::CsrGraph;
+use liva_native_core::db::l3_crypto::{
+    is_encrypted_node_id, is_encrypted_relation_key, l3_node_id, l3_relation_key,
+};
 use liva_native_core::db::{DatabasePool, MEMORY_VECTOR_DIM, persist_conversation_event_vector};
 use liva_native_core::memory_consolidation::{
     SINGLE_VALUED_RELATIONS, consume_pending_once, is_single_valued_relation,
@@ -71,19 +74,29 @@ fn seed_turn(
 
 fn edge_state(
     pool: &DatabasePool,
+    crypto: &EncryptionEngine,
     source: &str,
     relation: &str,
     target: &str,
 ) -> (i64, Option<i64>, String, String) {
     let conn = pool.readers.get().expect("reader");
-    conn.query_row(
-        "SELECT obsolete, valid_to, owner_domain, category
-         FROM l3_edges
-         WHERE source = ?1 AND relation = ?2 AND target = ?3",
-        rusqlite::params![source, relation, target],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )
-    .expect("edge must exist")
+    let src_k3 = l3_node_id(crypto, source);
+    let rel_r3 = l3_relation_key(crypto, relation);
+    let tgt_k3 = l3_node_id(crypto, target);
+    let (obs, vt, dom, cat, rel_enc): (i64, Option<i64>, String, String, String) = conn
+        .query_row(
+            "SELECT obsolete, valid_to, owner_domain, category, relation_enc
+             FROM l3_edges
+             WHERE source = ?1 AND relation = ?2 AND target = ?3",
+            rusqlite::params![src_k3, rel_r3, tgt_k3],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .expect("encrypted edge must exist");
+    assert!(
+        rel_enc.starts_with("v2:"),
+        "relation_enc phải được mã hoá v2:, got {rel_enc}"
+    );
+    (obs, vt, dom, cat)
 }
 
 #[test]
@@ -158,7 +171,7 @@ async fn k55_single_valued_works_at_supersedes_old_edge_and_graph_block_keeps_on
     );
 
     // Kiểm bảng l3_edges trong SQLite: cạnh cũ obsolete=1 + valid_to, cạnh mới active.
-    let (obs_old, vt_old, _, _) = edge_state(&pool, "Lan", "works_at", "Công ty Alpha");
+    let (obs_old, vt_old, _, _) = edge_state(&pool, &crypto, "Lan", "works_at", "Công ty Alpha");
     assert_eq!(obs_old, 1, "cạnh cũ phải có obsolete = 1");
     assert_eq!(
         vt_old,
@@ -166,7 +179,7 @@ async fn k55_single_valued_works_at_supersedes_old_edge_and_graph_block_keeps_on
         "cạnh cũ phải ghi valid_to bằng mốc thời gian của cạnh mới"
     );
 
-    let (obs_new, vt_new, _, _) = edge_state(&pool, "Lan", "works_at", "Công ty Beta");
+    let (obs_new, vt_new, _, _) = edge_state(&pool, &crypto, "Lan", "works_at", "Công ty Beta");
     assert_eq!(obs_new, 0, "cạnh mới phải đang hiệu lực (obsolete = 0)");
     assert_eq!(vt_new, None, "cạnh mới phải có valid_to = NULL");
 
@@ -213,10 +226,10 @@ async fn k55_located_in_and_capital_of_supersede_while_multivalued_relations_coe
     let b_loc = consume_pending_once(&pool, &crypto, 25).await.unwrap();
     assert_eq!(b_loc.l3_edges_superseded, 1);
 
-    let (obs_hn, vt_hn, _, _) = edge_state(&pool, "Minh", "located_in", "Hà Nội");
+    let (obs_hn, vt_hn, _, _) = edge_state(&pool, &crypto, "Minh", "located_in", "Hà Nội");
     assert_eq!(obs_hn, 1);
     assert_eq!(vt_hn, Some(20_000));
-    let (obs_dn, vt_dn, _, _) = edge_state(&pool, "Minh", "located_in", "Đà Nẵng");
+    let (obs_dn, vt_dn, _, _) = edge_state(&pool, &crypto, "Minh", "located_in", "Đà Nẵng");
     assert_eq!(obs_dn, 0);
     assert_eq!(vt_dn, None);
 
@@ -243,11 +256,25 @@ async fn k55_located_in_and_capital_of_supersede_while_multivalued_relations_coe
     let b_cap = consume_pending_once(&pool, &crypto, 25).await.unwrap();
     assert_eq!(b_cap.l3_edges_superseded, 1);
     assert_eq!(
-        edge_state(&pool, "Thành phố Sao", "capital_of", "Vương quốc Cũ").0,
+        edge_state(
+            &pool,
+            &crypto,
+            "Thành phố Sao",
+            "capital_of",
+            "Vương quốc Cũ"
+        )
+        .0,
         1
     );
     assert_eq!(
-        edge_state(&pool, "Thành phố Sao", "capital_of", "Vương quốc Mới").0,
+        edge_state(
+            &pool,
+            &crypto,
+            "Thành phố Sao",
+            "capital_of",
+            "Vương quốc Mới"
+        )
+        .0,
         0
     );
 
@@ -283,7 +310,7 @@ async fn k55_located_in_and_capital_of_supersede_while_multivalued_relations_coe
         ("likes", "Cà phê"),
         ("likes", "Trà xanh"),
     ] {
-        let (obs, vt, _, _) = edge_state(&pool, "Lan", rel, obj);
+        let (obs, vt, _, _) = edge_state(&pool, &crypto, "Lan", rel, obj);
         assert_eq!(obs, 0, "cạnh đa trị ({rel} -> {obj}) phải giữ obsolete = 0");
         assert_eq!(vt, None);
     }
@@ -356,10 +383,22 @@ async fn k55_supersede_isolates_owners_and_telegram_groups() {
     );
     let b_l = consume_pending_once(&pool, &crypto, 25).await.unwrap();
     assert_eq!(b_l.l3_edges_superseded, 1);
-    assert_eq!(edge_state(&pool, "Lan", "works_at", "LocalCorp").0, 1);
-    assert_eq!(edge_state(&pool, "Lan", "works_at", "LocalCorpNew").0, 0);
-    assert_eq!(edge_state(&pool, "Lan", "works_at", "TelegramDmCorp").0, 0);
-    assert_eq!(edge_state(&pool, "Lan", "works_at", "GroupOneCorp").0, 0);
+    assert_eq!(
+        edge_state(&pool, &crypto, "Lan", "works_at", "LocalCorp").0,
+        1
+    );
+    assert_eq!(
+        edge_state(&pool, &crypto, "Lan", "works_at", "LocalCorpNew").0,
+        0
+    );
+    assert_eq!(
+        edge_state(&pool, &crypto, "Lan", "works_at", "TelegramDmCorp").0,
+        0
+    );
+    assert_eq!(
+        edge_state(&pool, &crypto, "Lan", "works_at", "GroupOneCorp").0,
+        0
+    );
 
     // 2. Nhóm Telegram (-100555) cập nhật -> CHỈ supersede GroupOneCorp, không chạm DM của telegram:42.
     seed_turn(
@@ -373,10 +412,16 @@ async fn k55_supersede_isolates_owners_and_telegram_groups() {
     );
     let b_g = consume_pending_once(&pool, &crypto, 25).await.unwrap();
     assert_eq!(b_g.l3_edges_superseded, 1);
-    assert_eq!(edge_state(&pool, "Lan", "works_at", "GroupOneCorp").0, 1);
-    assert_eq!(edge_state(&pool, "Lan", "works_at", "GroupOneCorpNew").0, 0);
     assert_eq!(
-        edge_state(&pool, "Lan", "works_at", "TelegramDmCorp").0,
+        edge_state(&pool, &crypto, "Lan", "works_at", "GroupOneCorp").0,
+        1
+    );
+    assert_eq!(
+        edge_state(&pool, &crypto, "Lan", "works_at", "GroupOneCorpNew").0,
+        0
+    );
+    assert_eq!(
+        edge_state(&pool, &crypto, "Lan", "works_at", "TelegramDmCorp").0,
         0,
         "tin trong nhóm Telegram tuyệt đối không được làm lỗi thời cạnh DM riêng"
     );
@@ -393,13 +438,16 @@ async fn k55_supersede_isolates_owners_and_telegram_groups() {
     );
     let b_d = consume_pending_once(&pool, &crypto, 25).await.unwrap();
     assert_eq!(b_d.l3_edges_superseded, 1);
-    assert_eq!(edge_state(&pool, "Lan", "works_at", "TelegramDmCorp").0, 1);
     assert_eq!(
-        edge_state(&pool, "Lan", "works_at", "TelegramDmCorpNew").0,
+        edge_state(&pool, &crypto, "Lan", "works_at", "TelegramDmCorp").0,
+        1
+    );
+    assert_eq!(
+        edge_state(&pool, &crypto, "Lan", "works_at", "TelegramDmCorpNew").0,
         0
     );
     assert_eq!(
-        edge_state(&pool, "Lan", "works_at", "GroupOneCorpNew").0,
+        edge_state(&pool, &crypto, "Lan", "works_at", "GroupOneCorpNew").0,
         0,
         "cập nhật DM không được chạm cạnh của nhóm Telegram"
     );
@@ -448,12 +496,12 @@ async fn k55_reasserting_old_value_reactivates_edge_and_supersedes_intermediate(
     let b3 = consume_pending_once(&pool, &crypto, 25).await.unwrap();
     assert_eq!(b3.l3_edges_superseded, 1);
 
-    let (obs_a, vt_a, _, cat_a) = edge_state(&pool, "Lan", "works_at", "Công ty A");
+    let (obs_a, vt_a, _, cat_a) = edge_state(&pool, &crypto, "Lan", "works_at", "Công ty A");
     assert_eq!(obs_a, 0, "Công ty A phải được kích hoạt lại");
     assert_eq!(vt_a, None);
     assert_eq!(cat_a, "conversation:c3");
 
-    let (obs_b, vt_b, _, _) = edge_state(&pool, "Lan", "works_at", "Công ty B");
+    let (obs_b, vt_b, _, _) = edge_state(&pool, &crypto, "Lan", "works_at", "Công ty B");
     assert_eq!(
         obs_b, 1,
         "Công ty B phải bị supersede khi quay lại Công ty A"
@@ -496,10 +544,10 @@ async fn k55_same_batch_chronological_supersede_keeps_latest_object() {
     assert_eq!(batch.l3_triples_extracted, 2);
     assert_eq!(batch.l3_edges_superseded, 1);
 
-    let (obs_old, vt_old, _, _) = edge_state(&pool, "Lan", "works_at", "Cửa hàng Cũ");
+    let (obs_old, vt_old, _, _) = edge_state(&pool, &crypto, "Lan", "works_at", "Cửa hàng Cũ");
     assert_eq!(obs_old, 1);
     assert_eq!(vt_old, Some(20_000));
-    let (obs_new, vt_new, _, _) = edge_state(&pool, "Lan", "works_at", "Cửa hàng Mới");
+    let (obs_new, vt_new, _, _) = edge_state(&pool, &crypto, "Lan", "works_at", "Cửa hàng Mới");
     assert_eq!(obs_new, 0);
     assert_eq!(vt_new, None);
 
@@ -507,4 +555,137 @@ async fn k55_same_batch_chronological_supersede_keeps_latest_object() {
     let block = render_scoped_graph_block(&csr, "Lan đang làm việc ở đâu?", &scope);
     assert!(block.contains("Cửa hàng Mới"));
     assert!(!block.contains("Cửa hàng Cũ"));
+}
+
+#[tokio::test]
+async fn k170_2_consolidation_encrypts_l3_disk_and_supersedes_legacy_plaintext() {
+    let pool = DatabasePool::new_in_memory().expect("in-memory db");
+    let crypto = EncryptionEngine::new("k170-2-consolidation-enc-32bytes");
+    let scope = ConversationMemoryScope::new("local", "k170_conv").unwrap();
+
+    // 1. Seed một lượt mới và kiểm tra quét raw SQLite: 0 xuất hiện plaintext.
+    seed_turn(
+        &pool,
+        &crypto,
+        "t_k170_1",
+        "Người dùng: Trâm làm việc tại Zeta Labs.\nLIVA: Đã nhớ.",
+        scope.storage_domain(),
+        scope.storage_category(),
+        Some(100_000),
+    );
+    let b1 = consume_pending_once(&pool, &crypto, 25).await.unwrap();
+    assert_eq!(b1.l3_triples_extracted, 1);
+
+    {
+        let conn = pool.readers.get().expect("reader");
+        let mut nstmt = conn
+            .prepare("SELECT id, label, properties FROM l3_nodes")
+            .unwrap();
+        let nodes: Vec<(String, String, String)> = nstmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(nodes.len(), 2);
+        for (id, label, props) in &nodes {
+            assert!(is_encrypted_node_id(id), "id phải là k3:, got {id}");
+            assert!(label.starts_with("v2:"), "label phải là v2:, got {label}");
+            assert!(
+                props.starts_with("v2:"),
+                "properties phải là v2:, got {props}"
+            );
+            for raw in [id, label, props] {
+                assert!(!raw.contains("Trâm"), "rò plaintext Trâm trên đĩa: {raw}");
+                assert!(
+                    !raw.contains("Zeta Labs"),
+                    "rò plaintext Zeta Labs trên đĩa: {raw}"
+                );
+            }
+        }
+
+        let mut estmt = conn
+            .prepare("SELECT source, target, relation, relation_enc FROM l3_edges")
+            .unwrap();
+        let edges: Vec<(String, String, String, String)> = estmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(edges.len(), 1);
+        for (s, t, r, re) in &edges {
+            assert!(is_encrypted_node_id(s));
+            assert!(is_encrypted_node_id(t));
+            assert!(is_encrypted_relation_key(r));
+            assert!(re.starts_with("v2:"));
+            for raw in [s, t, r, re] {
+                assert!(!raw.contains("Trâm"), "rò Trâm ở cạnh: {raw}");
+                assert!(!raw.contains("Zeta Labs"), "rò Zeta Labs ở cạnh: {raw}");
+                assert!(!raw.contains("works_at"), "rò works_at ở cạnh: {raw}");
+            }
+        }
+    }
+
+    // Đồ thị CSR trong RAM vẫn trả đúng plaintext cho LLM prompt (không rò k3:/r3:/v2:)
+    let csr1 = pool.get_compiled_csr_graph();
+    let block1 = render_scoped_graph_block(&csr1, "Trâm làm việc ở đâu?", &scope);
+    assert!(
+        block1.contains("- [Tri thức] Trâm works_at Zeta Labs"),
+        "CSR phải giải mã đủ bộ ba; thực tế:\n{block1}"
+    );
+    assert!(!block1.contains("k3:") && !block1.contains("r3:") && !block1.contains("v2:"));
+
+    // 2. Chèn thêm một cạnh plaintext cũ (trước K170-3 migrate) cho chủ thể khác và supersede bằng lượt mã hoá mới.
+    {
+        let conn = pool.writer.get().expect("writer");
+        conn.execute(
+            "INSERT INTO l3_nodes (id, label, properties) VALUES ('Huy', 'Huy', '{}'), ('LegacyCorp', 'LegacyCorp', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO l3_edges (source, target, relation, weight, obsolete, owner_domain, category, source_vec_id, created_at, valid_to)
+             VALUES ('Huy', 'LegacyCorp', 'works_at', 1.0, 0, ?1, ?2, 'legacy_turn', 50000, NULL)",
+            rusqlite::params![scope.storage_domain(), scope.storage_category()],
+        )
+        .unwrap();
+    }
+
+    seed_turn(
+        &pool,
+        &crypto,
+        "t_k170_2",
+        "Người dùng: Huy làm việc tại Nova Labs.\nLIVA: Đã cập nhật.",
+        scope.storage_domain(),
+        scope.storage_category(),
+        Some(200_000),
+    );
+    let b2 = consume_pending_once(&pool, &crypto, 25).await.unwrap();
+    assert_eq!(
+        b2.l3_edges_superseded, 1,
+        "lượt mã hoá mới phải supersede cả cạnh plaintext cũ chưa migrate"
+    );
+
+    {
+        let conn = pool.readers.get().expect("reader");
+        let (legacy_obs, legacy_vt): (i64, Option<i64>) = conn
+            .query_row(
+                "SELECT obsolete, valid_to FROM l3_edges WHERE source = 'Huy' AND target = 'LegacyCorp' AND relation = 'works_at'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(legacy_obs, 1);
+        assert_eq!(legacy_vt, Some(200_000));
+    }
+
+    let csr2 = pool.get_compiled_csr_graph();
+    let block2 = render_scoped_graph_block(&csr2, "Huy làm việc ở đâu?", &scope);
+    assert!(
+        block2.contains("Nova Labs"),
+        "phải thấy Nova Labs: {block2}"
+    );
+    assert!(
+        !block2.contains("LegacyCorp"),
+        "không được còn LegacyCorp sau supersede: {block2}"
+    );
 }

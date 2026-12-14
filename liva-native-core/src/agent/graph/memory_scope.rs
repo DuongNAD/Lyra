@@ -152,6 +152,7 @@ pub struct ConversationMemoryScope {
     owner_domain: String,
     conversation_category: String,
     recall_category: Option<String>,
+    ephemeral_guest: bool,
 }
 
 impl Default for ConversationMemoryScope {
@@ -160,6 +161,7 @@ impl Default for ConversationMemoryScope {
             owner_domain: "memory_owner:local".to_string(),
             conversation_category: "conversation:default".to_string(),
             recall_category: None,
+            ephemeral_guest: false,
         }
     }
 }
@@ -177,6 +179,25 @@ impl ConversationMemoryScope {
         Self::build(owner_id, conversation_id, true)
     }
 
+    /// Tạo phạm vi **khách tạm thời (ephemeral guest)** cho phiên Cốc Lyra (`K180` / `K144-1`).
+    ///
+    /// Phạm vi này **tuyệt đối không đọc ký ức `memory_owner:local`**, không kích hoạt củng cố
+    /// (`reinforce_memories`), không ghi `facts` (F16) và không ghi `vectors_meta`/`events`.
+    pub fn new_ephemeral_guest(device_id: &str, session_id: &str) -> Result<Self, String> {
+        let device_id = device_id.trim();
+        let session_id = session_id.trim();
+        if device_id.is_empty() || session_id.is_empty() {
+            return Err("device_id và session_id không được để trống".to_string());
+        }
+        let conversation_category = format!("conversation:cup-{device_id}:guest:{session_id}");
+        Ok(Self {
+            owner_domain: format!("memory_owner:cup_guest:{device_id}"),
+            recall_category: Some(conversation_category.clone()),
+            conversation_category,
+            ephemeral_guest: true,
+        })
+    }
+
     fn build(
         owner_id: &str,
         conversation_id: &str,
@@ -192,7 +213,13 @@ impl ConversationMemoryScope {
             owner_domain: format!("memory_owner:{owner_id}"),
             recall_category: restrict_recall_to_conversation.then(|| conversation_category.clone()),
             conversation_category,
+            ephemeral_guest: false,
         })
+    }
+
+    /// Trả `true` khi phạm vi được tạo tường minh cho phiên khách tạm thời (`new_ephemeral_guest`).
+    pub fn is_ephemeral_guest(&self) -> bool {
+        self.ephemeral_guest
     }
 
     pub fn recall_filter(&self) -> crate::db::MetadataFilter {
@@ -389,11 +416,38 @@ pub enum ProfileWriteClearance {
     UntrustedBlocked,
 }
 
-/// Phân loại quyền ghi hồ sơ chủ máy từ `ConversationMemoryScope` và tập `TELEGRAM_ALLOWED_IDS`.
-pub fn classify_profile_write_clearance(
+/// Trả `true` khi phạm vi hội thoại thuộc Cốc Lyra (cả phạm vi khách tạm thời lẫn quy ước
+/// `conversation:cup-*` từ `cup/audio.rs` + `webrtc/pipeline.rs` — lớp phòng vệ chiều sâu `K180`).
+pub fn is_cup_conversation_scope(scope: &ConversationMemoryScope) -> bool {
+    scope.is_ephemeral_guest()
+        || scope
+            .storage_category()
+            .to_ascii_lowercase()
+            .starts_with("conversation:cup-")
+}
+
+/// Trả `true` khi mọi thao tác đọc/củng cố/ghi ký ức & hồ sơ phải bị chặn (chế độ khách Cốc).
+pub fn is_guest_memory_blocked(
+    scope: &ConversationMemoryScope,
+    cup_mode: crate::commands::config::CupMemoryMode,
+) -> bool {
+    scope.is_ephemeral_guest()
+        || (is_cup_conversation_scope(scope)
+            && cup_mode == crate::commands::config::CupMemoryMode::Guest)
+}
+
+/// Phân loại quyền ghi hồ sơ chủ máy từ `ConversationMemoryScope`, tập `TELEGRAM_ALLOWED_IDS`
+/// và chế độ bộ nhớ Cốc tường minh (`K180` / `K144-1`).
+pub fn classify_profile_write_clearance_with_cup_mode(
     scope: &ConversationMemoryScope,
     telegram_allowed_ids: Option<&std::collections::HashSet<String>>,
+    cup_mode: crate::commands::config::CupMemoryMode,
 ) -> ProfileWriteClearance {
+    // Bất biến 0 (QD-COC-KHACH-1312 / K180): Chế độ khách của Cốc Lyra TUYỆT ĐỐI bị chặn ghi hồ sơ.
+    if is_guest_memory_blocked(scope, cup_mode) {
+        return ProfileWriteClearance::UntrustedBlocked;
+    }
+
     // Bất biến 1: Mọi phạm vi đa khán giả (Telegram group / supergroup / channel) TUYỆT ĐỐI bị chặn.
     if scope.is_audience_scoped() {
         return ProfileWriteClearance::UntrustedBlocked;
@@ -428,6 +482,16 @@ pub fn classify_profile_write_clearance(
     ProfileWriteClearance::UntrustedBlocked
 }
 
+/// Phân loại quyền ghi hồ sơ chủ máy từ `ConversationMemoryScope` và tập `TELEGRAM_ALLOWED_IDS`
+/// (tự đọc chế độ bộ nhớ Cốc hiện hành — mặc định fail-closed `Guest`).
+pub fn classify_profile_write_clearance(
+    scope: &ConversationMemoryScope,
+    telegram_allowed_ids: Option<&std::collections::HashSet<String>>,
+) -> ProfileWriteClearance {
+    let cup_mode = crate::commands::config::effective_cup_memory_mode();
+    classify_profile_write_clearance_with_cup_mode(scope, telegram_allowed_ids, cup_mode)
+}
+
 fn load_telegram_allowed_ids_from_env() -> Option<std::collections::HashSet<String>> {
     let raw = std::env::var("TELEGRAM_ALLOWED_IDS").ok()?;
     let ids: std::collections::HashSet<String> = raw
@@ -440,8 +504,9 @@ fn load_telegram_allowed_ids_from_env() -> Option<std::collections::HashSet<Stri
 }
 
 /// Thực thi F16 (`DeterministicPostTurnWriter::process_turn_encrypted`) qua `DbActor`
-/// theo đúng phân loại bảo mật `ProfileWriteClearance` và `ProfileMemoryMode`.
-pub async fn persist_profile_facts_for_turn(
+/// theo đúng phân loại bảo mật `ProfileWriteClearance`, `ProfileMemoryMode` và `CupMemoryMode`.
+#[allow(clippy::too_many_arguments)]
+pub async fn persist_profile_facts_for_turn_with_cup_mode(
     state: &Arc<AppState>,
     user_text: &str,
     reply: &str,
@@ -449,6 +514,7 @@ pub async fn persist_profile_facts_for_turn(
     turn_id: &str,
     mode: crate::cognitive::deterministic_writer::ProfileMemoryMode,
     telegram_allowed_ids: Option<&std::collections::HashSet<String>>,
+    cup_mode: crate::commands::config::CupMemoryMode,
 ) -> Vec<crate::cognitive::deterministic_writer::ReconciliationOutcome> {
     use crate::cognitive::deterministic_writer::{DeterministicPostTurnWriter, ProfileMemoryMode};
     use crate::db::bitemporal::SourceChannel;
@@ -459,7 +525,8 @@ pub async fn persist_profile_facts_for_turn(
     }
 
     let (source_channel, principal, is_untrusted) =
-        match classify_profile_write_clearance(scope, telegram_allowed_ids) {
+        match classify_profile_write_clearance_with_cup_mode(scope, telegram_allowed_ids, cup_mode)
+        {
             ProfileWriteClearance::LocalOwner => (
                 SourceChannel::Tauri,
                 CommandPrincipal::TauriDashboard,
@@ -510,6 +577,31 @@ pub async fn persist_profile_facts_for_turn(
             Vec::new()
         }
     }
+}
+
+/// Thực thi F16 (`DeterministicPostTurnWriter::process_turn_encrypted`) qua `DbActor`
+/// theo đúng phân loại bảo mật `ProfileWriteClearance` và `ProfileMemoryMode`.
+pub async fn persist_profile_facts_for_turn(
+    state: &Arc<AppState>,
+    user_text: &str,
+    reply: &str,
+    scope: &ConversationMemoryScope,
+    turn_id: &str,
+    mode: crate::cognitive::deterministic_writer::ProfileMemoryMode,
+    telegram_allowed_ids: Option<&std::collections::HashSet<String>>,
+) -> Vec<crate::cognitive::deterministic_writer::ReconciliationOutcome> {
+    let cup_mode = crate::commands::config::effective_cup_memory_mode();
+    persist_profile_facts_for_turn_with_cup_mode(
+        state,
+        user_text,
+        reply,
+        scope,
+        turn_id,
+        mode,
+        telegram_allowed_ids,
+        cup_mode,
+    )
+    .await
 }
 
 #[allow(dead_code)]
@@ -582,6 +674,10 @@ pub fn graph_context_block_scoped(
     query: &str,
     scope: &ConversationMemoryScope,
 ) -> String {
+    let cup_mode = crate::commands::config::effective_cup_memory_mode();
+    if is_guest_memory_blocked(scope, cup_mode) {
+        return String::new();
+    }
     let scoped = graph.filter_by_scope(scope.storage_domain(), scope.recall_category());
     let seeds = scoped.find_seed_nodes(query, GRAPH_MAX_SEEDS);
     if seeds.is_empty() {
@@ -683,7 +779,7 @@ pub async fn recall_context(state: &Arc<AppState>, query: &str) -> Option<String
 /// bỏ qua hoàn toàn bước đọc đồ thị CSR (`get_compiled_csr_graph` / PPR) và chỉ trả phần RAG.
 /// Worker trích bộ ba nền (`memory_consolidation`) không bị tắt bởi cờ này.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn recall_memory_from_db(
+pub(crate) fn recall_memory_from_db_with_cup_mode(
     db: &crate::db::DatabasePool,
     crypto: &crate::crypto::EncryptionEngine,
     query: &str,
@@ -693,7 +789,14 @@ pub(crate) fn recall_memory_from_db(
     min_similarity: f64,
     exclude_recent_turns: usize,
     l3_graph_recall: bool,
+    cup_mode: crate::commands::config::CupMemoryMode,
 ) -> Option<String> {
+    // Phòng vệ chiều sâu K180 / K144-1: khi Cốc ở chế độ Khách (hoặc phạm vi ephemeral guest),
+    // trả None ngay — không truy vấn `memory_owner:local`, không gọi `reinforce_memories`, không đọc đồ thị L3.
+    if is_guest_memory_blocked(scope, cup_mode) {
+        return None;
+    }
+
     let conn = db.readers.get().ok()?;
     let hits = match scope.search_recalled_hits(
         &conn,
@@ -725,7 +828,54 @@ pub(crate) fn recall_memory_from_db(
     //    K58: mặc định tắt trên đường trả lời, bật lại qua `LIVA_L3_GRAPH_RECALL` / `liva-config.json`)
     let graph_context = if l3_graph_recall {
         let graph = db.get_compiled_csr_graph();
-        graph_context_block_scoped(&graph, query, scope)
+        let scoped = graph.filter_by_scope(scope.storage_domain(), scope.recall_category());
+        let seeds = scoped.find_seed_nodes(query, GRAPH_MAX_SEEDS);
+        if seeds.is_empty() {
+            String::new()
+        } else {
+            let seed_refs: Vec<(&str, f32)> =
+                seeds.iter().map(|(id, w)| (id.as_str(), *w)).collect();
+            let ppr_nodes = scoped.personalized_pagerank_readonly(
+                &seed_refs,
+                GRAPH_PPR_ITERATIONS,
+                GRAPH_PPR_DAMPING,
+                GRAPH_PPR_TOP_K,
+            );
+            if ppr_nodes.is_empty() {
+                String::new()
+            } else {
+                let node_ids: Vec<String> = ppr_nodes.iter().map(|(id, _)| id.clone()).collect();
+                let edges = scoped.edges_among(&node_ids);
+                let mut lines = Vec::new();
+                let mut in_edge: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                for (src, relation, dst) in &edges {
+                    lines.push(format!("- [Tri thức] {src} {relation} {dst}"));
+                    in_edge.insert(src.clone());
+                    in_edge.insert(dst.clone());
+                }
+                for (node_id, score) in &ppr_nodes {
+                    let Some(idx) = scoped.get_node_index(node_id) else {
+                        continue;
+                    };
+                    let label = scoped.get_node_label(idx).unwrap_or(node_id);
+                    let props = scoped.get_node_properties(idx).unwrap_or("{}");
+                    let has_props = props != "{}" && !props.is_empty();
+                    if has_props {
+                        lines.push(format!(
+                            "- [Tri thức] {label}: {props} (kích hoạt: {score:.2})"
+                        ));
+                    } else if !in_edge.contains(label) {
+                        lines.push(format!("- [Tri thức] {label} (kích hoạt: {score:.2})"));
+                    }
+                }
+                if lines.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n[HippoRAG Knowledge Graph]\n{}", lines.join("\n"))
+                }
+            }
+        }
     } else {
         String::new()
     };
@@ -737,6 +887,34 @@ pub(crate) fn recall_memory_from_db(
     let rag_text = ConversationMemoryScope::format_recalled_hits(&hits);
 
     Some(combine_memory_parts(&rag_text, &graph_context))
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recall_memory_from_db(
+    db: &crate::db::DatabasePool,
+    crypto: &crate::crypto::EncryptionEngine,
+    query: &str,
+    vector: &[f32],
+    scope: &ConversationMemoryScope,
+    top_k: usize,
+    min_similarity: f64,
+    exclude_recent_turns: usize,
+    l3_graph_recall: bool,
+) -> Option<String> {
+    let cup_mode = crate::commands::config::effective_cup_memory_mode();
+    recall_memory_from_db_with_cup_mode(
+        db,
+        crypto,
+        query,
+        vector,
+        scope,
+        top_k,
+        min_similarity,
+        exclude_recent_turns,
+        l3_graph_recall,
+        cup_mode,
+    )
 }
 
 pub async fn recall_context_scoped(
@@ -754,6 +932,10 @@ pub async fn recall_context_scoped_with_graph(
     l3_graph_recall: bool,
 ) -> Option<String> {
     if query.trim().is_empty() {
+        return None;
+    }
+    let cup_mode = crate::commands::config::effective_cup_memory_mode();
+    if is_guest_memory_blocked(scope, cup_mode) {
         return None;
     }
     let engine = match state.embedder.as_ref() {
@@ -776,7 +958,7 @@ pub async fn recall_context_scoped_with_graph(
             }
         };
 
-        recall_memory_from_db(
+        recall_memory_from_db_with_cup_mode(
             &state.db,
             &state.crypto,
             &query,
@@ -786,6 +968,7 @@ pub async fn recall_context_scoped_with_graph(
             min_similarity,
             exclude_recent_turns,
             l3_graph_recall,
+            cup_mode,
         )
     })
     .await
@@ -818,13 +1001,19 @@ pub async fn persist_turn(state: &Arc<AppState>, user_text: &str, reply: &str) {
     persist_turn_scoped(state, user_text, reply, &scope).await;
 }
 
-pub async fn persist_turn_scoped(
+pub async fn persist_turn_scoped_with_cup_mode(
     state: &Arc<AppState>,
     user_text: &str,
     reply: &str,
     scope: &ConversationMemoryScope,
+    cup_mode: crate::commands::config::CupMemoryMode,
 ) {
     if user_text.trim().is_empty() || reply.trim().is_empty() {
+        return;
+    }
+    // Phòng vệ chiều sâu K180 / K144-1: khi Cốc ở chế độ Khách (hoặc ephemeral guest),
+    // bỏ qua cả F16 (`facts`) lẫn lưu vector/sự kiện (`vectors_meta`, `events`).
+    if is_guest_memory_blocked(scope, cup_mode) {
         return;
     }
     let state = Arc::clone(state);
@@ -835,7 +1024,7 @@ pub async fn persist_turn_scoped(
     // vẫn ghi nhớ được hồ sơ và lệnh "Nhớ là..." / "Quên..." (K53 §1.1, QD-MEMORY-0712).
     let profile_mode = crate::commands::config::load_profile_memory_mode();
     let telegram_allowed_ids = load_telegram_allowed_ids_from_env();
-    let _ = persist_profile_facts_for_turn(
+    let _ = persist_profile_facts_for_turn_with_cup_mode(
         &state,
         user_text,
         reply,
@@ -843,6 +1032,7 @@ pub async fn persist_turn_scoped(
         &turn_id,
         profile_mode,
         telegram_allowed_ids.as_ref(),
+        cup_mode,
     )
     .await;
 
@@ -876,6 +1066,16 @@ pub async fn persist_turn_scoped(
     {
         tracing::warn!("[RAG] DbActor persist_turn that bai: {}", e);
     }
+}
+
+pub async fn persist_turn_scoped(
+    state: &Arc<AppState>,
+    user_text: &str,
+    reply: &str,
+    scope: &ConversationMemoryScope,
+) {
+    let cup_mode = crate::commands::config::effective_cup_memory_mode();
+    persist_turn_scoped_with_cup_mode(state, user_text, reply, scope, cup_mode).await;
 }
 
 #[cfg(test)]
@@ -1660,5 +1860,250 @@ mod tests {
             msg.ends_with("\n[2026-12-13] Bạn thích cà phê đá."),
             "{msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn k180_che_do_khach_coc_chan_doc_ky_uc_cung_co_va_ghi_ho_so_va_hoan_ve_guest_sau_ttl() {
+        use super::{
+            ConversationMemoryScope, ProfileWriteClearance,
+            classify_profile_write_clearance_with_cup_mode, is_cup_conversation_scope,
+            persist_turn_scoped_with_cup_mode, recall_memory_from_db_with_cup_mode,
+        };
+        use crate::commands::config::{
+            CupMemoryMode, CupMemoryRuntimeState, apply_cup_memory_mode_at,
+            resolve_cup_memory_mode_snapshot_at,
+        };
+
+        // 1. Kiểm tra phân loại phạm vi Cốc & ephemeral guest
+        let desktop_scope = ConversationMemoryScope::new("local", "default").unwrap();
+        let cup_scope = ConversationMemoryScope::new("local", "cup-pi5-livingroom").unwrap();
+        let guest_scope =
+            ConversationMemoryScope::new_ephemeral_guest("pi5-livingroom", "sess-01").unwrap();
+        assert!(!is_cup_conversation_scope(&desktop_scope));
+        assert!(is_cup_conversation_scope(&cup_scope));
+        assert!(is_cup_conversation_scope(&guest_scope));
+        assert!(guest_scope.is_ephemeral_guest());
+        assert!(ConversationMemoryScope::new_ephemeral_guest("", "s1").is_err());
+        assert!(ConversationMemoryScope::new_ephemeral_guest("d1", " ").is_err());
+
+        // 2. Phân loại quyền ghi hồ sơ F16 theo chế độ khách vs chủ máy
+        assert_eq!(
+            classify_profile_write_clearance_with_cup_mode(&cup_scope, None, CupMemoryMode::Guest),
+            ProfileWriteClearance::UntrustedBlocked,
+            "Cốc ở chế độ Khách phải bị chặn ghi hồ sơ"
+        );
+        assert_eq!(
+            classify_profile_write_clearance_with_cup_mode(&cup_scope, None, CupMemoryMode::Owner),
+            ProfileWriteClearance::LocalOwner,
+            "Cốc khi chủ bật Owner được phép ghi hồ sơ"
+        );
+        assert_eq!(
+            classify_profile_write_clearance_with_cup_mode(
+                &guest_scope,
+                None,
+                CupMemoryMode::Owner
+            ),
+            ProfileWriteClearance::UntrustedBlocked,
+            "Phạm vi new_ephemeral_guest luôn bị chặn ghi kể cả khi runtime là Owner"
+        );
+        assert_eq!(
+            classify_profile_write_clearance_with_cup_mode(
+                &desktop_scope,
+                None,
+                CupMemoryMode::Guest
+            ),
+            ProfileWriteClearance::LocalOwner,
+            "Chế độ khách của Cốc KHÔNG được ảnh hưởng Desktop local"
+        );
+
+        // 3. Kiểm tra truy hồi RAG + L3 + chống củng cố (reinforce_memories) trên SQLite thật
+        let state = crate::agent::graph::state_khong_co_embedder();
+        let match_vec = unit_basis_vec(11);
+        {
+            let conn = state.db.writer.get().expect("writer");
+            crate::db::persist_conversation_event_vector(
+                &conn,
+                &state.crypto,
+                "k180_owner_secret",
+                "Người dùng: Mật khẩu két sắt nhà tôi ở Đà Lạt là 2468.\nLIVA: Đã ghi nhớ.",
+                &match_vec,
+                desktop_scope.storage_domain(),
+                desktop_scope.storage_category(),
+            )
+            .expect("seed owner memory");
+        }
+        let _ =
+            crate::memory_consolidation::consume_pending_once(&state.db, &state.crypto, 25).await;
+
+        // 3a. Lượt từ conversation:cup-* ở chế độ Guest -> KHÔNG đọc được ký ức chủ máy & access_count giữ 0
+        let guest_recall = recall_memory_from_db_with_cup_mode(
+            &state.db,
+            &state.crypto,
+            "Mật khẩu két sắt nhà tôi ở Đà Lạt là gì?",
+            &match_vec,
+            &cup_scope,
+            3,
+            ConversationMemoryScope::DEFAULT_RAG_MIN_SIMILARITY,
+            0,
+            true,
+            CupMemoryMode::Guest,
+        );
+        assert!(
+            guest_recall.is_none(),
+            "Cốc ở chế độ Khách TUYỆT ĐỐI không được đọc ký ức memory_owner:local: {guest_recall:?}"
+        );
+        let eph_recall = recall_memory_from_db_with_cup_mode(
+            &state.db,
+            &state.crypto,
+            "Mật khẩu két sắt",
+            &match_vec,
+            &guest_scope,
+            3,
+            ConversationMemoryScope::DEFAULT_RAG_MIN_SIMILARITY,
+            0,
+            true,
+            CupMemoryMode::Owner,
+        );
+        assert!(
+            eph_recall.is_none(),
+            "Phạm vi ephemeral guest luôn trả None kể cả khi Owner: {eph_recall:?}"
+        );
+        // Xác nhận reinforce_memories KHÔNG bị gọi ở chế độ khách (access_count == 0)
+        {
+            let conn = state.db.readers.get().unwrap();
+            let access_count: i64 = conn
+                .query_row(
+                    "SELECT access_count FROM vectors_meta WHERE vec_id = 'k180_owner_secret'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                access_count, 0,
+                "Chế độ khách không được kích hoạt reinforce_memories"
+            );
+        }
+
+        // 3b. Khi chủ bật Owner (trong TTL) -> Cốc đọc được ký ức chủ máy; hết TTL -> tự chặn lại
+        let t0: i64 = 1_797_170_000_000;
+        let mut rt = CupMemoryRuntimeState::default();
+        let fake_cfg = std::env::temp_dir().join("k180_nonexistent_cfg.json");
+        let _ = apply_cup_memory_mode_at(None, &mut rt, CupMemoryMode::Owner, Some(15), t0)
+            .expect("bật Owner 15 phút");
+        let active_snap = resolve_cup_memory_mode_snapshot_at(None, &fake_cfg, &mut rt, t0 + 5_000);
+        let active_mode = CupMemoryMode::from_config_str(&active_snap.mode);
+        assert_eq!(active_mode, CupMemoryMode::Owner);
+
+        let owner_recall = recall_memory_from_db_with_cup_mode(
+            &state.db,
+            &state.crypto,
+            "Mật khẩu két sắt nhà tôi ở Đà Lạt là gì?",
+            &match_vec,
+            &cup_scope,
+            3,
+            ConversationMemoryScope::DEFAULT_RAG_MIN_SIMILARITY,
+            0,
+            false,
+            active_mode,
+        );
+        assert!(
+            owner_recall.as_deref().is_some_and(|s| s.contains("2468")),
+            "Khi chủ bật Owner trong TTL, Cốc phải truy hồi được ký ức chủ máy: {owner_recall:?}"
+        );
+
+        let expired_snap =
+            resolve_cup_memory_mode_snapshot_at(None, &fake_cfg, &mut rt, t0 + 15 * 60_000);
+        let expired_mode = CupMemoryMode::from_config_str(&expired_snap.mode);
+        assert_eq!(expired_mode, CupMemoryMode::Guest);
+        let after_ttl_recall = recall_memory_from_db_with_cup_mode(
+            &state.db,
+            &state.crypto,
+            "Mật khẩu két sắt",
+            &match_vec,
+            &cup_scope,
+            3,
+            ConversationMemoryScope::DEFAULT_RAG_MIN_SIMILARITY,
+            0,
+            true,
+            expired_mode,
+        );
+        assert!(
+            after_ttl_recall.is_none(),
+            "Hết TTL tự hoàn Guest -> phải chặn truy hồi trở lại ngay lập tức"
+        );
+
+        // 4. Kiểm tra persist_turn_scoped ở chế độ Guest KHÔNG tạo facts, KHÔNG thêm vectors_meta/events
+        // Đọc qua writer_actor để đồng bộ tuần tự sau lệnh bất đồng bộ reinforce_memories của owner_recall.
+        let (before_vecs, before_events): (i64, i64) = state
+            .db
+            .writer_actor
+            .execute(|conn| {
+                let v: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM vectors_meta", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                let ev: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                Ok((v, ev))
+            })
+            .await
+            .expect("đọc số lượng vector/event trước khi ghi khách");
+
+        persist_turn_scoped_with_cup_mode(
+            &state,
+            "Ghi nhớ: tôi dị ứng lạc và tên tôi là Khách Lạ",
+            "Đã rõ.",
+            &cup_scope,
+            CupMemoryMode::Guest,
+        )
+        .await;
+        persist_turn_scoped_with_cup_mode(
+            &state,
+            "Ghi nhớ: tôi dị ứng cua",
+            "Đã rõ.",
+            &guest_scope,
+            CupMemoryMode::Owner,
+        )
+        .await;
+
+        {
+            let conn = state.db.readers.get().unwrap();
+            let facts = crate::db::bitemporal::query_active_facts(&conn, Some("personal")).unwrap();
+            assert_eq!(
+                facts.len(),
+                0,
+                "Chế độ khách tuyệt đối không được tạo facts hồ sơ chủ máy: {facts:?}"
+            );
+            let after_vecs: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vectors_meta", [], |r| r.get(0))
+                .unwrap();
+            let after_events: i64 = conn
+                .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                after_vecs, before_vecs,
+                "Chế độ khách không tạo vectors_meta"
+            );
+            assert_eq!(after_events, before_events, "Chế độ khách không tạo events");
+        }
+
+        // Đối chứng dương: khi bật Owner trên Cốc -> F16 ghi fact bình thường
+        persist_turn_scoped_with_cup_mode(
+            &state,
+            "Ghi nhớ: tôi dị ứng hải sản",
+            "Đã rõ.",
+            &cup_scope,
+            CupMemoryMode::Owner,
+        )
+        .await;
+        {
+            let conn = state.db.readers.get().unwrap();
+            let facts = crate::db::bitemporal::query_active_facts(&conn, Some("personal")).unwrap();
+            assert_eq!(
+                facts.len(),
+                1,
+                "Khi bật Owner trên Cốc, F16 phải hoạt động bình thường: {facts:?}"
+            );
+        }
     }
 }

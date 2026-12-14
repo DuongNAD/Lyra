@@ -253,11 +253,11 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
       const rawErr = errorText(err);
       if (isNoModelLoadedError(rawErr)) {
         emitEvent('ai_spoken_response', {
-          text: `⚠️ ${NO_MODEL_LOADED_FRIENDLY_VI}`,
+          text: NO_MODEL_LOADED_FRIENDLY_VI,
           action: 'open_setup',
         });
       } else {
-        emitEvent('ai_spoken_response', { text: `⚠️ ${rawErr}` });
+        emitEvent('ai_spoken_response', { text: rawErr });
       }
     }
     emitEvent('ai_thinking_end');
