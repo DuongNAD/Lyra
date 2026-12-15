@@ -1,8 +1,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import {
   DEFAULT_WIDGET_MODEL,
-  DEFAULT_LIVE2D_MODEL,
+  hasUsableLive2DModel,
   isLive2DModelRef,
+  isRemovedBundledLive2DPath,
   resolveEngineFromConfig,
   normalizeModelConfig,
 } from '../../src/utils/widgetAvatarConfig';
@@ -43,10 +44,27 @@ describe('KD9 — widgetAvatarConfig hành vi phân loại & chuẩn hoá 2D/3D'
     expect(isLive2DModelRef({} as WidgetModelConfig)).toBe(false);
   });
 
-  it('resolveEngineFromConfig suy luận 2D/3D theo thứ tự ưu tiên và lùi an toàn về 3D', () => {
-    expect(resolveEngineFromConfig({ ui: { avatarMode: '2d' } })).toBe('2D');
+  it('resolveEngineFromConfig suy luận 2D/3D theo thứ tự ưu tiên và lùi an toàn về 3D khi thiếu model 2D hợp lệ (K268)', () => {
+    // 2D có model người dùng tự chọn -> giữ 2D
+    expect(
+      resolveEngineFromConfig({
+        ui: { avatarMode: '2d' },
+        avatar: { live2dModel: '/local/haru/index.json' },
+      }),
+    ).toBe('2D');
+    expect(
+      resolveEngineFromConfig({
+        avatar: { engineMode: '2D', live2dModel: 'models/live2d/haru/model.json' },
+      }),
+    ).toBe('2D');
+    // 2D nhưng chưa chọn model hoặc chỉ còn đường dẫn pio cũ -> rơi về 3D (VRM mặc định)
+    expect(resolveEngineFromConfig({ ui: { avatarMode: '2d' } })).toBe('3D');
+    expect(
+      resolveEngineFromConfig({
+        avatar: { engineMode: '2D', live2dModel: 'models/live2d/pio/index.json' },
+      }),
+    ).toBe('3D');
     expect(resolveEngineFromConfig({ avatarMode: '3d' })).toBe('3D');
-    expect(resolveEngineFromConfig({ avatar: { engineMode: '2D' } })).toBe('2D');
 
     // Khi avatarMode là 'auto' hoặc trống -> dựa vào activeModel
     expect(
@@ -62,16 +80,31 @@ describe('KD9 — widgetAvatarConfig hành vi phân loại & chuẩn hoá 2D/3D'
     ).toBe('3D');
     expect(
       resolveEngineFromConfig({
-        ui: { activeModel: { filename: '/assets/models/pio/index.json', type: '2d' } },
+        ui: { activeModel: { filename: '/local/models/haru/index.json', type: '2d' } },
       }),
     ).toBe('2D');
-    // activeModel 2d nhưng thiếu filename -> lùi an toàn 3D
+    // activeModel 2d nhưng trỏ pio đã gỡ hoặc thiếu filename -> lùi an toàn 3D
+    expect(
+      resolveEngineFromConfig({
+        ui: { activeModel: { filename: '/assets/models/pio/index.json', type: '2d' } },
+      }),
+    ).toBe('3D');
     expect(
       resolveEngineFromConfig({
         activeModel: { filename: '', type: '2d' },
       }),
     ).toBe('3D');
     expect(resolveEngineFromConfig({} as GatewayPayload)).toBe('3D');
+
+    expect(isRemovedBundledLive2DPath('models\\live2d\\pio\\index.json')).toBe(true);
+    expect(isRemovedBundledLive2DPath('/assets/models/pio/index.json')).toBe(true);
+    expect(isRemovedBundledLive2DPath('pio/index.json')).toBe(true);
+    expect(isRemovedBundledLive2DPath('/local/haru/index.json')).toBe(false);
+    expect(isRemovedBundledLive2DPath(null)).toBe(false);
+    expect(
+      hasUsableLive2DModel({ ui: { activeModel: { filename: '/local/haru/index.json', type: '2d' } } }),
+    ).toBe(true);
+    expect(hasUsableLive2DModel({ avatar: { live2dModel: '' } })).toBe(false);
   });
 
   it('normalizeModelConfig ở chế độ 3D chặn Live2D và suy luận định dạng .fbx/.glb/.gltf/.vrm', () => {
@@ -112,8 +145,8 @@ describe('KD9 — widgetAvatarConfig hành vi phân loại & chuẩn hoá 2D/3D'
     expect(normalizeModelConfig({}, '3D')).toEqual(DEFAULT_WIDGET_MODEL);
   });
 
-  it('normalizeModelConfig ở chế độ 2D nâng cấp đường dẫn Live2D cũ chưa đóng gói và giữ model tuỳ biến', () => {
-    // activeModel mang đường dẫn legacy (kể cả dấu gạch chéo ngược Windows) -> đổi về DEFAULT_LIVE2D_MODEL
+  it('normalizeModelConfig ở chế độ 2D giữ model Live2D tuỳ biến của người dùng và rơi về VRM mặc định khi thiếu hoặc trỏ pio cũ (K268)', () => {
+    // activeModel mang đường dẫn pio cũ (kể cả dấu gạch chéo ngược Windows) -> rơi về DEFAULT_WIDGET_MODEL
     expect(
       normalizeModelConfig(
         {
@@ -122,32 +155,33 @@ describe('KD9 — widgetAvatarConfig hành vi phân loại & chuẩn hoá 2D/3D'
             activeModel: { filename: 'models\\live2d\\pio\\index.json', type: '2d', format: 'json' },
           },
         },
+        '2D',
       ),
-    ).toEqual(DEFAULT_LIVE2D_MODEL);
+    ).toEqual(DEFAULT_WIDGET_MODEL);
 
     // activeModel 2D tuỳ biến hợp lệ -> giữ nguyên
     const custom2d: WidgetModelConfig = {
-      filename: '/assets/models/custom/model3.json',
+      filename: '/local/models/custom/model3.json',
       type: '2d',
       format: 'json',
     };
     expect(normalizeModelConfig({ activeModel: custom2d }, '2D')).toEqual(custom2d);
 
-    // Không có activeModel -> dùng avatar.live2dModel (legacy đổi về mặc định, custom giữ nguyên)
+    // Không có activeModel -> dùng avatar.live2dModel (pio cũ rơi về VRM mặc định, custom giữ nguyên)
     expect(
       normalizeModelConfig({ avatar: { live2dModel: 'models/live2d/pio/index.json' } }, '2D'),
-    ).toEqual(DEFAULT_LIVE2D_MODEL);
+    ).toEqual(DEFAULT_WIDGET_MODEL);
 
     expect(
-      normalizeModelConfig({ avatar: { live2dModel: ' /assets/models/haru/index.json ' } }, '2D'),
+      normalizeModelConfig({ avatar: { live2dModel: ' /local/models/haru/index.json ' } }, '2D'),
     ).toEqual({
-      filename: '/assets/models/haru/index.json',
+      filename: '/local/models/haru/index.json',
       type: '2d',
       format: 'json',
     });
 
-    // Không có bất kỳ đường dẫn 2D nào -> mặc định DEFAULT_LIVE2D_MODEL
-    expect(normalizeModelConfig({}, '2D')).toEqual(DEFAULT_LIVE2D_MODEL);
+    // Không có bất kỳ đường dẫn 2D nào -> rơi về VRM mặc định (DEFAULT_WIDGET_MODEL)
+    expect(normalizeModelConfig({}, '2D')).toEqual(DEFAULT_WIDGET_MODEL);
   });
 });
 
