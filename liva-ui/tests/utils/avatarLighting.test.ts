@@ -63,3 +63,55 @@ describe('avatarLighting (K190 — chọn bộ đèn theo vật liệu chủ đ�
     expect(lights.pbr.every((l) => l.visible)).toBe(true);
   });
 });
+
+// Các ca từ PR #266 vẫn đúng với thiết kế K190: bộ `toon` giữ nguyên, đổi bộ chỉ bật/tắt visible.
+function visibleLights(scene: THREE.Object3D): THREE.Light[] {
+  return scene.children.filter(
+    (child): child is THREE.Light => child instanceof THREE.Light && child.visible
+  );
+}
+
+function fakeMToon(): THREE.Material {
+  const material = new THREE.MeshBasicMaterial();
+  (material as unknown as { isMToonMaterial: boolean }).isMToonMaterial = true;
+  return material;
+}
+
+describe('avatarLighting (PR #266 — bộ toon trung tính cho MToon)', () => {
+  it('bộ toon: một đèn chính trắng phía trước + ambient trắng, tổng đúng π', () => {
+    const scene = new THREE.Scene();
+    addAvatarLights(scene, 'toon');
+    const lights = visibleLights(scene);
+
+    expect(lights.map((l) => l.type).sort()).toEqual(['AmbientLight', 'DirectionalLight']);
+    expect(lights.every((l) => l.color.getHex() === 0xffffff)).toBe(true);
+    expect(lights.reduce((sum, l) => sum + l.intensity, 0)).toBeCloseTo(Math.PI, 10);
+
+    // Đèn chính ở phía trước (cùng phía camera z > 0), không chiếu từ sau hay từ dưới.
+    const key = lights.find((l): l is THREE.DirectionalLight => l instanceof THREE.DirectionalLight)!;
+    expect(key.position.z).toBeGreaterThan(0);
+    expect(key.position.y).toBeGreaterThan(0);
+  });
+
+  it('đổi bộ đèn không thêm hay bớt đèn trong scene', () => {
+    const scene = new THREE.Scene();
+    const lights = addAvatarLights(scene, 'toon');
+    const total = scene.children.length;
+
+    setAvatarLightRig(lights, 'pbr');
+    expect(scene.children).toHaveLength(total);
+    setAvatarLightRig(lights, 'toon');
+    expect(scene.children).toHaveLength(total);
+    expect(visibleLights(scene)).toHaveLength(lights.toon.length);
+  });
+
+  it('chọn bộ đèn theo vật liệu thật, kể cả mảng vật liệu ở mesh con và đầu vào không hợp lệ', () => {
+    const vrm = new THREE.Group();
+    const child = new THREE.Group();
+    child.add(new THREE.Mesh(new THREE.BufferGeometry(), [new THREE.MeshStandardMaterial(), fakeMToon()]));
+    vrm.add(child);
+    expect(lightRigForModel(vrm)).toBe('toon');
+
+    expect(lightRigForModel({} as THREE.Object3D)).toBe('pbr');
+  });
+});

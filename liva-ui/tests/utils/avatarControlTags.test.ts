@@ -174,6 +174,10 @@ describe('stripAvatarControlTags', () => {
       ['Nhạc nền [dance mix] rất hay.', 'Nhạc nền [dance mix] rất hay.'],
       ['[come_closer]Lại đây[step_back] rồi lùi.', 'Lại đây rồi lùi.'],
       ['Không có tag nào cả.', 'Không có tag nào cả.'],
+      [
+        '[sad] Nghe thật nặng nề. [relaxed] Hãy nghỉ một chút.',
+        'Nghe thật nặng nề.  Hãy nghỉ một chút.',
+      ],
     ];
 
     for (const [input, expected] of cases) {

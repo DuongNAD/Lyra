@@ -22,6 +22,22 @@ const { fallbackMock, loggerErrorMock } = vi.hoisted(() => ({
     playGesture: vi.fn(),
     setInspecting: vi.fn(),
     setThinking: vi.fn(),
+    setListening: vi.fn(),
+    setSpeaking: vi.fn(),
+    notifyUserSpeechPause: vi.fn(),
+    notifySpeechSegmentBoundary: vi.fn(),
+    notifyTurnYield: vi.fn(),
+    getConversationalSnapshot: vi.fn(() => ({
+      state: "idle" as const,
+      thinkingTier: "none" as const,
+      thinkingElapsedS: 0,
+      thinkingPoseActive: false,
+      isEyeContact: true,
+      gazeDirection: "center" as const,
+      authorityWeight: 1,
+      backchannelCooldownS: 0,
+      turnYieldLocked: false,
+    })),
     lookAtScreenPoint: vi.fn(() => ({ direction: 1 as const, yaw: 5, pitch: -2 })),
     getScreenPosition: vi.fn(() => ({ x: 0.25, y: 0.75 })),
     getScreenBounds: vi.fn(() => ({ x: 10, y: 20, width: 100, height: 200 })),
@@ -206,6 +222,11 @@ describe("useAvatarWorkerBridge full coverage", () => {
     fb.playGesture("wave");
     fb.setInspecting(true);
     fb.setThinking(true);
+    fb.setListening(true);
+    fb.setSpeaking(true);
+    fb.notifyUserSpeechPause(200);
+    fb.notifySpeechSegmentBoundary(210);
+    fb.notifyTurnYield();
     // Settling the lazy dynamic import flushes all queued ops above in FIFO order
     await fb.loadModel("m.vrm");
     expect(fallbackMock.initRenderer).toHaveBeenCalledWith(canvas, 640, 480);
@@ -223,6 +244,7 @@ describe("useAvatarWorkerBridge full coverage", () => {
     expect(fb.lookAtScreenPoint(0.2, 0.3, { x: 0.1, y: 0.1 })).toEqual({ direction: 1, yaw: 5, pitch: -2 });
     expect(fb.getScreenPosition()).toEqual({ x: 0.25, y: 0.75 });
     expect(fb.getScreenBounds()).toEqual({ x: 10, y: 20, width: 100, height: 200 });
+    expect(fb.getConversationalSnapshot()?.state).toBe("idle");
     fb.setFrameUpdate(vi.fn());
     fb.startRenderLoop();
     fb.stopRenderLoop();
@@ -351,9 +373,26 @@ describe("useAvatarWorkerBridge full coverage", () => {
     expect(bridge.getScreenBounds()).toEqual({ x: 1, y: 2, width: 30, height: 40 });
 
     fakeWorker.onmessage!(new MessageEvent("message", {
-      data: { type: "FPS_METRICS", currentFps: 59, drawCalls: 18, frameTimeMs: 4.2 },
+      data: {
+        type: "FPS_METRICS",
+        currentFps: 59,
+        drawCalls: 18,
+        frameTimeMs: 4.2,
+        conversational: {
+          state: "thinking",
+          thinkingTier: "cognitive_aversion",
+          thinkingElapsedS: 1.1,
+          thinkingPoseActive: false,
+          isEyeContact: false,
+          gazeDirection: "up",
+          authorityWeight: 1,
+          backchannelCooldownS: 0,
+          turnYieldLocked: false,
+        },
+      },
     }));
     expect(onFpsMetrics).toHaveBeenCalled();
+    expect(bridge.getConversationalSnapshot()?.thinkingTier).toBe("cognitive_aversion");
 
     // Error message rejects pending loadModel promise + onerror handler
     const failLoad = bridge.loadModel("bad.vrm");
@@ -376,6 +415,11 @@ describe("useAvatarWorkerBridge full coverage", () => {
     bridge.playGesture("nod");
     bridge.setInspecting(false);
     bridge.setThinking(false);
+    bridge.setListening(true);
+    bridge.setSpeaking(true);
+    bridge.notifyUserSpeechPause(180);
+    bridge.notifySpeechSegmentBoundary(200);
+    bridge.notifyTurnYield();
     expect(bridge.lookAtScreenPoint(0.6, 0.7)).toEqual({ direction: 1, yaw: 18, pitch: 7 });
     expect(bridge.lookAtScreenPoint(0.2, 0.3, { x: 0.1, y: 0.1 })).toEqual({ direction: -1, yaw: -27, pitch: -28 });
     bridge.startAutoBlink();

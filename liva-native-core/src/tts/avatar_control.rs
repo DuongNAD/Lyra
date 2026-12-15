@@ -250,12 +250,37 @@ mod tests {
         assert_eq!(filter.finish(), "");
     }
 
+    #[test]
+    fn ka17_chuyen_cam_xuc_ranh_gioi_cau_tieng_viet_khong_ro_the_vao_tts() {
+        let mut filter = AvatarSpeechFilter::default();
+        let chunks = [
+            "[sad] Nghe thật nặng nề. [re",
+            "laxed] Hãy nghỉ một chút. [sur",
+            "prised] Kết quả [2 + 2] vẫn giữ nguyên.",
+        ];
+        let mut spoken = String::new();
+        for chunk in chunks {
+            spoken.push_str(&filter.push(chunk));
+        }
+        spoken.push_str(&filter.finish());
+        assert_eq!(
+            spoken,
+            "Nghe thật nặng nề.  Hãy nghỉ một chút.  Kết quả [2 + 2] vẫn giữ nguyên."
+        );
+        for tag in AVATAR_CONTROL_TAGS {
+            assert!(
+                !spoken.contains(&format!("[{tag}]")),
+                "không được để rò thẻ [{tag}] vào TTS: {spoken}"
+            );
+        }
+    }
+
     /// Bảng ca kiểm dùng CHUNG với `liva-ui/tests/utils/avatarControlTags.test.ts`.
     /// Hai bản cài đặt phải cho ra cùng một văn bản còn lại; lệch là TTS đọc lên
     /// một tag mà UI đã nuốt, hoặc ngược lại.
     #[test]
     fn bang_ca_kiem_chung_voi_ban_typescript() {
-        let cases: [(&str, &str); 8] = [
+        let cases: [(&str, &str); 9] = [
             ("[happy] Xin chào.", "Xin chào."),
             ("[happy] [jump] [dance] Tuyệt quá!", "Tuyệt quá!"),
             ("Kết quả [2 + 2] là 4.", "Kết quả [2 + 2] là 4."),
@@ -273,6 +298,10 @@ mod tests {
                 "Lại đây rồi lùi.",
             ),
             ("Không có tag nào cả.", "Không có tag nào cả."),
+            (
+                "[sad] Nghe thật nặng nề. [relaxed] Hãy nghỉ một chút.",
+                "Nghe thật nặng nề.  Hãy nghỉ một chút.",
+            ),
         ];
 
         for (input, expected) in cases {

@@ -889,3 +889,472 @@ fn test_budget_chat_messages_preserves_order_and_bounds() {
         }
     }
 }
+
+mod km11_hysteresis_budget {
+    use super::*;
+    use liva_native_core::llm::prompt::dynamic_prompt::{
+        BudgetedPrompt, DEFAULT_HYSTERESIS_LOW_WATER_PERCENT, HysteresisBudgetPolicy,
+        PromptSelection,
+    };
+
+    fn msg(role: &str, content: &str) -> ChatMessage {
+        ChatMessage {
+            role: role.into(),
+            content: content.into(),
+        }
+    }
+
+    fn join_compile(messages: &[ChatMessage]) -> Result<String, String> {
+        Ok(messages
+            .iter()
+            .map(|m| format!("{}:{}", m.role, m.content))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    fn char_measure(prompt: &str) -> Result<usize, String> {
+        Ok(prompt.chars().count())
+    }
+
+    #[test]
+    fn km11_hysteresis_policy_validation_and_defaults() {
+        let budget = ContextTokenBudget::new(202, 1).unwrap(); // max_prompt_tokens = 200
+        assert_eq!(budget.max_prompt_tokens(), 200);
+
+        assert_eq!(
+            HysteresisBudgetPolicy::new(&budget, 0),
+            Err(PromptAssemblyError::InvalidConfiguration)
+        );
+        assert_eq!(
+            HysteresisBudgetPolicy::new(&budget, 201),
+            Err(PromptAssemblyError::InvalidConfiguration)
+        );
+        assert_eq!(
+            HysteresisBudgetPolicy::from_percent(&budget, 0),
+            Err(PromptAssemblyError::InvalidConfiguration)
+        );
+        assert_eq!(
+            HysteresisBudgetPolicy::from_percent(&budget, 101),
+            Err(PromptAssemblyError::InvalidConfiguration)
+        );
+
+        let default_policy = HysteresisBudgetPolicy::for_budget(&budget);
+        assert_eq!(
+            default_policy.low_water_tokens(),
+            200 * DEFAULT_HYSTERESIS_LOW_WATER_PERCENT / 100
+        );
+        assert_eq!(
+            default_policy.trim_priority_floor(),
+            SlicePriority::P4_DynamicContext
+        );
+        assert_eq!(
+            default_policy.with_trim_priority_floor(SlicePriority::P0_SystemCore),
+            Err(PromptAssemblyError::InvalidConfiguration)
+        );
+
+        // Chặn policy sinh từ budget lớn đem dùng cho budget nhỏ hơn
+        let small_budget = ContextTokenBudget::new(52, 1).unwrap(); // max = 50
+        let slices = vec![PromptSlice::new(
+            "sys",
+            SlicePriority::P0_SystemCore,
+            0,
+            msg("system", "ok"),
+        )];
+        let err = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &PromptSelection::default(),
+            &small_budget,
+            &default_policy,
+            join_compile,
+            char_measure,
+        )
+        .unwrap_err();
+        assert_eq!(err, PromptAssemblyError::InvalidConfiguration);
+    }
+
+    #[test]
+    fn km11_no_eviction_inside_hysteresis_band_between_low_water_and_max() {
+        // max = 100, low_water = 60. Prompt có tổng 85 ký tự nằm trong (60, 100] -> KHÔNG cắt lát nào!
+        let budget = ContextTokenBudget::new(102, 1).unwrap();
+        let policy = HysteresisBudgetPolicy::new(&budget, 60).unwrap();
+        let messages = vec![
+            msg("system", "SYS_CORE_0123456789"),
+            msg("user", "u1_0123456789"),
+            msg("assistant", "a1_0123456789"),
+            msg("user", "u2_0123456789"),
+        ];
+        let (slices, selection) = DynamicPromptAssembler::select_chat_messages(&messages).unwrap();
+        let full_len = char_measure(&join_compile(&messages).unwrap()).unwrap();
+        assert!(
+            full_len > 60 && full_len <= 100,
+            "full_len={full_len} phải nằm trong dải trễ (60, 100]"
+        );
+
+        let out = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &selection,
+            &budget,
+            &policy,
+            join_compile,
+            char_measure,
+        )
+        .unwrap();
+        assert!(
+            out.dropped_slice_ids.is_empty(),
+            "nằm trong trần max_prompt_tokens thì tuyệt đối không cắt dù > low_water"
+        );
+        assert_eq!(out.prompt_tokens, full_len);
+    }
+
+    #[test]
+    fn km11_overflow_evicts_in_step_down_to_low_water_not_just_below_max() {
+        // Khi vượt trần max = 160, cắt bậc lùi xuống <= low_water = 100 (thay vì dừng ở ~145).
+        let budget = ContextTokenBudget::new(162, 1).unwrap();
+        let policy = HysteresisBudgetPolicy::new(&budget, 100).unwrap();
+
+        let mut messages = vec![msg("system", "SYS")];
+        for i in 1..=6 {
+            messages.push(msg("user", &format!("u{i}_xxxxxxx")));
+            messages.push(msg("assistant", &format!("a{i}_xxxxxxx")));
+        }
+        messages.push(msg("user", "latest_question"));
+
+        let (slices, selection) = DynamicPromptAssembler::select_chat_messages(&messages).unwrap();
+
+        let greedy = DynamicPromptAssembler::compile_exact_budgeted_prompt(
+            &slices,
+            &selection,
+            &budget,
+            join_compile,
+            char_measure,
+        )
+        .unwrap();
+        let stepped = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &selection,
+            &budget,
+            &policy,
+            join_compile,
+            char_measure,
+        )
+        .unwrap();
+
+        assert!(greedy.prompt_tokens <= 160);
+        assert!(
+            greedy.prompt_tokens > 100,
+            "greedy dừng ngay sát trần ({})",
+            greedy.prompt_tokens
+        );
+        assert!(
+            stepped.prompt_tokens <= 100,
+            "hysteresis phải cắt lùi xuống <= low_water=100, thực tế {}",
+            stepped.prompt_tokens
+        );
+        assert!(stepped.dropped_slice_ids.len() > greedy.dropped_slice_ids.len());
+        // Giữ nguyên ranh giới lượt nguyên tử: số lát bị cắt của các lượt user+assistant luôn chẵn
+        assert_eq!(stepped.dropped_slice_ids.len() % 2, 0);
+        assert!(stepped.prompt.contains("system:SYS"));
+        assert!(stepped.prompt.contains("user:latest_question"));
+    }
+
+    #[test]
+    fn km11_multi_turn_hysteresis_dramatically_reduces_kv_prefix_resets() {
+        // Mô phỏng 18 lượt hội thoại liên tục ở trạng thái đầy bộ nhớ:
+        // Mỗi lượt, lấy lịch sử còn lại sau bước cắt của lượt trước + gắn thêm câu trả lời & câu hỏi mới.
+        // So sánh số lần đổi tin đầu (mất tiền tố KV cache) giữa cắt từng lát vs cắt bậc hysteresis!
+        let budget = ContextTokenBudget::new(222, 1).unwrap(); // max = 220
+        let policy = HysteresisBudgetPolicy::from_percent(&budget, 60).unwrap(); // low_water = 132
+
+        fn simulate(
+            budget: &ContextTokenBudget,
+            policy: Option<&HysteresisBudgetPolicy>,
+        ) -> (usize, usize) {
+            let mut history: Vec<ChatMessage> = vec![msg("system", "PERSONA_LYRA_CORE")];
+            let mut prev_first_user: Option<String> = None;
+            let mut prefix_resets = 0usize;
+            let mut total_turns = 0usize;
+
+            for turn in 1..=18 {
+                history.push(msg("user", &format!("cau_hoi_{turn:02}_abcde")));
+                let (slices, selection) =
+                    DynamicPromptAssembler::select_chat_messages(&history).unwrap();
+                let res: BudgetedPrompt = match policy {
+                    Some(p) => {
+                        DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+                            &slices,
+                            &selection,
+                            budget,
+                            p,
+                            join_compile,
+                            char_measure,
+                        )
+                        .unwrap()
+                    }
+                    None => DynamicPromptAssembler::compile_exact_budgeted_prompt(
+                        &slices,
+                        &selection,
+                        budget,
+                        join_compile,
+                        char_measure,
+                    )
+                    .unwrap(),
+                };
+                assert!(res.prompt_tokens <= budget.max_prompt_tokens());
+
+                // Đồng bộ lại history theo đúng lát giữ lại (không bỏ sót lượt bị cắt)
+                let dropped: std::collections::HashSet<&str> =
+                    res.dropped_slice_ids.iter().map(String::as_str).collect();
+                history = slices
+                    .into_iter()
+                    .filter(|s| !dropped.contains(s.id.as_str()))
+                    .map(|s| s.message)
+                    .collect();
+
+                let first_user = history
+                    .iter()
+                    .find(|m| m.role == "user")
+                    .map(|m| m.content.clone());
+                if let Some(prev) = &prev_first_user
+                    && first_user.as_ref() != Some(prev)
+                {
+                    prefix_resets += 1;
+                }
+                prev_first_user = first_user;
+
+                history.push(msg("assistant", &format!("tra_loi_{turn:02}_abcde")));
+                total_turns += 1;
+            }
+            (prefix_resets, total_turns)
+        }
+
+        let (greedy_resets, turns_g) = simulate(&budget, None);
+        let (hyst_resets, turns_h) = simulate(&budget, Some(&policy));
+        assert_eq!(turns_g, 18);
+        assert_eq!(turns_h, 18);
+        assert!(
+            greedy_resets >= 10,
+            "không hysteresis phải trôi tiền tố hầu như mỗi lượt sau khi đầy (thực tế {greedy_resets})"
+        );
+        assert!(
+            hyst_resets * 2 <= greedy_resets,
+            "hysteresis phải giảm ít nhất 50% số lần phá tiền tố KV: hyst={hyst_resets} vs greedy={greedy_resets}"
+        );
+    }
+
+    #[test]
+    fn km11_hysteresis_never_evicts_p1_to_p3_once_prompt_fits_max_budget() {
+        // P0 (20) + P2 tools (55) = 75 > low_water (60) nhưng <= max (100).
+        // Thêm P4 history (40) -> tổng 115 > max (100).
+        // Sau khi cắt hết P4 còn 75 <= 100: KHÔNG ĐƯỢC cắt P2 tools chỉ để cố đạt 60!
+        let budget = ContextTokenBudget::new(102, 1).unwrap(); // max = 100
+        let policy = HysteresisBudgetPolicy::new(&budget, 60).unwrap();
+
+        let slices = vec![
+            PromptSlice::new(
+                "sys",
+                SlicePriority::P0_SystemCore,
+                0,
+                msg("system", "0123456789012"),
+            ),
+            PromptSlice::new(
+                "tools",
+                SlicePriority::P2_ActiveTools,
+                1,
+                msg("system", &"T".repeat(48)),
+            ),
+            PromptSlice::new(
+                "hist1",
+                SlicePriority::P4_DynamicContext,
+                2,
+                msg("user", &"H".repeat(35)),
+            ),
+            PromptSlice::new(
+                "latest",
+                SlicePriority::P0_SystemCore,
+                3,
+                msg("user", "now"),
+            ),
+        ];
+
+        let out = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &PromptSelection::default(),
+            &budget,
+            &policy,
+            join_compile,
+            char_measure,
+        )
+        .unwrap();
+        assert!(out.prompt_tokens <= 100);
+        assert!(out.prompt_tokens > 60);
+        assert_eq!(out.dropped_slice_ids, vec!["hist1".to_string()]);
+        assert!(
+            out.prompt.contains(&"T".repeat(48)),
+            "P2_ActiveTools phải được bảo toàn khi prompt đã lọt trần max_prompt_tokens"
+        );
+    }
+
+    #[test]
+    fn km11_mandatory_above_low_water_but_within_max_succeeds_cleanly() {
+        // Phần bắt buộc P0 = 75 > low_water = 50 nhưng <= max = 90; cắt hết P4 phải trả Ok(75).
+        let budget = ContextTokenBudget::new(92, 1).unwrap(); // max = 90
+        let policy = HysteresisBudgetPolicy::new(&budget, 50).unwrap();
+
+        let slices = vec![
+            PromptSlice::new(
+                "sys",
+                SlicePriority::P0_SystemCore,
+                0,
+                msg("system", &"S".repeat(65)),
+            ),
+            PromptSlice::new(
+                "hist",
+                SlicePriority::P4_DynamicContext,
+                1,
+                msg("user", &"H".repeat(30)),
+            ),
+        ];
+
+        let out = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &PromptSelection::default(),
+            &budget,
+            &policy,
+            join_compile,
+            char_measure,
+        )
+        .unwrap();
+        assert_eq!(out.dropped_slice_ids, vec!["hist".to_string()]);
+        assert!(out.prompt_tokens > 50 && out.prompt_tokens <= 90);
+    }
+
+    #[test]
+    fn km11_nonmonotonic_tokenizer_falls_back_to_last_valid_fitting_candidate() {
+        // Đo token phi đơn điệu: Pass 0 = 120 (>100), Pass 1 (bỏ h1) = 85 (lọt 100, >60),
+        // Pass 2 (bỏ h2 để cố xuống <=60) lại vọt lên 105 (>100) và hết lát -> phải trả lại ứng viên 85 hợp lệ!
+        let budget = ContextTokenBudget::new(102, 1).unwrap(); // max = 100
+        let policy = HysteresisBudgetPolicy::new(&budget, 60).unwrap();
+        let slices = vec![
+            PromptSlice::new("sys", SlicePriority::P0_SystemCore, 0, msg("system", "S")),
+            PromptSlice::new("h1", SlicePriority::P4_DynamicContext, 1, msg("user", "1")),
+            PromptSlice::new("h2", SlicePriority::P4_DynamicContext, 2, msg("user", "2")),
+        ];
+        let costs = [120usize, 85, 105];
+        let mut step = 0usize;
+        let out = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &PromptSelection::default(),
+            &budget,
+            &policy,
+            join_compile,
+            |_| {
+                let c = costs[step];
+                step += 1;
+                Ok(c)
+            },
+        )
+        .unwrap();
+        assert_eq!(step, 3);
+        assert_eq!(out.prompt_tokens, 85);
+        assert_eq!(out.dropped_slice_ids, vec!["h1".to_string()]);
+    }
+
+    #[test]
+    fn k245_zero_p0_step_down_cutting_all_slices_returns_best_fitting_instead_of_empty() {
+        // Ca biên K245 (lưu ý Dell ở verdicts/KM11-*_dell.md):
+        // Caller truyền 0 lát P0 (toàn bộ là P4 tuỳ chọn, mandatory_ids rỗng).
+        // Ban đầu h1+h2 vượt max_prompt_tokens (=100); bỏ h1 thì còn h2 = 60 token (> low_water=40, <= 100);
+        // bước hạ bậc cắt nốt h2 khiến messages rỗng -> PHẢI trả best_fitting (h2), KHÔNG trả EmptyPrompt.
+        let budget = ContextTokenBudget::new(102, 1).unwrap(); // max = 100
+        let policy = HysteresisBudgetPolicy::new(&budget, 40).unwrap();
+        let slices = vec![
+            PromptSlice::new(
+                "h1",
+                SlicePriority::P4_DynamicContext,
+                0,
+                msg("user", &"A".repeat(60)),
+            ),
+            PromptSlice::new(
+                "h2",
+                SlicePriority::P4_DynamicContext,
+                1,
+                msg("user", &"B".repeat(55)),
+            ),
+        ];
+
+        let out = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &PromptSelection::default(),
+            &budget,
+            &policy,
+            join_compile,
+            char_measure,
+        )
+        .expect("0 lát P0 sau khi cắt bậc hết vẫn phải trả về best_fitting lọt max_prompt_tokens");
+        assert!(
+            out.prompt_tokens > 40 && out.prompt_tokens <= 100,
+            "prompt_tokens={} phải nằm trong (low_water=40, max=100]",
+            out.prompt_tokens
+        );
+        assert_eq!(out.dropped_slice_ids, vec!["h1".to_string()]);
+        assert!(out.prompt.contains(&"B".repeat(55)));
+    }
+
+    #[test]
+    fn k245_zero_p0_empty_compiled_prompt_after_step_down_falls_back_to_best_fitting() {
+        // Biến thể biên: sau bước hạ bậc vẫn còn 1 lát tuỳ chọn nhưng compile() trả chuỗi rỗng ""
+        // -> phải lùi về best_fitting trước đó thay vì trả EmptyPrompt; đồng thời ca không có
+        // ứng viên nào lọt trần vẫn phải trả EmptyPrompt như cũ.
+        let budget = ContextTokenBudget::new(102, 1).unwrap(); // max = 100
+        let policy = HysteresisBudgetPolicy::new(&budget, 40).unwrap();
+        let slices = vec![
+            PromptSlice::new(
+                "h1",
+                SlicePriority::P4_DynamicContext,
+                0,
+                msg("user", &"A".repeat(70)),
+            ),
+            PromptSlice::new(
+                "h2",
+                SlicePriority::P4_DynamicContext,
+                1,
+                msg("user", &"B".repeat(55)),
+            ),
+            PromptSlice::new("h3", SlicePriority::P4_DynamicContext, 2, msg("user", "")),
+        ];
+
+        let compile_empty_when_only_h3 = |msgs: &[ChatMessage]| -> Result<String, String> {
+            if msgs.len() == 1 && msgs[0].content.is_empty() {
+                return Ok(String::new());
+            }
+            join_compile(msgs)
+        };
+
+        let out = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices,
+            &PromptSelection::default(),
+            &budget,
+            &policy,
+            compile_empty_when_only_h3,
+            char_measure,
+        )
+        .expect("khi bước hạ bậc tạo prompt rỗng vẫn phải trả best_fitting hợp lệ");
+        assert_eq!(out.dropped_slice_ids, vec!["h1".to_string()]);
+        assert!(out.prompt_tokens <= 100);
+        assert!(out.prompt.contains(&"B".repeat(55)));
+
+        // Kiểm ngược: nếu mọi lát đều vượt trần (chưa từng có best_fitting) thì vẫn trả EmptyPrompt.
+        let tiny_budget = ContextTokenBudget::new(12, 1).unwrap(); // max = 10
+        let tiny_policy = HysteresisBudgetPolicy::new(&tiny_budget, 5).unwrap();
+        let err = DynamicPromptAssembler::compile_exact_budgeted_prompt_with_hysteresis(
+            &slices[..2],
+            &PromptSelection::default(),
+            &tiny_budget,
+            &tiny_policy,
+            join_compile,
+            char_measure,
+        )
+        .expect_err("không có ứng viên nào lọt trần thì phải vẫn trả EmptyPrompt");
+        assert!(matches!(err, PromptAssemblyError::EmptyPrompt));
+    }
+}

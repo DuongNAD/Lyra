@@ -18,7 +18,10 @@ import {
   type AvatarDemoteLevel,
 } from '../composables/useAvatarWorkerBridge';
 import type { AvatarRenderProfileConfig } from '../cup/cupRenderProfile';
+import type { CupCameraFramingMode } from '../cup/cupCameraFraming';
 import { avatarRimState } from '../composables/useAvatarRimState';
+import { resolveDesktopStateLightingEnabled } from '../utils/avatarStateLighting';
+import { resolveSpeechGesturesEnabled } from '../utils/avatarSpeechGestureLayer';
 import {
   useAvatarLocomotion,
   type LocomotionSnapshot,
@@ -56,7 +59,31 @@ const props = defineProps<{
   avatarScale?: number;
   /** Hồ sơ hiển thị tuỳ chọn (vd. `pi` cho Cốc trên Raspberry Pi 5); bỏ trống = mặc định desktop. */
   renderProfile?: AvatarRenderProfileConfig;
+  /** Cờ bật đèn viền/phụ đổi màu theo trạng thái cho bản máy bàn (KM3, mặc định tắt). */
+  desktopStateLighting?: boolean;
+  /** Cờ bật cử chỉ tay & vai theo nhịp lời nói (KA18: PC mặc định bật, Pi mặc định tắt tới K232). */
+  speechGestures?: boolean;
+  /**
+   * Nơi nhân vật về sau khi được thả hoặc khi bấm đúp.
+   * - `corner` (mặc định, widget desktop): ném theo quán tính về góc trái/phải màn hình.
+   * - `home` (Cốc): đi bộ về lại `screenPos`; màn cốc hẹp, ra mép là khuất nửa người.
+   */
+  releaseTo?: 'corner' | 'home';
+  /** Chế độ khung hình máy ảnh (`full` toàn thân hoặc `bust` bán thân thích ứng KA12). */
+  cameraFraming?: CupCameraFramingMode;
+  /** Bật đèn viền lạnh mức vừa cho trang Cốc PC khung bán thân (KA12, mặc định tắt ở desktop & Pi). */
+  cupCoolRim?: boolean;
 }>();
+
+const desktopStateLightingEnabled = resolveDesktopStateLightingEnabled({
+  profile: props.renderProfile?.profile,
+  explicit: props.desktopStateLighting,
+});
+
+const speechGesturesEnabled = resolveSpeechGesturesEnabled({
+  profile: props.renderProfile?.profile,
+  explicit: props.speechGestures,
+});
 
 // Global Mouse LookAt (eyes follow cursor across screen)
 // Runs when face tracking is OFF (face tracking takes priority)
@@ -75,6 +102,11 @@ const {
   setThinking,
   setListening,
   setSpeaking,
+  setSpeechText,
+  setSpeechGesturesEnabled,
+  notifyUserSpeechPause,
+  notifySpeechSegmentBoundary,
+  notifyTurnYield,
   stepLocomotion,
   locomotionMoveTo,
   locomotionTeleport,
@@ -84,6 +116,7 @@ const {
   onLocomotionSnapshot,
   getLocomotionSnapshot,
   getBlinkTelemetry,
+  getConversationalSnapshot,
   getLoadedClips,
   setDangleState,
   playGesture,
@@ -105,6 +138,9 @@ const {
   triggerMotion,
   setExpression: showExpression,
   updateLookAt,
+  setOffAxisParallax,
+  setCameraFraming,
+  getCameraFramingSnapshot,
   updateExpressions,
   setFaceTrackingActive,
   syncClock,
@@ -115,6 +151,10 @@ const {
   dispose: disposeVRM,
 } = useAvatarWorkerBridge({
   ...(props.renderProfile ? { renderProfile: props.renderProfile } : {}),
+  ...(desktopStateLightingEnabled ? { desktopStateLighting: true } : {}),
+  ...(props.cameraFraming ? { cameraFraming: props.cameraFraming } : {}),
+  ...(props.cupCoolRim ? { cupCoolRim: true } : {}),
+  speechGesturesEnabled,
   onError: (err: Error) => {
     logger.error('[VRMEngine]', 'Avatar worker error:', err.message, err);
     loadError.value = `Avatar worker error: ${err.message}`;
@@ -214,8 +254,12 @@ function stopMouseLookAt() {
  * ramps it in, holds it ~4 s, then fades it out on its own (EmotionLayer).
  * Unknown names are ignored.
  */
-function setExpression(emotion: string) {
-  showExpression(emotion);
+function setExpression(emotion: string, intensity?: number, holdMs?: number) {
+  if (intensity === undefined && holdMs === undefined) {
+    showExpression(emotion);
+  } else {
+    showExpression(emotion, intensity, holdMs);
+  }
 }
 
 // ═══════════════════════════════════════════════════════
@@ -551,6 +595,15 @@ watch(
   { immediate: true }
 );
 
+watch(
+  () => [props.cameraFraming, props.cupCoolRim] as const,
+  ([framing, coolRim]) => {
+    if (framing !== undefined || coolRim !== undefined) {
+      setCameraFraming(framing ?? 'full', coolRim);
+    }
+  }
+);
+
 // ═══════════════════════════════════════════════════════
 //  Lifecycle
 // ═══════════════════════════════════════════════════════
@@ -705,15 +758,17 @@ function onAvatarPointerUp() {
   if (isAvatarDragging.value) {
     isAvatarDragging.value = false;
     setDangleState(false, 0);
-    const current = getAvatarLocomotionSnapshot();
-
-    // Ném theo quán tính hoặc vị trí thả
-    const targetX =
-      pointerVelocityX < -250 ? 0.08 : pointerVelocityX > 250 ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
-
-    // Hạ cánh êm ái xuống mặt sàn góc màn hình
     suppressWanderTemporarily(30000);
-    moveToAvatar(targetX, 1.0, { run: true });
+    if (props.releaseTo === 'home') {
+      // Cốc: hạ xuống rồi đi bộ về chỗ đứng quen thuộc giữa màn
+      moveToAvatar(props.screenPos?.x ?? 0.5, props.screenPos?.y ?? 1.0);
+    } else {
+      // Ném theo quán tính hoặc vị trí thả, hạ cánh êm ái xuống mặt sàn góc màn hình
+      const current = getAvatarLocomotionSnapshot();
+      const targetX =
+        pointerVelocityX < -250 ? 0.08 : pointerVelocityX > 250 ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
+      moveToAvatar(targetX, 1.0, { run: true });
+    }
     playGesture('nod');
   } else {
     // Click thông thường mà không kéo: kích hoạt tương tác
@@ -722,6 +777,11 @@ function onAvatarPointerUp() {
 }
 
 function onAvatarDoubleClick() {
+  // Cốc giữ nhân vật ở giữa màn: bấm đúp chỉ là một lần tương tác, không né ra góc
+  if (props.releaseTo === 'home') {
+    triggerMotion();
+    return;
+  }
   // Click đúp: nhanh chóng né sang góc đối diện
   const current = getAvatarLocomotionSnapshot();
   const oppositeCorner = current.x < 0.5 ? 'right' : 'left';
@@ -819,6 +879,11 @@ defineExpose({
   setThinking: handleSetThinking,
   setListening: handleSetListening,
   setSpeaking: handleSetSpeaking,
+  setSpeechText,
+  setSpeechGesturesEnabled,
+  notifyUserSpeechPause,
+  notifySpeechSegmentBoundary,
+  notifyTurnYield,
   onBargeIn,
   inspectScreenPoint,
   clearInspection,
@@ -828,8 +893,14 @@ defineExpose({
   flush,
   resetVisemes,
   setEcoMode,
+  updateLookAt,
+  setOffAxisParallax,
+  setCameraFraming,
+  getCameraFramingSnapshot,
+  setDangleState,
   isLoaded,
   getBlinkTelemetry,
+  getConversationalSnapshot,
   getLoadedClips,
 });
 </script>

@@ -282,7 +282,7 @@ fn led_consistency_checker_catches_drifted_effect_brightness_color_or_missing_pr
         "{err_fx}"
     );
 
-    let bad_bri = valid.replace("| `alert` | `true` | `128`", "| `alert` | `true` | `160`");
+    let bad_bri = valid.replace("| `alert` | `true` | `30`", "| `alert` | `true` | `160`");
     assert_ne!(bad_bri, valid);
     let err_bri = verify_doc_matches_wled(&bad_bri).expect_err("phải bắt lệch độ sáng đã kẹp trần");
     assert!(

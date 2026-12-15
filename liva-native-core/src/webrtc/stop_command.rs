@@ -86,6 +86,177 @@ pub const BACKCHANNELS: &[&str] = &[
 /// tính bằng mẫu ở 16 kHz.
 pub const STOP_CHECK_MAX_SAMPLES: usize = 2 * 16_000;
 
+/// N76 (K40 §3.1): thời lượng tiếng nói tối đa (ms) để còn xét là ngắt lời giả.
+/// Lời nói dài hơn ngưỡng này gần như chắc chắn là câu hỏi/chỉ đạo mới.
+pub const FALSE_BARGE_IN_MAX_SPEECH_MS: u64 = 1_200;
+
+/// N76 (K40 §3.1): cửa sổ tối đa (ms) kể từ lúc tạm dừng TTS để cho phép nói tiếp.
+/// Quá hạn này thì coi như lượt đã dừng hẳn để tránh tự đọc lại sau nhiều giây im lặng.
+pub const FALSE_BARGE_IN_RESUME_WINDOW_MS: u64 = 2_500;
+
+/// N76 (K40 §2.2 & §3.1): các cụm lệnh tạm dừng ngắn bổ sung từ bộ K40
+/// (ưu tiên dừng tuyệt đối, không bao giờ là tiếng đệm).
+pub const K40_PAUSE_STOP_COMMANDS: &[&str] = &[
+    "khoan",
+    "khoan đã",
+    "khoan da",
+    "chờ chút",
+    "cho chut",
+    "đợi chút",
+    "doi chut",
+];
+
+/// N76 (K40 §3.1): tập từ dừng / tạm ngưng đơn từ (gồm biến thể gần âm `"rừng"`
+/// khi đứng một mình mà Parakeet-vi đo ra trên `"dừng"` ở K40 §2.2).
+pub const FALSE_BARGE_IN_STOP_KEYWORDS: &[&str] = &[
+    "dừng", "thôi", "tắt", "im", "ngừng", "khoan", "chờ", "đợi", "stop", "cancel", "ngung", "thoi",
+    "tat", "cho", "doi",
+];
+
+/// N76 (K40 §3.1): tập đóng tiếng đệm backchannel tiếng Việt (1–3 âm tiết,
+/// kèm các biến thể gần âm Parakeet-vi đã đo thực nghiệm ở K40 §2.1).
+/// Hoàn toàn tách rời khỏi `STOP_COMMANDS` và `K40_PAUSE_STOP_COMMANDS`.
+pub const K40_FILLER_PHRASES: &[&str] = &[
+    // Đơn âm tiết bổ sung ngoài BACKCHANNELS
+    "rồi",
+    "roi",
+    "oke",
+    "ôk",
+    "ủa",
+    "ua",
+    // Hai–ba âm tiết (có dấu & không dấu & biến thể gần âm K40)
+    "hiểu rồi",
+    "hieu roi",
+    "thiểu rồi",
+    "thieu roi",
+    "thế à",
+    "the a",
+    "thếào",
+    "vậy à",
+    "vay a",
+    "vậy hả",
+    "vay ha",
+    "thấy hả",
+    "thay ha",
+    "thật à",
+    "that a",
+    "được rồi",
+    "duoc roi",
+    "ừ đúng rồi",
+    "u dung roi",
+    "dạ vâng",
+    "da vang",
+    "rồi rồi",
+    "roi roi",
+    "nghe rồi",
+    "nghe roi",
+    "tiếp đi",
+    "tiep di",
+    "nói tiếp đi",
+    "noi tiep di",
+];
+
+/// Kết quả phân loại bản chép của một lượt ngắt lời lúc `TtsSpeaking` (N76 / K40 §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BargeInUtteranceClass {
+    /// Tiếng đệm backchannel hợp lệ trong ngưỡng thời lượng → nói tiếp từ đầu mệnh đề dở.
+    FalseBargeIn,
+    /// Lệnh dừng / tạm ngưng thật (N35 / K40) → giữ trạng thái huỷ, không gọi LLM và không nói tiếp.
+    StopCommand,
+    /// Lời nói thật hoặc chuỗi rỗng / vượt ngưỡng thời lượng → xử lý theo đường lượt thường.
+    RealBargeIn,
+}
+
+/// Kiểm tra một câu ngắn lúc `TtsSpeaking` (dưới ngưỡng N24) có phải lệnh dừng không:
+/// bao gồm đủ 30 lệnh N35 (`STOP_COMMANDS`) và các cụm tạm dừng K40 (`"khoan đã"`, `"chờ chút"`…).
+pub fn is_short_stop_command(transcript: &str) -> bool {
+    let n = normalize(transcript);
+    if n.is_empty() {
+        return false;
+    }
+    if classify(&n) == StopCheck::Command {
+        return true;
+    }
+    K40_PAUSE_STOP_COMMANDS.iter().any(|c| normalize(c) == n)
+}
+
+/// Kiểm tra một câu đã chuẩn hoá có khớp tập đóng tiếng đệm K40 + N35 `BACKCHANNELS` không.
+/// Luôn từ chối nếu câu thuộc lệnh dừng.
+pub fn is_k40_filler(transcript: &str) -> bool {
+    let n = normalize(transcript);
+    if n.is_empty() || is_stop_barge_in_normalized(&n) {
+        return false;
+    }
+    if n.split_whitespace().count() > 3 {
+        return false;
+    }
+    if BACKCHANNELS.iter().any(|b| normalize(b) == n) {
+        return true;
+    }
+    K40_FILLER_PHRASES.iter().any(|f| normalize(f) == n)
+}
+
+fn is_stop_barge_in_normalized(n: &str) -> bool {
+    if n.is_empty() {
+        return false;
+    }
+    if classify(n) == StopCheck::Command {
+        return true;
+    }
+    if K40_PAUSE_STOP_COMMANDS.iter().any(|c| normalize(c) == n) {
+        return true;
+    }
+    // Biến thể gần âm đơn từ đo được ở K40 §2.2 ("dừng" -> Parakeet "Rừng.")
+    if n == "rừng" {
+        return true;
+    }
+    FALSE_BARGE_IN_STOP_KEYWORDS
+        .iter()
+        .any(|k| normalize(k) == n)
+}
+
+/// Ước lượng thời lượng tiếng nói hoạt động (ms) ở 16 kHz sau khi cắt biên im lặng
+/// tuyệt đối / gần-0 do bộ đệm pre-roll và hangover của Silero VAD thêm vào.
+pub fn estimate_active_speech_ms(audio_16k: &[f32]) -> u64 {
+    const SILENCE_AMP: f32 = 0.005;
+    let Some(first) = audio_16k.iter().position(|s| s.abs() >= SILENCE_AMP) else {
+        return 0;
+    };
+    let last = audio_16k
+        .iter()
+        .rposition(|s| s.abs() >= SILENCE_AMP)
+        .unwrap_or(first);
+    let active_samples = last.saturating_sub(first) + 1;
+    (active_samples as u64 * 1_000) / 16_000
+}
+
+/// Phân loại bản chép sau `SpeechSustained` + `VadEnd` theo thiết kế K40 §3.1 (N76):
+/// 1. Ưu tiên tuyệt đối lệnh dừng/tạm ngưng (N35 + K40, kể cả `"rừng"` đơn từ) → `StopCommand`.
+/// 2. Chuỗi rỗng/khoảng trắng → `RealBargeIn` (không ép nói tiếp mù, đường gọi sẽ về `Idle` và không gọi LLM).
+/// 3. Thời lượng tiếng nói > [`FALSE_BARGE_IN_MAX_SPEECH_MS`] (`1 200 ms`) → `RealBargeIn`.
+/// 4. Khớp tập đóng tiếng đệm K40 (`BACKCHANNELS` + `K40_FILLER_PHRASES`) → `FalseBargeIn`.
+/// 5. Mọi câu khác (kể cả câu chứa từ dừng kèm nội dung khác) → `RealBargeIn`.
+pub fn classify_barge_in_utterance(
+    transcript: Option<&str>,
+    vad_speech_ms: u64,
+) -> BargeInUtteranceClass {
+    let raw = transcript.unwrap_or("");
+    let n = normalize(raw);
+    if n.is_empty() {
+        return BargeInUtteranceClass::RealBargeIn;
+    }
+    if is_stop_barge_in_normalized(&n) {
+        return BargeInUtteranceClass::StopCommand;
+    }
+    if vad_speech_ms > FALSE_BARGE_IN_MAX_SPEECH_MS {
+        return BargeInUtteranceClass::RealBargeIn;
+    }
+    if is_k40_filler(&n) {
+        return BargeInUtteranceClass::FalseBargeIn;
+    }
+    BargeInUtteranceClass::RealBargeIn
+}
+
 /// Kết quả phân loại bản chép của đoạn ngắn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopCheck {
@@ -326,5 +497,127 @@ mod tests {
         let ack_spoken = ["Câu trả lời đó đúng rồi."];
         assert!(!echoes_spoken("dừng", &ack_spoken));
         assert!(echoes_spoken("du roi", &["Như vậy là đủ rồi."]));
+    }
+
+    #[test]
+    fn k40_filler_and_stop_lists_are_strictly_disjoint() {
+        for (i, f) in K40_FILLER_PHRASES.iter().enumerate() {
+            let nf = normalize(f);
+            assert!(
+                !K40_FILLER_PHRASES[..i]
+                    .iter()
+                    .any(|prev| normalize(prev) == nf),
+                "lặp trong K40_FILLER_PHRASES: {f}"
+            );
+            assert!(
+                !is_stop_barge_in_normalized(&nf),
+                "tiếng đệm không được trùng lệnh dừng: {f}"
+            );
+            assert_eq!(
+                classify_barge_in_utterance(Some(f), 450),
+                BargeInUtteranceClass::FalseBargeIn,
+                "tiếng đệm K40 phải là FalseBargeIn: {f}"
+            );
+        }
+        for stop in [
+            "dừng",
+            "Dừng lại!",
+            "rừng",
+            "Rừng.",
+            "thôi",
+            "khoan",
+            "Khoan đã.",
+            "chờ",
+            "Chờ chút.",
+            "đợi chút",
+            "tắt",
+            "im đi",
+            "stop",
+            "cancel",
+        ] {
+            assert_eq!(
+                classify_barge_in_utterance(Some(stop), 400),
+                BargeInUtteranceClass::StopCommand,
+                "lệnh dừng phải là StopCommand: {stop}"
+            );
+            assert!(
+                !is_k40_filler(stop),
+                "lệnh dừng không được là filler: {stop}"
+            );
+        }
+    }
+
+    #[test]
+    fn k40_barge_in_classifier_respects_duration_empty_and_real_questions() {
+        // Đủ 12 tiếng đệm K40 + biến thể gần âm Parakeet
+        for filler in [
+            "ừ",
+            "ừm",
+            "ờ",
+            "à",
+            "dạ",
+            "vâng",
+            "rồi",
+            "Hiểu rồi.",
+            "Thiểu rồi.",
+            "Thế à?",
+            "Vậy hả?",
+            "Vậy à?",
+            "Thấy hả?",
+            "Được rồi.",
+            "ok",
+            "tiếp đi",
+            "nói tiếp đi",
+        ] {
+            assert_eq!(
+                classify_barge_in_utterance(Some(filler), 500),
+                BargeInUtteranceClass::FalseBargeIn,
+                "{filler} <= 1200 ms phải là FalseBargeIn"
+            );
+        }
+
+        // Vượt ngưỡng 1200 ms -> RealBargeIn (tránh hồi sinh nhầm lời dài)
+        assert_eq!(
+            classify_barge_in_utterance(Some("hiểu rồi"), FALSE_BARGE_IN_MAX_SPEECH_MS),
+            BargeInUtteranceClass::FalseBargeIn
+        );
+        assert_eq!(
+            classify_barge_in_utterance(Some("hiểu rồi"), FALSE_BARGE_IN_MAX_SPEECH_MS + 1),
+            BargeInUtteranceClass::RealBargeIn
+        );
+
+        // Lệnh dừng vượt 1200 ms vẫn ưu tiên là StopCommand
+        assert_eq!(
+            classify_barge_in_utterance(Some("dừng lại"), 1_500),
+            BargeInUtteranceClass::StopCommand
+        );
+
+        // Chuỗi rỗng & câu hỏi thật không phải FalseBargeIn
+        assert_eq!(
+            classify_barge_in_utterance(None, 300),
+            BargeInUtteranceClass::RealBargeIn
+        );
+        assert_eq!(
+            classify_barge_in_utterance(Some("  "), 300),
+            BargeInUtteranceClass::RealBargeIn
+        );
+        assert_eq!(
+            classify_barge_in_utterance(Some("mấy giờ rồi?"), 500),
+            BargeInUtteranceClass::RealBargeIn
+        );
+        assert_eq!(
+            classify_barge_in_utterance(Some("kể tiếp chuyện khác đi"), 600),
+            BargeInUtteranceClass::RealBargeIn
+        );
+    }
+
+    #[test]
+    fn estimate_active_speech_ms_trims_vad_silence_padding() {
+        let mut buf = vec![0.0f32; 160 * 16]; // 160 ms pre-roll silence
+        buf.extend(vec![0.1f32; 500 * 16]); // 500 ms active speech
+        buf.extend(vec![0.0f32; 448 * 16]); // 448 ms hangover silence
+        let ms = estimate_active_speech_ms(&buf);
+        assert_eq!(ms, 500);
+        assert_eq!(estimate_active_speech_ms(&vec![0.0f32; 1600]), 0);
     }
 }

@@ -8,6 +8,7 @@
 //! - F21: `principal` (Turn-Level Principal Identification) & `tool_pruning` (Dynamic Tool Pruning)
 //! - F22: `capability` (Attenuation-Only Capabilities, 7 Monotonic Invariants, CVE-2026-32922 fix)
 //! - F25: `kill_switch` (Emergency Kill Switch with Atomic Epoch Escalation)
+//! - K231 (R8-19): `untrusted_gate` (Turn-Level Untrusted Data Policy Downgrade)
 
 pub mod capability;
 pub mod executor_policy;
@@ -16,6 +17,7 @@ pub mod principal;
 pub mod session_mode;
 pub mod taint;
 pub mod tool_pruning;
+pub mod untrusted_gate;
 
 pub use capability::{CapabilityGrant, CapabilityToken, DelegationStep};
 pub use executor_policy::ExecutorPolicy;
@@ -24,6 +26,11 @@ pub use principal::{AuthorityTier, ContactTrustLevel, Principal, PrincipalProven
 pub use session_mode::{RuleOfTwoVertices, SessionMode, SessionModeGovernor};
 pub use taint::{DataOrigin, DeclassificationReceipt, IntegrityLevel, Labeled, TaintFlags};
 pub use tool_pruning::DynamicToolPruner;
+pub use untrusted_gate::{
+    ToolSideEffectClass, TurnUntrustedContext, UntrustedSource, classify_tool_side_effect,
+    detect_untrusted_markers_in_text, effective_policy_for_turn,
+    untrusted_source_for_channel_or_command, untrusted_source_for_tool,
+};
 
 pub use liva_core_types::{CommandPrincipal, SecurityError};
 
@@ -31,7 +38,12 @@ pub use liva_core_types::{CommandPrincipal, SecurityError};
 // Legacy Command Authorization Allow-Lists (Fail-Closed IPC Whitelist)
 // -----------------------------------------------------------------------------
 
-const SETUP_COMMANDS: &[&str] = &["setup:status", "setup:paths", "setup:fetch"];
+const SETUP_COMMANDS: &[&str] = &[
+    "setup:status",
+    "setup:paths",
+    "setup:fetch",
+    "setup:set_models_dir",
+];
 
 const WIDGET_COMMANDS: &[&str] = &[
     "ping",
@@ -64,6 +76,9 @@ const WIDGET_COMMANDS: &[&str] = &[
     "message:confirm",
     "message:cancel",
     "message:pending",
+    "smart_drive:pending_plans",
+    "smart_drive:confirm_apply",
+    "smart_drive:cancel_plan",
     "messenger:status",
     "telemetry:summary",
     // U20 Passive Observation (Read-Only Status & One-Way Emergency Revoke/Purge Only;
@@ -141,6 +156,8 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "reset_memory",
     "memory:search_hybrid",
     "memory:upsert_vector",
+    "memory:embedding_status",
+    "memory:reembed_mismatched",
     "contacts:list",
     "contacts:upsert",
     "contacts:delete",
@@ -148,6 +165,9 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "message:confirm",
     "message:cancel",
     "message:pending",
+    "smart_drive:pending_plans",
+    "smart_drive:confirm_apply",
+    "smart_drive:cancel_plan",
     "messenger:status",
     "get_tasks",
     "add_task",
@@ -473,6 +493,37 @@ mod tests {
     }
 
     #[test]
+    fn k271_smart_drive_phase2_chi_mo_cho_widget_va_dashboard_tu_choi_setup_va_telegram() {
+        for cmd in [
+            "smart_drive:pending_plans",
+            "smart_drive:confirm_apply",
+            "smart_drive:cancel_plan",
+        ] {
+            assert!(
+                is_known_command(cmd),
+                "{cmd} phải nằm trong is_known_command"
+            );
+            for allowed in [
+                CommandPrincipal::TauriWidget,
+                CommandPrincipal::TauriDashboard,
+                CommandPrincipal::LocalCli,
+                CommandPrincipal::Test,
+            ] {
+                assert!(
+                    authorize_command(allowed, cmd).is_ok(),
+                    "{allowed:?} phải được phép gọi {cmd} (xác nhận pha 2 N29)"
+                );
+            }
+            for denied in [CommandPrincipal::TauriSetup, CommandPrincipal::Telegram] {
+                assert!(
+                    authorize_command(denied, cmd).is_err(),
+                    "{denied:?} phải bị từ chối fail-closed với {cmd}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn profile_memory_commands_chi_mo_cho_dashboard() {
         for cmd in ["memory:update_fact", "memory:preview_profile_block"] {
             assert!(
@@ -597,5 +648,58 @@ mod tests {
             !crate::cup::mcp::is_valid_cup_tool_name("reset_memory"),
             "Body Link MCP phía Cốc phải từ chối tên tool reset_memory"
         );
+    }
+
+    #[test]
+    fn k148_reembed_commands_chi_mo_cho_dashboard() {
+        for cmd in ["memory:embedding_status", "memory:reembed_mismatched"] {
+            assert!(
+                is_known_command(cmd),
+                "{cmd} phải nằm trong is_known_command"
+            );
+            assert!(
+                authorize_command(CommandPrincipal::TauriDashboard, cmd).is_ok(),
+                "TauriDashboard phải được phép gọi {cmd}"
+            );
+            for denied in [
+                CommandPrincipal::TauriWidget,
+                CommandPrincipal::TauriSetup,
+                CommandPrincipal::Telegram,
+            ] {
+                assert!(
+                    authorize_command(denied, cmd).is_err(),
+                    "{denied:?} phải bị từ chối với {cmd} (ranh giới Dashboard K148)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn km1_setup_set_models_dir_chi_mo_cho_setup_va_local_cli() {
+        let cmd = "setup:set_models_dir";
+        assert!(
+            is_known_command(cmd),
+            "{cmd} phải nằm trong is_known_command"
+        );
+        for allowed in [
+            CommandPrincipal::TauriSetup,
+            CommandPrincipal::LocalCli,
+            CommandPrincipal::Test,
+        ] {
+            assert!(
+                authorize_command(allowed, cmd).is_ok(),
+                "{allowed:?} phải được phép gọi {cmd}"
+            );
+        }
+        for denied in [
+            CommandPrincipal::TauriWidget,
+            CommandPrincipal::TauriDashboard,
+            CommandPrincipal::Telegram,
+        ] {
+            assert!(
+                authorize_command(denied, cmd).is_err(),
+                "{denied:?} phải bị từ chối với {cmd} (fail-closed KM1)"
+            );
+        }
     }
 }

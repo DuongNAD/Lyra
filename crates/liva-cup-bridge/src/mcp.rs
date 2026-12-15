@@ -23,7 +23,10 @@ use tracing::{debug, warn};
 use crate::mute::MicMuteState;
 use crate::protocol::BridgeControlEvent;
 use crate::upstream::DownstreamPacket;
-use crate::wled::{WLED_ALLOWED_PRESETS, WledClient, WledConfig, build_wled_state_payload};
+use crate::wled::{
+    WLED_ALLOWED_PRESETS, WledClient, WledConfig, build_preset_wled_payload,
+    build_wled_state_payload,
+};
 
 pub const CUP_MCP_CAPABILITY: &str = "mcp_2024_11_05";
 pub const CUP_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -757,13 +760,10 @@ impl CupMcpServer {
             }
         }
 
-        // 1. Bật đèn WLED cảnh báo & hiện biểu ngữ màn hình trước khi kích màn trập.
+        // 1. Bật đèn WLED cảnh báo (đồng bộ preset `alert` từ nguồn màu chung K223) & hiện biểu ngữ màn hình trước khi kích màn trập.
         let led_alert_on = if let Some(ref wled) = self.wled {
-            let alert = json!({
-                "on": true,
-                "bri": wled.max_brightness().min(160),
-                "seg": [{ "col": [[255, 60, 20]], "fx": 0 }]
-            });
+            let alert = build_preset_wled_payload("alert", wled.max_brightness())
+                .unwrap_or_else(|_| json!({ "on": true, "bri": wled.max_brightness().min(30) }));
             if let Err(err) = wled.post_state(&alert).await {
                 return tool_err_text(id, format!("không bật được đèn báo camera WLED: {err}"));
             }

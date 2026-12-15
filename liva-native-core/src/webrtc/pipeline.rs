@@ -270,12 +270,29 @@ pub struct TestVoiceHooks {
     pub on_wake_detected: Option<TestWakeHitHook>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VoiceCancelReason {
+    SessionCancelled = 0,
+    BargeIn = 1,
+}
+
+impl VoiceCancelReason {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::BargeIn,
+            _ => Self::SessionCancelled,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct WebRTCPipelineHandle {
     pub event_tx: mpsc::Sender<PipelineEvent>,
     pub state_rx: watch::Receiver<PipelineState>,
     state_events_tx: tokio::sync::broadcast::Sender<PipelineState>,
     active_session_id: Arc<std::sync::atomic::AtomicU64>,
+    last_cancel_reason: Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl WebRTCPipelineHandle {
@@ -295,6 +312,13 @@ impl WebRTCPipelineHandle {
     pub fn current_turn_epoch(&self) -> u32 {
         self.active_session_id
             .load(std::sync::atomic::Ordering::SeqCst) as u32
+    }
+
+    pub fn last_cancel_reason(&self) -> VoiceCancelReason {
+        VoiceCancelReason::from_u8(
+            self.last_cancel_reason
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
 
     pub fn on_vad_start(&self) -> Result<(), String> {
@@ -378,6 +402,7 @@ pub struct WebRTCActor {
     /// mất sạch trí nhớ đa lượt.
     conversation_id: String,
     active_session_id: Arc<std::sync::atomic::AtomicU64>,
+    last_cancel_reason: Arc<std::sync::atomic::AtomicU8>,
     event_rx: mpsc::Receiver<PipelineEvent>,
     event_tx: mpsc::Sender<PipelineEvent>,
     state_tx: watch::Sender<PipelineState>,
@@ -413,6 +438,17 @@ pub struct WebRTCActor {
     /// R5-2: STT cho đoạn ngắn lúc `TtsSpeaking`. `None` = dùng `AppState::stt`
     /// (`try_lock`, không chờ); test gắn bản giả qua `with_stop_stt_for_test`.
     stop_stt: Option<StopStt>,
+    /// N76: TTS giả cho pha nói tiếp sau ngắt lời giả trong test tích hợp không có model.
+    resume_tts: Option<ResumeTts>,
+    /// N76: cửa sổ cho phép nói tiếp sau ngắt lời giả (mặc định `FALSE_BARGE_IN_RESUME_WINDOW_MS`).
+    resume_window: Duration,
+    /// N76: snapshot nhẹ của lượt TTS vừa bị tạm dừng khi `SpeechSustained` xảy ra lúc `TtsSpeaking`.
+    suspended_turn: Option<SuspendedTurn>,
+    /// N76 × N23: nếu lượt trước đã lưu bản đầy đủ vào checkpoint và vừa được nói tiếp
+    /// ở `session_id`, khôi phục lại tin đầy đủ khi pha nói tiếp phát xong trọn vẹn.
+    resumed_full_reply: Option<(u64, String)>,
+    /// Chỉ dành cho test: nhận bản sao `SpokenTracker` vừa tạo cho pha nói tiếp (N76 × N23).
+    resume_tracker_observer: Option<ResumeTrackerObserver>,
 
     /// Bộ ghi mệnh đề đã gửi / đã được client xác nhận phát của lượt hiện tại
     /// (N23b). Mỗi lượt một bộ mới; đồ thị và luồng TTS giữ bản sao riêng.
@@ -424,8 +460,32 @@ pub struct WebRTCActor {
     test_hooks: Option<TestVoiceHooks>,
 }
 
-/// STT đồng bộ cho đoạn ngắn (R5-2): mẫu → bản chép.
+/// STT đồng bộ cho đoạn ngắn (R5-2) và kiểm ngắt lời giả (N76): mẫu → bản chép.
 pub type StopStt = Arc<dyn Fn(&[f32]) -> Result<Option<String>, String> + Send + Sync>;
+
+/// TTS giả cho pha nói tiếp sau ngắt lời giả (N76): mệnh đề → `(pcm_f32, sample_rate)`.
+pub type ResumeTts = Arc<dyn Fn(&str) -> Result<(Vec<f32>, u32), String> + Send + Sync>;
+
+/// Observer chỉ dùng trong test để kiểm `SpokenTracker` của pha nói tiếp (N76 × N23).
+pub type ResumeTrackerObserver = Arc<dyn Fn(SpokenTracker) + Send + Sync>;
+
+/// N76 (K40 §3.1): ảnh chụp nhẹ của lượt TTS vừa bị `SpeechSustained` tạm dừng
+/// để có thể nói tiếp từ đầu mệnh đề đang dở nếu `VadEnd` + STT xác nhận tiếng đệm.
+struct SuspendedTurn {
+    already_heard: Vec<String>,
+    remaining_clauses: Vec<String>,
+    full_reply_text: String,
+    was_full_reply_saved: bool,
+    barge_in_session_id: u64,
+    stt_session_id: Option<u64>,
+    vad_speech_ms: u64,
+    deadline: Instant,
+}
+
+enum TtsInput {
+    TokenStream(mpsc::Receiver<String>),
+    PreSplitClauses(Vec<String>),
+}
 
 /// Prefill trước chờ khoá engine tối đa chừng này (≈ một khúc `n_ubatch` của lần
 /// prefill trước đang bị huỷ); lượt thật giữ khoá thì bỏ, không giành.
@@ -787,12 +847,16 @@ impl WebRTCActor {
         let (state_tx, state_rx) = watch::channel(PipelineState::Idle);
         let (state_events_tx, _) = tokio::sync::broadcast::channel(64);
         let active_session_id = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let last_cancel_reason = Arc::new(std::sync::atomic::AtomicU8::new(
+            VoiceCancelReason::SessionCancelled as u8,
+        ));
 
         let handle = WebRTCPipelineHandle {
             event_tx: event_tx.clone(),
             state_rx,
             state_events_tx: state_events_tx.clone(),
             active_session_id: Arc::clone(&active_session_id),
+            last_cancel_reason: Arc::clone(&last_cancel_reason),
         };
 
         let actor = Self {
@@ -800,6 +864,7 @@ impl WebRTCActor {
             session_id: 0,
             conversation_id,
             active_session_id,
+            last_cancel_reason,
             event_rx,
             event_tx,
             state_tx,
@@ -819,6 +884,13 @@ impl WebRTCActor {
             barge_in_hold: crate::webrtc::vad::barge_in_min_duration(),
             pending_barge_in: None,
             stop_stt: None,
+            resume_tts: None,
+            resume_window: Duration::from_millis(
+                super::stop_command::FALSE_BARGE_IN_RESUME_WINDOW_MS,
+            ),
+            suspended_turn: None,
+            resumed_full_reply: None,
+            resume_tracker_observer: None,
             tracker: SpokenTracker::new(),
             draining_llm: None,
             #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -834,10 +906,31 @@ impl WebRTCActor {
         self
     }
 
-    /// Chỉ dành cho test: thay STT của đoạn ngắn (R5-2) bằng bản giả.
+    /// Chỉ dành cho test: thay STT của đoạn ngắn (R5-2) và pha kiểm ngắt lời giả (N76) bằng bản giả.
     #[doc(hidden)]
     pub fn with_stop_stt_for_test(mut self, stt: StopStt) -> Self {
         self.stop_stt = Some(stt);
+        self
+    }
+
+    /// Chỉ dành cho test: thay TTS của pha nói tiếp sau ngắt lời giả (N76) bằng bản giả.
+    #[doc(hidden)]
+    pub fn with_resume_tts_for_test(mut self, tts: ResumeTts) -> Self {
+        self.resume_tts = Some(tts);
+        self
+    }
+
+    /// Chỉ dành cho test: ghi đè cửa sổ thời gian cho phép nói tiếp sau ngắt lời giả (N76).
+    #[doc(hidden)]
+    pub fn with_resume_window_for_test(mut self, window: Duration) -> Self {
+        self.resume_window = window;
+        self
+    }
+
+    /// Chỉ dành cho test: quan sát `SpokenTracker` của pha nói tiếp (N76 × N23).
+    #[doc(hidden)]
+    pub fn with_resume_tracker_observer_for_test(mut self, obs: ResumeTrackerObserver) -> Self {
+        self.resume_tracker_observer = Some(obs);
         self
     }
 
@@ -1010,7 +1103,47 @@ impl WebRTCActor {
         let t_cancel = Instant::now();
         let threshold_wait_us = t_cancel.duration_since(t_start).as_micros() as u64;
         self.ahead.cancel();
-        self.cancel_active_operations().await;
+        // N76 (K40 §3): chụp lại phần mệnh đề đã nghe và phần còn dở TRƯỚC khi
+        // `cancel_active_operations` thay `self.tracker`, để có thể nói tiếp từ
+        // đầu mệnh đề đang dở nếu `VadEnd` + STT xác nhận đây là tiếng đệm.
+        let pending_suspend = if from_state == PipelineState::TtsSpeaking {
+            let (already_heard, remaining_clauses) = self.tracker.split_for_resume();
+            let was_full_reply_saved = self.tracker.was_full_reply_saved();
+            let mut full_parts = already_heard.clone();
+            full_parts.extend(remaining_clauses.iter().cloned());
+            let full_reply_text = full_parts.join(" ");
+            Some((
+                already_heard,
+                remaining_clauses,
+                full_reply_text,
+                was_full_reply_saved,
+            ))
+        } else {
+            None
+        };
+        let cancel_reason = if matches!(
+            from_state,
+            PipelineState::LlmGenerating | PipelineState::TtsSpeaking
+        ) {
+            VoiceCancelReason::BargeIn
+        } else {
+            VoiceCancelReason::SessionCancelled
+        };
+        self.cancel_active_operations(cancel_reason, true).await;
+        if let Some((already_heard, remaining_clauses, full_reply_text, was_full_reply_saved)) =
+            pending_suspend
+        {
+            self.suspended_turn = Some(SuspendedTurn {
+                already_heard,
+                remaining_clauses,
+                full_reply_text,
+                was_full_reply_saved,
+                barge_in_session_id: self.session_id,
+                stt_session_id: None,
+                vad_speech_ms: 0,
+                deadline: Instant::now() + self.resume_window,
+            });
+        }
         info!(
             threshold_wait_us,
             cancel_flush_us = t_cancel.elapsed().as_micros() as u64,
@@ -1193,7 +1326,35 @@ impl WebRTCActor {
             }
         }
         info!("🎙️ [VAD] Speech END detected. Processing audio...");
-        let session_id = self.cancel_active_operations().await;
+        // N76: giữ snapshot lượt vừa bị tạm dừng (nếu `VadEnd` thuộc đúng cú ngắt lời đó)
+        // qua bước `cancel_active_operations` để `handle_stt_completed` quyết định nói tiếp hay huỷ.
+        let mut pending_resume = self
+            .suspended_turn
+            .take()
+            .filter(|s| s.barge_in_session_id == self.session_id);
+        let vad_speech_ms = super::stop_command::estimate_active_speech_ms(&audio_data);
+        let (cancel_reason, record_on_handle) = if matches!(
+            self.state,
+            PipelineState::LlmGenerating | PipelineState::TtsSpeaking
+        ) {
+            (VoiceCancelReason::BargeIn, true)
+        } else {
+            (
+                VoiceCancelReason::SessionCancelled,
+                self.state != PipelineState::VadStart,
+            )
+        };
+        let session_id = self
+            .cancel_active_operations(cancel_reason, record_on_handle)
+            .await;
+        let has_pending_resume = if let Some(ref mut suspended) = pending_resume {
+            suspended.stt_session_id = Some(session_id);
+            suspended.vad_speech_ms = vad_speech_ms;
+            self.suspended_turn = pending_resume;
+            true
+        } else {
+            false
+        };
         self.turn_origin = Some((session_id, turn_t0));
         self.ms_stt_done = TurnMilestone::at_turn(session_id, turn_t0);
         info!(
@@ -1208,6 +1369,11 @@ impl WebRTCActor {
         let state_shared = Arc::clone(&self.state_shared);
         let event_tx = self.event_tx.clone();
         let active_session_id_stt = Arc::clone(&self.active_session_id);
+        let stop_stt_resume = if has_pending_resume {
+            self.stop_stt.clone()
+        } else {
+            None
+        };
         #[cfg(any(test, feature = "test-voice-hooks"))]
         let test_stt = self.test_hooks.as_ref().and_then(|h| h.stt.clone());
 
@@ -1218,6 +1384,9 @@ impl WebRTCActor {
                 }
                 #[cfg(any(test, feature = "test-voice-hooks"))]
                 if let Some(hook) = test_stt {
+                    return hook(&audio_data);
+                }
+                if let Some(hook) = stop_stt_resume {
                     return hook(&audio_data);
                 }
                 let mut manager = state_shared.stt.blocking_lock();
@@ -1279,14 +1448,14 @@ impl WebRTCActor {
         session_id: u64,
         result: Result<Option<String>, String>,
     ) {
-        use super::stop_command::{StopCheck, classify, echoes_spoken};
+        use super::stop_command::{echoes_spoken, is_short_stop_command};
         if session_id != self.session_id || self.state != PipelineState::TtsSpeaking {
             return;
         }
         let Ok(Some(text)) = result else {
             return;
         };
-        if classify(&text) != StopCheck::Command {
+        if !is_short_stop_command(&text) {
             return;
         }
         let (clauses, _) = self.tracker.snapshot();
@@ -1305,7 +1474,8 @@ impl WebRTCActor {
     async fn handle_interrupted(&mut self) {
         info!("🎙️ [Pipeline] Interruption requested.");
         self.ahead.cancel();
-        self.cancel_active_operations().await;
+        self.cancel_active_operations(VoiceCancelReason::SessionCancelled, true)
+            .await;
         self.reset_turn_dsp();
         self.transition_to(PipelineState::Interrupted);
         self.transition_to(PipelineState::Idle);
@@ -1313,7 +1483,8 @@ impl WebRTCActor {
 
     async fn handle_speak_text(&mut self, text: String) {
         self.ahead.cancel();
-        self.cancel_active_operations().await;
+        self.cancel_active_operations(VoiceCancelReason::SessionCancelled, true)
+            .await;
         self.transition_to(PipelineState::LlmGenerating);
 
         let session_id = self.session_id;
@@ -1327,7 +1498,37 @@ impl WebRTCActor {
         // `None`: không phát mốc theo gốc lượt. Truyền gốc của một lượt cũ thì
         // đo được một con số vô nghĩa nhưng trông hợp lệ (bẫy 2 VC-4).
         self.tracker = SpokenTracker::new();
-        self.spawn_tts_receiver(session_id, text_rx, None, self.tracker.clone());
+        self.spawn_tts_receiver(
+            session_id,
+            TtsInput::TokenStream(text_rx),
+            None,
+            self.tracker.clone(),
+            0,
+        );
+    }
+
+    async fn resume_suspended_turn(&mut self, session_id: u64, suspended: SuspendedTurn) {
+        // N76 × N23: dựng tracker mới giữ nguyên các mệnh đề đã nghe ở `seq_id = 0`,
+        // phát lại `remaining_clauses` bắt đầu từ `seq_id = 1` để phần sẽ đọc lại
+        // không bị tính là "đã nghe" cho tới khi client gửi `AckPlaying` thật.
+        let tracker = SpokenTracker::from_resumed_heard(
+            &suspended.already_heard,
+            suspended.was_full_reply_saved,
+        );
+        self.tracker = tracker.clone();
+        if let Some(ref obs) = self.resume_tracker_observer {
+            obs(tracker.clone());
+        }
+        if suspended.was_full_reply_saved && !suspended.full_reply_text.trim().is_empty() {
+            self.resumed_full_reply = Some((session_id, suspended.full_reply_text));
+        }
+        self.spawn_tts_receiver(
+            session_id,
+            TtsInput::PreSplitClauses(suspended.remaining_clauses),
+            None,
+            tracker,
+            1,
+        );
     }
 
     async fn handle_stt_completed(
@@ -1360,6 +1561,63 @@ impl WebRTCActor {
         // Mốc `stt_done` — thời gian giải mã STT tính từ gốc lượt. Chỉ tới được
         // đây khi STT thuộc đúng lượt đang đo (phép kiểm epoch ở trên).
         self.ms_stt_done.fire("stt_done");
+
+        // N76 (K40 §3): nếu lượt STT này đến từ một cú `SpeechSustained` lúc `TtsSpeaking`,
+        // phân loại trước khi gọi LLM: tiếng đệm hợp lệ trong cửa sổ 2,5 s → nói tiếp từ
+        // đầu mệnh đề đang dở (0 gọi LLM); lệnh dừng → giữ huỷ về Idle (0 gọi LLM).
+        if let Some(suspended) = self
+            .suspended_turn
+            .take()
+            .filter(|s| s.stt_session_id == Some(session_id))
+        {
+            if let Ok(ref text_opt) = result {
+                use super::stop_command::{BargeInUtteranceClass, classify_barge_in_utterance};
+                let within_window = Instant::now() <= suspended.deadline;
+                match classify_barge_in_utterance(text_opt.as_deref(), suspended.vad_speech_ms) {
+                    BargeInUtteranceClass::StopCommand => {
+                        info!(
+                            turn_epoch = session_id,
+                            vad_speech_ms = suspended.vad_speech_ms,
+                            "🛑 [N76] Stop command after sustained barge-in; keeping turn cancelled."
+                        );
+                        self.reset_turn_dsp();
+                        self.transition_to(PipelineState::Idle);
+                        return;
+                    }
+                    BargeInUtteranceClass::FalseBargeIn if within_window => {
+                        if !suspended.remaining_clauses.is_empty() {
+                            info!(
+                                turn_epoch = session_id,
+                                vad_speech_ms = suspended.vad_speech_ms,
+                                remaining_clauses = suspended.remaining_clauses.len(),
+                                "🔁 [N76] False barge-in filler detected; resuming from interrupted clause."
+                            );
+                            self.resume_suspended_turn(session_id, suspended).await;
+                        } else {
+                            info!(
+                                turn_epoch = session_id,
+                                vad_speech_ms = suspended.vad_speech_ms,
+                                "🔁 [N76] False barge-in filler after all clauses heard; returning to Idle."
+                            );
+                            self.reset_turn_dsp();
+                            self.transition_to(PipelineState::Idle);
+                        }
+                        return;
+                    }
+                    BargeInUtteranceClass::FalseBargeIn => {
+                        info!(
+                            turn_epoch = session_id,
+                            vad_speech_ms = suspended.vad_speech_ms,
+                            "⏱️ [N76] Filler arrived after resume window expired; keeping turn cancelled."
+                        );
+                        self.reset_turn_dsp();
+                        self.transition_to(PipelineState::Idle);
+                        return;
+                    }
+                    BargeInUtteranceClass::RealBargeIn => {}
+                }
+            }
+        }
 
         match result {
             Ok(Some(text)) if !text.trim().is_empty() => {
@@ -1407,6 +1665,9 @@ impl WebRTCActor {
         let tracker_graph = self.tracker.clone();
         let tracker_tts = self.tracker.clone();
         let draining = self.draining_llm.take();
+        // N2-T5 / K278: Cấp vé huỷ theo lượt ngay khi nhận lượt thoại (trước khi
+        // đợi `draining_llm`, tải checkpoint hay chờ khoá engine `router.blocking_lock()`).
+        let turn_ticket = crate::llm::engine::issue_turn_ticket();
 
         // Spawn LLM Task
         let state_llm = Arc::clone(&state_clone);
@@ -1471,7 +1732,7 @@ impl WebRTCActor {
             };
 
             // Build and run the graph
-            let mut graph = crate::agent::graph::build_pipeline_graph_with_tracker(
+            let mut graph = crate::agent::graph::build_pipeline_graph_with_tracker_and_ticket(
                 Arc::clone(&state_llm),
                 memory_scope,
                 llm_chunk_tx,
@@ -1479,6 +1740,7 @@ impl WebRTCActor {
                 session_id,
                 Arc::clone(&active_session_id_llm_task),
                 tracker_graph,
+                turn_ticket,
             );
             graph.set_checkpointer(Arc::clone(&checkpointer), thread_id.clone());
 
@@ -1500,21 +1762,32 @@ impl WebRTCActor {
 
         // Đường thoại thật: chỉ đo khi gốc lượt khớp epoch hiện tại.
         let turn_origin = self.turn_origin.filter(|(epoch, _)| *epoch == session_id);
-        self.spawn_tts_receiver(session_id, llm_chunk_rx, turn_origin, tracker_tts);
+        self.spawn_tts_receiver(
+            session_id,
+            TtsInput::TokenStream(llm_chunk_rx),
+            turn_origin,
+            tracker_tts,
+            0,
+        );
     }
 
     fn spawn_tts_receiver(
         &mut self,
         session_id: u64,
-        mut text_rx: mpsc::Receiver<String>,
+        input: TtsInput,
         turn_origin: Option<(u64, Instant)>,
         tracker: SpokenTracker,
+        initial_seq_id: u32,
     ) {
         // Spawn TTS Task + turn-scoped AEC render pacer.
         let state_tts = Arc::clone(&self.state_shared);
         let event_tx_tts = self.event_tx.clone();
         let outgoing = self.outgoing.clone();
         let active_session_id_tts = Arc::clone(&self.active_session_id);
+        let resume_tts = match &input {
+            TtsInput::PreSplitClauses(_) => self.resume_tts.clone(),
+            TtsInput::TokenStream(_) => None,
+        };
         let (mut aec_pacer, pacer_handle) = AecRenderPacerTx::spawn(
             Arc::clone(&self.session_aec),
             Arc::clone(&self.active_session_id),
@@ -1532,7 +1805,7 @@ impl WebRTCActor {
         let tts_handle = tokio::task::spawn_blocking(move || {
             let mut chunker = crate::tts::TtsChunker::new();
             let mut avatar_speech_filter = crate::tts::AvatarSpeechFilter::default();
-            let mut seq_id = 0u32;
+            let mut seq_id = initial_seq_id;
             let mut is_speaking = false;
             #[cfg(any(test, feature = "test-voice-hooks"))]
             let lipsync_phonemes = lipsync_phoneme_enabled() || test_tts.is_some();
@@ -1550,7 +1823,16 @@ impl WebRTCActor {
                     return Err("Session cancelled".to_string());
                 }
                 #[cfg(any(test, feature = "test-voice-hooks"))]
-                let synthesized = if let Some(ref hook) = test_tts {
+                let synthesized = if let Some(ref hook) = resume_tts {
+                    let (samples, sample_rate) = hook(chunk)?;
+                    (
+                        samples,
+                        sample_rate,
+                        None,
+                        "test_resume_tts".to_string(),
+                        0usize,
+                    )
+                } else if let Some(ref hook) = test_tts {
                     if let Some(delay) = test_tts_delay {
                         let step = std::time::Duration::from_millis(5);
                         let mut elapsed = std::time::Duration::ZERO;
@@ -1595,7 +1877,16 @@ impl WebRTCActor {
                     )
                 };
                 #[cfg(not(any(test, feature = "test-voice-hooks")))]
-                let synthesized = {
+                let synthesized = if let Some(ref hook) = resume_tts {
+                    let (samples, sample_rate) = hook(chunk)?;
+                    (
+                        samples,
+                        sample_rate,
+                        None,
+                        "test_resume_tts".to_string(),
+                        0usize,
+                    )
+                } else {
                     let plan = {
                         let tts_opt = state_tts.tts.blocking_lock();
                         let tts_mgr = tts_opt.as_ref().ok_or("TTS manager not initialized")?;
@@ -1688,30 +1979,48 @@ impl WebRTCActor {
                 Ok(())
             };
 
-            let mut run_tts = || -> Result<(), String> {
-                while let Some(token) = text_rx.blocking_recv() {
-                    if active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst) != session_id
-                    {
-                        return Err("Session cancelled".to_string());
+            let run_tts = || -> Result<(), String> {
+                match input {
+                    TtsInput::TokenStream(mut text_rx) => {
+                        while let Some(token) = text_rx.blocking_recv() {
+                            if active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst)
+                                != session_id
+                            {
+                                return Err("Session cancelled".to_string());
+                            }
+                            // Mốc `first_token`: đo tại token đầu tiên NHẬN TỪ text_rx —
+                            // đúng định nghĩa "TTFT nhìn thấy" của ttft_bench. Đo sau
+                            // AvatarSpeechFilter là sai: bộ lọc đệm tag điều khiển qua
+                            // nhiều token thì quãng sinh tag bị cộng nhầm vào thời gian
+                            // LLM. Chunk rỗng không bao giờ tới được đây
+                            // (`agent/graph/pipeline.rs#send_llm_chunk_if_current` trả
+                            // sớm với chunk rỗng) — phép kiểm dưới chỉ là lá chắn rẻ.
+                            if !token.is_empty() {
+                                ms_first_token.fire("first_token");
+                            }
+                            let chunks =
+                                push_tts_token(&mut avatar_speech_filter, &mut chunker, &token);
+                            for chunk in chunks {
+                                process_and_send_chunk(&chunk)?;
+                            }
+                        }
+                        avatar_speech_filter.finish();
+                        if let Some(remainder) = chunker.flush() {
+                            process_and_send_chunk(&remainder)?;
+                        }
                     }
-                    // Mốc `first_token`: đo tại token đầu tiên NHẬN TỪ text_rx —
-                    // đúng định nghĩa "TTFT nhìn thấy" của ttft_bench. Đo sau
-                    // AvatarSpeechFilter là sai: bộ lọc đệm tag điều khiển qua
-                    // nhiều token thì quãng sinh tag bị cộng nhầm vào thời gian
-                    // LLM. Chunk rỗng không bao giờ tới được đây
-                    // (`agent/graph/pipeline.rs#send_llm_chunk_if_current` trả
-                    // sớm với chunk rỗng) — phép kiểm dưới chỉ là lá chắn rẻ.
-                    if !token.is_empty() {
-                        ms_first_token.fire("first_token");
+                    TtsInput::PreSplitClauses(clauses) => {
+                        for clause in clauses {
+                            if active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst)
+                                != session_id
+                            {
+                                return Err("Session cancelled".to_string());
+                            }
+                            if !clause.trim().is_empty() {
+                                process_and_send_chunk(clause.trim())?;
+                            }
+                        }
                     }
-                    let chunks = push_tts_token(&mut avatar_speech_filter, &mut chunker, &token);
-                    for chunk in chunks {
-                        process_and_send_chunk(&chunk)?;
-                    }
-                }
-                avatar_speech_filter.finish();
-                if let Some(remainder) = chunker.flush() {
-                    process_and_send_chunk(&remainder)?;
                 }
                 Ok(())
             };
@@ -1732,7 +2041,10 @@ impl WebRTCActor {
         if session_id != self.session_id {
             return;
         }
-        if self.state == PipelineState::LlmGenerating {
+        if matches!(
+            self.state,
+            PipelineState::LlmGenerating | PipelineState::SttProcessing
+        ) {
             self.transition_to(PipelineState::TtsSpeaking);
         }
     }
@@ -1743,7 +2055,8 @@ impl WebRTCActor {
         }
         if let Err(e) = result {
             error!("[LLM] Error: {}", e);
-            self.cancel_active_operations().await;
+            self.cancel_active_operations(VoiceCancelReason::SessionCancelled, true)
+                .await;
             self.reset_turn_dsp();
             self.transition_to(PipelineState::Idle);
         }
@@ -1753,8 +2066,31 @@ impl WebRTCActor {
         if session_id != self.session_id {
             return;
         }
-        if let Err(e) = result {
+        if let Err(e) = &result {
             error!("[TTS] Error: {}", e);
+        } else if let Some((rsid, full_text)) = self.resumed_full_reply.take()
+            && rsid == session_id
+        {
+            // N76 × N23: pha nói tiếp phát trọn vẹn các mệnh đề còn lại -> chờ đồng bộ
+            // trước (nếu còn chạy) rồi khôi phục tin assistant đầy đủ trong checkpoint.
+            let prev_drain = self.draining_llm.take();
+            let state_restore = Arc::clone(&self.state_shared);
+            let conv_id = self.conversation_id.clone();
+            let restore = tokio::spawn(async move {
+                if let Some(d) = prev_drain {
+                    let _ = d.await;
+                }
+                if let Err(e) = crate::agent::graph::restore_resumed_checkpoint_full_reply(
+                    &state_restore,
+                    &conv_id,
+                    &full_text,
+                )
+                .await
+                {
+                    warn!("[N76] Không khôi phục được checkpoint sau pha nói tiếp: {e}");
+                }
+            });
+            self.draining_llm = Some(restore);
         }
         // Giữ nguyên `self.tracker` sau khi chuyển `Idle` để `ACK_PLAYING` đến trễ
         // từ client/Cốc (âm thanh còn nằm trong hàng đệm phát) vẫn khớp `heard_reply`
@@ -1767,13 +2103,28 @@ impl WebRTCActor {
     /// Huỷ mọi tác vụ đang chạy của lượt cũ và **tăng `session_id`** — giá trị
     /// trả về là epoch mới, gọi ngay sau lời gọi này thì chắc chắn ghép đúng
     /// epoch sau khi huỷ (bẫy 1 VC-4: đọc epoch trước khi huỷ = lệch epoch).
-    async fn cancel_active_operations(&mut self) -> u64 {
+    ///
+    /// `reason` được ghi vào `tracker` và (khi `record_on_handle = true`) vào
+    /// `last_cancel_reason` **trước** khi tăng `active_session_id` (N13j).
+    async fn cancel_active_operations(
+        &mut self,
+        reason: VoiceCancelReason,
+        record_on_handle: bool,
+    ) -> u64 {
         let was_voice_turn_active = matches!(
             self.state,
             PipelineState::LlmGenerating | PipelineState::TtsSpeaking
         );
         self.speculative_prompt = None;
         self.pending_barge_in = None;
+        self.suspended_turn = None;
+        self.resumed_full_reply = None;
+        self.tracker
+            .mark_cancel_reason(reason == VoiceCancelReason::BargeIn);
+        if record_on_handle {
+            self.last_cancel_reason
+                .store(reason as u8, std::sync::atomic::Ordering::SeqCst);
+        }
         self.session_id += 1;
         self.active_session_id
             .store(self.session_id, std::sync::atomic::Ordering::SeqCst);
@@ -1827,9 +2178,13 @@ impl WebRTCActor {
         {
             // Trường hợp `llm_handle` không còn giữ nhưng lượt đang ở `TtsSpeaking`
             // (hoặc `LlmGenerating`) sau khi nút sinh đã lưu bản đầy đủ vào checkpoint.
+            let prev_drain = self.draining_llm.take();
             let state_reconcile = Arc::clone(&self.state_shared);
             let conv_id = self.conversation_id.clone();
             let drain = tokio::spawn(async move {
+                if let Some(d) = prev_drain {
+                    let _ = d.await;
+                }
                 if let Err(e) = crate::agent::graph::reconcile_interrupted_turn(
                     &state_reconcile,
                     &conv_id,
@@ -1840,9 +2195,7 @@ impl WebRTCActor {
                     warn!("[N23] Không đồng bộ được checkpoint/turn_ledger sau ngắt lời: {e}");
                 }
             });
-            if let Some(old) = self.draining_llm.replace(drain) {
-                old.abort();
-            }
+            self.draining_llm = Some(drain);
         }
         if let Some(h) = self.tts_handle.take() {
             h.abort();
@@ -2143,6 +2496,9 @@ mod outbound_tests {
             state_rx,
             state_events_tx,
             active_session_id: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            last_cancel_reason: Arc::new(std::sync::atomic::AtomicU8::new(
+                VoiceCancelReason::SessionCancelled as u8,
+            )),
         };
 
         handle
@@ -2604,7 +2960,9 @@ mod aec_render_pacing_tests {
         // Call the REAL production barge-in cancellation path.
         // NC: removing `aec.clear_render()` fails the immediate length == 0 assertion;
         // removing `aec_pacer_handle.take().abort()` fails `aec_pacer_handle.is_none()` and pacer stop.
-        let new_epoch = actor.cancel_active_operations().await;
+        let new_epoch = actor
+            .cancel_active_operations(VoiceCancelReason::BargeIn, true)
+            .await;
         assert_eq!(new_epoch, turn_epoch + 1);
         assert!(
             actor.aec_pacer_handle.is_none(),

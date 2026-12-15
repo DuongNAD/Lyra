@@ -82,22 +82,39 @@ async fn list(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
     let reports: Vec<Value> = rows
         .into_iter()
         .map(|r| {
-            let (body, locked) = match r.body {
-                None => (Value::Null, false),
-                Some(bytes) => match String::from_utf8(bytes) {
-                    Ok(cipher) => match state.crypto.read_fact(&cipher) {
-                        FactRead::Ok(plain) => (Value::String(plain), false),
-                        FactRead::Locked { .. } => (Value::Null, true),
+            let (title, title_locked) =
+                match crate::reports::decrypt_report_title(&state.crypto, &r.title) {
+                    Ok(plain) => (plain, false),
+                    Err(reason) => {
+                        tracing::warn!(
+                            report_id = r.id,
+                            reason,
+                            "reports:list không giải mã được tiêu đề báo cáo (fail-closed)"
+                        );
+                        (crate::reports::LOCKED_REPORT_TITLE.to_string(), true)
+                    }
+                };
+            let (body, body_locked) = if title_locked {
+                (Value::Null, true)
+            } else {
+                match r.body {
+                    None => (Value::Null, false),
+                    Some(bytes) => match String::from_utf8(bytes) {
+                        Ok(cipher) => match state.crypto.read_fact(&cipher) {
+                            FactRead::Ok(plain) => (Value::String(plain), false),
+                            FactRead::Locked { .. } => (Value::Null, true),
+                        },
+                        Err(_) => (Value::Null, true),
                     },
-                    Err(_) => (Value::Null, true),
-                },
+                }
             };
+            let locked = title_locked || body_locked;
             json!({
                 "id": r.id,
                 "createdAt": r.created_at,
                 "kind": r.kind,
                 "level": r.level,
-                "title": r.title,
+                "title": title,
                 "body": body,
                 "locked": locked,
                 "source": r.source,
@@ -172,8 +189,21 @@ async fn export_daily_summary(state: Arc<AppState>, payload: Value) -> Result<Va
         };
         let (start_ms, end_ms) = store::local_day_bounds_ms(&conn, &ymd)
             .map_err(|e| format!("Không tính được khoảng thời gian ngày {ymd}: {e}"))?;
-        let rows = store::list_in_range(&conn, start_ms, end_ms, MAX_LIMIT as u32)
+        let mut rows = store::list_in_range(&conn, start_ms, end_ms, MAX_LIMIT as u32)
             .map_err(|e| format!("Không truy vấn được báo cáo ngày {ymd}: {e}"))?;
+        for row in &mut rows {
+            row.title = match crate::reports::decrypt_report_title(&st.crypto, &row.title) {
+                Ok(plain) => plain,
+                Err(reason) => {
+                    tracing::warn!(
+                        report_id = row.id,
+                        reason,
+                        "reports:export_daily_summary không giải mã được tiêu đề báo cáo (fail-closed)"
+                    );
+                    crate::reports::LOCKED_REPORT_TITLE.to_string()
+                }
+            };
+        }
         Ok::<_, String>((ymd, rows))
     })
     .await

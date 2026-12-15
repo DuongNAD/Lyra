@@ -52,10 +52,23 @@ pub async fn handle(
             // (WS 8002 chưa có xác thực). Phát hiện ở tài liệu 02 §C1.1.
             llm::tool_calling::guard_direct_call(llm::tool_calling::NATIVE_SERVER, &name)?;
 
-            let result = state
-                .mcp_server
-                .call_tool(mcp::protocol::CallToolRequest { name, arguments })
-                .await?;
+            let audit_ctx = llm::tool_calling::ToolAuditContext {
+                server: llm::tool_calling::NATIVE_SERVER.to_string(),
+                name: name.clone(),
+                principal: "ipc_mcp_local".to_string(),
+                source_event_id: None,
+            };
+            let req_args = arguments.clone();
+            let result = llm::tool_calling::execute_audited_mcp(
+                &state.db,
+                audit_ctx,
+                &arguments,
+                state.mcp_server.call_tool(mcp::protocol::CallToolRequest {
+                    name,
+                    arguments: req_args,
+                }),
+            )
+            .await?;
             serde_json::to_value(result)
                 .map_err(|e| format!("Failed to serialize tool result: {}", e))
         }
@@ -96,9 +109,26 @@ pub async fn handle(
             // `ExecPolicy` cho tool ngoài là ProposeOnly, nên mặc định là TỪ CHỐI.
             llm::tool_calling::guard_direct_call(server, &name)?;
 
-            let result = mcp::client::global_registry()
-                .call_tool(server, mcp::protocol::CallToolRequest { name, arguments })
-                .await?;
+            let audit_ctx = llm::tool_calling::ToolAuditContext {
+                server: server.to_string(),
+                name: name.clone(),
+                principal: "ipc_mcp_client".to_string(),
+                source_event_id: None,
+            };
+            let req_args = arguments.clone();
+            let result = llm::tool_calling::execute_audited_mcp(
+                &state.db,
+                audit_ctx,
+                &arguments,
+                mcp::client::global_registry().call_tool(
+                    server,
+                    mcp::protocol::CallToolRequest {
+                        name,
+                        arguments: req_args,
+                    },
+                ),
+            )
+            .await?;
             serde_json::to_value(result)
                 .map_err(|e| format!("Failed to serialize tool result: {}", e))
         }

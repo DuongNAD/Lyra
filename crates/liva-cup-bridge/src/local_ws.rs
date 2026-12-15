@@ -29,12 +29,15 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
+use liva_body_link::{FrameType, HEADER_BYTES};
+
 use crate::error::BridgeError;
 use crate::mcp::{UiMcpBroker, UiMcpResponse};
 use crate::mute::{MicMuteState, should_block_relay_frame};
+use crate::pairing_clap::PairingCameraHandle;
 use crate::protocol::{
-    BridgeControlEvent, ClientControlCommand, MAX_CONTROL_TEXT_BYTES, MAX_WS_BINARY_FRAME_BYTES,
-    WS_PATH, WS_SUBPROTOCOL, WS_TOKEN_PREFIX, validate_relay_frame,
+    BridgeControlEvent, ClientControlCommand, ConnectionState, MAX_CONTROL_TEXT_BYTES,
+    MAX_WS_BINARY_FRAME_BYTES, WS_PATH, WS_SUBPROTOCOL, WS_TOKEN_PREFIX, validate_relay_frame,
 };
 use crate::static_files::{StaticPathError, StaticWebDir, content_type_for, inject_cup_token_meta};
 use crate::store::ct_eq_str;
@@ -67,6 +70,8 @@ pub(crate) struct LocalAppState {
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    pairing_gate: PairingCameraHandle,
 }
 
 /// Bind listener loopback trên `bind_addr` và khởi chạy vòng phục vụ HTTP + WS tới khi tắt.
@@ -81,6 +86,8 @@ pub(crate) async fn bind_and_prepare(
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    pairing_gate: PairingCameraHandle,
 ) -> Result<(SocketAddr, TcpListener, Arc<LocalAppState>), BridgeError> {
     ensure_loopback_bind(bind_addr)?;
     if max_clients == 0 {
@@ -105,6 +112,8 @@ pub(crate) async fn bind_and_prepare(
         downstream_tx,
         ui_broker,
         mic_mute,
+        offline_audio_tx,
+        pairing_gate,
     });
     Ok((bound_addr, listener, state))
 }
@@ -407,6 +416,8 @@ async fn handle_ws_upgrade_request(
     let downstream_rx = state.downstream_tx.subscribe();
     let ui_broker = Arc::clone(&state.ui_broker);
     let mic_mute = Arc::clone(&state.mic_mute);
+    let offline_audio_tx = state.offline_audio_tx.clone();
+    let pairing_gate = state.pairing_gate.clone();
 
     tokio::spawn(async move {
         let _permit = permit;
@@ -426,6 +437,8 @@ async fn handle_ws_upgrade_request(
                     downstream_rx,
                     ui_broker,
                     mic_mute,
+                    offline_audio_tx,
+                    pairing_gate,
                 )
                 .await;
             }
@@ -451,6 +464,7 @@ async fn handle_ws_upgrade_request(
         .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "Lỗi nâng cấp 101"))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_ws_client(
     ws_stream: WebSocketStream<hyper::upgrade::Upgraded>,
     cmd_tx: mpsc::Sender<UpstreamCommand>,
@@ -458,6 +472,8 @@ async fn serve_ws_client(
     mut downstream_rx: broadcast::Receiver<DownstreamPacket>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
+    offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    pairing_gate: PairingCameraHandle,
 ) {
     let _ui_guard = ui_broker.on_client_connected();
     let (mut ws_sink, mut ws_source) = ws_stream.split();
@@ -508,6 +524,36 @@ async fn serve_ws_client(
                                 if should_block_relay_frame(frame_type, mic_mute.is_muted()) {
                                     debug!("chặn khung MIC_IN tại cổng WS cục bộ vì mic đang tắt");
                                     continue;
+                                }
+                                if frame_type == FrameType::MicIn {
+                                    let is_unpaired = matches!(
+                                        *status_rx.borrow(),
+                                        BridgeControlEvent::Status {
+                                            connection: ConnectionState::Unpaired,
+                                            paired: false,
+                                            ..
+                                        }
+                                    );
+                                    if (is_unpaired || offline_audio_tx.is_some())
+                                        && payload.len() >= HEADER_BYTES + 10
+                                    {
+                                        let pcm = &payload[HEADER_BYTES + 8..];
+                                        if pcm.len().is_multiple_of(2) {
+                                            let pcm_bytes = Bytes::copy_from_slice(pcm);
+                                            if let Some(ref tx) = offline_audio_tx {
+                                                let _ = tx.try_send(pcm_bytes.clone());
+                                            }
+                                            if is_unpaired {
+                                                pairing_gate.try_push_audio(pcm_bytes);
+                                            }
+                                        }
+                                    }
+                                    if is_unpaired {
+                                        // Khi chưa ghép đôi: giữ âm thanh 100% cục bộ cho cổng vỗ tay
+                                        // (và sidecar ngoại tuyến nếu được bật), không đẩy lên upstream
+                                        // để tránh spam publish_status và giữ riêng tư.
+                                        continue;
+                                    }
                                 }
                                 if cmd_tx
                                     .send(UpstreamCommand::RelayFromWeb(Bytes::from(payload)))
@@ -594,6 +640,12 @@ async fn serve_ws_client(
                                     error,
                                     error_code,
                                 });
+                            }
+                            Ok(ClientControlCommand::PairingWakeDetected) => {
+                                pairing_gate.try_wake_detected();
+                            }
+                            Ok(ClientControlCommand::PairingCameraCancel) => {
+                                pairing_gate.try_cancel();
                             }
                             Err(err) => {
                                 let ev = BridgeControlEvent::Error {

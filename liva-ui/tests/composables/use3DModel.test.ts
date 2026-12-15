@@ -343,14 +343,68 @@ describe('use3DModel', () => {
     expect(animationSetStateMock).toHaveBeenCalledWith('walk');
   });
 
-  it('forwards conversational thinking state to the avatar animation', () => {
+  it('forwards conversational thinking state with K241 2.0s pose threshold to the avatar animation', async () => {
+    const scene = new THREE.Object3D();
+    const headNode = new THREE.Object3D();
+    const neckNode = new THREE.Object3D();
+    const vrmInstance = {
+      scene,
+      humanoid: {
+        getNormalizedBoneNode: vi.fn((bone: string) =>
+          bone === 'head' ? headNode : bone === 'neck' ? neckNode : null,
+        ),
+      },
+      expressionManager: { setValue: vi.fn(), getValue: vi.fn(), update: vi.fn() },
+      lookAt: { applier: { lookAt: vi.fn(), applyYawPitch: vi.fn() } },
+      update: vi.fn(),
+    };
+    mockLoadGLTF.mockImplementation((_url, onLoad) => {
+      onLoad({ userData: { vrm: vrmInstance }, scene });
+    });
+
+    let rafCb: FrameRequestCallback | null = null;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCb = cb;
+      return 1;
+    });
+    vi.spyOn(THREE.Clock.prototype, 'getDelta').mockReturnValue(0.2);
+
     const model = use3DModel();
+    model.initRenderer(document.createElement('canvas'), 800, 600);
+    await model.loadModel('models/avatar.vrm');
 
     model.setThinking(true);
-    model.setThinking(false);
+    expect(model.getConversationalSnapshot?.().state).toBe('thinking');
+    expect(animationSetThinkingMock).not.toHaveBeenCalledWith(true);
 
-    expect(animationSetThinkingMock).toHaveBeenNthCalledWith(1, true);
-    expect(animationSetThinkingMock).toHaveBeenNthCalledWith(2, false);
+    // Chạy qua mốc 2,0 s (mock THREE.Clock.getDelta = 0,016 s → 140 khung = 2,24 s) → kích clip tư thế nghĩ.
+    // Khởi tạo `t` từ `performance.now()` vì `startRenderLoop()` ghi `lastFrameTime = performance.now()`;
+    // nếu đặt `t = 0`, khi worker Vitest trên CI Linux chạy > 7 s thì `t - lastFrameTime < 33 ms` làm mọi khung bị throttle.
+    model.startRenderLoop();
+    let t = performance.now();
+    for (let i = 0; i < 140; i += 1) {
+      t += 50;
+      rafCb?.(t);
+    }
+    expect(animationSetThinkingMock).toHaveBeenCalledWith(true);
+
+    // Kiểm luôn tín hiệu backchannel & nhường lượt trên engine
+    model.setThinking(false);
+    expect(animationSetThinkingMock).toHaveBeenLastCalledWith(false);
+    model.setListening?.(true);
+    model.notifyUserSpeechPause?.(200);
+    t += 100;
+    rafCb?.(t);
+    model.setListening?.(false);
+    model.setSpeaking?.(true);
+    model.notifySpeechSegmentBoundary?.(200);
+    model.notifyTurnYield?.();
+    t += 100;
+    rafCb?.(t);
+    expect(model.getConversationalSnapshot?.().turnYieldLocked).toBe(true);
+
+    model.stopRenderLoop();
+    model.dispose();
   });
 
   it('triggers barge-in reaction: stops lip-sync, flashes surprised and zeros mouth', async () => {
@@ -656,6 +710,51 @@ describe('use3DModel', () => {
       expect(rimLight!.intensity).toBeGreaterThan(0);
       expect(rimLight!.position.z).toBeLessThan(0); // phía sau avatar
       expect(rimLight!.position.y).toBeGreaterThan(1.0); // phía trên đỉnh đầu avatar
+
+      model.dispose();
+    });
+
+    it('VRM có vật liệu MToon bật bộ đèn toon (trắng, tổng π); nạp FBX thì chuyển sang bộ đèn pbr', async () => {
+      const vrmScene = new THREE.Object3D();
+      const mtoonLike = new THREE.MeshBasicMaterial();
+      (mtoonLike as unknown as { isMToonMaterial: boolean }).isMToonMaterial = true;
+      vrmScene.add(new THREE.Mesh(new THREE.BufferGeometry(), mtoonLike));
+      mockLoadGLTF.mockImplementation((_url, onLoad) => {
+        onLoad({
+          userData: {
+            vrm: {
+              scene: vrmScene,
+              update: vi.fn(),
+              expressionManager: { setValue: vi.fn(), getValue: vi.fn(), update: vi.fn() },
+              lookAt: { applier: { lookAt: vi.fn(), applyYawPitch: vi.fn() } },
+            },
+          },
+          scene: vrmScene,
+        });
+      });
+      mockLoadFBX.mockImplementation((_url, onLoad) => {
+        onLoad(new THREE.Group());
+      });
+
+      const model = use3DModel();
+      model.initRenderer(document.createElement('canvas'), 800, 600);
+      const visibleLights = () =>
+        model.scene.children.filter(
+          (child): child is THREE.Light => child instanceof THREE.Light && child.visible
+        );
+
+      await model.loadModel('models/avatar.vrm');
+      const toon = visibleLights();
+      expect(toon.map((l) => l.type).sort()).toEqual(['AmbientLight', 'DirectionalLight']);
+      expect(toon.every((l) => l.color.getHex() === 0xffffff)).toBe(true);
+      expect(toon.reduce((sum, l) => sum + l.intensity, 0)).toBeCloseTo(Math.PI, 5);
+
+      await model.loadModel('models/avatar.fbx');
+      const pbr = visibleLights();
+      expect(pbr).toHaveLength(5);
+      expect(pbr.some((l) => l instanceof THREE.HemisphereLight)).toBe(true);
+      // Bộ pbr K190 đã bỏ fill tím 0x8888ff của bộ đèn cũ.
+      expect(pbr.some((l) => l.color.getHex() === 0x8888ff)).toBe(false);
 
       model.dispose();
     });
@@ -1096,13 +1195,15 @@ describe('use3DModel', () => {
       model.dispose();
     });
 
-    it('setThinking kích hoạt animation và hướng ánh nhìn lên camera', () => {
+    it('setThinking đưa máy trạng thái K241 vào pha ack và tắt ngay khi setThinking(false)', () => {
       const model = use3DModel();
       model.setThinking(true);
-      expect(animationSetThinkingMock).toHaveBeenCalledWith(true);
+      expect(model.getConversationalSnapshot?.().state).toBe('thinking');
+      expect(model.getConversationalSnapshot?.().thinkingTier).toBe('ack');
 
       model.setThinking(false);
       expect(animationSetThinkingMock).toHaveBeenCalledWith(false);
+      expect(model.getConversationalSnapshot?.().state).toBe('idle');
       model.dispose();
     });
 
@@ -1625,7 +1726,8 @@ describe('use3DModel', () => {
       const piModel = use3DModel(PI_AVATAR_RENDER_PROFILE);
       piModel.initRenderer(document.createElement('canvas'), 1080, 2400);
       const piRenderer = rendererInstances.at(-1)!;
-      expect(piRenderer.params?.antialias).toBe(false);
+      // KA25: hồ sơ pi bật MSAA mặc định theo số đo thực tế 14/12
+      expect(piRenderer.params?.antialias).toBe(true);
       expect(piRenderer.setPixelRatio).toHaveBeenCalledWith(0.75);
 
       await piModel.loadModel('models/avatar.vrm');

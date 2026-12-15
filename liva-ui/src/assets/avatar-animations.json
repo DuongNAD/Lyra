@@ -105,7 +105,9 @@
     "durationMs": 670,
     "cooldownMs": 0,
     "modelSelectable": false,
-    "context": "system locomotion state"
+    "context": "system locomotion state",
+    "crossfadeInS": 0.55,
+    "crossfadeOutS": 0.55
   },
   {
     "id": 104,
@@ -309,7 +311,9 @@
     "durationMs": 3170,
     "cooldownMs": 2500,
     "modelSelectable": false,
-    "context": "curious pondering"
+    "context": "curious pondering",
+    "crossfadeInS": 0.48,
+    "crossfadeOutS": 0.5
   },
   {
     "id": 312,
@@ -333,7 +337,9 @@
     "durationMs": 3170,
     "cooldownMs": 3000,
     "modelSelectable": false,
-    "context": "shy, bashful or gentle empathy"
+    "context": "shy, bashful or gentle empathy",
+    "crossfadeInS": 0.45,
+    "crossfadeOutS": 0.5
   },
   {
     "id": 314,
@@ -345,7 +351,9 @@
     "durationMs": 3970,
     "cooldownMs": 0,
     "modelSelectable": false,
-    "context": "relaxed or sleepy idle state"
+    "context": "relaxed or sleepy idle state",
+    "crossfadeInS": 0.55,
+    "crossfadeOutS": 0.55
   },
   {
     "id": 315,
@@ -357,7 +365,9 @@
     "durationMs": 3170,
     "cooldownMs": 3000,
     "modelSelectable": false,
-    "context": "confident stance or mild frustration"
+    "context": "confident stance or mild frustration",
+    "crossfadeInS": 0.48,
+    "crossfadeOutS": 0.5
   },
   {
     "id": 316,
@@ -369,7 +379,9 @@
     "durationMs": 1970,
     "cooldownMs": 3000,
     "modelSelectable": false,
-    "context": "friendly greeting wave"
+    "context": "friendly greeting wave",
+    "crossfadeInS": 0.35,
+    "crossfadeOutS": 0.55
   },
   {
     "id": 317,
@@ -381,7 +393,9 @@
     "durationMs": 1770,
     "cooldownMs": 2500,
     "modelSelectable": false,
-    "context": "small casual wave"
+    "context": "small casual wave",
+    "crossfadeInS": 0.35,
+    "crossfadeOutS": 0.55
   },
   {
     "id": 318,
@@ -393,7 +407,9 @@
     "durationMs": 2970,
     "cooldownMs": 3000,
     "modelSelectable": false,
-    "context": "farewell goodbye wave"
+    "context": "farewell goodbye wave",
+    "crossfadeInS": 0.45,
+    "crossfadeOutS": 0.5
   },
   {
     "id": 319,

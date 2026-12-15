@@ -55,6 +55,10 @@ const sendMsg = (event: string, payload: unknown = {}) => {
   });
 };
 
+const props = defineProps<{
+  live2dModelUrl?: string;
+}>();
+
 const l2dCanvas = ref<HTMLCanvasElement | null>(null);
 // Ép kiểu không-null: model chỉ được chạm tới sau khi Live2DModel.from() xong,
 // và closure "pointertap" của PIXI không giữ được thu hẹp kiểu của biến ngoài.
@@ -104,7 +108,11 @@ const sendMessage = () => {
   messages.value.push({ role: "user", text });
   triggerRef(messages);
 
-  sendMsg("user_voice_command", { text });
+  // K235: nối vào lệnh lõi thật `chat:completion` thay vì lệnh chết `user_voice_command`
+  sendMsg("chat:completion", {
+    prompt: text,
+    messages: [{ role: "user", content: text }],
+  });
 
   inputText.value = "";
   scrollToBottom();
@@ -120,38 +128,39 @@ onMounted(() => {
     });
   }
 
-  // Tái sinh Bể nuôi PIXI chứa Búp Bê
-  setTimeout(async () => {
-    try {
-      const PIXI = await import("pixi.js");
-      (globalThis as unknown as { PIXI: unknown }).PIXI = PIXI;
-      const { Live2DModel } = await import("pixi-live2d-display/cubism2");
+  // Chỉ nạp Live2D khi người dùng truyền đường dẫn mô hình cục bộ (không gắn cứng `pio/`, K268)
+  const customLive2dUrl = props.live2dModelUrl?.trim();
+  if (customLive2dUrl) {
+    setTimeout(async () => {
+      try {
+        const PIXI = await import("pixi.js");
+        (globalThis as unknown as { PIXI: unknown }).PIXI = PIXI;
+        const { Live2DModel } = await import("pixi-live2d-display/cubism2");
 
-      const app = new PIXI.Application({
-        view: l2dCanvas.value!,
-        backgroundAlpha: 0,
-        width: 500,
-        height: 700,
-        autoStart: true,
-      });
+        const app = new PIXI.Application({
+          view: l2dCanvas.value!,
+          backgroundAlpha: 0,
+          width: 500,
+          height: 700,
+          autoStart: true,
+        });
 
-      avatarModel = await Live2DModel.from(
-        "/assets/models/pio/index.json",
-      );
-      app.stage.addChild(avatarModel);
-      pixiApp = app;
+        avatarModel = await Live2DModel.from(customLive2dUrl);
+        app.stage.addChild(avatarModel);
+        pixiApp = app;
 
-      avatarModel.scale.set(0.35);
-      avatarModel.x = 100;
-      avatarModel.y = 320;
+        avatarModel.scale.set(0.35);
+        avatarModel.x = 100;
+        avatarModel.y = 320;
 
-      avatarModel.on("pointertap", () => {
-        avatarModel.internalModel.motionManager.startRandomMotion("tap_body");
-      });
-    } catch (e: unknown) {
-      logger.error('[App]', 'PIXI Model Injection failed:', e instanceof Error ? e.message : String(e));
-    }
-  }, 100);
+        avatarModel.on("pointertap", () => {
+          avatarModel.internalModel.motionManager.startRandomMotion("tap_body");
+        });
+      } catch (e: unknown) {
+        logger.error('[App]', 'PIXI Model Injection failed:', e instanceof Error ? e.message : String(e));
+      }
+    }, 100);
+  }
 });
 
 onUnmounted(() => {

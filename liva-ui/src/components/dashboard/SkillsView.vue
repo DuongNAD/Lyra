@@ -8,7 +8,7 @@
  * - Action-kind badges (`🔑` Read vs `✏️` Write)
  * - 3-tier segmented permission controls (`⚡ Auto` | `❓ Ask` | `🚫 Block`)
  */
-import { computed, ref, onActivated, onDeactivated } from "vue";
+import { computed, ref, onActivated } from "vue";
 import { useGateway } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
 import { useSkillStore } from "./skills/useSkillStore";
@@ -229,79 +229,75 @@ const askCount = computed(() => skills.value.filter(s => s.policy === "ask").len
 const disabledCount = computed(() => skills.value.filter(s => !s.enabled).length);
 const errorCount = computed(() => skills.value.filter(s => s.status === "error").length);
 
-const checkingSkill = ref<string | null>(null);
-const checkingSkills = ref<Set<string>>(new Set());
-const isCheckingAll = ref(false);
-const checkResults = ref<Record<string, { success: boolean; message: string; details: string; time: number }>>({});
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const onSkillCheckResult = (payload: any) => {
-  if (payload && payload.name) {
-    checkResults.value[payload.name] = {
-      success: payload.success,
-      message: payload.message,
-      details: payload.details,
-      time: Date.now()
-    };
-    checkingSkills.value.delete(payload.name);
-    if (checkingSkill.value === payload.name) {
-      checkingSkill.value = null;
-    }
-  }
-};
-
-const onAllSkillsCheckComplete = () => {
-  isCheckingAll.value = false;
-  checkingSkills.value.clear();
-};
-
 const store = useSkillStore();
 
 onActivated(() => {
   void store.load();
   gateway.sendMsg("get_skills_list");
-  gateway.onSkillCheckResult(onSkillCheckResult);
-  gateway.onAllSkillsCheckComplete(onAllSkillsCheckComplete);
 });
 
-onDeactivated(() => {
-  gateway.offSkillCheckResult();
-  gateway.offAllSkillsCheckComplete();
-});
+// N9 & K172: lõi không có lệnh kiểm skill (`check_skill`), đã gỡ cả nút kiểm tra (N9)
+// lẫn đăng ký callback kiểm skill chết sau N4 (`onSkillCheckResult`/`onAllSkillsCheckComplete`).
 
-// N9: đã gỡ nút "Kiểm tra" skill — lõi không có lệnh kiểm skill (`check_skill`),
-// bản cũ chỉ chờ setTimeout rồi tự báo "khả dụng" từ trường status.
+const skillActionError = ref("");
+
+const dispatchSkillMutation = async (
+  command: "toggle_skill" | "toggle_all_skills",
+  payload: Record<string, unknown>,
+): Promise<boolean> => {
+  skillActionError.value = "";
+  try {
+    if (typeof gateway.sendMsgAsync === "function") {
+      await gateway.sendMsgAsync(command, payload);
+    } else {
+      const sent = gateway.sendMsg(command, payload);
+      if (sent === false) {
+        throw new Error("Chưa kết nối tới Lyra Core.");
+      }
+    }
+    gateway.sendMsg("get_skills_list");
+    return true;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    skillActionError.value = t("sk_action_err", { error: detail });
+    return false;
+  }
+};
 
 // Set 3-tier policy for a single skill
-const setSkillPolicy = (name: string, policy: SkillPolicy) => {
-  gateway.sendMsg("toggle_skill", {
+const setSkillPolicy = async (name: string, policy: SkillPolicy) => {
+  await dispatchSkillMutation("toggle_skill", {
     name,
     policy,
     enabled: policy !== "block",
   });
-  gateway.sendMsg("get_skills_list");
 };
 
 // Apply a specialized Agent Profile preset
-const applyAgentProfile = (profile: AgentProfilePreset) => {
+const applyAgentProfile = async (profile: AgentProfilePreset) => {
+  const prevProfile = activeProfileId.value;
   activeProfileId.value = profile.id;
-  gateway.sendMsg("toggle_all_skills", {
+  const ok = await dispatchSkillMutation("toggle_all_skills", {
     agentProfile: profile.id,
     policies: profile.policies,
   });
-  gateway.sendMsg("get_skills_list");
+  if (!ok) {
+    activeProfileId.value = prevProfile;
+  }
 };
 
 // Bulk actions
-const enableAll = () => {
+const enableAll = async () => {
+  const prevProfile = activeProfileId.value;
   activeProfileId.value = "default";
-  gateway.sendMsg("toggle_all_skills", { enabled: true });
-  gateway.sendMsg("get_skills_list");
+  const ok = await dispatchSkillMutation("toggle_all_skills", { enabled: true });
+  if (!ok) {
+    activeProfileId.value = prevProfile;
+  }
 };
 
-const disableAll = () => {
-  gateway.sendMsg("toggle_all_skills", { enabled: false });
-  gateway.sendMsg("get_skills_list");
+const disableAll = async () => {
+  await dispatchSkillMutation("toggle_all_skills", { enabled: false });
 };
 
 const categoryLabel = (cat: string): string => {
@@ -355,6 +351,14 @@ const toolDisplayName = (name: string): string => {
     </div>
 
     <!-- Specialized Agent Profiles Bar -->
+    <div
+      v-if="skillActionError"
+      class="skills-action-error"
+      role="alert"
+      data-testid="skills-action-error"
+    >
+      {{ skillActionError }}
+    </div>
     <div class="agent-profiles-panel" data-testid="agent-profiles-panel">
       <div class="profiles-header">
         <span class="profiles-title">{{ t('sk_agent_profiles_title') }}</span>
@@ -498,23 +502,6 @@ const toolDisplayName = (name: string): string => {
                 </div>
                 <p class="skill-desc">{{ skill.description }}</p>
                 <p v-if="skill.errorMsg" class="skill-error-msg">{{ skill.errorMsg }}</p>
-
-                <!-- Detailed Test Result -->
-                <div
-                  v-if="checkResults[skill.name]"
-                  class="skill-test-result"
-                  :class="{ 'test-ok': checkResults[skill.name].success, 'test-fail': !checkResults[skill.name].success }"
-                >
-                  <div class="test-header">
-                    <span
-                      class="stat-dot"
-                      :class="checkResults[skill.name].success ? 'dot-active' : 'dot-error'"
-                      aria-hidden="true"
-                    ></span>
-                    <span class="test-message">{{ checkResults[skill.name].message }}</span>
-                  </div>
-                  <p class="test-details" v-if="checkResults[skill.name].details">{{ checkResults[skill.name].details }}</p>
-                </div>
               </div>
             </div>
 
@@ -1058,6 +1045,16 @@ const toolDisplayName = (name: string): string => {
   border-radius: 50%;
   border-top-color: var(--text-primary);
   animation: spin 1s ease-in-out infinite;
+}
+
+.skills-action-error {
+  margin-bottom: var(--space-md);
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+  font-size: 13px;
 }
 
 /* Empty state */

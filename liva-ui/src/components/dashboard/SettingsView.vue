@@ -6,10 +6,12 @@ import { useI18n } from '../../composables/useI18n';
 import { useFontSize, type FontSizeLevel } from '../../composables/useFontSize';
 import { useToast } from '../../composables/useToast';
 import { logger } from '../../utils/logger';
+import { formatMemoryResetError } from '../../utils/memoryResetError';
 // U20 bước 1 — công tắc đồng ý quan sát thụ động. Đặt ở Cài đặt vì đây là quyết
 // định quyền riêng tư, không phải một tuỳ chọn tính năng.
 import ObservationConsentPanel from './ObservationConsentPanel.vue';
 import PrivacyNoticePanel from '../PrivacyNoticePanel.vue';
+import HistorySettingsCard from './memory/HistorySettingsCard.vue';
 
 // Track pending reset timeout for cleanup
 let resetTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -482,7 +484,10 @@ const startResetTimeout = () => {
         if (isLoadingResetPreview.value || isResetting.value) {
             isLoadingResetPreview.value = false;
             isResetting.value = false;
-            const msg = 'Timeout — không nhận được phản hồi từ Gateway.';
+            const timeoutRaw = t('set_wipe_timeout');
+            const msg = timeoutRaw === 'set_wipe_timeout'
+                ? 'Timeout — không nhận được phản hồi từ Lyra Core.'
+                : timeoutRaw;
             resetResult.value = { success: false, error: msg };
             toast.error(msg);
         }
@@ -491,7 +496,11 @@ const startResetTimeout = () => {
 
 // Gateway trả callback kiểu unknown, nên ép về MemoryResetResult ngay tại điểm dùng
 const onMemoryResetResult = (payload: unknown) => {
-    const res = payload as MemoryResetResult;
+    const raw = (payload ?? {}) as MemoryResetResult;
+    const res: MemoryResetResult =
+        raw.success === false && raw.error
+            ? { ...raw, error: formatMemoryResetError(raw.error) }
+            : raw;
     clearResetWait();
 
     // Pha 1 (dryRun: true): lưu kết quả xem trước và mã xác nhận một lần
@@ -527,6 +536,16 @@ const onMemoryResetResult = (payload: unknown) => {
     }
 };
 
+const handleResetDisconnected = () => {
+    const disconnectedRaw = t('set_wipe_disconnected');
+    onMemoryResetResult({
+        success: false,
+        error: disconnectedRaw === 'set_wipe_disconnected'
+            ? 'Chưa kết nối tới Lyra Core. Vui lòng thử lại trong ứng dụng desktop.'
+            : disconnectedRaw,
+    });
+};
+
 const openResetConfirm = () => {
     clearResetWait();
     resetStep.value = 'preview';
@@ -538,7 +557,11 @@ const openResetConfirm = () => {
     showResetConfirm.value = true;
 
     gateway.onMemoryResetResult(onMemoryResetResult);
-    gateway.sendMsg('reset_memory', { dryRun: true, preserveUserEdited: false });
+    const sent = gateway.sendMsg('reset_memory', { dryRun: true, preserveUserEdited: false });
+    if (sent === false) {
+        handleResetDisconnected();
+        return;
+    }
     startResetTimeout();
 };
 
@@ -560,12 +583,16 @@ const confirmReset = () => {
     resetResult.value = null;
 
     gateway.onMemoryResetResult(onMemoryResetResult);
-    gateway.sendMsg('reset_memory', {
+    const sent = gateway.sendMsg('reset_memory', {
         dryRun: false,
         confirmationToken: resetPreview.value.confirmationToken,
         confirmPhrase: resetConfirmInput.value.trim(),
         preserveUserEdited: resetPreview.value.preserveUserEdited,
     });
+    if (sent === false) {
+        handleResetDisconnected();
+        return;
+    }
     startResetTimeout();
 };
 
@@ -899,6 +926,9 @@ const cancelReset = () => {
             <span v-if="isSavingProfileMemory" class="saving-text">({{ t('set_saving') }})</span>
         </div>
     </div>
+
+    <!-- K234 (K59 PR 4 / QD-K46-0712): Lịch sử hội thoại, thời hạn dọn & xuất dữ liệu cá nhân -->
+    <HistorySettingsCard />
 
     <div class="card settings-section animate-fadeIn">
         <h2 class="section-subtitle mb-4">{{ t('set_privacy') }}</h2>

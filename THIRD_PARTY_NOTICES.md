@@ -37,7 +37,7 @@ Các mô hình AI **không** đóng gói sẵn trong bộ cài NSIS mà được
 | `stt` (`minimal`, bắt buộc) | `models/nemotron-asr/*` (7 tệp: encoder/decoder/joint ONNX INT4 + tokenizer) | Tải lúc setup (HF `onnx-community/nemotron-3.5-asr-streaming-0.6b-onnx-int4`) | **chưa rõ** (mâu thuẫn giữa thượng nguồn & bản chuyển ONNX) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn A3 (NVIDIA gốc ghi `OpenMDW-1.1`) vs A4 (repo `onnx-community` ghi `MIT`, chưa giải thích). Manifest không ghi. |
 | `stt-vi-hq` (`full`) | `models/parakeet_vi.onnx`, `model.onnx_data`, `parakeet_vi_vocab.json` | Tải lúc setup (HF `OpenVoiceOS/nvidia-parakeet-ctc-0.6b-vietnamese-onnx`) | **chưa rõ** ở bản chuyển ONNX (thượng nguồn NVIDIA: `NVIDIA Open Model License`) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn A1 (NVIDIA Open Model License) vs A2 (bản ONNX OpenVoiceOS ghi `other`, không có điều khoản riêng). Manifest không ghi. |
 | `tts-vi` (`minimal`, bắt buộc) | `models/piper/vi_VN-vais1000-medium.onnx` | Tải lúc setup (HF `rhasspy/piper-voices`) | Kho `piper-voices`: `MIT`; dữ liệu VAIS-1000: `CC-BY-4.0` (Piper không cấp giấy phép riêng cho giọng; manifest không ghi) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn T1, T2 và mục 2.2. Lyra không dùng mã nguồn GPL-3.0 của Piper. |
-| `tts-en` (`full`) | `models/piper/en_US-lessac-medium.onnx` | Tải lúc setup (HF `rhasspy/piper-voices`) | **chưa rõ / RỦI RO PHI THƯƠNG MẠI** (dữ liệu `lessac` giới hạn *research and exploration*) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn T2 và mục 2.2 (`LICENSING.md` của Piper nêu dự án không có quyền thương mại cho giọng này). Manifest không ghi. |
+| `tts-en` (`optional`, phi thương mại) | `models/piper/en_US-lessac-medium.onnx` | Không tải mặc định (`profile: "optional"`; chỉ tải thủ công `--only tts-en` từ HF `rhasspy/piper-voices`) | **`LicenseRef-Lessac-Blizzard-2013` — PHI THƯƠNG MẠI** (dữ liệu `lessac` giới hạn *research and exploration*) | Đã tách khỏi `profile: "full"` ở K265 (R8-18); xem `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn T2 và mục 2.2 (`LICENSING.md` của Piper nêu dự án không có quyền thương mại cho giọng này). |
 | `tts-kokoro` (`full`) | `models/af_heart.bin` | Tải lúc setup (HF `onnx-community/Kokoro-82M-v1.0-ONNX`) | `Apache-2.0` (theo model gốc `hexgrad/Kokoro-82M`; manifest không ghi) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn T9; cần kiểm thêm tệp `LICENSE` trực tiếp trên repo `onnx-community`. |
 | `tts-premium` (`full`) | `models/vieneu/*` (5 tệp VieNeu-TTS v3 Turbo + 2 tệp MOSS decode + `sea_g2p.bin`) | Tải lúc setup (HF `pnnbao-ump`, `OpenMOSS-Team`; GitHub `pnnbao97/sea-g2p`) | VieNeu & MOSS decode: `Apache-2.0`; kho `sea-g2p`: `Apache-2.0`, riêng tệp `sea_g2p.bin`: **chưa rõ** giấy phép riêng | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` nguồn T4, T5, T6. Manifest không ghi. |
 | `tts-voice-clone` (`full`, tuỳ chọn) | `moss_audio_tokenizer_encode.{onnx,data}`, `speaker_encoder.onnx`, `denoiser.onnx` | Chỉ tải khi người dùng bật Clone giọng | MOSS encode: `Apache-2.0`; CAM++ `speaker_encoder.onnx`: `Apache-2.0`; `resemble-enhance` `denoiser.onnx`: `MIT` | **Ghi trực tiếp trong `data/models-manifest.json` (`groups.tts-voice-clone.note`)**. |
@@ -45,9 +45,9 @@ Các mô hình AI **không** đóng gói sẵn trong bộ cài NSIS mà được
 | `vad` (`minimal`, bắt buộc) | `models/silero_vad_v6.onnx` | Tải lúc setup (GitHub `snakers4/silero-vad`) | **chưa rõ** | `data/models-manifest.json` không ghi; chưa đọc trực tiếp tệp `LICENSE` của `snakers4/silero-vad` tại commit `76e3dc40`. |
 | `denoise` (`minimal`) | `models/gtcrn_simple.onnx` | Tải lúc setup (GitHub release `k2-fsa/sherpa-onnx`) | **chưa rõ** | `data/models-manifest.json` không ghi; `06-nghien-cuu-asr-tts-tieng-viet.md` (A10) nêu mã `sherpa-onnx` là `Apache-2.0` nhưng danh sách model không ghi giấy phép model. |
 | `turn-shadow` (`full`) | `models/smart_turn_v3.2_cpu.onnx` | Tải lúc setup (HF `pipecat-ai/smart-turn-v3`) | **chưa rõ** | `data/models-manifest.json` không ghi; chưa có tài liệu kiểm giấy phép trong `docs/`. |
-| `wake` (`full` — feature extractors) | `models/wakeword_melspec.onnx`, `models/wakeword_embedding.onnx` | Tải lúc setup (GitHub `livekit/rust-sdks`) | **chưa rõ** (tệp nhị phân ONNX chưa kiểm tệp LICENSE riêng tại commit `06371a33`; kiến trúc `livekit-wakeword`/`openWakeWord` được tài liệu 02 nêu `Apache-2.0`) | `data/models-manifest.json`; `docs/03-phat-trien-van-hanh/02-mo-hinh-ai-va-tai-nguyen.md`. |
-| `wake` (`full` — `wake_lyra_best_medium.onnx`) | `models/wake_lyra_best_medium.onnx` (`url: null`, opt-in cục bộ) | **KHÔNG phân phối công khai** (`url: null`, `QD-C17`) | **Phi thương mại (`CC-BY-NC-SA-4.0`)** do chứa đặc trưng ACAV100M (+ FLEURS / Speech Commands v2 / MUSAN / MIT RIR đều `CC-BY-4.0`) | **Ghi trực tiếp trong `data/models-manifest.json` (`groups.wake.note` & `files[].manual`)** và `docs/03-phat-trien-van-hanh/02-mo-hinh-ai-va-tai-nguyen.md`. |
-| `wake` (`full` — các bản tự huấn luyện cũ) | `wake_liva_en_v3.onnx`, `wake_liva_en_v2.onnx`, `wake_liva_en.onnx` (`url: null`) | **KHÔNG phân phối công khai** (`url: null`) | **chưa rõ** (tự huấn luyện cục bộ trên FLEURS + `data/wake-enrollment/` của chủ dự án) | `data/models-manifest.json` (`files[].manual`). |
+| `wake` (`full` / `optional` — feature extractors) | `models/wakeword_melspec.onnx` (`full`, `Apache-2.0`), `models/wakeword_embedding.onnx` (`optional`, `unknown`) | `wakeword_melspec.onnx` tải ở `full`; `wakeword_embedding.onnx` tách sang `optional` (không tải mặc định ở `minimal`/`full`) | `wakeword_melspec.onnx`: `Apache-2.0`; `wakeword_embedding.onnx`: **`unknown`** (trang gốc Google không ghi giấy phép) | `data/models-manifest.json`; `docs/03-phat-trien-van-hanh/02-mo-hinh-ai-va-tai-nguyen.md`. |
+| `wake` (`optional` — `wake_lyra_best_medium.onnx`) | `models/wake_lyra_best_medium.onnx` (`url: null`, opt-in cục bộ) | **KHÔNG phân phối công khai** (`url: null`, `profile: "optional"`, `QD-C17`) | **Phi thương mại (`CC-BY-NC-SA-4.0`)** / `unknown` trong manifest do chứa đặc trưng ACAV100M (+ FLEURS / Speech Commands v2 / MUSAN / MIT RIR đều `CC-BY-4.0`) | **Ghi trực tiếp trong `data/models-manifest.json` (`groups.wake.note` & `files[].manual`)** và `docs/03-phat-trien-van-hanh/02-mo-hinh-ai-va-tai-nguyen.md`. |
+| `wake` (`optional` — các bản tự huấn luyện cũ) | `wake_liva_en_v3.onnx`, `wake_liva_en_v2.onnx`, `wake_liva_en.onnx` (`url: null`) | **KHÔNG phân phối công khai** (`url: null`, `profile: "optional"`) | **chưa rõ (`unknown`)** (tự huấn luyện cục bộ trên FLEURS + `data/wake-enrollment/` của chủ dự án) | `data/models-manifest.json` (`files[].manual`). |
 
 ### 2.1. Ghi công 3 tầng và chuỗi 3 văn bản giấy phép cho `Nemotron-SEA-LION-v5-E4B-Q4_K_M.gguf` (N33)
 
@@ -1547,6 +1547,24 @@ Toàn văn nguyên bản **Apache License, Version 2.0** (January 2004, https://
 | `zod-to-json-schema` | `3.25.2` | `ISC` |
 
 </details>
+
+---
+
+## 4.1. Phông chữ nhúng cho màn hình Cốc (`liva-ui/src/cup/fonts/` — K236)
+
+Màn hình Cốc (`cup.html`) nhúng cục bộ phông tiếng Việt **Be Vietnam Pro** (tập con `vietnamese` + `latin`, nét `500` Medium và `700` Bold) dưới dạng tệp `.woff2` để hiển thị tiếng Việt đủ dấu ở cỡ chữ `51–64 px` hoàn toàn ngoại tuyến, không gọi CDN ngoài.
+
+- **Tác giả / bản quyền:** `Copyright 2021 The Be Vietnam Pro Project Authors (https://github.com/bettergui/BeVietnamPro)`
+- **Giấy phép:** **SIL Open Font License, Version 1.1 (`OFL-1.1`)** — toàn văn giấy phép được lưu trực tiếp trong kho mã tại [`liva-ui/src/cup/fonts/OFL-BeVietnamPro.txt`](./liva-ui/src/cup/fonts/OFL-BeVietnamPro.txt).
+- **Nguồn đóng gói WOFF2 đã xác minh:** `@fontsource/be-vietnam-pro@5.2.5` (từ tệp nguồn thượng nguồn `bettergui/BeVietnamPro`).
+
+| Tệp trong kho (`liva-ui/src/cup/fonts/`) | Kích thước | SHA-256 |
+|---|---:|---|
+| `be-vietnam-pro-vietnamese-500-normal.woff2` | `12 140 B` | `2ddb42e4f4368ac852f8b70f35ab0d07df9243f26112ced3e9baada0519adee3` |
+| `be-vietnam-pro-latin-500-normal.woff2` | `21 976 B` | `b40e4c8545842cf1f409821bba82666eb9f98589e206082e7a94c61608be2e93` |
+| `be-vietnam-pro-vietnamese-700-normal.woff2` | `12 428 B` | `390d020c9aa37584d7b389dde664d6d8e202013d0d5b13ba6d2297d6f1865f6b` |
+| `be-vietnam-pro-latin-700-normal.woff2` | `22 216 B` | `6ed20761ae0472f8f1ce186f64739c41787db04c881d5ba0530027dc4eddf4b6` |
+| `OFL-BeVietnamPro.txt` | `4 397 B` | `6b7f8f73609a25ea78c891e34cf37b06f8a676b7ea986e941e43b009110f2a85` |
 
 ---
 

@@ -30,6 +30,9 @@ pub enum Commands {
 
     /// Run evaluation harnesses (tool calling, active recall, stress)
     Eval(EvalArgs),
+
+    /// Inspect and re-embed memory vectors mismatched with the active embedding model (K148)
+    Reembed(ReembedArgs),
 }
 
 // ============================================================================
@@ -244,6 +247,37 @@ pub enum EvalTarget {
 }
 
 // ============================================================================
+// 5. REEMBED SUBCOMMAND (K148 / K144-4)
+// ============================================================================
+
+#[derive(Args, Debug)]
+pub struct ReembedArgs {
+    /// Đường dẫn tệp SQLite (mặc định: LIVA_DB_PATH hoặc DB chuẩn của LIVA)
+    #[arg(long)]
+    pub db: Option<PathBuf>,
+
+    /// Thư mục chứa model embedding (`model.onnx` + `tokenizer.json`)
+    #[arg(long)]
+    pub model_dir: Option<PathBuf>,
+
+    /// Số vector xử lý mỗi lô SAVEPOINT (mặc định 32, tối đa 256)
+    #[arg(long, default_value_t = liva_native_core::db::DEFAULT_REEMBED_BATCH_SIZE)]
+    pub batch_size: usize,
+
+    /// Giới hạn tổng số vector quét trong một lần chạy (bỏ trống = chạy hết)
+    #[arg(long)]
+    pub max_vectors: Option<usize>,
+
+    /// Chỉ kiểm kê phân bố model, không sửa vec_idx hay vectors_meta
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
+
+    /// In kết quả dạng JSON
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+}
+
+// ============================================================================
 // CLI DISPATCH IMPLEMENTATION
 // ============================================================================
 
@@ -264,6 +298,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Bench(args) => run_bench(args).await?,
         Commands::Doctor(args) => run_doctor(args).await?,
         Commands::Eval(args) => run_eval(args).await?,
+        Commands::Reembed(args) => run_reembed(args).await?,
     }
 
     Ok(())
@@ -2108,6 +2143,198 @@ fn calculate_rms(samples: &[f32]) -> f32 {
 }
 
 // ============================================================================
+// 5. REEMBED HANDLER (K148 / K144-4)
+// ============================================================================
+
+fn resolve_reembed_crypto(
+    db_path: &Path,
+) -> anyhow::Result<Option<liva_native_core::crypto::EncryptionEngine>> {
+    if let Ok(key) = std::env::var("LIVA_ENCRYPTION_KEY") {
+        if !key.trim().is_empty() {
+            return Ok(Some(liva_native_core::crypto::EncryptionEngine::new(
+                key.trim(),
+            )));
+        }
+    }
+    if liva_native_core::keystore::device_key_path(db_path).is_file() {
+        let (key, _) = liva_native_core::keystore::load_or_create_device_key(db_path)
+            .map_err(|e| anyhow::anyhow!("Không đọc được .device_key cạnh DB: {e}"))?;
+        return Ok(Some(liva_native_core::crypto::EncryptionEngine::new(&key)));
+    }
+    Ok(None)
+}
+
+fn default_reembed_db_path() -> PathBuf {
+    if let Some(env_path) = std::env::var_os("LIVA_DB_PATH") {
+        if !env_path.is_empty() {
+            return PathBuf::from(env_path);
+        }
+    }
+    liva_native_core::data_dir()
+        .join("agents")
+        .join("liva_core")
+        .join("structured_memory.sqlite")
+}
+
+async fn run_reembed(args: ReembedArgs) -> anyhow::Result<()> {
+    let db_path = args.db.unwrap_or_else(default_reembed_db_path);
+    if !db_path.is_file() {
+        anyhow::bail!("Không tìm thấy tệp cơ sở dữ liệu: {}", db_path.display());
+    }
+    let model_dir = args
+        .model_dir
+        .unwrap_or_else(liva_native_core::llm::embedder::resolve_model_dir);
+    let batch_size = args
+        .batch_size
+        .clamp(1, liva_native_core::db::MAX_REEMBED_BATCH_SIZE);
+
+    let db_pool = liva_native_core::db::DatabasePool::new(&db_path)
+        .map_err(|e| anyhow::anyhow!("Không mở được DB {}: {e}", db_path.display()))?;
+    let crypto = resolve_reembed_crypto(&db_path)?;
+
+    if args.dry_run {
+        let onnx_path = model_dir.join("model.onnx");
+        let active_model_id = if onnx_path.is_file() {
+            liva_native_core::llm::embedder::compute_model_id_from_file(&onnx_path)
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+        } else {
+            liva_native_core::llm::embedder::active_embedding_model_id()
+        };
+        let conn = db_pool
+            .readers
+            .get()
+            .map_err(|e| anyhow::anyhow!("DB pool error: {e}"))?;
+        let inv = liva_native_core::db::get_embedding_model_inventory_with_crypto(
+            &conn,
+            crypto.as_ref(),
+            &active_model_id,
+        )?;
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&inv)?);
+        } else {
+            println!("== [REEMBED DRY-RUN] ==");
+            println!("  DB:                {}", db_path.display());
+            println!("  Active model ID:   {}", inv.active_model_id);
+            println!("  Matching vectors:  {}", inv.matching_vectors);
+            println!("  Mismatched:        {}", inv.mismatched_vectors);
+            println!(
+                "  Locked vectors:    {}{}",
+                inv.locked_vectors,
+                if crypto.is_none() {
+                    " (chưa có khoá mã hoá nên chưa kiểm giải mã)"
+                } else {
+                    ""
+                }
+            );
+            for (model_id, count) in &inv.models {
+                println!("    - {}: {}", model_id, count);
+            }
+        }
+        return Ok(());
+    }
+
+    let Some(crypto) = crypto else {
+        anyhow::bail!(
+            "Thiếu khoá mã hoá để giải mã conversation_turn (đặt LIVA_ENCRYPTION_KEY hoặc chạy cạnh .device_key). Dùng --dry-run để chỉ xem thống kê."
+        );
+    };
+
+    let embedder =
+        liva_native_core::llm::embedder::EmbeddingEngine::load(&model_dir).map_err(|e| {
+            anyhow::anyhow!(
+                "Không nạp được model embedding tại {}: {e}",
+                model_dir.display()
+            )
+        })?;
+    let active_model_id = embedder.model_id().to_string();
+
+    let conn = db_pool
+        .writer
+        .get()
+        .map_err(|e| anyhow::anyhow!("DB writer error: {e}"))?;
+
+    let started = Instant::now();
+    let mut cursor_id = 0i64;
+    let mut batches_run = 0usize;
+    let mut total_scanned = 0usize;
+    let mut total_reembedded = 0usize;
+    let mut total_skipped_locked = 0usize;
+    let mut remaining_mismatched = 0usize;
+
+    loop {
+        let step_limit = match args.max_vectors {
+            Some(cap) => {
+                let left = cap.saturating_sub(total_scanned);
+                if left == 0 {
+                    break;
+                }
+                batch_size.min(left)
+            }
+            None => batch_size,
+        };
+
+        let report = liva_native_core::db::reembed_mismatched_batch_after_with(
+            &conn,
+            &crypto,
+            &active_model_id,
+            step_limit,
+            cursor_id,
+            |plain| embedder.embed_passage(plain),
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        batches_run += 1;
+        total_scanned += report.scanned;
+        total_reembedded += report.reembedded;
+        total_skipped_locked += report.skipped_locked;
+        remaining_mismatched = report.remaining_mismatched;
+        cursor_id = report.last_scanned_id;
+
+        if !args.json {
+            println!(
+                "  [lô #{batches_run}] quét={}, nhúng lại={}, bỏ qua khoá={}, còn lệch={}",
+                report.scanned,
+                report.reembedded,
+                report.skipped_locked,
+                report.remaining_mismatched
+            );
+        }
+
+        if report.scanned < step_limit {
+            break;
+        }
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "db": db_path.display().to_string(),
+                "activeModelId": active_model_id,
+                "batchesRun": batches_run,
+                "scanned": total_scanned,
+                "reembedded": total_reembedded,
+                "skippedLocked": total_skipped_locked,
+                "remainingMismatched": remaining_mismatched,
+                "elapsedMs": elapsed_ms,
+            }))?
+        );
+    } else {
+        println!(
+            "== [REEMBED DONE] active={}, lô={}, nhúng lại={}, bỏ qua khoá={}, còn lệch={}, {} ms ==",
+            active_model_id,
+            batches_run,
+            total_reembedded,
+            total_skipped_locked,
+            remaining_mismatched,
+            elapsed_ms
+        );
+    }
+    Ok(())
+}
+
+// ============================================================================
 // UNIT TESTS FOR LIVA-TOOLS CLI
 // ============================================================================
 
@@ -2296,5 +2523,32 @@ mod tests {
         };
         let res = run_doctor(args).await;
         assert!(res.is_ok(), "Doctor check must succeed: {:?}", res);
+    }
+
+    #[test]
+    fn test_cli_parse_reembed_command() {
+        let args = [
+            "liva-tools",
+            "reembed",
+            "--db",
+            "memory.sqlite",
+            "--batch-size",
+            "16",
+            "--max-vectors",
+            "64",
+            "--dry-run",
+            "--json",
+        ];
+        let cli = Cli::try_parse_from(args).expect("parse reembed");
+        match cli.command {
+            Commands::Reembed(r) => {
+                assert_eq!(r.db, Some(PathBuf::from("memory.sqlite")));
+                assert_eq!(r.batch_size, 16);
+                assert_eq!(r.max_vectors, Some(64));
+                assert!(r.dry_run);
+                assert!(r.json);
+            }
+            _ => panic!("Expected Reembed command"),
+        }
     }
 }

@@ -108,6 +108,10 @@ struct TrackerInner {
     full_reply_saved: bool,
     completed_turn_id: Option<String>,
     completed_turn_close: Option<tokio::task::JoinHandle<()>>,
+    /// Lý do huỷ lượt thoại (N13j): `Some(true)` = ngắt lời bằng giọng (`barge_in`),
+    /// `Some(false)` = huỷ không phải ngắt lời (`session_cancelled`), `None` = chưa đánh dấu.
+    /// Chỉ ghi lần đầu khi actor huỷ lượt cũ.
+    barge_in_cancel: Option<bool>,
 }
 
 /// Bộ ghi dùng chung giữa nơi phát (đường thoại) và đồ thị: nơi phát ghi
@@ -197,6 +201,66 @@ impl SpokenTracker {
     ) -> (Option<String>, Option<tokio::task::JoinHandle<()>>) {
         let mut g = self.lock();
         (g.completed_turn_id.take(), g.completed_turn_close.take())
+    }
+
+    /// Đánh dấu lý do huỷ lượt (chỉ ghi lần đầu; các lần sau giữ nguyên).
+    pub fn mark_cancel_reason(&self, is_barge_in: bool) {
+        self.lock().barge_in_cancel.get_or_insert(is_barge_in);
+    }
+
+    /// Lượt này bị huỷ do ngắt lời bằng giọng (`true`) hay lý do khác (`false`).
+    pub fn is_barge_in_cancel(&self) -> bool {
+        self.lock().barge_in_cancel.unwrap_or(false)
+    }
+
+    /// N76: tách danh sách mệnh đề hiện tại theo đúng ranh giới "đã nghe" của N23:
+    /// trả về `(already_heard, remaining)` trong đó `remaining` bắt đầu ngay từ
+    /// đầu mệnh đề đầu tiên chưa được client xác nhận phát xong (`last_seq_id > played_upto`
+    /// hoặc chưa có `played_upto`). Mệnh đề toàn khoảng trắng bị bỏ qua như `heard_parts`.
+    pub fn split_for_resume(&self) -> (Vec<String>, Vec<String>) {
+        let g = self.lock();
+        let non_empty: Vec<&SpokenClause> = g
+            .clauses
+            .iter()
+            .filter(|c| !c.text.trim().is_empty())
+            .collect();
+        let heard_count = match g.played_upto {
+            Some(played) => non_empty
+                .iter()
+                .take_while(|c| c.last_seq_id.is_some_and(|s| s <= played))
+                .count(),
+            None => 0,
+        };
+        let already_heard = non_empty[..heard_count]
+            .iter()
+            .map(|c| c.text.trim().to_string())
+            .collect();
+        let remaining = non_empty[heard_count..]
+            .iter()
+            .map(|c| c.text.trim().to_string())
+            .collect();
+        (already_heard, remaining)
+    }
+
+    /// N76 × N23: dựng `SpokenTracker` cho pha nói tiếp sau ngắt lời giả.
+    /// Các mệnh đề đã nghe trước lúc tạm dừng được ghi ở `seq_id = 0` (`played_upto = Some(0)`),
+    /// còn phần mệnh đề phát lại phải được phát với `seq_id >= 1` để phần sẽ đọc lại
+    /// **không** bị tính là "đã nghe" cho tới khi client gửi `AckPlaying` thật.
+    pub fn from_resumed_heard(already_heard: &[String], was_full_reply_saved: bool) -> Self {
+        let tracker = Self::new();
+        {
+            let mut g = tracker.lock();
+            for clause in already_heard {
+                if !clause.trim().is_empty() {
+                    g.clauses.push(SpokenClause::new(clause.trim(), Some(0)));
+                }
+            }
+            if !g.clauses.is_empty() {
+                g.played_upto = Some(0);
+            }
+            g.full_reply_saved = was_full_reply_saved;
+        }
+        tracker
     }
 }
 
@@ -315,6 +379,44 @@ pub async fn reconcile_interrupted_turn(
     };
 
     Ok(cp_updated || ledger_updated)
+}
+
+/// N76 × N23: khôi phục bản trả lời đầy đủ trong checkpoint (gỡ cờ `interrupted_turn`)
+/// khi pha nói tiếp sau ngắt lời giả đã phát xong trọn vẹn phần mệnh đề còn lại.
+pub async fn restore_resumed_checkpoint_full_reply(
+    state_shared: &crate::AppState,
+    thread_id: &str,
+    full_content: &str,
+) -> Result<bool, String> {
+    if full_content.trim().is_empty() {
+        return Ok(false);
+    }
+    let cp = super::super::memory::SqliteCheckpointer::new(
+        Arc::new(state_shared.db.clone()),
+        state_shared.crypto.clone(),
+    );
+    let Some(mut saved) = cp.load_checkpoint(thread_id).await? else {
+        return Ok(false);
+    };
+    let full_msg = json!({ "role": "assistant", "content": full_content.trim() });
+    let last_is_assistant = saved
+        .messages
+        .last()
+        .and_then(|m| m.get("role"))
+        .and_then(|r| r.as_str())
+        == Some("assistant");
+    if last_is_assistant {
+        if let Some(last) = saved.messages.last_mut() {
+            *last = full_msg;
+        }
+    } else {
+        saved.messages.push(full_msg);
+    }
+    saved.context.remove(INTERRUPTED_TURN_KEY);
+    saved.trim_history();
+    saved.current_node = "__END__".to_string();
+    cp.save_checkpoint(thread_id, &saved).await?;
+    Ok(true)
 }
 
 /// Móc phục hồi cho `StateGraph::set_error_recovery`: nút trả `Err` (lượt bị
@@ -476,5 +578,67 @@ mod tests {
         assert!(!reconcile_interrupted_state(&mut st_full, &t_all));
         assert_eq!(st_full.messages[1]["content"], "Câu một. Câu hai. Câu ba.");
         assert!(!st_full.context.contains_key(INTERRUPTED_TURN_KEY));
+    }
+
+    #[test]
+    fn cancel_reason_defaults_to_false_and_first_mark_wins() {
+        let default_tracker = SpokenTracker::new();
+        assert!(!default_tracker.is_barge_in_cancel());
+
+        let barge_in_tracker = SpokenTracker::new();
+        barge_in_tracker.mark_cancel_reason(true);
+        barge_in_tracker.mark_cancel_reason(false);
+        assert!(barge_in_tracker.is_barge_in_cancel());
+
+        let session_tracker = SpokenTracker::new();
+        session_tracker.mark_cancel_reason(false);
+        session_tracker.mark_cancel_reason(true);
+        assert!(!session_tracker.is_barge_in_cancel());
+    }
+
+    #[test]
+    fn split_for_resume_and_from_resumed_heard_preserve_n23_invariant() {
+        let orig = SpokenTracker::new();
+        orig.record_clause("Mệnh đề một.", Some(1));
+        orig.record_clause("Mệnh đề hai.", Some(4));
+        orig.record_clause("Mệnh đề ba.", Some(7));
+        // Người dùng mới nghe xong Mệnh đề một (seq 1), đang ở giữa Mệnh đề hai (seq 2 < 4)
+        orig.mark_played(2);
+        orig.record_turn_completed(None, None);
+
+        let (heard, remaining) = orig.split_for_resume();
+        assert_eq!(heard, vec!["Mệnh đề một.".to_string()]);
+        assert_eq!(
+            remaining,
+            vec!["Mệnh đề hai.".to_string(), "Mệnh đề ba.".to_string()]
+        );
+
+        // N23: dựng tracker pha nói tiếp; các mệnh đề phát lại có seq_id >= 1 KHÔNG được
+        // tính là "đã nghe" trước khi client gửi AckPlaying.
+        let resumed = SpokenTracker::from_resumed_heard(&heard, orig.was_full_reply_saved());
+        resumed.record_clause("Mệnh đề hai.", Some(3));
+        resumed.record_clause("Mệnh đề ba.", Some(6));
+        assert!(resumed.was_full_reply_saved());
+
+        let before_ack = resumed.heard_reply().expect("phải giữ Mệnh đề một");
+        assert_eq!(before_ack.clauses, 1);
+        assert_eq!(before_ack.message["content"], "Mệnh đề một.");
+
+        // Sau khi client ack hết Mệnh đề hai (seq 3): cộng dồn đúng 2 mệnh đề, không lặp.
+        resumed.mark_played(3);
+        let after_ack = resumed.heard_reply().expect("phải có 2 mệnh đề");
+        assert_eq!(after_ack.clauses, 2);
+        assert_eq!(after_ack.message["content"], "Mệnh đề một. Mệnh đề hai.");
+
+        // Khi k = 0 (chưa nghe gì): remaining gồm cả 3 mệnh đề, heard_reply trước ack là None.
+        let zero = SpokenTracker::new();
+        zero.record_clause("Một.", Some(2));
+        zero.record_clause("Hai.", Some(5));
+        let (h0, r0) = zero.split_for_resume();
+        assert!(h0.is_empty());
+        assert_eq!(r0, vec!["Một.".to_string(), "Hai.".to_string()]);
+        let resumed0 = SpokenTracker::from_resumed_heard(&h0, false);
+        resumed0.record_clause("Một.", Some(2));
+        assert!(resumed0.heard_reply().is_none());
     }
 }

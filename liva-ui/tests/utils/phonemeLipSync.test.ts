@@ -2,9 +2,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { parseVisemePayload } from "../../src/utils/speakerFrame";
 import {
   activeTimelineQueue,
+  applyPhonemeVisemeToBands,
+  capMouthExpressionSum,
   currentViseme,
   currentVisemeFromClock,
+  DEFAULT_VISEME_ANTICIPATION_MS,
+  MAX_TOTAL_MOUTH_WEIGHT,
   noteChunkScheduled,
+  PHONEME_ENERGY_GATE_MIN,
   resetVisemes,
   setVisemeClock,
   setVisemeTimeline,
@@ -115,6 +120,73 @@ describe("phonemeLipSync registry (VC-8)", () => {
 
     fakeClockSec = null; // AudioContext chưa sẵn sàng
     expect(currentVisemeFromClock()).toBeNull();
+  });
+
+  it("K222 lỗi 2: đón trước khẩu hình ~60 ms trước mốc âm học (kể cả âm môi mở đầu t=0)", () => {
+    const tq = new TimelineQueue();
+    tq.setPending([
+      { v: "nil", tMs: 0 },
+      { v: "aa", tMs: 200 },
+      { v: "oh", tMs: 400 },
+    ]);
+    tq.noteChunkScheduled(10.0, 0.6);
+
+    expect(DEFAULT_VISEME_ANTICIPATION_MS).toBe(60);
+    // 55 ms TRƯỚC khi mẩu audio bắt đầu (anchor=10.0s): đón trước âm môi mở đầu 'nil' không nuốt nhịp /m/
+    expect(tq.currentViseme(9.945, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("nil");
+    // 80 ms trước anchor (ngoài cửa sổ 60 ms) -> chưa áp
+    expect(tq.currentViseme(9.92, DEFAULT_VISEME_ANTICIPATION_MS)).toBeNull();
+    // 55 ms trước mốc 200 ms (trong cửa sổ đón trước 60 ms) -> mở sẵn 'aa'
+    expect(tq.currentViseme(10.145, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("aa");
+    // 55 ms trước mốc 400 ms -> chuyển sẵn 'oh'
+    expect(tq.currentViseme(10.345, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("oh");
+    // 80 ms trước mốc 200 ms (ngoài cửa sổ 60 ms) -> vẫn giữ 'nil'
+    expect(tq.currentViseme(10.12, DEFAULT_VISEME_ANTICIPATION_MS)).toBe("nil");
+  });
+
+  it("K222 + KA13: applyPhonemeVisemeToBands ép cứng 0.0 cho 'nil', kẹp tổng ≤ 1.0 và chỉ cộng sàn khi có năng lượng", () => {
+    const bands = ["aa", "oh", "ee", "ih", "ou"];
+    // Đường RMS (viseme === null) khi tổng <= 1.0: giữ nguyên giá trị
+    const rmsLow = [0.35, 0.25, 0.15, 0.1, 0.05];
+    applyPhonemeVisemeToBands(rmsLow, bands, null);
+    expect(rmsLow).toEqual([0.35, 0.25, 0.15, 0.1, 0.05]);
+
+    // Đường RMS khi tổng > 1.0 (KA13 lỗi 3): kẹp tỷ lệ về đúng MAX_TOTAL_MOUTH_WEIGHT = 1.0
+    const rmsHot = [0.7, 0.5, 0.4, 0.3, 0.2];
+    applyPhonemeVisemeToBands(rmsHot, bands, null);
+    const rmsHotSum = rmsHot.reduce((a, b) => a + b, 0);
+    expect(rmsHotSum).toBeCloseTo(MAX_TOTAL_MOUTH_WEIGHT, 5);
+    expect(rmsHot[0]).toBeGreaterThan(rmsHot[1]);
+
+    // Đường âm vị gặp 'nil' (/m, b, p/, âm cuối môi hoá, hoặc nghỉ dấu phẩy): ép cứng 0.0 dù RMS cao
+    const closed = [0.9, 0.8, 0.7, 0.6, 0.5];
+    applyPhonemeVisemeToBands(closed, bands, "nil");
+    expect(closed).toEqual([0, 0, 0, 0, 0]);
+
+    // KA13 lỗi 2: khung im lặng (năng lượng <= PHONEME_ENERGY_GATE_MIN) tuyệt đối không cộng sàn +0.25
+    const silent = [0, 0, 0, 0, 0];
+    applyPhonemeVisemeToBands(silent, bands, "aa");
+    expect(silent.reduce((a, b) => a + b, 0)).toBe(0);
+
+    const quiet = [0.01, 0.01, 0.01, 0.01, 0.01];
+    expect(Math.max(...quiet)).toBeLessThanOrEqual(PHONEME_ENERGY_GATE_MIN);
+    applyPhonemeVisemeToBands(quiet, bands, "oh");
+    expect(quiet.reduce((a, b) => a + b, 0)).toBeLessThan(0.05);
+
+    // Nguyên âm 'ih' (ư/ơ) khi có năng lượng thoại thật: ưu tiên kênh ih, hạ kênh phụ, kẹp tổng ≤ 1.0
+    const vowel = [0.4, 0.4, 0.4, 0.4, 0.4];
+    applyPhonemeVisemeToBands(vowel, bands, "ih");
+    const vowelSum = vowel.reduce((a, b) => a + b, 0);
+    expect(vowelSum).toBeLessThanOrEqual(MAX_TOTAL_MOUTH_WEIGHT + 1e-6);
+    expect(vowel[3]).toBeGreaterThan(vowel[0] * 3);
+    expect(vowel[0]).toBeCloseTo(vowel[4], 5);
+
+    // capMouthExpressionSum xử lý NaN / âm an toàn và kẹp tổng về <= maxTotal
+    const dirty = [Number.NaN, -0.5, 0.9, 0.8, 0.7];
+    capMouthExpressionSum(dirty, 1.0);
+    expect(dirty[0]).toBe(0);
+    expect(dirty[1]).toBe(0);
+    expect(dirty.reduce((a, b) => a + b, 0)).toBeCloseTo(1.0, 5);
   });
 
   it("F5: multi-chunk duration accumulation tích lũy thời lượng qua nhiều frame 100ms mà không đóng miệng sớm", () => {

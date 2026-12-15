@@ -38,11 +38,23 @@ pub fn owns(command: &str) -> bool {
 }
 
 pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Result<Value, String> {
-    let _ = &state; // miền này chưa cần AppState; giữ chữ ký đồng nhất với các miền khác
     match command {
         "telegram:send_text" => send_text(payload),
         "integration:smart_home_control" => {
-            let result = integrations::smart_home::execute(payload)?;
+            let audit_ctx = crate::llm::tool_calling::ToolAuditContext {
+                server: crate::llm::tool_calling::NATIVE_SERVER.to_string(),
+                name: "control_smarthome".to_string(),
+                principal: "ipc_smart_home".to_string(),
+                source_event_id: None,
+            };
+            let payload_exec = payload.clone();
+            let result = crate::llm::tool_calling::execute_audited_text(
+                &state.db,
+                audit_ctx,
+                &payload,
+                async move { integrations::smart_home::execute(payload_exec) },
+            )
+            .await?;
             Ok(json!({ "result": result }))
         }
         "integrations:list" => Ok(json!([integrations::smart_home::get_metadata()])),
@@ -70,12 +82,8 @@ fn send_text(payload: Value) -> Result<Value, String> {
         );
     }
 
-    let token = std::env::var("TELEGRAM_BOT_TOKEN")
-        .ok()
-        .filter(|t| !t.trim().is_empty())
-        .ok_or("Bot token missing")?;
-    let token_for_redact = token.clone();
-    let bot = teloxide::prelude::Bot::new(token);
+    let token = crate::telegram::read_bot_token_from_env().ok_or("Bot token missing")?;
+    let bot = teloxide::prelude::Bot::new(token.as_str());
     tokio::spawn(async move {
         use teloxide::prelude::Requester;
         // Fire-and-forget là **có chủ đích** (xem ghi chú đầu module): lệnh trả
@@ -88,7 +96,7 @@ fn send_text(payload: Value) -> Result<Value, String> {
             .await
         {
             let safe_err =
-                crate::telegram::redact_bot_token(&error.to_string(), Some(&token_for_redact));
+                crate::telegram::redact_bot_token(&error.to_string(), Some(token.as_str()));
             tracing::warn!("telegram:send_text tới chat {chat_id} thất bại: {safe_err}");
         }
     });

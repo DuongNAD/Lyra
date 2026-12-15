@@ -22,6 +22,7 @@ import { useI18n } from "../../composables/useI18n";
 import MemoryViewerHeader from "./memory/MemoryViewerHeader.vue";
 import MemoryViewerStats from "./memory/MemoryViewerStats.vue";
 import MemoryViewerTabs from "./memory/MemoryViewerTabs.vue";
+import ConversationHistoryTab from "./memory/ConversationHistoryTab.vue";
 import type { MemoryTab } from "./memory/memoryTypes";
 
 const gateway = useGateway();
@@ -49,15 +50,33 @@ const refreshMemory = () => {
 
 // Manual consolidation trigger (migrated from former 3D tab)
 const isConsolidating = ref(false);
-const triggerConsolidation = () => {
-  if (gateway.isConnected.value && !isConsolidating.value) {
-    isConsolidating.value = true;
-    gateway.sendMsg("consolidate_memory", { force: true });
-    setTimeout(() => {
-      isConsolidating.value = false;
+const consolidateError = ref("");
+const triggerConsolidation = async () => {
+  if (!gateway.isConnected.value || isConsolidating.value) return;
+  isConsolidating.value = true;
+  consolidateError.value = "";
+  if (typeof gateway.sendMsgAsync === "function") {
+    try {
+      await gateway.sendMsgAsync("consolidate_memory", { force: true });
       refreshMemory();
-    }, 12000);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      consolidateError.value = t("mem_consolidate_err", { error: detail });
+    } finally {
+      isConsolidating.value = false;
+    }
+    return;
   }
+  const sent = gateway.sendMsg("consolidate_memory", { force: true });
+  if (sent === false) {
+    isConsolidating.value = false;
+    consolidateError.value = t("mem_consolidate_err", { error: "Chưa kết nối tới Lyra Core." });
+    return;
+  }
+  setTimeout(() => {
+    isConsolidating.value = false;
+    refreshMemory();
+  }, 12000);
 };
 
 // ═══════════════════════════════════════════════════════
@@ -526,6 +545,14 @@ onDeactivated(() => {
       @refresh="refreshMemory"
       @restart="khoiDongLai"
     />
+    <div
+      v-if="consolidateError"
+      class="fact-action-error"
+      role="alert"
+      data-testid="memory-consolidate-error"
+    >
+      {{ consolidateError }}
+    </div>
     <MemoryViewerStats
       v-model:active-tab="activeTab"
       :current-lang="currentLang"
@@ -537,6 +564,16 @@ onDeactivated(() => {
       :vectors-count="vectorsCount"
     />
     <MemoryViewerTabs v-model:active-tab="activeTab" :current-lang="currentLang" />
+
+    <!-- ========================================== -->
+    <!-- TAB LỊCH SỬ: Hội thoại, Xoá 2 bước & Xuất  -->
+    <!-- ========================================== -->
+    <ConversationHistoryTab
+      v-if="activeTab === 'history'"
+      :current-lang="currentLang"
+      :is-connected="gateway.isConnected.value"
+      @mutated="refreshMemory"
+    />
 
 
 

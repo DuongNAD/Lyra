@@ -26,6 +26,36 @@ pub const CLOSE_TAGS: &[&str] = &[
     "<|channel|>final",
 ];
 
+/// Các cặp thẻ khối dữ liệu nội bộ của LIVA (K162 / K159-1).
+///
+/// Toàn bộ thẻ và nội dung bên trong bị tước bỏ hoàn toàn khỏi cả `VisibleText`
+/// lẫn `Reasoning` (fail-closed khi mở mà chưa đóng ở EOF).
+pub const INTERNAL_BLOCK_TAGS: &[(&str, &str)] = &[
+    ("<recalled_memory>", "</recalled_memory>"),
+    ("<user_profile>", "</user_profile>"),
+    ("<tool_result>", "</tool_result>"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum StreamState {
+    #[default]
+    Visible,
+    Thought,
+    /// Đang ở bên trong khối nội bộ bị tước bỏ hoàn toàn (không phát sang UI).
+    Suppressed {
+        close_tag: &'static str,
+        resume_in_thought: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchedAction {
+    EnterThought,
+    ExitThought,
+    EnterSuppressed(&'static str),
+    StripStrayClose,
+}
+
 /// Strongly-typed stream chunk representing demuxed token channels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
@@ -67,7 +97,7 @@ impl StreamChunk {
 /// Real-time streaming Chain-of-Thought (CoT) and Visible Text Demuxer.
 #[derive(Debug, Default)]
 pub struct ReasoningStreamSplitter {
-    in_thought: bool,
+    state: StreamState,
     pending: String,
     byte_buffer: Vec<u8>,
 }
@@ -81,7 +111,11 @@ impl ReasoningStreamSplitter {
     /// Create a splitter with explicit initial reasoning state.
     pub fn with_initial_thought(in_thought: bool) -> Self {
         Self {
-            in_thought,
+            state: if in_thought {
+                StreamState::Thought
+            } else {
+                StreamState::Visible
+            },
             pending: String::new(),
             byte_buffer: Vec::new(),
         }
@@ -92,16 +126,19 @@ impl ReasoningStreamSplitter {
     pub fn from_prompt_tail(prompt: &str) -> Self {
         let prompt = prompt.trim_end().to_ascii_lowercase();
         let in_thought = OPEN_TAGS.iter().any(|marker| prompt.ends_with(marker));
-        Self {
-            in_thought,
-            pending: String::new(),
-            byte_buffer: Vec::new(),
-        }
+        Self::with_initial_thought(in_thought)
     }
 
     /// Return true if the demuxer is currently inside a reasoning block.
     pub fn is_in_thought(&self) -> bool {
-        self.in_thought
+        matches!(
+            self.state,
+            StreamState::Thought
+                | StreamState::Suppressed {
+                    resume_in_thought: true,
+                    ..
+                }
+        )
     }
 
     /// Process a stream token string and produce typed `StreamChunk`s.
@@ -153,40 +190,72 @@ impl ReasoningStreamSplitter {
         let mut chunks = Vec::new();
 
         loop {
-            let markers = if self.in_thought {
-                CLOSE_TAGS
-            } else {
-                OPEN_TAGS
-            };
-
-            if let Some((pos, len)) = earliest_marker(&self.pending, markers) {
-                if pos > 0 {
-                    let text = self.pending[..pos].to_string();
-                    if self.in_thought {
-                        chunks.push(StreamChunk::Reasoning(text));
-                    } else {
-                        chunks.push(StreamChunk::VisibleText(text));
+            match self.state {
+                StreamState::Suppressed {
+                    close_tag,
+                    resume_in_thought,
+                } => {
+                    if let Some((pos, len)) = earliest_marker(&self.pending, &[close_tag]) {
+                        self.pending.drain(..pos + len);
+                        self.state = if resume_in_thought {
+                            StreamState::Thought
+                        } else {
+                            StreamState::Visible
+                        };
+                        continue;
                     }
+                    let retained = marker_prefix_suffix_len(&self.pending, &[close_tag]);
+                    let mut drop_len = self.pending.len().saturating_sub(retained);
+                    drop_len = floor_char_boundary(&self.pending, drop_len);
+                    if drop_len > 0 {
+                        self.pending.drain(..drop_len);
+                    }
+                    break;
                 }
-                self.pending.drain(..pos + len);
-                self.in_thought = !self.in_thought;
-                continue;
-            }
+                StreamState::Visible | StreamState::Thought => {
+                    let in_thought = self.state == StreamState::Thought;
+                    if let Some((pos, len, action)) =
+                        earliest_state_marker(&self.pending, in_thought)
+                    {
+                        if pos > 0 {
+                            let text = self.pending[..pos].to_string();
+                            if in_thought {
+                                chunks.push(StreamChunk::Reasoning(text));
+                            } else {
+                                chunks.push(StreamChunk::VisibleText(text));
+                            }
+                        }
+                        self.pending.drain(..pos + len);
+                        match action {
+                            MatchedAction::EnterThought => self.state = StreamState::Thought,
+                            MatchedAction::ExitThought => self.state = StreamState::Visible,
+                            MatchedAction::EnterSuppressed(close_tag) => {
+                                self.state = StreamState::Suppressed {
+                                    close_tag,
+                                    resume_in_thought: in_thought,
+                                };
+                            }
+                            MatchedAction::StripStrayClose => {}
+                        }
+                        continue;
+                    }
 
-            let retained = marker_prefix_suffix_len(&self.pending, markers);
-            let mut emit_len = self.pending.len().saturating_sub(retained);
-            emit_len = floor_char_boundary(&self.pending, emit_len);
+                    let retained = state_marker_prefix_suffix_len(&self.pending, in_thought);
+                    let mut emit_len = self.pending.len().saturating_sub(retained);
+                    emit_len = floor_char_boundary(&self.pending, emit_len);
 
-            if emit_len > 0 {
-                let text = self.pending[..emit_len].to_string();
-                if self.in_thought {
-                    chunks.push(StreamChunk::Reasoning(text));
-                } else {
-                    chunks.push(StreamChunk::VisibleText(text));
+                    if emit_len > 0 {
+                        let text = self.pending[..emit_len].to_string();
+                        if in_thought {
+                            chunks.push(StreamChunk::Reasoning(text));
+                        } else {
+                            chunks.push(StreamChunk::VisibleText(text));
+                        }
+                        self.pending.drain(..emit_len);
+                    }
+                    break;
                 }
-                self.pending.drain(..emit_len);
             }
-            break;
         }
 
         chunks
@@ -202,31 +271,33 @@ impl ReasoningStreamSplitter {
                 self.pending.push_str(s);
             }
             self.byte_buffer.clear();
+            chunks.extend(self.extract_chunks());
         }
 
         if !self.pending.is_empty() {
-            if self.in_thought {
-                // If in thought mode and pending ends with a partial close tag, strip that partial tag
-                let lower = self.pending.to_ascii_lowercase();
-                let mut matched_len = 0;
-                for close_tag in CLOSE_TAGS {
-                    for len in (1..close_tag.len()).rev() {
-                        if lower.ends_with(&close_tag[..len]) && len > matched_len {
-                            matched_len = len;
-                        }
+            match self.state {
+                StreamState::Suppressed { .. } => {
+                    // Fail-closed: khối thẻ nội bộ mở mà chưa đóng ở EOF bị huỷ toàn bộ.
+                }
+                StreamState::Thought => {
+                    // If in thought mode and pending ends with a partial close or internal tag, strip that partial tag
+                    let matched_len = state_marker_prefix_suffix_len(&self.pending, true);
+                    let mut emit_len = self.pending.len().saturating_sub(matched_len);
+                    emit_len = floor_char_boundary(&self.pending, emit_len);
+                    if emit_len > 0 {
+                        chunks.push(StreamChunk::Reasoning(self.pending[..emit_len].to_string()));
                     }
                 }
-                let mut emit_len = self.pending.len().saturating_sub(matched_len);
-                emit_len = floor_char_boundary(&self.pending, emit_len);
-                if emit_len > 0 {
-                    chunks.push(StreamChunk::Reasoning(self.pending[..emit_len].to_string()));
-                }
-            } else {
-                // If in visible mode, check if pending is an ambiguous open tag prefix
-                let lower = self.pending.to_ascii_lowercase();
-                let is_open_prefix = OPEN_TAGS.iter().any(|m| m.starts_with(&lower));
-                if !is_open_prefix {
-                    chunks.push(StreamChunk::VisibleText(std::mem::take(&mut self.pending)));
+                StreamState::Visible => {
+                    // If in visible mode, drop an ambiguous open/internal tag prefix fail-closed.
+                    let lower = self.pending.to_ascii_lowercase();
+                    let is_open_prefix = OPEN_TAGS.iter().any(|m| m.starts_with(&lower))
+                        || INTERNAL_BLOCK_TAGS.iter().any(|(open, close)| {
+                            open.starts_with(&lower) || close.starts_with(&lower)
+                        });
+                    if !is_open_prefix {
+                        chunks.push(StreamChunk::VisibleText(std::mem::take(&mut self.pending)));
+                    }
                 }
             }
             self.pending.clear();
@@ -306,6 +377,40 @@ fn earliest_marker(input: &str, markers: &[&str]) -> Option<(usize, usize)> {
         .min_by_key(|(position, _)| *position)
 }
 
+fn earliest_state_marker(input: &str, in_thought: bool) -> Option<(usize, usize, MatchedAction)> {
+    let lower = input.to_ascii_lowercase();
+    let mut best: Option<(usize, usize, MatchedAction)> = None;
+    let mut consider = |marker: &str, action: MatchedAction| {
+        if let Some(pos) = lower.find(marker) {
+            let len = marker.len();
+            let replace = match best {
+                None => true,
+                Some((best_pos, best_len, _)) => {
+                    pos < best_pos || (pos == best_pos && len > best_len)
+                }
+            };
+            if replace {
+                best = Some((pos, len, action));
+            }
+        }
+    };
+
+    if in_thought {
+        for &m in CLOSE_TAGS {
+            consider(m, MatchedAction::ExitThought);
+        }
+    } else {
+        for &m in OPEN_TAGS {
+            consider(m, MatchedAction::EnterThought);
+        }
+    }
+    for &(open, close) in INTERNAL_BLOCK_TAGS {
+        consider(open, MatchedAction::EnterSuppressed(close));
+        consider(close, MatchedAction::StripStrayClose);
+    }
+    best
+}
+
 fn marker_prefix_suffix_len(input: &str, markers: &[&str]) -> usize {
     let input = input.to_ascii_lowercase();
     let input = input.as_bytes();
@@ -320,6 +425,26 @@ fn marker_prefix_suffix_len(input: &str, markers: &[&str]) -> usize {
         })
         .max()
         .unwrap_or(0)
+}
+
+fn state_marker_prefix_suffix_len(input: &str, in_thought: bool) -> usize {
+    let primary = if in_thought { CLOSE_TAGS } else { OPEN_TAGS };
+    let mut best = marker_prefix_suffix_len(input, primary);
+    let lower = input.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for &(open, close) in INTERNAL_BLOCK_TAGS {
+        for marker in [open.as_bytes(), close.as_bytes()] {
+            let max_len = bytes.len().min(marker.len().saturating_sub(1));
+            if let Some(len) = (1..=max_len)
+                .rev()
+                .find(|&len| bytes.ends_with(&marker[..len]))
+                && len > best
+            {
+                best = len;
+            }
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -477,6 +602,153 @@ mod tests {
 
         assert_eq!(visible, "Chào  bạn nhé!");
         assert_eq!(reasoning, "đang tính toán");
+    }
+
+    fn collect_visible_and_reasoning(chunks: &[StreamChunk]) -> (String, String) {
+        let mut visible = String::new();
+        let mut reasoning = String::new();
+        for c in chunks {
+            match c {
+                StreamChunk::VisibleText(s) => visible.push_str(s),
+                StreamChunk::Reasoning(s) => reasoning.push_str(s),
+                StreamChunk::Heartbeat => {}
+            }
+        }
+        (visible, reasoning)
+    }
+
+    #[test]
+    fn k162_tuoc_sach_ba_cap_the_noi_bo_nguyen_khoi_khong_day_sang_reasoning() {
+        for (open, close) in [
+            ("<recalled_memory>", "</recalled_memory>"),
+            ("<user_profile>", "</user_profile>"),
+            ("<tool_result>", "</tool_result>"),
+        ] {
+            let raw = format!(
+                "Chào bạn! {open}Ký ức bí mật tiếng Việt ư ơ â ă{close} Mình giúp được gì?"
+            );
+            let mut splitter = ReasoningStreamSplitter::new();
+            let mut emitted = splitter.process_token(&raw);
+            emitted.extend(splitter.flush());
+
+            let (visible, reasoning) = collect_visible_and_reasoning(&emitted);
+            assert_eq!(visible, "Chào bạn!  Mình giúp được gì?", "open={open}");
+            assert!(
+                reasoning.is_empty(),
+                "Nội dung thẻ nội bộ tuyệt đối không được chuyển sang Reasoning: {reasoning:?}"
+            );
+            assert!(!visible.contains("Ký ức bí mật"));
+            assert!(!visible.contains(open));
+            assert!(!visible.contains(close));
+
+            // Kiểm tra tương đương qua VisibleOutputFilter
+            let mut filter = VisibleOutputFilter::default();
+            let mut v = filter.push(&raw);
+            v.push_str(&filter.finish());
+            assert_eq!(v, "Chào bạn!  Mình giúp được gì?", "filter open={open}");
+        }
+    }
+
+    #[test]
+    fn k162_tuoc_the_noi_bo_khong_phan_biet_hoa_thuong() {
+        let cases = [
+            "Đầu <RECALLED_MEMORY>bí mật</ReCaLlEd_MeMoRy> Cuối",
+            "Đầu <User_Profile>Tên: Minh</USER_PROFILE> Cuối",
+            "Đầu <tOoL_rEsUlT>token=xyz</TOOL_RESULT> Cuối",
+        ];
+        for raw in cases {
+            let mut splitter = ReasoningStreamSplitter::new();
+            let mut emitted = splitter.process_token(raw);
+            emitted.extend(splitter.flush());
+            let (visible, reasoning) = collect_visible_and_reasoning(&emitted);
+            assert_eq!(visible, "Đầu  Cuối", "raw={raw}");
+            assert!(reasoning.is_empty(), "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn k162_tuoc_the_noi_bo_chia_chunk_tung_byte_utf8_tieng_viet() {
+        let input = "Xin chào <recalled_memory>Ghi nhớ tiếng Việt: ư ơ â ă đ</recalled_memory> \
+                     tiếp <USER_PROFILE>Hồ sơ cá nhân</user_profile> \
+                     và <tool_result>Kết quả công cụ</tool_result> xong!";
+        let mut splitter = ReasoningStreamSplitter::new();
+        let mut emitted = Vec::new();
+        for &b in input.as_bytes() {
+            emitted.extend(splitter.process_bytes(&[b]));
+        }
+        emitted.extend(splitter.flush());
+
+        let (visible, reasoning) = collect_visible_and_reasoning(&emitted);
+        assert_eq!(visible, "Xin chào  tiếp  và  xong!");
+        assert!(reasoning.is_empty());
+    }
+
+    #[test]
+    fn k162_the_noi_bo_mo_khong_dong_o_eof_fail_closed() {
+        for (open, _) in [
+            ("<recalled_memory>", "</recalled_memory>"),
+            ("<user_profile>", "</user_profile>"),
+            ("<tool_result>", "</tool_result>"),
+        ] {
+            let raw = format!("Phần an toàn{open}Nội dung nội bộ chưa đóng đến hết luồng");
+            let mut splitter = ReasoningStreamSplitter::new();
+            let mut emitted = Vec::new();
+            for &b in raw.as_bytes() {
+                emitted.extend(splitter.process_bytes(&[b]));
+            }
+            emitted.extend(splitter.flush());
+
+            let (visible, reasoning) = collect_visible_and_reasoning(&emitted);
+            assert_eq!(visible, "Phần an toàn", "open={open}");
+            assert!(reasoning.is_empty(), "open={open}");
+        }
+
+        // Tiền tố thẻ nội bộ cụt ngay trước EOF cũng bị bỏ fail-closed
+        let mut splitter = ReasoningStreamSplitter::new();
+        let mut emitted = splitter.process_token("Phần an toàn<recalled_mem");
+        emitted.extend(splitter.flush());
+        let (visible, reasoning) = collect_visible_and_reasoning(&emitted);
+        assert_eq!(visible, "Phần an toàn");
+        assert!(reasoning.is_empty());
+    }
+
+    #[test]
+    fn k162_the_noi_bo_trong_think_bi_tuoc_ca_khoi_reasoning_va_the_dong_lac_bi_bo() {
+        let raw = "<think>suy luận <recalled_memory>ký ức bí mật</recalled_memory> tiếp</think>\
+                   Trả lời</user_profile> bình thường</tool_result>.";
+        let mut splitter = ReasoningStreamSplitter::new();
+        let mut emitted = Vec::new();
+        for &b in raw.as_bytes() {
+            emitted.extend(splitter.process_bytes(&[b]));
+        }
+        emitted.extend(splitter.flush());
+
+        let (visible, reasoning) = collect_visible_and_reasoning(&emitted);
+        assert_eq!(visible, "Trả lời bình thường.");
+        assert_eq!(reasoning, "suy luận  tiếp");
+        assert!(!reasoning.contains("ký ức bí mật"));
+    }
+
+    #[test]
+    fn k162_van_ban_thuong_chua_dau_nho_hon_khong_bi_cat_nham() {
+        let text = "Nếu x < 5 và a < b thì 2 < 3, thẻ lạ <khong_phai_the> vẫn giữ nguyên.";
+        // Chạy cả nguyên khối lẫn từng byte UTF-8
+        let mut whole = ReasoningStreamSplitter::new();
+        let mut e1 = whole.process_token(text);
+        e1.extend(whole.flush());
+        let (v1, r1) = collect_visible_and_reasoning(&e1);
+        assert_eq!(v1, text);
+        assert!(r1.is_empty());
+
+        let mut by_byte = ReasoningStreamSplitter::new();
+        let mut e2 = Vec::new();
+        for &b in text.as_bytes() {
+            e2.extend(by_byte.process_bytes(&[b]));
+        }
+        e2.extend(by_byte.flush());
+        let (v2, r2) = collect_visible_and_reasoning(&e2);
+        assert_eq!(v2, text);
+        assert!(r2.is_empty());
     }
 
     #[test]

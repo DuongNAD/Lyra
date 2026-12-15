@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AvatarWorkerInbound, AvatarWorkerOutbound } from '../avatarWorker';
+import { simplex2D as sharedSimplex2D } from '../../utils/openSimplexNoise';
+import { DANGLE_EXPRESSION_WEIGHTS } from '../../utils/avatarDangle';
 
 interface MockExpressionManager {
   values: Record<string, number>;
@@ -322,6 +324,12 @@ describe('avatarWorker.ts', () => {
     expect(Number.isFinite(n1)).toBe(true);
     expect(Number.isFinite(n2)).toBe(true);
     expect(workerMod.simplex2D(0.15, 0.25)).toBe(n1);
+    // Worker giữ bản chép của utils/openSimplexNoise.ts: hai bản phải cho cùng kết quả.
+    for (let i = 0; i < 200; i++) {
+      const x = i * 0.173 - 7.1;
+      const y = i * 0.311 + 2.3;
+      expect(workerMod.simplex2D(x, y)).toBe(sharedSimplex2D(x, y));
+    }
 
     const viewBeforeInit = workerMod.getViewSize();
     expect(viewBeforeInit.height).toBe(0);
@@ -489,13 +497,38 @@ describe('avatarWorker.ts', () => {
     });
 
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 120 });
-    expect(latestVrm?.expressionManager.values.surprised).toBe(0.85);
+    expect(latestVrm?.expressionManager.values.surprised).toBe(DANGLE_EXPRESSION_WEIGHTS.surprised);
+    expect(latestVrm?.expressionManager.values.oh).toBe(DANGLE_EXPRESSION_WEIGHTS.oh);
+    expect(latestVrm?.expressionManager.values.aa).toBe(DANGLE_EXPRESSION_WEIGHTS.aa);
+    // K212 parity: SET_DANGLE không ghi đè kênh blink (tránh xung đột với naturalBlink).
+    expect(latestVrm?.expressionManager.values.blink).toBeUndefined();
     mockAnimApi.getState.mockReturnValue('dangle');
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: false });
     expect(latestVrm?.expressionManager.values.surprised).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
 
+    mockAnimApi.setThinking.mockClear();
     await dispatchWorkerMessage({ type: 'SET_THINKING', active: true });
+    // K241: < 2.0 s chưa kích ngay clip thinking (đang ở tầng 1 ack)
+    expect(mockAnimApi.setThinking).not.toHaveBeenCalledWith(true);
+    // Đẩy qua 2,0 s (renderLoop kẹp delta <= 0,1 s -> 22 khung = 2,2 s) để kích hoạt clip tư thế nghĩ
+    mockDeltaQueue = [0.1];
+    for (let step = 0; step < 22; step++) {
+      const cb = rafQueue.shift();
+      if (!cb) break;
+      nowMs += 100;
+      cb(nowMs);
+    }
     expect(mockAnimApi.setThinking).toHaveBeenCalledWith(true);
+    await dispatchWorkerMessage({ type: 'SET_THINKING', active: false });
+    expect(mockAnimApi.setThinking).toHaveBeenCalledWith(false);
+    await dispatchWorkerMessage({ type: 'SET_LISTENING', active: true });
+    await dispatchWorkerMessage({ type: 'NOTIFY_USER_SPEECH_PAUSE', pauseDurationMs: 200 });
+    await dispatchWorkerMessage({ type: 'SET_LISTENING', active: false });
+    await dispatchWorkerMessage({ type: 'SET_SPEAKING', active: true });
+    await dispatchWorkerMessage({ type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY', pauseDurationMs: 220 });
+    await dispatchWorkerMessage({ type: 'NOTIFY_TURN_YIELD' });
+    await dispatchWorkerMessage({ type: 'SET_SPEAKING', active: false });
     await dispatchWorkerMessage({ type: 'PLAY_GESTURE', name: 'wave' });
     expect(mockAnimApi.playGesture).toHaveBeenCalledWith('wave');
     await dispatchWorkerMessage({ type: 'SET_INSPECTING', active: true });
@@ -817,19 +850,34 @@ describe('avatarWorker.ts', () => {
       cb(nowMs);
     };
 
-    // 1. RMS thuần (không có viseme): giữ nguyên giá trị đã scale từ bridge, không nhân BAND_SENSITIVITY lần hai
+    // 1. RMS thuần (không có viseme): không nhân BAND_SENSITIVITY lần hai và kẹp tổng ≤ 1.0 (KA13)
+    await dispatchWorkerMessage({
+      type: 'AUDIO_RMS',
+      bands: new Float32Array([0.3, 0.2, 0.15, 0.1, 0.05]),
+    });
+    runStep();
+    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.3, 5);
+    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.2, 5);
+    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.15, 5);
+    expect(latestVrm?.expressionManager.values.ih).toBeCloseTo(0.1, 5);
+    expect(latestVrm?.expressionManager.values.ou).toBeCloseTo(0.05, 5);
+
+    // RMS tổng cao (> 1.05) phải bị kẹp về tổng đúng 1.05 (giữ nguyên kênh chủ đạo aa=0.6 <= 0.88)
     await dispatchWorkerMessage({
       type: 'AUDIO_RMS',
       bands: new Float32Array([0.6, 0.4, 0.3, 0.2, 0.1]),
     });
     runStep();
+    const rmsCapSum =
+      (latestVrm?.expressionManager.values.aa ?? 0) +
+      (latestVrm?.expressionManager.values.oh ?? 0) +
+      (latestVrm?.expressionManager.values.ee ?? 0) +
+      (latestVrm?.expressionManager.values.ih ?? 0) +
+      (latestVrm?.expressionManager.values.ou ?? 0);
+    expect(rmsCapSum).toBeCloseTo(1.05, 5);
     expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.6, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.4, 5);
-    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.3, 5);
-    expect(latestVrm?.expressionManager.values.ih).toBeCloseTo(0.2, 5);
-    expect(latestVrm?.expressionManager.values.ou).toBeCloseTo(0.1, 5);
 
-    // 2. VC-8 + RMS: khớp công thức use3DModel.ts (khớp: *1.35 + 0.25, khác: *0.55, nil: *0.12)
+    // 2. VC-8 + KA13 + RMS: khớp công thức applyPhonemeVisemeToBands (cổng năng lượng + bảo toàn kênh chủ đạo + kẹp tổng ≤ 1.05)
     const timeOrigin = performance.timeOrigin || 0;
     const baseAudioSec = (timeOrigin + nowMs) / 1000;
     await dispatchWorkerMessage({ type: 'SYNC_CLOCK', clockOffset: 0 });
@@ -851,20 +899,30 @@ describe('avatarWorker.ts', () => {
       bands: new Float32Array([0.4, 0.4, 0.4, 0.4, 0.4]),
     });
 
-    // t = +50 ms -> cue 'aa'
+    // t = +50 ms -> +60 ms anticipation = 110 ms < 200 ms -> vẫn là cue 'aa'
+    // raw: aa = 0.4*1.35 + 0.25 = 0.79 (<= 0.88 giữ nguyên), 4 kênh khác nén vào 1.05 - 0.79 = 0.26 (0.065 mỗi kênh)
     runStep(0.016, 50);
-    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.4 * 1.35 + 0.25, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.4 * 0.55, 5);
-    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.4 * 0.55, 5);
+    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.79, 5);
+    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.065, 5);
+    expect(latestVrm?.expressionManager.values.ee).toBeCloseTo(0.065, 5);
 
-    // t = +250 ms -> cue 'nil', ngay cả khi RMS cao 0.8 miệng vẫn bị ép * 0.12 = 0.096
+    // t = +150 ms (trước mốc 200 ms đúng 50 ms — trong cửa sổ đón trước 60 ms của K222 lỗi 2)
+    // -> worker đã đón trước cue 'nil' và ép cứng 0.0 (K222 lỗi 1) dù RMS cao 0.8
     await dispatchWorkerMessage({
       type: 'AUDIO_RMS',
       bands: new Float32Array([0.8, 0.8, 0.8, 0.8, 0.8]),
     });
-    runStep(0.016, 200);
-    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.8 * 0.12, 5);
-    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.8 * 0.12, 5);
+    runStep(0.016, 100);
+    expect(latestVrm?.expressionManager.values.aa).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
+    expect(latestVrm?.expressionManager.values.ee).toBe(0);
+    expect(latestVrm?.expressionManager.values.ih).toBe(0);
+    expect(latestVrm?.expressionManager.values.ou).toBe(0);
+
+    // t = +250 ms -> vẫn giữ cue 'nil' ép cứng 0.0
+    runStep(0.016, 100);
+    expect(latestVrm?.expressionManager.values.aa).toBe(0);
+    expect(latestVrm?.expressionManager.values.oh).toBe(0);
 
     // 3. Không có RMS nhưng có phonemeViseme -> fallback cố định 0.85
     await dispatchWorkerMessage({ type: 'STOP_AUDIO_LIP_SYNC' });
@@ -1438,7 +1496,8 @@ describe('avatarWorker.ts', () => {
       renderProfile: PI_AVATAR_RENDER_PROFILE,
     });
 
-    expect(lastWebGLRendererParams?.antialias).toBe(false);
+    // KA25: hồ sơ pi bật MSAA mặc định theo số đo Pi 14/12
+    expect(lastWebGLRendererParams?.antialias).toBe(true);
     expect(mockRendererSetPixelRatio).toHaveBeenCalledWith(0.75);
 
     // Kích hoạt trạng thái đang nói (lip-sync + AUDIO_RMS) → isAvatarIdle = false
@@ -1515,6 +1574,54 @@ describe('avatarWorker.ts', () => {
     expect(desktopBoundsMsgs.length).toBeGreaterThanOrEqual(1);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
+  });
+
+  it('KA25: trên nhịp 60 Hz ±0,5 ms ở trạng thái idle, hồ sơ pi đạt ~30 FPS mặc định và ~50 FPS khi ?maxfps=50', async () => {
+    const { resolveCupRenderProfile } = await import('../../cup/cupRenderProfile');
+
+    for (const targetFps of [30, 50] as const) {
+      rafQueue = [];
+      nowMs = 1000;
+      mockRendererRender.mockClear();
+      const profile = resolveCupRenderProfile({
+        search: `?profile=pi&maxfps=${targetFps}`,
+        metaContent: '',
+      });
+      await dispatchWorkerMessage({
+        type: 'INIT',
+        canvas: {} as OffscreenCanvas,
+        width: 1080,
+        height: 2400,
+        dpr: 0.75,
+        modelPath: '/models/lyra.vrm',
+        renderProfile: profile,
+      });
+
+      // Giữ trạng thái idle (không lip-sync, không di chuyển) giống cup.html?profile=pi&mock=1
+      mockAnimApi.getState.mockReturnValue('idle');
+      mockAnimApi.getMotionWeight.mockReturnValue(0);
+      mockAnimApi.getThinkingWeight.mockReturnValue(0);
+      mockDeltaQueue = [1 / 60];
+
+      // Mô phỏng 4 giây ở 60 Hz ± 0,5 ms bằng LCG xác định
+      let lcg = 20261214;
+      const rendersBefore = mockRendererRender.mock.calls.length;
+      const startMs = nowMs;
+      const totalTicks = 240;
+      for (let i = 1; i <= totalTicks; i++) {
+        lcg = (Math.imul(lcg, 1664525) + 1013904223) >>> 0;
+        const jitter = ((lcg / 0xffffffff) * 2 - 1) * 0.5;
+        nowMs = startMs + i * (1000 / 60) + jitter;
+        mockDeltaQueue = [1 / 60];
+        const cb = rafQueue.shift();
+        cb?.(nowMs);
+      }
+      const rendered = mockRendererRender.mock.calls.length - rendersBefore;
+      const actualFps = rendered / ((nowMs - startMs) / 1000);
+      expect(Math.abs(actualFps - targetFps)).toBeLessThanOrEqual(1);
+
+      await dispatchWorkerMessage({ type: 'DISPOSE' });
+    }
   });
 
   it('keeps contact shadow horizontal in scene and attenuates size/opacity on jump', async () => {

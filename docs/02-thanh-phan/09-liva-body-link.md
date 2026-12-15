@@ -45,8 +45,8 @@ Byte 8..12   : payload_len (u32 LE, <= frame_type.max_payload_bytes() <= MAX_PAY
 Byte 12..    : payload (payload_len byte)
 ```
 
-- Các hằng số dây dẫn chính (`crates/liva-body-link/src/frame.rs:7-22`): `PROTOCOL_VERSION_MAJOR = 1`, `PROTOCOL_VERSION_MINOR = 0`, `DEFAULT_PORT = 9443`, `DEFAULT_LOCAL_BRIDGE_PORT = 9444`, `DEFAULT_HEARTBEAT_INTERVAL_MS = 10_000`, `DEFAULT_PAIR_TTL_SECS = 120`, `MAX_PAIR_ATTEMPTS = 1`, `MAX_PAYLOAD_BYTES = 262_144` (256 KiB), `MAX_MIC_IN_PAYLOAD_BYTES = 65_536`, `MAX_SPEAKER_OUT_PAYLOAD_BYTES = 131_072`, `ALPN_PROTOCOL = b"liva-body-link/1"`.
-- Mã `0x05` cố ý không nằm trong `FrameType` (`crates/liva-body-link/src/frame.rs:25-27`) để giữ chỗ tương ứng `OP_WAKE_PROBE` của lõi và bị từ chối bằng `CodecError::UnknownOpcode(0x05)`.
+- Các hằng số dây dẫn chính (`crates/liva-body-link/src/frame.rs#PROTOCOL_VERSION_MAJOR`, `crates/liva-body-link/src/frame.rs#ALPN_PROTOCOL`): `PROTOCOL_VERSION_MAJOR = 1`, `PROTOCOL_VERSION_MINOR = 0`, `DEFAULT_PORT = 9443`, `DEFAULT_LOCAL_BRIDGE_PORT = 9444`, `DEFAULT_HEARTBEAT_INTERVAL_MS = 10_000`, `DEFAULT_PAIR_TTL_SECS = 120`, `MAX_PAIR_ATTEMPTS = 1`, `MAX_PAYLOAD_BYTES = 262_144` (256 KiB), `MAX_MIC_IN_PAYLOAD_BYTES = 65_536`, `MAX_SPEAKER_OUT_PAYLOAD_BYTES = 131_072`, `ALPN_PROTOCOL = b"liva-body-link/1"`.
+- Mã `0x05` cố ý không nằm trong `FrameType` (`crates/liva-body-link/src/frame.rs#FrameType::ALL`) để giữ chỗ tương ứng `OP_WAKE_PROBE` của lõi và bị từ chối bằng `CodecError::UnknownOpcode(0x05)`.
 
 | Nhóm | Mã (`FrameType`) | Tên (`as_str`) | Kiểu payload (`message.rs`) | Trần payload (`max_payload_bytes`) |
 |---|---|---|---|---|
@@ -97,13 +97,13 @@ Hàm đóng/mở cấp cao: `crates/liva-body-link/src/message.rs#encode_envelop
 - `crates/liva-body-link/src/platform.rs#FirewallGuard`: mở/đóng luật tường lửa cổng Body Link;
 - `crates/liva-body-link/src/platform.rs#SleepInhibitor`: giữ máy không ngủ khi đang phục vụ cốc.
 
-Bản cài đặt sẵn trong crate chỉ là `UnsupportedPlatform` (`crates/liva-body-link/src/platform.rs:30`) trả `PlatformError::Unsupported` (**[MỘT PHẦN]**: triển khai cụ thể nằm ở lớp ứng dụng như `liva-native-core/src/cup/store.rs` hoặc `liva-cup-bridge/src/store.rs`).
+Bản cài đặt sẵn trong crate chỉ là `UnsupportedPlatform` (`crates/liva-body-link/src/platform.rs#UnsupportedPlatform::unsupported`) trả `PlatformError::Unsupported` (**[MỘT PHẦN]**: triển khai cụ thể nằm ở lớp ứng dụng như `liva-native-core/src/cup/store.rs` hoặc `liva-cup-bridge/src/store.rs`).
 
 ## 5. Bộ giả lập `liva-body-sim` (`liva-sim`)
 
-`crates/liva-body-sim` cung cấp binary `liva-sim` (`crates/liva-body-sim/src/main.rs:15-52`) cùng thư viện `SimServer` (`crates/liva-body-sim/src/server.rs#SimServer::bind_plaintext_loopback`, `crates/liva-body-sim/src/server.rs#SimServer::bind_tls`) và `SimClient` (`crates/liva-body-sim/src/client.rs#SimClient::connect_tls_pinned`) để chạy thử luồng ghép đôi, phát WAV mẫu + viseme, `FLUSH`, `PRESENCE` và gọi MCP trên máy phát triển.
+`crates/liva-body-sim` cung cấp binary `liva-sim` (`crates/liva-body-sim/src/main.rs#Cli`) cùng thư viện `SimServer` (`crates/liva-body-sim/src/server.rs#SimServer::bind_plaintext_loopback`, `crates/liva-body-sim/src/server.rs#SimServer::bind_tls`) và `SimClient` (`crates/liva-body-sim/src/client.rs#SimClient::connect_tls_pinned`) để chạy thử luồng ghép đôi, phát WAV mẫu + viseme, `FLUSH`, `PRESENCE` và gọi MCP trên máy phát triển.
 
-| Cờ dòng lệnh `liva-sim` | Mặc định | Tác dụng (`crates/liva-body-sim/src/main.rs:21-51`) |
+| Cờ dòng lệnh `liva-sim` | Mặc định | Tác dụng (`crates/liva-body-sim/src/main.rs#Cli`) |
 |---|---|---|
 | `--bind <ADDR>` | `127.0.0.1:9443` | Địa chỉ lắng nghe |
 | `--tls` | `false` | Bật TLS 1.3 mTLS + SPAKE2 (không dùng chung với `--insecure-loopback-dev`) |

@@ -1,7 +1,7 @@
 ---
 title: "Hướng dẫn môi trường phát triển và debug"
-updated: 2026-12-13
-commit: 6bdc937b
+updated: 2026-12-15
+commit: 7c888819
 status: living
 covers:
   - liva-native-core/src/logging.rs
@@ -23,9 +23,9 @@ Tài liệu này dành cho người dựng môi trường phát triển LIVA: c�
 
 | Công cụ | Yêu cầu | Nguồn trong repo |
 |---|---|---|
-| Rust | Kênh `stable`, tối thiểu 1.91. Workspace không khai báo `rust-version`; mã dùng let-chains của edition 2024 (ổn định từ 1.88, ví dụ `liva-native-core/src/paths.rs#data_dir`) và crate `sonora` 0.3 yêu cầu `rustc >= 1.91`. Cần thêm `rustfmt` và `clippy` | `liva-native-core/Cargo.toml:6`, `.github/workflows/test.yml:31-34` |
-| Node.js | Từ 20 trở lên theo trường `engines.node` của `package.json` gốc; CI dùng 22 | `.github/workflows/test.yml:25-29` |
-| LLVM/Clang | Cần `libclang` để sinh binding khi biên dịch llama.cpp; đặt `LIBCLANG_PATH` trỏ vào thư mục `bin` của LLVM. CI cài bằng `choco install llvm` | `.github/workflows/test.yml:178`, `.github/workflows/test.yml:198-199` |
+| Rust | Ghim bản **`1.100.1`** qua `rust-toolchain.toml` (K102 `#276`; tối thiểu 1.91 cho edition 2024 let-chains như `liva-native-core/src/paths.rs#data_dir` và crate `sonora` 0.3). `rustup` tự tải đúng bản kèm `rustfmt` và `clippy` | `rust-toolchain.toml`, `liva-native-core/Cargo.toml:6`, `.github/workflows/test.yml:92-96` |
+| Node.js | Từ 20 trở lên theo trường `engines.node` của `package.json` gốc; CI dùng 22 | `.github/workflows/test.yml:25-28` |
+| LLVM/Clang | Cần `libclang` để sinh binding khi biên dịch llama.cpp; đặt `LIBCLANG_PATH` trỏ vào thư mục `bin` của LLVM. CI cài bằng `choco install llvm` | `.github/workflows/test.yml:327`, `.github/workflows/test.yml:348-349` |
 | CMake | Llama.cpp được biên dịch từ mã C++ qua crate `cmake` | (khai báo trong `Cargo.lock`, gói `cmake`) |
 | Bộ biên dịch C++ | Trên Windows: MSVC (Visual Studio Build Tools, workload "Desktop development with C++") cho target `x86_64-pc-windows-msvc` | — |
 | `espeak-ng` | Trên `PATH` hoặc trỏ bằng `LIVA_ESPEAK_PATH`; TTS Piper/VieNeu dùng nó để chuyển chữ thành âm vị | `liva-native-core/src/tts/espeak.rs#resolve_espeak` |
@@ -54,7 +54,7 @@ npm run build:ui
 
 `npm run setup` (script `setup` trong `package.json` gốc) gộp bước 1 và 4.
 
-**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:191`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của các mục đó được khoảng 5,2 GiB (đếm từ manifest ngày 28/11/2026, không phải đo thời gian tải). Tuỳ chọn hay dùng:
+**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:191`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của 13 mục `minimal` đó được 5,56 GB (~5,18 GiB, đếm từ `data/models-manifest.json`, khớp [mô hình AI](./02-mo-hinh-ai-va-tai-nguyen.md)). Tuỳ chọn hay dùng:
 
 | Lệnh | Tác dụng |
 |---|---|
@@ -97,14 +97,14 @@ Phải ghi `--bin` vì gói `liva-native-core` có chín binary (`liva-native-co
 | `cargo run -p liva-native-core --bin liva-native-core -- --preflight` | Môi trường chạy: profile build, CUDA/GPU, `espeak-ng`, `ffmpeg`, `vec0` của sqlite-vec, khoá mã hoá có phải khoá mặc định hay không (`liva-native-core/src/preflight.rs#chay`) | Luôn 0 — chỉ báo cáo |
 | `cargo run -p liva-tools -- doctor` | RAM trống (ngưỡng mặc định `--min-ram-gb 4.0`), mở một DB **trong bộ nhớ**, mã hoá thử bằng một khoá thử, tìm file GGUF router (`crates/liva-tools/src/main.rs#run_doctor`, `crates/liva-tools/src/main.rs#DoctorArgs`). Không đụng DB hay khoá thật của người dùng | Khác 0 chỉ khi RAM trống dưới ngưỡng |
 
-**[OK]** `--preflight` có trong mọi bản build của lõi và được xử lý ngay đầu `main`, trước khi dựng runtime Tokio hay mở DB (`liva-native-core/src/main.rs:35-40`).
+**[OK]** `--preflight` có trong mọi bản build của lõi và được xử lý ngay đầu `main`, trước khi dựng runtime Tokio hay mở DB (`liva-native-core/src/main.rs#main`).
 
 ## 5. Quy tắc biên dịch
 
 Quy tắc dự án trong `AGENTS.md` (mục "RAM Guardrails"):
 
 1. Chạy `cargo check` / `cargo build` / `cargo test` tuần tự, không chạy song song nhiều lệnh ở nhiều terminal.
-2. Luôn thêm `-j 2`, và `-- --test-threads 2` khi chạy test. CI cũng dùng đúng các cờ này (`.github/workflows/test.yml:157`, `.github/workflows/test.yml:227`).
+2. Luôn thêm `-j 2`, và `-- --test-threads 2` khi chạy test. CI cũng dùng đúng các cờ này (`.github/workflows/test.yml:269`, `.github/workflows/test.yml:376-389`).
 
 ```powershell
 cargo check --workspace -j 2
@@ -112,6 +112,8 @@ cargo test -p liva-native-core -j 2 -- --test-threads 2
 ```
 
 Lần build đầu rất lâu vì llama.cpp được biên dịch từ mã nguồn C++.
+
+Để đóng gói lặp lại bộ cài Windows CUDA (`--features cuda`, quy trình Lối C từ K227 / PR `#374`), dùng trình điều phối một bước `npm run release:windows:cuda` (`scripts/build-windows-cuda-release.mjs#validatePreflight`, kiểm thử đơn vị trong `npm run test:installer`; chi tiết tham số và SOP 5 bước xem tại [04-kiem-thu-va-ci.md](./04-kiem-thu-va-ci.md#4-workflow-releaseyml)).
 
 ## 6. Log và debug
 
@@ -132,14 +134,14 @@ cargo run -p liva-native-core --bin liva-native-core 2> core.log
 
 Ở bản debug (`tauri dev`), mở DevTools của WebView bằng chuột phải → Inspect. Tab Console hiện log của `liva-ui/src/utils/logger.ts#logger`, mỗi dòng có tiền tố `[LIVA][<MỨC>]`:
 
-- Từng chunk của sự kiện `ipc-stream:<reqId>` được ghi ở mức debug (`liva-ui/src/composables/useGateway.ts:481`), nên chỉ thấy khi bật mức Verbose trong Console.
-- `TauriAdapter` chỉ ghi log khi một lệnh lỗi hoặc không khả dụng (`liva-ui/src/platform/TauriAdapter.ts:17`).
+- Từng chunk của sự kiện `ipc-stream:<reqId>` được ghi ở mức debug (`liva-ui/src/composables/useGateway.ts#handleTauriStream`), nên chỉ thấy khi bật mức Verbose trong Console.
+- `TauriAdapter` chỉ ghi log khi một lệnh lỗi hoặc không khả dụng (`liva-ui/src/platform/TauriAdapter.ts#TauriAdapter`).
 - Không có log cho dữ liệu viseme của avatar.
 
 ## 7. Hạn chế đã biết
 
-- **[THIẾU]** `npm run test:e2e` gọi `scripts/e2e-test-suite.mjs`, script này vẫn quay số tới gateway WebSocket đã bị xoá ở `f041c08` (`scripts/e2e-test-suite.mjs:94`). Kiểm thử đầu-cuối còn sống là `npm run e2e:gateway`, chạy `scripts/e2e-gateway-ci.mjs` qua stdin.
-- **[THIẾU]** Phần lớn tệp trong `liva-native-core/src/bin/` không được build: gói đặt `autobins = false` và chỉ khai báo chín `[[bin]]` (`liva-native-core/Cargo.toml:8`, `liva-native-core/Cargo.toml:149-183`). `npm run wake:benchmark` (`package.json:50`) chạy được vì `wakeword_benchmark` nằm trong số đó.
+- **[ĐÃ CHẶN FAIL-CLOSED — K248]** `npm run test:e2e` gọi `scripts/e2e-test-suite.mjs` (`scripts/e2e-test-suite.mjs#buildDeprecatedSuiteMessage`, trước đây quay số tới gateway WebSocket đã bị xoá ở `f041c08`), nay thoát ngay mã `2` (`< 100 ms`, không spawn binary, không quay số WebSocket) và chỉ rõ sang `npm run e2e:gateway` (`scripts/e2e-gateway-ci.mjs` qua stdin); hành vi này cùng bộ kiểm tra tài liệu `scripts/docs-check.mjs` được khoá bằng `scripts/docs-check.test.mjs` (chạy trong `npm run docs:check` và job CI `Docs Gates`).
+- **[THIẾU]** Phần lớn tệp trong `liva-native-core/src/bin/` không được build: gói đặt `autobins = false` và chỉ khai báo mười `[[bin]]` (`liva-native-core/Cargo.toml:8`, `liva-native-core/Cargo.toml:150-188`). `npm run wake:benchmark` (`package.json:51`) chạy được vì `wakeword_benchmark` nằm trong số đó.
 - **[MỘT PHẦN]** `npm run dev` và `scripts/start_all.ps1` chỉ chạy được trên Windows (PowerShell, `npm.cmd`, `Get-NetTCPConnection`). Trên hệ điều hành khác phải chạy liva-ui và `tauri dev` bằng tay như mục 3.2.
 
 ## Liên quan

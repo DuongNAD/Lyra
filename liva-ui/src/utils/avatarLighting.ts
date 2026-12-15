@@ -36,6 +36,23 @@ export const PBR_FILL_INTENSITY = 0.7;
 export const PBR_FILL_COLOR = 0xf4f7ff;
 export const PBR_RIM_INTENSITY = 0.7;
 
+/**
+ * Đèn viền lạnh mức vừa (1,5–2,0) cho trang Cốc PC khung bán thân (KA12 / KA4):
+ * quét sau-ngang hai bên để tách tóc và vai khỏi nền đen tuyệt đối `#000000` mà vẫn giữ chi tiết vải trắng.
+ * Tách riêng khỏi `lights.pbr` (`avatarPbrRim`) để giữ nguyên bộ đèn `#327` trên desktop & hồ sơ Pi.
+ */
+export const CUP_COOL_RIM_RIGHT_COLOR = 0x9ed4ff;
+export const CUP_COOL_RIM_RIGHT_INTENSITY = 1.8;
+export const CUP_COOL_RIM_RIGHT_POSITION: Readonly<[number, number, number]> = [1.85, 1.65, -1.25];
+export const CUP_COOL_RIM_LEFT_COLOR = 0xbbe0ff;
+export const CUP_COOL_RIM_LEFT_INTENSITY = 1.5;
+export const CUP_COOL_RIM_LEFT_POSITION: Readonly<[number, number, number]> = [-1.85, 1.55, -1.25];
+
+export interface CupCoolRimLights {
+  readonly right: THREE.DirectionalLight;
+  readonly left: THREE.DirectionalLight;
+}
+
 /** Tone mapping của renderer avatar: NoToneMapping giữ đúng màu texture đã vẽ sẵn & nhẹ GPU. */
 export const AVATAR_TONE_MAPPING = THREE.NoToneMapping;
 
@@ -83,6 +100,42 @@ export function addAvatarLights(scene: THREE.Object3D, rig: AvatarLightRig): Ava
   const lights: AvatarLights = { toon: createToonLights(), pbr: createPbrLights() };
   for (const light of [...lights.toon, ...lights.pbr]) scene.add(light);
   setAvatarLightRig(lights, rig);
+  return lights;
+}
+
+/** Tạo cặp đèn viền lạnh mức vừa (KA12) cho vật liệu PBR trên nền đen Cốc. */
+export function createCupCoolRimLights(): CupCoolRimLights {
+  const right = new THREE.DirectionalLight(CUP_COOL_RIM_RIGHT_COLOR, CUP_COOL_RIM_RIGHT_INTENSITY);
+  right.name = 'avatarCupCoolRimRight';
+  right.position.set(...CUP_COOL_RIM_RIGHT_POSITION);
+  const left = new THREE.DirectionalLight(CUP_COOL_RIM_LEFT_COLOR, CUP_COOL_RIM_LEFT_INTENSITY);
+  left.name = 'avatarCupCoolRimLeft';
+  left.position.set(...CUP_COOL_RIM_LEFT_POSITION);
+  return { right, left };
+}
+
+/**
+ * Bật/tắt đèn viền lạnh mức vừa (KA12) theo bộ đèn hiện hành:
+ * - Khi tắt và chưa từng tạo: trả `null` ngay, không thêm đèn vào scene (0 chi phí trên desktop & Pi).
+ * - Chỉ bật hiển thị khi `enabled === true` và `rig === 'pbr'` (giữ nguyên tổng cường độ `π` của bộ `toon`).
+ */
+export function setCupCoolRimLights(
+  scene: THREE.Object3D,
+  existing: CupCoolRimLights | null,
+  enabled: boolean,
+  rig: AvatarLightRig,
+): CupCoolRimLights | null {
+  if (!enabled && !existing) {
+    return null;
+  }
+  const lights = existing ?? createCupCoolRimLights();
+  if (!existing) {
+    scene.add(lights.right);
+    scene.add(lights.left);
+  }
+  const visible = enabled && rig === 'pbr';
+  lights.right.visible = visible;
+  lights.left.visible = visible;
   return lights;
 }
 

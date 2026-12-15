@@ -42,6 +42,94 @@ fn token_percentage(tokens: usize, percent: usize) -> usize {
     (tokens / 100) * percent + ((tokens % 100) * percent) / 100
 }
 
+/// Ngưỡng thấp mặc định (%) khi cắt theo bậc có trễ (hysteresis, N2-T6):
+/// khi vượt `max_prompt_tokens()`, cắt lùi về `70%` ngân sách prompt để các lượt
+/// kế tiếp giữ nguyên tiền tố KV cache thay vì đẩy từng lát ở mỗi lượt.
+pub const DEFAULT_HYSTERESIS_LOW_WATER_PERCENT: usize = 70;
+
+/// Chính sách ngân sách trễ (hysteresis) cho bộ lắp prompt chính xác (N2-T6).
+///
+/// - Khi prompt ban đầu đã nằm trong trần `budget.max_prompt_tokens()`, tuyệt đối
+///   **không** cắt lát nào (kể cả khi lớn hơn `low_water_tokens`), giúp lịch sử chỉ
+///   nối thêm ở cuối và giữ trọn tiền tố KV cache.
+/// - Chỉ khi vượt trần mới cắt theo bậc lùi về `low_water_tokens`.
+/// - Sau khi đã lọt trần `max_prompt_tokens()`, chỉ cắt tiếp các nhóm tuỳ chọn có
+///   độ ưu tiên `>= trim_priority_floor` (mặc định [`SlicePriority::P4_DynamicContext`],
+///   tức lịch sử hội thoại cũ) để không bao giờ hy sinh công cụ/kỹ năng (`P1`–`P3`)
+///   chỉ nhằm lấy khoảng trống dự phòng.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HysteresisBudgetPolicy {
+    low_water_tokens: usize,
+    trim_priority_floor: SlicePriority,
+}
+
+impl HysteresisBudgetPolicy {
+    /// Tạo chính sách trễ với mốc thấp tuyệt đối (`1..=budget.max_prompt_tokens()`).
+    pub fn new(
+        budget: &ContextTokenBudget,
+        low_water_tokens: usize,
+    ) -> Result<Self, PromptAssemblyError> {
+        if low_water_tokens == 0 || low_water_tokens > budget.max_prompt_tokens() {
+            return Err(PromptAssemblyError::InvalidConfiguration);
+        }
+        Ok(Self {
+            low_water_tokens,
+            trim_priority_floor: SlicePriority::P4_DynamicContext,
+        })
+    }
+
+    /// Tạo chính sách trễ theo tỷ lệ phần trăm của `budget.max_prompt_tokens()` (`1..=100`).
+    pub fn from_percent(
+        budget: &ContextTokenBudget,
+        low_water_percent: usize,
+    ) -> Result<Self, PromptAssemblyError> {
+        if low_water_percent == 0 || low_water_percent > 100 {
+            return Err(PromptAssemblyError::InvalidConfiguration);
+        }
+        let max_tokens = budget.max_prompt_tokens();
+        let target = token_percentage(max_tokens, low_water_percent)
+            .max(1)
+            .min(max_tokens);
+        Ok(Self {
+            low_water_tokens: target,
+            trim_priority_floor: SlicePriority::P4_DynamicContext,
+        })
+    }
+
+    /// Chính sách trễ mặc định (`70%` ngân sách prompt, chỉ cắt bậc trong tầng `P4`).
+    pub fn for_budget(budget: &ContextTokenBudget) -> Self {
+        let max_tokens = budget.max_prompt_tokens();
+        let target = token_percentage(max_tokens, DEFAULT_HYSTERESIS_LOW_WATER_PERCENT)
+            .max(1)
+            .min(max_tokens);
+        Self {
+            low_water_tokens: target,
+            trim_priority_floor: SlicePriority::P4_DynamicContext,
+        }
+    }
+
+    /// Đổi tầng ưu tiên thấp nhất được phép cắt tiếp xuống `low_water_tokens` sau khi đã lọt trần.
+    /// Từ chối [`SlicePriority::P0_SystemCore`] vì `P0` không bao giờ bị cắt.
+    pub fn with_trim_priority_floor(
+        mut self,
+        floor: SlicePriority,
+    ) -> Result<Self, PromptAssemblyError> {
+        if floor == SlicePriority::P0_SystemCore {
+            return Err(PromptAssemblyError::InvalidConfiguration);
+        }
+        self.trim_priority_floor = floor;
+        Ok(self)
+    }
+
+    pub fn low_water_tokens(&self) -> usize {
+        self.low_water_tokens
+    }
+
+    pub fn trim_priority_floor(&self) -> SlicePriority {
+        self.trim_priority_floor
+    }
+}
+
 /// Configurable estimated ceilings; not an exact-token safety guard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptBudget {
@@ -374,6 +462,59 @@ impl DynamicPromptAssembler {
         selection: &PromptSelection,
         budget: &ContextTokenBudget,
         compile: C,
+        measure: M,
+    ) -> Result<BudgetedPrompt, PromptAssemblyError>
+    where
+        C: Fn(&[ChatMessage]) -> Result<String, String>,
+        M: FnMut(&str) -> Result<usize, String>,
+    {
+        Self::compile_exact_budgeted_prompt_inner(slices, selection, budget, None, compile, measure)
+    }
+
+    /// Biến thể có ngân sách trễ (hysteresis, N2-T6) của [`Self::compile_exact_budgeted_prompt`].
+    ///
+    /// - Nếu prompt đầy đủ đã thoả `budget.can_fit(prompt_tokens)` ngay lần đo đầu tiên:
+    ///   trả về ngay với 0 lát bị cắt (không chạm tiền tố KV cache trong dải `(low_water, max]`).
+    /// - Nếu prompt vượt `budget.max_prompt_tokens()`: cắt nguyên tử các nhóm tuỳ chọn theo
+    ///   thứ tự ưu tiên (`P4 -> P3 -> P2 -> P1`, cũ trước mới sau) cho tới khi lọt trần, sau đó
+    ///   cắt thêm theo bậc xuống `hysteresis.low_water_tokens()` đối với các nhóm tuỳ chọn có
+    ///   `priority >= hysteresis.trim_priority_floor()` (mặc định chỉ `P4_DynamicContext`).
+    /// - Nếu phần bắt buộc (hoặc phần bảo vệ `P1`–`P3`) lớn hơn `low_water_tokens` nhưng vẫn
+    ///   lọt `max_prompt_tokens()`, trả về ứng viên hợp lệ gần nhất thay vì báo lỗi giả.
+    pub fn compile_exact_budgeted_prompt_with_hysteresis<C, M>(
+        slices: &[PromptSlice],
+        selection: &PromptSelection,
+        budget: &ContextTokenBudget,
+        hysteresis: &HysteresisBudgetPolicy,
+        compile: C,
+        measure: M,
+    ) -> Result<BudgetedPrompt, PromptAssemblyError>
+    where
+        C: Fn(&[ChatMessage]) -> Result<String, String>,
+        M: FnMut(&str) -> Result<usize, String>,
+    {
+        if hysteresis.low_water_tokens == 0
+            || hysteresis.low_water_tokens > budget.max_prompt_tokens()
+            || hysteresis.trim_priority_floor == SlicePriority::P0_SystemCore
+        {
+            return Err(PromptAssemblyError::InvalidConfiguration);
+        }
+        Self::compile_exact_budgeted_prompt_inner(
+            slices,
+            selection,
+            budget,
+            Some(*hysteresis),
+            compile,
+            measure,
+        )
+    }
+
+    fn compile_exact_budgeted_prompt_inner<C, M>(
+        slices: &[PromptSlice],
+        selection: &PromptSelection,
+        budget: &ContextTokenBudget,
+        hysteresis: Option<HysteresisBudgetPolicy>,
+        compile: C,
         mut measure: M,
     ) -> Result<BudgetedPrompt, PromptAssemblyError>
     where
@@ -392,8 +533,11 @@ impl DynamicPromptAssembler {
                 .cmp(&a.priority)
                 .then(a.sequence_order.cmp(&b.sequence_order))
         });
-        let mut evictions = optional.into_iter();
+        let mut evictions = optional.into_iter().peekable();
         let mut retained = vec![true; slices.len()];
+        let mut evicted_any = false;
+        let mut best_fitting: Option<BudgetedPrompt> = None;
+
         loop {
             let messages: Vec<ChatMessage> = order
                 .iter()
@@ -401,19 +545,25 @@ impl DynamicPromptAssembler {
                 .map(|&idx| slices[idx].message.clone())
                 .collect();
             if messages.is_empty() {
+                if let Some(fit) = best_fitting {
+                    return Ok(fit);
+                }
                 return Err(PromptAssemblyError::EmptyPrompt);
             }
             let prompt = compile(&messages).map_err(|_| {
                 PromptAssemblyError::SlicingError("Template compilation failed".into())
             })?;
             if prompt.is_empty() {
+                if let Some(fit) = best_fitting {
+                    return Ok(fit);
+                }
                 return Err(PromptAssemblyError::EmptyPrompt);
             }
             let prompt_tokens = measure(&prompt).map_err(|_| {
                 PromptAssemblyError::TokenizationError("Token measurement failed".into())
             })?;
             if budget.can_fit(prompt_tokens) {
-                return Ok(BudgetedPrompt {
+                let candidate = BudgetedPrompt {
                     prompt,
                     prompt_tokens,
                     dropped_slice_ids: order
@@ -421,14 +571,39 @@ impl DynamicPromptAssembler {
                         .filter(|&&idx| !retained[idx])
                         .map(|&idx| slices[idx].id.clone())
                         .collect(),
-                });
+                };
+                let should_keep_trimming = match hysteresis {
+                    Some(policy) if evicted_any && prompt_tokens > policy.low_water_tokens => {
+                        evictions.peek().is_some_and(|next_group| {
+                            next_group.priority >= policy.trim_priority_floor
+                        })
+                    }
+                    _ => false,
+                };
+                if !should_keep_trimming {
+                    return Ok(candidate);
+                }
+                best_fitting = Some(candidate);
+                if let Some(group) = evictions.next() {
+                    for &idx in &group.indices {
+                        retained[idx] = false;
+                    }
+                    continue;
+                }
+                if let Some(fit) = best_fitting {
+                    return Ok(fit);
+                }
             }
             let Some(group) = evictions.next() else {
+                if let Some(fit) = best_fitting {
+                    return Ok(fit);
+                }
                 return Err(PromptAssemblyError::RequiredContentTooLarge {
                     required_tokens: prompt_tokens,
                     max_prompt_tokens: budget.max_prompt_tokens(),
                 });
             };
+            evicted_any = true;
             for &idx in &group.indices {
                 retained[idx] = false;
             }
