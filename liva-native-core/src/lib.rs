@@ -604,6 +604,164 @@ pub fn phan_loai_do_kho_chat(
     agent::graph::phan_loai_do_kho_with_embedder(text, embedder)
 }
 
+/// Tham số sinh của một lượt `chat:completion` sau khi phân giải theo thứ tự:
+/// payload yêu cầu → `LivaConfig` (`data/liva-config.json`, khối `ai`) → hằng mặc định.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChatGenerationParams {
+    pub temperature: f32,
+    pub top_p: f32,
+    pub max_tokens: Option<usize>,
+}
+
+fn parse_valid_temperature(value: &serde_json::Value) -> Option<f32> {
+    let v = value.as_f64()?;
+    if v.is_finite() && (0.0..=2.0).contains(&v) {
+        Some(v as f32)
+    } else {
+        None
+    }
+}
+
+fn parse_valid_top_p(value: &serde_json::Value) -> Option<f32> {
+    let v = value.as_f64()?;
+    if v.is_finite() && v > 0.0 && v <= 1.0 {
+        Some(v as f32)
+    } else {
+        None
+    }
+}
+
+fn parse_valid_max_tokens(value: &serde_json::Value) -> Option<usize> {
+    let n = value.as_u64()?;
+    let n = usize::try_from(n).ok()?;
+    (n > 0).then_some(n)
+}
+
+/// Phân giải `(temperature, top_p, max_tokens)` từ `payload` và JSON `LivaConfig` (nếu có).
+///
+/// Thứ tự ưu tiên cho từng trường độc lập:
+/// 1. Giá trị hợp lệ trong `payload` (`temperature`, `top_p`/`topP`, `max_tokens`/`maxTokens`).
+/// 2. Giá trị hợp lệ trong `config["ai"]` (`temperature`, `topP`/`top_p`, `maxTokens`/`max_tokens`).
+/// 3. Hằng mặc định (`TEMP_DEFAULT = 0.7`, `TOP_P_DEFAULT = 0.9`, `max_tokens = None`).
+pub fn resolve_chat_generation_params_from_config(
+    payload: &serde_json::Value,
+    config: Option<&serde_json::Value>,
+) -> ChatGenerationParams {
+    let ai = config.and_then(|c| c.get("ai"));
+
+    let temperature = payload
+        .get("temperature")
+        .and_then(parse_valid_temperature)
+        .or_else(|| {
+            ai.and_then(|a| a.get("temperature"))
+                .and_then(parse_valid_temperature)
+        })
+        .unwrap_or(llm::persona::TEMP_DEFAULT);
+
+    let top_p = payload
+        .get("top_p")
+        .and_then(parse_valid_top_p)
+        .or_else(|| payload.get("topP").and_then(parse_valid_top_p))
+        .or_else(|| {
+            ai.and_then(|a| {
+                a.get("topP")
+                    .and_then(parse_valid_top_p)
+                    .or_else(|| a.get("top_p").and_then(parse_valid_top_p))
+            })
+        })
+        .unwrap_or(llm::persona::TOP_P_DEFAULT);
+
+    let max_tokens = payload
+        .get("max_tokens")
+        .and_then(parse_valid_max_tokens)
+        .or_else(|| payload.get("maxTokens").and_then(parse_valid_max_tokens))
+        .or_else(|| {
+            ai.and_then(|a| {
+                a.get("maxTokens")
+                    .and_then(parse_valid_max_tokens)
+                    .or_else(|| a.get("max_tokens").and_then(parse_valid_max_tokens))
+            })
+        });
+
+    ChatGenerationParams {
+        temperature,
+        top_p,
+        max_tokens,
+    }
+}
+
+/// Đọc `LivaConfig` tại `config_path` (nếu thiếu hoặc hỏng JSON thì coi như không có config)
+/// rồi gọi [`resolve_chat_generation_params_from_config`].
+pub fn resolve_chat_generation_params_at(
+    payload: &serde_json::Value,
+    config_path: &std::path::Path,
+) -> ChatGenerationParams {
+    let config = std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    resolve_chat_generation_params_from_config(payload, config.as_ref())
+}
+
+/// Giới hạn phần lịch sử đứng trước tin `user` mới nhất trong mảng `messages` của
+/// `chat:completion` còn tối đa `max_prior_messages` tin không phải `system` (mặc định
+/// từ [`agent::state::max_history_messages`] = `20` tin ≈ `10` lượt hỏi–đáp).
+///
+/// - Chỉ giữ tin `system` đầu tiên (nếu có), bỏ các tin `system` lặp lại.
+/// - Nếu lịch sử vượt trần, giữ `max_prior_messages` tin gần nhất rồi căn đầu lịch sử
+///   vào đúng ranh giới tin `user` đầu tiên để không để lơ lửng tin `assistant` mồ côi.
+/// - Luôn giữ nguyên tin `user` cuối cùng và mọi tin sau nó; trả về `(messages, latest_user_idx)`.
+pub fn cap_chat_history_messages(
+    raw_messages: Vec<llm::ChatMessage>,
+    max_prior_messages: usize,
+) -> Result<(Vec<llm::ChatMessage>, usize), String> {
+    let latest_user_idx = raw_messages
+        .iter()
+        .rposition(|m| m.role == "user")
+        .ok_or_else(|| "No user message in conversation".to_string())?;
+
+    let mut first_system: Option<llm::ChatMessage> = None;
+    let mut prior: Vec<llm::ChatMessage> = Vec::new();
+    let mut tail: Vec<llm::ChatMessage> = Vec::new();
+
+    for (idx, msg) in raw_messages.into_iter().enumerate() {
+        if msg.role == "system" {
+            if first_system.is_none() {
+                first_system = Some(msg);
+            }
+            continue;
+        }
+        if idx < latest_user_idx {
+            prior.push(msg);
+        } else {
+            tail.push(msg);
+        }
+    }
+
+    if max_prior_messages == 0 {
+        prior.clear();
+    } else if prior.len() > max_prior_messages {
+        let drop_count = prior.len() - max_prior_messages;
+        prior.drain(..drop_count);
+        if let Some(first_user) = prior.iter().position(|m| m.role == "user") {
+            if first_user > 0 {
+                prior.drain(..first_user);
+            }
+        } else {
+            prior.clear();
+        }
+    }
+
+    let mut out =
+        Vec::with_capacity(usize::from(first_system.is_some()) + prior.len() + tail.len());
+    if let Some(sys) = first_system {
+        out.push(sys);
+    }
+    out.extend(prior);
+    let new_latest_user_idx = out.len();
+    out.extend(tail);
+    Ok((out, new_latest_user_idx))
+}
+
 /// Điểm vào chung của đường chữ. `entry_path` là một trong
 /// `turn_record::{CHAT,TELEGRAM,OPENAI}_ENTRY_PATH`; được ghi vào cả
 /// `turn_telemetry` lẫn `turn_ledger`.
@@ -614,6 +772,28 @@ pub async fn handle_chat_completion_scoped(
     req_id: Option<String>,
     memory_scope: agent::graph::ConversationMemoryScope,
     entry_path: &'static str,
+) -> Result<serde_json::Value, String> {
+    let config_path = paths::config_file_path();
+    handle_chat_completion_scoped_with_config_path(
+        state,
+        payload,
+        tx,
+        req_id,
+        memory_scope,
+        entry_path,
+        &config_path,
+    )
+    .await
+}
+
+pub(crate) async fn handle_chat_completion_scoped_with_config_path(
+    state: Arc<AppState>,
+    payload: serde_json::Value,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
+    req_id: Option<String>,
+    memory_scope: agent::graph::ConversationMemoryScope,
+    entry_path: &'static str,
+    config_path: &std::path::Path,
 ) -> Result<serde_json::Value, String> {
     use agent::graph::turn_record::{ChatTurnGuard, chat_close, classify_error};
     use db::turn_ledger::TurnOutcome;
@@ -629,10 +809,8 @@ pub async fn handle_chat_completion_scoped(
         raw_messages.push(message);
     }
 
-    let latest_user_idx = raw_messages
-        .iter()
-        .rposition(|m| m.role == "user")
-        .ok_or_else(|| "No user message in conversation".to_string())?;
+    let (raw_messages, latest_user_idx) =
+        cap_chat_history_messages(raw_messages, agent::state::max_history_messages())?;
 
     let last_user_text = raw_messages[latest_user_idx].content.clone();
 
@@ -677,12 +855,9 @@ pub async fn handle_chat_completion_scoped(
         tools_schema,
     );
 
-    let temperature = payload["temperature"]
-        .as_f64()
-        .unwrap_or(llm::persona::TEMP_DEFAULT as f64) as f32;
-    let top_p = payload["top_p"]
-        .as_f64()
-        .unwrap_or(llm::persona::TOP_P_DEFAULT as f64) as f32;
+    let gen_params = resolve_chat_generation_params_at(&payload, config_path);
+    let temperature = gen_params.temperature;
+    let top_p = gen_params.top_p;
     let stream = payload["stream"].as_bool().unwrap_or(false);
 
     // U22: Active Recall (Spaced Retrieval) can thiệp trước khi gọi LLM (0 token cost).
@@ -760,11 +935,9 @@ pub async fn handle_chat_completion_scoped(
     let done_req_id = if stream { req_id.clone() } else { None };
     let slices_for_inference = prompt_slices;
     let selection_for_inference = prompt_selection;
-    // N14: Trần token sinh từ request (OpenAI API `max_tokens`).
-    let request_cap = payload["max_tokens"]
-        .as_u64()
-        .map(|n| n as usize)
-        .filter(|&n| n > 0);
+    // N14 / K264: Trần token sinh lấy từ payload (`max_tokens`/`maxTokens`), nếu thiếu
+    // đọc từ `LivaConfig` (`ai.maxTokens`), chỉ về `None` khi cả hai đều thiếu hoặc sai.
+    let request_cap = gen_params.max_tokens;
     // Vé huỷ theo lượt: cấp ngay khi nhận request, trước khi chờ khoá engine.
     let turn_ticket = llm::engine::issue_turn_ticket();
     let completion_res = tokio::task::spawn_blocking(move || {

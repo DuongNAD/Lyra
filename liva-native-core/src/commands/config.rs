@@ -347,7 +347,7 @@ fn default_config_json() -> Value {
     json!({
         "avatar": {
             "engineMode": "auto",
-            "live2dModel": "models/live2d/pio/index.json",
+            "live2dModel": "",
             "vrmModel": "",
             "autoBlinkEnabled": true,
             "lookAtMouseEnabled": true,

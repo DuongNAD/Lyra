@@ -52,23 +52,10 @@ const syncFromGateway = () => {
   if (gateway.avatarModels3D.value.length) {
     models3D.value = applyActiveFlags(mapGatewayModels(gateway.avatarModels3D.value, '3d'), cfg);
   }
-  const defaultPioModel: AvatarModelInfo = {
-    name: 'Bé Phù Thủy Pio (Mặc định)',
-    filename: 'pio/index.json',
-    size: 'CDN',
-    isActive: false,
-    type: '2d',
-    format: 'live2d',
-  };
-
-  let current2D = gateway.avatarModels2D.value.length 
-    ? mapGatewayModels(gateway.avatarModels2D.value, '2d') 
+  const current2D = gateway.avatarModels2D.value.length
+    ? mapGatewayModels(gateway.avatarModels2D.value, '2d')
     : [];
 
-  if (!current2D.some(m => m.filename === 'pio/index.json')) {
-    current2D.unshift(defaultPioModel);
-  }
-  
   models2D.value = applyActiveFlags(current2D, cfg);
 
   const activeType = (cfg?.avatar as Record<string, unknown> | undefined)?.activeType;
@@ -323,7 +310,7 @@ onActivated(() => syncFromGateway());
             {{ t('av_selected') }}
           </button>
           <button
-            v-if="!model.isActive && model.filename !== 'default_avatar/tripo_convert_648e4371-4299-44d8-94d8-e6a63e0e07a3.fbx' && model.filename !== 'pio/index.json'"
+            v-if="!model.isActive"
             class="btn btn-danger btn-sm"
             @click.stop="deleteModel(model)"
             :title="t('a11y_delete_avatar')"

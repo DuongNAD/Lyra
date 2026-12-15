@@ -744,3 +744,320 @@ mod system_status_tests {
         drop(giu);
     }
 }
+
+/// K264 PR A (`R8-3-WIDGET-LICH-SU`): `chat:completion` đọc tham số sinh từ `LivaConfig`
+/// khi payload thiếu và chặn trần lịch sử trong mảng `messages`.
+mod k264_chat_completion_config_tests {
+    use super::*;
+    use crate::llm::ChatMessage;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_config_file(content: &str) -> PathBuf {
+        let id = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("liva_k264_cfg_{}_{}", std::process::id(), id));
+        std::fs::create_dir_all(&dir).expect("tao thu muc tam k264");
+        let path = dir.join("liva-config.json");
+        std::fs::write(&path, content).expect("ghi config tam k264");
+        path
+    }
+
+    fn state_toi_thieu_k264() -> Arc<AppState> {
+        let capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            64,
+            64,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        Arc::new(AppState {
+            db: crate::db::DatabasePool::new_in_memory().expect("db in-memory"),
+            crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
+            stt: tokio::sync::Mutex::new(crate::stt::SttManager::new("non_existent_dir")),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            embedder: AppState::empty_embedder(),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        })
+    }
+
+    #[tokio::test]
+    async fn k264_config_truyen_dung_bo_tham_so_sinh_toi_engine() {
+        let cfg_path = temp_config_file(
+            &serde_json::json!({
+                "ai": {
+                    "temperature": 0.25,
+                    "topP": 0.75,
+                    "maxTokens": 300
+                }
+            })
+            .to_string(),
+        );
+        let state = state_toi_thieu_k264();
+        let scope =
+            crate::agent::graph::ConversationMemoryScope::new("local", "default").expect("scope");
+
+        // Payload để trống toàn bộ tham số sinh (non-stream) -> engine phải nhận đúng bộ từ LivaConfig.
+        let res = handle_chat_completion_scoped_with_config_path(
+            Arc::clone(&state),
+            serde_json::json!({
+                "messages": [{ "role": "user", "content": "Xin chào" }]
+            }),
+            None,
+            None,
+            scope.clone(),
+            crate::agent::graph::turn_record::CHAT_ENTRY_PATH,
+            &cfg_path,
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "mock_llm chưa nạp GGUF nên phải trả lỗi No model loaded sau khi gọi vào engine"
+        );
+
+        let router = state.llm.require_router().expect("router");
+        {
+            let guard = router.lock().await;
+            assert_eq!(
+                guard.last_observed_generation,
+                Some((0.25_f32, 0.75_f32, Some(300))),
+                "engine phải nhận đúng (temperature=0.25, top_p=0.75, max_tokens=300) từ LivaConfig"
+            );
+            assert_eq!(
+                guard.request_max_tokens, None,
+                "request_max_tokens phải được đặt lại None sau khi lượt lỗi để không rò sang request sau"
+            );
+        }
+
+        // Nhánh stream: true cũng phải chuyển tiếp đúng bộ tham số sinh từ LivaConfig.
+        let (tx, _rx) = tokio::sync::mpsc::channel::<String>(8);
+        let stream_res = handle_chat_completion_scoped_with_config_path(
+            Arc::clone(&state),
+            serde_json::json!({
+                "messages": [{ "role": "user", "content": "Chào buổi sáng" }],
+                "stream": true
+            }),
+            Some(tx),
+            Some("req_k264_stream".to_string()),
+            scope,
+            crate::agent::graph::turn_record::CHAT_ENTRY_PATH,
+            &cfg_path,
+        )
+        .await;
+        assert!(stream_res.is_err());
+
+        {
+            let guard = router.lock().await;
+            assert_eq!(
+                guard.last_observed_generation,
+                Some((0.25_f32, 0.75_f32, Some(300))),
+                "nhánh stream cũng phải truyền đúng (0.25, 0.75, Some(300)) từ LivaConfig tới engine"
+            );
+            assert_eq!(guard.request_max_tokens, None);
+        }
+
+        let _ = std::fs::remove_dir_all(cfg_path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn k264_payload_ghi_de_config_va_config_thieu_sai_roi_ve_mac_dinh() {
+        let cfg = serde_json::json!({
+            "ai": {
+                "temperature": 0.25,
+                "topP": 0.75,
+                "maxTokens": 300
+            }
+        });
+
+        // 1. Payload để trống -> lấy đủ từ LivaConfig.
+        assert_eq!(
+            resolve_chat_generation_params_from_config(&serde_json::json!({}), Some(&cfg)),
+            ChatGenerationParams {
+                temperature: 0.25,
+                top_p: 0.75,
+                max_tokens: Some(300),
+            }
+        );
+
+        // 2. Payload có tham số tường minh -> ghi đè config (hỗ trợ cả snake_case và camelCase).
+        assert_eq!(
+            resolve_chat_generation_params_from_config(
+                &serde_json::json!({ "temperature": 0.0, "top_p": 0.95, "max_tokens": 512 }),
+                Some(&cfg),
+            ),
+            ChatGenerationParams {
+                temperature: 0.0,
+                top_p: 0.95,
+                max_tokens: Some(512),
+            }
+        );
+        assert_eq!(
+            resolve_chat_generation_params_from_config(
+                &serde_json::json!({ "topP": 0.6, "maxTokens": 128 }),
+                Some(&cfg),
+            ),
+            ChatGenerationParams {
+                temperature: 0.25,
+                top_p: 0.6,
+                max_tokens: Some(128),
+            }
+        );
+
+        // 3. Payload có giá trị sai miền -> rơi xuống config hợp lệ chứ không bỏ qua config.
+        assert_eq!(
+            resolve_chat_generation_params_from_config(
+                &serde_json::json!({ "temperature": -1.0, "top_p": 0.0, "max_tokens": 0 }),
+                Some(&cfg),
+            ),
+            ChatGenerationParams {
+                temperature: 0.25,
+                top_p: 0.75,
+                max_tokens: Some(300),
+            }
+        );
+
+        // 4. Config thiếu hoặc hỏng JSON -> rơi về hằng mặc định (0.7, 0.9, None).
+        let missing_path = std::env::temp_dir().join("liva_k264_missing_never_exists.json");
+        assert_eq!(
+            resolve_chat_generation_params_at(&serde_json::json!({}), &missing_path),
+            ChatGenerationParams {
+                temperature: crate::llm::persona::TEMP_DEFAULT,
+                top_p: crate::llm::persona::TOP_P_DEFAULT,
+                max_tokens: None,
+            }
+        );
+        let corrupt_path = temp_config_file("{ broken json ");
+        assert_eq!(
+            resolve_chat_generation_params_at(&serde_json::json!({}), &corrupt_path),
+            ChatGenerationParams {
+                temperature: crate::llm::persona::TEMP_DEFAULT,
+                top_p: crate::llm::persona::TOP_P_DEFAULT,
+                max_tokens: None,
+            }
+        );
+        let _ = std::fs::remove_dir_all(corrupt_path.parent().expect("dir"));
+
+        // 5. Config có trường sai riêng lẻ -> chỉ trường sai rơi về mặc định, trường đúng vẫn áp dụng.
+        let partial_bad_cfg = serde_json::json!({
+            "ai": {
+                "temperature": 5.0,
+                "topP": 0.8,
+                "maxTokens": 0
+            }
+        });
+        assert_eq!(
+            resolve_chat_generation_params_from_config(
+                &serde_json::json!({}),
+                Some(&partial_bad_cfg),
+            ),
+            ChatGenerationParams {
+                temperature: crate::llm::persona::TEMP_DEFAULT,
+                top_p: 0.8,
+                max_tokens: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn k264_cat_lich_su_chat_completion_theo_tran_va_giu_ranh_gioi_user() {
+        let mut raw = vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: "Persona gốc".to_string(),
+            },
+            ChatMessage {
+                role: "system".to_string(),
+                content: "System lặp lại".to_string(),
+            },
+        ];
+        // 15 lượt trước (30 tin) + lượt hiện tại (lượt 16)
+        for i in 1..=15 {
+            raw.push(ChatMessage {
+                role: "user".to_string(),
+                content: format!("u{i}"),
+            });
+            raw.push(ChatMessage {
+                role: "assistant".to_string(),
+                content: format!("a{i}"),
+            });
+        }
+        raw.push(ChatMessage {
+            role: "user".to_string(),
+            content: "u16".to_string(),
+        });
+
+        let (capped, latest_idx) = cap_chat_history_messages(raw.clone(), 20).expect("cap 20");
+        // 1 system + 20 tin lịch sử (u6..a15) + 1 tin user hiện tại (u16) = 22 tin
+        assert_eq!(capped.len(), 22);
+        assert_eq!(capped[0].role, "system");
+        assert_eq!(capped[0].content, "Persona gốc");
+        assert_eq!(capped[1].role, "user");
+        assert_eq!(capped[1].content, "u6");
+        assert_eq!(capped[20].role, "assistant");
+        assert_eq!(capped[20].content, "a15");
+        assert_eq!(latest_idx, 21);
+        assert_eq!(capped[latest_idx].content, "u16");
+        assert_eq!(
+            capped.iter().filter(|m| m.role == "system").count(),
+            1,
+            "không được lặp tin system"
+        );
+
+        // Trần lẻ (3 tin) phải bỏ tin assistant mồ côi đầu danh sách để bắt đầu bằng user.
+        let (odd_capped, odd_latest) = cap_chat_history_messages(raw.clone(), 3).expect("cap 3");
+        // 1 system + [u15, a15] + u16 = 4 tin (a14 mồ côi bị bỏ)
+        assert_eq!(odd_capped.len(), 4);
+        assert_eq!(odd_capped[1].role, "user");
+        assert_eq!(odd_capped[1].content, "u15");
+        assert_eq!(odd_capped[2].role, "assistant");
+        assert_eq!(odd_capped[2].content, "a15");
+        assert_eq!(odd_latest, 3);
+        assert_eq!(odd_capped[odd_latest].content, "u16");
+
+        // Đường thực thi thật `handle_chat_completion_scoped_with_config_path` truyền lịch sử đã cắt vào engine.
+        let cfg_path =
+            temp_config_file(r#"{"ai":{"temperature":0.25,"topP":0.75,"maxTokens":300}}"#);
+        let state = state_toi_thieu_k264();
+        let scope =
+            crate::agent::graph::ConversationMemoryScope::new("local", "default").expect("scope");
+        let payload_msgs: Vec<serde_json::Value> = raw
+            .iter()
+            .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
+            .collect();
+        let _ = handle_chat_completion_scoped_with_config_path(
+            Arc::clone(&state),
+            serde_json::json!({ "messages": payload_msgs }),
+            None,
+            None,
+            scope,
+            crate::agent::graph::turn_record::CHAT_ENTRY_PATH,
+            &cfg_path,
+        )
+        .await;
+
+        let router = state.llm.require_router().expect("router");
+        let guard = router.lock().await;
+        let observed = guard
+            .last_observed_messages
+            .as_ref()
+            .expect("engine phải nhận các lát tin nhắn");
+        // 1 system + 20 tin lịch sử mặc định (u6..a15) + u16 = 22 lát
+        assert_eq!(observed.len(), 22);
+        assert_eq!(observed[0].content, "Persona gốc");
+        assert_eq!(observed[1].content, "u6");
+        assert_eq!(observed.last().expect("last").content, "u16");
+
+        let _ = std::fs::remove_dir_all(cfg_path.parent().expect("dir"));
+    }
+}
