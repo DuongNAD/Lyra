@@ -308,7 +308,7 @@ fn reusable_prefix_len<T: PartialEq>(last: &[T], prompt: &[T]) -> usize {
 }
 
 /// Chuỗi lỗi khi lượt sinh bị huỷ (`turn_record::classify_error` khớp "requested by user").
-const ERR_LLM_CANCELLED: &str = "LLM generation cancelled: requested by user";
+pub(crate) const ERR_LLM_CANCELLED: &str = "LLM generation cancelled: requested by user";
 
 // `llama_print_system_info` nằm trong `llama.h`; crate `llama-cpp-2` 0.1.156 không có bọc
 // an toàn và không re-export `llama_cpp_sys_2`, còn `llama-cpp-sys-2` đã link sẵn symbol.
@@ -1968,6 +1968,50 @@ impl LlamaRouterManager {
     {
         use super::prompt::dynamic_prompt::{ContextTokenBudget, DynamicPromptAssembler};
 
+        #[cfg(test)]
+        {
+            if let Some(stub) = self.test_dual_channel_stub.take() {
+                let _guard = GeneratingGuard::enter();
+                let mut token_callback = token_callback;
+                let mut response_text = String::new();
+                let mut stop_reason = StopReason::EndOfTurn;
+                let mut completion_tokens = 0usize;
+                let total_chunks = stub.chunks.len();
+                for (idx, (piece, is_thought)) in stub.chunks.into_iter().enumerate() {
+                    if stub.cancel_before_chunk == Some(idx) {
+                        request_cancel();
+                    }
+                    if is_cancel_requested() {
+                        stop_reason = StopReason::CallbackStopped;
+                        break;
+                    }
+                    if !is_thought {
+                        response_text.push_str(&piece);
+                        completion_tokens += 1;
+                        if !token_callback(&piece) {
+                            stop_reason = StopReason::CallbackStopped;
+                            break;
+                        }
+                    }
+                }
+                if stub.cancel_before_chunk == Some(total_chunks) {
+                    request_cancel();
+                }
+                if is_cancel_requested() && !stub.return_ok_on_cancel {
+                    return Err(ERR_LLM_CANCELLED.to_string());
+                }
+                return Ok(CompletionOutput {
+                    text: response_text,
+                    prompt_tokens: messages.len(),
+                    completion_tokens,
+                    stop_reason,
+                    reused_prefix_tokens: 0,
+                    prefill_ms: None,
+                    dropped_slice_ids: Vec::new(),
+                });
+            }
+        }
+
         if self.vocab_only {
             return Err("Cannot generate completions on a vocab-only model".to_string());
         }
@@ -2941,6 +2985,9 @@ impl LlamaRouterManager {
             return Err("Cannot generate on a vocab-only model".to_string());
         }
         let _guard = GeneratingGuard::enter();
+        if is_cancel_requested() {
+            return Err(ERR_LLM_CANCELLED.to_string());
+        }
         let n_gpu_layers = self.n_gpu_layers;
         let mmproj_path = self
             .mmproj_path
