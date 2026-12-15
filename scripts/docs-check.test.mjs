@@ -34,12 +34,12 @@ const REPO = path.resolve(import.meta.dirname, '..')
  * Ghi tệp markdown tạm trong `docs/`, chạy `node scripts/docs-check.mjs --quiet`,
  * trả về `{ status, output }` và luôn xoá tệp tạm trong `finally`.
  */
-function chayDocsCheckVoiTaiLieuTam(noiDung, suffix) {
+function chayDocsCheckVoiTaiLieuTam(noiDung, suffix, extraArgs = []) {
   const rel = `docs/_test-docs-check-${process.pid}-${suffix}.md`
   const abs = path.join(REPO, rel)
   fs.writeFileSync(abs, noiDung, 'utf8')
   try {
-    const res = spawnSync(process.execPath, ['scripts/docs-check.mjs', '--quiet'], {
+    const res = spawnSync(process.execPath, ['scripts/docs-check.mjs', '--quiet', ...extraArgs], {
       cwd: REPO,
       encoding: 'utf8',
     })
@@ -314,5 +314,136 @@ test('isExecutedAsMain: nhận diện đúng khi chạy qua symlink/junction và
       // đã gỡ trước đó
     }
     fs.rmSync(tmpBase, { recursive: true, force: true })
+  }
+})
+
+test('CLI docs-check.mjs: --strict-stale thiếu giá trị thoát mã 2 ngay lập tức (KC2)', () => {
+  for (const flag of ['--strict-stale', '--strict-stale=']) {
+    const res = spawnSync(process.execPath, ['scripts/docs-check.mjs', '--quiet', flag], {
+      cwd: REPO,
+      encoding: 'utf8',
+    })
+    assert.equal(res.status, 2, `cờ ${flag} rỗng phải thoát mã 2`)
+    assert.match(`${res.stdout}\n${res.stderr}`, /--strict-stale cần giá trị/)
+  }
+})
+
+test('CLI docs-check.mjs: chặn covers không tồn tại, covers quá rộng và stale-ok không có trong lịch sử Git (KC2)', () => {
+  const pkgHistory = spawnSync('git', ['log', '-n', '2', '--format=%h', '--', 'package.json'], {
+    cwd: REPO,
+    encoding: 'utf8',
+  })
+    .stdout.trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+  assert.ok(pkgHistory.length >= 1, 'cần ít nhất 1 commit lịch sử cho package.json')
+  const oldCommit =
+    pkgHistory.length >= 2
+      ? pkgHistory[1]
+      : spawnSync('git', ['rev-parse', '--short=8', `${pkgHistory[0]}~1`], {
+          cwd: REPO,
+          encoding: 'utf8',
+        }).stdout.trim()
+  assert.ok(oldCommit.length >= 7, 'cần commit cũ hơn lần sửa package.json mới nhất')
+
+  const docLoi = [
+    '---',
+    'title: "Test covers và stale-ok lỗi"',
+    'updated: 2026-12-15',
+    `commit: ${oldCommit}`,
+    'stale-ok: deadbeefdeadbeef',
+    'status: living',
+    'covers:',
+    '  - package.json',
+    '  - duong-dan-khong-ton-tai-kc2.rs',
+    '  - docs/*',
+    '---',
+    '# Test covers lỗi',
+    '',
+  ].join('\n')
+
+  const kq = chayDocsCheckVoiTaiLieuTam(docLoi, 'bad-covers-staleok')
+  assert.notEqual(kq.status, 0, 'covers sai + quá rộng + stale-ok giả phải bị chặn')
+  assert.match(kq.output, /covers trỏ tới đường dẫn không tồn tại/)
+  assert.match(kq.output, /covers có mục quá rộng/)
+  assert.match(kq.output, /không phải commit có trong lịch sử/)
+})
+
+test('CLI docs-check.mjs: --strict-stale chặn tài liệu lỗi thời, cho qua khi stale-ok phủ tới HEAD và chỉ cảnh báo ngoài strict (KC2)', () => {
+  const headSha = spawnSync('git', ['rev-parse', '--short=8', 'HEAD'], {
+    cwd: REPO,
+    encoding: 'utf8',
+  }).stdout.trim()
+  const pkgHistory = spawnSync('git', ['log', '-n', '2', '--format=%h', '--', 'package.json'], {
+    cwd: REPO,
+    encoding: 'utf8',
+  })
+    .stdout.trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+  assert.ok(pkgHistory.length >= 2, 'cần ít nhất 2 commit lịch sử trên package.json để kiểm tra stale')
+  const oldCommit = pkgHistory[1]
+
+  const docStale = [
+    '---',
+    'title: "Test strict-stale"',
+    'updated: 2026-12-15',
+    `commit: ${oldCommit}`,
+    'status: living',
+    'covers:',
+    '  - package.json',
+    '---',
+    '# Test strict-stale',
+    '',
+  ].join('\n')
+
+  const strictDirRel = `docs/_test-strict-kc2-${process.pid}`
+  const strictDirAbs = path.join(REPO, strictDirRel)
+  const docAbs = path.join(strictDirAbs, 'strict-stale.md')
+  fs.mkdirSync(strictDirAbs, { recursive: true })
+  try {
+    // (a) Trong phạm vi --strict-stale=<dir tạm> mà không có stale-ok -> PHẢI CHẶN (exit != 0)
+    fs.writeFileSync(docAbs, docStale, 'utf8')
+    const resBiChan = spawnSync(
+      process.execPath,
+      ['scripts/docs-check.mjs', '--quiet', `--strict-stale=${strictDirRel}`],
+      { cwd: REPO, encoding: 'utf8' },
+    )
+    const outBiChan = `${resBiChan.stdout ?? ''}\n${resBiChan.stderr ?? ''}`
+    assert.notEqual(resBiChan.status, 0, 'tài liệu lỗi thời nằm trong --strict-stale phải bị chặn')
+    assert.match(outBiChan, /LỖI THỜI/)
+
+    // (b) Cùng tài liệu đó nhưng ngoài --strict-stale -> chỉ cảnh báo, vẫn exit 0
+    const resCanhBao = spawnSync(process.execPath, ['scripts/docs-check.mjs', '--quiet'], {
+      cwd: REPO,
+      encoding: 'utf8',
+    })
+    const outCanhBao = `${resCanhBao.stdout ?? ''}\n${resCanhBao.stderr ?? ''}`
+    assert.equal(resCanhBao.status, 0, `ngoài --strict-stale chỉ được cảnh báo, output:\n${outCanhBao}`)
+
+    // (c) Thêm stale-ok: <headSha> phủ hết diff -> qua cổng ngay cả dưới --strict-stale=<dir tạm>
+    const docCoStaleOk = [
+      '---',
+      'title: "Test strict-stale có stale-ok"',
+      'updated: 2026-12-15',
+      `commit: ${oldCommit}`,
+      `stale-ok: ${headSha}`,
+      'status: living',
+      'covers:',
+      '  - package.json',
+      '---',
+      '# Test strict-stale có stale-ok',
+      '',
+    ].join('\n')
+    fs.writeFileSync(docAbs, docCoStaleOk, 'utf8')
+    const resQuaCong = spawnSync(
+      process.execPath,
+      ['scripts/docs-check.mjs', '--quiet', `--strict-stale=${strictDirRel}`],
+      { cwd: REPO, encoding: 'utf8' },
+    )
+    const outQuaCong = `${resQuaCong.stdout ?? ''}\n${resQuaCong.stderr ?? ''}`
+    assert.equal(resQuaCong.status, 0, `có stale-ok phủ tới HEAD phải qua --strict-stale, output:\n${outQuaCong}`)
+  } finally {
+    fs.rmSync(strictDirAbs, { recursive: true, force: true })
   }
 })
