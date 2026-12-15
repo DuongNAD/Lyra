@@ -16,11 +16,16 @@
 //   node scripts/eval-lyra.mjs --help
 
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chamViec, tongHopKetQua } from './eval/graders.mjs'
+
+function sha256File(filePath) {
+  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
+}
 
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;]*m/g
@@ -114,11 +119,16 @@ function docThamSo(argv) {
 
 function inBangTomTat(summary, meta) {
   const pct = (v) => `${(v * 100).toFixed(1)}%`
+  const ciPct = (ci) =>
+    Array.isArray(ci) && ci.length === 2 ? `[${pct(ci[0])}, ${pct(ci[1])}]` : '-'
   const num = (v) => (v === null || v === undefined ? '-' : String(v))
   console.log(`\n═══ KẾT QUẢ ĐÁNH GIÁ LYRA (model thật) ═══`)
   console.log(
     `Model: ${meta.model_path || '(không rõ)'} | trials=${meta.trials} | temperature=${meta.temperature_used}`,
   )
+  if (meta.graders_sha256) {
+    console.log(`graders.mjs SHA-256: ${meta.graders_sha256}`)
+  }
   console.log('')
   const rows = [
     ...Object.entries(summary.theo_nhom).map(([nhom, s]) => ({ nhom, ...s })),
@@ -129,13 +139,16 @@ function inBangTomTat(summary, meta) {
     ['so_viec', 'Việc'],
     ['so_lan', 'Lượt'],
     ['pass_at_1', 'pass@1'],
+    ['pass_at_1_ci95', 'CI95 pass@1'],
     ['pass_pow_k', `pass^${meta.trials}`],
+    ['pass_pow_k_ci95', `CI95 pass^${meta.trials}`],
     ['avg_completion_tokens', 'tok_TB'],
     ['avg_prefill_ms', 'prefill_ms'],
     ['avg_wall_ms', 'wall_ms'],
   ]
   const fmt = (row, k) => {
     if (k === 'pass_at_1' || k === 'pass_pow_k') return pct(row[k])
+    if (k === 'pass_at_1_ci95' || k === 'pass_pow_k_ci95') return ciPct(row[k])
     return num(row[k])
   }
   const widths = cols.map(([k, title]) =>
@@ -366,11 +379,13 @@ async function chay(opts) {
         id: task.id,
         nhom: task.nhom,
         nguon: task.nguon,
+        tach: task.tach ?? null,
         trials: trialsOut,
       })
     }
 
     const summary = tongHopKetQua(taskResults)
+    const GRADERS_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'eval', 'graders.mjs')
     const meta = {
       bin: BIN,
       model_path: health?.model_path ?? '',
@@ -378,6 +393,8 @@ async function chay(opts) {
       n_gpu_layers: health?.n_gpu_layers ?? null,
       trials: opts.trials,
       temperature_used: opts.temperature === null ? 'default (0.7)' : opts.temperature,
+      graders_sha256: fs.existsSync(GRADERS_FILE) ? sha256File(GRADERS_FILE) : null,
+      tasks_sha256: sha256File(TASKS_FILE),
       total_wall_s: Number(((Date.now() - t0) / 1000).toFixed(1)),
     }
 

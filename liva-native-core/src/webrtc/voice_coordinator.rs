@@ -901,6 +901,11 @@ impl VoiceCoordinator {
         self.voice_session.has_aec()
     }
 
+    /// Inspect configured AEC3 render delay compensation (ms) on this session (`None` if AEC3 is off).
+    pub fn aec_render_delay_ms(&self) -> Option<u32> {
+        self.voice_session.aec_render_delay_ms()
+    }
+
     /// Inspect whether GTCRN denoiser is enabled on this coordinator's session.
     pub fn has_denoiser(&self) -> bool {
         self.voice_session.has_denoiser()

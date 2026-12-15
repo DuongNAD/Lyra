@@ -758,7 +758,15 @@ async fn mute_button_updates_wled_with_dedicated_muted_preset_and_restores_idle(
         .expect("timeout chờ POST /json/state khi tắt mic")
         .expect("wled payload");
     assert_eq!(muted_payload["on"], json!(true));
-    assert_eq!(muted_payload["bri"], json!(96));
+    assert_eq!(
+        muted_payload["bri"],
+        json!(
+            liva_cup_bridge::status_color_spec("muted")
+                .unwrap()
+                .led_brightness
+        )
+    );
+    assert_eq!(muted_payload["bri"], json!(22));
     assert_eq!(muted_payload["seg"][0]["col"], json!([[220, 20, 40]]));
     assert_eq!(muted_payload["seg"][0]["fx"], json!(0));
 

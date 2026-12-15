@@ -1,8 +1,8 @@
 ---
 title: "Tổng quan kiến trúc LIVA"
-updated: 2026-12-08
+updated: 2026-12-15
 commit: 9310d97b
-stale-ok: 3de576b6
+stale-ok: 5896eb27
 status: living
 covers:
   - Cargo.toml
@@ -46,7 +46,7 @@ Giao diện `liva-ui/` (Vue 3 + Vite) không thuộc workspace Cargo; Tauri ph�
 
 ## 3. Ba bề mặt chạy của lõi
 
-Cả ba dựng `AppState` qua cùng `liva-native-core/src/boot.rs#build_app_state` và cùng danh sách dịch vụ nền `liva-native-core/src/boot.rs#spawn_background_services`. Từ N28 (`158545ea`) danh sách này có thêm một tác vụ chạy nền một lần lúc khởi động: `liva-native-core/src/learning_hub.rs#run_on_boot` đọc Sirius (hạn chót) và Vega (thẻ cần ôn) qua MCP, chỉ bằng hai công cụ chỉ đọc (`sirius_deadlines`, `vega_due`), rồi ghi vào sổ báo cáo; không đặt `SIRIUS_HUB`/`VEGA_HUB` thì tắt. Chưa chạy với dữ liệu thật; `sirius_today` và tóm tắt buổi sáng chưa làm (N28 ở [lộ trình](../04-ke-hoach/01-lo-trinh.md)). Từ U29 (`604bf4e2`) danh sách còn có `liva-native-core/src/proactive.rs#spawn` (bước 3c của `spawn_background_services`): vòng lặp chủ động **tắt mặc định**, chỉ chạy khi đặt `LIVA_PROACTIVE=1` (mục 6, Governor). **[MỘT PHẦN]**: chỉ có một tình huống (có báo cáo `urgent` chưa đọc thì ghi một báo cáo `important` dạng nhắc, một lần cho mỗi sự kiện), không sinh LLM, không phát âm thanh (báo cáo `important` đi qua `liva-native-core/src/reports.rs#record_with`, nên vẫn theo chính sách đẩy tiêu đề qua Telegram của N22); chưa có log của một lần chạy thật khi bật (U29 ở lộ trình). Lúc `build_app_state`, các câu hỏi xác nhận quá hạn từ lần chạy trước được đóng thành `expired` trong `turn_events`.
+Cả ba dựng `AppState` qua cùng `liva-native-core/src/boot.rs#build_app_state` và cùng danh sách dịch vụ nền `liva-native-core/src/boot.rs#spawn_background_services`. Từ N28 (`158545ea`) và N28b danh sách này có thêm một tác vụ chạy nền một lần lúc khởi động: `liva-native-core/src/learning_hub.rs#run_on_boot` đọc Sirius (hạn chót `sirius_deadlines` và kế hoạch trong ngày `sirius_today`) và Vega (thẻ cần ôn `vega_due`) qua MCP, chỉ bằng ba công cụ chỉ đọc, rồi ghi vào sổ báo cáo kèm tóm tắt buổi sáng `learning_morning` (mỗi ngày một lần theo ngày địa phương); không đặt `SIRIUS_HUB`/`VEGA_HUB` thì tắt. Chưa chạy với dữ liệu thật (N28 ở [lộ trình](../04-ke-hoach/01-lo-trinh.md)). Từ U29 (`604bf4e2`) danh sách còn có `liva-native-core/src/proactive.rs#spawn` (bước 3c của `spawn_background_services`): vòng lặp chủ động **tắt mặc định**, chỉ chạy khi đặt `LIVA_PROACTIVE=1` (mục 6, Governor). **[MỘT PHẦN]**: chỉ có một tình huống (có báo cáo `urgent` chưa đọc thì ghi một báo cáo `important` dạng nhắc, một lần cho mỗi sự kiện), không sinh LLM, không phát âm thanh (báo cáo `important` đi qua `liva-native-core/src/reports.rs#record_with`, nên vẫn theo chính sách đẩy tiêu đề qua Telegram của N22); chưa có log của một lần chạy thật khi bật (U29 ở lộ trình). Lúc `build_app_state`, các câu hỏi xác nhận quá hạn từ lần chạy trước được đóng thành `expired` trong `turn_events`.
 
 | Bề mặt | Cách giao tiếp | Trạng thái |
 |---|---|---|
@@ -74,7 +74,7 @@ Cổng WebSocket 8002 cũ đã bị xoá ở `f041c08` (21/09/2026); không còn
 | Chế độ quyền CUA | `standard` (chỉ đọc), `bounded` (mặc định: allowlist tiến trình, chặn cửa sổ được bảo vệ và phím tắt nguy hiểm), `unrestricted`; chọn bằng `LIVA_CUA_PERMISSION_MODE` (`crates/liva-cua/src/types.rs#PermissionMode`). Hành động CUA chạy ngay, không có bước chờ duyệt | **[OK]** |
 | Công tắc ngắt CUA | Luồng riêng hỏi phím Esc mỗi 5 ms và dừng hành động đang chạy (`crates/liva-cua/src/kill_switch.rs#KillSwitchController::start_poller`); tắt bằng `LIVA_CUA_KILL_SWITCH=0` | **[OK]** |
 | Nhật ký CUA | Ghi bảng `cua_audit_ledger` (`crates/liva-cua/src/audit.rs#CuaAuditStore::init_tables`) qua DbActor, nối ở `liva-native-core/src/boot.rs#build_app_state`; tắt bằng `LIVA_CUA_AUDIT_LOGGING=0` | **[OK]** |
-| Sổ cái `action_audit_ledger` | Bảng có sẵn, nhưng hàm ghi duy nhất nằm trong `ScopedToolRegistry` và không có call-site nào ngoài test | **[THIẾU]** |
+| Sổ cái `action_audit_ledger` | Mọi đường thực thi công cụ thật (đồ thị tác nhân `mcp_tool_exec`/`tool_exec`, lệnh IPC `mcp:call_tool`/`mcp_client:call_tool` bao gồm máy chủ `cup`, `integration:smart_home_control`, `learning_hub` Sirius/Vega, và `smart_drive`) đều đi qua điểm nghẽn chung `liva-native-core/src/llm/tool_calling.rs#execute_audited_mcp` / `liva-native-core/src/llm/tool_calling.rs#execute_audited_text`, che bí mật qua `SecretScrubber` trước khi cắt 4 096 ký tự rồi ghi 1 dòng vào `action_audit_ledger` qua `RedactedAuditLedger::record_action` sau khi thực thi (kể cả khi công cụ trả lỗi; lời gọi bị `ExecPolicy` chặn trước khi chạy không ghi). | **[OK]** |
 | Thoát chuỗi phân cách prompt | `liva-native-core/src/llm/prompt/persona.rs#sanitize_untrusted` lọc ký tự điều khiển/Bidi/zero-width/Unicode Tag rồi đổi `<` thành `&lt;` (hoặc `[` thành `&#91;`) không phân biệt hoa/thường cho 35 chuỗi phân cách (ChatML, Gemma 4 / Nemotron-SEA-LION gồm `<|think|>`, Llama/Mistral, thinking, cặp thẻ mở/đóng dữ liệu nội bộ) trước khi ghép vào prompt; giảm rủi ro chèn phân cách vai trò, không chặn được mọi dạng prompt injection | **[OK]** |
 | Job Object cho tiến trình con | `WindowsProcessGuard` (KILL_ON_JOB_CLOSE, trần `liva-native-core/src/llm/sidecar.rs#DEFAULT_JOB_MEMORY_LIMIT_BYTES` = 512 MB) có code nhưng không được gọi ở đường chạy nào | **[THIẾU]** |
 
@@ -91,8 +91,7 @@ Chưa có số đo RAM/VRAM nào được ghi nhận làm chuẩn trong code; t�
 ## 7. Hạn chế đã biết
 
 - API HTTP tương thích OpenAI yêu cầu `Authorization: Bearer <LIVA_OPENAI_TOKEN>` (`>= 32` ký tự) và chỉ mặc định bind loopback (`127.0.0.1`); đặt `LIVA_SERVER_HOST` khác `127.0.0.1` sẽ mở cổng ra mạng ngoài mà bản thân server chưa bật TLS nội tại, nên cần đặt sau reverse proxy TLS.
-- Thông báo lỗi DB vẫn khuyên chạy `npm ci` để lấy `vec0.dll` (`liva-native-core/src/lib.rs#db_error_hint`), trong khi sqlite-vec đã được biên dịch tĩnh vào binary.
-- Các mục **[THIẾU]** ở mục 5 (`action_audit_ledger`, Job Object) là code có sẵn nhưng chưa nối dây.
+- Mục **[THIẾU]** ở mục 5 (Job Object `WindowsProcessGuard`) là code có sẵn nhưng chưa nối dây.
 
 ## Liên quan
 

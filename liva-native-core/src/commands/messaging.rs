@@ -80,7 +80,7 @@ async fn list(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
             .readers
             .get()
             .map_err(|e| format!("Không lấy được kết nối đọc: {e}"))?;
-        contacts::list(&conn, nen)
+        contacts::list_encrypted(&conn, &state.crypto, nen)
     })
     .await
     .map_err(|e| format!("Tác vụ chặn panic: {e}"))??;
@@ -98,10 +98,11 @@ async fn upsert(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
         .unwrap_or("")
         .to_string();
 
+    let crypto = state.crypto.clone();
     let c = state
         .db
         .writer_actor
-        .execute(move |conn| contacts::upsert(conn, &ten, nen, &handle, &note))
+        .execute(move |conn| contacts::upsert_encrypted(conn, &crypto, &ten, nen, &handle, &note))
         .await?;
 
     Ok(json!({ "success": true, "contact": c }))
@@ -141,7 +142,7 @@ async fn draft(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
             .readers
             .get()
             .map_err(|e| format!("Không lấy được kết nối đọc: {e}"))?;
-        contacts::resolve(&conn, &to_cho_truy_van, nen)
+        contacts::resolve_encrypted(&conn, &state_cho_truy_van.crypto, &to_cho_truy_van, nen)
     })
     .await
     .map_err(|e| format!("Tác vụ chặn panic: {e}"))??;
@@ -512,5 +513,74 @@ mod tests {
         }
         assert!(matches!(nen_tuy_chon(&json!({})), Ok(None)));
         assert!(nen_tuy_chon(&json!({ "platform": "sms" })).is_err());
+    }
+
+    #[tokio::test]
+    async fn km14_ipc_contacts_and_draft_encrypt_at_rest_and_fail_closed_on_wrong_key() {
+        let state = state_co_danh_ba().await;
+
+        // 1. Kiểm tra contacts trên đĩa SQLite đã mã hoá v2: cho display_name, handle, note.
+        let (raw_c_name, raw_c_handle): (String, String) = {
+            let conn = state.db.readers.get().unwrap();
+            conn.query_row(
+                "SELECT display_name, handle FROM contacts LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("raw contact")
+        };
+        assert!(raw_c_name.starts_with("v2:"), "raw_c_name={raw_c_name}");
+        assert!(
+            raw_c_handle.starts_with("v2:"),
+            "raw_c_handle={raw_c_handle}"
+        );
+        assert!(!raw_c_name.contains("Minh"));
+        assert!(!raw_c_handle.contains("12345"));
+
+        // 2. contacts:list giải mã đúng về plaintext.
+        let listed = handle(Arc::clone(&state), "contacts:list", json!({}))
+            .await
+            .expect("contacts:list");
+        assert_eq!(listed["contacts"][0]["display_name"], "Minh");
+        assert_eq!(listed["contacts"][0]["handle"], "12345");
+
+        // 3. message:draft mã hoá v2: cả display_name, handle, text_ciphertext trong message_outbox.
+        let draft_id = soan(&state, Some("turn-km14")).await;
+        let (raw_o_name, raw_o_handle, raw_o_text): (String, String, String) = {
+            let conn = state.db.readers.get().unwrap();
+            conn.query_row(
+                "SELECT display_name, handle, text_ciphertext FROM message_outbox WHERE draft_id = ?1",
+                [&draft_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("raw outbox")
+        };
+        assert!(raw_o_name.starts_with("v2:"), "raw_o_name={raw_o_name}");
+        assert!(
+            raw_o_handle.starts_with("v2:"),
+            "raw_o_handle={raw_o_handle}"
+        );
+        assert!(raw_o_text.starts_with("v2:"), "raw_o_text={raw_o_text}");
+        assert!(!raw_o_name.contains("Minh"));
+        assert!(!raw_o_handle.contains("12345"));
+
+        // 4. message:pending giải mã đúng với cùng khoá.
+        let pend = handle(Arc::clone(&state), "message:pending", json!({}))
+            .await
+            .expect("message:pending");
+        assert_eq!(pend["drafts"][0]["display_name"], "Minh");
+        assert_eq!(pend["drafts"][0]["handle"], "12345");
+        assert_eq!(pend["drafts"][0]["text"], "tối nay đi ăn nhé");
+
+        // 5. Tráo sang khoá sai trên cùng DB -> mọi đường đọc đều fail-closed.
+        let wrong_crypto = crate::crypto::EncryptionEngine::new("km14-wrong-ipc-key-0000000000000");
+        let conn = state.db.readers.get().unwrap();
+        assert!(contacts::list_encrypted(&conn, &wrong_crypto, None).is_err());
+        assert!(contacts::resolve_encrypted(&conn, &wrong_crypto, "Minh", None).is_err());
+        assert!(outbox::pending(&conn, &wrong_crypto).is_err());
+        assert!(matches!(
+            outbox::take(&state.db.writer.get().unwrap(), &wrong_crypto, &draft_id).unwrap(),
+            outbox::TakeResult::Locked
+        ));
     }
 }

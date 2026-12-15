@@ -29,6 +29,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { bocKyHieu, kyHieuBao, hoTroKyHieu } from './lib/symbols.mjs'
 
 const REPO = path.resolve(import.meta.dirname, '..')
 
@@ -191,4 +192,100 @@ test('file còn trong git index nhưng đã bị xoá trên đĩa phải báo fi
       fs.renameSync(backup, absTracked)
     }
   }
+})
+
+// ─── K239: Hỗ trợ trích dẫn Python (.py) ────────────────────────────────────
+
+test('K239: bocKyHieu bóc đúng def, async def, class, phương thức và hằng mức module của Python', () => {
+  assert.equal(hoTroKyHieu('scripts/prepare-fleurs-vi.py'), true)
+  assert.equal(hoTroKyHieu('scripts/SAMPLE.PY'), true)
+
+  const pySrc = [
+    '"""',
+    'Docstring mẫu — không được sinh ký hiệu giả:',
+    'FAKE_DOC_CONST = 1',
+    'def fake_in_docstring():',
+    '    pass',
+    '"""',
+    '',
+    'DATASET_ID = "google/fleurs"',
+    'SAMPLE_RATE: int = 16_000',
+    '_INTERNAL_LIMIT: Final[int] = 42',
+    'lowercase_var = "ignored"',
+    '# COMMENT_CONST = 99',
+    '',
+    'def top_func(x: int) -> int:',
+    '    LOCAL_CONST = 123',
+    '    def nested_helper():',
+    '        return LOCAL_CONST',
+    '    return nested_helper() + x',
+    '',
+    'async def async_worker(name: str):',
+    '    return name',
+    '',
+    'class AudioPipeline(Base):',
+    '    """',
+    '    def fake_method(self):',
+    '        pass',
+    '    """',
+    '    @staticmethod',
+    '    def normalize(buf):',
+    '        return buf',
+    '',
+    '    async def run(self):',
+    '        return await async_worker("ok")',
+    '',
+    '    class InnerStage:',
+    '        def step(self):',
+    '            pass',
+    '',
+    'if __name__ == "__main__":',
+    '    MAIN_LOCAL = 1',
+  ].join('\n')
+
+  const syms = bocKyHieu('demo/sample.py', pySrc)
+  const ids = syms.map((s) => `${s.kind}:${s.id}@${s.line}`)
+
+  assert.deepEqual(ids, [
+    'const:DATASET_ID@8',
+    'const:SAMPLE_RATE@9',
+    'const:_INTERNAL_LIMIT@10',
+    'def:top_func@14',
+    'def:async_worker@20',
+    'class:AudioPipeline@23',
+    'def:AudioPipeline::normalize@29',
+    'def:AudioPipeline::run@32',
+    'class:AudioPipeline::InnerStage@35',
+    'def:AudioPipeline::InnerStage::step@36',
+  ])
+
+  // kyHieuBao phải trỏ đúng phương thức khi dòng nằm trong thân phương thức
+  assert.equal(kyHieuBao(syms, 30)?.id, 'AudioPipeline::normalize')
+  assert.equal(kyHieuBao(syms, 33)?.id, 'AudioPipeline::run')
+  assert.equal(kyHieuBao(syms, 9)?.id, 'SAMPLE_RATE')
+})
+
+test('K239: docs-citations nhận neo ký hiệu .py hợp lệ (def, class, method, hằng) và không nuốt dấu chấm cuối câu', () => {
+  const ket = doVoiTaiLieu([
+    'Hằng mức module: `scripts/prepare-fleurs-vi.py#SAMPLE_RATE`.',
+    'Hàm mức module: `scripts/prepare-fleurs-vi.py#materialize` và `scripts/fetch-wake-public-corpus.py#normalize_text`.',
+    'Class và hằng: `scripts/fetch-wake-public-corpus.py#RejectedAudioSample`, `scripts/fetch-wake-public-corpus.py#ALLOWED_SPLITS`.',
+    'Phương thức trong class (cả `::` lẫn `.`): `scripts/prepare-fleurs-vi.test.py#PrepareFleursViTests::test_writes_pcm16_wav_and_relative_jsonl_manifest` và `scripts/prepare-fleurs-vi.test.py#PrepareFleursViTests.test_accepts_undecoded_wav_bytes_without_torchcodec`.',
+    'Toạ độ số dòng hợp lệ: `scripts/prepare-fleurs-vi.py:19-23`.',
+  ].join('\n'))
+
+  assert.deepEqual(ket, [], 'mọi trích dẫn .py hợp lệ phải qua cổng không lỗi')
+})
+
+test('K239: docs-citations bắt đúng trích dẫn .py hỏng (sai ký hiệu, vượt dòng, sai tệp)', () => {
+  const ket = doVoiTaiLieu([
+    'Ký hiệu không tồn tại: `scripts/prepare-fleurs-vi.py#khong_ton_tai`',
+    'Số dòng vượt cuối tệp: `scripts/prepare-fleurs-vi.py:99999`',
+    'Tệp .py không tồn tại: `scripts/tep-py-khong-ton-tai.py:1`',
+  ].join('\n'))
+
+  assert.equal(ket.length, 3, 'phải bắt đủ cả 3 lỗi trích dẫn .py')
+  assert.equal(ket[0].loai, 'ky-hieu-khong-ton-tai')
+  assert.equal(ket[1].loai, 'so-dong-vuot-file')
+  assert.equal(ket[2].loai, 'file-khong-ton-tai')
 })

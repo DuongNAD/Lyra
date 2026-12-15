@@ -16,6 +16,15 @@ import {
   type BodyLinkEnvelope,
   type BodyLinkMessage,
 } from './bodyLinkCodec';
+import {
+  isPairingCameraCloseReason,
+  isPairingCameraSource,
+  normalizePairingCode,
+  normalizePairingHost,
+  parsePairingPort,
+  type PairingCameraCloseReason,
+  type PairingCameraSource,
+} from './cupPairQr';
 
 export const DEFAULT_CUP_BRIDGE_WS_URL = 'ws://127.0.0.1:9444/ws';
 export const CUP_WS_SUBPROTOCOL = 'liva-cup-v1';
@@ -37,6 +46,8 @@ const OUTBOUND_CONTROL_TYPES = new Set([
   'unpair',
   'reconnect',
   'mcp_ui_response',
+  'pairing_wake_detected',
+  'pairing_camera_cancel',
 ]);
 
 export const CUP_MCP_UI_ACTIONS = [
@@ -101,11 +112,56 @@ export interface CupControlMcpUiRequestInbound {
   params?: Record<string, unknown>;
 }
 
+/** Cầu nối đã nghe từ đánh thức khi `unpaired` và mở cửa sổ chờ 2 tiếng vỗ tay (`QD-K251-CAM-1412`). */
+export interface CupControlPairingCameraArmInbound {
+  type: 'pairing_camera_arm';
+  ttl_ms: number;
+}
+
+/** Cầu nối xác nhận đủ điều kiện mở tạm camera quét QR `<= 120 000 ms` (`QD-K251-CAM-1412`). */
+export interface CupControlPairingCameraOpenInbound {
+  type: 'pairing_camera_open';
+  ttl_ms: number;
+  source: PairingCameraSource;
+}
+
+/** Cầu nối yêu cầu đóng sớm/hết hạn cửa sổ camera ghép đôi (fail-closed, `QD-K251-CAM-1412`). */
+export interface CupControlPairingCameraCloseInbound {
+  type: 'pairing_camera_close';
+  reason: PairingCameraCloseReason;
+}
+
+/** Trạng thái chế độ lệnh ngoại tuyến cục bộ từ `liva-cup-bridge` (N44 / K252 / K280). */
+export interface CupControlOfflineModeStatusInbound {
+  type: 'offline_mode_status';
+  active: boolean;
+  sidecar_running: boolean;
+  reason?: string | null;
+}
+
+/** Kết quả thực thi lệnh ngoại tuyến cục bộ từ `liva-cup-bridge` (hỏi giờ, âm lượng, hẹn giờ — K252). */
+export interface CupControlOfflineCommandResultInbound {
+  type: 'offline_command_result';
+  kind: string;
+  ok: boolean;
+  text: string;
+  spoken_time_hm?: string | null;
+  unix_timestamp_secs?: number | null;
+  volume_percent?: number | null;
+  timer_remaining_secs?: number | null;
+  timer_state?: string | null;
+}
+
 export type CupControlInbound =
   | CupControlStatusInbound
   | CupControlPairingResultInbound
   | CupControlErrorInbound
-  | CupControlMcpUiRequestInbound;
+  | CupControlMcpUiRequestInbound
+  | CupControlPairingCameraArmInbound
+  | CupControlPairingCameraOpenInbound
+  | CupControlPairingCameraCloseInbound
+  | CupControlOfflineModeStatusInbound
+  | CupControlOfflineCommandResultInbound;
 
 /** Hồi âm uỷ quyền MCP từ `cup.html` gửi trả `liva-cup-bridge` (`QD-D21-CUP-MCP` Phương án C). */
 export interface CupControlMcpUiResponseOutbound {
@@ -124,6 +180,8 @@ export type CupControlOutbound =
   | { type: 'pair_cancel' }
   | { type: 'unpair' }
   | { type: 'reconnect' }
+  | { type: 'pairing_wake_detected' }
+  | { type: 'pairing_camera_cancel' }
   | CupControlMcpUiResponseOutbound;
 
 export type Unsubscribe = () => void;
@@ -247,6 +305,29 @@ export function isCupControlInbound(value: unknown): value is CupControlInbound 
         (obj.params !== null && typeof obj.params === 'object' && !Array.isArray(obj.params));
       return validReqId && validAction && validParams;
     }
+    case 'pairing_camera_arm':
+      return typeof obj.ttl_ms === 'number' && Number.isFinite(obj.ttl_ms) && obj.ttl_ms >= 0;
+    case 'pairing_camera_open':
+      return (
+        typeof obj.ttl_ms === 'number' &&
+        Number.isFinite(obj.ttl_ms) &&
+        obj.ttl_ms >= 0 &&
+        isPairingCameraSource(obj.source)
+      );
+    case 'pairing_camera_close':
+      return isPairingCameraCloseReason(obj.reason);
+    case 'offline_mode_status':
+      return (
+        typeof obj.active === 'boolean' &&
+        typeof obj.sidecar_running === 'boolean' &&
+        (obj.reason === undefined || obj.reason === null || typeof obj.reason === 'string')
+      );
+    case 'offline_command_result':
+      return (
+        typeof obj.kind === 'string' &&
+        typeof obj.ok === 'boolean' &&
+        typeof obj.text === 'string'
+      );
     default:
       return false;
   }
@@ -265,6 +346,17 @@ export function assertCupControlOutboundValid(message: CupControlOutbound): void
     }
     if (typeof message.ok !== 'boolean') {
       throw new Error('mcp_ui_response bắt buộc có trường ok kiểu boolean');
+    }
+  }
+  if (message.type === 'pair_submit') {
+    if (!normalizePairingHost(message.host)) {
+      throw new Error('pair_submit có host không hợp lệ');
+    }
+    if (parsePairingPort(message.port) === null) {
+      throw new Error('pair_submit có port không hợp lệ');
+    }
+    if (!normalizePairingCode(message.code)) {
+      throw new Error('pair_submit có mã PIN không đúng định dạng 6 chữ số');
     }
   }
 }

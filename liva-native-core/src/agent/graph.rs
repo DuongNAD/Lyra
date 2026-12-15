@@ -241,6 +241,7 @@ pub use heard_reply::{
     HeardReply, INTERRUPTED_TURN_KEY, MAX_PARTIAL_REPLY_CHARS, SpokenClause, SpokenTracker,
     heard_assistant_message, interrupted_turn_recovery, partial_reply_for_ledger,
     reconcile_interrupted_checkpoint, reconcile_interrupted_state, reconcile_interrupted_turn,
+    restore_resumed_checkpoint_full_reply,
 };
 pub use intent::{Intent, route_intent};
 pub use memory_scope::{
@@ -250,7 +251,8 @@ pub use memory_scope::{
     persist_turn_scoped, recall_context, recall_context_scoped,
 };
 pub use pipeline::{
-    build_pipeline_graph, build_pipeline_graph_with_tracker, finish_streamed_completion,
+    build_pipeline_graph, build_pipeline_graph_with_tracker,
+    build_pipeline_graph_with_tracker_and_ticket, finish_streamed_completion,
     send_llm_chunk_if_current,
 };
 

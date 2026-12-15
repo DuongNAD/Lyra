@@ -223,7 +223,13 @@ fn assert_clean_reconnecting_events_with_capped_backoff(
                     non_zero_backoffs.push((*attempt, *backoff_ms));
                 }
             }
-            BridgeControlEvent::Error { .. } | BridgeControlEvent::McpUiRequest { .. } => {}
+            BridgeControlEvent::Error { .. }
+            | BridgeControlEvent::McpUiRequest { .. }
+            | BridgeControlEvent::OfflineModeStatus { .. }
+            | BridgeControlEvent::OfflineCommandResult { .. }
+            | BridgeControlEvent::PairingCameraArm { .. }
+            | BridgeControlEvent::PairingCameraOpen { .. }
+            | BridgeControlEvent::PairingCameraClose { .. } => {}
         }
     }
 

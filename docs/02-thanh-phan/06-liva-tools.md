@@ -1,8 +1,8 @@
 ---
 title: "Crate liva-tools: CLI chẩn đoán, benchmark và đánh giá"
-updated: 2026-12-07
-commit: fd48b5e2
-stale-ok: 0813a104
+updated: 2026-12-14
+commit: 4398ed33
+stale-ok: c91912b5
 status: living
 covers:
   - crates/liva-tools/Cargo.toml
@@ -25,7 +25,7 @@ Crate là thành viên workspace và phụ thuộc trực tiếp `liva-native-co
 
 ## 2. Cây lệnh
 
-Bốn nhóm lệnh cấp một (`crates/liva-tools/src/main.rs#Commands`):
+Năm nhóm lệnh cấp một (`crates/liva-tools/src/main.rs#Commands`):
 
 ```
 liva-tools
@@ -42,8 +42,9 @@ liva-tools
 ├── bench [đích]          đo độ trễ/thông lượng                (BenchTarget)
 │   └── ttft | wer | rag | fact_trie | voice | wakeword | router
 ├── doctor                kiểm tra trước khi chạy (5 mục)       (DoctorArgs)
-└── eval [đích]           đánh giá                              (EvalTarget)
-    └── tool_calling | recall | retrieval | stress | vietnamese
+├── eval [đích]           đánh giá                              (EvalTarget)
+│   └── tool_calling | recall | retrieval | stress | vietnamese
+└── reembed               kiểm kê & nhúng lại vector lệch model (ReembedArgs)
 ```
 
 ## 3. Chi tiết từng nhóm
@@ -95,9 +96,13 @@ Không kiểm CUDA/VRAM. Cờ `--check-models` được khai báo nhưng không 
 
 `eval` không kèm đích chạy `recall`, `retrieval`, `stress`, `tool_calling`, `vietnamese` (`crates/liva-tools/src/main.rs#run_eval`). Các đích nhận tham số riêng: `tool_calling --dataset`, `recall --suite` (alias `liva`), `retrieval --queries`, `stress --rounds`, `vietnamese --out-markdown` (alias `vi`) (`crates/liva-tools/src/main.rs#EvalTarget`). Lưu ý: đích `vietnamese` gọi `liva-native-core/src/eval/vietnamese_suite.rs#run_vietnamese_evaluation_suite`, chỉ chấm bộ định tuyến mẫu `DeterministicToolRouter` trên các ca sinh theo khuôn (không chấm đường xử lý thật của lõi hay model GGUF cục bộ); riêng `eval retrieval` được đánh dấu rõ là kiểm khói đồ chơi dùng bảng tạm `knowledge_items` + `LIKE` trên 5 câu tiếng Anh, **không** đo `vec_idx` thật (để đo mốc truy hồi bộ nhớ tiếng Việt thật của K50, dùng `cargo test -p liva-native-core --test harness memory_eval -- --nocapture`, mã ở `liva-native-core/tests/memory_eval.rs`).
 
+### 3.5. `reembed`
+
+Định nghĩa ở `crates/liva-tools/src/main.rs#ReembedArgs`, xử lý ở `crates/liva-tools/src/main.rs#run_reembed` (K148 / K144-4). Hỗ trợ `--db <file>`, `--model-dir <dir>`, `--batch-size <n>` (mặc định `32`, tối đa `256`), `--max-vectors <n>`, `--dry-run` (chỉ kiểm kê bằng `liva-native-core/src/db.rs#get_embedding_model_inventory_with_crypto`, không ghi DB) và `--json`. Khi chạy thật, mở `EmbeddingEngine`, đọc khoá từ `LIVA_ENCRYPTION_KEY` hoặc `.device_key` cạnh DB (fail-closed nếu thiếu khoá), rồi gọi `liva-native-core/src/db.rs#reembed_mismatched_batch_after_with` theo từng lô `SAVEPOINT` (bỏ qua fail-closed các hàng `Locked`, giữ nguyên `created_at`/`last_accessed_at`/`access_count`/`decay_weight`).
+
 ## 4. Quan hệ với `liva-native-core/src/bin/`
 
-Thư mục `liva-native-core/src/bin/` có 30 file (`verify_round2.rs`, `voice_stress.rs`, `wakeword_probe.rs`, `onnx_probe.rs`…). Vì `liva-native-core` đặt `autobins = false` (`liva-native-core/Cargo.toml:8`) và chỉ khai báo chín `[[bin]]` — `liva-native-core` (`src/main.rs`), `ttft_bench`, `kv_snapshot_probe` (thêm ở N27a, `5a02bc40`: công cụ đo chụp KV so với warm-up lại persona), `wer_bench`, `token_count` (thêm ở N32, `4d8324cc`: công cụ đo token/từ trên từ vựng GGUF), `smart_turn_eval` (thêm ở N34, `99b1d44e`: công cụ đo Smart Turn v3 trên tập kiểm tiếng Việt), `vieneu_probe`, `voice_turn_replay` và `wakeword_benchmark` (công cụ đo recall và FPPH của classifier wake word, gọi qua `npm run wake:benchmark`) (`liva-native-core/Cargo.toml:149-183`) — 22 file còn lại **không được build** (30 file trong thư mục, trừ tám file có khai báo). **[THIẾU]**: các lệnh dạng `.\target\debug\verify_round2.exe` không còn tạo ra được; phần lớn chức năng thăm dò tương ứng nay nằm trong `liva-tools`.
+Thư mục `liva-native-core/src/bin/` có 31 file (`verify_round2.rs`, `voice_stress.rs`, `wakeword_probe.rs`, `onnx_probe.rs`…). Vì `liva-native-core` đặt `autobins = false` (`liva-native-core/Cargo.toml:8`) và chỉ khai báo mười `[[bin]]` — `liva-native-core` (`src/main.rs`), `ttft_bench`, `kv_snapshot_probe` (thêm ở N27a, `5a02bc40`: công cụ đo chụp KV so với warm-up lại persona), `kv_side_call_probe` (thêm ở N27g / `K255`: công cụ đo đối chứng A/B/C bảo toàn tiền tố KV qua lời gọi phụ), `wer_bench`, `token_count` (thêm ở N32, `4d8324cc`: công cụ đo token/từ trên từ vựng GGUF), `smart_turn_eval` (thêm ở N34, `99b1d44e`: công cụ đo Smart Turn v3 trên tập kiểm tiếng Việt), `vieneu_probe`, `voice_turn_replay` và `wakeword_benchmark` (công cụ đo recall và FPPH của classifier wake word, gọi qua `npm run wake:benchmark`) (`liva-native-core/Cargo.toml:150-188`) — 22 file còn lại **không được build** (31 file trong thư mục, trừ chín file có khai báo). **[THIẾU]**: các lệnh dạng `.\target\debug\verify_round2.exe` không còn tạo ra được; phần lớn chức năng thăm dò tương ứng nay nằm trong `liva-tools`.
 
 ## 5. Hạn chế đã biết
 

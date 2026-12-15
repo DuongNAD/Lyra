@@ -422,7 +422,7 @@ impl std::fmt::Debug for PushTarget {
 }
 
 impl PushTarget {
-    pub fn from_values(token: Option<&str>, allowed_ids: Option<&str>) -> Self {
+    fn from_token_and_allowed(token: Option<Zeroizing<String>>, allowed_ids: Option<&str>) -> Self {
         let mut seen = HashSet::new();
         let mut chat_ids = Vec::new();
         let mut truncated = false;
@@ -445,20 +445,25 @@ impl PushTarget {
                 "TELEGRAM_ALLOWED_IDS vượt trần {MAX_PUSH_CHAT_IDS} chat_id cho sổ báo cáo; chỉ giữ {MAX_PUSH_CHAT_IDS} ID hợp lệ đầu tiên"
             );
         }
-        Self {
-            token: token
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(|t| Zeroizing::new(t.to_string())),
-            chat_ids,
-        }
+        Self { token, chat_ids }
+    }
+
+    pub fn from_values(token: Option<&str>, allowed_ids: Option<&str>) -> Self {
+        let token = token
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| Zeroizing::new(t.to_string()));
+        Self::from_token_and_allowed(token, allowed_ids)
+    }
+
+    fn from_env_vars(token_var: &str, allowed_var: &str) -> Self {
+        let token = crate::telegram::read_bot_token_from_env_var(token_var);
+        let allowed_ids = std::env::var(allowed_var).ok();
+        Self::from_token_and_allowed(token, allowed_ids.as_deref())
     }
 
     pub fn from_env() -> Self {
-        Self::from_values(
-            std::env::var("TELEGRAM_BOT_TOKEN").ok().as_deref(),
-            std::env::var("TELEGRAM_ALLOWED_IDS").ok().as_deref(),
-        )
+        Self::from_env_vars("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_IDS")
     }
 
     pub fn token_str(&self) -> Option<&str> {
@@ -536,6 +541,30 @@ pub async fn record_with(
     Ok(id)
 }
 
+/// Hằng số thay thế an toàn khi tiêu đề báo cáo mã hoá không thể giải mã (sai khoá / hỏng vỏ `v2:`).
+pub const LOCKED_REPORT_TITLE: &str = "[Báo cáo đã khoá]";
+
+/// Mã hoá tiêu đề báo cáo kiểu `v2:` (AES-256-GCM) trước khi lưu SQLite (`K244` / `R8-23`),
+/// tái sử dụng helper lưu trữ chuẩn của `#368`.
+pub(crate) fn encrypt_report_title(
+    crypto: &crate::crypto::EncryptionEngine,
+    scrubbed_title: &str,
+) -> Result<String, String> {
+    crate::commands::timer::encrypt_stored_field(crypto, scrubbed_title)
+        .map_err(|e| format!("Không mã hóa được tiêu đề báo cáo: {e}"))
+}
+
+/// Giải mã tiêu đề báo cáo theo chế độ song song + fail-closed (`K244` / `R8-23`):
+/// - Bản mã `v2:` hợp lệ → `Ok(plaintext)`.
+/// - Dòng bản rõ cũ trước `K244` → `Ok(stored)` (tương thích ngược).
+/// - Sai khoá / sửa ciphertext / vỏ `v2:` hỏng → `Err(reason)` (tuyệt đối không rò ciphertext).
+pub(crate) fn decrypt_report_title(
+    crypto: &crate::crypto::EncryptionEngine,
+    stored: &str,
+) -> Result<String, &'static str> {
+    crate::commands::timer::decrypt_stored_field(crypto, stored)
+}
+
 /// Future boxed cho kênh đẩy báo cáo (cho phép tiêm kênh gửi giả trong kiểm thử offline).
 pub type BoxedPushFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
@@ -557,7 +586,10 @@ pub async fn record_with_transport<F>(
 where
     F: FnOnce(PushTarget, String) -> BoxedPushFuture + Send + 'static,
 {
-    let title = truncate_title(title);
+    let raw_title = truncate_title(title);
+    let push_title = scrub_push_title(&raw_title);
+    let title_was_scrubbed = push_title != raw_title;
+    let title_cipher = encrypt_report_title(&state.crypto, &push_title)?;
     let body_cipher = if body.is_empty() {
         None
     } else {
@@ -569,7 +601,6 @@ where
         )
     };
     let (kind, source, level_str) = (kind.to_string(), source.to_string(), level.as_str());
-    let title_db = title.clone();
     let now = now_ms();
     let want_push = cfg.enabled && target.usable() && level != ReportLevel::Info;
     let limiter_for_db = limiter.clone();
@@ -584,7 +615,7 @@ where
                 now,
                 &kind,
                 level_str,
-                &title_db,
+                &title_cipher,
                 body_cipher.as_deref(),
                 &source,
             )
@@ -616,13 +647,12 @@ where
     crate::cup::announce::spawn_report_announce_if_eligible(
         Arc::clone(state),
         level,
-        scrub_push_title(&title),
+        push_title.clone(),
     );
 
     if push {
         let db = state.db.clone();
-        let push_title = scrub_push_title(&title);
-        if push_title != title {
+        if title_was_scrubbed {
             tracing::warn!(
                 "Đã che mẫu bí mật nghi ngờ trong tiêu đề báo cáo {id} trước khi đẩy ra Telegram"
             );
@@ -1387,5 +1417,46 @@ mod tests {
             assert_eq!(dir_mode, 0o700, "thư mục Lyra_Reports phải có quyền 0700");
             assert_eq!(file_mode, 0o600, "tệp tóm tắt ngày phải có quyền 0600");
         }
+    }
+
+    #[test]
+    fn k243_push_target_from_env_vars_zeroizes_and_trims() {
+        struct EnvGuard(&'static str, &'static str);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    std::env::remove_var(self.0);
+                    std::env::remove_var(self.1);
+                }
+            }
+        }
+
+        const TOK_VAR: &str = "LIVA_TEST_K243_REPORTS_TG_TOKEN";
+        const IDS_VAR: &str = "LIVA_TEST_K243_REPORTS_TG_IDS";
+        let _guard = EnvGuard(TOK_VAR, IDS_VAR);
+
+        unsafe {
+            std::env::set_var(TOK_VAR, "   ");
+            std::env::set_var(IDS_VAR, "1001, 1002");
+        }
+        let blank = PushTarget::from_env_vars(TOK_VAR, IDS_VAR);
+        assert!(blank.token.is_none());
+        assert!(!blank.usable());
+        assert_eq!(blank.chat_ids, vec![1001, 1002]);
+
+        unsafe {
+            std::env::set_var(TOK_VAR, " 555666:AAH_REPORTS_SECRET \n");
+        }
+        let populated = PushTarget::from_env_vars(TOK_VAR, IDS_VAR);
+        let tok_ref: &Zeroizing<String> = populated
+            .token
+            .as_ref()
+            .expect("token hợp lệ phải được bọc Zeroizing<String>");
+        assert_eq!(tok_ref.as_str(), "555666:AAH_REPORTS_SECRET");
+        assert!(populated.usable());
+        assert!(
+            !format!("{populated:?}").contains("AAH_REPORTS_SECRET"),
+            "Debug của PushTarget không được lộ token"
+        );
     }
 }

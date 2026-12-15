@@ -19,8 +19,8 @@
 //! sinh, không phải CRUD. Xem test `owns` ở `commands/task.rs`.
 
 use crate::{
-    AppState, agent, configured_models_dir, handle_chat_completion_scoped, llm,
-    verify_model_artifact_async,
+    AppState, agent, authorization::Principal, configured_models_dir,
+    handle_chat_completion_for_principal, llm, verify_model_artifact_async,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -53,6 +53,17 @@ pub async fn handle(
     tx: Option<Sender<String>>,
     req_id: Option<String>,
 ) -> Result<Value, String> {
+    handle_for_principal(state, command, payload, tx, req_id, Principal::Owner).await
+}
+
+pub async fn handle_for_principal(
+    state: Arc<AppState>,
+    command: &str,
+    payload: Value,
+    tx: Option<Sender<String>>,
+    req_id: Option<String>,
+    principal: Principal,
+) -> Result<Value, String> {
     match command {
         "llm:swap_model" => swap_model(state, payload).await,
         "llm:embed" => embed(state, payload).await,
@@ -61,13 +72,14 @@ pub async fn handle(
         "llm:cancel" => cancel(state).await,
         "chat:completion" => {
             let memory_scope = agent::graph::ConversationMemoryScope::new("local", "default")?;
-            handle_chat_completion_scoped(
+            handle_chat_completion_for_principal(
                 state,
                 payload,
                 tx,
                 req_id,
                 memory_scope,
                 agent::graph::turn_record::CHAT_ENTRY_PATH,
+                principal,
             )
             .await
         }
@@ -246,6 +258,31 @@ async fn cancel(_state: Arc<AppState>) -> Result<Value, String> {
     }))
 }
 
+fn load_task_for_planning(
+    conn: &rusqlite::Connection,
+    crypto: &crate::crypto::EncryptionEngine,
+    task_id: &str,
+) -> Result<(String, String), String> {
+    let (raw_title, raw_description) = conn
+        .query_row(
+            "SELECT title, description FROM tasks WHERE id = ?1",
+            rusqlite::params![task_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .map_err(|e| format!("Failed to query task: {}", e))?;
+
+    let title = crate::commands::timer::decrypt_stored_field(crypto, &raw_title)
+        .map_err(|reason| format!("Không thể giải mã tiêu đề tác vụ (fail-closed): {reason}"))?;
+    let description = crate::commands::timer::decrypt_stored_field(crypto, &raw_description)
+        .map_err(|reason| format!("Không thể giải mã mô tả tác vụ (fail-closed): {reason}"))?;
+    Ok((title, description))
+}
+
 async fn task_plan_chat(
     state: Arc<AppState>,
     payload: Value,
@@ -272,17 +309,7 @@ async fn task_plan_chat(
             .get()
             .map_err(|e| format!("Failed to acquire read connection: {}", e))?;
 
-        conn.query_row(
-            "SELECT title, description FROM tasks WHERE id = ?1",
-            rusqlite::params![task_id_clone],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                ))
-            },
-        )
-        .map_err(|e| format!("Failed to query task: {}", e))
+        load_task_for_planning(&conn, &state_clone.crypto, &task_id_clone)
     })
     .await
     .map_err(|e| format!("Blocking task panicked: {}", e))??;
@@ -505,5 +532,108 @@ mod tests {
             .await
             .expect("embed empty");
         assert_eq!(res, json!([]));
+    }
+
+    #[tokio::test]
+    async fn test_task_plan_chat_decrypts_v2_encrypted_task_and_legacy_plaintext() {
+        let state = create_test_state();
+        let created = crate::commands::task::handle(
+            state.clone(),
+            "add_task",
+            json!({
+                "id": "task_plan_enc_1",
+                "title": "Lập kế hoạch khám sức khoẻ",
+                "description": "Đặt lịch phòng khám trước thứ sáu"
+            }),
+        )
+        .await
+        .expect("add_task encrypted");
+        assert_eq!(created["success"], true);
+
+        let conn = state.db.readers.get().expect("reader");
+        let (raw_title, raw_desc): (String, String) = conn
+            .query_row(
+                "SELECT title, description FROM tasks WHERE id = 'task_plan_enc_1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("raw encrypted row");
+        assert!(raw_title.starts_with("v2:"), "title phải được mã hoá v2:");
+        assert!(
+            raw_desc.starts_with("v2:"),
+            "description phải được mã hoá v2:"
+        );
+
+        let (title, desc) = load_task_for_planning(&conn, &state.crypto, "task_plan_enc_1")
+            .expect("load_task_for_planning decrypts v2");
+        assert_eq!(title, "Lập kế hoạch khám sức khoẻ");
+        assert_eq!(desc, "Đặt lịch phòng khám trước thứ sáu");
+
+        // Tương thích ngược bản rõ cũ chưa mã hoá (kể cả chứa dấu ':')
+        conn.execute(
+            "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at)
+             VALUES ('task_plan_legacy_1', '10:30:00 họp nhóm', 'Ghi chú bản rõ cũ', 'todo', 'medium', 1000, 1000)",
+            [],
+        )
+        .expect("insert legacy task");
+        let (legacy_title, legacy_desc) =
+            load_task_for_planning(&conn, &state.crypto, "task_plan_legacy_1")
+                .expect("load_task_for_planning reads legacy plaintext");
+        assert_eq!(legacy_title, "10:30:00 họp nhóm");
+        assert_eq!(legacy_desc, "Ghi chú bản rõ cũ");
+    }
+
+    #[tokio::test]
+    async fn test_task_plan_chat_fails_closed_on_corrupt_or_wrong_key_v2() {
+        let state = create_test_state();
+        let other_crypto = crate::crypto::EncryptionEngine::new("11111111111111111111111111111111");
+        let wrong_key_title = other_crypto
+            .encrypt("Bí mật khác khoá")
+            .expect("encrypt with other key");
+        let valid_title = state.crypto.encrypt("Tiêu đề hợp lệ").expect("encrypt");
+
+        {
+            let conn = state.db.writer.get().expect("writer");
+            conn.execute(
+                "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at)
+                 VALUES ('task_wrong_key', ?1, 'ok', 'todo', 'medium', 1000, 1000)",
+                rusqlite::params![wrong_key_title],
+            )
+            .expect("insert wrong key task");
+            conn.execute(
+                "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at)
+                 VALUES ('task_corrupt_desc', ?1, 'v2:not-valid-hex:00', 'todo', 'medium', 1000, 1000)",
+                rusqlite::params![valid_title],
+            )
+            .expect("insert corrupt desc task");
+        }
+
+        // task_plan_chat phải fail-closed trước khi đụng router LLM và không rò ciphertext
+        let err_title = handle(
+            state.clone(),
+            "task_plan_chat",
+            json!({ "taskId": "task_wrong_key", "message": "Lên kế hoạch giúp tôi" }),
+            None,
+            None,
+        )
+        .await
+        .expect_err("wrong key title must fail-closed");
+        assert!(err_title.contains("fail-closed"), "err={err_title}");
+        assert!(
+            !err_title.contains("v2:"),
+            "không rò ciphertext: {err_title}"
+        );
+
+        let err_desc = handle(
+            state,
+            "task_plan_chat",
+            json!({ "taskId": "task_corrupt_desc", "message": "Lên kế hoạch giúp tôi" }),
+            None,
+            None,
+        )
+        .await
+        .expect_err("corrupt v2 description must fail-closed");
+        assert!(err_desc.contains("fail-closed"), "err={err_desc}");
+        assert!(!err_desc.contains("v2:"), "không rò ciphertext: {err_desc}");
     }
 }

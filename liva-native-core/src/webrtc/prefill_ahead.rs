@@ -104,16 +104,42 @@ pub fn compare_partial_final(partial: &str, final_text: &str) -> PartialMatch {
     }
 }
 
-/// Tin của lượt thoại: checkpoint (nếu có) + câu người dùng, cắt cửa sổ. Dùng
-/// chung cho lượt thật và prefill trước để ra cùng tiền tố.
+/// N2-T3: bảo đảm tin `system` đầu tiên luôn mang `PERSONA_LIVA` hiện hành ở vị trí `0`.
+///
+/// Checkpoint thoại cũ lưu trước khi nâng cấp `PERSONA_LIVA` nếu giữ nguyên `messages[0]`
+/// sẽ làm lệch tiền tố token so với KV-cache đã warm-up, khiến cả lượt thoại thật lẫn
+/// prefill trước (`N25`) bị trượt prefix (`reused_prefix_tokens = 0`).
+pub fn normalize_system_persona(messages: &mut Vec<Value>) {
+    let current = serde_json::json!({
+        "role": "system",
+        "content": crate::llm::persona::PERSONA_LIVA
+    });
+    match messages
+        .iter()
+        .position(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
+    {
+        Some(0) => {
+            if messages[0].get("content").and_then(|c| c.as_str())
+                != Some(crate::llm::persona::PERSONA_LIVA)
+            {
+                messages[0] = current;
+            }
+        }
+        Some(idx) => {
+            messages.remove(idx);
+            messages.insert(0, current);
+        }
+        None => {
+            messages.insert(0, current);
+        }
+    }
+}
+
+/// Tin của lượt thoại: checkpoint (nếu có) đã chuẩn hoá `PERSONA_LIVA` + câu người dùng,
+/// cắt cửa sổ. Dùng chung cho lượt thật và prefill trước để ra cùng tiền tố.
 pub fn voice_turn_messages(loaded: Option<Vec<Value>>, user_text: &str) -> Vec<Value> {
-    let mut messages = match loaded {
-        Some(m) => m,
-        None => vec![serde_json::json!({
-            "role": "system",
-            "content": crate::llm::persona::PERSONA_LIVA
-        })],
-    };
+    let mut messages = loaded.unwrap_or_default();
+    normalize_system_persona(&mut messages);
     messages.push(serde_json::json!({"role": "user", "content": user_text}));
     crate::agent::state::trim_messages(&mut messages);
     messages
@@ -259,5 +285,66 @@ mod tests {
         let moi = voice_turn_messages(None, "xin chào");
         assert_eq!(moi[0]["role"], "system");
         assert_eq!(moi.len(), 2);
+    }
+
+    #[test]
+    fn checkpoint_cu_duoc_chuan_hoa_ve_persona_hien_hanh() {
+        let stale_hist = vec![
+            serde_json::json!({"role": "system", "content": "PERSONA CU TRUOC N19"}),
+            serde_json::json!({"role": "user", "content": "Chào Lyra"}),
+            serde_json::json!({"role": "assistant", "content": "Chào bạn!"}),
+        ];
+        let msgs = voice_turn_messages(Some(stale_hist), "Mấy giờ rồi?");
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(
+            msgs[0]["content"],
+            crate::llm::persona::PERSONA_LIVA,
+            "tin system cũ phải được nâng lên PERSONA_LIVA hiện hành để giữ KV warm-up prefix"
+        );
+        assert_eq!(msgs[1]["content"], "Chào Lyra");
+        assert_eq!(msgs[2]["content"], "Chào bạn!");
+        assert_eq!(msgs[3]["content"], "Mấy giờ rồi?");
+
+        let fresh = voice_turn_messages(None, "Mấy giờ rồi?");
+        assert_eq!(
+            msgs[0], fresh[0],
+            "tiền tố system sau chuẩn hoá phải khớp tuyệt đối với phiên mới không có checkpoint"
+        );
+    }
+
+    #[test]
+    fn checkpoint_rong_hoac_thieu_system_duoc_chen_persona_o_dau() {
+        let from_empty = voice_turn_messages(Some(vec![]), "alo");
+        assert_eq!(from_empty.len(), 2);
+        assert_eq!(from_empty[0]["role"], "system");
+        assert_eq!(from_empty[0]["content"], crate::llm::persona::PERSONA_LIVA);
+        assert_eq!(from_empty[1]["content"], "alo");
+
+        let no_sys = vec![
+            serde_json::json!({"role": "user", "content": "câu 1"}),
+            serde_json::json!({"role": "assistant", "content": "đáp 1"}),
+        ];
+        let msgs = voice_turn_messages(Some(no_sys), "câu 2");
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[0]["content"], crate::llm::persona::PERSONA_LIVA);
+        assert_eq!(msgs[1]["content"], "câu 1");
+        assert_eq!(msgs[2]["content"], "đáp 1");
+        assert_eq!(msgs[3]["content"], "câu 2");
+    }
+
+    #[test]
+    fn checkpoint_co_system_lech_vi_tri_duoc_dua_len_dau() {
+        let displaced = vec![
+            serde_json::json!({"role": "user", "content": "trước"}),
+            serde_json::json!({"role": "system", "content": "system cũ lệch chỗ"}),
+            serde_json::json!({"role": "assistant", "content": "sau"}),
+        ];
+        let msgs = voice_turn_messages(Some(displaced), "mới");
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[0]["content"], crate::llm::persona::PERSONA_LIVA);
+        assert_eq!(msgs[1]["content"], "trước");
+        assert_eq!(msgs[2]["content"], "sau");
+        assert_eq!(msgs[3]["content"], "mới");
     }
 }

@@ -53,9 +53,9 @@ vcgencmd get_throttled
    sudo raspi-config
    # Chọn: 1 System Options -> S5 Boot / Auto Login -> B4 Desktop Autologin -> Finish -> Reboot
    ```
-5. Cập nhật hệ thống tối thiểu và cài công cụ kiểm thử nếu thiếu (`curl`, `alsa-utils`, `wlr-randr`, `kanshi`, `netcat-openbsd`):
+5. Cập nhật hệ thống tối thiểu và cài công cụ kiểm thử nếu thiếu (`curl`, `alsa-utils`, `wlr-randr`, `kanshi`, `netcat-openbsd`, `chromium`; ảnh Trixie Desktop flash ngày 09/12/2026 không có sẵn Chromium):
    ```bash
-   sudo apt-get update && sudo apt-get install -y curl alsa-utils wlr-randr kanshi netcat-openbsd
+   sudo apt-get update && sudo apt-get install -y curl alsa-utils wlr-randr kanshi netcat-openbsd chromium
    ```
 
 - **Kiểm tra đúng / sai:**
@@ -227,7 +227,7 @@ sudo ~/cup-stage/cup/install.sh \
   --web-dir ~/cup-stage/dist
 ```
 
-*(Ghi chú: `install.sh` tự tạo user hệ thống `liva`, đặt quyền `/var/lib/liva-cup-bridge` thành `0700`, chép web tĩnh vào `/opt/liva-cup/web`, cài `liva-cup-bridge.service`, `liva-cup-kiosk.desktop`, `/usr/local/bin/liva-cup-kiosk`, `/usr/local/bin/liva-cup-check-audio` và `/usr/local/bin/liva-cup-selftest`, rồi bật dịch vụ systemd. Có thể chạy lại lần 2 để kiểm tính idempotent mà không làm mất dữ liệu ghép đôi.)*
+*(Ghi chú: `install.sh` tự tạo user hệ thống `liva`, đặt quyền `/var/lib/liva-cup-bridge` thành `0700`, chép web tĩnh vào `/opt/liva-cup/web`, cài `liva-cup-bridge.service`, `liva-cup-kiosk.desktop`, `/etc/chromium/policies/managed/liva-cup-media.json` (`0644`, root-owned), `/usr/local/bin/liva-cup-kiosk`, `/usr/local/bin/liva-cup-check-audio` và `/usr/local/bin/liva-cup-selftest`, rồi bật dịch vụ systemd. Có thể chạy lại lần 2 để kiểm tính idempotent mà không làm mất dữ liệu ghép đôi.)*
 
 - **Kiểm tra đúng / sai (trên Pi 5):**
   ```bash
@@ -344,8 +344,15 @@ Kiến trúc cốc áp dụng mô hình outbound duy nhất (`10-body-link-spec.
    ```bash
    nc -zv -w 3 <IP_WINDOWS_LIVA> 9443
    ```
-2. Trên **LIVA Dashboard (Windows)**, mở phiên ghép đôi (`cup:pair_start`) để lấy **mã ghép 6 chữ số** (có thời hạn TTL ngắn; nhập sai sẽ tự huỷ mã `ErrPairLocked` và buộc phải mở mã mới).
-3. Từ máy tính, mở đường hầm SSH tạm tới cầu nối cục bộ trên Pi 5 (`ssh -N -L 9444:127.0.0.1:9444 <user>@lyra-cup.local`), rồi chạy **`node scripts/cup-pair.mjs <IP_WINDOWS_LIVA> 9443`** và gõ mã PIN 6 số (ẩn trên màn hình) để gửi `pair_submit` tới `liva-cup-bridge` *(trang `cup.html` trên nhánh `main` chỉ hiển thị trạng thái, chưa có form nhập mã ghép đôi; luồng ghép đôi không cần SSH hiện chờ chủ dự án)*. Chờ dòng `ĐÃ NỐI LIVA.` rồi đóng đường hầm SSH.
+2. Trên **LIVA Dashboard (Windows)**, mở phiên ghép đôi (`cup:pair_start`) để hiển thị **mã QR ghép đôi `liva-pair://v1?...`** và **mã PIN 6 chữ số** (có thời hạn TTL `120 s`; nhập sai sẽ tự huỷ mã `ErrPairLocked` và buộc phải mở mã mới).
+3. **Chọn một trong ba cách gửi thông tin ghép đôi tới Cốc (ưu tiên cách 1 không chạm):**
+   - **Cách 1 — Ghép đôi không chạm bằng QR (đường chính, K251):**
+     - `install.sh` đã cài sẵn Chromium Managed Policy `/etc/chromium/policies/managed/liva-cup-media.json` (`{"VideoCaptureAllowedUrls":["http://127.0.0.1:9444"]}`, quyền `0644`, chỉ cấp cho đúng origin loopback không dùng wildcard) để Chromium trên màn DFR1262 không cảm ứng không hiện hộp thoại xin quyền *"Allow camera?"*.
+     - **Chốt riêng tư:** Policy này **chỉ bỏ hộp thoại trình duyệt** — khi Cốc ở trạng thái `unpaired`, **camera vẫn tắt cứng 100%**. Người dùng nói từ đánh thức (*"Hey Lyra"*) rồi **vỗ tay 2 cái** trong cửa sổ `5 s`; cầu nối `liva-cup-bridge` xác nhận và phát `pairing_camera_open`, khi đó `cup.html` mới mở tạm camera tối đa `120 s` kèm biểu ngữ riêng tư lớn. Đưa mã QR từ LIVA Dashboard vào trước camera Cốc `1–3 s`; ngay khi giải mã hợp lệ `liva-pair://v1` (có đủ `server_fp` 64 hex ghim cứng TLS `Pinned`), `cup.html` **tắt camera tức thì** và gửi `pair_submit` tới cầu nối.
+   - **Cách 2 — Đường dự phòng bàn phím USB (ẩn mặc định trên `cup.html`):**
+     - Khi Pi chưa lắp camera (hoặc muốn nhập tay không cần SSH), cắm tạm bàn phím USB vào Pi 5 lúc Cốc đang `unpaired` và nhấn `F2` (hoặc `Enter` / gõ trực tiếp IP) để mở lớp phủ nhập `IP`, `Cổng` (`9443`) và `Mã PIN 6 số` (ẩn `type="password"`, `autocomplete="off"`, 0 log PIN); nếu kích hoạt quét QR trên máy chưa gắn camera, form cũng tự hiện sẵn. Nhấn `Enter` để ghép rồi rút bàn phím USB.
+   - **Cách 3 — Đường dự phòng qua SSH (giai đoạn bật sớm chưa có mic/camera/bàn phím):**
+     - Từ máy tính, mở đường hầm SSH tạm tới cầu nối cục bộ trên Pi 5 (`ssh -N -L 9444:127.0.0.1:9444 <user>@lyra-cup.local`), rồi chạy **`node scripts/cup-pair.mjs <IP_WINDOWS_LIVA> 9443`** và gõ mã PIN 6 số (ẩn trên màn hình) để gửi `pair_submit` tới `liva-cup-bridge`. Chờ dòng `ĐÃ NỐI LIVA.` rồi đóng đường hầm SSH.
 4. Khi màn hình chuyển trạng thái **Đã nối**, mở lượt nói trên `cup.html` bằng phím `Space`/chuột gỡ lỗi (cách kích hoạt lượt nói trên Cốc thật khi không gắn bàn phím — nút cứng hai chức năng hoặc nghe liên tục — hiện **chờ chủ dự án**) rồi nói một câu tiếng Việt qua mic XVF3800, chờ Lyra trả lời có tiếng qua loa cốc + khẩu hình viseme đồng bộ; sau đó thử **nói chen giữa câu** để xác nhận `FLUSH (barge_in)` cắt loa ngay lập tức.
 
 - **Kiểm tra đúng / sai:**

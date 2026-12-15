@@ -14,6 +14,7 @@ export function vendorChunkName(id: string): string | undefined {
     return 'vendor-pixi'
   }
   if (id.includes('@mediapipe')) return 'vendor-ai'
+  if (id.includes('jsqr')) return 'vendor-qr'
   if (id.includes('vue')) return 'vendor-vue'
   return 'vendor'
 }

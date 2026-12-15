@@ -14,8 +14,19 @@
 export const EMOTION_EXPRESSIONS = ['happy', 'sad', 'angry', 'surprised', 'relaxed'] as const;
 export type EmotionExpression = (typeof EMOTION_EXPRESSIONS)[number];
 
-/** Cường độ mặc định khi LLM chèn thẻ cảm xúc. */
+/** 3 mức cường độ biểu cảm theo sắc thái câu nói (`KA17`). */
+export const EMOTION_INTENSITY_LEVELS = ['mild', 'normal', 'strong'] as const;
+export type EmotionIntensityLevel = (typeof EMOTION_INTENSITY_LEVELS)[number];
+
+/** Cường độ mặc định khi LLM chèn thẻ cảm xúc (tương đương mức `normal`). */
 export const DEFAULT_EMOTION_INTENSITY = 0.7;
+/** Bảng cường độ chuẩn cho 3 mức khi không nói (nhẹ / vừa / mạnh). */
+export const EMOTION_INTENSITY_BY_LEVEL: Readonly<Record<EmotionIntensityLevel, number>> =
+  Object.freeze({
+    mild: 0.42,
+    normal: DEFAULT_EMOTION_INTENSITY,
+    strong: 0.9,
+  });
 /** Thời gian giữ mặc định (giây), tính từ lúc đặt, gồm cả đoạn lên dần. */
 export const DEFAULT_EMOTION_HOLD_S = 4;
 /**
@@ -24,6 +35,26 @@ export const DEFAULT_EMOTION_HOLD_S = 4;
  * happy 0,7 thì miệng chỉ còn mở 30 %. Giữ ≤ 0,45 để khẩu hình còn ≥ 55 %.
  */
 export const SPEAKING_EMOTION_CAP = 0.45;
+
+/**
+ * Co tỉ lệ cường độ biểu cảm khi đang nói sao cho:
+ * - Không vượt trần cứng `SPEAKING_EMOTION_CAP` (`0,45`, bảo toàn `>= 55%` biên độ khẩu hình `KA13`).
+ * - Vẫn phân biệt rõ 3 mức `mild (0,21) < normal (0,35) < strong (0,45)` thay vì kẹp phẳng.
+ */
+export function scaleEmotionForSpeaking(intensity: number): number {
+  const safe = clamp01(intensity);
+  const scaled = safe * (SPEAKING_EMOTION_CAP / EMOTION_INTENSITY_BY_LEVEL.strong);
+  return Math.min(SPEAKING_EMOTION_CAP, scaled);
+}
+
+/** Trả cường độ mục tiêu theo mức (`mild`/`normal`/`strong`) và trạng thái đang nói (`KA17`). */
+export function resolveEmotionIntensity(
+  level: EmotionIntensityLevel,
+  speaking = false
+): number {
+  const base = EMOTION_INTENSITY_BY_LEVEL[level] ?? DEFAULT_EMOTION_INTENSITY;
+  return speaking ? scaleEmotionForSpeaking(base) : base;
+}
 
 const RISE_TAU_S = 0.1;
 const FALL_TAU_S = 0.3;
@@ -155,7 +186,10 @@ export class EmotionLayer {
       othersTotal += this.step(name, 0, dt);
     }
     if (this.target !== null) {
-      const goal = Math.min(this.targetWeight, cap, Math.max(0, 1 - othersTotal));
+      const effectiveTarget = options.speaking
+        ? scaleEmotionForSpeaking(this.targetWeight)
+        : this.targetWeight;
+      const goal = Math.min(effectiveTarget, cap, Math.max(0, 1 - othersTotal));
       this.step(this.target, goal, dt);
     }
     if (this.target !== null && this.targetWeight === 0 && !this.weights.has(this.target)) {

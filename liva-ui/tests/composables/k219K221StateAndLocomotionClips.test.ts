@@ -100,7 +100,7 @@ function readGlbJsonChunk(filePath: string): Record<string, unknown> {
 }
 
 describe('K219 + K221 — Nạp 8 clip trạng thái và 5 clip di chuyển sống động Lyra vào liva-ui', () => {
-  it('chuyển toàn bộ đường dẫn chính sang /animations/lyra/*.vrma (0 trỏ mixamo/*.fbx) nhưng giữ nguyên tệp cũ trên đĩa', () => {
+  it('chuyển toàn bộ đường dẫn chính sang /animations/lyra/*.vrma và đã gỡ sạch 6 tệp mixamo/*.fbx khỏi repo', () => {
     expect(LYRA_K219_STATE_CLIP_KEYS).toHaveLength(8);
     expect(LYRA_K221_LOCOMOTION_CLIP_KEYS).toHaveLength(5);
     expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(33);
@@ -129,9 +129,9 @@ describe('K219 + K221 — Nạp 8 clip trạng thái và 5 clip di chuyển số
       expect(fs.existsSync(diskPath), `Thiếu tệp ${clipPath}`).toBe(true);
     }
 
-    // Không xoá tệp Mixamo cũ trên đĩa
-    expect(fs.existsSync(path.join(PUBLIC_DIR, 'animations/mixamo/idle.fbx'))).toBe(true);
-    expect(fs.existsSync(path.join(PUBLIC_DIR, 'animations/mixamo/walk.fbx'))).toBe(true);
+    // Đã gỡ 6 tệp Mixamo .fbx khỏi repo công khai (KA11 / #269)
+    expect(fs.existsSync(path.join(PUBLIC_DIR, 'animations/mixamo/idle.fbx'))).toBe(false);
+    expect(fs.existsSync(path.join(PUBLIC_DIR, 'animations/mixamo/walk.fbx'))).toBe(false);
     // Không chiếm quyền look-at của người dùng trong trạng thái thở nhàn rỗi
     expect(HEAD_PRIORITY_CLIP_STATES.has('idle_breathe')).toBe(false);
     expect(HEAD_PRIORITY_CLIP_STATES.has('talk_idle')).toBe(true);

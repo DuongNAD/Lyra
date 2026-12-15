@@ -4,8 +4,8 @@ pub mod persona;
 pub mod profile_block;
 
 pub use dynamic_prompt::{
-    DynamicPromptAssembler, PromptAssemblyError, PromptBudget, PromptSlice, SkillDefinition,
-    SlicePriority,
+    DEFAULT_HYSTERESIS_LOW_WATER_PERCENT, DynamicPromptAssembler, HysteresisBudgetPolicy,
+    PromptAssemblyError, PromptBudget, PromptSlice, SkillDefinition, SlicePriority,
 };
 
 use serde::{Deserialize, Serialize};
