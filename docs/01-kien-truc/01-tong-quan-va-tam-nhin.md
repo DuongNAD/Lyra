@@ -1,6 +1,6 @@
 ---
 title: "Tổng quan kiến trúc LIVA"
-updated: 2026-12-14
+updated: 2026-12-15
 commit: 9310d97b
 stale-ok: 5896eb27
 status: living
@@ -74,7 +74,7 @@ Cổng WebSocket 8002 cũ đã bị xoá ở `f041c08` (21/09/2026); không còn
 | Chế độ quyền CUA | `standard` (chỉ đọc), `bounded` (mặc định: allowlist tiến trình, chặn cửa sổ được bảo vệ và phím tắt nguy hiểm), `unrestricted`; chọn bằng `LIVA_CUA_PERMISSION_MODE` (`crates/liva-cua/src/types.rs#PermissionMode`). Hành động CUA chạy ngay, không có bước chờ duyệt | **[OK]** |
 | Công tắc ngắt CUA | Luồng riêng hỏi phím Esc mỗi 5 ms và dừng hành động đang chạy (`crates/liva-cua/src/kill_switch.rs#KillSwitchController::start_poller`); tắt bằng `LIVA_CUA_KILL_SWITCH=0` | **[OK]** |
 | Nhật ký CUA | Ghi bảng `cua_audit_ledger` (`crates/liva-cua/src/audit.rs#CuaAuditStore::init_tables`) qua DbActor, nối ở `liva-native-core/src/boot.rs#build_app_state`; tắt bằng `LIVA_CUA_AUDIT_LOGGING=0` | **[OK]** |
-| Sổ cái `action_audit_ledger` | Bảng có sẵn, nhưng hàm ghi duy nhất nằm trong `ScopedToolRegistry` và không có call-site nào ngoài test | **[THIẾU]** |
+| Sổ cái `action_audit_ledger` | Mọi đường thực thi công cụ thật (đồ thị tác nhân `mcp_tool_exec`/`tool_exec`, lệnh IPC `mcp:call_tool`/`mcp_client:call_tool` bao gồm máy chủ `cup`, `integration:smart_home_control`, `learning_hub` Sirius/Vega, và `smart_drive`) đều đi qua điểm nghẽn chung `liva-native-core/src/llm/tool_calling.rs#execute_audited_mcp` / `liva-native-core/src/llm/tool_calling.rs#execute_audited_text`, che bí mật qua `SecretScrubber` trước khi cắt 4 096 ký tự rồi ghi 1 dòng vào `action_audit_ledger` qua `RedactedAuditLedger::record_action` sau khi thực thi (kể cả khi công cụ trả lỗi; lời gọi bị `ExecPolicy` chặn trước khi chạy không ghi). | **[OK]** |
 | Thoát chuỗi phân cách prompt | `liva-native-core/src/llm/prompt/persona.rs#sanitize_untrusted` lọc ký tự điều khiển/Bidi/zero-width/Unicode Tag rồi đổi `<` thành `&lt;` (hoặc `[` thành `&#91;`) không phân biệt hoa/thường cho 35 chuỗi phân cách (ChatML, Gemma 4 / Nemotron-SEA-LION gồm `<|think|>`, Llama/Mistral, thinking, cặp thẻ mở/đóng dữ liệu nội bộ) trước khi ghép vào prompt; giảm rủi ro chèn phân cách vai trò, không chặn được mọi dạng prompt injection | **[OK]** |
 | Job Object cho tiến trình con | `WindowsProcessGuard` (KILL_ON_JOB_CLOSE, trần `liva-native-core/src/llm/sidecar.rs#DEFAULT_JOB_MEMORY_LIMIT_BYTES` = 512 MB) có code nhưng không được gọi ở đường chạy nào | **[THIẾU]** |
 
@@ -91,7 +91,7 @@ Chưa có số đo RAM/VRAM nào được ghi nhận làm chuẩn trong code; t�
 ## 7. Hạn chế đã biết
 
 - API HTTP tương thích OpenAI yêu cầu `Authorization: Bearer <LIVA_OPENAI_TOKEN>` (`>= 32` ký tự) và chỉ mặc định bind loopback (`127.0.0.1`); đặt `LIVA_SERVER_HOST` khác `127.0.0.1` sẽ mở cổng ra mạng ngoài mà bản thân server chưa bật TLS nội tại, nên cần đặt sau reverse proxy TLS.
-- Các mục **[THIẾU]** ở mục 5 (`action_audit_ledger`, Job Object) là code có sẵn nhưng chưa nối dây.
+- Mục **[THIẾU]** ở mục 5 (Job Object `WindowsProcessGuard`) là code có sẵn nhưng chưa nối dây.
 
 ## Liên quan
 
