@@ -1238,6 +1238,9 @@ pub async fn handle_command(
     if commands::messaging::owns(command) {
         return commands::messaging::handle(state, command, payload).await;
     }
+    if commands::smart_drive::owns(command) {
+        return commands::smart_drive::handle(state, command, payload).await;
+    }
     if commands::skill_store::owns(command) {
         return commands::skill_store::handle(state, command, payload).await;
     }

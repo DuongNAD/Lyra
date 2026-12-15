@@ -88,7 +88,9 @@
 use crate::llm::prompt::chat_prompt::cap_tool_result;
 use crate::mcp::client::{default_config_path, global_registry, load_config};
 use crate::mcp::protocol::{CallToolRequest, CallToolResult, Tool, ToolContent};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -726,6 +728,14 @@ impl TidyKind {
             Self::Organize => TOOL_SSD_ORGANIZE,
         }
     }
+
+    /// Nhãn ngắn ổn định cho IPC/UI và hàm băm kế hoạch.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Organize => "organize",
+        }
+    }
 }
 
 /// Đọc `action` (bắt buộc). Mọi khoá khác bị bỏ qua.
@@ -759,6 +769,70 @@ fn real_params_from_plan(kind: TidyKind, dry: &Value) -> Value {
     p
 }
 
+/// Một thao tác cụ thể trong kế hoạch chạy thử để UI hiển thị rõ trước khi người dùng bấm xác nhận.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanOperation {
+    /// Loại thao tác: `"delete"` (xoá), `"move"` (chuyển), `"rename"` (đổi tên).
+    pub op: String,
+    /// Đường dẫn nguồn / mục tiêu đã rút gọn an toàn.
+    pub source: String,
+    /// Đường dẫn đích (với `"move"`/`"rename"`), `None` với `"delete"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// Chi tiết bổ sung (nhãn phân loại, kích thước dự kiến).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Dạng chỉ đọc của một kế hoạch chạy thử đang chờ người dùng xác nhận (trả qua IPC cho UI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPlanView {
+    pub plan_id: String,
+    pub kind: String,
+    pub count: u64,
+    pub summary: String,
+    pub operations: Vec<PlanOperation>,
+    /// SHA-256 hex cố định theo `(plan_id, kind, params, count, operations)`.
+    /// UI gửi lại nguyên văn khi xác nhận để lõi phát hiện kế hoạch đã bị đổi sau khi xem.
+    pub fingerprint: String,
+    pub expires_in_secs: u64,
+}
+
+/// Lý do từ chối khi xác minh kế hoạch pha 2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanVerifyError {
+    UnknownPlanId,
+    Expired,
+    ModifiedOrFingerprintMismatch,
+}
+
+impl std::fmt::Display for PlanVerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownPlanId => {
+                write!(
+                    f,
+                    "Không tìm thấy mã kế hoạch chạy thử hợp lệ; chưa thực thi gì."
+                )
+            }
+            Self::Expired => {
+                write!(
+                    f,
+                    "Kế hoạch chạy thử đã hết hạn; hãy chạy thử lại trước khi xác nhận."
+                )
+            }
+            Self::ModifiedOrFingerprintMismatch => {
+                write!(
+                    f,
+                    "Kế hoạch đã thay đổi sau khi xem hoặc mã băm không khớp; đã từ chối thực thi."
+                )
+            }
+        }
+    }
+}
+
 /// Kế hoạch chạy thử đã rút gọn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanDigest {
@@ -766,6 +840,48 @@ pub struct PlanDigest {
     pub count: u64,
     /// Vài dòng đầu (đã cắt ngắn).
     pub lines: Vec<String>,
+    /// Danh sách thao tác cấu trúc cho hộp thoại xác nhận UI (chuyển / xoá / đổi tên).
+    pub operations: Vec<PlanOperation>,
+}
+
+fn parent_dir_normalized(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
+        Some(idx) => &trimmed[..idx],
+        None => "",
+    }
+}
+
+fn classify_organize_op(src_path: Option<&str>, dest_path: &str) -> &'static str {
+    let Some(src) = src_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "move";
+    };
+    let dst = dest_path.trim();
+    if src != dst && parent_dir_normalized(src) == parent_dir_normalized(dst) {
+        "rename"
+    } else {
+        "move"
+    }
+}
+
+/// Tính mã băm SHA-256 bất biến của kế hoạch chạy thử để phát hiện sửa đổi sau khi xem.
+pub fn compute_plan_fingerprint(
+    plan_id: &str,
+    kind: TidyKind,
+    params: &Value,
+    count: u64,
+    operations: &[PlanOperation],
+) -> String {
+    let canonical = json!({
+        "planId": plan_id,
+        "kind": kind.as_str(),
+        "params": params,
+        "count": count,
+        "operations": operations,
+    });
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.to_string().as_bytes());
+    hex::encode(hasher.finalize())
 }
 
 /// Phân tích kết quả chạy thử. Lỗi nếu server KHÔNG báo đây là chạy thử — khi đó
@@ -782,8 +898,13 @@ pub fn parse_plan(kind: TidyKind, text: &str) -> Result<PlanDigest, String> {
                 .and_then(Value::as_u64)
                 .ok_or_else(|| "không nhận ra định dạng ssd_clean".to_string())?;
             let mut lines = Vec::new();
-            if let Some(b) = v.get("freed_bytes").and_then(Value::as_u64) {
-                lines.push(format!("Dự kiến giải phóng {}", format_size(b)));
+            let mut operations = Vec::new();
+            let freed_label = v
+                .get("freed_bytes")
+                .and_then(Value::as_u64)
+                .map(|b| format!("Dự kiến giải phóng {}", format_size(b)));
+            if let Some(ref lbl) = freed_label {
+                lines.push(lbl.clone());
             }
             if let Some(o) = v.get("breakdown_by_type").and_then(Value::as_object) {
                 let mut kinds: Vec<(String, u64)> = o
@@ -797,10 +918,29 @@ pub fn parse_plan(kind: TidyKind, text: &str) -> Result<PlanDigest, String> {
             }
             if let Some(a) = v.get("sample_preview").and_then(Value::as_array) {
                 for p in a.iter().filter_map(Value::as_str).take(MAX_PLAN_ITEMS) {
-                    lines.push(format!("ví dụ: {}", short(p, MAX_PATH_CHARS)));
+                    let s = short(p, MAX_PATH_CHARS);
+                    lines.push(format!("ví dụ: {s}"));
+                    operations.push(PlanOperation {
+                        op: "delete".to_string(),
+                        source: s,
+                        destination: None,
+                        detail: Some("dọn rác".to_string()),
+                    });
                 }
             }
-            Ok(PlanDigest { count, lines })
+            if operations.is_empty() && count > 0 {
+                operations.push(PlanOperation {
+                    op: "delete".to_string(),
+                    source: format!("{count} mục file rác"),
+                    destination: None,
+                    detail: freed_label,
+                });
+            }
+            Ok(PlanDigest {
+                count,
+                lines,
+                operations,
+            })
         }
         TidyKind::Organize => {
             if v.get("status").and_then(Value::as_str) != Some("dry_run") {
@@ -810,25 +950,48 @@ pub fn parse_plan(kind: TidyKind, text: &str) -> Result<PlanDigest, String> {
                 .get("plan_count")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| "không nhận ra định dạng ssd_auto_organize".to_string())?;
-            let lines = v
-                .get("actions")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| {
-                            let dest = x.get("dest_path").and_then(Value::as_str)?;
-                            let zone = x
-                                .get("target_taxonomy")
-                                .and_then(Value::as_str)
-                                .map(|z| format!(" ({})", short(z, 30)))
-                                .unwrap_or_default();
-                            Some(format!("chuyển tới {}{zone}", short(dest, MAX_PATH_CHARS)))
-                        })
-                        .take(MAX_PLAN_ITEMS)
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(PlanDigest { count, lines })
+            let mut lines = Vec::new();
+            let mut operations = Vec::new();
+            if let Some(a) = v.get("actions").and_then(Value::as_array) {
+                for x in a.iter().take(MAX_PLAN_ITEMS) {
+                    let Some(dest) = x.get("dest_path").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let src_raw = x.get("src_path").and_then(Value::as_str);
+                    let op = classify_organize_op(src_raw, dest);
+                    let zone = x
+                        .get("target_taxonomy")
+                        .and_then(Value::as_str)
+                        .map(|z| short(z, 30));
+                    let zone_suffix = zone
+                        .as_deref()
+                        .map(|z| format!(" ({z})"))
+                        .unwrap_or_default();
+                    let dest_short = short(dest, MAX_PATH_CHARS);
+                    lines.push(format!("chuyển tới {dest_short}{zone_suffix}"));
+                    operations.push(PlanOperation {
+                        op: op.to_string(),
+                        source: src_raw
+                            .map(|s| short(s, MAX_PATH_CHARS))
+                            .unwrap_or_else(|| "(nguồn chưa rõ)".to_string()),
+                        destination: Some(dest_short),
+                        detail: zone,
+                    });
+                }
+            }
+            if operations.is_empty() && count > 0 {
+                operations.push(PlanOperation {
+                    op: "move".to_string(),
+                    source: format!("{count} mục cần sắp xếp"),
+                    destination: None,
+                    detail: None,
+                });
+            }
+            Ok(PlanDigest {
+                count,
+                lines,
+                operations,
+            })
         }
     }
 }
@@ -886,13 +1049,34 @@ fn digest_applied(kind: TidyKind, text: &str) -> Result<String, String> {
 }
 
 struct Plan {
+    plan_id: String,
     kind: TidyKind,
     /// Tham số của lần chạy thử.
     params: Value,
+    count: u64,
+    summary: String,
+    operations: Vec<PlanOperation>,
+    fingerprint: String,
     at: Instant,
 }
 
-/// Kho kế hoạch chạy thử: mỗi loại việc một kế hoạch, dùng một lần, có hạn.
+impl Plan {
+    fn to_view(&self, ttl: Duration) -> PendingPlanView {
+        let elapsed = self.at.elapsed();
+        let remaining = ttl.saturating_sub(elapsed).as_secs();
+        PendingPlanView {
+            plan_id: self.plan_id.clone(),
+            kind: self.kind.as_str().to_string(),
+            count: self.count,
+            summary: self.summary.clone(),
+            operations: self.operations.clone(),
+            fingerprint: self.fingerprint.clone(),
+            expires_in_secs: remaining,
+        }
+    }
+}
+
+/// Kho kế hoạch chạy thử: mỗi loại việc một kế hoạch, dùng một lần, có hạn và có mã băm chống sửa đổi.
 pub struct PlanStore {
     plans: Mutex<Vec<Plan>>,
 }
@@ -910,22 +1094,94 @@ impl PlanStore {
         }
     }
 
-    fn put(&self, kind: TidyKind, params: Value) {
-        let mut g = self.plans.lock().unwrap_or_else(|e| e.into_inner());
-        g.retain(|p| p.kind != kind);
-        g.push(Plan {
+    fn put_detailed(
+        &self,
+        kind: TidyKind,
+        params: Value,
+        count: u64,
+        summary: String,
+        operations: Vec<PlanOperation>,
+    ) -> PendingPlanView {
+        let plan_id = uuid::Uuid::new_v4().to_string();
+        let fingerprint = compute_plan_fingerprint(&plan_id, kind, &params, count, &operations);
+        let plan = Plan {
+            plan_id,
             kind,
             params,
+            count,
+            summary,
+            operations,
+            fingerprint,
             at: Instant::now(),
-        });
+        };
+        let view = plan.to_view(PLAN_TTL);
+        let mut g = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|p| p.kind != kind);
+        g.push(plan);
+        view
     }
 
-    /// Lấy và xoá kế hoạch; `None` nếu chưa có hoặc đã quá `ttl`.
+    /// Lấy và xoá kế hoạch theo loại; `None` nếu chưa có hoặc đã quá `ttl`.
     fn take(&self, kind: TidyKind, ttl: Duration) -> Option<Plan> {
         let mut g = self.plans.lock().unwrap_or_else(|e| e.into_inner());
         let i = g.iter().position(|p| p.kind == kind)?;
         let plan = g.remove(i);
         (plan.at.elapsed() < ttl).then_some(plan)
+    }
+
+    /// Xác minh mã kế hoạch + hạn dùng + mã băm SHA-256 chống sửa đổi sau khi xem rồi tiêu thụ 1 lần.
+    fn take_verified_by_id(
+        &self,
+        plan_id: &str,
+        expected_fingerprint: &str,
+        ttl: Duration,
+    ) -> Result<Plan, PlanVerifyError> {
+        let wanted_id = plan_id.trim();
+        let wanted_fp = expected_fingerprint.trim();
+        if wanted_id.is_empty() {
+            return Err(PlanVerifyError::UnknownPlanId);
+        }
+        let mut g = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(idx) = g.iter().position(|p| p.plan_id == wanted_id) else {
+            return Err(PlanVerifyError::UnknownPlanId);
+        };
+        if g[idx].at.elapsed() >= ttl {
+            g.remove(idx);
+            return Err(PlanVerifyError::Expired);
+        }
+        let recomputed = compute_plan_fingerprint(
+            &g[idx].plan_id,
+            g[idx].kind,
+            &g[idx].params,
+            g[idx].count,
+            &g[idx].operations,
+        );
+        if wanted_fp.is_empty()
+            || recomputed != g[idx].fingerprint
+            || wanted_fp != g[idx].fingerprint
+        {
+            return Err(PlanVerifyError::ModifiedOrFingerprintMismatch);
+        }
+        Ok(g.remove(idx))
+    }
+
+    /// Liệt kê các kế hoạch chạy thử còn hạn (dọn kế hoạch quá hạn trước), mới nhất lên đầu.
+    pub fn list_pending(&self, ttl: Duration) -> Vec<PendingPlanView> {
+        let mut g = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|p| p.at.elapsed() < ttl);
+        g.iter().rev().map(|p| p.to_view(ttl)).collect()
+    }
+
+    /// Huỷ kế hoạch đang chờ theo `plan_id` mà không gọi server.
+    pub fn cancel_by_id(&self, plan_id: &str) -> bool {
+        let wanted = plan_id.trim();
+        if wanted.is_empty() {
+            return false;
+        }
+        let mut g = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        let before = g.len();
+        g.retain(|p| p.plan_id != wanted);
+        g.len() < before
     }
 
     fn clear(&self, kind: TidyKind) {
@@ -937,6 +1193,16 @@ impl PlanStore {
     pub fn has_plan(&self, kind: TidyKind) -> bool {
         let g = self.plans.lock().unwrap_or_else(|e| e.into_inner());
         g.iter().any(|p| p.kind == kind)
+    }
+
+    #[cfg(test)]
+    fn tamper_plan_params_for_test(&self, plan_id: &str, mutated_params: Value) -> bool {
+        let mut g = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = g.iter_mut().find(|p| p.plan_id == plan_id) {
+            p.params = mutated_params;
+            return true;
+        }
+        false
     }
 }
 
@@ -996,12 +1262,13 @@ where
     match res {
         Ok(d) => {
             tracing::info!("smart_drive: chạy thử {} mục", d.count);
+            let rendered = render_plan(kind, &d);
             if d.count > 0 {
-                store.put(kind, params);
+                let _ = store.put_detailed(kind, params, d.count, rendered.clone(), d.operations);
             } else {
                 store.clear(kind);
             }
-            render_plan(kind, &d)
+            rendered
         }
         Err(e) => {
             store.clear(kind);
@@ -1057,6 +1324,118 @@ where
     }
 }
 
+/// **Pha 2 qua cổng IPC (K271)**: xác minh đúng `plan_id`, chưa hết hạn `ttl`, và mã băm SHA-256
+/// khớp với bản người dùng đã xem (chống sửa đổi sau khi xem), rồi chạy đúng nhánh `call_plan_tool`
+/// + `digest_applied` như [`apply_with`] với bằng chứng [`UserConfirmation`].
+pub async fn apply_confirmed_plan_with_ttl<C, Fut>(
+    caller: &C,
+    server: &str,
+    store: &PlanStore,
+    plan_id: &str,
+    expected_fingerprint: &str,
+    _confirmation: UserConfirmation,
+    ttl: Duration,
+) -> Result<(TidyKind, String), String>
+where
+    C: Fn(String, String, Value) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
+    let plan = store
+        .take_verified_by_id(plan_id, expected_fingerprint, ttl)
+        .map_err(|e| e.to_string())?;
+    let params = real_params_from_plan(plan.kind, &plan.params);
+    let msg = call_plan_tool(caller, server, plan.kind.tool(), params)
+        .await
+        .and_then(|t| digest_applied(plan.kind, &t))
+        .map_err(|e| {
+            tracing::warn!("smart_drive: chạy thật thất bại: {e}");
+            "Chạy thật qua SmartDrive không thành công; hãy kiểm tra ổ rồi chạy thử lại."
+                .to_string()
+        })?;
+    Ok((plan.kind, msg))
+}
+
+/// Xác minh + thực thi pha 2 kèm ghi 1 dòng kiểm toán đã che bí mật vào `action_audit_ledger` (K263 / N71)
+/// chỉ sau khi kế hoạch đã vượt qua bước xác minh mã, hạn dùng và mã băm SHA-256.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_confirmed_plan_audited_with_ttl<C, Fut>(
+    db: &crate::db::DatabasePool,
+    caller: &C,
+    server: &str,
+    store: &PlanStore,
+    plan_id: &str,
+    expected_fingerprint: &str,
+    _confirmation: UserConfirmation,
+    ttl: Duration,
+) -> Result<(TidyKind, String), String>
+where
+    C: Fn(String, String, Value) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
+    let plan = store
+        .take_verified_by_id(plan_id, expected_fingerprint, ttl)
+        .map_err(|e| e.to_string())?;
+    let params = real_params_from_plan(plan.kind, &plan.params);
+    let audit_ctx = crate::llm::tool_calling::ToolAuditContext {
+        server: SERVER.to_string(),
+        name: TOOL_TIDY_APPLY.to_string(),
+        principal: "ipc_smart_drive_confirm".to_string(),
+        source_event_id: Some(plan.plan_id.clone()),
+    };
+    let audit_args = json!({
+        "planId": plan.plan_id,
+        "kind": plan.kind.as_str(),
+        "fingerprint": plan.fingerprint,
+        "params": params,
+    });
+    let msg = crate::llm::tool_calling::execute_audited_text(db, audit_ctx, &audit_args, async {
+        call_plan_tool(caller, server, plan.kind.tool(), params.clone())
+            .await
+            .and_then(|t| digest_applied(plan.kind, &t))
+            .map_err(|e| {
+                tracing::warn!("smart_drive: chạy thật thất bại: {e}");
+                "Chạy thật qua SmartDrive không thành công; hãy kiểm tra ổ rồi chạy thử lại."
+                    .to_string()
+            })
+    })
+    .await?;
+    Ok((plan.kind, msg))
+}
+
+/// Liệt kê các kế hoạch chạy thử còn hạn trong kho toàn cục cho IPC `smart_drive:pending_plans`.
+pub fn list_pending_plans() -> Vec<PendingPlanView> {
+    PLANS.list_pending(PLAN_TTL)
+}
+
+/// Huỷ kế hoạch chạy thử theo `plan_id` trong kho toàn cục cho IPC `smart_drive:cancel_plan`.
+pub fn cancel_pending_plan(plan_id: &str) -> bool {
+    PLANS.cancel_by_id(plan_id)
+}
+
+/// Thực thi pha 2 trên kho toàn cục sau khi người dùng đã xác nhận qua IPC `smart_drive:confirm_apply`,
+/// đồng thời ghi 1 dòng kiểm toán đã che bí mật vào `action_audit_ledger` (K263 / N71).
+pub async fn confirm_apply_global_plan(
+    state: &crate::AppState,
+    plan_id: &str,
+    expected_fingerprint: &str,
+    confirmation: UserConfirmation,
+) -> Result<(TidyKind, String), String> {
+    let Some(server) = configured_server() else {
+        return Err(UNREACHABLE_MSG.to_string());
+    };
+    apply_confirmed_plan_audited_with_ttl(
+        &state.db,
+        &registry_caller,
+        &server,
+        &PLANS,
+        plan_id,
+        expected_fingerprint,
+        confirmation,
+        PLAN_TTL,
+    )
+    .await
+}
+
 /// Đường thực thi của `tidy_drive` (pha 1) bằng MCP client thật.
 pub async fn run_tidy(args: &Value) -> CallToolResult {
     let Some(server) = configured_server() else {
@@ -1065,8 +1444,72 @@ pub async fn run_tidy(args: &Value) -> CallToolResult {
     CallToolResult::success(dry_run_with(&registry_caller, &server, &PLANS, args).await)
 }
 
-/// Đường thực thi của `tidy_drive_apply` (pha 2). Lõi chưa có cổng để người dùng
-/// xác nhận, nên đường này **không gọi server**; chỉ trả [`NEEDS_CONFIRM_MSG`].
+/// Đường thực thi của `tidy_drive_apply` (pha 2) cho đường model gọi.
+/// **Khoá cứng bảo mật (N29 / K271):** model KHÔNG BAO GIỜ tạo được `UserConfirmation`
+/// và KHÔNG BAO GIỜ tự gọi server; luôn chỉ trả [`NEEDS_CONFIRM_MSG`]. Việc chạy thật
+/// chỉ xảy ra qua lệnh IPC người dùng bấm xác nhận (`smart_drive:confirm_apply`).
 pub fn run_tidy_apply() -> CallToolResult {
     CallToolResult::success(NEEDS_CONFIRM_MSG)
+}
+
+#[cfg(test)]
+mod k271_store_tamper_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn k271_in_store_tampered_plan_is_rejected_without_calling_server() {
+        let store = PlanStore::new();
+        let dry_json = json!({
+            "dry_run": true,
+            "detected_count": 3,
+            "freed_bytes": 4096,
+            "sample_preview": ["tmp/a.tmp"]
+        })
+        .to_string();
+        let dry_caller = |_s: String, _t: String, _a: Value| {
+            let body = dry_json.clone();
+            async move { Ok(body) }
+        };
+        let _ = dry_run_with(
+            &dry_caller,
+            "smartdrive",
+            &store,
+            &json!({"action": "clean"}),
+        )
+        .await;
+        let plans = store.list_pending(PLAN_TTL);
+        assert_eq!(plans.len(), 1);
+        let plan_id = plans[0].plan_id.clone();
+        let fp = plans[0].fingerprint.clone();
+
+        // Kẻ tấn công hoặc lỗi bộ nhớ sửa đổi tham số kế hoạch trong kho sau khi người dùng đã xem.
+        assert!(store.tamper_plan_params_for_test(&plan_id, json!({"dry_run": true, "tier": 3})));
+
+        let calls = AtomicUsize::new(0);
+        let apply_caller = |_s: String, _t: String, _a: Value| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Ok(json!({"dry_run": false, "deleted_count": 3}).to_string()) }
+        };
+        let err = apply_confirmed_plan_with_ttl(
+            &apply_caller,
+            "smartdrive",
+            &store,
+            &plan_id,
+            &fp,
+            UserConfirmation::granted_by_user(),
+            PLAN_TTL,
+        )
+        .await
+        .expect_err("kế hoạch bị sửa trong kho phải bị từ chối");
+        assert!(
+            err.contains("đã thay đổi") || err.contains("không khớp"),
+            "thông điệp lỗi phải nêu rõ kế hoạch bị thay đổi: {err}"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "tuyệt đối không gọi server khi kế hoạch bị sửa đổi"
+        );
+    }
 }

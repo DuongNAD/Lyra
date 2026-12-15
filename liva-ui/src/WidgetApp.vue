@@ -55,6 +55,8 @@ import { createConsentStateSync } from './composables/consentStateSync';
 import { useTimerNotifications } from './composables/useTimerNotifications';
 import type { ToolPanelView } from './types/ui';
 import CoTAccordion from './components/CoTAccordion.vue';
+import SmartDriveConfirmModal from './components/SmartDriveConfirmModal.vue';
+import { useSmartDriveConfirm } from './composables/useSmartDriveConfirm';
 import { StreamBatcher } from './utils/streamBatcher';
 import { calculateClockOffset } from './composables/useAvatarWorkerBridge';
 import { deriveAvatarRimState, setAvatarRimState } from './composables/useAvatarRimState';
@@ -737,8 +739,9 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       }
       triggerRef(messages);
       scrollToBottom();
-      // Lượt vừa xong có thể đã soạn một bản nháp — hỏi lõi xem có không.
+      // Lượt vừa xong có thể đã soạn một bản nháp hoặc kế hoạch SmartDrive chạy thử — hỏi lõi.
       refreshPendingDraft();
+      refreshSmartDrivePlans();
     } else if (data.event === 'message:pending_response') {
       // Lấy bản nháp mới nhất; lõi đã sắp mới-trước.
       const drafts = (data.payload?.drafts ?? []) as MessageDraft[];
@@ -762,6 +765,11 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       data.event === 'message:pending_error'
     ) {
       draftBusy.value = false;
+    } else if (typeof data.event === 'string' && data.event.startsWith('smart_drive:')) {
+      const result = handleSmartDriveGatewayEvent(data.event, data.payload);
+      if (result.assistantMessage) {
+        pushAssistantLine(result.assistantMessage);
+      }
     } else if (data.event === 'cua:emergency_stop_response') {
       cuaHalted.value = true;
       pushAssistantLine(t('wg_cua_stopped'));
@@ -856,6 +864,7 @@ const {
     sendMsg('get_avatar_models');
     sendMsg('get_user_profile');
     refreshPendingDraft();
+    refreshSmartDrivePlans();
     void (async () => {
       await voice.startPipeline(socket);
       if (
@@ -907,6 +916,16 @@ const {
     handleGatewayMessage(data);
   },
 });
+
+const {
+  pendingPlan: pendingSmartDrivePlan,
+  busy: smartDriveConfirmBusy,
+  errorMessage: smartDriveConfirmError,
+  refreshPendingPlans: refreshSmartDrivePlans,
+  confirmPlan: confirmSmartDrivePlan,
+  cancelPlan: cancelSmartDrivePlan,
+  handleGatewayEvent: handleSmartDriveGatewayEvent,
+} = useSmartDriveConfirm(sendMsg);
 
 
 
@@ -1897,6 +1916,16 @@ onDeactivated(() => {
           </button>
         </div>
       </div>
+
+      <!-- N29: Hộp thoại xác nhận Pha 2 cho kế hoạch SmartDrive (xoá / di chuyển / đổi tên) -->
+      <SmartDriveConfirmModal
+        v-if="!isCollapsed && pendingSmartDrivePlan"
+        :plan="pendingSmartDrivePlan"
+        :busy="smartDriveConfirmBusy"
+        :error-message="smartDriveConfirmError"
+        @confirm="confirmSmartDrivePlan"
+        @cancel="cancelSmartDrivePlan"
+      />
 
       <!-- D22: chỉ báo rõ khi cốc đang giữ tuyến thoại và mic máy tính đã tắt -->
       <div
