@@ -1001,6 +1001,78 @@ pub async fn persist_turn(state: &Arc<AppState>, user_text: &str, reply: &str) {
     persist_turn_scoped(state, user_text, reply, &scope).await;
 }
 
+/// Lưu cặp tin nhắn `(user, assistant)` đã mã hoá AES-256-GCM v2 vào bảng lịch sử hội thoại
+/// khi `history_enabled == true` (K59 PR 3a / `QD-K46-0712`).
+///
+/// Chạy **sau** cổng chế độ Khách [`is_guest_memory_blocked`] và **trước** nhánh
+/// `state.embedder == None` trong [`persist_turn_scoped_with_cup_mode`] để chế độ Khách
+/// tuyệt đối không ghi lịch sử, còn chủ máy chưa tải model embedding vẫn lưu được lịch sử
+/// hiển thị, đồng thời gắn `source_event_id = turn_id` giúp `delete_conversation` dọn đồng
+/// bộ cả F16 facts & `evidence_log`.
+/// Lỗi lưu lịch sử chỉ ghi cảnh báo, không bao giờ làm hỏng câu trả lời đã sinh.
+pub async fn persist_history_for_turn(
+    state: &Arc<AppState>,
+    user_text: &str,
+    reply: &str,
+    scope: &ConversationMemoryScope,
+    turn_id: &str,
+    history_enabled: bool,
+) -> bool {
+    if !history_enabled || user_text.trim().is_empty() || reply.trim().is_empty() {
+        return false;
+    }
+    let owner_id = scope
+        .storage_domain()
+        .strip_prefix("memory_owner:")
+        .unwrap_or("local")
+        .to_string();
+    let conversation_id = scope
+        .storage_category()
+        .strip_prefix("conversation:")
+        .unwrap_or("default")
+        .to_string();
+    let channel =
+        if owner_id.starts_with("telegram:") || conversation_id.starts_with("telegram_chat:") {
+            "telegram"
+        } else {
+            "widget"
+        };
+    let model_path = crate::llm::engine::get_active_metadata().model_path;
+    let model_id = (!model_path.trim().is_empty()).then_some(model_path);
+    let user_owned = user_text.trim().to_string();
+    let reply_owned = reply.trim().to_string();
+    let turn_id_owned = turn_id.to_string();
+    let crypto = state.crypto.clone();
+
+    match state
+        .db
+        .writer_actor
+        .execute(move |conn| {
+            crate::db::history::append_turn_pair(
+                conn,
+                &crypto,
+                &owner_id,
+                &conversation_id,
+                channel,
+                &user_owned,
+                &reply_owned,
+                Some(&turn_id_owned),
+                model_id.as_deref(),
+                None,
+            )
+            .map(|_| ())
+            .map_err(|e| format!("K59 append_turn_pair failed: {e}"))
+        })
+        .await
+    {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!("[History] Lưu cặp tin nhắn hội thoại thất bại: {err}");
+            false
+        }
+    }
+}
+
 pub async fn persist_turn_scoped_with_cup_mode(
     state: &Arc<AppState>,
     user_text: &str,
@@ -1011,8 +1083,9 @@ pub async fn persist_turn_scoped_with_cup_mode(
     if user_text.trim().is_empty() || reply.trim().is_empty() {
         return;
     }
-    // Phòng vệ chiều sâu K180 / K144-1: khi Cốc ở chế độ Khách (hoặc ephemeral guest),
-    // bỏ qua cả F16 (`facts`) lẫn lưu vector/sự kiện (`vectors_meta`, `events`).
+    // Phòng vệ chiều sâu K180 / K144-1 / K250: khi Cốc ở chế độ Khách (hoặc ephemeral guest),
+    // bỏ qua cả F16 (`facts`), lưu lịch sử hiển thị (`conversations`, `conversation_messages`)
+    // lẫn lưu vector/sự kiện (`vectors_meta`, `events`).
     if is_guest_memory_blocked(scope, cup_mode) {
         return;
     }
@@ -1033,6 +1106,19 @@ pub async fn persist_turn_scoped_with_cup_mode(
         profile_mode,
         telegram_allowed_ids.as_ref(),
         cup_mode,
+    )
+    .await;
+
+    // K59 PR 3a (`QD-K46-0712`): ghi cặp tin nhắn mã hoá trước cổng `state.embedder == None`
+    // để người dùng chưa tải model embedding vẫn có lịch sử hội thoại đầy đủ.
+    let history_cfg = crate::commands::config::load_history_config();
+    let _ = persist_history_for_turn(
+        &state,
+        user_text,
+        reply,
+        &scope,
+        &turn_id,
+        history_cfg.enabled,
     )
     .await;
 

@@ -44,6 +44,7 @@ import {
 } from './utils/phonemeLipSync';
 import { useWidgetAvatarControl, type AvatarEngineApi } from './composables/useWidgetAvatarControl';
 import { useWidgetTransport } from './composables/useWidgetTransport';
+import { useWidgetHistory, type WidgetChatMessage } from './composables/useWidgetHistory';
 import type {
   GatewayMessage,
   GatewayPayload,
@@ -152,16 +153,7 @@ import ResourceMeter from './components/ResourceMeter.vue';
 const { t } = useI18n();
 const gateway = useGateway();
 
-interface Message {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  action?: 'open_setup';
-  thinking?: string;
-  thinkingStartTime?: number;
-  thinkingEndTime?: number;
-  isThinkingActive?: boolean;
-}
+type Message = WidgetChatMessage;
 
 
 
@@ -175,6 +167,7 @@ const messages = shallowRef<Message[]>([
 const chatContainer = ref<HTMLElement | null>(null);
 
 const startNewChat = () => {
+  widgetHistory.startNewConversation(Boolean(ws.value));
   messages.value = [
     {
       id: 'init-welcome',
@@ -488,6 +481,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
     if (data.event === 'config_data' || data.event === 'config_updated') {
       const conf = data.payload || data;
       applyWidgetConfig(conf, data.event);
+      widgetHistory.applyHistoryConfig(conf);
       const ttsVol = (conf as { tts?: { volume?: unknown } })?.tts?.volume;
       if (typeof ttsVol === 'number' && Number.isFinite(ttsVol)) {
         speaker.setUserVolume(ttsVol);
@@ -765,6 +759,8 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       data.event === 'message:pending_error'
     ) {
       draftBusy.value = false;
+    } else if (typeof data.event === 'string' && data.event.startsWith('memory:')) {
+      widgetHistory.handleGatewayEvent(data.event, data.payload);
     } else if (typeof data.event === 'string' && data.event.startsWith('smart_drive:')) {
       const result = handleSmartDriveGatewayEvent(data.event, data.payload);
       if (result.assistantMessage) {
@@ -858,6 +854,7 @@ const {
     pendingPriorChatHistory = null;
     return snapshot;
   },
+  getConversationId: () => widgetHistory.activeConversationId.value,
   onConnected: (socket) => {
     speakerEpochGate = new SpeakerEpochGate();
     sendMsg('get_config');
@@ -885,6 +882,7 @@ const {
   onDisconnected: () => {
     isThinking.value = false;
     isStreaming.value = false;
+    widgetHistory.resetForReconnect();
     const cleanup = voice.stopPipeline().catch((error) => {
       logger.warn(
         '[Widget]',
@@ -926,6 +924,33 @@ const {
   cancelPlan: cancelSmartDrivePlan,
   handleGatewayEvent: handleSmartDriveGatewayEvent,
 } = useSmartDriveConfirm(sendMsg);
+
+const widgetHistory = useWidgetHistory({
+  messages,
+  sendMsg,
+  t,
+  onInitialLoaded: () => {
+    scrollToBottom();
+  },
+  onBeforePrependOlder: () => chatContainer.value?.scrollHeight ?? 0,
+  onAfterPrependOlder: (prevScrollHeight) => {
+    void nextTick(() => {
+      if (!chatContainer.value) return;
+      const delta = chatContainer.value.scrollHeight - prevScrollHeight;
+      if (delta > 0) {
+        chatContainer.value.scrollTop += delta;
+      }
+    });
+  },
+});
+
+const {
+  visibleMessages,
+  canLoadOlderMessages,
+  isLoadingOlderHistory,
+  hasConversationMessages,
+  loadOlderMessages,
+} = widgetHistory;
 
 
 
@@ -1667,13 +1692,23 @@ onDeactivated(() => {
       <!-- Messages (scrollable) -->
       <div
         ref="chatContainer"
-        v-if="!isCollapsed && (messages.length > 1 || isThinking)"
+        v-if="!isCollapsed && (hasConversationMessages || isThinking)"
         :class="[
           'absolute w-full scrollbar-hide max-h-[300px] overflow-y-auto flex flex-col gap-2 px-2 py-1',
           verticalSnapPosition === 'top' ? 'top-full mt-4' : 'bottom-full mb-4',
         ]"
       >
-        <template v-for="msg in messages.slice(-15)" :key="msg.id">
+        <button
+          v-if="canLoadOlderMessages"
+          type="button"
+          data-testid="widget-load-older-btn"
+          :disabled="isLoadingOlderHistory"
+          class="self-center px-3 py-1 rounded-full text-xs font-medium bg-white/10 hover:bg-white/20 text-purple-100 border border-white/15 backdrop-blur-md transition-colors disabled:opacity-50 cursor-pointer"
+          @click="loadOlderMessages"
+        >
+          {{ isLoadingOlderHistory ? t('hist_loading') : t('hist_load_older') }}
+        </button>
+        <template v-for="msg in visibleMessages" :key="msg.id">
           <div
             v-if="msg.text?.trim() || msg.thinking?.trim()"
             :class="[
