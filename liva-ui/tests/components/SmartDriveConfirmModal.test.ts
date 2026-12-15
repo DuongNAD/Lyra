@@ -105,6 +105,32 @@ describe('SmartDriveConfirmModal.vue (K271 / N29)', () => {
     });
     expect(wrapper.find('[data-testid="smart-drive-confirm-dialog"]').exists()).toBe(false);
   });
+
+  it('hiển thị tiêu đề dọn tệp rác khi kind=clean, nhãn op lạ, và khoá nút xác nhận khi operations rỗng', () => {
+    const cleanWrapper = mount(SmartDriveConfirmModal, {
+      props: {
+        plan: {
+          ...SAMPLE_PLAN,
+          kind: 'clean',
+          operations: [{ op: 'archive', source: 'E:/Downloads/old.zip' }],
+        },
+        busy: false,
+      },
+    });
+    expect(cleanWrapper.find('#smart-drive-confirm-title').text()).toContain('dọn tệp rác');
+    expect(cleanWrapper.find('[data-testid="smart-drive-op-badge"]').text()).toBe('archive');
+
+    const emptyOps = mount(SmartDriveConfirmModal, {
+      props: {
+        plan: { ...SAMPLE_PLAN, operations: [] },
+        busy: false,
+      },
+    });
+    expect(
+      (emptyOps.find('[data-testid="smart-drive-confirm-btn"]').element as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
 });
 
 describe('useSmartDriveConfirm (K271 / N29)', () => {
@@ -164,5 +190,63 @@ describe('useSmartDriveConfirm (K271 / N29)', () => {
     });
     expect(ctrl.pendingPlan.value).toBeNull();
     expect(ctrl.busy.value).toBe(false);
+  });
+
+  it('xử lý đủ các nhánh biên: payload rỗng/lỗi, explicit payload, busy block cho cancelPlan, fallback thông điệp và sự kiện lạ', () => {
+    const sendMsg = vi.fn();
+    const ctrl = useSmartDriveConfirm(sendMsg);
+
+    // Không có pendingPlan và không có payload -> không gửi IPC
+    ctrl.confirmPlan();
+    ctrl.cancelPlan();
+    expect(sendMsg).not.toHaveBeenCalled();
+
+    // Explicit payload cho confirmPlan & chặn cancelPlan khi đang busy
+    ctrl.confirmPlan({ planId: 'plan-99', fingerprint: 'b'.repeat(64), confirmed: true });
+    expect(sendMsg).toHaveBeenCalledTimes(1);
+    expect(sendMsg).toHaveBeenLastCalledWith('smart_drive:confirm_apply', {
+      planId: 'plan-99',
+      fingerprint: 'b'.repeat(64),
+      confirmed: true,
+    });
+    ctrl.cancelPlan({ planId: 'plan-99' });
+    expect(sendMsg).toHaveBeenCalledTimes(1);
+
+    // confirm_apply_error với payload không phải object / chuỗi rỗng -> fallback thông điệp mặc định
+    const errFallback = ctrl.handleGatewayEvent('smart_drive:confirm_apply_error', null);
+    expect(errFallback.handled).toBe(true);
+    expect(errFallback.assistantMessage).toBe('Không thể thực thi kế hoạch SmartDrive.');
+    expect(ctrl.errorMessage.value).toBe('Không thể thực thi kế hoạch SmartDrive.');
+    expect(ctrl.busy.value).toBe(false);
+
+    // pending_plans_response không có mảng plans -> xóa pendingPlan và xóa errorMessage
+    const emptyPending = ctrl.handleGatewayEvent('smart_drive:pending_plans_response', {});
+    expect(emptyPending.handled).toBe(true);
+    expect(ctrl.pendingPlan.value).toBeNull();
+    expect(ctrl.errorMessage.value).toBeNull();
+
+    // confirm_apply_response không có detail -> fallback thông điệp mặc định
+    const okFallback = ctrl.handleGatewayEvent('smart_drive:confirm_apply_response', { detail: '   ' });
+    expect(okFallback.handled).toBe(true);
+    expect(okFallback.assistantMessage).toBe('Đã thực thi kế hoạch dọn ổ đĩa.');
+
+    // Explicit payload cho cancelPlan + lỗi cancel_plan_error / pending_plans_error giải phóng busy
+    ctrl.cancelPlan({ planId: 'plan-99' });
+    expect(ctrl.busy.value).toBe(true);
+    expect(sendMsg).toHaveBeenLastCalledWith('smart_drive:cancel_plan', { planId: 'plan-99' });
+    expect(ctrl.handleGatewayEvent('smart_drive:cancel_plan_error', { error: 'boom' })).toEqual({
+      handled: true,
+    });
+    expect(ctrl.busy.value).toBe(false);
+
+    ctrl.confirmPlan({ planId: 'plan-99', fingerprint: 'b'.repeat(64), confirmed: true });
+    expect(ctrl.busy.value).toBe(true);
+    expect(ctrl.handleGatewayEvent('smart_drive:pending_plans_error', undefined)).toEqual({
+      handled: true,
+    });
+    expect(ctrl.busy.value).toBe(false);
+
+    // Sự kiện ngoài miền smart_drive:* trả handled: false
+    expect(ctrl.handleGatewayEvent('chat:token', { token: 'hi' })).toEqual({ handled: false });
   });
 });
