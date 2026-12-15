@@ -176,6 +176,61 @@ fn build_amplitude_vad_hook() -> Arc<dyn Fn(&[f32]) -> Vec<(VadEvent, f32)> + Se
     })
 }
 
+/// Theo dõi đủ điều kiện kết thúc một lượt thoại Cốc theo sự kiện thay vì phụ thuộc thứ tự
+/// xen kẽ giữa kênh điều khiển ưu tiên cao (`ctrl_tx`: `State`) và kênh media (`media_tx`:
+/// `Viseme`, `SpeakerOut`).
+///
+/// Trong `CupSessionWriter`, `CtrlFrame::State(Idle)` luôn được ưu tiên gửi trước `media_rx`
+/// (`src/cup/audio.rs`), nên khi `hardware_aec` tắt pacer và TTS mock trả về tức thì,
+/// `State(Idle)` có thể tới trước `SpeakerOut(0)` hoặc chen giữa hai gói `SpeakerOut`.
+#[derive(Debug, Default)]
+struct TurnFrameTracker {
+    expected_speaker_frames: usize,
+    saw_turn_active: bool,
+    saw_turn_idle: bool,
+    speaker_frames: usize,
+}
+
+impl TurnFrameTracker {
+    fn new(expected_speaker_frames: usize) -> Self {
+        Self {
+            expected_speaker_frames,
+            saw_turn_active: false,
+            saw_turn_idle: false,
+            speaker_frames: 0,
+        }
+    }
+
+    fn observe(&mut self, msg: &BodyLinkMessage) {
+        match msg {
+            BodyLinkMessage::State(st) => match st.state {
+                BrainState::Listening
+                | BrainState::Thinking
+                | BrainState::Speaking
+                | BrainState::Interrupted => {
+                    self.saw_turn_active = true;
+                }
+                BrainState::Idle if self.saw_turn_active => {
+                    self.saw_turn_idle = true;
+                }
+                BrainState::Idle => {}
+            },
+            BodyLinkMessage::Viseme(_) => {
+                self.saw_turn_active = true;
+            }
+            BodyLinkMessage::SpeakerOut(_) => {
+                self.saw_turn_active = true;
+                self.speaker_frames += 1;
+            }
+            _ => {}
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.saw_turn_idle && self.speaker_frames >= self.expected_speaker_frames
+    }
+}
+
 #[tokio::test]
 async fn cup_audio_full_turn_viseme_before_speaker_and_ack_playing_core_seq_id() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -254,27 +309,18 @@ async fn cup_audio_full_turn_viseme_before_speaker_and_ack_playing_core_seq_id()
 
     let mut received: Vec<Envelope> = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut saw_speaking_audio = false;
-    loop {
+    let mut tracker = TurnFrameTracker::new(2);
+    while !tracker.is_complete() {
         assert!(
             Instant::now() < deadline,
-            "timeout waiting full turn: {received:?}"
+            "timeout waiting full turn (tracker={tracker:?}): {received:?}"
         );
         let env = client
             .recv_timeout(Duration::from_secs(2))
             .await
             .expect("recv turn frame");
-        let is_done = matches!(
-            env.message,
-            BodyLinkMessage::State(ref s) if s.state == BrainState::Idle && saw_speaking_audio
-        );
-        if matches!(env.message, BodyLinkMessage::SpeakerOut(_)) {
-            saw_speaking_audio = true;
-        }
+        tracker.observe(&env.message);
         received.push(env);
-        if is_done {
-            break;
-        }
     }
 
     let states: Vec<BrainState> = received
@@ -854,39 +900,31 @@ async fn cup_audio_slow_reader_long_sentence_preserves_all_speaker_frames_and_he
         .expect("mic speech");
     client.send(&marker_mic_in(228, 0)).await.expect("mic end");
 
-    // `CtrlFrame::State(Idle)` có ưu tiên cao hơn `media_rx`, nên có thể tới trước khi
-    // toàn bộ 360 gói `SpeakerOut` xả hết — chờ đủ cả hai điều kiện (`saw_idle && len >= 360`).
+    // `CtrlFrame::State(Idle)` có ưu tiên cao hơn `media_rx`, nên có thể tới trước gói
+    // `SpeakerOut` đầu tiên hoặc giữa chừng — dùng `TurnFrameTracker` để chờ đủ cả hai điều kiện.
     let mut speaker_seqs: Vec<(u32, u32)> = Vec::new();
     let mut paused_once = false;
-    let mut saw_idle = false;
+    let mut tracker = TurnFrameTracker::new(360);
     let deadline = Instant::now() + Duration::from_secs(12);
-    loop {
-        if saw_idle && speaker_seqs.len() >= 360 {
-            break;
-        }
+    while !tracker.is_complete() {
         assert!(
             Instant::now() < deadline,
-            "timeout waiting 360 SPEAKER_OUT frames (received {} so far, saw_idle={saw_idle})",
+            "timeout waiting 360 SPEAKER_OUT frames (received {} so far, tracker={tracker:?})",
             speaker_seqs.len()
         );
         let env = client
             .recv_timeout(Duration::from_secs(4))
             .await
             .expect("recv slow reader frame");
-        match env.message {
-            BodyLinkMessage::SpeakerOut(spk) => {
-                if !paused_once {
-                    paused_once = true;
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                } else if speaker_seqs.len().is_multiple_of(4) {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-                speaker_seqs.push((spk.turn_epoch, spk.chunk_seq));
+        tracker.observe(&env.message);
+        if let BodyLinkMessage::SpeakerOut(spk) = env.message {
+            if !paused_once {
+                paused_once = true;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            } else if speaker_seqs.len().is_multiple_of(4) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
-            BodyLinkMessage::State(s) if s.state == BrainState::Idle && paused_once => {
-                saw_idle = true;
-            }
-            _ => {}
+            speaker_seqs.push((spk.turn_epoch, spk.chunk_seq));
         }
     }
 
@@ -1494,4 +1532,78 @@ async fn cup_audio_wake_path_c28c_opt_in_lyra_vs_normal_and_nc_threshold_1_0() {
     );
     assert_eq!(nc_llm, 0, "NC: ở ngưỡng 1,0 không được gọi LLM");
     assert_eq!(nc_spk, 0, "NC: ở ngưỡng 1,0 không được trả SPEAKER_OUT");
+}
+
+#[test]
+fn turn_frame_tracker_completes_when_ctrl_idle_arrives_before_or_between_speaker_frames() {
+    use liva_body_link::{SpeakerOut, StatePayload, Viseme, VisemeCue, VisemeKind};
+
+    let state = |s| {
+        BodyLinkMessage::State(StatePayload {
+            state: s,
+            turn_epoch: 1,
+            detail: None,
+        })
+    };
+    let viseme = || {
+        BodyLinkMessage::Viseme(Viseme {
+            turn_epoch: 1,
+            base_seq_id: 0,
+            visemes: vec![VisemeCue {
+                v: VisemeKind::Aa,
+                t_ms: 0,
+            }],
+        })
+    };
+    let speaker = |seq| {
+        BodyLinkMessage::SpeakerOut(SpeakerOut {
+            turn_epoch: 1,
+            chunk_seq: seq,
+            sample_rate: 24_000,
+            samples: vec![0i16; 16],
+        })
+    };
+
+    // Trường hợp gây lỗi CI (K291): `State(Idle)` trên `ctrl_tx` tới TRƯỚC `Viseme` & `SpeakerOut`.
+    let mut t_before = TurnFrameTracker::new(2);
+    t_before.observe(&state(BrainState::Idle)); // Idle dư trước lượt không được tính.
+    assert!(!t_before.saw_turn_idle);
+    t_before.observe(&state(BrainState::Listening));
+    t_before.observe(&state(BrainState::Thinking));
+    t_before.observe(&state(BrainState::Speaking));
+    t_before.observe(&state(BrainState::Idle));
+    assert!(!t_before.is_complete(), "chưa đủ 2 gói SpeakerOut");
+    t_before.observe(&viseme());
+    assert!(!t_before.is_complete());
+    t_before.observe(&speaker(0));
+    assert!(!t_before.is_complete(), "mới nhận 1/2 gói SpeakerOut");
+    t_before.observe(&speaker(1));
+    assert!(
+        t_before.is_complete(),
+        "phải hoàn tất ngay khi đủ cả State(Idle) lẫn 2 gói SpeakerOut dù Idle tới trước"
+    );
+
+    // Trường hợp chen giữa: `State(Idle)` tới giữa `SpeakerOut(0)` và `SpeakerOut(1)`.
+    let mut t_between = TurnFrameTracker::new(2);
+    t_between.observe(&state(BrainState::Listening));
+    t_between.observe(&state(BrainState::Speaking));
+    t_between.observe(&viseme());
+    t_between.observe(&speaker(0));
+    t_between.observe(&state(BrainState::Idle));
+    assert!(
+        !t_between.is_complete(),
+        "không được dừng sớm khi mới nhận 1/2 gói SpeakerOut"
+    );
+    t_between.observe(&speaker(1));
+    assert!(t_between.is_complete());
+
+    // Trường hợp tuần tự: `Viseme -> SpeakerOut(0..1) -> State(Idle)`.
+    let mut t_after = TurnFrameTracker::new(2);
+    t_after.observe(&state(BrainState::Listening));
+    t_after.observe(&viseme());
+    t_after.observe(&speaker(0));
+    t_after.observe(&speaker(1));
+    assert!(!t_after.is_complete(), "chưa nhận State(Idle)");
+    t_after.observe(&state(BrainState::Idle));
+    assert!(t_after.is_complete());
 }
