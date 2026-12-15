@@ -35,7 +35,8 @@ jobs:
         cache: 'npm'
 
     - name: Setup Rust Toolchain
-      uses: dtolnay/rust-toolchain@stable
+      # Cùng bản với rust-toolchain.toml (K102/K267).
+      uses: dtolnay/rust-toolchain@1.100.1
 
     - name: Setup sccache
       uses: mozilla-actions/sccache-action@v0.0.11
