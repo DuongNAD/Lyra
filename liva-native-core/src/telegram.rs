@@ -898,6 +898,31 @@ fn file_preview(content: &str) -> String {
     }
 }
 
+/// N2-T4a / K276: Xác định [`Principal`] cho lượt Telegram theo nguyên tắc fail-closed:
+/// - Chat riêng (đã qua allow-list `TELEGRAM_ALLOWED_IDS`): `KnownContact` (KHÔNG cấp `Owner`).
+/// - Chat nhóm / kênh chung: `UntrustedExternal` (`is_public_channel = true`).
+fn telegram_turn_principal(
+    owner_id: &str,
+    chat_id: &str,
+    is_private_chat: bool,
+) -> crate::authorization::Principal {
+    if is_private_chat {
+        crate::authorization::Principal::KnownContact {
+            contact_id: format!("telegram:{owner_id}"),
+            display_name: owner_id.to_string(),
+            channel: "telegram".into(),
+            identifier: chat_id.to_string(),
+            trust_level: liva_core_types::ContactTrustLevel::Acquaintance,
+        }
+    } else {
+        crate::authorization::Principal::UntrustedExternal {
+            channel_id: "telegram".into(),
+            sender_address: owner_id.to_string(),
+            is_public_channel: true,
+        }
+    }
+}
+
 fn telegram_memory_scope(
     owner_id: &str,
     chat_id: &str,
@@ -968,17 +993,19 @@ async fn route_input_to_agent(
             return;
         }
     };
+    let turn_principal = telegram_turn_principal(&owner_id, &chat_id_str, is_private_chat);
 
     let reply = if let Some(budget) = time_budget {
         let (token_tx, token_rx) = tokio::sync::mpsc::channel::<String>(64);
         let req_id = format!("tg_gen_{}", uuid::Uuid::new_v4().simple());
-        let completion = tokio::spawn(crate::handle_chat_completion_scoped(
+        let completion = tokio::spawn(crate::handle_chat_completion_for_principal(
             Arc::clone(&manager.state),
             payload,
             Some(token_tx),
             Some(req_id),
             memory_scope,
             crate::agent::graph::turn_record::TELEGRAM_ENTRY_PATH,
+            turn_principal,
         ));
         let (partial, timed_out) = collect_stream_with_budget(token_rx, Some(budget)).await;
         if timed_out {
@@ -1030,13 +1057,14 @@ async fn route_input_to_agent(
             }
         }
     } else {
-        match crate::handle_chat_completion_scoped(
+        match crate::handle_chat_completion_for_principal(
             Arc::clone(&manager.state),
             payload,
             None,
             None,
             memory_scope,
             crate::agent::graph::turn_record::TELEGRAM_ENTRY_PATH,
+            turn_principal,
         )
         .await
         {
@@ -1795,5 +1823,17 @@ mod telegram_tests {
             Arc<AppState>,
             Option<tokio::sync::mpsc::Sender<String>>,
         ) -> TelegramBotManager = TelegramBotManager::new;
+    }
+
+    #[test]
+    fn k276_telegram_turn_principal_khong_cap_owner() {
+        use crate::authorization::AuthorityTier;
+        let priv_p = super::telegram_turn_principal("1001", "1001", true);
+        assert_eq!(priv_p.authority_tier(), AuthorityTier::KnownContact);
+        assert_ne!(priv_p.authority_tier(), AuthorityTier::Owner);
+
+        let group_p = super::telegram_turn_principal("1001", "-999", false);
+        assert_eq!(group_p.authority_tier(), AuthorityTier::Untrusted);
+        assert_ne!(group_p.authority_tier(), AuthorityTier::Owner);
     }
 }

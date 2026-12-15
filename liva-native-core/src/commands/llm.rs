@@ -19,8 +19,8 @@
 //! sinh, không phải CRUD. Xem test `owns` ở `commands/task.rs`.
 
 use crate::{
-    AppState, agent, configured_models_dir, handle_chat_completion_scoped, llm,
-    verify_model_artifact_async,
+    AppState, agent, authorization::Principal, configured_models_dir,
+    handle_chat_completion_for_principal, llm, verify_model_artifact_async,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -53,6 +53,17 @@ pub async fn handle(
     tx: Option<Sender<String>>,
     req_id: Option<String>,
 ) -> Result<Value, String> {
+    handle_for_principal(state, command, payload, tx, req_id, Principal::Owner).await
+}
+
+pub async fn handle_for_principal(
+    state: Arc<AppState>,
+    command: &str,
+    payload: Value,
+    tx: Option<Sender<String>>,
+    req_id: Option<String>,
+    principal: Principal,
+) -> Result<Value, String> {
     match command {
         "llm:swap_model" => swap_model(state, payload).await,
         "llm:embed" => embed(state, payload).await,
@@ -61,13 +72,14 @@ pub async fn handle(
         "llm:cancel" => cancel(state).await,
         "chat:completion" => {
             let memory_scope = agent::graph::ConversationMemoryScope::new("local", "default")?;
-            handle_chat_completion_scoped(
+            handle_chat_completion_for_principal(
                 state,
                 payload,
                 tx,
                 req_id,
                 memory_scope,
                 agent::graph::turn_record::CHAT_ENTRY_PATH,
+                principal,
             )
             .await
         }
