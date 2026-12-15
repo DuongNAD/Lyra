@@ -968,6 +968,34 @@ pub struct LlamaRouterManager {
     /// thật sự đi vào `generate_budgeted_completion_from_slices_dual_channel`.
     #[cfg(test)]
     pub(crate) last_observed_messages: Option<Vec<super::prompt::ChatMessage>>,
+    /// K275 (chỉ biên dịch khi test): kịch bản giả lập phát từng mẩu token cho
+    /// `generate_budgeted_completion_from_slices_dual_channel` để kiểm đầu-cuối
+    /// đường chữ (`chat`/`telegram`/`openai`) không cần GGUF thật.
+    #[cfg(test)]
+    pub(crate) test_dual_channel_stub: Option<TestDualChannelStub>,
+}
+
+/// K275 (chỉ biên dịch khi test): cấu hình kịch bản phát token giả lập cho
+/// `LlamaRouterManager::generate_budgeted_completion_from_slices_dual_channel`.
+#[cfg(test)]
+pub(crate) struct TestDualChannelStub {
+    /// Dãy `(piece, is_thought)` phát tuần tự vào `token_callback`.
+    pub chunks: Vec<(String, bool)>,
+    /// Nếu đặt `Some(idx)`, gọi [`request_cancel`] ngay trước khi xử lý phần tử `idx`
+    /// (hoặc ngay sau phần tử cuối nếu `idx == chunks.len()`).
+    pub cancel_before_chunk: Option<usize>,
+    /// `false` (mặc định): khớp hành vi thật của `generate_completion_dual_channel`
+    /// (khi `is_cancel_requested()` trả `Err(ERR_LLM_CANCELLED)`).
+    /// `true`: trả `Ok(CompletionOutput { stop_reason: CallbackStopped, .. })` để kiểm
+    /// nhánh `Ok(Ok(out))` khi callback tự dừng.
+    pub return_ok_on_cancel: bool,
+    /// Đồng bộ tuỳ chọn sau chunk `idx`: gửi tín hiệu cho test rồi chờ test nhả
+    /// (dùng để đóng `token_rx` chính xác giữa chừng như ngân sách thời gian Telegram/OpenAI).
+    pub sync_after_chunk: Option<(
+        usize,
+        std::sync::mpsc::SyncSender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
 }
 
 unsafe impl Send for LlamaRouterManager {}
@@ -1177,6 +1205,9 @@ pub async fn nen_sinh_tiep_async<T: serde::Serialize>(
     }
 }
 
+/// Tiền tố lỗi khi `CompletionStream::finish` dừng vì kênh stream đóng hoặc bị huỷ.
+pub const ERR_LLM_STREAM_CANCELLED_PREFIX: &str = "LLM stream cancelled:";
+
 /// Tracks transport cancellation without exposing heartbeat chunks on the wire.
 /// A stopped stream must not be persisted or reported as a successful completion.
 pub struct CompletionStream<'a> {
@@ -1351,6 +1382,8 @@ impl LlamaRouterManager {
             last_observed_generation: None,
             #[cfg(test)]
             last_observed_messages: None,
+            #[cfg(test)]
+            test_dual_channel_stub: None,
         })
     }
 
@@ -2036,6 +2069,52 @@ impl LlamaRouterManager {
         {
             self.last_observed_generation = Some((temperature, top_p, self.request_max_tokens));
             self.last_observed_messages = Some(slices.iter().map(|s| s.message.clone()).collect());
+            if let Some(stub) = self.test_dual_channel_stub.take() {
+                let _guard = GeneratingGuard::enter();
+                let mut token_callback = token_callback;
+                let mut response_text = String::new();
+                let mut stop_reason = StopReason::EndOfTurn;
+                let mut completion_tokens = 0usize;
+                let total_chunks = stub.chunks.len();
+                for (idx, (piece, is_thought)) in stub.chunks.into_iter().enumerate() {
+                    if stub.cancel_before_chunk == Some(idx) {
+                        request_cancel();
+                    }
+                    if is_cancel_requested() {
+                        stop_reason = StopReason::CallbackStopped;
+                        break;
+                    }
+                    if !is_thought {
+                        response_text.push_str(&piece);
+                    }
+                    completion_tokens += 1;
+                    if !token_callback(&piece, is_thought) {
+                        stop_reason = StopReason::CallbackStopped;
+                        break;
+                    }
+                    if let Some((sync_idx, ref ready_tx, ref resume_rx)) = stub.sync_after_chunk
+                        && sync_idx == idx
+                    {
+                        let _ = ready_tx.send(());
+                        let _ = resume_rx.recv();
+                    }
+                }
+                if stub.cancel_before_chunk == Some(total_chunks) {
+                    request_cancel();
+                }
+                if is_cancel_requested() && !stub.return_ok_on_cancel {
+                    return Err(ERR_LLM_CANCELLED.to_string());
+                }
+                return Ok(CompletionOutput {
+                    text: response_text,
+                    prompt_tokens: slices.len(),
+                    completion_tokens,
+                    stop_reason,
+                    reused_prefix_tokens: 0,
+                    prefill_ms: None,
+                    dropped_slice_ids: Vec::new(),
+                });
+            }
         }
 
         if self.vocab_only {

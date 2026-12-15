@@ -12,6 +12,20 @@ use tokio::sync::mpsc;
 const LLM_STREAM_ABORT_PREFIX: &str = "LLM stream aborted";
 const LLM_TTS_BACKPRESSURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// N2-T8: Ánh xạ chuỗi lỗi của nút đường thoại (`chat_completion`, `vision`)
+/// sang `(outcome, err_kind)` cho bảng `turn_telemetry`.
+/// Bốn lý do huỷ thuộc tập đóng [`crate::db::turn_ledger::ABORT_ERR_KINDS`]
+/// (`session_cancelled`, `user_cancelled`, `cancelled_before_generation`, `barge_in`)
+/// ghi `outcome = "aborted"` kèm nhãn ổn định; lỗi thật giữ `outcome = "err"`.
+pub fn voice_telemetry_err_outcome(err: &str) -> (&'static str, String) {
+    let kind = super::turn_record::classify_error(err);
+    if crate::db::turn_ledger::ABORT_ERR_KINDS.contains(&kind) {
+        ("aborted", kind.to_string())
+    } else {
+        ("err", err.to_string())
+    }
+}
+
 fn session_abort_error(tracker: Option<&SpokenTracker>) -> String {
     let reason = if tracker.is_some_and(SpokenTracker::is_barge_in_cancel) {
         "barge_in"
@@ -745,7 +759,10 @@ pub fn build_pipeline_graph_with_tracker(
                 Ok((text, p_tok, c_tok, _, _, _)) => {
                     (text.clone(), *p_tok as i64, *c_tok as i64, "ok", None)
                 }
-                Err(err) => ("".to_string(), 0, 0, "err", Some(err.clone())),
+                Err(err) => {
+                    let (outcome, kind) = voice_telemetry_err_outcome(err);
+                    ("".to_string(), 0, 0, outcome, Some(kind))
+                }
             };
 
             let now_ts = std::time::SystemTime::now()
@@ -762,7 +779,7 @@ pub fn build_pipeline_graph_with_tracker(
                 completion_tokens,
                 latency_ms,
                 outcome: outcome.to_string(),
-                err_kind: err_kind.clone(),
+                err_kind,
             };
             let db = ss_persist.db.clone();
             tokio::spawn(async move {
@@ -774,9 +791,8 @@ pub fn build_pipeline_graph_with_tracker(
                 }
             });
 
-            if outcome == "err" {
-                let err_msg = err_kind.unwrap_or_else(|| "LLM task failed".to_string());
-                return Err(format!("LLM task failed: {}", err_msg));
+            if let Err(err) = res {
+                return Err(format!("LLM task failed: {}", err));
             }
 
             // Lưu lượt này thành ký ức trước khi cắt lịch sử — nếu không, nội
@@ -921,7 +937,10 @@ pub fn build_pipeline_graph_with_tracker(
             let latency_ms = start_instant.elapsed().as_millis() as i64;
             let (record_prompt_tokens, record_completion_tokens, outcome, err_kind) = match &res {
                 Ok((_, p, c)) => (*p as i64, *c as i64, "ok", None),
-                Err(e) => (0, 0, "err", Some(e.clone())),
+                Err(e) => {
+                    let (outcome, kind) = voice_telemetry_err_outcome(e);
+                    (0, 0, outcome, Some(kind))
+                }
             };
             let now_ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1570,5 +1589,222 @@ mod tests {
             crate::agent::graph::turn_record::classify_error(&session_err),
             "session_cancelled"
         );
+    }
+
+    async fn wait_latest_turn_telemetry(
+        state: &Arc<AppState>,
+        entry_path: &str,
+    ) -> (String, Option<String>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let entry = entry_path.to_string();
+            let row = state
+                .db
+                .spawn_writer(move |conn| {
+                    conn.query_row(
+                        "SELECT outcome, err_kind FROM turn_telemetry \
+                         WHERE entry_path = ?1 ORDER BY id DESC LIMIT 1",
+                        [&entry],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+                    )
+                })
+                .await
+                .ok();
+            if let Some(row) = row {
+                return row;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "turn_telemetry chưa có dòng cho entry_path={entry_path} trong 5s"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    }
+
+    #[test]
+    fn k275_voice_telemetry_err_outcome_phan_biet_bon_nhan_huy_va_loi_that() {
+        for (err, want_kind) in [
+            ("LLM stream aborted: barge_in", "barge_in"),
+            (
+                "LLM stream aborted: session cancelled before vision capture",
+                "session_cancelled",
+            ),
+            ("LLM cancelled before lock", "cancelled_before_generation"),
+            (
+                "LLM generation cancelled: requested by user",
+                "user_cancelled",
+            ),
+        ] {
+            let (outcome, kind) = voice_telemetry_err_outcome(err);
+            assert_eq!(outcome, "aborted", "huỷ `{err}` phải ghi outcome='aborted'");
+            assert_eq!(kind, want_kind);
+            assert!(crate::db::turn_ledger::ABORT_ERR_KINDS.contains(&kind.as_str()));
+        }
+
+        for real_err in [
+            crate::llm::engine::ERR_NO_MODEL,
+            "Decode failed on next token",
+            "LLM stream aborted: TTS chunk receiver closed",
+            "LLM stream aborted: TTS chunk queue remained full for 2000 ms",
+            "panic: worker exploded",
+        ] {
+            let (outcome, detail) = voice_telemetry_err_outcome(real_err);
+            assert_eq!(
+                outcome, "err",
+                "lỗi thật `{real_err}` phải giữ outcome='err'"
+            );
+            assert_eq!(detail, real_err);
+        }
+    }
+
+    #[tokio::test]
+    async fn k275_chat_completion_bi_ngat_loi_va_doi_phien_ghi_telemetry_aborted_loi_that_ghi_err()
+    {
+        let scope = ConversationMemoryScope::new("test_user", "k275_voice_tel").unwrap();
+
+        // 1. Ngắt lời bằng giọng (barge_in) -> outcome='aborted', err_kind='barge_in', không tăng err_turns.
+        {
+            let ss = state_khong_co_embedder();
+            let (tx, _rx) = mpsc::channel(8);
+            let active_id = Arc::new(AtomicU64::new(2));
+            let tracker = SpokenTracker::new();
+            tracker.mark_cancel_reason(true);
+            let graph = build_pipeline_graph_with_tracker(
+                Arc::clone(&ss),
+                scope.clone(),
+                tx,
+                None,
+                1,
+                active_id,
+                tracker,
+            );
+            let mut state = AgentState::default();
+            state
+                .messages
+                .push(json!({ "role": "user", "content": "Kể chuyện" }));
+            let res = graph.run_single_node("chat_completion", state).await;
+            assert!(
+                res.is_err(),
+                "lượt bị ngắt lời phải trả Err, không lưu tiếp"
+            );
+
+            let (outcome, err_kind) = wait_latest_turn_telemetry(&ss, "graph").await;
+            assert_eq!(outcome, "aborted");
+            assert_eq!(err_kind.as_deref(), Some("barge_in"));
+
+            let summary = ss
+                .db
+                .spawn_writer(|conn| crate::db::get_telemetry_summary(conn, None))
+                .await
+                .expect("summary");
+            assert_eq!(summary.total_turns, 1);
+            assert_eq!(
+                summary.err_turns, 0,
+                "lượt bị ngắt lời không được tính vào err_turns"
+            );
+        }
+
+        // 2. Đổi phiên trước khoá -> outcome='aborted', err_kind='cancelled_before_generation'.
+        {
+            let ss = state_khong_co_embedder();
+            let (tx, _rx) = mpsc::channel(8);
+            let active_id = Arc::new(AtomicU64::new(2));
+            let tracker = SpokenTracker::new();
+            let graph = build_pipeline_graph_with_tracker(
+                Arc::clone(&ss),
+                scope.clone(),
+                tx,
+                None,
+                1,
+                active_id,
+                tracker,
+            );
+            let mut state = AgentState::default();
+            state
+                .messages
+                .push(json!({ "role": "user", "content": "Xin chào" }));
+            let res = graph.run_single_node("chat_completion", state).await;
+            assert!(res.is_err());
+
+            let (outcome, err_kind) = wait_latest_turn_telemetry(&ss, "graph").await;
+            assert_eq!(outcome, "aborted");
+            assert_eq!(err_kind.as_deref(), Some("cancelled_before_generation"));
+        }
+
+        // 3. Lỗi thật (chưa nạp model GGUF) -> vẫn ghi outcome='err' và tăng err_turns.
+        {
+            let ss = state_khong_co_embedder();
+            let (tx, _rx) = mpsc::channel(8);
+            let active_id = Arc::new(AtomicU64::new(1));
+            let tracker = SpokenTracker::new();
+            let graph = build_pipeline_graph_with_tracker(
+                Arc::clone(&ss),
+                scope,
+                tx,
+                None,
+                1,
+                active_id,
+                tracker,
+            );
+            let mut state = AgentState::default();
+            state
+                .messages
+                .push(json!({ "role": "user", "content": "Xin chào" }));
+            let res = graph.run_single_node("chat_completion", state).await;
+            assert!(res.is_err());
+
+            let (outcome, err_kind) = wait_latest_turn_telemetry(&ss, "graph").await;
+            assert_eq!(outcome, "err");
+            assert!(
+                err_kind
+                    .as_deref()
+                    .is_some_and(|e| e.contains(crate::llm::engine::ERR_NO_MODEL)),
+                "lỗi thật phải giữ chi tiết lỗi: {err_kind:?}"
+            );
+
+            let summary = ss
+                .db
+                .spawn_writer(|conn| crate::db::get_telemetry_summary(conn, None))
+                .await
+                .expect("summary");
+            assert_eq!(summary.err_turns, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn k275_vision_bi_ngat_loi_va_doi_phien_ghi_telemetry_aborted() {
+        let scope = ConversationMemoryScope::new("test_user", "k275_vis_tel").unwrap();
+
+        for (is_barge_in, want_kind) in [(true, "barge_in"), (false, "session_cancelled")] {
+            let ss = state_khong_co_embedder();
+            let (tx, _rx) = mpsc::channel(8);
+            let active_id = Arc::new(AtomicU64::new(2));
+            let tracker = SpokenTracker::new();
+            if is_barge_in {
+                tracker.mark_cancel_reason(true);
+            }
+            let graph = build_pipeline_graph_with_tracker(
+                Arc::clone(&ss),
+                scope.clone(),
+                tx,
+                None,
+                1,
+                active_id,
+                tracker,
+            );
+            let mut state = AgentState::default();
+            state
+                .messages
+                .push(json!({ "role": "user", "content": "Trên màn hình có gì?" }));
+            let err = graph
+                .run_single_node("vision", state)
+                .await
+                .expect_err("vision bị huỷ phải trả Err, không phát lời xin lỗi");
+            assert!(err.starts_with(LLM_STREAM_ABORT_PREFIX), "err={err}");
+
+            let (outcome, err_kind) = wait_latest_turn_telemetry(&ss, "vision").await;
+            assert_eq!(outcome, "aborted");
+            assert_eq!(err_kind.as_deref(), Some(want_kind));
+        }
     }
 }
