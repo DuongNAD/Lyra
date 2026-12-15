@@ -108,6 +108,10 @@ struct TrackerInner {
     full_reply_saved: bool,
     completed_turn_id: Option<String>,
     completed_turn_close: Option<tokio::task::JoinHandle<()>>,
+    /// Lý do huỷ lượt thoại (N13j): `Some(true)` = ngắt lời bằng giọng (`barge_in`),
+    /// `Some(false)` = huỷ không phải ngắt lời (`session_cancelled`), `None` = chưa đánh dấu.
+    /// Chỉ ghi lần đầu khi actor huỷ lượt cũ.
+    barge_in_cancel: Option<bool>,
 }
 
 /// Bộ ghi dùng chung giữa nơi phát (đường thoại) và đồ thị: nơi phát ghi
@@ -197,6 +201,16 @@ impl SpokenTracker {
     ) -> (Option<String>, Option<tokio::task::JoinHandle<()>>) {
         let mut g = self.lock();
         (g.completed_turn_id.take(), g.completed_turn_close.take())
+    }
+
+    /// Đánh dấu lý do huỷ lượt (chỉ ghi lần đầu; các lần sau giữ nguyên).
+    pub fn mark_cancel_reason(&self, is_barge_in: bool) {
+        self.lock().barge_in_cancel.get_or_insert(is_barge_in);
+    }
+
+    /// Lượt này bị huỷ do ngắt lời bằng giọng (`true`) hay lý do khác (`false`).
+    pub fn is_barge_in_cancel(&self) -> bool {
+        self.lock().barge_in_cancel.unwrap_or(false)
     }
 }
 
@@ -476,5 +490,21 @@ mod tests {
         assert!(!reconcile_interrupted_state(&mut st_full, &t_all));
         assert_eq!(st_full.messages[1]["content"], "Câu một. Câu hai. Câu ba.");
         assert!(!st_full.context.contains_key(INTERRUPTED_TURN_KEY));
+    }
+
+    #[test]
+    fn cancel_reason_defaults_to_false_and_first_mark_wins() {
+        let default_tracker = SpokenTracker::new();
+        assert!(!default_tracker.is_barge_in_cancel());
+
+        let barge_in_tracker = SpokenTracker::new();
+        barge_in_tracker.mark_cancel_reason(true);
+        barge_in_tracker.mark_cancel_reason(false);
+        assert!(barge_in_tracker.is_barge_in_cancel());
+
+        let session_tracker = SpokenTracker::new();
+        session_tracker.mark_cancel_reason(false);
+        session_tracker.mark_cancel_reason(true);
+        assert!(!session_tracker.is_barge_in_cancel());
     }
 }

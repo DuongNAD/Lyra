@@ -2,7 +2,7 @@
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-15
 commit: 816d3c12
-stale-ok: 61336499
+stale-ok: dfc11e9c
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -86,7 +86,7 @@ Payload thật của `chat:completion` là danh sách tin nhắn kiểu OpenAI:
 { "messages": [ { "role": "user", "content": "Xin chào" } ], "stream": true, "temperature": 0.7 }
 ```
 
-Thiếu mảng `messages` thì lõi trả lỗi `Missing or invalid 'messages' array` (`liva-native-core/src/lib.rs#handle_chat_completion_scoped`). Lõi chặn phần lịch sử đứng trước tin `user` cuối theo trần `LIVA_MAX_HISTORY_MESSAGES` (mặc định `20` tin không phải `system` ≈ `10` lượt qua `liva-native-core/src/lib.rs#cap_chat_history_messages`, luôn giữ tin `system` đầu và căn đầu lịch sử đúng ranh giới `user`), và khi payload thiếu `temperature`/`top_p`/`max_tokens` thì đọc từ khối `ai` trong `data/liva-config.json` (`liva-native-core/src/lib.rs#resolve_chat_generation_params_at`) trước khi rơi về hằng mặc định. Phạm vi bộ nhớ của lệnh IPC này cố định là `local`/`default` (Telegram và API OpenAI dùng phạm vi riêng); không có trường `session_id` nào được đọc. Widget hiện mới gửi một tin `user` mỗi lượt (`liva-ui/src/composables/useWidgetTransport.ts#buildChatCompletionPayload`; lịch sử phía widget tách sang K264 PR B).
+Thiếu mảng `messages` thì lõi trả lỗi `Missing or invalid 'messages' array` (`liva-native-core/src/lib.rs#handle_chat_completion_scoped`). Lõi chặn phần lịch sử đứng trước tin `user` cuối theo trần `LIVA_MAX_HISTORY_MESSAGES` (mặc định `20` tin không phải `system` ≈ `10` lượt qua `liva-native-core/src/lib.rs#cap_chat_history_messages`, luôn giữ tin `system` đầu và căn đầu lịch sử đúng ranh giới `user`), và khi payload thiếu `temperature`/`top_p`/`max_tokens` thì đọc từ khối `ai` trong `data/liva-config.json` (`liva-native-core/src/lib.rs#resolve_chat_generation_params_at`) trước khi rơi về hằng mặc định. Phạm vi bộ nhớ của lệnh IPC này cố định là `local`/`default` (Telegram và API OpenAI dùng phạm vi riêng); không có trường `session_id` nào được đọc. Widget chuẩn hoá và gửi tối đa `10` lượt lịch sử phiên gần nhất (`20` tin `user`/`assistant`, khớp trần `LIVA_MAX_HISTORY_MESSAGES` của lõi, bỏ `init-welcome`, mọi tin `system`, tin rỗng/lỗi chưa nạp model, luôn mở đầu bằng `user` và không gửi cứng `temperature`/`topP`/`maxTokens`) trước tin `user` hiện tại (`liva-ui/src/composables/useWidgetTransport.ts#normalizeChatHistory`, `liva-ui/src/composables/useWidgetTransport.ts#buildChatCompletionPayload`, test `liva-ui/tests/components/k264WidgetChatHistory.test.ts`; K264 PR B).
 
 ## 5. Kênh sự kiện thoại
 
