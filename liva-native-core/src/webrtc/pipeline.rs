@@ -1665,6 +1665,9 @@ impl WebRTCActor {
         let tracker_graph = self.tracker.clone();
         let tracker_tts = self.tracker.clone();
         let draining = self.draining_llm.take();
+        // N2-T5 / K278: Cấp vé huỷ theo lượt ngay khi nhận lượt thoại (trước khi
+        // đợi `draining_llm`, tải checkpoint hay chờ khoá engine `router.blocking_lock()`).
+        let turn_ticket = crate::llm::engine::issue_turn_ticket();
 
         // Spawn LLM Task
         let state_llm = Arc::clone(&state_clone);
@@ -1729,7 +1732,7 @@ impl WebRTCActor {
             };
 
             // Build and run the graph
-            let mut graph = crate::agent::graph::build_pipeline_graph_with_tracker(
+            let mut graph = crate::agent::graph::build_pipeline_graph_with_tracker_and_ticket(
                 Arc::clone(&state_llm),
                 memory_scope,
                 llm_chunk_tx,
@@ -1737,6 +1740,7 @@ impl WebRTCActor {
                 session_id,
                 Arc::clone(&active_session_id_llm_task),
                 tracker_graph,
+                turn_ticket,
             );
             graph.set_checkpointer(Arc::clone(&checkpointer), thread_id.clone());
 
