@@ -38,11 +38,23 @@ pub fn owns(command: &str) -> bool {
 }
 
 pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Result<Value, String> {
-    let _ = &state; // miền này chưa cần AppState; giữ chữ ký đồng nhất với các miền khác
     match command {
         "telegram:send_text" => send_text(payload),
         "integration:smart_home_control" => {
-            let result = integrations::smart_home::execute(payload)?;
+            let audit_ctx = crate::llm::tool_calling::ToolAuditContext {
+                server: crate::llm::tool_calling::NATIVE_SERVER.to_string(),
+                name: "control_smarthome".to_string(),
+                principal: "ipc_smart_home".to_string(),
+                source_event_id: None,
+            };
+            let payload_exec = payload.clone();
+            let result = crate::llm::tool_calling::execute_audited_text(
+                &state.db,
+                audit_ctx,
+                &payload,
+                async move { integrations::smart_home::execute(payload_exec) },
+            )
+            .await?;
             Ok(json!({ "result": result }))
         }
         "integrations:list" => Ok(json!([integrations::smart_home::get_metadata()])),

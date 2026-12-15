@@ -1639,16 +1639,182 @@ pub fn guard_direct_call_in_turn(
     }
 }
 
+// ── Sổ kiểm toán hành động (N71 / K263) ─────────────────────────────────────
+
+/// Trần ký tự (UTF-8 char) cho trường `redacted_params` và `redacted_observation`
+/// trong `action_audit_ledger`. Luôn áp `SecretScrubber` **TRƯỚC** khi cắt trần
+/// để không bao giờ cắt ngang chuỗi bí mật làm lọt bộ lọc regex.
+pub const MAX_AUDIT_TEXT_CHARS: usize = 4_096;
+
+/// Ngữ cảnh định danh điểm gọi cho một lần thực thi công cụ đi qua điểm nghẽn
+/// kiểm toán chung (`N71 / K263`).
+#[derive(Debug, Clone)]
+pub struct ToolAuditContext {
+    pub server: String,
+    pub name: String,
+    pub principal: String,
+    pub source_event_id: Option<String>,
+}
+
+fn truncate_audit_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn audit_idempotency_key(principal: &str, tool_id: &str, redacted_params: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(principal.as_bytes());
+    hasher.update([0]);
+    hasher.update(tool_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(redacted_params.as_bytes());
+    hex::encode(&hasher.finalize()[..16])
+}
+
+fn summarize_mcp_content(content: &[crate::mcp::protocol::ToolContent]) -> String {
+    content
+        .iter()
+        .filter_map(|c| match c {
+            crate::mcp::protocol::ToolContent::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Điểm nghẽn ghi duy nhất vào `action_audit_ledger` qua
+/// [`crate::cognitive::RedactedAuditLedger::record_action`] (`N71 / K263`).
+///
+/// Mọi đường thực thi công cụ thật trong lõi đều đi qua hàm này sau khi công cụ
+/// hoàn tất (kể cả khi trả `is_error = true` hoặc `Err`). Tham số và đầu ra đều
+/// qua 2 lớp che bí mật (`SecretScrubber::scrub_json` + `SecretScrubber::scrub`
+/// trước khi cắt trần, và thêm 1 lớp `SecretScrubber::scrub` trong `record_action`).
+async fn record_tool_audit(
+    db: &crate::db::DatabasePool,
+    ctx: &ToolAuditContext,
+    arguments: &Value,
+    status: &str,
+    raw_observation: Option<&str>,
+    duration_ms: i64,
+) {
+    let tool_id = format!("{}/{}", ctx.server, ctx.name);
+    let scrubbed_json = crate::cognitive::SecretScrubber::scrub_json(arguments);
+    let scrubbed_params = crate::cognitive::SecretScrubber::scrub(&scrubbed_json.to_string());
+    let redacted_params = truncate_audit_chars(&scrubbed_params, MAX_AUDIT_TEXT_CHARS);
+    let redacted_observation = raw_observation.map(|obs| {
+        let scrubbed = crate::cognitive::SecretScrubber::scrub(obs);
+        truncate_audit_chars(&scrubbed, MAX_AUDIT_TEXT_CHARS)
+    });
+
+    let risk_tier = match ExecPolicy::for_tool(&ctx.server, &ctx.name) {
+        ExecPolicy::Auto => "auto",
+        ExecPolicy::ProposeOnly => "propose_only",
+        ExecPolicy::Block => "block",
+    };
+
+    let now_ms = crate::agent::graph::turn_record::now_ms();
+    let action_id = uuid::Uuid::new_v4().to_string();
+    let idempotency_key = audit_idempotency_key(&ctx.principal, &tool_id, &redacted_params);
+
+    let record = crate::cognitive::ActionAuditRecord {
+        id: None,
+        action_id,
+        idempotency_key,
+        source_event_id: ctx.source_event_id.clone(),
+        tool_id: tool_id.clone(),
+        risk_tier: risk_tier.to_string(),
+        policy_decision: "allow".to_string(),
+        principal: ctx.principal.clone(),
+        redacted_params,
+        redacted_observation,
+        status: status.to_string(),
+        duration_ms: Some(duration_ms),
+        created_at_ms: now_ms,
+    };
+
+    if let Err(e) = db
+        .spawn_writer(move |conn| {
+            crate::cognitive::RedactedAuditLedger::record_action(conn, &record).map(|_| ())
+        })
+        .await
+    {
+        tracing::warn!(tool_id = %tool_id, "N71: không ghi được action_audit_ledger: {e}");
+    }
+}
+
+/// Chạy một lời gọi công cụ MCP bất kỳ và luôn ghi 1 dòng kiểm toán đã che bí mật
+/// vào `action_audit_ledger` sau khi thực thi xong (cả `Ok`, `is_error = true` và `Err`).
+pub async fn execute_audited_mcp<F>(
+    db: &crate::db::DatabasePool,
+    ctx: ToolAuditContext,
+    arguments: &Value,
+    execution: F,
+) -> Result<crate::mcp::protocol::CallToolResult, String>
+where
+    F: std::future::Future<Output = Result<crate::mcp::protocol::CallToolResult, String>>,
+{
+    let start = std::time::Instant::now();
+    let result = execution.await;
+    let duration_ms = start.elapsed().as_millis() as i64;
+
+    let (status, obs) = match &result {
+        Ok(res) => (
+            if res.is_error { "error" } else { "success" },
+            summarize_mcp_content(&res.content),
+        ),
+        Err(err) => ("error", err.clone()),
+    };
+    record_tool_audit(db, &ctx, arguments, status, Some(&obs), duration_ms).await;
+    result
+}
+
+/// Chạy một công cụ trả về `Result<String, String>` (nhà thông minh, đọc chỉ-đọc
+/// `learning_hub`) qua cùng điểm nghẽn kiểm toán `action_audit_ledger`.
+pub async fn execute_audited_text<F>(
+    db: &crate::db::DatabasePool,
+    ctx: ToolAuditContext,
+    arguments: &Value,
+    execution: F,
+) -> Result<String, String>
+where
+    F: std::future::Future<Output = Result<String, String>>,
+{
+    let start = std::time::Instant::now();
+    let result = execution.await;
+    let duration_ms = start.elapsed().as_millis() as i64;
+
+    let (status, obs) = match &result {
+        Ok(text) => ("success", text.as_str()),
+        Err(err) => ("error", err.as_str()),
+    };
+    record_tool_audit(db, &ctx, arguments, status, Some(obs), duration_ms).await;
+    result
+}
+
 async fn dispatch_call_raw(
     state: &crate::AppState,
     call: &ResolvedCall,
     event_sender: Option<&tokio::sync::mpsc::Sender<String>>,
+    principal: &str,
+    source_event_id: Option<String>,
 ) -> Result<crate::mcp::protocol::CallToolResult, String> {
     let req = crate::mcp::protocol::CallToolRequest {
         name: call.name.clone(),
         arguments: call.arguments.clone(),
     };
-    let execution = async {
+    let audit_ctx = ToolAuditContext {
+        server: call.server.clone(),
+        name: call.name.clone(),
+        principal: principal.to_string(),
+        source_event_id,
+    };
+    let execution = execute_audited_mcp(&state.db, audit_ctx, &call.arguments, async {
         if call.server == NATIVE_SERVER {
             state.mcp_server.call_tool(req).await
         } else if call.server == crate::smart_drive::SERVER {
@@ -1667,7 +1833,7 @@ async fn dispatch_call_raw(
                 .call_tool(&call.server, req)
                 .await
         }
-    };
+    });
     execute_with_events(call, event_sender, execution).await
 }
 
@@ -1680,13 +1846,24 @@ pub async fn execute_call(
     call: &ResolvedCall,
     event_sender: Option<&tokio::sync::mpsc::Sender<String>>,
 ) -> Result<crate::mcp::protocol::CallToolResult, String> {
+    execute_call_with_source(state, call, event_sender, None).await
+}
+
+/// Biến thể của [`execute_call`] gắn mã lượt (`turn_id`) vào `source_event_id`
+/// của sổ kiểm toán `action_audit_ledger`.
+pub async fn execute_call_with_source(
+    state: &crate::AppState,
+    call: &ResolvedCall,
+    event_sender: Option<&tokio::sync::mpsc::Sender<String>>,
+    source_event_id: Option<String>,
+) -> Result<crate::mcp::protocol::CallToolResult, String> {
     if ExecPolicy::for_tool(&call.server, &call.name) != ExecPolicy::Auto {
         return Err(format!(
             "{} không nằm trong allowlist tự chạy (đặt LIVA_MCP_AUTOEXEC nếu thật sự muốn)",
             call.qualified()
         ));
     }
-    dispatch_call_raw(state, call, event_sender).await
+    dispatch_call_raw(state, call, event_sender, "agent_pipeline", source_event_id).await
 }
 
 /// Chạy một lời gọi tool kèm cửa phòng thủ thứ hai theo ngữ cảnh dữ liệu lạ (`K231 / R8-19`).
@@ -1719,7 +1896,7 @@ pub async fn execute_call_with_turn_context(
             call.qualified()
         ));
     }
-    let result = dispatch_call_raw(state, call, event_sender).await;
+    let result = dispatch_call_raw(state, call, event_sender, "agent_pipeline_turn", None).await;
     if let Some(src) = turn_ctx.observe_tool_output(&call.server, &call.name) {
         tracing::info!(
             tool = %call.qualified(),

@@ -131,6 +131,27 @@ export interface CupControlPairingCameraCloseInbound {
   reason: PairingCameraCloseReason;
 }
 
+/** Trạng thái chế độ lệnh ngoại tuyến cục bộ từ `liva-cup-bridge` (N44 / K252 / K280). */
+export interface CupControlOfflineModeStatusInbound {
+  type: 'offline_mode_status';
+  active: boolean;
+  sidecar_running: boolean;
+  reason?: string | null;
+}
+
+/** Kết quả thực thi lệnh ngoại tuyến cục bộ từ `liva-cup-bridge` (hỏi giờ, âm lượng, hẹn giờ — K252). */
+export interface CupControlOfflineCommandResultInbound {
+  type: 'offline_command_result';
+  kind: string;
+  ok: boolean;
+  text: string;
+  spoken_time_hm?: string | null;
+  unix_timestamp_secs?: number | null;
+  volume_percent?: number | null;
+  timer_remaining_secs?: number | null;
+  timer_state?: string | null;
+}
+
 export type CupControlInbound =
   | CupControlStatusInbound
   | CupControlPairingResultInbound
@@ -138,7 +159,9 @@ export type CupControlInbound =
   | CupControlMcpUiRequestInbound
   | CupControlPairingCameraArmInbound
   | CupControlPairingCameraOpenInbound
-  | CupControlPairingCameraCloseInbound;
+  | CupControlPairingCameraCloseInbound
+  | CupControlOfflineModeStatusInbound
+  | CupControlOfflineCommandResultInbound;
 
 /** Hồi âm uỷ quyền MCP từ `cup.html` gửi trả `liva-cup-bridge` (`QD-D21-CUP-MCP` Phương án C). */
 export interface CupControlMcpUiResponseOutbound {
@@ -293,6 +316,18 @@ export function isCupControlInbound(value: unknown): value is CupControlInbound 
       );
     case 'pairing_camera_close':
       return isPairingCameraCloseReason(obj.reason);
+    case 'offline_mode_status':
+      return (
+        typeof obj.active === 'boolean' &&
+        typeof obj.sidecar_running === 'boolean' &&
+        (obj.reason === undefined || obj.reason === null || typeof obj.reason === 'string')
+      );
+    case 'offline_command_result':
+      return (
+        typeof obj.kind === 'string' &&
+        typeof obj.ok === 'boolean' &&
+        typeof obj.text === 'string'
+      );
     default:
       return false;
   }

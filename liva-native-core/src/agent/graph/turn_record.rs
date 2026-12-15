@@ -7,11 +7,13 @@
 //! không bỏ lát nào); `None` = không biết (lượt lỗi/huỷ, chưa có kết quả sinh).
 //! ID là nhãn do bộ dựng prompt đặt (`turn_N`, `msg_N`, `p0_core_persona`,
 //! `p1_active_tool_schemas`), không chứa nội dung hội thoại.
-//! `partial_reply` chỉ có giá trị khi nút
-//! `chat_completion` bị huỷ sau khi người dùng đã nghe >= 1 mệnh đề
-//! ([`build_close_with_partial`], đã cắt độ dài và mã hoá); đường chữ
-//! (`chat_close`) vẫn để trống. `reused_prefix_tokens` có ở cả hai đường cho
-//! lượt thành công (đường thoại lấy từ [`TurnTokens`]); lượt lỗi/huỷ để trống.
+//! `partial_reply` có giá trị đã cắt độ dài và mã hoá
+//! (`heard_reply::partial_reply_for_ledger`) khi lượt bị huỷ giữa chừng:
+//! đường thoại qua [`build_close_with_partial`] sau khi người dùng đã nghe
+//! ít nhất 1 mệnh đề, và đường chữ (`chat`/`telegram`/`openai`) qua
+//! [`chat_close_with_partial`] khi đã sinh ít nhất 1 mẩu chữ hiển thị.
+//! `reused_prefix_tokens` có ở cả hai đường cho lượt thành công (đường thoại
+//! lấy từ [`TurnTokens`]); lượt lỗi/huỷ để trống.
 //! Lượt thành công dừng vì chạm trần token ghi `outcome = 'max_tokens'`.
 
 use crate::db::DatabasePool as Database;
@@ -72,7 +74,9 @@ fn encode_dropped_slices(ids: &[String]) -> Option<String> {
 /// Phân loại lỗi của lượt thành nhãn ngắn, ổn định để ghi vào `err_kind`
 /// (không chứa nội dung người dùng).
 pub fn classify_error(err: &str) -> &'static str {
-    if err.contains("session cancelled") {
+    if err.contains("barge_in") || err.contains("barge-in") {
+        "barge_in"
+    } else if err.contains("session cancelled") {
         "session_cancelled"
     } else if err.contains("requested by user") {
         "user_cancelled"
@@ -93,8 +97,8 @@ pub fn classify_error(err: &str) -> &'static str {
 
 /// Hàm thuần: kết quả của lượt → (lý do kết thúc, `err_kind`).
 /// Thành công → `Completed` (hoặc `MaxTokens` khi dừng vì chạm trần token); huỷ → `Aborted` kèm nhãn lý do huỷ
-/// (`session_cancelled` = đổi phiên, `user_cancelled` = ngắt lời/huỷ do người
-/// dùng, `cancelled_before_generation` = huỷ trước khi sinh); còn lại → `Error`
+/// (`session_cancelled` = đổi phiên, `user_cancelled` = huỷ do người
+/// dùng, `cancelled_before_generation` = huỷ trước khi sinh, `barge_in` = ngắt lời bằng giọng); còn lại → `Error`
 /// kèm nhãn lỗi. `err_kind` khác rỗng không còn nghĩa là lỗi: xem `outcome`.
 pub fn map_turn_result(result: &Result<TurnTokens, String>) -> (TurnOutcome, Option<String>) {
     match result {
@@ -277,16 +281,17 @@ pub async fn reconcile_completed_turn_interrupted(
     Ok(false)
 }
 
-/// Dữ liệu đóng lượt cho đường chữ. `out` là kết quả sinh khi có.
-///
-/// `partial_reply` để trống: đường chữ chưa mã hoá/cắt phần trả lời dở.
+/// Dữ liệu đóng lượt cho đường chữ kèm phần trả lời dở ĐÃ cắt độ dài và mã hoá
+/// (`heard_reply::partial_reply_for_ledger`). Người gọi không được truyền
+/// plaintext vào `partial_reply_encrypted`.
 /// `dropped_slices` lấy từ `out.dropped_slice_ids` (rỗng → `Some("[]")`);
 /// không có `out` (lỗi/huỷ trước khi có kết quả) → `None`.
-pub fn chat_close(
+pub fn chat_close_with_partial(
     outcome: TurnOutcome,
     err_kind: Option<&str>,
     model_id: &str,
     out: Option<&crate::llm::engine::CompletionOutput>,
+    partial_reply_encrypted: Option<String>,
 ) -> TurnClose {
     TurnClose {
         ended_at_ms: now_ms(),
@@ -296,9 +301,20 @@ pub fn chat_close(
         reused_prefix_tokens: out.map(|o| o.reused_prefix_tokens as i64),
         completion_tokens: out.map(|o| o.completion_tokens as i64),
         dropped_slices: out.and_then(|o| encode_dropped_slices(&o.dropped_slice_ids)),
-        partial_reply: None,
+        partial_reply: partial_reply_encrypted,
         err_kind: err_kind.map(str::to_string),
     }
+}
+
+/// Dữ liệu đóng lượt cho đường chữ không kèm `partial_reply` (lượt hoàn tất
+/// hoặc lỗi). Giữ nguyên chữ ký cũ, uỷ thác sang [`chat_close_with_partial`].
+pub fn chat_close(
+    outcome: TurnOutcome,
+    err_kind: Option<&str>,
+    model_id: &str,
+    out: Option<&crate::llm::engine::CompletionOutput>,
+) -> TurnClose {
+    chat_close_with_partial(outcome, err_kind, model_id, out, None)
 }
 
 /// Giữ một lượt đã mở cho tới khi đóng. `finish` đóng với kết quả thật; nếu
@@ -309,6 +325,9 @@ pub struct ChatTurnGuard {
     turn_id: String,
     opened: Option<tokio::task::JoinHandle<()>>,
     drop_err_kind: Option<&'static str>,
+    /// Bộ ghi của lượt thoại (N13j): `Drop` đọc lý do huỷ ở đây để lượt bị
+    /// ngắt lời mà bị `abort()` vẫn mang `barge_in`.
+    cancel_tracker: Option<super::heard_reply::SpokenTracker>,
 }
 
 impl ChatTurnGuard {
@@ -322,13 +341,16 @@ impl ChatTurnGuard {
             turn_id,
             opened,
             drop_err_kind: None,
+            cancel_tracker: None,
         }
     }
 
     /// Mở lượt cho đường thoại với `turn_id` do `router` cấp (C31c-2).
     /// Khi tác vụ LLM bị `JoinHandle::abort()` (vd. ngắt lời lúc `k = 0`) trước
     /// khi nhánh đóng tường minh kịp chạy, `Drop` sẽ đóng dòng sổ với
-    /// `outcome = 'aborted'` và `err_kind = 'session_cancelled'`.
+    /// `outcome = 'aborted'` và `err_kind = 'session_cancelled'`, hoặc
+    /// `barge_in` nếu đã gắn bộ ghi bằng [`Self::with_cancel_tracker`] và lượt bị
+    /// huỷ vì ngắt lời bằng giọng.
     pub fn open_voice(db: &Database, turn_id: String) -> Self {
         let opened = Some(spawn_open(db, turn_id.clone()));
         Self {
@@ -336,6 +358,22 @@ impl ChatTurnGuard {
             turn_id,
             opened,
             drop_err_kind: Some("session_cancelled"),
+            cancel_tracker: None,
+        }
+    }
+
+    /// Gắn bộ ghi của lượt thoại. `WebRTCActor::cancel_active_operations` ghi lý
+    /// do huỷ vào bộ ghi trước khi `abort()` tác vụ LLM, nên lúc `Drop` lý do đã có.
+    pub fn with_cancel_tracker(mut self, tracker: super::heard_reply::SpokenTracker) -> Self {
+        self.cancel_tracker = Some(tracker);
+        self
+    }
+
+    /// Nhãn `err_kind` khi guard bị drop mà chưa `finish` (không do panic).
+    fn drop_abort_err_kind(&self) -> Option<&'static str> {
+        match &self.cancel_tracker {
+            Some(tracker) if tracker.is_barge_in_cancel() => Some("barge_in"),
+            _ => self.drop_err_kind,
         }
     }
 
@@ -367,7 +405,7 @@ impl Drop for ChatTurnGuard {
         let (outcome, err_kind) = if std::thread::panicking() {
             (TurnOutcome::Error, Some("panic"))
         } else {
-            (TurnOutcome::Aborted, self.drop_err_kind)
+            (TurnOutcome::Aborted, self.drop_abort_err_kind())
         };
         let close = chat_close(outcome, err_kind, "", None);
         spawn_close(&self.db, self.turn_id.clone(), opened, close);
@@ -431,13 +469,14 @@ mod tests {
 
     #[test]
     fn cancellations_are_aborted_with_reason_label() {
-        // Đổi phiên, ngắt lời/huỷ do người dùng, huỷ trước khi sinh: ba nhãn khác nhau.
+        // Đổi phiên, huỷ do người dùng, huỷ trước khi sinh, ngắt lời bằng giọng: bốn nhãn khác nhau.
         for (e, kind) in [
             ("LLM stream aborted: session cancelled", "session_cancelled"),
             (
                 "LLM stream aborted: session cancelled before vision capture",
                 "session_cancelled",
             ),
+            ("LLM stream aborted: barge_in", "barge_in"),
             (
                 "LLM generation cancelled: requested by user",
                 "user_cancelled",
@@ -464,6 +503,7 @@ mod tests {
             "LLM stream aborted: session cancelled",
             "LLM generation cancelled: requested by user",
             "LLM cancelled before lock",
+            "LLM stream aborted: barge_in",
         ]
         .iter()
         .filter_map(|e| map_turn_result(&Err(e.to_string())).1)
@@ -485,6 +525,7 @@ mod tests {
                 "user_cancelled",
             ),
             ("LLM cancelled before lock", "cancelled_before_generation"),
+            ("LLM stream aborted: barge_in", "barge_in"),
         ] {
             let id = next_turn_id();
             let opened = spawn_open(&db, id.clone());
@@ -722,6 +763,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn voice_guard_drop_after_barge_in_closes_with_barge_in() {
+        let db = Database::new_in_memory().expect("db");
+        let tracker = super::super::heard_reply::SpokenTracker::new();
+        let session_tracker = super::super::heard_reply::SpokenTracker::new();
+        let barge_id = next_turn_id();
+        let session_id = next_turn_id();
+        {
+            let _barge = ChatTurnGuard::open_voice(&db, barge_id.clone())
+                .with_cancel_tracker(tracker.clone());
+            let _session = ChatTurnGuard::open_voice(&db, session_id.clone())
+                .with_cancel_tracker(session_tracker.clone());
+            // `cancel_active_operations` ghi lý do trước khi `abort()`.
+            tracker.mark_cancel_reason(true);
+            session_tracker.mark_cancel_reason(false);
+        }
+        for (id, want) in [(barge_id, "barge_in"), (session_id, "session_cancelled")] {
+            let mut row: Option<(Option<i64>, Option<String>, Option<String>)> = None;
+            for _ in 0..60 {
+                let id_q = id.clone();
+                row = db
+                    .spawn_writer(move |conn| {
+                        conn.query_row(
+                            "SELECT ended_at, outcome, err_kind \
+                             FROM turn_ledger WHERE turn_id = ?1",
+                            [&id_q],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                    })
+                    .await
+                    .ok();
+                if row.as_ref().is_some_and(|r| r.0.is_some()) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            let (ended_at, outcome, err_kind) = row.expect("turn_ledger row must close on drop");
+            assert!(ended_at.is_some());
+            assert_eq!(outcome.as_deref(), Some("aborted"));
+            assert_eq!(err_kind.as_deref(), Some(want));
+            assert!(crate::db::turn_ledger::ABORT_ERR_KINDS.contains(&want));
+        }
+    }
+
+    #[tokio::test]
     async fn voice_guard_drop_during_panic_closes_as_error_panic() {
         let db = Database::new_in_memory().expect("db");
         let id = next_turn_id();
@@ -757,5 +842,23 @@ mod tests {
         assert!(ended_at.is_some());
         assert_eq!(outcome.as_deref(), Some("error"));
         assert_eq!(err_kind.as_deref(), Some("panic"));
+    }
+
+    #[test]
+    fn chat_close_with_partial_giu_partial_va_chat_close_giu_none() {
+        let with_p = chat_close_with_partial(
+            TurnOutcome::Aborted,
+            Some("user_cancelled"),
+            "m.gguf",
+            None,
+            Some("enc_blob".to_string()),
+        );
+        assert_eq!(with_p.outcome, TurnOutcome::Aborted);
+        assert_eq!(with_p.err_kind.as_deref(), Some("user_cancelled"));
+        assert_eq!(with_p.partial_reply.as_deref(), Some("enc_blob"));
+
+        let without_p = chat_close(TurnOutcome::Completed, None, "m.gguf", None);
+        assert_eq!(without_p.outcome, TurnOutcome::Completed);
+        assert_eq!(without_p.partial_reply, None);
     }
 }

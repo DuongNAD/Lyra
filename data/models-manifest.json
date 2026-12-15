@@ -76,7 +76,7 @@
       "name": "Nói tiếng Anh (Piper)",
       "required": false,
       "broken": "Không có giọng tiếng Anh; tiếng Việt vẫn nói được.",
-      "note": ""
+      "note": "Tuỳ chọn phi thương mại (giấy phép LicenseRef-Lessac-Blizzard-2013; không tải tự động trong các gói mặc định)."
     },
     "tts-kokoro": {
       "name": "Voice Kokoro (af_heart)",
@@ -294,11 +294,12 @@
     },
     {
       "group": "tts-en",
-      "profile": "full",
+      "profile": "optional",
       "dest": "models/piper/en_US-lessac-medium.onnx",
       "url": "https://huggingface.co/rhasspy/piper-voices/resolve/0d907f158acc877ddeebcbf827659ee13bea8bcd/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
       "license": "LicenseRef-Lessac-Blizzard-2013",
       "license_url": "https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html",
+      "note": "Phi thương mại — giấy phép LicenseRef-Lessac-Blizzard-2013 chỉ cho phép nghiên cứu và sử dụng cá nhân; đã tách khỏi gói minimal/full (chỉ tải thủ công bằng --only tts-en khi người dùng tự nguyện chấp nhận điều khoản).",
       "bytes": 63201294,
       "sha256": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f"
     },
@@ -495,17 +496,18 @@
     },
     {
       "group": "wake",
-      "profile": "full",
+      "profile": "optional",
       "dest": "models/wakeword_embedding.onnx",
       "url": "https://github.com/livekit/rust-sdks/raw/06371a336d485cf6b51c75a3fee3d208f8f2eedb/livekit-wakeword/onnx/embedding_model.onnx",
       "license": "unknown",
       "license_url": null,
+      "note": "Chưa rõ giấy phép (unknown — trang gốc Google không công bố tệp giấy phép riêng); tách khỏi gói minimal/full (chỉ tải thủ công bằng --only wake khi người dùng chọn).",
       "bytes": 1326578,
       "sha256": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"
     },
     {
       "group": "wake",
-      "profile": "full",
+      "profile": "optional",
       "dest": "models/wake_lyra_best_medium.onnx",
       "url": null,
       "license": "unknown",
@@ -516,7 +518,7 @@
     },
     {
       "group": "wake",
-      "profile": "full",
+      "profile": "optional",
       "dest": "models/wake_liva_en_v3.onnx",
       "url": null,
       "license": "unknown",
@@ -527,7 +529,7 @@
     },
     {
       "group": "wake",
-      "profile": "full",
+      "profile": "optional",
       "dest": "models/wake_liva_en_v2.onnx",
       "url": null,
       "license": "unknown",
@@ -538,7 +540,7 @@
     },
     {
       "group": "wake",
-      "profile": "full",
+      "profile": "optional",
       "dest": "models/wake_liva_en.onnx",
       "url": null,
       "license": "unknown",

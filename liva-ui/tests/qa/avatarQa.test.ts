@@ -681,4 +681,98 @@ describe('KA22 — Hiệu chuẩn (a) PR #274, (b) 8/8 tiêm lỗi, và các bi�
     expect(parsedMulti.expressions.aa?.values[1]).toBeCloseTo(1.0, 3);
     expect(parsedMulti.lookAtRotation).not.toBeNull();
   });
+
+  it('KA30: đánh giá clip thật lyra_run & lyra_sleepy_idle dùng đúng crossfadeInS/OutS (0,55 s) và biên chuyển nhân quả — 0 cảnh báo vàng jitter_transition', () => {
+    const readVrmaBytes = (fileName: string): Uint8Array => {
+      const buf = fs.readFileSync(path.join(LYRA_CLIPS_DIR, fileName));
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    };
+    const realIdle = loadVrmaClipFromGlb(readVrmaBytes('lyra_idle_breathe.vrma'), 'idle_breathe', {
+      path: '/animations/lyra/lyra_idle_breathe.vrma',
+      loop: true,
+    });
+    const realRun = loadVrmaClipFromGlb(readVrmaBytes('lyra_run.vrma'), 'run', {
+      path: '/animations/lyra/lyra_run.vrma',
+      loop: true,
+    });
+    const realSleepy = loadVrmaClipFromGlb(readVrmaBytes('lyra_sleepy_idle.vrma'), 'sleepy', {
+      path: '/animations/lyra/lyra_sleepy_idle.vrma',
+      loop: true,
+    });
+
+    const runRep = evaluateClipOnRig(rig, realRun, realIdle, { sampleRateHz: 30 });
+    expect(runRep.checks.jitter_transition.status).toBe('pass');
+    expect(runRep.checks.jitter_transition.issues).toHaveLength(0);
+    expect(runRep.checks.coverage_loop.status).toBe('pass');
+
+    const sleepyRep = evaluateClipOnRig(rig, realSleepy, realIdle, { sampleRateHz: 30 });
+    expect(sleepyRep.checks.jitter_transition.status).toBe('pass');
+    expect(sleepyRep.checks.jitter_transition.issues).toHaveLength(0);
+    expect(sleepyRep.checks.coverage_loop.status).toBe('pass');
+
+    // Đối chứng dương: lỗi nhảy biên 35° tiêm đúng mốc chuyển tiếp vẫn phải bị bắt ĐỎ
+    const jumpRep = evaluateClipOnRig(rig, realSleepy, realIdle, {
+      sampleRateHz: 30,
+      faultInjection: { injectTransitionJumpDeg: 35 },
+    });
+    expect(jumpRep.checks.jitter_transition.status).toBe('fail');
+  });
+
+  it('KA34: 5 clip VRMA đã nới góc (think_curious, sleepy, jump, run, walk) đạt 0 cảnh báo self_penetration trên khung hông hẹp và vai lùi sau', () => {
+    const idle = readRealVrmaClip('idle_breathe');
+    const baseRig = createSyntheticVrmRig('ka34-base');
+
+    // Khung hông hẹp (giống deneb: hipSpanX = 0.120 m thay vì 0.150 m)
+    const narrowHipPos: Record<string, [number, number, number]> = {
+      ...baseRig.boneRestWorldPos,
+      leftUpperLeg: [0.06, baseRig.boneRestWorldPos.leftUpperLeg[1], 0],
+      rightUpperLeg: [-0.06, baseRig.boneRestWorldPos.rightUpperLeg[1], 0],
+      leftLowerLeg: [0.06, baseRig.boneRestWorldPos.leftLowerLeg[1], 0],
+      rightLowerLeg: [-0.06, baseRig.boneRestWorldPos.rightLowerLeg[1], 0],
+      leftFoot: [0.06, baseRig.boneRestWorldPos.leftFoot[1], 0],
+      rightFoot: [-0.06, baseRig.boneRestWorldPos.rightFoot[1], 0],
+    };
+    const narrowHipRig: VrmRigData = { ...baseRig, id: 'ka34-narrow-hip', boneRestWorldPos: narrowHipPos };
+
+    for (const key of ['walk', 'run', 'jump'] as const) {
+      const clip = readRealVrmaClip(key);
+      const rep = evaluateClipOnRig(narrowHipRig, clip, idle, { sampleRateHz: 30 });
+      expect(rep.checks.self_penetration.status).toBe('pass');
+      expect(rep.checks.self_penetration.issues).toHaveLength(0);
+      expect(rep.checks.jitter_transition.status).toBe('pass');
+      expect(rep.checks.coverage_loop.status).toBe('pass');
+      expect(rep.checks.joint_limits.status).toBe('pass');
+    }
+
+    // Khung vai lùi sau (giống tarazed: shoulderZ = -0.088 m, cao 1.532 m)
+    const rearShoulderPos: Record<string, [number, number, number]> = {
+      ...baseRig.boneRestWorldPos,
+      leftShoulder: [0.052, 1.275, -0.044],
+      rightShoulder: [-0.052, 1.275, -0.044],
+      leftUpperArm: [0.104, 1.284, -0.088],
+      rightUpperArm: [-0.104, 1.284, -0.088],
+      leftLowerArm: [0.33, 1.284, -0.088],
+      rightLowerArm: [-0.33, 1.284, -0.088],
+      leftHand: [0.54, 1.284, -0.088],
+      rightHand: [-0.54, 1.284, -0.088],
+      upperChest: [0, 1.186, 0],
+      head: [0, 1.372, 0],
+    };
+    const rearShoulderRig: VrmRigData = {
+      ...baseRig,
+      id: 'ka34-rear-shoulder',
+      restHeightM: 1.532,
+      boneRestWorldPos: rearShoulderPos,
+    };
+
+    for (const key of ['think_curious', 'sleepy'] as const) {
+      const clip = readRealVrmaClip(key);
+      const rep = evaluateClipOnRig(rearShoulderRig, clip, idle, { sampleRateHz: 30 });
+      expect(rep.checks.self_penetration.status).toBe('pass');
+      expect(rep.checks.self_penetration.issues).toHaveLength(0);
+      expect(rep.checks.jitter_transition.status).toBe('pass');
+      expect(rep.checks.coverage_loop.status).toBe('pass');
+      expect(rep.checks.joint_limits.status).toBe('pass');
+    }
+  });
 });

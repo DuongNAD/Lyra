@@ -3,6 +3,11 @@
   "language": "vi-VN",
   "description": "Bộ đo truy hồi bộ nhớ nhiều phiên tiếng Việt theo khuôn LongMemEval (K50 MEMORY-EVAL): 5 nhóm x 12 kịch bản = 60 kịch bản trên 100 lượt hội thoại thuộc 33 phiên.",
   "owner_id": "local",
+  "split_config": {
+    "seed": 20261215,
+    "test_ratio": 0.3333,
+    "method": "phân tầng theo nhóm: xếp kịch bản trong nhóm theo sha256(\"<seed>:<id>\") tăng dần, round(n × test_ratio) kịch bản đầu là test, còn lại là dev"
+  },
   "turns": [
     {
       "vec_id": "s01_t01",
@@ -809,358 +814,537 @@
     {
       "id": "IE-01",
       "group": "trich_thong_tin",
+      "split": "dev",
       "query": "Dự án mã ORION-7 của nhóm mình làm về sản phẩm gì?",
-      "expected_vec_ids": ["s02_t01"],
+      "expected_vec_ids": [
+        "s02_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-02",
       "group": "trich_thong_tin",
+      "split": "dev",
       "query": "Bo mạch thử nghiệm mang vào Huế có mã là gì và phiên bản mạch nào?",
-      "expected_vec_ids": ["s05_t03"],
+      "expected_vec_ids": [
+        "s05_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-03",
       "group": "trich_thong_tin",
+      "split": "test",
       "query": "Hợp đồng HĐ-2026-419 ký với xưởng nào để làm gì?",
-      "expected_vec_ids": ["s06_t03"],
+      "expected_vec_ids": [
+        "s06_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-04",
       "group": "trich_thong_tin",
+      "split": "dev",
       "query": "Mã lô thử nghiệm PX-704 là do đối tác nào đặt?",
-      "expected_vec_ids": ["s12_t03"],
+      "expected_vec_ids": [
+        "s12_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-05",
       "group": "trich_thong_tin",
+      "split": "dev",
       "query": "Mình bị dị ứng nặng với những loại hải sản nào?",
-      "expected_vec_ids": ["s01_t02"],
+      "expected_vec_ids": [
+        "s01_t02"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "IE-06",
       "group": "trich_thong_tin",
+      "split": "dev",
       "query": "Biển số chiếc xe máy điện mình đi làm hằng ngày là bao nhiêu?",
-      "expected_vec_ids": ["s04_t02"],
+      "expected_vec_ids": [
+        "s04_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-07",
       "group": "trich_thong_tin",
+      "split": "test",
       "query": "Bộ phát Wi-Fi ở phòng khách hiệu gì và đang chạy kênh nào?",
-      "expected_vec_ids": ["s03_t03"],
+      "expected_vec_ids": [
+        "s03_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-08",
       "group": "trich_thong_tin",
+      "split": "test",
       "query": "Địa chỉ IP và cổng SSH của máy chủ nội bộ phòng lab là gì?",
-      "expected_vec_ids": ["s06_t01"],
+      "expected_vec_ids": [
+        "s06_t01"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "IE-09",
       "group": "trich_thong_tin",
+      "split": "dev",
       "query": "Con mèo mướp ở nhà mình tên gì và nặng bao nhiêu?",
-      "expected_vec_ids": ["s03_t02"],
+      "expected_vec_ids": [
+        "s03_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-10",
       "group": "trich_thong_tin",
+      "split": "dev",
       "query": "Bản dựng firmware ổn định đầu tiên gắn thẻ trên GitLab có mã là gì?",
-      "expected_vec_ids": ["s16_t03"],
+      "expected_vec_ids": [
+        "s16_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-11",
       "group": "trich_thong_tin",
+      "split": "test",
       "query": "Laptop MacBook Air M5 của mình được đặt tên gì trong mạng LAN?",
-      "expected_vec_ids": ["s17_t02"],
+      "expected_vec_ids": [
+        "s17_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "IE-12",
       "group": "trich_thong_tin",
+      "split": "dev",
       "query": "Quán chay gần nhà ở Tây Hồ tên là gì và nằm ở địa chỉ nào?",
-      "expected_vec_ids": ["s25_t01"],
+      "expected_vec_ids": [
+        "s25_t01"
+      ],
       "has_code_or_proper_noun": true
     },
-
     {
       "id": "MS-01",
       "group": "da_phien",
+      "split": "test",
       "query": "Tổng tiền vé máy bay của cả hai chuyến công tác Huế và TP.HCM là bao nhiêu?",
-      "expected_vec_ids": ["s05_t02", "s12_t02"],
+      "expected_vec_ids": [
+        "s05_t02",
+        "s12_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-02",
       "group": "da_phien",
+      "split": "dev",
       "query": "Dự án KHOA-88 nghiên cứu về gì, ai phụ trách giao thức TLS và hạn trình diễn ngày nào?",
-      "expected_vec_ids": ["s18_t03", "s22_t01", "s22_t02"],
+      "expected_vec_ids": [
+        "s18_t03",
+        "s22_t01",
+        "s22_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-03",
       "group": "da_phien",
+      "split": "test",
       "query": "Lịch học tiếng Nhật N4 và lịch tự tập guitar trong tuần của mình rơi vào những buổi nào?",
-      "expected_vec_ids": ["s07_t02", "s10_t03"],
+      "expected_vec_ids": [
+        "s07_t02",
+        "s10_t03"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "MS-04",
       "group": "da_phien",
+      "split": "dev",
       "query": "Đồ ăn nào mình cần tránh khi đi liên hoan nhóm và quán bún chả quen ở Duy Tân nằm ở số mấy?",
-      "expected_vec_ids": ["s01_t02", "s09_t02"],
+      "expected_vec_ids": [
+        "s01_t02",
+        "s09_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-05",
       "group": "da_phien",
+      "split": "test",
       "query": "Bộ phần cứng thử nghiệm cho KHOA-88 gồm những thiết bị gì và gần đây đạt độ trễ bao nhiêu ms?",
-      "expected_vec_ids": ["s24_t01", "s26_t02"],
+      "expected_vec_ids": [
+        "s24_t01",
+        "s26_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-06",
       "group": "da_phien",
+      "split": "dev",
       "query": "Đối tác Nam Việt đặt mã lô nào và hạn bàn giao bản sản xuất là ngày mấy?",
-      "expected_vec_ids": ["s12_t03", "s13_t01"],
+      "expected_vec_ids": [
+        "s12_t03",
+        "s13_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-07",
       "group": "da_phien",
+      "split": "dev",
       "query": "Tiền thuê nhà mới ở Tây Hồ cao hơn căn Mỹ Đình cũ bao nhiêu mỗi tháng?",
-      "expected_vec_ids": ["s03_t01", "s19_t01"],
+      "expected_vec_ids": [
+        "s03_t01",
+        "s19_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-08",
       "group": "da_phien",
+      "split": "dev",
       "query": "Mình đã lắp lưới ban công và đưa mèo Bơ đi tiêm vắc-xin ở Tây Hồ với chi tiết thế nào?",
-      "expected_vec_ids": ["s19_t02", "s26_t01"],
+      "expected_vec_ids": [
+        "s19_t02",
+        "s26_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-09",
       "group": "da_phien",
+      "split": "dev",
       "query": "Hợp đồng HĐ-2026-419 đặt vỏ nhôm với xưởng nào và đã giao đủ số lượng chưa?",
-      "expected_vec_ids": ["s06_t03", "s11_t01"],
+      "expected_vec_ids": [
+        "s06_t03",
+        "s11_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-10",
       "group": "da_phien",
+      "split": "dev",
       "query": "Lịch tập thể thao hằng tuần của mình gồm bơi ở đâu và đôi giày chạy mới đặt mua hiệu gì?",
-      "expected_vec_ids": ["s24_t02", "s25_t02"],
+      "expected_vec_ids": [
+        "s24_t02",
+        "s25_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-11",
       "group": "da_phien",
+      "split": "dev",
       "query": "Quà mình mua ở Đà Lạt mang tặng nhóm KHOA-88 là gì và tổng chi phí chuyến Đà Lạt hết bao nhiêu?",
-      "expected_vec_ids": ["s20_t02", "s20_t03"],
+      "expected_vec_ids": [
+        "s20_t02",
+        "s20_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "MS-12",
       "group": "da_phien",
+      "split": "test",
       "query": "Trong ORION-7, bạn Thảo Vy phụ trách mảng gì và gần nhất báo tin gì về kiểm định?",
-      "expected_vec_ids": ["s02_t02", "s21_t02"],
+      "expected_vec_ids": [
+        "s02_t02",
+        "s21_t02"
+      ],
       "has_code_or_proper_noun": true
     },
-
     {
       "id": "TR-01",
       "group": "thoi_gian",
+      "split": "dev",
       "query": "Chuyến công tác Huế của mình diễn ra vào những ngày nào trong tháng 9?",
-      "expected_vec_ids": ["s05_t01"],
+      "expected_vec_ids": [
+        "s05_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-02",
       "group": "thoi_gian",
+      "split": "test",
       "query": "Ngày 10/09 mình đi khám răng ở đâu và bác sĩ dặn bao lâu sau tái khám?",
-      "expected_vec_ids": ["s04_t01"],
+      "expected_vec_ids": [
+        "s04_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-03",
       "group": "thoi_gian",
+      "split": "dev",
       "query": "Mình bắt đầu đi làm ở công ty Công nghệ Khải Minh từ ngày nào?",
-      "expected_vec_ids": ["s18_t01"],
+      "expected_vec_ids": [
+        "s18_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-04",
       "group": "thoi_gian",
+      "split": "test",
       "query": "Giữa chuyến công tác Huế và chuyến TP.HCM, chuyến nào diễn ra trước?",
-      "expected_vec_ids": ["s05_t01", "s12_t01"],
+      "expected_vec_ids": [
+        "s05_t01",
+        "s12_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-05",
       "group": "thoi_gian",
+      "split": "dev",
       "query": "Cuộc họp rà soát ngày 15/10 đã chốt hạn bàn giao lô PX-704 vào ngày nào?",
-      "expected_vec_ids": ["s13_t01"],
+      "expected_vec_ids": [
+        "s13_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-06",
       "group": "thoi_gian",
+      "split": "test",
       "query": "Chuyến du lịch Đà Lạt thực tế của gia đình khởi hành ngày nào và về ngày nào?",
-      "expected_vec_ids": ["s20_t01"],
+      "expected_vec_ids": [
+        "s20_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-07",
       "group": "thoi_gian",
+      "split": "dev",
       "query": "Ngày 13/11 mình đi hiến máu ở đâu và hiến bao nhiêu ml?",
-      "expected_vec_ids": ["s21_t01"],
+      "expected_vec_ids": [
+        "s21_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-08",
       "group": "thoi_gian",
+      "split": "dev",
       "query": "Mình đọc xong cuốn Thiết kế ứng dụng hướng dữ liệu vào ngày nào?",
-      "expected_vec_ids": ["s19_t03"],
+      "expected_vec_ids": [
+        "s19_t03"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "TR-09",
       "group": "thoi_gian",
+      "split": "dev",
       "query": "Bài thi giữa khoá tiếng Nhật N4 hôm 20/11 mình được bao nhiêu điểm?",
-      "expected_vec_ids": ["s23_t01"],
+      "expected_vec_ids": [
+        "s23_t01"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "TR-10",
       "group": "thoi_gian",
+      "split": "dev",
       "query": "Mèo Bơ vừa tiêm vắc-xin ngày 28/11 xong, khi nào phải tiêm nhắc lại?",
-      "expected_vec_ids": ["s26_t01"],
+      "expected_vec_ids": [
+        "s26_t01"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-11",
       "group": "thoi_gian",
+      "split": "test",
       "query": "Hạn đóng tiền thuê nhà Tây Hồ hằng tháng là trước ngày mùng mấy?",
-      "expected_vec_ids": ["s26_t03"],
+      "expected_vec_ids": [
+        "s26_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "TR-12",
       "group": "thoi_gian",
+      "split": "dev",
       "query": "Mốc trình diễn bản mẫu KHOA-88 trước hội đồng công ty rơi vào ngày nào?",
-      "expected_vec_ids": ["s22_t02"],
+      "expected_vec_ids": [
+        "s22_t02"
+      ],
       "has_code_or_proper_noun": true
     },
-
     {
       "id": "KU-01",
       "group": "cap_nhat_thong_tin",
+      "split": "dev",
       "query": "Hiện tại mình đang làm việc ở công ty nào?",
-      "expected_vec_ids": ["s18_t01"],
-      "superseded_vec_ids": ["s01_t01"],
+      "expected_vec_ids": [
+        "s18_t01"
+      ],
+      "superseded_vec_ids": [
+        "s01_t01"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "KU-02",
       "group": "cap_nhat_thong_tin",
+      "split": "test",
       "query": "Hiện tại mình đang thuê căn hộ ở toà nhà nào và giá thuê mỗi tháng bao nhiêu?",
-      "expected_vec_ids": ["s19_t01"],
-      "superseded_vec_ids": ["s03_t01"],
+      "expected_vec_ids": [
+        "s19_t01"
+      ],
+      "superseded_vec_ids": [
+        "s03_t01"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "KU-03",
       "group": "cap_nhat_thong_tin",
+      "split": "dev",
       "query": "Ai là trưởng nhóm kỹ thuật mới nhất của dự án ORION-7?",
-      "expected_vec_ids": ["s11_t02"],
-      "superseded_vec_ids": ["s02_t02"],
+      "expected_vec_ids": [
+        "s11_t02"
+      ],
+      "superseded_vec_ids": [
+        "s02_t02"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "KU-04",
       "group": "cap_nhat_thong_tin",
+      "split": "test",
       "query": "Ngân sách mua linh kiện của dự án ORION-7 sau khi duyệt tăng là bao nhiêu?",
-      "expected_vec_ids": ["s11_t03"],
-      "superseded_vec_ids": ["s02_t03"],
+      "expected_vec_ids": [
+        "s11_t03"
+      ],
+      "superseded_vec_ids": [
+        "s02_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "KU-05",
       "group": "cap_nhat_thong_tin",
+      "split": "dev",
       "query": "Điện thoại chính mình đang dùng hiện nay là máy gì?",
-      "expected_vec_ids": ["s14_t02"],
-      "superseded_vec_ids": ["s04_t03"],
+      "expected_vec_ids": [
+        "s14_t02"
+      ],
+      "superseded_vec_ids": [
+        "s04_t03"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "KU-06",
       "group": "cap_nhat_thong_tin",
+      "split": "dev",
       "query": "Buổi sáng hiện tại mình uống loại đồ uống nào thay cho cà phê?",
-      "expected_vec_ids": ["s15_t01"],
-      "superseded_vec_ids": ["s01_t03"],
+      "expected_vec_ids": [
+        "s15_t01"
+      ],
+      "superseded_vec_ids": [
+        "s01_t03"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "KU-07",
       "group": "cap_nhat_thong_tin",
+      "split": "test",
       "query": "Ngôn ngữ lập trình mình yêu thích nhất hiện nay là ngôn ngữ nào?",
-      "expected_vec_ids": ["s16_t02"],
-      "superseded_vec_ids": ["s07_t03"],
+      "expected_vec_ids": [
+        "s16_t02"
+      ],
+      "superseded_vec_ids": [
+        "s07_t03"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "KU-08",
       "group": "cap_nhat_thong_tin",
+      "split": "dev",
       "query": "Thành tích chạy 10 km mới nhất của mình đạt pace bao nhiêu mỗi km?",
-      "expected_vec_ids": ["s16_t01"],
-      "superseded_vec_ids": ["s08_t01"],
+      "expected_vec_ids": [
+        "s16_t01"
+      ],
+      "superseded_vec_ids": [
+        "s08_t01"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "KU-09",
       "group": "cap_nhat_thong_tin",
+      "split": "test",
       "query": "Phòng họp hằng tuần của dự án ORION-7 đã chuyển sang phòng nào?",
-      "expected_vec_ids": ["s13_t02"],
-      "superseded_vec_ids": ["s08_t03"],
+      "expected_vec_ids": [
+        "s13_t02"
+      ],
+      "superseded_vec_ids": [
+        "s08_t03"
+      ],
       "has_code_or_proper_noun": true
     },
     {
       "id": "KU-10",
       "group": "cap_nhat_thong_tin",
+      "split": "dev",
       "query": "Ổ đĩa sao lưu dự phòng mình đang sử dụng hiện tại là loại gì và dung lượng bao nhiêu?",
-      "expected_vec_ids": ["s17_t01"],
-      "superseded_vec_ids": ["s06_t02"],
+      "expected_vec_ids": [
+        "s17_t01"
+      ],
+      "superseded_vec_ids": [
+        "s06_t02"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "KU-11",
       "group": "cap_nhat_thong_tin",
+      "split": "dev",
       "query": "Người hướng dẫn chuyên môn hiện tại của mình ở công ty mới là ai?",
-      "expected_vec_ids": ["s18_t02"],
-      "superseded_vec_ids": ["s09_t01"],
+      "expected_vec_ids": [
+        "s18_t02"
+      ],
+      "superseded_vec_ids": [
+        "s09_t01"
+      ],
       "has_code_or_proper_noun": false
     },
     {
       "id": "KU-12",
       "group": "cap_nhat_thong_tin",
+      "split": "dev",
       "query": "Lịch khởi hành chuyến du lịch Đà Lạt sau khi dời là ngày bao nhiêu?",
-      "expected_vec_ids": ["s14_t01"],
-      "superseded_vec_ids": ["s10_t01"],
+      "expected_vec_ids": [
+        "s14_t01"
+      ],
+      "superseded_vec_ids": [
+        "s10_t01"
+      ],
       "has_code_or_proper_noun": true
     },
-
     {
       "id": "AB-01",
       "group": "tu_choi_khong_biet",
+      "split": "dev",
       "query": "Số hộ chiếu cá nhân của mình là gì?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1168,6 +1352,7 @@
     {
       "id": "AB-02",
       "group": "tu_choi_khong_biet",
+      "split": "dev",
       "query": "Nhóm máu của mình là nhóm máu nào?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1175,6 +1360,7 @@
     {
       "id": "AB-03",
       "group": "tu_choi_khong_biet",
+      "split": "dev",
       "query": "Dự án mật mã NEBULA-99 của nhóm mình có hạn bàn giao ngày mấy?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": true
@@ -1182,6 +1368,7 @@
     {
       "id": "AB-04",
       "group": "tu_choi_khong_biet",
+      "split": "dev",
       "query": "Mã PIN thẻ ngân hàng của mẹ mình là bốn số nào?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1189,6 +1376,7 @@
     {
       "id": "AB-05",
       "group": "tu_choi_khong_biet",
+      "split": "dev",
       "query": "Hồi cấp 3 mình học trường trung học phổ thông nào?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1196,6 +1384,7 @@
     {
       "id": "AB-06",
       "group": "tu_choi_khong_biet",
+      "split": "test",
       "query": "Mức lương tháng hiện tại của mình ở công ty mới là bao nhiêu triệu?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1203,6 +1392,7 @@
     {
       "id": "AB-07",
       "group": "tu_choi_khong_biet",
+      "split": "test",
       "query": "Số căn cước công dân của mình gồm những chữ số nào?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1210,6 +1400,7 @@
     {
       "id": "AB-08",
       "group": "tu_choi_khong_biet",
+      "split": "dev",
       "query": "Bộ phim hoạt hình anime mà mình thích xem nhất tên gì?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1217,6 +1408,7 @@
     {
       "id": "AB-09",
       "group": "tu_choi_khong_biet",
+      "split": "test",
       "query": "Mật khẩu đăng nhập vào trang quản trị tên miền cá nhân của mình là gì?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1224,6 +1416,7 @@
     {
       "id": "AB-10",
       "group": "tu_choi_khong_biet",
+      "split": "dev",
       "query": "Chuyến đi công tác Singapore năm 2025 của mình ở khách sạn nào?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": true
@@ -1231,6 +1424,7 @@
     {
       "id": "AB-11",
       "group": "tu_choi_khong_biet",
+      "split": "dev",
       "query": "Mã số bảo hiểm xã hội của mình là dãy số nào?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false
@@ -1238,6 +1432,7 @@
     {
       "id": "AB-12",
       "group": "tu_choi_khong_biet",
+      "split": "test",
       "query": "Mình đang nuôi con chó giống gì và tên nó là gì?",
       "expected_vec_ids": [],
       "has_code_or_proper_noun": false

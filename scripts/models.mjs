@@ -15,8 +15,8 @@
 // Dùng:
 //   node scripts/models.mjs doctor
 //   node scripts/models.mjs fetch                     # profile minimal
-//   node scripts/models.mjs fetch --profile full      # mọi tệp trừ profile "none"
-//   node scripts/models.mjs fetch --only stt,rag      # chỉ định rõ nhóm (gồm cả nhóm profile "none" như chat-alt)
+//   node scripts/models.mjs fetch --profile full      # mọi tệp thuộc profile minimal và full (loại none/optional)
+//   node scripts/models.mjs fetch --only stt,rag      # chỉ định rõ nhóm (gồm cả nhóm profile "none"/"optional" như chat-alt, tts-en)
 //   node scripts/models.mjs fetch --llm-dir D:/AI_Models
 //   node scripts/models.mjs fetch --dry-run
 //   node scripts/models.mjs fetch --force    # tải lại cả file lệch kích thước
@@ -169,7 +169,7 @@ function soKichThuoc(m, llmDir) {
 
 const locTheoProfile = (profile) =>
   profile === 'full'
-    ? MANIFEST.filter((m) => m.profile !== 'none')
+    ? MANIFEST.filter((m) => m.profile === 'minimal' || m.profile === 'full')
     : MANIFEST.filter((m) => m.profile === 'minimal')
 
 // ---------------------------------------------------------------------------
@@ -251,7 +251,9 @@ function doctor({ argLlmDir }) {
   }
   console.log('\n  ✅ Đủ model bắt buộc.')
   const conThieu = MANIFEST.some(
-    (m) => m.profile !== 'none' && soKichThuoc(m, llmDir).trangThai === 'thieu',
+    (m) =>
+      (m.profile === 'minimal' || m.profile === 'full') &&
+      soKichThuoc(m, llmDir).trangThai === 'thieu',
   )
   if (conThieu) console.log('     Muốn đủ cả tính năng tuỳ chọn:  npm run setup:models -- --profile full')
 }

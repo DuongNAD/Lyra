@@ -1,10 +1,10 @@
 /**
- * widgetAvatarConfig.ts — Chuẩn hoá cấu hình avatar cho Widget (K186)
- * ===================================================================
- * Đảm bảo khi lõi trả cấu hình mặc định (chưa có `liva-config.json`, với
- * `engineMode: "auto"`, `vrmModel: ""`, `live2dModel: "models/live2d/pio/index.json"`),
- * Widget ở chế độ 3D KHÔNG BAO GIỜ đẩy đường dẫn Live2D `.json` vào `VRMEngine`
- * (gây lỗi đỏ `LOAD_MODEL failed ... models/live2d/pio/index.json 500`).
+ * widgetAvatarConfig.ts — Chuẩn hoá cấu hình avatar cho Widget (K186 / K268)
+ * ==========================================================================
+ * - Không còn đóng gói sẵn tài nguyên Live2D `pio/` trong repo (K268 / R8-15).
+ * - Live2D vẫn nạp được mô hình người dùng tự chọn trên máy.
+ * - Khi người dùng chưa chọn mô hình Live2D hợp lệ (hoặc cấu hình cũ còn trỏ `pio/`),
+ *   app tự rơi an toàn về VRM mặc định hiện hành (`DEFAULT_WIDGET_MODEL`, chế độ `3D`).
  */
 import type { EngineMode } from './HardwareDetector';
 import type { GatewayPayload, WidgetAvatarConfig, WidgetModelConfig } from '../types/gateway';
@@ -16,16 +16,23 @@ export const DEFAULT_WIDGET_MODEL: WidgetModelConfig = {
   format: 'vrm',
 };
 
-export const DEFAULT_LIVE2D_MODEL: WidgetModelConfig = {
-  filename: '/assets/models/pio/index.json',
-  type: '2d',
-  format: 'json',
-};
-
-const LEGACY_UNBUNDLED_LIVE2D_PATH = 'models/live2d/pio/index.json';
+const REMOVED_BUNDLED_LIVE2D_PATHS = new Set([
+  'models/live2d/pio/index.json',
+  '/models/live2d/pio/index.json',
+  '/assets/models/pio/index.json',
+  'assets/models/pio/index.json',
+  'pio/index.json',
+]);
 
 function normalizeSlash(value: string): string {
   return value.trim().replace(/\\/g, '/').toLowerCase();
+}
+
+/** Nhận diện các đường dẫn gói mẫu `pio/` cũ đã bị gỡ khỏi repo ở K268 (R8-15). */
+export function isRemovedBundledLive2DPath(path: string | null | undefined): boolean {
+  if (typeof path !== 'string') return false;
+  const normalized = normalizeSlash(path);
+  return normalized.length > 0 && REMOVED_BUNDLED_LIVE2D_PATHS.has(normalized);
 }
 
 /** Nhận diện đường dẫn hoặc đối tượng mô hình thuộc Live2D (2D), không dùng được cho VRMEngine (3D). */
@@ -55,7 +62,26 @@ export function isLive2DModelRef(
   return false;
 }
 
-/** Suy luận engine 2D/3D từ cấu hình Gateway; mặc định an toàn là 3D. */
+/** Kiểm tra cấu hình có chứa đường dẫn mô hình Live2D hợp lệ do người dùng tự chọn hay không. */
+export function hasUsableLive2DModel(config: GatewayPayload): boolean {
+  const rawActiveModel =
+    config?.ui?.activeModel ?? config?.activeModel ?? config?.avatar?.activeModel;
+  const activeModel =
+    rawActiveModel && typeof rawActiveModel === 'object' ? rawActiveModel : undefined;
+  if (
+    activeModel?.filename &&
+    activeModel.filename.trim() &&
+    isLive2DModelRef(activeModel) &&
+    !isRemovedBundledLive2DPath(activeModel.filename)
+  ) {
+    return true;
+  }
+  const l2dCandidate =
+    typeof config?.avatar?.live2dModel === 'string' ? config.avatar.live2dModel.trim() : '';
+  return l2dCandidate.length > 0 && !isRemovedBundledLive2DPath(l2dCandidate);
+}
+
+/** Suy luận engine 2D/3D từ cấu hình Gateway; nếu không có mô hình 2D người dùng chọn thì rơi về 3D (VRM mặc định). */
 export function resolveEngineFromConfig(config: GatewayPayload): EngineMode {
   const avatarModeRaw =
     config?.ui?.avatarMode ?? config?.avatarMode ?? config?.avatar?.engineMode;
@@ -63,8 +89,11 @@ export function resolveEngineFromConfig(config: GatewayPayload): EngineMode {
   const activeModel =
     config?.ui?.activeModel ?? config?.activeModel ?? config?.avatar?.activeModel;
 
-  if (avatarMode === '2D' || avatarMode === '3D') {
-    return avatarMode;
+  if (avatarMode === '3D') {
+    return '3D';
+  }
+  if (avatarMode === '2D') {
+    return hasUsableLive2DModel(config) ? '2D' : '3D';
   }
 
   if (activeModel && typeof activeModel === 'object') {
@@ -75,7 +104,12 @@ export function resolveEngineFromConfig(config: GatewayPayload): EngineMode {
     ) {
       return '3D';
     }
-    if (activeModel.type === '2d' && activeModel.filename) {
+    if (
+      activeModel.type === '2d' &&
+      activeModel.filename &&
+      activeModel.filename.trim() &&
+      !isRemovedBundledLive2DPath(activeModel.filename)
+    ) {
       return '2D';
     }
   }
@@ -93,9 +127,9 @@ function infer3DFormat(filename: string): string {
 /**
  * Chuẩn hoá cấu hình mô hình khớp với engine đang chọn.
  * - Ở chế độ `3D`: chỉ nhận mô hình 3D (`.vrm`/`.fbx`/`.glb`), tuyệt đối không rơi sang `avatar.live2dModel`;
- *   nếu chưa cấu hình mô hình 3D hợp lệ thì dùng `DEFAULT_WIDGET_MODEL`.
- * - Ở chế độ `2D`: ưu tiên `activeModel` 2D, sau đó `avatar.live2dModel` (chuẩn hoá đường dẫn `models/live2d/pio/index.json`
- *   cũ chưa đóng gói về `/assets/models/pio/index.json`), cuối cùng dùng `DEFAULT_LIVE2D_MODEL`.
+ *   nếu chưa cấu hình mô hình 3D hợp lệ thì dùng `DEFAULT_WIDGET_MODEL` (VRM mặc định).
+ * - Ở chế độ `2D`: ưu tiên `activeModel` 2D hợp lệ do người dùng chọn, sau đó `avatar.live2dModel` hợp lệ;
+ *   nếu bỏ trống hoặc trỏ vào đường dẫn mẫu `pio/` đã gỡ → rơi về `DEFAULT_WIDGET_MODEL` (VRM mặc định).
  */
 export function normalizeModelConfig(
   config: GatewayPayload,
@@ -123,23 +157,21 @@ export function normalizeModelConfig(
     return DEFAULT_WIDGET_MODEL;
   }
 
-  // Chế độ 2D (Live2D)
-  if (activeModel?.filename && activeModel.filename.trim()) {
-    if (normalizeSlash(activeModel.filename) === LEGACY_UNBUNDLED_LIVE2D_PATH) {
-      return DEFAULT_LIVE2D_MODEL;
-    }
+  // Chế độ 2D (Live2D): chỉ nạp mô hình do người dùng chọn; không gắn cứng `pio/`
+  if (
+    activeModel?.filename &&
+    activeModel.filename.trim() &&
+    !isRemovedBundledLive2DPath(activeModel.filename)
+  ) {
     return activeModel;
   }
   const l2dCandidate = typeof avatar.live2dModel === 'string' ? avatar.live2dModel.trim() : '';
-  if (l2dCandidate) {
-    if (normalizeSlash(l2dCandidate) === LEGACY_UNBUNDLED_LIVE2D_PATH) {
-      return DEFAULT_LIVE2D_MODEL;
-    }
+  if (l2dCandidate && !isRemovedBundledLive2DPath(l2dCandidate)) {
     return {
       filename: l2dCandidate,
       type: '2d',
       format: 'json',
     };
   }
-  return DEFAULT_LIVE2D_MODEL;
+  return DEFAULT_WIDGET_MODEL;
 }

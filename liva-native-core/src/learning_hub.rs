@@ -553,8 +553,10 @@ pub fn dedup_source(kind: &str, day: &str, body: &str) -> String {
 
 // ── Gọi tool chỉ đọc ───────────────────────────────────────────────────────
 
-/// Gọi một tool qua `caller`, chỉ khi nó nằm trong [`READ_ONLY_TOOLS`].
+/// Gọi một tool qua `caller`, chỉ khi nó nằm trong [`READ_ONLY_TOOLS`], và ghi
+/// kiểm toán vào `action_audit_ledger` qua điểm nghẽn chung (`N71 / K263`).
 async fn call_read_only<C, Fut>(
+    db: &crate::db::DatabasePool,
     caller: &C,
     server: &str,
     tool: &str,
@@ -567,7 +569,20 @@ where
     if !READ_ONLY_TOOLS.contains(&tool) {
         return Err(format!("tool '{tool}' không nằm trong danh sách chỉ đọc"));
     }
-    caller(server.to_string(), tool.to_string(), args).await
+    let audit_ctx = crate::llm::tool_calling::ToolAuditContext {
+        server: server.to_string(),
+        name: tool.to_string(),
+        principal: "learning_hub".to_string(),
+        source_event_id: None,
+    };
+    let args_call = args.clone();
+    crate::llm::tool_calling::execute_audited_text(
+        db,
+        audit_ctx,
+        &args,
+        caller(server.to_string(), tool.to_string(), args_call),
+    )
+    .await
 }
 
 /// Caller thật: MCP client dùng chung của lõi, có trần thời gian. Lỗi do tool
@@ -661,6 +676,7 @@ where
     let mut deadlines = None;
     if let Some(hub) = &cfg.sirius_hub {
         let res = call_read_only(
+            &state.db,
             caller,
             &cfg.sirius_server,
             TOOL_SIRIUS_DEADLINES,
@@ -677,6 +693,7 @@ where
     let mut today = None;
     if let Some(hub) = &cfg.sirius_hub {
         let res = call_read_only(
+            &state.db,
             caller,
             &cfg.sirius_server,
             TOOL_SIRIUS_TODAY,
@@ -692,6 +709,7 @@ where
     let mut due = None;
     if let Some(hub) = &cfg.vega_hub {
         let res = call_read_only(
+            &state.db,
             caller,
             &cfg.vega_server,
             TOOL_VEGA_DUE,

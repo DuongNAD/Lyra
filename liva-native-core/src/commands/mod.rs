@@ -53,6 +53,7 @@ pub mod messaging;
 pub mod reports;
 pub mod setup;
 pub mod skill_store;
+pub mod smart_drive;
 pub mod task;
 pub mod timer;
 pub mod vision;

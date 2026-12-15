@@ -49,6 +49,7 @@ import {
   type CupControlErrorInbound,
   type CupControlInbound,
   type CupControlMcpUiRequestInbound,
+  type CupControlOfflineModeStatusInbound,
   type CupControlStatusInbound,
   type CupTransport,
 } from './CupTransport';
@@ -80,7 +81,13 @@ import {
   CupAmoledGuardController,
   type CupAmoledGuardSnapshot,
 } from './cupAmoledGuard';
+import { hasHardwareAecCapability } from './cupMicAecPolicy';
 import { createCupMicCapture } from './cupMicCapture';
+import {
+  resolveCupOfflineMicEnabled,
+  shouldCaptureCupMic,
+  type CupMicCaptureDecision,
+} from './cupOfflineMicPolicy';
 import { CupScreenDimmerController, type CupScreenDimSnapshot } from './cupScreenDimmer';
 import { CupTalkButtonController, type CupMicMode } from './cupTalkButton';
 import {
@@ -295,6 +302,8 @@ const props = withDefaults(
     cupCoolRim?: boolean | CupCoolRimMode | null;
     /** Cho phép tiêm bộ quét QR giả trong test (mặc định tạo CupQrScannerController fail-closed). */
     qrScannerFactory?: (options: CupQrScannerOptions) => CupQrScannerLike;
+    /** Bật/tắt thu khung `MIC_IN` khi cầu nối bật chế độ lệnh ngoại tuyến (N44 PR 2 / K280 — mặc định TẮT `false`). */
+    offlineMicEnabled?: boolean | null;
   }>(),
   {
     // Vue tự ép prop boolean vắng mặt thành `false`. Để `undefined` thì khi `cup-main.ts` mount không
@@ -304,6 +313,7 @@ const props = withDefaults(
     parallaxEnabled: null,
     cameraFraming: null,
     cupCoolRim: null,
+    offlineMicEnabled: null,
   },
 );
 
@@ -344,6 +354,12 @@ const parallaxEnabled = computed(() =>
     prop: typeof props.parallaxEnabled === 'boolean' ? props.parallaxEnabled : undefined,
   }),
 );
+const offlineMicEnabled = computed(() =>
+  resolveCupOfflineMicEnabled({
+    prop: typeof props.offlineMicEnabled === 'boolean' ? props.offlineMicEnabled : undefined,
+  }),
+);
+const offlineModeStatus = ref<CupControlOfflineModeStatusInbound | null>(null);
 const resolvedParallaxConfig: CupOffAxisConfig = {
   ...DEFAULT_CUP_OFF_AXIS_CONFIG,
   ...(props.parallaxConfig ?? {}),
@@ -656,14 +672,25 @@ function handleWindowBlur(): void {
   onTalkPressCancel();
 }
 
-/** Gửi khung PCM 16 kHz (`MIC_IN`) khi và chỉ khi người dùng đang mở nói, mic không bị khoá và LIVA đang kết nối. */
+/** Gửi khung PCM 16 kHz (`MIC_IN`) khi ở đường online (đang bấm nói, kết nối PC) hoặc chế độ ngoại tuyến bật (K280). */
 const speechPauseDetector = createSpeechPauseDetector();
 
+const micCaptureDecision = computed<CupMicCaptureDecision>(() =>
+  shouldCaptureCupMic({
+    effectiveMicMode: effectiveMicMode.value,
+    bridgeConnectionState: uiState.value.connectionState,
+    transportState: transportState.value,
+    isSleeping: isSleeping.value,
+    offlineMicFlagEnabled: offlineMicEnabled.value,
+    offlineModeStatus: offlineModeStatus.value,
+  }),
+);
+
 function sendMicSamples(samples: number[], timestampMs: number = Date.now()): boolean {
-  if (isBridgeMicMuted.value || micMode.value !== 'talking') return false;
-  if (isSleeping.value || uiState.value.connectionState !== 'connected') return false;
   if (activeTransport.state !== 'connected') return false;
-  if (brainState.value === 'listening' || effectiveMicMode.value === 'talking') {
+  const decision = micCaptureDecision.value;
+  if (!decision.capture) return false;
+  if (decision.mode === 'online' && (brainState.value === 'listening' || effectiveMicMode.value === 'talking')) {
     const pauseResult = speechPauseDetector.feedPcm16(samples, timestampMs);
     if (pauseResult.pauseDetected) {
       engineRef.value?.notifyUserSpeechPause?.(pauseResult.pauseDurationMs);
@@ -681,6 +708,8 @@ function sendMicSamples(samples: number[], timestampMs: number = Date.now()): bo
   }
 }
 
+const isHardwareAecEnabled = computed(() => hasHardwareAecCapability(bridgeStatus.value));
+
 const micCapture = createCupMicCapture({
   onSamples: (samples, timestampMs) => {
     sendMicSamples(samples, timestampMs);
@@ -688,12 +717,16 @@ const micCapture = createCupMicCapture({
   onError: (err) => {
     logger.warn('[Cup]', `Lỗi thu micro cốc: ${err instanceof Error ? err.message : String(err)}`);
   },
+  hardwareAec: () => bridgeStatus.value,
 });
 
 watch(
-  [effectiveMicMode, () => uiState.value.connectionState, isSleeping],
-  ([mode, conn, sleeping]) => {
-    if (mode === 'talking' && conn === 'connected' && !sleeping) {
+  [micCaptureDecision, isHardwareAecEnabled],
+  ([decision, nextHwAec], [, prevHwAec]) => {
+    if (decision.capture) {
+      if (prevHwAec !== undefined && nextHwAec !== prevHwAec && micCapture.isCapturing?.()) {
+        micCapture.stop();
+      }
       void micCapture.start();
     } else {
       micCapture.stop();
@@ -1405,6 +1438,7 @@ function handleControl(message: CupControlInbound): void {
       bridgeError.value = null;
       if (message.connection === 'connected') {
         hasEverConnected.value = true;
+        offlineModeStatus.value = null;
       }
       if (message.connection !== 'unpaired' || message.paired) {
         closePairingCameraAndArm('status_change');
@@ -1447,6 +1481,9 @@ function handleControl(message: CupControlInbound): void {
       break;
     case 'pairing_camera_close':
       closePairingCameraAndArm(message.reason);
+      break;
+    case 'offline_mode_status':
+      offlineModeStatus.value = message;
       break;
     case 'mcp_ui_request':
       void handleMcpUiRequest(message);
@@ -1571,6 +1608,8 @@ onMounted(() => {
       if (next === 'connected') {
         hasEverConnected.value = true;
         connectFailed.value = false;
+      } else {
+        offlineModeStatus.value = null;
       }
     }),
     activeTransport.onError((err) => {
@@ -1632,6 +1671,12 @@ onMounted(() => {
                   connection: bridgeStatus.value?.connection ?? 'connected',
                   paired: bridgeStatus.value?.paired ?? true,
                   mic_muted: muted,
+                  ...(bridgeStatus.value?.hardware_aec !== undefined
+                    ? { hardware_aec: bridgeStatus.value.hardware_aec }
+                    : {}),
+                  ...(bridgeStatus.value?.capabilities !== undefined
+                    ? { capabilities: bridgeStatus.value.capabilities }
+                    : {}),
                 });
               } else {
                 micMode.value = muted ? 'muted' : 'idle';

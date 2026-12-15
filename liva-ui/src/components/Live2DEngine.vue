@@ -7,6 +7,7 @@
  */
 import { ref, onMounted, onUnmounted } from "vue";
 import { logger } from "../utils/logger";
+import { isRemovedBundledLive2DPath } from "../utils/widgetAvatarConfig";
 
 const l2dCanvas = ref<HTMLCanvasElement | null>(null);
 
@@ -32,6 +33,15 @@ onMounted(async () => {
   // Đợi 1 tick để canvas đã mount
   await new Promise(r => setTimeout(r, 100));
 
+  const candidateUrl = props.modelConfig?.filename?.trim() ?? "";
+  if (!candidateUrl || isRemovedBundledLive2DPath(candidateUrl)) {
+    logger.warn(
+      '[Live2DEngine]',
+      'Chưa có đường dẫn mô hình Live2D do người dùng chọn; bỏ qua nạp 2D.'
+    );
+    return;
+  }
+
   try {
     // Dynamic import ép vòng đời ưu tiên (tránh Hoisting Error gây trắng màn hình)
     const PIXI = await import("pixi.js");
@@ -46,13 +56,7 @@ onMounted(async () => {
       autoStart: true,
     });
 
-    // Load model Live2D — Bé Phù Thủy Pio
-    let live2dUrl = "/assets/models/pio/index.json";
-    if (props.modelConfig && props.modelConfig.filename && props.modelConfig.filename.startsWith('http')) {
-      live2dUrl = props.modelConfig.filename;
-    }
-    
-    avatarModel = await Live2DModel.from(live2dUrl);
+    avatarModel = await Live2DModel.from(candidateUrl);
     app.stage.addChild(avatarModel);
     pixiApp = app;
 

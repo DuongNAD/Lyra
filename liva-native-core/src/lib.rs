@@ -604,9 +604,194 @@ pub fn phan_loai_do_kho_chat(
     agent::graph::phan_loai_do_kho_with_embedder(text, embedder)
 }
 
+/// Tham số sinh của một lượt `chat:completion` sau khi phân giải theo thứ tự:
+/// payload yêu cầu → `LivaConfig` (`data/liva-config.json`, khối `ai`) → hằng mặc định.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChatGenerationParams {
+    pub temperature: f32,
+    pub top_p: f32,
+    pub max_tokens: Option<usize>,
+}
+
+fn parse_valid_temperature(value: &serde_json::Value) -> Option<f32> {
+    let v = value.as_f64()?;
+    if v.is_finite() && (0.0..=2.0).contains(&v) {
+        Some(v as f32)
+    } else {
+        None
+    }
+}
+
+fn parse_valid_top_p(value: &serde_json::Value) -> Option<f32> {
+    let v = value.as_f64()?;
+    if v.is_finite() && v > 0.0 && v <= 1.0 {
+        Some(v as f32)
+    } else {
+        None
+    }
+}
+
+fn parse_valid_max_tokens(value: &serde_json::Value) -> Option<usize> {
+    let n = value.as_u64()?;
+    let n = usize::try_from(n).ok()?;
+    (n > 0).then_some(n)
+}
+
+/// Phân giải `(temperature, top_p, max_tokens)` từ `payload` và JSON `LivaConfig` (nếu có).
+///
+/// Thứ tự ưu tiên cho từng trường độc lập:
+/// 1. Giá trị hợp lệ trong `payload` (`temperature`, `top_p`/`topP`, `max_tokens`/`maxTokens`).
+/// 2. Giá trị hợp lệ trong `config["ai"]` (`temperature`, `topP`/`top_p`, `maxTokens`/`max_tokens`).
+/// 3. Hằng mặc định (`TEMP_DEFAULT = 0.7`, `TOP_P_DEFAULT = 0.9`, `max_tokens = None`).
+pub fn resolve_chat_generation_params_from_config(
+    payload: &serde_json::Value,
+    config: Option<&serde_json::Value>,
+) -> ChatGenerationParams {
+    let ai = config.and_then(|c| c.get("ai"));
+
+    let temperature = payload
+        .get("temperature")
+        .and_then(parse_valid_temperature)
+        .or_else(|| {
+            ai.and_then(|a| a.get("temperature"))
+                .and_then(parse_valid_temperature)
+        })
+        .unwrap_or(llm::persona::TEMP_DEFAULT);
+
+    let top_p = payload
+        .get("top_p")
+        .and_then(parse_valid_top_p)
+        .or_else(|| payload.get("topP").and_then(parse_valid_top_p))
+        .or_else(|| {
+            ai.and_then(|a| {
+                a.get("topP")
+                    .and_then(parse_valid_top_p)
+                    .or_else(|| a.get("top_p").and_then(parse_valid_top_p))
+            })
+        })
+        .unwrap_or(llm::persona::TOP_P_DEFAULT);
+
+    let max_tokens = payload
+        .get("max_tokens")
+        .and_then(parse_valid_max_tokens)
+        .or_else(|| payload.get("maxTokens").and_then(parse_valid_max_tokens))
+        .or_else(|| {
+            ai.and_then(|a| {
+                a.get("maxTokens")
+                    .and_then(parse_valid_max_tokens)
+                    .or_else(|| a.get("max_tokens").and_then(parse_valid_max_tokens))
+            })
+        });
+
+    ChatGenerationParams {
+        temperature,
+        top_p,
+        max_tokens,
+    }
+}
+
+/// Đọc `LivaConfig` tại `config_path` (nếu thiếu hoặc hỏng JSON thì coi như không có config)
+/// rồi gọi [`resolve_chat_generation_params_from_config`].
+pub fn resolve_chat_generation_params_at(
+    payload: &serde_json::Value,
+    config_path: &std::path::Path,
+) -> ChatGenerationParams {
+    let config = std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    resolve_chat_generation_params_from_config(payload, config.as_ref())
+}
+
+/// Giới hạn phần lịch sử đứng trước tin `user` mới nhất trong mảng `messages` của
+/// `chat:completion` còn tối đa `max_prior_messages` tin không phải `system` (mặc định
+/// từ [`agent::state::max_history_messages`] = `20` tin ≈ `10` lượt hỏi–đáp).
+///
+/// - Chỉ giữ tin `system` đầu tiên (nếu có), bỏ các tin `system` lặp lại.
+/// - Nếu lịch sử vượt trần, giữ `max_prior_messages` tin gần nhất rồi căn đầu lịch sử
+///   vào đúng ranh giới tin `user` đầu tiên để không để lơ lửng tin `assistant` mồ côi.
+/// - Luôn giữ nguyên tin `user` cuối cùng và mọi tin sau nó; trả về `(messages, latest_user_idx)`.
+pub fn cap_chat_history_messages(
+    raw_messages: Vec<llm::ChatMessage>,
+    max_prior_messages: usize,
+) -> Result<(Vec<llm::ChatMessage>, usize), String> {
+    let latest_user_idx = raw_messages
+        .iter()
+        .rposition(|m| m.role == "user")
+        .ok_or_else(|| "No user message in conversation".to_string())?;
+
+    let mut first_system: Option<llm::ChatMessage> = None;
+    let mut prior: Vec<llm::ChatMessage> = Vec::new();
+    let mut tail: Vec<llm::ChatMessage> = Vec::new();
+
+    for (idx, msg) in raw_messages.into_iter().enumerate() {
+        if msg.role == "system" {
+            if first_system.is_none() {
+                first_system = Some(msg);
+            }
+            continue;
+        }
+        if idx < latest_user_idx {
+            prior.push(msg);
+        } else {
+            tail.push(msg);
+        }
+    }
+
+    if max_prior_messages == 0 {
+        prior.clear();
+    } else if prior.len() > max_prior_messages {
+        let drop_count = prior.len() - max_prior_messages;
+        prior.drain(..drop_count);
+        if let Some(first_user) = prior.iter().position(|m| m.role == "user") {
+            if first_user > 0 {
+                prior.drain(..first_user);
+            }
+        } else {
+            prior.clear();
+        }
+    }
+
+    let mut out =
+        Vec::with_capacity(usize::from(first_system.is_some()) + prior.len() + tail.len());
+    if let Some(sys) = first_system {
+        out.push(sys);
+    }
+    out.extend(prior);
+    let new_latest_user_idx = out.len();
+    out.extend(tail);
+    Ok((out, new_latest_user_idx))
+}
+
+/// Điểm vào đường chữ kèm [`Principal`] tường minh của chủ thể lượt (N2-T4a / K276).
+/// Lược đồ công cụ (khi `LIVA_TOOL_CALLING=1`) đi qua `DynamicToolPruner::prune_tools`
+/// theo đúng `principal` để tránh lộ công cụ chỉ dành cho chủ sang Telegram/OpenAI.
+pub async fn handle_chat_completion_for_principal(
+    state: Arc<AppState>,
+    payload: serde_json::Value,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
+    req_id: Option<String>,
+    memory_scope: agent::graph::ConversationMemoryScope,
+    entry_path: &'static str,
+    principal: Principal,
+) -> Result<serde_json::Value, String> {
+    let config_path = paths::config_file_path();
+    handle_chat_completion_for_principal_with_config_path(
+        state,
+        payload,
+        tx,
+        req_id,
+        memory_scope,
+        entry_path,
+        principal,
+        &config_path,
+    )
+    .await
+}
+
 /// Điểm vào chung của đường chữ. `entry_path` là một trong
 /// `turn_record::{CHAT,TELEGRAM,OPENAI}_ENTRY_PATH`; được ghi vào cả
-/// `turn_telemetry` lẫn `turn_ledger`.
+/// `turn_telemetry` lẫn `turn_ledger`. Chủ thể mặc định suy ra fail-closed
+/// qua [`DynamicToolPruner::principal_for_entry_path`].
 pub async fn handle_chat_completion_scoped(
     state: Arc<AppState>,
     payload: serde_json::Value,
@@ -615,7 +800,57 @@ pub async fn handle_chat_completion_scoped(
     memory_scope: agent::graph::ConversationMemoryScope,
     entry_path: &'static str,
 ) -> Result<serde_json::Value, String> {
-    use agent::graph::turn_record::{ChatTurnGuard, chat_close, classify_error};
+    let config_path = paths::config_file_path();
+    handle_chat_completion_scoped_with_config_path(
+        state,
+        payload,
+        tx,
+        req_id,
+        memory_scope,
+        entry_path,
+        &config_path,
+    )
+    .await
+}
+
+pub(crate) async fn handle_chat_completion_scoped_with_config_path(
+    state: Arc<AppState>,
+    payload: serde_json::Value,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
+    req_id: Option<String>,
+    memory_scope: agent::graph::ConversationMemoryScope,
+    entry_path: &'static str,
+    config_path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    let principal = DynamicToolPruner::principal_for_entry_path(entry_path);
+    handle_chat_completion_for_principal_with_config_path(
+        state,
+        payload,
+        tx,
+        req_id,
+        memory_scope,
+        entry_path,
+        principal,
+        config_path,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
+    state: Arc<AppState>,
+    payload: serde_json::Value,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
+    req_id: Option<String>,
+    memory_scope: agent::graph::ConversationMemoryScope,
+    entry_path: &'static str,
+    principal: Principal,
+    config_path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    use agent::graph::partial_reply_for_ledger;
+    use agent::graph::turn_record::{
+        ChatTurnGuard, chat_close, chat_close_with_partial, classify_error,
+    };
     use db::turn_ledger::TurnOutcome;
 
     let raw_messages_val = payload["messages"]
@@ -629,39 +864,30 @@ pub async fn handle_chat_completion_scoped(
         raw_messages.push(message);
     }
 
-    let latest_user_idx = raw_messages
-        .iter()
-        .rposition(|m| m.role == "user")
-        .ok_or_else(|| "No user message in conversation".to_string())?;
+    let (raw_messages, latest_user_idx) =
+        cap_chat_history_messages(raw_messages, agent::state::max_history_messages())?;
 
     let last_user_text = raw_messages[latest_user_idx].content.clone();
 
-    // Thiết kế A (N10b): persona (+ lược đồ tool nếu bật tool-calling) đứng
-    // đầu và ổn định giữa các lượt; ký ức đi vào lượt người dùng cuối, còn
-    // lịch sử/checkpoint/persist dùng câu gốc (`last_user_text`).
+    // Thiết kế A (N10b) + N2-T4a (K276): persona (+ lược đồ tool đã lọc theo
+    // `Principal` qua `DynamicToolPruner::prune_tools` nếu bật `LIVA_TOOL_CALLING`)
+    // đứng đầu và ổn định giữa các lượt; khi cờ tắt (mặc định `QD-U12-GIU-TAT`)
+    // trả thẳng `None`, giữ nguyên 100% hành vi.
     let tools_schema = if llm::tool_calling::enabled() {
-        let tools_list = state.mcp_server.list_tools().tools;
-        if tools_list.is_empty() {
-            None
-        } else {
-            let tool_lines: Vec<String> = tools_list
-                .iter()
-                .map(|t| {
-                    let cat_tool = crate::llm::tool_calling::CatalogTool {
-                        server: "native".into(),
-                        name: t.name.clone(),
-                        description: t.description.clone(),
-                        input_schema: serde_json::to_value(&t.input_schema).unwrap_or_default(),
-                        embed_extra: "".into(),
-                    };
-                    llm::DynamicPromptAssembler::format_compact_tool_schema(&cat_tool)
-                })
-                .collect();
-            Some(format!(
-                "Available Tools (Compact Schema):\n{}",
-                tool_lines.join("\n")
-            ))
-        }
+        let catalog_tools: Vec<crate::llm::tool_calling::CatalogTool> = state
+            .mcp_server
+            .list_tools()
+            .tools
+            .into_iter()
+            .map(|t| crate::llm::tool_calling::CatalogTool {
+                server: "native".into(),
+                name: t.name,
+                description: t.description,
+                input_schema: serde_json::to_value(&t.input_schema).unwrap_or_default(),
+                embed_extra: String::new(),
+            })
+            .collect();
+        DynamicToolPruner::build_compact_schema(&catalog_tools, &principal, true)
     } else {
         None
     };
@@ -677,12 +903,9 @@ pub async fn handle_chat_completion_scoped(
         tools_schema,
     );
 
-    let temperature = payload["temperature"]
-        .as_f64()
-        .unwrap_or(llm::persona::TEMP_DEFAULT as f64) as f32;
-    let top_p = payload["top_p"]
-        .as_f64()
-        .unwrap_or(llm::persona::TOP_P_DEFAULT as f64) as f32;
+    let gen_params = resolve_chat_generation_params_at(&payload, config_path);
+    let temperature = gen_params.temperature;
+    let top_p = gen_params.top_p;
     let stream = payload["stream"].as_bool().unwrap_or(false);
 
     // U22: Active Recall (Spaced Retrieval) can thiệp trước khi gọi LLM (0 token cost).
@@ -760,11 +983,9 @@ pub async fn handle_chat_completion_scoped(
     let done_req_id = if stream { req_id.clone() } else { None };
     let slices_for_inference = prompt_slices;
     let selection_for_inference = prompt_selection;
-    // N14: Trần token sinh từ request (OpenAI API `max_tokens`).
-    let request_cap = payload["max_tokens"]
-        .as_u64()
-        .map(|n| n as usize)
-        .filter(|&n| n > 0);
+    // N14 / K264: Trần token sinh lấy từ payload (`max_tokens`/`maxTokens`), nếu thiếu
+    // đọc từ `LivaConfig` (`ai.maxTokens`), chỉ về `None` khi cả hai đều thiếu hoặc sai.
+    let request_cap = gen_params.max_tokens;
     // Vé huỷ theo lượt: cấp ngay khi nhận request, trước khi chờ khoá engine.
     let turn_ticket = llm::engine::issue_turn_ticket();
     let completion_res = tokio::task::spawn_blocking(move || {
@@ -781,34 +1002,48 @@ pub async fn handle_chat_completion_scoped(
             &slices_for_inference,
             &selection_for_inference,
         );
+        let mut partial_buf = String::new();
+        let mut partial_chars: usize = 0;
         let result = if stream {
-            let tx_inner =
-                tx.ok_or_else(|| "IPC output channel missing for streaming".to_string())?;
-            let req_id_inner =
-                req_id.ok_or_else(|| "Request ID missing for streaming".to_string())?;
-            let mut stream_state = llm::engine::CompletionStream::new(&tx_inner);
-            // N14: Đặt trần token sinh từ request ngay trước khi gọi generate.
-            llm_manager.request_max_tokens = request_cap;
-            let completion = llm_manager.generate_budgeted_completion_from_slices_dual_channel(
-                &slices_for_inference,
-                &selection_for_inference,
-                temperature,
-                top_p,
-                |piece, is_thought| {
-                    let chunk_response = IpcTokenChunkRef {
-                        id: &req_id_inner,
-                        status: "ok",
-                        data: IpcTokenChunkData {
-                            token: piece,
-                            text_chunk: piece,
-                            done: false,
-                            is_thought,
-                        },
-                    };
-                    stream_state.forward(piece, &chunk_response)
-                },
-            );
-            stream_state.finish(completion)
+            match (tx, req_id) {
+                (Some(tx_inner), Some(req_id_inner)) => {
+                    let mut stream_state = llm::engine::CompletionStream::new(&tx_inner);
+                    // N14: Đặt trần token sinh từ request ngay trước khi gọi generate.
+                    llm_manager.request_max_tokens = request_cap;
+                    let completion = llm_manager
+                        .generate_budgeted_completion_from_slices_dual_channel(
+                            &slices_for_inference,
+                            &selection_for_inference,
+                            temperature,
+                            top_p,
+                            |piece, is_thought| {
+                                let chunk_response = IpcTokenChunkRef {
+                                    id: &req_id_inner,
+                                    status: "ok",
+                                    data: IpcTokenChunkData {
+                                        token: piece,
+                                        text_chunk: piece,
+                                        done: false,
+                                        is_thought,
+                                    },
+                                };
+                                let keep_going = stream_state.forward(piece, &chunk_response);
+                                if keep_going {
+                                    push_partial_reply_piece(
+                                        &mut partial_buf,
+                                        &mut partial_chars,
+                                        piece,
+                                        is_thought,
+                                    );
+                                }
+                                keep_going
+                            },
+                        );
+                    stream_state.finish(completion)
+                }
+                (None, _) => Err("IPC output channel missing for streaming".to_string()),
+                (Some(_), None) => Err("Request ID missing for streaming".to_string()),
+            }
         } else {
             llm_manager.request_max_tokens = request_cap;
             llm_manager.generate_budgeted_completion_from_slices_dual_channel(
@@ -816,16 +1051,29 @@ pub async fn handle_chat_completion_scoped(
                 &selection_for_inference,
                 temperature,
                 top_p,
-                |_, _| !llm::engine::is_cancel_requested(),
+                |piece, is_thought| {
+                    if llm::engine::is_cancel_requested() {
+                        false
+                    } else {
+                        push_partial_reply_piece(
+                            &mut partial_buf,
+                            &mut partial_chars,
+                            piece,
+                            is_thought,
+                        );
+                        true
+                    }
+                },
             )
         };
         // N14: dù lượt sinh có dừng sớm bằng lỗi, không để trần của request này rò sang người gọi sau.
         llm_manager.request_max_tokens = None;
-        result
+        (result, partial_buf)
     })
     .await;
 
-    if let (Ok(Ok(_)), Some(tx_chan), Some(req_id_str)) = (&completion_res, &done_tx, &done_req_id)
+    if let (Ok((Ok(_), _)), Some(tx_chan), Some(req_id_str)) =
+        (&completion_res, &done_tx, &done_req_id)
     {
         let done_chunk = IpcTokenChunkRef {
             id: req_id_str,
@@ -847,7 +1095,7 @@ pub async fn handle_chat_completion_scoped(
         .unwrap_or_default()
         .as_secs() as i64;
     let completion_output = match completion_res {
-        Ok(Ok(out)) => {
+        Ok((Ok(out), partial_buf)) => {
             // Không stream: huỷ theo vé làm callback dừng sớm và engine vẫn trả
             // `Ok`, nên phải kiểm vé/`CallbackStopped` để sổ ghi `aborted`.
             let aborted = llm::engine::is_ticket_cancelled(turn_ticket)
@@ -860,9 +1108,26 @@ pub async fn handle_chat_completion_scoped(
                 TurnOutcome::Completed
             };
             // Đường chữ không mang chuỗi lỗi khi huỷ theo vé, nên nhãn mặc định
-            // là `user_cancelled`; lượt `Completed`/`MaxTokens` giữ `err_kind` rỗng.
+            // là `user_cancelled`; lượt `Completed`/`MaxTokens` giữ `err_kind` và
+            // `partial_reply` rỗng.
             let abort_kind = aborted.then(|| text_abort_err_kind(None));
-            turn_guard.finish(chat_close(outcome, abort_kind, &model_id, Some(&out)));
+            let partial_enc = if aborted {
+                let partial_src = if !partial_buf.trim().is_empty() {
+                    partial_buf.as_str()
+                } else {
+                    out.text.as_str()
+                };
+                partial_reply_for_ledger(&state.crypto, partial_src)
+            } else {
+                None
+            };
+            turn_guard.finish(chat_close_with_partial(
+                outcome,
+                abort_kind,
+                &model_id,
+                Some(&out),
+                partial_enc,
+            ));
             spawn_chat_telemetry(
                 &state.db,
                 db::TurnTelemetryRecord {
@@ -880,12 +1145,23 @@ pub async fn handle_chat_completion_scoped(
             );
             out
         }
-        Ok(Err(err)) => {
-            // Lượt bị huỷ theo vé là "aborted", không lẫn với lỗi thật.
-            let abort_kind = llm::engine::is_ticket_cancelled(turn_ticket)
+        Ok((Err(err), partial_buf)) => {
+            // Lượt bị huỷ theo vé hoặc đóng kênh stream riêng (Telegram/OpenAI hết
+            // ngân sách thời gian, client ngắt SSE) là "aborted", không lẫn với lỗi thật.
+            let stream_cancelled = err.starts_with(llm::engine::ERR_LLM_STREAM_CANCELLED_PREFIX);
+            let abort_kind = (llm::engine::is_ticket_cancelled(turn_ticket) || stream_cancelled)
                 .then(|| text_abort_err_kind(Some(&err)));
             let close = match abort_kind {
-                Some(kind) => chat_close(TurnOutcome::Aborted, Some(kind), &model_id, None),
+                Some(kind) => {
+                    let partial_enc = partial_reply_for_ledger(&state.crypto, &partial_buf);
+                    chat_close_with_partial(
+                        TurnOutcome::Aborted,
+                        Some(kind),
+                        &model_id,
+                        None,
+                        partial_enc,
+                    )
+                }
                 None => chat_close(
                     TurnOutcome::Error,
                     Some(classify_error(&err)),
@@ -997,10 +1273,29 @@ pub async fn handle_command_as(
     req_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     authorize_command(principal, command)?;
-    handle_command(state, command, payload, tx, req_id).await
+    handle_command_with_principal(
+        DynamicToolPruner::principal_from_command_principal(principal),
+        state,
+        command,
+        payload,
+        tx,
+        req_id,
+    )
+    .await
 }
 
 pub async fn handle_command(
+    state: Arc<AppState>,
+    command: &str,
+    payload: serde_json::Value,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
+    req_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    handle_command_with_principal(Principal::Owner, state, command, payload, tx, req_id).await
+}
+
+async fn handle_command_with_principal(
+    turn_principal: Principal,
     state: Arc<AppState>,
     command: &str,
     payload: serde_json::Value,
@@ -1048,7 +1343,15 @@ pub async fn handle_command(
     // trong lúc sinh, `setup` đẩy tiến độ tải model (3,7 GB — không có tiến độ
     // thì người dùng không phân biệt được "đang tải" với "treo").
     if commands::llm::owns(command) {
-        return commands::llm::handle(state, command, payload, tx, req_id).await;
+        return commands::llm::handle_for_principal(
+            state,
+            command,
+            payload,
+            tx,
+            req_id,
+            turn_principal,
+        )
+        .await;
     }
     if commands::setup::owns(command) {
         return commands::setup::handle(state, command, payload, tx, req_id).await;
@@ -1065,6 +1368,9 @@ pub async fn handle_command(
     if commands::messaging::owns(command) {
         return commands::messaging::handle(state, command, payload).await;
     }
+    if commands::smart_drive::owns(command) {
+        return commands::smart_drive::handle(state, command, payload).await;
+    }
     if commands::skill_store::owns(command) {
         return commands::skill_store::handle(state, command, payload).await;
     }
@@ -1074,6 +1380,29 @@ pub async fn handle_command(
     }
 
     Err(format!("Unknown command: {}", command))
+}
+
+/// N13 (đuôi): gom mẩu văn bản hiển thị (`!is_thought`) cho cột `turn_ledger.partial_reply`
+/// của đường chữ, chặn sớm ở trần [`agent::graph::heard_reply::MAX_PARTIAL_REPLY_CHARS`] ký tự
+/// để bộ đệm trong luồng sinh không phình vô hạn. Phần suy nghĩ ẩn (`is_thought = true`) luôn bỏ qua.
+fn push_partial_reply_piece(
+    buf: &mut String,
+    char_count: &mut usize,
+    piece: &str,
+    is_thought: bool,
+) {
+    if is_thought || piece.is_empty() {
+        return;
+    }
+    let limit = agent::graph::MAX_PARTIAL_REPLY_CHARS;
+    if *char_count >= limit {
+        return;
+    }
+    let remaining = limit - *char_count;
+    for ch in piece.chars().take(remaining) {
+        buf.push(ch);
+        *char_count += 1;
+    }
 }
 
 /// Telemetry cho lượt chat lỗi: huỷ theo vé → ("aborted", nhãn lý do huỷ); lỗi

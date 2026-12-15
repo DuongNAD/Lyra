@@ -105,8 +105,9 @@ describe("AvatarGallery.vue", () => {
       avatar: { engineMode: "auto", activeType: "2d" },
       ui: { avatarMode: "auto" },
     });
-    // In 2D tab, default Pio model should be prepended alongside Hime
-    expect(wrapper.text()).toContain("pio/index.json");
+    // In 2D tab, only user-provided 2D models (Hime) are shown — no hardcoded bundled Pio (K268)
+    expect(wrapper.text()).toContain("live2d/hime.json");
+    expect(wrapper.text()).not.toContain("pio/index.json");
     expect(wrapper.find(".badge-info").exists()).toBe(true);
 
     // Switch mode explicitly to 3D and 2D
@@ -124,18 +125,22 @@ describe("AvatarGallery.vue", () => {
     wrapper.unmount();
   });
 
-  it("activates non-active model and prevents duplicate Pio when gateway already provides it", async () => {
+  it("activates non-active user 2D model and allows deleting non-active models without hardcoded Pio", async () => {
     avatarModels2DRef.value = [
-      { name: "Pio", filename: "pio/index.json", format: "live2d" },
+      { name: "Hime", filename: "custom/hime/index.json", format: "live2d" },
     ];
     configDataRef.value = { avatar: { engineMode: "2D", activeType: "2d" } };
 
     const wrapper = mount(AvatarGallery);
-    avatarModels2DRef.value = [{ name: "Pio", filename: "pio/index.json", format: "live2d" }];
+    avatarModels2DRef.value = [
+      { name: "Hime", filename: "custom/hime/index.json", format: "live2d" },
+    ];
     await nextTick();
 
-    const pioCards = wrapper.findAll(".model-card").filter((c) => c.text().includes("pio/index.json"));
-    expect(pioCards).toHaveLength(1);
+    expect(wrapper.text()).not.toContain("pio/index.json");
+    const himeCards = wrapper.findAll(".model-card").filter((c) => c.text().includes("custom/hime/index.json"));
+    expect(himeCards).toHaveLength(1);
+    expect(himeCards[0].find(".btn-danger").exists()).toBe(true);
 
     const selectBtn = wrapper.find(".model-actions .btn-primary");
     await selectBtn.trigger("click");

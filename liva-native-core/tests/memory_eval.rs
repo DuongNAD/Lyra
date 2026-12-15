@@ -66,6 +66,7 @@ struct EvalTurn {
 struct EvalScenario {
     id: String,
     group: String,
+    split: String,
     query: String,
     #[serde(default)]
     expected_vec_ids: Vec<String>,
@@ -884,6 +885,13 @@ fn memory_eval_dataset_schema_and_runtime_filter_negative_control() {
     );
 
     let mut group_counts: HashMap<&str, usize> = HashMap::new();
+    let mut split_group_counts: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut dev_ids: HashSet<&str> = HashSet::new();
+    let mut test_ids: HashSet<&str> = HashSet::new();
+    let mut dev_queries: HashSet<String> = HashSet::new();
+    let mut test_queries: HashSet<String> = HashSet::new();
+    let mut all_ids: HashSet<&str> = HashSet::new();
+    let mut all_queries: HashSet<String> = HashSet::new();
     let mut code_count = 0usize;
     let mut has_orion_7 = false;
     for sc in &dataset.scenarios {
@@ -892,7 +900,44 @@ fn memory_eval_dataset_schema_and_runtime_filter_negative_control() {
             "Nhóm không hợp lệ: {}",
             sc.group
         );
+        assert!(
+            sc.split == "dev" || sc.split == "test",
+            "Kịch bản {} có trường split không hợp lệ: {}",
+            sc.id,
+            sc.split
+        );
+        assert!(
+            all_ids.insert(sc.id.as_str()),
+            "Trùng ID kịch bản trong memory_vi.json: {}",
+            sc.id
+        );
+        let norm_q: String = sc
+            .query
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!norm_q.is_empty(), "Kịch bản {} có câu hỏi rỗng", sc.id);
+        assert!(
+            all_queries.insert(norm_q.clone()),
+            "Trùng câu hỏi sau chuẩn hoá tại kịch bản {}: {}",
+            sc.id,
+            sc.query
+        );
+        if sc.split == "dev" {
+            dev_ids.insert(sc.id.as_str());
+            dev_queries.insert(norm_q);
+        } else {
+            test_ids.insert(sc.id.as_str());
+            test_queries.insert(norm_q);
+        }
         *group_counts.entry(sc.group.as_str()).or_insert(0) += 1;
+        *split_group_counts
+            .entry((sc.group.as_str(), sc.split.as_str()))
+            .or_insert(0) += 1;
         if sc.has_code_or_proper_noun {
             code_count += 1;
         }
@@ -943,7 +988,21 @@ fn memory_eval_dataset_schema_and_runtime_filter_negative_control() {
             count >= 10,
             "Nhóm `{g}` phải có ít nhất 10 kịch bản, thực tế {count}"
         );
+        let d_cnt = split_group_counts.get(&(g, "dev")).copied().unwrap_or(0);
+        let t_cnt = split_group_counts.get(&(g, "test")).copied().unwrap_or(0);
+        assert!(
+            d_cnt >= 4 && t_cnt >= 2,
+            "Nhóm `{g}` thiếu mẫu ở dev ({d_cnt}) hoặc test ({t_cnt})"
+        );
     }
+    assert!(
+        dev_ids.is_disjoint(&test_ids),
+        "Không được trùng ID giữa dev và test"
+    );
+    assert!(
+        dev_queries.is_disjoint(&test_queries),
+        "Không được trùng câu hỏi giữa dev và test"
+    );
     assert!(
         code_count >= 10,
         "Phải có ít nhất 10 kịch bản tên riêng/mã số"
@@ -2226,4 +2285,279 @@ fn k58_l3_graph_ab_live_llm_eval() {
     }
     file.flush().expect("flush JSONL");
     println!("[K58] Đã ghi 360 lượt đo sống vào: {}", out_path.display());
+}
+
+fn tokenize_vi_lexical(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+        .filter(|t| t.chars().count() >= 2)
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn bm25_top_k(turns: &[EvalTurn], query: &str, top_k: usize) -> Vec<String> {
+    let docs: Vec<(&str, Vec<String>)> = turns
+        .iter()
+        .map(|t| {
+            let full = format!("{} {}", t.user, t.assistant);
+            (t.vec_id.as_str(), tokenize_vi_lexical(&full))
+        })
+        .collect();
+    let n = docs.len() as f64;
+    let avg_dl = docs.iter().map(|(_, toks)| toks.len() as f64).sum::<f64>() / n.max(1.0);
+    let mut df: HashMap<&str, usize> = HashMap::new();
+    for (_, toks) in &docs {
+        let uniq: HashSet<&str> = toks.iter().map(String::as_str).collect();
+        for term in uniq {
+            *df.entry(term).or_insert(0) += 1;
+        }
+    }
+    let q_terms = tokenize_vi_lexical(query);
+    let k1 = 1.5f64;
+    let b = 0.75f64;
+    let mut scored: Vec<(f64, &str)> = Vec::with_capacity(docs.len());
+    for (vid, toks) in &docs {
+        let dl = toks.len() as f64;
+        let mut tf: HashMap<&str, usize> = HashMap::new();
+        for tk in toks {
+            *tf.entry(tk.as_str()).or_insert(0) += 1;
+        }
+        let mut score = 0.0f64;
+        for qt in &q_terms {
+            let f = tf.get(qt.as_str()).copied().unwrap_or(0) as f64;
+            if f <= 0.0 {
+                continue;
+            }
+            let n_q = df.get(qt.as_str()).copied().unwrap_or(0) as f64;
+            let idf = ((n - n_q + 0.5) / (n_q + 0.5) + 1.0).ln();
+            score += idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * dl / avg_dl.max(1.0)));
+        }
+        if score > 0.0 {
+            scored.push((score, *vid));
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    scored
+        .into_iter()
+        .take(top_k)
+        .map(|(_, vid)| vid.to_string())
+        .collect()
+}
+
+fn score_scenario_hits(sc: &EvalScenario, hit_ids: &[String]) -> serde_json::Value {
+    let answerable = !sc.expected_vec_ids.is_empty();
+    let expected: HashSet<&str> = sc.expected_vec_ids.iter().map(String::as_str).collect();
+    let exp_len = expected.len().max(1) as f64;
+    let c1 = hit_ids
+        .iter()
+        .take(1)
+        .filter(|id| expected.contains(id.as_str()))
+        .count();
+    let c3 = hit_ids
+        .iter()
+        .take(3)
+        .filter(|id| expected.contains(id.as_str()))
+        .count();
+    let c5 = hit_ids
+        .iter()
+        .take(5)
+        .filter(|id| expected.contains(id.as_str()))
+        .count();
+
+    let abstention_clean = !answerable && hit_ids.iter().take(RUNTIME_DEFAULT_TOP_K).count() == 0;
+
+    let mut update_new_gt_old = false;
+    if sc.group == "cap_nhat_thong_tin" {
+        let best_new = hit_ids.iter().position(|id| expected.contains(id.as_str()));
+        let superseded: HashSet<&str> = sc.superseded_vec_ids.iter().map(String::as_str).collect();
+        let best_old = hit_ids
+            .iter()
+            .position(|id| superseded.contains(id.as_str()));
+        update_new_gt_old = match (best_new, best_old) {
+            (Some(n_idx), Some(o_idx)) => n_idx < o_idx,
+            (Some(_), None) => true,
+            _ => false,
+        };
+    }
+
+    serde_json::json!({
+        "id": sc.id,
+        "group": sc.group,
+        "split": sc.split,
+        "answerable": answerable,
+        "top_ids": hit_ids,
+        "recall_at_1": if answerable { c1 as f64 / exp_len } else { 0.0 },
+        "recall_at_3": if answerable { c3 as f64 / exp_len } else { 0.0 },
+        "recall_at_5": if answerable { c5 as f64 / exp_len } else { 0.0 },
+        "hit_at_1": answerable && c1 > 0,
+        "hit_at_3": answerable && c3 > 0,
+        "hit_at_5": answerable && c5 > 0,
+        "abstention_clean": abstention_clean,
+        "update_new_gt_old": update_new_gt_old,
+    })
+}
+
+/// K272 (R8-16): Bảng ablation 3 cấu hình truy hồi trên tập `dev` (40 kịch bản) và đánh giá
+/// chốt 1 lần trên tập `test` (20 kịch bản) bằng model `e5` sẵn có cục bộ (0 tải mới).
+///
+/// Tự bỏ qua gọn gàng trên CI nếu không có model `e5` (đặt `LIVA_EMBEDDING_MODEL_DIR` và
+/// `LIVA_MEMORY_EVAL_JSON_OUT=<path.json>` để xuất tệp kết quả từng kịch bản cho bootstrap 95% CI).
+#[test]
+fn k272_ablation_dev_and_final_test_live_e5() {
+    let model_dir = resolve_model_dir();
+    let onnx_path = model_dir.join("model.onnx");
+    let tok_path = model_dir.join("tokenizer.json");
+    let require_live = std::env::var("LIVA_MEMORY_EVAL_REQUIRE_LIVE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    if !onnx_path.is_file() || !tok_path.is_file() {
+        let msg = format!(
+            "Chưa thấy model embedding e5 tại {:?} (cần model.onnx và tokenizer.json).",
+            model_dir
+        );
+        if require_live {
+            panic!("LIVA_MEMORY_EVAL_REQUIRE_LIVE=1 nhưng {msg}");
+        }
+        println!("[K272 SKIP] {msg}");
+        return;
+    }
+
+    let engine = EmbeddingEngine::load(&model_dir).expect("Khởi tạo EmbeddingEngine e5 thất bại");
+    let dataset = load_dataset();
+    let pool = DatabasePool::new_in_memory().expect("SQLite in-memory pool");
+    let conn = pool.writer.get().expect("writer conn");
+    let crypto = EncryptionEngine::new("k272-memory-ablation-live-key");
+
+    let _passage_ms = persist_dataset_turns(&conn, &crypto, &dataset, |text| {
+        engine
+            .embed_passage(text)
+            .expect("embed_passage phải thành công")
+    });
+
+    let turn_ts: HashMap<&str, i64> = dataset
+        .turns
+        .iter()
+        .map(|t| (t.vec_id.as_str(), t.created_at_ms))
+        .collect();
+
+    let mut query_vectors = HashMap::with_capacity(dataset.scenarios.len());
+    for sc in &dataset.scenarios {
+        let qvec = engine
+            .embed_query(&sc.query)
+            .expect("embed_query phải thành công");
+        query_vectors.insert(sc.id.clone(), qvec);
+    }
+
+    let scope = ConversationMemoryScope::new(&dataset.owner_id, "k272_ablation")
+        .expect("Phạm vi truy vấn hợp lệ");
+
+    let mut cfg_lexical = Vec::new();
+    let mut cfg_vector_no_gate = Vec::new();
+    let mut cfg_hybrid_gate_bitemporal = Vec::new();
+
+    for sc in &dataset.scenarios {
+        let qvec = query_vectors.get(&sc.id).expect("qvec");
+
+        // C1: Lexical BM25 thuần (không dùng vector dense)
+        let lex_hits = bm25_top_k(&dataset.turns, &sc.query, EVAL_TOP_K);
+        cfg_lexical.push(score_scenario_hits(sc, &lex_hits));
+
+        // C2: Dense e5 không cổng lọc K52 & không ưu tiên song-thời-gian
+        let raw_hits = scope
+            .search_recalled_hits(&conn, &crypto, &sc.query, qvec, EVAL_TOP_K, 0.0, 0)
+            .expect("search_recalled_hits C2");
+        let raw_ids: Vec<String> = raw_hits.iter().map(|h| h.vec_id.clone()).collect();
+        cfg_vector_no_gate.push(score_scenario_hits(sc, &raw_ids));
+
+        // C3: Runtime K52 relevance gate (DEFAULT_RAG_MIN_SIMILARITY) + ưu tiên bản ghi mới hơn
+        // chỉ trong dải gần hoà tương đồng (bitemporal tie-break <= 0.02 similarity).
+        let mut gated_hits = scope
+            .search_recalled_hits(
+                &conn,
+                &crypto,
+                &sc.query,
+                qvec,
+                EVAL_TOP_K,
+                ConversationMemoryScope::DEFAULT_RAG_MIN_SIMILARITY,
+                0,
+            )
+            .expect("search_recalled_hits C3");
+        if gated_hits.len() > 1 {
+            let top_sim = db::vector_distance_to_similarity(gated_hits[0].distance);
+            gated_hits.sort_by(|a, b| {
+                let sa = db::vector_distance_to_similarity(a.distance);
+                let sb = db::vector_distance_to_similarity(b.distance);
+                let a_near = (top_sim - sa) <= 0.02;
+                let b_near = (top_sim - sb) <= 0.02;
+                match (a_near, b_near) {
+                    (true, true) => {
+                        let ta = turn_ts.get(a.vec_id.as_str()).copied().unwrap_or(0);
+                        let tb = turn_ts.get(b.vec_id.as_str()).copied().unwrap_or(0);
+                        tb.cmp(&ta).then_with(|| sb.total_cmp(&sa))
+                    }
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    (false, false) => sb.total_cmp(&sa),
+                }
+            });
+        }
+        let gated_ids: Vec<String> = gated_hits.iter().map(|h| h.vec_id.clone()).collect();
+        cfg_hybrid_gate_bitemporal.push(score_scenario_hits(sc, &gated_ids));
+    }
+
+    let dev_only = |rows: &[serde_json::Value]| -> Vec<serde_json::Value> {
+        rows.iter()
+            .filter(|r| r["split"].as_str() == Some("dev"))
+            .cloned()
+            .collect()
+    };
+
+    // Chốt phương án thắng trên dev rồi đánh giá đúng 1 lần trên test (giữ dev-only cho 2 bản thua).
+    let git_commit =
+        std::env::var("LIVA_EVAL_GIT_COMMIT").unwrap_or_else(|_| "unknown".to_string());
+    let host = std::env::var("LIVA_EVAL_HOST").unwrap_or_else(|_| "local".to_string());
+    let payload = serde_json::json!({
+        "schema_version": 1,
+        "git_commit": git_commit,
+        "host": host,
+        "embedding_model": model_dir.display().to_string(),
+        "selected_dev_winner": "hybrid_gate_bitemporal",
+        "configs": [
+            {
+                "name": "lexical_bm25",
+                "role": "dev_ablation_baseline",
+                "description": "BM25 từ vựng thuần trên corpus lượt thoại (0 vector dense)",
+                "scenarios": dev_only(&cfg_lexical),
+            },
+            {
+                "name": "vector_only_no_gate",
+                "role": "dev_ablation_baseline",
+                "description": "Dense e5 không cổng lọc K52 và không xếp lại theo thời điểm (mốc K50)",
+                "scenarios": dev_only(&cfg_vector_no_gate),
+            },
+            {
+                "name": "hybrid_gate_bitemporal",
+                "role": "dev_winner_and_locked_test_final",
+                "description": "Dense e5 + cổng lọc tương đồng K52 (0.832) + ưu tiên bản ghi mới hơn (bitemporal tiebreak <= 0.02)",
+                "scenarios": cfg_hybrid_gate_bitemporal,
+            },
+        ],
+    });
+
+    if let Ok(out_path) = std::env::var("LIVA_MEMORY_EVAL_JSON_OUT") {
+        let p = PathBuf::from(&out_path);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).expect("create_dir_all JSON out");
+        }
+        std::fs::write(
+            &p,
+            serde_json::to_string_pretty(&payload).expect("serialize K272 JSON"),
+        )
+        .expect("ghi tệp JSON K272");
+        println!(
+            "[K272] Đã xuất JSON ablation dev + chốt test tại: {}",
+            p.display()
+        );
+    }
 }

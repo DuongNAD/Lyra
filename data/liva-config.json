@@ -19,7 +19,7 @@
     "autoBlinkEnabled": true,
     "engineMode": "3D",
     "lipSyncEnabled": true,
-    "live2dModel": "models/live2d/pio/index.json",
+    "live2dModel": "",
     "lookAtMouseEnabled": true,
     "vrmModel": "models/vrm/Liva.vrm"
   },
