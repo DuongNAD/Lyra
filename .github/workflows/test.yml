@@ -75,6 +75,9 @@ jobs:
     - name: Validate installer config
       run: npm run check:installer
 
+    - name: Check version sync (K290)
+      run: npm run check:version-sync && npm run test:version-sync
+
     - name: Installer config tests
       run: npm run test:installer
 
