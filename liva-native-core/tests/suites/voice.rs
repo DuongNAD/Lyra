@@ -18,6 +18,8 @@ pub mod m1_audio_panic_adversarial_challenge;
 pub mod m1_voice_pipeline_empirical_challenge;
 #[path = "../m2_voice_duplex_adversarial_challenge.rs"]
 pub mod m2_voice_duplex_adversarial_challenge;
+#[path = "../n76_filler_barge_in_tests.rs"]
+pub mod n76_filler_barge_in_tests;
 #[path = "../parakeet_streaming_challenge.rs"]
 pub mod parakeet_streaming_challenge;
 #[path = "../sla_voice_avatar_benchmark.rs"]
