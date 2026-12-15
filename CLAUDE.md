@@ -119,17 +119,15 @@ This project is indexed by GitNexus as **LIVA**. Use the GitNexus MCP tools to u
   node scripts/e2e-gateway-ci.mjs      # --release for the release binary
   ```
   It spawns the core itself with stdin held open (the core exits on EOF) and an in-memory DB. Without model weights (CI) it checks **8** things, including that `chat:completion` answers `No model loaded` instead of echoing the prompt; with the configured GGUF present it waits for the model + warm-up and checks **10**, including a real answer with real token counts. Why content and not just "got a reply": from `f041c08` until 2026-10-10 every chat reply was `"Simulated response to: <the whole prompt>"` with status `ok` — the LLM actor's engine was never loaded — and no test noticed for 19 days.
-- **Scripts that still dial the deleted WebSocket gateway are dead** until ported to stdin: `e2e-gateway.mjs`, `e2e-memory.mjs`, `e2e-test-suite.mjs`, `e2e-vieneu-voice.mjs`, `e2e-vision-watch.mjs`, `e2e-wake-probe.mjs`, `examples/gateway-quickstart.mjs`. The memory e2e below is kept for reference — it needs a shared on-disk DB, since `scripts/e2e-memory.mjs` opens the SQLite file itself to assert what was persisted:
+- **WebSocket 8002 cleanup & stdin IPC scripts (K113, K248, K266):**
+  - `scripts/e2e-memory.mjs` (ported to `scripts/lib/stdin-client.mjs` in K113 `#298`, locked by `scripts/e2e-memory.test.mjs`) and `examples/gateway-quickstart.mjs` (ported to `scripts/lib/stdin-client.mjs` in K266) both spawn `liva-native-core` directly over stdin/stdout with no WebSocket port.
+  - Dead WebSocket 8002 scripts (`scripts/lib/ws-client.mjs`, `scripts/e2e-vieneu-voice.mjs`, `scripts/verify-mcp-real.mjs`, `scripts/e2e-wake-probe.mjs`, `scripts/legacy/verify_lightweight_client.py`, `tests/websocket_stress_test.py`, `tests/e2e-stress.js`, and `liva-ai-tests/`) were removed in K266 (superseded by `scripts/e2e-gateway-ci.mjs`, `scripts/e2e-live-models.mjs`, and Rust integration tests).
+  - `scripts/e2e-test-suite.mjs` (`npm run test:e2e`) remains as a fail-closed K248 deprecation guard (exit code `2`) redirecting callers to `npm run e2e:gateway`.
+  - Memory e2e over stdin (`--restart` also verifies cross-process persistence on SQLite):
   ```powershell
-  # Terminal 1
-  $env:LIVA_SERVER_PORT="8099"; $env:LIVA_DB_PATH="$env:TEMP\liva-e2e.db"
-  .\target\debug\liva-native-core.exe
-
-  # Terminal 2 — same LIVA_DB_PATH
-  $env:PORT="8099"; $env:LIVA_DB_PATH="$env:TEMP\liva-e2e.db"
-  node scripts/e2e-memory.mjs
+  node scripts/e2e-memory.mjs --release --require-live   # skips cleanly (exit 0) without models unless --require-live is passed
+  node examples/gateway-quickstart.mjs                   # 3-step stdin smoke check (ping, status, llm:health_check)
   ```
-  Verified 2026-07-26: 8/8 on `e2e-gateway.mjs`, 6/6 on `e2e-memory.mjs` (real Qwen3-VL-2B, recall correct across turns *and* across the voice/`chat:completion` entry paths).
 
 # Environment & Models
 
