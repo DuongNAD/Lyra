@@ -681,4 +681,40 @@ describe('KA22 — Hiệu chuẩn (a) PR #274, (b) 8/8 tiêm lỗi, và các bi�
     expect(parsedMulti.expressions.aa?.values[1]).toBeCloseTo(1.0, 3);
     expect(parsedMulti.lookAtRotation).not.toBeNull();
   });
+
+  it('KA30: đánh giá clip thật lyra_run & lyra_sleepy_idle dùng đúng crossfadeInS/OutS (0,55 s) và biên chuyển nhân quả — 0 cảnh báo vàng jitter_transition', () => {
+    const readVrmaBytes = (fileName: string): Uint8Array => {
+      const buf = fs.readFileSync(path.join(LYRA_CLIPS_DIR, fileName));
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    };
+    const realIdle = loadVrmaClipFromGlb(readVrmaBytes('lyra_idle_breathe.vrma'), 'idle_breathe', {
+      path: '/animations/lyra/lyra_idle_breathe.vrma',
+      loop: true,
+    });
+    const realRun = loadVrmaClipFromGlb(readVrmaBytes('lyra_run.vrma'), 'run', {
+      path: '/animations/lyra/lyra_run.vrma',
+      loop: true,
+    });
+    const realSleepy = loadVrmaClipFromGlb(readVrmaBytes('lyra_sleepy_idle.vrma'), 'sleepy', {
+      path: '/animations/lyra/lyra_sleepy_idle.vrma',
+      loop: true,
+    });
+
+    const runRep = evaluateClipOnRig(rig, realRun, realIdle, { sampleRateHz: 30 });
+    expect(runRep.checks.jitter_transition.status).toBe('pass');
+    expect(runRep.checks.jitter_transition.issues).toHaveLength(0);
+    expect(runRep.checks.coverage_loop.status).toBe('pass');
+
+    const sleepyRep = evaluateClipOnRig(rig, realSleepy, realIdle, { sampleRateHz: 30 });
+    expect(sleepyRep.checks.jitter_transition.status).toBe('pass');
+    expect(sleepyRep.checks.jitter_transition.issues).toHaveLength(0);
+    expect(sleepyRep.checks.coverage_loop.status).toBe('pass');
+
+    // Đối chứng dương: lỗi nhảy biên 35° tiêm đúng mốc chuyển tiếp vẫn phải bị bắt ĐỎ
+    const jumpRep = evaluateClipOnRig(rig, realSleepy, realIdle, {
+      sampleRateHz: 30,
+      faultInjection: { injectTransitionJumpDeg: 35 },
+    });
+    expect(jumpRep.checks.jitter_transition.status).toBe('fail');
+  });
 });
