@@ -56,12 +56,18 @@ describe('K238 — PrivacyNoticePanel bổ sung sinh trắc học, camera Cốc,
     expect(camera.text()).toContain('không lưu ảnh ra đĩa');
     expect(camera.text()).toContain('không gửi khung hình qua mạng');
     expect(camera.text()).toContain('v1');
+    // K285: không khẳng định nắp che vật lý khi chưa có cảm biến phần cứng thực tế
+    expect(camera.text()).not.toContain('nắp che vật lý');
 
     const thirdParty = wrapper.find('[data-testid="privacy-sensitive-third-party-notice"]');
     expect(thirdParty.exists()).toBe(true);
-    expect(thirdParty.text()).toContain('Guest Mode');
-    expect(thirdParty.text()).toContain('nút tắt micro vật lý');
+    expect(thirdParty.text()).toContain('mặc định chạy ở Chế độ Khách (Guest Mode)');
+    expect(thirdParty.text()).toContain('không đọc ký ức riêng của chủ máy');
+    expect(thirdParty.text()).toContain('tắt micro trên giao diện Cốc');
+    expect(thirdParty.text()).toContain('đang hoàn thiện');
     expect(thirdParty.text()).toContain('trẻ em');
+    // K285: N41 chưa xong -> không khẳng định đã có sẵn nút tắt micro vật lý trên đế Cốc
+    expect(thirdParty.text()).not.toContain('bấm nút tắt micro vật lý trên đế Cốc');
 
     const fullText = wrapper.text();
     expect(fullText).not.toContain('priv_');
@@ -87,8 +93,12 @@ describe('K238 — PrivacyNoticePanel bổ sung sinh trắc học, camera Cốc,
     expect(text).toContain('Lyra Cup presence camera');
     expect(text).toContain('RAM');
     expect(text).toContain('never saves images to disk');
-    expect(text).toContain('Guest Mode');
-    expect(text).toContain('physical microphone-mute button');
+    expect(text).not.toContain('physical shutter');
+    expect(text).toContain('defaults to Guest Mode');
+    expect(text).toContain('neither read the owner');
+    expect(text).toContain('mute the microphone in the Cup UI');
+    expect(text).toContain('in progress');
+    expect(text).not.toContain('press the physical microphone-mute button on the Cup base');
     expect(text).toContain('minors');
 
     const fullText = wrapper.text();
@@ -110,7 +120,9 @@ describe('K238 — PrivacyNoticePanel bổ sung sinh trắc học, camera Cốc,
     expect(html).toContain('AES-256-GCM');
     expect(html).toContain('SHA-256');
     expect(html).toContain('VieNeu');
-    expect(html).toContain('Chế độ Khách');
+    expect(html).toContain('Chế độ Khách (mặc định trên Cốc)');
+    expect(html).toContain('tắt micro trên giao diện Cốc');
+    expect(html).toContain('đang hoàn thiện');
     expect(html).toContain('không phải tư vấn pháp lý');
 
     // Không chặn nút thao tác setup có sẵn
