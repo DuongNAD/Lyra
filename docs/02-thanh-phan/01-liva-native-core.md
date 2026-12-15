@@ -1,8 +1,8 @@
 ---
 title: "Crate liva-native-core"
-updated: 2026-12-14
+updated: 2026-12-15
 commit: 90cf64aa
-stale-ok: b9342dae
+stale-ok: a5dfbd57
 status: living
 covers:
   - liva-native-core/Cargo.toml
@@ -81,7 +81,7 @@ Dịch vụ nền (`spawn_background_services`): chiếu event→vector; quét r
 | Sổ báo cáo (N22a, `750d3e1d`; mở rộng M42) | `owns()` | `liva-native-core/src/commands/reports.rs#handle` | `reports:list` (`limit` mặc định 50, tối đa 200; `unread_only`; `level` tuỳ chọn `info`/`important`/`urgent`), `reports:mark_read` (`id` hoặc `all`), `reports:refresh_learning` (N28: đọc lại Sirius/Vega, chỉ công cụ đọc), `reports:export_daily_summary` (N22 điều kiện 4: xuất tóm tắt ngày chỉ-metadata vào `<vault>/Lyra_Reports/YYYY-MM-DD.md`, mặc định tắt sau `LIVA_REPORT_OBSIDIAN_DAILY`, hỗ trợ `dryRun: true`); chỉ cửa sổ dashboard (`liva-native-core/src/authorization/mod.rs#DASHBOARD_COMMANDS`) |
 | Bộ nhớ | `owns()` (`liva-native-core/src/commands/memory.rs#OWNED`) | `commands::memory` | `memory:set_fact`, `memory:search_hybrid`, `get_memory_data` |
 
-Không có miền `db:*`. Lệnh không khớp miền nào trả `Unknown command`. Trước khi gọi LLM, `chat:completion` thử `ActiveRecallManager::try_intercept_turn` (`liva-native-core/src/lib.rs#handle_chat_completion_scoped`); khi tính năng tắt, bước này trả `None` ngay.
+Không có miền `db:*`. Lệnh không khớp miền nào trả `Unknown command`. Trong `liva-native-core/src/lib.rs#handle_chat_completion_scoped`, lõi chặn trần lịch sử đứng trước tin `user` cuối bằng `liva-native-core/src/lib.rs#cap_chat_history_messages` (mặc định `20` tin không phải `system` qua `LIVA_MAX_HISTORY_MESSAGES`), phân giải `temperature`/`top_p`/`max_tokens` từ payload → `data/liva-config.json` (`ai.*`) → hằng mặc định qua `liva-native-core/src/lib.rs#resolve_chat_generation_params_at`, rồi thử `ActiveRecallManager::try_intercept_turn`; khi tính năng tắt, bước này trả `None` ngay.
 
 ## 5. LLM: engine dùng chung và actor
 
