@@ -55,7 +55,6 @@ vi.mock('../src/composables/useGateway', () => ({
 
 import AISettings from '../src/components/dashboard/AISettings.vue';
 import {
-  DEFAULT_LIVE2D_MODEL,
   DEFAULT_WIDGET_MODEL,
   isLive2DModelRef,
   normalizeModelConfig,
@@ -183,21 +182,23 @@ describe('K186 (Lỗi 1) — widgetAvatarConfig không đẩy models/live2d/pio/
       format: 'fbx',
     });
 
-    // Chế độ 2D với đường dẫn cũ chưa đóng gói `models/live2d/pio/index.json` -> chuẩn hoá sang `/assets/models/pio/index.json`
+    // K268: Chế độ 2D với đường dẫn `pio/` cũ đã bị gỡ -> rơi an toàn về 3D + VRM mặc định
     const legacy2D = {
       ui: { avatarMode: '2D' },
       avatar: { live2dModel: 'models/live2d/pio/index.json' },
     };
-    expect(resolveEngineFromConfig(legacy2D)).toBe('2D');
-    expect(normalizeModelConfig(legacy2D, '2D')).toEqual(DEFAULT_LIVE2D_MODEL);
+    expect(resolveEngineFromConfig(legacy2D)).toBe('3D');
+    expect(normalizeModelConfig(legacy2D, '2D')).toEqual(DEFAULT_WIDGET_MODEL);
 
-    // Đường dẫn 2D tuỳ chọn khác vẫn giữ nguyên
-    expect(
-      normalizeModelConfig(
-        { ui: { avatarMode: '2D', activeModel: { filename: 'models/live2d/custom.json', type: '2d' } } },
-        '2D',
-      ),
-    ).toEqual({ filename: 'models/live2d/custom.json', type: '2d' });
+    // Đường dẫn 2D do người dùng tự chọn vẫn giữ nguyên chế độ 2D và đường dẫn gốc
+    const custom2D = {
+      ui: { avatarMode: '2D', activeModel: { filename: 'models/live2d/custom.json', type: '2d' } },
+    };
+    expect(resolveEngineFromConfig(custom2D)).toBe('2D');
+    expect(normalizeModelConfig(custom2D, '2D')).toEqual({
+      filename: 'models/live2d/custom.json',
+      type: '2d',
+    });
 
     expect(isLive2DModelRef('models/live2d/pio/index.json')).toBe(true);
     expect(isLive2DModelRef('models/vrm/Liva.vrm')).toBe(false);

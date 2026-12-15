@@ -44,10 +44,12 @@ import {
 import { VrmSpringSolver, type BoneWorldTransform } from './vrmSpringSolver';
 import { simplex2D as mainSimplex2D } from '../utils/openSimplexNoise';
 import {
+  CROSSFADE_DURATION_S,
   createAvatarAliveLayer,
   createCrossfadeTracker,
   type ContactMaskPreset,
 } from '../utils/avatarMotionSoftener';
+import { resolveClipCrossfadeSeconds } from '../utils/avatarAnimationRegistry';
 import { createAvatarIdleLifeLayer, IDLE_LIFE_BONES } from '../utils/avatarIdleLifeLayer';
 import {
   blendVrmaExpressions,
@@ -712,15 +714,21 @@ export function evaluateClipOnRig(
     }
   }
 
-  // ── Thiết lập mô phỏng 30 Hz: nối idle_breathe (0.4 s) -> crossfade K210 -> clip -> crossfade ra ──
+  // ── Thiết lập mô phỏng 30 Hz: nối idle_breathe (0.4 s) -> crossfade K210/KA26 -> clip -> crossfade ra ──
+  // Dùng đúng thời lượng crossfade theo từng clip trong `avatar-animations.json` (giống `useAvatarAnimation.ts`).
+  const { fadeInS, fadeOutS } = resolveClipCrossfadeSeconds(
+    clip.key,
+    CROSSFADE_DURATION_S.gestureIn,
+    CROSSFADE_DURATION_S.gestureOut,
+  );
   const preIdleS = idleClip && idleClip.key !== clip.key ? 0.4 : 0;
   const playDurationS = Math.max(1.5, Math.min(clip.durationS, 8.0));
-  const postIdleS = idleClip && idleClip.key !== clip.key ? 0.6 : 0;
+  const postIdleS = idleClip && idleClip.key !== clip.key ? Math.max(0.6, fadeOutS + 0.1) : 0;
   // Bảo đảm tối thiểu 4,5 s để luôn bao trọn ít nhất 1 chu kỳ chớp mắt K212 (initialDelay 0,9 s + 2,2–5,5 s)
   const totalSimS = Math.max(4.5, preIdleS + playDurationS + postIdleS);
   const totalFrames = Math.ceil(totalSimS * fps);
 
-  const crossfade = createCrossfadeTracker('gestureIn');
+  const crossfade = createCrossfadeTracker(fadeInS);
   const contactPreset: ContactMaskPreset =
     INTENTIONAL_CONTACT_CLIPS[clip.key] === 'chin'
       ? 'chin'
@@ -772,6 +780,8 @@ export function evaluateClipOnRig(
 
   let inTransitionIn = false;
   let inTransitionOut = false;
+  let transitionInStartS = Number.POSITIVE_INFINITY;
+  let transitionOutStartS = Number.POSITIVE_INFINITY;
 
   const qClip = new THREE.Quaternion();
   const qIdle = new THREE.Quaternion();
@@ -804,14 +814,16 @@ export function evaluateClipOnRig(
       } else if (t < preIdleS + playDurationS) {
         if (!inTransitionIn) {
           inTransitionIn = true;
-          crossfade.start('gestureIn');
+          transitionInStartS = t;
+          crossfade.start(fadeInS);
         }
         blendClipWeight = crossfade.advance(dt);
         clipLocalT = t - preIdleS;
       } else {
         if (!inTransitionOut) {
           inTransitionOut = true;
-          crossfade.start('gestureOut');
+          transitionOutStartS = t;
+          crossfade.start(fadeOutS);
         }
         blendClipWeight = 1 - crossfade.advance(dt);
         clipLocalT = playDurationS;
@@ -1466,9 +1478,12 @@ export function evaluateClipOnRig(
     // ── Mục 5 (phần biên chuyển clip): kiểm bước nhảy vận tốc góc toàn xương ──
     const jtThresh = AVATAR_QA_THRESHOLDS.jitter;
     if (prevBoneQuats) {
+      // KA30: biên chuyển K210 chỉ tính từ đúng khung bắt đầu crossfade vào/ra trở đi,
+      // không tính ngược về trước biên khi clip đang chạy thuần (blendClipWeight = 0 hoặc 1).
       const nearTransition =
         preIdleS > 0 &&
-        (Math.abs(t - preIdleS) <= 0.12 || Math.abs(t - (preIdleS + playDurationS)) <= 0.12);
+        ((t >= transitionInStartS && t <= transitionInStartS + 0.12) ||
+          (t >= transitionOutStartS && t <= transitionOutStartS + 0.12));
       for (const bone of REQUIRED_CORE_HUMANOID_BONES) {
         const curQ = localQuats.get(bone);
         const prevQ = prevBoneQuats.get(bone);

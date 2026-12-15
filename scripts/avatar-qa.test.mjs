@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isExecutedAsMain, parseCliArgs } from './avatar-qa.mjs';
+import { discoverVrmSpecs, isExecutedAsMain, parseCliArgs } from './avatar-qa.mjs';
 
 const SCRIPT_PATH = fileURLToPath(new URL('./avatar-qa.mjs', import.meta.url));
 const SCRIPT_URL = pathToFileURL(SCRIPT_PATH).href;
@@ -57,6 +57,31 @@ describe('scripts/avatar-qa.mjs — parseCliArgs & isExecutedAsMain', () => {
       assert.equal(isExecutedAsMain(viaLink, SCRIPT_URL), true);
     } finally {
       fs.rmSync(linkDir, { force: true, recursive: true });
+      fs.rmSync(tmpDir, { force: true, recursive: true });
+    }
+  });
+
+  it('discoverVrmSpecs quét được cả tệp *.vrm phẳng lẫn cấu trúc thư mục con 1 cấp và bỏ qua _refs (KA30)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-qa-models-'));
+    try {
+      fs.writeFileSync(path.join(tmpDir, 'root_char.vrm'), 'x');
+      fs.mkdirSync(path.join(tmpDir, 'bellatrix'));
+      fs.writeFileSync(path.join(tmpDir, 'bellatrix', 'bellatrix.vrm'), 'x');
+      fs.mkdirSync(path.join(tmpDir, '_refs'));
+      fs.writeFileSync(path.join(tmpDir, '_refs', 'ignored.vrm'), 'x');
+
+      const prevEnv = process.env.LIVA_AVATAR_QA_MODELS;
+      delete process.env.LIVA_AVATAR_QA_MODELS;
+      try {
+        const specs = await discoverVrmSpecs({ models: [], modelsDir: tmpDir });
+        assert.deepEqual(
+          specs.map((s) => s.id),
+          ['bellatrix', 'root_char'],
+        );
+      } finally {
+        if (prevEnv !== undefined) process.env.LIVA_AVATAR_QA_MODELS = prevEnv;
+      }
+    } finally {
       fs.rmSync(tmpDir, { force: true, recursive: true });
     }
   });

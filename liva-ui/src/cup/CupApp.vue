@@ -80,6 +80,7 @@ import {
   CupAmoledGuardController,
   type CupAmoledGuardSnapshot,
 } from './cupAmoledGuard';
+import { hasHardwareAecCapability } from './cupMicAecPolicy';
 import { createCupMicCapture } from './cupMicCapture';
 import { CupScreenDimmerController, type CupScreenDimSnapshot } from './cupScreenDimmer';
 import { CupTalkButtonController, type CupMicMode } from './cupTalkButton';
@@ -681,6 +682,8 @@ function sendMicSamples(samples: number[], timestampMs: number = Date.now()): bo
   }
 }
 
+const isHardwareAecEnabled = computed(() => hasHardwareAecCapability(bridgeStatus.value));
+
 const micCapture = createCupMicCapture({
   onSamples: (samples, timestampMs) => {
     sendMicSamples(samples, timestampMs);
@@ -688,12 +691,16 @@ const micCapture = createCupMicCapture({
   onError: (err) => {
     logger.warn('[Cup]', `Lỗi thu micro cốc: ${err instanceof Error ? err.message : String(err)}`);
   },
+  hardwareAec: () => bridgeStatus.value,
 });
 
 watch(
-  [effectiveMicMode, () => uiState.value.connectionState, isSleeping],
-  ([mode, conn, sleeping]) => {
+  [effectiveMicMode, () => uiState.value.connectionState, isSleeping, isHardwareAecEnabled],
+  ([mode, conn, sleeping, nextHwAec], [, , , prevHwAec]) => {
     if (mode === 'talking' && conn === 'connected' && !sleeping) {
+      if (prevHwAec !== undefined && nextHwAec !== prevHwAec && micCapture.isCapturing?.()) {
+        micCapture.stop();
+      }
       void micCapture.start();
     } else {
       micCapture.stop();
@@ -1632,6 +1639,12 @@ onMounted(() => {
                   connection: bridgeStatus.value?.connection ?? 'connected',
                   paired: bridgeStatus.value?.paired ?? true,
                   mic_muted: muted,
+                  ...(bridgeStatus.value?.hardware_aec !== undefined
+                    ? { hardware_aec: bridgeStatus.value.hardware_aec }
+                    : {}),
+                  ...(bridgeStatus.value?.capabilities !== undefined
+                    ? { capabilities: bridgeStatus.value.capabilities }
+                    : {}),
                 });
               } else {
                 micMode.value = muted ? 'muted' : 'idle';

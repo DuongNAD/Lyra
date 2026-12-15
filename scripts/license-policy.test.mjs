@@ -97,3 +97,51 @@ test("CONTRIBUTING accepts forks and pull requests under the open license", asyn
   assert.doesNotMatch(policy, /not accepted/i);
   assert.doesNotMatch(policy, /Personal & Internal Use License/i);
 });
+
+const DEFAULT_MODEL_PROFILES = new Set(["core", "minimal", "full"]);
+const NON_COMMERCIAL_LICENSE_RE =
+  /(?:^|-)NC(?:$|-)|non-?commercial|Lessac-Blizzard/i;
+const NON_COMMERCIAL_TEXT_RE =
+  /phi thương mại|non-commercial|CC-BY-NC|KHÔNG PHÂN PHỐI CÔNG KHAI/i;
+
+test("models-manifest: 0 mục thuộc core/minimal/full mang giấy phép phi thương mại hoặc unknown (K265 / R8-18)", async () => {
+  const manifest = JSON.parse(await readRepoFile("data/models-manifest.json"));
+  assert.ok(Array.isArray(manifest.files) && manifest.files.length > 0);
+
+  const violations = [];
+  for (const entry of manifest.files) {
+    if (!DEFAULT_MODEL_PROFILES.has(entry.profile)) continue;
+
+    const lic = typeof entry.license === "string" ? entry.license.trim() : "";
+    if (!lic || lic.toLowerCase() === "unknown") {
+      violations.push(`${entry.dest} (profile=${entry.profile}): license="${lic || "<missing>"}"`);
+      continue;
+    }
+    if (NON_COMMERCIAL_LICENSE_RE.test(lic)) {
+      violations.push(`${entry.dest} (profile=${entry.profile}): non-commercial license="${lic}"`);
+      continue;
+    }
+    if (typeof entry.license_url !== "string" || !/^https?:\/\/\S+$/.test(entry.license_url)) {
+      violations.push(`${entry.dest} (profile=${entry.profile}): thiếu license_url hợp lệ`);
+      continue;
+    }
+    const metaText = `${entry.note ?? ""} ${entry.manual ?? ""}`;
+    if (NON_COMMERCIAL_TEXT_RE.test(metaText)) {
+      violations.push(`${entry.dest} (profile=${entry.profile}): ghi chú mang ràng buộc phi thương mại`);
+    }
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Các mục model thuộc profile core/minimal/full vi phạm chính sách giấy phép:\n${violations.join("\n")}`,
+  );
+
+  // Khoá rõ ràng: giọng en_US-lessac-medium phải nằm ở profile "optional" kèm ghi chú phi thương mại.
+  const lessac = manifest.files.find(
+    (f) => f.dest === "models/piper/en_US-lessac-medium.onnx",
+  );
+  assert.ok(lessac, "thiếu mục models/piper/en_US-lessac-medium.onnx trong manifest");
+  assert.equal(lessac.profile, "optional");
+  assert.match(lessac.note ?? "", /phi thương mại/i);
+});

@@ -340,8 +340,18 @@ pub fn build_pipeline_graph_with_tracker(
                 policy: crate::llm::ExecPolicy::Auto,
             };
 
-            let noi_dung = match crate::llm::tool_calling::execute_call(&ss, &call, tx.as_ref())
-                .await
+            let turn_id = state
+                .context
+                .get("turn_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let noi_dung = match crate::llm::tool_calling::execute_call_with_source(
+                &ss,
+                &call,
+                tx.as_ref(),
+                turn_id,
+            )
+            .await
             {
                 Ok(res) => {
                     let text = res
@@ -453,35 +463,57 @@ pub fn build_pipeline_graph_with_tracker(
         }
     });
 
-    graph.add_node("tool_exec", move |mut state: AgentState| async move {
-        let device_val = state
-            .context
-            .get("device")
-            .ok_or("device missing in context")?;
-        let action_val = state
-            .context
-            .get("action")
-            .ok_or("action missing in context")?;
-        let payload = json!({
-            "device": device_val,
-            "action": action_val
-        });
-        let result = crate::integrations::smart_home::execute(payload);
-        let res_msg = match result {
-            Ok(msg) => json!({
-                "role": "tool",
-                "content": crate::llm::prompt::chat_prompt::cap_tool_result(&msg)
-            }),
-            Err(err) => json!({
-                "role": "tool",
-                "content": crate::llm::prompt::chat_prompt::cap_tool_result(
-                    &format!("Tool execution failed: {}", err)
-                )
-            }),
-        };
-        state.messages.push(res_msg);
-        state.current_node = "chat_completion".to_string();
-        Ok(state)
+    let ss_tool_exec = Arc::clone(&state_shared);
+    graph.add_node("tool_exec", move |mut state: AgentState| {
+        let ss = Arc::clone(&ss_tool_exec);
+        async move {
+            let device_val = state
+                .context
+                .get("device")
+                .ok_or("device missing in context")?;
+            let action_val = state
+                .context
+                .get("action")
+                .ok_or("action missing in context")?;
+            let payload = json!({
+                "device": device_val,
+                "action": action_val
+            });
+            let turn_id = state
+                .context
+                .get("turn_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let audit_ctx = crate::llm::tool_calling::ToolAuditContext {
+                server: crate::llm::tool_calling::NATIVE_SERVER.to_string(),
+                name: "control_smarthome".to_string(),
+                principal: "agent_smart_home".to_string(),
+                source_event_id: turn_id,
+            };
+            let payload_exec = payload.clone();
+            let result = crate::llm::tool_calling::execute_audited_text(
+                &ss.db,
+                audit_ctx,
+                &payload,
+                async move { crate::integrations::smart_home::execute(payload_exec) },
+            )
+            .await;
+            let res_msg = match result {
+                Ok(msg) => json!({
+                    "role": "tool",
+                    "content": crate::llm::prompt::chat_prompt::cap_tool_result(&msg)
+                }),
+                Err(err) => json!({
+                    "role": "tool",
+                    "content": crate::llm::prompt::chat_prompt::cap_tool_result(
+                        &format!("Tool execution failed: {}", err)
+                    )
+                }),
+            };
+            state.messages.push(res_msg);
+            state.current_node = "chat_completion".to_string();
+            Ok(state)
+        }
     });
 
     let ss3 = Arc::clone(&state_shared);

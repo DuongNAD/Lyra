@@ -212,13 +212,14 @@ pub fn request_cancel() -> u64 {
     generation
 }
 
-/// Danh sách profile hợp lệ lấy trực tiếp từ manifest (bỏ `"none"` — nhóm thay thế
-/// không tải bởi setup). Luôn ưu tiên `"minimal"` trước rồi `"full"`.
+/// Danh sách profile hợp lệ lấy trực tiếp từ manifest (bỏ `"none"` và `"optional"` —
+/// nhóm thay thế hoặc phi thương mại/chưa rõ giấy phép không tải mặc định bởi setup).
+/// Luôn ưu tiên `"minimal"` trước rồi `"full"`.
 pub fn manifest_profiles(m: &setup::Manifest) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     for f in &m.files {
         let p = f.profile.trim();
-        if !p.is_empty() && p != "none" {
+        if !p.is_empty() && p != "none" && p != "optional" {
             seen.insert(p.to_string());
         }
     }
@@ -954,7 +955,7 @@ mod tests {
 
         let profiles = manifest_profiles(&m);
         assert_eq!(profiles, vec!["minimal".to_string(), "full".to_string()]);
-        assert!(!profiles.iter().any(|p| p == "none"));
+        assert!(!profiles.iter().any(|p| p == "none" || p == "optional"));
 
         let summaries = build_profile_summaries(&m, &llm_dir, &res_root);
         assert_eq!(summaries.len(), 2);
@@ -981,7 +982,7 @@ mod tests {
         assert_eq!(full.missing_bytes, expected_full_bytes);
         assert!(full.total_bytes > minimal.total_bytes);
         assert!(full.downloadable_files > minimal.downloadable_files);
-        assert!(full.manual_files > 0);
+        assert_eq!(full.manual_files, 0);
         assert!(minimal.blocking);
     }
 
@@ -1086,11 +1087,13 @@ mod tests {
             .copied()
             .filter(|f| f.url.is_some())
             .collect();
-        assert_eq!(real_full.len(), 38);
-        assert_eq!(real_dl.len(), 34);
+        assert_eq!(real_full.len(), 32);
+        assert_eq!(real_dl.len(), 32);
         assert!(
-            real_full.iter().all(|f| f.profile != "none"),
-            "profile full không được kéo các mục profile none"
+            real_full
+                .iter()
+                .all(|f| f.profile == "minimal" || f.profile == "full"),
+            "profile full không được kéo các mục profile none hoặc optional"
         );
 
         let body1 = b"k36-full-profile-file-1-payload".to_vec();

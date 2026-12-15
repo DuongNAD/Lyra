@@ -126,12 +126,19 @@ pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathB
     }
 }
 
-/// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` là mọi tệp
-/// trừ các mục đánh dấu `profile == "none"` (model tuỳ chọn chỉ tải khi người dùng chọn rõ).
+/// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
+/// các mục thuộc `minimal` và `full` (loại `"none"` và `"optional"` — model thay thế
+/// hoặc phi thương mại/chưa rõ giấy phép chỉ tải khi người dùng chọn rõ).
 pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
     m.files
         .iter()
-        .filter(|f| (profile == "full" && f.profile != "none") || f.profile == "minimal")
+        .filter(|f| {
+            if profile == "full" {
+                f.profile == "minimal" || f.profile == "full"
+            } else {
+                f.profile == "minimal"
+            }
+        })
         .collect()
 }
 
@@ -836,13 +843,25 @@ mod tests {
             none_count >= 3,
             "manifest phải có ít nhất 3 mục profile none (Qwen3-VL + SEA-LION)"
         );
+        let optional_count = m.files.iter().filter(|f| f.profile == "optional").count();
+        assert!(
+            optional_count >= 1,
+            "manifest phải có mục profile optional (vd. en_US-lessac-medium phi thương mại)"
+        );
 
         let full = for_profile(&m, "full");
         assert!(
-            full.iter().all(|f| f.profile != "none"),
-            "profile full tuyệt đối không được kéo các mục profile none"
+            full.iter()
+                .all(|f| f.profile == "minimal" || f.profile == "full"),
+            "profile full tuyệt đối không được kéo các mục profile none hoặc optional"
         );
-        assert_eq!(full.len() + none_count, m.files.len());
+        assert!(
+            !full
+                .iter()
+                .any(|f| f.dest == "models/piper/en_US-lessac-medium.onnx"),
+            "en_US-lessac-medium (phi thương mại) không được nằm trong profile full"
+        );
+        assert_eq!(full.len() + none_count + optional_count, m.files.len());
 
         let minimal = for_profile(&m, "minimal");
         assert!(
