@@ -1477,3 +1477,272 @@ mod k275_text_partial_reply_tests {
         );
     }
 }
+
+/// K276 (`N2-T4A-PRUNE-TOOLS`, an ninh): kiểm đầu-cuối đường thực thi
+/// `handle_chat_completion_scoped` / `handle_chat_completion_for_principal` /
+/// `handle_command_as` khi `LIVA_TOOL_CALLING` bật và tắt cho cả 3 loại `Principal`.
+#[allow(clippy::await_holding_lock)]
+mod k276_tool_pruning_runtime_tests {
+    use super::*;
+    use crate::agent::graph::turn_record::{
+        CHAT_ENTRY_PATH, OPENAI_ENTRY_PATH, TELEGRAM_ENTRY_PATH,
+    };
+    use crate::authorization::{CommandPrincipal, ContactTrustLevel, Principal};
+    use std::sync::Mutex;
+
+    static TOOL_CALLING_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<String>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, val: Option<&str>) -> Self {
+            let prev = std::env::var(key).ok();
+            unsafe {
+                match val {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.prev {
+                    Some(v) => std::env::set_var(self.key, v),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    fn state_toi_thieu_k276() -> Arc<AppState> {
+        let capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            64,
+            64,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        Arc::new(AppState {
+            db: crate::db::DatabasePool::new_in_memory().expect("db in-memory"),
+            crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
+            stt: tokio::sync::Mutex::new(crate::stt::SttManager::new("non_existent_dir")),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            embedder: AppState::empty_embedder(),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        })
+    }
+
+    const OWNER_ONLY_NATIVE_TOOLS: &[&str] = &[
+        "write_markdown",
+        "read_markdown",
+        "search_vault",
+        "control_smarthome",
+        "control_volume",
+        "control_media",
+        "cua_inspect_ui",
+        "cua_execute_som",
+        "cua_run_profile",
+        "cua_emergency_halt",
+    ];
+
+    async fn observed_prompt_text(state: &Arc<AppState>) -> String {
+        let router = state.llm.require_router().expect("router");
+        let guard = router.lock().await;
+        guard
+            .last_observed_messages
+            .as_ref()
+            .expect("engine phải nhận lát prompt")
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn k276_tool_calling_bat_loc_luoc_do_theo_ba_loai_principal_va_entry_path() {
+        let _env_lock = TOOL_CALLING_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _flag = EnvVarGuard::set("LIVA_TOOL_CALLING", Some("1"));
+        let scope =
+            crate::agent::graph::ConversationMemoryScope::new("local", "k276").expect("scope");
+        let payload = serde_json::json!({
+            "messages": [{ "role": "user", "content": "Hôm nay thời tiết thế nào?" }]
+        });
+
+        // 1. Owner (`chat` / Principal::Owner): nhận đủ lược đồ công cụ native.
+        {
+            let state = state_toi_thieu_k276();
+            let _ = handle_chat_completion_for_principal(
+                Arc::clone(&state),
+                payload.clone(),
+                None,
+                None,
+                scope.clone(),
+                CHAT_ENTRY_PATH,
+                Principal::Owner,
+            )
+            .await;
+            let text = observed_prompt_text(&state).await;
+            assert!(text.contains("Available Tools (Compact Schema):"));
+            assert!(text.contains("write_markdown"));
+            assert!(text.contains("cua_execute_som"));
+            assert!(text.contains("get_weather"));
+        }
+
+        // 2. KnownContact (chat riêng Telegram): không được thấy bất kỳ tool nào chỉ dành cho chủ.
+        {
+            let state = state_toi_thieu_k276();
+            let contact = Principal::KnownContact {
+                contact_id: "telegram:42".into(),
+                display_name: "Minh".into(),
+                channel: "telegram".into(),
+                identifier: "42".into(),
+                trust_level: ContactTrustLevel::Acquaintance,
+            };
+            let _ = handle_chat_completion_for_principal(
+                Arc::clone(&state),
+                payload.clone(),
+                None,
+                None,
+                scope.clone(),
+                TELEGRAM_ENTRY_PATH,
+                contact,
+            )
+            .await;
+            let text = observed_prompt_text(&state).await;
+            assert!(text.contains("Available Tools (Compact Schema):"));
+            assert!(text.contains("get_weather"));
+            for forbidden in OWNER_ONLY_NATIVE_TOOLS {
+                assert!(
+                    !text.contains(forbidden),
+                    "KnownContact không được thấy công cụ chỉ dành cho chủ `{forbidden}`"
+                );
+            }
+        }
+
+        // 3. UntrustedExternal (`openai` và `telegram` qua handle_chat_completion_scoped):
+        // fail-closed, cắt sạch mọi công cụ chỉ dành cho chủ, chỉ giữ công cụ công khai an toàn.
+        for entry_path in [OPENAI_ENTRY_PATH, TELEGRAM_ENTRY_PATH] {
+            let state = state_toi_thieu_k276();
+            let _ = handle_chat_completion_scoped(
+                Arc::clone(&state),
+                payload.clone(),
+                None,
+                None,
+                scope.clone(),
+                entry_path,
+            )
+            .await;
+            let text = observed_prompt_text(&state).await;
+            assert!(
+                text.contains("Available Tools (Compact Schema):"),
+                "{entry_path}: vẫn giữ get_weather hợp lệ"
+            );
+            assert!(text.contains("get_weather"));
+            for forbidden in OWNER_ONLY_NATIVE_TOOLS {
+                assert!(
+                    !text.contains(forbidden),
+                    "{entry_path}: UntrustedExternal không được thấy `{forbidden}`"
+                );
+            }
+        }
+
+        // 4. `handle_command_as(CommandPrincipal::Telegram, ..., "chat:completion")`:
+        // không được leo thang sang `Principal::Owner`.
+        {
+            let state = state_toi_thieu_k276();
+            let _ = handle_command_as(
+                CommandPrincipal::Telegram,
+                Arc::clone(&state),
+                "chat:completion",
+                payload,
+                None,
+                None,
+            )
+            .await;
+            let text = observed_prompt_text(&state).await;
+            assert!(text.contains("get_weather"));
+            for forbidden in OWNER_ONLY_NATIVE_TOOLS {
+                assert!(
+                    !text.contains(forbidden),
+                    "CommandPrincipal::Telegram không được thấy `{forbidden}`"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn k276_tool_calling_tat_giu_nguyen_100_phan_tram_khong_chen_luoc_do() {
+        let _env_lock = TOOL_CALLING_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let scope =
+            crate::agent::graph::ConversationMemoryScope::new("local", "k276off").expect("scope");
+        let payload = serde_json::json!({
+            "messages": [{ "role": "user", "content": "Xin chào Lyra" }]
+        });
+
+        for env_val in [None, Some("0")] {
+            let _flag = EnvVarGuard::set("LIVA_TOOL_CALLING", env_val);
+            let principals = [
+                (CHAT_ENTRY_PATH, Principal::Owner),
+                (
+                    TELEGRAM_ENTRY_PATH,
+                    Principal::KnownContact {
+                        contact_id: "tg:1".into(),
+                        display_name: "An".into(),
+                        channel: "telegram".into(),
+                        identifier: "1".into(),
+                        trust_level: ContactTrustLevel::Family,
+                    },
+                ),
+                (
+                    OPENAI_ENTRY_PATH,
+                    Principal::UntrustedExternal {
+                        channel_id: "openai".into(),
+                        sender_address: "client".into(),
+                        is_public_channel: false,
+                    },
+                ),
+            ];
+            for (entry_path, principal) in principals {
+                let state = state_toi_thieu_k276();
+                let _ = handle_chat_completion_for_principal(
+                    Arc::clone(&state),
+                    payload.clone(),
+                    None,
+                    None,
+                    scope.clone(),
+                    entry_path,
+                    principal,
+                )
+                .await;
+                let text = observed_prompt_text(&state).await;
+                assert!(
+                    !text.contains("Available Tools (Compact Schema):"),
+                    "LIVA_TOOL_CALLING={env_val:?}, {entry_path}: không được chèn lược đồ tool khi cờ tắt"
+                );
+                assert!(!text.contains("write_markdown"));
+                assert!(!text.contains("get_weather"));
+            }
+        }
+    }
+}
