@@ -140,8 +140,8 @@ cargo run -p liva-native-core --bin liva-native-core 2> core.log
 
 ## 7. Hạn chế đã biết
 
-- **[THIẾU]** `npm run test:e2e` gọi `scripts/e2e-test-suite.mjs`, script này vẫn quay số tới gateway WebSocket đã bị xoá ở `f041c08` (`scripts/e2e-test-suite.mjs:94`). Kiểm thử đầu-cuối còn sống là `npm run e2e:gateway`, chạy `scripts/e2e-gateway-ci.mjs` qua stdin.
-- **[THIẾU]** Phần lớn tệp trong `liva-native-core/src/bin/` không được build: gói đặt `autobins = false` và chỉ khai báo chín `[[bin]]` (`liva-native-core/Cargo.toml:8`, `liva-native-core/Cargo.toml:149-183`). `npm run wake:benchmark` (`package.json:51`) chạy được vì `wakeword_benchmark` nằm trong số đó.
+- **[THIẾU]** `npm run test:e2e` gọi `scripts/e2e-test-suite.mjs`, script này vẫn quay số tới gateway WebSocket đã bị xoá ở `f041c08` (`scripts/e2e-test-suite.mjs#buildDeprecatedSuiteMessage`). Kiểm thử đầu-cuối còn sống là `npm run e2e:gateway`, chạy `scripts/e2e-gateway-ci.mjs` qua stdin.
+- **[THIẾU]** Phần lớn tệp trong `liva-native-core/src/bin/` không được build: gói đặt `autobins = false` và chỉ khai báo mười `[[bin]]` (`liva-native-core/Cargo.toml:8`, `liva-native-core/Cargo.toml:150-188`). `npm run wake:benchmark` (`package.json:51`) chạy được vì `wakeword_benchmark` nằm trong số đó.
 - **[MỘT PHẦN]** `npm run dev` và `scripts/start_all.ps1` chỉ chạy được trên Windows (PowerShell, `npm.cmd`, `Get-NetTCPConnection`). Trên hệ điều hành khác phải chạy liva-ui và `tauri dev` bằng tay như mục 3.2.
 
 ## Liên quan
