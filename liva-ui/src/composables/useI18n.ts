@@ -547,6 +547,8 @@ const enUS = {
   set_wipe_phrase_placeholder: 'Type {phrase}',
   set_wipe_backup_path_label: 'Pre-reset backup file:',
   set_wipe_backup_sha256_label: 'Backup SHA-256:',
+  set_wipe_backup_manual_delete_notice:
+    'Important: this backup file still contains all of your old data from before the reset. To erase your data completely from this device, you must delete that backup file yourself (along with its .sha256 file).',
   set_wipe_warning_prefix: 'Note:',
   set_wipe_success: 'Memory wiped successfully!',
   set_wipe_error: 'Error: {error}',
@@ -1525,6 +1527,8 @@ const viVN = {
   set_wipe_phrase_placeholder: 'Nhập {phrase}',
   set_wipe_backup_path_label: 'Tệp sao lưu trước khi xóa:',
   set_wipe_backup_sha256_label: 'Mã kiểm tra SHA-256:',
+  set_wipe_backup_manual_delete_notice:
+    'Lưu ý quan trọng: bản sao lưu trên vẫn chứa toàn bộ dữ liệu cũ trước khi xóa. Để xóa hẳn dữ liệu khỏi máy, bạn cần tự xóa tệp sao lưu đó (cùng tệp .sha256 đi kèm).',
   set_wipe_warning_prefix: 'Lưu ý:',
   set_wipe_success: 'Trí nhớ đã được xóa trắng thành công!',
   set_wipe_error: 'Lỗi: {error}',

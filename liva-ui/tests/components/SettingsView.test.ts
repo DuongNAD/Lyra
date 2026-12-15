@@ -258,6 +258,9 @@ describe("SettingsView.vue — proactive digests, config sync, error rollback & 
     expect(document.body.querySelector('[data-testid="wipe-backup-sha256"]')?.textContent).toBe(
       "a".repeat(64),
     );
+    expect(
+      document.body.querySelector('[data-testid="wipe-backup-manual-delete-notice"]')?.textContent?.trim(),
+    ).toBe("set_wipe_backup_manual_delete_notice");
     // Modal stays open so the user can record the backup path & SHA-256 until clicking Close
     await vi.advanceTimersByTimeAsync(2500);
     await nextTick();
@@ -318,5 +321,28 @@ describe("SettingsView.vue — proactive digests, config sync, error rollback & 
     expect(toastErrorMock).not.toHaveBeenCalled();
 
     wrapper.unmount();
+  });
+
+  it("K283: câu chữ VI và EN sau khi xóa nói rõ đường dẫn sao lưu, dữ liệu cũ vẫn còn và cần tự xóa tệp", async () => {
+    const actualI18n = await vi.importActual<typeof import("../../src/composables/useI18n")>(
+      "../../src/composables/useI18n",
+    );
+    const { setPreviewLanguage, t } = actualI18n.useI18n();
+
+    setPreviewLanguage("vi-VN");
+    expect(t("set_wipe_backup_path_label")).toContain("sao lưu");
+    const viNotice = t("set_wipe_backup_manual_delete_notice");
+    expect(viNotice).toContain("vẫn chứa toàn bộ dữ liệu cũ");
+    expect(viNotice).toContain("tự xóa tệp sao lưu");
+    expect(viNotice).toContain("xóa hẳn");
+
+    setPreviewLanguage("en-US");
+    expect(t("set_wipe_backup_path_label").toLowerCase()).toContain("backup file");
+    const enNotice = t("set_wipe_backup_manual_delete_notice").toLowerCase();
+    expect(enNotice).toContain("still contains all of your old data");
+    expect(enNotice).toContain("delete that backup file yourself");
+    expect(enNotice).toContain("erase");
+
+    setPreviewLanguage("vi-VN");
   });
 });

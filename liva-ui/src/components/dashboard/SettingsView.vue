@@ -1000,6 +1000,12 @@ const cancelReset = () => {
                 <span class="backup-receipt-label">{{ t('set_wipe_backup_sha256_label') }}</span>
                 <code class="backup-receipt-code" data-testid="wipe-backup-sha256">{{ resetResult.backupSha256 }}</code>
               </div>
+              <p
+                class="backup-receipt-manual-delete"
+                data-testid="wipe-backup-manual-delete-notice"
+              >
+                {{ t('set_wipe_backup_manual_delete_notice') }}
+              </p>
               <div v-if="resetResult.warning" class="backup-receipt-warn">
                 {{ t('set_wipe_warning_prefix') }} {{ resetResult.warning }}
               </div>
@@ -1500,6 +1506,16 @@ const cancelReset = () => {
     background: rgba(0, 0, 0, 0.25);
     word-break: break-all;
     font-size: 11px;
+}
+.backup-receipt-manual-delete {
+    margin: 6px 0 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #fbbf24;
+    font-size: 12px;
+    line-height: 1.5;
 }
 .backup-receipt-warn {
     color: #f59e0b;
