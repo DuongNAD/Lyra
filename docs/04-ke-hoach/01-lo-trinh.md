@@ -1,7 +1,7 @@
 ---
 title: "Lộ trình và việc còn mở"
 updated: 2026-12-15
-commit: 84dac6a0
+commit: f42795f8
 status: living
 covers:
   - .github/workflows/test.yml
