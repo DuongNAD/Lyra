@@ -960,6 +960,14 @@ pub struct LlamaRouterManager {
     /// N27h: dãy token persona gần nhất được làm nóng qua [`Self::warm_up_prefix`],
     /// dùng để phát hiện persona đổi trong [`Self::with_kv_snapshot`].
     warmed_persona_tokens: Option<Vec<LlamaToken>>,
+    /// K264 (chỉ biên dịch khi test): ghi nhận `(temperature, top_p, request_max_tokens)`
+    /// thật sự đi vào `generate_budgeted_completion_from_slices_dual_channel`.
+    #[cfg(test)]
+    pub(crate) last_observed_generation: Option<(f32, f32, Option<usize>)>,
+    /// K264 (chỉ biên dịch khi test): ghi nhận danh sách tin nhắn trong lát prompt
+    /// thật sự đi vào `generate_budgeted_completion_from_slices_dual_channel`.
+    #[cfg(test)]
+    pub(crate) last_observed_messages: Option<Vec<super::prompt::ChatMessage>>,
 }
 
 unsafe impl Send for LlamaRouterManager {}
@@ -1339,6 +1347,10 @@ impl LlamaRouterManager {
             ahead_mark: None,
             pending_dropped_slice_ids: Vec::new(),
             warmed_persona_tokens: None,
+            #[cfg(test)]
+            last_observed_generation: None,
+            #[cfg(test)]
+            last_observed_messages: None,
         })
     }
 
@@ -2019,6 +2031,12 @@ impl LlamaRouterManager {
         F: FnMut(&str, bool) -> bool,
     {
         use super::prompt::dynamic_prompt::{ContextTokenBudget, DynamicPromptAssembler};
+
+        #[cfg(test)]
+        {
+            self.last_observed_generation = Some((temperature, top_p, self.request_max_tokens));
+            self.last_observed_messages = Some(slices.iter().map(|s| s.message.clone()).collect());
+        }
 
         if self.vocab_only {
             return Err("Cannot generate completions on a vocab-only model".to_string());
