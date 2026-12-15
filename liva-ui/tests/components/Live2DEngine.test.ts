@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 
-const { startRandomMotionMock } = vi.hoisted(() => ({
+const { startRandomMotionMock, live2dFromMock } = vi.hoisted(() => ({
   startRandomMotionMock: vi.fn(),
+  live2dFromMock: vi.fn(),
 }));
 
 vi.mock("pixi.js", () => {
@@ -18,18 +19,19 @@ vi.mock("pixi.js", () => {
 });
 
 vi.mock("pixi-live2d-display/cubism2", () => {
-  const Live2DModel = {
-    from: vi.fn().mockResolvedValue({
-      scale: { set: vi.fn() },
-      x: 0,
-      y: 0,
-      on: vi.fn(),
-      internalModel: {
-        motionManager: {
-          startRandomMotion: startRandomMotionMock,
-        },
+  live2dFromMock.mockResolvedValue({
+    scale: { set: vi.fn() },
+    x: 0,
+    y: 0,
+    on: vi.fn(),
+    internalModel: {
+      motionManager: {
+        startRandomMotion: startRandomMotionMock,
       },
-    }),
+    },
+  });
+  const Live2DModel = {
+    from: live2dFromMock,
   };
   return {
     Live2DModel,
@@ -65,7 +67,7 @@ describe("Live2DEngine.vue", () => {
 
     const wrapper = mount(Live2DEngine, {
       props: {
-        modelConfig: { filename: "pio.json" },
+        modelConfig: { filename: "models/live2d/custom-user/model.json" },
       },
     });
 
@@ -73,6 +75,7 @@ describe("Live2DEngine.vue", () => {
 
     await vi.advanceTimersByTimeAsync(150);
     await flushPromises();
+    expect(live2dFromMock).toHaveBeenCalledWith("models/live2d/custom-user/model.json");
 
     // Call public methods exposed
     wrapper.vm.triggerMotion();
@@ -103,7 +106,7 @@ describe("Live2DEngine.vue", () => {
 
     const wrapper = mount(Live2DEngine, {
       props: {
-        modelConfig: { filename: "pio.json" },
+        modelConfig: { filename: "models/live2d/custom-user/model.json" },
       },
     });
 
@@ -126,5 +129,23 @@ describe("Live2DEngine.vue", () => {
 
     wrapper.vm.stopAudioLipSync();
     wrapper.unmount();
+  });
+
+  it("K268: không nạp cứng đường dẫn pio/ khi thiếu modelConfig hoặc trỏ đường dẫn pio đã gỡ", async () => {
+    const emptyWrapper = mount(Live2DEngine);
+    await vi.advanceTimersByTimeAsync(150);
+    await flushPromises();
+    expect(live2dFromMock).not.toHaveBeenCalled();
+    emptyWrapper.unmount();
+
+    const legacyWrapper = mount(Live2DEngine, {
+      props: {
+        modelConfig: { filename: "/assets/models/pio/index.json" },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushPromises();
+    expect(live2dFromMock).not.toHaveBeenCalled();
+    legacyWrapper.unmount();
   });
 });
