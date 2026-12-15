@@ -795,7 +795,10 @@ pub(crate) async fn handle_chat_completion_scoped_with_config_path(
     entry_path: &'static str,
     config_path: &std::path::Path,
 ) -> Result<serde_json::Value, String> {
-    use agent::graph::turn_record::{ChatTurnGuard, chat_close, classify_error};
+    use agent::graph::partial_reply_for_ledger;
+    use agent::graph::turn_record::{
+        ChatTurnGuard, chat_close, chat_close_with_partial, classify_error,
+    };
     use db::turn_ledger::TurnOutcome;
 
     let raw_messages_val = payload["messages"]
@@ -954,34 +957,48 @@ pub(crate) async fn handle_chat_completion_scoped_with_config_path(
             &slices_for_inference,
             &selection_for_inference,
         );
+        let mut partial_buf = String::new();
+        let mut partial_chars: usize = 0;
         let result = if stream {
-            let tx_inner =
-                tx.ok_or_else(|| "IPC output channel missing for streaming".to_string())?;
-            let req_id_inner =
-                req_id.ok_or_else(|| "Request ID missing for streaming".to_string())?;
-            let mut stream_state = llm::engine::CompletionStream::new(&tx_inner);
-            // N14: Đặt trần token sinh từ request ngay trước khi gọi generate.
-            llm_manager.request_max_tokens = request_cap;
-            let completion = llm_manager.generate_budgeted_completion_from_slices_dual_channel(
-                &slices_for_inference,
-                &selection_for_inference,
-                temperature,
-                top_p,
-                |piece, is_thought| {
-                    let chunk_response = IpcTokenChunkRef {
-                        id: &req_id_inner,
-                        status: "ok",
-                        data: IpcTokenChunkData {
-                            token: piece,
-                            text_chunk: piece,
-                            done: false,
-                            is_thought,
-                        },
-                    };
-                    stream_state.forward(piece, &chunk_response)
-                },
-            );
-            stream_state.finish(completion)
+            match (tx, req_id) {
+                (Some(tx_inner), Some(req_id_inner)) => {
+                    let mut stream_state = llm::engine::CompletionStream::new(&tx_inner);
+                    // N14: Đặt trần token sinh từ request ngay trước khi gọi generate.
+                    llm_manager.request_max_tokens = request_cap;
+                    let completion = llm_manager
+                        .generate_budgeted_completion_from_slices_dual_channel(
+                            &slices_for_inference,
+                            &selection_for_inference,
+                            temperature,
+                            top_p,
+                            |piece, is_thought| {
+                                let chunk_response = IpcTokenChunkRef {
+                                    id: &req_id_inner,
+                                    status: "ok",
+                                    data: IpcTokenChunkData {
+                                        token: piece,
+                                        text_chunk: piece,
+                                        done: false,
+                                        is_thought,
+                                    },
+                                };
+                                let keep_going = stream_state.forward(piece, &chunk_response);
+                                if keep_going {
+                                    push_partial_reply_piece(
+                                        &mut partial_buf,
+                                        &mut partial_chars,
+                                        piece,
+                                        is_thought,
+                                    );
+                                }
+                                keep_going
+                            },
+                        );
+                    stream_state.finish(completion)
+                }
+                (None, _) => Err("IPC output channel missing for streaming".to_string()),
+                (Some(_), None) => Err("Request ID missing for streaming".to_string()),
+            }
         } else {
             llm_manager.request_max_tokens = request_cap;
             llm_manager.generate_budgeted_completion_from_slices_dual_channel(
@@ -989,16 +1006,29 @@ pub(crate) async fn handle_chat_completion_scoped_with_config_path(
                 &selection_for_inference,
                 temperature,
                 top_p,
-                |_, _| !llm::engine::is_cancel_requested(),
+                |piece, is_thought| {
+                    if llm::engine::is_cancel_requested() {
+                        false
+                    } else {
+                        push_partial_reply_piece(
+                            &mut partial_buf,
+                            &mut partial_chars,
+                            piece,
+                            is_thought,
+                        );
+                        true
+                    }
+                },
             )
         };
         // N14: dù lượt sinh có dừng sớm bằng lỗi, không để trần của request này rò sang người gọi sau.
         llm_manager.request_max_tokens = None;
-        result
+        (result, partial_buf)
     })
     .await;
 
-    if let (Ok(Ok(_)), Some(tx_chan), Some(req_id_str)) = (&completion_res, &done_tx, &done_req_id)
+    if let (Ok((Ok(_), _)), Some(tx_chan), Some(req_id_str)) =
+        (&completion_res, &done_tx, &done_req_id)
     {
         let done_chunk = IpcTokenChunkRef {
             id: req_id_str,
@@ -1020,7 +1050,7 @@ pub(crate) async fn handle_chat_completion_scoped_with_config_path(
         .unwrap_or_default()
         .as_secs() as i64;
     let completion_output = match completion_res {
-        Ok(Ok(out)) => {
+        Ok((Ok(out), partial_buf)) => {
             // Không stream: huỷ theo vé làm callback dừng sớm và engine vẫn trả
             // `Ok`, nên phải kiểm vé/`CallbackStopped` để sổ ghi `aborted`.
             let aborted = llm::engine::is_ticket_cancelled(turn_ticket)
@@ -1033,9 +1063,26 @@ pub(crate) async fn handle_chat_completion_scoped_with_config_path(
                 TurnOutcome::Completed
             };
             // Đường chữ không mang chuỗi lỗi khi huỷ theo vé, nên nhãn mặc định
-            // là `user_cancelled`; lượt `Completed`/`MaxTokens` giữ `err_kind` rỗng.
+            // là `user_cancelled`; lượt `Completed`/`MaxTokens` giữ `err_kind` và
+            // `partial_reply` rỗng.
             let abort_kind = aborted.then(|| text_abort_err_kind(None));
-            turn_guard.finish(chat_close(outcome, abort_kind, &model_id, Some(&out)));
+            let partial_enc = if aborted {
+                let partial_src = if !partial_buf.trim().is_empty() {
+                    partial_buf.as_str()
+                } else {
+                    out.text.as_str()
+                };
+                partial_reply_for_ledger(&state.crypto, partial_src)
+            } else {
+                None
+            };
+            turn_guard.finish(chat_close_with_partial(
+                outcome,
+                abort_kind,
+                &model_id,
+                Some(&out),
+                partial_enc,
+            ));
             spawn_chat_telemetry(
                 &state.db,
                 db::TurnTelemetryRecord {
@@ -1053,12 +1100,23 @@ pub(crate) async fn handle_chat_completion_scoped_with_config_path(
             );
             out
         }
-        Ok(Err(err)) => {
-            // Lượt bị huỷ theo vé là "aborted", không lẫn với lỗi thật.
-            let abort_kind = llm::engine::is_ticket_cancelled(turn_ticket)
+        Ok((Err(err), partial_buf)) => {
+            // Lượt bị huỷ theo vé hoặc đóng kênh stream riêng (Telegram/OpenAI hết
+            // ngân sách thời gian, client ngắt SSE) là "aborted", không lẫn với lỗi thật.
+            let stream_cancelled = err.starts_with(llm::engine::ERR_LLM_STREAM_CANCELLED_PREFIX);
+            let abort_kind = (llm::engine::is_ticket_cancelled(turn_ticket) || stream_cancelled)
                 .then(|| text_abort_err_kind(Some(&err)));
             let close = match abort_kind {
-                Some(kind) => chat_close(TurnOutcome::Aborted, Some(kind), &model_id, None),
+                Some(kind) => {
+                    let partial_enc = partial_reply_for_ledger(&state.crypto, &partial_buf);
+                    chat_close_with_partial(
+                        TurnOutcome::Aborted,
+                        Some(kind),
+                        &model_id,
+                        None,
+                        partial_enc,
+                    )
+                }
                 None => chat_close(
                     TurnOutcome::Error,
                     Some(classify_error(&err)),
@@ -1250,6 +1308,29 @@ pub async fn handle_command(
     }
 
     Err(format!("Unknown command: {}", command))
+}
+
+/// N13 (đuôi): gom mẩu văn bản hiển thị (`!is_thought`) cho cột `turn_ledger.partial_reply`
+/// của đường chữ, chặn sớm ở trần [`agent::graph::heard_reply::MAX_PARTIAL_REPLY_CHARS`] ký tự
+/// để bộ đệm trong luồng sinh không phình vô hạn. Phần suy nghĩ ẩn (`is_thought = true`) luôn bỏ qua.
+fn push_partial_reply_piece(
+    buf: &mut String,
+    char_count: &mut usize,
+    piece: &str,
+    is_thought: bool,
+) {
+    if is_thought || piece.is_empty() {
+        return;
+    }
+    let limit = agent::graph::MAX_PARTIAL_REPLY_CHARS;
+    if *char_count >= limit {
+        return;
+    }
+    let remaining = limit - *char_count;
+    for ch in piece.chars().take(remaining) {
+        buf.push(ch);
+        *char_count += 1;
+    }
 }
 
 /// Telemetry cho lượt chat lỗi: huỷ theo vé → ("aborted", nhãn lý do huỷ); lỗi

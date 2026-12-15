@@ -968,6 +968,34 @@ pub struct LlamaRouterManager {
     /// thật sự đi vào `generate_budgeted_completion_from_slices_dual_channel`.
     #[cfg(test)]
     pub(crate) last_observed_messages: Option<Vec<super::prompt::ChatMessage>>,
+    /// K275 (chỉ biên dịch khi test): kịch bản giả lập phát từng mẩu token cho
+    /// `generate_budgeted_completion_from_slices_dual_channel` để kiểm đầu-cuối
+    /// đường chữ (`chat`/`telegram`/`openai`) không cần GGUF thật.
+    #[cfg(test)]
+    pub(crate) test_dual_channel_stub: Option<TestDualChannelStub>,
+}
+
+/// K275 (chỉ biên dịch khi test): cấu hình kịch bản phát token giả lập cho
+/// `LlamaRouterManager::generate_budgeted_completion_from_slices_dual_channel`.
+#[cfg(test)]
+pub(crate) struct TestDualChannelStub {
+    /// Dãy `(piece, is_thought)` phát tuần tự vào `token_callback`.
+    pub chunks: Vec<(String, bool)>,
+    /// Nếu đặt `Some(idx)`, gọi [`request_cancel`] ngay trước khi xử lý phần tử `idx`
+    /// (hoặc ngay sau phần tử cuối nếu `idx == chunks.len()`).
+    pub cancel_before_chunk: Option<usize>,
+    /// `false` (mặc định): khớp hành vi thật của `generate_completion_dual_channel`
+    /// (khi `is_cancel_requested()` trả `Err(ERR_LLM_CANCELLED)`).
+    /// `true`: trả `Ok(CompletionOutput { stop_reason: CallbackStopped, .. })` để kiểm
+    /// nhánh `Ok(Ok(out))` khi callback tự dừng.
+    pub return_ok_on_cancel: bool,
+    /// Đồng bộ tuỳ chọn sau chunk `idx`: gửi tín hiệu cho test rồi chờ test nhả
+    /// (dùng để đóng `token_rx` chính xác giữa chừng như ngân sách thời gian Telegram/OpenAI).
+    pub sync_after_chunk: Option<(
+        usize,
+        std::sync::mpsc::SyncSender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
 }
 
 unsafe impl Send for LlamaRouterManager {}
@@ -1114,6 +1142,35 @@ pub fn env_max_tokens_from(env_value: Option<&str>) -> Option<usize> {
         .filter(|&n| n > 0)
 }
 
+/// Đọc biến môi trường `LIVA_VISION_MAX_TOKENS` (rỗng, `"0"`, hoặc rác → `None`).
+pub fn env_vision_max_tokens() -> Option<usize> {
+    env_max_tokens_from(std::env::var("LIVA_VISION_MAX_TOKENS").ok().as_deref())
+}
+
+/// N2-T7 / K281: Trần số token sinh cho đường thị giác (`answer_with_image`).
+///
+/// Lấy giá trị nhỏ nhất trong các ràng buộc:
+/// 1. [`RESERVE_FOR_COMPLETION`] (512 — trần cứng nội bộ của đường thị giác).
+/// 2. Phần ngữ cảnh còn lại: `n_ctx − prompt_tokens − 1`.
+/// 3. `llm_env_cap` (`LIVA_LLM_MAX_TOKENS`), nếu đặt.
+/// 4. `vision_env_cap` (`LIVA_VISION_MAX_TOKENS`), nếu đặt.
+/// 5. `request_cap` (`request_max_tokens`, vd. `max_tokens` từ `vision:ask`), nếu đặt.
+///
+/// Kết quả tối thiểu là 1.
+pub fn vision_max_new_tokens(
+    n_ctx: usize,
+    prompt_tokens: usize,
+    llm_env_cap: Option<usize>,
+    vision_env_cap: Option<usize>,
+    request_cap: Option<usize>,
+) -> usize {
+    let combined_env = match (llm_env_cap, vision_env_cap) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    max_new_tokens(n_ctx, prompt_tokens, combined_env, request_cap).clamp(1, RESERVE_FOR_COMPLETION)
+}
+
 /// N14: Vị trí giữ lại tối thiểu khi cắt KV cache (hàm thuần, để test).
 ///
 /// Trả về `max(min(n_ctx/8, 512), warm_up_tokens)`. Mục đích: không bao giờ
@@ -1176,6 +1233,9 @@ pub async fn nen_sinh_tiep_async<T: serde::Serialize>(
         Err(_) => true,
     }
 }
+
+/// Tiền tố lỗi khi `CompletionStream::finish` dừng vì kênh stream đóng hoặc bị huỷ.
+pub const ERR_LLM_STREAM_CANCELLED_PREFIX: &str = "LLM stream cancelled:";
 
 /// Tracks transport cancellation without exposing heartbeat chunks on the wire.
 /// A stopped stream must not be persisted or reported as a successful completion.
@@ -1351,6 +1411,8 @@ impl LlamaRouterManager {
             last_observed_generation: None,
             #[cfg(test)]
             last_observed_messages: None,
+            #[cfg(test)]
+            test_dual_channel_stub: None,
         })
     }
 
@@ -2036,6 +2098,52 @@ impl LlamaRouterManager {
         {
             self.last_observed_generation = Some((temperature, top_p, self.request_max_tokens));
             self.last_observed_messages = Some(slices.iter().map(|s| s.message.clone()).collect());
+            if let Some(stub) = self.test_dual_channel_stub.take() {
+                let _guard = GeneratingGuard::enter();
+                let mut token_callback = token_callback;
+                let mut response_text = String::new();
+                let mut stop_reason = StopReason::EndOfTurn;
+                let mut completion_tokens = 0usize;
+                let total_chunks = stub.chunks.len();
+                for (idx, (piece, is_thought)) in stub.chunks.into_iter().enumerate() {
+                    if stub.cancel_before_chunk == Some(idx) {
+                        request_cancel();
+                    }
+                    if is_cancel_requested() {
+                        stop_reason = StopReason::CallbackStopped;
+                        break;
+                    }
+                    if !is_thought {
+                        response_text.push_str(&piece);
+                    }
+                    completion_tokens += 1;
+                    if !token_callback(&piece, is_thought) {
+                        stop_reason = StopReason::CallbackStopped;
+                        break;
+                    }
+                    if let Some((sync_idx, ref ready_tx, ref resume_rx)) = stub.sync_after_chunk
+                        && sync_idx == idx
+                    {
+                        let _ = ready_tx.send(());
+                        let _ = resume_rx.recv();
+                    }
+                }
+                if stub.cancel_before_chunk == Some(total_chunks) {
+                    request_cancel();
+                }
+                if is_cancel_requested() && !stub.return_ok_on_cancel {
+                    return Err(ERR_LLM_CANCELLED.to_string());
+                }
+                return Ok(CompletionOutput {
+                    text: response_text,
+                    prompt_tokens: slices.len(),
+                    completion_tokens,
+                    stop_reason,
+                    reused_prefix_tokens: 0,
+                    prefill_ms: None,
+                    dropped_slice_ids: Vec::new(),
+                });
+            }
         }
 
         if self.vocab_only {
@@ -2825,6 +2933,10 @@ impl LlamaRouterManager {
     where
         F: FnMut(&str) -> bool,
     {
+        // N2-T7 / K281: Lấy trần token của request (nếu caller đặt) ngay đầu lượt
+        // bằng `take()` để áp cho đường thị giác và không bao giờ rò sang lượt sau
+        // ngay cả khi thoát sớm vì lỗi.
+        let request_cap = self.request_max_tokens.take();
         if self.vocab_only {
             return Err("Cannot generate on a vocab-only model".to_string());
         }
@@ -2838,8 +2950,6 @@ impl LlamaRouterManager {
         // reuse state before borrowing the engine.
         self.last_tokens.clear();
         self.warm_up_token_count = 0;
-        // N14: trần của request không áp cho đường thị giác (đã cắt ở 512); bỏ để không rò.
-        self.request_max_tokens = None;
         let engine = self.engine.as_mut().ok_or(ERR_NO_MODEL)?;
 
         // Lazily build the multimodal context from the projector.
@@ -2928,73 +3038,53 @@ impl LlamaRouterManager {
             .map_err(|e| format!("mtmd tokenize: {}", e))?;
         let prompt_tokens = chunks.total_tokens();
         check_prompt_fits(prompt_tokens, self.n_ctx)?;
-        let mut n_past = chunks
+        let initial_n_past = chunks
             .eval_chunks(mtmd, &*context, 0, 0, 512, true)
             .map_err(|e| format!("mtmd eval: {}", e))?;
 
+        let token_limit = vision_max_new_tokens(
+            self.n_ctx,
+            prompt_tokens,
+            env_max_tokens(),
+            env_vision_max_tokens(),
+            request_cap,
+        );
         let mut sampler = super::sampler::create_sampler(temperature, top_p);
         let mut decoder = encoding_rs::UTF_8.new_decoder();
-        let mut text = String::new();
-        let mut callback_active = true;
-        let mut completion_tokens = 0usize;
-        loop {
-            if is_cancel_requested() {
-                tracing::info!("Vision generation cancelled via atomic cancellation token");
-                callback_active = false;
-                break;
-            }
-            if n_past as usize >= self.n_ctx {
-                tracing::warn!(
-                    "Vision generation reached context limit: n_past={} >= n_ctx={}",
-                    n_past,
-                    self.n_ctx
-                );
-                break;
-            }
-            let token = sampler.sample(&*context, -1);
-            sampler.accept(token);
-            completion_tokens += 1;
-            if model.is_eog_token(token) {
-                break;
-            }
-            if let Ok(piece) = model.token_to_piece(token, &mut decoder, false, None)
-                && !piece.is_empty()
-            {
-                let keep_running = super::output_filter::forward_filtered_piece(
-                    &mut output_filter,
-                    &piece,
-                    &mut |visible| {
-                        text.push_str(visible);
-                        token_callback(visible)
-                    },
-                );
-                if !keep_running {
-                    callback_active = false;
-                    break;
-                }
-            }
-            let mut batch = llama_cpp_2::llama_batch::LlamaBatch::new(1, 1);
-            batch
-                .add(token, n_past, &[0], true)
-                .map_err(|e| format!("batch add: {:?}", e))?;
-            context
-                .decode(&mut batch)
-                .map_err(|e| format!("decode: {:?}", e))?;
-            n_past += 1;
-            if completion_tokens >= RESERVE_FOR_COMPLETION || text.len() > 100_000 {
-                break;
-            }
-        }
-
-        if is_cancel_requested() {
-            return Err("Vision generation cancelled: requested by user".to_string());
-        }
-
-        let tail = output_filter.finish();
-        text.push_str(&tail);
-        if callback_active && !tail.is_empty() {
-            let _ = token_callback(&tail);
-        }
+        let (text, completion_tokens, stop_reason) = run_vision_decode_loop(
+            context,
+            VisionDecodeBounds {
+                n_ctx: self.n_ctx,
+                initial_n_past: usize::try_from(initial_n_past).unwrap_or(0),
+                token_limit,
+            },
+            &mut output_filter,
+            |ctx| {
+                let token = sampler.sample(ctx, -1);
+                sampler.accept(token);
+                let is_eog = model.is_eog_token(token);
+                let piece = if is_eog {
+                    None
+                } else {
+                    model
+                        .token_to_piece(token, &mut decoder, false, None)
+                        .ok()
+                        .filter(|p| !p.is_empty())
+                };
+                (token, is_eog, piece)
+            },
+            |ctx, token, n_past| {
+                let n_past_i32 =
+                    i32::try_from(n_past).map_err(|_| "n_past overflow".to_string())?;
+                let mut batch = llama_cpp_2::llama_batch::LlamaBatch::new(1, 1);
+                batch
+                    .add(token, n_past_i32, &[0], true)
+                    .map_err(|e| format!("batch add: {:?}", e))?;
+                ctx.decode(&mut batch)
+                    .map_err(|e| format!("decode: {:?}", e))
+            },
+            &mut token_callback,
+        )?;
 
         // Đường vision (mtmd) không dùng tiền tố KV của `last_tokens` và không
         // tách prefill riêng, nên không có số đo.
@@ -3002,12 +3092,114 @@ impl LlamaRouterManager {
             text,
             prompt_tokens,
             completion_tokens,
-            stop_reason: StopReason::EndOfTurn,
+            stop_reason,
             reused_prefix_tokens: 0,
             prefill_ms: None,
             dropped_slice_ids: Vec::new(),
         })
     }
+}
+
+/// Giới hạn ngữ cảnh và trần token cho vòng giải mã thị giác [`run_vision_decode_loop`].
+struct VisionDecodeBounds {
+    n_ctx: usize,
+    initial_n_past: usize,
+    token_limit: usize,
+}
+
+/// N2-T7 / K281: Vòng giải mã chung cho [`LlamaRouterManager::answer_with_image`].
+///
+/// Tách phần kiểm soát trần token (`token_limit`), biên ngữ cảnh (`n_ctx`),
+/// `StopReason::MaxTokens`/`CallbackStopped`/`ByteLimit`/`EndOfTurn` và cờ huỷ
+/// khỏi FFI `llama.cpp` để kiểm trực tiếp bằng unit test không cần GGUF.
+fn run_vision_decode_loop<Ctx, T, S, D, F>(
+    ctx: &mut Ctx,
+    bounds: VisionDecodeBounds,
+    output_filter: &mut super::output_filter::VisibleOutputFilter,
+    mut sample_next: S,
+    mut decode_next: D,
+    mut token_callback: F,
+) -> Result<(String, usize, StopReason), String>
+where
+    S: FnMut(&Ctx) -> (T, bool, Option<String>),
+    D: FnMut(&mut Ctx, T, usize) -> Result<(), String>,
+    F: FnMut(&str) -> bool,
+{
+    const MAX_VISION_TEXT_BYTES: usize = 100_000;
+    let effective_limit = bounds.token_limit.max(1);
+    let n_ctx = bounds.n_ctx;
+    let mut n_past = bounds.initial_n_past;
+    let mut text = String::new();
+    let mut callback_active = true;
+    let mut completion_tokens = 0usize;
+    let mut stop_reason = StopReason::EndOfTurn;
+
+    loop {
+        if is_cancel_requested() {
+            tracing::info!("Vision generation cancelled via atomic cancellation token");
+            callback_active = false;
+            break;
+        }
+        if n_past >= n_ctx {
+            tracing::warn!(
+                "Vision generation reached context limit: n_past={} >= n_ctx={}",
+                n_past,
+                n_ctx
+            );
+            stop_reason = StopReason::MaxTokens;
+            break;
+        }
+        let (token, is_eog, piece_opt) = sample_next(ctx);
+        completion_tokens += 1;
+        if is_eog {
+            stop_reason = StopReason::EndOfTurn;
+            break;
+        }
+        if let Some(piece) = piece_opt
+            && !piece.is_empty()
+        {
+            let keep_running = super::output_filter::forward_filtered_piece(
+                output_filter,
+                &piece,
+                &mut |visible| {
+                    text.push_str(visible);
+                    token_callback(visible)
+                },
+            );
+            if !keep_running {
+                callback_active = false;
+                stop_reason = StopReason::CallbackStopped;
+                break;
+            }
+        }
+        if completion_tokens >= effective_limit {
+            tracing::info!(
+                "Vision generation stopped: max_tokens reached (generated={}, limit={})",
+                completion_tokens,
+                effective_limit
+            );
+            stop_reason = StopReason::MaxTokens;
+            break;
+        }
+        if text.len() > MAX_VISION_TEXT_BYTES {
+            stop_reason = StopReason::ByteLimit;
+            break;
+        }
+        decode_next(ctx, token, n_past)?;
+        n_past += 1;
+    }
+
+    if is_cancel_requested() {
+        return Err("Vision generation cancelled: requested by user".to_string());
+    }
+
+    let tail = output_filter.finish();
+    text.push_str(&tail);
+    if callback_active && !tail.is_empty() {
+        let _ = token_callback(&tail);
+    }
+
+    Ok((text, completion_tokens, stop_reason))
 }
 
 /// Dựng và biên dịch prompt đa phương thức cho [`LlamaRouterManager::answer_with_image`].
@@ -3621,6 +3813,202 @@ mod tests {
         assert_eq!(env_max_tokens_from(Some("abc")), None);
         assert_eq!(env_max_tokens_from(Some("-5")), None);
         assert_eq!(env_max_tokens_from(None), None);
+    }
+
+    // ─── N2-T7 / K281: Tests cho vision_max_new_tokens & run_vision_decode_loop ──
+
+    #[test]
+    fn k281_vision_max_new_tokens_ton_trong_tat_ca_rang_buoc_va_tran_512() {
+        // Mặc định không vượt RESERVE_FOR_COMPLETION (512) dù context còn rộng
+        assert_eq!(
+            vision_max_new_tokens(4096, 1000, None, None, None),
+            RESERVE_FOR_COMPLETION
+        );
+        // Phần ngữ cảnh còn lại nhỏ hơn 512 thắng
+        assert_eq!(vision_max_new_tokens(4096, 3900, None, None, None), 195);
+        // LIVA_LLM_MAX_TOKENS nhỏ hơn thắng
+        assert_eq!(
+            vision_max_new_tokens(4096, 1000, Some(120), None, None),
+            120
+        );
+        // LIVA_VISION_MAX_TOKENS nhỏ hơn LIVA_LLM_MAX_TOKENS thắng
+        assert_eq!(
+            vision_max_new_tokens(4096, 1000, Some(200), Some(80), None),
+            80
+        );
+        // request_cap (max_tokens của vision:ask) nhỏ hơn mọi env thắng
+        assert_eq!(
+            vision_max_new_tokens(4096, 1000, Some(200), Some(150), Some(40)),
+            40
+        );
+        // request_cap lớn hơn 512 vẫn bị kẹp về RESERVE_FOR_COMPLETION (512)
+        assert_eq!(
+            vision_max_new_tokens(4096, 1000, None, None, Some(2048)),
+            RESERVE_FOR_COMPLETION
+        );
+        // Tối thiểu luôn là 1 ngay cả khi context đã đầy
+        assert_eq!(vision_max_new_tokens(1000, 1000, None, None, Some(0)), 1);
+    }
+
+    #[test]
+    fn k281_vision_decode_loop_tra_dung_stop_reason_max_tokens_eog_callback_va_bytelimit() {
+        let _lock = CANCEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        // 1. Chạm token_limit -> dừng đúng giới hạn, không decode thừa, StopReason::MaxTokens
+        {
+            let mut filter = crate::llm::VisibleOutputFilter::from_prompt_tail("");
+            let tokens = ["Một", " hai", " ba", " bốn", " năm"];
+            let mut idx = 0usize;
+            let mut decoded = 0usize;
+            let (text, count, stop) = run_vision_decode_loop(
+                &mut (),
+                VisionDecodeBounds {
+                    n_ctx: 4096,
+                    initial_n_past: 100,
+                    token_limit: 3,
+                },
+                &mut filter,
+                |_| {
+                    let piece = tokens[idx].to_string();
+                    idx += 1;
+                    (idx, false, Some(piece))
+                },
+                |_, _, _| {
+                    decoded += 1;
+                    Ok(())
+                },
+                |_| true,
+            )
+            .expect("vision max_tokens");
+            assert_eq!(stop, StopReason::MaxTokens);
+            assert_eq!(count, 3);
+            assert_eq!(text, "Một hai ba");
+            assert_eq!(decoded, 2, "token cuối chạm trần không cần gọi decode thừa");
+        }
+
+        // 2. Chạm biên n_ctx trước khi sample -> StopReason::MaxTokens
+        {
+            let mut filter = crate::llm::VisibleOutputFilter::from_prompt_tail("");
+            let (text, count, stop) = run_vision_decode_loop(
+                &mut (),
+                VisionDecodeBounds {
+                    n_ctx: 512,
+                    initial_n_past: 512,
+                    token_limit: 64,
+                },
+                &mut filter,
+                |_| -> (usize, bool, Option<String>) {
+                    panic!("không được sample khi n_past >= n_ctx")
+                },
+                |_, _, _| Ok(()),
+                |_| true,
+            )
+            .expect("vision n_ctx");
+            assert_eq!(stop, StopReason::MaxTokens);
+            assert_eq!(count, 0);
+            assert!(text.is_empty());
+        }
+
+        // 3. Gặp EOG sớm hơn trần -> StopReason::EndOfTurn
+        {
+            let mut filter = crate::llm::VisibleOutputFilter::from_prompt_tail("");
+            let mut step = 0usize;
+            let (text, count, stop) = run_vision_decode_loop(
+                &mut (),
+                VisionDecodeBounds {
+                    n_ctx: 4096,
+                    initial_n_past: 100,
+                    token_limit: 10,
+                },
+                &mut filter,
+                |_| {
+                    step += 1;
+                    if step == 3 {
+                        (step, true, None)
+                    } else {
+                        (step, false, Some(format!("w{step} ")))
+                    }
+                },
+                |_, _, _| Ok(()),
+                |_| true,
+            )
+            .expect("vision eog");
+            assert_eq!(stop, StopReason::EndOfTurn);
+            assert_eq!(count, 3);
+            assert_eq!(text, "w1 w2 ");
+        }
+
+        // 4. Callback trả false -> StopReason::CallbackStopped
+        {
+            let mut filter = crate::llm::VisibleOutputFilter::from_prompt_tail("");
+            let mut step = 0usize;
+            let mut cb_calls = 0usize;
+            let (text, count, stop) = run_vision_decode_loop(
+                &mut (),
+                VisionDecodeBounds {
+                    n_ctx: 4096,
+                    initial_n_past: 100,
+                    token_limit: 10,
+                },
+                &mut filter,
+                |_| {
+                    step += 1;
+                    (step, false, Some(format!("p{step}")))
+                },
+                |_, _, _| Ok(()),
+                |_| {
+                    cb_calls += 1;
+                    cb_calls < 2
+                },
+            )
+            .expect("vision callback stop");
+            assert_eq!(stop, StopReason::CallbackStopped);
+            assert_eq!(count, 2);
+            assert_eq!(text, "p1p2");
+        }
+
+        // 5. Vượt 100_000 byte -> StopReason::ByteLimit
+        {
+            let mut filter = crate::llm::VisibleOutputFilter::from_prompt_tail("");
+            let big = "x".repeat(60_000);
+            let mut step = 0usize;
+            let (_text, count, stop) = run_vision_decode_loop(
+                &mut (),
+                VisionDecodeBounds {
+                    n_ctx: 4096,
+                    initial_n_past: 100,
+                    token_limit: 50,
+                },
+                &mut filter,
+                |_| {
+                    step += 1;
+                    (step, false, Some(big.clone()))
+                },
+                |_, _, _| Ok(()),
+                |_| true,
+            )
+            .expect("vision byte limit");
+            assert_eq!(stop, StopReason::ByteLimit);
+            assert_eq!(count, 2);
+        }
+    }
+
+    #[test]
+    fn k281_answer_with_image_tieu_thu_request_max_tokens_khong_ro_sang_luot_sau() {
+        let mut mgr = LlamaRouterManager::new(2048, 0).expect("router");
+        mgr.request_max_tokens = Some(42);
+        let res = mgr.answer_with_image(
+            "Trên màn hình có gì?",
+            VisionImage::Encoded(&[]),
+            0.7,
+            0.8,
+            |_| true,
+        );
+        assert!(res.is_err(), "chưa cấu hình mmproj/model phải trả Err");
+        assert_eq!(
+            mgr.request_max_tokens, None,
+            "request_max_tokens phải được take() ngay đầu answer_with_image để không rò sang lượt sau"
+        );
     }
 
     // ─── N14: Tests cho prune_keep_position ─────────────────────────────────

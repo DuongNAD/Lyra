@@ -259,11 +259,33 @@ impl VisionTokenBudget {
         true
     }
 
+    #[cfg(test)]
     fn stop_reason(&self) -> &'static str {
         if self.truncated {
             "max_tokens"
         } else {
             "end_of_turn"
+        }
+    }
+}
+
+/// N2-T7 / K281: Hợp nhất lý do dừng từ lõi `answer_with_image` (`StopReason`)
+/// và cờ cắt hiển thị `VisionTokenBudget`: chỉ cần một trong hai chạm trần token
+/// thì báo `"max_tokens"`, đồng thời bảo toàn `"byte_limit"` / `"callback_stopped"`
+/// thay vì gán cứng `"end_of_turn"`.
+fn resolve_vision_stop_reason(
+    engine_stop: crate::llm::engine::StopReason,
+    budget_truncated: bool,
+) -> &'static str {
+    use crate::llm::engine::StopReason;
+    if budget_truncated || engine_stop == StopReason::MaxTokens {
+        "max_tokens"
+    } else {
+        match engine_stop {
+            StopReason::EndOfTurn => "end_of_turn",
+            StopReason::MaxTokens => "max_tokens",
+            StopReason::CallbackStopped => "callback_stopped",
+            StopReason::ByteLimit => "byte_limit",
         }
     }
 }
@@ -298,7 +320,10 @@ async fn ask(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
                     .decode(b64.as_bytes())
                     .map_err(|e| format!("Invalid base64 image: {}", e))?;
                 // N27: lượt thị giác xoá KV chuỗi chính; chụp trước, khôi phục sau.
-                llm_manager.with_kv_snapshot(|m| {
+                // N2-T7 / K281: truyền trần token request vào `answer_with_image` để
+                // vòng giải mã tự dừng và trả `StopReason::MaxTokens`.
+                let res = llm_manager.with_kv_snapshot(|m| {
+                    m.request_max_tokens = Some(max_tokens);
                     m.answer_with_image(
                         &question,
                         crate::llm::engine::VisionImage::Encoded(&bytes),
@@ -306,7 +331,9 @@ async fn ask(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
                         top_p,
                         |piece| budget.on_piece(piece),
                     )
-                })?
+                });
+                llm_manager.request_max_tokens = None;
+                res?
             } else {
                 // Context-aware capture with SIMD Diff ROI & 720p co-scale fallback.
                 let (width, height, rgb, patch_opt) =
@@ -320,7 +347,8 @@ async fn ask(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
                         patch.area_ratio * 100.0
                     );
                 }
-                llm_manager.with_kv_snapshot(|m| {
+                let res = llm_manager.with_kv_snapshot(|m| {
+                    m.request_max_tokens = Some(max_tokens);
                     m.answer_with_image(
                         &question,
                         crate::llm::engine::VisionImage::Rgb {
@@ -332,9 +360,12 @@ async fn ask(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
                         top_p,
                         |piece| budget.on_piece(piece),
                     )
-                })?
+                });
+                llm_manager.request_max_tokens = None;
+                res?
             };
-            Ok((output, budget.stop_reason()))
+            let stop_reason = resolve_vision_stop_reason(output.stop_reason.clone(), budget.truncated);
+            Ok((output, stop_reason))
         },
     )
     .await
@@ -417,5 +448,30 @@ mod tests {
         assert_eq!(generous.emitted, 2);
         assert_eq!(generous.stop_reason(), "end_of_turn");
         assert_eq!(out, "Xin chào");
+    }
+
+    #[test]
+    fn k281_resolve_vision_stop_reason_giu_max_tokens_tu_engine_va_budget() {
+        use crate::llm::engine::StopReason;
+        assert_eq!(
+            resolve_vision_stop_reason(StopReason::MaxTokens, false),
+            "max_tokens"
+        );
+        assert_eq!(
+            resolve_vision_stop_reason(StopReason::CallbackStopped, true),
+            "max_tokens"
+        );
+        assert_eq!(
+            resolve_vision_stop_reason(StopReason::EndOfTurn, false),
+            "end_of_turn"
+        );
+        assert_eq!(
+            resolve_vision_stop_reason(StopReason::CallbackStopped, false),
+            "callback_stopped"
+        );
+        assert_eq!(
+            resolve_vision_stop_reason(StopReason::ByteLimit, false),
+            "byte_limit"
+        );
     }
 }
