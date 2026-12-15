@@ -42,6 +42,8 @@ pub mod m4_cua_ipc_adversarial_challenge;
 pub mod mcp_client_e2e;
 #[path = "../mcp_vault_sandbox_escape.rs"]
 pub mod mcp_vault_sandbox_escape;
+#[path = "../n71_tool_audit_paths.rs"]
+pub mod n71_tool_audit_paths;
 #[path = "../normalizer_adversarial_stress.rs"]
 pub mod normalizer_adversarial_stress;
 #[path = "../panic_cleanup.rs"]
