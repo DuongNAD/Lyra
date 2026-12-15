@@ -824,6 +824,9 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
     }
 };
 
+/** K264 PR B: ảnh chụp đồng bộ lịch sử trước khi chèn tin nhắn `user` hiện tại vào `messages`. */
+let pendingPriorChatHistory: readonly Message[] | null = null;
+
 const {
   ws,
   pendingDraft,
@@ -842,6 +845,11 @@ const {
   platform,
   engineStatus,
   allowWsReconnect: true,
+  getChatHistory: () => {
+    const snapshot = pendingPriorChatHistory ?? messages.value;
+    pendingPriorChatHistory = null;
+    return snapshot;
+  },
   onConnected: (socket) => {
     speakerEpochGate = new SpeakerEpochGate();
     sendMsg('get_config');
@@ -1218,6 +1226,7 @@ const sendMessage = () => {
   speaker.stop();
 
   const text = inputText.value.trim();
+  pendingPriorChatHistory = messages.value;
   messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
   triggerRef(messages);
 
@@ -1306,6 +1315,7 @@ onMounted(() => {
   (window as LivaWindow).sendLIVAMessage = (text: string) => {
     if (ws.value) {
       speaker.stop();
+      pendingPriorChatHistory = messages.value;
       messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
       triggerRef(messages);
       sendMsg('user_voice_command', { text });

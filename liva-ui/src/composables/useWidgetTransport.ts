@@ -59,6 +59,8 @@ export interface UseWidgetTransportOptions {
   onFlushBinary: (turnEpoch: number) => void;
   /** Timeline phoneme->viseme preceding audio playback */
   onVisemeBinary?: (payload: Uint8Array) => void;
+  /** K264 PR B: trả về lịch sử hội thoại hiện tại của widget trước lượt sắp gửi. */
+  getChatHistory?: () => readonly WidgetChatHistoryEntry[];
 }
 
 /**
@@ -95,12 +97,71 @@ export const responseEventFor = (command: string): string =>
 export const errorEventFor = (command: string): string => `${command}_error`;
 
 /**
- * Payload thật của `chat:completion`: danh sách tin nhắn kiểu OpenAI. Lõi không
- * đọc `text` hay `session_id` (phạm vi bộ nhớ của lệnh IPC cố định), và tự lấy
- * ngữ cảnh dài hạn từ bộ nhớ; widget chỉ gửi lượt hiện tại, không gửi lịch sử.
+ * Giới hạn số lượt lịch sử phiên trước lượt hiện tại gửi trong `chat:completion`
+ * (K264 / R8-3): khớp trần `LIVA_MAX_HISTORY_MESSAGES = 20` tin `user`/`assistant`
+ * (`10` lượt hỏi–đáp) của lõi Rust (`liva-native-core/src/agent/state.rs`).
  */
-export const buildChatCompletionPayload = (text: string) => ({
-  messages: [{ role: 'user', content: text }],
+export const WIDGET_MAX_HISTORY_TURNS = 10;
+export const WIDGET_MAX_HISTORY_MESSAGES = WIDGET_MAX_HISTORY_TURNS * 2;
+
+export interface WidgetChatHistoryEntry {
+  id?: string;
+  role: string;
+  text?: string;
+  content?: string;
+  action?: string;
+}
+
+export interface ChatCompletionMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/**
+ * Chuẩn hoá lịch sử phiên widget thành mảng tin nhắn kiểu OpenAI (`user`/`assistant`)
+ * tối đa `maxMessages` tin gần nhất (mặc định 20 = 10 lượt):
+ * - Bỏ mọi tin `system` (lõi tự ghép system prompt, không lặp);
+ * - Bỏ lời chào giao diện `init-welcome`, tin rỗng và bóng báo lỗi chưa nạp model;
+ * - Giữ nguyên thứ tự gốc `user`/`assistant`, cắt về tối đa `maxMessages` tin gần nhất
+ *   và bảo đảm luôn mở đầu bằng vai `user`.
+ */
+export const normalizeChatHistory = (
+  history: readonly WidgetChatHistoryEntry[] | undefined,
+  maxMessages: number = WIDGET_MAX_HISTORY_MESSAGES,
+): ChatCompletionMessage[] => {
+  if (!Array.isArray(history) || history.length === 0 || maxMessages <= 0) {
+    return [];
+  }
+  const cleaned: ChatCompletionMessage[] = [];
+  for (const entry of history) {
+    if (!entry || entry.id === 'init-welcome') continue;
+    if (entry.action === 'open_setup') continue;
+    if (entry.role !== 'user' && entry.role !== 'assistant') continue;
+    const raw = typeof entry.content === 'string' ? entry.content : entry.text;
+    const content = typeof raw === 'string' ? raw.trim() : '';
+    if (!content) continue;
+    if (entry.role === 'assistant' && content === NO_MODEL_LOADED_FRIENDLY_VI) continue;
+    cleaned.push({ role: entry.role, content });
+  }
+
+  let sliced = cleaned.length > maxMessages ? cleaned.slice(cleaned.length - maxMessages) : cleaned;
+  while (sliced.length > 0 && sliced[0].role !== 'user') {
+    sliced = sliced.slice(1);
+  }
+  return sliced;
+};
+
+/**
+ * Payload thật của `chat:completion` (K264 PR B / R8-3): mảng `messages` kiểu OpenAI gồm
+ * tối đa `WIDGET_MAX_HISTORY_TURNS` (10) lượt lịch sử gần nhất đúng thứ tự `user`/`assistant`
+ * (không lặp tin `system`) nối tiếp bằng tin nhắn `user` hiện tại; không gửi cứng tham số sinh
+ * để lõi đọc từ `LivaConfig` (K264 PR A).
+ */
+export const buildChatCompletionPayload = (
+  text: string,
+  history: readonly WidgetChatHistoryEntry[] = [],
+): { messages: ChatCompletionMessage[]; stream: true } => ({
+  messages: [...normalizeChatHistory(history), { role: 'user', content: text }],
   stream: true,
 });
 
@@ -174,7 +235,11 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
    * `ai_spoken_response` đã ghi đè bong bóng bằng chữ đầy đủ. Lỗi thì lõi không
    * gửi mảnh `done`, nên lỗi được hiện thành câu trả lời `⚠️ <lỗi>`.
    */
-  const streamChatTurn = async (text: string) => {
+  const streamChatTurn = async (
+    text: string,
+    explicitHistory?: readonly WidgetChatHistoryEntry[],
+  ) => {
+    const historySnapshot = explicitHistory ?? options.getChatHistory?.() ?? [];
     const reqId = `widget_${generateMsgId()}`;
     let settled = false;
     let started = false;
@@ -237,7 +302,7 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
     try {
       const res = await callBackend('native_ipc_call_stream', {
         command: 'chat:completion',
-        payload: buildChatCompletionPayload(text),
+        payload: buildChatCompletionPayload(text, historySnapshot),
         reqId,
       });
       settled = true;
@@ -284,7 +349,10 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
       }
 
       if (event === 'user_voice_command') {
-        void streamChatTurn(String(payload.text ?? ''));
+        const explicitHistory = Array.isArray(payload.history)
+          ? (payload.history as WidgetChatHistoryEntry[])
+          : undefined;
+        void streamChatTurn(String(payload.text ?? ''), explicitHistory);
         return;
       }
 
