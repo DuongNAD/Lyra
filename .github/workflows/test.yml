@@ -68,6 +68,7 @@ jobs:
       run: npm run test:voice-turn
 
     # K102 (R8-5) & K272 (R8-16): grader, memory dev/test split, and bootstrap CI tests.
+    # Runs on every PR (25 Node tests, ~80 ms) to enforce 0 dev/test overlap & deterministic CI.
     - name: Eval grader, split & bootstrap CI tests
       run: node --test scripts/eval/graders.test.mjs scripts/eval/memory-split.test.mjs scripts/eval/bootstrap-ci.test.mjs
 
