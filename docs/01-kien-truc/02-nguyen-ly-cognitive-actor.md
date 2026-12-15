@@ -1,8 +1,8 @@
 ---
 title: "Mô hình actor và vòng một lượt hội thoại"
-updated: 2026-12-14
+updated: 2026-12-15
 commit: f80b6876
-stale-ok: 57eade99
+stale-ok: 7abcbf41
 status: living
 covers:
   - crates/liva-llm/src/actor.rs
@@ -110,6 +110,8 @@ Cổng thật trên mọi lời gọi công cụ tới `mcp_tool_exec` là `Exec
 Trần độ dài kết quả công cụ (N26, `c367280e`): mọi nhánh đẩy kết quả vào hội thoại (`ap_dung_chinh_sach_tool` khi `ask`, `mcp_tool_exec`, `tool_exec` và nhánh nhà thông minh trong `liva-native-core/src/agent/graph/pipeline.rs`) cắt qua `liva-native-core/src/llm/prompt/chat_prompt.rs#cap_tool_result` còn tối đa `MAX_TOOL_RESULT_CHARS` = 1 500 ký tự, nối dấu `TOOL_RESULT_TRUNCATED_MARK`. Kết quả **cũ** (trước tin `user` cuối) chỉ bị rút xuống `TRIMMED_TOOL_RESULT_CHARS` = 300 ký tự đúng lúc `liva-native-core/src/agent/state.rs#trim_messages` cắt bậc, để giữa hai lần cắt đầu lịch sử đứng yên và tiền tố KV giữ được. Hai trần này do code chọn tay, chưa đo độ dài kết quả công cụ thật (chú thích ngay trên hằng số).
 
 Gửi tin nhắn đi theo hai pha: nút `message_draft` của đồ thị chỉ gọi `message:draft`; việc gửi chỉ xảy ra khi UI phát `message:confirm`. **[OK]**
+
+Kiểm toán lời gọi công cụ (N71 / K263): mọi đường thực thi công cụ thật đều đi qua điểm nghẽn chung `liva-native-core/src/llm/tool_calling.rs#record_tool_audit` (`liva-native-core/src/llm/tool_calling.rs#execute_audited_mcp` / `liva-native-core/src/llm/tool_calling.rs#execute_audited_text`), che bí mật qua `SecretScrubber` trước khi cắt ngắn rồi ghi 1 dòng vào `action_audit_ledger` qua `RedactedAuditLedger::record_action` sau khi thực thi (kể cả khi công cụ trả lỗi); lời gọi bị `ExecPolicy` chặn trước khi chạy không ghi vào `action_audit_ledger` (nhánh `ask` đã ghi đề xuất vào `turn_events`). **[OK]**
 
 Phân hạng rủi ro `RiskTier` (`liva-native-core/src/cognitive/policy.rs:9-29`) có năm mức: R0 (chỉ đọc), R1 (thay đổi hoàn tác được), R2 (quyền cấp sẵn trong phạm vi hẹp), R3 (bắt buộc người dùng duyệt), R4 (cấm hẳn). Bộ phân loại `liva-native-core/src/cognitive/policy.rs#PolicyEngine::classify_tool` chỉ được gọi từ `ScopedToolRegistry` và `ExecutorPolicy`, mà cả hai không có call-site runtime. **[THIẾU]** trên đường chạy.
 
