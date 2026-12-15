@@ -762,9 +762,36 @@ pub fn cap_chat_history_messages(
     Ok((out, new_latest_user_idx))
 }
 
+/// Điểm vào đường chữ kèm [`Principal`] tường minh của chủ thể lượt (N2-T4a / K276).
+/// Lược đồ công cụ (khi `LIVA_TOOL_CALLING=1`) đi qua `DynamicToolPruner::prune_tools`
+/// theo đúng `principal` để tránh lộ công cụ chỉ dành cho chủ sang Telegram/OpenAI.
+pub async fn handle_chat_completion_for_principal(
+    state: Arc<AppState>,
+    payload: serde_json::Value,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
+    req_id: Option<String>,
+    memory_scope: agent::graph::ConversationMemoryScope,
+    entry_path: &'static str,
+    principal: Principal,
+) -> Result<serde_json::Value, String> {
+    let config_path = paths::config_file_path();
+    handle_chat_completion_for_principal_with_config_path(
+        state,
+        payload,
+        tx,
+        req_id,
+        memory_scope,
+        entry_path,
+        principal,
+        &config_path,
+    )
+    .await
+}
+
 /// Điểm vào chung của đường chữ. `entry_path` là một trong
 /// `turn_record::{CHAT,TELEGRAM,OPENAI}_ENTRY_PATH`; được ghi vào cả
-/// `turn_telemetry` lẫn `turn_ledger`.
+/// `turn_telemetry` lẫn `turn_ledger`. Chủ thể mặc định suy ra fail-closed
+/// qua [`DynamicToolPruner::principal_for_entry_path`].
 pub async fn handle_chat_completion_scoped(
     state: Arc<AppState>,
     payload: serde_json::Value,
@@ -795,6 +822,31 @@ pub(crate) async fn handle_chat_completion_scoped_with_config_path(
     entry_path: &'static str,
     config_path: &std::path::Path,
 ) -> Result<serde_json::Value, String> {
+    let principal = DynamicToolPruner::principal_for_entry_path(entry_path);
+    handle_chat_completion_for_principal_with_config_path(
+        state,
+        payload,
+        tx,
+        req_id,
+        memory_scope,
+        entry_path,
+        principal,
+        config_path,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
+    state: Arc<AppState>,
+    payload: serde_json::Value,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
+    req_id: Option<String>,
+    memory_scope: agent::graph::ConversationMemoryScope,
+    entry_path: &'static str,
+    principal: Principal,
+    config_path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
     use agent::graph::partial_reply_for_ledger;
     use agent::graph::turn_record::{
         ChatTurnGuard, chat_close, chat_close_with_partial, classify_error,
@@ -817,32 +869,25 @@ pub(crate) async fn handle_chat_completion_scoped_with_config_path(
 
     let last_user_text = raw_messages[latest_user_idx].content.clone();
 
-    // Thiết kế A (N10b): persona (+ lược đồ tool nếu bật tool-calling) đứng
-    // đầu và ổn định giữa các lượt; ký ức đi vào lượt người dùng cuối, còn
-    // lịch sử/checkpoint/persist dùng câu gốc (`last_user_text`).
+    // Thiết kế A (N10b) + N2-T4a (K276): persona (+ lược đồ tool đã lọc theo
+    // `Principal` qua `DynamicToolPruner::prune_tools` nếu bật `LIVA_TOOL_CALLING`)
+    // đứng đầu và ổn định giữa các lượt; khi cờ tắt (mặc định `QD-U12-GIU-TAT`)
+    // trả thẳng `None`, giữ nguyên 100% hành vi.
     let tools_schema = if llm::tool_calling::enabled() {
-        let tools_list = state.mcp_server.list_tools().tools;
-        if tools_list.is_empty() {
-            None
-        } else {
-            let tool_lines: Vec<String> = tools_list
-                .iter()
-                .map(|t| {
-                    let cat_tool = crate::llm::tool_calling::CatalogTool {
-                        server: "native".into(),
-                        name: t.name.clone(),
-                        description: t.description.clone(),
-                        input_schema: serde_json::to_value(&t.input_schema).unwrap_or_default(),
-                        embed_extra: "".into(),
-                    };
-                    llm::DynamicPromptAssembler::format_compact_tool_schema(&cat_tool)
-                })
-                .collect();
-            Some(format!(
-                "Available Tools (Compact Schema):\n{}",
-                tool_lines.join("\n")
-            ))
-        }
+        let catalog_tools: Vec<crate::llm::tool_calling::CatalogTool> = state
+            .mcp_server
+            .list_tools()
+            .tools
+            .into_iter()
+            .map(|t| crate::llm::tool_calling::CatalogTool {
+                server: "native".into(),
+                name: t.name,
+                description: t.description,
+                input_schema: serde_json::to_value(&t.input_schema).unwrap_or_default(),
+                embed_extra: String::new(),
+            })
+            .collect();
+        DynamicToolPruner::build_compact_schema(&catalog_tools, &principal, true)
     } else {
         None
     };
@@ -1228,10 +1273,29 @@ pub async fn handle_command_as(
     req_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     authorize_command(principal, command)?;
-    handle_command(state, command, payload, tx, req_id).await
+    handle_command_with_principal(
+        DynamicToolPruner::principal_from_command_principal(principal),
+        state,
+        command,
+        payload,
+        tx,
+        req_id,
+    )
+    .await
 }
 
 pub async fn handle_command(
+    state: Arc<AppState>,
+    command: &str,
+    payload: serde_json::Value,
+    tx: Option<tokio::sync::mpsc::Sender<String>>,
+    req_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    handle_command_with_principal(Principal::Owner, state, command, payload, tx, req_id).await
+}
+
+async fn handle_command_with_principal(
+    turn_principal: Principal,
     state: Arc<AppState>,
     command: &str,
     payload: serde_json::Value,
@@ -1279,7 +1343,15 @@ pub async fn handle_command(
     // trong lúc sinh, `setup` đẩy tiến độ tải model (3,7 GB — không có tiến độ
     // thì người dùng không phân biệt được "đang tải" với "treo").
     if commands::llm::owns(command) {
-        return commands::llm::handle(state, command, payload, tx, req_id).await;
+        return commands::llm::handle_for_principal(
+            state,
+            command,
+            payload,
+            tx,
+            req_id,
+            turn_principal,
+        )
+        .await;
     }
     if commands::setup::owns(command) {
         return commands::setup::handle(state, command, payload, tx, req_id).await;
