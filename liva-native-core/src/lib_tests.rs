@@ -1061,3 +1061,419 @@ mod k264_chat_completion_config_tests {
         let _ = std::fs::remove_dir_all(cfg_path.parent().expect("dir"));
     }
 }
+
+/// K275 (`N13-DUOI-N2-T8`): đường chữ (`chat`, `telegram`, `openai`) khi bị huỷ giữa
+/// chừng phải ghi phần đã sinh vào `turn_ledger.partial_reply` qua cùng hàm cắt độ dài
+/// (`MAX_PARTIAL_REPLY_CHARS`) và mã hoá AES-256-GCM (`partial_reply_for_ledger`).
+#[allow(clippy::await_holding_lock)]
+mod k275_text_partial_reply_tests {
+    use super::*;
+    use crate::agent::graph::MAX_PARTIAL_REPLY_CHARS;
+    use crate::agent::graph::turn_record::{
+        CHAT_ENTRY_PATH, OPENAI_ENTRY_PATH, TELEGRAM_ENTRY_PATH,
+    };
+    use crate::llm::engine::TestDualChannelStub;
+    use std::time::{Duration, Instant};
+
+    type LedgerRow = (
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+
+    fn state_toi_thieu_k275() -> Arc<AppState> {
+        let capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            64,
+            64,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        Arc::new(AppState {
+            db: crate::db::DatabasePool::new_in_memory().expect("db in-memory"),
+            crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
+            stt: tokio::sync::Mutex::new(crate::stt::SttManager::new("non_existent_dir")),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            embedder: AppState::empty_embedder(),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        })
+    }
+
+    async fn wait_latest_ledger_row(state: &Arc<AppState>) -> LedgerRow {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let row: Option<LedgerRow> = state
+                .db
+                .spawn_writer(|conn| {
+                    conn.query_row(
+                        "SELECT entry_path, ended_at, outcome, err_kind, partial_reply \
+                         FROM turn_ledger ORDER BY rowid DESC LIMIT 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                })
+                .await
+                .ok();
+            if let Some(row) = row
+                && row.1.is_some()
+            {
+                return row;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "turn_ledger chưa có dòng đã đóng trong 5s"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    async fn wait_latest_telemetry_row(state: &Arc<AppState>) -> (String, String, Option<String>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let row = state
+                .db
+                .spawn_writer(|conn| {
+                    conn.query_row(
+                        "SELECT entry_path, outcome, err_kind \
+                         FROM turn_telemetry ORDER BY id DESC LIMIT 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                })
+                .await
+                .ok();
+            if let Some(row) = row {
+                return row;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "turn_telemetry chưa có dòng trong 5s"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn k275_duong_chu_non_stream_bi_huy_ghi_partial_reply_ma_hoa_cho_ca_ba_duong() {
+        let _cancel_lock = crate::llm::engine::CANCEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        for entry_path in [CHAT_ENTRY_PATH, TELEGRAM_ENTRY_PATH, OPENAI_ENTRY_PATH] {
+            let state = state_toi_thieu_k275();
+            let router = state.llm.require_router().expect("router");
+            {
+                let mut guard = router.lock().await;
+                guard.test_dual_channel_stub = Some(TestDualChannelStub {
+                    chunks: vec![
+                        ("suy nghĩ ẩn bí mật".to_string(), true),
+                        ("Xin chào ".to_string(), false),
+                        (format!("từ {entry_path}"), false),
+                        (" phần sau lệnh huỷ".to_string(), false),
+                    ],
+                    cancel_before_chunk: Some(3),
+                    return_ok_on_cancel: false,
+                    sync_after_chunk: None,
+                });
+            }
+
+            let scope =
+                crate::agent::graph::ConversationMemoryScope::new("local", "k275").expect("scope");
+            let res = handle_chat_completion_scoped(
+                Arc::clone(&state),
+                serde_json::json!({
+                    "messages": [{ "role": "user", "content": "Chào LIVA" }]
+                }),
+                None,
+                None,
+                scope,
+                entry_path,
+            )
+            .await;
+            assert!(res.is_err(), "{entry_path}: lượt bị huỷ phải trả Err");
+
+            let (path, ended, outcome, err_kind, partial) = wait_latest_ledger_row(&state).await;
+            assert_eq!(path, entry_path);
+            assert!(ended.is_some());
+            assert_eq!(outcome.as_deref(), Some("aborted"));
+            assert_eq!(err_kind.as_deref(), Some("user_cancelled"));
+
+            let encrypted = partial.unwrap_or_else(|| {
+                panic!(
+                    "{entry_path}: turn_ledger.partial_reply phải có giá trị khi bị huỷ giữa chừng"
+                )
+            });
+            let expected_plain = format!("Xin chào từ {entry_path}");
+            assert_ne!(
+                encrypted, expected_plain,
+                "{entry_path}: partial_reply phải được mã hoá, không lưu plaintext"
+            );
+            assert!(
+                !encrypted.contains("Xin chào") && !encrypted.contains("suy nghĩ"),
+                "{entry_path}: ciphertext không được lộ nguyên văn hay phần suy nghĩ ẩn"
+            );
+            let decrypted = state.crypto.decrypt(&encrypted);
+            assert_eq!(
+                decrypted, expected_plain,
+                "{entry_path}: giải mã phải khớp đúng phần hiển thị trước lúc huỷ"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn k275_duong_chu_stream_dong_kenh_ghi_partial_reply_ma_hoa_cho_ca_ba_duong() {
+        let _cancel_lock = crate::llm::engine::CANCEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        for entry_path in [CHAT_ENTRY_PATH, TELEGRAM_ENTRY_PATH, OPENAI_ENTRY_PATH] {
+            let state = state_toi_thieu_k275();
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
+            let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel::<()>(1);
+            let router = state.llm.require_router().expect("router");
+            {
+                let mut guard = router.lock().await;
+                guard.test_dual_channel_stub = Some(TestDualChannelStub {
+                    chunks: vec![
+                        ("nội tâm ẩn".to_string(), true),
+                        (format!("Đang stream {entry_path}"), false),
+                        (" mẩu sau khi đóng kênh".to_string(), false),
+                    ],
+                    cancel_before_chunk: None,
+                    return_ok_on_cancel: false,
+                    sync_after_chunk: Some((1, ready_tx, resume_rx)),
+                });
+            }
+
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(8);
+            let scope =
+                crate::agent::graph::ConversationMemoryScope::new("local", "k275s").expect("scope");
+            let state_run = Arc::clone(&state);
+            let handle = tokio::spawn(async move {
+                handle_chat_completion_scoped(
+                    state_run,
+                    serde_json::json!({
+                        "messages": [{ "role": "user", "content": "Kể chuyện" }],
+                        "stream": true
+                    }),
+                    Some(tx),
+                    Some(format!("req_{entry_path}")),
+                    scope,
+                    entry_path,
+                )
+                .await
+            });
+
+            // Chờ đúng lúc mẩu hiển thị đầu tiên đã gửi xong rồi đóng đầu nhận (như hết
+            // ngân sách thời gian Telegram/OpenAI hoặc client ngắt SSE).
+            tokio::task::spawn_blocking(move || ready_rx.recv().expect("ready"))
+                .await
+                .expect("join ready");
+            let mut got_visible = false;
+            while let Ok(raw) = rx.try_recv() {
+                if raw.contains(&format!("Đang stream {entry_path}")) {
+                    got_visible = true;
+                }
+            }
+            assert!(
+                got_visible,
+                "{entry_path}: client phải đã nhận mẩu hiển thị"
+            );
+            drop(rx);
+            resume_tx.send(()).expect("resume");
+
+            let res = handle.await.expect("join task");
+            assert!(res.is_err(), "{entry_path}: stream đóng kênh phải trả Err");
+
+            let (path, ended, outcome, err_kind, partial) = wait_latest_ledger_row(&state).await;
+            assert_eq!(path, entry_path);
+            assert!(ended.is_some());
+            assert_eq!(outcome.as_deref(), Some("aborted"));
+            assert_eq!(err_kind.as_deref(), Some("user_cancelled"));
+
+            let encrypted = partial.unwrap_or_else(|| {
+                panic!("{entry_path}: stream bị đóng kênh phải lưu partial_reply đã mã hoá")
+            });
+            let expected_plain = format!("Đang stream {entry_path}");
+            assert_ne!(encrypted, expected_plain);
+            assert_eq!(state.crypto.decrypt(&encrypted), expected_plain);
+
+            let (tel_path, tel_outcome, tel_kind) = wait_latest_telemetry_row(&state).await;
+            assert_eq!(tel_path, entry_path);
+            assert_eq!(tel_outcome, "aborted");
+            assert_eq!(tel_kind.as_deref(), Some("user_cancelled"));
+        }
+    }
+
+    #[tokio::test]
+    async fn k275_duong_chu_cat_do_dai_toi_da_va_ma_hoa_utf8() {
+        let _cancel_lock = crate::llm::engine::CANCEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let state = state_toi_thieu_k275();
+        let long_a = "á".repeat(MAX_PARTIAL_REPLY_CHARS + 300);
+        let router = state.llm.require_router().expect("router");
+        {
+            let mut guard = router.lock().await;
+            guard.test_dual_channel_stub = Some(TestDualChannelStub {
+                chunks: vec![
+                    (long_a, false),
+                    ("đoạn thừa bị cắt".to_string(), false),
+                    ("sau lệnh huỷ".to_string(), false),
+                ],
+                cancel_before_chunk: Some(2),
+                return_ok_on_cancel: false,
+                sync_after_chunk: None,
+            });
+        }
+
+        let scope =
+            crate::agent::graph::ConversationMemoryScope::new("local", "k275len").expect("scope");
+        let res = handle_chat_completion_scoped(
+            Arc::clone(&state),
+            serde_json::json!({
+                "messages": [{ "role": "user", "content": "Viết bài dài" }]
+            }),
+            None,
+            None,
+            scope,
+            CHAT_ENTRY_PATH,
+        )
+        .await;
+        assert!(res.is_err());
+
+        let (_, _, outcome, _, partial) = wait_latest_ledger_row(&state).await;
+        assert_eq!(outcome.as_deref(), Some("aborted"));
+        let encrypted = partial.expect("phải có partial_reply");
+        assert!(!encrypted.contains("ááá"));
+        let decrypted = state.crypto.decrypt(&encrypted);
+        assert_eq!(
+            decrypted.chars().count(),
+            MAX_PARTIAL_REPLY_CHARS,
+            "partial_reply phải bị cắt đúng MAX_PARTIAL_REPLY_CHARS ký tự Unicode"
+        );
+        assert!(decrypted.chars().all(|c| c == 'á'));
+    }
+
+    #[tokio::test]
+    async fn k275_callback_stopped_ok_ghi_partial_con_hoan_tat_va_chi_thought_giu_null() {
+        let _cancel_lock = crate::llm::engine::CANCEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let scope =
+            crate::agent::graph::ConversationMemoryScope::new("local", "k275edge").expect("scope");
+
+        // 1. Nhánh Ok(out) với CallbackStopped vẫn phải lưu partial_reply đã mã hoá.
+        let state_cb = state_toi_thieu_k275();
+        {
+            let router = state_cb.llm.require_router().expect("router");
+            let mut guard = router.lock().await;
+            guard.test_dual_channel_stub = Some(TestDualChannelStub {
+                chunks: vec![
+                    ("một nửa câu trả lời".to_string(), false),
+                    ("không kịp sinh".to_string(), false),
+                ],
+                cancel_before_chunk: Some(1),
+                return_ok_on_cancel: true,
+                sync_after_chunk: None,
+            });
+        }
+        let ok_res = handle_chat_completion_scoped(
+            Arc::clone(&state_cb),
+            serde_json::json!({
+                "messages": [{ "role": "user", "content": "Thử callback stop" }]
+            }),
+            None,
+            None,
+            scope.clone(),
+            OPENAI_ENTRY_PATH,
+        )
+        .await;
+        assert!(ok_res.is_ok());
+        let (path, _, outcome, err_kind, partial) = wait_latest_ledger_row(&state_cb).await;
+        assert_eq!(path, OPENAI_ENTRY_PATH);
+        assert_eq!(outcome.as_deref(), Some("aborted"));
+        assert_eq!(err_kind.as_deref(), Some("user_cancelled"));
+        assert_eq!(
+            state_cb.crypto.decrypt(&partial.expect("partial_reply")),
+            "một nửa câu trả lời"
+        );
+
+        // 2. Lượt hoàn tất bình thường: partial_reply phải giữ NULL.
+        let state_done = state_toi_thieu_k275();
+        {
+            let router = state_done.llm.require_router().expect("router");
+            let mut guard = router.lock().await;
+            guard.test_dual_channel_stub = Some(TestDualChannelStub {
+                chunks: vec![("Trả lời trọn vẹn".to_string(), false)],
+                cancel_before_chunk: None,
+                return_ok_on_cancel: false,
+                sync_after_chunk: None,
+            });
+        }
+        let done_res = handle_chat_completion_scoped(
+            Arc::clone(&state_done),
+            serde_json::json!({
+                "messages": [{ "role": "user", "content": "Xong chưa" }]
+            }),
+            None,
+            None,
+            scope.clone(),
+            CHAT_ENTRY_PATH,
+        )
+        .await;
+        assert!(done_res.is_ok());
+        let (_, _, outcome, err_kind, partial) = wait_latest_ledger_row(&state_done).await;
+        assert_eq!(outcome.as_deref(), Some("completed"));
+        assert_eq!(err_kind, None);
+        assert_eq!(partial, None, "lượt hoàn tất không được ghi partial_reply");
+
+        // 3. Lượt bị huỷ khi mới có thought ẩn (chưa có chữ hiển thị): partial_reply giữ NULL.
+        let state_thought = state_toi_thieu_k275();
+        {
+            let router = state_thought.llm.require_router().expect("router");
+            let mut guard = router.lock().await;
+            guard.test_dual_channel_stub = Some(TestDualChannelStub {
+                chunks: vec![
+                    ("chỉ mới suy nghĩ".to_string(), true),
+                    ("chưa kịp nói".to_string(), false),
+                ],
+                cancel_before_chunk: Some(1),
+                return_ok_on_cancel: false,
+                sync_after_chunk: None,
+            });
+        }
+        let thought_res = handle_chat_completion_scoped(
+            Arc::clone(&state_thought),
+            serde_json::json!({
+                "messages": [{ "role": "user", "content": "Suy nghĩ đi" }]
+            }),
+            None,
+            None,
+            scope,
+            TELEGRAM_ENTRY_PATH,
+        )
+        .await;
+        assert!(thought_res.is_err());
+        let (_, _, outcome, err_kind, partial) = wait_latest_ledger_row(&state_thought).await;
+        assert_eq!(outcome.as_deref(), Some("aborted"));
+        assert_eq!(err_kind.as_deref(), Some("user_cancelled"));
+        assert_eq!(
+            partial, None,
+            "chỉ có suy nghĩ ẩn trước lúc huỷ thì partial_reply phải giữ NULL"
+        );
+    }
+}

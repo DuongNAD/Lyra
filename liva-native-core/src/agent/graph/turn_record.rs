@@ -7,11 +7,13 @@
 //! không bỏ lát nào); `None` = không biết (lượt lỗi/huỷ, chưa có kết quả sinh).
 //! ID là nhãn do bộ dựng prompt đặt (`turn_N`, `msg_N`, `p0_core_persona`,
 //! `p1_active_tool_schemas`), không chứa nội dung hội thoại.
-//! `partial_reply` chỉ có giá trị khi nút
-//! `chat_completion` bị huỷ sau khi người dùng đã nghe >= 1 mệnh đề
-//! ([`build_close_with_partial`], đã cắt độ dài và mã hoá); đường chữ
-//! (`chat_close`) vẫn để trống. `reused_prefix_tokens` có ở cả hai đường cho
-//! lượt thành công (đường thoại lấy từ [`TurnTokens`]); lượt lỗi/huỷ để trống.
+//! `partial_reply` có giá trị đã cắt độ dài và mã hoá
+//! (`heard_reply::partial_reply_for_ledger`) khi lượt bị huỷ giữa chừng:
+//! đường thoại qua [`build_close_with_partial`] sau khi người dùng đã nghe
+//! ít nhất 1 mệnh đề, và đường chữ (`chat`/`telegram`/`openai`) qua
+//! [`chat_close_with_partial`] khi đã sinh ít nhất 1 mẩu chữ hiển thị.
+//! `reused_prefix_tokens` có ở cả hai đường cho lượt thành công (đường thoại
+//! lấy từ [`TurnTokens`]); lượt lỗi/huỷ để trống.
 //! Lượt thành công dừng vì chạm trần token ghi `outcome = 'max_tokens'`.
 
 use crate::db::DatabasePool as Database;
@@ -279,16 +281,17 @@ pub async fn reconcile_completed_turn_interrupted(
     Ok(false)
 }
 
-/// Dữ liệu đóng lượt cho đường chữ. `out` là kết quả sinh khi có.
-///
-/// `partial_reply` để trống: đường chữ chưa mã hoá/cắt phần trả lời dở.
+/// Dữ liệu đóng lượt cho đường chữ kèm phần trả lời dở ĐÃ cắt độ dài và mã hoá
+/// (`heard_reply::partial_reply_for_ledger`). Người gọi không được truyền
+/// plaintext vào `partial_reply_encrypted`.
 /// `dropped_slices` lấy từ `out.dropped_slice_ids` (rỗng → `Some("[]")`);
 /// không có `out` (lỗi/huỷ trước khi có kết quả) → `None`.
-pub fn chat_close(
+pub fn chat_close_with_partial(
     outcome: TurnOutcome,
     err_kind: Option<&str>,
     model_id: &str,
     out: Option<&crate::llm::engine::CompletionOutput>,
+    partial_reply_encrypted: Option<String>,
 ) -> TurnClose {
     TurnClose {
         ended_at_ms: now_ms(),
@@ -298,9 +301,20 @@ pub fn chat_close(
         reused_prefix_tokens: out.map(|o| o.reused_prefix_tokens as i64),
         completion_tokens: out.map(|o| o.completion_tokens as i64),
         dropped_slices: out.and_then(|o| encode_dropped_slices(&o.dropped_slice_ids)),
-        partial_reply: None,
+        partial_reply: partial_reply_encrypted,
         err_kind: err_kind.map(str::to_string),
     }
+}
+
+/// Dữ liệu đóng lượt cho đường chữ không kèm `partial_reply` (lượt hoàn tất
+/// hoặc lỗi). Giữ nguyên chữ ký cũ, uỷ thác sang [`chat_close_with_partial`].
+pub fn chat_close(
+    outcome: TurnOutcome,
+    err_kind: Option<&str>,
+    model_id: &str,
+    out: Option<&crate::llm::engine::CompletionOutput>,
+) -> TurnClose {
+    chat_close_with_partial(outcome, err_kind, model_id, out, None)
 }
 
 /// Giữ một lượt đã mở cho tới khi đóng. `finish` đóng với kết quả thật; nếu
@@ -828,5 +842,23 @@ mod tests {
         assert!(ended_at.is_some());
         assert_eq!(outcome.as_deref(), Some("error"));
         assert_eq!(err_kind.as_deref(), Some("panic"));
+    }
+
+    #[test]
+    fn chat_close_with_partial_giu_partial_va_chat_close_giu_none() {
+        let with_p = chat_close_with_partial(
+            TurnOutcome::Aborted,
+            Some("user_cancelled"),
+            "m.gguf",
+            None,
+            Some("enc_blob".to_string()),
+        );
+        assert_eq!(with_p.outcome, TurnOutcome::Aborted);
+        assert_eq!(with_p.err_kind.as_deref(), Some("user_cancelled"));
+        assert_eq!(with_p.partial_reply.as_deref(), Some("enc_blob"));
+
+        let without_p = chat_close(TurnOutcome::Completed, None, "m.gguf", None);
+        assert_eq!(without_p.outcome, TurnOutcome::Completed);
+        assert_eq!(without_p.partial_reply, None);
     }
 }
