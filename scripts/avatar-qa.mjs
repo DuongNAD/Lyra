@@ -136,7 +136,7 @@ function parseModelSpec(spec) {
   return { id: base, label: base, filePath };
 }
 
-async function discoverVrmSpecs(opts) {
+export async function discoverVrmSpecs(opts) {
   const specs = [];
   const seen = new Set();
 
@@ -161,13 +161,29 @@ async function discoverVrmSpecs(opts) {
   }
 
   // Nếu người dùng không truyền --model tường minh thì quét thư mục model nội bộ
+  // (hỗ trợ cả dạng phẳng `<dir>/*.vrm` và cấu trúc 1 cấp `<dir>/<nhan-vat>/*.vrm`, bỏ qua `_refs`/`.`).
   if (specs.length === 0) {
     try {
       const entries = await fs.readdir(opts.modelsDir, { withFileTypes: true });
-      const vrmFiles = entries
-        .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.vrm'))
-        .map((e) => path.join(opts.modelsDir, e.name))
-        .sort();
+      const vrmFiles = [];
+      for (const entry of entries) {
+        if (entry.isFile() && entry.name.toLowerCase().endsWith('.vrm')) {
+          vrmFiles.push(path.join(opts.modelsDir, entry.name));
+        } else if (
+          entry.isDirectory() &&
+          !entry.name.startsWith('.') &&
+          !entry.name.startsWith('_')
+        ) {
+          const subDir = path.join(opts.modelsDir, entry.name);
+          const subEntries = await fs.readdir(subDir, { withFileTypes: true });
+          for (const sub of subEntries) {
+            if (sub.isFile() && sub.name.toLowerCase().endsWith('.vrm')) {
+              vrmFiles.push(path.join(subDir, sub.name));
+            }
+          }
+        }
+      }
+      vrmFiles.sort();
       for (const f of vrmFiles) addSpec(f);
     } catch {
       // Thư mục không tồn tại (bình thường trên CI vì *.vrm bị gitignore)
