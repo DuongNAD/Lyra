@@ -76,6 +76,9 @@ const WIDGET_COMMANDS: &[&str] = &[
     "message:confirm",
     "message:cancel",
     "message:pending",
+    "smart_drive:pending_plans",
+    "smart_drive:confirm_apply",
+    "smart_drive:cancel_plan",
     "messenger:status",
     "telemetry:summary",
     // U20 Passive Observation (Read-Only Status & One-Way Emergency Revoke/Purge Only;
@@ -162,6 +165,9 @@ const DASHBOARD_COMMANDS: &[&str] = &[
     "message:confirm",
     "message:cancel",
     "message:pending",
+    "smart_drive:pending_plans",
+    "smart_drive:confirm_apply",
+    "smart_drive:cancel_plan",
     "messenger:status",
     "get_tasks",
     "add_task",
@@ -483,6 +489,37 @@ mod tests {
                 authorize_command(denied, cmd).is_err(),
                 "{denied:?} phải bị từ chối với {cmd}"
             );
+        }
+    }
+
+    #[test]
+    fn k271_smart_drive_phase2_chi_mo_cho_widget_va_dashboard_tu_choi_setup_va_telegram() {
+        for cmd in [
+            "smart_drive:pending_plans",
+            "smart_drive:confirm_apply",
+            "smart_drive:cancel_plan",
+        ] {
+            assert!(
+                is_known_command(cmd),
+                "{cmd} phải nằm trong is_known_command"
+            );
+            for allowed in [
+                CommandPrincipal::TauriWidget,
+                CommandPrincipal::TauriDashboard,
+                CommandPrincipal::LocalCli,
+                CommandPrincipal::Test,
+            ] {
+                assert!(
+                    authorize_command(allowed, cmd).is_ok(),
+                    "{allowed:?} phải được phép gọi {cmd} (xác nhận pha 2 N29)"
+                );
+            }
+            for denied in [CommandPrincipal::TauriSetup, CommandPrincipal::Telegram] {
+                assert!(
+                    authorize_command(denied, cmd).is_err(),
+                    "{denied:?} phải bị từ chối fail-closed với {cmd}"
+                );
+            }
         }
     }
 
