@@ -15,12 +15,12 @@
         class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/30"
         data-testid="smart-drive-plan-count"
       >
-        {{ plan.count }} mục · còn {{ plan.expiresInSecs }}s
+        {{ t('wg_sd_plan_count', { count: plan.count, secs: plan.expiresInSecs }) }}
       </span>
     </div>
 
     <p class="text-[11px] text-amber-200/90 mb-2">
-      Xác nhận sẽ thực hiện thay đổi tệp thật trên ổ đĩa theo đúng kế hoạch chạy thử dưới đây.
+      {{ t('wg_sd_notice') }}
     </p>
 
     <ul
@@ -68,7 +68,7 @@
         data-testid="smart-drive-confirm-btn"
         @click="onConfirm"
       >
-        {{ busy ? 'Đang thực thi...' : 'Xác nhận thực thi' }}
+        {{ busy ? t('wg_sd_applying') : t('wg_sd_confirm') }}
       </button>
       <button
         type="button"
@@ -77,7 +77,7 @@
         data-testid="smart-drive-cancel-btn"
         @click="onCancel"
       >
-        Huỷ bỏ
+        {{ t('wg_sd_cancel') }}
       </button>
     </div>
   </div>
@@ -85,11 +85,14 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useI18n } from '../composables/useI18n';
 import type {
   SmartDriveCancelPayload,
   SmartDriveConfirmPayload,
   SmartDrivePendingPlan,
 } from '../composables/useSmartDriveConfirm';
+
+const { t } = useI18n();
 
 const props = defineProps<{
   plan: SmartDrivePendingPlan | null;
@@ -104,8 +107,8 @@ const emit = defineEmits<{
 
 const titleText = computed(() =>
   props.plan?.kind === 'organize'
-    ? 'Xác nhận sắp xếp tệp (SmartDrive)'
-    : 'Xác nhận dọn tệp rác (SmartDrive)',
+    ? t('wg_sd_title_organize')
+    : t('wg_sd_title_clean'),
 );
 
 const canConfirm = computed(
@@ -116,9 +119,9 @@ const canConfirm = computed(
 );
 
 function opLabel(op: string): string {
-  if (op === 'delete') return 'Xoá';
-  if (op === 'move') return 'Chuyển';
-  if (op === 'rename') return 'Đổi tên';
+  if (op === 'delete') return t('wg_sd_op_delete');
+  if (op === 'move') return t('wg_sd_op_move');
+  if (op === 'rename') return t('wg_sd_op_rename');
   return op;
 }
 
