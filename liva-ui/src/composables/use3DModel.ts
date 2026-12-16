@@ -1314,9 +1314,11 @@ export function use3DModel(
         if (Number.isFinite(delta)) {
           const springStep = springDtStepper.sanitizeRealDt(delta);
           const maxPhysicsSubsteps = Math.max(1, Math.min(2, activeProfile.maxPhysicsSubsteps));
+          // Làm tròn, không làm tròn lên (cùng lý do với avatarWorker.ts): dt dao động quanh 1/60 s thì làm
+          // tròn lên khiến khung lúc một bước lúc hai nửa bước, lò xo three-vrm rung đuôi tóc, vạt áo.
           const physicsSteps = Math.min(
             maxPhysicsSubsteps,
-            Math.max(1, Math.ceil(springStep.dtS / (1 / 60)))
+            Math.max(1, Math.round(springStep.dtS / (1 / 60)))
           );
           const physicsDelta = springStep.dtS / physicsSteps;
           for (let step = 0; step < physicsSteps; step += 1) {
