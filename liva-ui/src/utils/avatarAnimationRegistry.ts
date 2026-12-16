@@ -17,6 +17,11 @@ export interface AvatarAnimationDefinition {
   crossfadeInS?: number;
   /** Thời gian crossfade ra riêng cho clip (giây, KA26 K210). */
   crossfadeOutS?: number;
+  /**
+   * Clip ưu tiên nằm ngoài git (chuyển động mẫu Tripo ghép sẵn, `public/animations/tripo/`).
+   * App thử nạp clip này trước; thiếu tệp hoặc tệp hỏng thì dùng `clip` như cũ.
+   */
+  preferredClip?: string;
 }
 
 /** 20 khoá clip sống động đợt đầu của Lyra tại `public/animations/lyra/` (K217). */
@@ -153,6 +158,21 @@ export function getAllLyraClipPaths(): Record<AllLyraVrmaClipKey, string> {
     const def = animationByKey.get(key);
     if (def?.clip) {
       out[key] = def.clip;
+    }
+  }
+  return out;
+}
+
+/**
+ * Bảng khoá -> clip ưu tiên ngoài git (`preferredClip`), chỉ gồm khoá có cả `clip` dự phòng.
+ * Tệp không nằm trong repo (xem `public/animations/tripo/README.md`), nên mỗi đường dẫn ở đây
+ * có thể thiếu; bộ nạp tự quay về `clip` khi thiếu.
+ */
+export function getPreferredClipPaths(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const def of AVATAR_ANIMATION_REGISTRY) {
+    if (def.clip && def.preferredClip) {
+      out[def.key] = def.preferredClip;
     }
   }
   return out;

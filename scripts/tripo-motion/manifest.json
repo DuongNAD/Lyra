@@ -1,0 +1,14 @@
+{
+  "note": "Bảng ghép chuyển động mẫu Tripo (biped) vào khoá animation của Lyra. 'preset' là motion_id preset:biped:<preset>; 'keys' là khoá trong avatar-animations.json có preferredClip trỏ tới 'out'; 'keepS' là các đoạn giây giữ lại (nối mềm 0,4 s); 'faceFrom' là clip VRMA cũ để chép nét mặt và hướng nhìn.",
+  "clips": [
+    { "preset": "idle", "out": "idle.vrma", "keys": ["idle"], "loopBlendS": 0.5, "faceFrom": "liva-ui/public/animations/lyra/lyra_idle_breathe.vrma", "faceMode": "tile" },
+    { "preset": "standing_relax", "out": "standing_relax.vrma", "keys": ["idle_breathe"], "loopBlendS": 0.5, "faceFrom": "liva-ui/public/animations/lyra/lyra_idle_breathe.vrma", "faceMode": "tile" },
+    { "preset": "greet_02", "out": "greet_02.vrma", "keys": ["greet"], "faceFrom": "liva-ui/public/animations/lyra/lyra_greet_cup.vrma" },
+    { "preset": "laugh_02", "out": "laugh_02.vrma", "keys": ["laugh"], "faceFrom": "liva-ui/public/animations/lyra/lyra_laugh.vrma" },
+    { "preset": "bow", "out": "bow.vrma", "keys": ["bow"], "keepS": "0.5:5", "faceFrom": "liva-ui/public/animations/lyra/lyra_bow_thanks.vrma" },
+    { "preset": "clap", "out": "clap.vrma", "keys": ["happy"], "keepS": "0:4,12:13.67", "faceFrom": "liva-ui/public/animations/lyra/lyra_happy_v2.vrma" },
+    { "preset": "scratch", "out": "stretch.vrma", "keys": ["wake_up"], "keepS": "2.5:6,12:13.79", "faceFrom": "liva-ui/public/animations/lyra/lyra_wake_up.vrma" },
+    { "preset": "fold_arms", "out": "fold_arms.vrma", "keys": ["hands_on_hips"], "keepS": "0:5,15:17.08", "faceFrom": "liva-ui/public/animations/lyra/hands_on_hips.vrma" },
+    { "preset": "complain_01", "out": "complain_01.vrma", "keys": ["shrug"], "keepS": "2:6.29", "faceFrom": "liva-ui/public/animations/lyra/lyra_shrug_dunno.vrma" }
+  ]
+}
