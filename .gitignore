@@ -210,6 +210,12 @@ models/embedding/
 # lịch sử cũ vẫn còn chúng. Cách lấy file: `liva-ui/public/animations/mixamo/README.md`.
 # Clip `.vrma` làm từ Mixamo cũng là file chuyển động, nên cũng không đưa vào đây.
 liva-ui/public/animations/mixamo/*.fbx
+# Clip chuyển động mẫu Tripo ghép lên Lyra: Paid Output của tài khoản chủ dự án
+# (ToS Tripo 13/11/2026 mục 5.2.2). App dùng được và phát hành kèm bản cài, nhưng
+# không đưa vào repo công khai, giống model Tripo. Thiếu tệp thì app dùng clip cũ.
+# Cách dựng lại: `liva-ui/public/animations/tripo/README.md`.
+liva-ui/public/animations/tripo/*.vrma
+liva-ui/public/animations/tripo/*.glb
 # Repo history-rewrite backups
 *.bundle
 

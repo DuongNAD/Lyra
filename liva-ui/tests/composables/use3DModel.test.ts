@@ -460,6 +460,28 @@ describe('use3DModel', () => {
     expect(model.hasAnimationClip('run')).toBe(false);
   });
 
+  it('bộ clip mặc định thì gửi kèm clip ưu tiên ngoài git; đường dẫn chỉ định thì không', async () => {
+    const scene = new THREE.Object3D();
+    const vrmInstance = { scene, humanoid: {}, update: vi.fn() };
+    mockLoadGLTF.mockImplementation((_url, onLoad) => {
+      onLoad({ userData: { vrm: vrmInstance }, scene });
+    });
+    loadMixamoAnimationSetMock.mockResolvedValue({ clips: {}, failures: {}, preferredUsed: ['idle'], preferredMisses: {} });
+
+    const model = use3DModel();
+    await model.loadModel('models/avatar.vrm');
+    await model.loadAnimationClips();
+    expect(loadMixamoAnimationSetMock).toHaveBeenLastCalledWith(
+      vrmInstance,
+      {},
+      undefined,
+      expect.objectContaining({ idle: '/animations/tripo/idle.vrma', greet: '/animations/tripo/greet_02.vrma' }),
+    );
+
+    await model.loadAnimationClips({ walk: '/animations/custom-walk.vrma' });
+    expect(loadMixamoAnimationSetMock).toHaveBeenLastCalledWith(vrmInstance, { walk: '/animations/custom-walk.vrma' });
+  });
+
   it('updates retargeted animation before vrm.update so spring bones see the current frame', async () => {
     const scene = new THREE.Object3D();
     const vrmUpdate = vi.fn();

@@ -49,6 +49,7 @@ import {
   DEFAULT_MIXAMO_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from './mixamoClipLoader';
+import { getPreferredClipPaths } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
   addAvatarLights,
@@ -1052,12 +1053,23 @@ export function use3DModel(
   }
 
   async function loadAnimationClips(
-    paths = DEFAULT_FULL_AVATAR_CLIP_PATHS ?? DEFAULT_MIXAMO_CLIP_PATHS
+    paths?: Partial<Record<AvatarClipState, string>>
   ) {
     const currentVrm = vrm.value;
     if (!currentVrm) return { loaded: [], failures: {} };
 
-    const result = await loadMixamoAnimationSet(currentVrm, paths);
+    // Bộ mặc định thì thử clip ưu tiên ngoài git trước (Tripo); đường dẫn do người gọi chỉ định thì giữ nguyên.
+    const result = paths
+      ? await loadMixamoAnimationSet(currentVrm, paths)
+      : await loadMixamoAnimationSet(
+        currentVrm,
+        DEFAULT_FULL_AVATAR_CLIP_PATHS ?? DEFAULT_MIXAMO_CLIP_PATHS,
+        undefined,
+        getPreferredClipPaths() as Partial<Record<AvatarClipState, string>>,
+      );
+    if (result.preferredUsed?.length) {
+      logger.info('[use3DModel]', 'Preferred clips loaded', { states: result.preferredUsed });
+    }
     const loaded = Object.keys(result.clips) as AvatarClipState[];
     for (const state of loaded) {
       const clip = result.clips[state];

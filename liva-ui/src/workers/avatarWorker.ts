@@ -35,6 +35,7 @@ import {
   DEFAULT_FULL_AVATAR_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from '../composables/mixamoClipLoader';
+import { getPreferredClipPaths } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
   addAvatarLights,
@@ -1947,7 +1948,15 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         break;
       }
       try {
-        const result = await loadMixamoAnimationSet(vrm, msg.paths ?? DEFAULT_FULL_AVATAR_CLIP_PATHS);
+        // Bộ mặc định thì thử clip ưu tiên ngoài git trước (Tripo); đường dẫn do người gọi chỉ định thì giữ nguyên.
+        const result = msg.paths
+          ? await loadMixamoAnimationSet(vrm, msg.paths)
+          : await loadMixamoAnimationSet(
+            vrm,
+            DEFAULT_FULL_AVATAR_CLIP_PATHS,
+            undefined,
+            getPreferredClipPaths() as Partial<Record<AvatarClipState, string>>,
+          );
         const loadedKeys = Object.keys(result.clips) as AvatarClipState[];
         loadedKeys.forEach((key) => {
           const clip = result.clips[key];
