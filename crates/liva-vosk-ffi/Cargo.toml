@@ -1,0 +1,17 @@
+[package]
+name = "liva-vosk-ffi"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Lớp FFI tối thiểu nạp libvosk lúc chạy (dlopen) cho sidecar nhận lệnh ngoại tuyến của Cốc (KA71). Mọi unsafe của sidecar nằm ở crate này."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+libloading = "0.8"
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

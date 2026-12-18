@@ -94,6 +94,9 @@ fn main() {
             "k252_pc_reconnect_reaps_sidecar_and_keeps_local_timer_ringing",
             || Box::pin(test_pc_reconnect_reaps_sidecar_and_keeps_local_timer_ringing()),
         ),
+        ("ka71_real_asr_sidecar_env_gated", || {
+            Box::pin(test_ka71_real_asr_sidecar_env_gated())
+        }),
     ];
 
     let mut ran = 0usize;
@@ -977,4 +980,123 @@ async fn test_pc_reconnect_reaps_sidecar_and_keeps_local_timer_ringing() {
 
     sim2.stop().await;
     bridge.shutdown().await;
+}
+
+/// Đọc WAV PCM16 mono 16 kHz (chỉ dùng cho test KA71 có biến môi trường).
+fn read_wav_pcm16_mono_16k(p: &std::path::Path) -> Vec<i16> {
+    let b = std::fs::read(p).expect("đọc WAV");
+    assert_eq!(&b[0..4], b"RIFF", "{}", p.display());
+    let mut i = 12;
+    while i + 8 <= b.len() {
+        let id = &b[i..i + 4];
+        let len = u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
+        let body = &b[i + 8..(i + 8 + len).min(b.len())];
+        if id == b"fmt " {
+            let ch = u16::from_le_bytes([body[2], body[3]]);
+            let rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+            let bits = u16::from_le_bytes([body[14], body[15]]);
+            assert_eq!(
+                (ch, rate, bits),
+                (1, 16_000, 16),
+                "WAV phải PCM16 mono 16 kHz"
+            );
+        } else if id == b"data" {
+            return body
+                .chunks_exact(2)
+                .map(|p| i16::from_le_bytes([p[0], p[1]]))
+                .collect();
+        }
+        i += 8 + len + (len & 1);
+    }
+    panic!("WAV không có data: {}", p.display());
+}
+
+/// KA71: cầu nối chạy với sidecar thật `liva-cup-asr` (Vosk ngữ pháp), không phải tiến trình giả.
+///
+/// Chỉ chạy khi có `LIVA_CUP_ASR_BIN`, `LIVA_CUP_ASR_VOSK_LIB`, `LIVA_CUP_ASR_VOSK_MODEL` và
+/// `LIVA_CUP_ASR_WAV` (một câu hỏi giờ, PCM16 mono 16 kHz). CI không có model nên tự bỏ qua.
+async fn test_ka71_real_asr_sidecar_env_gated() {
+    let vars = [
+        "LIVA_CUP_ASR_BIN",
+        "LIVA_CUP_ASR_VOSK_LIB",
+        "LIVA_CUP_ASR_VOSK_MODEL",
+        "LIVA_CUP_ASR_WAV",
+    ]
+    .map(std::env::var_os);
+    let [Some(bin), Some(lib), Some(model), Some(wav)] = vars else {
+        print!("(bỏ qua: thiếu LIVA_CUP_ASR_*) ");
+        return;
+    };
+    let model = PathBuf::from(model);
+    let sha = compute_model_dir_sha256(&model).expect("tính SHA-256 thư mục model thật");
+    let pcm = read_wav_pcm16_mono_16k(std::path::Path::new(&wav));
+
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let clock = Arc::new(FixedClock {
+        unix_secs: 1_797_255_005,
+    });
+    let vol = Arc::new(RecordingVolumeExecutor::default());
+    let offline_cfg = OfflineAsrConfig {
+        sidecar_bin: Some(PathBuf::from(bin)),
+        sidecar_args: vec!["--vosk-lib".to_string(), lib.to_string_lossy().into_owned()],
+        model_dir: Some(model),
+        model_sha256: Some(sha),
+        offline_grace: Duration::from_millis(150),
+        cold_boot_grace: Duration::from_millis(120),
+        drain_timeout: Duration::from_secs(3),
+        tz_offset_minutes: 420,
+        min_confidence: 0.0,
+    };
+    let bridge = start_bridge_with_offline(state_dir.path(), offline_cfg, None, clock, vol).await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    recv_control_until(&mut ws, Duration::from_secs(10), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: true,
+                sidecar_running: true,
+                ..
+            }
+        )
+    })
+    .await;
+    let pid = bridge.offline_sidecar_pid().expect("sidecar thật có PID");
+    assert!(is_pid_alive(pid));
+
+    // Gửi câu nói theo nhịp thời gian thực (khung 20 ms), rồi 3 s im lặng: Vosk (bộ dò hết câu mặc định
+    // của libvosk 0.3.44) chốt câu khoảng 2 s sau khi hết tiếng (đo trên Mac, KA71).
+    let mut frames: Vec<Vec<i16>> = pcm.chunks(320).map(<[i16]>::to_vec).collect();
+    frames.extend(std::iter::repeat_n(vec![0i16; 320], 150));
+    for (i, f) in frames.into_iter().enumerate() {
+        let seq = u32::try_from(i + 1).expect("seq");
+        let frame = encode_envelope(
+            seq,
+            &BodyLinkMessage::MicIn(MicIn {
+                timestamp_ms: u64::from(seq) * 20,
+                samples: f,
+            }),
+        )
+        .expect("encode MicIn")
+        .to_vec();
+        ws.send(Message::Binary(frame)).await.expect("gửi MicIn");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ev = recv_control_until(&mut ws, Duration::from_secs(10), |ev| {
+        matches!(ev, BridgeControlEvent::OfflineCommandResult { kind, .. } if kind == "get_time")
+    })
+    .await;
+    match ev {
+        BridgeControlEvent::OfflineCommandResult {
+            ok, spoken_time_hm, ..
+        } => {
+            assert!(ok);
+            assert_eq!(spoken_time_hm.as_deref(), Some("20:30"));
+        }
+        other => panic!("kỳ vọng get_time, nhận {other:?}"),
+    }
+    bridge.shutdown().await;
+    assert!(
+        wait_pid_dead(pid, Duration::from_secs(5)).await,
+        "sidecar thật phải được thu hồi khi tắt cầu nối"
+    );
 }

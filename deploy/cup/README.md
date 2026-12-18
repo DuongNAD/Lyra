@@ -64,6 +64,13 @@ sudo ./deploy/cup/install.sh \
   --web-dir ./liva-ui-dist
 ```
 
+**Nhận lệnh khi PC tắt (N44, KA71), mặc định tắt.** Thêm `--offline-asr --asr-bin ./liva-cup-asr` (hai binary cùng ra từ `build-arm64.sh`). `install.sh` sẽ:
+- tải `libvosk` 0.3.45 aarch64 và model `vosk-model-small-vn-0.4` (cả hai Apache-2.0), kiểm SHA-256 cố định ghi trong script, lệch hash thì dừng;
+- cài `/usr/local/bin/liva-cup-asr`, `/usr/local/lib/libvosk.so` và model vào `/opt/liva-cup/asr/`;
+- ghi drop-in `/etc/systemd/system/liva-cup-bridge.service.d/20-offline-asr.conf`, thêm `--offline-asr-*` vào `ExecStart`. Mã băm thư mục model do `liva-cup-bridge --print-offline-model-sha256` tính.
+
+Pi không có mạng lúc cài thì truyền `--asr-cache-dir <thư mục có sẵn hai tệp zip>`. Script vẫn kiểm SHA-256. `uninstall.sh` gỡ cả phần này.
+
 Gỡ cài đặt khi cần:
 
 ```bash

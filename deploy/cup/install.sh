@@ -10,6 +10,9 @@ BIN_PATH=""
 WEB_SRC_DIR=""
 ALLOW_PLACEHOLDER_WEB=0
 NO_SYSTEMCTL=0
+OFFLINE_ASR=0
+ASR_BIN_PATH=""
+ASR_CACHE_DIR=""
 
 SERVICE_NAME="liva-cup-bridge.service"
 SERVICE_DEST="/etc/systemd/system/${SERVICE_NAME}"
@@ -24,6 +27,24 @@ WIREPLUMBER_CONF_DEST="/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-defau
 CHROMIUM_MEDIA_POLICY_DEST="/etc/chromium/policies/managed/liva-cup-media.json"
 STATE_DIR="/var/lib/liva-cup-bridge"
 WEB_DEST="/opt/liva-cup/web"
+
+# Nhận lệnh ngoại tuyến N44 (KA71): chỉ cài khi truyền --offline-asr (mặc định TẮT).
+# Hai gói tải theo SHA-256 cố định; lệch hash thì dừng, không cài gì của phần này (fail-closed).
+ASR_BIN_DEST="/usr/local/bin/liva-cup-asr"
+ASR_LIB_DEST="/usr/local/lib/libvosk.so"
+ASR_ROOT="/opt/liva-cup/asr"
+ASR_MODEL_NAME="vosk-model-small-vn-0.4"
+ASR_MODEL_DIR="${ASR_ROOT}/${ASR_MODEL_NAME}"
+SERVICE_DROPIN_DIR="/etc/systemd/system/${SERVICE_NAME}.d"
+SERVICE_DROPIN="${SERVICE_DROPIN_DIR}/20-offline-asr.conf"
+# libvosk 0.3.45 aarch64 (Apache-2.0, https://github.com/alphacep/vosk-api)
+VOSK_LIB_ZIP="vosk-linux-aarch64-0.3.45.zip"
+VOSK_LIB_URL="https://github.com/alphacep/vosk-api/releases/download/v0.3.45/${VOSK_LIB_ZIP}"
+VOSK_LIB_SHA256="45e95d37755deb07568e79497d7feba8c03aee5a9e071df29961aa023fd94541"
+# Model tiếng Việt nhỏ (Apache-2.0, https://alphacephei.com/vosk/models), 33 656 337 byte
+VOSK_MODEL_ZIP="${ASR_MODEL_NAME}.zip"
+VOSK_MODEL_URL="https://alphacephei.com/vosk/models/${VOSK_MODEL_ZIP}"
+VOSK_MODEL_SHA256="efe5c8494212110471a79befc48c79da679e5b1fc52a4ffb500222ff86d622e5"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,9 +64,26 @@ while [[ $# -gt 0 ]]; do
       NO_SYSTEMCTL=1
       shift
       ;;
+    --offline-asr)
+      OFFLINE_ASR=1
+      shift
+      ;;
+    --asr-bin)
+      ASR_BIN_PATH="${2:-}"
+      shift 2
+      ;;
+    --asr-cache-dir)
+      ASR_CACHE_DIR="${2:-}"
+      shift 2
+      ;;
     -h|--help)
       cat <<'EOF'
 Sử dụng: sudo ./install.sh [--bin <đường_dẫn_liva-cup-bridge>] [--web-dir <liva-ui/dist>] [--allow-placeholder-web] [--no-systemctl]
+                           [--offline-asr [--asr-bin <đường_dẫn_liva-cup-asr>] [--asr-cache-dir <thư_mục_zip_tải_sẵn>]]
+
+--offline-asr   Bật nhận lệnh ngoại tuyến (N44, mặc định TẮT): cài liva-cup-asr, libvosk 0.3.45 aarch64 và
+                model vosk-model-small-vn-0.4 (tải theo SHA-256 cố định), thêm drop-in systemd 20-offline-asr.conf.
+--asr-cache-dir Thư mục có sẵn hai tệp zip (cài không cần mạng); vẫn kiểm SHA-256.
 EOF
       exit 0
       ;;
@@ -169,6 +207,95 @@ fi
 install -D -m 0644 "$SCRIPT_DIR/liva-cup-bridge.service" "$SERVICE_DEST"
 install -D -m 0644 "$SCRIPT_DIR/liva-cup-kiosk.desktop" "$AUTOSTART_DEST"
 install -D -m 0644 "$SCRIPT_DIR/chromium-policies/liva-cup-media.json" "$CHROMIUM_MEDIA_POLICY_DEST"
+
+# Lấy một tệp zip đã ghim SHA-256: dùng bản trong --asr-cache-dir nếu có, không thì tải HTTPS. Lệch hash là dừng.
+fetch_pinned_zip() {
+  local name="$1" url="$2" sha="$3" dest_dir="$4"
+  local out="$dest_dir/$name"
+  if [[ -n "$ASR_CACHE_DIR" && -f "$ASR_CACHE_DIR/$name" ]]; then
+    cp -f "$ASR_CACHE_DIR/$name" "$out"
+  else
+    if ! command -v curl >/dev/null 2>&1; then
+      echo "[error] Cần curl để tải $name (hoặc truyền --asr-cache-dir)." >&2
+      return 1
+    fi
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$out" "$url"
+  fi
+  if ! echo "$sha  $out" | sha256sum -c --status -; then
+    echo "[error] Sai SHA-256 của $name (mong đợi $sha). Không cài nhận lệnh ngoại tuyến." >&2
+    return 1
+  fi
+}
+
+unzip_to() {
+  local zip="$1" dest="$2"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$zip" -d "$dest"
+  else
+    python3 -m zipfile -e "$zip" "$dest"
+  fi
+}
+
+if [[ "$OFFLINE_ASR" -eq 1 ]]; then
+  if [[ -n "$ASR_BIN_PATH" ]]; then
+    if [[ ! -f "$ASR_BIN_PATH" ]]; then
+      echo "[error] Không thấy liva-cup-asr tại: $ASR_BIN_PATH" >&2
+      exit 1
+    fi
+  elif [[ ! -x "$ASR_BIN_DEST" ]]; then
+    echo "[error] --offline-asr cần --asr-bin <liva-cup-asr> cho lần cài đầu." >&2
+    exit 1
+  fi
+  ASR_TMP="$(mktemp -d)"
+  trap 'rm -rf "$ASR_TMP"' EXIT
+  fetch_pinned_zip "$VOSK_LIB_ZIP" "$VOSK_LIB_URL" "$VOSK_LIB_SHA256" "$ASR_TMP" || exit 1
+  fetch_pinned_zip "$VOSK_MODEL_ZIP" "$VOSK_MODEL_URL" "$VOSK_MODEL_SHA256" "$ASR_TMP" || exit 1
+  unzip_to "$ASR_TMP/$VOSK_LIB_ZIP" "$ASR_TMP/lib"
+  unzip_to "$ASR_TMP/$VOSK_MODEL_ZIP" "$ASR_TMP/model"
+  if [[ ! -f "$ASR_TMP/lib/vosk-linux-aarch64-0.3.45/libvosk.so" || ! -d "$ASR_TMP/model/$ASR_MODEL_NAME" ]]; then
+    echo "[error] Gói Vosk không đúng cấu trúc mong đợi." >&2
+    exit 1
+  fi
+  # libvosk cần thư viện hệ thống (ví dụ libatomic.so.1 từ gói libatomic1). Thiếu thì dừng trước khi cài gì.
+  ASR_MISSING_LIBS="$(ldd "$ASR_TMP/lib/vosk-linux-aarch64-0.3.45/libvosk.so" 2>/dev/null | awk '/not found/ {print $1}' | tr '\n' ' ')"
+  if [[ -n "${ASR_MISSING_LIBS// /}" ]]; then
+    echo "[error] libvosk thiếu thư viện hệ thống: ${ASR_MISSING_LIBS}. Cài trước (ví dụ: sudo apt install libatomic1) rồi chạy lại." >&2
+    exit 1
+  fi
+  if [[ -n "$ASR_BIN_PATH" ]]; then
+    install -D -m 0755 "$ASR_BIN_PATH" "$ASR_BIN_DEST"
+  fi
+  install -D -m 0644 "$ASR_TMP/lib/vosk-linux-aarch64-0.3.45/libvosk.so" "$ASR_LIB_DEST"
+  rm -rf "$ASR_MODEL_DIR"
+  install -d -m 0755 "$ASR_ROOT"
+  cp -a "$ASR_TMP/model/$ASR_MODEL_NAME" "$ASR_MODEL_DIR"
+  chown -R root:root "$ASR_ROOT"
+  find "$ASR_ROOT" -type d -exec chmod 0755 {} +
+  find "$ASR_ROOT" -type f -exec chmod 0644 {} +
+  ASR_MODEL_SHA256="$("$BIN_DEST" --print-offline-model-sha256 "$ASR_MODEL_DIR")"
+  if [[ ! "$ASR_MODEL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "[error] Không tính được SHA-256 thư mục model: $ASR_MODEL_SHA256" >&2
+    exit 1
+  fi
+  install -d -m 0755 "$SERVICE_DROPIN_DIR"
+  # ExecStart đầu tiên để trống là cách systemd xoá dòng ExecStart của unit gốc trước khi đặt dòng mới.
+  cat >"$SERVICE_DROPIN" <<EOF
+# Sinh bởi install.sh --offline-asr (KA71). Gỡ tệp này (hoặc chạy uninstall.sh) để tắt nhận lệnh ngoại tuyến.
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/liva-cup-bridge \\
+  --ws-bind 127.0.0.1:9444 \\
+  --state-dir /var/lib/liva-cup-bridge \\
+  --web-dir /opt/liva-cup/web \\
+  --session-token-file /var/lib/liva-cup-bridge/session.token \\
+  --offline-asr-sidecar ${ASR_BIN_DEST} \\
+  --offline-asr-model-dir ${ASR_MODEL_DIR} \\
+  --offline-asr-model-sha256 ${ASR_MODEL_SHA256}
+ReadOnlyPaths=${ASR_ROOT}
+EOF
+  chmod 0644 "$SERVICE_DROPIN"
+  echo "[info] Đã bật nhận lệnh ngoại tuyến: $ASR_BIN_DEST + $ASR_LIB_DEST + $ASR_MODEL_DIR (SHA-256 thư mục $ASR_MODEL_SHA256)."
+fi
 
 if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
