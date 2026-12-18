@@ -1782,6 +1782,53 @@ describe('use3DModel', () => {
       rafSpy.mockRestore();
     });
 
+    it('lò xo không đổi số bước qua lại khi dt dao động quanh 1/60 s; khung dài gấp đôi mới chia 2 bước', async () => {
+      const rafQueue: Array<(t: number) => void> = [];
+      const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+      vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {});
+      let curDelta = 1 / 60;
+      vi.spyOn(THREE.Clock.prototype, 'getDelta').mockImplementation(() => curDelta);
+
+      const mockVrmLocal = {
+        scene: new THREE.Group(),
+        humanoid: { getNormalizedBoneNode: () => null },
+        expressionManager: { setValue: vi.fn(), getValue: vi.fn(() => 0) },
+        lookAt: { applier: { applyYawPitch: vi.fn() } },
+        update: vi.fn(),
+      };
+      mockLoadGLTF.mockImplementation((_url: string, onLoad: (gltf: unknown) => void) => {
+        onLoad({ scene: mockVrmLocal.scene, userData: { vrm: mockVrmLocal } });
+      });
+
+      const model = use3DModel();
+      model.initRenderer(document.createElement('canvas'), 1080, 2400);
+      await model.loadModel('models/avatar.vrm');
+      model.startLipSync();
+      model.startRenderLoop();
+
+      let nowMs = performance.now() + 100;
+      rafQueue.shift()?.(nowMs);
+      for (const dt of [0.0168, 0.0165, 0.0171, 0.0167, 0.0175, 0.0162, 0.0169]) {
+        curDelta = dt;
+        nowMs += dt * 1000;
+        mockVrmLocal.update.mockClear();
+        rafQueue.shift()?.(nowMs);
+        expect(mockVrmLocal.update).toHaveBeenCalledTimes(1);
+      }
+      curDelta = 0.0334;
+      nowMs += 33.4;
+      mockVrmLocal.update.mockClear();
+      rafQueue.shift()?.(nowMs);
+      expect(mockVrmLocal.update).toHaveBeenCalledTimes(2);
+
+      model.stopRenderLoop();
+      model.dispose();
+      rafSpy.mockRestore();
+    });
+
     it('D56 H1: setScale và resize trên đường dự phòng use3DModel đồng bộ setStrideScale theo scale và bề rộng world', () => {
       animationSetStrideScaleMock.mockClear();
       const model = use3DModel();

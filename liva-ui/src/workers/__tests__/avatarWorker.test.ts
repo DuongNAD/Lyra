@@ -1576,7 +1576,44 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
 
-  it('KA25: trên nhịp 60 Hz ±0,5 ms ở trạng thái idle, hồ sơ pi đạt ~30 FPS mặc định và ~50 FPS khi ?maxfps=50', async () => {
+  it('lò xo không đổi số bước qua lại khi dt dao động quanh 1/60 s (đuôi tóc, vạt áo hết rung); khung dài gấp đôi mới chia 2 bước', async () => {
+    await dispatchWorkerMessage({
+      type: 'INIT',
+      canvas: {} as OffscreenCanvas,
+      width: 1080,
+      height: 2400,
+      dpr: 1,
+      modelPath: '/models/lyra.vrm',
+    });
+    // đang nói → không bị hạ nhịp idle, khung nào cũng chạy
+    await dispatchWorkerMessage({ type: 'START_LIP_SYNC' });
+    await dispatchWorkerMessage({ type: 'AUDIO_RMS', bands: new Float32Array([0.5, 0.3, 0.2, 0.1, 0.1]) });
+
+    const stepFrame = (dtSec: number) => {
+      mockDeltaQueue = [dtSec];
+      const cb = rafQueue.shift();
+      if (!cb) throw new Error('Thiếu frame RAF');
+      nowMs += dtSec * 1000;
+      cb(nowMs);
+    };
+    stepFrame(1 / 60); // mồi mốc thời gian
+
+    // nhịp 60 Hz thật: dt dao động vài phần mười ms quanh 16,67 ms, kể cả khi dài hơn 1/60 s
+    for (const dt of [0.0168, 0.0165, 0.0171, 0.0167, 0.0175, 0.0162, 0.0169]) {
+      latestVrm?.update.mockClear();
+      stepFrame(dt);
+      expect(latestVrm?.update).toHaveBeenCalledTimes(1);
+    }
+    // rớt một khung (dt ≈ 2/60 s) → 2 bước nửa
+    latestVrm?.update.mockClear();
+    stepFrame(0.0334);
+    expect(latestVrm?.update).toHaveBeenCalledTimes(2);
+    expect(latestVrm?.update).toHaveBeenNthCalledWith(1, expect.closeTo(0.0167, 4));
+
+    await dispatchWorkerMessage({ type: 'DISPOSE' });
+  });
+
+  it('KA25:trên nhịp 60 Hz ±0,5 ms ở trạng thái idle, hồ sơ pi đạt ~30 FPS mặc định và ~50 FPS khi ?maxfps=50', async () => {
     const { resolveCupRenderProfile } = await import('../../cup/cupRenderProfile');
 
     for (const targetFps of [30, 50] as const) {
