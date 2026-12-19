@@ -3890,6 +3890,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "liva-cup-asr"
+version = "0.1.0"
+dependencies = [
+ "liva-cup-bridge",
+ "liva-vosk-ffi",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "liva-cup-bridge"
 version = "0.1.0"
 dependencies = [
@@ -4044,6 +4055,14 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "liva-vosk-ffi"
+version = "0.1.0"
+dependencies = [
+ "libloading 0.8.9",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

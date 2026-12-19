@@ -18,6 +18,10 @@ WIREPLUMBER_CONF_DEST="/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-defau
 CHROMIUM_MEDIA_POLICY_DEST="/etc/chromium/policies/managed/liva-cup-media.json"
 STATE_DIR="/var/lib/liva-cup-bridge"
 WEB_ROOT="/opt/liva-cup"
+# Phần nhận lệnh ngoại tuyến (KA71, chỉ có khi đã cài --offline-asr); model nằm trong $WEB_ROOT/asr.
+ASR_BIN_DEST="/usr/local/bin/liva-cup-asr"
+ASR_LIB_DEST="/usr/local/lib/libvosk.so"
+SERVICE_DROPIN="/etc/systemd/system/${SERVICE_NAME}.d/20-offline-asr.conf"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -51,6 +55,8 @@ if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl
 fi
 
 rm -f "$SERVICE_DEST" "$AUTOSTART_DEST" "$BIN_DEST" "$KIOSK_DEST" "$AUDIO_CHECK_DEST" "$WIREPLUMBER_LUA_DEST" "$WIREPLUMBER_CONF_DEST" "$CHROMIUM_MEDIA_POLICY_DEST"
+rm -f "$ASR_BIN_DEST" "$ASR_LIB_DEST" "$SERVICE_DROPIN"
+rmdir "$(dirname "$SERVICE_DROPIN")" 2>/dev/null || true
 rm -rf "$WEB_ROOT"
 
 if [[ "$PURGE_STATE" -eq 1 ]]; then

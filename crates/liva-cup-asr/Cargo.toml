@@ -1,0 +1,26 @@
+[package]
+name = "liva-cup-asr"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Sidecar nhận lệnh tiếng Việt ngoại tuyến cho Cốc (N44, KA71): PCM16 16 kHz mono qua stdin, mỗi câu một dòng JSON qua stdout."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "liva-cup-asr"
+path = "src/main.rs"
+
+[dependencies]
+liva-vosk-ffi = { path = "../liva-vosk-ffi" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+liva-cup-bridge = { path = "../liva-cup-bridge" }
+
+[lints]
+workspace = true

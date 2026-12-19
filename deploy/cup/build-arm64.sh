@@ -23,6 +23,7 @@ docker run --rm --platform linux/arm64 \
   -w /src \
   -e CARGO_TARGET_DIR=/tmp/cup-target \
   "$IMAGE" \
-  bash -c 'export PATH="/usr/local/cargo/bin:$PATH"; cargo build --release --locked -p liva-cup-bridge --bin liva-cup-bridge -j 2 && cp -f /tmp/cup-target/release/liva-cup-bridge /out/liva-cup-bridge && chmod 0755 /out/liva-cup-bridge'
+  bash -c 'export PATH="/usr/local/cargo/bin:$PATH"; cargo build --release --locked -p liva-cup-bridge --bin liva-cup-bridge -p liva-cup-asr --bin liva-cup-asr -j 2 && for b in liva-cup-bridge liva-cup-asr; do cp -f "/tmp/cup-target/release/$b" "/out/$b" && chmod 0755 "/out/$b"; done'
 
 echo "[OK] Binary arm64 sẵn sàng tại: $OUT_DIR/liva-cup-bridge"
+echo "[OK] Sidecar nhận lệnh ngoại tuyến (chỉ cài khi install.sh --offline-asr): $OUT_DIR/liva-cup-asr"
