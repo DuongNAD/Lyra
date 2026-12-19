@@ -589,6 +589,68 @@ mod tests {
     }
 
     #[test]
+    fn k225_reset_memory_chi_mo_cho_dashboard_va_chan_kenh_ngoai_cung_coc_khach() {
+        assert!(is_known_command("reset_memory"));
+        assert!(
+            authorize_command(CommandPrincipal::TauriDashboard, "reset_memory").is_ok(),
+            "TauriDashboard cục bộ phải được gọi reset_memory"
+        );
+        for denied in [
+            CommandPrincipal::TauriWidget,
+            CommandPrincipal::TauriSetup,
+            CommandPrincipal::Telegram,
+        ] {
+            assert!(
+                authorize_command(denied, "reset_memory").is_err(),
+                "{denied:?} phải bị từ chối với reset_memory (K225)"
+            );
+        }
+
+        // Phòng thủ lớp cắt tỉa tool: khách trên Cốc (Untrusted / KnownContact) không thấy reset_memory
+        let catalog = vec![crate::llm::tool_calling::CatalogTool {
+            server: "native".into(),
+            name: "reset_memory".into(),
+            description: "Reset toàn bộ ký ức".into(),
+            input_schema: serde_json::json!({}),
+            embed_extra: String::new(),
+        }];
+        let untrusted_tools = DynamicToolPruner::prune_tools(
+            &catalog,
+            &Principal::UntrustedExternal {
+                channel_id: "cup".into(),
+                sender_address: "cup_guest".into(),
+                is_public_channel: false,
+            },
+        );
+        assert!(
+            untrusted_tools.is_empty(),
+            "khách trên Cốc (UntrustedExternal) tuyệt đối không được thấy tool reset_memory"
+        );
+        let contact_tools = DynamicToolPruner::prune_tools(
+            &catalog,
+            &Principal::KnownContact {
+                contact_id: "friend_1".into(),
+                display_name: "Khách".into(),
+                channel: "cup".into(),
+                identifier: "cup_friend".into(),
+                trust_level: ContactTrustLevel::Family,
+            },
+        );
+        assert!(
+            contact_tools.is_empty(),
+            "KnownContact tuyệt đối không được thấy tool reset_memory"
+        );
+        let owner_tools = DynamicToolPruner::prune_tools(&catalog, &Principal::Owner);
+        assert_eq!(owner_tools.len(), 1);
+
+        // Phòng thủ lớp MCP phía Cốc: tên lệnh reset_memory không hợp lệ trong Body Link MCP
+        assert!(
+            !crate::cup::mcp::is_valid_cup_tool_name("reset_memory"),
+            "Body Link MCP phía Cốc phải từ chối tên tool reset_memory"
+        );
+    }
+
+    #[test]
     fn k148_reembed_commands_chi_mo_cho_dashboard() {
         for cmd in ["memory:embedding_status", "memory:reembed_mismatched"] {
             assert!(

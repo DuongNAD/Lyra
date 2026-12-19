@@ -388,10 +388,10 @@ describe('K235 — Không báo thành công giả ở VoiceManagementView, Avata
     });
 
     // Nút Danger Zone vẫn hiển thị (không ẩn nút reset theo luật K225)
+    // Pha 1 gửi ngay `reset_memory { dryRun: true }` khi mở hộp thoại -> nếu sendMsg trả false thì báo lỗi ngay lập tức, không đợi 15s
     const dangerBtn = wrapper.get('.btn-danger');
     expect(dangerBtn.isVisible()).toBe(true);
     await dangerBtn.trigger('click');
-    (document.body.querySelector('.btn-confirm-danger') as HTMLButtonElement).click();
     await flushPromises();
 
     // Báo lỗi ngay lập tức khi sendMsg trả false, không phải đợi 15s

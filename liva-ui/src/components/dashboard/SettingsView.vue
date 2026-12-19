@@ -208,11 +208,70 @@ const onAutostartChange = async (event: Event) => {
     }
 };
 
-// [P5] Memory Reset State
+// K225: Memory Reset Two-Phase State (Pha 1 preview -> Pha 2 confirm phrase + token -> backup SHA-256 + wipe)
 const showResetConfirm = ref(false);
+const resetStep = ref<'preview' | 'confirm'>('preview');
+const isLoadingResetPreview = ref(false);
 const isResetting = ref(false);
-interface MemoryResetResult { success: boolean; error?: string }
+const resetConfirmInput = ref('');
+interface MemoryResetPreview {
+    confirmationToken: string;
+    expiresAtMs?: number;
+    requiredPhrase?: string;
+    preserveUserEdited: boolean;
+    tableCount: number;
+    totalRows: number;
+    factsUserEdited: number;
+    counts?: Record<string, number>;
+}
+interface MemoryResetResult {
+    success: boolean;
+    dryRun?: boolean;
+    phase?: 'preview' | 'executed';
+    error?: string;
+    warning?: string;
+    confirmationToken?: string;
+    expiresAtMs?: number;
+    requiredPhrase?: string;
+    preserveUserEdited?: boolean;
+    tableCount?: number;
+    totalRows?: number;
+    totalRowsDeleted?: number;
+    factsUserEdited?: number;
+    counts?: Record<string, number>;
+    backupPath?: string;
+    backupSha256?: string;
+    backupBytes?: number;
+    walTruncated?: boolean;
+}
+const resetPreview = ref<MemoryResetPreview | null>(null);
 const resetResult = ref<MemoryResetResult | null>(null);
+
+const requiredResetPhrase = computed(() =>
+    currentLang.value === 'vi-VN' ? 'XOA TOAN BO' : 'DELETE ALL',
+);
+const isResetPhraseValid = computed(() => {
+    const normalized = resetConfirmInput.value.trim().toUpperCase();
+    return (
+        normalized === 'XOA TOAN BO' ||
+        normalized === 'XOÁ TOÀN BỘ' ||
+        normalized === 'XÓA TOÀN BỘ' ||
+        normalized === 'DELETE ALL'
+    );
+});
+const canExecuteReset = computed(
+    () =>
+        !isResetting.value &&
+        Boolean(resetPreview.value?.confirmationToken) &&
+        isResetPhraseValid.value,
+);
+const previewNonEmptyTables = computed(() => {
+    const counts = resetPreview.value?.counts;
+    if (!counts) return [] as Array<{ table: string; count: number }>;
+    return Object.entries(counts)
+        .filter(([k, v]) => !k.startsWith('facts_user_edited') && typeof v === 'number' && v > 0)
+        .map(([table, count]) => ({ table, count }));
+});
 
 const syncConfig = () => {
     const sys = gateway.configData.value?.system;
@@ -289,9 +348,17 @@ onDeactivated(() => {
         clearTimeout(resetTimeout);
         resetTimeout = null;
     }
+    gateway.offMemoryResetResult();
+    isLoadingResetPreview.value = false;
+    isResetting.value = false;
 });
 onUnmounted(() => {
     settingsUnmounted = true;
+    if (resetTimeout) {
+        clearTimeout(resetTimeout);
+        resetTimeout = null;
+    }
+    gateway.offMemoryResetResult();
     if (shortcutStatusUnlisten) {
         const unlisten = shortcutStatusUnlisten;
         shortcutStatusUnlisten = null;
@@ -398,10 +465,33 @@ const saveSettings = async () => {
     }
 };
 
-// [P5] Memory Reset
-const openResetConfirm = () => {
-    resetResult.value = null;
-    showResetConfirm.value = true;
+// K225: Memory Reset Two-Phase Confirmation
+const clearResetWait = () => {
+    gateway.offMemoryResetResult();
+    if (resetTimeout) {
+        clearTimeout(resetTimeout);
+        resetTimeout = null;
+    }
+};
+
+const startResetTimeout = () => {
+    if (resetTimeout) {
+        clearTimeout(resetTimeout);
+        resetTimeout = null;
+    }
+    resetTimeout = setTimeout(() => {
+        clearResetWait();
+        if (isLoadingResetPreview.value || isResetting.value) {
+            isLoadingResetPreview.value = false;
+            isResetting.value = false;
+            const timeoutRaw = t('set_wipe_timeout');
+            const msg = timeoutRaw === 'set_wipe_timeout'
+                ? 'Timeout — không nhận được phản hồi từ Lyra Core.'
+                : timeoutRaw;
+            resetResult.value = { success: false, error: msg };
+            toast.error(msg);
+        }
+    }, 15000);
 };
 
 // Gateway trả callback kiểu unknown, nên ép về MemoryResetResult ngay tại điểm dùng
@@ -411,57 +501,110 @@ const onMemoryResetResult = (payload: unknown) => {
         raw.success === false && raw.error
             ? { ...raw, error: formatMemoryResetError(raw.error) }
             : raw;
-    resetResult.value = res;
+    clearResetWait();
+
+    // Pha 1 (dryRun: true): lưu kết quả xem trước và mã xác nhận một lần
+    if (res.dryRun === true || res.phase === 'preview') {
+        isLoadingResetPreview.value = false;
+        if (res.success && res.confirmationToken) {
+            resetPreview.value = {
+                confirmationToken: res.confirmationToken,
+                expiresAtMs: res.expiresAtMs,
+                requiredPhrase: res.requiredPhrase,
+                preserveUserEdited: Boolean(res.preserveUserEdited),
+                tableCount: res.tableCount ?? 28,
+                totalRows: res.totalRows ?? 0,
+                factsUserEdited: res.factsUserEdited ?? 0,
+                counts: res.counts,
+            };
+        } else {
+            const errMsg = res.error || 'Không lấy được số liệu xem trước từ lõi.';
+            resetResult.value = { success: false, error: errMsg };
+            toast.error(t('set_wipe_error', { error: errMsg }));
+        }
+        return;
+    }
+
+    // Pha 2 (thực thi xoá sau sao lưu SHA-256) hoặc lỗi trực tiếp từ lõi
+    isLoadingResetPreview.value = false;
     isResetting.value = false;
-    gateway.offMemoryResetResult();
-    if (resetTimeout) { clearTimeout(resetTimeout); resetTimeout = null; }
-    // Auto-close modal after 2s on success
+    resetResult.value = res;
     if (res.success) {
         toast.success(t('set_wipe_success'));
-        resetTimeout = setTimeout(() => { showResetConfirm.value = false; resetTimeout = null; }, 2000);
     } else if (res.error) {
         toast.error(t('set_wipe_error', { error: res.error }));
     }
 };
 
+const handleResetDisconnected = () => {
+    const disconnectedRaw = t('set_wipe_disconnected');
+    onMemoryResetResult({
+        success: false,
+        error: disconnectedRaw === 'set_wipe_disconnected'
+            ? 'Chưa kết nối tới Lyra Core. Vui lòng thử lại trong ứng dụng desktop.'
+            : disconnectedRaw,
+    });
+};
+
+const openResetConfirm = () => {
+    clearResetWait();
+    resetStep.value = 'preview';
+    resetPreview.value = null;
+    resetResult.value = null;
+    resetConfirmInput.value = '';
+    isResetting.value = false;
+    isLoadingResetPreview.value = true;
+    showResetConfirm.value = true;
+
+    gateway.onMemoryResetResult(onMemoryResetResult);
+    const sent = gateway.sendMsg('reset_memory', { dryRun: true, preserveUserEdited: false });
+    if (sent === false) {
+        handleResetDisconnected();
+        return;
+    }
+    startResetTimeout();
+};
+
+const proceedToResetStep2 = () => {
+    if (!resetPreview.value?.confirmationToken || isLoadingResetPreview.value) return;
+    resetConfirmInput.value = '';
+    resetStep.value = 'confirm';
+};
+
+const backToResetStep1 = () => {
+    if (isResetting.value) return;
+    resetStep.value = 'preview';
+    resetConfirmInput.value = '';
+};
+
 const confirmReset = () => {
+    if (!canExecuteReset.value || !resetPreview.value) return;
     isResetting.value = true;
     resetResult.value = null;
 
-    // Register callback
     gateway.onMemoryResetResult(onMemoryResetResult);
-
-    // Gửi lệnh qua Tauri IPC — nếu không gửi được (ngoài desktop/mất kết nối), báo lỗi ngay thay vì đợi 15s
-    const sent = gateway.sendMsg('memory:delete_subject', { dryRun: false });
+    const sent = gateway.sendMsg('reset_memory', {
+        dryRun: false,
+        confirmationToken: resetPreview.value.confirmationToken,
+        confirmPhrase: resetConfirmInput.value.trim(),
+        preserveUserEdited: resetPreview.value.preserveUserEdited,
+    });
     if (sent === false) {
-        const disconnectedRaw = t('set_wipe_disconnected');
-        onMemoryResetResult({
-            success: false,
-            error: disconnectedRaw === 'set_wipe_disconnected'
-                ? 'Chưa kết nối tới Lyra Core. Vui lòng thử lại trong ứng dụng desktop.'
-                : disconnectedRaw,
-        });
+        handleResetDisconnected();
         return;
     }
-
-    // Cleanup after 15s (timeout)
-    resetTimeout = setTimeout(() => {
-        gateway.offMemoryResetResult();
-        if (resetTimeout) { clearTimeout(resetTimeout); resetTimeout = null; }
-        if (isResetting.value) {
-            isResetting.value = false;
-            const timeoutRaw = t('set_wipe_timeout');
-            const timeoutMsg = timeoutRaw === 'set_wipe_timeout'
-                ? 'Timeout — không nhận được phản hồi từ Lyra Core.'
-                : timeoutRaw;
-            resetResult.value = { success: false, error: timeoutMsg };
-            toast.error(timeoutMsg);
-        }
-    }, 15000);
+    startResetTimeout();
 };
+
 const cancelReset = () => {
+    clearResetWait();
+    isLoadingResetPreview.value = false;
+    isResetting.value = false;
     showResetConfirm.value = false;
+    resetStep.value = 'preview';
+    resetPreview.value = null;
     resetResult.value = null;
+    resetConfirmInput.value = '';
 };
 </script>
 
@@ -831,30 +974,138 @@ const cancelReset = () => {
         </div>
     </div>
 
-    <!-- Confirmation Modal -->
+    <!-- K225 Two-Phase Confirmation Modal -->
     <Teleport to="body">
       <div v-if="showResetConfirm" class="modal-overlay" @click.self="cancelReset">
-        <div class="modal-card animate-fadeIn">
-          <h3 class="modal-title">{{ t('set_wipe_modal') }}</h3>
-          <p class="modal-desc">{{ t('set_wipe_modal_desc') }}</p>
+        <div class="modal-card modal-card--wide animate-fadeIn" data-testid="wipe-confirm-modal">
+          <h3 class="modal-title">
+            {{
+              resetResult
+                ? t('set_wipe_modal')
+                : resetStep === 'preview'
+                  ? t('set_wipe_step1_title')
+                  : t('set_wipe_step2_title')
+            }}
+          </h3>
 
-          <!-- Result message -->
-          <div v-if="resetResult?.success" class="result-success">
-            {{ t('set_wipe_success') }}
+          <!-- Result message (Pha 2 xong hoặc lỗi) -->
+          <div v-if="resetResult?.success" class="result-success" data-testid="wipe-result-success">
+            <div>{{ t('set_wipe_success') }}</div>
+            <div v-if="resetResult.backupPath" class="backup-receipt">
+              <div class="backup-receipt-row">
+                <span class="backup-receipt-label">{{ t('set_wipe_backup_path_label') }}</span>
+                <code class="backup-receipt-code" data-testid="wipe-backup-path">{{ resetResult.backupPath }}</code>
+              </div>
+              <div v-if="resetResult.backupSha256" class="backup-receipt-row">
+                <span class="backup-receipt-label">{{ t('set_wipe_backup_sha256_label') }}</span>
+                <code class="backup-receipt-code" data-testid="wipe-backup-sha256">{{ resetResult.backupSha256 }}</code>
+              </div>
+              <p
+                class="backup-receipt-manual-delete"
+                data-testid="wipe-backup-manual-delete-notice"
+              >
+                {{ t('set_wipe_backup_manual_delete_notice') }}
+              </p>
+              <div v-if="resetResult.warning" class="backup-receipt-warn">
+                {{ t('set_wipe_warning_prefix') }} {{ resetResult.warning }}
+              </div>
+            </div>
           </div>
-          <div v-else-if="resetResult?.error" class="result-error">
+          <div v-else-if="resetResult?.error" class="result-error" data-testid="wipe-result-error">
             {{ t('set_wipe_error', { error: resetResult.error }) }}
           </div>
 
-          <div v-if="!resetResult" class="modal-actions">
-            <button class="btn-cancel" @click="cancelReset" :disabled="isResetting">{{ t('set_cancel') }}</button>
-            <button class="btn-confirm-danger" @click="confirmReset" :disabled="isResetting">
-              <span v-if="isResetting" class="loading-dots">{{ t('set_wiping') }}</span>
-              <span v-else>{{ t('set_confirm_wipe') }}</span>
-            </button>
+          <!-- Pha 1: Xem trước số dòng thật trên 28 bảng -->
+          <div v-else-if="resetStep === 'preview'" class="wipe-phase-body" data-testid="wipe-phase-1">
+            <p class="modal-desc">{{ t('set_wipe_modal_desc') }}</p>
+            <div v-if="isLoadingResetPreview" class="wipe-loading" data-testid="wipe-preview-loading">
+              <span class="loading-dots">{{ t('set_wipe_loading_preview') }}</span>
+            </div>
+            <div v-else-if="resetPreview" class="wipe-preview-box" data-testid="wipe-preview-summary">
+              <p class="wipe-preview-total">
+                {{
+                  t('set_wipe_preview_summary', {
+                    rows: String(resetPreview.totalRows),
+                    tables: String(resetPreview.tableCount),
+                  })
+                }}
+              </p>
+              <p
+                v-if="resetPreview.factsUserEdited > 0"
+                class="wipe-preview-warn"
+                data-testid="wipe-user-edited-warn"
+              >
+                {{
+                  t('set_wipe_preview_user_edited_warn', {
+                    count: String(resetPreview.factsUserEdited),
+                  })
+                }}
+              </p>
+              <ul v-if="previewNonEmptyTables.length > 0" class="wipe-table-list">
+                <li v-for="item in previewNonEmptyTables" :key="item.table">
+                  <code>{{ item.table }}</code>: <strong>{{ item.count }}</strong>
+                </li>
+              </ul>
+              <p class="wipe-backup-note">{{ t('set_wipe_backup_notice') }}</p>
+            </div>
+            <div class="modal-actions">
+              <button class="btn-cancel" type="button" @click="cancelReset">
+                {{ t('set_cancel') }}
+              </button>
+              <button
+                class="btn-confirm-danger"
+                type="button"
+                data-testid="btn-wipe-next-step"
+                :disabled="isLoadingResetPreview || !resetPreview?.confirmationToken"
+                @click="proceedToResetStep2"
+              >
+                {{ t('set_wipe_continue_step2') }}
+              </button>
+            </div>
           </div>
-          <div v-else class="modal-actions">
-            <button class="btn-cancel" @click="cancelReset">{{ t('set_close') }}</button>
+
+          <!-- Pha 2: Yêu cầu gõ chính xác cụm xác nhận -->
+          <div v-else class="wipe-phase-body" data-testid="wipe-phase-2">
+            <p class="wipe-backup-note">{{ t('set_wipe_backup_notice') }}</p>
+            <label class="wipe-phrase-label" for="wipeConfirmPhraseInput">
+              {{ t('set_wipe_phrase_label', { phrase: requiredResetPhrase }) }}
+            </label>
+            <input
+              id="wipeConfirmPhraseInput"
+              v-model="resetConfirmInput"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              class="input wipe-phrase-input"
+              data-testid="wipe-confirm-phrase-input"
+              :placeholder="t('set_wipe_phrase_placeholder', { phrase: requiredResetPhrase })"
+              :disabled="isResetting"
+            />
+            <div class="modal-actions">
+              <button
+                class="btn-cancel"
+                type="button"
+                data-testid="btn-wipe-back"
+                :disabled="isResetting"
+                @click="backToResetStep1"
+              >
+                {{ t('set_wipe_back_step1') }}
+              </button>
+              <button
+                class="btn-confirm-danger"
+                type="button"
+                data-testid="btn-wipe-execute"
+                :disabled="!canExecuteReset"
+                @click="confirmReset"
+              >
+                <span v-if="isResetting" class="loading-dots">{{ t('set_wiping') }}</span>
+                <span v-else>{{ t('set_confirm_wipe') }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="resetResult" class="modal-actions">
+            <button class="btn-cancel" type="button" @click="cancelReset">{{ t('set_close') }}</button>
           </div>
         </div>
       </div>
@@ -1165,6 +1416,111 @@ const cancelReset = () => {
     color: #ef4444;
     font-size: 13px;
     margin-bottom: 16px;
+}
+.modal-card--wide {
+    max-width: 520px;
+}
+.wipe-phase-body {
+    text-align: left;
+}
+.wipe-loading {
+    text-align: center;
+    padding: 16px 0 20px;
+    color: var(--text-secondary, #999);
+    font-size: 13px;
+}
+.wipe-preview-box {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border-default, #333);
+    border-radius: var(--radius-sm, 8px);
+    padding: 12px 14px;
+    margin-bottom: 18px;
+}
+.wipe-preview-total {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary, #fff);
+    margin-bottom: 8px;
+}
+.wipe-preview-warn {
+    font-size: 12.5px;
+    color: #f59e0b;
+    margin-bottom: 8px;
+    line-height: 1.5;
+}
+.wipe-table-list {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 10px;
+    max-height: 120px;
+    overflow-y: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
+    font-size: 12px;
+    color: var(--text-secondary, #cbd5e1);
+}
+.wipe-backup-note {
+    font-size: 12px;
+    color: var(--text-secondary, #94a3b8);
+    line-height: 1.5;
+    margin-bottom: 14px;
+}
+.wipe-phrase-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary, #fff);
+    margin-bottom: 8px;
+}
+.wipe-phrase-input {
+    width: 100%;
+    padding: 10px 12px;
+    margin-bottom: 18px;
+    font-family: monospace;
+    font-size: 13px;
+}
+.backup-receipt {
+    margin-top: 10px;
+    text-align: left;
+    font-weight: 400;
+    font-size: 12px;
+    color: var(--text-primary, #e2e8f0);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.backup-receipt-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.backup-receipt-label {
+    font-size: 11px;
+    color: var(--text-secondary, #94a3b8);
+}
+.backup-receipt-code {
+    display: block;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.25);
+    word-break: break-all;
+    font-size: 11px;
+}
+.backup-receipt-manual-delete {
+    margin: 6px 0 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #fbbf24;
+    font-size: 12px;
+    line-height: 1.5;
+}
+.backup-receipt-warn {
+    color: #f59e0b;
+    font-size: 12px;
+    margin-top: 4px;
 }
 .loading-dots::after {
     content: '';

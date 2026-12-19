@@ -162,7 +162,7 @@ describe("SettingsView.vue — proactive digests, config sync, error rollback & 
     wrapper.unmount();
   });
 
-  it("handles memory reset modal cancel, error response, success auto-close, timeout, and KeepAlive deactivation cleanup", async () => {
+  it("handles K225 two-phase memory reset modal: preview, phrase guard, backup receipt, errors, timeout, and KeepAlive cleanup", async () => {
     const show = ref(true);
     const Host = defineComponent({
       setup() {
@@ -176,47 +176,133 @@ describe("SettingsView.vue — proactive digests, config sync, error rollback & 
       },
     });
     const wrapper = mount(Host, {
-      global: { stubs: { ObservationConsentPanel: true } },
+      global: { stubs: { ObservationConsentPanel: true, PrivacyNoticePanel: true } },
     });
 
-    // 1. Open modal and cancel via overlay click
+    // 1. Open modal -> fires Phase 1 preview (dryRun: true), cancel closes cleanly
     await wrapper.get(".btn-danger").trigger("click");
+    await nextTick();
+    expect(document.body.querySelector(".modal-overlay")).not.toBeNull();
+    expect(sendMsgMock).toHaveBeenCalledWith("reset_memory", {
+      dryRun: true,
+      preserveUserEdited: false,
+    });
+    const nextBtnLoading = document.body.querySelector('[data-testid="btn-wipe-next-step"]') as HTMLButtonElement;
+    expect(nextBtnLoading.disabled).toBe(true);
+    (document.body.querySelector(".btn-cancel") as HTMLButtonElement).click();
+    await nextTick();
+    expect(document.body.querySelector(".modal-overlay")).toBeNull();
+
+    // 2. Open modal -> Phase 1 preview arrives -> Step 2 rejects wrong phrase -> accepts XOA TOAN BO -> shows backupPath & SHA-256
+    sendMsgMock.mockClear();
+    await wrapper.get(".btn-danger").trigger("click");
+    await nextTick();
+    memoryResetCb?.({
+      success: true,
+      dryRun: true,
+      phase: "preview",
+      confirmationToken: "rst_token_abc",
+      tableCount: 28,
+      totalRows: 42,
+      factsUserEdited: 2,
+      preserveUserEdited: false,
+      counts: { facts: 5, events: 20, evidence_log: 17 },
+    });
+    await nextTick();
+    expect(document.body.querySelector('[data-testid="wipe-preview-summary"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="wipe-user-edited-warn"]')).not.toBeNull();
+
+    const nextBtnReady = document.body.querySelector('[data-testid="btn-wipe-next-step"]') as HTMLButtonElement;
+    expect(nextBtnReady.disabled).toBe(false);
+    nextBtnReady.click();
+    await nextTick();
+
+    const phraseInput = document.body.querySelector('[data-testid="wipe-confirm-phrase-input"]') as HTMLInputElement;
+    const execBtn = document.body.querySelector('[data-testid="btn-wipe-execute"]') as HTMLButtonElement;
+    expect(phraseInput).not.toBeNull();
+    expect(execBtn.disabled).toBe(true);
+
+    // Wrong phrase keeps execute button disabled
+    phraseInput.value = "xoa tam";
+    phraseInput.dispatchEvent(new Event("input"));
+    await nextTick();
+    expect(execBtn.disabled).toBe(true);
+
+    // Correct phrase enables execute button and sends Phase 2 with token + phrase
+    phraseInput.value = "XOA TOAN BO";
+    phraseInput.dispatchEvent(new Event("input"));
+    await nextTick();
+    expect(execBtn.disabled).toBe(false);
+    execBtn.click();
+    await nextTick();
+    expect(sendMsgMock).toHaveBeenLastCalledWith("reset_memory", {
+      dryRun: false,
+      confirmationToken: "rst_token_abc",
+      confirmPhrase: "XOA TOAN BO",
+      preserveUserEdited: false,
+    });
+
+    memoryResetCb?.({
+      success: true,
+      dryRun: false,
+      phase: "executed",
+      backupPath: "/tmp/backups/memory-pre-reset-20261214.sqlite.bak",
+      backupSha256: "a".repeat(64),
+      walTruncated: true,
+    });
+    await nextTick();
+    expect(toastSuccessMock).toHaveBeenCalledWith("set_wipe_success");
+    expect(document.body.querySelector('[data-testid="wipe-backup-path"]')?.textContent).toContain(
+      "memory-pre-reset-20261214.sqlite.bak",
+    );
+    expect(document.body.querySelector('[data-testid="wipe-backup-sha256"]')?.textContent).toBe(
+      "a".repeat(64),
+    );
+    expect(
+      document.body.querySelector('[data-testid="wipe-backup-manual-delete-notice"]')?.textContent?.trim(),
+    ).toBe("set_wipe_backup_manual_delete_notice");
+    // Modal stays open so the user can record the backup path & SHA-256 until clicking Close
+    await vi.advanceTimersByTimeAsync(2500);
+    await nextTick();
     expect(document.body.querySelector(".modal-overlay")).not.toBeNull();
     (document.body.querySelector(".btn-cancel") as HTMLButtonElement).click();
     await nextTick();
     expect(document.body.querySelector(".modal-overlay")).toBeNull();
 
-    // 2. Open modal, confirm, receive error response
+    // 3. Error response on Phase 2 -> toast + error banner
     await wrapper.get(".btn-danger").trigger("click");
-    (document.body.querySelector(".btn-confirm-danger") as HTMLButtonElement).click();
     await nextTick();
-    expect(sendMsgMock).toHaveBeenCalledWith("memory:delete_subject", { dryRun: false });
-
-    memoryResetCb?.({ success: false, error: "database locked" });
+    memoryResetCb?.({
+      success: true,
+      dryRun: true,
+      phase: "preview",
+      confirmationToken: "rst_token_err",
+      tableCount: 28,
+      totalRows: 10,
+      factsUserEdited: 0,
+      preserveUserEdited: false,
+    });
     await nextTick();
-    expect(toastErrorMock).toHaveBeenCalledWith("set_wipe_error:database locked");
-    expect(document.body.querySelector(".result-error")?.textContent).toContain("database locked");
-    // Close error modal
+    (document.body.querySelector('[data-testid="btn-wipe-next-step"]') as HTMLButtonElement).click();
+    await nextTick();
+    const input2 = document.body.querySelector('[data-testid="wipe-confirm-phrase-input"]') as HTMLInputElement;
+    input2.value = "DELETE ALL";
+    input2.dispatchEvent(new Event("input"));
+    await nextTick();
+    (document.body.querySelector('[data-testid="btn-wipe-execute"]') as HTMLButtonElement).click();
+    await nextTick();
+    memoryResetCb?.({ success: false, error: "backup directory read-only" });
+    await nextTick();
+    expect(toastErrorMock).toHaveBeenCalledWith("set_wipe_error:backup directory read-only");
+    expect(document.body.querySelector(".result-error")?.textContent).toContain(
+      "backup directory read-only",
+    );
     (document.body.querySelector(".btn-cancel") as HTMLButtonElement).click();
     await nextTick();
-    expect(document.body.querySelector(".modal-overlay")).toBeNull();
 
-    // 3. Open modal, confirm, receive success -> toast + auto-close after 2000ms
-    await wrapper.get(".btn-danger").trigger("click");
-    (document.body.querySelector(".btn-confirm-danger") as HTMLButtonElement).click();
-    await nextTick();
-    memoryResetCb?.({ success: true });
-    await nextTick();
-    expect(toastSuccessMock).toHaveBeenCalledWith("set_wipe_success");
-    expect(document.body.querySelector(".result-success")).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(2000);
-    await nextTick();
-    expect(document.body.querySelector(".modal-overlay")).toBeNull();
-
-    // 4. Open modal, confirm, and let 15s gateway timeout fire
+    // 4. Gateway 15s timeout fires if preview does not answer
     toastErrorMock.mockClear();
     await wrapper.get(".btn-danger").trigger("click");
-    (document.body.querySelector(".btn-confirm-danger") as HTMLButtonElement).click();
     await nextTick();
     await vi.advanceTimersByTimeAsync(15000);
     await nextTick();
@@ -225,10 +311,9 @@ describe("SettingsView.vue — proactive digests, config sync, error rollback & 
     (document.body.querySelector(".btn-cancel") as HTMLButtonElement).click();
     await nextTick();
 
-    // 5. Open modal, confirm, deactivate under KeepAlive BEFORE 15s timeout -> timeout is cancelled
+    // 5. Deactivate under KeepAlive BEFORE 15s timeout -> timer cancelled, no toast
     toastErrorMock.mockClear();
     await wrapper.get(".btn-danger").trigger("click");
-    (document.body.querySelector(".btn-confirm-danger") as HTMLButtonElement).click();
     await nextTick();
     show.value = false;
     await nextTick();
@@ -236,5 +321,28 @@ describe("SettingsView.vue — proactive digests, config sync, error rollback & 
     expect(toastErrorMock).not.toHaveBeenCalled();
 
     wrapper.unmount();
+  });
+
+  it("K283: câu chữ VI và EN sau khi xóa nói rõ đường dẫn sao lưu, dữ liệu cũ vẫn còn và cần tự xóa tệp", async () => {
+    const actualI18n = await vi.importActual<typeof import("../../src/composables/useI18n")>(
+      "../../src/composables/useI18n",
+    );
+    const { setPreviewLanguage, t } = actualI18n.useI18n();
+
+    setPreviewLanguage("vi-VN");
+    expect(t("set_wipe_backup_path_label")).toContain("sao lưu");
+    const viNotice = t("set_wipe_backup_manual_delete_notice");
+    expect(viNotice).toContain("vẫn chứa toàn bộ dữ liệu cũ");
+    expect(viNotice).toContain("tự xóa tệp sao lưu");
+    expect(viNotice).toContain("xóa hẳn");
+
+    setPreviewLanguage("en-US");
+    expect(t("set_wipe_backup_path_label").toLowerCase()).toContain("backup file");
+    const enNotice = t("set_wipe_backup_manual_delete_notice").toLowerCase();
+    expect(enNotice).toContain("still contains all of your old data");
+    expect(enNotice).toContain("delete that backup file yourself");
+    expect(enNotice).toContain("erase");
+
+    setPreviewLanguage("vi-VN");
   });
 });
