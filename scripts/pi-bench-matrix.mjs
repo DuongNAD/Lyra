@@ -24,6 +24,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -34,20 +35,28 @@ import { fileURLToPath } from 'node:url';
 
 import {
   KA20_SCHEMA_VERSION,
+  MODEL_LOADED_LOG_MARKER,
+  MODEL_MISMATCH_LABEL,
+  MODEL_MISMATCH_STATUS,
   buildCupQueryString,
   buildMatrixCells,
+  buildPiModelSwapCommand,
   checkThermalSafety,
   computeRunConfigHash,
   evaluateGate1,
   evaluateGate2,
+  evaluateModelIdentity,
   evaluateReloadLeak,
+  extractLoadedModelPath,
   loadResumeState,
   parseCliArgs,
+  parseSha256SumOutput,
   parseSoakSummary,
   parseVcGenCmdStats,
   percentile,
   recommendWinner,
   renderMarkdownReport,
+  resolveAppDefaultModelFilename,
   round2,
   saveResumeStateAtomic,
   summarizeKa22Report,
@@ -294,8 +303,13 @@ function runCommandAsync(cmd, args, { cwd = REPO_ROOT, timeoutMs = 0 } = {}) {
   });
 }
 
+function sha256OfLocalFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) return null;
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
 /** Tạo bộ điều khiển phần cứng Pi qua SSH (tuyệt đối không được tạo khi `--dry-run`). */
-function createLivePiController(opts) {
+function createLivePiController(opts, targetModelFilename) {
   if (!opts.piHost) {
     throw new Error('Chế độ Pi thật bắt buộc truyền --pi-host <user@host> (hoặc dùng --dry-run trên PC)');
   }
@@ -308,6 +322,7 @@ function createLivePiController(opts) {
     }).trim();
 
   let currentModelFile = null;
+  let currentIdentity = null;
 
   return {
     isDryRun: false,
@@ -319,13 +334,23 @@ function createLivePiController(opts) {
       );
       return parseVcGenCmdStats(raw);
     },
+    /** Chép model vào tên đích của app (KA75) và trả SHA-256 nguồn/đích đọc trên Pi sau khi chép. */
     swapModel(cell) {
       const cleanName = validateModelFilename(cell.modelFile);
-      if (cleanName === currentModelFile) return;
-      const src = `${opts.piBenchDir}/models/${cleanName}`;
-      const dst = `${opts.piBenchDir}/web/models/vrm/bellatrix-0.2.3-mieng-to15.vrm`;
-      sshSync(`cp -- "${src}" "${dst}"`);
+      if (cleanName === currentModelFile && currentIdentity) return currentIdentity;
+      const swap = buildPiModelSwapCommand({
+        piBenchDir: opts.piBenchDir,
+        modelFile: cleanName,
+        targetFilename: targetModelFilename,
+      });
+      const sums = parseSha256SumOutput(sshSync(swap.command));
       currentModelFile = cleanName;
+      currentIdentity = {
+        targetFilename: targetModelFilename,
+        sourceSha256: sums.get(swap.src) ?? null,
+        targetSha256: sums.get(swap.dst) ?? null,
+      };
+      return currentIdentity;
     },
     restartBrowserClean() {
       const dir = opts.piBenchDir;
@@ -388,7 +413,7 @@ function createLivePiController(opts) {
 }
 
 /** Bộ mô phỏng telemetry nhiệt Pi cho chế độ `--dry-run` trên PC (0 chạm Pi / 0 SSH). */
-function createDryRunController(staticServer) {
+function createDryRunController(staticServer, targetModelFilename, webDir) {
   let stepCounter = 0;
   return {
     isDryRun: true,
@@ -405,6 +430,16 @@ function createDryRunController(staticServer) {
     },
     swapModel(cell) {
       staticServer.setVrmOverride(cell.modelLocalPath || null);
+      // Dry-run: tệp đích là tệp máy chủ tĩnh trả cho `/models/vrm/<tên đích>`. Có `--models id=đường_dẫn`
+      // thì máy chủ trả chính tệp đó cho mọi `.vrm`; không có thì nguồn là `<web-dir>/models/vrm/<tệp của ô>`.
+      const vrmDir = path.join(webDir, 'models', 'vrm');
+      const sourcePath = cell.modelLocalPath || path.join(vrmDir, validateModelFilename(cell.modelFile));
+      const targetPath = cell.modelLocalPath || path.join(vrmDir, targetModelFilename);
+      return {
+        targetFilename: targetModelFilename,
+        sourceSha256: sha256OfLocalFile(sourcePath),
+        targetSha256: sha256OfLocalFile(targetPath),
+      };
     },
     restartBrowserClean() {
       // Trong dry-run, browser context mới được tạo lại trực tiếp ở vòng chạy PC
@@ -541,7 +576,7 @@ async function executeCell({
   onRestartDryRunBrowser,
 }) {
   let activeCdpUrl = cdpUrl;
-  controller.swapModel(cell);
+  const swapIdentity = controller.swapModel(cell) ?? {};
   if (cell.freshBrowser) {
     if (opts.dryRun && typeof onRestartDryRunBrowser === 'function') {
       activeCdpUrl = (await onRestartDryRunBrowser()) || activeCdpUrl;
@@ -574,11 +609,21 @@ async function executeCell({
   const tempSeries = [{ tSec: 0, ...before }];
   let stressPids = [];
   let abortedReason = null;
+  let loadedModelPath = null;
 
   try {
     const onConsole = (msg) => {
       if (msg.type() === 'error') {
         errors.push(`console.error: ${msg.text().slice(0, 200)}`);
+      }
+      if (msg.text().includes(MODEL_LOADED_LOG_MARKER)) {
+        // KA75: đọc `modelPath` từ đối số log của VRMEngine qua CDP (cùng trang đang đo FPS).
+        Promise.all(msg.args().map((a) => a.jsonValue().catch(() => null)))
+          .then((vals) => {
+            const p = extractLoadedModelPath(vals);
+            if (p) loadedModelPath = p;
+          })
+          .catch(() => {});
       }
     };
     const onPageError = (err) => {
@@ -602,6 +647,34 @@ async function executeCell({
     }
     const readyMs = Date.now() - t0;
 
+    // KA75: ô chỉ được ghi số khi tệp đích và model trang báo đã nạp khớp nhau.
+    const loadedDeadline = Date.now() + 3000;
+    while (!loadedModelPath && Date.now() < loadedDeadline) {
+      await page.waitForTimeout(100);
+    }
+    const modelCheck = evaluateModelIdentity({
+      targetFilename: swapIdentity.targetFilename,
+      sourceSha256: swapIdentity.sourceSha256 ?? null,
+      targetSha256: swapIdentity.targetSha256 ?? null,
+      loadedModelPath,
+    });
+    if (!modelCheck.ok) {
+      page.off('console', onConsole);
+      page.off('pageerror', onPageError);
+      console.warn(`[ka20]    -> ${MODEL_MISMATCH_LABEL}: ${modelCheck.reasons.join('; ')}`);
+      return {
+        ...cell,
+        status: MODEL_MISMATCH_STATUS,
+        verdict: MODEL_MISMATCH_LABEL,
+        modelCheck,
+        readyMs,
+        errorCount: errors.length,
+        errors: errors.slice(0, 10),
+        tempBeforeC: before.tempC,
+        maxTempC: before.tempC,
+        throttledAfter: before.throttled,
+      };
+    }
     // Ổn định ngắn trước khi đo
     await page.waitForTimeout(opts.dryRun ? 1000 : 5000);
 
@@ -678,6 +751,7 @@ async function executeCell({
       ...cell,
       status: abortedReason ? 'aborted_thermal' : 'done',
       abortedReason,
+      modelCheck,
       readyMs,
       sampleCount: fpsVals.length,
       fpsAvg,
@@ -830,6 +904,8 @@ async function executeAvatarQaStage(opts, workDir) {
 }
 
 export async function runPiBenchMatrix(opts) {
+  // KA75: tên tệp đích lấy từ cùng nguồn với app; thiếu hằng thì dừng ngay, không lùi về tên cứng.
+  const targetModelFilename = opts.targetModelFilename ?? resolveAppDefaultModelFilename(REPO_ROOT);
   fs.mkdirSync(opts.workDir, { recursive: true });
   const statePath = path.join(opts.workDir, 'state.json');
   const cells = buildMatrixCells(opts);
@@ -848,6 +924,7 @@ export async function runPiBenchMatrix(opts) {
       hz: opts.hz,
       thermalStopC: opts.thermalStopC,
       thermalPassC: opts.thermalPassC,
+      targetModelFilename,
     },
     gpuInfo: null,
     cellResults: {},
@@ -923,11 +1000,11 @@ export async function runPiBenchMatrix(opts) {
     if (opts.dryRun) {
       staticServer = await startDryRunStaticServer(opts.webDir, opts.models[0]?.localPath || null);
       cupBaseUrl = staticServer.baseUrl;
-      controller = createDryRunController(staticServer);
+      controller = createDryRunController(staticServer, targetModelFilename, opts.webDir);
       await launchDryRunBrowser();
     } else {
       cdpUrl = validateLoopbackUrl(opts.cdp, '--cdp');
-      controller = createLivePiController(opts);
+      controller = createLivePiController(opts, targetModelFilename);
     }
 
     // Bước 0 & 1: Khảo sát WebGL2 (K8-CAP1..6)

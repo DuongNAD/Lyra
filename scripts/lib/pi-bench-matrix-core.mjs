@@ -124,6 +124,118 @@ export function validatePiPosixPath(rawPath, flagName) {
   return value;
 }
 
+/**
+ * KA75 (N82 phần 2–3): tên tệp đích trên trang Cốc phải đi theo cùng nguồn với app.
+ * Bộ đo chép model cần đo vào đúng tên app nạp đầu tiên (`BELLATRIX_VRM_FILENAME` trong
+ * `avatarDefaultModel.ts`), và mỗi ô kiểm lại tệp đích + model trang báo đã nạp.
+ */
+export const APP_DEFAULT_MODEL_SOURCE = 'liva-ui/src/utils/avatarDefaultModel.ts';
+export const MODEL_MISMATCH_STATUS = 'model_mismatch';
+export const MODEL_MISMATCH_LABEL = 'FAIL model-mismatch';
+export const MODEL_LOADED_LOG_MARKER = 'Model loaded successfully';
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+/** Đọc hằng `BELLATRIX_VRM_FILENAME` từ mã nguồn app. Không thấy hằng thì ném lỗi, không lùi về tên cứng. */
+export function parseAppDefaultModelFilename(sourceText, sourceLabel = APP_DEFAULT_MODEL_SOURCE) {
+  const match = /export\s+const\s+BELLATRIX_VRM_FILENAME\s*(?::\s*string\s*)?=\s*(['"`])([^'"`\r\n]+)\1/.exec(
+    String(sourceText ?? ''),
+  );
+  if (!match) {
+    throw new Error(
+      `Không tìm thấy hằng BELLATRIX_VRM_FILENAME trong ${sourceLabel}; bộ đo dừng, không lùi về tên model cứng.`,
+    );
+  }
+  return validateModelFilename(match[2]);
+}
+
+/** Đọc tên tệp model đích của app từ `<rootDir>/liva-ui/src/utils/avatarDefaultModel.ts` (chỉ đọc). */
+export function resolveAppDefaultModelFilename(rootDir) {
+  const sourcePath = path.join(rootDir, APP_DEFAULT_MODEL_SOURCE);
+  let text;
+  try {
+    text = fs.readFileSync(sourcePath, 'utf8');
+  } catch (err) {
+    throw new Error(
+      `Không đọc được ${sourcePath} để lấy tên model đích của app: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return parseAppDefaultModelFilename(text, sourcePath);
+}
+
+/** Lệnh shell chạy trên Pi: chép model vào tên đích của app rồi in SHA-256 của nguồn và đích. */
+export function buildPiModelSwapCommand({ piBenchDir, modelFile, targetFilename }) {
+  const dir = validatePiPosixPath(piBenchDir, '--pi-bench-dir');
+  const src = `${dir}/models/${validateModelFilename(modelFile)}`;
+  const dst = `${dir}/web/models/vrm/${validateModelFilename(targetFilename)}`;
+  return { src, dst, command: `cp -- "${src}" "${dst}" && sha256sum -- "${src}" "${dst}"` };
+}
+
+/** Đọc output `sha256sum` thành bảng đường dẫn → SHA-256 (chữ thường). */
+export function parseSha256SumOutput(rawOutput) {
+  const out = new Map();
+  for (const line of String(rawOutput ?? '').split(/\r?\n/)) {
+    const m = /^\\?([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
+    if (m) out.set(m[2].trim(), m[1].toLowerCase());
+  }
+  return out;
+}
+
+/** Lấy `modelPath` từ đối số log `[VRMEngine] Model loaded successfully { modelPath }` (giá trị đã chuyển JSON). */
+export function extractLoadedModelPath(logValues) {
+  if (!Array.isArray(logValues)) return null;
+  const hasMarker = logValues.some((v) => typeof v === 'string' && v.includes(MODEL_LOADED_LOG_MARKER));
+  if (!hasMarker) return null;
+  for (const v of logValues) {
+    if (v && typeof v === 'object' && typeof v.modelPath === 'string' && v.modelPath.trim()) {
+      return v.modelPath.trim();
+    }
+  }
+  return null;
+}
+
+function urlPathBasename(rawPath) {
+  const clean = String(rawPath).split(/[?#]/, 1)[0].replace(/\\/g, '/');
+  return clean.slice(clean.lastIndexOf('/') + 1);
+}
+
+/**
+ * So tệp đích với model trang báo đã nạp. Không khớp thì ô ghi `FAIL model-mismatch`, không ghi FPS.
+ * - tệp đích phải có SHA-256 sau khi chép và trùng SHA-256 của tệp model nguồn của ô;
+ * - trang phải báo đã nạp đúng tên tệp đích (không phải một ứng viên lùi như `Liva.vrm`).
+ */
+export function evaluateModelIdentity({
+  targetFilename,
+  sourceSha256 = null,
+  targetSha256 = null,
+  loadedModelPath = null,
+} = {}) {
+  const expectedFilename = validateModelFilename(targetFilename);
+  const reasons = [];
+  if (!targetSha256 || !SHA256_HEX_RE.test(targetSha256)) {
+    reasons.push('thiếu SHA-256 của tệp đích sau khi chép');
+  } else if (!sourceSha256 || !SHA256_HEX_RE.test(sourceSha256)) {
+    reasons.push('thiếu SHA-256 của tệp model nguồn cần đo');
+  } else if (sourceSha256.toLowerCase() !== targetSha256.toLowerCase()) {
+    reasons.push(
+      `SHA-256 tệp đích ${targetSha256.slice(0, 8)} khác tệp nguồn ${sourceSha256.slice(0, 8)}`,
+    );
+  }
+  if (!loadedModelPath) {
+    reasons.push(`trang không báo đã nạp model (không thấy log "${MODEL_LOADED_LOG_MARKER}")`);
+  } else if (urlPathBasename(loadedModelPath) !== expectedFilename) {
+    reasons.push(`trang nạp ${loadedModelPath}, không phải tệp đích ${expectedFilename}`);
+  }
+  return {
+    ok: reasons.length === 0,
+    expectedFilename,
+    loadedModelPath: loadedModelPath ?? null,
+    targetSha256: targetSha256 ? targetSha256.toLowerCase() : null,
+    sourceSha256: sourceSha256 ? sourceSha256.toLowerCase() : null,
+    reasons,
+  };
+}
+
 function parsePositiveInt(raw, flag, min, max) {
   if (!/^\d+$/.test(String(raw))) {
     throw new Error(`${flag} phải là số nguyên trong khoảng ${min}..${max} (nhận '${raw}')`);
@@ -1199,6 +1311,15 @@ export function renderMarkdownReport(runData) {
   lines.push(`- **Tần số màn mục tiêu:** \`${meta.hz ?? 50} Hz\``);
   lines.push(`- **Ngưỡng nhiệt:** đạt khuyến nghị \`<= ${meta.thermalPassC ?? DEFAULT_THERMAL_PASS_C} °C\`, dừng khẩn cấp \`>= ${meta.thermalStopC ?? DEFAULT_THERMAL_STOP_C} °C\``);
   lines.push(`- **Số ô hoàn thành:** \`${cells.filter((c) => c.status === 'done').length}/${cells.length}\``);
+  if (meta.targetModelFilename) {
+    lines.push(
+      `- **Tên tệp đích trên trang (theo \`BELLATRIX_VRM_FILENAME\` của app):** \`${meta.targetModelFilename}\``,
+    );
+  }
+  const mismatchCount = cells.filter((c) => c.status === MODEL_MISMATCH_STATUS).length;
+  if (mismatchCount > 0) {
+    lines.push(`- **Ô ${MODEL_MISMATCH_LABEL}:** \`${mismatchCount}\` (không ghi số FPS cho các ô này)`);
+  }
   lines.push('');
 
   lines.push('## 2. Năng lực WebGL2 (`K8-CAP1..6`)');
@@ -1223,19 +1344,31 @@ export function renderMarkdownReport(runData) {
   lines.push('## 3. Bảng kết quả ma trận');
   lines.push('');
   lines.push(
-    '| Ô | Model | AA | Scale | Khung | LipSync | MaxFPS | FPS TB | Vẽ p95 (ms) | Nhịp p95 (ms) | GPU bận (%) | Draw calls | Nhiệt đỉnh (°C) | Throttled | Cổng 1 | Cổng 2 |',
+    '| Ô | Model | AA | Scale | Khung | LipSync | MaxFPS | FPS TB | Vẽ p95 (ms) | Nhịp p95 (ms) | GPU bận (%) | Draw calls | Nhiệt đỉnh (°C) | Throttled | Model trang nạp | SHA-256 đích | Cổng 1 | Cổng 2 |',
   );
   lines.push(
-    '|---|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|',
+    '|---|---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|---|',
   );
   for (const c of cells) {
-    const g1 = c.status === 'done' ? (evaluateGate1(c).passed ? 'ĐẠT' : 'KHÔNG') : c.status;
-    const g2 = c.status === 'done' ? (evaluateGate2(c).passed ? 'ĐẠT' : 'KHÔNG') : c.status;
+    const statusLabel = c.status === MODEL_MISMATCH_STATUS ? MODEL_MISMATCH_LABEL : c.status;
+    const g1 = c.status === 'done' ? (evaluateGate1(c).passed ? 'ĐẠT' : 'KHÔNG') : statusLabel;
+    const g2 = c.status === 'done' ? (evaluateGate2(c).passed ? 'ĐẠT' : 'KHÔNG') : statusLabel;
     const p95Interval = c.traceP95Ms ?? c.appP95IntervalMs;
     const maxT = c.maxTempC ?? c.tempAfterC;
+    const loaded = c.modelCheck?.loadedModelPath ? `\`${c.modelCheck.loadedModelPath}\`` : '—';
+    const sha8 = c.modelCheck?.targetSha256 ? `\`${c.modelCheck.targetSha256.slice(0, 8)}\`` : '—';
     lines.push(
-      `| \`${c.id}\` | \`${c.modelId}\` | \`${c.aa}\` | ${c.scale} | \`${c.frame}\` | \`${c.lipsync}\` | ${c.maxfps ?? '—'} | ${fmtNum(c.fpsAvg)} | ${fmtNum(c.appP95RenderMs)} | ${fmtNum(p95Interval)} | ${fmtNum(c.gpuBusyPct)} | ${fmtNum(c.drawCallsP50)} | ${fmtNum(maxT)} | \`${c.throttledAfter ?? '—'}\` | ${g1} | ${g2} |`,
+      `| \`${c.id}\` | \`${c.modelId}\` | \`${c.aa}\` | ${c.scale} | \`${c.frame}\` | \`${c.lipsync}\` | ${c.maxfps ?? '—'} | ${fmtNum(c.fpsAvg)} | ${fmtNum(c.appP95RenderMs)} | ${fmtNum(p95Interval)} | ${fmtNum(c.gpuBusyPct)} | ${fmtNum(c.drawCallsP50)} | ${fmtNum(maxT)} | \`${c.throttledAfter ?? '—'}\` | ${loaded} | ${sha8} | ${g1} | ${g2} |`,
     );
+  }
+  const mismatchCells = cells.filter((c) => c.status === MODEL_MISMATCH_STATUS);
+  if (mismatchCells.length > 0) {
+    lines.push('');
+    for (const c of mismatchCells) {
+      lines.push(
+        `- \`${c.id}\`: **${MODEL_MISMATCH_LABEL}** — ${(c.modelCheck?.reasons ?? []).join('; ') || 'không rõ lý do'}`,
+      );
+    }
   }
   lines.push('');
 
