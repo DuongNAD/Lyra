@@ -459,7 +459,7 @@ const visibleSubtitle = computed(() => {
 }
 
 .cup-offline-result-banner--shifted {
-  top: calc(var(--cup-scale-unit, 1px) * 340);
+  top: calc(var(--cup-scale-unit, 1px) * 390);
 }
 
 .cup-offline-result-banner--ok {

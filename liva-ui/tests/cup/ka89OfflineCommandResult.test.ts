@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockCupTransport, type CupControlInbound } from '../../src/cup/CupTransport';
 import {
   CUP_OFFLINE_RESULT_AUTO_HIDE_MS,
+  createCupOfflineCommandResultController,
   parseCupOfflineCommandResult,
 } from '../../src/cup/cupOfflineCommandResult';
 import CupApp from '../../src/cup/CupApp.vue';
@@ -233,5 +234,38 @@ describe('KA89 (N93) — trang Cốc hiển thị offline_command_result và b�
     );
 
     wrapper.unmount();
+  });
+
+  it('controller clear() xoá banner sớm và dispose() chặn handleInbound() tiếp theo', () => {
+    const onChange = vi.fn();
+    const ctrl = createCupOfflineCommandResultController({ onChange, autoHideMs: 5000 });
+
+    expect(
+      ctrl.handleInbound({
+        type: 'offline_command_result',
+        kind: 'get_time',
+        ok: true,
+        text: 'Bây giờ là 08 giờ 00 phút.',
+      }),
+    ).toBe(true);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: 'get_time', text: 'Bây giờ là 08 giờ 00 phút.', isError: false }),
+    );
+
+    ctrl.clear();
+    expect(onChange).toHaveBeenLastCalledWith(null);
+
+    ctrl.dispose();
+    ctrl.clear();
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(
+      ctrl.handleInbound({
+        type: 'offline_command_result',
+        kind: 'volume',
+        ok: true,
+        text: 'Đã đặt âm lượng 50%.',
+      }),
+    ).toBe(false);
+    expect(onChange).toHaveBeenCalledTimes(2);
   });
 });
