@@ -164,14 +164,18 @@ const visibleSubtitle = computed(() => {
       <p class="cup-subtitle-text" data-testid="cup-subtitle-text">{{ visibleSubtitle }}</p>
     </div>
 
-    <!-- Kết quả lệnh ngoại tuyến cục bộ (KA89 / N93): vùng nền đen phía trên đầu nhân vật, hiện cả khi ngủ -->
+    <!-- Kết quả lệnh ngoại tuyến cục bộ (KA89 / N93): dời xuống dưới băng tắt mic / đang nghe / đang nói / đang nghĩ -->
     <div
       v-if="offlineCommandResult"
       class="cup-status-card cup-offline-result-banner"
       :class="{
         'cup-offline-result-banner--error': offlineCommandResult.isError,
         'cup-offline-result-banner--ok': !offlineCommandResult.isError,
-        'cup-offline-result-banner--shifted': isMicMuted,
+        'cup-offline-result-banner--shifted':
+          isMicMuted ||
+          listeningIndicator.active ||
+          (isBrainSpeaking && !listeningIndicator.active && !isMicMuted) ||
+          activeMode === 'thinking',
       }"
       data-testid="cup-offline-command-result"
       :data-kind="offlineCommandResult.kind"

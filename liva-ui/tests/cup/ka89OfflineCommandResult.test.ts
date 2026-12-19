@@ -187,4 +187,51 @@ describe('KA89 (N93) — trang Cốc hiển thị offline_command_result và b�
 
     wrapper.unmount();
   });
+
+  it('dời băng kết quả xuống dưới khi đang nghe, đang nói hoặc đang nghĩ để không che chỉ báo riêng tư', async () => {
+    const transport = new MockCupTransport();
+    const wrapper = mount(CupApp, {
+      props: { transport },
+      global: { stubs: { VRMEngine: VRMEngineStub } },
+    });
+    await Promise.resolve();
+    await nextTick();
+
+    transport.emitControl({
+      type: 'status',
+      connection: 'connected',
+      paired: true,
+      mic_muted: false,
+    });
+    transport.emitEnvelope(1, { type: 'state', data: { state: 'listening', turn_epoch: 1 } });
+    transport.emitControl({
+      type: 'offline_command_result',
+      kind: 'timer',
+      ok: true,
+      text: 'Đã đặt hẹn giờ cục bộ 5 phút.',
+      timer_remaining_secs: 300,
+      timer_state: 'running',
+    });
+    await nextTick();
+    expect(wrapper.find('[data-testid="cup-listening-indicator"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="cup-offline-command-result"]').classes()).toContain(
+      'cup-offline-result-banner--shifted',
+    );
+
+    transport.emitEnvelope(2, { type: 'state', data: { state: 'speaking', turn_epoch: 1 } });
+    await nextTick();
+    expect(wrapper.find('[data-testid="cup-speaking-indicator"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="cup-offline-command-result"]').classes()).toContain(
+      'cup-offline-result-banner--shifted',
+    );
+
+    transport.emitEnvelope(3, { type: 'state', data: { state: 'thinking', turn_epoch: 1 } });
+    await nextTick();
+    expect(wrapper.find('[data-testid="cup-thinking-indicator"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="cup-offline-command-result"]').classes()).toContain(
+      'cup-offline-result-banner--shifted',
+    );
+
+    wrapper.unmount();
+  });
 });
