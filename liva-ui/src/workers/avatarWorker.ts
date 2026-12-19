@@ -69,6 +69,11 @@ import {
 } from '../utils/phonemeLipSync';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
+  attachWebglContextGuard,
+  type WebglContextGuard,
+  type WebglEventTargetLike,
+} from '../utils/avatarWebglContext';
+import {
   createAvatarFxaaComposer,
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
@@ -247,6 +252,8 @@ export type AvatarWorkerOutbound =
       conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
+  | { type: 'WEBGL_CONTEXT_LOST'; lossCount: number; restoreCount: number }
+  | { type: 'WEBGL_CONTEXT_RESTORED'; lossCount: number; restoreCount: number }
   | { type: 'ERROR'; message: string; stack?: string };
 
 const workerScope = self as unknown as {
@@ -401,6 +408,7 @@ export function simplex2D(x: number, y: number): number {
 
 let renderer: THREE.WebGLRenderer | null = null;
 let fxaaComposer: AvatarFxaaComposerHandle | null = null;
+let webglContextGuard: WebglContextGuard | null = null;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(30, 400 / 700, 0.1, 20);
 const avatarRoot = new THREE.Group();
@@ -1410,7 +1418,7 @@ export function computeScreenBounds(): ScreenBoundsRect | null {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function renderLoop(now: number) {
-  if (!isRunningRenderLoop || isDisposed) return;
+  if (!isRunningRenderLoop || isDisposed || webglContextGuard?.isContextLost()) return;
   animFrameId = requestAnimationFrame(renderLoop);
 
   // Level 0: Freeze
@@ -1553,6 +1561,7 @@ function renderLoop(now: number) {
     } else {
       renderer.render(scene, camera);
     }
+    webglContextGuard?.markFrameRendered();
   }
 
   const frameDuration = performance.now() - frameStart;
@@ -1791,6 +1800,10 @@ function disposeAll() {
   groundScreenY = null;
   groundedAnkleOffsetY = null;
   shadowTrackedVrm = null;
+  if (webglContextGuard) {
+    webglContextGuard.detach();
+    webglContextGuard = null;
+  }
   if (fxaaComposer) {
     fxaaComposer.dispose();
     fxaaComposer = null;
@@ -1860,10 +1873,90 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         viewportHeight = height;
         devicePixelRatio = dpr;
 
+        // Không bao giờ để hai renderer sống đồng thời nếu INIT lặp lại
+        if (webglContextGuard) {
+          webglContextGuard.detach();
+          webglContextGuard = null;
+        }
+        if (fxaaComposer) {
+          fxaaComposer.dispose();
+          fxaaComposer = null;
+        }
+        if (renderer) {
+          renderer.dispose();
+          try {
+            const oldGl = (
+              renderer as unknown as { getContext?: () => { finish?: () => void } | null }
+            ).getContext?.();
+            oldGl?.finish?.();
+          } catch {
+            // Bỏ qua nếu ngữ cảnh cũ đã mất
+          }
+          renderer.forceContextLoss();
+          renderer = null;
+        }
+
         renderer = new THREE.WebGLRenderer({
           canvas: canvas as unknown as HTMLCanvasElement,
           alpha: true,
           antialias: activeRenderProfile.antialias,
+        });
+        webglContextGuard = attachWebglContextGuard(canvas as unknown as WebglEventTargetLike, {
+          onContextLost: (state) => {
+            if (isDisposed) return;
+            if (animFrameId !== null) {
+              cancelAnimationFrame(animFrameId);
+              animFrameId = null;
+            }
+            workerScope.postMessage({
+              type: 'WEBGL_CONTEXT_LOST',
+              lossCount: state.lossCount,
+              restoreCount: state.restoreCount,
+            });
+          },
+          onContextRestored: () => {
+            if (isDisposed || !renderer) return;
+            renderer.setClearColor(0x000000, 0);
+            renderer.setPixelRatio(devicePixelRatio);
+            (renderer.setSize as (w: number, h: number, updateStyle?: boolean) => void)(
+              viewportWidth,
+              viewportHeight,
+              false
+            );
+            (renderer as unknown as Record<string, unknown>).outputColorSpace = (
+              THREE as unknown as { SRGBColorSpace: string }
+            ).SRGBColorSpace;
+            renderer.toneMapping = AVATAR_TONE_MAPPING;
+            try {
+              fxaaComposer?.dispose();
+            } catch {
+              // Bỏ qua lỗi dọn render target của ngữ cảnh đã mất
+            }
+            fxaaComposer = createAvatarFxaaComposer(
+              activeRenderProfile.fxaa === true,
+              renderer,
+              scene,
+              camera,
+              viewportWidth,
+              viewportHeight,
+              devicePixelRatio
+            );
+            camera.aspect = viewportWidth / viewportHeight;
+            applyCameraProjection();
+            syncCupCoolRimLights();
+            renderFramePacer.reset();
+            if (isRunningRenderLoop && !isDisposed && animFrameId === null) {
+              animFrameId = requestAnimationFrame(renderLoop);
+            }
+          },
+          onFirstFrameAfterRestore: (state) => {
+            if (isDisposed) return;
+            workerScope.postMessage({
+              type: 'WEBGL_CONTEXT_RESTORED',
+              lossCount: state.lossCount,
+              restoreCount: state.restoreCount,
+            });
+          },
         });
         renderer.setClearColor(0x000000, 0);
         renderer.setPixelRatio(devicePixelRatio);
@@ -1876,7 +1969,6 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           THREE as unknown as { SRGBColorSpace: string }
         ).SRGBColorSpace;
         renderer.toneMapping = AVATAR_TONE_MAPPING;
-        fxaaComposer?.dispose();
         fxaaComposer = createAvatarFxaaComposer(
           activeRenderProfile.fxaa === true,
           renderer,

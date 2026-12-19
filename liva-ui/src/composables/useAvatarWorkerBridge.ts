@@ -159,6 +159,8 @@ export type AvatarWorkerOutbound =
       conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
+  | { type: 'WEBGL_CONTEXT_LOST'; lossCount: number; restoreCount: number }
+  | { type: 'WEBGL_CONTEXT_RESTORED'; lossCount: number; restoreCount: number }
   | { type: 'ERROR'; message: string; stack?: string };
 
 // ═══════════════════════════════════════════════════════
@@ -545,6 +547,7 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   drawCalls: Ref<number>;
   frameTimeMs: Ref<number>;
   interactiveBounds: Ref<ScreenBoundsRect | null>;
+  webglContextLost: Ref<boolean>;
   error: Ref<string | null>;
 
   // Lifecycle & High-Resolution Clock Sync APIs
@@ -595,6 +598,7 @@ export function useAvatarWorkerBridge(
   const drawCalls = ref(0);
   const frameTimeMs = ref(16.6);
   const interactiveBounds = ref<ScreenBoundsRect | null>(null);
+  const webglContextLost = ref(false);
   const error = ref<string | null>(null);
 
   // Fallback Reference (lazy dynamic import so main thread skips vendor-three + use3DModel when OffscreenCanvas worker is active)
@@ -612,25 +616,22 @@ export function useAvatarWorkerBridge(
       const epoch = fallbackEpoch;
       fallbackLoadPromise = import('./use3DModel')
         .then(({ use3DModel }) => {
-          const hasExtraOptions =
-            Boolean(options.desktopStateLighting) ||
-            options.cameraFraming !== undefined ||
-            options.cupCoolRim !== undefined ||
-            options.speechGesturesEnabled !== undefined;
-          const model = hasExtraOptions
-            ? use3DModel(options.renderProfile, {
-                ...(options.desktopStateLighting ? { desktopStateLighting: true } : {}),
-                ...(options.cameraFraming !== undefined
-                  ? { cameraFraming: options.cameraFraming }
-                  : {}),
-                ...(options.cupCoolRim !== undefined ? { cupCoolRim: options.cupCoolRim } : {}),
-                ...(options.speechGesturesEnabled !== undefined
-                  ? { speechGesturesEnabled: options.speechGesturesEnabled }
-                  : {}),
-              })
-            : options.renderProfile
-              ? use3DModel(options.renderProfile)
-              : use3DModel();
+          const model = use3DModel(options.renderProfile, {
+            ...(options.desktopStateLighting ? { desktopStateLighting: true } : {}),
+            ...(options.cameraFraming !== undefined
+              ? { cameraFraming: options.cameraFraming }
+              : {}),
+            ...(options.cupCoolRim !== undefined ? { cupCoolRim: options.cupCoolRim } : {}),
+            ...(options.speechGesturesEnabled !== undefined
+              ? { speechGesturesEnabled: options.speechGesturesEnabled }
+              : {}),
+            onWebglContextLost: () => {
+              if (epoch === fallbackEpoch) webglContextLost.value = true;
+            },
+            onWebglContextRestored: () => {
+              if (epoch === fallbackEpoch) webglContextLost.value = false;
+            },
+          });
           if (epoch !== fallbackEpoch) {
             model.dispose();
             return model;
@@ -972,6 +973,14 @@ export function useAvatarWorkerBridge(
 
       case 'CAMERA_FRAMING_UPDATED':
         lastWorkerCameraFraming = msg.snapshot;
+        break;
+
+      case 'WEBGL_CONTEXT_LOST':
+        webglContextLost.value = true;
+        break;
+
+      case 'WEBGL_CONTEXT_RESTORED':
+        webglContextLost.value = false;
         break;
 
       case 'ERROR': {
@@ -1836,6 +1845,7 @@ export function useAvatarWorkerBridge(
     drawCalls,
     frameTimeMs,
     interactiveBounds,
+    webglContextLost,
     error,
 
     // Three.js Scene References

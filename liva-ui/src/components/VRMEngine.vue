@@ -148,6 +148,7 @@ const {
   setVisemeTimeline,
   flush,
   resetVisemes,
+  webglContextLost,
   dispose: disposeVRM,
 } = useAvatarWorkerBridge({
   ...(props.renderProfile ? { renderProfile: props.renderProfile } : {}),
@@ -951,6 +952,13 @@ defineExpose({
       <span class="cam-dot"></span>
       <span class="cam-text">CAM</span>
     </div>
+
+    <!-- WebGL context recovery notice (KA88 / N85) -->
+    <div
+      v-if="webglContextLost"
+      data-testid="vrm-webgl-context-lost"
+      class="vrm-error"
+    >⚠ Đang khôi phục đồ hoạ 3D…</div>
 
     <!-- Error indicator -->
     <div v-if="loadError" class="vrm-error">⚠ {{ loadError }}</div>

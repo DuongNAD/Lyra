@@ -122,6 +122,11 @@ import {
 } from '../utils/avatarSpeechGestureLayer';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
+  attachWebglContextGuard,
+  type WebglContextGuard,
+  type WebglContextGuardState,
+} from '../utils/avatarWebglContext';
+import {
   createConversationalBehaviorController,
   type ConversationalBehaviorSample,
   type ConversationalBehaviorSnapshot,
@@ -138,6 +143,7 @@ export type ModelFormat = 'vrm' | 'fbx' | null;
 export interface Use3DModelReturn {
   vrm: ShallowRef<VRM | null>;
   currentModelFormat: Ref<ModelFormat>;
+  webglContextLost?: Ref<boolean>;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   renderer: THREE.WebGLRenderer | null;
@@ -280,6 +286,8 @@ export function use3DModel(
     cameraFraming?: CupCameraFramingMode;
     cupCoolRim?: boolean;
     speechGesturesEnabled?: boolean;
+    onWebglContextLost?: (state: WebglContextGuardState) => void;
+    onWebglContextRestored?: (state: WebglContextGuardState) => void;
   }
 ): Use3DModelReturn {
   const activeProfile: AvatarRenderProfileConfig = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
@@ -299,11 +307,15 @@ export function use3DModel(
   const profileTargetFrameIntervalMs = computeTargetFrameIntervalMs(activeProfile.maxFps);
   const vrm = shallowRef<VRM | null>(null);
   const currentModelFormat = ref<ModelFormat>(null);
+  const webglContextLost = ref(false);
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(30, 400 / 700, 0.1, 20);
   let renderer: THREE.WebGLRenderer | null = null;
   let fxaaComposer: AvatarFxaaComposerHandle | null = null;
+  let webglContextGuard: WebglContextGuard | null = null;
   let animFrameId: number | null = null;
+  let isRenderLoopRequested = false;
+  let isDisposed = false;
   const clock = new THREE.Clock();
   let frameUpdate: ((delta: number) => void) | null = null;
 
@@ -568,6 +580,7 @@ export function use3DModel(
       resize(width, height);
       return;
     }
+    isDisposed = false;
     viewportWidth = width;
     viewportHeight = height;
     renderer = new THREE.WebGLRenderer({
@@ -576,6 +589,57 @@ export function use3DModel(
       antialias: activeProfile.antialias,
     });
     const pixelRatio = getRenderPixelRatio(width, height);
+    webglContextGuard?.detach();
+    webglContextGuard = attachWebglContextGuard(canvas, {
+      onContextLost: (state) => {
+        if (isDisposed) return;
+        if (animFrameId !== null) {
+          cancelAnimationFrame(animFrameId);
+          animFrameId = null;
+        }
+        webglContextLost.value = true;
+        logger.warn('[use3DModel]', 'WebGL context lost', state);
+        options?.onWebglContextLost?.(state);
+      },
+      onContextRestored: () => {
+        if (isDisposed || !renderer) return;
+        const restoredRatio = getRenderPixelRatio(viewportWidth, viewportHeight);
+        renderer.setClearColor(0x000000, 0);
+        renderer.setPixelRatio(restoredRatio);
+        renderer.setSize(viewportWidth, viewportHeight);
+        (renderer as unknown as Record<string, unknown>).outputColorSpace = (
+          THREE as unknown as { SRGBColorSpace: string }
+        ).SRGBColorSpace;
+        renderer.toneMapping = AVATAR_TONE_MAPPING;
+        try {
+          fxaaComposer?.dispose();
+        } catch {
+          // Bỏ qua lỗi dọn render target của ngữ cảnh đã mất
+        }
+        fxaaComposer = createAvatarFxaaComposer(
+          activeProfile.fxaa === true,
+          renderer,
+          scene,
+          camera,
+          viewportWidth,
+          viewportHeight,
+          restoredRatio
+        );
+        camera.aspect = viewportWidth / viewportHeight;
+        camera.updateProjectionMatrix();
+        syncCupCoolRimLights();
+        renderFramePacer.reset();
+        if (isRenderLoopRequested && !isDisposed && animFrameId === null) {
+          startRenderLoop();
+        }
+      },
+      onFirstFrameAfterRestore: (state) => {
+        if (isDisposed) return;
+        webglContextLost.value = false;
+        logger.info('[use3DModel]', 'WebGL context restored and first frame rendered', state);
+        options?.onWebglContextRestored?.(state);
+      },
+    });
     renderer.setClearColor(0x000000, 0); // Fully transparent
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height);
@@ -1169,11 +1233,13 @@ export function use3DModel(
   }
 
   function startRenderLoop() {
+    if (isDisposed || webglContextGuard?.isContextLost()) return;
+    isRenderLoopRequested = true;
     if (animFrameId !== null) return;
     renderFramePacer.reset();
 
     // Adaptive throttle: reduce FPS when window hidden
-    if (typeof document !== 'undefined') {
+    if (typeof document !== 'undefined' && !visibilityHandler) {
       // [Audit C-1] Store handler ref for cleanup in dispose()
       visibilityHandler = () => {
         isWindowVisible = !document.hidden;
@@ -1182,6 +1248,10 @@ export function use3DModel(
     }
 
     function animate(now: number) {
+      if (isDisposed || !isRenderLoopRequested || webglContextGuard?.isContextLost()) {
+        animFrameId = null;
+        return;
+      }
       animFrameId = requestAnimationFrame(animate);
 
       // Adaptive throttle: ~15fps when hidden (66ms interval), >=30fps in ECO Mode
@@ -1358,6 +1428,7 @@ export function use3DModel(
         } else {
           renderer.render(scene, camera);
         }
+        webglContextGuard?.markFrameRendered();
         lastRenderDurationMs = performance.now() - renderStartMs;
       }
     }
@@ -1365,6 +1436,7 @@ export function use3DModel(
   }
 
   function stopRenderLoop() {
+    isRenderLoopRequested = false;
     if (animFrameId !== null) {
       cancelAnimationFrame(animFrameId);
       animFrameId = null;
@@ -2349,6 +2421,12 @@ export function use3DModel(
     shadowAnkleOffsetY = null;
     shadowTrackedVrm = null;
 
+    if (webglContextGuard) {
+      webglContextGuard.detach();
+      webglContextGuard = null;
+    }
+    isDisposed = true;
+    isRenderLoopRequested = false;
     if (fxaaComposer) {
       fxaaComposer.dispose();
       fxaaComposer = null;
@@ -2430,6 +2508,7 @@ export function use3DModel(
   return {
     vrm,
     currentModelFormat,
+    webglContextLost,
     scene,
     camera,
     renderer,
