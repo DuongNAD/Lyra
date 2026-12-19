@@ -143,25 +143,47 @@ export function loadAvatarClip(path: string, targetVrm: VRM): Promise<Retargeted
   return isVrmaPath(path) ? loadVrmaClip(path, targetVrm) : loadMixamoClip(path, targetVrm);
 }
 
+/**
+ * Nạp bộ clip. Với trạng thái có trong `preferred`, thử clip ưu tiên trước; nạp lỗi (thiếu tệp ngoài git,
+ * tệp hỏng) thì dùng `paths[state]` như cũ và ghi lý do vào `preferredMisses`, không tính là `failures`.
+ * Clip ưu tiên chỉ áp cho trạng thái đã có đường dẫn mặc định trong `paths`.
+ */
 export async function loadMixamoAnimationSet(
   targetVrm: VRM,
   paths: Partial<Record<AvatarClipState, string>> = DEFAULT_FULL_AVATAR_CLIP_PATHS,
   loader: (path: string, vrm: VRM) => Promise<RetargetedClip> = loadAvatarClip,
+  preferred: Partial<Record<AvatarClipState, string>> = {},
 ): Promise<{
   clips: Partial<Record<AvatarClipState, RetargetedClip>>;
   failures: Partial<Record<AvatarClipState, string>>;
+  preferredUsed: AvatarClipState[];
+  preferredMisses: Partial<Record<AvatarClipState, string>>;
 }> {
   const clips: Partial<Record<AvatarClipState, RetargetedClip>> = {};
   const failures: Partial<Record<AvatarClipState, string>> = {};
+  const preferredUsed: AvatarClipState[] = [];
+  const preferredMisses: Partial<Record<AvatarClipState, string>> = {};
   const entries = Object.entries(paths) as [AvatarClipState, string][];
+  const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   await Promise.all(entries.map(async ([state, path]) => {
+    const preferredPath = preferred[state];
+    if (preferredPath && preferredPath !== path) {
+      try {
+        clips[state] = await loader(preferredPath, targetVrm);
+        preferredUsed.push(state);
+        return;
+      } catch (error) {
+        preferredMisses[state] = message(error);
+      }
+    }
     try {
       clips[state] = await loader(path, targetVrm);
     } catch (error) {
-      failures[state] = error instanceof Error ? error.message : String(error);
+      failures[state] = message(error);
     }
   }));
 
-  return { clips, failures };
+  preferredUsed.sort();
+  return { clips, failures, preferredUsed, preferredMisses };
 }

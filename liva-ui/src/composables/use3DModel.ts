@@ -49,6 +49,7 @@ import {
   DEFAULT_MIXAMO_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from './mixamoClipLoader';
+import { getPreferredClipPaths } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
   addAvatarLights,
@@ -1052,12 +1053,23 @@ export function use3DModel(
   }
 
   async function loadAnimationClips(
-    paths = DEFAULT_FULL_AVATAR_CLIP_PATHS ?? DEFAULT_MIXAMO_CLIP_PATHS
+    paths?: Partial<Record<AvatarClipState, string>>
   ) {
     const currentVrm = vrm.value;
     if (!currentVrm) return { loaded: [], failures: {} };
 
-    const result = await loadMixamoAnimationSet(currentVrm, paths);
+    // Bộ mặc định thì thử clip ưu tiên ngoài git trước (Tripo); đường dẫn do người gọi chỉ định thì giữ nguyên.
+    const result = paths
+      ? await loadMixamoAnimationSet(currentVrm, paths)
+      : await loadMixamoAnimationSet(
+        currentVrm,
+        DEFAULT_FULL_AVATAR_CLIP_PATHS ?? DEFAULT_MIXAMO_CLIP_PATHS,
+        undefined,
+        getPreferredClipPaths() as Partial<Record<AvatarClipState, string>>,
+      );
+    if (result.preferredUsed?.length) {
+      logger.info('[use3DModel]', 'Preferred clips loaded', { states: result.preferredUsed });
+    }
     const loaded = Object.keys(result.clips) as AvatarClipState[];
     for (const state of loaded) {
       const clip = result.clips[state];
@@ -1314,9 +1326,11 @@ export function use3DModel(
         if (Number.isFinite(delta)) {
           const springStep = springDtStepper.sanitizeRealDt(delta);
           const maxPhysicsSubsteps = Math.max(1, Math.min(2, activeProfile.maxPhysicsSubsteps));
+          // Làm tròn, không làm tròn lên (cùng lý do với avatarWorker.ts): dt dao động quanh 1/60 s thì làm
+          // tròn lên khiến khung lúc một bước lúc hai nửa bước, lò xo three-vrm rung đuôi tóc, vạt áo.
           const physicsSteps = Math.min(
             maxPhysicsSubsteps,
-            Math.max(1, Math.ceil(springStep.dtS / (1 / 60)))
+            Math.max(1, Math.round(springStep.dtS / (1 / 60)))
           );
           const physicsDelta = springStep.dtS / physicsSteps;
           for (let step = 0; step < physicsSteps; step += 1) {

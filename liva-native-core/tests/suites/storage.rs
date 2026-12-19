@@ -20,6 +20,8 @@ pub mod hipporag_m1_adversarial_benchmark;
 pub mod history_ipc_export;
 #[path = "../history_storage.rs"]
 pub mod history_storage;
+#[path = "../history_wiring.rs"]
+pub mod history_wiring;
 #[path = "../k118_delete_memory_fact_cascade.rs"]
 pub mod k118_delete_memory_fact_cascade;
 #[path = "../k148_memory_reembed_core.rs"]

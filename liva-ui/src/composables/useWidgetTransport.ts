@@ -61,6 +61,8 @@ export interface UseWidgetTransportOptions {
   onVisemeBinary?: (payload: Uint8Array) => void;
   /** K264 PR B: trả về lịch sử hội thoại hiện tại của widget trước lượt sắp gửi. */
   getChatHistory?: () => readonly WidgetChatHistoryEntry[];
+  /** K282 PR 3b: trả về `conversationId` đang hoạt động của widget (nếu khác `"default"`). */
+  getConversationId?: () => string | null | undefined;
 }
 
 /**
@@ -110,6 +112,7 @@ export interface WidgetChatHistoryEntry {
   text?: string;
   content?: string;
   action?: string;
+  locked?: boolean;
 }
 
 export interface ChatCompletionMessage {
@@ -136,6 +139,7 @@ export const normalizeChatHistory = (
   for (const entry of history) {
     if (!entry || entry.id === 'init-welcome') continue;
     if (entry.action === 'open_setup') continue;
+    if (entry.locked) continue;
     if (entry.role !== 'user' && entry.role !== 'assistant') continue;
     const raw = typeof entry.content === 'string' ? entry.content : entry.text;
     const content = typeof raw === 'string' ? raw.trim() : '';
@@ -160,10 +164,18 @@ export const normalizeChatHistory = (
 export const buildChatCompletionPayload = (
   text: string,
   history: readonly WidgetChatHistoryEntry[] = [],
-): { messages: ChatCompletionMessage[]; stream: true } => ({
-  messages: [...normalizeChatHistory(history), { role: 'user', content: text }],
-  stream: true,
-});
+  conversationId?: string | null,
+): { messages: ChatCompletionMessage[]; stream: true; conversationId?: string } => {
+  const payload: { messages: ChatCompletionMessage[]; stream: true; conversationId?: string } = {
+    messages: [...normalizeChatHistory(history), { role: 'user', content: text }],
+    stream: true,
+  };
+  const trimmedConvId = typeof conversationId === 'string' ? conversationId.trim() : '';
+  if (trimmedConvId && trimmedConvId !== 'default') {
+    payload.conversationId = trimmedConvId;
+  }
+  return payload;
+};
 
 /**
  * Cùng mốc với `useGateway.ts#TAURI_STREAM_SAFETY_TIMEOUT_MS`: nếu `invoke`
@@ -302,7 +314,11 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
     try {
       const res = await callBackend('native_ipc_call_stream', {
         command: 'chat:completion',
-        payload: buildChatCompletionPayload(text, historySnapshot),
+        payload: buildChatCompletionPayload(
+          text,
+          historySnapshot,
+          options.getConversationId?.(),
+        ),
         reqId,
       });
       settled = true;

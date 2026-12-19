@@ -207,6 +207,16 @@ describe('avatarWorker.ts — đường lùi Bellatrix 404 → Liva.vrm không g
       const animResult = await bridge.loadAnimationClips();
       expect(animResult.loaded).toEqual(['idle', 'wave']);
       expect(animResult.failures).toEqual({});
+      // Bộ mặc định: Worker gửi kèm bảng clip ưu tiên ngoài git (Tripo) lấy từ sổ đăng ký
+      expect(loadMixamoAnimationSetMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        { idle: '/animations/idle.vrma' },
+        undefined,
+        expect.objectContaining({ idle: '/animations/tripo/idle.vrma' }),
+      );
+      // Đường dẫn do người gọi chỉ định: giữ nguyên, không thử clip ưu tiên
+      await bridge.loadAnimationClips({ idle: '/animations/custom.vrma' });
+      expect(loadMixamoAnimationSetMock).toHaveBeenLastCalledWith(expect.anything(), { idle: '/animations/custom.vrma' });
     } finally {
       HTMLCanvasElement.prototype.transferControlToOffscreen = origTransfer;
     }

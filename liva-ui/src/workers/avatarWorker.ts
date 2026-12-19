@@ -35,6 +35,7 @@ import {
   DEFAULT_FULL_AVATAR_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from '../composables/mixamoClipLoader';
+import { getPreferredClipPaths } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
   addAvatarLights,
@@ -1528,9 +1529,12 @@ function renderLoop(now: number) {
     if (Number.isFinite(delta)) {
       const springStep = springDtStepper.sanitizeRealDt(delta);
       const maxPhysicsSubsteps = Math.max(1, Math.min(2, activeRenderProfile.maxPhysicsSubsteps));
+      // Làm tròn, không làm tròn lên: dt thật dao động quanh 1/60 s, làm tròn lên thì ~nửa số khung chạy
+      // hai nửa bước, nửa kia một bước. Lò xo three-vrm cộng quán tính mỗi bước (không nhân dt) nên đổi số
+      // bước qua lại làm đuôi tóc, vạt áo rung ở tần số khung hình. Chỉ chia khi khung dài gấp đôi.
       const physicsSteps = Math.min(
         maxPhysicsSubsteps,
-        Math.max(1, Math.ceil(springStep.dtS / (1 / 60)))
+        Math.max(1, Math.round(springStep.dtS / (1 / 60)))
       );
       const physicsDelta = springStep.dtS / physicsSteps;
       for (let step = 0; step < physicsSteps; step += 1) {
@@ -1944,7 +1948,15 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         break;
       }
       try {
-        const result = await loadMixamoAnimationSet(vrm, msg.paths ?? DEFAULT_FULL_AVATAR_CLIP_PATHS);
+        // Bộ mặc định thì thử clip ưu tiên ngoài git trước (Tripo); đường dẫn do người gọi chỉ định thì giữ nguyên.
+        const result = msg.paths
+          ? await loadMixamoAnimationSet(vrm, msg.paths)
+          : await loadMixamoAnimationSet(
+            vrm,
+            DEFAULT_FULL_AVATAR_CLIP_PATHS,
+            undefined,
+            getPreferredClipPaths() as Partial<Record<AvatarClipState, string>>,
+          );
         const loadedKeys = Object.keys(result.clips) as AvatarClipState[];
         loadedKeys.forEach((key) => {
           const clip = result.clips[key];
