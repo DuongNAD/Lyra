@@ -12,6 +12,7 @@ members = [
     "crates/liva-cup-bridge",
     "crates/liva-vosk-ffi",
     "crates/liva-cup-asr",
+    "crates/liva-wake-engine",
 ]
 resolver = "2"
 
