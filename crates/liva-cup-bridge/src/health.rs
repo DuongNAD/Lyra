@@ -370,54 +370,137 @@ pub(crate) fn parse_wpctl_inspect_value(stdout: &str, key: &str) -> Option<Strin
     None
 }
 
-fn probe_system_default_node_name(wpctl_target: &str, pactl_subcmd: &str) -> Option<String> {
-    if let Ok(out) = Command::new("wpctl")
-        .args(["inspect", wpctl_target])
-        .output()
-        && out.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if let Some(name) = parse_wpctl_inspect_value(&stdout, "node.name") {
-            return Some(name);
+/// Hạn tối đa cho mỗi lệnh con `wpctl`/`pactl` khi dò âm thanh. Quá hạn thì giết tiến trình và báo
+/// "không đo được" thay vì treo `--health` (PipeWire/PulseAudio kẹt là chuyện thật trên Pi).
+pub const AUDIO_PROBE_CMD_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Kết quả chạy một lệnh con có hạn.
+#[derive(Debug)]
+pub(crate) enum BoundedCmd {
+    /// Lệnh kết thúc trong hạn (kể cả mã thoát khác 0).
+    Finished(std::process::Output),
+    /// Không chạy được (thiếu tệp thực thi, bị từ chối quyền...).
+    NotRunnable,
+    /// Quá hạn: tiến trình con đã bị giết.
+    TimedOut,
+}
+
+/// Chạy `program args` không qua shell, tối đa `limit`; quá hạn thì `kill` rồi thu hồi tiến trình con.
+/// stdout đọc ở luồng riêng để đầu ra lớn không làm con kẹt ở ống đầy; stderr bỏ.
+pub(crate) fn run_command_bounded(program: &str, args: &[&str], limit: Duration) -> BoundedCmd {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return BoundedCmd::NotRunnable;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return BoundedCmd::NotRunnable;
+    };
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = reader.join().unwrap_or_default();
+                return BoundedCmd::Finished(std::process::Output {
+                    status,
+                    stdout,
+                    stderr: Vec::new(),
+                });
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                // Không `join` luồng đọc: cháu của con có thể còn giữ đầu ống; luồng tự thoát khi ống đóng.
+                return BoundedCmd::TimedOut;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return BoundedCmd::NotRunnable;
+            }
         }
     }
+}
 
-    if let Ok(out) = Command::new("pactl").args([pactl_subcmd]).output()
-        && out.status.success()
-    {
-        let name = sanitize_single_line(&String::from_utf8_lossy(&out.stdout), 128);
-        if !name.is_empty() {
-            return Some(name);
+/// Thông điệp khi một lệnh dò âm thanh quá hạn.
+fn audio_probe_timeout_message() -> String {
+    format!(
+        "không đo được (quá hạn {} s: wpctl/pactl không trả lời)",
+        AUDIO_PROBE_CMD_TIMEOUT.as_secs()
+    )
+}
+
+fn probe_system_default_node_name(wpctl_target: &str, pactl_subcmd: &str) -> Option<String> {
+    match run_command_bounded("wpctl", &["inspect", wpctl_target], AUDIO_PROBE_CMD_TIMEOUT) {
+        BoundedCmd::Finished(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some(name) = parse_wpctl_inspect_value(&stdout, "node.name") {
+                return Some(name);
+            }
         }
+        BoundedCmd::TimedOut => return None,
+        _ => {}
+    }
+
+    match run_command_bounded("pactl", &[pactl_subcmd], AUDIO_PROBE_CMD_TIMEOUT) {
+        BoundedCmd::Finished(out) if out.status.success() => {
+            let name = sanitize_single_line(&String::from_utf8_lossy(&out.stdout), 128);
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        _ => {}
     }
 
     None
 }
 
 fn probe_system_default_audio() -> String {
-    if let Ok(out) = Command::new("wpctl")
-        .args(["inspect", "@DEFAULT_AUDIO_SINK@"])
-        .output()
-        && out.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let desc = parse_wpctl_inspect_value(&stdout, "node.description");
-        let name = parse_wpctl_inspect_value(&stdout, "node.name");
-        match (desc, name) {
-            (Some(d), Some(n)) => return format!("{d} ({n})"),
-            (Some(d), None) => return d,
-            (None, Some(n)) => return n,
-            (None, None) => {}
+    match run_command_bounded(
+        "wpctl",
+        &["inspect", "@DEFAULT_AUDIO_SINK@"],
+        AUDIO_PROBE_CMD_TIMEOUT,
+    ) {
+        BoundedCmd::Finished(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let desc = parse_wpctl_inspect_value(&stdout, "node.description");
+            let name = parse_wpctl_inspect_value(&stdout, "node.name");
+            match (desc, name) {
+                (Some(d), Some(n)) => return format!("{d} ({n})"),
+                (Some(d), None) => return d,
+                (None, Some(n)) => return n,
+                (None, None) => {}
+            }
         }
+        BoundedCmd::TimedOut => return audio_probe_timeout_message(),
+        _ => {}
     }
 
-    if let Ok(out) = Command::new("pactl").args(["get-default-sink"]).output()
-        && out.status.success()
-    {
-        let sink = sanitize_single_line(&String::from_utf8_lossy(&out.stdout), 128);
-        if !sink.is_empty() {
-            return sink;
+    match run_command_bounded("pactl", &["get-default-sink"], AUDIO_PROBE_CMD_TIMEOUT) {
+        BoundedCmd::Finished(out) if out.status.success() => {
+            let sink = sanitize_single_line(&String::from_utf8_lossy(&out.stdout), 128);
+            if !sink.is_empty() {
+                return sink;
+            }
         }
+        BoundedCmd::TimedOut => return audio_probe_timeout_message(),
+        _ => {}
     }
 
     "không khả dụng (không thấy wpctl/pactl hoặc chưa có PipeWire đang chạy)".to_string()
@@ -554,6 +637,37 @@ pub fn format_health_report(report: &HealthReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_command_kills_hung_child_after_limit() {
+        let t0 = Instant::now();
+        let r = run_command_bounded("sleep", &["5"], Duration::from_millis(200));
+        assert!(matches!(r, BoundedCmd::TimedOut), "phải quá hạn: {r:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "không được chờ hết 5 s: {:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_command_returns_output_of_fast_child() {
+        match run_command_bounded("echo", &["xin chao"], Duration::from_secs(2)) {
+            BoundedCmd::Finished(out) => {
+                assert!(out.status.success());
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "xin chao");
+            }
+            other => panic!("kỳ vọng Finished, nhận {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bounded_command_reports_missing_program() {
+        let r = run_command_bounded("liva-khong-ton-tai-xyz", &[], Duration::from_millis(200));
+        assert!(matches!(r, BoundedCmd::NotRunnable));
+    }
 
     #[test]
     fn parses_wpctl_inspect_fields_cleanly() {
