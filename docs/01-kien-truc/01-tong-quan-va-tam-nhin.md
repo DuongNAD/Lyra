@@ -1,7 +1,7 @@
 ---
 title: "Tổng quan kiến trúc LIVA"
 updated: 2026-12-19
-commit: d88ddbca
+commit: c8cdd092
 status: living
 covers:
   - Cargo.toml
@@ -24,9 +24,9 @@ LIVA là trợ lý AI chạy cục bộ trên máy người dùng (mục tiêu c
 
 Dữ liệu (SQLite, vector, đồ thị tri thức) nằm trên máy. Các đường đưa dữ liệu ra ngoài đều phải bật tay: bot Telegram chỉ chạy khi có `TELEGRAM_BOT_TOKEN` (`liva-native-core/src/boot.rs#spawn_background_services`), gửi tin nhắn đi phải qua bước xác nhận (mục 5). Từ N22a (`750d3e1d`) lõi có thêm sổ báo cáo riêng `lyra_reports` (`liva-native-core/src/reports.rs#record`): báo cáo nằm trong SQLite, nội dung mã hoá; chỉ tin mức `important`/`urgent` đẩy **một tiêu đề ngắn** (tối đa 80 ký tự) qua Telegram, tới các ID trong `TELEGRAM_ALLOWED_IDS`, và chỉ khi có cả `TELEGRAM_BOT_TOKEN` (cấu hình `LIVA_REPORT_*` ở [biến môi trường](../03-phat-trien-van-hanh/01-cau-hinh-va-bien-moi-truong.md)). Nguồn báo cáo duy nhất đã nối ở HEAD là lúc khởi động mà model ngôn ngữ không nạp được (`liva-native-core/src/boot.rs#spawn_background_services`).
 
-## 2. Workspace: mười hai thành viên
+## 2. Workspace: mười ba thành viên
 
-Mục `[workspace] members` của `Cargo.toml` ở gốc repo khai báo đúng mười hai thành viên:
+Mục `[workspace] members` của `Cargo.toml` ở gốc repo khai báo đúng mười ba thành viên:
 
 | Crate | Đường dẫn | Vai trò thực tế |
 |---|---|---|
@@ -42,6 +42,7 @@ Mục `[workspace] members` của `Cargo.toml` ở gốc repo khai báo đúng m
 | `liva-cup-bridge` | `crates/liva-cup-bridge/` | Binary cầu nối trên Raspberry Pi: giữ kết nối TLS 1.3 mTLS ghim vân tay + SPAKE2 tới `:9443`, tự nối lại backoff, phục vụ bundle web và WebSocket `/ws` tại `127.0.0.1:9444` (`<meta name="liva-cup-token">`, xác thực `Sec-WebSocket-Protocol` `liva-cup-v1`, lưu bí mật vào tệp `0600` vì Pi chưa có OS keystore phần cứng, kèm systemd unit mẫu) |
 | `liva-vosk-ffi` | `crates/liva-vosk-ffi/` | Lớp FFI tối thiểu nạp `libvosk` lúc chạy bằng `libloading` cho sidecar nhận lệnh ngoại tuyến của Cốc (KA71); mọi `unsafe` của sidecar nằm ở crate này |
 | `liva-cup-asr` | `crates/liva-cup-asr/` | Sidecar nhận lệnh tiếng Việt ngoại tuyến cho Cốc (N44, KA71, `#![forbid(unsafe_code)]`): đọc PCM16 16 kHz mono từ stdin, chạy Vosk ngữ pháp (`data/ngu_phap_vi.json`), trả mỗi câu một dòng JSON trên stdout |
+| `liva-wake-engine` | `crates/liva-wake-engine/` | Bộ dò từ đánh thức ONNX dùng chung (N86 PR 1, KA94, `#![forbid(unsafe_code)]`): tách `TrainedWakeDetector`, hằng ngưỡng/`validate_wake_threshold` và thêm `verify_wake_model_sha256` (chưa nối đường desktop); `liva-native-core` `pub use` lại nguyên vẹn |
 
 Giao diện `liva-ui/` (Vue 3 + Vite) không thuộc workspace Cargo; Tauri phục vụ bản build trong `liva-ui/dist`.
 
