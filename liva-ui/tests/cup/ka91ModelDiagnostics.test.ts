@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { mount } from '@vue/test-utils';
 import { defineComponent, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CupApp from '../../src/cup/CupApp.vue';
 import {
   CupModelDiagnosticsMonitor,
+  MODEL_LOADED_LOG_MARKER,
+  VRM_ADDED_LOG_MARKER,
   evaluateCupModelDiagnostics,
   extractModelBasename,
   getCupModelDiagnosticsMonitor,
@@ -232,5 +237,19 @@ describe('cupModelDiagnostics (KA91 / N82 phần 1)', () => {
     );
 
     wrapperOn.unmount();
+  });
+
+  it('khoá hai chuỗi log nguồn trong VRMEngine.vue và use3DModel.ts khớp marker chẩn đoán', () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const vrmEngineSrc = readFileSync(
+      resolve(testDir, '../../src/components/VRMEngine.vue'),
+      'utf8',
+    );
+    const use3DModelSrc = readFileSync(
+      resolve(testDir, '../../src/composables/use3DModel.ts'),
+      'utf8',
+    );
+    expect(vrmEngineSrc).toContain(MODEL_LOADED_LOG_MARKER);
+    expect(use3DModelSrc).toContain(VRM_ADDED_LOG_MARKER);
   });
 });
