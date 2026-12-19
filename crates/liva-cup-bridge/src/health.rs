@@ -405,22 +405,30 @@ pub(crate) fn run_command_bounded(program: &str, args: &[&str], limit: Duration)
         let _ = child.wait();
         return BoundedCmd::NotRunnable;
     };
-    let reader = std::thread::spawn(move || {
+    // Đọc stdout ở luồng riêng và trả qua kênh: tiến trình cháu (do lệnh con tự sinh) có thể giữ
+    // đầu ghi của ống sau khi con đã thoát, khi đó `read_to_end` không bao giờ xong. Chờ kết quả
+    // bằng `recv_timeout` theo hạn còn lại thay vì `join` vô hạn; luồng đọc bị bỏ lại tự kết thúc khi ống đóng.
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
 
     let deadline = Instant::now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let stdout = reader.join().unwrap_or_default();
-                return BoundedCmd::Finished(std::process::Output {
-                    status,
-                    stdout,
-                    stderr: Vec::new(),
-                });
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                return match rx.recv_timeout(remaining.max(Duration::from_millis(50))) {
+                    Ok(stdout) => BoundedCmd::Finished(std::process::Output {
+                        status,
+                        stdout,
+                        stderr: Vec::new(),
+                    }),
+                    // Con đã thoát nhưng ống stdout vẫn bị giữ quá hạn: coi như quá hạn, không treo.
+                    Err(_) => BoundedCmd::TimedOut,
+                };
             }
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
@@ -647,6 +655,27 @@ mod tests {
         assert!(
             t0.elapsed() < Duration::from_secs(2),
             "không được chờ hết 5 s: {:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_command_does_not_hang_when_grandchild_keeps_stdout_open() {
+        // `sh` thoát ngay nhưng `sleep 5` chạy nền kế thừa stdout và giữ ống mở.
+        let t0 = Instant::now();
+        let r = run_command_bounded(
+            "sh",
+            &["-c", "echo xin chao; sleep 5 &"],
+            Duration::from_millis(300),
+        );
+        assert!(
+            matches!(r, BoundedCmd::TimedOut),
+            "phải báo quá hạn thay vì treo: {r:?}"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "không được chờ tiến trình cháu: {:?}",
             t0.elapsed()
         );
     }

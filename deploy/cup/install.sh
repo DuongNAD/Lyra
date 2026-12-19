@@ -305,8 +305,10 @@ if [[ "$OFFLINE_ASR" -eq 1 ]]; then
   fi
   install -d -m 0755 "$SERVICE_DROPIN_DIR"
   # Drop-in lấy ExecStart từ chính unit gốc đang cài (không chép tay) nên không lệch khi unit đổi.
-  render_offline_asr_dropin "$SCRIPT_DIR/liva-cup-bridge.service" >"$SERVICE_DROPIN"
-  chmod 0644 "$SERVICE_DROPIN"
+  # Ghi qua tệp tạm rồi mv: render lỗi (unit thiếu ExecStart) thì không để lại drop-in rỗng hay dở dang.
+  render_offline_asr_dropin "$SCRIPT_DIR/liva-cup-bridge.service" >"${SERVICE_DROPIN}.tmp"
+  chmod 0644 "${SERVICE_DROPIN}.tmp"
+  mv -f "${SERVICE_DROPIN}.tmp" "$SERVICE_DROPIN"
   echo "[info] Đã bật nhận lệnh ngoại tuyến: $ASR_BIN_DEST + $ASR_LIB_DEST + $ASR_MODEL_DIR (SHA-256 thư mục $ASR_MODEL_SHA256)."
 fi
 
