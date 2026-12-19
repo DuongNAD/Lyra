@@ -424,6 +424,31 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
       const myGen = ++startGeneration;
       active = true;
 
+      // Tài nguyên của RIÊNG lần start() này. Khi lần start() bị bỏ (stop() rồi start() lại) thức dậy,
+      // `stream`/`audioCtx` dùng chung có thể đã thuộc về lần start() mới, nên chỉ dọn khi biến chung
+      // vẫn trỏ đúng tài nguyên của mình (stop() đã dọn rồi thì biến chung là null hoặc của lần mới: không đụng).
+      let ownStream: MediaStream | null = null;
+      let ownCtx: AudioContext | null = null;
+      const releaseOwnResources = (): void => {
+        if (ownStream && stream === ownStream) {
+          for (const track of ownStream.getTracks()) {
+            try {
+              track.stop();
+            } catch {
+              // Bỏ qua
+            }
+          }
+          stream = null;
+        }
+        if (ownCtx && audioCtx === ownCtx) {
+          const ctxToClose = ownCtx;
+          audioCtx = null;
+          if (typeof ctxToClose.close === 'function') {
+            void ctxToClose.close().catch(() => {});
+          }
+        }
+      };
+
       try {
         let devices = await navigator.mediaDevices.enumerateDevices();
         if (!active || myGen !== startGeneration) {
@@ -489,6 +514,7 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
           return false;
         }
         stream = mediaStream;
+        ownStream = mediaStream;
 
         const AudioContextCls =
           globalThis.AudioContext ||
@@ -499,11 +525,12 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
 
         const ctx = new AudioContextCls();
         audioCtx = ctx;
+        ownCtx = ctx;
         if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
           await ctx.resume();
         }
         if (!active || myGen !== startGeneration) {
-          cleanupResources();
+          releaseOwnResources();
           return false;
         }
 
@@ -526,7 +553,7 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
 
           // Chống race khi stop() được gọi trong lúc đang chờ addModule(...)
           if (!active || myGen !== startGeneration) {
-            cleanupResources();
+            releaseOwnResources();
             return false;
           }
 
@@ -593,6 +620,11 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
         muteGainNode = muteGain;
         return true;
       } catch (err) {
+        if (myGen !== startGeneration) {
+          // Lần start() đã bị thay thế: chỉ dọn phần của mình, không đụng trạng thái của lần mới.
+          releaseOwnResources();
+          return false;
+        }
         active = false;
         activeDeviceId = null;
         cleanupResources();

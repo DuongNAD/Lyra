@@ -442,6 +442,66 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     expect(closeCtx).toHaveBeenCalled();
   });
 
+  it('LA12: start() cũ bị bỏ (stop() rồi start() lại) thức dậy muộn không được đóng AudioContext hay dừng track của start() mới', async () => {
+    type FakeCtx = { close: ReturnType<typeof vi.fn>; resolveResume: () => void };
+    const contexts: FakeCtx[] = [];
+    const trackStops: Array<ReturnType<typeof vi.fn>> = [];
+    const getUserMedia = vi.fn(async () => {
+      const stop = vi.fn();
+      trackStops.push(stop);
+      return { getTracks: () => [{ stop }] };
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices: mockEnumerateXvf() } });
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        let resolveResume!: () => void;
+        const resumed = new Promise<void>((resolve) => {
+          resolveResume = resolve;
+        });
+        const close = vi.fn().mockResolvedValue(undefined);
+        contexts.push({ close, resolveResume });
+        return {
+          sampleRate: 48_000,
+          state: 'suspended',
+          resume: vi.fn(() => resumed),
+          close,
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createScriptProcessor: vi.fn(() => ({ onaudioprocess: null, connect: vi.fn(), disconnect: vi.fn() })),
+          createGain: vi.fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() })),
+        };
+      }),
+    );
+
+    const cap = createCupMicCapture({ onSamples: vi.fn() });
+    const start1 = cap.start();
+    await vi.waitFor(() => expect(contexts).toHaveLength(1));
+
+    cap.stop();
+    const start2 = cap.start();
+    await vi.waitFor(() => expect(contexts).toHaveLength(2));
+
+    // start() #1 thức dậy trước, khi start() #2 vẫn đang chờ resume().
+    contexts[0].resolveResume();
+    expect(await start1).toBe(false);
+    expect(contexts[1].close).not.toHaveBeenCalled();
+    expect(trackStops[1]).not.toHaveBeenCalled();
+
+    contexts[1].resolveResume();
+    expect(await start2).toBe(true);
+    expect(cap.isCapturing()).toBe(true);
+    expect(contexts[1].close).not.toHaveBeenCalled();
+    expect(trackStops[1]).not.toHaveBeenCalled();
+    // Phần của start() #1 đã được stop() dọn đúng một lần, không bị dọn lại.
+    expect(trackStops[0]).toHaveBeenCalledTimes(1);
+    expect(contexts[0].close).toHaveBeenCalledTimes(1);
+
+    cap.stop();
+    expect(trackStops[1]).toHaveBeenCalledTimes(1);
+    expect(contexts[1].close).toHaveBeenCalledTimes(1);
+  });
+
   it('createCupMicCapture từ chối fail-closed URL blob:/data: thay vì lén chạy addModule hay lùi về ScriptProcessorNode (K156)', async () => {
     const stopTrack = vi.fn();
     const addModule = vi.fn();
