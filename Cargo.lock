@@ -3986,6 +3986,7 @@ dependencies = [
  "liva-cua",
  "liva-llm",
  "liva-storage",
+ "liva-wake-engine",
  "llama-cpp-2",
  "ndarray 0.15.6",
  "ndarray-npy",
@@ -4063,6 +4064,15 @@ version = "0.1.0"
 dependencies = [
  "libloading 0.8.9",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "liva-wake-engine"
+version = "0.1.0"
+dependencies = [
+ "ort",
+ "sha2 0.11.0",
+ "tracing",
 ]
 
 [[package]]

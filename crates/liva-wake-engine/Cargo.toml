@@ -1,0 +1,18 @@
+[package]
+name = "liva-wake-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Bộ dò từ đánh thức ONNX dùng chung (tách từ liva-native-core/src/wake_model.rs, KA94 / N86 PR 1)."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+ort = { workspace = true }
+sha2 = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
