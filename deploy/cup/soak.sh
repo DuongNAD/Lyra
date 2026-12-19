@@ -168,16 +168,37 @@ read_mem_mib() {
   fi
 }
 
-read_proc_stats() {
-  # Tổng hợp %CPU và RSS (KiB) theo hai nhóm: chromium* và liva-cup-bridge.
-  # Loại trừ chính tiến trình soak.sh / awk.
-  ps -eo pid=,pcpu=,rss=,comm=,args= 2>/dev/null | awk -v self_pid="$$" '
+# BEGIN cpu-delta
+# %CPU theo DELTA giữa hai mẫu liên tiếp. Cột `pcpu` của `ps` là trung bình TRỌN ĐỜI tiến trình
+# (cputime / thời gian chạy), nên Chromium chạy nhiều ngày rồi vọt 100% CPU vài phút vẫn báo thấp.
+# Ở đây ta đọc utime+stime (tick) từ /proc/<pid>/stat, lấy hiệu giữa hai mẫu chia cho thời gian thật
+# giữa hai mẫu. Thang đo giữ như `ps`: phần trăm của MỘT nhân (tổng nhiều luồng có thể > 100), không chia cho số nhân.
+
+# Đường dẫn gốc /proc, cho phép trỏ sang thư mục giả khi thử (xem test-soak-cpu.sh).
+PROC_ROOT="${PROC_ROOT:-/proc}"
+
+# In ra các dòng "nhóm pid tick rss" (nhóm: ch = chromium, br = liva-cup-bridge).
+# Loại trừ chính tiến trình soak.sh / awk. Không đọc được /proc/<pid>/stat thì tick = 0.
+snapshot_proc_ticks() {
+  ps -eo pid=,rss=,comm=,args= 2>/dev/null | awk -v self_pid="$$" -v proc_root="$PROC_ROOT" '
+    function read_ticks(pid,   path, line, i, rest, f) {
+      path = proc_root "/" pid "/stat"
+      line = ""
+      if ((getline line < path) <= 0) { close(path); return 0 }
+      close(path)
+      # Tên tiến trình nằm trong ngoặc và có thể chứa khoảng trắng/ngoặc: cắt sau dấu ")" cuối cùng.
+      i = match(line, /\)[^)]*$/)
+      if (i == 0) return 0
+      rest = substr(line, i + 2)
+      split(rest, f, " ")
+      # f[1] là state (trường 3); utime = trường 14 = f[12], stime = trường 15 = f[13].
+      return (f[12] + 0) + (f[13] + 0)
+    }
     {
       pid = $1
-      cpu = $2 + 0
-      rss = $3 + 0
-      comm = $4
-      $1 = ""; $2 = ""; $3 = ""; $4 = ""
+      rss = $2 + 0
+      comm = $3
+      $1 = ""; $2 = ""; $3 = ""
       args = $0
       if (pid == self_pid) next
       if (comm == "awk" || comm == "soak.sh") next
@@ -186,17 +207,73 @@ read_proc_stats() {
       largs = tolower(args)
 
       if (lcomm ~ /^liva-cup-bridge/ || largs ~ /(^|[[:space:]\/])liva-cup-bridge([[:space:]]|$)/) {
-        br_cpu += cpu
-        br_rss += rss
+        printf "br %s %d %d\n", pid, read_ticks(pid), rss
       } else if (lcomm ~ /^chrom(ium|e)/ || largs ~ /(^|[[:space:]\/])chrom(ium|ium-browser|e)([[:space:]]|$)/) {
-        ch_cpu += cpu
-        ch_rss += rss
+        printf "ch %s %d %d\n", pid, read_ticks(pid), rss
       }
     }
-    END {
-      printf "%.1f %d %.1f %d\n", ch_cpu + 0, ch_rss + 0, br_cpu + 0, br_rss + 0
-    }
   '
+}
+
+# Tính %CPU theo delta. Tham số: tệp snapshot trước, tệp snapshot sau, giây thật giữa hai mẫu, CLK_TCK.
+# In "ch_cpu br_cpu". Tiến trình mới xuất hiện giữa hai mẫu tính toàn bộ tick của nó (đã chạy trong khoảng đó).
+cpu_pct_delta() {
+  local prev_file="$1" cur_file="$2" elapsed="$3" hz="$4"
+  awk -v elapsed="$elapsed" -v hz="$hz" -v prev_file="$prev_file" '
+    # Không dùng `FNR == NR`: khi mẫu trước rỗng (chưa có tiến trình nào) awk sẽ coi cả mẫu sau là mẫu trước.
+    FILENAME == prev_file { prev[$2] = $3; next }
+    {
+      d = $3 - ($2 in prev ? prev[$2] : 0)
+      if (d < 0) d = 0
+      if ($1 == "ch") ch += d
+      else if ($1 == "br") br += d
+    }
+    END {
+      if (elapsed + 0 <= 0 || hz + 0 <= 0) { printf "0.0 0.0\n"; exit }
+      printf "%.1f %.1f\n", ch / hz / elapsed * 100, br / hz / elapsed * 100
+    }
+  ' "$prev_file" "$cur_file"
+}
+
+# Giây thật đơn điệu (ưu tiên /proc/uptime, lùi về date +%s).
+now_seconds() {
+  if [[ -r /proc/uptime ]]; then
+    awk '{ print $1 }' /proc/uptime
+  else
+    date +%s
+  fi
+}
+# END cpu-delta
+
+# Tệp lưu mẫu trước để tính delta (read_proc_stats chạy trong $(...) nên không giữ được biến).
+CPU_STATE_FILE=""
+cleanup_cpu_state() {
+  if [[ -n "$CPU_STATE_FILE" ]]; then
+    rm -f "$CPU_STATE_FILE" "$CPU_STATE_FILE.cur" "$CPU_STATE_FILE.prev"
+  fi
+}
+
+read_proc_stats() {
+  # In "ch_cpu ch_rss br_cpu br_rss": %CPU theo delta so với lần gọi trước (mẫu đầu tiên: 0.0),
+  # RSS (KiB) tổng theo hai nhóm chromium* và liva-cup-bridge.
+  # CPU_STATE_FILE phải được tạo ở phạm vi chính trước vòng lặp (gán trong $(...) sẽ mất).
+  local cur="$CPU_STATE_FILE.cur"
+  snapshot_proc_ticks >"$cur"
+  local now hz elapsed ch_cpu=0.0 br_cpu=0.0 prev_ts
+  now="$(now_seconds)"
+  hz="$(getconf CLK_TCK 2>/dev/null || echo 100)"
+  if [[ -s "$CPU_STATE_FILE" ]]; then
+    prev_ts="$(head -n 1 "$CPU_STATE_FILE")"
+    tail -n +2 "$CPU_STATE_FILE" >"$CPU_STATE_FILE.prev"
+    elapsed="$(awk -v a="$now" -v b="$prev_ts" 'BEGIN { printf "%.3f", a - b }')"
+    read -r ch_cpu br_cpu <<<"$(cpu_pct_delta "$CPU_STATE_FILE.prev" "$cur" "$elapsed" "$hz")"
+  fi
+  { printf '%s\n' "$now"; cat "$cur"; } >"$CPU_STATE_FILE"
+  awk -v ch_cpu="$ch_cpu" -v br_cpu="$br_cpu" '
+    $1 == "ch" { ch_rss += $4 }
+    $1 == "br" { br_rss += $4 }
+    END { printf "%.1f %d %.1f %d\n", ch_cpu + 0, ch_rss + 0, br_cpu + 0, br_rss + 0 }
+  ' "$cur"
 }
 
 SUMMARY_PRINTED=0
@@ -367,6 +444,9 @@ on_interrupt() {
   exit 130
 }
 trap on_interrupt INT TERM
+trap cleanup_cpu_state EXIT
+
+CPU_STATE_FILE="$(mktemp "${TMPDIR:-/tmp}/liva-soak-cpu.XXXXXX")"
 
 echo "[soak] Bắt đầu đo bền: ${TOTAL_SAMPLES} mẫu (minutes=${MINUTES}, interval=${INTERVAL}s) -> ${OUT_CSV}"
 
