@@ -330,6 +330,38 @@ pub fn build_wpctl_args(cmd: VolumeCommand) -> Vec<String> {
     }
 }
 
+/// Kiểm tra sink mặc định hiện tại là ReSpeaker XVF3800 bằng đúng quy tắc dùng chung với
+/// `/health` (`health::parse_wpctl_inspect_value` + `health::is_xvf3800_sink`) trước khi
+/// chỉnh âm lượng (KA87 / N89 phần 3). Giữ gọn tại đây để dễ chuyển sang tiến trình phiên người dùng.
+async fn ensure_default_sink_is_xvf3800() -> Result<(), String> {
+    let output = Command::new("wpctl")
+        .args(["inspect", "@DEFAULT_AUDIO_SINK@"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|err| format!("từ chối chỉnh âm lượng: không gọi được wpctl inspect: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "từ chối chỉnh âm lượng: không dò được sink mặc định qua wpctl (exit {:?})",
+            output.status.code()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let sink_name =
+        crate::health::parse_wpctl_inspect_value(&stdout, "node.name").ok_or_else(|| {
+            "từ chối chỉnh âm lượng: không đọc được node.name của sink mặc định".to_string()
+        })?;
+    if !crate::health::is_xvf3800_sink(Some(sink_name.as_str())) {
+        return Err(format!(
+            "từ chối chỉnh âm lượng: sink mặc định '{sink_name}' không phải ReSpeaker XVF3800"
+        ));
+    }
+    Ok(())
+}
+
 /// Bộ thực thi âm lượng thật trên Raspberry Pi / Linux PipeWire gọi trực tiếp `wpctl` không qua shell.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WpctlVolumeExecutor;
@@ -340,6 +372,7 @@ impl VolumeExecutor for WpctlVolumeExecutor {
         cmd: VolumeCommand,
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
         Box::pin(async move {
+            ensure_default_sink_is_xvf3800().await?;
             let args = build_wpctl_args(cmd);
             let output = Command::new("wpctl")
                 .args(&args)
