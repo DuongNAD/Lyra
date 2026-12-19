@@ -208,7 +208,11 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn k180_cup_memory_mode_ipc_get_set_va_tu_choi_payload_loi() {
+        let _cup_mem_lock = crate::commands::config::CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::commands::config::reset_cup_memory_mode_runtime_for_test();
 
         // Mặc định fail-closed về guest

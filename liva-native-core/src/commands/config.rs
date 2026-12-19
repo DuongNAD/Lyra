@@ -881,6 +881,14 @@ pub fn revert_cup_session_owner_mode_on_disconnect() -> bool {
     revert_cup_session_owner_mode_in(&mut rt)
 }
 
+/// Khoá tuần tự cho MỌI test chạm vào trạng thái chế độ bộ nhớ Cốc.
+///
+/// `cup_memory_runtime_lock()` là biến toàn cục của tiến trình: test đặt Owner rồi assert trên nó
+/// (k180, la11) sẽ đỏ ngẫu nhiên nếu chạy song song với test khác cũng đặt/hoàn/reset chế độ này.
+/// Test nào đặt, hoàn hoặc reset trạng thái toàn cục phải giữ khoá này suốt thân hàm.
+#[cfg(test)]
+pub(crate) static CUP_MEMORY_MODE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 pub(crate) fn reset_cup_memory_mode_runtime_for_test() {
     let mut rt = cup_memory_runtime_lock();
@@ -3366,6 +3374,9 @@ mod tests {
 
     #[test]
     fn k180_cup_memory_mode_mac_dinh_guest_fail_closed_ttl_va_ngat_ket_noi() {
+        let _cup_mem_lock = CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (_guard, dir) = tao_thu_muc_tam("k180_cup_mem_mode");
         let cfg = dir.join("liva-config.json");
         let mut rt = CupMemoryRuntimeState::default();
