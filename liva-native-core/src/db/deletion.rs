@@ -1297,7 +1297,7 @@ pub fn sweep_conversation_retention(
     })
 }
 
-fn truncate_wal(conn: &Connection, operation: &str) -> bool {
+pub(crate) fn truncate_wal(conn: &Connection, operation: &str) -> bool {
     match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
         Ok((
             row.get::<_, i64>(0)?,

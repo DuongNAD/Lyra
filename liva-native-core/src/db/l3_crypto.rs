@@ -246,7 +246,7 @@ fn l3_tables_ready_for_rekey(conn: &Connection) -> Result<bool, rusqlite::Error>
     Ok(cols.iter().any(|c| c == "relation_enc"))
 }
 
-fn main_db_file_path(conn: &Connection) -> Result<Option<String>, rusqlite::Error> {
+pub(crate) fn main_db_file_path(conn: &Connection) -> Result<Option<String>, rusqlite::Error> {
     let mut stmt = conn.prepare("PRAGMA database_list")?;
     let rows = stmt.query_map([], |row| {
         Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
