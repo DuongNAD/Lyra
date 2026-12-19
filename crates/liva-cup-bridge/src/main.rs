@@ -9,7 +9,7 @@ use clap::Parser;
 use liva_cup_bridge::{
     BridgeConfig, BridgeServer, DEFAULT_MAX_LOCAL_CLIENTS, DEFAULT_OFFLINE_TZ_OFFSET_MINUTES,
     DEFAULT_WLED_MAX_BRIGHTNESS, DiscoveryConfig, HardwareAecMode, HealthConfig, McpServerConfig,
-    OfflineAsrConfig, WledConfig, format_health_report, run_health_check,
+    OfflineAsrConfig, WledConfig, compute_model_dir_sha256, format_health_report, run_health_check,
 };
 use tracing::{error, info};
 
@@ -118,6 +118,11 @@ struct Cli {
     #[arg(long, default_value_t = DEFAULT_OFFLINE_TZ_OFFSET_MINUTES, allow_hyphen_values = true)]
     offline_tz_offset_minutes: i32,
 
+    /// In mã băm SHA-256 của thư mục model ngoại tuyến (đúng thuật toán cầu nối kiểm trước khi chạy
+    /// sidecar) rồi thoát. `install.sh --offline-asr` dùng giá trị này cho `--offline-asr-model-sha256` (KA71).
+    #[arg(long, value_name = "THƯ_MỤC")]
+    print_offline_model_sha256: Option<PathBuf>,
+
     /// CHỈ DÙNG CHO KIỂM THỬ/DEV: cho phép `--wled-url` trỏ tới loopback (127.0.0.1/localhost/[::1]).
     /// Mặc định tắt ở production (SEC-CUP-01); tên miền `*.local` phân giải về loopback vẫn luôn bị chặn.
     #[arg(long, default_value_t = false, hide = true)]
@@ -127,6 +132,18 @@ struct Cli {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
+    if let Some(dir) = cli.print_offline_model_sha256.as_deref() {
+        match compute_model_dir_sha256(dir) {
+            Ok(hex) => {
+                println!("{hex}");
+                return;
+            }
+            Err(err) => {
+                eprintln!("liva-cup-bridge: {err}");
+                std::process::exit(2);
+            }
+        }
+    }
     let wled = cli.wled_url.map(|base_url| WledConfig {
         base_url,
         timeout: Duration::from_millis(cli.wled_timeout_ms.max(250)),

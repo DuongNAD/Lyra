@@ -10,6 +10,8 @@ members = [
     "crates/liva-body-link",
     "crates/liva-body-sim",
     "crates/liva-cup-bridge",
+    "crates/liva-vosk-ffi",
+    "crates/liva-cup-asr",
 ]
 resolver = "2"
 
