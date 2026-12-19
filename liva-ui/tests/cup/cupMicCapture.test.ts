@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CUP_MIC_CHUNK_SAMPLES,
   createCupMicCapture,
+  describeXvf3800MicSelectionError,
   drainPcmChunks,
   getCupMicWorkletUrl,
   isSafeSameOriginWorkletUrl,
@@ -621,6 +622,12 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
         { kind: 'audioinput', deviceId: 'communications', label: 'Communications - reSpeaker XVF3800' },
       ]),
     ).toEqual({ ok: false, reason: 'not_found', count: 0 });
+
+    // 6. Không có audioinput nào -> not_found; kiểm câu báo lỗi no_labels
+    expect(selectXvf3800MicDevice([])).toEqual({ ok: false, reason: 'not_found', count: 0 });
+    expect(describeXvf3800MicSelectionError({ ok: false, reason: 'no_labels', count: 0 })).toContain(
+      'chưa cấp quyền',
+    );
   });
 
   it('KA84: không gọi getUserMedia khi không tìm thấy XVF3800 hoặc khi mơ hồ', async () => {
@@ -839,5 +846,163 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
 
     cap.dispose?.();
     expect(removeEventListener).toHaveBeenCalledWith('devicechange', expect.any(Function));
+  });
+
+  it('KA84: bao phủ đủ nhánh lỗi và race của enumerateDevices / devicechange / no_labels', async () => {
+    // 1. start() thiếu enumerateDevices -> fail-closed
+    const onErrNoEnum = vi.fn();
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } });
+    const capNoEnum = createCupMicCapture({ onSamples: vi.fn(), onError: onErrNoEnum });
+    expect(await capNoEnum.start()).toBe(false);
+    expect(onErrNoEnum).toHaveBeenCalledTimes(1);
+    expect(String(onErrNoEnum.mock.calls[0][0])).toContain('enumerateDevices');
+    capNoEnum.dispose?.();
+
+    // 2. stop() giữa lúc chờ enumerateDevices lần 1
+    let resolveEnum1!: (d: Array<{ kind: string; deviceId: string; label: string }>) => void;
+    const enum1 = vi.fn(
+      () =>
+        new Promise<Array<{ kind: string; deviceId: string; label: string }>>((resolve) => {
+          resolveEnum1 = resolve;
+        }),
+    );
+    const gum1 = vi.fn();
+    vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: enum1, getUserMedia: gum1 } });
+    const capRace1 = createCupMicCapture({ onSamples: vi.fn() });
+    const p1 = capRace1.start();
+    capRace1.stop();
+    resolveEnum1([{ kind: 'audioinput', deviceId: MOCK_XVF_DEVICE_ID, label: 'reSpeaker XVF3800 4-Mic Array' }]);
+    expect(await p1).toBe(false);
+    expect(gum1).not.toHaveBeenCalled();
+    capRace1.dispose?.();
+
+    // 3. stop() giữa lúc chờ probe getUserMedia (no_labels) -> dừng track probe, không enumerate lần 2
+    const probeStop2 = vi.fn();
+    let resolveProbe!: (s: { getTracks: () => Array<{ stop: () => void }> }) => void;
+    const enum2 = vi.fn().mockResolvedValue([{ kind: 'audioinput', deviceId: '', label: '' }]);
+    const gum2 = vi.fn(
+      () =>
+        new Promise<{ getTracks: () => Array<{ stop: () => void }> }>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: enum2, getUserMedia: gum2 } });
+    const capRace2 = createCupMicCapture({ onSamples: vi.fn() });
+    const p2 = capRace2.start();
+    await vi.waitFor(() => expect(gum2).toHaveBeenCalledTimes(1));
+    capRace2.stop();
+    resolveProbe({ getTracks: () => [{ stop: probeStop2 }] });
+    expect(await p2).toBe(false);
+    expect(probeStop2).toHaveBeenCalledTimes(1);
+    expect(enum2).toHaveBeenCalledTimes(1);
+    capRace2.dispose?.();
+
+    // 4. stop() giữa lúc chờ enumerateDevices lần 2 sau probe
+    const probeStop3 = vi.fn();
+    let resolveEnum3!: (d: Array<{ kind: string; deviceId: string; label: string }>) => void;
+    const enum3 = vi
+      .fn()
+      .mockResolvedValueOnce([{ kind: 'audioinput', deviceId: '', label: '' }])
+      .mockImplementationOnce(
+        () =>
+          new Promise<Array<{ kind: string; deviceId: string; label: string }>>((resolve) => {
+            resolveEnum3 = resolve;
+          }),
+      );
+    const gum3 = vi.fn().mockResolvedValue({ getTracks: () => [{ stop: probeStop3 }] });
+    vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: enum3, getUserMedia: gum3 } });
+    const capRace3 = createCupMicCapture({ onSamples: vi.fn() });
+    const p3 = capRace3.start();
+    await vi.waitFor(() => expect(enum3).toHaveBeenCalledTimes(2));
+    capRace3.stop();
+    resolveEnum3([{ kind: 'audioinput', deviceId: MOCK_XVF_DEVICE_ID, label: 'reSpeaker XVF3800 4-Mic Array' }]);
+    expect(await p3).toBe(false);
+    expect(probeStop3).toHaveBeenCalledTimes(1);
+    expect(gum3).toHaveBeenCalledTimes(1);
+    capRace3.dispose?.();
+
+    // 5. devicechange: đổi deviceId khác, enumerateDevices lỗi, và mất enumerateDevices + đổi đối tượng mediaDevices
+    const listeners = new Set<() => void>();
+    const removeOld = vi.fn();
+    let currentDevices: Array<{ kind: string; deviceId: string; label: string }> = [
+      { kind: 'audioinput', deviceId: MOCK_XVF_DEVICE_ID, label: 'reSpeaker XVF3800 4-Mic Array' },
+    ];
+    let shouldRejectEnum = false;
+    const mdA: Record<string, unknown> = {
+      enumerateDevices: vi.fn(async () => {
+        if (shouldRejectEnum) throw new Error('enum boom');
+        return currentDevices;
+      }),
+      getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }),
+      addEventListener: vi.fn((type: string, cb: () => void) => {
+        if (type === 'devicechange') listeners.add(cb);
+      }),
+      removeEventListener: removeOld,
+    };
+    vi.stubGlobal('navigator', { mediaDevices: mdA });
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        return {
+          sampleRate: 16_000,
+          state: 'running',
+          resume: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn().mockResolvedValue(undefined),
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createScriptProcessor: vi.fn(() => ({
+            onaudioprocess: null,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+          createGain: vi.fn(() => ({
+            gain: { value: 1 },
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+        };
+      }),
+    );
+
+    const onError = vi.fn();
+    const capDc = createCupMicCapture({ onSamples: vi.fn(), onError });
+    // Đổi deviceId sang thiết bị XVF khác -> dừng thu + báo thay đổi
+    expect(await capDc.start()).toBe(true);
+    currentDevices = [
+      { kind: 'audioinput', deviceId: 'xvf-new-id', label: 'reSpeaker XVF3800 4-Mic Array' },
+    ];
+    listeners.forEach((cb) => cb());
+    await vi.waitFor(() => expect(capDc.isCapturing()).toBe(false));
+    expect(String(onError.mock.calls.at(-1)?.[0])).toContain('đã thay đổi');
+
+    // enumerateDevices bị reject trong devicechange -> dừng thu + báo lỗi
+    currentDevices = [
+      { kind: 'audioinput', deviceId: MOCK_XVF_DEVICE_ID, label: 'reSpeaker XVF3800 4-Mic Array' },
+    ];
+    expect(await capDc.start()).toBe(true);
+    shouldRejectEnum = true;
+    listeners.forEach((cb) => cb());
+    await vi.waitFor(() => expect(capDc.isCapturing()).toBe(false));
+    expect(String(onError.mock.calls.at(-1)?.[0])).toContain('enum boom');
+
+    // Đổi sang mediaDevices mới (gỡ listener cũ) rồi mất enumerateDevices khi devicechange
+    shouldRejectEnum = false;
+    const listenersB = new Set<() => void>();
+    const mdB: Record<string, unknown> = {
+      enumerateDevices: vi.fn(async () => currentDevices),
+      getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }),
+      addEventListener: vi.fn((type: string, cb: () => void) => {
+        if (type === 'devicechange') listenersB.add(cb);
+      }),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal('navigator', { mediaDevices: mdB });
+    expect(await capDc.start()).toBe(true);
+    expect(removeOld).toHaveBeenCalledWith('devicechange', expect.any(Function));
+    delete mdB.enumerateDevices;
+    listenersB.forEach((cb) => cb());
+    expect(capDc.isCapturing()).toBe(false);
+    expect(String(onError.mock.calls.at(-1)?.[0])).toContain('Không thể kiểm tra lại');
+    capDc.dispose?.();
   });
 });
