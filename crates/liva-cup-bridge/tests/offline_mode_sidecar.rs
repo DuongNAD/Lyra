@@ -54,6 +54,9 @@ const CODE_TIMER_CANCEL: i16 = 107;
 const CODE_OUT_OF_DOMAIN: i16 = 108;
 const CODE_VOL_SET_CLAMP_OVER: i16 = 109;
 const CODE_DRAIN_ON_EOF: i16 = 110;
+const CODE_CRASH_ONCE: i16 = 111;
+const CODE_SPLIT_JSON_LINE: i16 = 112;
+const CODE_NOOP_PCM: i16 = 0;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -63,12 +66,22 @@ fn main() {
     }
 
     // Lọc nhẹ theo đối số để hỗ trợ `cargo test --test offline_mode_sidecar <filter>`
-    let filters: Vec<String> = args
-        .iter()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .cloned()
-        .collect();
+    // và không coi giá trị sau `--test-threads` là bộ lọc tên test.
+    let mut filters: Vec<String> = Vec::new();
+    let mut skip_next = false;
+    for a in args.iter().skip(1) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--test-threads" {
+            skip_next = true;
+            continue;
+        }
+        if !a.starts_with('-') {
+            filters.push(a.clone());
+        }
+    }
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -96,6 +109,27 @@ fn main() {
         ),
         ("ka71_real_asr_sidecar_env_gated", || {
             Box::pin(test_ka71_real_asr_sidecar_env_gated())
+        }),
+        (
+            "ka90_sidecar_dies_once_restarts_drains_stale_pcm_and_runs_next_cmd",
+            || Box::pin(test_ka90_sidecar_dies_once_restarts_drains_stale_pcm_and_runs_next_cmd()),
+        ),
+        (
+            "ka90_sidecar_crash_loop_stops_after_budget_and_notifies_crashed",
+            || Box::pin(test_ka90_sidecar_crash_loop_stops_after_budget_and_notifies_crashed()),
+        ),
+        (
+            "ka90_spawn_failed_retries_within_budget_not_permanent",
+            || Box::pin(test_ka90_spawn_failed_retries_within_budget_not_permanent()),
+        ),
+        ("ka90_bad_hash_never_retries", || {
+            Box::pin(test_ka90_bad_hash_never_retries())
+        }),
+        ("ka90_split_json_line_with_pcm_emits_one_command", || {
+            Box::pin(test_ka90_split_json_line_with_pcm_emits_one_command())
+        }),
+        ("ka90_min_confidence_cli_validates_bounds", || {
+            Box::pin(test_ka90_min_confidence_cli_validates_bounds())
         }),
     ];
 
@@ -140,10 +174,30 @@ fn run_mock_sidecar_worker(args: &[String]) {
         std::process::exit(99);
     }
 
+    let arg_value = |flag: &str| -> Option<PathBuf> {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|idx| args.get(idx + 1))
+            .map(PathBuf::from)
+    };
+    if let Some(spawn_file) = arg_value("--spawn-count-file") {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&spawn_file)
+            .expect("mở spawn-count-file");
+        writeln!(f, "1").expect("ghi spawn-count-file");
+        let _ = f.flush();
+    }
+    if args.iter().any(|a| a == "--always-crash") {
+        std::process::exit(1);
+    }
+    let crash_once_file = arg_value("--crash-once-file");
+
     let mut stdin = std::io::stdin().lock();
-    let mut stdout = std::io::stdout().lock();
     let mut chunk = [0u8; 16]; // 8 mẫu i16 LE mỗi khung trigger
     let mut pending_drain_text: Option<&'static str> = None;
+    let mut split_threads = Vec::new();
 
     loop {
         match stdin.read_exact(&mut chunk) {
@@ -152,6 +206,33 @@ fn run_mock_sidecar_worker(args: &[String]) {
                 if code == CODE_DRAIN_ON_EOF {
                     // Giữ lệnh đang giải mã để xả ra khi bridge đóng stdin lúc PC nối lại (<= 3 s).
                     pending_drain_text = Some("mấy giờ rồi");
+                    continue;
+                }
+                if code == CODE_CRASH_ONCE {
+                    if let Some(ref marker) = crash_once_file
+                        && !marker.exists()
+                    {
+                        std::fs::write(marker, b"crashed-once").expect("ghi crash-once-file");
+                        std::process::exit(1);
+                    }
+                    continue;
+                }
+                if code == CODE_SPLIT_JSON_LINE {
+                    // Ghi nửa đầu dòng JSON, chờ 200 ms (luồng chính vẫn đọc PCM mỗi 20 ms) rồi ghi nửa sau.
+                    let part1 = "{\"text\":\"mấy giờ ";
+                    let part2 = "rồi\",\"confidence\":0.96,\"decode_ms\":16}\n";
+                    {
+                        let mut stdout = std::io::stdout().lock();
+                        if stdout.write_all(part1.as_bytes()).is_err() || stdout.flush().is_err() {
+                            break;
+                        }
+                    }
+                    split_threads.push(std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(200));
+                        let mut stdout = std::io::stdout().lock();
+                        let _ = stdout.write_all(part2.as_bytes());
+                        let _ = stdout.flush();
+                    }));
                     continue;
                 }
                 let text = match code {
@@ -172,12 +253,16 @@ fn run_mock_sidecar_worker(args: &[String]) {
                         "confidence": 0.96,
                         "decode_ms": 16
                     });
+                    let mut stdout = std::io::stdout().lock();
                     if writeln!(stdout, "{line}").is_err() || stdout.flush().is_err() {
                         break;
                     }
                 }
             }
             Err(_) => {
+                for th in split_threads.drain(..) {
+                    let _ = th.join();
+                }
                 // Stdin đóng (EOF): nếu đang có lệnh chờ xả, hoàn tất trong ~120 ms rồi thoát sạch.
                 if let Some(t) = pending_drain_text.take() {
                     std::thread::sleep(Duration::from_millis(120));
@@ -186,6 +271,7 @@ fn run_mock_sidecar_worker(args: &[String]) {
                         "confidence": 0.95,
                         "decode_ms": 120
                     });
+                    let mut stdout = std::io::stdout().lock();
                     let _ = writeln!(stdout, "{line}");
                     let _ = stdout.flush();
                 }
@@ -434,6 +520,7 @@ async fn test_all_three_commands_and_out_of_domain_noop() {
         drain_timeout: Duration::from_secs(3),
         tz_offset_minutes: 420,
         min_confidence: 0.5,
+        ..OfflineAsrConfig::default()
     };
 
     let bridge = start_bridge_with_offline(
@@ -809,6 +896,7 @@ async fn test_pc_reconnect_reaps_sidecar_and_keeps_local_timer_ringing() {
         drain_timeout: Duration::from_secs(3),
         tz_offset_minutes: 420,
         min_confidence: 0.5,
+        ..OfflineAsrConfig::default()
     };
 
     let bridge = start_bridge_with_offline(
@@ -1046,6 +1134,7 @@ async fn test_ka71_real_asr_sidecar_env_gated() {
         drain_timeout: Duration::from_secs(3),
         tz_offset_minutes: 420,
         min_confidence: 0.0,
+        ..OfflineAsrConfig::default()
     };
     let bridge = start_bridge_with_offline(state_dir.path(), offline_cfg, None, clock, vol).await;
     let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
@@ -1099,4 +1188,472 @@ async fn test_ka71_real_asr_sidecar_env_gated() {
         wait_pid_dead(pid, Duration::from_secs(5)).await,
         "sidecar thật phải được thu hồi khi tắt cầu nối"
     );
+}
+
+fn read_spawn_count(path: &std::path::Path) -> usize {
+    match std::fs::read_to_string(path) {
+        Ok(content) => content.lines().filter(|l| !l.trim().is_empty()).count(),
+        Err(_) => 0,
+    }
+}
+
+async fn wait_spawn_count(path: &std::path::Path, expected: usize, max_wait: Duration) -> usize {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        let count = read_spawn_count(path);
+        if count >= expected || tokio::time::Instant::now() >= deadline {
+            return count;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn test_ka90_sidecar_dies_once_restarts_drains_stale_pcm_and_runs_next_cmd() {
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let (model_dir, sha) = create_mock_model_dir();
+    let spawn_file = state_dir.path().join("spawns.log");
+    let crash_marker = state_dir.path().join("crashed.once");
+    let clock = Arc::new(FixedClock {
+        unix_secs: 1_797_255_005,
+    });
+    let vol = Arc::new(RecordingVolumeExecutor::default());
+
+    let offline_cfg = OfflineAsrConfig {
+        sidecar_bin: Some(current_test_bin()),
+        sidecar_args: vec![
+            WORKER_FLAG.to_string(),
+            "--spawn-count-file".to_string(),
+            spawn_file.to_string_lossy().into_owned(),
+            "--crash-once-file".to_string(),
+            crash_marker.to_string_lossy().into_owned(),
+        ],
+        model_dir: Some(model_dir.path().to_path_buf()),
+        model_sha256: Some(sha),
+        offline_grace: Duration::from_millis(120),
+        cold_boot_grace: Duration::from_millis(100),
+        max_restarts: 3,
+        restart_window: Duration::from_secs(600),
+        restart_backoffs: vec![Duration::from_millis(350), Duration::from_millis(500)],
+        ..OfflineAsrConfig::default()
+    };
+
+    let bridge = start_bridge_with_offline(
+        state_dir.path(),
+        offline_cfg,
+        None,
+        clock,
+        Arc::clone(&vol) as Arc<dyn VolumeExecutor>,
+    )
+    .await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+
+    recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: true,
+                sidecar_running: true,
+                ..
+            }
+        )
+    })
+    .await;
+    let first_pid = bridge.offline_sidecar_pid().expect("PID sidecar lần 1");
+    assert_eq!(
+        wait_spawn_count(&spawn_file, 1, Duration::from_secs(2)).await,
+        1
+    );
+
+    // Gây chết sidecar 1 lần.
+    ws.send(Message::Binary(make_trigger_mic_frame(1, CODE_CRASH_ONCE)))
+        .await
+        .expect("send crash once");
+    recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: false,
+                sidecar_running: false,
+                reason: Some(r),
+            } if r == "sidecar_exited"
+        )
+    })
+    .await;
+
+    // Gửi khung PCM cũ trong lúc sidecar đang chết: sidecar mới tuyệt đối KHÔNG được chạy nó.
+    ws.send(Message::Binary(make_trigger_mic_frame(2, CODE_VOL_SET_60)))
+        .await
+        .expect("send stale volume frame while dead");
+
+    recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: true,
+                sidecar_running: true,
+                ..
+            }
+        )
+    })
+    .await;
+    let second_pid = bridge.offline_sidecar_pid().expect("PID sidecar lần 2");
+    assert_ne!(
+        first_pid, second_pid,
+        "phải khởi chạy tiến trình sidecar mới"
+    );
+    assert_eq!(
+        wait_spawn_count(&spawn_file, 2, Duration::from_secs(2)).await,
+        2
+    );
+
+    let stale_fired = timeout(Duration::from_millis(250), async {
+        while let Some(Ok(Message::Text(txt))) = ws.next().await {
+            if let Ok(BridgeControlEvent::OfflineCommandResult { kind, .. }) =
+                serde_json::from_str::<BridgeControlEvent>(&txt)
+                && kind == "volume"
+            {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(
+        stale_fired.is_err(),
+        "PCM cũ tích lại lúc sidecar chết không được chuyển cho sidecar mới"
+    );
+    assert!(vol.recorded().is_empty());
+
+    // Lệnh mới sau khi hồi phải chạy bình thường.
+    ws.send(Message::Binary(make_trigger_mic_frame(3, CODE_GET_TIME)))
+        .await
+        .expect("send get_time after recover");
+    let time_ev = recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineCommandResult { kind, ok: true, .. } if kind == "get_time"
+        )
+    })
+    .await;
+    assert!(matches!(
+        time_ev,
+        BridgeControlEvent::OfflineCommandResult {
+            spoken_time_hm: Some(ref hm),
+            ..
+        } if hm == "20:30"
+    ));
+
+    bridge.shutdown().await;
+    assert!(wait_pid_dead(second_pid, Duration::from_secs(3)).await);
+}
+
+async fn test_ka90_sidecar_crash_loop_stops_after_budget_and_notifies_crashed() {
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let (model_dir, sha) = create_mock_model_dir();
+    let spawn_file = state_dir.path().join("spawns.log");
+    let offline_cfg = OfflineAsrConfig {
+        sidecar_bin: Some(current_test_bin()),
+        sidecar_args: vec![
+            WORKER_FLAG.to_string(),
+            "--spawn-count-file".to_string(),
+            spawn_file.to_string_lossy().into_owned(),
+            "--always-crash".to_string(),
+        ],
+        model_dir: Some(model_dir.path().to_path_buf()),
+        model_sha256: Some(sha),
+        offline_grace: Duration::from_millis(120),
+        cold_boot_grace: Duration::from_millis(100),
+        max_restarts: 3,
+        restart_window: Duration::from_secs(600),
+        restart_backoffs: vec![
+            Duration::from_millis(40),
+            Duration::from_millis(60),
+            Duration::from_millis(80),
+        ],
+        ..OfflineAsrConfig::default()
+    };
+
+    let bridge = start_bridge_with_offline(
+        state_dir.path(),
+        offline_cfg,
+        None,
+        Arc::new(FixedClock {
+            unix_secs: 1_797_255_005,
+        }),
+        Arc::new(RecordingVolumeExecutor::default()),
+    )
+    .await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+
+    recv_control_until(&mut ws, Duration::from_secs(5), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: false,
+                sidecar_running: false,
+                reason: Some(r),
+            } if r == "sidecar_crashed"
+        )
+    })
+    .await;
+    assert_eq!(
+        read_spawn_count(&spawn_file),
+        4,
+        "1 lần đầu + 3 lần khởi chạy lại rồi dừng"
+    );
+
+    // Chờ thêm sau khi báo sidecar_crashed: không được tự khởi chạy lại nữa.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(read_spawn_count(&spawn_file), 4);
+    assert_eq!(bridge.offline_sidecar_pid(), None);
+    assert!(!bridge.is_offline_mode_active());
+
+    bridge.shutdown().await;
+}
+
+async fn test_ka90_spawn_failed_retries_within_budget_not_permanent() {
+    if !cfg!(unix) {
+        print!("(bỏ qua trên non-unix) ");
+        return;
+    }
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let (model_dir, sha) = create_mock_model_dir();
+    let non_exec_bin = state_dir.path().join("not-executable-sidecar");
+    std::fs::write(&non_exec_bin, b"not executable").expect("ghi tệp không thực thi");
+
+    let offline_cfg = OfflineAsrConfig {
+        sidecar_bin: Some(non_exec_bin),
+        model_dir: Some(model_dir.path().to_path_buf()),
+        model_sha256: Some(sha),
+        offline_grace: Duration::from_millis(120),
+        cold_boot_grace: Duration::from_millis(100),
+        max_restarts: 2,
+        restart_window: Duration::from_secs(600),
+        restart_backoffs: vec![Duration::from_millis(40), Duration::from_millis(60)],
+        ..OfflineAsrConfig::default()
+    };
+
+    let bridge = start_bridge_with_offline(
+        state_dir.path(),
+        offline_cfg,
+        None,
+        Arc::new(FixedClock {
+            unix_secs: 1_797_255_005,
+        }),
+        Arc::new(RecordingVolumeExecutor::default()),
+    )
+    .await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+
+    let mut spawn_failed_count = 0usize;
+    let mut saw_crashed = false;
+    timeout(Duration::from_secs(5), async {
+        while let Some(Ok(Message::Text(txt))) = ws.next().await {
+            if let Ok(BridgeControlEvent::OfflineModeStatus {
+                active: false,
+                sidecar_running: false,
+                reason: Some(r),
+            }) = serde_json::from_str::<BridgeControlEvent>(&txt)
+            {
+                if r == "sidecar_spawn_failed" {
+                    spawn_failed_count += 1;
+                } else if r == "sidecar_crashed" {
+                    saw_crashed = true;
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("sidecar_spawn_failed phải thử lại đúng hạn mức rồi báo sidecar_crashed");
+    assert_eq!(spawn_failed_count, 2);
+    assert!(saw_crashed);
+
+    let extra = timeout(Duration::from_millis(250), async {
+        while let Some(Ok(Message::Text(txt))) = ws.next().await {
+            if let Ok(BridgeControlEvent::OfflineModeStatus { .. }) =
+                serde_json::from_str::<BridgeControlEvent>(&txt)
+            {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(extra.is_err(), "sau sidecar_crashed không được thử lại nữa");
+
+    bridge.shutdown().await;
+}
+
+async fn test_ka90_bad_hash_never_retries() {
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let (model_dir, _real_sha) = create_mock_model_dir();
+    let spawn_file = state_dir.path().join("spawns.log");
+    let offline_cfg = OfflineAsrConfig {
+        sidecar_bin: Some(current_test_bin()),
+        sidecar_args: vec![
+            WORKER_FLAG.to_string(),
+            "--spawn-count-file".to_string(),
+            spawn_file.to_string_lossy().into_owned(),
+        ],
+        model_dir: Some(model_dir.path().to_path_buf()),
+        model_sha256: Some("e".repeat(64)),
+        offline_grace: Duration::from_millis(120),
+        cold_boot_grace: Duration::from_millis(100),
+        max_restarts: 3,
+        restart_backoffs: vec![
+            Duration::from_millis(30),
+            Duration::from_millis(30),
+            Duration::from_millis(30),
+        ],
+        ..OfflineAsrConfig::default()
+    };
+
+    let bridge = start_bridge_with_offline(
+        state_dir.path(),
+        offline_cfg,
+        None,
+        Arc::new(FixedClock {
+            unix_secs: 1_797_255_005,
+        }),
+        Arc::new(RecordingVolumeExecutor::default()),
+    )
+    .await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+
+    recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: false,
+                sidecar_running: false,
+                reason: Some(r),
+            } if r == "model_hash_mismatch"
+        )
+    })
+    .await;
+
+    let extra = timeout(Duration::from_millis(350), async {
+        while let Some(Ok(Message::Text(txt))) = ws.next().await {
+            if let Ok(BridgeControlEvent::OfflineModeStatus { .. }) =
+                serde_json::from_str::<BridgeControlEvent>(&txt)
+            {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(extra.is_err(), "lỗi băm model tuyệt đối không được thử lại");
+    assert_eq!(read_spawn_count(&spawn_file), 0);
+    assert_eq!(bridge.offline_sidecar_pid(), None);
+
+    bridge.shutdown().await;
+}
+
+async fn test_ka90_split_json_line_with_pcm_emits_one_command() {
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let (model_dir, sha) = create_mock_model_dir();
+    let offline_cfg = OfflineAsrConfig {
+        sidecar_bin: Some(current_test_bin()),
+        sidecar_args: vec![WORKER_FLAG.to_string()],
+        model_dir: Some(model_dir.path().to_path_buf()),
+        model_sha256: Some(sha),
+        offline_grace: Duration::from_millis(120),
+        cold_boot_grace: Duration::from_millis(100),
+        ..OfflineAsrConfig::default()
+    };
+
+    let bridge = start_bridge_with_offline(
+        state_dir.path(),
+        offline_cfg,
+        None,
+        Arc::new(FixedClock {
+            unix_secs: 1_797_255_005,
+        }),
+        Arc::new(RecordingVolumeExecutor::default()),
+    )
+    .await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+
+    recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: true,
+                sidecar_running: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // Gửi lệnh tách dòng JSON rồi tiếp tục bơm PCM mỗi 20 ms suốt 300 ms để đánh vào nhánh `audio_rx`.
+    ws.send(Message::Binary(make_trigger_mic_frame(
+        1,
+        CODE_SPLIT_JSON_LINE,
+    )))
+    .await
+    .expect("send split json trigger");
+    for seq in 2..=16u32 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        ws.send(Message::Binary(make_trigger_mic_frame(seq, CODE_NOOP_PCM)))
+            .await
+            .expect("send interleaved PCM frame");
+    }
+
+    let time_ev = recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineCommandResult { kind, ok: true, .. } if kind == "get_time"
+        )
+    })
+    .await;
+    assert!(matches!(
+        time_ev,
+        BridgeControlEvent::OfflineCommandResult {
+            spoken_time_hm: Some(ref hm),
+            ..
+        } if hm == "20:30"
+    ));
+
+    let dup = timeout(Duration::from_millis(250), async {
+        while let Some(Ok(Message::Text(txt))) = ws.next().await {
+            if let Ok(BridgeControlEvent::OfflineCommandResult { .. }) =
+                serde_json::from_str::<BridgeControlEvent>(&txt)
+            {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(dup.is_err(), "dòng JSON tách đôi phải phát đúng 1 lệnh");
+
+    bridge.shutdown().await;
+}
+
+async fn test_ka90_min_confidence_cli_validates_bounds() {
+    let bin = env!("CARGO_BIN_EXE_liva-cup-bridge");
+    let help = std::process::Command::new(bin)
+        .arg("--help")
+        .output()
+        .expect("chạy --help");
+    assert!(help.status.success());
+    let help_txt = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help_txt.contains("--offline-asr-min-confidence"),
+        "--help phải liệt kê --offline-asr-min-confidence"
+    );
+
+    for bad in ["-0.1", "1.01", "NaN", "inf", "abc"] {
+        let out = std::process::Command::new(bin)
+            .args(["--offline-asr-min-confidence", bad])
+            .output()
+            .expect("chạy CLI với ngưỡng lỗi");
+        assert!(
+            !out.status.success(),
+            "CLI phải từ chối --offline-asr-min-confidence {bad}"
+        );
+    }
 }
