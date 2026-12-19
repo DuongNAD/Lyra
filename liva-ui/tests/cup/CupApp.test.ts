@@ -1058,7 +1058,12 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
     try {
       Object.defineProperty(navigator, 'mediaDevices', {
         configurable: true,
-        value: { getUserMedia },
+        value: {
+          enumerateDevices: vi.fn().mockResolvedValue([
+            { kind: 'audioinput', deviceId: 'xvf3800-id', label: 'reSpeaker XVF3800 4-Mic Array' },
+          ]),
+          getUserMedia,
+        },
       });
       vi.stubGlobal('AudioContext', FakeAudioContext);
 

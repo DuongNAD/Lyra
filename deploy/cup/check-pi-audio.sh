@@ -9,6 +9,7 @@ set -euo pipefail
 #
 # Cho phép giả lập đầu ra bằng biến môi trường trong kiểm thử container:
 #   LIVA_AUDIO_MOCK_DEFAULT_SINK
+#   LIVA_AUDIO_MOCK_DEFAULT_SOURCE
 #   LIVA_AUDIO_MOCK_CAPTURE
 
 resolve_default_sink() {
@@ -32,6 +33,37 @@ resolve_default_sink() {
   if command -v pactl >/dev/null 2>&1; then
     local pa_out
     if pa_out="$(pactl get-default-sink 2>/dev/null)"; then
+      if [[ -n "$pa_out" ]]; then
+        printf '%s\n' "$pa_out"
+        return 0
+      fi
+    fi
+  fi
+
+  return 1
+}
+
+resolve_default_source() {
+  if [[ -n "${LIVA_AUDIO_MOCK_DEFAULT_SOURCE+x}" ]]; then
+    printf '%s\n' "$LIVA_AUDIO_MOCK_DEFAULT_SOURCE"
+    return 0
+  fi
+
+  if command -v wpctl >/dev/null 2>&1; then
+    local wp_out
+    if wp_out="$(wpctl inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null)"; then
+      local desc
+      desc="$(printf '%s\n' "$wp_out" | awk -F'"' '/node\.description|node\.name|alsa\.card_name/ {print $2; exit}')"
+      if [[ -n "$desc" ]]; then
+        printf '%s\n' "$desc"
+        return 0
+      fi
+    fi
+  fi
+
+  if command -v pactl >/dev/null 2>&1; then
+    local pa_out
+    if pa_out="$(pactl get-default-source 2>/dev/null)"; then
       if [[ -n "$pa_out" ]]; then
         printf '%s\n' "$pa_out"
         return 0
@@ -95,6 +127,20 @@ if ! matches_xvf3800 "$DEFAULT_SINK"; then
   exit 1
 fi
 
+DEFAULT_SOURCE="$(resolve_default_source || true)"
+if [[ -z "$DEFAULT_SOURCE" ]]; then
+  echo "[LỖI] Không đọc được nguồn thu micro mặc định (thiếu wpctl/pactl hoặc PipeWire chưa chạy)." >&2
+  echo "Khắc phục: kiểm tra 'systemctl --user status pipewire wireplumber' rồi đặt nguồn XVF3800:" >&2
+  echo "  wpctl status && wpctl set-default <SOURCE_ID_XVF3800>" >&2
+  exit 1
+fi
+
+if ! matches_xvf3800 "$DEFAULT_SOURCE"; then
+  echo "[LỖI] Nguồn thu micro mặc định ('$DEFAULT_SOURCE') KHÔNG phải ReSpeaker XVF3800 USB!" >&2
+  echo "Khắc phục: đặt nguồn mặc định sang ReSpeaker XVF3800 bằng 'wpctl set-default <SOURCE_ID_XVF3800>'." >&2
+  exit 1
+fi
+
 CAPTURE_LIST="$(resolve_capture_devices || true)"
 if ! matches_xvf3800 "$CAPTURE_LIST"; then
   echo "[LỖI] Không thấy thiết bị thu micro ReSpeaker XVF3800 USB trong danh sách capture:" >&2
@@ -105,4 +151,5 @@ fi
 
 echo "[OK] Âm thanh Pi đạt chuẩn QD-CUP-SPEAKER:"
 echo "  - Playback mặc định (USB): $DEFAULT_SINK"
+echo "  - Capture mặc định (USB) : $DEFAULT_SOURCE"
 echo "  - Capture XVF3800 USB    : đã phát hiện"
