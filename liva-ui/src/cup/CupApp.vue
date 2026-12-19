@@ -41,6 +41,11 @@ import { BELLATRIX_VRM_RELATIVE_PATH } from '../utils/avatarDefaultModel';
 import { logger } from '../utils/logger';
 import type { BodyLinkEnvelope, BrainState, PresenceData, PresenceState } from './bodyLinkCodec';
 import {
+  createCupBridgeReconnectController,
+  fetchCupSessionToken,
+  type CupBridgeReconnectController,
+} from './cupBridgeReconnect';
+import {
   DEFAULT_CUP_BRIDGE_WS_URL,
   MockCupTransport,
   readCupSessionToken,
@@ -468,6 +473,9 @@ interface ResolvedTransport {
   transport: CupTransport;
   demoMockStatus: CupControlStatusInbound | null;
   demoCameraNotice: boolean;
+  wsUrl?: string;
+  initialToken?: string;
+  autoReconnect?: boolean;
 }
 
 function parseDemoMockStatus(params: URLSearchParams): CupControlStatusInbound {
@@ -544,11 +552,16 @@ function resolveDefaultTransport(): ResolvedTransport {
     transport: new WebSocketCupTransport({ url: wsUrl, token }),
     demoMockStatus: null,
     demoCameraNotice: false,
+    wsUrl,
+    initialToken: token,
+    autoReconnect: true,
   };
 }
 
 const resolvedTransport = resolveDefaultTransport();
-const activeTransport = resolvedTransport.transport;
+let activeTransport = resolvedTransport.transport;
+let reconnectController: CupBridgeReconnectController | null = null;
+let mockHarnessInstalled = false;
 const transportState = ref<CupConnectionState>(activeTransport.state);
 const hasEverConnected = ref(false);
 const connectFailed = ref(false);
@@ -1601,10 +1614,19 @@ onMounted(() => {
       }),
     );
   }
-  unsubscribers.push(
-    activeTransport.onEnvelope(handleEnvelope),
-    activeTransport.onControl(handleControl),
-    activeTransport.onStateChange((next) => {
+  reconnectController = createCupBridgeReconnectController({
+    initialTransport: activeTransport,
+    initialToken: resolvedTransport.initialToken ?? '',
+    autoReconnect: resolvedTransport.autoReconnect === true,
+    createTransport: (nextToken) =>
+      new WebSocketCupTransport({
+        url: resolvedTransport.wsUrl ?? DEFAULT_CUP_BRIDGE_WS_URL,
+        token: nextToken,
+      }),
+    refreshToken: (signal) => fetchCupSessionToken({ signal }),
+    onEnvelope: handleEnvelope,
+    onControl: handleControl,
+    onStateChange: (next) => {
       transportState.value = next;
       if (next === 'connected') {
         hasEverConnected.value = true;
@@ -1612,19 +1634,28 @@ onMounted(() => {
       } else {
         offlineModeStatus.value = null;
       }
-    }),
-    activeTransport.onError((err) => {
+    },
+    onError: (err) => {
       logger.warn('[Cup]', `Transport error: ${err.message}`);
-    }),
-  );
-  void activeTransport
-    .connect()
-    .then(() => {
+    },
+    onTransportReplaced: (next) => {
+      activeTransport = next;
+    },
+    onWarn: (message) => {
+      logger.warn('[Cup]', message);
+    },
+    onConnected: (connectedTransport) => {
       if (!isMounted) return;
-      transportState.value = activeTransport.state;
-      activeTransport.sendControl({ type: 'get_status' });
-      if (resolvedTransport.demoMockStatus && activeTransport instanceof MockCupTransport) {
-        activeTransport.emitControl(resolvedTransport.demoMockStatus);
+      activeTransport = connectedTransport;
+      transportState.value = connectedTransport.state;
+      connectedTransport.sendControl({ type: 'get_status' });
+      if (
+        !mockHarnessInstalled &&
+        resolvedTransport.demoMockStatus &&
+        connectedTransport instanceof MockCupTransport
+      ) {
+        mockHarnessInstalled = true;
+        connectedTransport.emitControl(resolvedTransport.demoMockStatus);
         if (typeof window !== 'undefined') {
           const mockApi: CupMockHarnessApi = {
             playGesture: (name) => engineRef.value?.playGesture?.(name),
@@ -1656,7 +1687,7 @@ onMounted(() => {
               return typeof loaded === 'boolean' ? loaded : Boolean(loaded?.value);
             },
             setBrainState: (state, detail) => {
-              activeTransport.emitEnvelope(nextSeqId(), {
+              connectedTransport.emitEnvelope(nextSeqId(), {
                 type: 'state',
                 data: { state, turn_epoch: 1, ...(detail !== undefined ? { detail } : {}) },
               });
@@ -1667,7 +1698,7 @@ onMounted(() => {
             },
             setMicMuted: (muted, source = 'hardware') => {
               if (source === 'hardware') {
-                activeTransport.emitControl({
+                connectedTransport.emitControl({
                   type: 'status',
                   connection: bridgeStatus.value?.connection ?? 'connected',
                   paired: bridgeStatus.value?.paired ?? true,
@@ -1731,13 +1762,13 @@ onMounted(() => {
             setCameraFraming: (mode, coolRim) => engineRef.value?.setCameraFraming?.(mode, coolRim),
             setDangleState: (active, velocityX) => engineRef.value?.setDangleState?.(active, velocityX),
             emitPairingCameraArm: (ttlMs = 5_000) => {
-              activeTransport.emitControl({ type: 'pairing_camera_arm', ttl_ms: ttlMs });
+              connectedTransport.emitControl({ type: 'pairing_camera_arm', ttl_ms: ttlMs });
             },
             emitPairingCameraOpen: (ttlMs = 120_000, source: PairingCameraSource = 'wake_double_clap') => {
-              activeTransport.emitControl({ type: 'pairing_camera_open', ttl_ms: ttlMs, source });
+              connectedTransport.emitControl({ type: 'pairing_camera_open', ttl_ms: ttlMs, source });
             },
             emitPairingCameraClose: (reason: PairingCameraCloseReason = 'cancelled') => {
-              activeTransport.emitControl({ type: 'pairing_camera_close', reason });
+              connectedTransport.emitControl({ type: 'pairing_camera_close', reason });
             },
             openPairForm: (notice = null) => {
               openPairForm(notice);
@@ -1750,7 +1781,7 @@ onMounted(() => {
             mockApi;
         }
         if (resolvedTransport.demoCameraNotice) {
-          activeTransport.emitControl({
+          connectedTransport.emitControl({
             type: 'mcp_ui_request',
             req_id: 'demo-camera-notice',
             action: 'camera_notice',
@@ -1762,17 +1793,16 @@ onMounted(() => {
           });
         }
       }
-    })
-    .catch((err) => {
+    },
+    onConnectFailed: (err) => {
       if (isMounted) {
         connectFailed.value = true;
         transportState.value = activeTransport.state;
       }
-      logger.warn(
-        '[Cup]',
-        `Không thể kết nối liva-cup-bridge: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    });
+      logger.warn('[Cup]', `Không thể kết nối liva-cup-bridge: ${err.message}`);
+    },
+  });
+  void reconnectController.start();
 });
 
 onUnmounted(() => {
@@ -1816,6 +1846,8 @@ onUnmounted(() => {
   if (unref(faceTracking.isTracking)) {
     faceTracking.stopTracking();
   }
+  reconnectController?.dispose();
+  reconnectController = null;
   activeTransport.disconnect();
   resetVisemes();
   speaker.close();
@@ -1823,7 +1855,9 @@ onUnmounted(() => {
 });
 
 defineExpose({
-  transport: activeTransport,
+  get transport() {
+    return activeTransport;
+  },
   handleEnvelope,
   bridgeStatus,
   bridgeError,
