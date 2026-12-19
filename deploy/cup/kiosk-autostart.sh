@@ -63,17 +63,34 @@ wait_for_bridge() {
     return 0
   fi
 
-  local i=0
-  while (( i < WAIT_SECS )); do
+  local start_ts now_ts elapsed last_warn_ts=0 warned_past_threshold=0
+  local retry_sleep=1
+  local warn_interval="${LIVA_CUP_WARN_INTERVAL_SECS:-30}"
+  start_ts="$(date +%s)"
+
+  while true; do
     if curl -fsS --max-time 2 "$BRIDGE_URL" >/dev/null 2>&1; then
+      now_ts="$(date +%s)"
+      elapsed=$(( now_ts - start_ts ))
+      if (( warned_past_threshold == 1 )); then
+        echo "[info] liva-cup-bridge đã sẵn sàng sau ${elapsed}s tại $BRIDGE_URL" >&2
+      fi
       return 0
     fi
-    sleep 1
-    i=$((i + 1))
-  done
 
-  echo "[error] Quá hạn ${WAIT_SECS}s chờ liva-cup-bridge trả lời tại $BRIDGE_URL" >&2
-  return 1
+    now_ts="$(date +%s)"
+    elapsed=$(( now_ts - start_ts ))
+    if (( elapsed >= WAIT_SECS )); then
+      if (( warned_past_threshold == 0 || (now_ts - last_warn_ts) >= warn_interval )); then
+        echo "[warn] Chờ liva-cup-bridge tại $BRIDGE_URL đã qua ${elapsed}s (ngưỡng cảnh báo ${WAIT_SECS}s) — tiếp tục chờ cho tới khi sẵn sàng" >&2
+        warned_past_threshold=1
+        last_warn_ts="$now_ts"
+      fi
+      retry_sleep=2
+    fi
+
+    sleep "$retry_sleep"
+  done
 }
 
 find_chromium() {
