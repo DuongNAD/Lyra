@@ -280,6 +280,9 @@ pub async fn run_upstream_manager(
             &mut shutdown_rx,
         )
         .await;
+        // Phiên đã kết thúc (mọi kết cục): không còn não nào đứng sau preset cuối cùng. Xoá về `idle`
+        // để bật lại mic lúc mất kết nối không đưa LED về màu `speaking`/`thinking` cũ (LA18).
+        mic_mute.set_brain_led_preset("idle");
 
         match session_outcome {
             SessionOutcome::Shutdown => break,

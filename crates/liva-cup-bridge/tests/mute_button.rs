@@ -1003,6 +1003,68 @@ async fn assert_no_wled(rx: &mut mpsc::Receiver<Value>, what: &str) {
     }
 }
 
+/// LA18: mất kết nối với lõi khi não đang `speaking` rồi tắt/bật mic → LED về `idle`, không về
+/// preset của phiên đã chết.
+#[tokio::test]
+async fn unmute_after_upstream_disconnect_restores_idle_not_stale_brain_preset() {
+    let (wled_addr, mut wled_rx, wled_task) = spawn_mock_wled().await;
+    let state_dir = tempfile::tempdir().expect("tempdir");
+    let spy = SpyUpstreamServer::start().await;
+    seed_paired_store(state_dir.path(), &spy);
+    let (reader, button) = MockMuteButtonHandle::channel();
+    let wled_cfg = WledConfig {
+        base_url: format!("http://127.0.0.1:{}", wled_addr.port()),
+        timeout: Duration::from_secs(2),
+        max_brightness: 128,
+        allow_loopback_for_test: true,
+    };
+    let bridge =
+        start_paired_bridge(state_dir.path(), Some(Box::new(reader)), Some(wled_cfg)).await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    recv_control_until(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Connected,
+                paired: true,
+                ..
+            }
+        )
+    })
+    .await;
+    let expect = |preset: &str| liva_cup_bridge::build_preset_wled_payload(preset, 128).unwrap();
+
+    spy.send_brain_state(BrainState::Speaking, 1).await;
+    assert_eq!(
+        recv_wled(&mut wled_rx, "speaking").await,
+        expect("speaking")
+    );
+
+    // Lõi biến mất (đóng kết nối và cổng nghe): cầu nối rời trạng thái Connected.
+    drop(spy);
+    recv_control_until(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status { connection, .. } if *connection != ConnectionState::Connected
+        )
+    })
+    .await;
+    while wled_rx.try_recv().is_ok() {}
+
+    let t0 = Instant::now();
+    button.press_at(t0);
+    let muted = recv_wled(&mut wled_rx, "tắt mic").await;
+    assert_eq!(muted["seg"][0]["col"], json!([[220, 20, 40]]));
+    button.press_at(t0 + DEFAULT_MUTE_DEBOUNCE + Duration::from_millis(10));
+    assert_eq!(
+        recv_wled(&mut wled_rx, "bật lại mic khi mất kết nối").await,
+        expect("idle")
+    );
+
+    bridge.shutdown().await;
+    wled_task.abort();
+}
+
 /// LA18: bật lại mic phải đưa LED về đúng preset ứng với trạng thái não hiện tại
 /// (STATE nhận được trong lúc mute chỉ được ghi nhớ, không đẩy LED), không phải `idle` cứng.
 #[tokio::test]
