@@ -593,8 +593,8 @@ swap_payload() {
     if run_root test -d "$WEB_DEST"; then
       WEB_HAD_OLD=1
       run_root rm -rf "$WEB_PREV" || return 1
-      WEB_SWAPPED=1
       run_root mv "$WEB_DEST" "$WEB_PREV" || return 1
+      WEB_SWAPPED=1
     else
       WEB_SWAPPED=1
     fi
