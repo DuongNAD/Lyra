@@ -128,10 +128,14 @@ async fn health_cli_binary_reports_all_fields_and_never_leaks_secrets() {
     .await
     .expect("join blocking (prod)");
 
-    assert!(prod_output.status.success());
+    assert!(
+        !prod_output.status.success(),
+        "KA82: --health phải thoát khác 0 khi WLED invalid_config"
+    );
     let prod_stdout = String::from_utf8_lossy(&prod_output.stdout);
     assert!(
-        prod_stdout.contains("wled                 : invalid_config"),
+        prod_stdout.contains("wled                 : invalid_config")
+            && prod_stdout.contains("health_ok            : no"),
         "SEC-CUP-01: binary mặc định phải chặn WLED loopback 127.0.0.1; nhận được:\n{prod_stdout}"
     );
 
@@ -215,8 +219,13 @@ async fn health_cli_binary_reports_all_fields_and_never_leaks_secrets() {
         "thiếu phản hồi WLED: {stdout}"
     );
     assert!(
-        stdout.contains("mic_muted            : true"),
-        "thiếu trạng thái tắt mic: {stdout}"
+        stdout.contains("mic_muted            : true")
+            && stdout.contains("mic_muted_saved      : true")
+            && stdout.contains("mic_muted_applied    : unknown")
+            && stdout.contains("cup_identity_readable: yes")
+            && stdout.contains("web_cup_html         : unknown")
+            && stdout.contains("health_ok            : yes"),
+        "thiếu trường báo cáo KA82: {stdout}"
     );
     assert!(
         stdout.contains("default_audio_device :"),
@@ -236,12 +245,19 @@ fn health_cli_is_strictly_read_only_and_supports_status_alias() {
         .output()
         .expect("run liva-cup-bridge --status");
 
-    assert!(output.status.success());
+    assert!(
+        !output.status.success(),
+        "KA82: state_dir rỗng (thiếu định danh) phải thoát khác 0: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("paired               : no"), "{stdout}");
     assert!(
-        stdout.contains("cup_identity_present : no"),
-        "phải báo chưa có danh tính: {stdout}"
+        stdout.contains("cup_identity_present : no")
+            && stdout.contains("cup_identity_readable: unknown")
+            && stdout.contains("web_cup_html         : unknown")
+            && stdout.contains("health_ok            : no"),
+        "phải báo chưa có danh tính & unknown: {stdout}"
     );
     assert!(
         stdout.contains("liva_reachable       : skipped"),
@@ -297,6 +313,7 @@ async fn health_check_reports_unreachable_liva_ssrf_wled_and_mock_audio() {
             allow_loopback_for_test: false,
         }),
         connect_timeout: Duration::from_millis(500),
+        web_dir: None,
     };
     let audio = MockAudioProbe {
         device: "reSpeaker XVF3800 4-Mic Array Analog Stereo".to_string(),
@@ -315,6 +332,7 @@ async fn health_check_reports_unreachable_liva_ssrf_wled_and_mock_audio() {
             ..WledConfig::default()
         }),
         connect_timeout: Duration::from_millis(500),
+        web_dir: None,
     };
     let loopback_report = run_health_check_with_audio(&loopback_cfg, &audio).await;
     assert!(matches!(loopback_report.wled, WledHealth::InvalidConfig(_)));
@@ -328,4 +346,72 @@ async fn health_check_reports_unreachable_liva_ssrf_wled_and_mock_audio() {
     assert!(formatted.contains("reSpeaker XVF3800"));
     assert!(formatted.contains("invalid_config"));
     assert!(!formatted.contains("TOKEN_NEVER_PRINT_123456"));
+}
+
+#[test]
+fn health_cli_checks_web_bundle_and_corrupt_identity_exit_codes() {
+    let bin_path = env!("CARGO_BIN_EXE_liva-cup-bridge");
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let store = BridgeStore::new(state_dir.path().to_path_buf());
+    let _id = store.load_or_generate_identity("cup-ka82").expect("id");
+
+    let web_ok = tempfile::tempdir().expect("web_ok");
+    fs::write(web_ok.path().join("cup.html"), b"<!doctype html>").expect("write cup.html");
+    let ok_out = Command::new(bin_path)
+        .args(["--health", "--state-dir"])
+        .arg(state_dir.path())
+        .arg("--web-dir")
+        .arg(web_ok.path())
+        .output()
+        .expect("run ok");
+    let ok_s = String::from_utf8_lossy(&ok_out.stdout);
+    assert!(
+        ok_out.status.success(),
+        "phải thoát 0 khi đủ định danh + cup.html: {ok_s}"
+    );
+    assert!(ok_s.contains("web_cup_html         : present"), "{ok_s}");
+    assert!(ok_s.contains("health_ok            : yes"), "{ok_s}");
+
+    let web_missing = tempfile::tempdir().expect("web_missing");
+    let miss_out = Command::new(bin_path)
+        .args(["--health", "--state-dir"])
+        .arg(state_dir.path())
+        .arg("--web-dir")
+        .arg(web_missing.path())
+        .output()
+        .expect("run miss");
+    let miss_s = String::from_utf8_lossy(&miss_out.stdout);
+    assert!(
+        !miss_out.status.success(),
+        "thiếu cup.html phải thoát != 0: {miss_s}"
+    );
+    assert!(
+        miss_s.contains("web_cup_html         : missing"),
+        "{miss_s}"
+    );
+    assert!(miss_s.contains("health_ok            : no"), "{miss_s}");
+
+    // Định danh hỏng → phải thoát != 0, tuyệt đối không in nội dung tệp
+    fs::write(
+        state_dir.path().join("cup_identity.json"),
+        br#"{"secret":"LEAK_ME""#,
+    )
+    .expect("corrupt id");
+    let bad_out = Command::new(bin_path)
+        .args(["--health", "--state-dir"])
+        .arg(state_dir.path())
+        .arg("--web-dir")
+        .arg(web_ok.path())
+        .output()
+        .expect("run bad id");
+    let bad_s = String::from_utf8_lossy(&bad_out.stdout);
+    assert!(
+        !bad_out.status.success(),
+        "định danh hỏng phải thoát != 0: {bad_s}"
+    );
+    assert!(bad_s.contains("cup_identity_readable: no"), "{bad_s}");
+    assert!(
+        !bad_s.contains("LEAK_ME"),
+        "không được lộ nội dung định danh hỏng: {bad_s}"
+    );
 }
