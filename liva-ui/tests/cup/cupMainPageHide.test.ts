@@ -13,6 +13,9 @@ const createAppMock = vi.hoisted(() =>
   }))
 );
 const installFpsMock = vi.hoisted(() => vi.fn());
+const isCupFpsHudEnabledMock = vi.hoisted(() => vi.fn(() => false));
+const uninstallModelDiagMock = vi.hoisted(() => vi.fn());
+const installModelDiagMock = vi.hoisted(() => vi.fn(() => uninstallModelDiagMock));
 
 vi.mock('vue', () => ({
   createApp: createAppMock,
@@ -24,6 +27,11 @@ vi.mock('../../src/cup/CupApp.vue', () => ({
 
 vi.mock('../../src/cup/cupFpsMonitor', () => ({
   installCupFpsMonitorIfEnabled: installFpsMock,
+  isCupFpsHudEnabled: isCupFpsHudEnabledMock,
+}));
+
+vi.mock('../../src/cup/cupModelDiagnostics', () => ({
+  installCupModelDiagnosticsIfEnabled: installModelDiagMock,
 }));
 
 describe('cup-main.ts — vòng đời pagehide (KA24)', () => {
@@ -32,13 +40,16 @@ describe('cup-main.ts — vòng đời pagehide (KA24)', () => {
     await import('../../src/cup/cup-main');
 
     expect(installFpsMock).toHaveBeenCalledTimes(1);
+    expect(installModelDiagMock).toHaveBeenCalledTimes(1);
     expect(createAppMock).toHaveBeenCalledTimes(1);
     expect(mountMock).toHaveBeenCalledWith('#app');
+    expect(uninstallModelDiagMock).not.toHaveBeenCalled();
     expect(unmountMock).not.toHaveBeenCalled();
 
     window.dispatchEvent(new Event('pagehide'));
     window.dispatchEvent(new Event('pagehide'));
 
+    expect(uninstallModelDiagMock).toHaveBeenCalledTimes(1);
     expect(unmountMock).toHaveBeenCalledTimes(1);
   });
 });

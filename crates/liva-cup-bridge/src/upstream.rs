@@ -204,15 +204,24 @@ pub async fn run_upstream_manager(
                             }
                         }
                         UpstreamCommand::Unpair => {
-                            manual_pair_mode = false;
-                            if let Err(err) = store.delete_paired_server() {
-                                warn!(error = %err, "không xoá được paired_server.json khi unpair");
+                            match store.delete_paired_server() {
+                                Ok(()) => {
+                                    manual_pair_mode = false;
+                                    paired = None;
+                                    attempt = 0;
+                                    next_backoff = cfg.initial_backoff;
+                                    in_reconnect_loop = false;
+                                    discovery_scheduler.reset();
+                                }
+                                Err(err) => {
+                                    warn!(error = %err, "không xoá được paired_server.json khi unpair; giữ nguyên trạng thái đã ghép đôi");
+                                    emit_pairing_err(
+                                        &downstream_tx,
+                                        "unpair_failed",
+                                        format!("không xoá được hồ sơ ghép đôi trên đĩa: {err}"),
+                                    );
+                                }
                             }
-                            paired = None;
-                            attempt = 0;
-                            next_backoff = cfg.initial_backoff;
-                            in_reconnect_loop = false;
-                            discovery_scheduler.reset();
                         }
                         UpstreamCommand::Reconnect => {
                             manual_pair_mode = false;
@@ -280,12 +289,33 @@ pub async fn run_upstream_manager(
                 in_reconnect_loop = false;
                 discovery_scheduler.reset();
             }
-            SessionOutcome::ResetAndUnpair | SessionOutcome::UnpairedByServer { .. } => {
-                if let SessionOutcome::UnpairedByServer { ref reason } = session_outcome {
-                    warn!(reason = %reason, "LIVA từ chối xác thực (token bị thu hồi); chuyển về trạng thái chưa ghép đôi");
+            SessionOutcome::ResetAndUnpair => match store.delete_paired_server() {
+                Ok(()) => {
+                    paired = None;
+                    attempt = 0;
+                    next_backoff = cfg.initial_backoff;
+                    manual_pair_mode = false;
+                    in_reconnect_loop = false;
+                    discovery_scheduler.reset();
                 }
+                Err(err) => {
+                    warn!(error = %err, "không xoá được paired_server.json khi unpair trong phiên; giữ nguyên trạng thái đã ghép đôi");
+                    emit_pairing_err(
+                        &downstream_tx,
+                        "unpair_failed",
+                        format!("không xoá được hồ sơ ghép đôi trên đĩa: {err}"),
+                    );
+                }
+            },
+            SessionOutcome::UnpairedByServer { reason } => {
+                warn!(reason = %reason, "LIVA từ chối xác thực (token bị thu hồi); chuyển về trạng thái chưa ghép đôi");
                 if let Err(err) = store.delete_paired_server() {
-                    warn!(error = %err, "không xoá được paired_server.json khi unpair");
+                    warn!(error = %err, "không xoá được paired_server.json sau khi PC thu hồi token");
+                    emit_pairing_err(
+                        &downstream_tx,
+                        "unpair_cleanup_failed",
+                        format!("PC đã thu hồi ghép đôi nhưng không xoá được tệp cũ: {err}"),
+                    );
                 }
                 paired = None;
                 attempt = 0;
@@ -452,12 +482,23 @@ pub async fn run_upstream_manager(
                                 in_reconnect_loop = false;
                             }
                             UpstreamCommand::Unpair => {
-                                let _ = store.delete_paired_server();
-                                paired = None;
-                                attempt = 0;
-                                next_backoff = cfg.initial_backoff;
-                                in_reconnect_loop = false;
-                                discovery_scheduler.reset();
+                                match store.delete_paired_server() {
+                                    Ok(()) => {
+                                        paired = None;
+                                        attempt = 0;
+                                        next_backoff = cfg.initial_backoff;
+                                        in_reconnect_loop = false;
+                                        discovery_scheduler.reset();
+                                    }
+                                    Err(err) => {
+                                        warn!(error = %err, "không xoá được paired_server.json khi unpair lúc đang chờ nối lại; giữ nguyên trạng thái đã ghép đôi");
+                                        emit_pairing_err(
+                                            &downstream_tx,
+                                            "unpair_failed",
+                                            format!("không xoá được hồ sơ ghép đôi trên đĩa: {err}"),
+                                        );
+                                    }
+                                }
                             }
                             UpstreamCommand::Reconnect => {
                                 attempt = 0;
@@ -1500,5 +1541,185 @@ mod tests {
         }
         // Với khoảng rộng 7500 ms qua 32 lần lấy mẫu ngẫu nhiên, xác suất trùng 1 giá trị gần như bằng 0.
         assert!(seen.len() > 1);
+    }
+
+    #[cfg(unix)]
+    struct RestoreDirMode(std::path::PathBuf);
+    #[cfg(unix)]
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[cfg(unix)]
+    async fn run_unpair_delete_error_case(enter_manual_pair_first: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _guard = RestoreDirMode(dir.path().to_path_buf());
+        let store = BridgeStore::new(dir.path().to_path_buf());
+        let cup_id = store
+            .load_or_generate_identity("cup-ka83-unpair")
+            .expect("cup id");
+        let server_id = liva_body_link::SelfSignedIdentity::generate(
+            "srv-ka83",
+            liva_body_link::IdentityRole::Server,
+        )
+        .expect("srv id");
+        let closed_port = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        store
+            .save_paired_server(&PairedServerRecord {
+                host: "127.0.0.1".to_string(),
+                pinned_host: "127.0.0.1".to_string(),
+                port: closed_port,
+                server_fp: server_id.fingerprint(),
+                server_fp_hex: server_id.fingerprint_hex(),
+                device_id: "cup-ka83".to_string(),
+                auth_token: zeroize::Zeroizing::new("tok-ka83".to_string()),
+            })
+            .expect("save paired");
+
+        let (cmd_tx, cmd_rx) = mpsc::channel(16);
+        let (status_tx, mut status_rx) = watch::channel(BridgeControlEvent::Status {
+            connection: ConnectionState::Unpaired,
+            paired: false,
+            server_host: None,
+            server_port: None,
+            server_fp: None,
+            attempt: 0,
+            backoff_ms: 0,
+            mic_muted: false,
+            hardware_aec: false,
+            capabilities: Vec::new(),
+        });
+        let (down_tx, mut down_rx) = broadcast::channel(32);
+        let (shut_tx, shut_rx) = watch::channel(false);
+
+        let ui_broker = Arc::new(crate::mcp::UiMcpBroker::new(down_tx.clone()));
+        let mcp = Arc::new(
+            CupMcpServer::new(
+                crate::mcp::McpServerConfig {
+                    wled: None,
+                    camera_tool_enabled: false,
+                    ..crate::mcp::McpServerConfig::default()
+                },
+                ui_broker,
+            )
+            .expect("mcp"),
+        );
+        let mic = Arc::new(MicMuteState::new(false));
+        let audio: Arc<dyn AudioProbe> = Arc::new(crate::health::MockAudioProbe {
+            device: "mock".to_string(),
+        });
+        let provider: Arc<dyn LanCandidateProvider> =
+            Arc::new(crate::discovery::SystemLanCandidateProvider);
+
+        let cfg = UpstreamConfig {
+            device_name: "cup-ka83".to_string(),
+            initial_backoff: Duration::from_secs(30),
+            max_backoff: Duration::from_secs(30),
+            hardware_aec_mode: HardwareAecMode::Off,
+            audio_probe_timeout: Duration::from_millis(200),
+            discovery: DiscoveryConfig {
+                enabled: false,
+                ..DiscoveryConfig::default()
+            },
+        };
+
+        let store_task = store.clone();
+        let task = tokio::spawn(run_upstream_manager(
+            cfg, store_task, cup_id, mcp, mic, audio, provider, cmd_rx, status_tx, down_tx, shut_rx,
+        ));
+
+        // Đợi bridge chuyển sang trạng thái Reconnecting (đã nạp paired_server.json)
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                status_rx.changed().await.expect("status");
+                if matches!(
+                    &*status_rx.borrow(),
+                    BridgeControlEvent::Status {
+                        connection: ConnectionState::Reconnecting,
+                        ..
+                    }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("bridge should enter Reconnecting");
+
+        if enter_manual_pair_first {
+            // Đưa vào nhánh vòng lặp pairing (upstream.rs:206)
+            cmd_tx
+                .send(UpstreamCommand::PairBegin)
+                .await
+                .expect("PairBegin");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // Khoá quyền ghi thư mục cha để unlink paired_server.json lỗi (EACCES)
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("chmod 0500");
+
+        cmd_tx.send(UpstreamCommand::Unpair).await.expect("Unpair");
+
+        // Phải nhận sự kiện lỗi unpair_failed qua kênh điều khiển sẵn có
+        let got_err = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(DownstreamPacket::Control(BridgeControlEvent::PairingResult {
+                    ok: false,
+                    error_code: Some(code),
+                    ..
+                })) = down_rx.recv().await
+                    && code == "unpair_failed"
+                {
+                    return true;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+
+        let _ = shut_tx.send(true);
+        let _ = task.await;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("restore 0700");
+
+        assert!(
+            got_err,
+            "phải phát lỗi unpair_failed khi xoá paired_server.json lỗi"
+        );
+        assert!(
+            dir.path().join("paired_server.json").exists(),
+            "paired_server.json vẫn phải còn trên đĩa"
+        );
+        assert!(
+            !matches!(
+                &*status_rx.borrow(),
+                BridgeControlEvent::Status {
+                    connection: ConnectionState::Unpaired,
+                    ..
+                }
+            ),
+            "không được chuyển sang Unpaired khi xoá paired_server.json thất bại: {:?}",
+            *status_rx.borrow()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ka83_unpair_keeps_paired_when_delete_fails_in_pairing_loop() {
+        run_unpair_delete_error_case(true).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ka83_unpair_keeps_paired_when_delete_fails_in_reconnect_loop() {
+        run_unpair_delete_error_case(false).await;
     }
 }

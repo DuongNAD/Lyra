@@ -322,6 +322,9 @@ fn seed_paired_store(state_dir: &std::path::Path, spy: &SpyUpstreamServer) {
         device_id: "cup-m34-dev".to_string(),
         auth_token: Zeroizing::new("test-auth-token-m34".to_string()),
     };
+    let _ = store
+        .load_or_generate_identity("cup-m34-dev")
+        .expect("cup id");
     store.save_paired_server(&rec).expect("seed paired server");
 }
 

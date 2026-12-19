@@ -64,7 +64,12 @@ function installMockAudioEnv() {
   }));
 
   vi.stubGlobal('navigator', {
-    mediaDevices: { getUserMedia },
+    mediaDevices: {
+      enumerateDevices: vi.fn().mockResolvedValue([
+        { kind: 'audioinput', deviceId: 'xvf3800-id', label: 'reSpeaker XVF3800 4-Mic Array' },
+      ]),
+      getUserMedia,
+    },
   });
 
   vi.stubGlobal(
@@ -164,6 +169,7 @@ describe('K269 (N42-HARDWAREAEC-UI): nối hardware_aec từ CupTransport -> Cup
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
+        deviceId: { exact: 'xvf3800-id' },
       },
     });
   });
@@ -194,6 +200,7 @@ describe('K269 (N42-HARDWAREAEC-UI): nối hardware_aec từ CupTransport -> Cup
         echoCancellation: true,
         noiseSuppression: false,
         autoGainControl: false,
+        deviceId: { exact: 'xvf3800-id' },
       },
     });
   });
@@ -222,6 +229,7 @@ describe('K269 (N42-HARDWAREAEC-UI): nối hardware_aec từ CupTransport -> Cup
         echoCancellation: true,
         noiseSuppression: false,
         autoGainControl: false,
+        deviceId: { exact: 'xvf3800-id' },
       },
     });
   });
@@ -251,6 +259,7 @@ describe('K269 (N42-HARDWAREAEC-UI): nối hardware_aec từ CupTransport -> Cup
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
+        deviceId: { exact: 'xvf3800-id' },
       },
     });
   });
@@ -279,6 +288,7 @@ describe('K269 (N42-HARDWAREAEC-UI): nối hardware_aec từ CupTransport -> Cup
         echoCancellation: true,
         noiseSuppression: false,
         autoGainControl: false,
+        deviceId: { exact: 'xvf3800-id' },
       },
     });
 
@@ -302,6 +312,7 @@ describe('K269 (N42-HARDWAREAEC-UI): nối hardware_aec từ CupTransport -> Cup
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
+        deviceId: { exact: 'xvf3800-id' },
       },
     });
   });
@@ -382,6 +393,7 @@ describe('K269 (N42-HARDWAREAEC-UI): nối hardware_aec từ CupTransport -> Cup
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
+        deviceId: { exact: 'xvf3800-id' },
       },
     });
   });
