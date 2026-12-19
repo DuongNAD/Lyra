@@ -43,6 +43,7 @@ describe('K240 — cup-main.ts bootstrap gắn monitor FPS có điều kiện v�
     vi.doMock('../../src/cup/CupApp.vue', () => ({ default: stubCupApp }));
     vi.doMock('../../src/cup/cupFpsMonitor', () => ({
       installCupFpsMonitorIfEnabled: installFpsMock,
+      isCupFpsHudEnabled: vi.fn(() => false),
     }));
 
     document.body.innerHTML = '<div id="app"></div>';
