@@ -581,12 +581,21 @@ impl LocalTimerState {
         match cmd {
             TimerCommand::Set { duration_secs } => {
                 let clamped = duration_secs.clamp(MIN_TIMER_SECS, MAX_TIMER_SECS);
+                let replaced = self.deadline.is_some() || self.ringing;
                 self.deadline = Some(now + Duration::from_secs(u64::from(clamped)));
                 self.ringing = false;
+                let text = if replaced {
+                    format!(
+                        "Đã thay hẹn giờ cũ bằng hẹn giờ cục bộ {}.",
+                        format_duration_vi(clamped)
+                    )
+                } else {
+                    format!("Đã đặt hẹn giờ cục bộ {}.", format_duration_vi(clamped))
+                };
                 BridgeControlEvent::OfflineCommandResult {
                     kind: "timer".to_string(),
                     ok: true,
-                    text: format!("Đã đặt hẹn giờ cục bộ {}.", format_duration_vi(clamped)),
+                    text,
                     spoken_time_hm: None,
                     unix_timestamp_secs: None,
                     volume_percent: None,
@@ -650,17 +659,44 @@ impl LocalTimerState {
                 }
             }
             TimerCommand::DismissAlarm => {
-                self.deadline = None;
-                self.ringing = false;
-                BridgeControlEvent::OfflineCommandResult {
-                    kind: "timer".to_string(),
-                    ok: true,
-                    text: "Đã tắt chuông hẹn giờ cục bộ.".to_string(),
-                    spoken_time_hm: None,
-                    unix_timestamp_secs: None,
-                    volume_percent: None,
-                    timer_remaining_secs: Some(0),
-                    timer_state: Some("dismissed".to_string()),
+                if self.ringing {
+                    self.deadline = None;
+                    self.ringing = false;
+                    BridgeControlEvent::OfflineCommandResult {
+                        kind: "timer".to_string(),
+                        ok: true,
+                        text: "Đã tắt chuông hẹn giờ cục bộ.".to_string(),
+                        spoken_time_hm: None,
+                        unix_timestamp_secs: None,
+                        volume_percent: None,
+                        timer_remaining_secs: Some(0),
+                        timer_state: Some("dismissed".to_string()),
+                    }
+                } else if let Some(rem) = self.remaining_secs(now) {
+                    BridgeControlEvent::OfflineCommandResult {
+                        kind: "timer".to_string(),
+                        ok: false,
+                        text: format!(
+                            "Không có chuông nào đang reo; hẹn giờ cục bộ vẫn còn {}.",
+                            format_duration_vi(rem)
+                        ),
+                        spoken_time_hm: None,
+                        unix_timestamp_secs: None,
+                        volume_percent: None,
+                        timer_remaining_secs: Some(rem),
+                        timer_state: Some("running".to_string()),
+                    }
+                } else {
+                    BridgeControlEvent::OfflineCommandResult {
+                        kind: "timer".to_string(),
+                        ok: false,
+                        text: "Hiện không có chuông nào đang reo.".to_string(),
+                        spoken_time_hm: None,
+                        unix_timestamp_secs: None,
+                        volume_percent: None,
+                        timer_remaining_secs: None,
+                        timer_state: Some("idle".to_string()),
+                    }
                 }
             }
         }
@@ -1238,6 +1274,122 @@ pub(crate) async fn run_offline_controller(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ka89_dismiss_alarm_keeps_running_timer_and_rings_once() {
+        let t0 = Instant::now();
+        let mut timer = LocalTimerState::default();
+        let _ = timer.handle_command(TimerCommand::Set { duration_secs: 300 }, t0);
+
+        // Còn 4 phút: "tắt chuông" phải giữ nguyên hẹn, trả ok=false và nói rõ không có chuông nào đang reo.
+        let ev = timer.handle_command(TimerCommand::DismissAlarm, t0 + Duration::from_secs(60));
+        match ev {
+            BridgeControlEvent::OfflineCommandResult {
+                ok,
+                text,
+                timer_remaining_secs,
+                timer_state,
+                ..
+            } => {
+                assert!(!ok, "tắt chuông khi chưa reo phải trả ok=false");
+                assert!(text.contains("Không có chuông nào đang reo"), "text={text}");
+                assert_eq!(timer_remaining_secs, Some(240));
+                assert_eq!(timer_state.as_deref(), Some("running"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert_eq!(timer.next_deadline(), Some(t0 + Duration::from_secs(300)));
+        assert_eq!(timer.remaining_secs(t0 + Duration::from_secs(299)), Some(1));
+        assert_eq!(timer.remaining_secs(t0 + Duration::from_secs(300)), Some(0));
+
+        // Hết giờ -> reo đúng một lần
+        let ring = timer.trigger_expired();
+        assert!(timer.is_ringing());
+        match ring {
+            BridgeControlEvent::OfflineCommandResult {
+                ok, timer_state, ..
+            } => {
+                assert!(ok);
+                assert_eq!(timer_state.as_deref(), Some("ringing"));
+            }
+            other => panic!("unexpected ring event: {other:?}"),
+        }
+        assert_eq!(timer.next_deadline(), None);
+
+        // Bây giờ tắt chuông mới thành công
+        let dismissed =
+            timer.handle_command(TimerCommand::DismissAlarm, t0 + Duration::from_secs(302));
+        match dismissed {
+            BridgeControlEvent::OfflineCommandResult {
+                ok, timer_state, ..
+            } => {
+                assert!(ok);
+                assert_eq!(timer_state.as_deref(), Some("dismissed"));
+            }
+            other => panic!("unexpected dismissed event: {other:?}"),
+        }
+        assert!(!timer.is_ringing());
+    }
+
+    #[test]
+    fn ka89_dismiss_alarm_when_idle_and_set_replaces_existing_timer() {
+        let t0 = Instant::now();
+        let mut timer = LocalTimerState::default();
+
+        // Không có hẹn -> tắt chuông báo rõ
+        let idle = timer.handle_command(TimerCommand::DismissAlarm, t0);
+        match idle {
+            BridgeControlEvent::OfflineCommandResult {
+                ok,
+                text,
+                timer_state,
+                ..
+            } => {
+                assert!(!ok);
+                assert!(text.contains("Không có chuông") || text.contains("không có chuông"));
+                assert_eq!(timer_state.as_deref(), Some("idle"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Đặt 5 phút rồi đặt 2 phút -> thay hẹn cũ và nói rõ
+        let first = timer.handle_command(TimerCommand::Set { duration_secs: 300 }, t0);
+        match first {
+            BridgeControlEvent::OfflineCommandResult { ok, text, .. } => {
+                assert!(ok);
+                assert!(text.contains("Đã đặt hẹn giờ cục bộ 5 phút"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let second = timer.handle_command(
+            TimerCommand::Set { duration_secs: 120 },
+            t0 + Duration::from_secs(30),
+        );
+        match second {
+            BridgeControlEvent::OfflineCommandResult {
+                ok,
+                text,
+                timer_remaining_secs,
+                timer_state,
+                ..
+            } => {
+                assert!(ok);
+                assert!(
+                    text.contains("Đã thay hẹn giờ cũ"),
+                    "phải nói rõ thay hẹn cũ: {text}"
+                );
+                assert!(text.contains("2 phút"), "text={text}");
+                assert_eq!(timer_remaining_secs, Some(120));
+                assert_eq!(timer_state.as_deref(), Some("running"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert_eq!(
+            timer.remaining_secs(t0 + Duration::from_secs(30)),
+            Some(120)
+        );
+    }
 
     #[test]
     fn default_config_is_disabled() {
