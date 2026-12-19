@@ -1791,6 +1791,7 @@ onUnmounted(() => {
     unsub?.();
   }
   micCapture.stop();
+  micCapture.dispose?.();
   pendingSpeakerAcks.length = 0;
   talkController.dispose();
   presenceTracker.dispose();
