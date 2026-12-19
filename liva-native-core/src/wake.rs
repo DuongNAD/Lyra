@@ -66,19 +66,9 @@ pub struct WakeGate {
 /// Artifact v3 personalized với 24 human positive và 20 negative audio clips;
 /// hash được pin trong `data/models-manifest.json` và kiểm tra trước khi ORT nạp model.
 const DEFAULT_PROBE_MODEL: &str = "wake_liva_en_v3.onnx";
-pub const MIN_WAKE_THRESHOLD: f32 = 0.30;
-pub const MAX_WAKE_THRESHOLD: f32 = 0.95;
-pub const DEFAULT_WAKE_THRESHOLD: f32 = 0.58;
-
-/// Xác thực ngưỡng tin cậy của classifier đánh thức trong `[0.30, 0.95]`.
-pub fn validate_wake_threshold(threshold: f32) -> Result<f32, String> {
-    if !threshold.is_finite() || !(MIN_WAKE_THRESHOLD..=MAX_WAKE_THRESHOLD).contains(&threshold) {
-        return Err(format!(
-            "Ngưỡng mô hình từ đánh thức phải nằm trong khoảng {MIN_WAKE_THRESHOLD:.2}..={MAX_WAKE_THRESHOLD:.2} (nhận {threshold})"
-        ));
-    }
-    Ok(threshold)
-}
+pub use liva_wake_engine::{
+    DEFAULT_WAKE_THRESHOLD, MAX_WAKE_THRESHOLD, MIN_WAKE_THRESHOLD, validate_wake_threshold,
+};
 
 /// Đọc `/voice/wakeModelThreshold` từ file cấu hình (trả `None` nếu thiếu hoặc ngoài dải hợp lệ).
 pub fn wake_threshold_from_config_at(path: &Path) -> Option<f32> {
