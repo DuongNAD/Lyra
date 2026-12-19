@@ -45,6 +45,27 @@
 
     <div id="thongbao-thumuc" class="thongbao-thumuc" role="status" hidden></div>
 
+    <section class="privacy-summary" id="tomtat-riengtu" aria-labelledby="tieude-riengtu">
+      <h2 class="privacy-summary-title" id="tieude-riengtu">Tóm tắt quyền riêng tư (lần chạy đầu)</h2>
+      <ul class="privacy-summary-list">
+        <li>
+          <strong>Chạy AI cục bộ, không gửi telemetry:</strong> Trò chuyện và ký ức được xử lý tại máy, mã hoá AES-256-GCM bằng khoá riêng của thiết bị; Lyra không gửi dữ liệu đo đạc sử dụng, không gửi báo lỗi tự động và không tự cập nhật ngầm.
+        </li>
+        <li>
+          <strong>Kết nối mạng khi tải mô hình:</strong> Chỉ tải các tệp mô hình trong danh sách cấu hình từ HuggingFace và GitHub khi bạn bấm tải, có đối chiếu SHA-256 trước khi nhận.
+        </li>
+        <li>
+          <strong>Tính năng tuỳ chọn đều tắt mặc định:</strong> Định vị theo IP, Bot Telegram, Cốc Lyra, quan sát màn hình và nhân bản giọng nói VieNeu đều tắt cho tới khi bạn chủ động bật. Camera hiện diện trên Cốc (nếu dùng) chỉ xử lý trong RAM, không lưu và không gửi ảnh.
+        </li>
+        <li>
+          <strong>Kiểm soát dữ liệu &amp; phòng dùng chung:</strong> Khi đặt máy hoặc Cốc ở không gian chung, hãy báo trước cho người thân/khách, giữ Chế độ Khách (mặc định trên Cốc) hoặc tắt micro trên giao diện Cốc (hoặc nút tắt micro vật lý khi cốc hỗ trợ — đang hoàn thiện) khi cần, và không nhân bản giọng người khác khi chưa được đồng ý. Xem đầy đủ đường ra mạng và cách xoá dữ liệu tại <strong>Cài đặt → Thông báo Quyền riêng tư &amp; Dữ liệu</strong>.
+        </li>
+      </ul>
+      <p class="privacy-summary-note">
+        Đây là tóm tắt hành vi kỹ thuật của bản cài hiện tại, không phải tư vấn pháp lý.
+      </p>
+    </section>
+
     <details>
       <summary>Mô hình được lưu ở đâu?</summary>
       <pre id="duongdan">…</pre>

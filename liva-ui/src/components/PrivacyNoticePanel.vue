@@ -108,6 +108,12 @@ export const PRIVACY_DELETE_KEYS = [
   { id: 'delete-vault', titleKey: 'priv_del_vault_title', descKey: 'priv_del_vault_desc' },
   { id: 'manual-uninstall', titleKey: 'priv_del_manual_title', descKey: 'priv_del_manual_desc' },
 ] as const;
+
+export const PRIVACY_SENSITIVE_KEYS = [
+  { id: 'vieneu-voice-clone', titleKey: 'priv_sens_vieneu_title', descKey: 'priv_sens_vieneu_desc' },
+  { id: 'cup-presence-camera', titleKey: 'priv_sens_camera_title', descKey: 'priv_sens_camera_desc' },
+  { id: 'third-party-notice', titleKey: 'priv_sens_thirdparty_title', descKey: 'priv_sens_thirdparty_desc' },
+] as const;
 </script>
 
 <script setup lang="ts">
@@ -204,6 +210,23 @@ const badgeClassFor = (status: PrivacyNetworkItem['defaultStatus']): string => {
           :key="item.id"
           class="priv-list-item"
           :data-testid="`privacy-del-${item.id}`"
+        >
+          <strong class="priv-item-title">{{ t(item.titleKey) }}</strong>
+          <p class="priv-item-desc">{{ t(item.descKey) }}</p>
+        </li>
+      </ul>
+    </div>
+
+    <!-- 4. Sinh trắc học, camera hiện diện Cốc & hướng dẫn cho người thứ ba (K238 / R8-19) -->
+    <div class="priv-block" data-testid="privacy-sensitive-section">
+      <h3 class="priv-block-title">{{ t('priv_sens_heading') }}</h3>
+      <p class="priv-block-desc">{{ t('priv_sens_intro') }}</p>
+      <ul class="priv-list">
+        <li
+          v-for="item in PRIVACY_SENSITIVE_KEYS"
+          :key="item.id"
+          class="priv-list-item"
+          :data-testid="`privacy-sensitive-${item.id}`"
         >
           <strong class="priv-item-title">{{ t(item.titleKey) }}</strong>
           <p class="priv-item-desc">{{ t(item.descKey) }}</p>
