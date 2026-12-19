@@ -116,7 +116,7 @@ Bản trả lời có ba phần dài chỉ dùng được khi có đồ thật. 
 - **Quy mô dữ liệu và mục tiêu chất lượng** gắn nhãn (ước): 12.000 mẫu tổng hợp, 30 người × 40 lượt, 60 giờ âm nền, 3.000 mẫu âm khó, FPPH ≤ 0,05/giờ, FRR < 5 %, ước 2–4 ngày công cho đường cá nhân và 8–15 ngày cho đường công khai. Chúng chưa thành điều kiện nghiệm thu cho tới lần đo đầu.
 - **Đổi khung từ đánh thức** sang microWakeWord hay dò từ khoá sherpa-onnx: bản trả lời cũng khuyên giữ khung hiện tại làm mốc so, vì chưa có phép so cùng điều kiện trên Pi và tiếng Việt.
 - **Lời khuyên không sửa hai tệp Bellatrix 0.2.5** vì cờ `modification: prohibited` (B11).
-- **Unit kiosk có tiến trình giám sát và giới hạn khởi động** (`StartLimitBurst`, `RestartSec`): chỉ cân nhắc sau `N85`.
+- **Unit kiosk có tiến trình giám sát và giới hạn khởi động** (`StartLimitBurst`, `RestartSec`): chỉ cân nhắc sau `N85`. Đợt 3 lấy lên thành `N88` ([tài liệu 25](./25-doi-chieu-hoi-dap-astra-dot3-coc.md)).
 - **Giá trị quạt trong `config.txt`** (`fan_temp3` 70 °C) và lệnh nạp firmware: chỉ thử trên máy thật, sau khi đọc mặc định của firmware đã cài.
 - **Thử 25 FPS trên màn 50 Hz** để mỗi hình giữ đều hai lần quét: chờ màn DFR1262 thật.
 - **Tên các mô-đun mới** (`cupReconnect.ts`, `avatarContextRecovery.ts`, `avatarSmileProfile.ts`…) chỉ là gợi ý đặt tên. Người làm việc tự chọn cấu trúc.
