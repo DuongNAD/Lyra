@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 use bytes::BytesMut;
 use futures_util::{SinkExt, StreamExt};
 use liva_body_link::{
-    BodyLinkMessage, CAPABILITY_MIC_STATUS, ClientCertPolicy, ErrorCode, ErrorPayload, HelloAck,
-    IdentityRole, McpMessage, MicIn, MicStatusPayload, PresencePayload, PresenceSource,
-    PresenceState, SelfSignedIdentity, build_server_config, decode_envelope, encode_envelope,
+    BodyLinkMessage, BrainState, CAPABILITY_MIC_STATUS, ClientCertPolicy, ErrorCode, ErrorPayload,
+    HelloAck, IdentityRole, McpMessage, MicIn, MicStatusPayload, PresencePayload, PresenceSource,
+    PresenceState, SelfSignedIdentity, StatePayload, build_server_config, decode_envelope,
+    encode_envelope,
 };
 use liva_cup_bridge::{
     BridgeConfig, BridgeControlEvent, BridgeHandle, BridgeServer, ConnectionState,
@@ -98,6 +99,8 @@ struct SpyUpstreamServer {
     session_count: Arc<AtomicUsize>,
     mcp_req_tx: mpsc::Sender<Value>,
     mcp_resp_rx: Mutex<mpsc::Receiver<Value>>,
+    /// Kênh đẩy khung Body Link tuỳ ý (ví dụ `STATE`) từ lõi giả xuống cầu nối.
+    frame_tx: mpsc::Sender<BodyLinkMessage>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -126,6 +129,7 @@ impl SpyUpstreamServer {
         let (mic_status_tx, mic_status_rx) = mpsc::channel(32);
         let (mcp_req_tx, mut mcp_req_rx) = mpsc::channel::<Value>(16);
         let (mcp_resp_tx, mcp_resp_rx) = mpsc::channel::<Value>(16);
+        let (frame_tx, mut frame_rx) = mpsc::channel::<BodyLinkMessage>(16);
 
         let mic_c = Arc::clone(&mic_count);
         let pres_c = Arc::clone(&presence_count);
@@ -184,6 +188,13 @@ impl SpyUpstreamServer {
                                 payload: req_val,
                             });
                             let raw = encode_envelope(out_seq, &msg).expect("encode mcp req");
+                            out_seq += 1;
+                            if wr.write_all(&raw).await.is_err() || wr.flush().await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(frame) = frame_rx.recv() => {
+                            let raw = encode_envelope(out_seq, &frame).expect("encode frame");
                             out_seq += 1;
                             if wr.write_all(&raw).await.is_err() || wr.flush().await.is_err() {
                                 break;
@@ -257,6 +268,7 @@ impl SpyUpstreamServer {
             session_count,
             mcp_req_tx,
             mcp_resp_rx: Mutex::new(mcp_resp_rx),
+            frame_tx,
             task,
         }
     }
@@ -275,6 +287,17 @@ impl SpyUpstreamServer {
             .await
             .expect("timeout chờ khung PRESENCE sentinel tại upstream")
             .expect("kênh presence đóng");
+    }
+
+    async fn send_brain_state(&self, state: BrainState, turn_epoch: u32) {
+        self.frame_tx
+            .send(BodyLinkMessage::State(StatePayload {
+                state,
+                turn_epoch,
+                detail: None,
+            }))
+            .await
+            .expect("gửi STATE xuống cầu nối");
     }
 
     async fn call_mcp_get_status(&self, req_id: &str) -> Value {
@@ -912,4 +935,139 @@ async fn m38_new_bridge_with_old_core_skips_mic_status_and_stays_connected() {
 
     let _ = ws.close(None).await;
     bridge.shutdown().await;
+}
+
+/// WLED giả: nhận mọi `POST /json/state` và đẩy thân JSON vào kênh trả về.
+async fn spawn_mock_wled() -> (
+    SocketAddr,
+    mpsc::Receiver<Value>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind(loopback_ephemeral())
+        .await
+        .expect("bind mock wled");
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel::<Value>(16);
+    let task = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut raw = Vec::new();
+            let mut tmp = [0u8; 2048];
+            let mut body_json: Option<Value> = None;
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..pos]);
+                    let cl = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= pos + 4 + cl {
+                        if let Ok(v) = serde_json::from_slice::<Value>(&raw[pos + 4..pos + 4 + cl])
+                        {
+                            body_json = Some(v);
+                        }
+                        break;
+                    }
+                }
+            }
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+            let _ = sock.write_all(resp.as_bytes()).await;
+            if let Some(v) = body_json {
+                let _ = tx.send(v).await;
+            }
+        }
+    });
+    (addr, rx, task)
+}
+
+async fn recv_wled(rx: &mut mpsc::Receiver<Value>, what: &str) -> Value {
+    timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("timeout chờ POST /json/state: {what}"))
+        .expect("kênh wled đóng")
+}
+
+async fn assert_no_wled(rx: &mut mpsc::Receiver<Value>, what: &str) {
+    if let Ok(Some(v)) = timeout(Duration::from_millis(500), rx.recv()).await {
+        panic!("không được có POST /json/state thừa ({what}): {v}");
+    }
+}
+
+/// LA18: bật lại mic phải đưa LED về đúng preset ứng với trạng thái não hiện tại
+/// (STATE nhận được trong lúc mute chỉ được ghi nhớ, không đẩy LED), không phải `idle` cứng.
+#[tokio::test]
+async fn unmute_restores_led_to_current_brain_state_not_hardcoded_idle() {
+    let (wled_addr, mut wled_rx, wled_task) = spawn_mock_wled().await;
+    let state_dir = tempfile::tempdir().expect("tempdir");
+    let spy = SpyUpstreamServer::start().await;
+    seed_paired_store(state_dir.path(), &spy);
+    let (reader, button) = MockMuteButtonHandle::channel();
+    let wled_cfg = WledConfig {
+        base_url: format!("http://127.0.0.1:{}", wled_addr.port()),
+        timeout: Duration::from_secs(2),
+        max_brightness: 128,
+        allow_loopback_for_test: true,
+    };
+    let bridge =
+        start_paired_bridge(state_dir.path(), Some(Box::new(reader)), Some(wled_cfg)).await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    recv_control_until(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Connected,
+                paired: true,
+                ..
+            }
+        )
+    })
+    .await;
+    let expect = |preset: &str| liva_cup_bridge::build_preset_wled_payload(preset, 128).unwrap();
+
+    // 1. Não đang `speaking` -> LED `speaking`.
+    spy.send_brain_state(BrainState::Speaking, 1).await;
+    assert_eq!(
+        recv_wled(&mut wled_rx, "speaking").await,
+        expect("speaking")
+    );
+
+    // 2. Tắt mic -> LED giữ màu mute.
+    let t0 = Instant::now();
+    button.press_at(t0);
+    let muted = recv_wled(&mut wled_rx, "tắt mic").await;
+    assert_eq!(muted["seg"][0]["col"], json!([[220, 20, 40]]));
+
+    // 3. Trong lúc mute, não chuyển `thinking`: LED KHÔNG được đổi.
+    spy.send_brain_state(BrainState::Thinking, 2).await;
+    assert_no_wled(&mut wled_rx, "STATE thinking khi đang mute").await;
+
+    // 4. Bật lại mic -> LED về `thinking` (não hiện tại), đúng một POST.
+    button.press_at(t0 + DEFAULT_MUTE_DEBOUNCE + Duration::from_millis(10));
+    assert_eq!(
+        recv_wled(&mut wled_rx, "bật lại mic").await,
+        expect("thinking")
+    );
+    assert_no_wled(&mut wled_rx, "sau khi bật lại mic").await;
+
+    // 5. Khung STATE lặp cùng preset không đẩy trùng; STATE mới vẫn đẩy bình thường.
+    spy.send_brain_state(BrainState::Thinking, 3).await;
+    assert_no_wled(&mut wled_rx, "STATE thinking lặp").await;
+    spy.send_brain_state(BrainState::Speaking, 4).await;
+    assert_eq!(
+        recv_wled(&mut wled_rx, "speaking sau unmute").await,
+        expect("speaking")
+    );
+
+    bridge.shutdown().await;
+    wled_task.abort();
 }
