@@ -529,15 +529,12 @@ async fn test_adversarial_m2_audit_ring_buffer_concurrent_readers_during_write_s
         let stop_r = Arc::clone(&stop_signal);
         reader_handles.push(tokio::spawn(async move {
             let mut reads_done = 0;
-            let mut max_read_latency_us = 0u128;
+            let mut read_latencies_us: Vec<u128> = Vec::new();
 
             while !stop_r.load(Ordering::Relaxed) {
                 let read_start = Instant::now();
                 let events = ring_r.read_recent(100);
-                let dur_us = read_start.elapsed().as_micros();
-                if dur_us > max_read_latency_us {
-                    max_read_latency_us = dur_us;
-                }
+                read_latencies_us.push(read_start.elapsed().as_micros());
 
                 // Verify every returned event is intact (no torn reads)
                 for ev in &events {
@@ -549,7 +546,7 @@ async fn test_adversarial_m2_audit_ring_buffer_concurrent_readers_during_write_s
                 tokio::task::yield_now().await;
             }
 
-            (reads_done, max_read_latency_us)
+            (reads_done, read_latencies_us)
         }));
     }
 
@@ -563,28 +560,41 @@ async fn test_adversarial_m2_audit_ring_buffer_concurrent_readers_during_write_s
     }
 
     let mut total_reads = 0;
-    let mut worst_read_latency_us = 0;
+    let mut all_latencies_us: Vec<u128> = Vec::new();
     for rh in reader_handles {
-        let (reads, max_us) = rh.await.unwrap();
+        let (reads, latencies) = rh.await.unwrap();
         total_reads += reads;
-        if max_us > worst_read_latency_us {
-            worst_read_latency_us = max_us;
-        }
+        all_latencies_us.extend(latencies);
     }
+    all_latencies_us.sort_unstable();
+    let worst_read_latency_us = all_latencies_us.last().copied().unwrap_or(0);
+    let p99_read_latency_us = all_latencies_us
+        .get(all_latencies_us.len().saturating_sub(1) * 99 / 100)
+        .copied()
+        .unwrap_or(0);
 
     println!(
-        "Storm completed: {} writes, {} reads, worst read latency: {} us",
-        total_writes, total_reads, worst_read_latency_us
+        "Storm completed: {} writes, {} reads, p99 read latency: {} us, worst: {} us",
+        total_writes, total_reads, p99_read_latency_us, worst_read_latency_us
     );
 
     assert!(total_writes > 0);
     assert!(total_reads > 0);
     assert_eq!(ring.len(), 256);
 
-    // Verify worst read latency is well below 10 milliseconds (10,000 us) even under storm
+    // Reader không bị writer chặn: 99% lượt đọc dưới 10 ms ngay giữa cơn bão ghi. Không đo bằng
+    // một mẫu chậm nhất duy nhất: trên runner CI dùng chung, một lần hệ điều hành chen ngang luồng
+    // giữa `read_recent` đã đủ vượt 10 ms (đo được 10 156 µs trên Windows) dù khoá không hề tranh chấp.
+    // Writer giữ khoá làm đói reader thì phần lớn lượt đọc đều chậm, nên p99 vẫn bắt được.
     assert!(
-        worst_read_latency_us < 10_000,
-        "Worst read latency under write storm took {}us, expected < 10000us",
+        p99_read_latency_us < 10_000,
+        "p99 read latency under write storm took {}us, expected < 10000us",
+        p99_read_latency_us
+    );
+    // Trần rộng cho mẫu chậm nhất: vẫn bắt khoá kẹt hay đọc bị chặn suốt cơn bão (80 ms).
+    assert!(
+        worst_read_latency_us < 50_000,
+        "Worst read latency under write storm took {}us, expected < 50000us",
         worst_read_latency_us
     );
 }
