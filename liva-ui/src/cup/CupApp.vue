@@ -37,6 +37,7 @@ import {
   setVisemeClock,
   setVisemeTimeline,
 } from '../utils/phonemeLipSync';
+import { BELLATRIX_VRM_RELATIVE_PATH } from '../utils/avatarDefaultModel';
 import { logger } from '../utils/logger';
 import type { BodyLinkEnvelope, BrainState, PresenceData, PresenceState } from './bodyLinkCodec';
 import {
@@ -400,8 +401,8 @@ const fpsWindowSummaryLines = computed(() =>
     : [],
 );
 const modelConfig = ref({
-  filename: 'models/vrm/bellatrix-0.2.3-mieng-to15.vrm',
-  path: 'models/vrm/bellatrix-0.2.3-mieng-to15.vrm',
+  filename: BELLATRIX_VRM_RELATIVE_PATH,
+  path: BELLATRIX_VRM_RELATIVE_PATH,
   format: 'vrm',
 });
 const bridgeStatus = ref<CupControlStatusInbound | null>(null);
