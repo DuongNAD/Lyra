@@ -112,6 +112,11 @@ import {
   type CupFpsSnapshot,
 } from './cupFpsMonitor';
 import {
+  evaluateCupModelDiagnostics,
+  getCupModelDiagnosticsMonitor,
+  type CupModelDiagnosticsRaw,
+} from './cupModelDiagnostics';
+import {
   formatCupFpsWindowProgressLine,
   formatCupFpsWindowSummaryLines,
   parseCupFpsWindowSeconds,
@@ -414,6 +419,17 @@ const fpsWindowSummaryLines = computed(() =>
   fpsWindowSnapshot.value?.status === 'completed'
     ? formatCupFpsWindowSummaryLines(fpsWindowSnapshot.value)
     : [],
+);
+const modelDiagRaw = ref<CupModelDiagnosticsRaw>(
+  fpsHudEnabled
+    ? getCupModelDiagnosticsMonitor().getRawSnapshot()
+    : { modelPath: null, lightRig: null, materialCounts: null },
+);
+const modelDiag = computed(() =>
+  evaluateCupModelDiagnostics({
+    ...modelDiagRaw.value,
+    coolRimRequested: cupCoolRimEnabled.value,
+  }),
 );
 const modelConfig = ref({
   filename: BELLATRIX_VRM_RELATIVE_PATH,
@@ -1625,6 +1641,9 @@ onMounted(() => {
       getCupFpsMonitor().subscribeWindow((winSnap) => {
         fpsWindowSnapshot.value = winSnap;
       }),
+      getCupModelDiagnosticsMonitor().subscribe((diagSnap) => {
+        modelDiagRaw.value = diagSnap;
+      }),
     );
   }
   reconnectController = createCupBridgeReconnectController({
@@ -1834,6 +1853,7 @@ onUnmounted(() => {
     unsub?.();
   }
   micCapture.stop();
+  micCapture.dispose?.();
   offlineCommandResultController.dispose();
   pendingSpeakerAcks.length = 0;
   talkController.dispose();
@@ -1916,6 +1936,7 @@ defineExpose({
   fpsHudEnabled,
   fpsSnapshot,
   fpsWindowSnapshot,
+  modelDiag,
   pairingArmActive,
   pairingCameraState,
   pairingBannerMessage,
@@ -2032,35 +2053,61 @@ defineExpose({
         </span>
       </header>
 
-      <!-- Dòng số liệu FPS góc màn hình (chỉ hiện khi bật ?fps=1; kèm ?fpswin=600 hiện bảng tổng kết K74) -->
-      <div
-        v-if="fpsHudEnabled"
-        class="cup-fps-hud"
-        :class="{ 'cup-fps-hud--summary': fpsWindowSnapshot?.status === 'completed' }"
-        data-testid="cup-fps-hud"
-        role="status"
-        aria-live="off"
-      >
-        <template v-if="fpsWindowSnapshot?.status === 'completed'">
-          <div class="cup-fps-summary" data-testid="cup-fps-window-summary">
-            <div
-              v-for="(line, idx) in fpsWindowSummaryLines"
-              :key="idx"
-              :class="idx === 0 ? 'cup-fps-summary-title' : 'cup-fps-summary-row'"
-            >
-              {{ line }}
+      <!-- Dòng số liệu FPS & chẩn đoán model góc màn hình (chỉ hiện khi bật ?fps=1; KA74 / KA91) -->
+      <div v-if="fpsHudEnabled" class="cup-diag-stack" data-testid="cup-diag-stack">
+        <div
+          class="cup-fps-hud"
+          :class="{ 'cup-fps-hud--summary': fpsWindowSnapshot?.status === 'completed' }"
+          data-testid="cup-fps-hud"
+          role="status"
+          aria-live="off"
+        >
+          <template v-if="fpsWindowSnapshot?.status === 'completed'">
+            <div class="cup-fps-summary" data-testid="cup-fps-window-summary">
+              <div
+                v-for="(line, idx) in fpsWindowSummaryLines"
+                :key="idx"
+                :class="idx === 0 ? 'cup-fps-summary-title' : 'cup-fps-summary-row'"
+              >
+                {{ line }}
+              </div>
             </div>
+          </template>
+          <template v-else-if="fpsWindowSnapshot">
+            <div>{{ fpsHudText }}</div>
+            <div class="cup-fps-window-progress" data-testid="cup-fps-window-progress">
+              {{ fpsWindowProgressText }}
+            </div>
+          </template>
+          <template v-else>
+            {{ fpsHudText }}
+          </template>
+        </div>
+
+        <div
+          class="cup-model-diag-hud"
+          :class="{
+            'cup-model-diag-hud--fallback': modelDiag.isFallback,
+            'cup-model-diag-hud--unknown': modelDiag.status === 'unknown',
+          }"
+          data-testid="cup-model-diag-hud"
+          :data-model-status="modelDiag.status"
+          role="status"
+          aria-live="polite"
+        >
+          <div data-testid="cup-model-diag-path">{{ modelDiag.modelLine }}</div>
+          <div
+            v-if="modelDiag.warningLine"
+            class="cup-model-diag-warning"
+            data-testid="cup-model-diag-warning"
+            role="alert"
+          >
+            {{ modelDiag.warningLine }}
           </div>
-        </template>
-        <template v-else-if="fpsWindowSnapshot">
-          <div>{{ fpsHudText }}</div>
-          <div class="cup-fps-window-progress" data-testid="cup-fps-window-progress">
-            {{ fpsWindowProgressText }}
+          <div class="cup-model-diag-lighting" data-testid="cup-model-diag-lighting">
+            {{ modelDiag.lightingLine }}
           </div>
-        </template>
-        <template v-else>
-          {{ fpsHudText }}
-        </template>
+        </div>
       </div>
 
       <!-- Lớp chữ trạng thái, cảnh báo tắt mic tức thì và phụ đề tuỳ chọn (K236, đồng tông K223) -->
@@ -2356,10 +2403,20 @@ defineExpose({
   user-select: none;
 }
 
-.cup-fps-hud {
+.cup-diag-stack {
   position: absolute;
   top: 62px;
   right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  z-index: 12;
+  pointer-events: none;
+  user-select: none;
+}
+
+.cup-fps-hud {
   padding: 4px 10px;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.78);
@@ -2369,10 +2426,43 @@ defineExpose({
   font-size: 11px;
   line-height: 1.3;
   letter-spacing: 0.01em;
-  z-index: 12;
   pointer-events: none;
   user-select: none;
   white-space: nowrap;
+}
+
+.cup-model-diag-hud {
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  text-align: right;
+  max-width: min(92vw, 520px);
+  word-break: break-word;
+}
+
+.cup-model-diag-hud--unknown {
+  color: #94a3b8;
+}
+
+.cup-model-diag-hud--fallback {
+  background: rgba(69, 26, 3, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.92);
+  color: #fef3c7;
+}
+
+.cup-model-diag-warning {
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.cup-model-diag-lighting {
+  color: #94a3b8;
 }
 
 .cup-fps-hud--summary {

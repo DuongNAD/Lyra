@@ -77,7 +77,12 @@ function installMockAudioPipeline() {
   const processors: MockProcessorNode[] = [];
 
   vi.stubGlobal('navigator', {
-    mediaDevices: { getUserMedia },
+    mediaDevices: {
+      enumerateDevices: vi.fn().mockResolvedValue([
+        { kind: 'audioinput', deviceId: 'xvf3800-id', label: 'reSpeaker XVF3800 4-Mic Array' },
+      ]),
+      getUserMedia,
+    },
   });
 
   vi.stubGlobal(
