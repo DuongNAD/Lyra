@@ -248,6 +248,46 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     expect(isSafeSameOriginWorkletUrl('https://evil.example/worklet.js')).toBe(false);
   });
 
+  it('LA13: isSafeSameOriginWorkletUrl từ chối `/\\host`, `/<tab>/host` và mọi dạng phân giải sang origin khác, vẫn nhận URL hợp lệ', () => {
+    const origin = globalThis.location.origin;
+    // Đối chứng: các dạng này thực sự trỏ sang origin khác theo trình phân giải URL.
+    const evilOrigin = `${new URL(origin).protocol}//evil.com`;
+    expect(new URL('/\\evil.com/x.js', origin).origin).toBe(evilOrigin);
+    expect(new URL('/\t/evil.com/x.js', origin).origin).toBe(evilOrigin);
+
+    const rejected = [
+      '/\\evil.com/x.js',
+      '\\\\evil.com\\x.js',
+      '/\t/evil.com/x.js',
+      '/\n/evil.com/x.js',
+      '\t//evil.com/x.js',
+      '//evil.com/x.js',
+      './\\evil.com/x.js',
+      '/assets/a\u0000.js',
+      '/assets/a\u007f.js',
+      `${origin}/\\evil.com/x.js`,
+      'https://user:pw@evil.com/x.js',
+      'https://evil.example/worklet.js',
+      'http://localhost.evil.example/x.js',
+    ];
+    for (const u of rejected) {
+      expect(isSafeSameOriginWorkletUrl(u), JSON.stringify(u)).toBe(false);
+    }
+
+    const accepted = [
+      './a.js',
+      '/assets/a.js',
+      'assets/a.js',
+      '  /assets/a.js  ',
+      '../assets/a.js',
+      '/assets/a.js?v=1',
+      `${origin}/assets/a.js`,
+    ];
+    for (const u of accepted) {
+      expect(isSafeSameOriginWorkletUrl(u), JSON.stringify(u)).toBe(true);
+    }
+  });
+
   it('createCupMicCapture ưu tiên AudioWorkletNode (0 lần gọi createScriptProcessor), nhận PCM 320 mẫu và dọn sạch khi stop() (K156)', async () => {
     const stopTrack = vi.fn();
     const closeCtx = vi.fn().mockResolvedValue(undefined);

@@ -136,12 +136,18 @@ export function describeXvf3800MicSelectionError(selection: Exclude<Xvf3800MicSe
 
 /**
  * Kiểm tra URL nạp `audioWorklet.addModule(...)` tuân thủ CSP `script-src 'self'`:
- * - Khác rỗng và không chứa khoảng trắng đầu/cuối ẩn.
- * - Tuyệt đối cấm `data:`, `blob:`, `javascript:`, `http://`, `https://` ngoài cùng nguồn
- *   khi chưa có kiểm tra (chỉ chấp nhận đường dẫn tương đối `./...`, `/...` hoặc cùng origin
- *   khi đang chạy trong trình duyệt).
+ * - Khác rỗng; từ chối mọi ký tự điều khiển (kể cả tab/xuống dòng ở đầu/cuối hay giữa chuỗi) và dấu `\`,
+ *   vì trình phân giải URL của trình duyệt bỏ tab/xuống dòng và coi `\` như `/` (ví dụ `/\evil.com/x.js`
+ *   hay `/<tab>/evil.com/x.js` thực chất là `//evil.com/...`, tức origin khác).
+ * - Tuyệt đối cấm `data:`, `blob:`, `javascript:` và URL bắt đầu bằng `//`.
+ * - Phần còn lại không tự đoán bằng tiền tố chuỗi mà PHÂN GIẢI bằng `new URL(url, origin trang)` và chỉ nhận khi
+ *   kết quả vẫn cùng giao thức + host với trang. Ngoài trình duyệt (không có `location.origin` dùng được) chỉ nhận
+ *   đường dẫn tương đối, phân giải trên một origin giả; URL tuyệt đối khi đó bị từ chối.
  */
 export function isSafeSameOriginWorkletUrl(url: string): boolean {
+  // Kiểm trên chuỗi gốc (chưa trim): tab/xuống dòng ở hai đầu cũng bị bỏ qua khi phân giải nên phải chặn sớm.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\\]/.test(url)) return false;
   const trimmed = url.trim();
   if (trimmed.length === 0) return false;
   const lower = trimmed.toLowerCase();
@@ -153,17 +159,21 @@ export function isSafeSameOriginWorkletUrl(url: string): boolean {
   ) {
     return false;
   }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
-    if (typeof globalThis.location?.origin === 'string' && globalThis.location.origin !== 'null') {
-      try {
-        return new URL(trimmed).origin === globalThis.location.origin;
-      } catch {
-        return false;
-      }
-    }
+
+  const pageOrigin = globalThis.location?.origin;
+  const hasPageOrigin = typeof pageOrigin === 'string' && pageOrigin !== 'null' && pageOrigin !== '';
+  const isAbsolute = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+  if (isAbsolute && !hasPageOrigin) return false;
+
+  try {
+    const base = new URL(hasPageOrigin ? pageOrigin : 'https://liva-same-origin.invalid');
+    const resolved = new URL(trimmed, base);
+    if (resolved.protocol !== base.protocol || resolved.host !== base.host) return false;
+    if (resolved.username !== '' || resolved.password !== '') return false;
+    return resolved.pathname.startsWith('/');
+  } catch {
     return false;
   }
-  return true;
 }
 
 /** Trả về URL bundle tĩnh cùng nguồn mặc định cho `cupMicWorklet.ts`. */
