@@ -3,31 +3,182 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
+  APP_DEFAULT_MODEL_SOURCE,
   DEFAULT_THERMAL_PASS_C,
   DEFAULT_THERMAL_STOP_C,
   KA20_SCHEMA_VERSION,
+  MODEL_MISMATCH_LABEL,
+  MODEL_MISMATCH_STATUS,
   buildCupQueryString,
   buildMatrixCells,
+  buildPiModelSwapCommand,
   checkThermalSafety,
   computeRunConfigHash,
   evaluateGate1,
   evaluateGate2,
   evaluateGate3Soak,
+  evaluateModelIdentity,
   evaluateReloadLeak,
+  extractLoadedModelPath,
   loadResumeState,
+  parseAppDefaultModelFilename,
   parseCliArgs,
+  parseSha256SumOutput,
   parseSoakSummary,
   parseVcGenCmdStats,
   recommendWinner,
   renderMarkdownReport,
+  resolveAppDefaultModelFilename,
   saveResumeStateAtomic,
   summarizeKa22Report,
   validateLoopbackUrl,
   validateModelFilename,
   validateSshTarget,
 } from './lib/pi-bench-matrix-core.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function makeTempRepoWithAppSource(sourceText) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ka75-app-'));
+  const target = path.join(root, APP_DEFAULT_MODEL_SOURCE);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, sourceText, 'utf8');
+  return root;
+}
+
+test('KA75: tên đích đi theo hằng BELLATRIX_VRM_FILENAME của app (kể cả khi đổi hằng trong bản sao tạm)', () => {
+  const realSource = fs.readFileSync(path.join(REPO_ROOT, APP_DEFAULT_MODEL_SOURCE), 'utf8');
+  const realName = resolveAppDefaultModelFilename(REPO_ROOT);
+  // Khớp với BELLATRIX_VRM_PATH của chính tệp đó (cùng một nguồn, không chép tên cứng vào test).
+  const pathMatch = /export const BELLATRIX_VRM_PATH = '([^']+)'/.exec(realSource);
+  assert.ok(pathMatch, 'avatarDefaultModel.ts phải có BELLATRIX_VRM_PATH');
+  assert.equal(`/models/vrm/${realName}`, pathMatch[1]);
+
+  const changedName = 'bellatrix-9.9.9-ka75-thu.vrm';
+  const changedSource = realSource.replace(
+    /export const BELLATRIX_VRM_FILENAME = '[^']+'/,
+    `export const BELLATRIX_VRM_FILENAME = '${changedName}'`,
+  );
+  assert.notEqual(changedSource, realSource);
+  const tmpRoot = makeTempRepoWithAppSource(changedSource);
+  const resolved = resolveAppDefaultModelFilename(tmpRoot);
+  assert.equal(resolved, changedName);
+
+  const swap = buildPiModelSwapCommand({
+    piBenchDir: '/tmp/td11-bench',
+    modelFile: 'lyra-thay-do-ka10-1k-pi.vrm',
+    targetFilename: resolved,
+  });
+  assert.equal(swap.src, '/tmp/td11-bench/models/lyra-thay-do-ka10-1k-pi.vrm');
+  assert.equal(swap.dst, `/tmp/td11-bench/web/models/vrm/${changedName}`);
+  assert.match(swap.command, new RegExp(`sha256sum -- "${swap.src}" "${swap.dst}"`));
+  assert.ok(!swap.command.includes(realName), 'lệnh chép không được giữ tên cũ khi hằng đổi');
+});
+
+test('KA75: thiếu hằng hoặc thiếu tệp nguồn thì báo lỗi rõ, không lùi về tên cứng', () => {
+  const noConst = makeTempRepoWithAppSource("export const BELLATRIX_VRM_PATH = '/models/vrm/x.vrm';\n");
+  assert.throws(() => resolveAppDefaultModelFilename(noConst), /Không tìm thấy hằng BELLATRIX_VRM_FILENAME/);
+  assert.throws(() => parseAppDefaultModelFilename(''), /BELLATRIX_VRM_FILENAME/);
+  assert.throws(
+    () => parseAppDefaultModelFilename("export const BELLATRIX_VRM_FILENAME = '../evil.vrm';"),
+    /không hợp lệ/,
+  );
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'ka75-empty-'));
+  assert.throws(() => resolveAppDefaultModelFilename(empty), /Không đọc được/);
+});
+
+test('KA75: đọc modelPath từ log VRMEngine và SHA-256 từ sha256sum', () => {
+  assert.equal(
+    extractLoadedModelPath([
+      '[LIVA][INFO][[VRMEngine]]',
+      'Model loaded successfully',
+      { modelPath: '/models/vrm/Liva.vrm', currentModelFormat: 'vrm' },
+    ]),
+    '/models/vrm/Liva.vrm',
+  );
+  assert.equal(extractLoadedModelPath(['[LIVA][INFO][[VRMEngine]]', 'Loading model', { modelPath: '/a.vrm' }]), null);
+  assert.equal(extractLoadedModelPath(null), null);
+
+  const a = 'a'.repeat(64);
+  const b = 'B'.repeat(64);
+  const sums = parseSha256SumOutput(`${a}  /tmp/td11-bench/models/m.vrm\n${b}  /tmp/td11-bench/web/models/vrm/t.vrm\n`);
+  assert.equal(sums.get('/tmp/td11-bench/models/m.vrm'), a);
+  assert.equal(sums.get('/tmp/td11-bench/web/models/vrm/t.vrm'), 'b'.repeat(64));
+});
+
+test('KA75: model trang nạp khác tệp đích thì ô là FAIL model-mismatch', () => {
+  const sha = 'c'.repeat(64);
+  const target = 'bellatrix-0.2.5-can-mat.vrm';
+  const ok = evaluateModelIdentity({
+    targetFilename: target,
+    sourceSha256: sha,
+    targetSha256: sha,
+    loadedModelPath: `/models/vrm/${target}`,
+  });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.reasons, []);
+
+  // Trang lùi về Liva.vrm (kịch bản tài liệu 22): phải FAIL dù tệp đích đã chép đúng.
+  const fallback = evaluateModelIdentity({
+    targetFilename: target,
+    sourceSha256: sha,
+    targetSha256: sha,
+    loadedModelPath: '/models/vrm/Liva.vrm',
+  });
+  assert.equal(fallback.ok, false);
+  assert.match(fallback.reasons.join('; '), /trang nạp \/models\/vrm\/Liva\.vrm/);
+
+  const noLog = evaluateModelIdentity({ targetFilename: target, sourceSha256: sha, targetSha256: sha });
+  assert.equal(noLog.ok, false);
+
+  const badCopy = evaluateModelIdentity({
+    targetFilename: target,
+    sourceSha256: sha,
+    targetSha256: 'd'.repeat(64),
+    loadedModelPath: `/models/vrm/${target}`,
+  });
+  assert.equal(badCopy.ok, false);
+  assert.match(badCopy.reasons.join('; '), /khác tệp nguồn/);
+
+  const noSha = evaluateModelIdentity({ targetFilename: target, loadedModelPath: `/models/vrm/${target}` });
+  assert.equal(noSha.ok, false);
+
+  const noSourceSha = evaluateModelIdentity({
+    targetFilename: target,
+    targetSha256: sha,
+    loadedModelPath: `/models/vrm/${target}`,
+  });
+  assert.equal(noSourceSha.ok, false);
+  assert.match(noSourceSha.reasons.join('; '), /tệp model nguồn/);
+
+  const md = renderMarkdownReport({
+    meta: { dryRun: true, preset: 'staged', targetModelFilename: target },
+    cells: [
+      {
+        id: 's1_aa_to15_off',
+        modelId: 'to15',
+        aa: 'off',
+        scale: 0.75,
+        frame: 'full',
+        lipsync: 'phoneme',
+        maxfps: 30,
+        status: MODEL_MISMATCH_STATUS,
+        verdict: MODEL_MISMATCH_LABEL,
+        modelCheck: fallback,
+      },
+    ],
+  });
+  assert.match(md, /FAIL model-mismatch/);
+  assert.match(md, /bellatrix-0\.2\.5-can-mat\.vrm/);
+  const row = md.split('\n').find((l) => l.startsWith('| `s1_aa_to15_off`'));
+  assert.ok(row, 'phải có dòng của ô lệch model');
+  // Cột FPS TB (cột thứ 8) để trống, không ghi số.
+  assert.equal(row.split('|')[8].trim(), '—');
+  assert.equal(recommendWinner([{ ...fallback, status: MODEL_MISMATCH_STATUS }]).winner, null);
+});
 
 test('validateLoopbackUrl chỉ cho phép loopback và chặn địa chỉ LAN/ngoài', () => {
   assert.equal(validateLoopbackUrl('http://127.0.0.1:9222', '--cdp'), 'http://127.0.0.1:9222');
