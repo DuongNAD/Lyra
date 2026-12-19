@@ -1,7 +1,7 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
-updated: 2026-12-14
-commit: a85000a3
+updated: 2026-12-19
+commit: d88ddbca
 status: living
 covers:
   - crates/liva-cup-bridge/Cargo.toml
@@ -80,7 +80,7 @@ covers:
 
 ## 4. Các cờ dòng lệnh (`main.rs`)
 
-Tất cả 25 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs#Cli`:
+Tất cả 26 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs#Cli`:
 
 | Cờ dòng lệnh | Mặc định | Ý nghĩa |
 |---|---|---|
@@ -108,6 +108,7 @@ Tất cả 25 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs#Cli`:
 | `--offline-cold-boot-grace-secs <S>` | `20` | Thời gian chờ khi khởi động lạnh mà PC đang tắt sẵn (K109 §4) |
 | `--offline-drain-timeout-ms <MS>` | `3000` (kẹp ≤ 3000) | Hạn tối đa cho lệnh ngoại tuyến đang chạy xong khi PC nối lại |
 | `--offline-tz-offset-minutes <MIN>` | `420` (UTC+7) | Độ lệch múi giờ địa phương dùng cho lệnh hỏi giờ ngoại tuyến |
+| `--print-offline-model-sha256 <THƯ_MỤC>` | *(tắt)* | In mã băm SHA-256 của thư mục model ngoại tuyến theo đúng thuật toán cầu nối (`compute_model_dir_sha256`) rồi thoát; `deploy/cup/install.sh --offline-asr` dùng giá trị này cho `--offline-asr-model-sha256` (KA71) |
 | `--allow-loopback-wled-for-test` *(ẩn, chỉ dev/test)* | `false` | Mở ngoại lệ loopback cho `--wled-url` khi test cục bộ (`SEC-CUP-01`; cấm dùng trên Pi production; `*.local` về loopback vẫn luôn bị chặn) |
 
 ## 5. File trạng thái và quyền truy cập (`store.rs`)
@@ -138,14 +139,14 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 
 - **Nút tắt mic vật lý (`crates/liva-cup-bridge/src/mute.rs`):** **[MỘT PHẦN]** (tắt mặc định khi không truyền `--mute-button-gpio`). Trên Linux dùng `gpiocdev 0.8` (`LinuxGpioButtonReader::open`, `open_platform_mute_button`), chống rung `DEFAULT_MUTE_DEBOUNCE_MS = 40 ms` (`MuteDebouncer`), lưu trạng thái vào `mic_mute_state.json`, cập nhật `MicMuteState` để chặn cứng mọi khung `MIC_IN` ở cầu nối, đẩy `BridgeControlEvent::Status { mic_muted }` ra `cup.html`, và đặt WLED sang preset đỏ tĩnh `muted`. Nền tảng ngoài Linux dùng `NoopPlatformButtonReader`.
 - **Chế độ kiểm tra sức khoẻ (`crates/liva-cup-bridge/src/health.rs`):** **[OK]** — chạy `liva-cup-bridge --health` (`run_health_check`, `format_health_report`) kiểm chỉ-đọc: trạng thái ghép đôi (`PairingHealth`, in đủ cả địa chỉ ghim `liva_pinned_endpoint` và địa chỉ đang dùng `liva_endpoint`), khả năng nối TCP tới LIVA (`LivaReachability`), WLED (`WledHealth`), trạng thái tắt mic (`MicMuteHealth`), thiết bị âm thanh hệ thống (`SystemAudioProbe`), và không bao giờ in bí mật hay token.
-- **Bộ phân tích & chế độ lệnh tiếng Việt ngoại tuyến (`crates/liva-cup-bridge/src/offline_command.rs`, `crates/liva-cup-bridge/src/offline_mode.rs`):** **[MỘT PHẦN — cầu nối đã nối hoàn chỉnh, chờ PR 2 cho model thật & trang cốc]** *(N44 / K89, K106, K109 Phương án A, K252)*:
+- **Bộ phân tích & chế độ lệnh tiếng Việt ngoại tuyến (`crates/liva-cup-bridge/src/offline_command.rs`, `crates/liva-cup-bridge/src/offline_mode.rs`):** **[MỘT PHẦN — cầu nối và sidecar `liva-cup-asr` đã nối, chờ nghiệm thu trên Pi 5]** *(N44 / K89, K106, K109 Phương án A, K252, KA71)*:
   - Bộ phân tích thuần Rust, tất định (`crates/liva-cup-bridge/src/offline_command.rs#parse_offline_command`, `crates/liva-cup-bridge/src/offline_command.rs#OfflineCommand`) chuẩn hoá chuỗi tiếng Việt (hoa/thường, có dấu/không dấu/NFD/lỗi dấu nhẹ, bỏ từ đệm lịch sự, đọc chữ số và số bằng chữ gồm `"mốt"`, `"tư"`, `"lăm"`, `"linh"`, `"lẻ"`, `"chục"`, `"hăm"`, `"rưỡi"`, `"nửa tiếng"`) và phân tích 3 nhóm lệnh: hỏi giờ (`GetTime`), chỉnh âm lượng loa (`VolumeCommand`, biên `0..=100`), hẹn giờ cục bộ (`TimerCommand`, biên `5 s..=24 h`), trả `None` với câu mơ hồ/ngoài phạm vi. Hai ngoại lệ còn dấu được giữ thành token riêng trước khi bỏ dấu (`crates/liva-cup-bridge/src/offline_command.rs#normalize_to_tokens`): `"sáu"` và `"mốt"`.
   - Cầu nối (`crates/liva-cup-bridge/src/offline_mode.rs#OfflineModeMachine::evaluate`, `crates/liva-cup-bridge/src/offline_mode.rs#handle_sidecar_transcript`, `crates/liva-cup-bridge/src/lib.rs#BridgeServer::start_with_offline_executors`, và cờ `--offline-asr-*` trong `main.rs`) **mặc định TẮT** (`OfflineAsrConfig::default().is_enabled() == false`): khi bật tường minh, máy trạng thái kích hoạt sau `≥ 30 s` mất nối (hoặc `≤ 20 s` khởi động lạnh), dừng hẳn khi `MicMuteState::Muted`, và xả lệnh đang giải mã tối đa `≤ 3 s` rồi thu hồi tiến trình thật khi `ConnectionState::Connected`. Trước khi `spawn` sidecar (stdin PCM16 16 kHz mono → stdout JSON `{ "text", "confidence", "decode_ms" }`, 0 cổng mạng, `env_clear()`, `kill_on_drop(true)`), cầu nối xác minh SHA-256 thư mục model theo hằng thời gian (`crates/liva-cup-bridge/src/offline_mode.rs#verify_model_dir_sha256`, từ chối fail-closed nếu thiếu/lệch hash hoặc có symlink thoát gốc). Ba lệnh nối trực tiếp vào đồng hồ hệ thống (`SystemOfflineClock`), `wpctl` trực tiếp không qua shell với biên kẹp `0..=100` (`crates/liva-cup-bridge/src/offline_mode.rs#build_wpctl_args`), và bộ hẹn giờ cục bộ (`LocalTimerState`) tiếp tục đếm và báo `ringing` qua `BridgeControlEvent::OfflineCommandResult` kể cả sau khi PC đã nối lại.
-  - **Lưu ý nguồn âm thanh cho PR 2:** `liva-ui/src/cup/CupApp.vue` hiện tắt `micCapture` khi `connectionState !== 'connected'`, nên trang cốc chưa phát khung `MIC_IN` lúc ngoại tuyến; việc mở thu `MIC_IN` khi cầu nối báo `OfflineModeStatus { active: true }`, đóng gói model thật (`vosk-model-small-vn-0.4` / `sherpa-onnx`) và unit systemd thuộc PR 2 sau khi đo thực địa trên Pi 5.
+  - **Sidecar thật (`crates/liva-cup-asr/`, `crates/liva-vosk-ffi/`):** KA71 đã bổ sung sidecar Vosk ngữ pháp (`liva-cup-asr`, `#![forbid(unsafe_code)]`, nạp động `libvosk` qua `liva-vosk-ffi`) cùng cờ `--print-offline-model-sha256` và tuỳ chọn `deploy/cup/install.sh --offline-asr` (mặc định tắt). Chưa đo thực địa trên Pi 5 với giọng thật ba miền.
 
 ## 8. Kiểm thử có sẵn
 
-`crates/liva-cup-bridge/tests/` gồm 13 bộ test tích hợp (cùng các unit test nội bộ trong từng module):
+`crates/liva-cup-bridge/tests/` gồm 14 bộ test tích hợp (cùng các unit test nội bộ trong từng module):
 
 - `e2e_bridge.rs`: luồng đầy đủ `cup.html` (WS giả lập) ↔ `liva-cup-bridge` ↔ `SimServer` (TLS 1.3 + SPAKE2 + âm thanh/viseme/flush/unpair). **[OK]**
 - `e2e_reconnect.rs`: ngắt/nối lại backoff khi máy chủ LIVA tắt mở giữa chừng. **[OK]**
@@ -157,6 +158,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 - `mute_button.rs`: chống rung `MuteDebouncer`, chặn khung `MIC_IN`, lưu/đọc `mic_mute_state.json`, WLED đỏ tĩnh. **[OK]**
 - `offline_command_grammar.rs`: bộ dữ liệu 1511 câu ngữ pháp Vosk K105/K106 (`tests/data/vosk_ngu_phap_mong_doi.jsonl`), 12 câu bẫy K105, 24 chốt chặn mơ hồ K106 và 60 câu ngoài miền. **[OK]**
 - `offline_mode_sidecar.rs`: sidecar ASR giả qua stdin/stdout kiểm mặc định TẮT, đủ 3 nhóm lệnh (`GetTime`, `Volume` kẹp `0..=100`, `Timer`), câu ngoài miền không làm gì, từ chối fail-closed khi sai SHA-256 thư mục model, dừng & thu hồi PID thật khi `MicMuteState::Muted` hoặc PC nối lại (`Connected`, có drain lệnh đang chạy ≤ 3 s), và hẹn giờ cục bộ tiếp tục kêu sau khi PC nối lại (K252). **[OK]**
+- `offline_model_sha_cli.rs`: kiểm cờ `--print-offline-model-sha256` trả đúng SHA-256 theo thuật toán cầu nối và từ chối đường dẫn lỗi (KA71). **[OK]**
 - `pairing_camera_gate.rs`: đo định lượng TPR/FPR bộ phát hiện vỗ tay 2 lần 16 kHz (`36/36` tổ hợp TPR `100%`, `0%` FPR ngoài cửa sổ wake, `0/100` FPR trong cửa sổ wake trước giọng nói/gõ phím/đóng cửa/vỗ đơn/ho) và kiểm thử bảo mật WebSocket loopback đầu-cuối cho `PairingCameraArm`/`Open`/`Close`, `mic_muted`, `paired`, `wrist_button`, `Cancelled`, `cooldown`, `Unarmed`/`Timeout` (`K251`). **[OK]**
 - `status_colors_parity.rs`: đối chiếu từng preset giữa nguồn duy nhất `packages/liva-common/status-colors.json` và `wled.rs` (RGB, hiệu ứng, độ sáng khi màn hình bật `10..=30 / 255`, ánh xạ trạng thái não sang WLED). **[OK]**
 - `trace_redaction.rs`: xác minh `SafeBridgeFilter` không rò `liva-token.*` kể cả khi `RUST_LOG=trace`. **[OK]**
