@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Kiểm thử KA87 (N89 phần 3): `WpctlVolumeExecutor` chỉ chỉnh âm lượng khi
 //! sink mặc định là ReSpeaker XVF3800 (dùng chung `health::is_xvf3800_sink` và
 //! `health::parse_wpctl_inspect_value`). Chạy `wpctl` giả qua `PATH` trong tiến
