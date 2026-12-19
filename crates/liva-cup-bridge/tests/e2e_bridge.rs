@@ -860,6 +860,7 @@ async fn e2e_revoked_token_before_hello_ack_unpairs_cleanly() {
 
     // Ghi trước hồ sơ đã ghép nhưng server chưa/không còn chấp nhận token -> HELLO bị ErrUnauthorized
     let store = liva_cup_bridge::BridgeStore::new(state_dir.path().to_path_buf());
+    let _ = store.load_or_generate_identity("cup-revoked").unwrap();
     store
         .save_paired_server(&liva_cup_bridge::PairedServerRecord {
             host: "127.0.0.1".to_string(),

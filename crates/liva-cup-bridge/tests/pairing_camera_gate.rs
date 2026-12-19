@@ -850,6 +850,7 @@ async fn k251_e2e_ws_zero_opens_when_already_paired() {
     let store = BridgeStore::new(state_dir.clone());
     let fake_server =
         SelfSignedIdentity::generate("liva-paired-test", IdentityRole::Server).unwrap();
+    let _ = store.load_or_generate_identity("cup-paired-test").unwrap();
     store
         .save_paired_server(&PairedServerRecord {
             host: "127.0.0.1".to_string(),
