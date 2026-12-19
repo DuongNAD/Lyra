@@ -152,10 +152,10 @@ const aiModel = computed<string>(() => String((gateway.systemStatus.value as Sys
 // - `force_gc` — Rust không có GC để ép chạy.
 // - `trigger_gitnexus_index` — công cụ của người phát triển, chạy bằng npm.
 // - `reload_skills` — "skills" là một danh sách tĩnh; không có gì để nạp lại.
-// - `reset_memory` — xoá không hoàn tác được, trải trên 17 bảng, phải thiết kế
-//   sao lưu trước. Lối vào của nó vẫn ở SettingsView (nơi đã có sẵn đường xử lý
-//   `{success, error}`), và lõi nay trả LỖI RÕ RÀNG thay vì im lặng hết giờ.
-//   Xoá từng ký ức thì đã dùng được: Dashboard → Memory.
+// - `reset_memory` — thao tác xóa không hoàn tác được trên 28 bảng ký ức
+//   (đã cài đặt trong K225 kèm sao lưu SQLite có SHA-256 trước khi xóa và
+//   xác nhận hai pha). Lối vào duy nhất đặt tại SettingsView (Vùng nguy hiểm)
+//   và chỉ mở cho Dashboard cục bộ; xóa từng ký ức ở Dashboard → Memory.
 
 // Polling
 let timer: ReturnType<typeof setInterval> | null = null;

@@ -522,6 +522,13 @@ const mapTauriResponse = (
         }
       }
       emitMemoryResetResult(res);
+      if (
+        event === 'reset_memory' &&
+        (res as { success?: boolean; dryRun?: boolean })?.success &&
+        (res as { dryRun?: boolean })?.dryRun === false
+      ) {
+        emitMemoryUpdated();
+      }
       break;
     }
     case 'memory_updated':
