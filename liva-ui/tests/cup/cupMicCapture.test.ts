@@ -542,6 +542,67 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     expect(contexts[1].close).toHaveBeenCalledTimes(1);
   });
 
+  it('LA12: start() cũ bị bỏ gặp lỗi muộn (resume() reject) thì trả false, không báo onError và không dọn tài nguyên của start() mới', async () => {
+    type FakeCtx = {
+      close: ReturnType<typeof vi.fn>;
+      resolveResume: () => void;
+      rejectResume: (err: Error) => void;
+    };
+    const contexts: FakeCtx[] = [];
+    const trackStops: Array<ReturnType<typeof vi.fn>> = [];
+    const getUserMedia = vi.fn(async () => {
+      const stop = vi.fn();
+      trackStops.push(stop);
+      return { getTracks: () => [{ stop }] };
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices: mockEnumerateXvf() } });
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        let resolveResume!: () => void;
+        let rejectResume!: (err: Error) => void;
+        const resumed = new Promise<void>((resolve, reject) => {
+          resolveResume = resolve;
+          rejectResume = reject;
+        });
+        const close = vi.fn().mockResolvedValue(undefined);
+        contexts.push({ close, resolveResume, rejectResume });
+        return {
+          sampleRate: 48_000,
+          state: 'suspended',
+          resume: vi.fn(() => resumed),
+          close,
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createScriptProcessor: vi.fn(() => ({ onaudioprocess: null, connect: vi.fn(), disconnect: vi.fn() })),
+          createGain: vi.fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() })),
+        };
+      }),
+    );
+
+    const onError = vi.fn();
+    const cap = createCupMicCapture({ onSamples: vi.fn(), onError });
+    const start1 = cap.start();
+    await vi.waitFor(() => expect(contexts).toHaveLength(1));
+
+    cap.stop();
+    const start2 = cap.start();
+    await vi.waitFor(() => expect(contexts).toHaveLength(2));
+
+    // start() #1 thức dậy bằng lỗi khi start() #2 vẫn đang chờ resume(): đi vào nhánh catch đã bị thay thế.
+    contexts[0].rejectResume(new Error('resume hỏng muộn'));
+    expect(await start1).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    expect(contexts[1].close).not.toHaveBeenCalled();
+    expect(trackStops[1]).not.toHaveBeenCalled();
+
+    contexts[1].resolveResume();
+    expect(await start2).toBe(true);
+    expect(cap.isCapturing()).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+    cap.stop();
+  });
+
   it('createCupMicCapture từ chối fail-closed URL blob:/data: thay vì lén chạy addModule hay lùi về ScriptProcessorNode (K156)', async () => {
     const stopTrack = vi.fn();
     const addModule = vi.fn();

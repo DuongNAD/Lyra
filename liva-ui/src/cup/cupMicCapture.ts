@@ -166,7 +166,7 @@ export function isSafeSameOriginWorkletUrl(url: string): boolean {
   if (isAbsolute && !hasPageOrigin) return false;
 
   try {
-    const base = new URL(hasPageOrigin ? pageOrigin : 'https://liva-same-origin.invalid');
+    const base = new URL(hasPageOrigin ? pageOrigin : 'file:///');
     const resolved = new URL(trimmed, base);
     if (resolved.protocol !== base.protocol || resolved.host !== base.host) return false;
     if (resolved.username !== '' || resolved.password !== '') return false;
@@ -434,30 +434,10 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
       const myGen = ++startGeneration;
       active = true;
 
-      // Tài nguyên của RIÊNG lần start() này. Khi lần start() bị bỏ (stop() rồi start() lại) thức dậy,
-      // `stream`/`audioCtx` dùng chung có thể đã thuộc về lần start() mới, nên chỉ dọn khi biến chung
-      // vẫn trỏ đúng tài nguyên của mình (stop() đã dọn rồi thì biến chung là null hoặc của lần mới: không đụng).
-      let ownStream: MediaStream | null = null;
-      let ownCtx: AudioContext | null = null;
-      const releaseOwnResources = (): void => {
-        if (ownStream && stream === ownStream) {
-          for (const track of ownStream.getTracks()) {
-            try {
-              track.stop();
-            } catch {
-              // Bỏ qua
-            }
-          }
-          stream = null;
-        }
-        if (ownCtx && audioCtx === ownCtx) {
-          const ctxToClose = ownCtx;
-          audioCtx = null;
-          if (typeof ctxToClose.close === 'function') {
-            void ctxToClose.close().catch(() => {});
-          }
-        }
-      };
+      // Bất biến (LA12): mọi chỗ tăng `startGeneration` (stop(), dispose(), handleDeviceChange) đều gọi
+      // cleanupResources() NGAY lúc đó, nên tài nguyên lần start() này đã gán vào biến chung đã được dọn.
+      // Vì vậy khi lần start() bị bỏ thức dậy muộn thì chỉ được `return false`, TUYỆT ĐỐI không gọi
+      // cleanupResources(): lúc này `stream`/`audioCtx` có thể đã thuộc về lần start() mới.
 
       try {
         let devices = await navigator.mediaDevices.enumerateDevices();
@@ -524,7 +504,6 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
           return false;
         }
         stream = mediaStream;
-        ownStream = mediaStream;
 
         const AudioContextCls =
           globalThis.AudioContext ||
@@ -535,12 +514,10 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
 
         const ctx = new AudioContextCls();
         audioCtx = ctx;
-        ownCtx = ctx;
         if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
           await ctx.resume();
         }
         if (!active || myGen !== startGeneration) {
-          releaseOwnResources();
           return false;
         }
 
@@ -563,7 +540,6 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
 
           // Chống race khi stop() được gọi trong lúc đang chờ addModule(...)
           if (!active || myGen !== startGeneration) {
-            releaseOwnResources();
             return false;
           }
 
@@ -631,8 +607,7 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
         return true;
       } catch (err) {
         if (myGen !== startGeneration) {
-          // Lần start() đã bị thay thế: chỉ dọn phần của mình, không đụng trạng thái của lần mới.
-          releaseOwnResources();
+          // Lần start() đã bị thay thế: phần của nó đã được dọn lúc tăng thế hệ; không đụng trạng thái của lần mới.
           return false;
         }
         active = false;
