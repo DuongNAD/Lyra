@@ -72,9 +72,14 @@ impl FromStr for HardwareAecMode {
     }
 }
 
+/// Kiểm tra `node.name` sink mặc định có thuộc bo ReSpeaker XVF3800 hay không (dùng chung cho `--health`, `hardware_aec` và lệnh âm lượng ngoại tuyến KA87).
+pub fn is_xvf3800_sink(sink_node: Option<&str>) -> bool {
+    sink_node.is_some_and(|n| n.starts_with(XVF3800_SINK_NODE_PREFIX))
+}
+
 /// Kiểm tra cặp `node.name` sink và source mặc định có cùng thuộc bo ReSpeaker XVF3800 hay không.
 pub fn is_xvf3800_pair(sink_node: Option<&str>, source_node: Option<&str>) -> bool {
-    let sink_ok = sink_node.is_some_and(|n| n.starts_with(XVF3800_SINK_NODE_PREFIX));
+    let sink_ok = is_xvf3800_sink(sink_node);
     let source_ok = source_node.is_some_and(|n| n.starts_with(XVF3800_SOURCE_NODE_PREFIX));
     sink_ok && source_ok
 }
@@ -350,7 +355,7 @@ fn sanitize_single_line(input: &str, max_chars: usize) -> String {
         .to_string()
 }
 
-fn parse_wpctl_inspect_value(stdout: &str, key: &str) -> Option<String> {
+pub(crate) fn parse_wpctl_inspect_value(stdout: &str, key: &str) -> Option<String> {
     for line in stdout.lines() {
         let trimmed = line.trim().trim_start_matches('*').trim();
         if let Some(rest) = trimmed.strip_prefix(key)
