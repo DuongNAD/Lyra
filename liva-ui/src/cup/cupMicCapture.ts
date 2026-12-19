@@ -94,16 +94,19 @@ export function matchesXvf3800MicLabel(label: string): boolean {
 export function selectXvf3800MicDevice(
   devices: readonly Pick<MediaDeviceInfo, 'kind' | 'deviceId' | 'label'>[],
 ): Xvf3800MicSelection {
-  const concreteInputs = devices.filter((d) => {
-    if (d.kind !== 'audioinput') return false;
+  const allAudioInputs = devices.filter((d) => d.kind === 'audioinput');
+  if (allAudioInputs.length === 0) {
+    return { ok: false, reason: 'not_found', count: 0 };
+  }
+  if (allAudioInputs.every((d) => d.label.trim().length === 0)) {
+    return { ok: false, reason: 'no_labels', count: 0 };
+  }
+  const concreteInputs = allAudioInputs.filter((d) => {
     const id = d.deviceId.trim();
     return id.length > 0 && !PSEUDO_DEVICE_IDS.has(id);
   });
   if (concreteInputs.length === 0) {
     return { ok: false, reason: 'not_found', count: 0 };
-  }
-  if (concreteInputs.every((d) => d.label.trim().length === 0)) {
-    return { ok: false, reason: 'no_labels', count: 0 };
   }
   const matches = concreteInputs.filter((d) => matchesXvf3800MicLabel(d.label));
   if (matches.length === 0) {
@@ -422,11 +425,40 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
       active = true;
 
       try {
-        const devices = await navigator.mediaDevices.enumerateDevices();
+        let devices = await navigator.mediaDevices.enumerateDevices();
         if (!active || myGen !== startGeneration) {
           return false;
         }
-        const selection = selectXvf3800MicDevice(devices);
+        let selection = selectXvf3800MicDevice(devices);
+        if (!selection.ok && selection.reason === 'no_labels') {
+          // Xin quyền mic đúng một lần để trình duyệt mở khoá nhãn thiết bị;
+          // dừng mọi track ngay lập tức, tuyệt đối không nối đồ thị âm thanh hay gửi khung nào.
+          let probeStream: MediaStream;
+          try {
+            probeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } catch (probeErr) {
+            const detail = probeErr instanceof Error ? probeErr.message : String(probeErr);
+            throw new Error(
+              `Không được cấp quyền micro để đọc danh sách thiết bị ReSpeaker XVF3800: ${detail}`,
+              { cause: probeErr },
+            );
+          }
+          for (const track of probeStream.getTracks()) {
+            try {
+              track.stop();
+            } catch {
+              // Bỏ qua
+            }
+          }
+          if (!active || myGen !== startGeneration) {
+            return false;
+          }
+          devices = await navigator.mediaDevices.enumerateDevices();
+          if (!active || myGen !== startGeneration) {
+            return false;
+          }
+          selection = selectXvf3800MicDevice(devices);
+        }
         if (!selection.ok) {
           throw new Error(describeXvf3800MicSelectionError(selection));
         }

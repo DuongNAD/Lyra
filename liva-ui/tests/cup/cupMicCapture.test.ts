@@ -623,7 +623,7 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     ).toEqual({ ok: false, reason: 'not_found', count: 0 });
   });
 
-  it('KA84: không gọi getUserMedia khi không tìm thấy XVF3800, khi mơ hồ, hoặc khi thiếu nhãn', async () => {
+  it('KA84: không gọi getUserMedia khi không tìm thấy XVF3800 hoặc khi mơ hồ', async () => {
     const getUserMedia = vi.fn();
     const onError = vi.fn();
     const cases: Array<Array<{ kind: string; deviceId: string; label: string }>> = [
@@ -632,7 +632,6 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
         { kind: 'audioinput', deviceId: 'xvf-1', label: 'reSpeaker XVF3800 A' },
         { kind: 'audioinput', deviceId: 'xvf-2', label: 'reSpeaker XVF3800 B' },
       ],
-      [{ kind: 'audioinput', deviceId: 'other', label: '' }],
     ];
 
     for (const devices of cases) {
@@ -644,7 +643,117 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
       cap.dispose?.();
     }
     expect(getUserMedia).not.toHaveBeenCalled();
-    expect(onError).toHaveBeenCalledTimes(3);
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('KA84: no_labels mở khoá nhãn bằng đúng 1 lần getUserMedia({ audio: true }), dừng track trước khi mở exact deviceId', async () => {
+    const probeTrackStop = vi.fn();
+    const mainTrackStop = vi.fn();
+    const probeStream = { getTracks: () => [{ stop: probeTrackStop }] };
+    const mainStream = { getTracks: () => [{ stop: mainTrackStop }] };
+    let probeStoppedBeforeExactOpen = false;
+    let callIdx = 0;
+
+    const enumerateDevices = vi
+      .fn()
+      .mockResolvedValueOnce([{ kind: 'audioinput', deviceId: '', label: '' }])
+      .mockResolvedValueOnce([
+        { kind: 'audioinput', deviceId: 'other', label: 'Generic USB Mic' },
+        { kind: 'audioinput', deviceId: MOCK_XVF_DEVICE_ID, label: 'reSpeaker XVF3800 4-Mic Array' },
+      ]);
+    const getUserMedia = vi.fn(async (constraints: MediaStreamConstraints) => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        expect(constraints).toEqual({ audio: true });
+        return probeStream;
+      }
+      probeStoppedBeforeExactOpen = probeTrackStop.mock.calls.length === 1;
+      return mainStream;
+    });
+
+    vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices, getUserMedia } });
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        return {
+          sampleRate: 16_000,
+          state: 'running',
+          resume: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn().mockResolvedValue(undefined),
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createScriptProcessor: vi.fn(() => ({
+            onaudioprocess: null,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+          createGain: vi.fn(() => ({
+            gain: { value: 1 },
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          })),
+        };
+      }),
+    );
+
+    const onSamples = vi.fn();
+    const onError = vi.fn();
+    const cap = createCupMicCapture({ onSamples, onError });
+    expect(await cap.start()).toBe(true);
+    expect(enumerateDevices).toHaveBeenCalledTimes(2);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(probeTrackStop).toHaveBeenCalledTimes(1);
+    expect(probeStoppedBeforeExactOpen).toBe(true);
+    expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+      audio: {
+        channelCount: 1,
+        sampleRate: 16_000,
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+        deviceId: { exact: MOCK_XVF_DEVICE_ID },
+      },
+    });
+    expect(onSamples).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    cap.dispose?.();
+    expect(mainTrackStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('KA84: no_labels bị từ chối quyền hoặc mở khoá vẫn không thấy XVF3800 thì báo lỗi và không lặp', async () => {
+    // 1. Từ chối quyền ở lần mở khoá
+    const enumerateDenied = vi
+      .fn()
+      .mockResolvedValue([{ kind: 'audioinput', deviceId: '', label: '' }]);
+    const getUserMediaDenied = vi.fn().mockRejectedValue(new Error('Permission denied'));
+    const onErrorDenied = vi.fn();
+    vi.stubGlobal('navigator', {
+      mediaDevices: { enumerateDevices: enumerateDenied, getUserMedia: getUserMediaDenied },
+    });
+    const capDenied = createCupMicCapture({ onSamples: vi.fn(), onError: onErrorDenied });
+    expect(await capDenied.start()).toBe(false);
+    expect(getUserMediaDenied).toHaveBeenCalledTimes(1);
+    expect(onErrorDenied).toHaveBeenCalledTimes(1);
+    expect(String(onErrorDenied.mock.calls[0][0])).toContain('quyền micro');
+    capDenied.dispose?.();
+
+    // 2. Mở khoá được nhưng danh sách vẫn không có XVF3800 -> dừng track, không mở mic khác, không lặp
+    const probeStop = vi.fn();
+    const enumerateMissing = vi
+      .fn()
+      .mockResolvedValueOnce([{ kind: 'audioinput', deviceId: '', label: '' }])
+      .mockResolvedValueOnce([{ kind: 'audioinput', deviceId: 'other', label: 'Generic USB Mic' }]);
+    const getUserMediaMissing = vi.fn().mockResolvedValue({ getTracks: () => [{ stop: probeStop }] });
+    const onErrorMissing = vi.fn();
+    vi.stubGlobal('navigator', {
+      mediaDevices: { enumerateDevices: enumerateMissing, getUserMedia: getUserMediaMissing },
+    });
+    const capMissing = createCupMicCapture({ onSamples: vi.fn(), onError: onErrorMissing });
+    expect(await capMissing.start()).toBe(false);
+    expect(getUserMediaMissing).toHaveBeenCalledTimes(1);
+    expect(probeStop).toHaveBeenCalledTimes(1);
+    expect(onErrorMissing).toHaveBeenCalledTimes(1);
+    capMissing.dispose?.();
   });
 
   it('KA84: devicechange khi XVF3800 biến mất thì dừng thu; xuất hiện lại lúc đang tắt thì không tự bật mic', async () => {
