@@ -412,6 +412,28 @@ pub fn short_predicate_slug(value: &str) -> String {
     }
 }
 
+fn strip_lowercase_suffix<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let mut lower = String::with_capacity(s.len());
+    let mut lower_to_orig: Vec<usize> = Vec::with_capacity(s.len() + 1);
+    for (orig_idx, ch) in s.char_indices() {
+        let low = ch.to_lowercase().to_string();
+        for _ in 0..low.len() {
+            lower_to_orig.push(orig_idx);
+        }
+        lower.push_str(&low);
+    }
+    lower_to_orig.push(s.len());
+
+    if lower.ends_with(suffix) {
+        let cut_lower = lower.len().checked_sub(suffix.len())?;
+        let cut_orig = *lower_to_orig.get(cut_lower)?;
+        if cut_orig > 1 && s.is_char_boundary(cut_orig) {
+            return Some(&s[..cut_orig]);
+        }
+    }
+    None
+}
+
 fn clean_extracted_value(raw: &str) -> String {
     let mut s = raw
         .trim()
@@ -431,12 +453,8 @@ fn clean_extracted_value(raw: &str) -> String {
         " nha bạn",
         " nhé bạn",
     ] {
-        if s.to_lowercase().ends_with(suffix) && s.len() > suffix.len() + 1 {
-            let cut = s.len() - suffix.len();
-            if s.is_char_boundary(cut) {
-                s.truncate(cut);
-                s = s.trim().to_string();
-            }
+        if let Some(prefix) = strip_lowercase_suffix(&s, suffix) {
+            s = prefix.trim().to_string();
         }
     }
     s
@@ -3019,5 +3037,11 @@ mod tests {
                 .any(|c| c.predicate == "name" && c.object_value == "A"),
             "Must safely extract name without UTF-8 byte-index panic: {candidates:?}"
         );
+    }
+
+    #[test]
+    fn lg08_ld20_536_3_clean_extracted_value_utf8_lowercase_expansion() {
+        assert_eq!(clean_extracted_value("İstanbul nha"), "İstanbul");
+        assert_eq!(clean_extracted_value("İ nhé bạn"), "İ");
     }
 }

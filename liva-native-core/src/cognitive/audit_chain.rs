@@ -52,7 +52,13 @@ impl AuditBlock {
         hasher.finalize().to_hex().to_string()
     }
 
-    /// Computes full tamper-evident BLAKE3 block hash binding sequence_num and all security columns.
+    /// Computes full tamper-evident BLAKE3 block hash (v2, domain-separated with
+    /// `b"liva.audit.block.v2\0"`) binding `sequence_num` and all security columns.
+    ///
+    /// Note: `verify_chain_integrity` intentionally verifies v2 strictly without
+    /// falling back to legacy v1 hashes (which omitted `risk_tier`/`policy_decision`/
+    /// `status`/`duration_ms` and lacked field separators), preventing downgrade
+    /// tampering on security columns.
     #[allow(clippy::too_many_arguments)]
     pub fn compute_full_hash(
         sequence_num: u64,
@@ -169,6 +175,9 @@ impl Blake3AuditChain {
                 .to_string();
 
             let new_seq = latest_seq + 1;
+            // SQLite INTEGER is signed 64-bit; clamp before hashing and storing so
+            // stored value, returned AuditBlock, and verified hash always match.
+            let duration_ms = duration_ms.map(|d| d.min(i64::MAX as u64));
 
             let block_hash = AuditBlock::compute_full_hash(
                 new_seq,
@@ -563,6 +572,31 @@ mod tests {
         assert!(
             Blake3AuditChain::verify_chain_integrity(&conn2).is_err(),
             "verify_chain_integrity MUST reject non-contiguous sequence_num"
+        );
+    }
+
+    #[test]
+    fn lg08_ld20_536_1_duration_ms_over_i64_max_verifies_cleanly() {
+        let conn = Connection::open_in_memory().unwrap();
+        Blake3AuditChain::init_schema(&conn).unwrap();
+
+        let block = Blake3AuditChain::append_entry(
+            &conn,
+            "owner",
+            "read_markdown",
+            "a.md",
+            "payload",
+            RiskTier::R0,
+            "allow",
+            "ok",
+            Some(u64::MAX),
+        )
+        .unwrap();
+        assert_eq!(block.duration_ms, Some(i64::MAX as u64));
+        assert_eq!(
+            Blake3AuditChain::verify_chain_integrity(&conn).unwrap(),
+            1,
+            "Appended block with u64::MAX duration_ms must clamp before hashing and verify cleanly"
         );
     }
 }

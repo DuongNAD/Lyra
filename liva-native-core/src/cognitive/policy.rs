@@ -103,14 +103,16 @@ impl fmt::Display for RiskTier {
 pub fn canonicalize_json(val: &serde_json::Value) -> String {
     match val {
         serde_json::Value::Object(map) => {
-            let mut entries: Vec<(String, &serde_json::Value)> = map
+            let mut entries: Vec<(String, &str, &serde_json::Value)> = map
                 .iter()
-                .map(|(k, v)| (k.nfc().collect::<String>(), v))
+                .map(|(k, v)| (k.nfc().collect::<String>(), k.as_str(), v))
                 .collect();
-            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            entries.sort_by(|(a_nfc, a_raw, _), (b_nfc, b_raw, _)| {
+                a_nfc.cmp(b_nfc).then_with(|| a_raw.cmp(b_raw))
+            });
             let parts: Vec<String> = entries
                 .into_iter()
-                .map(|(k, v)| {
+                .map(|(k, _, v)| {
                     let escaped_key =
                         serde_json::to_string(&k).unwrap_or_else(|_| format!("{k:?}"));
                     format!("{}:{}", escaped_key, canonicalize_json(v))
@@ -323,6 +325,7 @@ impl PolicyEngine {
                     | "memory:get_facts"
                     | "memory:get_conversation"
                     | "memory:search"
+                    | "memory:search_hybrid"
                     | "memory:conflict_list"
             ) {
                 return RiskTier::R0;
@@ -583,6 +586,55 @@ mod tests {
             compute_canonical_args_hash(&a),
             compute_canonical_args_hash(&b),
             "Meaningful surrounding whitespace in args must not collide"
+        );
+    }
+
+    #[test]
+    fn lg08_ld20_536_3_classify_tool_allows_exact_native_and_memory_read_tools() {
+        assert_eq!(PolicyEngine::classify_tool("native/ping"), RiskTier::R0);
+        assert_eq!(
+            PolicyEngine::classify_tool("native/read_markdown"),
+            RiskTier::R0
+        );
+        assert_eq!(
+            PolicyEngine::classify_tool("native/control_volume"),
+            RiskTier::R1
+        );
+        assert_eq!(
+            PolicyEngine::classify_tool("native/batch_read"),
+            RiskTier::R2
+        );
+        assert_eq!(PolicyEngine::classify_tool("native/a/ping"), RiskTier::R3);
+        assert_eq!(PolicyEngine::classify_tool("memory:get_fact"), RiskTier::R0);
+        assert_eq!(
+            PolicyEngine::classify_tool("memory:get_facts"),
+            RiskTier::R0
+        );
+        assert_eq!(
+            PolicyEngine::classify_tool("memory:get_conversation"),
+            RiskTier::R0
+        );
+        assert_eq!(
+            PolicyEngine::classify_tool("memory:search_hybrid"),
+            RiskTier::R0
+        );
+    }
+
+    #[test]
+    fn lg08_ld20_536_3_canonicalize_json_nfd_nfc_key_collision_deterministic() {
+        let mut map = serde_json::Map::new();
+        map.insert("e\u{0301}".to_string(), serde_json::json!(1));
+        map.insert("\u{00e9}".to_string(), serde_json::json!(2));
+        let both = serde_json::Value::Object(map);
+        let single = serde_json::json!({ "\u{00e9}": 2 });
+
+        let c1 = canonicalize_json(&both);
+        let c2 = canonicalize_json(&both);
+        assert_eq!(c1, c2);
+        assert_ne!(
+            compute_canonical_args_hash(&both),
+            compute_canonical_args_hash(&single),
+            "NFD+NFC colliding keys must not silently drop an entry or collide with single-key object"
         );
     }
 }
