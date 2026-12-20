@@ -186,9 +186,10 @@ fn ensure_config_patch_keeps_cup_memory_mode(
 }
 
 /// `ai.localModelsDir` qua `update_config` phải qua cùng cổng `K246` với Setup: chặn UNC/đường
-/// dẫn thiết bị, ký tự điều khiển, quá dài, thư mục gốc/hệ thống; nếu thư mục đã tồn tại thì kiểm
-/// lại sau `canonicalize` (symlink/junction trỏ ra SMB hay vào thư mục hệ thống). Thư mục chưa
-/// tồn tại vẫn lưu được (UI mặc định có thể chưa có ổ đó).
+/// dẫn thiết bị, ký tự điều khiển, quá dài, thành phần `..`, đường dẫn tương đối, thư mục gốc/hệ
+/// thống; tìm tổ tiên tồn tại gần nhất để `canonicalize` rồi ghép phần đuôi tương đối kiểm lại
+/// (chống symlink/junction trỏ ra SMB hay vào thư mục hệ thống kể cả khi thư mục con chưa tồn tại).
+/// Thư mục tuyệt đối chưa tồn tại (ví dụ ổ đĩa khác) vẫn lưu được.
 fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
     let Some(raw) = value.get("ai").and_then(|ai| ai.get("localModelsDir")) else {
         return Ok(());
@@ -208,7 +209,37 @@ fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
         return Err("Field 'ai.localModelsDir' is too long or has control characters".to_string());
     }
     super::setup::validate_canonical_models_dir_str(dir)?;
-    if let Ok(canonical) = std::fs::canonicalize(dir) {
+    let path = Path::new(dir);
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+        || dir.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return Err("Field 'ai.localModelsDir' cannot contain '..'".to_string());
+    }
+    if !path.is_absolute() {
+        return Err("Field 'ai.localModelsDir' must be an absolute path".to_string());
+    }
+
+    let mut existing_ancestor: Option<&Path> = None;
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cursor = Some(path);
+    while let Some(cur) = cursor {
+        if std::fs::symlink_metadata(cur).is_ok() {
+            existing_ancestor = Some(cur);
+            break;
+        }
+        if let Some(name) = cur.file_name() {
+            tail.push(name);
+        }
+        cursor = cur.parent();
+    }
+    if let Some(ancestor) = existing_ancestor {
+        let mut canonical = std::fs::canonicalize(ancestor)
+            .map_err(|err| format!("Field 'ai.localModelsDir' cannot be canonicalized: {err}"))?;
+        for segment in tail.into_iter().rev() {
+            canonical.push(segment);
+        }
         super::setup::validate_canonical_models_dir_str(&canonical.to_string_lossy())?;
     }
     Ok(())
@@ -3584,12 +3615,15 @@ mod tests {
             &json!({"ai":{"localModelsDir": good,"routerModel":"x.gguf"}}),
         )
         .expect("thư mục cục bộ hợp lệ");
-        // Thư mục chưa tồn tại (mặc định UI) vẫn lưu được.
-        update_config_at(
-            &cfg,
-            &json!({"ai":{"localModelsDir": "/nonexistent-liva-dir/models"}}),
-        )
-        .expect("chưa tồn tại vẫn nhận");
+        // Thư mục tuyệt đối chưa tồn tại (mặc định UI) vẫn lưu được trên mọi HĐH.
+        let nonexistent_abs = dir
+            .path()
+            .join("nonexistent-liva-dir")
+            .join("models")
+            .to_string_lossy()
+            .to_string();
+        update_config_at(&cfg, &json!({"ai":{"localModelsDir": nonexistent_abs}}))
+            .expect("chưa tồn tại vẫn nhận");
     }
 
     #[test]

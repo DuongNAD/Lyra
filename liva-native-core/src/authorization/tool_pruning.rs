@@ -7,18 +7,29 @@ use liva_core_types::CommandPrincipal;
 pub struct DynamicToolPruner;
 
 impl DynamicToolPruner {
-    /// Bỏ tiền tố không gian tên (`server:tool`, `server/tool`, `server.tool`), rồi tách phần
-    /// còn lại thành token theo `_` và `-` (bỏ token rỗng). `name` đã được hạ chữ thường.
-    fn tool_leaf_tokens(name: &str) -> Vec<&str> {
-        let leaf = name.rsplit([':', '/', '.']).next().unwrap_or(name);
-        leaf.split(['_', '-']).filter(|t| !t.is_empty()).collect()
-    }
-
-    /// `true` nếu chuỗi token của tool bằng đúng một cụm trong `phrases` (cụm viết dạng `a_b`).
-    fn tokens_match_any(tokens: &[&str], phrases: &[&str]) -> bool {
-        phrases
-            .iter()
-            .any(|p| p.split('_').eq(tokens.iter().copied()))
+    /// Chuẩn hoá tên tool đã hạ chữ thường thành `(Option<namespace>, normalized_leaf)` theo
+    /// nguyên tắc fail-closed (LG04-518-1):
+    /// - Từ chối mọi tên chứa `/` hoặc `.` hoặc nhiều hơn một dấu `:`.
+    /// - Chỉ tách đúng một tiền tố `<namespace>:<leaf>` khi cả hai vế không rỗng.
+    /// - Chuẩn hoá `-` thành `_` trong phần `leaf` (vd. `get-weather` → `get_weather`), không
+    ///   lọc bỏ `_` thừa để `_ping_` không khớp nhầm `ping`.
+    fn parse_allowlisted_name(name: &str) -> Option<(Option<&str>, String)> {
+        if name.contains('/') || name.contains('.') {
+            return None;
+        }
+        let (ns, raw_leaf) = match name.split_once(':') {
+            Some((prefix, rest)) => {
+                if prefix.is_empty() || rest.is_empty() || rest.contains(':') {
+                    return None;
+                }
+                (Some(prefix), rest)
+            }
+            None => (None, name),
+        };
+        if raw_leaf.is_empty() {
+            return None;
+        }
+        Some((ns, raw_leaf.replace('-', "_")))
     }
 
     pub fn classify_tool_requirement(tool_name: &str) -> AuthorityTier {
@@ -56,27 +67,36 @@ impl DynamicToolPruner {
             return AuthorityTier::Owner;
         }
 
-        // Known Contact / Untrusted: so khớp CẢ TOKEN, không dùng `contains`.
-        // `contains("ping")` từng đưa `copying_vault`, `scraping_emails`, `wiping_disk`,
-        // `shipping_order`... xuống bậc Untrusted (lộ lược đồ tool cho khách/Telegram/OpenAI).
-        let leaf = Self::tool_leaf_tokens(&name);
+        // Known Contact / Untrusted: chỉ hạ bậc với tên allowlist chính xác hoặc cặp
+        // `<trusted_namespace>:<tool>` cố định; không bao giờ cắt tùy ý mọi tiền tố `:`, `/`, `.`
+        // (LG04-518-1: ngăn `read_markdown:ping`, `send_message/ping`, `vault_exfil.get_weather`
+        // bị hạ xuống bậc Untrusted/KnownContact).
+        if let Some((ns, leaf)) = Self::parse_allowlisted_name(&name) {
+            // Known Contact: Controlled memos, schedule availability
+            if matches!(
+                (ns, leaf.as_str()),
+                (
+                    None,
+                    "leave_message"
+                        | "check_availability"
+                        | "get_calendar_free_busy"
+                        | "read_public_bio"
+                ) | (
+                    Some("calendar"),
+                    "check_availability" | "get_calendar_free_busy"
+                )
+            ) {
+                return AuthorityTier::KnownContact;
+            }
 
-        // Known Contact: Controlled memos, schedule availability
-        if Self::tokens_match_any(
-            &leaf,
-            &[
-                "leave_message",
-                "check_availability",
-                "get_calendar_free_busy",
-                "read_public_bio",
-            ],
-        ) {
-            return AuthorityTier::KnownContact;
-        }
-
-        // Untrusted / Public: Read-only safe queries
-        if Self::tokens_match_any(&leaf, &["get_weather", "get_time", "search_public", "ping"]) {
-            return AuthorityTier::Untrusted;
+            // Untrusted / Public: Read-only safe queries
+            if matches!(
+                (ns, leaf.as_str()),
+                (None, "get_weather" | "get_time" | "search_public" | "ping")
+                    | (Some("weather"), "get_weather")
+            ) {
+                return AuthorityTier::Untrusted;
+            }
         }
 
         // Fail-closed default
@@ -285,8 +305,6 @@ mod tests {
         for name in [
             "ping",
             "PING",
-            "ext:ping",
-            "net/ping",
             "get_weather",
             "get-weather",
             "weather:get_weather",
@@ -305,6 +323,7 @@ mod tests {
             "get_calendar_free_busy",
             "read_public_bio",
             "calendar:check_availability",
+            "calendar:get_calendar_free_busy",
         ] {
             assert_eq!(
                 DynamicToolPruner::classify_tool_requirement(name),
@@ -312,7 +331,7 @@ mod tests {
                 "{name}"
             );
         }
-        // Token lạ chứa cụm KnownContact không được tự hạ bậc.
+        // Token lạ chứa cụm KnownContact hoặc tiền tố namespace ngoài allowlist không được tự hạ bậc.
         assert_eq!(
             DynamicToolPruner::classify_tool_requirement("leave_messages_bulk"),
             AuthorityTier::Owner

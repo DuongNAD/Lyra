@@ -1216,11 +1216,16 @@ pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     loop {
         let chunk = r.fill_buf().await?;
         if chunk.is_empty() {
-            return Ok(if buf.is_empty() {
-                BoundedLine::Eof
-            } else {
-                finish_line(buf)
-            });
+            if buf.is_empty() {
+                return Ok(BoundedLine::Eof);
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            if buf.len() > max {
+                return Ok(BoundedLine::TooLong);
+            }
+            return Ok(BoundedLine::Line(buf));
         }
         match chunk.iter().position(|&b| b == b'\n') {
             Some(i) => {
@@ -1232,7 +1237,10 @@ pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
                 };
                 let line_len = buf.len() + i - usize::from(had_cr);
                 if line_len > max {
-                    r.consume(i + 1);
+                    // Chừa lại dấu `\n` tại `chunk[i]` để đồng nhất với nhánh `None`:
+                    // `skip_rest_of_line` sẽ chỉ tiêu thụ đúng dấu `\n` kết thúc dòng dài
+                    // này và không nuốt mất dòng hợp lệ tiếp theo (LG04-519-1).
+                    r.consume(i);
                     return Ok(BoundedLine::TooLong);
                 }
                 buf.extend_from_slice(&chunk[..i]);
