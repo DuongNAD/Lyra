@@ -14,7 +14,12 @@ pub fn configure_connection(conn: &Connection, read_only: bool) -> Result<(), ru
     )?;
 
     if read_only {
-        conn.execute("PRAGMA synchronous = NORMAL", [])?;
+        conn.execute_batch(
+            "
+            PRAGMA synchronous = NORMAL;
+            PRAGMA query_only = ON;
+        ",
+        )?;
     } else {
         conn.execute_batch(
             "

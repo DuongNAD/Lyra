@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,6 +16,7 @@ import {
   stripCudaFromPath,
   validatePreflight,
   verifyNsisInstallerScript,
+  withTemporaryModelsDirConfig,
 } from './build-windows-cuda-release.mjs'
 
 test('K227 preflight: chấp nhận cấu hình chuẩn trên D:/E:, CUDAARCHS rỗng, jobs=2', () => {
@@ -215,4 +217,61 @@ test('LD13-10 preflight fail-closed khi không đo được dung lượng đĩa 
     false,
     'LD13-10: không đo được dung lượng ổ C: (null) phải fail-closed thay vì bỏ qua im lặng',
   )
+
+  // Khi truyền --skip-disk-check, cho phép qua kèm cảnh báo tường minh
+  const skipped = validatePreflight({
+    targetDir: 'D:\\liva-wt\\cuda-rust-target',
+    tempDir: 'E:\\liva-data\\tmp',
+    jobs: 2,
+    cudaArchs: '',
+    targetDriveFreeGb: null,
+    cDriveFreeGb: null,
+    freeRamGb: 18,
+    platform: 'win32',
+    skipDiskCheck: true,
+  })
+  assert.equal(skipped.ok, true)
+  assert.equal(skipped.warnings.length, 2)
+})
+
+test('LD13-10 withTemporaryModelsDirConfig xử lý ENOENT, hoàn nguyên khi lỗi và khi nhận SIGINT', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-ld13-10-cfg-'))
+  try {
+    // Ca 1: tệp config chưa tồn tại (ENOENT) -> tạo tạm rồi dọn sạch khi lỗi
+    const missingCfg = path.join(tmpDir, 'nested', 'liva-config.json')
+    assert.throws(() => {
+      withTemporaryModelsDirConfig(missingCfg, 'E:\\models', () => {
+        const cur = JSON.parse(fs.readFileSync(missingCfg, 'utf8'))
+        assert.equal(cur.ai.localModelsDir, 'E:\\models')
+        throw new Error('simulated smoke failure')
+      })
+    }, /simulated smoke failure/)
+    assert.equal(fs.existsSync(missingCfg), false, 'phải dọn tệp cấu hình tạm sinh từ ENOENT')
+
+    // Ca 2: tệp config đã có sẵn + mô phỏng SIGINT giữa chừng -> hoàn nguyên nguyên văn
+    const existingCfg = path.join(tmpDir, 'liva-config.json')
+    const original = JSON.stringify({ ai: { localModelsDir: 'D:\\orig' } }, null, 2) + '\n'
+    fs.writeFileSync(existingCfg, original, 'utf8')
+    const fakeSignals = new EventEmitter()
+    let exitSig = null
+    withTemporaryModelsDirConfig(
+      existingCfg,
+      'E:\\override-models',
+      () => {
+        const mid = JSON.parse(fs.readFileSync(existingCfg, 'utf8'))
+        assert.equal(mid.ai.localModelsDir, 'E:\\override-models')
+        fakeSignals.emit('SIGINT')
+        assert.equal(
+          fs.readFileSync(existingCfg, 'utf8'),
+          original,
+          'SIGINT phải hoàn nguyên nguyên văn liva-config.json ngay lập tức',
+        )
+      },
+      { signalTarget: fakeSignals, onSignalExit: (sig) => { exitSig = sig } },
+    )
+    assert.equal(exitSig, 'SIGINT')
+    assert.equal(fs.readFileSync(existingCfg, 'utf8'), original)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

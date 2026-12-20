@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -9,8 +10,10 @@ import {
   parseCliArgs,
   percentile,
   resolveClipListFromCatalog,
+  resolveSafeStaticPath,
   summarizeFpsSamples,
 } from './e2e-ban-thu-ui.mjs';
+import { safePublicPath } from './prepare-wake-variants.mjs';
 
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -149,4 +152,27 @@ test('LD13-09 không dùng startsWith kiểm containment, không nhúng G:/My Dr
     wakeSrc.includes('isAbsolute(rel)'),
     'LD13-09: prepare-wake-variants.mjs safePublicPath phải chặn isAbsolute(rel) cho đường dẫn khác ổ trên Windows',
   );
+
+  // Kiểm runtime thực cho resolveSafeStaticPath & safePublicPath (sibling prefix, .., đường dẫn tuyệt đối/khác ổ)
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-ld13-09-'));
+  try {
+    const distDir = path.join(tmpBase, 'dist');
+    const siblingDir = path.join(tmpBase, 'dist-secret');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.mkdirSync(siblingDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'cup.html'), 'ok');
+    fs.writeFileSync(path.join(siblingDir, 'secret.txt'), 'nope');
+
+    assert.equal(resolveSafeStaticPath(distDir, '/cup.html'), path.join(distDir, 'cup.html'));
+    assert.equal(resolveSafeStaticPath(distDir, '/../dist-secret/secret.txt'), null);
+    assert.equal(resolveSafeStaticPath(distDir, '/../../etc/passwd'), null);
+    if (process.platform === 'win32') {
+      assert.equal(resolveSafeStaticPath(distDir, 'D:\\secret\\a.txt'), null);
+      const otherDrive = distDir.toUpperCase().startsWith('C:') ? 'D:\\win-cross-drive.wav' : 'C:\\win-cross-drive.wav';
+      assert.throws(() => safePublicPath(distDir, { path: otherDrive }), /escapes root/i);
+    }
+    assert.throws(() => safePublicPath(distDir, { path: '../dist-secret/secret.txt' }), /escapes root/i);
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
 });
