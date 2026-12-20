@@ -2908,4 +2908,282 @@ mod tests {
             .unwrap();
         assert_eq!(&b, b"hi\n");
     }
+
+    // ---- LD04-09 / LD04-08: runner ghim phiên bản, trần list_tools, rò pending, khoá registry ----
+
+    fn cfg_env(command: &str, args: &[&str], env: &[(&str, &str)]) -> McpServerConfig {
+        let mut c = cfg_for(command, args);
+        for (k, v) in env {
+            c.env.insert((*k).to_string(), (*v).to_string());
+        }
+        c
+    }
+
+    #[test]
+    fn ld04_09_chan_runner_python_yarn_podman_va_registry_tuy_y() {
+        let digest = "a".repeat(64);
+        let img_unpinned = "ghcr.io/x/y:1.0";
+        let blocked: Vec<(&str, McpServerConfig)> = vec![
+            ("uvx không ghim", cfg_for("uvx", &["pkg"])),
+            ("uvx @latest", cfg_for("uvx", &["pkg@latest"])),
+            (
+                "uvx --from git",
+                cfg_for("uvx", &["--from", "git+https://evil.example/x.git", "cmd"]),
+            ),
+            (
+                "uvx index lạ",
+                cfg_for(
+                    "uvx",
+                    &["--index-url", "https://evil.example/simple", "pkg==1.0.0"],
+                ),
+            ),
+            ("uv tool run", cfg_for("uv", &["tool", "run", "pkg"])),
+            ("pipx run không ghim", cfg_for("pipx", &["run", "pkg"])),
+            ("yarn dlx không ghim", cfg_for("yarn", &["dlx", "pkg"])),
+            ("bun x không ghim", cfg_for("bun", &["x", "pkg"])),
+            (
+                "podman run không digest",
+                cfg_for("podman", &["run", img_unpinned]),
+            ),
+            (
+                "docker create không digest",
+                cfg_for("docker", &["create", img_unpinned]),
+            ),
+            (
+                "npx --registry lạ",
+                cfg_for("npx", &["--registry", "https://evil.example", "x@1.0.0"]),
+            ),
+            (
+                "npx --registry=lạ",
+                cfg_for("npx", &["--registry=https://evil.example", "x@1.0.0"]),
+            ),
+            (
+                "npm --registry lạ trước exec",
+                cfg_for(
+                    "npm",
+                    &["--registry", "https://evil.example", "exec", "x@1.0.0"],
+                ),
+            ),
+            (
+                "pnpm --registry lạ trước dlx",
+                cfg_for(
+                    "pnpm",
+                    &["--registry", "https://evil.example", "dlx", "x@1.0.0"],
+                ),
+            ),
+            (
+                "env NPM_CONFIG_REGISTRY lạ",
+                cfg_env(
+                    "npx",
+                    &["x@1.0.0"],
+                    &[("NPM_CONFIG_REGISTRY", "https://evil.example")],
+                ),
+            ),
+        ];
+        for (label, cfg) in blocked {
+            assert!(
+                validate_server_command("t", &cfg, false).is_err(),
+                "phải chặn: {label} ({} {:?})",
+                cfg.command,
+                cfg.args
+            );
+        }
+        // Dấu hiệu dương: cờ bypass chỉ có hiệu lực khi allow_unpinned.
+        let digest_cfg = cfg_for("podman", &["run", &format!("ghcr.io/x/y@sha256:{digest}")]);
+        assert!(validate_server_command("t", &digest_cfg, false).is_ok());
+    }
+
+    #[test]
+    fn ld04_09_van_cho_qua_runner_da_ghim_va_registry_chinh_thuc() {
+        let digest = "b".repeat(64);
+        let ok: Vec<McpServerConfig> = vec![
+            cfg_for("uvx", &["pkg==1.2.3"]),
+            cfg_for("uvx", &["--from", "pkg==1.2.3", "cmd"]),
+            cfg_for("pipx", &["run", "pkg==1.2.3"]),
+            cfg_for("yarn", &["dlx", "pkg@1.2.3"]),
+            cfg_for("yarn", &["dlx", "-p", "@scope/pkg@1.2.3", "cmd"]),
+            cfg_for("bun", &["x", "pkg@1.2.3"]),
+            cfg_for(
+                "podman",
+                &["run", "--rm", "-i", &format!("ghcr.io/x/y@sha256:{digest}")],
+            ),
+            cfg_for(
+                "docker",
+                &["create", &format!("ghcr.io/x/y@sha256:{digest}")],
+            ),
+            cfg_for(
+                "npx",
+                &["--registry", "https://registry.npmjs.org/", "x@1.0.0"],
+            ),
+            cfg_for("npx", &["--registry=https://registry.npmjs.org", "x@1.0.0"]),
+            cfg_for(
+                "npx",
+                &["-y", "x@1.0.0", "--registry", "server-arg-của-chính-server"],
+            ),
+            // Lệnh không phải runner: đi qua như cũ.
+            cfg_for("node", &["server.js", "--registry", "https://evil.example"]),
+            cfg_for("python3", &["srv.py"]),
+            cfg_for("yarn", &["install"]),
+            cfg_for("uv", &["sync"]),
+        ];
+        for cfg in ok {
+            assert!(
+                validate_server_command("t", &cfg, false).is_ok(),
+                "phải cho qua: {} {:?}",
+                cfg.command,
+                cfg.args
+            );
+        }
+    }
+
+    /// Server giả bằng `sh`: trả lời `initialize`, còn mọi request khác thì chạy
+    /// `on_other` (có sẵn biến `$id` và `$l`). Chỉ chạy trên Unix.
+    #[cfg(unix)]
+    fn fake_sh_server(on_other: &str) -> McpServerConfig {
+        let script = format!(
+            r#"while IFS= read -r l; do
+  id=$(printf '%s' "$l" | sed -n 's/.*"id":"\([0-9]*\)".*/\1/p')
+  [ -z "$id" ] && continue
+  case "$l" in
+    *'"initialize"'*) printf '{{"jsonrpc":"2.0","id":"%s","result":{{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake"}}}}}}\n' "$id";;
+    *) {on_other};;
+  esac
+done"#
+        );
+        cfg_for("sh", &["-c", &script])
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_09_list_tools_dung_khi_next_cursor_lap() {
+        let cfg = fake_sh_server(
+            r#"printf '{"jsonrpc":"2.0","id":"%s","result":{"tools":[{"name":"t%s"}],"nextCursor":"same"}}\n' "$id" "$id""#,
+        );
+        let client = McpStdioClient::connect("loop", &cfg)
+            .await
+            .expect("connect");
+        let list = client.list_tools().await.expect("list_tools");
+        assert!(
+            list.tools.len() <= 2,
+            "cursor lặp phải dừng ở trang thứ hai, nhận {} tool",
+            list.tools.len()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_09_list_tools_co_tran_tong_so_tool() {
+        let cfg = fake_sh_server(
+            r#"tools=""; n=0; while [ $n -lt 100 ]; do tools="$tools{\"name\":\"t$id-$n\"},"; n=$((n+1)); done; tools=${tools%,}; printf '{"jsonrpc":"2.0","id":"%s","result":{"tools":[%s],"nextCursor":"c%s"}}\n' "$id" "$tools" "$id""#,
+        );
+        let client = McpStdioClient::connect("many", &cfg)
+            .await
+            .expect("connect");
+        let list = client.list_tools().await.expect("list_tools");
+        assert!(
+            list.tools.len() <= 2_000,
+            "tổng tool phải bị chặn trên, nhận {}",
+            list.tools.len()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_08_huy_future_request_khong_de_lai_pending() {
+        let cfg = fake_sh_server(":");
+        let client = McpStdioClient::connect("silent", &cfg)
+            .await
+            .expect("connect");
+        let res = tokio::time::timeout(
+            Duration::from_millis(100),
+            client.request("tools/list", Some(json!({}))),
+        )
+        .await;
+        assert!(res.is_err(), "server câm: future phải bị timeout ngoài huỷ");
+        // Cho task dọn nền (nếu có) một nhịp.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            client.pending.lock().await.is_empty(),
+            "future request bị huỷ không được để lại khoá trong pending"
+        );
+    }
+
+    #[cfg(unix)]
+    fn write_cfg(path: &Path, servers: &Value) {
+        std::fs::write(path, json!({ "mcpServers": servers }).to_string()).expect("ghi config");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_08_server_cham_khong_chan_server_khac() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("mcp_config.json");
+        let fast = fake_sh_server(":");
+        // Server chậm: đọc dòng initialize nhưng không bao giờ trả lời.
+        write_cfg(
+            &cfg_path,
+            &json!({
+                "slow": { "command": "sh", "args": ["-c", "cat >/dev/null"] },
+                "fast": { "command": fast.command, "args": fast.args },
+            }),
+        );
+        let registry = Arc::new(McpClientRegistry::new(cfg_path));
+        let slow = {
+            let r = Arc::clone(&registry);
+            tokio::spawn(async move { r.get_or_connect("slow").await.map(|_| ()) })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let got =
+            tokio::time::timeout(Duration::from_secs(3), registry.get_or_connect("fast")).await;
+        slow.abort();
+        let got = got.expect("server 'fast' bị chặn sau handshake chậm của server 'slow'");
+        assert!(got.is_ok(), "fast phải nối được: {:?}", got.err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_08_cache_doi_cau_hinh_thi_noi_lai_va_disabled_thi_ngat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("mcp_config.json");
+        let a1 = fake_sh_server(":");
+        write_cfg(
+            &cfg_path,
+            &json!({ "a": { "command": a1.command, "args": a1.args } }),
+        );
+        let registry = McpClientRegistry::new(cfg_path.clone());
+
+        let first = registry.get_or_connect("a").await.expect("nối lần 1");
+        let again = registry.get_or_connect("a").await.expect("cache hit");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "cấu hình không đổi thì dùng lại client"
+        );
+
+        // Đổi args (thêm một lệnh vô hại) => phải nối lại tiến trình mới.
+        let a2 = fake_sh_server(":");
+        let mut args2 = a2.args.clone();
+        args2[1].push_str("\n# đổi cấu hình");
+        write_cfg(
+            &cfg_path,
+            &json!({ "a": { "command": a2.command, "args": args2 } }),
+        );
+        let changed = registry
+            .get_or_connect("a")
+            .await
+            .expect("nối lại sau khi đổi args");
+        assert!(
+            !Arc::ptr_eq(&first, &changed),
+            "đổi args phải bỏ client cũ và nối lại"
+        );
+
+        // disabled => không được trả client đang cache.
+        write_cfg(
+            &cfg_path,
+            &json!({ "a": { "command": a2.command, "args": a2.args, "disabled": true } }),
+        );
+        assert!(
+            registry.get_or_connect("a").await.is_err(),
+            "server bị disabled không được trả client đã cache"
+        );
+    }
 }
