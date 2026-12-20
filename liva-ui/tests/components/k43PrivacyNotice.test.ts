@@ -299,4 +299,58 @@ describe("K43 PRIVACY-NOTICE (R6-9 / BL-41)", () => {
       `Phát hiện đường ra mạng trong mã nguồn chưa liệt kê trong PrivacyNoticePanel: ${undocumented.join("; ")}`,
     ).toEqual([]);
   });
+
+  it("N97 (1): priv_del_vault_desc does not promise per-key deletion in API Management (vi-VN & en-US)", () => {
+    const { setPreviewLanguage, t } = useI18n();
+
+    setPreviewLanguage("vi-VN");
+    const viVault = t("priv_del_vault_desc");
+    expect(viVault).not.toContain("Xoá từng khoá đã lưu trong màn Quản lý API");
+    expect(viVault).toContain("liva_vault.app");
+
+    setPreviewLanguage("en-US");
+    const enVault = t("priv_del_vault_desc");
+    expect(enVault).not.toContain("Remove individual saved keys in API Management");
+    expect(enVault).toContain("liva_vault.app");
+
+    setPreviewLanguage("vi-VN");
+  });
+
+  it("N97 (2): priv_del_manual_desc mentions LIVA_DB_PATH and the adjacent .device_key file (vi-VN & en-US)", () => {
+    const { setPreviewLanguage, t } = useI18n();
+
+    setPreviewLanguage("vi-VN");
+    const viManual = t("priv_del_manual_desc");
+    expect(viManual).toContain("LIVA_DB_PATH");
+    expect(viManual).toContain(".device_key");
+
+    setPreviewLanguage("en-US");
+    const enManual = t("priv_del_manual_desc");
+    expect(enManual).toContain("LIVA_DB_PATH");
+    expect(enManual).toContain(".device_key");
+
+    setPreviewLanguage("vi-VN");
+  });
+
+  it("N97 (5): memory reset intro copy matches the automatic SHA-256 backup receipt (vi-VN & en-US)", () => {
+    const { setPreviewLanguage, t } = useI18n();
+
+    setPreviewLanguage("vi-VN");
+    const viWipeDesc = t("set_wipe_desc");
+    const viWipeModalDesc = t("set_wipe_modal_desc");
+    expect(viWipeDesc).not.toContain("không thể hoàn tác");
+    expect(viWipeDesc).toContain("SHA-256");
+    expect(viWipeModalDesc).not.toContain("xóa vĩnh viễn");
+    expect(viWipeModalDesc).toContain("SHA-256");
+
+    setPreviewLanguage("en-US");
+    const enWipeDesc = t("set_wipe_desc");
+    const enWipeModalDesc = t("set_wipe_modal_desc");
+    expect(enWipeDesc).not.toContain("cannot be undone");
+    expect(enWipeDesc).toContain("SHA-256");
+    expect(enWipeModalDesc).not.toContain("permanently deleted");
+    expect(enWipeModalDesc).toContain("SHA-256");
+
+    setPreviewLanguage("vi-VN");
+  });
 });
