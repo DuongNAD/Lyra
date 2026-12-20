@@ -1,8 +1,7 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
 updated: 2026-12-20
-commit: 92db1d9e
-stale-ok: 780c2280
+commit: c9f56869
 status: living
 covers:
   - crates/liva-cup-bridge/Cargo.toml
@@ -10,6 +9,7 @@ covers:
   - crates/liva-cup-bridge/src/lib.rs
   - crates/liva-cup-bridge/src/discovery.rs
   - crates/liva-cup-bridge/src/local_ws.rs
+  - crates/liva-cup-bridge/src/wake_mode.rs
   - crates/liva-cup-bridge/src/upstream.rs
   - crates/liva-cup-bridge/src/store.rs
   - crates/liva-cup-bridge/src/protocol.rs
@@ -169,6 +169,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 - `pairing_camera_gate.rs`: đo định lượng TPR/FPR bộ phát hiện vỗ tay 2 lần 16 kHz (`36/36` tổ hợp TPR `100%`, `0%` FPR ngoài cửa sổ wake, `0/100` FPR trong cửa sổ wake trước giọng nói/gõ phím/đóng cửa/vỗ đơn/ho) và kiểm thử bảo mật WebSocket loopback đầu-cuối cho `PairingCameraArm`/`Open`/`Close`, `mic_muted`, `paired`, `wrist_button`, `Cancelled`, `cooldown`, `Unarmed`/`Timeout` (`K251`). **[OK]**
 - `status_colors_parity.rs`: đối chiếu từng preset giữa nguồn duy nhất `packages/liva-common/status-colors.json` và `wled.rs` (RGB, hiệu ứng, độ sáng khi màn hình bật `10..=30 / 255`, ánh xạ trạng thái não sang WLED). **[OK]**
 - `trace_redaction.rs`: xác minh `SafeBridgeFilter` không rò `liva-token.*` kể cả khi `RUST_LOG=trace`. **[OK]**
+- `wake_mode_sidecar.rs` (`crates/liva-cup-bridge/src/wake_mode.rs`, KA96 / N86 PR 3): nối sidecar `liva-cup-wake` mặc định TẮT (`--wake-sidecar`); `wake_pcm` chỉ đi cục bộ vào stdin sidecar (không bao giờ lên PC/`SimServer`); kiểm SHA-256 cả ba model và chặn symlink thoát gốc fail-closed trước `spawn`, `env_clear()`, tự hồi có trần; tắt mic đóng stdin và thu hồi PID thật (`stop_and_reap`); `wake` khi chưa ghép đôi mở `pairing_gate`, khi đã ghép đôi phát `WakeDetected`. **[OK]**
 
 ## 9. Giới hạn còn lại
 
