@@ -352,4 +352,51 @@ mod tests {
         let delete_res = conn.execute("DELETE FROM audit_hash_chain WHERE sequence_num = 1", []);
         assert!(delete_res.is_err(), "Trigger must abort DELETE");
     }
+
+    #[test]
+    fn lg08_ld10b_05a_compute_hash_separates_fields_no_collision() {
+        let h1 = AuditBlock::compute_hash(GENESIS_PREV_HASH, 1000, "a", "bc", "d", "p");
+        let h2 = AuditBlock::compute_hash(GENESIS_PREV_HASH, 1000, "ab", "c", "d", "p");
+        assert_ne!(
+            h1, h2,
+            "AuditBlock::compute_hash must length-prefix/separate fields to prevent collisions"
+        );
+    }
+
+    #[test]
+    fn lg08_ld10b_05b_verify_chain_detects_security_column_and_seq_tampering() {
+        let conn = Connection::open_in_memory().unwrap();
+        Blake3AuditChain::init_schema(&conn).unwrap();
+
+        Blake3AuditChain::append_entry(
+            &conn,
+            "owner",
+            "delete_database",
+            "main",
+            "payload",
+            RiskTier::R4,
+            "deny",
+            "blocked",
+            Some(10),
+        )
+        .unwrap();
+        assert_eq!(Blake3AuditChain::verify_chain_integrity(&conn).unwrap(), 1);
+
+        // Simulate offline SQLite tampering by dropping immutability trigger
+        conn.execute("DROP TRIGGER trg_audit_chain_no_update", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE audit_hash_chain
+             SET policy_decision = 'allow', risk_tier = 'read_only', status = 'success', duration_ms = 0
+             WHERE sequence_num = 1",
+            [],
+        )
+        .unwrap();
+
+        let res = Blake3AuditChain::verify_chain_integrity(&conn);
+        assert!(
+            res.is_err(),
+            "verify_chain_integrity MUST fail after tampering policy_decision/risk_tier/status/duration_ms, got: {res:?}"
+        );
+    }
 }

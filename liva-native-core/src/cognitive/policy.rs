@@ -520,4 +520,48 @@ mod tests {
         assert!(has_inv);
         assert_eq!(vis_invis, "secret[ZWSP]text[RLO]attack[BOM]");
     }
+
+    #[test]
+    fn lg08_ld10b_01_classify_tool_prefix_whitelist_must_not_bypass_r3() {
+        let cases = [
+            "ping/shell_exec",
+            "evil_mcp/ping",
+            "evil_mcp/read_markdown",
+            "ping_delete_database",
+            "control_volume/rm_rf",
+            "batch_read/delete_database",
+            "read_markdown_and_exfil",
+        ];
+        for tool in cases {
+            assert_eq!(
+                PolicyEngine::classify_tool(tool),
+                RiskTier::R3,
+                "Tool '{tool}' must NOT be downgraded below R3 by prefix/leaf whitelist"
+            );
+        }
+    }
+
+    #[test]
+    fn lg08_ld10b_02_canonicalize_json_escapes_keys_and_preserves_whitespace() {
+        let single_key = serde_json::json!({ "a\":\"1\",\"b": "2" });
+        let two_keys = serde_json::json!({ "a": "1", "b": "2" });
+        assert_ne!(
+            canonicalize_json(&single_key),
+            canonicalize_json(&two_keys),
+            "Escaped object keys must not collide with distinct multi-key objects"
+        );
+        assert_ne!(
+            compute_canonical_args_hash(&single_key),
+            compute_canonical_args_hash(&two_keys),
+            "BLAKE3 args hash must differ for distinct JSON objects"
+        );
+
+        let a = serde_json::json!({ "path": "a" });
+        let b = serde_json::json!({ "path": "  a  " });
+        assert_ne!(
+            compute_canonical_args_hash(&a),
+            compute_canonical_args_hash(&b),
+            "Meaningful surrounding whitespace in args must not collide"
+        );
+    }
 }

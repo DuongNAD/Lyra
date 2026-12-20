@@ -536,4 +536,28 @@ mod tests {
         // "Tôi" is a stop pronoun, should be filtered out
         assert!(triples.is_empty());
     }
+
+    #[test]
+    fn lg08_ld10b_04a_extract_triples_utf8_lowercase_no_panic() {
+        let _ = extract_triples("İİ là B");
+        let t1 = extract_triples("İİ là BB");
+        assert!(
+            t1.iter()
+                .any(|t| t.subject == "İİ" && t.relation == "is_a" && t.object == "BB"),
+            "Expected valid triple without UTF-8 panic, got: {t1:?}"
+        );
+        let t2 = extract_triples("İstanbul là thủ đô của Thổ Nhĩ Kỳ.");
+        assert!(
+            t2.iter()
+                .any(|t| t.subject == "İstanbul" && t.relation == "capital_of"),
+            "Expected İstanbul triple without panic, got: {t2:?}"
+        );
+    }
+
+    #[test]
+    fn lg08_ld10b_04c_split_coordinated_clauses_cancelling_delta_no_panic() {
+        // 'İ' (+1 byte on lowercase) × 2 and 'K' (-2 bytes on lowercase) have equal total length
+        let clauses = split_coordinated_clauses("İİ ở A và ở K");
+        assert!(!clauses.is_empty());
+    }
 }
