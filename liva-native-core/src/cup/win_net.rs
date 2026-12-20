@@ -1869,4 +1869,18 @@ Ok.\r\n"
             "dcb00c01-570f-4a9b-8d69-199fdba5723b"
         );
     }
+
+    #[test]
+    fn ld14_04_win_net_uses_aligned_u64_buffer_for_get_adapters_addresses() {
+        let src = include_str!("win_net.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            !prod.contains("let mut buf: Vec<u8> = vec![0u8; buf_len as usize];"),
+            "LD14-04: không được cấp Vec<u8> căn lề 1 byte cho IP_ADAPTER_ADDRESSES_LH"
+        );
+        assert!(
+            prod.contains("allocate_aligned_adapter_buffer("),
+            "LD14-04: list_interfaces phải dùng bộ đệm Vec<u64> căn lề 8 byte qua allocate_aligned_adapter_buffer"
+        );
+    }
 }

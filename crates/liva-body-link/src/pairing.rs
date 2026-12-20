@@ -663,4 +663,30 @@ mod tests {
             ServerPairingSession::respond("123-456", fake_fp(0x11), fake_fp(0x22), &bad_start);
         assert!(matches!(err_srv, Err(PairingError::InvalidMessage(_))));
     }
+
+    #[test]
+    fn ld07_06_format_pairing_qr_uri_brackets_ipv6_and_rejects_query_injection() {
+        let fp = fake_fp(0xab);
+
+        let v6 = format_pairing_qr_uri("::1", 9443, &fp, "123-456")
+            .expect("IPv6 hợp lệ phải tạo được URI");
+        assert!(
+            v6.contains("host=[::1]&port=9443"),
+            "LD07-06: IPv6 phải được bọc trong [], nhận: {v6}"
+        );
+
+        for bad_host in [
+            "",
+            "192.168.1.5&code=000000",
+            "host#frag",
+            "host?x=1",
+            "host with space",
+            "host\nline",
+        ] {
+            assert!(
+                format_pairing_qr_uri(bad_host, 9443, &fp, "123-456").is_err(),
+                "LD07-06: host độc hại {bad_host:?} phải bị từ chối"
+            );
+        }
+    }
 }

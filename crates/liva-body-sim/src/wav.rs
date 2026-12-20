@@ -187,4 +187,32 @@ mod tests {
         stereo[22] = 2; // channels = 2
         assert!(parse_wav_pcm16_mono(&stereo).is_err());
     }
+
+    #[test]
+    fn ld07_04_encode_rejects_u32_max_sample_rate_and_parse_checks_byte_rate_block_align() {
+        // 1. encode_wav_pcm16_mono với sample_rate = u32::MAX phải trả Err chứ không panic tràn số.
+        let res = std::panic::catch_unwind(|| encode_wav_pcm16_mono(u32::MAX, &[1, 2]));
+        let inner = res.expect("LD07-04: encode_wav_pcm16_mono không được panic khi sample_rate tràn");
+        assert!(
+            inner.is_err(),
+            "LD07-04: sample_rate = u32::MAX phải trả Err"
+        );
+
+        // 2. parse_wav_pcm16_mono phải kiểm byte_rate == rate * 2 và block_align == 2.
+        let valid = encode_wav_pcm16_mono(16_000, &[1, -1, 2, -2]).unwrap();
+
+        let mut bad_byte_rate = valid.clone();
+        bad_byte_rate[28..32].copy_from_slice(&999u32.to_le_bytes());
+        assert!(
+            parse_wav_pcm16_mono(&bad_byte_rate).is_err(),
+            "LD07-04: byte_rate lệch phải bị từ chối"
+        );
+
+        let mut bad_block_align = valid;
+        bad_block_align[32..34].copy_from_slice(&4u16.to_le_bytes());
+        assert!(
+            parse_wav_pcm16_mono(&bad_block_align).is_err(),
+            "LD07-04: block_align != 2 phải bị từ chối"
+        );
+    }
 }

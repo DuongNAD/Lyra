@@ -181,3 +181,38 @@ test('K227 parseCliArgs + buildStepPlan + computeFileSha256 hoạt động nhấ
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('LD13-10 preflight fail-closed khi không đo được dung lượng đĩa trên Windows (null)', () => {
+  const resTargetNull = validatePreflight({
+    targetDir: 'D:\\liva-wt\\cuda-rust-target',
+    tempDir: 'E:\\liva-data\\tmp',
+    jobs: 2,
+    cudaArchs: '',
+    targetDriveFreeGb: null,
+    cDriveFreeGb: 42,
+    freeRamGb: 18,
+    platform: 'win32',
+  })
+  assert.equal(
+    resTargetNull.ok,
+    false,
+    'LD13-10: không đo được dung lượng ổ build (null) phải fail-closed thay vì bỏ qua im lặng',
+  )
+  assert.ok(resTargetNull.errors.some((e) => e.includes('ổ build') || e.includes('Ổ build')))
+
+  const resCNull = validatePreflight({
+    targetDir: 'D:\\liva-wt\\cuda-rust-target',
+    tempDir: 'E:\\liva-data\\tmp',
+    jobs: 2,
+    cudaArchs: '',
+    targetDriveFreeGb: 120,
+    cDriveFreeGb: null,
+    freeRamGb: 18,
+    platform: 'win32',
+  })
+  assert.equal(
+    resCNull.ok,
+    false,
+    'LD13-10: không đo được dung lượng ổ C: (null) phải fail-closed thay vì bỏ qua im lặng',
+  )
+})
