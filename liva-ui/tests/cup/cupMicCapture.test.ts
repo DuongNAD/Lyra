@@ -248,6 +248,46 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     expect(isSafeSameOriginWorkletUrl('https://evil.example/worklet.js')).toBe(false);
   });
 
+  it('LA13: isSafeSameOriginWorkletUrl từ chối `/\\host`, `/<tab>/host` và mọi dạng phân giải sang origin khác, vẫn nhận URL hợp lệ', () => {
+    const origin = globalThis.location.origin;
+    // Đối chứng: các dạng này thực sự trỏ sang origin khác theo trình phân giải URL.
+    const evilOrigin = `${new URL(origin).protocol}//evil.com`;
+    expect(new URL('/\\evil.com/x.js', origin).origin).toBe(evilOrigin);
+    expect(new URL('/\t/evil.com/x.js', origin).origin).toBe(evilOrigin);
+
+    const rejected = [
+      '/\\evil.com/x.js',
+      '\\\\evil.com\\x.js',
+      '/\t/evil.com/x.js',
+      '/\n/evil.com/x.js',
+      '\t//evil.com/x.js',
+      '//evil.com/x.js',
+      './\\evil.com/x.js',
+      '/assets/a\u0000.js',
+      '/assets/a\u007f.js',
+      `${origin}/\\evil.com/x.js`,
+      'https://user:pw@evil.com/x.js',
+      'https://evil.example/worklet.js',
+      'http://localhost.evil.example/x.js',
+    ];
+    for (const u of rejected) {
+      expect(isSafeSameOriginWorkletUrl(u), JSON.stringify(u)).toBe(false);
+    }
+
+    const accepted = [
+      './a.js',
+      '/assets/a.js',
+      'assets/a.js',
+      '  /assets/a.js  ',
+      '../assets/a.js',
+      '/assets/a.js?v=1',
+      `${origin}/assets/a.js`,
+    ];
+    for (const u of accepted) {
+      expect(isSafeSameOriginWorkletUrl(u), JSON.stringify(u)).toBe(true);
+    }
+  });
+
   it('createCupMicCapture ưu tiên AudioWorkletNode (0 lần gọi createScriptProcessor), nhận PCM 320 mẫu và dọn sạch khi stop() (K156)', async () => {
     const stopTrack = vi.fn();
     const closeCtx = vi.fn().mockResolvedValue(undefined);
@@ -440,6 +480,127 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     expect(workletCtorSpy).not.toHaveBeenCalled();
     expect(stopTrack).toHaveBeenCalledTimes(1);
     expect(closeCtx).toHaveBeenCalled();
+  });
+
+  it('LA12: start() cũ bị bỏ (stop() rồi start() lại) thức dậy muộn không được đóng AudioContext hay dừng track của start() mới', async () => {
+    type FakeCtx = { close: ReturnType<typeof vi.fn>; resolveResume: () => void };
+    const contexts: FakeCtx[] = [];
+    const trackStops: Array<ReturnType<typeof vi.fn>> = [];
+    const getUserMedia = vi.fn(async () => {
+      const stop = vi.fn();
+      trackStops.push(stop);
+      return { getTracks: () => [{ stop }] };
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices: mockEnumerateXvf() } });
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        let resolveResume!: () => void;
+        const resumed = new Promise<void>((resolve) => {
+          resolveResume = resolve;
+        });
+        const close = vi.fn().mockResolvedValue(undefined);
+        contexts.push({ close, resolveResume });
+        return {
+          sampleRate: 48_000,
+          state: 'suspended',
+          resume: vi.fn(() => resumed),
+          close,
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createScriptProcessor: vi.fn(() => ({ onaudioprocess: null, connect: vi.fn(), disconnect: vi.fn() })),
+          createGain: vi.fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() })),
+        };
+      }),
+    );
+
+    const cap = createCupMicCapture({ onSamples: vi.fn() });
+    const start1 = cap.start();
+    await vi.waitFor(() => expect(contexts).toHaveLength(1));
+
+    cap.stop();
+    const start2 = cap.start();
+    await vi.waitFor(() => expect(contexts).toHaveLength(2));
+
+    // start() #1 thức dậy trước, khi start() #2 vẫn đang chờ resume().
+    contexts[0].resolveResume();
+    expect(await start1).toBe(false);
+    expect(contexts[1].close).not.toHaveBeenCalled();
+    expect(trackStops[1]).not.toHaveBeenCalled();
+
+    contexts[1].resolveResume();
+    expect(await start2).toBe(true);
+    expect(cap.isCapturing()).toBe(true);
+    expect(contexts[1].close).not.toHaveBeenCalled();
+    expect(trackStops[1]).not.toHaveBeenCalled();
+    // Phần của start() #1 đã được stop() dọn đúng một lần, không bị dọn lại.
+    expect(trackStops[0]).toHaveBeenCalledTimes(1);
+    expect(contexts[0].close).toHaveBeenCalledTimes(1);
+
+    cap.stop();
+    expect(trackStops[1]).toHaveBeenCalledTimes(1);
+    expect(contexts[1].close).toHaveBeenCalledTimes(1);
+  });
+
+  it('LA12: start() cũ bị bỏ gặp lỗi muộn (resume() reject) thì trả false, không báo onError và không dọn tài nguyên của start() mới', async () => {
+    type FakeCtx = {
+      close: ReturnType<typeof vi.fn>;
+      resolveResume: () => void;
+      rejectResume: (err: Error) => void;
+    };
+    const contexts: FakeCtx[] = [];
+    const trackStops: Array<ReturnType<typeof vi.fn>> = [];
+    const getUserMedia = vi.fn(async () => {
+      const stop = vi.fn();
+      trackStops.push(stop);
+      return { getTracks: () => [{ stop }] };
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices: mockEnumerateXvf() } });
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(function MockAudioContext() {
+        let resolveResume!: () => void;
+        let rejectResume!: (err: Error) => void;
+        const resumed = new Promise<void>((resolve, reject) => {
+          resolveResume = resolve;
+          rejectResume = reject;
+        });
+        const close = vi.fn().mockResolvedValue(undefined);
+        contexts.push({ close, resolveResume, rejectResume });
+        return {
+          sampleRate: 48_000,
+          state: 'suspended',
+          resume: vi.fn(() => resumed),
+          close,
+          destination: {},
+          createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+          createScriptProcessor: vi.fn(() => ({ onaudioprocess: null, connect: vi.fn(), disconnect: vi.fn() })),
+          createGain: vi.fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() })),
+        };
+      }),
+    );
+
+    const onError = vi.fn();
+    const cap = createCupMicCapture({ onSamples: vi.fn(), onError });
+    const start1 = cap.start();
+    await vi.waitFor(() => expect(contexts).toHaveLength(1));
+
+    cap.stop();
+    const start2 = cap.start();
+    await vi.waitFor(() => expect(contexts).toHaveLength(2));
+
+    // start() #1 thức dậy bằng lỗi khi start() #2 vẫn đang chờ resume(): đi vào nhánh catch đã bị thay thế.
+    contexts[0].rejectResume(new Error('resume hỏng muộn'));
+    expect(await start1).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    expect(contexts[1].close).not.toHaveBeenCalled();
+    expect(trackStops[1]).not.toHaveBeenCalled();
+
+    contexts[1].resolveResume();
+    expect(await start2).toBe(true);
+    expect(cap.isCapturing()).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+    cap.stop();
   });
 
   it('createCupMicCapture từ chối fail-closed URL blob:/data: thay vì lén chạy addModule hay lùi về ScriptProcessorNode (K156)', async () => {

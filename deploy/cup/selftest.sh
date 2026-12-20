@@ -430,7 +430,9 @@ validate_wled_url() {
   if [[ "$rest" == *:* ]]; then
     host="${rest%%:*}"
     port="${rest#*:}"
-    if [[ ! "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
+    # Chỉ nhận số thập phân không có số 0 đứng đầu, tối đa 5 chữ số. Không dùng (( )) trên chuỗi thô:
+    # bash hiểu "0080"/"099999" là bát phân/lỗi cơ số, in lỗi rác và để lọt cổng sai.
+    if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$port > 65535 )); then
       return 1
     fi
   fi

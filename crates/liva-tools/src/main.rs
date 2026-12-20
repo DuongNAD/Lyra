@@ -2080,34 +2080,64 @@ fn compute_word_errors(ref_text: &str, hyp_text: &str) -> (usize, usize) {
     (dual.n_wer.total_errors, dual.n_wer.reference_words)
 }
 
+/// Đọc WAV PCM 16-bit mono thành f32 trong [-1, 1).
+/// Duyệt chunk đúng chuẩn RIFF (đệm 1 byte khi kích thước lẻ, bỏ qua chunk lạ như `LIST`),
+/// đọc `fmt ` trước `data`; định dạng khác (stereo, 8-bit, float32…) bị từ chối thay vì giải mã sai.
 fn load_audio_wav(path: &Path) -> anyhow::Result<Vec<f32>> {
     let bytes = std::fs::read(path)?;
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         anyhow::bail!("Invalid WAV header");
     }
     let mut pos = 12;
-    let mut samples = Vec::new();
+    // (audio_format, channels, bits_per_sample)
+    let mut fmt: Option<(u16, u16, u16)> = None;
     while pos + 8 <= bytes.len() {
         let chunk_id = &bytes[pos..pos + 4];
-        let Some(chunk_size_bytes) = bytes.get(pos + 4..pos + 8).and_then(|s| s.try_into().ok())
-        else {
-            break;
-        };
-        let chunk_size = u32::from_le_bytes(chunk_size_bytes) as usize;
+        let chunk_size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
         let body_start = pos + 8;
-        if chunk_id == b"data" {
-            let body = &bytes[body_start..(body_start + chunk_size).min(bytes.len())];
-            samples = body
+        let body_end = body_start.saturating_add(chunk_size).min(bytes.len());
+        let body = &bytes[body_start..body_end];
+        if chunk_id == b"fmt " {
+            if body.len() < 16 {
+                anyhow::bail!(
+                    "WAV có chunk fmt bị cắt cụt ({} byte, cần ít nhất 16)",
+                    body.len()
+                );
+            }
+            fmt = Some((
+                u16::from_le_bytes([body[0], body[1]]),
+                u16::from_le_bytes([body[2], body[3]]),
+                u16::from_le_bytes([body[14], body[15]]),
+            ));
+        } else if chunk_id == b"data" {
+            let Some((format, channels, bits)) = fmt else {
+                anyhow::bail!("WAV thiếu chunk fmt trước chunk data");
+            };
+            if format != 1 || channels != 1 || bits != 16 {
+                anyhow::bail!(
+                    "WAV phải là PCM 16-bit mono (đọc được: format={format}, kênh={channels}, bit={bits})"
+                );
+            }
+            return Ok(body
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
-                .collect();
-            break;
+                .collect());
         }
-        pos = body_start + chunk_size + (chunk_size % 2);
+        pos = body_start
+            .saturating_add(chunk_size)
+            .saturating_add(chunk_size % 2);
     }
-    Ok(samples)
+    if fmt.is_none() {
+        anyhow::bail!("WAV thiếu chunk fmt");
+    }
+    anyhow::bail!("WAV thiếu chunk data")
 }
 
 fn write_audio_wav(path: &Path, samples: &[f32], rate: u32) -> anyhow::Result<()> {
@@ -2341,6 +2371,109 @@ async fn run_reembed(args: ReembedArgs) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dựng WAV thủ công: danh sách (id, thân) chunk, tự thêm byte đệm khi thân lẻ.
+    fn build_wav(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut body = b"WAVE".to_vec();
+        for (id, data) in chunks {
+            body.extend_from_slice(*id);
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(data);
+            if data.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn fmt_chunk(format: u16, channels: u16, bits: u16) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&format.to_le_bytes());
+        v.extend_from_slice(&channels.to_le_bytes());
+        v.extend_from_slice(&16000u32.to_le_bytes());
+        v.extend_from_slice(&(16000 * 2u32).to_le_bytes());
+        v.extend_from_slice(&2u16.to_le_bytes());
+        v.extend_from_slice(&bits.to_le_bytes());
+        v
+    }
+
+    fn temp_wav(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("liva-tools-{}-{name}.wav", std::process::id()));
+        std::fs::write(&p, bytes).expect("ghi wav tạm");
+        p
+    }
+
+    #[test]
+    fn wav_roundtrip_write_then_load() {
+        let samples = [0.0f32, 0.5, -0.5, 0.25, -1.0, 0.75];
+        let p = std::env::temp_dir().join(format!("liva-tools-{}-rt.wav", std::process::id()));
+        write_audio_wav(&p, &samples, 16000).expect("ghi");
+        let got = load_audio_wav(&p).expect("đọc");
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(got.len(), samples.len());
+        for (a, b) in samples.iter().zip(&got) {
+            assert!((a - b).abs() <= 1.0 / 32768.0 + 1e-6, "{a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn wav_stereo_bi_tu_choi() {
+        let wav = build_wav(&[(b"fmt ", fmt_chunk(1, 2, 16)), (b"data", vec![0; 8])]);
+        let p = temp_wav("stereo", &wav);
+        let err = load_audio_wav(&p).expect_err("stereo phải lỗi");
+        let _ = std::fs::remove_file(&p);
+        assert!(err.to_string().contains("mono"), "{err}");
+    }
+
+    #[test]
+    fn wav_float32_va_8bit_bi_tu_choi() {
+        for (name, fmt) in [("f32", fmt_chunk(3, 1, 32)), ("u8", fmt_chunk(1, 1, 8))] {
+            let wav = build_wav(&[(b"fmt ", fmt), (b"data", vec![0; 8])]);
+            let p = temp_wav(name, &wav);
+            let err = load_audio_wav(&p).expect_err("định dạng lạ phải lỗi");
+            let _ = std::fs::remove_file(&p);
+            assert!(err.to_string().contains("PCM 16-bit mono"), "{err}");
+        }
+    }
+
+    #[test]
+    fn wav_thieu_data_hoac_fmt_bi_tu_choi() {
+        let only_fmt = build_wav(&[(b"fmt ", fmt_chunk(1, 1, 16))]);
+        let p = temp_wav("nodata", &only_fmt);
+        let err = load_audio_wav(&p).expect_err("thiếu data phải lỗi");
+        let _ = std::fs::remove_file(&p);
+        assert!(err.to_string().contains("data"), "{err}");
+
+        let only_data = build_wav(&[(b"data", vec![0; 4])]);
+        let p = temp_wav("nofmt", &only_data);
+        let err = load_audio_wav(&p).expect_err("thiếu fmt phải lỗi");
+        let _ = std::fs::remove_file(&p);
+        assert!(err.to_string().contains("fmt"), "{err}");
+    }
+
+    #[test]
+    fn wav_chunk_list_le_giua_fmt_va_data_van_doc_dung() {
+        // Chunk LIST thân lẻ (3 byte) -> có 1 byte đệm phải được bỏ qua.
+        let mut data = Vec::new();
+        for v in [1000i16, -2000, 3000] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let wav = build_wav(&[
+            (b"fmt ", fmt_chunk(1, 1, 16)),
+            (b"LIST", vec![1, 2, 3]),
+            (b"data", data),
+        ]);
+        let p = temp_wav("list", &wav);
+        let got = load_audio_wav(&p).expect("đọc");
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(
+            got,
+            vec![1000.0 / 32768.0, -2000.0 / 32768.0, 3000.0 / 32768.0]
+        );
+    }
 
     #[test]
     fn test_cli_parse_probe_db() {

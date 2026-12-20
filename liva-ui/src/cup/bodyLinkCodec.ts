@@ -392,6 +392,113 @@ function decodeJsonPayload<T>(op: FrameTypeCode, payload: Uint8Array): T {
   }
 }
 
+// ---- Kiểm kiểu trường JSON khi giải mã (tương đương serde bên Rust) ----
+// Rust từ chối khung thiếu trường bắt buộc hoặc sai kiểu; TS phải làm đúng như vậy để
+// không để NaN/undefined lọt vào timeline môi hay máy trạng thái. Trường `Option` và
+// `#[serde(default)]` bên Rust vẫn được phép thiếu (hoặc null cho Option).
+
+const U8_MAX = 0xff;
+const U16_MAX = 0xffff;
+const U32_MAX = 0xffff_ffff;
+const MAX_DEVICE_ID_LEN = 64;
+
+const PROTOCOL_ERROR_CODES: readonly string[] = [
+  'ERR_UNSUPPORTED_VERSION',
+  'ERR_INVALID_FRAME',
+  'ERR_HANDSHAKE_REQUIRED',
+  'ERR_UNAUTHORIZED',
+  'ERR_PAIR_DISABLED',
+  'ERR_PAIR_INVALID',
+  'ERR_PAIR_LOCKED',
+  'ERR_DEVICE_BUSY',
+  'ERR_SESSION_SUPERSEDED',
+  'ERR_HEARTBEAT_TIMEOUT',
+  'ERR_BACKPRESSURE',
+  'ERR_INTERNAL',
+];
+const BRAIN_STATES: readonly string[] = ['idle', 'listening', 'thinking', 'speaking', 'interrupted'];
+const PRESENCE_STATES: readonly string[] = ['present', 'away'];
+const PRESENCE_SOURCES: readonly string[] = ['mmwave', 'pir', 'vision', 'manual'];
+
+function badField(op: number, field: string, want: string): BodyLinkCodecError {
+  return new BodyLinkCodecError('invalid_payload', `trường '${field}' thiếu hoặc không phải ${want}`, op);
+}
+
+/** Payload JSON phải là object (serde từ chối null, mảng, số, chuỗi cho struct). */
+function asObject(op: number, raw: unknown): Record<string, unknown> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new BodyLinkCodecError('invalid_payload', 'payload JSON phải là object', op);
+  }
+  return raw as Record<string, unknown>;
+}
+
+/** Số nguyên không âm trong [0, max], như `u8`/`u16`/`u32`/`u64` của Rust. */
+function reqUint(op: number, obj: Record<string, unknown>, field: string, max: number = Number.MAX_SAFE_INTEGER): number {
+  const v = obj[field];
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > max) {
+    throw badField(op, field, 'số nguyên không âm trong miền cho phép');
+  }
+  return v;
+}
+
+function reqString(op: number, obj: Record<string, unknown>, field: string): string {
+  const v = obj[field];
+  if (typeof v !== 'string') throw badField(op, field, 'chuỗi');
+  return v;
+}
+
+function reqBool(op: number, obj: Record<string, unknown>, field: string): boolean {
+  const v = obj[field];
+  if (typeof v !== 'boolean') throw badField(op, field, 'boolean');
+  return v;
+}
+
+function reqEnum<T extends string>(op: number, obj: Record<string, unknown>, field: string, allowed: readonly string[]): T {
+  const v = obj[field];
+  if (typeof v !== 'string' || !allowed.includes(v)) {
+    throw badField(op, field, `một trong [${allowed.join(', ')}]`);
+  }
+  return v as T;
+}
+
+/** `#[serde(default)] Vec<String>`: được thiếu, nhưng nếu có thì phải là mảng chuỗi. */
+function defaultStringArray(op: number, obj: Record<string, unknown>, field: string): string[] {
+  const v = obj[field];
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.some((e) => typeof e !== 'string')) {
+    throw badField(op, field, 'mảng chuỗi');
+  }
+  return v as string[];
+}
+
+/** `Option<_>`: thiếu hoặc null đều là None. */
+function isAbsent(v: unknown): boolean {
+  return v === undefined || v === null;
+}
+
+/** Tương đương `validate_device_id` bên Rust: không rỗng, ≤ 64 byte, không ký tự điều khiển. */
+function assertDeviceId(op: number, val: unknown): asserts val is string {
+  assertNonEmpty(op, 'device_id', val);
+  if (utf8Encoder.encode(val).byteLength > MAX_DEVICE_ID_LEN) {
+    throw new BodyLinkCodecError('invalid_payload', `trường 'device_id' vượt quá ${MAX_DEVICE_ID_LEN} byte`, op);
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(val)) {
+    throw new BodyLinkCodecError('invalid_payload', "trường 'device_id' không được chứa ký tự điều khiển", op);
+  }
+}
+
+function decodeVisemeCues(op: number, obj: Record<string, unknown>): BodyLinkVisemeCue[] {
+  const list = obj.visemes;
+  if (!Array.isArray(list)) throw badField(op, 'visemes', 'mảng');
+  return list.map((entry) => {
+    const cue = asObject(op, entry);
+    const v = cue.v;
+    if (typeof v !== 'string') throw badField(op, 'visemes[].v', 'chuỗi');
+    return { v: normalizeViseme(v), t_ms: reqUint(op, cue, 't_ms') };
+  });
+}
+
 function frameTypeForMessage(message: BodyLinkMessage): FrameTypeCode {
   switch (message.type) {
     case 'mic_in':
@@ -911,117 +1018,158 @@ function decodeMessagePayload(op: FrameTypeCode, payload: Uint8Array): BodyLinkM
     }
 
     case FrameType.VISEME: {
-      const raw = decodeJsonPayload<{
-        turn_epoch: number;
-        base_seq_id: number;
-        visemes: Array<{ v: unknown; t_ms: number }>;
-      }>(op, payload);
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
       const normalized: VisemeData = {
-        turn_epoch: raw.turn_epoch,
-        base_seq_id: raw.base_seq_id,
-        visemes: (raw.visemes ?? []).map((c) => ({ v: normalizeViseme(c.v), t_ms: c.t_ms })),
+        turn_epoch: reqUint(op, raw, 'turn_epoch', U32_MAX),
+        base_seq_id: reqUint(op, raw, 'base_seq_id', U32_MAX),
+        visemes: decodeVisemeCues(op, raw),
       };
       validateVisemeData(normalized, op);
       return { type: 'viseme', data: normalized };
     }
 
     case FrameType.HELLO: {
-      const raw = decodeJsonPayload<HelloData>(op, payload);
-      if (raw.protocol_major !== PROTOCOL_VERSION_MAJOR) {
-        throw new BodyLinkCodecError('unsupported_version', `version ${raw.protocol_major} không hỗ trợ`, op);
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const major = reqUint(op, raw, 'protocol_major', U8_MAX);
+      if (major !== PROTOCOL_VERSION_MAJOR) {
+        throw new BodyLinkCodecError('unsupported_version', `version ${major} không hỗ trợ`, op);
       }
-      assertNonEmpty(op, 'device_id', raw.device_id);
+      assertDeviceId(op, raw.device_id);
       return {
         type: 'hello',
         data: {
-          protocol_major: raw.protocol_major,
-          protocol_minor: raw.protocol_minor,
+          protocol_major: major,
+          protocol_minor: reqUint(op, raw, 'protocol_minor', U16_MAX),
           device_id: raw.device_id,
-          device_name: raw.device_name,
-          auth_token: raw.auth_token,
-          capabilities: raw.capabilities ?? [],
+          device_name: reqString(op, raw, 'device_name'),
+          auth_token: reqString(op, raw, 'auth_token'),
+          capabilities: defaultStringArray(op, raw, 'capabilities'),
         },
       };
     }
 
     case FrameType.HELLO_ACK: {
-      const raw = decodeJsonPayload<HelloAckData>(op, payload);
-      if (raw.protocol_major !== PROTOCOL_VERSION_MAJOR) {
-        throw new BodyLinkCodecError('unsupported_version', `version ${raw.protocol_major} không hỗ trợ`, op);
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const major = reqUint(op, raw, 'protocol_major', U8_MAX);
+      if (major !== PROTOCOL_VERSION_MAJOR) {
+        throw new BodyLinkCodecError('unsupported_version', `version ${major} không hỗ trợ`, op);
       }
-      assertNonEmpty(op, 'server_id', raw.server_id);
-      if (!raw.heartbeat_interval_ms || raw.heartbeat_interval_ms <= 0 || !raw.max_payload_bytes || raw.max_payload_bytes <= 0) {
+      const serverId = reqString(op, raw, 'server_id');
+      assertNonEmpty(op, 'server_id', serverId);
+      const heartbeat = reqUint(op, raw, 'heartbeat_interval_ms');
+      const maxPayload = reqUint(op, raw, 'max_payload_bytes', U32_MAX);
+      if (heartbeat <= 0 || maxPayload <= 0) {
         throw new BodyLinkCodecError('invalid_payload', 'heartbeat_interval_ms và max_payload_bytes phải > 0', op);
       }
       return {
         type: 'hello_ack',
         data: {
-          protocol_major: raw.protocol_major,
-          protocol_minor: raw.protocol_minor,
-          server_id: raw.server_id,
-          heartbeat_interval_ms: raw.heartbeat_interval_ms,
-          max_payload_bytes: raw.max_payload_bytes,
-          capabilities: raw.capabilities ?? [],
+          protocol_major: major,
+          protocol_minor: reqUint(op, raw, 'protocol_minor', U16_MAX),
+          server_id: serverId,
+          heartbeat_interval_ms: heartbeat,
+          max_payload_bytes: maxPayload,
+          capabilities: defaultStringArray(op, raw, 'capabilities'),
         },
       };
     }
 
     case FrameType.ERROR: {
-      const raw = decodeJsonPayload<ErrorData>(op, payload);
-      return { type: 'error', data: raw };
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const data: ErrorData = {
+        code: reqEnum<ProtocolErrorCode>(op, raw, 'code', PROTOCOL_ERROR_CODES),
+        message: reqString(op, raw, 'message'),
+        fatal: reqBool(op, raw, 'fatal'),
+      };
+      if (!isAbsent(raw.ref_seq_id)) {
+        data.ref_seq_id = reqUint(op, raw, 'ref_seq_id', U32_MAX);
+      }
+      return { type: 'error', data };
     }
 
     case FrameType.PAIR_START: {
-      const raw = decodeJsonPayload<PairStartData>(op, payload);
-      if (raw.protocol_major !== PROTOCOL_VERSION_MAJOR) {
-        throw new BodyLinkCodecError('unsupported_version', `version ${raw.protocol_major} không hỗ trợ`, op);
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const major = reqUint(op, raw, 'protocol_major', U8_MAX);
+      if (major !== PROTOCOL_VERSION_MAJOR) {
+        throw new BodyLinkCodecError('unsupported_version', `version ${major} không hỗ trợ`, op);
       }
-      assertNonEmpty(op, 'device_id', raw.device_id);
-      if (!isValidHex(raw.spake_msg_a)) {
+      assertDeviceId(op, raw.device_id);
+      const deviceName = reqString(op, raw, 'device_name');
+      const spakeA = reqString(op, raw, 'spake_msg_a');
+      if (!isValidHex(spakeA)) {
         throw new BodyLinkCodecError('invalid_payload', 'spake_msg_a phải là chuỗi hex chẵn', op);
       }
-      return { type: 'pair_start', data: raw };
+      return {
+        type: 'pair_start',
+        data: { protocol_major: major, device_id: raw.device_id, device_name: deviceName, spake_msg_a: spakeA },
+      };
     }
 
     case FrameType.PAIR_CHALLENGE: {
-      const raw = decodeJsonPayload<PairChallengeData>(op, payload);
-      if (!isValidHex(raw.spake_msg_b)) {
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const spakeB = reqString(op, raw, 'spake_msg_b');
+      if (!isValidHex(spakeB)) {
         throw new BodyLinkCodecError('invalid_payload', 'spake_msg_b phải là chuỗi hex chẵn', op);
       }
-      return { type: 'pair_challenge', data: raw };
+      return { type: 'pair_challenge', data: { spake_msg_b: spakeB } };
     }
 
     case FrameType.PAIR_CONFIRM: {
-      const raw = decodeJsonPayload<PairConfirmData>(op, payload);
-      if (!isValidHex(raw.client_confirm, 64)) {
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const confirm = reqString(op, raw, 'client_confirm');
+      if (!isValidHex(confirm, 64)) {
         throw new BodyLinkCodecError('invalid_payload', 'client_confirm phải là 64 ký tự hex', op);
       }
-      return { type: 'pair_confirm', data: raw };
+      return { type: 'pair_confirm', data: { client_confirm: confirm } };
     }
 
     case FrameType.PAIR_RESULT: {
-      const raw = decodeJsonPayload<PairResultData>(op, payload);
-      validatePairResult(raw, op);
-      return { type: 'pair_result', data: raw };
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const data: PairResultData = {
+        accepted: reqBool(op, raw, 'accepted'),
+        device_id: reqString(op, raw, 'device_id'),
+        device_token: reqString(op, raw, 'device_token'),
+        pinned_cert_sha256: reqString(op, raw, 'pinned_cert_sha256'),
+        server_confirm: reqString(op, raw, 'server_confirm'),
+      };
+      validatePairResult(data, op);
+      return { type: 'pair_result', data };
     }
 
     case FrameType.STATE: {
-      const raw = decodeJsonPayload<StateData>(op, payload);
-      return { type: 'state', data: raw };
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const data: StateData = {
+        state: reqEnum<BrainState>(op, raw, 'state', BRAIN_STATES),
+        turn_epoch: reqUint(op, raw, 'turn_epoch', U32_MAX),
+      };
+      if (!isAbsent(raw.detail)) {
+        data.detail = reqString(op, raw, 'detail');
+      }
+      return { type: 'state', data };
     }
 
     case FrameType.PRESENCE: {
-      const raw = decodeJsonPayload<PresenceData>(op, payload);
-      if (raw.confidence !== undefined && (!Number.isFinite(raw.confidence) || raw.confidence < 0 || raw.confidence > 1)) {
-        throw new BodyLinkCodecError('invalid_payload', 'confidence phải trong [0.0, 1.0]', op);
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const data: PresenceData = {
+        state: reqEnum<PresenceState>(op, raw, 'state', PRESENCE_STATES),
+        source: reqEnum<PresenceSource>(op, raw, 'source', PRESENCE_SOURCES),
+        timestamp_ms: reqUint(op, raw, 'timestamp_ms'),
+      };
+      if (!isAbsent(raw.confidence)) {
+        const c = raw.confidence;
+        if (typeof c !== 'number' || !Number.isFinite(c) || c < 0 || c > 1) {
+          throw new BodyLinkCodecError('invalid_payload', 'confidence phải là số trong [0.0, 1.0]', op);
+        }
+        data.confidence = c;
       }
-      return { type: 'presence', data: raw };
+      return { type: 'presence', data };
     }
 
     case FrameType.MIC_STATUS: {
-      const raw = decodeJsonPayload<MicStatusData>(op, payload);
-      if (typeof raw.mic_muted !== 'boolean') {
-        throw new BodyLinkCodecError('invalid_payload', 'mic_muted phải là boolean', op);
+      const raw = asObject(op, decodeJsonPayload<unknown>(op, payload));
+      const micMuted = reqBool(op, raw, 'mic_muted');
+      if (typeof raw.seq !== 'number' && typeof raw.seq !== 'bigint') {
+        throw badField(op, 'seq', 'số nguyên không âm');
       }
       const seq = toBigUint64(raw.seq, op, 'seq');
       if (seq < 1n) {
@@ -1030,7 +1178,7 @@ function decodeMessagePayload(op: FrameTypeCode, payload: Uint8Array): BodyLinkM
       return {
         type: 'mic_status',
         data: {
-          mic_muted: raw.mic_muted,
+          mic_muted: micMuted,
           seq: fromBigUint64(seq),
         },
       };
