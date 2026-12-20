@@ -2,7 +2,7 @@
 /**
  * cup-pair.mjs — Ghép đôi Cốc Lyra (liva-cup-bridge qua đường hầm SSH 127.0.0.1:9444) với LIVA trên LAN (K192)
  * =============================================================================================================
- * Trang `cup.html` trên nhánh `main` chỉ hiển thị trạng thái (không có form nhập host/cổng/PIN).
+ * Đường dự phòng khi không có bàn phím USB: `cup.html` có form ghép đôi ẩn, chỉ mở bằng bàn phím USB cắm tạm khi Cốc chưa ghép đôi.
  * Script này dùng lại các hàm WebSocket + trích token phiên của `scripts/cup-demo.mjs` để:
  *   1. Đọc `<meta name="liva-cup-token">` từ `http://127.0.0.1:<bridgePort>/cup.html`.
  *   2. Đọc mã PIN 6 chữ số (dạng `123456` hoặc `123-456`) ở chế độ ẩn trên TTY hoặc từ stdin ống dẫn.

@@ -403,7 +403,7 @@ pub fn db_error_hint(err: &str) -> &'static str {
     {
         "\n\nCơ sở dữ liệu có dấu hiệu hỏng. Không xóa hoặc ghi đè file gốc. \
          Sao lưu nguyên file hiện tại, rồi khôi phục một backup đã qua \
-         `quick_check` theo `docs/02-van-hanh/06-backup-restore-sqlite.md`."
+         `quick_check` theo `docs/03-phat-trien-van-hanh/05-sao-luu-va-xu-ly-su-co.md` (mục 3)."
     } else if normalized.contains("unable to open database file")
         || normalized.contains("readonly")
         || normalized.contains("read-only")
@@ -431,6 +431,42 @@ pub enum RouterLoadOutcome {
     AlreadyLoaded,
     /// Không có gì để nạp (provider không phải `local`, hoặc actor không có engine).
     Skipped(String),
+}
+
+#[cfg(test)]
+mod db_error_hint_tests {
+    use super::db_error_hint;
+
+    /// N97 / C11: đường dẫn tài liệu trong thông báo DB hỏng phải là tệp có thật
+    /// trong repo — thông báo từng dẫn tới `docs/02-van-hanh/…` chỉ còn ở lưu trữ.
+    #[test]
+    fn n97_thong_bao_db_hong_dan_toi_tai_lieu_co_that() {
+        let goi_y = db_error_hint("database disk image is malformed");
+        let duong_dan = goi_y
+            .split('`')
+            .find(|doan| doan.starts_with("docs/") && doan.ends_with(".md"))
+            .unwrap_or_else(|| panic!("thông báo không nêu đường dẫn docs/*.md: {goi_y}"));
+        let goc_repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("liva-native-core nằm trong thư mục gốc repo");
+        let tep = goc_repo.join(duong_dan);
+        assert!(
+            tep.is_file(),
+            "thông báo dẫn tới tệp không tồn tại: {}",
+            tep.display()
+        );
+        // Tài liệu đó phải thật sự nói về khôi phục, không chỉ trùng tên.
+        let noi_dung = std::fs::read_to_string(&tep).unwrap();
+        assert!(
+            noi_dung.contains("restore_database"),
+            "{} không mô tả khôi phục",
+            tep.display()
+        );
+        assert!(
+            db_error_hint("file is not a database").contains(duong_dan),
+            "hai dạng lỗi hỏng DB phải cùng một hướng dẫn"
+        );
+    }
 }
 
 /// Load the configured router model into the LLM engine. `force=false` only

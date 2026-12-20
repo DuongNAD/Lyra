@@ -272,6 +272,9 @@ fi
 
 test -x /usr/local/bin/liva-cup-bridge
 test -x /usr/local/bin/liva-cup-selftest
+test -x /usr/local/bin/liva-cup-collect-logs
+test -x /usr/local/bin/liva-cup-kiosk
+test -x /usr/local/bin/liva-cup-check-audio
 test -f /opt/liva-cup/web/cup.html
 test -f /etc/systemd/system/liva-cup-bridge.service
 test -f /etc/chromium/policies/managed/liva-cup-media.json
@@ -414,6 +417,14 @@ test ! -e /etc/systemd/system/liva-cup-bridge.service
 test ! -e "$WP_LUA"
 test ! -e "$WP_CONF"
 test ! -e /etc/chromium/policies/managed/liva-cup-media.json
+# Mọi tệp install.sh đã cài vào /usr/local/bin phải biến mất (LA07: trước đây selftest và collect-logs bị sót).
+for leftover in liva-cup-selftest liva-cup-collect-logs liva-cup-kiosk liva-cup-check-audio; do
+  if [[ -e "/usr/local/bin/$leftover" ]]; then
+    echo "[FAIL] uninstall.sh bỏ sót /usr/local/bin/$leftover" >&2
+    exit 1
+  fi
+done
+test ! -e /opt/liva-cup
 
 echo "[step3] uninstall.sh lần 2 (idempotent)..."
 bash /tmp/cup-stage/uninstall.sh --no-systemctl

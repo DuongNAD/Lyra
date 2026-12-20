@@ -71,6 +71,12 @@ export function parseSpeakerPayload(payload: ArrayBuffer | Uint8Array): SpeakerC
     }
   }
 
+  // Mẫu NaN/±Inf (frame hỏng hoặc TTS lỗi) sẽ lan sang AudioBuffer và lip-sync RMS;
+  // thay bằng im lặng thay vì bỏ cả khung — cùng cách `wavEncode.ts` xử lý.
+  for (let i = 0; i < sampleCount; i++) {
+    if (!Number.isFinite(samples[i])) samples[i] = 0;
+  }
+
   return { turnEpoch, sampleRate, samples };
 }
 
