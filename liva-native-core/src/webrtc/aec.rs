@@ -1204,4 +1204,173 @@ mod tests {
             assert_eq!(aec.render_queue_len(), 0);
         }
     }
+
+    static TEST_LOOPBACK_SERIAL: Mutex<()> = Mutex::new(());
+
+    struct SharedLoopbackResetGuard;
+
+    impl Drop for SharedLoopbackResetGuard {
+        fn drop(&mut self) {
+            let mut slot = SHARED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+        }
+    }
+
+    fn seed_mock_shared_loopback() -> SharedLoopbackResetGuard {
+        let capturer = WasapiLoopbackCapturer {
+            inner: Arc::new(WasapiLoopbackInner {
+                running: AtomicBool::new(true),
+                stream: Mutex::new(None),
+                device_name: "MockSharedLoopback".to_string(),
+                sample_rate: 16_000,
+                channels: 2,
+            }),
+        };
+        let mut slot = SHARED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(SharedLoopbackManager {
+            capturer,
+            subscribers: Arc::new(Mutex::new(Vec::new())),
+        });
+        SharedLoopbackResetGuard
+    }
+
+    #[test]
+    fn ld09_01_stopping_session_a_keeps_session_b_running() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _reset = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        assert!(cap_a.is_running());
+        assert!(cap_b.is_running());
+
+        cap_a.stop();
+
+        assert!(
+            !cap_a.is_running(),
+            "session A must report stopped after stop()"
+        );
+        assert!(
+            cap_b.is_running(),
+            "LD09-01: stopping session A must keep session B running"
+        );
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "LD09-01: shared loopback manager must stay alive while session B is running"
+        );
+
+        cap_b.stop();
+        assert!(!cap_b.is_running());
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "stopping the last active session must tear down shared loopback"
+        );
+    }
+
+    #[test]
+    fn ld09_01_dropping_all_sessions_releases_shared_loopback() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _reset = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        drop(cap_a);
+        assert!(
+            cap_b.is_running(),
+            "dropping session A must keep session B running"
+        );
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "shared loopback manager must stay alive while session B is still alive"
+        );
+
+        drop(cap_b);
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "LD09-01: dropping the last active session must release shared loopback"
+        );
+    }
+
+    #[test]
+    fn ld09_01_repeated_stop_does_not_panic_or_kill_sibling() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _reset = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        // Idle capturer calling stop() repeatedly must not panic or disturb active shared loopback.
+        let idle = WasapiLoopbackCapturer::new();
+        idle.stop();
+        idle.stop();
+        idle.stop();
+        assert!(
+            cap_b.is_running(),
+            "LD09-01: stopping an idle capturer must not affect active session B"
+        );
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "LD09-01: stopping an idle capturer must not clear SHARED_LOOPBACK"
+        );
+
+        // Repeated stop() on session A must be idempotent and must not panic or kill session B.
+        cap_a.stop();
+        cap_a.stop();
+        cap_a.stop();
+        assert!(!cap_a.is_running());
+        assert!(
+            cap_b.is_running(),
+            "LD09-01: repeated stop() on session A must keep session B running"
+        );
+
+        // Repeated stop() on last session B must be idempotent and must not panic.
+        cap_b.stop();
+        cap_b.stop();
+        cap_b.stop();
+        assert!(!cap_b.is_running());
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+        );
+    }
 }
