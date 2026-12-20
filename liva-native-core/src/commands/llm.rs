@@ -113,19 +113,73 @@ pub fn resolve_chat_conversation_id(payload: &Value) -> Result<String, String> {
     }
 }
 
+const MAX_EMBED_BATCH_ITEMS: usize = 128;
+const MAX_EMBED_ITEM_BYTES: usize = 32 * 1024;
+const MAX_EMBED_TOTAL_BYTES: usize = 512 * 1024;
+const MAX_TASK_PLAN_ID_BYTES: usize = 128;
+const MAX_TASK_PLAN_MESSAGE_BYTES: usize = 64 * 1024;
+
+fn parse_optional_sampling_param(
+    payload: &Value,
+    key: &str,
+    default: f32,
+    min: f64,
+    max: f64,
+    exclusive_min: bool,
+) -> Result<f32, String> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let num = v
+                .as_f64()
+                .ok_or_else(|| format!("Invalid '{key}': expected finite number"))?;
+            let above_min = if exclusive_min { num > min } else { num >= min };
+            if !num.is_finite() || !above_min || num > max {
+                let bound = if exclusive_min {
+                    format!("({min}, {max}]")
+                } else {
+                    format!("[{min}, {max}]")
+                };
+                return Err(format!("Invalid '{key}': must be finite in {bound}"));
+            }
+            Ok(num as f32)
+        }
+    }
+}
+
 async fn swap_model(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
     let model_path_str = payload["model_path"]
         .as_str()
         .ok_or_else(|| "Missing 'model_path'".to_string())?;
+    let n_ctx = match payload.get("n_ctx") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = v
+                .as_u64()
+                .ok_or_else(|| "Invalid 'n_ctx': expected unsigned integer".to_string())?;
+            let parsed = usize::try_from(raw)
+                .map_err(|_| format!("Invalid 'n_ctx': {raw} overflows usize"))?;
+            Some(parsed)
+        }
+    };
+    let n_gpu_layers = match payload.get("n_gpu_layers") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = v
+                .as_u64()
+                .ok_or_else(|| "Invalid 'n_gpu_layers': expected unsigned integer".to_string())?;
+            let parsed = u32::try_from(raw)
+                .map_err(|_| format!("Invalid 'n_gpu_layers': {raw} overflows u32"))?;
+            Some(parsed)
+        }
+    };
+    let vocab_only = payload["vocab_only"].as_bool();
+
     let model_path = std::path::Path::new(model_path_str);
     // C2: chỉ cho nạp .gguf trong thư mục model đã cấu hình — không phải
     // đường dẫn tuỳ ý vào parser C++ của llama.cpp.
     let models_dir = configured_models_dir();
     let model_path = verify_model_artifact_async(models_dir, model_path.to_path_buf()).await?;
-
-    let n_ctx = payload["n_ctx"].as_u64().map(|v| v as usize);
-    let n_gpu_layers = payload["n_gpu_layers"].as_u64().map(|v| v as u32);
-    let vocab_only = payload["vocab_only"].as_bool();
 
     let router = state.llm.require_router()?;
     let mut llm_manager = router.lock().await;
@@ -139,13 +193,35 @@ async fn swap_model(state: Arc<AppState>, payload: Value) -> Result<Value, Strin
 async fn embed(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
     let mot_chuoi = payload["input"].is_string();
     let inputs = if let Some(s) = payload["input"].as_str() {
+        if s.len() > MAX_EMBED_ITEM_BYTES {
+            return Err(format!(
+                "'input' vượt giới hạn kích thước ({MAX_EMBED_ITEM_BYTES} byte)"
+            ));
+        }
         vec![s.to_string()]
     } else if let Some(arr) = payload["input"].as_array() {
+        if arr.len() > MAX_EMBED_BATCH_ITEMS {
+            return Err(format!(
+                "'input' batch vượt giới hạn tối đa {MAX_EMBED_BATCH_ITEMS} phần tử"
+            ));
+        }
         let mut list = Vec::with_capacity(arr.len());
+        let mut total_bytes: usize = 0;
         for v in arr {
             let s = v
                 .as_str()
                 .ok_or_else(|| "Invalid string in input list".to_string())?;
+            if s.len() > MAX_EMBED_ITEM_BYTES {
+                return Err(format!(
+                    "Phần tử trong 'input' batch vượt giới hạn kích thước ({MAX_EMBED_ITEM_BYTES} byte)"
+                ));
+            }
+            total_bytes = total_bytes.saturating_add(s.len());
+            if total_bytes > MAX_EMBED_TOTAL_BYTES {
+                return Err(format!(
+                    "Tổng dung lượng 'input' batch vượt giới hạn ({MAX_EMBED_TOTAL_BYTES} byte)"
+                ));
+            }
             list.push(s.to_string());
         }
         list
@@ -316,6 +392,11 @@ async fn task_plan_chat(
         .as_str()
         .ok_or_else(|| "Missing 'taskId' in payload".to_string())?
         .to_string();
+    if task_id.trim().is_empty() || task_id.len() > MAX_TASK_PLAN_ID_BYTES {
+        return Err(format!(
+            "Invalid 'taskId': phải không rỗng và không vượt giới hạn {MAX_TASK_PLAN_ID_BYTES} byte"
+        ));
+    }
 
     let message = payload
         .get("message")
@@ -323,6 +404,28 @@ async fn task_plan_chat(
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Missing 'message' or 'text' in payload".to_string())?
         .to_string();
+    if message.len() > MAX_TASK_PLAN_MESSAGE_BYTES {
+        return Err(format!(
+            "'message' vượt giới hạn kích thước ({MAX_TASK_PLAN_MESSAGE_BYTES} byte)"
+        ));
+    }
+
+    let temperature = parse_optional_sampling_param(
+        &payload,
+        "temperature",
+        llm::persona::TEMP_DEFAULT,
+        0.0,
+        2.0,
+        false,
+    )?;
+    let top_p = parse_optional_sampling_param(
+        &payload,
+        "top_p",
+        llm::persona::TOP_P_DEFAULT,
+        0.0,
+        1.0,
+        true,
+    )?;
 
     let state_clone = state.clone();
     let task_id_clone = task_id.clone();
@@ -359,12 +462,6 @@ async fn task_plan_chat(
         },
     ];
 
-    let temperature = payload["temperature"]
-        .as_f64()
-        .unwrap_or(llm::persona::TEMP_DEFAULT as f64) as f32;
-    let top_p = payload["top_p"]
-        .as_f64()
-        .unwrap_or(llm::persona::TOP_P_DEFAULT as f64) as f32;
     let stream = payload["stream"].as_bool().unwrap_or(tx.is_some());
 
     let task_id_clone = task_id.clone();

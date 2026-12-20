@@ -188,6 +188,8 @@ pub const VISION_MAX_TOKENS_ENV: &str = "LIVA_VISION_MAX_TOKENS";
 pub const DEFAULT_VISION_MAX_TOKENS: usize = 512;
 /// Giới hạn cứng trên cho `vision:ask` (không vượt ngân sách nội bộ của lõi đa phương thức).
 pub const MAX_VISION_TOKENS_HARD_CAP: usize = 512;
+const MAX_VISION_QUESTION_BYTES: usize = 8 * 1024;
+const MAX_VISION_IMAGE_BASE64_BYTES: usize = 20 * 1024 * 1024;
 
 /// Tính trần token hiệu lực cho `vision:ask` từ payload request (`max_tokens`) và biến môi trường
 /// `LIVA_VISION_MAX_TOKENS`. Nếu cả hai đều hợp lệ thì lấy giá trị nhỏ hơn; kẹp trong `[1, 512]`.
@@ -293,19 +295,63 @@ fn resolve_vision_stop_reason(
 /// Hỏi-đáp đa phương thức trên một ảnh, bằng lõi VL hợp nhất (Qwen3-VL / Gemma 4).
 /// Nguồn ảnh: `image` base64 (png/jpg) nếu có, không thì chụp màn hình chính.
 async fn ask(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
-    let gov = state.visual_governor();
-    gov.acquire_visual_slot();
-    let _slot_guard = VisualSlotGuard(&gov);
-
     let question = payload["question"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("Trên màn hình đang hiển thị gì? Mô tả ngắn gọn bằng tiếng Việt.")
         .to_string();
-    let temperature = payload["temperature"].as_f64().unwrap_or(0.7) as f32;
-    let top_p = payload["top_p"].as_f64().unwrap_or(0.8) as f32;
+    if question.len() > MAX_VISION_QUESTION_BYTES {
+        return Err(format!(
+            "'question' vượt giới hạn kích thước ({MAX_VISION_QUESTION_BYTES} byte)"
+        ));
+    }
+
+    let image_b64 = match payload.get("image") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "Invalid 'image': expected base64 string".to_string())?;
+            if s.len() > MAX_VISION_IMAGE_BASE64_BYTES {
+                return Err(format!(
+                    "'image' vượt giới hạn kích thước ({MAX_VISION_IMAGE_BASE64_BYTES} byte)"
+                ));
+            }
+            Some(s.to_string())
+        }
+    };
+
+    let temperature = match payload.get("temperature") {
+        None | Some(Value::Null) => 0.7_f32,
+        Some(v) => {
+            let t = v
+                .as_f64()
+                .ok_or_else(|| "Invalid 'temperature': expected finite number".to_string())?;
+            if !t.is_finite() || !(0.0..=2.0).contains(&t) {
+                return Err("Invalid 'temperature': must be finite in [0.0, 2.0]".to_string());
+            }
+            t as f32
+        }
+    };
+
+    let top_p = match payload.get("top_p") {
+        None | Some(Value::Null) => 0.8_f32,
+        Some(v) => {
+            let p = v
+                .as_f64()
+                .ok_or_else(|| "Invalid 'top_p': expected finite number".to_string())?;
+            if !p.is_finite() || p <= 0.0 || p > 1.0 {
+                return Err("Invalid 'top_p': must be finite in (0.0, 1.0]".to_string());
+            }
+            p as f32
+        }
+    };
+
     let max_tokens = resolve_vision_max_tokens(&payload);
-    let image_b64 = payload["image"].as_str().map(|s| s.to_string());
+
+    let gov = state.visual_governor();
+    gov.acquire_visual_slot();
+    let _slot_guard = VisualSlotGuard(&gov);
 
     // Ảnh phải thật sự tới được model qua `answer_with_image` (mmproj). Một prompt
     // chữ "Vision query: …" gửi cho actor thì model không hề nhìn thấy màn hình.

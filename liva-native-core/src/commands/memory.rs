@@ -35,6 +35,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const RESET_TOKEN_TTL_MS: i64 = 300_000;
 const MAX_PENDING_RESET_TOKENS: usize = 16;
+const MAX_MEMORY_DATA_FACTS: i64 = 5_000;
+const MAX_HYBRID_SEARCH_TOP_K: usize = 100;
 
 #[derive(Debug, Clone)]
 struct PendingResetToken {
@@ -270,9 +272,10 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
                         subject, predicate, scope, origin, sensitivity, sourceTurnId, recorded_at
                  FROM facts
                  WHERE valid_to IS NULL AND expired_at IS NULL
-                 ORDER BY recorded_at DESC, fact_id ASC"
+                 ORDER BY recorded_at DESC, fact_id ASC
+                 LIMIT ?1"
             ).map_err(|e| format!("Prepare facts failed: {}", e))?;
-            let rows_facts = stmt_facts.query_map([], |row| {
+            let rows_facts = stmt_facts.query_map([MAX_MEMORY_DATA_FACTS], |row| {
                 let fact_id: String = row.get(0)?;
                 let raw_key: Option<String> = row.get(1)?;
                 let enc_val: String = row.get(2)?;
@@ -1676,6 +1679,44 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
             // do client tự khai không thể được dùng làm ranh giới conversation memory.
             let filter = parse_untrusted_memory_search_filter(&payload)?;
 
+            let top_k = payload
+                .get("top_k")
+                .and_then(|v| v.as_u64())
+                .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+                .unwrap_or(5)
+                .clamp(1, MAX_HYBRID_SEARCH_TOP_K);
+
+            let dense_weight = match payload.get("dense_weight") {
+                None | Some(Value::Null) => 1.0,
+                Some(v) => {
+                    let w = v.as_f64().ok_or_else(|| {
+                        "Invalid 'dense_weight': expected finite number".to_string()
+                    })?;
+                    if !w.is_finite() || w < 0.0 {
+                        return Err(
+                            "Invalid 'dense_weight': must be a finite non-negative number"
+                                .to_string(),
+                        );
+                    }
+                    w
+                }
+            };
+            let sparse_weight = match payload.get("sparse_weight") {
+                None | Some(Value::Null) => 1.0,
+                Some(v) => {
+                    let w = v.as_f64().ok_or_else(|| {
+                        "Invalid 'sparse_weight': expected finite number".to_string()
+                    })?;
+                    if !w.is_finite() || w < 0.0 {
+                        return Err(
+                            "Invalid 'sparse_weight': must be a finite non-negative number"
+                                .to_string(),
+                        );
+                    }
+                    w
+                }
+            };
+
             // `query_vector` là TUỲ CHỌN từ 22/07/2026. Bắt client tự cấp vector
             // 384 chiều là lý do trực tiếp khiến không client nào gọi được lệnh
             // này (UI không có embedder). Thiếu thì server tự embed query_text —
@@ -1705,11 +1746,6 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
                         .map_err(|e| format!("Embedding task panicked: {}", e))??
                 }
             };
-
-            let top_k = payload["top_k"].as_u64().unwrap_or(5) as usize;
-
-            let dense_weight = payload["dense_weight"].as_f64().unwrap_or(1.0);
-            let sparse_weight = payload["sparse_weight"].as_f64().unwrap_or(1.0);
 
             let results = tokio::task::spawn_blocking(move || {
                 let conn = state
@@ -2535,7 +2571,10 @@ mod tests {
             "LD02-07: memory:search_hybrid phải kẹp top_k theo MAX_HYBRID_SEARCH_TOP_K"
         );
         let export_src = include_str!("memory_export.rs");
-        let export_prod = export_src.split("#[cfg(test)]").next().unwrap_or(export_src);
+        let export_prod = export_src
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(export_src);
         assert!(
             export_prod.contains("MAX_EXPORT_TOTAL_MESSAGES"),
             "LD02-07: memory_export phải có trần tổng số tin nhắn MAX_EXPORT_TOTAL_MESSAGES"

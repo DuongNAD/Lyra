@@ -195,9 +195,21 @@ async fn get_status(state: Arc<AppState>) -> Result<Value, String> {
     }))
 }
 
+const MAX_CUA_AUDIT_LIMIT: usize = 1_000;
+const ADB_DEVICES_TIMEOUT_SECS: u64 = 4;
+
 async fn query_audit_logs(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
-    let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-    let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let limit = payload
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+        .unwrap_or(50)
+        .clamp(1, MAX_CUA_AUDIT_LIMIT);
+    let offset = payload
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+        .unwrap_or(0);
     let session_id = payload
         .get("session_id")
         .and_then(|v| v.as_str())
@@ -261,11 +273,51 @@ async fn query_audit_logs(state: Arc<AppState>, payload: Value) -> Result<Value,
             "source": "sqlite_wal"
         })),
         _ => {
-            // Secondary Fallback: Read from lock-free RAM ring buffer
-            let recent_arcs = state.cua.audit_recorder.get_recent(limit);
+            // Secondary Fallback: Read from lock-free RAM ring buffer with full filter parity
+            let recent_arcs = state
+                .cua
+                .audit_recorder
+                .get_recent(liva_cua::audit::RING_BUFFER_CAPACITY);
+            let matched: Vec<liva_cua::audit::CuaAuditEvent> = recent_arcs
+                .into_iter()
+                .map(|arc| (*arc).clone())
+                .filter(|ev| {
+                    if let Some(ref sid) = filter.session_id
+                        && &ev.session_id != sid
+                    {
+                        return false;
+                    }
+                    if let Some(ref act) = filter.action_type
+                        && &ev.action_type != act
+                    {
+                        return false;
+                    }
+                    if let Some(verdict) = filter.security_verdict
+                        && ev.security_verdict != verdict
+                    {
+                        return false;
+                    }
+                    if let Some(ref proc_name) = filter.process_name
+                        && ev.target_app.process_name.as_deref() != Some(proc_name.as_str())
+                    {
+                        return false;
+                    }
+                    if let Some(start_ms) = filter.start_timestamp_ms
+                        && ev.timestamp_unix_ms < start_ms
+                    {
+                        return false;
+                    }
+                    if let Some(end_ms) = filter.end_timestamp_ms
+                        && ev.timestamp_unix_ms > end_ms
+                    {
+                        return false;
+                    }
+                    true
+                })
+                .collect();
+            let total = matched.len();
             let events: Vec<liva_cua::audit::CuaAuditEvent> =
-                recent_arcs.into_iter().map(|arc| (*arc).clone()).collect();
-            let total = events.len();
+                matched.into_iter().skip(offset).take(limit).collect();
             Ok(json!({
                 "events": events,
                 "total_matched": total,
@@ -436,11 +488,12 @@ async fn execute_som_action(state: Arc<AppState>, payload: Value) -> Result<Valu
 }
 
 async fn run_profile(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
-    let profile_plan: Result<ProfilePlan, _> = if let Some(plan_val) = payload.get("plan").cloned()
-    {
-        serde_json::from_value(plan_val)
-    } else {
-        serde_json::from_value(payload.clone()).or_else(|_| {
+    let profile_plan: Result<ProfilePlan, String> =
+        if let Some(plan_val) = payload.get("plan").cloned() {
+            serde_json::from_value(plan_val).map_err(|e| format!("Failed to parse 'plan': {e}"))
+        } else if let Ok(direct_plan) = serde_json::from_value::<ProfilePlan>(payload.clone()) {
+            Ok(direct_plan)
+        } else {
             let profile_str = payload
                 .get("profile")
                 .and_then(|v| v.as_str())
@@ -464,10 +517,11 @@ async fn run_profile(state: Arc<AppState>, payload: Value) -> Result<Value, Stri
                 .or_else(|| payload.get("hwnd"))
                 .and_then(|v| v.as_u64());
 
-            let steps: Vec<ProfileAction> = payload
-                .get("steps")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
+            let steps: Vec<ProfileAction> = match payload.get("steps") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(steps_val) => serde_json::from_value(steps_val.clone())
+                    .map_err(|e| map_invalid_param(&format!("Invalid 'steps' schema: {e}")))?,
+            };
 
             let mut plan = ProfilePlan::new(plan_id, session_id, profile);
             if let Some(hwnd) = target_hwnd {
@@ -475,8 +529,7 @@ async fn run_profile(state: Arc<AppState>, payload: Value) -> Result<Value, Stri
             }
             plan = plan.with_steps(steps);
             Ok(plan)
-        })
-    };
+        };
 
     let plan = profile_plan
         .map_err(|e| map_invalid_param(&format!("Failed to build ProfilePlan: {e}")))?;
@@ -494,14 +547,24 @@ async fn list_devices(state: Arc<AppState>, _payload: Value) -> Result<Value, St
     let windows = state.cua.list_windows(None).await.unwrap_or_default();
 
     let mut android_devices = Vec::new();
-    if let Ok(output) = tokio::process::Command::new("adb")
-        .args(["devices", "-l"])
-        .output()
-        .await
+    let mut adb_cmd = tokio::process::Command::new("adb");
+    adb_cmd.args(["devices", "-l"]).kill_on_drop(true);
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(ADB_DEVICES_TIMEOUT_SECS),
+        adb_cmd.output(),
+    )
+    .await
     {
-        if output.status.success() {
+        Ok(Ok(output)) if output.status.success() => {
             let out_str = String::from_utf8_lossy(&output.stdout);
             android_devices = liva_cua::adb::parse_adb_devices(&out_str);
+        }
+        Ok(Ok(_)) | Ok(Err(_)) => {}
+        Err(_) => {
+            tracing::warn!(
+                timeout_secs = ADB_DEVICES_TIMEOUT_SECS,
+                "adb devices -l timed out; returning empty android_devices list"
+            );
         }
     }
 

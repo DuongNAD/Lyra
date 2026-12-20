@@ -23,6 +23,20 @@ const OWNED: &[&str] = &["get_tasks", "add_task", "delete_task", "update_task"];
 
 /// Trần thời điểm hạn công việc hợp lệ (01/01/2100 UTC, UNIX giây) tránh tràn khi đổi sang ms.
 pub const MAX_TASK_DUE_AT_SECS: i64 = 4_102_444_800;
+const MAX_TASK_LIST_ROWS: i64 = 1_000;
+const MAX_TASK_ID_BYTES: usize = 128;
+const MAX_TASK_TITLE_BYTES: usize = 512;
+const MAX_TASK_DESCRIPTION_BYTES: usize = 16_384;
+const MAX_TASK_RESULT_BYTES: usize = 32_768;
+
+fn check_task_field_len(field: &str, value: &str, max_bytes: usize) -> Result<(), String> {
+    if value.len() > max_bytes {
+        return Err(format!(
+            "Trường '{field}' vượt giới hạn kích thước ({max_bytes} byte)"
+        ));
+    }
+    Ok(())
+}
 
 /// Lệnh này có thuộc miền task không.
 pub fn owns(command: &str) -> bool {
@@ -164,10 +178,10 @@ async fn get_tasks_from_db_inner(
             let mut stmt = conn.prepare(
                 "SELECT id, title, description, status, priority, result, created_at, updated_at, \
                         due_at, due_reminded_at \
-                 FROM tasks",
+                 FROM tasks LIMIT ?1",
             )?;
 
-            let rows = stmt.query_map([], |row| {
+            let rows = stmt.query_map([MAX_TASK_LIST_ROWS], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -289,7 +303,18 @@ async fn add_task_to_db_inner(
     let priority = payload["priority"].as_str().unwrap_or("medium").to_string();
     let status = payload["status"].as_str().unwrap_or("pending").to_string();
     let result_plain = payload["result"].as_str().unwrap_or("").to_string();
+    check_task_field_len("title", &title, MAX_TASK_TITLE_BYTES)?;
+    check_task_field_len("description", &description, MAX_TASK_DESCRIPTION_BYTES)?;
+    check_task_field_len("result", &result_plain, MAX_TASK_RESULT_BYTES)?;
     let due_at = parse_optional_due_at(&payload)?;
+
+    let id = match payload.get("id").and_then(|v| v.as_str()) {
+        Some(id_str) => {
+            check_task_field_len("id", id_str, MAX_TASK_ID_BYTES)?;
+            id_str.to_string()
+        }
+        None => rand::random::<u64>().to_string(),
+    };
 
     let (stored_title, stored_desc, stored_result) = match crypto {
         Some(engine) => (
@@ -298,11 +323,6 @@ async fn add_task_to_db_inner(
             encrypt_stored_field(engine, &result_plain)?,
         ),
         None => (title, description, result_plain),
-    };
-
-    let id = match payload.get("id").and_then(|v| v.as_str()) {
-        Some(id_str) => id_str.to_string(),
-        None => rand::random::<u64>().to_string(),
     };
 
     let now = bay_gio();
@@ -373,10 +393,20 @@ async fn update_task_in_db_inner(
     payload: Value,
 ) -> Result<Value, String> {
     let id = chuoi_bat_buoc(&payload, "id")?;
+    check_task_field_len("id", &id, MAX_TASK_ID_BYTES)?;
     let updates = payload["updates"]
         .as_object()
         .cloned()
         .ok_or_else(|| "Missing or invalid 'updates' object".to_string())?;
+    if let Some(t) = updates.get("title").and_then(|v| v.as_str()) {
+        check_task_field_len("title", t, MAX_TASK_TITLE_BYTES)?;
+    }
+    if let Some(d) = updates.get("description").and_then(|v| v.as_str()) {
+        check_task_field_len("description", d, MAX_TASK_DESCRIPTION_BYTES)?;
+    }
+    if let Some(r) = updates.get("result").and_then(|v| v.as_str()) {
+        check_task_field_len("result", r, MAX_TASK_RESULT_BYTES)?;
+    }
     let due_patch = parse_due_at_patch_from_map(&updates)?;
 
     db.writer_actor

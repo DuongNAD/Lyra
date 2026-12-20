@@ -25,6 +25,7 @@ const OWNED: &[&str] = &[
     "integration:smart_home_control",
     "integrations:list",
 ];
+const MAX_TELEGRAM_TEXT_BYTES: usize = 16_384;
 
 /// Lệnh này có thuộc miền tích hợp ngoài không.
 ///
@@ -80,6 +81,15 @@ fn send_text(payload: Value) -> Result<Value, String> {
              prefer message:draft + message:confirm"
                 .to_string(),
         );
+    }
+
+    if text.trim().is_empty() {
+        return Err("'text' không được rỗng".to_string());
+    }
+    if text.len() > MAX_TELEGRAM_TEXT_BYTES {
+        return Err(format!(
+            "'text' vượt giới hạn kích thước ({MAX_TELEGRAM_TEXT_BYTES} byte)"
+        ));
     }
 
     let token = crate::telegram::read_bot_token_from_env().ok_or("Bot token missing")?;
