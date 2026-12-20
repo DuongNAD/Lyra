@@ -583,4 +583,39 @@ mod tests {
             outbox::TakeResult::Locked
         ));
     }
+
+    #[tokio::test]
+    async fn ld02_14_contacts_upsert_and_message_draft_reject_oversized_fields() {
+        let state = state_co_danh_ba().await;
+        let err_name = handle(
+            Arc::clone(&state),
+            "contacts:upsert",
+            json!({
+                "name": "n".repeat(500),
+                "platform": "telegram",
+                "handle": "12345"
+            }),
+        )
+        .await
+        .expect_err("LD02-14: contacts:upsert với name vượt trần phải trả Err");
+        assert!(
+            err_name.contains("name") || err_name.contains("giới hạn"),
+            "LD02-14: lỗi phải nêu giới hạn name, nhận: {err_name}"
+        );
+
+        let err_text = handle(
+            Arc::clone(&state),
+            "message:draft",
+            json!({
+                "to": "Minh",
+                "text": "m".repeat(20_000)
+            }),
+        )
+        .await
+        .expect_err("LD02-14: message:draft với text vượt trần phải trả Err");
+        assert!(
+            err_text.contains("text") || err_text.contains("giới hạn"),
+            "LD02-14: lỗi phải nêu giới hạn text, nhận: {err_text}"
+        );
+    }
 }

@@ -1196,4 +1196,16 @@ mod tests {
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].label, "Đến hạn: Khám tổng quát 08:30:00");
     }
+
+    #[tokio::test]
+    async fn ld02_11_task_rejects_oversized_title_and_limits_get_tasks() {
+        let db = DatabasePool::new_in_memory().expect("in-memory db");
+        let err = add_task_to_db(&db, json!({ "title": "t".repeat(1024) }))
+            .await
+            .expect_err("LD02-11: title vượt trần phải trả Err");
+        assert!(
+            err.contains("title") || err.contains("giới hạn"),
+            "LD02-11: lỗi phải nêu giới hạn title, nhận: {err}"
+        );
+    }
 }

@@ -150,4 +150,18 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn ld02_11_send_text_rejects_oversized_text() {
+        let err = send_text(json!({
+            "chatId": "1234567",
+            "text": "a".repeat(20_000),
+            "confirmed": true
+        }))
+        .expect_err("LD02-11: text vượt trần phải bị từ chối");
+        assert!(
+            err.contains("text") || err.contains("giới hạn"),
+            "LD02-11: lỗi phải nêu giới hạn text, nhận: {err}"
+        );
+    }
 }

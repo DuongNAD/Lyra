@@ -474,4 +474,58 @@ mod tests {
             "byte_limit"
         );
     }
+
+    #[tokio::test]
+    async fn ld02_09_vision_ask_rejects_oversized_image_and_invalid_sampling_before_router() {
+        let db = crate::db::DatabasePool::new_in_memory().expect("in-memory db");
+        let mock_capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            16,
+            16,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        let state = Arc::new(AppState {
+            db,
+            crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
+            stt: tokio::sync::Mutex::new(crate::stt::SttManager::new("nonexistent")),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            embedder: AppState::empty_embedder(),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                mock_capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        });
+
+        let err_img = handle(
+            state.clone(),
+            "ask",
+            json!({ "question": "Đây là gì?", "image": "A".repeat(21 * 1024 * 1024) }),
+        )
+        .await
+        .expect_err("LD02-09: ảnh base64 vượt trần phải bị từ chối trước router");
+        assert!(
+            err_img.contains("image") || err_img.contains("giới hạn"),
+            "LD02-09: lỗi phải nêu giới hạn image, nhận: {err_img}"
+        );
+
+        let err_temp = handle(
+            state,
+            "ask",
+            json!({ "question": "Đây là gì?", "temperature": 9.5 }),
+        )
+        .await
+        .expect_err("LD02-09: temperature ngoài biên phải bị từ chối trước router");
+        assert!(
+            err_temp.contains("temperature"),
+            "LD02-09: lỗi phải nêu temperature, nhận: {err_temp}"
+        );
+    }
 }

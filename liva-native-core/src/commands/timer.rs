@@ -1181,4 +1181,30 @@ mod tests {
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].label, "Họp bác sĩ lúc 10:30:00");
     }
+
+    #[tokio::test]
+    async fn ld02_11_list_timers_include_inactive_is_bounded() {
+        let db = DatabasePool::new_in_memory().expect("in-memory db");
+        db.writer_actor
+            .execute(|conn| {
+                for i in 0..600i64 {
+                    conn.execute(
+                        "INSERT INTO timers (id, kind, label, fire_at_ms, duration_ms, status, created_at_ms)
+                         VALUES (?1, 'timer', 'done', ?2, 1000, 'fired', ?2)",
+                        rusqlite::params![format!("tmr_hist_{i:04}"), 10_000 + i],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })
+            .await
+            .expect("seed 600 fired timers");
+
+        let rows = list_timers(&db, true, 100_000).await.expect("list_timers");
+        assert!(
+            rows.len() <= 500,
+            "LD02-11: timer:list include_inactive phải có LIMIT <= 500, nhận {}",
+            rows.len()
+        );
+    }
 }

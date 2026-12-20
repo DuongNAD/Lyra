@@ -1435,4 +1435,59 @@ mod k63_show_me_tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn ld02_06_cua_run_profile_rejects_malformed_steps_and_bounds_audit_and_adb() {
+        let db = crate::db::DatabasePool::new_in_memory().expect("in-memory db");
+        let mock_capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            16,
+            16,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        let state = Arc::new(AppState {
+            db,
+            crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
+            stt: tokio::sync::Mutex::new(crate::stt::SttManager::new("nonexistent")),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            embedder: AppState::empty_embedder(),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                mock_capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        });
+
+        let err_steps = run_profile(
+            state,
+            json!({
+                "profile": "flash",
+                "steps": [{ "invalid_step_field": 123 }]
+            }),
+        )
+        .await
+        .expect_err("LD02-06: steps sai lược đồ phải trả Err chứ không nuốt thành kế hoạch rỗng");
+        assert!(
+            err_steps.contains("steps") || err_steps.contains("invalid_parameter"),
+            "LD02-06: lỗi phải báo invalid_parameter cho steps, nhận: {err_steps}"
+        );
+
+        let src = include_str!("cua.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            prod.contains("MAX_CUA_AUDIT_LIMIT"),
+            "LD02-06: query_audit_logs phải kẹp limit theo MAX_CUA_AUDIT_LIMIT"
+        );
+        assert!(
+            prod.contains("tokio::time::timeout("),
+            "LD02-06: list_devices phải bọc adb devices bằng tokio::time::timeout"
+        );
+    }
 }

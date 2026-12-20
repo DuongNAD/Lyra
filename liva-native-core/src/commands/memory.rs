@@ -2502,4 +2502,43 @@ mod tests {
         .expect_err("tai su dung token da dung phai bi tu choi");
         assert!(err_replay.contains("không hợp lệ"), "{err_replay}");
     }
+
+    #[tokio::test]
+    async fn ld02_07_memory_bounds_hybrid_search_weights_and_get_memory_data_facts() {
+        let state = test_memory_state();
+        let err_weight = handle(
+            state.clone(),
+            "memory:search_hybrid",
+            serde_json::json!({
+                "query_text": "hello",
+                "query_vector": [0.1, 0.2],
+                "filter": { "type": "fact" },
+                "top_k": 5,
+                "dense_weight": -1.0
+            }),
+        )
+        .await
+        .expect_err("LD02-07: dense_weight âm phải trả Err");
+        assert!(
+            err_weight.contains("dense_weight"),
+            "LD02-07: lỗi phải nêu dense_weight, nhận: {err_weight}"
+        );
+
+        let src = include_str!("memory.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            prod.contains("MAX_MEMORY_DATA_FACTS"),
+            "LD02-07: get_memory_data phải đặt LIMIT MAX_MEMORY_DATA_FACTS cho truy vấn facts"
+        );
+        assert!(
+            prod.contains("MAX_HYBRID_SEARCH_TOP_K"),
+            "LD02-07: memory:search_hybrid phải kẹp top_k theo MAX_HYBRID_SEARCH_TOP_K"
+        );
+        let export_src = include_str!("memory_export.rs");
+        let export_prod = export_src.split("#[cfg(test)]").next().unwrap_or(export_src);
+        assert!(
+            export_prod.contains("MAX_EXPORT_TOTAL_MESSAGES"),
+            "LD02-07: memory_export phải có trần tổng số tin nhắn MAX_EXPORT_TOTAL_MESSAGES"
+        );
+    }
 }

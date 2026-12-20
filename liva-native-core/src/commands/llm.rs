@@ -660,4 +660,52 @@ mod tests {
         assert!(err_desc.contains("fail-closed"), "err={err_desc}");
         assert!(!err_desc.contains("v2:"), "không rò ciphertext: {err_desc}");
     }
+
+    #[tokio::test]
+    async fn ld02_04_llm_rejects_overflow_swap_oversized_embed_and_invalid_sampling() {
+        let state = create_test_state();
+
+        let err_swap = handle(
+            state.clone(),
+            "llm:swap_model",
+            json!({ "model_path": "missing.gguf", "n_gpu_layers": 4_294_967_296u64 }),
+            None,
+            None,
+        )
+        .await
+        .expect_err("LD02-04: n_gpu_layers tràn u32 phải Err");
+        assert!(
+            err_swap.contains("n_gpu_layers"),
+            "LD02-04: lỗi phải nêu rõ n_gpu_layers tràn u32, nhận: {err_swap}"
+        );
+
+        let big_batch: Vec<String> = (0..200).map(|i| format!("item-{i}")).collect();
+        let err_embed = handle(
+            state.clone(),
+            "llm:embed",
+            json!({ "input": big_batch }),
+            None,
+            None,
+        )
+        .await
+        .expect_err("LD02-04: embed batch vượt trần phải Err");
+        assert!(
+            err_embed.contains("batch") || err_embed.contains("giới hạn"),
+            "LD02-04: lỗi phải nêu giới hạn batch, nhận: {err_embed}"
+        );
+
+        let err_temp = handle(
+            state,
+            "task_plan_chat",
+            json!({ "taskId": "t1", "message": "hi", "temperature": -0.5 }),
+            None,
+            None,
+        )
+        .await
+        .expect_err("LD02-04: temperature âm phải bị chặn trước khi truy vấn DB/LLM");
+        assert!(
+            err_temp.contains("temperature"),
+            "LD02-04: lỗi phải nêu temperature không hợp lệ, nhận: {err_temp}"
+        );
+    }
 }
