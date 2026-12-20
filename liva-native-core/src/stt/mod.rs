@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tokenizer::SttTokenizer;
 
+/// Trần số token Nemotron tích luỹ trong một câu (vượt thì bỏ token cũ nhất,
+/// cùng ngữ nghĩa "giữ đuôi" với `parakeet::STREAMING_BUFFER_MAX_SAMPLES`).
+/// 20 s âm thanh ≈ 20 s / 80 ms = 250 khung; 4096 dư xa cho lời nói thật.
+pub(crate) const NEMOTRON_MAX_ACCUMULATED_TOKENS: usize = 4096;
+
 /// Streaming transcript output containing partial or final text and acoustic metrics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamingTranscript {
@@ -407,6 +412,9 @@ impl SttManager {
         is_last: bool,
         allow_parakeet: bool,
     ) -> Result<Option<String>, String> {
+        // NaN/Inf ở cửa vào sẽ đầu độc `prev_sample` và chuẩn hoá mel cả câu.
+        let audio = dsp::sanitize_samples(audio);
+        let audio: &[f32] = &audio;
         self.last_used = Instant::now();
         if is_last {
             if !self.is_streaming {
@@ -454,6 +462,14 @@ impl SttManager {
 
         // 2. Append to residual buffer
         self.residual_samples.extend_from_slice(&preemphed);
+        // Trần như Parakeet (`STREAMING_BUFFER_MAX_SAMPLES`): vượt thì bỏ phần cũ nhất.
+        if dsp::cap_keep_newest(
+            &mut self.residual_samples,
+            parakeet::STREAMING_BUFFER_MAX_SAMPLES,
+        ) > 0
+        {
+            tracing::warn!("Nemotron residual buffer over cap; dropped oldest samples");
+        }
 
         let mut decoded_any = false;
 
@@ -468,6 +484,10 @@ impl SttManager {
 
             if !new_tokens.is_empty() {
                 self.accumulated_tokens.extend(new_tokens);
+                dsp::cap_keep_newest(
+                    &mut self.accumulated_tokens,
+                    NEMOTRON_MAX_ACCUMULATED_TOKENS,
+                );
                 decoded_any = true;
             }
 
@@ -487,6 +507,10 @@ impl SttManager {
                 let log_mel = self.dsp.compute_log_mel_spectrogram(&padded)?;
                 let new_tokens = engine.run_chunk(&log_mel, 65)?;
                 self.accumulated_tokens.extend(new_tokens);
+                dsp::cap_keep_newest(
+                    &mut self.accumulated_tokens,
+                    NEMOTRON_MAX_ACCUMULATED_TOKENS,
+                );
             }
 
             let final_text = tokenizer.decode(&self.accumulated_tokens)?;
