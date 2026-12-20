@@ -497,4 +497,144 @@ mod tests {
         let err = root_token.attenuate(expand_to_wildcard).unwrap_err();
         assert!(matches!(err, SecurityError::PrivilegeEscalationDetected(_)));
     }
+
+    fn ld04_04_root(
+        resource: &str,
+        principal: Principal,
+        plan_hash: Option<[u8; 32]>,
+    ) -> CapabilityGrant {
+        CapabilityGrant {
+            grant_id: "grant_root".into(),
+            parent_grant_id: None,
+            epoch: 1,
+            principal,
+            allowed_tools: vec!["fs:read".into()],
+            resource_patterns: vec![resource.into()],
+            max_risk_tier: RiskTier::R1,
+            allowed_recipients: vec![],
+            max_uses: None,
+            expires_at: None,
+            plan_hash,
+        }
+    }
+
+    /// LD04-04: tiền tố đường dẫn phải dừng ở ranh giới thư mục.
+    #[test]
+    fn test_ld04_04_resource_prefix_respects_path_boundary() {
+        let master_key = [3u8; 32];
+        // Cha không có '*': con "/data/workspace_secret/*" KHÔNG được khớp "/data/work".
+        let root = ld04_04_root("/data/work", Principal::Owner, None);
+        let token = CapabilityToken::new_root(root.clone(), &master_key);
+        let sibling = CapabilityGrant {
+            grant_id: "child".into(),
+            parent_grant_id: Some("grant_root".into()),
+            resource_patterns: vec!["/data/workspace_secret/*".into()],
+            ..root.clone()
+        };
+        assert!(
+            matches!(
+                token.attenuate(sibling),
+                Err(SecurityError::PrivilegeEscalationDetected(_))
+            ),
+            "thư mục anh em có chung tiền tố chữ phải bị từ chối"
+        );
+
+        // Cha có '*' trong một đoạn tên: "/data/work*" là glob có chủ ý, con vẫn phải nằm trong tiền tố.
+        // Đầu vào hợp lệ: con nằm dưới "/data/work/" khi cha là đường dẫn trần.
+        let inside = CapabilityGrant {
+            grant_id: "child_ok".into(),
+            parent_grant_id: Some("grant_root".into()),
+            resource_patterns: vec!["/data/work/sub/*".into()],
+            ..root.clone()
+        };
+        assert!(token.attenuate(inside).is_ok());
+
+        // Cha "/data/workspace/*": con "/data/workspace_secret/*" cũng phải bị từ chối.
+        let root_glob = ld04_04_root("/data/workspace/*", Principal::Owner, None);
+        let glob_token = CapabilityToken::new_root(root_glob.clone(), &master_key);
+        let sibling2 = CapabilityGrant {
+            grant_id: "child2".into(),
+            parent_grant_id: Some("grant_root".into()),
+            resource_patterns: vec!["/data/workspace_secret/*".into()],
+            ..root_glob
+        };
+        assert!(glob_token.attenuate(sibling2).is_err());
+    }
+
+    /// LD04-04: token con không được đổi principal so với token cha.
+    #[test]
+    fn test_ld04_04_principal_cannot_be_elevated() {
+        let master_key = [4u8; 32];
+        let untrusted = Principal::UntrustedExternal {
+            channel_id: "telegram".into(),
+            sender_address: "stranger".into(),
+            is_public_channel: true,
+        };
+        let root = ld04_04_root("*", untrusted, None);
+        let token = CapabilityToken::new_root(root.clone(), &master_key);
+        let elevated = CapabilityGrant {
+            grant_id: "child".into(),
+            parent_grant_id: Some("grant_root".into()),
+            principal: Principal::Owner,
+            ..root.clone()
+        };
+        assert!(
+            matches!(
+                token.attenuate(elevated),
+                Err(SecurityError::PrivilegeEscalationDetected(_))
+            ),
+            "UntrustedExternal không được nâng thành Owner khi attenuate"
+        );
+        let same = CapabilityGrant {
+            grant_id: "child_same".into(),
+            parent_grant_id: Some("grant_root".into()),
+            ..root
+        };
+        assert!(token.attenuate(same).is_ok());
+    }
+
+    /// LD04-04: plan_hash của cha không được bỏ hay đổi ở token con.
+    #[test]
+    fn test_ld04_04_plan_hash_binding_cannot_be_dropped() {
+        let master_key = [5u8; 32];
+        let root = ld04_04_root("*", Principal::Owner, Some([9u8; 32]));
+        let token = CapabilityToken::new_root(root.clone(), &master_key);
+        let dropped = CapabilityGrant {
+            grant_id: "child_none".into(),
+            parent_grant_id: Some("grant_root".into()),
+            plan_hash: None,
+            ..root.clone()
+        };
+        assert!(
+            matches!(
+                token.attenuate(dropped),
+                Err(SecurityError::PrivilegeEscalationDetected(_))
+            ),
+            "plan_hash Some -> None phải bị từ chối"
+        );
+        let swapped = CapabilityGrant {
+            grant_id: "child_other".into(),
+            parent_grant_id: Some("grant_root".into()),
+            plan_hash: Some([1u8; 32]),
+            ..root.clone()
+        };
+        assert!(token.attenuate(swapped).is_err());
+        let same = CapabilityGrant {
+            grant_id: "child_same".into(),
+            parent_grant_id: Some("grant_root".into()),
+            ..root.clone()
+        };
+        assert!(token.attenuate(same).is_ok());
+
+        // Cha không ràng plan_hash: con được phép thêm ràng buộc (hẹp hơn).
+        let open_root = ld04_04_root("*", Principal::Owner, None);
+        let open_token = CapabilityToken::new_root(open_root.clone(), &master_key);
+        let bound = CapabilityGrant {
+            grant_id: "child_bound".into(),
+            parent_grant_id: Some("grant_root".into()),
+            plan_hash: Some([2u8; 32]),
+            ..open_root
+        };
+        assert!(open_token.attenuate(bound).is_ok());
+    }
 }
