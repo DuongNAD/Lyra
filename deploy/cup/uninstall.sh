@@ -13,6 +13,8 @@ AUTOSTART_DEST="/etc/xdg/autostart/liva-cup-kiosk.desktop"
 BIN_DEST="/usr/local/bin/liva-cup-bridge"
 KIOSK_DEST="/usr/local/bin/liva-cup-kiosk"
 AUDIO_CHECK_DEST="/usr/local/bin/liva-cup-check-audio"
+SELFTEST_DEST="/usr/local/bin/liva-cup-selftest"
+LOG_COLLECT_DEST="/usr/local/bin/liva-cup-collect-logs"
 WIREPLUMBER_LUA_DEST="/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua"
 WIREPLUMBER_CONF_DEST="/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf"
 CHROMIUM_MEDIA_POLICY_DEST="/etc/chromium/policies/managed/liva-cup-media.json"
@@ -51,13 +53,17 @@ fi
 
 if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
-  systemctl daemon-reload || true
 fi
 
-rm -f "$SERVICE_DEST" "$AUTOSTART_DEST" "$BIN_DEST" "$KIOSK_DEST" "$AUDIO_CHECK_DEST" "$WIREPLUMBER_LUA_DEST" "$WIREPLUMBER_CONF_DEST" "$CHROMIUM_MEDIA_POLICY_DEST"
+rm -f "$SERVICE_DEST" "$AUTOSTART_DEST" "$BIN_DEST" "$KIOSK_DEST" "$AUDIO_CHECK_DEST" "$SELFTEST_DEST" "$LOG_COLLECT_DEST" "$WIREPLUMBER_LUA_DEST" "$WIREPLUMBER_CONF_DEST" "$CHROMIUM_MEDIA_POLICY_DEST"
 rm -f "$ASR_BIN_DEST" "$ASR_LIB_DEST" "$SERVICE_DROPIN"
 rmdir "$(dirname "$SERVICE_DROPIN")" 2>/dev/null || true
 rm -rf "$WEB_ROOT"
+
+# Nạp lại systemd SAU khi đã xoá unit và drop-in, để systemd không còn giữ unit đã gỡ.
+if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload || true
+fi
 
 if [[ "$PURGE_STATE" -eq 1 ]]; then
   rm -rf "$STATE_DIR"

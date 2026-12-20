@@ -61,25 +61,7 @@ impl Muc {
 
 /// Tìm một chương trình trên `PATH` (thêm `.exe` trên Windows).
 fn tren_path(ten: &str) -> Option<PathBuf> {
-    let exts: &[&str] = if cfg!(windows) {
-        &["exe", "cmd", "bat"]
-    } else {
-        &[""]
-    };
-    let path = std::env::var_os("PATH")?;
-    for thu_muc in std::env::split_paths(&path) {
-        for ext in exts {
-            let ung_vien = if ext.is_empty() {
-                thu_muc.join(ten)
-            } else {
-                thu_muc.join(format!("{ten}.{ext}"))
-            };
-            if ung_vien.is_file() {
-                return Some(ung_vien);
-            }
-        }
-    }
-    None
+    crate::tts::espeak::tim_tren_path(ten)
 }
 
 /// Rút gọn đường dẫn cho dễ đọc: bỏ tiền tố thư mục repo nếu có.
@@ -95,12 +77,14 @@ fn gon(p: &Path) -> String {
     }
 }
 
-/// Đường thị giác: **bốn** điều kiện độc lập, và chỉ đủ cả bốn mới dùng được
-/// thật. Đây là năng lực duy nhất mà "có chạy" và "dùng được" là hai chuyện
+/// Đường thị giác: **ba** điều kiện độc lập (CUDA, GPU thấy được,
+/// `n_gpu_layers > 0`), và chỉ đủ cả ba mới dùng được thật. Profile build KHÔNG
+/// còn là điều kiện: bản debug chạy được `vision:ask` từ khi guard CRT bị gỡ
+/// (xem `engine.rs#answer_with_image`), chỉ là chưa có số đo GPU cho nó. Đây là năng lực duy nhất mà "có chạy" và "dùng được" là hai chuyện
 /// khác nhau — 80 s mỗi lượt về mặt kỹ thuật là chạy, về mặt hội thoại là không.
 ///
 /// Điều kiện thứ tư (`n_gpu_layers`) là chỗ suýt thành một "xanh giả" nữa: có
-/// đủ release + CUDA + GPU mà `LIVA_LLM_N_GPU_LAYERS` để mặc định thì vẫn ~80 s,
+/// đủ CUDA + GPU mà `LIVA_LLM_N_GPU_LAYERS` để mặc định thì vẫn ~80 s,
 /// vì mặc định là **0** (`boot.rs:177-180`) và `MtmdContextParams.use_gpu` được
 /// đặt bằng `n_gpu_layers > 0` — tức bộ mã hoá ảnh nằm hẳn trên CPU, GPU đứng
 /// không. Đúng kiểu suy giảm im lặng mà U3 sinh ra để bắt, nên nó phải là một
@@ -113,12 +97,6 @@ fn gon(p: &Path) -> String {
 fn muc_vision(la_debug: bool, co_cuda: bool, co_gpu: bool, n_gpu_layers: u32) -> Muc {
     const TEN: &str = "Nhìn màn hình (vision:ask)";
 
-    if la_debug {
-        return Muc::moi(TEN, Some(false), "build DEBUG").vi(
-            "Trả lỗi ngay, không chạy: CMake dùng CRT debug còn Rust dùng CRT release \
-             ⇒ lệch bảng file-descriptor, bộ nạp mmproj abort. Cần `cargo build --release`.",
-        );
-    }
     if !co_cuda {
         return Muc::moi(TEN, Some(false), "bản cài CPU (chưa bật tăng tốc GPU CUDA)").vi(
             "~80 s mỗi lượt trên CPU. Nếu máy có card đồ hoạ NVIDIA, hãy tải bản cài mới \
@@ -135,7 +113,7 @@ fn muc_vision(la_debug: bool, co_cuda: bool, co_gpu: bool, n_gpu_layers: u32) ->
         return Muc::moi(
             TEN,
             Some(false),
-            "đủ release + CUDA + GPU, nhưng n_gpu_layers sẽ là 0",
+            "đủ CUDA + GPU, nhưng n_gpu_layers sẽ là 0",
         )
         .vi(
             // Ba lý do khác nhau cùng ra 0, và nói nhầm lý do là đẩy người dùng
@@ -160,10 +138,11 @@ fn muc_vision(la_debug: bool, co_cuda: bool, co_gpu: bool, n_gpu_layers: u32) ->
             },
         );
     }
+    let profile = if la_debug { "debug" } else { "release" };
     Muc::moi(
         TEN,
         Some(true),
-        format!("release + CUDA + GPU, n_gpu_layers = {n_gpu_layers}"),
+        format!("{profile} + CUDA + GPU, n_gpu_layers = {n_gpu_layers}"),
     )
     // Số đo, không phải ước lượng: `e2e-vision-ipc --release`, RTX 5060 Ti,
     // gemma-4-E4B, bản CUDA 9 kiến trúc mặc định — p50 937 ms trên 3 lượt
@@ -172,7 +151,29 @@ fn muc_vision(la_debug: bool, co_cuda: bool, co_gpu: bool, n_gpu_layers: u32) ->
     // Số cũ ở đây là ~1,4 s, đo trên bản ghim `CUDAARCHS=120a-real`. Giữ nguyên
     // nó sau khi bản phát hành đổi sang 9 kiến trúc là để một con số cũ nói về
     // một cấu hình không còn được phát hành — nên nó phải đi cùng cấu hình đã đo.
-    .vi("Đo được p50 ~0,9 s mỗi lượt ở cấu hình này (RTX 5060 Ti, mẫu 3 lượt).")
+    .vi(if la_debug {
+        // Debug KHÔNG còn bị chặn: C10/C21 (02/12/2026) đã chạy `vision:ask` ở
+        // profile debug 3/3 lượt trên CPU. Con số ~0,9 s là của bản release;
+        // debug + GPU chưa đo, nên không gán số cho nó.
+        "Bản debug chạy được vision (đã đo 3/3 lượt, trên CPU). Số ~0,9 s mỗi lượt \
+         (RTX 5060 Ti, mẫu 3 lượt) là của bản release; debug + GPU chưa đo."
+    } else {
+        "Đo được p50 ~0,9 s mỗi lượt ở cấu hình này (RTX 5060 Ti, mẫu 3 lượt)."
+    })
+}
+
+/// Dòng chẩn đoán `espeak-ng`. Nhận KẾT QUẢ tìm (không tự tìm) để chung một
+/// hàm tìm với đường chạy thật (`tts::espeak::tim_espeak`) — trước N97 hai nơi
+/// tìm ở hai chỗ khác nhau, nên cài mặc định mà chưa vào `PATH` bị báo "không
+/// thấy" trong khi Lyra vẫn nói được.
+pub(crate) fn muc_espeak(tim_duoc: Option<PathBuf>) -> Muc {
+    match tim_duoc {
+        Some(p) => Muc::moi("espeak-ng (G2P cho TTS)", Some(true), gon(&p)),
+        None => Muc::moi("espeak-ng (G2P cho TTS)", Some(false), "không thấy").vi(
+            "TTS Piper/VieNeu cần nó để chuyển chữ thành âm vị — thiếu là câu nói \
+             bị sai ngữ điệu hoặc lỗi hẳn. Cài espeak-ng, hoặc trỏ `LIVA_ESPEAK_PATH`.",
+        ),
+    }
 }
 
 /// Dựng toàn bộ báo cáo. Thuần đọc — không mở DB, không nạp model.
@@ -190,8 +191,8 @@ pub fn thu_thap() -> Vec<Muc> {
         },
     );
     if cfg!(debug_assertions) {
-        profile =
-            profile.vi("Debug đủ cho mọi thứ TRỪ vision. Đường thoại/LLM/bộ nhớ chạy bình thường.");
+        profile = profile
+            .vi("Bản debug chạy được mọi đường, kể cả vision (số đo vision xem dòng bên dưới).");
     }
     muc.push(profile);
 
@@ -234,18 +235,7 @@ pub fn thu_thap() -> Vec<Muc> {
     ));
 
     // ── Nhị phân ngoài: hai thứ `doctor` không kiểm ─────────────────────
-    let espeak = std::env::var("LIVA_ESPEAK_PATH")
-        .ok()
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| tren_path("espeak-ng"));
-    muc.push(match espeak {
-        Some(p) => Muc::moi("espeak-ng (G2P cho TTS)", Some(true), gon(&p)),
-        None => Muc::moi("espeak-ng (G2P cho TTS)", Some(false), "không thấy").vi(
-            "TTS Piper/VieNeu cần nó để chuyển chữ thành âm vị — thiếu là câu nói \
-             bị sai ngữ điệu hoặc lỗi hẳn. Cài espeak-ng, hoặc trỏ `LIVA_ESPEAK_PATH`.",
-        ),
-    });
+    muc.push(muc_espeak(crate::tts::espeak::tim_espeak()));
 
     muc.push(match tren_path("ffmpeg") {
         Some(p) => Muc::moi("ffmpeg (voice Telegram)", Some(true), gon(&p)),
@@ -518,7 +508,7 @@ mod tests {
                 for co_gpu in [true, false] {
                     for n in [0u32, 999] {
                         let m = muc_vision(la_debug, co_cuda, co_gpu, n);
-                        let mong_doi = !la_debug && co_cuda && co_gpu && n > 0;
+                        let mong_doi = co_cuda && co_gpu && n > 0;
                         assert_eq!(
                             m.ok,
                             Some(mong_doi),
@@ -537,17 +527,38 @@ mod tests {
                 }
             }
         }
-        // Đúng MỘT tổ hợp trong 16 là dùng được. Chốt con số lại để nếu ai nới
-        // điều kiện ra thì test đỏ chứ không trôi im.
-        assert_eq!(so_ok, 1, "chỉ được đúng 1/16 tổ hợp là ✓");
+        // Đúng HAI tổ hợp trong 16 là dùng được (debug và release, cùng có CUDA +
+        // GPU + layers > 0). Nới/siết điều kiện thì test đỏ chứ không trôi im.
+        assert_eq!(so_ok, 2, "chỉ được đúng 2/16 tổ hợp là ✓");
     }
 
     #[test]
-    fn nhanh_debug_khong_bao_gio_khuyen_sai_viec() {
-        // Ở build debug, lời khuyên đúng là "build release" — KHÔNG phải "cài
-        // driver" hay "bật cuda", vì đổi hai thứ đó ở debug vẫn không chạy được.
+    fn nhanh_debug_khong_con_noi_vision_bi_chan() {
+        // C10 (N97): bản debug chạy được `vision:ask` (guard CRT đã gỡ). Chẩn
+        // đoán không được bảo "build release" như điều kiện để dùng vision, và
+        // không được gọi debug là lỗi. Lời khuyên ở debug phải giống release:
+        // chỉ phụ thuộc CUDA/GPU/layers.
         let m = muc_vision(true, false, false, 0);
-        assert!(m.he_qua.contains("--release"), "{}", m.he_qua);
+        assert!(!m.he_qua.contains("--release"), "{}", m.he_qua);
+        assert!(!m.trang_thai.contains("DEBUG"), "{}", m.trang_thai);
+        assert!(!m.he_qua.contains("abort"), "{}", m.he_qua);
+        // Cùng đầu vào, khác profile ⇒ cùng kết luận ✓/✗ và cùng lời khuyên.
+        for (cuda, gpu, n) in [(false, false, 0u32), (true, false, 0), (true, true, 0)] {
+            let (d, r) = (
+                muc_vision(true, cuda, gpu, n),
+                muc_vision(false, cuda, gpu, n),
+            );
+            assert_eq!(d.ok, r.ok);
+            assert_eq!(d.he_qua, r.he_qua);
+        }
+        // Nhánh ✓ ở debug: nêu rõ số đo ~0,9 s là của release, không gán cho debug.
+        let d = muc_vision(true, true, true, 999);
+        assert_eq!(d.ok, Some(true));
+        assert!(d.trang_thai.starts_with("debug"), "{}", d.trang_thai);
+        assert!(d.he_qua.contains("chưa đo"), "{}", d.he_qua);
+        let r = muc_vision(false, true, true, 999);
+        assert!(r.trang_thai.starts_with("release"), "{}", r.trang_thai);
+        assert!(!r.he_qua.contains("chưa đo"), "{}", r.he_qua);
     }
 
     #[test]
@@ -576,5 +587,30 @@ mod tests {
             "cần hướng dẫn người dùng dùng bản cài mới hỗ trợ CUDA: {}",
             m.he_qua
         );
+    }
+
+    #[test]
+    fn n97_espeak_chan_doan_va_duong_chay_cung_ket_qua_voi_cung_dau_vao() {
+        use crate::tts::espeak::{lenh_tu_ket_qua, tim_espeak_tu};
+        // C7: eSpeak cài mặc định mà chưa vào PATH. Chẩn đoán và đường chạy phải
+        // cùng thấy nó — vì cùng đi qua `tim_espeak_tu`.
+        let dir = std::env::temp_dir().join(format!("liva-espeak-n97b-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cai = dir.join("espeak-ng-cai-mac-dinh");
+        std::fs::write(&cai, b"x").unwrap();
+
+        let tim = tim_espeak_tu(None, |_| None, std::slice::from_ref(&cai));
+        assert_eq!(lenh_tu_ket_qua(tim.clone()), cai);
+        assert_eq!(
+            muc_espeak(tim).ok,
+            Some(true),
+            "chẩn đoán phải thấy cùng tệp với đường chạy"
+        );
+
+        // Không thấy ở đâu: chẩn đoán báo thiếu, đường chạy rơi về tên trần.
+        let khong = tim_espeak_tu(None, |_| None, &[]);
+        assert_eq!(lenh_tu_ket_qua(khong.clone()), PathBuf::from("espeak-ng"));
+        assert_eq!(muc_espeak(khong).ok, Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -28,7 +28,7 @@ Tài liệu này dành cho người dựng môi trường phát triển LIVA: c�
 | LLVM/Clang | Cần `libclang` để sinh binding khi biên dịch llama.cpp; đặt `LIBCLANG_PATH` trỏ vào thư mục `bin` của LLVM. CI cài bằng `choco install llvm` | `.github/workflows/test.yml:327`, `.github/workflows/test.yml:348-349` |
 | CMake | Llama.cpp được biên dịch từ mã C++ qua crate `cmake` | (khai báo trong `Cargo.lock`, gói `cmake`) |
 | Bộ biên dịch C++ | Trên Windows: MSVC (Visual Studio Build Tools, workload "Desktop development with C++") cho target `x86_64-pc-windows-msvc` | — |
-| `espeak-ng` | Trên `PATH` hoặc trỏ bằng `LIVA_ESPEAK_PATH`; TTS Piper/VieNeu dùng nó để chuyển chữ thành âm vị | `liva-native-core/src/tts/espeak.rs#resolve_espeak` |
+| `espeak-ng` | Trên `PATH` hoặc trỏ bằng `LIVA_ESPEAK_PATH`; TTS Piper/VieNeu dùng nó để chuyển chữ thành âm vị | `liva-native-core/src/tts/espeak.rs#tim_espeak` (chẩn đoán `--preflight` dùng cùng hàm này) |
 | `ffmpeg` | Trên `PATH`; chỉ cần cho tin nhắn thoại Telegram | `liva-native-core/src/telegram.rs#process_voice_message` |
 | CUDA Toolkit 12.x (tuỳ chọn) | Chỉ cho bản `--features cuda`; bản CPU không cần | `scripts/stage-cuda-redist.mjs#DLL` |
 
