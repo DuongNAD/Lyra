@@ -126,6 +126,29 @@ describe("speakerFrame", () => {
     });
   });
 
+  describe("parseSpeakerPayload — mẫu không hữu hạn", () => {
+    const BAD = [0.5, NaN, -0.25, Infinity, 1, -Infinity, 0.125];
+    const EXPECTED = [0.5, 0, -0.25, 0, 1, 0, 0.125];
+
+    it("thay NaN/±Inf bằng 0 ở nhánh căn 4 byte (bulk copy)", () => {
+      const result = parseSpeakerPayload(encodeSpeakerPayload(1, 22050, BAD));
+      expect(result).not.toBeNull();
+      expect(Array.from(result!.samples).every(Number.isFinite)).toBe(true);
+      expect(Array.from(result!.samples)).toEqual(EXPECTED);
+    });
+
+    it("thay NaN/±Inf bằng 0 ở nhánh không căn (DataView)", () => {
+      const payload = encodeSpeakerPayload(2, 24000, BAD);
+      const frame = encodeVoiceFrame(OP_SPEAKER_OUT, 3, payload);
+      const view = new Uint8Array(frame.buffer, VOICE_FRAME_HEADER_SIZE, payload.byteLength);
+      expect(view.byteOffset % 4).not.toBe(0);
+      const result = parseSpeakerPayload(view);
+      expect(result).not.toBeNull();
+      expect(Array.from(result!.samples).every(Number.isFinite)).toBe(true);
+      expect(Array.from(result!.samples)).toEqual(EXPECTED);
+    });
+  });
+
   describe("SpeakerEpochGate", () => {
     it("rejects stale audio after FLUSH and accepts the current/newer epoch", () => {
       const gate = new SpeakerEpochGate();

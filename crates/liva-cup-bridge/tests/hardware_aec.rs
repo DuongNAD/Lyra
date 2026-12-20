@@ -161,6 +161,9 @@ async fn start_paired_bridge(
 ) -> (tempfile::TempDir, BridgeHandle) {
     let state_dir = tempfile::tempdir().expect("tempdir");
     let store = BridgeStore::new(state_dir.path().to_path_buf());
+    let _ = store
+        .load_or_generate_identity("cup-aec-test")
+        .expect("cup id");
     store
         .save_paired_server(&PairedServerRecord {
             host: "127.0.0.1".to_string(),
