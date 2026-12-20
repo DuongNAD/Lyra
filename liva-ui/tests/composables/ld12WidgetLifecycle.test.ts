@@ -81,7 +81,9 @@ describe('LD12-06 — useWidgetTransport closeTransport race & channel cleanup',
 
     expect(onConnected).not.toHaveBeenCalled();
     expect(api.ws.value).toBeNull();
-    expect(capturedChannel!.onmessage).toBeNull();
+    // @tauri-apps/api/core Channel._Channel_deliver gọi onmessage.call(this, msg), nên gỡ bằng no-op handler thay vì null
+    expect(capturedChannel!.onmessage).not.toBe(staleHandler);
+    expect(() => capturedChannel!.onmessage?.({ type: 'flush', data: { seq_id: 8 } })).not.toThrow();
 
     // Kể cả khi phía Rust còn giữ callback cũ và bắn sự kiện trễ, transport đã đóng phải bỏ qua
     staleHandler?.({ type: 'flush', data: { seq_id: 9 } });
@@ -132,7 +134,8 @@ describe('LD12-06 — useWidgetTransport closeTransport race & channel cleanup',
     expect(typeof capturedHandler).toBe('function');
 
     api.closeTransport();
-    expect(capturedChannel!.onmessage).toBeNull();
+    expect(capturedChannel!.onmessage).not.toBe(capturedHandler);
+    expect(() => capturedChannel!.onmessage?.({ type: 'flush', data: { seq_id: 41 } })).not.toThrow();
 
     capturedHandler?.({ type: 'flush', data: { seq_id: 42 } });
     expect(onFlushBinary).not.toHaveBeenCalled();

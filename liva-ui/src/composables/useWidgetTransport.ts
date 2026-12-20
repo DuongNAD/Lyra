@@ -202,12 +202,25 @@ function createVoiceChannel(): Channel<VoiceIpcEvent> {
   return new Channel<VoiceIpcEvent>();
 }
 
+const noopVoiceIpcHandler = (): void => {};
+
+function detachVoiceChannel(channel: Channel<VoiceIpcEvent> | null): void {
+  if (!channel) return;
+  channel.onmessage = noopVoiceIpcHandler;
+  try {
+    (channel as unknown as { cleanupCallback?: () => void }).cleanupCallback?.();
+  } catch {
+    // Ignore cleanup errors when Tauri internals are mocked or already torn down
+  }
+}
+
 export function useWidgetTransport(options: UseWidgetTransportOptions) {
   const ws = shallowRef<unknown | null>(null);
   const pendingDraft = ref<MessageDraft | null>(null);
   const draftBusy = ref(false);
 
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeVoiceChannel: Channel<VoiceIpcEvent> | null = null;
   let wsReconnectAttempt = 0;
   let isConnecting = false;
   let isClosed = false;
@@ -418,6 +431,7 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
   };
 
   const handleVoiceIpcEvent = (event: VoiceIpcEvent) => {
+    if (isClosed) return;
     const eventType = (event.type || '').toLowerCase();
     if (eventType === 'speaker') {
       const data = event.data as {
@@ -479,6 +493,7 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
     if (isTauri) {
       try {
         const channel = createVoiceChannel();
+        activeVoiceChannel = channel;
         channel.onmessage = (event: VoiceIpcEvent) => {
           handleVoiceIpcEvent(event);
         };
@@ -487,6 +502,15 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
           await options.platform.invokeBackend('voice_subscribe', { channel });
         } else {
           await invoke('voice_subscribe', { channel });
+        }
+
+        if (isClosed) {
+          detachVoiceChannel(channel);
+          if (activeVoiceChannel === channel) {
+            activeVoiceChannel = null;
+          }
+          isConnecting = false;
+          return;
         }
 
         // Transport wrapper with WebSocket-compatible interface for existing UI checks
@@ -514,6 +538,10 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
         isConnecting = false;
         return;
       } catch (err) {
+        if (activeVoiceChannel) {
+          detachVoiceChannel(activeVoiceChannel);
+          activeVoiceChannel = null;
+        }
         logger.warn('[WidgetTransport]', 'Failed to subscribe to voice channel via IPC:', err);
         // Fail-closed (N4 / QD-N4): trong Tauri không bao giờ rơi xuống WebSocket kể cả khi voice_subscribe lỗi.
         options.engineStatus.value = 'error';
@@ -644,9 +672,16 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    if (activeVoiceChannel) {
+      detachVoiceChannel(activeVoiceChannel);
+      activeVoiceChannel = null;
+    }
     if (ws.value) {
-      const socket = ws.value as { close?: () => void };
+      const socket = ws.value as { close?: () => void; channel?: Channel<VoiceIpcEvent> };
       ws.value = null;
+      if (socket.channel) {
+        detachVoiceChannel(socket.channel);
+      }
       if (typeof socket.close === 'function') {
         socket.close();
       }

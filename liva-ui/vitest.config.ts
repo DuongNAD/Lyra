@@ -12,6 +12,10 @@ export default defineConfig({
     },
     setupFiles: ['./tests/setup.ts'],
     globals: true,
+    // LC01-02: tránh hết hạn 5s/10s và nghẽn CPU khi chạy toàn bộ suite kèm istanbul coverage trên Windows
+    testTimeout: 20_000,
+    hookTimeout: 30_000,
+    maxWorkers: 4,
     // Coverage Configuration
     coverage: {
       provider: 'istanbul',

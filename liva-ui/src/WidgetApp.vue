@@ -1472,6 +1472,19 @@ onUnmounted(() => {
       });
   }
   globalThis.removeEventListener('keydown', handleKeydown);
+  if (wakeWordAudioCtx) {
+    const ctx = wakeWordAudioCtx;
+    wakeWordAudioCtx = null;
+    try {
+      Promise.resolve(ctx.close()).catch((err) => {
+        logger.warn('[Widget] Failed to close wakeWordAudioCtx:', err);
+      });
+    } catch (err) {
+      logger.warn('[Widget] Failed to close wakeWordAudioCtx:', err);
+    }
+  }
+  delete (window as Partial<LivaWindow>).sendLIVAMessage;
+  streamBatcher.reset();
   closeTransport();
   speaker.close();
   voice.stopPipeline();

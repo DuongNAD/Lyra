@@ -32,8 +32,7 @@ describe('CoTAccordion.vue', () => {
   });
 
   it('advances elapsed timer while streaming is active', async () => {
-    vi.setSystemTime(1000);
-    const startTime = 1000;
+    const startTime = performance.now();
 
     const wrapper = mount(CoTAccordion, {
       props: {

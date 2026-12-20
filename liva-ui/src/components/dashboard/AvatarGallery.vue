@@ -4,7 +4,7 @@
  * ==========================================
  * Đồng bộ SSOT: Gateway liva-config.json + quét thư mục models/ + hot-swap Widget
  */
-import { ref, onMounted, onActivated, watch } from "vue";
+import { ref, computed, onMounted, onActivated, onUnmounted, watch } from "vue";
 import { useGateway } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
 import {
@@ -28,6 +28,25 @@ const isLoading = ref(false);
 const loadProgress = ref(0);
 const uploadError = ref('');
 const selectFolderError = ref('');
+const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+
+const scheduleTimer = (fn: () => void, ms: number) => {
+  const id = setTimeout(() => {
+    activeTimers.delete(id);
+    fn();
+  }, ms);
+  activeTimers.add(id);
+  return id;
+};
+
+const fbxNotice = computed(() => {
+  const raw = t('av_notice_fbx');
+  const match = /^<strong>([^<]+)<\/strong>\s*(.*)$/.exec(raw);
+  if (match) {
+    return { heading: match[1], body: match[2].replace(/<[^>]*>/g, '') };
+  }
+  return { heading: '', body: raw.replace(/<[^>]*>/g, '') };
+});
 // const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
 const mapGatewayModels = (raw: Record<string, unknown>[], type: '2d' | '3d'): AvatarModelInfo[] =>
@@ -69,7 +88,7 @@ const refreshAvatarModels = () => {
   gateway.sendMsg('get_avatar_models');
   gateway.sendMsg('get_config');
   loadProgress.value = 100;
-  setTimeout(() => { isLoading.value = false; loadProgress.value = 0; }, 400);
+  scheduleTimer(() => { isLoading.value = false; loadProgress.value = 0; }, 400);
 };
 
 const currentModels = () => (activeTab.value === '3d' ? models3D.value : models2D.value);
@@ -146,7 +165,7 @@ const triggerFolderPick = async () => {
       }
       loadProgress.value = 80;
       // Wait a moment then refresh
-      setTimeout(() => {
+      scheduleTimer(() => {
         gateway.sendMsg('get_avatar_models');
         gateway.sendMsg('get_config');
         isLoading.value = false;
@@ -181,7 +200,7 @@ const deleteModel = async (model: AvatarModelInfo) => {
       if (sent === false) {
         throw new Error('Chưa kết nối tới Lyra Core.');
       }
-      setTimeout(() => {
+      scheduleTimer(() => {
         gateway.sendMsg('get_avatar_models');
         isLoading.value = false;
       }, 500);
@@ -200,12 +219,12 @@ watch(() => gateway.configData.value, () => syncFromGateway(), { deep: true });
 
 // VRoid Hub link
 const openVRoidHub = () => {
-  window.open('https://hub.vroid.com/', '_blank');
+  window.open('https://hub.vroid.com/', '_blank', 'noopener,noreferrer');
 };
 
 // Mixamo link (FBX source)
 const openMixamo = () => {
-  window.open('https://www.mixamo.com/', '_blank');
+  window.open('https://www.mixamo.com/', '_blank', 'noopener,noreferrer');
 };
 
 // Format badge class
@@ -217,6 +236,12 @@ const getFormatBadgeClass = (format?: string) => {
 
 onMounted(() => refreshAvatarModels());
 onActivated(() => syncFromGateway());
+onUnmounted(() => {
+  for (const id of activeTimers) {
+    clearTimeout(id);
+  }
+  activeTimers.clear();
+});
 </script>
 
 <template>
@@ -331,7 +356,9 @@ onActivated(() => syncFromGateway());
 
     <!-- FBX Notice -->
     <div v-if="activeTab === '3d'" class="fbx-notice card">
-      <div class="notice-content" v-html="t('av_notice_fbx')"></div>
+      <div class="notice-content">
+        <strong v-if="fbxNotice.heading">{{ fbxNotice.heading }}</strong>{{ fbxNotice.heading ? ' ' : '' }}{{ fbxNotice.body }}
+      </div>
     </div>
 
     <!-- Quick Links -->

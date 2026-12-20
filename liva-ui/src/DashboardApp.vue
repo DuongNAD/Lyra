@@ -128,12 +128,14 @@ const needsOnboarding = computed(() => {
 });
 
 let detachFontSizeSync: (() => void) | null = null;
+let profileCheckTimer: ReturnType<typeof setTimeout> | null = null;
 
 onMounted(() => {
   initFontSize();
   detachFontSizeSync = attachFontSizeStorageSync();
   gateway.init();
-  setTimeout(() => {
+  profileCheckTimer = setTimeout(() => {
+    profileCheckTimer = null;
     profileChecked.value = true;
     if (gateway.isProfileLoading.value) {
       gateway.isProfileLoading.value = false;
@@ -142,6 +144,10 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (profileCheckTimer) {
+    clearTimeout(profileCheckTimer);
+    profileCheckTimer = null;
+  }
   detachFontSizeSync?.();
   detachFontSizeSync = null;
   gateway.destroy();
