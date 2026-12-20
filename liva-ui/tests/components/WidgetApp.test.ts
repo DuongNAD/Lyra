@@ -1271,5 +1271,67 @@ describe('WidgetApp.vue', () => {
 
       wrapper.unmount();
     });
+
+    it('LD12-13: closes wakeWordAudioCtx and deletes window.sendLIVAMessage on unmount', async () => {
+      const closeAudioMock = vi.fn().mockResolvedValue(undefined);
+      const fakeOsc = {
+        connect: vi.fn(),
+        frequency: { setValueAtTime: vi.fn() },
+        start: vi.fn(),
+        stop: vi.fn(),
+      };
+      const fakeGain = {
+        connect: vi.fn(),
+        gain: {
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+      };
+      const prevAudioCtx = globalThis.AudioContext;
+      const FakeAudioContext = class {
+        state = 'running';
+        currentTime = 0;
+        destination = {};
+        resume = vi.fn().mockResolvedValue(undefined);
+        close = closeAudioMock;
+        createOscillator = vi.fn(() => fakeOsc);
+        createGain = vi.fn(() => fakeGain);
+      };
+      Object.defineProperty(globalThis, 'AudioContext', {
+        value: FakeAudioContext,
+        writable: true,
+        configurable: true,
+      });
+
+      try {
+        voiceMock.onWakeWordDetected.mockClear();
+        const wrapper = mount(WidgetApp, {
+          global: {
+            stubs: {
+              VRMEngine: true,
+              Live2DEngine: true,
+            },
+          },
+        });
+        await nextTick();
+
+        expect(typeof (window as unknown as Record<string, unknown>).sendLIVAMessage).toBe('function');
+        const wakeCb = voiceMock.onWakeWordDetected.mock.calls.at(-1)?.[0] as (() => void) | undefined;
+        expect(typeof wakeCb).toBe('function');
+        wakeCb?.();
+
+        wrapper.unmount();
+
+        expect(closeAudioMock).toHaveBeenCalledTimes(1);
+        expect((window as unknown as Record<string, unknown>).sendLIVAMessage).toBeUndefined();
+      } finally {
+        Object.defineProperty(globalThis, 'AudioContext', {
+          value: prevAudioCtx,
+          writable: true,
+          configurable: true,
+        });
+      }
+    });
   });
 });

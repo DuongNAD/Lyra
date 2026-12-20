@@ -43,10 +43,16 @@ vi.mock("../../src/composables/useGateway", () => ({
   useGateway: () => gatewayMock,
 }));
 
+let avNoticeFbxOverride: string | null = null;
+
 vi.mock("../../src/composables/useI18n", () => ({
   useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) =>
-      params ? `${key}:${JSON.stringify(params)}` : key,
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (key === "av_notice_fbx" && avNoticeFbxOverride !== null) {
+        return avNoticeFbxOverride;
+      }
+      return params ? `${key}:${JSON.stringify(params)}` : key;
+    },
   }),
 }));
 
@@ -56,6 +62,7 @@ describe("AvatarGallery.vue", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    avNoticeFbxOverride = null;
     configDataRef.value = {
       avatar: { engineMode: "auto", activeType: "3d" },
       ui: { activeModel: { filename: "custom/hero.vrm" } },
@@ -226,8 +233,37 @@ describe("AvatarGallery.vue", () => {
     await links[0].trigger("click");
     await links[1].trigger("click");
 
-    expect(openSpy).toHaveBeenCalledWith("https://hub.vroid.com/", "_blank");
-    expect(openSpy).toHaveBeenCalledWith("https://www.mixamo.com/", "_blank");
+    expect(openSpy).toHaveBeenCalledWith("https://hub.vroid.com/", "_blank", "noopener,noreferrer");
+    expect(openSpy).toHaveBeenCalledWith("https://www.mixamo.com/", "_blank", "noopener,noreferrer");
     wrapper.unmount();
+  });
+
+  it("LD12-15: clears pending timers on unmount and renders av_notice_fbx without v-html", async () => {
+    avNoticeFbxOverride = "<strong>FBX Notice:</strong> Safe text <img src=x onerror=alert(1)>";
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const wrapper = mount(AvatarGallery);
+    avatarModels3DRef.value = [
+      { name: "Hero", filename: "custom/hero.vrm", isActive: true, format: "vrm" },
+      { name: "Bot", filename: "flat-bot.fbx", isActive: false, format: "fbx" },
+    ];
+    await nextTick();
+
+    // Không được render phần tử <img> từ chuỗi i18n (không dùng v-html)
+    const notice = wrapper.find(".fbx-notice .notice-content");
+    expect(notice.exists()).toBe(true);
+    expect(notice.find("img").exists()).toBe(false);
+    expect(notice.find("strong").text()).toBe("FBX Notice:");
+
+    // Gọi deleteModel (lên lịch setTimeout 500ms) rồi unmount ngay lập tức
+    gatewayMock.sendMsg.mockClear();
+    const delBtn = wrapper.find(".model-actions .btn-danger");
+    await delBtn.trigger("click");
+    expect(gatewayMock.sendMsg).toHaveBeenCalledWith("delete_avatar_model", { filename: "flat-bot.fbx" });
+    gatewayMock.sendMsg.mockClear();
+
+    wrapper.unmount();
+    vi.advanceTimersByTime(1_500);
+    expect(gatewayMock.sendMsg).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
   });
 });

@@ -265,4 +265,13 @@ describe("DashboardApp.vue", () => {
 
     wrapper.unmount();
   });
+
+  it("LD12-16: clears the 3500ms profile check timeout when unmounted early", () => {
+    isProfileLoadingRef.value = true;
+    const wrapper = mount(DashboardApp, { global: { stubs: baseStubs } });
+    wrapper.unmount();
+
+    vi.advanceTimersByTime(4000);
+    expect(isProfileLoadingRef.value).toBe(true);
+  });
 });
