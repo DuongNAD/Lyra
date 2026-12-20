@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BodyLinkCodecError, decodeEnvelope, FrameType } from '../../src/cup/bodyLinkCodec';
+import { BodyLinkCodecError, decodeEnvelope, encodeEnvelope, FrameType } from '../../src/cup/bodyLinkCodec';
 
 /** Dựng khung Body Link v1 với payload JSON thô (không qua encoder) để thử đầu vào hỏng. */
 function jsonFrame(op: number, body: unknown): Uint8Array {
@@ -168,5 +168,63 @@ describe('bodyLinkCodec.ts — kiểm kiểu trường JSON như serde bên Rust
     expect(() => decodeEnvelope(jsonFrame(FrameType.HELLO, { ...hello, device_id: 'a\nb' }))).toThrow(
       BodyLinkCodecError
     );
+  });
+
+  it('PAIR_RESULT accepted=true phải kiểm assertDeviceId ở cả giải mã lẫn mã hoá (LC08)', () => {
+    const base = {
+      accepted: true,
+      device_token: HEX64,
+      pinned_cert_sha256: HEX64,
+      server_confirm: HEX64,
+    };
+    expect(() => decodeEnvelope(jsonFrame(FrameType.PAIR_RESULT, { ...base, device_id: 'c'.repeat(64) }))).not.toThrow();
+    for (const badId of ['c'.repeat(65), 'cup\x00evil', 'cup\nid', 'cup\x7fid', '']) {
+      expect(() => decodeEnvelope(jsonFrame(FrameType.PAIR_RESULT, { ...base, device_id: badId }))).toThrow(
+        BodyLinkCodecError
+      );
+      expect(() =>
+        encodeEnvelope(1, { type: 'pair_result', data: { ...base, device_id: badId } })
+      ).toThrow(BodyLinkCodecError);
+    }
+    // accepted=false vẫn cho phép device_id rỗng
+    expect(() =>
+      decodeEnvelope(
+        jsonFrame(FrameType.PAIR_RESULT, {
+          accepted: false,
+          device_id: '',
+          device_token: '',
+          pinned_cert_sha256: HEX64,
+          server_confirm: HEX64,
+        })
+      )
+    ).not.toThrow();
+  });
+
+  it('MIC_STATUS.seq và toBigUint64 từ chối số vượt miền an toàn / tràn u64 (1e30, 2**64, 2**53) (LC08)', () => {
+    for (const badSeq of [1e30, 2 ** 64, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() =>
+        decodeEnvelope(jsonFrame(FrameType.MIC_STATUS, { mic_muted: true, seq: badSeq }))
+      ).toThrow(BodyLinkCodecError);
+      expect(() =>
+        encodeEnvelope(1, { type: 'mic_status', data: { mic_muted: true, seq: badSeq } })
+      ).toThrow(BodyLinkCodecError);
+      expect(() =>
+        encodeEnvelope(1, { type: 'mic_in', data: { timestamp_ms: badSeq, samples: [0] } })
+      ).toThrow(BodyLinkCodecError);
+    }
+    // Giá trị hợp lệ trong miền safe integer (cả number và bigint) vẫn qua
+    expect(() =>
+      decodeEnvelope(jsonFrame(FrameType.MIC_STATUS, { mic_muted: false, seq: Number.MAX_SAFE_INTEGER }))
+    ).not.toThrow();
+    expect(() =>
+      encodeEnvelope(1, { type: 'mic_status', data: { mic_muted: false, seq: BigInt(Number.MAX_SAFE_INTEGER) } })
+    ).not.toThrow();
+    // BigInt lớn hơn MAX_SAFE_INTEGER trong khung nhị phân MIC_IN vẫn hợp lệ miễn <= MAX_U64, còn JSON MIC_STATUS phải từ chối để tránh mất độ chính xác
+    expect(() =>
+      encodeEnvelope(1, { type: 'mic_in', data: { timestamp_ms: 0xffff_ffff_ffff_ffffn, samples: [1] } })
+    ).not.toThrow();
+    expect(() =>
+      encodeEnvelope(1, { type: 'mic_status', data: { mic_muted: true, seq: 0xffff_ffff_ffff_ffffn } })
+    ).toThrow(BodyLinkCodecError);
   });
 });

@@ -67,14 +67,27 @@ export class TauriAdapter implements IPlatformAdapter {
     }
   }
 
-  onGatewayReady(callback: (port: number, token: string | null) => void) {
+  onGatewayReady(callback: (port: number, token: string | null) => void): () => void {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
     import('@tauri-apps/api/event').then(({ listen }) => {
-      listen('gateway-ready', (event: { payload: { port: number; token: string | null } }) => {
+      return listen('gateway-ready', (event: { payload: { port: number; token: string | null } }) => {
         callback(event.payload.port, event.payload.token);
       });
+    }).then((fn) => {
+      // Huỷ đăng ký xảy ra trước khi listen() kịp resolve: gỡ ngay.
+      if (disposed) fn();
+      else unlisten = fn;
     }).catch(e => {
       logger.warn('[TauriAdapter] Failed to listen to gateway-ready', e);
     });
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+    };
   }
 
   async invokeBackend(command: string, args?: Record<string, unknown>) {

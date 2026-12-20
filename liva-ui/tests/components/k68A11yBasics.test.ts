@@ -39,7 +39,7 @@ const {
     offMemoryResetResult: vi.fn(),
     onMemoryUpdated: vi.fn(),
     offMemoryUpdated: vi.fn(),
-    onTaskPlanReply: vi.fn(),
+    onTaskPlanReply: vi.fn(() => () => {}),
     offTaskPlanReply: vi.fn(),
     saveUserProfile: vi.fn(),
     registerCallback: vi.fn(),

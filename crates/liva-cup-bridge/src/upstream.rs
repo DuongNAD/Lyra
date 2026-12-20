@@ -40,6 +40,12 @@ use crate::store::{BridgeStore, PairedServerRecord};
 
 const CONNECT_AND_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const PAIR_STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Trần thời gian cho một lần ghi+flush TLS lên LIVA (cùng cỡ `session_write_timeout` 2 s phía máy chủ).
+/// Kết nối nửa mở (Wi-Fi rớt im lặng) sẽ làm đầy bộ đệm gửi; thiếu trần này vòng phiên bị treo tới khi
+/// kernel bỏ cuộc retransmit (~13-15 phút), không phát hiện heartbeat, không nhận được lệnh hay shutdown.
+const UPSTREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Trần cho `shutdown()` TLS khi đóng phiên; lỗi/timeout đều bị bỏ qua (đang rời phiên).
+const UPSTREAM_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(DEFAULT_HEARTBEAT_INTERVAL_MS);
 const HEARTBEAT_MISS_TIMEOUT: Duration = Duration::from_millis(DEFAULT_HEARTBEAT_INTERVAL_MS * 3);
 
@@ -954,7 +960,7 @@ async fn run_pinned_session(
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
-                    let _ = tls_write.shutdown().await;
+                    shutdown_bounded(&mut tls_write).await;
                     return SessionOutcome::Shutdown;
                 }
             }
@@ -989,7 +995,7 @@ async fn run_pinned_session(
             Some(_) = led_sync_tasks.join_next(), if !led_sync_tasks.is_empty() => {}
             _ = ping_ticker.tick() => {
                 if last_activity.elapsed() > HEARTBEAT_MISS_TIMEOUT {
-                    let _ = tls_write.shutdown().await;
+                    shutdown_bounded(&mut tls_write).await;
                     return SessionOutcome::Disconnected {
                         had_handshake: true,
                         fatal: false,
@@ -1013,7 +1019,7 @@ async fn run_pinned_session(
             }
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
-                    let _ = tls_write.shutdown().await;
+                    shutdown_bounded(&mut tls_write).await;
                     return SessionOutcome::Shutdown;
                 };
                 match cmd {
@@ -1032,7 +1038,7 @@ async fn run_pinned_session(
                                 continue;
                             }
                         }
-                        if let Err(err) = tls_write.write_all(&raw_bytes).await {
+                        if let Err(err) = write_all_flush_bounded(&mut tls_write, &raw_bytes).await {
                             return SessionOutcome::Disconnected {
                                 had_handshake: true,
                                 fatal: false,
@@ -1040,29 +1046,21 @@ async fn run_pinned_session(
                                 reason: format!("lỗi ghi khung lên LIVA: {err}"),
                             };
                         }
-                        if let Err(err) = tls_write.flush().await {
-                            return SessionOutcome::Disconnected {
-                                had_handshake: true,
-                                fatal: false,
-                                failure_kind: DialFailureKind::Other,
-                                reason: format!("lỗi flush TLS tới LIVA: {err}"),
-                            };
-                        }
                     }
                     UpstreamCommand::PairBegin => {
-                        let _ = tls_write.shutdown().await;
+                        shutdown_bounded(&mut tls_write).await;
                         return SessionOutcome::EnterPairing;
                     }
                     UpstreamCommand::PairSubmit { host, port, code, server_fp } => {
-                        let _ = tls_write.shutdown().await;
+                        shutdown_bounded(&mut tls_write).await;
                         return SessionOutcome::ImmediatePairSubmit { host, port, code, server_fp };
                     }
                     UpstreamCommand::Unpair => {
-                        let _ = tls_write.shutdown().await;
+                        shutdown_bounded(&mut tls_write).await;
                         return SessionOutcome::ResetAndUnpair;
                     }
                     UpstreamCommand::Reconnect => {
-                        let _ = tls_write.shutdown().await;
+                        shutdown_bounded(&mut tls_write).await;
                         return SessionOutcome::ResetProgressReconnect;
                     }
                     UpstreamCommand::PairCancel => {}
@@ -1166,7 +1164,7 @@ async fn run_pinned_session(
                                     }
                                 }
                                 if let Some(reason) = fatal_reason {
-                                    let _ = tls_write.shutdown().await;
+                                    shutdown_bounded(&mut tls_write).await;
                                     return SessionOutcome::Disconnected {
                                         had_handshake: true,
                                         fatal: true,
@@ -1307,7 +1305,7 @@ async fn execute_pairing(
     })
     .await?;
 
-    let _ = tls_write.shutdown().await;
+    shutdown_bounded(&mut tls_write).await;
 
     let creds = session
         .verify_result(&result)
@@ -1386,9 +1384,32 @@ async fn write_protocol_message<W: AsyncWrite + Unpin>(
     // Bọc buffer byte dây dẫn bằng Zeroizing để tự xoá bộ nhớ khi khung chứa auth_token/SPAKE2 drop (SEC-CUP-03).
     let raw_zeroized = Zeroizing::new(Vec::from(raw));
     *seq = used.wrapping_add(1);
-    writer.write_all(&raw_zeroized).await?;
-    writer.flush().await?;
+    write_all_flush_bounded(writer, &raw_zeroized).await?;
     Ok(())
+}
+
+/// Ghi trọn `bytes` rồi flush, tổng thời gian không quá `UPSTREAM_WRITE_TIMEOUT`; quá hạn trả
+/// `io::ErrorKind::TimedOut` để người gọi kết thúc phiên như mọi lỗi ghi khác.
+async fn write_all_flush_bounded<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    tokio::time::timeout(UPSTREAM_WRITE_TIMEOUT, async {
+        writer.write_all(bytes).await?;
+        writer.flush().await
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "hết thời gian ghi TLS (kết nối nửa mở?)",
+        ))
+    })
+}
+
+/// `shutdown()` có trần thời gian; bỏ qua mọi lỗi/timeout vì phiên đang bị bỏ.
+async fn shutdown_bounded<W: AsyncWrite + Unpin>(writer: &mut W) {
+    let _ = tokio::time::timeout(UPSTREAM_SHUTDOWN_TIMEOUT, writer.shutdown()).await;
 }
 
 /// Đọc đúng 1 khung Body Link v1 nguyên bản, trả kèm buffer byte gốc để chuyển tiếp giữ nguyên `seq_id`.
@@ -1736,5 +1757,45 @@ mod tests {
     #[tokio::test]
     async fn ka83_unpair_keeps_paired_when_delete_fails_in_reconnect_loop() {
         run_unpair_delete_error_case(false).await;
+    }
+
+    /// Ngang hàng nửa mở: đầu kia không bao giờ đọc, bộ đệm duplex nhỏ đầy nhanh.
+    #[tokio::test(start_paused = true)]
+    async fn write_protocol_message_times_out_on_stalled_peer() {
+        let (mut ours, _peer_never_reads) = tokio::io::duplex(64);
+        let mut seq = 1u32;
+        let msg = BodyLinkMessage::Ping(HeartbeatPacket {
+            nonce: 7,
+            timestamp_ms: 0,
+        });
+        // Lấp đầy bộ đệm; mỗi lần ghi đầu tiên vẫn phải xong nhanh.
+        let res = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                write_protocol_message(&mut ours, &mut seq, &msg).await?;
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), BridgeError>(())
+        })
+        .await
+        .expect("ghi phải kết thúc (lỗi) trong hạn, không được treo");
+        match res {
+            Err(BridgeError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::TimedOut),
+            other => panic!("mong lỗi TimedOut, nhận {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_bounded_returns_on_stalled_peer() {
+        let (mut ours, _peer) = tokio::io::duplex(8);
+        // Lấp đầy bộ đệm trực tiếp (không qua helper có trần) bằng ghi không chờ.
+        let _ = fill_buffer_once(&mut ours).await;
+        tokio::time::timeout(Duration::from_secs(5), shutdown_bounded(&mut ours))
+            .await
+            .expect("shutdown_bounded không được treo");
+    }
+
+    async fn fill_buffer_once<W: AsyncWrite + Unpin>(w: &mut W) -> usize {
+        // Một lần ghi lớn hơn bộ đệm trả về số byte nhận được rồi dừng, không chờ phần còn lại.
+        w.write(&[0u8; 1024]).await.unwrap_or(0)
     }
 }

@@ -422,6 +422,17 @@ pub fn db_error_hint(err: &str) -> &'static str {
     }
 }
 
+/// Kết quả một lần nạp model router đã cấu hình (N95).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouterLoadOutcome {
+    /// Vừa nạp xong (kèm làm nóng) một model mới vào engine.
+    Loaded,
+    /// Engine đã có model và không cần đổi, nên không nạp lại.
+    AlreadyLoaded,
+    /// Không có gì để nạp (provider không phải `local`, hoặc actor không có engine).
+    Skipped(String),
+}
+
 #[cfg(test)]
 mod db_error_hint_tests {
     use super::db_error_hint;
@@ -461,14 +472,31 @@ mod db_error_hint_tests {
 /// Load the configured router model into the LLM engine. `force=false` only
 /// fills an empty engine (startup autoload); `force=true` also swaps when the
 /// configured file differs from the loaded one (after update_config).
+///
+/// Chỉ ghi nhật ký lỗi; chỗ cần biết lý do cụ thể (Setup sau khi tải xong) gọi
+/// [`try_load_configured_router_model`].
 pub async fn load_configured_router_model(state: Arc<AppState>, force: bool) {
+    // Lỗi đã được `try_…` ghi nhật ký tại chỗ xảy ra.
+    let _ = try_load_configured_router_model(state, force).await;
+}
+
+/// Như [`load_configured_router_model`] nhưng trả lý do khi nạp lỗi, để Setup
+/// không báo "sẵn sàng" khi model chưa thật sự nạp.
+pub async fn try_load_configured_router_model(
+    state: Arc<AppState>,
+    force: bool,
+) -> Result<RouterLoadOutcome, String> {
     let Some(model_path) = configured_router_model_path() else {
         tracing::info!("LLM provider is not 'local'; skipping router model load");
-        return;
+        return Ok(RouterLoadOutcome::Skipped(
+            "nhà cung cấp LLM không phải local nên không có model cục bộ để nạp".to_string(),
+        ));
     };
     let Some(router) = state.llm.router() else {
         tracing::warn!("LLM service has no engine (test actor); skipping router model load");
-        return;
+        return Ok(RouterLoadOutcome::Skipped(
+            "dịch vụ LLM không có engine".to_string(),
+        ));
     };
     let models_dir = configured_models_dir();
     let model_path = match verify_model_artifact_async(models_dir.clone(), model_path.clone()).await
@@ -476,7 +504,10 @@ pub async fn load_configured_router_model(state: Arc<AppState>, force: bool) {
         Ok(path) => path,
         Err(error) => {
             tracing::error!("Từ chối nạp router model {:?}: {}", model_path, error);
-            return;
+            return Err(format!(
+                "từ chối nạp model {}: {error}",
+                model_path.display()
+            ));
         }
     };
     let mmproj_path = match configured_mmproj_path() {
@@ -496,15 +527,22 @@ pub async fn load_configured_router_model(state: Arc<AppState>, force: bool) {
     // the multimodal context for a VL model.
     llm_manager.set_mmproj_path(mmproj_path);
     if llm_manager.engine.is_some() && (!force || llm_manager.current_model_path == model_path) {
-        return;
+        return Ok(RouterLoadOutcome::AlreadyLoaded);
     }
     tracing::info!("Loading router model {:?}...", model_path);
     match llm_manager.swap_model(&model_path, None, None, None).await {
         Ok(()) => {
             tracing::info!("Router model loaded: {:?}", model_path);
             warm_up_router_prefix(llm_manager).await;
+            Ok(RouterLoadOutcome::Loaded)
         }
-        Err(e) => tracing::error!("Failed to load router model {:?}: {}", model_path, e),
+        Err(e) => {
+            tracing::error!("Failed to load router model {:?}: {}", model_path, e);
+            Err(format!(
+                "không nạp được model {}: {e}",
+                model_path.display()
+            ))
+        }
     }
 }
 

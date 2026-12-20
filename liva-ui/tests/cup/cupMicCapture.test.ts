@@ -1166,4 +1166,53 @@ describe('cupMicCapture.ts (M32 — thu & nén PCM 16 kHz cho cốc)', () => {
     expect(String(onError.mock.calls.at(-1)?.[0])).toContain('Không thể kiểm tra lại');
     capDc.dispose?.();
   });
+
+  it('LC10 [an ninh]: loại nguồn .monitor / Monitor of / alsa_output khỏi nhận diện mic XVF3800', () => {
+    expect(matchesXvf3800MicLabel('Monitor of reSpeaker XVF3800 4-Mic Array Analog Stereo')).toBe(false);
+    expect(matchesXvf3800MicLabel('alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800-00.analog-stereo.monitor')).toBe(
+      false,
+    );
+    expect(matchesXvf3800MicLabel('reSpeaker XVF3800 4-Mic Array Mono')).toBe(true);
+
+    // 1. Có cả nguồn monitor loa lẫn mic XVF3800 thật -> bỏ qua monitor, chọn đúng mic thật (không bị ambiguous)
+    expect(
+      selectXvf3800MicDevice([
+        {
+          kind: 'audioinput',
+          deviceId: 'xvf-monitor-id',
+          label: 'Monitor of reSpeaker XVF3800 4-Mic Array Analog Stereo',
+        },
+        {
+          kind: 'audioinput',
+          deviceId: 'alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800-00.analog-stereo.monitor',
+          label: 'reSpeaker XVF3800 4-Mic Array',
+        },
+        {
+          kind: 'audioinput',
+          deviceId: 'xvf-real-mic',
+          label: 'reSpeaker XVF3800 4-Mic Array Mono',
+        },
+      ]),
+    ).toEqual({
+      ok: true,
+      deviceId: 'xvf-real-mic',
+      label: 'reSpeaker XVF3800 4-Mic Array Mono',
+    });
+
+    // 2. Chỉ có nguồn .monitor (không có mic thật) -> fail-closed not_found
+    expect(
+      selectXvf3800MicDevice([
+        {
+          kind: 'audioinput',
+          deviceId: 'xvf-monitor-id',
+          label: 'Monitor of reSpeaker XVF3800 4-Mic Array Analog Stereo',
+        },
+        {
+          kind: 'audioinput',
+          deviceId: 'alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800-00.analog-stereo.monitor',
+          label: 'reSpeaker XVF3800 4-Mic Array',
+        },
+      ]),
+    ).toEqual({ ok: false, reason: 'not_found', count: 0 });
+  });
 });
