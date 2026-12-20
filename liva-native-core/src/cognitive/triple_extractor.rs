@@ -213,32 +213,91 @@ const RELATION_PATTERNS: &[RelationPattern] = &[
     },
 ];
 
+/// Hạ chữ thường kèm ánh xạ chỉ số byte về chuỗi gốc để không bao giờ panic khi độ dài UTF-8 đổi
+/// (ví dụ `'İ'` U+0130: 2 → 3 byte, `'K'` U+212A: 3 → 1 byte).
+fn lowercase_with_byte_maps(s: &str) -> (String, Vec<usize>, Vec<usize>) {
+    let mut lower = String::with_capacity(s.len());
+    let mut start_map = Vec::with_capacity(s.len());
+    let mut end_map = Vec::with_capacity(s.len());
+    for (orig_idx, ch) in s.char_indices() {
+        let orig_end = orig_idx + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            let mut buf = [0u8; 4];
+            let encoded = lc.encode_utf8(&mut buf);
+            lower.push_str(encoded);
+            start_map.resize(start_map.len() + encoded.len(), orig_idx);
+            end_map.resize(end_map.len() + encoded.len(), orig_end);
+        }
+    }
+    (lower, start_map, end_map)
+}
+
+/// Ánh xạ khoảng khớp `[pos, pos + len)` trên chuỗi đã `to_lowercase()` sang khoảng byte hợp lệ trên chuỗi gốc.
+fn map_lower_span_to_orig(
+    s: &str,
+    start_map: &[usize],
+    end_map: &[usize],
+    pos: usize,
+    len: usize,
+) -> Option<(usize, usize)> {
+    if len == 0 || pos.checked_add(len)? > start_map.len() {
+        return None;
+    }
+    let last = pos + len - 1;
+    // Từ chối khớp cắt ngang giữa một ký tự nguồn bung thành nhiều ký tự lowercase.
+    if pos > 0 && start_map[pos] == start_map[pos - 1] {
+        return None;
+    }
+    if last + 1 < start_map.len() && end_map[last] == end_map[last + 1] {
+        return None;
+    }
+    let orig_start = start_map[pos];
+    let orig_end = end_map[last];
+    if orig_start <= orig_end
+        && orig_end <= s.len()
+        && s.is_char_boundary(orig_start)
+        && s.is_char_boundary(orig_end)
+    {
+        Some((orig_start, orig_end))
+    } else {
+        None
+    }
+}
+
 /// Tách mệnh đề nối bằng "và"/"and" khi vế sau mở đầu bằng một từ quan hệ cụ thể
 /// ("Elon Musk sáng lập SpaceX và điều hành Tesla"): vế sau kế thừa chủ thể của vế đầu.
 /// Không tách khi vế sau chỉ là danh từ ("Alice và Bob") hay quan hệ chung `is_a`.
 fn split_coordinated_clauses(sentence: &str) -> Vec<String> {
-    let lower = sentence.to_lowercase();
-    // `to_lowercase` có thể đổi độ dài byte; chỉ tách khi hai chuỗi cùng độ dài.
-    if lower.len() != sentence.len() {
-        return vec![sentence.to_string()];
-    }
+    let (lower, start_map, end_map) = lowercase_with_byte_maps(sentence);
     let specific: Vec<&str> = RELATION_PATTERNS
         .iter()
         .filter(|p| p.relation != "is_a")
         .flat_map(|p| p.keywords.iter().copied())
         .collect();
-    let Some(first_kw) = specific.iter().filter_map(|kw| lower.find(kw)).min() else {
+    let Some((first_kw, first_kw_len)) = specific
+        .iter()
+        .filter_map(|kw| lower.find(kw).map(|pos| (pos, kw.len())))
+        .min_by_key(|(pos, _)| *pos)
+    else {
         return vec![sentence.to_string()];
     };
-    let subject = &sentence[..first_kw];
+    let Some((orig_first_kw, _)) =
+        map_lower_span_to_orig(sentence, &start_map, &end_map, first_kw, first_kw_len)
+    else {
+        return vec![sentence.to_string()];
+    };
+    let subject = &sentence[..orig_first_kw];
     let mut cuts: Vec<(usize, usize)> = Vec::new();
     for sep in [" và ", " and "] {
         let mut from = first_kw;
         while let Some(rel) = lower.get(from..).and_then(|t| t.find(sep)) {
             let at = from + rel;
             let after = format!(" {}", &lower[at + sep.len()..]);
-            if specific.iter().any(|kw| after.starts_with(kw)) {
-                cuts.push((at, sep.len()));
+            if specific.iter().any(|kw| after.starts_with(kw))
+                && let Some((orig_at, orig_end)) =
+                    map_lower_span_to_orig(sentence, &start_map, &end_map, at, sep.len())
+            {
+                cuts.push((orig_at, orig_end));
             }
             from = at + sep.len();
         }
@@ -249,14 +308,17 @@ fn split_coordinated_clauses(sentence: &str) -> Vec<String> {
     cuts.sort_unstable();
     let mut parts = Vec::new();
     let mut start = 0usize;
-    for (at, len) in cuts {
-        let piece = sentence[start..at].trim();
+    for (orig_at, orig_end) in cuts {
+        if orig_at < start {
+            continue;
+        }
+        let piece = sentence[start..orig_at].trim();
         if start == 0 {
             parts.push(piece.to_string());
         } else {
             parts.push(format!("{subject} {piece}"));
         }
-        start = at + len;
+        start = orig_end;
     }
     parts.push(format!("{subject} {}", sentence[start..].trim()));
     parts
@@ -267,13 +329,16 @@ fn extract_sentence_triples(
     triples: &mut Vec<ExtractedTriple>,
     seen: &mut HashSet<(String, String, String)>,
 ) {
-    let s_lower = sentence.to_lowercase();
+    let (s_lower, start_map, end_map) = lowercase_with_byte_maps(sentence);
 
     for pat in RELATION_PATTERNS {
         for &kw in pat.keywords {
-            if let Some(pos) = s_lower.find(kw) {
-                let raw_sub = &sentence[..pos];
-                let raw_obj = &sentence[pos + kw.len()..];
+            if let Some(pos) = s_lower.find(kw)
+                && let Some((orig_start, orig_end)) =
+                    map_lower_span_to_orig(sentence, &start_map, &end_map, pos, kw.len())
+            {
+                let raw_sub = &sentence[..orig_start];
+                let raw_obj = &sentence[orig_end..];
 
                 let sub = clean_entity(raw_sub);
                 let obj = clean_entity(raw_obj);
@@ -342,10 +407,13 @@ fn clean_entity(raw: &str) -> String {
 
     loop {
         let mut matched = false;
-        let lower = cleaned.to_lowercase();
+        let (lower, start_map, end_map) = lowercase_with_byte_maps(cleaned);
         for p in prefixes {
-            if lower.starts_with(p) {
-                cleaned = cleaned[p.len()..].trim();
+            if lower.starts_with(p)
+                && let Some((_, orig_end)) =
+                    map_lower_span_to_orig(cleaned, &start_map, &end_map, 0, p.len())
+            {
+                cleaned = cleaned[orig_end..].trim();
                 matched = true;
                 break;
             }
@@ -559,5 +627,10 @@ mod tests {
         // 'İ' (+1 byte on lowercase) × 2 and 'K' (-2 bytes on lowercase) have equal total length
         let clauses = split_coordinated_clauses("İİ ở A và ở K");
         assert!(!clauses.is_empty());
+        let clauses2 = split_coordinated_clauses("İİ sống ở A và điều hành K");
+        assert_eq!(clauses2.len(), 2);
+        assert!(clauses2[0].starts_with("İİ "));
+        assert!(clauses2[1].starts_with("İİ "));
+        assert_eq!(clean_entity("İvâng, Alice"), "Alice");
     }
 }

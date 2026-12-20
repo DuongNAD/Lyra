@@ -103,11 +103,18 @@ impl fmt::Display for RiskTier {
 pub fn canonicalize_json(val: &serde_json::Value) -> String {
     match val {
         serde_json::Value::Object(map) => {
-            let mut entries: Vec<_> = map.iter().collect();
-            entries.sort_by_key(|(k, _)| *k);
+            let mut entries: Vec<(String, &serde_json::Value)> = map
+                .iter()
+                .map(|(k, v)| (k.nfc().collect::<String>(), v))
+                .collect();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
             let parts: Vec<String> = entries
                 .into_iter()
-                .map(|(k, v)| format!("\"{}\":{}", k, canonicalize_json(v)))
+                .map(|(k, v)| {
+                    let escaped_key =
+                        serde_json::to_string(&k).unwrap_or_else(|_| format!("{k:?}"));
+                    format!("{}:{}", escaped_key, canonicalize_json(v))
+                })
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
@@ -116,8 +123,8 @@ pub fn canonicalize_json(val: &serde_json::Value) -> String {
             format!("[{}]", parts.join(","))
         }
         serde_json::Value::String(s) => {
-            let nfc: String = s.trim().nfc().collect();
-            serde_json::to_string(&nfc).unwrap_or_else(|_| format!("\"{}\"", s))
+            let nfc: String = s.nfc().collect();
+            serde_json::to_string(&nfc).unwrap_or_else(|_| format!("{nfc:?}"))
         }
         other => other.to_string(),
     }
@@ -285,50 +292,64 @@ impl PolicyEngine {
             return RiskTier::R4;
         }
 
-        // 2. Known Safe Read-Only tools (explicit whitelist) -> R0
-        if matches_prefix("read_markdown")
-            || matches_prefix("search_vault")
-            || matches_prefix("get_weather")
-            || matches_prefix("get_memory_data")
-            || matches_prefix("get_config")
-            || matches_prefix("ping")
-            || matches_prefix("system_status")
-            || matches_prefix("list_tasks")
-            || matches_prefix("mcp:list_tools")
-            || matches_prefix("mcp_client:list_servers")
-            || matches_prefix("mcp_client:list_tools")
-            || matches_prefix("vision:status")
-            || matches_prefix("voice:status")
-            || matches_prefix("consent:get_status")
-            || matches_prefix("memory:get")
-            || matches_prefix("memory:search")
-            || matches_prefix("memory:conflict_list")
-        {
-            return RiskTier::R0;
-        }
+        // Only bare internal tool names or explicit `native/<tool>` may match R0/R1/R2 allowlists,
+        // and only by exact equality (never prefix or untrusted MCP server stripping).
+        let internal_name: Option<&str> = match full.split_once('/') {
+            None => Some(full.as_str()),
+            Some(("native", tool)) if !tool.contains('/') => Some(tool),
+            Some(_) => None,
+        };
 
-        // 3. Known Safe Reversible local state adjustments (explicit whitelist) -> R1
-        if matches_prefix("control_volume")
-            || matches_prefix("control_media")
-            || matches_prefix("toggle_light")
-            || matches_prefix("adjust_room_lighting")
-            || matches_prefix("set_volume")
-            || matches_prefix("set_brightness")
-            || matches_prefix("play_pause")
-            || matches_prefix("next_track")
-            || matches_prefix("previous_track")
-            || matches_prefix("stop_media")
-            || matches_prefix("control_smarthome")
-        {
-            return RiskTier::R1;
-        }
+        if let Some(exact) = internal_name {
+            // 2. Known Safe Read-Only tools (explicit exact allowlist) -> R0
+            if matches!(
+                exact,
+                "read_markdown"
+                    | "search_vault"
+                    | "get_weather"
+                    | "get_memory_data"
+                    | "get_config"
+                    | "ping"
+                    | "system_status"
+                    | "list_tasks"
+                    | "mcp:list_tools"
+                    | "mcp_client:list_servers"
+                    | "mcp_client:list_tools"
+                    | "vision:status"
+                    | "voice:status"
+                    | "consent:get_status"
+                    | "memory:get"
+                    | "memory:get_fact"
+                    | "memory:get_facts"
+                    | "memory:get_conversation"
+                    | "memory:search"
+                    | "memory:conflict_list"
+            ) {
+                return RiskTier::R0;
+            }
 
-        // 4. Standing Grants (pre-authorized bounded actions) -> R2
-        if matches_prefix("standing_grant")
-            || matches_prefix("periodic_sync")
-            || matches_prefix("batch_read")
-        {
-            return RiskTier::R2;
+            // 3. Known Safe Reversible local state adjustments (explicit exact allowlist) -> R1
+            if matches!(
+                exact,
+                "control_volume"
+                    | "control_media"
+                    | "toggle_light"
+                    | "adjust_room_lighting"
+                    | "set_volume"
+                    | "set_brightness"
+                    | "play_pause"
+                    | "next_track"
+                    | "previous_track"
+                    | "stop_media"
+                    | "control_smarthome"
+            ) {
+                return RiskTier::R1;
+            }
+
+            // 4. Standing Grants (pre-authorized bounded actions, exact allowlist) -> R2
+            if matches!(exact, "standing_grant" | "periodic_sync" | "batch_read") {
+                return RiskTier::R2;
+            }
         }
 
         // 5. Tier R3: External Side Effects & Mutating actions

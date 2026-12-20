@@ -1462,18 +1462,35 @@ impl DeterministicPostTurnWriter {
         // If no explicit slots matched, check if user states name or personal preference directly
         if candidates.is_empty() {
             let nfc_msg = user_msg.trim();
-            if let Some(idx) = nfc_msg.to_lowercase().find("tên là") {
-                let rest = &nfc_msg[idx + "tên là".len()..];
-                let name = rest.split([',', '.', ';']).next().unwrap_or("").trim();
-                if !name.is_empty() {
-                    candidates.push(ExtractedFactCandidate {
-                        subject: "user".to_string(),
-                        predicate: "name".to_string(),
-                        object_value: name.to_string(),
-                        scope: "personal".to_string(),
-                        confidence: 0.95,
-                        rule_name: "name_identity".to_string(),
-                    });
+            let mut lower = String::with_capacity(nfc_msg.len());
+            let mut end_map: Vec<usize> = Vec::with_capacity(nfc_msg.len());
+            for (orig_idx, ch) in nfc_msg.char_indices() {
+                let orig_end = orig_idx + ch.len_utf8();
+                for lc in ch.to_lowercase() {
+                    let mut buf = [0u8; 4];
+                    let encoded = lc.encode_utf8(&mut buf);
+                    lower.push_str(encoded);
+                    end_map.resize(end_map.len() + encoded.len(), orig_end);
+                }
+            }
+            let needle = "tên là";
+            if let Some(idx) = lower.find(needle) {
+                let match_end = idx + needle.len();
+                if let Some(&orig_after) = end_map.get(match_end.saturating_sub(1))
+                    && nfc_msg.is_char_boundary(orig_after)
+                {
+                    let rest = &nfc_msg[orig_after..];
+                    let name = rest.split([',', '.', ';']).next().unwrap_or("").trim();
+                    if !name.is_empty() {
+                        candidates.push(ExtractedFactCandidate {
+                            subject: "user".to_string(),
+                            predicate: "name".to_string(),
+                            object_value: name.to_string(),
+                            scope: "personal".to_string(),
+                            confidence: 0.95,
+                            rule_name: "name_identity".to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -1596,11 +1613,34 @@ impl DeterministicPostTurnWriter {
                     1.0,
                 ),
                 SlotType::ExplicitForget => {
-                    // Close active fact matching value
-                    if let Ok(Some(f)) =
-                        get_active_fact(conn, "user", &slot.normalized_value, "personal")
+                    // MemGhost guard MUST run before mutating owner personal facts.
+                    let forget_candidate = CandidateFact {
+                        subject: "user".to_string(),
+                        predicate: slot.normalized_value.clone(),
+                        scope: "personal".to_string(),
+                        value: "[FORGOTTEN]".to_string(),
+                        origin: FactOrigin::Explicit,
+                        confidence: 1.0,
+                        source_evidence_hash: evidence_id.clone(),
+                        source_role: "user".to_string(),
+                    };
+                    if is_untrusted_channel
+                        || !matches!(
+                            MemGhostFilter::evaluate(
+                                &forget_candidate,
+                                principal,
+                                is_untrusted_channel,
+                            ),
+                            MemGhostFilterResult::Permitted
+                        )
                     {
-                        let _ = atomic_supersede_fact(
+                        continue;
+                    }
+                    // Close active fact matching value
+                    if let Some(f) =
+                        get_active_fact(conn, "user", &slot.normalized_value, "personal")?
+                    {
+                        atomic_supersede_fact(
                             conn,
                             &f.fact_id,
                             "[FORGOTTEN]",
@@ -1609,7 +1649,7 @@ impl DeterministicPostTurnWriter {
                             now_ms,
                             Some("user_explicit_forget"),
                             Some(&evidence_id),
-                        );
+                        )?;
                         outcomes.push(ReconciliationOutcome {
                             action: ReconciliationAction::Invalidate,
                             fact_id: f.fact_id,

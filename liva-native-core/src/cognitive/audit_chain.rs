@@ -26,9 +26,13 @@ pub struct AuditBlock {
     pub duration_ms: Option<u64>,
 }
 
+fn update_len_prefixed(hasher: &mut blake3::Hasher, s: &str) {
+    hasher.update(&(s.len() as u64).to_le_bytes());
+    hasher.update(s.as_bytes());
+}
+
 impl AuditBlock {
-    /// Computes deterministic BLAKE3 block hash:
-    /// Block_n = BLAKE3(prev_block_hash || timestamp_ms || principal || action || target || payload_hash)
+    /// Computes deterministic, collision-resistant BLAKE3 hash with length-prefixed string fields.
     pub fn compute_hash(
         prev_hash: &str,
         timestamp_ms: i64,
@@ -38,12 +42,52 @@ impl AuditBlock {
         payload_hash: &str,
     ) -> String {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(prev_hash.as_bytes());
+        hasher.update(b"liva.audit.core.v2\0");
+        update_len_prefixed(&mut hasher, prev_hash);
         hasher.update(&timestamp_ms.to_le_bytes());
-        hasher.update(principal.as_bytes());
-        hasher.update(action.as_bytes());
-        hasher.update(target.as_bytes());
-        hasher.update(payload_hash.as_bytes());
+        update_len_prefixed(&mut hasher, principal);
+        update_len_prefixed(&mut hasher, action);
+        update_len_prefixed(&mut hasher, target);
+        update_len_prefixed(&mut hasher, payload_hash);
+        hasher.finalize().to_hex().to_string()
+    }
+
+    /// Computes full tamper-evident BLAKE3 block hash binding sequence_num and all security columns.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_full_hash(
+        sequence_num: u64,
+        prev_hash: &str,
+        timestamp_ms: i64,
+        principal: &str,
+        action: &str,
+        target: &str,
+        payload_hash: &str,
+        risk_tier: RiskTier,
+        policy_decision: &str,
+        status: &str,
+        duration_ms: Option<u64>,
+    ) -> String {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"liva.audit.block.v2\0");
+        hasher.update(&sequence_num.to_le_bytes());
+        update_len_prefixed(&mut hasher, prev_hash);
+        hasher.update(&timestamp_ms.to_le_bytes());
+        update_len_prefixed(&mut hasher, principal);
+        update_len_prefixed(&mut hasher, action);
+        update_len_prefixed(&mut hasher, target);
+        update_len_prefixed(&mut hasher, payload_hash);
+        update_len_prefixed(&mut hasher, risk_tier.as_str());
+        update_len_prefixed(&mut hasher, policy_decision);
+        update_len_prefixed(&mut hasher, status);
+        match duration_ms {
+            Some(d) => {
+                hasher.update(&[1u8]);
+                hasher.update(&d.to_le_bytes());
+            }
+            None => {
+                hasher.update(&[0u8]);
+            }
+        }
         hasher.finalize().to_hex().to_string()
     }
 }
@@ -103,68 +147,103 @@ impl Blake3AuditChain {
         status: &str,
         duration_ms: Option<u64>,
     ) -> SqlResult<AuditBlock> {
-        let (latest_seq, latest_hash) =
-            Self::get_latest_tip(conn)?.unwrap_or_else(|| (0, GENESIS_PREV_HASH.to_string()));
+        let in_autocommit = conn.is_autocommit();
+        if in_autocommit {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+        } else {
+            conn.execute_batch("SAVEPOINT liva_audit_append")?;
+        }
 
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
+        let res = (|| -> SqlResult<AuditBlock> {
+            let (latest_seq, latest_hash) =
+                Self::get_latest_tip(conn)?.unwrap_or_else(|| (0, GENESIS_PREV_HASH.to_string()));
 
-        let redacted_payload = SecretScrubber::scrub(raw_payload);
-        let payload_hash = blake3::hash(redacted_payload.as_bytes())
-            .to_hex()
-            .to_string();
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
 
-        let block_hash = AuditBlock::compute_hash(
-            &latest_hash,
-            now_ms,
-            principal,
-            action,
-            target,
-            &payload_hash,
-        );
+            let redacted_payload = SecretScrubber::scrub(raw_payload);
+            let payload_hash = blake3::hash(redacted_payload.as_bytes())
+                .to_hex()
+                .to_string();
 
-        let new_seq = latest_seq + 1;
+            let new_seq = latest_seq + 1;
 
-        conn.execute(
-            "INSERT INTO audit_hash_chain (
-                sequence_num, block_hash, prev_block_hash, timestamp_ms, principal,
-                action, target, payload_hash, redacted_payload, risk_tier, policy_decision,
-                status, duration_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
+            let block_hash = AuditBlock::compute_full_hash(
                 new_seq,
-                block_hash,
-                latest_hash,
+                &latest_hash,
                 now_ms,
                 principal,
                 action,
                 target,
-                payload_hash,
-                redacted_payload,
-                risk_tier.as_str(),
+                &payload_hash,
+                risk_tier,
                 policy_decision,
                 status,
-                duration_ms.map(|d| d as i64),
-            ],
-        )?;
+                duration_ms,
+            );
 
-        Ok(AuditBlock {
-            sequence_num: new_seq,
-            block_hash,
-            prev_block_hash: latest_hash,
-            timestamp_ms: now_ms,
-            principal: principal.to_string(),
-            action: action.to_string(),
-            target: target.to_string(),
-            payload_hash,
-            redacted_payload,
-            risk_tier,
-            policy_decision: policy_decision.to_string(),
-            status: status.to_string(),
-            duration_ms,
-        })
+            conn.execute(
+                "INSERT INTO audit_hash_chain (
+                    sequence_num, block_hash, prev_block_hash, timestamp_ms, principal,
+                    action, target, payload_hash, redacted_payload, risk_tier, policy_decision,
+                    status, duration_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    new_seq,
+                    block_hash,
+                    latest_hash,
+                    now_ms,
+                    principal,
+                    action,
+                    target,
+                    payload_hash,
+                    redacted_payload,
+                    risk_tier.as_str(),
+                    policy_decision,
+                    status,
+                    duration_ms.map(|d| d as i64),
+                ],
+            )?;
+
+            Ok(AuditBlock {
+                sequence_num: new_seq,
+                block_hash,
+                prev_block_hash: latest_hash,
+                timestamp_ms: now_ms,
+                principal: principal.to_string(),
+                action: action.to_string(),
+                target: target.to_string(),
+                payload_hash,
+                redacted_payload,
+                risk_tier,
+                policy_decision: policy_decision.to_string(),
+                status: status.to_string(),
+                duration_ms,
+            })
+        })();
+
+        match res {
+            Ok(block) => {
+                if in_autocommit {
+                    conn.execute_batch("COMMIT")?;
+                } else {
+                    conn.execute_batch("RELEASE SAVEPOINT liva_audit_append")?;
+                }
+                Ok(block)
+            }
+            Err(e) => {
+                if in_autocommit {
+                    let _ = conn.execute_batch("ROLLBACK");
+                } else {
+                    let _ = conn.execute_batch(
+                        "ROLLBACK TO SAVEPOINT liva_audit_append; RELEASE SAVEPOINT liva_audit_append",
+                    );
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Linear forward verification of the entire hash chain from Genesis to tip.
@@ -182,36 +261,89 @@ impl Blake3AuditChain {
         let rows = stmt
             .query_map([], |row| {
                 let risk_str: String = row.get(9)?;
-                Ok(AuditBlock {
-                    sequence_num: row.get(0)?,
-                    block_hash: row.get(1)?,
-                    prev_block_hash: row.get(2)?,
-                    timestamp_ms: row.get(3)?,
-                    principal: row.get(4)?,
-                    action: row.get(5)?,
-                    target: row.get(6)?,
-                    payload_hash: row.get(7)?,
-                    redacted_payload: row.get(8)?,
-                    risk_tier: RiskTier::from_str_loose(&risk_str).unwrap_or(RiskTier::R3),
-                    policy_decision: row.get(10)?,
-                    status: row.get(11)?,
-                    duration_ms: row.get::<_, Option<i64>>(12)?.map(|d| d as u64),
-                })
+                let duration_raw: Option<i64> = row.get(12)?;
+                Ok((
+                    row.get::<_, u64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    risk_str,
+                    row.get::<_, String>(10)?,
+                    row.get::<_, String>(11)?,
+                    duration_raw,
+                ))
             })
             .map_err(|e| e.to_string())?;
 
         let mut expected_prev = GENESIS_PREV_HASH.to_string();
         let mut count = 0;
 
-        for r in rows {
-            let block = r.map_err(|e| e.to_string())?;
+        for (expected_seq, r) in (1_u64..).zip(rows) {
+            let (
+                sequence_num,
+                block_hash,
+                prev_block_hash,
+                timestamp_ms,
+                principal,
+                action,
+                target,
+                payload_hash,
+                redacted_payload,
+                risk_str,
+                policy_decision,
+                status,
+                duration_raw,
+            ) = r.map_err(|e| e.to_string())?;
+
+            let risk_tier = RiskTier::from_str_loose(&risk_str).ok_or_else(|| {
+                format!("Audit block {sequence_num} has invalid risk_tier '{risk_str}'")
+            })?;
+            let duration_ms = match duration_raw {
+                Some(d) if d < 0 => {
+                    return Err(format!(
+                        "Audit block {sequence_num} has negative duration_ms {d}"
+                    ));
+                }
+                Some(d) => Some(d as u64),
+                None => None,
+            };
+
+            let block = AuditBlock {
+                sequence_num,
+                block_hash,
+                prev_block_hash,
+                timestamp_ms,
+                principal,
+                action,
+                target,
+                payload_hash,
+                redacted_payload,
+                risk_tier,
+                policy_decision,
+                status,
+                duration_ms,
+            };
+
             count += 1;
 
-            // Invariant 1: Pointer continuity
+            // Invariant 1: Pointer continuity (checked first so deleted middle blocks report prev_hash break)
             if block.prev_block_hash != expected_prev {
                 return Err(format!(
                     "Audit chain broken at block {}: prev_hash mismatch (expected {}, found {})",
                     block.sequence_num, expected_prev, block.prev_block_hash
+                ));
+            }
+
+            // Invariant 1b: Strictly contiguous sequence numbers from 1
+            if block.sequence_num != expected_seq {
+                return Err(format!(
+                    "Audit chain sequence mismatch: expected {}, found {}",
+                    expected_seq, block.sequence_num
                 ));
             }
 
@@ -226,14 +358,19 @@ impl Blake3AuditChain {
                 ));
             }
 
-            // Invariant 3: Block hash integrity
-            let computed_block_hash = AuditBlock::compute_hash(
+            // Invariant 3: Full block hash integrity (binds sequence_num + security columns)
+            let computed_block_hash = AuditBlock::compute_full_hash(
+                block.sequence_num,
                 &block.prev_block_hash,
                 block.timestamp_ms,
                 &block.principal,
                 &block.action,
                 &block.target,
                 &block.payload_hash,
+                block.risk_tier,
+                &block.policy_decision,
+                &block.status,
+                block.duration_ms,
             );
             if computed_block_hash != block.block_hash {
                 return Err(format!(
@@ -397,6 +534,35 @@ mod tests {
         assert!(
             res.is_err(),
             "verify_chain_integrity MUST fail after tampering policy_decision/risk_tier/status/duration_ms, got: {res:?}"
+        );
+
+        // Also verify sequence_num tampering and invalid risk_tier fail closed
+        let conn2 = Connection::open_in_memory().unwrap();
+        Blake3AuditChain::init_schema(&conn2).unwrap();
+        Blake3AuditChain::append_entry(
+            &conn2,
+            "owner",
+            "read_markdown",
+            "a.md",
+            "p",
+            RiskTier::R0,
+            "allow",
+            "ok",
+            None,
+        )
+        .unwrap();
+        conn2
+            .execute("DROP TRIGGER trg_audit_chain_no_update", [])
+            .unwrap();
+        conn2
+            .execute(
+                "UPDATE audit_hash_chain SET sequence_num = 999 WHERE sequence_num = 1",
+                [],
+            )
+            .unwrap();
+        assert!(
+            Blake3AuditChain::verify_chain_integrity(&conn2).is_err(),
+            "verify_chain_integrity MUST reject non-contiguous sequence_num"
         );
     }
 }
