@@ -921,7 +921,7 @@ pub async fn handle(
                     }
                     // Có tệp lỗi thì `nap_router_sau_tai` không gọi closure.
                     let router = nap_router_sau_tai(false, tt.failed.len(), || {
-                        crate::try_load_configured_router_model(state.clone(), false)
+                        crate::try_load_configured_router_model(state.clone(), true)
                     })
                     .await;
                     let st = setup::status(&m, &profile, &llm_dir, &res_root);
@@ -942,7 +942,7 @@ pub async fn handle(
                     let st = setup::status(&m, &profile, &llm_dir, &res_root);
                     // Đã huỷ: `nap_router_sau_tai` không gọi closure.
                     let router = nap_router_sau_tai(true, 0, || {
-                        crate::try_load_configured_router_model(state.clone(), false)
+                        crate::try_load_configured_router_model(state.clone(), true)
                     })
                     .await;
                     let ket = json!({
