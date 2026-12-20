@@ -559,4 +559,12 @@ if (argv.includes('--json')) {
   }
 }
 
-process.exit(findings.length > 0 || vuotChot ? 1 : 0)
+// Cổng "xanh" khi không quét được gì là xanh giả (docs/ rỗng, regex hỏng, đổi đường
+// dẫn…): không tài liệu nào được quét hoặc không trích dẫn nào được KIỂM thì thất bại.
+const daKiem = total - khongKiem.length
+const quetRong = docs.length === 0 || daKiem <= 0
+if (quetRong) {
+  console.error(`❌ Cổng không kiểm được gì: ${docs.length} tài liệu được quét, ${daKiem} trích dẫn được kiểm (tổng ${total}, không kết luận được ${khongKiem.length}) — một cổng quét rỗng không được báo xanh.`)
+}
+
+process.exit(findings.length > 0 || vuotChot || quetRong ? 1 : 0)
