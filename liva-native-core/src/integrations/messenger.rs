@@ -316,7 +316,10 @@ fn la_tab_messenger(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
         return false;
     };
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return false;
     }
     let Some(host) = parsed.host_str() else {
@@ -688,6 +691,7 @@ pub async fn send(handle: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Nội dung rỗng, không gửi".to_string());
     }
+    let handle = handle.trim();
     crate::messaging::contacts::Platform::Messenger.validate_handle(handle)?;
     Err(
         "Tính năng gửi Messenger chưa được bật trong bản build này (cần feature 'messenger')"
@@ -743,6 +747,10 @@ mod tests {
             "https://evil.example/facebook.com/messages/t/1",
             "https://www.facebook.com/messages_evil",
             "https://messenger.com@evil.example/t/123",
+            "https://user:pass@www.messenger.com/t/123",
+            "https://user@www.messenger.com/t/123",
+            "http://www.messenger.com/t/123",
+            "http://www.facebook.com/messages/t/123",
             "javascript:alert('messenger.com')",
             "file:///messenger.com/t/123",
             "not-a-url-messenger.com",
@@ -759,11 +767,23 @@ mod tests {
             "https://m.messenger.com/t/123",
             "https://www.facebook.com/messages/t/123",
             "https://www.facebook.com/messages",
-            "http://www.messenger.com/t/123",
         ] {
             assert!(
                 la_tab_messenger(valid),
                 "la_tab_messenger phải nhận URL Messenger hợp lệ {valid:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ld20_535_2_messenger_send_rejects_malicious_handle() {
+        for bad in ["../../logout?x=1#y", "  ../../logout?x=1#y  ", "a/b"] {
+            let err = send(bad, "hi")
+                .await
+                .expect_err("LD20-535-2: messenger::send phải từ chối handle không hợp lệ");
+            assert!(
+                err.contains("handle Messenger không hợp lệ"),
+                "LD20-535-2: phải bị chặn ngay ở bước validate_handle cho {bad:?}, nhận: {err}"
             );
         }
     }

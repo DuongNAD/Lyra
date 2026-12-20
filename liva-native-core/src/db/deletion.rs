@@ -637,7 +637,7 @@ fn delete_filter_matches_domain(filter: &str, domain: &str) -> bool {
     if domain.is_empty() {
         return false;
     }
-    let is_ident_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.');
+    let is_ident_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.');
     let mut offset = 0usize;
     while let Some(rel) = filter[offset..].find(domain) {
         let start = offset + rel;
@@ -1423,6 +1423,46 @@ mod tests {
         assert_eq!(
             remaining, 2,
             "LD11-01: 2 dòng vector_dlq của telegram:100 phải còn nguyên vẹn"
+        );
+    }
+
+    #[test]
+    fn ld20_535_1_delete_subject_vector_dlq_respects_unicode_tenant_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = DatabasePool::new(dir.path().join("ld20_535_1.db")).unwrap();
+        let conn = pool.writer.get().unwrap();
+
+        for filter in [
+            "domain = 'memory_owner:an'",
+            "domain = 'memory_owner:anđ'",
+            r#"{"domain":"memory_owner:an","vec":"a"}"#,
+            r#"{"domain":"memory_owner:anđ","vec":"b"}"#,
+        ] {
+            conn.execute(
+                "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+                [filter],
+            )
+            .unwrap();
+        }
+
+        let dry = delete_subject(&conn, "an", true).unwrap();
+        assert_eq!(
+            dry.counts.vector_dlq, 2,
+            "LD20-535-1: dry-run xoá 'an' không được khớp nhầm tenant Unicode 'anđ'"
+        );
+
+        let report = delete_subject(&conn, "an", false).unwrap();
+        assert_eq!(
+            report.counts.vector_dlq, 2,
+            "LD20-535-1: xoá 'an' chỉ được xoá 2 dòng của 'memory_owner:an'"
+        );
+
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM vector_dlq", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            remaining, 2,
+            "LD20-535-1: 2 dòng vector_dlq của 'memory_owner:anđ' phải còn nguyên vẹn"
         );
     }
 
