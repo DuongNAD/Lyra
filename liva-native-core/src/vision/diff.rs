@@ -262,6 +262,13 @@ fn has_pixel_changed(
     false
 }
 
+/// Đếm số pixel đổi giữa hai hàng ảnh.
+///
+/// Hàm an toàn: độ dài slice được kiểm tra TRƯỚC khi vào đường SIMD `unsafe`.
+/// Nếu một trong hai slice ngắn hơn `width_pixels * bytes_per_pixel` (hoặc phép
+/// nhân tràn), chỉ so phần pixel nguyên vẹn có mặt ở CẢ HAI slice — tức `width`
+/// bị kẹp xuống `min(prev.len(), curr.len()) / bytes_per_pixel`. Pixel dư ngoài
+/// phạm vi đó không được tính. `bytes_per_pixel == 0` trả 0.
 #[inline]
 pub fn count_row_changed_pixels(
     prev_slice: &[u8],
@@ -270,9 +277,19 @@ pub fn count_row_changed_pixels(
     bytes_per_pixel: usize,
     color_tolerance: u8,
 ) -> usize {
+    if bytes_per_pixel == 0 {
+        return 0;
+    }
+    // Số pixel nguyên mà CẢ HAI slice thực sự chứa; kẹp cả khi `width * bpp` tràn.
+    let available = prev_slice.len().min(curr_slice.len()) / bytes_per_pixel;
+    let width_pixels = width_pixels.min(available);
+
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && bytes_per_pixel == 4 {
+            // SAFETY: AVX2 vừa được phát hiện lúc chạy; `width_pixels <= available`
+            // nên `width_pixels * 4 <= min(prev.len(), curr.len())` (không tràn vì
+            // `width_pixels * bpp <= len`), thoả đúng tiền điều kiện của hàm unsafe.
             return unsafe {
                 count_row_changed_pixels_avx2_bpp4(
                     prev_slice,
@@ -313,6 +330,12 @@ fn count_row_changed_pixels_scalar(
     changed
 }
 
+/// # Safety
+///
+/// - CPU phải hỗ trợ AVX2 (người gọi kiểm bằng `is_x86_feature_detected!`).
+/// - `prev_slice.len() >= width_pixels * 4` và `curr_slice.len() >= width_pixels * 4`
+///   (phép nhân không tràn). Hàm đọc thô bằng con trỏ `width_pixels / 8` khối 32
+///   byte đầu và không tự kiểm độ dài; vi phạm là đọc ngoài biên (UB).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn count_row_changed_pixels_avx2_bpp4(
@@ -333,6 +356,8 @@ unsafe fn count_row_changed_pixels_avx2_bpp4(
 
     for i in 0..chunks {
         let offset = i * 32;
+        // SAFETY: `i < chunks = width_pixels / 8` nên `offset + 32 <= width_pixels * 4`,
+        // nằm trong cả hai slice theo tiền điều kiện; `loadu` không đòi căn lề.
         let zero_mask = unsafe {
             let a = _mm256_loadu_si256(p1_ptr.add(offset) as *const __m256i);
             let b = _mm256_loadu_si256(p2_ptr.add(offset) as *const __m256i);
@@ -660,6 +685,94 @@ impl VisualRoiPatch {
 mod tests {
     use super::*;
     use crate::vision::capture::PixelFormat;
+
+    // --- LD14-01: độ dài slice của count_row_changed_pixels ---
+
+    fn scalar_ref(p: &[u8], c: &[u8], w: usize, bpp: usize, tol: u8) -> usize {
+        count_row_changed_pixels_scalar(p, c, w, bpp, tol)
+    }
+
+    #[test]
+    fn count_row_slice_ngan_khong_panic_va_kep_theo_phan_chung() {
+        let prev = vec![0u8; 40]; // 10 pixel bpp4
+        let mut curr = vec![0u8; 40];
+        curr[36] = 255; // pixel 9 đổi
+        // width yêu cầu lớn hơn nhiều so với dữ liệu: chỉ tính 10 pixel có thật.
+        assert_eq!(count_row_changed_pixels(&prev, &curr, 1000, 4, 0), 1);
+        // curr ngắn hơn: pixel 9 nằm ngoài phần chung nên không tính.
+        assert_eq!(count_row_changed_pixels(&prev, &curr[..36], 1000, 4, 0), 0);
+        assert_eq!(count_row_changed_pixels(&curr[..36], &prev, 1000, 4, 0), 0);
+        // slice rỗng, bpp = 0, width = 0, width cực lớn (tràn nhân).
+        assert_eq!(count_row_changed_pixels(&[], &[], 64, 4, 0), 0);
+        assert_eq!(count_row_changed_pixels(&prev, &curr, 10, 0, 0), 0);
+        assert_eq!(count_row_changed_pixels(&prev, &curr, 0, 4, 0), 0);
+        assert_eq!(count_row_changed_pixels(&prev, &curr, usize::MAX, 4, 0), 1);
+        // Độ dài không chia hết bpp: pixel cuối dở dang bị bỏ.
+        assert_eq!(
+            count_row_changed_pixels(&prev[..39], &curr[..39], 10, 4, 0),
+            0
+        );
+    }
+
+    #[test]
+    fn count_row_slice_ngan_khop_scalar_tren_phan_chung() {
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for bpp in [1usize, 3, 4] {
+            for _ in 0..200 {
+                let lp = (next() % 200) as usize;
+                let lc = (next() % 200) as usize;
+                let w = (next() % 100) as usize;
+                let tol = (next() % 40) as u8;
+                let prev: Vec<u8> = (0..lp).map(|_| next() as u8).collect();
+                let curr: Vec<u8> = (0..lc).map(|_| next() as u8).collect();
+                let common = (lp.min(lc) / bpp).min(w);
+                let expected = scalar_ref(&prev, &curr, common, bpp, tol);
+                assert_eq!(
+                    count_row_changed_pixels(&prev, &curr, w, bpp, tol),
+                    expected,
+                    "bpp={bpp} lp={lp} lc={lc} w={w}"
+                );
+            }
+        }
+    }
+
+    /// Trên x86_64 có AVX2 đây là so sánh SIMD với scalar; nơi khác là scalar với scalar.
+    #[test]
+    fn count_row_dispatch_khop_scalar_tren_hang_ngau_nhien() {
+        let mut seed = 0xdead_beef_cafe_f00du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..300 {
+            let w = (next() % 130) as usize; // gồm cả phần dư không chia hết 8
+            let tol = (next() % 64) as u8;
+            let prev: Vec<u8> = (0..w * 4).map(|_| next() as u8).collect();
+            let curr: Vec<u8> = prev
+                .iter()
+                .map(|&b| {
+                    if next() % 3 == 0 {
+                        b.wrapping_add(next() as u8)
+                    } else {
+                        b
+                    }
+                })
+                .collect();
+            assert_eq!(
+                count_row_changed_pixels(&prev, &curr, w, 4, tol),
+                scalar_ref(&prev, &curr, w, 4, tol),
+                "w={w} tol={tol}"
+            );
+        }
+    }
 
     fn create_test_frame(w: u32, h: u32, val: u8) -> Frame {
         let size = (w * h * 3) as usize;

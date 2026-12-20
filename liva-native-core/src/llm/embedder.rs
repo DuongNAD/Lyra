@@ -292,34 +292,29 @@ pub fn resolve_model_dir() -> PathBuf {
     PathBuf::from("models/embedding")
 }
 
-/// Thread-safe wrapper around `ort::Session` providing concurrent, non-blocking `&self` inference.
+/// Thread-safe wrapper around `ort::Session`: một `Mutex` bảo vệ phiên suy luận.
 ///
-/// ONNX Runtime's underlying C API (`OrtApi::Run`) is natively multi-thread safe on a shared session pointer.
-/// The Rust `ort::Session::run` method requires `&mut self` strictly for lifetime tracking in its safe API.
-/// This wrapper encapsulates interior mutability so concurrent threads can run embeddings without Mutex contention.
-pub struct ThreadSafeSession(std::cell::UnsafeCell<Session>);
-
-unsafe impl Send for ThreadSafeSession {}
-unsafe impl Sync for ThreadSafeSession {}
+/// `ort::Session::run` nhận `&mut self`, nên mỗi lần chạy phải giữ độc quyền
+/// phiên. Bản trước bọc phiên trong ô nội tại không đồng bộ rồi ép `Sync` bằng mã không an toàn để tạo `&mut Session`
+/// từ `&self` — hai luồng gọi cùng lúc tạo hai `&mut` trùng nhau (UB về aliasing
+/// ở cấp Rust/LLVM, bất kể C API của ONNX Runtime có thread-safe hay không).
+/// Nay `Send`/`Sync` được suy ra tự động từ `Mutex<Session>`, không còn `unsafe`.
+///
+/// Khoá KHÔNG được giữ qua `.await`: `with_session` là đồng bộ, và closure phải
+/// trả về dữ liệu sở hữu (output của ORT mượn từ phiên nên không thoát ra được).
+pub struct ThreadSafeSession(std::sync::Mutex<Session>);
 
 impl ThreadSafeSession {
     pub fn new(session: Session) -> Self {
-        Self(std::cell::UnsafeCell::new(session))
+        Self(std::sync::Mutex::new(session))
     }
 
-    pub fn run<'s, 'i, 'v: 'i, const N: usize>(
-        &'s self,
-        input_values: impl Into<ort::session::SessionInputs<'i, 'v, N>>,
-    ) -> ort::Result<ort::session::SessionOutputs<'s>> {
-        let session_mut = unsafe { &mut *self.0.get() };
-        session_mut.run(input_values)
-    }
-}
-
-impl std::ops::Deref for ThreadSafeSession {
-    type Target = Session;
-    fn deref(&self) -> &Self::Target {
-        unsafe { &*self.0.get() }
+    /// Chạy `f` với quyền `&mut Session` độc quyền. Khoá bị nhiễm độc (một luồng
+    /// panic khi đang giữ) vẫn được dùng tiếp: `Session` không có bất biến Rust
+    /// nào bị phá bởi panic ở phía gọi.
+    pub fn with_session<R>(&self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
     }
 }
 
@@ -473,34 +468,38 @@ impl EmbeddingEngine {
             inputs.push(("token_type_ids".into(), tti.into()));
         }
 
-        let outputs = self
-            .session
-            .run(inputs)
-            .map_err(|e| format!("Embedding ONNX run failed: {}", e))?;
+        // Giữ khoá phiên đúng khoảng chạy + trích output (output mượn từ phiên),
+        // rồi sao chép ra `Vec` sở hữu để nhả khoá trước khi pooling.
+        let (hidden, data): (usize, Vec<f32>) = self.session.with_session(|session| {
+            let outputs = session
+                .run(inputs)
+                .map_err(|e| format!("Embedding ONNX run failed: {}", e))?;
 
-        // Lấy output đầu tiên: tên khác nhau giữa các bản export
-        // (last_hidden_state / token_embeddings / output_0). Giữ `first` sống
-        // riêng vì `try_extract_tensor` mượn từ nó.
-        let first = outputs
-            .iter()
-            .next()
-            .ok_or("model embedding khong tra ve output nao")?
-            .1;
-        let (shape, data) = first
-            .try_extract_tensor::<f32>()
-            .map_err(|e| format!("Failed to extract embedding output: {}", e))?;
+            // Lấy output đầu tiên: tên khác nhau giữa các bản export
+            // (last_hidden_state / token_embeddings / output_0). Giữ `first` sống
+            // riêng vì `try_extract_tensor` mượn từ nó.
+            let first = outputs
+                .iter()
+                .next()
+                .ok_or("model embedding khong tra ve output nao")?
+                .1;
+            let (shape, data) = first
+                .try_extract_tensor::<f32>()
+                .map_err(|e| format!("Failed to extract embedding output: {}", e))?;
 
-        let hidden = *shape.last().ok_or("output embedding khong co chieu nao")? as usize;
-        if hidden != EMBEDDING_DIM {
-            return Err(format!(
-                "model embedding tra ve {} chieu nhung he thong can {}. \
-                 Bang vec_idx khai cung int8[{}] — hay dung model 384 chieu \
-                 (vi du intfloat/multilingual-e5-small).",
-                hidden, EMBEDDING_DIM, EMBEDDING_DIM
-            ));
-        }
+            let hidden = *shape.last().ok_or("output embedding khong co chieu nao")? as usize;
+            if hidden != EMBEDDING_DIM {
+                return Err(format!(
+                    "model embedding tra ve {} chieu nhung he thong can {}. \
+                     Bang vec_idx khai cung int8[{}] — hay dung model 384 chieu \
+                     (vi du intfloat/multilingual-e5-small).",
+                    hidden, EMBEDDING_DIM, EMBEDDING_DIM
+                ));
+            }
+            Ok::<_, String>((hidden, data.to_vec()))
+        })?;
 
-        let pooled = mean_pool(data, &mask, hidden)?;
+        let pooled = mean_pool(&data, &mask, hidden)?;
         Ok(l2_normalize(pooled))
     }
 }
@@ -573,6 +572,33 @@ pub fn l2_normalize(mut v: Vec<f32>) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- LD14-02: ThreadSafeSession không còn unsafe aliasing ---
+
+    #[test]
+    fn thread_safe_session_la_send_sync_do_mutex_khong_can_unsafe_impl() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ThreadSafeSession>();
+        assert_send_sync::<EmbeddingEngine>();
+
+        // Không được quay lại `unsafe impl` / `UnsafeCell` trong phần mã sản phẩm.
+        let src = include_str!("embedder.rs");
+        let prod = &src[..src.find("#[cfg(test)]").unwrap()];
+        let impl_kw = ["unsafe", " impl"].concat();
+        let cell_kw = ["Unsafe", "Cell"].concat();
+        assert!(
+            !prod.contains(&impl_kw),
+            "ThreadSafeSession không được có unsafe impl"
+        );
+        assert!(
+            !prod.contains("unsafe {"),
+            "embedder.rs không được có khối unsafe"
+        );
+        assert!(
+            !prod.contains(&format!("{cell_kw}<")),
+            "không dùng {cell_kw} để lấy &mut từ &self"
+        );
+    }
 
     #[test]
     fn mean_pool_bo_qua_token_bi_mask() {
