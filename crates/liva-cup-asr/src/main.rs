@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use liva_cup_asr::vosk::VoskGrammarEngine;
-use liva_cup_asr::{GRAMMAR_VI_JSON, run_stream};
+use liva_cup_asr::{GRAMMAR_VI_JSON, read_grammar_file, run_stream};
 use liva_vosk_ffi::default_library_file_name;
 
 struct Args {
@@ -93,7 +93,7 @@ fn main() -> ExitCode {
         }
     };
     let grammar = match &args.grammar {
-        Some(p) => match std::fs::read_to_string(p) {
+        Some(p) => match read_grammar_file(p) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("liva-cup-asr: không đọc được ngữ pháp {}: {e}", p.display());

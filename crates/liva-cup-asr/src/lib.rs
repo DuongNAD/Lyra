@@ -12,7 +12,9 @@
 //!   Đổi engine (ví dụ sherpa-onnx) chỉ cần một kiểu mới hiện thực [`AsrEngine`].
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +28,13 @@ pub const MAX_LINE_BYTES: usize = 4096;
 
 /// Số mẫu mỗi lần đọc stdin (0,25 s ở 16 kHz, như K105 đưa khúc 0,25 s).
 pub const READ_CHUNK_SAMPLES: usize = 4000;
+
+/// Số mẫu `decode_ms` gần nhất giữ lại trong [`StreamStats::decode_ms`] (~8 KiB)
+/// để tránh phình bộ nhớ vô hạn khi sidecar chạy dài ngày (LD08-05).
+pub const MAX_DECODE_MS_SAMPLES: usize = 1024;
+
+/// Trần dung lượng tệp `--grammar` (1 MiB; gấp ~16 lần ngữ pháp tiếng Việt 1 511 câu mặc định).
+pub const MAX_GRAMMAR_BYTES: usize = 1024 * 1024;
 
 /// Ngữ pháp Vosk tiếng Việt: 1 511 câu lệnh + `"[unk]"`.
 ///
@@ -62,14 +71,30 @@ pub enum StreamError {
 }
 
 /// Thống kê một phiên (để đo; không chứa nội dung câu nói).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamStats {
     pub bytes_in: u64,
     pub samples_in: u64,
     pub lines_out: u64,
     pub dropped_empty: u64,
-    /// `decode_ms` của từng dòng đã ghi, theo thứ tự.
-    pub decode_ms: Vec<u64>,
+    /// Cửa sổ trượt `decode_ms` của tối đa [`MAX_DECODE_MS_SAMPLES`] dòng gần nhất, theo thứ tự.
+    pub decode_ms: VecDeque<u64>,
+    /// Tổng tích luỹ `decode_ms` trên toàn phiên (bão hoà ở `u64::MAX`), giữ đủ dù mẫu cũ rời cửa sổ.
+    pub decode_ms_total: u64,
+    /// `decode_ms` lớn nhất ghi nhận trong toàn phiên.
+    pub decode_ms_max: u64,
+}
+
+impl StreamStats {
+    /// Ghi một mẫu `decode_ms`, cập nhật tổng/đỉnh chạy liên tục và giữ tối đa [`MAX_DECODE_MS_SAMPLES`].
+    pub fn record_decode_ms(&mut self, ms: u64) {
+        self.decode_ms_total = self.decode_ms_total.saturating_add(ms);
+        self.decode_ms_max = self.decode_ms_max.max(ms);
+        while self.decode_ms.len() >= MAX_DECODE_MS_SAMPLES {
+            self.decode_ms.pop_front();
+        }
+        self.decode_ms.push_back(ms);
+    }
 }
 
 #[derive(Serialize)]
@@ -104,21 +129,73 @@ struct VoskResult {
 /// Đọc JSON kết quả của Vosk (`{"text": …, "result": [{"conf": …}, …]}`).
 ///
 /// - `text` bỏ `[unk]`; rỗng thì trả `None` (không ghi dòng).
-/// - `confidence` = trung bình `conf` của các từ; Vosk không trả từng từ thì là `1.0`
-///   (cầu nối mặc định `min_confidence = 0.0`).
+/// - `confidence` = trung bình các `conf` hữu hạn của các từ (tính trên `f64`, kẹp về `[0.0, 1.0]`);
+///   nếu có trường `conf` nhưng tất cả đều không hữu hạn thì trả `0.0` (fail-closed);
+///   nếu Vosk không trả `conf` nào thì là `1.0` (cầu nối mặc định `min_confidence = 0.0`).
 pub fn parse_vosk_result(json: &str) -> Option<Utterance> {
     let r: VoskResult = serde_json::from_str(json).ok()?;
     let text = clean_text(&r.text);
     if text.is_empty() {
         return None;
     }
-    let confs: Vec<f32> = r.result.iter().filter_map(|w| w.conf).collect();
-    let confidence = if confs.is_empty() {
+    let mut saw_conf = false;
+    let mut sum = 0.0_f64;
+    let mut count = 0usize;
+    for c in r.result.iter().filter_map(|w| w.conf) {
+        saw_conf = true;
+        if c.is_finite() {
+            sum += f64::from(c);
+            count += 1;
+        }
+    }
+    let confidence = if !saw_conf {
         1.0
+    } else if count == 0 {
+        0.0
     } else {
-        (confs.iter().sum::<f32>() / confs.len() as f32).clamp(0.0, 1.0)
+        let avg = sum / count as f64;
+        if avg.is_finite() {
+            avg.clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
     };
     Some(Utterance { text, confidence })
+}
+
+/// Đọc tệp ngữ pháp JSON có trần dung lượng [`MAX_GRAMMAR_BYTES`].
+///
+/// Kiểm cả `metadata().len()` (từ chối sớm) lẫn luồng đọc `Read::take(MAX_GRAMMAR_BYTES + 1)`
+/// để tránh TOCTOU hoặc tệp đặc biệt (FIFO/pipe) làm cạn RAM.
+pub fn read_grammar_file(path: &Path) -> Result<String, io::Error> {
+    let file = std::fs::File::open(path)?;
+    let limit = MAX_GRAMMAR_BYTES as u64;
+    if let Ok(meta) = file.metadata()
+        && meta.len() > limit
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "tệp ngữ pháp vượt trần {MAX_GRAMMAR_BYTES} byte (thực tế {} byte)",
+                meta.len()
+            ),
+        ));
+    }
+    read_grammar_bounded(file)
+}
+
+fn read_grammar_bounded<R: Read>(reader: R) -> Result<String, io::Error> {
+    let mut buf = Vec::new();
+    reader
+        .take((MAX_GRAMMAR_BYTES as u64) + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_GRAMMAR_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("tệp ngữ pháp vượt trần {MAX_GRAMMAR_BYTES} byte"),
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Mã hoá một dòng ra (có `\n`), bảo đảm ≤ [`MAX_LINE_BYTES`]: cắt bớt `text` ở ranh giới ký tự nếu cần.
@@ -172,7 +249,7 @@ pub fn run_stream<R: Read, W: Write, E: AsrEngine>(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         };
-        stats.bytes_in += n as u64;
+        stats.bytes_in = stats.bytes_in.saturating_add(n as u64);
         samples.clear();
         let mut bytes = &buf[..n];
         if let Some(lo) = carry.take() {
@@ -189,12 +266,12 @@ pub fn run_stream<R: Read, W: Write, E: AsrEngine>(
         if samples.is_empty() {
             continue;
         }
-        stats.samples_in += samples.len() as u64;
+        stats.samples_in = stats.samples_in.saturating_add(samples.len() as u64);
         let t = Instant::now();
         let r = engine
             .accept(&samples)
             .map_err(|e| StreamError::Engine(Box::new(e)))?;
-        busy += t.elapsed();
+        busy = busy.saturating_add(t.elapsed());
         emit(r, &mut busy, &mut stats, &mut output)?;
     }
     // Byte lẻ cuối luồng không đủ một mẫu: bỏ.
@@ -202,7 +279,7 @@ pub fn run_stream<R: Read, W: Write, E: AsrEngine>(
     let r = engine
         .finish()
         .map_err(|e| StreamError::Engine(Box::new(e)))?;
-    busy += t.elapsed();
+    busy = busy.saturating_add(t.elapsed());
     emit(r, &mut busy, &mut stats, &mut output)?;
     output.flush()?;
     Ok(stats)
@@ -217,7 +294,7 @@ fn emit<W: Write>(
     let Some(u) = utt else { return Ok(()) };
     let text = clean_text(&u.text);
     if text.is_empty() {
-        stats.dropped_empty += 1;
+        stats.dropped_empty = stats.dropped_empty.saturating_add(1);
         return Ok(());
     }
     let ms = u64::try_from(busy.as_millis()).unwrap_or(u64::MAX);
@@ -225,8 +302,8 @@ fn emit<W: Write>(
     let line = encode_line(&text, u.confidence, ms);
     output.write_all(line.as_bytes())?;
     output.flush()?;
-    stats.lines_out += 1;
-    stats.decode_ms.push(ms);
+    stats.lines_out = stats.lines_out.saturating_add(1);
+    stats.record_decode_ms(ms);
     Ok(())
 }
 
@@ -324,6 +401,52 @@ mod tests {
         assert_eq!(
             short,
             "{\"text\":\"mấy giờ rồi\",\"confidence\":1.0,\"decode_ms\":3}\n"
+        );
+    }
+
+    #[test]
+    fn stream_stats_record_decode_ms_keeps_newest_and_running_aggregates() {
+        let mut stats = StreamStats::default();
+        let total = MAX_DECODE_MS_SAMPLES as u64 + 500;
+        for ms in 1..=total {
+            stats.record_decode_ms(ms);
+        }
+        assert_eq!(stats.decode_ms.len(), MAX_DECODE_MS_SAMPLES);
+        assert_eq!(stats.decode_ms.front().copied(), Some(501));
+        assert_eq!(stats.decode_ms.back().copied(), Some(total));
+        assert_eq!(stats.decode_ms_max, total);
+        assert_eq!(stats.decode_ms_total, total * (total + 1) / 2);
+
+        // Không tràn số nguyên khi tổng tích luỹ chạm u64::MAX.
+        stats.record_decode_ms(u64::MAX);
+        assert_eq!(stats.decode_ms_total, u64::MAX);
+        assert_eq!(stats.decode_ms_max, u64::MAX);
+        assert_eq!(stats.decode_ms.len(), MAX_DECODE_MS_SAMPLES);
+    }
+
+    #[test]
+    fn read_grammar_bounded_accepts_exact_cap_and_rejects_oversized_stream() {
+        let exact = vec![b' '; MAX_GRAMMAR_BYTES];
+        let s = read_grammar_bounded(&exact[..]).expect("đúng bằng trần phải đọc được");
+        assert_eq!(s.len(), MAX_GRAMMAR_BYTES);
+
+        let over = vec![b' '; MAX_GRAMMAR_BYTES + 1];
+        let err = read_grammar_bounded(&over[..]).expect_err("vượt trần 1 byte phải bị từ chối");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("vượt trần"), "{err}");
+
+        // Luồng vô hạn (tương tự FIFO / thiết bị) phải bị chặn ngay ở MAX_GRAMMAR_BYTES + 1.
+        let inf_err = read_grammar_bounded(io::repeat(b' '))
+            .expect_err("luồng vô hạn phải dừng ở trần dung lượng");
+        assert_eq!(inf_err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn embedded_vietnamese_grammar_fits_under_cap() {
+        assert!(
+            GRAMMAR_VI_JSON.len() <= MAX_GRAMMAR_BYTES,
+            "ngữ pháp mặc định {} byte vượt trần {MAX_GRAMMAR_BYTES}",
+            GRAMMAR_VI_JSON.len()
         );
     }
 }
