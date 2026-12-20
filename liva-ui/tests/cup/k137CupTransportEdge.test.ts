@@ -179,6 +179,8 @@ describe('K137 CupTransport — nhánh biên token, schema, vòng đời WebSock
 
     // Kịch bản 2: giữ bản sao handler của socket cũ rồi mở kết nối mới -> callback socket cũ phải bị bỏ qua
     const p2 = transport.connect();
+    // LA08: connect() mới thay thế connect() cũ đang chờ -> lời hứa cũ phải reject thay vì treo mãi.
+    const p2Outcome = expect(p2).rejects.toThrow(/disconnect/);
     const wsOld = sockets[1];
     const staleOnOpen = wsOld.onopen;
     const staleOnMessage = wsOld.onmessage;
@@ -201,8 +203,8 @@ describe('K137 CupTransport — nhánh biên token, schema, vòng đời WebSock
     wsNew.onopen?.();
     await p3;
     expect(transport.state).toBe('connected');
-    // p2 không bao giờ settle do disconnect huỷ socket cũ — không dùng await p2
-    void p2;
+    // p2 đã reject do disconnect huỷ socket cũ (LA08) — chờ kết quả khẳng định.
+    await p2Outcome;
   });
 
   it('MockCupTransport ném lỗi khi sendControl lúc chưa connected và phát onError khi emitBinary gặp khung hỏng', () => {

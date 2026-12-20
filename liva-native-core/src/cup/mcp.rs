@@ -60,6 +60,29 @@ pub fn cup_retrieval_examples() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
+/// Xoá mục `pending[id]` khi `request` kết thúc hoặc bị huỷ. Tokio `Mutex` không `await` được trong
+/// `Drop`: thử `try_lock` (không chặn) trước, bận thì giao việc xoá cho một task ngắn.
+struct PendingEntryGuard {
+    pending: Pending,
+    id: String,
+}
+
+impl Drop for PendingEntryGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.pending.try_lock() {
+            map.remove(&self.id);
+            return;
+        }
+        let pending = Arc::clone(&self.pending);
+        let id = std::mem::take(&mut self.id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                pending.lock().await.remove(&id);
+            });
+        }
+    }
+}
+
 /// Client MCP giao tiếp JSON-RPC 2.0 đơn qua khung `0x30 MCP_MESSAGE` của Body Link.
 pub struct BodyLinkMcpClient {
     device_id: String,
@@ -157,13 +180,17 @@ impl BodyLinkMcpClient {
 
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id.clone(), tx);
+        // Từ đây mọi đường thoát (kể cả future bị huỷ/drop giữa chừng) đều xoá mục `pending` của `id`.
+        let _pending_guard = PendingEntryGuard {
+            pending: Arc::clone(&self.pending),
+            id: id.clone(),
+        };
 
         if let Err(err) = self
             .outbound_tx
             .send(BodyLinkMessage::McpMessage(msg))
             .await
         {
-            self.pending.lock().await.remove(&id);
             return Err(format!(
                 "[cup] không gửi được {method} lên kênh Body Link: {err}"
             ));
@@ -175,13 +202,10 @@ impl BodyLinkMcpClient {
                 None => Ok(resp.result.unwrap_or(Value::Null)),
             },
             Ok(Err(_)) => Err(format!("[cup] {method}: kênh hồi âm đã đóng")),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
-                Err(format!(
-                    "[cup] {method}: quá {} ms không hồi âm",
-                    self.timeout.as_millis()
-                ))
-            }
+            Err(_) => Err(format!(
+                "[cup] {method}: quá {} ms không hồi âm",
+                self.timeout.as_millis()
+            )),
         }
     }
 
@@ -328,5 +352,47 @@ impl DynamicMcpClient for BodyLinkMcpClient {
         Box::pin(async move {
             self.close_now(&reason).await;
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client() -> (BodyLinkMcpClient, mpsc::Receiver<BodyLinkMessage>) {
+        let (tx, rx) = mpsc::channel(8);
+        (
+            BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_secs(30)),
+            rx,
+        )
+    }
+
+    /// Huỷ `request` giữa chừng (future bị drop) không được để rò mục trong `pending`.
+    #[tokio::test]
+    async fn cancelled_request_does_not_leak_pending_entry() {
+        let (c, _rx) = client();
+        let res =
+            tokio::time::timeout(Duration::from_millis(50), c.request("tools/list", None)).await;
+        assert!(res.is_err(), "request phải còn treo khi bị huỷ");
+        // Cho task dọn dự phòng (nếu có) chạy.
+        tokio::task::yield_now().await;
+        assert!(
+            c.pending.lock().await.is_empty(),
+            "mục pending bị rò sau khi future bị huỷ"
+        );
+    }
+
+    /// Đường timeout nội bộ và đường kênh gửi đóng vẫn dọn sạch `pending`.
+    #[tokio::test]
+    async fn timed_out_and_send_failed_requests_clean_pending() {
+        let (tx, rx) = mpsc::channel(8);
+        let c = BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_millis(30));
+        let err = c.request("tools/list", None).await.unwrap_err();
+        assert!(err.contains("không hồi âm"), "{err}");
+        assert!(c.pending.lock().await.is_empty());
+        drop(rx);
+        let err = c.request("tools/list", None).await.unwrap_err();
+        assert!(err.contains("không gửi được"), "{err}");
+        assert!(c.pending.lock().await.is_empty());
     }
 }

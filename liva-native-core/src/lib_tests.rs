@@ -1,5 +1,11 @@
 use super::*;
 
+/// Khoá chung cho mọi test gọi đường `chat:completion` và có phụ thuộc vào cờ
+/// `LIVA_TOOL_CALLING` (biến môi trường là trạng thái toàn cục của cả tiến trình test).
+/// Test nào BẬT/TẮT cờ này (k276) hoặc đo số lát prompt (k264) đều phải giữ khoá,
+/// nếu không k276 bật cờ giữa chừng thì k264 nhận thêm một lát lược đồ công cụ (23 thay vì 22).
+static TOOL_CALLING_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod data_dir_tests {
     use super::{data_dir, stray_database_paths};
@@ -970,7 +976,12 @@ mod k264_chat_completion_config_tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn k264_cat_lich_su_chat_completion_theo_tran_va_giu_ranh_gioi_user() {
+        // Giữ khoá để k276 không bật `LIVA_TOOL_CALLING` giữa lúc test đếm số lát prompt.
+        let _env_lock = TOOL_CALLING_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut raw = vec![
             ChatMessage {
                 role: "system".to_string(),
@@ -1488,10 +1499,6 @@ mod k276_tool_pruning_runtime_tests {
         CHAT_ENTRY_PATH, OPENAI_ENTRY_PATH, TELEGRAM_ENTRY_PATH,
     };
     use crate::authorization::{CommandPrincipal, ContactTrustLevel, Principal};
-    use std::sync::Mutex;
-
-    static TOOL_CALLING_ENV_LOCK: Mutex<()> = Mutex::new(());
-
     struct EnvVarGuard {
         key: &'static str,
         prev: Option<String>,

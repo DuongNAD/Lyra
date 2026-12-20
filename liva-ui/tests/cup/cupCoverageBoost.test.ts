@@ -456,7 +456,7 @@ describe('K5 — bodyLinkCodec.ts từ chối khung và payload sai quy cách', 
     const msgs: BodyLinkMessage[] = [
       { type: 'pong', data: { nonce: 42, timestamp_ms: 123456 } },
       { type: 'state', data: { state: 'interrupted', turn_epoch: 5 } },
-      { type: 'error', data: { code: 'ERR_BUSY', message: 'busy', fatal: false } },
+      { type: 'error', data: { code: 'ERR_DEVICE_BUSY', message: 'busy', fatal: false } },
       { type: 'mcp_message', data: { payload: { jsonrpc: '2.0', id: 1, method: 'ping' } } },
     ];
     for (const [idx, msg] of msgs.entries()) {

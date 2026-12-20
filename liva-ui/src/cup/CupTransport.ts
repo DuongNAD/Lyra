@@ -6,7 +6,8 @@
  * - Trang mở `new WebSocket('ws://127.0.0.1:9444/ws', ['liva-cup-v1', 'liva-token.' + token])`;
  *   tuyệt đối không đặt token trong URL hay tin JSON đầu tiên.
  * - Khung binary chuyển nguyên vẹn chuẩn Body Link v1 (`bodyLinkCodec.ts`); chiều web → LIVA
- *   chỉ được phép gửi `mic_in`, `ack_playing`, `presence`, `mcp_message`.
+ *   chỉ được phép gửi `mic_in`, `ack_playing`, `presence`
+ *   (khớp `is_allowed_web_to_liva` trong `crates/liva-cup-bridge/src/protocol.rs`; `mcp_message` do chính bridge chủ quản).
  * - Khung text JSON dùng cho kênh điều khiển nhỏ giữa bridge và trang web.
  */
 
@@ -35,7 +36,6 @@ export const WEB_TO_LIVA_ALLOWED_FRAME_TYPES: ReadonlySet<BodyLinkMessage['type'
   'mic_in',
   'ack_playing',
   'presence',
-  'mcp_message',
 ]);
 
 const OUTBOUND_CONTROL_TYPES = new Set([
@@ -270,7 +270,7 @@ export function validateLoopbackWsUrl(rawUrl: string): URL {
 export function assertWebOutboundFrameAllowed(message: BodyLinkMessage): void {
   if (!WEB_TO_LIVA_ALLOWED_FRAME_TYPES.has(message.type)) {
     throw new Error(
-      `Loại khung '${message.type}' không được phép gửi chiều web → LIVA (chỉ cho mic_in, ack_playing, presence, mcp_message)`
+      `Loại khung '${message.type}' không được phép gửi chiều web → LIVA (chỉ cho mic_in, ack_playing, presence)`
     );
   }
 }
@@ -366,6 +366,8 @@ export class WebSocketCupTransport implements CupTransport {
   private readonly token: string;
   private readonly wsFactory: (url: string, protocols: string[]) => WebSocket;
   private ws: WebSocket | null = null;
+  /** Huỷ lời hứa `connect()` đang chờ (nếu có) khi `disconnect()` được gọi giữa chừng. */
+  private abortPendingConnect: ((err: Error) => void) | null = null;
   private _state: CupConnectionState = 'disconnected';
   private readonly envelopeHandlers = new Set<(envelope: BodyLinkEnvelope) => void>();
   private readonly controlHandlers = new Set<(message: CupControlInbound) => void>();
@@ -422,6 +424,12 @@ export class WebSocketCupTransport implements CupTransport {
       const ws = this.wsFactory(this.url, protocols);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
+      this.abortPendingConnect = (abortErr: Error) => {
+        if (!settled) {
+          settled = true;
+          reject(abortErr);
+        }
+      };
 
       ws.onopen = () => {
         if (this.ws !== ws) return;
@@ -503,6 +511,10 @@ export class WebSocketCupTransport implements CupTransport {
   disconnect(): void {
     const active = this.ws;
     this.ws = null;
+    // Handler đã bị gỡ nên onclose sẽ không chạy: phải tự huỷ lời hứa connect() đang chờ để nó không treo mãi.
+    const abort = this.abortPendingConnect;
+    this.abortPendingConnect = null;
+    abort?.(new Error('CupTransport.disconnect() được gọi trong lúc connect() đang chờ mở'));
     if (active) {
       active.onopen = null;
       active.onmessage = null;

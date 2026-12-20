@@ -30,7 +30,7 @@ covers:
   2. cầu nối trên cốc (`crates/liva-cup-bridge/src/lib.rs#BridgeServer::start`) — **[OK]** (xem [10-liva-cup-bridge.md](./10-liva-cup-bridge.md));
   3. bộ giả lập kiểm thử (`crates/liva-body-sim/src/server.rs#SimServer::bind_tls`, `crates/liva-body-sim/src/client.rs#SimClient::connect_tls_pinned`) — **[OK]**.
 - **Phụ thuộc mật mã gọn và thuần Rust:** `rustls 0.23.46` (`default-features = false`, chỉ bật `ring` + `std`), `rcgen 0.14` (`crypto`, `ring`, `zeroize`), `spake2 0.4`, `hmac 0.13`, `sha2`, `subtle 2`, `zeroize 1` (`crates/liva-body-link/Cargo.toml:8-22`), kèm `[dev-dependencies]` `proptest 1` (`MIT OR Apache-2.0`) cho bộ kiểm thử fuzz codec.
-- **Tương thích biên mã phía web:** bộ mã hoá TypeScript tại `liva-ui/src/cup/bodyLinkCodec.ts` bám cùng 17 opcode và bộ test vector dùng chung trong `crates/liva-body-link/testdata/`.
+- **Tương thích biên mã phía web:** bộ mã hoá TypeScript tại `liva-ui/src/cup/bodyLinkCodec.ts` bám cùng 17 opcode và bộ test vector dùng chung trong `crates/liva-body-link/testdata/`. Bộ giải mã TS kiểm kiểu từng trường JSON như `serde` (thiếu trường bắt buộc, sai kiểu, enum lạ, `device_id` quá 64 byte đều bị từ chối bằng `BodyLinkCodecError`); trường `Option`/`#[serde(default)]` vẫn được phép thiếu.
 
 ## 2. Khung nhị phân 12 byte và 17 loại khung (Body Link v1)
 

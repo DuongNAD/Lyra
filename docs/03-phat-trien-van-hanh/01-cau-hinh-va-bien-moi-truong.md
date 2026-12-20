@@ -182,7 +182,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_VIENEU_THREADS` | `4` | Luồng ONNX của VieNeu | `liva-native-core/src/tts/vieneu/mod.rs#VieNeuVoice::load` |
 | `LIVA_VIENEU_SEED` | (không đặt) | Seed cố định để tái lập kết quả | `liva-native-core/src/tts/vieneu/mod.rs#VieNeuVoice::load` |
 | `LIVA_VIENEU_CUSTOM_VOICES_PATH` | `<data_dir>/vieneu_custom_voices.json` | Đường dẫn tệp JSON lưu danh sách giọng VieNeu nhân bản tự tạo (U17b, `#92`/`#94`) | `liva-native-core/src/tts/mod.rs#vieneu_custom_voices_path` |
-| `LIVA_ESPEAK_PATH` | tìm trong `PATH`, rồi thư mục cài mặc định trên Windows | Đường dẫn `espeak-ng` cho G2P | `liva-native-core/src/tts/espeak.rs#resolve_espeak`, `liva-native-core/src/preflight.rs#thu_thap` |
+| `LIVA_ESPEAK_PATH` | tìm trong `PATH`, rồi thư mục cài mặc định trên Windows | Đường dẫn `espeak-ng` cho G2P. Đường chạy và chẩn đoán `--preflight` dùng chung một hàm tìm | `liva-native-core/src/tts/espeak.rs#tim_espeak`, `liva-native-core/src/tts/espeak.rs#resolve_espeak`, `liva-native-core/src/preflight.rs#muc_espeak` |
 | `LIVA_ESPEAK_TIMEOUT_SECS` | `10` | Timeout gọi `espeak-ng` một lần | `liva-native-core/src/tts/espeak.rs#espeak_ipa_oneshot` |
 | `LIVA_ESPEAK_DAEMON_TIMEOUT_MS` | `1500` | Timeout của tiến trình `espeak-ng` chạy thường trực | `liva-native-core/src/tts/espeak.rs#EspeakDaemon::phonemize` |
 | `LIVA_LIPSYNC` | `phoneme` | Mặc định bật khẩu hình theo âm vị (`KA13`); đặt `rms` (hoặc `off`/`false`/`0`) để quay về đường RMS thuần | `liva-native-core/src/tts/viseme.rs#lipsync_enabled_from`, `liva-native-core/src/webrtc/pipeline.rs#lipsync_phoneme_enabled` |
