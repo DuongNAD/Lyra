@@ -861,6 +861,44 @@ mod tests {
         }
     }
 
+    /// LD02-03: `stt_chunk` phải chặn chuỗi base64 quá lớn TRƯỚC khi giải mã (trước đây
+    /// 8 MiB PCM giải mã xong rồi mới tới lỗi STT chưa nạp — không có trần nào).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ld02_03_stt_chunk_chan_chuoi_base64_vuot_tran() {
+        use base64::Engine;
+
+        let state = test_state();
+        let huge = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 8 * 1024 * 1024]);
+        let err = handle(
+            Arc::clone(&state),
+            "stt_chunk",
+            json!({ "chunk": huge, "isLast": false }),
+        )
+        .await
+        .expect_err("chunk 8 MiB phải bị từ chối");
+        assert!(
+            err.contains("quá lớn"),
+            "phải là lỗi vượt trần, không phải lỗi STT chưa nạp: {err}"
+        );
+    }
+
+    /// LD02-03: `tts_speak` phải chặn văn bản quá dài TRƯỚC khi chạm engine TTS.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ld02_03_tts_speak_chan_van_ban_vuot_tran() {
+        let state = test_state();
+        let err = handle(
+            Arc::clone(&state),
+            "tts_speak",
+            json!({ "text": "a".repeat(1024 * 1024) }),
+        )
+        .await
+        .expect_err("text 1 MiB phải bị từ chối");
+        assert!(
+            err.contains("quá dài"),
+            "phải là lỗi vượt trần, không phải 'TTS engine not initialized': {err}"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stt_chunk_va_stt_stop_khi_chua_nap_stt_tra_loi_sach_khong_panic() {
         use base64::Engine;

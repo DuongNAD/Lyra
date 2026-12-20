@@ -1162,3 +1162,46 @@ pub fn delete_custom_voice_entry(custom_path: &Path, name: &str) -> Result<(), S
     let crypto = resolve_voice_store_crypto()?;
     delete_custom_voice_entry_with_crypto(custom_path, name, &crypto)
 }
+
+#[cfg(test)]
+mod ld02_03_tests {
+    use super::*;
+
+    /// LD02-03: đường dẫn UNC (`\\\\host\\share`, `//host/share`) có thể kích hoạt SMB ra mạng
+    /// (rò băm NTLM) nên phải bị chặn trên MỌI nền tảng — kiểm trên chuỗi thô, không dựa vào
+    /// `Path::components` (trên Unix `\\host` chỉ là một thành phần thường).
+    #[test]
+    fn ld02_03_validate_safe_input_path_chan_duong_dan_unc() {
+        for unc in [
+            r"\\host\share\a.wav",
+            "//host/share/a.wav",
+            r"\\?\UNC\host\share\a.wav",
+        ] {
+            let err = validate_safe_input_path(Path::new(unc))
+                .expect_err(&format!("UNC phải bị chặn: {unc}"));
+            assert!(err.contains("UNC"), "lỗi bất ngờ cho {unc}: {err}");
+        }
+    }
+
+    #[test]
+    fn ld02_03_validate_safe_input_path_van_nhan_duong_dan_thuong() {
+        for ok in ["a.wav", "dir/a.wav", "/tmp/a.wav", r"C:\voices\a.wav"] {
+            assert!(
+                validate_safe_input_path(Path::new(ok)).is_ok(),
+                "đường dẫn hợp lệ bị chặn nhầm: {ok}"
+            );
+        }
+    }
+
+    /// `read_wav_file` phải từ chối tệp vượt trần mà không đọc cả tệp vào bộ nhớ.
+    #[test]
+    fn ld02_03_read_wav_file_tu_choi_tep_vuot_tran() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p = dir.path().join("big.wav");
+        let f = std::fs::File::create(&p).expect("create");
+        f.set_len(MAX_WAV_BYTES as u64 + 1).expect("set_len");
+        drop(f);
+        let err = read_wav_file(&p).expect_err("tệp > trần phải bị từ chối");
+        assert!(err.contains("vượt quá giới hạn"), "lỗi bất ngờ: {err}");
+    }
+}
