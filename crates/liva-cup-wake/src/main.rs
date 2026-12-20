@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use liva_cup_wake::{
     DEFAULT_CLASSIFIER_FILE, DEFAULT_REFRACTORY_MS, DetectorConfig, OnnxWakeScorer, SidecarEvent,
-    WakeModelHashes, resolve_model_paths, run_stream, verify_three_models, write_event,
+    WakeModelHashes, read_and_verify_three_models, resolve_model_paths, run_stream, write_event,
 };
 use liva_wake_engine::{DEFAULT_WAKE_THRESHOLD, validate_wake_threshold};
 
@@ -115,8 +115,8 @@ fn main() -> ExitCode {
         }
     };
 
-    // Bắt buộc xác minh SHA-256 cả ba tệp model TRƯỚC khi tạo phiên ORT.
-    let verified = match verify_three_models(&paths, &args.hashes) {
+    // Bắt buộc đọc + xác minh SHA-256 cả ba tệp model một lần rồi nạp ORT từ chính buffer byte đó (chặn TOCTOU).
+    let (verified, model_bytes) = match read_and_verify_three_models(&paths, &args.hashes) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("liva-cup-wake: xác minh model thất bại: {e}");
@@ -124,7 +124,8 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut scorer = match OnnxWakeScorer::from_paths(&paths, args.config.threshold) {
+    let mut scorer = match OnnxWakeScorer::from_verified_bytes(&model_bytes, args.config.threshold)
+    {
         Ok(s) => s,
         Err(e) => {
             eprintln!("liva-cup-wake: không nạp được model: {e}");

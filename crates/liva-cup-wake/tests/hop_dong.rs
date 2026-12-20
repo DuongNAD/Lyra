@@ -262,3 +262,61 @@ fn binary_tu_choi_nguong_ngoai_khoang_va_duong_dan_classifier_doc_hai() {
         assert!(output.stdout.is_empty());
     }
 }
+
+struct FailingScorer;
+
+impl FrameScorer for FailingScorer {
+    type Error = FakeErr;
+
+    fn score_samples(&mut self, _samples: &[f32]) -> Result<Option<f32>, FakeErr> {
+        Err(FakeErr)
+    }
+}
+
+struct BrokenPipeWriter;
+
+impl io::Write for BrokenPipeWriter {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(io::Error::new(io::ErrorKind::BrokenPipe, "ống gãy"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::BrokenPipe, "ống gãy"))
+    }
+}
+
+#[test]
+fn scorer_loi_va_broken_pipe_tra_stream_error_va_bo_byte_le() {
+    let mut out = Vec::new();
+    let err = run_stream(
+        Cursor::new(pcm_bytes_for_steps(1)),
+        &mut out,
+        &mut FailingScorer,
+        DetectorConfig::default(),
+    )
+    .expect_err("lỗi scorer phải trả StreamError::Scorer");
+    assert!(matches!(err, StreamError::Scorer(_)));
+
+    let mut scorer_pipe = FakeScorer::from_scores([Some(0.9)]);
+    let err_pipe = run_stream(
+        Cursor::new(pcm_bytes_for_steps(1)),
+        BrokenPipeWriter,
+        &mut scorer_pipe,
+        DetectorConfig::default(),
+    )
+    .expect_err("broken pipe phải trả StreamError::Io");
+    assert!(matches!(err_pipe, StreamError::Io(ref e) if e.kind() == io::ErrorKind::BrokenPipe));
+
+    // Byte lẻ cuối luồng (ví dụ 5 byte = 2 mẫu + 1 byte dư) không panic và vẫn chỉ chấm 1 lần.
+    let mut scorer_odd = FakeScorer::from_scores([Some(0.1)]);
+    let mut out_odd = Vec::new();
+    let stats = run_stream(
+        Cursor::new(vec![0u8; 5]),
+        &mut out_odd,
+        &mut scorer_odd,
+        DetectorConfig::default(),
+    )
+    .expect("byte lẻ cuối luồng phải được bỏ qua sạch");
+    assert_eq!(stats.infer_count, 1);
+    assert_eq!(stats.wake_count, 0);
+}
