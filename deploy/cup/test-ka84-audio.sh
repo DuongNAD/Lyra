@@ -31,4 +31,22 @@ LIVA_AUDIO_MOCK_CAPTURE="card 0: Generic [Generic USB Mic]" \
 [[ "$rc3" -ne 0 ]] || fail "Ca 3 (không có XVF3800) phải thoát khác 0!"
 echo "[PASS] Ca 3: không có XVF3800 bị chặn (exit ${rc3})"
 
-echo "[OK] Toàn bộ test KA84 audio (3/3) đều PASS."
+# Ca 4 (LC10): nguồn thu mặc định là .monitor của loa XVF3800 -> PHẢI thoát khác 0
+rc4=0
+LIVA_AUDIO_MOCK_DEFAULT_SINK="reSpeaker XVF3800 4-Mic Array Analog Stereo" \
+LIVA_AUDIO_MOCK_DEFAULT_SOURCE="alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800-00.analog-stereo.monitor" \
+LIVA_AUDIO_MOCK_CAPTURE="card 1: ArrayUAC10 [reSpeaker XVF3800 4-Mic Array]" \
+  bash "$TARGET" >/dev/null 2>&1 || rc4=$?
+[[ "$rc4" -ne 0 ]] || fail "Ca 4 (nguồn mặc định là alsa_output.*.monitor) phải thoát khác 0!"
+echo "[PASS] Ca 4: nguồn alsa_output.*.monitor bị chặn (exit ${rc4})"
+
+# Ca 5 (LC10): nguồn thu mặc định mang mô tả "Monitor of reSpeaker XVF3800..." -> PHẢI thoát khác 0
+rc5=0
+LIVA_AUDIO_MOCK_DEFAULT_SINK="reSpeaker XVF3800 4-Mic Array Analog Stereo" \
+LIVA_AUDIO_MOCK_DEFAULT_SOURCE="Monitor of reSpeaker XVF3800 4-Mic Array Analog Stereo" \
+LIVA_AUDIO_MOCK_CAPTURE="card 1: ArrayUAC10 [reSpeaker XVF3800 4-Mic Array]" \
+  bash "$TARGET" >/dev/null 2>&1 || rc5=$?
+[[ "$rc5" -ne 0 ]] || fail "Ca 5 (nguồn mặc định là 'Monitor of ...') phải thoát khác 0!"
+echo "[PASS] Ca 5: nguồn 'Monitor of reSpeaker XVF3800...' bị chặn (exit ${rc5})"
+
+echo "[OK] Toàn bộ test KA84/LC10 audio (5/5) đều PASS."

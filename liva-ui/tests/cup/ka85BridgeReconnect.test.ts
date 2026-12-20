@@ -473,4 +473,94 @@ describe('KA85 (N84) — createCupBridgeReconnectController', () => {
 
     wrapper.unmount();
   });
+
+  it('LC09 [an ninh]: fetchCupSessionToken chặn URL khác nguồn dạng /\\evil, \\/evil, \\\\evil và ký tự điều khiển', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      makeHtmlResponse(`<html><head><meta name="liva-cup-token" content="${TOKEN_B}"></head></html>`),
+    );
+    const rejectedUrls = [
+      '/\\evil.example/cup.html',
+      '\\/evil.example/cup.html',
+      '\\\\evil.example/cup.html',
+      '/\t/evil.example/cup.html',
+      '/\n/evil.example/cup.html',
+      '\t//evil.example/cup.html',
+      '//evil.example/cup.html',
+      'https://evil.example/cup.html',
+      '/cup.html\u0000',
+    ];
+    for (const url of rejectedUrls) {
+      await expect(
+        fetchCupSessionToken({ url, fetchImpl: fetchMock as unknown as typeof fetch }),
+      ).rejects.toThrow();
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Đường dẫn cùng nguồn hợp lệ vẫn qua bình thường
+    const okToken = await fetchCupSessionToken({
+      url: '/cup.html?profile=pi',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(okToken).toBe(TOKEN_B);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('LC09 [an ninh]: onTransportReplaced ném lỗi không làm kẹt attemptInFlight và vẫn nối lại được lượt kế tiếp', async () => {
+    const t0 = new LeakyFakeTransport(TOKEN_A);
+    const created: LeakyFakeTransport[] = [];
+    const onConnected = vi.fn();
+    const onConnectFailed = vi.fn();
+    let replaceCalls = 0;
+    const onTransportReplaced = vi.fn(() => {
+      replaceCalls += 1;
+      if (replaceCalls === 1) {
+        throw new Error('hook onTransportReplaced lỗi tạm thời');
+      }
+    });
+    const refreshToken = vi.fn().mockResolvedValue(TOKEN_B);
+
+    const ctrl = createCupBridgeReconnectController({
+      initialTransport: t0,
+      initialToken: TOKEN_A,
+      autoReconnect: true,
+      createTransport: (tok) => {
+        const next = new LeakyFakeTransport(tok);
+        created.push(next);
+        return next;
+      },
+      refreshToken,
+      fastBackoffMs: [100, 200, 400],
+      slowBackoffMs: 2000,
+      onEnvelope: vi.fn(),
+      onControl: vi.fn(),
+      onStateChange: vi.fn(),
+      onError: vi.fn(),
+      onConnectFailed,
+      onConnected,
+      onTransportReplaced,
+    });
+
+    await ctrl.start();
+    expect(onConnected).toHaveBeenCalledTimes(1);
+
+    // Bridge khởi động lại đổi token -> lượt đầu thử token cũ thất bại để bật needsTokenRefresh
+    t0.connectBehavior = 'reject';
+    t0.emitState('disconnected');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onConnectFailed).toHaveBeenCalledTimes(1);
+
+    // Lượt 2 làm mới token, onTransportReplaced ném lỗi: KHÔNG được kẹt attemptInFlight, phải hẹn lượt 3
+    await vi.advanceTimersByTimeAsync(200);
+    expect(onTransportReplaced).toHaveBeenCalledTimes(1);
+    expect(onConnectFailed).toHaveBeenCalledTimes(2);
+    expect(ctrl.isRetryScheduled()).toBe(true);
+
+    // Lượt 3 chạy tiếp và kết nối thành công
+    await vi.advanceTimersByTimeAsync(400);
+    expect(onTransportReplaced).toHaveBeenCalledTimes(2);
+    expect(onConnected).toHaveBeenCalledTimes(2);
+    expect(ctrl.isRetryScheduled()).toBe(false);
+    expect(created).toHaveLength(2);
+    ctrl.dispose();
+  });
 });

@@ -421,14 +421,25 @@ export class WebSocketCupTransport implements CupTransport {
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
+      const settleResolve = () => {
+        if (!settled) {
+          settled = true;
+          this.abortPendingConnect = null;
+          resolve();
+        }
+      };
+      const settleReject = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          this.abortPendingConnect = null;
+          reject(err);
+        }
+      };
       const ws = this.wsFactory(this.url, protocols);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
       this.abortPendingConnect = (abortErr: Error) => {
-        if (!settled) {
-          settled = true;
-          reject(abortErr);
-        }
+        settleReject(abortErr);
       };
 
       ws.onopen = () => {
@@ -438,10 +449,7 @@ export class WebSocketCupTransport implements CupTransport {
           this.ws = null;
           this.setState('disconnected');
           this.emitError(err);
-          if (!settled) {
-            settled = true;
-            reject(err);
-          }
+          settleReject(err);
           try {
             ws.close();
           } catch {
@@ -450,10 +458,7 @@ export class WebSocketCupTransport implements CupTransport {
           return;
         }
         this.setState('connected');
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
+        settleResolve();
       };
 
       ws.onmessage = (event: MessageEvent) => {
@@ -490,20 +495,14 @@ export class WebSocketCupTransport implements CupTransport {
       ws.onerror = () => {
         const err = new Error('Lỗi kết nối WebSocket tới liva-cup-bridge');
         this.emitError(err);
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
+        settleReject(err);
       };
 
       ws.onclose = () => {
         if (this.ws !== ws) return;
         this.ws = null;
         this.setState('disconnected');
-        if (!settled) {
-          settled = true;
-          reject(new Error('Kết nối WebSocket đã đóng trước khi hoàn tất mở'));
-        }
+        settleReject(new Error('Kết nối WebSocket đã đóng trước khi hoàn tất mở'));
       };
     });
   }
