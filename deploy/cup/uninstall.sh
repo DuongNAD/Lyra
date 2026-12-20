@@ -67,7 +67,10 @@ fi
 
 if [[ "$PURGE_STATE" -eq 1 ]]; then
   rm -rf "$STATE_DIR"
-  echo "[OK] Đã gỡ toàn bộ LIVA Cup Bridge và xoá trạng thái tại $STATE_DIR."
+  if id -u liva >/dev/null 2>&1; then
+    userdel liva
+  fi
+  echo "[OK] Đã gỡ toàn bộ LIVA Cup Bridge, xoá trạng thái tại $STATE_DIR và gỡ user hệ thống liva (nếu tồn tại)."
 else
   echo "[OK] Đã gỡ LIVA Cup Bridge (giữ nguyên dữ liệu ghép đôi tại $STATE_DIR)."
 fi
