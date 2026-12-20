@@ -136,7 +136,15 @@ const MIN_EMBEDDINGS: usize = 16; // classifier input length
 const MIN_MEL_FRAMES_FOR_CLASSIFY: usize =
     (MIN_EMBEDDINGS - 1) * EMBEDDING_STRIDE + EMBEDDING_WINDOW;
 
-fn build_single_thread_session(path: &Path, label: &str) -> Result<Session, String> {
+fn file_display_name(path: &Path) -> &str {
+    path.file_name().and_then(|s| s.to_str()).unwrap_or("model")
+}
+
+fn build_single_thread_session_with_name(
+    path: &Path,
+    label: &str,
+    name_in_error: &str,
+) -> Result<Session, String> {
     Session::builder()
         .map_err(|e| format!("SessionBuilder: {}", e))?
         .with_intra_threads(1)
@@ -144,7 +152,30 @@ fn build_single_thread_session(path: &Path, label: &str) -> Result<Session, Stri
         .with_inter_threads(1)
         .map_err(|e| format!("SessionBuilder inter_threads: {}", e))?
         .commit_from_file(path)
-        .map_err(|e| format!("load {} at {:?}: {}", label, path, e))
+        .map_err(|e| format!("load {} at {}: {}", label, name_in_error, e))
+}
+
+fn build_single_thread_session(path: &Path, label: &str) -> Result<Session, String> {
+    build_single_thread_session_with_name(path, label, &format!("{path:?}"))
+}
+
+fn build_single_thread_session_redacted(path: &Path, label: &str) -> Result<Session, String> {
+    let display_name = file_display_name(path);
+    if !path.is_file() {
+        return Err(format!("load {label} at {display_name}: tệp không tồn tại"));
+    }
+    Session::builder()
+        .map_err(|e| format!("SessionBuilder: {}", e))?
+        .with_intra_threads(1)
+        .map_err(|e| format!("SessionBuilder intra_threads: {}", e))?
+        .with_inter_threads(1)
+        .map_err(|e| format!("SessionBuilder inter_threads: {}", e))?
+        .commit_from_file(path)
+        .map_err(|e| {
+            let full = path.to_string_lossy();
+            let sanitized = e.to_string().replace(full.as_ref(), display_name);
+            format!("load {label} at {display_name}: {sanitized}")
+        })
 }
 
 fn resolve_bundled_model(env_var: &str, default_name: &str) -> std::path::PathBuf {
@@ -175,6 +206,11 @@ impl MelspectrogramModel {
     fn new() -> Result<Self, String> {
         let path = resolve_bundled_model("LIVA_WAKE_MELSPEC_PATH", "wakeword_melspec.onnx");
         let session = build_single_thread_session(&path, "melspectrogram model")?;
+        Ok(Self { session })
+    }
+
+    fn from_path(path: &Path) -> Result<Self, String> {
+        let session = build_single_thread_session_redacted(path, "melspectrogram model")?;
         Ok(Self { session })
     }
 
@@ -215,6 +251,11 @@ impl EmbeddingModel {
     fn new() -> Result<Self, String> {
         let path = resolve_bundled_model("LIVA_WAKE_EMBEDDING_PATH", "wakeword_embedding.onnx");
         let session = build_single_thread_session(&path, "embedding model")?;
+        Ok(Self { session })
+    }
+
+    fn from_path(path: &Path) -> Result<Self, String> {
+        let session = build_single_thread_session_redacted(path, "embedding model")?;
         Ok(Self { session })
     }
 
@@ -357,6 +398,42 @@ impl TrainedWakeDetector {
         Ok(Self {
             mel_model: MelspectrogramModel::new()?,
             emb_model: EmbeddingModel::new()?,
+            classifiers,
+            ring: VecDeque::with_capacity(RING_LEN),
+            since_last_predict: 0,
+            threshold,
+            cache: Box::default(),
+        })
+    }
+
+    /// Nạp đủ ba model từ đường dẫn tường minh (dùng cho sidecar `liva-cup-wake`).
+    /// Không đọc biến môi trường, kiểm ngưỡng qua [`validate_wake_threshold`], và chỉ ghi tên tệp
+    /// (không lộ đường dẫn đầy đủ) trong thông báo lỗi.
+    pub fn from_paths(
+        melspec_path: &Path,
+        embedding_path: &Path,
+        classifier_paths: &[impl AsRef<Path>],
+        threshold: f32,
+    ) -> Result<Self, String> {
+        let threshold = validate_wake_threshold(threshold)?;
+        if classifier_paths.is_empty() {
+            return Err("cần ít nhất một tệp classifier".to_string());
+        }
+        let mut classifiers = HashMap::new();
+        for path in classifier_paths {
+            let path = path.as_ref();
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("wakeword")
+                .to_string();
+            let session =
+                build_single_thread_session_redacted(path, &format!("classifier '{}'", name))?;
+            classifiers.insert(name, session);
+        }
+        Ok(Self {
+            mel_model: MelspectrogramModel::from_path(melspec_path)?,
+            emb_model: EmbeddingModel::from_path(embedding_path)?,
             classifiers,
             ring: VecDeque::with_capacity(RING_LEN),
             since_last_predict: 0,
@@ -1044,5 +1121,39 @@ mod tests {
         assert!(verify_wake_model_sha256(&dir.join("missing.onnx"), &expected).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ka95_from_paths_validates_inputs_and_redacts_full_path() {
+        let unique = format!(
+            "liva-wake-from-paths-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let missing_cls = dir.join("missing_cls.onnx");
+        let missing_mel = dir.join("missing_mel.onnx");
+        let missing_emb = dir.join("missing_emb.onnx");
+
+        assert!(
+            TrainedWakeDetector::from_paths(&missing_mel, &missing_emb, &[&missing_cls], 0.20)
+                .is_err()
+        );
+
+        let empty: [&Path; 0] = [];
+        assert!(TrainedWakeDetector::from_paths(&missing_mel, &missing_emb, &empty, 0.58).is_err());
+
+        let err =
+            TrainedWakeDetector::from_paths(&missing_mel, &missing_emb, &[&missing_cls], 0.58)
+                .err()
+                .expect("missing classifier file must fail");
+        assert!(
+            !err.contains(&dir.display().to_string()),
+            "error leaked full path: {err}"
+        );
+        assert!(err.contains("missing_cls.onnx"), "expected basename: {err}");
     }
 }
