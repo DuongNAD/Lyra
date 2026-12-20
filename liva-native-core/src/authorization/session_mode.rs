@@ -187,4 +187,47 @@ mod tests {
             .is_ok()
         );
     }
+
+    /// LD04-05: `check_tool_call` phải khớp tên không phân biệt hoa/thường như
+    /// `PolicyEngine::classify_tool`. Truyền `RiskTier::R0` để chỉ phần khớp tên quyết định.
+    #[test]
+    fn test_ld04_05_check_tool_call_case_insensitive() {
+        for name in ["Send_Email", "DELETE_file", "Control_Light", "ping_post", "Ping_Shell"] {
+            assert!(
+                matches!(
+                    SessionModeGovernor::check_tool_call(
+                        SessionMode::Reader,
+                        name,
+                        RiskTier::R0,
+                        false
+                    ),
+                    Err(SecurityError::MutationForbiddenInReaderMode(_))
+                ),
+                "Reader phải chặn '{name}'"
+            );
+        }
+        for name in ["Search_Vault", "READ_MARKDOWN", "Get_Credential"] {
+            assert!(
+                matches!(
+                    SessionModeGovernor::check_tool_call(
+                        SessionMode::Browser,
+                        name,
+                        RiskTier::R0,
+                        false
+                    ),
+                    Err(SecurityError::VaultAccessForbiddenInBrowserMode(_))
+                ),
+                "Browser phải chặn '{name}'"
+            );
+        }
+        assert!(
+            SessionModeGovernor::check_tool_call(
+                SessionMode::Reader,
+                "Read_File",
+                RiskTier::R0,
+                false
+            )
+            .is_ok()
+        );
+    }
 }

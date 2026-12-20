@@ -289,4 +289,90 @@ mod tests {
             .is_ok()
         );
     }
+
+    /// LD04-05: khớp tên công cụ phải không phân biệt hoa/thường, vì
+    /// `PolicyEngine::classify_tool` đã hạ chữ thường còn các nhánh tên ở đây thì chưa.
+    /// Dùng tên có tiền tố trong danh sách R0 (`ping`, `get_config`, `list_tasks`) để
+    /// `risk_tier` không tự chặn: chỉ phần khớp tên mới quyết định.
+    #[test]
+    fn test_ld04_05_case_insensitive_tool_name_matching() {
+        let args = json!({});
+
+        // Browser: tên viết hoa vẫn phải bị coi là truy cập kho cá nhân.
+        for name in ["Search_Vault", "READ_MARKDOWN", "Get_Memory_Data"] {
+            assert!(
+                matches!(
+                    ExecutorPolicy::enforce_sink_call(
+                        SessionMode::Browser,
+                        name,
+                        &args,
+                        false,
+                        None,
+                        None
+                    ),
+                    Err(SecurityError::VaultAccessForbiddenInBrowserMode(_))
+                ),
+                "Browser phải chặn '{name}'"
+            );
+        }
+
+        // Reader: `POST` viết thường / hỗn hợp và `Send_` viết hoa là đột biến.
+        for name in ["ping_post", "Ping_Shell", "Ping_WebHook"] {
+            assert!(
+                matches!(
+                    ExecutorPolicy::enforce_sink_call(
+                        SessionMode::Reader,
+                        name,
+                        &args,
+                        false,
+                        None,
+                        None
+                    ),
+                    Err(SecurityError::MutationForbiddenInReaderMode(_))
+                ),
+                "Reader phải chặn '{name}'"
+            );
+        }
+
+        // Tainted: nhánh sink phải gồm cả delete_/control_/webhook/shell/powershell/post
+        // và không phân biệt hoa/thường (tên có tiền tố R0 nên risk_tier không giúp).
+        for name in [
+            "ping_delete_all",
+            "Ping_Control_Light",
+            "get_config_webhook",
+            "Get_Config_Shell",
+            "list_tasks_powershell",
+            "ping_post",
+            "PING_SEND_X",
+            "Ping_Write_File",
+            "Ping_Exec",
+        ] {
+            assert!(
+                matches!(
+                    ExecutorPolicy::enforce_sink_call(
+                        SessionMode::Actor,
+                        name,
+                        &args,
+                        true,
+                        None,
+                        None
+                    ),
+                    Err(SecurityError::TaintedDataSinkViolation(_))
+                ),
+                "dữ liệu ô nhiễm vào '{name}' phải bị chặn"
+            );
+        }
+
+        // Đối chứng: công cụ chỉ đọc thật sự vẫn được qua, kể cả viết hoa.
+        for (mode, name, tainted) in [
+            (SessionMode::Actor, "Ping", true),
+            (SessionMode::Reader, "Ping", false),
+            (SessionMode::Browser, "Get_Weather", false),
+        ] {
+            assert!(
+                ExecutorPolicy::enforce_sink_call(mode, name, &args, tainted, None, None).is_ok(),
+                "'{name}' chỉ đọc, không được bị chặn"
+            );
+        }
+    }
 }
