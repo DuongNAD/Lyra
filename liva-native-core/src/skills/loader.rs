@@ -488,4 +488,49 @@ mod tests {
             "ít nhất một skill phải có description đọc được"
         );
     }
+
+    #[test]
+    fn ld04_11_16_loader_rejects_oversized_skill_indented_key_and_trailing_backslash() {
+        // LD04-11: từ chối SKILL.md quá 256 KiB trước khi đọc toàn bộ vào RAM.
+        let big_dir = tam("ld04-11-oversized");
+        let big_body = "x".repeat(300 * 1024);
+        viet_skill(
+            &big_dir,
+            &format!("---\nname: big-skill\ndescription: too big\n---\n\n{big_body}\n"),
+        );
+        let err =
+            load_skill_dir(&big_dir).expect_err("LD04-11: SKILL.md vượt 256 KiB phải trả Err");
+        assert!(
+            err.contains("256") || err.contains("lớn") || err.contains("giới hạn"),
+            "LD04-11: lỗi phải nêu trần kích thước, nhận: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&big_dir);
+
+        // LD04-16: doc_khoa chỉ khớp khoá cấp đỉnh không thụt lề.
+        let nested_dir = tam("ld04-16-indented");
+        viet_skill(
+            &nested_dir,
+            "---\nmetadata:\n  name: fake-nested\nname: real-top-level\ndescription: ok\n---\n\nbody\n",
+        );
+        let loaded = load_skill_dir(&nested_dir).expect("phải đọc được skill hợp lệ");
+        assert_eq!(
+            loaded.name, "real-top-level",
+            "LD04-16: doc_khoa không được khớp dòng thụt lề `  name:`"
+        );
+        let _ = std::fs::remove_dir_all(&nested_dir);
+
+        // LD04-16: bo_ngoac_kep giữ dấu `\` cuối chuỗi khi escaped còn bật.
+        assert_eq!(
+            bo_ngoac_kep("\"abc\\\""),
+            "abc\\",
+            "LD04-16: dấu \\ ở cuối không được bị nuốt mất"
+        );
+
+        let src = include_str!("loader.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            prod.contains("is_symlink"),
+            "LD04-11: bộ quét/đọc skill phải kiểm tra is_symlink để không theo symlink"
+        );
+    }
 }

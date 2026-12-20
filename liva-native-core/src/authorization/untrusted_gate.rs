@@ -456,4 +456,30 @@ mod tests {
         );
         assert_eq!(untrusted_source_for_channel_or_command("dashboard"), None);
     }
+
+    #[test]
+    fn ld04_14_untrusted_source_and_side_effect_normalize_case() {
+        assert_eq!(
+            untrusted_source_for_tool("native", "CUA_INSPECT_UI"),
+            Some(UntrustedSource::ScreenOrUiText),
+            "LD04-14: hoa/thường tên tool không được lọt qua untrusted_source_for_tool"
+        );
+        assert_eq!(
+            untrusted_source_for_tool("NATIVE", "Get_Weather"),
+            Some(UntrustedSource::ExternalWebOrNetwork)
+        );
+        assert_eq!(
+            untrusted_source_for_tool("CUP", "Cup_Take_Photo"),
+            Some(UntrustedSource::ScreenOrUiText)
+        );
+        assert_eq!(untrusted_source_for_tool("SMART_DRIVE", "Find_File"), None);
+        assert_eq!(
+            classify_tool_side_effect("NATIVE", "CUA_EMERGENCY_HALT"),
+            ToolSideEffectClass::SafetyBrake
+        );
+        assert_eq!(
+            classify_tool_side_effect("Native", "Read_Markdown"),
+            ToolSideEffectClass::LocalReadOnly
+        );
+    }
 }

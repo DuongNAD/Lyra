@@ -169,3 +169,65 @@ fn platform_from_phrase(text: &str) -> Option<Platform> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ld15_07_follow_up_transitions_without_unreachable_panics() {
+        let mut dlg = VoiceMessageDialogue::default();
+        assert_eq!(
+            dlg.begin("An".to_string(), "   ".to_string(), None),
+            VoiceMessageAction::AskBody
+        );
+        assert_eq!(dlg.follow_up("   "), Some(VoiceMessageAction::AskBody));
+        assert!(dlg.is_pending());
+
+        assert_eq!(
+            dlg.follow_up("Chào An"),
+            Some(VoiceMessageAction::AskPlatform)
+        );
+        assert_eq!(
+            dlg.follow_up("không rõ"),
+            Some(VoiceMessageAction::AskPlatform)
+        );
+        assert_eq!(
+            dlg.follow_up("gửi qua telegram"),
+            Some(VoiceMessageAction::Draft {
+                recipient: "An".to_string(),
+                body: "Chào An".to_string(),
+                platform: Platform::Telegram,
+            })
+        );
+        assert!(!dlg.is_pending());
+
+        dlg.await_confirmation("draft_1".to_string());
+        assert_eq!(
+            dlg.follow_up("nói lại xem"),
+            Some(VoiceMessageAction::RepeatConfirmation)
+        );
+        assert_eq!(
+            dlg.follow_up("ok"),
+            Some(VoiceMessageAction::Confirm {
+                draft_id: "draft_1".to_string(),
+            })
+        );
+        assert!(!dlg.is_pending());
+
+        dlg.await_confirmation("draft_2".to_string());
+        assert_eq!(
+            dlg.follow_up("hủy đi"),
+            Some(VoiceMessageAction::Cancel {
+                draft_id: "draft_2".to_string(),
+            })
+        );
+
+        let src = include_str!("voice_dialogue.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            !prod.contains("unreachable!("),
+            "LD15-07: voice_dialogue.rs không được còn unreachable!() ở mã sản phẩm"
+        );
+    }
+}

@@ -650,4 +650,50 @@ mod tests {
         assert!(st.current_body("khong-co").unwrap().is_none());
         assert!(st.signal_counts("khong-co").unwrap().is_empty());
     }
+
+    #[test]
+    fn ld04_10_refuted_merge_key_recovers_penalty_and_chunks_large_skill_ids() {
+        let d = db();
+        let st = SkillStore::new(&d);
+        st.upsert(&skill("id-recover", "recover", "thân")).unwrap();
+
+        st.record_signal(&Signal {
+            skill_id: "id-recover".to_string(),
+            kind: "tool_failure_affects_skill".to_string(),
+            evidence_status: Some("confirmed".to_string()),
+            merge_key: Some("mk-1".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let before = &st.signal_tallies(&["id-recover".to_string()]).unwrap()["id-recover"];
+        assert!(
+            before.hinh_phat() > 0.0,
+            "trước khi phản chứng phải có hình phạt"
+        );
+
+        // Ghi bằng chứng phản chứng cho cùng merge_key -> phải hồi hình phạt về 0.
+        st.record_signal(&Signal {
+            skill_id: "id-recover".to_string(),
+            kind: "tool_failure_affects_skill".to_string(),
+            evidence_status: Some("refuted".to_string()),
+            merge_key: Some("mk-1".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let after = &st.signal_tallies(&["id-recover".to_string()]).unwrap()["id-recover"];
+        assert_eq!(
+            after.tong_trong_so(),
+            0.0,
+            "LD04-10: merge_key đã bị refuted ở bản ghi mới nhất phải hồi tổng trọng số về 0, nhận {:?}",
+            after.theo_loai
+        );
+        assert_eq!(after.hinh_phat(), 0.0);
+
+        // Lô > 1000 skill_id vẫn chạy sạch nhờ chia chunk <= 500.
+        let many_ids: Vec<String> = (0..1_200).map(|i| format!("s-{i}")).collect();
+        let map = st
+            .signal_tallies(&many_ids)
+            .expect("LD04-10: 1200 skill_ids không được vượt SQLITE_MAX_VARIABLE_NUMBER");
+        assert_eq!(map.len(), 1_200);
+    }
 }

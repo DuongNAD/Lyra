@@ -498,4 +498,40 @@ mod tests {
             r.iter().map(|x| x.hinh_phat).collect::<Vec<_>>()
         );
     }
+
+    #[test]
+    fn ld04_12_mid_loop_embedder_error_does_not_partially_mutate_candidates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FailOnSecondPassage(AtomicUsize);
+        impl ToolEmbedder for FailOnSecondPassage {
+            fn embed_query_vec(&self, _text: &str) -> Result<Vec<f32>, String> {
+                Ok(vec![1.0, 0.0])
+            }
+            fn embed_passage_vec(&self, _text: &str) -> Result<Vec<f32>, String> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(vec![0.9, 0.1])
+                } else {
+                    Err("embedder failed mid-loop".to_string())
+                }
+            }
+        }
+
+        let s = bo();
+        let emb = FailOnSecondPassage(AtomicUsize::new(0));
+        let ranked = rank_skills(&s, "sqlite migration", Some(&emb), 3);
+        assert_eq!(ranked.len(), 3);
+        for item in &ranked {
+            assert_eq!(
+                item.cosine, None,
+                "LD04-12: lỗi embedder giữa vòng không được để lại cosine nửa vời trên ứng viên {}",
+                item.index
+            );
+            assert!(
+                (item.score - item.bm25).abs() < 1e-6,
+                "LD04-12: khi rơi về BM25 thì score phải bằng bm25"
+            );
+        }
+    }
 }
