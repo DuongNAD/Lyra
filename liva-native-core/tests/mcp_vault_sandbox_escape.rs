@@ -214,17 +214,17 @@ async fn search_vault_khong_bo_ra_ngoai_qua_junction() {
     );
 }
 
-/// Vault chưa tồn tại thì không có gì để mà thoát — hàng rào phải giữ nguyên
-/// hành vi cũ (thuần cú pháp), không được từ chối tất cả.
+/// Vault chưa tồn tại: `resolve_path` TỪ CHỐI (fail-closed, LD04-01 mục 3).
 ///
-/// Đây là hợp đồng mà `mod sandbox_tests` trong `server.rs` đang dựa vào
-/// (`NativeMcpServer::new("vault_test_goc")`), và cũng là ca thật khi người dùng
-/// chưa tạo thư mục vault lần nào.
+/// Trước đây hàm trả `Ok` thuần cú pháp khi gốc vault chưa có, tức bỏ qua mọi
+/// kiểm tra symlink/chứa. Ca thật "người dùng chưa tạo vault lần nào" vẫn chạy
+/// vì `write_markdown` tự tạo gốc vault (đường dẫn cấu hình) trước khi gọi vào
+/// đây — xem test `write_markdown_tao_vault_chua_ton_tai` trong `mcp/server.rs`.
 #[test]
-fn vault_chua_ton_tai_van_giai_duoc_duong_dan_hop_le() {
+fn vault_chua_ton_tai_thi_resolve_path_tu_choi() {
     let s = NativeMcpServer::new("vault_chua_he_ton_tai_bao_gio");
-    assert!(s.resolve_path("ghi-chu.md").is_ok());
-    assert!(s.resolve_path("a/b/c.md").is_ok());
+    assert!(s.resolve_path("ghi-chu.md").is_err());
+    assert!(s.resolve_path("a/b/c.md").is_err());
     assert!(s.resolve_path("../.env").is_err(), "van phai chan `..`");
 }
 

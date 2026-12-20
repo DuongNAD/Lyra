@@ -437,16 +437,45 @@ impl NativeMcpServer {
             return Err("Invalid path (traversal detected)".to_string());
         }
 
+        // Thành phần ẩn (`.git`, `.obsidian`, `.env`...) không bao giờ là ghi chú:
+        // chặn ở đây để cả `/cat` `/ls` của Telegram lẫn hai tool đọc/ghi cùng
+        // hưởng, khớp với việc `search_vault` bỏ qua dot-dir.
+        if p.components().any(|c| {
+            matches!(c, std::path::Component::Normal(n) if n.to_string_lossy().starts_with('.'))
+        }) {
+            return Err("Invalid path (hidden or system entry)".to_string());
+        }
+
         let full = self.vault_path.join(p);
         if !full.starts_with(&self.vault_path) {
             return Err("Invalid path (traversal detected)".to_string());
         }
 
-        // Vault chưa tồn tại ⇒ chưa có liên kết nào để mà thoát qua, và từ chối
-        // tất cả ở đây sẽ giết ca thật "người dùng chưa tạo vault lần nào".
-        let Ok(goc_that) = self.vault_path.canonicalize() else {
-            return Ok(full);
-        };
+        // Vault không tồn tại ⇒ không có gì để ghim dưới nó: TỪ CHỐI (fail-closed).
+        // Trước đây trả `Ok(full)` bỏ qua mọi kiểm tra; `write_markdown` tự tạo
+        // vault trước khi gọi vào đây nên ca "chưa tạo vault lần nào" vẫn chạy.
+        let goc_that = self
+            .vault_path
+            .canonicalize()
+            .map_err(|_| "Invalid path (vault root does not exist)".to_string())?;
+
+        // Đi từng cấp từ gốc vault: bất kỳ thành phần ĐÃ TỒN TẠI nào là symlink
+        // (kể cả symlink treo trỏ tới đích chưa có — `canonicalize` không thấy
+        // nó) đều bị từ chối. Gặp NotFound thì phần còn lại chưa tồn tại, dừng.
+        let mut hien_tai = self.vault_path.clone();
+        for c in p.components() {
+            if let std::path::Component::Normal(n) = c {
+                hien_tai.push(n);
+                match std::fs::symlink_metadata(&hien_tai) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Err("Invalid path (symlink inside vault)".to_string());
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(_) => return Err("Invalid path (cannot inspect entry)".to_string()),
+                }
+            }
+        }
 
         let neo = to_ton_tai_gan_nhat(&full)
             .ok_or_else(|| "Invalid path (cannot resolve containment)".to_string())?;
@@ -456,12 +485,27 @@ impl NativeMcpServer {
         Ok(full)
     }
 
+    /// Tool đọc/ghi chỉ chạm tệp `.md`/`.txt` — khớp `search_vault`.
+    fn kiem_tra_tep_ghi_chu(path: &Path) -> Result<(), String> {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if ext == "md" || ext == "txt" {
+            Ok(())
+        } else {
+            Err("Invalid path (only .md and .txt files are allowed)".to_string())
+        }
+    }
+
     pub async fn call_tool(&self, req: CallToolRequest) -> Result<CallToolResult, String> {
         match req.name.as_str() {
             "read_markdown" => {
                 let args: ReadMarkdownArgs =
                     serde_json::from_value(req.arguments).map_err(|e| e.to_string())?;
                 let path = self.resolve_path(&args.path)?;
+                Self::kiem_tra_tep_ghi_chu(&path)?;
                 match read_markdown_bounded(&path, MAX_MARKDOWN_BYTES).await {
                     Ok(content) => Ok(CallToolResult {
                         content: vec![ToolContent::Text { text: content }],
@@ -484,7 +528,6 @@ impl NativeMcpServer {
             "write_markdown" => {
                 let args: WriteMarkdownArgs =
                     serde_json::from_value(req.arguments).map_err(|e| e.to_string())?;
-                let path = self.resolve_path(&args.path)?;
                 if args.content.len() > MAX_MARKDOWN_BYTES {
                     return Err(format!(
                         "Markdown content exceeds {} byte limit (got {} bytes)",
@@ -492,6 +535,18 @@ impl NativeMcpServer {
                         args.content.len()
                     ));
                 }
+                // Người dùng chưa tạo vault lần nào: tạo gốc vault (đường dẫn do
+                // cấu hình, không phải do model) để `resolve_path` có gốc mà ghim.
+                if let Err(e) = tokio::fs::create_dir_all(&self.vault_path).await {
+                    return Ok(CallToolResult {
+                        content: vec![ToolContent::Text {
+                            text: format!("Error creating vault directory: {}", e),
+                        }],
+                        is_error: true,
+                    });
+                }
+                let path = self.resolve_path(&args.path)?;
+                Self::kiem_tra_tep_ghi_chu(&path)?;
                 if let Some(parent) = path.parent()
                     && let Err(e) = tokio::fs::create_dir_all(parent).await
                 {
@@ -1178,16 +1233,145 @@ mod sandbox_tests {
 
     #[test]
     fn cho_phep_duong_dan_hop_le_trong_vault() {
-        let s = NativeMcpServer::new("vault_test_goc");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let goc = tmp.path().to_str().unwrap().to_string();
+        let s = NativeMcpServer::new(&goc);
         assert!(
             s.resolve_path("").is_ok(),
             "chuoi rong = goc vault (cho /ls mac dinh)"
         );
         assert!(s.resolve_path("ghi-chu.md").is_ok());
         assert!(s.resolve_path("thu-muc/con/tep.md").is_ok());
+        assert!(s.resolve_path("ghi-chú/ý-tưởng.md").is_ok(), "unicode");
         // Ket qua phai nam DUOI vault
         let p = s.resolve_path("a/b.md").unwrap();
-        assert!(p.starts_with("vault_test_goc"));
+        assert!(p.starts_with(&goc));
+    }
+
+    /// Báo cáo #3: vault chưa tồn tại không được bỏ qua kiểm tra.
+    #[test]
+    fn vault_khong_ton_tai_thi_tu_choi() {
+        let s = NativeMcpServer::new("vault_khong_ton_tai_xyz_123");
+        assert!(s.resolve_path("ghi-chu.md").is_err());
+    }
+
+    /// Báo cáo #2: thành phần ẩn bị chặn cho cả đọc lẫn ghi; chỉ .md/.txt.
+    #[tokio::test]
+    async fn read_write_tu_choi_thanh_phan_an_va_duoi_la() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let s = NativeMcpServer::new(tmp.path().to_str().unwrap());
+        std::fs::create_dir_all(tmp.path().join(".git/hooks")).unwrap();
+        std::fs::write(tmp.path().join(".git/hooks/note.md"), "x").unwrap();
+        std::fs::write(tmp.path().join("script.sh"), "x").unwrap();
+
+        for rel in [
+            ".git/hooks/pre-commit",
+            ".git/hooks/pre-commit.md",
+            ".obsidian/plugins/evil/main.md",
+            ".env.md",
+            "ok/.hidden.md",
+            "script.sh",
+            "khong-duoi",
+            "a/b.js",
+        ] {
+            let w = s
+                .call_tool(CallToolRequest {
+                    name: "write_markdown".to_string(),
+                    arguments: serde_json::json!({ "path": rel, "content": "pwn" }),
+                })
+                .await;
+            assert!(w.is_err(), "write phai bi tu choi: {rel}");
+            let r = s
+                .call_tool(CallToolRequest {
+                    name: "read_markdown".to_string(),
+                    arguments: serde_json::json!({ "path": rel }),
+                })
+                .await;
+            assert!(r.is_err(), "read phai bi tu choi: {rel}");
+        }
+        assert!(!tmp.path().join(".git/hooks/pre-commit").exists());
+        assert!(!tmp.path().join(".obsidian").exists());
+
+        // Ca hop le van chay: ghi moi o thu muc moi long nhau, unicode, doc lai.
+        for rel in ["ghi-chu.md", "a/b/c.txt", "ghi-chú/ý-tưởng.MD"] {
+            let w = s
+                .call_tool(CallToolRequest {
+                    name: "write_markdown".to_string(),
+                    arguments: serde_json::json!({ "path": rel, "content": "noi dung" }),
+                })
+                .await
+                .expect("ghi hop le");
+            assert!(!w.is_error, "{rel}");
+            let r = s
+                .call_tool(CallToolRequest {
+                    name: "read_markdown".to_string(),
+                    arguments: serde_json::json!({ "path": rel }),
+                })
+                .await
+                .expect("doc hop le");
+            assert!(!r.is_error, "{rel}");
+        }
+    }
+
+    /// Vault chưa tạo: write_markdown vẫn tạo được (ca người dùng mới).
+    #[tokio::test]
+    async fn write_markdown_tao_vault_chua_ton_tai() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let vault = tmp.path().join("vault-moi");
+        let s = NativeMcpServer::new(vault.to_str().unwrap());
+        let w = s
+            .call_tool(CallToolRequest {
+                name: "write_markdown".to_string(),
+                arguments: serde_json::json!({ "path": "dau-tien.md", "content": "hi" }),
+            })
+            .await
+            .expect("ghi vault moi");
+        assert!(!w.is_error);
+        assert!(vault.join("dau-tien.md").is_file());
+    }
+
+    /// Báo cáo #1: symlink treo trỏ ra ngoài không được ghi xuyên qua.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_markdown_khong_theo_symlink_treo_ra_ngoai() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let vault = tmp.path().join("vault");
+        let ngoai = tmp.path().join("ngoai");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::create_dir_all(&ngoai).unwrap();
+        let dich = ngoai.join("new.md");
+        symlink(&dich, vault.join("x.md")).unwrap(); // treo: dich chua ton tai
+        symlink(ngoai.join("thu-muc-moi"), vault.join("d")).unwrap(); // thu muc treo
+        symlink(&ngoai, vault.join("live")).unwrap(); // thu muc song
+
+        let s = NativeMcpServer::new(vault.to_str().unwrap());
+        for rel in ["x.md", "d/f.md", "live/f.md", "live"] {
+            let w = s
+                .call_tool(CallToolRequest {
+                    name: "write_markdown".to_string(),
+                    arguments: serde_json::json!({ "path": rel, "content": "pwn" }),
+                })
+                .await;
+            assert!(w.is_err(), "write qua symlink phai bi tu choi: {rel}");
+        }
+        assert!(!dich.exists(), "THOAT SANDBOX: tao file ngoai vault");
+        assert!(!ngoai.join("thu-muc-moi").exists());
+        assert!(!ngoai.join("f.md").exists());
+        assert!(s.resolve_path("x.md").is_err());
+    }
+
+    /// Symlink tới file TRONG vault cũng bị từ chối (không có lý do hợp lệ).
+    #[cfg(unix)]
+    #[test]
+    fn symlink_trong_vault_bi_tu_choi_ca_khi_tro_vao_trong() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tmp.path().join("that.md"), "x").unwrap();
+        symlink(tmp.path().join("that.md"), tmp.path().join("lk.md")).unwrap();
+        let s = NativeMcpServer::new(tmp.path().to_str().unwrap());
+        assert!(s.resolve_path("lk.md").is_err());
+        assert!(s.resolve_path("that.md").is_ok());
     }
 
     #[tokio::test]
