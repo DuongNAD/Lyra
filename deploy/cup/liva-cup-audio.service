@@ -1,0 +1,30 @@
+[Unit]
+Description=LIVA Cup session audio helper (wpctl cho bridge hệ thống, N89)
+Documentation=file:///opt/liva-cup/README
+# Chạy TRONG phiên của user kiosk (systemd --user): chỉ ở đây mới có socket PipeWire của phiên.
+# Bridge hệ thống (User=liva, ProtectHome=true) không với tới /run/user/<uid> nên gửi lệnh có kiểu tới
+# socket này; helper tự dựng argv wpctl từ trường đã kiểm và chỉ nhận kết nối từ uid của user liva.
+After=pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/liva-cup-bridge \
+  --session-audio-helper \
+  --session-audio-socket /run/liva-cup-audio/audio.sock \
+  --session-audio-peer-user liva
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+NoNewPrivileges=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictNamespaces=true
+# KHÔNG thêm ProtectSystem=/ProtectHome=/PrivateTmp=/ReadWritePaths= vào unit user này: trong systemd --user
+# chúng dựng user namespace riêng, khi đó SO_PEERCRED của bên gọi hiện là uid 65534 và helper từ chối
+# mọi kết nối của bridge (đo trên Pi 5 ngày 20/12/2026). test-session-audio-deploy.sh chặn việc này.
+
+[Install]
+WantedBy=default.target
