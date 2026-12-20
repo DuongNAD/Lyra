@@ -195,6 +195,9 @@ pub fn clamp_rgb_dimensions(
     max_w: u32,
     max_h: u32,
 ) -> (u32, u32, Vec<u8>) {
+    if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
+        return (0, 0, Vec::new());
+    }
     if w <= max_w && h <= max_h {
         return (w, h, src_rgb.to_vec());
     }
@@ -213,7 +216,11 @@ pub fn clamp_rgb_dimensions(
         max_h
     );
 
-    let mut out = Vec::with_capacity((target_w * target_h * 3) as usize);
+    let capacity = (target_w as usize)
+        .checked_mul(target_h as usize)
+        .and_then(|px| px.checked_mul(3))
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(capacity);
     let x_scale = w as f32 / target_w as f32;
     let y_scale = h as f32 / target_h as f32;
 
@@ -270,8 +277,8 @@ pub fn clamp_to_visual_tokens(
     h: u32,
     max_tokens: usize,
 ) -> (u32, u32, Vec<u8>) {
-    if w == 0 || h == 0 {
-        return (w, h, src_rgb.to_vec());
+    if w == 0 || h == 0 || max_tokens == 0 {
+        return (0, 0, Vec::new());
     }
 
     let calc_tokens = |cw: u32, ch: u32| -> usize {
@@ -291,11 +298,11 @@ pub fn clamp_to_visual_tokens(
     let mut target_gw = ((gw as f32 * scale).floor() as usize).max(1);
     let mut target_gh = ((gh as f32 * scale).floor() as usize).max(1);
 
-    while target_gw * target_gh > max_tokens {
-        if target_gw * h as usize >= target_gh * w as usize {
-            target_gw = target_gw.saturating_sub(1).max(1);
+    while target_gw * target_gh > max_tokens && (target_gw > 1 || target_gh > 1) {
+        if target_gw > 1 && (target_gh == 1 || target_gw * h as usize >= target_gh * w as usize) {
+            target_gw -= 1;
         } else {
-            target_gh = target_gh.saturating_sub(1).max(1);
+            target_gh -= 1;
         }
     }
 

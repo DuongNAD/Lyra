@@ -114,16 +114,79 @@ pub fn file_state(actual: Option<u64>, f: &ModelFile) -> FileState {
     }
 }
 
+/// Kiểm tra `ModelFile.dest` là đường dẫn tương đối an toàn nằm gọn trong thư mục đích (LD11-03).
+///
+/// Chặn rỗng, ký tự điều khiển/`\0`, `\`, `:` (ổ đĩa Windows / ADS), đường dẫn tuyệt đối,
+/// `..`, `.` và phân đoạn rỗng (`//`).
+pub fn validate_manifest_dest(dest: &str) -> Result<(), String> {
+    if dest.is_empty() || dest.trim() != dest {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} rỗng hoặc có khoảng trắng đầu/cuối"
+        ));
+    }
+    if dest
+        .chars()
+        .any(|c| c == '\0' || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} chứa ký tự điều khiển không hợp lệ"
+        ));
+    }
+    if dest.contains('\\') || dest.contains(':') || dest.starts_with('/') {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không phải đường dẫn tương đối hợp lệ"
+        ));
+    }
+    let path = Path::new(dest);
+    if path.is_absolute() {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không được là đường dẫn tuyệt đối"
+        ));
+    }
+    if dest
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} chứa phân đoạn rỗng, '.' hoặc '..'"
+        ));
+    }
+    let mut normal_count = 0usize;
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Normal(_) => normal_count += 1,
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::CurDir => {
+                return Err(format!(
+                    "danh sách model hỏng: dest {dest:?} chứa thành phần đường dẫn bị cấm"
+                ));
+            }
+        }
+    }
+    if normal_count == 0 {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không có tên tệp"
+        ));
+    }
+    Ok(())
+}
+
 /// Đường dẫn thật của một file model.
 ///
 /// Hai gốc khác nhau là có chủ đích: GGUF thường nằm ở ổ khác (vài GB, người
 /// dùng hay để riêng), còn ONNX đi kèm ứng dụng.
+///
+/// Defense-in-depth (LD11-03): nếu `f.dest` không đạt [`validate_manifest_dest`] (ví dụ
+/// dựng trực tiếp `ModelFile` mà không qua `parse_manifest`), không bao giờ cho thoát ra
+/// ngoài `llm_dir` / `resource_root`.
 pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathBuf {
-    if f.llm {
-        llm_dir.join(&f.dest)
-    } else {
-        resource_root.join(&f.dest)
+    let base = if f.llm { llm_dir } else { resource_root };
+    if validate_manifest_dest(&f.dest).is_err() {
+        return base.join("__invalid_manifest_dest__");
     }
+    base.join(&f.dest)
 }
 
 /// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
@@ -255,6 +318,7 @@ pub fn parse_manifest(raw: &str) -> Result<Manifest, String> {
     let m: Manifest =
         serde_json::from_str(raw).map_err(|e| format!("danh sách model hỏng: {e}"))?;
     for f in &m.files {
+        validate_manifest_dest(&f.dest)?;
         if !m.groups.contains_key(&f.group) {
             return Err(format!(
                 "danh sách model hỏng: {} thuộc nhóm \"{}\" chưa khai báo",
@@ -690,6 +754,11 @@ async fn fetch_missing_with_trust_resolver(
 
     let tong_file = can_tai.len();
     for (i, f) in can_tai.iter().enumerate() {
+        if let Err(e) = validate_manifest_dest(&f.dest) {
+            overall_done += f.bytes;
+            failed.push(format!("{}: {e}", f.dest));
+            continue;
+        }
         let dich = target_path(f, llm_dir, resource_root);
         let da_xong_truoc = overall_done;
         let dest = f.dest.clone();

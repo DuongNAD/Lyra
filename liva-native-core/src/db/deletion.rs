@@ -630,6 +630,77 @@ pub fn delete_conversation(
     })
 }
 
+/// Kiểm tra `delete_filter` trong `vector_dlq` có chứa đúng tên `domain` với ranh giới ký tự
+/// định danh trọn vẹn hay không (LD11-01: tránh `memory_owner:telegram:10` khớp nhầm vào
+/// `memory_owner:telegram:100` hoặc `memory_owner:local` khớp nhầm vào `memory_owner:local_2`).
+fn delete_filter_matches_domain(filter: &str, domain: &str) -> bool {
+    if domain.is_empty() {
+        return false;
+    }
+    let is_ident_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.');
+    let mut offset = 0usize;
+    while let Some(rel) = filter[offset..].find(domain) {
+        let start = offset + rel;
+        let end = start + domain.len();
+        let before_ok = filter[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ident_char(c));
+        let after_ok = filter[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_ident_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        if let Some(ch) = filter[start..].chars().next() {
+            offset = start + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// Thu thập danh sách `rowid` trong `vector_dlq` khớp chính xác ranh giới định danh với một
+/// trong các `domains` trong cùng transaction (LD11-01).
+fn collect_matching_vector_dlq_rowids(
+    tx: &rusqlite::Transaction<'_>,
+    domains: &[&str],
+) -> Result<Vec<i64>, rusqlite::Error> {
+    let mut stmt = tx.prepare("SELECT rowid, delete_filter FROM vector_dlq")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut matched = Vec::new();
+    for row in rows {
+        let (rowid, filter) = row?;
+        if domains
+            .iter()
+            .any(|domain| delete_filter_matches_domain(&filter, domain))
+        {
+            matched.push(rowid);
+        }
+    }
+    Ok(matched)
+}
+
+/// Xoá đúng các `rowid` của `vector_dlq` đã đếm trước trong cùng transaction và kiểm số lượng.
+fn delete_vector_dlq_rowids(
+    tx: &rusqlite::Transaction<'_>,
+    rowids: &[i64],
+    expected: i64,
+) -> Result<(), rusqlite::Error> {
+    let mut deleted = 0usize;
+    for &rowid in rowids {
+        deleted += tx.execute("DELETE FROM vector_dlq WHERE rowid = ?1", [rowid])?;
+    }
+    if deleted as i64 != expected {
+        return Err(mismatch("vector_dlq", expected, deleted));
+    }
+    Ok(())
+}
+
 /// Xóa toàn bộ bộ nhớ cá nhân của subject local.
 ///
 /// Xóa toàn bộ dữ liệu của một subject (người dùng) theo owner domain.
@@ -646,7 +717,8 @@ pub fn delete_subject(
         ));
     }
 
-    let is_local = owner_id == "local";
+    // LD11-02: chấp nhận cả "local" lẫn chuỗi domain chuẩn "memory_owner:local".
+    let is_local = owner_id == "local" || owner_id == "memory_owner:local";
     let (owner_domain, legacy_domain) = if is_local {
         (
             "memory_owner:local".to_string(),
@@ -670,6 +742,12 @@ pub fn delete_subject(
 
     conn.execute_batch("PRAGMA secure_delete = ON;")?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+
+    let vector_dlq_rowids = if let Some(ref leg) = legacy_domain {
+        collect_matching_vector_dlq_rowids(&tx, &[owner_domain.as_str(), leg.as_str()])?
+    } else {
+        collect_matching_vector_dlq_rowids(&tx, &[owner_domain.as_str()])?
+    };
 
     let (
         events,
@@ -707,10 +785,7 @@ pub fn delete_subject(
                  SELECT eventId FROM events WHERE domain IN (?1, ?2)
              )",
         )?;
-        let vector_dlq = count_domains(
-            "SELECT COUNT(*) FROM vector_dlq
-             WHERE instr(delete_filter, ?1) > 0 OR instr(delete_filter, ?2) > 0",
-        )?;
+        let vector_dlq = vector_dlq_rowids.len() as i64;
         let conversations =
             count_domains("SELECT COUNT(*) FROM conversations WHERE owner_domain IN (?1, ?2)")?;
         let conversation_messages = count_domains(
@@ -766,10 +841,7 @@ pub fn delete_subject(
                  SELECT eventId FROM events WHERE domain = ?1
              )",
         )?;
-        let vector_dlq = count_domains(
-            "SELECT COUNT(*) FROM vector_dlq
-             WHERE instr(delete_filter, ?1) > 0",
-        )?;
+        let vector_dlq = vector_dlq_rowids.len() as i64;
         let conversations =
             count_domains("SELECT COUNT(*) FROM conversations WHERE owner_domain = ?1")?;
         let conversation_messages =
@@ -991,14 +1063,7 @@ pub fn delete_subject(
             if deleted as i64 != counts.dlq {
                 return Err(mismatch("dlq_consolidation", counts.dlq, deleted));
             }
-            let deleted = tx.execute(
-                "DELETE FROM vector_dlq
-                 WHERE instr(delete_filter, ?1) > 0 OR instr(delete_filter, ?2) > 0",
-                domains,
-            )?;
-            if deleted as i64 != counts.vector_dlq {
-                return Err(mismatch("vector_dlq", counts.vector_dlq, deleted));
-            }
+            delete_vector_dlq_rowids(&tx, &vector_dlq_rowids, counts.vector_dlq)?;
             for (table, expected) in [
                 ("vectors_fts", counts.vectors_fts),
                 ("vec_idx", counts.vec_idx),
@@ -1074,14 +1139,7 @@ pub fn delete_subject(
             if deleted as i64 != counts.dlq {
                 return Err(mismatch("dlq_consolidation", counts.dlq, deleted));
             }
-            let deleted = tx.execute(
-                "DELETE FROM vector_dlq
-                 WHERE instr(delete_filter, ?1) > 0",
-                domains,
-            )?;
-            if deleted as i64 != counts.vector_dlq {
-                return Err(mismatch("vector_dlq", counts.vector_dlq, deleted));
-            }
+            delete_vector_dlq_rowids(&tx, &vector_dlq_rowids, counts.vector_dlq)?;
             for (table, expected) in [
                 ("vectors_fts", counts.vectors_fts),
                 ("vec_idx", counts.vec_idx),
@@ -1323,7 +1381,7 @@ mod tests {
     #[test]
     fn lg07_ld11_01_delete_subject_vector_dlq_does_not_cross_delete_prefix_tenant() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = DatabasePool::new(&dir.path().join("ld11_01.db")).unwrap();
+        let pool = DatabasePool::new(dir.path().join("ld11_01.db")).unwrap();
         let conn = pool.writer.get().unwrap();
 
         conn.execute(
@@ -1371,7 +1429,7 @@ mod tests {
     #[test]
     fn lg07_ld11_02_delete_subject_memory_owner_local_deletes_local_tables() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = DatabasePool::new(&dir.path().join("ld11_02.db")).unwrap();
+        let pool = DatabasePool::new(dir.path().join("ld11_02.db")).unwrap();
         let crypto = crate::EncryptionEngine::new("ld11-02-local-delete-test-key-32");
         let conn = pool.writer.get().unwrap();
 

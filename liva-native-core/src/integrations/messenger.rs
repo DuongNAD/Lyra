@@ -313,7 +313,24 @@ async fn liet_ke_tab() -> Result<Vec<Tab>, String> {
 
 #[cfg(any(test, feature = "messenger"))]
 fn la_tab_messenger(url: &str) -> bool {
-    url.contains("messenger.com") || url.contains("facebook.com/messages")
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower == "messenger.com" || host_lower.ends_with(".messenger.com") {
+        return true;
+    }
+    if host_lower == "facebook.com" || host_lower.ends_with(".facebook.com") {
+        let path = parsed.path();
+        return path == "/messages" || path.starts_with("/messages/");
+    }
+    false
 }
 
 /// Tìm tab Messenger đang mở; nếu chưa có thì lấy tab bất kỳ để điều hướng.
@@ -449,6 +466,8 @@ pub async fn send(handle: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Nội dung rỗng, không gửi".to_string());
     }
+    let handle = handle.trim();
+    crate::messaging::contacts::Platform::Messenger.validate_handle(handle)?;
 
     let tab = tim_tab().await?;
     let mut phien = Phien::noi(&tab.ws_url).await?;
@@ -665,10 +684,11 @@ pub async fn status() -> Result<Value, String> {
 }
 
 #[cfg(not(feature = "messenger"))]
-pub async fn send(_handle: &str, text: &str) -> Result<(), String> {
+pub async fn send(handle: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Nội dung rỗng, không gửi".to_string());
     }
+    crate::messaging::contacts::Platform::Messenger.validate_handle(handle)?;
     Err(
         "Tính năng gửi Messenger chưa được bật trong bản build này (cần feature 'messenger')"
             .to_string(),
