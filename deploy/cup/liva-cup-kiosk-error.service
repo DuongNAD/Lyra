@@ -1,0 +1,12 @@
+# Màn báo lỗi nền đen của kiosk cốc (N88 phần 2). Chỉ chạy khi liva-cup-kiosk.service hết hạn mức
+# mở lại (OnFailure=). Mở một trang file:// tĩnh, không cần mạng, không bridge, không mic.
+# Không tự mở lại (Restart=no): đứng yên ở màn đen thay vì lặp. Khôi phục: xem RUNBOOK.md.
+[Unit]
+Description=LIVA Cup kiosk: màn báo lỗi (hết lượt mở lại Chromium)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/chromium --kiosk --ozone-platform=wayland --noerrdialogs --disable-infobars --disable-session-crashed-bubble --disable-features=Translate --password-store=basic --user-data-dir=%t/liva-cup-kiosk-error file:///usr/local/share/liva-cup/kiosk-error.html
+Restart=no
+KillMode=control-group
+TimeoutStopSec=5

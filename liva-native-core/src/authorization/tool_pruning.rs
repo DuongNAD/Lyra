@@ -7,6 +7,20 @@ use liva_core_types::CommandPrincipal;
 pub struct DynamicToolPruner;
 
 impl DynamicToolPruner {
+    /// Bỏ tiền tố không gian tên (`server:tool`, `server/tool`, `server.tool`), rồi tách phần
+    /// còn lại thành token theo `_` và `-` (bỏ token rỗng). `name` đã được hạ chữ thường.
+    fn tool_leaf_tokens(name: &str) -> Vec<&str> {
+        let leaf = name.rsplit([':', '/', '.']).next().unwrap_or(name);
+        leaf.split(['_', '-']).filter(|t| !t.is_empty()).collect()
+    }
+
+    /// `true` nếu chuỗi token của tool bằng đúng một cụm trong `phrases` (cụm viết dạng `a_b`).
+    fn tokens_match_any(tokens: &[&str], phrases: &[&str]) -> bool {
+        phrases
+            .iter()
+            .any(|p| p.split('_').eq(tokens.iter().copied()))
+    }
+
     pub fn classify_tool_requirement(tool_name: &str) -> AuthorityTier {
         let name = tool_name.to_lowercase();
 
@@ -42,21 +56,26 @@ impl DynamicToolPruner {
             return AuthorityTier::Owner;
         }
 
+        // Known Contact / Untrusted: so khớp CẢ TOKEN, không dùng `contains`.
+        // `contains("ping")` từng đưa `copying_vault`, `scraping_emails`, `wiping_disk`,
+        // `shipping_order`... xuống bậc Untrusted (lộ lược đồ tool cho khách/Telegram/OpenAI).
+        let leaf = Self::tool_leaf_tokens(&name);
+
         // Known Contact: Controlled memos, schedule availability
-        if name.contains("leave_message")
-            || name.contains("check_availability")
-            || name.contains("get_calendar_free_busy")
-            || name.contains("read_public_bio")
-        {
+        if Self::tokens_match_any(
+            &leaf,
+            &[
+                "leave_message",
+                "check_availability",
+                "get_calendar_free_busy",
+                "read_public_bio",
+            ],
+        ) {
             return AuthorityTier::KnownContact;
         }
 
         // Untrusted / Public: Read-only safe queries
-        if name.contains("get_weather")
-            || name.contains("get_time")
-            || name.contains("search_public")
-            || name.contains("ping")
-        {
+        if Self::tokens_match_any(&leaf, &["get_weather", "get_time", "search_public", "ping"]) {
             return AuthorityTier::Untrusted;
         }
 
@@ -166,6 +185,203 @@ mod tests {
             description: format!("Tool {name}"),
             input_schema: json!({}),
             embed_extra: String::new(),
+        }
+    }
+
+    /// Bản sao nguyên văn logic cũ (`contains`) của hai nhóm KnownContact/Untrusted,
+    /// dùng làm mốc "trước" cho bảng đối chiếu bên dưới.
+    fn legacy_tier(tool_name: &str) -> AuthorityTier {
+        let name = tool_name.to_lowercase();
+        let owner = [
+            "bash",
+            "shell",
+            "exec",
+            "powershell",
+            "cmd",
+            "cua:",
+            "os_control",
+            "terminal",
+            "file_write",
+            "write_markdown",
+            "delete_file",
+            "import_avatar",
+            "delete_avatar",
+            "keyring",
+            "secret",
+            "wallet",
+            "payment",
+            "transfer",
+            "update_config",
+            "toggle_skill",
+            "memory:delete",
+            "memory:sweep",
+            "reset_memory",
+            "system:shutdown",
+            "system:reboot",
+            "kill_process",
+        ];
+        if owner.iter().any(|k| name.contains(k)) || name.starts_with("cua_") {
+            return AuthorityTier::Owner;
+        }
+        if [
+            "leave_message",
+            "check_availability",
+            "get_calendar_free_busy",
+            "read_public_bio",
+        ]
+        .iter()
+        .any(|k| name.contains(k))
+        {
+            return AuthorityTier::KnownContact;
+        }
+        if ["get_weather", "get_time", "search_public", "ping"]
+            .iter()
+            .any(|k| name.contains(k))
+        {
+            return AuthorityTier::Untrusted;
+        }
+        AuthorityTier::Owner
+    }
+
+    #[test]
+    fn ten_chua_ping_khong_con_bi_ha_xuong_untrusted() {
+        for name in [
+            "copying_vault",
+            "scraping_emails",
+            "dropping_table",
+            "wiping_disk",
+            "mapping_contacts",
+            "typing_keys",
+            "shipping_order",
+            "Shipping_Order",
+            "ext:mapping_contacts",
+            "ping_and_drop",
+            "pinging",
+            "get_weather_and_post",
+            "get_timeline",
+        ] {
+            assert_eq!(
+                DynamicToolPruner::classify_tool_requirement(name),
+                AuthorityTier::Owner,
+                "{name} phải fail-closed về Owner"
+            );
+        }
+        // Và khách không nhìn thấy chúng.
+        let untrusted = Principal::UntrustedExternal {
+            channel_id: "openai".into(),
+            sender_address: "client".into(),
+            is_public_channel: false,
+        };
+        let tools = vec![make_tool("copying_vault"), make_tool("shipping_order")];
+        assert!(DynamicToolPruner::prune_tools(&tools, &untrusted).is_empty());
+        assert_eq!(
+            DynamicToolPruner::build_compact_schema(&tools, &untrusted, true),
+            None
+        );
+    }
+
+    #[test]
+    fn ten_hop_le_van_giu_dung_bac_untrusted_va_known_contact() {
+        for name in [
+            "ping",
+            "PING",
+            "ext:ping",
+            "net/ping",
+            "get_weather",
+            "get-weather",
+            "weather:get_weather",
+            "get_time",
+            "search_public",
+        ] {
+            assert_eq!(
+                DynamicToolPruner::classify_tool_requirement(name),
+                AuthorityTier::Untrusted,
+                "{name}"
+            );
+        }
+        for name in [
+            "leave_message",
+            "check_availability",
+            "get_calendar_free_busy",
+            "read_public_bio",
+            "calendar:check_availability",
+        ] {
+            assert_eq!(
+                DynamicToolPruner::classify_tool_requirement(name),
+                AuthorityTier::KnownContact,
+                "{name}"
+            );
+        }
+        // Token lạ chứa cụm KnownContact không được tự hạ bậc.
+        assert_eq!(
+            DynamicToolPruner::classify_tool_requirement("leave_messages_bulk"),
+            AuthorityTier::Owner
+        );
+    }
+
+    /// Bảng trước/sau: mọi tool native thật + tên mẫu. Chỉ các dòng trong `doi` được phép khác.
+    #[test]
+    fn bang_phan_bac_truoc_sau_chi_khac_o_cac_ten_du_kien() {
+        let native = [
+            "read_markdown",
+            "write_markdown",
+            "search_vault",
+            "control_smarthome",
+            "control_volume",
+            "control_media",
+            "get_weather",
+            "cua_inspect_ui",
+            "cua_execute_som",
+            "cua_run_profile",
+            "cua_emergency_halt",
+            // đường lệnh IPC / tool khác có mặt trong repo
+            "cua:read_window_text",
+            "reset_memory",
+            "exec_powershell",
+            "delete_file",
+            "leave_message",
+            "check_availability",
+            "get_calendar_free_busy",
+            "read_public_bio",
+            "get_time",
+            "search_public",
+            "ping",
+            "weather:get_weather",
+            "find_file",
+            "drive_status",
+            "tidy_drive",
+            "tidy_drive_apply",
+        ];
+        for name in native {
+            assert_eq!(
+                DynamicToolPruner::classify_tool_requirement(name),
+                legacy_tier(name),
+                "bậc của tool dựng sẵn '{name}' không được đổi"
+            );
+        }
+        // Các tên duy nhất được phép khác: trước là Untrusted/KnownContact do khớp chuỗi con,
+        // sau là Owner (fail-closed).
+        let doi = [
+            "copying_vault",
+            "scraping_emails",
+            "dropping_table",
+            "wiping_disk",
+            "mapping_contacts",
+            "typing_keys",
+            "shipping_order",
+            "evil_ping",
+            "get_weather_forecast",
+            "get_time_zone",
+            "leave_message_bulk",
+        ];
+        for name in doi {
+            let before = legacy_tier(name);
+            let after = DynamicToolPruner::classify_tool_requirement(name);
+            assert!(
+                after >= before,
+                "{name}: không được hạ bậc ({before:?} -> {after:?})"
+            );
+            assert_eq!(after, AuthorityTier::Owner, "{name}");
         }
     }
 

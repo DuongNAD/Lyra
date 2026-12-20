@@ -35,7 +35,7 @@ docs/
 │   ├── 06-liva-tools.md
 │   ├── 07-liva-desktop-src-tauri.md
 │   ├── 08-liva-ui.md                      # Giao diện Vue 3: trang widget/dashboard/setup, lớp nền tảng, test
-│   ├── 09-liva-body-link.md               # Giao thức Body Link v1 (17 opcode, TLS 1.3 mTLS, SPAKE2) và liva-body-sim
+│   ├── 09-liva-body-link.md               # Giao thức Body Link v1 (18 opcode, TLS 1.3 mTLS, SPAKE2) và liva-body-sim
 │   └── 10-liva-cup-bridge.md              # Cầu nối Cốc Lyra trên Pi (local_ws, MCP, WLED, GPIO mute, --health)
 ├── 03-phat-trien-van-hanh/                # Cấu hình, model, build, kiểm thử, vận hành
 │   ├── 01-cau-hinh-va-bien-moi-truong.md  # Danh mục biến môi trường LIVA_* và giá trị mặc định
@@ -71,7 +71,9 @@ docs/
 │   ├── 25-doi-chieu-hoi-dap-astra-dot3-coc.md # Đối chiếu hỏi đáp GPT Astra đợt 3 về Cốc (19/12/2026): kiosk tự hồi, âm lượng ngoại tuyến, tắt mic qua khởi động lại; đề xuất R14-1…R14-8
 │   ├── 26-doi-chieu-hoi-dap-astra-dot4-coc.md # Đối chiếu hỏi đáp GPT Astra đợt 4 về Cốc (19/12/2026): chịu mất điện, cập nhật không báo thành công giả, ranh giới bridge – phiên desktop; đề xuất R15-1…R15-8
 │   ├── 27-doi-chieu-hoi-dap-astra-dot5-coc.md # Đối chiếu hỏi đáp GPT Astra đợt 5 về Cốc (19/12/2026): lệnh ngoại tuyến tới được người dùng và tự hồi, Lyra sau phim khói, một tuần dùng trong nhà; đề xuất R16-1…R16-9
-│   └── 28-doi-chieu-hoi-dap-astra-dot6.md # Đối chiếu hỏi đáp GPT Astra đợt 6 (19/12/2026): lịch đo Cốc, lựa chọn của chủ dự án, tuần đầu của người lạ trên Windows; đề xuất R17-1…R17-7
+│   ├── 28-doi-chieu-hoi-dap-astra-dot6.md # Đối chiếu hỏi đáp GPT Astra đợt 6 (19/12/2026): lịch đo Cốc, lựa chọn của chủ dự án, tuần đầu của người lạ trên Windows; đề xuất R17-1…R17-7
+│   ├── 29-doi-chieu-hoi-dap-astra-dot7.md # Đối chiếu hỏi đáp GPT Astra đợt 7 (20/12/2026): một nơi ghi đèn WLED, quyền Owner theo phiên, đồng ý thu ngoại tuyến, test đổi biến môi trường, shell test vào CI; đề xuất R18-1…R18-7
+│   └── 30-de-xuat-app-native-tren-pi.md # Đề xuất (20/12/2026): chưa làm app native riêng cho Cốc trên Pi trước bản đầu; giữ Chromium + tiến trình nhỏ trong phiên người dùng; số đo Pi 20/12 (N84 đạt, N89 mục 1 hỏng)
 └── 99-luu-tru/                            # Kho lưu trữ ĐÓNG BĂNG — không sửa, không dùng làm sự thật
 ```
 

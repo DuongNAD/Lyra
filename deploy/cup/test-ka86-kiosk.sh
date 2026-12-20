@@ -27,7 +27,7 @@ if [[ -f "$count_file" ]]; then
 fi
 n=$((n + 1))
 printf '%s' "$n" > "$count_file"
-if (( n >= 4 )); then
+if (( n >= ${KA86_CURL_PASS_AT:-4} )); then
   exit 0
 fi
 exit 7
@@ -78,4 +78,81 @@ if printf '%s\n' "$DRY_OUT" | grep -q -- "--remote-debugging-port"; then
 fi
 echo "[PASS] Ca 2: --dry-run thoát 0 và không mở remote debugging mặc định"
 
-echo "[OK] Toàn bộ test KA86 kiosk (2/2) đều PASS."
+# Ca 3 (LC11): LIVA_CUP_WAIT_SECS=abc không làm sập script dưới set -euo pipefail, cảnh báo & vẫn mở Chromium
+rm -f "$CURL_COUNT_FILE" "$CHROME_ARGS_FILE"
+STDERR_CA3="$TMPDIR_KA86/ca3.stderr"
+rc3=0
+PATH="$BIN_DIR:$PATH" \
+KA86_CURL_COUNT_FILE="$CURL_COUNT_FILE" \
+KA86_CURL_PASS_AT=2 \
+KA86_CHROME_ARGS_FILE="$CHROME_ARGS_FILE" \
+LIVA_CUP_WAIT_SECS="abc" \
+LIVA_CUP_CHROMIUM_BIN="$BIN_DIR/chromium" \
+LIVA_CUP_URL="http://127.0.0.1:9444/cup.html?profile=pi" \
+  bash "$TARGET" > /dev/null 2> "$STDERR_CA3" || rc3=$?
+
+[[ "$rc3" -eq 0 ]] || fail "Ca 3 (WAIT_SECS=abc): phải thoát 0 và fallback 30s (nhận exit ${rc3}; stderr=$(cat "$STDERR_CA3"))"
+[[ -f "$CHROME_ARGS_FILE" ]] || fail "Ca 3: Chromium giả phải được khởi chạy!"
+grep -q "LIVA_CUP_WAIT_SECS" "$STDERR_CA3" || fail "Ca 3: phải ghi cảnh báo LIVA_CUP_WAIT_SECS trên stderr (stderr=$(cat "$STDERR_CA3"))"
+echo "[PASS] Ca 3 (LC11): LIVA_CUP_WAIT_SECS=abc ghi cảnh báo, fallback 30s và mở Chromium"
+
+# Ca 4 (LC11): LIVA_CUP_WAIT_SECS=-5 không vượt ngưỡng giả mà ghi cảnh báo & fallback 30s
+rm -f "$CURL_COUNT_FILE" "$CHROME_ARGS_FILE"
+STDERR_CA4="$TMPDIR_KA86/ca4.stderr"
+rc4=0
+PATH="$BIN_DIR:$PATH" \
+KA86_CURL_COUNT_FILE="$CURL_COUNT_FILE" \
+KA86_CURL_PASS_AT=2 \
+KA86_CHROME_ARGS_FILE="$CHROME_ARGS_FILE" \
+LIVA_CUP_WAIT_SECS="-5" \
+LIVA_CUP_CHROMIUM_BIN="$BIN_DIR/chromium" \
+LIVA_CUP_URL="http://127.0.0.1:9444/cup.html?profile=pi" \
+  bash "$TARGET" > /dev/null 2> "$STDERR_CA4" || rc4=$?
+
+[[ "$rc4" -eq 0 ]] || fail "Ca 4 (WAIT_SECS=-5): phải thoát 0 (nhận exit ${rc4}; stderr=$(cat "$STDERR_CA4"))"
+[[ -f "$CHROME_ARGS_FILE" ]] || fail "Ca 4: Chromium giả phải được khởi chạy!"
+grep -q "LIVA_CUP_WAIT_SECS" "$STDERR_CA4" || fail "Ca 4: phải ghi cảnh báo LIVA_CUP_WAIT_SECS trên stderr"
+if grep -q "ngưỡng cảnh báo -5s" "$STDERR_CA4"; then
+  fail "Ca 4: không được dùng ngưỡng âm -5s!"
+fi
+echo "[PASS] Ca 4 (LC11): LIVA_CUP_WAIT_SECS=-5 ghi cảnh báo, fallback 30s và mở Chromium"
+
+# Ca 5 (LC11): LIVA_CUP_WAIT_SECS=08 (tránh lỗi bát phân trong Bash) và LIVA_CUP_WAIT_SECS="" đều thoát 0 & mở Chromium
+for val in "08" ""; do
+  rm -f "$CURL_COUNT_FILE" "$CHROME_ARGS_FILE"
+  STDERR_CA5="$TMPDIR_KA86/ca5_${val:-empty}.stderr"
+  rc5=0
+  PATH="$BIN_DIR:$PATH" \
+  KA86_CURL_COUNT_FILE="$CURL_COUNT_FILE" \
+  KA86_CURL_PASS_AT=2 \
+  KA86_CHROME_ARGS_FILE="$CHROME_ARGS_FILE" \
+  LIVA_CUP_WAIT_SECS="$val" \
+  LIVA_CUP_CHROMIUM_BIN="$BIN_DIR/chromium" \
+  LIVA_CUP_URL="http://127.0.0.1:9444/cup.html?profile=pi" \
+    bash "$TARGET" > /dev/null 2> "$STDERR_CA5" || rc5=$?
+
+  [[ "$rc5" -eq 0 ]] || fail "Ca 5 (WAIT_SECS='${val}'): phải thoát 0 (nhận exit ${rc5}; stderr=$(cat "$STDERR_CA5"))"
+  [[ -f "$CHROME_ARGS_FILE" ]] || fail "Ca 5 (WAIT_SECS='${val}'): Chromium giả phải được khởi chạy!"
+done
+echo "[PASS] Ca 5 (LC11): LIVA_CUP_WAIT_SECS=08 (không lỗi bát phân) và rỗng đều thoát 0 & mở Chromium"
+
+# Ca 6 (LC11): LIVA_CUP_WARN_INTERVAL_SECS=xyz không làm sập vòng chờ quá ngưỡng
+rm -f "$CURL_COUNT_FILE" "$CHROME_ARGS_FILE"
+STDERR_CA6="$TMPDIR_KA86/ca6.stderr"
+rc6=0
+PATH="$BIN_DIR:$PATH" \
+KA86_CURL_COUNT_FILE="$CURL_COUNT_FILE" \
+KA86_CURL_PASS_AT=3 \
+KA86_CHROME_ARGS_FILE="$CHROME_ARGS_FILE" \
+LIVA_CUP_WAIT_SECS="0" \
+LIVA_CUP_WARN_INTERVAL_SECS="xyz" \
+LIVA_CUP_CHROMIUM_BIN="$BIN_DIR/chromium" \
+LIVA_CUP_URL="http://127.0.0.1:9444/cup.html?profile=pi" \
+  bash "$TARGET" > /dev/null 2> "$STDERR_CA6" || rc6=$?
+
+[[ "$rc6" -eq 0 ]] || fail "Ca 6 (WARN_INTERVAL=xyz): phải thoát 0 (nhận exit ${rc6}; stderr=$(cat "$STDERR_CA6"))"
+[[ -f "$CHROME_ARGS_FILE" ]] || fail "Ca 6: Chromium giả phải được khởi chạy!"
+grep -q "LIVA_CUP_WARN_INTERVAL_SECS" "$STDERR_CA6" || fail "Ca 6: phải ghi cảnh báo LIVA_CUP_WARN_INTERVAL_SECS trên stderr"
+echo "[PASS] Ca 6 (LC11): LIVA_CUP_WARN_INTERVAL_SECS=xyz ghi cảnh báo, fallback 30s và mở Chromium"
+
+echo "[OK] Toàn bộ test KA86/LC11 kiosk (6/6) đều PASS."

@@ -1,0 +1,30 @@
+# Giám sát Chromium kiosk của cốc Lyra (N88 phần 2). Dịch vụ NGƯỜI DÙNG (systemd --user),
+# cài ở /etc/systemd/user/, KHÔNG enable: chỉ được bật bởi /usr/local/bin/liva-cup-kiosk-launch
+# khi phiên labwc khởi động (xem liva-cup-kiosk.desktop). Tách riêng khỏi liva-cup-bridge (R15-6).
+#
+# ExecStart chạy kiosk-autostart.sh; script đó xoay màn hình, chờ bridge rồi `exec` Chromium nên
+# tiến trình chính của dịch vụ CHÍNH LÀ Chromium. Chromium thoát (kể cả thoát 0 hay SIGKILL) thì
+# systemd mở lại. Hết hạn mức (5 lần mở lại trong 5 phút) thì dịch vụ ở trạng thái failed và
+# OnFailure= bật liva-cup-kiosk-error.service (màn hình nền đen, không lặp tiếp).
+[Unit]
+Description=LIVA Cup Chromium kiosk (giám sát, mở lại khi thoát)
+# Bật màn báo lỗi khi dịch vụ vào trạng thái failed (kể cả khi chạm hạn mức StartLimit).
+OnFailure=liva-cup-kiosk-error.service
+# Khởi động kiosk (lại) thì tắt màn báo lỗi.
+Conflicts=liva-cup-kiosk-error.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/liva-cup-kiosk
+Restart=always
+# Giãn dần giữa các lần mở lại: 2 s tăng theo bậc (5 bậc) tới trần 30 s (systemd >= 254; Trixie có 257).
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=30
+# Dừng thì giết cả cây tiến trình (renderer, GPU, zygote) để lần mở lại không dính tiến trình mồ côi.
+KillMode=control-group
+TimeoutStopSec=10
+# Không mở cổng mạng, không bật remote debugging: kiosk-autostart.sh chỉ thêm cờ này khi
+# LIVA_CUP_REMOTE_DEBUG_PORT được đặt tường minh.

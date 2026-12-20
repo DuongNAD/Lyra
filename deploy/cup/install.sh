@@ -19,6 +19,12 @@ SERVICE_DEST="/etc/systemd/system/${SERVICE_NAME}"
 AUTOSTART_DEST="/etc/xdg/autostart/liva-cup-kiosk.desktop"
 BIN_DEST="/usr/local/bin/liva-cup-bridge"
 KIOSK_DEST="/usr/local/bin/liva-cup-kiosk"
+# Giám sát Chromium (N88 phần 2): dịch vụ người dùng + trang báo lỗi tĩnh + trình khởi chạy từ autostart labwc.
+KIOSK_LAUNCH_DEST="/usr/local/bin/liva-cup-kiosk-launch"
+USER_UNIT_DIR="/etc/systemd/user"
+KIOSK_USER_UNIT_DEST="${USER_UNIT_DIR}/liva-cup-kiosk.service"
+KIOSK_ERROR_UNIT_DEST="${USER_UNIT_DIR}/liva-cup-kiosk-error.service"
+KIOSK_ERROR_PAGE_DEST="/usr/local/share/liva-cup/kiosk-error.html"
 AUDIO_CHECK_DEST="/usr/local/bin/liva-cup-check-audio"
 SELFTEST_DEST="/usr/local/bin/liva-cup-selftest"
 LOG_COLLECT_DEST="/usr/local/bin/liva-cup-collect-logs"
@@ -191,6 +197,10 @@ detect_wireplumber_format() {
 }
 
 install -D -m 0755 "$SCRIPT_DIR/kiosk-autostart.sh" "$KIOSK_DEST"
+install -D -m 0755 "$SCRIPT_DIR/kiosk-launch.sh" "$KIOSK_LAUNCH_DEST"
+install -D -m 0644 "$SCRIPT_DIR/liva-cup-kiosk.service" "$KIOSK_USER_UNIT_DEST"
+install -D -m 0644 "$SCRIPT_DIR/liva-cup-kiosk-error.service" "$KIOSK_ERROR_UNIT_DEST"
+install -D -m 0644 "$SCRIPT_DIR/kiosk-error.html" "$KIOSK_ERROR_PAGE_DEST"
 install -D -m 0755 "$SCRIPT_DIR/check-pi-audio.sh" "$AUDIO_CHECK_DEST"
 install -D -m 0755 "$SCRIPT_DIR/selftest.sh" "$SELFTEST_DEST"
 install -D -m 0755 "$SCRIPT_DIR/collect-logs.sh" "$LOG_COLLECT_DEST"
@@ -318,5 +328,7 @@ if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl
 else
   echo "[info] Bỏ qua systemctl enable/start (container không chạy systemd PID 1 hoặc --no-systemctl)."
 fi
+
+echo "[info] Đã cài giám sát kiosk (systemd --user): $KIOSK_USER_UNIT_DEST. Dịch vụ KHÔNG enable; autostart labwc gọi $KIOSK_LAUNCH_DEST để bật. Phiên đang chạy: đăng xuất/đăng nhập lại (hoặc reboot), hoặc chạy 'systemctl --user daemon-reload' trong phiên đó."
 
 echo "[OK] Đã cài đặt LIVA Cup Bridge (idempotent)."
