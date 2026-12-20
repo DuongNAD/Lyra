@@ -421,7 +421,9 @@ impl LoopbackLease {
                 .subscribers
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            subs.retain(|(flag, _)| flag.upgrade().is_some_and(|v| v.load(Ordering::SeqCst)));
+            subs.retain(|(flag, weak)| {
+                flag.upgrade().is_some_and(|v| v.load(Ordering::SeqCst)) && weak.upgrade().is_some()
+            });
             if !subs.is_empty() {
                 return;
             }
@@ -547,8 +549,10 @@ impl WasapiLoopbackCapturer {
         )]));
         let subs_clone = Arc::clone(&subscribers);
 
+        let running_err = Arc::clone(&running);
         let err_fn = move |err: cpal::StreamError| {
             tracing::warn!("WASAPI loopback stream error: {err}");
+            running_err.store(false, Ordering::SeqCst);
         };
 
         let stream = match sample_format {
@@ -612,7 +616,9 @@ impl WasapiLoopbackCapturer {
             inner: Arc::clone(&inner),
         };
 
-        *shared_guard = Some(SharedLoopbackManager { inner, subscribers });
+        let old = shared_guard.replace(SharedLoopbackManager { inner, subscribers });
+        drop(shared_guard);
+        drop(old);
 
         Ok(capturer)
     }
@@ -1653,5 +1659,39 @@ mod tests {
             returned_before_unlock,
             "LD09-01: audio callback must use try_lock on subscribers and never block"
         );
+    }
+
+    #[test]
+    fn ld20_531_release_prunes_dead_aec_subscriber_and_releases_shared_loopback() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mock = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        // Drop session B's AEC handle while its capturer lease is still alive.
+        drop(aec_b);
+
+        // Stopping session A must prune both A and dead-AEC subscriber B, releasing the shared stream.
+        cap_a.stop();
+        assert!(
+            !mock.running.load(Ordering::SeqCst),
+            "LD20-531-2: releasing last live subscriber must stop shared loopback when remaining subscriber's AEC handle was dropped"
+        );
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "LD20-531-2: SHARED_LOOPBACK must be cleared once no live AEC subscribers remain"
+        );
+        assert!(!cap_b.is_running());
     }
 }
