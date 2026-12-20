@@ -175,7 +175,22 @@ pub struct GroupReport {
     pub ready: bool,
     pub broken: String,
     pub note: String,
+    /// Tệp còn thiếu khiến nhóm chưa `ready` MÀ không nằm trong profile đang chọn
+    /// (hiện chỉ nhóm `wake`, xem [`WAKE_BAT_BUOC`]). Rỗng với mọi nhóm khác. Trường
+    /// thêm mới (N95): UI cũ bỏ qua.
+    #[serde(default)]
+    pub missing_files: Vec<String>,
 }
+
+/// Ba tệp để nhóm gọi tên (wake) thật sự chạy được: hai model nền của openWakeWord
+/// và classifier mặc định. Chỉ có melspec thì không nghe được gì, nên nhóm không
+/// được báo "sẵn sàng" (N95). Hai tệp sau thuộc profile `optional`, nên không nằm
+/// trong `for_profile` và phải soi riêng trên đĩa.
+pub const WAKE_BAT_BUOC: [&str; 3] = [
+    "models/wakeword_melspec.onnx",
+    "models/wakeword_embedding.onnx",
+    "models/wake_liva_en_v3.onnx",
+];
 
 /// Đọc manifest đã đóng gói kèm ứng dụng.
 pub fn load_manifest() -> Result<Manifest, String> {
@@ -275,6 +290,21 @@ fn kich_thuoc(p: &Path) -> Option<u64> {
     std::fs::metadata(p).ok().map(|m| m.len())
 }
 
+/// Tệp trong [`WAKE_BAT_BUOC`] chưa có trên đĩa (hoặc không khai báo trong manifest).
+fn wake_thieu_tep(m: &Manifest, llm_dir: &Path, resource_root: &Path) -> Vec<String> {
+    WAKE_BAT_BUOC
+        .iter()
+        .filter(|dest| match m.files.iter().find(|f| f.dest == **dest) {
+            Some(f) => {
+                let st = file_state(kich_thuoc(&target_path(f, llm_dir, resource_root)), f);
+                !(st == FileState::Ok || st == FileState::Drifted)
+            }
+            None => true,
+        })
+        .map(|d| d.to_string())
+        .collect()
+}
+
 /// Soi đĩa và dựng báo cáo. Đây là thứ `setup:status` trả về.
 pub fn status(m: &Manifest, profile: &str, llm_dir: &Path, resource_root: &Path) -> Status {
     let ds = for_profile(m, profile);
@@ -310,7 +340,14 @@ pub fn status(m: &Manifest, profile: &str, llm_dir: &Path, resource_root: &Path)
         .into_iter()
         .map(|(k, ready)| {
             let g = m.groups.get(k);
+            let thieu_them = if k == "wake" {
+                wake_thieu_tep(m, llm_dir, resource_root)
+            } else {
+                Vec::new()
+            };
+            let ready = ready && thieu_them.is_empty();
             GroupReport {
+                missing_files: thieu_them,
                 key: k.to_string(),
                 name: g.map(|g| g.name.clone()).unwrap_or_else(|| k.to_string()),
                 required: g.map(|g| g.required).unwrap_or(false),
@@ -726,6 +763,56 @@ mod tests {
             manual: None,
             sha256: Some(hex_sha256(dest.as_bytes())),
         }
+    }
+
+    /// N95: nhóm wake chỉ "sẵn sàng" khi đủ melspec + embedding + classifier. Mã cũ
+    /// chỉ xét tệp trong profile nên chỉ có melspec (thuộc `full`) đã báo sẵn sàng.
+    #[test]
+    fn n95_wake_chi_san_sang_khi_du_ba_model() {
+        let m = load_manifest_that();
+        let tmp = tempfile::tempdir().unwrap();
+        let (llm, res) = (tmp.path().join("llm"), tmp.path().join("res"));
+        let tao = |dest: &str| {
+            let f = m.files.iter().find(|f| f.dest == dest).unwrap();
+            let p = target_path(f, &llm, &res);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::File::create(p).unwrap().set_len(f.bytes).unwrap();
+        };
+        let wake = |st: &Status| st.groups.iter().find(|g| g.key == "wake").cloned().unwrap();
+
+        // Chỉ có melspec: mọi tệp wake TRONG profile đều đủ, nhưng nhóm vẫn chưa sẵn sàng.
+        tao("models/wakeword_melspec.onnx");
+        let st = status(&m, "full", &llm, &res);
+        assert!(
+            st.missing.iter().all(|x| x.group != "wake"),
+            "mã cũ coi là đủ"
+        );
+        let g = wake(&st);
+        assert!(!g.ready, "chỉ có melspec mà báo sẵn sàng");
+        assert_eq!(
+            g.missing_files,
+            vec![
+                "models/wakeword_embedding.onnx",
+                "models/wake_liva_en_v3.onnx"
+            ]
+        );
+
+        tao("models/wakeword_embedding.onnx");
+        assert!(
+            !wake(&status(&m, "full", &llm, &res)).ready,
+            "thiếu classifier"
+        );
+
+        tao("models/wake_liva_en_v3.onnx");
+        let g = wake(&status(&m, "full", &llm, &res));
+        assert!(g.ready && g.missing_files.is_empty());
+    }
+
+    fn load_manifest_that() -> Manifest {
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push(MANIFEST_REL);
+        parse_manifest(&std::fs::read_to_string(&p).unwrap()).unwrap()
     }
 
     /// Bảng quyết định đầy đủ — đây là chỗ dễ viết sai nhất và cũng là chỗ quyết
