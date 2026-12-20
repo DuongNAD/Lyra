@@ -886,4 +886,46 @@ mod tests {
         let res = capture_for_vision_from(&capturer, &slot);
         assert!(res.is_ok(), "Should recover from poisoned mutex");
     }
+
+    #[test]
+    fn lg07_ld11_06_clamp_to_visual_tokens_terminates_for_zero_and_extreme_ratios() {
+        // 1. max_tokens == 0 không được treo vòng lặp vô hạn.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let dummy = vec![128u8; 64 * 64 * 3];
+            let res = clamp_to_visual_tokens(&dummy, 64, 64, 0);
+            let _ = tx.send(res);
+        });
+        let (w, h, out) = rx
+            .recv_timeout(std::time::Duration::from_millis(400))
+            .expect("LD11-06: clamp_to_visual_tokens(..., max_tokens=0) không được lặp vô hạn");
+        assert_eq!((w, h), (0, 0));
+        assert!(out.is_empty());
+
+        // 2. Tỉ lệ cực lệch với max_tokens == 1 cũng phải kết thúc nhanh.
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let dummy = vec![64u8; 28 * 28 * 3];
+            let res = clamp_to_visual_tokens(&dummy, 100, 10_000, 1);
+            let _ = tx2.send(res);
+        });
+        let (w2, h2, _) = rx2
+            .recv_timeout(std::time::Duration::from_millis(400))
+            .expect("LD11-06: clamp_to_visual_tokens với tỉ lệ cực lệch và max_tokens=1 phải dừng");
+        assert!(w2 <= 28 && h2 <= 28);
+    }
+
+    #[test]
+    fn lg07_ld11_07_clamp_rgb_dimensions_zero_width_or_height_does_not_panic() {
+        assert_eq!(clamp_rgb_dimensions(&[], 10, 0, 5, 5), (0, 0, Vec::new()));
+        assert_eq!(clamp_rgb_dimensions(&[], 0, 10, 5, 5), (0, 0, Vec::new()));
+        assert_eq!(
+            clamp_rgb_dimensions(&[1, 2, 3], 1, 1, 0, 5),
+            (0, 0, Vec::new())
+        );
+        assert_eq!(
+            clamp_rgb_dimensions(&[1, 2, 3], 1, 1, 5, 0),
+            (0, 0, Vec::new())
+        );
+    }
 }

@@ -1515,4 +1515,11 @@ mod tests {
         assert_eq!(r.difference, 0.0);
         assert!(!r.is_changed);
     }
+
+    #[test]
+    fn lg07_ld11_08_downsample_rgb_to_720p_zero_width_or_height_does_not_panic() {
+        assert_eq!(downsample_rgb_to_720p(&[], 2000, 0), (0, 0, Vec::new()));
+        assert_eq!(downsample_rgb_to_720p(&[], 0, 1000), (0, 0, Vec::new()));
+        assert_eq!(downsample_rgb_to_720p(&[], 0, 0), (0, 0, Vec::new()));
+    }
 }

@@ -1423,4 +1423,54 @@ mod tests {
         .expect("khớp URL và hash (khác hoa/thường) phải qua");
         assert_eq!(spec.sha256, sha_lower);
     }
+
+    #[test]
+    fn lg07_ld11_03_parse_manifest_and_target_path_reject_traversal_and_absolute_dest() {
+        for bad_dest in [
+            "../../../../evil.bin",
+            "models/../../evil.bin",
+            "/etc/passwd",
+            r"C:\Windows\win.ini",
+            "C:evil.bin",
+            r"models\subdir\evil.bin",
+            "",
+            "   ",
+            ".",
+            "..",
+            "models/./evil.bin",
+            "models//evil.bin",
+            "models/evil\0.bin",
+        ] {
+            let escaped = serde_json::to_string(bad_dest).unwrap();
+            let raw = format!(
+                r#"{{
+                  "version": 1,
+                  "groups": {{ "g": {{"name":"G","required":false,"broken":"","note":""}} }},
+                  "files": [{{
+                    "group": "g", "profile": "minimal", "llm": true,
+                    "dest": {escaped}, "bytes": 10
+                  }}]
+                }}"#
+            );
+            assert!(
+                parse_manifest(&raw).is_err(),
+                "LD11-03: parse_manifest phải từ chối dest không an toàn {bad_dest:?}"
+            );
+        }
+
+        // Defense-in-depth: gọi trực tiếp target_path với ModelFile có dest độc hại không được thoát thư mục gốc.
+        let tmp = tempfile::tempdir().unwrap();
+        let llm = tmp.path().join("llm");
+        let res = tmp.path().join("res");
+        let traversal = f("../../../../evil.bin", 10, false, true);
+        let p = target_path(&traversal, &llm, &res);
+        assert!(
+            p.starts_with(&llm)
+                && !p
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "LD11-03: target_path không được thoát khỏi llm_dir, nhận: {}",
+            p.display()
+        );
+    }
 }

@@ -1314,3 +1314,117 @@ pub(crate) fn truncate_wal(conn: &Connection, operation: &str) -> bool {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{DatabasePool, Fact};
+
+    #[test]
+    fn lg07_ld11_01_delete_subject_vector_dlq_does_not_cross_delete_prefix_tenant() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = DatabasePool::new(&dir.path().join("ld11_01.db")).unwrap();
+        let conn = pool.writer.get().unwrap();
+
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+            ["domain = 'memory_owner:telegram:10'"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+            ["domain = 'memory_owner:telegram:100'"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+            [r#"{"domain":"memory_owner:telegram:10","vec":"a"}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+            [r#"{"domain":"memory_owner:telegram:100","vec":"b"}"#],
+        )
+        .unwrap();
+
+        let dry = delete_subject(&conn, "telegram:10", true).unwrap();
+        assert_eq!(
+            dry.counts.vector_dlq, 2,
+            "LD11-01: dry-run xoá telegram:10 chỉ được đếm đúng 2 dòng của telegram:10 (không chạm telegram:100)"
+        );
+
+        let report = delete_subject(&conn, "telegram:10", false).unwrap();
+        assert_eq!(
+            report.counts.vector_dlq, 2,
+            "LD11-01: xoá telegram:10 chỉ được xoá 2 dòng vector_dlq của telegram:10"
+        );
+
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM vector_dlq", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            remaining, 2,
+            "LD11-01: 2 dòng vector_dlq của telegram:100 phải còn nguyên vẹn"
+        );
+    }
+
+    #[test]
+    fn lg07_ld11_02_delete_subject_memory_owner_local_deletes_local_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = DatabasePool::new(&dir.path().join("ld11_02.db")).unwrap();
+        let crypto = crate::EncryptionEngine::new("ld11-02-local-delete-test-key-32");
+        let conn = pool.writer.get().unwrap();
+
+        let fact = Fact {
+            key: "lg07_local_fact".to_string(),
+            value: "Ha Noi".to_string(),
+            createdAt: "2026-12-20".to_string(),
+            updatedAt: "2026-12-20".to_string(),
+            ttlDays: None,
+            source: "user_explicit".to_string(),
+            category: Some("profile".to_string()),
+            importance: 0.8,
+            confidenceScore: 1.0,
+            sourceTurnId: None,
+            memory_strength: 1.0,
+            last_accessed_at: 0,
+            access_count: 0,
+        };
+        crate::db::set_fact(&conn, &crypto, &fact).unwrap();
+        conn.execute(
+            "INSERT INTO agent_checkpoints(thread_id, state_json) VALUES ('local-session-ld11', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO turn_layer_nodes(turnId, temporal_anchor, userMsg, aiReply, createdAt)
+             VALUES ('turn-ld11', 1, 'hi', 'hello', '2026-12-20')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events (eventId, timestamp, domain, category, consolidation_status)
+             VALUES ('ev-legacy-ld11', 1, 'memory_owner:legacy_unowned', 'conversation:c1', 'consolidated')",
+            [],
+        )
+        .unwrap();
+
+        let report = delete_subject(&conn, "memory_owner:local", false).unwrap();
+        assert_eq!(
+            report.counts.facts, 1,
+            "LD11-02: delete_subject('memory_owner:local') phải xoá facts cục bộ như 'local'"
+        );
+        assert_eq!(
+            report.counts.checkpoints, 1,
+            "LD11-02: delete_subject('memory_owner:local') phải xoá agent_checkpoints cục bộ"
+        );
+        assert_eq!(
+            report.counts.turns, 1,
+            "LD11-02: delete_subject('memory_owner:local') phải xoá turn_layer_nodes cục bộ"
+        );
+        assert_eq!(
+            report.counts.events, 1,
+            "LD11-02: delete_subject('memory_owner:local') phải dọn cả memory_owner:legacy_unowned"
+        );
+    }
+}

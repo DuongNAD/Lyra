@@ -713,4 +713,38 @@ mod tests {
         let e = send("123", "   ").await.unwrap_err();
         assert!(e.contains("rỗng"), "{e}");
     }
+
+    #[test]
+    fn lg07_ld11_05_la_tab_messenger_rejects_spoofed_domains_and_non_http_schemes() {
+        for spoof in [
+            "https://evil.example/?next=messenger.com",
+            "https://messenger.com.evil.example/t/123",
+            "https://notmessenger.com/t/123",
+            "https://evil.example/facebook.com/messages/t/1",
+            "https://www.facebook.com/messages_evil",
+            "https://messenger.com@evil.example/t/123",
+            "javascript:alert('messenger.com')",
+            "file:///messenger.com/t/123",
+            "not-a-url-messenger.com",
+        ] {
+            assert!(
+                !la_tab_messenger(spoof),
+                "LD11-05: la_tab_messenger KHÔNG được khớp URL giả mạo {spoof:?}"
+            );
+        }
+
+        for valid in [
+            "https://www.messenger.com/t/123",
+            "https://messenger.com/t/123",
+            "https://m.messenger.com/t/123",
+            "https://www.facebook.com/messages/t/123",
+            "https://www.facebook.com/messages",
+            "http://www.messenger.com/t/123",
+        ] {
+            assert!(
+                la_tab_messenger(valid),
+                "la_tab_messenger phải nhận URL Messenger hợp lệ {valid:?}"
+            );
+        }
+    }
 }
