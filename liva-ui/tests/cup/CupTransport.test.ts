@@ -13,6 +13,7 @@ import {
   MockCupTransport,
   readCupSessionToken,
   validateLoopbackWsUrl,
+  WEB_TO_LIVA_ALLOWED_FRAME_TYPES,
   WebSocketCupTransport,
   type CupControlInbound,
   type CupControlOutbound,
@@ -66,10 +67,11 @@ const ALLOWED_OUTBOUND_FRAMES: BodyLinkMessage[] = [
     type: 'presence',
     data: { state: 'present', source: 'mmwave', confidence: 0.9, timestamp_ms: 1001 },
   },
-  { type: 'mcp_message', data: { payload: { jsonrpc: '2.0', method: 'ping' } } },
 ];
 
 const DISALLOWED_OUTBOUND_FRAMES: BodyLinkMessage[] = [
+  // LA08: bridge Rust cấm trang web tự phát MCP_MESSAGE (kênh này do bridge chủ quản).
+  { type: 'mcp_message', data: { payload: { jsonrpc: '2.0', method: 'ping' } } },
   {
     type: 'hello',
     data: {
@@ -381,5 +383,41 @@ describe('CupTransport.ts', () => {
 
     mock.disconnect();
     expect(mock.state).toBe('disconnected');
+  });
+
+  it('(LA08a) bảng cho phép web → LIVA ở TS khớp is_allowed_web_to_liva trong protocol.rs của liva-cup-bridge', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const rust = readFileSync(
+      resolve(here, '../../../crates/liva-cup-bridge/src/protocol.rs'),
+      'utf8'
+    );
+    const fn = rust.match(/pub const fn is_allowed_web_to_liva[\s\S]*?matches!\(([\s\S]*?)\)\s*\}/);
+    expect(fn).not.toBeNull();
+    const rustTypes = [...fn![1].matchAll(/FrameType::(\w+)/g)].map((m) =>
+      m[1].replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+    );
+    expect(rustTypes.length).toBeGreaterThan(0);
+    expect([...WEB_TO_LIVA_ALLOWED_FRAME_TYPES].sort()).toEqual([...rustTypes].sort());
+  });
+
+  it('(LA08b) disconnect() giữa lúc connect() đang chờ làm lời hứa connect() reject, không treo mãi', async () => {
+    FakeWebSocket.instances = [];
+    const transport = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: (url, protocols) => new FakeWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    const connectPromise = transport.connect();
+    const outcome = connectPromise.then(
+      () => 'resolved',
+      (err: Error) => `rejected:${err.message}`
+    );
+    transport.disconnect();
+    const result = await Promise.race([
+      outcome,
+      new Promise<string>((r) => setTimeout(() => r('hung'), 200)),
+    ]);
+    expect(result).toMatch(/^rejected:.*disconnect/);
+    expect(transport.state).toBe('disconnected');
   });
 });
