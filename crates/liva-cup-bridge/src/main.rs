@@ -181,6 +181,7 @@ async fn main() {
             std::process::exit(2);
         };
         let cfg = session_audio::HelperConfig::new(cli.session_audio_socket, uid);
+        #[cfg(unix)]
         let stop = async {
             let mut term =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
@@ -188,6 +189,10 @@ async fn main() {
                 _ = tokio::signal::ctrl_c() => {}
                 () = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}
             }
+        };
+        #[cfg(not(unix))]
+        let stop = async {
+            let _ = tokio::signal::ctrl_c().await;
         };
         if let Err(err) = session_audio::run_helper(cfg, stop).await {
             error!(error = %err, "helper âm thanh phiên người dùng dừng vì lỗi");

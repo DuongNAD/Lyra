@@ -17,9 +17,16 @@
 //! | `volume` | `cmd`: `{"kind":"set_percent","value":0..=100}` / `{"kind":"delta","value":-100..=100}` / `{"kind":"set_output_mute","muted":bool}` | chỉnh âm lượng sink mặc định, sau cổng chặn XVF3800 (KA87) |
 //!
 //! Helper chỉ nhận kết nối từ đúng uid của user bridge (`SO_PEERCRED` qua `peer_cred`).
+//!
+//! Chỉ chạy trên Unix (socket Unix + `SO_PEERCRED`). Trên nền khác module vẫn biên dịch để crate
+//! build được (CI Windows): client trả [`SessionAudioError::HelperAbsent`], `run_helper` trả
+//! `ErrorKind::Unsupported`, nên phần mã chỉ Unix dùng tới nằm im ở đó.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -28,6 +35,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 
@@ -201,6 +209,16 @@ fn classify_io(err: &std::io::Error, path: &Path) -> SessionAudioError {
     }
 }
 
+#[cfg(not(unix))]
+fn request_inner(
+    path: &Path,
+    _op: &Op,
+    _io_timeout: Duration,
+) -> Result<Response, SessionAudioError> {
+    Err(SessionAudioError::HelperAbsent(path.display().to_string()))
+}
+
+#[cfg(unix)]
 fn request_inner(
     path: &Path,
     op: &Op,
@@ -458,6 +476,7 @@ async fn handle_op(cfg: &HelperConfig, op: Op) -> Response {
     }
 }
 
+#[cfg(unix)]
 async fn serve_conn(cfg: Arc<HelperConfig>, mut stream: UnixStream) {
     let resp = match stream.peer_cred() {
         Ok(cred) if cred.uid() == cfg.allowed_uid => {
@@ -489,7 +508,20 @@ async fn serve_conn(cfg: Arc<HelperConfig>, mut stream: UnixStream) {
     let _ = stream.shutdown().await;
 }
 
+/// Nền không phải Unix không có socket Unix + `SO_PEERCRED`: helper không chạy được.
+#[cfg(not(unix))]
+pub async fn run_helper(
+    _cfg: HelperConfig,
+    _shutdown: impl std::future::Future<Output = ()>,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "helper âm thanh phiên người dùng chỉ chạy trên Unix",
+    ))
+}
+
 /// Mở socket (xoá socket cũ còn sót, mode 0660) rồi phục vụ tới khi `shutdown` xong.
+#[cfg(unix)]
 pub async fn run_helper(
     cfg: HelperConfig,
     shutdown: impl std::future::Future<Output = ()>,
