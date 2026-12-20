@@ -943,6 +943,16 @@ struct PairedDevicesState {
 #[cfg(test)]
 type SaveHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Khoá mutex, tự hồi phục khi bị poison.
+///
+/// Các mutex của `ServerShared` (`pairing`, `paired_devices`, `active_session`,
+/// `last_presence`) chỉ được cập nhật bằng gán/`insert`/`take` đơn lẻ, không có bất biến
+/// nhiều bước bị bỏ dở nếu một luồng panic; trả lại dữ liệu hiện có an toàn hơn là
+/// panic dây chuyền làm sập mọi kết nối CUP. Cùng quy ước `into_inner()` với các chỗ khác trong file.
+fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub(crate) struct ServerShared {
     config: CupConfig,
     local_addr: SocketAddr,
@@ -1109,7 +1119,7 @@ impl CupHandle {
     }
 
     pub fn active_session_has_aec(&self) -> Option<bool> {
-        let active = self.shared.active_session.lock().expect("active mutex");
+        let active = lock_unpoisoned(&self.shared.active_session);
         active.as_ref().and_then(|s| s.has_aec)
     }
 
@@ -1149,7 +1159,7 @@ impl CupHandle {
         )?;
         let ttl = self.shared.config.pairing_ttl;
         let code = {
-            let mut pairing = self.shared.pairing.lock().expect("pairing mutex");
+            let mut pairing = lock_unpoisoned(&self.shared.pairing);
             pairing.open(ttl)
         };
         let fp = self.shared.identity.fingerprint();
@@ -1170,7 +1180,7 @@ impl CupHandle {
     /// Đóng ngay cửa sổ ghép đôi đang mở và huỷ lượt ghép SPAKE2 đang diễn ra (nếu có).
     pub fn pair_cancel(&self) -> bool {
         let was_open = {
-            let mut pairing = self.shared.pairing.lock().expect("pairing mutex");
+            let mut pairing = lock_unpoisoned(&self.shared.pairing);
             pairing.close()
         };
         if was_open {
@@ -1181,7 +1191,7 @@ impl CupHandle {
 
     fn unpair_in_memory(&self, target_device_id: Option<&str>) -> (Vec<String>, bool, bool) {
         let (removed_device_ids, needs_save) = {
-            let mut paired = self.shared.paired_devices.lock().expect("paired mutex");
+            let mut paired = lock_unpoisoned(&self.shared.paired_devices);
             let mut removed = Vec::new();
             match target_device_id {
                 Some(id) => {
@@ -1204,7 +1214,7 @@ impl CupHandle {
         self.shared.reconnect_limiter.remove(target_device_id);
 
         let kicked = {
-            let mut active = self.shared.active_session.lock().expect("active mutex");
+            let mut active = lock_unpoisoned(&self.shared.active_session);
             let matches = active.as_ref().is_some_and(|sess| match target_device_id {
                 Some(target) => sess.device_id == target,
                 None => true,
@@ -1379,7 +1389,7 @@ impl CupHandle {
     pub fn request_shutdown(&self) {
         let _ = self.shared.shutdown_tx.send_replace(true);
         let kicked = {
-            let mut active = self.shared.active_session.lock().expect("active mutex");
+            let mut active = lock_unpoisoned(&self.shared.active_session);
             active.take()
         };
         if let Some(sess) = kicked {
@@ -1778,7 +1788,7 @@ fn persist_dirty_paired_devices(shared: &ServerShared) -> Result<(), String> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (snapshot, snap_rev) = {
-        let paired = shared.paired_devices.lock().expect("paired mutex");
+        let paired = lock_unpoisoned(&shared.paired_devices);
         if !paired.dirty {
             return Ok(());
         }
@@ -1787,7 +1797,7 @@ fn persist_dirty_paired_devices(shared: &ServerShared) -> Result<(), String> {
     #[cfg(test)]
     run_save_hook(shared);
     shared.store.save(&shared.identity, &snapshot)?;
-    let mut paired = shared.paired_devices.lock().expect("paired mutex");
+    let mut paired = lock_unpoisoned(&shared.paired_devices);
     if paired.revision == snap_rev {
         paired.dirty = false;
     }
@@ -1810,13 +1820,13 @@ fn commit_pairing_blocking(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     {
-        let pairing = shared.pairing.lock().expect("pairing mutex");
+        let pairing = lock_unpoisoned(&shared.pairing);
         if !pairing.is_in_flight_active(generation) {
             return Err(PairingCommitError::Cancelled);
         }
     }
     let (snapshot, base_rev) = {
-        let paired = shared.paired_devices.lock().expect("paired mutex");
+        let paired = lock_unpoisoned(&shared.paired_devices);
         let mut snap = paired.entries.clone();
         snap.insert(dev_id.clone(), entry.clone());
         (snap, paired.revision)
@@ -1825,7 +1835,7 @@ fn commit_pairing_blocking(
     #[cfg(test)]
     run_save_hook(shared);
     {
-        let pairing = shared.pairing.lock().expect("pairing mutex");
+        let pairing = lock_unpoisoned(&shared.pairing);
         if !pairing.is_in_flight_active(generation) {
             return Err(PairingCommitError::Cancelled);
         }
@@ -1843,8 +1853,8 @@ fn commit_pairing_blocking(
     }
 
     let resolution = {
-        let mut pairing = shared.pairing.lock().expect("pairing mutex");
-        let mut paired = shared.paired_devices.lock().expect("paired mutex");
+        let mut pairing = lock_unpoisoned(&shared.pairing);
+        let mut paired = lock_unpoisoned(&shared.paired_devices);
         if !pairing.complete_in_flight(generation) {
             paired.dirty = true;
             CommitResolution::CancelledRollback(paired.entries.clone(), paired.revision)
@@ -1869,7 +1879,7 @@ fn commit_pairing_blocking(
                 .store
                 .save(&shared.identity, &reconciled)
                 .map_err(PairingCommitError::SaveFailed)?;
-            let mut paired = shared.paired_devices.lock().expect("paired mutex");
+            let mut paired = lock_unpoisoned(&shared.paired_devices);
             if paired.revision == rev {
                 paired.dirty = false;
             }
@@ -1877,7 +1887,7 @@ fn commit_pairing_blocking(
         }
         CommitResolution::CancelledRollback(rollback, rev) => {
             if shared.store.save(&shared.identity, &rollback).is_ok() {
-                let mut paired = shared.paired_devices.lock().expect("paired mutex");
+                let mut paired = lock_unpoisoned(&shared.paired_devices);
                 if paired.revision == rev {
                     paired.dirty = false;
                 }
@@ -2097,7 +2107,7 @@ fn authenticate_hello(
             "device_id trong HELLO không hợp lệ hoặc vượt quá 64 ký tự",
         ));
     }
-    let paired = shared.paired_devices.lock().expect("paired mutex");
+    let paired = lock_unpoisoned(&shared.paired_devices);
     if let Some(entry) = paired.entries.get(&hello.device_id) {
         let token_ok = verify_auth_token(&hello.auth_token, &entry.record.token_sha256);
         let fp_ok = ct_eq_32(&peer.fp_cup, &entry.record.client_cert_sha256);
@@ -2154,7 +2164,7 @@ async fn handle_pairing_connection<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     let claim = {
-        let mut pairing = shared.pairing.lock().expect("pairing mutex");
+        let mut pairing = lock_unpoisoned(&shared.pairing);
         pairing.claim_attempt(Instant::now())
     };
     let ClaimedPairingAttempt {
@@ -2389,7 +2399,7 @@ async fn handle_pairing_connection<S: AsyncRead + AsyncWrite + Unpin>(
 
             // N6: ghép đôi lại cùng device_id phải ngắt phiên đang chạy để thu hồi thông tin xác thực cũ.
             let kicked = {
-                let mut active = shared.active_session.lock().expect("active mutex");
+                let mut active = lock_unpoisoned(&shared.active_session);
                 if active.as_ref().is_some_and(|sess| sess.device_id == dev_id) {
                     active.take()
                 } else {
@@ -2482,10 +2492,10 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
     }
 
     let install = {
-        let mut active = shared.active_session.lock().expect("active mutex");
+        let mut active = lock_unpoisoned(&shared.active_session);
         // Thứ tự khoá active_session -> paired_devices (R1): không đường nào giữ paired_devices khi lấy active_session.
         let still_paired = {
-            let paired = shared.paired_devices.lock().expect("paired mutex");
+            let paired = lock_unpoisoned(&shared.paired_devices);
             paired.entries.get(&peer.device_id).is_some_and(|entry| {
                 ct_eq_32(&peer.fp_cup, &entry.record.client_cert_sha256)
                     && ct_eq_32(&peer.token_sha256, &entry.record.token_sha256)
@@ -2754,7 +2764,7 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
             .await;
             let aec_flag = sess.has_aec();
             log_cup_session_aec(&peer.device_id, session_id, sess.aec_mode());
-            let mut active = shared.active_session.lock().expect("active mutex");
+            let mut active = lock_unpoisoned(&shared.active_session);
             if let Some(curr) = active.as_mut()
                 && curr.session_id == session_id
             {
@@ -2774,7 +2784,7 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
             flush_signal,
             audio_session.as_ref().map(|s| s.coordinator()),
         ));
-        let mut active = shared.active_session.lock().expect("active mutex");
+        let mut active = lock_unpoisoned(&shared.active_session);
         if let Some(curr) = active.as_mut()
             && curr.session_id == session_id
         {
@@ -2913,7 +2923,7 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
                             BodyLinkMessage::Pong(_) => {}
                             BodyLinkMessage::Presence(PresencePayload { state, source, confidence, timestamp_ms }) => {
                                 // QD-BODYLINK Q3: PRESENCE chỉ cập nhật trạng thái; không kích LLM.
-                                *shared.last_presence.lock().expect("presence mutex") = Some(PresenceSnapshot {
+                                *lock_unpoisoned(&shared.last_presence) = Some(PresenceSnapshot {
                                     state,
                                     source,
                                     confidence,
@@ -3117,6 +3127,38 @@ async fn send_error_and_close<W: AsyncWrite + Unpin>(
 mod tests {
     use super::*;
     use liva_body_link::HeartbeatPacket;
+
+    fn poison<T: Send>(m: &Mutex<T>) {
+        std::thread::scope(|scope| {
+            let joined = scope
+                .spawn(|| {
+                    let _g = m.lock().unwrap();
+                    panic!("cố ý làm poison mutex");
+                })
+                .join();
+            assert!(joined.is_err());
+        });
+        assert!(m.is_poisoned());
+    }
+
+    #[test]
+    fn poisoned_cup_mutexes_do_not_panic_the_server_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = test_shared(&dir);
+        poison(&shared.paired_devices);
+        poison(&shared.pairing);
+        poison(&shared.active_session);
+        poison(&shared.last_presence);
+
+        // paired_devices: đường lưu trữ (dirty=false -> trả Ok mà không panic).
+        assert!(persist_dirty_paired_devices(&shared).is_ok());
+        // pairing + paired_devices cùng đường commit.
+        let _ = lock_unpoisoned(&shared.pairing).claim_attempt(Instant::now());
+        // active_session / last_presence.
+        assert!(lock_unpoisoned(&shared.active_session).is_none());
+        *lock_unpoisoned(&shared.last_presence) = None;
+        assert!(lock_unpoisoned(&shared.last_presence).is_none());
+    }
 
     fn test_shared(dir: &tempfile::TempDir) -> Arc<ServerShared> {
         let mut cfg = CupConfig::for_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9443));
