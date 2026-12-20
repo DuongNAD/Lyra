@@ -1453,6 +1453,88 @@ mod tests {
         assert!(!r2.matched, "0.70 <= 0.80 phải matched=false");
     }
 
+    /// LD09-04: `score_clip` (suy luận ONNX đồng bộ) phải chạy trên luồng blocking,
+    /// không phải luồng worker của Tokio đang chạy future của probe.
+    #[tokio::test(flavor = "current_thread")]
+    async fn ld09_04_probe_score_clip_chay_tren_luong_khac_luong_runtime() {
+        let gate = Arc::new(Mutex::new(crate::wake::WakeGate::for_mode_for_test(
+            crate::wake::WakeMode::TrainedModel,
+            0.60,
+        )));
+        let runtime_thread = std::thread::current().id();
+        let scorer_thread = Arc::new(Mutex::new(None));
+        let scorer_thread_cb = Arc::clone(&scorer_thread);
+
+        let resp = VoiceCoordinator::evaluate_wake_probe_with(
+            &gate,
+            |_| {},
+            1,
+            vec![0.01f32; 16_000],
+            move |_g, _a| {
+                *scorer_thread_cb.lock().unwrap() = Some(std::thread::current().id());
+                Some(("wake_fake".to_string(), 0.70))
+            },
+            |_a| async { None },
+        )
+        .await
+        .expect("probe");
+
+        assert!(resp.matched, "0.70 > 0.60 vẫn phải khớp classifier");
+        let scorer_thread = scorer_thread.lock().unwrap().expect("scorer đã chạy");
+        assert_ne!(
+            scorer_thread, runtime_thread,
+            "score_clip không được chạy trên luồng của runtime Tokio"
+        );
+    }
+
+    /// LD09-04: trong lúc scorer chậm đang chạy, timer trên runtime MỘT luồng vẫn
+    /// phải chạy được. Mã cũ chặn luồng duy nhất nên cờ không bao giờ được bật.
+    #[tokio::test(flavor = "current_thread")]
+    async fn ld09_04_probe_scorer_cham_khong_chan_timer_cua_runtime() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let gate = Arc::new(Mutex::new(crate::wake::WakeGate::for_mode_for_test(
+            crate::wake::WakeMode::TrainedModel,
+            0.60,
+        )));
+        let timer_fired = Arc::new(AtomicBool::new(false));
+        let timer_fired_task = Arc::clone(&timer_fired);
+        let timer_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            timer_fired_task.store(true, Ordering::SeqCst);
+        });
+        let timer_fired_scorer = Arc::clone(&timer_fired);
+        let saw_timer = Arc::new(AtomicBool::new(false));
+        let saw_timer_cb = Arc::clone(&saw_timer);
+
+        VoiceCoordinator::evaluate_wake_probe_with(
+            &gate,
+            |_| {},
+            1,
+            vec![0.01f32; 16_000],
+            move |_g, _a| {
+                // Giả lập suy luận chậm: đợi tối đa 2 s cho timer của runtime nhả cờ.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !timer_fired_scorer.load(Ordering::SeqCst)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                saw_timer_cb.store(timer_fired_scorer.load(Ordering::SeqCst), Ordering::SeqCst);
+                Some(("wake_fake".to_string(), 0.70))
+            },
+            |_a| async { None },
+        )
+        .await
+        .expect("probe");
+        timer_task.await.expect("timer task");
+
+        assert!(
+            saw_timer.load(Ordering::SeqCst),
+            "timer của runtime một luồng phải chạy được trong lúc scorer đang chạy"
+        );
+    }
+
     #[test]
     fn k177_turn_arbitration_payload_includes_cutoff_threshold() {
         let payload = build_turn_arbitration_payload(
