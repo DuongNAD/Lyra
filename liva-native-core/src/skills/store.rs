@@ -328,36 +328,61 @@ impl<'a> SkillStore<'a> {
         }
         let conn = self.db.readers.get().map_err(|e| e.to_string())?;
 
-        // Một placeholder cho mỗi id. Không nội suy chuỗi vào SQL — `skill_id` đến
-        // từ payload lệnh trên WS 8002 (không xác thực), nên nó là dữ liệu người
-        // ngoài kiểm soát.
-        let cho = vec!["?"; skill_ids.len()].join(",");
-        let sql = format!(
-            "SELECT skill_id, kind, evidence_status,
-                    COUNT(DISTINCT merge_key)
-                      + SUM(CASE WHEN merge_key IS NULL THEN 1 ELSE 0 END) AS n
-             FROM skill_signals
-             WHERE skill_id IN ({cho})
-             GROUP BY skill_id, kind, evidence_status
-             ORDER BY skill_id, kind, evidence_status"
-        );
-        let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let hang = st
-            .query_map(rusqlite::params_from_iter(skill_ids.iter()), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
+        // Chia lô <= 400 skill_id (2 * 400 = 800 bind params < 999 giới hạn SQLite cũ),
+        // đồng thời loại trùng skill_id để không đếm lặp giữa các lô.
+        // Với mỗi (skill_id, kind, merge_key) khác NULL, chỉ tính bản ghi mới nhất (MAX(signal_id))
+        // để tín hiệu bị `refuted` về sau thực sự hồi hình phạt về 0.
+        const MAX_SKILL_ID_CHUNK: usize = 400;
+        let mut unique_ids: Vec<&str> = Vec::with_capacity(skill_ids.len());
+        let mut seen = std::collections::HashSet::with_capacity(skill_ids.len());
+        for id in skill_ids {
+            if seen.insert(id.as_str()) {
+                unique_ids.push(id.as_str());
+            }
+        }
 
-        for (skill_id, kind, ev, n) in hang {
-            if let Some(t) = ra.get_mut(&skill_id) {
-                t.theo_loai.push((kind, ev, n));
+        for chunk in unique_ids.chunks(MAX_SKILL_ID_CHUNK) {
+            let cho = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT skill_id, kind, evidence_status, COUNT(*) AS n
+                 FROM (
+                     SELECT skill_id, kind, evidence_status
+                     FROM skill_signals
+                     WHERE skill_id IN ({cho}) AND merge_key IS NULL
+                     UNION ALL
+                     SELECT s.skill_id, s.kind, s.evidence_status
+                     FROM skill_signals s
+                     INNER JOIN (
+                         SELECT skill_id, kind, merge_key, MAX(signal_id) AS max_id
+                         FROM skill_signals
+                         WHERE skill_id IN ({cho}) AND merge_key IS NOT NULL
+                         GROUP BY skill_id, kind, merge_key
+                     ) latest ON s.signal_id = latest.max_id
+                 )
+                 GROUP BY skill_id, kind, evidence_status
+                 ORDER BY skill_id, kind, evidence_status"
+            );
+            let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let hang = st
+                .query_map(
+                    rusqlite::params_from_iter(chunk.iter().chain(chunk.iter())),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+
+            for (skill_id, kind, ev, n) in hang {
+                if let Some(t) = ra.get_mut(&skill_id) {
+                    t.theo_loai.push((kind, ev, n));
+                }
             }
         }
         Ok(ra)

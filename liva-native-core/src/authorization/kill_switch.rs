@@ -35,9 +35,10 @@ impl EmergencyKillSwitch {
         self.is_active.load(Ordering::SeqCst)
     }
 
-    /// Registers a SessionActor turn cancellation token.
+    /// Registers a SessionActor turn cancellation token, pruning already-dropped caller tokens.
     pub fn register_cancel_token(&self, token: Arc<AtomicBool>) {
         if let Ok(mut tokens) = self.registered_cancel_tokens.write() {
+            tokens.retain(|t| Arc::strong_count(t) > 1);
             tokens.push(token);
         }
     }
@@ -50,7 +51,7 @@ impl EmergencyKillSwitch {
             ));
         }
         let cur = self.epoch.load(Ordering::SeqCst);
-        if token_epoch < cur {
+        if token_epoch != cur {
             return Err(SecurityError::TokenEpochRevoked(token_epoch, cur));
         }
         Ok(())

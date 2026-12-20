@@ -231,12 +231,16 @@ fn cham_diem_cosine(
     e: &dyn ToolEmbedder,
 ) -> Result<(), String> {
     let q = e.embed_query_vec(query)?;
-    for r in ung_vien.iter_mut() {
+    let mut cosines = Vec::with_capacity(ung_vien.len());
+    for r in ung_vien.iter() {
         let v = e.embed_passage_vec(&skills[r.index].search_text())?;
         if v.len() != q.len() {
             return Err(format!("số chiều lệch: {} vs {}", q.len(), v.len()));
         }
         let cos: f32 = q.iter().zip(&v).map(|(a, b)| a * b).sum();
+        cosines.push(cos);
+    }
+    for (r, cos) in ung_vien.iter_mut().zip(cosines) {
         r.cosine = Some(cos);
         r.score = cos;
     }

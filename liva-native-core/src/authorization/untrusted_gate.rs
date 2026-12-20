@@ -93,12 +93,12 @@ const UNTRUSTED_TEXT_MARKERS: &[&str] = &[
 /// (bao gồm toàn bộ tool ghi, điều khiển thiết bị/OS, `get_weather`, `cup_set_*`, `cup_take_photo`,
 /// và toàn bộ tool trên MCP server ngoài) đều mặc định là [`ToolSideEffectClass::SideEffectOrEgress`].
 pub fn classify_tool_side_effect(server: &str, name: &str) -> ToolSideEffectClass {
-    let s = server.trim();
-    let n = name.trim();
-    if SAFETY_BRAKE_TOOLS.contains(&(s, n)) {
+    let s = server.trim().to_ascii_lowercase();
+    let n = name.trim().to_ascii_lowercase();
+    if SAFETY_BRAKE_TOOLS.contains(&(s.as_str(), n.as_str())) {
         return ToolSideEffectClass::SafetyBrake;
     }
-    if LOCAL_READ_ONLY_TOOLS.contains(&(s, n)) {
+    if LOCAL_READ_ONLY_TOOLS.contains(&(s.as_str(), n.as_str())) {
         return ToolSideEffectClass::LocalReadOnly;
     }
     ToolSideEffectClass::SideEffectOrEgress
@@ -106,10 +106,10 @@ pub fn classify_tool_side_effect(server: &str, name: &str) -> ToolSideEffectClas
 
 /// Xác định xem đầu ra của công cụ `(server, name)` có được tính là dữ liệu không tin cậy hay không.
 pub fn untrusted_source_for_tool(server: &str, name: &str) -> Option<UntrustedSource> {
-    let s = server.trim();
-    let n = name.trim();
+    let s = server.trim().to_ascii_lowercase();
+    let n = name.trim().to_ascii_lowercase();
     if s == "native" {
-        return match n {
+        return match n.as_str() {
             "cua_inspect_ui" | "cua_read_window_text" | "vision_capture" | "vision_ask" => {
                 Some(UntrustedSource::ScreenOrUiText)
             }
@@ -118,7 +118,7 @@ pub fn untrusted_source_for_tool(server: &str, name: &str) -> Option<UntrustedSo
         };
     }
     if s == "cup" {
-        return match n {
+        return match n.as_str() {
             "cup_take_photo" => Some(UntrustedSource::ScreenOrUiText),
             _ => None,
         };

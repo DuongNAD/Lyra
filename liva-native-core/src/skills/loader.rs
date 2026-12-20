@@ -65,33 +65,66 @@ pub fn load_skill_tree(root: &Path) -> Result<Vec<LoadedSkill>, String> {
 /// vòng hoặc thư mục lạ không làm treo lượt quét.
 const MAX_DEPTH: usize = 6;
 
+/// Trần dung lượng tối đa của một tệp `SKILL.md` (256 KiB) để tránh đọc tệp khổng lồ vào RAM.
+const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
+
 fn quet(dir: &Path, ra: &mut Vec<LoadedSkill>, depth: usize) {
     if depth > MAX_DEPTH {
         tracing::warn!("bỏ qua {} — vượt độ sâu {MAX_DEPTH}", dir.display());
         return;
     }
-    if dir.join(super::SKILL_FILE).is_file() {
-        match load_skill_dir(dir) {
-            Ok(s) => ra.push(s),
-            Err(e) => tracing::warn!("bỏ qua skill ở {}: {e}", dir.display()),
+    let tep_skill = dir.join(super::SKILL_FILE);
+    if let Ok(meta) = std::fs::symlink_metadata(&tep_skill) {
+        if meta.file_type().is_symlink() {
+            tracing::warn!(
+                "bỏ qua symlink {} (không theo liên kết ngoài cây skill)",
+                tep_skill.display()
+            );
+            return;
         }
-        return; // không đi sâu vào trong một skill
+        if meta.is_file() {
+            match load_skill_dir(dir) {
+                Ok(s) => ra.push(s),
+                Err(e) => tracing::warn!("bỏ qua skill ở {}: {e}", dir.display()),
+            }
+            return; // không đi sâu vào trong một skill
+        }
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         tracing::warn!("không đọc được thư mục {}", dir.display());
         return;
     };
     for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            quet(&p, ra, depth + 1);
+        let Ok(ft) = e.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
         }
+        let p = e.path();
+        quet(&p, ra, depth + 1);
     }
 }
 
 /// Đọc một thư mục skill.
 pub fn load_skill_dir(dir: &Path) -> Result<LoadedSkill, String> {
     let tep = dir.join(super::SKILL_FILE);
+    let meta = std::fs::symlink_metadata(&tep)
+        .map_err(|e| format!("đọc metadata {}: {e}", tep.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("từ chối symlink {}", tep.display()));
+    }
+    if !meta.is_file() {
+        return Err(format!("không phải tệp thường: {}", tep.display()));
+    }
+    if meta.len() > MAX_SKILL_FILE_BYTES {
+        return Err(format!(
+            "{} vượt giới hạn kích thước {} byte (nhận {} byte)",
+            tep.display(),
+            MAX_SKILL_FILE_BYTES,
+            meta.len()
+        ));
+    }
     let raw = std::fs::read_to_string(&tep).map_err(|e| format!("đọc {}: {e}", tep.display()))?;
     // Notepad/PowerShell hay để lại BOM; nó làm `---` ở dòng đầu không khớp.
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
@@ -233,8 +266,8 @@ fn tach_front_matter(raw: &str) -> Option<(String, String)> {
 fn doc_khoa(fm: &str, khoa: &str) -> Option<String> {
     let tien_to = format!("{khoa}:");
     let mut it = fm.lines();
-    let dong = it.by_ref().find(|l| l.trim_start().starts_with(&tien_to))?;
-    let mut gt = dong.trim_start()[tien_to.len()..].trim().to_string();
+    let dong = it.by_ref().find(|l| l.starts_with(&tien_to))?;
+    let mut gt = dong[tien_to.len()..].trim().to_string();
 
     // Dòng tiếp nối: thụt lề và KHÔNG phải một khoá mới.
     for l in it {
@@ -265,6 +298,9 @@ fn bo_ngoac_kep(s: &str) -> String {
             } else {
                 ra.push(c);
             }
+        }
+        if escaped {
+            ra.push('\\');
         }
         return ra;
     }
