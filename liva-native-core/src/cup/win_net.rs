@@ -900,6 +900,7 @@ pub fn disable_cup_lan_firewall(port: u16) -> Result<(), PlatformError> {
 
 /// Cấp bộ đệm `Vec<u64>` có căn lề >= 8 byte và sức chứa tối thiểu `byte_len` byte
 /// cho `GetAdaptersAddresses` (`IP_ADAPTER_ADDRESSES_LH` đòi căn lề 8 byte trên x64, LD14-04).
+#[cfg(any(windows, test))]
 pub(crate) fn allocate_aligned_adapter_buffer(byte_len: usize) -> Vec<u64> {
     let words = byte_len.div_ceil(std::mem::size_of::<u64>()).max(1);
     vec![0u64; words]
