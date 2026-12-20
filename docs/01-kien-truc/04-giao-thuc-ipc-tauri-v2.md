@@ -1,8 +1,7 @@
 ---
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-15
-commit: 816d3c12
-stale-ok: 43b527fa
+commit: 04dbdf1e
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -78,7 +77,7 @@ Gọi có luồng. Phía UI có hai nơi làm việc này: chat gõ chữ của 
 2. UI gọi `invoke('native_ipc_call_stream', { command, payload, reqId })` — Tauri v2 đổi tham số Rust `req_id` thành `reqId` phía JS.
 3. Rust mở `mpsc::channel::<String>(100)` và một task chuyển tiếp: mỗi chuỗi nhận được được phân tích thành JSON rồi `emit` lên **chính cửa sổ gọi** dưới tên `ipc-stream:<req_id>`; chuỗi không phải JSON bị bỏ và ghi log; `emit` lỗi (cửa sổ đã đóng) thì dừng vòng chuyển tiếp (`liva-desktop/src-tauri/src/lib.rs#native_ipc_call_stream`).
 4. Đầu kia của kênh là tham số `tx` của `handle_command_as`; với `chat:completion`, mỗi mảnh có dạng `{ id, status: "ok", data: { token, textChunk, done, isThought } }`. Mảnh cuối có `done: true` và chữ rỗng, và chỉ được gửi khi lượt thành công; lượt lỗi không có mảnh `done` (`liva-native-core/src/lib.rs#handle_chat_completion_scoped`).
-5. Kết quả cuối vẫn trả về qua giá trị của `invoke`: với `chat:completion` là `{ text, done, usage }`, trong đó `text` chỉ gồm phần chữ hiện cho người dùng, không gồm mảnh `isThought`; lỗi thì `invoke` bị từ chối bằng chuỗi lỗi. Task chuyển tiếp ở bước 3 chạy riêng, nên mảnh cuối có thể tới cửa sổ sau khi `invoke` đã trả về. Widget vì vậy lấy giá trị trả về làm câu trả lời cuối và bỏ mảnh tới muộn. Cả hai nơi gọi tự huỷ nghe sau 300 000 ms nếu lượt không kết thúc.
+5. Kết quả cuối vẫn trả về qua giá trị của `invoke`: với `chat:completion` là `{ text, done, usage }`, trong đó `text` chỉ gồm phần chữ hiện cho người dùng, không gồm mảnh `isThought`; lỗi thì `invoke` bị từ chối bằng chuỗi lỗi. Task chuyển tiếp ở bước 3 chạy riêng, nên mảnh cuối có thể tới cửa sổ sau khi `invoke` đã trả về. Widget vì vậy lấy giá trị trả về làm câu trả lời cuối và bỏ mảnh tới muộn. Cả hai nơi gọi tự huỷ nghe sau 300 000 ms nếu lượt không kết thúc; nhánh dashboard còn huỷ nghe 2 000 ms sau khi `invoke` trả về mà chưa thấy mảnh `done` (`liva-ui/src/composables/useGateway.ts#handleTauriStream`).
 
 Payload thật của `chat:completion` là danh sách tin nhắn kiểu OpenAI:
 
