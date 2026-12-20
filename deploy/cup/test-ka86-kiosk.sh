@@ -155,4 +155,27 @@ LIVA_CUP_URL="http://127.0.0.1:9444/cup.html?profile=pi" \
 grep -q "LIVA_CUP_WARN_INTERVAL_SECS" "$STDERR_CA6" || fail "Ca 6: phải ghi cảnh báo LIVA_CUP_WARN_INTERVAL_SECS trên stderr"
 echo "[PASS] Ca 6 (LC11): LIVA_CUP_WARN_INTERVAL_SECS=xyz ghi cảnh báo, fallback 30s và mở Chromium"
 
-echo "[OK] Toàn bộ test KA86/LC11 kiosk (6/6) đều PASS."
+# Ca 7 (LG04-510-1): LIVA_CUP_REMOTE_DEBUG_PORT có số 0 đứng đầu (09, 09222, 02000, 0177777)
+# hoặc ngoài 1024..65535 phải bị từ chối với exit 2, không vượt cổng vì lỗi bát phân của Bash.
+for bad_port in "09" "09222" "02000" "0177777" "1023" "65536" "99999999999999999999"; do
+  OUT_CA7="$TMPDIR_KA86/ca7_${bad_port}.stdout"
+  ERR_CA7="$TMPDIR_KA86/ca7_${bad_port}.stderr"
+  rc7=0
+  LIVA_CUP_REMOTE_DEBUG_PORT="$bad_port" bash "$TARGET" --dry-run > "$OUT_CA7" 2> "$ERR_CA7" || rc7=$?
+  [[ "$rc7" -eq 2 ]] || fail "Ca 7 (REMOTE_DEBUG_PORT='${bad_port}'): phải thoát mã 2 (nhận exit ${rc7}; stdout=$(cat "$OUT_CA7"); stderr=$(cat "$ERR_CA7"))"
+  if grep -q -- "--remote-debugging-port" "$OUT_CA7"; then
+    fail "Ca 7 (REMOTE_DEBUG_PORT='${bad_port}'): không được mở Chromium với cổng không hợp lệ!"
+  fi
+done
+for good_port in "1024" "9222" "65535"; do
+  OUT_CA7_OK="$TMPDIR_KA86/ca7_ok_${good_port}.stdout"
+  ERR_CA7_OK="$TMPDIR_KA86/ca7_ok_${good_port}.stderr"
+  rc7_ok=0
+  LIVA_CUP_REMOTE_DEBUG_PORT="$good_port" bash "$TARGET" --dry-run > "$OUT_CA7_OK" 2> "$ERR_CA7_OK" || rc7_ok=$?
+  [[ "$rc7_ok" -eq 0 ]] || fail "Ca 7 (REMOTE_DEBUG_PORT='${good_port}'): cổng hợp lệ phải thoát 0 (nhận exit ${rc7_ok}; stderr=$(cat "$ERR_CA7_OK"))"
+  grep -q -- "--remote-debugging-address=127.0.0.1" "$OUT_CA7_OK" || fail "Ca 7 (REMOTE_DEBUG_PORT='${good_port}'): thiếu --remote-debugging-address=127.0.0.1"
+  grep -q -- "--remote-debugging-port=${good_port}" "$OUT_CA7_OK" || fail "Ca 7 (REMOTE_DEBUG_PORT='${good_port}'): thiếu --remote-debugging-port=${good_port}"
+done
+echo "[PASS] Ca 7 (LG04-510-1): LIVA_CUP_REMOTE_DEBUG_PORT chặn số 0 đứng đầu/bát phân và ngoài 1024..65535 (exit 2), nhận 1024/9222/65535"
+
+echo "[OK] Toàn bộ test KA86/LC11/LG06 kiosk (7/7) đều PASS."

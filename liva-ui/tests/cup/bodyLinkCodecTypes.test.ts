@@ -200,6 +200,43 @@ describe('bodyLinkCodec.ts — kiểm kiểu trường JSON như serde bên Rust
     ).not.toThrow();
   });
 
+  it('PAIR_RESULT accepted=false vẫn phải từ chối device_id / device_token khác rỗng không hợp lệ (LG04-507-1)', () => {
+    const base = {
+      accepted: false,
+      pinned_cert_sha256: HEX64,
+      server_confirm: HEX64,
+    };
+
+    // Giá trị rỗng hoặc hợp lệ vẫn qua cả decode lẫn encode
+    for (const okCase of [
+      { ...base, device_id: '', device_token: '' },
+      { ...base, device_id: 'cup-1', device_token: '' },
+    ]) {
+      expect(() => decodeEnvelope(jsonFrame(FrameType.PAIR_RESULT, okCase))).not.toThrow();
+      expect(() => encodeEnvelope(1, { type: 'pair_result', data: okCase })).not.toThrow();
+    }
+
+    // device_id khác rỗng chứa ký tự điều khiển / quá 64 byte / toàn khoảng trắng bị từ chối cả decode lẫn encode
+    for (const badId of ['evil\u0000\ninject', 'cup\nid', 'cup\x7fid', 'c'.repeat(65), '   ']) {
+      expect(() =>
+        decodeEnvelope(jsonFrame(FrameType.PAIR_RESULT, { ...base, device_id: badId, device_token: '' }))
+      ).toThrow(BodyLinkCodecError);
+      expect(() =>
+        encodeEnvelope(1, { type: 'pair_result', data: { ...base, device_id: badId, device_token: '' } })
+      ).toThrow(BodyLinkCodecError);
+    }
+
+    // device_token khác rỗng không phải 64 ký tự hex (kể cả chứa NUL/newline) bị từ chối cả decode lẫn encode
+    for (const badTok of ['bad\u0000tok', 'not-64-hex', 'aa\nbb']) {
+      expect(() =>
+        decodeEnvelope(jsonFrame(FrameType.PAIR_RESULT, { ...base, device_id: '', device_token: badTok }))
+      ).toThrow(BodyLinkCodecError);
+      expect(() =>
+        encodeEnvelope(1, { type: 'pair_result', data: { ...base, device_id: '', device_token: badTok } })
+      ).toThrow(BodyLinkCodecError);
+    }
+  });
+
   it('MIC_STATUS.seq và toBigUint64 từ chối số vượt miền an toàn / tràn u64 (1e30, 2**64, 2**53) (LC08)', () => {
     for (const badSeq of [1e30, 2 ** 64, Number.MAX_SAFE_INTEGER + 1]) {
       expect(() =>
