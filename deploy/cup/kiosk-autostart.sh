@@ -25,6 +25,17 @@ done
 BRIDGE_URL="${LIVA_CUP_URL:-http://127.0.0.1:9444/cup.html?profile=pi}"
 DISPLAY_OUTPUT="${LIVA_CUP_DISPLAY_OUTPUT:-HDMI-A-1}"
 WAIT_SECS="${LIVA_CUP_WAIT_SECS:-30}"
+if [[ ! "$WAIT_SECS" =~ ^[0-9]+$ ]]; then
+  echo "[warn] LIVA_CUP_WAIT_SECS không hợp lệ ('$WAIT_SECS'); dùng mặc định 30s" >&2
+  WAIT_SECS=30
+else
+  WAIT_SECS="${WAIT_SECS#"${WAIT_SECS%%[!0]*}"}"
+  WAIT_SECS="${WAIT_SECS:-0}"
+  if (( ${#WAIT_SECS} > 9 )); then
+    echo "[warn] LIVA_CUP_WAIT_SECS quá lớn ('$WAIT_SECS'); dùng mặc định 30s" >&2
+    WAIT_SECS=30
+  fi
+fi
 # Cổng gỡ lỗi DevTools từ xa (M47): MẶC ĐỊNH TẮT (rỗng). Chỉ mở trên 127.0.0.1 khi
 # đặt tường minh LIVA_CUP_REMOTE_DEBUG_PORT=9222 để nối đường hầm SSH từ Windows.
 REMOTE_DEBUG_PORT="${LIVA_CUP_REMOTE_DEBUG_PORT:-}"
@@ -66,6 +77,17 @@ wait_for_bridge() {
   local start_ts now_ts elapsed last_warn_ts=0 warned_past_threshold=0
   local retry_sleep=1
   local warn_interval="${LIVA_CUP_WARN_INTERVAL_SECS:-30}"
+  if [[ ! "$warn_interval" =~ ^[0-9]+$ ]]; then
+    echo "[warn] LIVA_CUP_WARN_INTERVAL_SECS không hợp lệ ('$warn_interval'); dùng mặc định 30s" >&2
+    warn_interval=30
+  else
+    warn_interval="${warn_interval#"${warn_interval%%[!0]*}"}"
+    warn_interval="${warn_interval:-0}"
+    if (( ${#warn_interval} > 9 || warn_interval < 1 )); then
+      echo "[warn] LIVA_CUP_WARN_INTERVAL_SECS không hợp lệ ('${LIVA_CUP_WARN_INTERVAL_SECS:-}'); dùng mặc định 30s" >&2
+      warn_interval=30
+    fi
+  fi
   start_ts="$(date +%s)"
 
   while true; do
