@@ -44,7 +44,7 @@ Chế độ "ghost" của widget không dùng hook chuột hệ thống: một l
 | `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Không | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác |
 | `open_dashboard` | widget, setup | Không | Hiện hoặc tạo lại cửa sổ `dashboard` |
 | `open_setup` | dashboard | Không | Mở cửa sổ `setup` |
-| `vault_secret_present`, `store_vault_secret`, `delete_vault_secret` | dashboard | Không | Đọc/ghi/xoá bí mật trong kho Stronghold (kiểm `window.label() == "dashboard"` cả phía Rust) |
+| `vault_secret_present`, `store_vault_secret`, `delete_vault_secret` | dashboard | Có, qua `liva-desktop/src-tauri/src/lib.rs#authorize_vault_window` | Đọc/ghi/xoá bí mật trong kho Stronghold (cả ba lệnh gọi `authorize_vault_window(window.label())` và từ chối nhãn khác `dashboard`) |
 | `get_global_shortcut_status` | dashboard | Có, qua `authorize_dashboard_only_command` | Trả trạng thái đăng ký phím tắt toàn cục `Ctrl+Shift+S` |
 | `get_timer_notification_enabled`, `set_timer_notification_enabled` | dashboard | Có, qua `authorize_dashboard_only_command` | Đọc và bật/tắt (lưu bền trong `timer_notification.json`, mặc định bật) thông báo hệ thống khi hẹn giờ/báo thức đổ chuông lúc cửa sổ Lyra không ở trước mặt (`liva-desktop/src-tauri/src/lib.rs#spawn_timer_notification_forwarder_with`) |
 
@@ -121,7 +121,7 @@ Từ N23b (`4b3a10ed`) lõi có điểm vào cho xác nhận đã phát từ cli
 {"id":"1","command":"ping","payload":{}}
 ```
 
-**API HTTP tương thích OpenAI** **[MỘT PHẦN]**. Chỉ mở khi đặt `LIVA_OPENAI_PORT`; bind `LIVA_SERVER_HOST`, mặc định `127.0.0.1` (`liva-native-core/src/openai_api.rs#configured_addr`). Không có xác thực. Chi tiết ở [tổng quan](./01-tong-quan-va-tam-nhin.md).
+**API HTTP tương thích OpenAI** **[MỘT PHẦN]**. Chỉ mở khi đặt `LIVA_OPENAI_PORT`; bind `LIVA_SERVER_HOST`, mặc định `127.0.0.1` (`liva-native-core/src/openai_api.rs#configured_addr`). Bắt buộc `LIVA_OPENAI_TOKEN` (tối thiểu 32 ký tự; thiếu thì không mở cổng) và kiểm `Authorization: Bearer` (`401` nếu thiếu/sai), kèm kiểm `Origin`/`Host` (`liva-native-core/src/openai_api.rs`). Chi tiết ở [tổng quan](./01-tong-quan-va-tam-nhin.md).
 
 ## 7. An toàn kiểu dữ liệu giữa Rust và TypeScript
 
@@ -133,8 +133,7 @@ Từ N23b (`4b3a10ed`) lõi có điểm vào cho xác nhận đã phát từ cli
 - **Nhánh luồng của `useGateway` không có lời gọi.** `liva-ui/src/composables/useGateway.ts#sendMsg` chỉ đi nhánh luồng khi payload có `stream: true`, và không nơi nào trong `liva-ui/src` gửi payload như vậy qua nó; chat của widget gọi `native_ipc_call_stream` thẳng từ `useWidgetTransport`. **[MỘT PHẦN]**
 - **Widget huỷ lượt chat đang sinh qua `llm:cancel` (đã mở từ K31).** Trước K31, `llm:cancel` không nằm trong `liva-native-core/src/authorization/mod.rs#WIDGET_COMMANDS` nên widget không gọi được `liva-native-core/src/llm/engine.rs#request_cancel`. Nay `llm:cancel` nằm trong cả `WIDGET_COMMANDS` và `DASHBOARD_COMMANDS` (từ chối `TauriSetup` và `Telegram`, test `liva-native-core/src/authorization/mod.rs#llm_cancel_cho_widget_va_dashboard_cam_telegram_va_setup`). Riêng `voice_interrupt` vẫn chỉ ngắt kênh thoại, không gọi `request_cancel`.
 - **`voice_interrupt` bỏ qua `epoch_id`.** UI gửi `{ epoch_id }` nhưng hàm Rust không có tham số nào; mọi lời gọi ngắt lượt hiện tại bất kể epoch.
-- **Lệnh `vault_*` không kiểm nhãn cửa sổ trong code Rust.** Lớp chặn duy nhất là capability `dashboard.json`; sửa nhầm file capability là mở kho bí mật cho cửa sổ khác. Các lệnh `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones`, `open_*` cũng chỉ dựa vào capability.
-- **Widget được phép chạy CUA.** `cua:execute_action` và `cua:set_mode` nằm trong danh sách của widget, nên giao diện nổi có thể đổi chế độ quyền CUA.
+- **Lệnh `vault_*` kiểm nhãn cửa sổ ở cả hai lớp:** capability `dashboard.json` và `liva-desktop/src-tauri/src/lib.rs#authorize_vault_window` (test `liva-desktop/src-tauri/src/lib.rs#vault_commands_deu_goi_authorize_vault_window`). Các lệnh `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones`, `open_*` thì chỉ dựa vào capability.
 - `LocalCli` (binary độc lập qua stdin, mục 6) có quyền rộng với các lệnh cục bộ (chỉ chặn `cup:*`), nên tiến trình nào điều khiển được stdin vẫn cần được tin cậy; API HTTP OpenAI kiểm Bearer token (`LIVA_OPENAI_TOKEN`, tối thiểu 32 ký tự).
 
 ## Liên quan
