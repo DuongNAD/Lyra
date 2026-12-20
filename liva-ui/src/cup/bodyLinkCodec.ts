@@ -829,6 +829,17 @@ function validatePairResult(d: PairResultData, op: number): void {
     if (!isValidHex(d.device_token, 64)) {
       throw new BodyLinkCodecError('invalid_payload', 'device_token phải là 64 ký tự hex', op);
     }
+  } else {
+    if (d.device_id !== '') {
+      assertDeviceId(op, d.device_id);
+    }
+    if (d.device_token !== '' && (typeof d.device_token !== 'string' || !isValidHex(d.device_token, 64))) {
+      throw new BodyLinkCodecError(
+        'invalid_payload',
+        'device_token khi accepted=false phải rỗng hoặc là 64 ký tự hex',
+        op
+      );
+    }
   }
 }
 

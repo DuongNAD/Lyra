@@ -435,8 +435,18 @@ export class WebSocketCupTransport implements CupTransport {
           reject(err);
         }
       };
-      const ws = this.wsFactory(this.url, protocols);
-      ws.binaryType = 'arraybuffer';
+      let ws: WebSocket;
+      try {
+        ws = this.wsFactory(this.url, protocols);
+        ws.binaryType = 'arraybuffer';
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.ws = null;
+        this.setState('disconnected');
+        this.emitError(error);
+        settleReject(error);
+        return;
+      }
       this.ws = ws;
       this.abortPendingConnect = (abortErr: Error) => {
         settleReject(abortErr);
@@ -493,7 +503,21 @@ export class WebSocketCupTransport implements CupTransport {
       };
 
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         const err = new Error('Lỗi kết nối WebSocket tới liva-cup-bridge');
+        if (this._state === 'connecting') {
+          this.ws = null;
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          this.setState('disconnected');
+          try {
+            ws.close();
+          } catch {
+            // Bỏ qua lỗi khi đóng socket đã lỗi
+          }
+        }
         this.emitError(err);
         settleReject(err);
       };
