@@ -58,7 +58,7 @@ Actor ghi đang chạy là của `liva-native-core`, không phải của `liva-s
 
 - `liva-native-core/src/db_actor.rs#DbActorHandle::try_new` mở kênh bounded dung lượng 1024 và một luồng hệ điều hành riêng tên `liva-db-writer-actor`.
 - Gom lô: lấy lệnh đầu tiên, rồi rút **ngay** các lệnh đang chờ sẵn trong kênh, tối đa 50 lệnh; không chờ thêm theo thời gian. Lệnh `Execute` (closure tuỳ ý) và `Flush` cắt lô.
-- Mỗi lô chạy trong `BEGIN IMMEDIATE … COMMIT`; một lệnh lỗi làm `ROLLBACK` cả lô và báo lỗi cho mọi lệnh trong lô (`liva-native-core/src/db_actor.rs#process_transactional_batch`).
+- Mỗi lô chạy trong `BEGIN IMMEDIATE … COMMIT`; mỗi lệnh chạy trong `SAVEPOINT` riêng nên một lệnh lỗi chỉ bị rollback một mình và chỉ người gọi nó nhận lỗi, các lệnh còn lại trong lô vẫn commit; `COMMIT` lỗi thì mọi lệnh đang chờ nhận lỗi (`liva-native-core/src/db_actor.rs#process_transactional_batch`).
 - Sau `COMMIT`, nếu lô có thay đổi đồ thị tri thức, actor cập nhật bản dựng `CsrGraph` của nó và công bố ảnh chụp mới qua `ArcSwap` cho luồng đọc.
 - `liva-cua` ghi nhật ký qua `liva_storage::DbActorHandle`; lõi cầu nối handle đó sang actor thật bằng `liva-native-core/src/db_actor.rs#DbActorHandle::to_storage_handle`.
 
