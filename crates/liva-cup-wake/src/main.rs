@@ -80,8 +80,18 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let classifier_sha256 =
         classifier_sha256.ok_or_else(|| format!("thiếu --classifier-sha256\n{USAGE}"))?;
 
-    // Kiểm sớm tên tệp trước khi động tới hệ thống tệp.
+    // Kiểm sớm tên tệp và định dạng SHA-256 (64 hex) trước khi động tới hệ thống tệp (LD08-07).
     liva_cup_wake::validate_model_filename(&classifier_name)?;
+    for (flag, raw) in [
+        ("--melspec-sha256", melspec_sha256.as_str()),
+        ("--embedding-sha256", embedding_sha256.as_str()),
+        ("--classifier-sha256", classifier_sha256.as_str()),
+    ] {
+        let trimmed = raw.trim();
+        if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("{flag} phải gồm đúng 64 ký tự hex"));
+        }
+    }
 
     Ok(Args {
         model_dir,
@@ -254,6 +264,19 @@ mod tests {
                 &hex('c'),
                 "--classifier-name",
                 "../evil.onnx",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--model-dir",
+                "/tmp/wake",
+                "--melspec-sha256",
+                "not-hex",
+                "--embedding-sha256",
+                &hex('b'),
+                "--classifier-sha256",
+                &hex('c'),
             ])
             .is_err()
         );

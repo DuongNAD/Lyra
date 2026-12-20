@@ -320,3 +320,48 @@ fn scorer_loi_va_broken_pipe_tra_stream_error_va_bo_byte_le() {
     assert_eq!(stats.infer_count, 1);
     assert_eq!(stats.wake_count, 0);
 }
+
+#[test]
+fn ld08_04_reduce_classifier_scores_handles_warmup_finite_and_non_finite() {
+    use std::collections::HashMap;
+    assert_eq!(
+        liva_cup_wake::reduce_classifier_scores(HashMap::new()),
+        Ok(None),
+        "HashMap rỗng lúc warmup phải trả Ok(None)"
+    );
+    let mut mixed = HashMap::new();
+    mixed.insert("a".to_string(), f32::NAN);
+    mixed.insert("b".to_string(), 0.71);
+    assert_eq!(
+        liva_cup_wake::reduce_classifier_scores(mixed),
+        Ok(Some(0.71))
+    );
+    let mut bad = HashMap::new();
+    bad.insert("a".to_string(), f32::NAN);
+    assert!(liva_cup_wake::reduce_classifier_scores(bad).is_err());
+}
+
+#[test]
+fn ld08_07_bad_sha256_format_exits_2() {
+    let bin = env!("CARGO_BIN_EXE_liva-cup-wake");
+    let hex = "a".repeat(64);
+    let out = Command::new(bin)
+        .args([
+            "--model-dir",
+            "/khong-ton-tai",
+            "--melspec-sha256",
+            "bad-hex",
+            "--embedding-sha256",
+            &hex,
+            "--classifier-sha256",
+            &hex,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear()
+        .output()
+        .expect("chạy binary");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+}

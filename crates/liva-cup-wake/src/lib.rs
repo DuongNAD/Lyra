@@ -13,6 +13,7 @@
 //! - Đọc và xác minh SHA-256 cả ba tệp model qua [`liva_wake_engine::read_and_verify_wake_model_sha256`] trước khi tạo phiên ORT từ chính buffer byte đã băm (không TOCTOU).
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -168,24 +169,29 @@ impl OnnxWakeScorer {
     }
 }
 
+/// Gộp bảng điểm classifier thành một kết quả: rỗng (đang warmup) → `Ok(None)`,
+/// có điểm hữu hạn → `Ok(Some(max))`, toàn bộ không hữu hạn → `Err` (fail-closed, LD08-04).
+pub fn reduce_classifier_scores(scores: HashMap<String, f32>) -> Result<Option<f32>, String> {
+    if scores.is_empty() {
+        return Ok(None);
+    }
+    let best = scores
+        .into_values()
+        .filter(|s| s.is_finite())
+        .fold(f32::NEG_INFINITY, f32::max);
+    if best.is_finite() {
+        Ok(Some(best))
+    } else {
+        Err("mọi điểm classifier đều không hữu hạn".to_string())
+    }
+}
+
 impl FrameScorer for OnnxWakeScorer {
     type Error = OnnxScorerError;
 
     fn score_samples(&mut self, samples: &[f32]) -> Result<Option<f32>, Self::Error> {
         match self.detector.push_scores(samples) {
-            Ok(Some(scores)) => {
-                let best = scores
-                    .into_values()
-                    .filter(|s| s.is_finite())
-                    .fold(f32::NEG_INFINITY, f32::max);
-                if best.is_finite() {
-                    Ok(Some(best))
-                } else {
-                    Err(OnnxScorerError(
-                        "mọi điểm classifier đều không hữu hạn".to_string(),
-                    ))
-                }
-            }
+            Ok(Some(scores)) => reduce_classifier_scores(scores).map_err(OnnxScorerError),
             Ok(None) => Ok(None),
             Err(e) => Err(OnnxScorerError(e)),
         }
