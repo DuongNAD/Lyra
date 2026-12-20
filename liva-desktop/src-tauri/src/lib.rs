@@ -3467,3 +3467,130 @@ mod k88_voice_settings_sync_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ld03_desktop_hardening_tests {
+    fn extract_fn_block<'a>(source: &'a str, sig: &str) -> &'a str {
+        let start = source
+            .find(sig)
+            .unwrap_or_else(|| panic!("không tìm thấy định nghĩa `{sig}` trong lib.rs"));
+        let rest = &source[start..];
+        let next = rest[sig.len()..]
+            .find("\n#[tauri::command]")
+            .or_else(|| rest[sig.len()..].find("\nfn "))
+            .or_else(|| rest[sig.len()..].find("\npub "))
+            .map(|i| sig.len() + i)
+            .unwrap_or(rest.len());
+        &rest[..next]
+    }
+
+    #[test]
+    fn ld03_03_voice_commands_drop_mutex_guard_before_await_and_bound_samples() {
+        let source = include_str!("lib.rs");
+        for (sig, await_call) in [
+            ("async fn voice_mic_chunk(", ".ingest_mic_chunk("),
+            ("async fn voice_wake_probe(", ".evaluate_wake_probe("),
+        ] {
+            let body = extract_fn_block(source, sig);
+            assert!(
+                body.contains("validate_voice_"),
+                "{sig} phải kiểm trần độ dài samples trước khi lấy khoá"
+            );
+            assert!(
+                body.contains(".cloned()"),
+                "{sig} phải clone Arc<VoiceCoordinator> để nhả khoá trước `.await`"
+            );
+            assert!(
+                !body.contains("let guard = coordinator_state.0.lock().await;\n    let coordinator = guard"),
+                "{sig} không được giữ MutexGuard sống xuyên qua `{await_call}`"
+            );
+        }
+    }
+
+    #[test]
+    fn ld03_06_vault_commands_are_async_spawn_blocking_and_migrate_rolls_back() {
+        let source = include_str!("lib.rs");
+        for sig in [
+            "async fn vault_secret_present(",
+            "async fn store_vault_secret(",
+            "async fn delete_vault_secret(",
+        ] {
+            let body = extract_fn_block(source, sig);
+            assert!(
+                body.contains("spawn_blocking"),
+                "{sig} phải chạy Stronghold/Argon2id qua tokio::task::spawn_blocking"
+            );
+        }
+        let migrate = extract_fn_block(source, "fn migrate_legacy_vault(");
+        assert!(
+            migrate.contains("swap_vault_snapshot_files("),
+            "migrate_legacy_vault phải dùng swap_vault_snapshot_files có rollback khi rename bước 2 lỗi"
+        );
+    }
+
+    #[test]
+    fn ld03_04_validate_stream_command_allowlist_and_req_id_check() {
+        // Chỉ 3 lệnh thực sự stream được phép đi qua native_ipc_call_stream.
+        for allowed in ["chat:completion", "task_plan_chat", "setup:fetch"] {
+            assert!(
+                super::validate_stream_command(allowed).is_ok(),
+                "{allowed} phải được phép trên đường stream"
+            );
+        }
+        for rejected in [
+            "voice:set_settings",
+            "voice:get_settings",
+            "consent:grant",
+            "ping",
+            "get_config",
+            "update_config",
+        ] {
+            assert!(
+                super::validate_stream_command(rejected).is_err(),
+                "{rejected} không phải lệnh stream và phải bị chặn"
+            );
+        }
+        let source = include_str!("lib.rs");
+        let stream_fn = extract_fn_block(source, "async fn native_ipc_call_stream(");
+        let req_check = stream_fn
+            .find("validate_stream_req_id(&req_id)?;")
+            .expect("native_ipc_call_stream phải gọi validate_stream_req_id(&req_id)?");
+        let fmt_event = stream_fn
+            .find("format!(\"ipc-stream:{}\", req_id)")
+            .expect("native_ipc_call_stream phải dựng tên sự kiện ipc-stream");
+        assert!(
+            req_check < fmt_event,
+            "validate_stream_req_id phải chạy trước khi ghép tên sự kiện ipc-stream"
+        );
+    }
+
+    #[test]
+    fn ld03_05_window_label_guards_and_interactive_zones_validation() {
+        let source = include_str!("lib.rs");
+        for (sig, guard_call) in [
+            ("fn toggle_ghost_mode(", "authorize_widget_only_command(window.label()"),
+            ("fn set_eco_mode(", "authorize_widget_only_command(window.label()"),
+            (
+                "fn update_interactive_zones(",
+                "authorize_widget_only_command(window.label()",
+            ),
+            ("fn open_dashboard(", "authorize_open_dashboard_window(window.label()"),
+            ("fn open_setup(", "authorize_dashboard_only_command(window.label()"),
+        ] {
+            let body = extract_fn_block(source, sig);
+            assert!(
+                body.contains("window: tauri::Window"),
+                "{sig} phải nhận window: tauri::Window để kiểm nhãn phía Rust"
+            );
+            assert!(
+                body.contains(guard_call),
+                "{sig} thiếu kiểm nhãn cửa sổ `{guard_call}` phía Rust"
+            );
+        }
+        let zones_fn = extract_fn_block(source, "fn update_interactive_zones(");
+        assert!(
+            zones_fn.contains("validate_interactive_zones(&zones)?;"),
+            "update_interactive_zones phải gọi validate_interactive_zones(&zones)?"
+        );
+    }
+}
