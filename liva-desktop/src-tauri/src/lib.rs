@@ -427,12 +427,65 @@ struct StrongholdVaultLock(Mutex<()>);
 
 static VAULT_FILE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Giới hạn tối đa số vùng tương tác (hit-test) mà widget có thể gửi lên một lượt (LD03-05).
+pub const MAX_INTERACTIVE_ZONES: usize = 256;
+
+/// Chỉ cửa sổ `widget` được gọi các lệnh điều khiển riêng của overlay widget (LD03-05).
+pub fn authorize_widget_only_command(window_label: &str, command: &str) -> Result<(), String> {
+    if window_label == "widget" {
+        Ok(())
+    } else {
+        Err(format!(
+            "Cửa sổ '{window_label}' không được phép gọi lệnh '{command}'"
+        ))
+    }
+}
+
+/// Chỉ cửa sổ `widget` hoặc `setup` được gọi `open_dashboard` (khớp `capabilities/*.json`, LD03-05).
+pub fn authorize_open_dashboard_window(window_label: &str) -> Result<(), String> {
+    if matches!(window_label, "widget" | "setup") {
+        Ok(())
+    } else {
+        Err(format!(
+            "Cửa sổ '{window_label}' không được phép gọi lệnh 'open_dashboard'"
+        ))
+    }
+}
+
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
-struct Rect {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Kiểm tra số lượng và tính hợp lệ (hữu hạn, width/height không âm) của danh sách vùng tương tác (LD03-05).
+pub fn validate_interactive_zones(zones: &[Rect]) -> Result<(), String> {
+    if zones.len() > MAX_INTERACTIVE_ZONES {
+        return Err(format!(
+            "Số vùng tương tác ({}) vượt giới hạn tối đa {MAX_INTERACTIVE_ZONES}",
+            zones.len()
+        ));
+    }
+    for (idx, rect) in zones.iter().enumerate() {
+        if !rect.x.is_finite()
+            || !rect.y.is_finite()
+            || !rect.width.is_finite()
+            || !rect.height.is_finite()
+        {
+            return Err(format!(
+                "Vùng tương tác #{idx} chứa giá trị không hữu hạn (NaN/Inf)"
+            ));
+        }
+        if rect.width < 0.0 || rect.height < 0.0 {
+            return Err(format!(
+                "Vùng tương tác #{idx} có kích thước âm ({}x{})",
+                rect.width, rect.height
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_cursor_in_zones(rx: f64, ry: f64, zones: &[Rect]) -> (bool, f64) {
@@ -470,13 +523,19 @@ fn check_cursor_in_zones(rx: f64, ry: f64, zones: &[Rect]) -> (bool, f64) {
 
 #[tauri::command]
 fn toggle_ghost_mode(window: tauri::Window, enabled: bool) -> Result<(), String> {
+    authorize_widget_only_command(window.label(), "toggle_ghost_mode")?;
     window
         .set_ignore_cursor_events(enabled)
         .map_err(|e| format!("Failed to set ghost mode: {}", e))
 }
 
 #[tauri::command]
-fn set_eco_mode(eco_state: tauri::State<'_, EcoModeState>, enabled: bool) -> Result<(), String> {
+fn set_eco_mode(
+    window: tauri::Window,
+    eco_state: tauri::State<'_, EcoModeState>,
+    enabled: bool,
+) -> Result<(), String> {
+    authorize_widget_only_command(window.label(), "set_eco_mode")?;
     eco_state.enabled.store(enabled, Ordering::Relaxed);
     println!("[LIVA Tauri] Eco Mode state synchronized: {}", enabled);
     Ok(())
@@ -484,16 +543,18 @@ fn set_eco_mode(eco_state: tauri::State<'_, EcoModeState>, enabled: bool) -> Res
 
 #[tauri::command]
 fn update_interactive_zones(
+    window: tauri::Window,
     zones_state: tauri::State<'_, InteractiveZones>,
     zones: Vec<Rect>,
 ) -> Result<(), String> {
+    authorize_widget_only_command(window.label(), "update_interactive_zones")?;
+    validate_interactive_zones(&zones)?;
     let mut current_zones = zones_state.zones.lock().map_err(|e| e.to_string())?;
     *current_zones = zones;
     Ok(())
 }
 
-#[tauri::command]
-fn open_dashboard(handle: tauri::AppHandle) -> Result<(), String> {
+fn open_dashboard_inner(handle: &tauri::AppHandle) -> Result<(), String> {
     if let Some(dashboard) = handle.get_webview_window("dashboard") {
         dashboard
             .show()
@@ -504,7 +565,7 @@ fn open_dashboard(handle: tauri::AppHandle) -> Result<(), String> {
     } else {
         // Recreate the dashboard window dynamically if closed/destroyed
         let _ = tauri::WebviewWindowBuilder::new(
-            &handle,
+            handle,
             "dashboard",
             tauri::WebviewUrl::App("dashboard.html".into()),
         )
@@ -520,13 +581,19 @@ fn open_dashboard(handle: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn open_dashboard(window: tauri::Window, handle: tauri::AppHandle) -> Result<(), String> {
+    authorize_open_dashboard_window(window.label())?;
+    open_dashboard_inner(&handle)
+}
+
 fn show_lyra_windows(handle: &tauri::AppHandle) {
     if let Some(widget) = handle.get_webview_window("widget") {
         if let Err(e) = widget.show() {
             tracing::warn!("Không hiện được cửa sổ widget từ tray: {e}");
         }
     }
-    if let Err(e) = open_dashboard(handle.clone()) {
+    if let Err(e) = open_dashboard_inner(handle) {
         tracing::warn!("Không mở được Dashboard từ tray: {e}");
     }
 }
@@ -678,7 +745,8 @@ fn mo_cua_so_setup(handle: &tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_setup(handle: tauri::AppHandle) -> Result<(), String> {
+fn open_setup(window: tauri::Window, handle: tauri::AppHandle) -> Result<(), String> {
+    authorize_dashboard_only_command(window.label(), "open_setup")?;
     mo_cua_so_setup(&handle)
 }
 
@@ -845,8 +913,59 @@ fn get_vault_key(
     Ok(key)
 }
 
+/// Hoán đổi tệp snapshot vault hai bước có hoàn nguyên: nếu bước 2 (`new_path -> snapshot`)
+/// thất bại sau khi đã sao lưu `snapshot -> backup_path`, tự hoàn nguyên `backup_path -> snapshot`
+/// để không bao giờ để lại trạng thái mất cả bản chính lẫn bản mới (LD03-06).
+pub fn swap_vault_snapshot_files(
+    snapshot: &std::path::Path,
+    new_path: &std::path::Path,
+    backup_path: &std::path::Path,
+) -> Result<(), String> {
+    swap_vault_snapshot_files_with(snapshot, new_path, backup_path, |src, dst| {
+        std::fs::rename(src, dst)
+    })
+}
+
+fn swap_vault_snapshot_files_with<F>(
+    snapshot: &std::path::Path,
+    new_path: &std::path::Path,
+    backup_path: &std::path::Path,
+    mut rename_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+{
+    if !new_path.exists() {
+        return Err(format!(
+            "Không thấy tệp vault mới để hoán đổi: {}",
+            new_path.display()
+        ));
+    }
+    rename_fn(snapshot, backup_path).map_err(|e| {
+        format!(
+            "Không sao lưu được vault cũ sang {}: {e}",
+            backup_path.display()
+        )
+    })?;
+    if let Err(err) = rename_fn(new_path, snapshot) {
+        match rename_fn(backup_path, snapshot) {
+            Ok(()) => {
+                return Err(format!(
+                    "Hoán đổi vault mới thất bại ({err}); đã hoàn nguyên bản gốc an toàn"
+                ));
+            }
+            Err(rb_err) => {
+                return Err(format!(
+                    "Hoán đổi vault mới thất bại ({err}) và hoàn nguyên từ {} cũng lỗi ({rb_err})",
+                    backup_path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 /// Mở vault cũ bằng khoá legacy, chuyển toàn bộ key-value sang khoá mới —
-/// crash-safe: ghi `.new` → verify round-trip đủ key → rename atomic, giữ
+/// crash-safe: ghi `.new` → verify round-trip đủ key → hoán đổi có rollback, giữ
 /// `.legacybak`. Vault legacy rỗng → nghi ngờ, bỏ (không ghi đè rỗng).
 fn migrate_legacy_vault(snapshot: &std::path::Path, new_key: &[u8]) -> Result<(), String> {
     use liva_native_core::keystore::Zeroizing;
@@ -909,10 +1028,9 @@ fn migrate_legacy_vault(snapshot: &std::path::Path, new_key: &[u8]) -> Result<()
             ));
         }
     }
-    // Atomic: giữ bản gốc tới phút chót.
-    std::fs::rename(snapshot, snapshot.with_extension("app.legacybak"))
-        .map_err(|e| e.to_string())?;
-    std::fs::rename(&new_path, snapshot).map_err(|e| e.to_string())?;
+    // Hoán đổi an toàn có rollback khi bước 2 lỗi, giữ `.legacybak` làm bản dự phòng.
+    let backup_path = snapshot.with_extension("app.legacybak");
+    swap_vault_snapshot_files(snapshot, &new_path, &backup_path)?;
     Ok(())
 }
 
@@ -1066,34 +1184,40 @@ fn authorize_vault_window(window_label: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn vault_secret_present(
+async fn vault_secret_present(
     window: tauri::Window,
     app: tauri::AppHandle,
     key: String,
 ) -> Result<bool, String> {
     authorize_vault_window(window.label())?;
-    Ok(read_vault_key(&app, &key)?.is_some())
+    tokio::task::spawn_blocking(move || Ok(read_vault_key(&app, &key)?.is_some()))
+        .await
+        .map_err(|e| format!("Vault task panicked: {e}"))?
 }
 
 #[tauri::command]
-fn store_vault_secret(
+async fn store_vault_secret(
     window: tauri::Window,
     app: tauri::AppHandle,
     key: String,
     value: String,
 ) -> Result<(), String> {
     authorize_vault_window(window.label())?;
-    write_vault_key(&app, &key, &value)
+    tokio::task::spawn_blocking(move || write_vault_key(&app, &key, &value))
+        .await
+        .map_err(|e| format!("Vault task panicked: {e}"))?
 }
 
 #[tauri::command]
-fn delete_vault_secret(
+async fn delete_vault_secret(
     window: tauri::Window,
     app: tauri::AppHandle,
     key: String,
 ) -> Result<(), String> {
     authorize_vault_window(window.label())?;
-    delete_vault_key(&app, &key)
+    tokio::task::spawn_blocking(move || delete_vault_key(&app, &key))
+        .await
+        .map_err(|e| format!("Vault task panicked: {e}"))?
 }
 
 fn authorize_tauri_principal(
@@ -1130,6 +1254,40 @@ fn route_changed_event(route: &liva_native_core::cup::ActiveVoiceRoute) -> Voice
     }
 }
 
+/// Trần số mẫu PCM cho một gói `voice_mic_chunk` (2 giây @ 16 kHz, LD03-03).
+pub const MAX_VOICE_MIC_CHUNK_SAMPLES: usize = 32_768;
+
+/// Trần số mẫu PCM cho một lần `voice_wake_probe` (10 giây @ 16 kHz, LD03-03).
+pub const MAX_VOICE_WAKE_PROBE_SAMPLES: usize = 160_000;
+
+/// Kiểm tra giới hạn số mẫu và tính hữu hạn của gói PCM `voice_mic_chunk` ở biên lệnh Tauri (LD03-03).
+pub fn validate_voice_mic_chunk_samples(samples: &[f32]) -> Result<(), String> {
+    if samples.len() > MAX_VOICE_MIC_CHUNK_SAMPLES {
+        return Err(format!(
+            "Số mẫu voice_mic_chunk ({}) vượt giới hạn tối đa {MAX_VOICE_MIC_CHUNK_SAMPLES}",
+            samples.len()
+        ));
+    }
+    if samples.iter().any(|s| !s.is_finite()) {
+        return Err("voice_mic_chunk chứa mẫu âm thanh không hữu hạn (NaN/Inf)".to_string());
+    }
+    Ok(())
+}
+
+/// Kiểm tra giới hạn số mẫu và tính hữu hạn của gói PCM `voice_wake_probe` ở biên lệnh Tauri (LD03-03).
+pub fn validate_voice_wake_probe_samples(samples: &[f32]) -> Result<(), String> {
+    if samples.len() > MAX_VOICE_WAKE_PROBE_SAMPLES {
+        return Err(format!(
+            "Số mẫu voice_wake_probe ({}) vượt giới hạn tối đa {MAX_VOICE_WAKE_PROBE_SAMPLES}",
+            samples.len()
+        ));
+    }
+    if samples.iter().any(|s| !s.is_finite()) {
+        return Err("voice_wake_probe chứa mẫu âm thanh không hữu hạn (NaN/Inf)".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn voice_subscribe(
     window: tauri::Window,
@@ -1140,18 +1298,21 @@ async fn voice_subscribe(
     if window.label() != "widget" {
         return Err("Chỉ cửa sổ widget được đăng ký kênh voice".to_string());
     }
-    let mut guard = coordinator_state.0.lock().await;
-    let coordinator = match guard.as_ref() {
-        Some(c) => c.clone(),
-        None => {
-            let session_id = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let conv_id = format!("widget-session-{session_id}");
-            let new_coord = Arc::new(VoiceCoordinator::new(core_state.0.clone(), conv_id).await);
-            *guard = Some(new_coord.clone());
-            new_coord
+    let coordinator = {
+        let mut guard = coordinator_state.0.lock().await;
+        match guard.as_ref() {
+            Some(c) => c.clone(),
+            None => {
+                let session_id = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let conv_id = format!("widget-session-{session_id}");
+                let new_coord =
+                    Arc::new(VoiceCoordinator::new(core_state.0.clone(), conv_id).await);
+                *guard = Some(new_coord.clone());
+                new_coord
+            }
         }
     };
     let forward_channel = channel.clone();
@@ -1199,13 +1360,17 @@ async fn voice_mic_chunk(
     if window.label() != "widget" {
         return Err("Chỉ cửa sổ widget được gửi audio chunk".to_string());
     }
+    validate_voice_mic_chunk_samples(&samples)?;
     if liva_native_core::cup::is_cup_route_active() {
         return Ok(());
     }
-    let guard = coordinator_state.0.lock().await;
-    let coordinator = guard
-        .as_ref()
-        .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?;
+    let coordinator = {
+        let guard = coordinator_state.0.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?
+    };
     coordinator.ingest_mic_chunk(seq_id, samples).await
 }
 
@@ -1219,6 +1384,7 @@ async fn voice_wake_probe(
     if window.label() != "widget" {
         return Err("Chỉ cửa sổ widget được gọi wake probe".to_string());
     }
+    validate_voice_wake_probe_samples(&samples)?;
     if liva_native_core::cup::is_cup_route_active() {
         return Ok(WakeProbeResponse {
             matched: false,
@@ -1228,10 +1394,13 @@ async fn voice_wake_probe(
             seq_id,
         });
     }
-    let guard = coordinator_state.0.lock().await;
-    let coordinator = guard
-        .as_ref()
-        .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?;
+    let coordinator = {
+        let guard = coordinator_state.0.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?
+    };
     coordinator.evaluate_wake_probe(seq_id, samples).await
 }
 
@@ -1243,10 +1412,13 @@ async fn voice_interrupt(
     if window.label() != "widget" {
         return Err("Chỉ cửa sổ widget được gọi voice interrupt".to_string());
     }
-    let guard = coordinator_state.0.lock().await;
-    let coordinator = guard
-        .as_ref()
-        .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?;
+    let coordinator = {
+        let guard = coordinator_state.0.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?
+    };
     coordinator.interrupt()
 }
 
@@ -1294,10 +1466,13 @@ pub async fn dispatch_voice_ack_playing(
     coordinator_state: &VoiceCoordinatorState,
 ) -> Result<serde_json::Value, String> {
     let (turn_epoch, seq_id) = parse_voice_ack_playing_request(window_label, payload)?;
-    let guard = coordinator_state.0.lock().await;
-    let coordinator = guard
-        .as_ref()
-        .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?;
+    let coordinator = {
+        let guard = coordinator_state.0.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?
+    };
     coordinator.ack_playing(turn_epoch, seq_id)?;
     Ok(serde_json::json!({
         "ok": true,
@@ -1349,13 +1524,38 @@ pub fn requires_native_grant_confirmation(command: &str) -> bool {
     command == "consent:grant"
 }
 
-/// Mọi lệnh miền `consent:*` không phải lệnh stream và bị chặn trên `native_ipc_call_stream`
-/// để không có đường vòng nào gọi được `consent:grant` mà bỏ qua hộp thoại xác nhận gốc.
+/// Độ dài tối đa (byte) của `req_id` trên kênh stream IPC (LD03-04).
+pub const MAX_STREAM_REQ_ID_BYTES: usize = 128;
+
+/// Chỉ cho phép đúng 3 lệnh thật sự hỗ trợ stream trên `native_ipc_call_stream`
+/// (`chat:completion`, `task_plan_chat`, `setup:fetch`); mọi lệnh khác — gồm `consent:*`,
+/// `voice:set_settings` — bắt buộc đi qua `native_ipc_call` (LD03-04).
 pub fn validate_stream_command(command: &str) -> Result<(), String> {
-    if command.starts_with("consent:") {
-        return Err(format!(
+    if matches!(
+        command,
+        "chat:completion" | "task_plan_chat" | "setup:fetch"
+    ) {
+        Ok(())
+    } else {
+        Err(format!(
             "Lệnh '{command}' không hỗ trợ qua đường stream; hãy dùng native_ipc_call"
+        ))
+    }
+}
+
+/// Kiểm tra `req_id` trước khi ghép vào tên sự kiện `ipc-stream:<req_id>`:
+/// không rỗng, tối đa 128 byte, chỉ gồm `[A-Za-z0-9_-]` (LD03-04).
+pub fn validate_stream_req_id(req_id: &str) -> Result<(), String> {
+    if req_id.is_empty() || req_id.len() > MAX_STREAM_REQ_ID_BYTES {
+        return Err(format!(
+            "req_id stream không hợp lệ (độ dài phải trong 1..={MAX_STREAM_REQ_ID_BYTES} byte)"
         ));
+    }
+    if !req_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("req_id stream chỉ được chứa ký tự ASCII [A-Za-z0-9_-]".to_string());
     }
     Ok(())
 }
@@ -1747,6 +1947,7 @@ async fn native_ipc_call_stream(
     req_id: String,
 ) -> Result<serde_json::Value, String> {
     validate_stream_command(&command)?;
+    validate_stream_req_id(&req_id)?;
     let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(100);
     let principal = authorize_tauri_principal(window.label(), &command)?;
 
@@ -1912,7 +2113,7 @@ pub fn run() {
                     }
                 }
                 BeMatKhoiDong::Dashboard => {
-                    if let Err(e) = open_dashboard(handle.clone()) {
+                    if let Err(e) = open_dashboard_inner(&handle) {
                         tracing::error!("Không mở được Dashboard: {e}");
                     }
                 }
@@ -3470,10 +3671,17 @@ mod k88_voice_settings_sync_tests {
 
 #[cfg(test)]
 mod ld03_desktop_hardening_tests {
+    use super::*;
+
+    fn prod_source() -> &'static str {
+        let source = include_str!("lib.rs");
+        source.split("#[cfg(test)]").next().unwrap_or(source)
+    }
+
     fn extract_fn_block<'a>(source: &'a str, sig: &str) -> &'a str {
-        let start = source
-            .find(sig)
-            .unwrap_or_else(|| panic!("không tìm thấy định nghĩa `{sig}` trong lib.rs"));
+        let start = source.find(sig).unwrap_or_else(|| {
+            panic!("không tìm thấy định nghĩa `{sig}` trong phần mã production lib.rs")
+        });
         let rest = &source[start..];
         let next = rest[sig.len()..]
             .find("\n#[tauri::command]")
@@ -3486,7 +3694,7 @@ mod ld03_desktop_hardening_tests {
 
     #[test]
     fn ld03_03_voice_commands_drop_mutex_guard_before_await_and_bound_samples() {
-        let source = include_str!("lib.rs");
+        let source = prod_source();
         for (sig, await_call) in [
             ("async fn voice_mic_chunk(", ".ingest_mic_chunk("),
             ("async fn voice_wake_probe(", ".evaluate_wake_probe("),
@@ -3501,15 +3709,35 @@ mod ld03_desktop_hardening_tests {
                 "{sig} phải clone Arc<VoiceCoordinator> để nhả khoá trước `.await`"
             );
             assert!(
-                !body.contains("let guard = coordinator_state.0.lock().await;\n    let coordinator = guard"),
+                !body.contains(
+                    "let guard = coordinator_state.0.lock().await;\n    let coordinator = guard"
+                ),
                 "{sig} không được giữ MutexGuard sống xuyên qua `{await_call}`"
             );
         }
+
+        // Kiểm hành vi biên của hàm kiểm mẫu âm thanh (runtime)
+        assert!(validate_voice_mic_chunk_samples(&[]).is_ok());
+        assert!(validate_voice_mic_chunk_samples(&vec![0.0; MAX_VOICE_MIC_CHUNK_SAMPLES]).is_ok());
+        assert!(
+            validate_voice_mic_chunk_samples(&vec![0.0; MAX_VOICE_MIC_CHUNK_SAMPLES + 1]).is_err()
+        );
+        assert!(validate_voice_mic_chunk_samples(&[0.0, f32::NAN]).is_err());
+        assert!(validate_voice_mic_chunk_samples(&[f32::INFINITY]).is_err());
+
+        assert!(
+            validate_voice_wake_probe_samples(&vec![0.0; MAX_VOICE_WAKE_PROBE_SAMPLES]).is_ok()
+        );
+        assert!(
+            validate_voice_wake_probe_samples(&vec![0.0; MAX_VOICE_WAKE_PROBE_SAMPLES + 1])
+                .is_err()
+        );
+        assert!(validate_voice_wake_probe_samples(&[f32::NEG_INFINITY]).is_err());
     }
 
     #[test]
     fn ld03_06_vault_commands_are_async_spawn_blocking_and_migrate_rolls_back() {
-        let source = include_str!("lib.rs");
+        let source = prod_source();
         for sig in [
             "async fn vault_secret_present(",
             "async fn store_vault_secret(",
@@ -3526,6 +3754,63 @@ mod ld03_desktop_hardening_tests {
             migrate.contains("swap_vault_snapshot_files("),
             "migrate_legacy_vault phải dùng swap_vault_snapshot_files có rollback khi rename bước 2 lỗi"
         );
+
+        // Kiểm runtime thật trên đĩa:
+        let tmp =
+            std::env::temp_dir().join(format!("liva-ld03-06-vault-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("tạo thư mục tạm");
+
+        let snap = tmp.join("liva_vault.app");
+        let new_p = tmp.join("liva_vault.app.new");
+        let bak_p = tmp.join("liva_vault.app.legacybak");
+
+        // Ca 1: new_path chưa tồn tại -> từ chối, giữ nguyên snapshot gốc, không tạo backup.
+        std::fs::write(&snap, b"old-vault-bytes").expect("ghi snapshot");
+        let err_missing = swap_vault_snapshot_files(&snap, &new_p, &bak_p)
+            .expect_err("thiếu file .new phải báo lỗi");
+        assert!(
+            err_missing.contains("Không thấy tệp vault mới"),
+            "{err_missing}"
+        );
+        assert_eq!(std::fs::read(&snap).unwrap(), b"old-vault-bytes");
+        assert!(!bak_p.exists());
+
+        // Ca 2: bước 1 thành công (snap -> bak), bước 2 (new -> snap) lỗi -> rollback khôi phục snap gốc.
+        std::fs::write(&new_p, b"new-vault-bytes").expect("ghi file mới");
+        let mut call_idx = 0usize;
+        let err_rb = swap_vault_snapshot_files_with(&snap, &new_p, &bak_p, |src, dst| {
+            call_idx += 1;
+            if call_idx == 2 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected rename step-2 failure",
+                ));
+            }
+            std::fs::rename(src, dst)
+        })
+        .expect_err("lỗi bước 2 phải trả Err sau rollback");
+        assert!(
+            err_rb.contains("đã hoàn nguyên bản gốc an toàn"),
+            "{err_rb}"
+        );
+        assert_eq!(
+            std::fs::read(&snap).unwrap(),
+            b"old-vault-bytes",
+            "bản gốc phải được hoàn nguyên nguyên vẹn sau lỗi bước 2"
+        );
+        assert!(
+            !bak_p.exists(),
+            "file backup phải đã được hoàn nguyên về snapshot"
+        );
+
+        // Ca 3: đường thành công -> snap mang dữ liệu mới, bak giữ bản cũ.
+        swap_vault_snapshot_files(&snap, &new_p, &bak_p).expect("hoán đổi thành công");
+        assert_eq!(std::fs::read(&snap).unwrap(), b"new-vault-bytes");
+        assert_eq!(std::fs::read(&bak_p).unwrap(), b"old-vault-bytes");
+        assert!(!new_p.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -3533,7 +3818,7 @@ mod ld03_desktop_hardening_tests {
         // Chỉ 3 lệnh thực sự stream được phép đi qua native_ipc_call_stream.
         for allowed in ["chat:completion", "task_plan_chat", "setup:fetch"] {
             assert!(
-                super::validate_stream_command(allowed).is_ok(),
+                validate_stream_command(allowed).is_ok(),
                 "{allowed} phải được phép trên đường stream"
             );
         }
@@ -3546,11 +3831,39 @@ mod ld03_desktop_hardening_tests {
             "update_config",
         ] {
             assert!(
-                super::validate_stream_command(rejected).is_err(),
+                validate_stream_command(rejected).is_err(),
                 "{rejected} không phải lệnh stream và phải bị chặn"
             );
         }
-        let source = include_str!("lib.rs");
+
+        // Kiểm validate_stream_req_id
+        for valid in [
+            "req-1",
+            "setup-1700000000000",
+            "abc_XYZ-09",
+            &"a".repeat(MAX_STREAM_REQ_ID_BYTES),
+        ] {
+            assert!(
+                validate_stream_req_id(valid).is_ok(),
+                "req_id hợp lệ bị chặn: {valid}"
+            );
+        }
+        for invalid in [
+            "",
+            &"a".repeat(MAX_STREAM_REQ_ID_BYTES + 1),
+            "bad:event",
+            "bad/path",
+            "bad space",
+            "bad\nline",
+            "tiếng-việt",
+        ] {
+            assert!(
+                validate_stream_req_id(invalid).is_err(),
+                "req_id không hợp lệ lại lọt qua: {invalid:?}"
+            );
+        }
+
+        let source = prod_source();
         let stream_fn = extract_fn_block(source, "async fn native_ipc_call_stream(");
         let req_check = stream_fn
             .find("validate_stream_req_id(&req_id)?;")
@@ -3566,16 +3879,28 @@ mod ld03_desktop_hardening_tests {
 
     #[test]
     fn ld03_05_window_label_guards_and_interactive_zones_validation() {
-        let source = include_str!("lib.rs");
+        let source = prod_source();
         for (sig, guard_call) in [
-            ("fn toggle_ghost_mode(", "authorize_widget_only_command(window.label()"),
-            ("fn set_eco_mode(", "authorize_widget_only_command(window.label()"),
+            (
+                "fn toggle_ghost_mode(",
+                "authorize_widget_only_command(window.label()",
+            ),
+            (
+                "fn set_eco_mode(",
+                "authorize_widget_only_command(window.label()",
+            ),
             (
                 "fn update_interactive_zones(",
                 "authorize_widget_only_command(window.label()",
             ),
-            ("fn open_dashboard(", "authorize_open_dashboard_window(window.label()"),
-            ("fn open_setup(", "authorize_dashboard_only_command(window.label()"),
+            (
+                "fn open_dashboard(",
+                "authorize_open_dashboard_window(window.label()",
+            ),
+            (
+                "fn open_setup(",
+                "authorize_dashboard_only_command(window.label()",
+            ),
         ] {
             let body = extract_fn_block(source, sig);
             assert!(
@@ -3592,5 +3917,91 @@ mod ld03_desktop_hardening_tests {
             zones_fn.contains("validate_interactive_zones(&zones)?;"),
             "update_interactive_zones phải gọi validate_interactive_zones(&zones)?"
         );
+
+        // Kiểm runtime cho các hàm phân quyền cửa sổ
+        assert!(authorize_widget_only_command("widget", "toggle_ghost_mode").is_ok());
+        for denied in ["dashboard", "setup", "", "unknown"] {
+            assert!(authorize_widget_only_command(denied, "toggle_ghost_mode").is_err());
+        }
+        assert!(authorize_open_dashboard_window("widget").is_ok());
+        assert!(authorize_open_dashboard_window("setup").is_ok());
+        for denied in ["dashboard", "", "unknown"] {
+            assert!(authorize_open_dashboard_window(denied).is_err());
+        }
+
+        // Kiểm runtime cho validate_interactive_zones
+        assert!(validate_interactive_zones(&[]).is_ok());
+        // Màn hình phụ bên trái/trên có thể có x/y âm miễn hữu hạn và width/height >= 0
+        assert!(validate_interactive_zones(&[Rect {
+            x: -1920.0,
+            y: -100.0,
+            width: 400.0,
+            height: 600.0,
+        }])
+        .is_ok());
+        let max_ok = vec![
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            };
+            MAX_INTERACTIVE_ZONES
+        ];
+        assert!(validate_interactive_zones(&max_ok).is_ok());
+        let too_many = vec![
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            };
+            MAX_INTERACTIVE_ZONES + 1
+        ];
+        assert!(validate_interactive_zones(&too_many).is_err());
+
+        for bad in [
+            Rect {
+                x: f64::NAN,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            Rect {
+                x: 0.0,
+                y: f64::INFINITY,
+                width: 10.0,
+                height: 10.0,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::NAN,
+                height: 10.0,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: f64::NEG_INFINITY,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: -1.0,
+                height: 10.0,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: -0.5,
+            },
+        ] {
+            assert!(
+                validate_interactive_zones(&[bad]).is_err(),
+                "Rect không hợp lệ phải bị từ chối"
+            );
+        }
     }
 }
