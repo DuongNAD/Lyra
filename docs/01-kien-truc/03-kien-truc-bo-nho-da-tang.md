@@ -2,7 +2,7 @@
 title: "Bộ nhớ đa tầng và truy xuất kết hợp"
 updated: 2026-12-15
 commit: 6bdc937b
-stale-ok: 43b527fa
+stale-ok: d86c441c
 status: living
 covers:
   - crates/liva-storage/src/lib.rs
@@ -30,7 +30,7 @@ Tài liệu này mô tả nơi LIVA lưu ký ức, cách truy hồi chúng khi t
 
 ## 2. L0 — Active Recall
 
-- `FactTrie` (`crates/liva-storage/src/lib.rs#FactTrie::insert`): mỗi nút là một ký tự đã chuyển chữ thường (`TrieNode`, `crates/liva-storage/src/lib.rs:417-422`), danh sách `fact_keys` gắn ở nút kết thúc. Đây là trie từng ký tự, không phải radix trie (không nén đường đi).
+- `FactTrie` (`crates/liva-storage/src/lib.rs#FactTrie::insert`): mỗi nút là một ký tự đã chuyển chữ thường (`TrieNode`, `crates/liva-storage/src/lib.rs:501-506`), danh sách `fact_keys` gắn ở nút kết thúc. Đây là trie từng ký tự, không phải radix trie (không nén đường đi).
 - `crates/liva-storage/src/lib.rs#FactTrie::search` quét trượt trên câu người dùng, mỗi vị trí đi sâu tối đa 64 ký tự, trả về các khoá fact khớp.
 - Bộ quản lý dùng ở runtime là `liva-native-core/src/active_recall.rs#ActiveRecallManager::try_intercept_turn`: nếu người dùng đang trả lời một câu hỏi ôn tập, hoặc câu hỏi khớp một fact đến hạn ôn, nó trả lời thẳng mà không gọi LLM. Bản `ActiveRecallManager` trong `liva-storage` đã đánh dấu `#[deprecated]`.
 
