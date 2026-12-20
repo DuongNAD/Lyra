@@ -35,7 +35,7 @@ docs/
 │   ├── 06-liva-tools.md
 │   ├── 07-liva-desktop-src-tauri.md
 │   ├── 08-liva-ui.md                      # Giao diện Vue 3: trang widget/dashboard/setup, lớp nền tảng, test
-│   ├── 09-liva-body-link.md               # Giao thức Body Link v1 (17 opcode, TLS 1.3 mTLS, SPAKE2) và liva-body-sim
+│   ├── 09-liva-body-link.md               # Giao thức Body Link v1 (18 opcode, TLS 1.3 mTLS, SPAKE2) và liva-body-sim
 │   └── 10-liva-cup-bridge.md              # Cầu nối Cốc Lyra trên Pi (local_ws, MCP, WLED, GPIO mute, --health)
 ├── 03-phat-trien-van-hanh/                # Cấu hình, model, build, kiểm thử, vận hành
 │   ├── 01-cau-hinh-va-bien-moi-truong.md  # Danh mục biến môi trường LIVA_* và giá trị mặc định

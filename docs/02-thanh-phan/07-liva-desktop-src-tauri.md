@@ -99,7 +99,7 @@ Bộ cài NSIS, cài theo người dùng hiện tại, tiếng Việt và tiến
 
 ## 9. Hạn chế đã biết
 
-- Không có system tray: không có mã tray trong `src/` và Cargo.toml không bật feature `tray-icon` (`liva-desktop/src-tauri/Cargo.toml:42`).
+- System tray có từ K33 (không còn là hạn chế): `liva-desktop/src-tauri/Cargo.toml` bật feature `tray-icon` của `tauri`; `liva-desktop/src-tauri/src/lib.rs#setup_system_tray` dựng biểu tượng `lyra-tray` với menu Mở/Ẩn/Thoát, và `liva-desktop/src-tauri/src/lib.rs#window_close_policy` làm nút đóng cửa sổ `dashboard` chỉ ẩn cửa sổ (`ClosePolicy::HideInstead`) cho tới khi chọn Thoát ở tray (test `liva-desktop/src-tauri/src/lib.rs#k33_tray_quit_tests`).
 - `set_eco_mode`, `open_setup`, `toggle_ghost_mode` và hai sự kiện Eco Mode là mã mồ côi trên bản build (mục 4, 5 và 7).
 - Dashboard có quyền gọi `cua:query_audit_logs` nhưng chưa có màn hình nào hiển thị sổ kiểm toán CUA (xem [liva-cua](05-liva-cua.md)).
 - Ghost Mode dựa trên thăm dò định kỳ, nên trạng thái click xuyên qua có thể trễ tới một chu kỳ (30–500 ms khi có vùng tương tác; 1000 ms khi widget ẩn hoặc danh sách vùng rỗng; dài hơn ở Eco Mode) sau khi con trỏ đổi vùng.
