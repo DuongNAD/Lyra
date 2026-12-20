@@ -68,12 +68,14 @@ pub use crate::mute::{
 };
 pub use crate::offline_mode::{
     DEFAULT_COLD_BOOT_GRACE, DEFAULT_OFFLINE_DRAIN_TIMEOUT, DEFAULT_OFFLINE_GRACE,
+    DEFAULT_OFFLINE_MAX_RESTARTS, DEFAULT_OFFLINE_RESTART_BACKOFFS, DEFAULT_OFFLINE_RESTART_WINDOW,
     DEFAULT_OFFLINE_TZ_OFFSET_MINUTES, LocalTimerState, LocalWallTime, MAX_MODEL_DIR_BYTES,
     MAX_MODEL_DIR_FILES, MAX_SIDECAR_LINE_BYTES, OFFLINE_AUDIO_CHANNEL_CAPACITY, OfflineAsrConfig,
     OfflineClock, OfflineError, OfflineModeMachine, OfflineRuntimeTelemetry, SidecarTranscriptLine,
     SystemOfflineClock, VolumeExecutor, WpctlVolumeExecutor, build_wpctl_args,
     compute_model_dir_sha256, format_volume_result_text, handle_sidecar_transcript,
-    normalize_sha256_hex, verify_model_dir_sha256, wall_time_from_unix_secs,
+    normalize_sha256_hex, parse_offline_min_confidence, verify_model_dir_sha256,
+    wall_time_from_unix_secs,
 };
 pub use crate::pairing_clap::{
     CLAP_BANDPASS_HIGH_HZ, CLAP_BANDPASS_LOW_HZ, CLAP_COOLDOWN_MS, CLAP_LOW_BAND_CUTOFF_HZ,

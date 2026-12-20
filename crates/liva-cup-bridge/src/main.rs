@@ -9,7 +9,8 @@ use clap::Parser;
 use liva_cup_bridge::{
     BridgeConfig, BridgeServer, DEFAULT_MAX_LOCAL_CLIENTS, DEFAULT_OFFLINE_TZ_OFFSET_MINUTES,
     DEFAULT_WLED_MAX_BRIGHTNESS, DiscoveryConfig, HardwareAecMode, HealthConfig, McpServerConfig,
-    OfflineAsrConfig, WledConfig, compute_model_dir_sha256, format_health_report, run_health_check,
+    OfflineAsrConfig, WledConfig, compute_model_dir_sha256, format_health_report,
+    parse_offline_min_confidence, run_health_check,
 };
 use tracing::{error, info};
 
@@ -101,6 +102,16 @@ struct Cli {
     /// Mã băm SHA-256 (64 ký tự hex) bắt buộc của thư mục model ngoại tuyến; sai hash từ chối fail-closed (K252).
     #[arg(long)]
     offline_asr_model_sha256: Option<String>,
+
+    /// Ngưỡng độ tin cậy tối thiểu `[0.0, 1.0]` của dòng JSON từ sidecar ASR ngoại tuyến (KA90 / N94).
+    /// Mặc định giữ `0.0`: việc chọn ngưỡng vận hành thuộc phép đo `N44`.
+    #[arg(
+        long,
+        default_value_t = 0.0,
+        allow_hyphen_values = true,
+        value_parser = parse_offline_min_confidence
+    )]
+    offline_asr_min_confidence: f32,
 
     /// Số giây mất nối PC liên tục trước khi bật chế độ lệnh ngoại tuyến (K109 §4: mặc định 30 s).
     #[arg(long, default_value_t = 30)]
@@ -203,6 +214,7 @@ async fn main() {
             cold_boot_grace: Duration::from_secs(cli.offline_cold_boot_grace_secs),
             drain_timeout: Duration::from_millis(cli.offline_drain_timeout_ms.min(3000)),
             tz_offset_minutes: cli.offline_tz_offset_minutes,
+            min_confidence: cli.offline_asr_min_confidence,
             ..OfflineAsrConfig::default()
         },
         ..BridgeConfig::default()

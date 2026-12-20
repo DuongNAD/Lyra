@@ -1157,14 +1157,18 @@ describe('K251 CupApp.vue — tích hợp camera ghép đôi fail-closed & 0 log
 describe('K251 Câu 4(a) — Chromium Managed Policy loopback-only & install/uninstall.sh', () => {
   const REPO_ROOT = resolve(__dirname, '../../..');
 
-  it('liva-cup-media.json chỉ cấp VideoCaptureAllowedUrls cho http://127.0.0.1:9444 (0 wildcard)', () => {
+  it('liva-cup-media.json chỉ cấp VideoCaptureAllowedUrls và AudioCaptureAllowedUrls cho http://127.0.0.1:9444 (0 wildcard)', () => {
     const raw = readFileSync(
       resolve(REPO_ROOT, 'deploy/cup/chromium-policies/liva-cup-media.json'),
       'utf8',
     );
-    const parsed = JSON.parse(raw) as { VideoCaptureAllowedUrls?: unknown };
+    const parsed = JSON.parse(raw) as {
+      VideoCaptureAllowedUrls?: unknown;
+      AudioCaptureAllowedUrls?: unknown;
+    };
     expect(parsed).toEqual({
       VideoCaptureAllowedUrls: ['http://127.0.0.1:9444'],
+      AudioCaptureAllowedUrls: ['http://127.0.0.1:9444'],
     });
     expect(raw).not.toContain('*');
   });

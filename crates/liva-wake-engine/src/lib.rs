@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Trained wake-word classifier — the real detector `wake.rs`'s module docs
 //! call "a dedicated openWakeWord-style detector" that can replace the
 //! transcription-based `asr_prefix` heuristic.
@@ -41,8 +42,80 @@
 //! only the newly arrived mel frames and uncached embedding windows while
 //! preserving `top_db = 80 dB` window-floor equivalence with `predict_raw`.
 use ort::{session::Session, value::Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
+use std::io::Read;
 use std::path::Path;
+
+pub const MIN_WAKE_THRESHOLD: f32 = 0.30;
+pub const MAX_WAKE_THRESHOLD: f32 = 0.95;
+pub const DEFAULT_WAKE_THRESHOLD: f32 = 0.58;
+
+/// Xác thực ngưỡng tin cậy của classifier đánh thức trong `[0.30, 0.95]`.
+pub fn validate_wake_threshold(threshold: f32) -> Result<f32, String> {
+    if !threshold.is_finite() || !(MIN_WAKE_THRESHOLD..=MAX_WAKE_THRESHOLD).contains(&threshold) {
+        return Err(format!(
+            "Ngưỡng mô hình từ đánh thức phải nằm trong khoảng {MIN_WAKE_THRESHOLD:.2}..={MAX_WAKE_THRESHOLD:.2} (nhận {threshold})"
+        ));
+    }
+    Ok(threshold)
+}
+
+fn normalize_sha256_hex(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected_hex SHA-256 phải gồm đúng 64 ký tự hex".to_string());
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+fn bytes_to_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn constant_time_eq_ascii(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+/// Xác minh SHA-256 của tệp model đánh thức theo hằng thời gian trước khi nạp ORT.
+/// Trả về chuỗi hex chữ thường đã xác minh; sai băm, thiếu tệp hoặc hex không hợp lệ đều trả `Err`.
+pub fn verify_wake_model_sha256(path: &Path, expected_hex: &str) -> Result<String, String> {
+    let expected = normalize_sha256_hex(expected_hex)?;
+    let display_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("model");
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("không mở được tệp model '{display_name}': {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("không đọc được tệp model '{display_name}': {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = bytes_to_lower_hex(&hasher.finalize());
+    if constant_time_eq_ascii(actual.as_bytes(), expected.as_bytes()) {
+        Ok(actual)
+    } else {
+        Err(format!(
+            "SHA-256 không khớp cho '{display_name}': mong đợi {expected}, thực tế {actual}"
+        ))
+    }
+}
 
 const SAMPLE_RATE: usize = 16000;
 const RING_SECONDS: f32 = 2.5; // just above the model's ~2s minimum
@@ -299,7 +372,7 @@ impl TrainedWakeDetector {
 
     /// Cập nhật nóng ngưỡng tin cậy classifier (`0.30..=0.95`, từ chối `NaN`/ngoài dải).
     pub fn set_threshold(&mut self, threshold: f32) -> Result<f32, String> {
-        let valid = crate::wake::validate_wake_threshold(threshold)?;
+        let valid = validate_wake_threshold(threshold)?;
         self.threshold = valid;
         Ok(valid)
     }
@@ -929,5 +1002,43 @@ mod tests {
             corrupted_max_diff > 1e-4,
             "NC failed: dropping 1 mel frame only produced diff={corrupted_max_diff:.6e} (<= 1e-4)"
         );
+    }
+
+    #[test]
+    fn ka94_verify_wake_model_sha256_accepts_match_and_rejects_mismatch() {
+        let unique = format!(
+            "liva-wake-engine-sha256-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let model_path = dir.join("dummy.onnx");
+        let original = b"liva-wake-engine-test-payload-0123456789";
+        std::fs::write(&model_path, original).expect("write dummy model");
+
+        let expected = bytes_to_lower_hex(&Sha256::digest(original));
+        let ok = verify_wake_model_sha256(&model_path, &expected.to_ascii_uppercase())
+            .expect("matching uppercase sha256 should pass");
+        assert_eq!(ok, expected);
+
+        let mut flipped = original.to_vec();
+        flipped[7] ^= 0x01;
+        std::fs::write(&model_path, &flipped).expect("write flipped model");
+        let err = verify_wake_model_sha256(&model_path, &expected)
+            .expect_err("1-byte modified model must fail");
+        assert!(err.contains("SHA-256 không khớp"), "unexpected err: {err}");
+        assert!(
+            !err.contains(&dir.display().to_string()),
+            "must not leak full path"
+        );
+
+        assert!(verify_wake_model_sha256(&model_path, "not-hex").is_err());
+        assert!(verify_wake_model_sha256(&dir.join("missing.onnx"), &expected).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

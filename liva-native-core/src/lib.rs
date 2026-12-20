@@ -41,7 +41,7 @@ pub mod tts;
 pub mod vision;
 pub mod visual_memory;
 pub mod wake;
-pub mod wake_model;
+pub use liva_wake_engine as wake_model;
 pub mod webrtc;
 
 pub use webrtc::voice_coordinator::{VoiceCoordinator, VoiceIpcEvent, WakeProbeResponse};
