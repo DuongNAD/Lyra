@@ -709,7 +709,11 @@ mod tests {
     use super::*;
 
     fn fixtures_dir() -> Option<std::path::PathBuf> {
-        for candidate in ["models/wake_fixtures", "../models/wake_fixtures"] {
+        for candidate in [
+            "models/wake_fixtures",
+            "../models/wake_fixtures",
+            "../../models/wake_fixtures",
+        ] {
             let p = std::path::PathBuf::from(candidate);
             if p.exists() {
                 return Some(p);
