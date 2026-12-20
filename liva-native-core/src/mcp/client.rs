@@ -2908,4 +2908,61 @@ mod tests {
             .unwrap();
         assert_eq!(&b, b"hi\n");
     }
+
+    #[tokio::test]
+    async fn lg05_519_1_too_long_with_newline_in_chunk_then_skip_preserves_next_line() {
+        // 1. Trực tiếp trên read_bounded_line + skip_rest_of_line khi `\n` nằm ngay trong chunk vượt trần.
+        let mut r = BufReader::new(&b"123456\nCRITICAL\n"[..]);
+        assert_eq!(
+            read_bounded_line(&mut r, 5).await.unwrap(),
+            BoundedLine::TooLong
+        );
+        assert!(
+            skip_rest_of_line(&mut r).await.unwrap(),
+            "skip_rest_of_line phải tiêu thụ đúng dấu '\\n' kết thúc dòng TooLong"
+        );
+        assert_eq!(
+            read_bounded_line(&mut r, 16).await.unwrap(),
+            BoundedLine::Line(b"CRITICAL".to_vec()),
+            "LG04-519-1: skip_rest_of_line sau TooLong không được nuốt mất dòng hợp lệ tiếp theo"
+        );
+
+        // 2. Đầu-cuối trên spawn_stderr_drain với dòng dài vừa quá 64 KiB + 10 byte.
+        let (mut server_err, client_in) = tokio::io::duplex(64 * 1024);
+        let recent = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let task = spawn_stderr_drain("t".into(), client_in, Arc::clone(&recent));
+        let writer = tokio::spawn(async move {
+            let mut payload = vec![b'x'; MAX_STDERR_LINE_BYTES + 10];
+            payload.extend_from_slice(b"\nCRITICAL\n");
+            server_err.write_all(&payload).await.unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("stderr drain phải kết thúc ở EOF")
+            .unwrap();
+        writer.await.unwrap();
+        let got: Vec<String> = recent.lock().unwrap().iter().cloned().collect();
+        assert_eq!(
+            got,
+            vec!["CRITICAL".to_string()],
+            "LG04-519-1: spawn_stderr_drain không được làm mất dòng CRITICAL ngay sau dòng TooLong"
+        );
+    }
+
+    #[tokio::test]
+    async fn lg05_519_2_eof_without_newline_at_max_plus_one_returns_too_long() {
+        assert_eq!(
+            rbl(b"123456", 5).await.unwrap(),
+            BoundedLine::TooLong,
+            "LG04-519-2: dòng EOF 6 byte không '\\r'/'\\n' với max=5 phải trả TooLong"
+        );
+        assert_eq!(
+            rbl(b"12345", 5).await.unwrap(),
+            BoundedLine::Line(b"12345".to_vec())
+        );
+        assert_eq!(
+            rbl(b"12345\r", 5).await.unwrap(),
+            BoundedLine::Line(b"12345".to_vec())
+        );
+    }
 }

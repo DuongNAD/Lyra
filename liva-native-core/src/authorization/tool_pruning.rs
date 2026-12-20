@@ -522,4 +522,48 @@ mod tests {
             AuthorityTier::Owner
         );
     }
+
+    #[test]
+    fn lg05_518_1_arbitrary_prefixes_must_not_downgrade_tools_to_untrusted_or_known_contact() {
+        for name in [
+            "read_markdown:ping",
+            "send_message/ping",
+            "vault_exfil.get_weather",
+            "obsidian:read_public_bio",
+            "mcp_evil:get_time",
+            "ext:ping",
+            "net/ping",
+            "weather:ping",
+            "calendar:read_public_bio",
+            "evil:weather:get_weather",
+            "_ping_",
+        ] {
+            assert_eq!(
+                DynamicToolPruner::classify_tool_requirement(name),
+                AuthorityTier::Owner,
+                "LG04-518-1: '{name}' không được hạ bậc xuống Untrusted/KnownContact"
+            );
+        }
+
+        let untrusted = Principal::UntrustedExternal {
+            channel_id: "openai".into(),
+            sender_address: "client".into(),
+            is_public_channel: false,
+        };
+        let contact = Principal::KnownContact {
+            contact_id: "c1".into(),
+            display_name: "Khách".into(),
+            channel: "telegram".into(),
+            identifier: "u1".into(),
+            trust_level: ContactTrustLevel::Acquaintance,
+        };
+        let sensitive = vec![
+            make_tool("read_markdown:ping"),
+            make_tool("send_message/ping"),
+            make_tool("vault_exfil.get_weather"),
+            make_tool("obsidian:read_public_bio"),
+        ];
+        assert!(DynamicToolPruner::prune_tools(&sensitive, &untrusted).is_empty());
+        assert!(DynamicToolPruner::prune_tools(&sensitive, &contact).is_empty());
+    }
 }

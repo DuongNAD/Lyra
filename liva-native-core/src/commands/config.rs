@@ -3591,4 +3591,72 @@ mod tests {
         )
         .expect("chưa tồn tại vẫn nhận");
     }
+
+    #[test]
+    fn lg05_512_1_local_models_dir_rejects_parent_traversal_relative_and_symlink_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config.json");
+
+        // 1. Chặn đường dẫn chứa `..` (kể cả đích chưa tồn tại) và đường dẫn tương đối.
+        let parent_inside_tmp = dir
+            .path()
+            .join("sub")
+            .join("..")
+            .join("nonexistent_models_lg05")
+            .to_string_lossy()
+            .to_string();
+        for bad in [
+            r"C:\Users\Public\..\..\Windows\nonexistent_lg05",
+            "/tmp/../etc/nonexistent_lg05",
+            parent_inside_tmp.as_str(),
+            "models",
+            "./models",
+            "../etc",
+        ] {
+            let patch = json!({"ai":{"localModelsDir": bad}});
+            assert!(
+                update_config_at(&cfg, &patch).is_err(),
+                "LG04-512-1: validate_models_dir_config_patch phải chặn đường dẫn '{bad}'"
+            );
+        }
+        assert!(
+            !cfg.exists(),
+            "không được ghi tệp cấu hình khi patch ai.localModelsDir bị từ chối"
+        );
+
+        // 2. Chặn symlink/junction tổ tiên trỏ vào thư mục hệ thống kèm thư mục con chưa tồn tại.
+        struct LinkCleanupGuard(PathBuf);
+        impl Drop for LinkCleanupGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.0);
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let link = dir.path().join("sys_link_lg05");
+        #[cfg(windows)]
+        let link_created = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(r"C:\Windows")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        #[cfg(unix)]
+        let link_created = std::os::unix::fs::symlink("/etc", &link).is_ok();
+
+        let _link_guard = LinkCleanupGuard(link.clone());
+        assert!(
+            link_created,
+            "phải tạo được liên kết/junction thử nghiệm trong tempdir"
+        );
+        let nested_nonexistent = link
+            .join("nonexistent_child_lg05")
+            .to_string_lossy()
+            .to_string();
+        assert!(
+            update_config_at(&cfg, &json!({"ai":{"localModelsDir": nested_nonexistent}})).is_err(),
+            "LG04-512-1: phải canonicalize tổ tiên gần nhất và chặn symlink/junction vào thư mục hệ thống"
+        );
+    }
 }
