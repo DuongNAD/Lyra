@@ -1303,4 +1303,59 @@ mod ld02_03_tests {
             );
         }
     }
+
+    /// LD02-03: tên thiết bị Windows (`NUL`, `CON`, `PRN`, `AUX`, `COM1`, `LPT1`, kể cả có đuôi
+    /// `.wav`) phải bị chặn ngay từ kiểm đường dẫn để không bao giờ treo khi mở `CON` hoặc đọc
+    /// thiết bị ký tự.
+    #[test]
+    fn ld02_03_chan_ten_thiet_bi_windows() {
+        for dev in [
+            "NUL",
+            "nul",
+            "CON",
+            "PRN",
+            "AUX",
+            "COM1",
+            "LPT1",
+            "NUL.wav",
+            r"dir\CON.wav",
+            "dir/aux.wav",
+        ] {
+            assert!(
+                validate_safe_input_path(Path::new(dev)).is_err(),
+                "LD02-03: tên thiết bị Windows phải bị chặn: {dev}"
+            );
+            assert!(
+                read_wav_file_bytes_bounded(Path::new(dev)).is_err(),
+                "LD02-03: read_wav_file_bytes_bounded phải từ chối thiết bị: {dev}"
+            );
+        }
+    }
+
+    /// LD02-03: trên Unix, mở FIFO phải dùng `O_NONBLOCK` để trả `Err` ngay thay vì treo vĩnh viễn
+    /// luồng `spawn_blocking`. Bọc trong luồng con + timeout 2 giây để ở commit đỏ không treo test runner.
+    #[cfg(unix)]
+    #[test]
+    fn ld02_03_read_wav_file_bytes_bounded_tu_choi_fifo_khong_treo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("hang.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("spawn mkfifo");
+        assert!(status.success(), "mkfifo phải thành công: {status}");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fifo_clone = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_wav_file_bytes_bounded(&fifo_clone));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("LD02-03: read_wav_file_bytes_bounded bị treo trên FIFO (thiếu O_NONBLOCK)");
+        assert!(
+            result.is_err(),
+            "LD02-03: FIFO phải bị từ chối bằng Err, nhận: {result:?}"
+        );
+    }
 }
