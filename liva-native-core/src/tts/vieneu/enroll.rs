@@ -400,7 +400,12 @@ fn open_input_file_nonblocking(path: &Path) -> Result<std::fs::File, String> {
             .read(true)
             .custom_flags(UNIX_O_NONBLOCK)
             .open(path)
-            .map_err(|e| format!("không mở được tệp {}: {e}", path.display()))
+            .map_err(|e| {
+                format!(
+                    "Không truy cập được tệp WAV {} (không mở được tệp): {e}",
+                    path.display()
+                )
+            })
     }
 
     #[cfg(not(any(
@@ -421,15 +426,24 @@ fn open_input_file_nonblocking(path: &Path) -> Result<std::fs::File, String> {
         )
     )))]
     {
-        let pre = std::fs::metadata(path)
-            .map_err(|e| format!("không đọc được thông tin tệp {}: {e}", path.display()))?;
+        let pre = std::fs::metadata(path).map_err(|e| {
+            format!(
+                "Không truy cập được tệp WAV {} (không đọc được thông tin tệp): {e}",
+                path.display()
+            )
+        })?;
         if !pre.is_file() {
             return Err(format!(
                 "đường dẫn không phải tệp thường: {}",
                 path.display()
             ));
         }
-        std::fs::File::open(path).map_err(|e| format!("không mở được tệp {}: {e}", path.display()))
+        std::fs::File::open(path).map_err(|e| {
+            format!(
+                "Không truy cập được tệp WAV {} (không mở được tệp): {e}",
+                path.display()
+            )
+        })
     }
 }
 
@@ -441,7 +455,12 @@ fn open_input_file_nonblocking(path: &Path) -> Result<std::fs::File, String> {
             path.display()
         ));
     }
-    std::fs::File::open(path).map_err(|e| format!("không mở được tệp {}: {e}", path.display()))
+    std::fs::File::open(path).map_err(|e| {
+        format!(
+            "Không truy cập được tệp WAV {} (không mở được tệp): {e}",
+            path.display()
+        )
+    })
 }
 
 /// Read raw WAV bytes from disk after path traversal / UNC / NT prefix / Windows device checks,
@@ -453,9 +472,12 @@ pub fn read_wav_file_bytes_bounded(path: &Path) -> Result<Vec<u8>, String> {
 
     validate_safe_input_path(path)?;
     let file = open_input_file_nonblocking(path)?;
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("không đọc được thông tin tệp {}: {e}", path.display()))?;
+    let meta = file.metadata().map_err(|e| {
+        format!(
+            "Không truy cập được tệp WAV {} (không đọc được thông tin tệp): {e}",
+            path.display()
+        )
+    })?;
     if !meta.is_file() {
         return Err(format!(
             "đường dẫn không phải tệp thường: {}",
@@ -464,7 +486,7 @@ pub fn read_wav_file_bytes_bounded(path: &Path) -> Result<Vec<u8>, String> {
     }
     if meta.len() > MAX_WAV_BYTES as u64 {
         return Err(format!(
-            "tệp WAV vượt quá giới hạn {} MB ({} byte)",
+            "Tệp WAV quá lớn: vượt quá giới hạn {} MB ({} byte)",
             MAX_WAV_BYTES / (1024 * 1024),
             meta.len()
         ));
@@ -475,7 +497,7 @@ pub fn read_wav_file_bytes_bounded(path: &Path) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("không đọc được tệp {}: {e}", path.display()))?;
     if bytes.len() > MAX_WAV_BYTES {
         return Err(format!(
-            "tệp WAV vượt quá giới hạn {} MB (đọc vượt {} byte)",
+            "Tệp WAV quá lớn: vượt quá giới hạn {} MB (đọc vượt {} byte)",
             MAX_WAV_BYTES / (1024 * 1024),
             MAX_WAV_BYTES
         ));
