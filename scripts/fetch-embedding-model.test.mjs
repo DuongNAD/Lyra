@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 
 const REPO = path.resolve(import.meta.dirname, '..')
 const SCRIPT = path.join(REPO, 'scripts', 'fetch-embedding-model.mjs')
@@ -44,14 +45,15 @@ globalThis.fetch = async (url, init = {}) => {
   const chay = (timeout = 20000) =>
     spawnSync(
       process.execPath,
-      ['--import', preload, SCRIPT, '--dir', dich],
+      ['--import', pathToFileURL(preload).href, SCRIPT, '--dir', dich],
       {
         encoding: 'utf8',
         timeout,
         env: { ...process.env, LIVA_EMBED_IDLE_TIMEOUT_MS: '300' },
       },
     )
-  const urls = () => (fs.existsSync(nhatKy) ? fs.readFileSync(nhatKy, 'utf8').trim().split('\n') : [])
+  const urls = () =>
+    fs.existsSync(nhatKy) ? fs.readFileSync(nhatKy, 'utf8').trim().split('\n').filter(Boolean) : []
   const tepDich = () => (fs.existsSync(dich) ? fs.readdirSync(dich) : [])
   return { goc, dich, chay, urls, tepDich }
 }
@@ -60,6 +62,8 @@ test('nội dung sai SHA-256 bị từ chối: thoát 1, không để lại tệ
   const e = dung('sai')
   t.after(() => fs.rmSync(e.goc, { recursive: true, force: true }))
   const r = e.chay()
+  assert.doesNotMatch(r.stderr, /ERR_UNSUPPORTED_ESM_URL_SCHEME/, `preload lỗi đường dẫn:\n${r.stderr}`)
+  assert.ok(e.urls().length > 0, `script chưa chạy tới fetch:\n${r.stdout}${r.stderr}`)
   assert.equal(r.status, 1, `phải thoát 1, nhận ${r.status}\n${r.stdout}${r.stderr}`)
   assert.deepEqual(e.tepDich(), [], 'không được để model.onnx / tokenizer.json / .dangtai sai hash')
 })
@@ -67,7 +71,8 @@ test('nội dung sai SHA-256 bị từ chối: thoát 1, không để lại tệ
 test('chỉ tải từ URL ghim revision commit, không phải nhánh di động /resolve/main', (t) => {
   const e = dung('sai')
   t.after(() => fs.rmSync(e.goc, { recursive: true, force: true }))
-  e.chay()
+  const r = e.chay()
+  assert.doesNotMatch(r.stderr, /ERR_UNSUPPORTED_ESM_URL_SCHEME/, `preload lỗi đường dẫn:\n${r.stderr}`)
   const urls = e.urls()
   assert.ok(urls.length > 0, 'phải có ít nhất một lần tải')
   for (const u of urls) {
@@ -80,6 +85,8 @@ test('máy chủ treo không trả gì thì script tự bỏ cuộc (có timeout
   const e = dung('treo')
   t.after(() => fs.rmSync(e.goc, { recursive: true, force: true }))
   const r = e.chay(8000)
+  assert.doesNotMatch(r.stderr, /ERR_UNSUPPORTED_ESM_URL_SCHEME/, `preload lỗi đường dẫn:\n${r.stderr}`)
+  assert.ok(e.urls().length > 0, `script chưa chạy tới fetch:\n${r.stdout}${r.stderr}`)
   assert.notEqual(r.error?.code, 'ETIMEDOUT', 'script treo, bị test giết')
   assert.equal(r.status, 1, `phải thoát 1, nhận ${r.status}\n${r.stdout}${r.stderr}`)
   assert.deepEqual(e.tepDich(), [])
