@@ -335,6 +335,37 @@ impl VoiceCoordinator {
         }
     }
 
+    /// Chạy xử lý mic rồi quét wake streaming trong một tác vụ `spawn_blocking`
+    /// (LD09-04). `detect` nhận `WakeGate` đang bị khoá và mẫu đã làm sạch; hook/log
+    /// của kết quả phát hiện do caller làm sau khi khoá đã nhả.
+    async fn process_mic_and_wake_blocking<P, D>(
+        process: P,
+        wake_gate: Arc<Mutex<crate::wake::WakeGate>>,
+        detect: D,
+    ) -> Result<
+        (
+            crate::webrtc::session::MicProcessingOutput,
+            Option<(String, f32)>,
+        ),
+        String,
+    >
+    where
+        P: FnOnce() -> Result<crate::webrtc::session::MicProcessingOutput, String> + Send + 'static,
+        D: FnOnce(&mut crate::wake::WakeGate, &[f32]) -> Option<(String, f32)> + Send + 'static,
+    {
+        tokio::task::spawn_blocking(move || {
+            process().map(|output| {
+                let detection = wake_gate
+                    .lock()
+                    .ok()
+                    .and_then(|mut gate| detect(&mut gate, &output.speech_samples));
+                (output, detection)
+            })
+        })
+        .await
+        .map_err(|e| format!("Audio pipeline task panicked: {e}"))?
+    }
+
     /// Ingest a microphone audio chunk (16kHz mono PCM f32) into the voice pipeline.
     pub async fn ingest_mic_chunk(&self, _seq_id: u32, samples: Vec<f32>) -> Result<(), String> {
         if samples.is_empty() {
@@ -343,23 +374,26 @@ impl VoiceCoordinator {
 
         let voice_session_capture = self.voice_session.clone();
         let samples_vec = samples;
-        let mic_output =
-            tokio::task::spawn_blocking(move || voice_session_capture.process_mic(samples_vec))
-                .await
-                .map_err(|e| format!("Audio pipeline task panicked: {e}"))??;
+        // LD09-04: AEC/GTCRN/VAD (`process_mic`) và classifier wake streaming
+        // (`check_streaming`, ONNX đồng bộ dưới khoá `WakeGate`) cùng chạy trong MỘT
+        // tác vụ blocking, không để suy luận chạy sau `await` trên luồng worker Tokio.
+        let (mic_output, detection) = Self::process_mic_and_wake_blocking(
+            move || voice_session_capture.process_mic(samples_vec),
+            Arc::clone(&self.wake_gate),
+            |gate, cleaned| gate.check_streaming(cleaned),
+        )
+        .await?;
         let events = mic_output.events;
         let cleaned_samples = mic_output.speech_samples;
 
-        if let Ok(mut gate) = self.wake_gate.lock() {
-            if let Some((name, score)) = gate.check_streaming(&cleaned_samples) {
-                info!(
-                    "Wake word detected (streaming classifier): {} ({:.3})",
-                    name, score
-                );
-                #[cfg(any(test, feature = "test-voice-hooks"))]
-                if let Some(hook) = self.on_wake_detected.as_ref() {
-                    hook(&name, score);
-                }
+        if let Some((name, score)) = detection {
+            info!(
+                "Wake word detected (streaming classifier): {} ({:.3})",
+                name, score
+            );
+            #[cfg(any(test, feature = "test-voice-hooks"))]
+            if let Some(hook) = self.on_wake_detected.as_ref() {
+                hook(&name, score);
             }
         }
 
@@ -741,11 +775,12 @@ impl VoiceCoordinator {
         emit: impl Fn(VoiceIpcEvent),
         seq_id: u32,
         samples: Vec<f32>,
-        mut score_clip: FScore,
+        score_clip: FScore,
         transcribe: FStt,
     ) -> Result<WakeProbeResponse, String>
     where
-        FScore: FnMut(&mut crate::wake::WakeGate, &[f32]) -> Option<(String, f32)>,
+        FScore:
+            FnOnce(&mut crate::wake::WakeGate, &[f32]) -> Option<(String, f32)> + Send + 'static,
         FStt: FnOnce(Vec<f32>) -> FutStt,
         FutStt: std::future::Future<Output = Option<String>>,
     {
@@ -774,18 +809,25 @@ impl VoiceCoordinator {
             return Ok(resp);
         }
 
-        let (uses_model, best_score, model_threshold) = {
-            let mut gate = wake_gate
-                .lock()
-                .map_err(|_| "WakeGate lock poisoned".to_string())?;
-            let uses_model = gate.uses_model();
-            let best_score = if uses_model {
-                score_clip(&mut gate, &samples)
-            } else {
-                None
-            };
-            (uses_model, best_score, gate.model_threshold())
-        };
+        // LD09-04: `score_clip` là suy luận ONNX đồng bộ dưới khoá `WakeGate`; chạy trong
+        // `spawn_blocking` để không chặn luồng worker Tokio. `samples` được chuyển vào
+        // rồi trả lại cho đường STT phía dưới.
+        let probe_gate = Arc::clone(wake_gate);
+        let (uses_model, best_score, model_threshold, samples) =
+            tokio::task::spawn_blocking(move || {
+                let mut gate = probe_gate
+                    .lock()
+                    .map_err(|_| "WakeGate lock poisoned".to_string())?;
+                let uses_model = gate.uses_model();
+                let best_score = if uses_model {
+                    score_clip(&mut gate, &samples)
+                } else {
+                    None
+                };
+                Ok::<_, String>((uses_model, best_score, gate.model_threshold(), samples))
+            })
+            .await
+            .map_err(|e| format!("Wake probe task failed: {e}"))??;
 
         let clip_score = if uses_model {
             best_score
@@ -1451,6 +1493,191 @@ mod tests {
         .await
         .expect("probe 2");
         assert!(!r2.matched, "0.70 <= 0.80 phải matched=false");
+    }
+
+    /// LD09-04: `score_clip` (suy luận ONNX đồng bộ) phải chạy trên luồng blocking,
+    /// không phải luồng worker của Tokio đang chạy future của probe.
+    #[tokio::test(flavor = "current_thread")]
+    async fn ld09_04_probe_score_clip_chay_tren_luong_khac_luong_runtime() {
+        let gate = Arc::new(Mutex::new(crate::wake::WakeGate::for_mode_for_test(
+            crate::wake::WakeMode::TrainedModel,
+            0.60,
+        )));
+        let runtime_thread = std::thread::current().id();
+        let scorer_thread = Arc::new(Mutex::new(None));
+        let scorer_thread_cb = Arc::clone(&scorer_thread);
+
+        let resp = VoiceCoordinator::evaluate_wake_probe_with(
+            &gate,
+            |_| {},
+            1,
+            vec![0.01f32; 16_000],
+            move |_g, _a| {
+                *scorer_thread_cb.lock().unwrap() = Some(std::thread::current().id());
+                Some(("wake_fake".to_string(), 0.70))
+            },
+            |_a| async { None },
+        )
+        .await
+        .expect("probe");
+
+        assert!(resp.matched, "0.70 > 0.60 vẫn phải khớp classifier");
+        let scorer_thread = scorer_thread.lock().unwrap().expect("scorer đã chạy");
+        assert_ne!(
+            scorer_thread, runtime_thread,
+            "score_clip không được chạy trên luồng của runtime Tokio"
+        );
+    }
+
+    /// LD09-04: trong lúc scorer chậm đang chạy, timer trên runtime MỘT luồng vẫn
+    /// phải chạy được. Mã cũ chặn luồng duy nhất nên cờ không bao giờ được bật.
+    #[tokio::test(flavor = "current_thread")]
+    async fn ld09_04_probe_scorer_cham_khong_chan_timer_cua_runtime() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let gate = Arc::new(Mutex::new(crate::wake::WakeGate::for_mode_for_test(
+            crate::wake::WakeMode::TrainedModel,
+            0.60,
+        )));
+        let timer_fired = Arc::new(AtomicBool::new(false));
+        let timer_fired_task = Arc::clone(&timer_fired);
+        let timer_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            timer_fired_task.store(true, Ordering::SeqCst);
+        });
+        let timer_fired_scorer = Arc::clone(&timer_fired);
+        let saw_timer = Arc::new(AtomicBool::new(false));
+        let saw_timer_cb = Arc::clone(&saw_timer);
+
+        VoiceCoordinator::evaluate_wake_probe_with(
+            &gate,
+            |_| {},
+            1,
+            vec![0.01f32; 16_000],
+            move |_g, _a| {
+                // Giả lập suy luận chậm: đợi tối đa 2 s cho timer của runtime nhả cờ.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !timer_fired_scorer.load(Ordering::SeqCst)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                saw_timer_cb.store(timer_fired_scorer.load(Ordering::SeqCst), Ordering::SeqCst);
+                Some(("wake_fake".to_string(), 0.70))
+            },
+            |_a| async { None },
+        )
+        .await
+        .expect("probe");
+        timer_task.await.expect("timer task");
+
+        assert!(
+            saw_timer.load(Ordering::SeqCst),
+            "timer của runtime một luồng phải chạy được trong lúc scorer đang chạy"
+        );
+    }
+
+    fn ld09_04_mic_output() -> crate::webrtc::session::MicProcessingOutput {
+        crate::webrtc::session::MicProcessingOutput {
+            events: Vec::new(),
+            speech_samples: vec![0.02f32; 512],
+        }
+    }
+
+    /// LD09-04: `check_streaming` (ONNX đồng bộ) chạy cùng tác vụ blocking với
+    /// `process_mic`, không phải trên luồng runtime sau `await`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn ld09_04_streaming_detector_chay_tren_luong_khac_luong_runtime() {
+        let gate = Arc::new(Mutex::new(crate::wake::WakeGate::for_mode_for_test(
+            crate::wake::WakeMode::TrainedModel,
+            0.60,
+        )));
+        let runtime_thread = std::thread::current().id();
+        let detector_thread = Arc::new(Mutex::new(None));
+        let detector_thread_cb = Arc::clone(&detector_thread);
+
+        let (output, detection) = VoiceCoordinator::process_mic_and_wake_blocking(
+            || Ok(ld09_04_mic_output()),
+            gate,
+            move |_g, cleaned| {
+                assert_eq!(cleaned.len(), 512, "detector phải nhận speech_samples");
+                *detector_thread_cb.lock().unwrap() = Some(std::thread::current().id());
+                Some(("wake_fake".to_string(), 0.91))
+            },
+        )
+        .await
+        .expect("mic + wake");
+
+        assert_eq!(output.speech_samples.len(), 512);
+        assert_eq!(detection, Some(("wake_fake".to_string(), 0.91)));
+        let detector_thread = detector_thread.lock().unwrap().expect("detector đã chạy");
+        assert_ne!(
+            detector_thread, runtime_thread,
+            "check_streaming không được chạy trên luồng của runtime Tokio"
+        );
+    }
+
+    /// LD09-04: detector streaming chậm không được chặn timer của runtime một luồng.
+    #[tokio::test(flavor = "current_thread")]
+    async fn ld09_04_streaming_detector_cham_khong_chan_timer_cua_runtime() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let gate = Arc::new(Mutex::new(crate::wake::WakeGate::for_mode_for_test(
+            crate::wake::WakeMode::TrainedModel,
+            0.60,
+        )));
+        let timer_fired = Arc::new(AtomicBool::new(false));
+        let timer_fired_task = Arc::clone(&timer_fired);
+        let timer_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            timer_fired_task.store(true, Ordering::SeqCst);
+        });
+        let timer_fired_detector = Arc::clone(&timer_fired);
+        let saw_timer = Arc::new(AtomicBool::new(false));
+        let saw_timer_cb = Arc::clone(&saw_timer);
+
+        VoiceCoordinator::process_mic_and_wake_blocking(
+            || Ok(ld09_04_mic_output()),
+            gate,
+            move |_g, _cleaned| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !timer_fired_detector.load(Ordering::SeqCst)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                saw_timer_cb.store(
+                    timer_fired_detector.load(Ordering::SeqCst),
+                    Ordering::SeqCst,
+                );
+                None
+            },
+        )
+        .await
+        .expect("mic + wake");
+        timer_task.await.expect("timer task");
+
+        assert!(
+            saw_timer.load(Ordering::SeqCst),
+            "timer của runtime một luồng phải chạy được trong lúc detector đang chạy"
+        );
+    }
+
+    /// LD09-04: lỗi của `process_mic` được trả nguyên, detector không chạy.
+    #[tokio::test(flavor = "current_thread")]
+    async fn ld09_04_loi_process_mic_khong_goi_detector() {
+        let gate = Arc::new(Mutex::new(crate::wake::WakeGate::for_mode_for_test(
+            crate::wake::WakeMode::TrainedModel,
+            0.60,
+        )));
+        let err = VoiceCoordinator::process_mic_and_wake_blocking(
+            || Err("aec hỏng".to_string()),
+            gate,
+            |_g, _c| panic!("detector không được chạy khi process_mic lỗi"),
+        )
+        .await
+        .expect_err("phải trả lỗi");
+        assert_eq!(err, "aec hỏng");
     }
 
     #[test]
