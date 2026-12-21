@@ -1554,14 +1554,7 @@ mod tests {
         let hex32 = "0123456789abcdef".repeat(2);
         let tg_secret = ["AAH_", "TEST_", "FIXTURE_", "01234567890"].concat();
         let tg_tok = format!("{}:{tg_secret}", "555666");
-        let google_key = [
-            "AI",
-            "za",
-            "Sy",
-            &"FakeTestKey0123456789".repeat(1),
-            "abcdefghij12",
-        ]
-        .concat();
+        let google_key = ["AI", "za", "Sy", "FakeTestKey0123456789", "abcdefghij12"].concat();
         let gh_key = ["gh", "p_", &"0123456789abcdef".repeat(2), "1234"].concat();
         let aws_key = ["AK", "IA", "TESTEXAMPLE", "012345"].concat();
         let jwt_hdr = ["ey", "J", "hbGciOiJIUzI1NiJ9"].concat();
