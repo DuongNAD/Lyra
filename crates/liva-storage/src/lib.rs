@@ -387,13 +387,22 @@ fn process_transactional_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) -> 
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_millis() as i64;
-                match conn.execute(
-                    "INSERT INTO session_events (session_id, event_seq, event_type, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![session_id, event_seq as i64, event_type, payload, now_ms],
-                ) {
-                    Ok(_) => row_id = conn.last_insert_rowid(),
-                    Err(err) => op_err = Some(StorageError::Db(err)),
+                    .as_millis();
+                let now_ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
+                match i64::try_from(event_seq) {
+                    Ok(event_seq_i64) => match conn.execute(
+                        "INSERT INTO session_events (session_id, event_seq, event_type, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        rusqlite::params![session_id, event_seq_i64, event_type, payload, now_ms],
+                    ) {
+                        Ok(_) => row_id = conn.last_insert_rowid(),
+                        Err(err) => op_err = Some(StorageError::Db(err)),
+                    },
+                    Err(_) => {
+                        op_err = Some(StorageError::Actor(format!(
+                            "event_seq {event_seq} exceeds SQLite i64::MAX ({})",
+                            i64::MAX
+                        )));
+                    }
                 }
             }
             _ => {}
@@ -533,6 +542,9 @@ impl TrieNode {
     /// Recursively collects all unique fact keys stored in this node and its descendants.
     pub fn collect_all_fact_keys(&self, out: &mut Vec<String>) {
         if self.children.is_empty() {
+            if !self.is_end_of_word {
+                return;
+            }
             if out.is_empty() {
                 out.reserve(self.fact_keys.len());
                 for k in &self.fact_keys {
@@ -680,17 +692,10 @@ impl FactTrie {
             return results;
         }
 
+        let norm_prefix = trimmed.to_lowercase();
         let mut curr = &self.root;
-        for ch in trimmed.chars() {
-            if ch.is_uppercase() {
-                for lc in ch.to_lowercase() {
-                    if let Ok(idx) = curr.children.binary_search_by_key(&lc, |(c, _)| *c) {
-                        curr = &curr.children[idx].1;
-                    } else {
-                        return vec![];
-                    }
-                }
-            } else if let Ok(idx) = curr.children.binary_search_by_key(&ch, |(c, _)| *c) {
+        for ch in norm_prefix.chars() {
+            if let Ok(idx) = curr.children.binary_search_by_key(&ch, |(c, _)| *c) {
                 curr = &curr.children[idx].1;
             } else {
                 return vec![];
@@ -727,6 +732,42 @@ impl Default for ActiveRecallManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Default TTL (seconds) before an unanswered `PendingRecall` challenge expires and is pruned (LD05-11).
+const PENDING_RECALL_TTL_SECS: i64 = 300;
+/// Maximum number of concurrent pending active-recall sessions kept in memory (LD05-11).
+const MAX_PENDING_RECALLS: usize = 256;
+
+/// Compares a user's recall answer against `expected_answer` using contiguous
+/// Unicode alphanumeric word-token matching (avoiding substring false positives
+/// such as `"an"` matching `"banana"` or out-of-order scattered words).
+fn recall_answer_matches(user_text: &str, expected_answer: &str) -> bool {
+    let norm_expected = expected_answer.trim().to_lowercase();
+    if norm_expected.is_empty() {
+        return false;
+    }
+    let norm_user = user_text.trim().to_lowercase();
+    if norm_user.is_empty() {
+        return false;
+    }
+
+    let expected_tokens: Vec<&str> = norm_expected
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if expected_tokens.is_empty() {
+        return norm_user == norm_expected;
+    }
+
+    let user_tokens: Vec<&str> = norm_user
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    user_tokens.len() >= expected_tokens.len()
+        && user_tokens
+            .windows(expected_tokens.len())
+            .any(|window| window == expected_tokens.as_slice())
 }
 
 #[allow(deprecated)]
@@ -794,25 +835,37 @@ impl ActiveRecallManager {
 
     /// Intercept a conversation turn to evaluate or initiate active recall.
     pub fn try_intercept_turn(&self, user_text: &str, session_id: &str) -> Option<String> {
+        let now_ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        self.try_intercept_turn_at(user_text, session_id, now_ts)
+    }
+
+    fn try_intercept_turn_at(
+        &self,
+        user_text: &str,
+        session_id: &str,
+        now_ts: i64,
+    ) -> Option<String> {
         let mut pending = self
             .pending_challenges
             .lock()
             .unwrap_or_else(|e| e.into_inner());
 
-        // 1. Check if there's a pending challenge for this session.
+        // Prune expired pending challenges so abandoned sessions cannot leak unboundedly.
+        pending.retain(|_, item| {
+            let age = now_ts.saturating_sub(item.asked_at_ts);
+            (0..=PENDING_RECALL_TTL_SECS).contains(&age)
+        });
+
+        // 1. Check if there's an active (non-expired) pending challenge for this session.
         if let Some(challenge) = pending.remove(session_id) {
-            let norm_expected = challenge.expected_answer.trim().to_lowercase();
-            // Critical safeguard: empty expected_answer must never trigger a match.
-            if norm_expected.is_empty() {
+            if challenge.expected_answer.trim().is_empty() {
                 return None;
             }
 
-            let norm_user = user_text.trim().to_lowercase();
-            let is_correct = norm_user.contains(&norm_expected)
-                || norm_expected
-                    .split_whitespace()
-                    .all(|word| norm_user.contains(word));
-
+            let is_correct = recall_answer_matches(user_text, &challenge.expected_answer);
             let reply = if is_correct {
                 format!("Chính xác! Đáp án là: {}.", challenge.expected_answer)
             } else {
@@ -848,10 +901,17 @@ impl ActiveRecallManager {
                 return None;
             }
 
-            let now_ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64;
+            if !pending.contains_key(session_id)
+                && pending.len() >= MAX_PENDING_RECALLS
+                && let Some(oldest_key) = pending
+                    .iter()
+                    .min_by(|(ka, va), (kb, vb)| {
+                        va.asked_at_ts.cmp(&vb.asked_at_ts).then_with(|| ka.cmp(kb))
+                    })
+                    .map(|(k, _)| k.clone())
+            {
+                pending.remove(&oldest_key);
+            }
 
             pending.insert(
                 session_id.to_string(),
