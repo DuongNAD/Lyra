@@ -20,16 +20,6 @@ function cleanPath(p: string): string {
   return cleaned;
 }
 
-/**
- * Validates that the requested target path is safely contained within the vault directory.
- * Resolves relative paths, handles symlinks, blocks traversal, and handles OS differences.
- * 
- * @param vaultRoot Absolute path to the Obsidian Vault root.
- * @param inputPath Relative or absolute path requested by the client.
- * @param visited Set of resolved targets (used to detect circular symlinks).
- * @returns The fully resolved canonical absolute path.
- * @throws Error if the path attempts directory traversal or escapes the vault.
- */
 export const MAX_MARKDOWN_BYTES = 2 * 1024 * 1024;
 
 function assertSafeMarkdownTarget(vaultRoot: string, resolvedPath: string): void {
@@ -48,6 +38,47 @@ function assertSafeMarkdownTarget(vaultRoot: string, resolvedPath: string): void
   }
 }
 
+/**
+ * Canonicalizes the deepest existing parent prefix of a symlink target via
+ * `fs.realpathSync` without dereferencing the leaf itself (preserving circular
+ * symlink loop detection while matching `canonicalVaultRoot` when the vault
+ * lives under a symlinked parent such as macOS `/var` -> `/private/var`).
+ */
+function canonicalizeSymlinkTarget(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  const tail: string[] = [path.basename(resolved)];
+  let probe = path.dirname(resolved);
+  while (true) {
+    try {
+      const realAncestor = fs.realpathSync(probe);
+      return cleanPath(path.join(realAncestor, ...tail));
+    } catch (err: any) {
+      if (err?.code === 'ELOOP') {
+        throw new Error('Access denied: Symlink loop detected');
+      }
+      if (err?.code !== 'ENOENT') {
+        return cleanPath(resolved);
+      }
+      const parent = path.dirname(probe);
+      if (parent === probe) {
+        return cleanPath(resolved);
+      }
+      tail.unshift(path.basename(probe));
+      probe = parent;
+    }
+  }
+}
+
+/**
+ * Validates that the requested target path is safely contained within the vault directory.
+ * Resolves relative paths, handles symlinks, blocks traversal, and handles OS differences.
+ * 
+ * @param vaultRoot Absolute path to the Obsidian Vault root.
+ * @param inputPath Relative or absolute path requested by the client.
+ * @param visited Set of resolved targets (used to detect circular symlinks).
+ * @returns The fully resolved canonical absolute path.
+ * @throws Error if the path attempts directory traversal or escapes the vault.
+ */
 export function validateAndResolvePath(
   vaultRoot: string,
   inputPath: string,
@@ -144,7 +175,7 @@ export function validateAndResolvePath(
         target = path.resolve(target);
       }
 
-      const canonicalTarget = cleanPath(target);
+      const canonicalTarget = canonicalizeSymlinkTarget(target);
 
       // Check for circular symlink loops
       if (visited.has(canonicalTarget)) {
