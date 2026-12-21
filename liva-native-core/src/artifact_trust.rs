@@ -6,6 +6,31 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const EMBEDDED_MANIFEST: &str = include_str!("../../data/models-manifest.json");
+/// Ngưỡng kích thước (10 MiB) dưới mức này luôn băm SHA-256 trực tiếp thay vì tin metadata cache (LD23-01).
+const DIRECT_HASH_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+fn is_executable_artifact(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("dll")
+                || ext.eq_ignore_ascii_case("so")
+                || ext.eq_ignore_ascii_case("dylib")
+                || ext.eq_ignore_ascii_case("exe")
+        })
+}
+
+fn must_bypass_metadata_cache(path: &Path, file_size: u64) -> bool {
+    is_executable_artifact(path) || file_size <= DIRECT_HASH_MAX_BYTES
+}
+
+fn validate_embedded_download_url(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.starts_with("https://") {
+        return None;
+    }
+    Some(trimmed)
+}
 
 fn embedded_manifest() -> Result<serde_json::Value, String> {
     serde_json::from_str(EMBEDDED_MANIFEST)
@@ -39,8 +64,7 @@ pub fn embedded_download_spec(relative_path: &str) -> Result<EmbeddedDownloadSpe
 
     let url = entry["url"]
         .as_str()
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
+        .and_then(validate_embedded_download_url)
         .ok_or_else(|| {
             format!(
                 "file '{relative_path}' không có URL tải tự động hợp lệ trong manifest nhúng (EMBEDDED_MANIFEST)"
@@ -155,6 +179,11 @@ pub fn verify_trusted_file(
     } else {
         canonical_root.join(candidate)
     };
+    if let Ok(sym_meta) = std::fs::symlink_metadata(&joined)
+        && sym_meta.file_type().is_symlink()
+    {
+        return Err("artifact không được là symlink".to_string());
+    }
     let canonical_file = joined.canonicalize().map_err(|error| {
         format!(
             "không canonicalize được artifact {}: {error}",
@@ -168,22 +197,27 @@ pub fn verify_trusted_file(
             canonical_root.display()
         ));
     }
-    if !canonical_file
+    let file_meta = canonical_file
         .metadata()
-        .map_err(|error| format!("không đọc được metadata artifact: {error}"))?
-        .is_file()
-    {
+        .map_err(|error| format!("không đọc được metadata artifact: {error}"))?;
+    if !file_meta.is_file() {
         return Err(format!(
             "artifact không phải file: {}",
             canonical_file.display()
         ));
     }
 
-    let actual = crate::llm::trust_cache::check_or_verify_artifact(
-        &canonical_file,
-        expected_sha256,
-        sha256_file,
-    )?;
+    // LD23-01: tuyệt đối không bỏ qua SHA-256 qua metadata cache cho thư viện thực thi
+    // (.dll/.so/.dylib/.exe) hoặc artifact nhỏ (<= 10 MiB).
+    let actual = if must_bypass_metadata_cache(&canonical_file, file_meta.len()) {
+        sha256_file(&canonical_file)?
+    } else {
+        crate::llm::trust_cache::check_or_verify_artifact(
+            &canonical_file,
+            expected_sha256,
+            sha256_file,
+        )?
+    };
     if !actual.eq_ignore_ascii_case(expected_sha256) {
         return Err(crate::llm::trust_cache::format_sha256_mismatch_error(
             expected_sha256,
@@ -221,6 +255,13 @@ pub fn verify_model_artifact(models_root: &Path, candidate: &Path) -> Result<Pat
             .canonicalize()
             .map_err(|error| format!("không canonicalize được model: {error}"))?
     };
+    let canonical_ext_ok = canonical_file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"));
+    if !canonical_ext_ok {
+        return Err("model_path sau canonicalize vẫn phải là file .gguf".to_string());
+    }
     let relative = canonical_file
         .strip_prefix(&canonical_root)
         .map_err(|_| "model thoát khỏi canonical models root".to_string())?;
