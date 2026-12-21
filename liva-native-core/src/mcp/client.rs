@@ -63,19 +63,20 @@ pub(crate) const MAX_TOOL_PAGES: usize = 50;
 /// bộ nhớ. Chạm trần thì CẮT và ghi log rõ, giống khi chạm `MAX_TOOL_PAGES`.
 pub(crate) const MAX_TOTAL_TOOLS: usize = 2_000;
 
-/// Registry/index gói mà cờ `--registry`/`--index-url` và biến môi trường tương
-/// ứng được phép trỏ tới (so khớp không phân biệt hoa thường, bỏ dấu `/` cuối).
-/// Ghim phiên bản chỉ có nghĩa khi registry là nguồn chính thức: trỏ sang
-/// registry tuỳ ý thì `pkg@1.0.0` vẫn tải đúng mã do kẻ khác chọn.
-const ALLOWED_PACKAGE_REGISTRIES: &[&str] = &[
-    "https://registry.npmjs.org",
-    "https://registry.yarnpkg.com",
-    "https://pypi.org/simple",
-    "https://pypi.org",
+/// Đích registry/index gói (sau tiền tố bắt buộc `https://`, so khớp không phân
+/// biệt hoa thường, bỏ dấu `/` cuối) mà cờ `--registry`/`--index-url` và biến
+/// môi trường tương ứng được phép trỏ tới. Lõi LIVA không tự kết nối mạng tới
+/// các tên miền này; đây chỉ là allowlist xác thực tham số runner do người dùng
+/// cấu hình (ghim phiên bản chỉ có nghĩa khi nguồn gói là chính thức).
+const ALLOWED_PACKAGE_REGISTRY_TARGETS: &[&str] = &[
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "pypi.org/simple",
+    "pypi.org",
 ];
 
 /// Biến môi trường (cfg.env) đổi registry/index của runner; giá trị cũng phải
-/// thuộc [`ALLOWED_PACKAGE_REGISTRIES`].
+/// thuộc [`ALLOWED_PACKAGE_REGISTRY_TARGETS`].
 const REGISTRY_ENV_KEYS: &[&str] = &[
     "NPM_CONFIG_REGISTRY",
     "YARN_NPM_REGISTRY_SERVER",
@@ -540,15 +541,17 @@ fn validate_npm_package_spec(spec: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Chỉ cho registry/index nằm trong [`ALLOWED_PACKAGE_REGISTRIES`].
+/// Chỉ cho registry/index HTTPS nằm trong [`ALLOWED_PACKAGE_REGISTRY_TARGETS`].
 fn check_registry_url(url: &str) -> Result<(), String> {
     let norm = url.trim().trim_end_matches('/').to_ascii_lowercase();
-    if ALLOWED_PACKAGE_REGISTRIES.contains(&norm.as_str()) {
+    if let Some(target) = norm.strip_prefix("https://")
+        && ALLOWED_PACKAGE_REGISTRY_TARGETS.contains(&target)
+    {
         Ok(())
     } else {
         Err(format!(
-            "registry/index '{url}' không nằm trong danh sách cho phép ({}); ghim phiên bản chỉ an toàn khi nguồn gói là chính thức",
-            ALLOWED_PACKAGE_REGISTRIES.join(", ")
+            "registry/index '{url}' không nằm trong danh sách HTTPS cho phép ({}); ghim phiên bản chỉ an toàn khi nguồn gói là chính thức",
+            ALLOWED_PACKAGE_REGISTRY_TARGETS.join(", ")
         ))
     }
 }
