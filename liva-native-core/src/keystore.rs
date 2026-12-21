@@ -87,12 +87,18 @@ pub fn dpapi_seal(plain: &[u8]) -> Result<Vec<u8>, KeyError> {
     }
     if out_blob.pbData.is_null() || out_blob.cbData == 0 {
         if !out_blob.pbData.is_null() {
+            // SAFETY: `CryptProtectData` succeeded and allocated `out_blob.pbData` with LocalAlloc;
+            // non-null check passed and pointer is freed once here.
             unsafe { LocalFree(out_blob.pbData as _) };
         }
         return Ok(Vec::new());
     }
+    // SAFETY: `CryptProtectData` succeeded with non-null `out_blob.pbData` and `cbData > 0`
+    // valid initialized bytes; copied into an owned `Vec` before `LocalFree` below.
     let sealed =
         unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    // SAFETY: `out_blob.pbData` was allocated by `CryptProtectData` via LocalAlloc and is no
+    // longer referenced after copying into `sealed`; freed exactly once here.
     unsafe { LocalFree(out_blob.pbData as _) };
     Ok(sealed)
 }
@@ -132,13 +138,19 @@ pub fn dpapi_unseal(sealed: &[u8]) -> Result<Vec<u8>, KeyError> {
     }
     if out_blob.pbData.is_null() || out_blob.cbData == 0 {
         if !out_blob.pbData.is_null() {
+            // SAFETY: `CryptUnprotectData` succeeded and allocated `out_blob.pbData` with LocalAlloc;
+            // non-null check passed and pointer is freed once here.
             unsafe { LocalFree(out_blob.pbData as _) };
         }
         return Ok(Vec::new());
     }
+    // SAFETY: `CryptUnprotectData` succeeded with non-null `out_blob.pbData` and `cbData > 0`
+    // valid initialized bytes; copied into an owned `Vec` before zeroize + `LocalFree` below.
     let plain =
         unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
     // Xoá bộ đệm plaintext do DPAPI cấp phát trước khi trả về hệ điều hành (K168).
+    // SAFETY: `out_blob.pbData` is exclusively owned, writable for `out_blob.cbData` bytes,
+    // and released exactly once via `LocalFree` after zeroizing.
     unsafe {
         zeroize::Zeroize::zeroize(std::slice::from_raw_parts_mut(
             out_blob.pbData,

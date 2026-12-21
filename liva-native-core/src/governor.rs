@@ -304,6 +304,8 @@ pub fn cpu_sample() -> Option<(u8, u8)> {
     let to_u64 = |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
 
     let (mut idle, mut kernel, mut user) = (ZERO, ZERO, ZERO);
+    // SAFETY: `&mut idle`, `&mut kernel`, and `&mut user` are valid aligned stack `FILETIME`
+    // out-pointers for `GetSystemTimes`.
     if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
         return None;
     }
@@ -311,6 +313,8 @@ pub fn cpu_sample() -> Option<(u8, u8)> {
     // GetProcessTimes trả CPU-time cộng dồn trên mọi lõi — cùng đơn vị 100ns và
     // cùng cách cộng như GetSystemTimes, nên trừ trực tiếp được.
     let (mut created, mut exited, mut own_kernel, mut own_user) = (ZERO, ZERO, ZERO, ZERO);
+    // SAFETY: `GetCurrentProcess()` returns the valid pseudo-handle for this process and all four
+    // `FILETIME` out-pointers point to live stack locals.
     let own = if unsafe {
         GetProcessTimes(
             GetCurrentProcess(),
@@ -815,6 +819,9 @@ fn foreground_is_fullscreen() -> bool {
         GetWindowThreadProcessId, SM_CXSCREEN, SM_CYSCREEN,
     };
 
+    // SAFETY: Read-only Win32 window queries (`GetForegroundWindow`, `GetWindowThreadProcessId`,
+    // `GetClassNameW`, `GetWindowRect`, `GetSystemMetrics`) using valid stack buffers (`class_buf`
+    // length passed explicitly, `pid` and `rect` aligned locals) after checking `hwnd != 0`.
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd == 0 {
@@ -867,6 +874,8 @@ fn set_process_below_normal(lower: bool) {
     use windows_sys::Win32::System::Threading::{
         BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass,
     };
+    // SAFETY: `GetCurrentProcess()` returns the valid current-process pseudo-handle and `class`
+    // is a documented Win32 priority class constant (`BELOW_NORMAL_PRIORITY_CLASS`/`NORMAL_PRIORITY_CLASS`).
     unsafe {
         let class = if lower {
             BELOW_NORMAL_PRIORITY_CLASS
