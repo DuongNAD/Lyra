@@ -107,9 +107,8 @@ pub fn validate_safe_input_path(path: &Path) -> Result<(), String> {
             path.display()
         ));
     }
-    let mut comps = path.components().peekable();
     let mut prev_was_root = false;
-    while let Some(comp) = comps.next() {
+    for comp in path.components() {
         match comp {
             Component::ParentDir => {
                 return Err(format!(
