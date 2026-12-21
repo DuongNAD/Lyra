@@ -167,7 +167,7 @@ export function parseArgs(argv, rootDir = ROOT) {
     } else if (arg === '--url' || arg.startsWith('--url=')) {
       const raw = arg === '--url' ? readVal(i, arg) : arg.slice('--url='.length);
       if (arg === '--url') i += 1;
-      opts.url = raw;
+      opts.url = validateLoopbackEndpoint(raw, '--url');
     } else if (arg === '--cdp' || arg.startsWith('--cdp=')) {
       const raw = arg === '--cdp' ? readVal(i, arg) : arg.slice('--cdp='.length);
       if (arg === '--cdp') i += 1;
@@ -443,10 +443,35 @@ worker.postMessage({ canvas: off }, [off]);
 </html>`;
 }
 
+const DEFAULT_TRACE_COMPLETE_TIMEOUT_MS = 30_000;
+
+/**
+ * Kiểm tra `targetPath` có nằm trong `rootDir` hay không; so khớp không phân biệt
+ * hoa/thường trên Windows (LD36-02).
+ */
+export function isPathInsideDir(targetPath, rootDir, platform = process.platform) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const resolvedRoot = pathApi.resolve(rootDir);
+  const resolvedTarget = pathApi.resolve(targetPath);
+  const cmpRoot = platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot;
+  const cmpTarget = platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget;
+  if (cmpTarget === cmpRoot) return true;
+  const prefix = cmpRoot.endsWith(pathApi.sep) ? cmpRoot : cmpRoot + pathApi.sep;
+  return cmpTarget.startsWith(prefix);
+}
+
 /** Khởi chạy máy chủ HTTP tĩnh cục bộ (chỉ nghe 127.0.0.1) phục vụ `liva-ui/dist` hoặc trang tổng hợp. */
-function startStaticServer({ webDir, vrmPath = null, syntheticHtml = null }) {
+export function startStaticServer({ webDir, vrmPath = null, syntheticHtml = null }) {
   return new Promise((resolve, reject) => {
-    const resolvedWebDir = syntheticHtml ? null : path.resolve(webDir);
+    let realWebDir = null;
+    if (!syntheticHtml) {
+      try {
+        realWebDir = fs.realpathSync(path.resolve(webDir));
+      } catch (err) {
+        reject(err);
+        return;
+      }
+    }
     const server = http.createServer((req, res) => {
       if (syntheticHtml) {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -464,12 +489,13 @@ function startStaticServer({ webDir, vrmPath = null, syntheticHtml = null }) {
       }
 
       if (pathname === '/') pathname = '/cup.html';
+      const isVrmOverride = Boolean(vrmPath && pathname === '/models/vrm/Liva.vrm');
       let filePath = null;
-      if (vrmPath && pathname === '/models/vrm/Liva.vrm') {
+      if (isVrmOverride) {
         filePath = vrmPath;
       } else {
-        const candidate = path.resolve(resolvedWebDir, `.${pathname}`);
-        if (!candidate.startsWith(resolvedWebDir + path.sep) && candidate !== resolvedWebDir) {
+        const candidate = path.resolve(realWebDir, `.${pathname}`);
+        if (!isPathInsideDir(candidate, realWebDir)) {
           res.writeHead(403);
           res.end('Forbidden');
           return;
@@ -477,17 +503,35 @@ function startStaticServer({ webDir, vrmPath = null, syntheticHtml = null }) {
         filePath = candidate;
       }
 
-      fs.promises
-        .readFile(filePath)
-        .then((buf) => {
-          const ext = path.extname(filePath).toLowerCase();
+      const resolveTarget = isVrmOverride
+        ? Promise.resolve(filePath)
+        : fs.promises.realpath(filePath).then((realFile) => {
+            if (!isPathInsideDir(realFile, realWebDir)) {
+              const err = new Error('Forbidden');
+              err.code = 'E_OUTSIDE_WEB_DIR';
+              throw err;
+            }
+            return realFile;
+          });
+
+      resolveTarget
+        .then((safePath) =>
+          fs.promises.readFile(safePath).then((buf) => ({ safePath, buf })),
+        )
+        .then(({ safePath, buf }) => {
+          const ext = path.extname(safePath).toLowerCase();
           res.writeHead(200, {
             'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
             'cache-control': 'no-store',
           });
           res.end(buf);
         })
-        .catch(() => {
+        .catch((err) => {
+          if (err?.code === 'E_OUTSIDE_WEB_DIR') {
+            res.writeHead(403);
+            res.end('Forbidden');
+            return;
+          }
           res.writeHead(404);
           res.end('Not Found');
         });
@@ -502,7 +546,12 @@ function startStaticServer({ webDir, vrmPath = null, syntheticHtml = null }) {
 }
 
 /** Đọc toàn bộ Chrome trace trả về qua `Tracing.tracingComplete` (stream `IO.read` hoặc chunk fallback). */
-async function collectChromeTrace(cdp, durationMs, onTick) {
+export async function collectChromeTrace(
+  cdp,
+  durationMs,
+  onTick,
+  { completeTimeoutMs = DEFAULT_TRACE_COMPLETE_TIMEOUT_MS } = {},
+) {
   const inlineEvents = [];
   const onData = (params) => {
     if (Array.isArray(params?.value)) {
@@ -511,54 +560,78 @@ async function collectChromeTrace(cdp, durationMs, onTick) {
   };
   cdp.on('Tracing.dataCollected', onData);
 
-  const completePromise = new Promise((resolve) => {
-    cdp.once('Tracing.tracingComplete', resolve);
-  });
-
-  await cdp.send('Tracing.start', {
-    transferMode: 'ReturnAsStream',
-    streamFormat: 'json',
-    traceConfig: {
-      recordMode: 'recordUntilFull',
-      traceBufferSizeInKb: 262144,
-      includedCategories: [...TRACE_CATEGORIES],
-    },
-  });
-
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < durationMs) {
-    const remaining = durationMs - (Date.now() - startedAt);
-    await new Promise((r) => setTimeout(r, Math.min(500, Math.max(10, remaining))));
-    if (onTick) {
-      await onTick();
-    }
-  }
-
-  await cdp.send('Tracing.end');
-  const complete = await completePromise;
-  cdp.off('Tracing.dataCollected', onData);
-
-  if (complete?.stream) {
-    const chunks = [];
-    while (true) {
-      const res = await cdp.send('IO.read', { handle: complete.stream, size: 1024 * 1024 });
-      if (res.data) {
-        chunks.push(res.base64Encoded ? Buffer.from(res.data, 'base64').toString('utf8') : res.data);
+  let onComplete = null;
+  let completeTimer = null;
+  const completePromise = new Promise((resolve, reject) => {
+    onComplete = (payload) => {
+      if (completeTimer !== null) {
+        clearTimeout(completeTimer);
+        completeTimer = null;
       }
-      if (res.eof) break;
-    }
-    await cdp.send('IO.close', { handle: complete.stream }).catch(() => {});
-    const rawText = chunks.join('');
-    return { rawText, parsed: JSON.parse(rawText) };
-  }
+      resolve(payload);
+    };
+    cdp.once('Tracing.tracingComplete', onComplete);
+  });
 
-  const parsed = { traceEvents: inlineEvents };
-  return { rawText: JSON.stringify(parsed), parsed };
+  try {
+    await cdp.send('Tracing.start', {
+      transferMode: 'ReturnAsStream',
+      streamFormat: 'json',
+      traceConfig: {
+        recordMode: 'recordUntilFull',
+        traceBufferSizeInKb: 262144,
+        includedCategories: [...TRACE_CATEGORIES],
+      },
+    });
+
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < durationMs) {
+      const remaining = durationMs - (Date.now() - startedAt);
+      await new Promise((r) => setTimeout(r, Math.min(500, Math.max(10, remaining))));
+      if (onTick) {
+        await onTick();
+      }
+    }
+
+    await cdp.send('Tracing.end');
+    const complete = await Promise.race([
+      completePromise,
+      new Promise((_, reject) => {
+        completeTimer = setTimeout(() => {
+          reject(new Error(`Quá hạn ${completeTimeoutMs} ms chờ Tracing.tracingComplete`));
+        }, completeTimeoutMs);
+      }),
+    ]);
+
+    if (complete?.stream) {
+      const chunks = [];
+      while (true) {
+        const res = await cdp.send('IO.read', { handle: complete.stream, size: 1024 * 1024 });
+        if (res.data) {
+          chunks.push(res.base64Encoded ? Buffer.from(res.data, 'base64').toString('utf8') : res.data);
+        }
+        if (res.eof) break;
+      }
+      await cdp.send('IO.close', { handle: complete.stream }).catch(() => {});
+      const rawText = chunks.join('');
+      return { rawText, parsed: JSON.parse(rawText) };
+    }
+
+    const parsed = { traceEvents: inlineEvents };
+    return { rawText: JSON.stringify(parsed), parsed };
+  } finally {
+    if (completeTimer !== null) {
+      clearTimeout(completeTimer);
+      completeTimer = null;
+    }
+    cdp.off?.('Tracing.dataCollected', onData);
+    if (onComplete) cdp.off?.('Tracing.tracingComplete', onComplete);
+  }
 }
 
 /** Chạy toàn bộ quy trình đo Chrome DevTools Trace theo cấu hình đã phân tích. */
-export async function runCupFrameTrace(opts) {
-  const { chromium } = await import('playwright');
+export async function runCupFrameTrace(opts, deps = {}) {
+  const chromium = deps.chromium ?? (await import('playwright')).chromium;
 
   let staticSrv = null;
   let browser = null;
@@ -572,7 +645,10 @@ export async function runCupFrameTrace(opts) {
       cdp = null;
     }
     if (browser) {
-      await browser.close().catch(() => {});
+      // LD36-01: chỉ đóng trình duyệt khi do chính script khởi chạy, bảo toàn trình duyệt đích --cdp.
+      if (ownsBrowser) {
+        await browser.close().catch(() => {});
+      }
       browser = null;
     }
     if (staticSrv) {

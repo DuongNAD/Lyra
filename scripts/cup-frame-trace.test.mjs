@@ -275,7 +275,10 @@ test('LD36-01: cleanup() không gọi browser.close() khi kết nối qua --cdp 
       detachCalled += 1;
     },
   };
-  const fakePage = { url: () => 'http://127.0.0.1:9444/cup.html' };
+  const fakePage = {
+    url: () => 'http://127.0.0.1:9444/cup.html',
+    evaluate: async () => null,
+  };
   const fakeContext = {
     pages: () => [fakePage],
     newCDPSession: async () => fakeCdp,
