@@ -144,7 +144,7 @@ fn validate_history_config_patch(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_update_config_patch(value: &Value, config_path: &Path) -> Result<(), String> {
+fn validate_update_config_patch(value: &mut Value, config_path: &Path) -> Result<(), String> {
     ensure_config_patch_has_no_secrets(value)?;
     ensure_config_patch_has_no_skills_override(value)?;
     validate_history_config_patch(value)?;
@@ -240,17 +240,19 @@ fn is_ambiguous_relative_path(dir: &str, path: &Path) -> bool {
 /// `ai.localModelsDir` qua `update_config` phải qua cùng cổng `K246` với Setup: chặn UNC/đường
 /// dẫn thiết bị, ký tự điều khiển, quá dài, thành phần `..`, dạng tương đối theo ổ đĩa (`C:foo`),
 /// thư mục gốc/hệ thống; với đường dẫn tương đối an toàn (như `./models/llm`), tuyệt đối hoá theo
-/// `current_dir` rồi tìm tổ tiên tồn tại gần nhất để `canonicalize` và kiểm lại phần đuôi
-/// (chống symlink/junction trỏ ra SMB hay vào thư mục hệ thống kể cả khi thư mục con chưa tồn tại).
+/// `current_dir`, tìm tổ tiên tồn tại gần nhất để `canonicalize` và kiểm lại phần đuôi
+/// (chống symlink/junction trỏ ra SMB hay vào thư mục hệ thống kể cả khi thư mục con chưa tồn tại),
+/// rồi **ghi đè giá trị tuyệt đối đã chuẩn hoá vào patch** (không bao giờ lưu chuỗi tương đối thô
+/// để tránh lần khởi động sau có `cwd = System32` đi lọt cổng K246).
 /// Thư mục chưa tồn tại (ví dụ ổ đĩa khác) vẫn lưu được.
-fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
+fn validate_models_dir_config_patch(value: &mut Value) -> Result<(), String> {
     let Some(raw) = value.get("ai").and_then(|ai| ai.get("localModelsDir")) else {
         return Ok(());
     };
     let Some(dir) = raw.as_str() else {
         return Err("Field 'ai.localModelsDir' must be a string".to_string());
     };
-    let dir = dir.trim();
+    let dir = dir.trim().to_string();
     if dir.is_empty() {
         return Ok(());
     }
@@ -261,8 +263,8 @@ fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
     {
         return Err("Field 'ai.localModelsDir' is too long or has control characters".to_string());
     }
-    super::setup::validate_canonical_models_dir_str(dir)?;
-    let path = Path::new(dir);
+    super::setup::validate_canonical_models_dir_str(&dir)?;
+    let path = Path::new(&dir);
     if path
         .components()
         .any(|component| matches!(component, std::path::Component::ParentDir))
@@ -270,23 +272,29 @@ fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
     {
         return Err("Field 'ai.localModelsDir' cannot contain '..'".to_string());
     }
-    if is_ambiguous_relative_path(dir, path) {
+    if is_ambiguous_relative_path(&dir, path) {
         return Err(
             "Field 'ai.localModelsDir' cannot be a drive-relative or root-ambiguous path"
                 .to_string(),
         );
     }
 
-    let resolved: PathBuf = if path.is_absolute() {
+    let raw_resolved: PathBuf = if path.is_absolute() {
         path.to_path_buf()
     } else {
         let cwd = std::env::current_dir().map_err(|err| {
             format!("Field 'ai.localModelsDir' cannot resolve current directory: {err}")
         })?;
-        let candidate = cwd.join(path);
-        super::setup::validate_canonical_models_dir_str(&candidate.to_string_lossy())?;
-        candidate
+        cwd.join(path)
     };
+    let mut resolved = PathBuf::new();
+    for component in raw_resolved.components() {
+        if !matches!(component, std::path::Component::CurDir) {
+            resolved.push(component.as_os_str());
+        }
+    }
+    let mut normalized_abs =
+        super::setup::validate_canonical_models_dir_str(&resolved.to_string_lossy())?;
 
     let mut existing_ancestor: Option<&Path> = None;
     let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
@@ -307,7 +315,12 @@ fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
         for segment in tail.into_iter().rev() {
             canonical.push(segment);
         }
-        super::setup::validate_canonical_models_dir_str(&canonical.to_string_lossy())?;
+        normalized_abs =
+            super::setup::validate_canonical_models_dir_str(&canonical.to_string_lossy())?;
+    }
+
+    if let Some(ai_obj) = value.get_mut("ai").and_then(Value::as_object_mut) {
+        ai_obj.insert("localModelsDir".to_string(), Value::String(normalized_abs));
     }
     Ok(())
 }
@@ -1091,14 +1104,15 @@ fn get_ai_config() -> Result<Value, String> {
 }
 
 pub fn update_config_at(path: &std::path::Path, payload: &Value) -> Result<Value, String> {
-    validate_update_config_patch(payload, path)?;
-    update_config_file_at(path, payload)?;
+    let mut normalized = payload.clone();
+    validate_update_config_patch(&mut normalized, path)?;
+    update_config_file_at(path, &normalized)?;
     Ok(json!({ "success": true }))
 }
 
-async fn update_config(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
+async fn update_config(state: Arc<AppState>, mut payload: Value) -> Result<Value, String> {
     let path = config_file_path();
-    validate_update_config_patch(&payload, &path)?;
+    validate_update_config_patch(&mut payload, &path)?;
     let reload_ai = payload.get("ai").is_some();
     tokio::task::spawn_blocking(move || update_config_at(&path, &payload))
         .await
