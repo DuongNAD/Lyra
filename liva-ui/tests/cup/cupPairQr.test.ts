@@ -157,6 +157,34 @@ describe('K251 cupPairQr.ts — kiểm định URI, chốt fail-closed và che b
     expect(normalizePairingCode(null as unknown as string)).toBeNull();
   });
 
+  it('LD28-02: chấp nhận IPv6 bọc ngoặc vuông ([::1], [fe80::1]) khớp LD07-06 và từ chối giả mạo host:port', () => {
+    expect(normalizePairingHost('[::1]')).toBe('[::1]');
+    expect(normalizePairingHost('[fe80::1]')).toBe('[fe80::1]');
+    expect(normalizePairingHost('[2001:db8::1]')).toBe('[2001:db8::1]');
+    expect(normalizePairingHost('::1')).toBe('[::1]');
+
+    const ipv6Uri = `liva-pair://v1?host=[::1]&port=9443&fp=${VALID_FP}&code=${SAMPLE_PIN}`;
+    const parsedIpv6 = parsePairingQrUri(ipv6Uri);
+    expect(parsedIpv6).toEqual({
+      ok: true,
+      value: {
+        host: '[::1]',
+        port: 9443,
+        serverFp: VALID_FP_LOWER,
+        code: SAMPLE_PIN,
+      },
+    });
+
+    // Từ chối mọi chuỗi host:port giả mạo hoặc IPv6 sai cú pháp
+    expect(normalizePairingHost('192.168.1.25:9999')).toBeNull();
+    expect(normalizePairingHost('evil.local:80')).toBeNull();
+    expect(normalizePairingHost('[::1]:9443')).toBeNull();
+    expect(normalizePairingHost('[not-ipv6]')).toBeNull();
+    expect(normalizePairingHost('[:::1]')).toBeNull();
+    expect(normalizePairingHost('[::1')).toBeNull();
+    expect(normalizePairingHost('::1]')).toBeNull();
+  });
+
   it('từ chối mọi URI sai định dạng mà không phản hồi mã PIN hay chuỗi URI thô', () => {
     const badCases: Array<[unknown, string]> = [
       [null, 'empty'],
