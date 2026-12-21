@@ -1,9 +1,13 @@
 use serde::Serialize;
 use sherpa_onnx::{KeywordSpotter, KeywordSpotterConfig, Wave};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub const WAKE_KEYWORD: &str = "HEY LIVA";
+pub const MAX_WAV_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_SAMPLE_RATE_HZ: i32 = 192_000;
+const MAX_WAV_HEADER_CHUNKS: usize = 64;
 
 #[derive(Clone, Debug)]
 pub struct SherpaWakeConfig {
@@ -100,7 +104,7 @@ impl SherpaWakeDetector {
     }
 
     pub fn detect(&self, samples: &[f32], sample_rate: i32) -> Option<String> {
-        if samples.is_empty() || sample_rate <= 0 {
+        if !validate_detect_input(samples, sample_rate) {
             return None;
         }
 
@@ -149,6 +153,8 @@ pub fn benchmark_corpus(
 
     for path in positives {
         let wave = read_wave(path)?;
+        validate_sample_rate(wave.sample_rate())
+            .map_err(|error| format!("invalid positive WAV {}: {error}", path.display()))?;
         if detector
             .detect(wave.samples(), wave.sample_rate())
             .is_some()
@@ -158,7 +164,8 @@ pub fn benchmark_corpus(
     }
     for path in negatives {
         let wave = read_wave(path)?;
-        negative_audio_seconds += wave.samples().len() as f64 / wave.sample_rate() as f64;
+        negative_audio_seconds += audio_duration_seconds(wave.samples().len(), wave.sample_rate())
+            .map_err(|error| format!("invalid negative WAV {}: {error}", path.display()))?;
         if detector
             .detect(wave.samples(), wave.sample_rate())
             .is_some()
@@ -229,9 +236,129 @@ fn evenly_sample<T>(items: Vec<T>, limit: usize) -> Vec<T> {
         .collect()
 }
 
+fn validate_sample_rate(sample_rate: i32) -> Result<i32, String> {
+    if !(1..=MAX_SAMPLE_RATE_HZ).contains(&sample_rate) {
+        return Err(format!(
+            "WAV sample_rate must be in 1..={MAX_SAMPLE_RATE_HZ} Hz, got {sample_rate}"
+        ));
+    }
+    Ok(sample_rate)
+}
+
+fn validate_detect_input(samples: &[f32], sample_rate: i32) -> bool {
+    !samples.is_empty() && validate_sample_rate(sample_rate).is_ok()
+}
+
+fn audio_duration_seconds(sample_count: usize, sample_rate: i32) -> Result<f64, String> {
+    let valid_rate = validate_sample_rate(sample_rate)?;
+    Ok(sample_count as f64 / valid_rate as f64)
+}
+
+fn inspect_wav_header(path: &Path) -> Result<(), String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| format!("cannot read WAV {}: {error}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("cannot stat WAV {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "WAV path is not a regular file: {}",
+            path.display()
+        ));
+    }
+    let file_len = metadata.len();
+    if file_len > MAX_WAV_FILE_BYTES {
+        return Err(format!(
+            "WAV file exceeds maximum size of {} bytes ({} is {} bytes)",
+            MAX_WAV_FILE_BYTES,
+            path.display(),
+            file_len
+        ));
+    }
+    let mut riff_header = [0u8; 12];
+    file.read_exact(&mut riff_header)
+        .map_err(|error| format!("invalid WAV header in {}: {error}", path.display()))?;
+    if &riff_header[0..4] != b"RIFF" || &riff_header[8..12] != b"WAVE" {
+        return Err(format!("not a RIFF/WAVE file: {}", path.display()));
+    }
+
+    for _ in 0..MAX_WAV_HEADER_CHUNKS {
+        let mut chunk_hdr = [0u8; 8];
+        if let Err(error) = file.read_exact(&mut chunk_hdr) {
+            return Err(format!(
+                "WAV missing fmt chunk in {}: {error}",
+                path.display()
+            ));
+        }
+        let chunk_id = &chunk_hdr[0..4];
+        let chunk_size =
+            u32::from_le_bytes([chunk_hdr[4], chunk_hdr[5], chunk_hdr[6], chunk_hdr[7]]) as u64;
+        if chunk_id == b"fmt " {
+            if chunk_size < 16 {
+                return Err(format!(
+                    "WAV fmt chunk too short ({chunk_size} bytes) in {}",
+                    path.display()
+                ));
+            }
+            let mut fmt_buf = [0u8; 16];
+            file.read_exact(&mut fmt_buf).map_err(|error| {
+                format!("truncated WAV fmt chunk in {}: {error}", path.display())
+            })?;
+            let audio_format = u16::from_le_bytes([fmt_buf[0], fmt_buf[1]]);
+            let channels = u16::from_le_bytes([fmt_buf[2], fmt_buf[3]]);
+            let sample_rate = u32::from_le_bytes([fmt_buf[4], fmt_buf[5], fmt_buf[6], fmt_buf[7]]);
+            let bits_per_sample = u16::from_le_bytes([fmt_buf[14], fmt_buf[15]]);
+            if channels == 0 {
+                return Err(format!("WAV has 0 channels: {}", path.display()));
+            }
+            if sample_rate == 0 || sample_rate > MAX_SAMPLE_RATE_HZ as u32 {
+                return Err(format!(
+                    "WAV sample_rate must be in 1..={MAX_SAMPLE_RATE_HZ} Hz ({} is {sample_rate} Hz)",
+                    path.display()
+                ));
+            }
+            if !matches!(bits_per_sample, 8 | 16 | 24 | 32) {
+                return Err(format!(
+                    "WAV bits_per_sample must be one of 8, 16, 24, 32 ({} is {bits_per_sample})",
+                    path.display()
+                ));
+            }
+            if audio_format == 3 && bits_per_sample != 32 {
+                return Err(format!(
+                    "float WAV must be 32-bit ({} is {bits_per_sample} bits)",
+                    path.display()
+                ));
+            }
+            return Ok(());
+        }
+        let skip = chunk_size
+            .checked_add(chunk_size & 1)
+            .ok_or_else(|| format!("WAV chunk size overflow in {}", path.display()))?;
+        let next_pos = file
+            .stream_position()
+            .ok()
+            .and_then(|pos| pos.checked_add(skip))
+            .ok_or_else(|| format!("WAV chunk offset overflow in {}", path.display()))?;
+        if next_pos > file_len {
+            return Err(format!("WAV chunk extends past EOF in {}", path.display()));
+        }
+        file.seek(SeekFrom::Start(next_pos))
+            .map_err(|error| format!("cannot seek WAV {}: {error}", path.display()))?;
+    }
+
+    Err(format!(
+        "WAV fmt chunk not found within {MAX_WAV_HEADER_CHUNKS} chunks in {}",
+        path.display()
+    ))
+}
+
 fn read_wave(path: &Path) -> Result<Wave, String> {
-    let path = path_string(path)?;
-    Wave::read(&path).ok_or_else(|| format!("cannot read WAV: {path}"))
+    inspect_wav_header(path)?;
+    let path_str = path_string(path)?;
+    let wave = Wave::read(&path_str).ok_or_else(|| format!("cannot read WAV: {path_str}"))?;
+    validate_sample_rate(wave.sample_rate())
+        .map_err(|error| format!("invalid WAV {path_str}: {error}"))?;
+    Ok(wave)
 }
 
 fn path_string(path: &Path) -> Result<String, String> {
@@ -401,5 +528,33 @@ mod tests {
         );
         let res = read_wave(&oversized);
         assert!(res.is_err(), "oversized WAV must be rejected, got Ok");
+    }
+
+    #[test]
+    fn ld34_02_validate_detect_input_va_duration_chan_sample_rate_ngoai_mien() {
+        assert!(!validate_detect_input(&[], 16_000));
+        assert!(!validate_detect_input(&[0.0], 0));
+        assert!(!validate_detect_input(&[0.0], -16_000));
+        assert!(!validate_detect_input(&[0.0], 192_001));
+        assert!(!validate_detect_input(&[0.0], i32::MAX));
+        assert!(validate_detect_input(&[0.0], 16_000));
+        assert!(validate_detect_input(&[0.0], 192_000));
+
+        assert!(audio_duration_seconds(16_000, 0).is_err());
+        assert!(audio_duration_seconds(16_000, -1).is_err());
+        assert!(audio_duration_seconds(16_000, 192_001).is_err());
+        assert!(audio_duration_seconds(16_000, i32::MAX).is_err());
+        assert_eq!(audio_duration_seconds(16_000, 16_000).unwrap(), 1.0);
+
+        let dir = unique_temp_dir("ok_wave");
+        let wav = dir.0.join("ok.wav");
+        write_raw_wav(&wav, 16_000, 1, 1, 16, &[0, 0, 0xFF, 0x7F], None);
+        let wave = read_wave(&wav).expect("valid 16 kHz 16-bit mono WAV must succeed");
+        assert_eq!(wave.sample_rate(), 16_000);
+        assert_eq!(wave.samples().len(), 2);
+
+        let sub_dir = dir.0.join("fake.wav");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        assert!(read_wave(&sub_dir).is_err());
     }
 }
