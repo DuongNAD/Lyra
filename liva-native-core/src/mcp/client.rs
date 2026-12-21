@@ -3467,6 +3467,98 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ld04_09_chan_scoped_registry_co_ngan_dinh_lien_va_uv_bypass() {
+        let blocked: Vec<(&str, McpServerConfig)> = vec![
+            (
+                "npm scoped registry --@evil:registry=",
+                cfg_for(
+                    "npx",
+                    &["--@evil:registry=https://evil.example", "@evil/pkg@1.0.0"],
+                ),
+            ),
+            (
+                "npm scoped registry 2-token --@evil:registry",
+                cfg_for(
+                    "npx",
+                    &["--@evil:registry", "https://evil.example", "@evil/pkg@1.0.0"],
+                ),
+            ),
+            (
+                "npm abbreviated --regist=",
+                cfg_for("npx", &["--regist=https://evil.example", "pkg@1.0.0"]),
+            ),
+            (
+                "env npm_config_@evil:registry",
+                cfg_env(
+                    "npx",
+                    &["@evil/pkg@1.0.0"],
+                    &[("npm_config_@evil:registry", "https://evil.example")],
+                ),
+            ),
+            (
+                "uvx -i dính liền URL",
+                cfg_for("uvx", &["-ihttps://evil.example/simple", "pkg==1.0.0"]),
+            ),
+            (
+                "uvx -f dính liền URL",
+                cfg_for("uvx", &["-fhttps://evil.example/links", "pkg==1.0.0"]),
+            ),
+            (
+                "uv run --with chưa ghim",
+                cfg_for("uv", &["run", "--with", "evilpkg", "evil-cmd"]),
+            ),
+            (
+                "uv run --with= chưa ghim",
+                cfg_for("uv", &["run", "--with=evilpkg", "evil-cmd"]),
+            ),
+            (
+                "uv --color auto tool run chưa ghim",
+                cfg_for("uv", &["--color", "auto", "tool", "run", "evilpkg"]),
+            ),
+            (
+                "uv tool uvx chưa ghim",
+                cfg_for("uv", &["tool", "uvx", "evilpkg"]),
+            ),
+            (
+                "yarn --cwd /x dlx chưa ghim",
+                cfg_for("yarn", &["--cwd", "/tmp", "dlx", "evilpkg"]),
+            ),
+            (
+                "bun --cwd /x x chưa ghim",
+                cfg_for("bun", &["--cwd", "/tmp", "x", "evilpkg"]),
+            ),
+        ];
+        for (label, cfg) in blocked {
+            assert!(
+                validate_server_command("t", &cfg, false).is_err(),
+                "LD04-09: phải chặn {label} ({} {:?})",
+                cfg.command,
+                cfg.args
+            );
+        }
+        // Chiều thuận: uv run --with đã ghim + registry chính thức vẫn qua.
+        assert!(
+            validate_server_command(
+                "t",
+                &cfg_for("uv", &["run", "--with", "mcp==1.2.3", "python", "srv.py"]),
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_server_command(
+                "t",
+                &cfg_for(
+                    "uv",
+                    &["--color", "auto", "tool", "run", "mcp==1.2.3"]
+                ),
+                false
+            )
+            .is_ok()
+        );
+    }
+
     /// Server giả bằng `sh`: trả lời `initialize`, còn mọi request khác thì chạy
     /// `on_other` (có sẵn biến `$id` và `$l`). Chỉ chạy trên Unix.
     #[cfg(unix)]
