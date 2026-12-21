@@ -230,21 +230,41 @@ async fn set_settings_at(
     Ok(out)
 }
 
-async fn stt_chunk(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
+/// Trần kích thước một chunk PCM f32 giải mã từ `voice:stt_chunk` (2 MiB ≈ 32 giây @ 16 kHz mono f32, LD02-03).
+const MAX_STT_CHUNK_RAW_BYTES: usize = 2 * 1024 * 1024;
+/// Trần độ dài chuỗi base64 tương ứng, kiểm tra TRƯỚC khi gọi `base64::decode`.
+const MAX_STT_CHUNK_BASE64_BYTES: usize = (MAX_STT_CHUNK_RAW_BYTES / 3 + 1) * 4;
+/// Trần độ dài văn bản UTF-8 cho một lệnh `voice:tts_speak` (64 KiB, LD02-03).
+const MAX_TTS_SPEAK_TEXT_BYTES: usize = 64 * 1024;
+
+/// Giải mã base64 PCM f32 little-endian của `voice:stt_chunk` với kiểm trần trước giải mã
+/// và khử các mẫu non-finite (`NaN`/`±Inf` -> `0.0`, LD02-03).
+fn decode_stt_chunk_samples(chunk_b64: &str) -> Result<Vec<f32>, String> {
     use base64::Engine;
 
-    let chunk_b64 = payload["chunk"]
-        .as_str()
-        .ok_or_else(|| "Missing 'chunk'".to_string())?;
-    let is_last = payload["isLast"].as_bool().unwrap_or(false);
+    if chunk_b64.len() > MAX_STT_CHUNK_BASE64_BYTES {
+        return Err(format!(
+            "Chuỗi âm thanh base64 quá lớn ({} byte > trần {} byte)",
+            chunk_b64.len(),
+            MAX_STT_CHUNK_BASE64_BYTES
+        ));
+    }
 
     let audio_bytes = base64::engine::general_purpose::STANDARD
         .decode(chunk_b64)
         .map_err(|e| format!("Base64 decode failed: {}", e))?;
 
+    if audio_bytes.len() > MAX_STT_CHUNK_RAW_BYTES {
+        return Err(format!(
+            "Dữ liệu âm thanh giải mã quá lớn ({} byte > trần {} byte)",
+            audio_bytes.len(),
+            MAX_STT_CHUNK_RAW_BYTES
+        ));
+    }
+
     let len_rounded = (audio_bytes.len() / 4) * 4;
     let audio_bytes_aligned = &audio_bytes[..len_rounded];
-    let audio_samples: Vec<f32> =
+    let mut audio_samples: Vec<f32> =
         if (audio_bytes_aligned.as_ptr() as usize).is_multiple_of(std::mem::align_of::<f32>()) {
             bytemuck::cast_slice(audio_bytes_aligned).to_vec()
         } else {
@@ -253,6 +273,23 @@ async fn stt_chunk(state: Arc<AppState>, payload: Value) -> Result<Value, String
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect()
         };
+
+    for s in &mut audio_samples {
+        if !s.is_finite() {
+            *s = 0.0;
+        }
+    }
+
+    Ok(audio_samples)
+}
+
+async fn stt_chunk(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
+    let chunk_b64 = payload["chunk"]
+        .as_str()
+        .ok_or_else(|| "Missing 'chunk'".to_string())?;
+    let is_last = payload["isLast"].as_bool().unwrap_or(false);
+
+    let audio_samples = decode_stt_chunk_samples(chunk_b64)?;
 
     let text = tokio::task::spawn_blocking(move || {
         let mut stt = state.stt.blocking_lock();
@@ -589,6 +626,14 @@ async fn tts_speak(state: Arc<AppState>, payload: Value) -> Result<Value, String
         .as_str()
         .ok_or_else(|| "Missing 'text'".to_string())?;
 
+    if text.len() > MAX_TTS_SPEAK_TEXT_BYTES {
+        return Err(format!(
+            "Văn bản TTS quá dài ({} byte > trần {} byte)",
+            text.len(),
+            MAX_TTS_SPEAK_TEXT_BYTES
+        ));
+    }
+
     let flush = payload["flush"].as_bool().unwrap_or(false);
 
     // Xác thực `speed` và `volume` tuỳ chọn TRƯỚC khi chạm vào engine TTS (K88 / N61).
@@ -880,6 +925,21 @@ mod tests {
             err.contains("quá lớn"),
             "phải là lỗi vượt trần, không phải lỗi STT chưa nạp: {err}"
         );
+    }
+
+    /// LD02-03: mẫu `NaN`/`+Inf`/`-Inf` trong PCM f32 của `stt_chunk` phải được thay bằng `0.0`.
+    #[test]
+    fn ld02_03_stt_chunk_loc_mau_non_finite_ve_khong() {
+        use base64::Engine;
+
+        let raw = [0.25f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5f32];
+        let mut bytes = Vec::with_capacity(raw.len() * 4);
+        for s in raw {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let decoded = decode_stt_chunk_samples(&b64).expect("chunk hợp lệ phải giải mã được");
+        assert_eq!(decoded, vec![0.25, 0.0, 0.0, 0.0, -0.5]);
     }
 
     /// LD02-03: `tts_speak` phải chặn văn bản quá dài TRƯỚC khi chạm engine TTS.

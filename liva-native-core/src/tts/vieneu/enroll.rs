@@ -82,17 +82,44 @@ fn default_store_version() -> u32 {
     1
 }
 
-/// Reject relative parent traversals (`..`) before touching disk.
+/// Reject relative parent traversals (`..`) and UNC / device network paths (`\\host\share`, `//host/share`, `\\?\...`) before touching disk (LD02-03).
 pub fn validate_safe_input_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err("audio path must not be empty".to_string());
     }
+    // Kiểm trực tiếp trên chuỗi thô để chặn UNC trên MỌI nền tảng (trên Unix `\\host` chỉ là thành phần thường).
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_start();
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err(format!(
+            "đường dẫn UNC hoặc thiết bị mạng không được phép: {}",
+            path.display()
+        ));
+    }
     for comp in path.components() {
-        if matches!(comp, Component::ParentDir) {
-            return Err(format!(
-                "path traversal '..' is forbidden: {}",
-                path.display()
-            ));
+        match comp {
+            Component::ParentDir => {
+                return Err(format!(
+                    "path traversal '..' is forbidden: {}",
+                    path.display()
+                ));
+            }
+            Component::Prefix(prefix) => {
+                use std::path::Prefix;
+                if matches!(
+                    prefix.kind(),
+                    Prefix::UNC(_, _)
+                        | Prefix::VerbatimUNC(_, _)
+                        | Prefix::DeviceNS(_)
+                        | Prefix::Verbatim(_)
+                ) {
+                    return Err(format!(
+                        "đường dẫn UNC hoặc thiết bị không được phép: {}",
+                        path.display()
+                    ));
+                }
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -267,20 +294,41 @@ pub fn read_wav_bytes(bytes: &[u8]) -> Result<DecodedWav, String> {
     })
 }
 
-/// Read a WAV file from disk after path traversal & size checks.
+/// Read a WAV file from disk after path traversal / UNC checks, using `File::open` + `take(MAX_WAV_BYTES + 1)`
+/// to eliminate TOCTOU and cap memory allocation even on growing/special files (LD02-03).
 pub fn read_wav_file(path: &Path) -> Result<DecodedWav, String> {
+    use std::io::Read;
+
     validate_safe_input_path(path)?;
-    let meta = std::fs::metadata(path)
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("không mở được tệp {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
         .map_err(|e| format!("không đọc được thông tin tệp {}: {e}", path.display()))?;
-    if meta.len() as usize > MAX_WAV_BYTES {
+    if !meta.is_file() {
+        return Err(format!(
+            "đường dẫn không phải tệp thường: {}",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_WAV_BYTES as u64 {
         return Err(format!(
             "tệp WAV vượt quá giới hạn {} MB ({} byte)",
             MAX_WAV_BYTES / (1024 * 1024),
             meta.len()
         ));
     }
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("không đọc được tệp {}: {e}", path.display()))?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_WAV_BYTES));
+    file.take((MAX_WAV_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("không đọc được tệp {}: {e}", path.display()))?;
+    if bytes.len() > MAX_WAV_BYTES {
+        return Err(format!(
+            "tệp WAV vượt quá giới hạn {} MB (đọc vượt {} byte)",
+            MAX_WAV_BYTES / (1024 * 1024),
+            MAX_WAV_BYTES
+        ));
+    }
     read_wav_bytes(&bytes)
 }
 
