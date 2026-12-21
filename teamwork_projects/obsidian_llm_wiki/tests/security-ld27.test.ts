@@ -107,4 +107,50 @@ describe('LD27 security regression tests (obsidian_llm_wiki)', () => {
       expect(vaultSrc).toMatch(/decodeInput\s*:\s*boolean/);
     }
   });
+
+  test('LD27-03: absolute symlink target inside a vault under a symlinked parent directory (e.g. macOS /var -> /private/var) resolves inside vault and still blocks escapes/loops', async () => {
+    const realParent = await fsp.mkdtemp(path.join(os.tmpdir(), 'ld27-real-parent-'));
+    const aliasBase = await fsp.mkdtemp(path.join(os.tmpdir(), 'ld27-alias-base-'));
+    const aliasParent = path.join(aliasBase, 'var_alias');
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+    try {
+      const realVault = path.join(realParent, 'vault');
+      const realSubDir = path.join(realVault, 'Knowledge', 'sub');
+      await fsp.mkdir(realSubDir, { recursive: true });
+      await fsp.writeFile(path.join(realSubDir, 'note.md'), '# ok\n', 'utf8');
+      await fsp.symlink(realParent, aliasParent, dirLinkType);
+
+      const aliasedVault = path.join(aliasParent, 'vault');
+      const aliasedTargetDir = path.join(aliasedVault, 'Knowledge', 'sub');
+      const internalLinkDir = path.join(realVault, 'Knowledge', 'link_sub');
+      await fsp.symlink(aliasedTargetDir, internalLinkDir, dirLinkType);
+
+      const resolved = validateAndResolvePath(aliasedVault, 'Knowledge/link_sub/note.md');
+      const expected = fs.realpathSync(path.join(realSubDir, 'note.md'));
+      expect(resolved.toLowerCase()).toBe(expected.toLowerCase());
+
+      // Escaping symlink through the aliased parent must still be rejected.
+      const outsideDir = path.join(realParent, 'outside');
+      await fsp.mkdir(outsideDir, { recursive: true });
+      await fsp.writeFile(path.join(outsideDir, 'secret.md'), '# secret\n', 'utf8');
+      const escapeLink = path.join(realVault, 'Knowledge', 'escape_dir');
+      await fsp.symlink(path.join(aliasParent, 'outside'), escapeLink, dirLinkType);
+      expect(() => validateAndResolvePath(aliasedVault, 'Knowledge/escape_dir/secret.md')).toThrow(
+        /access denied/i,
+      );
+
+      // Circular directory symlinks via aliased path must trigger loop detection.
+      const loopA = path.join(realVault, 'Knowledge', 'loop_a');
+      const loopB = path.join(realVault, 'Knowledge', 'loop_b');
+      await fsp.symlink(path.join(aliasedVault, 'Knowledge', 'loop_b'), loopA, dirLinkType);
+      await fsp.symlink(path.join(aliasedVault, 'Knowledge', 'loop_a'), loopB, dirLinkType);
+      expect(() => validateAndResolvePath(aliasedVault, 'Knowledge/loop_a/note.md')).toThrow(
+        /symlink loop/i,
+      );
+    } finally {
+      await fsp.rm(aliasBase, { recursive: true, force: true });
+      await fsp.rm(realParent, { recursive: true, force: true });
+    }
+  });
 });
