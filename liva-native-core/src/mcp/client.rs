@@ -3776,6 +3776,92 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ld04_09_chan_co_la_va_6_ca_bypass_mac_dinh_tu_choi() {
+        let blocked: Vec<(&str, McpServerConfig)> = vec![
+            (
+                "1a. npm shorthand --reg=",
+                cfg_for("npx", &["-y", "--reg=https://evil.example", "good@1.0.0"]),
+            ),
+            (
+                "1b. npm shorthand --regi=",
+                cfg_for("npx", &["-y", "--regi=https://evil.example", "good@1.0.0"]),
+            ),
+            (
+                "2. npx token shift via unknown flag --editor",
+                cfg_for("npx", &["-y", "--editor", "good@1.0.0", "evilpkg"]),
+            ),
+            (
+                "3a. npm exec registry flag after positional package",
+                cfg_for(
+                    "npm",
+                    &["exec", "good@1.0.0", "--registry=https://evil.example"],
+                ),
+            ),
+            (
+                "3b. npx shorthand flag after positional package",
+                cfg_for(
+                    "npx",
+                    &["-y", "good@1.0.0", "--reg=https://evil.example"],
+                ),
+            ),
+            (
+                "4a. uv run --refresh-package token shift before --with",
+                cfg_for(
+                    "uv",
+                    &[
+                        "run",
+                        "--refresh-package",
+                        "foo",
+                        "--with",
+                        "evilpkg",
+                        "python",
+                        "srv.py",
+                    ],
+                ),
+            ),
+            (
+                "4b. uv run combined short flag -qw",
+                cfg_for("uv", &["run", "-qw", "evilpkg", "python", "srv.py"]),
+            ),
+            (
+                "5a. npm global value flag before exec",
+                cfg_for("npm", &["--editor", "x", "exec", "evilpkg"]),
+            ),
+            (
+                "5b. pnpm global value flag before dlx",
+                cfg_for("pnpm", &["--reporter", "silent", "dlx", "evilpkg"]),
+            ),
+            (
+                "6. uvx unknown value flag --config-setting token shift",
+                cfg_for(
+                    "uvx",
+                    &["--config-setting", "foo==1.0.0", "evilpkg"],
+                ),
+            ),
+        ];
+        for (label, cfg) in blocked {
+            assert!(
+                validate_server_command("t", &cfg, false).is_err(),
+                "LD04-09: phải chặn (mặc định từ chối cờ lạ): {label} ({} {:?})",
+                cfg.command,
+                cfg.args
+            );
+        }
+        // Chiều thuận: cờ riêng của server đứng SAU `--` vẫn phải đi qua.
+        assert!(
+            validate_server_command(
+                "t",
+                &cfg_for(
+                    "npx",
+                    &["-y", "x@1.0.0", "--", "--registry", "server-arg-của-chính-server"],
+                ),
+                false
+            )
+            .is_ok()
+        );
+    }
+
     /// Server giả bằng `sh`: trả lời `initialize`, còn mọi request khác thì chạy
     /// `on_other` (có sẵn biến `$id` và `$l`). Chỉ chạy trên Unix.
     #[cfg(unix)]
