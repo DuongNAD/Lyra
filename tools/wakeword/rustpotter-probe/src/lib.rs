@@ -281,4 +281,99 @@ mod tests {
         assert_eq!(WAKE_KEYWORD, "HEY LIVA");
         assert_eq!(PersonalWakeConfig::default().min_scores, 5);
     }
+
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn unique_temp_dir(label: &str) -> TempDirGuard {
+        let dir = std::env::temp_dir().join(format!(
+            "liva_rp_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDirGuard(dir)
+    }
+
+    fn write_raw_wav(
+        path: &Path,
+        sample_rate: u32,
+        channels: u16,
+        audio_format: u16,
+        bits_per_sample: u16,
+        data: &[u8],
+        pad_to_len: Option<u64>,
+    ) {
+        let bytes_per_sample = bits_per_sample.div_ceil(8).max(1);
+        let byte_rate = sample_rate
+            .saturating_mul(channels as u32)
+            .saturating_mul(bytes_per_sample as u32);
+        let block_align = channels.saturating_mul(bytes_per_sample);
+        let riff_size = (36usize + data.len()) as u32;
+        let mut buf = Vec::with_capacity(44 + data.len());
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&riff_size.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&audio_format.to_le_bytes());
+        buf.extend_from_slice(&channels.to_le_bytes());
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&byte_rate.to_le_bytes());
+        buf.extend_from_slice(&block_align.to_le_bytes());
+        buf.extend_from_slice(&bits_per_sample.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(data);
+        let mut file = std::fs::File::create(path).unwrap();
+        use std::io::Write;
+        file.write_all(&buf).unwrap();
+        if let Some(len) = pad_to_len {
+            file.set_len(len).unwrap();
+        }
+    }
+
+    #[test]
+    fn ld34_01_read_wav_tu_choi_bits_per_sample_ngoai_tap_hop_le() {
+        let dir = unique_temp_dir("bps");
+        for bad_bps in [0u16, 1, 12, 64] {
+            let wav = dir.0.join(format!("bad_{bad_bps}.wav"));
+            write_raw_wav(&wav, 16_000, 1, 1, bad_bps, &[1, 0, 2, 0], None);
+            let res = read_wav(&wav);
+            assert!(
+                res.is_err(),
+                "bits_per_sample={bad_bps} must be rejected, got Ok"
+            );
+        }
+    }
+
+    #[test]
+    fn ld34_01_read_wav_tu_choi_tep_wav_vuot_tran_kich_thuoc() {
+        let dir = unique_temp_dir("oversize");
+        let wav = dir.0.join("oversize.wav");
+        write_raw_wav(
+            &wav,
+            16_000,
+            1,
+            1,
+            16,
+            &[],
+            Some(64 * 1024 * 1024 + 1),
+        );
+        let err = read_wav(&wav)
+            .err()
+            .expect("oversized WAV file must be rejected");
+        assert!(
+            err.to_lowercase().contains("size") || err.to_lowercase().contains("large") || err.contains("64"),
+            "unexpected error: {err}"
+        );
+    }
 }
