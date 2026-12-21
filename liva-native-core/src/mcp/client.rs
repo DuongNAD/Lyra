@@ -58,6 +58,38 @@ pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// khi chạm chặn này ta CẮT và ghi log rõ, không im lặng coi như đã đủ.
 pub(crate) const MAX_TOOL_PAGES: usize = 50;
 
+/// Chặn trên TỔNG số tool nhận từ một server. `MAX_TOOL_PAGES` chỉ giới hạn số
+/// trang; server thù địch trả mỗi trang hàng nghìn tool vẫn làm phình prompt và
+/// bộ nhớ. Chạm trần thì CẮT và ghi log rõ, giống khi chạm `MAX_TOOL_PAGES`.
+pub(crate) const MAX_TOTAL_TOOLS: usize = 2_000;
+
+/// Registry/index gói mà cờ `--registry`/`--index-url` và biến môi trường tương
+/// ứng được phép trỏ tới (so khớp không phân biệt hoa thường, bỏ dấu `/` cuối).
+/// Ghim phiên bản chỉ có nghĩa khi registry là nguồn chính thức: trỏ sang
+/// registry tuỳ ý thì `pkg@1.0.0` vẫn tải đúng mã do kẻ khác chọn.
+const ALLOWED_PACKAGE_REGISTRIES: &[&str] = &[
+    "https://registry.npmjs.org",
+    "https://registry.yarnpkg.com",
+    "https://pypi.org/simple",
+    "https://pypi.org",
+];
+
+/// Biến môi trường (cfg.env) đổi registry/index của runner; giá trị cũng phải
+/// thuộc [`ALLOWED_PACKAGE_REGISTRIES`].
+const REGISTRY_ENV_KEYS: &[&str] = &[
+    "NPM_CONFIG_REGISTRY",
+    "YARN_NPM_REGISTRY_SERVER",
+    "BUN_CONFIG_REGISTRY",
+    "UV_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_INDEX",
+    "UV_EXTRA_INDEX_URL",
+    "UV_FIND_LINKS",
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS",
+];
+
 /// Cắt log dòng dài để một server nói nhiều không làm ngập log.
 const LOG_LINE_CAP: usize = 300;
 
@@ -105,7 +137,7 @@ pub(crate) fn request_timeout() -> Duration {
 /// Khuôn theo `mcp_config.example.json`: `mcpServers.{tên}.{command,args,env}`.
 /// Trường lạ bị bỏ qua (mặc định của serde) — cần thế, vì file mẫu có `_comment`
 /// nằm ngay trong khối server.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct McpServerConfig {
     pub command: String,
     #[serde(default)]
@@ -192,6 +224,9 @@ pub struct HandshakeInfo {
 /// tiến trình con.
 pub struct McpStdioClient {
     name: String,
+    /// Cấu hình đã dùng để spawn — registry so với cấu hình hiện tại để biết
+    /// client cache còn đúng hay không.
+    config: McpServerConfig,
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
     pending: Pending,
@@ -505,6 +540,69 @@ fn validate_npm_package_spec(spec: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Chỉ cho registry/index nằm trong [`ALLOWED_PACKAGE_REGISTRIES`].
+fn check_registry_url(url: &str) -> Result<(), String> {
+    let norm = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    if ALLOWED_PACKAGE_REGISTRIES.contains(&norm.as_str()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "registry/index '{url}' không nằm trong danh sách cho phép ({}); ghim phiên bản chỉ an toàn khi nguồn gói là chính thức",
+            ALLOWED_PACKAGE_REGISTRIES.join(", ")
+        ))
+    }
+}
+
+/// Nếu `arg` là cờ chọn registry/index (`--registry X`, `--registry=X`, ...) thì
+/// kiểm giá trị và trả số token đã dùng; không phải cờ registry thì `Ok(None)`.
+/// Cờ `--find-links`/`-f` luôn bị từ chối (không có URL nào trong allowlist).
+fn consume_registry_flag(
+    arg: &str,
+    next: Option<&str>,
+    flags: &[&str],
+) -> Result<Option<usize>, String> {
+    for flag in flags {
+        if arg == *flag {
+            let Some(val) = next else {
+                return Err(format!("cờ '{arg}' thiếu giá trị registry"));
+            };
+            check_registry_url(val)?;
+            return Ok(Some(2));
+        }
+        if let Some(val) = arg
+            .strip_prefix(*flag)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            check_registry_url(val)?;
+            return Ok(Some(1));
+        }
+    }
+    Ok(None)
+}
+
+const NPM_REGISTRY_FLAGS: &[&str] = &["--registry"];
+const PY_REGISTRY_FLAGS: &[&str] = &[
+    "--index-url",
+    "--extra-index-url",
+    "--default-index",
+    "--index",
+    "-i",
+    "--find-links",
+    "-f",
+];
+
+fn validate_registry_env(env: &BTreeMap<String, String>) -> Result<(), String> {
+    for (key, val) in env {
+        if REGISTRY_ENV_KEYS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(key.as_str()))
+        {
+            check_registry_url(val).map_err(|e| format!("biến môi trường {key}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
     let slice = args.get(skip_prefix..).unwrap_or(&[]);
     let mut explicit_packages: Vec<&str> = Vec::new();
@@ -558,6 +656,14 @@ fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), S
             }
             continue;
         }
+        if let Some(used) = consume_registry_flag(
+            arg,
+            slice.get(i + 1).map(String::as_str),
+            NPM_REGISTRY_FLAGS,
+        )? {
+            i += used;
+            continue;
+        }
         // Cờ nhận 1 đối số đi kèm (không phải tên gói)
         if matches!(
             arg,
@@ -565,7 +671,6 @@ fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), S
                 | "--cache"
                 | "--userconfig"
                 | "--prefix"
-                | "--registry"
                 | "--shell"
                 | "-n"
                 | "--node-arg"
@@ -594,6 +699,143 @@ fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), S
         Some(pkg) => validate_npm_package_spec(pkg),
         None => Err("thiếu tên gói ghim phiên bản trong danh sách tham số runner".to_string()),
     }
+}
+
+/// Spec Python ghim chính xác: `pkg==1.2.3` hoặc `pkg@1.2.3` (cho phép `[extras]`).
+/// Cấm URL/đường dẫn/VCS và mọi dạng không phải một phiên bản tĩnh bắt đầu bằng số.
+fn validate_python_package_spec(spec: &str) -> Result<(), String> {
+    let s = spec.trim();
+    if s.is_empty()
+        || s.contains("://")
+        || s.contains(['/', '\\', ' '])
+        || s.starts_with(['.', '~', '-'])
+    {
+        return Err(format!(
+            "gói Python '{s}' không hợp lệ (cấm URL, VCS, đường dẫn cục bộ)"
+        ));
+    }
+    let (name, version) = if let Some((n, v)) = s.split_once("==") {
+        (n, v)
+    } else if let Some(at) = s.rfind('@') {
+        (&s[..at], &s[at + 1..])
+    } else {
+        return Err(format!(
+            "gói Python '{s}' chưa ghim phiên bản chính xác (cần dạng pkg==<phiên bản> hoặc pkg@<phiên bản>)"
+        ));
+    };
+    let name_ok = !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'[' | b']' | b',')
+        });
+    let version_ok = version.starts_with(|c: char| c.is_ascii_digit())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'!' | b'_' | b'-'));
+    if !name_ok || !version_ok {
+        return Err(format!(
+            "gói Python '{s}' có tên hoặc phiên bản '{version}' không phải bản tĩnh chính xác (cấm latest/range/wildcard)"
+        ));
+    }
+    Ok(())
+}
+
+/// Runner Python tải gói từ mạng: `uvx`, `uv tool run`, `pipx run`.
+///
+/// Gói phải ghim chính xác. `--from`/`--spec` (nguồn gói) và `--with` (gói phụ)
+/// đều được kiểm như gói chính; khi có `--from`/`--spec` thì token vị trí đầu là
+/// tên lệnh chứ không phải gói. Index/find-links tuỳ ý bị chặn.
+fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
+    let slice = args.get(skip_prefix..).unwrap_or(&[]);
+    let mut sources: Vec<&str> = Vec::new();
+    let mut extras: Vec<&str> = Vec::new();
+    let mut positional: Option<&str> = None;
+    let mut i = 0usize;
+
+    while i < slice.len() {
+        let arg = slice[i].as_str();
+        if arg == "--" {
+            i += 1;
+            continue;
+        }
+        if let Some(used) =
+            consume_registry_flag(arg, slice.get(i + 1).map(String::as_str), PY_REGISTRY_FLAGS)?
+        {
+            i += used;
+            continue;
+        }
+        let value_flag = |names: &[&str]| -> Option<(Option<&str>, usize)> {
+            for n in names {
+                if arg == *n {
+                    return Some((slice.get(i + 1).map(String::as_str), 2));
+                }
+                if let Some(v) = arg.strip_prefix(*n).and_then(|r| r.strip_prefix('=')) {
+                    return Some((Some(v), 1));
+                }
+            }
+            None
+        };
+        if let Some((val, used)) = value_flag(&["--from", "--spec"]) {
+            let Some(v) = val else {
+                return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
+            };
+            sources.push(v);
+            i += used;
+            continue;
+        }
+        if let Some((val, used)) = value_flag(&["--with"]) {
+            let Some(v) = val else {
+                return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
+            };
+            extras.push(v);
+            i += used;
+            continue;
+        }
+        if value_flag(&["--with-requirements", "--with-editable", "--pip-args"]).is_some() {
+            return Err(format!(
+                "cờ '{arg}' kéo gói/tham số pip không ghim phiên bản; không được phép"
+            ));
+        }
+        if value_flag(&[
+            "--python",
+            "-p",
+            "--env-file",
+            "--directory",
+            "--project",
+            "--config-file",
+            "--cache-dir",
+            "--python-preference",
+            "--constraints",
+            "-c",
+            "--overrides",
+        ])
+        .is_some()
+        {
+            i += if arg.contains('=') { 1 } else { 2 };
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        positional = Some(arg);
+        break;
+    }
+
+    for spec in sources.iter().chain(extras.iter()) {
+        validate_python_package_spec(spec)?;
+    }
+    if sources.is_empty() {
+        match positional {
+            Some(pkg) => validate_python_package_spec(pkg)?,
+            None => {
+                return Err(
+                    "thiếu tên gói Python ghim phiên bản trong danh sách tham số runner"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_docker_run_bool_flag(arg: &str) -> bool {
@@ -692,9 +934,12 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
             i += 1;
             continue;
         }
-        if arg == "run" {
+        // `create` cũng tải image ngay như `run`, nên cần cùng hàng rào ghim digest.
+        if matches!(arg, "run" | "create") {
             run_args_start = Some(i + 1);
-        } else if arg == "container" && args.get(i + 1).map(String::as_str) == Some("run") {
+        } else if arg == "container"
+            && matches!(args.get(i + 1).map(String::as_str), Some("run" | "create"))
+        {
             run_args_start = Some(i + 2);
         }
         break;
@@ -754,12 +999,18 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
     Err("lệnh docker run thiếu tên image cần ghim @sha256:".to_string())
 }
 
-fn find_subcommand_index(args: &[String], targets: &[&str]) -> Option<usize> {
+fn find_subcommand_index(args: &[String], targets: &[&str]) -> Result<Option<usize>, String> {
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "--" {
-            return None;
+            return Ok(None);
+        }
+        if let Some(used) =
+            consume_registry_flag(arg, args.get(i + 1).map(String::as_str), NPM_REGISTRY_FLAGS)?
+        {
+            i += used;
+            continue;
         }
         if arg.starts_with("--") && arg.contains('=') {
             i += 1;
@@ -772,7 +1023,6 @@ fn find_subcommand_index(args: &[String], targets: &[&str]) -> Option<usize> {
                 | "--prefix"
                 | "--userconfig"
                 | "--cache"
-                | "--registry"
                 | "-w"
                 | "--workspace"
                 | "--filter"
@@ -790,20 +1040,92 @@ fn find_subcommand_index(args: &[String], targets: &[&str]) -> Option<usize> {
             i += 1;
             continue;
         }
-        return if targets.contains(&arg) {
+        return Ok(if targets.contains(&arg) {
             Some(i)
         } else {
             None
-        };
+        });
     }
-    None
+    Ok(None)
+}
+
+/// Kiểm tham số của một lệnh khởi chạy theo loại runner. Lệnh không phải runner
+/// tải mạng (`node`, `python3`, binary tự build...) luôn đi qua.
+fn validate_runner(cmd: &str, cfg: &McpServerConfig) -> Result<(), String> {
+    let is_runner = matches!(
+        cmd,
+        "npx"
+            | "pnpx"
+            | "bunx"
+            | "pnpm"
+            | "npm"
+            | "yarn"
+            | "bun"
+            | "uvx"
+            | "uv"
+            | "pipx"
+            | "docker"
+            | "podman"
+            | "nerdctl"
+    );
+    if is_runner {
+        validate_registry_env(&cfg.env)?;
+    }
+    let sub = |targets: &[&str]| find_subcommand_index(&cfg.args, targets);
+    match cmd {
+        "npx" | "pnpx" | "bunx" => validate_npm_runner_args(&cfg.args, 0),
+        "pnpm" => match sub(&["dlx"])? {
+            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
+            None => Ok(()),
+        },
+        "yarn" => match sub(&["dlx"])? {
+            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
+            None => Ok(()),
+        },
+        "bun" => match sub(&["x"])? {
+            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
+            None => Ok(()),
+        },
+        "npm" => match sub(&["exec", "x"])? {
+            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
+            None => Ok(()),
+        },
+        "uvx" => validate_python_runner_args(&cfg.args, 0),
+        "uv" => {
+            // Chỉ `uv tool run` tải và chạy gói; các lệnh `uv` khác đi qua.
+            let positional: Vec<usize> = cfg
+                .args
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| !a.starts_with('-'))
+                .map(|(i, _)| i)
+                .take(2)
+                .collect();
+            match positional.as_slice() {
+                [a, b] if cfg.args[*a] == "tool" && cfg.args[*b] == "run" => {
+                    validate_python_runner_args(&cfg.args, b + 1)
+                }
+                _ => Ok(()),
+            }
+        }
+        "pipx" => match sub(&["run"])? {
+            Some(idx) => validate_python_runner_args(&cfg.args, idx + 1),
+            None => Ok(()),
+        },
+        "docker" | "podman" | "nerdctl" => validate_docker_args(&cfg.args),
+        _ => Ok(()),
+    }
 }
 
 /// Kiểm định lệnh khởi chạy MCP server theo nguyên tắc **fail-closed** (`K153 / K143-1`):
 /// - Chặn `npx`, `pnpx`, `bunx`, `pnpm dlx`, `npm exec`/`npm x` nếu gói không ghim
 ///   phiên bản semver tĩnh chính xác `@<major>.<minor>.<patch>` (cấm không có `@`, `@latest`,
 ///   `@next`, `^`/`~`, URL `http(s)://`/`git+`/`github:`).
-/// - Chặn `docker run` nếu image không ghim digest bất biến `@sha256:<64 hex>` hoặc dùng `:latest`.
+/// - Chặn `yarn dlx`, `bun x`, `uvx`, `uv tool run`, `pipx run` nếu gói không ghim phiên bản chính xác.
+/// - Chặn `docker`/`podman`/`nerdctl` `run`/`create` nếu image không ghim digest bất biến
+///   `@sha256:<64 hex>` hoặc dùng `:latest`.
+/// - Chặn `--registry`/`--index-url`/`--find-links` (và biến môi trường tương ứng) trỏ ngoài
+///   [`ALLOWED_PACKAGE_REGISTRIES`].
 /// - Binary cục bộ không phải runner tải mạng (`node`, `python3`, binary tự build...) luôn đi qua.
 /// - Chỉ bỏ qua khi `allow_unpinned = true` (`LIVA_MCP_ALLOW_UNPINNED=1`), kèm `warn!` rõ ràng.
 pub fn validate_server_command(
@@ -812,19 +1134,7 @@ pub fn validate_server_command(
     allow_unpinned: bool,
 ) -> Result<(), String> {
     let cmd = normalize_command_basename(&cfg.command);
-    let check_res = match cmd.as_str() {
-        "npx" | "pnpx" | "bunx" => validate_npm_runner_args(&cfg.args, 0),
-        "pnpm" => match find_subcommand_index(&cfg.args, &["dlx"]) {
-            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
-        },
-        "npm" => match find_subcommand_index(&cfg.args, &["exec", "x"]) {
-            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
-        },
-        "docker" => validate_docker_args(&cfg.args),
-        _ => Ok(()),
-    };
+    let check_res = validate_runner(cmd.as_str(), cfg);
 
     match check_res {
         Ok(()) => Ok(()),
@@ -844,6 +1154,32 @@ pub fn validate_server_command(
              Hãy ghim phiên bản semver tĩnh (@x.y.z) hoặc digest Docker (@sha256:<64hex>), \
              hoặc đặt {ALLOW_UNPINNED_ENV}=1 nếu đang thử nghiệm cục bộ"
         )),
+    }
+}
+
+/// Gỡ `pending[id]` khi [`McpStdioClient::request`] kết thúc **kể cả khi future bị
+/// huỷ** (caller bọc `timeout` ngoài, `select!`, hay task bị abort). Không có
+/// guard thì khoá + `oneshot::Sender` đọng mãi trong map với server không bao giờ
+/// trả lời. Tokio `Mutex` không `await` được trong `Drop`: thử `try_lock` trước,
+/// bận thì giao việc xoá cho một task ngắn (cùng mẫu với `BodyLinkMcpClient`).
+struct PendingEntryGuard {
+    pending: Pending,
+    id: String,
+}
+
+impl Drop for PendingEntryGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.pending.try_lock() {
+            map.remove(&self.id);
+            return;
+        }
+        let pending = Arc::clone(&self.pending);
+        let id = std::mem::take(&mut self.id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                pending.lock().await.remove(&id);
+            });
+        }
     }
 }
 
@@ -882,6 +1218,7 @@ impl McpStdioClient {
 
         let client = Self {
             name: name.to_string(),
+            config: cfg.clone(),
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
             pending: Arc::clone(&pending),
@@ -909,6 +1246,11 @@ impl McpStdioClient {
 
     pub fn handshake_info(&self) -> Option<&HandshakeInfo> {
         self.handshake.get()
+    }
+
+    /// Cấu hình đã dùng để spawn server này.
+    pub fn config(&self) -> &McpServerConfig {
+        &self.config
     }
 
     /// `initialize` → `notifications/initialized`.
@@ -960,6 +1302,11 @@ impl McpStdioClient {
 
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id.clone(), tx);
+        // Từ đây future có thể bị huỷ ở bất kỳ `await` nào: guard lo việc gỡ khoá.
+        let _pending_guard = PendingEntryGuard {
+            pending: Arc::clone(&self.pending),
+            id: id.clone(),
+        };
 
         if let Err(e) = self.write_line(&line).await {
             self.pending.lock().await.remove(&id);
@@ -1039,6 +1386,7 @@ impl McpStdioClient {
     pub async fn list_tools(&self) -> Result<ToolList, String> {
         let mut tools: Vec<Tool> = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut seen_cursors: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for page in 0..MAX_TOOL_PAGES {
             let params = match &cursor {
@@ -1050,11 +1398,38 @@ impl McpStdioClient {
                 .map_err(|e| format!("[{}] tools/list trả về khuôn lạ: {e}", self.name))?;
             tools.extend(this_page.tools);
 
+            // Cursor rỗng coi như hết trang (một số server trả "" thay vì bỏ khoá).
             cursor = res
                 .get("nextCursor")
                 .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
                 .map(str::to_string);
-            if cursor.is_none() {
+            let Some(next) = cursor.as_deref() else {
+                if tools.len() > MAX_TOTAL_TOOLS {
+                    warn!(
+                        server = %self.name,
+                        "tools/list có {} tool — CẮT còn {MAX_TOTAL_TOOLS}",
+                        tools.len()
+                    );
+                    tools.truncate(MAX_TOTAL_TOOLS);
+                }
+                return Ok(ToolList { tools });
+            };
+            if tools.len() >= MAX_TOTAL_TOOLS {
+                warn!(
+                    server = %self.name,
+                    "tools/list chạm trần {MAX_TOTAL_TOOLS} tool — CẮT, bỏ các trang còn lại"
+                );
+                tools.truncate(MAX_TOTAL_TOOLS);
+                return Ok(ToolList { tools });
+            }
+            if !seen_cursors.insert(next.to_string()) {
+                warn!(
+                    server = %self.name,
+                    "tools/list: nextCursor lặp lại sau {} trang — DỪNG, giữ {} tool đã nhận",
+                    page + 1,
+                    tools.len()
+                );
                 return Ok(ToolList { tools });
             }
             debug!(server = %self.name, "tools/list: xong trang {}, còn cursor", page + 1);
@@ -1604,6 +1979,9 @@ struct DynamicServerEntry {
 pub struct McpClientRegistry {
     config_path: PathBuf,
     servers: Mutex<HashMap<String, Arc<McpStdioClient>>>,
+    /// Cổng nối theo TÊN server: tuần tự hoá việc nối cùng một server mà không
+    /// chặn server khác (và không chặn `list_servers`) trong lúc handshake.
+    connecting: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     dynamic: std::sync::RwLock<HashMap<String, DynamicServerEntry>>,
 }
 
@@ -1621,6 +1999,7 @@ impl McpClientRegistry {
         Self {
             config_path,
             servers: Mutex::new(HashMap::new()),
+            connecting: std::sync::Mutex::new(HashMap::new()),
             dynamic: std::sync::RwLock::new(HashMap::new()),
         }
     }
@@ -1706,11 +2085,17 @@ impl McpClientRegistry {
 
     /// Lấy client đang sống, hoặc nối mới.
     ///
-    /// Giữ lock suốt lúc `connect().await` là CỐ Ý: nó tuần tự hoá việc nối, nên
-    /// hai lệnh tới cùng lúc không spawn hai tiến trình con cho cùng một server.
+    /// Việc nối được tuần tự hoá THEO TÊN server (cổng `connecting`), nên hai
+    /// lệnh tới cùng lúc vẫn không spawn hai tiến trình con cho cùng một server,
+    /// nhưng handshake chậm của server A không chặn server B hay `list_servers`:
+    /// khoá `servers` chỉ giữ trong lúc tra/chèn map, không giữ qua `connect().await`.
     ///
     /// Client đã chết (server crash) bị loại và nối lại — server con hỏng không
-    /// làm hỏng vĩnh viễn cả phiên.
+    /// làm hỏng vĩnh viễn cả phiên. Client đã cache còn được so với cấu hình
+    /// HIỆN TẠI: đổi `command`/`args`/`env` thì bỏ client cũ và nối lại; mục bị
+    /// `disabled` hoặc xoá thì bỏ client cũ và trả lỗi. (Bỏ khỏi map: tiến trình
+    /// con bị kill khi bên cuối cùng đang giữ `Arc` của nó thả ra.) Nếu không đọc
+    /// được file cấu hình (đang sửa dở), giữ client đang chạy.
     pub async fn get_or_connect(&self, name: &str) -> Result<Arc<McpStdioClient>, String> {
         if name == RESERVED_CUP_SERVER {
             return Err(
@@ -1718,18 +2103,9 @@ impl McpClientRegistry {
                     .to_string(),
             );
         }
-        let mut guard = self.servers.lock().await;
 
-        if matches!(guard.get(name), Some(c) if c.is_closed()) {
-            warn!(server = %name, "MCP server đã chết — nối lại");
-            guard.remove(name);
-        }
-        if let Some(existing) = guard.get(name) {
-            return Ok(Arc::clone(existing));
-        }
-
-        let configured = self.configured()?;
-        let cfg = configured.get(name).ok_or_else(|| {
+        let configured = self.configured();
+        let unknown = |configured: &BTreeMap<String, McpServerConfig>| -> String {
             let known = configured.keys().cloned().collect::<Vec<_>>().join(", ");
             if known.is_empty() {
                 format!(
@@ -1742,10 +2118,62 @@ impl McpClientRegistry {
                     self.config_path.display()
                 )
             }
-        })?;
+        };
+
+        // Tên lạ không được tạo cổng mới (map cổng không được phình theo đầu vào).
+        let is_configured = configured.as_ref().is_ok_and(|c| c.contains_key(name));
+        let is_live = self.servers.lock().await.contains_key(name);
+        if !is_configured && !is_live {
+            return Err(match &configured {
+                Ok(c) => unknown(c),
+                Err(e) => e.clone(),
+            });
+        }
+
+        let gate = {
+            let mut gates = self
+                .connecting
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(gates.entry(name.to_string()).or_default())
+        };
+        let _serial = gate.lock().await;
+
+        let cached = {
+            let mut guard = self.servers.lock().await;
+            if matches!(guard.get(name), Some(c) if c.is_closed()) {
+                warn!(server = %name, "MCP server đã chết — nối lại");
+                guard.remove(name);
+            }
+            guard.get(name).cloned()
+        };
+        if let Some(existing) = cached {
+            match &configured {
+                Ok(map) => match map.get(name) {
+                    Some(cfg) if *cfg == *existing.config() => return Ok(existing),
+                    Some(_) => {
+                        warn!(server = %name, "cấu hình MCP server đã đổi — bỏ client cũ và nối lại");
+                    }
+                    None => {
+                        warn!(server = %name, "MCP server đã bị tắt/xoá khỏi cấu hình — ngắt kết nối");
+                    }
+                },
+                Err(e) => {
+                    warn!(server = %name, "không đọc được cấu hình MCP ({e}) — giữ client đang chạy");
+                    return Ok(existing);
+                }
+            }
+            self.servers.lock().await.remove(name);
+        }
+
+        let configured = configured?;
+        let cfg = configured.get(name).ok_or_else(|| unknown(&configured))?;
 
         let client = Arc::new(McpStdioClient::connect(name, cfg).await?);
-        guard.insert(name.to_string(), Arc::clone(&client));
+        self.servers
+            .lock()
+            .await
+            .insert(name.to_string(), Arc::clone(&client));
         Ok(client)
     }
 
