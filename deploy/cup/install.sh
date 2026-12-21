@@ -14,6 +14,7 @@ OFFLINE_ASR=0
 ASR_BIN_PATH=""
 ASR_CACHE_DIR=""
 KIOSK_USER=""
+CHROMIUM_TMPFS=1
 
 SERVICE_NAME="liva-cup-bridge.service"
 SERVICE_DEST="/etc/systemd/system/${SERVICE_NAME}"
@@ -38,6 +39,21 @@ AUDIO_TMPFILES_DEST="/etc/tmpfiles.d/liva-cup-audio.conf"
 AUDIO_SOCKET_DIR="/run/liva-cup-audio"
 STATE_DIR="/var/lib/liva-cup-bridge"
 WEB_DEST="/opt/liva-cup/web"
+
+# Cache Chromium của kiosk trong RAM (tmpfs) để bớt ghi thẻ nhớ khi cốc chạy liên tục. Chỉ cache tái tạo được
+# nằm trong RAM; profile (Local Storage, Cookies, Preferences) vẫn trên thẻ. Tắt bằng --no-chromium-tmpfs.
+# Khối dòng trong /etc/fstab nằm giữa hai dấu mốc dưới đây; uninstall.sh gỡ đúng khối này (giữ hai chuỗi y hệt).
+FSTAB="/etc/fstab"
+CHROMIUM_TMPFS_BEGIN="# >>> liva-cup chromium-tmpfs (deploy/cup/install.sh) >>>"
+CHROMIUM_TMPFS_END="# <<< liva-cup chromium-tmpfs <<<"
+# Mỗi mục: đường dẫn tương đối với home của user kiosk, dấu hai chấm, trần dung lượng (RAM chỉ dùng phần đã ghi).
+CHROMIUM_TMPFS_DIRS=(
+  ".cache/chromium:192M"
+  ".config/chromium/Default/GPUCache:64M"
+  ".config/chromium/Default/DawnWebGPUCache:32M"
+  ".config/chromium/Default/DawnGraphiteCache:32M"
+  ".config/chromium/GPUPersistentCache:32M"
+)
 
 # Nhận lệnh ngoại tuyến N44 (KA71): chỉ cài khi truyền --offline-asr (mặc định TẮT).
 # Hai gói tải theo SHA-256 cố định; lệch hash thì dừng, không cài gì của phần này (fail-closed).
@@ -83,6 +99,10 @@ while [[ $# -gt 0 ]]; do
       OFFLINE_ASR=1
       shift
       ;;
+    --no-chromium-tmpfs)
+      CHROMIUM_TMPFS=0
+      shift
+      ;;
     --asr-bin)
       ASR_BIN_PATH="${2:-}"
       shift 2
@@ -94,13 +114,14 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       cat <<'EOF'
 Sử dụng: sudo ./install.sh [--bin <đường_dẫn_liva-cup-bridge>] [--web-dir <liva-ui/dist>] [--allow-placeholder-web] [--no-systemctl] [--kiosk-user <tên>]
-                           [--offline-asr [--asr-bin <đường_dẫn_liva-cup-asr>] [--asr-cache-dir <thư_mục_zip_tải_sẵn>]]
+                           [--no-chromium-tmpfs] [--offline-asr [--asr-bin <đường_dẫn_liva-cup-asr>] [--asr-cache-dir <thư_mục_zip_tải_sẵn>]]
 
 --kiosk-user    User chạy phiên kiosk (labwc) và PipeWire; helper âm thanh N89 chạy trong phiên của user này.
                 Mặc định: người gọi sudo (SUDO_USER) nếu không phải root/liva, nếu không thì user uid 1000.
 --offline-asr   Bật nhận lệnh ngoại tuyến (N44, mặc định TẮT): cài liva-cup-asr, libvosk 0.3.45 aarch64 và
                 model vosk-model-small-vn-0.4 (tải theo SHA-256 cố định), thêm drop-in systemd 20-offline-asr.conf.
 --asr-cache-dir Thư mục có sẵn hai tệp zip (cài không cần mạng); vẫn kiểm SHA-256.
+--no-chromium-tmpfs  Không đưa cache Chromium của user kiosk vào RAM (mặc định: có, qua khối dòng tmpfs trong /etc/fstab).
 EOF
       exit 0
       ;;
@@ -252,6 +273,82 @@ chmod 0644 "${AUDIO_TMPFILES_DEST}.tmp"
 mv -f "${AUDIO_TMPFILES_DEST}.tmp" "$AUDIO_TMPFILES_DEST"
 install -D -m 0644 "$SCRIPT_DIR/chromium-policies/liva-cup-media.json" "$CHROMIUM_MEDIA_POLICY_DEST"
 
+# In ra stdout nội dung fstab mới: bỏ khối cũ giữa hai dấu mốc và mọi dòng (không phải chú thích) gắn vào cùng
+# điểm gắn, rồi thêm khối mới ở cuối. Chạy lại cho ra đúng nội dung cũ (idempotent).
+# $1 tệp fstab hiện tại, $2 home user kiosk, $3 uid, $4 gid; còn lại các mục "đường_dẫn:trần".
+# Có dấu mốc mở mà thiếu dấu mốc đóng thì trả lỗi: không đoán khối kết thúc ở đâu để khỏi xoá nhầm dòng khác.
+render_chromium_tmpfs_fstab() {
+  local fstab="$1" home="$2" uid="$3" gid="$4"
+  shift 4
+  local entry targets=""
+  for entry in "$@"; do
+    targets+="${home}/${entry%:*} "
+  done
+  awk -v begin="$CHROMIUM_TMPFS_BEGIN" -v end="$CHROMIUM_TMPFS_END" -v targets="$targets" '
+    BEGIN { n = split(targets, t, " "); for (i = 1; i <= n; i++) want[t[i]] = 1 }
+    $0 == begin { skip = 1; next }
+    skip { if ($0 == end) skip = 0; next }
+    /^[[:space:]]*#/ { print; next }
+    ($2 in want) { next }
+    { print }
+    END { if (skip) exit 3 }
+  ' "$fstab" || return 1
+  printf '%s\n' "$CHROMIUM_TMPFS_BEGIN"
+  for entry in "$@"; do
+    printf 'tmpfs %s tmpfs rw,nosuid,nodev,noexec,noatime,nofail,size=%s,uid=%s,gid=%s,mode=0700 0 0\n' \
+      "${home}/${entry%:*}" "${entry##*:}" "$uid" "$gid"
+  done
+  printf '%s\n' "$CHROMIUM_TMPFS_END"
+}
+
+CHROMIUM_TMPFS_HOME=""
+if [[ "$CHROMIUM_TMPFS" -eq 1 ]]; then
+  CHROMIUM_TMPFS_HOME="$(getent passwd "$KIOSK_USER" | cut -d: -f6 || true)"
+  if [[ -z "$CHROMIUM_TMPFS_HOME" || "$CHROMIUM_TMPFS_HOME" != /* || ! -d "$CHROMIUM_TMPFS_HOME" || "$CHROMIUM_TMPFS_HOME" =~ [[:space:]] ]]; then
+    echo "[warn] Home của ${KIOSK_USER} không dùng được (${CHROMIUM_TMPFS_HOME:-trống}); bỏ qua cache Chromium trong RAM." >&2
+    CHROMIUM_TMPFS_HOME=""
+  elif [[ ! -f "$FSTAB" ]]; then
+    echo "[warn] Không có $FSTAB; bỏ qua cache Chromium trong RAM." >&2
+    CHROMIUM_TMPFS_HOME=""
+  fi
+fi
+if [[ -n "$CHROMIUM_TMPFS_HOME" ]]; then
+  KIOSK_GID="$(id -g "$KIOSK_USER")"
+  # Tạo sẵn điểm gắn dưới quyền user kiosk. Để systemd tự tạo lúc khởi động thì các thư mục cha
+  # (~/.config/chromium...) thuộc root, và Chromium không ghi được profile.
+  for entry in "${CHROMIUM_TMPFS_DIRS[@]}"; do
+    path="$CHROMIUM_TMPFS_HOME"
+    IFS='/' read -r -a parts <<<"${entry%:*}"
+    for part in "${parts[@]}"; do
+      path="$path/$part"
+      if [[ ! -e "$path" ]]; then
+        install -d -o "$KIOSK_UID" -g "$KIOSK_GID" -m 0700 "$path"
+      fi
+    done
+  done
+  FSTAB_TMP="${FSTAB}.liva-cup.tmp"
+  if ! render_chromium_tmpfs_fstab "$FSTAB" "$CHROMIUM_TMPFS_HOME" "$KIOSK_UID" "$KIOSK_GID" "${CHROMIUM_TMPFS_DIRS[@]}" >"$FSTAB_TMP"; then
+    rm -f "$FSTAB_TMP"
+    echo "[error] $FSTAB có dấu mốc '${CHROMIUM_TMPFS_BEGIN}' mà thiếu dấu mốc đóng; sửa tay rồi chạy lại. Chưa đổi gì trong $FSTAB." >&2
+    exit 1
+  fi
+  # fstab hỏng có thể làm máy không khởi động: tệp mới phải qua findmnt --verify nếu tệp cũ qua được.
+  if command -v findmnt >/dev/null 2>&1 && findmnt --verify --tab-file "$FSTAB" >/dev/null 2>&1 \
+    && ! findmnt --verify --tab-file "$FSTAB_TMP" >/dev/null 2>&1; then
+    rm -f "$FSTAB_TMP"
+    echo "[error] fstab mới không qua findmnt --verify; chưa đổi gì trong $FSTAB." >&2
+    exit 1
+  fi
+  if cmp -s "$FSTAB" "$FSTAB_TMP"; then
+    rm -f "$FSTAB_TMP"
+  else
+    cp -p "$FSTAB" "${FSTAB}.liva-cup.bak"
+    chmod 0644 "$FSTAB_TMP"
+    mv -f "$FSTAB_TMP" "$FSTAB"
+    echo "[info] Đã ghi khối cache Chromium trong RAM vào $FSTAB (bản trước: ${FSTAB}.liva-cup.bak)."
+  fi
+fi
+
 # Lấy một tệp zip đã ghim SHA-256: dùng bản trong --asr-cache-dir nếu có, không thì tải HTTPS. Lệch hash là dừng.
 fetch_pinned_zip() {
   local name="$1" url="$2" sha="$3" dest_dir="$4"
@@ -358,6 +455,22 @@ fi
 
 if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
+  # Gắn ngay các tmpfs còn thiếu nếu Chromium của user kiosk chưa chạy. Đang chạy thì gắn đè sẽ giấu các tệp
+  # Chromium đang mở, nên để tới lần khởi động lại. Tên tiến trình bị cắt còn 15 ký tự: chromium-browser -> chromium-browse.
+  if [[ -n "$CHROMIUM_TMPFS_HOME" ]]; then
+    if pgrep -u "$KIOSK_UID" -x chromium >/dev/null 2>&1 || pgrep -u "$KIOSK_UID" -x chromium-browse >/dev/null 2>&1; then
+      echo "[info] Chromium của ${KIOSK_USER} đang chạy: cache trong RAM có hiệu lực sau lần khởi động lại."
+    else
+      for entry in "${CHROMIUM_TMPFS_DIRS[@]}"; do
+        target="$CHROMIUM_TMPFS_HOME/${entry%:*}"
+        if ! mountpoint -q "$target"; then
+          # Cache cũ trên thẻ sẽ bị tmpfs che mất mà vẫn chiếm chỗ; Chromium tự dựng lại cache.
+          find "$target" -mindepth 1 -delete 2>/dev/null || true
+          mount "$target" || echo "[warn] Không gắn được tmpfs vào $target; sẽ thử lại khi khởi động." >&2
+        fi
+      done
+    fi
+  fi
   # Thư mục socket helper-bridge phải có TRƯỚC khi helper và bridge chạy.
   systemd-tmpfiles --create "$AUDIO_TMPFILES_DEST"
   # Bật helper cho mọi phiên của user kiosk; nếu phiên đang chạy thì khởi động ngay (không đụng Chromium).

@@ -30,6 +30,10 @@ WEB_ROOT="/opt/liva-cup"
 ASR_BIN_DEST="/usr/local/bin/liva-cup-asr"
 ASR_LIB_DEST="/usr/local/lib/libvosk.so"
 SERVICE_DROPIN="/etc/systemd/system/${SERVICE_NAME}.d/20-offline-asr.conf"
+# Khối cache Chromium trong RAM do install.sh ghi vào fstab (giữ hai dấu mốc y hệt install.sh).
+FSTAB="/etc/fstab"
+CHROMIUM_TMPFS_BEGIN="# >>> liva-cup chromium-tmpfs (deploy/cup/install.sh) >>>"
+CHROMIUM_TMPFS_END="# <<< liva-cup chromium-tmpfs <<<"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -79,6 +83,30 @@ rmdir "$(dirname "$KIOSK_ERROR_PAGE_DEST")" 2>/dev/null || true
 rm -f "$ASR_BIN_DEST" "$ASR_LIB_DEST" "$SERVICE_DROPIN"
 rmdir "$(dirname "$SERVICE_DROPIN")" 2>/dev/null || true
 rm -rf "$WEB_ROOT"
+
+# In ra stdout fstab đã bỏ khối giữa hai dấu mốc. Thiếu dấu mốc đóng thì trả lỗi, không xoá phần còn lại.
+strip_chromium_tmpfs_fstab() {
+  awk -v begin="$CHROMIUM_TMPFS_BEGIN" -v end="$CHROMIUM_TMPFS_END" '
+    $0 == begin { skip = 1; next }
+    skip { if ($0 == end) skip = 0; next }
+    { print }
+    END { if (skip) exit 3 }
+  ' "$1"
+}
+
+if [[ -f "$FSTAB" ]] && grep -Fqx "$CHROMIUM_TMPFS_BEGIN" "$FSTAB"; then
+  FSTAB_TMP="${FSTAB}.liva-cup.tmp"
+  if strip_chromium_tmpfs_fstab "$FSTAB" >"$FSTAB_TMP"; then
+    cp -p "$FSTAB" "${FSTAB}.liva-cup.bak"
+    chmod 0644 "$FSTAB_TMP"
+    mv -f "$FSTAB_TMP" "$FSTAB"
+    # Không gỡ gắn ngay: Chromium có thể đang dùng; các tmpfs tự mất ở lần khởi động lại.
+    echo "[info] Đã gỡ khối cache Chromium trong RAM khỏi $FSTAB (bản trước: ${FSTAB}.liva-cup.bak); hết hiệu lực sau lần khởi động lại."
+  else
+    rm -f "$FSTAB_TMP"
+    echo "[warn] $FSTAB có dấu mốc mở mà thiếu dấu mốc đóng của liva-cup; để nguyên, sửa tay." >&2
+  fi
+fi
 
 # Nạp lại systemd SAU khi đã xoá unit và drop-in, để systemd không còn giữ unit đã gỡ.
 if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
