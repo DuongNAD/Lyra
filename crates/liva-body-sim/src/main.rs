@@ -176,4 +176,26 @@ mod tests {
         assert!(line.contains("pairing_code=482-915"));
         assert!(line.contains("qr_uri=liva-pair://v1?code=482915"));
     }
+
+    #[test]
+    fn ld07_07_cli_requires_wav_and_visemes_as_pair() {
+        assert!(
+            Cli::try_parse_from(["liva-sim", "--wav", "sample.wav"]).is_err(),
+            "LD07-07: truyền --wav không kèm --visemes phải bị từ chối thay vì bỏ qua im lặng"
+        );
+        assert!(
+            Cli::try_parse_from(["liva-sim", "--visemes", "sample.json"]).is_err(),
+            "LD07-07: truyền --visemes không kèm --wav phải bị từ chối thay vì bỏ qua im lặng"
+        );
+        let paired = Cli::try_parse_from([
+            "liva-sim",
+            "--wav",
+            "sample.wav",
+            "--visemes",
+            "sample.json",
+        ])
+        .expect("truyền đủ cặp --wav và --visemes phải hợp lệ");
+        assert!(paired.wav.is_some());
+        assert!(paired.visemes.is_some());
+    }
 }

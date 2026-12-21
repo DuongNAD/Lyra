@@ -1694,4 +1694,85 @@ mod sandbox_tests {
             "kill switch must stay halted after MCP reset attempt"
         );
     }
+
+    #[tokio::test]
+    async fn ld04_15_search_vault_enforces_max_depth() {
+        use crate::mcp::protocol::ToolContent;
+        use std::fs;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("liva_ld04_15_depth_{}", uuid::Uuid::new_v4()));
+        let mut nested = temp_dir.clone();
+        for i in 1..=20 {
+            nested.push(format!("d{i:02}"));
+        }
+        fs::create_dir_all(&nested).expect("create deeply nested dirs");
+        fs::write(nested.join("deep.md"), "ld04_15_deep_needle_token").expect("write deep note");
+
+        let server = NativeMcpServer::new(temp_dir.to_str().unwrap());
+        let res = server
+            .call_tool(CallToolRequest {
+                name: "search_vault".to_string(),
+                arguments: serde_json::json!({ "query": "ld04_15_deep_needle_token" }),
+            })
+            .await
+            .expect("search_vault call succeeds");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert!(!res.is_error);
+        let ToolContent::Text { text } = &res.content[0] else {
+            panic!("Expected Text content");
+        };
+        assert!(
+            text.contains("No matching files found"),
+            "LD04-15: search_vault không được đệ quy sâu quá giới hạn (depth=20 vẫn tìm thấy): {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ld04_15_search_vault_counts_non_markdown_entries_against_scan_cap() {
+        use crate::mcp::protocol::ToolContent;
+        use std::fs;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("liva_ld04_15_cap_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).expect("create temp vault");
+
+        // 20 thư mục × (100 tệp .bin + 1 tệp .md khớp) = 2020 mục:
+        // bất kể thứ tự read_dir, mỗi thư mục tiêu tốn >= 101 mục nên với trần 1000
+        // không bao giờ chạm đủ cả 20 tệp .md nếu mục không phải .md/.txt được tính vào ngân sách quét.
+        for d in 0..20usize {
+            let sub = temp_dir.join(format!("bucket_{d:02}"));
+            fs::create_dir_all(&sub).expect("create bucket");
+            for b in 0..100usize {
+                fs::write(sub.join(format!("noise_{b:03}.bin")), b"").expect("write bin");
+            }
+            fs::write(
+                sub.join(format!("hit_{d:02}.md")),
+                "ld04_15_scan_cap_needle",
+            )
+            .expect("write hit md");
+        }
+
+        let server = NativeMcpServer::new(temp_dir.to_str().unwrap());
+        let res = server
+            .call_tool(CallToolRequest {
+                name: "search_vault".to_string(),
+                arguments: serde_json::json!({ "query": "ld04_15_scan_cap_needle" }),
+            })
+            .await
+            .expect("search_vault call succeeds");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert!(!res.is_error);
+        let ToolContent::Text { text } = &res.content[0] else {
+            panic!("Expected Text content");
+        };
+        assert!(
+            !text.contains("(20 found)"),
+            "LD04-15: search_vault bỏ qua tệp .bin khỏi bộ đếm max_scan nên quét vượt trần tới đủ 20 kết quả: {text}"
+        );
+    }
 }

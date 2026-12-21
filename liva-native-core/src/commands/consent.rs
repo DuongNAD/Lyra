@@ -371,3 +371,91 @@ pub async fn handle(state: Arc<AppState>, verb: &str, _payload: Value) -> Result
         _ => Err(format!("Lệnh consent không rõ: consent:{verb}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn create_test_state() -> Arc<AppState> {
+        let pool = crate::db::DatabasePool::new_in_memory().expect("in-memory db");
+        Arc::new(AppState {
+            db: pool,
+            crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
+            stt: tokio::sync::Mutex::new(crate::stt::SttManager::new(".")),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                Arc::new(crate::vision::capture::MockScreenCapturer::new(
+                    64,
+                    64,
+                    crate::vision::capture::PixelFormat::Rgba,
+                )),
+                crate::vision::VisionConfig::default(),
+            )),
+            embedder: AppState::empty_embedder(),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        })
+    }
+
+    #[test]
+    fn ld02_05_consent_get_does_not_block_current_thread_runtime_on_db_writer() {
+        let state = create_test_state();
+        let db_for_holder = state.db.clone();
+
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        // Giữ kín slot writer còn lại ngoài persistent_conn của DbActor (max_size = 2)
+        // cho tới khi một tác vụ Tokio chạy cùng runtime `current_thread` phát tín hiệu nhả.
+        let holder = std::thread::spawn(move || {
+            let _g1 = db_for_holder.writer.get().expect("writer slot");
+            let _ = acquired_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        });
+        acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("holder phải giữ được writer slot trước khi gọi consent:get");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+        let state_for_rt = Arc::clone(&state);
+        let rt_thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("current_thread runtime");
+            let res = rt.block_on(async move {
+                // Nếu `consent:get` gọi `state.db.writer.get()` đồng bộ trên luồng Tokio,
+                // runtime `current_thread` bị nghẽn cứng và tác vụ nhả sau 120ms không bao giờ được poll.
+                let releaser = tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let _ = release_tx.send(());
+                });
+                let out = handle(state_for_rt, "get", Value::Null).await;
+                let _ = releaser.await;
+                out
+            });
+            let _ = done_tx.send(res);
+        });
+
+        let result = done_rx.recv_timeout(Duration::from_millis(900));
+        assert!(
+            result.is_ok(),
+            "LD02-05: consent:get đã chặn cứng luồng Tokio current_thread khi gọi resolve_disk_warning đồng bộ"
+        );
+        let payload = result
+            .unwrap()
+            .expect("consent:get phải trả Ok khi writer được nhả từ tác vụ Tokio đồng thời");
+        assert!(payload.get("stateSeq").is_some());
+
+        let _ = rt_thread.join();
+        let _ = holder.join();
+    }
+}

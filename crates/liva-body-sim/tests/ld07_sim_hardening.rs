@@ -9,8 +9,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use liva_body_link::{
-    BodyLinkMessage, BrainState, IdentityRole, MAX_SPEAKER_OUT_PAYLOAD_BYTES, MicIn,
-    SelfSignedIdentity,
+    BodyLinkMessage, BrainState, Flush, FlushReason, IdentityRole, MAX_SPEAKER_OUT_PAYLOAD_BYTES,
+    MicIn, SelfSignedIdentity,
 };
 use liva_body_sim::{SimClient, SimConfig, SimServer, WavAudio};
 use tokio::io::AsyncReadExt;
@@ -190,5 +190,103 @@ async fn ld07_03_oversized_chunk_config_is_clamped_to_frame_ceiling() {
         "lượt không kết thúc: writer chết câm vì chunk vượt trần khung (đã nhận {received} mẫu)"
     );
     assert_eq!(received, total_samples);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn ld07_07_shutdown_aborts_active_connections() {
+    let server = SimServer::bind_plaintext_loopback(loopback_ephemeral(), fast_config())
+        .await
+        .expect("bind");
+    let mut client = SimClient::connect_plaintext_loopback(server.local_addr(), true)
+        .await
+        .expect("connect");
+    client
+        .handshake("cup-ld07-07-shutdown", "dev-sim-token")
+        .await
+        .expect("handshake");
+    let _ = client.recv_timeout(Duration::from_secs(2)).await.unwrap();
+
+    // Gọi shutdown() (không phải stop().await): phải huỷ luôn kết nối đang mở.
+    server.shutdown();
+
+    let closed = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            match client.recv_timeout(Duration::from_millis(200)).await {
+                Err(err) if !err.contains("quá hạn") => return true,
+                Err(_) => return false,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        closed,
+        Ok(true),
+        "LD07-07: SimServer::shutdown() phải đóng các kết nối đang mở thay vì để rò task"
+    );
+}
+
+#[tokio::test]
+async fn ld07_07_flush_clamps_extreme_min_turn_epoch_against_u32_max_saturation() {
+    let server = SimServer::bind_plaintext_loopback(loopback_ephemeral(), fast_config())
+        .await
+        .expect("bind");
+    let mut client = SimClient::connect_plaintext_loopback(server.local_addr(), true)
+        .await
+        .expect("connect");
+    client
+        .handshake("cup-ld07-07-flush", "dev-sim-token")
+        .await
+        .expect("handshake");
+    let _ = client.recv_timeout(Duration::from_secs(2)).await.unwrap();
+
+    client
+        .send(&BodyLinkMessage::Flush(Flush {
+            min_turn_epoch: u32::MAX,
+            reason: FlushReason::BargeIn,
+        }))
+        .await
+        .unwrap();
+
+    let mut echoed_epoch = None;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let env = client
+            .recv_timeout(Duration::from_millis(500))
+            .await
+            .unwrap();
+        if let BodyLinkMessage::Flush(f) = env.message {
+            echoed_epoch = Some(f.min_turn_epoch);
+            break;
+        }
+    }
+    let epoch_after_flush = echoed_epoch.expect("phải nhận lại khung FLUSH");
+    assert!(
+        epoch_after_flush < u32::MAX,
+        "LD07-07: FLUSH không được nhảy current_epoch tới u32::MAX (nhận {epoch_after_flush})"
+    );
+
+    for i in 0..3u64 {
+        client.send(&mic_frame(i * 20)).await.unwrap();
+    }
+    let mut next_turn_epoch = None;
+    let deadline2 = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline2 {
+        let Ok(env) = client.recv_timeout(Duration::from_millis(500)).await else {
+            continue;
+        };
+        if let BodyLinkMessage::State(s) = env.message
+            && s.state == BrainState::Thinking
+        {
+            next_turn_epoch = Some(s.turn_epoch);
+            break;
+        }
+    }
+    let next_epoch = next_turn_epoch.expect("lượt kế tiếp phải mở sau FLUSH");
+    assert!(
+        next_epoch > epoch_after_flush,
+        "LD07-07: lượt sau FLUSH phải tăng epoch ngặt ({next_epoch} > {epoch_after_flush})"
+    );
     server.stop().await;
 }
