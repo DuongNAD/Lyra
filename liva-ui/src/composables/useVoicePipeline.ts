@@ -344,6 +344,21 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
 
   let wsRef: WebSocket | null = null;
 
+  type TauriInvoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  let tauriInvokePromise: Promise<TauriInvoke> | null = null;
+  /** Nạp `invoke` một lần cho mỗi composable thay vì `import()` lại ở từng khung âm thanh. */
+  function loadTauriInvoke(): Promise<TauriInvoke> {
+    if (!tauriInvokePromise) {
+      tauriInvokePromise = import('@tauri-apps/api/core')
+        .then((mod) => mod.invoke as TauriInvoke)
+        .catch((err: unknown) => {
+          tauriInvokePromise = null; // lần sau thử lại, không dính lỗi nạp vĩnh viễn
+          throw err;
+        });
+    }
+    return tauriInvokePromise;
+  }
+
   let recognition: SpeechRecognitionInstance | null = null;
   let recognitionShouldRun = false;
   let cleanupInteractionGuard: (() => void) | null = null;
@@ -743,6 +758,13 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
             mediaStream = await navigator.mediaDevices.getUserMedia({
               audio: baseAudioConstraints,
             });
+            if (generation !== lifecycleGeneration) {
+              // Đã dừng/đổi tuyến trong lúc lần gọi thứ hai còn treo: dọn track ở đây,
+              // không ghi thông báo hay xoá lựa chọn micro của người dùng cho một lần chạy đã bỏ.
+              mediaStream.getTracks().forEach((track) => track.stop());
+              mediaStream = null;
+              return;
+            }
             inputDeviceFallbackNotice.value =
               'Micro đã chọn không còn khả dụng; đã tự động chuyển về micro mặc định của hệ thống.';
             try {
@@ -842,8 +864,8 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
           micSeqId = (micSeqId + 1) >>> 0;
 
           if (isTauriRuntime()) {
-            import('@tauri-apps/api/core')
-              .then(({ invoke }) => {
+            loadTauriInvoke()
+              .then((invoke) => {
                 invoke('voice_mic_chunk', {
                   seqId,
                   samples: Array.from(inputData),
@@ -1057,6 +1079,10 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   }
 
   async function stopPipeline() {
+    // Dừng hẳn (người dùng tắt thoại / unmount): nhánh Web Speech dự phòng đi theo, nếu không
+    // `recognition` còn sống và tự nối lại ở lần bật sau. stopPipelineInternal(false) (đổi mic,
+    // đổi tuyến) cố ý KHÔNG tắt nó vì core mới là bên quyết định bật/tắt dự phòng.
+    deactivateWebSpeechFallback();
     await stopPipelineInternal(true);
   }
 
