@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 export const ACTIONLINT_VERSION = '1.7.12';
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 const RELEASE_BASE = `https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}`;
 
 // SHA-256 từ actionlint_1.7.12_checksums.txt trong GitHub Release chính thức.
@@ -62,6 +63,7 @@ function downloadError(detail, cause) {
 export async function ensureActionlint({
   cacheRoot = path.resolve('node_modules', '.cache', 'liva-actionlint'),
   fetchImpl = fetch,
+  timeoutMs = DOWNLOAD_TIMEOUT_MS,
 } = {}) {
   const key = `${process.platform}-${process.arch}`;
   const release = RELEASES[key];
@@ -78,7 +80,9 @@ export async function ensureActionlint({
   const assetName = `actionlint_${ACTIONLINT_VERSION}_${suffix}`;
   let response;
   try {
-    response = await fetchImpl(`${RELEASE_BASE}/${assetName}`);
+    response = await fetchImpl(`${RELEASE_BASE}/${assetName}`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
   } catch (error) {
     throw downloadError(error instanceof Error ? error.message : String(error), error);
   }
@@ -105,6 +109,7 @@ export async function ensureActionlint({
     if (process.platform !== 'win32') await chmod(temporaryExecutable, 0o755);
     await rename(temporaryExecutable, executable);
   } finally {
+    await rm(archive, { force: true });
     await rm(extractDir, { recursive: true, force: true });
     await rm(temporaryExecutable, { force: true });
   }
