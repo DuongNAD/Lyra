@@ -3789,4 +3789,32 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn lg05_512_1_relative_models_dir_is_persisted_as_absolute_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config-abs.json");
+
+        for rel in ["models", "./models/llm"] {
+            update_config_at(&cfg, &json!({"ai":{"localModelsDir": rel}})).unwrap_or_else(|e| {
+                panic!("đường dẫn tương đối an toàn '{rel}' phải lưu được: {e}")
+            });
+            let raw = std::fs::read_to_string(&cfg).expect("đọc lại tệp config vừa lưu");
+            let parsed: Value = serde_json::from_str(&raw).expect("parse config JSON");
+            let stored = parsed["ai"]["localModelsDir"]
+                .as_str()
+                .expect("ai.localModelsDir phải là chuỗi");
+            assert!(
+                Path::new(stored).is_absolute(),
+                "LG05: đường dẫn tương đối '{rel}' sau khi lưu phải được tuyệt đối hoá (tránh lệ thuộc cwd lần chạy sau như System32), nhận: '{stored}'"
+            );
+            assert!(
+                !Path::new(stored).components().any(|c| matches!(
+                    c,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )),
+                "LG05: đường dẫn lưu ra không được còn '.' hay '..', nhận: '{stored}'"
+            );
+        }
+    }
 }
