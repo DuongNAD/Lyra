@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   analyzeChromeTrace,
@@ -12,6 +15,7 @@ import {
 import {
   parseArgs,
   resolveFullChromiumExecutable,
+  runCupFrameTrace,
   validateLoopbackEndpoint,
 } from './cup-frame-trace.mjs';
 
@@ -231,4 +235,99 @@ test('parseArgs, validateLoopbackEndpoint & resolveFullChromiumExecutable: kiể
     readdirSync: () => ['chromium-1234', 'chromium_headless_shell-1234'],
   });
   assert.equal(resolved, fullPath);
+});
+
+test('LD36-01: --url phải đi qua validateLoopbackEndpoint (chặn file:// và LAN/Internet)', () => {
+  assert.throws(() => parseArgs(['--url', 'file:///etc/passwd']), /http|loopback|hợp lệ/i);
+  assert.throws(() => parseArgs(['--url', 'http://192.168.1.50:9444/cup.html']), /loopback/i);
+  assert.throws(() => parseArgs(['--url', 'https://example.com/cup.html']), /loopback/i);
+  const ok = parseArgs(['--url', 'http://127.0.0.1:9444/cup.html']);
+  assert.equal(ok.url, 'http://127.0.0.1:9444/cup.html');
+});
+
+test('LD36-01: collectChromeTrace phải timeout khi Tracing.tracingComplete không bao giờ đến', async () => {
+  const mod = await import('./cup-frame-trace.mjs');
+  assert.equal(typeof mod.collectChromeTrace, 'function', 'collectChromeTrace phải được export để kiểm đơn vị');
+  const handlers = new Map();
+  const fakeCdp = {
+    on: (ev, fn) => handlers.set(ev, fn),
+    once: (ev, fn) => handlers.set(ev, fn),
+    off: (ev) => handlers.delete(ev),
+    send: async () => ({}),
+  };
+  await assert.rejects(
+    mod.collectChromeTrace(fakeCdp, 10, null, { completeTimeoutMs: 40 }),
+    /timeout|hết hạn|tracingComplete/i,
+  );
+});
+
+test('LD36-01: cleanup() không gọi browser.close() khi kết nối qua --cdp (ownsBrowser=false)', async () => {
+  let closeCalled = 0;
+  let detachCalled = 0;
+  const fakeCdp = {
+    on: () => {},
+    once: () => {},
+    off: () => {},
+    send: async () => {
+      throw new Error('simulated cdp failure');
+    },
+    detach: async () => {
+      detachCalled += 1;
+    },
+  };
+  const fakePage = { url: () => 'http://127.0.0.1:9444/cup.html' };
+  const fakeContext = {
+    pages: () => [fakePage],
+    newCDPSession: async () => fakeCdp,
+  };
+  const fakeBrowser = {
+    version: () => 'fake-1.0',
+    contexts: () => [fakeContext],
+    close: async () => {
+      closeCalled += 1;
+    },
+  };
+  const opts = parseArgs(['--cdp', 'http://127.0.0.1:9222', '--seconds', '1', '--warmup', '0']);
+  await assert.rejects(
+    runCupFrameTrace(opts, {
+      chromium: {
+        connectOverCDP: async () => fakeBrowser,
+      },
+    }),
+    /simulated cdp failure/,
+  );
+  assert.equal(detachCalled, 1);
+  assert.equal(closeCalled, 0, 'không được đóng trình duyệt đích khi ownsBrowser=false');
+});
+
+test('LD36-02: máy chủ tĩnh chặn thoát thư mục qua symlink (realpath) và so khớp không phân biệt hoa/thường trên Windows', async () => {
+  const mod = await import('./cup-frame-trace.mjs');
+  assert.equal(typeof mod.isPathInsideDir, 'function', 'isPathInsideDir phải được export');
+  assert.equal(typeof mod.startStaticServer, 'function', 'startStaticServer phải được export');
+
+  assert.equal(mod.isPathInsideDir('c:\\Web\\dist\\cup.html', 'C:\\web\\dist', 'win32'), true);
+  assert.equal(mod.isPathInsideDir('c:\\Web\\dist-evil\\cup.html', 'C:\\web\\dist', 'win32'), false);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-ld36-static-'));
+  const webDir = path.join(tmpRoot, 'web');
+  const outsideDir = path.join(tmpRoot, 'outside');
+  fs.mkdirSync(webDir);
+  fs.mkdirSync(outsideDir);
+  fs.writeFileSync(path.join(webDir, 'cup.html'), '<h1>ok</h1>', 'utf8');
+  fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'OUTSIDE_SECRET', 'utf8');
+
+  // Dùng directory junction trên Windows (không cần quyền admin) hoặc symlink trên Unix.
+  const linkDir = path.join(webDir, 'escape');
+  fs.symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const { server, port } = await mod.startStaticServer({ webDir });
+  try {
+    const okRes = await fetch(`http://127.0.0.1:${port}/cup.html`);
+    assert.equal(okRes.status, 200);
+    const escRes = await fetch(`http://127.0.0.1:${port}/escape/secret.txt`);
+    assert.equal(escRes.status, 403, `symlink/junction trỏ ra ngoài webDir phải bị 403, nhận ${escRes.status}`);
+  } finally {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
