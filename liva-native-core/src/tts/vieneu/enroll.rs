@@ -82,8 +82,40 @@ fn default_store_version() -> u32 {
     1
 }
 
+fn is_windows_reserved_device_name(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches([' ', '.']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// Reject relative parent traversals (`..`), NT object paths (`\??\...`, `\??\GLOBALROOT\...`),
-/// mixed-slash UNC (`/\`, `\/`), and any Windows prefix other than `Prefix::Disk` before touching disk (LD02-03).
+/// mixed-slash UNC (`/\`, `\/`), reserved Windows device names (`CON`, `NUL`, `COM1`, ...), and
+/// any Windows prefix other than `Prefix::Disk` before touching disk (LD02-03).
 pub fn validate_safe_input_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err("audio path must not be empty".to_string());
@@ -130,11 +162,15 @@ pub fn validate_safe_input_path(path: &Path) -> Result<(), String> {
                 prev_was_root = true;
             }
             Component::Normal(seg) => {
-                if prev_was_root {
-                    let s = seg.to_string_lossy();
-                    if s == "??" || s.eq_ignore_ascii_case("globalroot") {
-                        return Err(format!("đường dẫn NT không được phép: {}", path.display()));
-                    }
+                let s = seg.to_string_lossy();
+                if prev_was_root && (s == "??" || s.eq_ignore_ascii_case("globalroot")) {
+                    return Err(format!("đường dẫn NT không được phép: {}", path.display()));
+                }
+                if s.split(['/', '\\']).any(is_windows_reserved_device_name) {
+                    return Err(format!(
+                        "tên thiết bị hệ thống không được phép: {}",
+                        path.display()
+                    ));
                 }
                 prev_was_root = false;
             }
@@ -315,21 +351,108 @@ pub fn read_wav_bytes(bytes: &[u8]) -> Result<DecodedWav, String> {
     })
 }
 
-/// Read raw WAV bytes from disk after path traversal / UNC / NT prefix checks, using
-/// `File::open` + `metadata().is_file()` + `take(MAX_WAV_BYTES + 1)` to eliminate TOCTOU
-/// and reject directories, FIFOs, `/dev/zero`, or growing files (LD02-03).
-pub fn read_wav_file_bytes_bounded(path: &Path) -> Result<Vec<u8>, String> {
-    use std::io::Read;
+/// Open an input file without blocking on Unix FIFOs (`O_NONBLOCK` on Linux/BSD/macOS, with a
+/// metadata pre-check fallback on other Unix targets).
+#[cfg(unix)]
+fn open_input_file_nonblocking(path: &Path) -> Result<std::fs::File, String> {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    const UNIX_O_NONBLOCK: i32 = 0x0004;
 
-    validate_safe_input_path(path)?;
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ))]
+    const UNIX_O_NONBLOCK: i32 = 0o4000;
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        )
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(UNIX_O_NONBLOCK)
+            .open(path)
+            .map_err(|e| format!("không mở được tệp {}: {e}", path.display()))
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        )
+    )))]
+    {
+        let pre = std::fs::metadata(path)
+            .map_err(|e| format!("không đọc được thông tin tệp {}: {e}", path.display()))?;
+        if !pre.is_file() {
+            return Err(format!(
+                "đường dẫn không phải tệp thường: {}",
+                path.display()
+            ));
+        }
+        std::fs::File::open(path).map_err(|e| format!("không mở được tệp {}: {e}", path.display()))
+    }
+}
+
+#[cfg(not(unix))]
+fn open_input_file_nonblocking(path: &Path) -> Result<std::fs::File, String> {
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(format!(
             "đường dẫn không phải tệp thường: {}",
             path.display()
         ));
     }
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("không mở được tệp {}: {e}", path.display()))?;
+    std::fs::File::open(path).map_err(|e| format!("không mở được tệp {}: {e}", path.display()))
+}
+
+/// Read raw WAV bytes from disk after path traversal / UNC / NT prefix / Windows device checks,
+/// opening non-blocking on Unix (`O_NONBLOCK`) and checking `file.metadata().is_file()` +
+/// `take(MAX_WAV_BYTES + 1)` on the open handle to eliminate TOCTOU and reject directories,
+/// FIFOs, `/dev/zero`, or growing files without hanging (LD02-03).
+pub fn read_wav_file_bytes_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    validate_safe_input_path(path)?;
+    let file = open_input_file_nonblocking(path)?;
     let meta = file
         .metadata()
         .map_err(|e| format!("không đọc được thông tin tệp {}: {e}", path.display()))?;
