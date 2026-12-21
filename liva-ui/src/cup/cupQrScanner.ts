@@ -319,11 +319,11 @@ export class CupQrScannerController implements CupQrScannerLike {
     }
   }
 
-  async open(openOptions: CupQrScannerOpenOptions): Promise<boolean> {
+  open(openOptions: CupQrScannerOpenOptions): Promise<boolean> {
     const clampedTtlMs = clampPairingCameraTtlMs(openOptions.ttlMs);
     if (clampedTtlMs <= 0) {
       this.stop('invalid_ttl');
-      return false;
+      return Promise.resolve(false);
     }
 
     this.releaseMediaAndWorker();
@@ -331,195 +331,192 @@ export class CupQrScannerController implements CupQrScannerLike {
     const startedAt = this.now();
     this.deadlineAtMs = startedAt + clampedTtlMs;
 
-    const ABORTED = Symbol('opening_aborted');
-    const sessionAborted = new Promise<typeof ABORTED>((resolve) => {
-      this.cancelOpeningWait = () => resolve(ABORTED);
-    });
+    return new Promise<boolean>((resolveOpen) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (mySession === this.sessionSeq) {
+          this.cancelOpeningWait = null;
+        }
+        resolveOpen(ok);
+      };
 
-    // BẤT BIẾN LD28-04: deadlineTimer phải bao phủ cả pha getUserMedia() và video.play()
-    // để driver camera treo không bao giờ khoá phiên ở phase 'opening' vượt trần <= 120 000 ms.
-    this.deadlineTimer = setTimeout(() => {
-      if (mySession !== this.sessionSeq) return;
-      this.stop('timeout');
-      this.options.onTimeout?.();
-    }, clampedTtlMs);
+      this.cancelOpeningWait = () => finish(false);
 
-    this.updateSnapshot({
-      active: true,
-      phase: 'opening',
-      source: openOptions.source,
-      remainingMs: clampedTtlMs,
-      totalMs: clampedTtlMs,
-      lastErrorCode: null,
-    });
+      // BẤT BIẾN LD28-04: deadlineTimer phải bao phủ cả pha getUserMedia() và video.play()
+      // để driver camera treo không bao giờ khoá phiên ở phase 'opening' vượt trần <= 120 000 ms.
+      this.deadlineTimer = setTimeout(() => {
+        if (mySession !== this.sessionSeq) return;
+        this.stop('timeout');
+        this.options.onTimeout?.();
+      }, clampedTtlMs);
 
-    const acquireMedia = this.options.getUserMedia ?? defaultGetUserMedia;
-    let stream: MediaStream;
-    try {
-      const mediaPromise = acquireMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-        },
-        audio: false,
-      });
-      // Fail-closed: nếu stream trả về muộn sau khi phiên đã stop/timeout, vẫn tắt toàn bộ track ngay.
-      void mediaPromise.then(
-        (lateStream) => {
-          if (mySession !== this.sessionSeq) {
-            stopAllTracks(lateStream);
-          }
-        },
-        () => {},
-      );
-      const mediaOutcome = await Promise.race([mediaPromise, sessionAborted]);
-      if (mediaOutcome === ABORTED || mySession !== this.sessionSeq) {
-        return false;
-      }
-      stream = mediaOutcome;
-    } catch (err) {
-      if (mySession !== this.sessionSeq) {
-        return false;
-      }
-      this.clearTimers();
-      this.cancelOpeningWait = null;
-      const errName = err instanceof Error && err.name ? err.name : 'camera_error';
-      const isNoCamera = NO_CAMERA_ERROR_NAMES.has(errName);
       this.updateSnapshot({
-        active: false,
-        phase: isNoCamera ? 'no_camera' : 'error',
-        source: null,
-        remainingMs: 0,
-        totalMs: 0,
-        lastErrorCode: errName,
+        active: true,
+        phase: 'opening',
+        source: openOptions.source,
+        remainingMs: clampedTtlMs,
+        totalMs: clampedTtlMs,
+        lastErrorCode: null,
       });
-      if (isNoCamera) {
-        this.options.onCameraUnavailable?.(errName);
-      } else {
-        this.options.onError?.(errName);
-      }
-      return false;
-    }
 
-    // Fail-closed race guard: nếu phiên đã bị stop/thay thế trong lúc chờ getUserMedia, tắt track ngay.
-    if (mySession !== this.sessionSeq) {
-      stopAllTracks(stream);
-      return false;
-    }
-
-    this.stream = stream;
-
-    const video =
-      this.options.createVideoElement?.() ??
-      (typeof document !== 'undefined' ? document.createElement('video') : null);
-    if (video) {
-      video.muted = true;
-      video.playsInline = true;
-      video.srcObject = stream;
-      this.videoEl = video;
-      if (typeof video.play === 'function') {
+      const run = async (): Promise<void> => {
+        const acquireMedia = this.options.getUserMedia ?? defaultGetUserMedia;
+        let stream: MediaStream;
         try {
-          const playPromise = Promise.resolve(video.play());
-          void playPromise.catch(() => {});
-          const playOutcome = await Promise.race([playPromise, sessionAborted]);
-          if (playOutcome === ABORTED || mySession !== this.sessionSeq) {
-            this.releaseMediaAndWorker();
-            return false;
+          stream = await acquireMedia({
+            video: {
+              facingMode: 'user',
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+            },
+            audio: false,
+          });
+        } catch (err) {
+          if (mySession !== this.sessionSeq) {
+            finish(false);
+            return;
           }
+          this.clearTimers();
+          const errName = err instanceof Error && err.name ? err.name : 'camera_error';
+          const isNoCamera = NO_CAMERA_ERROR_NAMES.has(errName);
+          this.updateSnapshot({
+            active: false,
+            phase: isNoCamera ? 'no_camera' : 'error',
+            source: null,
+            remainingMs: 0,
+            totalMs: 0,
+            lastErrorCode: errName,
+          });
+          if (isNoCamera) {
+            this.options.onCameraUnavailable?.(errName);
+          } else {
+            this.options.onError?.(errName);
+          }
+          finish(false);
+          return;
+        }
+
+        // Fail-closed race guard: nếu phiên đã bị stop/timeout trong lúc chờ getUserMedia, tắt track ngay.
+        if (mySession !== this.sessionSeq) {
+          stopAllTracks(stream);
+          finish(false);
+          return;
+        }
+
+        this.stream = stream;
+
+        const video =
+          this.options.createVideoElement?.() ??
+          (typeof document !== 'undefined' ? document.createElement('video') : null);
+        if (video) {
+          video.muted = true;
+          video.playsInline = true;
+          video.srcObject = stream;
+          this.videoEl = video;
+          if (typeof video.play === 'function') {
+            try {
+              await video.play();
+            } catch {
+              // Một số môi trường jsdom/headless chưa cho play() tự động; vẫn tiếp tục nếu captureFrame đọc được.
+            }
+          }
+        }
+
+        if (mySession !== this.sessionSeq) {
+          this.releaseMediaAndWorker();
+          finish(false);
+          return;
+        }
+
+        const createWorker = this.options.workerFactory ?? defaultWorkerFactory;
+        let worker: QrWorkerLike;
+        try {
+          worker = createWorker();
         } catch {
-          // Một số môi trường jsdom/headless chưa cho play() tự động; vẫn tiếp tục nếu captureFrame đọc được.
+          this.releaseMediaAndWorker();
+          this.updateSnapshot({
+            active: false,
+            phase: 'error',
+            source: null,
+            remainingMs: 0,
+            totalMs: 0,
+            lastErrorCode: 'worker_init_failed',
+          });
+          this.options.onError?.('worker_init_failed');
+          finish(false);
+          return;
         }
-      }
-    }
 
-    this.cancelOpeningWait = null;
-    if (mySession !== this.sessionSeq) {
-      this.releaseMediaAndWorker();
-      return false;
-    }
+        this.worker = worker;
+        worker.onmessage = (event: MessageEvent<QrScanWorkerOutMessage>) => {
+          if (mySession !== this.sessionSeq) return;
+          this.clearWorkerFrameTimer();
+          this.workerInFlight = false;
+          const msg = event?.data;
+          if (!msg) return;
 
-    const createWorker = this.options.workerFactory ?? defaultWorkerFactory;
-    let worker: QrWorkerLike;
-    try {
-      worker = createWorker();
-    } catch {
-      this.releaseMediaAndWorker();
-      this.updateSnapshot({
-        active: false,
-        phase: 'error',
-        source: null,
-        remainingMs: 0,
-        totalMs: 0,
-        lastErrorCode: 'worker_init_failed',
-      });
-      this.options.onError?.('worker_init_failed');
-      return false;
-    }
+          if (msg.type === 'QR_ERROR') {
+            this.options.onError?.(msg.code);
+            return;
+          }
 
-    this.worker = worker;
-    worker.onmessage = (event: MessageEvent<QrScanWorkerOutMessage>) => {
-      if (mySession !== this.sessionSeq) return;
-      this.clearWorkerFrameTimer();
-      this.workerInFlight = false;
-      const msg = event?.data;
-      if (!msg) return;
+          if (msg.type === 'QR_RESULT' && msg.raw !== null) {
+            const parsed = parsePairingQrUri(msg.raw);
+            if (parsed.ok) {
+              // BẤT BIẾN: tắt toàn bộ track camera và worker TRƯỚC khi chuyển tiếp dữ liệu ghép đôi.
+              this.stop('detected');
+              this.options.onPairingQr(parsed.value);
+            } else {
+              this.options.onInvalidQr?.(parsed.errorCode);
+            }
+          }
+        };
+        worker.onerror = () => {
+          if (mySession !== this.sessionSeq) return;
+          this.clearWorkerFrameTimer();
+          this.workerInFlight = false;
+          this.options.onError?.('worker_runtime_error');
+        };
 
-      if (msg.type === 'QR_ERROR') {
-        this.options.onError?.(msg.code);
-        return;
-      }
-
-      if (msg.type === 'QR_RESULT' && msg.raw !== null) {
-        const parsed = parsePairingQrUri(msg.raw);
-        if (parsed.ok) {
-          // BẤT BIẾN: tắt toàn bộ track camera và worker TRƯỚC khi chuyển tiếp dữ liệu ghép đôi.
-          this.stop('detected');
-          this.options.onPairingQr(parsed.value);
-        } else {
-          this.options.onInvalidQr?.(parsed.errorCode);
+        const remainingAtStart = Math.max(0, this.deadlineAtMs - this.now());
+        if (remainingAtStart <= 0) {
+          this.stop('timeout');
+          this.options.onTimeout?.();
+          finish(false);
+          return;
         }
-      }
-    };
-    worker.onerror = () => {
-      if (mySession !== this.sessionSeq) return;
-      this.clearWorkerFrameTimer();
-      this.workerInFlight = false;
-      this.options.onError?.('worker_runtime_error');
-    };
 
-    const remainingAtStart = Math.max(0, this.deadlineAtMs - this.now());
-    if (remainingAtStart <= 0) {
-      this.stop('timeout');
-      this.options.onTimeout?.();
-      return false;
-    }
+        this.updateSnapshot({
+          active: true,
+          phase: 'scanning',
+          source: openOptions.source,
+          remainingMs: remainingAtStart,
+          totalMs: clampedTtlMs,
+          lastErrorCode: null,
+        });
 
-    this.updateSnapshot({
-      active: true,
-      phase: 'scanning',
-      source: openOptions.source,
-      remainingMs: remainingAtStart,
-      totalMs: clampedTtlMs,
-      lastErrorCode: null,
+        this.countdownTimer = setInterval(() => {
+          if (mySession !== this.sessionSeq) return;
+          const left = Math.max(0, this.deadlineAtMs - this.now());
+          this.updateSnapshot({
+            ...this.snapshot,
+            remainingMs: left,
+          });
+        }, QR_COUNTDOWN_TICK_MS);
+
+        this.scanTimer = setInterval(() => {
+          this.pumpFrame(mySession);
+        }, this.scanIntervalMs);
+
+        // Chạy ngay khung đầu tiên để giảm trễ khi người dùng đã giơ QR sẵn trước ống kính.
+        this.pumpFrame(mySession);
+        finish(true);
+      };
+
+      void run();
     });
-
-    this.countdownTimer = setInterval(() => {
-      if (mySession !== this.sessionSeq) return;
-      const left = Math.max(0, this.deadlineAtMs - this.now());
-      this.updateSnapshot({
-        ...this.snapshot,
-        remainingMs: left,
-      });
-    }, QR_COUNTDOWN_TICK_MS);
-
-    this.scanTimer = setInterval(() => {
-      this.pumpFrame(mySession);
-    }, this.scanIntervalMs);
-
-    // Chạy ngay khung đầu tiên để giảm trễ khi người dùng đã giơ QR sẵn trước ống kính.
-    this.pumpFrame(mySession);
-    return true;
   }
 
   stop(reason?: string): void {
