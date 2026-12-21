@@ -78,6 +78,10 @@ pub struct VoiceCoordinator {
     state: Arc<AppState>,
     pipeline_handle: WebRTCPipelineHandle,
     voice_session: VoiceSessionAudio,
+    /// Khoá tuần tự hoá riêng cho đường ingest micro/wake-probe (`LD03-03`) để các khung 16 ms
+    /// không chen ngang/đảo thứ tự trong AEC/GTCRN/VAD/`turn_audio` sau khi `liva-desktop`
+    /// nhả `VoiceCoordinatorState` trước `.await`; `interrupt()` và `ack_playing()` không lấy khoá này.
+    ingest_lock: tokio::sync::Mutex<()>,
     turn_audio: Arc<Mutex<TurnAudioBuffer>>,
     wake_gate: Arc<Mutex<crate::wake::WakeGate>>,
     event_sink: Arc<RwLock<Option<VoiceEventSink>>>,
@@ -267,6 +271,7 @@ impl VoiceCoordinator {
             state,
             pipeline_handle,
             voice_session,
+            ingest_lock: tokio::sync::Mutex::new(()),
             turn_audio,
             wake_gate,
             event_sink,
@@ -371,6 +376,8 @@ impl VoiceCoordinator {
         if samples.is_empty() {
             return Ok(());
         }
+
+        let _ingest_guard = self.ingest_lock.lock().await;
 
         let voice_session_capture = self.voice_session.clone();
         let samples_vec = samples;
@@ -747,6 +754,7 @@ impl VoiceCoordinator {
         seq_id: u32,
         samples: Vec<f32>,
     ) -> Result<WakeProbeResponse, String> {
+        let _ingest_guard = self.ingest_lock.lock().await;
         let state_probe = self.state.clone();
         Self::evaluate_wake_probe_with(
             &self.wake_gate,
