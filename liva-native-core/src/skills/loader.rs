@@ -569,4 +569,45 @@ mod tests {
             "LD04-11: bộ quét/đọc skill phải kiểm tra is_symlink để không theo symlink"
         );
     }
+
+    #[test]
+    fn ld04_11_doc_skill_id_rejects_oversized_and_symlink_skill_id() {
+        // 1. .skill_id quá trần kích thước phải bị bỏ qua và lùi về id dẫn xuất từ tên.
+        let big_id_dir = tam("ld04-11-big-skill-id");
+        std::fs::create_dir_all(&big_id_dir).unwrap();
+        let oversized = "X".repeat(1024);
+        std::fs::write(big_id_dir.join(super::SKILL_ID_FILE), &oversized).unwrap();
+        let expected_fallback: String = sha_hex("name:demo-big").chars().take(32).collect();
+        let got = doc_skill_id(&big_id_dir, "demo-big");
+        assert_eq!(
+            got, expected_fallback,
+            "LD04-11: doc_skill_id không được đọc file .skill_id vượt trần kích thước"
+        );
+        let _ = std::fs::remove_dir_all(&big_id_dir);
+
+        // 2. .skill_id là symlink trỏ tới file bí mật ngoài thư mục skill phải bị từ chối.
+        let sym_root = tam("ld04-11-sym-skill-id");
+        let skill_dir = sym_root.join("my-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let secret_file = sym_root.join("secret.txt");
+        std::fs::write(&secret_file, "TOP_SECRET_VALUE\n").unwrap();
+        let link_path = skill_dir.join(super::SKILL_ID_FILE);
+
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret_file, &link_path).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret_file, &link_path).is_ok();
+
+        if linked {
+            let expected_sym_fallback: String =
+                sha_hex("name:demo-sym").chars().take(32).collect();
+            let got_sym = doc_skill_id(&skill_dir, "demo-sym");
+            assert_eq!(
+                got_sym, expected_sym_fallback,
+                "LD04-11: doc_skill_id không được đọc qua symlink .skill_id (rò nội dung tệp)"
+            );
+            assert_ne!(got_sym, "TOP_SECRET_VALUE");
+        }
+        let _ = std::fs::remove_dir_all(&sym_root);
+    }
 }

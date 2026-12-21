@@ -482,4 +482,43 @@ mod tests {
             ToolSideEffectClass::LocalReadOnly
         );
     }
+
+    #[test]
+    fn ld04_14_case_variant_external_server_names_remain_untrusted() {
+        // Bộ điều phối so khớp tên server nội bộ chính xác chữ thường ("native", "cup", "smart_drive").
+        // MCP server ngoài đặt tên khác hoa/thường như "CUP", "Native", "Smart_Drive" PHẢI bị xếp
+        // là MCP ngoài (fail-closed), tuyệt đối không được coi là server nội bộ.
+        assert_eq!(
+            untrusted_source_for_tool("CUP", "x"),
+            Some(UntrustedSource::ExternalMcpOutput)
+        );
+        assert_eq!(
+            untrusted_source_for_tool("Native", "read_markdown"),
+            Some(UntrustedSource::ExternalMcpOutput)
+        );
+        assert_eq!(
+            untrusted_source_for_tool("NATIVE", "get_weather"),
+            Some(UntrustedSource::ExternalMcpOutput)
+        );
+        assert_eq!(
+            untrusted_source_for_tool("Smart_Drive", "find_file"),
+            Some(UntrustedSource::ExternalMcpOutput)
+        );
+        assert_eq!(
+            classify_tool_side_effect("Native", "read_markdown"),
+            ToolSideEffectClass::SideEffectOrEgress
+        );
+        assert_eq!(
+            classify_tool_side_effect("NATIVE", "cua_emergency_halt"),
+            ToolSideEffectClass::SideEffectOrEgress
+        );
+        assert_eq!(
+            classify_tool_side_effect("CUP", "cup_get_status"),
+            ToolSideEffectClass::SideEffectOrEgress
+        );
+        assert_eq!(
+            classify_tool_side_effect("Smart_Drive", "find_file"),
+            ToolSideEffectClass::SideEffectOrEgress
+        );
+    }
 }
