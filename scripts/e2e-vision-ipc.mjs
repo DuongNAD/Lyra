@@ -34,9 +34,10 @@ const lay = (ten) => {
 }
 
 const profile = argv.includes('--release') ? 'release' : 'debug'
+const BIN_NAME = process.platform === 'win32' ? 'liva-native-core.exe' : 'liva-native-core'
 const BIN = path.resolve(
   ROOT,
-  lay('--bin') || path.join('target', profile, 'liva-native-core.exe'),
+  lay('--bin') || path.join('target', profile, BIN_NAME),
 )
 const SO_LUOT = Number(lay('--luot') || 3)
 // Nạp model + chụp màn hình + suy luận. Trên CPU, U1a đo ~80 s MỘT lượt, nên
@@ -69,7 +70,7 @@ const core = spawn(BIN, [], {
   stdio: ['pipe', 'pipe', 'pipe'],
   env: {
     ...process.env,
-    LIVA_SERVER_PORT: lay('--port') || '8097',
+    ...(lay('--port') ? { LIVA_SERVER_PORT: lay('--port') } : {}),
     LIVA_DB_IN_MEMORY: '1',
     LIVA_ENCRYPTION_KEY:
       process.env.LIVA_ENCRYPTION_KEY || '00000000000000000000000000000000',
