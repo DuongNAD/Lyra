@@ -185,11 +185,64 @@ fn ensure_config_patch_keeps_cup_memory_mode(
     Ok(())
 }
 
+/// Chuẩn hoá đường dẫn mặc định cho `ai.localModelsDir` về dạng tuyệt đối, không chứa `..`
+/// (ví dụ khi chạy từ `liva-native-core/` làm `models_dir_fallback()` trả `"../models/llm"`,
+/// hoặc trên Unix khi không đặt `LIVA_HOME` trả `"./models/llm"`).
+fn default_local_models_dir_string() -> String {
+    let raw = crate::models_dir_fallback();
+    let joined = if raw.is_absolute() {
+        raw
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(raw)
+    } else {
+        raw
+    };
+    let mut normalized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized.to_string_lossy().into_owned()
+}
+
+/// Kiểm tra đường dẫn tương đối theo ổ đĩa Windows (`C:foo`) hoặc gốc thiếu ổ đĩa (`\foo`).
+fn is_ambiguous_relative_path(dir: &str, path: &Path) -> bool {
+    let bytes = dir.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && !matches!(bytes.get(2), Some(b'\\') | Some(b'/'))
+    {
+        return true;
+    }
+    if !path.is_absolute() && dir.starts_with(['/', '\\']) {
+        return true;
+    }
+    let mut has_prefix = false;
+    let mut has_root = false;
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(_) => has_prefix = true,
+            std::path::Component::RootDir => has_root = true,
+            _ => {}
+        }
+    }
+    has_prefix && !has_root
+}
+
 /// `ai.localModelsDir` qua `update_config` phải qua cùng cổng `K246` với Setup: chặn UNC/đường
-/// dẫn thiết bị, ký tự điều khiển, quá dài, thành phần `..`, đường dẫn tương đối, thư mục gốc/hệ
-/// thống; tìm tổ tiên tồn tại gần nhất để `canonicalize` rồi ghép phần đuôi tương đối kiểm lại
+/// dẫn thiết bị, ký tự điều khiển, quá dài, thành phần `..`, dạng tương đối theo ổ đĩa (`C:foo`),
+/// thư mục gốc/hệ thống; với đường dẫn tương đối an toàn (như `./models/llm`), tuyệt đối hoá theo
+/// `current_dir` rồi tìm tổ tiên tồn tại gần nhất để `canonicalize` và kiểm lại phần đuôi
 /// (chống symlink/junction trỏ ra SMB hay vào thư mục hệ thống kể cả khi thư mục con chưa tồn tại).
-/// Thư mục tuyệt đối chưa tồn tại (ví dụ ổ đĩa khác) vẫn lưu được.
+/// Thư mục chưa tồn tại (ví dụ ổ đĩa khác) vẫn lưu được.
 fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
     let Some(raw) = value.get("ai").and_then(|ai| ai.get("localModelsDir")) else {
         return Ok(());
@@ -217,13 +270,27 @@ fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
     {
         return Err("Field 'ai.localModelsDir' cannot contain '..'".to_string());
     }
-    if !path.is_absolute() {
-        return Err("Field 'ai.localModelsDir' must be an absolute path".to_string());
+    if is_ambiguous_relative_path(dir, path) {
+        return Err(
+            "Field 'ai.localModelsDir' cannot be a drive-relative or root-ambiguous path"
+                .to_string(),
+        );
     }
+
+    let resolved: PathBuf = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let cwd = std::env::current_dir().map_err(|err| {
+            format!("Field 'ai.localModelsDir' cannot resolve current directory: {err}")
+        })?;
+        let candidate = cwd.join(path);
+        super::setup::validate_canonical_models_dir_str(&candidate.to_string_lossy())?;
+        candidate
+    };
 
     let mut existing_ancestor: Option<&Path> = None;
     let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
-    let mut cursor = Some(path);
+    let mut cursor = Some(resolved.as_path());
     while let Some(cur) = cursor {
         if std::fs::symlink_metadata(cur).is_ok() {
             existing_ancestor = Some(cur);
@@ -999,7 +1066,7 @@ fn mac_dinh_ai() -> Value {
         // KHÔNG phải `DEFAULT_MODELS_DIR` (`E:\AI_Models`): đây là giá trị UI
         // hiển thị rồi lưu lại khi người dùng bấm Lưu, nên một ổ đĩa của máy dev
         // sẽ được ghi thẳng vào config của họ.
-        "localModelsDir": crate::models_dir_fallback().to_string_lossy(),
+        "localModelsDir": default_local_models_dir_string(),
         "routerModel": DEFAULT_ROUTER_MODEL,
         "expertModel": DEFAULT_EXPERT_MODEL,
         "mmprojModel": "",
@@ -2374,9 +2441,12 @@ mod tests {
         let ai = mac_dinh_ai();
         assert_eq!(ai["routerModel"], DEFAULT_ROUTER_MODEL);
         assert_eq!(ai["mmprojModel"], "");
-        assert_eq!(
-            ai["localModelsDir"],
-            crate::models_dir_fallback().to_string_lossy().to_string()
+        assert_eq!(ai["localModelsDir"], default_local_models_dir_string());
+        let local_models_dir = ai["localModelsDir"].as_str().unwrap_or_default();
+        assert!(
+            std::path::Path::new(local_models_dir).is_absolute()
+                && !local_models_dir.split(['/', '\\']).any(|seg| seg == ".."),
+            "localModelsDir mặc định phải là đường dẫn tuyệt đối sạch, nhận: {local_models_dir}"
         );
         assert_ne!(
             ai["localModelsDir"], DEFAULT_MODELS_DIR,
@@ -3631,7 +3701,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("liva-config.json");
 
-        // 1. Chặn đường dẫn chứa `..` (kể cả đích chưa tồn tại) và đường dẫn tương đối.
+        // 1. Chặn đường dẫn chứa `..` (kể cả đích chưa tồn tại) và đường dẫn tương đối theo ổ đĩa.
         let parent_inside_tmp = dir
             .path()
             .join("sub")
@@ -3643,8 +3713,8 @@ mod tests {
             r"C:\Users\Public\..\..\Windows\nonexistent_lg05",
             "/tmp/../etc/nonexistent_lg05",
             parent_inside_tmp.as_str(),
-            "models",
-            "./models",
+            "C:models",
+            "./models/../etc",
             "../etc",
         ] {
             let patch = json!({"ai":{"localModelsDir": bad}});
@@ -3706,8 +3776,9 @@ mod tests {
 
         // 2. Đường dẫn tương đối an toàn không chứa `..` (như cấu hình cũ `./models/llm`) vẫn lưu được.
         for ok_rel in ["./models/llm", "models/llm"] {
-            update_config_at(&cfg, &json!({"ai":{"localModelsDir": ok_rel}}))
-                .unwrap_or_else(|e| panic!("đường dẫn tương đối an toàn '{ok_rel}' bị chặn nhầm: {e}"));
+            update_config_at(&cfg, &json!({"ai":{"localModelsDir": ok_rel}})).unwrap_or_else(|e| {
+                panic!("đường dẫn tương đối an toàn '{ok_rel}' bị chặn nhầm: {e}")
+            });
         }
 
         // 3. Dạng drive-relative `C:foo` và path traversal `../models/llm` vẫn phải bị từ chối.
