@@ -630,14 +630,18 @@ pub fn delete_conversation(
     })
 }
 
-/// Kiểm tra `delete_filter` trong `vector_dlq` có chứa đúng tên `domain` với ranh giới ký tự
-/// định danh trọn vẹn hay không (LD11-01: tránh `memory_owner:telegram:10` khớp nhầm vào
-/// `memory_owner:telegram:100` hoặc `memory_owner:local` khớp nhầm vào `memory_owner:local_2`).
+/// Kiểm tra `delete_filter` trong `vector_dlq` có chứa đúng tên `domain` với ranh giới phân tách
+/// thật hay không (LD11-01: tránh `memory_owner:telegram:10` khớp nhầm vào
+/// `memory_owner:telegram:100`, `memory_owner:alice` khớp nhầm `memory_owner:alice@work`,
+/// `alice+1`, `alice/2`, `alice#x`, hay dấu kết hợp Unicode như `an\u{0301}`).
 fn delete_filter_matches_domain(filter: &str, domain: &str) -> bool {
     if domain.is_empty() {
         return false;
     }
-    let is_ident_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.');
+    let is_before_boundary =
+        |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ',' | '(' | ';' | '=' | '{' | '[');
+    let is_after_boundary =
+        |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ')' | ';' | '}' | ']');
     let mut offset = 0usize;
     while let Some(rel) = filter[offset..].find(domain) {
         let start = offset + rel;
@@ -645,11 +649,8 @@ fn delete_filter_matches_domain(filter: &str, domain: &str) -> bool {
         let before_ok = filter[..start]
             .chars()
             .next_back()
-            .is_none_or(|c| !is_ident_char(c));
-        let after_ok = filter[end..]
-            .chars()
-            .next()
-            .is_none_or(|c| !is_ident_char(c));
+            .is_none_or(is_before_boundary);
+        let after_ok = filter[end..].chars().next().is_none_or(is_after_boundary);
         if before_ok && after_ok {
             return true;
         }
