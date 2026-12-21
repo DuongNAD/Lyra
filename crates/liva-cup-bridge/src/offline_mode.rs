@@ -333,8 +333,8 @@ pub fn build_wpctl_args(cmd: VolumeCommand) -> Vec<String> {
 /// Kiểm tra sink mặc định hiện tại là ReSpeaker XVF3800 bằng đúng quy tắc dùng chung với
 /// `/health` (`health::parse_wpctl_inspect_value` + `health::is_xvf3800_sink`) trước khi
 /// chỉnh âm lượng (KA87 / N89 phần 3). Giữ gọn tại đây để dễ chuyển sang tiến trình phiên người dùng.
-async fn ensure_default_sink_is_xvf3800() -> Result<(), String> {
-    let output = Command::new("wpctl")
+async fn ensure_default_sink_is_xvf3800(wpctl_bin: &Path) -> Result<(), String> {
+    let output = Command::new(wpctl_bin)
         .args(["inspect", "@DEFAULT_AUDIO_SINK@"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -362,7 +362,39 @@ async fn ensure_default_sink_is_xvf3800() -> Result<(), String> {
     Ok(())
 }
 
-/// Bộ thực thi âm lượng thật trên Raspberry Pi / Linux PipeWire gọi trực tiếp `wpctl` không qua shell.
+/// Chạy một lệnh âm lượng bằng `wpctl_bin` (không qua shell) sau khi qua cổng chặn sink XVF3800.
+/// Đây là phần chạy THẬT, chỉ được gọi trong tiến trình có PipeWire của phiên người dùng
+/// (`session_audio` helper, N89 phần 2); bridge hệ thống gọi nó qua `SessionAudioVolumeExecutor`.
+pub(crate) async fn execute_volume_with_wpctl(
+    wpctl_bin: &Path,
+    cmd: VolumeCommand,
+) -> Result<String, String> {
+    ensure_default_sink_is_xvf3800(wpctl_bin).await?;
+    let args = build_wpctl_args(cmd);
+    let output = Command::new(wpctl_bin)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|err| format!("không gọi được wpctl: {err}"))?;
+    if output.status.success() {
+        Ok(format_volume_result_text(cmd))
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!(
+            "wpctl thoát lỗi ({:?}): {}",
+            output.status.code(),
+            stderr.trim()
+        ))
+    }
+}
+
+/// Bộ thực thi âm lượng gọi TRỰC TIẾP `wpctl` trong chính tiến trình này, không qua shell.
+/// Chỉ đúng khi tiến trình đang chạy trong phiên người dùng có PipeWire; bridge hệ thống
+/// (`User=liva`, `ProtectHome=true`) không với tới PipeWire đó nên dùng `SessionAudioVolumeExecutor`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WpctlVolumeExecutor;
 
@@ -371,29 +403,7 @@ impl VolumeExecutor for WpctlVolumeExecutor {
         &'a self,
         cmd: VolumeCommand,
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
-        Box::pin(async move {
-            ensure_default_sink_is_xvf3800().await?;
-            let args = build_wpctl_args(cmd);
-            let output = Command::new("wpctl")
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output()
-                .await
-                .map_err(|err| format!("không gọi được wpctl: {err}"))?;
-            if output.status.success() {
-                Ok(format_volume_result_text(cmd))
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                Err(format!(
-                    "wpctl thoát lỗi ({:?}): {}",
-                    output.status.code(),
-                    stderr.trim()
-                ))
-            }
-        })
+        Box::pin(async move { execute_volume_with_wpctl(Path::new("wpctl"), cmd).await })
     }
 }
 
