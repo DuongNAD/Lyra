@@ -3693,4 +3693,29 @@ mod tests {
             "LG04-512-1: phải canonicalize tổ tiên gần nhất và chặn symlink/junction vào thư mục hệ thống"
         );
     }
+
+    #[test]
+    fn lg05_512_1_default_config_and_safe_relative_models_dir_are_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config-default.json");
+
+        // 1. Chính config mặc định do core sinh ra đi qua update_config phải được chấp nhận.
+        let default_cfg = default_config_json();
+        update_config_at(&cfg, &default_cfg)
+            .expect("default_config_json() phải qua được update_config mà không tự từ chối");
+
+        // 2. Đường dẫn tương đối an toàn không chứa `..` (như cấu hình cũ `./models/llm`) vẫn lưu được.
+        for ok_rel in ["./models/llm", "models/llm"] {
+            update_config_at(&cfg, &json!({"ai":{"localModelsDir": ok_rel}}))
+                .unwrap_or_else(|e| panic!("đường dẫn tương đối an toàn '{ok_rel}' bị chặn nhầm: {e}"));
+        }
+
+        // 3. Dạng drive-relative `C:foo` và path traversal `../models/llm` vẫn phải bị từ chối.
+        for bad in ["C:foo", "../models/llm", "./models/../etc"] {
+            assert!(
+                update_config_at(&cfg, &json!({"ai":{"localModelsDir": bad}})).is_err(),
+                "đường dẫn không an toàn '{bad}' phải tiếp tục bị chặn"
+            );
+        }
+    }
 }
