@@ -112,9 +112,24 @@ function Prepare-Variants {
     }
 }
 
+function Assert-SafeVariantToken {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Value,
+        [Parameter(Mandatory = $true)]
+        [string]$Label
+    )
+
+    if ($Value -notmatch '^[A-Za-z0-9_-]+$') {
+        throw "Unsafe variant token for ${Label}: '$Value' (allowed: ^[A-Za-z0-9_-]+$)"
+    }
+    return $Value
+}
+
 function Get-VariantConfigPath {
     param($Item)
-    $configPath = Join-Path $variantOutputDir "configs\$($Item.id).yaml"
+    $safeId = Assert-SafeVariantToken -Value ([string]$Item.id) -Label "id"
+    $configPath = Join-Path $variantOutputDir "configs\$safeId.yaml"
     if (-not (Test-Path -LiteralPath $configPath)) {
         throw "$configPath is missing; run -Action Prepare first"
     }
@@ -137,7 +152,8 @@ function Fit-Variants {
         Write-Host "Fitting wake variant $($item.id)"
         Invoke-Checked { & $cliPath train $configPath }
         Invoke-Checked { & $cliPath export $configPath }
-        $modelPath = Join-Path $variantOutputDir "$($item.model_name)\$($item.model_name).onnx"
+        $safeModel = Assert-SafeVariantToken -Value ([string]$item.model_name) -Label "model_name"
+        $modelPath = Join-Path $variantOutputDir "$safeModel\$safeModel.onnx"
         Invoke-Checked { & $cliPath eval $configPath -m $modelPath }
     }
 }
@@ -149,9 +165,10 @@ function Train-Variants {
 
 function Test-VariantCompleted {
     param($Item)
-    $modelDir = Join-Path $variantOutputDir $Item.model_name
-    $modelPath = Join-Path $modelDir "$($Item.model_name).onnx"
-    $evalPath = Join-Path $modelDir "$($Item.model_name)_eval.json"
+    $safeModel = Assert-SafeVariantToken -Value ([string]$Item.model_name) -Label "model_name"
+    $modelDir = Join-Path $variantOutputDir $safeModel
+    $modelPath = Join-Path $modelDir "$safeModel.onnx"
+    $evalPath = Join-Path $modelDir "${safeModel}_eval.json"
     return (Test-Path -LiteralPath $modelPath) -and (Test-Path -LiteralPath $evalPath)
 }
 
@@ -200,8 +217,9 @@ function Benchmark-Variants {
     New-Item -ItemType Directory -Force -Path $reportsDir | Out-Null
     Push-Location $repoRoot
     try {
-        Invoke-Checked { cargo build -p liva-native-core --bin wakeword_benchmark }
-        $benchmarkPath = Join-Path $repoRoot "target\debug\wakeword_benchmark.exe"
+        Invoke-Checked { cargo build -p liva-native-core --bin wakeword_benchmark -j 2 }
+        $cargoTargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot "target" }
+        $benchmarkPath = Join-Path $cargoTargetDir "debug\wakeword_benchmark.exe"
         $positiveFiles = @(Get-OwnerPositiveHoldout)
         $negativeDirectories = @(
             Get-ChildItem -LiteralPath $publicCorpusDir -Directory |
@@ -213,12 +231,14 @@ function Benchmark-Variants {
         }
 
         foreach ($item in Get-SelectedVariants) {
-            $modelDir = Join-Path $variantOutputDir $item.model_name
-            $modelPath = Join-Path $modelDir "$($item.model_name).onnx"
+            $safeId = Assert-SafeVariantToken -Value ([string]$item.id) -Label "id"
+            $safeModel = Assert-SafeVariantToken -Value ([string]$item.model_name) -Label "model_name"
+            $modelDir = Join-Path $variantOutputDir $safeModel
+            $modelPath = Join-Path $modelDir "$safeModel.onnx"
             if (-not (Test-Path -LiteralPath $modelPath)) {
                 throw "$modelPath is missing; train the variant first"
             }
-            $reportPath = Join-Path $reportsDir "$($item.id).json"
+            $reportPath = Join-Path $reportsDir "$safeId.json"
             $benchmarkArgs = @("--model", $modelPath, "--threshold", [string]$Threshold)
             foreach ($path in $positiveFiles) { $benchmarkArgs += @("--positive", $path) }
             foreach ($path in $negativeDirectories) { $benchmarkArgs += @("--negative", $path) }
@@ -230,7 +250,7 @@ function Benchmark-Variants {
             )
             Invoke-Checked { & $benchmarkPath @benchmarkArgs }
             Copy-Item -LiteralPath (Join-Path $modelDir "variant-manifest.json") `
-                -Destination (Join-Path $reportsDir "$($item.id).variant.json") -Force
+                -Destination (Join-Path $reportsDir "$safeId.variant.json") -Force
         }
     } finally {
         Pop-Location

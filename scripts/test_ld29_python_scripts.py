@@ -44,7 +44,7 @@ class TestLd29FetchWakePublicCorpus(unittest.TestCase):
                                 "id": "../escaped",
                                 "repo_id": "org/ds",
                                 "revision": "a" * 40,
-                                "license": "CC-BY-4.0",
+                                "license": "cc-by-4.0",
                                 "commercial_use": True,
                             }
                         ],
@@ -52,7 +52,7 @@ class TestLd29FetchWakePublicCorpus(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(RuntimeError):
                 FETCH_CORPUS.load_manifest(manifest_path)
 
     def test_ld29_03_fixture_records_rejects_audio_path_escaping_root(self) -> None:
@@ -75,7 +75,7 @@ class TestLd29FetchWakePublicCorpus(unittest.TestCase):
                 + "\n",
                 encoding="utf-8",
             )
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(RuntimeError):
                 list(FETCH_CORPUS.fixture_records(fixture_root))
 
     def test_ld29_03_parquet_records_rejects_local_root_escape(self) -> None:
@@ -106,7 +106,7 @@ class TestLd29FetchWakePublicCorpus(unittest.TestCase):
                 sys.modules,
                 {"pyarrow": fake_pyarrow, "pyarrow.parquet": fake_pq, "huggingface_hub": fake_hf},
             ):
-                with self.assertRaises(SystemExit):
+                with self.assertRaises(RuntimeError):
                     list(FETCH_CORPUS.parquet_records(dataset, local_root))
 
     def test_ld29_03_import_records_rejects_unsafe_dataset_id_output_escape(self) -> None:
@@ -119,7 +119,7 @@ class TestLd29FetchWakePublicCorpus(unittest.TestCase):
                     "id": bad_id,
                     "repo_id": "org/ds",
                     "revision": "a" * 40,
-                    "license": "CC-BY-4.0",
+                    "license": "cc-by-4.0",
                 }
             }
             records = [
@@ -132,7 +132,7 @@ class TestLd29FetchWakePublicCorpus(unittest.TestCase):
                 }
             ]
             with mock.patch.object(FETCH_CORPUS, "canonical_wav", return_value=b"RIFFWAVE"):
-                with self.assertRaises(SystemExit):
+                with self.assertRaises(RuntimeError):
                     FETCH_CORPUS.import_records(records, datasets, out_dir, "lyra")
 
     def test_ld29_04_huggingface_records_stops_when_all_hash_budgets_filled(self) -> None:
