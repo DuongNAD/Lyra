@@ -484,9 +484,33 @@ export function parseArgs(argv) {
   return options;
 }
 
+/**
+ * Cổng CLI: quét rỗng là xanh giả. `auditWorkspace` giữ nguyên (nhiều fixture đơn vị
+ * cố ý chỉ dựng một nhóm), nhưng lần chạy thật phải thấy ít nhất một SKILL.md và một
+ * ghi chép vault. Thiếu thư mục gốc đã có `missing-root`; ở đây chỉ bắt trường hợp
+ * thư mục CÓ mặt mà không quét được gì (đổi tên, `walk` hỏng, tệp bị xoá hàng loạt).
+ */
+export function emptyScanFindings(result) {
+  const out = [];
+  const missing = new Set(result.findings.filter((f) => f.code === 'missing-root').map((f) => f.file));
+  const skillRootsPresent = SKILL_ROOTS.some((r) => !missing.has(toPosix(r)));
+  const vaultRootsPresent = VAULT_SUBDIRS.some((sub) => !missing.has(toPosix(path.join(VAULT_ROOT, sub))));
+  if (skillRootsPresent && result.scanned.skills === 0) {
+    out.push(error('empty-scan', toPosix(SKILL_ROOTS[0]), 'có thư mục skill nhưng không quét được SKILL.md nào; không được coi quét rỗng là kết quả hợp lệ'));
+  }
+  if (vaultRootsPresent && result.scanned.vault === 0) {
+    out.push(error('empty-scan', toPosix(VAULT_ROOT), 'có thư mục vault nhưng không quét được ghi chép nào; không được coi quét rỗng là kết quả hợp lệ'));
+  }
+  return out;
+}
+
 async function main(argv) {
   const options = parseArgs(argv);
   const result = await auditWorkspace(options.root);
+  for (const f of emptyScanFindings(result)) {
+    result.findings.push(f);
+    result.errors.push(f);
+  }
   if (options.json) {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else {

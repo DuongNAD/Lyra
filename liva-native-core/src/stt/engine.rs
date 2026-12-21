@@ -4,6 +4,9 @@ use std::path::Path;
 const ENCODER_FRAME_WIDTH: usize = 1024;
 const DECODER_STATE_WIDTH: usize = 2 * 640;
 const DECODER_OUTPUT_WIDTH: usize = 640;
+const CACHE_CHANNEL_LEN: usize = 24 * 56 * 1024;
+const CACHE_TIME_LEN: usize = 24 * 1024 * 8;
+const CACHE_CHANNEL_MAX_LEN: i64 = 56;
 
 struct DecoderBootstrap {
     hidden_state: Vec<f32>,
@@ -93,6 +96,38 @@ fn checked_encoder_frame_count(
         ));
     }
     Ok(frame_count)
+}
+
+/// Chép đầu ra ONNX vào bộ nhớ đệm chỉ khi đúng độ dài và hữu hạn; sai thì giữ
+/// nguyên bộ nhớ cũ và ghi log. Trả `true` nếu đã cập nhật.
+fn accept_f32_cache(name: &str, dst: &mut Vec<f32>, new: &[f32], expected_len: usize) -> bool {
+    match validate_finite_tensor(name, new, expected_len) {
+        Ok(()) => {
+            dst.clear();
+            dst.extend_from_slice(new);
+            true
+        }
+        Err(e) => {
+            tracing::warn!("STT {name} update rejected, keeping previous value: {e}");
+            false
+        }
+    }
+}
+
+/// Như trên cho `cache_last_channel_len`: đúng 1 phần tử, 0..=`max`.
+fn accept_len_cache(name: &str, dst: &mut Vec<i64>, new: &[i64], max: i64) -> bool {
+    if new.len() == dst.len() && new.iter().all(|v| (0..=max).contains(v)) {
+        dst.clear();
+        dst.extend_from_slice(new);
+        true
+    } else {
+        tracing::warn!(
+            "STT {name} update rejected (len {} vs {}, or value out of 0..={max}); keeping previous value",
+            new.len(),
+            dst.len()
+        );
+        false
+    }
 }
 
 fn checked_argmax(values: &[f32]) -> Result<usize, String> {
@@ -245,7 +280,12 @@ impl SttEngine {
         let (_, next_channel_data) = next_channel_val
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        self.cache_last_channel = next_channel_data.to_vec();
+        accept_f32_cache(
+            "cache_last_channel_next",
+            &mut self.cache_last_channel,
+            next_channel_data,
+            CACHE_CHANNEL_LEN,
+        );
 
         let next_time_val = encoder_outputs
             .get("cache_last_time_next")
@@ -253,7 +293,12 @@ impl SttEngine {
         let (_, next_time_data) = next_time_val
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        self.cache_last_time = next_time_data.to_vec();
+        accept_f32_cache(
+            "cache_last_time_next",
+            &mut self.cache_last_time,
+            next_time_data,
+            CACHE_TIME_LEN,
+        );
 
         let next_channel_len_val = encoder_outputs
             .get("cache_last_channel_len_next")
@@ -261,7 +306,12 @@ impl SttEngine {
         let (_, next_channel_len_data) = next_channel_len_val
             .try_extract_tensor::<i64>()
             .map_err(|e| e.to_string())?;
-        self.cache_last_channel_len = next_channel_len_data.to_vec();
+        accept_len_cache(
+            "cache_last_channel_len_next",
+            &mut self.cache_last_channel_len,
+            next_channel_len_data,
+            CACHE_CHANNEL_MAX_LEN,
+        );
 
         // Get encoder output
         let encoder_out_val = encoder_outputs
@@ -337,7 +387,12 @@ impl SttEngine {
                 let (_, h_out_data) = h_out_val
                     .try_extract_tensor::<f32>()
                     .map_err(|e| e.to_string())?;
-                self.decoder_hidden_state = h_out_data.to_vec();
+                accept_f32_cache(
+                    "decoder h_out",
+                    &mut self.decoder_hidden_state,
+                    h_out_data,
+                    DECODER_STATE_WIDTH,
+                );
 
                 let c_out_val = decoder_outputs
                     .get("c_out")
@@ -345,7 +400,12 @@ impl SttEngine {
                 let (_, c_out_data) = c_out_val
                     .try_extract_tensor::<f32>()
                     .map_err(|e| e.to_string())?;
-                self.decoder_cell_state = c_out_data.to_vec();
+                accept_f32_cache(
+                    "decoder c_out",
+                    &mut self.decoder_cell_state,
+                    c_out_data,
+                    DECODER_STATE_WIDTH,
+                );
 
                 // Get decoder output: shape [1, 640, 1] and cache it
                 let decoder_out_val = decoder_outputs
@@ -354,7 +414,12 @@ impl SttEngine {
                 let (_, decoder_out_data) = decoder_out_val
                     .try_extract_tensor::<f32>()
                     .map_err(|e| e.to_string())?;
-                self.cached_decoder_output = decoder_out_data.to_vec();
+                accept_f32_cache(
+                    "decoder_output",
+                    &mut self.cached_decoder_output,
+                    decoder_out_data,
+                    DECODER_OUTPUT_WIDTH,
+                );
             }
         }
 
@@ -364,7 +429,10 @@ impl SttEngine {
 
 #[cfg(test)]
 mod tensor_validation_tests {
-    use super::{checked_argmax, checked_encoder_frame_count, validated_decoder_bootstrap};
+    use super::{
+        accept_f32_cache, accept_len_cache, checked_argmax, checked_encoder_frame_count,
+        validated_decoder_bootstrap,
+    };
 
     #[test]
     fn encoder_length_rejects_missing_negative_and_oversized_values() {
@@ -400,5 +468,32 @@ mod tensor_validation_tests {
         let mut non_finite = valid_output.clone();
         non_finite[0] = f32::NAN;
         assert!(validated_decoder_bootstrap(&valid_state, &valid_state, &non_finite).is_err());
+    }
+
+    #[test]
+    fn cache_update_rejects_wrong_length_and_non_finite_keeping_old() {
+        let mut cache = vec![1.0f32; 4];
+        assert!(!accept_f32_cache("t", &mut cache, &[2.0; 3], 4));
+        assert_eq!(cache, vec![1.0; 4]);
+        assert!(!accept_f32_cache(
+            "t",
+            &mut cache,
+            &[2.0, f32::NAN, 2.0, 2.0],
+            4
+        ));
+        assert_eq!(cache, vec![1.0; 4]);
+        assert!(accept_f32_cache("t", &mut cache, &[2.0; 4], 4));
+        assert_eq!(cache, vec![2.0; 4]);
+    }
+
+    #[test]
+    fn len_cache_update_rejects_bad_length_and_range() {
+        let mut len = vec![3i64];
+        assert!(!accept_len_cache("l", &mut len, &[1, 2], 56));
+        assert!(!accept_len_cache("l", &mut len, &[-1], 56));
+        assert!(!accept_len_cache("l", &mut len, &[57], 56));
+        assert_eq!(len, vec![3]);
+        assert!(accept_len_cache("l", &mut len, &[56], 56));
+        assert_eq!(len, vec![56]);
     }
 }

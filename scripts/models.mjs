@@ -81,7 +81,8 @@ function docManifest() {
     bytes: f.bytes,
     chinhXac: !!f.exactSize,
     huongDan: f.manual,
-    sha256: f.sha256 ?? null,
+    // Chuẩn hoá về chữ thường: `laHex` nhận cả hoa lẫn thường, còn `digest('hex')` luôn thường.
+    sha256: typeof f.sha256 === 'string' ? f.sha256.toLowerCase() : null,
   }))
   const laHex = (s) => typeof s === 'string' && /^[0-9a-fA-F]{64}$/.test(s)
   for (const m of manifest) {
@@ -292,10 +293,32 @@ function bamFile(p) {
  * Lỗi hash — phải nói cả hai phía. Người nhận cần phân biệt "tải dở" với "file
  * này không phải file dự án công bố", và chỉ một con số thì không phân biệt được.
  */
+/** So hash không phân biệt hoa/thường (manifest có thể ghi hex hoa). */
+const khopHash = (thuc, mongDoi) => String(thuc).toLowerCase() === String(mongDoi).toLowerCase()
+
 const loiHash = (mongDoi, thuc) =>
   `SHA-256 KHÔNG khớp — file nhận được không phải file LIVA công bố.\n` +
   `        mong đợi ${mongDoi}\n        nhận     ${thuc}\n` +
   `        File tạm đã bị xoá. Nếu chạy lại vẫn lệch, ĐỪNG dùng nó.`
+
+// Timeout. Tổng thời gian KHÔNG đặt trần: file tới 1–2,4 GB qua mạng gia đình có thể
+// mất hàng chục phút hợp lệ, và trần tổng sẽ cắt đúng lượt tải đang tiến triển (rồi
+// resume tải lại từ đầu phần chưa ghi). Chỉ chặn hai kiểu TREO thật sự:
+//   · HEADERS — chờ server trả header (kết nối/redirect/TLS) quá lâu;
+//   · IDLE    — đã nhận body mà không có byte nào tới trong từng ấy giây.
+// Hết hạn ⇒ abort ⇒ vào nhánh lỗi mạng ⇒ giữ file tạm và thử lại (resume).
+const docMs = (ten, mac) => {
+  const v = Number(process.env[ten])
+  return Number.isFinite(v) && v > 0 ? v : mac
+}
+const TIMEOUT_HEADERS_MS = docMs('LIVA_MODELS_HEADERS_TIMEOUT_MS', 60_000)
+const TIMEOUT_IDLE_MS = docMs('LIVA_MODELS_IDLE_TIMEOUT_MS', 60_000)
+
+/** `Content-Range: bytes START-END/TOTAL` → START, hoặc null nếu thiếu/sai dạng. */
+function batDauContentRange(h) {
+  const m = /^\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)\s*$/i.exec(h ?? '')
+  return m ? Number(m[1]) : null
+}
 
 async function taiMotFile(m, dich, { soLan = 3 } = {}) {
   const tam = dich + '.dangtai'
@@ -304,17 +327,26 @@ async function taiMotFile(m, dich, { soLan = 3 } = {}) {
   for (let lan = 1; lan <= soLan; lan++) {
     const daCo = fs.existsSync(tam) ? fs.statSync(tam).size : 0
     let hashLech = false
+    const ctl = new AbortController()
+    let dongHo
+    const datHan = (ms, lyDo) => {
+      clearTimeout(dongHo)
+      dongHo = setTimeout(() => ctl.abort(new Error(lyDo)), ms)
+    }
     try {
+      datHan(TIMEOUT_HEADERS_MS, `quá ${TIMEOUT_HEADERS_MS / 1000}s không nhận được header từ server`)
       const res = await fetch(m.url, {
         redirect: 'follow',
         headers: daCo > 0 ? { Range: `bytes=${daCo}-` } : {},
+        signal: ctl.signal,
       })
+      clearTimeout(dongHo)
 
       // 416 = server nói "không còn byte nào sau vị trí đó" ⇒ phần tạm đã đủ.
       // Vẫn phải băm rồi mới nhận: "đủ số byte" không phải bằng chứng nội dung.
       if (res.status === 416 && daCo > 0) {
         const thuc = await bamFile(tam)
-        if (thuc !== m.sha256) {
+        if (!khopHash(thuc, m.sha256)) {
           hashLech = true
           throw new Error(loiHash(m.sha256, thuc))
         }
@@ -325,6 +357,18 @@ async function taiMotFile(m, dich, { soLan = 3 } = {}) {
 
       // 206 = chấp nhận Range ⇒ ghi tiếp. 200 = không chấp nhận ⇒ làm lại từ đầu.
       const tiepTuc = res.status === 206 && daCo > 0
+      // Chỉ được NỐI khi server trả đúng đoạn bắt đầu ở `daCo`. 206 thiếu/lệch
+      // Content-Range mà vẫn nối là ghép byte sai vị trí; bỏ file tạm, tải lại từ 0.
+      if (tiepTuc) {
+        const batDau = batDauContentRange(res.headers.get('content-range'))
+        if (batDau !== daCo) {
+          await res.body?.cancel().catch(() => {})
+          try { fs.unlinkSync(tam) } catch { /* đã mất thì thôi */ }
+          throw new Error(
+            `HTTP 206 nhưng Content-Range (${res.headers.get('content-range') ?? 'thiếu'}) không bắt đầu ở byte ${daCo} — bỏ phần tạm, tải lại từ đầu`,
+          )
+        }
+      }
       const conLai = Number(res.headers.get('content-length') || 0)
       const tong = tiepTuc ? daCo + conLai : conLai
 
@@ -349,6 +393,7 @@ async function taiMotFile(m, dich, { soLan = 3 } = {}) {
 
       const dem = new Transform({
         transform(chunk, _enc, cb) {
+          datHan(TIMEOUT_IDLE_MS, `quá ${TIMEOUT_IDLE_MS / 1000}s không có byte nào tới (đứng hình)`)
           hash.update(chunk)
           daGhi += chunk.length
           if (process.stdout.isTTY && Date.now() - mocIn > 400) {
@@ -360,17 +405,19 @@ async function taiMotFile(m, dich, { soLan = 3 } = {}) {
         },
       })
 
+      datHan(TIMEOUT_IDLE_MS, `quá ${TIMEOUT_IDLE_MS / 1000}s không có byte nào tới (đứng hình)`)
       await pipeline(
         Readable.fromWeb(res.body),
         dem,
         fs.createWriteStream(tam, { flags: tiepTuc ? 'a' : 'w' }),
       )
+      clearTimeout(dongHo)
       xoaDongTienTrinh()
 
       // Kiểm TRƯỚC khi đổi tên: file ở đường dẫn thật là file mà llama.cpp và
       // ONNX Runtime sẽ mở, nên không có gì chưa kiểm được phép tới đó.
       const thuc = hash.digest('hex')
-      if (thuc !== m.sha256) {
+      if (!khopHash(thuc, m.sha256)) {
         hashLech = true
         throw new Error(loiHash(m.sha256, thuc))
       }
@@ -378,6 +425,7 @@ async function taiMotFile(m, dich, { soLan = 3 } = {}) {
       fs.renameSync(tam, dich)
       return { ok: true, bytes: fs.statSync(dich).size, tiepTuc }
     } catch (e) {
+      clearTimeout(dongHo)
       xoaDongTienTrinh()
       const conThu = lan < soLan
       console.log(`      ✗ lần ${lan}/${soLan}: ${e.message}${conThu ? ' — thử lại…' : ''}`)
