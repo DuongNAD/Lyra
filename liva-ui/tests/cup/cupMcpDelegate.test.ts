@@ -425,4 +425,99 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     expect(dataUrlToJpegBase64('data:image/jpeg;base64,')).toBeNull();
     expect(dataUrlToJpegBase64('data:image/jpeg;base64,not valid!')).toBeNull();
   });
+
+  it('LD28-01: kiểm lại shutterClosed và dispose() sau giấc ngủ cảnh báo 500ms, và không khoá camera khi đồng hồ NTP nhảy lùi', async () => {
+    // 1. Nắp che camera đóng giữa giấc ngủ cảnh báo -> KHÔNG được gọi captureFrame
+    let shutterClosed = false;
+    let resumeSleep!: () => void;
+    const captureSpy = vi.fn(async () => fakeJpegFrame(1024));
+    const notices: CupCameraNoticeState[] = [];
+    const shutterDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 500,
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          resumeSleep = resolve;
+        }),
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot({ shutterClosed }),
+      onCameraNoticeChange: (n) => notices.push(n),
+      captureFrame: captureSpy,
+    });
+
+    const shutterPromise = shutterDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-shutter',
+      action: 'capture_frame',
+    });
+    await Promise.resolve();
+    shutterClosed = true;
+    resumeSleep();
+    const shutterRes = await shutterPromise;
+    expect(shutterRes.ok).toBe(false);
+    expect(shutterRes.error_code).toBe('CAMERA_SHUTTER_CLOSED');
+    expect(captureSpy).not.toHaveBeenCalled();
+    expect(shutterDelegate.isCaptureInFlight).toBe(false);
+    expect(notices.at(-1)).toEqual({ visible: false, phase: 'idle', message: '' });
+
+    // 2. dispose() gọi giữa giấc ngủ cảnh báo -> KHÔNG được gọi captureFrame
+    let resumeDisposeSleep!: () => void;
+    const disposedCaptureSpy = vi.fn(async () => fakeJpegFrame(1024));
+    const disposeDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 500,
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          resumeDisposeSleep = resolve;
+        }),
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: vi.fn(),
+      captureFrame: disposedCaptureSpy,
+    });
+
+    const disposePromise = disposeDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-dispose',
+      action: 'capture_frame',
+    });
+    await Promise.resolve();
+    disposeDelegate.dispose();
+    resumeDisposeSleep();
+    const disposeRes = await disposePromise;
+    expect(disposeRes.ok).toBe(false);
+    expect(disposeRes.error_code).toBe('DELEGATE_DISPOSED');
+    expect(disposedCaptureSpy).not.toHaveBeenCalled();
+
+    // 3. Đồng hồ NTP nhảy lùi sau lượt chụp -> không khoá camera vô thời hạn
+    let clockMs = 1_700_000_000_000;
+    const ntpCaptureSpy = vi.fn(async () => fakeJpegFrame(1024));
+    const ntpDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      cooldownMs: 3_000,
+      now: () => clockMs,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: vi.fn(),
+      captureFrame: ntpCaptureSpy,
+    });
+
+    const first = await ntpDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-ntp-1',
+      action: 'capture_frame',
+    });
+    expect(first.ok).toBe(true);
+    // Đồng hồ tường nhảy lùi 10 phút sau khi đồng bộ NTP trên Pi không RTC
+    clockMs -= 600_000;
+    const second = await ntpDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-ntp-2',
+      action: 'capture_frame',
+    });
+    expect(second.ok).toBe(true);
+    expect(ntpCaptureSpy).toHaveBeenCalledTimes(2);
+  });
 });
