@@ -42,12 +42,28 @@ fn is_viable_tag_prefix(partial: &str) -> bool {
             .is_some_and(|id| id.len() <= 6 && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// Độ dài tối đa (ký tự) của phần giữa hai ngoặc mà ở chế độ tiền tố vẫn còn
+/// được coi là một thẻ điều khiển (`come_closer` = 11, `anim:999999` = 11).
+const MAX_PREFIX_TAG_LEN: usize = 16;
+
+/// Phần giữa ngoặc có "dáng" một thẻ điều khiển không: ngắn, chỉ gồm chữ/số/
+/// `_`/`:`, không khoảng trắng. `[Lưu ý: xem bên dưới]` hay `[2 + 2 = 4`
+/// không phải thẻ, nên không được nuốt.
+fn looks_like_control_tag(inner: &str) -> bool {
+    inner.len() <= MAX_PREFIX_TAG_LEN
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
+}
+
 /// Lọc tag điều khiển avatar ra khỏi văn bản trước khi đưa vào TTS.
 ///
 /// Hai chế độ, khác nhau có chủ đích:
 ///
-/// - **Tiền tố** (trước khi có chữ hiển thị): nuốt *mọi* cụm trong ngoặc vuông,
-///   quen hay lạ. Một `[dance]` do model bịa ra tuyệt đối không được đọc lên,
+/// - **Tiền tố** (trước khi có chữ hiển thị): nuốt *mọi* cụm ngắn dạng thẻ
+///   (`looks_like_control_tag`) trong ngoặc vuông, quen hay lạ. Ngoặc mở không
+///   bao giờ đóng, hoặc nội dung không giống thẻ, được đọc như chữ thường —
+///   không bao giờ nuốt cả câu trả lời (LD09-09). Một `[dance]` do model bịa ra tuyệt đối không được đọc lên,
 ///   và ở đầu câu trả lời thì không có ngoặc hợp lệ nào cần bảo vệ.
 /// - **Thân** (sau khi đã có chữ): chỉ nuốt ngoặc có nội dung khớp danh sách
 ///   trắng. Đây là thứ cho phép đổi cảm xúc giữa lượt trả lời, mà
@@ -85,8 +101,18 @@ impl AvatarSpeechFilter {
             }
 
             let Some(closing_bracket) = self.pending.find(']') else {
-                return String::new();
+                // Chưa có `]`: chỉ giữ lại khi còn có thể là một thẻ ngắn đang
+                // bị cắt giữa chừng; còn lại coi `[` là chữ thường.
+                if looks_like_control_tag(&self.pending[1..]) {
+                    return String::new();
+                }
+                self.reading_control_prefix = false;
+                break;
             };
+            if !looks_like_control_tag(&self.pending[1..closing_bracket]) {
+                self.reading_control_prefix = false;
+                break;
+            }
             self.pending.drain(..=closing_bracket);
         }
 
@@ -280,7 +306,7 @@ mod tests {
     /// một tag mà UI đã nuốt, hoặc ngược lại.
     #[test]
     fn bang_ca_kiem_chung_voi_ban_typescript() {
-        let cases: [(&str, &str); 9] = [
+        let cases: [(&str, &str); 11] = [
             ("[happy] Xin chào.", "Xin chào."),
             ("[happy] [jump] [dance] Tuyệt quá!", "Tuyệt quá!"),
             ("Kết quả [2 + 2] là 4.", "Kết quả [2 + 2] là 4."),
@@ -302,6 +328,15 @@ mod tests {
                 "[sad] Nghe thật nặng nề. [relaxed] Hãy nghỉ một chút.",
                 "Nghe thật nặng nề.  Hãy nghỉ một chút.",
             ),
+            // LD09-09
+            (
+                "[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé.",
+                "[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé.",
+            ),
+            (
+                "[Lưu ý: xem bên dưới] rồi nói tiếp.",
+                "[Lưu ý: xem bên dưới] rồi nói tiếp.",
+            ),
         ];
 
         for (input, expected) in cases {
@@ -309,6 +344,39 @@ mod tests {
             let got = format!("{}{}", filter.push(input), filter.finish());
             assert_eq!(got, expected, "đầu vào: {input:?}");
         }
+    }
+
+    // ── LD09-09: ngoặc mở không đóng không được nuốt cả câu trả lời ─────────
+
+    #[test]
+    fn ld09_09_ngoac_mo_khong_dong_o_dau_cau_van_doc_duoc() {
+        let mut filter = AvatarSpeechFilter::default();
+        let mut spoken = filter.push("[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé.");
+        spoken.push_str(&filter.push(" Còn nữa."));
+        spoken.push_str(&filter.finish());
+        assert_eq!(
+            spoken,
+            "[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé. Còn nữa."
+        );
+    }
+
+    #[test]
+    fn ld09_09_ngoac_dau_cau_noi_dung_dai_co_dong_van_doc_duoc() {
+        let mut filter = AvatarSpeechFilter::default();
+        assert_eq!(
+            filter.push("[Lưu ý: xem bên dưới] rồi nói tiếp."),
+            "[Lưu ý: xem bên dưới] rồi nói tiếp."
+        );
+    }
+
+    #[test]
+    fn ld09_09_the_dau_cau_bi_cat_doi_van_ghep_dung_va_ngoac_ngan_chua_dong_duoc_nha() {
+        let mut filter = AvatarSpeechFilter::default();
+        assert_eq!(filter.push("[hap"), "");
+        assert_eq!(filter.push("py] Chào!"), "Chào!");
+
+        let mut filter = AvatarSpeechFilter::default();
+        assert_eq!(filter.push("[2 + 2"), "[2 + 2");
     }
 
     #[test]

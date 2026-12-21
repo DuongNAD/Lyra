@@ -447,3 +447,75 @@ test('CLI docs-check.mjs: --strict-stale chặn tài liệu lỗi thời, cho qu
     fs.rmSync(strictDirAbs, { recursive: true, force: true })
   }
 })
+
+// ---------------------------------------------------------------------------
+// Fail-closed: các cách cổng có thể xanh giả (ld13)
+// ---------------------------------------------------------------------------
+
+function gitNgan(...args) {
+  return spawnSync('git', args, { cwd: REPO, encoding: 'utf8' }).stdout.trim()
+}
+
+/** Chạy docs-check trên repo giả (script nằm trong `<root>/scripts`, ROOT = thư mục tạm). */
+function chayTrenRepoGia(taiLieu, args, env = process.env) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-docscheck-gia-'))
+  try {
+    fs.mkdirSync(path.join(root, 'scripts/lib'), { recursive: true })
+    fs.mkdirSync(path.join(root, 'docs'), { recursive: true })
+    for (const f of ['docs-check.mjs', 'lib/conflict-markers.mjs']) {
+      fs.copyFileSync(path.join(REPO, 'scripts', f), path.join(root, 'scripts', f))
+    }
+    for (const [ten, nd] of Object.entries(taiLieu)) {
+      fs.mkdirSync(path.dirname(path.join(root, 'docs', ten)), { recursive: true })
+      fs.writeFileSync(path.join(root, 'docs', ten), nd)
+    }
+    fs.writeFileSync(path.join(root, 'code.rs'), 'fn a() {}\n')
+    spawnSync('git', ['init', '-q'], { cwd: root })
+    spawnSync('git', ['add', '-A'], { cwd: root })
+    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init'], { cwd: root })
+    const r = spawnSync(process.execPath, ['scripts/docs-check.mjs', '--quiet', ...args], { cwd: root, encoding: 'utf8', env })
+    return { status: r.status, out: `${r.stdout}\n${r.stderr}` }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+const docSong = (commit) =>
+  ['---', 'title: "t"', 'updated: 2026-12-15', `commit: ${commit}`, 'status: living', 'covers:', '  - code.rs', '---', '# t', ''].join('\n')
+
+test('CLI docs-check.mjs: commit: không có trong lịch sử là LỖI trong --strict-stale, chỉ cảnh báo ngoài phạm vi', () => {
+  const strictDir = `docs/_test-badcommit-${process.pid}`
+  const abs = path.join(REPO, strictDir)
+  fs.mkdirSync(abs, { recursive: true })
+  try {
+    fs.writeFileSync(path.join(abs, 'x.md'), docSong('deadbeefcafe').replace('code.rs', 'package.json'))
+    const strict = spawnSync(process.execPath, ['scripts/docs-check.mjs', '--quiet', `--strict-stale=${strictDir}`], { cwd: REPO, encoding: 'utf8' })
+    assert.equal(strict.status, 1, `${strict.stdout}\n${strict.stderr}`)
+    assert.match(strict.stdout, /không phải commit có trong lịch sử/)
+    const lax = spawnSync(process.execPath, ['scripts/docs-check.mjs', '--quiet'], { cwd: REPO, encoding: 'utf8' })
+    assert.equal(lax.status, 0, `ngoài strict chỉ cảnh báo:\n${lax.stdout}\n${lax.stderr}`)
+    assert.match(lax.stdout, /không đối chiếu được commit/)
+  } finally {
+    fs.rmSync(abs, { recursive: true, force: true })
+  }
+})
+
+test('CLI docs-check.mjs: --strict-stale mà git không khả dụng KHÔNG được thoát 0 (hiện sập to ở quét dấu xung đột)', () => {
+  const sha = gitNgan('rev-parse', '--short', 'HEAD')
+  const khongGit = { ...process.env, PATH: path.dirname(process.execPath) }
+  assert.notEqual(spawnSync('git', ['--version'], { env: khongGit }).status, 0, 'PATH giả phải không có git')
+  const r = chayTrenRepoGia({ 'a/x.md': docSong(sha) }, ['--strict-stale=docs/a'], khongGit)
+  assert.notEqual(r.status, 0, r.out)
+})
+
+test('CLI docs-check.mjs: --strict-stale khớp 0 tài liệu (gõ sai đường dẫn) phải thoát 1', () => {
+  const r = chayTrenRepoGia({ 'a/x.md': docSong('HEAD') }, ['--strict-stale=docs/khong-co-that'])
+  assert.equal(r.status, 1, r.out)
+  assert.match(r.out, /không khớp tài liệu nào/)
+})
+
+test('CLI docs-check.mjs: docs/ không có .md nào phải thoát 1, không báo "sạch"', () => {
+  const r = chayTrenRepoGia({}, [])
+  assert.equal(r.status, 1, r.out)
+  assert.match(r.out, /không có file \.md nào/)
+})
