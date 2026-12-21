@@ -26,6 +26,7 @@ import type {
 export const QR_SCAN_INTERVAL_MS = 250;
 export const QR_CAPTURE_SIZE_PX = 480;
 export const QR_COUNTDOWN_TICK_MS = 500;
+export const QR_WORKER_FRAME_TIMEOUT_MS = 2_000;
 
 export type CupQrScannerPhase = 'idle' | 'opening' | 'scanning' | 'no_camera' | 'error';
 
@@ -68,6 +69,7 @@ export interface CupQrScannerOptions {
   readonly now?: () => number;
   readonly scanIntervalMs?: number;
   readonly captureSizePx?: number;
+  readonly workerFrameTimeoutMs?: number;
 }
 
 export interface CupQrScannerOpenOptions {
@@ -124,6 +126,7 @@ export class CupQrScannerController implements CupQrScannerLike {
   private readonly now: () => number;
   private readonly scanIntervalMs: number;
   private readonly captureSizePx: number;
+  private readonly workerFrameTimeoutMs: number;
 
   private sessionSeq = 0;
   private frameSeq = 0;
@@ -135,6 +138,8 @@ export class CupQrScannerController implements CupQrScannerLike {
   private scanTimer: ReturnType<typeof setInterval> | null = null;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  private workerFrameTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelOpeningWait: (() => void) | null = null;
   private deadlineAtMs = 0;
 
   private snapshot: CupQrScannerSnapshot = {
@@ -151,6 +156,12 @@ export class CupQrScannerController implements CupQrScannerLike {
     this.now = options.now ?? (() => Date.now());
     this.scanIntervalMs = options.scanIntervalMs ?? QR_SCAN_INTERVAL_MS;
     this.captureSizePx = options.captureSizePx ?? QR_CAPTURE_SIZE_PX;
+    this.workerFrameTimeoutMs =
+      typeof options.workerFrameTimeoutMs === 'number' &&
+      Number.isFinite(options.workerFrameTimeoutMs) &&
+      options.workerFrameTimeoutMs > 0
+        ? Math.floor(options.workerFrameTimeoutMs)
+        : QR_WORKER_FRAME_TIMEOUT_MS;
   }
 
   getSnapshot(): CupQrScannerSnapshot {
@@ -175,9 +186,23 @@ export class CupQrScannerController implements CupQrScannerLike {
       clearTimeout(this.deadlineTimer);
       this.deadlineTimer = null;
     }
+    if (this.workerFrameTimer !== null) {
+      clearTimeout(this.workerFrameTimer);
+      this.workerFrameTimer = null;
+    }
+  }
+
+  private clearWorkerFrameTimer(): void {
+    if (this.workerFrameTimer !== null) {
+      clearTimeout(this.workerFrameTimer);
+      this.workerFrameTimer = null;
+    }
   }
 
   private releaseMediaAndWorker(): void {
+    const cancelOpening = this.cancelOpeningWait;
+    this.cancelOpeningWait = null;
+    cancelOpening?.();
     this.clearTimers();
     this.workerInFlight = false;
 
@@ -268,18 +293,28 @@ export class CupQrScannerController implements CupQrScannerLike {
 
     this.workerInFlight = true;
     this.frameSeq += 1;
+    const sentFrameSeq = this.frameSeq;
+    this.clearWorkerFrameTimer();
     try {
       this.worker.postMessage(
         {
           type: 'SCAN_FRAME',
-          frameId: this.frameSeq,
+          frameId: sentFrameSeq,
           buffer: frame.buffer,
           width: frame.width,
           height: frame.height,
         },
         [frame.buffer],
       );
+      this.workerFrameTimer = setTimeout(() => {
+        if (currentSession !== this.sessionSeq || this.frameSeq !== sentFrameSeq) {
+          return;
+        }
+        this.workerFrameTimer = null;
+        this.workerInFlight = false;
+      }, this.workerFrameTimeoutMs);
     } catch {
+      this.clearWorkerFrameTimer();
       this.workerInFlight = false;
     }
   }
@@ -296,6 +331,19 @@ export class CupQrScannerController implements CupQrScannerLike {
     const startedAt = this.now();
     this.deadlineAtMs = startedAt + clampedTtlMs;
 
+    const ABORTED = Symbol('opening_aborted');
+    const sessionAborted = new Promise<typeof ABORTED>((resolve) => {
+      this.cancelOpeningWait = () => resolve(ABORTED);
+    });
+
+    // BẤT BIẾN LD28-04: deadlineTimer phải bao phủ cả pha getUserMedia() và video.play()
+    // để driver camera treo không bao giờ khoá phiên ở phase 'opening' vượt trần <= 120 000 ms.
+    this.deadlineTimer = setTimeout(() => {
+      if (mySession !== this.sessionSeq) return;
+      this.stop('timeout');
+      this.options.onTimeout?.();
+    }, clampedTtlMs);
+
     this.updateSnapshot({
       active: true,
       phase: 'opening',
@@ -308,7 +356,7 @@ export class CupQrScannerController implements CupQrScannerLike {
     const acquireMedia = this.options.getUserMedia ?? defaultGetUserMedia;
     let stream: MediaStream;
     try {
-      stream = await acquireMedia({
+      const mediaPromise = acquireMedia({
         video: {
           facingMode: 'user',
           width: { ideal: 640 },
@@ -316,10 +364,26 @@ export class CupQrScannerController implements CupQrScannerLike {
         },
         audio: false,
       });
+      // Fail-closed: nếu stream trả về muộn sau khi phiên đã stop/timeout, vẫn tắt toàn bộ track ngay.
+      void mediaPromise.then(
+        (lateStream) => {
+          if (mySession !== this.sessionSeq) {
+            stopAllTracks(lateStream);
+          }
+        },
+        () => {},
+      );
+      const mediaOutcome = await Promise.race([mediaPromise, sessionAborted]);
+      if (mediaOutcome === ABORTED || mySession !== this.sessionSeq) {
+        return false;
+      }
+      stream = mediaOutcome;
     } catch (err) {
       if (mySession !== this.sessionSeq) {
         return false;
       }
+      this.clearTimers();
+      this.cancelOpeningWait = null;
       const errName = err instanceof Error && err.name ? err.name : 'camera_error';
       const isNoCamera = NO_CAMERA_ERROR_NAMES.has(errName);
       this.updateSnapshot({
@@ -356,13 +420,20 @@ export class CupQrScannerController implements CupQrScannerLike {
       this.videoEl = video;
       if (typeof video.play === 'function') {
         try {
-          await video.play();
+          const playPromise = Promise.resolve(video.play());
+          void playPromise.catch(() => {});
+          const playOutcome = await Promise.race([playPromise, sessionAborted]);
+          if (playOutcome === ABORTED || mySession !== this.sessionSeq) {
+            this.releaseMediaAndWorker();
+            return false;
+          }
         } catch {
           // Một số môi trường jsdom/headless chưa cho play() tự động; vẫn tiếp tục nếu captureFrame đọc được.
         }
       }
     }
 
+    this.cancelOpeningWait = null;
     if (mySession !== this.sessionSeq) {
       this.releaseMediaAndWorker();
       return false;
@@ -389,6 +460,7 @@ export class CupQrScannerController implements CupQrScannerLike {
     this.worker = worker;
     worker.onmessage = (event: MessageEvent<QrScanWorkerOutMessage>) => {
       if (mySession !== this.sessionSeq) return;
+      this.clearWorkerFrameTimer();
       this.workerInFlight = false;
       const msg = event?.data;
       if (!msg) return;
@@ -411,6 +483,7 @@ export class CupQrScannerController implements CupQrScannerLike {
     };
     worker.onerror = () => {
       if (mySession !== this.sessionSeq) return;
+      this.clearWorkerFrameTimer();
       this.workerInFlight = false;
       this.options.onError?.('worker_runtime_error');
     };
@@ -430,12 +503,6 @@ export class CupQrScannerController implements CupQrScannerLike {
       totalMs: clampedTtlMs,
       lastErrorCode: null,
     });
-
-    this.deadlineTimer = setTimeout(() => {
-      if (mySession !== this.sessionSeq) return;
-      this.stop('timeout');
-      this.options.onTimeout?.();
-    }, remainingAtStart);
 
     this.countdownTimer = setInterval(() => {
       if (mySession !== this.sessionSeq) return;
