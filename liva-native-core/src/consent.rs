@@ -1058,4 +1058,68 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn ld23_04_concurrent_grant_and_revoke_stay_consistent_across_disk_ram_and_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("consent.json");
+        let runtime = Arc::new(ConsentRuntimeState::new());
+        let mut rx = runtime.subscribe_capture_state();
+
+        for iter in 0..40 {
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let p1 = path.clone();
+            let rt1 = Arc::clone(&runtime);
+            let b1 = Arc::clone(&barrier);
+            let t_grant = std::thread::spawn(move || {
+                b1.wait();
+                let _ = grant_at_with_runtime_seq(&p1, &rt1);
+            });
+
+            let p2 = path.clone();
+            let rt2 = Arc::clone(&runtime);
+            let b2 = Arc::clone(&barrier);
+            let t_revoke = std::thread::spawn(move || {
+                b2.wait();
+                let _ = revoke_at_with_runtime(&p2, &rt2);
+            });
+
+            t_grant.join().expect("grant join");
+            t_revoke.join().expect("revoke join");
+
+            let mut last_event: Option<CaptureStateEvent> = None;
+            let mut prev_seq = 0u64;
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => {
+                        assert!(
+                            ev.state_seq > prev_seq,
+                            "iter {iter}: state_seq bị đảo thứ tự FIFO ({prev_seq} -> {})",
+                            ev.state_seq
+                        );
+                        prev_seq = ev.state_seq;
+                        last_event = Some(ev);
+                    }
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::TryRecvError::Empty)
+                    | Err(broadcast::error::TryRecvError::Closed) => break,
+                }
+            }
+
+            let disk_granted = load_from(&path).granted;
+            let ram_revoked = runtime.is_revoked_in_ram();
+            assert_eq!(
+                disk_granted, !ram_revoked,
+                "iter {iter}: split-brain đĩa (granted={disk_granted}) vs RAM (revoked_in_ram={ram_revoked})"
+            );
+            if let Some(ev) = last_event {
+                let effective = load_effective_from(&path, &runtime).granted;
+                assert_eq!(
+                    ev.granted, effective,
+                    "iter {iter}: sự kiện state_seq={} (granted={}) lệch trạng thái hiệu lực ({effective})",
+                    ev.state_seq, ev.granted
+                );
+            }
+        }
+    }
 }

@@ -1675,4 +1675,125 @@ mod tests {
             "bearer token sau zeroize phải rỗng hoàn toàn"
         );
     }
+
+    #[tokio::test]
+    async fn ld23_02_sse_pump_detects_disconnect_before_tokens_and_enforces_budget_under_backpressure() {
+        let khung = |delta: serde_json::Value, finish: Option<&str>| {
+            format!(
+                "data: {}\n\n",
+                serde_json::json!({
+                    "id": "chatcmpl-ld23",
+                    "object": "chat.completion.chunk",
+                    "created": 1,
+                    "model": "liva-local",
+                    "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+                })
+            )
+        };
+
+        // 1. Client ngắt kết nối khi model đang prefill (chưa có token nào gửi vào token_tx).
+        let (_token_tx, token_rx) = tokio::sync::mpsc::channel::<String>(4);
+        let (sse_tx, sse_rx) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(4);
+        drop(sse_rx);
+        let disconnect_res = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            pump_sse_tokens_with_budget(token_rx, &sse_tx, None, &khung),
+        )
+        .await;
+        assert_eq!(
+            disconnect_res,
+            Ok(SsePumpOutcome::ClientDisconnected),
+            "pump_sse_tokens_with_budget phải phát hiện client ngắt kết nối ngay cả khi chưa có token"
+        );
+
+        // 2. Client đọc chậm làm đầy kênh sse_tx -> time_budget vẫn phải cắt đúng hạn.
+        let (token_tx2, token_rx2) = tokio::sync::mpsc::channel::<String>(4);
+        let (sse_tx2, _sse_rx2) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(1);
+        sse_tx2
+            .send(Ok("data: prefill\n\n".to_string()))
+            .await
+            .expect("fill channel");
+        token_tx2
+            .send(
+                serde_json::json!({
+                    "id": "r-bp",
+                    "status": "ok",
+                    "data": { "token": "hello world", "done": false, "is_thought": false }
+                })
+                .to_string(),
+            )
+            .await
+            .expect("queue visible token");
+        let bp_res = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            pump_sse_tokens_with_budget(
+                token_rx2,
+                &sse_tx2,
+                Some(std::time::Duration::from_millis(50)),
+                &khung,
+            ),
+        )
+        .await;
+        assert_eq!(
+            bp_res,
+            Ok(SsePumpOutcome::TimedOut),
+            "kênh sse_tx đầy không được làm treo vô hiệu hoá time_budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn ld23_03_audio_speech_rejects_oversized_input() {
+        let resp = audio_speech(
+            test_app_state(),
+            serde_json::json!({ "input": "a".repeat(10_000) }),
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "/v1/audio/speech phải từ chối input > MAX_TTS_INPUT_CHARS với 400 Bad Request"
+        );
+    }
+
+    #[tokio::test]
+    async fn ld23_05_chat_completions_rejects_oversized_model_id() {
+        let resp = chat_completions(
+            test_app_state(),
+            serde_json::json!({
+                "messages": [{"role": "user", "content": "hi"}],
+                "model": "x".repeat(500),
+            }),
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "body['model'] vượt trần độ dài phải trả 400 Bad Request"
+        );
+    }
+
+    #[test]
+    fn ld23_07_configured_addr_rejects_port_zero_non_loopback_and_filters_camelcase_thought() {
+        assert_eq!(
+            configured_addr_from(Some("0"), None, Some(TEST_TOKEN)),
+            None,
+            "LIVA_OPENAI_PORT=0 phải bị từ chối"
+        );
+        assert_eq!(
+            configured_addr_from(Some("8003"), Some("0.0.0.0"), Some(TEST_TOKEN)),
+            None,
+            "bind phi-loopback 0.0.0.0 không có cờ opt-in phải bị từ chối"
+        );
+        let camel_thought = serde_json::json!({
+            "id": "r-thought",
+            "status": "ok",
+            "data": { "token": "noi dung suy nghi", "done": false, "isThought": true }
+        })
+        .to_string();
+        assert_eq!(
+            extract_visible_openai_token(&camel_thought),
+            None,
+            "extract_visible_openai_token phải lọc cả isThought camelCase"
+        );
+    }
 }

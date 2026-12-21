@@ -280,4 +280,27 @@ mod tests {
             .expect_err("mục url: null không được coi là tải tự động");
         assert!(err_manual.contains("EMBEDDED_MANIFEST"), "{err_manual}");
     }
+
+    #[test]
+    fn ld23_01_verify_trusted_file_must_not_bypass_sha256_for_dll_or_small_artifact() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dll = dir.path().join("vec0.dll");
+        std::fs::write(&dll, b"good-dll-payload").expect("write good dll");
+        let good_sha = sha256_file(&dll).expect("hash good dll");
+
+        let canonical =
+            verify_trusted_file(dir.path(), &dll, &good_sha).expect("first verify must pass");
+
+        // Ghi đè nội dung độc hại cùng kích thước và chèn/giữ metadata cache trúng bộ ba (path, size, mtime).
+        std::fs::write(&dll, b"evil-dll-payload").expect("overwrite evil dll");
+        let (size, mtime) =
+            crate::llm::trust_cache::file_metadata(&canonical).expect("metadata after tamper");
+        crate::llm::trust_cache::insert_memory_cache(canonical, size, mtime, good_sha.clone());
+
+        let tampered = verify_trusted_file(dir.path(), &dll, &good_sha);
+        assert!(
+            tampered.is_err(),
+            "binary thực thi (.dll) / artifact nhỏ không được tin metadata cache bỏ qua SHA-256"
+        );
+    }
 }
