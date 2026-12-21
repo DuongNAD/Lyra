@@ -6,6 +6,7 @@
 
 const DEFAULT_INTERVAL_SECS: u64 = 3_600;
 const MIN_INTERVAL_SECS: u64 = 60;
+const MAX_INTERVAL_SECS: u64 = 30 * 86_400;
 const DEFAULT_BATCH_SIZE: usize = 10;
 const MAX_BATCH_SIZE: usize = 25;
 const MAX_RETENTION_DAYS: u64 = 36_500;
@@ -60,7 +61,7 @@ impl RetentionPolicy {
             "LIVA_MEMORY_RETENTION_INTERVAL_SECS",
             DEFAULT_INTERVAL_SECS,
             MIN_INTERVAL_SECS,
-            u64::MAX,
+            MAX_INTERVAL_SECS,
         )?;
         let batch_size = parse_bounded(
             batch_size,
@@ -104,7 +105,9 @@ pub fn spawn_retention_sweeper(
 }
 
 pub async fn run_retention_sweeper(db: crate::db::DatabasePool, policy: RetentionPolicy) {
-    let mut interval = tokio::time::interval(policy.interval);
+    // LD24-01: trì hoãn tick đầu tiên sau đúng `policy.interval` thay vì chạy xoá vĩnh viễn ngay t = 0 lúc boot.
+    let first_tick = tokio::time::Instant::now() + policy.interval;
+    let mut interval = tokio::time::interval_at(first_tick, policy.interval);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;

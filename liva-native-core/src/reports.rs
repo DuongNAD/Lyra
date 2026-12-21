@@ -197,9 +197,16 @@ pub fn scrub_push_title(title: &str) -> String {
     let s = crate::telegram::redact_bot_token(title, None);
     let s = scrub_scheme_tokens(&s, "liva-pair://");
     let s = scrub_bearer_tokens(&s);
-    let s = scrub_prefixed_keys(&s, "sk-", 16);
+    let s = scrub_prefixed_keys_ci(&s, "sk-", 16);
+    let s = scrub_prefixed_keys(&s, "AIza", 16);
+    let s = scrub_prefixed_keys(&s, "ghp_", 16);
+    let s = scrub_prefixed_keys(&s, "gho_", 16);
+    let s = scrub_prefixed_keys(&s, "github_pat_", 16);
+    let s = scrub_prefixed_keys(&s, "AKIA", 12);
+    let s = scrub_prefixed_keys(&s, "xoxb-", 16);
+    let s = scrub_jwt_tokens(&s);
     let s = scrub_raw_telegram_tokens(&s);
-    scrub_long_hex(&s, 40)
+    scrub_long_hex(&s, 32)
 }
 
 fn is_ascii_word_boundary_before(bytes: &[u8], idx: usize) -> bool {
@@ -232,24 +239,104 @@ fn scrub_scheme_tokens(input: &str, scheme_lower: &str) -> String {
 fn scrub_bearer_tokens(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
     let bytes = input.as_bytes();
-    let needle = "bearer ";
+    let needle = "bearer";
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
     while let Some(rel) = lower[pos..].find(needle) {
         let start = pos + rel;
-        let tok_start = start + needle.len();
+        let after_word = start + needle.len();
+        // LD24-05: chấp nhận mọi khoảng trắng liên tiếp (' ', '\t', '\r', '\n') sau "Bearer".
+        let mut tok_start = after_word;
+        while tok_start < bytes.len() && bytes[tok_start].is_ascii_whitespace() {
+            tok_start += 1;
+        }
+        let has_ws = tok_start > after_word;
         let mut tok_end = tok_start;
         while tok_end < bytes.len() && !bytes[tok_end].is_ascii_whitespace() {
             tok_end += 1;
         }
         let tok_len = tok_end - tok_start;
-        if is_ascii_word_boundary_before(bytes, start) && tok_len >= 8 {
+        if has_ws && is_ascii_word_boundary_before(bytes, start) && tok_len >= 8 {
             out.push_str(&input[pos..tok_start]);
             out.push_str("[REDACTED]");
             pos = tok_end;
         } else {
-            out.push_str(&input[pos..tok_start]);
-            pos = tok_start;
+            out.push_str(&input[pos..after_word]);
+            pos = after_word;
+        }
+    }
+    out.push_str(&input[pos..]);
+    out
+}
+
+fn scrub_prefixed_keys_ci(input: &str, prefix_lower: &str, min_tail_len: usize) -> String {
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(prefix_lower) {
+        let start = pos + rel;
+        let tail_start = start + prefix_lower.len();
+        let mut end = tail_start;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+        {
+            end += 1;
+        }
+        if is_ascii_word_boundary_before(bytes, start) && (end - tail_start) >= min_tail_len {
+            out.push_str(&input[pos..start]);
+            out.push_str("[REDACTED]");
+            pos = end;
+        } else {
+            out.push_str(&input[pos..tail_start]);
+            pos = tail_start;
+        }
+    }
+    out.push_str(&input[pos..]);
+    out
+}
+
+fn is_b64url_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn scrub_jwt_tokens(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0;
+    while let Some(rel) = input[pos..].find("eyJ") {
+        let start = pos + rel;
+        if !is_ascii_word_boundary_before(bytes, start) {
+            out.push_str(&input[pos..start + 3]);
+            pos = start + 3;
+            continue;
+        }
+        let mut end = start;
+        let mut seg_lens = [0usize; 3];
+        let mut seg_idx = 0usize;
+        let mut valid = true;
+        while end < bytes.len() {
+            let b = bytes[end];
+            if is_b64url_byte(b) {
+                seg_lens[seg_idx] += 1;
+                end += 1;
+            } else if b == b'.' && seg_idx < 2 {
+                seg_idx += 1;
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if seg_idx != 2 || seg_lens.iter().any(|&l| l < 6) {
+            valid = false;
+        }
+        if valid && is_ascii_word_boundary_after(bytes, end) {
+            out.push_str(&input[pos..start]);
+            out.push_str("[REDACTED]");
+            pos = end;
+        } else {
+            out.push_str(&input[pos..start + 3]);
+            pos = start + 3;
         }
     }
     out.push_str(&input[pos..]);
@@ -302,7 +389,7 @@ fn scrub_raw_telegram_tokens(input: &str) -> String {
             sec_end += 1;
         }
         let secret_len = sec_end - (colon + 1);
-        if (8..=12).contains(&digits_len)
+        if (6..=15).contains(&digits_len)
             && secret_len >= 20
             && is_ascii_word_boundary_before(bytes, dig_start)
             && is_ascii_word_boundary_after(bytes, sec_end)
@@ -586,9 +673,9 @@ pub async fn record_with_transport<F>(
 where
     F: FnOnce(PushTarget, String) -> BoxedPushFuture + Send + 'static,
 {
-    let raw_title = truncate_title(title);
-    let push_title = scrub_push_title(&raw_title);
-    let title_was_scrubbed = push_title != raw_title;
+    let scrubbed_title = scrub_push_title(title);
+    let push_title = truncate_title(&scrubbed_title);
+    let title_was_scrubbed = scrubbed_title != title;
     let title_cipher = encrypt_report_title(&state.crypto, &push_title)?;
     let body_cipher = if body.is_empty() {
         None

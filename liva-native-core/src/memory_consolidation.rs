@@ -141,12 +141,17 @@ pub async fn consume_pending_once(
             #[allow(clippy::collapsible_if)]
             if result.l3_triples_extracted > 0 || result.l3_edges_superseded > 0 {
                 let gen_before = csr_db_generation.load(std::sync::atomic::Ordering::Acquire);
-                if let Ok(mut graph) =
-                    crate::db::csr_graph::CsrGraph::from_db_with_crypto(conn, Some(&crypto))
-                {
-                    graph.compile_csr();
-                    csr_graph.store(Arc::new(graph));
-                    csr_graph_generation.store(gen_before, std::sync::atomic::Ordering::Release);
+                match crate::db::csr_graph::CsrGraph::from_db_with_crypto(conn, Some(&crypto)) {
+                    Ok(mut graph) => {
+                        graph.compile_csr();
+                        csr_graph.store(Arc::new(graph));
+                        csr_graph_generation.store(gen_before, std::sync::atomic::Ordering::Release);
+                    }
+                    Err(error) => {
+                        // LD24-08: không nuốt lỗi nạp lại CsrGraph; tăng generation để lần đọc sau tự đồng bộ lại.
+                        tracing::warn!(%error, "không nạp lại được CsrGraph sau consolidation; giữ cờ lệch generation");
+                        csr_db_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
                 }
             }
 
@@ -200,19 +205,50 @@ pub async fn run_projection_consumer(
     }
 }
 
+struct BatchSavepoint<'a> {
+    conn: &'a Connection,
+    active: bool,
+}
+
+impl<'a> BatchSavepoint<'a> {
+    fn new(conn: &'a Connection) -> Result<Self, rusqlite::Error> {
+        conn.execute_batch("SAVEPOINT liva_projection_batch")?;
+        Ok(Self { conn, active: true })
+    }
+
+    fn release(mut self) -> Result<(), rusqlite::Error> {
+        self.active = false;
+        self.conn
+            .execute_batch("RELEASE SAVEPOINT liva_projection_batch")
+    }
+}
+
+impl Drop for BatchSavepoint<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT liva_projection_batch; RELEASE SAVEPOINT liva_projection_batch;",
+            );
+        }
+    }
+}
+
 pub fn process_pending_batch(
     conn: &Connection,
     crypto: &crate::crypto::EncryptionEngine,
     worker_id: &str,
     batch_size: usize,
 ) -> Result<ConsolidationBatchResult, rusqlite::Error> {
-    let tx = if conn.is_autocommit() {
-        Some(Transaction::new_unchecked(
-            conn,
-            TransactionBehavior::Immediate,
-        )?)
+    let (tx, savepoint) = if conn.is_autocommit() {
+        (
+            Some(Transaction::new_unchecked(
+                conn,
+                TransactionBehavior::Immediate,
+            )?),
+            None,
+        )
     } else {
-        None
+        (None, Some(BatchSavepoint::new(conn)?))
     };
     let batch_size = batch_size.clamp(1, MAX_BATCH_SIZE) as i64;
     let events = {
@@ -316,22 +352,18 @@ pub fn process_pending_batch(
                             params![obj_enc.id, obj_enc.label_enc, obj_enc.properties_enc],
                         )?;
 
-                        // 3. Với quan hệ đơn trị (K55), đánh dấu obsolete = 1 + valid_to cho cạnh
-                        // cũ khác đích trong cùng phạm vi sở hữu trước khi ghi/kích hoạt lại cạnh mới.
+                        // 3. Insert Edge (Subject -> Object) TRƯỚC khi supersede (LD24-02).
+                        // Dùng WHERE trên ON CONFLICT để chủ khác hoặc ranh giới nhóm/DM Telegram
+                        // không bao giờ ghi đè quyền sở hữu cạnh đã tồn tại, đồng thời vẫn cho phép
+                        // cùng một chủ kích hoạt lại giá trị cũ xuyên hội thoại (A -> B -> A).
+                        // Chỉ đánh dấu obsolete cạnh đơn trị cũ khi cạnh mới thực sự được ghi/kích hoạt
+                        // (edge_changed > 0), tránh làm mất cả cạnh cũ lẫn cạnh mới khi va chạm PK.
                         let edge_ts = if event.timestamp > 0 {
                             event.timestamp
                         } else {
                             unix_time_millis()
                         };
-                        let superseded =
-                            supersede_single_valued_edges(conn, crypto, triple, event, edge_ts)?;
-                        result.l3_edges_superseded += superseded;
-
-                        // 4. Insert Edge (Subject -> Object) mã hoá k3:/r3:/v2: gắn đúng phạm vi lượt nguồn (K51 + K170-2).
-                        // Dùng WHERE trên ON CONFLICT để chủ khác hoặc ranh giới nhóm/DM Telegram
-                        // không bao giờ ghi đè quyền sở hữu cạnh đã tồn tại, đồng thời vẫn cho phép
-                        // cùng một chủ kích hoạt lại giá trị cũ xuyên hội thoại (A -> B -> A).
-                        conn.execute(
+                        let edge_changed = conn.execute(
                             "INSERT INTO l3_edges (
                                  source, target, relation, relation_enc, weight, obsolete,
                                  owner_domain, category, source_vec_id, created_at, valid_to
@@ -365,7 +397,15 @@ pub fn process_pending_batch(
                                 edge_ts,
                             ],
                         )?;
-                        result.l3_triples_extracted += 1;
+                        if edge_changed > 0 {
+                            // 4. Với quan hệ đơn trị (K55), đánh dấu obsolete = 1 + valid_to cho cạnh
+                            // cũ khác đích trong cùng phạm vi sở hữu sau khi cạnh mới đã ghi thành công.
+                            let superseded = supersede_single_valued_edges(
+                                conn, crypto, triple, event, edge_ts,
+                            )?;
+                            result.l3_edges_superseded += superseded;
+                            result.l3_triples_extracted += 1;
+                        }
                     }
                 }
             }
@@ -437,6 +477,9 @@ pub fn process_pending_batch(
 
     if let Some(t) = tx {
         t.commit()?;
+    }
+    if let Some(sp) = savepoint {
+        sp.release()?;
     }
     Ok(result)
 }
@@ -865,7 +908,8 @@ mod tests {
         )
         .expect("seed event");
 
-        conn.execute_batch("BEGIN IMMEDIATE").expect("begin outer tx");
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .expect("begin outer tx");
         conn.execute_batch("DROP TABLE consolidation_checkpoints")
             .expect("break checkpoint table inside outer tx");
 
