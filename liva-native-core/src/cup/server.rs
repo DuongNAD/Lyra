@@ -3242,7 +3242,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn b2_stalled_writer_unpair_frees_session_and_allows_second_device() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         {
@@ -3381,7 +3383,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn b1_accept_loop_survives_errors_backs_off_and_updates_running_status() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let handle = CupHandle {
@@ -3475,7 +3479,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn r1_revoked_device_between_auth_and_install_is_rejected() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let raw_token_stolen = "aa".repeat(32);
@@ -3615,7 +3621,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn r2_unclassified_accept_errors_throttle_without_busy_spin() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let handle = CupHandle {
@@ -3658,7 +3666,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn n3_periodic_pings_keep_session_alive_beyond_three_intervals() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let mut shared_owned = Arc::try_unwrap(test_shared(&dir)).ok().expect("unique");
         shared_owned.config.heartbeat_interval_ms = 60; // effective_idle_timeout = 180 ms
@@ -3834,7 +3844,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn m38_old_bridge_without_mic_status_keeps_status_unknown_none() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let peer = VerifiedCupPeer {
@@ -3910,8 +3922,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn m38_new_bridge_mic_status_updates_emits_events_drops_stale_seq_and_resets_on_disconnect()
      {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let peer = VerifiedCupPeer {
@@ -4051,7 +4065,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn m38_status_rpc_and_emit_never_return_torn_seq_or_out_of_order() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let handle = CupHandle {
@@ -4161,7 +4177,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn n1_per_ip_cap_isolates_ips_and_releases_guard_and_rate_limits_warns() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let mut owned = Arc::try_unwrap(test_shared(&dir)).ok().expect("unique");
         owned.config.max_concurrent_connections = 8;
@@ -4257,7 +4275,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn n13_pair_save_and_unpair_async_never_hold_paired_mutex_during_fsync() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let handle = CupHandle {

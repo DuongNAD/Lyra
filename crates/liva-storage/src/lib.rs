@@ -220,7 +220,13 @@ pub async fn run_db_actor(
         }
 
         // Auto-deref fix: pass `conn_guard` directly (fixes clippy::explicit_auto_deref)
-        process_write_batch(conn_guard, batch);
+        let healthy = process_write_batch(conn_guard, batch);
+        if !healthy {
+            // Connection may still sit in a transaction / failed COMMIT: do not
+            // keep it for the actor's lifetime; fetch a fresh one next batch.
+            tracing::warn!("DbActor connection left in a bad state, dropping it");
+            persistent_conn = None;
+        }
     }
 }
 
@@ -252,16 +258,33 @@ fn reject_cmd(cmd: DbWriteCommand, err_msg: &str) {
     }
 }
 
-fn process_write_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) {
+/// Name of the per-command SAVEPOINT used inside a batch transaction.
+const CMD_SAVEPOINT: &str = "liva_batch_cmd";
+
+/// Returns `true` when the connection is back in autocommit mode (no open
+/// transaction), i.e. safe to keep using for the next batch.
+fn connection_is_clean(conn: &Connection) -> bool {
+    if conn.is_autocommit() {
+        return true;
+    }
+    // Best-effort recovery: a transaction was left open.
+    let _ = conn.execute_batch("ROLLBACK;");
+    conn.is_autocommit()
+}
+
+/// Processes one drained batch. Returns `false` when the connection may be in
+/// an unusable/transactional state and must not be reused by the actor.
+fn process_write_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) -> bool {
     if cmds.is_empty() {
-        return;
+        return true;
     }
 
+    let mut healthy = true;
     let mut tx_cmds = Vec::new();
     for cmd in cmds {
         if matches!(cmd, DbWriteCommand::CheckpointWal { .. }) {
             if !tx_cmds.is_empty() {
-                process_transactional_batch(conn, std::mem::take(&mut tx_cmds));
+                healthy &= process_transactional_batch(conn, std::mem::take(&mut tx_cmds));
             }
             if let DbWriteCommand::CheckpointWal { result_tx } = cmd {
                 let res = conn
@@ -277,18 +300,27 @@ fn process_write_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) {
     }
 
     if !tx_cmds.is_empty() {
-        process_transactional_batch(conn, tx_cmds);
+        healthy &= process_transactional_batch(conn, tx_cmds);
     }
+    healthy && connection_is_clean(conn)
 }
 
-fn process_transactional_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) {
+/// Runs the commands of one batch inside a single `BEGIN IMMEDIATE … COMMIT`
+/// (one fsync for the whole batch), but each `Execute`/`AppendSessionEvent`
+/// runs in its own SAVEPOINT: a failing command is rolled back alone and only
+/// its own caller gets the `Err`; the other callers' writes still commit.
+/// Callers learn the outcome only after `COMMIT`; if `COMMIT` fails every
+/// caller whose write was pending gets `Err`.
+///
+/// Returns `false` if the connection could not be restored to autocommit.
+fn process_transactional_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) -> bool {
     if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE;") {
         let err_msg = format!("Failed to BEGIN IMMEDIATE: {e}");
         tracing::error!("{err_msg}");
         for cmd in cmds {
             reject_cmd(cmd, &err_msg);
         }
-        return;
+        return conn.is_autocommit();
     }
 
     let mut pending_notifications: Vec<oneshot::Sender<std::result::Result<(), String>>> =
@@ -300,28 +332,48 @@ fn process_transactional_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) {
 
     let mut iter = cmds.into_iter();
     while let Some(cmd) = iter.next() {
+        // Flush needs no SAVEPOINT: it only waits for the COMMIT.
+        if let DbWriteCommand::Flush { result_tx } = cmd {
+            if let Some(tx) = result_tx {
+                pending_notifications.push(tx);
+            }
+            continue;
+        }
+        if !matches!(
+            cmd,
+            DbWriteCommand::Execute { .. } | DbWriteCommand::AppendSessionEvent { .. }
+        ) {
+            continue;
+        }
+
+        if let Err(e) = conn.execute_batch(&format!("SAVEPOINT {CMD_SAVEPOINT};")) {
+            // Cannot isolate commands any more: abort the whole transaction.
+            let _ = conn.execute_batch("ROLLBACK;");
+            let rb_msg = format!("Transaction aborted, SAVEPOINT failed: {e}");
+            tracing::error!("{rb_msg}");
+            reject_cmd(cmd, &rb_msg);
+            for prev_tx in pending_notifications {
+                let _ = prev_tx.send(Err(rb_msg.clone()));
+            }
+            for (prev_responder, _) in pending_session_event_responders {
+                let _ = prev_responder.send(Err(StorageError::Actor(rb_msg.clone())));
+            }
+            for remaining in iter {
+                reject_cmd(remaining, &rb_msg);
+            }
+            return conn.is_autocommit();
+        }
+
+        // Outcome of this one command: Ok(row id) or the error for its caller.
+        let mut op_err: Option<StorageError> = None;
+        let mut row_id = 0_i64;
+        let mut unit_tx = None;
+        let mut event_tx = None;
         match cmd {
             DbWriteCommand::Execute { op, result_tx } => {
-                let res = op(conn);
-                if let Err(err) = &res {
-                    let _ = conn.execute_batch("ROLLBACK;");
-                    let rb_msg = format!("Transaction rolled back due to error in batch: {err}");
-                    tracing::warn!("{rb_msg}");
-                    if let Some(tx) = result_tx {
-                        let _ = tx.send(Err(err.clone()));
-                    }
-                    for prev_tx in pending_notifications {
-                        let _ = prev_tx.send(Err(rb_msg.clone()));
-                    }
-                    for (prev_responder, _) in pending_session_event_responders {
-                        let _ = prev_responder.send(Err(StorageError::Actor(rb_msg.clone())));
-                    }
-                    for remaining in iter {
-                        reject_cmd(remaining, &rb_msg);
-                    }
-                    return; // abort rest of batch
-                } else if let Some(tx) = result_tx {
-                    pending_notifications.push(tx);
+                unit_tx = result_tx;
+                if let Err(err) = op(conn) {
+                    op_err = Some(StorageError::Actor(err));
                 }
             }
             DbWriteCommand::AppendSessionEvent {
@@ -331,48 +383,78 @@ fn process_transactional_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) {
                 payload,
                 responder,
             } => {
+                event_tx = responder;
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as i64;
-
-                let insert_res = conn.execute(
+                match conn.execute(
                     "INSERT INTO session_events (session_id, event_seq, event_type, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                     rusqlite::params![session_id, event_seq as i64, event_type, payload, now_ms],
-                );
-
-                match insert_res {
-                    Ok(_) => {
-                        let row_id = conn.last_insert_rowid();
-                        if let Some(tx) = responder {
-                            pending_session_event_responders.push((tx, row_id));
-                        }
-                    }
-                    Err(err) => {
-                        let _ = conn.execute_batch("ROLLBACK;");
-                        let rb_msg = format!("Insert session_event failed: {err}");
-                        if let Some(tx) = responder {
-                            let _ = tx.send(Err(StorageError::Db(err)));
-                        }
-                        for prev_tx in pending_notifications {
-                            let _ = prev_tx.send(Err(rb_msg.clone()));
-                        }
-                        for (prev_responder, _) in pending_session_event_responders {
-                            let _ = prev_responder.send(Err(StorageError::Actor(rb_msg.clone())));
-                        }
-                        for remaining in iter {
-                            reject_cmd(remaining, &rb_msg);
-                        }
-                        return;
-                    }
+                ) {
+                    Ok(_) => row_id = conn.last_insert_rowid(),
+                    Err(err) => op_err = Some(StorageError::Db(err)),
                 }
             }
-            DbWriteCommand::Flush {
-                result_tx: Some(tx),
-            } => {
-                pending_notifications.push(tx);
-            }
             _ => {}
+        }
+
+        // Close the savepoint: RELEASE on success, ROLLBACK TO + RELEASE on failure.
+        let close_sql = if op_err.is_some() {
+            format!("ROLLBACK TO {CMD_SAVEPOINT}; RELEASE {CMD_SAVEPOINT};")
+        } else {
+            format!("RELEASE {CMD_SAVEPOINT};")
+        };
+        if let Err(e) = conn.execute_batch(&close_sql) {
+            // The op may have damaged the transaction (e.g. issued its own
+            // COMMIT/ROLLBACK). Nothing pending can be trusted any more.
+            let _ = conn.execute_batch("ROLLBACK;");
+            let rb_msg = format!("Transaction aborted, closing SAVEPOINT failed: {e}");
+            tracing::error!("{rb_msg}");
+            if let Some(tx) = unit_tx {
+                let _ = tx.send(Err(match op_err {
+                    Some(StorageError::Actor(m)) => m,
+                    Some(other) => other.to_string(),
+                    None => rb_msg.clone(),
+                }));
+            }
+            if let Some(tx) = event_tx {
+                let _ = tx.send(Err(StorageError::Actor(rb_msg.clone())));
+            }
+            for prev_tx in pending_notifications {
+                let _ = prev_tx.send(Err(rb_msg.clone()));
+            }
+            for (prev_responder, _) in pending_session_event_responders {
+                let _ = prev_responder.send(Err(StorageError::Actor(rb_msg.clone())));
+            }
+            for remaining in iter {
+                reject_cmd(remaining, &rb_msg);
+            }
+            return conn.is_autocommit();
+        }
+
+        match op_err {
+            Some(err) => {
+                tracing::warn!("Batch command failed and was rolled back alone: {err}");
+                if let Some(tx) = unit_tx {
+                    // Keep the original message (without the enum prefix).
+                    let msg = match &err {
+                        StorageError::Actor(m) => m.clone(),
+                        other => other.to_string(),
+                    };
+                    let _ = tx.send(Err(msg));
+                } else if let Some(tx) = event_tx {
+                    let _ = tx.send(Err(err));
+                }
+            }
+            None => {
+                if let Some(tx) = unit_tx {
+                    pending_notifications.push(tx);
+                }
+                if let Some(tx) = event_tx {
+                    pending_session_event_responders.push((tx, row_id));
+                }
+            }
         }
     }
 
@@ -384,9 +466,10 @@ fn process_transactional_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) {
             for (tx, row_id) in pending_session_event_responders {
                 let _ = tx.send(Ok(row_id));
             }
+            conn.is_autocommit()
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK;");
+            let rolled_back = conn.execute_batch("ROLLBACK;").is_ok();
             let err_msg = format!("Transaction COMMIT failed: {e}");
             tracing::error!("{err_msg}");
             for tx in pending_notifications {
@@ -395,6 +478,7 @@ fn process_transactional_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) {
             for (tx, _) in pending_session_event_responders {
                 let _ = tx.send(Err(StorageError::Actor(err_msg.clone())));
             }
+            rolled_back && conn.is_autocommit()
         }
     }
 }
@@ -900,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn test_process_transactional_batch_rollback_notifies_remaining() {
+    fn test_process_transactional_batch_isolates_failing_command() {
         let conn = Connection::open_in_memory().expect("open in-memory db");
         conn.execute_batch("CREATE TABLE test_ledger (id INTEGER PRIMARY KEY, note TEXT);")
             .expect("create table");
@@ -940,27 +1024,29 @@ mod tests {
 
         process_transactional_batch(&conn, vec![cmd1, cmd2, cmd3]);
 
-        // 1. First command should be notified of rollback
-        let res1 = rx1.blocking_recv().expect("rx1 should not be dropped");
-        assert!(res1.is_err());
-        assert!(res1.unwrap_err().contains("Transaction rolled back"));
+        // 1. Valid command before the failure keeps its write and gets Ok
+        assert_eq!(rx1.blocking_recv().expect("rx1 not dropped"), Ok(()));
 
-        // 2. Failing command should receive its direct error
+        // 2. Failing command receives its direct error
         let res2 = rx2.blocking_recv().expect("rx2 should not be dropped");
         assert_eq!(res2.unwrap_err(), "simulated constraint violation");
 
-        // 3. Crucial: third command MUST receive rollback error and NOT be dropped!
-        let res3 = rx3
-            .blocking_recv()
-            .expect("rx3 channel must not be dropped");
-        assert!(res3.is_err());
-        assert!(res3.unwrap_err().contains("Transaction rolled back"));
+        // 3. Valid command after the failure is unaffected
+        assert_eq!(rx3.blocking_recv().expect("rx3 not dropped"), Ok(()));
 
-        // 4. Verify SQLite rollback was genuine: ledger must have 0 rows
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM test_ledger", [], |r| r.get(0))
-            .expect("count");
-        assert_eq!(count, 0, "Ledger must be empty due to transaction rollback");
+        // 4. Only the failing command was rolled back (SAVEPOINT isolation)
+        let ids: Vec<i64> = conn
+            .prepare("SELECT id FROM test_ledger ORDER BY id")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(ids, vec![1, 3]);
+        assert!(
+            conn.is_autocommit(),
+            "connection must be left in autocommit"
+        );
     }
 
     #[test]
