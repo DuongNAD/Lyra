@@ -1525,4 +1525,66 @@ mod tests {
             "LD11-02: delete_subject('memory_owner:local') phải dọn cả memory_owner:legacy_unowned"
         );
     }
+
+    #[test]
+    fn ld11_01_delete_filter_requires_real_delimiter_boundaries_for_special_chars() {
+        // Phải chặn hậu tố chứa ký tự đặc biệt hợp lệ trong owner_id như @, +, /, #, hoặc dấu kết hợp Unicode.
+        for non_match in [
+            "domain = 'memory_owner:alice@work'",
+            "domain = 'memory_owner:alice+1'",
+            "domain = 'memory_owner:alice/2'",
+            "domain = 'memory_owner:alice#x'",
+            "memory_owner:alice@work",
+        ] {
+            assert!(
+                !delete_filter_matches_domain(non_match, "memory_owner:alice"),
+                "LD11-01: 'memory_owner:alice' không được khớp nhầm '{non_match}'"
+            );
+        }
+        assert!(
+            !delete_filter_matches_domain("domain = 'memory_owner:an\u{0301}'", "memory_owner:an"),
+            "LD11-01: 'memory_owner:an' không được khớp nhầm dấu kết hợp U+0301"
+        );
+        for valid_match in [
+            "memory_owner:alice",
+            "domain = 'memory_owner:alice'",
+            "domain = \"memory_owner:alice\"",
+            "domain IN ('memory_owner:alice', 'memory_owner:bob')",
+            "domain=memory_owner:alice;",
+            "domain = memory_owner:alice AND kind = 'fact'",
+        ] {
+            assert!(
+                delete_filter_matches_domain(valid_match, "memory_owner:alice"),
+                "LD11-01: ranh giới hợp lệ phải khớp: '{valid_match}'"
+            );
+        }
+
+        // Kiểm chứng mức DB thật: xoá 'alice' không được xoá nhầm 'alice@work'.
+        let dir = tempfile::tempdir().unwrap();
+        let pool = DatabasePool::new(dir.path().join("ld11_01_at.db")).unwrap();
+        let conn = pool.writer.get().unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status) VALUES (?1, 'pending')",
+            ["domain = 'memory_owner:alice'"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status) VALUES (?1, 'pending')",
+            ["domain = 'memory_owner:alice@work'"],
+        )
+        .unwrap();
+
+        let report = delete_subject(&conn, "alice", false).unwrap();
+        assert_eq!(
+            report.counts.vector_dlq, 1,
+            "LD11-01: xoá 'alice' chỉ được xoá đúng 1 dòng của 'memory_owner:alice'"
+        );
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM vector_dlq", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            remaining, 1,
+            "LD11-01: dòng vector_dlq của 'memory_owner:alice@work' phải còn nguyên vẹn"
+        );
+    }
 }
