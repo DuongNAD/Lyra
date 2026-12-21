@@ -1459,4 +1459,50 @@ mod tests {
             "Debug của PushTarget không được lộ token"
         );
     }
+
+    #[test]
+    fn ld24_05_scrub_push_title_blocks_whitespace_bearer_hex32_tg6_and_api_keys() {
+        let cases = [
+            (
+                "Lỗi Bearer  eyJhbGciOiJIUzI1NiJ9.payload123",
+                "eyJhbGciOiJIUzI1NiJ9",
+            ),
+            (
+                "Lỗi Bearer\teyJhbGciOiJIUzI1NiJ9.payload123",
+                "eyJhbGciOiJIUzI1NiJ9",
+            ),
+            (
+                "Lỗi Bearer\r\neyJhbGciOiJIUzI1NiJ9.payload123",
+                "eyJhbGciOiJIUzI1NiJ9",
+            ),
+            (
+                "Token 0123456789abcdef0123456789abcdef bị lộ",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            (
+                "Bot 555666:AAH_REPORTS_SECRET_1234567890",
+                "AAH_REPORTS_SECRET_1234567890",
+            ),
+            (
+                "Key AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGqeQe",
+                "AIzaSyDaGmWKa4",
+            ),
+            (
+                "GH ghp_1234567890abcdef1234567890abcdef1234",
+                "ghp_1234567890",
+            ),
+            ("AWS AKIAIOSFODNN7EXAMPLE1234", "AKIAIOSFODNN7"),
+            (
+                "JWT eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+                "eyJhbGciOiJIUzI1NiIs",
+            ),
+        ];
+        for (input, secret) in cases {
+            let scrubbed = scrub_push_title(input);
+            assert!(
+                !scrubbed.contains(secret),
+                "scrub_push_title để lọt bí mật {secret:?} trong input={input:?} -> out={scrubbed:?}"
+            );
+        }
+    }
 }

@@ -326,3 +326,63 @@ pub fn restore_database(
         rollback_path,
     })
 }
+
+#[cfg(test)]
+mod ld24_tests {
+    use super::*;
+
+    #[test]
+    fn ld24_06_restore_rejects_empty_expected_key_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let backup = dir.path().join("snap.sqlite");
+        let key_id = "0123456789abcdef0123456789abcdef";
+        let mut meta = backup_database(&pool, &backup, key_id).expect("backup");
+        meta.key_id = String::new();
+        std::fs::write(
+            backup_manifest_path(&backup),
+            serde_json::to_vec_pretty(&meta).unwrap(),
+        )
+        .expect("rewrite forged manifest");
+
+        let target = dir.path().join("restored.sqlite");
+        let err = restore_database(&backup, &target, "");
+        assert!(
+            err.is_err(),
+            "restore_database phải từ chối expected_key_id rỗng hoặc không đủ 32 hex"
+        );
+    }
+
+    #[test]
+    fn ld24_03_restore_works_on_readonly_backup_and_uppercase_manifest_sha256() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let backup = dir.path().join("readonly_snap.sqlite");
+        let key_id = "0123456789abcdef0123456789abcdef";
+        let mut meta = backup_database(&pool, &backup, key_id).expect("backup");
+        meta.sha256 = meta.sha256.to_ascii_uppercase();
+        std::fs::write(
+            backup_manifest_path(&backup),
+            serde_json::to_vec_pretty(&meta).unwrap(),
+        )
+        .expect("rewrite manifest uppercase sha256");
+
+        let mut perms = std::fs::metadata(&backup).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&backup, perms).expect("set readonly");
+
+        let target = dir.path().join("restored_ro.sqlite");
+        let res = restore_database(&backup, &target, &key_id.to_ascii_uppercase());
+
+        // Mở lại quyền ghi trước khi tempdir drop trên Windows.
+        let mut restore_perms = std::fs::metadata(&backup).expect("meta2").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        restore_perms.set_readonly(false);
+        let _ = std::fs::set_permissions(&backup, restore_perms);
+
+        assert!(
+            res.is_ok(),
+            "restore_database phải đọc được backup chỉ-đọc qua một handle duy nhất và chấp nhận SHA-256 hex hoa: {res:?}"
+        );
+    }
+}

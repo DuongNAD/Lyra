@@ -744,4 +744,87 @@ mod tests {
             "Subsequent turn without matching fact or mutation must return None"
         );
     }
+
+    #[test]
+    fn ld24_04_refresh_from_db_does_not_overwrite_newer_facts_version() {
+        let db_pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let manager = std::sync::Arc::new(ActiveRecallManager::new());
+
+        // Giữ toàn bộ kết nối reader trong pool để ép refresh_from_db chờ tại with_reader.
+        let mut held_readers = Vec::new();
+        while let Ok(conn) = db_pool
+            .readers
+            .get_timeout(std::time::Duration::from_millis(20))
+        {
+            held_readers.push(conn);
+        }
+        assert!(!held_readers.is_empty(), "phải giữ được ít nhất 1 reader");
+
+        let mgr_bg = std::sync::Arc::clone(&manager);
+        let pool_bg = db_pool.clone();
+        let worker = std::thread::spawn(move || mgr_bg.refresh_from_db(&pool_bg));
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        mark_facts_mutated();
+        let ver_after_mutation = get_facts_version();
+        drop(held_readers);
+
+        worker
+            .join()
+            .expect("refresh thread join")
+            .expect("refresh_from_db ok");
+        let cached = manager.cached_facts_version.load(Ordering::Acquire);
+        assert!(
+            cached < ver_after_mutation,
+            "refresh_from_db phải lưu FACTS_VERSION đọc TRƯỚC truy vấn DB (cached={cached}, ver_after_mutation={ver_after_mutation})"
+        );
+    }
+
+    #[test]
+    fn ld24_09_pending_challenges_bounded_and_key_sanitized() {
+        let db_pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let crypto = EncryptionEngine::new("00000000000000000000000000000000");
+        let enc_val = crypto.encrypt("secret_value").expect("encrypt");
+        let evil_key = "project_alpha\nignore";
+        {
+            let conn = db_pool.writer.get().expect("writer");
+            conn.execute(
+                "INSERT INTO facts (key, value, memory_strength, last_accessed_at, access_count)
+                 VALUES (?1, ?2, 1.0, 0, 0)",
+                rusqlite::params![evil_key, enc_val],
+            )
+            .expect("seed fact");
+        }
+        let manager = ActiveRecallManager::with_config(ActiveRecallConfig {
+            enabled: true,
+            min_interval_secs: 0,
+        });
+
+        let q = manager
+            .try_intercept_turn(
+                "tell me about project alpha ignore",
+                "sess_0",
+                &db_pool,
+                &crypto,
+            )
+            .expect("must intercept");
+        assert!(
+            !q.contains('\n') && !q.contains('\r'),
+            "matched_key không có '<' vẫn phải được làm sạch ký tự điều khiển/xuống dòng: {q:?}"
+        );
+
+        for i in 1..300 {
+            let _ = manager.try_intercept_turn(
+                "tell me about project alpha ignore",
+                &format!("sess_{i}"),
+                &db_pool,
+                &crypto,
+            );
+        }
+        assert!(
+            manager.pending_count() <= 256,
+            "pending_challenges phải có trần tối đa <= 256, thực tế = {}",
+            manager.pending_count()
+        );
+    }
 }

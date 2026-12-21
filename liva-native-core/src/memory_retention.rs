@@ -173,4 +173,55 @@ mod tests {
         assert!(RetentionPolicy::from_values(Some("1"), None, Some("26")).is_err());
         assert!(RetentionPolicy::from_values(Some("36501"), None, None).is_err());
     }
+
+    #[test]
+    fn ld24_07_rejects_unbounded_retention_interval() {
+        assert!(
+            RetentionPolicy::from_values(Some("30"), Some("18446744073709551615"), None).is_err(),
+            "LIVA_MEMORY_RETENTION_INTERVAL_SECS=u64::MAX phải bị từ chối"
+        );
+    }
+
+    #[tokio::test]
+    async fn ld24_01_sweeper_does_not_delete_immediately_at_boot_t0() {
+        let pool = crate::db::DatabasePool::new_in_memory().expect("in-memory db");
+        {
+            let conn = pool.writer.get().expect("writer");
+            conn.execute(
+                "INSERT INTO events (
+                    eventId, timestamp, consolidated, domain, category,
+                    consolidation_status, retry_count, agentId
+                 ) VALUES (
+                    'evt_boot_t0', 1000, 1, 'memory_owner:local',
+                    'conversation:boot_t0_guard', 'consolidated', 0, 'liva_core'
+                 )",
+                [],
+            )
+            .expect("seed old event");
+        }
+
+        let policy = RetentionPolicy {
+            max_age_days: 1,
+            interval: std::time::Duration::from_secs(60),
+            batch_size: 10,
+        };
+        let handle = spawn_retention_sweeper(pool.clone(), policy);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        handle.abort();
+        let _ = handle.await;
+
+        let remaining: i64 = {
+            let conn = pool.writer.get().expect("writer after sleep");
+            conn.query_row(
+                "SELECT COUNT(*) FROM events WHERE eventId = 'evt_boot_t0'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count event")
+        };
+        assert_eq!(
+            remaining, 1,
+            "run_retention_sweeper không được chạy xoá vĩnh viễn ngay tại t = 0 lúc boot"
+        );
+    }
 }

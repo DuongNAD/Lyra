@@ -786,4 +786,103 @@ mod tests {
         worker.abort();
         let _ = worker.await;
     }
+
+    #[test]
+    fn ld24_02_cross_owner_pk_collision_does_not_delete_existing_single_valued_edge() {
+        let pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let conn = pool.writer.get().expect("writer");
+        let crypto = test_crypto();
+
+        persist_conversation_event_vector(
+            &conn,
+            &crypto,
+            "turn_local_old",
+            "Người dùng: Alice làm việc tại OldCorp.",
+            &vec![0.2; MEMORY_VECTOR_DIM],
+            "memory_owner:local",
+            "conversation:default",
+        )
+        .expect("seed local old");
+        let r1 = super::process_pending_batch(&conn, &crypto, "projection-worker", 10)
+            .expect("consolidate local old");
+        assert_eq!(r1.l3_triples_extracted, 1);
+
+        persist_conversation_event_vector(
+            &conn,
+            &crypto,
+            "turn_openai_new",
+            "Người dùng: Alice làm việc tại NewCorp.",
+            &vec![0.2; MEMORY_VECTOR_DIM],
+            "memory_owner:openai_api",
+            "conversation:openai",
+        )
+        .expect("seed openai new");
+        let r2 = super::process_pending_batch(&conn, &crypto, "projection-worker", 10)
+            .expect("consolidate openai new");
+        assert_eq!(r2.l3_triples_extracted, 1);
+
+        persist_conversation_event_vector(
+            &conn,
+            &crypto,
+            "turn_local_collide",
+            "Người dùng: Alice làm việc tại NewCorp.",
+            &vec![0.2; MEMORY_VECTOR_DIM],
+            "memory_owner:local",
+            "conversation:default",
+        )
+        .expect("seed local colliding");
+        let _r3 = super::process_pending_batch(&conn, &crypto, "projection-worker", 10)
+            .expect("consolidate local colliding");
+
+        let active_local: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM l3_edges \
+                 WHERE owner_domain = 'memory_owner:local' AND obsolete = 0",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count active local edges");
+        assert!(
+            active_local >= 1,
+            "va chạm PK xuyên owner_domain không được làm mất cả cạnh cũ lẫn cạnh mới của memory_owner:local"
+        );
+    }
+
+    #[test]
+    fn ld24_08_process_pending_batch_rolls_back_via_savepoint_inside_outer_tx() {
+        let pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let conn = pool.writer.get().expect("writer");
+        let crypto = test_crypto();
+
+        persist_conversation_event_vector(
+            &conn,
+            &crypto,
+            "turn_outer_tx",
+            "Người dùng: nhớ outer tx\nLIVA: đã nhớ.",
+            &vec![0.2; MEMORY_VECTOR_DIM],
+            "memory_owner:local",
+            "conversation:default",
+        )
+        .expect("seed event");
+
+        conn.execute_batch("BEGIN IMMEDIATE").expect("begin outer tx");
+        conn.execute_batch("DROP TABLE consolidation_checkpoints")
+            .expect("break checkpoint table inside outer tx");
+
+        let err = super::process_pending_batch(&conn, &crypto, "projection-worker", 10);
+        assert!(err.is_err(), "checkpoint hỏng phải trả Err");
+
+        let status: String = conn
+            .query_row(
+                "SELECT consolidation_status FROM events WHERE eventId = 'turn_outer_tx'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read status inside outer tx");
+        let _ = conn.execute_batch("ROLLBACK");
+        assert_eq!(
+            status, "pending",
+            "lỗi giữa batch bên trong transaction ngoài phải rollback về SAVEPOINT"
+        );
+    }
 }
