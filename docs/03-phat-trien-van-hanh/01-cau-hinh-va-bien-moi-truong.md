@@ -1,7 +1,7 @@
 ---
 title: "Cấu hình và biến môi trường"
-updated: 2026-12-15
-commit: aee2ee7d
+updated: 2026-12-21
+commit: aa25b40a
 status: living
 covers:
   - .env.example
@@ -40,9 +40,10 @@ Tài liệu này liệt kê mọi biến môi trường mà mã Rust được bu
 
 `liva-native-core/src/paths.rs#data_dir` chọn thư mục dữ liệu theo thứ tự:
 
-1. Thư mục chứa `data/liva-config.json` khi tìm thấy ở thư mục hiện tại, `..` hoặc `../..` — trường hợp chạy trong cây nguồn (`liva-native-core/src/paths.rs#CONFIG_REL_PATH`).
-2. `<gốc người dùng>\data`, với gốc người dùng lấy từ `liva-native-core/src/paths.rs#user_home_dir`: `LIVA_HOME` nếu đặt; không thì `%LOCALAPPDATA%\com.liva.cognitive-os` (`liva-native-core/src/paths.rs#APP_DATA_DIR_NAME`); nếu chỉ thư mục cũ `%LOCALAPPDATA%\LIVA` còn dữ liệu thật thì dùng nó (`liva-native-core/src/paths.rs#LEGACY_DATA_DIR_NAME`).
-3. `data` tương đối, khi không xác định được hai chỗ trên.
+1. `<LIVA_HOME>/data` khi biến `LIVA_HOME` được đặt và khác rỗng/khoảng trắng — **ưu tiên tuyệt đối**, kể cả khi chạy trong cây nguồn.
+2. Thư mục chứa `data/liva-config.json` khi tìm thấy ở thư mục hiện tại, `..` hoặc `../..` — trường hợp chạy trong cây nguồn không đặt `LIVA_HOME` (`liva-native-core/src/paths.rs#CONFIG_REL_PATH`).
+3. `<gốc người dùng>/data`, với gốc người dùng lấy từ `liva-native-core/src/paths.rs#user_home_dir`: trên Windows là `%LOCALAPPDATA%\com.liva.cognitive-os` (`liva-native-core/src/paths.rs#APP_DATA_DIR_NAME`, hoặc neo cũ `%LOCALAPPDATA%\LIVA` ở `liva-native-core/src/paths.rs#LEGACY_DATA_DIR_NAME` nếu chỉ thư mục cũ còn dữ liệu thật); trên Unix (`macOS`/`Linux`) là `$XDG_DATA_HOME/com.liva.cognitive-os` hoặc `$HOME/.local/share/com.liva.cognitive-os`.
+4. `data` tương đối, khi không xác định được các chỗ trên.
 
 Các đường dẫn suy ra từ đó:
 
@@ -64,9 +65,9 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|
-| `LIVA_HOME` | (không đặt) | Gốc dữ liệu người dùng, ưu tiên hơn `%LOCALAPPDATA%` | `liva-native-core/src/paths.rs#user_home_dir` |
+| `LIVA_HOME` | (không đặt) | Gốc dữ liệu người dùng, **ưu tiên tuyệt đối** cho `data_dir()` (thắng cả cây nguồn, `%LOCALAPPDATA%` và `XDG_DATA_HOME`/`HOME`); bỏ qua nếu rỗng/khoảng trắng | `liva-native-core/src/paths.rs#data_dir`, `liva-native-core/src/paths.rs#user_home_dir` |
 | `LOCALAPPDATA` | do Windows đặt | Dùng để dựng `%LOCALAPPDATA%\com.liva.cognitive-os` | `liva-native-core/src/paths.rs#user_home_dir` |
-| `XDG_DATA_HOME` / `HOME` | do hệ điều hành Unix đặt | Dự phòng đường dẫn tuyệt đối trên Unix để ghim tệp đồng ý `consent.json` (fail-closed, không bao giờ rơi về `./data/consent.json`; ưu tiên sau `db_path` và `LIVA_HOME`) | `liva-native-core/src/consent.rs#resolve_consent_file_path_from_env`, `liva-native-core/src/consent.rs#consent_file_path` |
+| `XDG_DATA_HOME` / `HOME` | do hệ điều hành Unix đặt | Dự phòng gốc dữ liệu trên Unix (`$XDG_DATA_HOME/com.liva.cognitive-os` hoặc `$HOME/.local/share/com.liva.cognitive-os`) cho cả `user_home_dir()` lẫn `consent.json` (fail-closed, ưu tiên sau `LIVA_HOME`) | `liva-native-core/src/paths.rs#user_home_dir`, `liva-native-core/src/consent.rs#resolve_consent_file_path_from_env`, `liva-native-core/src/consent.rs#consent_file_path` |
 | `LIVA_DB_PATH` | `<data_dir>/agents/liva_core/structured_memory.sqlite` | Đường dẫn file SQLite | `liva-native-core/src/boot.rs#build_app_state` |
 | `LIVA_DB_IN_MEMORY` | `false` | `true` → DB chỉ trên RAM, không sinh khoá thiết bị (dùng cho test/CI) | `liva-native-core/src/boot.rs#build_app_state` |
 | `LIVA_DB_READER_POOL_SIZE` | `4` | Số kết nối đọc; ngoài khoảng 1–64 thì dùng 4. Ưu tiên hơn `LIVA_DB_READERS` | `liva-native-core/src/db.rs#get_reader_pool_size` |
