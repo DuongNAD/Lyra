@@ -52,7 +52,17 @@ function Stop-ProcessTree {
         return
     }
     # Dung tron cay tien trinh con (vi du npm.cmd -> node.exe/vite) de khong ro tien trinh chiem cong 5173 (LD29-05).
-    & taskkill.exe /PID $ParentPid /T /F 2>$null | Out-Null
+    # Tren Windows PowerShell 5.1, chuyen huong stderr (2>$null) cua taskkill duoi $ErrorActionPreference = "Stop"
+    # se nem NativeCommandError khi PID da thoat truoc do va cat ngang khoi finally (bo qua don llama-server).
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        & taskkill.exe /PID $ParentPid /T /F 2>$null | Out-Null
+    } catch {
+        # Bo qua neu tien trinh da tu thoat truoc khi taskkill chay.
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue
 }
 
