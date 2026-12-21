@@ -101,6 +101,50 @@ test('LD29-05 (start_all.ps1): bỏ cổng cũ 8002 khỏi danh sách dọn cổ
   );
 });
 
+test('LD29-05 B1 (start_all.ps1): Stop-ProcessTree không ném NativeCommandError trên PowerShell 5.1 khi PID đã thoát dưới EAP Stop', () => {
+  const filePath = path.join(REPO_ROOT, 'scripts', 'start_all.ps1');
+  const code = stripPsComments(fs.readFileSync(filePath, 'utf8'));
+  const fnMatch = code.match(/function\s+Stop-ProcessTree\s*\{([\s\S]*?)^\}/m);
+  assert.ok(fnMatch, 'Phải có hàm Stop-ProcessTree trong scripts/start_all.ps1');
+  const fnBody = fnMatch[1];
+
+  assert.match(
+    fnBody,
+    /\$ErrorActionPreference\s*=\s*['"]Continue['"]/,
+    'Stop-ProcessTree phải hạ cục bộ $ErrorActionPreference = Continue quanh taskkill.exe để PowerShell 5.1 không ném NativeCommandError'
+  );
+  assert.match(
+    fnBody,
+    /\btry\s*\{[\s\S]*taskkill(?:\.exe)?[\s\S]*\}\s*catch\s*\{/,
+    'Stop-ProcessTree phải bọc taskkill.exe trong try/catch để không bao giờ cắt ngang finally dọn llama-server'
+  );
+
+  if (process.platform === 'win32') {
+    const extractAndRun = `
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:LIVA_PS_PARSE_TARGET, [ref]$tokens, [ref]$errors)
+if ($errors.Count -gt 0) { throw "Parse errors: $($errors.Count)" }
+$fnAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Stop-ProcessTree' }, $true)
+if (-not $fnAst) { throw 'Stop-ProcessTree AST not found' }
+$ErrorActionPreference = 'Stop'
+Invoke-Expression $fnAst.Extent.Text
+Stop-ProcessTree -ParentPid 999999
+'DEN_DUOC'
+`;
+    const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', extractAndRun], {
+      encoding: 'utf8',
+      timeout: 20_000,
+      env: { ...process.env, LIVA_PS_PARSE_TARGET: filePath },
+    });
+    assert.equal(
+      res.status,
+      0,
+      `Stop-ProcessTree trên PowerShell 5.1 dưới EAP=Stop phải trả exit 0 khi PID 999999 không tồn tại (stderr=${res.stderr})`
+    );
+    assert.equal(res.stdout.trim(), 'DEN_DUOC');
+  }
+});
+
 test('LD29-06 (train-wakeword-matrix.ps1): dùng -j 2 cho cargo, tôn trọng CARGO_TARGET_DIR và kiểm định Item.id / model_name', () => {
   const filePath = path.join(REPO_ROOT, 'scripts', 'train-wakeword-matrix.ps1');
   if (psBin) {
