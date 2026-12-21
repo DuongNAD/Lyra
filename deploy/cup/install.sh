@@ -13,18 +13,29 @@ NO_SYSTEMCTL=0
 OFFLINE_ASR=0
 ASR_BIN_PATH=""
 ASR_CACHE_DIR=""
+KIOSK_USER=""
 
 SERVICE_NAME="liva-cup-bridge.service"
 SERVICE_DEST="/etc/systemd/system/${SERVICE_NAME}"
 AUTOSTART_DEST="/etc/xdg/autostart/liva-cup-kiosk.desktop"
 BIN_DEST="/usr/local/bin/liva-cup-bridge"
 KIOSK_DEST="/usr/local/bin/liva-cup-kiosk"
+# Giám sát Chromium (N88 phần 2): dịch vụ người dùng + trang báo lỗi tĩnh + trình khởi chạy từ autostart labwc.
+KIOSK_LAUNCH_DEST="/usr/local/bin/liva-cup-kiosk-launch"
+USER_UNIT_DIR="/etc/systemd/user"
+KIOSK_USER_UNIT_DEST="${USER_UNIT_DIR}/liva-cup-kiosk.service"
+KIOSK_ERROR_UNIT_DEST="${USER_UNIT_DIR}/liva-cup-kiosk-error.service"
+KIOSK_ERROR_PAGE_DEST="/usr/local/share/liva-cup/kiosk-error.html"
 AUDIO_CHECK_DEST="/usr/local/bin/liva-cup-check-audio"
 SELFTEST_DEST="/usr/local/bin/liva-cup-selftest"
 LOG_COLLECT_DEST="/usr/local/bin/liva-cup-collect-logs"
 WIREPLUMBER_LUA_DEST="/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua"
 WIREPLUMBER_CONF_DEST="/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf"
 CHROMIUM_MEDIA_POLICY_DEST="/etc/chromium/policies/managed/liva-cup-media.json"
+# Helper âm thanh trong phiên người dùng (N89 phần 2): unit systemd --user + thư mục socket tmpfiles.d.
+AUDIO_USER_UNIT_DEST="/etc/systemd/user/liva-cup-audio.service"
+AUDIO_TMPFILES_DEST="/etc/tmpfiles.d/liva-cup-audio.conf"
+AUDIO_SOCKET_DIR="/run/liva-cup-audio"
 STATE_DIR="/var/lib/liva-cup-bridge"
 WEB_DEST="/opt/liva-cup/web"
 
@@ -64,6 +75,10 @@ while [[ $# -gt 0 ]]; do
       NO_SYSTEMCTL=1
       shift
       ;;
+    --kiosk-user)
+      KIOSK_USER="${2:-}"
+      shift 2
+      ;;
     --offline-asr)
       OFFLINE_ASR=1
       shift
@@ -78,9 +93,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'EOF'
-Sử dụng: sudo ./install.sh [--bin <đường_dẫn_liva-cup-bridge>] [--web-dir <liva-ui/dist>] [--allow-placeholder-web] [--no-systemctl]
+Sử dụng: sudo ./install.sh [--bin <đường_dẫn_liva-cup-bridge>] [--web-dir <liva-ui/dist>] [--allow-placeholder-web] [--no-systemctl] [--kiosk-user <tên>]
                            [--offline-asr [--asr-bin <đường_dẫn_liva-cup-asr>] [--asr-cache-dir <thư_mục_zip_tải_sẵn>]]
 
+--kiosk-user    User chạy phiên kiosk (labwc) và PipeWire; helper âm thanh N89 chạy trong phiên của user này.
+                Mặc định: người gọi sudo (SUDO_USER) nếu không phải root/liva, nếu không thì user uid 1000.
 --offline-asr   Bật nhận lệnh ngoại tuyến (N44, mặc định TẮT): cài liva-cup-asr, libvosk 0.3.45 aarch64 và
                 model vosk-model-small-vn-0.4 (tải theo SHA-256 cố định), thêm drop-in systemd 20-offline-asr.conf.
 --asr-cache-dir Thư mục có sẵn hai tệp zip (cài không cần mạng); vẫn kiểm SHA-256.
@@ -98,6 +115,20 @@ if [[ "$(id -u)" -ne 0 ]]; then
   echo "[error] Cần chạy với quyền root (sudo)." >&2
   exit 1
 fi
+
+# User kiosk: nơi chạy helper âm thanh trong phiên (PipeWire của phiên nằm ở /run/user/<uid>, 0700).
+if [[ -z "$KIOSK_USER" ]]; then
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" && "$SUDO_USER" != "liva" ]]; then
+    KIOSK_USER="$SUDO_USER"
+  else
+    KIOSK_USER="$(getent passwd 1000 | cut -d: -f1 || true)"
+  fi
+fi
+if [[ -z "$KIOSK_USER" ]] || ! id -u "$KIOSK_USER" >/dev/null 2>&1 || [[ "$KIOSK_USER" == "liva" ]]; then
+  echo "[error] Không xác định được user kiosk (truyền --kiosk-user <tên>, user phải tồn tại và khác 'liva')." >&2
+  exit 1
+fi
+KIOSK_UID="$(id -u "$KIOSK_USER")"
 
 if [[ -n "$BIN_PATH" ]]; then
   if [[ ! -f "$BIN_PATH" ]]; then
@@ -191,6 +222,10 @@ detect_wireplumber_format() {
 }
 
 install -D -m 0755 "$SCRIPT_DIR/kiosk-autostart.sh" "$KIOSK_DEST"
+install -D -m 0755 "$SCRIPT_DIR/kiosk-launch.sh" "$KIOSK_LAUNCH_DEST"
+install -D -m 0644 "$SCRIPT_DIR/liva-cup-kiosk.service" "$KIOSK_USER_UNIT_DEST"
+install -D -m 0644 "$SCRIPT_DIR/liva-cup-kiosk-error.service" "$KIOSK_ERROR_UNIT_DEST"
+install -D -m 0644 "$SCRIPT_DIR/kiosk-error.html" "$KIOSK_ERROR_PAGE_DEST"
 install -D -m 0755 "$SCRIPT_DIR/check-pi-audio.sh" "$AUDIO_CHECK_DEST"
 install -D -m 0755 "$SCRIPT_DIR/selftest.sh" "$SELFTEST_DEST"
 install -D -m 0755 "$SCRIPT_DIR/collect-logs.sh" "$LOG_COLLECT_DEST"
@@ -206,6 +241,15 @@ else
 fi
 install -D -m 0644 "$SCRIPT_DIR/liva-cup-bridge.service" "$SERVICE_DEST"
 install -D -m 0644 "$SCRIPT_DIR/liva-cup-kiosk.desktop" "$AUTOSTART_DEST"
+render_audio_tmpfiles() {
+  sed -e "s/@KIOSK_USER@/$1/g" "$SCRIPT_DIR/liva-cup-audio.tmpfiles.conf"
+}
+
+install -D -m 0644 "$SCRIPT_DIR/liva-cup-audio.service" "$AUDIO_USER_UNIT_DEST"
+install -d -m 0755 "$(dirname "$AUDIO_TMPFILES_DEST")"
+render_audio_tmpfiles "$KIOSK_USER" >"${AUDIO_TMPFILES_DEST}.tmp"
+chmod 0644 "${AUDIO_TMPFILES_DEST}.tmp"
+mv -f "${AUDIO_TMPFILES_DEST}.tmp" "$AUDIO_TMPFILES_DEST"
 install -D -m 0644 "$SCRIPT_DIR/chromium-policies/liva-cup-media.json" "$CHROMIUM_MEDIA_POLICY_DEST"
 
 # Lấy một tệp zip đã ghim SHA-256: dùng bản trong --asr-cache-dir nếu có, không thì tải HTTPS. Lệch hash là dừng.
@@ -314,9 +358,22 @@ fi
 
 if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
+  # Thư mục socket helper-bridge phải có TRƯỚC khi helper và bridge chạy.
+  systemd-tmpfiles --create "$AUDIO_TMPFILES_DEST"
+  # Bật helper cho mọi phiên của user kiosk; nếu phiên đang chạy thì khởi động ngay (không đụng Chromium).
+  systemctl --global enable liva-cup-audio.service
+  if [[ -d "/run/user/${KIOSK_UID}" ]] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$KIOSK_USER" -- env "XDG_RUNTIME_DIR=/run/user/${KIOSK_UID}" systemctl --user daemon-reload || true
+    runuser -u "$KIOSK_USER" -- env "XDG_RUNTIME_DIR=/run/user/${KIOSK_UID}" systemctl --user restart liva-cup-audio.service \
+      || echo "[warn] Không khởi động được liva-cup-audio trong phiên của ${KIOSK_USER}; sẽ chạy ở lần đăng nhập kế." >&2
+  else
+    echo "[info] Chưa có phiên người dùng của ${KIOSK_USER}: helper âm thanh sẽ tự chạy khi phiên kiosk bắt đầu."
+  fi
   systemctl enable --now "$SERVICE_NAME"
 else
   echo "[info] Bỏ qua systemctl enable/start (container không chạy systemd PID 1 hoặc --no-systemctl)."
 fi
+
+echo "[info] Đã cài giám sát kiosk (systemd --user): $KIOSK_USER_UNIT_DEST. Dịch vụ KHÔNG enable; autostart labwc gọi $KIOSK_LAUNCH_DEST để bật. Phiên đang chạy: đăng xuất/đăng nhập lại (hoặc reboot), hoặc chạy 'systemctl --user daemon-reload' trong phiên đó."
 
 echo "[OK] Đã cài đặt LIVA Cup Bridge (idempotent)."

@@ -28,7 +28,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import os from 'node:os'
 import { bocKyHieu, kyHieuBao, hoTroKyHieu } from './lib/symbols.mjs'
 
 const REPO = path.resolve(import.meta.dirname, '..')
@@ -288,4 +289,46 @@ test('K239: docs-citations bắt đúng trích dẫn .py hỏng (sai ký hiệu,
   assert.equal(ket[0].loai, 'ky-hieu-khong-ton-tai')
   assert.equal(ket[1].loai, 'so-dong-vuot-file')
   assert.equal(ket[2].loai, 'file-khong-ton-tai')
+})
+
+// Cổng không được xanh khi quét rỗng. Dựng repo giả (script chạy từ `<root>/scripts`
+// nên ROOT = thư mục tạm) để kiểm hai trường hợp: không tài liệu nào, và có tài liệu
+// nhưng không trích dẫn nào được kiểm.
+function chayTrenRepoGia(taiLieu) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-cit-gia-'))
+  try {
+    fs.mkdirSync(path.join(root, 'scripts/lib'), { recursive: true })
+    fs.mkdirSync(path.join(root, 'docs'), { recursive: true })
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true })
+    for (const f of ['docs-citations.mjs', 'lib/symbols.mjs']) {
+      fs.copyFileSync(path.join(REPO, 'scripts', f), path.join(root, 'scripts', f))
+    }
+    fs.mkdirSync(path.join(root, 'docs/_data'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'docs/_data/document-inventory.json'), '{"documents":[]}')
+    fs.writeFileSync(path.join(root, 'src/a.rs'), 'fn a() {}\nfn b() {}\n')
+    for (const [ten, nd] of Object.entries(taiLieu)) fs.writeFileSync(path.join(root, 'docs', ten), nd)
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    execFileSync('git', ['add', '-A'], { cwd: root })
+    const r = spawnSync(process.execPath, ['scripts/docs-citations.mjs'], { cwd: root, encoding: 'utf8' })
+    return { status: r.status, out: `${r.stdout}\n${r.stderr}` }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('cổng thoát 1 khi không quét được tài liệu nào (docs/ rỗng)', () => {
+  const r = chayTrenRepoGia({})
+  assert.equal(r.status, 1, r.out)
+  assert.match(r.out, /Cổng không kiểm được gì/u)
+})
+
+test('cổng thoát 1 khi có tài liệu nhưng 0 trích dẫn được kiểm', () => {
+  const r = chayTrenRepoGia({ 'a.md': '# a\n\nKhông có trích dẫn nào ở đây.\n' })
+  assert.equal(r.status, 1, r.out)
+  assert.match(r.out, /0 trích dẫn được kiểm/u)
+})
+
+test('cổng thoát 0 khi quét ít nhất một trích dẫn kiểm được và đúng', () => {
+  const r = chayTrenRepoGia({ 'a.md': '# a\n\nXem `src/a.rs:2`.\n' })
+  assert.equal(r.status, 0, r.out)
 })

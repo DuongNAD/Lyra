@@ -479,6 +479,45 @@ fn probe_system_default_node_name(wpctl_target: &str, pactl_subcmd: &str) -> Opt
     None
 }
 
+/// Kết quả dò một thiết bị mặc định (sink hoặc source) trong phiên có PipeWire.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct NodeInspect {
+    pub node_name: Option<String>,
+    pub node_description: Option<String>,
+}
+
+/// Dò `node.name` + `node.description` của thiết bị mặc định bằng `wpctl inspect`, rơi về
+/// `pactl get-default-*` cho tên khi `wpctl` không ra. Mỗi lệnh con bị chặn trần `limit`.
+/// Dùng trong tiến trình có PipeWire của phiên người dùng (N89 phần 2).
+pub(crate) fn inspect_default_node(
+    wpctl_bin: &str,
+    pactl_bin: &str,
+    wpctl_target: &str,
+    pactl_subcmd: &str,
+    limit: Duration,
+) -> NodeInspect {
+    let mut out = NodeInspect::default();
+    match run_command_bounded(wpctl_bin, &["inspect", wpctl_target], limit) {
+        BoundedCmd::Finished(o) if o.status.success() => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            out.node_name = parse_wpctl_inspect_value(&stdout, "node.name");
+            out.node_description = parse_wpctl_inspect_value(&stdout, "node.description");
+        }
+        BoundedCmd::TimedOut => return out,
+        _ => {}
+    }
+    if out.node_name.is_none()
+        && let BoundedCmd::Finished(o) = run_command_bounded(pactl_bin, &[pactl_subcmd], limit)
+        && o.status.success()
+    {
+        let name = sanitize_single_line(&String::from_utf8_lossy(&o.stdout), 128);
+        if !name.is_empty() {
+            out.node_name = Some(name);
+        }
+    }
+    out
+}
+
 fn probe_system_default_audio() -> String {
     match run_command_bounded(
         "wpctl",

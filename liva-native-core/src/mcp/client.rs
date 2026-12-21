@@ -34,8 +34,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -64,6 +64,20 @@ const LOG_LINE_CAP: usize = 300;
 /// Số dòng stderr cuối giữ lại cho mỗi server, để in kèm khi nó chết.
 /// Xem [`spawn_stderr_drain`] về việc vì sao chỉ `debug!` là không đủ.
 const STDERR_KEEP: usize = 20;
+
+/// Trần độ dài MỘT dòng stdout (một khung JSON-RPC). Server hỏng/thù địch ghi
+/// vô hạn byte mà không xuống dòng sẽ làm `lines()` cấp phát String không giới
+/// hạn tới OOM; vượt trần này ta coi server là hỏng (như EOF).
+pub(crate) const MAX_STDOUT_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Trần một dòng stderr. Dòng stderr chỉ để chẩn đoán nên vượt trần thì bỏ
+/// phần còn lại của dòng và đọc tiếp (không giết server vì log dài).
+pub(crate) const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+
+/// Hạn ghi một khung vào stdin của server. Server ngừng đọc thì pipe đầy
+/// (4-64 KiB) và `write_all` treo vĩnh viễn trong lúc giữ khoá stdin. Ngắn hơn
+/// timeout request mặc định ([`DEFAULT_TIMEOUT_MS`]) để lỗi ghi lộ ra trước.
+pub(crate) const STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Thời gian chờ mỗi request, `LIVA_MCP_TIMEOUT_MS` ghi đè.
 ///
@@ -988,20 +1002,33 @@ impl McpStdioClient {
     }
 
     async fn write_line(&self, line: &str) -> Result<(), String> {
-        let mut stdin = self.stdin.lock().await;
-        // Mutex ở đây vừa cho phép `&self` vừa tuần tự hoá ghi — bắt buộc với
-        // giao thức phân dòng: hai request ghi xen nhau là hỏng cả hai.
         let mut buf = String::with_capacity(line.len() + 1);
         buf.push_str(line);
         buf.push('\n');
-        stdin
-            .write_all(buf.as_bytes())
-            .await
-            .map_err(|e| format!("ghi stdin của '{}' thất bại: {e}", self.name))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| format!("flush stdin của '{}' thất bại: {e}", self.name))
+        // Mutex ở đây vừa cho phép `&self` vừa tuần tự hoá ghi — bắt buộc với
+        // giao thức phân dòng: hai request ghi xen nhau là hỏng cả hai.
+        let result = {
+            let mut stdin = self.stdin.lock().await;
+            write_frame(&mut *stdin, buf.as_bytes(), STDIN_WRITE_TIMEOUT).await
+        }; // khoá stdin nhả ở đây, kể cả khi timeout
+        match result {
+            Ok(()) => Ok(()),
+            Err(WriteFrameError::Timeout) => {
+                // Có thể đã ghi dở một khung: luồng không còn đồng bộ, không
+                // dùng lại được. Đánh dấu chết và huỷ các request đang chờ.
+                self.closed.store(true, Ordering::SeqCst);
+                let reason = format!(
+                    "ghi stdin của '{}' quá {}s (server ngừng đọc?)",
+                    self.name,
+                    STDIN_WRITE_TIMEOUT.as_secs()
+                );
+                fail_all(&self.name, &self.pending, &reason).await;
+                Err(reason)
+            }
+            Err(WriteFrameError::Io(e)) => {
+                Err(format!("ghi stdin của '{}' thất bại: {e}", self.name))
+            }
+        }
     }
 
     /// `tools/list`, đi hết các trang.
@@ -1092,16 +1119,28 @@ impl Drop for McpStdioClient {
 /// `"Secure MCP Filesystem Server running on stdio"` (46 byte) ra stderr, drain
 /// đọc được, log tuyệt đối im. Nay đã có [`crate::tracing_env_filter`], nên
 /// `RUST_LOG=info,liva_native_core::mcp=debug` xem được cả dòng thường.
-fn spawn_stderr_drain(
+fn spawn_stderr_drain<R: AsyncRead + Unpin + Send + 'static>(
     name: String,
-    stderr: ChildStderr,
+    stderr: R,
     recent: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
+        let mut lines = BufReader::new(stderr);
         loop {
-            match lines.next_line().await {
-                Ok(Some(line)) => {
+            match read_bounded_line(&mut lines, MAX_STDERR_LINE_BYTES).await {
+                Ok(BoundedLine::TooLong) => {
+                    // Log chẩn đoán quá dài: bỏ phần còn lại, đọc tiếp để
+                    // server không bị chặn vì pipe stderr đầy.
+                    debug!(server = %name, "bỏ dòng stderr dài hơn {MAX_STDERR_LINE_BYTES} byte");
+                    match skip_rest_of_line(&mut lines).await {
+                        Ok(true) => continue,
+                        _ => break,
+                    }
+                }
+                Ok(BoundedLine::Line(bytes)) => {
+                    // Lossy có chủ đích: stderr chỉ để đọc, byte lạ không đáng
+                    // làm dừng drain (nếu dừng, server bị chặn khi pipe đầy).
+                    let line = String::from_utf8_lossy(&bytes);
                     let text = line.trim();
                     if text.is_empty() {
                         continue;
@@ -1120,7 +1159,7 @@ fn spawn_stderr_drain(
                     }
                     giu.push_back(cat);
                 }
-                Ok(None) => break,
+                Ok(BoundedLine::Eof) => break,
                 Err(e) => {
                     debug!(server = %name, "ngừng đọc stderr: {e}");
                     break;
@@ -1128,6 +1167,118 @@ fn spawn_stderr_drain(
             }
         }
     })
+}
+
+/// Lỗi ghi một khung vào stdin.
+#[derive(Debug)]
+pub(crate) enum WriteFrameError {
+    Timeout,
+    Io(std::io::Error),
+}
+
+/// `write_all` + `flush` có hạn. Tách khỏi `ChildStdin` để thử bằng pipe trong bộ nhớ.
+pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    bytes: &[u8],
+    limit: Duration,
+) -> Result<(), WriteFrameError> {
+    match tokio::time::timeout(limit, async {
+        w.write_all(bytes).await?;
+        w.flush().await
+    })
+    .await
+    {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(WriteFrameError::Io(e)),
+        Err(_) => Err(WriteFrameError::Timeout),
+    }
+}
+
+/// Kết quả đọc một dòng có trần.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BoundedLine {
+    Eof,
+    /// Nội dung dòng, đã bỏ `\n` / `\r\n` cuối (giống `lines()`).
+    Line(Vec<u8>),
+    /// Dòng dài hơn trần; phần sau CHƯA đọc hết — dùng [`skip_rest_of_line`]
+    /// nếu muốn đọc tiếp luồng.
+    TooLong,
+}
+
+/// Đọc một dòng, giữ tối đa ~`max` byte nội dung trong bộ nhớ (thay cho
+/// `lines().next_line()` vốn cấp phát không giới hạn). Byte không hợp lệ UTF-8
+/// được trả nguyên; người gọi quyết định (stdout: lỗi như `lines()`; stderr: lossy).
+pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    max: usize,
+) -> std::io::Result<BoundedLine> {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let chunk = r.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if buf.is_empty() {
+                BoundedLine::Eof
+            } else {
+                finish_line(buf)
+            });
+        }
+        match chunk.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                // `\r` đứng trước `\n` không tính vào nội dung.
+                let had_cr = if i > 0 {
+                    chunk[i - 1] == b'\r'
+                } else {
+                    buf.last() == Some(&b'\r')
+                };
+                let line_len = buf.len() + i - usize::from(had_cr);
+                if line_len > max {
+                    r.consume(i + 1);
+                    return Ok(BoundedLine::TooLong);
+                }
+                buf.extend_from_slice(&chunk[..i]);
+                r.consume(i + 1);
+                return Ok(finish_line(buf));
+            }
+            None => {
+                let n = chunk.len();
+                // +1 chừa chỗ cho một `\r` cuối đang chờ `\n` ở chunk sau.
+                if buf.len() + n > max + 1 {
+                    r.consume(n);
+                    return Ok(BoundedLine::TooLong);
+                }
+                buf.extend_from_slice(chunk);
+                r.consume(n);
+            }
+        }
+    }
+}
+
+fn finish_line(mut buf: Vec<u8>) -> BoundedLine {
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    BoundedLine::Line(buf)
+}
+
+/// Bỏ phần còn lại của dòng đang quá dài, không giữ gì trong bộ nhớ.
+/// Trả `false` nếu gặp EOF trước khi hết dòng.
+pub(crate) async fn skip_rest_of_line<R: AsyncBufRead + Unpin>(r: &mut R) -> std::io::Result<bool> {
+    loop {
+        let chunk = r.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(false);
+        }
+        match chunk.iter().position(|&b| b == b'\n') {
+            Some(i) => {
+                r.consume(i + 1);
+                return Ok(true);
+            }
+            None => {
+                let n = chunk.len();
+                r.consume(n);
+            }
+        }
+    }
 }
 
 /// Lấy `recent` ra dưới dạng một chuỗi để in kèm lúc server chết.
@@ -1150,17 +1301,31 @@ fn stderr_gan_day(recent: &std::sync::Mutex<std::collections::VecDeque<String>>)
 /// Nguyên tắc xuyên suốt: **không `?`, không panic, không `break` vì dữ liệu
 /// xấu.** Vòng này chết là mọi request đang chờ treo tới hết timeout, và biểu
 /// hiện ra ngoài y hệt "server không trả lời" — che mất nguyên nhân thật.
-fn spawn_reader(
+fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
     name: String,
-    stdout: ChildStdout,
+    stdout: R,
     pending: Pending,
     closed: Arc<AtomicBool>,
     recent_stderr: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
+        let mut lines = BufReader::new(stdout);
         loop {
-            match lines.next_line().await {
+            // UTF-8 không hợp lệ -> `InvalidData`, rơi vào nhánh `Err` y như
+            // `lines()` trước đây. Dòng quá trần cũng đi nhánh `Err`: server
+            // bị coi là hỏng, huỷ request đang chờ và dừng vòng đọc như EOF.
+            let next = match read_bounded_line(&mut lines, MAX_STDOUT_LINE_BYTES).await {
+                Ok(BoundedLine::Line(bytes)) => String::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+                Ok(BoundedLine::Eof) => Ok(None),
+                Ok(BoundedLine::TooLong) => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("dòng stdout dài hơn {MAX_STDOUT_LINE_BYTES} byte"),
+                )),
+                Err(e) => Err(e),
+            };
+            match next {
                 Ok(Some(line)) => {
                     let text = line.trim();
                     if text.is_empty() {
@@ -2576,5 +2741,171 @@ mod tests {
         if let Err(e) = validate_server_command("s", &ok_attached_p, false) {
             panic!("phải cho qua npx -p@scope/ok@1.0.0 some-bin, nhận lỗi: {e}");
         }
+    }
+
+    // ---- trần bộ nhớ cho đọc dòng + hạn ghi stdin ----
+
+    async fn rbl(data: &[u8], max: usize) -> std::io::Result<BoundedLine> {
+        let mut r = BufReader::new(data);
+        read_bounded_line(&mut r, max).await
+    }
+
+    #[tokio::test]
+    async fn bounded_line_giong_lines_voi_dong_binh_thuong() {
+        let mut r = BufReader::new(&b"abc\r\n\nlast"[..]);
+        let l = |s: &[u8]| BoundedLine::Line(s.to_vec());
+        assert_eq!(read_bounded_line(&mut r, 16).await.unwrap(), l(b"abc"));
+        assert_eq!(read_bounded_line(&mut r, 16).await.unwrap(), l(b""));
+        assert_eq!(read_bounded_line(&mut r, 16).await.unwrap(), l(b"last"));
+        assert_eq!(
+            read_bounded_line(&mut r, 16).await.unwrap(),
+            BoundedLine::Eof
+        );
+    }
+
+    #[tokio::test]
+    async fn bounded_line_dung_tran_van_qua_vuot_tran_thi_tu_choi() {
+        assert_eq!(
+            rbl(b"12345\n", 5).await.unwrap(),
+            BoundedLine::Line(b"12345".to_vec())
+        );
+        assert_eq!(
+            rbl(b"12345\r\n", 5).await.unwrap(),
+            BoundedLine::Line(b"12345".to_vec())
+        );
+        assert_eq!(rbl(b"123456\n", 5).await.unwrap(), BoundedLine::TooLong);
+        // không có `\n` cuối: vẫn phải chặn
+        assert_eq!(rbl(b"123456789", 5).await.unwrap(), BoundedLine::TooLong);
+    }
+
+    /// Luồng vô hạn không có `\n`: bản `lines()` cũ cấp phát tới OOM/treo.
+    #[tokio::test]
+    async fn bounded_line_luong_vo_han_khong_xuong_dong_thi_dung() {
+        let mut r = BufReader::new(tokio::io::repeat(b'x'));
+        let out = tokio::time::timeout(
+            Duration::from_secs(20),
+            read_bounded_line(&mut r, MAX_STDOUT_LINE_BYTES),
+        )
+        .await
+        .expect("phải dừng ở trần, không đọc vô hạn")
+        .unwrap();
+        assert_eq!(out, BoundedLine::TooLong);
+    }
+
+    #[tokio::test]
+    async fn reader_stdout_qua_tran_thi_huy_request_va_danh_dau_chet() {
+        let (mut server_out, client_in) = tokio::io::duplex(64 * 1024);
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, rx) = oneshot::channel();
+        pending.lock().await.insert("1".into(), tx);
+        let closed = Arc::new(AtomicBool::new(false));
+        let recent = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let task = spawn_reader(
+            "t".into(),
+            client_in,
+            Arc::clone(&pending),
+            Arc::clone(&closed),
+            recent,
+        );
+        // Server thù địch: nhiều hơn trần byte, không bao giờ xuống dòng.
+        let writer = tokio::spawn(async move {
+            let blk = vec![b'a'; 64 * 1024];
+            for _ in 0..(MAX_STDOUT_LINE_BYTES / blk.len() + 4) {
+                if server_out.write_all(&blk).await.is_err() {
+                    break;
+                }
+            }
+            server_out // giữ mở: không phải EOF
+        });
+        let resp = tokio::time::timeout(Duration::from_secs(20), rx)
+            .await
+            .expect("request phải được trả lỗi, không treo")
+            .expect("sender không được bị bỏ");
+        let err = resp.error.expect("phải là lỗi");
+        assert!(err.message.contains("dài hơn"), "{}", err.message);
+        assert!(closed.load(Ordering::SeqCst));
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("vòng đọc phải dừng")
+            .unwrap();
+        drop(writer);
+    }
+
+    #[tokio::test]
+    async fn reader_stdout_dong_binh_thuong_van_dinh_tuyen() {
+        let (mut server_out, client_in) = tokio::io::duplex(64 * 1024);
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, rx) = oneshot::channel();
+        pending.lock().await.insert("1".into(), tx);
+        let closed = Arc::new(AtomicBool::new(false));
+        let recent = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let _task = spawn_reader("t".into(), client_in, pending, Arc::clone(&closed), recent);
+        server_out
+            .write_all(
+                b"not json\r\n{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"ok\":true}}\r\n",
+            )
+            .await
+            .unwrap();
+        let resp = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resp.result, Some(json!({"ok": true})));
+        assert!(!closed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn stderr_drain_bo_dong_qua_dai_va_doc_tiep() {
+        let (mut server_err, client_in) = tokio::io::duplex(64 * 1024);
+        let recent = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let task = spawn_stderr_drain("t".into(), client_in, Arc::clone(&recent));
+        let writer = tokio::spawn(async move {
+            let blk = vec![b'e'; 64 * 1024];
+            for _ in 0..((MAX_STDERR_LINE_BYTES * 8) / blk.len()) {
+                server_err.write_all(&blk).await.unwrap();
+            }
+            server_err.write_all(b"\nsau-dong-dai\n").await.unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("drain phải tới EOF")
+            .unwrap();
+        writer.await.unwrap();
+        let got: Vec<String> = recent.lock().unwrap().iter().cloned().collect();
+        assert_eq!(got, vec!["sau-dong-dai".to_string()], "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn write_frame_timeout_khi_server_ngung_doc_va_khoa_duoc_nha() {
+        // Pipe 16 byte, không ai đọc: ghi 1 KiB sẽ treo mãi nếu không có hạn.
+        let (w, _r_giu_mo) = tokio::io::duplex(16);
+        let stdin = Mutex::new(w);
+        let payload = vec![b'x'; 1024];
+        for _ in 0..2 {
+            // Lần 2 chứng minh khoá đã nhả sau timeout lần 1.
+            let mut g = tokio::time::timeout(Duration::from_secs(2), stdin.lock())
+                .await
+                .expect("khoá stdin phải được nhả");
+            let out = tokio::time::timeout(
+                Duration::from_secs(5),
+                write_frame(&mut *g, &payload, Duration::from_millis(100)),
+            )
+            .await
+            .expect("write_frame phải tự hết hạn");
+            assert!(matches!(out, Err(WriteFrameError::Timeout)), "{out:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn write_frame_ghi_binh_thuong_van_thanh_cong() {
+        let (mut w, mut r) = tokio::io::duplex(4096);
+        write_frame(&mut w, b"hi\n", Duration::from_secs(1))
+            .await
+            .unwrap();
+        let mut b = [0u8; 3];
+        tokio::io::AsyncReadExt::read_exact(&mut r, &mut b)
+            .await
+            .unwrap();
+        assert_eq!(&b, b"hi\n");
     }
 }

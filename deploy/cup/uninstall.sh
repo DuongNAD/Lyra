@@ -12,12 +12,18 @@ SERVICE_DEST="/etc/systemd/system/${SERVICE_NAME}"
 AUTOSTART_DEST="/etc/xdg/autostart/liva-cup-kiosk.desktop"
 BIN_DEST="/usr/local/bin/liva-cup-bridge"
 KIOSK_DEST="/usr/local/bin/liva-cup-kiosk"
+KIOSK_LAUNCH_DEST="/usr/local/bin/liva-cup-kiosk-launch"
+KIOSK_USER_UNIT_DEST="/etc/systemd/user/liva-cup-kiosk.service"
+KIOSK_ERROR_UNIT_DEST="/etc/systemd/user/liva-cup-kiosk-error.service"
+KIOSK_ERROR_PAGE_DEST="/usr/local/share/liva-cup/kiosk-error.html"
 AUDIO_CHECK_DEST="/usr/local/bin/liva-cup-check-audio"
 SELFTEST_DEST="/usr/local/bin/liva-cup-selftest"
 LOG_COLLECT_DEST="/usr/local/bin/liva-cup-collect-logs"
 WIREPLUMBER_LUA_DEST="/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua"
 WIREPLUMBER_CONF_DEST="/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf"
 CHROMIUM_MEDIA_POLICY_DEST="/etc/chromium/policies/managed/liva-cup-media.json"
+AUDIO_USER_UNIT_DEST="/etc/systemd/user/liva-cup-audio.service"
+AUDIO_TMPFILES_DEST="/etc/tmpfiles.d/liva-cup-audio.conf"
 STATE_DIR="/var/lib/liva-cup-bridge"
 WEB_ROOT="/opt/liva-cup"
 # Phần nhận lệnh ngoại tuyến (KA71, chỉ có khi đã cài --offline-asr); model nằm trong $WEB_ROOT/asr.
@@ -53,9 +59,23 @@ fi
 
 if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
+  # Helper âm thanh phiên người dùng (N89): gỡ liên kết bật toàn cục, dừng ở các phiên đang chạy.
+  systemctl --global disable liva-cup-audio.service 2>/dev/null || true
+  for rt in /run/user/*; do
+    [[ -d "$rt" ]] || continue
+    uid="${rt##*/}"
+    [[ "$uid" =~ ^[0-9]+$ ]] || continue
+    user="$(getent passwd "$uid" | cut -d: -f1 || true)"
+    [[ -n "$user" ]] && command -v runuser >/dev/null 2>&1 || continue
+    runuser -u "$user" -- env "XDG_RUNTIME_DIR=$rt" systemctl --user stop liva-cup-audio.service 2>/dev/null || true
+  done
 fi
 
 rm -f "$SERVICE_DEST" "$AUTOSTART_DEST" "$BIN_DEST" "$KIOSK_DEST" "$AUDIO_CHECK_DEST" "$SELFTEST_DEST" "$LOG_COLLECT_DEST" "$WIREPLUMBER_LUA_DEST" "$WIREPLUMBER_CONF_DEST" "$CHROMIUM_MEDIA_POLICY_DEST"
+rm -f "$AUDIO_USER_UNIT_DEST" "$AUDIO_TMPFILES_DEST"
+rm -rf /run/liva-cup-audio
+rm -f "$KIOSK_LAUNCH_DEST" "$KIOSK_USER_UNIT_DEST" "$KIOSK_ERROR_UNIT_DEST" "$KIOSK_ERROR_PAGE_DEST"
+rmdir "$(dirname "$KIOSK_ERROR_PAGE_DEST")" 2>/dev/null || true
 rm -f "$ASR_BIN_DEST" "$ASR_LIB_DEST" "$SERVICE_DROPIN"
 rmdir "$(dirname "$SERVICE_DROPIN")" 2>/dev/null || true
 rm -rf "$WEB_ROOT"
@@ -67,7 +87,10 @@ fi
 
 if [[ "$PURGE_STATE" -eq 1 ]]; then
   rm -rf "$STATE_DIR"
-  echo "[OK] Đã gỡ toàn bộ LIVA Cup Bridge và xoá trạng thái tại $STATE_DIR."
+  if id -u liva >/dev/null 2>&1; then
+    userdel liva
+  fi
+  echo "[OK] Đã gỡ toàn bộ LIVA Cup Bridge, xoá trạng thái tại $STATE_DIR và gỡ user hệ thống liva (nếu tồn tại)."
 else
   echo "[OK] Đã gỡ LIVA Cup Bridge (giữ nguyên dữ liệu ghép đôi tại $STATE_DIR)."
 fi

@@ -72,6 +72,13 @@ export interface CupBridgeReconnectController {
 }
 
 function validateSameOriginTokenUrl(rawUrl: string): string {
+  // Chặn ký tự điều khiển (tab/CR/LF/NUL) và dấu '\' trên chuỗi gốc trước khi trim:
+  // trình phân giải URL của trình duyệt bỏ tab/LF và coi '\' như '/' (ví dụ '/\evil.example/cup.html'
+  // hay '/\t/evil.example/cup.html' thực chất là '//evil.example/...', tức khác nguồn).
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\\]/.test(rawUrl)) {
+    throw new Error('Từ chối URL chứa ký tự điều khiển hoặc dấu gạch chéo ngược khi lấy lại token');
+  }
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0) {
     throw new Error('Đường dẫn lấy lại token rỗng');
@@ -79,17 +86,29 @@ function validateSameOriginTokenUrl(rawUrl: string): string {
   if (trimmed.startsWith('//')) {
     throw new Error('Từ chối URL protocol-relative khi lấy lại token');
   }
+  const pageOrigin = globalThis.location?.origin;
+  const hasPageOrigin = typeof pageOrigin === 'string' && pageOrigin !== 'null' && pageOrigin !== '';
   if (trimmed.startsWith('/')) {
+    const base = new URL(hasPageOrigin ? pageOrigin : 'http://127.0.0.1');
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed, base);
+    } catch {
+      throw new Error('Đường dẫn lấy lại token không hợp lệ');
+    }
+    if (parsed.origin !== base.origin || parsed.username !== '' || parsed.password !== '') {
+      throw new Error('Từ chối lấy lại token khác nguồn (cross-origin)');
+    }
     return trimmed;
   }
-  if (typeof globalThis.location?.origin === 'string' && globalThis.location.origin !== 'null') {
+  if (hasPageOrigin) {
     let parsed: URL;
     try {
       parsed = new URL(trimmed);
     } catch {
       throw new Error('Đường dẫn lấy lại token không hợp lệ');
     }
-    if (parsed.origin !== globalThis.location.origin) {
+    if (parsed.origin !== pageOrigin || parsed.username !== '' || parsed.password !== '') {
       throw new Error('Từ chối lấy lại token khác nguồn (cross-origin)');
     }
     return parsed.toString();
@@ -402,6 +421,7 @@ export function createCupBridgeReconnectController(
     attemptInFlight = true;
     const startGen = generation;
     let connectGen = startGen;
+    let shouldScheduleRetry = false;
 
     try {
       if (needsTokenRefresh) {
@@ -413,18 +433,17 @@ export function createCupBridgeReconnectController(
           nextToken = await options.refreshToken(ctrl?.signal);
         } catch (err) {
           if (disposed || startGen !== generation) return;
+          shouldScheduleRetry = true;
           options.onWarn?.(
             `Không làm mới được token phiên từ /cup.html: ${sanitizeErrorMessage(err, currentToken).message}`,
           );
-          attemptInFlight = false;
-          scheduleRetry();
           return;
         }
         if (disposed || startGen !== generation) return;
         currentToken = nextToken;
         detachCurrentTransport(true);
         const nextTransport = options.createTransport(nextToken);
-        attachTransport(nextTransport);
+        connectGen = attachTransport(nextTransport);
         options.onTransportReplaced?.(nextTransport);
       }
 
@@ -432,18 +451,21 @@ export function createCupBridgeReconnectController(
       const targetTransport = currentTransport;
       await targetTransport.connect();
       if (disposed || connectGen !== generation) return;
-      attemptInFlight = false;
       attemptCount = 0;
       needsTokenRefresh = false;
       clearRetryTimer();
       options.onConnected?.(targetTransport);
     } catch (err) {
       if (disposed || connectGen !== generation) return;
-      attemptInFlight = false;
       // Lần thử bằng token hiện tại thất bại (có thể bridge vừa khởi động lại đổi token) -> lượt sau đọc lại /cup.html.
       needsTokenRefresh = true;
+      shouldScheduleRetry = true;
       options.onConnectFailed?.(sanitizeErrorMessage(err, currentToken));
-      scheduleRetry();
+    } finally {
+      attemptInFlight = false;
+      if (shouldScheduleRetry && !disposed) {
+        scheduleRetry();
+      }
     }
   }
 
@@ -455,20 +477,24 @@ export function createCupBridgeReconnectController(
       attemptInFlight = true;
       const startGen = generation;
       const targetTransport = currentTransport;
+      let shouldScheduleRetry = false;
       try {
         await targetTransport.connect();
         if (disposed || startGen !== generation) return;
-        attemptInFlight = false;
         attemptCount = 0;
         needsTokenRefresh = false;
         clearRetryTimer();
         options.onConnected?.(targetTransport);
       } catch (err) {
         if (disposed || startGen !== generation) return;
-        attemptInFlight = false;
         needsTokenRefresh = true;
+        shouldScheduleRetry = true;
         options.onConnectFailed?.(sanitizeErrorMessage(err, currentToken));
-        scheduleRetry();
+      } finally {
+        attemptInFlight = false;
+        if (shouldScheduleRetry && !disposed) {
+          scheduleRetry();
+        }
       }
     },
 
