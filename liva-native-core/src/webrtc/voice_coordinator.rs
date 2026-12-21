@@ -1716,4 +1716,110 @@ mod tests {
         assert!((hold_cutoff - 0.85).abs() < 1e-6);
         assert_eq!(hold["is_turn_complete"], false);
     }
+
+    /// LD03-03: hai lời gọi `ingest_mic_chunk` đồng thời vẫn phải đi qua AEC/VAD và `turn_audio`
+    /// đúng thứ tự FIFO (không chen ngang/đảo ngược), trong khi `interrupt` và `ack_playing`
+    /// không bị chặn bởi khoá ingest.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ld03_03_concurrent_ingest_mic_chunk_preserves_order_and_interrupt_not_blocked() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let db = crate::db::DatabasePool::new_in_memory().expect("in-memory database");
+        let stt_manager = crate::stt::SttManager::new("non-existent-model");
+        let mock_capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            64,
+            64,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        let state = Arc::new(AppState {
+            db,
+            crypto: crate::crypto::EncryptionEngine::new_rescue(
+                "ld03-03-voice-order-test-key-0123",
+            ),
+            stt: tokio::sync::Mutex::new(stt_manager),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            embedder: AppState::empty_embedder(),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                mock_capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        });
+
+        let chunk1_entered = Arc::new(AtomicBool::new(false));
+        let vad_order = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let entered_cb = Arc::clone(&chunk1_entered);
+        let order_cb = Arc::clone(&vad_order);
+
+        let hooks = crate::webrtc::pipeline::TestVoiceHooks {
+            vad: Some(Arc::new(move |samples: &[f32]| {
+                let first = samples.first().copied().unwrap_or(0.0);
+                if (first - 0.25).abs() < 0.05 {
+                    entered_cb.store(true, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    order_cb.lock().expect("order lock").push(1);
+                    vec![(crate::webrtc::vad::VadEvent::SpeechStart, 0.9)]
+                } else {
+                    order_cb.lock().expect("order lock").push(2);
+                    Vec::new()
+                }
+            })),
+            ..Default::default()
+        };
+
+        let coordinator = Arc::new(
+            VoiceCoordinator::with_options_and_test_hooks(
+                state,
+                "ld03-03-order-test".to_string(),
+                VoiceSessionOptions::desktop(),
+                None,
+                hooks,
+            )
+            .await,
+        );
+
+        let c1 = Arc::clone(&coordinator);
+        let t1 = tokio::spawn(async move { c1.ingest_mic_chunk(1, vec![0.25; 256]).await });
+
+        let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !chunk1_entered.load(Ordering::SeqCst) && std::time::Instant::now() < wait_deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert!(
+            chunk1_entered.load(Ordering::SeqCst),
+            "chunk 1 phải đã vào process_mic trước khi bắn chunk 2"
+        );
+
+        let c2 = Arc::clone(&coordinator);
+        let t2 = tokio::spawn(async move { c2.ingest_mic_chunk(2, vec![0.75; 256]).await });
+
+        // `interrupt` và `ack_playing` phải đi thẳng không chờ khoá ingest.
+        let t_ctrl = std::time::Instant::now();
+        coordinator.interrupt().expect("interrupt không bị chặn");
+        coordinator
+            .ack_playing(1, 1)
+            .expect("ack_playing không bị chặn");
+        assert!(
+            t_ctrl.elapsed() < std::time::Duration::from_millis(50),
+            "interrupt/ack_playing không được chờ khung mic đang chạy (mất {:?})",
+            t_ctrl.elapsed()
+        );
+
+        t1.await.expect("join t1").expect("ingest chunk 1");
+        t2.await.expect("join t2").expect("ingest chunk 2");
+
+        let recorded = vad_order.lock().expect("order lock").clone();
+        assert_eq!(
+            recorded,
+            vec![1, 2],
+            "LD03-03: hai lời gọi ingest_mic_chunk đồng thời phải giữ đúng thứ tự [1, 2], nhận {recorded:?}"
+        );
+    }
 }
