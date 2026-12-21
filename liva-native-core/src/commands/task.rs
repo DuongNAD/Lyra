@@ -178,7 +178,7 @@ async fn get_tasks_from_db_inner(
             let mut stmt = conn.prepare(
                 "SELECT id, title, description, status, priority, result, created_at, updated_at, \
                         due_at, due_reminded_at \
-                 FROM tasks LIMIT ?1",
+                 FROM tasks ORDER BY created_at DESC, id LIMIT ?1",
             )?;
 
             let rows = stmt.query_map([MAX_TASK_LIST_ROWS], |row| {

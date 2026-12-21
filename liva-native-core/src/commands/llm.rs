@@ -118,6 +118,8 @@ const MAX_EMBED_ITEM_BYTES: usize = 32 * 1024;
 const MAX_EMBED_TOTAL_BYTES: usize = 512 * 1024;
 const MAX_TASK_PLAN_ID_BYTES: usize = 128;
 const MAX_TASK_PLAN_MESSAGE_BYTES: usize = 64 * 1024;
+/// Trần hợp lý cho `n_ctx` của `llm:swap_model` (1M token, phải vừa `u32` và >= 1 — LD02-04).
+const MAX_SWAP_N_CTX: u32 = 1_048_576;
 
 fn parse_optional_sampling_param(
     payload: &Value,
@@ -157,9 +159,14 @@ async fn swap_model(state: Arc<AppState>, payload: Value) -> Result<Value, Strin
             let raw = v
                 .as_u64()
                 .ok_or_else(|| "Invalid 'n_ctx': expected unsigned integer".to_string())?;
-            let parsed = usize::try_from(raw)
-                .map_err(|_| format!("Invalid 'n_ctx': {raw} overflows usize"))?;
-            Some(parsed)
+            let parsed_u32 =
+                u32::try_from(raw).map_err(|_| format!("Invalid 'n_ctx': {raw} overflows u32"))?;
+            if !(1..=MAX_SWAP_N_CTX).contains(&parsed_u32) {
+                return Err(format!(
+                    "Invalid 'n_ctx': {parsed_u32} must be within 1..={MAX_SWAP_N_CTX}"
+                ));
+            }
+            Some(parsed_u32 as usize)
         }
     };
     let n_gpu_layers = match payload.get("n_gpu_layers") {
