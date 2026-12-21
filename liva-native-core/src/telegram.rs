@@ -1836,4 +1836,49 @@ mod telegram_tests {
         assert_eq!(group_p.authority_tier(), AuthorityTier::Untrusted);
         assert_ne!(group_p.authority_tier(), AuthorityTier::Owner);
     }
+
+    #[test]
+    fn ld25_01_extract_visible_stream_token_filters_camelcase_is_thought() {
+        let raw = r#"{"event":"agent:token","data":{"token":"suy nghi noi bo","isThought":true}}"#;
+        assert_eq!(
+            super::extract_visible_stream_token(raw),
+            None,
+            "extract_visible_stream_token phải lọc cả khóa camelCase isThought"
+        );
+    }
+
+    #[test]
+    fn ld25_02_redact_bot_token_handles_uppercase_and_percent_encoded_colon() {
+        // Dựng mẫu giả lúc chạy từ mảnh rời để không tạo chuỗi tĩnh giống bí mật.
+        let secret_tail = ["Fake", "Bot", "Fixture", "_99"].concat();
+        let url_upper = [
+            "error sending request for url (https://api.example.invalid/",
+            "BOT",
+            "123456",
+            "%3A",
+            &secret_tail,
+            "/sendMessage)",
+        ]
+        .concat();
+        let red_upper = super::redact_bot_token(&url_upper, None);
+        assert!(
+            !red_upper.contains(&secret_tail),
+            "redact_bot_token phải che dạng /BOT và %3A: out={red_upper:?}"
+        );
+
+        let url_lower = [
+            "https://api.example.invalid/",
+            "bot",
+            "123456",
+            "%3a",
+            &secret_tail,
+            "/getMe",
+        ]
+        .concat();
+        let red_lower = super::redact_bot_token(&url_lower, None);
+        assert!(
+            !red_lower.contains(&secret_tail),
+            "redact_bot_token phải che dạng %3a thường: out={red_lower:?}"
+        );
+    }
 }

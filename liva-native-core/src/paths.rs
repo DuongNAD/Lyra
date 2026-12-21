@@ -797,4 +797,75 @@ mod mmproj_path_tests {
         });
         assert_eq!(configured_mmproj_path_from_config(&cfg), None);
     }
+
+    #[test]
+    fn ld25_03_resolve_resource_path_empty_and_whitespace_must_not_return_parent_dir() {
+        let empty = resolve_resource_path("");
+        assert_ne!(
+            empty,
+            std::path::Path::new(".."),
+            "resolve_resource_path(\"\") không được trả về thư mục cha '..'"
+        );
+        let blank = resolve_resource_path("   ");
+        assert_ne!(
+            blank,
+            std::path::Path::new(".."),
+            "resolve_resource_path(\"   \") không được trả về thư mục cha '..'"
+        );
+    }
+
+    #[test]
+    fn ld25_03_database_path_ignores_whitespace_only_env() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct RestoreEnv(&'static str, Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.1 {
+                        Some(v) => std::env::set_var(self.0, v),
+                        None => std::env::remove_var(self.0),
+                    }
+                }
+            }
+        }
+        let prev = std::env::var_os("LIVA_DB_PATH");
+        let _restore = RestoreEnv("LIVA_DB_PATH", prev);
+        unsafe {
+            std::env::set_var("LIVA_DB_PATH", "   \t ");
+        }
+        assert_eq!(
+            database_path(),
+            default_database_path(),
+            "LIVA_DB_PATH chỉ gồm khoảng trắng phải rơi về default_database_path()"
+        );
+    }
+
+    #[test]
+    fn ld25_04_data_dir_honors_explicit_liva_home_over_cwd_config() {
+        static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct RestoreEnv(&'static str, Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.1 {
+                        Some(v) => std::env::set_var(self.0, v),
+                        None => std::env::remove_var(self.0),
+                    }
+                }
+            }
+        }
+        let prev = std::env::var_os("LIVA_HOME");
+        let _restore = RestoreEnv("LIVA_HOME", prev);
+        let isolated = tempfile::tempdir().expect("isolated LIVA_HOME");
+        unsafe {
+            std::env::set_var("LIVA_HOME", isolated.path());
+        }
+        assert_eq!(
+            data_dir(),
+            isolated.path().join("data"),
+            "LIVA_HOME đặt tường minh phải thắng vòng dò CWD/.. trong data_dir()"
+        );
+    }
 }
