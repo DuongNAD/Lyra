@@ -35,7 +35,8 @@ const PAIRING_CAMERA_SOURCE_SET: ReadonlySet<string> = new Set(PAIRING_CAMERA_SO
 const PAIRING_CAMERA_CLOSE_REASON_SET: ReadonlySet<string> = new Set(PAIRING_CAMERA_CLOSE_REASONS);
 const ALLOWED_QR_PARAMS: ReadonlySet<string> = new Set(['host', 'port', 'fp', 'code']);
 
-const HOST_ALLOWED_RE = /^[A-Za-z0-9._:-]+$/;
+const HOST_NAME_ALLOWED_RE = /^[A-Za-z0-9._-]+$/;
+const IPV6_CHARS_RE = /^[0-9a-fA-F:.]+$/;
 const WHITESPACE_RE = /\s/;
 const HEX_64_RE = /^[0-9a-fA-F]{64}$/;
 const PIN_PLAIN_RE = /^[0-9]{6}$/;
@@ -153,7 +154,19 @@ export function evaluatePairingCameraGate(input: PairingCameraGateInput): Pairin
   return { allowed: true, ttlMs: clamped };
 }
 
-/** Kiểm định host IP/hostname máy chạy LIVA (khớp quy tắc `scripts/cup-pair.mjs`). */
+function isValidIpv6Literal(inner: string): boolean {
+  if (inner.length === 0 || !inner.includes(':') || !IPV6_CHARS_RE.test(inner)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(`http://[${inner}]/`);
+    return parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']');
+  } catch {
+    return false;
+  }
+}
+
+/** Kiểm định host IP/hostname máy chạy LIVA (khớp `crates/liva-body-link/src/pairing.rs` & `scripts/cup-pair.mjs`). */
 export function normalizePairingHost(raw: string): string | null {
   if (typeof raw !== 'string') return null;
   const host = raw.trim();
@@ -170,7 +183,15 @@ export function normalizePairingHost(raw: string): string | null {
   ) {
     return null;
   }
-  if (!HOST_ALLOWED_RE.test(host)) return null;
+  if (host.startsWith('[') || host.endsWith(']')) {
+    if (!host.startsWith('[') || !host.endsWith(']')) return null;
+    const inner = host.slice(1, -1);
+    return isValidIpv6Literal(inner) ? `[${inner}]` : null;
+  }
+  if (host.includes(':')) {
+    return isValidIpv6Literal(host) ? `[${host}]` : null;
+  }
+  if (!HOST_NAME_ALLOWED_RE.test(host)) return null;
   return host;
 }
 
