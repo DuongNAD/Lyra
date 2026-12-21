@@ -1279,3 +1279,44 @@ describe('K251 Câu 4(a) — Chromium Managed Policy loopback-only & install/uni
     expect(uninstallSh).toContain('/etc/chromium/policies/managed/liva-cup-media.json');
   });
 });
+
+describe('LD28-02 & LD28-04 — phủ nhánh IPv6 literal & race getUserMedia reject sau stop()', () => {
+  it('normalizePairingHost kiểm định đầy đủ IPv6 chuẩn RFC-4291 gồm cả IPv4-mapped và các mẫu sai', () => {
+    expect(normalizePairingHost('::ffff:192.168.1.25')).toBe('[::ffff:192.168.1.25]');
+    expect(normalizePairingHost('[::ffff:192.168.1.25]')).toBe('[::ffff:192.168.1.25]');
+    expect(normalizePairingHost('2001:db8:0:0:0:0:0:1')).toBe('[2001:db8:0:0:0:0:0:1]');
+    expect(normalizePairingHost('2001::db8::1')).toBeNull();
+    expect(normalizePairingHost('::ffff:192.168.1')).toBeNull();
+    expect(normalizePairingHost('::ffff:192.168.1.256')).toBeNull();
+    expect(normalizePairingHost('::ffff:01.2.3.4')).toBeNull();
+    expect(normalizePairingHost('::ffff:192.168.1.1:1')).toBeNull();
+    expect(normalizePairingHost('[gggg::1]')).toBeNull();
+    expect(normalizePairingHost('1:2:3:4:5:6:7:8:9')).toBeNull();
+    expect(normalizePairingHost('1:2:3:4:5:6:7')).toBeNull();
+  });
+
+  it('CupQrScannerController bỏ qua sạch khi getUserMedia reject sau khi stop() đã huỷ phiên', async () => {
+    let rejectMedia!: (err: unknown) => void;
+    const onError = vi.fn();
+    const scanner = new CupQrScannerController({
+      onPairingQr: vi.fn(),
+      onError,
+      getUserMedia: () =>
+        new Promise<MediaStream>((_res, rej) => {
+          rejectMedia = rej;
+        }),
+      workerFactory: () =>
+        ({
+          onmessage: null,
+          onerror: null,
+          postMessage: vi.fn(),
+          terminate: vi.fn(),
+        }) as unknown as Worker,
+    });
+    const openPromise = scanner.open({ ttlMs: 5_000, source: 'wake_double_clap' });
+    scanner.stop('cancelled_before_reject');
+    rejectMedia(new Error('late_camera_fail'));
+    expect(await openPromise).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+});

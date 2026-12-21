@@ -519,5 +519,52 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     });
     expect(second.ok).toBe(true);
     expect(ntpCaptureSpy).toHaveBeenCalledTimes(2);
+
+    // 4. dispose() trong lúc await captureFrame() -> trả DELEGATE_DISPOSED và không phát khung ảnh
+    const midDisposeDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: vi.fn(),
+      captureFrame: async () => {
+        midDisposeDelegate.dispose();
+        return fakeJpegFrame(1024);
+      },
+    });
+    const midDisposeRes = await midDisposeDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-mid-dispose',
+      action: 'capture_frame',
+    });
+    expect(midDisposeRes.ok).toBe(false);
+    expect(midDisposeRes.error_code).toBe('DELEGATE_DISPOSED');
+
+    // 5. Nắp che đóng giữa vòng thử nén bậc thang -> dừng ngay trả CAMERA_SHUTTER_CLOSED
+    let shutterStepClosed = false;
+    let attempt = 0;
+    const stepShutterDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot({ shutterClosed: shutterStepClosed }),
+      onCameraNoticeChange: vi.fn(),
+      captureFrame: async () => {
+        attempt += 1;
+        shutterStepClosed = true;
+        // Lượt đầu quá cỡ để sang lượt thử chất lượng kế tiếp
+        return fakeJpegFrame(CUP_PHOTO_MAX_RAW_BYTES + 4096);
+      },
+    });
+    const stepShutterRes = await stepShutterDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-step-shutter',
+      action: 'capture_frame',
+    });
+    expect(attempt).toBe(1);
+    expect(stepShutterRes.ok).toBe(false);
+    expect(stepShutterRes.error_code).toBe('CAMERA_SHUTTER_CLOSED');
   });
 });
