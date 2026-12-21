@@ -613,7 +613,13 @@ impl ActiveRecallManager {
             );
         }
 
-        let key_display: String = sanitize_untrusted(&matched_key.replace(['_', '-'], " "))
+        let sanitized_key = sanitize_untrusted(&matched_key);
+        let readable_key = if matched_key.contains('<') {
+            sanitized_key
+        } else {
+            sanitized_key.replace(['_', '-'], " ")
+        };
+        let key_display: String = readable_key
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect::<String>()
