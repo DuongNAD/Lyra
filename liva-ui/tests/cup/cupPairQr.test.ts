@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
@@ -157,23 +158,30 @@ describe('K251 cupPairQr.ts — kiểm định URI, chốt fail-closed và che b
     expect(normalizePairingCode(null as unknown as string)).toBeNull();
   });
 
-  it('LD28-02: chấp nhận IPv6 bọc ngoặc vuông ([::1], [fe80::1]) khớp LD07-06 và từ chối giả mạo host:port', () => {
-    expect(normalizePairingHost('[::1]')).toBe('[::1]');
-    expect(normalizePairingHost('[fe80::1]')).toBe('[fe80::1]');
-    expect(normalizePairingHost('[2001:db8::1]')).toBe('[2001:db8::1]');
-    expect(normalizePairingHost('::1')).toBe('[::1]');
+  it('LD28-02: chấp nhận IPv6 có/không ngoặc vuông nhưng trả địa chỉ không ngoặc để bridge IpAddr parse được, từ chối giả mạo host:port', () => {
+    expect(normalizePairingHost('[::1]')).toBe('::1');
+    expect(normalizePairingHost('[fe80::1]')).toBe('fe80::1');
+    expect(normalizePairingHost('[2001:db8::1]')).toBe('2001:db8::1');
+    expect(normalizePairingHost('::1')).toBe('::1');
+    expect(normalizePairingHost('fd00::1')).toBe('fd00::1');
+    expect(normalizePairingHost('[fd00::1]')).toBe('fd00::1');
 
-    const ipv6Uri = `liva-pair://v1?host=[::1]&port=9443&fp=${VALID_FP}&code=${SAMPLE_PIN}`;
+    const ipv6Uri = `liva-pair://v1?host=[fd00::1]&port=9443&fp=${VALID_FP}&code=${SAMPLE_PIN}`;
     const parsedIpv6 = parsePairingQrUri(ipv6Uri);
     expect(parsedIpv6).toEqual({
       ok: true,
       value: {
-        host: '[::1]',
+        host: 'fd00::1',
         port: 9443,
         serverFp: VALID_FP_LOWER,
         code: SAMPLE_PIN,
       },
     });
+    if (parsedIpv6.ok) {
+      expect(isIP(parsedIpv6.value.host)).toBe(6);
+      expect(parsedIpv6.value.host).not.toContain('[');
+      expect(parsedIpv6.value.host).not.toContain(']');
+    }
 
     // Từ chối mọi chuỗi host:port giả mạo hoặc IPv6 sai cú pháp
     expect(normalizePairingHost('192.168.1.25:9999')).toBeNull();
@@ -1282,9 +1290,9 @@ describe('K251 Câu 4(a) — Chromium Managed Policy loopback-only & install/uni
 
 describe('LD28-02 & LD28-04 — phủ nhánh IPv6 literal & race getUserMedia reject sau stop()', () => {
   it('normalizePairingHost kiểm định đầy đủ IPv6 chuẩn RFC-4291 gồm cả IPv4-mapped và các mẫu sai', () => {
-    expect(normalizePairingHost('::ffff:192.168.1.25')).toBe('[::ffff:192.168.1.25]');
-    expect(normalizePairingHost('[::ffff:192.168.1.25]')).toBe('[::ffff:192.168.1.25]');
-    expect(normalizePairingHost('2001:db8:0:0:0:0:0:1')).toBe('[2001:db8:0:0:0:0:0:1]');
+    expect(normalizePairingHost('::ffff:192.168.1.25')).toBe('::ffff:192.168.1.25');
+    expect(normalizePairingHost('[::ffff:192.168.1.25]')).toBe('::ffff:192.168.1.25');
+    expect(normalizePairingHost('2001:db8:0:0:0:0:0:1')).toBe('2001:db8:0:0:0:0:0:1');
     expect(normalizePairingHost('2001::db8::1')).toBeNull();
     expect(normalizePairingHost('::ffff:192.168.1')).toBeNull();
     expect(normalizePairingHost('::ffff:192.168.1.256')).toBeNull();
@@ -1293,6 +1301,108 @@ describe('LD28-02 & LD28-04 — phủ nhánh IPv6 literal & race getUserMedia re
     expect(normalizePairingHost('[gggg::1]')).toBeNull();
     expect(normalizePairingHost('1:2:3:4:5:6:7:8:9')).toBeNull();
     expect(normalizePairingHost('1:2:3:4:5:6:7')).toBeNull();
+  });
+
+  it('PR #567 B1: pair_submit qua IPC từ QR và Form B gửi host IPv6 không ngoặc parse được thành IpAddr', async () => {
+    const transport = new MockCupTransport();
+    const wrapper = mount(CupApp, {
+      props: { transport },
+      global: { stubs: CupAppStubs },
+    });
+    await flushPromises();
+
+    transport.emitControl({ type: 'status', connection: 'unpaired', paired: false });
+    await flushPromises();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', code: 'F2' }));
+    await flushPromises();
+
+    await wrapper.find('[data-testid="cup-pair-host-input"]').setValue('[fd00::1]');
+    await wrapper.find('[data-testid="cup-pair-port-input"]').setValue('9443');
+    await wrapper.find('[data-testid="cup-pair-code-input"]').setValue(SAMPLE_PIN);
+    await wrapper.find('[data-testid="cup-pair-form"]').trigger('submit');
+    await flushPromises();
+
+    const submitMsg = transport.sentControls.find((m) => m.type === 'pair_submit');
+    expect(submitMsg).toEqual({
+      type: 'pair_submit',
+      host: 'fd00::1',
+      port: 9443,
+      code: SAMPLE_PIN,
+    });
+    expect(submitMsg && submitMsg.type === 'pair_submit' ? isIP(submitMsg.host) : 0).toBe(6);
+    wrapper.unmount();
+  });
+
+  it('PR #567 B2: mở phiên QR 2 trong lúc video.play() phiên 1 còn treo không xoá deadlineTimer hay cancelOpeningWait của phiên 2', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePlay1!: () => void;
+      let resolveGum2!: (stream: MediaStream) => void;
+      const stream1 = createFakeStream();
+      const stream2 = createFakeStream();
+      let gumCall = 0;
+      const onTimeout = vi.fn();
+
+      const scanner = new CupQrScannerController({
+        onPairingQr: vi.fn(),
+        onTimeout,
+        getUserMedia: () => {
+          gumCall += 1;
+          if (gumCall === 1) {
+            return Promise.resolve(stream1.stream);
+          }
+          return new Promise<MediaStream>((resolve) => {
+            resolveGum2 = resolve;
+          });
+        },
+        createVideoElement: () => {
+          if (gumCall === 1) {
+            return {
+              play: () =>
+                new Promise<void>((resolve) => {
+                  resolvePlay1 = resolve;
+                }),
+              pause: vi.fn(),
+            } as unknown as HTMLVideoElement;
+          }
+          return {
+            play: vi.fn().mockResolvedValue(undefined),
+            pause: vi.fn(),
+          } as unknown as HTMLVideoElement;
+        },
+        workerFactory: () => createMockWorker(),
+        captureFrame: () => null,
+      });
+
+      const open1 = scanner.open({ ttlMs: 5_000, source: 'wake_double_clap' });
+      // Chờ phiên 1 lấy stream1 và dừng tại await video.play()
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Mở phiên 2 với TTL 2000ms trong lúc phiên 1 vẫn treo tại video.play()
+      const open2 = scanner.open({ ttlMs: 2_000, source: 'wrist_button' });
+
+      // Phiên 1 kết thúc video.play() muộn -> nhánh cũ KHÔNG được đụng vào this.* của phiên 2
+      resolvePlay1();
+      expect(await open1).toBe(false);
+      expect(stream1.stopSpy).toHaveBeenCalledTimes(1);
+
+      // Phiên 2 hoàn tất getUserMedia -> phải mở thành công (true) và vẫn hết hạn đúng TTL 2000ms
+      resolveGum2(stream2.stream);
+      expect(await open2).toBe(true);
+      expect(scanner.getSnapshot().phase).toBe('scanning');
+      expect(scanner.getSnapshot().active).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(onTimeout).toHaveBeenCalledTimes(1);
+      expect(stream2.stopSpy).toHaveBeenCalledTimes(1);
+      expect(scanner.getSnapshot().active).toBe(false);
+      expect(scanner.getSnapshot().phase).toBe('idle');
+      scanner.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('CupQrScannerController bỏ qua sạch khi getUserMedia reject sau khi stop() đã huỷ phiên', async () => {
