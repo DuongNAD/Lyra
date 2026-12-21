@@ -576,7 +576,7 @@ mod tests {
         let big_id_dir = tam("ld04-11-big-skill-id");
         std::fs::create_dir_all(&big_id_dir).unwrap();
         let oversized = "X".repeat(1024);
-        std::fs::write(big_id_dir.join(super::SKILL_ID_FILE), &oversized).unwrap();
+        std::fs::write(big_id_dir.join(crate::skills::SKILL_ID_FILE), &oversized).unwrap();
         let expected_fallback: String = sha_hex("name:demo-big").chars().take(32).collect();
         let got = doc_skill_id(&big_id_dir, "demo-big");
         assert_eq!(
@@ -591,7 +591,7 @@ mod tests {
         std::fs::create_dir_all(&skill_dir).unwrap();
         let secret_file = sym_root.join("secret.txt");
         std::fs::write(&secret_file, "TOP_SECRET_VALUE\n").unwrap();
-        let link_path = skill_dir.join(super::SKILL_ID_FILE);
+        let link_path = skill_dir.join(crate::skills::SKILL_ID_FILE);
 
         #[cfg(unix)]
         let linked = std::os::unix::fs::symlink(&secret_file, &link_path).is_ok();
