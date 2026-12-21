@@ -5,6 +5,14 @@ import net from 'node:net'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import {
+  doiModel,
+  extractSseData,
+  inspectWav,
+  parseOpenAiPort,
+  resolveOpenAiToken,
+} from './openai-api-check.mjs'
+import { resolveBinary } from './gateway-quickstart.mjs'
 
 const EXAMPLES_DIR = path.dirname(fileURLToPath(import.meta.url))
 const OPENAI_CHECK_SCRIPT = path.join(EXAMPLES_DIR, 'openai-api-check.mjs')
@@ -200,7 +208,7 @@ test('LD33-03a: openai-api-check rejects invalid OPENAI_PORT values immediately'
 })
 
 test('LD33-04: gateway-quickstart rejects --bin when missing a path or followed by another flag', async () => {
-  for (const args of [['--bin', '--release'], ['--bin'], ['--bin', '']]) {
+  for (const args of [['--bin', '--release'], ['--bin'], ['--bin', ''], ['--bin=--release'], ['--bin=']]) {
     const res = await runNode(QUICKSTART_SCRIPT, args, { timeoutMs: 5_000 })
     assert.equal(res.timedOut, false, `timed out for args=${JSON.stringify(args)}`)
     assert.notEqual(res.code, 0, `expected non-zero exit for args=${JSON.stringify(args)}`)
@@ -210,4 +218,68 @@ test('LD33-04: gateway-quickstart rejects --bin when missing a path or followed 
       `expected explicit --bin argument error for ${JSON.stringify(args)}, got:\n${res.stdout}\n${res.stderr}`,
     )
   }
+
+  assert.equal(
+    resolveBinary(['--bin', './custom/liva-native-core'], {}),
+    path.resolve('./custom/liva-native-core'),
+  )
+  assert.equal(
+    resolveBinary(['--bin=./custom/liva-native-core'], {}),
+    path.resolve('./custom/liva-native-core'),
+  )
+})
+
+test('LD33 unit checks: inspectWav RIFF odd-padding & truncation, extractSseData, parseOpenAiPort, resolveOpenAiToken, doiModel retry', async (t) => {
+  // Odd-length LIST chunk (5 bytes payload + 1 pad byte) before data chunk.
+  const oddList = Buffer.concat([
+    Buffer.from('LIST', 'ascii'),
+    Buffer.from([5, 0, 0, 0]),
+    Buffer.from('INFO!', 'ascii'),
+    Buffer.from([0]), // word-alignment pad byte
+  ])
+  const baseWav = buildWavWithFactChunk(64)
+  // Insert oddList right after 'WAVE' (offset 12) and adjust RIFF size.
+  const bodyWithOdd = Buffer.concat([baseWav.subarray(8, 12), oddList, baseWav.subarray(12)])
+  const wavWithOdd = Buffer.alloc(8 + bodyWithOdd.length)
+  wavWithOdd.write('RIFF', 0, 4, 'ascii')
+  wavWithOdd.writeUInt32LE(bodyWithOdd.length, 4)
+  bodyWithOdd.copy(wavWithOdd, 8)
+  const parsedOdd = inspectWav(wavWithOdd)
+  assert.equal(parsedOdd.isWav, true)
+  assert.equal(parsedOdd.valid, true)
+  assert.equal(parsedOdd.dataSize, 64)
+
+  // Truncated WAV (drop last 10 PCM bytes without updating headers) must fail.
+  const truncated = inspectWav(baseWav.subarray(0, baseWav.length - 10))
+  assert.equal(truncated.isWav, true)
+  assert.equal(truncated.valid, false)
+
+  // SSE multi-line data + no-space data:
+  assert.equal(extractSseData('event: message\ndata: line1\ndata:line2'), 'line1\nline2')
+  assert.equal(extractSseData(': keep-alive'), null)
+
+  // Port & token helpers
+  assert.equal(parseOpenAiPort(undefined), 8003)
+  assert.equal(parseOpenAiPort(' 8080 '), 8080)
+  assert.throws(() => parseOpenAiPort('8003abc'), RangeError)
+  assert.equal(resolveOpenAiToken({ LIVA_OPENAI_TOKEN: '  tok-a  ', OPENAI_API_KEY: 'tok-b' }), 'tok-a')
+  assert.equal(resolveOpenAiToken({ OPENAI_API_KEY: 'tok-b' }), 'tok-b')
+
+  // doiModel retries on "No model loaded" then succeeds on 200.
+  let attempts = 0
+  const srv = http.createServer((req, res) => {
+    attempts += 1
+    if (attempts === 1) {
+      res.writeHead(503, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'No model loaded' } }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ object: 'chat.completion', choices: [{ message: { content: 'ok' } }] }))
+  })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => srv.close(resolve)))
+  const ready = await doiModel({ port: srv.address().port, retryDelayMs: 10, hanGio: 5_000 })
+  assert.equal(ready, true)
+  assert.equal(attempts, 2)
 })
