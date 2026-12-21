@@ -1,8 +1,7 @@
 ---
 title: "Crate liva-storage"
 updated: 2026-12-07
-commit: 2772cf35
-stale-ok: ce30c26e
+commit: d86c441c
 status: living
 covers:
   - crates/liva-storage/Cargo.toml
@@ -70,17 +69,17 @@ Pool đọc của native-core mở file với `SQLITE_OPEN_READ_ONLY` nên nhậ
 
 - Kênh Tokio có giới hạn 1024 lệnh; vòng lặp chạy trên luồng OS riêng tên `liva-db-writer-actor`, giữ một kết nối ghi cố định.
 - Gom lô bằng `try_recv` tới tối đa 50 lệnh, **không chờ theo thời gian**: hàng đợi rỗng là xử lý ngay. Lô dừng khi gặp `Flush` hoặc `Execute`; lệnh đầu là `Flush` hoặc `Execute` thì chạy riêng.
-- `liva-native-core/src/db_actor.rs#process_write_batch` tách `CheckpointWal` ra ngoài giao dịch (`PRAGMA wal_checkpoint(PASSIVE)` không chạy được trong transaction); phần còn lại chạy trong `BEGIN IMMEDIATE … COMMIT` (`liva-native-core/src/db_actor.rs#process_transactional_batch`). Một lệnh lỗi thì `ROLLBACK`, báo lỗi cho lệnh đó qua `oneshot` và báo rollback cho các lệnh khác trong lô.
+- `liva-native-core/src/db_actor.rs#process_write_batch` tách `CheckpointWal` ra ngoài giao dịch (`PRAGMA wal_checkpoint(PASSIVE)` không chạy được trong transaction); phần còn lại chạy trong `BEGIN IMMEDIATE … COMMIT` (`liva-native-core/src/db_actor.rs#process_transactional_batch`). Mỗi lệnh chạy trong `SAVEPOINT` riêng: lệnh lỗi chỉ bị `ROLLBACK TO` + `RELEASE` một mình, chỉ người gọi nó nhận `Err` qua `oneshot`; các lệnh hợp lệ khác trong lô (trước và sau nó) vẫn được commit, và thông báo, biến đổi đồ thị CSR chỉ áp dụng cho lệnh thành công, sau `COMMIT`. Nếu `COMMIT` lỗi thì `ROLLBACK`, mọi lệnh đang chờ nhận `Err` và không áp biến đổi đồ thị nào; nếu chính `SAVEPOINT`/`RELEASE`/`ROLLBACK TO` lỗi (ví dụ một thao tác tự `COMMIT`) thì huỷ cả giao dịch, mọi lệnh đang chờ và còn lại đều nhận `Err`. Phản hồi `rowid` của `AppendSessionEvent` cũng chỉ gửi sau `COMMIT`.
 - `DbWriteCommand` của native-core có 14 biến thể có kiểu (`PersistTurn`, `PersistTurnsBatch`, `Execute`, `CheckpointWal`, `ReinforceMemories`, `SaveAgentCheckpoint`, `UpdateFactRecallStats`, `TouchFactAccess`, `Flush`, `InsertL3Triple`, `InsertL3TriplesBatch`, `InsertL3Node`, `InsertL3Edge`, `AppendSessionEvent`) và cập nhật ảnh `CsrGraph` sau khi commit.
 - `liva-native-core/src/db_actor.rs#DbActorHandle::to_storage_handle` tạo một `liva_storage::DbActorHandle` (kênh 256) và chuyển từng lệnh của crate này sang actor native-core. `build_app_state` đưa handle đó cho `liva-cua`.
 
-**Vòng lặp của crate này — [THIẾU]** (`crates/liva-storage/src/lib.rs#run_db_actor`): là hàm `async` chạy trên Tokio, nhận `max_batch_size` và `max_batch_wait` làm tham số, có cùng kiểu xử lý `BEGIN IMMEDIATE`/`ROLLBACK`/`COMMIT` (`crates/liva-storage/src/lib.rs#process_transactional_batch`). `DbWriteCommand` ở đây có 4 biến thể: `Execute`, `Flush`, `CheckpointWal`, `AppendSessionEvent` (ghi vào bảng `session_events`, trả `rowid`). Chưa có đường chạy nào gọi vòng lặp này.
+**Vòng lặp của crate này — [THIẾU]** (`crates/liva-storage/src/lib.rs#run_db_actor`): là hàm `async` chạy trên Tokio, nhận `max_batch_size` và `max_batch_wait` làm tham số, gom lô vào một `BEGIN IMMEDIATE … COMMIT` nhưng mỗi lệnh `Execute`/`AppendSessionEvent` chạy trong `SAVEPOINT` riêng (`crates/liva-storage/src/lib.rs#process_transactional_batch`): lệnh lỗi chỉ bị `ROLLBACK TO` một mình và chỉ người gọi nó nhận `Err`, các lệnh hợp lệ khác trong lô vẫn được commit; người gọi chỉ được báo sau `COMMIT`, nếu `COMMIT` lỗi thì mọi người gọi đang chờ đều nhận `Err`. Sau mỗi lô, nếu kết nối không còn ở chế độ autocommit hoặc `COMMIT`/`ROLLBACK` lỗi thì actor bỏ kết nối cố định để lấy kết nối mới ở lô sau. Cùng ngữ nghĩa cách ly từng lệnh với actor của native-core. `DbWriteCommand` ở đây có 4 biến thể: `Execute`, `Flush`, `CheckpointWal`, `AppendSessionEvent` (ghi vào bảng `session_events`, trả `rowid`). Chưa có đường chạy nào gọi vòng lặp này.
 
 Actor tuần tự hoá việc ghi nhưng không bỏ được hoàn toàn lỗi khoá: native-core vẫn có `liva-native-core/src/db.rs#is_transient_sqlite_lock_error` để thử lại khi gặp `SQLITE_BUSY`/`SQLITE_LOCKED`. Thông lượng ghi: chưa đo.
 
 ## 5. Trie khoá fact
 
-`FactTrie` là trie theo từng ký tự, không nén cạnh: mỗi nút giữ `children: Vec<(char, TrieNode)>` đã sắp xếp để tìm nhị phân, cờ kết thúc từ và danh sách `fact_keys` (`crates/liva-storage/src/lib.rs:417-422`).
+`FactTrie` là trie theo từng ký tự, không nén cạnh: mỗi nút giữ `children: Vec<(char, TrieNode)>` đã sắp xếp để tìm nhị phân, cờ kết thúc từ và danh sách `fact_keys` (`crates/liva-storage/src/lib.rs:501-507`).
 
 - `crates/liva-storage/src/lib.rs#FactTrie::insert`: `trim` + chữ thường rồi chèn; gắn `fact_key` ở nút cuối, không trùng lặp.
 - `crates/liva-storage/src/lib.rs#FactTrie::search`: với mỗi vị trí bắt đầu trong câu người dùng, đi xuống trie tối đa 64 ký tự (`MAX_MATCH_DEPTH`), gom mọi `fact_key` gặp trên đường, bỏ trùng. Độ trễ: chưa đo.

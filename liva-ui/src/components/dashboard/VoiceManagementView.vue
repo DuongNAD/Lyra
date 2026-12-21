@@ -3,7 +3,7 @@
  * VoiceManagementView.vue — Voice status and training control surface
  * [v25] Multi-voice profile support with Edge-TTS voice switching
  */
-import { computed, onActivated, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { useGateway, type VoiceAudioSettingsSnapshot } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
 import {
@@ -276,15 +276,11 @@ const previewAudioSettings = () => {
   });
 };
 
+// LD12-08: chỉ MỘT lệnh voice:tts_speak (qua clone.previewVoice) mang speed/volume đã chọn.
+// Trước đây còn gateway.sendMsg trùng lệnh rồi lệnh thứ hai flush:true không có speed/volume.
 const ngheThu = async () => {
   const sampleText = t("vm_preview_sentence");
-  gateway.sendMsg("voice:tts_speak", {
-    text: sampleText,
-    flush: true,
-    speed: ttsSpeed.value,
-    volume: ttsVolume.value,
-  });
-  await clone.previewVoice(sampleText);
+  await clone.previewVoice(sampleText, { speed: ttsSpeed.value, volume: ttsVolume.value });
 };
 
 const nhanGioiTinh = (gender: string) =>
@@ -312,6 +308,10 @@ let scriptProcessor: ScriptProcessorNode | null = null;
 let recordedChunks: Float32Array[] = [];
 let recordedSampleRate = 16000;
 let recordingTimer: ReturnType<typeof setInterval> | null = null;
+// LD12-09: khoá chống gọi chồng khi hộp quyền micro còn mở, và số phiên để huỷ phiên đang chờ
+// (rời tab KeepAlive / unmount) — luồng micro đến muộn của phiên đã huỷ phải bị đóng ngay.
+let startingRecording = false;
+let recordingSession = 0;
 
 const revokePreviewUrl = () => {
   if (clonePreviewUrl.value && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
@@ -396,13 +396,29 @@ const stopRecording = () => {
   setSampleWav(wav, t("vm_clone_mic_label", { sec: secs }), secs);
 };
 
+// Huỷ phiên đang chờ quyền micro và dừng bản thu đang chạy (nếu có).
+const cancelRecordingSession = () => {
+  recordingSession += 1;
+  startingRecording = false;
+  if (isRecording.value) stopRecording();
+  else stopRecordingResources();
+};
+
 const startRecording = async () => {
+  if (startingRecording || isRecording.value) return;
   cloneLocalError.value = null;
   clone.error.value = null;
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
     cloneLocalError.value = t("vm_err_no_mic_support");
     return;
   }
+  const session = ++recordingSession;
+  startingRecording = true;
+  const releaseStream = (s: MediaStream) => {
+    for (const track of s.getTracks()) {
+      try { track.stop(); } catch { /* noop */ }
+    }
+  };
   try {
     const requestedMicId = normalizeInputDeviceId(selectedInputDeviceId.value);
     let stream: MediaStream;
@@ -413,6 +429,7 @@ const startRecording = async () => {
         });
       } catch (micErr) {
         const errName = (micErr as { name?: string } | null)?.name ?? "";
+        if (session !== recordingSession) return;
         if (errName === "OverconstrainedError" || errName === "NotFoundError") {
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           showToast(t("vm_mic_clone_fallback"));
@@ -423,11 +440,16 @@ const startRecording = async () => {
     } else {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     }
+    if (session !== recordingSession) {
+      // Phiên đã bị huỷ (rời tab/unmount) trong lúc chờ quyền micro: không giữ micro.
+      releaseStream(stream);
+      return;
+    }
     const AudioCtxCtor =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtxCtor) {
-      for (const track of stream.getTracks()) track.stop();
+      releaseStream(stream);
       cloneLocalError.value = t("vm_err_no_audio_ctx");
       return;
     }
@@ -458,12 +480,15 @@ const startRecording = async () => {
       }
     }, 500);
   } catch (err) {
+    if (session !== recordingSession) return;
     stopRecordingResources();
     isRecording.value = false;
     cloneLocalError.value =
       err instanceof Error
         ? t("vm_err_mic_open_detail", { error: err.message })
         : t("vm_err_mic_open");
+  } finally {
+    if (session === recordingSession) startingRecording = false;
   }
 };
 
@@ -709,13 +734,23 @@ onActivated(() => {
   void refreshAudioInputDevices();
   void loadVoiceAudioSettings();
 });
+// LD12-09: DashboardApp bọc view trong <KeepAlive> nên rời tab chỉ deactivate — phải dừng thu tại đây.
+onDeactivated(() => {
+  cancelRecordingSession();
+});
 onUnmounted(() => {
   detachAudioStorageSync?.();
   detachAudioStorageSync = null;
   if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.removeEventListener === "function") {
     navigator.mediaDevices.removeEventListener("devicechange", handleMediaDeviceChange);
   }
+  recordingSession += 1;
+  startingRecording = false;
   stopRecordingResources();
+  if (statusTimer) {
+    clearTimeout(statusTimer);
+    statusTimer = null;
+  }
   revokePreviewUrl();
 });
 </script>
