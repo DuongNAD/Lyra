@@ -141,6 +141,7 @@ export class CupQrScannerController implements CupQrScannerLike {
   private workerFrameTimer: ReturnType<typeof setTimeout> | null = null;
   private cancelOpeningWait: (() => void) | null = null;
   private deadlineAtMs = 0;
+  private readonly stoppedStreams = new WeakSet<MediaStream>();
 
   private snapshot: CupQrScannerSnapshot = {
     active: false,
@@ -199,6 +200,12 @@ export class CupQrScannerController implements CupQrScannerLike {
     }
   }
 
+  private stopStreamOnce(stream: MediaStream | null): void {
+    if (!stream || this.stoppedStreams.has(stream)) return;
+    this.stoppedStreams.add(stream);
+    stopAllTracks(stream);
+  }
+
   private releaseMediaAndWorker(): void {
     const cancelOpening = this.cancelOpeningWait;
     this.cancelOpeningWait = null;
@@ -206,7 +213,7 @@ export class CupQrScannerController implements CupQrScannerLike {
     this.clearTimers();
     this.workerInFlight = false;
 
-    stopAllTracks(this.stream);
+    this.stopStreamOnce(this.stream);
     this.stream = null;
 
     if (this.videoEl) {
@@ -400,7 +407,7 @@ export class CupQrScannerController implements CupQrScannerLike {
 
         // Fail-closed race guard: nếu phiên đã bị stop/timeout trong lúc chờ getUserMedia, tắt track ngay.
         if (mySession !== this.sessionSeq) {
-          stopAllTracks(stream);
+          this.stopStreamOnce(stream);
           finish(false);
           return;
         }
@@ -425,7 +432,12 @@ export class CupQrScannerController implements CupQrScannerLike {
         }
 
         if (mySession !== this.sessionSeq) {
-          this.releaseMediaAndWorker();
+          // Chỉ giải phóng đối tượng cục bộ của phiên cũ; KHÔNG gọi releaseMediaAndWorker()
+          // để tránh xoá deadlineTimer / cancelOpeningWait của phiên mở mới.
+          this.stopStreamOnce(stream);
+          if (video) {
+            video.srcObject = null;
+          }
           finish(false);
           return;
         }

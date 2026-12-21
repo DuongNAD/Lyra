@@ -217,10 +217,10 @@ export function normalizePairingHost(raw: string): string | null {
   if (host.startsWith('[') || host.endsWith(']')) {
     if (!host.startsWith('[') || !host.endsWith(']')) return null;
     const inner = host.slice(1, -1);
-    return isValidIpv6Literal(inner) ? `[${inner}]` : null;
+    return isValidIpv6Literal(inner) ? inner : null;
   }
   if (host.includes(':')) {
-    return isValidIpv6Literal(host) ? `[${host}]` : null;
+    return isValidIpv6Literal(host) ? host : null;
   }
   if (!HOST_NAME_ALLOWED_RE.test(host)) return null;
   return host;
