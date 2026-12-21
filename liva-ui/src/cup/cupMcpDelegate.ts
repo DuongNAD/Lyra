@@ -429,7 +429,6 @@ export class CupMcpUiDelegate {
   private readonly captureFrame?: CupMcpUiDelegateOptions['captureFrame'];
 
   private captureInFlight = false;
-  private disposed = false;
   private generation = 0;
   private lastCaptureAtMs: number | null = null;
   private noticeAutoHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -463,7 +462,6 @@ export class CupMcpUiDelegate {
   }
 
   dispose(): void {
-    this.disposed = true;
     this.generation += 1;
     this.clearNoticeTimer();
     this.captureInFlight = false;
@@ -473,15 +471,6 @@ export class CupMcpUiDelegate {
     request: CupControlMcpUiRequestInbound,
   ): Promise<CupControlMcpUiResponseOutbound> {
     const reqId = request.req_id;
-    if (this.disposed) {
-      return {
-        type: 'mcp_ui_response',
-        req_id: reqId,
-        ok: false,
-        error_code: 'DELEGATE_DISPOSED',
-        error: 'Phiên điều khiển MCP UI của Cốc đã bị huỷ',
-      };
-    }
 
     switch (request.action) {
       case 'get_ui_status':
@@ -684,7 +673,7 @@ export class CupMcpUiDelegate {
       });
       await this.sleep(this.preCaptureNoticeMs);
 
-      if (this.disposed || captureGen !== this.generation) {
+      if (captureGen !== this.generation) {
         return {
           type: 'mcp_ui_response',
           req_id: reqId,
@@ -718,7 +707,7 @@ export class CupMcpUiDelegate {
       let captured: CapturedJpegFrame | null = null;
       let sawOversized = false;
       for (const quality of qualitySteps) {
-        if (this.disposed || captureGen !== this.generation) {
+        if (captureGen !== this.generation) {
           return {
             type: 'mcp_ui_response',
             req_id: reqId,
@@ -740,7 +729,7 @@ export class CupMcpUiDelegate {
           maxWidth: parsed.value.maxWidth,
           quality,
         });
-        if (this.disposed || captureGen !== this.generation) {
+        if (captureGen !== this.generation) {
           return {
             type: 'mcp_ui_response',
             req_id: reqId,
@@ -797,7 +786,7 @@ export class CupMcpUiDelegate {
         error: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      if (!this.disposed && captureGen === this.generation) {
+      if (captureGen === this.generation) {
         this.captureInFlight = false;
         this.onCameraNoticeChange({ visible: false, phase: 'idle', message: '' });
       }

@@ -154,16 +154,47 @@ export function evaluatePairingCameraGate(input: PairingCameraGateInput): Pairin
   return { allowed: true, ttlMs: clamped };
 }
 
+const IPV6_HEX_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
+const IPV4_OCTET_RE = /^(?:0|[1-9][0-9]{0,2})$/;
+
+function isValidIpv4Literal(raw: string): boolean {
+  const parts = raw.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!IPV4_OCTET_RE.test(part)) return false;
+    const n = Number(part);
+    return n >= 0 && n <= 255;
+  });
+}
+
 function isValidIpv6Literal(inner: string): boolean {
   if (inner.length === 0 || !inner.includes(':') || !IPV6_CHARS_RE.test(inner)) {
     return false;
   }
-  try {
-    const parsed = new URL(`http://[${inner}]/`);
-    return parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']');
-  } catch {
+  const doubleColonParts = inner.split('::');
+  if (doubleColonParts.length > 2) {
     return false;
   }
+  const hasCompression = doubleColonParts.length === 2;
+  const leftGroups = doubleColonParts[0] ? doubleColonParts[0].split(':') : [];
+  const rightGroups = hasCompression && doubleColonParts[1] ? doubleColonParts[1].split(':') : [];
+
+  let totalGroups = 0;
+  const allGroups = [...leftGroups, ...rightGroups];
+  for (let i = 0; i < allGroups.length; i += 1) {
+    const group = allGroups[i];
+    if (group.includes('.')) {
+      if (i !== allGroups.length - 1 || !isValidIpv4Literal(group)) {
+        return false;
+      }
+      totalGroups += 2;
+    } else if (IPV6_HEX_GROUP_RE.test(group)) {
+      totalGroups += 1;
+    } else {
+      return false;
+    }
+  }
+  return hasCompression ? totalGroups < 8 : totalGroups === 8;
 }
 
 /** Kiểm định host IP/hostname máy chạy LIVA (khớp `crates/liva-body-link/src/pairing.rs` & `scripts/cup-pair.mjs`). */
