@@ -642,25 +642,84 @@ fn validate_registry_env(env: &BTreeMap<String, String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Kiểm tra cờ nhận đúng 1 giá trị trong danh sách cho phép (`--flag VAL` hoặc `--flag=VAL`).
+/// Trả về `Ok(Some(used))` nếu khớp (2 cho 2 token, 1 cho dạng `=`), `Err` nếu thiếu giá trị,
+/// `Ok(None)` nếu không nằm trong danh sách cho phép.
+fn consume_known_value_flag(
+    arg: &str,
+    next: Option<&str>,
+    flags: &[&str],
+) -> Result<Option<usize>, String> {
+    for flag in flags {
+        if arg == *flag {
+            if next.is_none() {
+                return Err(format!("cờ '{arg}' thiếu giá trị đi kèm"));
+            }
+            return Ok(Some(2));
+        }
+        if arg
+            .strip_prefix(*flag)
+            .and_then(|rest| rest.strip_prefix('='))
+            .is_some()
+        {
+            return Ok(Some(1));
+        }
+    }
+    Ok(None)
+}
+
+const NPM_RUNNER_BOOL_FLAGS: &[&str] = &[
+    "-y",
+    "--yes",
+    "--no",
+    "-q",
+    "--quiet",
+    "-s",
+    "--silent",
+    "--no-install",
+    "--offline",
+    "--prefer-offline",
+    "--prefer-online",
+    "--ignore-existing",
+    "--no-package-lock",
+    "--no-audit",
+    "--no-fund",
+    "--no-update-notifier",
+];
+
+const NPM_RUNNER_VALUE_FLAGS: &[&str] = &[
+    "-c",
+    "--call",
+    "--cache",
+    "--prefix",
+    "--shell",
+    "-n",
+    "--node-arg",
+    "--workspace",
+    "-w",
+    "--loglevel",
+    "--cwd",
+    "--dir",
+    "-C",
+];
+
 fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
     let slice = args.get(skip_prefix..).unwrap_or(&[]);
     let mut explicit_packages: Vec<&str> = Vec::new();
     let mut positional_pkg: Option<&str> = None;
     let mut i = 0usize;
-    let mut after_double_dash = false;
 
     while i < slice.len() {
         let arg = slice[i].as_str();
-        if after_double_dash {
-            if positional_pkg.is_none() && explicit_packages.is_empty() {
-                positional_pkg = Some(arg);
-            }
-            break;
-        }
         if arg == "--" {
-            after_double_dash = true;
-            i += 1;
-            continue;
+            if positional_pkg.is_none()
+                && explicit_packages.is_empty()
+                && let Some(pkg) = slice.get(i + 1)
+            {
+                positional_pkg = Some(pkg.as_str());
+            }
+            // Mọi cờ đứng sau `--` thuộc hẳn về tiến trình server được chạy.
+            break;
         }
         if let Some(pkg) = arg
             .strip_prefix("--package=")
@@ -678,9 +737,13 @@ fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), S
             i += 2;
             continue;
         }
-        // Dạng short flag dính liền giá trị (`-p@scope/pkg@1.0.0`, `-yp@scope/pkg@1.0.0`, `-yp <pkg>`)
+        // Dạng short flag gộp an toàn với `-p`: chỉ cho phép tiền tố thuộc tập bool ngắn (`y`/`q`/`s`)
+        // trước `p` (ví dụ `-p@scope/pkg@1.0.0`, `-yp@scope/pkg@1.0.0`, `-yp <pkg>`).
         if let Some(short) = arg.strip_prefix('-').filter(|s| !s.starts_with('-'))
             && let Some(p_idx) = short.find('p')
+            && short[..p_idx]
+                .bytes()
+                .all(|b| matches!(b, b'y' | b'q' | b's'))
         {
             let rest = &short[p_idx + 1..];
             if rest.is_empty() {
@@ -703,28 +766,31 @@ fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), S
             i += used;
             continue;
         }
-        // Cờ nhận 1 đối số đi kèm (không phải tên gói)
-        if matches!(
-            arg,
-            "-c" | "--call"
-                | "--cache"
-                | "--userconfig"
-                | "--prefix"
-                | "--shell"
-                | "-n"
-                | "--node-arg"
-                | "--workspace"
-                | "-w"
-        ) {
-            i += 2;
-            continue;
-        }
-        if arg.starts_with('-') {
+        if NPM_RUNNER_BOOL_FLAGS.contains(&arg) {
             i += 1;
             continue;
         }
-        positional_pkg = Some(arg);
-        break;
+        if let Some(used) = consume_known_value_flag(
+            arg,
+            slice.get(i + 1).map(String::as_str),
+            NPM_RUNNER_VALUE_FLAGS,
+        )? {
+            i += used;
+            continue;
+        }
+        // LD04-09: mặc định từ chối mọi cờ lạ (chặn shorthand `--reg=`/`--regi=`, lệch token kiểu
+        // `--editor good@1.0.0 evilpkg`, `--userconfig`, và cờ sau tên gói trước `--`).
+        if arg.starts_with('-') {
+            return Err(format!(
+                "cờ '{arg}' không nằm trong danh sách cho phép của runner npm/npx/pnpm/yarn/bun (đặt sau '--' nếu là tham số riêng của server)"
+            ));
+        }
+        // Ghi nhận token vị trí đầu tiên làm tên gói nhưng TIẾP TỤC quét mọi cờ đứng sau cho tới `--`
+        // vì `npm exec` / `npx` (nopt) phân tích cờ ở bất kỳ vị trí nào trước `--`.
+        if positional_pkg.is_none() && explicit_packages.is_empty() {
+            positional_pkg = Some(arg);
+        }
+        i += 1;
     }
 
     if !explicit_packages.is_empty() {
@@ -778,11 +844,35 @@ fn validate_python_package_spec(spec: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Runner Python tải gói từ mạng: `uvx`, `uv tool run`, `pipx run`.
+const PY_RUNNER_BOOL_FLAGS: &[&str] = &[
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--offline",
+    "--no-cache",
+    "--isolated",
+    "--no-config",
+    "--no-progress",
+    "--refresh",
+];
+
+const PY_RUNNER_VALUE_FLAGS: &[&str] = &[
+    "--python",
+    "-p",
+    "--directory",
+    "-C",
+    "--project",
+    "--cache-dir",
+    "--python-preference",
+    "--color",
+];
+
+/// Runner Python tải gói từ mạng: `uvx`, `uv tool run`, `uv tool install`, `pipx run`.
 ///
-/// Gói phải ghim chính xác. `--from`/`--spec` (nguồn gói) và `--with` (gói phụ)
-/// đều được kiểm như gói chính; khi có `--from`/`--spec` thì token vị trí đầu là
-/// tên lệnh chứ không phải gói. Index/find-links tuỳ ý bị chặn.
+/// Mặc định từ chối mọi cờ lạ (chặn lệch token kiểu `--config-setting foo==1.0.0 evilpkg` hay
+/// cờ ngắn gộp `-qw`). Gói phải ghim chính xác; `--from`/`--spec` và `--with`/`-w` đều được kiểm
+/// như gói chính; index/find-links tuỳ ý bị chặn.
 fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
     let slice = args.get(skip_prefix..).unwrap_or(&[]);
     let mut sources: Vec<&str> = Vec::new();
@@ -793,8 +883,13 @@ fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<()
     while i < slice.len() {
         let arg = slice[i].as_str();
         if arg == "--" {
-            i += 1;
-            continue;
+            if sources.is_empty()
+                && positional.is_none()
+                && let Some(pkg) = slice.get(i + 1)
+            {
+                positional = Some(pkg.as_str());
+            }
+            break;
         }
         if let Some(used) =
             consume_registry_flag(arg, slice.get(i + 1).map(String::as_str), PY_REGISTRY_FLAGS)?
@@ -821,7 +916,7 @@ fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<()
             i += used;
             continue;
         }
-        if let Some((val, used)) = value_flag(&["--with"]) {
+        if let Some((val, used)) = value_flag(&["--with", "-w"]) {
             let Some(v) = val else {
                 return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
             };
@@ -829,32 +924,32 @@ fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<()
             i += used;
             continue;
         }
+        if let Some(rest) = arg.strip_prefix("-w").filter(|s| !s.is_empty()) {
+            extras.push(rest.strip_prefix('=').unwrap_or(rest));
+            i += 1;
+            continue;
+        }
         if value_flag(&["--with-requirements", "--with-editable", "--pip-args"]).is_some() {
             return Err(format!(
                 "cờ '{arg}' kéo gói/tham số pip không ghim phiên bản; không được phép"
             ));
         }
-        if value_flag(&[
-            "--python",
-            "-p",
-            "--env-file",
-            "--directory",
-            "--project",
-            "--config-file",
-            "--cache-dir",
-            "--python-preference",
-            "--constraints",
-            "-c",
-            "--overrides",
-        ])
-        .is_some()
-        {
-            i += if arg.contains('=') { 1 } else { 2 };
+        if PY_RUNNER_BOOL_FLAGS.contains(&arg) {
+            i += 1;
+            continue;
+        }
+        if let Some(used) = consume_known_value_flag(
+            arg,
+            slice.get(i + 1).map(String::as_str),
+            PY_RUNNER_VALUE_FLAGS,
+        )? {
+            i += used;
             continue;
         }
         if arg.starts_with('-') {
-            i += 1;
-            continue;
+            return Err(format!(
+                "cờ '{arg}' không nằm trong danh sách cho phép của runner Python (uvx/uv tool/pipx)"
+            ));
         }
         positional = Some(arg);
         break;
@@ -1038,6 +1133,33 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
     Err("lệnh docker run thiếu tên image cần ghim @sha256:".to_string())
 }
 
+const SUBCOMMAND_GLOBAL_BOOL_FLAGS: &[&str] = &[
+    "-q",
+    "--quiet",
+    "-s",
+    "--silent",
+    "-v",
+    "--verbose",
+    "--offline",
+    "--prefer-offline",
+];
+
+const SUBCOMMAND_GLOBAL_VALUE_FLAGS: &[&str] = &[
+    "-C",
+    "--dir",
+    "--cwd",
+    "--prefix",
+    "--cache",
+    "-w",
+    "--workspace",
+    "--filter",
+    "-F",
+    "--store-dir",
+    "--global-dir",
+    "--loglevel",
+    "-L",
+];
+
 fn find_subcommand_index(args: &[String], targets: &[&str]) -> Result<Option<usize>, String> {
     let mut i = 0usize;
     while i < args.len() {
@@ -1051,34 +1173,24 @@ fn find_subcommand_index(args: &[String], targets: &[&str]) -> Result<Option<usi
             i += used;
             continue;
         }
-        if arg.starts_with("--") && arg.contains('=') {
+        if SUBCOMMAND_GLOBAL_BOOL_FLAGS.contains(&arg) {
             i += 1;
             continue;
         }
-        // Cờ toàn cục 2-token đứng trước subcommand của pnpm / npm / yarn / bun (`pnpm --dir /tmp dlx`, `yarn --cwd /tmp dlx`, `bun --cwd /tmp x`)
-        if matches!(
+        if let Some(used) = consume_known_value_flag(
             arg,
-            "-C" | "--dir"
-                | "--cwd"
-                | "--prefix"
-                | "--userconfig"
-                | "--cache"
-                | "-w"
-                | "--workspace"
-                | "--filter"
-                | "-F"
-                | "--store-dir"
-                | "--global-dir"
-                | "--config"
-                | "--loglevel"
-                | "-L"
-        ) {
-            i += 2;
+            args.get(i + 1).map(String::as_str),
+            SUBCOMMAND_GLOBAL_VALUE_FLAGS,
+        )? {
+            i += used;
             continue;
         }
+        // LD04-09: mặc định từ chối cờ toàn cục lạ trước subcommand (chặn `npm --editor x exec ...`,
+        // `pnpm --reporter silent dlx ...`, `--userconfig`, `--globalconfig`).
         if arg.starts_with('-') {
-            i += 1;
-            continue;
+            return Err(format!(
+                "cờ toàn cục '{arg}' không nằm trong danh sách cho phép trước subcommand"
+            ));
         }
         return Ok(if targets.contains(&arg) {
             Some(i)
@@ -1089,31 +1201,39 @@ fn find_subcommand_index(args: &[String], targets: &[&str]) -> Result<Option<usi
     Ok(None)
 }
 
-/// Kiểm định các tham số cho runner `uv` (LD04-09):
-/// - Phân tích cờ toàn cục nhận giá trị trước subcommand (`--color auto`, `--directory /x`, ...)
-///   đồng thời chặn mọi cờ registry/index không thuộc allowlist.
-/// - Kiểm định `uv tool run`, `uv tool uvx`, `uv tool install`, và `uv uvx` qua [`validate_python_runner_args`].
-/// - Kiểm định `uv run`: bắt buộc mọi gói truyền qua `--with`/`-w`/`--from`/`--spec` phải ghim phiên bản tĩnh
-///   và chặn `--with-requirements`/`--with-editable`/`--pip-args` cùng registry ngoài allowlist.
-fn validate_uv_args(args: &[String]) -> Result<(), String> {
-    const UV_GLOBAL_VALUE_FLAGS: &[&str] = &[
-        "--color",
-        "--directory",
-        "-C",
-        "--project",
-        "--config-file",
-        "--cache-dir",
-        "--python",
-        "-p",
-        "--python-preference",
-        "--env-file",
-        "--allow-insecure-host",
-        "--link-mode",
-        "--exclude-newer",
-        "--keyring-provider",
-        "--concurrency",
-    ];
+const UV_GLOBAL_BOOL_FLAGS: &[&str] = &[
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--offline",
+    "--no-cache",
+    "--no-config",
+    "--no-progress",
+    "--no-project",
+    "--isolated",
+    "--refresh",
+];
 
+const UV_GLOBAL_VALUE_FLAGS: &[&str] = &[
+    "--color",
+    "--directory",
+    "-C",
+    "--project",
+    "--cache-dir",
+    "--python",
+    "-p",
+    "--python-preference",
+    "--link-mode",
+    "--exclude-newer",
+    "--concurrency",
+];
+
+/// Kiểm định các tham số cho runner `uv` (LD04-09):
+/// - Mặc định từ chối mọi cờ toàn cục lạ trước subcommand và trước subcommand của `uv tool`.
+/// - Kiểm định `uv tool run`, `uv tool uvx`, `uv tool install`, và `uv uvx` qua [`validate_python_runner_args`].
+/// - Kiểm định `uv run` qua [`validate_uv_run_args`] với danh sách cờ cho phép chặt chẽ.
+fn validate_uv_args(args: &[String]) -> Result<(), String> {
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -1126,17 +1246,22 @@ fn validate_uv_args(args: &[String]) -> Result<(), String> {
             i += used;
             continue;
         }
-        if arg.starts_with("--") && arg.contains('=') {
+        if UV_GLOBAL_BOOL_FLAGS.contains(&arg) {
             i += 1;
             continue;
         }
-        if UV_GLOBAL_VALUE_FLAGS.contains(&arg) {
-            i += 2;
+        if let Some(used) = consume_known_value_flag(
+            arg,
+            args.get(i + 1).map(String::as_str),
+            UV_GLOBAL_VALUE_FLAGS,
+        )? {
+            i += used;
             continue;
         }
         if arg.starts_with('-') {
-            i += 1;
-            continue;
+            return Err(format!(
+                "cờ toàn cục '{arg}' không nằm trong danh sách cho phép của uv"
+            ));
         }
         match arg {
             "tool" => {
@@ -1154,17 +1279,22 @@ fn validate_uv_args(args: &[String]) -> Result<(), String> {
                         j += used;
                         continue;
                     }
-                    if t.starts_with("--") && t.contains('=') {
+                    if UV_GLOBAL_BOOL_FLAGS.contains(&t) {
                         j += 1;
                         continue;
                     }
-                    if UV_GLOBAL_VALUE_FLAGS.contains(&t) {
-                        j += 2;
+                    if let Some(used) = consume_known_value_flag(
+                        t,
+                        args.get(j + 1).map(String::as_str),
+                        UV_GLOBAL_VALUE_FLAGS,
+                    )? {
+                        j += used;
                         continue;
                     }
                     if t.starts_with('-') {
-                        j += 1;
-                        continue;
+                        return Err(format!(
+                            "cờ '{t}' không nằm trong danh sách cho phép của uv tool"
+                        ));
                     }
                     return match t {
                         "run" | "uvx" | "install" => validate_python_runner_args(args, j + 1),
@@ -1194,6 +1324,50 @@ fn validate_uv_args(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+
+const UV_RUN_BOOL_FLAGS: &[&str] = &[
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--offline",
+    "--no-cache",
+    "--no-config",
+    "--no-progress",
+    "--no-project",
+    "--isolated",
+    "--frozen",
+    "--locked",
+    "--no-sync",
+    "--no-dev",
+    "--all-extras",
+    "--all-groups",
+    "--active",
+    "--refresh",
+];
+
+const UV_RUN_VALUE_FLAGS: &[&str] = &[
+    "--color",
+    "--directory",
+    "-C",
+    "--project",
+    "--cache-dir",
+    "--python",
+    "-p",
+    "--python-preference",
+    "--extra",
+    "--group",
+    "--only-group",
+    "--no-group",
+    "--script",
+    "-m",
+    "--module",
+    "--resolution",
+    "--prerelease",
+    "--link-mode",
+    "--exclude-newer",
+    "--concurrency",
+];
 
 fn validate_uv_run_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
     let slice = args.get(skip_prefix..).unwrap_or(&[]);
@@ -1240,43 +1414,23 @@ fn validate_uv_run_args(args: &[String], skip_prefix: usize) -> Result<(), Strin
                 "cờ '{arg}' kéo gói/tham số pip không ghim phiên bản; không được phép"
             ));
         }
-        if value_flag(&[
-            "--color",
-            "--directory",
-            "-C",
-            "--project",
-            "--config-file",
-            "--cache-dir",
-            "--python",
-            "-p",
-            "--python-preference",
-            "--env-file",
-            "--constraints",
-            "-c",
-            "--overrides",
-            "--extra",
-            "--group",
-            "--only-group",
-            "--no-group",
-            "--script",
-            "-m",
-            "--module",
-            "--resolution",
-            "--prerelease",
-            "--allow-insecure-host",
-            "--link-mode",
-            "--exclude-newer",
-            "--keyring-provider",
-            "--concurrency",
-        ])
-        .is_some()
-        {
-            i += if arg.contains('=') { 1 } else { 2 };
-            continue;
-        }
-        if arg.starts_with('-') {
+        if UV_RUN_BOOL_FLAGS.contains(&arg) {
             i += 1;
             continue;
+        }
+        if let Some(used) = consume_known_value_flag(
+            arg,
+            slice.get(i + 1).map(String::as_str),
+            UV_RUN_VALUE_FLAGS,
+        )? {
+            i += used;
+            continue;
+        }
+        // LD04-09: mặc định từ chối cờ lạ (chặn `--refresh-package foo --with evilpkg`, cờ gộp `-qw`).
+        if arg.starts_with('-') {
+            return Err(format!(
+                "cờ '{arg}' không nằm trong danh sách cho phép của uv run (đặt sau '--' nếu là tham số của lệnh)"
+            ));
         }
         // Đã tới lệnh vị trí đầu tiên (ví dụ `python srv.py`): dừng quét cờ của `uv run`.
         break;
@@ -3665,7 +3819,13 @@ mod tests {
             cfg_for("npx", &["--registry=https://registry.npmjs.org", "x@1.0.0"]),
             cfg_for(
                 "npx",
-                &["-y", "x@1.0.0", "--registry", "server-arg-của-chính-server"],
+                &[
+                    "-y",
+                    "x@1.0.0",
+                    "--",
+                    "--registry",
+                    "server-arg-của-chính-server",
+                ],
             ),
             // Lệnh không phải runner: đi qua như cũ.
             cfg_for("node", &["server.js", "--registry", "https://evil.example"]),
@@ -3800,10 +3960,7 @@ mod tests {
             ),
             (
                 "3b. npx shorthand flag after positional package",
-                cfg_for(
-                    "npx",
-                    &["-y", "good@1.0.0", "--reg=https://evil.example"],
-                ),
+                cfg_for("npx", &["-y", "good@1.0.0", "--reg=https://evil.example"]),
             ),
             (
                 "4a. uv run --refresh-package token shift before --with",
@@ -3834,10 +3991,7 @@ mod tests {
             ),
             (
                 "6. uvx unknown value flag --config-setting token shift",
-                cfg_for(
-                    "uvx",
-                    &["--config-setting", "foo==1.0.0", "evilpkg"],
-                ),
+                cfg_for("uvx", &["--config-setting", "foo==1.0.0", "evilpkg"]),
             ),
         ];
         for (label, cfg) in blocked {
@@ -3854,7 +4008,13 @@ mod tests {
                 "t",
                 &cfg_for(
                     "npx",
-                    &["-y", "x@1.0.0", "--", "--registry", "server-arg-của-chính-server"],
+                    &[
+                        "-y",
+                        "x@1.0.0",
+                        "--",
+                        "--registry",
+                        "server-arg-của-chính-server"
+                    ],
                 ),
                 false
             )
