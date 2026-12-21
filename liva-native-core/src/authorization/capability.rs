@@ -33,12 +33,38 @@ pub struct CapabilityToken {
     pub mac: [u8; 32],
 }
 
+/// Kiểm tra mẫu tài nguyên `child_res` có nằm gọn trong phạm vi `parent_res` hay không (LD04-04):
+/// - `parent_res == "*"` hoặc khớp chính xác luôn hợp lệ.
+/// - Nếu `parent_res` kết thúc bằng `*` (glob có chủ ý như `/data/workspace/*` hoặc `/data/work*`),
+///   `child_res` phải bắt đầu bằng phần tiền tố trước `*` (khác rỗng).
+/// - Nếu `parent_res` là đường dẫn trần không có `*`, `child_res` phải nằm đúng dưới ranh giới
+///   thư mục (`/` hoặc `\`) của `parent_res`, tránh `/data/work` khớp `/data/workspace_secret/*`.
+fn resource_pattern_contains(parent_res: &str, child_res: &str) -> bool {
+    if parent_res == "*" || child_res == parent_res {
+        return true;
+    }
+    if parent_res.ends_with('*') {
+        let prefix = parent_res.trim_end_matches('*');
+        return !prefix.is_empty() && child_res.starts_with(prefix);
+    }
+    if parent_res.is_empty() {
+        return false;
+    }
+    if parent_res.ends_with('/') || parent_res.ends_with('\\') {
+        child_res.starts_with(parent_res)
+    } else {
+        child_res
+            .strip_prefix(parent_res)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+    }
+}
+
 impl CapabilityGrant {
     pub fn canonical_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
-    /// Verifies the 7 Monotonic Attenuation Invariants: self ⊆ parent.
+    /// Verifies the Monotonic Attenuation Invariants: self ⊆ parent.
     pub fn verify_attenuation_of(&self, parent: &CapabilityGrant) -> Result<(), SecurityError> {
         // 1. Tool subset check: Child tools ⊆ Parent tools
         for tool in &self.allowed_tools {
@@ -60,13 +86,10 @@ impl CapabilityGrant {
                 ));
             }
 
-            let contained = parent.resource_patterns.iter().any(|parent_res| {
-                if parent_res == "*" || child_res == parent_res {
-                    return true;
-                }
-                let prefix = parent_res.trim_end_matches('*');
-                !prefix.is_empty() && child_res.starts_with(prefix)
-            });
+            let contained = parent
+                .resource_patterns
+                .iter()
+                .any(|parent_res| resource_pattern_contains(parent_res, child_res));
             if !contained {
                 return Err(SecurityError::PrivilegeEscalationDetected(format!(
                     "Resource pattern '{child_res}' exceeds parent scope"
@@ -129,6 +152,30 @@ impl CapabilityGrant {
             )));
         }
 
+        // 8. Principal immutability (LD04-04): Child cannot change or elevate principal
+        if self.principal != parent.principal {
+            return Err(SecurityError::PrivilegeEscalationDetected(format!(
+                "Child principal ({:?}) cannot differ from parent principal ({:?})",
+                self.principal, parent.principal
+            )));
+        }
+
+        // 9. Plan hash binding monotonicity (LD04-04): Child cannot drop or alter parent plan_hash,
+        // but may bind a new plan_hash when parent was unbound (None -> Some).
+        match (parent.plan_hash, self.plan_hash) {
+            (Some(p_hash), Some(c_hash)) if p_hash != c_hash => {
+                return Err(SecurityError::PrivilegeEscalationDetected(
+                    "Child plan_hash cannot differ from parent plan_hash".into(),
+                ));
+            }
+            (Some(_), None) => {
+                return Err(SecurityError::PrivilegeEscalationDetected(
+                    "Child grant cannot drop parent plan_hash binding".into(),
+                ));
+            }
+            _ => {}
+        }
+
         Ok(())
     }
 }
@@ -168,10 +215,11 @@ impl CapabilityToken {
     }
 
     /// Verifies the cryptographic MAC chain from master_key down through all delegation steps to the leaf grant.
+    /// Uses `blake3::Hash` equality (constant-time comparison) for all MAC checks (LD04-04).
     pub fn verify_chain(&self, master_key: &[u8; 32]) -> Result<(), SecurityError> {
         if self.delegation_chain.is_empty() {
             let expected_mac = blake3::keyed_hash(master_key, &self.grant.canonical_bytes());
-            if expected_mac.as_bytes() != &self.mac {
+            if expected_mac != blake3::Hash::from(self.mac) {
                 return Err(SecurityError::InvalidSignature);
             }
         } else {
@@ -180,7 +228,7 @@ impl CapabilityToken {
                 master_key,
                 &self.delegation_chain[0].grant.canonical_bytes(),
             );
-            if root_mac.as_bytes() != &self.delegation_chain[0].mac {
+            if root_mac != blake3::Hash::from(self.delegation_chain[0].mac) {
                 return Err(SecurityError::InvalidSignature);
             }
 
@@ -194,7 +242,7 @@ impl CapabilityToken {
                     &self.delegation_chain[i - 1].mac,
                     &self.delegation_chain[i].grant.canonical_bytes(),
                 );
-                if step_mac.as_bytes() != &self.delegation_chain[i].mac {
+                if step_mac != blake3::Hash::from(self.delegation_chain[i].mac) {
                     return Err(SecurityError::InvalidSignature);
                 }
             }
@@ -204,7 +252,7 @@ impl CapabilityToken {
             self.grant.verify_attenuation_of(&last_step.grant)?;
 
             let leaf_mac = blake3::keyed_hash(&last_step.mac, &self.grant.canonical_bytes());
-            if leaf_mac.as_bytes() != &self.mac {
+            if leaf_mac != blake3::Hash::from(self.mac) {
                 return Err(SecurityError::InvalidSignature);
             }
         }
