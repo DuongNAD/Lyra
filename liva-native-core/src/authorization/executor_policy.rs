@@ -1,5 +1,6 @@
 //! Executor Policy Gate: Enforces sink sensitivity, Rule-of-Two, and Taint restrictions (Feature F20).
 
+use crate::authorization::session_mode::{is_mutating_tool_name, is_vault_or_sensitive_tool_name};
 use crate::authorization::taint::{DataOrigin, DeclassificationReceipt};
 use crate::cognitive::policy::{PolicyEngine, RiskTier};
 use liva_core_types::{SecurityError, SessionMode};
@@ -21,16 +22,7 @@ impl ExecutorPolicy {
 
         // 2. Kiểm tra chế độ phiên Rule-of-Two (F19)
         if session_mode == SessionMode::Reader {
-            let is_mutation = risk_tier >= RiskTier::Reversible
-                || tool_name.starts_with("send_")
-                || tool_name.starts_with("write_")
-                || tool_name.starts_with("delete_")
-                || tool_name.starts_with("control_")
-                || tool_name.contains("mutate")
-                || tool_name.contains("webhook")
-                || tool_name.contains("powershell")
-                || tool_name.contains("shell")
-                || tool_name.contains("POST");
+            let is_mutation = risk_tier >= RiskTier::Reversible || is_mutating_tool_name(tool_name);
             if is_mutation {
                 return Err(SecurityError::MutationForbiddenInReaderMode(format!(
                     "ExecutorPolicy: Công cụ '{tool_name}' có rủi ro '{risk_tier:?}' (đột biến ngoài), bị cấm tuyệt đối trong phiên Reader"
@@ -39,17 +31,7 @@ impl ExecutorPolicy {
         }
 
         if session_mode == SessionMode::Browser {
-            let is_vault_or_sensitive = tool_name.contains("vault")
-                || tool_name.contains("memory")
-                || tool_name.contains("markdown")
-                || tool_name.starts_with("read_markdown")
-                || tool_name.contains("get_fact")
-                || tool_name.contains("credential")
-                || tool_name.contains("keyring")
-                || tool_name.contains("pkm")
-                || tool_name.contains("profile")
-                || tool_name.contains("contact")
-                || tool_name.contains("get_tasks");
+            let is_vault_or_sensitive = is_vault_or_sensitive_tool_name(tool_name);
             if is_vault_or_sensitive {
                 return Err(SecurityError::VaultAccessForbiddenInBrowserMode(format!(
                     "ExecutorPolicy: Công cụ '{tool_name}' truy cập kho dữ liệu cá nhân hoặc dữ liệu nhạy cảm, bị cấm trong phiên Browser"
@@ -66,14 +48,15 @@ impl ExecutorPolicy {
 
         // 4. Kiểm tra dữ liệu ô nhiễm (F20)
         if is_argument_tainted {
-            let is_sink_mutation = risk_tier >= RiskTier::Reversible
-                || tool_name.starts_with("send_")
-                || tool_name.starts_with("write_")
-                || tool_name.contains("mutate")
-                || tool_name.contains("exec");
+            let is_sink_mutation =
+                risk_tier >= RiskTier::Reversible || is_mutating_tool_name(tool_name);
 
             if is_sink_mutation {
-                // Phải có receipt hợp lệ và ràng buộc mã băm đối số
+                // Phải có receipt hợp lệ và ràng buộc mã băm đối số.
+                // Lưu ý (LD04-05, chưa nối dây): receipt chưa có MAC/chữ ký và chưa có nơi
+                // phát hành ở runtime (hai caller trong llm/scoped_tool_registry.rs đều truyền
+                // `None`); chỉ kiểm hạn và mã băm, không xác thực `authorized_by`. Khi có nơi
+                // phát hành thật phải thêm xác thực nguồn gốc ở đây trước khi tin receipt.
                 let receipt_valid = match receipt {
                     Some(rc) => {
                         let now = std::time::SystemTime::now()
