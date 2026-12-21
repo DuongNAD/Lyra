@@ -1141,4 +1141,189 @@ mod tests {
             other => panic!("Expected StorageError::Db, got {other:?}"),
         }
     }
+
+    #[test]
+    fn ld05_09_append_session_event_rejects_event_seq_overflow() {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE session_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                event_seq INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );",
+        )
+        .expect("create table");
+
+        let (tx_max_ok, rx_max_ok) = oneshot::channel();
+        let (tx_over_one, rx_over_one) = oneshot::channel();
+        let (tx_u64_max, rx_u64_max) = oneshot::channel();
+        let (tx_sibling_ok, rx_sibling_ok) = oneshot::channel();
+
+        let cmds = vec![
+            DbWriteCommand::AppendSessionEvent {
+                session_id: "sess-ovf".to_string(),
+                event_seq: i64::MAX as u64,
+                event_type: "BoundaryOk".to_string(),
+                payload: "{}".to_string(),
+                responder: Some(tx_max_ok),
+            },
+            DbWriteCommand::AppendSessionEvent {
+                session_id: "sess-ovf".to_string(),
+                event_seq: (i64::MAX as u64) + 1,
+                event_type: "OverflowMin".to_string(),
+                payload: "{}".to_string(),
+                responder: Some(tx_over_one),
+            },
+            DbWriteCommand::AppendSessionEvent {
+                session_id: "sess-ovf".to_string(),
+                event_seq: u64::MAX,
+                event_type: "OverflowMax".to_string(),
+                payload: "{}".to_string(),
+                responder: Some(tx_u64_max),
+            },
+            DbWriteCommand::AppendSessionEvent {
+                session_id: "sess-ovf".to_string(),
+                event_seq: 42,
+                event_type: "SiblingOk".to_string(),
+                payload: "{}".to_string(),
+                responder: Some(tx_sibling_ok),
+            },
+        ];
+
+        assert!(process_transactional_batch(&conn, cmds));
+
+        assert!(rx_max_ok.blocking_recv().expect("rx_max_ok").is_ok());
+        match rx_over_one.blocking_recv().expect("rx_over_one") {
+            Err(StorageError::Actor(msg)) => assert!(
+                msg.contains("exceeds SQLite i64::MAX"),
+                "unexpected msg: {msg}"
+            ),
+            other => panic!("expected StorageError::Actor for i64::MAX + 1, got {other:?}"),
+        }
+        match rx_u64_max.blocking_recv().expect("rx_u64_max") {
+            Err(StorageError::Actor(msg)) => assert!(
+                msg.contains("exceeds SQLite i64::MAX"),
+                "unexpected msg: {msg}"
+            ),
+            other => panic!("expected StorageError::Actor for u64::MAX, got {other:?}"),
+        }
+        assert!(
+            rx_sibling_ok
+                .blocking_recv()
+                .expect("rx_sibling_ok")
+                .is_ok()
+        );
+
+        let seqs: Vec<i64> = conn
+            .prepare("SELECT event_seq FROM session_events ORDER BY id")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(seqs, vec![i64::MAX, 42]);
+    }
+
+    #[test]
+    fn ld05_10_fact_trie_search_prefix_unicode_consistent_with_insert() {
+        let mut trie = FactTrie::new();
+        trie.insert("\u{01C5}a", "titlecase_dz");
+        assert_eq!(
+            trie.search_prefix("\u{01C5}"),
+            vec!["titlecase_dz".to_string()],
+            "titlecase prefix must match lowercase trie key inserted via str::to_lowercase"
+        );
+        assert_eq!(
+            trie.search_prefix("\u{01C6}"),
+            vec!["titlecase_dz".to_string()]
+        );
+
+        trie.insert("\u{038C}\u{03A3}", "greek_final_sigma");
+        assert_eq!(
+            trie.search_prefix("\u{038C}\u{03A3}"),
+            vec!["greek_final_sigma".to_string()],
+            "Greek final sigma prefix must match str::to_lowercase normalization"
+        );
+    }
+
+    #[test]
+    fn ld05_10_trie_node_collect_all_fact_keys_respects_is_end_of_word_on_leaf() {
+        let leaf = TrieNode {
+            children: Vec::new(),
+            is_end_of_word: false,
+            fact_keys: vec!["stale_leaf_key".to_string()],
+        };
+        let mut out = Vec::new();
+        leaf.collect_all_fact_keys(&mut out);
+        assert!(
+            out.is_empty(),
+            "leaf node with is_end_of_word=false must not emit fact_keys"
+        );
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn ld05_11_pending_recall_expires_after_ttl_and_bounds_capacity() {
+        let mut arm = ActiveRecallManager::new();
+        arm.register_challenge("thủ đô", "capital", Some("Thủ đô?".into()), "Hà Nội");
+        arm.pending_challenges.lock().unwrap().insert(
+            "sess_expired".to_string(),
+            PendingRecall {
+                fact_key: "capital".to_string(),
+                expected_answer: "Hà Nội".to_string(),
+                asked_at_ts: 1,
+            },
+        );
+        assert!(
+            arm.try_intercept_turn("Hà Nội", "sess_expired").is_none(),
+            "expired pending recall must be pruned instead of grading stale sessions"
+        );
+        assert!(arm.pending_challenges.lock().unwrap().is_empty());
+
+        for i in 0..300usize {
+            let sid = format!("sess_{i:04}");
+            assert!(arm.try_intercept_turn("hỏi về thủ đô", &sid).is_some());
+        }
+        let len = arm.pending_challenges.lock().unwrap().len();
+        assert!(
+            len <= 256,
+            "pending_challenges leaked beyond cap: {len} > 256"
+        );
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn ld05_11_grading_rejects_partial_substrings_and_scattered_words() {
+        let mut arm = ActiveRecallManager::new();
+        arm.register_challenge("quả", "fruit", Some("Gì?".into()), "an");
+        arm.register_challenge("thủ đô", "capital", Some("Thủ đô?".into()), "Hà Nội");
+
+        assert!(arm.try_intercept_turn("quả này", "s1").is_some());
+        let r1 = arm.try_intercept_turn("banana", "s1").expect("reply");
+        assert!(
+            !r1.starts_with("Chính xác!"),
+            "substring 'an' inside 'banana' must not grade correct: {r1}"
+        );
+
+        assert!(arm.try_intercept_turn("hỏi thủ đô", "s2").is_some());
+        let r2 = arm
+            .try_intercept_turn("Nội dung bài viết ở Hà Lan", "s2")
+            .expect("reply");
+        assert!(
+            !r2.starts_with("Chính xác!"),
+            "scattered words 'Hà' and 'Nội' must not grade correct: {r2}"
+        );
+
+        assert!(arm.try_intercept_turn("hỏi thủ đô", "s3").is_some());
+        let r3 = arm
+            .try_intercept_turn("Chắc chắn là Hà Nội nhé!", "s3")
+            .expect("reply");
+        assert!(
+            r3.starts_with("Chính xác!"),
+            "contiguous phrase 'Hà Nội' must grade correct: {r3}"
+        );
+    }
 }
