@@ -178,10 +178,34 @@ describe('stripAvatarControlTags', () => {
         '[sad] Nghe thật nặng nề. [relaxed] Hãy nghỉ một chút.',
         'Nghe thật nặng nề.  Hãy nghỉ một chút.',
       ],
+      // LD09-09
+      [
+        '[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé.',
+        '[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé.',
+      ],
+      ['[Lưu ý: xem bên dưới] rồi nói tiếp.', '[Lưu ý: xem bên dưới] rồi nói tiếp.'],
     ];
 
     for (const [input, expected] of cases) {
       expect(stripAvatarControlTags(input), `đầu vào: ${input}`).toBe(expected);
     }
+  });
+
+  // LD09-09: mirrors the ld09_09_* tests in avatar_control.rs.
+  it('LD09-09: an unclosed leading bracket is spoken, a short tag fragment is held', () => {
+    const stream = new AvatarControlTagStream();
+    expect(stream.push('[Lưu ý rằng kết quả này chưa chắc.').text).toBe(
+      '[Lưu ý rằng kết quả này chưa chắc.',
+    );
+
+    const split = new AvatarControlTagStream();
+    expect(split.push('[hap')).toEqual({ text: '', controls: [] });
+    expect(split.push('py] Chào!')).toEqual({
+      text: 'Chào!',
+      controls: [{ type: 'emotion', value: 'happy' }],
+    });
+
+    const short = new AvatarControlTagStream();
+    expect(short.push('[2 + 2').text).toBe('[2 + 2');
   });
 });
