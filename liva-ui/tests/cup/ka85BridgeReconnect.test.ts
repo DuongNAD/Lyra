@@ -656,9 +656,9 @@ describe('KA85 (N84) — createCupBridgeReconnectController', () => {
     t0.emitState('disconnected');
     // Lượt 1 thất bại bằng token cũ -> bật needsTokenRefresh
     await vi.advanceTimersByTimeAsync(100);
-    // Lượt 2 gọi refreshToken bị treo -> hết timeout tự thoát attemptInFlight và hẹn lại lượt 3
+    // Lượt 2 gọi refreshToken bị treo -> hết timeout (10s) tự thoát attemptInFlight và hẹn lại lượt 3 (+300ms)
     await vi.advanceTimersByTimeAsync(200);
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(onWarn).toHaveBeenCalledTimes(1);
     expect(ctrl.isRetryScheduled()).toBe(true);
 
