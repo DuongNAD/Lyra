@@ -395,6 +395,8 @@ mod win_acl {
     impl Drop for HandleGuard {
         fn drop(&mut self) {
             if self.0 != 0 {
+                // SAFETY: `HandleGuard` exclusively owns this non-null Win32 HANDLE returned by
+                // `OpenProcessToken`, so closing it once on drop is sound.
                 unsafe {
                     CloseHandle(self.0);
                 }
@@ -407,6 +409,9 @@ mod win_acl {
     impl Drop for LocalMemGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `LocalMemGuard` exclusively owns this non-null pointer allocated by
+                // Win32 (`ConvertSidToStringSidW` / `ConvertStringSecurityDescriptorToSecurityDescriptorW`
+                // / `GetNamedSecurityInfoW`) and frees it once with `LocalFree`.
                 unsafe {
                     LocalFree(self.0 as HLOCAL);
                 }
@@ -427,6 +432,9 @@ mod win_acl {
             return String::new();
         }
         let mut len = 0usize;
+        // SAFETY: `ptr` was checked non-null above and only originates from
+        // `ConvertSidToStringSidW` (NUL-terminated UTF-16 buffer owned by `LocalMemGuard`
+        // for the duration of this call).
         unsafe {
             while *ptr.add(len) != 0 {
                 len += 1;
@@ -437,8 +445,11 @@ mod win_acl {
 
     fn sid_to_string(sid: *mut c_void) -> Result<String, String> {
         let mut sid_str_ptr: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `sid` points to a valid Win32 SID inside a live buffer (`TOKEN_USER` or
+        // `ACCESS_ALLOWED_ACE`), and `&mut sid_str_ptr` is a valid out-pointer.
         let ok = unsafe { ConvertSidToStringSidW(sid, &mut sid_str_ptr) };
         if ok == 0 || sid_str_ptr.is_null() {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
             let err = unsafe { GetLastError() };
             return Err(format!("ConvertSidToStringSidW thất bại (Win32 {err})"));
         }
@@ -449,8 +460,11 @@ mod win_acl {
     /// Đọc SID chuỗi (`S-1-5-...`) của người dùng sở hữu tiến trình hiện tại.
     pub fn current_user_sid_string() -> Result<String, String> {
         let mut token: HANDLE = 0;
+        // SAFETY: `GetCurrentProcess()` returns the valid pseudo-handle for this process and
+        // `&mut token` is a valid writable `HANDLE` out-parameter.
         let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
         if ok == 0 || token == 0 {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
             let err = unsafe { GetLastError() };
             return Err(format!(
                 "OpenProcessToken(TOKEN_QUERY) thất bại (Win32 {err})"
@@ -459,10 +473,13 @@ mod win_acl {
         let _token_guard = HandleGuard(token);
 
         let mut needed: u32 = 0;
+        // SAFETY: Probing required buffer size with null buffer / length 0 and valid `token` +
+        // `&mut needed` out-pointer follows the Win32 `GetTokenInformation` contract.
         unsafe {
             GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
         }
         if needed == 0 {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
             let err = unsafe { GetLastError() };
             return Err(format!(
                 "GetTokenInformation(TokenUser) không trả kích thước (Win32 {err})"
@@ -470,6 +487,8 @@ mod win_acl {
         }
 
         let mut buf = vec![0u8; needed as usize];
+        // SAFETY: `buf` has capacity and length `needed` bytes; `token` is live via `_token_guard`
+        // and `&mut needed` is a valid out-pointer.
         let ok = unsafe {
             GetTokenInformation(
                 token,
@@ -480,12 +499,15 @@ mod win_acl {
             )
         };
         if ok == 0 {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
             let err = unsafe { GetLastError() };
             return Err(format!(
                 "GetTokenInformation(TokenUser) thất bại (Win32 {err})"
             ));
         }
 
+        // SAFETY: `GetTokenInformation(TokenUser)` succeeded and initialized a `TOKEN_USER`
+        // header at the start of `buf`, which stays live throughout `sid_to_string`.
         let token_user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
         sid_to_string(token_user.User.Sid)
     }
@@ -507,6 +529,8 @@ mod win_acl {
         let sddl_wide = str_to_wide_null(&sddl);
 
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `sddl_wide` is NUL-terminated UTF-16 valid for the call, `&mut sd` is a valid
+        // out-pointer, and `sd` is released via `LocalMemGuard` on success.
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl_wide.as_ptr(),
@@ -516,6 +540,7 @@ mod win_acl {
             )
         };
         if ok == 0 || sd.is_null() {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
             let err = unsafe { GetLastError() };
             return Err(format!(
                 "ConvertStringSecurityDescriptorToSecurityDescriptorW thất bại cho '{}': Win32 {err}",
@@ -527,10 +552,13 @@ mod win_acl {
         let mut dacl_present: i32 = 0;
         let mut dacl_defaulted: i32 = 0;
         let mut dacl_ptr: *mut ACL = std::ptr::null_mut();
+        // SAFETY: `sd` is a valid security descriptor owned by `_sd_guard`, and all out-pointers
+        // point to live stack locals.
         let ok = unsafe {
             GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl_ptr, &mut dacl_defaulted)
         };
         if ok == 0 || dacl_present == 0 || dacl_ptr.is_null() {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
             let err = unsafe { GetLastError() };
             return Err(format!(
                 "GetSecurityDescriptorDacl thất bại cho '{}': Win32 {err}",
@@ -539,6 +567,8 @@ mod win_acl {
         }
 
         let path_wide = path_to_wide_null(path);
+        // SAFETY: `path_wide` is NUL-terminated UTF-16 and `dacl_ptr` points into the live
+        // security descriptor owned by `_sd_guard` for the duration of the call.
         let status = unsafe {
             SetNamedSecurityInfoW(
                 path_wide.as_ptr(),
@@ -564,6 +594,8 @@ mod win_acl {
     pub fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result<()> {
         let src_wide = path_to_wide_null(source);
         let dst_wide = path_to_wide_null(destination);
+        // SAFETY: Both `src_wide` and `dst_wide` are NUL-terminated UTF-16 slices live for the
+        // duration of `MoveFileExW`.
         let ok = unsafe {
             MoveFileExW(
                 src_wide.as_ptr(),
@@ -599,6 +631,8 @@ mod win_acl {
         let path_wide = path_to_wide_null(path);
         let mut dacl_ptr: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `path_wide` is NUL-terminated UTF-16 and `&mut dacl_ptr` / `&mut sd` are valid
+        // out-pointers; `sd` is freed via `LocalMemGuard` on `ERROR_SUCCESS`.
         let status = unsafe {
             GetNamedSecurityInfoW(
                 path_wide.as_ptr(),
@@ -621,8 +655,11 @@ mod win_acl {
 
         let mut control: u16 = 0;
         let mut revision: u32 = 0;
+        // SAFETY: `sd` is a valid security descriptor owned by `_sd_guard`, and `&mut control`
+        // / `&mut revision` are valid stack out-pointers.
         let ok = unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) };
         if ok == 0 {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
             let err = unsafe { GetLastError() };
             return Err(format!(
                 "GetSecurityDescriptorControl thất bại cho '{}': Win32 {err}",
@@ -638,6 +675,8 @@ mod win_acl {
                 AclBytesInUse: 0,
                 AclBytesFree: 0,
             };
+            // SAFETY: `dacl_ptr` is a non-null ACL inside the live security descriptor `_sd_guard`
+            // and `size_info` has the exact byte size passed to `GetAclInformation`.
             let ok = unsafe {
                 GetAclInformation(
                     dacl_ptr,
@@ -647,6 +686,7 @@ mod win_acl {
                 )
             };
             if ok == 0 {
+                // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
                 let err = unsafe { GetLastError() };
                 return Err(format!(
                     "GetAclInformation thất bại cho '{}': Win32 {err}",
@@ -656,11 +696,17 @@ mod win_acl {
 
             for idx in 0..size_info.AceCount {
                 let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+                // SAFETY: `dacl_ptr` is valid for `_sd_guard`'s lifetime, `idx < AceCount`, and
+                // `&mut ace_ptr` is a valid out-pointer.
                 let ok = unsafe { GetAce(dacl_ptr, idx, &mut ace_ptr) };
                 if ok == 0 || ace_ptr.is_null() {
+                    // SAFETY: `GetLastError` reads thread-local Win32 error state and has no preconditions.
                     let err = unsafe { GetLastError() };
                     return Err(format!("GetAce({idx}) thất bại: Win32 {err}"));
                 }
+                // SAFETY: `GetAce` returned a non-null pointer to a standard ACE inside the live
+                // DACL buffer (`_sd_guard`); `ACCESS_ALLOWED_ACE` shares the leading header/mask/SID
+                // layout for standard DACL ACEs read here.
                 let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
                 let sid_ptr = (&raw const ace.SidStart).cast::<c_void>().cast_mut();
                 let sid = sid_to_string(sid_ptr)?;
