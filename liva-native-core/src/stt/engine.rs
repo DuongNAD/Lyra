@@ -130,6 +130,61 @@ fn accept_len_cache(name: &str, dst: &mut Vec<i64>, new: &[i64], max: i64) -> bo
     }
 }
 
+struct EncoderCacheUpdate<'a> {
+    channel: &'a [f32],
+    time: &'a [f32],
+    channel_len: &'a [i64],
+    encoded_lengths: &'a [i64],
+    encoder_output_len: usize,
+}
+
+fn commit_encoder_step(
+    cache_channel: &mut Vec<f32>,
+    cache_time: &mut Vec<f32>,
+    cache_channel_len: &mut Vec<i64>,
+    update: &EncoderCacheUpdate<'_>,
+    expected_channel_len: usize,
+    expected_time_len: usize,
+    max_channel_len: i64,
+) -> Result<usize, String> {
+    accept_f32_cache(
+        "cache_last_channel_next",
+        cache_channel,
+        update.channel,
+        expected_channel_len,
+    );
+    accept_f32_cache(
+        "cache_last_time_next",
+        cache_time,
+        update.time,
+        expected_time_len,
+    );
+    accept_len_cache(
+        "cache_last_channel_len_next",
+        cache_channel_len,
+        update.channel_len,
+        max_channel_len,
+    );
+    checked_encoder_frame_count(update.encoded_lengths, update.encoder_output_len)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_decoder_caches(
+    hidden_state: &mut Vec<f32>,
+    cell_state: &mut Vec<f32>,
+    output: &mut Vec<f32>,
+    h_out: &[f32],
+    c_out: &[f32],
+    decoder_out: &[f32],
+    expected_state_len: usize,
+    expected_output_len: usize,
+) -> Result<(), String> {
+    accept_f32_cache("decoder h_out", hidden_state, h_out, expected_state_len);
+    accept_f32_cache("decoder c_out", cell_state, c_out, expected_state_len);
+    accept_f32_cache("decoder_output", output, decoder_out, expected_output_len);
+    Ok(())
+}
+
 fn checked_argmax(values: &[f32]) -> Result<usize, String> {
     let mut best = values
         .first()
@@ -273,19 +328,13 @@ impl SttEngine {
             .run(encoder_inputs)
             .map_err(|e| format!("Encoder run failed: {}", e))?;
 
-        // Update encoder cache states
+        // Update encoder cache states and extract encoder outputs
         let next_channel_val = encoder_outputs
             .get("cache_last_channel_next")
             .ok_or_else(|| "Missing cache_last_channel_next".to_string())?;
         let (_, next_channel_data) = next_channel_val
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        accept_f32_cache(
-            "cache_last_channel_next",
-            &mut self.cache_last_channel,
-            next_channel_data,
-            CACHE_CHANNEL_LEN,
-        );
 
         let next_time_val = encoder_outputs
             .get("cache_last_time_next")
@@ -293,12 +342,6 @@ impl SttEngine {
         let (_, next_time_data) = next_time_val
             .try_extract_tensor::<f32>()
             .map_err(|e| e.to_string())?;
-        accept_f32_cache(
-            "cache_last_time_next",
-            &mut self.cache_last_time,
-            next_time_data,
-            CACHE_TIME_LEN,
-        );
 
         let next_channel_len_val = encoder_outputs
             .get("cache_last_channel_len_next")
@@ -306,12 +349,6 @@ impl SttEngine {
         let (_, next_channel_len_data) = next_channel_len_val
             .try_extract_tensor::<i64>()
             .map_err(|e| e.to_string())?;
-        accept_len_cache(
-            "cache_last_channel_len_next",
-            &mut self.cache_last_channel_len,
-            next_channel_len_data,
-            CACHE_CHANNEL_MAX_LEN,
-        );
 
         // Get encoder output
         let encoder_out_val = encoder_outputs
@@ -327,7 +364,22 @@ impl SttEngine {
         let (_, encoded_lengths_data) = encoded_lengths_val
             .try_extract_tensor::<i64>()
             .map_err(|e| e.to_string())?;
-        let out_len = checked_encoder_frame_count(encoded_lengths_data, out_data.len())?;
+
+        let out_len = commit_encoder_step(
+            &mut self.cache_last_channel,
+            &mut self.cache_last_time,
+            &mut self.cache_last_channel_len,
+            &EncoderCacheUpdate {
+                channel: next_channel_data,
+                time: next_time_data,
+                channel_len: next_channel_len_data,
+                encoded_lengths: encoded_lengths_data,
+                encoder_output_len: out_data.len(),
+            },
+            CACHE_CHANNEL_LEN,
+            CACHE_TIME_LEN,
+            CACHE_CHANNEL_MAX_LEN,
+        )?;
 
         // Perform greedy RNN-T decoding
         let mut emitted_tokens = Vec::new();
@@ -387,12 +439,6 @@ impl SttEngine {
                 let (_, h_out_data) = h_out_val
                     .try_extract_tensor::<f32>()
                     .map_err(|e| e.to_string())?;
-                accept_f32_cache(
-                    "decoder h_out",
-                    &mut self.decoder_hidden_state,
-                    h_out_data,
-                    DECODER_STATE_WIDTH,
-                );
 
                 let c_out_val = decoder_outputs
                     .get("c_out")
@@ -400,12 +446,6 @@ impl SttEngine {
                 let (_, c_out_data) = c_out_val
                     .try_extract_tensor::<f32>()
                     .map_err(|e| e.to_string())?;
-                accept_f32_cache(
-                    "decoder c_out",
-                    &mut self.decoder_cell_state,
-                    c_out_data,
-                    DECODER_STATE_WIDTH,
-                );
 
                 // Get decoder output: shape [1, 640, 1] and cache it
                 let decoder_out_val = decoder_outputs
@@ -414,12 +454,17 @@ impl SttEngine {
                 let (_, decoder_out_data) = decoder_out_val
                     .try_extract_tensor::<f32>()
                     .map_err(|e| e.to_string())?;
-                accept_f32_cache(
-                    "decoder_output",
+
+                commit_decoder_caches(
+                    &mut self.decoder_hidden_state,
+                    &mut self.decoder_cell_state,
                     &mut self.cached_decoder_output,
+                    h_out_data,
+                    c_out_data,
                     decoder_out_data,
+                    DECODER_STATE_WIDTH,
                     DECODER_OUTPUT_WIDTH,
-                );
+                )?;
             }
         }
 
@@ -431,7 +476,8 @@ impl SttEngine {
 mod tensor_validation_tests {
     use super::{
         accept_f32_cache, accept_len_cache, checked_argmax, checked_encoder_frame_count,
-        validated_decoder_bootstrap,
+        commit_decoder_caches, commit_encoder_step, validated_decoder_bootstrap,
+        EncoderCacheUpdate,
     };
 
     #[test]
@@ -495,5 +541,81 @@ mod tensor_validation_tests {
         assert_eq!(len, vec![3]);
         assert!(accept_len_cache("l", &mut len, &[56], 56));
         assert_eq!(len, vec![56]);
+    }
+
+    #[test]
+    fn lg09_02_encoder_cache_commit_is_atomic_on_partial_bad_tensor() {
+        let mut channel = vec![1.0f32; 4];
+        let mut time = vec![2.0f32; 4];
+        let mut channel_len = vec![3i64];
+
+        let res = commit_encoder_step(
+            &mut channel,
+            &mut time,
+            &mut channel_len,
+            &EncoderCacheUpdate {
+                channel: &[9.0; 4],
+                time: &[8.0; 4],
+                channel_len: &[-1],
+                encoded_lengths: &[1],
+                encoder_output_len: 1024,
+            },
+            4,
+            4,
+            56,
+        );
+        assert!(res.is_err(), "invalid channel_len must reject the whole encoder cache update");
+        assert_eq!(channel, vec![1.0; 4], "channel cache must remain untouched on partial failure");
+        assert_eq!(time, vec![2.0; 4], "time cache must remain untouched on partial failure");
+        assert_eq!(channel_len, vec![3], "channel_len cache must remain untouched on partial failure");
+    }
+
+    #[test]
+    fn lg09_02_encoder_cache_not_mutated_when_frame_count_invalid() {
+        let mut channel = vec![1.0f32; 4];
+        let mut time = vec![2.0f32; 4];
+        let mut channel_len = vec![3i64];
+
+        let res = commit_encoder_step(
+            &mut channel,
+            &mut time,
+            &mut channel_len,
+            &EncoderCacheUpdate {
+                channel: &[9.0; 4],
+                time: &[8.0; 4],
+                channel_len: &[5],
+                encoded_lengths: &[99],
+                encoder_output_len: 1024,
+            },
+            4,
+            4,
+            56,
+        );
+        assert!(res.is_err(), "oversized encoded_lengths must return Err");
+        assert_eq!(channel, vec![1.0; 4], "channel cache must not mutate before frame count check");
+        assert_eq!(time, vec![2.0; 4], "time cache must not mutate before frame count check");
+        assert_eq!(channel_len, vec![3], "channel_len cache must not mutate before frame count check");
+    }
+
+    #[test]
+    fn lg09_02_decoder_cache_commit_is_atomic_on_partial_bad_tensor() {
+        let mut h = vec![1.0f32; 4];
+        let mut c = vec![2.0f32; 4];
+        let mut out = vec![3.0f32; 2];
+
+        let res = commit_decoder_caches(
+            &mut h,
+            &mut c,
+            &mut out,
+            &[9.0; 4],
+            &[8.0, f32::NAN, 8.0, 8.0],
+            &[7.0; 2],
+            4,
+            2,
+        );
+        assert!(res.is_err(), "non-finite c_out must reject the whole decoder cache update");
+        assert_eq!(h, vec![1.0; 4], "hidden_state must remain untouched on partial failure");
+        assert_eq!(c, vec![2.0; 4], "cell_state must remain untouched on partial failure");
+        assert_eq!(out, vec![3.0; 2], "cached_decoder_output must remain untouched on partial failure");
     }
 }

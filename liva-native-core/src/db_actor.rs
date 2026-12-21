@@ -2334,4 +2334,72 @@ mod batch_savepoint_side_table_tests {
     fn l3_triples_batch_partial_failure_encrypted() {
         l3_run(true);
     }
+
+    #[test]
+    fn lg09_01_leaked_execute_transaction_does_not_wedge_subsequent_batch() {
+        let pool = DatabasePool::new_in_memory().expect("pool");
+        let graph = Arc::new(ArcSwap::from_pointee(CsrGraph::new()));
+        let actor =
+            DbActorHandle::try_new(pool.writer.clone(), graph, CsrGraph::new()).expect("actor");
+
+        // Standalone Execute leaks an open SQLite transaction and returns Err without rolling back.
+        let leak_res: Result<(), String> = actor.blocking_execute(|conn| {
+            conn.execute_batch("BEGIN IMMEDIATE;")
+                .map_err(|e| e.to_string())?;
+            Err("simulated leaked transaction".to_string())
+        });
+        assert!(leak_res.is_err());
+
+        // Subsequent transactional batch must still succeed instead of failing forever with
+        // "cannot start a transaction within a transaction".
+        let next_res = actor.insert_l3_node_sync(
+            "after-leak".to_string(),
+            "AfterLeak".to_string(),
+            "{}".to_string(),
+        );
+        assert_eq!(
+            next_res,
+            Ok(()),
+            "subsequent transactional write must recover after leaked Execute transaction"
+        );
+    }
+
+    #[test]
+    fn lg09_01_same_batch_execute_leak_does_not_wedge_following_tx() {
+        let pool = DatabasePool::new_in_memory().expect("pool");
+        let conn = pool.writer.get().expect("conn");
+        let mut e = env();
+        let (exec_tx, mut exec_rx) = oneshot::channel();
+        let leak_cmd = DbWriteCommand::Execute {
+            op: Box::new(|c| {
+                c.execute_batch("BEGIN IMMEDIATE;")
+                    .map_err(|err| err.to_string())?;
+                Err("simulated mid-batch tx leak".to_string())
+            }),
+            result_tx: Some(exec_tx),
+        };
+        let (after_tx, mut after_rx) = oneshot::channel();
+        let after_cmd = DbWriteCommand::SaveAgentCheckpoint {
+            thread_id: "after-mid-batch-leak".to_string(),
+            state_json: "{}".to_string(),
+            result_tx: Some(after_tx),
+        };
+
+        run(&conn, &mut e, vec![leak_cmd, after_cmd]);
+
+        assert!(exec_rx.try_recv().expect("exec_rx").is_err());
+        assert_eq!(
+            after_rx.try_recv().expect("after_rx"),
+            Ok(()),
+            "transactional write following a leaking Execute in the same batch must still commit"
+        );
+        assert_eq!(
+            n(
+                &conn,
+                "SELECT COUNT(*) FROM agent_checkpoints WHERE thread_id = 'after-mid-batch-leak'"
+            ),
+            1
+        );
+        assert!(conn.is_autocommit(), "connection must return to autocommit");
+    }
 }
