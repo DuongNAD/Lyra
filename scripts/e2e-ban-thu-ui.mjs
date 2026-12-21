@@ -7,17 +7,17 @@
  *
  * Luồng kiểm tra trên trang thật `cup.html?mock=1&fps=1&profile=pi`:
  *   1. Phục vụ `liva-ui/dist` trên `127.0.0.1:0` (chỉ loopback), trỏ đường dẫn model mặc định
- *      sang `bellatrix-0.2.3-mieng-to15.vrm` (qua `--model` hoặc tự dò từ Hub).
+ *      sang tệp `.vrm` do người chạy truyền qua `--model` hoặc biến môi trường `LIVA_E2E_MODEL`.
  *   2. Đợi mô hình và bộ clip sẵn sàng, xác nhận `0` lỗi console/page.
  *   3. Phát lần lượt từng clip trong danh mục 3 giây mỗi clip (`--clip-seconds 3`), thu mẫu
  *      `FPS_METRICS` thật và theo dõi `BlinkReopenTracker` (mắt chớp và mở lại, không kẹt nhắm).
  *   4. Chụp khung hình live của từng clip rồi ghép thành một tờ lưới ảnh có nhãn (`PNG`)
  *      ngay trong trình duyệt (không cần Python/Pillow) + xuất báo cáo JSON.
  *
- * Ví dụ chạy trên WIN2:
+ * Ví dụ chạy:
  *   node scripts/e2e-ban-thu-ui.mjs \
- *     --model "G:\My Drive\LIVA_Agent_Hub\artifacts\bellatrix\k213-mieng-to\bellatrix-0.2.3-mieng-to15.vrm" \
- *     --out-dir "G:\My Drive\LIVA_Agent_Hub\test_runs\dell_K218_e2e"
+ *     --model "<duong-dan-toi-tep-model.vrm>" \
+ *     --out-dir "<thu-muc-xuat-bao-cao>"
  */
 
 import crypto from 'node:crypto';

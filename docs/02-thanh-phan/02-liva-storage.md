@@ -1,8 +1,7 @@
 ---
 title: "Crate liva-storage"
-updated: 2026-12-07
-commit: d86c441c
-stale-ok: c02127a8
+updated: 2026-12-21
+commit: c02127a8
 status: living
 covers:
   - crates/liva-storage/Cargo.toml
@@ -61,6 +60,7 @@ Không cần nạp `vec0.dll` lúc chạy. Đăng ký có hai đường:
 | `journal_mode` | `WAL` | chỉ kết nối ghi |
 | `journal_size_limit` | `67108864` (64 MiB) | chỉ kết nối ghi |
 | `wal_autocheckpoint` | `1000` (trang) | chỉ kết nối ghi |
+| `query_only` | `ON` | chỉ kết nối đọc |
 
 Pool đọc của native-core mở file với `SQLITE_OPEN_READ_ONLY` nên nhận `read_only = true` (`liva-native-core/src/db.rs#DatabasePool::new`). Số bảng do native-core tạo, không do crate này: xem [liva-native-core](./01-liva-native-core.md) mục 3.
 
