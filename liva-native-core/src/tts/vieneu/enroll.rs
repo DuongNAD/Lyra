@@ -82,21 +82,34 @@ fn default_store_version() -> u32 {
     1
 }
 
-/// Reject relative parent traversals (`..`) and UNC / device network paths (`\\host\share`, `//host/share`, `\\?\...`) before touching disk (LD02-03).
+/// Reject relative parent traversals (`..`), NT object paths (`\??\...`, `\??\GLOBALROOT\...`),
+/// mixed-slash UNC (`/\`, `\/`), and any Windows prefix other than `Prefix::Disk` before touching disk (LD02-03).
 pub fn validate_safe_input_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err("audio path must not be empty".to_string());
     }
-    // Kiểm trực tiếp trên chuỗi thô để chặn UNC trên MỌI nền tảng (trên Unix `\\host` chỉ là thành phần thường).
+    // Kiểm trực tiếp trên chuỗi thô để chặn UNC / NT `\??\` trên MỌI nền tảng
+    // (trên Unix `\\host` hay `\??\UNC\...` chỉ là thành phần thường; trên Windows `\??\` đi thẳng vào NT namespace).
     let raw = path.to_string_lossy();
     let trimmed = raw.trim_start();
-    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+        || trimmed.starts_with(r"/\")
+        || trimmed.starts_with(r"\/")
+        || lower.starts_with(r"\??\")
+        || lower.starts_with("/??/")
+        || lower.starts_with(r"\?\")
+        || lower.starts_with("/?/")
+    {
         return Err(format!(
-            "đường dẫn UNC hoặc thiết bị mạng không được phép: {}",
+            "đường dẫn UNC, NT hoặc thiết bị mạng không được phép: {}",
             path.display()
         ));
     }
-    for comp in path.components() {
+    let mut comps = path.components().peekable();
+    let mut prev_was_root = false;
+    while let Some(comp) = comps.next() {
         match comp {
             Component::ParentDir => {
                 return Err(format!(
@@ -106,20 +119,29 @@ pub fn validate_safe_input_path(path: &Path) -> Result<(), String> {
             }
             Component::Prefix(prefix) => {
                 use std::path::Prefix;
-                if matches!(
-                    prefix.kind(),
-                    Prefix::UNC(_, _)
-                        | Prefix::VerbatimUNC(_, _)
-                        | Prefix::DeviceNS(_)
-                        | Prefix::Verbatim(_)
-                ) {
+                if !matches!(prefix.kind(), Prefix::Disk(_)) {
                     return Err(format!(
                         "đường dẫn UNC hoặc thiết bị không được phép: {}",
                         path.display()
                     ));
                 }
+                prev_was_root = false;
             }
-            _ => {}
+            Component::RootDir => {
+                prev_was_root = true;
+            }
+            Component::Normal(seg) => {
+                if prev_was_root {
+                    let s = seg.to_string_lossy();
+                    if s == "??" || s.eq_ignore_ascii_case("globalroot") {
+                        return Err(format!("đường dẫn NT không được phép: {}", path.display()));
+                    }
+                }
+                prev_was_root = false;
+            }
+            _ => {
+                prev_was_root = false;
+            }
         }
     }
     Ok(())
@@ -294,12 +316,19 @@ pub fn read_wav_bytes(bytes: &[u8]) -> Result<DecodedWav, String> {
     })
 }
 
-/// Read a WAV file from disk after path traversal / UNC checks, using `File::open` + `take(MAX_WAV_BYTES + 1)`
-/// to eliminate TOCTOU and cap memory allocation even on growing/special files (LD02-03).
-pub fn read_wav_file(path: &Path) -> Result<DecodedWav, String> {
+/// Read raw WAV bytes from disk after path traversal / UNC / NT prefix checks, using
+/// `File::open` + `metadata().is_file()` + `take(MAX_WAV_BYTES + 1)` to eliminate TOCTOU
+/// and reject directories, FIFOs, `/dev/zero`, or growing files (LD02-03).
+pub fn read_wav_file_bytes_bounded(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
 
     validate_safe_input_path(path)?;
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Err(format!(
+            "đường dẫn không phải tệp thường: {}",
+            path.display()
+        ));
+    }
     let file = std::fs::File::open(path)
         .map_err(|e| format!("không mở được tệp {}: {e}", path.display()))?;
     let meta = file
@@ -329,6 +358,12 @@ pub fn read_wav_file(path: &Path) -> Result<DecodedWav, String> {
             MAX_WAV_BYTES
         ));
     }
+    Ok(bytes)
+}
+
+/// Read and decode a WAV file from disk via [`read_wav_file_bytes_bounded`] (LD02-03).
+pub fn read_wav_file(path: &Path) -> Result<DecodedWav, String> {
+    let bytes = read_wav_file_bytes_bounded(path)?;
     read_wav_bytes(&bytes)
 }
 

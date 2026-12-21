@@ -427,19 +427,7 @@ async fn enroll_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Val
     let (voice_info, voices, clone_models) = tokio::task::spawn_blocking(move || {
         let wav_bytes = match source {
             AudioSource::Bytes(b) => b,
-            AudioSource::Path(p) => {
-                let meta = std::fs::metadata(&p)
-                    .map_err(|e| format!("Không truy cập được tệp WAV {}: {e}", p.display()))?;
-                if meta.len() > tts::vieneu::enroll::MAX_WAV_BYTES as u64 {
-                    return Err(format!(
-                        "Tệp WAV quá lớn ({} bytes, tối đa {} bytes)",
-                        meta.len(),
-                        tts::vieneu::enroll::MAX_WAV_BYTES
-                    ));
-                }
-                std::fs::read(&p)
-                    .map_err(|e| format!("Không đọc được tệp WAV {}: {e}", p.display()))?
-            }
+            AudioSource::Path(p) => tts::vieneu::enroll::read_wav_file_bytes_bounded(&p)?,
         };
         let voice_info = tts::enroll_vieneu_voice_with_crypto(
             &name,
