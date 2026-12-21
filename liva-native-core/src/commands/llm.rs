@@ -805,4 +805,25 @@ mod tests {
             "LD02-04: lỗi phải nêu temperature không hợp lệ, nhận: {err_temp}"
         );
     }
+
+    #[tokio::test]
+    async fn ld02_04_swap_model_rejects_zero_and_u32_overflow_n_ctx_before_artifact_check() {
+        let state = create_test_state();
+
+        for bad_n_ctx in [0u64, 4_294_967_296u64, 4_294_971_392u64, 2_000_000u64] {
+            let err = handle(
+                state.clone(),
+                "llm:swap_model",
+                json!({ "model_path": "missing.gguf", "n_ctx": bad_n_ctx }),
+                None,
+                None,
+            )
+            .await
+            .expect_err("LD02-04: n_ctx bằng 0, vượt trần hoặc tràn u32 phải Err trước verify_model_artifact_async");
+            assert!(
+                err.contains("n_ctx"),
+                "LD02-04: lỗi với n_ctx={bad_n_ctx} phải nêu rõ 'n_ctx' trước khi kiểm artifact, nhận: {err}"
+            );
+        }
+    }
 }

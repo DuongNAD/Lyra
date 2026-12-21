@@ -1238,4 +1238,45 @@ mod tests {
             "LD02-11: lỗi phải nêu giới hạn title, nhận: {err}"
         );
     }
+
+    #[tokio::test]
+    async fn ld02_11_get_tasks_returns_newest_1000_when_exceeding_cap() {
+        let db = DatabasePool::new_in_memory().expect("in-memory db");
+        {
+            let mut conn = db.writer.get().expect("writer");
+            let tx = conn.transaction().expect("begin tx");
+            for i in 1..=1001_i64 {
+                let id = format!("task_{i:04}");
+                let title = format!("Task #{i}");
+                let ts = 1_700_000_000 + i;
+                tx.execute(
+                    "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at)
+                     VALUES (?1, ?2, '', 'pending', 'medium', ?3, ?3)",
+                    rusqlite::params![id, title, ts],
+                )
+                .expect("insert task");
+            }
+            tx.commit().expect("commit 1001 tasks");
+        }
+
+        let rows = get_tasks_from_db(&db).await.expect("get_tasks");
+        let arr = rows["tasks"].as_array().expect("tasks array");
+        assert_eq!(
+            arr.len(),
+            MAX_TASK_LIST_ROWS as usize,
+            "LD02-11: get_tasks phải giới hạn đúng MAX_TASK_LIST_ROWS"
+        );
+        assert!(
+            arr.iter().any(|item| item["id"] == "task_1001"),
+            "LD02-11: task mới nhất (task_1001) phải có mặt khi bảng vượt 1000 dòng"
+        );
+        assert_eq!(
+            arr[0]["id"], "task_1001",
+            "LD02-11: get_tasks phải sắp theo created_at DESC, id để task mới nhất đứng đầu"
+        );
+        assert!(
+            !arr.iter().any(|item| item["id"] == "task_0001"),
+            "LD02-11: task cũ nhất (task_0001) phải bị cắt thay vì cắt task mới"
+        );
+    }
 }
