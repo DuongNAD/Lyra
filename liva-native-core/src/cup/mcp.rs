@@ -179,24 +179,41 @@ impl BodyLinkMcpClient {
         }
 
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id.clone(), tx);
+        {
+            let mut pending = self.pending.lock().await;
+            if self.is_closed() {
+                return Err("server MCP 'cup' đã đóng kết nối".to_string());
+            }
+            pending.insert(id.clone(), tx);
+        }
         // Từ đây mọi đường thoát (kể cả future bị huỷ/drop giữa chừng) đều xoá mục `pending` của `id`.
         let _pending_guard = PendingEntryGuard {
             pending: Arc::clone(&self.pending),
             id: id.clone(),
         };
 
-        if let Err(err) = self
-            .outbound_tx
-            .send(BodyLinkMessage::McpMessage(msg))
-            .await
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        match tokio::time::timeout_at(
+            deadline,
+            self.outbound_tx.send(BodyLinkMessage::McpMessage(msg)),
+        )
+        .await
         {
-            return Err(format!(
-                "[cup] không gửi được {method} lên kênh Body Link: {err}"
-            ));
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                return Err(format!(
+                    "[cup] không gửi được {method} lên kênh Body Link: {err}"
+                ));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "[cup] {method}: quá {} ms gửi lên kênh Body Link",
+                    self.timeout.as_millis()
+                ));
+            }
         }
 
-        match tokio::time::timeout(self.timeout, rx).await {
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(resp)) => match resp.error {
                 Some(err) => Err(format!("[cup] {method} lỗi {}: {}", err.code, err.message)),
                 None => Ok(resp.result.unwrap_or(Value::Null)),
@@ -222,10 +239,29 @@ impl BodyLinkMcpClient {
             .map_err(|e| format!("[cup] không dựng được notification {method}: {e}"))?;
         let msg = McpMessage { payload };
         msg.validate().map_err(|e| format!("[cup] {e}"))?;
-        self.outbound_tx
-            .send(BodyLinkMessage::McpMessage(msg))
-            .await
-            .map_err(|e| format!("[cup] không gửi được notification {method}: {e}"))
+
+        let wire_bytes = serde_json::to_vec(&msg.payload)
+            .map_err(|e| format!("[cup] lỗi đo kích thước notification {method}: {e}"))?;
+        if wire_bytes.len() > MAX_PAYLOAD_BYTES {
+            return Err(format!(
+                "[cup] payload notification {method} vượt giới hạn {} bytes",
+                MAX_PAYLOAD_BYTES
+            ));
+        }
+
+        match tokio::time::timeout(
+            self.timeout,
+            self.outbound_tx.send(BodyLinkMessage::McpMessage(msg)),
+        )
+        .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(format!("[cup] không gửi được notification {method}: {e}")),
+            Err(_) => Err(format!(
+                "[cup] notification {method}: quá {} ms gửi lên kênh Body Link",
+                self.timeout.as_millis()
+            )),
+        }
     }
 
     /// Bắt tay MCP `initialize` -> `notifications/initialized` -> `tools/list` (lọc `cup_*`).
