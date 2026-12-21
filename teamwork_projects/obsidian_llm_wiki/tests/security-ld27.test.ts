@@ -37,16 +37,10 @@ describe('LD27 security regression tests (obsidian_llm_wiki)', () => {
     expect(source).not.toMatch(/\bexecSync\b/);
     expect(source).toMatch(/\bexecFileSync\b/);
 
-    const tsxBin = path.resolve(
-      PKG_ROOT,
-      '../../node_modules/.bin',
-      process.platform === 'win32' ? 'tsx.cmd' : 'tsx',
-    );
+    const tsxCli = path.resolve(PKG_ROOT, '../../node_modules/tsx/dist/cli.mjs');
     const res = spawnSync(
-      process.platform === 'win32' ? 'cmd.exe' : tsxBin,
-      process.platform === 'win32'
-        ? ['/d', '/s', '/c', tsxBin, scriptPath, '--symbol', 'foo" & echo PWNED']
-        : [scriptPath, '--symbol', 'foo" & echo PWNED'],
+      process.execPath,
+      [tsxCli, scriptPath, '--symbol', 'foo" & echo PWNED'],
       { cwd: PKG_ROOT, encoding: 'utf8' },
     );
     expect(res.status).not.toBe(0);

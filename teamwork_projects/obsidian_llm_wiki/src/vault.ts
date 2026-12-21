@@ -30,17 +30,41 @@ function cleanPath(p: string): string {
  * @returns The fully resolved canonical absolute path.
  * @throws Error if the path attempts directory traversal or escapes the vault.
  */
+export const MAX_MARKDOWN_BYTES = 2 * 1024 * 1024;
+
+function assertSafeMarkdownTarget(vaultRoot: string, resolvedPath: string): void {
+  const rel = path.relative(vaultRoot, resolvedPath);
+  const segments = rel.split(path.sep).filter((s) => s !== '' && s !== '.');
+  if (segments.length === 0) {
+    throw new Error('Access denied: Path must refer to a markdown file inside the vault');
+  }
+  for (const seg of segments) {
+    if (seg.startsWith('.')) {
+      throw new Error(`Access denied: Hidden path segment "${seg}" is not allowed`);
+    }
+  }
+  if (!resolvedPath.toLowerCase().endsWith('.md')) {
+    throw new Error('Access denied: Only .md markdown files are allowed');
+  }
+}
+
 export function validateAndResolvePath(
   vaultRoot: string,
   inputPath: string,
-  visited: Set<string> = new Set()
+  visited: Set<string> = new Set(),
+  decodeInput: boolean = true,
 ): string {
-  // 1. URL decode the input path to guard against URL-encoded traversals
+  // 1. URL decode external input once to guard against URL-encoded traversals
+  //    (filesystem readlinkSync targets are raw paths and must not be re-decoded).
   let decodedPath: string;
-  try {
-    decodedPath = decodeURIComponent(inputPath);
-  } catch (err) {
-    throw new Error("Access denied: Invalid URL-encoded path");
+  if (decodeInput) {
+    try {
+      decodedPath = decodeURIComponent(inputPath);
+    } catch (err) {
+      throw new Error("Access denied: Invalid URL-encoded path");
+    }
+  } else {
+    decodedPath = inputPath;
   }
 
   // 2. Reject null bytes and control characters
@@ -129,7 +153,8 @@ export function validateAndResolvePath(
       visited.add(canonicalTarget);
 
       // Recursively validate target path to handle nested symlinks and escapes
-      currentPath = validateAndResolvePath(canonicalVaultRoot, canonicalTarget, visited);
+      // (raw filesystem target from readlinkSync must not be URL-decoded again).
+      currentPath = validateAndResolvePath(canonicalVaultRoot, canonicalTarget, visited, false);
     } else {
       currentPath = nextPath;
     }
@@ -180,7 +205,7 @@ export class QueryParser {
 
   public static parse(queryText: string): ParsedQuery {
     const keywords: string[] = [];
-    const fields: Record<string, string[]> = {};
+    const fields: Record<string, string[]> = Object.create(null);
 
     let match;
     const cleanText = queryText.trim();
@@ -190,7 +215,7 @@ export class QueryParser {
       const fieldName = match[1].toLowerCase();
       const fieldValue = (match[2] || match[3]).toLowerCase();
 
-      if (!fields[fieldName]) {
+      if (!Object.prototype.hasOwnProperty.call(fields, fieldName)) {
         fields[fieldName] = [];
       }
       fields[fieldName].push(fieldValue);
@@ -355,7 +380,11 @@ export class VaultSearchEngine {
             break;
           }
         } else {
-          // Custom frontmatter fields
+          // Custom frontmatter fields (own properties only — block Object.prototype lookup)
+          if (!Object.prototype.hasOwnProperty.call(doc.frontmatter, field)) {
+            fieldMatch = false;
+            break;
+          }
           const val = doc.frontmatter[field];
           if (val === undefined) {
             fieldMatch = false;
@@ -452,11 +481,16 @@ export class VaultManager {
    */
   public readMarkdown(relativePath: string): string {
     const safePath = this.resolveSafePath(relativePath);
+    assertSafeMarkdownTarget(this.vaultRoot, safePath);
     if (!fs.existsSync(safePath)) {
       throw new Error(`File not found: ${relativePath}`);
     }
-    if (!fs.statSync(safePath).isFile()) {
+    const stat = fs.statSync(safePath);
+    if (!stat.isFile()) {
       throw new Error(`Path is not a file: ${relativePath}`);
+    }
+    if (stat.size > MAX_MARKDOWN_BYTES) {
+      throw new Error(`File exceeds maximum allowed size (${MAX_MARKDOWN_BYTES} bytes): ${relativePath}`);
     }
     return fs.readFileSync(safePath, 'utf8');
   }
@@ -466,6 +500,11 @@ export class VaultManager {
    */
   public writeMarkdown(relativePath: string, content: string): boolean {
     const safePath = this.resolveSafePath(relativePath);
+    assertSafeMarkdownTarget(this.vaultRoot, safePath);
+    const contentBytes = Buffer.byteLength(content, 'utf8');
+    if (contentBytes > MAX_MARKDOWN_BYTES) {
+      throw new Error(`Content exceeds maximum allowed size (${MAX_MARKDOWN_BYTES} bytes)`);
+    }
     const parentDir = path.dirname(safePath);
 
     // Automatically create directories if they do not exist
