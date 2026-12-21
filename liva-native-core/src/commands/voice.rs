@@ -1213,6 +1213,67 @@ mod tests {
         .expect_err("volume=-0.2 phải bị chặn trước khi chạm engine");
         assert!(err_vol.contains("Âm lượng"), "lỗi bất ngờ: {err_vol}");
     }
+
+    /// LD02-03: đường IPC thật `voice:enroll_vieneu_voice` phải chặn `\??\UNC\...` và đi qua
+    /// hàm đọc có giới hạn (`File::open` + `is_file()` + `take`) thay vì `metadata` + `fs::read`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ld02_03_enroll_vieneu_voice_ipc_chan_nt_unc_va_tep_khong_thuong() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state();
+
+        let err_nt = handle(
+            Arc::clone(&state),
+            "enroll_vieneu_voice",
+            json!({
+                "consent_confirmed": true,
+                "name": "giong_thu",
+                "wav_path": r"\??\UNC\attacker\share\a.wav",
+            }),
+        )
+        .await
+        .expect_err("IPC phải chặn đường dẫn NT \\??\\UNC\\");
+        assert!(
+            err_nt.contains("không được phép"),
+            "IPC phải bị chặn ngay ở validate_safe_input_path (không được đi tới fs::metadata), lỗi thực tế: {err_nt}"
+        );
+
+        // Truyền một thư mục (không phải tệp thường): phải bị chặn bởi kiểm tra `is_file()` của
+        // bộ đọc có giới hạn (trên Unix đồng thời chặn cả `/dev/zero`, FIFO).
+        let err_dir = handle(
+            Arc::clone(&state),
+            "enroll_vieneu_voice",
+            json!({
+                "consent_confirmed": true,
+                "name": "giong_thu",
+                "wav_path": dir.path().to_string_lossy().to_string(),
+            }),
+        )
+        .await
+        .expect_err("IPC phải từ chối đường dẫn không phải tệp thường");
+        assert!(
+            err_dir.contains("không phải tệp thường"),
+            "IPC phải đi qua bộ đọc kiểm is_file(), lỗi thực tế: {err_dir}"
+        );
+
+        #[cfg(unix)]
+        {
+            let err_zero = handle(
+                Arc::clone(&state),
+                "enroll_vieneu_voice",
+                json!({
+                    "consent_confirmed": true,
+                    "name": "giong_thu",
+                    "wav_path": "/dev/zero",
+                }),
+            )
+            .await
+            .expect_err("IPC trên Unix phải chặn /dev/zero ngay bằng is_file() không treo");
+            assert!(
+                err_zero.contains("không phải tệp thường"),
+                "lỗi bất ngờ cho /dev/zero: {err_zero}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

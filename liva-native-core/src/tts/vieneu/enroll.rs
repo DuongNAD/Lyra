@@ -1252,4 +1252,21 @@ mod ld02_03_tests {
         let err = read_wav_file(&p).expect_err("tệp > trần phải bị từ chối");
         assert!(err.contains("vượt quá giới hạn"), "lỗi bất ngờ: {err}");
     }
+
+    /// LD02-03: chặn đường dẫn NT `\??\UNC\...`, `\??\GLOBALROOT\...`, `/??/...` và dạng trộn `/\`.
+    #[test]
+    fn ld02_03_validate_safe_input_path_chan_tien_to_nt_va_globalroot() {
+        for bad in [
+            r"\??\UNC\attacker\share\a.wav",
+            r"\??\GLOBALROOT\Device\Mup\host\share\a.wav",
+            "/??/UNC/attacker/share/a.wav",
+            r"/\host\share\a.wav",
+            r"\/host/share/a.wav",
+        ] {
+            assert!(
+                validate_safe_input_path(Path::new(bad)).is_err(),
+                "LD02-03: đường dẫn NT/UNC phải bị chặn: {bad}"
+            );
+        }
+    }
 }
