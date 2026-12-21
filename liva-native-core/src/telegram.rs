@@ -91,6 +91,7 @@ fn extract_visible_stream_token(raw: &str) -> Option<String> {
     let data = parsed.get("data")?;
     if data.get("done").and_then(|v| v.as_bool()) == Some(true)
         || data.get("is_thought").and_then(|v| v.as_bool()) == Some(true)
+        || data.get("isThought").and_then(|v| v.as_bool()) == Some(true)
     {
         return None;
     }
@@ -144,36 +145,67 @@ async fn collect_stream_with_budget(
     }
 }
 
-/// Scrubs Telegram bot tokens from log/error strings (explicit secret and `/bot<id>:<token>` URL segments).
+/// Scrubs Telegram bot tokens from log/error strings (explicit secret and `/bot<id>:<token>` URL segments,
+/// case-insensitive `/bot` and both literal `:` and percent-encoded `%3A`/`%3a` — LD25-02).
 pub(crate) fn redact_bot_token(input: &str, token: Option<&str>) -> String {
     let scrubbed = match token.filter(|t| !t.is_empty()) {
         Some(secret) => input.replace(secret, "[REDACTED]"),
         None => input.to_string(),
     };
 
+    let lower = scrubbed.to_ascii_lowercase();
     let mut out = String::with_capacity(scrubbed.len());
-    let mut rest = scrubbed.as_str();
-    while let Some(idx) = rest.find("/bot") {
-        out.push_str(&rest[..idx + 4]);
-        let after_bot = &rest[idx + 4..];
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find("/bot") {
+        let idx = pos + rel;
+        let after_bot_start = idx + 4;
+        out.push_str(&scrubbed[pos..after_bot_start]);
+        let after_bot = &scrubbed[after_bot_start..];
         let bytes = after_bot.as_bytes();
         let digits_len = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
-        if digits_len > 0 && bytes.get(digits_len) == Some(&b':') {
-            let secret_start = digits_len + 1;
+        let colon_len = if digits_len > 0 && bytes.get(digits_len) == Some(&b':') {
+            1
+        } else if digits_len > 0
+            && after_bot
+                .get(digits_len..digits_len + 3)
+                .is_some_and(|s| s.eq_ignore_ascii_case("%3a"))
+        {
+            3
+        } else {
+            0
+        };
+        if colon_len > 0 {
+            let secret_start = digits_len + colon_len;
             let secret_len = bytes[secret_start..]
                 .iter()
                 .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_' || **b == b'-')
                 .count();
             if secret_len > 0 {
                 out.push_str("[REDACTED]");
-                rest = &after_bot[secret_start + secret_len..];
+                pos = after_bot_start + secret_start + secret_len;
                 continue;
             }
         }
-        rest = after_bot;
+        pos = after_bot_start;
     }
-    out.push_str(rest);
+    out.push_str(&scrubbed[pos..]);
     out
+}
+
+struct RedactingTelegramErrorHandler;
+
+impl teloxide::error_handlers::ErrorHandler<teloxide::RequestError>
+    for RedactingTelegramErrorHandler
+{
+    fn handle_error(
+        self: Arc<Self>,
+        error: teloxide::RequestError,
+    ) -> futures_util::future::BoxFuture<'static, ()> {
+        let safe = redact_bot_token(&error.to_string(), None);
+        Box::pin(async move {
+            error!(error = %safe, "Telegram dispatcher error (token redacted)");
+        })
+    }
 }
 
 fn format_reqwest_error_redacted(err: reqwest::Error, token: &str) -> String {
@@ -355,9 +387,17 @@ impl TelegramBotManager {
                 .branch(dptree::endpoint(handle_message)),
         );
 
+        struct BotRunningGuard;
+        impl Drop for BotRunningGuard {
+            fn drop(&mut self) {
+                BOT_RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let _running_guard = BotRunningGuard;
+
         Dispatcher::builder(self.bot.clone(), handler)
             .dependencies(dptree::deps![manager])
-            .enable_ctrlc_handler()
+            .error_handler(Arc::new(RedactingTelegramErrorHandler))
             .build()
             .dispatch()
             .await;

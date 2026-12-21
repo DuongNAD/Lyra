@@ -23,12 +23,27 @@ pub fn config_file_path() -> std::path::PathBuf {
     data_dir().join(CONFIG_FILE_NAME)
 }
 
+fn non_empty_env_path(var_name: &str) -> Option<std::path::PathBuf> {
+    let raw = std::env::var_os(var_name)?;
+    if let Some(s) = raw.to_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return Some(std::path::PathBuf::from(trimmed));
+    }
+    (!raw.is_empty()).then(|| std::path::PathBuf::from(raw))
+}
+
 /// Thư mục dữ liệu ghi được, không phụ thuộc working directory.
 ///
-/// Trong cây nguồn, ưu tiên thư mục chứa `data/liva-config.json`. Bản đóng gói
-/// dùng `%LOCALAPPDATA%\com.liva.cognitive-os\data`, trừ khi `LIVA_HOME` đặt
-/// một neo rõ ràng hoặc dữ liệu thật vẫn còn ở neo cũ.
+/// Ưu tiên tuyệt đối biến môi trường `LIVA_HOME` khi được đặt tường minh (LD25-04).
+/// Khi không có `LIVA_HOME`, trong cây nguồn ưu tiên thư mục chứa `data/liva-config.json`,
+/// còn bản đóng gói dùng `%LOCALAPPDATA%\com.liva.cognitive-os\data` (hoặc XDG/HOME trên Unix).
 pub fn data_dir() -> std::path::PathBuf {
+    if let Some(home) = non_empty_env_path("LIVA_HOME") {
+        return home.join("data");
+    }
     for prefix in ["", "..", "../.."] {
         let candidate = std::path::Path::new(prefix).join(CONFIG_REL_PATH);
         if candidate.exists()
@@ -51,13 +66,11 @@ pub fn default_database_path() -> std::path::PathBuf {
         .join("structured_memory.sqlite")
 }
 
-/// Đường dẫn database đang hiệu lực: ưu tiên `LIVA_DB_PATH` (nếu khác rỗng),
+/// Đường dẫn database đang hiệu lực: ưu tiên `LIVA_DB_PATH` (nếu khác rỗng/khoảng trắng),
 /// ngược lại dùng [`default_database_path`].
 pub fn database_path() -> std::path::PathBuf {
-    if let Some(env_path) = std::env::var_os("LIVA_DB_PATH")
-        && !env_path.is_empty()
-    {
-        return std::path::PathBuf::from(env_path);
+    if let Some(env_path) = non_empty_env_path("LIVA_DB_PATH") {
+        return env_path;
     }
     default_database_path()
 }
@@ -84,21 +97,30 @@ fn co_du_lieu_nguoi_dung(home: &std::path::Path) -> bool {
 
 /// Gốc dữ liệu người dùng: `LIVA_HOME` → neo mới → neo cũ → neo mới trống.
 pub fn user_home_dir() -> Option<std::path::PathBuf> {
-    if let Some(h) = std::env::var_os("LIVA_HOME")
-        && !h.is_empty()
-    {
-        return Some(std::path::PathBuf::from(h));
+    if let Some(h) = non_empty_env_path("LIVA_HOME") {
+        return Some(h);
     }
-    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    let moi = local.join(APP_DATA_DIR_NAME);
-    if co_du_lieu_nguoi_dung(&moi) {
+    if let Some(local_raw) = non_empty_env_path("LOCALAPPDATA") {
+        let moi = local_raw.join(APP_DATA_DIR_NAME);
+        if co_du_lieu_nguoi_dung(&moi) {
+            return Some(moi);
+        }
+        let cu = local_raw.join(LEGACY_DATA_DIR_NAME);
+        if co_du_lieu_nguoi_dung(&cu) {
+            return Some(cu);
+        }
         return Some(moi);
     }
-    let cu = local.join(LEGACY_DATA_DIR_NAME);
-    if co_du_lieu_nguoi_dung(&cu) {
-        return Some(cu);
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = non_empty_env_path("XDG_DATA_HOME") {
+            return Some(xdg.join(APP_DATA_DIR_NAME));
+        }
+        if let Some(home) = non_empty_env_path("HOME") {
+            return Some(home.join(".local").join("share").join(APP_DATA_DIR_NAME));
+        }
     }
-    Some(moi)
+    None
 }
 
 /// Gốc để ghi tài nguyên lớn và dò tài nguyên của bản cài.
@@ -169,15 +191,20 @@ pub fn resource_candidate_paths(
 }
 
 /// Resolve đường dẫn tương đối của repo từ mọi entry point và bản cài.
-/// Đường dẫn tuyệt đối đi qua nguyên vẹn.
+/// Đường dẫn tuyệt đối đi qua nguyên vẹn; chuỗi rỗng/khoảng trắng trả `PathBuf::new()`
+/// thay vì trỏ về thư mục cha `".."` (LD25-03).
 pub fn resolve_resource_path(rel: &str) -> std::path::PathBuf {
-    let raw = std::path::Path::new(rel);
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return std::path::PathBuf::new();
+    }
+    let raw = std::path::Path::new(trimmed);
     if raw.is_absolute() {
         return raw.to_path_buf();
     }
     let user_root = resource_write_root();
     let exe = exe_dir();
-    for candidate in resource_candidate_paths(rel, Some(&user_root), exe.as_deref()) {
+    for candidate in resource_candidate_paths(trimmed, Some(&user_root), exe.as_deref()) {
         if candidate.exists() {
             return candidate;
         }
