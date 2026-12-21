@@ -1,5 +1,34 @@
 use rustfft::{FftPlanner, num_complex::Complex};
+use std::borrow::Cow;
 use std::sync::Arc;
+
+/// Thay mẫu không hữu hạn (NaN/±Inf) bằng 0.0 ở cửa vào các đường DSP của STT.
+/// Một mẫu NaN sẽ đầu độc chuẩn hoá mel theo từng đặc trưng (`log_mel_per_feature`)
+/// và trạng thái bộ lọc pre-emphasis (`prev_sample`) của cả câu. Không sao chép
+/// khi toàn bộ mẫu đã hữu hạn (đường thường).
+pub(crate) fn sanitize_samples(samples: &[f32]) -> Cow<'_, [f32]> {
+    if samples.iter().all(|s| s.is_finite()) {
+        return Cow::Borrowed(samples);
+    }
+    Cow::Owned(
+        samples
+            .iter()
+            .map(|&s| if s.is_finite() { s } else { 0.0 })
+            .collect(),
+    )
+}
+
+/// Giữ tối đa `max` phần tử CUỐI của `buf` (bỏ phần cũ nhất), cùng ngữ nghĩa với
+/// trần `STREAMING_BUFFER_MAX_SAMPLES` của Parakeet. Trả số phần tử đã bỏ.
+pub(crate) fn cap_keep_newest<T>(buf: &mut Vec<T>, max: usize) -> usize {
+    if buf.len() > max {
+        let excess = buf.len() - max;
+        buf.drain(0..excess);
+        excess
+    } else {
+        0
+    }
+}
 
 fn hz_to_mel(hz: f64) -> f64 {
     let f_min = 0.0;
@@ -199,5 +228,27 @@ mod tests {
         for &val in features.iter() {
             assert!((val - 1e-5f32.ln()).abs() < 1e-4);
         }
+    }
+}
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::{cap_keep_newest, sanitize_samples};
+    use std::borrow::Cow;
+
+    #[test]
+    fn sanitize_zeroes_non_finite_and_borrows_clean_input() {
+        let clean = [0.1f32, -0.2];
+        assert!(matches!(sanitize_samples(&clean), Cow::Borrowed(_)));
+        let dirty = [0.1f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5];
+        assert_eq!(&*sanitize_samples(&dirty), &[0.1, 0.0, 0.0, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn cap_keeps_newest_and_reports_dropped() {
+        let mut v: Vec<u32> = (0..10).collect();
+        assert_eq!(cap_keep_newest(&mut v, 4), 6);
+        assert_eq!(v, vec![6, 7, 8, 9]);
+        assert_eq!(cap_keep_newest(&mut v, 4), 0);
     }
 }

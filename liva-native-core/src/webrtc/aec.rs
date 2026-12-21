@@ -18,6 +18,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const SAMPLE_RATE: u32 = 16000;
+/// Dải tần số nguồn chấp nhận được cho `push_render`/`push_loopback_render`.
+/// Ngoài dải (kể cả 0, vốn làm `ratio = inf` và vòng nội suy chạy không dừng)
+/// thì bỏ khúc âm thanh thay vì panic/đệm vô hạn.
+const MIN_SOURCE_RATE: u32 = 1_000;
+const MAX_SOURCE_RATE: u32 = 768_000;
+
+fn is_valid_source_rate(rate: u32) -> bool {
+    (MIN_SOURCE_RATE..=MAX_SOURCE_RATE).contains(&rate)
+}
 const FRAME_SIZE: usize = (SAMPLE_RATE / 100) as usize; // 10ms, Sonora's required frame size
 const SILENCE_EPSILON: f32 = 1e-5;
 
@@ -89,6 +98,10 @@ impl SelfEchoCanceller {
         if samples.is_empty() {
             return;
         }
+        if !is_valid_source_rate(source_rate) {
+            tracing::warn!("AEC push_render: bỏ khúc có source_rate = {source_rate} Hz ngoài dải");
+            return;
+        }
         // Drop any stale pure-silence loopback prefix accumulated while idle
         // so the first TTS frame aligns at sample 0 instead of sitting behind
         // unconsumed OS-mixer zeros.
@@ -152,6 +165,12 @@ impl SelfEchoCanceller {
     /// to avoid signal distortion in the echo canceller.
     pub fn push_loopback_render(&mut self, samples: &[f32], source_rate: u32) {
         if samples.is_empty() {
+            return;
+        }
+        if !is_valid_source_rate(source_rate) {
+            tracing::warn!(
+                "AEC push_loopback_render: bỏ khúc có source_rate = {source_rate} Hz ngoài dải"
+            );
             return;
         }
         let resampled: Vec<f32> = if source_rate == SAMPLE_RATE {
@@ -597,6 +616,24 @@ mod tests {
         let out = aec.process_capture(&mic).expect("process_capture");
         assert_eq!(out.len(), 1600);
         assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    /// LD09-02: tần số nguồn 0 (hoặc ngoài dải) làm `ratio = inf`, vòng nội suy
+    /// chạy tới `usize::MAX` mẫu. Phải bỏ khúc ngay, hàng đợi không đổi.
+    #[test]
+    fn ld09_02_source_rate_ngoai_dai_bi_bo_khong_dem_vo_han() {
+        let mut aec = SelfEchoCanceller::new();
+        let chunk = vec![0.1f32; 160];
+        for rate in [0u32, 1, 999, 768_001, u32::MAX] {
+            aec.push_render(&chunk, rate);
+            aec.push_loopback_render(&chunk, rate);
+            assert_eq!(aec.render_queue_len(), 0, "rate {rate} phải bị bỏ");
+        }
+        aec.push_render(&chunk, 16_000);
+        assert_eq!(aec.render_queue_len(), 160);
+        let mut aec = SelfEchoCanceller::new();
+        aec.push_loopback_render(&vec![0.1f32; 480], 48_000);
+        assert_eq!(aec.render_queue_len(), 160);
     }
 
     #[test]

@@ -184,6 +184,13 @@ function main(argv) {
     process.stderr.write(`check-dll-deps: không đọc được ${file}: ${e.message}\n`)
     return 2
   }
+  // Một PE Windows thật luôn import ít nhất kernel32/ntdll. 0 DLL nghĩa là bảng import
+  // không đọc ra gì (file cắt cụt, sai thư mục, parser lệch) — kiểm "mọi DLL đều hợp lệ"
+  // trên tập rỗng là đúng một cách hiển nhiên, không phải bằng chứng.
+  if (kq.dll.size === 0) {
+    process.stderr.write(`check-dll-deps: ${file} không có DLL import nào — không thể xác nhận gì, coi là lỗi\n`)
+    return 1
+  }
   process.stdout.write(`check-dll-deps: ${file} cần ${kq.dll.size} DLL:\n`)
   for (const d of kq.dll.values()) {
     const la = kq.la.includes(d.ten)

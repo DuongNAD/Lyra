@@ -81,6 +81,13 @@ impl TtsAudioPlayer {
         sample_rate: u32,
         volume_override: Option<f32>,
     ) -> usize {
+        // `SamplesBuffer::new` assert `sample_rate != 0` (panic). Bỏ khúc này,
+        // không bump `stop_id`: không có gì được xếp hàng nên không có lượt phát
+        // mới để đánh dấu.
+        if sample_rate == 0 {
+            tracing::warn!("TtsAudioPlayer: bỏ khúc âm thanh có sample_rate = 0");
+            return self.stop_id.load(Ordering::SeqCst);
+        }
         let _guard = guard(&self.lock);
         let val = self.stop_id.fetch_add(1, Ordering::SeqCst) + 1;
         let effective = volume_override
@@ -222,6 +229,22 @@ mod tests {
 
         player.stop().await;
         let _ = player.is_empty();
+    }
+
+    /// LD09-08: `sample_rate == 0` không được panic trong `SamplesBuffer::new`
+    /// (và không được làm poison khoá). `Sink::new_idle` không cần thiết bị âm
+    /// thanh nên chạy được trên CI.
+    #[test]
+    fn ld09_08_sample_rate_0_khong_panic_va_khong_xep_hang() {
+        let (sink, _output) = Sink::new_idle();
+        let player = TtsAudioPlayer::new(Some(Arc::new(sink)));
+        let truoc = player.get_stop_id();
+        let id = player.play_with_rate_and_volume(vec![0.1; 64], 0, Some(0.5));
+        assert_eq!(id, truoc, "khúc bị bỏ không được bump stop_id");
+        assert!(!player.lock.is_poisoned());
+        assert!(player.is_empty(), "không có gì được xếp vào sink");
+        // Tần số hợp lệ sau đó vẫn phát bình thường.
+        assert_eq!(player.play_with_rate(vec![0.1; 64], 24000), truoc + 1);
     }
 
     #[tokio::test]

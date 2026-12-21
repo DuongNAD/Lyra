@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use bytes::BytesMut;
 use liva_body_link::{
     BodyLinkMessage, BrainState, CertFingerprint, ClientCertPolicy, ErrorCode, ErrorPayload, Flush,
-    FrameType, HelloAck, McpMessage, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR,
-    PairedDeviceRecord, PairingError, PairingWindow, PresenceState, SelfSignedIdentity,
-    ServerPairingSession, SpeakerOut, StatePayload, Viseme, VisemeCue, build_server_config,
-    ct_eq_32, extract_peer_fingerprint, validate_plaintext_loopback_addr, verify_auth_token,
+    FrameType, HelloAck, MAX_SPEAKER_OUT_PAYLOAD_BYTES, McpMessage, PROTOCOL_VERSION_MAJOR,
+    PROTOCOL_VERSION_MINOR, PairedDeviceRecord, PairingError, PairingWindow, PresenceState,
+    SelfSignedIdentity, ServerPairingSession, SpeakerOut, StatePayload, Viseme, VisemeCue,
+    build_server_config, ct_eq_32, extract_peer_fingerprint, validate_plaintext_loopback_addr,
+    verify_auth_token,
 };
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, WriteHalf};
@@ -27,6 +28,13 @@ use crate::wav::{WavAudio, parse_wav_pcm16_mono, synthesize_demo_reply_wav};
 use crate::wire::{read_envelope, write_message};
 
 const EMBEDDED_VISEMES_JSON: &str = include_str!("../testdata/sample_reply.visemes.json");
+
+/// Hạn tối đa cho bắt tay TLS và cho khung đầu tiên (HELLO hoặc PAIR_START) của một kết nối.
+/// Peer im lặng quá hạn này bị đóng để không giữ task và socket vô hạn (LD07-05).
+const PEER_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Số mẫu `i16` tối đa trong một khung `SPEAKER_OUT`: payload = 12 byte tiêu đề + 2 byte/mẫu.
+const MAX_SPEAKER_OUT_SAMPLES: u64 = ((MAX_SPEAKER_OUT_PAYLOAD_BYTES - 12) / 2) as u64;
 
 /// Cấu hình chạy của `SimServer`.
 #[derive(Debug, Clone)]
@@ -235,10 +243,19 @@ impl SimServer {
                         let conn_acceptor = acceptor.clone();
                         let conn_shared = Arc::clone(&accept_shared);
                         let h = tokio::spawn(async move {
-                            let tls_stream = match conn_acceptor.accept(stream).await {
-                                Ok(s) => s,
-                                Err(e) => {
+                            let tls_stream = match tokio::time::timeout(
+                                PEER_FIRST_FRAME_TIMEOUT,
+                                conn_acceptor.accept(stream),
+                            )
+                            .await
+                            {
+                                Ok(Ok(s)) => s,
+                                Ok(Err(e)) => {
                                     warn!(%peer_addr, "từ chối bắt tay TLS 1.3: {e}");
+                                    return;
+                                }
+                                Err(_) => {
+                                    warn!(%peer_addr, "quá hạn bắt tay TLS 1.3; đóng kết nối");
                                     return;
                                 }
                             };
@@ -624,9 +641,17 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut out_seq = 0u32;
 
     // 1. Khung đầu tiên bắt buộc là HELLO hoặc PAIR_START
-    let first = match read_envelope(&mut reader, &mut read_buf).await? {
-        Some(env) => env,
-        None => return Ok(()),
+    let first = match tokio::time::timeout(
+        PEER_FIRST_FRAME_TIMEOUT,
+        read_envelope(&mut reader, &mut read_buf),
+    )
+    .await
+    {
+        Ok(read) => match read? {
+            Some(env) => env,
+            None => return Ok(()),
+        },
+        Err(_) => return Err("quá hạn chờ khung đầu tiên (HELLO/PAIR_START)".to_string()),
     };
     let hello = match first.message {
         BodyLinkMessage::PairStart(start) => {
@@ -890,6 +915,14 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     BodyLinkMessage::MicIn(_) => {
                         shared.stats.lock().expect("stats mutex").mic_frames_received += 1;
+                        // Lượt trả lời đã tự kết thúc (không qua FLUSH) thì dọn cờ để mở lượt mới.
+                        if active_turn_handle
+                            .as_ref()
+                            .is_some_and(JoinHandle::is_finished)
+                        {
+                            active_turn_handle = None;
+                            active_turn_cancel = None;
+                        }
                         if active_turn_cancel.is_none() {
                             mic_in_turn += 1;
                             if mic_in_turn == 1 {
@@ -1037,8 +1070,10 @@ fn spawn_reply_turn(
             return;
         }
 
+        // Kẹp theo trần khung SPEAKER_OUT: chunk vượt trần làm `write_message` lỗi và writer chết câm.
         let samples_per_chunk =
-            ((u64::from(config.wav.sample_rate) * config.chunk_duration_ms) / 1000).max(1) as usize;
+            (u64::from(config.wav.sample_rate).saturating_mul(config.chunk_duration_ms) / 1000)
+                .clamp(1, MAX_SPEAKER_OUT_SAMPLES) as usize;
 
         for (chunk_idx, chunk) in config.wav.samples.chunks(samples_per_chunk).enumerate() {
             if *cancel_rx.borrow() {
