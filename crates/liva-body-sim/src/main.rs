@@ -43,11 +43,11 @@ struct Cli {
     token: String,
 
     /// Đường dẫn tệp WAV PCM16 mono tuỳ chọn thay thế câu thu sẵn mặc định.
-    #[arg(long)]
+    #[arg(long, requires = "visemes")]
     wav: Option<PathBuf>,
 
     /// Đường dẫn tệp JSON viseme tương ứng với --wav.
-    #[arg(long)]
+    #[arg(long, requires = "wav")]
     visemes: Option<PathBuf>,
 
     /// Nhịp phát mỗi chunk 100 ms (ms).

@@ -262,9 +262,16 @@ pub async fn revoke_and_purge_at_with_runtime(
             return Err(purge_err);
         }
     };
-    let active = path
-        .as_deref()
-        .is_some_and(|p| crate::consent::is_capture_active_for_with_runtime(p, &runtime));
+    let active = if let Some(p) = path {
+        let runtime_for_active = Arc::clone(&runtime);
+        tokio::task::spawn_blocking(move || {
+            crate::consent::is_capture_active_for_with_runtime(&p, &runtime_for_active)
+        })
+        .await
+        .map_err(|e| format!("consent revoke active-check task lỗi: {e}"))?
+    } else {
+        false
+    };
     Ok(json!({
         "stateSeq": revoke_seq,
         "granted": false,
@@ -296,16 +303,19 @@ pub async fn handle(state: Arc<AppState>, verb: &str, _payload: Value) -> Result
             // Chụp `state_seq` TRƯỚC khi đọc đĩa/cờ để không bao giờ gắn `stateSeq` tương lai lên dữ liệu cũ.
             let state_seq = runtime.state_seq();
             let path = crate::consent::consent_file_path();
-            let consent_state = tokio::task::spawn_blocking(crate::consent::load)
-                .await
-                .map_err(|e| format!("consent get task lỗi: {e}"))?;
-            Ok(to_json_with_seq(
-                &state,
-                path.as_deref(),
-                &runtime,
-                &consent_state,
-                state_seq,
-            ))
+            let state_clone = Arc::clone(&state);
+            tokio::task::spawn_blocking(move || {
+                let consent_state = crate::consent::load();
+                to_json_with_seq(
+                    &state_clone,
+                    path.as_deref(),
+                    &runtime,
+                    &consent_state,
+                    state_seq,
+                )
+            })
+            .await
+            .map_err(|e| format!("consent get task lỗi: {e}"))
         }
         "grant" => {
             let runtime = crate::consent::global_runtime();
@@ -315,13 +325,18 @@ pub async fn handle(state: Arc<AppState>, verb: &str, _payload: Value) -> Result
                     .await
                     .map_err(|e| format!("consent grant task lỗi: {e}"))??;
             clear_db_pending_revoke(&state).await;
-            Ok(to_json_with_seq(
-                &state,
-                path.as_deref(),
-                &runtime,
-                &consent_state,
-                state_seq,
-            ))
+            let state_clone = Arc::clone(&state);
+            tokio::task::spawn_blocking(move || {
+                to_json_with_seq(
+                    &state_clone,
+                    path.as_deref(),
+                    &runtime,
+                    &consent_state,
+                    state_seq,
+                )
+            })
+            .await
+            .map_err(|e| format!("consent grant snapshot task lỗi: {e}"))
         }
         "revoke" => {
             let path = crate::consent::consent_file_path();
@@ -334,25 +349,32 @@ pub async fn handle(state: Arc<AppState>, verb: &str, _payload: Value) -> Result
             // Chụp `state_seq` TRƯỚC khi đọc đĩa/DB để đồng bộ nhân quả với kênh `consent:changed`.
             let state_seq = runtime.state_seq();
             let path = crate::consent::consent_file_path();
-            let consent_state = tokio::task::spawn_blocking(crate::consent::load)
+            let state_clone = Arc::clone(&state);
+            let (consent_state, active, paused, disk_warning) =
+                tokio::task::spawn_blocking(move || {
+                    let consent_state = crate::consent::load();
+                    let active = path.as_deref().is_some_and(|p| {
+                        crate::consent::is_capture_active_for_with_runtime(p, &runtime)
+                    });
+                    let paused = if consent_state.granted && runtime.is_paused_game_mode() {
+                        Some("game_mode")
+                    } else {
+                        None
+                    };
+                    let disk_warning =
+                        resolve_disk_warning(&state_clone, path.as_deref(), &runtime);
+                    (consent_state, active, paused, disk_warning)
+                })
                 .await
                 .map_err(|e| format!("consent stats task lỗi: {e}"))?;
             let st = read_observation_stats(&state).await?;
-            let active = path
-                .as_deref()
-                .is_some_and(|p| crate::consent::is_capture_active_for_with_runtime(p, &runtime));
-            let paused = if consent_state.granted && runtime.is_paused_game_mode() {
-                Some("game_mode")
-            } else {
-                None
-            };
             Ok(json!({
                 "stateSeq": state_seq,
                 "granted": consent_state.granted,
                 "updatedAt": consent_state.updated_at_unix,
                 "active": active,
                 "pausedReason": paused,
-                "diskWarning": resolve_disk_warning(&state, path.as_deref(), &runtime),
+                "diskWarning": disk_warning,
                 "rows": st.rows,
                 "totalBytes": st.total_bytes,
                 "oldestTsUnix": st.oldest_ts_unix,

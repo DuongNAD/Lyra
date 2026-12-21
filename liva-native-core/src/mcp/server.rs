@@ -592,6 +592,7 @@ impl NativeMcpServer {
                         snippet: Option<String>,
                     }
 
+                    #[allow(clippy::too_many_arguments)]
                     fn search_dir(
                         dir: &Path,
                         vault_path: &Path,
@@ -600,8 +601,13 @@ impl NativeMcpServer {
                         scanned_count: &mut usize,
                         max_results: usize,
                         max_scan: usize,
+                        depth: usize,
                     ) -> std::io::Result<()> {
-                        if matches.len() >= max_results || *scanned_count >= max_scan {
+                        const MAX_SEARCH_DEPTH: usize = 16;
+                        if depth > MAX_SEARCH_DEPTH
+                            || matches.len() >= max_results
+                            || *scanned_count >= max_scan
+                        {
                             return Ok(());
                         }
 
@@ -621,6 +627,10 @@ impl NativeMcpServer {
                                     break;
                                 }
 
+                                // Đếm MỌI mục đọc từ read_dir vào ngân sách max_scan (LD04-15)
+                                // để thư mục chứa hàng chục nghìn tệp không phải .md/.txt không vượt trần.
+                                *scanned_count += 1;
+
                                 let entry = entry?;
                                 let loai = entry.file_type()?;
                                 if loai.is_symlink() {
@@ -629,6 +639,9 @@ impl NativeMcpServer {
 
                                 let path = entry.path();
                                 if loai.is_dir() {
+                                    if depth >= MAX_SEARCH_DEPTH {
+                                        continue;
+                                    }
                                     let dir_name = entry.file_name();
                                     let dir_str = dir_name.to_string_lossy();
                                     if dir_str.starts_with('.')
@@ -646,6 +659,7 @@ impl NativeMcpServer {
                                         scanned_count,
                                         max_results,
                                         max_scan,
+                                        depth + 1,
                                     )?;
                                 } else if loai.is_file() {
                                     let ext = path
@@ -657,25 +671,30 @@ impl NativeMcpServer {
                                         continue;
                                     }
 
-                                    *scanned_count += 1;
-
-                                    let file_size = match std::fs::metadata(&path) {
-                                        Ok(meta) => {
-                                            if meta.len() > MAX_FILE_SIZE {
-                                                continue;
-                                            }
-                                            meta.len()
-                                        }
-                                        Err(_) => continue,
-                                    };
-
                                     let Ok(rel_path) = path.strip_prefix(vault_path) else {
                                         continue;
                                     };
                                     let rel_str = rel_path.to_string_lossy().replace('\\', "/");
                                     let rel_lower = rel_str.to_lowercase();
 
-                                    let Ok(content) = std::fs::read_to_string(&path) else {
+                                    // Đọc bị chặn kích thước trên cùng một handle (tránh TOCTOU metadata + read_to_string).
+                                    let Ok(file) = std::fs::File::open(&path) else {
+                                        continue;
+                                    };
+                                    let mut buf = Vec::new();
+                                    if std::io::Read::read_to_end(
+                                        &mut std::io::Read::take(file, MAX_FILE_SIZE + 1),
+                                        &mut buf,
+                                    )
+                                    .is_err()
+                                    {
+                                        continue;
+                                    }
+                                    if buf.len() as u64 > MAX_FILE_SIZE {
+                                        continue;
+                                    }
+                                    let file_size = buf.len() as u64;
+                                    let Ok(content) = String::from_utf8(buf) else {
                                         continue;
                                     };
 
@@ -723,6 +742,7 @@ impl NativeMcpServer {
                         &mut scanned_count,
                         MAX_RESULTS,
                         MAX_SCAN_FILES,
+                        0,
                     ) {
                         return Err(format!("Error reading vault directory: {}", e));
                     }
