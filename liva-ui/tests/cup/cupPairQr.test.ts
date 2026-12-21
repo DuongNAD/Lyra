@@ -596,6 +596,76 @@ describe('K251 CupQrScannerController — vòng đời camera fail-closed', () =
     wfScanner.dispose();
   });
 
+  it('LD28-04: deadlineTimer bao phủ getUserMedia/video.play() và watchdog tự giải kẹt workerInFlight', async () => {
+    // 1. getUserMedia treo vĩnh viễn -> phải hết hạn đúng ttlMs, không kẹt ở phase 'opening'
+    const onTimeoutGum = vi.fn();
+    let resolveLateStream!: (s: MediaStream) => void;
+    const lateStream = createFakeStream();
+    const gumHangingScanner = new CupQrScannerController({
+      onPairingQr: vi.fn(),
+      onTimeout: onTimeoutGum,
+      getUserMedia: () =>
+        new Promise<MediaStream>((resolvePromise) => {
+          resolveLateStream = resolvePromise;
+        }),
+      workerFactory: () => createMockWorker(),
+    });
+
+    const gumOpenPromise = gumHangingScanner.open({ ttlMs: 1_000, source: 'wake_double_clap' });
+    expect(gumHangingScanner.getSnapshot().phase).toBe('opening');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onTimeoutGum).toHaveBeenCalledTimes(1);
+    expect(gumHangingScanner.getSnapshot().phase).toBe('idle');
+    expect(gumHangingScanner.getSnapshot().active).toBe(false);
+    expect(await gumOpenPromise).toBe(false);
+    // Nếu driver trả stream muộn sau timeout, track vẫn phải bị dừng ngay (fail-closed)
+    resolveLateStream(lateStream.stream);
+    await Promise.resolve();
+    expect(lateStream.stopSpy).toHaveBeenCalledTimes(1);
+
+    // 2. video.play() treo vĩnh viễn -> hết hạn đúng ttlMs và giải phóng stream
+    const onTimeoutPlay = vi.fn();
+    const playStream = createFakeStream();
+    const playHangingScanner = new CupQrScannerController({
+      onPairingQr: vi.fn(),
+      onTimeout: onTimeoutPlay,
+      getUserMedia: () => Promise.resolve(playStream.stream),
+      createVideoElement: () =>
+        ({
+          play: () => new Promise<void>(() => {}),
+          pause: vi.fn(),
+        }) as unknown as HTMLVideoElement,
+      workerFactory: () => createMockWorker(),
+    });
+
+    const playOpenPromise = playHangingScanner.open({ ttlMs: 1_000, source: 'wrist_button' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onTimeoutPlay).toHaveBeenCalledTimes(1);
+    expect(playStream.stopSpy).toHaveBeenCalledTimes(1);
+    expect(playHangingScanner.getSnapshot().phase).toBe('idle');
+    expect(await playOpenPromise).toBe(false);
+
+    // 3. Worker treo im lặng trên khung 1 (không onmessage/onerror) -> watchdog phải giải kẹt để bơm khung 2
+    const stalledStream = createFakeStream();
+    const stalledWorker = createMockWorker();
+    const watchdogScanner = new CupQrScannerController({
+      onPairingQr: vi.fn(),
+      getUserMedia: () => Promise.resolve(stalledStream.stream),
+      workerFactory: () => stalledWorker,
+      captureFrame: () => ({ buffer: new ArrayBuffer(16), width: 2, height: 2 }),
+      createVideoElement: () =>
+        ({ play: vi.fn().mockResolvedValue(undefined), pause: vi.fn() }) as unknown as HTMLVideoElement,
+      scanIntervalMs: 250,
+    });
+
+    expect(await watchdogScanner.open({ ttlMs: 15_000, source: 'wake_double_clap' })).toBe(true);
+    expect(stalledWorker.postMessageSpy).toHaveBeenCalledTimes(1);
+    // Worker im lặng không phản hồi -> sau watchdog (2s) + nhịp quét (250ms) phải gửi tiếp khung mới
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(stalledWorker.postMessageSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    watchdogScanner.dispose();
+  });
+
   it('phủ đường mặc định captureVideoFrame, defaultGetUserMedia, defaultWorkerFactory, in-flight throttle và cleanup khi throw', async () => {
     const drawImage = vi.fn();
     const clearRect = vi.fn();
