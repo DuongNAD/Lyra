@@ -395,4 +395,90 @@ mod tests {
         assert!(err.contains("không gửi được"), "{err}");
         assert!(c.pending.lock().await.is_empty());
     }
+
+    /// LD01-02 (1): `request()` phải hết hạn theo `self.timeout` ngay cả khi kênh gửi đầy và
+    /// không được treo vô hạn ngoài `timeout`, đồng thời dọn sạch `pending`.
+    #[tokio::test]
+    async fn ld01_02_request_times_out_when_outbound_channel_full() {
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(BodyLinkMessage::McpMessage(McpMessage {
+            payload: json!({ "jsonrpc": "2.0", "method": "dummy" }),
+        }))
+        .expect("fill channel");
+        let c = BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_millis(60));
+        let outer =
+            tokio::time::timeout(Duration::from_millis(400), c.request("tools/list", None)).await;
+        let err = outer
+            .expect("request không được treo quá self.timeout khi outbound_tx đầy")
+            .expect_err("request phải trả Err khi outbound_tx hết hạn");
+        assert!(err.contains("quá") || err.contains("hết hạn"), "{err}");
+        assert!(c.pending.lock().await.is_empty());
+    }
+
+    /// LD01-02 (2): Đóng TOCTOU giữa `is_closed()` và `pending.lock()` với `close_now()` —
+    /// nếu client bị đóng trong lúc chờ khoá `pending`, `request()` phải từ chối ngay và không gửi khung.
+    #[tokio::test]
+    async fn ld01_02_request_rechecks_closed_under_pending_lock() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let c = Arc::new(BodyLinkMcpClient::new(
+            "cup-test".into(),
+            tx,
+            Duration::from_secs(5),
+        ));
+        let guard = c.pending.lock().await;
+        let c_task = Arc::clone(&c);
+        let handle = tokio::spawn(async move { c_task.request("tools/list", None).await });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        // Mô phỏng `close_now()` đặt cờ closed trước khi nhả khoá `pending`.
+        c.mark_closed();
+        drop(guard);
+
+        let outer = tokio::time::timeout(Duration::from_millis(400), handle)
+            .await
+            .expect("request không được chờ tới timeout sau khi đã đóng")
+            .expect("task join");
+        let err = outer.expect_err("request phải lỗi khi client đã đóng dưới khoá pending");
+        assert!(err.contains("đã đóng"), "{err}");
+        assert!(
+            rx.try_recv().is_err(),
+            "không được đẩy khung lên outbound_tx sau khi client đã đóng"
+        );
+        assert!(c.pending.lock().await.is_empty());
+    }
+
+    /// LD01-02 (3a): `notify()` phải kiểm trần `MAX_PAYLOAD_BYTES` giống `request()`.
+    #[tokio::test]
+    async fn ld01_02_notify_rejects_oversized_payload() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let c = BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_millis(100));
+        let huge = "x".repeat(MAX_PAYLOAD_BYTES + 128);
+        let err = c
+            .notify("notifications/test", Some(json!({ "blob": huge })))
+            .await
+            .expect_err("notify vượt MAX_PAYLOAD_BYTES phải bị từ chối");
+        assert!(err.contains("vượt giới hạn"), "{err}");
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// LD01-02 (3b): `notify()` phải có timeout khi `outbound_tx` đầy, không treo vô hạn.
+    #[tokio::test]
+    async fn ld01_02_notify_times_out_when_outbound_channel_full() {
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(BodyLinkMessage::McpMessage(McpMessage {
+            payload: json!({ "jsonrpc": "2.0", "method": "dummy" }),
+        }))
+        .expect("fill channel");
+        let c = BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_millis(60));
+        let outer = tokio::time::timeout(
+            Duration::from_millis(400),
+            c.notify("notifications/initialized", None),
+        )
+        .await;
+        let err = outer
+            .expect("notify không được treo quá self.timeout khi outbound_tx đầy")
+            .expect_err("notify phải trả Err khi outbound_tx hết hạn");
+        assert!(err.contains("quá") || err.contains("hết hạn"), "{err}");
+    }
 }
