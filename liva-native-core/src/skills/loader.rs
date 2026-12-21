@@ -167,12 +167,42 @@ pub fn load_skill_dir(dir: &Path) -> Result<LoadedSkill, String> {
 /// kể cả quét chỉ để xem, thành một thay đổi cần review.
 ///
 /// Nên ghim danh tính là một **hành động riêng, có tên riêng**: [`pin_skill_ids`].
+/// Trần kích thước cho tệp `.skill_id` (chỉ chứa 1 UUID/chuỗi định danh ngắn).
+const MAX_SKILL_ID_BYTES: u64 = 256;
+
 pub fn doc_skill_id(dir: &Path, name: &str) -> String {
+    use std::io::Read;
+
     let tep = dir.join(super::SKILL_ID_FILE);
-    if let Ok(s) = std::fs::read_to_string(&tep) {
-        let s = s.trim();
-        if !s.is_empty() {
-            return s.to_string();
+    if let Ok(sym_meta) = std::fs::symlink_metadata(&tep) {
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            tracing::warn!(
+                "bỏ qua .skill_id không phải tệp thường hoặc là symlink: {}",
+                tep.display()
+            );
+        } else if sym_meta.len() > MAX_SKILL_ID_BYTES {
+            tracing::warn!(
+                "bỏ qua .skill_id vượt trần {} byte ({} byte): {}",
+                MAX_SKILL_ID_BYTES,
+                sym_meta.len(),
+                tep.display()
+            );
+        } else if let Ok(file) = std::fs::File::open(&tep)
+            && file.metadata().is_ok_and(|m| m.is_file())
+        {
+            let mut buf = Vec::new();
+            if file
+                .take(MAX_SKILL_ID_BYTES + 1)
+                .read_to_end(&mut buf)
+                .is_ok()
+                && (buf.len() as u64) <= MAX_SKILL_ID_BYTES
+                && let Ok(raw) = String::from_utf8(buf)
+            {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
         }
     }
     sha_hex(&format!("name:{name}")).chars().take(32).collect()
@@ -599,8 +629,7 @@ mod tests {
         let linked = std::os::windows::fs::symlink_file(&secret_file, &link_path).is_ok();
 
         if linked {
-            let expected_sym_fallback: String =
-                sha_hex("name:demo-sym").chars().take(32).collect();
+            let expected_sym_fallback: String = sha_hex("name:demo-sym").chars().take(32).collect();
             let got_sym = doc_skill_id(&skill_dir, "demo-sym");
             assert_eq!(
                 got_sym, expected_sym_fallback,
