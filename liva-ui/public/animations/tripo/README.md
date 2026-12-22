@@ -26,6 +26,7 @@ Bảng ghép đang dùng (nguồn: `scripts/tripo-motion/manifest.json`):
 | `wake_up` | `scratch` (vươn vai) | 2,5–6 s + 12–13,79 s | `lyra_wake_up` |
 | `hands_on_hips` | `fold_arms` | 0–5 s + 15–17,08 s | `hands_on_hips` |
 | `shrug` | `complain_01` | 2–6,29 s | `lyra_shrug_dunno` |
+| `walk` | `greet_01` (chỉ lấy nhịp chân và tay trái) | làm thành vòng 1,18 s; thân, tay, ngón tự dựng | không có |
 
 Đã thử nhưng không dùng: `scared_01`/`frightened` cho ngạc nhiên (quay lưng, che mặt), `wave_goodbye_01` (quỳ một gối), `wave_goodbye_02`/`depressed`/`greet_01`/`greet_04` (đi xa 2–4 m), `angry_01` (dậm chân, quá gắt), `cry`/`sob` (quá nặng cho trợ lý), `agree` (giơ ngón cái 4 s, không thay được cái gật đầu 1 s).
 

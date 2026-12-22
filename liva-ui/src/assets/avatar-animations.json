@@ -90,6 +90,7 @@
     "key": "walk",
     "kind": "movement",
     "clip": "/animations/lyra/lyra_walk.vrma",
+    "preferredClip": "/animations/tripo/walk.vrma",
     "layer": "full_body",
     "loop": true,
     "durationMs": 1100,
