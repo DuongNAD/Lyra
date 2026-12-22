@@ -65,6 +65,7 @@ import {
   resolveDesktopStateLightingEnabled,
 } from '../utils/avatarStateLighting';
 import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
+import { applySpringRadiusScale } from '../utils/avatarSpringScale';
 import { captureFixedStepAlpha } from './fixedLocomotionStep';
 import {
   createAvatarFxaaComposer,
@@ -732,6 +733,7 @@ export function use3DModel(
     const worldY = topY - avatarScreenY * view.height;
     avatarRoot.position.set(worldX, worldY, 0);
     avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
+    applySpringRadiusScale(vrm.value, avatarScale);
     animation.setStrideScale?.(avatarScale, view.width);
     if (adaptiveFraming.getMode() === 'bust') {
       syncAdaptiveFraming(0);

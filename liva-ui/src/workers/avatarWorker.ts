@@ -51,6 +51,7 @@ import {
   resolveDesktopStateLightingEnabled,
 } from '../utils/avatarStateLighting';
 import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
+import { applySpringRadiusScale } from '../utils/avatarSpringScale';
 import type { FaceExpressions } from '../composables/useFaceTracking';
 import {
   easeOutQuad,
@@ -693,6 +694,7 @@ export function applyScreenPosition() {
   const worldY = topY - avatarScreenY * view.height;
   avatarRoot.position.set(worldX, worldY, 0);
   avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
+  applySpringRadiusScale(vrm, avatarScale);
   animation.setStrideScale?.(avatarScale, view.width);
   if (adaptiveFraming.getMode() === 'bust') {
     syncAdaptiveFraming(0, performance.now());
