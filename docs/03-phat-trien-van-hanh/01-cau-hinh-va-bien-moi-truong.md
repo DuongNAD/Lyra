@@ -41,7 +41,7 @@ Tài liệu này liệt kê mọi biến môi trường mà mã Rust được bu
 `liva-native-core/src/paths.rs#data_dir` chọn thư mục dữ liệu theo thứ tự:
 
 1. Thư mục chứa `data/liva-config.json` khi tìm thấy ở thư mục hiện tại, `..` hoặc `../..` — trường hợp chạy trong cây nguồn (`liva-native-core/src/paths.rs#CONFIG_REL_PATH`).
-2. `<gốc người dùng>\data`, với gốc người dùng lấy từ `liva-native-core/src/paths.rs#user_home_dir`: `LIVA_HOME` nếu đặt; không thì `%LOCALAPPDATA%\com.liva.cognitive-os` (`liva-native-core/src/paths.rs#APP_DATA_DIR_NAME`); nếu chỉ thư mục cũ `%LOCALAPPDATA%\LIVA` còn dữ liệu thật thì dùng nó (`liva-native-core/src/paths.rs#LEGACY_DATA_DIR_NAME`).
+2. `<gốc người dùng>\data`, với gốc người dùng lấy từ `liva-native-core/src/paths.rs#user_home_dir`: `LIVA_HOME` nếu đặt; không thì `%LOCALAPPDATA%\com.liva.cognitive-os` (`liva-native-core/src/paths.rs#APP_DATA_DIR_NAME`); nếu chỉ thư mục cũ `%LOCALAPPDATA%\LIVA` còn dữ liệu thật thì dùng nó (`liva-native-core/src/paths.rs#LEGACY_DATA_DIR_NAME`). Trên macOS, khi không có `LOCALAPPDATA`: `~/Library/Application Support/com.liva.cognitive-os` (`liva-native-core/src/paths.rs#mac_app_support_dir`). Linux không có mặc định; hãy đặt `LIVA_HOME`.
 3. `data` tương đối, khi không xác định được hai chỗ trên.
 
 Các đường dẫn suy ra từ đó:

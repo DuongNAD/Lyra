@@ -411,7 +411,8 @@ pub fn db_error_hint(err: &str) -> &'static str {
         || normalized.contains("access denied")
     {
         "\n\nLIVA không có quyền ghi vào thư mục dữ liệu. Kiểm tra quyền ghi của \
-         `%LOCALAPPDATA%\\com.liva.cognitive-os`, hoặc đặt `LIVA_HOME` tới một \
+         `%LOCALAPPDATA%\\com.liva.cognitive-os` (macOS: \
+         `~/Library/Application Support/com.liva.cognitive-os`), hoặc đặt `LIVA_HOME` tới một \
          thư mục riêng mà tài khoản hiện tại sở hữu."
     } else if normalized.contains("database or disk is full") || normalized.contains("disk full") {
         "\n\nỔ chứa dữ liệu LIVA đã đầy. Giải phóng dung lượng trên ổ của \
