@@ -233,26 +233,23 @@ impl Blake3AuditChain {
             })
         })();
 
-        match res {
-            Ok(block) => {
-                if in_autocommit {
-                    conn.execute_batch("COMMIT")?;
-                } else {
-                    conn.execute_batch("RELEASE SAVEPOINT liva_audit_append")?;
-                }
-                Ok(block)
-            }
-            Err(e) => {
-                if in_autocommit {
-                    let _ = conn.execute_batch("ROLLBACK");
-                } else {
-                    let _ = conn.execute_batch(
-                        "ROLLBACK TO SAVEPOINT liva_audit_append; RELEASE SAVEPOINT liva_audit_append",
-                    );
-                }
-                Err(e)
-            }
+        // COMMIT cũng có thể lỗi (ví dụ SQLITE_BUSY): khi đó giao dịch vẫn mở, phải ROLLBACK.
+        let res = res.and_then(|block| {
+            conn.execute_batch(if in_autocommit {
+                "COMMIT"
+            } else {
+                "RELEASE SAVEPOINT liva_audit_append"
+            })?;
+            Ok(block)
+        });
+        if res.is_err() {
+            let _ = conn.execute_batch(if in_autocommit {
+                "ROLLBACK"
+            } else {
+                "ROLLBACK TO SAVEPOINT liva_audit_append; RELEASE SAVEPOINT liva_audit_append"
+            });
         }
+        res
     }
 
     /// Linear forward verification of the entire hash chain from Genesis to tip.
