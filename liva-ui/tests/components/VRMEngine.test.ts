@@ -424,6 +424,27 @@ describe('VRMEngine.vue', () => {
     removeSpy.mockRestore();
   });
 
+  it('đường dự phòng: báo khi mất quá 2 giây, khôi phục thì nạp lại và tắt báo', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'a.vrm' } } });
+    await flushPromises();
+    const canvas = wrapper.find('canvas').element;
+    const before = loadModelMock.mock.calls.length;
+
+    canvas.dispatchEvent(new Event('webglcontextlost'));
+    await flushPromises();
+    vi.advanceTimersByTime(2100);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="vrm-graphics-lost"]').exists()).toBe(true);
+
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    await flushPromises();
+    expect(loadModelMock.mock.calls.length).toBe(before + 1);
+    expect(wrapper.find('[data-testid="vrm-graphics-lost"]').exists()).toBe(false);
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+
   describe('worker error surfacing', () => {
     function installWorkerEnv() {
       const origWorker = (globalThis as any).Worker;
@@ -489,6 +510,119 @@ describe('VRMEngine.vue', () => {
       } finally {
         env.restore();
       }
+    });
+
+    describe('mất ngữ cảnh đồ hoạ', () => {
+      const A = '/models/vrm/a.vrm';
+      const B = '/models/vrm/b.vrm';
+
+      function start(extra: Record<string, unknown> = {}) {
+        const env = installWorkerEnv();
+        const wrapper = mount(VRMEngine, {
+          props: { modelConfig: { filename: 'a.vrm' }, ...extra },
+        });
+        const worker = env.workers[0];
+        const send = async (data: unknown) => {
+          worker.onmessage?.(new MessageEvent('message', { data }));
+          await flushPromises();
+        };
+        const loads = () =>
+          worker.postMessage.mock.calls
+            .map(([m]) => m)
+            .filter((m) => m.type === 'LOAD_MODEL')
+            .map((m) => m.modelPath as string);
+        const finishLoad = async () => {
+          await send({ type: 'MODEL_LOADED', format: 'vrm' });
+          await send({ type: 'ANIMATIONS_LOADED', loaded: [], failures: {} });
+        };
+        const notice = () => wrapper.find('[data-testid="vrm-graphics-lost"]').exists();
+        const tick = async (ms: number) => {
+          vi.advanceTimersByTime(ms);
+          await flushPromises();
+        };
+        const done = () => {
+          wrapper.unmount();
+          env.restore();
+          vi.useRealTimers();
+        };
+        return { wrapper, send, loads, finishLoad, notice, tick, done };
+      }
+
+      it('khôi phục trong lần nạp đầu thì nạp lại đúng một lần', async () => {
+        const t = start();
+        await flushPromises();
+        expect(t.loads()).toEqual([A]);
+        await t.send({ type: 'GRAPHICS_RESET' });
+        await t.finishLoad();
+        expect(t.loads()).toEqual([A, A]);
+        await t.finishLoad();
+        expect(t.loads()).toEqual([A, A]);
+        t.done();
+      });
+
+      it('khôi phục lúc đang đổi đồ thì nạp lại đúng bộ đang chọn, một lần', async () => {
+        const t = start();
+        await t.finishLoad();
+        await t.wrapper.setProps({ modelConfig: { filename: 'b.vrm' } });
+        await flushPromises();
+        await t.send({ type: 'GRAPHICS_RESET' });
+        await t.send({ type: 'GRAPHICS_RESET' });
+        await t.finishLoad();
+        expect(t.loads()).toEqual([A, B, B]);
+        await t.finishLoad();
+        expect(t.loads()).toEqual([A, B, B]);
+        t.done();
+      });
+
+      it('đổi đồ hỏng sau khi khôi phục thì nạp lại bộ đang hiện, không lặp', async () => {
+        const t = start();
+        await t.finishLoad();
+        await t.wrapper.setProps({ modelConfig: { filename: 'b.vrm' } });
+        await flushPromises();
+        await t.send({ type: 'GRAPHICS_RESET' });
+        const fail = { type: 'ERROR', message: 'LOAD_MODEL failed: hỏng' };
+        await t.send(fail);
+        await t.send(fail);
+        expect(t.loads().at(-1)).toBe(A);
+        const count = t.loads().length;
+        await t.finishLoad();
+        expect(t.loads()).toHaveLength(count);
+        expect(t.loads().filter((path) => path === A)).toHaveLength(2);
+        t.done();
+      });
+
+      it('chỉ báo khi mất quá 2 giây và tắt khi nhân vật nạp lại xong', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const t = start();
+        await t.finishLoad();
+
+        await t.send({ type: 'GRAPHICS_LOST' });
+        await t.tick(1900);
+        expect(t.notice()).toBe(false);
+        await t.send({ type: 'GRAPHICS_RESET' });
+        await t.tick(5000);
+        expect(t.notice()).toBe(false);
+        await t.finishLoad();
+
+        await t.send({ type: 'GRAPHICS_LOST' });
+        await t.tick(2100);
+        expect(t.notice()).toBe(true);
+        await t.send({ type: 'GRAPHICS_RESET' });
+        expect(t.notice()).toBe(true);
+        await t.finishLoad();
+        expect(t.notice()).toBe(false);
+        t.done();
+      });
+
+      it('nơi nhúng tự xử lý hỏng thì không hiện dòng báo', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const t = start({ hostHandlesFailure: true });
+        await t.finishLoad();
+        await t.send({ type: 'GRAPHICS_LOST' });
+        await t.tick(3000);
+        expect(t.notice()).toBe(false);
+        t.done();
+      });
     });
 
     it('renders loadError when worker.onerror fires during initial load (plain Event)', async () => {
