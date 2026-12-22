@@ -27,6 +27,7 @@ declare module "three" {
     updateWorldMatrix: (updateParents: boolean, updateChildren: boolean) => void;
     getWorldPosition: (target: Vector3) => Vector3;
     getWorldQuaternion: (target: Quaternion) => Quaternion;
+    getWorldScale: (target: Vector3) => Vector3;
     worldToLocal: (vector: Vector3) => Vector3;
     traverse: (callback: (object: Object3D) => void) => void;
   }
@@ -89,6 +90,10 @@ declare module "three" {
     applyMatrix4: (m: Matrix4) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
     clone: () => Vector3;
+    setY: (y: number) => this;
+    normalize: () => this;
+    angleTo: (v: Vector3) => number;
+    lerpVectors: (a: Vector3, b: Vector3, alpha: number) => this;
     /** Chiếu điểm world → toạ độ clip [-1,1] của camera (dùng để suy ra hộp bao trên màn hình) */
     project: (camera: PerspectiveCamera) => this;
   }
@@ -129,6 +134,10 @@ declare module "three" {
     dot: (q: Quaternion) => number;
     length: () => number;
     slerp: (qb: Quaternion, t: number) => this;
+    slerpQuaternions: (a: Quaternion, b: Quaternion, t: number) => this;
+    angleTo: (q: Quaternion) => number;
+    setFromAxisAngle: (axis: Vector3, angle: number) => this;
+    setFromUnitVectors: (from: Vector3, to: Vector3) => this;
     setFromEuler: (euler: Euler) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
   }

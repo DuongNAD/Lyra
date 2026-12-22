@@ -54,6 +54,7 @@ import type {
   WidgetModelConfig,
 } from './types/gateway';
 import { useWidgetWindow } from './composables/useWidgetWindow';
+import { useMonitorTravel } from './composables/useMonitorTravel';
 import { createConsentStateSync } from './composables/consentStateSync';
 import { useTimerNotifications } from './composables/useTimerNotifications';
 import type { ToolPanelView } from './types/ui';
@@ -437,6 +438,8 @@ const engineRef = ref<AvatarEngineApi | null>(null);
 const {
   avatarControlStream,
   restoreWanderWhenIdle,
+  applyAvatarEmotion,
+  executeConversationIntent,
   handleAvatarControl,
   feedAvatarSpokenText,
   flushAvatarEmotionStream,
@@ -450,6 +453,19 @@ const {
 watch(isListening, (val) => {
   engineRef.value?.setListening?.(val);
 });
+
+const monitorTravel = useMonitorTravel({
+  engineRef,
+  invoke: (command, args) => platform?.invokeBackend(command, args) ?? Promise.resolve(null),
+  isBusy: () =>
+    isThinking.value ||
+    isListening.value ||
+    isSpeaking.value ||
+    toolPresentationActive.value ||
+    engineRef.value?.isDragging === true,
+  restoreWander: restoreWanderWhenIdle,
+});
+const isChangingMonitor = monitorTravel.isCrossing;
 
 watch(isSpeaking, (val) => {
   engineRef.value?.setSpeaking?.(val);
@@ -1015,11 +1031,20 @@ const observationRevoking = ref(false);
 let consentChangedUnlisten: (() => void) | null = null;
 let globalSensoryCaptureUnlisten: (() => void) | null = null;
 let timerFiredUnlisten: (() => void) | null = null;
+let monitorChangedUnlisten: (() => void) | null = null;
 const {
   activeAlerts: timerAlerts,
   pushTimerFired,
   dismissTimerAlert,
 } = useTimerNotifications();
+
+// Thẻ mới hiện thì cả thân cùng báo. Theo id để lượt làm mới sau không lặp động tác.
+watch([() => pendingDraft.value?.draft_id, () => pendingSmartDrivePlan.value?.planId], (ids, before) => {
+  if (ids.some((id, i) => id && id !== before[i])) executeConversationIntent('confirm_ask');
+});
+watch(() => timerAlerts.value.map((alert) => alert.id), (ids, before) => {
+  if (ids.some((id) => !before.includes(id))) executeConversationIntent('notify');
+});
 let widgetUnmounted = false;
 
 const syncObservationRecordingFlag = (nextActive: boolean) => {
@@ -1123,11 +1148,16 @@ const toolPanelTarget = () => {
   };
 };
 
-const endToolPresentation = (withErrorGesture: boolean) => {
+const endToolPresentation = (outcome: 'done' | 'error' | 'closed') => {
   toolPresentationActive.value = false;
   clearToolPresentationTimer();
   engineRef.value?.clearInspection?.();
-  if (withErrorGesture) engineRef.value?.playGesture?.('shake');
+  if (outcome === 'error') {
+    // Mặt và thân cùng một ý: hỏng việc thì xin lỗi, không lắc đầu như từ chối.
+    applyAvatarEmotion('sad', { intensity: 0.5, holdMs: 3_000, clipKey: 'apologize' });
+  } else if (outcome === 'done') {
+    engineRef.value?.playGesture?.('done');
+  }
   restoreWanderWhenIdle();
 };
 
@@ -1158,7 +1188,7 @@ const startToolPresentation = (payload: GatewayPayload) => {
       state: 'error',
       payload: { message: 'Công cụ không phản hồi sau 30 giây.' },
     };
-    endToolPresentation(true);
+    endToolPresentation('error');
   }, TOOL_PRESENTATION_TIMEOUT_MS);
 };
 
@@ -1166,7 +1196,7 @@ const finishToolPresentation = (payload: GatewayPayload) => {
   if (!toolPresentationActive.value || !payload.tool || toolPanel.value?.tool !== payload.tool) return;
   if (payload.ok) {
     toolPanel.value = { tool: payload.tool, state: 'done', payload: payload.data };
-    endToolPresentation(false);
+    endToolPresentation('done');
     return;
   }
 
@@ -1175,11 +1205,11 @@ const finishToolPresentation = (payload: GatewayPayload) => {
     state: 'error',
     payload: { message: payload.reason || 'Công cụ không hoàn tất.' },
   };
-  endToolPresentation(true);
+  endToolPresentation('error');
 };
 
 const closeToolPanel = () => {
-  if (toolPresentationActive.value) endToolPresentation(false);
+  if (toolPresentationActive.value) endToolPresentation('closed');
   toolPanel.value = null;
   nextTick(updateInteractiveZones);
 };
@@ -1403,8 +1433,21 @@ onMounted(() => {
   // 3. Đăng ký nghe consent:changed TRƯỚC rồi mới hỏi consent:get để không bỏ lỡ
   // chuyển đổi active: false -> true của collector trong lúc widget vừa mount.
   if (platform?.platformName === 'tauri') {
+    void monitorTravel.start();
     import('@tauri-apps/api/event')
       .then(({ listen }) => {
+        // Đổi màn từ khay hệ thống hoặc rút màn hình: danh sách màn kề đã khác.
+        listen('widget:monitor-changed', () => {
+          void monitorTravel.refresh();
+        })
+          .then((unlisten) => {
+            if (widgetUnmounted) unlisten();
+            else monitorChangedUnlisten = unlisten;
+          })
+          .catch((err) => {
+            logger.warn('[Widget] Failed to listen widget:monitor-changed:', err);
+          });
+
         // K49 (BL-26 phần 1): nghe phím tắt toàn cục Ctrl+Shift+S từ vỏ Rust,
         // gọi đúng cùng hàm triggerSensoryCapture() như phím cục bộ handleKeydown.
         listen('liva:global-sensory-capture', () => {
@@ -1496,6 +1539,13 @@ onUnmounted(() => {
       .then(() => unlisten())
       .catch(() => undefined);
   }
+  if (monitorChangedUnlisten) {
+    const unlisten = monitorChangedUnlisten;
+    monitorChangedUnlisten = null;
+    Promise.resolve()
+      .then(() => unlisten())
+      .catch(() => undefined);
+  }
   if (consentChangedUnlisten) {
     const unlisten = consentChangedUnlisten;
     consentChangedUnlisten = null;
@@ -1564,7 +1614,10 @@ onDeactivated(() => {
       :avatarScale="avatarScale"
       :ground="avatarGroundWeather"
       :hostHandlesFailure="true"
+      class="avatar-engine"
+      :class="{ 'is-changing-monitor': isChangingMonitor }"
       style="position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%"
+      @drag-outside="monitorTravel.followDrag($event)"
       @avatar-failure="avatarFailure = $event"
       @model-load-failed="onModelLoadFailed"
     />
@@ -2386,6 +2439,14 @@ onDeactivated(() => {
 </template>
 
 <style>
+/* Mờ đi rồi hiện lại khi Lyra sang màn hình khác; phải khớp MONITOR_FADE_MS. */
+.avatar-engine {
+  transition: opacity 180ms ease;
+}
+.avatar-engine.is-changing-monitor {
+  opacity: 0;
+}
+
 @keyframes blob {
   0% {
     transform: translate(0px, 0px) scale(1);

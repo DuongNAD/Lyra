@@ -74,8 +74,20 @@ export const LYRA_K221_LOCOMOTION_CLIP_KEYS = [
   'step_back',
 ] as const;
 
+/** 8 khoá clip theo tâm trạng và báo việc: ba vòng đứng chờ, chào nhỏ, xin lỗi, xong việc, báo tin, hỏi xác nhận. */
+export const LYRA_R19_MOOD_CLIP_KEYS = [
+  'idle_happy',
+  'idle_sad',
+  'idle_annoyed',
+  'wave_soft',
+  'apologize',
+  'done',
+  'notify',
+  'confirm_ask',
+] as const;
+
 /**
- * 30 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221)
+ * 38 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221 + 8 tâm trạng)
  * đóng gói tại `public/animations/lyra/`.
  */
 export const LYRA_CLIP_KEYS = [
@@ -83,9 +95,10 @@ export const LYRA_CLIP_KEYS = [
   ...LYRA_K219_STATE_CLIP_KEYS,
   'come_closer',
   'step_back',
+  ...LYRA_R19_MOOD_CLIP_KEYS,
 ] as const;
 
-/** Toàn bộ 33 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221). */
+/** Toàn bộ 41 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng). */
 export const ALL_LYRA_VRMA_CLIP_KEYS = [
   ...LYRA_CLIP_KEYS,
   'walk',
@@ -142,7 +155,7 @@ export function isLyraClipKey(value: string): value is LyraClipKey {
 }
 
 /**
- * Trả về bảng ánh xạ đầy đủ 30 khoá clip cử chỉ/trạng thái Lyra -> đường dẫn `/animations/lyra/*.vrma`
+ * Trả về bảng ánh xạ đầy đủ 38 khoá clip cử chỉ/trạng thái Lyra -> đường dẫn `/animations/lyra/*.vrma`
  * đọc trực tiếp từ `avatar-animations.json` (nguồn sự thật duy nhất).
  */
 export function getLyraClipPaths(): Record<LyraClipKey, string> {
@@ -156,7 +169,7 @@ export function getLyraClipPaths(): Record<LyraClipKey, string> {
   return out;
 }
 
-/** Trả về bảng ánh xạ đủ 33 tệp `/animations/lyra/*.vrma` (gồm cả `walk`/`run`/`jump` K221). */
+/** Trả về bảng ánh xạ đủ 41 tệp `/animations/lyra/*.vrma` (gồm cả `walk`/`run`/`jump` K221). */
 export function getAllLyraClipPaths(): Record<AllLyraVrmaClipKey, string> {
   const out = {} as Record<AllLyraVrmaClipKey, string>;
   for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
@@ -291,6 +304,13 @@ export const INTENT_TO_LYRA_CLIP: Readonly<Record<string, LyraClipKey>> = {
   closer: 'come_closer',
   step_back: 'step_back',
   back_up: 'step_back',
+  apologize: 'apologize',
+  sorry: 'apologize',
+  done: 'done',
+  task_done: 'done',
+  notify: 'notify',
+  reminder: 'notify',
+  confirm_ask: 'confirm_ask',
 };
 
 export function resolveLyraClipForEmotion(emotion: string): LyraClipKey | null {

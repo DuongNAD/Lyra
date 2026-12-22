@@ -1309,6 +1309,7 @@ export function use3DModel(
         resetUpperBodyRestPose(vrm.value);
 
         // ── 2. Base pose evaluation (retargeted clip thân trên + chi + FootPlantIK / fallback thủ tục) ──
+        animation.setIdleMood?.(mood.lingering());
         animation.update(vrm.value, delta);
 
         // ── 3. Locomotion upper-body procedural layer (clip thắng trên spine; giữ cân bằng đầu) ──

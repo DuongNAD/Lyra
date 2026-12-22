@@ -32,7 +32,7 @@ import {
   type Pose,
   type Vector3Tuple,
 } from "./mixamoRetarget";
-import { FootPlantIK, type LocomotionState } from "./footPlantIK";
+import { FootPlantIK, StandingFootPlant, type LocomotionState } from "./footPlantIK";
 import {
   LYRA_CLIP_KEYS,
   resolveClipCrossfadeSeconds,
@@ -69,7 +69,7 @@ export const HEAD_PRIORITY_CLIP_STATES: ReadonlySet<AvatarClipState> = new Set([
   "nod",
   "head_shake",
   "listen",
-  ...LYRA_CLIP_KEYS.filter((key) => key !== "idle_breathe"),
+  ...LYRA_CLIP_KEYS.filter((key) => !key.startsWith("idle_")),
 ]);
 
 const TRANSIENT_CLIP_BONES: ReadonlySet<ControlledBone> = new Set<ControlledBone>([
@@ -154,6 +154,19 @@ export function computeStrideScale(
 
 /** Thời gian chuyển mượt giữa hai trạng thái (giây, K210 smootherstep C²). */
 const CROSSFADE_SECONDS = CROSSFADE_DURATION_S.stateChange;
+/** Vào cú nhảy phải nhanh hơn nhịp nhún lấy đà (0,25 s) thì mới thấy được cái nhún. */
+const JUMP_FADE_IN_S = 0.14;
+
+/** Dáng đứng chờ theo tâm trạng; cảm xúc không có trong bảng thì đứng bình thường. */
+const MOOD_IDLE_CLIPS = {
+  happy: "idle_happy",
+  sad: "idle_sad",
+  angry: "idle_annoyed",
+} as const satisfies Record<string, AvatarClipState>;
+/** Tay đi đường dài (buông → khoanh, chắp sau lưng) nên chuyển chậm. */
+const MOOD_IDLE_FADE_S = 1.3;
+/** Phần cúi/nghiêng đầu của clip còn giữ lại; phần còn lại để dành cho ánh nhìn. */
+const MOOD_IDLE_HEAD_SHARE = 0.6;
 
 export interface AvatarAnimationOptions {
   /**
@@ -303,6 +316,8 @@ export interface AvatarAnimationApi {
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
+  /** Dáng đứng chờ theo cảm xúc đang hoặc vừa có; `null` = đứng bình thường. */
+  setIdleMood?: (emotion: string | null) => void;
   setSpeaking?: (active: boolean) => void;
   /** Áp tư thế cho khung hình hiện tại. Gọi từ vòng lặp render. */
   update: (vrm: VRM | null, delta: number) => void;
@@ -581,20 +596,30 @@ function stripHeadBones(pose: Pose): Pose {
   return next;
 }
 
-function stripLowerBodyBones(pose: Pose): Pose {
-  const next: Record<string, Euler3 | undefined> = { ...pose };
-  for (const bone of LOWER_BODY_LOCOMOTION_BONES) {
-    delete next[bone];
-  }
-  return next as Pose;
-}
-
 function gestureToClipState(name: GestureName): AvatarClipState {
   if (name === "shake") return "head_shake";
   return name;
 }
 
 const GESTURE_SECONDS = 1.6;
+
+/** Tốc độ đổi tối đa của mức trộn đứng(0) - đi(1) - chạy(2) mỗi giây, để dừng hay đi không bật tư thế. */
+const MAX_BLEND_PER_S = 3;
+/** Nhịp bước tối đa (chu kỳ/giây) khi chạy nốt bước để đứng: chân chạy vung chậm lại. */
+const SETTLE_CADENCE = 1;
+/** Đà hãm lúc bắt đầu dừng: đổi mức trộn từ 0 lên tối đa trong chừng này giây. */
+const SETTLE_EASE_S = 0.2;
+
+/** Chồng clip lên tư thế; `legs` là phần chân clip còn được giữ (đang đi thì nhường chân cho bước đi). */
+function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose {
+  const full = blendPose(base, { ...base, ...clip }, weight);
+  if (legs >= 1) return full;
+  const lower = blendPose(base, full, legs);
+  for (const bone of LOWER_BODY_LOCOMOTION_BONES) {
+    if (full[bone]) full[bone] = lower[bone];
+  }
+  return full;
+}
 
 function isGroundState(s: LocomotionState): s is "idle" | "walk" | "run" {
   return s === "idle" || s === "walk" || s === "run";
@@ -621,6 +646,12 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   let lastBlendWeights: BlendspaceWeights = computeBlendspaceWeights(0);
   let walkPhaseOffset = 0;
   let runPhaseOffset = 0;
+  /** Mức trộn đang hiển thị (0..2) và nhịp bước gần nhất (chu kỳ/giây). */
+  let shownBlend = 0;
+  let cadence = 1;
+  /** Gốc nhân vật có dịch chuyển kể từ khung vẽ trước không. */
+  let movedSinceRender = false;
+  let settleTime = 0;
 
   let gesture: GestureName | null = null;
   let gestureTime = 0;
@@ -635,6 +666,10 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   let listening = false;
   let listeningWeight = 0;
   let listeningTime = 0;
+  let moodIdle: AvatarClipState | null = null;
+  let moodIdleTarget: AvatarClipState | null = null;
+  let moodIdleWeight = 0;
+  let moodIdleTime = 0;
   let speaking = false;
   let speakingWeight = 0;
   let speakingTime = 0;
@@ -648,6 +683,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   const activeTransientBones = new Set<ControlledBone>();
   const clips = new Map<AvatarClipState, RetargetedClip>();
   const footPlantIk = new FootPlantIK();
+  const standingFeet = new StandingFootPlant();
   let footPlantVrm: VRM | null = null;
   let hipsRestPosition: Vector3Tuple | null = null;
   // K203: mặc định dự phòng an toàn 1.22 rad (chưa điền ngón tới khi nạp VRM đo thật qua setArmRestPose)
@@ -678,6 +714,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       hipsRestPosition = [hipsNode.position.x, hipsNode.position.y, hipsNode.position.z];
     }
     footPlantIk.reset();
+    standingFeet.reset();
     return hipsRestPosition;
   }
 
@@ -728,6 +765,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     prevBlendWeights = lastBlendWeights;
     lastBlendWeights = weights;
     prevGaitPhase = gaitPhase;
+    movedSinceRender ||= safeStep > 0;
 
     if (state === "dangle") return;
 
@@ -764,6 +802,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
 
     if (!airborne && safeStep > 0 && weights.effectiveStride > 0) {
+      cadence = Math.min(2, Math.max(0.4, safeSpeed / weights.effectiveStride));
       gaitPhase = (gaitPhase + safeStep / weights.effectiveStride) % 1;
       stridePhase = getRenderGaitPhase() * Math.PI * 2;
     } else {
@@ -814,6 +853,26 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   function setListening(active: boolean) {
     if (active && !listening) listeningTime = 0;
     listening = active;
+  }
+
+  function setIdleMood(emotion: string | null) {
+    const key = emotion ? MOOD_IDLE_CLIPS[emotion as keyof typeof MOOD_IDLE_CLIPS] : undefined;
+    moodIdleTarget = key && clips.has(key) ? key : null;
+  }
+
+  /** Đổi dáng thì về dáng thường trước rồi mới sang dáng mới: hai dáng tay trộn thẳng sẽ cắt qua người. */
+  function updateIdleMood(delta: number) {
+    const step = delta / MOOD_IDLE_FADE_S;
+    if (moodIdle === moodIdleTarget) {
+      moodIdleWeight = moodIdle ? Math.min(1, moodIdleWeight + step) : 0;
+    } else {
+      moodIdleWeight = Math.max(0, moodIdleWeight - step);
+      if (moodIdleWeight === 0) {
+        moodIdle = moodIdleTarget;
+        moodIdleTime = 0;
+      }
+    }
+    if (moodIdle) moodIdleTime += delta;
   }
 
   function setSpeaking(active: boolean) {
@@ -918,7 +977,8 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const sampled = sampleHipsPosition(clip, time, loop);
     if (!sampled) return ZERO_VEC;
     // U32 / D16: bỏ trục Y của clip `jump` để tránh nhảy đúp với parabol `JUMP_HEIGHT` của `useAvatarLocomotion`.
-    return dropY ? [sampled[0], 0, sampled[2]] : sampled;
+    // Phần hạ thấp (nhún lấy đà, nhún khi đáp) vẫn giữ, nếu bỏ thì chân co lên khỏi mặt đất.
+    return dropY ? [sampled[0], Math.min(sampled[1], 0), sampled[2]] : sampled;
   }
 
   function blendSampledPose(from: SampledPose, to: SampledPose, weight: number): SampledPose {
@@ -946,7 +1006,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     };
   }
 
-  function sampleIdlePose(time: number): SampledPose {
+  function sampleBaseIdlePose(time: number): SampledPose {
     const procedural = poseIdle(clock, armRestPose);
     const clip = clips.get("idle");
     if (!clip) {
@@ -957,6 +1017,17 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       pose: { ...procedural, ...stripHeadBones(sampleRetargetedClip(clip, time, true)) },
       hipsOffset: sampleClipHipsAtTime(clip, time, true),
     };
+  }
+
+  function sampleIdlePose(time: number): SampledPose {
+    const base = sampleBaseIdlePose(time);
+    const clip = moodIdle && clips.get(moodIdle);
+    if (!clip || moodIdleWeight <= 0) return base;
+    const mood = {
+      pose: { ...base.pose, ...stripHeadBones(sampleRetargetedClip(clip, moodIdleTime, true)) },
+      hipsOffset: sampleClipHipsAtTime(clip, moodIdleTime, true),
+    };
+    return blendSampledPose(base, mood, smootherstep(moodIdleWeight));
   }
 
   function evaluateGroundBlendspace(weights: BlendspaceWeights, idleTime: number): SampledPose {
@@ -974,6 +1045,38 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     return blendSampledPose(idleSample, walkSample, weights.walkWeight);
   }
 
+  /**
+   * Trộn đứng/đi/chạy để hiển thị: bám mức mà vận tốc đòi hỏi nhưng có giới hạn tốc độ đổi.
+   * Khi dừng giữa bước thì chạy nốt pha tới lúc hai chân gặp nhau rồi mới về dáng đứng.
+   */
+  function followBlend(delta: number): BlendspaceWeights {
+    const blendOf = (w: BlendspaceWeights) => w.walkWeight + w.runWeight;
+    const target = lerp(blendOf(prevBlendWeights), blendOf(lastBlendWeights), locomotionAlpha);
+    const moved = movedSinceRender;
+    movedSinceRender = false;
+    let rate = MAX_BLEND_PER_S;
+    const settling = state === "idle" && !moved && target <= 1e-4 && shownBlend > 0;
+    settleTime = settling ? settleTime + delta : 0;
+    if (settling) {
+      rate *= Math.min(1, settleTime / SETTLE_EASE_S);
+      const remaining = (0.5 - (gaitPhase % 0.5)) % 0.5;
+      if (remaining > 1e-4) {
+        const pace = Math.min(cadence, SETTLE_CADENCE);
+        const advance = Math.min(remaining, pace * delta);
+        gaitPhase = (gaitPhase + advance) % 1;
+        prevGaitPhase = gaitPhase;
+        rate = Math.min(rate, (shownBlend * pace) / remaining);
+      }
+    }
+    // Tăng thì theo gia tốc thật của locomotion; chỉ lúc giảm mới có thể rơi thẳng về 0.
+    shownBlend = Math.max(target, shownBlend - rate * delta);
+    return {
+      walkWeight: Math.min(1, shownBlend),
+      runWeight: Math.max(0, shownBlend - 1),
+      effectiveStride: lastBlendWeights.effectiveStride,
+    };
+  }
+
   function sampleActiveAuxChannels(): SampledVrmaChannels | null {
     // Ưu tiên khớp đúng thứ tự ghi đè trong update(): gesture -> listen -> thinking -> locomotion/idle
     if (gesture) {
@@ -986,7 +1089,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       }
     }
 
-    const listenClip = clips.get("listen_nod") ?? clips.get("listen");
+    const listenClip = clips.get("listen") ?? clips.get("listen_nod");
     if (listenClip?.auxChannels && listeningWeight > 0) {
       return sampleVrmaChannels(listenClip.auxChannels, listeningTime, {
         loop: true,
@@ -1009,6 +1112,14 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       return sampleVrmaChannels(thinkingClip.auxChannels, t, {
         loop: true,
         clipWeight: w,
+      });
+    }
+
+    const moodClip = state === "idle" && moodIdle ? clips.get(moodIdle) : undefined;
+    if (moodClip?.auxChannels && moodIdleWeight > 0) {
+      return sampleVrmaChannels(moodClip.auxChannels, moodIdleTime, {
+        loop: true,
+        clipWeight: crossfade * smootherstep(moodIdleWeight),
       });
     }
 
@@ -1038,6 +1149,24 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
 
     return null;
+  }
+
+  /**
+   * Cúi/nghiêng đầu theo tâm trạng khi đứng chờ. Ghi thẳng vào cổ chứ không đưa vào `pose`:
+   * có mặt trong `pose` là clip giành luôn đầu và nhân vật thôi nhìn người dùng.
+   */
+  function applyMoodIdleHead(humanoid: NonNullable<VRM["humanoid"]>) {
+    const clip = state === "idle" && moodIdle ? clips.get(moodIdle) : undefined;
+    if (!clip || moodIdleWeight <= 0 || headDrivenByClip) return;
+    const neck = humanoid.getNormalizedBoneNode("neck");
+    if (!neck) return;
+    const sampled = sampleRetargetedClip(clip, moodIdleTime, true);
+    const w = MOOD_IDLE_HEAD_SHARE * smootherstep(moodIdleWeight);
+    const at = (axis: 0 | 1 | 2) => ((sampled.neck?.[axis] ?? 0) + (sampled.head?.[axis] ?? 0)) * w;
+    neck.rotation.x = at(0);
+    neck.rotation.y = at(1);
+    neck.rotation.z = at(2);
+    activeTransientBones.add("neck");
   }
 
   function update(vrm: VRM | null, delta: number) {
@@ -1083,8 +1212,11 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       stridePhase = getRenderGaitPhase() * Math.PI * 2;
     }
 
+    updateIdleMood(safeDelta);
+
     if (crossfade < 1) {
-      crossfade = Math.min(1, crossfade + safeDelta / CROSSFADE_SECONDS);
+      const fadeS = state === "jump" ? JUMP_FADE_IN_S : CROSSFADE_SECONDS;
+      crossfade = Math.min(1, crossfade + safeDelta / fadeS);
     }
     const crossfadeWeight = smootherstep(crossfade);
 
@@ -1134,30 +1266,17 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       sampled = crossfade >= 1
         ? target
         : blendSampledPose(legacySampleForState(previousState, previousStateTime), target, crossfadeWeight);
-    } else if (drivenByFixedStep && isGroundState(state)) {
-      const renderWeights: BlendspaceWeights = {
-        walkWeight: lerp(prevBlendWeights.walkWeight, lastBlendWeights.walkWeight, locomotionAlpha),
-        runWeight: lerp(prevBlendWeights.runWeight, lastBlendWeights.runWeight, locomotionAlpha),
-        effectiveStride: lerp(
-          prevBlendWeights.effectiveStride,
-          lastBlendWeights.effectiveStride,
-          locomotionAlpha,
-        ),
-      };
-      const groundSample = evaluateGroundBlendspace(renderWeights, clock);
-      if (crossfade < 1 && !isGroundState(previousState)) {
-        sampled = blendSampledPose(
-          legacySampleForState(previousState, previousStateTime),
-          groundSample,
-          crossfadeWeight,
-        );
-      } else {
-        sampled = groundSample;
-      }
+    } else if (drivenByFixedStep && isGroundState(state) && (crossfade >= 1 || isGroundState(previousState))) {
+      sampled = evaluateGroundBlendspace(followBlend(safeDelta), clock);
     } else {
+      // Đổi bằng `setState`, hoặc đang trộn với nhảy/bị xách: theo crossfade, mức trộn bám thẳng đích.
+      shownBlend = isGroundState(state)
+        ? lastBlendWeights.walkWeight + lastBlendWeights.runWeight
+        : 0;
       const phaseSyncedSample = (poseState: LocomotionState, time: number): SampledPose => {
         if (poseState === "walk" || poseState === "run") {
-          const speedForState = LOCOMOTION_SPEED[poseState] * motionWeight;
+          // Vừa dừng thì `motionWeight` = 0, nhưng tư thế đang rút ra vẫn là tư thế đi/chạy.
+          const speedForState = LOCOMOTION_SPEED[poseState] * (motionWeight || 1);
           const weights = computeBlendspaceWeights(speedForState, strideScale);
           if (poseState === "walk") {
             const walkSample = sampleClipAtPhase("walk");
@@ -1173,7 +1292,10 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         return legacySampleForState(poseState, time);
       };
 
-      const target = phaseSyncedSample(state, stateTime);
+      const target =
+        drivenByFixedStep && isGroundState(state)
+          ? evaluateGroundBlendspace(lastBlendWeights, clock)
+          : phaseSyncedSample(state, stateTime);
       sampled = crossfade >= 1
         ? target
         : blendSampledPose(phaseSyncedSample(previousState, previousStateTime), target, crossfadeWeight);
@@ -1195,38 +1317,29 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
 
     const isMoving = state === "walk" || state === "run" || state === "jump";
+    // Phần chân các clip chồng còn được giữ: đổi dần theo mức trộn, không cắt phắt khi bắt đầu đi.
+    const legs =
+      drivenByFixedStep && isGroundState(state)
+        ? 1 - Math.min(1, shownBlend)
+        : isMoving ? 0 : 1;
 
     const speakingClip = clips.get("talk_idle");
     if (speakingClip && smoothSpeakingWeight > 0) {
       const sampledSpeak = sampleRetargetedClip(speakingClip, speakingTime, true);
-      const speakOverlay = isMoving ? stripLowerBodyBones(sampledSpeak) : sampledSpeak;
-      const speakPose = {
-        ...pose,
-        ...speakOverlay,
-      };
-      pose = blendPose(pose, speakPose, smoothSpeakingWeight);
-      if (!isMoving) {
-        const speakHips = sampleHipsPosition(speakingClip, speakingTime, true);
-        if (speakHips) {
-          hipsOffset = lerpVec3(hipsOffset, speakHips, smoothSpeakingWeight);
-        }
+      pose = overlayClip(pose, sampledSpeak, smoothSpeakingWeight, legs);
+      const speakHips = sampleHipsPosition(speakingClip, speakingTime, true);
+      if (speakHips) {
+        hipsOffset = lerpVec3(hipsOffset, speakHips, smoothSpeakingWeight * legs);
       }
     }
 
-    const listenClip = clips.get("listen_nod") ?? clips.get("listen");
+    const listenClip = clips.get("listen") ?? clips.get("listen_nod");
     if (listenClip && smoothListeningWeight > 0) {
       const sampledListen = sampleRetargetedClip(listenClip, listeningTime, true);
-      const listenOverlay = isMoving ? stripLowerBodyBones(sampledListen) : sampledListen;
-      const listenPose = {
-        ...pose,
-        ...listenOverlay,
-      };
-      pose = blendPose(pose, listenPose, smoothListeningWeight);
-      if (!isMoving) {
-        const listenHips = sampleHipsPosition(listenClip, listeningTime, true);
-        if (listenHips) {
-          hipsOffset = lerpVec3(hipsOffset, listenHips, smoothListeningWeight);
-        }
+      pose = overlayClip(pose, sampledListen, smoothListeningWeight, legs);
+      const listenHips = sampleHipsPosition(listenClip, listeningTime, true);
+      if (listenHips) {
+        hipsOffset = lerpVec3(hipsOffset, listenHips, smoothListeningWeight * legs);
       }
     }
 
@@ -1257,12 +1370,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         outgoingGesture = null;
       } else {
         const sampledOut = sampleRetargetedClip(outClip, outgoingGestureTime, false);
-        const outOverlay = isMoving ? stripLowerBodyBones(sampledOut) : sampledOut;
-        pose = blendPose(pose, { ...pose, ...outOverlay }, outWeight);
-        if (!isMoving) {
-          const outHips = sampleHipsPosition(outClip, outgoingGestureTime, false);
-          if (outHips) hipsOffset = lerpVec3(hipsOffset, outHips, outWeight);
-        }
+        pose = overlayClip(pose, sampledOut, outWeight, legs);
+        const outHips = sampleHipsPosition(outClip, outgoingGestureTime, false);
+        if (outHips) hipsOffset = lerpVec3(hipsOffset, outHips, outWeight * legs);
       }
     }
 
@@ -1287,13 +1397,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
           fadeOutS,
         );
         const sampledGesture = sampleRetargetedClip(gestureClip, gestureTime, false);
-        const gestureOverlay = isMoving ? stripLowerBodyBones(sampledGesture) : sampledGesture;
-        const gesturePose = { ...pose, ...gestureOverlay };
-        pose = blendPose(pose, gesturePose, gestureWeight);
-        if (!isMoving) {
-          const gestureHips = sampleHipsPosition(gestureClip, gestureTime, false);
-          if (gestureHips) hipsOffset = lerpVec3(hipsOffset, gestureHips, gestureWeight);
-        }
+        pose = overlayClip(pose, sampledGesture, gestureWeight, legs);
+        const gestureHips = sampleHipsPosition(gestureClip, gestureTime, false);
+        if (gestureHips) hipsOffset = lerpVec3(hipsOffset, gestureHips, gestureWeight * legs);
       } else {
         pose = applyGesture(pose, gesture, progress, armRestPose, gestureDuration);
       }
@@ -1304,7 +1410,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     headDrivenByClip = HEAD_CLIP_BONES.some((bone) => Boolean(pose[bone]));
 
     // K212: Cập nhật mẫu kênh phụ (biểu cảm + lookAt) & bộ đếm đổi clip cho bộ lò xo dt thật
-    const nextClipKey = `${gesture ?? ""}|${listening ? 1 : 0}|${speaking ? 1 : 0}|${thinking ? 1 : 0}|${state}`;
+    const nextClipKey = `${gesture ?? ""}|${listening ? 1 : 0}|${speaking ? 1 : 0}|${thinking ? 1 : 0}|${state}|${moodIdle ?? ""}`;
     if (nextClipKey !== lastActiveClipKey) {
       if (lastActiveClipKey !== "") {
         clipChangeVersion += 1;
@@ -1315,6 +1421,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
 
     const humanoid = vrm?.humanoid;
     if (!humanoid) return;
+    standingFeet.restore();
 
     for (const bone of CONTROLLED_BONES) {
       const angles = pose[bone];
@@ -1339,6 +1446,8 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         activeTransientBones.add(bone);
       }
     }
+
+    applyMoodIdleHead(humanoid);
 
     // Vị trí trọng tâm hông: nếu đang ở chế độ clip (hoặc có hipsOffset từ clip) thì áp hipsOffset lên rest;
     // nếu không có clip thì giữ nhịp nhấp nhô trọng tâm thủ tục 2x theo chu kỳ bước.
@@ -1366,6 +1475,13 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
 
     applyFootPlant(vrm, safeDelta, hipsOffset);
+    // Đứng hẳn (đã trộn xong từ đi/chạy/nhảy) mới neo chân.
+    if (footPlantEnabled() && state === "idle" && (crossfade >= 1 || isGroundState(previousState))) {
+      standingFeet.apply(vrm.scene, humanoid, safeDelta);
+    } else {
+      // Rời dáng đứng: nhả neo từ từ, nhả phắt thì gối gập cả chục độ trong một khung.
+      standingFeet.release(vrm.scene, humanoid, safeDelta);
+    }
   }
 
   function reset() {
@@ -1384,6 +1500,10 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     strideScale = 1;
     prevBlendWeights = computeBlendspaceWeights(0);
     lastBlendWeights = computeBlendspaceWeights(0);
+    shownBlend = 0;
+    cadence = 1;
+    movedSinceRender = false;
+    settleTime = 0;
     gesture = null;
     gestureTime = 0;
     outgoingGesture = null;
@@ -1397,10 +1517,15 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     listening = false;
     listeningWeight = 0;
     listeningTime = 0;
+    moodIdle = null;
+    moodIdleTarget = null;
+    moodIdleWeight = 0;
+    moodIdleTime = 0;
     speaking = false;
     speakingWeight = 0;
     speakingTime = 0;
     footPlantIk.reset();
+    standingFeet.reset();
     footPlantVrm = null;
     hipsRestPosition = null;
     lastApplied = {};
@@ -1451,6 +1576,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     setInspecting: (active) => { inspecting = active; },
     setThinking,
     setListening,
+    setIdleMood,
     setSpeaking,
     setArmRestPose,
     getArmRestPose: () => armRestPose,

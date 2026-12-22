@@ -26,16 +26,19 @@ describe('AvatarMood', () => {
     expect(mood.lingering()).toBeNull();
   });
 
-  it('buồn: đổi nhóm vẫy/chào sang gật nhẹ, bỏ nhóm vui, giữ tạm biệt và clip hệ thống', () => {
+  it('buồn: đổi nhóm vẫy/chào sang chào nhỏ, bỏ nhóm vui, giữ tạm biệt và clip hệ thống', () => {
     const mood = new AvatarMood();
     mood.set('sad');
-    for (const name of ['wave', 'wave_hello', 'wave_small', 'greet', 'nod_eager'] as const) {
+    for (const name of ['wave', 'wave_hello', 'wave_small', 'greet'] as const) {
+      expect(mood.resolveGesture(name)).toBe('wave_soft');
+    }
+    for (const name of ['nod_eager', 'done'] as const) {
       expect(mood.resolveGesture(name)).toBe('nod_small');
     }
     for (const name of ['happy', 'laugh', 'jump', 'hands_on_hips', 'shrug'] as const) {
       expect(mood.resolveGesture(name)).toBeNull();
     }
-    for (const name of ['wave_bye', 'sad_comfort', 'listen', 'talk_idle', 'shake'] as const) {
+    for (const name of ['wave_bye', 'wave_soft', 'apologize', 'sad_comfort', 'listen', 'talk_idle', 'shake'] as const) {
       expect(mood.resolveGesture(name)).toBe(name);
     }
   });
@@ -49,6 +52,7 @@ describe('AvatarMood', () => {
     blocked('angry', ['shy', 'sleepy', 'laugh']);
     mood.set('angry');
     expect(mood.resolveGesture('hands_on_hips')).toBe('hands_on_hips');
+    expect(mood.resolveGesture('wave')).toBe('nod_small');
     blocked('happy', ['sad_comfort', 'sleepy', 'hands_on_hips', 'shrug']);
     blocked('surprised', ['sleepy', 'sad_comfort']);
     blocked('relaxed', ['surprised_react', 'hands_on_hips', 'jump']);

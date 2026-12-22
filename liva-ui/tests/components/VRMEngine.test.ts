@@ -96,6 +96,21 @@ describe('VRMEngine.vue', () => {
     vi.useRealTimers();
   });
 
+  it('đang kéo mà con trỏ ra khỏi cửa sổ thì báo hướng màn hình bên cạnh, trong cửa sổ thì không', async () => {
+    const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+    await flushPromises();
+    const fire = (target: EventTarget, type: string, clientX: number, clientY: number) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }));
+    fire(wrapper.find('canvas').element, 'pointerdown', 300, 300);
+    fire(window, 'pointermove', 400, 300);
+    expect(wrapper.emitted('dragOutside')).toBeUndefined();
+    fire(window, 'pointermove', window.innerWidth + 40, 300);
+    fire(window, 'pointermove', -40, 300);
+    expect(wrapper.emitted('dragOutside')).toEqual([['right'], ['left']]);
+    fire(window, 'pointerup', -40, 300);
+    wrapper.unmount();
+  });
+
   it('should mount and initialize the 3D engine and load the default model', async () => {
     const wrapper = mount(VRMEngine, {
       props: {

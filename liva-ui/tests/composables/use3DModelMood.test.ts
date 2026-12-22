@@ -125,12 +125,12 @@ afterEach(() => {
 });
 
 describe('use3DModel — mặt và thân cùng một cảm xúc', () => {
-  it('đang buồn mà được lệnh vẫy tay thì chỉ gật nhẹ', async () => {
+  it('đang buồn mà được lệnh vẫy tay thì chỉ chào nhỏ', async () => {
     const { model, run, animation } = await createEngine({ wave: 3, nod_small: 2 });
     model.setExpression('sad');
     model.playGesture('wave');
     run(0.3);
-    expect(animation.getActiveGesture?.()).toBe('nod_small');
+    expect(animation.getActiveGesture?.()).toBe('wave_soft');
     expect(model.allowsJump()).toBe(false);
   });
 

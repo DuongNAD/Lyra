@@ -59,10 +59,33 @@ function createNormalizedVrmStub(): { vrm: VRM; nodes: Map<ControlledBone, THREE
   return { vrm, nodes };
 }
 
+/** Trọng số lớn nhất của một kênh biểu cảm (node translation.x) trong tệp VRMA. */
+function expressionPeak(clipPath: string, name: 'happy' | 'sad'): number {
+  const buf = fs.readFileSync(path.join(PUBLIC_DIR, clipPath.replace(/^\//, '')));
+  const jsonLength = buf.readUInt32LE(12);
+  const gltf = JSON.parse(buf.subarray(20, 20 + jsonLength).toString('utf8'));
+  const node = gltf.extensions?.VRMC_vrm_animation?.expressions?.preset?.[name]?.node;
+  if (node === undefined) return 0;
+  const binStart = 28 + jsonLength;
+  let peak = 0;
+  for (const animation of gltf.animations) {
+    for (const channel of animation.channels) {
+      if (channel.target.node !== node || channel.target.path !== 'translation') continue;
+      const accessor = gltf.accessors[animation.samplers[channel.sampler].output];
+      const view = gltf.bufferViews[accessor.bufferView];
+      const start = binStart + (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+      for (let i = 0; i < accessor.count; i += 1) {
+        peak = Math.max(peak, buf.readFloatLE(start + i * (view.byteStride ?? 12)));
+      }
+    }
+  }
+  return peak;
+}
+
 describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo trùng việc và nối ý định/cảm xúc', () => {
-  it('có đủ 34 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221 + dáng nghĩ chống cằm, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
+  it('có đủ 42 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221 + 8 tâm trạng + dáng nghĩ chống cằm, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
     const files = fs.readdirSync(LYRA_DIR).filter((f) => f.endsWith('.vrma')).sort();
-    expect(files).toHaveLength(34);
+    expect(files).toHaveLength(42);
 
     for (const file of files) {
       const buf = fs.readFileSync(path.join(LYRA_DIR, file));
@@ -81,7 +104,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
     }
 
     const lyraPaths = getLyraClipPaths();
-    expect(Object.keys(lyraPaths)).toHaveLength(30);
+    expect(Object.keys(lyraPaths)).toHaveLength(38);
     expect(LYRA_K217_CLIP_KEYS).toHaveLength(20);
     for (const key of LYRA_CLIP_KEYS) {
       const clipPath = lyraPaths[key];
@@ -91,7 +114,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
     }
 
     const allPaths = getAllLyraClipPaths();
-    expect(Object.keys(allPaths)).toHaveLength(33);
+    expect(Object.keys(allPaths)).toHaveLength(41);
     const coveredFiles = new Set<string>();
     for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
       const clipPath = allPaths[key];
@@ -100,7 +123,23 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
       expect(fs.existsSync(diskPath)).toBe(true);
       coveredFiles.add(path.basename(diskPath));
     }
-    expect(coveredFiles.size).toBe(33);
+    expect(coveredFiles.size).toBe(41);
+  });
+
+  it('không clip nào trong registry mang happy và sad cùng lúc trên 0,1', () => {
+    const paths = new Set(
+      AVATAR_ANIMATION_REGISTRY.flatMap((e) => [e.clip, e.fingerClip]).filter(
+        (p): p is string => typeof p === 'string' && p.endsWith('.vrma'),
+      ),
+    );
+    expect(paths.size).toBeGreaterThan(30);
+    for (const clipPath of paths) {
+      const happy = expressionPeak(clipPath, 'happy');
+      const sad = expressionPeak(clipPath, 'sad');
+      expect(happy > 0.1 && sad > 0.1, `${clipPath}: happy ${happy}, sad ${sad}`).toBe(false);
+    }
+    // Chốt lại chính phép đọc: clip buồn phải đọc ra sad thật, không phải 0 vì đọc hụt.
+    expect(expressionPeak('/animations/lyra/lyra_sad_comfort.vrma', 'sad')).toBeCloseTo(0.55, 1);
   });
 
   it('thay hai clip Mixamo trùng việc (wave, thinking) sang clip sống động Lyra VRMA và giữ tương thích hợp đồng PERSONA_LIVA', () => {

@@ -35,6 +35,9 @@ export interface AvatarEngineApi {
   setScale?: (scale: number) => void;
   getScreenBounds?: () => { x: number; y: number; width: number; height: number } | null;
   moveTo?: (x: number, y: number, options?: { run?: boolean }) => void;
+  teleport?: (x: number, y: number) => void;
+  locomotionSnapshot?: () => { x: number; y: number };
+  isDragging?: boolean;
   jump?: () => void;
   stopMoving?: () => void;
   setWander?: (enabled: boolean) => void;

@@ -33,6 +33,7 @@ import {
   FIXED_STEP_SECONDS,
 } from '../composables/fixedLocomotionStep';
 import { useFaceTracking } from '../composables/useFaceTracking';
+import type { MonitorDirection } from '../composables/useMonitorTravel';
 import { resolveAvatarModelCandidates } from '../utils/avatarDefaultModel';
 import { logger } from '../utils/logger';
 import type { AvatarFailureKind } from './AvatarFallback.vue';
@@ -88,6 +89,8 @@ const emit = defineEmits<{
   (e: 'avatarFailure', kind: AvatarFailureKind | null): void;
   /** Nạp model hỏng; `displayed` là model còn trên màn (nếu có). */
   (e: 'modelLoadFailed', paths: { failed: string; displayed: string | null }): void;
+  /** Đang kéo nhân vật mà con trỏ đã ra khỏi cửa sổ, tức là sang màn hình bên cạnh. */
+  (e: 'dragOutside', direction: MonitorDirection): void;
 }>();
 
 const failure = ref<AvatarFailureKind | null>(null);
@@ -831,6 +834,16 @@ function onAvatarPointerDown(e: PointerEvent) {
   window.addEventListener('pointercancel', onAvatarPointerUp);
 }
 
+/** Con trỏ vượt mép cửa sổ về phía nào; mép là hết màn thì con trỏ bị chặn lại nên không bao giờ vượt. */
+function pointerOutside(x: number, y: number): MonitorDirection | null {
+  const slack = 2;
+  if (x < -slack) return 'left';
+  if (x > window.innerWidth + slack) return 'right';
+  if (y < -slack) return 'up';
+  if (y > window.innerHeight + slack) return 'down';
+  return null;
+}
+
 function onAvatarPointerMove(e: PointerEvent) {
   const dx = e.clientX - dragStartPos.x;
   const dy = e.clientY - dragStartPos.y;
@@ -848,6 +861,9 @@ function onAvatarPointerMove(e: PointerEvent) {
     pointerVelocityX = (e.clientX - lastPointerPos.x) / dt;
     lastPointerPos = { x: e.clientX, y: e.clientY };
     lastPointerTime = now;
+
+    const outside = pointerOutside(e.clientX, e.clientY);
+    if (outside) emit('dragOutside', outside);
 
     // Chuyển đổi toạ độ chuột thành toạ độ chuẩn hoá màn hình
     const width = window.innerWidth || 1280;
@@ -985,6 +1001,7 @@ defineExpose({
   getScreenBounds: () => (hideCanvas.value ? null : getScreenBounds()),
   // Locomotion — điều khiển LIVA đi lại
   moveTo: moveToAvatar,
+  teleport: teleportAvatar,
   jump: jumpAvatar,
   stopMoving: stopAvatarMoving,
   setWander: setAvatarWander,
