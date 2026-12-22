@@ -2985,6 +2985,21 @@ mod k33_tray_quit_tests {
     }
 
     #[test]
+    fn open_setup_la_lenh_async_de_khong_ket_webview2() {
+        // Tauri: tạo cửa sổ trong lệnh ĐỒNG BỘ bị deadlock trên Windows (WebView2),
+        // cửa sổ Setup đứng mãi ở about:blank.
+        let src = include_str!("lib.rs");
+        let prod = src
+            .split("mod k33_tray_quit_tests")
+            .next()
+            .expect("source before k33_tray_quit_tests");
+        assert!(
+            prod.contains("async fn open_setup("),
+            "open_setup tạo cửa sổ nên phải là lệnh async"
+        );
+    }
+
+    #[test]
     fn setup_wires_system_tray_background_handles_and_exit_guard() {
         let src = include_str!("lib.rs");
         let prod = src
