@@ -509,6 +509,18 @@ describe('use3DModel', () => {
     model.stopRenderLoop();
   });
 
+  it('chạy lại vòng vẽ không gắn thêm listener visibilitychange', () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const model = use3DModel();
+    model.startRenderLoop();
+    model.stopRenderLoop();
+    model.startRenderLoop();
+    model.stopRenderLoop();
+    expect(addSpy.mock.calls.filter(([type]) => type === 'visibilitychange')).toHaveLength(1);
+    model.dispose();
+    addSpy.mockRestore();
+  });
+
   it('uses one frame delta for locomotion callbacks and skeleton animation', async () => {
     const frameUpdate = vi.fn();
     const scene = new THREE.Object3D();
