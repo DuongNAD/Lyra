@@ -65,33 +65,66 @@ pub fn load_skill_tree(root: &Path) -> Result<Vec<LoadedSkill>, String> {
 /// vòng hoặc thư mục lạ không làm treo lượt quét.
 const MAX_DEPTH: usize = 6;
 
+/// Trần dung lượng tối đa của một tệp `SKILL.md` (256 KiB) để tránh đọc tệp khổng lồ vào RAM.
+const MAX_SKILL_FILE_BYTES: u64 = 256 * 1024;
+
 fn quet(dir: &Path, ra: &mut Vec<LoadedSkill>, depth: usize) {
     if depth > MAX_DEPTH {
         tracing::warn!("bỏ qua {} — vượt độ sâu {MAX_DEPTH}", dir.display());
         return;
     }
-    if dir.join(super::SKILL_FILE).is_file() {
-        match load_skill_dir(dir) {
-            Ok(s) => ra.push(s),
-            Err(e) => tracing::warn!("bỏ qua skill ở {}: {e}", dir.display()),
+    let tep_skill = dir.join(super::SKILL_FILE);
+    if let Ok(meta) = std::fs::symlink_metadata(&tep_skill) {
+        if meta.file_type().is_symlink() {
+            tracing::warn!(
+                "bỏ qua symlink {} (không theo liên kết ngoài cây skill)",
+                tep_skill.display()
+            );
+            return;
         }
-        return; // không đi sâu vào trong một skill
+        if meta.is_file() {
+            match load_skill_dir(dir) {
+                Ok(s) => ra.push(s),
+                Err(e) => tracing::warn!("bỏ qua skill ở {}: {e}", dir.display()),
+            }
+            return; // không đi sâu vào trong một skill
+        }
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         tracing::warn!("không đọc được thư mục {}", dir.display());
         return;
     };
     for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            quet(&p, ra, depth + 1);
+        let Ok(ft) = e.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
         }
+        let p = e.path();
+        quet(&p, ra, depth + 1);
     }
 }
 
 /// Đọc một thư mục skill.
 pub fn load_skill_dir(dir: &Path) -> Result<LoadedSkill, String> {
     let tep = dir.join(super::SKILL_FILE);
+    let meta = std::fs::symlink_metadata(&tep)
+        .map_err(|e| format!("đọc metadata {}: {e}", tep.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("từ chối symlink {}", tep.display()));
+    }
+    if !meta.is_file() {
+        return Err(format!("không phải tệp thường: {}", tep.display()));
+    }
+    if meta.len() > MAX_SKILL_FILE_BYTES {
+        return Err(format!(
+            "{} vượt giới hạn kích thước {} byte (nhận {} byte)",
+            tep.display(),
+            MAX_SKILL_FILE_BYTES,
+            meta.len()
+        ));
+    }
     let raw = std::fs::read_to_string(&tep).map_err(|e| format!("đọc {}: {e}", tep.display()))?;
     // Notepad/PowerShell hay để lại BOM; nó làm `---` ở dòng đầu không khớp.
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
@@ -134,12 +167,42 @@ pub fn load_skill_dir(dir: &Path) -> Result<LoadedSkill, String> {
 /// kể cả quét chỉ để xem, thành một thay đổi cần review.
 ///
 /// Nên ghim danh tính là một **hành động riêng, có tên riêng**: [`pin_skill_ids`].
+/// Trần kích thước cho tệp `.skill_id` (chỉ chứa 1 UUID/chuỗi định danh ngắn).
+const MAX_SKILL_ID_BYTES: u64 = 256;
+
 pub fn doc_skill_id(dir: &Path, name: &str) -> String {
+    use std::io::Read;
+
     let tep = dir.join(super::SKILL_ID_FILE);
-    if let Ok(s) = std::fs::read_to_string(&tep) {
-        let s = s.trim();
-        if !s.is_empty() {
-            return s.to_string();
+    if let Ok(sym_meta) = std::fs::symlink_metadata(&tep) {
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            tracing::warn!(
+                "bỏ qua .skill_id không phải tệp thường hoặc là symlink: {}",
+                tep.display()
+            );
+        } else if sym_meta.len() > MAX_SKILL_ID_BYTES {
+            tracing::warn!(
+                "bỏ qua .skill_id vượt trần {} byte ({} byte): {}",
+                MAX_SKILL_ID_BYTES,
+                sym_meta.len(),
+                tep.display()
+            );
+        } else if let Ok(file) = std::fs::File::open(&tep)
+            && file.metadata().is_ok_and(|m| m.is_file())
+        {
+            let mut buf = Vec::new();
+            if file
+                .take(MAX_SKILL_ID_BYTES + 1)
+                .read_to_end(&mut buf)
+                .is_ok()
+                && (buf.len() as u64) <= MAX_SKILL_ID_BYTES
+                && let Ok(raw) = String::from_utf8(buf)
+            {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
         }
     }
     sha_hex(&format!("name:{name}")).chars().take(32).collect()
@@ -233,8 +296,8 @@ fn tach_front_matter(raw: &str) -> Option<(String, String)> {
 fn doc_khoa(fm: &str, khoa: &str) -> Option<String> {
     let tien_to = format!("{khoa}:");
     let mut it = fm.lines();
-    let dong = it.by_ref().find(|l| l.trim_start().starts_with(&tien_to))?;
-    let mut gt = dong.trim_start()[tien_to.len()..].trim().to_string();
+    let dong = it.by_ref().find(|l| l.starts_with(&tien_to))?;
+    let mut gt = dong[tien_to.len()..].trim().to_string();
 
     // Dòng tiếp nối: thụt lề và KHÔNG phải một khoá mới.
     for l in it {
@@ -265,6 +328,9 @@ fn bo_ngoac_kep(s: &str) -> String {
             } else {
                 ra.push(c);
             }
+        }
+        if escaped {
+            ra.push('\\');
         }
         return ra;
     }
@@ -487,5 +553,90 @@ mod tests {
             ds.iter().any(|s| !s.description.is_empty()),
             "ít nhất một skill phải có description đọc được"
         );
+    }
+
+    #[test]
+    fn ld04_11_16_loader_rejects_oversized_skill_indented_key_and_trailing_backslash() {
+        // LD04-11: từ chối SKILL.md quá 256 KiB trước khi đọc toàn bộ vào RAM.
+        let big_dir = tam("ld04-11-oversized");
+        let big_body = "x".repeat(300 * 1024);
+        viet_skill(
+            &big_dir,
+            &format!("---\nname: big-skill\ndescription: too big\n---\n\n{big_body}\n"),
+        );
+        let err =
+            load_skill_dir(&big_dir).expect_err("LD04-11: SKILL.md vượt 256 KiB phải trả Err");
+        assert!(
+            err.contains("256") || err.contains("lớn") || err.contains("giới hạn"),
+            "LD04-11: lỗi phải nêu trần kích thước, nhận: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&big_dir);
+
+        // LD04-16: doc_khoa chỉ khớp khoá cấp đỉnh không thụt lề.
+        let nested_dir = tam("ld04-16-indented");
+        viet_skill(
+            &nested_dir,
+            "---\nmetadata:\n  name: fake-nested\nname: real-top-level\ndescription: ok\n---\n\nbody\n",
+        );
+        let loaded = load_skill_dir(&nested_dir).expect("phải đọc được skill hợp lệ");
+        assert_eq!(
+            loaded.name, "real-top-level",
+            "LD04-16: doc_khoa không được khớp dòng thụt lề `  name:`"
+        );
+        let _ = std::fs::remove_dir_all(&nested_dir);
+
+        // LD04-16: bo_ngoac_kep giữ dấu `\` cuối chuỗi khi escaped còn bật.
+        assert_eq!(
+            bo_ngoac_kep("\"abc\\\""),
+            "abc\\",
+            "LD04-16: dấu \\ ở cuối không được bị nuốt mất"
+        );
+
+        let src = include_str!("loader.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            prod.contains("is_symlink"),
+            "LD04-11: bộ quét/đọc skill phải kiểm tra is_symlink để không theo symlink"
+        );
+    }
+
+    #[test]
+    fn ld04_11_doc_skill_id_rejects_oversized_and_symlink_skill_id() {
+        // 1. .skill_id quá trần kích thước phải bị bỏ qua và lùi về id dẫn xuất từ tên.
+        let big_id_dir = tam("ld04-11-big-skill-id");
+        std::fs::create_dir_all(&big_id_dir).unwrap();
+        let oversized = "X".repeat(1024);
+        std::fs::write(big_id_dir.join(crate::skills::SKILL_ID_FILE), &oversized).unwrap();
+        let expected_fallback: String = sha_hex("name:demo-big").chars().take(32).collect();
+        let got = doc_skill_id(&big_id_dir, "demo-big");
+        assert_eq!(
+            got, expected_fallback,
+            "LD04-11: doc_skill_id không được đọc file .skill_id vượt trần kích thước"
+        );
+        let _ = std::fs::remove_dir_all(&big_id_dir);
+
+        // 2. .skill_id là symlink trỏ tới file bí mật ngoài thư mục skill phải bị từ chối.
+        let sym_root = tam("ld04-11-sym-skill-id");
+        let skill_dir = sym_root.join("my-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let secret_file = sym_root.join("secret.txt");
+        std::fs::write(&secret_file, "TOP_SECRET_VALUE\n").unwrap();
+        let link_path = skill_dir.join(crate::skills::SKILL_ID_FILE);
+
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&secret_file, &link_path).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&secret_file, &link_path).is_ok();
+
+        if linked {
+            let expected_sym_fallback: String = sha_hex("name:demo-sym").chars().take(32).collect();
+            let got_sym = doc_skill_id(&skill_dir, "demo-sym");
+            assert_eq!(
+                got_sym, expected_sym_fallback,
+                "LD04-11: doc_skill_id không được đọc qua symlink .skill_id (rò nội dung tệp)"
+            );
+            assert_ne!(got_sym, "TOP_SECRET_VALUE");
+        }
+        let _ = std::fs::remove_dir_all(&sym_root);
     }
 }

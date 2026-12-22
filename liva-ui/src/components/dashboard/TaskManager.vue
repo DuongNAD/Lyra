@@ -135,8 +135,18 @@ const planInput = ref('');
 const planLoading = ref(false);
 const chatContainerRef = ref<HTMLElement | null>(null);
 
-// Subscribe to AI planning replies
-gateway.onTaskPlanReply((payload) => {
+// Timer đang treo (đóng khung chat sau 3s, mở khung chat sau 500ms): huỷ hết khi unmount.
+const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+const later = (fn: () => void, ms: number) => {
+  const id = setTimeout(() => {
+    pendingTimers.delete(id);
+    fn();
+  }, ms);
+  pendingTimers.add(id);
+};
+
+// Subscribe to AI planning replies (giữ hàm huỷ đăng ký để gỡ khi unmount)
+const unsubscribeTaskPlanReply = gateway.onTaskPlanReply((payload) => {
   const { taskId, message, done } = payload;
   if (!planChats.value[taskId]) planChats.value[taskId] = [];
   planChats.value[taskId].push({ role: 'ai', content: message });
@@ -144,7 +154,7 @@ gateway.onTaskPlanReply((payload) => {
   
   if (done) {
     // Delay close so user can read the final plan
-    setTimeout(() => {
+    later(() => {
       activePlanId.value = null;
       delete planChats.value[taskId];
       gateway.sendMsg('get_tasks'); // Refresh to get updated description
@@ -216,7 +226,7 @@ const addTask = () => {
   // (wait for task to be created and AI to respond)
   if (desc) {
     planLoading.value = true;
-    setTimeout(() => {
+    later(() => {
       // Find the newest task (should be the one we just created)
       const latest = tasks.value[0]; // tasks sorted by created_at DESC
       if (latest) {
@@ -283,6 +293,9 @@ onDeactivated(() => {
   closeDueEditor();
 });
 onUnmounted(() => {
+  unsubscribeTaskPlanReply();
+  for (const id of pendingTimers) clearTimeout(id);
+  pendingTimers.clear();
   if (overdueTicker !== null) {
     clearInterval(overdueTicker);
     overdueTicker = null;

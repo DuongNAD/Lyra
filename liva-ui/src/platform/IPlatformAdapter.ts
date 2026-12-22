@@ -11,6 +11,7 @@ export interface IPlatformAdapter {
   deleteVaultSecret(key: string): Promise<void>;
   
   // IPC methods
-  onGatewayReady(callback: (port: number, token: string | null) => void): void;
+  /** Trả về hàm huỷ đăng ký (tuỳ chọn, để không phá các adapter/mock cũ trả về void). */
+  onGatewayReady(callback: (port: number, token: string | null) => void): void | (() => void);
   invokeBackend(command: string, args?: Record<string, unknown>): Promise<unknown>;
 }

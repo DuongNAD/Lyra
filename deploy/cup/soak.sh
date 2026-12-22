@@ -216,14 +216,16 @@ snapshot_proc_ticks() {
 }
 
 # Tính %CPU theo delta. Tham số: tệp snapshot trước, tệp snapshot sau, giây thật giữa hai mẫu, CLK_TCK.
-# In "ch_cpu br_cpu". Tiến trình mới xuất hiện giữa hai mẫu tính toàn bộ tick của nó (đã chạy trong khoảng đó).
+# In "ch_cpu br_cpu". PID không có mốc ở snapshot trước (hụt đọc /proc/<pid>/stat hoặc tiến trình mới)
+# bị bỏ qua ở mẫu đó thay vì cộng toàn bộ tick tích luỹ thành đỉnh CPU giả.
 cpu_pct_delta() {
   local prev_file="$1" cur_file="$2" elapsed="$3" hz="$4"
   awk -v elapsed="$elapsed" -v hz="$hz" -v prev_file="$prev_file" '
     # Không dùng `FNR == NR`: khi mẫu trước rỗng (chưa có tiến trình nào) awk sẽ coi cả mẫu sau là mẫu trước.
     FILENAME == prev_file { prev[$2] = $3; next }
     {
-      d = $3 - ($2 in prev ? prev[$2] : 0)
+      if (!($2 in prev)) next
+      d = $3 - prev[$2]
       if (d < 0) d = 0
       if ($1 == "ch") ch += d
       else if ($1 == "br") br += d

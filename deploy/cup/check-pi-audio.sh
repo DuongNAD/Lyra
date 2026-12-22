@@ -53,7 +53,22 @@ resolve_default_source() {
     local wp_out
     if wp_out="$(wpctl inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null)"; then
       local desc
-      desc="$(printf '%s\n' "$wp_out" | awk -F'"' '/node\.description|node\.name|alsa\.card_name/ {print $2; exit}')"
+      desc="$(printf '%s\n' "$wp_out" | awk -F'"' '
+        /node\.name/        { if (n == "") n = $2 }
+        /node\.description/ { if (d == "") d = $2 }
+        /alsa\.card_name/   { if (c == "") c = $2 }
+        END {
+          ln = tolower(n); ld = tolower(d);
+          if (ln ~ /\.monitor$/ || ln ~ /^alsa_output\./ || ld ~ /^monitor of /) {
+            print (n != "" ? n : d);
+          } else if (d != "") {
+            print d;
+          } else if (n != "") {
+            print n;
+          } else if (c != "") {
+            print c;
+          }
+        }')"
       if [[ -n "$desc" ]]; then
         printf '%s\n' "$desc"
         return 0
@@ -105,6 +120,12 @@ matches_hdmi_or_onboard() {
   [[ "$text" == *"hdmi"* || "$text" == *"vc4hdmi"* || "$text" == *"bcm2835"* ]]
 }
 
+is_monitor_source() {
+  local text
+  text="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  [[ "$text" == *".monitor"* || "$text" == *"monitor of "* || "$text" == "alsa_output."* || "$text" == *" alsa_output."* ]]
+}
+
 DEFAULT_SINK="$(resolve_default_sink || true)"
 if [[ -z "$DEFAULT_SINK" ]]; then
   echo "[LỖI] Không đọc được thiết bị phát âm thanh mặc định (thiếu wpctl/pactl hoặc PipeWire chưa chạy)." >&2
@@ -132,6 +153,12 @@ if [[ -z "$DEFAULT_SOURCE" ]]; then
   echo "[LỖI] Không đọc được nguồn thu micro mặc định (thiếu wpctl/pactl hoặc PipeWire chưa chạy)." >&2
   echo "Khắc phục: kiểm tra 'systemctl --user status pipewire wireplumber' rồi đặt nguồn XVF3800:" >&2
   echo "  wpctl status && wpctl set-default <SOURCE_ID_XVF3800>" >&2
+  exit 1
+fi
+
+if is_monitor_source "$DEFAULT_SOURCE"; then
+  echo "[LỖI] Nguồn thu micro mặc định ('$DEFAULT_SOURCE') là nguồn monitor của loa phát (.monitor / Monitor of / alsa_output), KHÔNG phải micro thật ReSpeaker XVF3800!" >&2
+  echo "Khắc phục: đặt nguồn thu micro thật (alsa_input.*) bằng 'wpctl set-default <SOURCE_ID_XVF3800>'." >&2
   exit 1
 fi
 

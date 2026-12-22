@@ -74,11 +74,30 @@ export type Xvf3800MicSelection =
 const PSEUDO_DEVICE_IDS = new Set(['default', 'communications']);
 
 /**
+ * Nhận diện nguồn loopback/monitor của loa phát trên PipeWire/PulseAudio
+ * (`Monitor of ...`, `*.monitor`, `alsa_output.*`) để tuyệt đối không nhận nhầm là micro thật.
+ */
+export function isMonitorAudioSource(label: string, deviceId = ''): boolean {
+  const lowerLabel = label.trim().toLowerCase();
+  const lowerId = deviceId.trim().toLowerCase();
+  return (
+    lowerLabel.startsWith('monitor of ') ||
+    lowerLabel.includes('.monitor') ||
+    lowerLabel.includes('alsa_output.') ||
+    lowerId.includes('.monitor') ||
+    lowerId.startsWith('alsa_output.')
+  );
+}
+
+/**
  * Quy tắc nhận diện thiết bị micro ReSpeaker XVF3800 duy nhất phía trang Cốc,
  * khớp `deploy/cup/check-pi-audio.sh#matches_xvf3800` và
  * `deploy/cup/51-liva-xvf3800-default.{conf,lua}`.
  */
 export function matchesXvf3800MicLabel(label: string): boolean {
+  if (isMonitorAudioSource(label)) {
+    return false;
+  }
   const lower = label.toLowerCase();
   return lower.includes('xvf3800') || lower.includes('respeaker');
 }
@@ -108,7 +127,9 @@ export function selectXvf3800MicDevice(
   if (concreteInputs.length === 0) {
     return { ok: false, reason: 'not_found', count: 0 };
   }
-  const matches = concreteInputs.filter((d) => matchesXvf3800MicLabel(d.label));
+  const matches = concreteInputs.filter(
+    (d) => !isMonitorAudioSource(d.label, d.deviceId) && matchesXvf3800MicLabel(d.label),
+  );
   if (matches.length === 0) {
     return { ok: false, reason: 'not_found', count: 0 };
   }

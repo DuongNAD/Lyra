@@ -677,8 +677,10 @@ fn mo_cua_so_setup(handle: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Không mở được cửa sổ thiết lập: {e}"))
 }
 
+/// Phải là `async`: tạo cửa sổ trong lệnh đồng bộ làm kẹt luồng chính trên Windows
+/// (WebView2), Setup đứng ở `about:blank` và app không phản hồi.
 #[tauri::command]
-fn open_setup(handle: tauri::AppHandle) -> Result<(), String> {
+async fn open_setup(handle: tauri::AppHandle) -> Result<(), String> {
     mo_cua_so_setup(&handle)
 }
 
@@ -2981,6 +2983,21 @@ mod k33_tray_quit_tests {
         assert!(
             state.take_tasks().is_empty(),
             "task registry must be empty after shutdown"
+        );
+    }
+
+    #[test]
+    fn open_setup_la_lenh_async_de_khong_ket_webview2() {
+        // Tauri: tạo cửa sổ trong lệnh ĐỒNG BỘ bị deadlock trên Windows (WebView2),
+        // cửa sổ Setup đứng mãi ở about:blank.
+        let src = include_str!("lib.rs");
+        let prod = src
+            .split("mod k33_tray_quit_tests")
+            .next()
+            .expect("source before k33_tray_quit_tests");
+        assert!(
+            prod.contains("async fn open_setup("),
+            "open_setup tạo cửa sổ nên phải là lệnh async"
         );
     }
 

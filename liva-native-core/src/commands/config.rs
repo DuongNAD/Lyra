@@ -144,10 +144,73 @@ fn validate_history_config_patch(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_update_config_patch(value: &Value) -> Result<(), String> {
+fn validate_update_config_patch(value: &Value, config_path: &Path) -> Result<(), String> {
     ensure_config_patch_has_no_secrets(value)?;
     ensure_config_patch_has_no_skills_override(value)?;
     validate_history_config_patch(value)?;
+    ensure_config_patch_keeps_cup_memory_mode(value, config_path)?;
+    validate_models_dir_config_patch(value)?;
+    Ok(())
+}
+
+/// `update_config` không được nâng chế độ bộ nhớ Cốc (LD02-01, `QD-BODYLINK-B6`): Owner chỉ đến từ
+/// IPC `cup:set_memory_mode` (có phiên / TTL). Giá trị tương đương `guest` luôn được nhận (hạ quyền
+/// an toàn); giá trị khác chỉ được nhận nếu trùng đúng chế độ đang lưu, để UI gửi lại nguyên khối
+/// `cup` không đổi vẫn lưu được.
+fn ensure_config_patch_keeps_cup_memory_mode(
+    value: &Value,
+    config_path: &Path,
+) -> Result<(), String> {
+    let Some(cup) = value.get("cup") else {
+        return Ok(());
+    };
+    let Some(obj) = cup.as_object() else {
+        return Ok(());
+    };
+    for key in ["memoryMode", "memory_mode"] {
+        let Some(raw) = obj.get(key) else {
+            continue;
+        };
+        let requested = raw
+            .as_str()
+            .map(CupMemoryMode::from_config_str)
+            .unwrap_or(CupMemoryMode::Guest);
+        if requested != CupMemoryMode::Guest && requested != load_cup_memory_mode_from(config_path)
+        {
+            return Err(format!(
+                "Field 'cup.{key}' cannot be raised via update_config; use cup:set_memory_mode"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `ai.localModelsDir` qua `update_config` phải qua cùng cổng `K246` với Setup: chặn UNC/đường
+/// dẫn thiết bị, ký tự điều khiển, quá dài, thư mục gốc/hệ thống; nếu thư mục đã tồn tại thì kiểm
+/// lại sau `canonicalize` (symlink/junction trỏ ra SMB hay vào thư mục hệ thống). Thư mục chưa
+/// tồn tại vẫn lưu được (UI mặc định có thể chưa có ổ đó).
+fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
+    let Some(raw) = value.get("ai").and_then(|ai| ai.get("localModelsDir")) else {
+        return Ok(());
+    };
+    let Some(dir) = raw.as_str() else {
+        return Err("Field 'ai.localModelsDir' must be a string".to_string());
+    };
+    let dir = dir.trim();
+    if dir.is_empty() {
+        return Ok(());
+    }
+    if dir.len() > 4096
+        || dir
+            .chars()
+            .any(|c| c == '\0' || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return Err("Field 'ai.localModelsDir' is too long or has control characters".to_string());
+    }
+    super::setup::validate_canonical_models_dir_str(dir)?;
+    if let Ok(canonical) = std::fs::canonicalize(dir) {
+        super::setup::validate_canonical_models_dir_str(&canonical.to_string_lossy())?;
+    }
     Ok(())
 }
 
@@ -889,6 +952,18 @@ pub fn revert_cup_session_owner_mode_on_disconnect() -> bool {
 #[cfg(test)]
 pub(crate) static CUP_MEMORY_MODE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Giữ [`CUP_MEMORY_MODE_TEST_LOCK`] (chịu được khoá bị poison do test khác panic).
+///
+/// Test KHÔNG đặt Owner nhưng dựng phiên Cốc thật (ghép đôi, unpair, `request_shutdown`, đóng phiên)
+/// cũng phải giữ khoá này: đường dọn dẹp của phiên gọi `revert_cup_session_owner_mode_on_disconnect()`
+/// và sẽ xoá nhầm chế độ Owner mà test la11/k180 đang chạy song song vừa bật.
+#[cfg(test)]
+pub(crate) fn cup_memory_mode_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    CUP_MEMORY_MODE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 pub(crate) fn reset_cup_memory_mode_runtime_for_test() {
     let mut rt = cup_memory_runtime_lock();
@@ -930,14 +1005,14 @@ fn get_ai_config() -> Result<Value, String> {
 }
 
 pub fn update_config_at(path: &std::path::Path, payload: &Value) -> Result<Value, String> {
-    validate_update_config_patch(payload)?;
+    validate_update_config_patch(payload, path)?;
     update_config_file_at(path, payload)?;
     Ok(json!({ "success": true }))
 }
 
 async fn update_config(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
-    validate_update_config_patch(&payload)?;
     let path = config_file_path();
+    validate_update_config_patch(&payload, &path)?;
     let reload_ai = payload.get("ai").is_some();
     tokio::task::spawn_blocking(move || update_config_at(&path, &payload))
         .await
@@ -1445,20 +1520,6 @@ pub struct UserProfileMigrationReport {
     pub backup_path: Option<PathBuf>,
 }
 
-fn default_user_profile_json() -> Value {
-    json!({
-        "name": "Nguyễn Anh Dương",
-        "birthYear": 2006,
-        "nationality": "Việt Nam",
-        "language": "vi-VN",
-        "hobbies": "Học AI",
-        "preferences": "Friendly",
-        "age": 30,
-        "profession": "Engineer",
-        "location": "Hanoi"
-    })
-}
-
 /// Đường dẫn tệp sao lưu một lần trước khi mã hoá `user_profile.json`.
 pub fn user_profile_backup_path(profile_path: &Path) -> PathBuf {
     let mut os = profile_path.as_os_str().to_os_string();
@@ -1752,13 +1813,13 @@ pub fn read_user_profile_readonly(path: &Path) -> Result<Option<Value>, String> 
 /// Đọc `user_profile.json` với `EncryptionEngine` tường minh (`K226`):
 /// - Tệp đã mã hoá: giải mã fail-closed, sai khoá báo lỗi rõ và giữ nguyên tệp trên đĩa.
 /// - Tệp bản rõ cũ: tự động chuyển đổi một lần sang mã hoá AES-256-GCM kèm sao lưu `.pre-enc.bak`.
-/// - Thiếu tệp: trả đối tượng hồ sơ mặc định.
+/// - Thiếu tệp: trả hồ sơ rỗng `{}` để giao diện hiện form chào mừng.
 pub fn get_user_profile_with_crypto(
     path: &Path,
     crypto: &EncryptionEngine,
 ) -> Result<Value, String> {
     if !path.exists() {
-        return Ok(default_user_profile_json());
+        return Ok(json!({}));
     }
     let content =
         std::fs::read_to_string(path).map_err(|e| format!("Failed to read user profile: {e}"))?;
@@ -1784,7 +1845,7 @@ pub fn get_user_profile_with_crypto(
 
 pub fn get_user_profile_from(path: &Path) -> Result<Value, String> {
     if !path.exists() {
-        return Ok(default_user_profile_json());
+        return Ok(json!({}));
     }
     let crypto = resolve_user_profile_crypto()?;
     get_user_profile_with_crypto(path, &crypto)
@@ -2742,6 +2803,22 @@ mod tests {
         assert_eq!(read_back, new_profile);
     }
 
+    /// Máy mới chưa có `user_profile.json` phải nhận hồ sơ rỗng: `DashboardApp.vue` dựa vào tên
+    /// trống để hiện form chào mừng, và lõi không được mang sẵn thông tin của một người thật.
+    #[test]
+    fn lr01_thieu_user_profile_tra_ve_ho_so_rong() {
+        let (_guard, temp_dir) = tao_thu_muc_tam("user_profile_missing");
+        let profile_path = temp_dir.join("user_profile.json");
+        let crypto = EncryptionEngine::new_rescue("lr01-test-profile-key-32-bytes!!");
+
+        assert_eq!(
+            get_user_profile_with_crypto(&profile_path, &crypto).unwrap(),
+            json!({})
+        );
+        assert_eq!(get_user_profile_from(&profile_path).unwrap(), json!({}));
+        assert!(!profile_path.exists(), "đọc hồ sơ không được tự tạo tệp");
+    }
+
     #[test]
     fn update_user_profile_non_object_tra_ve_err() {
         let (_guard, temp_dir) = tao_thu_muc_tam("user_profile_invalid");
@@ -3449,5 +3526,83 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn ld02_01_update_config_khong_nang_cup_memory_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config.json");
+        for patch in [
+            json!({"cup":{"memoryMode":"owner"}}),
+            json!({"cup":{"memory_mode":"Owner"}}),
+            json!({"cup":{"memoryMode":" OWNER "}}),
+        ] {
+            let err = update_config_at(&cfg, &patch).expect_err("phải từ chối nâng Owner");
+            assert!(err.contains("cup:set_memory_mode"), "{err}");
+            assert!(!cfg.exists(), "không được ghi tệp khi từ chối");
+            assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Guest);
+        }
+        // Hạ về guest và giá trị lạ (fail-closed = guest) luôn được nhận.
+        update_config_at(&cfg, &json!({"cup":{"memoryMode":"guest"}})).unwrap();
+        update_config_at(&cfg, &json!({"cup":{"memoryMode":"admin"}})).unwrap();
+        assert_eq!(load_cup_memory_mode_from(&cfg), CupMemoryMode::Guest);
+        // Cùng khóa khác không liên quan vẫn ghi được.
+        update_config_at(&cfg, &json!({"cup":{"other":1}})).unwrap();
+    }
+
+    #[test]
+    fn ld02_01_ui_gui_lai_khoi_cup_khong_doi_van_luu_duoc() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config.json");
+        // Chủ máy đã đặt Owner trong tệp (ví dụ chỉnh tay / bản cũ).
+        std::fs::write(
+            &cfg,
+            r#"{"cup":{"memoryMode":"owner"},"ui":{"dashboardTheme":"dark"}}"#,
+        )
+        .unwrap();
+        update_config_at(
+            &cfg,
+            &json!({"cup":{"memoryMode":"owner"},"ui":{"dashboardTheme":"light"}}),
+        )
+        .expect("khối cup không đổi phải lưu được");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(v["ui"]["dashboardTheme"], "light");
+        // Nhưng guest->owner vẫn bị chặn khi tệp đang là guest.
+        std::fs::write(&cfg, r#"{"cup":{"memoryMode":"guest"}}"#).unwrap();
+        assert!(update_config_at(&cfg, &json!({"cup":{"memoryMode":"owner"}})).is_err());
+    }
+
+    #[test]
+    fn ld02_01_local_models_dir_qua_cong_k246() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config.json");
+        for bad in [
+            r"\\evil\share",
+            "//evil/share",
+            r"\\?\UNC\evil\share",
+            r"UNC\evil\share",
+            "/etc",
+            "/",
+            "C:\\",
+        ] {
+            let patch = json!({"ai":{"localModelsDir": bad}});
+            assert!(update_config_at(&cfg, &patch).is_err(), "phải chặn {bad}");
+        }
+        assert!(update_config_at(&cfg, &json!({"ai":{"localModelsDir": 5}})).is_err());
+        assert!(!cfg.exists());
+        let models = dir.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        let good = models.to_string_lossy().to_string();
+        update_config_at(
+            &cfg,
+            &json!({"ai":{"localModelsDir": good,"routerModel":"x.gguf"}}),
+        )
+        .expect("thư mục cục bộ hợp lệ");
+        // Thư mục chưa tồn tại (mặc định UI) vẫn lưu được.
+        update_config_at(
+            &cfg,
+            &json!({"ai":{"localModelsDir": "/nonexistent-liva-dir/models"}}),
+        )
+        .expect("chưa tồn tại vẫn nhận");
     }
 }

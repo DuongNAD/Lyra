@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
-import { ref } from 'vue';
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue';
 import { encodePcm16MonoWav, MAX_CLONE_WAV_BYTES } from '../../../../utils/wavEncode';
 
 const invokeBackendMock = vi.fn();
@@ -524,5 +524,166 @@ describe('D25 U17B-CLONE-UI (VoiceManagementView + useVieneuClone)', () => {
     invokeBackendMock.mockRejectedValueOnce({});
     expect(await c.refreshVoices()).toBe(false);
     expect(c.error.value).toContain('không xác định');
+  });
+});
+
+// ── LD12-08 / LD12-09 ─────────────────────────────────────────────────────
+describe('LD12-08: nghe thử chỉ gửi một lệnh voice:tts_speak, mang speed/volume đã chọn', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.setItem('liva_voice_tts_speed', '1.25');
+    localStorage.setItem('liva_voice_tts_volume', '0.4');
+    // gateway.sendMsg thật cũng đi qua native_ipc_call; mô phỏng đúng như vậy để đếm lệnh thực gửi tới lõi.
+    gatewayMock.sendMsg.mockImplementation((command: string, payload?: Record<string, unknown>) => {
+      void invokeBackendMock('native_ipc_call', { command, payload: payload ?? {} });
+      return true;
+    });
+    invokeBackendMock.mockImplementation(async (cmd: string, args?: { command?: string }) => {
+      if (cmd !== 'native_ipc_call') return null;
+      if (args?.command === 'voice:list_vieneu_voices') {
+        return { enabled: true, current: 'Trúc Ly', voices: BASE_VOICES, clone_models: READY_MODELS };
+      }
+      return { success: true };
+    });
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    gatewayMock.sendMsg.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it('bấm Nghe thử gửi đúng một lệnh voice:tts_speak có speed và volume người dùng chọn', async () => {
+    const wrapper = mount(VoiceManagementView);
+    await flushPromises();
+    invokeBackendMock.mockClear();
+
+    const btn = wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Nghe thử' || b.text() === 'Preview');
+    expect(btn).toBeDefined();
+    expect((btn!.element as HTMLButtonElement).disabled).toBe(false);
+    await btn!.trigger('click');
+    await flushPromises();
+
+    const speaks = invokeBackendMock.mock.calls.filter(
+      (c) => c[0] === 'native_ipc_call' && c[1]?.command === 'voice:tts_speak',
+    );
+    expect(speaks).toHaveLength(1);
+    expect(speaks[0][1].payload).toMatchObject({ flush: true, speed: 1.25, volume: 0.4 });
+    wrapper.unmount();
+  });
+});
+
+describe('LD12-09: thu âm mẫu giọng có khoá chống gọi chồng và nhả micro khi rời trang', () => {
+  const trackStop = vi.fn();
+  const makeStream = () =>
+    ({ getTracks: () => [{ stop: trackStop }] }) as unknown as MediaStream;
+
+  class FakeAudioContext {
+    sampleRate = 16000;
+    destination = {};
+    createMediaStreamSource() {
+      return { connect: vi.fn(), disconnect: vi.fn() };
+    }
+    createScriptProcessor() {
+      return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null };
+    }
+    close = vi.fn().mockResolvedValue(undefined);
+  }
+
+  let getUserMedia: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    trackStop.mockReset();
+    gatewayMock.sendMsg.mockReset();
+    invokeBackendMock.mockImplementation(async () => ({
+      enabled: true,
+      current: 'Trúc Ly',
+      voices: BASE_VOICES,
+      clone_models: READY_MODELS,
+    }));
+    getUserMedia = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('bấm Thu âm hai lần khi hộp quyền micro còn treo chỉ gọi getUserMedia một lần', async () => {
+    getUserMedia.mockReturnValue(new Promise(() => {}));
+    const wrapper = mount(VoiceManagementView);
+    await flushPromises();
+
+    const rec = wrapper.get('[data-testid="clone-record-btn"]');
+    await rec.trigger('click');
+    await rec.trigger('click');
+    await flushPromises();
+
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it('luồng micro đến muộn sau khi unmount bị đóng ngay, không ai giữ micro', async () => {
+    let resolveStream!: (s: MediaStream) => void;
+    getUserMedia.mockReturnValue(new Promise<MediaStream>((r) => { resolveStream = r; }));
+    const wrapper = mount(VoiceManagementView);
+    await flushPromises();
+
+    await wrapper.get('[data-testid="clone-record-btn"]').trigger('click');
+    wrapper.unmount();
+    resolveStream(makeStream());
+    await flushPromises();
+
+    expect(trackStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('chuyển tab (KeepAlive deactivate) khi đang thu thì dừng thu và nhả micro', async () => {
+    getUserMedia.mockResolvedValue(makeStream());
+    const show = ref(true);
+    const Host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (show.value ? h(VoiceManagementView) : h('div')) }),
+    });
+    const wrapper = mount(Host);
+    await flushPromises();
+
+    await wrapper.get('[data-testid="clone-record-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="clone-stop-record-btn"]').exists()).toBe(true);
+
+    show.value = false;
+    await nextTick();
+    await flushPromises();
+
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it('chuyển tab khi hộp quyền micro còn treo: luồng đến muộn bị đóng, không vào trạng thái đang thu', async () => {
+    let resolveStream!: (s: MediaStream) => void;
+    getUserMedia.mockReturnValue(new Promise<MediaStream>((r) => { resolveStream = r; }));
+    const show = ref(true);
+    const Host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, null, { default: () => (show.value ? h(VoiceManagementView) : h('div')) }),
+    });
+    const wrapper = mount(Host);
+    await flushPromises();
+
+    await wrapper.get('[data-testid="clone-record-btn"]').trigger('click');
+    show.value = false;
+    await nextTick();
+    resolveStream(makeStream());
+    await flushPromises();
+
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 });
