@@ -3943,7 +3943,11 @@ dependencies = [
 name = "liva-desktop"
 version = "1.0.0"
 dependencies = [
+ "block2",
  "liva-native-core",
+ "objc2",
+ "objc2-av-foundation",
+ "objc2-foundation",
  "rodio",
  "rust-argon2 2.1.0",
  "serde",

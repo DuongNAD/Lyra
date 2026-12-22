@@ -30,9 +30,9 @@ Tài liệu này mô tả cách giao diện và các tiến trình khác gửi l
 
 Chế độ "ghost" của widget không dùng hook chuột hệ thống: một luồng nền hỏi `cursor_position()` định kỳ, so với các vùng tương tác do UI gửi lên (`liva-desktop/src-tauri/src/lib.rs#check_cursor_in_zones`) rồi bật/tắt `set_ignore_cursor_events` cho cửa sổ `widget`.
 
-## 2. Mười bảy lệnh Tauri
+## 2. Mười chín lệnh Tauri
 
-`invoke_handler` trong `liva-desktop/src-tauri/src/lib.rs#run` đăng ký đúng 17 lệnh (thêm `get_global_shortcut_status` chỉ-dashboard ở K49 và cặp `get_timer_notification_enabled` / `set_timer_notification_enabled` chỉ-dashboard ở K64), cũng là danh sách trong app manifest của `liva-desktop/src-tauri/build.rs#main`. Mỗi file capability chỉ cấp một phần cho từng cửa sổ (`liva-desktop/src-tauri/capabilities/*.json`).
+`invoke_handler` trong `liva-desktop/src-tauri/src/lib.rs#run` đăng ký đúng 19 lệnh (thêm `get_global_shortcut_status` chỉ-dashboard ở K49 và cặp `get_timer_notification_enabled` / `set_timer_notification_enabled` chỉ-dashboard ở K64), cũng là danh sách trong app manifest của `liva-desktop/src-tauri/build.rs#main`. Mỗi file capability chỉ cấp một phần cho từng cửa sổ (`liva-desktop/src-tauri/capabilities/*.json`).
 
 | Lệnh | Cửa sổ được cấp (capability) | Kiểm nhãn trong code Rust | Việc làm |
 |---|---|---|---|
@@ -40,6 +40,8 @@ Chế độ "ghost" của widget không dùng hook chuột hệ thống: một l
 | `native_ipc_call_stream` | widget, dashboard, setup | Có, qua `validate_stream_command` và `authorize_tauri_principal` | Như trên, kèm luồng mảnh trả lời (mục 4); chặn toàn bộ lệnh `consent:*` bằng `liva-desktop/src-tauri/src/lib.rs#validate_stream_command` |
 | `voice_subscribe` | widget | Có, chỉ `widget` | Đăng ký `Channel<VoiceIpcEvent>` (mục 5) |
 | `voice_mic_chunk` | widget | Có, chỉ `widget` | Đẩy khung micro `{ seq_id, samples }` vào bộ điều phối thoại |
+| `voice_mic_start` | widget | Có, chỉ `widget` | macOS: lõi tự mở micro và đẩy khung 16 ms (256 mẫu thô rồi 256 mẫu đã khử ồn) qua `Channel`; hệ khác trả lỗi `unsupported` để giao diện dùng `getUserMedia` (`liva-desktop/src-tauri/src/native_mic.rs#voice_mic_start`) |
+| `voice_mic_stop` | widget | Có, chỉ `widget` | Đóng micro của đúng lần mở `session` (`liva-desktop/src-tauri/src/native_mic.rs#voice_mic_stop`) |
 | `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh |
 | `voice_interrupt` | widget | Có, chỉ `widget` | Ngắt lượt thoại đang phát; **không nhận tham số** |
 | `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Không | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác |

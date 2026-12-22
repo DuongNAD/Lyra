@@ -8,6 +8,8 @@
     "allow-native-ipc-call-stream",
     "allow-voice-subscribe",
     "allow-voice-mic-chunk",
+    "allow-voice-mic-start",
+    "allow-voice-mic-stop",
     "allow-voice-wake-probe",
     "allow-voice-interrupt",
     "allow-toggle-ghost-mode",

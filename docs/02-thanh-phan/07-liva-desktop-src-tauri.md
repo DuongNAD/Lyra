@@ -62,7 +62,7 @@ Widget phủ toàn màn hình nên phải để click đi xuyên xuống ứng d
 
 ## 5. Lệnh Tauri
 
-17 lệnh đăng ký trong `invoke_handler` (`liva-desktop/src-tauri/src/lib.rs#run`):
+19 lệnh đăng ký trong `invoke_handler` (`liva-desktop/src-tauri/src/lib.rs#run`):
 
 | Nhóm | Lệnh | Hành vi | Trạng thái |
 |---|---|---|---|
@@ -78,6 +78,7 @@ Widget phủ toàn màn hình nên phải để click đi xuyên xuống ứng d
 | | `native_ipc_call_stream` | Chặn mọi lệnh `consent:*` bằng `liva-desktop/src-tauri/src/lib.rs#validate_stream_command` trước khi định tuyến; các lệnh stream khác chuyển từng thông điệp thành sự kiện `ipc-stream:{req_id}` trên cửa sổ gọi (`liva-desktop/src-tauri/src/lib.rs#native_ipc_call_stream`) | **[OK]** |
 | Thoại | `voice_subscribe` | Tạo `VoiceCoordinator` (nếu chưa có), đẩy sự kiện qua `tauri::ipc::Channel`, và theo dõi `liva_native_core::cup::subscribe_voice_route` (`liva-desktop/src-tauri/src/lib.rs#voice_subscribe`) — khi chuyển sang Cốc thì gọi `coordinator.interrupt()` dừng loa desktop và phát sự kiện `voice:route_changed` | **[OK]** |
 | | `voice_mic_chunk` | Đẩy khung âm thanh mic vào coordinator (`liva-desktop/src-tauri/src/lib.rs#voice_mic_chunk`); bỏ qua chunk khi tuyến Cốc đang hoạt động | **[OK]** |
+| | `voice_mic_start`, `voice_mic_stop` | macOS: xin quyền micro, mở micro từ lõi và bật AEC3 cho phiên (`liva-desktop/src-tauri/src/native_mic.rs#voice_mic_start`); chuyển sang Cốc thì vỏ tự đóng micro (`liva-desktop/src-tauri/src/native_mic.rs#stop_native_mic`). `LIVA_AEC_ENABLED=0` thì giữ micro của WebView | **[OK]** trên macOS |
 | | `voice_wake_probe` | Chấm điểm wake-word trên một đoạn âm thanh (`liva-desktop/src-tauri/src/lib.rs#voice_wake_probe`); trả `matched = false` (`tier = "cup_route_active"`) khi Cốc đang nắm tuyến thoại | **[OK]** |
 | | `voice_interrupt` | Ngắt câu trả lời đang phát (`liva-desktop/src-tauri/src/lib.rs#voice_interrupt`) | **[OK]** |
 

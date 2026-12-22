@@ -17,7 +17,8 @@ content of the Tauri desktop application in `liva-desktop/`.
   cuts utterances; Rust verifies them with the ONNX classifier and/or local STT.
   Wake mode is off by default (`LIVA_WAKE_MODE`).
 - **Echo handling:** echo cancellation runs in the Rust core (Sonora AEC3, on by
-  default on Windows, `LIVA_AEC_ENABLED`). The browser's `echoCancellation`
+  default on Windows, and on macOS while the core captures the microphone;
+  `LIVA_AEC_ENABLED`). The browser's `echoCancellation`
   does not cover the webview's own audio output, so the UI also mutes
   wake-word detection while LIVA is speaking (`src/composables/useVoicePipeline.ts`).
 

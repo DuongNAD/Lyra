@@ -365,6 +365,8 @@ fn test_empirical_cross_window_command_isolation_matrix() {
     let widget_voice_and_overlay_exclusive = [
         "allow-voice-subscribe",
         "allow-voice-mic-chunk",
+        "allow-voice-mic-start",
+        "allow-voice-mic-stop",
         "allow-voice-wake-probe",
         "allow-voice-interrupt",
         "allow-toggle-ghost-mode",

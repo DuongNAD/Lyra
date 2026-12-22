@@ -136,12 +136,8 @@ async fn async_main() {
         crypto_source,
         crypto_rekeyed,
         crypto_locked,
-        audio_stream,
         llm_n_gpu_layers,
     } = boot;
-
-    // Giữ OutputStream sống suốt đời tiến trình — drop nó là LIVA câm.
-    let _stream = audio_stream;
 
     if let Some(hex) = &escrow_hex {
         // Gateway: escrow ra stderr (stdout dành cho IPC). Vỏ Tauri hiện dialog.

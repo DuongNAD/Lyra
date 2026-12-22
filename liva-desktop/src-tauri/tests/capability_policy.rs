@@ -74,6 +74,8 @@ fn widget_khong_co_quyen_vault_setup_dialog_hay_process() {
         "allow-native-ipc-call-stream",
         "allow-voice-subscribe",
         "allow-voice-mic-chunk",
+        "allow-voice-mic-start",
+        "allow-voice-mic-stop",
         "allow-voice-wake-probe",
         "allow-voice-interrupt",
         "allow-toggle-ghost-mode",
@@ -131,6 +133,8 @@ fn setup_chi_co_quyen_tai_artifact_va_dong_cua_so() {
     for forbidden in [
         "allow-voice-subscribe",
         "allow-voice-mic-chunk",
+        "allow-voice-mic-start",
+        "allow-voice-mic-stop",
         "allow-voice-wake-probe",
         "allow-voice-interrupt",
         "allow-toggle-ghost-mode",
@@ -187,6 +191,8 @@ fn dashboard_co_vault_nhung_khong_dieu_khien_widget() {
     for forbidden in [
         "allow-voice-subscribe",
         "allow-voice-mic-chunk",
+        "allow-voice-mic-start",
+        "allow-voice-mic-stop",
         "allow-voice-wake-probe",
         "allow-voice-interrupt",
         "allow-toggle-ghost-mode",
@@ -217,6 +223,8 @@ fn test_tauri_ipc_channel_commands_registered_in_build_manifest() {
     for cmd in [
         "\"voice_subscribe\"",
         "\"voice_mic_chunk\"",
+        "\"voice_mic_start\"",
+        "\"voice_mic_stop\"",
         "\"voice_wake_probe\"",
         "\"voice_interrupt\"",
         "\"native_ipc_call\"",
@@ -238,6 +246,8 @@ fn test_tauri_ipc_channel_authorized_in_capabilities() {
     for req in [
         "allow-voice-subscribe",
         "allow-voice-mic-chunk",
+        "allow-voice-mic-start",
+        "allow-voice-mic-stop",
         "allow-voice-wake-probe",
         "allow-voice-interrupt",
         "allow-native-ipc-call",

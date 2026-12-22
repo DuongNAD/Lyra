@@ -26,6 +26,7 @@ import { profileHardware, type EngineMode } from './utils/HardwareDetector';
 import { computed } from 'vue';
 import { useVoicePipeline } from './composables/useVoicePipeline';
 import { useSpeakerPlayback } from './composables/useSpeakerPlayback';
+import { createIdleSuspender, IDLE_SUSPEND_MS } from './utils/idleAudioContext';
 import { logger } from './utils/logger';
 import { readRichTextChannel, renderSafeRichText } from './utils/richText';
 import ToolPanel from './components/ToolPanel.vue';
@@ -245,6 +246,11 @@ void diagnosticsPanelRef;
 //  Wake Word Detection Sound (Web Audio API)
 // ═══════════════════════════════════════════════════════
 let wakeWordAudioCtx: AudioContext | null = null;
+let wakeWordSoundEndsAt = 0;
+const wakeWordSoundSuspender = createIdleSuspender(
+  () => wakeWordAudioCtx,
+  () => (wakeWordAudioCtx?.currentTime ?? 0) < wakeWordSoundEndsAt
+);
 
 function playWakeWordSound() {
   try {
@@ -281,6 +287,8 @@ function playWakeWordSound() {
     // Siri-like double chime
     playTone(415.3, now, 0.15); // G#4
     playTone(554.37, now + 0.15, 0.2); // C#5
+    wakeWordSoundEndsAt = now + 0.35;
+    wakeWordSoundSuspender.touch();
 
     // Chime cũng ra loa và vọng vào mic. 350 ms cho hai nốt + đuôi vọng, kẻo
     // chính nó kích lại bộ wake-word (ca forceTriggerWakeWord vào thẳng từ
@@ -340,6 +348,7 @@ const forceTriggerWakeWord = async () => {
 // ═══════════════════════════════════════════════════════
 const speaker = useSpeakerPlayback({
   channel: '[Widget]',
+  idleSuspendMs: IDLE_SUSPEND_MS,
   preRollBufferSec: 0.08,
   useMasterGain: true, // required for audio_ducking & user TTS volume control
   initialVolume: readStoredTtsVolume(),

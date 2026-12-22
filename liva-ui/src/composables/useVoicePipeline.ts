@@ -6,10 +6,21 @@ import {
   clampWakeSpeechFloor,
   normalizeInputDeviceId,
   readStoredInputDeviceId,
+  readStoredInputDeviceName,
   readStoredWakeSpeechFloor,
   writeStoredInputDeviceId,
   writeStoredWakeSpeechFloor,
 } from './useVoiceAudioSettings';
+import {
+  isMacWebView,
+  NativeMicStartError,
+  rmsToMeterLevel,
+  startNativeMic,
+  type NativeMic,
+} from '../utils/nativeMic';
+
+const MIC_FALLBACK_NOTICE =
+  'Micro đã chọn không còn khả dụng; đã tự động chuyển về micro mặc định của hệ thống.';
 
 export function wakeConfidencePercent(score: unknown): string {
   if (typeof score !== 'number' || !Number.isFinite(score)) return '0.0%';
@@ -143,6 +154,11 @@ const pipelineErrorKind = ref<VoicePipelineErrorKind>('none');
 interface MicFailure {
   kind: VoicePipelineErrorKind;
   message: string;
+}
+
+function nativeMicFailure(err: unknown): MicFailure {
+  if (err instanceof NativeMicStartError) return { kind: err.kind, message: err.message };
+  return classifyMicError(err);
 }
 
 /**
@@ -477,6 +493,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     }
   });
 
+  let nativeMic: NativeMic | null = null;
   let analyser: AnalyserNode | null = null;
   let volumeBuffer: Uint8Array | null = null;
   let volumeRAF: number | null = null;
@@ -687,6 +704,116 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     return pending;
   }
 
+  /**
+   * Xử lý một khung micro 16 ms. `raw` đi tới core (khử vọng cần âm chưa xử lý); `clean` dùng
+   * để đo mức âm và cắt cụm đánh thức. Micro của WebView chỉ có một bản nên truyền hai lần.
+   */
+  function handleMicFrame(raw: Float32Array, clean: Float32Array): number {
+    if (state.value === 'OFF') return 0;
+
+    let sumSquares = 0;
+    for (let i = 0; i < clean.length; i++) {
+      sumSquares += clean[i] * clean[i];
+    }
+    const rms = Math.sqrt(sumSquares / clean.length);
+
+    // 1. Nạp bộ cắt câu, CHỈ khi PASSIVE — tránh vòng lặp tự nghe và đỡ CPU.
+    //    Cổng PASSIVE một mình là không đủ: khi người dùng *gõ* chat thì state
+    //    ở PASSIVE suốt lúc LIVA đọc câu trả lời, nên tiếng loa vọng vào mic
+    //    đi thẳng vào bộ cắt. isWakeWordMuted() là cổng thứ hai cho ca đó.
+    //
+    //    KHÔNG lọc theo `rms` ở đây. Bộ cắt câu nhận ra "đã dứt câu" bằng
+    //    cách đếm các khung LIÊN TIẾP dưới sàn — chặn khung im lặng lại thì
+    //    bộ đếm đó không bao giờ chạy, câu không bao giờ đóng, và không một
+    //    cụm ứng viên nào được phát ra. Bản cũ lọc được vì nó suy luận trên
+    //    từng khung độc lập, không có khái niệm biên câu.
+    if (state.value === 'PASSIVE' && !isWakeWordMuted(bypassSoftwareMute)) {
+      // Sao chép rồi chuyển quyền sở hữu bản sao: `clean` có thể là buffer của
+      // worklet, transfer thẳng nó sẽ tháo mất buffer khỏi nhánh OP_MIC_IN
+      // bên dưới.
+      const frame = new Float32Array(clean);
+      sendToWorker('audio', { audio: frame.buffer }, [frame.buffer]);
+    }
+
+    // 2. VALVE: Send mic chunks if ACTIVE or PROCESSING (Full-Duplex Barge-in)
+    if (state.value === 'ACTIVE' || state.value === 'PROCESSING') {
+      const seqId = micSeqId;
+      micSeqId = (micSeqId + 1) >>> 0;
+
+      if (isTauriRuntime()) {
+        loadTauriInvoke()
+          .then((invoke) => {
+            invoke('voice_mic_chunk', {
+              seqId,
+              samples: Array.from(raw),
+            }).catch(() => {});
+          })
+          .catch(() => {});
+      } else if (wsRef && (wsRef as unknown as { readyState?: number }).readyState === 1) {
+        // Chỉ dùng cho unit test giả lập WebSocket ngoài Tauri; không bao giờ chạy trong Tauri (N4).
+        (wsRef as unknown as { send: (data: unknown) => void }).send(
+          serializeVoiceFrame(
+            OP_MIC_IN,
+            seqId,
+            new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+          )
+        );
+      }
+
+      if (rms >= SILENCE_THRESHOLD) {
+        resetActiveTimeout(); // Keeps session alive while speaking
+      }
+    }
+    return rms;
+  }
+
+  /** Mở micro từ core trên macOS. Trả `false` khi phải dùng micro của WebView. */
+  async function openNativeMic(generation: number): Promise<boolean> {
+    if (!isTauriRuntime() || !isMacWebView()) return false;
+    const requestedDeviceId = normalizeInputDeviceId(selectedInputDeviceId.value);
+    const deviceName = readStoredInputDeviceName(requestedDeviceId);
+    // Biết người dùng chọn micro khác nhưng không biết tên: để WebView mở đúng cái đó.
+    if (requestedDeviceId && !deviceName) return false;
+
+    const isStale = () => generation !== lifecycleGeneration || isCupRoute();
+    const open = (name: string | null) =>
+      startNativeMic(name, (raw, clean) => {
+        if (generation !== lifecycleGeneration) return;
+        const rms = handleMicFrame(raw, clean);
+        if (state.value !== 'OFF') showVolume(rmsToMeterLevel(rms));
+      });
+
+    let mic: NativeMic | null;
+    let notice = '';
+    try {
+      mic = await open(deviceName || null);
+    } catch (err: unknown) {
+      if (isStale()) return true;
+      const selectedMicGone =
+        deviceName !== '' && err instanceof NativeMicStartError && err.kind === 'no-device';
+      if (!selectedMicGone) throw err;
+      logger.warn(
+        '[VoicePipeline]',
+        `Selected input device '${deviceName}' unavailable; falling back to OS default microphone`
+      );
+      try {
+        mic = await open(null);
+      } catch (fallbackErr: unknown) {
+        if (isStale()) return true;
+        throw fallbackErr;
+      }
+      notice = MIC_FALLBACK_NOTICE;
+    }
+    if (isStale()) {
+      await mic?.stop();
+      return true;
+    }
+    if (!mic) return false;
+    nativeMic = mic;
+    inputDeviceFallbackNotice.value = notice;
+    return true;
+  }
+
   async function startPipelineOnce(ws: unknown, generation: number) {
     wsRef = (ws as WebSocket) ?? null;
     if (!isTauriRuntime() && ws && typeof (ws as WebSocket).addEventListener === 'function') {
@@ -728,6 +855,26 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
         return;
       }
 
+      try {
+        if (await openNativeMic(generation)) {
+          if (generation !== lifecycleGeneration || isCupRoute()) {
+            wsRef = null;
+            return;
+          }
+          state.value = 'PASSIVE';
+          isReady.value = true;
+          logger.info('[VoicePipeline]', 'Started 24/7 Omni-Duplex Pipeline (native mic)');
+          return;
+        }
+      } catch (err: unknown) {
+        micFailure = nativeMicFailure(err);
+        throw err;
+      }
+      if (generation !== lifecycleGeneration || isCupRoute()) {
+        wsRef = null;
+        return;
+      }
+
       const requestedDeviceId = normalizeInputDeviceId(selectedInputDeviceId.value);
       const baseAudioConstraints: MediaTrackConstraints = {
         channelCount: 1,
@@ -765,8 +912,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
               mediaStream = null;
               return;
             }
-            inputDeviceFallbackNotice.value =
-              'Micro đã chọn không còn khả dụng; đã tự động chuyển về micro mặc định của hệ thống.';
+            inputDeviceFallbackNotice.value = MIC_FALLBACK_NOTICE;
             try {
               const devices = await navigator.mediaDevices.enumerateDevices?.();
               const stillPresent = Array.isArray(devices)
@@ -830,63 +976,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
       }
 
       processor.port.onmessage = (event: MessageEvent<Float32Array>) => {
-        if (state.value === 'OFF') return;
-
-        const inputData = event.data;
-
-        let sumSquares = 0;
-        for (let i = 0; i < inputData.length; i++) {
-          sumSquares += inputData[i] * inputData[i];
-        }
-        const rms = Math.sqrt(sumSquares / inputData.length);
-
-        // 1. Nạp bộ cắt câu, CHỈ khi PASSIVE — tránh vòng lặp tự nghe và đỡ CPU.
-        //    Cổng PASSIVE một mình là không đủ: khi người dùng *gõ* chat thì state
-        //    ở PASSIVE suốt lúc LIVA đọc câu trả lời, nên tiếng loa vọng vào mic
-        //    đi thẳng vào bộ cắt. isWakeWordMuted() là cổng thứ hai cho ca đó.
-        //
-        //    KHÔNG lọc theo `rms` ở đây. Bộ cắt câu nhận ra "đã dứt câu" bằng
-        //    cách đếm các khung LIÊN TIẾP dưới sàn — chặn khung im lặng lại thì
-        //    bộ đếm đó không bao giờ chạy, câu không bao giờ đóng, và không một
-        //    cụm ứng viên nào được phát ra. Bản cũ lọc được vì nó suy luận trên
-        //    từng khung độc lập, không có khái niệm biên câu.
-        if (state.value === 'PASSIVE' && !isWakeWordMuted(bypassSoftwareMute)) {
-          // Sao chép rồi chuyển quyền sở hữu bản sao: `inputData` là buffer của
-          // worklet, transfer thẳng nó sẽ tháo mất buffer khỏi nhánh OP_MIC_IN
-          // bên dưới.
-          const frame = new Float32Array(inputData);
-          sendToWorker('audio', { audio: frame.buffer }, [frame.buffer]);
-        }
-
-        // 2. VALVE: Send mic chunks if ACTIVE or PROCESSING (Full-Duplex Barge-in)
-        if (state.value === 'ACTIVE' || state.value === 'PROCESSING') {
-          const seqId = micSeqId;
-          micSeqId = (micSeqId + 1) >>> 0;
-
-          if (isTauriRuntime()) {
-            loadTauriInvoke()
-              .then((invoke) => {
-                invoke('voice_mic_chunk', {
-                  seqId,
-                  samples: Array.from(inputData),
-                }).catch(() => {});
-              })
-              .catch(() => {});
-          } else if (wsRef && (wsRef as unknown as { readyState?: number }).readyState === 1) {
-            // Chỉ dùng cho unit test giả lập WebSocket ngoài Tauri; không bao giờ chạy trong Tauri (N4).
-            (wsRef as unknown as { send: (data: unknown) => void }).send(
-              serializeVoiceFrame(
-                OP_MIC_IN,
-                seqId,
-                new Uint8Array(inputData.buffer, inputData.byteOffset, inputData.byteLength)
-              )
-            );
-          }
-
-          if (rms >= SILENCE_THRESHOLD) {
-            resetActiveTimeout(); // Keeps session alive while speaking
-          }
-        }
+        handleMicFrame(event.data, event.data);
       };
 
       source.connect(analyser);
@@ -975,6 +1065,12 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   }
 
   async function releaseAudioResources() {
+    if (nativeMic) {
+      const mic = nativeMic;
+      nativeMic = null;
+      await mic.stop();
+    }
+
     if (processor) {
       processor.port.onmessage = null;
       processor.disconnect();
@@ -1011,6 +1107,16 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     }
   }
 
+  function showVolume(level: number) {
+    // shallowRef: update value without deep reactive proxy overhead
+    volumeLevel.value = level;
+    triggerRef(volumeLevel);
+
+    if (diagnosticsPanelRef.value) {
+      diagnosticsPanelRef.value.style.setProperty('--rms-level', `${level * 100}%`);
+    }
+  }
+
   function monitorVolume() {
     if (state.value === 'OFF' || !analyser || !volumeBuffer) {
       if (volumeRAF !== null) {
@@ -1027,13 +1133,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     }
     const avg = sum / volumeBuffer.length / 255;
 
-    // shallowRef: update value without deep reactive proxy overhead
-    volumeLevel.value = avg;
-    triggerRef(volumeLevel);
-
-    if (diagnosticsPanelRef.value) {
-      diagnosticsPanelRef.value.style.setProperty('--rms-level', `${avg * 100}%`);
-    }
+    showVolume(avg);
 
     volumeRAF = requestAnimationFrame(monitorVolume);
   }

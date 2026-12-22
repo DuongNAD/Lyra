@@ -43,7 +43,7 @@ LLM, speech and embedding models run on the local machine by default. The networ
 | Text-to-speech, VieNeu | Opt-in | `LIVA_TTS_VIENEU=1` (or `vieneuEnabled` in the config) | full | `tts/mod.rs#vieneu_settings` |
 | Voice activity detection (Silero) | Default | `LIVA_VAD_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | Denoising before VAD (GTCRN) | Default; runs without denoising if the file is missing | `LIVA_DENOISE_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
-| Echo cancellation (Sonora AEC3) | Default on Windows, off on other platforms | `LIVA_AEC_ENABLED` | — | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
+| Echo cancellation (Sonora AEC3) | Default on Windows; on macOS, on while the core captures the microphone | `LIVA_AEC_ENABLED` | — | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | End-of-turn gate (Smart Turn v3.2) | Default when the model is present | `LIVA_TURN_GATE_ENABLED=0` disables | full | `webrtc/session.rs#VoiceRuntimeConfig::from_env`, `webrtc/turn_shadow.rs` |
 | Wake word ("Hey Liva") | Off by default | `LIVA_WAKE_MODE` | `trained_model` / `hybrid` need the wake classifier, which has no download URL in the manifest, and `wakeword_embedding.onnx`, which is in no profile (`--only wake`) | `wake.rs#WakeGate::from_env` |
 | Long-term memory (sqlite-vec + FTS5 + graph retrieval) | Default when the embedding model is present; otherwise off, with a `WARN` at startup | `LIVA_EMBEDDING_MODEL_DIR`, `LIVA_RAG_TOP_K` | minimal | `llm/embedder.rs#resolve_model_dir`, `agent/graph/memory_scope.rs#recall_context_scoped` |

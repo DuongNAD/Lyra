@@ -9,6 +9,8 @@
  */
 
 export const VOICE_INPUT_DEVICE_STORAGE_KEY = 'liva_voice_input_device_id';
+/** Tên micro đã chọn: lõi mở micro theo tên, còn `deviceId` chỉ có nghĩa trong WebView. */
+export const VOICE_INPUT_DEVICE_NAME_STORAGE_KEY = 'liva_voice_input_device_name';
 export const VOICE_TTS_VOLUME_STORAGE_KEY = 'liva_voice_tts_volume';
 export const VOICE_TTS_SPEED_STORAGE_KEY = 'liva_voice_tts_speed';
 export const WAKE_FLOOR_STORAGE_KEY = 'liva_wake_speech_floor';
@@ -124,6 +126,36 @@ export function writeStoredInputDeviceId(deviceId: string | null | undefined): s
   const normalized = normalizeInputDeviceId(deviceId);
   writeLocalStorageKey(VOICE_INPUT_DEVICE_STORAGE_KEY, normalized);
   return normalized;
+}
+
+/** Tên của micro `deviceId`, hoặc `''` nếu chưa biết (WebView giấu tên khi chưa có quyền micro). */
+export function readStoredInputDeviceName(deviceId: string): string {
+  const raw = readLocalStorageKey(VOICE_INPUT_DEVICE_NAME_STORAGE_KEY);
+  if (!raw || !deviceId) return '';
+  try {
+    const saved = JSON.parse(raw) as { id?: unknown; name?: unknown };
+    return saved.id === deviceId && typeof saved.name === 'string' ? saved.name : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function rememberInputDeviceName(deviceId: string): Promise<void> {
+  if (!deviceId || typeof navigator === 'undefined') return;
+  try {
+    const devices = (await navigator.mediaDevices?.enumerateDevices?.()) ?? [];
+    const name = devices
+      .find((d) => d.kind === 'audioinput' && d.deviceId === deviceId)
+      ?.label?.trim();
+    if (name) {
+      writeLocalStorageKey(
+        VOICE_INPUT_DEVICE_NAME_STORAGE_KEY,
+        JSON.stringify({ id: deviceId, name })
+      );
+    }
+  } catch {
+    // Không đọc được danh sách thì giữ tên đã nhớ trước đó.
+  }
 }
 
 export function readStoredTtsVolume(): number {
