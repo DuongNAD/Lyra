@@ -134,10 +134,17 @@ describe('R19 — giọng nói sau khi tải', () => {
     expect(text('mota')).toContain(cau);
   });
 
+  it('bộ nhớ dài hạn vừa tải: nói rõ sẽ bật từ lần mở sau', async () => {
+    await mount({ fetch: done(router, { memoryNeedsRestart: true }) });
+    await download();
+    expect(text('mota')).toContain('Bộ nhớ dài hạn sẽ bật từ lần mở Lyra sau.');
+  });
+
   it('lõi cũ không gửi trạng thái giọng: không nhắc tới', async () => {
     await mount({ fetch: done(router) });
     await download();
     expect(text('mota')).not.toContain('iọng đọc');
+    expect(text('mota')).not.toContain('Bộ nhớ dài hạn');
   });
 
   it('mô tả gói: Trúc Ly thuộc gói Cơ bản, gói Gọn thì không', async () => {

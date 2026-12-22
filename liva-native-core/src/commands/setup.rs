@@ -963,6 +963,8 @@ pub async fn handle(
                         "status": serde_json::to_value(&st).map_err(|e| e.to_string())?,
                         "router": router,
                         "voice": voice,
+                        // Bộ nhớ dài hạn chỉ gắn vào lõi lúc khởi động.
+                        "memoryNeedsRestart": state.embedder.is_none(),
                         "done": true,
                     });
                     gui(ket.clone());

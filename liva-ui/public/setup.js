@@ -202,6 +202,8 @@ let profileDangChon = 'minimal'
 let router = null
 // Khối `voice` của cùng lượt tải; lõi cũ không gửi thì giữ `null`.
 let giongNoi = null
+// Bộ nhớ dài hạn vừa tải chỉ được bật ở lần mở Lyra sau.
+let nhoCanMoLai = false
 // Câu kết của lượt tải bị huỷ/hỏng — làm mới trạng thái không được ghi đè.
 let ketQuaLuot = null
 
@@ -233,7 +235,8 @@ function moTaTrangThai(st) {
       else if (giongNoi.name === 'Piper') giong = ' Giọng đọc: giọng tiêu chuẩn.'
       else giong = ' Giọng đọc: ' + giongNoi.name + '.'
     }
-    return { text: 'Đã nạp xong mô hình trò chuyện. Lyra sẵn sàng trò chuyện.' + giong + conThieu }
+    const nho = nhoCanMoLai ? ' Bộ nhớ dài hạn sẽ bật từ lần mở Lyra sau.' : ''
+    return { text: 'Đã nạp xong mô hình trò chuyện. Lyra sẵn sàng trò chuyện.' + giong + nho + conThieu }
   }
   const daTai = st.missing.length
     ? 'Đã tải đủ mô hình bắt buộc.'
@@ -504,6 +507,7 @@ async function tai() {
     })
     if (kq && kq.router && kq.router.attempted) router = kq.router
     if (kq && kq.voice) giongNoi = kq.voice
+    if (kq) nhoCanMoLai = kq.memoryNeedsRestart === true
     if (kq && kq.cancelled) {
       ketQuaLuot = { text: 'Đã huỷ tải. Phần tải dở được giữ lại để lần sau tải tiếp.' }
     } else if (kq && kq.failed && kq.failed.length) {
