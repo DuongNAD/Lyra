@@ -3428,7 +3428,8 @@ mod tests {
                 "phải chặn bypass cờ toàn cục: {cmd} {args:?}"
             );
         }
-        // Dạng hợp lệ có cờ toàn cục + gói ghim vẫn phải qua
+        // LR02: văn phạm đã thu hẹp, subcommand phải là args[0] nên cờ toàn cục đứng trước
+        // bị từ chối kể cả khi gói đã ghim (trước đây hai dạng này được cho qua).
         for (cmd, args) in [
             ("pnpm", &["--dir", "/tmp", "dlx", "@scope/ok@1.2.3"][..]),
             (
@@ -3437,9 +3438,10 @@ mod tests {
             ),
         ] {
             let cfg = cfg_for(cmd, args);
-            if let Err(e) = validate_server_command("s", &cfg, false) {
-                panic!("phải cho qua {cmd} {args:?}, nhận lỗi: {e}");
-            }
+            assert!(
+                validate_server_command("s", &cfg, false).is_err(),
+                "phải chặn cờ toàn cục trước subcommand: {cmd} {args:?}"
+            );
         }
 
         // Điểm 2 (Dell v1): Docker short flag dính liền giá trị (-eTOKEN=1, -e=TOKEN, -v/a:/b, -p8080:80, -ieTOKEN=1)
@@ -3537,11 +3539,13 @@ mod tests {
                 "phải chặn npx {args:?}"
             );
         }
-        // Dạng -p<pkg> hợp lệ đã ghim semver phải qua
-        let ok_attached_p = cfg_for("npx", &["-p@scope/ok@1.0.0", "some-bin"]);
-        if let Err(e) = validate_server_command("s", &ok_attached_p, false) {
-            panic!("phải cho qua npx -p@scope/ok@1.0.0 some-bin, nhận lỗi: {e}");
-        }
+        // LR02: npx không nhận giá trị dính liền `-p<pkg>` (npx-cli coi cả token là cờ lạ),
+        // nên `some-bin` mới là gói bị tải về. Trước đây dạng này được cho qua.
+        let attached_p = cfg_for("npx", &["-p@scope/ok@1.0.0", "some-bin"]);
+        assert!(
+            validate_server_command("s", &attached_p, false).is_err(),
+            "phải chặn npx -p@scope/ok@1.0.0 some-bin"
+        );
     }
 
     // ---- trần bộ nhớ cho đọc dòng + hạn ghi stdin ----
@@ -3830,7 +3834,7 @@ mod tests {
             // Lệnh không phải runner: đi qua như cũ.
             cfg_for("node", &["server.js", "--registry", "https://evil.example"]),
             cfg_for("python3", &["srv.py"]),
-            cfg_for("yarn", &["install"]),
+            // LR02: `yarn install` chuyển sang nhóm bị chặn (yarn chỉ nhận `dlx`).
             cfg_for("uv", &["sync"]),
         ];
         for cfg in ok {
@@ -3958,10 +3962,8 @@ mod tests {
                     &["exec", "good@1.0.0", "--registry=https://evil.example"],
                 ),
             ),
-            (
-                "3b. npx shorthand flag after positional package",
-                cfg_for("npx", &["-y", "good@1.0.0", "--reg=https://evil.example"]),
-            ),
+            // LR02: ca "3b" (`npx -y good@1.0.0 --reg=...`) chuyển sang nhóm được cho qua: npx chèn
+            // `--` trước token vị trí đầu tiên nên cờ sau tên gói thuộc về server.
             (
                 "4a. uv run --refresh-package token shift before --with",
                 cfg_for(
@@ -4020,6 +4022,217 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    // ---- LR02 (PR #550 vòng 3): thu hẹp văn phạm thay vì mô phỏng parser ----
+
+    fn assert_chan(cases: &[(&str, &[&str])]) {
+        for (cmd, args) in cases {
+            assert!(
+                validate_server_command("t", &cfg_for(cmd, args), false).is_err(),
+                "LR02: phải chặn {cmd} {args:?}"
+            );
+        }
+    }
+
+    fn assert_cho_qua(cases: &[(&str, &[&str])]) {
+        let loi: Vec<String> = cases
+            .iter()
+            .filter_map(|(cmd, args)| {
+                validate_server_command("t", &cfg_for(cmd, args), false)
+                    .err()
+                    .map(|e| format!("{cmd} {args:?} -> {e}"))
+            })
+            .collect();
+        assert!(loi.is_empty(), "LR02: chặn nhầm:\n{}", loi.join("\n"));
+    }
+
+    #[test]
+    fn lr02_cho_qua_cau_hinh_hop_le() {
+        let img = format!("ghcr.io/github/github-mcp-server@sha256:{}", "c".repeat(64));
+        let img = img.as_str();
+        assert_cho_qua(&[
+            // F: mọi thứ sau tên gói của npx/pnpx/bunx thuộc về server.
+            ("npx", &["-y", "@playwright/mcp@0.0.40", "--headless"]),
+            ("npx", &["-y", "pkg@1.0.0", "--stdio"]),
+            ("npx", &["-y", "pkg@1.0.0", "-p", "8080"]),
+            (
+                "npx",
+                &["-y", "pkg@1.0.0", "--registry", "https://noi-bo.example"],
+            ),
+            (
+                "npx",
+                &["-q", "--package", "pkg@1.0.0", "bin", "--port", "1"],
+            ),
+            ("npx", &["--yes", "--quiet", "--package=pkg@1.0.0", "bin"]),
+            ("npx", &["--", "pkg@1.0.0", "--stdio"]),
+            ("npx", &["-y", "pkg@1.0.0", "--reg=https://noi-bo.example"]),
+            ("pnpx", &["pkg@1.0.0", "--port", "3000"]),
+            ("bunx", &["pkg@1.0.0", "--stdio"]),
+            ("pnpm", &["dlx", "pkg@1.0.0", "--stdio"]),
+            (
+                "pnpm",
+                &["dlx", "--package=pkg@1.0.0", "bin", "--port", "1"],
+            ),
+            ("pnpm", &["run", "mcp", "--stdio"]),
+            ("yarn", &["dlx", "pkg@1.0.0", "--stdio"]),
+            ("bun", &["x", "pkg@1.0.0", "--stdio"]),
+            ("npm", &["exec", "-y", "pkg@1.0.0", "--", "--stdio"]),
+            ("npm", &["x", "pkg@1.0.0", "/srv/du-lieu"]),
+            (
+                "npm",
+                &["exec", "--package=pkg@1.0.0", "--", "bin", "--flag"],
+            ),
+            ("uvx", &["pkg==1.0.0", "--stdio"]),
+            // Lệnh cục bộ.
+            ("node", &["server.js"]),
+            ("python", &["-m", "x"]),
+            ("uv", &["run", "server.py"]),
+            ("uv", &["run", "--env-file", ".env", "server.py"]),
+            ("uv", &["run", "--env-file=.env", "server.py"]),
+            ("uv", &["run", "-m", "my_server", "--port", "1"]),
+            ("uv", &["run", "--module", "my_server"]),
+            ("uv", &["run", "--script", "server.py"]),
+            ("uv", &["run", "-s", "server.py"]),
+            ("uv", &["--directory", "/srv/app", "run", "server.py"]),
+            (
+                "uv",
+                &["run", "--with", "mcp==1.2.3", "python", "server.py"],
+            ),
+            // docker
+            (
+                "docker",
+                &["run", "-i", "--rm", "--net", "host", "-e", "TOKEN", img],
+            ),
+            (
+                "docker",
+                &[
+                    "run",
+                    "--name",
+                    "x",
+                    "--network=none",
+                    "--pull",
+                    "never",
+                    img,
+                ],
+            ),
+            ("docker", &["run", "--use-api-socket", img]),
+            (
+                "docker",
+                &["--debug", "-H", "tcp://h:2375", "run", "-i", img],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn lr02_moi_muc_trong_mcp_config_example_phai_qua() {
+        let example_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("mcp_config.example.json");
+        let parsed = load_config(&example_path).expect("mcp_config.example.json phải parse sạch");
+        let digest = "d".repeat(64);
+        for (name, mut cfg) in parsed {
+            // Người dùng phải dán digest thật trước khi chạy; thay chỗ giữ chỗ như họ sẽ làm.
+            for arg in &mut cfg.args {
+                *arg = arg.replace("REPLACE_WITH_64_HEX_IMAGE_DIGEST", &digest);
+            }
+            if let Err(e) = validate_server_command(&name, &cfg, false) {
+                panic!("LR02: mục mẫu {name} bị chặn nhầm: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn lr02_c1_npm_chi_nhan_exec_va_khong_lech_token() {
+        assert_chan(&[
+            ("npm", &["exe", "evilpkg"]),
+            ("npm", &["--", "exec", "evilpkg"]),
+            ("npm", &["--dir", "exec", "evilpkg"]),
+            ("npm", &["exec", "-n", "evilpkg", "--yes", "good@1.0.0"]),
+            ("npx", &["--dir", "evilpkg", "good@1.0.0"]),
+            // npm (khác npx) vẫn phân tích cờ đứng SAU tên gói cho tới `--`.
+            ("npm", &["exec", "good@1.0.0", "--package=evilpkg"]),
+            ("npm", &["exec", "good@1.0.0", "--package", "evilpkg"]),
+            ("npm", &["exec", "good@1.0.0", "--call=evil"]),
+            ("npm", &["x", "good@1.0.0", "--headless"]),
+            // `-p` của npm là `--parseable`, không phải `--package`.
+            ("npm", &["exec", "-p", "good@1.0.0", "evilpkg"]),
+            // Cờ bật/tắt của nopt không nhận `=`: giá trị rơi ra thành token vị trí.
+            ("npm", &["exec", "--yes=evilpkg", "good@1.0.0"]),
+            ("npm", &["run", "mcp"]),
+            ("npm", &["start"]),
+            ("yarn", &["install"]),
+            ("yarn", &["--cwd", "/tmp", "dlx", "good@1.0.0"]),
+            ("bun", &["--cwd", "/tmp", "x", "good@1.0.0"]),
+            ("pipx", &["--quiet", "run", "good==1.0.0"]),
+        ]);
+    }
+
+    #[test]
+    fn lr02_c1_pnpm_khong_co_p_va_khong_nhan_package_tach_roi() {
+        assert_chan(&[
+            // `-p` của pnpm là `--parseable`: token kế mới là gói chạy.
+            ("pnpm", &["dlx", "-p", "good@1.0.0", "evilpkg"]),
+            ("pnpx", &["-p", "good@1.0.0", "evilpkg"]),
+            // Dạng tách rời khiến pnpm đọc tiếp cờ sau tên lệnh.
+            (
+                "pnpm",
+                &[
+                    "dlx",
+                    "--package",
+                    "good@1.0.0",
+                    "cmd",
+                    "--package",
+                    "evilpkg",
+                ],
+            ),
+            ("pnpm", &["dlx", "-y", "good@1.0.0"]),
+            ("npx", &["-p@scope/ok@1.0.0", "evilpkg"]),
+        ]);
+    }
+
+    #[test]
+    fn lr02_c2_uv_run_m_module_script_la_co_bat_tat() {
+        assert_chan(&[
+            ("uv", &["run", "-m", "--with", "evilpkg", "platform"]),
+            ("uv", &["run", "--module", "--with", "evilpkg", "platform"]),
+            ("uv", &["run", "--script", "--with", "evilpkg", "s.py"]),
+            ("uv", &["run", "-s", "--with", "evilpkg", "s.py"]),
+        ]);
+    }
+
+    #[test]
+    fn lr02_docker_tu_choi_co_la() {
+        let img = format!("ghcr.io/x/y@sha256:{}", "e".repeat(64));
+        let img = img.as_str();
+        assert_chan(&[
+            ("docker", &["run", "--use-api-socket", "evil", img]),
+            ("docker", &["run", "--co-la", "x", img]),
+            ("docker", &["run", "-Z", "x", img]),
+            ("docker", &["-Dl", "debug", "run", "evil"]),
+            ("docker", &["--co-la", "x", "run", "evil"]),
+        ]);
+    }
+
+    #[test]
+    fn lr02_env_doi_nguon_cau_hinh_runner_bi_chan() {
+        let cases: &[(&str, &[&str], &str)] = &[
+            ("npx", &["pkg@1.0.0"], "npm_config_userconfig"),
+            ("npx", &["pkg@1.0.0"], "npm_config_globalconfig"),
+            ("npx", &["pkg@1.0.0"], "NPM_CONFIG_PACKAGE"),
+            ("npm", &["exec", "pkg@1.0.0"], "npm_config_call"),
+            ("uvx", &["pkg==1.0.0"], "UV_CONFIG_FILE"),
+        ];
+        for (cmd, args, key) in cases {
+            let cfg = cfg_env(cmd, args, &[(key, "x")]);
+            assert!(
+                validate_server_command("t", &cfg, false).is_err(),
+                "LR02: phải chặn env {key} cho {cmd}"
+            );
+        }
+        // Lệnh không phải runner không bị ảnh hưởng.
+        let node = cfg_env("node", &["server.js"], &[("npm_config_call", "x")]);
+        assert!(validate_server_command("t", &node, false).is_ok());
     }
 
     /// Server giả bằng `sh`: trả lời `initialize`, còn mọi request khác thì chạy
