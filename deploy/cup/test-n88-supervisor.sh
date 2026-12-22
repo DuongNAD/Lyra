@@ -78,9 +78,9 @@ check "unit: WatchdogSec=60, NotifyAccess=all, SIGKILL" "grep -qx 'WatchdogSec=6
 KIOSK="${KIOSK_SH:-$SCRIPT_DIR/kiosk-autostart.sh}"
 W="$TMP/watch"; mkdir -p "$W/bin"
 printf '#!/bin/sh\nexit 0\n' >"$W/bin/curl"; 
-# wlr-randr và wlopm giả in RANDR_OUT / WLOPM_OUT (rỗng: như không hỏi được labwc).
+# wlr-randr và wlopm giả in RANDR_OUT / WLOPM_OUT; RANDR_RC=1 là không nối được labwc.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\nprintf "%%s" "${RANDR_OUT:-}"\n' >"$W/bin/wlr-randr"
+printf '#!/bin/sh\nprintf "%%s" "${RANDR_OUT:-}"\nexit "${RANDR_RC:-0}"\n' >"$W/bin/wlr-randr"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\nprintf "%%s" "${WLOPM_OUT:-}"\n' >"$W/bin/wlopm"
 # macOS không có `timeout`; bản giả chỉ bỏ số giây rồi chạy lệnh.
@@ -104,11 +104,12 @@ kicks() { grep -c WATCHDOG=1 "$W/$1.kicks" || true; }
 ON=$'HDMI-A-1 "man"\n  Enabled: yes'; NONE=$'HDMI-A-1 "man"\n  Enabled: no'
 watch_case alive 20 "$W/alive.gpu" RANDR_OUT="$ON" WLOPM_OUT="HDMI-A-1 on" &
 watch_case frozen 0 "$W/frozen.gpu" RANDR_OUT="$ON" WLOPM_OUT="HDMI-A-1 on" &
-watch_case blind 0 "$W/blind.gpu" &
+watch_case blind 0 "$W/blind.gpu" RANDR_RC=1 &
 watch_case panel 1 "$W/panel.gpu" RANDR_OUT="$ON" &
 watch_case nogpu 0 "$W/khong-co-tep" RANDR_OUT="$ON" &
 watch_case off 0 "$W/off.gpu" RANDR_OUT="$ON" WLOPM_OUT="HDMI-A-1 off" &
-watch_case unplugged 0 "$W/unplugged.gpu" RANDR_OUT="$NONE" &
+watch_case disabled 0 "$W/disabled.gpu" RANDR_OUT="$NONE" &
+watch_case unplugged 0 "$W/unplugged.gpu" RANDR_OUT="" &
 watch_case badsecs 0 "$W/badsecs.gpu" RANDR_OUT="$ON" LIVA_CUP_FRAME_CHECK_SECS=abc &
 wait
 # Mỗi ca luôn có đúng 1 lần báo lúc mở Chromium; các lần sau đến từ bộ canh.
@@ -117,7 +118,8 @@ check "canh: không có khung mới thì ngừng báo và ghi cảnh báo" "[[ \
 check "canh: vài lượt vẽ của thanh tác vụ không bị tính là trang sống" "[[ \$(kicks panel) -eq 1 ]]"
 check "canh: máy không có số liệu GPU thì không mở lại oan" "[[ \$(kicks nogpu) -ge 3 ]]"
 check "canh: màn bị tắt chủ động thì không mở lại oan" "[[ \$(kicks off) -ge 3 ]]"
-check "canh: rút cáp (không còn output nào bật) thì không mở lại oan" "[[ \$(kicks unplugged) -ge 3 ]]"
+check "canh: output còn đó nhưng bị tắt thì không mở lại oan" "[[ \$(kicks disabled) -ge 3 ]]"
+check "canh: rút cáp (wlr-randr in rỗng, thoát 0) thì không mở lại oan" "[[ \$(kicks unplugged) -ge 3 ]]"
 check "canh: không hỏi được labwc thì vẫn bắt được trang treo" "[[ \$(kicks blind) -eq 1 ]] && grep -q 'không có khung hình mới' '$W/blind.err'"
 check "canh: LIVA_CUP_FRAME_CHECK_SECS sai thì về 15 giây, vòng canh không chết" "grep -q 'LIVA_CUP_FRAME_CHECK_SECS không hợp lệ' '$W/badsecs.err'"
 LIVA_CUP_PROFILE_DIR=/x bash "$LAUNCH" --dry-run >"$TMP/env.log"

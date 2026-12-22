@@ -64,10 +64,11 @@ gpu_render_jobs() {
 # Không có màn nào đang hiện: rút cáp (labwc không còn output nào bật) hoặc màn bị tắt bằng `wlopm --off`.
 # Khi đó Chromium ngừng vẽ là đúng (đo trên Pi 5: 0 lượt/15 s ở cả hai ca), không phải trang treo. Hỏi labwc chứ
 # không đọc /sys/class/drm, vì Pi chạy màn ảo (NOOP-1) thì mọi cổng HDMI đều "disconnected" mà trang vẫn phải vẽ.
+# Rút cáp thật thì labwc bỏ hẳn output nên wlr-randr in rỗng mà vẫn thoát 0; không nối được labwc thì thoát 1.
 # Không hỏi được thì trả về "đang hiện" để bộ canh vẫn làm việc.
 no_screen_showing() {
   local out
-  if out="$(timeout 5 wlr-randr 2>/dev/null)" && [[ -n "$out" ]] && ! grep -q 'Enabled: yes' <<<"$out"; then
+  if out="$(timeout 5 wlr-randr 2>/dev/null)" && ! grep -q 'Enabled: yes' <<<"$out"; then
     return 0
   fi
   if command -v wlopm >/dev/null 2>&1 && out="$(timeout 5 wlopm 2>/dev/null)" && [[ -n "$out" ]] \
