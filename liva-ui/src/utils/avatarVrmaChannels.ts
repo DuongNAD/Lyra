@@ -276,6 +276,10 @@ export interface BlendVrmaExpressionsInput {
   clipSample?: SampledVrmaChannels | null;
   chatEmotions?: Readonly<Record<string, number>> | null;
   lipSyncWeights?: Readonly<Partial<Record<LipSyncExpressionName, number>>> | null;
+  /** Trọng số đang nói (0–1) để miệng của clip nhường khẩu hình. */
+  speakingWeight?: number;
+  /** Tâm trạng đang có. */
+  mood?: string | null;
   autoBlinkWeight?: number;
   maxChatAdditive?: number;
   managedExpressions?: readonly string[];
@@ -700,6 +704,8 @@ const CHAT_EMOTION_TAKEOVER = 0.2;
  * 3. Nhịp chớp mắt nền của app KHÔNG bao giờ bị tắt khi clip có kênh blink: lấy `max(clipBlink, autoBlinkWeight)`
  *    và ghi đè trực tiếp giá trị cuối mỗi khung (tránh lỗi `PropertyMixer` làm mắt kẹt nhắm).
  */
+const SMILE_SET = new Set(["relaxed_mouth", "brow_happy", "happy_eye", "blink_smile"]);
+
 export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedVrmaExpressions {
   const clipSample = input.clipSample ?? null;
   const chatEmotions = input.chatEmotions ?? {};
@@ -747,6 +753,14 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
     const rawChat = clamp01(chatEmotions[key] ?? 0);
     const boundedChat = clipHasExprLayer ? Math.min(rawChat, maxChatAdditive) : rawChat;
     weights[key] = clamp01(clipBase + boundedChat);
+  }
+
+  // Đang nói thì miệng của clip nhường khẩu hình; đang buồn hay giận thì không cười.
+  const talking = clamp01(input.speakingWeight ?? 0);
+  const noSmile = input.mood === "sad" || input.mood === "angry";
+  for (const key of Object.keys(weights)) {
+    if (noSmile && SMILE_SET.has(key)) weights[key] = 0;
+    else if (talking > 0 && (key.includes("_mouth") || emotionKeys.has(key))) weights[key] *= 1 - 0.75 * talking;
   }
 
   // 2. Khẩu hình lip-sync độc quyền — tuyệt đối không bị clip hay cảm xúc hội thoại ghi đè

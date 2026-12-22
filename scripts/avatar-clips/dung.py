@@ -178,9 +178,16 @@ def ghi(ten,clip,t,KQ):
         v=keys(t) if callable(keys) else curve(keys,t)
         kenh(k,'translation',np.c_[np.clip(v,0,1),0*t,0*t])
     if ex:ext['expressions']={'preset':{k:v for k,v in ex.items() if k in PRESET},'custom':{k:v for k,v in ex.items() if k not in PRESET}}
-    if 'nhin' in clip:       # (giay, sang trai do, len tren do)
+    nhin_=clip.get('nhin') or [(0,0,0),(clip['T'],0,0)]
+    if True:                 # (giay, sang trai do, len tren do)
         nodes.append({'name':'LookAt'});k=len(nodes)-1;roots.append(k);ext['lookAt']={'node':k,'offsetFromHeadBone':[0,.06,0]}
-        y=curve([(a,b) for a,b,_ in clip['nhin']],t);pt=curve([(a,c) for a,_,c in clip['nhin']],t)
+        y=curve([(a,b) for a,b,_ in nhin_],t);pt=curve([(a,c) for a,_,c in nhin_],t)
+        # Mat di truoc dau 0,1 s. Clip khong co nhin rieng thi mat con giu huong nguoi xem khi dau nghieng.
+        tong=lambda a,b,u:(curve(clip['than'][a],u) if a in clip['than'] else 0*u)+(curve(clip['than'][b],u) if b in clip['than'] else 0*u)
+        giu=0.0 if 'nhin' in clip else 0.7
+        for ten_a,ten_b,dich,dau in (('hy','ny',y,1.0),('hp','np',pt,-1.0)):
+            nay=tong(ten_a,ten_b,t);sap=tong(ten_a,ten_b,np.minimum(t+.1,clip['T']))
+            dich+=dau*(1.4*(sap-nay)-giu*nay)
         kenh(k,'rotation',Rt.from_euler('YX',np.c_[y,-pt],degrees=True).as_quat())
     gl={'asset':{'version':'2.0','generator':'lyra lam-tu-the.py','copyright':'LIVA/Lyra - tu dung bang tinh toan khop'},'extensionsUsed':['VRMC_vrm_animation'],'extensions':{'VRMC_vrm_animation':ext},'scene':0,'scenes':[{'nodes':roots}],'nodes':nodes,'animations':[{'name':ten,'samplers':S,'channels':C}],'accessors':ac,'bufferViews':bv,'buffers':[{'byteLength':len(blob)}]}
     J=json.dumps(gl,separators=(',',':')).encode();J+=b' '*(-len(J)%4);B=bytes(blob)+b'\0'*(-len(blob)%4)

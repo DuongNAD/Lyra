@@ -1785,6 +1785,8 @@ export function use3DModel(
       clipSample,
       chatEmotions,
       lipSyncWeights: currentLipSyncWeights,
+      speakingWeight: animation.getSpeakingWeight?.() ?? 0,
+      mood: mood.lingering(),
       autoBlinkWeight: !faceTrackingActive ? currentAutoBlinkWeight : 0,
       managedExpressions: lastClipExprKeys,
     });
@@ -1821,6 +1823,7 @@ export function use3DModel(
         listening: (animation.getListeningWeight?.() ?? 0) > 0.5,
         mouthOpen: Math.max(...Object.values(currentLipSyncWeights)),
         paused: faceTrackingActive || Boolean(animation.isGestureActive?.()),
+        holdRest: !faceTrackingActive,
         owned: new Set(lastClipExprKeys),
       },
       vrm.value.expressionManager,
@@ -2278,7 +2281,7 @@ export function use3DModel(
     const la = vrm.value.lookAt;
     if (la.applier) {
       // Additive fixational micro-saccades on top of primary gaze vector (tạm nhường khi clip lái đầu)
-      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
+      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
       const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
       la.applier.applyYawPitch(finalYaw, finalPitch);
     }

@@ -1166,6 +1166,8 @@ function applyVrmaAuxChannels() {
     clipSample,
     chatEmotions,
     lipSyncWeights: currentLipSyncWeights,
+    speakingWeight: animation.getSpeakingWeight?.() ?? 0,
+    mood: mood.lingering(),
     autoBlinkWeight: !faceTrackingActive && autoBlinkEnabled ? currentAutoBlinkWeight : 0,
     managedExpressions: lastClipExprKeys,
   });
@@ -1202,6 +1204,7 @@ function updateFaceLife(delta: number) {
       listening: (animation.getListeningWeight?.() ?? 0) > 0.5,
       mouthOpen: Math.max(...Object.values(currentLipSyncWeights)),
       paused: faceTrackingActive || Boolean(animation.isGestureActive?.()),
+      holdRest: !faceTrackingActive,
       owned: new Set(lastClipExprKeys),
     },
     vrm.expressionManager,
@@ -1278,7 +1281,7 @@ function updateSpringLookAt(delta: number) {
   currentPitch = eyes.pitchDeg;
   if (eyes.blink) naturalBlink.requestContextualBlink(0);
 
-  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
+  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
   const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
   vrm.lookAt.applier.applyYawPitch(finalYaw, finalPitch);
 }

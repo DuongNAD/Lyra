@@ -240,7 +240,9 @@ Yêu cầu của chủ dự án ngày 22/12: các động tác phải liên kế
 **Đợt bổ sung 23/12 (nhánh `lead/r19-dong-tac-2`)**
 - 18 động tác tự dựng (mã dựng ở `scripts/avatar-clips/`): đổi chân trụ, vuốt tóc, chỉnh tay áo, vươn vai, nhìn quanh, xoè tay giải thích, đếm ý, đặt tay lên ngực, nghiêng đầu nghe, cười che miệng, thở phào, an ủi, hứng mưa, xoa tay, quạt, ngáp, đón người dùng quay lại, ngạc nhiên lùi nhẹ.
 - Chọn theo tình huống: câu người dùng gõ, bản chép cuối của lượt nói (chỉ đường Web Speech), câu đang nói, lúc nghe lâu, thời tiết, giờ, lúc mở app và sau khi vắng từ 20 phút. Luật tâm trạng vẫn chặn cử chỉ trái cảm xúc.
-- Mặt ở lớp chạy thật: cười hơi lệch một bên, mày đi theo cảm xúc và nhịp nói, vi biểu cảm khi nghe, độ dài chớp mắt thay đổi, cười nghỉ rất nhẹ khi trung tính (`relaxed_mouth`; `happy_mouth` làm hé môi nên không dùng).
+- Mặt ở lớp chạy thật: cười hơi lệch một bên, mày đi theo cảm xúc và nhịp nói, vi biểu cảm khi nghe, độ dài chớp mắt thay đổi, vẻ thân thiện mặc định khi trung tính (`relaxed_mouth`, `brow_happy`, `happy_eye`; `happy_mouth` làm hé môi nên không dùng).
+- Mỗi trong 18 động tác có nét mặt riêng đổi theo thời gian, mắt đi trước đầu 0,1 s; miệng của clip nhường khẩu hình khi đang nói, đang buồn hay giận thì không cười. Lúc nghỉ, cứ 6–14 giây một biểu cảm nhỏ (cười, liếc, nhướng mày, nhướng một bên, chớp chậm).
+- Cười ngậm miệng ở cỡ nhân vật thật vẫn đọc rất nhẹ: cần thêm hình `smile_soft` vào model (môi khép, khoé nâng 4–5 mm và kéo ra chừng 3 mm, má đẩy nhẹ mí dưới). Model cũng chưa có hình mím môi; kênh `aa`…`oh` trong clip bị khẩu hình ghi đè.
 - Cử chỉ đáp câu gõ trước đây không bao giờ chạy trong app (trạng thái nghĩ bật trước): đã đổi thứ tự gọi và có kiểm thử.
 - Chân không còn bước khi đứng chờ: clip thở đứng chờ xê bàn chân tới khoảng 2,6 cm, và mã dựng ghi nhầm góc chân đứng chờ thay vì góc giữ bàn chân. Sửa ở clip và mã dựng, không đụng lớp giữ chân. Chỉ bước ở động tác ngạc nhiên lùi (8,5 cm, có chủ ý).
 

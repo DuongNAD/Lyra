@@ -22,6 +22,8 @@ export interface FaceLifeInput {
   /** Tổng độ mở khẩu hình 0..1. */
   mouthOpen: number;
   /** Đang theo mặt người dùng hoặc clip tự diễn mặt: lớp này nhả ra. */
+  /** Đang chạy cử chỉ (không phải bám mặt người): giữ mức nghỉ cho những kênh clip không mang. */
+  holdRest?: boolean;
   paused: boolean;
   /** Tên biểu cảm clip đang giữ: không ghi đè. */
   owned?: ReadonlySet<string> | null;
@@ -34,12 +36,10 @@ export const FACE_LIFE = {
   emphasisMouth: 0.45,
   listenMinS: 2.4,
   listenMaxS: 5.2,
-  /**
-   * Cười nghỉ: mặt trung tính của model trông hơi buồn. Dùng `relaxed_mouth` (khép môi, nhếch khoé);
-   * `happy_mouth` ở 0,12–0,18 làm hé môi trên model này nên không dùng.
-   */
-  restSmile: 0.6,
-  restSmileSpeaking: 0.2,
+  /** Biểu cảm nhỏ lúc nghỉ, mỗi 6–14 giây. */
+  microMinS: 6,
+  microMaxS: 14,
+  glanceDeg: 13,
 } as const;
 
 interface Pulse {
@@ -62,6 +62,25 @@ function pulseWeight(p: Pulse): number {
   return p.peak * (1 - ease((p.t - p.attack - p.hold) / p.release));
 }
 
+/**
+ * Vẻ thân thiện mặc định `[lúc nghỉ, lúc đang nói]`: mặt trung tính của model trông nghiêm.
+ * `happy_mouth` làm hé môi nên không dùng; `relaxed_mouth` nhường khẩu hình nên khi nói phải thấp.
+ * Cùng mức với `MAT_NGHI` trong `scripts/avatar-clips/clips.py`.
+ */
+export const REST_FACE: Readonly<Record<string, readonly [number, number]>> = {
+  relaxed_mouth: [0.95, 0.2],
+  brow_happy: [0.55, 0.3],
+  happy_eye: [0.22, 0.1],
+};
+
+type Micro = 'smile' | 'glance' | 'brow' | 'brow_one' | 'slow_blink';
+
+function microPool(mood: EmotionExpression | null): readonly Micro[] {
+  if (mood === 'sad' || mood === 'angry') return ['slow_blink', 'glance'];
+  if (mood === 'surprised') return ['brow', 'brow_one', 'glance', 'slow_blink'];
+  return ['smile', 'glance', 'brow', 'brow_one', 'slow_blink'];
+}
+
 const browOf = (mood: EmotionExpression | null) => `brow_${mood ?? 'surprised'}`;
 
 export function createFaceLife(rng: () => number = Math.random) {
@@ -73,6 +92,32 @@ export function createFaceLife(rng: () => number = Math.random) {
   let smileSide: 'L' | 'R' = 'L';
   let smile = 0;
   let rest = 0;
+  let talk = 0;
+  let nextMicro: number = FACE_LIFE.microMinS;
+  let lastMicro: Micro | null = null;
+  let glance = { t: 9, yaw: 0 };
+
+  const micro = (mood: EmotionExpression | null) => {
+    const pool = microPool(mood).filter((m) => m !== lastMicro);
+    const pick = pool[Math.floor(rng() * pool.length) % pool.length];
+    lastMicro = pick;
+    if (pick === 'smile') {
+      add('blink_smile', 0.4, 0.35, 0.8, 0.7);
+      add('relaxed_mouth', 1, 0.35, 0.8, 0.7);
+      add('brow_happy', 1, 0.35, 0.8, 0.7);
+    } else if (pick === 'glance') {
+      glance = { t: 0, yaw: (rng() < 0.5 ? -1 : 1) * FACE_LIFE.glanceDeg };
+    } else if (pick === 'brow') {
+      add('brow_surprised', 0.75, 0.18, 0.45, 0.5);
+    } else if (pick === 'brow_one') {
+      add(rng() < 0.5 ? 'brow_surprised_L' : 'brow_surprised_R', 0.85, 0.2, 0.5, 0.5);
+    } else {
+      add('blink', 1, 0.28, 0.2, 0.42);
+    }
+  };
+
+  /** Góc liếc ngang (độ) đang cộng vào ánh mắt. */
+  const glanceDeg = () => glance.yaw * pulseWeight({ name: '', peak: 1, attack: 0.1, hold: 0.8, release: 0.25, t: glance.t });
 
   const add = (name: string, peak: number, attack: number, hold: number, release: number) => {
     pulses.push({ name, peak, attack, hold, release, t: 0 });
@@ -120,21 +165,35 @@ export function createFaceLife(rng: () => number = Math.random) {
       smile += (target - smile) * (1 - Math.exp(-dt / (target > smile ? 0.25 : 0.6)));
       if (smile < 0.005 && target === 0) smile = 0;
 
-      // Cười nghỉ chỉ khi trung tính hoặc thư thái; clip giữ mặt thì về 0 rồi lên lại từ từ.
-      const calm = !input.paused && (input.mood === null || input.mood === 'relaxed');
-      const restSmile = input.speaking ? FACE_LIFE.restSmileSpeaking : FACE_LIFE.restSmile;
-      const restTarget = calm ? restSmile : 0;
+      // Biểu cảm nhỏ chỉ khi đang rảnh mặt: không nói, không chạy cử chỉ.
+      glance.t += dt;
+      if (!input.paused && !input.speaking) {
+        nextMicro -= dt;
+        if (nextMicro <= 0) {
+          nextMicro = FACE_LIFE.microMinS + rng() * (FACE_LIFE.microMaxS - FACE_LIFE.microMinS);
+          micro(input.mood);
+        }
+      }
+
+      // Vẻ thân thiện chỉ khi trung tính hoặc thư thái; clip tự mang kênh mặt thì `owned` chặn ghi đè.
+      const calm = input.mood === null || input.mood === 'relaxed';
+      const restTarget = calm ? 1 : 0;
       rest += (restTarget - rest) * (1 - Math.exp(-dt / (restTarget > rest ? 0.7 : 0.25)));
       if (rest < 0.003 && restTarget === 0) rest = 0;
+      talk += ((input.speaking ? 1 : 0) - talk) * (1 - Math.exp(-dt / 0.15));
 
       const out = new Map<string, number>();
-      if (rest > 0) out.set('relaxed_mouth', rest);
+      if (rest > 0) {
+        for (const [name, [idle, speaking]] of Object.entries(REST_FACE)) {
+          out.set(name, rest * (idle + (speaking - idle) * talk));
+        }
+      }
       if (smile > 0) out.set(`happy_mouth_${smileSide}`, smile * FACE_LIFE.smileSkew);
       pulses = pulses.filter((p) => (p.t += dt) < p.attack + p.hold + p.release);
       for (const p of pulses) out.set(p.name, Math.max(out.get(p.name) ?? 0, pulseWeight(p)));
 
       if (!sink) return;
-      if (input.paused) {
+      if (input.paused && !input.holdRest) {
         out.clear();
         rest = 0;
       }
@@ -162,6 +221,11 @@ export function createFaceLife(rng: () => number = Math.random) {
       nextListen = FACE_LIFE.listenMinS;
       smile = 0;
       rest = 0;
+      talk = 0;
+      nextMicro = FACE_LIFE.microMinS;
+      lastMicro = null;
+      glance = { t: 9, yaw: 0 };
     },
+    glanceDeg,
   };
 }
