@@ -316,7 +316,37 @@
     },
     {
       "group": "tts-premium",
-      "profile": "full",
+      "profile": "minimal",
+      "dest": "models/vieneu/config.json",
+      "url": "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/75ff82a72f54d55ed389e1eeb12041d3c4bac7d4/onnx_update/config.json",
+      "license": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "bytes": 2152,
+      "sha256": "a9f8d9c4b4736448ab355d1a98cfe48f5e39aecf2916c37b0806c228612e9a2d"
+    },
+    {
+      "group": "tts-premium",
+      "profile": "minimal",
+      "dest": "models/vieneu/tokenizer.json",
+      "url": "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/75ff82a72f54d55ed389e1eeb12041d3c4bac7d4/onnx_update/tokenizer.json",
+      "license": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "bytes": 22320,
+      "sha256": "6cc6bcbe380b8c37bd9f2514e37c5dfa3e00e122c6e3125dae5c4afe48e39158"
+    },
+    {
+      "group": "tts-premium",
+      "profile": "minimal",
+      "dest": "models/vieneu/voices_v3_turbo.json",
+      "url": "https://raw.githubusercontent.com/pnnbao97/VieNeu-TTS/9526b5ca17878d6fd0ec5327f1107af9cd963f39/src/vieneu/assets/voices_v3_turbo.json",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/pnnbao97/VieNeu-TTS/blob/9526b5ca17878d6fd0ec5327f1107af9cd963f39/LICENSE",
+      "bytes": 116673,
+      "sha256": "e29f5a200bd222e9cb90755844f2da86bd82e3cdf22656370460dc867dbc1cc9"
+    },
+    {
+      "group": "tts-premium",
+      "profile": "minimal",
       "dest": "models/vieneu/vieneu_prefill.onnx",
       "url": "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/75ff82a72f54d55ed389e1eeb12041d3c4bac7d4/onnx_update/vieneu_prefill.onnx",
       "license": "Apache-2.0",
@@ -326,7 +356,7 @@
     },
     {
       "group": "tts-premium",
-      "profile": "full",
+      "profile": "minimal",
       "dest": "models/vieneu/vieneu_decode_step.onnx",
       "url": "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/75ff82a72f54d55ed389e1eeb12041d3c4bac7d4/onnx_update/vieneu_decode_step.onnx",
       "license": "Apache-2.0",
@@ -336,7 +366,7 @@
     },
     {
       "group": "tts-premium",
-      "profile": "full",
+      "profile": "minimal",
       "dest": "models/vieneu/vieneu_acoustic_cached.onnx",
       "url": "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/75ff82a72f54d55ed389e1eeb12041d3c4bac7d4/onnx_update/vieneu_acoustic_cached.onnx",
       "license": "Apache-2.0",
@@ -346,7 +376,7 @@
     },
     {
       "group": "tts-premium",
-      "profile": "full",
+      "profile": "minimal",
       "dest": "models/vieneu/vieneu_backbone_shared.data",
       "url": "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/75ff82a72f54d55ed389e1eeb12041d3c4bac7d4/onnx_update/vieneu_backbone_shared.data",
       "license": "Apache-2.0",
@@ -356,7 +386,7 @@
     },
     {
       "group": "tts-premium",
-      "profile": "full",
+      "profile": "minimal",
       "dest": "models/vieneu/vieneu_v3_heads.npz",
       "url": "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/75ff82a72f54d55ed389e1eeb12041d3c4bac7d4/onnx_update/vieneu_v3_heads.npz",
       "license": "Apache-2.0",
@@ -366,7 +396,7 @@
     },
     {
       "group": "tts-premium",
-      "profile": "full",
+      "profile": "minimal",
       "dest": "models/vieneu/moss_audio_tokenizer_decode_full.onnx",
       "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX/resolve/ceff0d0749bfb3fa2d61149794ec6feef0d1e1ae/moss_audio_tokenizer_decode_full.onnx",
       "license": "Apache-2.0",
@@ -376,7 +406,7 @@
     },
     {
       "group": "tts-premium",
-      "profile": "full",
+      "profile": "minimal",
       "dest": "models/vieneu/moss_audio_tokenizer_decode_shared.data",
       "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano-ONNX/resolve/ceff0d0749bfb3fa2d61149794ec6feef0d1e1ae/moss_audio_tokenizer_decode_shared.data",
       "license": "Apache-2.0",
@@ -386,7 +416,7 @@
     },
     {
       "group": "tts-premium",
-      "profile": "full",
+      "profile": "minimal",
       "dest": "models/vieneu/sea_g2p.bin",
       "url": "https://raw.githubusercontent.com/pnnbao97/sea-g2p/1b9be32f47e3d63919daf2025be586b621f81e02/python/sea_g2p/sea_g2p.bin",
       "license": "Apache-2.0",

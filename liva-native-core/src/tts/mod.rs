@@ -501,20 +501,15 @@ pub struct TtsManager {
 
 /// Thư mục model VieNeu (`LIVA_VIENEU_MODEL_DIR`, mặc định `models/vieneu`).
 ///
-/// cwd khác nhau tuỳ điểm vào (gốc repo, `liva-native-core`, hay
-/// `liva-desktop/src-tauri`), nên phải dò lên tối đa hai cấp chứ không tin cwd.
+/// Dò như mọi model khác: từ cwd đi lên, rồi tới nơi màn cài lưu tệp tải về. Bản
+/// cài chạy với cwd bất kỳ, nên chỉ dò quanh cwd thì tải xong vẫn không thấy giọng.
 pub fn vieneu_model_dir() -> std::path::PathBuf {
     let rel =
         std::env::var("LIVA_VIENEU_MODEL_DIR").unwrap_or_else(|_| "models/vieneu".to_string());
-    let raw = std::path::PathBuf::from(&rel);
-    if raw.is_absolute() {
-        return raw;
-    }
-    ["", "..", "../.."]
-        .iter()
-        .map(|p| std::path::Path::new(p).join(&raw))
-        .find(|c| c.join("config.json").exists())
-        .unwrap_or(raw)
+    let config = crate::resolve_resource_path(&format!("{rel}/config.json"));
+    config
+        .parent()
+        .map_or_else(|| rel.into(), |dir| dir.to_path_buf())
 }
 
 /// Mục `tts` trong `data/liva-config.json`, `Null` nếu thiếu hoặc hỏng.
@@ -805,8 +800,8 @@ impl TtsManager {
             return None;
         }
         let model_dir = vieneu_model_dir();
-        if !model_dir.join("config.json").exists() {
-            // VieNeu bật mặc định nhưng tải riêng, nên thiếu tệp là chuyện thường.
+        if !model_dir.join("vieneu_backbone_shared.data").exists() {
+            // VieNeu bật mặc định nhưng người dùng có thể bỏ tải (Gói gọn).
             tracing::warn!(
                 "Chưa có model VieNeu ở {}; dùng giọng Piper",
                 model_dir.display()

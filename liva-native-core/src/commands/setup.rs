@@ -214,7 +214,7 @@ pub fn request_cancel() -> u64 {
 
 /// Danh sách profile hợp lệ lấy trực tiếp từ manifest (bỏ `"none"` và `"optional"` —
 /// nhóm thay thế hoặc phi thương mại/chưa rõ giấy phép không tải mặc định bởi setup).
-/// Luôn ưu tiên `"minimal"` trước rồi `"full"`.
+/// Luôn ưu tiên `"minimal"` trước, tới [`setup::PROFILE_GON`] rồi `"full"`.
 pub fn manifest_profiles(m: &setup::Manifest) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     for f in &m.files {
@@ -227,6 +227,12 @@ pub fn manifest_profiles(m: &setup::Manifest) -> Vec<String> {
     for preferred in ["minimal", "full"] {
         if seen.remove(preferred) {
             ordered.push(preferred.to_string());
+            if preferred == "minimal"
+                && setup::for_profile(m, setup::PROFILE_GON).len()
+                    < setup::for_profile(m, preferred).len()
+            {
+                ordered.push(setup::PROFILE_GON.to_string());
+            }
         }
     }
     ordered.extend(seen);
@@ -239,7 +245,7 @@ pub fn manifest_profiles(m: &setup::Manifest) -> Vec<String> {
 /// Profile hợp lệ; giá trị lạ rơi về `minimal` thay vì tải nhầm 5 GB.
 fn doc_profile(payload: &Value) -> String {
     match payload.get("profile").and_then(|v| v.as_str()) {
-        Some("full") => "full".to_string(),
+        Some(p @ ("full" | setup::PROFILE_GON)) => p.to_string(),
         _ => "minimal".to_string(),
     }
 }
@@ -1067,6 +1073,7 @@ mod tests {
     fn profile_la_thi_ve_minimal() {
         assert_eq!(doc_profile(&json!({})), "minimal");
         assert_eq!(doc_profile(&json!({"profile": "full"})), "full");
+        assert_eq!(doc_profile(&json!({"profile": "gọn"})), "gọn");
         assert_eq!(doc_profile(&json!({"profile": "FULL"})), "minimal");
         assert_eq!(doc_profile(&json!({"profile": 7})), "minimal");
     }
@@ -1079,14 +1086,17 @@ mod tests {
         let res_root = tmp.path().join("res");
 
         let profiles = manifest_profiles(&m);
-        assert_eq!(profiles, vec!["minimal".to_string(), "full".to_string()]);
+        assert_eq!(profiles, vec!["minimal", "gọn", "full"]);
         assert!(!profiles.iter().any(|p| p == "none" || p == "optional"));
 
         let summaries = build_profile_summaries(&m, &llm_dir, &res_root);
-        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries.len(), 3);
 
         let minimal = &summaries[0];
-        let full = &summaries[1];
+        let gon = &summaries[1];
+        let full = &summaries[2];
+        // Người dùng thấy đúng phần tiết kiệm được khi bỏ giọng Trúc Ly.
+        assert_eq!(minimal.total_bytes - gon.total_bytes, 570_484_673);
         assert_eq!(minimal.id, "minimal");
         assert_eq!(full.id, "full");
 
@@ -1212,8 +1222,8 @@ mod tests {
             .copied()
             .filter(|f| f.url.is_some())
             .collect();
-        assert_eq!(real_full.len(), 32);
-        assert_eq!(real_dl.len(), 32);
+        assert_eq!(real_full.len(), 35);
+        assert_eq!(real_dl.len(), 35);
         assert!(
             real_full
                 .iter()

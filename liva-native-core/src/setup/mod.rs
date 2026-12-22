@@ -189,7 +189,12 @@ pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathB
     base.join(&f.dest)
 }
 
-/// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
+/// Gói mặc định bỏ giọng Trúc Ly (0,57 GB), cho máy ít chỗ: Lyra nói bằng Piper.
+/// Màn cài hiện tên là "Gói gọn".
+pub const PROFILE_GON: &str = "gọn";
+const NHOM_GIONG_TRUC_LY: &str = "tts-premium";
+
+/// Lọc theo profile: [`PROFILE_GON`] là `minimal` bỏ giọng Trúc Ly, `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
 /// các mục thuộc `minimal` và `full` (loại `"none"` và `"optional"` — model thay thế
 /// hoặc phi thương mại/chưa rõ giấy phép chỉ tải khi người dùng chọn rõ).
 pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
@@ -199,7 +204,7 @@ pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
             if profile == "full" {
                 f.profile == "minimal" || f.profile == "full"
             } else {
-                f.profile == "minimal"
+                f.profile == "minimal" && !(profile == PROFILE_GON && f.group == NHOM_GIONG_TRUC_LY)
             }
         })
         .collect()
@@ -985,6 +990,47 @@ mod tests {
         let it = for_profile(&m, "minimal").len();
         let het = for_profile(&m, "full").len();
         assert!(it > 0 && it < het, "minimal={it} full={het}");
+    }
+
+    #[test]
+    fn goi_mac_dinh_co_giong_truc_ly_va_goi_gon_chi_bo_dung_giong_do() {
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push(MANIFEST_REL);
+        let m = parse_manifest(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let ten = |profile: &str| -> std::collections::BTreeSet<String> {
+            for_profile(&m, profile)
+                .iter()
+                .map(|f| f.dest.clone())
+                .collect()
+        };
+        let (mac_dinh, gon) = (ten("minimal"), ten(PROFILE_GON));
+        assert!(gon.is_subset(&mac_dinh));
+        let bo: Vec<_> = mac_dinh.difference(&gon).collect();
+        assert!(bo.iter().all(|d| d.starts_with("models/vieneu/")), "{bo:?}");
+        // Bản cài không có cây nguồn: thiếu một trong các tệp này trong danh sách
+        // tải thì giọng không nạp được dù đã tải 0,57 GB.
+        for can in [
+            "config.json",
+            "tokenizer.json",
+            "voices_v3_turbo.json",
+            "vieneu_v3_heads.npz",
+            "vieneu_prefill.onnx",
+            "vieneu_decode_step.onnx",
+            "vieneu_acoustic_cached.onnx",
+            "vieneu_backbone_shared.data",
+            "moss_audio_tokenizer_decode_full.onnx",
+            "moss_audio_tokenizer_decode_shared.data",
+            "sea_g2p.bin",
+        ] {
+            assert!(
+                mac_dinh.contains(&format!("models/vieneu/{can}")),
+                "danh sách tải thiếu {can}"
+            );
+        }
+
+        // Thiếu giọng này không được chặn người dùng: đã có Piper.
+        assert!(!m.groups[NHOM_GIONG_TRUC_LY].required);
     }
 
     #[test]

@@ -71,7 +71,7 @@ test('fetch --profile full loại toàn bộ mục profile none và optional, gi
     { cwd: root, encoding: 'utf8' },
   )
   assert.equal(fullRes.status, 0, fullRes.stderr)
-  assert.match(fullRes.stdout, /Cần tải\s*:\s*32 file/u)
+  assert.match(fullRes.stdout, /Cần tải\s*:\s*35 file/u)
   assert.doesNotMatch(fullRes.stdout, /Nemotron-SEA-LION-v5-E4B-Q4_K_M\.gguf/u)
   assert.doesNotMatch(fullRes.stdout, /Qwen3-VL-2B-Instruct-Q4_K_M\.gguf/u)
   assert.doesNotMatch(fullRes.stdout, /Qwen3-VL-2B-Instruct-GGUF\/mmproj-F16\.gguf/u)
@@ -84,7 +84,9 @@ test('fetch --profile full loại toàn bộ mục profile none và optional, gi
     { cwd: root, encoding: 'utf8' },
   )
   assert.equal(minRes.status, 0, minRes.stderr)
-  assert.match(minRes.stdout, /Cần tải\s*:\s*13 file/u)
+  // 13 file cơ bản + 11 file giọng Trúc Ly (chủ dự án đưa vào gói mặc định 22/12/2026).
+  assert.match(minRes.stdout, /Cần tải\s*:\s*24 file/u)
+  assert.match(minRes.stdout, /models\/vieneu\/voices_v3_turbo\.json/u)
   assert.match(minRes.stdout, /gemma-4-E4B-it-qat-UD-Q4_K_XL\.gguf/u)
   assert.doesNotMatch(minRes.stdout, /Nemotron-SEA-LION-v5-E4B-Q4_K_M\.gguf/u)
   assert.doesNotMatch(minRes.stdout, /en_US-lessac-medium\.onnx/u)
