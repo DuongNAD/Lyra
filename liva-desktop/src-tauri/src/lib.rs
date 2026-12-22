@@ -13,6 +13,8 @@ use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+mod monitors;
+
 /// K49 (BL-26 phần 1): Khởi động cùng hệ thống mặc định TẮT; vỏ desktop tuyệt đối
 /// không tự gọi `autolaunch().enable()` lúc khởi động.
 pub const AUTOSTART_DEFAULT_ENABLED: bool = false;
@@ -481,48 +483,6 @@ fn cursor_in_window(cursor: (f64, f64), window_origin: (i32, i32), scale: f64) -
     )
 }
 
-/// Chỉ số màn hình kế tiếp theo thứ tự trái → phải, trên → dưới, hết thì quay vòng.
-/// `None` khi chỉ có một màn hình. Không rõ màn hiện tại thì chọn màn đầu tiên.
-fn next_monitor_index(origins: &[(i32, i32)], current: Option<(i32, i32)>) -> Option<usize> {
-    if origins.len() < 2 {
-        return None;
-    }
-    let mut order: Vec<usize> = (0..origins.len()).collect();
-    order.sort_by_key(|&i| origins[i]);
-    let next = order
-        .iter()
-        .position(|&i| Some(origins[i]) == current)
-        .map_or(0, |at| (at + 1) % order.len());
-    Some(order[next])
-}
-
-/// Đưa cửa sổ nhân vật sang màn hình kế tiếp rồi phủ kín màn đó.
-fn move_widget_to_next_monitor(handle: &tauri::AppHandle) -> Result<(), String> {
-    let widget = handle
-        .get_webview_window("widget")
-        .ok_or_else(|| "không thấy cửa sổ widget".to_string())?;
-    let monitors = widget.available_monitors().map_err(|e| e.to_string())?;
-    let origins: Vec<(i32, i32)> = monitors
-        .iter()
-        .map(|m| (m.position().x, m.position().y))
-        .collect();
-    let current = widget
-        .current_monitor()
-        .map_err(|e| e.to_string())?
-        .map(|m| (m.position().x, m.position().y));
-    let Some(target) = next_monitor_index(&origins, current) else {
-        tracing::info!("[LIVA Tauri] Chỉ có một màn hình, Lyra ở nguyên chỗ cũ.");
-        return Ok(());
-    };
-
-    // Cửa sổ đang phóng to thì hệ điều hành bỏ qua `set_position`: phải thu về trước.
-    widget.unmaximize().map_err(|e| e.to_string())?;
-    widget
-        .set_position(monitors[target].work_area().position)
-        .map_err(|e| e.to_string())?;
-    widget.maximize().map_err(|e| e.to_string())
-}
-
 #[tauri::command]
 fn toggle_ghost_mode(window: tauri::Window, enabled: bool) -> Result<(), String> {
     window
@@ -644,11 +604,7 @@ fn handle_tray_menu_event(handle: &tauri::AppHandle, menu_id: &str) {
     match parse_tray_menu_id(menu_id) {
         Some(TrayAction::Open) => show_lyra_windows(handle),
         Some(TrayAction::Hide) => hide_lyra_windows(handle),
-        Some(TrayAction::NextMonitor) => {
-            if let Err(e) = move_widget_to_next_monitor(handle) {
-                tracing::warn!("[LIVA Tauri] Không chuyển được Lyra sang màn hình khác: {e}");
-            }
-        }
+        Some(TrayAction::NextMonitor) => monitors::move_to_next(handle),
         Some(TrayAction::Quit) => request_graceful_quit(handle),
         None => tracing::debug!("Bỏ qua mục menu tray không rõ: {menu_id}"),
     }
@@ -1935,6 +1891,7 @@ pub fn run() {
         .manage(BackgroundServicesState::default())
         .manage(InteractiveZones::default())
         .manage(EcoModeState::default())
+        .manage(monitors::CurrentMonitor::default())
         .manage(StrongholdKey(Mutex::new(None)))
         .manage(StrongholdVaultLock::default())
         .manage(GlobalShortcutStatusState::default())
@@ -2160,6 +2117,15 @@ pub fn run() {
                         continue;
                     }
 
+                    // Đọc mỗi vòng: kéo Lyra qua mép màn hình mà dùng vị trí cũ thì cửa sổ
+                    // cho chuột xuyên qua và người dùng đánh rơi nhân vật giữa chừng.
+                    if let Ok(origin) = widget_window.inner_position() {
+                        if cached_origin != (origin.x, origin.y) {
+                            cached_origin = (origin.x, origin.y);
+                            cached_scale_factor = None;
+                        }
+                    }
+
                     let now = std::time::Instant::now();
                     // Refresh cached properties every 1000ms (or 2000ms in Eco Mode)
                     let cache_ttl_ms = if is_eco { 2000 } else { 1000 };
@@ -2167,9 +2133,7 @@ pub fn run() {
                         || now.duration_since(last_property_check).as_millis() > cache_ttl_ms
                     {
                         cached_scale_factor = Some(widget_window.scale_factor().unwrap_or(1.0));
-                        if let Ok(origin) = widget_window.inner_position() {
-                            cached_origin = (origin.x, origin.y);
-                        }
+                        monitors::watch(&handle_clone, &widget_window);
                         last_property_check = now;
                     }
 
@@ -2254,6 +2218,8 @@ pub fn run() {
             toggle_ghost_mode,
             set_eco_mode,
             update_interactive_zones,
+            monitors::widget_monitors,
+            monitors::widget_move_to_monitor,
             open_dashboard,
             open_setup,
             vault_secret_present,
@@ -2976,28 +2942,9 @@ mod h2_migration_tests {
 #[cfg(test)]
 mod multi_monitor_tests {
     use super::{
-        check_cursor_in_zones, cursor_in_window, next_monitor_index, parse_tray_menu_id, Rect,
-        TrayAction, TRAY_MENU_NEXT_MONITOR_ID,
+        check_cursor_in_zones, cursor_in_window, parse_tray_menu_id, Rect, TrayAction,
+        TRAY_MENU_NEXT_MONITOR_ID,
     };
-
-    #[test]
-    fn next_monitor_cycles_left_to_right_and_wraps() {
-        // Màn chính liệt kê trước, màn phụ nằm bên TRÁI nên có toạ độ âm.
-        let origins = [(0, 0), (-1920, 0), (1920, 0)];
-        assert_eq!(next_monitor_index(&origins, Some((-1920, 0))), Some(0));
-        assert_eq!(next_monitor_index(&origins, Some((0, 0))), Some(2));
-        assert_eq!(next_monitor_index(&origins, Some((1920, 0))), Some(1));
-    }
-
-    #[test]
-    fn next_monitor_handles_stacked_single_and_unknown() {
-        let stacked = [(0, 1080), (0, 0)];
-        assert_eq!(next_monitor_index(&stacked, Some((0, 0))), Some(0));
-        assert_eq!(next_monitor_index(&stacked, Some((0, 1080))), Some(1));
-        assert_eq!(next_monitor_index(&stacked, None), Some(1));
-        assert_eq!(next_monitor_index(&[(0, 0)], Some((0, 0))), None);
-        assert_eq!(next_monitor_index(&[], None), None);
-    }
 
     #[test]
     fn click_zone_follows_the_window_on_a_second_monitor() {

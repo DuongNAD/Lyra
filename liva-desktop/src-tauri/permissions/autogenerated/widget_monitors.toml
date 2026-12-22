@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-monitors"
+description = "Enables the widget_monitors command without any pre-configured scope."
+commands.allow = ["widget_monitors"]
+
+[[permission]]
+identifier = "deny-widget-monitors"
+description = "Denies the widget_monitors command without any pre-configured scope."
+commands.deny = ["widget_monitors"]

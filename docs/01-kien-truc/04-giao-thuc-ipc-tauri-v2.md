@@ -43,6 +43,7 @@ Chế độ "ghost" của widget không dùng hook chuột hệ thống: một l
 | `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh |
 | `voice_interrupt` | widget | Có, chỉ `widget` | Ngắt lượt thoại đang phát; **không nhận tham số** |
 | `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Không | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác |
+| `widget_monitors`, `widget_move_to_monitor` | widget | Có, chỉ `widget` | Đọc danh sách màn hình và chuyển cửa sổ nhân vật sang màn kề (`liva-desktop/src-tauri/src/monitors.rs`); phát sự kiện `widget:monitor-changed` khi đổi màn |
 | `open_dashboard` | widget, setup | Không | Hiện hoặc tạo lại cửa sổ `dashboard` |
 | `open_setup` | dashboard | Không | Mở cửa sổ `setup` |
 | `vault_secret_present`, `store_vault_secret`, `delete_vault_secret` | dashboard | Có, qua `liva-desktop/src-tauri/src/lib.rs#authorize_vault_window` | Đọc/ghi/xoá bí mật trong kho Stronghold (cả ba lệnh gọi `authorize_vault_window(window.label())` và từ chối nhãn khác `dashboard`) |

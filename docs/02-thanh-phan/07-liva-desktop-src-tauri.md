@@ -8,6 +8,7 @@ covers:
   - liva-desktop/src-tauri/Cargo.toml
   - liva-desktop/src-tauri/tauri.conf.json
   - liva-desktop/src-tauri/src/lib.rs
+  - liva-desktop/src-tauri/src/monitors.rs
   - liva-desktop/src-tauri/capabilities/widget.json
   - liva-desktop/src-tauri/capabilities/dashboard.json
   - liva-desktop/src-tauri/capabilities/setup.json
@@ -43,7 +44,7 @@ Ba capability gắn đúng một cửa sổ mỗi cái (`liva-desktop/src-tauri/
 
 | Capability | Lệnh/permission được phép |
 |---|---|
-| `widget` | `native_ipc_call(_stream)`, bốn lệnh `voice_*`, `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones`, `open_dashboard`, nghe sự kiện (`liva-desktop/src-tauri/capabilities/widget.json:6-19`) |
+| `widget` | `native_ipc_call(_stream)`, bốn lệnh `voice_*`, `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones`, `widget_monitors`, `widget_move_to_monitor`, `open_dashboard`, nghe sự kiện (`liva-desktop/src-tauri/capabilities/widget.json:6-19`) |
 | `dashboard` | `native_ipc_call(_stream)`, `open_setup`, ba lệnh vault, `get_global_shortcut_status`, `get_timer_notification_enabled`, `set_timer_notification_enabled`, `autostart:allow-is-enabled`/`allow-enable`/`allow-disable`, `notification:allow-is-permission-granted`/`allow-request-permission` (không cấp `notification:default`/`allow-notify`/`allow-show` trên cả ba cửa sổ), nghe sự kiện, thu nhỏ/phóng to/ẩn cửa sổ, `dialog:allow-open`, `process:allow-exit`/`allow-restart` (`liva-desktop/src-tauri/capabilities/dashboard.json:6-31`) |
 | `setup` | `native_ipc_call(_stream)`, `open_dashboard`, nghe sự kiện, đóng cửa sổ (`liva-desktop/src-tauri/capabilities/setup.json:6-13`) |
 
@@ -100,7 +101,7 @@ Bộ cài NSIS, cài theo người dùng hiện tại, tiếng Việt và tiến
 ## 9. Hạn chế đã biết
 
 - System tray có từ K33 (không còn là hạn chế): `liva-desktop/src-tauri/Cargo.toml` bật feature `tray-icon` của `tauri`; `liva-desktop/src-tauri/src/lib.rs#setup_system_tray` dựng biểu tượng `lyra-tray` với menu Mở/Ẩn/Chuyển Lyra sang màn hình khác/Thoát, và `liva-desktop/src-tauri/src/lib.rs#window_close_policy` làm nút đóng cửa sổ `dashboard` chỉ ẩn cửa sổ (`ClosePolicy::HideInstead`) cho tới khi chọn Thoát ở tray (test `liva-desktop/src-tauri/src/lib.rs#k33_tray_quit_tests`).
-- Nhiều màn hình: widget phủ kín **một** màn hình; mục tray "Chuyển Lyra sang màn hình khác" đưa nó sang màn kế tiếp theo thứ tự trái → phải, trên → dưới rồi quay vòng (`liva-desktop/src-tauri/src/lib.rs#move_widget_to_next_monitor`, test `liva-desktop/src-tauri/src/lib.rs#multi_monitor_tests`). **[THIẾU]** nhân vật tự đi hoặc được kéo qua mép sang màn bên cạnh, và nhớ màn đã chọn cho lần mở sau.
+- Nhiều màn hình (`liva-desktop/src-tauri/src/monitors.rs`): widget phủ kín **một** màn hình. Mục tray "Chuyển Lyra sang màn hình khác" đưa nó sang màn kế tiếp theo thứ tự trái → phải, trên → dưới rồi quay vòng (`liva-desktop/src-tauri/src/monitors.rs#move_to_next`). Hai lệnh chỉ dành cho widget: `widget_monitors` trả màn hiện tại, danh sách màn (pixel vật lý) và màn kề bốn phía; `widget_move_to_monitor({ direction })` chuyển sang màn kề và chỉ trả về khi cửa sổ đã phủ kín màn mới. Mọi lần đổi màn phát sự kiện `widget:monitor-changed { current }`; rút màn đang đứng thì Lyra về màn chính (`liva-desktop/src-tauri/src/monitors.rs#watch`). **[MỘT PHẦN]** giao diện chưa gọi hai lệnh này nên nhân vật chưa tự đi hoặc được kéo qua mép; chưa nhớ màn đã chọn cho lần mở sau; chưa thử trên macOS nhiều màn.
 - `set_eco_mode`, `toggle_ghost_mode` và hai sự kiện Eco Mode là mã mồ côi trên bản build (mục 4, 5 và 7).
 - Dashboard có quyền gọi `cua:query_audit_logs` nhưng chưa có màn hình nào hiển thị sổ kiểm toán CUA (xem [liva-cua](05-liva-cua.md)).
 - Ghost Mode dựa trên thăm dò định kỳ, nên trạng thái click xuyên qua có thể trễ tới một chu kỳ (30–500 ms khi có vùng tương tác; 1000 ms khi widget ẩn hoặc danh sách vùng rỗng; dài hơn ở Eco Mode) sau khi con trỏ đổi vùng.
