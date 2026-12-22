@@ -8,6 +8,7 @@
  * - Phantom Bounding Box Fix (Phương án 1: pointer-events + IPC)
  */
 import { useAvatarGround } from "./composables/useAvatarGround";
+import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
 import {
   ref,
   shallowRef,
@@ -114,6 +115,22 @@ const engineMode = ref<EngineMode>('3D');
 const activeModelConfig = ref<WidgetModelConfig | null>(null);
 const hardwareInfo = ref<string>('');
 const engineStatus = ref<string>('booting');
+
+// Trang phục: đổi tệp model theo bộ đang chọn ở dashboard.
+const wardrobe = useWardrobe();
+const wornModelConfig = computed(() =>
+  activeModelConfig.value
+    ? dressModel(activeModelConfig.value, wardrobe.outfits.value, wardrobe.selection.value)
+    : null,
+);
+const wardrobeNotice = ref('');
+/** Bộ mới nạp hỏng: trả lựa chọn về bộ còn trên màn và báo một câu ngắn, tự tắt. */
+const onModelLoadFailed = ({ failed, displayed }: { failed: string; displayed: string | null }) => {
+  const outfit = wardrobe.revert(failed, displayed, activeModelConfig.value?.filename);
+  if (!outfit) return;
+  wardrobeNotice.value = t('av_wardrobe_failed', { name: outfit.ten });
+  setTimeout(() => { wardrobeNotice.value = ''; }, 6000);
+};
 
 const applyWidgetConfig = (config: GatewayPayload, source: string) => {
   const nextEngine = resolveEngineFromConfig(config);
@@ -1541,7 +1558,7 @@ onDeactivated(() => {
     <component
       :is="activeEngine"
       ref="engineRef"
-      :modelConfig="activeModelConfig"
+      :modelConfig="wornModelConfig"
       :fullScreen="true"
       :screenPos="avatarScreenPos"
       :avatarScale="avatarScale"
@@ -1549,8 +1566,10 @@ onDeactivated(() => {
       :hostHandlesFailure="true"
       style="position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%"
       @avatar-failure="avatarFailure = $event"
+      @model-load-failed="onModelLoadFailed"
     />
     <AvatarFallback v-if="avatarFailure" :kind="avatarFailure" :state="avatarRimState" />
+    <div v-if="wardrobeNotice" class="wardrobe-notice" role="status">{{ wardrobeNotice }}</div>
     <!-- U16: đồng hồ chi phí. `pointer-events: none` để không phá Ghost Mode
          (widget phải click xuyên qua được). -->
     <div class="resource-meter-slot">
@@ -2691,5 +2710,20 @@ onDeactivated(() => {
   .tool-panel-fade-leave-active {
     transition: none;
   }
+}
+
+.wardrobe-notice {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 100;
+  max-width: 320px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(20, 20, 32, 0.9);
+  color: #f2f2f7;
+  font-size: 12px;
+  pointer-events: none;
 }
 </style>

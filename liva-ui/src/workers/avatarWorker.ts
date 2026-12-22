@@ -1685,8 +1685,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
           avatarRoot.remove(vrm.scene);
           vrm = null;
         }
-        emotionLayer.reset();
-        mood.reset();
+        // Không reset cảm xúc, tâm trạng và trạng thái nghe/nói: đổi trang phục phải giữ nguyên.
 
         VRMUtils.removeUnnecessaryVertices(gltf.scene);
         VRMUtils.combineSkeletons(gltf.scene);
@@ -1712,7 +1711,6 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         aliveLayer.reset();
         idleLifeLayer.reset();
         speechGestureLayer.reset();
-        conversationalBehavior.reset();
         lastBehaviorSample = null;
         lastThinkingPoseActive = false;
         hasExternalLookAtTarget = false;
@@ -1759,7 +1757,9 @@ export function deepDispose(root: THREE.Object3D) {
     if (obj.material) {
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       mats.forEach((m) => {
-        Object.values(m).forEach((val) => {
+        // MToon giữ texture trong uniforms, `Object.values(m)` không thấy.
+        const uniforms = (m as { uniforms?: Record<string, { value?: unknown }> }).uniforms;
+        [...Object.values(m), ...Object.values(uniforms ?? {}).map((u) => u?.value)].forEach((val) => {
           if (
             val &&
             typeof val === 'object' &&

@@ -162,6 +162,12 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
 | Đèn báo ghi màn hình U20 (`data-testid="u20-recording-badge"`) | Viên thuốc góc trên-trái `"● Đang ghi"` không cho ẩn trong `WidgetApp.vue`, mặc định fail-closed `false`; đồng bộ qua `consent:get` lúc mount và sự kiện Tauri `consent:changed` (ẩn ngay khi tạm dừng `game_mode` hoặc khi thu hồi); đăng ký vào `extraZoneRefs` để bấm được trong Ghost Mode; 1 click gọi `consent:revoke` (lệnh một chiều của `TauriWidget`) | **[OK]** — kiểm bằng `liva-ui/tests/components/WidgetAppTauri.test.ts` |
 | Ctrl+Shift+S | Gửi `vision:capture`; kết quả tới thành `vision:capture_response` nhưng `handleGatewayMessage` không có nhánh cho nó, cờ `isSensing` tự tắt sau 30 000 ms (`liva-ui/src/WidgetApp.vue#handleKeydown`) | **[THIẾU]** |
 
+### 4.6 Trang phục (tủ đồ PA1)
+
+Mỗi bộ đồ là một tệp VRM hoàn chỉnh, đổi đồ là đổi cả tệp. `liva-ui/src/utils/avatarWardrobe.ts#parseWardrobe` kiểm `/models/vrm/tu-do.json` (schema `liva-tu-do-v1`, mẫu `tu-do.mau.json`; danh sách, ảnh nhỏ và model đều ngoài git), chỉ nhận tên tệp trần; thiếu hoặc hỏng thì không có tủ đồ. Dashboard hiện mục Trang phục (`AvatarWardrobe.vue` trong trang Avatar) khi nhân vật đang dùng có từ hai bộ. Lựa chọn theo từng nhân vật lưu ở `localStorage` khoá `liva_avatar_outfit`, widget nhận qua sự kiện `storage` (không cần `config_updated`).
+
+Model cũ ở trên màn tới khi model mới nạp xong; nạp hỏng thì giữ model cũ, lựa chọn được trả lại và widget hiện một câu ngắn. `liva-ui/src/components/VRMEngine.vue#loadSelectedModel` nạp lần lượt nên lần chọn sau cùng thắng. Trang Cốc chưa áp dụng tủ đồ. **[MỘT PHẦN]** — chưa chạy trong bản build Tauri (hai cửa sổ thật).
+
 ## 5. Dashboard
 
 `liva-ui/src/DashboardApp.vue` là khung một trang: thanh tiêu đề tự vẽ (`TitleBar.vue`: thu nhỏ, phóng to/thu về, nút đóng chỉ **ẩn** cửa sổ — `liva-ui/src/components/dashboard/TitleBar.vue#close`), thanh bên 14 mục + mục Cài đặt (thêm `reports` ở N22b và `cup` ở D14) (`liva-ui/src/components/dashboard/Sidebar.vue#settingsItem`), vùng nội dung bọc `<KeepAlive>` và thanh trạng thái. `onMounted` gọi `gateway.init()`. Các lớp phủ:

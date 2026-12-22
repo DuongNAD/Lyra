@@ -1867,3 +1867,37 @@ describe('use3DModel', () => {
   });
 });
 
+
+describe('use3DModel — đổi trang phục', () => {
+  it('nạp hỏng giữ model cũ; đổi 10 lần chỉ còn một model, bộ cũ được giải phóng cả texture trong uniforms', async () => {
+    const { Object3D, Mesh, BoxGeometry, ShaderMaterial, Texture } = THREE;
+    const disposed = new Set<string>();
+    const makeGltf = (name: string) => {
+      const texture = new Texture();
+      texture.addEventListener('dispose', () => disposed.add(name));
+      const scene = new Object3D();
+      scene.name = name;
+      scene.add(new Mesh(new BoxGeometry(), new ShaderMaterial({ uniforms: { map: { value: texture } } })));
+      return { scene, userData: { vrm: { ...mockVRM, scene } } };
+    };
+    const model = use3DModel();
+    const root = () => model.scene.getObjectByName('bo-0')?.parent ?? null;
+
+    mockLoadGLTF.mockImplementationOnce((_p, onLoad) => onLoad(makeGltf('bo-0')));
+    await model.loadModel('models/vrm/a.vrm');
+    const avatarRoot = root()!;
+
+    mockLoadGLTF.mockImplementationOnce((_p, _l, _pr, onError) => onError(new Error('hỏng')));
+    await expect(model.loadModel('models/vrm/b.vrm')).rejects.toThrow('hỏng');
+    expect(avatarRoot.children.map((c) => c.name)).toEqual(['bo-0']);
+    expect(disposed.size).toBe(0);
+
+    for (let i = 1; i <= 10; i += 1) {
+      mockLoadGLTF.mockImplementationOnce((_p, onLoad) => onLoad(makeGltf(`bo-${i}`)));
+      await model.loadModel('models/vrm/a.vrm');
+    }
+    expect(avatarRoot.children.map((c) => c.name)).toEqual(['bo-10']);
+    expect(disposed.size).toBe(10);
+    model.dispose();
+  });
+});

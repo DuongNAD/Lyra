@@ -86,6 +86,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'avatarFailure', kind: AvatarFailureKind | null): void;
+  /** Nạp model hỏng; `displayed` là model còn trên màn (nếu có). */
+  (e: 'modelLoadFailed', paths: { failed: string; displayed: string | null }): void;
 }>();
 
 const failure = ref<AvatarFailureKind | null>(null);
@@ -97,6 +99,10 @@ let hasDisplayedModel = false;
 /** Đang trong `initRenderer()`: lỗi báo đồng bộ lúc này là worker không khởi động được. */
 let isStartingRenderer = false;
 let loadSequence = 0;
+/** Lượt nạp đang chạy; nạp lần lượt để lần bấm sau luôn thắng. */
+let pendingLoad: Promise<void> | null = null;
+/** Đường dẫn model đang hiện. */
+let displayedPath: string | null = null;
 
 function reportFailure(kind: AvatarFailureKind | null) {
   failure.value = isRenderBroken ? 'render' : kind;
@@ -363,11 +369,26 @@ function captureFrameForAI(): string | null {
   return captureFrame();
 }
 
-const loadSelectedModel = async (config: ModelConfig | undefined) => {
+const loadSelectedModel = (config: ModelConfig | undefined) => {
+  const sequence = ++loadSequence;
+  // Yêu cầu đã bị yêu cầu mới hơn thay thế khi còn xếp hàng thì bỏ qua.
+  const run = async () => {
+    if (sequence === loadSequence) await applyModel(config, sequence);
+  };
+  const next = pendingLoad ? pendingLoad.then(run) : run();
+  pendingLoad = next;
+  void next.finally(() => {
+    if (pendingLoad === next) pendingLoad = null;
+  });
+  return next;
+};
+
+const applyModel = async (config: ModelConfig | undefined, sequence: number) => {
   const resolved = resolveAvatarModelCandidates(config);
   const candidates = resolved.candidates;
   let activeModelPath: string | null = resolved.primaryPath;
-  const sequence = ++loadSequence;
+  if (activeModelPath && activeModelPath === displayedPath) return;
+  let loaded = false;
 
   try {
     logger.info('[VRMEngine]', 'Loading model', {
@@ -381,7 +402,6 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     }
 
     let lastError: unknown = null;
-    let loaded = false;
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
       activeModelPath = candidate;
@@ -403,6 +423,8 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     if (!loaded) {
       throw lastError ?? new Error('No model path provided');
     }
+    displayedPath = activeModelPath;
+    hasDisplayedModel = true;
 
     if (currentModelFormat.value === 'vrm') {
       const animations = await loadAnimationClips();
@@ -413,7 +435,6 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     }
     isLoaded.value = true;
     loadError.value = null;
-    hasDisplayedModel = true;
     if (sequence === loadSequence) reportFailure(null);
     logger.info('[VRMEngine]', 'Model loaded successfully', {
       modelPath: activeModelPath,
@@ -423,11 +444,18 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     const errMsg = e instanceof Error ? e.message : String(e);
     logger.warn('[VRMEngine]', `Model "${activeModelPath}" load failed: ${errMsg}`, e);
 
-    loadError.value = `Model load failed: ${errMsg}`;
+    // Nạp hỏng không gỡ model cũ: còn model trên màn thì giữ, không coi là lỗi avatar.
+    const isKeeping = hasDisplayedModel && resolved.primaryPath !== null;
+    loadError.value = isKeeping ? null : `Model load failed: ${errMsg}`;
     if (sequence === loadSequence) {
-      // Lần nạp mới đã bỏ model cũ khỏi cảnh, không còn gì để giữ lại.
-      hasDisplayedModel = false;
-      reportFailure('missing-model');
+      if (!isKeeping) {
+        hasDisplayedModel = false;
+        displayedPath = null;
+        reportFailure('missing-model');
+      }
+      if (!loaded && resolved.primaryPath) {
+        emit('modelLoadFailed', { failed: resolved.primaryPath, displayed: displayedPath });
+      }
     }
 
     isLoaded.value = true;

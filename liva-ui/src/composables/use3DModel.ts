@@ -241,8 +241,9 @@ function deepDispose(root: THREE.Object3D) {
     if (obj.material) {
       const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
       materials.forEach((mat) => {
-        // Quét tất cả texture maps (diffuse, normal, emissive, etc.)
-        Object.values(mat).forEach((val) => {
+        // Quét tất cả texture maps; MToon giữ chúng trong uniforms.
+        const uniforms = (mat as { uniforms?: Record<string, { value?: unknown }> }).uniforms;
+        [...Object.values(mat), ...Object.values(uniforms ?? {}).map((u) => u?.value)].forEach((val) => {
           if (
             val &&
             typeof val === 'object' &&
@@ -909,13 +910,15 @@ export function use3DModel(
   /**
    * Dispose previous model (VRM or FBX) — prevents VRAM leak on swap.
    */
-  function disposePreviousModel() {
-    emotionLayer.reset();
-    mood.reset();
+  function disposePreviousModel(keepMood = false) {
+    if (!keepMood) {
+      emotionLayer.reset();
+      mood.reset();
+    }
     aliveLayer.reset();
     idleLifeLayer.reset();
     speechGestureLayer.reset();
-    conversationalBehavior.reset();
+    if (!keepMood) conversationalBehavior.reset();
     lastBehaviorSample = null;
     lastThinkingPoseActive = false;
     hasExternalLookAtTarget = false;
@@ -977,12 +980,12 @@ export function use3DModel(
   async function loadModel(path: string, onProgress?: (pct: number) => void) {
     // Dispose previous model (VRM or FBX) — critical for memory
     logger.info('[use3DModel]', 'loadModel called', { path });
-    disposePreviousModel();
 
     const ext = path.split('.').pop()?.toLowerCase();
     logger.info('[use3DModel]', 'Resolved model extension', { ext, path });
 
     if (ext === 'fbx') {
+      disposePreviousModel();
       await loadFBX(path, onProgress);
     } else {
       await loadVRM(path, onProgress);
@@ -1034,6 +1037,8 @@ export function use3DModel(
           // thế do chính thư viện chỉ định cho một hàm đã deprecated, nên
           // không làm gì mới là lựa chọn tệ hơn.
           VRMUtils.rotateVRM0(loadedVRM);
+          // Chỉ gỡ model cũ khi model mới đã nạp xong; nạp hỏng thì model cũ còn nguyên.
+          disposePreviousModel(true);
           naturalBlink.reset();
           blinkTracker.reset();
           loadedClipSet.clear();

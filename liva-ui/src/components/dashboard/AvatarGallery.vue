@@ -5,7 +5,11 @@
  * Đồng bộ SSOT: Gateway liva-config.json + quét thư mục models/ + hot-swap Widget
  */
 import { GROUND_MODES, readGroundMode, writeGroundMode, type GroundMode } from '../../composables/useAvatarGround';
-import { ref, onMounted, onActivated, watch } from "vue";
+import { ref, computed, onMounted, onActivated, watch } from "vue";
+import AvatarWardrobe from "./AvatarWardrobe.vue";
+import { outfitByPath, useWardrobe, wardrobeFor } from "../../utils/avatarWardrobe";
+import { normalizeModelConfig } from "../../utils/widgetAvatarConfig";
+import type { GatewayPayload } from "../../types/gateway";
 import { useGateway } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
 import {
@@ -40,6 +44,12 @@ const mapGatewayModels = (raw: Record<string, unknown>[], type: '2d' | '3d'): Av
     type,
     format: (m.format as AvatarModelInfo['format']) ?? (type === '2d' ? 'live2d' : 'fbx'),
   }));
+
+// Trang phục của nhân vật đang dùng (cùng cách chọn tệp với widget).
+const { outfits, selection, select } = useWardrobe();
+const wardrobe = computed(() =>
+  wardrobeFor(outfits.value, selection.value, normalizeModelConfig((gateway.configData.value ?? {}) as unknown as GatewayPayload, '3D').filename),
+);
 
 const resolveModelLabel = (model: AvatarModelInfo) => {
   const parts = model.filename.split('/').filter(Boolean);
@@ -90,6 +100,9 @@ const pushConfig = async (patch: Record<string, unknown>) => {
 };
 
 const activateModel = async (model: AvatarModelInfo) => {
+  // Chọn thẳng tệp của một bộ đồ thì mặc đúng bộ đó.
+  const outfit = model.type === '3d' ? outfitByPath(outfits.value, model.filename) : undefined;
+  if (outfit) select(outfit.nhanVat, outfit.id);
   models3D.value = models3D.value.map((m) => ({ ...m, isActive: m.filename === model.filename }));
   models2D.value = models2D.value.map((m) => ({ ...m, isActive: m.filename === model.filename }));
   await pushConfig(buildAvatarConfigPatch(model, engineMode.value));
@@ -299,6 +312,13 @@ onActivated(() => syncFromGateway());
       <span class="active-model-label">Active model</span>
       <code class="active-model-code">{{ String(gateway.configData.value?.ui?.activeModel?.filename ?? '') }}</code>
     </div>
+
+    <AvatarWardrobe
+      v-if="activeTab === '3d' && wardrobe"
+      :items="wardrobe.items"
+      :worn-id="wardrobe.worn.id"
+      @pick="select($event.nhanVat, $event.id)"
+    />
 
     <!-- Model Grid -->
     <div class="model-grid">
