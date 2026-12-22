@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
-import { defineComponent, KeepAlive, nextTick, ref } from 'vue';
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue';
 
 const initRendererMock = vi.fn();
 const loadModelMock = vi.fn().mockResolvedValue(true);
@@ -62,6 +62,7 @@ vi.mock('../../src/composables/use3DModel', () => ({
     setFaceTrackingActive: setFaceTrackingActiveMock,
     playGesture: playGestureMock,
     dispose: disposeVRMMock,
+    getScreenBounds: () => null,
   }),
 }));
 
@@ -82,6 +83,7 @@ vi.mock('../../src/composables/useFaceTracking', () => ({
 }));
 
 import VRMEngine from '../../src/components/VRMEngine.vue';
+import { useWidgetWindow } from '../../src/composables/useWidgetWindow';
 
 describe('VRMEngine.vue', () => {
   beforeEach(() => {
@@ -108,6 +110,41 @@ describe('VRMEngine.vue', () => {
     fire(window, 'pointermove', -40, 300);
     expect(wrapper.emitted('dragOutside')).toEqual([['right'], ['left']]);
     fire(window, 'pointerup', -40, 300);
+    wrapper.unmount();
+  });
+
+  it('đang kéo nhân vật thì cả cửa sổ bắt chuột (đọc qua template ref thật)', async () => {
+    const invokeBackend = vi.fn().mockResolvedValue(undefined);
+    const engineRef = ref<any>(null);
+    let updateZones: () => void = () => {};
+    const Host = defineComponent({
+      setup() {
+        updateZones = useWidgetWindow({
+          isCollapsed: ref(true),
+          messagesLength: ref(0),
+          toolPanel: ref(null),
+          chatUIRef: ref(null),
+          chatContainer: ref(null),
+          miniIconsRef: ref(null),
+          toolPanelZoneRef: ref(null),
+          engineRef,
+          platform: { invokeBackend } as any,
+        }).updateInteractiveZones;
+        return () => h(VRMEngine, { ref: engineRef, modelConfig: { filename: 'avatar.vrm' } });
+      },
+    });
+    const wrapper = mount(Host);
+    await flushPromises();
+    const fire = (target: EventTarget, type: string, clientX: number) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: 300 }));
+    fire(wrapper.find('canvas').element, 'pointerdown', 300);
+    fire(window, 'pointermove', 400);
+    expect(engineRef.value.isDragging).toBe(true);
+    updateZones();
+    expect(invokeBackend).toHaveBeenLastCalledWith('update_interactive_zones', {
+      zones: [{ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }],
+    });
+    fire(window, 'pointerup', 400);
     wrapper.unmount();
   });
 

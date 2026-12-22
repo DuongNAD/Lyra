@@ -51,6 +51,8 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
   /** Đang mờ đi để dời cửa sổ. */
   const isCrossing = ref(false);
   let travelling = false;
+  /** Một lần dời cửa sổ tại một thời điểm, dù đi bộ hay đang kéo. */
+  let moveInFlight = false;
   let disposed = false;
   let strollTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -62,9 +64,10 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
     }
   }
 
-  async function requestMove(direction: MonitorDirection): Promise<boolean> {
+  async function requestMove(direction: MonitorDirection, atCursor = false): Promise<boolean> {
     try {
-      const reply = (await options.invoke('widget_move_to_monitor', { direction })) as { moved?: unknown } | null;
+      const args = atCursor ? { direction, atCursor } : { direction };
+      const reply = (await options.invoke('widget_move_to_monitor', args)) as { moved?: unknown } | null;
       const moved = reply?.moved === true;
       if (moved) await refresh();
       return moved;
@@ -76,7 +79,8 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
 
   /** Mờ đi, dời cửa sổ, hiện lại ở mép đối diện. `false` = vẫn ở màn cũ. */
   async function cross(direction: MonitorDirection): Promise<boolean> {
-    if (isCrossing.value || disposed || !neighbours.value?.[direction]) return false;
+    if (moveInFlight || disposed || !neighbours.value?.[direction]) return false;
+    moveInFlight = true;
     isCrossing.value = true;
     try {
       await sleep(MONITOR_FADE_MS);
@@ -89,6 +93,7 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
       return moved;
     } finally {
       isCrossing.value = false;
+      moveInFlight = false;
     }
   }
 
@@ -123,15 +128,16 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
 
   /**
    * Đang kéo mà con trỏ đã sang màn bên cạnh: dời cửa sổ theo ngay, không mờ và không đặt lại chỗ
-   * (lần rê chuột kế tiếp đã đặt nhân vật đúng dưới con trỏ).
+   * (lần rê chuột kế tiếp đã đặt nhân vật đúng dưới con trỏ). Vỏ chỉ dời khi con trỏ thật sự ở màn
+   * khác: ra khỏi cửa sổ có thể mới chỉ là vào thanh menu hoặc Dock.
    */
   async function followDrag(direction: MonitorDirection): Promise<boolean> {
-    if (isCrossing.value || disposed || !neighbours.value?.[direction]) return false;
-    isCrossing.value = true;
+    if (moveInFlight || disposed || !neighbours.value?.[direction]) return false;
+    moveInFlight = true;
     try {
-      return await requestMove(direction);
+      return await requestMove(direction, true);
     } finally {
-      isCrossing.value = false;
+      moveInFlight = false;
     }
   }
 

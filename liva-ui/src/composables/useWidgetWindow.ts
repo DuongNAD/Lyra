@@ -182,7 +182,8 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     }
 
     const avatarBounds = engineRef.value?.getScreenBounds?.();
-    const isDraggingAvatar = (engineRef.value as { isDragging?: { value?: boolean } } | null)?.isDragging?.value;
+    // Qua template ref, `isDragging` mà VRMEngine expose đã được mở ref: là boolean.
+    const isDraggingAvatar = engineRef.value?.isDragging === true;
 
     if (isDraggingAvatar) {
       zones.push({

@@ -118,4 +118,26 @@ describe('useMonitorTravel — Lyra đi qua nhiều màn hình (giả lập)', (
     expect(moves()).toHaveLength(1);
     expect(engine.teleport).not.toHaveBeenCalled();
   });
+
+  it('kéo qua mép thì không mờ, và báo cho vỏ biết đây là đang kéo', async () => {
+    const { travel, moves } = setup({ sides: { right: 'B' } });
+    await travel.refresh();
+    const done = travel.followDrag('right');
+    expect(travel.isCrossing.value).toBe(false);
+    expect(await done).toBe(true);
+    expect(moves()).toEqual([['widget_move_to_monitor', { direction: 'right', atCursor: true }]]);
+  });
+
+  it('đang dời theo chuột thì không đi bộ sang màn, và ngược lại', async () => {
+    const { travel, moves } = setup({ sides: { right: 'B' } });
+    await travel.refresh();
+    const drag = travel.followDrag('right');
+    expect(await travel.cross('right')).toBe(false);
+    await drag;
+    const walk = travel.cross('right');
+    expect(await travel.followDrag('right')).toBe(false);
+    await vi.advanceTimersByTimeAsync(MONITOR_FADE_MS + 10);
+    expect(await walk).toBe(true);
+    expect(moves()).toHaveLength(2);
+  });
 });

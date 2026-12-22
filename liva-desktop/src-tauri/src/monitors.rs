@@ -141,6 +141,31 @@ fn disambiguate(monitors: &mut [MonitorInfo]) {
     }
 }
 
+/// Đang kéo: chỉ sang màn mà con trỏ thật sự nằm trên đó. Con trỏ ra ngoài cửa sổ chưa
+/// đủ, vì cửa sổ chỉ phủ work area nên thanh menu và Dock vẫn thuộc màn đang đứng.
+/// `cursor` ở mặt phẳng chung.
+fn drag_target(monitors: &[MonitorInfo], current: usize, cursor: (f64, f64)) -> Option<usize> {
+    monitors
+        .iter()
+        .position(|m| {
+            let (x, y, width, height) = shared_rect(m);
+            (x as f64..(x + width) as f64).contains(&cursor.0)
+                && (y as f64..(y + height) as f64).contains(&cursor.1)
+        })
+        .filter(|i| *i != current)
+}
+
+fn cursor_target(window: &tauri::WebviewWindow, s: &Snapshot) -> Result<Option<usize>, String> {
+    let at = window.cursor_position().map_err(|e| e.to_string())?;
+    // macOS nhân con trỏ theo tỉ lệ màn chính.
+    let unit = if PER_MONITOR_SCALE {
+        s.infos[s.primary].scale
+    } else {
+        1.0
+    };
+    Ok(drag_target(&s.infos, s.current, (at.x / unit, at.y / unit)))
+}
+
 fn neighbours(monitors: &[MonitorInfo], current: usize) -> Neighbours {
     let id = |to| neighbour_index(monitors, current, to).map(|i| monitors[i].id.clone());
     Neighbours {
@@ -318,15 +343,21 @@ pub fn widget_monitors(window: tauri::WebviewWindow) -> Result<MonitorLayout, St
 }
 
 /// Không có màn kề, hoặc đang chuyển dở, thì `moved = false` chứ không phải lỗi.
+/// `at_cursor` (đang kéo): đích là màn chứa con trỏ, `direction` không quyết định.
 #[tauri::command]
 pub async fn widget_move_to_monitor(
     window: tauri::WebviewWindow,
     direction: Direction,
+    at_cursor: Option<bool>,
 ) -> Result<MoveResult, String> {
     authorize_widget(window.label(), "widget_move_to_monitor")?;
     let moving = lock_moving().await;
     let s = snapshot(&window)?;
-    let target = neighbour_index(&s.infos, s.current, direction);
+    let target = if at_cursor == Some(true) {
+        cursor_target(&window, &s)?
+    } else {
+        neighbour_index(&s.infos, s.current, direction)
+    };
     match (moving, target) {
         (Some(_guard), Some(i)) => Ok(MoveResult {
             moved: true,
@@ -503,6 +534,33 @@ mod tests {
         ];
         assert_eq!(neighbours(&lower, 0).right.as_deref(), Some("retina"));
         assert_eq!(neighbours(&lower, 1).left.as_deref(), Some("ngoai"));
+    }
+
+    #[test]
+    fn drag_moves_only_when_the_cursor_is_on_another_screen() {
+        // Cửa sổ chỉ phủ work area: thanh menu và Dock vẫn thuộc màn đang đứng.
+        let row = [
+            at("a", 0, 0, 1920, 1080),
+            at("b", 1920, 0, 1920, 1080),
+            at("tren", 0, -1080, 1920, 1080),
+        ];
+        assert_eq!(drag_target(&row, 0, (900.0, 5.0)), None, "thanh menu");
+        assert_eq!(drag_target(&row, 0, (900.0, 1075.0)), None, "Dock");
+        assert_eq!(drag_target(&row, 0, (1919.5, 500.0)), None);
+        assert_eq!(drag_target(&row, 0, (1920.0, 500.0)), Some(1));
+        assert_eq!(drag_target(&row, 0, (900.0, -1.0)), Some(2));
+        assert_eq!(drag_target(&row, 0, (-5.0, 500.0)), None, "ngoài mọi màn");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn drag_target_uses_the_shared_point_plane() {
+        let row = [
+            mac("retina", 0, 0, 1512, 982, 2),
+            mac("ngoai", 1512, 0, 1920, 1080, 1),
+        ];
+        assert_eq!(drag_target(&row, 0, (1500.0, 500.0)), None);
+        assert_eq!(drag_target(&row, 0, (1600.0, 500.0)), Some(1));
     }
 
     #[test]
