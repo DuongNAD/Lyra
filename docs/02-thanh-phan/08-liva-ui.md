@@ -1,7 +1,7 @@
 ---
 title: "Thành phần liva-ui: giao diện Vue 3"
 updated: 2026-12-16
-commit: 04dbdf1e
+commit: 5d380e3a1
 status: living
 covers:
   - liva-ui/package.json
@@ -166,7 +166,7 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
 `liva-ui/src/DashboardApp.vue` là khung một trang: thanh tiêu đề tự vẽ (`TitleBar.vue`: thu nhỏ, phóng to/thu về, nút đóng chỉ **ẩn** cửa sổ — `liva-ui/src/components/dashboard/TitleBar.vue#close`), thanh bên 14 mục + mục Cài đặt (thêm `reports` ở N22b và `cup` ở D14) (`liva-ui/src/components/dashboard/Sidebar.vue#settingsItem`), vùng nội dung bọc `<KeepAlive>` và thanh trạng thái. `onMounted` gọi `gateway.init()`. Các lớp phủ:
 
 - Đang nạp hồ sơ: hiện khi `isProfileLoading`; trong Tauri cờ này tắt ngay ở `connect`.
-- Form làm quen (`OnboardingForm.vue`): hiện khi hồ sơ rỗng, kiểm sau 3500 ms (`liva-ui/src/DashboardApp.vue#needsOnboarding`); gửi `update_user_profile`.
+- Form làm quen (`OnboardingForm.vue`): hiện khi hồ sơ rỗng, kiểm sau 3500 ms (`liva-ui/src/DashboardApp.vue#needsOnboarding`); gửi `update_user_profile`. Lớp phủ nằm dưới thanh tiêu đề nên các nút cửa sổ vẫn bấm được; phần dashboard phía sau mang `inert` nên phím Tab không đi vào.
 - "Smart GPU Wizard": chỉ hiện khi `gpuSetupStatus` khác rỗng, mà giá trị này không còn nơi đặt sau khi N4 gỡ nhánh WebSocket `gpu_setup_progress`. **[THIẾU]**
 - Lỗi render bắt bằng `onErrorCaptured` được in nguyên văn kèm stack vào vùng nội dung.
 
