@@ -960,9 +960,9 @@ const {
 const avatarScreenPos = ref({ x: 0.85, y: 1.0 });
 
 // Cỡ nhân vật so với khung nhìn. VRM giữ tỉ lệ người thật (~1.6m) nên trông nhỏ
-// hơn FBX cùng hệ số — FBX bị autoScaleAndCenter kéo lên 1.9. 0.6 cho ra ~31%
-// chiều cao màn hình, xấp xỉ cỡ avatar trước khi mở toàn màn hình.
-const avatarScale = ref(0.6);
+// hơn FBX cùng hệ số — FBX bị autoScaleAndCenter kéo lên 1.9. 0.48 cho ra ~25%
+// chiều cao màn hình (22/12/2026 chủ dự án muốn nhỏ hơn mức 0.6 ≈ 31% trước đó).
+const avatarScale = ref(0.48);
 
 // ═══════════════════════════════════════════════════════
 //  Platform Bridge (Agnostic IPC)
