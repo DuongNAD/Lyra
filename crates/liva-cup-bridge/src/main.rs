@@ -250,10 +250,14 @@ async fn main() {
             state_dir: cli.state_dir,
             wled,
             connect_timeout: Duration::from_millis(cli.health_timeout_ms.max(200)),
+            web_dir: cli.web_dir,
         };
         let probe = SessionAudioProbe::new(cli.session_audio_socket.clone());
         let report = run_health_check_with_audio(&health_cfg, &probe).await;
         print!("{}", format_health_report(&report));
+        if !report.is_healthy() {
+            std::process::exit(1);
+        }
         return;
     }
 

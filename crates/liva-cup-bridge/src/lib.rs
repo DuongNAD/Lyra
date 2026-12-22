@@ -52,9 +52,9 @@ pub use crate::discovery::{
 pub use crate::error::BridgeError;
 pub use crate::health::{
     AudioProbe, CAPABILITY_HARDWARE_AEC, DEFAULT_AUDIO_PROBE_TIMEOUT, DEFAULT_HEALTH_TIMEOUT,
-    HardwareAecMode, HealthConfig, HealthReport, LivaReachability, MicMuteHealth,
-    MockAudioNodesProbe, MockAudioProbe, PairingHealth, SystemAudioProbe, WledHealth,
-    XVF3800_SINK_NODE_PREFIX, XVF3800_SOURCE_NODE_PREFIX, decide_hardware_aec,
+    HardwareAecMode, HealthConfig, HealthReport, IdentityHealth, LivaReachability, MicMuteHealth,
+    MockAudioNodesProbe, MockAudioProbe, PairingHealth, SystemAudioProbe, WebBundleHealth,
+    WledHealth, XVF3800_SINK_NODE_PREFIX, XVF3800_SOURCE_NODE_PREFIX, decide_hardware_aec,
     format_health_report, is_xvf3800_pair, is_xvf3800_sink, run_health_check,
     run_health_check_with_audio,
 };
