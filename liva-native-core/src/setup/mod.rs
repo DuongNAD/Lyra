@@ -993,6 +993,26 @@ mod tests {
     }
 
     #[test]
+    fn moi_giong_piper_deu_tai_kem_tep_cau_hinh() {
+        let m = load_manifest().expect("đọc manifest thật");
+        let giong: Vec<_> = m
+            .files
+            .iter()
+            .filter(|f| f.dest.starts_with("models/piper/") && f.dest.ends_with(".onnx"))
+            .collect();
+        assert!(!giong.is_empty());
+        for f in giong {
+            let cau_hinh = format!("{}.json", f.dest);
+            assert!(
+                m.files
+                    .iter()
+                    .any(|c| c.dest == cau_hinh && c.profile == f.profile && c.group == f.group),
+                "thiếu {cau_hinh}: PiperVoice::load không nạp được giọng này trên bản cài"
+            );
+        }
+    }
+
+    #[test]
     fn goi_mac_dinh_co_giong_truc_ly_va_goi_gon_chi_bo_dung_giong_do() {
         let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         p.pop();
