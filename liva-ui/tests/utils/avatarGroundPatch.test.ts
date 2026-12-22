@@ -1,3 +1,10 @@
+import {
+  FrontSide,
+  Vector3,
+  type BufferAttribute,
+  type Mesh,
+  type MeshBasicMaterial,
+} from 'three';
 import { describe, expect, it } from 'vitest';
 import { createAvatarGroundPatch, GROUND_LOOKS } from '../../src/utils/avatarGroundPatch';
 import { GROUND_WEATHER_KINDS, normalizeGroundWeather } from '../../src/utils/groundWeather';
@@ -64,6 +71,28 @@ describe('avatarGroundPatch', () => {
     }
     patch.dispose();
     expect(patch.group.children).toHaveLength(0);
+  });
+
+  it('khối đất chỉ có mặt ngoài: mặt trên hướng lên, thành hướng ra, để lúc mờ không lộ mặt sau', () => {
+    const patch = createAvatarGroundPatch({ kind: 'rain', isDay: true });
+    const earth = patch.group.children.find((child) => child.renderOrder === -3) as unknown as Mesh;
+    expect((earth.material as MeshBasicMaterial).side).toBe(FrontSide);
+    const position = earth.geometry.getAttribute('position');
+    const index = earth.geometry.getIndex()!.array;
+    const at = (i: number) => new Vector3().fromBufferAttribute(position as BufferAttribute, i);
+    // Tâm khối đất: mọi mặt ngoài phải quay lưng lại điểm này.
+    let lowest = 0;
+    for (let i = 0; i < position.count; i++) lowest = Math.min(lowest, at(i).y);
+    const centre = new Vector3(0, lowest / 2, 0);
+    let inward = 0;
+    for (let i = 0; i < index.length; i += 3) {
+      const [a, b, c] = [at(index[i]), at(index[i + 1]), at(index[i + 2])];
+      const normal = b.clone().sub(a).cross(c.clone().sub(a));
+      if (normal.length() < 1e-9) continue;
+      const outward = a.add(b).add(c).divideScalar(3).sub(centre);
+      if (normal.dot(outward) < 0) inward += 1;
+    }
+    expect(inward).toBe(0);
   });
 
   it('không nhận dữ liệu thời tiết lạ', () => {

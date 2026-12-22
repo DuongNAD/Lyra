@@ -77,7 +77,7 @@ export const GROUND_LOOKS: Readonly<Record<GroundWeatherKind, GroundLook>> = {
     grassFrom: 0.74,
     flowers: false,
     wet: true,
-    drops: 16,
+    drops: 26,
   },
   storm: {
     ...MEADOW,
@@ -89,7 +89,7 @@ export const GROUND_LOOKS: Readonly<Record<GroundWeatherKind, GroundLook>> = {
     grassFrom: 0.74,
     flowers: false,
     wet: true,
-    drops: 28,
+    drops: 44,
   },
   snow: {
     ...MEADOW,
@@ -101,7 +101,7 @@ export const GROUND_LOOKS: Readonly<Record<GroundWeatherKind, GroundLook>> = {
     grassHeight: 0.7,
     grassFrom: 0.86,
     flowers: false,
-    flakes: 18,
+    flakes: 30,
   },
 };
 
@@ -215,7 +215,8 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
   earthGeometry.setAttribute('color', earthColors);
   earthGeometry.setIndex(indices);
   // Vẽ trước bóng chân (renderOrder 0) để bóng nằm trên mặt đất.
-  add(new THREE.Mesh(earthGeometry, basic({ vertexColors: true, side: THREE.DoubleSide })), 1, -3);
+  // Chỉ vẽ mặt ngoài: nếu vẽ hai mặt thì lúc đang mờ, thành đất phía sau lộ qua mặt trên.
+  add(new THREE.Mesh(earthGeometry, basic({ vertexColors: true })), 1, -3);
 
   // Cỏ: gộp thành một lưới tam giác, tốn đúng một lần vẽ.
   const random = seeded(20261222);
@@ -259,7 +260,7 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
   group.add(flowers);
 
   // Vũng nước: vòng gợn loang ra rồi mờ dần.
-  const rippleGeometry = new THREE.RingGeometry(0.9, 1, 40);
+  const rippleGeometry = new THREE.RingGeometry(0.82, 1, 40);
   const ripples = Array.from({ length: 5 }, (_, i) => {
     const mesh = new THREE.Mesh(
       rippleGeometry,
@@ -274,7 +275,7 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
   });
 
   // Mưa/tuyết rơi trong phạm vi mảnh đất, gộp vào một lưới.
-  const MAX_FALL = 28;
+  const MAX_FALL = 44;
   const fallAttribute = new THREE.Float32BufferAttribute(new Float32Array(MAX_FALL * 18), 3);
   const fallGeometry = new THREE.BufferGeometry();
   fallGeometry.setAttribute('position', fallAttribute);
@@ -283,7 +284,7 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
       fallGeometry,
       basic({ color: 0xcfe2f7, side: THREE.DoubleSide, depthWrite: false })
     ),
-    0.6,
+    0.85,
     4
   );
   const fallSeeds = Array.from({ length: MAX_FALL }, () => ({
@@ -356,7 +357,17 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
     for (const ripple of ripples) ripple.visible = look.wet;
     falling.visible = look.drops + look.flakes > 0;
     (falling.material as THREE.MeshBasicMaterial).color.copy(
-      srgb(look.flakes ? [1, 1, 1] : weather.isDay ? [0.42, 0.58, 0.8] : [0.66, 0.78, 0.95], [1, 1, 1])
+      srgb(
+        // Ban ngày tuyết ngả xanh nhạt: màn hình nền sáng thì hạt trắng tinh sẽ chìm mất.
+        look.flakes
+          ? weather.isDay
+            ? [0.72, 0.83, 0.96]
+            : [0.94, 0.97, 1]
+          : weather.isDay
+            ? [0.36, 0.55, 0.82]
+            : [0.66, 0.78, 0.95],
+        [1, 1, 1]
+      )
     );
     mist.visible = look.mist;
     mistMaterial.color.copy(srgb([0.93, 0.95, 0.97], weather.isDay ? [1, 1, 1] : [0.55, 0.62, 0.8]));
@@ -373,13 +384,15 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
         continue;
       }
       const t = (time * (snow ? 0.16 : 1.5) + seed.phase) % 1;
-      const y = 0.62 * (1 - t);
+      const y = 0.8 * (1 - t);
       const x = Math.cos(seed.a) * seed.r + (snow ? Math.sin(time * 0.9 + seed.phase * 9) * 0.025 : 0);
       const z = Math.sin(seed.a) * seed.r;
       // Hạt nhỏ dần ở hai đầu quãng rơi để không hiện/mất đột ngột.
       const grow = Math.min(1, t * 6, (1 - t) * 8);
-      const w = (snow ? 0.0055 : 0.0014) * grow;
-      const h = (snow ? 0.0055 : 0.026) * grow;
+      // Nhân vật cao khoảng 200 điểm ảnh: hạt mảnh hơn mức này thì không còn nhìn thấy.
+      const size = 0.8 + seed.phase * 0.4;
+      const w = (snow ? 0.0095 : 0.0034) * grow * size;
+      const h = (snow ? 0.0095 : 0.042) * grow * size;
       fallAttribute.setXYZ(v, x - w, y, z);
       fallAttribute.setXYZ(v + 1, x, y - h, z);
       fallAttribute.setXYZ(v + 2, x + w, y, z);
