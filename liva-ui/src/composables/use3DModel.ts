@@ -49,6 +49,7 @@ import {
   DEFAULT_MIXAMO_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from './mixamoClipLoader';
+import { maxRenderPixels } from '../utils/renderPixelBudget';
 import { getPreferredClipPaths, modelHasFingerBones } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
@@ -438,13 +439,11 @@ export function use3DModel(
     }
   }
 
-  const MAX_RENDER_PIXELS = 1920 * 1080;
-
   function getRenderPixelRatio(width: number, height: number): number {
     const safeWidth = Number.isFinite(width) && width > 0 ? width : 1;
     const safeHeight = Number.isFinite(height) && height > 0 ? height : 1;
     const deviceRatio = Math.max(window.devicePixelRatio || 1, 1);
-    const unclamped = Math.min(deviceRatio, Math.sqrt(MAX_RENDER_PIXELS / (safeWidth * safeHeight)));
+    const unclamped = Math.min(deviceRatio, Math.sqrt(maxRenderPixels() / (safeWidth * safeHeight)));
     const scaleCap = activeProfile.maxRenderScale;
     if (typeof scaleCap === 'number' && Number.isFinite(scaleCap) && scaleCap > 0) {
       return Math.min(unclamped, scaleCap);

@@ -17,6 +17,7 @@
  * - Full backward compatibility with Use3DModelReturn and AvatarEngineApi
  */
 
+import { maxRenderPixels } from '../utils/renderPixelBudget';
 import type { GroundWeather } from '../utils/groundWeather';
 import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type Ref } from 'vue';
 import type * as THREE from 'three';
@@ -386,10 +387,7 @@ export function checkOffscreenCanvasSupport(): boolean {
   );
 }
 
-/** Trần tổng số pixel vẽ giống `use3DModel.ts` (1920×1080) để không quá tải GPU trên màn 4K/HiDPI. */
-export const MAX_RENDER_PIXELS = 1920 * 1080;
-
-/** Tính DPR bị kẹp theo trần `MAX_RENDER_PIXELS` (và trần `maxRenderScale` của hồ sơ hiển thị nếu có) cho cả `INIT` lẫn `RESIZE`. */
+/** Tính DPR bị kẹp theo trần `maxRenderPixels()` (và trần `maxRenderScale` của hồ sơ hiển thị nếu có) cho cả `INIT` lẫn `RESIZE`. */
 export function getRenderPixelRatio(
   width: number,
   height: number,
@@ -404,7 +402,7 @@ export function getRenderPixelRatio(
       : typeof window !== 'undefined'
         ? Math.min(Math.max(window.devicePixelRatio || 1, 1), 2)
         : 1;
-  const unclamped = Math.min(baseDpr, Math.sqrt(MAX_RENDER_PIXELS / (safeWidth * safeHeight)));
+  const unclamped = Math.min(baseDpr, Math.sqrt(maxRenderPixels() / (safeWidth * safeHeight)));
   if (typeof maxRenderScale === 'number' && Number.isFinite(maxRenderScale) && maxRenderScale > 0) {
     return Math.min(unclamped, maxRenderScale);
   }
