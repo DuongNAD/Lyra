@@ -235,11 +235,13 @@ const submitForm = async () => {
 
 <style scoped>
 .onboarding-container {
+  /* StatusBar (32px + 16px bottom margin, z-index 50) paints above the dashboard
+     onboarding overlay, so the scroll area must end above it. */
+  --statusbar-reserve: 48px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100vh;
-  width: 100vw;
+  height: calc(100% - var(--statusbar-reserve));
+  width: 100%;
+  box-sizing: border-box;
   background: var(--bg-primary);
   color: var(--text-primary);
   overflow-y: auto;
@@ -247,6 +249,10 @@ const submitForm = async () => {
 }
 
 .onboarding-card {
+  /* margin: auto centers when there is room and stays scrollable from the top
+     when there is not (align-items: center would clip the top). */
+  margin: auto;
+  flex-shrink: 0;
   background: var(--bg-secondary);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
@@ -422,5 +428,16 @@ input:disabled, select:disabled, textarea:disabled {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+/* Short windows (the default 1200x800 dashboard and smaller): tighten spacing */
+@media (max-height: 860px) {
+  .onboarding-container { padding: 12px 20px; }
+  .onboarding-card { padding: 20px 32px; }
+  .onboarding-header { margin-bottom: 16px; }
+  .onboarding-form { gap: 12px; }
+  .form-group { gap: 6px; }
+  input, select, textarea { padding: 9px 12px; }
+  .submit-btn { margin-top: 4px; padding: 11px; }
 }
 </style>
