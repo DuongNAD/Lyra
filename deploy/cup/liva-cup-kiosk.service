@@ -4,7 +4,7 @@
 #
 # ExecStart chạy kiosk-autostart.sh; script đó xoay màn hình, chờ bridge rồi `exec` Chromium nên
 # tiến trình chính của dịch vụ CHÍNH LÀ Chromium. Chromium thoát (kể cả thoát 0 hay SIGKILL) thì
-# systemd mở lại. Hết hạn mức (5 lần mở lại trong 5 phút) thì dịch vụ ở trạng thái failed và
+# systemd mở lại. Hết hạn mức (5 lần mở lại trong 10 phút) thì dịch vụ ở trạng thái failed và
 # OnFailure= bật liva-cup-kiosk-error.service (màn hình nền đen, không lặp tiếp).
 [Unit]
 Description=LIVA Cup Chromium kiosk (giám sát, mở lại khi thoát)
@@ -12,17 +12,27 @@ Description=LIVA Cup Chromium kiosk (giám sát, mở lại khi thoát)
 OnFailure=liva-cup-kiosk-error.service
 # Khởi động kiosk (lại) thì tắt màn báo lỗi.
 Conflicts=liva-cup-kiosk-error.service
-StartLimitIntervalSec=300
+# 600 s: trang hỏng hẳn thì mỗi vòng mất ~75 s (WatchdogSec cộng mở lại), 5 vòng vẫn nằm trong hạn mức này.
+StartLimitIntervalSec=600
 StartLimitBurst=5
 
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/liva-cup-kiosk
+# Hồ sơ Chromium nằm trong RAM ở đây (kiosk-autostart.sh đọc RUNTIME_DIRECTORY). systemd xoá thư mục mỗi khi
+# dịch vụ dừng, kể cả trước lần mở lại, nên hồ sơ hỏng không bao giờ sống qua một lần mở lại.
+RuntimeDirectory=liva-cup-kiosk
+RuntimeDirectoryMode=0700
 Restart=always
 # Giãn dần giữa các lần mở lại: 2 s tăng theo bậc (5 bậc) tới trần 30 s (systemd >= 254; Trixie có 257).
 RestartSec=2
 RestartSteps=5
 RestartMaxDelaySec=30
+# Trang sập hoặc treo mà tiến trình Chromium còn sống: kiosk-autostart.sh ngừng báo "còn sống" khi màn hình
+# không có khung mới, hết 60 s thì systemd giết và mở lại. SIGKILL vì tiến trình treo không xử lý SIGABRT.
+NotifyAccess=all
+WatchdogSec=60
+WatchdogSignal=SIGKILL
 # Dừng thì giết cả cây tiến trình (renderer, GPU, zygote) để lần mở lại không dính tiến trình mồ côi.
 KillMode=control-group
 TimeoutStopSec=10

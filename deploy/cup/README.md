@@ -16,21 +16,21 @@ Thư mục `deploy/cup/` đóng gói dịch vụ `liva-cup-bridge` (PR `#38`), s
 | `kiosk-autostart.sh` | `/usr/local/bin/liva-cup-kiosk` | Xoay màn hình `wlr-randr --transform 180` (`CR7`), chờ `http://127.0.0.1:9444/cup.html?profile=pi`, mở Chromium Wayland `--kiosk` ở hồ sơ hiển thị nhẹ `pi` (trần scale `1.0`, bật MSAA, trần `30 FPS` → `25 FPS` thực tế trên màn `50 Hz`, tắt contact shadow/blur), tắt bong bóng dịch trang (`--disable-features=Translate`); hỗ trợ biến tuỳ chọn `LIVA_CUP_USE_ANGLE` (`gles`) và `LIVA_CUP_REMOTE_DEBUG_PORT` (chỉ nghe `127.0.0.1`, mặc định tắt) |
 | `liva-cup-kiosk.desktop` | `/etc/xdg/autostart/liva-cup-kiosk.desktop` | Autostart giao diện cốc khi phiên desktop Wayland (`labwc`) đăng nhập; gọi `liva-cup-kiosk-launch` |
 | `kiosk-launch.sh` | `/usr/local/bin/liva-cup-kiosk-launch` | Chuyển môi trường Wayland sang `systemd --user` và bật `liva-cup-kiosk.service`; không có `systemd --user` thì chạy thẳng `liva-cup-kiosk` (N88 phần 2) |
-| `liva-cup-kiosk.service` | `/etc/systemd/user/liva-cup-kiosk.service` | Giám sát Chromium: `Restart=always`, giãn `2 s`→`30 s`, tối đa `5` lần/`300 s`, hết lượt thì `OnFailure=` màn báo lỗi |
+| `liva-cup-kiosk.service` | `/etc/systemd/user/liva-cup-kiosk.service` | Giám sát Chromium: `Restart=always`, giãn `2 s`→`30 s`, tối đa `5` lần/`600 s`, hết lượt thì `OnFailure=` màn báo lỗi |
 | `liva-cup-kiosk-error.service`, `kiosk-error.html` | `/etc/systemd/user/`, `/usr/local/share/liva-cup/kiosk-error.html` | Màn báo lỗi nền đen tĩnh (`file://`), không tự lặp |
-| `chromium-policies/liva-cup-media.json` | `/etc/chromium/policies/managed/liva-cup-media.json` | Managed Policy Chromium (`0644`, `VideoCaptureAllowedUrls` và `AudioCaptureAllowedUrls` đều chỉ `["http://127.0.0.1:9444"]`, 0 wildcard) giúp bỏ hộp thoại xin quyền camera/mic trên màn không cảm ứng; camera vẫn tắt cứng lúc `unpaired` cho tới khi nhận `pairing_camera_open` (từ đánh thức + vỗ tay 2 cái, K251) |
+| `chromium-policies/liva-cup-media.json` | `/etc/chromium/policies/managed/liva-cup-media.json` | Managed Policy Chromium (`0644`, `VideoCaptureAllowedUrls` và `AudioCaptureAllowedUrls` đều chỉ `["http://127.0.0.1:9444"]`, 0 wildcard; `TranslateEnabled: false` để không có bong bóng dịch che màn) giúp bỏ hộp thoại xin quyền camera/mic trên màn không cảm ứng; camera vẫn tắt cứng lúc `unpaired` cho tới khi nhận `pairing_camera_open` (từ đánh thức + vỗ tay 2 cái, K251) |
 | `check-pi-audio.sh` | `/usr/local/bin/liva-cup-check-audio` | Kiểm tra thiết bị phát mặc định **là ReSpeaker XVF3800 USB** (từ chối HDMI / `vc4hdmi` / onboard) theo `QD-CUP-SPEAKER` |
 | `51-liva-xvf3800-default.conf` | `/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf` | Quy tắc WirePlumber `0.5.x` SPA-JSON (**Pi OS Trixie**, đường chính `QD-PI-0812`) tự ưu tiên ReSpeaker XVF3800 USB làm Audio Sink (`2500`) & Source (`3000`) mặc định (đã kiểm `wpexec` trong container, chưa chạy trên Pi 5 thật) |
 | `51-liva-xvf3800-default.lua` | `/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua` | Quy tắc WirePlumber `0.4.x` Lua (Pi OS Bookworm) tương đương file `.conf` ở trên (`install.sh` tự chọn theo `wireplumber --version`; chưa chạy trên Pi 5 thật) |
 | `selftest.sh` | `/usr/local/bin/liva-cup-selftest` | Bộ tự kiểm phần cứng 7 bước cho ngày lắp ráp trên Pi 5 (màn hình, âm thanh `umask 077`, nút tắt mic GPIO17, LED WLED chỉ cho RFC1918 hoặc `*.local` phân giải về RFC1918 + `--resolve`, liệt kê camera, nhiệt/nguồn `vcgencmd`, cầu nối `--health` tự hạ quyền sang user `liva` khi chạy `sudo`); hỗ trợ `--display-transform`, `--skip-display` (chạy không màn / headless), `--skip-audio`, `--skip-button`, `--skip-led` cho giai đoạn bật Pi sớm và `--allow-loopback-for-test` cho kiểm thử |
 | `collect-logs.sh` | `/usr/local/bin/liva-cup-collect-logs` | Gom gói log chẩn đoán (`/var/tmp/liva-cup-logs-<giờ>.tar.gz`, quyền `0600`), giới hạn tệp soak CSV `<= 20 MiB`, tự che bí mật (cả dạng `key=val`, JSON lẫn cờ dòng lệnh cách khoảng trắng như `--password ...`) và không bao giờ đọc `/var/lib/liva-cup-bridge` |
 | `soak.sh` | Chạy trực tiếp trên Pi 5 | Đo bền 30 phút (trong vỏ cốc đóng nắp) nhiệt độ SoC (`measure_temp`), nhiệt PMIC (`measure_temp pmic`), xung GPU V3D (`measure_clock v3d`), cờ throttle (`get_throttled`, đạt khi `0x0`), %CPU (theo delta giữa hai mẫu từ `/proc/<pid>/stat`, không phải `ps pcpu` trung bình trọn đời; thang đo theo một nhân) & RSS của Chromium và `liva-cup-bridge`, xuất CSV |
-| `install.sh` | Chạy bằng `sudo` | Cài đặt idempotent: tạo user hệ thống `liva` (thêm vào nhóm `gpio` nếu có), cài binary/scripts/unit/Chromium policy/web, giữ `/var/lib/liva-cup-bridge` quyền `0700`; đưa cache Chromium của user kiosk vào RAM qua một khối dòng `tmpfs` trong `/etc/fstab` (tắt bằng `--no-chromium-tmpfs`, xem mục 3) |
-| `uninstall.sh` | Chạy bằng `sudo` | Gỡ idempotent (giữ nguyên dữ liệu ghép đôi trừ khi truyền `--purge-state`); gỡ khối `tmpfs` cache Chromium khỏi `/etc/fstab`, hết hiệu lực sau lần khởi động lại |
+| `install.sh` | Chạy bằng `sudo` | Cài đặt idempotent: tạo user hệ thống `liva` (thêm vào nhóm `gpio` nếu có), cài binary/scripts/unit/Chromium policy/web, giữ `/var/lib/liva-cup-bridge` quyền `0700` |
+| `uninstall.sh` | Chạy bằng `sudo` | Gỡ idempotent (giữ nguyên dữ liệu ghép đôi trừ khi truyền `--purge-state`) |
 | `update.sh` | Chạy trên Mac / Linux / Windows (Git Bash) | Cập nhật từ xa binary + gói web qua `ssh`/`scp`, kiểm `sha256`, sao lưu `.prev`, chặn `--service` bắt đầu bằng `-`, chờ `liva-cup-bridge --health` dưới user `liva` (fail-closed, không chạy bằng `root`) trong 30 giây và **tự động quay lui** về `.prev` nếu lỗi; hỗ trợ `--rollback` thủ công |
 | `test-in-container.sh` | Chạy trên Mac/Linux có Docker | Bộ kiểm thử "Pi giả lập" 5 bước lặp lại được trên cả `debian:trixie` lẫn `debian:bookworm` (`arm64` qua `--runtime-image`): build, `cargo test`, `systemd-analyze verify` + kiểm quy tắc WirePlumber (`0.5` `.conf` + NC trên Trixie; `0.4` `.lua` trên Bookworm) + `install`/`uninstall` ×2, bridge phục vụ `cup.html` kèm token `0600`, `selftest` (cú pháp `gpiomon` v1/v2) + NC throttle + `test-sec-a2.sh` + `shellcheck` |
 | `test-sec-a2.sh` | Chạy trên Mac / Linux / Windows (Git Bash) | Bộ kiểm thử hồi quy và đối chứng âm cho 4 mục an ninh `SEC-A2-05`, `-08`, `-09`, `-10` trong `deploy/cup/` |
-| `test-chromium-tmpfs.sh` | Chạy trên Mac / Linux | Kiểm khối cache Chromium trong RAM: tách hàm từ `install.sh` và `uninstall.sh` rồi chạy trên `fstab` tạm (thêm đúng 5 dòng, chạy lại không đổi gì, thay dòng gắn tay cùng điểm gắn, thiếu dấu mốc đóng thì báo lỗi, gỡ trả lại `fstab` ban đầu; trên Linux kiểm thêm `findmnt --verify`) |
+| `test-kiosk-profile-ram.sh` | Chạy trên Mac / Linux | Kiểm hồ sơ Chromium của kiosk nằm trong RAM: chạy `kiosk-autostart.sh` với Chromium giả ở bốn trường hợp thư mục, kiểm các cờ bớt ghi thẻ, `RuntimeDirectory` của unit và chính sách tắt bong bóng dịch |
 | `EARLY-BRINGUP.md` | Hướng dẫn bật Pi sớm | Quy trình tự đứng được từng bước cho bộ Pi 5 + màn HDMI thường trước khi màn cốc, mic, loa, LED về |
 | `RUNBOOK.md` | Tài liệu vận hành | Sổ tay bringup từng bước, bảng kiểm sau cài và xử lý sự cố cho Raspberry Pi 5 |
 | `BRINGUP-CHECKLIST.md` | Bản in 1 trang | Giấy nghiệm thu 7 bước cho ngày lắp phần cứng Pi 5 thật |
@@ -75,24 +75,25 @@ sudo ./deploy/cup/install.sh \
 
 Pi không có mạng lúc cài thì truyền `--asr-cache-dir <thư mục có sẵn hai tệp zip>`. Script vẫn kiểm SHA-256. `uninstall.sh` gỡ cả phần này.
 
-**Cache Chromium trong RAM, mặc định bật.** Kiosk chạy liên tục, và phần lớn lượng ghi thẻ nhớ là cache của Chromium. `install.sh` thêm vào cuối `/etc/fstab` một khối nằm giữa hai dòng dấu mốc `# >>> liva-cup chromium-tmpfs` và `# <<< liva-cup chromium-tmpfs`, gồm 5 dòng `tmpfs` trong home của user kiosk:
+**Hồ sơ Chromium của kiosk nằm trong RAM.** `liva-cup-kiosk.service` khai báo `RuntimeDirectory=liva-cup-kiosk`, nên hồ sơ nằm ở `/run/user/<uid>/liva-cup-kiosk/chromium` (tmpfs, không đụng `/etc/fstab`). systemd xoá thư mục này mỗi khi dịch vụ dừng, kể cả trước khi mở lại.
 
-| Điểm gắn | Trần |
-|---|---|
-| `~/.cache/chromium` (cache HTTP và mã) | `192M` |
-| `~/.config/chromium/Default/GPUCache` | `64M` |
-| `~/.config/chromium/Default/DawnWebGPUCache` | `32M` |
-| `~/.config/chromium/Default/DawnGraphiteCache` | `32M` |
-| `~/.config/chromium/GPUPersistentCache` | `32M` |
+- Không mất gì cần giữ: trang Cốc chỉ dùng `localStorage` cho cỡ chữ, ghép đôi nằm ở `/var/lib/liva-cup-bridge`, quyền mic và camera đến từ `/etc/chromium/policies/managed/`.
+- Rút điện giữa chừng không làm hỏng hồ sơ trình duyệt, vì hồ sơ không ở trên thẻ.
+- Cache đĩa có trần 64 MB, vì `/run/user/<uid>` dùng chung với PipeWire và Wayland. Đo ngay sau khi mở, hồ sơ chiếm 12 MB trên 807 MB.
+- Đặt `LIVA_CUP_PROFILE_DIR` để dùng thư mục khác. Không có thư mục RAM nào thì Chromium dùng hồ sơ mặc định trên thẻ như trước.
+- Kiosk cũng tắt tiện ích cài sẵn của Pi OS, việc tự tải thành phần phụ và cây trợ năng (`--disable-extensions`, `--disable-component-update`, `--disable-renderer-accessibility`).
 
-Trần chỉ là giới hạn; RAM chỉ tốn phần đã ghi. Mỗi dòng có `nosuid,nodev,noexec,noatime,nofail`, `mode=0700` và uid, gid của user kiosk. Profile (Local Storage, Cookies, Preferences) vẫn nằm trên thẻ. Trang Cốc không lưu gì trong trình duyệt, và quyền mic, camera đến từ chính sách ở `/etc/chromium/policies/managed/`, nên mất cache khi khởi động lại không mất gì cần giữ. Chi tiết cách làm:
-- tạo sẵn các thư mục gắn dưới quyền user kiosk, vì để systemd tự tạo lúc khởi động thì `~/.config/chromium` thuộc root và Chromium không ghi được profile;
-- bỏ khối cũ và mọi dòng không phải chú thích có cùng điểm gắn (dòng gắn tay trước đó) rồi ghi khối mới, nên chạy lại không đổi gì;
-- dấu mốc mở mà thiếu dấu mốc đóng thì dừng và không sửa `fstab`; tệp mới phải qua `findmnt --verify` nếu tệp cũ qua được;
-- sao lưu bản trước vào `/etc/fstab.liva-cup.bak` rồi thay bằng `mv`;
-- gắn ngay khi Chromium của user kiosk chưa chạy (xoá cache cũ trên thẻ ở điểm gắn trước); Chromium đang chạy thì để tới lần khởi động lại.
+Đo trên Pi 5 (Chromium 156, đọc `sectors written` của thẻ và `write_bytes` của Chromium):
 
-Đo trên Pi 5 ngày 21/12/2026 (gắn tay cùng các điểm gắn này, chưa có `nofail`), đọc `sectors written` của thẻ: trước khoảng 71 MB/giờ (một mẫu 120 s); sau khoảng 51 MB/giờ (129 MB trong 2 giờ 32 phút, 20:21 → 22:53), một mẫu 120 s cùng buổi cho khoảng 48 MB/giờ. Mẫu 5 phút đầu tiên sau khi gắn từng cho 41 MB/giờ, thấp hơn mức thật. Theo `write_bytes` từng tiến trình trong mẫu 120 s, gần hết phần còn lại là Chromium ghi profile vẫn nằm trên thẻ (nhật ký tiện ích `Extension State`, `Local Extension Settings`, `WebStorage/QuotaManager`).
+| Cấu hình | Thẻ nhớ | Riêng Chromium |
+|---|---|---|
+| Ban đầu (21/12/2026, mẫu 120 s) | ~71 MB/giờ | không đo |
+| Chỉ đưa cache vào RAM (21–22/12/2026, 22 giờ) | ~50 MB/giờ | gần như toàn bộ |
+| Cả hồ sơ trong RAM (22/12/2026, mẫu 10 phút lúc cốc ngủ) | ~0,6 MB/giờ | 0 |
+
+Nguồn ghi lớn nhất còn lại sau khi đưa cache vào RAM là `BrowserMetrics-*.pma`: số liệu nội bộ 4 MB ánh xạ vào bộ nhớ, đã xoá tên nhưng Chromium vẫn mở, nên nhân ghi trang bẩn xuống thẻ liên tục. Tìm bằng sự kiện `ext4_writepages` của ftrace. Cờ `--disable-features=PersistentHistograms` không chặn được tệp này ở Chromium 156.
+
+**Trang sập hoặc treo thì tự mở lại.** `Restart=always` chỉ thấy khi Chromium thoát. Trang "Aw, Snap!" hay renderer treo thì tiến trình vẫn sống, nên `liva-cup-kiosk` đọc số lượt vẽ của GPU V3D mỗi 15 giây và chỉ báo "còn sống" cho systemd khi có khung mới. Quá 60 giây không có khung nào thì systemd mở lại. Màn bị tắt chủ động (`wlopm`) hoặc máy không có số liệu GPU thì không mở lại. Thử trên Pi 5 ngày 22/12/2026: giết Chromium thì hồi sau 4 giây, giết tiến trình GPU 2 giây, giết renderer 64 giây, `SIGSTOP` renderer 70 giây.
 
 Gỡ cài đặt khi cần:
 

@@ -536,7 +536,7 @@ Trước khi nghiệm thu vỏ & phần mềm GĐ0, đo thực nghiệm khi Chro
 
 ## Giám sát Chromium kiosk (N88 phần 2)
 
-`liva-cup-kiosk.desktop` (autostart labwc) gọi `/usr/local/bin/liva-cup-kiosk-launch`, script này chuyển `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` sang `systemd --user` rồi bật `liva-cup-kiosk.service` (`/etc/systemd/user/`, không enable). Dịch vụ chạy `liva-cup-kiosk` (xoay màn, chờ bridge, `exec chromium`) nên Chromium là tiến trình chính; thoát hay bị giết thì mở lại sau `2 s` tăng dần tới `30 s`, tối đa `5` lần trong `300 s`. Hết hạn mức: dịch vụ `failed` và `liva-cup-kiosk-error.service` hiện trang đen `file:///usr/local/share/liva-cup/kiosk-error.html`, không lặp tiếp. Không có `systemd --user` thì launcher chạy thẳng kiosk như trước (không giám sát).
+`liva-cup-kiosk.desktop` (autostart labwc) gọi `/usr/local/bin/liva-cup-kiosk-launch`, script này chuyển `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` sang `systemd --user` rồi bật `liva-cup-kiosk.service` (`/etc/systemd/user/`, không enable). Dịch vụ chạy `liva-cup-kiosk` (xoay màn, chờ bridge, `exec chromium`) nên Chromium là tiến trình chính; thoát hay bị giết thì mở lại sau `2 s` tăng dần tới `30 s`, tối đa `5` lần trong `600 s`. Trang treo hay "Aw, Snap!" mà Chromium chưa thoát thì watchdog của dịch vụ mở lại sau khoảng `60 s` không có khung hình mới. Hết hạn mức: dịch vụ `failed` và `liva-cup-kiosk-error.service` hiện trang đen `file:///usr/local/share/liva-cup/kiosk-error.html`, không lặp tiếp. Không có `systemd --user` thì launcher chạy thẳng kiosk như trước (không giám sát).
 
 - Xem trạng thái: `systemctl --user status liva-cup-kiosk liva-cup-kiosk-error`, log `journalctl --user -u liva-cup-kiosk -n 50`.
 - Dừng hẳn để bảo trì: `systemctl --user stop liva-cup-kiosk`.
