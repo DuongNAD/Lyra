@@ -2817,6 +2817,22 @@ mod tests {
         assert_eq!(read_back, new_profile);
     }
 
+    /// Máy mới chưa có `user_profile.json` phải nhận hồ sơ rỗng: `DashboardApp.vue` dựa vào tên
+    /// trống để hiện form chào mừng, và lõi không được mang sẵn thông tin của một người thật.
+    #[test]
+    fn lr01_thieu_user_profile_tra_ve_ho_so_rong() {
+        let (_guard, temp_dir) = tao_thu_muc_tam("user_profile_missing");
+        let profile_path = temp_dir.join("user_profile.json");
+        let crypto = EncryptionEngine::new_rescue("lr01-test-profile-key-32-bytes!!");
+
+        assert_eq!(
+            get_user_profile_with_crypto(&profile_path, &crypto).unwrap(),
+            json!({})
+        );
+        assert_eq!(get_user_profile_from(&profile_path).unwrap(), json!({}));
+        assert!(!profile_path.exists(), "đọc hồ sơ không được tự tạo tệp");
+    }
+
     #[test]
     fn update_user_profile_non_object_tra_ve_err() {
         let (_guard, temp_dir) = tao_thu_muc_tam("user_profile_invalid");
