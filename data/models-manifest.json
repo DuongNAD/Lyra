@@ -293,6 +293,16 @@
       "sha256": "ec7c89e2c85f4d1edc24b6120c18aaf1bda614f06b511567eb9c7c0de15e2dab"
     },
     {
+      "group": "tts-vi",
+      "profile": "minimal",
+      "dest": "models/piper/vi_VN-vais1000-medium.onnx.json",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/0d907f158acc877ddeebcbf827659ee13bea8bcd/vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx.json",
+      "license": "CC-BY-4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "bytes": 4860,
+      "sha256": "fafb9da1354ed4b77c31af228ed41fb41cd825c14cffa105454b25e6ae751ee0"
+    },
+    {
       "group": "tts-en",
       "profile": "optional",
       "dest": "models/piper/en_US-lessac-medium.onnx",
@@ -302,6 +312,17 @@
       "note": "Phi thương mại — giấy phép LicenseRef-Lessac-Blizzard-2013 chỉ cho phép nghiên cứu và sử dụng cá nhân; đã tách khỏi gói minimal/full (chỉ tải thủ công bằng --only tts-en khi người dùng tự nguyện chấp nhận điều khoản).",
       "bytes": 63201294,
       "sha256": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f"
+    },
+    {
+      "group": "tts-en",
+      "profile": "optional",
+      "dest": "models/piper/en_US-lessac-medium.onnx.json",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/0d907f158acc877ddeebcbf827659ee13bea8bcd/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
+      "license": "LicenseRef-Lessac-Blizzard-2013",
+      "license_url": "https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html",
+      "note": "Phi thương mại — giấy phép LicenseRef-Lessac-Blizzard-2013 chỉ cho phép nghiên cứu và sử dụng cá nhân; đã tách khỏi gói minimal/full (chỉ tải thủ công bằng --only tts-en khi người dùng tự nguyện chấp nhận điều khoản).",
+      "bytes": 4885,
+      "sha256": "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0"
     },
     {
       "group": "tts-kokoro",

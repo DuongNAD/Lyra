@@ -54,7 +54,7 @@ npm run build:ui
 
 `npm run setup` (script `setup` trong `package.json` gốc) gộp bước 1 và 4.
 
-**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:191`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, giọng VieNeu (Trúc Ly), embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của 24 mục `minimal` đó được 6,13 GB (~5,71 GiB, đếm từ `data/models-manifest.json`, khớp [mô hình AI](./02-mo-hinh-ai-va-tai-nguyen.md)). Tuỳ chọn hay dùng:
+**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:191`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, giọng VieNeu (Trúc Ly), embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của 25 mục `minimal` đó được 6,13 GB (~5,71 GiB, đếm từ `data/models-manifest.json`, khớp [mô hình AI](./02-mo-hinh-ai-va-tai-nguyen.md)). Tuỳ chọn hay dùng:
 
 | Lệnh | Tác dụng |
 |---|---|

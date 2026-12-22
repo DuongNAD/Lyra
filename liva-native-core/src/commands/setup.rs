@@ -1222,8 +1222,8 @@ mod tests {
             .copied()
             .filter(|f| f.url.is_some())
             .collect();
-        assert_eq!(real_full.len(), 35);
-        assert_eq!(real_dl.len(), 35);
+        assert_eq!(real_full.len(), 36);
+        assert_eq!(real_dl.len(), 36);
         assert!(
             real_full
                 .iter()
