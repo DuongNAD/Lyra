@@ -78,6 +78,7 @@ const hideImage = (event: Event) => {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: top; /* ảnh toàn thân: giữ khuôn mặt, không cắt giữa người */
   border-radius: 4px;
 }
 
