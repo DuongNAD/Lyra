@@ -40,7 +40,7 @@ LLM, speech and embedding models run on the local machine by default. The networ
 | Streaming speech-to-text (Nemotron) | Default, needs model download | `LIVA_STT_MODEL_DIR` (default `models/nemotron-asr`) | minimal | `boot.rs`, `stt/mod.rs` |
 | Vietnamese whole-utterance STT (Parakeet CTC) | Default when the model is present | `LIVA_STT_VI_ENGINE=nemotron` opts out | full | `stt/mod.rs#prefers_parakeet_vi` |
 | Text-to-speech, Piper (Vietnamese; English) | Default, needs model download and `espeak-ng` | `LIVA_TTS_PIPER_DIR` | Vietnamese: minimal; English: optional (`--only tts-en`, non-commercial license) | `tts/piper.rs` |
-| Text-to-speech, VieNeu | Opt-in | `LIVA_TTS_VIENEU=1` (or `vieneuEnabled` in the config) | full | `tts/mod.rs#vieneu_settings` |
+| Text-to-speech, VieNeu (voice Trúc Ly) | Default when the model is present; otherwise Piper | `LIVA_TTS_VIENEU=0` (or `vieneuEnabled: false` in the config) disables | full | `tts/mod.rs#vieneu_settings` |
 | Voice activity detection (Silero) | Default | `LIVA_VAD_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | Denoising before VAD (GTCRN) | Default; runs without denoising if the file is missing | `LIVA_DENOISE_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | Echo cancellation (Sonora AEC3) | Default on Windows, off on other platforms | `LIVA_AEC_ENABLED` | — | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |

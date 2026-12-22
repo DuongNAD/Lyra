@@ -85,10 +85,10 @@
       "note": "Lõi đọc models/af_heart.bin (float32 thô, định dạng voice của kokoro-js). Override: xem tts_voice_path."
     },
     "tts-premium": {
-      "name": "Giọng đẹp VieNeu (opt-in)",
+      "name": "Giọng đẹp VieNeu (Trúc Ly)",
       "required": false,
-      "broken": "LIVA_TTS_VIENEU=1 sẽ log lỗi rồi rơi xuống Piper.",
-      "note": "Tự hồi quy, tốn CPU hơn Piper (nhất là khi chạy cùng LLM) — dùng như tầng chất lượng tuỳ chọn."
+      "broken": "Lyra nói bằng giọng Piper thay cho Trúc Ly.",
+      "note": "Tự hồi quy, tốn CPU hơn Piper (nhất là khi chạy cùng LLM) — bật mặc định khi có model; tắt bằng LIVA_TTS_VIENEU=0."
     },
     "tts-voice-clone": {
       "name": "Nhân bản giọng cục bộ VieNeu (tuỳ chọn)",
