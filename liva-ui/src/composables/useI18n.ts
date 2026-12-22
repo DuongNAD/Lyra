@@ -1384,7 +1384,7 @@ const viVN = {
   pr_save: 'Lưu hồ sơ',
   pr_saving: 'Đang lưu...',
   pr_name: 'Họ và tên / Danh xưng',
-  pr_name_ph: 'Ví dụ: anh Dương, Nguyễn Anh Dương...',
+  pr_name_ph: 'Ví dụ: Nguyễn Văn A',
   pr_year: 'Năm sinh',
   pr_year_ph: 'Ví dụ: 1999',
   pr_nat: 'Quốc tịch',
