@@ -16,6 +16,10 @@ declare module "three" {
     scale: Vector3;
     matrixWorld?: { elements: ArrayLike<number> };
     visible: boolean;
+    renderOrder: number;
+    frustumCulled: boolean;
+    children: Object3D[];
+    clear: () => void;
     skeleton?: { dispose: () => void };
     add: (...objects: unknown[]) => void;
     remove: (...objects: unknown[]) => void;
@@ -185,6 +189,40 @@ declare module "three" {
     constructor(canvas: HTMLCanvasElement);
   }
 
+  export const DoubleSide: number;
+  export const SRGBColorSpace: string;
+
+  export class Color {
+    r: number;
+    g: number;
+    b: number;
+    setRGB: (r: number, g: number, b: number, colorSpace?: string) => Color;
+    copy: (color: Color) => Color;
+    clone: () => Color;
+    multiplyScalar: (scalar: number) => Color;
+  }
+
+  export class BufferAttribute {
+    constructor(array: ArrayLike<number>, itemSize: number);
+    count: number;
+    needsUpdate: boolean;
+    setXYZ: (index: number, x: number, y: number, z: number) => BufferAttribute;
+  }
+  export class Float32BufferAttribute extends BufferAttribute {}
+
+  export class BufferGeometry {
+    setAttribute: (name: string, attribute: BufferAttribute) => BufferGeometry;
+    getAttribute: (name: string) => BufferAttribute;
+    setIndex: (index: number[]) => BufferGeometry;
+    dispose: () => void;
+  }
+  export class CircleGeometry extends BufferGeometry {
+    constructor(radius?: number, segments?: number);
+  }
+  export class RingGeometry extends BufferGeometry {
+    constructor(innerRadius?: number, outerRadius?: number, thetaSegments?: number);
+  }
+
   export class PlaneGeometry {
     constructor(width?: number, height?: number);
     dispose: () => void;
@@ -198,8 +236,13 @@ declare module "three" {
       transparent?: boolean;
       opacity?: number;
       depthWrite?: boolean;
+      vertexColors?: boolean;
+      side?: number;
+      toneMapped?: boolean;
     });
     map?: Texture;
+    color: Color;
+    opacity: number;
   }
 
   export class Mesh extends Object3D {

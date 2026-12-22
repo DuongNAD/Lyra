@@ -95,6 +95,11 @@ import {
   RADIAL_SHADOW_STOPS,
   computeContactShadow,
 } from '../utils/contactShadow';
+import {
+  createAvatarGroundPatch,
+  type AvatarGroundPatch,
+} from '../utils/avatarGroundPatch';
+import type { GroundWeather } from '../utils/groundWeather';
 import { getAvatarRimState, setAvatarRimState, useAvatarRimState } from './useAvatarRimState';
 import {
   computeTargetFrameIntervalMs,
@@ -152,6 +157,8 @@ export interface Use3DModelReturn {
   resize: (width: number, height: number) => void;
   setScreenPosition: (nx: number, ny: number) => void;
   setScale: (scale: number) => void;
+  /** Mảnh đất dưới chân theo thời tiết; `null` = chỉ còn bóng chân. */
+  setGround: (weather: GroundWeather | null) => void;
   setFacing: (direction: 1 | -1, turned: boolean) => void;
   setLocomotionState: (state: LocomotionState, motionWeight?: number) => void;
   stepLocomotion?: (stepDistance: number, speed: number, airborne: boolean, fixedDelta: number) => void;
@@ -337,7 +344,22 @@ export function use3DModel(
     scene.add(contactShadowMesh);
   }
 
-  function updateContactShadow() {
+  let groundPatch: AvatarGroundPatch | null = null;
+
+  function setGround(weather: GroundWeather | null) {
+    if (!weather) {
+      if (groundPatch) scene.remove(groundPatch.group);
+      groundPatch?.dispose();
+      groundPatch = null;
+    } else if (groundPatch) {
+      groundPatch.setWeather(weather);
+    } else {
+      groundPatch = createAvatarGroundPatch(weather);
+      scene.add(groundPatch.group);
+    }
+  }
+
+  function updateContactShadow(deltaSeconds: number) {
     if (!contactShadowMesh) return;
 
     const currentVrm = vrm.value;
@@ -387,6 +409,14 @@ export function use3DModel(
         avatarRoot.position.z,
       );
     }
+
+    groundPatch?.track(deltaSeconds, {
+      x: avatarRoot.position.x,
+      y: groundWorldY,
+      z: avatarRoot.position.z,
+      scale: avatarScale,
+      grounded: Boolean(currentVrm) && !isAirborne,
+    });
 
     const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
     const shadow = computeContactShadow({
@@ -1346,7 +1376,7 @@ export function use3DModel(
         mixer.update(delta);
       }
 
-      updateContactShadow();
+      updateContactShadow(delta);
       syncAdaptiveFraming(delta);
 
       if (renderer) {
@@ -2338,6 +2368,7 @@ export function use3DModel(
     // Dispose all models (VRM + FBX)
     disposePreviousModel();
 
+    setGround(null);
     if (contactShadowMesh) {
       scene.remove(contactShadowMesh);
       contactShadowMesh.geometry.dispose();
@@ -2442,6 +2473,7 @@ export function use3DModel(
     resize,
     setScreenPosition,
     setScale,
+    setGround,
     setFacing,
     setLocomotionState,
     stepLocomotion,

@@ -81,6 +81,11 @@ import {
   RADIAL_SHADOW_STOPS,
   computeContactShadow,
 } from '../utils/contactShadow';
+import {
+  createAvatarGroundPatch,
+  type AvatarGroundPatch,
+} from '../utils/avatarGroundPatch';
+import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
 import { useAvatarRimState, type AvatarRimState } from '../composables/useAvatarRimState';
 import {
   useAvatarLocomotion,
@@ -180,6 +185,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_SCREEN_POS'; nx: number; ny: number }
   | { type: 'SET_SCREEN_POSITION'; nx: number; ny: number }
   | { type: 'SET_SCALE'; scale: number }
+  | { type: 'SET_GROUND'; weather: GroundWeather | null }
   | { type: 'SET_FACING'; direction: 1 | -1; turned: boolean }
   | { type: 'LOOK_AT'; yaw: number; pitch: number }
   | {
@@ -541,7 +547,22 @@ function ensureContactShadow() {
   scene.add(contactShadowMesh);
 }
 
-function updateContactShadow() {
+let groundPatch: AvatarGroundPatch | null = null;
+
+function setGround(weather: GroundWeather | null) {
+  if (!weather) {
+    if (groundPatch) scene.remove(groundPatch.group);
+    groundPatch?.dispose();
+    groundPatch = null;
+  } else if (groundPatch) {
+    groundPatch.setWeather(weather);
+  } else {
+    groundPatch = createAvatarGroundPatch(weather);
+    scene.add(groundPatch.group);
+  }
+}
+
+function updateContactShadow(deltaSeconds: number) {
   if (!contactShadowMesh) return;
 
   if (vrm !== shadowTrackedVrm) {
@@ -580,6 +601,14 @@ function updateContactShadow() {
     shadowLeftFootPos.set(avatarRoot.position.x - halfStance, avatarRoot.position.y, avatarRoot.position.z);
     shadowRightFootPos.set(avatarRoot.position.x + halfStance, avatarRoot.position.y, avatarRoot.position.z);
   }
+
+  groundPatch?.track(deltaSeconds, {
+    x: avatarRoot.position.x,
+    y: groundWorldY,
+    z: avatarRoot.position.z,
+    scale: avatarScale,
+    grounded: Boolean(vrm) && !isAirborne,
+  });
 
   const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
   const shadow = computeContactShadow({
@@ -1545,7 +1574,7 @@ function renderLoop(now: number) {
     }
   }
 
-  updateContactShadow();
+  updateContactShadow(delta);
   syncAdaptiveFraming(delta, now);
 
   // Step 7: Offscreen WebGL render
@@ -1790,6 +1819,7 @@ function disposeAll() {
     contactShadowMesh = null;
     contactShadowMaterial = null;
   }
+  setGround(null);
   groundScreenY = null;
   groundedAnkleOffsetY = null;
   shadowTrackedVrm = null;
@@ -2086,6 +2116,12 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_SCALE': {
       avatarScale = Math.min(Math.max(msg.scale, 0.05), 4);
       applyScreenPosition();
+      break;
+    }
+
+    case 'SET_GROUND': {
+      setGround(msg.weather);
+      workerLocomotion.setFloor(msg.weather ? GROUND_FLOOR_Y : 1);
       break;
     }
 

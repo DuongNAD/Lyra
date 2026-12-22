@@ -12,6 +12,7 @@
  * - Deep Dispose (VRAM cleanup on unmount/swap)
  * - Face Tracking: webcam → MediaPipe → VRM lookAt + expressions
  */
+import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
 import { ref, onMounted, onUnmounted, watch, onActivated, onDeactivated } from 'vue';
 import {
   useAvatarWorkerBridge,
@@ -57,6 +58,8 @@ const props = defineProps<{
   screenPos?: { x: number; y: number };
   /** Cỡ nhân vật so với khung nhìn; 1.0 = cao ~64% chiều cao màn hình. */
   avatarScale?: number;
+  /** Mảnh đất dưới chân theo thời tiết; bỏ trống hoặc `null` = chỉ có bóng chân. */
+  ground?: GroundWeather | null;
   /** Hồ sơ hiển thị tuỳ chọn (vd. `pi` cho Cốc trên Raspberry Pi 5); bỏ trống = mặc định desktop. */
   renderProfile?: AvatarRenderProfileConfig;
   /** Cờ bật đèn viền/phụ đổi màu theo trạng thái cho bản máy bàn (KM3, mặc định tắt). */
@@ -96,6 +99,7 @@ const {
   resize,
   setScreenPosition,
   setScale,
+  setGround,
   setFacing,
   lookAtScreenPoint,
   setInspecting,
@@ -591,6 +595,16 @@ watch(
   () => props.avatarScale,
   (scale) => {
     if (typeof scale === 'number') setScale(scale);
+  },
+  { immediate: true }
+);
+
+watch(
+  () => props.ground,
+  (ground, previous) => {
+    if (!ground && !previous) return;
+    setGround(ground ?? null);
+    locomotion.setFloor(ground ? GROUND_FLOOR_Y : 1);
   },
   { immediate: true }
 );

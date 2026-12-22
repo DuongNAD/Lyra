@@ -43,6 +43,8 @@ export interface LocomotionOptions {
 }
 
 export interface AvatarLocomotionApi {
+  /** Đổi độ cao mặt sàn (phần chiều cao màn hình). Đang đứng trên sàn cũ thì dời theo sàn mới. */
+  setFloor: (y: number) => void;
   snapshot: () => LocomotionSnapshot;
   moveTo: (x: number, y: number, options?: MoveOptions) => void;
   /** Đặt vị trí tức thì, huỷ mọi chặng đang đi. Dùng khi bên ngoài ấn định chỗ đứng. */
@@ -147,6 +149,13 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
     lastStepDistance = 0;
   }
 
+  function setFloor(y: number) {
+    const onFloor = groundY >= bounds.maxY;
+    bounds.maxY = clamp(y, bounds.minY, 1);
+    groundY = onFloor ? bounds.maxY : Math.min(groundY, bounds.maxY);
+    if (targetY !== null) targetY = Math.min(targetY, bounds.maxY);
+  }
+
   function jump() {
     if (jumpTime !== null) return; // đang bay thì không nhảy chồng
     jumpTime = 0;
@@ -231,6 +240,7 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
   }
 
   return {
+    setFloor,
     snapshot,
     moveTo,
     teleport,

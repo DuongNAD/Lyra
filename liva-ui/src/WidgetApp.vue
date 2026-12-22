@@ -7,6 +7,7 @@
  * - Zero cross-contamination: engine không dùng = 0 bytes RAM
  * - Phantom Bounding Box Fix (Phương án 1: pointer-events + IPC)
  */
+import { useAvatarGround } from "./composables/useAvatarGround";
 import {
   ref,
   shallowRef,
@@ -957,6 +958,14 @@ const {
 // Vị trí nhân vật trên màn hình, chuẩn hoá [0,1]; y tính theo chân.
 // Mặc định đứng sát mép phải-dưới — chỗ cũ của avatar trước khi mở toàn màn hình.
 // Đây là biến mà lớp locomotion sẽ điều khiển để LIVA đi lại quanh desktop.
+const avatarGround = useAvatarGround(async (refresh) => {
+  if (platform?.platformName !== 'tauri') return null;
+  return platform.invokeBackend('native_ipc_call', {
+    command: 'weather:current',
+    payload: { refresh },
+  });
+});
+const avatarGroundWeather = avatarGround.ground;
 const avatarScreenPos = ref({ x: 0.85, y: 1.0 });
 
 // Cỡ nhân vật so với khung nhìn. VRM giữ tỉ lệ người thật (~1.6m) nên trông nhỏ
@@ -1309,6 +1318,7 @@ let detachFontSizeSync: (() => void) | null = null;
 let detachVoiceSettingsSync: (() => void) | null = null;
 
 onMounted(() => {
+  avatarGround.start();
   initFontSize();
   detachFontSizeSync = attachFontSizeStorageSync();
   detachVoiceSettingsSync = attachVoiceAudioSettingsSync({
@@ -1441,6 +1451,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  avatarGround.stop();
   widgetUnmounted = true;
   detachFontSizeSync?.();
   detachFontSizeSync = null;
@@ -1528,6 +1539,7 @@ onDeactivated(() => {
       :fullScreen="true"
       :screenPos="avatarScreenPos"
       :avatarScale="avatarScale"
+      :ground="avatarGroundWeather"
       style="position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%"
     />
     <!-- U16: đồng hồ chi phí. `pointer-events: none` để không phá Ghost Mode

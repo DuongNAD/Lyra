@@ -17,6 +17,7 @@
  * - Full backward compatibility with Use3DModelReturn and AvatarEngineApi
  */
 
+import type { GroundWeather } from '../utils/groundWeather';
 import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type Ref } from 'vue';
 import type * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
@@ -86,6 +87,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_SCREEN_POS'; nx: number; ny: number }
   | { type: 'SET_SCREEN_POSITION'; nx: number; ny: number }
   | { type: 'SET_SCALE'; scale: number }
+  | { type: 'SET_GROUND'; weather: GroundWeather | null }
   | { type: 'SET_FACING'; direction: 1 | -1; turned: boolean }
   | { type: 'SET_LOCOMOTION'; state: LocomotionState; motionWeight?: number }
   | { type: 'LOCOMOTION_MOVE_TO'; x: number; y: number; run?: boolean }
@@ -702,6 +704,7 @@ export function useAvatarWorkerBridge(
   let avatarScreenX = 0.5;
   let avatarScreenY = 1.0;
   let avatarScale = 0.45;
+  let groundWeather: GroundWeather | null = null;
   const activeAnimationClips = new Set<AvatarClipState>();
   let lastWorkerBlinkTelemetry: BlinkTelemetrySnapshot | null = null;
   let lastWorkerCameraFraming: CupCameraFramingSnapshot | null = null;
@@ -1154,6 +1157,9 @@ export function useAvatarWorkerBridge(
       if (avatarScale !== 0.45) {
         postToWorker({ type: 'SET_SCALE', scale: avatarScale });
       }
+      if (groundWeather) {
+        postToWorker({ type: 'SET_GROUND', weather: groundWeather });
+      }
       if (currentRimState !== 'idle') {
         postToWorker({ type: 'SET_RIM_STATE', state: currentRimState });
       }
@@ -1244,6 +1250,15 @@ export function useAvatarWorkerBridge(
       return;
     }
     postToWorker({ type: 'SET_SCALE', scale: avatarScale });
+  }
+
+  function setGround(weather: GroundWeather | null) {
+    groundWeather = weather ? { kind: weather.kind, isDay: weather.isDay } : null;
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setGround(groundWeather));
+      return;
+    }
+    postToWorker({ type: 'SET_GROUND', weather: groundWeather });
   }
 
   function setFacing(direction: 1 | -1, turned: boolean) {
@@ -1853,6 +1868,7 @@ export function useAvatarWorkerBridge(
     resize,
     setScreenPosition,
     setScale,
+    setGround,
     setFacing,
     setLocomotionState,
     stepLocomotion,
