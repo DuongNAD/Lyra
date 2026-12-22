@@ -64,3 +64,27 @@ test('actionlint từ chối workflow có key thụt sai', async (t) => {
   assert.notEqual(result.status, 0, 'workflow sai phải làm actionlint thất bại');
   assert.match(`${result.stdout}\n${result.stderr}`, /could not parse as YAML|syntax-check/i);
 });
+
+test('ensureActionlint truyền AbortSignal timeout vào fetchImpl và dọn file nén sau giải nén (LD13-12)', async (t) => {
+  const cacheRoot = await mkdtemp(path.join(tmpdir(), 'liva-actionlint-signal-'));
+  t.after(() => rm(cacheRoot, { recursive: true, force: true }));
+
+  let capturedInit;
+  await assert.rejects(
+    ensureActionlint({
+      cacheRoot,
+      fetchImpl: async (_url, init) => {
+        capturedInit = init;
+        return { ok: false, status: 503 };
+      },
+    }),
+    (error) => error?.code === 'ACTIONLINT_DOWNLOAD_FAILED',
+  );
+
+  assert.ok(
+    capturedInit?.signal instanceof AbortSignal,
+    'fetchImpl phải nhận AbortSignal timeout để không treo vô hạn',
+  );
+  const src = await readFile(new URL('./actionlint.mjs', import.meta.url), 'utf8');
+  assert.match(src, /rm\(\s*archive\b/, 'archive tải về phải được dọn trong finally sau khi giải nén');
+});

@@ -280,8 +280,9 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     // Lần 1: một phần file tải hỏng -> hiển thị số file lỗi & giữ thông báo nối tiếp
     await api.tai();
     expect(tauri.unlisten).toHaveBeenCalledTimes(1);
-    expect(document.getElementById('mota')?.textContent).toContain('Lyra còn thiếu mô hình bắt buộc');
-    // Kiểm tra thông điệp trước khi veTrangThai() chạy lại bằng cách chắn setup:status thất bại ở finally:
+    // Làm mới trạng thái sau lượt tải không được ghi đè thông báo hỏng.
+    expect(document.getElementById('mota')?.textContent).toContain('2 file tải hỏng');
+    expect((document.getElementById('thanh') as HTMLProgressElement).value).not.toBe(100);
     tauri.invoke.mockImplementation(async (cmd, args) => {
       if (cmd === 'native_ipc_call_stream' && args?.command === 'setup:fetch') {
         return { failed: ['router.gguf: HTTP 503'] };
@@ -305,6 +306,7 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
       return {};
     });
     await api.tai();
+    expect(document.getElementById('mota')?.innerHTML).toContain('Tải hỏng: Error: socket hang up');
     expect(document.getElementById('mota')?.innerHTML).toContain('Không đọc được danh sách model');
     expect((document.getElementById('huy') as HTMLButtonElement).hidden).toBe(true);
     const radios = document.querySelectorAll<HTMLInputElement>('input[name="setup-profile"]');
@@ -453,7 +455,8 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     expect(tauri.unlisten).toHaveBeenCalledTimes(1);
     expect(huyBtn.hidden).toBe(true);
     expect(huyBtn.textContent).toBe('Huỷ tải');
-    expect(thanh.value).toBe(100);
+    // Huỷ giữa chừng: thanh giữ mức thật, không nhảy lên 100.
+    expect(thanh.value).toBe(50);
 
     // Kiểm thêm trường hợp lệnh huỷ gặp lỗi mạng -> báo lỗi ngay tại `#tiendo`
     cancelShouldFail = true;
@@ -466,8 +469,9 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     resolveStream({ cancelled: false, failed: [] });
     await taiOkPromise;
     expect(tauri.unlisten).toHaveBeenCalledTimes(2);
+    expect(thanh.value).toBe(100);
 
-    // Kiểm nút Bỏ qua (`#bo`) -> gọi open_dashboard (bỏ qua lỗi nếu có) và đóng cửa sổ
+    // Nút Bỏ qua (`#bo`): mở Lyra lỗi thì giữ cửa sổ; bấm lại và mở được thì mới đóng
     const boBtn = document.getElementById('bo') as HTMLButtonElement;
     tauri.invoke.mockImplementationOnce(async () => {
       throw new Error('open_dashboard ignored');
@@ -475,6 +479,9 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     boBtn.click();
     await flushMicrotasks();
     expect(tauri.invoke).toHaveBeenCalledWith('open_dashboard');
+    expect(tauri.closeWindow).not.toHaveBeenCalled();
+    boBtn.click();
+    await flushMicrotasks();
     expect(tauri.closeWindow).toHaveBeenCalledTimes(1);
   });
 
