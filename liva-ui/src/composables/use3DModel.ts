@@ -99,6 +99,7 @@ import {
   computeTargetFrameIntervalMs,
   createFramePacer,
   DEFAULT_AVATAR_RENDER_PROFILE,
+  REST_MAX_FPS,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
 import { computeAvatarArmRestPose } from '../utils/avatarArmRest';
@@ -1163,6 +1164,7 @@ export function use3DModel(
   const renderFramePacer = createFramePacer();
   const ecoTargetIntervalMs = computeTargetFrameIntervalMs(30);
   const hiddenTargetIntervalMs = computeTargetFrameIntervalMs(15);
+  const restTargetIntervalMs = computeTargetFrameIntervalMs(REST_MAX_FPS);
 
   function setFrameUpdate(callback: ((delta: number) => void) | null) {
     frameUpdate = callback;
@@ -1217,13 +1219,15 @@ export function use3DModel(
         !isHeadDrivenByClip() &&
         !adaptiveFraming.isTransitioning() &&
         facingCurrent === facingTarget;
-      const baseThrottleInterval = isEcoMode
-        ? ecoTargetIntervalMs
-        : !isWindowVisible
-          ? hiddenTargetIntervalMs
-          : isAvatarIdle && profileTargetFrameIntervalMs <= 0
-            ? ecoTargetIntervalMs // Cap idle rendering to ~30 FPS on desktop to save CPU/GPU
-            : 0;
+      const baseThrottleInterval = demoteLevel === 'rest'
+        ? restTargetIntervalMs
+        : isEcoMode
+          ? ecoTargetIntervalMs
+          : !isWindowVisible
+            ? hiddenTargetIntervalMs
+            : isAvatarIdle && profileTargetFrameIntervalMs <= 0
+              ? ecoTargetIntervalMs // Cap idle rendering to ~30 FPS on desktop to save CPU/GPU
+              : 0;
       const throttleInterval = Math.max(baseThrottleInterval, profileTargetFrameIntervalMs);
       if (!renderFramePacer.shouldRun(now, throttleInterval)) return;
 

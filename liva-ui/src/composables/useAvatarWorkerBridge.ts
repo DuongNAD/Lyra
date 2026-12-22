@@ -54,7 +54,11 @@ export interface ScreenBoundsRect {
   height: number;
 }
 
-export type AvatarDemoteLevel = 'normal' | 'eco' | 'freeze' | 'preempted';
+/**
+ * `rest`: nhân vật vẫn thở nhưng vẽ chậm (`REST_MAX_FPS`), dùng khi cốc ngủ và màn gần đen.
+ * Khác `eco` (sàn 30 FPS vì người dùng vẫn đang nhìn, U31) và `freeze` (đứng hình).
+ */
+export type AvatarDemoteLevel = 'normal' | 'eco' | 'rest' | 'freeze' | 'preempted';
 
 export type AvatarWorkerInbound =
   | {
@@ -470,7 +474,13 @@ function createGlobalFlagChannel(propName: string): GlobalFlagChannel {
   };
 }
 
-const VALID_DEMOTE_LEVELS = new Set<AvatarDemoteLevel>(['normal', 'eco', 'freeze', 'preempted']);
+const VALID_DEMOTE_LEVELS = new Set<AvatarDemoteLevel>([
+  'normal',
+  'eco',
+  'rest',
+  'freeze',
+  'preempted',
+]);
 
 const footPlantGlobalChannel = createGlobalFlagChannel('LIVA_FOOT_PLANT');
 const ecoModeGlobalChannel = createGlobalFlagChannel('LIVA_ECO_MODE');

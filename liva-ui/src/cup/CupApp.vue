@@ -97,6 +97,7 @@ import {
 import { CupScreenDimmerController, type CupScreenDimSnapshot } from './cupScreenDimmer';
 import { CupTalkButtonController, type CupMicMode } from './cupTalkButton';
 import {
+  REST_MAX_FPS,
   resolveCupRenderProfile,
   type AvatarRenderProfileConfig,
   type CupRenderProfileName,
@@ -431,6 +432,8 @@ const bridgeError = ref<CupControlErrorInbound | null>(null);
 
 const epochGate = new SpeakerEpochGate();
 const MAX_PENDING_SPEAKER_ACKS = 256;
+/** Chờ động tác ngủ và chuyển cảnh tối dần xong rồi mới hạ nhịp vẽ, để không thấy giật. */
+const CUP_REST_DELAY_MS = 20_000;
 const pendingSpeakerAcks: Array<{ turnEpoch: number; chunkSeq: number }> = [];
 let outboundSeqId = 1;
 const nextSeqId = (): number => {
@@ -1223,6 +1226,39 @@ watch(isSleeping, (sleeping, wasSleeping) => {
   }
 });
 
+// ── Vẽ chậm khi ngủ ──────────────────────────────────────────────────────────
+// Lúc ngủ màn gần đen và không ai trò chuyện, nhưng nhân vật và nền hạt vẫn vẽ hết nhịp: Pi 5 bận ~60 % GPU
+// suốt thời gian chờ LIVA. Đợi động tác `sleep_in` chạy xong rồi mới hạ; tỉnh thì trả nhịp đủ ngay lập tức.
+const isStageResting = ref(false);
+let restTimer: ReturnType<typeof setTimeout> | null = null;
+function setStageResting(resting: boolean): void {
+  if (restTimer !== null) {
+    clearTimeout(restTimer);
+    restTimer = null;
+  }
+  isStageResting.value = resting;
+  // Cờ chung này tới được cả hai đường vẽ: worker (qua useAvatarWorkerBridge) lẫn luồng chính (use3DModel).
+  (globalThis as unknown as Record<string, unknown>).LIVA_AVATAR_DEMOTE_LEVEL = resting
+    ? 'rest'
+    : 'normal';
+}
+watch(
+  isSleeping,
+  (sleeping) => {
+    if (!sleeping) {
+      if (isStageResting.value || restTimer !== null) setStageResting(false);
+      return;
+    }
+    if (restTimer === null && !isStageResting.value) {
+      restTimer = setTimeout(() => setStageResting(true), CUP_REST_DELAY_MS);
+    }
+  },
+  { immediate: true },
+);
+onUnmounted(() => {
+  if (isStageResting.value || restTimer !== null) setStageResting(false);
+});
+
 // ── Ghép đôi không chạm K251: camera tắt cứng lúc unpaired, chỉ mở sau pairing_camera_open ──
 const isCupUnpaired = computed(
   () => uiState.value.connectionState === 'unpaired' && !uiState.value.paired,
@@ -1983,7 +2019,7 @@ defineExpose({
         ref="stageBackdropRef"
         :mode="stageMode"
         :is-pi-profile="renderProfileConfig.profile === 'pi'"
-        :max-fps="renderProfileConfig.maxFps"
+        :max-fps="isStageResting ? REST_MAX_FPS : renderProfileConfig.maxFps"
         :amoled-snapshot="amoledSnapshot"
         @drift-change="handleStageDriftChange"
       />
@@ -3043,8 +3079,10 @@ defineExpose({
  * box-shadow phát sáng nhiều lớp và animation vô hạn trên nền WebGL. */
 .cup-stage--pi .cup-pill,
 .cup-stage--pi :deep(.cup-info-backdrop) {
-  backdrop-filter: none;
+  /* Thứ tự này có chủ đích: để `backdrop-filter` trước thì lúc dựng nó bị gộp mất, chỉ còn bản -webkit-,
+   * và Chromium trên Pi vẫn làm mờ (thấy trên Pi 5 ngày 22/12/2026). */
   -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .cup-stage--pi .cup-frame--listening,
