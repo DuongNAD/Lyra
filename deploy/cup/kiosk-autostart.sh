@@ -61,15 +61,20 @@ gpu_render_jobs() {
   done
 }
 
-# Màn đang nối bị tắt chủ động (vd. `wlopm --off`): khi đó không có khung mới là đúng, không phải trang treo.
-display_is_off() {
-  local d any=1
-  for d in ${LIVA_CUP_DRM_DIRS:-/sys/class/drm/card*-*}; do
-    [[ -r "$d/status" && -r "$d/dpms" && "$(<"$d/status")" == "connected" ]] || continue
-    [[ "$(<"$d/dpms")" == "Off" ]] || return 1
-    any=0
-  done
-  return "$any"
+# Không có màn nào đang hiện: rút cáp (labwc không còn output nào bật) hoặc màn bị tắt bằng `wlopm --off`.
+# Khi đó Chromium ngừng vẽ là đúng (đo trên Pi 5: 0 lượt/15 s ở cả hai ca), không phải trang treo. Hỏi labwc chứ
+# không đọc /sys/class/drm, vì Pi chạy màn ảo (NOOP-1) thì mọi cổng HDMI đều "disconnected" mà trang vẫn phải vẽ.
+# Không hỏi được thì trả về "đang hiện" để bộ canh vẫn làm việc.
+no_screen_showing() {
+  local out
+  if out="$(timeout 5 wlr-randr 2>/dev/null)" && [[ -n "$out" ]] && ! grep -q 'Enabled: yes' <<<"$out"; then
+    return 0
+  fi
+  if command -v wlopm >/dev/null 2>&1 && out="$(timeout 5 wlopm 2>/dev/null)" && [[ -n "$out" ]] \
+    && ! grep -qE ' on$' <<<"$out"; then
+    return 0
+  fi
+  return 1
 }
 
 # Chạy nền cạnh Chromium: chỉ báo "còn sống" khi màn hình thật sự có khung mới. Trang sập ("Aw, Snap!") hay
@@ -78,6 +83,11 @@ display_is_off() {
 # Mốc 20 lượt mỗi kỳ để đồng hồ trên thanh tác vụ của labwc (vài lượt mỗi phút) không bị tính là trang sống.
 watch_frames() {
   local period="${LIVA_CUP_FRAME_CHECK_SECS:-15}" last now
+  # Phải ngắn hơn WatchdogSec (60 s): số sai hay quá lớn sẽ làm systemd mở lại kiosk mãi.
+  if [[ ! "$period" =~ ^[1-9][0-9]?$ ]] || (( period > 30 )); then
+    echo "[warn] LIVA_CUP_FRAME_CHECK_SECS không hợp lệ ('$period', cần 1-30); dùng mặc định 15s" >&2
+    period=15
+  fi
   last="$(gpu_render_jobs)"
   # `$$` là pid của Chromium sau lệnh `exec` bên dưới: trình duyệt thoát thì vòng này thoát theo.
   while sleep "$period" && kill -0 "$$" 2>/dev/null; do
@@ -85,7 +95,7 @@ watch_frames() {
     if [[ ! "$now" =~ ^[0-9]+$ || ! "$last" =~ ^[0-9]+$ ]]; then
       # Máy không có số liệu GPU: không đoán, coi như còn sống (giống trước khi có bộ canh này).
       kick_watchdog
-    elif (( now - last >= 20 )) || display_is_off; then
+    elif (( now - last >= 20 )) || no_screen_showing; then
       kick_watchdog
     else
       echo "[warn] Kiosk không có khung hình mới trong ${period}s ($(( now - last )) lượt vẽ)" >&2

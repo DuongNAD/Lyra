@@ -540,5 +540,6 @@ Trước khi nghiệm thu vỏ & phần mềm GĐ0, đo thực nghiệm khi Chro
 
 - Xem trạng thái: `systemctl --user status liva-cup-kiosk liva-cup-kiosk-error`, log `journalctl --user -u liva-cup-kiosk -n 50`.
 - Dừng hẳn để bảo trì: `systemctl --user stop liva-cup-kiosk`.
+- Cốc đứng ở màn đăng nhập: `liva-cup-relogin.service` đã hết 5 lần trong 10 phút. Xem `journalctl -u liva-cup-relogin -u lightdm -n 50`, rồi `sudo systemctl reset-failed liva-cup-relogin; sudo systemctl restart lightdm`.
 - Khôi phục sau màn lỗi: `systemctl --user stop liva-cup-kiosk-error; systemctl --user reset-failed liva-cup-kiosk; systemctl --user start liva-cup-kiosk` (hoặc reboot).
 - Sau khi chạy lại `install.sh` trong phiên đang mở: `systemctl --user daemon-reload` (hoặc đăng nhập lại) để nhận unit mới.

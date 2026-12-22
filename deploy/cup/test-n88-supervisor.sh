@@ -76,8 +76,16 @@ check "install.sh không enable dịch vụ người dùng" "! grep -q 'enable.*
 # 5) Canh khung hình: trang sập hay treo mà Chromium còn sống (N88 mục 3).
 check "unit: WatchdogSec=60, NotifyAccess=all, SIGKILL" "grep -qx 'WatchdogSec=60' '$UNIT' && grep -qx 'NotifyAccess=all' '$UNIT' && grep -qx 'WatchdogSignal=SIGKILL' '$UNIT'"
 KIOSK="${KIOSK_SH:-$SCRIPT_DIR/kiosk-autostart.sh}"
-W="$TMP/watch"; mkdir -p "$W/bin" "$W/drm"
-printf '#!/bin/sh\nexit 0\n' >"$W/bin/curl"; cp "$W/bin/curl" "$W/bin/wlr-randr"
+W="$TMP/watch"; mkdir -p "$W/bin"
+printf '#!/bin/sh\nexit 0\n' >"$W/bin/curl"; 
+# wlr-randr và wlopm giả in RANDR_OUT / WLOPM_OUT (rỗng: như không hỏi được labwc).
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nprintf "%%s" "${RANDR_OUT:-}"\n' >"$W/bin/wlr-randr"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nprintf "%%s" "${WLOPM_OUT:-}"\n' >"$W/bin/wlopm"
+# macOS không có `timeout`; bản giả chỉ bỏ số giây rồi chạy lệnh.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nshift\nexec "$@"\n' >"$W/bin/timeout"
 # shellcheck disable=SC2016 # biến do các lệnh giả tự khai triển
 printf '#!/bin/sh\necho "$*" >>"$KICKS"\n' >"$W/bin/systemd-notify"
 # Chromium giả: sống 4 giây; mỗi 0,2 giây cộng STEP lượt vẽ vào tệp số liệu GPU giả.
@@ -93,13 +101,15 @@ watch_case() { # tên ca, số lượt vẽ mỗi 0,2 giây, tệp GPU, [biến 
     LIVA_CUP_PROFILE_DIR="$W/p" "$@" bash "$KIOSK" >/dev/null 2>"$W/$name.err"
 }
 kicks() { grep -c WATCHDOG=1 "$W/$1.kicks" || true; }
-mkdir -p "$W/drm/card1-HDMI-A-1"
-echo connected >"$W/drm/card1-HDMI-A-1/status"; echo Off >"$W/drm/card1-HDMI-A-1/dpms"
-watch_case alive 20 "$W/alive.gpu" LIVA_CUP_DRM_DIRS="$W/khong-co" &
-watch_case frozen 0 "$W/frozen.gpu" LIVA_CUP_DRM_DIRS="$W/khong-co" &
-watch_case panel 1 "$W/panel.gpu" LIVA_CUP_DRM_DIRS="$W/khong-co" &
-watch_case nogpu 0 "$W/khong-co-tep" LIVA_CUP_DRM_DIRS="$W/khong-co" &
-watch_case off 0 "$W/off.gpu" LIVA_CUP_DRM_DIRS="$W/drm/card1-HDMI-A-1" &
+ON=$'HDMI-A-1 "man"\n  Enabled: yes'; NONE=$'HDMI-A-1 "man"\n  Enabled: no'
+watch_case alive 20 "$W/alive.gpu" RANDR_OUT="$ON" WLOPM_OUT="HDMI-A-1 on" &
+watch_case frozen 0 "$W/frozen.gpu" RANDR_OUT="$ON" WLOPM_OUT="HDMI-A-1 on" &
+watch_case blind 0 "$W/blind.gpu" &
+watch_case panel 1 "$W/panel.gpu" RANDR_OUT="$ON" &
+watch_case nogpu 0 "$W/khong-co-tep" RANDR_OUT="$ON" &
+watch_case off 0 "$W/off.gpu" RANDR_OUT="$ON" WLOPM_OUT="HDMI-A-1 off" &
+watch_case unplugged 0 "$W/unplugged.gpu" RANDR_OUT="$NONE" &
+watch_case badsecs 0 "$W/badsecs.gpu" RANDR_OUT="$ON" LIVA_CUP_FRAME_CHECK_SECS=abc &
 wait
 # Mỗi ca luôn có đúng 1 lần báo lúc mở Chromium; các lần sau đến từ bộ canh.
 check "canh: trang đang vẽ thì báo còn sống đều" "[[ \$(kicks alive) -ge 3 ]]"
@@ -107,9 +117,34 @@ check "canh: không có khung mới thì ngừng báo và ghi cảnh báo" "[[ \
 check "canh: vài lượt vẽ của thanh tác vụ không bị tính là trang sống" "[[ \$(kicks panel) -eq 1 ]]"
 check "canh: máy không có số liệu GPU thì không mở lại oan" "[[ \$(kicks nogpu) -ge 3 ]]"
 check "canh: màn bị tắt chủ động thì không mở lại oan" "[[ \$(kicks off) -ge 3 ]]"
+check "canh: rút cáp (không còn output nào bật) thì không mở lại oan" "[[ \$(kicks unplugged) -ge 3 ]]"
+check "canh: không hỏi được labwc thì vẫn bắt được trang treo" "[[ \$(kicks blind) -eq 1 ]] && grep -q 'không có khung hình mới' '$W/blind.err'"
+check "canh: LIVA_CUP_FRAME_CHECK_SECS sai thì về 15 giây, vòng canh không chết" "grep -q 'LIVA_CUP_FRAME_CHECK_SECS không hợp lệ' '$W/badsecs.err'"
+LIVA_CUP_PROFILE_DIR=/x bash "$LAUNCH" --dry-run >"$TMP/env.log"
+check "launch: chuyển LIVA_CUP_PROFILE_DIR vào dịch vụ" "grep -q 'import-environment.*LIVA_CUP_PROFILE_DIR' '$TMP/env.log'"
 
-# 6) Công cụ ngoài (nếu có).
-for s in install.sh uninstall.sh kiosk-launch.sh kiosk-autostart.sh test-n88-supervisor.sh; do
+# 6) Phiên màn hình sập thì tự đăng nhập lại.
+ENDED="$SCRIPT_DIR/session-ended.sh"
+RELOGIN="$SCRIPT_DIR/liva-cup-relogin.service"
+E="$TMP/ended"; mkdir -p "$E"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "$*" >>"$SC_LOG"\n[ "$1" = is-active ] && exit "$LIGHTDM_RC"\nexit 0\n' >"$E/systemctl"; chmod +x "$E/systemctl"
+: >"$E/crash"; : >"$E/stop"
+PATH="$E:$PATH" SC_LOG="$E/crash" LIGHTDM_RC=0 bash "$ENDED"
+PATH="$E:$PATH" SC_LOG="$E/stop" LIGHTDM_RC=3 bash "$ENDED"
+check "phiên: labwc sập thì nhờ systemd đăng nhập lại" "grep -q 'start liva-cup-relogin.service' '$E/crash'"
+check "phiên: LightDM đang dừng hay mở lại thì không làm gì (không lặp)" "! grep -q 'start' '$E/stop'"
+check "phiên: có hạn mức 5 lần/600 giây, không enable" "grep -qx 'StartLimitBurst=5' '$RELOGIN' && grep -qx 'StartLimitIntervalSec=600' '$RELOGIN' && ! grep -q '^WantedBy=' '$RELOGIN'"
+check "phiên: LightDM trỏ đúng script" "grep -qx 'session-cleanup-script=/usr/local/bin/liva-cup-session-ended' '$SCRIPT_DIR/50-liva-cup-lightdm.conf'"
+for f in session-ended.sh liva-cup-relogin.service 50-liva-cup-lightdm.conf; do
+  check "install.sh cài $f" "grep -q '\$SCRIPT_DIR/$f' '$SCRIPT_DIR/install.sh'"
+done
+for v in SESSION_ENDED_DEST RELOGIN_UNIT_DEST LIGHTDM_CONF_DEST; do
+  check "uninstall.sh gỡ $v" "grep -q 'rm -f .*\$$v' '$SCRIPT_DIR/uninstall.sh'"
+done
+
+# 7) Công cụ ngoài (nếu có).
+for s in install.sh uninstall.sh kiosk-launch.sh kiosk-autostart.sh session-ended.sh test-n88-supervisor.sh; do
   check "bash -n $s" "bash -n '$SCRIPT_DIR/$s'"
 done
 # systemd-analyze --user verify chạy trên Pi (xem tài liệu chạy N88); máy dev thường không có.
