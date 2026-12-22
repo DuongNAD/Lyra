@@ -98,10 +98,20 @@ let tong = 0
 for (const d of DLL) {
   const tu = path.join(bin.duongDan, d)
   const den = path.join(DICH, d)
-  const cd = fs.statSync(tu).size
-  // Chép lại chỉ khi khác kích thước — `cublasLt64_12.dll` là 643 MB, chép thừa
-  // mỗi lần build là mấy chục giây không đổi lấy gì.
-  if (!fs.existsSync(den) || fs.statSync(den).size !== cd) fs.copyFileSync(tu, den)
+  const srcStat = fs.statSync(tu)
+  const cd = srcStat.size
+  // Chép lại khi khác kích thước hoặc mtime — tránh giữ bản DLL cũ cùng kích thước
+  // nhưng vẫn không chép thừa 643 MB mỗi lần build khi file nguồn không đổi.
+  let canChep = true
+  if (fs.existsSync(den)) {
+    const dstStat = fs.statSync(den)
+    canChep =
+      dstStat.size !== cd || Math.trunc(dstStat.mtimeMs) !== Math.trunc(srcStat.mtimeMs)
+  }
+  if (canChep) {
+    fs.copyFileSync(tu, den)
+    fs.utimesSync(den, srcStat.atime, srcStat.mtime)
+  }
   tong += cd
   console.log(`  ${d.padEnd(22)} ${(cd / 1048576).toFixed(1).padStart(7)} MB`)
 }

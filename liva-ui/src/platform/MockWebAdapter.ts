@@ -51,12 +51,13 @@ export class MockWebAdapter implements IPlatformAdapter {
     this.vaultSecretKeys.delete(key);
   }
 
-  onGatewayReady(callback: (port: number, token: string | null) => void) {
+  onGatewayReady(callback: (port: number, token: string | null) => void): () => void {
     logger.info('[MockWebAdapter]', 'Emulating in-process Tauri IPC readiness (port 0)');
     // Simulate slight delay for boot
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       callback(0, null);
     }, 1000);
+    return () => clearTimeout(timer);
   }
 
   async invokeBackend(command: string, args?: Record<string, unknown>) {

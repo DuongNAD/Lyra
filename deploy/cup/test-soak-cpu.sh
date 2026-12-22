@@ -47,9 +47,18 @@ check "1s CPU / 1s thực -> 100%" "$(cpu_pct_delta "$TMP/s2" "$TMP/s3" 1 100)" 
 check "1s CPU / 10s thực -> 10%" "$(cpu_pct_delta "$TMP/s2" "$TMP/s3" 10 100)" "10.0 5.0"
 check "elapsed 0 -> 0%" "$(cpu_pct_delta "$TMP/s2" "$TMP/s3" 0 100)" "0.0 0.0"
 
-# Mẫu trước rỗng (chưa có chromium/bridge nào): tiến trình mới xuất hiện tính toàn bộ tick của nó.
+# Mẫu trước rỗng (chưa có mốc cho PID 9999): bỏ qua thay vì cộng tick tích luỹ thành đỉnh giả.
 : >"$TMP/empty"
-printf 'ch 9999 50 1000\n' >"$TMP/c1"
-check "mẫu trước rỗng -> tính đủ tick" "$(cpu_pct_delta "$TMP/empty" "$TMP/c1" 1 100)" "50.0 0.0"
+printf 'ch 9999 50000 1000\n' >"$TMP/c1"
+check "mẫu trước rỗng -> bỏ qua PID không có mốc (0.0)" "$(cpu_pct_delta "$TMP/empty" "$TMP/c1" 1 100)" "0.0 0.0"
+
+# Mẫu trước thiếu một PID (hụt đọc /proc/<pid>/stat hoặc PID mới): bỏ qua PID thiếu, vẫn tính đúng PID có mốc.
+printf 'ch 4242 100 1000\n' >"$TMP/prev_missing"
+{
+  printf 'ch 4242 200 1000\n'
+  printf 'ch 8888 50000 1000\n'
+  printf 'br 7777 40000 2000\n'
+} >"$TMP/cur_missing"
+check "prev thiếu PID -> không đỉnh giả, giữ delta PID có mốc" "$(cpu_pct_delta "$TMP/prev_missing" "$TMP/cur_missing" 1 100)" "100.0 0.0"
 
 exit "$fail"

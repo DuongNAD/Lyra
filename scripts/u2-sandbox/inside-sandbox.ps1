@@ -7,6 +7,13 @@ param(
     [switch]$HideNvCuda
 )
 
+# Chốt cứng lớp 1 (LD29-01): chỉ được phép chạy bên trong Windows Sandbox (WDAGUtilityAccount).
+# Phải đứng TRƯỚC mọi thao tác đĩa và TRƯỚC khối try/finally để không bao giờ chạm vào shutdown.exe trên máy thật.
+if ($env:USERNAME -ne 'WDAGUtilityAccount') {
+    Write-Error "REFUSED (LD29-01): inside-sandbox.ps1 chỉ được phép chạy bên trong Windows Sandbox (USERNAME=WDAGUtilityAccount), từ chối trên máy thật (hiện tại: $env:USERNAME)."
+    exit 99
+}
+
 $ErrorActionPreference = 'Continue'
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
@@ -333,5 +340,8 @@ try {
         $utf8NoBom
     )
     Start-Sleep -Seconds 2
-    shutdown.exe /s /t 0 /f
+    # Chốt cứng lớp 2 (LD29-01): kiểm lại tài khoản Sandbox ngay trước shutdown.exe.
+    if ($env:USERNAME -eq 'WDAGUtilityAccount') {
+        shutdown.exe /s /t 0 /f
+    }
 }

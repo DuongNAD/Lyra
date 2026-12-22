@@ -17,6 +17,7 @@ pub mod offline_command;
 pub mod offline_mode;
 pub mod pairing_clap;
 pub mod protocol;
+pub mod session_audio;
 pub mod static_files;
 pub mod store;
 pub mod upstream;
@@ -235,6 +236,9 @@ pub struct BridgeConfig {
     pub pairing_camera: PairingClapConfig,
     /// Cấu hình sidecar dò từ đánh thức cục bộ `liva-cup-wake` (N86 PR 3, KA96). Mặc định TẮT.
     pub wake_word: WakeWordConfig,
+    /// Socket của helper âm thanh trong phiên người dùng (N89 phần 2): bridge hệ thống không với tới
+    /// PipeWire của phiên kiosk, nên âm lượng và dò thiết bị mặc định đi qua socket này.
+    pub session_audio_socket: PathBuf,
 }
 
 impl Default for BridgeConfig {
@@ -258,6 +262,7 @@ impl Default for BridgeConfig {
             offline_asr: OfflineAsrConfig::default(),
             pairing_camera: PairingClapConfig::default(),
             wake_word: WakeWordConfig::default(),
+            session_audio_socket: PathBuf::from(crate::session_audio::DEFAULT_SOCKET_PATH),
         }
     }
 }
@@ -374,7 +379,10 @@ impl BridgeServer {
         cfg: BridgeConfig,
         button_reader: Option<Box<dyn MuteButtonReader>>,
     ) -> Result<BridgeHandle, BridgeError> {
-        Self::start_with_probes(cfg, button_reader, std::sync::Arc::new(SystemAudioProbe)).await
+        let probe = std::sync::Arc::new(crate::session_audio::SessionAudioProbe::new(
+            cfg.session_audio_socket.clone(),
+        ));
+        Self::start_with_probes(cfg, button_reader, probe).await
     }
 
     /// Khởi chạy cầu nối với nguồn nút tắt mic và bộ dò âm thanh tuỳ biến (dùng cho kiểm thử).
@@ -399,13 +407,16 @@ impl BridgeServer {
         audio_probe: std::sync::Arc<dyn AudioProbe>,
         candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
     ) -> Result<BridgeHandle, BridgeError> {
+        let volume = std::sync::Arc::new(crate::session_audio::SessionAudioVolumeExecutor::new(
+            cfg.session_audio_socket.clone(),
+        ));
         Self::start_with_offline_executors(
             cfg,
             button_reader,
             audio_probe,
             candidate_provider,
             std::sync::Arc::new(SystemOfflineClock),
-            std::sync::Arc::new(WpctlVolumeExecutor),
+            volume,
         )
         .await
     }

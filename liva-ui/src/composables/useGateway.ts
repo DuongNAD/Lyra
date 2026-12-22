@@ -714,12 +714,16 @@ const ensureConsentChangedListener = (): Promise<void> => {
 // can stream tokens for several minutes, but any stream should conclude within 5m.
 // If done is never emitted (e.g. backend crash/cancellation), we unlisten to prevent leaks.
 const TAURI_STREAM_SAFETY_TIMEOUT_MS = 300_000;
+const TAURI_STREAM_POST_INVOKE_GRACE_MS = 2_000;
 const activeStreamTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 let tauriCorePromise: Promise<typeof import('@tauri-apps/api/core')> | null = null;
 const loadTauriCore = () => {
   if (!tauriCorePromise) {
-    tauriCorePromise = import('@tauri-apps/api/core');
+    tauriCorePromise = import('@tauri-apps/api/core').catch((err) => {
+      tauriCorePromise = null; // không cache lời hứa đã thất bại
+      throw err;
+    });
   }
   return tauriCorePromise;
 };
@@ -801,6 +805,21 @@ const handleTauriStream = async (
     const res = await invoke('native_ipc_call_stream', { command: event, payload, reqId });
     logger.info(`[useGateway] Tauri IPC stream success: ${event}`, res);
     mapTauriResponse(event as string, res, payload);
+    // LD12-07: lệnh stream đã trả về mà chưa thấy gói `done` thì đừng giữ listener + timer 300s.
+    // Cho một khoảng ngắn để gói `done` đến muộn (sự kiện Tauri và phản hồi invoke không đảm bảo thứ tự).
+    if (timer) {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        activeStreamTimers.delete(reqId);
+        if (unlisten) {
+          unlisten();
+          unlisten = null;
+          activeStreamUnlistens.delete(reqId);
+        }
+      }, TAURI_STREAM_POST_INVOKE_GRACE_MS);
+      activeStreamTimers.set(reqId, timer);
+    }
   } catch (err) {
     logger.error(`[useGateway] Tauri IPC stream error: ${event}`, err);
     if (timer) {
@@ -823,6 +842,12 @@ const sendMsgAsync = async (event: IpcClientCommand | string, payload: unknown =
     logger.warn('[useGateway]', `Cannot send '${event}' — Tauri IPC unavailable outside desktop shell (N4)`);
     throw new Error(msg);
   }
+  // LD12-07: mốc thứ tự consent phải chốt TRƯỚC khi gửi (như sendMsg), nếu không một `consent:changed`
+  // đến giữa lúc gửi và lúc trả lời sẽ bị phản hồi cũ đè lên.
+  const consentToken =
+    typeof event === 'string' && event.startsWith('consent:')
+      ? consentSync.beginIpcRequest(event)
+      : undefined;
   const { invoke } = await loadTauriCore();
   const res = await invoke('native_ipc_call', { command: event, payload });
   if (res && typeof res === 'object' && !Array.isArray(res)) {
@@ -832,7 +857,7 @@ const sendMsgAsync = async (event: IpcClientCommand | string, payload: unknown =
     }
   }
   logger.info(`[useGateway] Tauri IPC success: ${event}`, res);
-  mapTauriResponse(event, res, payload);
+  mapTauriResponse(event, res, payload, consentToken);
   return res;
 };
 
@@ -882,6 +907,15 @@ const sendMsg = (event: IpcClientCommand | string, payload: unknown = {}): boole
           }
         }
       });
+  }).catch((err) => {
+    // LD12-07: nạp @tauri-apps/api/core thất bại thì không còn ai bắt (trước đây là unhandled rejection).
+    logger.error(`[useGateway] Failed to load Tauri core for: ${event}`, err);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (event === 'vision:ask') {
+      finishVision('', errMsg);
+    } else if (event === 'reset_memory' || event === 'memory:delete_subject') {
+      emitMemoryResetResult({ success: false, error: formatMemoryResetError(err) });
+    }
   });
   return true;
 };
@@ -1073,6 +1107,7 @@ export function useGateway() {
     return () => _memoryResetResultCallbacks.delete(cb);
   };
 
+  /** Luôn truyền callback của chính mình: dạng không đối số xoá listener của MỌI màn (LD12-11). */
   const offMemoryResetResult = (cb?: (payload: unknown) => void) => {
     if (cb) {
       _memoryResetResultCallbacks.delete(cb);
@@ -1086,6 +1121,7 @@ export function useGateway() {
     return () => _memoryUpdatedCallbacks.delete(cb);
   };
 
+  /** Luôn truyền callback của chính mình: dạng không đối số xoá listener của MỌI màn (LD12-11). */
   const offMemoryUpdated = (cb?: () => void) => {
     if (cb) {
       _memoryUpdatedCallbacks.delete(cb);

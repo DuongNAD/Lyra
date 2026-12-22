@@ -1,10 +1,16 @@
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const SAFE_SYMBOL_RE = /^[A-Za-z_][A-Za-z0-9_.:/-]{0,199}$/;
+
+function isValidSymbolName(symbol: string): boolean {
+  return SAFE_SYMBOL_RE.test(symbol) && !symbol.includes('..');
+}
 
 // Helper to sanitize/clean symbol name for filename
 function getCleanSymbolName(symbol: string): string {
@@ -30,6 +36,12 @@ function main() {
     console.error('Error: --symbol <symbolName> is required.');
     process.exit(1);
   }
+  if (!isValidSymbolName(symbolName)) {
+    console.error(
+      `Error: Invalid symbol name "${symbolName}". Only identifier characters [A-Za-z0-9_.:/-] without ".." are allowed.`,
+    );
+    process.exit(1);
+  }
 
   console.log(`==================================================`);
   console.log(`GitNexus to Obsidian Sync: Symbol Analysis`);
@@ -45,24 +57,30 @@ function main() {
     process.exit(1);
   }
 
-  // Programmatically run GitNexus context and impact commands
-  const contextCmd = `node "${gitnexusRunner}" context "${symbolName}" -r LIVA`;
-  const impactCmd = `node "${gitnexusRunner}" impact "${symbolName}" -r LIVA`;
+  // Programmatically run GitNexus context and impact commands without shell interpolation (CWE-78)
+  const contextArgs = [gitnexusRunner, 'context', symbolName, '-r', 'LIVA'];
+  const impactArgs = [gitnexusRunner, 'impact', symbolName, '-r', 'LIVA'];
 
-  console.log(`Running: ${contextCmd}`);
+  console.log(`Running: node ${contextArgs.join(' ')}`);
   let contextJson: any = null;
   try {
-    const stdout = execSync(contextCmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+    const stdout = execFileSync(process.execPath, contextArgs, {
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
     contextJson = JSON.parse(stdout);
   } catch (err: any) {
     console.error(`Failed to execute or parse context command:`, err.message);
     process.exit(1);
   }
 
-  console.log(`Running: ${impactCmd}`);
+  console.log(`Running: node ${impactArgs.join(' ')}`);
   let impactJson: any = null;
   try {
-    const stdout = execSync(impactCmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+    const stdout = execFileSync(process.execPath, impactArgs, {
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
     impactJson = JSON.parse(stdout);
   } catch (err: any) {
     console.error(`Failed to execute or parse impact command:`, err.message);

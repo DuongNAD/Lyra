@@ -335,11 +335,14 @@ describe('giao diện dòng lệnh', () => {
   let dirtyRoot;
 
   before(async () => {
+    // Cổng CLI từ chối quét rỗng, nên cây "sạch" phải có cả skill lẫn ghi chép vault.
     cleanRoot = await makeWorkspace({
       '.claude/skills/alpha/SKILL.md': goodSkill('alpha'),
+      'teamwork_projects/obsidian_llm_wiki/vault/Skills/ghi-chep.md': goodVaultNote('ghi-chep'),
     });
     dirtyRoot = await makeWorkspace({
       '.claude/skills/alpha/SKILL.md': goodSkill('khac-ten'),
+      'teamwork_projects/obsidian_llm_wiki/vault/Skills/ghi-chep.md': goodVaultNote('ghi-chep'),
     });
   });
 
@@ -362,6 +365,38 @@ describe('giao diện dòng lệnh', () => {
         assert.equal(err.code, 1);
         const parsed = JSON.parse(err.stdout);
         assert.deepEqual(codes(parsed.errors), ['name-folder-mismatch']);
+        return true;
+      },
+    );
+  });
+
+  it('thoát 1 và báo empty-scan khi thư mục skill có mặt nhưng không có SKILL.md nào', async () => {
+    const root = await makeWorkspace({
+      'teamwork_projects/obsidian_llm_wiki/vault/Skills/ghi-chep.md': goodVaultNote('ghi-chep'),
+    });
+    await assert.rejects(
+      () => execFileAsync(process.execPath, [SCRIPT, '--json', `--root=${root}`]),
+      (err) => {
+        assert.equal(err.code, 1);
+        const parsed = JSON.parse(err.stdout);
+        assert.deepEqual(codes(parsed.errors), ['empty-scan']);
+        assert.equal(parsed.errors[0].file, '.claude/skills');
+        return true;
+      },
+    );
+  });
+
+  it('thoát 1 và báo empty-scan khi vault có mặt nhưng không có ghi chép nào', async () => {
+    const root = await makeWorkspace({
+      '.claude/skills/alpha/SKILL.md': goodSkill('alpha'),
+    });
+    await assert.rejects(
+      () => execFileAsync(process.execPath, [SCRIPT, '--json', `--root=${root}`]),
+      (err) => {
+        assert.equal(err.code, 1);
+        const parsed = JSON.parse(err.stdout);
+        assert.deepEqual(codes(parsed.errors), ['empty-scan']);
+        assert.equal(parsed.errors[0].file, 'teamwork_projects/obsidian_llm_wiki/vault');
         return true;
       },
     );

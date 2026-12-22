@@ -322,8 +322,12 @@ function toBigUint64(value: number | bigint, frameType: number, field: string): 
     }
     return value;
   }
-  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
-    throw new BodyLinkCodecError('invalid_payload', `trường '${field}' phải là số nguyên không âm`, frameType);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new BodyLinkCodecError(
+      'invalid_payload',
+      `trường '${field}' phải là số nguyên không âm an toàn (<= Number.MAX_SAFE_INTEGER) hoặc bigint trong miền u64`,
+      frameType
+    );
   }
   return BigInt(value);
 }
@@ -756,7 +760,15 @@ function encodeMessagePayload(message: BodyLinkMessage): Uint8Array {
       if (d.confidence !== undefined) {
         obj.confidence = d.confidence;
       }
-      obj.timestamp_ms = Number(toBigUint64(d.timestamp_ms, op, 'timestamp_ms'));
+      const ts = toBigUint64(d.timestamp_ms, op, 'timestamp_ms');
+      if (ts > MAX_SAFE_BIGINT) {
+        throw new BodyLinkCodecError(
+          'invalid_payload',
+          "trường 'timestamp_ms' vượt quá Number.MAX_SAFE_INTEGER khi tuần tự hoá JSON",
+          op
+        );
+      }
+      obj.timestamp_ms = Number(ts);
       return encodeJsonPayload(op, obj);
     }
 
@@ -769,6 +781,13 @@ function encodeMessagePayload(message: BodyLinkMessage): Uint8Array {
       const seq = toBigUint64(d.seq, op, 'seq');
       if (seq < 1n) {
         throw new BodyLinkCodecError('invalid_payload', 'seq trong MIC_STATUS phải >= 1', op);
+      }
+      if (seq > MAX_SAFE_BIGINT) {
+        throw new BodyLinkCodecError(
+          'invalid_payload',
+          "trường 'seq' vượt quá Number.MAX_SAFE_INTEGER khi tuần tự hoá JSON",
+          op
+        );
       }
       return encodeJsonPayload(op, {
         mic_muted: d.mic_muted,
@@ -806,7 +825,7 @@ function validatePairResult(d: PairResultData, op: number): void {
     throw new BodyLinkCodecError('invalid_payload', 'server_confirm phải là 64 ký tự hex', op);
   }
   if (d.accepted) {
-    assertNonEmpty(op, 'device_id', d.device_id);
+    assertDeviceId(op, d.device_id);
     if (!isValidHex(d.device_token, 64)) {
       throw new BodyLinkCodecError('invalid_payload', 'device_token phải là 64 ký tự hex', op);
     }

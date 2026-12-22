@@ -118,14 +118,17 @@ const sendMessage = () => {
   scrollToBottom();
 };
 
+let offGatewayReady: (() => void) | null = null;
+
 onMounted(() => {
   globalThis.addEventListener("keydown", handleKeydown);
 
   if (platform) {
     // N4 / QD-N4: vỏ Tauri dùng native IPC trong tiến trình, không mở WebSocket kể cả khi callback báo port > 0.
-    platform.onGatewayReady(() => {
+    const off = platform.onGatewayReady(() => {
       logger.info('[App]', 'Native in-process IPC mode active (WebSocket listener removed in N4)');
     });
+    if (typeof off === 'function') offGatewayReady = off;
   }
 
   // Chỉ nạp Live2D khi người dùng truyền đường dẫn mô hình cục bộ (không gắn cứng `pio/`, K268)
@@ -165,6 +168,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   globalThis.removeEventListener("keydown", handleKeydown);
+  if (offGatewayReady) { offGatewayReady(); offGatewayReady = null; }
   if (sensingTimer) { clearTimeout(sensingTimer); sensingTimer = null; }
   // 🔒 [Memory Fix #4] Hủy tài nguyên WebGL và Texture của PIXI
   if (pixiApp) {

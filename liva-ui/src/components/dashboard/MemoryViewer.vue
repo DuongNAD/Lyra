@@ -9,7 +9,7 @@
  *   - L2 Cognitive Events: Dual-perspective Φ/Ψ conversation analysis timeline
  *   - L3 Facts Board: Structured facts with Ebbinghaus decay & importance rankings
  */
-import { ref, computed, watch, onActivated, onDeactivated } from "vue";
+import { ref, computed, watch, onActivated, onDeactivated, onUnmounted } from "vue";
 import { useGateway } from "../../composables/useGateway";
 import type {
   MemoryL0Item,
@@ -38,11 +38,16 @@ const vectorQuery = ref("");
 
 const isRefreshing = ref(false);
 
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let consolidateTimer: ReturnType<typeof setTimeout> | null = null;
+
 const refreshMemory = () => {
   if (gateway.isConnected.value) {
     isRefreshing.value = true;
     gateway.sendMsg("get_memory_data");
-    setTimeout(() => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
       isRefreshing.value = false;
     }, 600);
   }
@@ -73,7 +78,9 @@ const triggerConsolidation = async () => {
     consolidateError.value = t("mem_consolidate_err", { error: "Chưa kết nối tới Lyra Core." });
     return;
   }
-  setTimeout(() => {
+  if (consolidateTimer) clearTimeout(consolidateTimer);
+  consolidateTimer = setTimeout(() => {
+    consolidateTimer = null;
     isConsolidating.value = false;
     refreshMemory();
   }, 12000);
@@ -524,7 +531,24 @@ onActivated(() => {
 });
 
 onDeactivated(() => {
-  gateway.offMemoryUpdated();
+  gateway.offMemoryUpdated(onMemoryUpdated);
+});
+
+onUnmounted(() => {
+  // Gỡ đúng callback của màn này (không xoá listener của màn khác) và huỷ mọi timer còn treo.
+  gateway.offMemoryUpdated(onMemoryUpdated);
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+  if (consolidateTimer) {
+    clearTimeout(consolidateTimer);
+    consolidateTimer = null;
+  }
+  if (hetHanHoi) {
+    clearTimeout(hetHanHoi);
+    hetHanHoi = null;
+  }
 });
 
 
