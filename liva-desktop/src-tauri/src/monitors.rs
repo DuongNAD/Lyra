@@ -1,6 +1,7 @@
 //! Cửa sổ nhân vật trên máy nhiều màn hình: liệt kê màn, chuyển màn, báo khi đổi màn.
 //!
-//! Mọi toạ độ là pixel vật lý của desktop. Giao diện nhận `widget:monitor-changed`
+//! Toạ độ là pixel vật lý như Tauri trả. Riêng macOS, mỗi màn được nhân theo tỉ lệ
+//! của chính nó nên muốn so hai màn phải chia lại tỉ lệ. Giao diện nhận `widget:monitor-changed`
 //! cho mọi lần đổi màn: từ khay, từ lệnh, do người dùng dời cửa sổ hoặc rút màn.
 
 use std::sync::Mutex;
@@ -16,6 +17,9 @@ const COVER_TOLERANCE_PX: i64 = 4;
 const COVER_POLL: Duration = Duration::from_millis(15);
 const COVER_TIMEOUT: Duration = Duration::from_secs(2);
 const LOCK_WAIT: Duration = Duration::from_millis(200);
+/// macOS: tao nhân toạ độ điểm toàn cục với tỉ lệ của từng màn (và của cửa sổ, con trỏ).
+/// Windows: mọi thứ đã nằm chung một mặt phẳng pixel vật lý.
+pub(crate) const PER_MONITOR_SCALE: bool = cfg!(target_os = "macos");
 
 /// Chỉ cho một lần chuyển màn tại một thời điểm; luồng theo dõi cũng nhường khi đang chuyển.
 static MOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -85,13 +89,12 @@ pub struct MoveResult {
 }
 
 /// Màn kề theo hướng cho trước: phải chồng ít nhất 1 px trên cạnh chung. Ưu tiên màn
-/// gần nhất, rồi tới màn chồng nhiều nhất. Cho phép khung hình lấn nhau một phần vì
-/// macOS quy đổi toạ độ từng màn theo tỉ lệ riêng.
+/// gần nhất, rồi tới màn chồng nhiều nhất. So trong mặt phẳng chung của hệ điều hành.
 fn neighbour_index(monitors: &[MonitorInfo], current: usize, to: Direction) -> Option<usize> {
     // (đầu, cuối) theo trục di chuyển và theo trục vuông góc với nó.
     let spans = |m: &MonitorInfo| {
-        let x = (i64::from(m.x), i64::from(m.x) + i64::from(m.width));
-        let y = (i64::from(m.y), i64::from(m.y) + i64::from(m.height));
+        let (left, top, width, height) = shared_rect(m);
+        let (x, y) = ((left, left + width), (top, top + height));
         match to {
             Direction::Left | Direction::Right => (x, y),
             Direction::Up | Direction::Down => (y, x),
@@ -115,6 +118,29 @@ fn neighbour_index(monitors: &[MonitorInfo], current: usize, to: Direction) -> O
         .map(|(_, _, i)| i)
 }
 
+/// Khung `(x, y, rộng, cao)` trong mặt phẳng chung của mọi màn hình.
+fn shared_rect(m: &MonitorInfo) -> (i64, i64, i64, i64) {
+    let unit = if PER_MONITOR_SCALE { m.scale } else { 1.0 };
+    let to = |v: f64| (v / unit).round() as i64;
+    (
+        to(m.x.into()),
+        to(m.y.into()),
+        to(m.width.into()),
+        to(m.height.into()),
+    )
+}
+
+/// macOS đặt tên màn theo mã kiểu máy, nên hai màn giống nhau trùng tên: thêm vị trí
+/// vào tên để còn phân biệt được khi đổi màn và khi rút một màn.
+fn disambiguate(monitors: &mut [MonitorInfo]) {
+    let names: Vec<String> = monitors.iter().map(|m| m.id.clone()).collect();
+    for m in monitors {
+        if names.iter().filter(|name| **name == m.id).count() > 1 {
+            m.id = format!("{}@{},{}", m.id, m.x, m.y);
+        }
+    }
+}
+
 fn neighbours(monitors: &[MonitorInfo], current: usize) -> Neighbours {
     let id = |to| neighbour_index(monitors, current, to).map(|i| monitors[i].id.clone());
     Neighbours {
@@ -132,7 +158,7 @@ fn next_index(monitors: &[MonitorInfo], current: usize) -> Option<usize> {
         return None;
     }
     let mut order: Vec<usize> = (0..monitors.len()).collect();
-    order.sort_by_key(|&i| (monitors[i].x, monitors[i].y));
+    order.sort_by_key(|&i| shared_rect(&monitors[i]));
     let at = order.iter().position(|&i| i == current)?;
     Some(order[(at + 1) % order.len()])
 }
@@ -194,7 +220,8 @@ fn snapshot(window: &tauri::WebviewWindow) -> Result<Snapshot, String> {
     if raw.is_empty() {
         return Err("Hệ điều hành không báo màn hình nào".to_string());
     }
-    let infos: Vec<MonitorInfo> = raw.iter().map(info).collect();
+    let mut infos: Vec<MonitorInfo> = raw.iter().map(info).collect();
+    disambiguate(&mut infos);
     let find = |m: Option<tauri::Monitor>| {
         m.and_then(|m| {
             raw.iter()
@@ -220,19 +247,40 @@ fn report(handle: &tauri::AppHandle, id: &str) {
     }
 }
 
+/// macOS: không dùng `maximize`. Với cửa sổ không viền, tao phóng nó ra `NSScreen.mainScreen`
+/// (màn đang giữ bàn phím) chứ không phải màn cửa sổ đang đứng; và `set_position` vật lý
+/// bị đổi theo tỉ lệ của màn CŨ. Vì vậy đặt thẳng khung theo điểm của màn đích.
+#[cfg(target_os = "macos")]
+fn place(
+    window: &tauri::WebviewWindow,
+    area: &tauri::PhysicalRect<i32, u32>,
+    scale: f64,
+) -> tauri::Result<()> {
+    window.set_size(area.size.to_logical::<f64>(scale))?;
+    window.set_position(area.position.to_logical::<f64>(scale))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn place(
+    window: &tauri::WebviewWindow,
+    area: &tauri::PhysicalRect<i32, u32>,
+    _scale: f64,
+) -> tauri::Result<()> {
+    // Cửa sổ đang phóng to thì hệ điều hành bỏ qua `set_position`: phải thu về trước.
+    window.unmaximize()?;
+    window.set_position(area.position)?;
+    window.maximize()
+}
+
 /// Đưa cửa sổ sang `target` và chờ tới khi nó phủ kín màn đó. Người gọi giữ khoá `MOVING`.
 async fn move_to(
     handle: &tauri::AppHandle,
     window: &tauri::WebviewWindow,
     target: &tauri::Monitor,
+    id: &str,
 ) -> Result<String, String> {
     let area = target.work_area();
-    // Cửa sổ đang phóng to thì hệ điều hành bỏ qua `set_position`: phải thu về trước.
-    window.unmaximize().map_err(|e| e.to_string())?;
-    window
-        .set_position(area.position)
-        .map_err(|e| e.to_string())?;
-    window.maximize().map_err(|e| e.to_string())?;
+    place(window, area, target.scale_factor()).map_err(|e| e.to_string())?;
 
     let area = (
         area.position.x,
@@ -245,9 +293,8 @@ async fn move_to(
         let at = window.inner_position().map_err(|e| e.to_string())?;
         let size = window.inner_size().map_err(|e| e.to_string())?;
         if covers((at.x, at.y, size.width, size.height), area) {
-            let id = info(target).id;
-            report(handle, &id);
-            return Ok(id);
+            report(handle, id);
+            return Ok(id.to_string());
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
@@ -283,7 +330,7 @@ pub async fn widget_move_to_monitor(
     match (moving, target) {
         (Some(_guard), Some(i)) => Ok(MoveResult {
             moved: true,
-            current: move_to(window.app_handle(), &window, &s.raw[i]).await?,
+            current: move_to(window.app_handle(), &window, &s.raw[i], &s.infos[i].id).await?,
         }),
         _ => Ok(MoveResult {
             moved: false,
@@ -307,7 +354,9 @@ fn spawn_move(handle: &tauri::AppHandle, pick: fn(&Snapshot) -> Option<usize>) {
             let window = widget(&handle)?;
             let s = snapshot(&window)?;
             match pick(&s) {
-                Some(i) => move_to(&handle, &window, &s.raw[i]).await.map(|_| ()),
+                Some(i) => move_to(&handle, &window, &s.raw[i], &s.infos[i].id)
+                    .await
+                    .map(|_| ()),
                 None => Ok(()),
             }
         };
@@ -418,6 +467,54 @@ mod tests {
         assert_eq!(neighbour_index(&row, 1, Direction::Left), Some(2));
         assert_eq!(neighbour_index(&row, 0, Direction::Left), None);
         assert_eq!(neighbour_index(&[], 0, Direction::Left), None);
+    }
+
+    /// Toạ độ đúng như tao trả trên macOS: điểm toàn cục nhân tỉ lệ của CHÍNH màn đó.
+    #[cfg(target_os = "macos")]
+    fn mac(id: &str, x: i32, y: i32, width: u32, height: u32, scale: u32) -> MonitorInfo {
+        let s = scale as i32;
+        MonitorInfo {
+            scale: f64::from(scale),
+            ..at(id, x * s, y * s, width * scale, height * scale)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retina_next_to_a_1x_screen_still_has_neighbours() {
+        // MacBook 2x làm màn chính, màn ngoài 1x bên phải.
+        let row = [
+            mac("retina", 0, 0, 1512, 982, 2),
+            mac("ngoai", 1512, 0, 1920, 1080, 1),
+        ];
+        assert_eq!(neighbours(&row, 0).right.as_deref(), Some("ngoai"));
+        assert_eq!(neighbours(&row, 1).left.as_deref(), Some("retina"));
+        // Màn ngoài 1x nằm DƯỚI màn Retina, lệch sang trái.
+        let stacked = [
+            mac("retina", 0, 0, 1512, 982, 2),
+            mac("ngoai", -200, 982, 1920, 1080, 1),
+        ];
+        assert_eq!(neighbours(&stacked, 0).down.as_deref(), Some("ngoai"));
+        assert_eq!(neighbours(&stacked, 1).up.as_deref(), Some("retina"));
+        // Màn ngoài là màn chính, Retina bên phải và thấp hơn.
+        let lower = [
+            mac("ngoai", 0, 0, 1920, 1080, 1),
+            mac("retina", 1920, 600, 1512, 982, 2),
+        ];
+        assert_eq!(neighbours(&lower, 0).right.as_deref(), Some("retina"));
+        assert_eq!(neighbours(&lower, 1).left.as_deref(), Some("ngoai"));
+    }
+
+    #[test]
+    fn twin_monitors_get_distinct_ids() {
+        let mut twins = [
+            at("Monitor #1", 0, 0, 1920, 1080),
+            at("Monitor #1", 1920, 0, 1920, 1080),
+            at("khac", -1920, 0, 1920, 1080),
+        ];
+        disambiguate(&mut twins);
+        assert_ne!(twins[0].id, twins[1].id);
+        assert_eq!(twins[2].id, "khac");
     }
 
     #[test]

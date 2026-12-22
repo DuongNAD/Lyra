@@ -476,10 +476,18 @@ fn check_cursor_in_zones(rx: f64, ry: f64, zones: &[Rect]) -> (bool, f64) {
 
 /// Đổi toạ độ con trỏ (pixel vật lý, tính từ góc desktop) sang pixel logic tính từ
 /// góc cửa sổ. Cửa sổ chỉ nằm ở (0, 0) khi Lyra đứng trên màn hình chính.
-fn cursor_in_window(cursor: (f64, f64), window_origin: (i32, i32), scale: f64) -> (f64, f64) {
+///
+/// `cursor_scale` khác `scale` trên macOS: tao nhân con trỏ theo tỉ lệ màn CHÍNH,
+/// còn vị trí cửa sổ theo tỉ lệ màn cửa sổ đang đứng.
+fn cursor_in_window(
+    cursor: (f64, f64),
+    cursor_scale: f64,
+    window_origin: (i32, i32),
+    scale: f64,
+) -> (f64, f64) {
     (
-        (cursor.0 - f64::from(window_origin.0)) / scale,
-        (cursor.1 - f64::from(window_origin.1)) / scale,
+        cursor.0 / cursor_scale - f64::from(window_origin.0) / scale,
+        cursor.1 / cursor_scale - f64::from(window_origin.1) / scale,
     )
 }
 
@@ -2088,6 +2096,7 @@ pub fn run() {
                 // Cache scale factor to prevent querying OS APIs 33 times/sec
                 let mut cached_scale_factor: Option<f64> = None;
                 let mut cached_origin = (0, 0);
+                let mut cached_primary_scale = 1.0;
                 let mut last_property_check = std::time::Instant::now();
 
                 loop {
@@ -2133,6 +2142,11 @@ pub fn run() {
                         || now.duration_since(last_property_check).as_millis() > cache_ttl_ms
                     {
                         cached_scale_factor = Some(widget_window.scale_factor().unwrap_or(1.0));
+                        if monitors::PER_MONITOR_SCALE {
+                            if let Ok(Some(primary)) = widget_window.primary_monitor() {
+                                cached_primary_scale = primary.scale_factor();
+                            }
+                        }
                         monitors::watch(&handle_clone, &widget_window);
                         last_property_check = now;
                     }
@@ -2150,6 +2164,11 @@ pub fn run() {
 
                     let (rx, ry) = cursor_in_window(
                         (cursor_pos.x, cursor_pos.y),
+                        if monitors::PER_MONITOR_SCALE {
+                            cached_primary_scale
+                        } else {
+                            scale_factor
+                        },
                         cached_origin,
                         scale_factor,
                     );
@@ -2955,15 +2974,20 @@ mod multi_monitor_tests {
             height: 50.0,
         }];
         // Màn phụ ở (0, 1080), tỉ lệ 125%: điểm logic (120, 120) là (150, 1230) vật lý.
-        let (x, y) = cursor_in_window((150.0, 1230.0), (0, 1080), 1.25);
+        let (x, y) = cursor_in_window((150.0, 1230.0), 1.25, (0, 1080), 1.25);
         assert_eq!((x, y), (120.0, 120.0));
         assert!(check_cursor_in_zones(x, y, &zones).0);
         // Cùng vị trí tương đối đó nhưng trên màn chính thì không được nhận chuột.
-        let (x, y) = cursor_in_window((150.0, 150.0), (0, 1080), 1.25);
+        let (x, y) = cursor_in_window((150.0, 150.0), 1.25, (0, 1080), 1.25);
         assert!(!check_cursor_in_zones(x, y, &zones).0);
         // Màn phụ bên trái có toạ độ âm.
         assert_eq!(
-            cursor_in_window((-1800.0, 120.0), (-1920, 0), 1.0),
+            cursor_in_window((-1800.0, 120.0), 1.0, (-1920, 0), 1.0),
+            (120.0, 120.0)
+        );
+        // macOS: màn chính 2x, Lyra đứng ở màn ngoài 1x từ điểm (1512, 0).
+        assert_eq!(
+            cursor_in_window((3264.0, 240.0), 2.0, (1512, 0), 1.0),
             (120.0, 120.0)
         );
     }
