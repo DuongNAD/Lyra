@@ -31,7 +31,7 @@ LLM, speech and embedding models run on the local machine by default. The networ
 
 ## What works today
 
-"Default" means the feature is active after `npm run setup:models` without setting anything. Model profiles are defined in `data/models-manifest.json`: `minimal` (about 5.6 GB) and `full` (about 11.6 GB, everything in the manifest). Code paths are relative to `liva-native-core/src/` unless they start with a top-level directory.
+"Default" means the feature is active after `npm run setup:models` without setting anything. Model profiles are defined in `data/models-manifest.json`: `minimal` (about 5.6 GB) and `full` (about 9.7 GB: the `minimal` files plus the `full` files). Entries marked `optional` or `none` are in neither and are fetched only by group, with `--only`. Code paths are relative to `liva-native-core/src/` unless they start with a top-level directory.
 
 | Feature | Status | Switch | Model files (profile) | Code |
 |---|---|---|---|---|
@@ -39,13 +39,13 @@ LLM, speech and embedding models run on the local machine by default. The networ
 | Prioritized LLM queue (High / Normal / Low, cancellable generation) | Started at boot but not on the chat path: chat and voice lock the shared engine directly, so requests run in lock order, not by priority | — | — | `crates/liva-llm/src/actor.rs#LlmActor`, `boot.rs#build_app_state`, `llm/service.rs#LlmService::require_router` |
 | Streaming speech-to-text (Nemotron) | Default, needs model download | `LIVA_STT_MODEL_DIR` (default `models/nemotron-asr`) | minimal | `boot.rs`, `stt/mod.rs` |
 | Vietnamese whole-utterance STT (Parakeet CTC) | Default when the model is present | `LIVA_STT_VI_ENGINE=nemotron` opts out | full | `stt/mod.rs#prefers_parakeet_vi` |
-| Text-to-speech, Piper (Vietnamese; English) | Default, needs model download | `LIVA_TTS_PIPER_DIR` | Vietnamese: minimal; English: full | `tts/piper.rs` |
+| Text-to-speech, Piper (Vietnamese; English) | Default, needs model download and `espeak-ng` | `LIVA_TTS_PIPER_DIR` | Vietnamese: minimal; English: optional (`--only tts-en`, non-commercial license) | `tts/piper.rs` |
 | Text-to-speech, VieNeu | Opt-in | `LIVA_TTS_VIENEU=1` (or `vieneuEnabled` in the config) | full | `tts/mod.rs#vieneu_settings` |
 | Voice activity detection (Silero) | Default | `LIVA_VAD_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | Denoising before VAD (GTCRN) | Default; runs without denoising if the file is missing | `LIVA_DENOISE_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | Echo cancellation (Sonora AEC3) | Default on Windows, off on other platforms | `LIVA_AEC_ENABLED` | — | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | End-of-turn gate (Smart Turn v3.2) | Default when the model is present | `LIVA_TURN_GATE_ENABLED=0` disables | full | `webrtc/session.rs#VoiceRuntimeConfig::from_env`, `webrtc/turn_shadow.rs` |
-| Wake word ("Hey Liva") | Off by default | `LIVA_WAKE_MODE` | `trained_model` / `hybrid` need the wake classifier, which has no download URL in the manifest | `wake.rs#WakeGate::from_env` |
+| Wake word ("Hey Liva") | Off by default | `LIVA_WAKE_MODE` | `trained_model` / `hybrid` need the wake classifier, which has no download URL in the manifest, and `wakeword_embedding.onnx`, which is in no profile (`--only wake`) | `wake.rs#WakeGate::from_env` |
 | Long-term memory (sqlite-vec + FTS5 + graph retrieval) | Default when the embedding model is present; otherwise off, with a `WARN` at startup | `LIVA_EMBEDDING_MODEL_DIR`, `LIVA_RAG_TOP_K` | minimal | `llm/embedder.rs#resolve_model_dir`, `agent/graph/memory_scope.rs#recall_context_scoped` |
 | Active recall (quiz on stored facts before calling the LLM) | Opt-in | `LIVA_ENABLE_ACTIVE_RECALL=1` | — | `active_recall.rs#ActiveRecallConfig::from_env` |
 | Screen capture and changed-region detection | Default | — | — | `commands/vision.rs#handle` |
@@ -67,7 +67,7 @@ Without the chat model, `chat:completion` returns the error `No model loaded`; t
 
 ### Workspace
 
-The root `Cargo.toml` declares ten members. All build output goes to the root `target/` directory.
+The root `Cargo.toml` declares fourteen members. All build output goes to the root `target/` directory.
 
 | Member | Edition | Responsibility |
 |---|:---:|---|
@@ -81,8 +81,12 @@ The root `Cargo.toml` declares ten members. All build output goes to the root `t
 | `crates/liva-body-link` | 2024 | Body Link v1 protocol for the cup: frame codec, messages, TLS 1.3 and SPAKE2 pairing. No `unsafe`. |
 | `crates/liva-body-sim` | 2024 | Cup simulator binary `liva-sim`, built on `liva-body-link`. |
 | `crates/liva-cup-bridge` | 2024 | Bridge daemon on the Raspberry Pi cup: pinned mTLS link to the core, SPAKE2 pairing, and the loopback web bundle and WebSocket on port 9444. |
+| `crates/liva-vosk-ffi` | 2024 | Minimal FFI that loads `libvosk` at run time for the cup's offline command sidecar. |
+| `crates/liva-cup-asr` | 2024 | Cup sidecar binary `liva-cup-asr`: offline Vietnamese command recognition (PCM on stdin, JSON lines on stdout). |
+| `crates/liva-wake-engine` | 2024 | ONNX wake-word detector shared by `liva-native-core` and `liva-cup-wake`. |
+| `crates/liva-cup-wake` | 2024 | Cup sidecar binary `liva-cup-wake`: wake-word detection (PCM on stdin, JSON lines on stdout). |
 
-Audio and speech code lives in `liva-native-core`; there is no separate voice crate or Python voice service.
+The desktop app's audio and speech code lives in `liva-native-core` (wake-word inference in `liva-wake-engine`); there is no Python voice service.
 
 ### How the parts talk to each other
 
@@ -133,13 +137,13 @@ The program reaches the network in these cases:
 ## Prerequisites
 
 - **Operating system:** Windows 10/11 x64. The installer and `scripts/start_all.ps1` are Windows-only.
-- **Rust:** 1.91 or newer (edition 2024), target `x86_64-pc-windows-msvc`.
+- **Rust:** 1.100.1, pinned in `rust-toolchain.toml` (rustup installs it on the first `cargo` run), target `x86_64-pc-windows-msvc`.
 - **Node.js:** 20 or newer (`engines` in `package.json`), with npm workspaces.
 - **C++ build tools:** Visual Studio 2022 C++ x64 build tools and CMake. llama.cpp is compiled from source; the first build takes a long time.
 - **LLVM/Clang:** needed for `libclang`. Set `LIBCLANG_PATH` to the LLVM `bin` directory (CI uses `C:\Program Files\LLVM\bin`).
-- **On `PATH` at runtime:** `espeak-ng` (phonemization for TTS) and `ffmpeg` (Telegram voice messages).
+- **On `PATH` at runtime:** `espeak-ng` (phonemization for TTS) and `ffmpeg` (Telegram voice messages). The default Piper voice needs `espeak-ng`. Neither the installer nor `npm run setup:models` provides it, so install it separately. `LIVA_ESPEAK_PATH` can point to it instead of `PATH`.
 - **GPU (optional):** CUDA builds need the CUDA toolkit; Blackwell GPUs need CUDA 12.8 or newer (`liva-desktop/src-tauri/Cargo.toml`). CPU-only builds are the default.
-- **Disk:** about 5.6 GB for the `minimal` model profile, about 11.6 GB for `full`. The default chat model alone is about 4.2 GB.
+- **Disk:** about 5.6 GB for the `minimal` model profile, about 9.7 GB for `full`. The default chat model alone is about 4.2 GB.
 
 ---
 
@@ -236,7 +240,7 @@ cd ..
 npm run test:coverage -w liva-ui
 ```
 
-`.github/workflows/test.yml` runs four jobs: lint and docs checks, web and UI, Rust check and clippy (Ubuntu), then native-core and Tauri tests plus `scripts/e2e-gateway-ci.mjs` (Windows). It runs on push and pull request to `main`/`master` only. The Windows job tests `liva-native-core` and `liva-desktop`; the other crates' tests are not run in CI.
+`.github/workflows/test.yml` runs eleven jobs (docs gates, npm lint and script tests, Rust format, UI type check, UI tests, web build, knowledge vault, `cargo deny`, workspace check, clippy, and native core plus Tauri on Windows with `scripts/e2e-gateway-ci.mjs`) and a final `ci required` job that fails if any of them did not succeed. It runs on push and pull request to `main`/`master` only. It tests `liva-core-types`, `liva-storage`, `liva-llm`, `liva-tools` and one `liva-native-core` cup audio test on Ubuntu, and `liva-native-core`, `liva-cua` and `liva-desktop` on Windows. `.github/workflows/body-link.yml` tests `liva-body-link`, `liva-body-sim` and `liva-cup-bridge` when their files change. Neither workflow runs the tests of `liva-vosk-ffi`, `liva-cup-asr`, `liva-wake-engine` or `liva-cup-wake` directly.
 
 ---
 
@@ -247,7 +251,7 @@ npm run installer:windows        # CPU build, NSIS installer
 npm run installer:windows:cuda   # CUDA build; also stages the CUDA runtime DLLs
 ```
 
-Both scripts run `npm run check:installer` and build `liva-ui` first. The installer is per-user, bundles the WebView2 offline installer, and does not include model files. It is not code-signed, so Windows may show a publisher warning.
+Both scripts run `npm run check:installer` and build `liva-ui` first. The installer is per-user, bundles the WebView2 offline installer, and does not include model files, `espeak-ng` or `ffmpeg`. It is not code-signed, so Windows may show a publisher warning.
 
 ---
 
@@ -256,7 +260,7 @@ Both scripts run `npm run check:installer` and build `liva-ui` first. The instal
 - No release has been published.
 - `vision:ask` works only in a release build; debug builds fail at load time.
 - The wake-word classifiers have no public download URL, and the Vietnamese classifier is not accurate enough on its own; use `LIVA_WAKE_MODE=asr_prefix` for Vietnamese.
-- CI runs only on `main`/`master`, and not every crate's tests are part of it.
+- The main CI workflow runs only on `main`/`master`, and not every crate's tests are part of CI.
 - The installer is not code-signed.
 
 ---
