@@ -677,8 +677,10 @@ fn mo_cua_so_setup(handle: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Không mở được cửa sổ thiết lập: {e}"))
 }
 
+/// Phải là `async`: tạo cửa sổ trong lệnh đồng bộ làm kẹt luồng chính trên Windows
+/// (WebView2), Setup đứng ở `about:blank` và app không phản hồi.
 #[tauri::command]
-fn open_setup(handle: tauri::AppHandle) -> Result<(), String> {
+async fn open_setup(handle: tauri::AppHandle) -> Result<(), String> {
     mo_cua_so_setup(&handle)
 }
 
