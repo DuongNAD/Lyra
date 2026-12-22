@@ -464,6 +464,33 @@ describe('VRMEngine.vue', () => {
       };
     }
 
+    it('đồ hoạ hệ thống khởi động lại thì nạp lại đúng model đang hiện', async () => {
+      const env = installWorkerEnv();
+      try {
+        const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+        const worker = env.workers[0];
+        const send = async (data: unknown) => {
+          worker.onmessage?.(new MessageEvent('message', { data }));
+          await flushPromises();
+        };
+        const loads = () =>
+          worker.postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === 'LOAD_MODEL');
+        await send({ type: 'MODEL_LOADED', format: 'vrm' });
+        await send({ type: 'ANIMATIONS_LOADED', loaded: [], failures: {} });
+        const before = loads().length;
+
+        await send({ type: 'GRAPHICS_RESET' });
+        expect(loads()).toHaveLength(before + 1);
+        expect(loads().at(-1)).toEqual({ type: 'LOAD_MODEL', modelPath: '/models/vrm/avatar.vrm' });
+        await send({ type: 'MODEL_LOADED', format: 'vrm' });
+        await send({ type: 'ANIMATIONS_LOADED', loaded: [], failures: {} });
+        expect(wrapper.find('.vrm-error').exists()).toBe(false);
+        wrapper.unmount();
+      } finally {
+        env.restore();
+      }
+    });
+
     it('renders loadError when worker.onerror fires during initial load (plain Event)', async () => {
       const env = installWorkerEnv();
       try {

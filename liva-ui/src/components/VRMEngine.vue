@@ -174,6 +174,7 @@ const {
   locomotionSetWander,
   onLocomotionSnapshot,
   getLocomotionSnapshot,
+  graphicsResetCount,
   getBlinkTelemetry,
   getConversationalSnapshot,
   getLoadedClips,
@@ -483,6 +484,16 @@ watch(
     }
   },
   { deep: true }
+);
+
+// Đồ hoạ vừa được hệ điều hành dựng lại: ảnh của model đã mất nên nạp lại đúng model đang hiện.
+watch(
+  () => graphicsResetCount?.value,
+  () => {
+    logger.warn('[VRMEngine]', 'Graphics reset by the system, reloading model');
+    displayedPath = null;
+    void loadSelectedModel(props.modelConfig);
+  }
 );
 
 // ═══════════════════════════════════════════════════════

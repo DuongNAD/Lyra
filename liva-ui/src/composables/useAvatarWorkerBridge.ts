@@ -162,6 +162,7 @@ export type AvatarWorkerOutbound =
       conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
+  | { type: 'GRAPHICS_RESET' }
   | { type: 'ERROR'; message: string; stack?: string };
 
 // ═══════════════════════════════════════════════════════
@@ -546,6 +547,8 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   frameTimeMs: Ref<number>;
   interactiveBounds: Ref<ScreenBoundsRect | null>;
   error: Ref<string | null>;
+  /** Tăng mỗi lần hệ điều hành dựng lại đồ hoạ: ảnh của model đã mất, phải nạp lại model. */
+  graphicsResetCount: Ref<number>;
 
   // Lifecycle & High-Resolution Clock Sync APIs
   setListening: (active: boolean) => void;
@@ -596,6 +599,7 @@ export function useAvatarWorkerBridge(
   const frameTimeMs = ref(16.6);
   const interactiveBounds = ref<ScreenBoundsRect | null>(null);
   const error = ref<string | null>(null);
+  const graphicsResetCount = ref(0);
 
   // Fallback Reference (lazy dynamic import so main thread skips vendor-three + use3DModel when OffscreenCanvas worker is active)
   let fallbackModel: Use3DModelReturn | null = null;
@@ -971,6 +975,10 @@ export function useAvatarWorkerBridge(
         }
         break;
 
+      case 'GRAPHICS_RESET':
+        graphicsResetCount.value += 1;
+        break;
+
       case 'CAMERA_FRAMING_UPDATED':
         lastWorkerCameraFraming = msg.snapshot;
         break;
@@ -1199,9 +1207,26 @@ export function useAvatarWorkerBridge(
     }
   }
 
+  /** Đường vẽ trên main thread; canvas đã chuyển cho worker thì sự kiện do worker báo. */
+  function initFallbackRenderer(canvasEl: HTMLCanvasElement, width: number, height: number) {
+    if (canvasEl !== watchedCanvas) {
+      watchedCanvas?.removeEventListener?.('webglcontextrestored', onFallbackContextRestored);
+      canvasEl.addEventListener?.('webglcontextrestored', onFallbackContextRestored);
+      watchedCanvas = canvasEl;
+    }
+    runFallback((m) => m.initRenderer(canvasEl, width, height));
+  }
+
+  let watchedCanvas: HTMLCanvasElement | null = null;
+  function onFallbackContextRestored() {
+    const model = fallbackModel?.vrm.value;
+    if (model) model.scene.visible = false;
+    graphicsResetCount.value += 1;
+  }
+
   function initRenderer(canvasEl: HTMLCanvasElement, width: number, height: number) {
     if (!isSupported.value) {
-      runFallback((m) => m.initRenderer(canvasEl, width, height));
+      initFallbackRenderer(canvasEl, width, height);
       return;
     }
 
@@ -1212,7 +1237,7 @@ export function useAvatarWorkerBridge(
 
     const success = initBridge(canvasEl, width, height);
     if (!success) {
-      runFallback((m) => m.initRenderer(canvasEl, width, height));
+      initFallbackRenderer(canvasEl, width, height);
     }
   }
 
@@ -1776,6 +1801,8 @@ export function useAvatarWorkerBridge(
   }
 
   function dispose(disposeOptions?: AvatarWorkerDisposeOptions): void {
+    watchedCanvas?.removeEventListener?.('webglcontextrestored', onFallbackContextRestored);
+    watchedCanvas = null;
     detachVisibilityListener();
     detachPageHideListener();
     detachFootPlantSync();
@@ -1845,6 +1872,7 @@ export function useAvatarWorkerBridge(
   return {
     // Reactive State
     isSupported,
+    graphicsResetCount,
     isWorkerActive,
     isLoaded,
     isLoading,

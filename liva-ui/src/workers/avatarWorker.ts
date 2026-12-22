@@ -257,6 +257,7 @@ export type AvatarWorkerOutbound =
       conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
+  | { type: 'GRAPHICS_RESET' }
   | { type: 'ERROR'; message: string; stack?: string };
 
 const workerScope = self as unknown as {
@@ -1915,6 +1916,13 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           alpha: true,
           antialias: activeRenderProfile.antialias,
         });
+        // Tiến trình đồ hoạ của hệ điều hành chết thì ảnh `ImageBitmap` của model mất theo; three chỉ
+        // dựng lại ngữ cảnh nên nhân vật thành bóng đen. Ẩn đi và báo main thread nạp lại model.
+        canvas.addEventListener?.('webglcontextrestored', () => {
+          if (isDisposed || !vrm) return;
+          vrm.scene.visible = false;
+          workerScope.postMessage({ type: 'GRAPHICS_RESET' });
+        });
         renderer.setClearColor(0x000000, 0);
         renderer.setPixelRatio(devicePixelRatio);
         (renderer.setSize as (w: number, h: number, updateStyle?: boolean) => void)(
@@ -1980,6 +1988,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       try {
         await loadVRMModel(msg.modelPath);
       } catch (err) {
+        if (vrm) vrm.scene.visible = true;
         workerScope.postMessage({
           type: 'ERROR',
           message: `LOAD_MODEL failed: ${err instanceof Error ? err.message : String(err)}`,
