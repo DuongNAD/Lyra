@@ -54,7 +54,8 @@ export function parseWardrobe(raw: unknown): Outfit[] {
 
 export async function loadWardrobe(): Promise<Outfit[]> {
   try {
-    const response = await safeFetch(WARDROBE_URL);
+    // Máy đang nặng tải thì tệp trong app cũng đọc chậm; hết giờ là mất tủ đồ cả phiên.
+    const response = await safeFetch(WARDROBE_URL, undefined, 30_000);
     return response.ok ? parseWardrobe(await response.json()) : [];
   } catch {
     return [];

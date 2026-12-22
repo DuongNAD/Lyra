@@ -8,7 +8,7 @@ import { GROUND_MODES, readGroundMode, writeGroundMode, type GroundMode } from '
 import { ref, computed, onMounted, onActivated, watch } from "vue";
 import AvatarWardrobe from "./AvatarWardrobe.vue";
 import { outfitByPath, useWardrobe, wardrobeFor } from "../../utils/avatarWardrobe";
-import { normalizeModelConfig } from "../../utils/widgetAvatarConfig";
+import { normalizeModelConfig, resolveEngineFromConfig } from "../../utils/widgetAvatarConfig";
 import type { GatewayPayload } from "../../types/gateway";
 import { useGateway } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
@@ -70,7 +70,9 @@ const syncFromGateway = () => {
   models2D.value = applyActiveFlags(current2D, cfg);
 
   const activeType = (cfg?.avatar as Record<string, unknown> | undefined)?.activeType;
-  if (activeType === '2d') activeTab.value = '2d';
+  // Máy mới cài mặc định ghi `2d` dù chưa có model 2D nào: chế độ tự động thì theo engine widget đang vẽ thật.
+  const isAuto3D = engineMode.value === 'auto' && resolveEngineFromConfig((cfg ?? {}) as unknown as GatewayPayload) === '3D';
+  if (activeType === '2d') activeTab.value = isAuto3D ? '3d' : '2d';
   else if (activeType === '3d') activeTab.value = '3d';
 };
 
