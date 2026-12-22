@@ -105,6 +105,11 @@ const Live2DEngine = defineAsyncComponent(() => import('./components/Live2DEngin
 const VRMEngine = defineAsyncComponent(() => import('./components/VRMEngine.vue'));
 
 const activeEngine = shallowRef<Component | null>(null);
+/** N96: engine 3D báo vì sao không hiện được nhân vật; null = bình thường. */
+const avatarFailure = ref<AvatarFailureKind | null>(null);
+watch(activeEngine, () => {
+  avatarFailure.value = null;
+});
 const engineMode = ref<EngineMode>('3D');
 const activeModelConfig = ref<WidgetModelConfig | null>(null);
 const hardwareInfo = ref<string>('');
@@ -151,6 +156,7 @@ import { useGateway } from './composables/useGateway';
 // thứ duy nhất còn hiện khi người dùng đang chạy game/render toàn màn hình,
 // tức đúng lúc con số này đáng xem nhất.
 import ResourceMeter from './components/ResourceMeter.vue';
+import AvatarFallback, { type AvatarFailureKind } from './components/AvatarFallback.vue';
 const { t } = useI18n();
 const gateway = useGateway();
 
@@ -1540,8 +1546,11 @@ onDeactivated(() => {
       :screenPos="avatarScreenPos"
       :avatarScale="avatarScale"
       :ground="avatarGroundWeather"
+      :hostHandlesFailure="true"
       style="position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%"
+      @avatar-failure="avatarFailure = $event"
     />
+    <AvatarFallback v-if="avatarFailure" :kind="avatarFailure" :state="avatarRimState" />
     <!-- U16: đồng hồ chi phí. `pointer-events: none` để không phá Ghost Mode
          (widget phải click xuyên qua được). -->
     <div class="resource-meter-slot">

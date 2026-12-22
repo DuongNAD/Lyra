@@ -13,7 +13,7 @@
  * - Face Tracking: webcam → MediaPipe → VRM lookAt + expressions
  */
 import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
-import { ref, onMounted, onUnmounted, watch, onActivated, onDeactivated } from 'vue';
+import { computed, ref, onMounted, onUnmounted, watch, onActivated, onDeactivated } from 'vue';
 import {
   useAvatarWorkerBridge,
   type AvatarDemoteLevel,
@@ -35,6 +35,7 @@ import {
 import { useFaceTracking } from '../composables/useFaceTracking';
 import { resolveAvatarModelCandidates } from '../utils/avatarDefaultModel';
 import { logger } from '../utils/logger';
+import type { AvatarFailureKind } from './AvatarFallback.vue';
 
 const canvas = ref<HTMLCanvasElement | null>(null);
 const webcamVideo = ref<HTMLVideoElement | null>(null);
@@ -76,7 +77,52 @@ const props = defineProps<{
   cameraFraming?: CupCameraFramingMode;
   /** Bật đèn viền lạnh mức vừa cho trang Cốc PC khung bán thân (KA12, mặc định tắt ở desktop & Pi). */
   cupCoolRim?: boolean;
+  /**
+   * N96: nơi nhúng tự vẽ trạng thái thay thế (widget desktop). Bật thì engine ẩn canvas và
+   * thông báo kỹ thuật khi hỏng; bỏ trống (trang Cốc) giữ nguyên hành vi cũ.
+   */
+  hostHandlesFailure?: boolean;
 }>();
+
+const emit = defineEmits<{
+  (e: 'avatarFailure', kind: AvatarFailureKind | null): void;
+}>();
+
+const failure = ref<AvatarFailureKind | null>(null);
+const hideCanvas = computed(() => props.hostHandlesFailure && failure.value !== null);
+/** Lỗi đồ hoạ không tự khỏi khi nạp được model, nên giữ suốt đời engine. */
+let isRenderBroken = false;
+/** Đã có model hiện trên canvas: từ đây lỗi chung chỉ ghi log, không ẩn nhân vật. */
+let hasDisplayedModel = false;
+/** Đang trong `initRenderer()`: lỗi báo đồng bộ lúc này là worker không khởi động được. */
+let isStartingRenderer = false;
+let loadSequence = 0;
+
+function reportFailure(kind: AvatarFailureKind | null) {
+  failure.value = isRenderBroken ? 'render' : kind;
+  emit('avatarFailure', failure.value);
+}
+
+function reportRenderFailure() {
+  isRenderBroken = true;
+  reportFailure('render');
+}
+
+/** Phân loại lỗi mà bridge chuyển lên qua `onError`. */
+function handleBridgeError(message: string) {
+  // Thiếu/hỏng tệp model: chuỗi ứng viên tự xử lý.
+  if (message.startsWith('LOAD_MODEL failed')) return;
+  // Worker không khởi động được: bridge lùi ngay sang main thread, chờ kết quả bên đó.
+  if (isStartingRenderer) return;
+  if (message.startsWith('Worker INIT failed') || /creating WebGL2? context/i.test(message)) {
+    reportRenderFailure();
+  } else if (!hasDisplayedModel) {
+    // Ở main thread, lỗi trước khi có model là renderer dự phòng không khởi tạo được.
+    // Với worker thì chỉ là tạm thời: model nạp xong sẽ gỡ.
+    if (isWorkerActive.value) reportFailure('render');
+    else reportRenderFailure();
+  }
+}
 
 const desktopStateLightingEnabled = resolveDesktopStateLightingEnabled({
   profile: props.renderProfile?.profile,
@@ -162,6 +208,7 @@ const {
   onError: (err: Error) => {
     logger.error('[VRMEngine]', 'Avatar worker error:', err.message, err);
     loadError.value = `Avatar worker error: ${err.message}`;
+    handleBridgeError(err.message);
   },
 });
 
@@ -319,6 +366,7 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
   const resolved = resolveAvatarModelCandidates(config);
   const candidates = resolved.candidates;
   let activeModelPath: string | null = resolved.primaryPath;
+  const sequence = ++loadSequence;
 
   try {
     logger.info('[VRMEngine]', 'Loading model', {
@@ -364,6 +412,8 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     }
     isLoaded.value = true;
     loadError.value = null;
+    hasDisplayedModel = true;
+    if (sequence === loadSequence) reportFailure(null);
     logger.info('[VRMEngine]', 'Model loaded successfully', {
       modelPath: activeModelPath,
       currentModelFormat: currentModelFormat.value,
@@ -373,6 +423,11 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     logger.warn('[VRMEngine]', `Model "${activeModelPath}" load failed: ${errMsg}`, e);
 
     loadError.value = `Model load failed: ${errMsg}`;
+    if (sequence === loadSequence) {
+      // Lần nạp mới đã bỏ model cũ khỏi cảnh, không còn gì để giữ lại.
+      hasDisplayedModel = false;
+      reportFailure('missing-model');
+    }
 
     isLoaded.value = true;
   }
@@ -636,6 +691,7 @@ const initEngine = async () => {
   if (!canvas.value) {
     logger.error('[VRMEngine]', 'Canvas ref is null on mount');
     loadError.value = 'Canvas ref is null';
+    reportRenderFailure();
     return;
   }
 
@@ -650,7 +706,12 @@ const initEngine = async () => {
     // 1. Init renderer with transparent background + lighting
     const { width: canvasWidth, height: canvasHeight } = currentCanvasSize();
 
-    initRenderer(canvas.value, canvasWidth, canvasHeight);
+    isStartingRenderer = true;
+    try {
+      initRenderer(canvas.value, canvasWidth, canvasHeight);
+    } finally {
+      isStartingRenderer = false;
+    }
     syncInitialEcoMode();
     globalThis.addEventListener('resize', handleResize);
     observeContainer();
@@ -681,6 +742,7 @@ const initEngine = async () => {
     logger.error('[VRMEngine]', 'Init failed:', e instanceof Error ? e.message : String(e), e);
     // Ép kiểu thuần biên dịch (bị xoá khi build) để giữ nguyên hành vi runtime cũ
     loadError.value = (e as Error).message;
+    if (!hasDisplayedModel) reportRenderFailure();
   } finally {
     isEngineInitializing = false;
   }
@@ -880,7 +942,8 @@ defineExpose({
   currentModelFormat,
   setScreenPosition,
   setScale,
-  getScreenBounds,
+  // Canvas đã ẩn thì không đăng ký vùng bắt chuột cho một nhân vật không nhìn thấy.
+  getScreenBounds: () => (hideCanvas.value ? null : getScreenBounds()),
   // Locomotion — điều khiển LIVA đi lại
   moveTo: moveToAvatar,
   jump: jumpAvatar,
@@ -936,7 +999,8 @@ defineExpose({
         width: '100%',
         height: '100%',
         display: 'block',
-        pointerEvents: 'auto',
+        pointerEvents: hideCanvas ? 'none' : 'auto',
+        visibility: hideCanvas ? 'hidden' : 'visible',
         touchAction: 'none',
       }"
       @pointerdown="onAvatarPointerDown"
@@ -967,7 +1031,7 @@ defineExpose({
     </div>
 
     <!-- Error indicator -->
-    <div v-if="loadError" class="vrm-error">⚠ {{ loadError }}</div>
+    <div v-if="loadError && !props.hostHandlesFailure" class="vrm-error">⚠ {{ loadError }}</div>
   </div>
 </template>
 
