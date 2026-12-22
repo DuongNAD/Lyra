@@ -25,6 +25,7 @@ describe('chọn cử chỉ theo tình huống', () => {
     expect(gestureForUserMessage('Hôm nay mình buồn quá')).toBe('console');
     expect(gestureForUserMessage('Sai rồi, làm lại đi')).toBe('apologize');
     expect(gestureForUserMessage('May quá, chạy được rồi')).toBe('relief');
+    expect(gestureForUserMessage('Wow, thật á?')).toBe('startle');
     expect(gestureForUserMessage('Cái đó quá lớn')).toBeNull();
     expect(gestureForUserMessage('Mở giúp tệp báo cáo')).toBeNull();
   });
@@ -61,6 +62,7 @@ describe('chọn cử chỉ theo tình huống', () => {
     expect(mood.resolveGesture('chuckle')).toBeNull();
     expect(mood.resolveGesture('welcome_back')).toBe('wave_soft');
     expect(mood.resolveGesture('console')).toBe('console');
+    expect(mood.resolveGesture('startle')).toBeNull();
     mood.set('happy', 5);
     expect(mood.resolveGesture('console')).toBeNull();
     expect(mood.resolveGesture('yawn')).toBeNull();

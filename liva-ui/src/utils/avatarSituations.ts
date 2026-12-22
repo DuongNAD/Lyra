@@ -26,6 +26,7 @@ const USER_RULES: readonly Rule[] = [
   ['console', ['mình buồn', 'tôi buồn', 'em buồn', 'anh buồn', 'buồn quá', 'mệt quá', 'chán quá', 'thất vọng', 'muốn khóc', 'áp lực quá', 'căng thẳng quá']],
   ['apologize', ['sai rồi', 'dở quá', 'tệ quá', 'ngu quá', 'không đúng rồi', 'bực quá', 'vô dụng']],
   ['relief', ['may quá', 'thở phào', 'xong rồi', 'chạy được rồi', 'được rồi nè']],
+  ['startle', ['bất ngờ chưa', 'không ngờ luôn', 'thật á', 'thật hả', 'wow', 'đoán xem']],
   ['chuckle', ['giỏi quá', 'giỏi lắm', 'dễ thương', 'đáng yêu', 'xinh quá', 'hay quá', 'tuyệt vời', 'đỉnh quá', 'buồn cười', 'haha', 'hihi']],
 ];
 

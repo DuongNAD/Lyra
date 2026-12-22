@@ -850,5 +850,19 @@
     "context": "greets the user returning after a long absence or at startup",
     "crossfadeInS": 0.45,
     "crossfadeOutS": 0.6
+  },
+  {
+    "id": 352,
+    "key": "startle",
+    "kind": "action",
+    "clip": "/animations/lyra/lyra_startle.vrma",
+    "layer": "full_body",
+    "loop": false,
+    "durationMs": 3200,
+    "cooldownMs": 12000,
+    "modelSelectable": false,
+    "context": "surprised: steps back slightly with a small start",
+    "crossfadeInS": 0.3,
+    "crossfadeOutS": 0.6
   }
 ]

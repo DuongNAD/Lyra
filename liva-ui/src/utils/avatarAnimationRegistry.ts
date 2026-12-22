@@ -86,7 +86,7 @@ export const LYRA_R19_MOOD_CLIP_KEYS = [
   'confirm_ask',
 ] as const;
 
-/** 17 cử chỉ đợt 23/12: đứng chờ, khi nói, khi nghe, phản ứng, thời tiết và đón người dùng. */
+/** 18 cử chỉ đợt 23/12: đứng chờ, khi nói, khi nghe, phản ứng, thời tiết và đón người dùng. */
 export const LYRA_R20_CLIP_KEYS = [
   'shift_weight',
   'tuck_hair',
@@ -105,10 +105,11 @@ export const LYRA_R20_CLIP_KEYS = [
   'fan_hot',
   'yawn',
   'welcome_back',
+  'startle',
 ] as const;
 
 /**
- * 55 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221 + 8 tâm trạng + 17 đợt 23/12)
+ * 56 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221 + 8 tâm trạng + 18 đợt 23/12)
  * đóng gói tại `public/animations/lyra/`.
  */
 export const LYRA_CLIP_KEYS = [
@@ -120,7 +121,7 @@ export const LYRA_CLIP_KEYS = [
   ...LYRA_R20_CLIP_KEYS,
 ] as const;
 
-/** Toàn bộ 58 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng + đợt 23/12). */
+/** Toàn bộ 59 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng + đợt 23/12). */
 export const ALL_LYRA_VRMA_CLIP_KEYS = [
   ...LYRA_CLIP_KEYS,
   'walk',
@@ -177,7 +178,7 @@ export function isLyraClipKey(value: string): value is LyraClipKey {
 }
 
 /**
- * Trả về bảng ánh xạ đầy đủ 55 khoá clip cử chỉ/trạng thái Lyra -> đường dẫn `/animations/lyra/*.vrma`
+ * Trả về bảng ánh xạ đầy đủ 56 khoá clip cử chỉ/trạng thái Lyra -> đường dẫn `/animations/lyra/*.vrma`
  * đọc trực tiếp từ `avatar-animations.json` (nguồn sự thật duy nhất).
  */
 export function getLyraClipPaths(): Record<LyraClipKey, string> {
@@ -191,7 +192,7 @@ export function getLyraClipPaths(): Record<LyraClipKey, string> {
   return out;
 }
 
-/** Trả về bảng ánh xạ đủ 58 tệp `/animations/lyra/*.vrma` (gồm cả `walk`/`run`/`jump` K221). */
+/** Trả về bảng ánh xạ đủ 59 tệp `/animations/lyra/*.vrma` (gồm cả `walk`/`run`/`jump` K221). */
 export function getAllLyraClipPaths(): Record<AllLyraVrmaClipKey, string> {
   const out = {} as Record<AllLyraVrmaClipKey, string>;
   for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
@@ -350,6 +351,7 @@ export const INTENT_TO_LYRA_CLIP: Readonly<Record<string, LyraClipKey>> = {
   fan_hot: 'fan_hot',
   yawn: 'yawn',
   welcome_back: 'welcome_back',
+  startle: 'startle',
   count: 'talk_count',
   sincere: 'talk_sincere',
   praise: 'chuckle',

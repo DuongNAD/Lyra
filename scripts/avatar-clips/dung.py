@@ -39,19 +39,23 @@ def than(c,t):
     for side,s1,k in(('left',1,'L'),('right',-1,'R')):
         loc[side+'Shoulder']=L.rz(np.radians(s1*g('raise'+k)))@L.ry(np.radians(-s1*g('fwd'+k)))@NEN[side+'Shoulder']
     return loc,hips
-def chan(N,s):
-    A=N0.p[s+'Foot'];F=N0.G[s+'Foot'];H=N.p[s+'UpperLeg']
-    l1=L.dai(s+'UpperLeg',s+'LowerLeg');l2=L.dai(s+'LowerLeg',s+'Foot')
-    fz=F@np.array([0,0,1.]);yaw=np.degrees(np.arctan2(fz[0],fz[2]));cuc=L.ry(np.radians(yaw))@np.array([0,0,1.])
-    d=A-H;D=np.linalg.norm(d);D2=min(D,(l1+l2)*.99999);u=d/D;x=(l1*l1-l2*l2+D2*D2)/(2*D2);h=np.sqrt(max(l1*l1-x*x,0));p=n_(cuc-u*(u@cuc));K=H+u*x+p*h;A2=H+u*D2
-    d1=K-H;d2=A2-K;hh=np.cross(d1,d2)
-    if np.linalg.norm(hh)<1e-7:hh=np.cross(p,u)*-1
-    a0=R0[s+'LowerLeg']-R0[s+'UpperLeg'];b0=R0[s+'Foot']-R0[s+'LowerLeg']
-    N.dat(s+'UpperLeg',L.tu(a0,[1,0,0],d1,hh));N.dat(s+'LowerLeg',L.tu(b0,[1,0,0],d2,hh));N.dat(s+'Foot',F)
+def quay_ve(a,b):
+    """phep quay ngan nhat dua huong a ve huong b"""
+    a,b=n_(a),n_(b);v=np.cross(a,b);s=np.linalg.norm(v)
+    return np.eye(3) if s<1e-9 else Rt.from_rotvec(v/s*np.arctan2(s,a@b)).as_matrix()
+def chan(N,s,lech=None):
+    """giu ban chan o cho cua dang dung (cong `lech` khi buoc); goi giu phia gap dang co, nen khung 0 khong doi"""
+    up,lo,ft=s+'UpperLeg',s+'LowerLeg',s+'Foot'
+    A=N0.p[ft]+(0 if lech is None else lech);H=N.p[up];K0=N.p[lo].copy();A0=N.p[ft].copy();Gu0=N.G[up];Gl0=N.G[lo]
+    l1=np.linalg.norm(K0-H);l2=np.linalg.norm(A0-K0)
+    d=A-H;D=np.linalg.norm(d);D2=min(D,(l1+l2)*.99999);u=d/D;x=(l1*l1-l2*l2+D2*D2)/(2*D2);p=n_((K0-H)-u*(u@(K0-H)))
+    K=H+u*x+p*np.sqrt(max(l1*l1-x*x,0))
+    N.dat(up,quay_ve(K0-H,K-H)@Gu0);N.dat(lo,quay_ve(A0-K0,H+u*D2-K)@Gl0);N.dat(ft,N0.G[ft])
     if s+'Toes' in NEN:N.cuc_bo(s+'Toes',NEN[s+'Toes'])
     return D-D2
-def nguoi(loc,hips,chan_=True):
-    N=the(loc,hips);N.hut=max(chan(N,'left'),chan(N,'right')) if chan_ else 0
+def nguoi(loc,hips,chan_=True,buoc=None):
+    b=buoc or {}
+    N=the(loc,hips);N.hut=max(chan(N,'left',b.get('left')),chan(N,'right',b.get('right'))) if chan_ else 0
     return N
 # ---------- tay ----------
 def ngon_loc(s,sp):
@@ -130,7 +134,8 @@ def dung(clip):
         loc,hips=than(cf,u)
         for s in('left','right'):
             for b in bones_s[s]:loc[b]=NEN[b]@Rt.from_rotvec(FK[b][i]).as_matrix()
-        N=nguoi(loc,hips)
+        buoc={s:np.array([curve(k,u)[0] for k in xyz]) for s,xyz in clip.get('buoc',{}).items()}   # bước chân: (x,y,z) theo thời gian
+        N=nguoi(loc,hips,buoc=buoc)
         for s,(a0,a1,b0,b1,sp) in clip.get('cham',[]):   # cua so tiep xuc: giai IK tung khung
             w=smooth(a0,a1,u)*(1-smooth(b0,b1,u))
             if w<=0:continue
@@ -138,11 +143,12 @@ def dung(clip):
             sol=giai(N,s,sp_)
             for b in bones_s[s]:
                 d=Rt.from_matrix(loc[b].T@sol[b]).as_rotvec();loc[b]=loc[b]@Rt.from_rotvec(d*w).as_matrix()
-            N=nguoi(loc,hips)
+            N=nguoi(loc,hips,buoc=buoc)
         if 'co_tay' in clip:
             for s in('left','right'):co_tay(loc,s,*clip['co_tay'])
-            N=nguoi(loc,hips)
-        N.loc=loc;KQ.append(N)
+            N=nguoi(loc,hips,buoc=buoc)
+        # Chân lấy theo kết quả IK trên N, không lấy góc đứng chờ còn trong `loc` (nếu không chân trượt theo hông).
+        N.loc={b:v for b,v in loc.items() if not b.endswith(('UpperLeg','LowerLeg','Foot','Toes'))};KQ.append(N)
     return t,KQ,info
 RA=os.environ.get('RA','ra')
 def ghi(ten,clip,t,KQ):
@@ -210,9 +216,9 @@ def so_do(ten,clip,t,KQ,info):
     mid={'giay':round(float(t[-1]),2),'goc_doi_lon_nhat_1_60s':round(jerk[0],1),'xuong':jerk[1],'chan_xe_dich_cm':round(foot,3),
          'hut_ik_chan_mm':round(max(N.hut for N in KQ)*1000,1),
          'mat_dinh':{k:round(float(np.max(v(t) if callable(v) else curve(v,t))),2) for k,v in clip.get('mat',{}).items()}}
-    def lech(a,b):return max(float(np.degrees(Rt.from_matrix(a.loc[x].T@b.loc[x]).magnitude())) for x in thu if x in a.loc and x in b.loc)
-    class Z:loc=NEN
-    mid['khung_dau_lech_idle_do']=round(lech(Z,KQ[0]),2);mid['khung_cuoi_lech_idle_do']=round(lech(Z,KQ[-1]),2)
+    def cuc(N,x):return N.loc[x] if x in N.loc else N.G[cha[x]].T@N.G[x]
+    def lech(N):return max(float(np.degrees(Rt.from_matrix(NEN[x].T@cuc(N,x)).magnitude())) for x in thu if x in cha)
+    mid['khung_dau_lech_idle_do']=round(lech(KQ[0]),2);mid['khung_cuoi_lech_idle_do']=round(lech(KQ[-1]),2)
     xs=[xuyen(KQ[i]) for i in sorted(set(list(range(0,len(KQ),4))+[len(KQ)-1]))]
     mid['xuyen_p99_cm']={k:max(x[k] for x in xs) for k in xs[0] if not k.endswith('gan')}
     mid['xuyen_nen_idle_cm']={k:v for k,v in xuyen(N0x).items() if not k.endswith('gan')}

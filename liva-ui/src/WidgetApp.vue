@@ -245,7 +245,10 @@ const pushAssistantLine = (text: string) => {
 // ═══════════════════════════════════════════════════════
 //  Voice Input (Microphone → STT)
 // ═══════════════════════════════════════════════════════
-const voice = useVoicePipeline({ bypassSoftwareMute: true });
+const voice = useVoicePipeline({
+  bypassSoftwareMute: true,
+  onFinalTranscript: (text) => avatarSituations.onUserMessage(text),
+});
 const volumeLevel = voice.volumeLevel;
 const wakeWordThreshold = voice.wakeWordThreshold;
 const wakeProbeFeedback = voice.wakeProbeFeedback;
@@ -1345,8 +1348,9 @@ const sendMessage = () => {
   messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
   triggerRef(messages);
 
-  sendMsg('user_voice_command', { text });
+  // Trước khi gửi: `user_voice_command` bật ngay trạng thái nghĩ và cử chỉ sẽ bị chặn.
   avatarSituations.onUserMessage(text);
+  sendMsg('user_voice_command', { text });
 
   inputText.value = '';
   scrollToBottom();
@@ -1435,8 +1439,8 @@ onMounted(() => {
       pendingPriorChatHistory = messages.value;
       messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
       triggerRef(messages);
-      sendMsg('user_voice_command', { text });
       avatarSituations.onUserMessage(text);
+      sendMsg('user_voice_command', { text });
       scrollToBottom();
     }
   };

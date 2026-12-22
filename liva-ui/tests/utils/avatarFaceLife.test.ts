@@ -45,7 +45,8 @@ describe('mặt sống', () => {
   it('nghe thì có vi biểu cảm, rồi về đúng 0', () => {
     const { life, sink, values, peaks } = run({ listening: true }, 12);
     expect(peaks.size).toBeGreaterThan(0);
-    for (let i = 0; i < 300; i += 1) life.update(1 / 60, base, sink);
+    for (let i = 0; i < 300; i += 1) life.update(1 / 60, { ...base, mood: 'sad' }, sink);
+    for (let i = 0; i < 300; i += 1) life.update(1 / 60, { ...base, paused: true }, sink);
     expect([...values.values()].every((v) => v === 0)).toBe(true);
   });
 
@@ -53,6 +54,26 @@ describe('mặt sống', () => {
     expect(run({ happyWeight: 1, mood: 'happy' }, 2, () => false).values.size).toBe(0);
     const owned = run({ mood: 'sad', owned: new Set(['brow_sad']) }, 1);
     expect(owned.values.has('brow_sad')).toBe(false);
+  });
+
+  it('cười nghỉ rất nhẹ khi trung tính hoặc thư thái, tắt khi buồn, giận, ngạc nhiên, giảm khi nói', () => {
+    for (const mood of [null, 'relaxed'] as const) {
+      const rest = run({ mood }, 6).values.get('relaxed_mouth') ?? 0;
+      expect(rest).toBeGreaterThanOrEqual(0.5);
+      expect(rest).toBeLessThanOrEqual(0.7);
+    }
+    const speaking = run({ speaking: true }, 6).values.get('relaxed_mouth') ?? 0;
+    expect(speaking).toBeGreaterThan(0);
+    expect(speaking).toBeLessThan(0.25);
+    for (const mood of ['sad', 'angry', 'surprised'] as const) {
+      expect(run({ mood }, 6).values.get('relaxed_mouth') ?? 0).toBe(0);
+    }
+    expect(run({ paused: true }, 6).values.get('relaxed_mouth') ?? 0).toBe(0);
+    const held = run({}, 6);
+    held.life.update(1 / 60, { ...base, paused: true }, held.sink);
+    expect(held.values.get('relaxed_mouth')).toBe(0);
+    held.life.update(1 / 60, base, held.sink);
+    expect(held.values.get('relaxed_mouth')).toBeLessThan(0.08);
   });
 
   it('độ dài chớp mắt thay đổi trong khoảng người thật', () => {

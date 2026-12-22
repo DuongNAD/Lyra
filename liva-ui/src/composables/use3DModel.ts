@@ -1698,7 +1698,10 @@ export function use3DModel(
       lastThinkingPoseActive = behaviorSample.thinkingPoseActive;
       animation.setThinking(behaviorSample.thinkingPoseActive);
     }
-    if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
+    // Gật hay ngó nghĩ ngợi không được cắt ngang cử chỉ đang đáp lại người dùng.
+    if (animation.isGestureActive?.()) {
+      // giữ cử chỉ đang chạy
+    } else if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
       animation.playGesture('nod_small');
     } else if (behaviorSample.triggeredClip === 'think_curious' && hasAnimationClip('think_curious')) {
       animation.playGesture('think_curious');

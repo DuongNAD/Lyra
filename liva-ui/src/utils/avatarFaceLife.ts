@@ -2,7 +2,7 @@
  * Mặt sống ở lớp chạy thật: cười hơi lệch một bên, mày đi trước khi đổi cảm xúc, mày nhấn theo câu
  * đang nói và vi biểu cảm khi nghe.
  *
- * Chỉ ghi biểu cảm TÁCH RIÊNG (`brow_*`, `happy_mouth*`), không đụng 5 preset cảm xúc hay khẩu hình.
+ * Chỉ ghi biểu cảm TÁCH RIÊNG (`brow_*`, `happy_mouth*`, `relaxed_mouth`), không đụng 5 preset cảm xúc hay khẩu hình.
  * Model không có tên nào thì tên đó tự bỏ qua. Mọi lựa chọn theo đúng tâm trạng đang có: đang buồn
  * không cười, đang giận chỉ chau mày. Nhịp nào cũng lên nhanh, xuống chậm.
  */
@@ -34,6 +34,12 @@ export const FACE_LIFE = {
   emphasisMouth: 0.45,
   listenMinS: 2.4,
   listenMaxS: 5.2,
+  /**
+   * Cười nghỉ: mặt trung tính của model trông hơi buồn. Dùng `relaxed_mouth` (khép môi, nhếch khoé);
+   * `happy_mouth` ở 0,12–0,18 làm hé môi trên model này nên không dùng.
+   */
+  restSmile: 0.6,
+  restSmileSpeaking: 0.2,
 } as const;
 
 interface Pulse {
@@ -66,6 +72,7 @@ export function createFaceLife(rng: () => number = Math.random) {
   let nextListen: number = FACE_LIFE.listenMinS;
   let smileSide: 'L' | 'R' = 'L';
   let smile = 0;
+  let rest = 0;
 
   const add = (name: string, peak: number, attack: number, hold: number, release: number) => {
     pulses.push({ name, peak, attack, hold, release, t: 0 });
@@ -113,13 +120,24 @@ export function createFaceLife(rng: () => number = Math.random) {
       smile += (target - smile) * (1 - Math.exp(-dt / (target > smile ? 0.25 : 0.6)));
       if (smile < 0.005 && target === 0) smile = 0;
 
+      // Cười nghỉ chỉ khi trung tính hoặc thư thái; clip giữ mặt thì về 0 rồi lên lại từ từ.
+      const calm = !input.paused && (input.mood === null || input.mood === 'relaxed');
+      const restSmile = input.speaking ? FACE_LIFE.restSmileSpeaking : FACE_LIFE.restSmile;
+      const restTarget = calm ? restSmile : 0;
+      rest += (restTarget - rest) * (1 - Math.exp(-dt / (restTarget > rest ? 0.7 : 0.25)));
+      if (rest < 0.003 && restTarget === 0) rest = 0;
+
       const out = new Map<string, number>();
+      if (rest > 0) out.set('relaxed_mouth', rest);
       if (smile > 0) out.set(`happy_mouth_${smileSide}`, smile * FACE_LIFE.smileSkew);
       pulses = pulses.filter((p) => (p.t += dt) < p.attack + p.hold + p.release);
       for (const p of pulses) out.set(p.name, Math.max(out.get(p.name) ?? 0, pulseWeight(p)));
 
       if (!sink) return;
-      if (input.paused) out.clear();
+      if (input.paused) {
+        out.clear();
+        rest = 0;
+      }
       const write = (name: string, weight: number) => {
         if (input.owned?.has(name)) return false;
         if (sink.getExpression && !sink.getExpression(name)) return false;
@@ -143,6 +161,7 @@ export function createFaceLife(rng: () => number = Math.random) {
       sinceEmphasis = FACE_LIFE.emphasisGapS;
       nextListen = FACE_LIFE.listenMinS;
       smile = 0;
+      rest = 0;
     },
   };
 }

@@ -516,6 +516,26 @@ describe('WidgetApp.vue', () => {
     wrapper.unmount();
   });
 
+  it('reacts to what the user typed before the thinking state blocks gestures', async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: AvatarEngineStub, ResourceMeter: true },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    mockSockets[0].readyState = MockWebSocket.OPEN;
+    const vm = wrapper.vm as any;
+    vm.isCollapsed = false;
+    vm.inputText = 'bạn giỏi quá';
+    await nextTick();
+    avatarEngineMock.playGesture.mockClear();
+    vm.sendMessage();
+    expect(avatarEngineMock.playGesture).toHaveBeenCalledWith('chuckle');
+    wrapper.unmount();
+  });
+
   it('plays notify for a new timer and confirm_ask once per pending draft', async () => {
     vi.useFakeTimers();
     const wrapper = mount(WidgetApp, {

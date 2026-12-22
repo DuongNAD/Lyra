@@ -35,6 +35,7 @@ const NO_CHEER: MoodRules = {
   shrug: null,
   chuckle: null,
   rain_catch: null,
+  startle: null,
   welcome_back: 'wave_soft',
 };
 
@@ -62,6 +63,7 @@ export const MOOD_GESTURE_RULES: Readonly<Record<EmotionExpression, MoodRules>> 
     small_stretch: null,
     console: null,
     relief: null,
+    startle: null,
   },
   happy: {
     sad_comfort: null,
@@ -72,7 +74,7 @@ export const MOOD_GESTURE_RULES: Readonly<Record<EmotionExpression, MoodRules>> 
     yawn: null,
   },
   surprised: { sleepy: null, sad_comfort: null, yawn: null, relief: null, small_stretch: null },
-  relaxed: { surprised_react: null, hands_on_hips: null, jump: null, fan_hot: null },
+  relaxed: { surprised_react: null, hands_on_hips: null, jump: null, fan_hot: null, startle: null },
 };
 
 /** Clip thân mang cảm xúc nào — mặt được giữ chừng nào clip đó còn chạy. */
@@ -88,6 +90,7 @@ const GESTURE_EMOTION: Readonly<Partial<Record<GestureName, EmotionExpression>>>
   chuckle: 'happy',
   welcome_back: 'happy',
   console: 'sad',
+  startle: 'surprised',
   relief: 'relaxed',
 };
 
