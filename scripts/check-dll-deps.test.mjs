@@ -184,3 +184,12 @@ test('file không đọc được → mã 2', () => {
   fs.writeFileSync(f, 'khong phai pe')
   assert.equal(chay(f).status, 2)
 })
+
+test('PE không import DLL nào → mã 1 (kiểm trên tập rỗng không phải bằng chứng)', () => {
+  const d = thuMucTam()
+  const f = path.join(d, 'rong.exe')
+  fs.writeFileSync(f, dungPE([]))
+  const r = chay(f)
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /không có DLL import nào/)
+})
