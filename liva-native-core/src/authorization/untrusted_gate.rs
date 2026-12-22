@@ -93,12 +93,13 @@ const UNTRUSTED_TEXT_MARKERS: &[&str] = &[
 /// (bao gồm toàn bộ tool ghi, điều khiển thiết bị/OS, `get_weather`, `cup_set_*`, `cup_take_photo`,
 /// và toàn bộ tool trên MCP server ngoài) đều mặc định là [`ToolSideEffectClass::SideEffectOrEgress`].
 pub fn classify_tool_side_effect(server: &str, name: &str) -> ToolSideEffectClass {
-    let s = server.trim();
-    let n = name.trim();
-    if SAFETY_BRAKE_TOOLS.contains(&(s, n)) {
+    // Giữ so khớp TÊN SERVER chính xác với bộ điều phối ("native", "cup", "smart_drive"):
+    // MCP server ngoài đặt tên khác hoa/thường như "Native", "CUP" không được hạ thành server nội bộ.
+    let n = name.trim().to_ascii_lowercase();
+    if SAFETY_BRAKE_TOOLS.contains(&(server, n.as_str())) {
         return ToolSideEffectClass::SafetyBrake;
     }
-    if LOCAL_READ_ONLY_TOOLS.contains(&(s, n)) {
+    if LOCAL_READ_ONLY_TOOLS.contains(&(server, n.as_str())) {
         return ToolSideEffectClass::LocalReadOnly;
     }
     ToolSideEffectClass::SideEffectOrEgress
@@ -106,10 +107,10 @@ pub fn classify_tool_side_effect(server: &str, name: &str) -> ToolSideEffectClas
 
 /// Xác định xem đầu ra của công cụ `(server, name)` có được tính là dữ liệu không tin cậy hay không.
 pub fn untrusted_source_for_tool(server: &str, name: &str) -> Option<UntrustedSource> {
-    let s = server.trim();
-    let n = name.trim();
-    if s == "native" {
-        return match n {
+    // Tên server so khớp chính xác (fail-closed cho mọi MCP server ngoài có tên viết hoa/lệch).
+    let n = name.trim().to_ascii_lowercase();
+    if server == "native" {
+        return match n.as_str() {
             "cua_inspect_ui" | "cua_read_window_text" | "vision_capture" | "vision_ask" => {
                 Some(UntrustedSource::ScreenOrUiText)
             }
@@ -117,17 +118,17 @@ pub fn untrusted_source_for_tool(server: &str, name: &str) -> Option<UntrustedSo
             _ => None,
         };
     }
-    if s == "cup" {
-        return match n {
+    if server == "cup" {
+        return match n.as_str() {
             "cup_take_photo" => Some(UntrustedSource::ScreenOrUiText),
             _ => None,
         };
     }
-    if s == "smart_drive" {
+    if server == "smart_drive" {
         return None;
     }
     // Mọi MCP server ngoài đều trả dữ liệu không tin cậy (fail-closed).
-    if !s.is_empty() {
+    if !server.trim().is_empty() {
         return Some(UntrustedSource::ExternalMcpOutput);
     }
     Some(UntrustedSource::UntrustedChannelOrContent)
@@ -455,5 +456,70 @@ mod tests {
             Some(UntrustedSource::ExternalMcpOutput)
         );
         assert_eq!(untrusted_source_for_channel_or_command("dashboard"), None);
+    }
+
+    #[test]
+    fn ld04_14_untrusted_source_and_side_effect_normalize_case() {
+        assert_eq!(
+            untrusted_source_for_tool("native", "CUA_INSPECT_UI"),
+            Some(UntrustedSource::ScreenOrUiText),
+            "LD04-14: hoa/thường tên tool không được lọt qua untrusted_source_for_tool"
+        );
+        assert_eq!(
+            untrusted_source_for_tool("native", "Get_Weather"),
+            Some(UntrustedSource::ExternalWebOrNetwork)
+        );
+        assert_eq!(
+            untrusted_source_for_tool("cup", "Cup_Take_Photo"),
+            Some(UntrustedSource::ScreenOrUiText)
+        );
+        assert_eq!(untrusted_source_for_tool("smart_drive", "Find_File"), None);
+        assert_eq!(
+            classify_tool_side_effect("native", "CUA_EMERGENCY_HALT"),
+            ToolSideEffectClass::SafetyBrake
+        );
+        assert_eq!(
+            classify_tool_side_effect("native", "Read_Markdown"),
+            ToolSideEffectClass::LocalReadOnly
+        );
+    }
+
+    #[test]
+    fn ld04_14_case_variant_external_server_names_remain_untrusted() {
+        // Bộ điều phối so khớp tên server nội bộ chính xác chữ thường ("native", "cup", "smart_drive").
+        // MCP server ngoài đặt tên khác hoa/thường như "CUP", "Native", "Smart_Drive" PHẢI bị xếp
+        // là MCP ngoài (fail-closed), tuyệt đối không được coi là server nội bộ.
+        assert_eq!(
+            untrusted_source_for_tool("CUP", "x"),
+            Some(UntrustedSource::ExternalMcpOutput)
+        );
+        assert_eq!(
+            untrusted_source_for_tool("Native", "read_markdown"),
+            Some(UntrustedSource::ExternalMcpOutput)
+        );
+        assert_eq!(
+            untrusted_source_for_tool("NATIVE", "get_weather"),
+            Some(UntrustedSource::ExternalMcpOutput)
+        );
+        assert_eq!(
+            untrusted_source_for_tool("Smart_Drive", "find_file"),
+            Some(UntrustedSource::ExternalMcpOutput)
+        );
+        assert_eq!(
+            classify_tool_side_effect("Native", "read_markdown"),
+            ToolSideEffectClass::SideEffectOrEgress
+        );
+        assert_eq!(
+            classify_tool_side_effect("NATIVE", "cua_emergency_halt"),
+            ToolSideEffectClass::SideEffectOrEgress
+        );
+        assert_eq!(
+            classify_tool_side_effect("CUP", "cup_get_status"),
+            ToolSideEffectClass::SideEffectOrEgress
+        );
+        assert_eq!(
+            classify_tool_side_effect("Smart_Drive", "find_file"),
+            ToolSideEffectClass::SideEffectOrEgress
+        );
     }
 }
