@@ -475,7 +475,7 @@ describe('use3DModel', () => {
       vrmInstance,
       {},
       undefined,
-      expect.objectContaining({ idle: '/animations/tripo/idle.vrma', greet: '/animations/tripo/greet_02.vrma' }),
+      expect.objectContaining({ laugh: '/animations/tripo/laugh_02.vrma', greet: '/animations/tripo/greet_02.vrma' }),
     );
 
     await model.loadAnimationClips({ walk: '/animations/custom-walk.vrma' });

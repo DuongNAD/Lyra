@@ -307,6 +307,15 @@ export function resolveIdleLifeContactPreset(
   return manualPreset;
 }
 
+/**
+ * Phần góc quay đầu hội thoại còn được cộng khi cằm đang tì lên nắm tay (`preset` là `chin`).
+ * Quay riêng đầu lúc này sẽ kéo cằm rời khỏi tay, nên hướng nhìn chuyển hết sang mắt.
+ */
+export function resolveContactHeadScale(preset: ContactMaskPreset, thinkingWeight: number): number {
+  if (preset !== 'chin') return 1;
+  return Number.isFinite(thinkingWeight) ? 1 - smootherstep(clamp01(thinkingWeight)) : 1;
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  2. Bộ điều khiển đổi tư thế rời rạc (`createPostureShiftController`)
 // ═══════════════════════════════════════════════════════════════════════

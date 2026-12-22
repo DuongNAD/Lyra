@@ -22,6 +22,11 @@ export interface AvatarAnimationDefinition {
    * App thử nạp clip này trước; thiếu tệp hoặc tệp hỏng thì dùng `clip` như cũ.
    */
   preferredClip?: string;
+  /**
+   * Clip chỉ dành cho model có xương ngón tay (vd. nắm tay chống cằm). Model cũ không có xương ngón
+   * không nắm tay lại được nên vẫn dùng `clip`.
+   */
+  fingerClip?: string;
 }
 
 /** 20 khoá clip sống động đợt đầu của Lyra tại `public/animations/lyra/` (K217). */
@@ -163,17 +168,37 @@ export function getAllLyraClipPaths(): Record<AllLyraVrmaClipKey, string> {
   return out;
 }
 
+/** Các xương ngón tối thiểu để nắm tay lại được. */
+const FINGER_BONES = [
+  'rightIndexProximal',
+  'rightMiddleProximal',
+  'leftIndexProximal',
+  'leftMiddleProximal',
+] as const;
+
+/** `true` khi model có xương ngón tay ở cả hai bàn tay. */
+export function modelHasFingerBones(vrm: {
+  humanoid?: { getNormalizedBoneNode?: (bone: (typeof FINGER_BONES)[number]) => unknown } | null;
+}): boolean {
+  const humanoid = vrm.humanoid;
+  if (typeof humanoid?.getNormalizedBoneNode !== 'function') return false;
+  return FINGER_BONES.every((bone) => Boolean(humanoid.getNormalizedBoneNode?.(bone)));
+}
+
 /**
  * Bảng khoá -> clip ưu tiên ngoài git (`preferredClip`), chỉ gồm khoá có cả `clip` dự phòng.
  * Tệp không nằm trong repo (xem `public/animations/tripo/README.md`), nên mỗi đường dẫn ở đây
  * có thể thiếu; bộ nạp tự quay về `clip` khi thiếu.
+ * `hasFingerBones`: model có xương ngón tay thì lấy thêm các `fingerClip` (nằm trong git).
  */
-export function getPreferredClipPaths(): Record<string, string> {
+export function getPreferredClipPaths(
+  options: { hasFingerBones?: boolean } = {},
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const def of AVATAR_ANIMATION_REGISTRY) {
-    if (def.clip && def.preferredClip) {
-      out[def.key] = def.preferredClip;
-    }
+    if (!def.clip) continue;
+    const preferred = (options.hasFingerBones ? def.fingerClip : undefined) ?? def.preferredClip;
+    if (preferred) out[def.key] = preferred;
   }
   return out;
 }

@@ -35,7 +35,7 @@ import {
   DEFAULT_FULL_AVATAR_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from '../composables/mixamoClipLoader';
-import { getPreferredClipPaths } from '../utils/avatarAnimationRegistry';
+import { getPreferredClipPaths, modelHasFingerBones } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
   addAvatarLights,
@@ -123,6 +123,7 @@ import {
   createAvatarIdleLifeLayer,
   IDLE_LIFE_BONES,
   KA6_IDLE_FIDGET_POOL,
+  resolveContactHeadScale,
   resolveIdleLifeContactPreset,
   type IdleLifeBoneName,
 } from '../utils/avatarIdleLifeLayer';
@@ -1088,17 +1089,18 @@ function updateIdle(delta: number) {
     behaviorSample.authorityWeight > 0.01 &&
     (conversationalBehavior.isActiveTurn() || (!isHeadDrivenByClip() && !hasExternalLookAtTarget))
   ) {
+    const contactHeadScale = resolveContactHeadScale(contactPreset, thinkingWeight);
     const headNode = vrm.humanoid?.getNormalizedBoneNode('head');
     const neckNode = vrm.humanoid?.getNormalizedBoneNode('neck');
     if (headNode) {
-      headNode.rotation.x += behaviorSample.headPitchRad * 0.7;
-      headNode.rotation.y += behaviorSample.headYawRad * 0.7;
-      headNode.rotation.z += behaviorSample.headRollRad * 0.7;
+      headNode.rotation.x += behaviorSample.headPitchRad * 0.7 * contactHeadScale;
+      headNode.rotation.y += behaviorSample.headYawRad * 0.7 * contactHeadScale;
+      headNode.rotation.z += behaviorSample.headRollRad * 0.7 * contactHeadScale;
     }
     if (neckNode) {
-      neckNode.rotation.x += behaviorSample.headPitchRad * 0.3;
-      neckNode.rotation.y += behaviorSample.headYawRad * 0.3;
-      neckNode.rotation.z += behaviorSample.headRollRad * 0.3;
+      neckNode.rotation.x += behaviorSample.headPitchRad * 0.3 * contactHeadScale;
+      neckNode.rotation.y += behaviorSample.headYawRad * 0.3 * contactHeadScale;
+      neckNode.rotation.z += behaviorSample.headRollRad * 0.3 * contactHeadScale;
     }
   }
 }
@@ -1987,7 +1989,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
             vrm,
             DEFAULT_FULL_AVATAR_CLIP_PATHS,
             undefined,
-            getPreferredClipPaths() as Partial<Record<AvatarClipState, string>>,
+            getPreferredClipPaths({ hasFingerBones: modelHasFingerBones(vrm) }) as Partial<Record<AvatarClipState, string>>,
           );
         const loadedKeys = Object.keys(result.clips) as AvatarClipState[];
         loadedKeys.forEach((key) => {

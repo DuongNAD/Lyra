@@ -77,10 +77,9 @@
     "key": "idle",
     "kind": "state",
     "clip": "/animations/lyra/lyra_idle_breathe.vrma",
-    "preferredClip": "/animations/tripo/idle.vrma",
     "layer": "full_body",
     "loop": true,
-    "durationMs": 7000,
+    "durationMs": 16000,
     "cooldownMs": 0,
     "modelSelectable": false,
     "context": "system idle state"
@@ -129,12 +128,15 @@
     "key": "thinking",
     "kind": "state",
     "clip": "/animations/lyra/lyra_thinking.vrma",
+    "fingerClip": "/animations/lyra/lyra_thinking_chin_rest.vrma",
     "layer": "upper_body",
     "loop": true,
     "durationMs": 4970,
     "cooldownMs": 0,
     "modelSelectable": false,
-    "context": "system thinking state; higher priority than chat gestures"
+    "context": "system thinking state; higher priority than chat gestures",
+    "crossfadeInS": 1.1,
+    "crossfadeOutS": 0.85
   },
   {
     "id": 201,
@@ -426,7 +428,7 @@
     "preferredClip": "/animations/tripo/standing_relax.vrma",
     "layer": "full_body",
     "loop": true,
-    "durationMs": 7000,
+    "durationMs": 16000,
     "cooldownMs": 0,
     "modelSelectable": false,
     "context": "default calm idle breathing with subtle weight shift (K219)"

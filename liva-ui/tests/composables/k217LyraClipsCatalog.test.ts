@@ -60,9 +60,9 @@ function createNormalizedVrmStub(): { vrm: VRM; nodes: Map<ControlledBone, THREE
 }
 
 describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo trùng việc và nối ý định/cảm xúc', () => {
-  it('có đủ 33 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
+  it('có đủ 34 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221 + dáng nghĩ chống cằm, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
     const files = fs.readdirSync(LYRA_DIR).filter((f) => f.endsWith('.vrma')).sort();
-    expect(files).toHaveLength(33);
+    expect(files).toHaveLength(34);
 
     for (const file of files) {
       const buf = fs.readFileSync(path.join(LYRA_DIR, file));

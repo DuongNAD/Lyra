@@ -547,6 +547,9 @@ describe("useAvatarAnimation", () => {
 
     anim.setThinking(true);
     advance(anim, vrm, 0.65);
+    // Dáng nghĩ có thời gian chuyển riêng (1,1 s): giữa chừng tay chưa tới nơi
+    expect(nodes.get("rightUpperArm")!.rotation.x).toBeGreaterThan(angle + 0.05);
+    advance(anim, vrm, 0.5);
 
     expect(nodes.get("rightUpperArm")!.rotation.x).toBeCloseTo(angle, 2);
     expect(nodes.get("rightUpperArm")!.rotation.z).toBeCloseTo(0, 2);

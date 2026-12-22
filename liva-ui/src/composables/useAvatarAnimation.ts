@@ -1082,10 +1082,12 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const crossfadeWeight = smootherstep(crossfade);
 
     const thinkingTarget = thinking ? 1 : 0;
+    // Dáng nghĩ khoanh tay và chống cằm: đường tay dài hơn các trạng thái khác nên có thời gian chuyển riêng.
+    const thinkingFade = resolveClipCrossfadeSeconds("thinking", CROSSFADE_SECONDS, CROSSFADE_SECONDS);
     if (thinkingWeight < thinkingTarget) {
-      thinkingWeight = Math.min(thinkingTarget, thinkingWeight + safeDelta / CROSSFADE_SECONDS);
+      thinkingWeight = Math.min(thinkingTarget, thinkingWeight + safeDelta / thinkingFade.fadeInS);
     } else if (thinkingWeight > thinkingTarget) {
-      thinkingWeight = Math.max(thinkingTarget, thinkingWeight - safeDelta / CROSSFADE_SECONDS);
+      thinkingWeight = Math.max(thinkingTarget, thinkingWeight - safeDelta / thinkingFade.fadeOutS);
     }
     if (thinking || thinkingWeight > 0) thinkingTime += safeDelta;
     const smoothThinkingWeight = smootherstep(thinkingWeight);

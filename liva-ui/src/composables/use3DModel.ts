@@ -49,7 +49,7 @@ import {
   DEFAULT_MIXAMO_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from './mixamoClipLoader';
-import { getPreferredClipPaths } from '../utils/avatarAnimationRegistry';
+import { getPreferredClipPaths, modelHasFingerBones } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
   addAvatarLights,
@@ -117,6 +117,7 @@ import {
   createAvatarIdleLifeLayer,
   IDLE_LIFE_BONES,
   KA6_IDLE_FIDGET_POOL,
+  resolveContactHeadScale,
   resolveIdleLifeContactPreset,
   type IdleLifeBoneName,
 } from '../utils/avatarIdleLifeLayer';
@@ -1097,7 +1098,7 @@ export function use3DModel(
         currentVrm,
         DEFAULT_FULL_AVATAR_CLIP_PATHS ?? DEFAULT_MIXAMO_CLIP_PATHS,
         undefined,
-        getPreferredClipPaths() as Partial<Record<AvatarClipState, string>>,
+        getPreferredClipPaths({ hasFingerBones: modelHasFingerBones(currentVrm) }) as Partial<Record<AvatarClipState, string>>,
       );
     if (result.preferredUsed?.length) {
       logger.info('[use3DModel]', 'Preferred clips loaded', { states: result.preferredUsed });
@@ -1690,17 +1691,18 @@ export function use3DModel(
       behaviorSample.authorityWeight > 0.01 &&
       (conversationalBehavior.isActiveTurn() || (!isHeadDrivenByClip() && !hasExternalLookAtTarget))
     ) {
+      const contactHeadScale = resolveContactHeadScale(contactPreset, thinkingWeight);
       const headNode = currentVrm.humanoid?.getNormalizedBoneNode('head');
       const neckNode = currentVrm.humanoid?.getNormalizedBoneNode('neck');
       if (headNode) {
-        headNode.rotation.x += behaviorSample.headPitchRad * 0.7;
-        headNode.rotation.y += behaviorSample.headYawRad * 0.7;
-        headNode.rotation.z += behaviorSample.headRollRad * 0.7;
+        headNode.rotation.x += behaviorSample.headPitchRad * 0.7 * contactHeadScale;
+        headNode.rotation.y += behaviorSample.headYawRad * 0.7 * contactHeadScale;
+        headNode.rotation.z += behaviorSample.headRollRad * 0.7 * contactHeadScale;
       }
       if (neckNode) {
-        neckNode.rotation.x += behaviorSample.headPitchRad * 0.3;
-        neckNode.rotation.y += behaviorSample.headYawRad * 0.3;
-        neckNode.rotation.z += behaviorSample.headRollRad * 0.3;
+        neckNode.rotation.x += behaviorSample.headPitchRad * 0.3 * contactHeadScale;
+        neckNode.rotation.y += behaviorSample.headYawRad * 0.3 * contactHeadScale;
+        neckNode.rotation.z += behaviorSample.headRollRad * 0.3 * contactHeadScale;
       }
     }
   }
