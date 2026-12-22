@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   analyzeChromeTrace,
   compareWithCupFpsWindow,
@@ -18,6 +20,29 @@ import {
   runCupFrameTrace,
   validateLoopbackEndpoint,
 } from './cup-frame-trace.mjs';
+
+const TRACE_SCRIPT_URL = new URL('./cup-frame-trace.mjs', import.meta.url).href;
+const TRACE_SCRIPT = fileURLToPath(TRACE_SCRIPT_URL);
+
+/** Chạy node trong tiến trình con; quá hạn thì giết đúng tiến trình đó. */
+function runNode(args, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    });
+  });
+}
 
 function makeSynthetic25FpsTrace({ totalSlots = 100, dropEveryN = 10, gpuBusyUsPerFrame = 4200 } = {}) {
   const events = [
@@ -261,9 +286,10 @@ test('LD36-01: collectChromeTrace phải timeout khi Tracing.tracingComplete kh�
   );
 });
 
-test('LD36-01: cleanup() không gọi browser.close() khi kết nối qua --cdp (ownsBrowser=false)', async () => {
+test('LD36-01: cleanup() ngắt kết nối --cdp bằng browser.close(), không đóng context/tab của trình duyệt đích', async () => {
   let closeCalled = 0;
   let detachCalled = 0;
+  let foreignClosed = 0;
   const fakeCdp = {
     on: () => {},
     once: () => {},
@@ -278,11 +304,18 @@ test('LD36-01: cleanup() không gọi browser.close() khi kết nối qua --cdp 
   const fakePage = {
     url: () => 'http://127.0.0.1:9444/cup.html',
     evaluate: async () => null,
+    close: async () => {
+      foreignClosed += 1;
+    },
   };
   const fakeContext = {
     pages: () => [fakePage],
     newCDPSession: async () => fakeCdp,
+    close: async () => {
+      foreignClosed += 1;
+    },
   };
+  // Với connectOverCDP, browser.close() của Playwright chỉ ngắt websocket.
   const fakeBrowser = {
     version: () => 'fake-1.0',
     contexts: () => [fakeContext],
@@ -300,7 +333,119 @@ test('LD36-01: cleanup() không gọi browser.close() khi kết nối qua --cdp 
     /simulated cdp failure/,
   );
   assert.equal(detachCalled, 1);
-  assert.equal(closeCalled, 0, 'không được đóng trình duyệt đích khi ownsBrowser=false');
+  assert.equal(closeCalled, 1, 'phải ngắt kết nối, nếu không websocket giữ tiến trình sống');
+  assert.equal(foreignClosed, 0, 'không được đóng context/tab không do script tạo');
+});
+
+test('LD36-01 (B1): tiến trình đo --cdp phải tự thoát sau khi xong (trình duyệt giả giữ handle)', async () => {
+  // Handle setInterval đóng vai websocket CDP: chỉ browser.close() mới gỡ được.
+  const harness = `
+    const mod = await import(${JSON.stringify(TRACE_SCRIPT_URL)});
+    const handlers = new Map();
+    const cdp = {
+      on: (e, f) => handlers.set(e, f),
+      once: (e, f) => handlers.set(e, f),
+      off: (e) => handlers.delete(e),
+      send: async (m) => {
+        if (m === 'Tracing.end') setImmediate(() => handlers.get('Tracing.tracingComplete')({}));
+        return {};
+      },
+      detach: async () => {},
+    };
+    const page = { url: () => 'http://127.0.0.1:1/cup.html', evaluate: async () => null };
+    const chromium = {
+      connectOverCDP: async () => {
+        const socket = setInterval(() => {}, 1000);
+        return {
+          version: () => 'fake-1.0',
+          contexts: () => [{ pages: () => [page], newCDPSession: async () => cdp }],
+          close: async () => clearInterval(socket),
+        };
+      },
+    };
+    const opts = mod.parseArgs(['--cdp', 'http://127.0.0.1:9222', '--seconds', '1', '--warmup', '0', '--no-fps-window']);
+    await mod.runCupFrameTrace(opts, { chromium });
+    console.log('TRACE_DONE');
+  `;
+  const res = await runNode(['--input-type=module', '-e', harness], 10_000);
+  assert.match(res.stdout, /TRACE_DONE/, res.stderr);
+  assert.equal(res.timedOut, false, 'phép đo đã xong nhưng tiến trình không thoát');
+  assert.equal(res.code, 0, res.stderr);
+});
+
+test('LD36-01 (B1): CLI --cdp với Chromium headless thật thoát mã 0 và trình duyệt đích vẫn sống', async (t) => {
+  let chromium;
+  try {
+    ({ chromium } = await import('playwright'));
+  } catch {
+    t.skip('không phân giải được gói playwright');
+    return;
+  }
+  const exe = chromium.executablePath();
+  if (!fs.existsSync(exe)) {
+    t.skip('chưa có Chromium của Playwright (không tự tải)');
+    return;
+  }
+
+  // Trình duyệt riêng của bài test, hồ sơ mới tinh, cổng ngẫu nhiên trên 127.0.0.1.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-ld36-cdp-'));
+  const profile = path.join(tmp, 'profile');
+  const target = spawn(
+    exe,
+    [
+      '--headless=new',
+      '--remote-debugging-address=127.0.0.1',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profile}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+      'about:blank',
+    ],
+    { stdio: 'ignore' },
+  );
+  const targetExited = new Promise((r) => target.once('exit', r));
+  let endpoint = null;
+  try {
+    const portFile = path.join(profile, 'DevToolsActivePort');
+    const deadline = Date.now() + 20_000;
+    while (!endpoint && Date.now() < deadline) {
+      const port = fs.existsSync(portFile) ? Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]) : 0;
+      if (port > 0) endpoint = `http://127.0.0.1:${port}`;
+      else await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(endpoint, 'Chromium thử không mở cổng CDP');
+    const listPages = async () =>
+      (await (await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(5000) })).json())
+        .filter((x) => x.type === 'page')
+        .map((x) => x.id);
+    const before = await listPages();
+
+    const outJson = path.join(tmp, 'x.json');
+    const res = await runNode(
+      [TRACE_SCRIPT, '--cdp', endpoint, '--seconds', '1', '--warmup', '0', '--no-fps-window', '--out-json', outJson],
+      45_000,
+    );
+    assert.equal(res.timedOut, false, `CLI ghi báo cáo=${fs.existsSync(outJson)} nhưng không thoát`);
+    assert.equal(res.code, 0, res.stderr);
+    assert.ok(fs.existsSync(outJson));
+
+    assert.equal(target.exitCode, null, 'trình duyệt đích đã bị đóng');
+    assert.deepEqual(await listPages(), before, 'tab của trình duyệt đích phải còn nguyên');
+  } finally {
+    if (endpoint && target.exitCode === null) {
+      const own = await chromium.connectOverCDP(endpoint, { timeout: 5000 }).catch(() => null);
+      if (own) {
+        const session = await own.newBrowserCDPSession().catch(() => null);
+        await session?.send('Browser.close').catch(() => {});
+        await own.close().catch(() => {});
+      }
+    }
+    const killer = setTimeout(() => target.kill('SIGKILL'), 5000);
+    if (target.exitCode === null && target.signalCode === null) await targetExited;
+    clearTimeout(killer);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 });
 
 test('LD36-02: máy chủ tĩnh chặn thoát thư mục qua symlink (realpath) và so khớp không phân biệt hoa/thường trên Windows', async () => {

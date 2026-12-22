@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseLlmTurnLine } from './llm-turn-bench.mjs'
@@ -98,4 +99,117 @@ test('LD36-03: chay() trả mã 1 sạch (không giết tiến trình) khi tiế
     },
   )
   assert.equal(code, 1)
+})
+
+/**
+ * Chạy chay() trong một tiến trình con riêng với lõi giả `fakeCore`, đúng như khối
+ * main (gán process.exitCode rồi để tiến trình tự thoát). Quá hạn thì giết.
+ */
+function chayTrongTienTrinhCon({ fakeCore, before = '', timeoutS }, limitMs) {
+  const harness = `
+    import { spawn } from 'node:child_process'
+    const { chay } = await import(${JSON.stringify(new URL('./llm-turn-bench.mjs', import.meta.url).href)})
+    process.exitCode = await chay(
+      { bin: process.execPath, turns: 1, timeoutS: ${timeoutS}, json: true },
+      {
+        spawnImpl: (_bin, _args, options) => {
+          const core = spawn(process.execPath, ['-e', ${JSON.stringify(fakeCore)}], options)
+          console.log('CORE_PID=' + core.pid)
+          ${before}
+          return core
+        },
+      },
+    )
+    console.log('CHAY_DONE')
+  `
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', harness], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    child.stdout.on('data', (d) => (stdout += d))
+    child.stderr.on('data', (d) => (stderr += d))
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGKILL')
+    }, limitMs)
+    // 'exit' chứ không phải 'close': tiến trình cháu có thể còn giữ pipe.
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      setTimeout(() => {
+        child.stdout.destroy()
+        child.stderr.destroy()
+        resolve({ code, stdout, stderr, timedOut })
+      }, 200)
+    })
+  })
+}
+
+function conSong(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function choChet(pid, ms) {
+  const han = Date.now() + ms
+  while (conSong(pid) && Date.now() < han) await new Promise((r) => setTimeout(r, 50))
+  return !conSong(pid)
+}
+
+// Lõi giả luôn trả model_loaded=false và không in dòng quyết định nạp model.
+const LOI_CHO_MAI = `
+  let buf = ''
+  process.stdin.on('data', (d) => {
+    buf += d
+    let i
+    while ((i = buf.indexOf('\\n')) >= 0) {
+      const m = JSON.parse(buf.slice(0, i))
+      buf = buf.slice(i + 1)
+      process.stdout.write(JSON.stringify({ id: m.id, status: 'ok', data: { model_loaded: false } }) + '\\n')
+    }
+  })
+  setInterval(() => {}, 1000)
+`
+
+test('LD36-03 (B2): SIGINT giết lõi con và thoát mã 130 ngay, không chờ hết --timeout-s', async () => {
+  // Trên Windows child.kill('SIGINT') giết thẳng tiến trình, nên phát sự kiện ngay trong tiến trình con.
+  const res = await chayTrongTienTrinhCon(
+    { fakeCore: LOI_CHO_MAI, before: "setTimeout(() => process.emit('SIGINT'), 1500)", timeoutS: 60 },
+    10_000,
+  )
+  const pid = Number(/CORE_PID=(\d+)/.exec(res.stdout)?.[1])
+  assert.ok(pid > 0, res.stderr)
+  try {
+    assert.equal(res.timedOut, false, 'SIGINT không dừng được bench')
+    assert.equal(res.code, 130, res.stderr)
+    assert.equal(await choChet(pid, 3000), true, 'lõi con còn sống sau SIGINT')
+  } finally {
+    if (conSong(pid)) process.kill(pid, 'SIGKILL')
+  }
+})
+
+test('LD36-03: bench tự thoát dù tiến trình cháu của lõi còn giữ pipe stdout/stderr', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-ld36-pipe-'))
+  const pidFile = path.join(tmp, 'grandchild.pid')
+  const fakeCore = `
+    const { spawn } = require('node:child_process')
+    const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] })
+    require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid))
+    g.unref()
+    process.exit(42)
+  `
+  try {
+    const res = await chayTrongTienTrinhCon({ fakeCore, timeoutS: 20 }, 10_000)
+    assert.match(res.stdout, /CHAY_DONE/, res.stderr)
+    assert.equal(res.timedOut, false, 'chay() đã trả về nhưng tiến trình không thoát')
+    assert.equal(res.code, 1, res.stderr)
+  } finally {
+    const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0
+    if (pid > 0 && conSong(pid)) process.kill(pid, 'SIGKILL')
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })
