@@ -556,8 +556,8 @@ fn check_registry_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// Nếu `arg` là cờ chọn registry/index (`--registry X`, `--registry=X`, `--@scope:registry=...`,
-/// `--regist=...`, `-i<url>`, `-f<url>`, ...) thì kiểm giá trị và trả số token đã dùng;
+/// Nếu `arg` là cờ chọn registry/index (`--registry X`, `--registry=X`, `-i<url>`, `-f<url>`, ...)
+/// thì kiểm giá trị và trả số token đã dùng;
 /// không phải cờ registry thì `Ok(None)`.
 /// Cờ `--find-links`/`-f` luôn bị từ chối (không có URL nào trong allowlist).
 fn consume_registry_flag(
@@ -581,29 +581,6 @@ fn consume_registry_flag(
             return Ok(Some(1));
         }
     }
-    // LD04-09: npm hỗ trợ registry theo scope (`--@scope:registry=...`) và viết tắt cờ dài (`--regist=...`).
-    if flags.contains(&"--registry") && arg.starts_with("--") {
-        let (flag_name, inline_val) = match arg.split_once('=') {
-            Some((k, v)) => (k, Some(v)),
-            None => (arg, None),
-        };
-        let lower = flag_name.to_ascii_lowercase();
-        if lower.contains("registry") || lower.starts_with("--regist") {
-            return match inline_val {
-                Some(val) => {
-                    check_registry_url(val)?;
-                    Ok(Some(1))
-                }
-                None => {
-                    let Some(val) = next else {
-                        return Err(format!("cờ '{arg}' thiếu giá trị registry"));
-                    };
-                    check_registry_url(val)?;
-                    Ok(Some(2))
-                }
-            };
-        }
-    }
     // LD04-09: uv/pip nhận cờ ngắn dính liền giá trị (`-ihttps://...`, `-fhttps://...`).
     for short in ["-i", "-f"] {
         if flags.contains(&short)
@@ -617,7 +594,6 @@ fn consume_registry_flag(
     Ok(None)
 }
 
-const NPM_REGISTRY_FLAGS: &[&str] = &["--registry"];
 const PY_REGISTRY_FLAGS: &[&str] = &[
     "--index-url",
     "--extra-index-url",
@@ -640,6 +616,29 @@ fn validate_registry_env(env: &BTreeMap<String, String>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Biến môi trường (cfg.env) khiến runner đọc cấu hình khác hoặc tự thêm gói/lệnh, vô hiệu
+/// việc kiểm tham số. So khớp không phân biệt hoa thường (npm hạ chữ thường tên khoá).
+const RUNNER_CONFIG_ENV_KEYS: &[&str] = &[
+    "npm_config_userconfig",
+    "npm_config_globalconfig",
+    "npm_config_package",
+    "npm_config_call",
+    "UV_CONFIG_FILE",
+];
+
+fn validate_config_env(env: &BTreeMap<String, String>) -> Result<(), String> {
+    match env.keys().find(|key| {
+        RUNNER_CONFIG_ENV_KEYS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(key.as_str()))
+    }) {
+        Some(key) => Err(format!(
+            "biến môi trường {key} đổi cấu hình/gói của runner; không được phép"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Kiểm tra cờ nhận đúng 1 giá trị trong danh sách cho phép (`--flag VAL` hoặc `--flag=VAL`).
@@ -668,141 +667,149 @@ fn consume_known_value_flag(
     Ok(None)
 }
 
-const NPM_RUNNER_BOOL_FLAGS: &[&str] = &[
-    "-y",
-    "--yes",
-    "--no",
-    "-q",
-    "--quiet",
-    "-s",
-    "--silent",
-    "--no-install",
-    "--offline",
-    "--prefer-offline",
-    "--prefer-online",
-    "--ignore-existing",
-    "--no-package-lock",
-    "--no-audit",
-    "--no-fund",
-    "--no-update-notifier",
-];
+/// Văn phạm hẹp của một runner Node: chỉ cờ liệt kê ở đây được đứng trước tên gói, mỗi
+/// runner một danh sách riêng. Không mô phỏng parser của runner: cờ lạ là từ chối.
+struct NodeRunner {
+    name: &'static str,
+    /// Cờ bật/tắt, khớp đúng chính tả (không nhận dạng `=giá trị`, không gộp).
+    bool_flags: &'static [&'static str],
+    /// Cờ khai báo gói, giá trị nằm ở token kế.
+    package_flags: &'static [&'static str],
+    /// Có nhận `--package=<gói>` hay không.
+    package_eq: bool,
+    /// Có nhận `--registry` (URL vẫn phải nằm trong allowlist) hay không.
+    registry: bool,
+    /// `true` khi chính runner còn phân tích cờ đứng SAU tên gói cho tới `--`.
+    flags_after_package: bool,
+}
 
-const NPM_RUNNER_VALUE_FLAGS: &[&str] = &[
-    "-c",
-    "--call",
-    "--cache",
-    "--prefix",
-    "--shell",
-    "-n",
-    "--node-arg",
-    "--workspace",
-    "-w",
-    "--loglevel",
-    "--cwd",
-    "--dir",
-    "-C",
-];
+// `npx-cli.js` chèn `--` trước token vị trí đầu tiên, nên phần sau thuộc về server.
+const NPX: NodeRunner = NodeRunner {
+    name: "npx",
+    bool_flags: &["-y", "--yes", "-q", "--quiet"],
+    package_flags: &["-p", "--package"],
+    package_eq: true,
+    registry: true,
+    flags_after_package: false,
+};
 
-fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
-    let slice = args.get(skip_prefix..).unwrap_or(&[]);
+// `npm exec` thì KHÔNG: nopt đọc cờ ở mọi vị trí trước `--`. `-p` của npm là `--parseable`.
+const NPM_EXEC: NodeRunner = NodeRunner {
+    name: "npm exec",
+    bool_flags: &["-y", "--yes", "-q", "--quiet"],
+    package_flags: &["--package"],
+    package_eq: true,
+    registry: true,
+    flags_after_package: true,
+};
+
+// pnpm dừng phân tích ở tên lệnh. `-p` là `--parseable`; không có `-y`. Không nhận `--package`
+// tách rời: khi đó pnpm 10 không nhận ra tên lệnh và vẫn đọc cờ đứng sau nó.
+const PNPM_DLX: NodeRunner = NodeRunner {
+    name: "pnpm dlx",
+    bool_flags: &["-q", "--quiet"],
+    package_flags: &[],
+    package_eq: true,
+    registry: false,
+    flags_after_package: false,
+};
+
+const YARN_DLX: NodeRunner = NodeRunner {
+    name: "yarn dlx",
+    bool_flags: &[],
+    package_flags: &["-p", "--package"],
+    package_eq: true,
+    registry: false,
+    flags_after_package: false,
+};
+
+const BUN_X: NodeRunner = NodeRunner {
+    name: "bun x/bunx",
+    bool_flags: &[],
+    package_flags: &[],
+    package_eq: false,
+    registry: false,
+    flags_after_package: false,
+};
+
+/// `args` là phần tham số sau subcommand (toàn bộ với `npx`/`pnpx`/`bunx`).
+fn validate_node_runner_args(args: &[String], runner: &NodeRunner) -> Result<(), String> {
     let mut explicit_packages: Vec<&str> = Vec::new();
-    let mut positional_pkg: Option<&str> = None;
+    let mut positional: Option<&str> = None;
     let mut i = 0usize;
 
-    while i < slice.len() {
-        let arg = slice[i].as_str();
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let next = args.get(i + 1).map(String::as_str);
         if arg == "--" {
-            if positional_pkg.is_none()
-                && explicit_packages.is_empty()
-                && let Some(pkg) = slice.get(i + 1)
-            {
-                positional_pkg = Some(pkg.as_str());
-            }
-            // Mọi cờ đứng sau `--` thuộc hẳn về tiến trình server được chạy.
+            positional = positional.or(next);
             break;
         }
-        if let Some(pkg) = arg
-            .strip_prefix("--package=")
-            .or_else(|| arg.strip_prefix("-p="))
+        if runner.package_eq
+            && let Some(pkg) = arg.strip_prefix("--package=")
         {
             explicit_packages.push(pkg);
             i += 1;
             continue;
         }
-        if arg == "-p" || arg == "--package" {
-            let Some(val) = slice.get(i + 1) else {
+        if runner.package_flags.contains(&arg) {
+            let Some(pkg) = next else {
                 return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
             };
-            explicit_packages.push(val.as_str());
+            explicit_packages.push(pkg);
             i += 2;
             continue;
         }
-        // Dạng short flag gộp an toàn với `-p`: chỉ cho phép tiền tố thuộc tập bool ngắn (`y`/`q`/`s`)
-        // trước `p` (ví dụ `-p@scope/pkg@1.0.0`, `-yp@scope/pkg@1.0.0`, `-yp <pkg>`).
-        if let Some(short) = arg.strip_prefix('-').filter(|s| !s.starts_with('-'))
-            && let Some(p_idx) = short.find('p')
-            && short[..p_idx]
-                .bytes()
-                .all(|b| matches!(b, b'y' | b'q' | b's'))
+        if runner.registry
+            && let Some(used) = consume_registry_flag(arg, next, &["--registry"])?
         {
-            let rest = &short[p_idx + 1..];
-            if rest.is_empty() {
-                let Some(val) = slice.get(i + 1) else {
-                    return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
-                };
-                explicit_packages.push(val.as_str());
-                i += 2;
-            } else {
-                explicit_packages.push(rest.strip_prefix('=').unwrap_or(rest));
-                i += 1;
-            }
-            continue;
-        }
-        if let Some(used) = consume_registry_flag(
-            arg,
-            slice.get(i + 1).map(String::as_str),
-            NPM_REGISTRY_FLAGS,
-        )? {
             i += used;
             continue;
         }
-        if NPM_RUNNER_BOOL_FLAGS.contains(&arg) {
+        if runner.bool_flags.contains(&arg) {
             i += 1;
             continue;
         }
-        if let Some(used) = consume_known_value_flag(
-            arg,
-            slice.get(i + 1).map(String::as_str),
-            NPM_RUNNER_VALUE_FLAGS,
-        )? {
-            i += used;
-            continue;
-        }
-        // LD04-09: mặc định từ chối mọi cờ lạ (chặn shorthand `--reg=`/`--regi=`, lệch token kiểu
-        // `--editor good@1.0.0 evilpkg`, `--userconfig`, và cờ sau tên gói trước `--`).
         if arg.starts_with('-') {
             return Err(format!(
-                "cờ '{arg}' không nằm trong danh sách cho phép của runner npm/npx/pnpm/yarn/bun (đặt sau '--' nếu là tham số riêng của server)"
+                "cờ '{arg}' không nằm trong danh sách cho phép của {}",
+                runner.name
             ));
         }
-        // Ghi nhận token vị trí đầu tiên làm tên gói nhưng TIẾP TỤC quét mọi cờ đứng sau cho tới `--`
-        // vì `npm exec` / `npx` (nopt) phân tích cờ ở bất kỳ vị trí nào trước `--`.
-        if positional_pkg.is_none() && explicit_packages.is_empty() {
-            positional_pkg = Some(arg);
+        positional = positional.or(Some(arg));
+        if !runner.flags_after_package {
+            break;
         }
         i += 1;
     }
 
     if !explicit_packages.is_empty() {
+        // Đã khai gói tường minh thì token vị trí là tên lệnh của gói đó.
         for pkg in explicit_packages {
             validate_npm_package_spec(pkg)?;
         }
         return Ok(());
     }
 
-    match positional_pkg {
+    match positional {
         Some(pkg) => validate_npm_package_spec(pkg),
         None => Err("thiếu tên gói ghim phiên bản trong danh sách tham số runner".to_string()),
+    }
+}
+
+/// Subcommand bắt buộc đứng ở `args[0]` và đúng chính tả; trả phần tham số còn lại. Mọi dạng
+/// khác (cờ toàn cục đứng trước, viết tắt, lệnh khác) đều bị từ chối.
+fn require_subcommand<'a>(
+    cmd: &str,
+    args: &'a [String],
+    allowed: &[&str],
+) -> Result<&'a [String], String> {
+    match args.split_first() {
+        Some((first, rest)) if allowed.contains(&first.as_str()) => Ok(rest),
+        _ => Err(format!(
+            "`{cmd}` chỉ được dùng với subcommand {} đứng ngay đầu tham số",
+            allowed.join("/")
+        )),
     }
 }
 
@@ -844,36 +851,61 @@ fn validate_python_package_spec(spec: &str) -> Result<(), String> {
     Ok(())
 }
 
-const PY_RUNNER_BOOL_FLAGS: &[&str] = &[
-    "-q",
-    "--quiet",
-    "-v",
-    "--verbose",
-    "--offline",
-    "--no-cache",
-    "--isolated",
-    "--no-config",
-    "--no-progress",
-    "--refresh",
-];
+/// Văn phạm hẹp của một runner Python tải gói.
+struct PyRunner {
+    bool_flags: &'static [&'static str],
+    value_flags: &'static [&'static str],
+    /// Cờ chỉ định gói nguồn (`--from` của uv, `--spec` của pipx).
+    source_flag: &'static str,
+    /// Có nhận `--with`/`-w` hay không.
+    with_flag: bool,
+    registry_flags: &'static [&'static str],
+}
 
-const PY_RUNNER_VALUE_FLAGS: &[&str] = &[
-    "--python",
-    "-p",
-    "--directory",
-    "-C",
-    "--project",
-    "--cache-dir",
-    "--python-preference",
-    "--color",
-];
+const UV_TOOL: PyRunner = PyRunner {
+    bool_flags: &[
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--offline",
+        "--no-cache",
+        "--isolated",
+        "--no-config",
+        "--no-progress",
+        "--refresh",
+    ],
+    value_flags: &[
+        "--python",
+        "-p",
+        "--directory",
+        "--project",
+        "--cache-dir",
+        "--color",
+    ],
+    source_flag: "--from",
+    with_flag: true,
+    registry_flags: PY_REGISTRY_FLAGS,
+};
+
+const PIPX_RUN: PyRunner = PyRunner {
+    bool_flags: &["-q", "--quiet", "-v", "--verbose", "--no-cache"],
+    value_flags: &["--python"],
+    source_flag: "--spec",
+    with_flag: false,
+    registry_flags: &["--index-url", "-i"],
+};
 
 /// Runner Python tải gói từ mạng: `uvx`, `uv tool run`, `uv tool install`, `pipx run`.
 ///
 /// Mặc định từ chối mọi cờ lạ (chặn lệch token kiểu `--config-setting foo==1.0.0 evilpkg` hay
 /// cờ ngắn gộp `-qw`). Gói phải ghim chính xác; `--from`/`--spec` và `--with`/`-w` đều được kiểm
 /// như gói chính; index/find-links tuỳ ý bị chặn.
-fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
+fn validate_python_runner_args(
+    args: &[String],
+    skip_prefix: usize,
+    runner: &PyRunner,
+) -> Result<(), String> {
     let slice = args.get(skip_prefix..).unwrap_or(&[]);
     let mut sources: Vec<&str> = Vec::new();
     let mut extras: Vec<&str> = Vec::new();
@@ -891,9 +923,11 @@ fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<()
             }
             break;
         }
-        if let Some(used) =
-            consume_registry_flag(arg, slice.get(i + 1).map(String::as_str), PY_REGISTRY_FLAGS)?
-        {
+        if let Some(used) = consume_registry_flag(
+            arg,
+            slice.get(i + 1).map(String::as_str),
+            runner.registry_flags,
+        )? {
             i += used;
             continue;
         }
@@ -908,7 +942,7 @@ fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<()
             }
             None
         };
-        if let Some((val, used)) = value_flag(&["--from", "--spec"]) {
+        if let Some((val, used)) = value_flag(&[runner.source_flag]) {
             let Some(v) = val else {
                 return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
             };
@@ -916,32 +950,29 @@ fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<()
             i += used;
             continue;
         }
-        if let Some((val, used)) = value_flag(&["--with", "-w"]) {
-            let Some(v) = val else {
-                return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
-            };
-            extras.push(v);
-            i += used;
-            continue;
+        if runner.with_flag {
+            if let Some((val, used)) = value_flag(&["--with", "-w"]) {
+                let Some(v) = val else {
+                    return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
+                };
+                extras.push(v);
+                i += used;
+                continue;
+            }
+            if let Some(rest) = arg.strip_prefix("-w").filter(|s| !s.is_empty()) {
+                extras.push(rest.strip_prefix('=').unwrap_or(rest));
+                i += 1;
+                continue;
+            }
         }
-        if let Some(rest) = arg.strip_prefix("-w").filter(|s| !s.is_empty()) {
-            extras.push(rest.strip_prefix('=').unwrap_or(rest));
-            i += 1;
-            continue;
-        }
-        if value_flag(&["--with-requirements", "--with-editable", "--pip-args"]).is_some() {
-            return Err(format!(
-                "cờ '{arg}' kéo gói/tham số pip không ghim phiên bản; không được phép"
-            ));
-        }
-        if PY_RUNNER_BOOL_FLAGS.contains(&arg) {
+        if runner.bool_flags.contains(&arg) {
             i += 1;
             continue;
         }
         if let Some(used) = consume_known_value_flag(
             arg,
             slice.get(i + 1).map(String::as_str),
-            PY_RUNNER_VALUE_FLAGS,
+            runner.value_flags,
         )? {
             i += used;
             continue;
@@ -972,38 +1003,99 @@ fn validate_python_runner_args(args: &[String], skip_prefix: usize) -> Result<()
     Ok(())
 }
 
-fn is_docker_run_bool_flag(arg: &str) -> bool {
-    if matches!(
-        arg,
-        "-i" | "--interactive"
-            | "-t"
-            | "--tty"
-            | "-d"
-            | "--detach"
-            | "-P"
-            | "--publish-all"
-            | "-q"
-            | "--quiet"
-            | "--rm"
-            | "--init"
-            | "--privileged"
-            | "--read-only"
-            | "--sig-proxy"
-            | "--oom-kill-disable"
-            | "--no-healthcheck"
-            | "--disable-content-trust"
-    ) {
-        return true;
+// Danh sách cờ theo `docker run --help` (29.9.2), cộng các bí danh ẩn mà CLI vẫn nhận.
+const DOCKER_RUN_BOOL_LONG: &[&str] = &[
+    "--detach",
+    "--disable-content-trust",
+    "--help",
+    "--init",
+    "--interactive",
+    "--no-healthcheck",
+    "--oom-kill-disable",
+    "--privileged",
+    "--publish-all",
+    "--quiet",
+    "--read-only",
+    "--rm",
+    "--sig-proxy",
+    "--tty",
+    "--use-api-socket",
+];
+
+#[rustfmt::skip]
+const DOCKER_RUN_VALUE_LONG: &[&str] = &[
+    "--add-host", "--annotation", "--attach", "--blkio-weight", "--blkio-weight-device",
+    "--cap-add", "--cap-drop", "--cgroup-parent", "--cgroupns", "--cidfile", "--cpu-period",
+    "--cpu-quota", "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "--cpus",
+    "--cpuset-cpus", "--cpuset-mems", "--detach-keys", "--device", "--device-cgroup-rule",
+    "--device-read-bps", "--device-read-iops", "--device-write-bps", "--device-write-iops",
+    "--dns", "--dns-opt", "--dns-option", "--dns-search", "--domainname", "--entrypoint",
+    "--env", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd",
+    "--health-interval", "--health-retries", "--health-start-interval", "--health-start-period",
+    "--health-timeout", "--hostname", "--ip", "--ip6", "--ipc", "--isolation", "--kernel-memory",
+    "--label", "--label-file", "--link", "--link-local-ip", "--log-driver", "--log-opt",
+    "--mac-address", "--memory", "--memory-reservation", "--memory-swap", "--memory-swappiness",
+    "--mount", "--name", "--net", "--net-alias", "--network", "--network-alias",
+    "--oom-score-adj", "--pid", "--pids-limit", "--platform", "--publish", "--pull", "--restart",
+    "--runtime", "--security-opt", "--shm-size", "--stop-signal", "--stop-timeout",
+    "--storage-opt", "--sysctl", "--tmpfs", "--ulimit", "--umask", "--user", "--userns", "--uts",
+    "--volume", "--volume-driver", "--volumes-from", "--workdir",
+];
+
+const DOCKER_RUN_BOOL_SHORT: &str = "itdPq";
+const DOCKER_RUN_VALUE_SHORT: &str = "acehlmpuvw";
+
+const DOCKER_GLOBAL_BOOL: &[&str] = &[
+    "--cloud",
+    "-D",
+    "--debug",
+    "--help",
+    "--tls",
+    "--tlsverify",
+    "-v",
+    "--version",
+];
+
+const DOCKER_GLOBAL_VALUE: &[&str] = &[
+    "--config",
+    "-c",
+    "--context",
+    "-H",
+    "--host",
+    "-l",
+    "--log-level",
+    "--tlscacert",
+    "--tlscert",
+    "--tlskey",
+];
+
+/// Số token mà một cờ `docker run` chiếm. Cờ không biết số đối số thì từ chối, không đoán.
+fn docker_run_flag_len(arg: &str) -> Result<usize, String> {
+    let unknown = || format!("cờ docker run '{arg}' không nằm trong danh sách cho phép");
+    if arg.starts_with("--") {
+        if arg.contains('=') || DOCKER_RUN_BOOL_LONG.contains(&arg) {
+            return Ok(1);
+        }
+        if DOCKER_RUN_VALUE_LONG.contains(&arg) {
+            return Ok(2);
+        }
+        return Err(unknown());
     }
-    // Nhóm cờ ngắn gộp chỉ gồm các cờ boolean chuẩn (`-it`, `-ti`, `-itd`, ...)
-    if let Some(cluster) = arg.strip_prefix('-') {
-        return !cluster.is_empty()
-            && !cluster.starts_with('-')
-            && cluster
-                .bytes()
-                .all(|b| matches!(b, b'i' | b't' | b'd' | b'P' | b'q'));
+    // Cụm cờ ngắn kiểu pflag (`-it`, `-eTOKEN=1`, `-p8080:80`, `-ie TOKEN=1`): cờ nhận giá trị
+    // đầu tiên ăn phần còn lại của token, hoặc token kế nếu không còn gì.
+    let short = &arg[1..];
+    for (pos, c) in short.char_indices() {
+        if DOCKER_RUN_VALUE_SHORT.contains(c) {
+            return Ok(if pos + 1 < short.len() { 1 } else { 2 });
+        }
+        if c == '=' && pos > 0 {
+            return Ok(1);
+        }
+        if !DOCKER_RUN_BOOL_SHORT.contains(c) {
+            return Err(unknown());
+        }
     }
-    false
+    Ok(1)
 }
 
 fn is_lower_hex_64(s: &str) -> bool {
@@ -1044,28 +1136,18 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
     let mut run_args_start: Option<usize> = None;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg.starts_with("--") && arg.contains('=') {
-            i += 1;
-            continue;
-        }
-        if matches!(
-            arg,
-            "--config"
-                | "-c"
-                | "--context"
-                | "-H"
-                | "--host"
-                | "-l"
-                | "--log-level"
-                | "--tlscacert"
-                | "--tlscert"
-                | "--tlskey"
-        ) {
-            i += 2;
-            continue;
-        }
         if arg.starts_with('-') {
-            i += 1;
+            if (arg.starts_with("--") && arg.contains('=')) || DOCKER_GLOBAL_BOOL.contains(&arg) {
+                i += 1;
+            } else if DOCKER_GLOBAL_VALUE.contains(&arg) {
+                i += 2;
+            } else if ["-H", "-c", "-l"].iter().any(|f| arg.starts_with(f)) {
+                i += 1; // giá trị dính liền (`-Htcp://...`)
+            } else {
+                return Err(format!(
+                    "cờ toàn cục docker '{arg}' không nằm trong danh sách cho phép"
+                ));
+            }
             continue;
         }
         // `create` cũng tải image ngay như `run`, nên cần cùng hàng rào ghim digest.
@@ -1093,112 +1175,14 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
             };
             return validate_docker_image_ref(img);
         }
-        if arg.starts_with("--") && arg.contains('=') {
-            j += 1;
-            continue;
-        }
-        if is_docker_run_bool_flag(arg) {
-            j += 1;
-            continue;
-        }
-        // Cờ ngắn đơn kiểu pflag (`-eTOKEN=1`, `-e=TOKEN`, `-v/a:/b`, `-p8080:80`, `-ieTOKEN=1`):
-        // duyệt bỏ qua các cờ bool đầu cụm (`i`/`t`/`d`/`P`/`q`); tại cờ nhận giá trị đầu tiên,
-        // nếu còn ký tự bám phía sau thì giá trị đã nằm ngay trong token (`j += 1`), ngược lại ăn token kế (`j += 2`).
-        if let Some(short) = arg
-            .strip_prefix('-')
-            .filter(|s| !s.is_empty() && !s.starts_with('-'))
-        {
-            if let Some(val_flag_pos) = short
-                .bytes()
-                .position(|b| !matches!(b, b'i' | b't' | b'd' | b'P' | b'q'))
-            {
-                if val_flag_pos + 1 < short.len() {
-                    j += 1;
-                } else {
-                    j += 2;
-                }
-            } else {
-                j += 1;
-            }
-            continue;
-        }
-        if arg.starts_with('-') {
-            // Cờ dài không có `=` của `docker run` nhận 1 đối số (`--network ...`, `--env ...`)
-            j += 2;
+        if arg.len() > 1 && arg.starts_with('-') {
+            j += docker_run_flag_len(arg)?;
             continue;
         }
         return validate_docker_image_ref(arg);
     }
 
     Err("lệnh docker run thiếu tên image cần ghim @sha256:".to_string())
-}
-
-const SUBCOMMAND_GLOBAL_BOOL_FLAGS: &[&str] = &[
-    "-q",
-    "--quiet",
-    "-s",
-    "--silent",
-    "-v",
-    "--verbose",
-    "--offline",
-    "--prefer-offline",
-];
-
-const SUBCOMMAND_GLOBAL_VALUE_FLAGS: &[&str] = &[
-    "-C",
-    "--dir",
-    "--cwd",
-    "--prefix",
-    "--cache",
-    "-w",
-    "--workspace",
-    "--filter",
-    "-F",
-    "--store-dir",
-    "--global-dir",
-    "--loglevel",
-    "-L",
-];
-
-fn find_subcommand_index(args: &[String], targets: &[&str]) -> Result<Option<usize>, String> {
-    let mut i = 0usize;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg == "--" {
-            return Ok(None);
-        }
-        if let Some(used) =
-            consume_registry_flag(arg, args.get(i + 1).map(String::as_str), NPM_REGISTRY_FLAGS)?
-        {
-            i += used;
-            continue;
-        }
-        if SUBCOMMAND_GLOBAL_BOOL_FLAGS.contains(&arg) {
-            i += 1;
-            continue;
-        }
-        if let Some(used) = consume_known_value_flag(
-            arg,
-            args.get(i + 1).map(String::as_str),
-            SUBCOMMAND_GLOBAL_VALUE_FLAGS,
-        )? {
-            i += used;
-            continue;
-        }
-        // LD04-09: mặc định từ chối cờ toàn cục lạ trước subcommand (chặn `npm --editor x exec ...`,
-        // `pnpm --reporter silent dlx ...`, `--userconfig`, `--globalconfig`).
-        if arg.starts_with('-') {
-            return Err(format!(
-                "cờ toàn cục '{arg}' không nằm trong danh sách cho phép trước subcommand"
-            ));
-        }
-        return Ok(if targets.contains(&arg) {
-            Some(i)
-        } else {
-            None
-        });
-    }
-    Ok(None)
 }
 
 const UV_GLOBAL_BOOL_FLAGS: &[&str] = &[
@@ -1210,24 +1194,11 @@ const UV_GLOBAL_BOOL_FLAGS: &[&str] = &[
     "--no-cache",
     "--no-config",
     "--no-progress",
-    "--no-project",
     "--isolated",
-    "--refresh",
 ];
 
-const UV_GLOBAL_VALUE_FLAGS: &[&str] = &[
-    "--color",
-    "--directory",
-    "-C",
-    "--project",
-    "--cache-dir",
-    "--python",
-    "-p",
-    "--python-preference",
-    "--link-mode",
-    "--exclude-newer",
-    "--concurrency",
-];
+// Theo `uv --help` (0.12.2): `-p`/`--python`/`-C` không phải cờ toàn cục.
+const UV_GLOBAL_VALUE_FLAGS: &[&str] = &["--color", "--directory", "--project", "--cache-dir"];
 
 /// Kiểm định các tham số cho runner `uv` (LD04-09):
 /// - Mặc định từ chối mọi cờ toàn cục lạ trước subcommand và trước subcommand của `uv tool`.
@@ -1297,13 +1268,15 @@ fn validate_uv_args(args: &[String]) -> Result<(), String> {
                         ));
                     }
                     return match t {
-                        "run" | "uvx" | "install" => validate_python_runner_args(args, j + 1),
+                        "run" | "uvx" | "install" => {
+                            validate_python_runner_args(args, j + 1, &UV_TOOL)
+                        }
                         _ => Ok(()),
                     };
                 }
                 return Ok(());
             }
-            "uvx" => return validate_python_runner_args(args, i + 1),
+            "uvx" => return validate_python_runner_args(args, i + 1, &UV_TOOL),
             "run" => return validate_uv_run_args(args, i + 1),
             _ => {
                 let mut j = i + 1;
@@ -1344,29 +1317,25 @@ const UV_RUN_BOOL_FLAGS: &[&str] = &[
     "--all-groups",
     "--active",
     "--refresh",
+    // `uv run --help`: ba cờ này là bật/tắt, không ăn token kế.
+    "-m",
+    "--module",
+    "-s",
+    "--script",
 ];
 
 const UV_RUN_VALUE_FLAGS: &[&str] = &[
     "--color",
     "--directory",
-    "-C",
     "--project",
     "--cache-dir",
     "--python",
     "-p",
-    "--python-preference",
+    "--env-file",
     "--extra",
     "--group",
     "--only-group",
     "--no-group",
-    "--script",
-    "-m",
-    "--module",
-    "--resolution",
-    "--prerelease",
-    "--link-mode",
-    "--exclude-newer",
-    "--concurrency",
 ];
 
 fn validate_uv_run_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
@@ -1394,7 +1363,7 @@ fn validate_uv_run_args(args: &[String], skip_prefix: usize) -> Result<(), Strin
             }
             None
         };
-        if let Some((val, used)) = value_flag(&["--with", "-w", "--from", "--spec"]) {
+        if let Some((val, used)) = value_flag(&["--with", "-w"]) {
             let Some(v) = val else {
                 return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
             };
@@ -1408,11 +1377,6 @@ fn validate_uv_run_args(args: &[String], skip_prefix: usize) -> Result<(), Strin
             validate_python_package_spec(v)?;
             i += 1;
             continue;
-        }
-        if value_flag(&["--with-requirements", "--with-editable", "--pip-args"]).is_some() {
-            return Err(format!(
-                "cờ '{arg}' kéo gói/tham số pip không ghim phiên bản; không được phép"
-            ));
         }
         if UV_RUN_BOOL_FLAGS.contains(&arg) {
             i += 1;
@@ -1459,46 +1423,44 @@ fn validate_runner(cmd: &str, cfg: &McpServerConfig) -> Result<(), String> {
     );
     if is_runner {
         validate_registry_env(&cfg.env)?;
+        validate_config_env(&cfg.env)?;
     }
-    let sub = |targets: &[&str]| find_subcommand_index(&cfg.args, targets);
+    let after = |allowed: &[&str]| require_subcommand(cmd, &cfg.args, allowed);
     match cmd {
-        "npx" | "pnpx" | "bunx" => validate_npm_runner_args(&cfg.args, 0),
-        "pnpm" => match sub(&["dlx"])? {
-            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
+        "npx" => validate_node_runner_args(&cfg.args, &NPX),
+        "pnpx" => validate_node_runner_args(&cfg.args, &PNPM_DLX),
+        "bunx" => validate_node_runner_args(&cfg.args, &BUN_X),
+        "npm" => validate_node_runner_args(after(&["exec", "x"])?, &NPM_EXEC),
+        "pnpm" => match cfg.args.as_slice() {
+            // Ngoại lệ tường minh: chạy script của chính dự án, không tải gói.
+            [run, script, ..] if run == "run" && !script.starts_with('-') => Ok(()),
+            _ => validate_node_runner_args(after(&["dlx"])?, &PNPM_DLX),
         },
-        "yarn" => match sub(&["dlx"])? {
-            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
-        },
-        "bun" => match sub(&["x"])? {
-            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
-        },
-        "npm" => match sub(&["exec", "x"])? {
-            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
-        },
-        "uvx" => validate_python_runner_args(&cfg.args, 0),
+        "yarn" => validate_node_runner_args(after(&["dlx"])?, &YARN_DLX),
+        "bun" => validate_node_runner_args(after(&["x"])?, &BUN_X),
+        "uvx" => validate_python_runner_args(&cfg.args, 0, &UV_TOOL),
         "uv" => validate_uv_args(&cfg.args),
-        "pipx" => match sub(&["run"])? {
-            Some(idx) => validate_python_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
-        },
+        "pipx" => {
+            after(&["run"])?;
+            validate_python_runner_args(&cfg.args, 1, &PIPX_RUN)
+        }
         "docker" | "podman" | "nerdctl" => validate_docker_args(&cfg.args),
         _ => Ok(()),
     }
 }
 
 /// Kiểm định lệnh khởi chạy MCP server theo nguyên tắc **fail-closed** (`K153 / K143-1`):
+/// - Văn phạm hẹp (LR02): `npm`/`pnpm`/`yarn`/`bun`/`pipx` phải có subcommand đúng chính tả ở
+///   `args[0]` (ngoại lệ: `pnpm run <script>`); trước tên gói chỉ nhận danh sách cờ rất nhỏ
+///   của từng runner; `npx`/`pnpx`/`bunx` không kiểm phần sau tên gói.
 /// - Chặn `npx`, `pnpx`, `bunx`, `pnpm dlx`, `npm exec`/`npm x` nếu gói không ghim
 ///   phiên bản semver tĩnh chính xác `@<major>.<minor>.<patch>` (cấm không có `@`, `@latest`,
 ///   `@next`, `^`/`~`, URL `http(s)://`/`git+`/`github:`).
 /// - Chặn `yarn dlx`, `bun x`, `uvx`, `uv tool run`/`uv tool uvx`, `uv run --with`, `pipx run` nếu gói không ghim phiên bản chính xác.
 /// - Chặn `docker`/`podman`/`nerdctl` `run`/`create` nếu image không ghim digest bất biến
 ///   `@sha256:<64 hex>` hoặc dùng `:latest`.
-/// - Chặn `--registry`/`--@scope:registry`/`--index-url`/`--find-links` (và biến môi trường tương ứng) trỏ ngoài
-///   [`ALLOWED_PACKAGE_REGISTRY_TARGETS`].
+/// - Chặn `--registry`/`--index-url`/`--find-links` (và biến môi trường tương ứng) trỏ ngoài
+///   [`ALLOWED_PACKAGE_REGISTRY_TARGETS`], cùng các biến ở [`RUNNER_CONFIG_ENV_KEYS`].
 /// - Binary cục bộ không phải runner tải mạng (`node`, `python3`, binary tự build...) luôn đi qua.
 /// - Chỉ bỏ qua khi `allow_unpinned = true` (`LIVA_MCP_ALLOW_UNPINNED=1`), kèm `warn!` rõ ràng.
 pub fn validate_server_command(
@@ -4224,7 +4186,7 @@ mod tests {
             ("uvx", &["pkg==1.0.0"], "UV_CONFIG_FILE"),
         ];
         for (cmd, args, key) in cases {
-            let cfg = cfg_env(cmd, args, &[(key, "x")]);
+            let cfg = cfg_env(cmd, args, &[(*key, "x")]);
             assert!(
                 validate_server_command("t", &cfg, false).is_err(),
                 "LR02: phải chặn env {key} cho {cmd}"
