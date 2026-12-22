@@ -156,7 +156,8 @@ onUnmounted(() => {
       <TitleBar />
 
       <!-- Main Content -->
-      <div class="dashboard-body">
+      <!-- inert: keyboard focus must not reach the dashboard behind onboarding -->
+      <div class="dashboard-body" :inert="(profileChecked && needsOnboarding) || undefined">
         <!-- Sidebar -->
         <Sidebar :active-page="activePageId" @navigate="onNavigate" />
 
@@ -268,7 +269,8 @@ onUnmounted(() => {
 
 .onboarding-overlay {
   position: absolute;
-  inset: 0;
+  /* Leave the TitleBar (window controls) usable during onboarding. */
+  inset: var(--titlebar-height, 38px) 0 0 0;
   z-index: 30;
   background: rgba(10, 10, 12, 0.72);
   backdrop-filter: blur(6px);

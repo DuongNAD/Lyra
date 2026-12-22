@@ -210,6 +210,7 @@ const walk = (d) => {
 }
 if (!fs.existsSync(DOCS)) { console.error('Không tìm thấy thư mục docs/'); process.exit(1) }
 walk(DOCS)
+if (!docFiles.length) { console.error('docs/ không có file .md nào — không có gì để kiểm, từ chối báo "sạch"'); process.exit(1) }
 
 // ------------------------------------------------- phân tích front-matter
 const docs = new Map() // relPath -> {fm, text}
@@ -278,6 +279,11 @@ const isIgnored = (p) => {
   } catch { return false }
 }
 
+// Tiền tố --strict-stale không khớp tài liệu nào (gõ sai đường dẫn) = cổng không bảo vệ gì cả.
+for (const pre of STRICT_STALE)
+  if (![...docs.keys()].some((p) => p === pre || p.startsWith(pre + '/')))
+    err('--strict-stale', `\`${pre}\` không khớp tài liệu nào trong docs/ — gõ sai đường dẫn? (cổng sẽ không bảo vệ gì)`)
+
 const staleReport = []
 for (const [p, d] of docs) {
   if (!d.fm) continue
@@ -313,7 +319,10 @@ for (const [p, d] of docs) {
 
   const files = changedSince(d.fm.commit)
   if (files === null) {
-    warn(p, `không đối chiếu được commit \`${d.fm.commit}\` (commit không tồn tại trong lịch sử?)`)
+    // Trong phạm vi --strict-stale, `commit:` gõ sai/bịa là cách lách cổng im lặng
+    // (giống `stale-ok` giả, vốn đã là LỖI) — nên phải chặn; ngoài phạm vi chỉ cảnh báo.
+    if (inStrictScope(p)) err(p, `\`commit: ${d.fm.commit}\` không phải commit có trong lịch sử — không đối chiếu được lỗi thời (gõ sai hoặc bịa?); trong --strict-stale đây là LỖI. Đặt \`commit: ${headSha}\` sau khi rà nội dung`)
+    else warn(p, `không đối chiếu được commit \`${d.fm.commit}\` (commit không tồn tại trong lịch sử?)`)
     continue
   }
   if (!files.length) continue
@@ -355,6 +364,10 @@ const anchorsOf = (abs) => {
   return set
 }
 
+const safeDecodeUri = (s) => {
+  try { return decodeURIComponent(s) } catch { return s }
+}
+
 const LINK = /\[([^\]\n]{1,120})\]\(([^)\s]+)\)/g
 let anchorsChecked = 0
 for (const [p, d] of [...docs, ...rootDocs]) {
@@ -366,10 +379,10 @@ for (const [p, d] of [...docs, ...rootDocs]) {
     if (/^(https?:|mailto:)/.test(raw)) continue
     const cut = raw.indexOf('#')
     const filePart = cut < 0 ? raw : raw.slice(0, cut)
-    const frag = cut < 0 ? '' : decodeURIComponent(raw.slice(cut + 1))
+    const frag = cut < 0 ? '' : safeDecodeUri(raw.slice(cut + 1))
     // Không có phần file ⇒ neo trỏ vào chính tài liệu đang đọc.
     const target = filePart
-      ? path.resolve(path.dirname(path.join(REPO, p)), decodeURIComponent(filePart))
+      ? path.resolve(path.dirname(path.join(REPO, p)), safeDecodeUri(filePart))
       : path.join(REPO, p)
     if (filePart && !fs.existsSync(target)) { err(p, `liên kết hỏng → \`${raw}\``); continue }
     if (!frag || frozen || !target.endsWith('.md')) continue
@@ -432,7 +445,7 @@ for (const [p, d] of docs) {
   for (const m of stripCode(d.text).matchAll(POINTER)) {
     pointers++
     const t = m[2].split('#')[0]
-    const target = path.resolve(path.dirname(path.join(REPO, p)), decodeURIComponent(t))
+    const target = path.resolve(path.dirname(path.join(REPO, p)), safeDecodeUri(t))
     const key = rel(target)
     if (!fs.existsSync(target)) { err(p, `"Nguồn đầy đủ" trỏ tới file không tồn tại: \`${m[2]}\``); continue }
     const td = docs.get(key)
