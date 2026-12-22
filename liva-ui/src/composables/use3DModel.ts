@@ -2243,7 +2243,7 @@ export function use3DModel(
       targetYaw,
       targetPitch,
       sample: lastBehaviorSample,
-      headBusy: Boolean(animation.isGestureActive?.()),
+      headBusy: inspecting || Boolean(animation.isGestureActive?.()),
     });
     if (clipOwnsEyes) return;
     currentYaw = eyes.yawDeg;
