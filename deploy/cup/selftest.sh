@@ -943,6 +943,19 @@ step_7_bridge_health() {
   fi
   printf '%s\n' "$health_out"
 
+  # KA82 cho --health thoát 1 khi thiếu định danh. Cốc mới cài, cầu nối chưa chạy lần nào (chưa sinh
+  # cup_identity.json) và chưa ghép đôi là ca bình thường, không phải lỗi phần cứng: ghi SKIP.
+  # Có thêm bất kỳ dấu hiệu hỏng nào thì vẫn FAIL ở dưới.
+  if [[ "$health_rc" -eq 1 ]] \
+    && grep -qE '^cup_identity_present +: no$' <<<"$health_out" \
+    && grep -qE '^paired +: no$' <<<"$health_out" \
+    && ! grep -qiE 'corrupt|hỏng định dạng|fail-closed|invalid_config' <<<"$health_out"; then
+    record_step 6 "SKIP" \
+      "Cốc chưa khởi tạo định danh và chưa ghép đôi (${STATE_DIR})." \
+      "Chạy 'sudo systemctl start liva-cup-bridge', ghép đôi rồi chạy lại selftest."
+    return 0
+  fi
+
   if [[ "$health_rc" -ne 0 ]]; then
     record_step 6 "FAIL" \
       "liva-cup-bridge --health thoát lỗi (exit ${health_rc})." \

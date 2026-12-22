@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Kiểm bước 7 của selftest.sh với mã thoát của `--health` (KA82): cốc chưa ghép đôi, chưa có định danh
+# là SKIP; định danh hay tệp trạng thái hỏng vẫn là FAIL. Truyền BRIDGE=<đường_dẫn binary> để thử thêm
+# với binary thật trên thư mục trạng thái trống.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+sed -n '/^step_7_bridge_health() {/,/^}/p' "${1:-$HERE/selftest.sh}" >"$TMP/fn.sh"
+# shellcheck disable=SC1091
+source "$TMP/fn.sh"
+
+STEP_TITLES=(1 2 3 4 5 6 7)
+STATE_DIR="$TMP/state"
+SERVICE_USER=liva
+WLED_URL=""
+SKIP_LED=1
+WLED_VALIDATED=0
+ALLOW_LOOPBACK_FOR_TEST=0
+RESULT=""
+record_step() { RESULT="$2"; }
+
+cat >"$TMP/fake-bridge" <<'FAKE'
+#!/usr/bin/env bash
+cat "$FAKE_OUT"
+exit "$FAKE_RC"
+FAKE
+chmod +x "$TMP/fake-bridge"
+export FAKE_OUT="$TMP/out" FAKE_RC=0
+
+fail=0
+run() { # tên, mong đợi
+  RESULT=""
+  step_7_bridge_health >/dev/null 2>&1
+  if [[ "$RESULT" == "$2" ]]; then
+    echo "[ok]   $1 -> $RESULT"
+  else
+    echo "[FAIL] $1 -> ${RESULT:-trống} (mong $2)"
+    fail=1
+  fi
+}
+report() { # present, paired, dòng thêm
+  printf 'version              : 0\ncup_identity_present : %s\npaired               : %s\n%s\n' "$1" "$2" "${3:-}" >"$FAKE_OUT"
+}
+
+BRIDGE_BIN="$TMP/fake-bridge"
+FAKE_RC=1
+report no no
+run "cốc mới, chưa ghép đôi" SKIP
+report yes no
+run "định danh hỏng" FAIL
+report no "error (paired_server.json hỏng định dạng)"
+run "ghép đôi hỏng" FAIL
+report no no "mic_muted_saved      : corrupt_fail_closed"
+run "tệp mic hỏng" FAIL
+report no no "wled                 : invalid_config (x)"
+run "WLED sai cấu hình" FAIL
+report no no
+FAKE_RC=2
+run "mã thoát lạ" FAIL
+FAKE_RC=0
+report yes no
+run "đã có định danh, chưa ghép đôi" PASS
+
+if [[ -n "${BRIDGE:-}" ]]; then
+  BRIDGE_BIN="$BRIDGE"
+  mkdir -p "$STATE_DIR"
+  run "binary thật, thư mục trạng thái trống" SKIP
+fi
+exit "$fail"
