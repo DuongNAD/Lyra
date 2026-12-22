@@ -1,8 +1,7 @@
 ---
 title: "Crate liva-desktop (src-tauri): vỏ ứng dụng Tauri v2"
 updated: 2026-12-23
-commit: 992917d2
-stale-ok: f885499b
+commit: 5743534e8
 status: living
 covers:
   - liva-desktop/src-tauri/Cargo.toml
@@ -57,7 +56,7 @@ CSP (`liva-desktop/src-tauri/tauri.conf.json:51`): `default-src 'self'`; `connec
 Widget phủ toàn màn hình nên phải để click đi xuyên xuống ứng dụng bên dưới, trừ chỗ có avatar và nút. **[OK]**
 
 - Giao diện gửi danh sách hình chữ nhật tương tác qua `update_interactive_zones` (`liva-ui/src/composables/useWidgetWindow.ts`, `liva-desktop/src-tauri/src/lib.rs#update_interactive_zones`).
-- Một luồng nền thăm dò `cursor_position()` của cửa sổ widget, đổi sang toạ độ tính từ góc cửa sổ theo vị trí và `scale_factor` của cửa sổ (`liva-desktop/src-tauri/src/lib.rs#cursor_in_window`, để bấm đúng cả khi Lyra ở màn hình phụ), hit-test bằng `liva-desktop/src-tauri/src/lib.rs#check_cursor_in_zones`, rồi gọi `set_ignore_cursor_events(!is_inside)` khi trạng thái đổi (`liva-desktop/src-tauri/src/lib.rs#run`). Không dùng hook `WH_MOUSE_LL`.
+- Một luồng nền thăm dò `cursor_position()` của cửa sổ widget, đổi sang toạ độ tính từ góc cửa sổ theo vị trí và `scale_factor` của cửa sổ (`liva-desktop/src-tauri/src/lib.rs#cursor_in_window`, để bấm đúng cả khi Lyra ở màn hình phụ; trên macOS con trỏ chia theo tỉ lệ màn chính), hit-test bằng `liva-desktop/src-tauri/src/lib.rs#check_cursor_in_zones`, rồi gọi `set_ignore_cursor_events(!is_inside)` khi trạng thái đổi (`liva-desktop/src-tauri/src/lib.rs#run`). Không dùng hook `WH_MOUSE_LL`.
 - Chu kỳ thăm dò thích nghi theo khoảng cách tới vùng gần nhất: 30 ms (trong vùng hoặc cách dưới 50 px), 100 ms (dưới 200 px), 500 ms (xa hơn); ở Eco Mode lần lượt 100/300/1000 ms. Danh sách vùng rỗng thì cả cửa sổ cho click xuyên qua, và khi đó (hoặc khi cửa sổ widget ẩn) luồng ngủ 1000 ms (Eco Mode 2000 ms).
 - `toggle_ghost_mode` bật/tắt thủ công cùng cờ đó (`liva-desktop/src-tauri/src/lib.rs#toggle_ghost_mode`). Phía giao diện, `liva-ui/src/platform/TauriAdapter.ts#TauriAdapter` có hàm gọi lệnh này, nhưng nơi duy nhất gọi hàm đó là `liva-ui/src/App.vue`, mà `App.vue` (trang `index.html`) không nằm trong các đầu vào build của `liva-ui/vite.config.ts` (chỉ `widget.html`, `dashboard.html`); xem [liva-ui](./08-liva-ui.md).
 
@@ -101,7 +100,7 @@ Bộ cài NSIS, cài theo người dùng hiện tại, tiếng Việt và tiến
 ## 9. Hạn chế đã biết
 
 - System tray có từ K33 (không còn là hạn chế): `liva-desktop/src-tauri/Cargo.toml` bật feature `tray-icon` của `tauri`; `liva-desktop/src-tauri/src/lib.rs#setup_system_tray` dựng biểu tượng `lyra-tray` với menu Mở/Ẩn/Chuyển Lyra sang màn hình khác/Thoát, và `liva-desktop/src-tauri/src/lib.rs#window_close_policy` làm nút đóng cửa sổ `dashboard` chỉ ẩn cửa sổ (`ClosePolicy::HideInstead`) cho tới khi chọn Thoát ở tray (test `liva-desktop/src-tauri/src/lib.rs#k33_tray_quit_tests`).
-- Nhiều màn hình (`liva-desktop/src-tauri/src/monitors.rs`): widget phủ kín **một** màn hình. Mục tray "Chuyển Lyra sang màn hình khác" đưa nó sang màn kế tiếp theo thứ tự trái → phải, trên → dưới rồi quay vòng (`liva-desktop/src-tauri/src/monitors.rs#move_to_next`). Hai lệnh chỉ dành cho widget: `widget_monitors` trả màn hiện tại, danh sách màn (pixel vật lý) và màn kề bốn phía; `widget_move_to_monitor({ direction })` chuyển sang màn kề và chỉ trả về khi cửa sổ đã phủ kín màn mới. Mọi lần đổi màn phát sự kiện `widget:monitor-changed { current }`; rút màn đang đứng thì Lyra về màn chính (`liva-desktop/src-tauri/src/monitors.rs#watch`). **[MỘT PHẦN]** giao diện chưa gọi hai lệnh này nên nhân vật chưa tự đi hoặc được kéo qua mép; chưa nhớ màn đã chọn cho lần mở sau; chưa thử trên macOS nhiều màn.
+- Nhiều màn hình (`liva-desktop/src-tauri/src/monitors.rs`): widget phủ kín **một** màn hình. Mục tray "Chuyển Lyra sang màn hình khác" đưa nó sang màn kế tiếp theo thứ tự trái → phải, trên → dưới rồi quay vòng (`liva-desktop/src-tauri/src/monitors.rs#move_to_next`). Hai lệnh chỉ dành cho widget: `widget_monitors` trả màn hiện tại, danh sách màn (pixel vật lý) và màn kề bốn phía; `widget_move_to_monitor({ direction, atCursor? })` chuyển sang màn kề, còn khi đang kéo (`atCursor: true`) chỉ chuyển sang màn mà con trỏ thật sự nằm trên đó (thanh menu và Dock vẫn thuộc màn đang đứng), và chỉ trả về khi cửa sổ đã phủ kín màn mới. Trên macOS vỏ so các màn trong mặt phẳng điểm chung và đặt thẳng khung cửa sổ thay vì `maximize`. Mọi lần đổi màn phát sự kiện `widget:monitor-changed { current }`; rút màn đang đứng thì Lyra về màn chính (`liva-desktop/src-tauri/src/monitors.rs#watch`). **[MỘT PHẦN]** giao diện đã gọi hai lệnh (`liva-ui/src/composables/useMonitorTravel.ts`): đi bộ qua mép trái/phải và kéo qua mép; chưa nhớ màn đã chọn cho lần mở sau; chưa thử trên máy thật với nhiều màn.
 - `set_eco_mode`, `toggle_ghost_mode` và hai sự kiện Eco Mode là mã mồ côi trên bản build (mục 4, 5 và 7).
 - Dashboard có quyền gọi `cua:query_audit_logs` nhưng chưa có màn hình nào hiển thị sổ kiểm toán CUA (xem [liva-cua](05-liva-cua.md)).
 - Ghost Mode dựa trên thăm dò định kỳ, nên trạng thái click xuyên qua có thể trễ tới một chu kỳ (30–500 ms khi có vùng tương tác; 1000 ms khi widget ẩn hoặc danh sách vùng rỗng; dài hơn ở Eco Mode) sau khi con trỏ đổi vùng.
