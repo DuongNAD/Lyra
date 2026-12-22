@@ -187,9 +187,11 @@ const goi = (command, payload = {}) =>
 
 const moTaProfile = (id) => {
   if (id === 'minimal')
-    return 'Cơ bản — đủ trò chuyện, nghe (Nemotron), nói tiếng Việt và bộ nhớ dài hạn'
+    return 'Cơ bản — đủ trò chuyện, nghe (Nemotron), nói bằng giọng Trúc Ly và bộ nhớ dài hạn'
+  if (id === 'gọn')
+    return 'Gọn — như gói Cơ bản nhưng không tải giọng Trúc Ly; Lyra nói bằng giọng tiêu chuẩn'
   if (id === 'full')
-    return 'Đầy đủ — thêm nhìn màn hình, giọng đọc tự nhiên VieNeu và nghe tiếng Việt chất lượng cao (Parakeet)'
+    return 'Đầy đủ — gói Cơ bản, thêm nhìn màn hình và nghe tiếng Việt chất lượng cao (Parakeet)'
   return 'Gói ' + id
 }
 
@@ -198,6 +200,8 @@ let profileDangChon = 'minimal'
 // Khối `router` của lượt `setup:fetch` gần nhất có thử nạp model. `setup:status`
 // không trả nó, nên `null` nghĩa là "chưa biết model đã nạp hay chưa".
 let router = null
+// Khối `voice` của cùng lượt tải; lõi cũ không gửi thì giữ `null`.
+let giongNoi = null
 // Câu kết của lượt tải bị huỷ/hỏng — làm mới trạng thái không được ghi đè.
 let ketQuaLuot = null
 
@@ -223,7 +227,13 @@ function moTaTrangThai(st) {
     ? ' Phần còn thiếu của gói ' + profileDangChon + ' là tính năng tuỳ chọn.'
     : ''
   if (chatDuoc) {
-    return { text: 'Đã nạp xong mô hình trò chuyện. Lyra sẵn sàng trò chuyện.' + conThieu }
+    let giong = ''
+    if (giongNoi) {
+      if (!giongNoi.ready) giong = ' Chưa nạp được giọng đọc — hãy thoát hẳn rồi mở lại Lyra.'
+      else if (giongNoi.name === 'Piper') giong = ' Giọng đọc: giọng tiêu chuẩn.'
+      else giong = ' Giọng đọc: ' + giongNoi.name + '.'
+    }
+    return { text: 'Đã nạp xong mô hình trò chuyện. Lyra sẵn sàng trò chuyện.' + giong + conThieu }
   }
   const daTai = st.missing.length
     ? 'Đã tải đủ mô hình bắt buộc.'
@@ -470,7 +480,7 @@ async function tai() {
       const d = ev.payload && ev.payload.data
       if (!d || daXong) return
       if (d.phase === 'loading_router') {
-        $('mota').textContent = 'Đã tải xong. Đang nạp mô hình trò chuyện — có thể mất vài phút…'
+        $('mota').textContent = 'Đã tải xong. Đang nạp mô hình trò chuyện và giọng nói — có thể mất vài phút…'
         capNhatDongTocDo('')
         if (btnHuy) btnHuy.hidden = true
         return
@@ -493,6 +503,7 @@ async function tai() {
       reqId,
     })
     if (kq && kq.router && kq.router.attempted) router = kq.router
+    if (kq && kq.voice) giongNoi = kq.voice
     if (kq && kq.cancelled) {
       ketQuaLuot = { text: 'Đã huỷ tải. Phần tải dở được giữ lại để lần sau tải tiếp.' }
     } else if (kq && kq.failed && kq.failed.length) {

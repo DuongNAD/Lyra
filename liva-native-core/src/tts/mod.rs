@@ -821,6 +821,23 @@ impl TtsManager {
         }
     }
 
+    /// Chưa có Piper tiếng Việt, hoặc VieNeu đang bật trong cấu hình mà chưa nạp được.
+    pub(crate) fn thieu_giong_viet(&self) -> bool {
+        self.piper_vi.is_none() || (self.vieneu.is_none() && vieneu_settings().0)
+    }
+
+    /// Tên giọng sẽ đọc tiếng Việt, `None` khi chưa có giọng nào.
+    pub(crate) fn ten_giong_viet(&self) -> Option<String> {
+        self.vieneu_voice_name()
+            .or_else(|| self.piper_vi.as_ref().map(|_| "Piper".to_string()))
+    }
+
+    /// Thay bộ giọng giữa phiên thì giữ ngôn ngữ và tốc độ người dùng đang chọn.
+    pub(crate) fn giu_lua_chon_cua(&mut self, cu: &Self) {
+        self.language.clone_from(&cu.language);
+        self.speech_rate = cu.speech_rate;
+    }
+
     /// Tên giọng VieNeu đang nạp, `None` khi VieNeu đang tắt.
     pub fn vieneu_voice_name(&self) -> Option<String> {
         let engine = self.vieneu.as_ref()?;
