@@ -1,8 +1,7 @@
 ---
 title: "Crate liva-desktop (src-tauri): vỏ ứng dụng Tauri v2"
-updated: 2026-12-08
-commit: 992917d2
-stale-ok: b50752d2
+updated: 2026-12-22
+commit: 791e29bf6
 status: living
 covers:
   - liva-desktop/src-tauri/Cargo.toml
@@ -33,7 +32,7 @@ covers:
 
 | Label | Nguồn | Thuộc tính chính |
 |---|---|---|
-| `widget` | `tauri.conf.json`, `/widget.html` | Trong suốt, không viền, `alwaysOnTop`, `skipTaskbar`, `maximized`, không đổ bóng (`liva-desktop/src-tauri/tauri.conf.json:15-28`). Hiển thị avatar 3D (`three` + `@pixiv/three-vrm` trong `liva-ui/package.json`), mic và nút HITL (`liva-ui/src/WidgetApp.vue:2001`). |
+| `widget` | `tauri.conf.json`, `/widget.html` | Trong suốt, không viền, `alwaysOnTop`, `skipTaskbar`, `maximized`, không đổ bóng (`liva-desktop/src-tauri/tauri.conf.json:15-28`). Hiển thị avatar 3D (`three` + `@pixiv/three-vrm` trong `liva-ui/package.json`), mic và nút HITL (`liva-ui/src/WidgetApp.vue#toggleVoice`). |
 | `dashboard` | `tauri.conf.json`, `/dashboard.html` | 1200×800, tối thiểu 900×600, **`decorations: false`** — thanh tiêu đề là component Vue riêng (`liva-ui/src/components/dashboard/TitleBar.vue`), ẩn lúc tạo (`liva-desktop/src-tauri/tauri.conf.json:29-43`). Đóng rồi thì `open_dashboard` dựng lại với cùng cấu hình (`liva-desktop/src-tauri/src/lib.rs#open_dashboard`). |
 | `setup` | tạo động, `setup.html` | 680×620, tiêu đề "Lyra — Chuẩn bị lần đầu" (`liva-desktop/src-tauri/src/lib.rs#mo_cua_so_setup`). Chỉ làm một việc: chuẩn bị/tải model qua `setup:status`, `setup:paths`, `setup:fetch`, `setup:set_models_dir`. Khi `setup:fetch` tải xong sạch (không huỷ, không tệp lỗi), lõi nạp luôn model router đã cấu hình (một lần, không cần khởi động lại; `liva-native-core/src/commands/setup.rs#nap_router_sau_tai`) và trả khối `router` `{ attempted, loaded, chatReady, reason }` trong khung `done`; nạp lỗi thì `chatReady=false` kèm `reason`. Nhóm `wake` trong `setup:status` chỉ `ready` khi đủ melspec, embedding và classifier, thiếu thì liệt kê ở `missingFiles` (`liva-native-core/src/setup/mod.rs#WAKE_BAT_BUOC`); giao diện `setup.js` chưa đọc hai trường mới này. Không tạo mật khẩu. Không tự đóng: nút "Bỏ qua, dùng luôn" mở dashboard rồi đóng cửa sổ (`liva-ui/public/setup.js`, dòng 113–116). |
 
@@ -43,7 +42,7 @@ Ba capability gắn đúng một cửa sổ mỗi cái (`liva-desktop/src-tauri/
 
 | Capability | Lệnh/permission được phép |
 |---|---|
-| `widget` | `native_ipc_call(_stream)`, bốn lệnh `voice_*`, `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones`, `open_dashboard`, nghe sự kiện (`liva-desktop/src-tauri/capabilities/widget.json:6-19`) |
+| `widget` | `native_ipc_call(_stream)`, sáu lệnh `voice_*`, `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones`, `open_dashboard`, nghe sự kiện (`liva-desktop/src-tauri/capabilities/widget.json:6-21`) |
 | `dashboard` | `native_ipc_call(_stream)`, `open_setup`, ba lệnh vault, `get_global_shortcut_status`, `get_timer_notification_enabled`, `set_timer_notification_enabled`, `autostart:allow-is-enabled`/`allow-enable`/`allow-disable`, `notification:allow-is-permission-granted`/`allow-request-permission` (không cấp `notification:default`/`allow-notify`/`allow-show` trên cả ba cửa sổ), nghe sự kiện, thu nhỏ/phóng to/ẩn cửa sổ, `dialog:allow-open`, `process:allow-exit`/`allow-restart` (`liva-desktop/src-tauri/capabilities/dashboard.json:6-31`) |
 | `setup` | `native_ipc_call(_stream)`, `open_dashboard`, nghe sự kiện, đóng cửa sổ (`liva-desktop/src-tauri/capabilities/setup.json:6-13`) |
 
@@ -96,7 +95,7 @@ Khoá vault 32 byte dẫn xuất bằng Argon2id (`liva-desktop/src-tauri/src/li
 
 ## 8. Đóng gói
 
-Bộ cài NSIS, cài theo người dùng hiện tại, tiếng Việt và tiếng Anh; WebView2 đi kèm dạng offline installer; `data/models-manifest.json`, thư mục `cuda-redist` và thư mục `vc-runtime` (4 DLL runtime VC++ retail x64 chép bởi `scripts/stage-vc-runtime.mjs#danDung` trước khi build, đặt ngay cạnh `liva-desktop.exe`) được gói làm resource (`liva-desktop/src-tauri/tauri.conf.json:54-91`). Model không nằm trong bộ cài; cửa sổ `setup` tải chúng ở lần chạy đầu. Feature Cargo `cuda` và `vulkan` chuyển tiếp sang `liva-native-core` (`liva-desktop/src-tauri/Cargo.toml:38-39`). Giao diện được phục vụ từ `../../liva-ui/dist` (`liva-desktop/src-tauri/tauri.conf.json:8`). Trên Windows MSVC, `liva-desktop/src-tauri/build.rs#main` còn phát `cargo:rustc-link-lib=synchronization` kèm ba cờ `/INCLUDE:__imp_WaitOnAddress`, `/INCLUDE:__imp_WakeByAddressSingle`, `/INCLUDE:__imp_WakeByAddressAll` (QD-WAITONADDRESS, chặn `rust-lang/rust#165915` trên Rust 1.100+ khi `tauri-plugin-stronghold` → `stronghold-runtime` 2.0.1 kéo `windows_x86_64_msvc` 0.36.1 có `windows.lib` ánh xạ nhầm `WaitOnAddress`/`WakeByAddress*` sang `vertdll.dll`). Từ `tauri-build` 2.7.6 / `tauri-utils` 2.10.4, mặc định `staticVCRuntime` đổi sang `true`, nên `liva-desktop/src-tauri/build.rs#main` đặt tường minh `WindowsAttributes::new().static_vc_runtime(false)` (`QD-VCRT-STATIC`, vì `@tauri-apps/cli` 2.11.2 chưa hỗ trợ khoá `build.windows.staticVCRuntime` trong `tauri.conf.json`) để giữ CRT động đồng nhất với 4 DLL trong `vc-runtime`; mọi lần nâng `tauri-build` hay `tauri-utils` đều phải chạy `scripts/check-dll-deps.mjs` trên cả bản debug lẫn bản release.
+Bộ cài NSIS, cài theo người dùng hiện tại, tiếng Việt và tiếng Anh; WebView2 đi kèm dạng offline installer; `data/models-manifest.json`, thư mục `cuda-redist` và thư mục `vc-runtime` (4 DLL runtime VC++ retail x64 chép bởi `scripts/stage-vc-runtime.mjs#danDung` trước khi build, đặt ngay cạnh `liva-desktop.exe`) được gói làm resource (`liva-desktop/src-tauri/tauri.conf.json:54-91`). Model không nằm trong bộ cài; cửa sổ `setup` tải chúng ở lần chạy đầu. Feature Cargo `cuda` và `vulkan` chuyển tiếp sang `liva-native-core` (`liva-desktop/src-tauri/Cargo.toml:38-39`). Trên macOS, `liva-desktop/src-tauri/Info.plist` khai lý do dùng micro (`NSMicrophoneUsageDescription`). Giao diện được phục vụ từ `../../liva-ui/dist` (`liva-desktop/src-tauri/tauri.conf.json:8`). Trên Windows MSVC, `liva-desktop/src-tauri/build.rs#main` còn phát `cargo:rustc-link-lib=synchronization` kèm ba cờ `/INCLUDE:__imp_WaitOnAddress`, `/INCLUDE:__imp_WakeByAddressSingle`, `/INCLUDE:__imp_WakeByAddressAll` (QD-WAITONADDRESS, chặn `rust-lang/rust#165915` trên Rust 1.100+ khi `tauri-plugin-stronghold` → `stronghold-runtime` 2.0.1 kéo `windows_x86_64_msvc` 0.36.1 có `windows.lib` ánh xạ nhầm `WaitOnAddress`/`WakeByAddress*` sang `vertdll.dll`). Từ `tauri-build` 2.7.6 / `tauri-utils` 2.10.4, mặc định `staticVCRuntime` đổi sang `true`, nên `liva-desktop/src-tauri/build.rs#main` đặt tường minh `WindowsAttributes::new().static_vc_runtime(false)` (`QD-VCRT-STATIC`, vì `@tauri-apps/cli` 2.11.2 chưa hỗ trợ khoá `build.windows.staticVCRuntime` trong `tauri.conf.json`) để giữ CRT động đồng nhất với 4 DLL trong `vc-runtime`; mọi lần nâng `tauri-build` hay `tauri-utils` đều phải chạy `scripts/check-dll-deps.mjs` trên cả bản debug lẫn bản release.
 
 ## 9. Hạn chế đã biết
 

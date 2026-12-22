@@ -1,8 +1,7 @@
 ---
 title: "Crate liva-native-core"
-updated: 2026-12-15
-commit: d70c9531
-stale-ok: b9e53153
+updated: 2026-12-22
+commit: 791e29bf6
 status: living
 covers:
   - liva-native-core/Cargo.toml
@@ -34,7 +33,7 @@ Cổng WebSocket cũ đã bị xoá ở `f041c08`; không còn listener nào kh�
 
 ## 2. Trạng thái dùng chung `AppState`
 
-Định nghĩa ở `liva-native-core/src/lib.rs:82-107`; mọi trường được dựng trong `build_app_state`.
+Định nghĩa ở `liva-native-core/src/lib.rs:84-109`; mọi trường được dựng trong `build_app_state`.
 
 | Trường | Kiểu | Ghi chú |
 |---|---|---|
