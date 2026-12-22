@@ -309,15 +309,18 @@ fn set_timer_notification_enabled(
 pub const TRAY_ID: &str = "lyra-tray";
 pub const TRAY_MENU_OPEN_ID: &str = "tray_open";
 pub const TRAY_MENU_HIDE_ID: &str = "tray_hide";
+pub const TRAY_MENU_NEXT_MONITOR_ID: &str = "tray_next_monitor";
 pub const TRAY_MENU_QUIT_ID: &str = "tray_quit";
 pub const TRAY_LABEL_OPEN: &str = "Mở Lyra";
 pub const TRAY_LABEL_HIDE: &str = "Ẩn";
+pub const TRAY_LABEL_NEXT_MONITOR: &str = "Chuyển Lyra sang màn hình khác";
 pub const TRAY_LABEL_QUIT: &str = "Thoát";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     Open,
     Hide,
+    NextMonitor,
     Quit,
 }
 
@@ -325,6 +328,7 @@ pub fn parse_tray_menu_id(id: &str) -> Option<TrayAction> {
     match id {
         TRAY_MENU_OPEN_ID => Some(TrayAction::Open),
         TRAY_MENU_HIDE_ID => Some(TrayAction::Hide),
+        TRAY_MENU_NEXT_MONITOR_ID => Some(TrayAction::NextMonitor),
         TRAY_MENU_QUIT_ID => Some(TrayAction::Quit),
         _ => None,
     }
@@ -468,6 +472,57 @@ fn check_cursor_in_zones(rx: f64, ry: f64, zones: &[Rect]) -> (bool, f64) {
     (is_inside, min_distance)
 }
 
+/// Đổi toạ độ con trỏ (pixel vật lý, tính từ góc desktop) sang pixel logic tính từ
+/// góc cửa sổ. Cửa sổ chỉ nằm ở (0, 0) khi Lyra đứng trên màn hình chính.
+fn cursor_in_window(cursor: (f64, f64), window_origin: (i32, i32), scale: f64) -> (f64, f64) {
+    (
+        (cursor.0 - f64::from(window_origin.0)) / scale,
+        (cursor.1 - f64::from(window_origin.1)) / scale,
+    )
+}
+
+/// Chỉ số màn hình kế tiếp theo thứ tự trái → phải, trên → dưới, hết thì quay vòng.
+/// `None` khi chỉ có một màn hình. Không rõ màn hiện tại thì chọn màn đầu tiên.
+fn next_monitor_index(origins: &[(i32, i32)], current: Option<(i32, i32)>) -> Option<usize> {
+    if origins.len() < 2 {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..origins.len()).collect();
+    order.sort_by_key(|&i| origins[i]);
+    let next = order
+        .iter()
+        .position(|&i| Some(origins[i]) == current)
+        .map_or(0, |at| (at + 1) % order.len());
+    Some(order[next])
+}
+
+/// Đưa cửa sổ nhân vật sang màn hình kế tiếp rồi phủ kín màn đó.
+fn move_widget_to_next_monitor(handle: &tauri::AppHandle) -> Result<(), String> {
+    let widget = handle
+        .get_webview_window("widget")
+        .ok_or_else(|| "không thấy cửa sổ widget".to_string())?;
+    let monitors = widget.available_monitors().map_err(|e| e.to_string())?;
+    let origins: Vec<(i32, i32)> = monitors
+        .iter()
+        .map(|m| (m.position().x, m.position().y))
+        .collect();
+    let current = widget
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .map(|m| (m.position().x, m.position().y));
+    let Some(target) = next_monitor_index(&origins, current) else {
+        tracing::info!("[LIVA Tauri] Chỉ có một màn hình, Lyra ở nguyên chỗ cũ.");
+        return Ok(());
+    };
+
+    // Cửa sổ đang phóng to thì hệ điều hành bỏ qua `set_position`: phải thu về trước.
+    widget.unmaximize().map_err(|e| e.to_string())?;
+    widget
+        .set_position(monitors[target].work_area().position)
+        .map_err(|e| e.to_string())?;
+    widget.maximize().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn toggle_ghost_mode(window: tauri::Window, enabled: bool) -> Result<(), String> {
     window
@@ -589,6 +644,11 @@ fn handle_tray_menu_event(handle: &tauri::AppHandle, menu_id: &str) {
     match parse_tray_menu_id(menu_id) {
         Some(TrayAction::Open) => show_lyra_windows(handle),
         Some(TrayAction::Hide) => hide_lyra_windows(handle),
+        Some(TrayAction::NextMonitor) => {
+            if let Err(e) = move_widget_to_next_monitor(handle) {
+                tracing::warn!("[LIVA Tauri] Không chuyển được Lyra sang màn hình khác: {e}");
+            }
+        }
         Some(TrayAction::Quit) => request_graceful_quit(handle),
         None => tracing::debug!("Bỏ qua mục menu tray không rõ: {menu_id}"),
     }
@@ -611,6 +671,14 @@ fn setup_system_tray(handle: &tauri::AppHandle) -> Result<(), String> {
         None::<&str>,
     )
     .map_err(|e| format!("Không tạo được mục tray '{TRAY_LABEL_HIDE}': {e}"))?;
+    let next_monitor_item = MenuItem::with_id(
+        handle,
+        TRAY_MENU_NEXT_MONITOR_ID,
+        TRAY_LABEL_NEXT_MONITOR,
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| format!("Không tạo được mục tray '{TRAY_LABEL_NEXT_MONITOR}': {e}"))?;
     let sep = PredefinedMenuItem::separator(handle)
         .map_err(|e| format!("Không tạo được đường ngăn menu tray: {e}"))?;
     let quit_item = MenuItem::with_id(
@@ -623,7 +691,7 @@ fn setup_system_tray(handle: &tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| format!("Không tạo được mục tray '{TRAY_LABEL_QUIT}': {e}"))?;
 
     let menu = MenuBuilder::new(handle)
-        .items(&[&open_item, &hide_item, &sep, &quit_item])
+        .items(&[&open_item, &hide_item, &next_monitor_item, &sep, &quit_item])
         .build()
         .map_err(|e| format!("Không dựng được menu tray: {e}"))?;
 
@@ -2062,6 +2130,7 @@ pub fn run() {
 
                 // Cache scale factor to prevent querying OS APIs 33 times/sec
                 let mut cached_scale_factor: Option<f64> = None;
+                let mut cached_origin = (0, 0);
                 let mut last_property_check = std::time::Instant::now();
 
                 loop {
@@ -2098,6 +2167,9 @@ pub fn run() {
                         || now.duration_since(last_property_check).as_millis() > cache_ttl_ms
                     {
                         cached_scale_factor = Some(widget_window.scale_factor().unwrap_or(1.0));
+                        if let Ok(origin) = widget_window.inner_position() {
+                            cached_origin = (origin.x, origin.y);
+                        }
                         last_property_check = now;
                     }
 
@@ -2112,8 +2184,11 @@ pub fn run() {
                         }
                     };
 
-                    let rx = cursor_pos.x / scale_factor;
-                    let ry = cursor_pos.y / scale_factor;
+                    let (rx, ry) = cursor_in_window(
+                        (cursor_pos.x, cursor_pos.y),
+                        cached_origin,
+                        scale_factor,
+                    );
 
                     let zones_state = handle_clone.state::<InteractiveZones>();
                     let mut is_inside = false;
@@ -2895,6 +2970,63 @@ mod h2_migration_tests {
         );
 
         let _ = std::fs::remove_file(&tmp_consent);
+    }
+}
+
+#[cfg(test)]
+mod multi_monitor_tests {
+    use super::{
+        check_cursor_in_zones, cursor_in_window, next_monitor_index, parse_tray_menu_id, Rect,
+        TrayAction, TRAY_MENU_NEXT_MONITOR_ID,
+    };
+
+    #[test]
+    fn next_monitor_cycles_left_to_right_and_wraps() {
+        // Màn chính liệt kê trước, màn phụ nằm bên TRÁI nên có toạ độ âm.
+        let origins = [(0, 0), (-1920, 0), (1920, 0)];
+        assert_eq!(next_monitor_index(&origins, Some((-1920, 0))), Some(0));
+        assert_eq!(next_monitor_index(&origins, Some((0, 0))), Some(2));
+        assert_eq!(next_monitor_index(&origins, Some((1920, 0))), Some(1));
+    }
+
+    #[test]
+    fn next_monitor_handles_stacked_single_and_unknown() {
+        let stacked = [(0, 1080), (0, 0)];
+        assert_eq!(next_monitor_index(&stacked, Some((0, 0))), Some(0));
+        assert_eq!(next_monitor_index(&stacked, Some((0, 1080))), Some(1));
+        assert_eq!(next_monitor_index(&stacked, None), Some(1));
+        assert_eq!(next_monitor_index(&[(0, 0)], Some((0, 0))), None);
+        assert_eq!(next_monitor_index(&[], None), None);
+    }
+
+    #[test]
+    fn click_zone_follows_the_window_on_a_second_monitor() {
+        let zones = [Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 50.0,
+            height: 50.0,
+        }];
+        // Màn phụ ở (0, 1080), tỉ lệ 125%: điểm logic (120, 120) là (150, 1230) vật lý.
+        let (x, y) = cursor_in_window((150.0, 1230.0), (0, 1080), 1.25);
+        assert_eq!((x, y), (120.0, 120.0));
+        assert!(check_cursor_in_zones(x, y, &zones).0);
+        // Cùng vị trí tương đối đó nhưng trên màn chính thì không được nhận chuột.
+        let (x, y) = cursor_in_window((150.0, 150.0), (0, 1080), 1.25);
+        assert!(!check_cursor_in_zones(x, y, &zones).0);
+        // Màn phụ bên trái có toạ độ âm.
+        assert_eq!(
+            cursor_in_window((-1800.0, 120.0), (-1920, 0), 1.0),
+            (120.0, 120.0)
+        );
+    }
+
+    #[test]
+    fn tray_id_maps_to_next_monitor() {
+        assert_eq!(
+            parse_tray_menu_id(TRAY_MENU_NEXT_MONITOR_ID),
+            Some(TrayAction::NextMonitor)
+        );
     }
 }
 
