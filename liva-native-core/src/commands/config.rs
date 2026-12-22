@@ -952,6 +952,18 @@ pub fn revert_cup_session_owner_mode_on_disconnect() -> bool {
 #[cfg(test)]
 pub(crate) static CUP_MEMORY_MODE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Giữ [`CUP_MEMORY_MODE_TEST_LOCK`] (chịu được khoá bị poison do test khác panic).
+///
+/// Test KHÔNG đặt Owner nhưng dựng phiên Cốc thật (ghép đôi, unpair, `request_shutdown`, đóng phiên)
+/// cũng phải giữ khoá này: đường dọn dẹp của phiên gọi `revert_cup_session_owner_mode_on_disconnect()`
+/// và sẽ xoá nhầm chế độ Owner mà test la11/k180 đang chạy song song vừa bật.
+#[cfg(test)]
+pub(crate) fn cup_memory_mode_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    CUP_MEMORY_MODE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 pub(crate) fn reset_cup_memory_mode_runtime_for_test() {
     let mut rt = cup_memory_runtime_lock();

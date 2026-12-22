@@ -215,10 +215,18 @@ export function useVieneuClone(platformOverride?: IPlatformAdapter) {
     }
   }
 
-  async function previewVoice(text: string): Promise<boolean> {
+  async function previewVoice(
+    text: string,
+    opts: { speed?: number; volume?: number } = {},
+  ): Promise<boolean> {
     error.value = null;
     try {
-      await callNativeIpc('voice:tts_speak', { text, flush: true });
+      // LD12-08: một đường duy nhất tới lõi; speed/volume người dùng chọn đi cùng lệnh này,
+      // không để một lệnh thứ hai (flush) xả mất lệnh mang cài đặt.
+      const payload: Record<string, unknown> = { text, flush: true };
+      if (typeof opts.speed === 'number') payload.speed = opts.speed;
+      if (typeof opts.volume === 'number') payload.volume = opts.volume;
+      await callNativeIpc('voice:tts_speak', payload);
       return true;
     } catch (err) {
       error.value = extractErrorMessage(err);

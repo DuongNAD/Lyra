@@ -6,6 +6,7 @@
 
 const DEFAULT_INTERVAL_SECS: u64 = 3_600;
 const MIN_INTERVAL_SECS: u64 = 60;
+const MAX_INTERVAL_SECS: u64 = 30 * 86_400;
 const DEFAULT_BATCH_SIZE: usize = 10;
 const MAX_BATCH_SIZE: usize = 25;
 const MAX_RETENTION_DAYS: u64 = 36_500;
@@ -60,7 +61,7 @@ impl RetentionPolicy {
             "LIVA_MEMORY_RETENTION_INTERVAL_SECS",
             DEFAULT_INTERVAL_SECS,
             MIN_INTERVAL_SECS,
-            u64::MAX,
+            MAX_INTERVAL_SECS,
         )?;
         let batch_size = parse_bounded(
             batch_size,
@@ -104,7 +105,9 @@ pub fn spawn_retention_sweeper(
 }
 
 pub async fn run_retention_sweeper(db: crate::db::DatabasePool, policy: RetentionPolicy) {
-    let mut interval = tokio::time::interval(policy.interval);
+    // LD24-01: trì hoãn tick đầu tiên sau đúng `policy.interval` thay vì chạy xoá vĩnh viễn ngay t = 0 lúc boot.
+    let first_tick = tokio::time::Instant::now() + policy.interval;
+    let mut interval = tokio::time::interval_at(first_tick, policy.interval);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
@@ -172,5 +175,56 @@ mod tests {
         assert!(RetentionPolicy::from_values(Some("1"), Some("59"), None).is_err());
         assert!(RetentionPolicy::from_values(Some("1"), None, Some("26")).is_err());
         assert!(RetentionPolicy::from_values(Some("36501"), None, None).is_err());
+    }
+
+    #[test]
+    fn ld24_07_rejects_unbounded_retention_interval() {
+        assert!(
+            RetentionPolicy::from_values(Some("30"), Some("18446744073709551615"), None).is_err(),
+            "LIVA_MEMORY_RETENTION_INTERVAL_SECS=u64::MAX phải bị từ chối"
+        );
+    }
+
+    #[tokio::test]
+    async fn ld24_01_sweeper_does_not_delete_immediately_at_boot_t0() {
+        let pool = crate::db::DatabasePool::new_in_memory().expect("in-memory db");
+        {
+            let conn = pool.writer.get().expect("writer");
+            conn.execute(
+                "INSERT INTO events (
+                    eventId, timestamp, consolidated, domain, category,
+                    consolidation_status, retry_count, agentId
+                 ) VALUES (
+                    'evt_boot_t0', 1000, 1, 'memory_owner:local',
+                    'conversation:boot_t0_guard', 'consolidated', 0, 'liva_core'
+                 )",
+                [],
+            )
+            .expect("seed old event");
+        }
+
+        let policy = RetentionPolicy {
+            max_age_days: 1,
+            interval: std::time::Duration::from_secs(60),
+            batch_size: 10,
+        };
+        let handle = spawn_retention_sweeper(pool.clone(), policy);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        handle.abort();
+        let _ = handle.await;
+
+        let remaining: i64 = {
+            let conn = pool.writer.get().expect("writer after sleep");
+            conn.query_row(
+                "SELECT COUNT(*) FROM events WHERE eventId = 'evt_boot_t0'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count event")
+        };
+        assert_eq!(
+            remaining, 1,
+            "run_retention_sweeper không được chạy xoá vĩnh viễn ngay tại t = 0 lúc boot"
+        );
     }
 }
