@@ -33,6 +33,9 @@ const NO_CHEER: MoodRules = {
   jump: null,
   hands_on_hips: null,
   shrug: null,
+  chuckle: null,
+  rain_catch: null,
+  welcome_back: 'wave_soft',
 };
 
 /**
@@ -49,10 +52,27 @@ export const MOOD_GESTURE_RULES: Readonly<Record<EmotionExpression, MoodRules>> 
     greet: 'wave_soft',
   },
   // Khoanh tay chính là động tác của giận nên không bị chặn.
-  angry: { ...NO_CHEER, hands_on_hips: 'hands_on_hips', shy: null, sleepy: null },
-  happy: { sad_comfort: null, sleepy: null, hands_on_hips: null, shrug: null },
-  surprised: { sleepy: null, sad_comfort: null },
-  relaxed: { surprised_react: null, hands_on_hips: null, jump: null },
+  angry: {
+    ...NO_CHEER,
+    hands_on_hips: 'hands_on_hips',
+    shy: null,
+    sleepy: null,
+    welcome_back: 'nod_small',
+    tuck_hair: null,
+    small_stretch: null,
+    console: null,
+    relief: null,
+  },
+  happy: {
+    sad_comfort: null,
+    sleepy: null,
+    hands_on_hips: null,
+    shrug: null,
+    console: null,
+    yawn: null,
+  },
+  surprised: { sleepy: null, sad_comfort: null, yawn: null, relief: null, small_stretch: null },
+  relaxed: { surprised_react: null, hands_on_hips: null, jump: null, fan_hot: null },
 };
 
 /** Clip thân mang cảm xúc nào — mặt được giữ chừng nào clip đó còn chạy. */
@@ -65,6 +85,10 @@ const GESTURE_EMOTION: Readonly<Partial<Record<GestureName, EmotionExpression>>>
   surprised_react: 'surprised',
   sleepy: 'relaxed',
   hands_on_hips: 'angry',
+  chuckle: 'happy',
+  welcome_back: 'happy',
+  console: 'sad',
+  relief: 'relaxed',
 };
 
 /** Vi biểu cảm / phản ứng bấm được phép theo cảm xúc đang hoặc vừa có. */

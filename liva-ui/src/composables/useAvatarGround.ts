@@ -57,7 +57,13 @@ export function useAvatarGround(query: (refresh: boolean) => Promise<unknown>): 
 
   const apply = (next: GroundWeather | null) => {
     const current = ground.value;
-    if (current?.kind === next?.kind && current?.isDay === next?.isDay) return;
+    if (
+      current?.kind === next?.kind &&
+      current?.isDay === next?.isDay &&
+      current?.temperatureC === next?.temperatureC
+    ) {
+      return;
+    }
     ground.value = next;
   };
 

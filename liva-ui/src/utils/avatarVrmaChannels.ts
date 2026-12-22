@@ -106,12 +106,18 @@ export function evaluateNaturalBlinkShape(elapsedSinceStartS: number): number {
   return 1 - Math.pow(smootherstep01((x - holdEnd) / openDurationS), openCurveExp);
 }
 
+/** Độ dài riêng của từng cái chớp (0,85–1,3 lần), suy từ giờ chớp nên không lệch chuỗi ngẫu nhiên. */
+export function blinkPace(startS: number): number {
+  const x = Math.sin(startS * 12.9898) * 43758.5453;
+  return 0.85 + 0.45 * (x - Math.floor(x));
+}
+
 /**
  * Bộ sinh nhịp chớp mắt nền liên tục của app (2,2–5,5 s, trung bình ~3,5 s, 12% chớp đôi;
  * 75/35/130 ms). Luôn chạy độc lập và lấy `max` với kênh blink của clip (K212 bổ sung 19:04).
  */
 export function createNaturalBlinkController(
-  options: { rng?: () => number; initialDelayS?: number } = {},
+  options: { rng?: () => number; initialDelayS?: number; varyDuration?: boolean } = {},
 ): NaturalBlinkController {
   let state = 12345;
   const defaultRng = () => {
@@ -147,7 +153,7 @@ export function createNaturalBlinkController(
     for (let i = 0; i < blinkTimes.length; i += 1) {
       const start = blinkTimes[i];
       if (start > t) break;
-      const val = evaluateNaturalBlinkShape(t - start);
+      const val = evaluateNaturalBlinkShape((t - start) / (options.varyDuration ? blinkPace(start) : 1));
       if (val > w) w = val;
     }
     return clamp01(w);

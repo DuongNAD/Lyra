@@ -237,7 +237,23 @@ Yêu cầu của chủ dự án ngày 22/12: các động tác phải liên kế
 - Mỗi bộ là một model riêng nên đổi bộ phải nạp lại model. Chưa đo trên Pi.
 - Phần thông tin trong tệp VRM hiện ghi cấm sửa và cấm phân phối: phải soát lại trước khi phát hành. Model không nằm trong git, không vào bộ cài.
 
+**Đợt bổ sung 23/12 (nhánh `lead/r19-dong-tac-2`)**
+- 17 động tác tự dựng (mã dựng ở `scripts/avatar-clips/`): đổi chân trụ, vuốt tóc, chỉnh tay áo, vươn vai, nhìn quanh, xoè tay giải thích, đếm ý, đặt tay lên ngực, nghiêng đầu nghe, cười che miệng, thở phào, an ủi, hứng mưa, xoa tay, quạt, ngáp, đón người dùng quay lại.
+- Chọn theo tình huống: câu người dùng gõ, câu đang nói, lúc nghe lâu, thời tiết, giờ, lúc mở app và sau khi vắng từ 20 phút. Luật tâm trạng vẫn chặn cử chỉ trái cảm xúc.
+- Mặt ở lớp chạy thật: cười hơi lệch một bên, mày đi theo cảm xúc và nhịp nói, vi biểu cảm khi nghe, độ dài chớp mắt thay đổi.
+
+| Tình huống | Trước đợt này | Còn thiếu hoặc yếu |
+|---|---|---|
+| Đứng chờ | chỉ nhịp vặt nhỏ | đã thêm 5 biến thể cả người |
+| Nghe | một dáng lắng nghe | đã thêm nghiêng đầu; chưa nối cho lời nói bằng giọng |
+| Đang nói | tay theo nhịp tiếng | đã thêm 3 cử chỉ theo nghĩa câu |
+| Nghĩ, báo tin, xong việc, lỗi | có clip | chưa làm thêm |
+| Được khen, bị chê, than mệt | không chọn theo chữ | đã nối cho chữ gõ; chưa nối cho giọng |
+| Mưa, lạnh, nóng, khuya, quay lại | không có | đã thêm |
+| Chuyển việc, ngạc nhiên lùi | dùng clip cũ | chưa làm thêm |
+
 **Làm tiếp**
+- Chân còn bước nhỏ (đo tới khoảng 9 cm) trong vài động tác; dáng đứng chờ có sẵn cũng làm chân bước, chưa tách được phần nào do lớp nào.
 - Dừng chạy ở pha chậm của chân: gối vung nhanh nhất khoảng 22° mỗi khung 30 Hz, hiện làm dịu bằng lớp giữ chân.
 - Bản cho Pi của model mắt mới và hai bộ đồ.
 - Thử nhiều màn hình thật, gồm hai màn khác tỉ lệ phóng.

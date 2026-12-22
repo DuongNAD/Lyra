@@ -74,6 +74,7 @@ import {
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { createFaceLife } from '../utils/avatarFaceLife';
 import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
 import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
@@ -750,7 +751,7 @@ const UPPER_BODY_BONES = [
 
 // Blink & K212 VRMA aux channels + spring bone dt stepper
 let autoBlinkEnabled = true;
-const naturalBlink = createNaturalBlinkController({ rng: () => Math.random() }); // NOSONAR
+const naturalBlink = createNaturalBlinkController({ rng: () => Math.random(), varyDuration: true }); // NOSONAR
 const blinkTracker = createBlinkReopenTracker();
 let currentAutoBlinkWeight = 0;
 let lastAutoBlinkWeight = 0;
@@ -809,6 +810,7 @@ let microExprIntensity = 0;
 let microExprFading = false;
 // Cảm xúc do LLM (SET_EXPRESSION) hoặc phản ứng ngắn (TRIGGER_MOTION): lên, giữ, tự tắt.
 const emotionLayer = new EmotionLayer();
+const faceLife = createFaceLife();
 // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
 const mood = new AvatarMood();
 const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
@@ -1185,6 +1187,24 @@ function applyVrmaAuxChannels() {
   lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
 }
 
+/** Mày, miệng cười lệch và vi biểu cảm, ghi sau cùng trên các biểu cảm tách riêng. */
+function updateFaceLife(delta: number) {
+  if (!vrm) return;
+  faceLife.update(
+    delta,
+    {
+      mood: mood.lingering(),
+      happyWeight: emotionLayer.getWeight('happy'),
+      speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
+      listening: (animation.getListeningWeight?.() ?? 0) > 0.5,
+      mouthOpen: Math.max(...Object.values(currentLipSyncWeights)),
+      paused: faceTrackingActive || Boolean(animation.isGestureActive?.()),
+      owned: new Set(lastClipExprKeys),
+    },
+    vrm.expressionManager,
+  );
+}
+
 function updateEyeSaccades(delta: number) {
   if (!saccadesEnabled) {
     saccadeYaw = 0;
@@ -1557,6 +1577,7 @@ function renderLoop(now: number) {
     updateEmotions(delta);
     updateBargeIn(delta);
     applyVrmaAuxChannels();
+    updateFaceLife(delta);
     // Mí hạ theo hướng nhìn không tính là đang nhắm.
     blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm) ? 0 : lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
@@ -1795,6 +1816,7 @@ function disposeAll() {
     vrm = null;
   }
   emotionLayer.reset();
+  faceLife.reset();
   mood.reset();
   aliveLayer.reset();
   idleLifeLayer.reset();

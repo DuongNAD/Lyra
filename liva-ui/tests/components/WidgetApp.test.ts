@@ -542,7 +542,9 @@ describe('WidgetApp.vue', () => {
     expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('confirm_ask');
     await vi.advanceTimersByTimeAsync(10_000);
     await emit('message:pending_response', { drafts: [{ ...draft }] });
-    expect(avatarEngineMock.playGesture).toHaveBeenCalledTimes(2);
+    // Lời đón lúc mở app (`welcome_back`, sau 6 giây) không tính.
+    const notices = avatarEngineMock.playGesture.mock.calls.filter(([name]) => name !== 'welcome_back');
+    expect(notices).toEqual([['notify'], ['confirm_ask']]);
     wrapper.unmount();
   });
 

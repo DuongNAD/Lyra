@@ -8,6 +8,7 @@
  * - Phantom Bounding Box Fix (Phương án 1: pointer-events + IPC)
  */
 import { useAvatarGround } from "./composables/useAvatarGround";
+import { useAvatarSituations } from "./composables/useAvatarSituations";
 import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
 import {
   ref,
@@ -512,6 +513,7 @@ const streamBatcher = new StreamBatcher<Message>({
     }
     if (chunk.length > 0) {
       feedAvatarSpokenText(chunk);
+      avatarSituations.onSpokenText(chunk);
     }
     return chunk.replace(/\n/g, '<br/>');
   },
@@ -1005,6 +1007,13 @@ const avatarGround = useAvatarGround(async (refresh) => {
   });
 });
 const avatarGroundWeather = avatarGround.ground;
+const avatarSituations = useAvatarSituations({
+  perform: (intent) => executeConversationIntent(intent),
+  isListening,
+  isBusy: () =>
+    isThinking.value || isSpeaking.value || isListening.value || toolPresentationActive.value,
+  weather: avatarGroundWeather,
+});
 const avatarScreenPos = ref({ x: 0.85, y: 1.0 });
 
 // Cỡ nhân vật so với khung nhìn. VRM giữ tỉ lệ người thật (~1.6m) nên trông nhỏ
@@ -1337,6 +1346,7 @@ const sendMessage = () => {
   triggerRef(messages);
 
   sendMsg('user_voice_command', { text });
+  avatarSituations.onUserMessage(text);
 
   inputText.value = '';
   scrollToBottom();
@@ -1426,6 +1436,7 @@ onMounted(() => {
       messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
       triggerRef(messages);
       sendMsg('user_voice_command', { text });
+      avatarSituations.onUserMessage(text);
       scrollToBottom();
     }
   };
