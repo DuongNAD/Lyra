@@ -1,8 +1,7 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
 updated: 2026-12-23
-commit: 831b9ad3
-stale-ok: 40993ecc
+commit: 057eb921
 status: living
 covers:
   - crates/liva-cup-bridge/Cargo.toml
