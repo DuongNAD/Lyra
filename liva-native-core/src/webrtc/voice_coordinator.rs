@@ -366,6 +366,26 @@ impl VoiceCoordinator {
         .map_err(|e| format!("Audio pipeline task panicked: {e}"))?
     }
 
+    /// Nhận mic của widget khi người dùng ĐÃ mở mic (bấm nút, hoặc wake probe vừa khớp).
+    ///
+    /// Widget tự giữ trạng thái thức/ngủ và chỉ gửi mic khi `ACTIVE`/`PROCESSING`, nên
+    /// mỗi khối tới đây đã có chủ ý của người dùng: mở `WakeGate` trước rồi mới xử lý.
+    /// Thiếu bước này, ở `asr_prefix`/`hybrid` người dùng bấm mic nói mà câu bị bỏ lặng
+    /// lẽ vì không mở đầu bằng "Lyra". Cốc phát mic liên tục, phải gọi
+    /// [`Self::ingest_mic_chunk`] để vẫn qua cổng đánh thức.
+    pub async fn ingest_opened_mic_chunk(
+        &self,
+        seq_id: u32,
+        samples: Vec<f32>,
+    ) -> Result<(), String> {
+        if !samples.is_empty()
+            && let Ok(mut gate) = self.wake_gate.lock()
+        {
+            gate.note_activity();
+        }
+        self.ingest_mic_chunk(seq_id, samples).await
+    }
+
     /// Ingest a microphone audio chunk (16kHz mono PCM f32) into the voice pipeline.
     pub async fn ingest_mic_chunk(&self, _seq_id: u32, samples: Vec<f32>) -> Result<(), String> {
         if samples.is_empty() {

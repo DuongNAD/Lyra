@@ -211,7 +211,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_VAD_ZCR_MIN` / `LIVA_VAD_ZCR_MAX` | `0.01` / `0.50` | Khoảng tỉ lệ qua điểm không | `liva-native-core/src/webrtc/vad.rs#VadConfig::from_env` |
 | `LIVA_DENOISE_ENABLED` | `true` | Khử ồn GTCRN trước VAD/STT; thiếu file model thì chạy không khử ồn | `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | `LIVA_DENOISE_MODEL_PATH` | `models/gtcrn_simple.onnx` | Model GTCRN | `liva-native-core/src/webrtc/denoise.rs#resolve_model_path` |
-| `LIVA_DENOISE_VAD_ONLY` | `false` (tắt) | K176 / K175-1 (`#318`): đặt `true` để tách luồng GTCRN chỉ phục vụ Silero VAD, giữ âm gốc cho STT/Smart Turn/Wake; giữ mặc định `false` cho tới khi hoàn tất đo A/B WER trên WIN1 | `liva-native-core/src/webrtc/session.rs#DENOISE_VAD_ONLY_ENV`, `liva-native-core/src/webrtc/session.rs#denoise_vad_only_enabled` |
+| `LIVA_DENOISE_VAD_ONLY` | `true` (bật) | K176 / K175-1 (`#318`): GTCRN chỉ phục vụ Silero VAD, STT/Smart Turn/Wake nhận âm gốc hậu-AEC. Đổi mặc định từ `false` sau phép đo A/B của K179 trên WIN1 (100 câu FLEURS-vi, Parakeet-vi, N-WER): sạch `14,24%` → `13,08%`, ồn +10 dB `22,98%` → `16,31%`, ồn +5 dB `38,29%` → `27,62%`. Đặt `false` để GTCRN nuôi cả VAD lẫn STT như trước | `liva-native-core/src/webrtc/session.rs#DENOISE_VAD_ONLY_ENV`, `liva-native-core/src/webrtc/session.rs#denoise_vad_only_enabled` |
 | `LIVA_CUP_HARDWARE_AEC_DENOISE` | `off` (nhận `off` \| `vad_only` \| `full`) | K176 / K175-1 (`#318`): chọn chế độ GTCRN cho phiên Cốc khai báo `hardware_aec` (XVF3800); mặc định `off` để tránh lọc chồng lên AEC phần cứng, giá trị lạ ghi `warn!` và fail-safe về `off` | `liva-native-core/src/webrtc/session.rs#CUP_HARDWARE_AEC_DENOISE_ENV`, `liva-native-core/src/webrtc/session.rs#cup_hardware_aec_denoise_mode` |
 | `LIVA_CUP_AEC_RENDER_DELAY_MS` | `0` (ms, opt-in kẹp `0..=500`) | `KM14-2` / `N42` (`#386`): độ trễ bù tham chiếu render AEC3 cho phiên Cốc **không** khai báo `hardware_aec`; mặc định `0` ms để giữ biên nhân quả cho cửa sổ `10..=500 ms` của Sonora AEC3, chỉ bật opt-in cho loa trễ `> 500 ms` (vd. Bluetooth/Wi-Fi); giá trị sai ghi `warn!` và dùng `0` ms | `liva-native-core/src/webrtc/session.rs#CUP_AEC_RENDER_DELAY_MS_ENV`, `liva-native-core/src/webrtc/session.rs#cup_aec_render_delay_ms` |
 | `LIVA_TURN_GATE_ENABLED` | giá trị của `LIVA_TURN_SHADOW_ENABLED` | Bật bộ phân loại Smart Turn: ở bước thăm dò im lặng, xác suất kết thúc lượt vượt ngưỡng `LIVA_TURN_CUTOFF_THRESHOLD` (mặc định `0.92`) thì cắt lượt sớm không chờ VAD (`liva-native-core/src/webrtc/voice_coordinator.rs#VoiceCoordinator::ingest_mic_chunk`) | `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env` |
@@ -225,7 +225,7 @@ Ngưỡng 225 ms cho quyết định kết thúc lượt là hằng số trong m
 
 ### 3.9. Wake-word
 
-**[MỘT PHẦN]** Wake-word tắt mặc định: `LIVA_WAKE_MODE` không đặt (hoặc giá trị lạ) là `Off`, người dùng bấm mic để nói.
+**[MỘT PHẦN]** Wake-word tắt mặc định: `LIVA_WAKE_MODE` không đặt (hoặc giá trị lạ) là `Off`, người dùng bấm mic để nói. Ở các chế độ khác, câu gọi chỉ cần khi mic của widget chưa mở: đã bấm mic (hoặc vừa gọi đúng) thì nói thẳng, không phải gọi tên lại (`liva-native-core/src/webrtc/voice_coordinator.rs#VoiceCoordinator::ingest_opened_mic_chunk`). Mic của Cốc luôn qua cổng này.
 
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|

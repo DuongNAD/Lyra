@@ -1208,7 +1208,7 @@ async fn voice_mic_chunk(
     let coordinator = guard
         .as_ref()
         .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?;
-    coordinator.ingest_mic_chunk(seq_id, samples).await
+    coordinator.ingest_opened_mic_chunk(seq_id, samples).await
 }
 
 #[tauri::command]
