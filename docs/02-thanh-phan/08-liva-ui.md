@@ -1,7 +1,7 @@
 ---
 title: "Thành phần liva-ui: giao diện Vue 3"
-updated: 2026-12-16
-commit: 5d380e3a1
+updated: 2026-12-22
+commit: b7a465ac
 status: living
 covers:
   - liva-ui/package.json
@@ -30,13 +30,13 @@ covers:
 
 ## 1. Chạy và build
 
-- **Dev.** `npm run dev` trong `liva-ui/` chạy Vite ở cổng 5173 với `strictPort` và `host: true`, tức nghe trên mọi địa chỉ mạng của máy (`liva-ui/vite.config.ts:44-48`). `tauri dev` trỏ `devUrl` vào `http://localhost:5173` và không có `beforeDevCommand`, nên Vite phải chạy trước (`liva-desktop/src-tauri/tauri.conf.json:6-10`). Quy trình đầy đủ ở [Hướng dẫn phát triển](../03-phat-trien-van-hanh/03-huong-dan-phat-trien-va-debug.md).
+- **Dev.** `npm run dev` trong `liva-ui/` chạy Vite ở cổng 5173 với `strictPort` và `host: true`, tức nghe trên mọi địa chỉ mạng của máy (`liva-ui/vite.config.ts:46-50`). `tauri dev` trỏ `devUrl` vào `http://localhost:5173` và không có `beforeDevCommand`, nên Vite phải chạy trước (`liva-desktop/src-tauri/tauri.conf.json:6-10`). Quy trình đầy đủ ở [Hướng dẫn phát triển](../03-phat-trien-van-hanh/03-huong-dan-phat-trien-va-debug.md).
 - **Build.** `npm run build` là `vue-tsc -b && vite build` (`liva-ui/package.json:8`). `tauri build` chạy `npm run build:ui --prefix ..` (`liva-desktop/src-tauri/tauri.conf.json:9`), tức script `build:ui` của `package.json` gốc, script này gọi `npm run build -w liva-ui`.
 - **Trình duyệt thường.** Mở trang bằng trình duyệt không có Tauri thì giao diện không có backend: lõi không mở cổng nào cho giao diện (mục 3.2 và 3.3).
 
 ## 2. Các trang HTML và cấu hình Vite
 
-Vite build ba lối vào, `widget`, `dashboard` và `cup` (`liva-ui/vite.config.ts:34-38`). Mọi file trong `liva-ui/public/` được chép nguyên vào `dist/` mà không qua Vue.
+Vite build ba lối vào, `widget`, `dashboard` và `cup` (`liva-ui/vite.config.ts:36-40`). Mọi file trong `liva-ui/public/` được chép nguyên vào `dist/` mà không qua Vue.
 
 | Trang | Script khởi động → component gốc | Có trong bản build | Cửa sổ dùng nó |
 |---|---|---|---|
@@ -53,7 +53,8 @@ Cấu hình khác trong `liva-ui/vite.config.ts`:
 
 - `base: './'` để đường dẫn tài nguyên là tương đối, chạy được dưới giao thức của Tauri (`liva-ui/vite.config.ts:28`).
 - Chia vendor thành sáu chunk theo đường dẫn module: `vendor-three` (three, `@pixiv`), `vendor-pixi`, `vendor-ai` (`@mediapipe`), `vendor-qr` (`jsqr`, tải lười trong `liva-ui/src/workers/qrScanWorker.ts#loadJsQrDecoder` khi ghép đôi QR K251 và không preload trên `dist/cup.html`), `vendor-vue`, `vendor` (`liva-ui/vite.config.ts#vendorChunkName`); ngưỡng cảnh báo kích thước chunk 1000 kB (`liva-ui/vite.config.ts:30`).
-- `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:33`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
+- Tệp `.worklet.js` luôn được phát thành tệp riêng, không nhúng thành URL `data:` (`liva-ui/vite.config.ts:31-32`). CSP `script-src 'self'` của app đóng gói chặn `data:`, nên nếu bị nhúng thì micro của widget không khởi động. Test build thật: `liva-ui/tests/worklets/micWorkletBundle.test.ts`.
+- `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:35`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
 
 **Thị sai lệch trục của Cốc (N43, chưa nối).** `liva-ui/src/cup/cupOffAxisParallax.ts` (đưa vào từ gói vỏ Rev 6.2.1 tại `61e49430`) là module TypeScript thuần, không phụ thuộc runtime:
 

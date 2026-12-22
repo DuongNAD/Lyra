@@ -1520,20 +1520,6 @@ pub struct UserProfileMigrationReport {
     pub backup_path: Option<PathBuf>,
 }
 
-fn default_user_profile_json() -> Value {
-    json!({
-        "name": "Nguyễn Anh Dương",
-        "birthYear": 2006,
-        "nationality": "Việt Nam",
-        "language": "vi-VN",
-        "hobbies": "Học AI",
-        "preferences": "Friendly",
-        "age": 30,
-        "profession": "Engineer",
-        "location": "Hanoi"
-    })
-}
-
 /// Đường dẫn tệp sao lưu một lần trước khi mã hoá `user_profile.json`.
 pub fn user_profile_backup_path(profile_path: &Path) -> PathBuf {
     let mut os = profile_path.as_os_str().to_os_string();
@@ -1827,13 +1813,13 @@ pub fn read_user_profile_readonly(path: &Path) -> Result<Option<Value>, String> 
 /// Đọc `user_profile.json` với `EncryptionEngine` tường minh (`K226`):
 /// - Tệp đã mã hoá: giải mã fail-closed, sai khoá báo lỗi rõ và giữ nguyên tệp trên đĩa.
 /// - Tệp bản rõ cũ: tự động chuyển đổi một lần sang mã hoá AES-256-GCM kèm sao lưu `.pre-enc.bak`.
-/// - Thiếu tệp: trả đối tượng hồ sơ mặc định.
+/// - Thiếu tệp: trả hồ sơ rỗng `{}` để giao diện hiện form chào mừng.
 pub fn get_user_profile_with_crypto(
     path: &Path,
     crypto: &EncryptionEngine,
 ) -> Result<Value, String> {
     if !path.exists() {
-        return Ok(default_user_profile_json());
+        return Ok(json!({}));
     }
     let content =
         std::fs::read_to_string(path).map_err(|e| format!("Failed to read user profile: {e}"))?;
@@ -1859,7 +1845,7 @@ pub fn get_user_profile_with_crypto(
 
 pub fn get_user_profile_from(path: &Path) -> Result<Value, String> {
     if !path.exists() {
-        return Ok(default_user_profile_json());
+        return Ok(json!({}));
     }
     let crypto = resolve_user_profile_crypto()?;
     get_user_profile_with_crypto(path, &crypto)
@@ -2815,6 +2801,22 @@ mod tests {
 
         let read_back = get_user_profile_from(&profile_path).unwrap();
         assert_eq!(read_back, new_profile);
+    }
+
+    /// Máy mới chưa có `user_profile.json` phải nhận hồ sơ rỗng: `DashboardApp.vue` dựa vào tên
+    /// trống để hiện form chào mừng, và lõi không được mang sẵn thông tin của một người thật.
+    #[test]
+    fn lr01_thieu_user_profile_tra_ve_ho_so_rong() {
+        let (_guard, temp_dir) = tao_thu_muc_tam("user_profile_missing");
+        let profile_path = temp_dir.join("user_profile.json");
+        let crypto = EncryptionEngine::new_rescue("lr01-test-profile-key-32-bytes!!");
+
+        assert_eq!(
+            get_user_profile_with_crypto(&profile_path, &crypto).unwrap(),
+            json!({})
+        );
+        assert_eq!(get_user_profile_from(&profile_path).unwrap(), json!({}));
+        assert!(!profile_path.exists(), "đọc hồ sơ không được tự tạo tệp");
     }
 
     #[test]
