@@ -183,9 +183,24 @@ enum Message {
     Stop,
 }
 
+/// Luồng cpal đang chạy; thả ra là thiết bị dừng.
+///
+/// Chỉ thả `cpal::Stream` thì chưa đủ: với thiết bị mở theo tên, cpal 0.15 giữ một bản sao của
+/// luồng trong bộ theo dõi rút thiết bị nằm ngay trong luồng đó, nên nó sống mãi và micro vẫn
+/// thu sau khi giao diện đã báo tắt.
+struct RunningStream(cpal::Stream);
+
+impl Drop for RunningStream {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.pause() {
+            tracing::warn!("Không dừng được luồng âm thanh: {error}");
+        }
+    }
+}
+
 struct OpenStream {
     /// Giữ luồng sống; thả ra là macOS đóng micro.
-    _stream: cpal::Stream,
+    _stream: RunningStream,
     name: String,
     sample_rate: u32,
 }
@@ -344,8 +359,10 @@ fn open_stream(
             },
             None,
         )
+        .map(RunningStream)
         .map_err(|e| MicError::Failed(format!("Không mở được micro '{name}': {e}")))?;
     stream
+        .0
         .play()
         .map_err(|e| MicError::Failed(format!("Không chạy được micro '{name}': {e}")))?;
     Ok(OpenStream {
@@ -439,6 +456,50 @@ mod tests {
         input[2_000] = f32::INFINITY;
         frames.push(&input, &mut on_frame);
         assert!(!bad.load(Ordering::Relaxed));
+    }
+
+    /// Dùng loa (phát khoảng lặng) thay micro để không xin quyền; cpal dựng hai chiều như nhau.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tha_luong_mo_theo_ten_thi_thiet_bi_dung_han() {
+        use std::sync::atomic::AtomicUsize;
+
+        let host = cpal::default_host();
+        let Some(name) = host.default_output_device().and_then(|d| d.name().ok()) else {
+            return;
+        };
+        let device = host
+            .output_devices()
+            .unwrap()
+            .find(|d| d.name().is_ok_and(|found| found == name))
+            .unwrap();
+        let config = device.default_output_config().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let stream = RunningStream(
+            device
+                .build_output_stream(
+                    &config.into(),
+                    move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                        data.fill(0.0);
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    },
+                    |_| {},
+                    None,
+                )
+                .unwrap(),
+        );
+        stream.0.play().unwrap();
+        let started = Instant::now();
+        while calls.load(Ordering::SeqCst) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(5), "loa không chạy");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        drop(stream);
+        let after_drop = calls.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(calls.load(Ordering::SeqCst), after_drop);
     }
 
     #[test]

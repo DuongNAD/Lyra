@@ -140,6 +140,13 @@ export function readStoredInputDeviceName(deviceId: string): string {
   }
 }
 
+function writeStoredInputDeviceName(deviceId: string, name: string): void {
+  writeLocalStorageKey(
+    VOICE_INPUT_DEVICE_NAME_STORAGE_KEY,
+    JSON.stringify({ id: deviceId, name })
+  );
+}
+
 export async function rememberInputDeviceName(deviceId: string): Promise<void> {
   if (!deviceId || typeof navigator === 'undefined') return;
   try {
@@ -147,14 +154,33 @@ export async function rememberInputDeviceName(deviceId: string): Promise<void> {
     const name = devices
       .find((d) => d.kind === 'audioinput' && d.deviceId === deviceId)
       ?.label?.trim();
-    if (name) {
-      writeLocalStorageKey(
-        VOICE_INPUT_DEVICE_NAME_STORAGE_KEY,
-        JSON.stringify({ id: deviceId, name })
-      );
-    }
+    if (name) writeStoredInputDeviceName(deviceId, name);
   } catch {
     // Không đọc được danh sách thì giữ tên đã nhớ trước đó.
+  }
+}
+
+/**
+ * Tên của micro `deviceId`, tự tra và nhớ lại nếu chưa biết: lựa chọn lưu từ bản cũ chỉ có id.
+ * WebView giấu tên cho tới khi trang mở micro, nên lần đầu phải mở micro đó một thoáng.
+ * Tắt khử vọng để macOS không làm nhỏ tiếng app khác. Trả `''` nếu không tra được.
+ */
+export async function resolveInputDeviceName(deviceId: string): Promise<string> {
+  if (!deviceId) return '';
+  if (!readStoredInputDeviceName(deviceId)) await rememberInputDeviceName(deviceId);
+  const known = readStoredInputDeviceName(deviceId);
+  if (known) return known;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { deviceId: { exact: deviceId }, echoCancellation: false },
+    });
+    const tracks = stream.getTracks();
+    const name = tracks[0]?.label?.trim() ?? '';
+    tracks.forEach((track) => track.stop());
+    if (name) writeStoredInputDeviceName(deviceId, name);
+    return name;
+  } catch {
+    return '';
   }
 }
 

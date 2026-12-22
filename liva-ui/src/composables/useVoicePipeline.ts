@@ -6,8 +6,8 @@ import {
   clampWakeSpeechFloor,
   normalizeInputDeviceId,
   readStoredInputDeviceId,
-  readStoredInputDeviceName,
   readStoredWakeSpeechFloor,
+  resolveInputDeviceName,
   writeStoredInputDeviceId,
   writeStoredWakeSpeechFloor,
 } from './useVoiceAudioSettings';
@@ -54,6 +54,8 @@ export interface UseVoicePipelineOptions {
    * Bỏ qua cơ chế ngắt mic phần mềm (isWakeWordMuted & 400ms echo tail) khi
    * Native Core đã bật WASAPI Loopback AEC3.
    * Mặc định: true (Full-Duplex chuẩn Blueprint 2026).
+   * Micro mở từ core (macOS) không theo tuỳ chọn này: AEC3 của core chỉ xử lý âm của lượt
+   * nói, còn âm đi vào bộ đánh thức chưa khử vọng nên luôn phải chặn lúc loa phát.
    */
   bypassSoftwareMute?: boolean;
 }
@@ -494,6 +496,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   });
 
   let nativeMic: NativeMic | null = null;
+  const bypassesWakeWordMute = () => bypassSoftwareMute && nativeMic === null;
   let analyser: AnalyserNode | null = null;
   let volumeBuffer: Uint8Array | null = null;
   let volumeRAF: number | null = null;
@@ -727,7 +730,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     //    bộ đếm đó không bao giờ chạy, câu không bao giờ đóng, và không một
     //    cụm ứng viên nào được phát ra. Bản cũ lọc được vì nó suy luận trên
     //    từng khung độc lập, không có khái niệm biên câu.
-    if (state.value === 'PASSIVE' && !isWakeWordMuted(bypassSoftwareMute)) {
+    if (state.value === 'PASSIVE' && !isWakeWordMuted(bypassesWakeWordMute())) {
       // Sao chép rồi chuyển quyền sở hữu bản sao: `clean` có thể là buffer của
       // worklet, transfer thẳng nó sẽ tháo mất buffer khỏi nhánh OP_MIC_IN
       // bên dưới.
@@ -770,12 +773,13 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   /** Mở micro từ core trên macOS. Trả `false` khi phải dùng micro của WebView. */
   async function openNativeMic(generation: number): Promise<boolean> {
     if (!isTauriRuntime() || !isMacWebView()) return false;
+    const isStale = () => generation !== lifecycleGeneration || isCupRoute();
     const requestedDeviceId = normalizeInputDeviceId(selectedInputDeviceId.value);
-    const deviceName = readStoredInputDeviceName(requestedDeviceId);
+    const deviceName = await resolveInputDeviceName(requestedDeviceId);
+    if (isStale()) return true;
     // Biết người dùng chọn micro khác nhưng không biết tên: để WebView mở đúng cái đó.
     if (requestedDeviceId && !deviceName) return false;
 
-    const isStale = () => generation !== lifecycleGeneration || isCupRoute();
     const open = (name: string | null) =>
       startNativeMic(name, (raw, clean) => {
         if (generation !== lifecycleGeneration) return;
@@ -1265,9 +1269,8 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
 
   /** Loa bắt đầu phát TTS — ngưng nạp mic cho bộ wake-word. */
   function muteWakeWord() {
-    if (!bypassSoftwareMute) {
-      speakerActive = true;
-    }
+    // Luôn ghi nhận: micro từ core có thể mở giữa lúc loa đang phát.
+    speakerActive = true;
   }
 
   /**
@@ -1277,18 +1280,14 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
    */
   function unmuteWakeWord() {
     speakerActive = false;
-    if (!bypassSoftwareMute) {
-      wakeWordMutedUntil = Date.now() + WAKE_WORD_ECHO_TAIL_MS;
-      sendToWorker('reset');
-    }
+    wakeWordMutedUntil = Date.now() + WAKE_WORD_ECHO_TAIL_MS;
+    if (!bypassesWakeWordMute()) sendToWorker('reset');
   }
 
   /** Chặn bộ wake-word trong `ms` tới; chỉ nới dài, không bao giờ rút ngắn. */
   function muteWakeWordFor(ms: number) {
-    if (!bypassSoftwareMute) {
-      wakeWordMutedUntil = Math.max(wakeWordMutedUntil, Date.now() + ms);
-      sendToWorker('reset');
-    }
+    wakeWordMutedUntil = Math.max(wakeWordMutedUntil, Date.now() + ms);
+    if (!bypassesWakeWordMute()) sendToWorker('reset');
   }
 
   /**

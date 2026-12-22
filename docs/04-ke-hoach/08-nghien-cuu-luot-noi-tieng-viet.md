@@ -83,7 +83,7 @@ Khung VAD mặc định 512 mẫu ở 16 kHz, tức 32 ms (`liva-native-core/src
 
 - AEC là Sonora AEC3 (comment đầu `liva-native-core/src/webrtc/aec.rs`). Mặc định **bật trên Windows, tắt trên hệ khác** (hằng `DEFAULT_AEC_ENABLED` hai nhánh `cfg` trong `liva-native-core/src/webrtc/session.rs`, đọc ở `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env`). Tín hiệu tham chiếu được nạp ở `liva-native-core/src/webrtc/pipeline.rs#WebRTCActor::spawn_tts_receiver`; comment ngay đó vẫn ghi "opt-in, off by default", lệch với code.
 - Khi đang nói và có ngưỡng ngắt lời, `VoiceCoordinator::ingest_mic_chunk` **giữ** tham chiếu AEC tới khi `SpeechSustained` xác nhận rồi mới xoá; lúc rảnh thì xoá ngay ở `Started`.
-- `.env.example` đặt `LIVA_AEC_ENABLED=0` và `LIVA_TURN_SHADOW_ENABLED=0`. Ai chép file đó thành `.env` thì chạy **không AEC và không Smart Turn**, khác mặc định của code. Trường `note` của nhóm `turn-shadow` trong `data/models-manifest.json` cũng ghi "tắt mặc định", trong khi `VoiceRuntimeConfig::from_env` mặc định bật.
+- `.env.example` đặt `LIVA_TURN_SHADOW_ENABLED=0`. Ai chép file đó thành `.env` thì chạy **không Smart Turn**, khác mặc định của code. (`LIVA_AEC_ENABLED` từng đặt `0` ở đó; từ 23/12/2026 để trống, tức theo mặc định của code.) Trường `note` của nhóm `turn-shadow` trong `data/models-manifest.json` cũng ghi "tắt mặc định", trong khi `VoiceRuntimeConfig::from_env` mặc định bật.
 
 ### 2.5 Prefill trước từ bản STT tạm (N25)
 

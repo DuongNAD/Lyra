@@ -52,9 +52,9 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
     vi.unstubAllGlobals();
   });
 
-  async function pipeline() {
+  async function pipeline(options?: { bypassSoftwareMute?: boolean }) {
     const { useVoicePipeline } = await import('../../src/composables/useVoicePipeline');
-    return useVoicePipeline();
+    return useVoicePipeline(options);
   }
 
   it('không mở micro của WebView; âm thô đi tới core, âm sạch đi tới bộ đánh thức', async () => {
@@ -127,12 +127,93 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
     expect(voice.inputDeviceFallbackNotice.value).not.toBe('');
   });
 
-  it('không biết tên micro đã chọn thì để WebView mở đúng micro đó', async () => {
+  it('không tra được tên micro đã chọn thì để WebView mở đúng micro đó', async () => {
     localStorage.setItem('liva_voice_input_device_id', 'abc');
     const voice = await pipeline();
     await voice.startPipeline();
     expect(startNativeMic).not.toHaveBeenCalled();
-    expect(getUserMedia.mock.calls[0][0].audio.deviceId).toEqual({ exact: 'abc' });
+    const lastCall = getUserMedia.mock.calls.find(([c]) => c.audio.echoCancellation);
+    expect(lastCall?.[0].audio.deviceId).toEqual({ exact: 'abc' });
+  });
+
+  it('lựa chọn micro từ bản cũ chỉ có id: tra tên một lần rồi mở từ core', async () => {
+    localStorage.setItem('liva_voice_input_device_id', 'abc');
+    const stop = vi.fn();
+    getUserMedia.mockResolvedValue({ getTracks: () => [{ label: 'Micro USB', stop }] });
+    const voice = await pipeline();
+    await voice.startPipeline();
+    expect(startNativeMic.mock.calls.map(([name]) => name)).toEqual(['Micro USB']);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(getUserMedia.mock.calls[0][0].audio.echoCancellation).toBe(false);
+
+    await voice.stopPipeline();
+    await voice.startPipeline();
+    expect(startNativeMic).toHaveBeenCalledTimes(2);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('danh sách thiết bị có sẵn tên thì không mở micro để tra', async () => {
+    localStorage.setItem('liva_voice_input_device_id', 'abc');
+    const enumerateDevices = vi
+      .fn()
+      .mockResolvedValue([{ kind: 'audioinput', deviceId: 'abc', label: 'Micro USB' }]);
+    vi.stubGlobal('navigator', {
+      userAgent: MAC_UA,
+      mediaDevices: { getUserMedia, enumerateDevices },
+    });
+    const voice = await pipeline();
+    await voice.startPipeline();
+    expect(startNativeMic).toHaveBeenCalledWith('Micro USB', expect.any(Function));
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('dừng trong lúc tra tên thì đóng micro tra tên và không mở gì thêm', async () => {
+    localStorage.setItem('liva_voice_input_device_id', 'abc');
+    const stop = vi.fn();
+    let open: (stream: unknown) => void = () => {};
+    getUserMedia.mockReturnValue(new Promise((resolve) => (open = resolve)));
+    const voice = await pipeline();
+    const starting = voice.startPipeline();
+    await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalled());
+    await voice.stopPipeline();
+    open({ getTracks: () => [{ label: 'Micro USB', stop }] });
+    await starting;
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(startNativeMic).not.toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(voice.state.value).toBe('OFF');
+  });
+
+  it('loa đang phát thì không nạp bộ đánh thức, kể cả khi bypassSoftwareMute bật', async () => {
+    const frame = new Float32Array(256).fill(0.2);
+    const audioSent = () =>
+      FakeWorker.last.postMessage.mock.calls.filter(([m]) => m.type === 'audio').length;
+    const voice = await pipeline({ bypassSoftwareMute: true });
+    // Loa phát từ trước khi micro mở.
+    voice.muteWakeWord();
+    await voice.startPipeline();
+    feed(frame, frame);
+    expect(audioSent()).toBe(0);
+
+    const now = vi.spyOn(Date, 'now');
+    const finishedAt = 1_000_000;
+    now.mockReturnValue(finishedAt);
+    voice.unmuteWakeWord();
+    feed(frame, frame);
+    expect(audioSent()).toBe(0);
+    now.mockReturnValue(finishedAt + 500);
+    feed(frame, frame);
+    expect(audioSent()).toBe(1);
+    now.mockRestore();
+  });
+
+  it('cốc chiếm tuyến thoại thì micro từ core đóng lại', async () => {
+    const voice = await pipeline();
+    await voice.startPipeline();
+    await voice.setVoiceRoute('cup', 'cup-1');
+    expect(stopMic).toHaveBeenCalledTimes(1);
+    expect(voice.state.value).toBe('OFF');
   });
 
   it('dừng trong lúc core đang mở thì micro vừa mở phải đóng lại', async () => {

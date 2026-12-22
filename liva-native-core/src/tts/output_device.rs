@@ -17,7 +17,7 @@
 //! `OutputStream` không `Send`.
 
 use rodio::queue::SourcesQueueOutput;
-use rodio::{OutputStream, Sink, Source};
+use rodio::{OutputStream, OutputStreamHandle, Sink, Source, StreamError};
 use std::any::Any;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -78,6 +78,23 @@ impl Source for SharedQueue {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn open_default_output() -> Result<(OutputStream, OutputStreamHandle), StreamError> {
+    OutputStream::try_default()
+}
+
+/// `OutputStream::try_default` chuyển sang loa khác khi loa mặc định lỗi. Trên macOS cpal không
+/// đóng được luồng mở theo tên thiết bị (xem `webrtc::mic_capture::RunningStream`), nên làm vậy
+/// là giữ loa tới khi thoát app. Báo lỗi thì câu này bị bỏ và lần nói sau thử lại.
+#[cfg(target_os = "macos")]
+fn open_default_output() -> Result<(OutputStream, OutputStreamHandle), StreamError> {
+    use rodio::cpal::traits::HostTrait;
+    let device = rodio::cpal::default_host()
+        .default_output_device()
+        .ok_or(StreamError::NoDevice)?;
+    OutputStream::try_from_device(&device)
+}
+
 /// Tay nắm phía player. Bản cuối cùng bị drop thì luồng loa tự thoát.
 pub(super) struct OnDemandOutput {
     wake: Sender<()>,
@@ -88,7 +105,7 @@ impl OnDemandOutput {
     /// Loa mặc định của hệ điều hành. Không mở gì cho tới khi có tiếng cần phát.
     pub(super) fn system_default() -> (Arc<Sink>, Arc<Self>) {
         Self::spawn(IDLE_CLOSE, IDLE_POLL, |queue| {
-            let (stream, handle) = OutputStream::try_default().map_err(|e| e.to_string())?;
+            let (stream, handle) = open_default_output().map_err(|e| e.to_string())?;
             handle.play_raw(queue).map_err(|e| e.to_string())?;
             Ok(Box::new(stream) as Box<dyn Any>)
         })

@@ -1860,7 +1860,16 @@ pub fn run() {
 
     let native_state = NativeCoreState(state);
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .on_web_content_process_terminate(|webview| native_mic::on_page_gone(webview.label()));
+    builder
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                native_mic::on_page_gone(webview.label());
+            }
+        })
         .manage(native_state)
         .manage(BackgroundServicesState::default())
         .manage(InteractiveZones::default())
@@ -2160,6 +2169,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                native_mic::on_page_gone(window.label());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let quitting = window
                     .app_handle()

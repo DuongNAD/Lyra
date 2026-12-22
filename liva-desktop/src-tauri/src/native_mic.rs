@@ -61,6 +61,8 @@ static ACTIVE_MIC: Mutex<Option<ActiveMic>> = Mutex::new(None);
 /// Mỗi lúc chỉ một lần mở; lần cũ đến lượt sau lần mới thì tự bỏ.
 static OPENING: Mutex<()> = Mutex::new(());
 static LATEST_SESSION: AtomicU32 = AtomicU32::new(0);
+/// Tăng mỗi khi trang đang nhận âm biến mất, để lần mở còn dang dở của trang đó tự đóng.
+static PAGE: AtomicU32 = AtomicU32::new(0);
 
 fn take_active(session: Option<u32>) -> Option<ActiveMic> {
     let mut guard = ACTIVE_MIC.lock().unwrap_or_else(|e| e.into_inner());
@@ -74,6 +76,19 @@ fn take_active(session: Option<u32>) -> Option<ActiveMic> {
 pub fn stop_native_mic() {
     if let Some(active) = take_active(None) {
         active.close();
+    }
+}
+
+/// Trang trong cửa sổ `label` nạp lại, bị treo hoặc cửa sổ bị huỷ: không còn ai gửi lệnh dừng,
+/// nên vỏ tự đóng micro.
+pub fn on_page_gone(label: &str) {
+    if label != "widget" {
+        return;
+    }
+    PAGE.fetch_add(1, Ordering::SeqCst);
+    // Lấy ra ngay tại đây để không đóng nhầm micro mà trang mới sắp mở.
+    if let Some(active) = take_active(None) {
+        tauri::async_runtime::spawn_blocking(move || active.close());
     }
 }
 
@@ -117,6 +132,7 @@ pub async fn voice_mic_start(
             "Cốc đang giữ tuyến thoại nên không mở micro của máy",
         ));
     }
+    let page = PAGE.load(Ordering::SeqCst);
     let coordinator = coordinator_state
         .0
         .lock()
@@ -147,6 +163,10 @@ pub async fn voice_mic_start(
             capture,
             aec_owner,
         });
+        if PAGE.load(Ordering::SeqCst) != page {
+            stop_native_mic();
+            return Err(NativeMicError::new("failure", "Trang mở micro không còn"));
+        }
         // Cốc có thể đã chiếm tuyến trong lúc micro đang mở.
         if liva_native_core::cup::is_cup_route_active() {
             stop_native_mic();
@@ -279,6 +299,26 @@ mod tests {
     fn tat_aec_bang_bien_moi_truong_thi_giu_micro_webview() {
         assert!(!native_mic_allowed(false));
         assert_eq!(native_mic_allowed(true), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn chi_trang_widget_bien_mat_moi_huy_lan_mo_dang_do() {
+        let before = PAGE.load(Ordering::SeqCst);
+        on_page_gone("dashboard");
+        assert_eq!(PAGE.load(Ordering::SeqCst), before);
+        on_page_gone("widget");
+        assert_eq!(PAGE.load(Ordering::SeqCst), before + 1);
+    }
+
+    /// Các đường này cần cửa sổ và micro thật để chạy, nên chỉ giữ cho chúng không bị gỡ nhầm.
+    #[test]
+    fn vo_dong_micro_o_moi_duong_mat_trang_va_khi_coc_chiem_tuyen() {
+        let shell = include_str!("lib.rs");
+        assert_eq!(shell.matches("native_mic::on_page_gone(").count(), 3);
+        assert!(shell.contains("spawn_blocking(native_mic::stop_native_mic)"));
+        let mic = include_str!("native_mic.rs");
+        let prod = mic.split("mod tests").next().unwrap();
+        assert!(prod.contains("coordinator.enable_aec()"));
     }
 
     #[test]
