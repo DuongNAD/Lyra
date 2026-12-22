@@ -1,7 +1,7 @@
 ---
 title: "Crate liva-desktop (src-tauri): vỏ ứng dụng Tauri v2"
-updated: 2026-12-22
-commit: 791e29bf6
+updated: 2026-12-23
+commit: a7c679e1c
 status: living
 covers:
   - liva-desktop/src-tauri/Cargo.toml
