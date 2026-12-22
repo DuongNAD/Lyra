@@ -252,9 +252,7 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
 
   watch(isThinking, (val, previous) => {
     engineRef.value?.setThinking?.(val);
-    if (val && engineRef.value?.triggerMotion) {
-      engineRef.value.triggerMotion();
-    }
+    // Không `triggerMotion` lúc bắt đầu nghĩ: nó loé mặt vui ngay khi người dùng vừa kể chuyện buồn.
     // Đứng yên trong lúc nghĩ để người dùng còn đọc được câu trả lời đang tới;
     // chỉ đi lang thang lại khi không có hành động theo ngữ cảnh đang chạy.
     if (val) {

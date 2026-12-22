@@ -74,6 +74,7 @@ import {
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
 import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
@@ -805,6 +806,9 @@ let microExprIntensity = 0;
 let microExprFading = false;
 // Cảm xúc do LLM (SET_EXPRESSION) hoặc phản ứng ngắn (TRIGGER_MOTION): lên, giữ, tự tắt.
 const emotionLayer = new EmotionLayer();
+// Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
+const mood = new AvatarMood();
+const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
 const TRIGGER_MOTION_HOLD_S = 0.6;
 // Trạng thái viền sáng (rimListen / rimThink / rimSpeak) dùng lại logic từ useAvatarRimState.
 const rimState = useAvatarRimState();
@@ -989,8 +993,8 @@ function updateIdle(delta: number) {
 
   const hasAnimationClip = (key: AvatarClipState): boolean =>
     typeof animation.hasClip === 'function' && animation.hasClip(key);
-  const availableFidgets = KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) =>
-    hasAnimationClip(key)
+  const availableFidgets = mood.filterFidgets(
+    KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) => hasAnimationClip(key))
   );
   const lifeSample = idleLifeLayer.update(safeDelta, {
     isCalmIdle,
@@ -1334,7 +1338,11 @@ function updateMicroExpressions(delta: number) {
 
   if (!activeMicroExpr) {
     if (microExprTimer >= nextMicroExprAt) {
-      activeMicroExpr = weightedRandom(['happy', 'relaxed', 'surprised'], [0.5, 0.35, 0.15]);
+      const options = mood.filterMicroExpressions(['happy', 'relaxed', 'surprised']);
+      activeMicroExpr = weightedRandom(
+        options,
+        options.map((name) => MICRO_EXPR_WEIGHTS[name])
+      );
       microExprIntensity = 0;
       microExprFading = false;
       microExprTimer = 0;
@@ -1368,6 +1376,8 @@ function updateMicroExpressions(delta: number) {
 }
 
 function updateEmotions(delta: number) {
+  keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
+  mood.update(delta);
   emotionLayer.update(delta, vrm?.expressionManager ?? null, {
     paused: faceTrackingActive,
     speaking: isAudioActive || proceduralLipSyncActive,
@@ -1676,6 +1686,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
           vrm = null;
         }
         emotionLayer.reset();
+        mood.reset();
 
         VRMUtils.removeUnnecessaryVertices(gltf.scene);
         VRMUtils.combineSkeletons(gltf.scene);
@@ -1779,6 +1790,7 @@ function disposeAll() {
     vrm = null;
   }
   emotionLayer.reset();
+  mood.reset();
   aliveLayer.reset();
   idleLifeLayer.reset();
   speechGestureLayer.reset();
@@ -2083,7 +2095,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'LOCOMOTION_JUMP': {
       workerLocomotionActive = true;
-      workerLocomotion.jump();
+      if (mood.resolveGesture('jump')) workerLocomotion.jump();
       break;
     }
 
@@ -2268,7 +2280,8 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'PLAY_GESTURE': {
       idleLifeLayer.notifyActivity();
-      animation.playGesture(msg.name);
+      const gesture = mood.resolveGesture(msg.name);
+      if (gesture) animation.playGesture(gesture);
       break;
     }
 
@@ -2279,11 +2292,10 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     }
 
     case 'SET_EXPRESSION': {
-      emotionLayer.set(
-        msg.emotion,
-        msg.intensity,
-        msg.holdMs === undefined ? undefined : msg.holdMs / 1000
-      );
+      const holdS = msg.holdMs === undefined ? undefined : msg.holdMs / 1000;
+      emotionLayer.set(msg.emotion, msg.intensity, holdS);
+      mood.set(msg.emotion, holdS);
+      releaseClashingGesture(mood, animation);
       break;
     }
 
@@ -2445,8 +2457,8 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'TRIGGER_MOTION': {
       // Phản ứng ngắn rồi tự tắt; không đè lên cảm xúc SET_EXPRESSION còn đang giữ.
-      const expr = weightedRandom(['happy', 'surprised', 'relaxed'], [0.45, 0.3, 0.25]);
-      emotionLayer.pulse(expr, 0.4 + Math.random() * 0.4, TRIGGER_MOTION_HOLD_S);
+      const reaction = mood.pickReaction();
+      emotionLayer.pulse(reaction.expression, reaction.intensity, TRIGGER_MOTION_HOLD_S);
       break;
     }
 

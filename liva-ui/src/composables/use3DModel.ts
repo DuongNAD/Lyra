@@ -89,6 +89,7 @@ import {
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
 import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
@@ -166,6 +167,7 @@ export interface Use3DModelReturn {
   stepLocomotion?: (stepDistance: number, speed: number, airborne: boolean, fixedDelta: number) => void;
   setDangleState: (active: boolean, velocityX?: number) => void;
   playGesture: (name: GestureName) => void;
+  allowsJump: () => boolean;
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
@@ -545,6 +547,9 @@ export function use3DModel(
 
   // Cảm xúc (setExpression) và phản ứng ngắn (triggerMotion): lên, giữ, tự tắt — cập nhật trong animate().
   const emotionLayer = new EmotionLayer();
+  // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
+  const mood = new AvatarMood();
+  const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
   const TRIGGER_MOTION_HOLD_S = 0.6;
 
   // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + K241 hành vi hội thoại)
@@ -906,6 +911,7 @@ export function use3DModel(
    */
   function disposePreviousModel() {
     emotionLayer.reset();
+    mood.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
     speechGestureLayer.reset();
@@ -1326,6 +1332,8 @@ export function use3DModel(
         updateMicroExpressions(delta);
 
         // Emotion layer (setExpression / triggerMotion), yields to face tracking
+        keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
+        mood.update(delta);
         emotionLayer.update(delta, vrm.value.expressionManager ?? null, {
           paused: faceTrackingActive,
           speaking: lipSyncActive || audioAnalyserActive,
@@ -1589,8 +1597,8 @@ export function use3DModel(
 
     const hasAnimationClip = (key: AvatarClipState): boolean =>
       typeof animation.hasClip === 'function' && animation.hasClip(key);
-    const availableFidgets = KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) =>
-      hasAnimationClip(key)
+    const availableFidgets = mood.filterFidgets(
+      KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) => hasAnimationClip(key))
     );
     const lifeSample = idleLifeLayer.update(safeDelta, {
       isCalmIdle,
@@ -2074,9 +2082,11 @@ export function use3DModel(
     if (!activeMicroExpr) {
       // Schedule next micro-expression
       if (microExprTimer >= nextMicroExprAt) {
-        const options = ['happy', 'relaxed', 'surprised'];
-        const weights = [0.5, 0.35, 0.15]; // Happy most common
-        activeMicroExpr = weightedRandom(options, weights);
+        const options = mood.filterMicroExpressions(['happy', 'relaxed', 'surprised']);
+        activeMicroExpr = weightedRandom(
+          options,
+          options.map((name) => MICRO_EXPR_WEIGHTS[name])
+        );
         microExprIntensity = 0;
         microExprFading = false;
         microExprTimer = 0;
@@ -2121,12 +2131,15 @@ export function use3DModel(
   // ═══════════════════════════════════════════
   function triggerMotion() {
     // Phản ứng ngắn rồi tự tắt; không đè lên cảm xúc setExpression còn đang giữ.
-    const expr = weightedRandom(['happy', 'surprised', 'relaxed'], [0.45, 0.3, 0.25]);
-    emotionLayer.pulse(expr, 0.4 + Math.random() * 0.4, TRIGGER_MOTION_HOLD_S); // NOSONAR
+    const reaction = mood.pickReaction();
+    emotionLayer.pulse(reaction.expression, reaction.intensity, TRIGGER_MOTION_HOLD_S);
   }
 
   function setExpression(emotion: string, intensity?: number, holdMs?: number) {
-    emotionLayer.set(emotion, intensity, holdMs === undefined ? undefined : holdMs / 1000);
+    const holdS = holdMs === undefined ? undefined : holdMs / 1000;
+    emotionLayer.set(emotion, intensity, holdS);
+    mood.set(emotion, holdS);
+    releaseClashingGesture(mood, animation);
   }
 
   // ═══════════════════════════════════════════
@@ -2355,6 +2368,7 @@ export function use3DModel(
       isBlinking = false;
     }
     emotionLayer.reset();
+    mood.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
     speechGestureLayer.reset();
@@ -2481,8 +2495,11 @@ export function use3DModel(
     setDangleState,
     playGesture: (name: GestureName) => {
       idleLifeLayer.notifyActivity();
-      animation.playGesture(name);
+      const gesture = mood.resolveGesture(name);
+      if (gesture) animation.playGesture(gesture);
     },
+    /** Đường dự phòng nhảy bằng locomotion ở luồng chính nên hỏi tâm trạng trước. */
+    allowsJump: () => mood.resolveGesture('jump') !== null,
     setInspecting: (active: boolean) => {
       inspecting = active;
       if (active) idleLifeLayer.notifyActivity();

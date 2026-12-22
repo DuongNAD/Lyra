@@ -170,6 +170,7 @@ const {
   getLoadedClips,
   setDangleState,
   playGesture,
+  allowsJump,
   getScreenBounds,
   loadModel,
   loadAnimationClips,
@@ -521,7 +522,7 @@ function teleportAvatar(x: number, y: number) {
 function jumpAvatar() {
   if (isWorkerActive.value) {
     locomotionJump();
-  } else {
+  } else if (allowsJump?.() ?? true) {
     locomotion.jump();
   }
 }

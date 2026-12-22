@@ -1337,6 +1337,11 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'PLAY_GESTURE', name });
   }
 
+  /** Worker tự chặn nhảy theo tâm trạng; chỉ đường dự phòng cần hỏi ở luồng chính. */
+  function allowsJump(): boolean {
+    return fallbackModel?.allowsJump?.() ?? true;
+  }
+
   function setInspecting(active: boolean) {
     if (!isWorkerActive.value) {
       runFallback((m) => m.setInspecting(active));
@@ -1897,6 +1902,7 @@ export function useAvatarWorkerBridge(
     },
     setDangleState,
     playGesture,
+    allowsJump,
     setInspecting,
     setThinking,
     setListening,

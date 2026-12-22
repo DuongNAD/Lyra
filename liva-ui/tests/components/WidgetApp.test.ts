@@ -867,7 +867,8 @@ describe('WidgetApp.vue', () => {
     await nextTick();
     await wrapper.get('button[title="wg_interrupt"]').trigger('click');
     expect(voiceMock.interrupt).toHaveBeenCalled();
-    expect(avatarEngineMock.triggerMotion).toHaveBeenCalled();
+    // Bắt đầu nghĩ không còn gọi triggerMotion (loé mặt vui lệch với chuyện người dùng đang kể).
+    expect(avatarEngineMock.triggerMotion).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 

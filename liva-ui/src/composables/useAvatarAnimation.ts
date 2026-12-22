@@ -294,6 +294,8 @@ export interface AvatarAnimationApi {
   speakingWeight?: number;
   getState: () => LocomotionState;
   playGesture: (name: GestureName) => void;
+  /** Nhả êm cử chỉ đang phát (cảm xúc mới đến mà cử chỉ không còn hợp). */
+  releaseGesture?: () => void;
   /** `true` khi đang phát một cử chỉ/clip tạm thời (K217 / KA6). */
   isGestureActive?: () => boolean;
   /** Khoá cử chỉ/clip đang phát hiện tại, hoặc `null` khi rảnh. */
@@ -782,10 +784,10 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     return evaluateGestureEnvelope(time, duration, fadeInS, fadeOutS);
   }
 
-  function playGesture(name: GestureName) {
-    // Cử chỉ mới đến khi cử chỉ cũ còn chạy: trước đây `gestureTime = 0` làm trọng số rơi từ ~1
+  function releaseGesture() {
+    // Đổi/bỏ cử chỉ khi cử chỉ cũ còn chạy: trước đây `gestureTime = 0` làm trọng số rơi từ ~1
     // xuống 0 trong một khung, tay giật về tư thế đứng rồi mới trộn lại. Giữ cử chỉ cũ chạy tiếp
-    // như một lớp đang rút ra, nhả dần trong lúc cử chỉ mới trộn vào.
+    // như một lớp đang rút ra, nhả dần (trong lúc cử chỉ mới, nếu có, trộn vào).
     if (gesture) {
       const w = gestureEnvelopeAt(gesture, gestureTime);
       if (w > 0.01) {
@@ -795,8 +797,13 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         outgoingGestureElapsed = 0;
       }
     }
-    gesture = name;
+    gesture = null;
     gestureTime = 0;
+  }
+
+  function playGesture(name: GestureName) {
+    releaseGesture();
+    gesture = name;
   }
 
   function setThinking(active: boolean) {
@@ -1438,6 +1445,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     },
     getState: () => state,
     playGesture,
+    releaseGesture,
     isGestureActive: () => gesture !== null,
     getActiveGesture: () => gesture,
     setInspecting: (active) => { inspecting = active; },
