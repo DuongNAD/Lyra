@@ -43,6 +43,68 @@ REMOTE_DEBUG_PORT="${LIVA_CUP_REMOTE_DEBUG_PORT:-}"
 # Tuyệt đối KHÔNG bật --ignore-gpu-blocklist hay --use-gl=egl.
 USE_ANGLE_BACKEND="${LIVA_CUP_USE_ANGLE:-}"
 
+# Báo systemd là kiosk còn sống (WatchdogSec= trong liva-cup-kiosk.service). Không chạy dưới systemd thì bỏ qua.
+kick_watchdog() {
+  if [[ -n "${NOTIFY_SOCKET:-}" ]] && command -v systemd-notify >/dev/null 2>&1; then
+    systemd-notify WATCHDOG=1 2>/dev/null || true
+  fi
+}
+
+# Tổng số lượt vẽ GPU đã xong từ lúc bật máy (hàng đợi `render` của V3D). Không đọc được thì in rỗng.
+gpu_render_jobs() {
+  local f
+  for f in ${LIVA_CUP_GPU_STATS:-/sys/devices/platform/axi/*.v3d/gpu_stats /sys/devices/platform/soc*/*.v3d/gpu_stats}; do
+    if [[ -r "$f" ]]; then
+      awk '$1 == "render" { print $3; exit }' "$f" 2>/dev/null || true
+      return 0
+    fi
+  done
+}
+
+# Không có màn nào đang hiện: rút cáp (labwc không còn output nào bật) hoặc màn bị tắt bằng `wlopm --off`.
+# Khi đó Chromium ngừng vẽ là đúng (đo trên Pi 5: 0 lượt/15 s ở cả hai ca), không phải trang treo. Hỏi labwc chứ
+# không đọc /sys/class/drm, vì Pi chạy màn ảo (NOOP-1) thì mọi cổng HDMI đều "disconnected" mà trang vẫn phải vẽ.
+# Rút cáp thật thì labwc bỏ hẳn output nên wlr-randr in rỗng mà vẫn thoát 0; không nối được labwc thì thoát 1.
+# Không hỏi được thì trả về "đang hiện" để bộ canh vẫn làm việc.
+no_screen_showing() {
+  local out
+  if out="$(timeout 5 wlr-randr 2>/dev/null)" && ! grep -q 'Enabled: yes' <<<"$out"; then
+    return 0
+  fi
+  if command -v wlopm >/dev/null 2>&1 && out="$(timeout 5 wlopm 2>/dev/null)" && [[ -n "$out" ]] \
+    && ! grep -qE ' on$' <<<"$out"; then
+    return 0
+  fi
+  return 1
+}
+
+# Chạy nền cạnh Chromium: chỉ báo "còn sống" khi màn hình thật sự có khung mới. Trang sập ("Aw, Snap!") hay
+# treo thì tiến trình trình duyệt vẫn sống nên Restart=always không thấy; ở đây số lượt vẽ đứng yên, systemd
+# hết hạn WatchdogSec rồi mở lại kiosk. Trang cốc luôn có nền hạt chuyển động, kể cả lúc ngủ hay mất nối LIVA.
+# Mốc 20 lượt mỗi kỳ để đồng hồ trên thanh tác vụ của labwc (vài lượt mỗi phút) không bị tính là trang sống.
+watch_frames() {
+  local period="${LIVA_CUP_FRAME_CHECK_SECS:-15}" last now
+  # Phải ngắn hơn WatchdogSec (60 s): số sai hay quá lớn sẽ làm systemd mở lại kiosk mãi.
+  if [[ ! "$period" =~ ^[1-9][0-9]?$ ]] || (( period > 30 )); then
+    echo "[warn] LIVA_CUP_FRAME_CHECK_SECS không hợp lệ ('$period', cần 1-30); dùng mặc định 15s" >&2
+    period=15
+  fi
+  last="$(gpu_render_jobs)"
+  # `$$` là pid của Chromium sau lệnh `exec` bên dưới: trình duyệt thoát thì vòng này thoát theo.
+  while sleep "$period" && kill -0 "$$" 2>/dev/null; do
+    now="$(gpu_render_jobs)"
+    if [[ ! "$now" =~ ^[0-9]+$ || ! "$last" =~ ^[0-9]+$ ]]; then
+      # Máy không có số liệu GPU: không đoán, coi như còn sống (giống trước khi có bộ canh này).
+      kick_watchdog
+    elif (( now - last >= 20 )) || no_screen_showing; then
+      kick_watchdog
+    else
+      echo "[warn] Kiosk không có khung hình mới trong ${period}s ($(( now - last )) lượt vẽ)" >&2
+    fi
+    last="$now"
+  done
+}
+
 rotate_display_180() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "[dry-run] wlr-randr --output \"$DISPLAY_OUTPUT\" --transform 180"
@@ -111,6 +173,7 @@ wait_for_bridge() {
       retry_sleep=2
     fi
 
+    kick_watchdog
     sleep "$retry_sleep"
   done
 }
@@ -136,6 +199,21 @@ find_chromium() {
   return 1
 }
 
+# Hồ sơ Chromium (cache, số liệu nội bộ, cơ sở dữ liệu) nằm trọn trong RAM: trang cốc không lưu gì cần giữ,
+# quyền mic/camera đến từ policy managed. Để trên thẻ thì Chromium ghi ~50 MB/giờ suốt ngày (đo trên Pi 5
+# 21-22/12/2026), và rút điện giữa chừng có thể làm hỏng hồ sơ. Mỗi lần mở lại kiosk là một hồ sơ sạch.
+# Thứ tự: LIVA_CUP_PROFILE_DIR (đặt tay) > RUNTIME_DIRECTORY (liva-cup-kiosk.service) > XDG_RUNTIME_DIR.
+# Không có thư mục RAM nào thì in rỗng: Chromium dùng hồ sơ mặc định trên thẻ như trước.
+chromium_profile_dir() {
+  if [[ -n "${LIVA_CUP_PROFILE_DIR:-}" ]]; then
+    echo "$LIVA_CUP_PROFILE_DIR"
+  elif [[ -n "${RUNTIME_DIRECTORY:-}" ]]; then
+    echo "${RUNTIME_DIRECTORY%%:*}/chromium"
+  elif [[ -n "${XDG_RUNTIME_DIR:-}" && -w "${XDG_RUNTIME_DIR}" ]]; then
+    echo "${XDG_RUNTIME_DIR}/liva-cup-chromium"
+  fi
+}
+
 rotate_display_180
 wait_for_bridge
 CHROMIUM_BIN="$(find_chromium)"
@@ -152,7 +230,22 @@ CHROMIUM_ARGS=(
   # Trang cốc lang="vi" nhưng chữ ít: Chromium tưởng tiếng khác và bật bong bóng "Dịch trang này?"
   # che góc màn (gặp trên Pi 5 thật 09/12/2026, K74). Kiosk không có ai bấm tắt nên tắt hẳn.
   --disable-features=Translate
+  --no-first-run
+  # Kiosk chỉ mở trang cốc nội bộ: không cần tiện ích Pi OS cài sẵn (chặn quảng cáo, h264ify) và không tải
+  # thành phần phụ của trình duyệt lúc đang chạy (Chromium vẫn được cập nhật qua apt).
+  --disable-extensions
+  --disable-component-update
+  # Pi OS bật --force-renderer-accessibility cho mọi trang: dựng cây trợ năng mà kiosk không ai đọc.
+  --disable-renderer-accessibility
 )
+
+PROFILE_DIR="$(chromium_profile_dir)"
+if [[ -n "$PROFILE_DIR" ]]; then
+  # Trần cache đĩa 64 MB: thư mục RAM này dùng chung với PipeWire và Wayland của phiên, không được để đầy.
+  CHROMIUM_ARGS+=("--user-data-dir=${PROFILE_DIR}" --disk-cache-size=67108864)
+else
+  echo "[warn] Không có thư mục RAM cho hồ sơ Chromium; dùng hồ sơ mặc định trên thẻ nhớ" >&2
+fi
 
 if [[ -n "$USE_ANGLE_BACKEND" ]]; then
   case "$USE_ANGLE_BACKEND" in
@@ -183,6 +276,12 @@ CHROMIUM_ARGS+=("$BRIDGE_URL")
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[dry-run] exec $CHROMIUM_BIN ${CHROMIUM_ARGS[*]}"
   exit 0
+fi
+
+if [[ -n "${NOTIFY_SOCKET:-}" ]]; then
+  kick_watchdog
+  watch_frames &
+  unset NOTIFY_SOCKET WATCHDOG_USEC WATCHDOG_PID
 fi
 
 exec "$CHROMIUM_BIN" "${CHROMIUM_ARGS[@]}"

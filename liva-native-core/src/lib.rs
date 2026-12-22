@@ -480,6 +480,69 @@ pub async fn load_configured_router_model(state: Arc<AppState>, force: bool) {
     let _ = try_load_configured_router_model(state, force).await;
 }
 
+/// Quyết định nạp router (hàm thuần, để test bảng).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouterLoadDecision {
+    /// Engine rỗng, hoặc đang giữ model khác mà người gọi được phép tráo.
+    LoadNew,
+    /// Engine đã giữ đúng model cấu hình.
+    AlreadyLoaded,
+    /// Engine giữ model khác và người gọi (autoload) không được tráo ngầm.
+    Refuse(&'static str),
+}
+
+/// `loaded`: đường dẫn model engine đang giữ (None khi engine rỗng). `force`:
+/// `true` cho Setup sau khi tải và `update_config` (được tráo); `false` cho
+/// autoload lúc khởi động (chỉ điền engine rỗng, không tráo ngầm).
+pub fn decide_router_load(
+    loaded: Option<&std::path::Path>,
+    configured: &std::path::Path,
+    force: bool,
+) -> RouterLoadDecision {
+    match loaded {
+        None => RouterLoadDecision::LoadNew,
+        Some(p) if p == configured => RouterLoadDecision::AlreadyLoaded,
+        Some(_) if force => RouterLoadDecision::LoadNew,
+        Some(_) => {
+            RouterLoadDecision::Refuse("Model đang chạy khác cấu hình. Hãy kiểm tra model đã chọn.")
+        }
+    }
+}
+
+#[cfg(test)]
+mod decide_router_load_tests {
+    use super::{RouterLoadDecision as D, decide_router_load as dec};
+    use std::path::Path;
+
+    #[test]
+    fn ac01_bang_quyet_dinh_nap_router() {
+        let a = Path::new("a.gguf");
+        let b = Path::new("b.gguf");
+        // Engine rỗng: nạp, bất kể force.
+        assert_eq!(dec(None, b, false), D::LoadNew);
+        assert_eq!(dec(None, b, true), D::LoadNew);
+        // Cùng đường dẫn: không nạp lại.
+        assert_eq!(dec(Some(b), b, false), D::AlreadyLoaded);
+        assert_eq!(dec(Some(b), b, true), D::AlreadyLoaded);
+        // Khác đường dẫn từ Setup/update_config (force): tráo sang model cấu hình.
+        assert_eq!(dec(Some(a), b, true), D::LoadNew);
+        // Khác đường dẫn từ autoload: từ chối, không tráo ngầm, không báo sẵn sàng.
+        assert!(matches!(dec(Some(a), b, false), D::Refuse(_)));
+    }
+
+    #[test]
+    fn ac01_ly_do_tu_choi_khong_lo_duong_dan() {
+        let D::Refuse(why) = dec(
+            Some(Path::new("/x/y/a.gguf")),
+            Path::new("/x/y/b.gguf"),
+            false,
+        ) else {
+            panic!("phải từ chối")
+        };
+        assert!(!why.contains('/') && !why.contains('\\') && !why.contains(".gguf"));
+    }
+}
+
 /// Như [`load_configured_router_model`] nhưng trả lý do khi nạp lỗi, để Setup
 /// không báo "sẵn sàng" khi model chưa thật sự nạp.
 pub async fn try_load_configured_router_model(
@@ -504,10 +567,7 @@ pub async fn try_load_configured_router_model(
         Ok(path) => path,
         Err(error) => {
             tracing::error!("Từ chối nạp router model {:?}: {}", model_path, error);
-            return Err(format!(
-                "từ chối nạp model {}: {error}",
-                model_path.display()
-            ));
+            return Err("Xác minh tệp model thất bại. Hãy kiểm tra lại gói tải.".to_string());
         }
     };
     let mmproj_path = match configured_mmproj_path() {
@@ -526,8 +586,21 @@ pub async fn try_load_configured_router_model(
     // Keep the vision projector path current so `vision:ask` can lazily build
     // the multimodal context for a VL model.
     llm_manager.set_mmproj_path(mmproj_path);
-    if llm_manager.engine.is_some() && (!force || llm_manager.current_model_path == model_path) {
-        return Ok(RouterLoadOutcome::AlreadyLoaded);
+    let loaded = llm_manager
+        .engine
+        .is_some()
+        .then(|| llm_manager.current_model_path.clone());
+    match decide_router_load(loaded.as_deref(), &model_path, force) {
+        RouterLoadDecision::AlreadyLoaded => return Ok(RouterLoadOutcome::AlreadyLoaded),
+        RouterLoadDecision::Refuse(why) => {
+            tracing::warn!(
+                "Từ chối tráo ngầm router model: đang chạy {:?}, cấu hình {:?}",
+                loaded,
+                model_path
+            );
+            return Err(why.to_string());
+        }
+        RouterLoadDecision::LoadNew => {}
     }
     tracing::info!("Loading router model {:?}...", model_path);
     match llm_manager.swap_model(&model_path, None, None, None).await {
@@ -538,10 +611,7 @@ pub async fn try_load_configured_router_model(
         }
         Err(e) => {
             tracing::error!("Failed to load router model {:?}: {}", model_path, e);
-            Err(format!(
-                "không nạp được model {}: {e}",
-                model_path.display()
-            ))
+            Err("Không nạp được model vào engine. Kiểm tra nhật ký cục bộ.".to_string())
         }
     }
 }
