@@ -328,36 +328,61 @@ impl<'a> SkillStore<'a> {
         }
         let conn = self.db.readers.get().map_err(|e| e.to_string())?;
 
-        // Một placeholder cho mỗi id. Không nội suy chuỗi vào SQL — `skill_id` đến
-        // từ payload lệnh trên WS 8002 (không xác thực), nên nó là dữ liệu người
-        // ngoài kiểm soát.
-        let cho = vec!["?"; skill_ids.len()].join(",");
-        let sql = format!(
-            "SELECT skill_id, kind, evidence_status,
-                    COUNT(DISTINCT merge_key)
-                      + SUM(CASE WHEN merge_key IS NULL THEN 1 ELSE 0 END) AS n
-             FROM skill_signals
-             WHERE skill_id IN ({cho})
-             GROUP BY skill_id, kind, evidence_status
-             ORDER BY skill_id, kind, evidence_status"
-        );
-        let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let hang = st
-            .query_map(rusqlite::params_from_iter(skill_ids.iter()), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
+        // Chia lô <= 400 skill_id (2 * 400 = 800 bind params < 999 giới hạn SQLite cũ),
+        // đồng thời loại trùng skill_id để không đếm lặp giữa các lô.
+        // Với mỗi (skill_id, kind, merge_key) khác NULL, chỉ tính bản ghi mới nhất (MAX(signal_id))
+        // để tín hiệu bị `refuted` về sau thực sự hồi hình phạt về 0.
+        const MAX_SKILL_ID_CHUNK: usize = 400;
+        let mut unique_ids: Vec<&str> = Vec::with_capacity(skill_ids.len());
+        let mut seen = std::collections::HashSet::with_capacity(skill_ids.len());
+        for id in skill_ids {
+            if seen.insert(id.as_str()) {
+                unique_ids.push(id.as_str());
+            }
+        }
 
-        for (skill_id, kind, ev, n) in hang {
-            if let Some(t) = ra.get_mut(&skill_id) {
-                t.theo_loai.push((kind, ev, n));
+        for chunk in unique_ids.chunks(MAX_SKILL_ID_CHUNK) {
+            let cho = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT skill_id, kind, evidence_status, COUNT(*) AS n
+                 FROM (
+                     SELECT skill_id, kind, evidence_status
+                     FROM skill_signals
+                     WHERE skill_id IN ({cho}) AND merge_key IS NULL
+                     UNION ALL
+                     SELECT s.skill_id, s.kind, s.evidence_status
+                     FROM skill_signals s
+                     INNER JOIN (
+                         SELECT skill_id, kind, merge_key, MAX(signal_id) AS max_id
+                         FROM skill_signals
+                         WHERE skill_id IN ({cho}) AND merge_key IS NOT NULL
+                         GROUP BY skill_id, kind, merge_key
+                     ) latest ON s.signal_id = latest.max_id
+                 )
+                 GROUP BY skill_id, kind, evidence_status
+                 ORDER BY skill_id, kind, evidence_status"
+            );
+            let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let hang = st
+                .query_map(
+                    rusqlite::params_from_iter(chunk.iter().chain(chunk.iter())),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+
+            for (skill_id, kind, ev, n) in hang {
+                if let Some(t) = ra.get_mut(&skill_id) {
+                    t.theo_loai.push((kind, ev, n));
+                }
             }
         }
         Ok(ra)
@@ -649,5 +674,51 @@ mod tests {
         assert!(st.history("khong-co").unwrap().is_empty());
         assert!(st.current_body("khong-co").unwrap().is_none());
         assert!(st.signal_counts("khong-co").unwrap().is_empty());
+    }
+
+    #[test]
+    fn ld04_10_refuted_merge_key_recovers_penalty_and_chunks_large_skill_ids() {
+        let d = db();
+        let st = SkillStore::new(&d);
+        st.upsert(&skill("id-recover", "recover", "thân")).unwrap();
+
+        st.record_signal(&Signal {
+            skill_id: "id-recover".to_string(),
+            kind: "tool_failure_affects_skill".to_string(),
+            evidence_status: Some("confirmed".to_string()),
+            merge_key: Some("mk-1".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let before = &st.signal_tallies(&["id-recover".to_string()]).unwrap()["id-recover"];
+        assert!(
+            before.hinh_phat() > 0.0,
+            "trước khi phản chứng phải có hình phạt"
+        );
+
+        // Ghi bằng chứng phản chứng cho cùng merge_key -> phải hồi hình phạt về 0.
+        st.record_signal(&Signal {
+            skill_id: "id-recover".to_string(),
+            kind: "tool_failure_affects_skill".to_string(),
+            evidence_status: Some("refuted".to_string()),
+            merge_key: Some("mk-1".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let after = &st.signal_tallies(&["id-recover".to_string()]).unwrap()["id-recover"];
+        assert_eq!(
+            after.tong_trong_so(),
+            0.0,
+            "LD04-10: merge_key đã bị refuted ở bản ghi mới nhất phải hồi tổng trọng số về 0, nhận {:?}",
+            after.theo_loai
+        );
+        assert_eq!(after.hinh_phat(), 0.0);
+
+        // Lô > 1000 skill_id vẫn chạy sạch nhờ chia chunk <= 500.
+        let many_ids: Vec<String> = (0..1_200).map(|i| format!("s-{i}")).collect();
+        let map = st
+            .signal_tallies(&many_ids)
+            .expect("LD04-10: 1200 skill_ids không được vượt SQLITE_MAX_VARIABLE_NUMBER");
+        assert_eq!(map.len(), 1_200);
     }
 }

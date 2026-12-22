@@ -278,6 +278,9 @@ test -x /usr/local/bin/liva-cup-check-audio
 test -f /opt/liva-cup/web/cup.html
 test -f /etc/systemd/system/liva-cup-bridge.service
 test -f /etc/chromium/policies/managed/liva-cup-media.json
+test -x /usr/local/bin/liva-cup-session-ended
+test -f /etc/systemd/system/liva-cup-relogin.service
+test -f /etc/lightdm/lightdm.conf.d/50-liva-cup.conf
 
 WP_LUA="/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua"
 WP_CONF="/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf"
@@ -418,7 +421,9 @@ test ! -e "$WP_LUA"
 test ! -e "$WP_CONF"
 test ! -e /etc/chromium/policies/managed/liva-cup-media.json
 # Mọi tệp install.sh đã cài vào /usr/local/bin phải biến mất (LA07: trước đây selftest và collect-logs bị sót).
-for leftover in liva-cup-selftest liva-cup-collect-logs liva-cup-kiosk liva-cup-check-audio; do
+test ! -e /etc/systemd/system/liva-cup-relogin.service
+test ! -e /etc/lightdm/lightdm.conf.d/50-liva-cup.conf
+for leftover in liva-cup-session-ended liva-cup-selftest liva-cup-collect-logs liva-cup-kiosk liva-cup-check-audio; do
   if [[ -e "/usr/local/bin/$leftover" ]]; then
     echo "[FAIL] uninstall.sh bỏ sót /usr/local/bin/$leftover" >&2
     exit 1

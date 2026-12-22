@@ -4,5 +4,6 @@
   ],
   "AudioCaptureAllowedUrls": [
     "http://127.0.0.1:9444"
-  ]
+  ],
+  "TranslateEnabled": false
 }

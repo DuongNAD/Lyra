@@ -1,7 +1,7 @@
 ---
 title: "Thành phần liva-ui: giao diện Vue 3"
-updated: 2026-12-16
-commit: 04dbdf1e
+updated: 2026-12-22
+commit: b7a465ac
 status: living
 covers:
   - liva-ui/package.json
@@ -30,13 +30,13 @@ covers:
 
 ## 1. Chạy và build
 
-- **Dev.** `npm run dev` trong `liva-ui/` chạy Vite ở cổng 5173 với `strictPort` và `host: true`, tức nghe trên mọi địa chỉ mạng của máy (`liva-ui/vite.config.ts:44-48`). `tauri dev` trỏ `devUrl` vào `http://localhost:5173` và không có `beforeDevCommand`, nên Vite phải chạy trước (`liva-desktop/src-tauri/tauri.conf.json:6-10`). Quy trình đầy đủ ở [Hướng dẫn phát triển](../03-phat-trien-van-hanh/03-huong-dan-phat-trien-va-debug.md).
+- **Dev.** `npm run dev` trong `liva-ui/` chạy Vite ở cổng 5173 với `strictPort` và `host: true`, tức nghe trên mọi địa chỉ mạng của máy (`liva-ui/vite.config.ts:46-50`). `tauri dev` trỏ `devUrl` vào `http://localhost:5173` và không có `beforeDevCommand`, nên Vite phải chạy trước (`liva-desktop/src-tauri/tauri.conf.json:6-10`). Quy trình đầy đủ ở [Hướng dẫn phát triển](../03-phat-trien-van-hanh/03-huong-dan-phat-trien-va-debug.md).
 - **Build.** `npm run build` là `vue-tsc -b && vite build` (`liva-ui/package.json:8`). `tauri build` chạy `npm run build:ui --prefix ..` (`liva-desktop/src-tauri/tauri.conf.json:9`), tức script `build:ui` của `package.json` gốc, script này gọi `npm run build -w liva-ui`.
 - **Trình duyệt thường.** Mở trang bằng trình duyệt không có Tauri thì giao diện không có backend: lõi không mở cổng nào cho giao diện (mục 3.2 và 3.3).
 
 ## 2. Các trang HTML và cấu hình Vite
 
-Vite build ba lối vào, `widget`, `dashboard` và `cup` (`liva-ui/vite.config.ts:34-38`). Mọi file trong `liva-ui/public/` được chép nguyên vào `dist/` mà không qua Vue.
+Vite build ba lối vào, `widget`, `dashboard` và `cup` (`liva-ui/vite.config.ts:36-40`). Mọi file trong `liva-ui/public/` được chép nguyên vào `dist/` mà không qua Vue.
 
 | Trang | Script khởi động → component gốc | Có trong bản build | Cửa sổ dùng nó |
 |---|---|---|---|
@@ -53,7 +53,8 @@ Cấu hình khác trong `liva-ui/vite.config.ts`:
 
 - `base: './'` để đường dẫn tài nguyên là tương đối, chạy được dưới giao thức của Tauri (`liva-ui/vite.config.ts:28`).
 - Chia vendor thành sáu chunk theo đường dẫn module: `vendor-three` (three, `@pixiv`), `vendor-pixi`, `vendor-ai` (`@mediapipe`), `vendor-qr` (`jsqr`, tải lười trong `liva-ui/src/workers/qrScanWorker.ts#loadJsQrDecoder` khi ghép đôi QR K251 và không preload trên `dist/cup.html`), `vendor-vue`, `vendor` (`liva-ui/vite.config.ts#vendorChunkName`); ngưỡng cảnh báo kích thước chunk 1000 kB (`liva-ui/vite.config.ts:30`).
-- `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:33`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
+- Tệp `.worklet.js` luôn được phát thành tệp riêng, không nhúng thành URL `data:` (`liva-ui/vite.config.ts:31-32`). CSP `script-src 'self'` của app đóng gói chặn `data:`, nên nếu bị nhúng thì micro của widget không khởi động. Test build thật: `liva-ui/tests/worklets/micWorkletBundle.test.ts`.
+- `rollupOptions.external` liệt kê `fs`, `path`, `os`, `crypto`, `child_process` (`liva-ui/vite.config.ts:35`). Theo ngữ nghĩa `external` của Rollup, các module này được để nguyên thành `import` thay vì đóng gói, nên một import lỡ tay không làm build thất bại mà chỉ hỏng lúc trình duyệt nạp chunk đó (chưa thử bằng một import thật).
 
 **Thị sai lệch trục của Cốc (N43, chưa nối).** `liva-ui/src/cup/cupOffAxisParallax.ts` (đưa vào từ gói vỏ Rev 6.2.1 tại `61e49430`) là module TypeScript thuần, không phụ thuộc runtime:
 
@@ -125,7 +126,7 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
 
 `WidgetApp.vue` nạp lười hai engine bằng `defineAsyncComponent`: `liva-ui/src/WidgetApp.vue#VRMEngine` (three.js + `@pixiv/three-vrm`; FBX qua `FBXLoader` trong `liva-ui/src/composables/use3DModel.ts:11`) và `liva-ui/src/WidgetApp.vue#Live2DEngine` (pixi.js 6 + `pixi-live2d-display/cubism2`, nạp động ở `liva-ui/src/components/Live2DEngine.vue:37-39`).
 
-- Lúc mount, kết quả `liva-ui/src/utils/HardwareDetector.ts#profileHardware` chỉ được ghi log; engine bị ép về 3D với `liva-ui/src/WidgetApp.vue#DEFAULT_WIDGET_MODEL` = `models/vrm/Liva.vrm`. File đó không có trong repo: `.gitignore` loại `*.vrm`. Nạp hỏng thì `VRMEngine` chỉ đặt `loadError`, không có mô hình dự phòng (`liva-ui/src/components/VRMEngine.vue#loadSelectedModel`).
+- Lúc mount, kết quả `liva-ui/src/utils/HardwareDetector.ts#profileHardware` chỉ được ghi log; engine bị ép về 3D với `liva-ui/src/WidgetApp.vue#DEFAULT_WIDGET_MODEL` = `models/vrm/Liva.vrm`. File đó không có trong repo: `.gitignore` loại `*.vrm`. Mọi ứng viên đều nạp hỏng, hoặc máy không khởi tạo được đồ hoạ, thì `VRMEngine` phát `avatarFailure` (`liva-ui/src/components/VRMEngine.vue#reportFailure`); widget ẩn canvas và hiện `liva-ui/src/components/AvatarFallback.vue` (quả cầu theo trạng thái nghe/nghĩ/nói kèm lời giải thích), ô chat vẫn dùng được. Trang Cốc không bật `hostHandlesFailure` nên vẫn hiện `loadError` như cũ. **[MỘT PHẦN]** — sau khi nhân vật đã hiện, lỗi chung của worker chỉ được ghi log, nên worker chết hẳn có thể để lại canvas đứng hình mà không có thông báo.
 - Tài nguyên có sẵn trong repo: 32 tệp bên thứ ba (`public/assets/live2d.min.js`, bộ Live2D `public/assets/models/pio/` và các tệp `.fbx`/Tripo dưới `public/models/`) đã bị gỡ khỏi repo công khai ở K268 (`liva-ui/src/utils/widgetAvatarConfig.ts#isRemovedBundledLive2DPath` chặn đường dẫn `pio` cũ trong cấu hình đã lưu, `liva-ui/src/utils/widgetAvatarConfig.ts#resolveEngineFromConfig` giữ chế độ 2D khi người dùng tự chọn model Live2D cục bộ và rơi về VRM mặc định khi chưa chọn); repo còn 33 hoạt ảnh VRMA tự dựng trong `liva-ui/public/animations/lyra/` (K217/K219/K221 — 6 trạng thái mặc định `DEFAULT_MIXAMO_CLIP_PATHS` đã trỏ trực tiếp sang bộ này, còn 6 tệp Mixamo `.fbx` cũ trong `liva-ui/public/animations/mixamo/` đã được gỡ khỏi repo công khai ở `#269`/`KA11` vì điều khoản Mixamo; xem `liva-ui/public/animations/mixamo/README.md`), các clip chuyển động mẫu Tripo ghép lên Lyra trong `liva-ui/public/animations/tripo/` **không** nằm trong repo (Paid Output, `.gitignore` chặn; khoá nào trong `avatar-animations.json` có `preferredClip` thì `liva-ui/src/composables/mixamoClipLoader.ts#loadMixamoAnimationSet` thử clip đó trước rồi mới dùng `clip` cũ, bảng lấy từ `liva-ui/src/utils/avatarAnimationRegistry.ts#getPreferredClipPaths`; cách dựng lại ở `liva-ui/public/animations/tripo/README.md`), và 28 hoạt ảnh VRMA trong `liva-ui/public/animations/vrma/` (`liva-ui/src/composables/vrmaClipLoader.ts#loadVrmaClip` qua `@pixiv/three-vrm-animation`; `liva-ui/src/composables/mixamoClipLoader.ts#loadMixamoAnimationSet` chọn loader theo đuôi `.vrma`/`.fbx`).
 - Chỉ `config_data`/`config_updated` mới đổi được engine và mô hình. Trong Tauri, `config_data` là kết quả `get_config` lúc widget kết nối, nên cấu hình đã lưu được áp dụng ngay sau mặc định trên; không có `config_updated` (mục 3.4). `liva-ui/src/utils/HardwareDetector.ts#detectOptimalEngine` chỉ được `AvatarGallery.vue` dùng cho chế độ `auto`.
 
@@ -166,7 +167,7 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
 `liva-ui/src/DashboardApp.vue` là khung một trang: thanh tiêu đề tự vẽ (`TitleBar.vue`: thu nhỏ, phóng to/thu về, nút đóng chỉ **ẩn** cửa sổ — `liva-ui/src/components/dashboard/TitleBar.vue#close`), thanh bên 14 mục + mục Cài đặt (thêm `reports` ở N22b và `cup` ở D14) (`liva-ui/src/components/dashboard/Sidebar.vue#settingsItem`), vùng nội dung bọc `<KeepAlive>` và thanh trạng thái. `onMounted` gọi `gateway.init()`. Các lớp phủ:
 
 - Đang nạp hồ sơ: hiện khi `isProfileLoading`; trong Tauri cờ này tắt ngay ở `connect`.
-- Form làm quen (`OnboardingForm.vue`): hiện khi hồ sơ rỗng, kiểm sau 3500 ms (`liva-ui/src/DashboardApp.vue#needsOnboarding`); gửi `update_user_profile`.
+- Form làm quen (`OnboardingForm.vue`): hiện khi hồ sơ rỗng, kiểm sau 3500 ms (`liva-ui/src/DashboardApp.vue#needsOnboarding`); gửi `update_user_profile`. Lớp phủ nằm dưới thanh tiêu đề nên các nút cửa sổ vẫn bấm được; phần dashboard phía sau mang `inert` nên phím Tab không đi vào.
 - "Smart GPU Wizard": chỉ hiện khi `gpuSetupStatus` khác rỗng, mà giá trị này không còn nơi đặt sau khi N4 gỡ nhánh WebSocket `gpu_setup_progress`. **[THIẾU]**
 - Lỗi render bắt bằng `onErrorCaptured` được in nguyên văn kèm stack vào vùng nội dung.
 

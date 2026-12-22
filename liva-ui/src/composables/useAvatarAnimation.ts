@@ -14,7 +14,7 @@
  * - Giữ tương thích ngược 100% cho lời gọi `setState`/`setMotionWeight` (CupApp.vue & test cũ).
  */
 import type { VRM } from "@pixiv/three-vrm";
-import { Vector3 } from "three";
+import { Euler, Quaternion, Vector3 } from "three";
 import {
   sampleVrmaChannels,
   type SampledVrmaChannels,
@@ -462,19 +462,46 @@ function lerpVec3(a: Vector3Tuple, b: Vector3Tuple, t: number): Vector3Tuple {
 }
 
 /** Trộn hai tư thế; xương chỉ có ở một bên vẫn được nội suy từ 0. */
+const blendQa = new Quaternion();
+const blendQb = new Quaternion();
+const blendEa = new Euler();
+const blendEb = new Euler();
+
+/**
+ * Trộn hai tư thế theo quaternion (slerp), không nội suy từng góc Euler.
+ *
+ * Vì sao: cùng một hướng xương có thể mang hai bộ góc Euler cách nhau rất xa (quanh ±180°, gần khoá
+ * gimbal). Clip cẳng tay của `wave_hello` quay liên tục chỉ ~613°/s nhưng bộ góc Euler của nó lật
+ * 109° giữa hai khung; nội suy từng góc lúc trộn vào làm cẳng tay giật 31,6° trong một khung
+ * (~1900°/s). `shy` lật 360° lúc trộn ra, giật 29°. Slerp đi đường ngắn nhất nên không phụ thuộc
+ * cách biểu diễn. Trọng số 0 hoặc 1 trả nguyên giá trị gốc để không đổi tư thế lúc không trộn.
+ */
 function blendPose(from: Pose, to: Pose, weight: number): Pose {
   const out: Record<string, Euler3> = {};
+  const w = Number.isFinite(weight) ? weight : 0;
   for (const bone of CONTROLLED_BONES) {
     const a = from[bone];
     const b = to[bone];
     if (!a && !b) continue;
     const av = a ?? ([0, 0, 0] as const);
     const bv = b ?? ([0, 0, 0] as const);
-    out[bone] = [
-      lerp(av[0], bv[0], weight),
-      lerp(av[1], bv[1], weight),
-      lerp(av[2], bv[2], weight),
-    ];
+    if (w <= 0) {
+      out[bone] = [av[0], av[1], av[2]];
+      continue;
+    }
+    if (w >= 1) {
+      out[bone] = [bv[0], bv[1], bv[2]];
+      continue;
+    }
+    if (av[0] === bv[0] && av[1] === bv[1] && av[2] === bv[2]) {
+      out[bone] = [av[0], av[1], av[2]];
+      continue;
+    }
+    blendQa.setFromEuler(blendEa.set(av[0], av[1], av[2], "XYZ"));
+    blendQb.setFromEuler(blendEb.set(bv[0], bv[1], bv[2], "XYZ"));
+    blendQa.slerp(blendQb, w);
+    blendEa.setFromQuaternion(blendQa, "XYZ");
+    out[bone] = [blendEa.x, blendEa.y, blendEa.z];
   }
   return out as Pose;
 }
@@ -595,6 +622,10 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
 
   let gesture: GestureName | null = null;
   let gestureTime = 0;
+  let outgoingGesture: GestureName | null = null;
+  let outgoingGestureTime = 0;
+  let outgoingGestureWeight = 0;
+  let outgoingGestureElapsed = 0;
   let inspecting = false;
   let thinking = false;
   let thinkingWeight = 0;
@@ -738,7 +769,32 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
   }
 
+  function gestureEnvelopeAt(name: GestureName, time: number): number {
+    const key = gestureToClipState(name);
+    const clip = clips.get(key);
+    if (!clip) return 0;
+    const duration = Math.max(clip.duration, Number.EPSILON);
+    const { fadeInS, fadeOutS } = resolveClipCrossfadeSeconds(
+      key,
+      CROSSFADE_DURATION_S.gestureIn,
+      CROSSFADE_DURATION_S.gestureOut,
+    );
+    return evaluateGestureEnvelope(time, duration, fadeInS, fadeOutS);
+  }
+
   function playGesture(name: GestureName) {
+    // Cử chỉ mới đến khi cử chỉ cũ còn chạy: trước đây `gestureTime = 0` làm trọng số rơi từ ~1
+    // xuống 0 trong một khung, tay giật về tư thế đứng rồi mới trộn lại. Giữ cử chỉ cũ chạy tiếp
+    // như một lớp đang rút ra, nhả dần trong lúc cử chỉ mới trộn vào.
+    if (gesture) {
+      const w = gestureEnvelopeAt(gesture, gestureTime);
+      if (w > 0.01) {
+        outgoingGesture = gesture;
+        outgoingGestureTime = gestureTime;
+        outgoingGestureWeight = w;
+        outgoingGestureElapsed = 0;
+      }
+    }
     gesture = name;
     gestureTime = 0;
   }
@@ -1174,6 +1230,33 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       pose = applyInspection(pose);
     }
 
+    if (outgoingGesture) {
+      outgoingGestureTime += safeDelta;
+      outgoingGestureElapsed += safeDelta;
+      const outKey = gestureToClipState(outgoingGesture);
+      const outClip = clips.get(outKey);
+      const fadeS = gesture
+        ? resolveClipCrossfadeSeconds(
+            gestureToClipState(gesture),
+            CROSSFADE_DURATION_S.gestureIn,
+            CROSSFADE_DURATION_S.gestureOut,
+          ).fadeInS
+        : CROSSFADE_DURATION_S.gestureOut;
+      const release = smootherstep(Math.min(1, outgoingGestureElapsed / Math.max(fadeS, 1e-3)));
+      const outWeight = outgoingGestureWeight * (1 - release);
+      if (!outClip || outWeight <= 1e-3) {
+        outgoingGesture = null;
+      } else {
+        const sampledOut = sampleRetargetedClip(outClip, outgoingGestureTime, false);
+        const outOverlay = isMoving ? stripLowerBodyBones(sampledOut) : sampledOut;
+        pose = blendPose(pose, { ...pose, ...outOverlay }, outWeight);
+        if (!isMoving) {
+          const outHips = sampleHipsPosition(outClip, outgoingGestureTime, false);
+          if (outHips) hipsOffset = lerpVec3(hipsOffset, outHips, outWeight);
+        }
+      }
+    }
+
     if (gesture) {
       gestureTime += safeDelta;
       const gestureClip = clips.get(gestureToClipState(gesture));
@@ -1294,6 +1377,10 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     lastBlendWeights = computeBlendspaceWeights(0);
     gesture = null;
     gestureTime = 0;
+    outgoingGesture = null;
+    outgoingGestureTime = 0;
+    outgoingGestureWeight = 0;
+    outgoingGestureElapsed = 0;
     inspecting = false;
     thinking = false;
     thinkingWeight = 0;

@@ -810,6 +810,13 @@ where
     }
 }
 
+/// `espeakFound` cho Setup: chỉ có/không, không lộ đường dẫn trên máy.
+fn them_trang_thai_espeak(st: &mut Value, tim_duoc: Option<PathBuf>) {
+    if let Some(obj) = st.as_object_mut() {
+        obj.insert("espeakFound".to_string(), Value::Bool(tim_duoc.is_some()));
+    }
+}
+
 pub async fn handle(
     state: Arc<AppState>,
     command: &str,
@@ -838,6 +845,7 @@ pub async fn handle(
                     serde_json::to_value(disk).map_err(|e| e.to_string())?,
                 );
             }
+            them_trang_thai_espeak(&mut val, crate::tts::espeak::tim_espeak());
             Ok(val)
         }
 
@@ -921,7 +929,7 @@ pub async fn handle(
                     }
                     // Có tệp lỗi thì `nap_router_sau_tai` không gọi closure.
                     let router = nap_router_sau_tai(false, tt.failed.len(), || {
-                        crate::try_load_configured_router_model(state.clone(), false)
+                        crate::try_load_configured_router_model(state.clone(), true)
                     })
                     .await;
                     let st = setup::status(&m, &profile, &llm_dir, &res_root);
@@ -942,7 +950,7 @@ pub async fn handle(
                     let st = setup::status(&m, &profile, &llm_dir, &res_root);
                     // Đã huỷ: `nap_router_sau_tai` không gọi closure.
                     let router = nap_router_sau_tai(true, 0, || {
-                        crate::try_load_configured_router_model(state.clone(), false)
+                        crate::try_load_configured_router_model(state.clone(), true)
                     })
                     .await;
                     let ket = json!({
@@ -1030,6 +1038,17 @@ mod tests {
     async fn n95_engine_da_co_model_thi_van_chat_duoc() {
         let (v, _) = chay_nap(false, 0, Ok(crate::RouterLoadOutcome::AlreadyLoaded)).await;
         assert_eq!(v["chatReady"], true);
+    }
+
+    #[test]
+    fn status_bao_espeak_bang_boolean_khong_lo_duong_dan() {
+        let mut co = json!({ "profile": "minimal" });
+        them_trang_thai_espeak(&mut co, Some(PathBuf::from("/bi/mat/espeak-ng")));
+        assert_eq!(co, json!({ "profile": "minimal", "espeakFound": true }));
+
+        let mut khong = json!({});
+        them_trang_thai_espeak(&mut khong, None);
+        assert_eq!(khong, json!({ "espeakFound": false }));
     }
 
     #[test]

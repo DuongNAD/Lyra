@@ -127,6 +127,10 @@ pub struct ConsentRuntimeState {
     /// Cảnh báo lỗi lưu đĩa gần nhất giữ trong RAM (đảm bảo UI vẫn thấy cảnh báo kể cả khi
     /// tệp đánh dấu trên đĩa cũng không ghi được).
     disk_warning: RwLock<Option<String>>,
+    /// Khoá tuần tự hoá chuyển trạng thái grant / revoke / reconcile (đĩa + cờ RAM + stateSeq) — LD23-04.
+    transition_lock: std::sync::Mutex<()>,
+    /// Khoá tuần tự hoá `(set_disk_warning, next_state_seq, state_tx.send)` giữ hợp đồng FIFO — LD23-11.
+    emit_lock: std::sync::Mutex<()>,
     state_tx: broadcast::Sender<CaptureStateEvent>,
     wakeup: Notify,
 }
@@ -141,9 +145,17 @@ impl ConsentRuntimeState {
             paused_game_mode: AtomicBool::new(false),
             revoked_in_ram: AtomicBool::new(false),
             disk_warning: RwLock::new(None),
+            transition_lock: std::sync::Mutex::new(()),
+            emit_lock: std::sync::Mutex::new(()),
             state_tx,
             wakeup: Notify::new(),
         }
+    }
+
+    fn lock_transition(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.transition_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn epoch(&self) -> u64 {
@@ -163,13 +175,15 @@ impl ConsentRuntimeState {
     }
 
     pub fn disk_warning(&self) -> Option<String> {
-        self.disk_warning.read().ok().and_then(|g| g.clone())
+        self.disk_warning
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_disk_warning(&self, warning: Option<String>) {
-        if let Ok(mut guard) = self.disk_warning.write() {
-            *guard = warning;
-        }
+        let mut guard = self.disk_warning.write().unwrap_or_else(|e| e.into_inner());
+        *guard = warning;
     }
 
     pub fn is_revoked_in_ram(&self) -> bool {
@@ -235,6 +249,7 @@ impl ConsentRuntimeState {
         paused_game_mode: bool,
         disk_warning: Option<String>,
     ) -> u64 {
+        let _emit_guard = self.emit_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.set_disk_warning(disk_warning.clone());
         let state_seq = self.next_state_seq();
         let paused_reason = if granted && paused_game_mode {
@@ -459,9 +474,25 @@ pub fn is_effectively_allowed_for_with_runtime(path: &Path, runtime: &ConsentRun
     !runtime.is_revoked_in_ram() && load_from(path).is_capture_allowed()
 }
 
+fn ensure_not_symlink(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "từ chối ghi đè/đọc qua symlink: {}",
+            path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "không đọc được symlink_metadata {}: {err}",
+            path.display()
+        )),
+    }
+}
+
 /// Ghi trạng thái ra một file cụ thể theo kiểu nguyên tử (ghi tệp tạm cùng thư mục → `sync_all` →
 /// đổi tên nguyên tử thay thế tệp đích), tạo thư mục cha nếu cần.
 pub fn save_to(path: &Path, state: &ObservationConsent) -> Result<(), String> {
+    ensure_not_symlink(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -613,12 +644,21 @@ pub fn grant_at_with_runtime_seq(
     path: &Path,
     runtime: &ConsentRuntimeState,
 ) -> Result<(ObservationConsent, u64), String> {
+    let _guard = runtime.lock_transition();
     let state = ObservationConsent {
         granted: true,
         updated_at_unix: now_unix(),
     };
     save_to(path, &state)?;
-    let _ = std::fs::remove_file(pending_revoke_marker_path(path));
+    let marker = pending_revoke_marker_path(path);
+    if let Err(err) = std::fs::remove_file(&marker)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!(
+            "không xoá được tệp đánh dấu thu hồi {}: {err}",
+            marker.display()
+        ));
+    }
     let seq = runtime.clear_revoked_and_wake();
     Ok((state, seq))
 }
@@ -638,27 +678,53 @@ pub fn grant_at(path: &Path) -> Result<ObservationConsent, String> {
 
 fn persist_pending_revoke_marker(consent_path: &Path, reason: &str) -> Result<(), String> {
     let marker = pending_revoke_marker_path(consent_path);
-    if let Some(parent) = marker.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "không tạo được thư mục cho tệp đánh dấu {}: {e}",
-                marker.display()
-            )
-        })?;
-    }
+    ensure_not_symlink(&marker)?;
+    let parent = marker
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| {
+        format!(
+            "không tạo được thư mục cho tệp đánh dấu {}: {e}",
+            marker.display()
+        )
+    })?;
     let body = format!(
         "Đã tắt quan sát và xoá dữ liệu, nhưng không ghi đè được {}: {reason}",
         consent_path.display()
     );
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&marker)
-        .map_err(|e| format!("không mở được tệp đánh dấu {}: {e}", marker.display()))?;
-    f.write_all(body.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| format!("không ghi được tệp đánh dấu {}: {e}", marker.display()))
+    let tmp_path = parent.join(format!(
+        ".consent.marker.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| {
+                format!(
+                    "không tạo được tệp tạm đánh dấu {}: {e}",
+                    tmp_path.display()
+                )
+            })?;
+        if let Err(e) = f.write_all(body.as_bytes()).and_then(|()| f.sync_all()) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!(
+                "không ghi được tệp đánh dấu {}: {e}",
+                marker.display()
+            ));
+        }
+    }
+    if let Err(e) = atomic_replace_file(&tmp_path, &marker) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "không ghi nguyên tử được tệp đánh dấu {}: {e}",
+            marker.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Thử ghi đè lại `consent.json` khi khởi động nếu còn dấu hiệu thu hồi chờ đồng bộ từ phiên trước
@@ -704,6 +770,7 @@ fn reconcile_pending_revoke_inner(
     runtime: &ConsentRuntimeState,
     db: Option<&crate::db::DatabasePool>,
 ) -> Option<String> {
+    let _guard = runtime.lock_transition();
     runtime.mark_revoked_in_ram();
     let state = ObservationConsent {
         granted: false,
@@ -711,11 +778,34 @@ fn reconcile_pending_revoke_inner(
     };
     match save_to(path, &state) {
         Ok(()) => {
-            let _ = std::fs::remove_file(pending_revoke_marker_path(path));
-            if let Some(pool) = db
-                && let Ok(conn) = pool.writer.get()
+            let marker = pending_revoke_marker_path(path);
+            if let Err(err) = std::fs::remove_file(&marker)
+                && err.kind() != std::io::ErrorKind::NotFound
             {
-                let _ = crate::visual_memory::store::clear_db_pending_revoke(&conn);
+                tracing::warn!(
+                    "[Consent] đã ghi lại {} nhưng không xoá được marker {}: {err}",
+                    path.display(),
+                    marker.display()
+                );
+            }
+            if let Some(pool) = db {
+                match pool.writer.get() {
+                    Ok(conn) => {
+                        if let Err(err) =
+                            crate::visual_memory::store::clear_db_pending_revoke(&conn)
+                        {
+                            tracing::warn!(
+                                "[Consent] đã ghi lại {} nhưng không xoá được chốt DB pending revoke: {err}",
+                                path.display()
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            "[Consent] không lấy được kết nối DB để xoá chốt pending revoke: {err}"
+                        );
+                    }
+                }
             }
             runtime.emit_state_with_warning(false, false, false, None);
             tracing::info!(
@@ -757,6 +847,7 @@ fn reconcile_pending_revoke_inner(
 /// Nếu cả tệp chính lẫn tệp đánh dấu đều lỗi, cảnh báo rõ `UNPERSISTED_REVOKE_WARNING`
 /// (cho phép tầng lệnh lưu tiếp vào bảng dự phòng DB `visual_consent_guard`).
 pub fn revoke_at_with_runtime(path: &Path, runtime: &ConsentRuntimeState) -> RevokeDiskResult {
+    let _guard = runtime.lock_transition();
     let base_seq = runtime.mark_revoked_in_ram();
     let state = ObservationConsent {
         granted: false,
@@ -1056,6 +1147,70 @@ mod tests {
                 !p.components().any(|c| c == std::path::Component::ParentDir),
                 "consent_file_path không được chứa '..': {p:?}"
             );
+        }
+    }
+
+    #[test]
+    fn ld23_04_concurrent_grant_and_revoke_stay_consistent_across_disk_ram_and_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("consent.json");
+        let runtime = Arc::new(ConsentRuntimeState::new());
+        let mut rx = runtime.subscribe_capture_state();
+
+        for iter in 0..40 {
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let p1 = path.clone();
+            let rt1 = Arc::clone(&runtime);
+            let b1 = Arc::clone(&barrier);
+            let t_grant = std::thread::spawn(move || {
+                b1.wait();
+                let _ = grant_at_with_runtime_seq(&p1, &rt1);
+            });
+
+            let p2 = path.clone();
+            let rt2 = Arc::clone(&runtime);
+            let b2 = Arc::clone(&barrier);
+            let t_revoke = std::thread::spawn(move || {
+                b2.wait();
+                let _ = revoke_at_with_runtime(&p2, &rt2);
+            });
+
+            t_grant.join().expect("grant join");
+            t_revoke.join().expect("revoke join");
+
+            let mut last_event: Option<CaptureStateEvent> = None;
+            let mut prev_seq = 0u64;
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => {
+                        assert!(
+                            ev.state_seq > prev_seq,
+                            "iter {iter}: state_seq bị đảo thứ tự FIFO ({prev_seq} -> {})",
+                            ev.state_seq
+                        );
+                        prev_seq = ev.state_seq;
+                        last_event = Some(ev);
+                    }
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::TryRecvError::Empty)
+                    | Err(broadcast::error::TryRecvError::Closed) => break,
+                }
+            }
+
+            let disk_granted = load_from(&path).granted;
+            let ram_revoked = runtime.is_revoked_in_ram();
+            assert_eq!(
+                disk_granted, !ram_revoked,
+                "iter {iter}: split-brain đĩa (granted={disk_granted}) vs RAM (revoked_in_ram={ram_revoked})"
+            );
+            if let Some(ev) = last_event {
+                let effective = load_effective_from(&path, &runtime).granted;
+                assert_eq!(
+                    ev.granted, effective,
+                    "iter {iter}: sự kiện state_seq={} (granted={}) lệch trạng thái hiệu lực ({effective})",
+                    ev.state_seq, ev.granted
+                );
+            }
         }
     }
 }
