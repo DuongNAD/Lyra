@@ -67,6 +67,9 @@ pub const DEFAULT_WAKE_RESTART_BACKOFFS: [Duration; 3] = [
 const WAKE_LINE_CHANNEL_CAPACITY: usize = 16;
 const GRACEFUL_EXIT_WAIT: Duration = Duration::from_millis(250);
 const STATE_TICK_INTERVAL: Duration = Duration::from_millis(50);
+/// Hạn ghi một khung PCM vào stdin sidecar. Quá hạn coi như sidecar treo: trong lúc ghi, vòng điều khiển
+/// không xét được tắt mic hay tắt cầu nối.
+const WAKE_STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Lỗi xác thực / vận hành sidecar dò từ đánh thức cục bộ.
 #[derive(Debug, thiserror::Error)]
@@ -608,10 +611,15 @@ impl RunningWakeSidecar {
         })
     }
 
+    /// Lỗi (kể cả quá hạn) có thể để lại khung ghi dở làm lệch luồng byte, nên bên gọi phải bỏ sidecar.
     async fn write_pcm16(&mut self, pcm: &[u8]) -> std::io::Result<()> {
         if let Some(ref mut stdin) = self.stdin {
-            stdin.write_all(pcm).await?;
-            stdin.flush().await?;
+            tokio::time::timeout(WAKE_STDIN_WRITE_TIMEOUT, async {
+                stdin.write_all(pcm).await?;
+                stdin.flush().await
+            })
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
         }
         Ok(())
     }

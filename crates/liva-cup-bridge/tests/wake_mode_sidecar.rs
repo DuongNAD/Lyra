@@ -11,6 +11,7 @@
 //! 4. Tắt mic: đóng stdin, thu hồi PID thật (`kill -0` chết), 0 sự kiện, bỏ `wake_pcm`; mở lại mic thì sinh lại.
 //! 5. Sai SHA-256 hoặc symlink thoát `model_dir`: fail-closed, 0 tiến trình được sinh.
 //! 6. Tự hồi có trần khi sidecar sập lặp lại.
+//! 7. Sidecar treo không đọc stdin: tắt mic và tắt cầu nối vẫn có hiệu lực, tiến trình bị thay.
 
 use std::future::Future;
 use std::io::{Read, Write};
@@ -94,6 +95,12 @@ fn main() {
         ("ka96_crash_restarts_capped_and_reports_crashed", || {
             Box::pin(test_crash_restarts_capped_and_reports_crashed())
         }),
+        ("ka96_hung_stdin_mic_mute_still_takes_effect", || {
+            Box::pin(test_hung_stdin_mic_mute_still_takes_effect())
+        }),
+        ("ka96_hung_stdin_detected_and_sidecar_restarted", || {
+            Box::pin(test_hung_stdin_detected_and_sidecar_restarted())
+        }),
     ];
 
     let mut ran = 0usize;
@@ -160,6 +167,12 @@ fn run_mock_wake_worker(args: &[String]) {
         )
         .expect("ghi ready");
         stdout.flush().expect("flush ready");
+    }
+
+    if args.iter().any(|a| a == "--hang-stdin") {
+        // Treo: không bao giờ đọc stdin. Có trần để test hỏng không để lại tiến trình mồ côi.
+        std::thread::sleep(Duration::from_secs(60));
+        std::process::exit(1);
     }
 
     let mut stdin = std::io::stdin().lock();
@@ -797,4 +810,101 @@ async fn test_crash_restarts_capped_and_reports_crashed() {
         .count();
     assert_eq!(count, 3, "1 lần đầu + max_restarts(2) = 3 lần spawn");
     bridge.shutdown().await;
+}
+
+/// Bơm đủ khung `wake_pcm` trần (8 KiB) để đầy đệm ống stdin, khiến lệnh ghi của cầu nối bị treo.
+async fn flood_wake_pcm(ws: &mut WebSocketStream<TcpStream>) {
+    let frame = serde_json::to_string(&ClientControlCommand::WakePcm {
+        pcm_b64: encode_b64(&[0u8; 8192]),
+    })
+    .expect("serialize wake_pcm");
+    for _ in 0..64 {
+        ws.send(Message::Text(frame.clone())).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+fn is_sidecar_running(ev: &BridgeControlEvent) -> bool {
+    matches!(
+        ev,
+        BridgeControlEvent::WakeModeStatus {
+            sidecar_running: true,
+            ..
+        }
+    )
+}
+
+fn has_wake_reason(ev: &BridgeControlEvent, want: &str) -> bool {
+    matches!(
+        ev,
+        BridgeControlEvent::WakeModeStatus {
+            sidecar_running: false,
+            reason: Some(r),
+            ..
+        } if r == want
+    )
+}
+
+async fn test_hung_stdin_mic_mute_still_takes_effect() {
+    let state_dir = tempfile::tempdir().unwrap();
+    let (model_dir, mel, emb, cls) = create_mock_wake_model_dir();
+    let (mute_reader, mute_handle) = MockMuteButtonHandle::channel();
+    let extra = vec!["--hang-stdin".to_string()];
+    let bridge = start_bridge(
+        state_dir.path(),
+        make_wake_cfg(model_dir.path(), &mel, &emb, &cls, extra),
+        Some(Box::new(mute_reader)),
+    )
+    .await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    recv_control_until(&mut ws, Duration::from_secs(3), is_sidecar_running).await;
+    let pid = bridge.wake_sidecar_pid().expect("sidecar đang chạy");
+    flood_wake_pcm(&mut ws).await;
+
+    mute_handle.press();
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    mute_handle.release_at(std::time::Instant::now());
+
+    recv_control_until(&mut ws, Duration::from_secs(6), |ev| {
+        has_wake_reason(ev, "mic_muted")
+    })
+    .await;
+    assert!(
+        wait_pid_dead(pid, Duration::from_secs(3)).await,
+        "tắt mic phải thu hồi sidecar treo {pid}"
+    );
+    assert_eq!(bridge.wake_sidecar_pid(), None);
+    timeout(Duration::from_secs(5), bridge.shutdown())
+        .await
+        .expect("tắt cầu nối không được kẹt");
+}
+
+async fn test_hung_stdin_detected_and_sidecar_restarted() {
+    let state_dir = tempfile::tempdir().unwrap();
+    let (model_dir, mel, emb, cls) = create_mock_wake_model_dir();
+    let mut wake_cfg = make_wake_cfg(
+        model_dir.path(),
+        &mel,
+        &emb,
+        &cls,
+        vec!["--hang-stdin".to_string()],
+    );
+    wake_cfg.restart_backoffs = vec![Duration::from_millis(50)];
+    let bridge = start_bridge(state_dir.path(), wake_cfg, None).await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    recv_control_until(&mut ws, Duration::from_secs(3), is_sidecar_running).await;
+    let pid1 = bridge.wake_sidecar_pid().expect("sidecar đang chạy");
+    flood_wake_pcm(&mut ws).await;
+
+    recv_control_until(&mut ws, Duration::from_secs(6), |ev| {
+        has_wake_reason(ev, "sidecar_restarting")
+    })
+    .await;
+    recv_control_until(&mut ws, Duration::from_secs(3), is_sidecar_running).await;
+    let pid2 = bridge.wake_sidecar_pid().expect("sidecar mới");
+    assert_ne!(pid1, pid2);
+    assert!(wait_pid_dead(pid1, Duration::from_secs(3)).await);
+    timeout(Duration::from_secs(5), bridge.shutdown())
+        .await
+        .expect("tắt cầu nối không được kẹt");
 }
