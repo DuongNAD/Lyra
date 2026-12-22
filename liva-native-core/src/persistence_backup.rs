@@ -163,12 +163,53 @@ fn sync_file(path: &Path) -> Result<(), BackupRestoreError> {
     Ok(())
 }
 
+fn is_valid_key_id(key_id: &str) -> bool {
+    key_id.len() == 32 && key_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn ensure_not_symlink(path: &Path, label: &str) -> Result<(), BackupRestoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(BackupRestoreError::new(format!(
+            "{label} must not be a symlink: {}",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn copy_and_sha256_file(
+    source: &Path,
+    destination: &Path,
+) -> Result<(u64, String), BackupRestoreError> {
+    let mut reader = File::open(source)?;
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let mut digest = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        writer.write_all(&buffer[..count])?;
+        digest.update(&buffer[..count]);
+        bytes += count as u64;
+    }
+    writer.sync_all()?;
+    Ok((bytes, hex::encode(digest.finalize())))
+}
+
 pub fn backup_database(
     pool: &DatabasePool,
     destination: &Path,
     key_id: &str,
 ) -> Result<BackupMetadata, BackupRestoreError> {
-    if key_id.len() != 32 || !key_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_valid_key_id(key_id) {
         return Err(BackupRestoreError::new(
             "invalid encryption key id; expected 16-byte hex fingerprint",
         ));
@@ -248,40 +289,52 @@ pub fn restore_database(
     target: &Path,
     expected_key_id: &str,
 ) -> Result<RestoreOutcome, BackupRestoreError> {
-    let manifest: BackupMetadata =
-        serde_json::from_slice(&std::fs::read(backup_manifest_path(backup))?)?;
+    if !is_valid_key_id(expected_key_id) {
+        return Err(BackupRestoreError::new(
+            "invalid expected encryption key id; expected 16-byte hex fingerprint",
+        ));
+    }
+    let manifest_path = backup_manifest_path(backup);
+    ensure_not_symlink(backup, "backup file")?;
+    ensure_not_symlink(&manifest_path, "backup manifest")?;
+    ensure_not_symlink(target, "restore target")?;
+
+    let manifest: BackupMetadata = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
     if manifest.manifest_version != MANIFEST_VERSION {
         return Err(BackupRestoreError::new(
             "unsupported backup manifest version",
         ));
     }
-    if !manifest.key_id.eq_ignore_ascii_case(expected_key_id) {
+    if !is_valid_key_id(&manifest.key_id) || !manifest.key_id.eq_ignore_ascii_case(expected_key_id)
+    {
         return Err(BackupRestoreError::new(
             "encryption key does not match backup manifest",
-        ));
-    }
-    let (bytes, digest) = sha256_file(backup)?;
-    if bytes != manifest.bytes || digest != manifest.sha256 {
-        return Err(BackupRestoreError::new(
-            "backup size or SHA-256 does not match manifest",
-        ));
-    }
-    let schema_version = validate_sqlite(backup)?;
-    if schema_version != manifest.schema_version {
-        return Err(BackupRestoreError::new(
-            "backup schema version does not match manifest",
         ));
     }
 
     let parent = target
         .parent()
         .ok_or_else(|| BackupRestoreError::new("restore target has no parent"))?;
-    std::fs::create_dir_all(parent)?;
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)?;
+    }
     let temporary_target = temporary_sibling(target, "restore")?;
     let mut temporary_guard = RemoveOnDrop::new(temporary_target.clone());
-    let source = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    source.backup(DatabaseName::Main, &temporary_target, None)?;
-    validate_sqlite(&temporary_target)?;
+
+    // LD24-03: sao chép từ một handle mở duy nhất đồng thời băm SHA-256 trên đúng luồng byte đã ghi
+    // (triệt tiêu TOCTOU giữa bước băm và bước restore, đồng thời hỗ trợ tệp backup chỉ-đọc).
+    let (bytes, digest) = copy_and_sha256_file(backup, &temporary_target)?;
+    if bytes != manifest.bytes || !digest.eq_ignore_ascii_case(&manifest.sha256) {
+        return Err(BackupRestoreError::new(
+            "backup size or SHA-256 does not match manifest",
+        ));
+    }
+    let schema_version = validate_sqlite(&temporary_target)?;
+    if schema_version != manifest.schema_version {
+        return Err(BackupRestoreError::new(
+            "backup schema version does not match manifest",
+        ));
+    }
     sync_file(&temporary_target)?;
 
     let mut moved_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -293,12 +346,30 @@ pub fn restore_database(
             if source_sidecar.exists() {
                 let rollback_sidecar = sidecar_path(&rollback, suffix);
                 if let Err(error) = std::fs::rename(&source_sidecar, &rollback_sidecar) {
+                    let mut rollback_errs = Vec::new();
                     for (original, moved) in moved_sidecars.iter().rev() {
-                        let _ = std::fs::rename(moved, original);
+                        if let Err(rb_err) = std::fs::rename(moved, original) {
+                            rollback_errs.push(format!("{}: {rb_err}", moved.display()));
+                        }
                     }
-                    let _ = std::fs::rename(&rollback, target);
+                    if let Err(rb_err) = std::fs::rename(&rollback, target) {
+                        rollback_errs.push(format!(
+                            "cannot restore {} to {}: {rb_err}",
+                            rollback.display(),
+                            target.display()
+                        ));
+                    }
+                    let extra = if rollback_errs.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "; rollback ALSO FAILED (manual recovery at {}): {}",
+                            rollback.display(),
+                            rollback_errs.join("; ")
+                        )
+                    };
                     return Err(BackupRestoreError::new(format!(
-                        "failed to preserve SQLite sidecar {}: {error}",
+                        "failed to preserve SQLite sidecar {}: {error}{extra}",
                         source_sidecar.display()
                     )));
                 }
@@ -307,15 +378,40 @@ pub fn restore_database(
         }
         Some(rollback)
     } else {
+        for suffix in ["-wal", "-shm"] {
+            let orphan = sidecar_path(target, suffix);
+            if orphan.exists() {
+                let _ = std::fs::remove_file(&orphan);
+            }
+        }
         None
     };
 
     if let Err(error) = std::fs::rename(&temporary_target, target) {
+        let mut rollback_errs = Vec::new();
         for (original, moved) in moved_sidecars.iter().rev() {
-            let _ = std::fs::rename(moved, original);
+            if let Err(rb_err) = std::fs::rename(moved, original) {
+                rollback_errs.push(format!("{}: {rb_err}", moved.display()));
+            }
         }
-        if let Some(rollback) = &rollback_path {
-            let _ = std::fs::rename(rollback, target);
+        if let Some(rollback) = &rollback_path
+            && let Err(rb_err) = std::fs::rename(rollback, target)
+        {
+            rollback_errs.push(format!(
+                "cannot restore {} to {}: {rb_err}",
+                rollback.display(),
+                target.display()
+            ));
+        }
+        if !rollback_errs.is_empty() {
+            let rb_hint = rollback_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "<none>".to_string());
+            return Err(BackupRestoreError::new(format!(
+                "restore rename failed ({error}); rollback ALSO FAILED (manual recovery at {rb_hint}): {}",
+                rollback_errs.join("; ")
+            )));
         }
         return Err(error.into());
     }
@@ -325,4 +421,64 @@ pub fn restore_database(
         restored_bytes: bytes,
         rollback_path,
     })
+}
+
+#[cfg(test)]
+mod ld24_tests {
+    use super::*;
+
+    #[test]
+    fn ld24_06_restore_rejects_empty_expected_key_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let backup = dir.path().join("snap.sqlite");
+        let key_id = "0123456789abcdef0123456789abcdef";
+        let mut meta = backup_database(&pool, &backup, key_id).expect("backup");
+        meta.key_id = String::new();
+        std::fs::write(
+            backup_manifest_path(&backup),
+            serde_json::to_vec_pretty(&meta).unwrap(),
+        )
+        .expect("rewrite forged manifest");
+
+        let target = dir.path().join("restored.sqlite");
+        let err = restore_database(&backup, &target, "");
+        assert!(
+            err.is_err(),
+            "restore_database phải từ chối expected_key_id rỗng hoặc không đủ 32 hex"
+        );
+    }
+
+    #[test]
+    fn ld24_03_restore_works_on_readonly_backup_and_uppercase_manifest_sha256() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let backup = dir.path().join("readonly_snap.sqlite");
+        let key_id = "0123456789abcdef0123456789abcdef";
+        let mut meta = backup_database(&pool, &backup, key_id).expect("backup");
+        meta.sha256 = meta.sha256.to_ascii_uppercase();
+        std::fs::write(
+            backup_manifest_path(&backup),
+            serde_json::to_vec_pretty(&meta).unwrap(),
+        )
+        .expect("rewrite manifest uppercase sha256");
+
+        let mut perms = std::fs::metadata(&backup).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&backup, perms).expect("set readonly");
+
+        let target = dir.path().join("restored_ro.sqlite");
+        let res = restore_database(&backup, &target, &key_id.to_ascii_uppercase());
+
+        // Mở lại quyền ghi trước khi tempdir drop trên Windows.
+        let mut restore_perms = std::fs::metadata(&backup).expect("meta2").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        restore_perms.set_readonly(false);
+        let _ = std::fs::set_permissions(&backup, restore_perms);
+
+        assert!(
+            res.is_ok(),
+            "restore_database phải đọc được backup chỉ-đọc qua một handle duy nhất và chấp nhận SHA-256 hex hoa: {res:?}"
+        );
+    }
 }

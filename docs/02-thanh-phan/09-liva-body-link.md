@@ -1,8 +1,8 @@
 ---
 title: "Crate liva-body-link và liva-body-sim: giao thức Body Link v1"
-updated: 2026-12-05
+updated: 2026-12-20
 commit: 92f8e045
-stale-ok: 04c1244f
+stale-ok: 0dd4c35d
 status: living
 covers:
   - crates/liva-body-link/Cargo.toml
@@ -116,12 +116,15 @@ Bản cài đặt sẵn trong crate chỉ là `UnsupportedPlatform` (`crates/liv
 | `--visemes <PATH>` | *(nhúng sẵn)* | Tệp JSON viseme đi kèm `--wav` |
 | `--pace-ms <MS>` | `100` | Nhịp phát mỗi khung loa 100 ms |
 
+Về độ bền của máy chủ giả lập: bắt tay TLS và khung đầu tiên (`HELLO` hoặc `PAIR_START`) có hạn 10 giây, quá hạn thì kết nối bị đóng; lượt trả lời tự kết thúc thì `MIC_IN` kế tiếp mở được lượt mới mà không cần `FLUSH`; số mẫu mỗi chunk `SPEAKER_OUT` bị kẹp theo trần khung của giao thức (`crates/liva-body-sim/src/server.rs#spawn_reply_turn`, `crates/liva-body-sim/src/server.rs#handle_connection`). **[OK]**
+
 ## 6. Kiểm thử có sẵn
 
 - **`crates/liva-body-link/tests/fixtures.rs`:** đối chiếu toàn bộ 18 fixture hợp lệ (`valid_*.bin`/`.json`) và 9 fixture sai định dạng (`invalid_version`, `invalid_flags`, `invalid_opcode`, `invalid_reserved_opcode_0x05`, `invalid_length_over_max`, `invalid_odd_pcm_length`, `invalid_flush_length`, `invalid_truncated_header`, `invalid_truncated_payload`) trong `crates/liva-body-link/testdata/`. **[OK]**
 - **`crates/liva-body-link/tests/proptest_codec.rs`** (và bộ đồng hành TypeScript `liva-ui/tests/cup/bodyLinkFuzz.test.ts`): kiểm thử property-based / fuzz có seed cố định cho round-trip đủ 18 opcode, đầu vào đối nghịch (gói cắt cụt, `payload_len` khai gian tới 4 GiB, opcode lạ gồm `0x05`, cờ khác 0), và biên kích thước `max`/`max + 1`. **[OK]**
 - **Unit test nội bộ** trong `frame.rs`, `message.rs`, `pairing.rs`, `tls.rs`, `transport.rs` (kiểm mã hoá/giải mã, vòng đời SPAKE2, từ chối mã sai/hết hạn, che bí mật trong `Debug`, từ chối `device_id` quá dài, ghim vân tay TLS, chặn địa chỉ không phải loopback). **[OK]**
 - **`crates/liva-body-sim/tests/e2e.rs`** và **`crates/liva-body-sim/tests/e2e_tls_pairing.rs`:** kiểm vòng đầy đủ `SimClient` ↔ `SimServer` ở cả chế độ loopback dev và TLS 1.3 mTLS + SPAKE2. **[OK]**
+- **`crates/liva-body-sim/tests/ld07_sim_hardening.rs`:** hồi quy cho peer im lặng (TCP thuần và TLS), lượt trả lời thứ hai không cần `FLUSH`, và chunk `SPEAKER_OUT` bị kẹp theo trần khung. **[OK]**
 - CI chạy qua job `Body Link & Cup Bridge` trên 3 hệ điều hành (Ubuntu, Windows, macOS).
 
 ## 7. Giới hạn còn lại
