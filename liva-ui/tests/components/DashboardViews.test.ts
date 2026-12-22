@@ -200,7 +200,7 @@ const gatewayMock = {
   updateConfig: vi.fn(),
   onMemoryUpdated: vi.fn(),
   offMemoryUpdated: vi.fn(),
-  onTaskPlanReply: vi.fn(),
+  onTaskPlanReply: vi.fn(() => () => {}),
   onEnvConfigData: vi.fn((cb) => { registeredCallbacks.set("onEnvConfigData", cb); }),
   offEnvConfigData: vi.fn(),
   onMemoryResetResult: vi.fn((cb) => { registeredCallbacks.set("onMemoryResetResult", cb); }),

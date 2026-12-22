@@ -245,6 +245,9 @@ fn reject_command(cmd: DbWriteCommand, err: &str) {
 struct PendingNotification {
     result_tx: Option<oneshot::Sender<Result<(), String>>>,
     sync_tx: Option<std::sync::mpsc::SyncSender<Result<(), String>>>,
+    /// `AppendSessionEvent` reply (row id), held back until the batch COMMITs so a
+    /// caller never receives `Ok(row_id)` for a write that is later rolled back.
+    row_id_tx: Option<(oneshot::Sender<Result<i64, String>>, i64)>,
 }
 
 impl PendingNotification {
@@ -252,10 +255,14 @@ impl PendingNotification {
         Self {
             result_tx,
             sync_tx: None,
+            row_id_tx: None,
         }
     }
 
     fn respond(self, res: Result<(), String>) {
+        if let Some((tx, row_id)) = self.row_id_tx {
+            let _ = tx.send(res.clone().map(|()| row_id));
+        }
         if let Some(tx) = self.result_tx {
             let _ = tx.send(res.clone());
         }
@@ -373,14 +380,7 @@ fn execute_write_operation(
             if let Err(ref err) = res {
                 tracing::warn!("[DbActor] reinforce_memories error: {}", err);
             }
-            (
-                PendingNotification {
-                    result_tx: None,
-                    sync_tx: None,
-                },
-                res,
-                None,
-            )
+            (PendingNotification::from_result_tx(None), res, None)
         }
         DbWriteCommand::SaveAgentCheckpoint {
             thread_id,
@@ -430,9 +430,15 @@ fn execute_write_operation(
             }
             (PendingNotification::from_result_tx(result_tx), res, None)
         }
-        DbWriteCommand::Flush { result_tx, sync_tx } => {
-            (PendingNotification { result_tx, sync_tx }, Ok(()), None)
-        }
+        DbWriteCommand::Flush { result_tx, sync_tx } => (
+            PendingNotification {
+                result_tx,
+                sync_tx,
+                row_id_tx: None,
+            },
+            Ok(()),
+            None,
+        ),
         DbWriteCommand::InsertL3Triple {
             subject,
             predicate,
@@ -706,7 +712,15 @@ fn execute_write_operation(
             } else {
                 None
             };
-            (PendingNotification { result_tx, sync_tx }, res, mutation)
+            (
+                PendingNotification {
+                    result_tx,
+                    sync_tx,
+                    row_id_tx: None,
+                },
+                res,
+                mutation,
+            )
         }
         DbWriteCommand::InsertL3Edge {
             source,
@@ -774,7 +788,15 @@ fn execute_write_operation(
             } else {
                 None
             };
-            (PendingNotification { result_tx, sync_tx }, res, mutation)
+            (
+                PendingNotification {
+                    result_tx,
+                    sync_tx,
+                    row_id_tx: None,
+                },
+                res,
+                mutation,
+            )
         }
         DbWriteCommand::AppendSessionEvent {
             session_id,
@@ -794,10 +816,16 @@ fn execute_write_operation(
             match res {
                 Ok(_) => {
                     let row_id = conn.last_insert_rowid();
-                    if let Some(tx) = result_tx {
-                        let _ = tx.send(Ok(row_id));
-                    }
-                    (PendingNotification::from_result_tx(None), Ok(()), None)
+                    // Reply is deferred to `PendingNotification::respond` (after COMMIT).
+                    (
+                        PendingNotification {
+                            result_tx: None,
+                            sync_tx: None,
+                            row_id_tx: result_tx.map(|tx| (tx, row_id)),
+                        },
+                        Ok(()),
+                        None,
+                    )
                 }
                 Err(err) => {
                     let err_msg = format!("append_session_event error: {err}");
@@ -815,6 +843,12 @@ fn execute_write_operation(
     }
 }
 
+/// Name of the per-command SAVEPOINT used inside a batch transaction.
+const CMD_SAVEPOINT: &str = "liva_batch_cmd";
+
+/// One `BEGIN IMMEDIATE … COMMIT` per batch (single fsync); each command runs in its own
+/// SAVEPOINT so one failing command no longer fails its unrelated batch-mates.
+/// Replies/graph mutations of successful commands are delivered only after COMMIT.
 fn process_transactional_batch(
     conn: &rusqlite::Connection,
     cmds: Vec<DbWriteCommand>,
@@ -841,36 +875,78 @@ fn process_transactional_batch(
     let mut graph_mutations: Vec<GraphMutation> = Vec::new();
     let mut iter = cmds.into_iter();
 
+    // Abort the whole transaction (SAVEPOINT bookkeeping itself failed, so commands can no
+    // longer be isolated): ROLLBACK, every pending and remaining command gets `Err`.
+    macro_rules! abort_batch {
+        ($failing:expr, $msg:expr, $pending:expr, $iter:expr) => {{
+            let _ = conn.execute_batch("ROLLBACK;");
+            let msg: String = $msg;
+            tracing::error!("[DbActor] {msg}");
+            for notif in $failing {
+                notif.respond(Err(msg.clone()));
+            }
+            for prev in $pending {
+                prev.respond(Err(msg.clone()));
+            }
+            for remaining in $iter {
+                reject_command(remaining, &msg);
+            }
+            return;
+        }};
+    }
+
     while let Some(cmd) = iter.next() {
+        // One SAVEPOINT per command: a failing command is rolled back alone, the
+        // other commands of the batch still commit with the single BEGIN..COMMIT.
+        if let Err(e) = conn.execute_batch(&format!("SAVEPOINT {CMD_SAVEPOINT};")) {
+            reject_command(cmd, &format!("Transaction aborted, SAVEPOINT failed: {e}"));
+            abort_batch!(
+                None::<PendingNotification>,
+                format!("Transaction aborted, SAVEPOINT failed: {e}"),
+                pending_notifications,
+                iter
+            );
+        }
+
         let (notif, res, mutation_opt) =
             execute_write_operation(conn, cmd, crypto_guard.as_deref());
         match res {
             Ok(()) => {
+                if let Err(e) = conn.execute_batch(&format!("RELEASE {CMD_SAVEPOINT};")) {
+                    abort_batch!(
+                        Some(notif),
+                        format!("Transaction aborted, RELEASE SAVEPOINT failed: {e}"),
+                        pending_notifications,
+                        iter
+                    );
+                }
                 pending_notifications.push(notif);
                 if let Some(m) = mutation_opt {
                     graph_mutations.push(m);
                 }
             }
             Err(err) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                let rb_msg = format!("Transaction rolled back due to error in batch: {err}");
-                tracing::warn!("[DbActor] {rb_msg}");
-
-                // Notify failing command
+                // Undo only this command (its notification and graph mutation are dropped).
+                if let Err(e) = conn.execute_batch(&format!(
+                    "ROLLBACK TO {CMD_SAVEPOINT}; RELEASE {CMD_SAVEPOINT};"
+                )) {
+                    abort_batch!(
+                        Some(notif),
+                        format!("Transaction aborted, ROLLBACK TO SAVEPOINT failed: {e}"),
+                        pending_notifications,
+                        iter
+                    );
+                }
+                tracing::warn!("[DbActor] command failed, rolled back in isolation: {err}");
                 notif.respond(Err(err));
-
-                // Notify previously succeeded commands in this batch of rollback
-                for prev in pending_notifications {
-                    prev.respond(Err(rb_msg.clone()));
-                }
-
-                // Notify remaining commands in this batch of rollback
-                for remaining in iter {
-                    reject_command(remaining, &rb_msg);
-                }
-                return;
             }
         }
+    }
+
+    if pending_notifications.is_empty() {
+        // Every command failed (and was rolled back individually): nothing to commit.
+        let _ = conn.execute_batch("ROLLBACK;");
+        return;
     }
 
     // All operations in this batch succeeded; commit the transaction
@@ -1670,5 +1746,592 @@ impl DbActorHandle {
         sync_rx
             .recv()
             .map_err(|_| "DbActor thread dropped sender without responding".to_string())?
+    }
+}
+
+#[cfg(test)]
+mod batch_savepoint_tests {
+    use super::*;
+
+    type Rx = oneshot::Receiver<Result<(), String>>;
+
+    fn conn_with_tables() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE agent_checkpoints (thread_id TEXT PRIMARY KEY, state_json TEXT NOT NULL);
+             CREATE TRIGGER reject_bad BEFORE INSERT ON agent_checkpoints
+               WHEN NEW.thread_id = 'bad' BEGIN SELECT RAISE(ABORT, 'boom'); END;
+             CREATE TABLE session_events (
+               id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+               event_seq INTEGER NOT NULL, event_type TEXT NOT NULL,
+               payload TEXT NOT NULL, created_at INTEGER NOT NULL);
+             CREATE TABLE l3_edges (
+               source TEXT NOT NULL, target TEXT NOT NULL, relation TEXT NOT NULL,
+               weight REAL NOT NULL, obsolete INTEGER NOT NULL DEFAULT 0,
+               UNIQUE(source, target, relation));
+             CREATE TRIGGER reject_bad_edge BEFORE INSERT ON l3_edges
+               WHEN NEW.source = 'bad' BEGIN SELECT RAISE(ABORT, 'boom-edge'); END;",
+        )
+        .expect("schema");
+        conn
+    }
+
+    fn ckpt(id: &str) -> (DbWriteCommand, Rx) {
+        let (tx, rx) = oneshot::channel();
+        (
+            DbWriteCommand::SaveAgentCheckpoint {
+                thread_id: id.to_string(),
+                state_json: "{}".to_string(),
+                result_tx: Some(tx),
+            },
+            rx,
+        )
+    }
+
+    fn edge(src: &str) -> (DbWriteCommand, Rx) {
+        let (tx, rx) = oneshot::channel();
+        (
+            DbWriteCommand::InsertL3Edge {
+                source: src.to_string(),
+                target: "t".to_string(),
+                relation: "r".to_string(),
+                weight: 1.0,
+                result_tx: Some(tx),
+                sync_tx: None,
+            },
+            rx,
+        )
+    }
+
+    struct Env {
+        graph: Arc<ArcSwap<CsrGraph>>,
+        crypto: Arc<ArcSwapOption<EncryptionEngine>>,
+        builder: CsrGraph,
+        last: Option<Arc<CsrGraph>>,
+    }
+
+    fn env() -> Env {
+        Env {
+            graph: Arc::new(ArcSwap::from_pointee(CsrGraph::new())),
+            crypto: Arc::new(ArcSwapOption::empty()),
+            builder: CsrGraph::new(),
+            last: None,
+        }
+    }
+
+    fn run(conn: &rusqlite::Connection, e: &mut Env, cmds: Vec<DbWriteCommand>) {
+        process_write_batch(conn, cmds, &e.graph, &e.crypto, &mut e.builder, &mut e.last);
+    }
+
+    fn count(conn: &rusqlite::Connection, table: &str, id_col: &str, id: &str) -> i64 {
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM {table} WHERE {id_col} = ?1"),
+            [id],
+            |r| r.get(0),
+        )
+        .expect("count")
+    }
+
+    #[test]
+    fn failing_command_does_not_fail_valid_batch_mates() {
+        let conn = conn_with_tables();
+        let mut e = env();
+        let (a, mut ra) = ckpt("a");
+        let (b, mut rb) = ckpt("bad");
+        let (c, mut rc) = ckpt("c");
+        run(&conn, &mut e, vec![a, b, c]);
+
+        assert_eq!(ra.try_recv().expect("a reply"), Ok(()));
+        let b_err = rb.try_recv().expect("b reply").expect_err("b must fail");
+        assert!(b_err.contains("boom"), "{b_err}");
+        assert_eq!(rc.try_recv().expect("c reply"), Ok(()));
+        assert_eq!(count(&conn, "agent_checkpoints", "thread_id", "a"), 1);
+        assert_eq!(count(&conn, "agent_checkpoints", "thread_id", "bad"), 0);
+        assert_eq!(count(&conn, "agent_checkpoints", "thread_id", "c"), 1);
+        assert!(conn.is_autocommit(), "no transaction left open");
+    }
+
+    #[test]
+    fn all_commands_failing_each_get_own_error_and_nothing_persists() {
+        let conn = conn_with_tables();
+        let mut e = env();
+        let (b1, mut r1) = ckpt("bad");
+        let (b2, mut r2) = ckpt("bad");
+        run(&conn, &mut e, vec![b1, b2]);
+        assert!(r1.try_recv().expect("r1").is_err());
+        assert!(r2.try_recv().expect("r2").is_err());
+        assert!(conn.is_autocommit());
+    }
+
+    #[test]
+    fn session_event_row_id_replied_only_for_committed_writes() {
+        let conn = conn_with_tables();
+        let mut e = env();
+        let (tx, mut rx) = oneshot::channel();
+        let ev = DbWriteCommand::AppendSessionEvent {
+            session_id: "s".into(),
+            event_seq: 1,
+            event_type: "t".into(),
+            payload: "p".into(),
+            result_tx: Some(tx),
+        };
+        let (b, mut rb) = ckpt("bad");
+        run(&conn, &mut e, vec![ev, b]);
+        assert!(rx.try_recv().expect("event reply").expect("ok") > 0);
+        assert!(rb.try_recv().expect("b").is_err());
+        assert_eq!(count(&conn, "session_events", "session_id", "s"), 1);
+    }
+
+    #[test]
+    fn commit_failure_fails_every_pending_command_and_skips_graph() {
+        let conn = conn_with_tables();
+        let mut e = env();
+        // An op that makes COMMIT fail: deferred FK violation at commit time.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE child (pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
+        )
+        .expect("fk");
+        // Poison via a trigger on agent_checkpoints that inserts an orphan child row.
+        conn.execute_batch(
+            "CREATE TRIGGER orphan AFTER INSERT ON agent_checkpoints
+             WHEN NEW.thread_id = 'poison' BEGIN INSERT INTO child VALUES (999); END;",
+        )
+        .expect("trigger");
+        let (p, mut rp) = ckpt("poison");
+        let (g, mut rg) = edge("good");
+        run(&conn, &mut e, vec![p, g]);
+        assert!(
+            rp.try_recv().expect("p").is_err(),
+            "pending cmd must see COMMIT failure"
+        );
+        assert!(rg.try_recv().expect("g").is_err());
+        assert_eq!(count(&conn, "agent_checkpoints", "thread_id", "poison"), 0);
+        assert_eq!(
+            e.graph.load_full().edge_count(),
+            0,
+            "no graph mutation after failed COMMIT"
+        );
+        assert!(conn.is_autocommit());
+    }
+
+    #[test]
+    fn graph_mutations_only_for_successful_commands() {
+        let conn = conn_with_tables();
+        let mut e = env();
+        let (a, mut ra) = edge("a");
+        let (b, mut rb) = edge("bad");
+        let (c, mut rc) = edge("c");
+        run(&conn, &mut e, vec![a, b, c]);
+        assert_eq!(ra.try_recv().expect("a"), Ok(()));
+        assert!(rb.try_recv().expect("b").is_err());
+        assert_eq!(rc.try_recv().expect("c"), Ok(()));
+        let g = e.graph.load_full();
+        assert_eq!(g.node_count(), 3, "nodes a, c and shared target t only");
+        assert!(g.get_node_index("a").is_some());
+        assert!(g.get_node_index("c").is_some());
+        assert!(g.get_node_index("bad").is_none());
+    }
+
+    #[test]
+    fn op_that_ends_the_transaction_aborts_batch_for_everyone() {
+        let conn = conn_with_tables();
+        let mut e = env();
+        let (a, mut ra) = ckpt("a");
+        let (tx, mut rx) = oneshot::channel();
+        let rogue = DbWriteCommand::Execute {
+            op: Box::new(|c| c.execute_batch("COMMIT;").map_err(|e| e.to_string())),
+            result_tx: Some(tx),
+        };
+        let (z, mut rz) = ckpt("z");
+        // Execute is normally run outside the batch transaction, so drive the
+        // transactional path directly to exercise the SAVEPOINT-failure branch.
+        process_transactional_batch(
+            &conn,
+            vec![a, rogue, z],
+            &e.graph,
+            &e.crypto,
+            &mut e.builder,
+            &mut e.last,
+        );
+        assert!(ra.try_recv().expect("a").is_err());
+        assert!(rx.try_recv().expect("rogue").is_err());
+        assert!(rz.try_recv().expect("z").is_err());
+        assert!(conn.is_autocommit());
+    }
+}
+
+#[cfg(test)]
+mod batch_savepoint_side_table_tests {
+    //! Side-table integrity under per-command SAVEPOINT: real schema (`DatabasePool::new_in_memory`),
+    //! real sqlite-vec `vec0` (`vec_idx` + shadow tables), FTS5 `vectors_fts`, encrypted columns.
+    use super::*;
+    use crate::db::{DatabasePool, MEMORY_VECTOR_DIM};
+
+    type Rx = oneshot::Receiver<Result<(), String>>;
+    const KEY: &str = "side-table-test-key-32-bytes!!!!";
+
+    struct Env {
+        graph: Arc<ArcSwap<CsrGraph>>,
+        crypto: Arc<ArcSwapOption<EncryptionEngine>>,
+        builder: CsrGraph,
+        last: Option<Arc<CsrGraph>>,
+    }
+
+    fn env() -> Env {
+        Env {
+            graph: Arc::new(ArcSwap::from_pointee(CsrGraph::new())),
+            crypto: Arc::new(ArcSwapOption::empty()),
+            builder: CsrGraph::new(),
+            last: None,
+        }
+    }
+
+    fn run(conn: &rusqlite::Connection, e: &mut Env, cmds: Vec<DbWriteCommand>) {
+        process_write_batch(conn, cmds, &e.graph, &e.crypto, &mut e.builder, &mut e.last);
+    }
+
+    fn engine() -> Arc<EncryptionEngine> {
+        Arc::new(EncryptionEngine::new(KEY))
+    }
+
+    /// Distinct, nearly orthogonal unit-ish vectors so KNN ranking is deterministic.
+    fn vecn(i: usize) -> Vec<f32> {
+        let mut v = vec![0.0f32; MEMORY_VECTOR_DIM];
+        v[i % MEMORY_VECTOR_DIM] = 1.0;
+        v
+    }
+
+    fn turn(id: &str, i: usize) -> (DbWriteCommand, Rx) {
+        let (tx, rx) = oneshot::channel();
+        (
+            DbWriteCommand::PersistTurn {
+                event_id: Some(id.to_string()),
+                scope: ConversationMemoryScope::default(),
+                content: format!("noi dung {id}"),
+                vector: vecn(i),
+                crypto: engine(),
+                result_tx: Some(tx),
+            },
+            rx,
+        )
+    }
+
+    fn batch_item(i: usize, bad_dim: bool) -> BatchTurnItem {
+        BatchTurnItem {
+            scope: ConversationMemoryScope::default(),
+            content: format!("batch item {i}"),
+            vector: if bad_dim { vec![0.5; 3] } else { vecn(i) },
+            crypto: engine(),
+        }
+    }
+
+    fn n(conn: &rusqlite::Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).expect(sql)
+    }
+
+    /// Row counts of every table PersistTurn* touches, incl. vec0 shadow tables.
+    fn side_counts(conn: &rusqlite::Connection) -> [i64; 6] {
+        [
+            n(conn, "SELECT COUNT(*) FROM events"),
+            n(conn, "SELECT COUNT(*) FROM vectors_meta"),
+            n(conn, "SELECT COUNT(*) FROM vectors_fts"),
+            n(conn, "SELECT COUNT(*) FROM vec_idx_rowids"),
+            n(conn, "SELECT COUNT(*) FROM vec_idx_chunks"),
+            n(conn, "SELECT COUNT(*) FROM vec_idx"),
+        ]
+    }
+
+    fn knn_ids(conn: &rusqlite::Connection, q: usize, k: i64) -> Vec<String> {
+        let blob = bytemuck::cast_slice::<f32, u8>(&vecn(q)).to_vec();
+        let mut st = conn
+            .prepare(
+                "SELECT m.vec_id FROM vec_idx v JOIN vectors_meta m ON m.id = v.rowid \
+                 WHERE v.embedding MATCH vec_quantize_int8(?1, 'unit') AND v.k = ?2 \
+                 ORDER BY v.distance",
+            )
+            .expect("prep knn");
+        st.query_map(rusqlite::params![blob, k], |r| r.get::<_, String>(0))
+            .expect("knn")
+            .map(|r| r.expect("row"))
+            .collect()
+    }
+
+    fn assert_consistent(conn: &rusqlite::Connection) {
+        let meta = n(conn, "SELECT COUNT(*) FROM vectors_meta");
+        assert_eq!(
+            meta,
+            n(conn, "SELECT COUNT(*) FROM vec_idx_rowids"),
+            "vec0 rowids == meta"
+        );
+        assert_eq!(
+            meta,
+            n(conn, "SELECT COUNT(*) FROM vec_idx"),
+            "vec0 rows == meta"
+        );
+        assert!(conn.is_autocommit());
+    }
+
+    #[test]
+    fn failing_partway_through_vec0_fts_events_leaves_no_rows_anywhere() {
+        let pool = DatabasePool::new_in_memory().expect("pool");
+        let conn = pool.writer.get().expect("conn");
+        let mut e = env();
+
+        // Committed baseline with a non-conversation row so FTS has content (conversation
+        // turns are deliberately NOT indexed in FTS: see upsert_vector).
+        crate::db::upsert_vector(
+            &conn,
+            &EncryptionEngine::new(KEY),
+            "fact_base",
+            "fact",
+            "xylophone baseline",
+            &vecn(100),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("baseline");
+        let base = side_counts(&conn);
+        assert_eq!(base[2], 1, "baseline FTS row");
+
+        let (ok1, mut r1) = turn("turn_ok1", 1);
+        // Two turns fully written (events + vectors_meta + vec_idx + fts delete), third has a
+        // wrong-dimension vector -> command fails AFTER partial side-table writes.
+        let (btx, mut rb) = oneshot::channel();
+        let partial = DbWriteCommand::PersistTurnsBatch {
+            turns: vec![
+                batch_item(10, false),
+                batch_item(11, false),
+                batch_item(12, true),
+            ],
+            result_tx: Some(btx),
+        };
+        let (ok2, mut r2) = turn("turn_ok2", 2);
+        run(&conn, &mut e, vec![ok1, partial, ok2]);
+
+        assert_eq!(r1.try_recv().expect("r1"), Ok(()));
+        assert!(
+            rb.try_recv().expect("rb").is_err(),
+            "partial command must fail"
+        );
+        assert_eq!(r2.try_recv().expect("r2"), Ok(()));
+
+        let after = side_counts(&conn);
+        // exactly +2 (the OK turns) in events/meta/vec0; FTS unchanged (conversation turns skip FTS)
+        assert_eq!(after[0], base[0] + 2, "events");
+        assert_eq!(after[1], base[1] + 2, "vectors_meta");
+        assert_eq!(after[2], base[2], "vectors_fts untouched");
+        assert_eq!(after[3], base[3] + 2, "vec_idx_rowids shadow");
+        assert_eq!(after[5], base[5] + 2, "vec_idx rows");
+        assert_eq!(
+            n(
+                &conn,
+                "SELECT COUNT(*) FROM vectors_meta WHERE content LIKE '%batch item%'"
+            ),
+            0
+        );
+        for id in ["turn_ok1", "turn_ok2"] {
+            assert_eq!(
+                n(
+                    &conn,
+                    &format!("SELECT COUNT(*) FROM vectors_meta WHERE vec_id='{id}'")
+                ),
+                1
+            );
+            assert_eq!(
+                n(
+                    &conn,
+                    &format!("SELECT COUNT(*) FROM events WHERE eventId='{id}'")
+                ),
+                1
+            );
+        }
+        // content is encrypted at rest, never plaintext
+        let stored: String = conn
+            .query_row(
+                "SELECT content FROM vectors_meta WHERE vec_id='turn_ok1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("content");
+        assert!(
+            !stored.contains("noi dung"),
+            "encrypted column must not hold plaintext"
+        );
+        // FTS MATCH still finds the baseline row, and nothing else
+        assert_eq!(
+            n(
+                &conn,
+                "SELECT COUNT(*) FROM vectors_fts WHERE vectors_fts MATCH 'xylophone'"
+            ),
+            1
+        );
+        // KNN returns the two OK turns first
+        let hits = knn_ids(&conn, 1, 3);
+        assert_eq!(
+            hits.first().map(String::as_str),
+            Some("turn_ok1"),
+            "{hits:?}"
+        );
+        assert!(hits.contains(&"turn_ok2".to_string()));
+        assert!(hits.iter().all(|h| !h.is_empty()));
+        assert_eq!(hits.len(), 3, "baseline + 2 ok turns only: {hits:?}");
+        assert_consistent(&conn);
+
+        // Connection/vec0 state still healthy: another batch inserts and queries fine.
+        let (ok3, mut r3) = turn("turn_ok3", 3);
+        run(&conn, &mut e, vec![ok3]);
+        assert_eq!(r3.try_recv().expect("r3"), Ok(()));
+        assert_eq!(knn_ids(&conn, 3, 1), vec!["turn_ok3".to_string()]);
+        assert_consistent(&conn);
+        conn.execute_batch("PRAGMA integrity_check;")
+            .expect("integrity");
+    }
+
+    #[test]
+    fn failure_after_vec0_insert_inside_one_turn_is_fully_undone() {
+        let pool = DatabasePool::new_in_memory().expect("pool");
+        let conn = pool.writer.get().expect("conn");
+        let mut e = env();
+        let (okc, mut rc) = {
+            let (tx, rx) = oneshot::channel();
+            (
+                DbWriteCommand::SaveAgentCheckpoint {
+                    thread_id: "t".into(),
+                    state_json: "{}".into(),
+                    result_tx: Some(tx),
+                },
+                rx,
+            )
+        };
+        // Break FTS so a PersistTurn fails at its LAST statement (DELETE FROM vectors_fts),
+        // after events, vectors_meta and vec_idx (vec0 + shadow tables) were already written.
+        conn.execute_batch("DROP TABLE vectors_fts;")
+            .expect("drop fts");
+        let (bad, mut rbad) = turn("turn_bad", 5);
+        let (okc2, mut rc2) = {
+            let (tx, rx) = oneshot::channel();
+            (
+                DbWriteCommand::SaveAgentCheckpoint {
+                    thread_id: "t2".into(),
+                    state_json: "{}".into(),
+                    result_tx: Some(tx),
+                },
+                rx,
+            )
+        };
+        run(&conn, &mut e, vec![okc, bad, okc2]);
+        assert_eq!(rc.try_recv().expect("rc"), Ok(()));
+        assert!(rbad.try_recv().expect("rbad").is_err());
+        assert_eq!(rc2.try_recv().expect("rc2"), Ok(()));
+        assert_eq!(n(&conn, "SELECT COUNT(*) FROM agent_checkpoints"), 2);
+        for t in [
+            "events",
+            "vectors_meta",
+            "vec_idx_rowids",
+            "vec_idx_chunks",
+            "vec_idx_vector_chunks00",
+            "vec_idx",
+        ] {
+            assert_eq!(
+                n(&conn, &format!("SELECT COUNT(*) FROM {t}")),
+                0,
+                "{t} must be empty"
+            );
+        }
+
+        // Restore FTS, then prove vec0 (cached statements, chunk bookkeeping) is still sound.
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE vectors_fts USING fts5(content, tokenize=\"unicode61 remove_diacritics 0\");",
+        )
+        .expect("recreate fts");
+        let (g1, mut r1) = turn("turn_g1", 7);
+        let (g2, mut r2) = turn("turn_g2", 8);
+        run(&conn, &mut e, vec![g1, g2]);
+        assert_eq!(r1.try_recv().expect("r1"), Ok(()));
+        assert_eq!(r2.try_recv().expect("r2"), Ok(()));
+        assert_eq!(n(&conn, "SELECT COUNT(*) FROM vec_idx_rowids"), 2);
+        assert_eq!(knn_ids(&conn, 8, 1), vec!["turn_g2".to_string()]);
+        assert_consistent(&conn);
+        conn.execute_batch("PRAGMA integrity_check;")
+            .expect("integrity");
+    }
+
+    fn l3_run(encrypted: bool) {
+        let pool = DatabasePool::new_in_memory().expect("pool");
+        let conn = pool.writer.get().expect("conn");
+        let mut e = env();
+        if encrypted {
+            e.crypto.store(Some(Arc::new(EncryptionEngine::new(KEY))));
+        }
+        conn.execute_batch(
+            "CREATE TRIGGER reject_w99 BEFORE INSERT ON l3_edges WHEN NEW.weight = 99.0
+             BEGIN SELECT RAISE(ABORT, 'boom-l3'); END;",
+        )
+        .expect("trigger");
+        let mk = |triples: Vec<(&str, &str, &str, f32)>| {
+            let (tx, rx) = oneshot::channel();
+            (
+                DbWriteCommand::InsertL3TriplesBatch {
+                    triples: triples
+                        .into_iter()
+                        .map(|(a, b, c, w)| (a.to_string(), b.to_string(), c.to_string(), w))
+                        .collect(),
+                    result_tx: Some(tx),
+                },
+                rx,
+            )
+        };
+        let (a, mut ra) = mk(vec![("alice", "knows", "bob", 1.0)]);
+        // first triple writes nodes+edge, second trips the trigger -> partial writes rolled back
+        let (b, mut rb) = mk(vec![
+            ("zed", "knows", "yan", 1.0),
+            ("zed", "hates", "yan", 99.0),
+        ]);
+        let (c, mut rc) = mk(vec![("carol", "knows", "dave", 1.0)]);
+        run(&conn, &mut e, vec![a, b, c]);
+        assert_eq!(ra.try_recv().expect("ra"), Ok(()));
+        assert!(rb.try_recv().expect("rb").is_err());
+        assert_eq!(rc.try_recv().expect("rc"), Ok(()));
+        assert_eq!(
+            n(&conn, "SELECT COUNT(*) FROM l3_edges"),
+            2,
+            "enc={encrypted}"
+        );
+        assert_eq!(
+            n(&conn, "SELECT COUNT(*) FROM l3_nodes"),
+            4,
+            "enc={encrypted}"
+        );
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM l3_nodes")
+            .expect("p")
+            .query_map([], |r| r.get(0))
+            .expect("q")
+            .map(|r| r.expect("r"))
+            .collect();
+        if encrypted {
+            assert!(ids.iter().all(|i| i.starts_with("k3:")), "{ids:?}");
+        } else {
+            assert!(ids.iter().all(|i| i != "zed" && i != "yan"), "{ids:?}");
+        }
+        // in-memory graph only has the committed triples
+        let g = e.graph.load_full();
+        assert_eq!(g.node_count(), 4, "enc={encrypted}");
+        assert!(conn.is_autocommit());
+    }
+
+    #[test]
+    fn l3_triples_batch_partial_failure_plaintext() {
+        l3_run(false);
+    }
+
+    #[test]
+    fn l3_triples_batch_partial_failure_encrypted() {
+        l3_run(true);
     }
 }

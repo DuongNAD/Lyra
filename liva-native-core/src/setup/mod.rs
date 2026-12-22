@@ -114,16 +114,79 @@ pub fn file_state(actual: Option<u64>, f: &ModelFile) -> FileState {
     }
 }
 
+/// Kiểm tra `ModelFile.dest` là đường dẫn tương đối an toàn nằm gọn trong thư mục đích (LD11-03).
+///
+/// Chặn rỗng, ký tự điều khiển/`\0`, `\`, `:` (ổ đĩa Windows / ADS), đường dẫn tuyệt đối,
+/// `..`, `.` và phân đoạn rỗng (`//`).
+pub fn validate_manifest_dest(dest: &str) -> Result<(), String> {
+    if dest.is_empty() || dest.trim() != dest {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} rỗng hoặc có khoảng trắng đầu/cuối"
+        ));
+    }
+    if dest
+        .chars()
+        .any(|c| c == '\0' || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} chứa ký tự điều khiển không hợp lệ"
+        ));
+    }
+    if dest.contains('\\') || dest.contains(':') || dest.starts_with('/') {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không phải đường dẫn tương đối hợp lệ"
+        ));
+    }
+    let path = Path::new(dest);
+    if path.is_absolute() {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không được là đường dẫn tuyệt đối"
+        ));
+    }
+    if dest
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} chứa phân đoạn rỗng, '.' hoặc '..'"
+        ));
+    }
+    let mut normal_count = 0usize;
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Normal(_) => normal_count += 1,
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::CurDir => {
+                return Err(format!(
+                    "danh sách model hỏng: dest {dest:?} chứa thành phần đường dẫn bị cấm"
+                ));
+            }
+        }
+    }
+    if normal_count == 0 {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không có tên tệp"
+        ));
+    }
+    Ok(())
+}
+
 /// Đường dẫn thật của một file model.
 ///
 /// Hai gốc khác nhau là có chủ đích: GGUF thường nằm ở ổ khác (vài GB, người
 /// dùng hay để riêng), còn ONNX đi kèm ứng dụng.
+///
+/// Defense-in-depth (LD11-03): nếu `f.dest` không đạt [`validate_manifest_dest`] (ví dụ
+/// dựng trực tiếp `ModelFile` mà không qua `parse_manifest`), không bao giờ cho thoát ra
+/// ngoài `llm_dir` / `resource_root`.
 pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathBuf {
-    if f.llm {
-        llm_dir.join(&f.dest)
-    } else {
-        resource_root.join(&f.dest)
+    let base = if f.llm { llm_dir } else { resource_root };
+    if validate_manifest_dest(&f.dest).is_err() {
+        return base.join("__invalid_manifest_dest__");
     }
+    base.join(&f.dest)
 }
 
 /// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
@@ -175,7 +238,22 @@ pub struct GroupReport {
     pub ready: bool,
     pub broken: String,
     pub note: String,
+    /// Tệp còn thiếu khiến nhóm chưa `ready` MÀ không nằm trong profile đang chọn
+    /// (hiện chỉ nhóm `wake`, xem [`WAKE_BAT_BUOC`]). Rỗng với mọi nhóm khác. Trường
+    /// thêm mới (N95): UI cũ bỏ qua.
+    #[serde(default)]
+    pub missing_files: Vec<String>,
 }
+
+/// Ba tệp để nhóm gọi tên (wake) thật sự chạy được: hai model nền của openWakeWord
+/// và classifier mặc định. Chỉ có melspec thì không nghe được gì, nên nhóm không
+/// được báo "sẵn sàng" (N95). Hai tệp sau thuộc profile `optional`, nên không nằm
+/// trong `for_profile` và phải soi riêng trên đĩa.
+pub const WAKE_BAT_BUOC: [&str; 3] = [
+    "models/wakeword_melspec.onnx",
+    "models/wakeword_embedding.onnx",
+    "models/wake_liva_en_v3.onnx",
+];
 
 /// Đọc manifest đã đóng gói kèm ứng dụng.
 pub fn load_manifest() -> Result<Manifest, String> {
@@ -240,6 +318,7 @@ pub fn parse_manifest(raw: &str) -> Result<Manifest, String> {
     let m: Manifest =
         serde_json::from_str(raw).map_err(|e| format!("danh sách model hỏng: {e}"))?;
     for f in &m.files {
+        validate_manifest_dest(&f.dest)?;
         if !m.groups.contains_key(&f.group) {
             return Err(format!(
                 "danh sách model hỏng: {} thuộc nhóm \"{}\" chưa khai báo",
@@ -273,6 +352,21 @@ pub fn parse_manifest(raw: &str) -> Result<Manifest, String> {
 /// Kích thước file trên đĩa, `None` khi không có.
 fn kich_thuoc(p: &Path) -> Option<u64> {
     std::fs::metadata(p).ok().map(|m| m.len())
+}
+
+/// Tệp trong [`WAKE_BAT_BUOC`] chưa có trên đĩa (hoặc không khai báo trong manifest).
+fn wake_thieu_tep(m: &Manifest, llm_dir: &Path, resource_root: &Path) -> Vec<String> {
+    WAKE_BAT_BUOC
+        .iter()
+        .filter(|dest| match m.files.iter().find(|f| f.dest == **dest) {
+            Some(f) => {
+                let st = file_state(kich_thuoc(&target_path(f, llm_dir, resource_root)), f);
+                !(st == FileState::Ok || st == FileState::Drifted)
+            }
+            None => true,
+        })
+        .map(|d| d.to_string())
+        .collect()
 }
 
 /// Soi đĩa và dựng báo cáo. Đây là thứ `setup:status` trả về.
@@ -310,7 +404,14 @@ pub fn status(m: &Manifest, profile: &str, llm_dir: &Path, resource_root: &Path)
         .into_iter()
         .map(|(k, ready)| {
             let g = m.groups.get(k);
+            let thieu_them = if k == "wake" {
+                wake_thieu_tep(m, llm_dir, resource_root)
+            } else {
+                Vec::new()
+            };
+            let ready = ready && thieu_them.is_empty();
             GroupReport {
+                missing_files: thieu_them,
                 key: k.to_string(),
                 name: g.map(|g| g.name.clone()).unwrap_or_else(|| k.to_string()),
                 required: g.map(|g| g.required).unwrap_or(false),
@@ -653,6 +754,11 @@ async fn fetch_missing_with_trust_resolver(
 
     let tong_file = can_tai.len();
     for (i, f) in can_tai.iter().enumerate() {
+        if let Err(e) = validate_manifest_dest(&f.dest) {
+            overall_done += f.bytes;
+            failed.push(format!("{}: {e}", f.dest));
+            continue;
+        }
         let dich = target_path(f, llm_dir, resource_root);
         let da_xong_truoc = overall_done;
         let dest = f.dest.clone();
@@ -726,6 +832,56 @@ mod tests {
             manual: None,
             sha256: Some(hex_sha256(dest.as_bytes())),
         }
+    }
+
+    /// N95: nhóm wake chỉ "sẵn sàng" khi đủ melspec + embedding + classifier. Mã cũ
+    /// chỉ xét tệp trong profile nên chỉ có melspec (thuộc `full`) đã báo sẵn sàng.
+    #[test]
+    fn n95_wake_chi_san_sang_khi_du_ba_model() {
+        let m = load_manifest_that();
+        let tmp = tempfile::tempdir().unwrap();
+        let (llm, res) = (tmp.path().join("llm"), tmp.path().join("res"));
+        let tao = |dest: &str| {
+            let f = m.files.iter().find(|f| f.dest == dest).unwrap();
+            let p = target_path(f, &llm, &res);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::File::create(p).unwrap().set_len(f.bytes).unwrap();
+        };
+        let wake = |st: &Status| st.groups.iter().find(|g| g.key == "wake").cloned().unwrap();
+
+        // Chỉ có melspec: mọi tệp wake TRONG profile đều đủ, nhưng nhóm vẫn chưa sẵn sàng.
+        tao("models/wakeword_melspec.onnx");
+        let st = status(&m, "full", &llm, &res);
+        assert!(
+            st.missing.iter().all(|x| x.group != "wake"),
+            "mã cũ coi là đủ"
+        );
+        let g = wake(&st);
+        assert!(!g.ready, "chỉ có melspec mà báo sẵn sàng");
+        assert_eq!(
+            g.missing_files,
+            vec![
+                "models/wakeword_embedding.onnx",
+                "models/wake_liva_en_v3.onnx"
+            ]
+        );
+
+        tao("models/wakeword_embedding.onnx");
+        assert!(
+            !wake(&status(&m, "full", &llm, &res)).ready,
+            "thiếu classifier"
+        );
+
+        tao("models/wake_liva_en_v3.onnx");
+        let g = wake(&status(&m, "full", &llm, &res));
+        assert!(g.ready && g.missing_files.is_empty());
+    }
+
+    fn load_manifest_that() -> Manifest {
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push(MANIFEST_REL);
+        parse_manifest(&std::fs::read_to_string(&p).unwrap()).unwrap()
     }
 
     /// Bảng quyết định đầy đủ — đây là chỗ dễ viết sai nhất và cũng là chỗ quyết
@@ -1335,5 +1491,55 @@ mod tests {
         })
         .expect("khớp URL và hash (khác hoa/thường) phải qua");
         assert_eq!(spec.sha256, sha_lower);
+    }
+
+    #[test]
+    fn lg07_ld11_03_parse_manifest_and_target_path_reject_traversal_and_absolute_dest() {
+        for bad_dest in [
+            "../../../../evil.bin",
+            "models/../../evil.bin",
+            "/etc/passwd",
+            r"C:\Windows\win.ini",
+            "C:evil.bin",
+            r"models\subdir\evil.bin",
+            "",
+            "   ",
+            ".",
+            "..",
+            "models/./evil.bin",
+            "models//evil.bin",
+            "models/evil\0.bin",
+        ] {
+            let escaped = serde_json::to_string(bad_dest).unwrap();
+            let raw = format!(
+                r#"{{
+                  "version": 1,
+                  "groups": {{ "g": {{"name":"G","required":false,"broken":"","note":""}} }},
+                  "files": [{{
+                    "group": "g", "profile": "minimal", "llm": true,
+                    "dest": {escaped}, "bytes": 10
+                  }}]
+                }}"#
+            );
+            assert!(
+                parse_manifest(&raw).is_err(),
+                "LD11-03: parse_manifest phải từ chối dest không an toàn {bad_dest:?}"
+            );
+        }
+
+        // Defense-in-depth: gọi trực tiếp target_path với ModelFile có dest độc hại không được thoát thư mục gốc.
+        let tmp = tempfile::tempdir().unwrap();
+        let llm = tmp.path().join("llm");
+        let res = tmp.path().join("res");
+        let traversal = f("../../../../evil.bin", 10, false, true);
+        let p = target_path(&traversal, &llm, &res);
+        assert!(
+            p.starts_with(&llm)
+                && !p
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "LD11-03: target_path không được thoát khỏi llm_dir, nhận: {}",
+            p.display()
+        );
     }
 }

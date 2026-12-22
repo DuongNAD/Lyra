@@ -59,6 +59,16 @@ function isViableTagPrefix(partial: string): boolean {
   );
 }
 
+/**
+ * Does the text between brackets look like a control tag? Short, and only
+ * alphanumerics, `_` and `:` (no spaces). Mirrors `looks_like_control_tag` in
+ * `liva-native-core/src/tts/avatar_control.rs` (LD09-09): a leading bracket that
+ * is unclosed or holds longer/spaced text is plain prose, never swallowed.
+ */
+function looksLikeControlTag(inner: string): boolean {
+  return /^[A-Za-z0-9_:]{0,16}$/.test(inner);
+}
+
 function isAnimationTagSyntax(tag: string): boolean {
   return /^anim:\d{1,6}$/.test(tag);
 }
@@ -97,7 +107,17 @@ export class AvatarControlTagStream {
 
       const closingBracket = this.pending.indexOf(']');
       if (closingBracket === -1) {
-        return { text: '', controls };
+        // Hold only a short fragment that could still be a tag; otherwise the
+        // bracket is ordinary text (LD09-09) and falls through to drainBody().
+        if (looksLikeControlTag(this.pending.slice(1))) {
+          return { text: '', controls };
+        }
+        this.readingControlPrefix = false;
+        break;
+      }
+      if (!looksLikeControlTag(this.pending.slice(1, closingBracket))) {
+        this.readingControlPrefix = false;
+        break;
       }
 
       const control = toControl(this.pending.slice(1, closingBracket));

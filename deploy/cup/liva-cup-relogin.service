@@ -1,0 +1,13 @@
+# LIVA Cup: mở lại phiên màn hình khi labwc sập (session-ended.sh gọi; không enable).
+# Hết hạn mức (5 lần trong 10 phút) thì dừng ở màn đăng nhập, không lặp tiếp. Bật tay lại:
+#   sudo systemctl reset-failed liva-cup-relogin && sudo systemctl restart lightdm
+[Unit]
+Description=LIVA Cup: tự đăng nhập lại sau khi phiên màn hình kết thúc
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+# Chờ tiến trình cũ của phiên thoát hết.
+ExecStartPre=/usr/bin/sleep 3
+ExecStart=/usr/bin/systemctl restart lightdm.service

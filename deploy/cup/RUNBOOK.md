@@ -487,11 +487,11 @@ Vì không có đường phần mềm nào bấm hộ nút Mute cứng trên bo 
 Trước khi nghiệm thu vỏ & phần mềm GĐ0, đo thực nghiệm khi Chromium kiosk chạy thật `cup.html` (VRM 3D toàn màn `1080×2400 @ 50 Hz`) trong **30 phút** liên tục kèm vài lượt hỏi đáp qua XVF3800:
 
 1. **Kiểm tra tăng tốc phần cứng VideoCore VII trong Chromium:**
-   - Ở chế độ `--kiosk`, thanh địa chỉ bị ẩn nên không gõ trực tiếp được `chrome://gpu`. Trên máy Desktop Pi 5 (tạm đóng kiosk bằng `Alt+F4` hoặc mở thêm cửa sổ thường trong Terminal Desktop):
+   - Ở chế độ `--kiosk`, thanh địa chỉ bị ẩn nên không gõ trực tiếp được `chrome://gpu`. Trên máy Desktop Pi 5 (tạm dừng kiosk bằng `systemctl --user stop liva-cup-kiosk` — `Alt+F4` không đủ vì bộ giám sát N88 sẽ mở lại Chromium sau vài giây — hoặc mở thêm cửa sổ thường trong Terminal Desktop):
      ```bash
      WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" chromium --ozone-platform=wayland chrome://gpu
      ```
-   - Xác nhận mục **WebGL** và **WebGL2** ghi **`Hardware accelerated`** (không rơi về *Software only* / *SwiftShader*), sau đó đóng cửa sổ này và khởi động lại kiosk (`/usr/local/bin/liva-cup-kiosk &` hoặc reboot).
+   - Xác nhận mục **WebGL** và **WebGL2** ghi **`Hardware accelerated`** (không rơi về *Software only* / *SwiftShader*), sau đó đóng cửa sổ này và khởi động lại kiosk (`systemctl --user start liva-cup-kiosk` hoặc reboot).
    - Khi cần đo FPS khung hình thực tế, kiểm qua DevTools (*Rendering → Frame Rendering Stats*) khi mở cửa sổ thường hoặc log perf của trang.
 2. **Chạy đo bền nhiệt độ, throttle, CPU và RAM 30 phút bằng `deploy/cup/soak.sh` (trên một phiên SSH riêng):**
    > *Lưu ý hiện trạng:* `deploy/cup/soak.sh` đã được kiểm thử trong container Debian Trixie & Bookworm `arm64` với `vcgencmd` giả và `shellcheck`; **chưa chạy trên Pi 5 thật** (chủ dự án chạy lần đầu khi phần cứng về).
@@ -533,3 +533,13 @@ Trước khi nghiệm thu vỏ & phần mềm GĐ0, đo thực nghiệm khi Chro
 | 10 | Cần kiểm nhanh toàn bộ tình trạng cốc sau khi lắp ráp hoặc nghi mất kết nối | Ghép đôi, TCP tới LIVA, WLED, mic tắt mềm hoặc sink âm thanh mặc định bị lệch | `sudo -u liva /usr/local/bin/liva-cup-bridge --health --state-dir /var/lib/liva-cup-bridge [--wled-url http://<IP_ESP32>]` | Lệnh chỉ-đọc in phiên bản, ghép đôi, nối LIVA, WLED, `mic_muted`, âm thanh mặc định (không bao giờ in token/chứng chỉ/khoá); đối chiếu mục hỏng với hàng 3–7 ở trên |
 | 11 | Cần gom log gửi gỡ lỗi mà không làm lộ token, mã PIN, khoá ghép đôi hay mật khẩu Wi-Fi | Sự cố khó tái hiện trên Pi 5 (âm thanh, màn hình, kết nối, soak nhiệt) | `sudo /usr/local/bin/liva-cup-collect-logs` | Tạo `/var/tmp/liva-cup-logs-<giờ>.tar.gz` (quyền `0600`) gồm `journalctl` 24 giờ, `--health`, `liva-cup-check-audio`, `wpctl status`, `wlr-randr`, CSV soak mới nhất (`<= 20 MiB`), `uname`/OS release; **không bao giờ gom** tệp trong `/var/lib/liva-cup-bridge`, khoá SSH hay cấu hình Wi-Fi, và tự động che mọi token hex/base64 ≥ 32 ký tự, `Bearer …`, mã PIN 6 số, cờ dòng lệnh bí mật cách khoảng trắng (`--password …`, `--token …`, `--api-key …`) và đường dẫn state dir |
 | 12 | Cập nhật bản mới bị lỗi, hoặc muốn quay lại bản cầu nối/web trước đó | Binary/web mới lỗi `--health`, hoặc muốn hoàn tác bản cập nhật vừa đẩy | `./deploy/cup/update.sh --host <IP_PI> --user <USER> --rollback` | Nếu bản mới hỏng `--health` trong 30 giây, `update.sh` đã tự quay lui về `.prev`; dùng `--rollback` để quay lui thủ công bất cứ lúc nào |
+
+## Giám sát Chromium kiosk (N88 phần 2)
+
+`liva-cup-kiosk.desktop` (autostart labwc) gọi `/usr/local/bin/liva-cup-kiosk-launch`, script này chuyển `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` sang `systemd --user` rồi bật `liva-cup-kiosk.service` (`/etc/systemd/user/`, không enable). Dịch vụ chạy `liva-cup-kiosk` (xoay màn, chờ bridge, `exec chromium`) nên Chromium là tiến trình chính; thoát hay bị giết thì mở lại sau `2 s` tăng dần tới `30 s`, tối đa `5` lần trong `600 s`. Trang treo hay "Aw, Snap!" mà Chromium chưa thoát thì watchdog của dịch vụ mở lại sau khoảng `60 s` không có khung hình mới. Hết hạn mức: dịch vụ `failed` và `liva-cup-kiosk-error.service` hiện trang đen `file:///usr/local/share/liva-cup/kiosk-error.html`, không lặp tiếp. Không có `systemd --user` thì launcher chạy thẳng kiosk như trước (không giám sát).
+
+- Xem trạng thái: `systemctl --user status liva-cup-kiosk liva-cup-kiosk-error`, log `journalctl --user -u liva-cup-kiosk -n 50`.
+- Dừng hẳn để bảo trì: `systemctl --user stop liva-cup-kiosk`.
+- Cốc đứng ở màn đăng nhập: `liva-cup-relogin.service` đã hết 5 lần trong 10 phút. Xem `journalctl -u liva-cup-relogin -u lightdm -n 50`, rồi `sudo systemctl reset-failed liva-cup-relogin; sudo systemctl restart lightdm`.
+- Khôi phục sau màn lỗi: `systemctl --user stop liva-cup-kiosk-error; systemctl --user reset-failed liva-cup-kiosk; systemctl --user start liva-cup-kiosk` (hoặc reboot).
+- Sau khi chạy lại `install.sh` trong phiên đang mở: `systemctl --user daemon-reload` (hoặc đăng nhập lại) để nhận unit mới.

@@ -10,7 +10,8 @@ use liva_cup_bridge::{
     BridgeConfig, BridgeServer, DEFAULT_MAX_LOCAL_CLIENTS, DEFAULT_OFFLINE_TZ_OFFSET_MINUTES,
     DEFAULT_WLED_MAX_BRIGHTNESS, DiscoveryConfig, HardwareAecMode, HealthConfig, McpServerConfig,
     OfflineAsrConfig, WledConfig, compute_model_dir_sha256, format_health_report,
-    parse_offline_min_confidence, run_health_check,
+    parse_offline_min_confidence, run_health_check_with_audio,
+    session_audio::{self, DEFAULT_SOCKET_PATH, SessionAudioProbe},
 };
 use tracing::{error, info};
 
@@ -134,6 +135,21 @@ struct Cli {
     #[arg(long, value_name = "THƯ_MỤC")]
     print_offline_model_sha256: Option<PathBuf>,
 
+    /// Socket Unix của helper âm thanh trong phiên người dùng (N89 phần 2). Bridge nối tới đây để chỉnh
+    /// âm lượng và dò sink/nguồn thu mặc định; ở chế độ `--session-audio-helper` đây là socket được tạo.
+    #[arg(long, default_value = DEFAULT_SOCKET_PATH)]
+    session_audio_socket: PathBuf,
+
+    /// Chạy chế độ HELPER âm thanh (thay vì cầu nối): phải chạy trong phiên của user kiosk (unit
+    /// `systemd --user`) để gọi được `wpctl` tới PipeWire của phiên. Chỉ nhận lệnh có kiểu từ uid của
+    /// `--session-audio-peer-user`.
+    #[arg(long, default_value_t = false)]
+    session_audio_helper: bool,
+
+    /// Tên user chạy bridge hệ thống: chỉ uid này được nối vào socket helper (kiểm `SO_PEERCRED`).
+    #[arg(long, default_value = "liva")]
+    session_audio_peer_user: String,
+
     /// CHỈ DÙNG CHO KIỂM THỬ/DEV: cho phép `--wled-url` trỏ tới loopback (127.0.0.1/localhost/[::1]).
     /// Mặc định tắt ở production (SEC-CUP-01); tên miền `*.local` phân giải về loopback vẫn luôn bị chặn.
     #[arg(long, default_value_t = false, hide = true)]
@@ -155,6 +171,35 @@ async fn main() {
             }
         }
     }
+    if cli.session_audio_helper {
+        liva_cup_bridge::init_bridge_logging();
+        let Some(uid) = session_audio::lookup_uid(&cli.session_audio_peer_user) else {
+            eprintln!(
+                "liva-cup-bridge: không tìm thấy user '{}' trong /etc/passwd",
+                cli.session_audio_peer_user
+            );
+            std::process::exit(2);
+        };
+        let cfg = session_audio::HelperConfig::new(cli.session_audio_socket, uid);
+        #[cfg(unix)]
+        let stop = async {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                () = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}
+            }
+        };
+        #[cfg(not(unix))]
+        let stop = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        if let Err(err) = session_audio::run_helper(cfg, stop).await {
+            error!(error = %err, "helper âm thanh phiên người dùng dừng vì lỗi");
+            std::process::exit(2);
+        }
+        return;
+    }
     let wled = cli.wled_url.map(|base_url| WledConfig {
         base_url,
         timeout: Duration::from_millis(cli.wled_timeout_ms.max(250)),
@@ -169,7 +214,8 @@ async fn main() {
             connect_timeout: Duration::from_millis(cli.health_timeout_ms.max(200)),
             web_dir: cli.web_dir,
         };
-        let report = run_health_check(&health_cfg).await;
+        let probe = SessionAudioProbe::new(cli.session_audio_socket.clone());
+        let report = run_health_check_with_audio(&health_cfg, &probe).await;
         print!("{}", format_health_report(&report));
         if !report.is_healthy() {
             std::process::exit(1);
@@ -202,6 +248,7 @@ async fn main() {
         mute_button_gpio: cli.mute_button_gpio,
         mute_button_chip: cli.mute_button_chip,
         hardware_aec: cli.hardware_aec,
+        session_audio_socket: cli.session_audio_socket,
         discovery: DiscoveryConfig {
             enabled: !cli.disable_lan_discovery,
             ..DiscoveryConfig::default()
