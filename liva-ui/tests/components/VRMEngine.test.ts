@@ -350,6 +350,22 @@ describe('VRMEngine.vue', () => {
     expect(triggerMotionMock).toHaveBeenCalled();
   });
 
+  it('con trỏ dưới màn hình → pitch dương (nhìn xuống); đứng yên 4 s thì trả ánh nhìn', async () => {
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    });
+    const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+    await flushPromises();
+    vi.useFakeTimers();
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: window.innerWidth, clientY: window.innerHeight }));
+    expect(updateLookAtMock).toHaveBeenLastCalledWith(25, 15);
+    vi.advanceTimersByTime(4000);
+    expect(updateLookAtMock).toHaveBeenLastCalledWith(0, 0);
+    vi.useRealTimers();
+    wrapper.unmount();
+  });
+
   it('khôi phục pointermove gaze listener sau chu kỳ KeepAlive onDeactivated -> onActivated (Điểm 13)', async () => {
     const addSpy = vi.spyOn(window, 'addEventListener');
     const removeSpy = vi.spyOn(window, 'removeEventListener');

@@ -1471,6 +1471,7 @@ describe('use3DModel', () => {
       });
 
       return {
+        applyYawPitch: vrmInstance.lookAt.applier.applyYawPitch,
         blinkHistory,
         happyHistory,
         stepFrames: (count: number, simStart = 1000) => {
@@ -1483,6 +1484,21 @@ describe('use3DModel', () => {
         },
       };
     }
+
+    it('mắt nhảy tới điểm nhìn mới trong ~80 ms (nối avatarGaze), không trôi theo lò xo', async () => {
+      vi.spyOn(Math, 'random').mockReturnValue(0.9);
+      const { stepFrames, applyYawPitch } = setupRenderVRM();
+      const model = use3DModel();
+      model.initRenderer(document.createElement('canvas'), 800, 600);
+      await model.loadModel('models/avatar.vrm');
+      model.updateLookAt(20, 0);
+      model.startRenderLoop();
+      stepFrames(2);
+      model.stopRenderLoop();
+      // Lò xo cũ sau 80 ms mới được ~8,5°.
+      expect(applyYawPitch.mock.calls.at(-1)?.[0]).toBeGreaterThan(14);
+      model.dispose();
+    });
 
     it('covers single-blink branch (Math.random >= 0.2) without double-blink', async () => {
       vi.spyOn(Math, 'random').mockReturnValue(0.9);

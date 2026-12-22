@@ -139,6 +139,7 @@ import {
   type ConversationalBehaviorSample,
   type ConversationalBehaviorSnapshot,
 } from '../utils/conversationalBehavior';
+import { createGazeController, hasEyeGaze, stepAvatarGaze } from '../utils/avatarGaze';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Types & Message Protocol
@@ -792,6 +793,7 @@ const aliveLayer = createAvatarAliveLayer();
 const idleLifeLayer = createAvatarIdleLifeLayer();
 const speechGestureLayer = createAvatarSpeechGestureLayer();
 const conversationalBehavior = createConversationalBehaviorController();
+const gazeController = createGazeController();
 let lastBehaviorSample: ConversationalBehaviorSample | null = null;
 let lastThinkingPoseActive = false;
 let aliveElapsed = 0;
@@ -1072,7 +1074,7 @@ function updateIdle(delta: number) {
   const behaviorSample = conversationalBehavior.update(safeDelta, {
     clipOwnsHeadOrLookAt: faceTrackingActive || gestureOwnsLookAt,
     clipHeadAngleDeg,
-    hasEyeGaze: Boolean(vrm.lookAt?.applier),
+    hasEyeGaze: hasEyeGaze(vrm),
   });
   lastBehaviorSample = behaviorSample;
 
@@ -1121,7 +1123,7 @@ function updateBlink(delta: number) {
   if (!autoBlinkEnabled || faceTrackingActive || !vrm?.expressionManager) return;
   const em = vrm.expressionManager;
   const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
-  const autoWeight = naturalBlink.advance(safeDelta);
+  const autoWeight = Math.max(naturalBlink.advance(safeDelta), gazeController.lidWeight(vrm));
   currentAutoBlinkWeight = autoWeight;
   const hasClipAux = Boolean(animation.getActiveAuxChannelsSample?.());
   if (!hasClipAux && !wasClipAuxActive) {
@@ -1229,28 +1231,28 @@ function updateEyeSaccades(delta: number) {
 function updateSpringLookAt(delta: number) {
   if (!vrm?.lookAt?.applier) return;
   const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
-  if (animation.isGestureActive?.() && clipAux?.clipOwnsLookAt) return;
+  const clipOwnsEyes = Boolean(animation.isGestureActive?.() && clipAux?.clipOwnsLookAt);
   const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
   const clipDrivesHead = isHeadDrivenByClip();
   const behaviorDrivesTurn =
     !faceTrackingActive &&
     Boolean(lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) &&
     conversationalBehavior.isActiveTurn();
-  const springFactor = 1 - Math.pow(clipDrivesHead && !behaviorDrivesTurn ? 1e-6 : 0.001, safeDelta);
-  let effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
-  let effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
-  if (!faceTrackingActive && lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) {
-    if (behaviorDrivesTurn) {
-      effectiveTargetYaw = lastBehaviorSample.eyeYawDeg;
-      effectiveTargetPitch = lastBehaviorSample.eyePitchDeg;
-    } else if (!clipDrivesHead && !hasExternalLookAtTarget) {
-      effectiveTargetYaw = targetYaw + lastBehaviorSample.eyeYawDeg;
-      effectiveTargetPitch = targetPitch + lastBehaviorSample.eyePitchDeg;
-    }
-  }
-
-  currentYaw = lerp(currentYaw, effectiveTargetYaw, springFactor);
-  currentPitch = lerp(currentPitch, effectiveTargetPitch, springFactor);
+  const eyes = stepAvatarGaze(gazeController, vrm, safeDelta, {
+    faceTracking: faceTrackingActive,
+    clipDrivesHead,
+    behaviorDrivesTurn,
+    externalTarget: hasExternalLookAtTarget,
+    clipOwnsEyes,
+    targetYaw,
+    targetPitch,
+    sample: lastBehaviorSample,
+    headBusy: workerInspecting || Boolean(animation.isGestureActive?.()),
+  });
+  if (clipOwnsEyes) return;
+  currentYaw = eyes.yawDeg;
+  currentPitch = eyes.pitchDeg;
+  if (eyes.blink) naturalBlink.requestContextualBlink(0);
 
   const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
   const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
@@ -1553,7 +1555,8 @@ function renderLoop(now: number) {
     updateEmotions(delta);
     updateBargeIn(delta);
     applyVrmaAuxChannels();
-    blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
+    // Mí hạ theo hướng nhìn không tính là đang nhắm.
+    blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm) ? 0 : lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
     stateLightController.update(
       avatarLights,

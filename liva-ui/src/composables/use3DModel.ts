@@ -135,6 +135,7 @@ import {
   type ConversationalBehaviorSample,
   type ConversationalBehaviorSnapshot,
 } from '../utils/conversationalBehavior';
+import { createGazeController, hasEyeGaze, stepAvatarGaze } from '../utils/avatarGaze';
 
 /**
  * Khoảng cách khung hình tối thiểu khi ECO Mode bật, tính bằng mili-giây.
@@ -557,6 +558,7 @@ export function use3DModel(
   const aliveLayer = createAvatarAliveLayer();
   const idleLifeLayer = createAvatarIdleLifeLayer();
   const conversationalBehavior = createConversationalBehaviorController();
+  const gazeController = createGazeController();
   let lastBehaviorSample: ConversationalBehaviorSample | null = null;
   let lastThinkingPoseActive = false;
   let hasExternalLookAtTarget = false;
@@ -1349,7 +1351,8 @@ export function use3DModel(
 
         // K212: Trộn kênh biểu cảm + lookAt của clip VRMA với cảm xúc hội thoại, lip-sync và nhịp chớp nền
         applyVrmaAuxChannels();
-        blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
+        // Mí hạ theo hướng nhìn không tính là đang nhắm.
+        blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm.value) ? 0 : lastAppliedBlinkWeight, delta * 1000);
 
         // Trạng thái viền sáng theo nghe / nghĩ / nói (no-op nếu model không có rim*)
         rimState.update(vrm.value.expressionManager, delta);
@@ -1682,7 +1685,7 @@ export function use3DModel(
     const behaviorSample = conversationalBehavior.update(safeDelta, {
       clipOwnsHeadOrLookAt: faceTrackingActive || gestureOwnsLookAt,
       clipHeadAngleDeg,
-      hasEyeGaze: Boolean(currentVrm.lookAt?.applier),
+      hasEyeGaze: hasEyeGaze(currentVrm),
     });
     lastBehaviorSample = behaviorSample;
 
@@ -1733,7 +1736,7 @@ export function use3DModel(
     if (!vrm.value?.expressionManager) return;
     const em = vrm.value.expressionManager;
     const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
-    const autoWeight = naturalBlink.advance(safeDelta);
+    const autoWeight = Math.max(naturalBlink.advance(safeDelta), gazeController.lidWeight(vrm.value));
     currentAutoBlinkWeight = autoWeight;
     isBlinking = autoWeight > 0;
 
@@ -2222,7 +2225,7 @@ export function use3DModel(
   function updateSpringLookAt(delta: number) {
     if (!vrm.value?.lookAt) return;
     const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
-    if (animation.isGestureActive?.() && clipAux?.clipOwnsLookAt) return;
+    const clipOwnsEyes = Boolean(animation.isGestureActive?.() && clipAux?.clipOwnsLookAt);
 
     const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
     const clipDrivesHead = isHeadDrivenByClip();
@@ -2230,23 +2233,21 @@ export function use3DModel(
       !faceTrackingActive &&
       Boolean(lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) &&
       conversationalBehavior.isActiveTurn();
-    // Khi clip đầu (nod/head_shake/listen) đang phát, nhường góc nhìn về 0 để clip thắng;
-    // khi idle thì targetYaw/targetPitch (nhìn theo người dùng) thắng.
-    const springFactor = 1 - Math.pow(clipDrivesHead && !behaviorDrivesTurn ? 1e-6 : 0.001, safeDelta);
-    let effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
-    let effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
-    if (!faceTrackingActive && lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) {
-      if (behaviorDrivesTurn) {
-        effectiveTargetYaw = lastBehaviorSample.eyeYawDeg;
-        effectiveTargetPitch = lastBehaviorSample.eyePitchDeg;
-      } else if (!clipDrivesHead && !hasExternalLookAtTarget) {
-        effectiveTargetYaw = targetYaw + lastBehaviorSample.eyeYawDeg;
-        effectiveTargetPitch = targetPitch + lastBehaviorSample.eyePitchDeg;
-      }
-    }
-
-    currentYaw = lerp(currentYaw, effectiveTargetYaw, springFactor);
-    currentPitch = lerp(currentPitch, effectiveTargetPitch, springFactor);
+    const eyes = stepAvatarGaze(gazeController, vrm.value, safeDelta, {
+      faceTracking: faceTrackingActive,
+      clipDrivesHead,
+      behaviorDrivesTurn,
+      externalTarget: hasExternalLookAtTarget,
+      clipOwnsEyes,
+      targetYaw,
+      targetPitch,
+      sample: lastBehaviorSample,
+      headBusy: Boolean(animation.isGestureActive?.()),
+    });
+    if (clipOwnsEyes) return;
+    currentYaw = eyes.yawDeg;
+    currentPitch = eyes.pitchDeg;
+    if (eyes.blink) naturalBlink.requestContextualBlink(0);
 
     const la = vrm.value.lookAt;
     if (la.applier) {

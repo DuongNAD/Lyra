@@ -246,6 +246,8 @@ let mouseNormX = 0;
 let mouseNormY = 0;
 let pointerGazeRafId: number | null = null;
 let isThinkingActive = false;
+const POINTER_IDLE_MS = 4000;
+let pointerIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
 function updatePointerGaze() {
   pointerGazeRafId = null;
@@ -258,7 +260,7 @@ function updatePointerGaze() {
   }
   // Map normalized -1..1 → VRM yaw/pitch degrees
   const yaw = mouseNormX * 25; // ±25° max
-  const pitch = -mouseNormY * 15; // ±15° max (invert Y: cursor up = look up)
+  const pitch = mouseNormY * 15; // ±15° max; pitch dương = nhìn xuống (quy ước three-vrm)
   updateLookAt(yaw, pitch);
 }
 
@@ -269,6 +271,13 @@ function onPointerMove(e: PointerEvent) {
   if (pointerGazeRafId === null && typeof requestAnimationFrame === 'function') {
     pointerGazeRafId = requestAnimationFrame(updatePointerGaze);
   }
+  clearTimeout(pointerIdleTimer);
+  pointerIdleTimer = setTimeout(releasePointerGaze, POINTER_IDLE_MS);
+}
+
+/** Con trỏ đứng yên thì trả ánh nhìn cho lớp hành vi (rảnh tự đổi điểm nhìn). */
+function releasePointerGaze() {
+  if (!isCameraOn.value && !inspectionPoint) updateLookAt(0, 0);
 }
 
 function handleSetThinking(active: boolean) {
@@ -294,6 +303,7 @@ function startMouseLookAt() {
 
 function stopMouseLookAt() {
   window.removeEventListener('pointermove', onPointerMove);
+  clearTimeout(pointerIdleTimer);
   if (pointerGazeRafId !== null) {
     if (typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(pointerGazeRafId);
