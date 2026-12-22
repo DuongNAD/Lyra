@@ -136,9 +136,10 @@ export async function chay({ bin, turns, json, timeoutS }, deps = {}) {
     try { core.stdin.end() } catch { /* đã đóng */ }
     try { core.kill('SIGKILL') } catch { /* đã chết */ }
   }
+  // Phải thoát hẳn: nếu chỉ gán exitCode thì vòng chờ bên dưới vẫn chạy tới hết --timeout-s.
   const onSigint = () => {
     tat()
-    process.exitCode = 130
+    process.exit(130)
   }
   process.on('exit', tat)
   process.on('SIGINT', onSigint)
@@ -310,6 +311,9 @@ export async function chay({ bin, turns, json, timeoutS }, deps = {}) {
     process.off('exit', tat)
     process.off('SIGINT', onSigint)
     tat()
+    // Tiến trình cháu của lõi có thể còn giữ đầu ghi của pipe và treo vòng sự kiện.
+    core.stdout.destroy()
+    core.stderr.destroy()
   }
 }
 

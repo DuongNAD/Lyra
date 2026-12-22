@@ -645,10 +645,9 @@ export async function runCupFrameTrace(opts, deps = {}) {
       cdp = null;
     }
     if (browser) {
-      // LD36-01: chỉ đóng trình duyệt khi do chính script khởi chạy, bảo toàn trình duyệt đích --cdp.
-      if (ownsBrowser) {
-        await browser.close().catch(() => {});
-      }
+      // Luôn gọi: với connectOverCDP, close() chỉ ngắt websocket (trình duyệt đích vẫn chạy),
+      // không gọi thì tiến trình không bao giờ thoát. Trình duyệt do script khởi chạy thì bị đóng.
+      await browser.close().catch(() => {});
       browser = null;
     }
     if (staticSrv) {
