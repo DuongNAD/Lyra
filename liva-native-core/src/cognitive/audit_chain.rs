@@ -510,6 +510,87 @@ mod tests {
     }
 
     #[test]
+    fn lg08_ld10b_05c_each_security_column_is_bound_to_the_hash() {
+        // Sửa từng cột một: sửa nhiều cột cùng lúc thì chỉ cần một cột nằm trong hash là test đã xanh.
+        for tamper in [
+            "policy_decision = 'allow'",
+            "risk_tier = 'read_only'",
+            "status = 'success'",
+            "duration_ms = 0",
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            Blake3AuditChain::init_schema(&conn).unwrap();
+            Blake3AuditChain::append_entry(
+                &conn,
+                "owner",
+                "delete_database",
+                "main",
+                "payload",
+                RiskTier::R4,
+                "deny",
+                "blocked",
+                Some(10),
+            )
+            .unwrap();
+            conn.execute("DROP TRIGGER trg_audit_chain_no_update", [])
+                .unwrap();
+            let changed = conn
+                .execute(
+                    &format!("UPDATE audit_hash_chain SET {tamper} WHERE sequence_num = 1"),
+                    [],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+            let err = Blake3AuditChain::verify_chain_integrity(&conn)
+                .expect_err(&format!("sửa riêng {tamper} phải bị phát hiện"));
+            assert!(
+                err.to_lowercase().contains("hash"),
+                "{tamper}: phải rớt vì hash lệch, không phải vì lỗi khác: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn append_entry_rolls_back_when_commit_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        Blake3AuditChain::init_schema(&conn).unwrap();
+        let append = || {
+            Blake3AuditChain::append_entry(
+                &conn,
+                "owner",
+                "send_message",
+                "t",
+                "p",
+                RiskTier::R3,
+                "allow",
+                "success",
+                None,
+            )
+        };
+
+        // DB không WAL: một kết nối đang đọc giữ khoá SHARED nên COMMIT trả SQLITE_BUSY.
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM audit_hash_chain;")
+            .unwrap();
+        assert!(
+            append().is_err(),
+            "COMMIT phải lỗi khi còn kết nối đang đọc"
+        );
+        assert!(
+            conn.is_autocommit(),
+            "COMMIT lỗi thì phải ROLLBACK, không để giao dịch bỏ ngỏ"
+        );
+
+        reader.execute_batch("COMMIT").unwrap();
+        append().unwrap();
+        assert_eq!(Blake3AuditChain::verify_chain_integrity(&conn).unwrap(), 1);
+    }
+
+    #[test]
     fn lg08_ld10b_05b_verify_chain_detects_security_column_and_seq_tampering() {
         let conn = Connection::open_in_memory().unwrap();
         Blake3AuditChain::init_schema(&conn).unwrap();

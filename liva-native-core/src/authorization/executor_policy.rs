@@ -346,6 +346,25 @@ mod tests {
             );
         }
 
+        // PolicyEngine nay xếp mọi tên lạ vào R3, nên hai vòng trên không còn chạm tới lớp
+        // chặn theo tên. Kiểm thẳng lớp đó, để nó không hỏng lặng lẽ khi bảng bậc đổi lại.
+        for name in [
+            "ping_post",
+            "Ping_Shell",
+            "Ping_WebHook",
+            "ping_delete_all",
+            "Ping_Control_Light",
+            "list_tasks_powershell",
+            "PING_SEND_X",
+            "Ping_Write_File",
+            "Ping_Exec",
+        ] {
+            assert!(
+                is_mutating_tool_name(name),
+                "'{name}' phải được nhận là đột biến, không phân biệt hoa thường"
+            );
+        }
+
         // Đối chứng: công cụ chỉ đọc thật sự vẫn được qua, kể cả viết hoa.
         for (mode, name, tainted) in [
             (SessionMode::Actor, "Ping", true),
