@@ -429,6 +429,7 @@ export class CupMcpUiDelegate {
   private readonly captureFrame?: CupMcpUiDelegateOptions['captureFrame'];
 
   private captureInFlight = false;
+  private generation = 0;
   private lastCaptureAtMs: number | null = null;
   private noticeAutoHideTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -461,6 +462,7 @@ export class CupMcpUiDelegate {
   }
 
   dispose(): void {
+    this.generation += 1;
     this.clearNoticeTimer();
     this.captureInFlight = false;
   }
@@ -632,15 +634,21 @@ export class CupMcpUiDelegate {
     }
 
     const nowMs = this.now();
-    if (this.lastCaptureAtMs !== null && nowMs - this.lastCaptureAtMs < this.cooldownMs) {
-      const remainingMs = this.cooldownMs - (nowMs - this.lastCaptureAtMs);
-      return {
-        type: 'mcp_ui_response',
-        req_id: reqId,
-        ok: false,
-        error_code: 'CAMERA_COOLDOWN',
-        error: `Cần chờ thêm ${remainingMs} ms trước lần chụp tiếp theo`,
-      };
+    if (this.lastCaptureAtMs !== null) {
+      const elapsedMs = nowMs - this.lastCaptureAtMs;
+      if (elapsedMs < 0) {
+        // Đồng hồ tường nhảy lùi (ví dụ đồng bộ NTP trên Pi không RTC) -> xoá mốc cũ, không khoá camera vô hạn.
+        this.lastCaptureAtMs = null;
+      } else if (elapsedMs < this.cooldownMs) {
+        const remainingMs = this.cooldownMs - elapsedMs;
+        return {
+          type: 'mcp_ui_response',
+          req_id: reqId,
+          ok: false,
+          error_code: 'CAMERA_COOLDOWN',
+          error: `Cần chờ thêm ${remainingMs} ms trước lần chụp tiếp theo`,
+        };
+      }
     }
 
     if (!this.captureFrame) {
@@ -655,6 +663,7 @@ export class CupMcpUiDelegate {
 
     this.clearNoticeTimer();
     this.captureInFlight = true;
+    const captureGen = this.generation;
     try {
       // Bước 1: BẮT BUỘC hiện biểu ngữ riêng tư trước khi kích chụp >= 500 ms.
       this.onCameraNoticeChange({
@@ -663,6 +672,26 @@ export class CupMcpUiDelegate {
         message: getDefaultCameraNoticeMessage('preparing'),
       });
       await this.sleep(this.preCaptureNoticeMs);
+
+      if (captureGen !== this.generation) {
+        return {
+          type: 'mcp_ui_response',
+          req_id: reqId,
+          ok: false,
+          error_code: 'DELEGATE_DISPOSED',
+          error: 'Phiên điều khiển MCP UI của Cốc đã bị huỷ trong lúc chuẩn bị chụp',
+        };
+      }
+
+      if (this.getUiState().shutterClosed) {
+        return {
+          type: 'mcp_ui_response',
+          req_id: reqId,
+          ok: false,
+          error_code: 'CAMERA_SHUTTER_CLOSED',
+          error: 'Nắp che camera vật lý đã đóng trong lúc chuẩn bị chụp, từ chối chụp ảnh',
+        };
+      }
 
       // Bước 2: Chuyển sang trạng thái đang chụp và thử nén bậc thang để giữ <= 180 KiB.
       this.onCameraNoticeChange({
@@ -678,10 +707,37 @@ export class CupMcpUiDelegate {
       let captured: CapturedJpegFrame | null = null;
       let sawOversized = false;
       for (const quality of qualitySteps) {
+        if (captureGen !== this.generation) {
+          return {
+            type: 'mcp_ui_response',
+            req_id: reqId,
+            ok: false,
+            error_code: 'DELEGATE_DISPOSED',
+            error: 'Phiên điều khiển MCP UI của Cốc đã bị huỷ trong lúc chụp ảnh',
+          };
+        }
+        if (this.getUiState().shutterClosed) {
+          return {
+            type: 'mcp_ui_response',
+            req_id: reqId,
+            ok: false,
+            error_code: 'CAMERA_SHUTTER_CLOSED',
+            error: 'Nắp che camera vật lý đã đóng trong lúc chụp ảnh, từ chối trả khung hình',
+          };
+        }
         const candidate = await this.captureFrame({
           maxWidth: parsed.value.maxWidth,
           quality,
         });
+        if (captureGen !== this.generation) {
+          return {
+            type: 'mcp_ui_response',
+            req_id: reqId,
+            ok: false,
+            error_code: 'DELEGATE_DISPOSED',
+            error: 'Phiên điều khiển MCP UI của Cốc đã bị huỷ sau khi thu khung hình',
+          };
+        }
         if (!candidate) {
           continue;
         }
@@ -730,8 +786,10 @@ export class CupMcpUiDelegate {
         error: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      this.captureInFlight = false;
-      this.onCameraNoticeChange({ visible: false, phase: 'idle', message: '' });
+      if (captureGen === this.generation) {
+        this.captureInFlight = false;
+        this.onCameraNoticeChange({ visible: false, phase: 'idle', message: '' });
+      }
     }
   }
 }

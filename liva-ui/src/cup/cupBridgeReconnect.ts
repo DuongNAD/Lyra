@@ -25,6 +25,7 @@ import {
 
 export const CUP_TOKEN_PAGE_PATH = '/cup.html';
 export const CUP_TOKEN_PAGE_MAX_BYTES = 256 * 1024;
+export const CUP_TOKEN_FETCH_TIMEOUT_MS = 10_000;
 export const CUP_DEFAULT_FAST_BACKOFF_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 export const CUP_DEFAULT_SLOW_BACKOFF_MS = 30_000;
 
@@ -40,6 +41,8 @@ export interface FetchCupSessionTokenOptions {
   fetchImpl?: typeof fetch;
   /** Tín hiệu huỷ khi controller bị dispose. */
   signal?: AbortSignal;
+  /** Thời hạn tối đa (ms) cho cả pha fetch lẫn đọc thân `/cup.html` (mặc định 10 000 ms). */
+  timeoutMs?: number;
 }
 
 export interface CupBridgeReconnectOptions {
@@ -248,70 +251,121 @@ export async function fetchCupSessionToken(
 ): Promise<string> {
   const url = validateSameOriginTokenUrl(options.url ?? CUP_TOKEN_PAGE_PATH);
   const maxBytes = options.maxBytes ?? CUP_TOKEN_PAGE_MAX_BYTES;
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.floor(options.timeoutMs)
+      : CUP_TOKEN_FETCH_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== 'function') {
     throw new Error('Trình duyệt không hỗ trợ fetch để làm mới token phiên');
   }
 
-  const response = await fetchImpl(url, {
-    method: 'GET',
-    cache: 'no-store',
-    redirect: 'error',
-    credentials: 'same-origin',
-    signal: options.signal,
+  const externalSignal = options.signal;
+  if (externalSignal?.aborted) {
+    throw new Error('Yêu cầu làm mới token phiên đã bị huỷ');
+  }
+
+  const internalController = typeof AbortController === 'function' ? new AbortController() : null;
+  let timedOut = false;
+  let rejectAbort!: (err: Error) => void;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject;
   });
+  // Gắn handler no-op để tránh UnhandledRejection nếu tác vụ chính kết thúc trước khi huỷ.
+  void abortPromise.catch(() => {});
 
-  if (response.redirected) {
-    throw new Error('Từ chối phản hồi /cup.html bị chuyển hướng');
-  }
-  if (!response.ok) {
-    throw new Error(`Không tải được /cup.html (HTTP ${response.status})`);
-  }
+  const onExternalAbort = () => {
+    const err = new Error('Yêu cầu làm mới token phiên đã bị huỷ');
+    internalController?.abort(err);
+    rejectAbort(err);
+  };
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
-  const contentLengthHeader = response.headers?.get?.('content-length');
-  if (contentLengthHeader) {
-    const declared = Number(contentLengthHeader);
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      throw new Error('Phản hồi /cup.html vượt quá giới hạn kích thước cho phép');
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    const err = new Error(`Quá thời gian làm mới token phiên từ /cup.html (${timeoutMs} ms)`);
+    internalController?.abort(err);
+    rejectAbort(err);
+  }, timeoutMs);
+
+  const raceAbort = <T>(p: Promise<T>): Promise<T> => Promise.race([p, abortPromise]);
+
+  try {
+    const response = await raceAbort(
+      fetchImpl(url, {
+        method: 'GET',
+        cache: 'no-store',
+        redirect: 'error',
+        credentials: 'same-origin',
+        signal: internalController?.signal ?? externalSignal,
+      }),
+    );
+
+    if (response.redirected) {
+      throw new Error('Từ chối phản hồi /cup.html bị chuyển hướng');
     }
-  }
+    if (!response.ok) {
+      throw new Error(`Không tải được /cup.html (HTTP ${response.status})`);
+    }
 
-  let html: string;
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBytes) {
-          void reader.cancel().catch(() => {});
-          throw new Error('Phản hồi /cup.html vượt quá giới hạn kích thước cho phép');
-        }
-        chunks.push(value);
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    if (contentLengthHeader) {
+      const declared = Number(contentLengthHeader);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        throw new Error('Phản hồi /cup.html vượt quá giới hạn kích thước cho phép');
       }
-    } finally {
-      reader.releaseLock?.();
     }
-    const merged = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    html = new TextDecoder().decode(merged);
-  } else {
-    html = await response.text();
-    const byteLen = new TextEncoder().encode(html).byteLength;
-    if (byteLen > maxBytes) {
-      throw new Error('Phản hồi /cup.html vượt quá giới hạn kích thước cho phép');
-    }
-  }
 
-  return extractCupSessionTokenFromHtml(html);
+    let html: string;
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await raceAbort(reader.read());
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            void reader.cancel().catch(() => {});
+            throw new Error('Phản hồi /cup.html vượt quá giới hạn kích thước cho phép');
+          }
+          chunks.push(value);
+        }
+      } catch (err) {
+        void reader.cancel().catch(() => {});
+        throw err;
+      } finally {
+        reader.releaseLock?.();
+      }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      html = new TextDecoder().decode(merged);
+    } else {
+      html = await raceAbort(response.text());
+      const byteLen = new TextEncoder().encode(html).byteLength;
+      if (byteLen > maxBytes) {
+        throw new Error('Phản hồi /cup.html vượt quá giới hạn kích thước cho phép');
+      }
+    }
+
+    return extractCupSessionTokenFromHtml(html);
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`Quá thời gian làm mới token phiên từ /cup.html (${timeoutMs} ms)`, {
+        cause: err,
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 /** Tính độ trễ thử lại: backoff nhanh có trần rồi giữ nhịp thử thưa. */

@@ -623,14 +623,17 @@ async fn test_mcp_di_qua_handle_command() {
     // phải tự nói ra là nó muốn quyền đó — đúng cơ chế caller hợp pháp phải dùng,
     // KHÔNG phải cửa hậu cho test.
     //
-    // An toàn để đặt env ở đây: mỗi file trong `tests/` biên dịch thành một
-    // binary RIÊNG, nên biến này không rò sang test của `lib` (nơi
+    // Biến này là của cả tiến trình, nên phải giữ `TEST_ENV_LOCK`: các file trong
+    // `tests/` nay gộp chung một binary `harness`.
     struct EnvGuard(&'static str);
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             unsafe { std::env::remove_var(self.0) };
         }
     }
+    let _env_lock = crate::common::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::set_var("LIVA_MCP_AUTOEXEC", "native/write_markdown") };
     let _env_guard = EnvGuard("LIVA_MCP_AUTOEXEC");
 
