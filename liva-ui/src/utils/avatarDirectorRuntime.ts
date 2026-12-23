@@ -2,6 +2,7 @@
  * Phần nối bộ điều phối vào engine, dùng chung cho `workers/avatarWorker.ts` và
  * `composables/use3DModel.ts`: giữ bộ nhớ, đổi quyết định thành động tác và nét mặt.
  */
+import { isHeadGesture } from './avatarArmFade';
 import type { GestureName } from '../composables/useAvatarAnimation';
 import {
   AWAY_AFTER_MS,
@@ -26,7 +27,7 @@ import { skyFor } from './avatarSky';
 export interface DirectorHost {
   animation: {
     playGesture: (name: GestureName) => void;
-    releaseGesture?: () => void;
+    releaseGesture?: (armHoldS?: number) => void;
     getActiveGesture?: () => GestureName | null;
     hasClip?: (key: never) => boolean;
     setGestureStyle?: (amplitude: number, speed: number) => void;
@@ -56,6 +57,8 @@ const TICK_S = 0.25;
 /** Thời gian nhả cử chỉ cũ về dáng đứng trước khi vào cử chỉ khác nhóm. */
 export const SETTLE_GESTURE_MS = 450;
 const WAIT_GESTURE_MS = 6000;
+/** Dài hơn quãng chờ một nhịp khung, để cử chỉ kế bắt đầu khi tay còn đứng. */
+const ARM_WAIT_S = (SETTLE_GESTURE_MS + 150) / 1000;
 /** Cử chỉ đáp lại lời người dùng: chữ tới lúc còn đang nghe hay nghĩ thì để dành tới khi đáp. */
 const REPLY_CUES: ReadonlySet<string> = new Set(['console', 'apologize', 'relief', 'startle', 'chuckle']);
 const HOLD_REPLY_MS = 15_000;
@@ -154,7 +157,8 @@ export function createDirectorRuntime(host: DirectorHost) {
   function play(name: GestureName) {
     const active = host.animation.getActiveGesture?.();
     const clash = !!active && familyOf(active) !== familyOf(name);
-    if (clash) host.animation.releaseGesture?.();
+    // Cử chỉ kế có dùng tay thì tay đứng chờ tại chỗ: buông về đứng yên rồi lại giơ lên là một nhịp chúi thừa.
+    if (clash) host.animation.releaseGesture?.(isHeadGesture(name) ? 0 : ARM_WAIT_S);
     if (clash || host.isWalking?.()) {
       waiting = { name, from: now() + (clash ? SETTLE_GESTURE_MS : 0), until: now() + WAIT_GESTURE_MS };
       return;
