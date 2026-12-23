@@ -68,11 +68,11 @@ function simulateLegacyFloorThrottle(timestamps: number[], maxFps: number): numb
 }
 
 describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <meta liva-cup-maxfps>', () => {
-  it('hồ sơ pi bật MSAA mặc định và giữ nguyên CUP_PI_MAX_FPS = 30; ?aa=off|fxaa vẫn ghi đè được', () => {
+  it('hồ sơ pi bật MSAA mặc định và đặt CUP_PI_MAX_FPS = 31; ?aa=off|fxaa vẫn ghi đè được', () => {
     expect(PI_AVATAR_RENDER_PROFILE.antialias).toBe(true);
     expect(PI_AVATAR_RENDER_PROFILE.fxaa).toBe(false);
-    expect(CUP_PI_MAX_FPS).toBe(30);
-    expect(PI_AVATAR_RENDER_PROFILE.maxFps).toBe(30);
+    expect(CUP_PI_MAX_FPS).toBe(31);
+    expect(PI_AVATAR_RENDER_PROFILE.maxFps).toBe(31);
 
     const defPi = resolveCupRenderProfile({ search: '?profile=pi', metaContent: '' });
     expect(defPi).toBe(PI_AVATAR_RENDER_PROFILE);
@@ -101,7 +101,7 @@ describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <
     expect(resolveCupRenderProfile({ search: '?aa=msaa', doc })).toBe(PI_AVATAR_RENDER_PROFILE);
   });
 
-  it('parseCupPiMaxFps chỉ nhận 25|30|50|60 và resolveCupRenderProfile ưu tiên ?maxfps= > <meta liva-cup-maxfps> > 30', () => {
+  it('parseCupPiMaxFps chỉ nhận 25|30|50|60 và resolveCupRenderProfile ưu tiên ?maxfps= > <meta liva-cup-maxfps> > 31', () => {
     expect(CUP_PI_ALLOWED_MAX_FPS).toEqual([25, 30, 40, 50, 60]);
     for (const valid of [25, 30, 40, 50, 60]) {
       expect(parseCupPiMaxFps(String(valid))).toBe(valid);
@@ -131,9 +131,7 @@ describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <
       expect(cfg.maxFps).toBe(cap);
       expect(cfg.antialias).toBe(true);
     }
-    expect(resolveCupRenderProfile({ search: '?profile=pi&maxfps=30', metaContent: '' })).toBe(
-      PI_AVATAR_RENDER_PROFILE
-    );
+    expect(resolveCupRenderProfile({ search: '?profile=pi&maxfps=30', metaContent: '' }).maxFps).toBe(30);
 
     // Giá trị lạ bị bỏ qua -> giữ 30
     for (const bad of ['?profile=pi&maxfps=99', '?profile=pi&maxfps=abc', '?profile=pi&maxfps=']) {
@@ -155,7 +153,7 @@ describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <
     expect(resolveCupRenderProfile({ search: '', doc }).maxFps).toBe(50);
     expect(resolveCupRenderProfile({ search: '?maxfps=25', doc }).maxFps).toBe(25);
     // Query truyền giá trị lạ vẫn rơi về mặc định 30 (không lén lấy meta 50)
-    expect(resolveCupRenderProfile({ search: '?maxfps=invalid', doc }).maxFps).toBe(30);
+    expect(resolveCupRenderProfile({ search: '?maxfps=invalid', doc }).maxFps).toBe(31);
     // Option maxFpsMetaContent truyền thẳng
     expect(
       resolveCupRenderProfile({ profileProp: 'pi', search: '', maxFpsMetaContent: '60' }).maxFps

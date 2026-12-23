@@ -11,7 +11,7 @@
  * - Khử răng cưa mặc định `aa=msaa` (`antialias = true`, `fxaa = false`) theo số đo thực tế trên
  *   Raspberry Pi 5 ngày 14/12 (`test_runs/lead_PI_BELLATRIX_1412.md`: `to15` + MSAA 4× chỉ làm GPU bận
  *   tăng từ 17,7 % lên 21,4 %, FPS không đổi, mỗi khung vẽ 2–3 ms); `?aa=off|fxaa` vẫn ghi đè được.
- * - Trần 30 FPS mặc định (`CUP_PI_MAX_FPS = 30`, cả lúc đang nói/khẩu hình lẫn vòng đọc FFT RMS);
+ * - Trần 31 FPS mặc định (`CUP_PI_MAX_FPS = 31`, cả lúc đang nói/khẩu hình lẫn vòng đọc FFT RMS);
  *   bộ đếm nhịp cố định cộng dồn có dung sai (`createFramePacer`) khắc phục lỗi tụt 23,3 FPS trên
  *   màn 60 Hz do jitter vsync và hỗ trợ thử `?maxfps=25|30|40|50|60` trong ma trận đo Pi (KA20).
  * - Tắt bóng tiếp xúc dưới chân (`contactShadow = false`, vốn vô hình trên nền #000000 của Cốc);
@@ -45,9 +45,13 @@ export const CUP_PI_TEXTURE_ANISOTROPY = 4;
  * Trần FPS cho hồ sơ `pi` (giữ ở `30` → khoảng tối thiểu `33 ms`).
  * Trên màn 50 Hz (20 ms/nhịp), khung chỉ vẽ được cách một nhịp nên thực tế đạt tối đa 25 FPS
  * (ngưỡng đạt: ≥ 24 FPS ổn định, p95 thời gian khung ≤ ~42 ms).
+ * Đặt 31 (không phải 30) vì đo trên Pi 5 ngày 23/12: nhịp rAF trung vị 16,2 ms, trần 30 (33,33 ms) dài
+ * hơn hai nhịp (32,4 ms) nên lịch nợ dần và có lúc phải chờ nhịp thứ ba (48,7 ms). Tỉ lệ khung ba nhịp
+ * đổi theo từng lần nạp trang nên p95 nhảy giữa 39 và 48 ms; trần 31 (32,26 ms) nằm dưới hai nhịp, tám
+ * lần nạp đều p95 <= 38,4 ms. `?maxfps=30` trả về trần cũ để đo đối chứng.
  * KHÔNG đổi sang `25`: khoảng 40 ms sát nhịp 20 ms×2, dao động thời gian nhỏ sẽ gây rơi khung.
  */
-export const CUP_PI_MAX_FPS = 30;
+export const CUP_PI_MAX_FPS = 31;
 /**
  * Nhịp vẽ khi cốc ngủ (mất nối LIVA, màn gần đen): nhân vật vẫn thở, nền hạt vẫn trôi nên bộ canh khung hình
  * của kiosk (`deploy/cup/kiosk-autostart.sh#watch_frames`) vẫn thấy trang sống. Không dùng khi đang có người
@@ -147,7 +151,7 @@ export function parseCupPiAntialias(raw: string | null | undefined): CupPiAntial
 
 /**
  * Đọc tham số trần FPS thử nghiệm cho hồ sơ `pi` (`25` | `30` | `50` | `60`, KA25).
- * Giá trị ngoài danh sách hoặc không phải số nguyên dương trả `null` để giữ mặc định `CUP_PI_MAX_FPS = 30`.
+ * Giá trị ngoài danh sách hoặc không phải số nguyên dương trả `null` để giữ mặc định `CUP_PI_MAX_FPS = 31`.
  */
 export function parseCupPiMaxFps(raw: string | null | undefined): number | null {
   if (typeof raw !== 'string') return null;
@@ -205,7 +209,7 @@ function readMetaContent(
  * Riêng với hồ sơ `'pi'`, đọc thêm tuỳ chọn khử răng cưa (`?aa=off|msaa|fxaa` hoặc `<meta name="liva-cup-aa">`),
  * tỉ lệ dựng hình (`?scale=0.75|0.85|1` hoặc `<meta name="liva-cup-scale">`), và trần FPS thử nghiệm
  * (`?maxfps=25|30|40|50|60` hoặc `<meta name="liva-cup-maxfps">`). Giá trị lạ hoặc trống luôn giữ nguyên
- * mặc định (`antialias: true`, `fxaa: false`, `maxRenderScale: 0.75`, `maxFps: 30`).
+ * mặc định (`antialias: true`, `fxaa: false`, `maxRenderScale: 0.75`, `maxFps: 31`).
  */
 export function resolveCupRenderProfile(
   options: ResolveCupRenderProfileOptions = {}

@@ -458,13 +458,13 @@ describe('CupApp.vue — D20 phần 2 (trạng thái nối, ngủ/tối dần, n
       vi.advanceTimersByTime(60_000);
       await nextTick();
       expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).not.toBe('rest');
-      expect(backdropFps()).toBe(30);
+      expect(backdropFps()).toBe(31);
 
       // Vừa ngủ: động tác ngủ còn chạy nên vẫn đủ nhịp. Rớt mạng thoáng qua không hạ nhịp.
       await setLink('reconnecting');
       vi.advanceTimersByTime(10_000);
       await nextTick();
-      expect(backdropFps()).toBe(30);
+      expect(backdropFps()).toBe(31);
       await setLink('connected');
       vi.advanceTimersByTime(60_000);
       await nextTick();
@@ -478,7 +478,7 @@ describe('CupApp.vue — D20 phần 2 (trạng thái nối, ngủ/tối dần, n
 
       await setLink('connected');
       expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).toBe('normal');
-      expect(backdropFps()).toBe(30);
+      expect(backdropFps()).toBe(31);
 
       // Đóng trang lúc đang ngủ không để cờ chung lại cho trang khác.
       await setLink('reconnecting');

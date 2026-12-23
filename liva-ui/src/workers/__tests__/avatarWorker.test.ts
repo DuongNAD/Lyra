@@ -1598,7 +1598,7 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
 
-  it('D44: hồ sơ pi kẹp ≤ 30 FPS ngay cả khi đang nói, tắt antialias/boundsPolling và giới hạn 1 bước vật lý; mặc định desktop giữ nguyên', async () => {
+  it('D44: hồ sơ pi kẹp ≤ 31 FPS ngay cả khi đang nói, tắt antialias/boundsPolling và giới hạn 1 bước vật lý; mặc định desktop giữ nguyên', async () => {
     const { PI_AVATAR_RENDER_PROFILE } = await import('../../cup/cupRenderProfile');
 
     await dispatchWorkerMessage({
@@ -1641,7 +1641,7 @@ describe('avatarWorker.ts', () => {
     }
     const piRendersIn1Sec = mockRendererRender.mock.calls.length - rendersBefore;
     expect(piRendersIn1Sec).toBeGreaterThanOrEqual(25);
-    expect(piRendersIn1Sec).toBeLessThanOrEqual(30);
+    expect(piRendersIn1Sec).toBeLessThanOrEqual(31);
 
     // boundsPolling = false → không phát BOUNDS_UPDATED suốt toàn bộ vòng đời pi
     const piBoundsMsgs = mockPostMessage.mock.calls
