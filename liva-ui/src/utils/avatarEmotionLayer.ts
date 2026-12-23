@@ -59,6 +59,9 @@ export function resolveEmotionIntensity(
 const RISE_TAU_S = 0.1;
 const FALL_TAU_S = 0.3;
 const SNAP_EPSILON = 0.002;
+/** Đổi cảm xúc: mặt cũ rút nhanh cùng lúc tay cũ nhả, mặt mới chỉ lên khi mặt cũ đã dưới mức này. */
+const SWITCH_TAU_S = 0.18;
+const SWITCH_CLEAR = 0.12;
 
 const emotionNames = new Set<string>(EMOTION_EXPRESSIONS);
 
@@ -90,10 +93,11 @@ export class EmotionLayer {
   private targetWeight = 0;
   private holdRemaining = 0;
   private sustained = false;
+  private deferRemaining = 0;
 
   /**
    * Hiện `emotion` (lên dần, giữ `holdSeconds`, rồi tắt dần). `neutral` tắt dần
-   * cảm xúc đang hiện. Đổi sang cảm xúc khác thì hai cái chuyển chéo nhau.
+   * cảm xúc đang hiện. Đổi sang cảm xúc khác thì mặt cũ rút trước rồi mặt mới mới lên.
    * Trả `false` nếu tên không phải cảm xúc đã biết.
    */
   set(
@@ -134,6 +138,11 @@ export class EmotionLayer {
     }
   }
 
+  /** Chưa cho mặt mới lên trong `seconds` (cử chỉ đi cùng còn chờ tay cũ nhả). Mặt đang có giữ nguyên. */
+  defer(seconds: number): void {
+    this.deferRemaining = Math.max(this.deferRemaining, seconds);
+  }
+
   /** Tắt dần cảm xúc đang hiện. */
   release(): void {
     this.holdRemaining = 0;
@@ -149,6 +158,7 @@ export class EmotionLayer {
     this.targetWeight = 0;
     this.holdRemaining = 0;
     this.sustained = false;
+    this.deferRemaining = 0;
   }
 
   /** Còn cảm xúc đang lên, đang giữ hoặc đang tắt dần. */
@@ -166,10 +176,10 @@ export class EmotionLayer {
   }
 
   /** Đưa trọng số `name` tiến về `goal` một bước, trả trọng số mới. */
-  private step(name: EmotionExpression, goal: number, dt: number): number {
+  private step(name: EmotionExpression, goal: number, dt: number, fallTau = FALL_TAU_S): number {
     const current = this.weights.get(name) ?? 0;
     if (current === 0 && goal === 0) return 0;
-    const tau = goal > current ? RISE_TAU_S : FALL_TAU_S;
+    const tau = goal > current ? RISE_TAU_S : fallTau;
     let next = current + (goal - current) * (1 - Math.exp(-dt / tau));
     if (Math.abs(next - goal) < SNAP_EPSILON) next = goal;
     if (next <= 0) {
@@ -189,19 +199,29 @@ export class EmotionLayer {
     }
 
     const cap = options.speaking ? SPEAKING_EMOTION_CAP : 1;
-    // Cảm xúc cũ tắt trước, cảm xúc đích lên sau và không vượt phần còn lại tới 1:
-    // khi chuyển chéo, tổng trọng số không quá 1 (preset cảm xúc thường dùng chung
-    // các shape key miệng/mí, cộng quá 1 thì méo mặt).
+    // Cảm xúc cũ tắt trước, cảm xúc đích lên sau: không lúc nào hai mặt trái nhau cùng rõ, và
+    // tổng trọng số không quá 1 (preset cảm xúc thường dùng chung các shape key miệng/mí).
+    const switching = this.target !== null && this.targetWeight > 0;
     let othersTotal = 0;
+    let othersMax = 0;
     for (const name of EMOTION_EXPRESSIONS) {
       if (name === this.target) continue;
-      othersTotal += this.step(name, 0, dt);
+      const weight = this.step(name, 0, dt, switching ? SWITCH_TAU_S : FALL_TAU_S);
+      othersTotal += weight;
+      othersMax = Math.max(othersMax, weight);
     }
+    const waiting = othersMax > SWITCH_CLEAR || this.deferRemaining > 0;
+    this.deferRemaining = Math.max(0, this.deferRemaining - dt);
     if (this.target !== null) {
       const effectiveTarget = options.speaking
         ? scaleEmotionForSpeaking(this.targetWeight)
         : this.targetWeight;
-      const goal = Math.min(effectiveTarget, cap, Math.max(0, 1 - othersTotal));
+      const goal = Math.min(
+        effectiveTarget,
+        cap,
+        Math.max(0, 1 - othersTotal),
+        waiting ? (this.weights.get(this.target) ?? 0) : 1,
+      );
       this.step(this.target, goal, dt);
     }
     if (this.target !== null && this.targetWeight === 0 && !this.weights.has(this.target)) {
@@ -225,5 +245,24 @@ export class EmotionLayer {
         this.written.delete(name);
       }
     }
+  }
+}
+
+const CHEERFUL_FACE = ['happy', 'smile_soft', 'brow_happy', 'happy_eye'] as const;
+const GLOOMY_FACE = ['sad', 'angry', 'brow_sad', 'brow_angry', 'sad_eye', 'sad_mouth', 'angry_eye'] as const;
+
+/**
+ * Chạy SAU mọi lớp ghi mặt (cảm xúc, clip, mày theo tâm trạng): mặt hợp cảm xúc mới bị giữ thấp
+ * chừng nào mặt trái chiều của cảm xúc cũ còn rõ, nên không khung nào vừa cười vừa buồn.
+ */
+export function holdBackClashing(
+  face: (ExpressionSink & { getValue?: (name: string) => number | null }) | null | undefined,
+  emotion: EmotionExpression | null,
+): void {
+  if (!face?.getValue || (emotion !== 'happy' && emotion !== 'sad' && emotion !== 'angry')) return;
+  const [next, old] = emotion === 'happy' ? [CHEERFUL_FACE, GLOOMY_FACE] : [GLOOMY_FACE, CHEERFUL_FACE];
+  if (!old.some((name) => (face.getValue!(name) ?? 0) > SWITCH_CLEAR)) return;
+  for (const name of next) {
+    if ((face.getValue(name) ?? 0) > SWITCH_CLEAR) face.setValue(name, SWITCH_CLEAR);
   }
 }

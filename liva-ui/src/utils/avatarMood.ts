@@ -17,10 +17,11 @@ export const MOOD_AFTERGLOW_S = 12;
 /** Mỗi khung giữ mặt thêm chừng này khi clip thân cùng cảm xúc còn chạy. */
 const KEEP_ALIVE_S = 0.25;
 
-export type MoodGesture = GestureName | 'jump';
+/** `clap`, `dance_sway`, `cheer` là clip vui chưa có khoá trong registry nhưng vẫn gọi được theo tên. */
+export type MoodGesture = GestureName | 'jump' | 'clap' | 'dance_sway' | 'cheer' | 'jump_small';
 type MoodRules = Readonly<Partial<Record<MoodGesture, GestureName | null>>>;
 
-/** Nhóm động tác vui: khi buồn/giận thì đổi sang bản nhẹ hoặc bỏ (`wave_bye` giữ được). */
+/** Nhóm động tác vui: khi buồn/giận thì đổi sang bản nhẹ hoặc bỏ (`wave_bye` chỉ buồn mới đổi). */
 const NO_CHEER: MoodRules = {
   wave: 'nod_small',
   wave_hello: 'nod_small',
@@ -30,13 +31,25 @@ const NO_CHEER: MoodRules = {
   done: 'nod_small',
   happy: null,
   laugh: null,
+  clap: null,
+  cheer: null,
+  dance_sway: null,
+  jump_small: null,
+  idle_happy: null,
+  fidget_music: null,
+  fidget_music_neck: null,
+  fidget_hum: null,
+  fidget_butterfly: null,
+  fidget_sway: null,
+  fidget_toe_tap: null,
   jump: null,
   hands_on_hips: null,
   shrug: null,
   chuckle: null,
   rain_catch: null,
   startle: null,
-  welcome_back: 'wave_soft',
+  welcome_back: 'nod_small',
+  wave_soft: 'nod_small',
 };
 
 /**
@@ -47,10 +60,14 @@ const NO_CHEER: MoodRules = {
 export const MOOD_GESTURE_RULES: Readonly<Record<EmotionExpression, MoodRules>> = {
   sad: {
     ...NO_CHEER,
-    wave: 'wave_soft',
-    wave_hello: 'wave_soft',
-    wave_small: 'wave_soft',
-    greet: 'wave_soft',
+    // Buồn thì không vẫy, cả bản nhẹ: mặt buồn mà tay vẫy là hai cảm xúc trái nhau.
+    wave: null,
+    wave_hello: null,
+    wave_small: null,
+    greet: null,
+    wave_soft: null,
+    welcome_back: null,
+    wave_bye: 'nod_small',
   },
   // Khoanh tay chính là động tác của giận nên không bị chặn.
   angry: {
@@ -58,7 +75,6 @@ export const MOOD_GESTURE_RULES: Readonly<Record<EmotionExpression, MoodRules>> 
     hands_on_hips: 'hands_on_hips',
     shy: null,
     sleepy: null,
-    welcome_back: 'nod_small',
     tuck_hair: null,
     small_stretch: null,
     console: null,

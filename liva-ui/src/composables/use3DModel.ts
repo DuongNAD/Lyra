@@ -90,7 +90,7 @@ import {
   currentVisemeFromClock,
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
-import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
@@ -1891,6 +1891,7 @@ export function use3DModel(
       },
       vrm.value.expressionManager,
     );
+    holdBackClashing(vrm.value.expressionManager, mood.lingering());
   }
 
   // ═══════════════════════════════════════════

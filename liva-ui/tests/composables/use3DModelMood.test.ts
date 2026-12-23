@@ -125,12 +125,12 @@ afterEach(() => {
 });
 
 describe('use3DModel — mặt và thân cùng một cảm xúc', () => {
-  it('đang buồn mà được lệnh vẫy tay thì chỉ chào nhỏ', async () => {
+  it('đang buồn mà được lệnh vẫy tay thì không vẫy', async () => {
     const { model, run, animation } = await createEngine({ wave: 3, nod_small: 2 });
     model.setExpression('sad');
     model.playGesture('wave');
     run(0.3);
-    expect(animation.getActiveGesture?.()).toBe('wave_soft');
+    expect(animation.getActiveGesture?.()).toBeNull();
     expect(model.allowsJump()).toBe(false);
   });
 
@@ -141,6 +141,28 @@ describe('use3DModel — mặt và thân cùng một cảm xúc', () => {
     expect(animation.getActiveGesture?.()).toBe('wave');
     model.setExpression('sad');
     expect(animation.getActiveGesture?.()).toBeNull();
+  });
+
+  it('đổi sang cử chỉ khác nhóm: mặt mới chỉ vào khi cử chỉ mới bắt đầu', async () => {
+    const clock = { at: new Date(2026, 11, 23, 10, 0, 0).getTime() };
+    vi.spyOn(Date, 'now').mockImplementation(() => clock.at);
+    const { model, run, animation } = await createEngine({ apologize: 4, happy: 3 });
+    const pass = (seconds: number) => {
+      for (let i = 0; i < Math.round(seconds * 10); i += 1) {
+        clock.at += 100;
+        run(0.1); // mỗi khung của engine dài đúng 0,1 s
+      }
+    };
+    model.playGesture('apologize');
+    pass(1.5);
+    model.setExpression('happy');
+    model.playGesture('happy');
+    pass(0.3);
+    expect(animation.getActiveGesture?.()).not.toBe('happy');
+    expect(state.face.happy ?? 0).toBeLessThan(0.15);
+    pass(0.5);
+    expect(animation.getActiveGesture?.()).toBe('happy');
+    expect(state.face.happy).toBeGreaterThan(0.3);
   });
 
   it('mặt giữ tới khi clip cùng cảm xúc chạy xong rồi mới tắt', async () => {
@@ -178,7 +200,7 @@ describe('use3DModel — mặt và thân cùng một cảm xúc', () => {
     model.noteUserText?.('hôm nay mình buồn quá');
     model.playGesture('wave');
     run(0.3);
-    expect(animation.getActiveGesture?.()).toBe('wave_soft');
+    expect(animation.getActiveGesture?.()).toBeNull();
     expect(state.face.relaxed).toBeGreaterThan(0);
     expect(state.face.sad ?? 0).toBe(0);
   });
