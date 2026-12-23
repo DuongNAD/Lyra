@@ -13,11 +13,8 @@ function clipMs(path: string): number {
   return 1000 * Math.max(...json.animations.flatMap((a) => a.samplers.map((s) => json.accessors[s.input].max![0])));
 }
 
-/**
- * Mục đã ghi theo clip đang dựng lại ở nhánh `lead/r19-co-tay`: tệp trong nhánh này còn độ dài cũ.
- * Trộn nhánh đó xong thì mục hết lệch và bài kiểm đòi xoá khỏi đây.
- */
-const WAITING_FOR_CLIP: ReadonlySet<string> = new Set(['apologize']);
+/** Mục có clip đang dựng lại ở nhánh khác, tệp ở đây còn độ dài cũ. */
+const WAITING_FOR_CLIP: ReadonlySet<string> = new Set();
 
 describe('durationMs trong avatar-animations.json khớp độ dài tệp .vrma', () => {
   // Mục có `preferredClip` lấy thời lượng theo clip tại máy (không nằm trong git) nên không đối chiếu được.
