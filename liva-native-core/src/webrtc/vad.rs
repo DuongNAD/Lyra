@@ -499,6 +499,29 @@ pub fn silero_context_samples(sample_rate: i64) -> usize {
     }
 }
 
+/// Mẫu không hữu hạn (NaN/±Inf) → 0.0; mẫu hữu hạn giữ nguyên.
+#[inline]
+pub(crate) fn sanitize_sample(s: f32) -> f32 {
+    if s.is_finite() { s } else { 0.0 }
+}
+
+/// Hậu xử lý output Silero (thuần, test được không cần ONNX). Chỉ cập nhật `state`
+/// khi `confidence` hữu hạn, `state_n` đúng độ dài và hữu hạn toàn bộ; ngược lại giữ
+/// nguyên `state` và trả `None` (caller coi frame là non-speech).
+pub(crate) fn apply_silero_outputs(
+    output_first: Option<f32>,
+    state_n: &[f32],
+    state: &mut [f32],
+    threshold: f32,
+) -> Option<(bool, f32)> {
+    let confidence = output_first.filter(|c| c.is_finite())?;
+    if state_n.len() != state.len() || !state_n.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    state.copy_from_slice(state_n);
+    Some((confidence >= threshold, confidence))
+}
+
 /// Lấy ra đúng một khung `frame_size` mẫu từ `residual`, trả `None` nếu
 /// `frame_size == 0` (tránh vòng lặp vô hạn `SEC-A2-13`) hoặc chưa đủ mẫu.
 fn pop_next_frame(residual: &mut Vec<f32>, frame_size: usize) -> Option<Vec<f32>> {
@@ -631,7 +654,10 @@ impl VadEngine {
             let excess = total_len - MAX_RESIDUAL_CAPACITY;
             self.residual_buffer.drain(0..excess);
         }
-        self.residual_buffer.extend_from_slice(samples_to_append);
+        // Một mẫu NaN/Inf lọt vào LSTM state sẽ làm `confidence` NaN mãi (NaN >= ngưỡng
+        // luôn sai) → VAD chết cả phiên. Ép về 0.0 trước khi vào buffer.
+        self.residual_buffer
+            .extend(samples_to_append.iter().map(|&s| sanitize_sample(s)));
         let mut events = Vec::new();
         let frame_size = self.config.frame_size;
         if frame_size == 0 {
@@ -698,7 +724,7 @@ impl VadEngine {
         let (_, output_data) = output_tensor
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("Failed to extract output tensor: {}", e))?;
-        let confidence = output_data[0];
+        let output_first = output_data.first().copied();
 
         // 2. Extract and Update LSTM States & Sliding Context
         let state_n_tensor = outputs
@@ -708,10 +734,22 @@ impl VadEngine {
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("Failed to extract stateN tensor: {}", e))?;
 
-        self.state.copy_from_slice(state_n_data);
+        // `context` luôn xuất phát từ mẫu đã làm sạch nên luôn hữu hạn.
         self.context.copy_from_slice(&next_context);
-
-        let is_speech = confidence >= self.config.threshold;
+        let (is_speech, confidence) = match apply_silero_outputs(
+            output_first,
+            state_n_data,
+            &mut self.state,
+            self.config.threshold,
+        ) {
+            Some(res) => res,
+            None => {
+                tracing::debug!(
+                    "VAD: output/stateN không hợp lệ (rỗng, sai độ dài hoặc không hữu hạn); giữ state cũ, coi frame là non-speech"
+                );
+                (false, 0.0)
+            }
+        };
         Ok((is_speech, confidence))
     }
 
@@ -764,6 +802,52 @@ impl VadEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_sample_zeroes_non_finite_and_keeps_finite() {
+        assert_eq!(sanitize_sample(f32::NAN), 0.0);
+        assert_eq!(sanitize_sample(f32::INFINITY), 0.0);
+        assert_eq!(sanitize_sample(f32::NEG_INFINITY), 0.0);
+        assert_eq!(sanitize_sample(0.25), 0.25);
+        assert_eq!(sanitize_sample(-1.0), -1.0);
+    }
+
+    #[test]
+    fn apply_silero_outputs_empty_output_keeps_state_and_no_panic() {
+        let mut state = vec![0.5f32; 256];
+        let r = apply_silero_outputs(None, &vec![1.0; 256], &mut state, 0.5);
+        assert!(r.is_none());
+        assert!(state.iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn apply_silero_outputs_wrong_state_len_keeps_state_and_no_panic() {
+        let mut state = vec![0.5f32; 256];
+        assert!(apply_silero_outputs(Some(0.9), &[1.0; 10], &mut state, 0.5).is_none());
+        assert!(apply_silero_outputs(Some(0.9), &[], &mut state, 0.5).is_none());
+        assert!(state.iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn apply_silero_outputs_non_finite_state_or_confidence_is_rejected() {
+        let mut state = vec![0.5f32; 4];
+        let mut bad = vec![1.0f32; 4];
+        bad[2] = f32::NAN;
+        assert!(apply_silero_outputs(Some(0.9), &bad, &mut state, 0.5).is_none());
+        assert!(apply_silero_outputs(Some(f32::NAN), &[1.0; 4], &mut state, 0.5).is_none());
+        assert!(apply_silero_outputs(Some(f32::INFINITY), &[1.0; 4], &mut state, 0.5).is_none());
+        assert!(state.iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn apply_silero_outputs_valid_updates_state_and_thresholds() {
+        let mut state = vec![0.0f32; 4];
+        let r = apply_silero_outputs(Some(0.9), &[1.0, 2.0, 3.0, 4.0], &mut state, 0.5);
+        assert_eq!(r, Some((true, 0.9)));
+        assert_eq!(state, vec![1.0, 2.0, 3.0, 4.0]);
+        let r = apply_silero_outputs(Some(0.1), &[0.0; 4], &mut state, 0.5);
+        assert_eq!(r, Some((false, 0.1)));
+    }
 
     #[test]
     fn stage0_metrics_computes_rms_and_zcr_accurately() {

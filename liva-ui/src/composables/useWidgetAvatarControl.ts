@@ -67,6 +67,8 @@ export interface UseWidgetAvatarControlOptions {
   engineRef: Ref<AvatarEngineApi | null>;
 }
 
+export const WANDER_STORAGE_KEY = 'liva_avatar_wander';
+
 /**
  * useWidgetAvatarControl
  * ======================
@@ -76,7 +78,8 @@ export interface UseWidgetAvatarControlOptions {
 export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
   const { isThinking, toolPresentationActive, engineRef } = options;
   const avatarControlStream = new AvatarControlTagStream();
-  const wanderEnabled = ref(true);
+  // Mặc định đứng yên tại chỗ; chỉ tự đi lại khi người dùng đã bật.
+  const wanderEnabled = ref(localStorage.getItem(WANDER_STORAGE_KEY) === 'on');
 
   let avatarActionTimer: ReturnType<typeof setTimeout> | null = null;
   let avatarActionActive = false;
@@ -309,6 +312,7 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
   return {
     avatarControlStream,
     avatarEmotionScheduler,
+    wanderEnabled,
     restoreWanderWhenIdle,
     applyAvatarEmotion,
     executeAvatarAction,

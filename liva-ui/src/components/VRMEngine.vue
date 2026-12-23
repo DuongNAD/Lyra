@@ -823,12 +823,15 @@ function suppressWanderTemporarily(durationMs = 30000) {
   }, durationMs);
 }
 
+/** Quãng ngắn thì đi bộ; chỉ chạy khi phải băng qua hơn nửa màn hình. */
+const isFar = (from: number, to: number) => Math.abs(to - from) > 0.5;
+
 function dockToCorner(corner: 'left' | 'right' | 'auto' = 'auto') {
   const current = getAvatarLocomotionSnapshot();
   const targetX =
     corner === 'left' ? 0.08 : corner === 'right' ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
   suppressWanderTemporarily(30000);
-  moveToAvatar(targetX, 1.0, { run: true });
+  moveToAvatar(targetX, 1.0, { run: isFar(current.x, targetX) });
   triggerMotion();
 }
 
@@ -909,7 +912,7 @@ function onAvatarPointerUp() {
       const current = getAvatarLocomotionSnapshot();
       const targetX =
         pointerVelocityX < -250 ? 0.08 : pointerVelocityX > 250 ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
-      moveToAvatar(targetX, 1.0, { run: true });
+      moveToAvatar(targetX, 1.0, { run: isFar(current.x, targetX) });
     }
     playGesture('nod');
   } else {

@@ -46,5 +46,10 @@ name = "offline_mode_sidecar"
 path = "tests/offline_mode_sidecar.rs"
 harness = false
 
+[[test]]
+name = "wake_mode_sidecar"
+path = "tests/wake_mode_sidecar.rs"
+harness = false
+
 [lints]
 workspace = true
