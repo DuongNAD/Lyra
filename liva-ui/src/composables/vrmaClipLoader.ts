@@ -14,9 +14,9 @@ import {
   type Vector3Tuple,
 } from "./mixamoRetarget";
 import { extractVrmaChannels } from "../utils/avatarVrmaChannels";
-import { computeAvatarArmRestPose } from "../utils/avatarArmRest";
+import { computeAvatarArmRestPose, measureHipSides } from "../utils/avatarArmRest";
 import {
-  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, type HandRig,
+  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, fitHandsToHips, type HandRig,
 } from "../utils/avatarHandRetarget";
 import { limitClipArms } from "../utils/avatarArmLimits";
 
@@ -236,7 +236,9 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   const vrm0 = targetVrm.meta?.metaVersion === "0";
   const rig = rest && buildHandRig(rest, vrm0);
   if (!rig || !source) return clip;
-  return retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
+  const adapted = retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
+  if (clip.name !== "hands_on_hips") return adapted;
+  return fitHandsToHips(adapted, rig, (pose) => measureHipSides(targetVrm, pose), vrm0);
 }
 
 /** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */

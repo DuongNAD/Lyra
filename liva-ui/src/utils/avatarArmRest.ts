@@ -498,6 +498,7 @@ function buildTorsoEnvelope(
   headBones: ReadonlySet<THREE.Object3D>,
   yMin: number,
   yMax: number,
+  posed = false,
 ): TorsoEnvelope {
   const ny = GRID_NY;
   const nz = GRID_NZ;
@@ -558,9 +559,19 @@ function buildTorsoEnvelope(
     const meshWorld = obj.matrixWorld?.elements ?? IDENTITY_MAT4;
     multiplyMat4(toUpright, meshWorld, mat);
 
+    const skinned = posed && isSkinned
+      ? (obj as unknown as { getVertexPosition?: (i: number, target: THREE.Vector3) => THREE.Vector3 })
+      : null;
+    const vertex = new THREE.Vector3();
+    const point = (i: number, target: Vec3) => {
+      if (!skinned?.getVertexPosition) return transformPoint(mat, pos.getX(i), pos.getY(i), pos.getZ(i), target);
+      skinned.getVertexPosition(i, vertex);
+      return transformPoint(mat, vertex.x, vertex.y, vertex.z, target);
+    };
+
     for (let i = 0; i < pos.count; i++) {
       if (excluded[i]) continue;
-      transformPoint(mat, pos.getX(i), pos.getY(i), pos.getZ(i), a);
+      point(i, a);
       recordPoint(a.x, a.y, a.z);
     }
 
@@ -573,9 +584,9 @@ function buildTorsoEnvelope(
         const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
         if (excluded[i0] || excluded[i1] || excluded[i2]) continue;
 
-        transformPoint(mat, pos.getX(i0), pos.getY(i0), pos.getZ(i0), a);
-        transformPoint(mat, pos.getX(i1), pos.getY(i1), pos.getZ(i1), b);
-        transformPoint(mat, pos.getX(i2), pos.getY(i2), pos.getZ(i2), c);
+        point(i0, a);
+        point(i1, b);
+        point(i2, c);
 
         const tMinY = Math.min(a.y, b.y, c.y);
         const tMaxY = Math.max(a.y, b.y, c.y);
@@ -620,6 +631,62 @@ function buildTorsoEnvelope(
   });
 
   return { posX, negX, yMin, yMax, zMin, zMax, ny, nz, invY, invZ, sampleCount };
+}
+
+/**
+ * Bề ngang thân (cả trang phục, không tính tay, đầu, đồ treo lò xo) quanh hông ở dáng `pose` (quay cục bộ
+ * xương chuẩn hoá): `(bên, cao, trước-sau)` theo mét trong khung hông quy về toạ độ model lúc nghỉ, trả
+ * khoảng cách từ mặt giữa thân ra mặt ngoài. `null` khi model không đo được. Tư thế xương được trả lại.
+ */
+export function measureHipSides(
+  vrm: VRM,
+  pose: Record<string, THREE.Quaternion> = {},
+): ((sign: 1 | -1, y: number, z: number) => number) | null {
+  const humanoid = vrm.humanoid;
+  const hips = humanoid?.getRawBoneNode?.('hips');
+  if (!vrm.scene || !hips) return null;
+  const arms = new Set<THREE.Object3D>();
+  const head = new Set<THREE.Object3D>();
+  collectSubtree(humanoid.getRawBoneNode('leftUpperArm'), arms);
+  collectSubtree(humanoid.getRawBoneNode('rightUpperArm'), arms);
+  collectSubtree(humanoid.getRawBoneNode('head'), head);
+  // Dây đeo, bao treo chạy bằng lò xo đung đưa theo trọng lực, không phải mặt hông để tì tay.
+  for (const joint of vrm.springBoneManager?.joints ?? []) collectSubtree(joint.bone, arms);
+  const toUpright = buildUprightSpaceMatrix(vrm.scene);
+  const at = uprightPosition(hips, toUpright);
+
+  const saved = Object.entries(pose).flatMap(([name, q]) => {
+    const node = humanoid.getNormalizedBoneNode(name as VRMHumanBoneName);
+    if (!node) return [];
+    const before = node.quaternion.clone();
+    node.quaternion.copy(q);
+    return [{ node, before }];
+  });
+  const apply = () => {
+    if (!saved.length) return;
+    humanoid.update();
+    vrm.scene.updateMatrixWorld(true);
+  };
+  try {
+    apply();
+    // Bỏ phần quay của hông: đo trong khung đi theo hông.
+    const turn = pose.hips?.clone() ?? new THREE.Quaternion();
+    if (vrm.meta?.metaVersion === '0') turn.set(-turn.x, turn.y, -turn.z, turn.w);
+    const posed = uprightPosition(hips, toUpright);
+    // v' = at + R⁻¹(v - posed), ma trận cột.
+    const inverse = turn.invert();
+    const [x, y, z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(([i, j, k]) => new THREE.Vector3(i, j, k).applyQuaternion(inverse));
+    const move = new THREE.Vector3(-posed.x, -posed.y, -posed.z).applyQuaternion(inverse);
+    const unturn = [x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, at.x + move.x, at.y + move.y, at.z + move.z, 1];
+    const envelope = buildTorsoEnvelope(
+      vrm, multiplyMat4(unturn, toUpright), arms, head, at.y - 0.2, at.y + 0.3, saved.length > 0,
+    );
+    if (!envelope.sampleCount) return null;
+    return (sign, y, z) => queryTorsoExtent(envelope, sign, y, z, 0.008);
+  } finally {
+    for (const { node, before } of saved) node.quaternion.copy(before);
+    apply();
+  }
 }
 
 function queryTorsoExtent(
