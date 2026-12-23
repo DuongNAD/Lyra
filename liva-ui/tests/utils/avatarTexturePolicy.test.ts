@@ -60,6 +60,34 @@ describe('KA7 avatarTexturePolicy — mipmap & lọc dị hướng theo hồ sơ
     expect(resolveClampedAnisotropy(8, makeRenderer(Number.NaN))).toBe(1);
   });
 
+  it('thấy texture nằm trong uniforms của ShaderMaterial (MToon three-vrm: map là getter trên prototype)', () => {
+    const map = makeFakeTexture();
+    const shade = makeFakeTexture();
+    class MToonLike {
+      uniforms = {
+        map: { value: map },
+        shadeMultiplyTexture: { value: shade },
+        rimMultiplyTexture: { value: null },
+        litFactor: { value: { r: 1, g: 1, b: 1 } },
+      };
+      get map() {
+        return this.uniforms.map.value;
+      }
+    }
+    const root = makeFakeRoot([new MToonLike() as unknown as Record<string, unknown>]);
+
+    const stats = applyAvatarTexturePolicy(root, makeRenderer(16), DEFAULT_AVATAR_RENDER_PROFILE);
+
+    expect(stats.inspectedTextures).toBe(2);
+    expect(stats.updatedTextures).toBe(2);
+    for (const tex of [map, shade]) {
+      expect(tex.minFilter).toBe(THREE.LinearMipmapLinearFilter);
+      expect(tex.generateMipmaps).toBe(true);
+      expect(tex.anisotropy).toBe(CUP_DESKTOP_TEXTURE_ANISOTROPY);
+      expect(tex.needsUpdate).toBe(true);
+    }
+  });
+
   it('áp đúng mipmap trilinear + anisotropy=8 cho hồ sơ desktop và anisotropy=4 cho hồ sơ pi trên đủ khe PBR & MToon', () => {
     const sharedAlbedo = makeFakeTexture();
     const normalMap = makeFakeTexture();

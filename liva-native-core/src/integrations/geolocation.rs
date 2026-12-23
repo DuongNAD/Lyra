@@ -61,6 +61,19 @@ fn saved_profile_location() -> Option<String> {
     non_empty(value.get("location").and_then(serde_json::Value::as_str))
 }
 
+/// `true` khi kết quả thời tiết của địa điểm này nói về chỗ người dùng đang ở: họ không nêu địa
+/// điểm, nêu đúng thành phố trong hồ sơ, hoặc hồ sơ chưa có thành phố nào để so.
+pub(crate) fn is_home_location(explicit: Option<&str>) -> bool {
+    matches_home(explicit, saved_profile_location().as_deref())
+}
+
+fn matches_home(explicit: Option<&str>, profile: Option<&str>) -> bool {
+    match (non_empty(explicit), non_empty(profile)) {
+        (Some(asked), Some(home)) => asked.to_lowercase() == home.to_lowercase(),
+        _ => true,
+    }
+}
+
 fn geolocation_enabled_from_config(raw_env: Option<&str>, config_json: Option<&str>) -> bool {
     if let Some(raw) = raw_env {
         return matches!(
@@ -169,6 +182,14 @@ pub(crate) async fn resolve_location(explicit: Option<&str>) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hoi_thoi_tiet_noi_khac_khong_duoc_tinh_la_cho_dang_o() {
+        assert!(matches_home(None, Some("Hà Nội")));
+        assert!(matches_home(Some(" hà nội "), Some("Hà Nội")));
+        assert!(matches_home(Some("Đà Nẵng"), None));
+        assert!(!matches_home(Some("Tokyo"), Some("Hà Nội")));
+    }
 
     #[test]
     fn chi_giu_thanh_pho_vung_quoc_gia_va_khong_co_ip() {

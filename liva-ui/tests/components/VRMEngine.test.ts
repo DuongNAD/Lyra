@@ -96,6 +96,21 @@ describe('VRMEngine.vue', () => {
     vi.useRealTimers();
   });
 
+  it('đang kéo mà con trỏ ra khỏi cửa sổ thì báo hướng màn hình bên cạnh, trong cửa sổ thì không', async () => {
+    const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+    await flushPromises();
+    const fire = (target: EventTarget, type: string, clientX: number, clientY: number) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }));
+    fire(wrapper.find('canvas').element, 'pointerdown', 300, 300);
+    fire(window, 'pointermove', 400, 300);
+    expect(wrapper.emitted('dragOutside')).toBeUndefined();
+    fire(window, 'pointermove', window.innerWidth + 40, 300);
+    fire(window, 'pointermove', -40, 300);
+    expect(wrapper.emitted('dragOutside')).toEqual([['right'], ['left']]);
+    fire(window, 'pointerup', -40, 300);
+    wrapper.unmount();
+  });
+
   it('should mount and initialize the 3D engine and load the default model', async () => {
     const wrapper = mount(VRMEngine, {
       props: {
@@ -350,6 +365,22 @@ describe('VRMEngine.vue', () => {
     expect(triggerMotionMock).toHaveBeenCalled();
   });
 
+  it('con trỏ dưới màn hình → pitch dương (nhìn xuống); đứng yên 4 s thì trả ánh nhìn', async () => {
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    });
+    const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+    await flushPromises();
+    vi.useFakeTimers();
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: window.innerWidth, clientY: window.innerHeight }));
+    expect(updateLookAtMock).toHaveBeenLastCalledWith(25, 15);
+    vi.advanceTimersByTime(4000);
+    expect(updateLookAtMock).toHaveBeenLastCalledWith(0, 0);
+    vi.useRealTimers();
+    wrapper.unmount();
+  });
+
   it('khôi phục pointermove gaze listener sau chu kỳ KeepAlive onDeactivated -> onActivated (Điểm 13)', async () => {
     const addSpy = vi.spyOn(window, 'addEventListener');
     const removeSpy = vi.spyOn(window, 'removeEventListener');
@@ -432,6 +463,33 @@ describe('VRMEngine.vue', () => {
         },
       };
     }
+
+    it('đồ hoạ hệ thống khởi động lại thì nạp lại đúng model đang hiện', async () => {
+      const env = installWorkerEnv();
+      try {
+        const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+        const worker = env.workers[0];
+        const send = async (data: unknown) => {
+          worker.onmessage?.(new MessageEvent('message', { data }));
+          await flushPromises();
+        };
+        const loads = () =>
+          worker.postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === 'LOAD_MODEL');
+        await send({ type: 'MODEL_LOADED', format: 'vrm' });
+        await send({ type: 'ANIMATIONS_LOADED', loaded: [], failures: {} });
+        const before = loads().length;
+
+        await send({ type: 'GRAPHICS_RESET' });
+        expect(loads()).toHaveLength(before + 1);
+        expect(loads().at(-1)).toEqual({ type: 'LOAD_MODEL', modelPath: '/models/vrm/avatar.vrm' });
+        await send({ type: 'MODEL_LOADED', format: 'vrm' });
+        await send({ type: 'ANIMATIONS_LOADED', loaded: [], failures: {} });
+        expect(wrapper.find('.vrm-error').exists()).toBe(false);
+        wrapper.unmount();
+      } finally {
+        env.restore();
+      }
+    });
 
     it('renders loadError when worker.onerror fires during initial load (plain Event)', async () => {
       const env = installWorkerEnv();

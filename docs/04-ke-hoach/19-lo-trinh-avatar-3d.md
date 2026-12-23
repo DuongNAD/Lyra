@@ -220,6 +220,28 @@ Sau khi hoàn tất `KA11`–`KA36`, triển khai xong cả `KA32` (`zaniah`/`ta
 3. **Chép bản sửa mí `KA35` lô 1c (`shaula`) và lô 2 (`OWNER-GATE`):** `tarazed` và `merope` lô 1b đã được chủ dự án duyệt chép (`QD-KA35-CHEP-1512`); chép `shaula` lô 1c (`ΔE ≤ 4,0`) và các lô sau vẫn cần chủ dự án duyệt.
 4. **Đóng tay các PR nhánh lead cũ (nếu còn mở):** sau khi đủ `7/7` PR thay thế `KA11` đã gộp, đóng tay các PR gốc trong nhóm `#264–#271` nếu chưa đóng (agent không chạy `gh pr close`).
 
+## 10. Đợt 22–23/12/2026: động tác liên kết theo cảm xúc, mắt và tủ đồ
+
+Yêu cầu của chủ dự án ngày 22/12: các động tác phải liên kết với nhau (không buồn mà vẫy tay vui), làm lại mắt, hoàn thiện phần thay đồ. Mã nằm ở nhánh `lead/r19-hoan-thien`; mô tả hiện trạng ở `docs/02-thanh-phan/08-liva-ui.md` mục 6.
+
+**Đã làm trong mã**
+- Mặt, thân, cử động vặt và dáng đứng dùng chung một cảm xúc, có dư âm 12 giây.
+- 8 động tác mới: ba dáng đứng (vui, buồn, giận), chào nhỏ, xin lỗi, báo xong, báo giờ, hỏi xác nhận. Dựng lại: ngạc nhiên, tò mò, nhún vai, thức dậy, lắng nghe, an ủi, ngại, buồn ngủ, nhảy, chạy.
+- Giữ chân khi đứng; nhảy có nhún và chùng gối; mắt nhảy rồi giữ, đầu theo sau.
+- Tủ đồ: đổi bộ trong app, đọc `tu-do.json` ngoài git. Thiếu tệp thì không hiện tủ.
+- Đi qua nhiều màn hình: phần nhân vật xong, phần vỏ ở nhánh của máy Windows, chưa thử trên hai màn hình thật.
+
+**Kết luận về thay đồ**
+- Bellatrix (bản Charakuru) là một khối liền: không có thân bên dưới váy, nên không cởi hay thay từng món được. Cách làm được ngay là mỗi bộ một tệp VRM trọn vẹn, đổi màu và chất liệu trên cùng dáng. Hai bộ thử: đêm xanh, kem nâu.
+- Bộ khác dáng (áo khoác, đồ ngủ…) phải dựng lưới mới và tốn credit Tripo: chủ dự án quyết, chưa làm.
+- Mỗi bộ là một model riêng nên đổi bộ phải nạp lại model. Chưa đo trên Pi.
+- Phần thông tin trong tệp VRM hiện ghi cấm sửa và cấm phân phối: phải soát lại trước khi phát hành. Model không nằm trong git, không vào bộ cài.
+
+**Làm tiếp**
+- Dừng chạy ở pha chậm của chân: gối vung nhanh nhất khoảng 22° mỗi khung 30 Hz, hiện làm dịu bằng lớp giữ chân.
+- Bản cho Pi của model mắt mới và hai bộ đồ.
+- Thử nhiều màn hình thật, gồm hai màn khác tỉ lệ phóng.
+
 ## Liên quan
 
 - [Lộ trình chung](01-lo-trinh.md)
