@@ -148,11 +148,12 @@ describe("K166 — useWidgetAvatarControl.ts nhánh biên (action timer, pending
     const { wrapper, api, isThinking, toolPresentationActive } =
       mountAvatarControlHarness({ initialEngine: engine });
 
-    // Bắt đầu suy nghĩ: bật setThinking(true), triggerMotion, stopMoving, tắt wander
+    // Bắt đầu suy nghĩ: bật setThinking(true), stopMoving, tắt wander
     isThinking.value = true;
     await nextTick();
     expect(engine.setThinking).toHaveBeenLastCalledWith(true);
-    expect(engine.triggerMotion).toHaveBeenCalledTimes(1);
+    // Không triggerMotion lúc nghĩ: nó loé mặt vui ngay sau khi người dùng kể chuyện buồn.
+    expect(engine.triggerMotion).not.toHaveBeenCalled();
     expect(engine.stopMoving).toHaveBeenCalled();
     expect(engine.setWander).toHaveBeenLastCalledWith(false);
 

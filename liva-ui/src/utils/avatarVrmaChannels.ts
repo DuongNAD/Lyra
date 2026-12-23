@@ -682,11 +682,15 @@ export function sampleVrmaChannels(
   };
 }
 
+/** Cảm xúc hội thoại đạt mức này thì cảm xúc khác của clip tắt hẳn. */
+const CHAT_EMOTION_TAKEOVER = 0.2;
+
 /**
  * Trộn biểu cảm theo đúng quy tắc ưu tiên K212 (kèm bổ sung 19:04):
  * 1. Khẩu hình (`aa`, `ih`, `ou`, `ee`, `oh`) luôn do `lipSyncWeights` kiểm soát độc quyền.
  * 2. Biểu cảm trong clip là lớp nền; cảm xúc hội thoại cộng thêm có giới hạn `maxChatAdditive`
  *    (mặc định `0,45` khi clip có kênh biểu cảm; giữ nguyên `[0, 1]` khi clip không có biểu cảm).
+ *    Cảm xúc khác mà clip tự mang thì nhường dần, để không vừa giận vừa cười.
  * 3. Nhịp chớp mắt nền của app KHÔNG bao giờ bị tắt khi clip có kênh blink: lấy `max(clipBlink, autoBlinkWeight)`
  *    và ghi đè trực tiếp giá trị cuối mỗi khung (tránh lỗi `PropertyMixer` làm mắt kẹt nhắm).
  */
@@ -710,6 +714,10 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
   ]);
 
   const clipHasExprLayer = Boolean(clipSample?.hasActiveExpressions);
+  const emotionKeys = new Set<string>(EMOTION_EXPRESSIONS);
+  const chatPresence = clamp01(
+    Math.max(0, ...EMOTION_EXPRESSIONS.map((e) => chatEmotions[e] ?? 0)) / CHAT_EMOTION_TAKEOVER,
+  );
 
   for (const key of allNonMouthKeys) {
     if (LIP_SYNC_SET.has(key)) continue;
@@ -725,7 +733,9 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
       continue;
     }
 
-    const clipBase = clamp01(clipSample?.expressions[key] ?? 0);
+    const clipRaw = clamp01(clipSample?.expressions[key] ?? 0);
+    const clashes = emotionKeys.has(key) && !((chatEmotions[key] ?? 0) > 0);
+    const clipBase = clashes ? clipRaw * (1 - chatPresence) : clipRaw;
     if (clipBase > 0) activeClipExpressions.push(key);
 
     const rawChat = clamp01(chatEmotions[key] ?? 0);
