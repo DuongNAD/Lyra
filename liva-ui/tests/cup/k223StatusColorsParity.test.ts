@@ -224,4 +224,13 @@ describe('K223 — Shared status-colors.json SSOT parity (TypeScript + CupApp)',
 
     wrapper.unmount();
   });
+
+  it('LD27-06: ignores Object.prototype keys in normalizeCupStatusName/resolveCupStatusColor and guards non-finite RGB channels', () => {
+    expect(normalizeCupStatusName('constructor')).toBe('idle');
+    expect(normalizeCupStatusName('__proto__')).toBe('idle');
+    expect(normalizeCupStatusName('toString')).toBe('idle');
+    expect(resolveCupStatusColor('constructor')).toEqual(CUP_STATUS_PALETTE.states.idle);
+    expect(resolveCupStatusColor('__proto__')).toEqual(CUP_STATUS_PALETTE.states.idle);
+    expect(rgbTupleToHex([Number.NaN, Number.POSITIVE_INFINITY, -5])).toBe('#000000');
+  });
 });

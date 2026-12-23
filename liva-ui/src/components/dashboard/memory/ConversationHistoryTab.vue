@@ -14,12 +14,14 @@
 
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from '../../../composables/useI18n';
+import { stripAvatarControlTags } from '../../../utils/avatarControlTags';
 import {
   downloadExportedFile,
   isSafeDisplayText,
   useConversationHistory,
   type ConversationDeletionReport,
   type ConversationDetail,
+  type ConversationMessage,
   type ConversationSummary,
   type ExportFormat,
   type HistoryEncryptionStatus,
@@ -36,6 +38,12 @@ const emit = defineEmits<{
 
 const { t } = useI18n(() => props.currentLang);
 const historyApi = useConversationHistory();
+
+/** Câu trả lời lưu trong lõi còn nguyên thẻ điều khiển nhân vật (`[neutral]`…). */
+function displayText(msg: ConversationMessage): string {
+  const text = isSafeDisplayText(msg.content, msg.locked);
+  return msg.role === 'assistant' ? stripAvatarControlTags(text).trim() : text;
+}
 
 // ── Trạng thái danh sách hội thoại ──
 const conversations = ref<ConversationSummary[]>([]);
@@ -605,7 +613,7 @@ onMounted(() => {
               <p v-if="msg.locked" class="history-msg-locked-text" data-testid="history-msg-locked">
                 {{ t('hist_message_locked') }}
               </p>
-              <p v-else class="history-msg-body">{{ isSafeDisplayText(msg.content, msg.locked) }}</p>
+              <p v-else class="history-msg-body">{{ displayText(msg) }}</p>
             </article>
           </div>
         </template>

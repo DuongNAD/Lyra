@@ -315,7 +315,7 @@ fn re_upper_abbr() -> &'static Regex {
 fn re_foreign() -> &'static Regex {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)\b(live stream|livestream|instagram|messenger|bluetooth|facebook|download|chatgpt|youtube|twitter|windows|android|offline|tiktok|google|upload|online|wi-fi|macos|linux|wifi|zalo|zoom|gpt|usd|eur|gbp|jpy|cny|ceo|cfo|cto|ios|no1|ok)\b",
+            r"(?i)\b(live stream|livestream|instagram|messenger|bluetooth|facebook|download|chatgpt|youtube|twitter|windows|android|offline|tiktok|google|upload|online|wi-fi|macos|linux|wifi|zalo|zoom|gpt|usd|eur|gbp|jpy|cny|ceo|cfo|cto|ios|lyra|no1|ok)\b",
         )
         .expect("valid regex")
     });
@@ -608,6 +608,8 @@ fn foreign_expansion(key: &str) -> Option<&'static str> {
         "gbp" => "bảng anh",
         "jpy" => "yên nhật",
         "cny" => "nhân dân tệ",
+        // Chủ dự án chọn cách đọc này ngày 23/12/2026.
+        "lyra" => "Lai-ra",
         "ok" => "ô kê",
         "ceo" => "si i ô",
         "cfo" => "si ét ô",
@@ -947,6 +949,7 @@ mod tests {
 
     #[test]
     fn test_foreign_words() {
+        assert_eq!(normalize_vi("Mình là Lyra."), "Mình là Lai-ra.");
         assert_eq!(normalize_vi("livestream"), "lai sờ trim");
         assert_eq!(normalize_vi("xem YouTube"), "xem iu túp");
         assert_eq!(normalize_vi("OK, tôi đồng ý"), "ô kê, tôi đồng ý");

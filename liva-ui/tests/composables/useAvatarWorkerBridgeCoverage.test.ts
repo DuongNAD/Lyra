@@ -218,7 +218,7 @@ describe("useAvatarWorkerBridge full coverage", () => {
     fb.setScale(0.9);
     fb.setFacing(-1, true);
     fb.setLocomotionState("walk", 0.6);
-    fb.setDangleState(true, 12);
+    fb.setDangleState(true, { x: 0.5, y: 0.4 });
     fb.playGesture("wave");
     fb.setInspecting(true);
     fb.setThinking(true);
@@ -235,8 +235,8 @@ describe("useAvatarWorkerBridge full coverage", () => {
     expect(fallbackMock.setScale).toHaveBeenCalledWith(0.9);
     expect(fallbackMock.setFacing).toHaveBeenCalledWith(-1, true);
     expect(fallbackMock.setLocomotionState).toHaveBeenCalledWith("walk", 0.6);
-    expect(fallbackMock.setDangleState).toHaveBeenCalledWith(true, 12);
-    expect(fallbackMock.playGesture).toHaveBeenCalledWith("wave");
+    expect(fallbackMock.setDangleState).toHaveBeenCalledWith(true, { x: 0.5, y: 0.4 });
+    expect(fallbackMock.playGesture).toHaveBeenCalledWith("wave", undefined);
     expect(fallbackMock.setInspecting).toHaveBeenCalledWith(true);
     expect(fallbackMock.setThinking).toHaveBeenCalledWith(true);
     // Once lazy fallback is loaded, synchronous getters & methods delegate directly

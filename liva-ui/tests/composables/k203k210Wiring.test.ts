@@ -242,10 +242,11 @@ describe('P2-2 — Nối dây K203 (avatarArmRest) & K210 (avatarMotionSoftener)
     const half = targetAngle / 2;
     anim.registerClip('wave', {
       name: 'wave-const',
-      duration: 1.4,
+      // Đủ dài cho đường tay 1,1 m: clip ngắn hơn thì tay chỉ đi một phần (avatarArmFade).
+      duration: 5,
       tracks: {
         rightUpperArm: {
-          times: [0, 1.4],
+          times: [0, 5],
           values: [0, 0, Math.sin(half), Math.cos(half), 0, 0, Math.sin(half), Math.cos(half)],
         },
       },
@@ -260,12 +261,12 @@ describe('P2-2 — Nối dây K203 (avatarArmRest) & K210 (avatarMotionSoftener)
     const earlyZ = nodes.get('rightUpperArm')!.rotation.z;
     expect(Math.abs(earlyZ - restZ)).toBeLessThan(0.1);
 
-    // Giữa cử chỉ (t = 0.6 s): plateau weight = 1 -> đạt đúng -1.2
-    advance(anim, vrm, 0.565);
+    // Giữa cử chỉ (t = 2.5 s): plateau weight = 1 -> đạt đúng -1.2
+    advance(anim, vrm, 2.465);
     expect(nodes.get('rightUpperArm')!.rotation.z).toBeCloseTo(targetAngle, 2);
 
-    // Gần cuối cử chỉ (t = 1.35 s, còn 0.05 s = 10% fadeOut 0.50 s): đã rút gần hết về restZ
-    advance(anim, vrm, 0.75);
+    // Gần cuối cử chỉ (t = 4.95 s): đã rút gần hết về restZ
+    advance(anim, vrm, 2.45);
     const lateZ = nodes.get('rightUpperArm')!.rotation.z;
     expect(Math.abs(lateZ - restZ)).toBeLessThan(0.15);
   });
@@ -306,7 +307,8 @@ describe('P2-2 — Nối dây K203 (avatarArmRest) & K210 (avatarMotionSoftener)
 
     // Bật mặt nạ tiếp xúc 'chin' (hoặc setThinking(true)): toàn bộ chest/upperChest/spine/shoulder khoá = 0
     model.setAliveContactPreset?.('chin');
-    step(2);
+    // Mặt nạ rút dần trong CONTACT_FADE_S (khung 100 ms).
+    step(5);
     expect(normalized.get('chest')!.rotation.x).toBe(0);
     expect(normalized.get('upperChest')!.rotation.x).toBe(0);
     expect(normalized.get('spine')!.rotation.x).toBe(0);

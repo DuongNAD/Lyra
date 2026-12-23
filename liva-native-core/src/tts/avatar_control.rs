@@ -19,6 +19,9 @@ const AVATAR_CONTROL_TAGS: [&str; 11] = [
     "step_back",
 ];
 
+/// Các thẻ cảm xúc đứng đầu [`AVATAR_CONTROL_TAGS`].
+const EMOTION_TAG_COUNT: usize = 6;
+
 fn is_control_tag(tag: &str) -> bool {
     AVATAR_CONTROL_TAGS.contains(&tag) || is_animation_tag_syntax(tag)
 }
@@ -72,6 +75,28 @@ fn looks_like_control_tag(inner: &str) -> bool {
 pub(crate) struct AvatarSpeechFilter {
     pending: String,
     reading_control_prefix: bool,
+    cue: AvatarCue,
+}
+
+/// Nét mặt và động tác model gắn cho đoạn chữ sắp đọc. Thẻ sau đè thẻ trước.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AvatarCue {
+    pub(crate) emotion: Option<&'static str>,
+    pub(crate) action: Option<&'static str>,
+}
+
+impl AvatarCue {
+    fn note(&mut self, tag: &str) {
+        let Some(index) = AVATAR_CONTROL_TAGS.iter().position(|known| *known == tag) else {
+            return;
+        };
+        let known = Some(AVATAR_CONTROL_TAGS[index]);
+        if index < EMOTION_TAG_COUNT {
+            self.emotion = known;
+        } else {
+            self.action = known;
+        }
+    }
 }
 
 impl Default for AvatarSpeechFilter {
@@ -79,11 +104,17 @@ impl Default for AvatarSpeechFilter {
         Self {
             pending: String::new(),
             reading_control_prefix: true,
+            cue: AvatarCue::default(),
         }
     }
 }
 
 impl AvatarSpeechFilter {
+    /// Lấy các thẻ đã lọc kể từ lần gọi trước.
+    pub(crate) fn take_cue(&mut self) -> AvatarCue {
+        std::mem::take(&mut self.cue)
+    }
+
     pub(crate) fn push(&mut self, chunk: &str) -> String {
         self.pending.push_str(chunk);
 
@@ -113,6 +144,7 @@ impl AvatarSpeechFilter {
                 self.reading_control_prefix = false;
                 break;
             }
+            self.cue.note(&self.pending[1..closing_bracket]);
             self.pending.drain(..=closing_bracket);
         }
 
@@ -148,7 +180,9 @@ impl AvatarSpeechFilter {
 
             let closing = open + 1 + rel_closing;
             out.push_str(&self.pending[..open]);
-            if !is_control_tag(&self.pending[open + 1..closing]) {
+            if is_control_tag(&self.pending[open + 1..closing]) {
+                self.cue.note(&self.pending[open + 1..closing]);
+            } else {
                 // Ngoặc thật trong văn bản — trả lại nguyên vẹn.
                 out.push_str(&self.pending[open..=closing]);
             }

@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
 import { resolve } from 'path'
+import { optionalAssetsPlugin } from './vite.optionalAssets'
 
 export function vendorChunkName(id: string): string | undefined {
   if (!id.includes('node_modules')) return undefined
@@ -23,11 +24,14 @@ export function vendorChunkName(id: string): string | undefined {
 export default defineConfig({
   plugins: [
     vue(),
-    UnoCSS()
+    UnoCSS(),
+    optionalAssetsPlugin(resolve(__dirname, 'public'))
   ],
   base: './',
   build: {
     chunkSizeWarningLimit: 1000,
+    // App đóng gói có CSP `script-src 'self'`: worklet bị nhúng thành `data:` sẽ bị chặn và micro không chạy.
+    assetsInlineLimit: (file) => (file.endsWith('.worklet.js') ? false : undefined),
     rollupOptions: {
       // [Phase 5.1] Fail-fast: Cắt đứt mọi liên kết vô tình với Node.js API trong Frontend
       external: ['fs', 'path', 'os', 'crypto', 'child_process'],

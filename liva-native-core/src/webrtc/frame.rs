@@ -27,6 +27,10 @@ pub const OP_WAKE_PROBE: u8 = 0x05;
 /// CÙNG kênh speaker để bảo đảm thứ tự trước audio của mẩu đó; client không nhận
 /// diện opcode này sẽ bỏ qua an toàn (giữ đường lip-sync RMS cũ).
 pub const OP_VISME: u8 = 0x06;
+/// Mệnh đề sắp phát, đi NGAY TRƯỚC tiếng của nó trong cùng kênh loa. Payload là JSON
+/// `{"turn_epoch":u64,"seq_id":u32,"text":"…","emotion"?:"sad","action"?:"nod"}`; giao diện nhận
+/// thành sự kiện chữ `voice:reply_clause`.
+pub const OP_REPLY_CLAUSE: u8 = 0x07;
 
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 const SPEAKER_PAYLOAD_HEADER_BYTES: usize = 8;
@@ -131,11 +135,17 @@ impl SpeakerEpochGate {
         self.minimum_epoch
     }
 
+    /// Epoch `epoch` còn hợp lệ (không cũ hơn lần flush gần nhất)? Dùng chung cho
+    /// speaker và viseme để hai nhánh (cup/desktop) không lệch nhau.
+    pub fn accepts_epoch(&self, epoch: u32) -> bool {
+        epoch >= self.minimum_epoch
+    }
+
     pub fn accepts(&self, frame: &VoiceFrame) -> bool {
         if frame.op_code != OP_SPEAKER_OUT {
             return true;
         }
-        speaker_turn_epoch(frame).is_some_and(|epoch| epoch >= self.minimum_epoch)
+        speaker_turn_epoch(frame).is_some_and(|epoch| self.accepts_epoch(epoch))
     }
 }
 
@@ -154,6 +164,21 @@ pub fn parse_ack_playing(frame: &VoiceFrame) -> Option<(u32, u32)> {
     }
     let epoch = u32::from_le_bytes(frame.payload[0..4].try_into().ok()?);
     Some((epoch, frame.seq_id))
+}
+
+#[cfg(test)]
+mod epoch_gate_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_epoch_chan_epoch_cu_sau_flush() {
+        let mut gate = SpeakerEpochGate::default();
+        assert!(gate.accepts_epoch(0));
+        gate.observe_flush(5);
+        assert!(!gate.accepts_epoch(4));
+        assert!(gate.accepts_epoch(5));
+        assert!(gate.accepts_epoch(6));
+    }
 }
 
 #[cfg(test)]

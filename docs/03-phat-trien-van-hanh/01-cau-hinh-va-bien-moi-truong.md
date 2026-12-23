@@ -1,7 +1,7 @@
 ---
 title: "Cấu hình và biến môi trường"
-updated: 2026-12-15
-commit: aee2ee7d
+updated: 2026-12-21
+commit: 5f23d1cb
 status: living
 covers:
   - .env.example
@@ -41,7 +41,7 @@ Tài liệu này liệt kê mọi biến môi trường mà mã Rust được bu
 `liva-native-core/src/paths.rs#data_dir` chọn thư mục dữ liệu theo thứ tự:
 
 1. Thư mục chứa `data/liva-config.json` khi tìm thấy ở thư mục hiện tại, `..` hoặc `../..` — trường hợp chạy trong cây nguồn (`liva-native-core/src/paths.rs#CONFIG_REL_PATH`).
-2. `<gốc người dùng>\data`, với gốc người dùng lấy từ `liva-native-core/src/paths.rs#user_home_dir`: `LIVA_HOME` nếu đặt; không thì `%LOCALAPPDATA%\com.liva.cognitive-os` (`liva-native-core/src/paths.rs#APP_DATA_DIR_NAME`); nếu chỉ thư mục cũ `%LOCALAPPDATA%\LIVA` còn dữ liệu thật thì dùng nó (`liva-native-core/src/paths.rs#LEGACY_DATA_DIR_NAME`).
+2. `<gốc người dùng>\data`, với gốc người dùng lấy từ `liva-native-core/src/paths.rs#user_home_dir`: `LIVA_HOME` nếu đặt; không thì `%LOCALAPPDATA%\com.liva.cognitive-os` (`liva-native-core/src/paths.rs#APP_DATA_DIR_NAME`); nếu chỉ thư mục cũ `%LOCALAPPDATA%\LIVA` còn dữ liệu thật thì dùng nó (`liva-native-core/src/paths.rs#LEGACY_DATA_DIR_NAME`). Trên macOS, khi không có `LOCALAPPDATA`: `~/Library/Application Support/com.liva.cognitive-os` (`liva-native-core/src/paths.rs#mac_app_support_dir`). Linux không có mặc định; hãy đặt `LIVA_HOME`.
 3. `data` tương đối, khi không xác định được hai chỗ trên.
 
 Các đường dẫn suy ra từ đó:
@@ -90,7 +90,8 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 |---|---|---|---|
 | `LIVA_OPENAI_PORT` | (không đặt) → tắt | **[MỘT PHẦN]** Bật bề mặt HTTP tương thích OpenAI; bắt buộc kèm `LIVA_OPENAI_TOKEN`, từ chối `Origin`, kiểm `Host` loopback khi bind loopback, đòi `Content-Type: application/json` và giới hạn thân request (kể cả chunked) ở `4 MiB` | `liva-native-core/src/openai_api.rs#configured_addr` |
 | `LIVA_OPENAI_TOKEN` | (không đặt; bắt buộc khi bật `LIVA_OPENAI_PORT`, tối thiểu `32` ký tự) | Bearer token xác thực `Authorization: Bearer …` (so sánh thời gian hằng) cho bề mặt HTTP OpenAI; thiếu biến hoặc ngắn hơn `MIN_TOKEN_LEN` (`32` ký tự) thì API không khởi động và ghi một dòng `WARN` (không in token) | `liva-native-core/src/openai_api.rs#OPENAI_TOKEN_ENV`, `liva-native-core/src/openai_api.rs#MIN_TOKEN_LEN` |
-| `LIVA_SERVER_HOST` | `127.0.0.1` | Địa chỉ bind của bề mặt trên | `liva-native-core/src/openai_api.rs#configured_addr` |
+| `LIVA_SERVER_HOST` | `127.0.0.1` | Địa chỉ bind của bề mặt HTTP OpenAI; địa chỉ phi-loopback bị từ chối mặc định trừ khi đặt `LIVA_OPENAI_ALLOW_NON_LOOPBACK=1` | `liva-native-core/src/openai_api.rs#configured_addr` |
+| `LIVA_OPENAI_ALLOW_NON_LOOPBACK` | `false` (tắt, fail-closed) | Cờ opt-in tường minh (`1`/`true`/`yes`/`on`) cho phép `LIVA_SERVER_HOST` bind địa chỉ phi-loopback; server không có TLS nội tại nên chỉ bật khi đặt sau reverse proxy TLS kèm `LIVA_OPENAI_TOKEN` | `liva-native-core/src/openai_api.rs#ALLOW_NON_LOOPBACK_ENV`, `liva-native-core/src/openai_api.rs#configured_addr` |
 | `LIVA_CUP_ENABLE` | `false` (tắt) | Bật máy chủ Body Link v1 (TLS 1.3 + mTLS + ghép đôi SPAKE2); trạng thái tin cậy lưu tại `<data_dir>/cup_trust.enc` (AES-256-GCM, chế độ `0o600`/`0o700` trên Unix; DACL bảo vệ chỉ người dùng hiện tại `D:P` trên tệp lẫn thư mục chứa và đổi tên nguyên tử `MoveFileExW` trên Windows); `device_id` tối đa `64` byte, có trần kết nối theo IP và giới hạn tần suất kết nối lại theo thiết bị (`liva-native-core/src/cup/server.rs#CupConfig::for_bind`). Gỡ ghép đôi (`cup:unpair`) xoá thiết bị khỏi `cup_trust.enc` và ngắt phiên đang mở nhưng **giữ nguyên lịch sử hội thoại `cup-{device_id}`** (không tự xoá) | `liva-native-core/src/cup/mod.rs#CUP_ENABLE_ENV`, `liva-native-core/src/cup/store.rs#CupTrustStore::load_or_init`, `liva-native-core/src/cup/store.rs#build_owner_only_sddl`, `liva-native-core/src/cup/server.rs#CupHandle::unpair_async` |
 | `LIVA_CUP_BIND` | `127.0.0.1:9443` | Địa chỉ bind của máy chủ Body Link v1 khi `LIVA_CUP_ENABLE` bật; mặc định loopback (`127.0.0.1`, không cần tường lửa). Trên Windows hỗ trợ `lan` / `lan:<port>` (tự chọn IPv4 RFC1918 trên card profile `Private`) hoặc IP `Private` cụ thể; từ chối `0.0.0.0`, `[::]` và mọi card `Public`; tạo quy tắc Windows Firewall `profile=private remoteip=localsubnet edge=no` khoá theo `current_exe()` (nếu người dùng bấm Cancel UAC thì tự hạ về loopback và ghi rõ lý do trong `cup:status`), đồng thời giữ máy không ngủ qua `SetThreadExecutionState` trên luồng OS cố định khi có phiên Cốc. **Giới hạn đã biết:** vì quy tắc khoá `remoteip=localsubnet` và chỉ nhận mạng `Private`, Pi ở subnet khác (mạng khách, mesh tách lớp mạng) sẽ không nối được | `liva-native-core/src/cup/mod.rs#configured_bind_addr`, `liva-native-core/src/cup/mod.rs#CUP_BIND_ENV`, `liva-native-core/src/cup/win_net.rs#resolve_cup_bind_addr` |
 | `LIVA_CUP_ADVERTISE_HOST` | suy từ `LIVA_CUP_BIND` | Chỉ đặt vào trường `host` trong URI của mã QR (`liva-pair://v1?host=…`) khi máy chủ bind trên địa chỉ LAN hoặc tunnel; không đi vào dữ liệu mật mã SPAKE2 | `liva-native-core/src/cup/mod.rs#CUP_ADVERTISE_HOST_ENV`, `liva-native-core/src/cup/server.rs#resolve_qr_host` |
@@ -140,7 +141,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|
-| `LIVA_EMBEDDING_MODEL_DIR` | `models/embedding`, rồi `../` và `../../` | Thư mục `model.onnx` + `tokenizer.json`; thiếu thì RAG không chạy, phần còn lại vẫn chạy | `liva-native-core/src/llm/embedder.rs#resolve_model_dir` |
+| `LIVA_EMBEDDING_MODEL_DIR` | `models/embedding`, dò từ cây nguồn rồi tới thư mục dữ liệu người dùng | Thư mục `model.onnx` + `tokenizer.json`; thiếu thì RAG không chạy, phần còn lại vẫn chạy | `liva-native-core/src/llm/embedder.rs#resolve_model_dir` |
 | `LIVA_EMBEDDING_THREADS` | `1` | Luồng ONNX của embedder | `liva-native-core/src/llm/embedder.rs#EmbeddingEngine::load` |
 | `LIVA_RAG_TOP_K` | `3` | Số ký ức chèn vào prompt; ngoài 1–20 thì dùng 3 | `liva-native-core/src/agent/graph/memory_scope.rs#rag_top_k` |
 | `LIVA_RAG_MIN_SIMILARITY` | `0.832` (`0.0..=1.0`, `0.0` tắt) | K52: ngưỡng tương đồng tối thiểu để ký ức RAG được chèn vào prompt, lọc ký ức lạc đề | `liva-native-core/src/agent/graph/memory_scope.rs#DEFAULT_RAG_MIN_SIMILARITY`, `liva-native-core/src/agent/graph/memory_scope.rs#rag_min_similarity` |
@@ -176,8 +177,8 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_TTS_LANGUAGE` | `vi` | Ngôn ngữ TTS mặc định | `liva-native-core/src/tts/mod.rs#TtsManager::new` |
 | `LIVA_TTS_SPEED` | `tts.speechRate` trong config, không có thì `1.0` (`0.75..=1.50`) | K88: tốc độ đọc TTS, ưu tiên cao hơn `liva-config.json` (khoá thanh chỉnh trên UI khi đặt qua env) | `liva-native-core/src/tts/mod.rs#configured_tts_speed`, `liva-native-core/src/tts/mod.rs#resolve_tts_speed_from` |
 | `LIVA_TTS_VOLUME` | `tts.volume` trong config, không có thì `1.0` (`0.0..=1.0`) | K88: âm lượng TTS, ưu tiên cao hơn `liva-config.json` (khoá thanh chỉnh trên UI khi đặt qua env) | `liva-native-core/src/tts/mod.rs#configured_tts_volume`, `liva-native-core/src/tts/mod.rs#resolve_tts_volume_from` |
-| `LIVA_TTS_VIENEU` | `vieneuEnabled` trong config, không có thì `false` | **[MỘT PHẦN]** Bật VieNeu (ưu tiên trước Piper cho tiếng Việt) | `liva-native-core/src/tts/mod.rs#vieneu_settings` |
-| `LIVA_VIENEU_VOICE` | `vieneuVoice` trong config, không có thì giọng mặc định của model | Tên giọng VieNeu | `liva-native-core/src/tts/mod.rs#vieneu_settings` |
+| `LIVA_TTS_VIENEU` | `vieneuEnabled` trong config, không có thì `true` | **[MỘT PHẦN]** Bật VieNeu (ưu tiên trước Piper cho tiếng Việt; thiếu model thì dùng Piper) | `liva-native-core/src/tts/mod.rs#vieneu_settings` |
+| `LIVA_VIENEU_VOICE` | `vieneuVoice` trong config, không có thì `Trúc Ly` | Tên giọng VieNeu | `liva-native-core/src/tts/mod.rs#vieneu_settings` |
 | `LIVA_VIENEU_MODEL_DIR` | `models/vieneu` | Thư mục model VieNeu | `liva-native-core/src/tts/mod.rs#vieneu_model_dir` |
 | `LIVA_VIENEU_THREADS` | `4` | Luồng ONNX của VieNeu | `liva-native-core/src/tts/vieneu/mod.rs#VieNeuVoice::load` |
 | `LIVA_VIENEU_SEED` | (không đặt) | Seed cố định để tái lập kết quả | `liva-native-core/src/tts/vieneu/mod.rs#VieNeuVoice::load` |
@@ -210,7 +211,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_VAD_ZCR_MIN` / `LIVA_VAD_ZCR_MAX` | `0.01` / `0.50` | Khoảng tỉ lệ qua điểm không | `liva-native-core/src/webrtc/vad.rs#VadConfig::from_env` |
 | `LIVA_DENOISE_ENABLED` | `true` | Khử ồn GTCRN trước VAD/STT; thiếu file model thì chạy không khử ồn | `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | `LIVA_DENOISE_MODEL_PATH` | `models/gtcrn_simple.onnx` | Model GTCRN | `liva-native-core/src/webrtc/denoise.rs#resolve_model_path` |
-| `LIVA_DENOISE_VAD_ONLY` | `false` (tắt) | K176 / K175-1 (`#318`): đặt `true` để tách luồng GTCRN chỉ phục vụ Silero VAD, giữ âm gốc cho STT/Smart Turn/Wake; giữ mặc định `false` cho tới khi hoàn tất đo A/B WER trên WIN1 | `liva-native-core/src/webrtc/session.rs#DENOISE_VAD_ONLY_ENV`, `liva-native-core/src/webrtc/session.rs#denoise_vad_only_enabled` |
+| `LIVA_DENOISE_VAD_ONLY` | `true` (bật) | K176 / K175-1 (`#318`): GTCRN chỉ phục vụ Silero VAD, STT/Smart Turn/Wake nhận âm gốc hậu-AEC. Đổi mặc định từ `false` sau phép đo A/B của K179 trên WIN1 (100 câu FLEURS-vi, Parakeet-vi, N-WER): sạch `14,24%` → `13,08%`, ồn +10 dB `22,98%` → `16,31%`, ồn +5 dB `38,29%` → `27,62%`. Đặt `false` để GTCRN nuôi cả VAD lẫn STT như trước | `liva-native-core/src/webrtc/session.rs#DENOISE_VAD_ONLY_ENV`, `liva-native-core/src/webrtc/session.rs#denoise_vad_only_enabled` |
 | `LIVA_CUP_HARDWARE_AEC_DENOISE` | `off` (nhận `off` \| `vad_only` \| `full`) | K176 / K175-1 (`#318`): chọn chế độ GTCRN cho phiên Cốc khai báo `hardware_aec` (XVF3800); mặc định `off` để tránh lọc chồng lên AEC phần cứng, giá trị lạ ghi `warn!` và fail-safe về `off` | `liva-native-core/src/webrtc/session.rs#CUP_HARDWARE_AEC_DENOISE_ENV`, `liva-native-core/src/webrtc/session.rs#cup_hardware_aec_denoise_mode` |
 | `LIVA_CUP_AEC_RENDER_DELAY_MS` | `0` (ms, opt-in kẹp `0..=500`) | `KM14-2` / `N42` (`#386`): độ trễ bù tham chiếu render AEC3 cho phiên Cốc **không** khai báo `hardware_aec`; mặc định `0` ms để giữ biên nhân quả cho cửa sổ `10..=500 ms` của Sonora AEC3, chỉ bật opt-in cho loa trễ `> 500 ms` (vd. Bluetooth/Wi-Fi); giá trị sai ghi `warn!` và dùng `0` ms | `liva-native-core/src/webrtc/session.rs#CUP_AEC_RENDER_DELAY_MS_ENV`, `liva-native-core/src/webrtc/session.rs#cup_aec_render_delay_ms` |
 | `LIVA_TURN_GATE_ENABLED` | giá trị của `LIVA_TURN_SHADOW_ENABLED` | Bật bộ phân loại Smart Turn: ở bước thăm dò im lặng, xác suất kết thúc lượt vượt ngưỡng `LIVA_TURN_CUTOFF_THRESHOLD` (mặc định `0.92`) thì cắt lượt sớm không chờ VAD (`liva-native-core/src/webrtc/voice_coordinator.rs#VoiceCoordinator::ingest_mic_chunk`) | `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env` |
@@ -224,7 +225,7 @@ Ngưỡng 225 ms cho quyết định kết thúc lượt là hằng số trong m
 
 ### 3.9. Wake-word
 
-**[MỘT PHẦN]** Wake-word tắt mặc định: `LIVA_WAKE_MODE` không đặt (hoặc giá trị lạ) là `Off`, người dùng bấm mic để nói.
+**[MỘT PHẦN]** Wake-word tắt mặc định: `LIVA_WAKE_MODE` không đặt (hoặc giá trị lạ) là `Off`, người dùng bấm mic để nói. Ở các chế độ khác, câu gọi chỉ cần khi mic của widget chưa mở: đã bấm mic (hoặc vừa gọi đúng) thì nói thẳng, không phải gọi tên lại (`liva-native-core/src/webrtc/voice_coordinator.rs#VoiceCoordinator::ingest_opened_mic_chunk`). Mic của Cốc luôn qua cổng này.
 
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|
