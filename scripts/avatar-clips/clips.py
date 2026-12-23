@@ -398,7 +398,7 @@ def an_ui():
     # tay phải ngửa đưa về phía người dùng, tay trái đặt lên ngực
     # tay phải ngửa đưa ra chếch trước, khuỷu thấp sát thân, cổ tay gần thẳng; tay trái đặt lên ngực
     R = S([-0.2345, 1.1237, 0.2421], [-0.589, 0.055, 0.9686], [0.4553, 0.9688, 0.142], [-0.1116, -0.9307, -0.8002], THA, diem='palm', phan=0.757)
-    L = S([0.0399, 1.2407, 0.1819], [-0.6887, 0.4023, -0.051], [-0.1182, 0.173, -1.4165], [1.2896, -0.5207, -0.4917], THA, diem='palm', phan=0.837)
+    L = S([0.0, 1.2814, 0.15], [-0.8026, 0.0, 0.5965], [-0.5877, 0.1719, -0.7906], [0.7327, 0.3314, 0.7655], ng(((8, 10, 6), (10, 12, 8), (14, 18, 12), (18, 22, 14)), x=(2, 0, -2, -4), c=(2, 14, 4, 6, 8)), diem='palm', phan=0.796)
     than = {'Pz': nhip(T, (.4, -.008), (1.4, .045), (3.6, .042)),
             'Py': nhip(T, (1.4, -.012), (3.6, -.011)),
             'sp': nhip(T, (.45, -.8), (1.45, 6.5), (3.6, 6.0)),
@@ -411,14 +411,14 @@ def an_ui():
             'raiseL': nhip(T, (1.4, 2.5), (3.6, 2.0)),
             'raiseR': nhip(T, (1.3, 2.5), (3.6, 2.0))}
     tay = {'right': K((0, None), (.20, None), (1.30, R), (2.10, doi(R, .012, .009, .006)), (2.90, doi(R, .004, -.008, 0)), (3.55, R), (4.65, None), (T, None)),
-           'left': K((0, None), (.38, None), (1.55, L), (2.30, doi(L, -.012, .006, .004)), (3.50, L), (4.72, None), (T, None))}
+           'left': K((0, None), (.38, None), (1.55, L), (2.30, doi(L, -.006, .004, 0)), (3.50, L), (4.72, None), (T, None))}
     return dict(T=T, than=than, tay=tay, tre=1.3,
                 mat=mat(T, nghi=.35, brow_sad=[(.35, .4), (1.0, 1), (2.2, .75), (2.8, 1), (3.6, .85), (4.4, .2)],
-                        relaxed_eye=[(.9, 0), (1.6, .2), (3.8, .15), (4.4, 0)],
-                        sad_eye=[(.6, 0), (1.3, .2), (3.6, .15), (4.4, 0)],
+                        relaxed_eye=[(.9, 0), (4.4, 0)],
+                        sad_eye=[(.6, 0), (1.3, .07), (3.6, .05), (4.4, 0)],
                         relaxed_mouth=[(.9, .2), (2.0, .75), (3.0, .9), (4.0, .75)],
                         happy_eye=[(1.0, 0), (3.8, 0)], brow_happy=[(.8, 0), (4.0, 0)],
-                        blink=[(.6, 0), (.75, .9), (.98, 0), (2.5, 0), (2.72, 1), (2.98, 0)]),
+                        blink=[(.6, 0), (.75, .9), (.98, 0), (3.3, 0), (3.42, 1), (3.62, 0)]),
                 nhin=nhin(T, (.9, 0, 4), (1.5, 0, 13), (3.6, 0, 13), (4.3, 0, 2)))
 
 
@@ -680,6 +680,30 @@ def xin_loi():
                 nhin=nhin(T, (.36, 0, -4), (1.1, 0, -10), (2.4, 0, -8), (2.82, 2, 1), (3.5, 0, 0)))
 
 
+# ======================= NGHĨ: NẮM TAY PHẢI DƯỚI CẰM, TAY TRÁI KHOANH ĐỠ KHUỶU =======================
+def chong_cam():
+    """Dáng chủ dự án tả. Lặp được: mọi kênh bắt đầu và kết thúc cùng giá trị."""
+    T = 12.0
+    nam = ng(((78, 98, 66), (82, 104, 70), (84, 104, 70), (86, 104, 70)), x=(0, 0, -1, -2), c='om')   # nắm đấm
+    om = ng(((14, 26, 18), (18, 30, 20), (22, 32, 22), (26, 34, 22)), x=(0, 0, 0, -1), c=(0, 8, 4, 8, 8))   # khum đỡ khuỷu
+    P = S([0.0371, 1.3219, 0.0808], [0.8307, 0.4135, -0.3727], [0.1576, -0.8169, -0.5549], [-0.6957, -0.7165, 0.4839], nam, 'upperChest', 'palm', 1.000)
+    Q = S([-0.1391, 1.1072, 0.1453], [-1.2321, 0.196, -0.247], [0.0473, 0.6997, -0.3936], [1.0275, -0.4728, 0.2023], om, 'upperChest', 'palm', 0.780)
+    tho = lambda b, a: [(0, b), (1.6, b + a), (3.2, b), (4.8, b + a), (6.4, b), (8.0, b + a), (9.6, b), (10.8, b + a * .7), (T, b)]
+    than = {'Px': [(0, .012), (5.0, .017), (9.0, .009), (T, .012)], 'Pr': [(0, 2.0), (5.0, 2.6), (9.0, 1.6), (T, 2.0)],
+            'cp': tho(0, -.8), 'up': tho(0, -.5), 'sp': [(0, .8), (T, .8)],
+            'hr': [(0, 6.0), (3.0, 7.5), (5.6, 4.0), (8.2, -3.0), (10.2, 3.0), (T, 6.0)],
+            'hy': [(0, 0), (3.0, 1.2), (5.6, -1.5), (8.2, 1.0), (T, 0)],
+            'hp': [(0, 1.5), (3.0, .5), (5.6, 1.8), (8.2, .8), (T, 1.5)], 'np': [(0, 1.0), (T, 1.0)]}
+    giu = lambda sp: K((0, sp), (T, sp))
+    khong_doi = lambda v: [(0, v), (T, v)]
+    return dict(T=T, than=than, tay={'right': giu(P), 'left': giu(Q)}, tre=0.,
+                cham=[('right', (-1.0, -.5, T + .5, T + 1.0, P)), ('left', (-1.0, -.5, T + .5, T + 1.0, Q))],
+                mat={'relaxed_mouth': khong_doi(.55), 'brow_surprised': [(0, .2), (3.0, .4), (6.0, .15), (8.4, .45), (T, .2)],
+                     'brow_happy': khong_doi(.2), 'smile_soft': [(0, .2), (8.0, .2), (9.0, .45), (10.5, .2), (T, .2)],
+                     'blink': [(0, 0), (2.0, 0), (2.12, 1), (2.3, 0), (6.7, 0), (6.82, 1), (7.0, 0), (10.4, 0), (10.52, 1), (10.7, 0), (T, 0)]},
+                nhin=[(0, 8, 9), (2.6, 9, 10), (3.0, -7, 11), (5.6, -8, 10), (6.1, 0, 1), (7.6, 0, 1), (8.1, 9, 12), (11.2, 8, 9), (T, 8, 9)])
+
+
 for _ten, _ham in (('lyra_shift_weight', doi_chan_tru), ('lyra_tuck_hair', vuot_toc), ('lyra_fix_sleeve', chinh_tay_ao),
                    ('lyra_small_stretch', vuon_vai), ('lyra_look_around', nhin_quanh), ('lyra_talk_open', xoe_tay),
                    ('lyra_talk_count', dem_y), ('lyra_talk_sincere', chan_thanh), ('lyra_listen_tilt', nghe_nghieng),
@@ -687,5 +711,6 @@ for _ten, _ham in (('lyra_shift_weight', doi_chan_tru), ('lyra_tuck_hair', vuot_
                    ('lyra_rain_catch', hung_mua), ('lyra_warm_hands', xoa_tay_am), ('lyra_fan_hot', quat_nong),
                    ('lyra_yawn', ngap), ('lyra_welcome_back', don_quay_lai), ('lyra_startle', giat_minh),
                    ('lyra_listen_attentive', nghe_chu_y),
-                   ('lyra_apologize', xin_loi)):
+                   ('lyra_apologize', xin_loi),
+                   ('lyra_thinking_chin_rest', chong_cam), ('lyra_thinking', chong_cam)):
     CLIPS[_ten] = _ham()
