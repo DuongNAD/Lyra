@@ -338,7 +338,8 @@ Bảng tổng hợp tất cả `frame_type` của Body Link v1:
 | `TtsSpeaking` | `"speaking"` | Đồng bộ ánh sáng/trạng thái nói cùng `VISEME` |
 | `Interrupted` | `"interrupted"` | Cắt hiệu ứng nói, chuyển ngay sang lắng nghe |
 
-- **Nhãn cảm xúc (tuỳ chọn):** `"emotion": "happy" | "sad" | "angry" | "surprised" | "neutral" | "relaxed"`. Lõi lấy từ thẻ cảm xúc của câu trả lời và gửi **một khung riêng** trên đường media, đứng trước tiếng của mệnh đề đó; chỉ có nhãn, không kèm lời. `state` là trạng thái thật lúc gửi; trang cốc nhận khung có `emotion` thì chỉ đổi nét mặt. Nhãn lạ thì bỏ; đầu nhận đời cũ bỏ qua trường này.
+- **Nhãn cảm xúc (tuỳ chọn):** `"emotion": "happy" | "sad" | "angry" | "surprised" | "neutral" | "relaxed"`. Lõi lấy từ thẻ cảm xúc của câu trả lời và gửi **một khung riêng** trên đường media, đứng trước tiếng của mệnh đề đó; chỉ có nhãn, không kèm lời. Lõi **chỉ gửi khung này cho cốc khai capability `"emotion_v1"`** (`crates/liva-body-link/src/frame.rs#CAPABILITY_EMOTION`) trong `HELLO`: đầu đời cũ bỏ qua trường lạ nên sẽ đọc nó như trạng thái thật, mà khung đi đường media có thể tới sau `STATE idle` của đường điều khiển. Vì thế khung có `emotion` không phải trạng thái: đầu nhận hiểu `emotion_v1` không đổi trạng thái hay đèn theo nó; trang cốc bỏ cả khung nếu không hiểu nhãn hoặc `turn_epoch` đã bị `FLUSH`.
+- **Đường qua cầu cốc:** trang cốc khai bằng `?caps=emotion_v1` trên URL WebSocket cục bộ; cầu nối chỉ khai `emotion_v1` trong `HELLO` sau khi có trang khai (nối lại một lần nếu phiên đang chạy chưa khai) và không chuyển khung cảm xúc cho trang không khai.
 
 ### 4.10 `0x21` `PRESENCE` (sự kiện có người / người rời đi)
 
