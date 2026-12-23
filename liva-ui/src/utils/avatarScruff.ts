@@ -24,6 +24,7 @@ const REST_RAD = 0.003;
 /** Từng đốt trễ (giây) so với thân và văng rộng hơn (hệ số): càng ra ngoài càng trễ, càng rộng. */
 export const SEGMENTS = {
   hips: [0.07, 1.08],
+  head: [0.1, 1.15],
   thigh: [0.14, 1.2],
   shin: [0.22, 1.4],
   foot: [0.31, 1.65],
@@ -396,7 +397,7 @@ export function createScruff() {
     turn(bone(f, 'head'), Y_AXIS, -yaw * 0.55);
     turn(bone(f, 'neck'), X_AXIS, -10 * DEG * w);
     turn(bone(f, 'head'), X_AXIS, -12 * DEG * w);
-    turn(bone(f, 'head'), Z_AXIS, 9 * DEG * w);
+    turn(bone(f, 'head'), Z_AXIS, 9 * DEG * w + lag('head') * w);
 
     for (const side of ['left', 'right'] as const) {
       const root = bone(f, `${side}UpperArm`);
@@ -425,8 +426,10 @@ export function createScruff() {
       curlFingers(f, side);
 
       // Co chân như mèo con: đùi gập cao, gối gập sâu, hai gối khép và cùng ngả sang một bên
-      const thigh = 66 + odd * 10 + wiggle * 16 + bounce;
-      const knee = 100 + odd * 6 + wiggle * 24 + bounce * 1.5;
+      // Thân không có xương ngón chân (đời 0.2.5) skin gối kém, gập sâu là nhọn: bớt gối, bù đùi
+      const stiffKnee = bone(f, `${side}Toes`) ? 0 : 1;
+      const thigh = 66 + odd * 8 + stiffKnee * 8 + wiggle * 16 + bounce;
+      const knee = 100 + odd * 6 - stiffKnee * 14 + wiggle * 24 + bounce * 1.5;
       const lean = 10 * DEG;
       const thighDir = hang(-s, 0.09, thigh, lag('thigh')).applyAxisAngle(Y_AXIS, lean);
       // Cẳng chân bắt chéo nhẹ
@@ -480,13 +483,16 @@ export function createScruff() {
     const has = (n: string) => Boolean(face?.getExpression?.(n));
     // Mắt mở tròn nhìn lên; lúc đầu ngơ ngác, sau phụng phịu
     if (has('surprised_eye') || has('brow_surprised')) {
-      express('surprised_eye', 0.3 * weight);
+      express('surprised_eye', 0.4 * weight);
       express('brow_surprised', 0.4 * (1 - pout) * weight);
     } else if (!f.speaking) {
       express('surprised', 0.25 * (1 - pout) * weight);
     }
-    // Mày hơi nhíu, môi mím; đang nói thì không đụng miệng
-    if (!f.speaking) express('angry', 0.22 * pout * weight);
+    // Mày trong nhướn nhẹ, môi chúm phụng phịu rất nhẹ; đang nói thì không đụng miệng
+    if (!f.speaking) {
+      express('sad', 0.2 * pout * weight);
+      express('ou', 0.18 * pout * weight);
+    }
     const lids = phase === 'dizzy' ? 0.55 : 0;
     if (lids > 0.01) express('blink', Math.max(face.getValue?.('blink') ?? 0, lids));
     else if (written.delete('blink')) face.setValue('blink', 0);
@@ -584,6 +590,9 @@ export function createScruff() {
       const k = u < 0.3 ? smooth(u / 0.3) : 1 - smooth((u - 0.3) / 0.7);
       straightLegs(f, 1 - smooth((u - 0.6) / 0.4));
       drop = bend(f, crouch * k);
+      // Vừa đứng dậy thì lắc đầu một cái cho tóc về chỗ
+      const shakeHair = clamp((u - 0.45) / 0.55, 0, 1);
+      if (fallScreens >= SOFT_DROP_SCREENS) turn(bone(f, 'head'), Y_AXIS, Math.sin(shakeHair * Math.PI * 4) * Math.sin(shakeHair * Math.PI) * 0.22);
       if (u >= 1) {
         phase = dizzy ? 'dizzy' : 'idle';
         phaseS = 0;

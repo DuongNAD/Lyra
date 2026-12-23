@@ -220,7 +220,8 @@ describe('avatarScruff: nhịp thời gian và thả', () => {
       longest = Math.max(longest, away);
     }
     expect(longest).toBeLessThanOrEqual(3 * 60);
-    expect(rig.values.get('angry')).toBeGreaterThan(0.1);
+    expect(rig.values.get('sad')).toBeGreaterThan(0.1);
+    expect(rig.values.get('ou')).toBeGreaterThan(0.1);
     expect(rig.values.get('blink') ?? 0).toBe(0);
   });
 
