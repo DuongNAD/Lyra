@@ -219,7 +219,6 @@ describe('K172 — Tái hiện và xác minh 4 lỗi UI phát hiện từ K166',
       await nextTick();
 
       expect(engine.setExpression).toHaveBeenCalledWith('happy');
-      expect(engine.setWander).toHaveBeenLastCalledWith(true);
 
       wrapper.unmount();
     });

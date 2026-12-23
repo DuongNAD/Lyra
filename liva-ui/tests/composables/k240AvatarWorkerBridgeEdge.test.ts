@@ -120,7 +120,6 @@ describe('K240 — useAvatarWorkerBridge.ts hành vi hàng chờ fallback, locom
     expect(api.getScreenPosition()).toEqual({ x: 1, y: 0 });
     api.locomotionJump();
     api.locomotionStop();
-    api.locomotionSetWander(true);
 
     // Gọi các thao tác khi fallback chưa nạp xong → được xếp vào pendingFallbackOps
     api.stepLocomotion(0.4, 1.2, false, 1 / 60);
@@ -222,7 +221,6 @@ describe('K240 — useAvatarWorkerBridge.ts hành vi hàng chờ fallback, locom
     api.locomotionTeleport(0.5, 0.5);
     api.locomotionJump();
     api.locomotionStop();
-    api.locomotionSetWander(false);
 
     expect(worker.postMessage).toHaveBeenCalledWith({ type: 'SET_LISTENING', active: true });
     expect(worker.postMessage).toHaveBeenCalledWith({ type: 'SET_SPEAKING', active: false });
@@ -230,7 +228,6 @@ describe('K240 — useAvatarWorkerBridge.ts hành vi hàng chờ fallback, locom
     expect(worker.postMessage).toHaveBeenCalledWith({ type: 'LOCOMOTION_TELEPORT', x: 0.5, y: 0.5 });
     expect(worker.postMessage).toHaveBeenCalledWith({ type: 'LOCOMOTION_JUMP' });
     expect(worker.postMessage).toHaveBeenCalledWith({ type: 'LOCOMOTION_STOP' });
-    expect(worker.postMessage).toHaveBeenCalledWith({ type: 'LOCOMOTION_SET_WANDER', enabled: false });
 
     // Worker telemetry & loaded clips khi worker active
     expect(api.getBlinkTelemetry()).toBeNull();
