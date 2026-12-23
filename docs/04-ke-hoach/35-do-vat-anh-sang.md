@@ -1,7 +1,7 @@
 ---
 title: "Đồ vật ánh sáng (23/12/2026): màn hình ảo (V-1, đã làm trên Mac), ghế và tách trà (kế hoạch)"
 updated: 2026-12-23
-commit: 71ba285c1
+commit: 6402d2b95
 status: living
 covers:
   - liva-ui/src/components/ToolPanel.vue
@@ -53,7 +53,7 @@ Thứ tự ưu tiên: bị xách, rồi nghe và nói, rồi dùng đồ vật, 
 | Nội dung | `ToolPanel.vue`, biến thể `holo` (thời tiết, đếm ngược, danh sách tối đa 5 dòng, lỗi) |
 | Năm động tác, hai bên | `scripts/avatar-clips/clips_f.py`, `lyra_holo_{open,touch,swipe,point,close}{,_r}.vrma` |
 
-**Hành vi.** Màn hiện lần đầu khoảng 0,7 giây, gập 0,3 giây, tan 0,25 giây khi bị xách, khi nghe, hoặc khi nói quá 6 giây. Công cụ xong nhanh vẫn giữ tối thiểu 1,8 giây. Công cụ tiếp theo dùng lại màn đang mở. Đứng sát mép thì màn đổi bên. Công tắc tắt nằm trong cài đặt; "giảm chuyển động" thì chỉ mờ dần.
+**Hành vi.** Màn hiện lần đầu khoảng 0,7 giây, gập 0,3 giây, tan 0,25 giây khi bị xách, khi nghe, hoặc khi nói quá 6 giây. Công cụ xong nhanh vẫn giữ tối thiểu 1,8 giây. Bấm đóng thì gập ngay và kết quả về sau của lượt đó bị bỏ. Trò chuyện không gọi công cụ thì không hiện màn. Công cụ tiếp theo dùng lại màn đang mở. Đứng sát mép thì màn đổi bên. Công tắc tắt nằm trong cài đặt; "giảm chuyển động" thì chỉ mờ dần.
 
 **Đã đo (Chrome trên Mac).**
 
@@ -61,8 +61,12 @@ Thứ tự ưu tiên: bị xách, rồi nghe và nói, rồi dùng đồ vật, 
 - Thời gian luồng chính mỗi khung (CDP `TaskDuration`, hai lượt, 6 giây mỗi trạng thái): màn đóng 0,70 tới 0,85 ms; màn mở 0,77 tới 1,03 ms. Chênh lệch nhỏ cỡ dao động giữa hai lượt; không tính thời gian GPU ghép lớp.
 - Tay áo, thước `do_ao.py` trên ba thân: 0,0 mm ở cả mười clip.
 - Chuột (sự kiện Chrome tổng hợp): nút đóng bấm được, chữ bôi chọn được, bốn điểm trống quanh màn không nằm trong vùng bấm.
+- Mép cửa sổ: xách Lyra sát mép trái và mép phải ở cửa sổ 1440x900 và 1920x1080, màn tự đổi bên, khoảng cách tới mép gần nhất từ 130 px. Hàm đặt khung giữ tối thiểu 12 px kể cả tấm sau (có test).
 
-**Chưa đạt.** Đầu ngón chưa giữ được trong 1 cm trên cả ba thân. Đo theo chiều sâu giữa các lượt chạy lệch nhau tới vài cm (một lượt: thân 12c trong khoảng -1,2 tới 2,8 cm; 0.2.5 -3,6 tới 1,0 cm; Taygeta 0,0 tới 4,8 cm), một phần do dáng nghỉ đung đưa. Màn phẳng nên trên hình người xem không thấy chiều sâu này.
+**Chưa đạt.**
+
+- Đầu ngón chưa giữ được trong 1 cm trên cả ba thân. Lệch theo chiều sâu đo được (âm là thiếu tới màn): thân 12d -1,7 tới 2,8 cm; 0.2.5 -2,0 tới 1,0 cm; Taygeta 1,0 tới 4,8 cm. Màn phẳng nên trên hình người xem không thấy chiều sâu này.
+- Trên thân 0.2.5 và Taygeta, việc đặt lại tay cho chạm mặt màn làm cổ tay lệch quá giới hạn trong dữ liệu clip; lớp chặn khớp đưa về lúc chạy. Mười clip được ghi nợ `khop` trong `liva-ui/tests/assets/armJointLimits.test.ts`.
 
 **Chưa có.** Lõi chưa phát `tool_start` cho hẹn giờ (hẹn giờ đi đường `timer:set`), nên bố cục đếm ngược chưa hiện được trong app. Thời tiết chỉ có bốn trường vì lõi trả một câu chữ. Chưa thử chế độ worker.
 
