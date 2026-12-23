@@ -175,9 +175,9 @@ export const CONVERSATIONAL_BEHAVIOR_CONFIG = {
     /** Khẽ gật đầu xác nhận "đã nghe" trong 0–0,5 s. */
     ackHeadPitchRad: 0.055,
     /** Dấu hiệu ngay lúc bắt đầu nghĩ: liếc lên chếch, đầu nghiêng khẽ (giữ tới khi tay vào dáng), mày nhướng. */
-    earlyGazeYawDeg: 10,
-    earlyGazePitchDeg: 15,
-    headRollRad: 0.092,
+    earlyGazeYawDeg: 14,
+    earlyGazePitchDeg: 19,
+    headRollRad: 0.102,
     browRaise: 0.3,
   },
 

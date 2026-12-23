@@ -161,6 +161,28 @@ describe.each([60, 30])('mặt theo trạng thái (%i khung/giây)', (fps) => {
     });
   });
 
+  it.each(Object.entries(STATES))('%s: vào và ra không hình nào nhảy quá một nấc trong một khung', async (_label, method) => {
+    for (const mood of MOODS) {
+      const { model, run } = await createEngine(fps);
+      model.setExpression(mood, 1, 20_000);
+      run(1.5);
+      let prev = { ...state.face };
+      for (const on of [true, false]) {
+        model[method]?.(on);
+        for (let i = 0; i < Math.round(1 * fps); i += 1) {
+          run(1 / fps);
+          for (const key of [...MOOD_KEYS.slice(0, -5), 'smile_soft']) {
+            const step = Math.abs((state.face[key] ?? 0) - (prev[key] ?? 0));
+            expect(step, `${mood} ${key} ${on ? 'vào' : 'ra'} khung ${i}`).toBeLessThanOrEqual(4 / fps + 1e-6);
+          }
+          prev = { ...state.face };
+        }
+      }
+      dispose?.();
+      dispose = null;
+    }
+  });
+
   it('đang nói thì mặt tâm trạng giữ nguyên', async () => {
     const { model, run } = await createEngine(fps);
     model.setExpression('happy', 1, 20_000);

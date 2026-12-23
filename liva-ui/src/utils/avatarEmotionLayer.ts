@@ -278,6 +278,12 @@ export const STATE_YIELD_KEYS = [
 ] as const;
 /** Cười ngậm miệng là vẻ mặt nghỉ: chỉ hạ phần vượt quá mức nghỉ (`REST_FACE.smile_soft`). */
 const YIELD_SMILE_SOFT_REST = 0.38;
+/** Sau khi vào hoặc ra trạng thái, mặt đổi không quá một hết thang trong chừng này giây (clip đổi, mặt không giật). */
+const YIELD_SLEW_S = 0.25;
+/** Cửa sổ còn hãm sau lần vào hoặc ra: đủ để clip nghe, nghĩ tan xong. */
+const YIELD_SETTLE_S = 1.2;
+/** Khẩu hình không hãm: lời nói phải khớp ngay. */
+const YIELD_SLEW_KEYS = [...STATE_YIELD_KEYS.filter((k) => !['aa', 'ih', 'ou', 'ee', 'oh'].includes(k)), 'smile_soft'];
 
 export interface StateFaceTarget {
   getValue?(name: string): number | null | undefined;
@@ -292,11 +298,18 @@ export interface StateFaceTarget {
 export class StateFaceYield {
   private level = 0;
   private raised = -1;
+  private attentive = false;
+  private settle = 0;
+  private readonly shown = new Map<string, number>();
 
   update(delta: number, attentive: boolean, face: StateFaceTarget | null | undefined, browRaise = 0): void {
     const dt = Number.isFinite(delta) && delta > 0 ? delta : 0;
     const step = dt / STATE_YIELD_S;
     this.level = Math.min(1, Math.max(0, this.level + (attentive ? step : -step)));
+    if (attentive !== this.attentive) {
+      this.attentive = attentive;
+      this.settle = YIELD_SETTLE_S;
+    }
     if (!face?.getValue) return;
     const keep = 1 - this.level * this.level * (3 - 2 * this.level);
     if (keep < 1) {
@@ -308,6 +321,17 @@ export class StateFaceYield {
       if (smile > YIELD_SMILE_SOFT_REST) {
         face.setValue('smile_soft', YIELD_SMILE_SOFT_REST + (smile - YIELD_SMILE_SOFT_REST) * keep);
       }
+    }
+    // Clip nghe, nghĩ giành hoặc trả một hình thì giá trị đổi cả nấc trong một khung: hãm lại.
+    const slewing = this.settle > 0;
+    this.settle = Math.max(0, this.settle - dt);
+    const maxStep = dt / YIELD_SLEW_S;
+    for (const name of YIELD_SLEW_KEYS) {
+      const goal = face.getValue(name) ?? 0;
+      const last = this.shown.get(name);
+      const value = slewing && last !== undefined ? last + Math.min(maxStep, Math.max(-maxStep, goal - last)) : goal;
+      if (value !== goal) face.setValue(name, value);
+      this.shown.set(name, value);
     }
     // Không lớp nào ghi lại `brow_surprised` thì giá trị cũ là của chính lớp này, không tính làm nền.
     const current = face.getValue('brow_surprised') ?? 0;
