@@ -234,7 +234,7 @@ const lenhTai = (sources) => {
   }
   const q = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'"
   return [
-    'tai() { curl -L --fail --create-dirs -C - -o "$2" "$1"; echo "$3  $2" | shasum -a 256 -c -; }',
+    'tai() { curl -L --fail --create-dirs -C - -o "$2" "$1"; echo "$3  $2" | shasum -a 256 -c - || echo "LOI  $2  -> xoa tep nay roi chay lai"; }',
     ...ds.map((f) => 'tai ' + [f.url, f.path, f.sha256].map(q).join(' ')),
   ].join('\n') + '\n'
 }
@@ -247,6 +247,7 @@ function veNguon(sources) {
   const co_ = nguonHienTai.length > 0
   for (const id of ['muc-nguon', 'muc-tu-tai']) $(id).hidden = !co_
   $('dong-y').hidden = !nguonHienTai.some((f) => !f.present)
+  $('tim-san').hidden = $('dong-y').hidden
   $('dong-y-phi-thuong-mai').hidden = !nguonHienTai.some((f) => laPhiThuongMai(f.license))
   $('lenh-tai').hidden = true
   if (!co_) return
@@ -419,6 +420,7 @@ function veDanhSachProfile(profiles) {
       if (dangTai) return
       profileDangChon = ev.target.value
       ketQuaLuot = null
+      hienMayNay('')
       void veTrangThai()
     })
   })
@@ -572,6 +574,99 @@ async function chonThuMucModel() {
   }
 }
 
+function hienMayNay(chuoi, ds = []) {
+  $('may-nay').hidden = !chuoi
+  $('may-nay-chu').textContent = chuoi
+  $('dung-san').hidden = !ds.length
+  $('may-nay-ds').innerHTML = ds
+    .map(
+      (f) =>
+        '<li><span title="' + thoatHtml(f.path) + '">' + thoatHtml(f.dest.split('/').pop()) +
+        '</span> <span class="trangthai">' + co(f.bytes) + ', ' + thoatHtml(f.place) + '</span></li>'
+    )
+    .join('')
+}
+
+const NOI_TIM = 'Hugging Face, LM Studio, Ollama và thư mục Tải xuống'
+
+async function timTrenMay() {
+  if (dangTai) return
+  $('tim-san').disabled = true
+  hienMayNay('Đang tìm trong ' + NOI_TIM + '…')
+  try {
+    const kq = await goi('setup:find_local', { profile: profileDangChon })
+    const ds = kq.found
+    hienMayNay(
+      ds.length
+        ? 'Có thể dùng lại ' + ds.length + '/' + kq.missingFiles + ' tệp còn thiếu (' + co(kq.foundBytes) +
+            '). Lyra sẽ chép vào thư mục của mình và kiểm từng tệp trước khi dùng; tệp gốc giữ nguyên.'
+        : 'Không thấy tệp nào dùng lại được trong ' + NOI_TIM + '.',
+      ds
+    )
+  } catch (e) {
+    hienMayNay('Không tìm được: ' + e)
+  } finally {
+    $('tim-san').disabled = false
+  }
+}
+
+async function dungTepCoSan() {
+  if (dangTai) return
+  dangTai = true
+  const nut = ['tai', 'tim-san', 'dung-san', 'chon-thu-muc']
+  for (const id of nut) $(id).disabled = true
+  khoaChonProfile(true)
+  $('huy').hidden = false
+  $('huy').disabled = false
+  $('huy').textContent = 'Huỷ chép'
+  $('khoitai').hidden = false
+  $('thanh').value = 0
+  $('tiendo').textContent = ''
+  capNhatDongTocDo('')
+  ketQuaLuot = null
+
+  const tauri = layTauri()
+  const reqId = 'setup-chep-' + Date.now()
+  let un = null
+  let loiNhan = ''
+  let daChep = 0
+  try {
+    un = await tauri.event.listen('ipc-stream:' + reqId, (ev) => {
+      const p = ev.payload && ev.payload.data && ev.payload.data.progress
+      if (!p) return
+      $('thanh').value = p.overall_total ? (p.overall_downloaded / p.overall_total) * 100 : 0
+      $('tiendo').textContent =
+        'Đang chép [' + p.index + '/' + p.total_files + '] ' + p.dest +
+        ' — ' + co(p.overall_downloaded) + ' / ' + co(p.overall_total)
+    })
+    const kq = await tauri.core.invoke('native_ipc_call_stream', {
+      command: 'setup:use_local',
+      payload: { profile: profileDangChon },
+      reqId,
+    })
+    daChep = kq.copied.length
+    loiNhan = kq.cancelled ? 'Đã huỷ. ' : ''
+    loiNhan += 'Đã dùng lại ' + daChep + ' tệp có sẵn trên máy.'
+    if (kq.failed.length) {
+      loiNhan += ' ' + kq.failed.length + ' tệp không dùng được vì nội dung khác bản Lyra cần, hoặc không đọc được; hãy tải các tệp đó.'
+    }
+  } catch (e) {
+    loiNhan = 'Không chép được: ' + e
+  } finally {
+    if (un) un()
+    dangTai = false
+    for (const id of nut) $(id).disabled = false
+    khoaChonProfile(false)
+    $('huy').hidden = true
+    $('huy').textContent = 'Huỷ tải'
+    $('khoitai').hidden = true
+    hienMayNay(loiNhan)
+    await veTrangThai()
+  }
+  // Đủ tệp rồi thì đi tiếp đường nạp mô hình của nút Tải; lượt này không tải gì.
+  if (daChep && nguonHienTai.length && nguonHienTai.every((f) => f.present)) await tai()
+}
+
 async function huyTai() {
   const btnHuy = $('huy')
   if (btnHuy) {
@@ -593,6 +688,8 @@ async function tai() {
   if (btnChonThuMuc) {
     btnChonThuMuc.disabled = true
   }
+  $('tim-san').disabled = true
+  $('dung-san').disabled = true
   const btnHuy = $('huy')
   if (btnHuy) {
     btnHuy.hidden = false
@@ -669,6 +766,8 @@ async function tai() {
     if (btnChonThuMuc) {
       btnChonThuMuc.disabled = false
     }
+    $('tim-san').disabled = false
+    $('dung-san').disabled = false
     if (btnHuy) {
       btnHuy.hidden = true
       btnHuy.disabled = false
@@ -705,6 +804,8 @@ if ($('chon-thu-muc')) {
   $('chon-thu-muc').addEventListener('click', chonThuMucModel)
 }
 $('bo').addEventListener('click', boQua)
+$('tim-san').addEventListener('click', timTrenMay)
+$('dung-san').addEventListener('click', dungTepCoSan)
 $('chep-lenh').addEventListener('click', chepLenhTai)
 $('kiem-lai').addEventListener('click', kiemLai)
 for (const id of ['nguon-list', 'tu-tai-list']) $(id).addEventListener('click', moLinkNgoai)
