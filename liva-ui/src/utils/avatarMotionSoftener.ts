@@ -23,6 +23,7 @@
  *
  * Thuần toán học + `simplex2D`, không phụ thuộc DOM — chạy an toàn trong OffscreenCanvas Worker.
  */
+import { createBoneFade } from './avatarBoneFade';
 import { simplex2D } from './openSimplexNoise';
 
 export type SoftenerEuler3 = readonly [number, number, number];
@@ -364,6 +365,7 @@ export function createAvatarAliveLayer(options: AvatarAliveLayerOptions = {}): A
   let preset: ContactMaskPreset = options.contactPreset ?? 'none';
   let customContactBones = new Set<string>(options.contactBones ?? []);
   let maskedBones = new Set<string>();
+  const contactFade = createBoneFade();
 
   function rebuildMask(): void {
     maskedBones = new Set<string>([...CONTACT_BONE_PRESETS[preset], ...customContactBones]);
@@ -419,6 +421,7 @@ export function createAvatarAliveLayer(options: AvatarAliveLayerOptions = {}): A
   }
 
   function reset(): void {
+    contactFade.reset();
     clock = 0;
     saccadeTimer = drawSaccadeInterval();
     saccadeElapsed = SACCADE_JUMP_DURATION_S;
@@ -546,8 +549,10 @@ export function createAvatarAliveLayer(options: AvatarAliveLayerOptions = {}): A
 
     // 6. Gom độ lệch xương, tôn trọng tuyệt đối mặt nạ xương tiếp xúc
     const boneOffsets: Record<string, SoftenerEuler3> = {};
-    const addBone = (bone: string, rx: number, ry: number, rz: number) => {
-      if (maskedBones.has(bone)) return;
+    contactFade.step(dt, maskedBones);
+    const addBone = (bone: string, x: number, y: number, z: number) => {
+      const w = contactFade.weight(bone);
+      const [rx, ry, rz] = [x * w, y * w, z * w];
       if (Math.abs(rx) < 1e-8 && Math.abs(ry) < 1e-8 && Math.abs(rz) < 1e-8) return;
       boneOffsets[bone] = [rx, ry, rz];
     };

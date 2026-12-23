@@ -362,17 +362,17 @@ describe("useAvatarAnimation", () => {
     const half = angle / 2;
     anim.registerClip("wave", {
       name: "mixamo-wave",
-      duration: 1,
+      duration: 4,
       tracks: {
         rightUpperArm: {
-          times: [0, 1],
+          times: [0, 4],
           values: [Math.sin(half), 0, 0, Math.cos(half), Math.sin(half), 0, 0, Math.cos(half)],
         },
       },
     });
 
     anim.playGesture("wave");
-    advance(anim, vrm, 0.4);
+    advance(anim, vrm, 1.7);
 
     expect(nodes.get("rightUpperArm")!.rotation.x).toBeCloseTo(angle, 2);
   });
@@ -1438,7 +1438,7 @@ describe("useAvatarAnimation", () => {
       });
       anim.registerClip("wave", {
         name: "wave-raised",
-        duration: 2,
+        duration: 6,
         tracks: {
           rightUpperArm: { times: [0], values: quatZ(-1.1) },
         },
@@ -1453,7 +1453,7 @@ describe("useAvatarAnimation", () => {
 
       advance(anim, vrm, 0.2);
       anim.playGesture("wave");
-      advance(anim, vrm, 0.6); // wave đã vào ổn định ở -1.1 rad
+      advance(anim, vrm, 1.8); // wave đã vào ổn định ở -1.1 rad
       const beforeInterrupt = nodes.get("rightUpperArm")!.rotation.z;
       expect(Math.abs(beforeInterrupt)).toBeGreaterThan(0.95);
 
@@ -1464,7 +1464,8 @@ describe("useAvatarAnimation", () => {
       expect(Math.abs(firstFrameAfter)).toBeGreaterThan(0.8);
       expect(Math.abs(beforeInterrupt - firstFrameAfter)).toBeLessThan(0.15);
 
-      advance(anim, vrm, 0.6);
+      // Đường tay xa thì nhả lâu hơn 0,35 s.
+      advance(anim, vrm, 1.8);
       expect(Math.abs(nodes.get("rightUpperArm")!.rotation.z)).toBeLessThan(0.05);
     });
 

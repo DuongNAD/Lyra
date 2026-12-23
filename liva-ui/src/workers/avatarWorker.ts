@@ -1501,6 +1501,8 @@ function renderLoop(now: number) {
     (typeof animation.getSpeakingWeight !== 'function' || animation.getSpeakingWeight() <= 0.01) &&
     !(animation.isGestureActive?.()) &&
     !isHeadDrivenByClip() &&
+    // Đang múa tay thì không phải đứng yên: hạ còn 30 hình/giây là tay đi gấp đôi mỗi hình.
+    !animation.getActiveGesture?.() &&
     !adaptiveFraming.isTransitioning() &&
     facingCurrent === facingTarget;
 
