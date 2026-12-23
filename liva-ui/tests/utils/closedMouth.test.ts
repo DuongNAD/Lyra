@@ -13,6 +13,9 @@ import { getLyraClipPaths } from '../../src/utils/avatarAnimationRegistry';
 const NAMES = ['aa', 'oh', 'ee', 'ih', 'ou', 'happy', 'happy_mouth', 'happy_mouth_L', 'happy_mouth_R', 'surprised',
   'surprised_mouth', 'relaxed', 'relaxed_mouth', 'smile_soft', 'happy_eye', 'brow_happy', 'blink'];
 
+/** Bước nhảy lớn nhất của khoé miệng giữa hai khung hình (60 khung/giây). */
+const MAX_STEP = 0.2;
+
 function body() {
   const scene = new THREE.Group();
   const nodes = new Map(CONTROLLED_BONES.map((bone) => {
@@ -76,6 +79,26 @@ describe('không há miệng khi không nói', () => {
       expect(weights[SMILE_STACK], name).toBeUndefined();
     }
   });
+
+  it('khoé miệng nhếch dần theo clip, không giật trong một khung hình', async () => {
+    const jumps: string[] = [];
+    let seen = 0;
+    for (const file of new Set(Object.values(getLyraClipPaths() as Record<string, string>))) {
+      const clip = await load(file);
+      const aux = clip.auxChannels;
+      if (!aux?.expressions[SMILE_STACK]) continue;
+      seen += 1;
+      const end = Math.max(...Object.values(aux.expressions).flatMap((t) => t.times));
+      const corner = (time: number) => blendVrmaExpressions({
+        clipSample: sampleVrmaChannels(aux, time), hasExpression: (n: string) => NAMES.includes(n),
+      }).weights.relaxed_mouth ?? 0;
+      let step = 0;
+      for (let time = 1 / 60; time <= end; time += 1 / 60) step = Math.max(step, Math.abs(corner(time) - corner(time - 1 / 60)));
+      if (step > MAX_STEP) jumps.push(`${clip.name} ${step.toFixed(2)}`);
+    }
+    expect(seen).toBeGreaterThan(10);
+    expect(jumps).toEqual([]);
+  }, 30000);
 
   it('chào hỏi đã duyệt giữ nguyên, clip há miệng là động tác chỉ hạ tới trần riêng', async () => {
     const hello = (await load('/animations/lyra/lyra_wave_hello.vrma')).auxChannels!.expressions;

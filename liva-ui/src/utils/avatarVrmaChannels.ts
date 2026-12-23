@@ -760,11 +760,11 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
   }
 
   // Model có hình cười riêng thì thay cho hình ghép, không chồng hai lớp.
-  // Clip tự đánh dấu chồng (`SMILE_STACK`) thì giữ cả hai.
-  const stacked = (clipSample?.expressions[SMILE_STACK] ?? 0) > 0;
+  // Clip tự đánh dấu chồng (`SMILE_STACK`) thì giữ cả hai theo đúng mức của kênh: bật/tắt làm khoé miệng giật.
+  const stacked = clamp01(clipSample?.expressions[SMILE_STACK] ?? 0);
   delete weights[SMILE_STACK];
-  if (!stacked && input.hasExpression?.("smile_soft") && clipSample?.expressions.smile_soft !== undefined) {
-    weights.relaxed_mouth = 0;
+  if (input.hasExpression?.("smile_soft") && clipSample?.expressions.smile_soft !== undefined) {
+    weights.relaxed_mouth = (weights.relaxed_mouth ?? 0) * stacked;
   }
   if (input.hasExpression?.("smile_eyes") && (clipSample?.expressions.smile_eyes ?? 0) > 0) {
     weights.blink_smile = 0;
