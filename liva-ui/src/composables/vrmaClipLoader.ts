@@ -238,7 +238,14 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   if (!rig || !source) return clip;
   const adapted = retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
   if (clip.name !== "hands_on_hips") return adapted;
-  return fitHandsToHips(adapted, rig, (pose) => measureHipSides(targetVrm, pose), vrm0);
+  return fitHandsToHips(adapted, rig, (pose) => {
+    try {
+      return measureHipSides(targetVrm, pose);
+    } catch {
+      // Lưới hay rig lạ không đo được thì giữ clip, clip vẫn phải nạp.
+      return null;
+    }
+  }, vrm0);
 }
 
 /** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */
