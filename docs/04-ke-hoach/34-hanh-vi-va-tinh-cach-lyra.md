@@ -1,7 +1,7 @@
 ---
 title: "Thiết kế (23/12/2026): một bộ điều phối hành vi và hồ sơ tính cách cho Lyra — mặc định đứng yên, chỉ đi khi có lý do, cử chỉ theo trạng thái và cảm xúc"
 updated: 2026-12-23
-commit: 31dfdca46
+commit: fc61355fb
 status: living
 covers:
   - liva-ui/src/composables/useAvatarLocomotion.ts
@@ -10,13 +10,16 @@ covers:
   - liva-ui/src/composables/useMonitorTravel.ts
   - liva-ui/src/utils/avatarIdleLifeLayer.ts
   - liva-ui/src/utils/avatarMood.ts
+  - liva-ui/src/utils/avatarDirector.ts
+  - liva-ui/src/utils/avatarDirectorRuntime.ts
+  - liva-ui/src/composables/useVoiceTurnEvents.ts
 ---
 
 # Hành vi và tính cách của Lyra
 
 **Trạng thái: lead duyệt 23/12, đang làm.** Lời chủ dự án: "không thể để nó chạy loạn", "không thể vừa buồn vừa vẫy tay vui vẻ". Gốc lỗi: mỗi lớp tự quyết, không chỗ nào trả lời "Lyra đang làm gì và vì sao".
 
-## a. Hiện trạng
+## a. Hiện trạng trước đợt này (tại 31dfdca46)
 
 Đường dẫn tính từ `liva-ui/src/`. "Engine" là `composables/use3DModel.ts` và bản sao `workers/avatarWorker.ts`.
 
@@ -85,7 +88,7 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 | Biên độ | `1 + 0,5·Δnăng lượng − 0,2·Δđiềm tĩnh`, kẹp 0,85–1,15 |
 | Tốc độ clip | `1 + 0,3·Δnăng lượng − 0,1·Δđiềm tĩnh`, kẹp 0,85–1,15 |
 | Nhịp rảnh (s) | `60 − 35·năng lượng`, xê dịch ±15%, kẹp 25–60 |
-| Cười nền | mức `smile_soft` đã duyệt nhân `ấm áp / ấm áp Bellatrix`; model không có `smile_soft` thì tính cách không thêm gì |
+| Cười nền | mức `smile_soft` đã duyệt nhân `ấm áp / ấm áp Bellatrix`; model không có `smile_soft` thì tính cách không thêm gì (nụ `relaxed_mouth` có sẵn giữ nguyên) |
 | Nhóm ưa dùng | trọng số của mỗi cử chỉ nhỏ là tổng các trục của nhóm nó thuộc |
 
 ## d. Chuyển động nối nhau
@@ -100,4 +103,13 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 - Không cho model ngôn ngữ tự lên kế hoạch hành vi, không thêm thẻ điều khiển mới.
 - Không giao diện chỉnh tính cách; không viết hồ sơ ngoài hai nhân vật trên.
 - Không đụng ánh sáng, filter canvas, cỡ nhân vật, giọng đọc, trình tự ngủ và thức của Cốc.
-- Tắt lang thang mặc định, luật "buồn cười", chớp mắt, `isBusy` khi chờ xác nhận: nhánh `lead/r19-dong-tac-2` đang làm, trộn vào sau.
+
+## f. Đã làm và số đo (23/12/2026)
+
+- Nhánh `lead/r19-dong-tac-2` (bc90abfba) đã trộn; công tắc tự đi lại của nó bị xoá cùng phần lang thang.
+- `voice:state`, `voice:user_text`, `voice:reply_clause` đã nối (`composables/useVoiceTurnEvents.ts`); lõi chưa phát ba sự kiện này.
+- Cử chỉ đáp lại (`console`, `apologize`, `relief`, `startle`, `chuckle`) tới lúc còn đang nghe hay nghĩ thì để dành tối đa 15 s.
+- Widget thật chạy 88 s bằng đồng hồ ảo 60 Hz, Bellatrix, đường luồng chính (không phải worker): khi đứng, chân thấp nhất lệch nền từ −0,5 đến +1,0 cm; **khi đi bộ xuống tới −4,2 cm** (chưa sửa clip đi); chân đứng trượt dưới 0,4 cm; gối đổi nhiều nhất 3,8° một khung. Không đo độ trượt chân lúc đi.
+- Cổ tay: `console`, `fix_sleeve`, `chuckle`, `think_curious` có vài khung bàn tay ở trước người ngang hoặc dưới mức hông + 5 cm khi đưa tay lên (sâu nhất −4 cm, `console`). Clip đã được duyệt nên chưa loại.
+- Chưa làm: xoay thân về người dùng khi nghe; test đo từng cặp chuyển trong git; biên độ clip trên 1,0 (lớp cử chỉ khi nói thì có).
+
