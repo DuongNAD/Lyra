@@ -86,6 +86,7 @@ export type AvatarWorkerInbound =
   | { type: 'VISIBILITY_CHANGE'; visible: boolean }
   | { type: 'SET_ECO_MODE'; eco: boolean; demoteLevel?: AvatarDemoteLevel }
   | { type: 'SET_FOOT_PLANT'; enabled: boolean }
+  | { type: 'USER_TYPING' }
   | { type: 'SYNC_CLOCK'; clockOffset: number }
   | { type: 'SCHEDULE_CHUNK'; startTimeSec: number; durationSec: number }
   | { type: 'SET_VISEME_TIMELINE'; turnEpoch: number; cues: VisemeCue[] }
@@ -491,6 +492,7 @@ const VALID_DEMOTE_LEVELS = new Set<AvatarDemoteLevel>([
 const footPlantGlobalChannel = createGlobalFlagChannel('LIVA_FOOT_PLANT');
 const ecoModeGlobalChannel = createGlobalFlagChannel('LIVA_ECO_MODE');
 const demoteLevelGlobalChannel = createGlobalFlagChannel('LIVA_AVATAR_DEMOTE_LEVEL');
+const TYPING_SIGNAL_MS = 5000;
 
 /** Đọc cờ runtime `globalThis.LIVA_FOOT_PLANT` (mặc định BẬT khi `undefined`). */
 export function readFootPlantFlag(): boolean {
@@ -878,6 +880,23 @@ export function useAvatarWorkerBridge(
     visibilityListenerAttached = false;
   }
 
+  // Worker không nghe được bàn phím. Chỉ báo "có gõ" (không kèm phím nào), thưa hơn BUSY_HAND_MS.
+  let lastTypingSent = -Infinity;
+  function handleTyping(): void {
+    const now = Date.now();
+    if (now - lastTypingSent < TYPING_SIGNAL_MS) return;
+    if (postToWorker({ type: 'USER_TYPING' })) lastTypingSent = now;
+  }
+
+  function attachTypingListener(): void {
+    if (typeof window !== 'undefined') window.addEventListener('keydown', handleTyping);
+  }
+
+  function detachTypingListener(): void {
+    if (typeof window !== 'undefined') window.removeEventListener('keydown', handleTyping);
+    lastTypingSent = -Infinity;
+  }
+
   function handleWindowPageHide(): void {
     dispose({ immediate: true });
   }
@@ -1180,6 +1199,7 @@ export function useAvatarWorkerBridge(
 
       attachVisibilityListener();
       attachPageHideListener();
+      attachTypingListener();
       attachFootPlantSync();
       attachEcoModeSync();
 
@@ -1857,6 +1877,7 @@ export function useAvatarWorkerBridge(
     watchedCanvas = null;
     detachVisibilityListener();
     detachPageHideListener();
+    detachTypingListener();
     detachFootPlantSync();
     detachEcoModeSync();
     if (bridgeRafId !== null) {
