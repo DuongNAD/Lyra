@@ -13,6 +13,8 @@ use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+mod monitors;
+
 /// K49 (BL-26 phần 1): Khởi động cùng hệ thống mặc định TẮT; vỏ desktop tuyệt đối
 /// không tự gọi `autolaunch().enable()` lúc khởi động.
 pub const AUTOSTART_DEFAULT_ENABLED: bool = false;
@@ -309,15 +311,18 @@ fn set_timer_notification_enabled(
 pub const TRAY_ID: &str = "lyra-tray";
 pub const TRAY_MENU_OPEN_ID: &str = "tray_open";
 pub const TRAY_MENU_HIDE_ID: &str = "tray_hide";
+pub const TRAY_MENU_NEXT_MONITOR_ID: &str = "tray_next_monitor";
 pub const TRAY_MENU_QUIT_ID: &str = "tray_quit";
 pub const TRAY_LABEL_OPEN: &str = "Mở Lyra";
 pub const TRAY_LABEL_HIDE: &str = "Ẩn";
+pub const TRAY_LABEL_NEXT_MONITOR: &str = "Chuyển Lyra sang màn hình khác";
 pub const TRAY_LABEL_QUIT: &str = "Thoát";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     Open,
     Hide,
+    NextMonitor,
     Quit,
 }
 
@@ -325,6 +330,7 @@ pub fn parse_tray_menu_id(id: &str) -> Option<TrayAction> {
     match id {
         TRAY_MENU_OPEN_ID => Some(TrayAction::Open),
         TRAY_MENU_HIDE_ID => Some(TrayAction::Hide),
+        TRAY_MENU_NEXT_MONITOR_ID => Some(TrayAction::NextMonitor),
         TRAY_MENU_QUIT_ID => Some(TrayAction::Quit),
         _ => None,
     }
@@ -468,6 +474,23 @@ fn check_cursor_in_zones(rx: f64, ry: f64, zones: &[Rect]) -> (bool, f64) {
     (is_inside, min_distance)
 }
 
+/// Đổi toạ độ con trỏ (pixel vật lý, tính từ góc desktop) sang pixel logic tính từ
+/// góc cửa sổ. Cửa sổ chỉ nằm ở (0, 0) khi Lyra đứng trên màn hình chính.
+///
+/// `cursor_scale` khác `scale` trên macOS: tao nhân con trỏ theo tỉ lệ màn CHÍNH,
+/// còn vị trí cửa sổ theo tỉ lệ màn cửa sổ đang đứng.
+fn cursor_in_window(
+    cursor: (f64, f64),
+    cursor_scale: f64,
+    window_origin: (i32, i32),
+    scale: f64,
+) -> (f64, f64) {
+    (
+        cursor.0 / cursor_scale - f64::from(window_origin.0) / scale,
+        cursor.1 / cursor_scale - f64::from(window_origin.1) / scale,
+    )
+}
+
 #[tauri::command]
 fn toggle_ghost_mode(window: tauri::Window, enabled: bool) -> Result<(), String> {
     window
@@ -589,6 +612,7 @@ fn handle_tray_menu_event(handle: &tauri::AppHandle, menu_id: &str) {
     match parse_tray_menu_id(menu_id) {
         Some(TrayAction::Open) => show_lyra_windows(handle),
         Some(TrayAction::Hide) => hide_lyra_windows(handle),
+        Some(TrayAction::NextMonitor) => monitors::move_to_next(handle),
         Some(TrayAction::Quit) => request_graceful_quit(handle),
         None => tracing::debug!("Bỏ qua mục menu tray không rõ: {menu_id}"),
     }
@@ -611,6 +635,14 @@ fn setup_system_tray(handle: &tauri::AppHandle) -> Result<(), String> {
         None::<&str>,
     )
     .map_err(|e| format!("Không tạo được mục tray '{TRAY_LABEL_HIDE}': {e}"))?;
+    let next_monitor_item = MenuItem::with_id(
+        handle,
+        TRAY_MENU_NEXT_MONITOR_ID,
+        TRAY_LABEL_NEXT_MONITOR,
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| format!("Không tạo được mục tray '{TRAY_LABEL_NEXT_MONITOR}': {e}"))?;
     let sep = PredefinedMenuItem::separator(handle)
         .map_err(|e| format!("Không tạo được đường ngăn menu tray: {e}"))?;
     let quit_item = MenuItem::with_id(
@@ -623,7 +655,7 @@ fn setup_system_tray(handle: &tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| format!("Không tạo được mục tray '{TRAY_LABEL_QUIT}': {e}"))?;
 
     let menu = MenuBuilder::new(handle)
-        .items(&[&open_item, &hide_item, &sep, &quit_item])
+        .items(&[&open_item, &hide_item, &next_monitor_item, &sep, &quit_item])
         .build()
         .map_err(|e| format!("Không dựng được menu tray: {e}"))?;
 
@@ -1871,6 +1903,7 @@ pub fn run() {
         .manage(BackgroundServicesState::default())
         .manage(InteractiveZones::default())
         .manage(EcoModeState::default())
+        .manage(monitors::CurrentMonitor::default())
         .manage(StrongholdKey(Mutex::new(None)))
         .manage(StrongholdVaultLock::default())
         .manage(GlobalShortcutStatusState::default())
@@ -2066,6 +2099,8 @@ pub fn run() {
 
                 // Cache scale factor to prevent querying OS APIs 33 times/sec
                 let mut cached_scale_factor: Option<f64> = None;
+                let mut cached_origin = (0, 0);
+                let mut cached_primary_scale = 1.0;
                 let mut last_property_check = std::time::Instant::now();
 
                 loop {
@@ -2095,6 +2130,15 @@ pub fn run() {
                         continue;
                     }
 
+                    // Đọc mỗi vòng: kéo Lyra qua mép màn hình mà dùng vị trí cũ thì cửa sổ
+                    // cho chuột xuyên qua và người dùng đánh rơi nhân vật giữa chừng.
+                    if let Ok(origin) = widget_window.inner_position() {
+                        if cached_origin != (origin.x, origin.y) {
+                            cached_origin = (origin.x, origin.y);
+                            cached_scale_factor = None;
+                        }
+                    }
+
                     let now = std::time::Instant::now();
                     // Refresh cached properties every 1000ms (or 2000ms in Eco Mode)
                     let cache_ttl_ms = if is_eco { 2000 } else { 1000 };
@@ -2102,6 +2146,12 @@ pub fn run() {
                         || now.duration_since(last_property_check).as_millis() > cache_ttl_ms
                     {
                         cached_scale_factor = Some(widget_window.scale_factor().unwrap_or(1.0));
+                        if monitors::PER_MONITOR_SCALE {
+                            if let Ok(Some(primary)) = widget_window.primary_monitor() {
+                                cached_primary_scale = primary.scale_factor();
+                            }
+                        }
+                        monitors::watch(&handle_clone, &widget_window);
                         last_property_check = now;
                     }
 
@@ -2116,8 +2166,16 @@ pub fn run() {
                         }
                     };
 
-                    let rx = cursor_pos.x / scale_factor;
-                    let ry = cursor_pos.y / scale_factor;
+                    let (rx, ry) = cursor_in_window(
+                        (cursor_pos.x, cursor_pos.y),
+                        if monitors::PER_MONITOR_SCALE {
+                            cached_primary_scale
+                        } else {
+                            scale_factor
+                        },
+                        cached_origin,
+                        scale_factor,
+                    );
 
                     let zones_state = handle_clone.state::<InteractiveZones>();
                     let mut is_inside = false;
@@ -2183,6 +2241,8 @@ pub fn run() {
             toggle_ghost_mode,
             set_eco_mode,
             update_interactive_zones,
+            monitors::widget_monitors,
+            monitors::widget_move_to_monitor,
             open_dashboard,
             open_setup,
             vault_secret_present,
@@ -2899,6 +2959,49 @@ mod h2_migration_tests {
         );
 
         let _ = std::fs::remove_file(&tmp_consent);
+    }
+}
+
+#[cfg(test)]
+mod multi_monitor_tests {
+    use super::{
+        check_cursor_in_zones, cursor_in_window, parse_tray_menu_id, Rect, TrayAction,
+        TRAY_MENU_NEXT_MONITOR_ID,
+    };
+
+    #[test]
+    fn click_zone_follows_the_window_on_a_second_monitor() {
+        let zones = [Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 50.0,
+            height: 50.0,
+        }];
+        // Màn phụ ở (0, 1080), tỉ lệ 125%: điểm logic (120, 120) là (150, 1230) vật lý.
+        let (x, y) = cursor_in_window((150.0, 1230.0), 1.25, (0, 1080), 1.25);
+        assert_eq!((x, y), (120.0, 120.0));
+        assert!(check_cursor_in_zones(x, y, &zones).0);
+        // Cùng vị trí tương đối đó nhưng trên màn chính thì không được nhận chuột.
+        let (x, y) = cursor_in_window((150.0, 150.0), 1.25, (0, 1080), 1.25);
+        assert!(!check_cursor_in_zones(x, y, &zones).0);
+        // Màn phụ bên trái có toạ độ âm.
+        assert_eq!(
+            cursor_in_window((-1800.0, 120.0), 1.0, (-1920, 0), 1.0),
+            (120.0, 120.0)
+        );
+        // macOS: màn chính 2x, Lyra đứng ở màn ngoài 1x từ điểm (1512, 0).
+        assert_eq!(
+            cursor_in_window((3264.0, 240.0), 2.0, (1512, 0), 1.0),
+            (120.0, 120.0)
+        );
+    }
+
+    #[test]
+    fn tray_id_maps_to_next_monitor() {
+        assert_eq!(
+            parse_tray_menu_id(TRAY_MENU_NEXT_MONITOR_ID),
+            Some(TrayAction::NextMonitor)
+        );
     }
 }
 

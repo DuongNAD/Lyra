@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { use3DModel } from '../../src/composables/use3DModel';
 import * as THREE from 'three';
+import { stepAvatarGaze } from '../../src/utils/avatarGaze';
+
+vi.mock('../../src/utils/avatarGaze', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/utils/avatarGaze')>();
+  return { ...actual, stepAvatarGaze: vi.fn(actual.stepAvatarGaze) };
+});
 
 function createSeededRandom(seed: number): () => number {
   let s = seed >>> 0;
@@ -507,6 +513,46 @@ describe('use3DModel', () => {
       vrmUpdate.mock.invocationCallOrder[0]
     );
     model.stopRenderLoop();
+  });
+
+  it('chạy lại vòng vẽ không gắn thêm listener visibilitychange', () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const model = use3DModel();
+    model.startRenderLoop();
+    model.stopRenderLoop();
+    model.startRenderLoop();
+    model.stopRenderLoop();
+    expect(addSpy.mock.calls.filter(([type]) => type === 'visibilitychange')).toHaveLength(1);
+    model.dispose();
+    addSpy.mockRestore();
+  });
+
+  it('đang ngắm đồ vật thì đầu không chạy theo mắt (khớp engine worker)', async () => {
+    const scene = new THREE.Object3D();
+    mockLoadGLTF.mockImplementation((_url, onLoad) => {
+      onLoad({
+        userData: {
+          vrm: {
+            scene,
+            humanoid: { getNormalizedBoneNode: vi.fn(() => null) },
+            expressionManager: { setValue: vi.fn(), getValue: vi.fn(), update: vi.fn() },
+            lookAt: { applier: { lookAt: vi.fn(), applyYawPitch: vi.fn() } },
+            update: vi.fn(),
+          },
+        },
+        scene,
+      });
+    });
+    const model = use3DModel();
+    await model.loadModel('models/avatar.vrm');
+    for (const inspecting of [false, true]) {
+      model.setInspecting(inspecting);
+      model.updateLookAt(20, 0);
+      vi.mocked(stepAvatarGaze).mockClear();
+      model.startRenderLoop();
+      model.stopRenderLoop();
+      expect(vi.mocked(stepAvatarGaze).mock.calls[0][3].headBusy).toBe(inspecting);
+    }
   });
 
   it('uses one frame delta for locomotion callbacks and skeleton animation', async () => {
