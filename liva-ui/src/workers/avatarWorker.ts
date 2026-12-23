@@ -75,7 +75,7 @@ import {
   createAvatarFxaaComposer,
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
-import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
@@ -1259,6 +1259,7 @@ function updateFaceLife(delta: number) {
     },
     vrm.expressionManager,
   );
+  holdBackClashing(vrm.expressionManager, mood.lingering());
 }
 
 function updateEyeSaccades(delta: number) {
