@@ -16,6 +16,10 @@ declare module "three" {
     scale: Vector3;
     matrixWorld?: { elements: ArrayLike<number> };
     visible: boolean;
+    renderOrder: number;
+    frustumCulled: boolean;
+    children: Object3D[];
+    clear: () => void;
     skeleton?: { dispose: () => void };
     add: (...objects: unknown[]) => void;
     remove: (...objects: unknown[]) => void;
@@ -23,6 +27,7 @@ declare module "three" {
     updateWorldMatrix: (updateParents: boolean, updateChildren: boolean) => void;
     getWorldPosition: (target: Vector3) => Vector3;
     getWorldQuaternion: (target: Quaternion) => Quaternion;
+    getWorldScale: (target: Vector3) => Vector3;
     worldToLocal: (vector: Vector3) => Vector3;
     traverse: (callback: (object: Object3D) => void) => void;
   }
@@ -64,6 +69,11 @@ declare module "three" {
     getDelta: () => number;
   }
 
+  export class Vector2 {
+    x: number;
+    y: number;
+  }
+
   export class Vector3 {
     constructor(x?: number, y?: number, z?: number);
     x: number;
@@ -75,6 +85,8 @@ declare module "three" {
     addScaledVector: (vector: Vector3, scale: number) => this;
     sub: (vector: Vector3) => this;
     subVectors: (a: Vector3, b: Vector3) => this;
+    crossVectors: (a: Vector3, b: Vector3) => this;
+    negate: () => this;
     multiplyScalar: (scalar: number) => this;
     divideScalar: (scalar: number) => this;
     dot: (v: Vector3) => number;
@@ -83,8 +95,16 @@ declare module "three" {
     lerp: (v: Vector3, alpha: number) => this;
     applyQuaternion: (q: Quaternion) => this;
     applyMatrix4: (m: Matrix4) => this;
+    crossVectors: (a: Vector3, b: Vector3) => this;
+    applyAxisAngle: (axis: Vector3, angle: number) => this;
+    lengthSq: () => number;
+    unproject: (camera: PerspectiveCamera) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
     clone: () => Vector3;
+    setY: (y: number) => this;
+    normalize: () => this;
+    angleTo: (v: Vector3) => number;
+    lerpVectors: (a: Vector3, b: Vector3, alpha: number) => this;
     /** Chiếu điểm world → toạ độ clip [-1,1] của camera (dùng để suy ra hộp bao trên màn hình) */
     project: (camera: PerspectiveCamera) => this;
   }
@@ -104,6 +124,9 @@ declare module "three" {
     elements: number[];
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
     decompose: (position: Vector3, quaternion: Quaternion, scale: Vector3) => this;
+    makeBasis: (x: Vector3, y: Vector3, z: Vector3) => this;
+    multiply: (m: Matrix4) => this;
+    transpose: () => this;
     copy: (m: Matrix4) => this;
     clone: () => Matrix4;
   }
@@ -120,11 +143,16 @@ declare module "three" {
     identity: () => this;
     multiply: (q: Quaternion) => this;
     premultiply: (q: Quaternion) => this;
+    setFromRotationMatrix: (m: Matrix4) => this;
     invert: () => this;
     normalize: () => this;
     dot: (q: Quaternion) => number;
     length: () => number;
     slerp: (qb: Quaternion, t: number) => this;
+    slerpQuaternions: (a: Quaternion, b: Quaternion, t: number) => this;
+    angleTo: (q: Quaternion) => number;
+    setFromAxisAngle: (axis: Vector3, angle: number) => this;
+    setFromUnitVectors: (from: Vector3, to: Vector3) => this;
     setFromEuler: (euler: Euler) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
   }
@@ -181,8 +209,48 @@ declare module "three" {
     mipmaps?: unknown[];
   }
 
+  export class DataTexture extends Texture {
+    constructor(data: ArrayLike<number>, width: number, height: number);
+  }
+
   export class CanvasTexture extends Texture {
     constructor(canvas: HTMLCanvasElement);
+  }
+
+  export const DoubleSide: number;
+  export const SRGBColorSpace: string;
+
+  export class Color {
+    r: number;
+    g: number;
+    b: number;
+    setRGB: (r: number, g: number, b: number, colorSpace?: string) => Color;
+    copy: (color: Color) => Color;
+    clone: () => Color;
+    multiplyScalar: (scalar: number) => Color;
+  }
+
+  export class BufferAttribute {
+    constructor(array: ArrayLike<number>, itemSize: number);
+    count: number;
+    needsUpdate: boolean;
+    setXYZ: (index: number, x: number, y: number, z: number) => BufferAttribute;
+    setXYZW: (index: number, x: number, y: number, z: number, w: number) => BufferAttribute;
+  }
+  export class Float32BufferAttribute extends BufferAttribute {}
+
+  export class BufferGeometry {
+    setAttribute: (name: string, attribute: BufferAttribute) => BufferGeometry;
+    getAttribute: (name: string) => BufferAttribute;
+    setIndex: (index: number[]) => BufferGeometry;
+    setDrawRange: (start: number, count: number) => void;
+    dispose: () => void;
+  }
+  export class CircleGeometry extends BufferGeometry {
+    constructor(radius?: number, segments?: number);
+  }
+  export class RingGeometry extends BufferGeometry {
+    constructor(innerRadius?: number, outerRadius?: number, thetaSegments?: number);
   }
 
   export class PlaneGeometry {
@@ -198,18 +266,35 @@ declare module "three" {
       transparent?: boolean;
       opacity?: number;
       depthWrite?: boolean;
+      vertexColors?: boolean;
+      side?: number;
+      toneMapped?: boolean;
     });
     map?: Texture;
+    color: Color;
+    opacity: number;
   }
 
   export class Mesh extends Object3D {
     constructor(geometry?: unknown, material?: unknown);
     geometry: { dispose: () => void };
     material: Material | Material[];
+    onBeforeRender: (renderer: { getSize?: (target: Vector2) => Vector2 }) => void;
   }
 
   export class Material {
     dispose: () => void;
+  }
+
+  export class ShaderMaterial extends Material {
+    constructor(parameters?: {
+      uniforms?: Record<string, { value: unknown }>;
+      vertexShader?: string;
+      fragmentShader?: string;
+      transparent?: boolean;
+      depthWrite?: boolean;
+      side?: number;
+    });
   }
 }
 

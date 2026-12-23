@@ -232,6 +232,27 @@ describe('K282 PR 3b — hàm thuần và composable useWidgetHistory', () => {
     expect(resolveWidgetHistoryPageSize({ widgetPageSize: 24.9 })).toBe(24);
   });
 
+  it('ẩn thẻ điều khiển nhân vật trong câu trả lời cũ, giữ nguyên chữ người dùng gõ', () => {
+    const row = (seq: number, role: 'user' | 'assistant', content: string): ConversationMessage => ({
+      messageId: `t${seq}`,
+      conversationId: 'c1',
+      seq,
+      role,
+      content,
+      locked: false,
+      createdAtMs: seq,
+    });
+    const mapped = mapStoredMessagesToWidgetMessages(
+      [
+        row(1, 'user', '[neutral] là gì?'),
+        row(2, 'assistant', '[neutral] Bằng 2. [happy] Đúng rồi [1].'),
+        row(3, 'assistant', '[nod]'),
+      ],
+      '[LOCKED]',
+    );
+    expect(mapped.map((m) => m.text.replace(/\s+/g, ' '))).toEqual(['[neutral] là gì?', 'Bằng 2. Đúng rồi [1].']);
+  });
+
   it('mapStoredMessagesToWidgetMessages lọc role lạ/rỗng, tạo id dự phòng và ẩn ciphertext locked fail-closed', () => {
     expect(mapStoredMessagesToWidgetMessages(undefined, '[LOCKED]')).toEqual([]);
     const mapped = mapStoredMessagesToWidgetMessages(

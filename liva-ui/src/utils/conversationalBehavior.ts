@@ -8,17 +8,17 @@
  *   2. Nhường quyền theo `smootherstep` khi clip VRMA chiếm quyền đầu / lookAt (30°–90°).
  *   3. Phân tầng độ trễ THINKING:
  *      - 0–0,5 s: tín hiệu "đã nghe" (nhìn người xem + khẽ gật/nghiêng đầu)
- *      - 0,5–2,0 s: rời mắt nhận thức (lên 39,3% / ngang 31,3% / xuống 29,4%; 20°/28°/22°)
+ *      - 0,5–2,0 s: rời mắt nhận thức (lên 55% / ngang 45%; 20°/28°)
  *      - >= 2,0 s: kích hoạt tư thế nghĩ (`thinking` / luân phiên `think_curious`)
  *   4. LISTENING: giao mắt ~80%, đưa mắt về <= 200 ms, rời mắt thân mật nhẹ (1,14 s / 7,21 s),
  *      gật nhỏ backchannel `nod_small` khi người nói ngừng >= 150 ms (cooldown >= 2,5 s),
  *      và yêu cầu chớp mắt cuối lượt (0,25–0,50 s) qua bộ chớp K212 (không bao giờ ghi trực tiếp
  *      kênh `blink`).
  *   5. SPEAKING: rời mắt giữ lượt đầu câu (73,1%, ~1,03 s), nhìn lại camera 500 ms khi mở câu mới
- *      sau khoảng nghỉ > 150 ms, giao mắt ~60% xen rời mắt thân mật (1,96 s / 4,75 s), khóa giao
+ *      sau khoảng nghỉ > 150 ms, giao mắt ~85% xen liếc đi 0,5–1,2 s (mỗi ~4,75 s), khóa giao
  *      mắt nhường lượt 2,4 s cuối câu (giữ 1,5 s sau khi dứt lời) + 1 chớp cuối câu qua K212.
  *   6. INTERRUPTED (barge-in): hủy ngay bộ đếm nghĩ & rời mắt, kéo mắt/đầu về người xem <= 200 ms.
- *   7. IDLE: tỉ lệ giao mắt ~20% (liếc ngoài 2–5 s, nhìn về 3–10 s theo xác suất 0,2) để tránh
+ *   7. IDLE: tỉ lệ giao mắt ~20% (liếc ngoài 3–6 s, nhìn về 3–8 s theo xác suất 0,2) để tránh
  *      nhìn chằm chằm.
  *
  * Toàn bộ hằng số trích trực tiếp từ `test_runs/liva-dell_KA5_KE_HOACH.md` §2.1–§2.2
@@ -57,6 +57,9 @@ export interface ConversationalBehaviorSample {
   headRollRad: number;
   /** Quyền điều khiển hiện tại của lớp hội thoại [0..1] (0 = nhường hoàn toàn cho clip/face tracking). */
   authorityWeight: number;
+  /** Điểm nhìn tổng chưa lọc (độ, pitch dương = lên), đã nhân quyền — để mắt nhảy trước đầu (avatarGaze). */
+  gazeYawDeg: number;
+  gazePitchDeg: number;
   /** True khi ở pha THINKING >= 2,0 s — báo engine bật clip tư thế nghĩ `lyra_thinking.vrma`. */
   thinkingPoseActive: boolean;
   /** Xung 1 khung yêu cầu phát clip rời rạc (`nod_small` hoặc `thinking` / `think_curious`). */
@@ -121,14 +124,14 @@ export const CONVERSATIONAL_BEHAVIOR_CONFIG = {
   interruptResetDurationS: 0.2,
   interruptFastTauS: 0.04,
 
-  /** §2.2 IDLE — TalkingHead avatarIdleEyeContact = 0.2; liếc ngoài 2–5 s, nhìn về 3–10 s. */
+  /** §2.2 IDLE — TalkingHead avatarIdleEyeContact = 0.2; đổi điểm nhìn mỗi 3–8 s. */
   idle: {
     eyeContactProbability: 0.2,
     initialContactHoldS: 1.8,
-    avertMinS: 2.0,
-    avertMaxS: 5.0,
+    avertMinS: 3.0,
+    avertMaxS: 6.0,
     contactMinS: 3.0,
-    contactMaxS: 10.0,
+    contactMaxS: 8.0,
     maxSideDeg: 18,
     maxUpDeg: 10,
     maxDownDeg: 12,
@@ -160,9 +163,10 @@ export const CONVERSATIONAL_BEHAVIOR_CONFIG = {
     poseClipThresholdS: 2.0,
     cognitiveAvertMeanS: 3.54,
     cognitiveAvertSdS: 1.26,
-    dirUpProb: 0.393,
-    dirSideProb: 0.313,
-    dirDownProb: 0.294,
+    /** Nghĩ thì nhìn lên hoặc sang bên; nhìn xuống dễ đọc nhầm là buồn. */
+    dirUpProb: 0.55,
+    dirSideProb: 0.45,
+    dirDownProb: 0,
     maxUpDeg: 20,
     maxSideDeg: 28,
     maxDownDeg: 22,
@@ -173,13 +177,14 @@ export const CONVERSATIONAL_BEHAVIOR_CONFIG = {
 
   /** §2.2 SPEAKING — Andrist IVA 2013, Kendon 1967, HeadAudio README, TalkingHead, Canales 2023. */
   speaking: {
-    eyeContactRatio: 0.6,
+    eyeContactRatio: 0.85,
     turnHoldAvertProb: 0.731,
     turnHoldDurationS: 1.03,
     newSentencePauseThresholdMs: 150,
     newSentenceCameraLookS: 0.5,
-    intimacyAvertMeanS: 1.96,
-    intimacyAvertSdS: 0.32,
+    /** Liếc đi 0,5–1,2 s rồi quay lại. */
+    intimacyAvertMeanS: 0.85,
+    intimacyAvertSdS: 0.2,
     intimacyIntervalMeanS: 4.75,
     intimacyIntervalSdS: 1.39,
     dirSideProb: 0.575,
@@ -649,8 +654,8 @@ export function createConversationalBehaviorController(
             rng,
             cfg.intimacyAvertMeanS,
             cfg.intimacyAvertSdS,
-            1.0,
-            2.8,
+            0.5,
+            1.2,
           );
         } else {
           const nextContact = sampleGaussianClamped(
@@ -830,6 +835,8 @@ export function createConversationalBehaviorController(
         headPitchRad: smoothedHeadPitchRad,
         headRollRad: smoothedHeadRollRad,
         authorityWeight: smoothedAuthority,
+        gazeYawDeg: gazeTarget.yawDeg * smoothedAuthority,
+        gazePitchDeg: gazeTarget.pitchDeg * smoothedAuthority,
         thinkingPoseActive,
         triggeredClip,
         contextualBlinkDelayS,

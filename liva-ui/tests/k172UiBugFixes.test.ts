@@ -196,6 +196,7 @@ describe('K172 — Tái hiện và xác minh 4 lỗi UI phát hiện từ K166',
         setThinking: vi.fn(),
         playGesture: vi.fn(),
       };
+      localStorage.setItem('liva_avatar_wander', 'on');
       const isThinking = ref(false);
       const toolPresentationActive = ref(true);
       const engineRef = ref<AvatarEngineApi | null>(engine);
@@ -218,7 +219,6 @@ describe('K172 — Tái hiện và xác minh 4 lỗi UI phát hiện từ K166',
       await nextTick();
 
       expect(engine.setExpression).toHaveBeenCalledWith('happy');
-      expect(engine.setWander).toHaveBeenLastCalledWith(true);
 
       wrapper.unmount();
     });

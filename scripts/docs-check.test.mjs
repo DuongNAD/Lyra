@@ -519,3 +519,15 @@ test('CLI docs-check.mjs: docs/ không có .md nào phải thoát 1, không báo
   assert.equal(r.status, 1, r.out)
   assert.match(r.out, /không có file \.md nào/)
 })
+
+test('CLI docs-check.mjs: liên kết có mã phần trăm lỗi (%ZZ) báo lỗi liên kết chứ không sập URIError (LD13-12)', () => {
+  const r = chayTrenRepoGia(
+    {
+      'a.md': `${docSong('HEAD')}\nXem [mục lỗi](a.md#%ZZ) và [file lỗi](bad%ZZ.md).\n`,
+    },
+    [],
+  )
+  assert.equal(r.status, 1, r.out)
+  assert.doesNotMatch(r.out, /URIError/i, r.out)
+  assert.match(r.out, /neo không tồn tại|liên kết hỏng/i, r.out)
+})

@@ -78,16 +78,71 @@ impl TurnMilestone {
     }
 }
 
+/// Một mệnh đề sắp đọc, kèm nét mặt và động tác model gắn cho nó.
+struct SpokenClause {
+    text: String,
+    cue: crate::tts::AvatarCue,
+}
+
+/// Đẩy một mẩu chữ của model qua bộ lọc thẻ và bộ cắt mệnh đề. `cue` giữ các thẻ đã đọc mà mệnh đề
+/// của chúng chưa ra.
 fn push_tts_token(
     filter: &mut crate::tts::AvatarSpeechFilter,
     chunker: &mut crate::tts::TtsChunker,
+    cue: &mut crate::tts::AvatarCue,
     token: &str,
-) -> Vec<String> {
-    let spoken = filter.push(token);
-    if spoken.is_empty() {
-        Vec::new()
-    } else {
-        chunker.push(&spoken)
+) -> Vec<SpokenClause> {
+    let mut clauses = Vec::new();
+    // Cắt sau mỗi `]` để thẻ không dính sang mệnh đề đứng trước nó trong cùng mẩu chữ.
+    for piece in token.split_inclusive(']') {
+        let (before_tag, tag) = piece.split_at(piece.rfind('[').unwrap_or(0));
+        for text in [before_tag, tag] {
+            let spoken = filter.push(text);
+            if !spoken.is_empty() {
+                clauses.extend(chunker.push(&spoken).into_iter().map(|text| SpokenClause {
+                    text,
+                    cue: std::mem::take(cue),
+                }));
+            }
+            let read = filter.take_cue();
+            cue.emotion = read.emotion.or(cue.emotion);
+            cue.action = read.action.or(cue.action);
+        }
+    }
+    clauses
+}
+
+/// Khẩu hình của riêng đoạn `[from_ms, from_ms + len_ms)`, mốc tính lại từ đầu đoạn. Khẩu hình đang
+/// giữ lúc đoạn bắt đầu được đưa lên mốc 0.
+fn visemes_in_part(
+    cues: &[crate::tts::viseme::VisemeCue],
+    from_ms: u64,
+    len_ms: u64,
+) -> Vec<serde_json::Value> {
+    let first = cues
+        .partition_point(|c| c.t_ms <= from_ms)
+        .saturating_sub(1);
+    cues[first..]
+        .iter()
+        .take_while(|c| c.t_ms < from_ms + len_ms)
+        .map(|c| {
+            serde_json::json!({
+                "v": c.viseme.as_str(),
+                "t_ms": c.t_ms.saturating_sub(from_ms),
+            })
+        })
+        .collect()
+}
+
+/// Trạng thái lượt nói mà giao diện cần, gộp từ [`PipelineState`].
+fn ui_state(state: PipelineState) -> &'static str {
+    match state {
+        PipelineState::Idle | PipelineState::Interrupted => "idle",
+        PipelineState::VadStart => "user_speaking",
+        PipelineState::VadEnd | PipelineState::SttProcessing | PipelineState::LlmGenerating => {
+            "thinking"
+        }
+        PipelineState::TtsSpeaking => "speaking",
     }
 }
 
@@ -116,6 +171,17 @@ impl VoiceOutbound {
     pub fn with_text_events(mut self, text_event_tx: mpsc::Sender<String>) -> Self {
         self.text_event_tx = Some(text_event_tx);
         self
+    }
+
+    /// Báo cho giao diện diễn biến lượt nói (`voice:*`) để nhân vật bám theo. Không chặn đường
+    /// tiếng: hàng đợi đầy thì bỏ, giao diện vẫn chạy được khi thiếu sự kiện.
+    fn try_send_text_event(&self, event: &str, payload: serde_json::Value) {
+        if let Some(tx) = &self.text_event_tx {
+            let message = serde_json::json!({ "event": event, "payload": payload }).to_string();
+            if tx.try_send(message).is_err() {
+                warn!(event, "Hàng đợi sự kiện chữ đầy, bỏ một sự kiện");
+            }
+        }
     }
 
     /// Bật chờ có hạn khi hàng đợi loa đầy (dùng cho Cốc đọc chậm qua LAN).
@@ -455,6 +521,8 @@ pub struct WebRTCActor {
     tracker: SpokenTracker,
     /// Tác vụ canh việc đồ thị của lượt bị huỷ chạy nốt móc phục hồi (ghi tin
     /// "đã nghe" vào checkpoint). Lượt sau đợi nó trước khi đọc checkpoint.
+    /// Lượt hiện tại hỏng (STT, LLM hoặc TTS lỗi): lần về `Idle` kế tiếp báo `error`.
+    turn_failed: bool,
     draining_llm: Option<JoinHandle<()>>,
     #[cfg(any(test, feature = "test-voice-hooks"))]
     test_hooks: Option<TestVoiceHooks>,
@@ -785,10 +853,10 @@ fn emit_speaker_clause_frames(
 
 /// Ghi mệnh đề vừa gửi các gói `[first_seq, next_seq)` vào `tracker` (N23b),
 /// `seq_id` cuối là `next_seq - 1`; không gửi gói nào thì `None`. Gọi SAU khi
-/// gửi hết gói của mệnh đề: mệnh đề bị huỷ giữa chừng thì không được ghi.
+/// gửi hết gói của mệnh đề. Mệnh đề đang gửi dở thì dùng [`SpokenTracker::begin_clause`].
 pub fn record_sent_clause(tracker: &SpokenTracker, text: &str, first_seq: u32, next_seq: u32) {
-    let last = (next_seq != first_seq).then(|| next_seq.wrapping_sub(1));
-    tracker.record_clause(text, last);
+    tracker.begin_clause(text, first_seq);
+    tracker.finish_clause((next_seq != first_seq).then(|| next_seq.wrapping_sub(1)));
 }
 
 /// Trần tổng số mẫu PCM giữ trong `PendingBargeIn` (2 giây @ 16 kHz,
@@ -892,6 +960,7 @@ impl WebRTCActor {
             resumed_full_reply: None,
             resume_tracker_observer: None,
             tracker: SpokenTracker::new(),
+            turn_failed: false,
             draining_llm: None,
             #[cfg(any(test, feature = "test-voice-hooks"))]
             test_hooks: None,
@@ -1061,6 +1130,32 @@ impl WebRTCActor {
         let _ = self.state_tx.send(new_state);
         let _ = self.state_events_tx.send(new_state);
         info!("🔄 [State Transition] {:?} ➡️ {:?}", old, new_state);
+        self.announce_state(old, new_state);
+    }
+
+    /// Phát `voice:state` khi trạng thái giao diện nhìn thấy thật sự đổi.
+    fn announce_state(&mut self, old: PipelineState, new: PipelineState) {
+        let state = ui_state(new);
+        if state == ui_state(old) {
+            return;
+        }
+        let mut payload = serde_json::json!({ "turn_epoch": self.session_id, "state": state });
+        let answering = matches!(
+            old,
+            PipelineState::LlmGenerating | PipelineState::TtsSpeaking
+        );
+        let failed = std::mem::take(&mut self.turn_failed);
+        let reason = match state {
+            _ if new == PipelineState::Interrupted => Some("barge_in"),
+            "user_speaking" if answering => Some("barge_in"),
+            "idle" if failed => Some("error"),
+            "idle" => Some("done"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            payload["reason"] = reason.into();
+        }
+        self.outgoing.try_send_text_event("voice:state", payload);
     }
 
     async fn handle_vad_start(&mut self) {
@@ -1623,6 +1718,10 @@ impl WebRTCActor {
             Ok(Some(text)) if !text.trim().is_empty() => {
                 info!(chars = text.chars().count(), "🎙️ [Pipeline] Transcribed");
                 self.transition_to(PipelineState::LlmGenerating);
+                self.outgoing.try_send_text_event(
+                    "voice:user_text",
+                    serde_json::json!({ "turn_epoch": self.session_id, "text": text }),
+                );
                 self.spawn_llm_and_tts(text).await;
             }
             Ok(_) => {
@@ -1632,6 +1731,7 @@ impl WebRTCActor {
             }
             Err(e) => {
                 error!("[STT] Error: {}. Returning to Idle.", e);
+                self.turn_failed = true;
                 self.reset_turn_dsp();
                 self.transition_to(PipelineState::Idle);
             }
@@ -1803,7 +1903,11 @@ impl WebRTCActor {
         #[cfg(any(test, feature = "test-voice-hooks"))]
         let test_tts_delay = self.test_hooks.as_ref().and_then(|h| h.tts_chunk_delay);
         let tts_handle = tokio::task::spawn_blocking(move || {
-            let mut chunker = crate::tts::TtsChunker::new();
+            let mut chunker = state_tts
+                .tts
+                .blocking_lock()
+                .as_ref()
+                .map_or_else(crate::tts::TtsChunker::new, crate::tts::TtsManager::chunker);
             let mut avatar_speech_filter = crate::tts::AvatarSpeechFilter::default();
             let mut seq_id = initial_seq_id;
             let mut is_speaking = false;
@@ -1818,28 +1922,116 @@ impl WebRTCActor {
             let mut ms_first_token = TurnMilestone::from_origin(turn_origin);
             let mut ms_first_frame = TurnMilestone::from_origin(turn_origin);
 
-            let mut process_and_send_chunk = |chunk: &str| -> Result<(), String> {
-                if active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst) != session_id {
+            let mut process_and_send_chunk = |chunk: &str,
+                                              cue: crate::tts::AvatarCue|
+             -> Result<(), String> {
+                let is_cancelled = || {
+                    active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst) != session_id
+                };
+                if is_cancelled() {
                     return Err("Session cancelled".to_string());
                 }
-                #[cfg(any(test, feature = "test-voice-hooks"))]
-                let synthesized = if let Some(ref hook) = resume_tts {
-                    let (samples, sample_rate) = hook(chunk)?;
-                    (
-                        samples,
+
+                let first_seq = seq_id;
+                let mut clause_ms = 0u64;
+                let mut opened = false;
+                let mut emit_part = |part: crate::tts::vieneu::AudioPart<'_>,
+                                     sample_rate: u32|
+                 -> Result<(), String> {
+                    if is_cancelled() {
+                        return Err("Session cancelled post-inference".to_string());
+                    }
+                    let is_first_part = !std::mem::replace(&mut opened, true);
+                    if is_first_part {
+                        tracker.begin_clause(chunk, first_seq);
+                    }
+                    // Đi trước tiếng của mệnh đề, cùng kênh FIFO: chữ mà gửi lúc model viết ra thì
+                    // sớm hơn tiếng vài giây, nhân vật sẽ diễn trước lời.
+                    if is_first_part && outgoing.text_event_tx.is_some() {
+                        let mut payload = serde_json::json!({
+                            "turn_epoch": session_id,
+                            "seq_id": first_seq,
+                            "text": chunk,
+                        });
+                        if let Some(emotion) = cue.emotion {
+                            payload["emotion"] = emotion.into();
+                        }
+                        if let Some(action) = cue.action {
+                            payload["action"] = action.into();
+                        }
+                        outgoing.blocking_send_speaker_if_current(
+                            &active_session_id_tts,
+                            session_id,
+                            VoiceFrame {
+                                op_code: crate::webrtc::frame::OP_REPLY_CLAUSE,
+                                seq_id,
+                                payload: bytes::Bytes::from(payload.to_string()),
+                            },
+                        )?;
+                    }
+
+                    let part_ms =
+                        (part.samples.len() as f64 / f64::from(sample_rate) * 1000.0) as u64;
+                    // VC-8: phát timeline phoneme→viseme TRƯỚC các frame loa của cùng đoạn (cùng
+                    // kênh FIFO ⇒ client nhận timeline trước khi có audio để áp). Kokoro fallback
+                    // không có phoneme tin cậy → không phát, client tự rơi về đường RMS cũ.
+                    if lipsync_phonemes && let Some(phonemes) = part.phonemes {
+                        let cues =
+                            crate::tts::viseme::build_viseme_timeline(phonemes, part.total_ms);
+                        let visemes = visemes_in_part(&cues, clause_ms, part_ms);
+                        if !visemes.is_empty() {
+                            let payload = serde_json::json!({
+                                "turn_epoch": session_id,
+                                "base_seq_id": seq_id,
+                                "visemes": visemes,
+                            });
+                            outgoing.blocking_send_speaker_if_current(
+                                &active_session_id_tts,
+                                session_id,
+                                VoiceFrame {
+                                    op_code: crate::webrtc::frame::OP_VISME,
+                                    seq_id,
+                                    payload: bytes::Bytes::from(payload.to_string()),
+                                },
+                            )?;
+                        }
+                    }
+                    clause_ms += part_ms;
+
+                    if !is_speaking {
+                        is_speaking = true;
+                        let _ =
+                            event_tx_tts.blocking_send(PipelineEvent::TtsSpeaking { session_id });
+                    }
+
+                    // OP_SPEAKER_OUT payload: [turn_epoch u32 LE][sample_rate u32 LE][f32 LE PCM…]
+                    // Feed the AEC (default on for Windows, off elsewhere; see
+                    // `DEFAULT_AEC_ENABLED` in session.rs) per emitted 100ms frame via
+                    // `aec_pacer` at playback cadence rather than burst-pushing the entire
+                    // clause up front (C31b) — see `AecRenderPacerTx` rationale above.
+                    emit_speaker_clause_frames(
+                        session_id,
                         sample_rate,
-                        None,
-                        "test_resume_tts".to_string(),
-                        0usize,
+                        part.samples,
+                        &mut seq_id,
+                        &outgoing,
+                        &active_session_id_tts,
+                        &mut ms_first_frame,
+                        &mut aec_pacer,
                     )
-                } else if let Some(ref hook) = test_tts {
+                };
+
+                let whole = crate::tts::vieneu::AudioPart::whole;
+                let mut test_audio = None;
+                #[cfg(any(test, feature = "test-voice-hooks"))]
+                if resume_tts.is_none()
+                    && let Some(ref hook) = test_tts
+                {
                     if let Some(delay) = test_tts_delay {
                         let step = std::time::Duration::from_millis(5);
                         let mut elapsed = std::time::Duration::ZERO;
                         while elapsed < delay {
-                            if active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst)
-                                != session_id
-                            {
+                            if is_cancelled() {
                                 return Err("Session cancelled".to_string());
                             }
                             let d = step.min(delay.saturating_sub(elapsed));
@@ -1848,44 +2040,18 @@ impl WebRTCActor {
                         }
                     }
                     let audio = hook(chunk)?;
-                    (
-                        audio.samples,
-                        audio.sample_rate,
-                        audio.phonemes,
-                        "test_hook".to_string(),
-                        0usize,
-                    )
-                } else {
-                    let plan = {
-                        let tts_opt = state_tts.tts.blocking_lock();
-                        let tts_mgr = tts_opt.as_ref().ok_or("TTS manager not initialized")?;
-                        tts_mgr.synthesis_plan(chunk)
-                    };
-                    let Some(plan) = plan else {
-                        return Ok(());
-                    };
-                    let outcome = plan.synthesize(|| {
-                        active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst)
-                            != session_id
-                    })?;
-                    (
-                        outcome.samples,
-                        outcome.sample_rate,
-                        outcome.phonemes,
-                        outcome.backend.as_str().to_string(),
-                        outcome.fallback_count,
-                    )
-                };
-                #[cfg(not(any(test, feature = "test-voice-hooks")))]
-                let synthesized = if let Some(ref hook) = resume_tts {
+                    test_audio = Some((audio.samples, audio.sample_rate, audio.phonemes));
+                }
+                if let Some(ref hook) = resume_tts {
                     let (samples, sample_rate) = hook(chunk)?;
-                    (
-                        samples,
+                    test_audio = Some((samples, sample_rate, None::<String>));
+                }
+
+                if let Some((samples, sample_rate, phonemes)) = test_audio {
+                    emit_part(
+                        whole(&samples, sample_rate, phonemes.as_deref()),
                         sample_rate,
-                        None,
-                        "test_resume_tts".to_string(),
-                        0usize,
-                    )
+                    )?;
                 } else {
                     let plan = {
                         let tts_opt = state_tts.tts.blocking_lock();
@@ -1895,93 +2061,24 @@ impl WebRTCActor {
                     let Some(plan) = plan else {
                         return Ok(());
                     };
-                    let outcome = plan.synthesize(|| {
-                        active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst)
-                            != session_id
-                    })?;
-                    (
-                        outcome.samples,
-                        outcome.sample_rate,
-                        outcome.phonemes,
-                        outcome.backend.as_str().to_string(),
-                        outcome.fallback_count,
-                    )
-                };
-                let (audio_samples, sample_rate, phonemes, backend_name, fallback_count) =
-                    synthesized;
-
-                if active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst) != session_id {
-                    return Err("Session cancelled post-inference".to_string());
+                    let outcome = plan.synthesize_streaming(is_cancelled, &mut emit_part)?;
+                    info!(
+                        turn_epoch = session_id,
+                        backend = outcome.backend.as_str(),
+                        fallback_count = outcome.fallback_count,
+                        sample_rate = outcome.sample_rate,
+                        "TTS clause synthesized for voice stream"
+                    );
                 }
-
-                // VC-8: phát timeline phoneme→viseme TRƯỚC các frame loa của
-                // cùng mẩu (cùng kênh FIFO ⇒ client nhận timeline trước khi có
-                // audio để áp). Kokoro fallback không có phoneme tin cậy → không
-                // phát, client tự rơi về đường RMS cũ.
-                if lipsync_phonemes && let Some(ref phonemes) = phonemes {
-                    let duration_ms =
-                        (audio_samples.len() as f64 / f64::from(sample_rate) * 1000.0) as u64;
-                    let cues = crate::tts::viseme::build_viseme_timeline(phonemes, duration_ms);
-                    if !cues.is_empty() {
-                        let payload = serde_json::json!({
-                            "turn_epoch": session_id,
-                            "base_seq_id": seq_id,
-                            "visemes": cues.iter()
-                                .map(|c| serde_json::json!({
-                                    "v": c.viseme.as_str(),
-                                    "t_ms": c.t_ms,
-                                }))
-                                .collect::<Vec<_>>(),
-                        });
-                        outgoing.blocking_send_speaker_if_current(
-                            &active_session_id_tts,
-                            session_id,
-                            VoiceFrame {
-                                op_code: crate::webrtc::frame::OP_VISME,
-                                seq_id,
-                                payload: bytes::Bytes::from(payload.to_string()),
-                            },
-                        )?;
-                    }
-                }
-
-                info!(
-                    turn_epoch = session_id,
-                    backend = backend_name.as_str(),
-                    fallback_count,
-                    sample_rate,
-                    "TTS clause synthesized for voice stream"
-                );
-
-                if !is_speaking {
-                    is_speaking = true;
-                    let _ = event_tx_tts.blocking_send(PipelineEvent::TtsSpeaking { session_id });
-                }
-
-                // OP_SPEAKER_OUT payload: [turn_epoch u32 LE][sample_rate u32 LE][f32 LE PCM…]
-                // Feed the AEC (default on for Windows, off elsewhere; see
-                // `DEFAULT_AEC_ENABLED` in session.rs) per emitted 100ms frame via
-                // `aec_pacer` at playback cadence rather than burst-pushing the entire
-                // clause up front (C31b) — see `AecRenderPacerTx` rationale above.
-                let first_seq = seq_id;
-                emit_speaker_clause_frames(
-                    session_id,
-                    sample_rate,
-                    &audio_samples,
-                    &mut seq_id,
-                    &outgoing,
-                    &active_session_id_tts,
-                    &mut ms_first_frame,
-                    &mut aec_pacer,
-                )?;
-                // Gửi hết gói của mệnh đề rồi mới ghi (N23b).
-                record_sent_clause(&tracker, chunk, first_seq, seq_id);
+                // Gửi hết gói rồi mới có mốc cuối để tính là đã nghe trọn (N23b).
+                tracker.finish_clause((seq_id != first_seq).then(|| seq_id.wrapping_sub(1)));
                 Ok(())
             };
 
             let run_tts = || -> Result<(), String> {
                 match input {
                     TtsInput::TokenStream(mut text_rx) => {
+                        let mut cue = crate::tts::AvatarCue::default();
                         while let Some(token) = text_rx.blocking_recv() {
                             if active_session_id_tts.load(std::sync::atomic::Ordering::SeqCst)
                                 != session_id
@@ -1998,15 +2095,18 @@ impl WebRTCActor {
                             if !token.is_empty() {
                                 ms_first_token.fire("first_token");
                             }
-                            let chunks =
-                                push_tts_token(&mut avatar_speech_filter, &mut chunker, &token);
-                            for chunk in chunks {
-                                process_and_send_chunk(&chunk)?;
+                            for clause in push_tts_token(
+                                &mut avatar_speech_filter,
+                                &mut chunker,
+                                &mut cue,
+                                &token,
+                            ) {
+                                process_and_send_chunk(&clause.text, clause.cue)?;
                             }
                         }
                         avatar_speech_filter.finish();
                         if let Some(remainder) = chunker.flush() {
-                            process_and_send_chunk(&remainder)?;
+                            process_and_send_chunk(&remainder, cue)?;
                         }
                     }
                     TtsInput::PreSplitClauses(clauses) => {
@@ -2017,7 +2117,7 @@ impl WebRTCActor {
                                 return Err("Session cancelled".to_string());
                             }
                             if !clause.trim().is_empty() {
-                                process_and_send_chunk(clause.trim())?;
+                                process_and_send_chunk(clause.trim(), Default::default())?;
                             }
                         }
                     }
@@ -2055,6 +2155,7 @@ impl WebRTCActor {
         }
         if let Err(e) = result {
             error!("[LLM] Error: {}", e);
+            self.turn_failed = true;
             self.cancel_active_operations(VoiceCancelReason::SessionCancelled, true)
                 .await;
             self.reset_turn_dsp();
@@ -2068,6 +2169,7 @@ impl WebRTCActor {
         }
         if let Err(e) = &result {
             error!("[TTS] Error: {}", e);
+            self.turn_failed = true;
         } else if let Some((rsid, full_text)) = self.resumed_full_reply.take()
             && rsid == session_id
         {
@@ -2516,12 +2618,123 @@ mod outbound_tests {
     fn avatar_control_bi_loc_truoc_khi_chia_clause_tts() {
         let mut filter = crate::tts::AvatarSpeechFilter::default();
         let mut chunker = crate::tts::TtsChunker::new();
+        let mut cue = crate::tts::AvatarCue::default();
+        let mut push = |token: &str| {
+            super::push_tts_token(&mut filter, &mut chunker, &mut cue, token)
+                .into_iter()
+                .map(|c| (c.text, c.cue.emotion, c.cue.action))
+                .collect::<Vec<_>>()
+        };
 
-        assert!(super::push_tts_token(&mut filter, &mut chunker, "[wa").is_empty());
+        assert!(push("[wa").is_empty());
         assert_eq!(
-            super::push_tts_token(&mut filter, &mut chunker, "ve]Xin chào."),
-            vec!["Xin chào.".to_string()]
+            push("ve]Xin chào."),
+            vec![("Xin chào.".to_string(), None, Some("wave"))]
         );
+        // Thẻ đứng giữa hai câu thuộc câu SAU, kể cả khi model trả cả đoạn trong một mẩu.
+        assert_eq!(
+            push(" Nghe mệt nhỉ. [relaxed] [nod] Nghỉ chút đi. Rồi làm tiếp."),
+            vec![
+                ("Nghe mệt nhỉ.".to_string(), None, None),
+                ("Nghỉ chút đi.".to_string(), Some("relaxed"), Some("nod")),
+                ("Rồi làm tiếp.".to_string(), None, None),
+            ]
+        );
+    }
+
+    /// Ba sự kiện nhân vật bám theo: mệnh đề đi ngay trước tiếng của nó kèm đúng nét mặt, và trạng
+    /// thái đi từ nghĩ sang nói rồi nghỉ, mỗi lần đổi báo một lần.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn su_kien_luot_noi_di_dung_thu_tu_voi_tieng() {
+        let (speaker_tx, mut speaker_rx) = mpsc::channel(64);
+        let (control_tx, _control_rx) = mpsc::channel(8);
+        let (text_tx, mut text_rx) = mpsc::channel(64);
+        let hooks = TestVoiceHooks {
+            tts: Some(Arc::new(|_: &str| {
+                Ok(TestTtsAudio {
+                    samples: vec![0.02; 3_200],
+                    sample_rate: 16_000,
+                    phonemes: None,
+                })
+            })),
+            ..Default::default()
+        };
+        let (handle, actor) = WebRTCActor::new(
+            super::aec_render_pacing_tests::build_minimal_test_app_state(),
+            VoiceOutbound::new(speaker_tx, control_tx).with_text_events(text_tx),
+            "voice-ui-events".to_string(),
+            Arc::new(std::sync::Mutex::new(None)),
+        );
+        let task = tokio::spawn(actor.with_test_hooks(hooks).run());
+        handle
+            .speak_text("[sad] Nghe mệt nhỉ. Nghỉ chút đi.".to_string())
+            .unwrap();
+
+        let mut clauses = Vec::new();
+        let mut last_op = None;
+        while clauses.len() < 2 || last_op != Some(OP_SPEAKER_OUT) {
+            let frame = tokio::time::timeout(Duration::from_secs(5), speaker_rx.recv())
+                .await
+                .expect("phải có đủ hai mệnh đề")
+                .unwrap();
+            if frame.op_code == crate::webrtc::frame::OP_REPLY_CLAUSE {
+                let clause: serde_json::Value = serde_json::from_slice(&frame.payload).unwrap();
+                assert_eq!(clause["seq_id"], frame.seq_id);
+                clauses.push((
+                    clause["text"].as_str().unwrap().to_string(),
+                    clause["emotion"].as_str().map(str::to_string),
+                ));
+            } else {
+                assert!(!clauses.is_empty(), "tiếng ra trước mệnh đề của nó");
+            }
+            last_op = Some(frame.op_code);
+        }
+        assert_eq!(
+            clauses,
+            [
+                ("Nghe mệt nhỉ.".to_string(), Some("sad".to_string())),
+                ("Nghỉ chút đi.".to_string(), None),
+            ]
+        );
+
+        let mut states = Vec::new();
+        while states.last().map(|(s, _): &(String, _)| s.as_str()) != Some("idle") {
+            let text = tokio::time::timeout(Duration::from_secs(5), text_rx.recv())
+                .await
+                .expect("phải về idle")
+                .unwrap();
+            let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if event["event"] == "voice:state" {
+                states.push((
+                    event["payload"]["state"].as_str().unwrap().to_string(),
+                    event["payload"]["reason"].as_str().map(str::to_string),
+                ));
+            }
+        }
+        assert_eq!(
+            states,
+            [
+                ("thinking".to_string(), None),
+                ("speaking".to_string(), None),
+                ("idle".to_string(), Some("done".to_string())),
+            ]
+        );
+        task.abort();
+    }
+
+    #[test]
+    fn khau_hinh_chia_theo_doan_giu_hinh_dang_mo_va_khong_mat_moc() {
+        let cues = crate::tts::viseme::build_viseme_timeline("sin tʃaːw ban", 1_000);
+        let parts = [(0, 400), (400, 300), (700, 300)];
+        let mut starts = 0;
+        for (from, len) in parts {
+            let part = super::visemes_in_part(&cues, from, len);
+            assert_eq!(part[0]["t_ms"], 0, "đoạn phải có khẩu hình ngay từ đầu");
+            starts += part.len();
+        }
+        // Mỗi mốc nằm trong đúng một đoạn; đoạn 2 và 3 có thể thêm một khẩu hình còn giữ.
+        assert!((cues.len()..=cues.len() + 2).contains(&starts), "{starts}");
+        assert!(super::visemes_in_part(&[], 0, 100).is_empty());
     }
 
     #[tokio::test]
@@ -2668,7 +2881,7 @@ mod outbound_tests {
 }
 
 #[cfg(test)]
-mod aec_render_pacing_tests {
+pub(crate) mod aec_render_pacing_tests {
     use super::*;
     use crate::webrtc::aec::SelfEchoCanceller;
     use std::sync::Mutex;
@@ -2786,7 +2999,7 @@ mod aec_render_pacing_tests {
         }
     }
 
-    fn build_minimal_test_app_state() -> Arc<AppState> {
+    pub(crate) fn build_minimal_test_app_state() -> Arc<AppState> {
         let db = crate::db::DatabasePool::new_in_memory().expect("in-memory database");
         let stt_manager = crate::stt::SttManager::new("non-existent-model");
         let mock_capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(

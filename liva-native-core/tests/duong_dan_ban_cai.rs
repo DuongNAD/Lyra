@@ -190,6 +190,56 @@ fn co_ca_hai_thi_uu_tien_cho_moi() {
     let _ = std::fs::remove_dir_all(&local);
 }
 
+/// **Bản cài macOS**: app mở từ Finder có cwd `/` và không có `LOCALAPPDATA`.
+///
+/// Trước đây `data_dir()` trả `data` tương đối, tức `/data`: không ghi được
+/// config lẫn database. Manifest trong gói `.app` nằm ở `Contents/Resources`.
+#[cfg(target_os = "macos")]
+#[test]
+fn ban_cai_mac_dung_application_support_va_contents_resources() {
+    let _g = nam_khoa();
+    let nha = thu_muc_tam("nha_mac");
+    let cwd_cu = std::env::current_dir().expect("cwd");
+    let cu: Vec<_> = ["LOCALAPPDATA", "LIVA_HOME", "HOME"]
+        .into_iter()
+        .map(|k| (k, std::env::var_os(k)))
+        .collect();
+    std::env::set_current_dir("/").expect("đổi cwd");
+    unsafe {
+        std::env::remove_var("LOCALAPPDATA");
+        std::env::remove_var("LIVA_HOME");
+        std::env::set_var("HOME", &nha);
+    }
+
+    let data = liva_native_core::data_dir();
+    let cfg = liva_native_core::config_file_path();
+
+    std::env::set_current_dir(&cwd_cu).expect("trả cwd");
+    for (k, v) in cu {
+        match v {
+            Some(v) => unsafe { std::env::set_var(k, v) },
+            None => unsafe { std::env::remove_var(k) },
+        }
+    }
+
+    let goc = nha.join("Library/Application Support/com.liva.cognitive-os/data");
+    assert_eq!(data, goc);
+    assert_eq!(cfg, goc.join("liva-config.json"));
+
+    let ds = liva_native_core::resource_candidate_paths(
+        "data/models-manifest.json",
+        None,
+        Some(Path::new("/Applications/Lyra.app/Contents/MacOS")),
+    );
+    assert_eq!(
+        ds.last(),
+        Some(&PathBuf::from(
+            "/Applications/Lyra.app/Contents/Resources/data/models-manifest.json"
+        ))
+    );
+    let _ = std::fs::remove_dir_all(&nha);
+}
+
 /// `LIVA_HOME` thắng cả hai — đường thoát đã tài liệu hoá cho người muốn để
 /// model sang ổ khác.
 #[test]

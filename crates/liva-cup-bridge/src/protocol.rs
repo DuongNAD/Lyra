@@ -145,6 +145,15 @@ pub enum BridgeControlEvent {
     },
     /// Cầu nối yêu cầu tắt ngay camera ghép đôi hoặc huỷ cửa sổ chờ (`QD-K251-CAM-1412`).
     PairingCameraClose { reason: PairingCameraCloseReason },
+    /// Trạng thái chế độ dò từ đánh thức cục bộ (N86 PR 3, KA96).
+    WakeModeStatus {
+        enabled: bool,
+        sidecar_running: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Đã phát hiện từ đánh thức cục bộ khi đang ghép đôi (N86 PR 3, KA96).
+    WakeDetected { score: f32 },
 }
 
 /// Lệnh điều khiển JSON từ trang web gửi lên cầu nối (`Web -> Bridge`).
@@ -178,6 +187,11 @@ pub enum ClientControlCommand {
     PairingWakeDetected,
     /// `cup.html` yêu cầu đóng sớm cửa sổ camera ghép đôi (quét xong QR / đóng nắp che / bấm Huỷ).
     PairingCameraCancel,
+    /// Khung PCM16LE 16 kHz mono cục bộ mã hoá base64 chỉ dành cho sidecar `liva-cup-wake` (KA96).
+    /// Tuyệt đối không bao giờ chuyển tiếp lên kết nối upstream PC / LIVA.
+    WakePcm {
+        pcm_b64: String,
+    },
 }
 
 impl fmt::Debug for ClientControlCommand {
@@ -215,6 +229,10 @@ impl fmt::Debug for ClientControlCommand {
                 .finish(),
             Self::PairingWakeDetected => f.write_str("PairingWakeDetected"),
             Self::PairingCameraCancel => f.write_str("PairingCameraCancel"),
+            Self::WakePcm { pcm_b64 } => f
+                .debug_struct("WakePcm")
+                .field("pcm_b64_len", &pcm_b64.len())
+                .finish(),
         }
     }
 }
@@ -510,5 +528,37 @@ mod tests {
                 .unwrap(),
             ClientControlCommand::PairingCameraCancel
         );
+    }
+
+    #[test]
+    fn ka96_wake_events_and_pcm_command_roundtrip_and_redact_audio() {
+        let status = BridgeControlEvent::WakeModeStatus {
+            enabled: true,
+            sidecar_running: false,
+            reason: Some("mic_muted".into()),
+        };
+        let s_json = serde_json::to_string(&status).unwrap();
+        assert_eq!(
+            s_json,
+            r#"{"type":"wake_mode_status","enabled":true,"sidecar_running":false,"reason":"mic_muted"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<BridgeControlEvent>(&s_json).unwrap(),
+            status
+        );
+
+        let wake = BridgeControlEvent::WakeDetected { score: 0.75 };
+        let w_json = serde_json::to_string(&wake).unwrap();
+        assert_eq!(w_json, r#"{"type":"wake_detected","score":0.75}"#);
+        assert_eq!(
+            serde_json::from_str::<BridgeControlEvent>(&w_json).unwrap(),
+            wake
+        );
+
+        let pcm_cmd: ClientControlCommand =
+            serde_json::from_str(r#"{"type":"wake_pcm","pcm_b64":"AQIDBA=="}"#).unwrap();
+        let dbg = format!("{pcm_cmd:?}");
+        assert!(!dbg.contains("AQIDBA=="));
+        assert!(dbg.contains("pcm_b64_len: 8"));
     }
 }

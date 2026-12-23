@@ -943,6 +943,30 @@ step_7_bridge_health() {
   fi
   printf '%s\n' "$health_out"
 
+  # Dịch vụ coi là đã cài khi systemd đã bật hoặc đang chạy nó (install.sh --no-systemctl thì chưa).
+  local svc_enabled=0 svc_active=0
+  systemctl is-enabled --quiet liva-cup-bridge.service >/dev/null 2>&1 && svc_enabled=1
+  systemctl is-active --quiet liva-cup-bridge.service >/dev/null 2>&1 && svc_active=1
+  if [[ "$svc_enabled" -eq 1 && "$svc_active" -eq 0 ]]; then
+    record_step 6 "FAIL" \
+      "Dịch vụ liva-cup-bridge đã bật nhưng không chạy (dừng hoặc chết sớm)." \
+      "Xem log 'sudo journalctl -u liva-cup-bridge -n 50 --no-pager' rồi 'sudo systemctl restart liva-cup-bridge'."
+    return 0
+  fi
+
+  # KA82 cho --health thoát 1 khi thiếu định danh. Cầu nối sinh cup_identity.json ngay khi khởi động, nên
+  # chỉ cốc chưa cài dịch vụ (không bật, không chạy) và chưa ghép đôi mới được SKIP.
+  # Có thêm bất kỳ dấu hiệu hỏng nào thì vẫn FAIL ở dưới.
+  if [[ "$health_rc" -eq 1 && "$svc_enabled" -eq 0 && "$svc_active" -eq 0 ]] \
+    && grep -qE '^cup_identity_present +: no$' <<<"$health_out" \
+    && grep -qE '^paired +: no$' <<<"$health_out" \
+    && ! grep -qiE 'corrupt|hỏng định dạng|fail-closed|invalid_config' <<<"$health_out"; then
+    record_step 6 "SKIP" \
+      "Cốc chưa khởi tạo định danh và chưa ghép đôi (${STATE_DIR})." \
+      "Chạy 'sudo systemctl start liva-cup-bridge', ghép đôi rồi chạy lại selftest."
+    return 0
+  fi
+
   if [[ "$health_rc" -ne 0 ]]; then
     record_step 6 "FAIL" \
       "liva-cup-bridge --health thoát lỗi (exit ${health_rc})." \
