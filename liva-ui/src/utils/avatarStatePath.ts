@@ -380,6 +380,9 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
 
 const MAX_SPREAD_DEG = 28;
 const CHEST_CLEAR = 0.35;
+/** Cổ tay đích lệch vào giữa thân từ mức đầu thì bắt đầu tính là đi vào, từ mức sau là đi vào hẳn. */
+const INWARD_FROM_M = 0.02;
+const INWARD_FULL_M = 0.11;
 const smoothstep = (x: number) => { const k = Math.min(1, Math.max(0, x)); return k * k * (3 - 2 * k); };
 /** Độ cao cổ tay đích so với vai: tới mức đầu còn là ngang bụng, từ mức sau là lên ngực. */
 const BELLY_TOP_Y = -0.14;
@@ -495,13 +498,15 @@ export function lineArms<P extends Readonly<Partial<Record<string, readonly [num
     const b = wristAt(s, u1, l1);
     // Lên trước; ra xa giữa thân thì sang ngang sớm, vào giữa thì ra trước xong mới sang.
     const early = 1 - (1 - t) ** 4;
-    // Tay đi vào phía giữa thân hay sang bên kia.
-    const inward = s * (b.x - a.x) < -0.03;
+    // Tay đi vào phía giữa thân (0..1). Đích còn đổi trong lúc đi (dáng trạng thái đang vào) nên phải liên tục:
+    // bật tắt theo một ngưỡng thì cổ tay nhảy đúng khung đích vượt ngưỡng.
+    const inward = smoothstep((s * (a.x - b.x) - INWARD_FROM_M) / (INWARD_FULL_M - INWARD_FROM_M));
+    const depth = t + (early - t) * inward;
     const want = a.clone().lerp(b, t);
     // Đích ngang ngực thì sang ngang luôn (thân ở cao hơn đã có đoạn vồng ra trước), ngang tầm bụng thì sang sau.
     const rise = smoothstep((b.y - BELLY_TOP_Y) / (CHEST_Y - BELLY_TOP_Y)) * smoothstep((FACE_Y - b.y) / (FACE_Y - CHEST_Y));
-    want.x = a.x + (b.x - a.x) * (inward ? t * t + (early - t * t) * rise : early);
-    if (inward) want.z = a.z + (b.z - a.z) * early;
+    want.x = a.x + (b.x - a.x) * (early + (t * t + (early - t * t) * rise - early) * inward);
+    want.z = a.z + (b.z - a.z) * depth;
     want.x += s * LEAVE_HIP * Math.sin(Math.PI * Math.min(1, 2 * t)) ** 2;
     if (b.y > a.y) {
       want.y = a.y + (b.y - a.y) * early;
@@ -513,9 +518,8 @@ export function lineArms<P extends Readonly<Partial<Record<string, readonly [num
     const from0 = spread(u0);
     const limit = from0 + (Math.max(MAX_SPREAD_DEG, spread(u1)) - from0) * t;
     // Vào giữa thân thì khuỷu cũng đi trước theo, không thì giữa cẳng tay cắt qua bụng.
-    const lead = inward ? early : t;
-    const u = u0.clone().slerp(u1, lead);
-    const l = l0.clone().slerp(l1, lead);
+    const u = u0.clone().slerp(u1, depth);
+    const l = l0.clone().slerp(l1, depth);
     reachWrist(side, u, l, want, limit);
     for (const [bone, q] of [['UpperArm', u], ['LowerArm', l]] as const) {
       e.setFromQuaternion(q, 'XYZ');

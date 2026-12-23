@@ -626,6 +626,8 @@ function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose
 
 /** Quãng rút tay tối thiểu khi bỏ cử chỉ: đường vòng ngoài hông dài hơn đường thẳng. */
 const RELEASE_ARM_S = 0.85;
+/** Rời chống hông đi đường thẳng, đầu đường nhanh: cho dài hơn để mỗi khung cổ tay không quá 4 cm. */
+const RELEASE_HIPS_S = 1.1;
 /** Cử chỉ giơ tay gần giữa mà đường hạ thường vẫn quét ngang eo. */
 const LOWER_WIDE: ReadonlySet<string> = new Set(['chuckle']);
 /** Giữ tay chờ cử chỉ kế: tách khỏi eo trong chừng này giây. */
@@ -1544,7 +1546,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         released = null;
       }
       const left = released
-        ? 1 - (outgoingGestureElapsed - released.atS) / Math.max(outgoingArmFadeS, RELEASE_ARM_S)
+        ? 1 - (outgoingGestureElapsed - released.atS) / Math.max(outgoingArmFadeS, outgoingGesture === "hands_on_hips" ? RELEASE_HIPS_S : RELEASE_ARM_S)
         : 0;
       if (!outClip || (Math.max(outWeight, outArm) <= 1e-3 && left <= 0)) {
         released = null;

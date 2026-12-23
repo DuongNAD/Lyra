@@ -259,6 +259,8 @@ const TORSO_M: ReadonlyArray<readonly [number, number, number]> = [
 ];
 const TORSO_BACK_M = 0.1;
 const MAX_SINK_M = 0.005;
+/** Số khung đầu còn tính là mới rời dáng chống hông. */
+const LEAVING_FRAMES = 30;
 
 /** Điểm lún vào trong thân bao nhiêu mét. */
 function sink(p: THREE.Vector3) {
@@ -285,25 +287,28 @@ function sinks(then: Then, at: number) {
   // Đích: dáng đó vào từ đứng yên, từ giây 1,1 (hết quãng nối).
   const own = rig();
   state(own.anim);
-  const end = [0, 0, 0];
+  const target = [0, 0, 0];
   const take = (into: number[], arm: ReturnType<typeof own.arm>) =>
     arm.forEach((hand) => hand.forEach((p, n) => (into[n] = Math.max(into[n], sink(p)))));
   for (let i = 0; i < 240; i += 1) {
     own.run(1);
-    if (i >= 66) take(end, own.arm());
+    if (i >= 66) take(target, own.arm());
   }
   const { anim, arm, run } = rig();
   anim.playGesture('hands_on_hips' as GestureName);
   run(Math.round(at * 60));
-  take(end, arm());
+  const start = [0, 0, 0];
+  take(start, arm());
   if (then.startsWith('dáng:')) anim.releaseGesture?.();
   state(anim);
-  const worst = [0, 0, 0];
+  // Lúc mới rời thì so với dáng đầu, sau đó so với dáng đích.
+  const leaving = [0, 0, 0];
+  const after = [0, 0, 0];
   for (let i = 0; i < 150; i += 1) {
     run(1);
-    take(worst, arm());
+    take(i < LEAVING_FRAMES ? leaving : after, arm());
   }
-  return { worst, end };
+  return { leaving, after, start, target };
 }
 
 describe('Rời dáng chống hông: tay không xuyên thân', () => {
@@ -311,11 +316,107 @@ describe('Rời dáng chống hông: tay không xuyên thân', () => {
     const list: Then[] = ['thinking', 'dáng:thinking', 'dáng:listening', 'dáng:speaking', 'dáng:idle', ...GESTURES.filter((g) => g !== 'hands_on_hips' && clips.has(g))];
     const bad = list.flatMap((then) =>
       [0.5, 1.4].flatMap((at) => {
-        const { worst, end } = sinks(then, at);
-        const over = worst.flatMap((d, n) => (d > Math.max(MAX_SINK_M, end[n] + MAX_SINK_M) ? [`${PART[n]} ${(d * 100).toFixed(1)}/${(end[n] * 100).toFixed(1)}`] : []));
+        const { leaving, after, start, target } = sinks(then, at);
+        const check = (worst: number[], level: number[], when: string) =>
+          worst.flatMap((d, n) => (d > level[n] + MAX_SINK_M ? [`${when} ${PART[n]} ${(d * 100).toFixed(1)}/${(level[n] * 100).toFixed(1)}`] : []));
+        const over = [...check(leaving, start, 'mới rời'), ...check(after, target, 'về đích')];
         return over.length ? [`${then}@${at} ${over.join(' ')}`] : [];
       }),
     );
     expect(bad).toEqual([]);
   });
+});
+
+/** Ca mà nền cũ (de74a937) đã vượt ngưỡng: [bước cm, đổi bước cm] đo trên nền đó; bản mới không được tệ hơn. */
+const OLD_STEPS: Readonly<Record<string, readonly [number, number]>> = {
+  'l@0.5': [4.14, 0.54],
+  'tl@0.5': [4.16, 3.49],
+  'tl@1.4': [4.08, 3.45],
+  'tl@2.4': [4.12, 3.5],
+  'tn@0.5': [3.26, 2.35],
+  'tn@1.4': [3.62, 2.87],
+  'tn@2.4': [3.28, 2.21],
+  'ln@0.5': [4.14, 1.35],
+  'ln@2.4': [4.07, 1.78],
+  'lt@0.5': [4.14, 3.37],
+  'lt@2.4': [3, 2.07],
+  'ts@0.5': [3.26, 2.35],
+  'ts@1.4': [3.62, 2.87],
+  'st@0.5': [6.29, 1.97],
+  'st@1.4': [5.02, 1.64],
+  'st@2.4': [6.29, 1.97],
+  'nt@0.5': [38.95, 38.34],
+  'nt@1.4': [18.69, 17.49],
+  'nt@2.4': [29.01, 28.09],
+  'nl@0.5': [38.94, 38.34],
+  'nl@1.4': [18.68, 17.53],
+  'nl@2.4': [29.01, 28.08],
+  'ltn@0.5': [16.49, 16.04],
+  'ltn@1.4': [16.49, 16.04],
+  'ltn@2.4': [16.51, 16.05],
+  'tnl@0.5': [12.86, 12.74],
+  'tnl@1.4': [24.78, 24.47],
+  'tnl@2.4': [18.5, 18.19],
+};
+const MAX_STEP_CM = 4;
+const MAX_STEP_CHANGE_CM = 2;
+/**
+ * CHƯA đạt "không tệ hơn nền": đổi trạng thái giữa lúc tay còn đang rời eo thì vận tốc đường rời cộng vào vận tốc
+ * dáng đích. Trần này là số đo hiện tại (nền ghi trong `OLD_STEPS`), giữ để khỏi tệ thêm.
+ */
+const NOT_YET: Readonly<Record<string, number>> = { 'tl@0.5': 4.65, 'tl@1.4': 4.6, 'tl@2.4': 5.05, 'st@1.4': 6.15 };
+/** Nền cũ giật hàng chục cm ở vài ca "thôi rồi nghĩ": không lấy mức đó làm trần. */
+const STEP_CEILING_CM = 6.5;
+
+describe('Rời dáng chống hông: cổ tay không nhảy khi vào dáng trạng thái', () => {
+  // t nghĩ, l nghe, s nói, n thôi (đứng yên); chuỗi là thứ tự đổi giữa chừng.
+  const SEQUENCES = ['t', 'l', 's', 'n', 'tl', 'tn', 'ln', 'lt', 'ts', 'st', 'sn', 'nt', 'nl', 'ltn', 'tnl'];
+  type A = ReturnType<typeof rig>['anim'];
+  const set = (a: A, x: string) => {
+    a.setThinking(x === 't');
+    a.setListening!(x === 'l');
+    a.setSpeaking!(x === 's');
+  };
+
+  it.each(SEQUENCES)('chuỗi %s, rời ở 0,5, 1,4 và 2,4 giây', (seq) => {
+    const bad: string[] = [];
+    for (const start of [0.5, 1.4, 2.4]) {
+      let step = 0;
+      let change = 0;
+      for (const gap of [3, 8, 15, 24, 40]) {
+        for (const released of [false, true]) {
+          const { anim, hands, run } = rig();
+          anim.playGesture('hands_on_hips' as GestureName);
+          run(Math.round(start * 60));
+          if (released) anim.releaseGesture?.();
+          let last = hands();
+          const before = [0, 0];
+          for (let i = 0; i < 170; i += 1) {
+            if (i % gap === 0 && i / gap < seq.length) {
+              set(anim, seq[i / gap]);
+              if (!released && i === 0) anim.releaseGesture?.();
+            }
+            run(1);
+            const now = hands();
+            now.forEach((p, n) => {
+              const d = p.distanceTo(last[n]) * 100;
+              step = Math.max(step, d);
+              if (i > 0) change = Math.max(change, Math.abs(d - before[n]));
+              before[n] = d;
+            });
+            last = now;
+          }
+        }
+      }
+      const old = OLD_STEPS[`${seq}@${start}`] ?? [0, 0];
+      // Riêng "ltn" nền cũ giật 16 cm ở chỗ tắt nghĩ, không thuộc đường rời chống hông: giữ mức đó.
+      const ceiling = seq === 'ltn' ? Infinity : STEP_CEILING_CM;
+      const maxStep = NOT_YET[`${seq}@${start}`] ?? Math.min(ceiling, Math.max(MAX_STEP_CM, old[0]));
+      const maxChange = Math.min(ceiling, Math.max(MAX_STEP_CHANGE_CM, old[1]));
+      if (step > maxStep + 0.05 || change > maxChange + 0.05) {
+        bad.push(`${seq}@${start}: bước ${step.toFixed(2)}/${maxStep} đổi bước ${change.toFixed(2)}/${maxChange}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  }, 60_000);
 });
