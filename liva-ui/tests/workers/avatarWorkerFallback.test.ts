@@ -212,7 +212,7 @@ describe('avatarWorker.ts — đường lùi Bellatrix 404 → Liva.vrm không g
         expect.anything(),
         { idle: '/animations/idle.vrma' },
         undefined,
-        expect.objectContaining({ laugh: '/animations/tripo/laugh_02.vrma' }),
+        expect.objectContaining({ bow: '/animations/tripo/bow.vrma' }),
       );
       // Đường dẫn do người gọi chỉ định: giữ nguyên, không thử clip ưu tiên
       await bridge.loadAnimationClips({ idle: '/animations/custom.vrma' });

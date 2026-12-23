@@ -50,6 +50,7 @@ import {
   evaluateGestureEnvelope,
   smootherstep,
 } from "../utils/avatarMotionSoftener";
+import { ARM_BONE_PATTERN, ARM_CHAIN_FACTOR, ARM_FADE_MAX_S, armFadeS, armShare, armTravelM } from "../utils/avatarArmFade";
 
 export type { LocomotionState, LyraClipKey };
 
@@ -622,6 +623,14 @@ function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose
   return full;
 }
 
+/** Như `overlayClip`, riêng tay theo mức trộn của mình (dài hơn khi đường tay xa). */
+function overlayGesture(base: Pose, clip: Pose, weight: number, armWeight: number, legs: number): Pose {
+  const out = overlayClip(base, clip, weight, legs) as Record<string, Euler3>;
+  const arms = blendPose(base, { ...base, ...clip }, armWeight) as Record<string, Euler3>;
+  for (const bone of Object.keys(arms)) if (ARM_BONE_PATTERN.test(bone)) out[bone] = arms[bone];
+  return out as Pose;
+}
+
 function isGroundState(s: LocomotionState): s is "idle" | "walk" | "run" {
   return s === "idle" || s === "walk" || s === "run";
 }
@@ -832,19 +841,36 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     return evaluateGestureEnvelope(time, duration, fadeInS, fadeOutS);
   }
 
+  /** Thời gian trộn tay của cử chỉ hiện tại và của cử chỉ đang rút; `null` = đo ở khung kế. */
+  let gestureArmFade: { inS: number; outS: number; share: number } | null = null;
+  let outgoingArmFadeS: number | null = null;
+  let outgoingArmWeight = 0;
+
   function releaseGesture() {
     // Đổi/bỏ cử chỉ khi cử chỉ cũ còn chạy: trước đây `gestureTime = 0` làm trọng số rơi từ ~1
     // xuống 0 trong một khung, tay giật về tư thế đứng rồi mới trộn lại. Giữ cử chỉ cũ chạy tiếp
     // như một lớp đang rút ra, nhả dần (trong lúc cử chỉ mới, nếu có, trộn vào).
     if (gesture) {
       const w = gestureEnvelopeAt(gesture, gestureTime);
-      if (w > 0.01) {
+      const arm = gestureArmFade && clips.has(gestureToClipState(gesture))
+        ? evaluateGestureEnvelope(
+            gestureTime,
+            Math.max(clips.get(gestureToClipState(gesture))!.duration, Number.EPSILON),
+            gestureArmFade.inS,
+            gestureArmFade.outS,
+          ) * gestureArmFade.share
+        : w;
+      // Đổi hai lần liền thì giữ lớp đang hiện rõ hơn: bỏ lớp nặng là tay nhảy đúng bằng phần của nó.
+      if (Math.max(w, arm) > 0.01 && (!outgoingGesture || arm >= outgoingArmWeight)) {
         outgoingGesture = gesture;
         outgoingGestureTime = gestureTime;
         outgoingGestureWeight = w;
         outgoingGestureElapsed = 0;
+        outgoingArmWeight = arm;
+        outgoingArmFadeS = null;
       }
     }
+    gestureArmFade = null;
     gesture = null;
     gestureTime = 0;
   }
@@ -1366,7 +1392,36 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       pose = applyInspection(pose);
     }
 
+    // Đo đường tay một lần lúc cử chỉ bắt đầu, từ dáng đang hiện trên màn hình.
+    const startClip = gesture && !gestureArmFade ? clips.get(gestureToClipState(gesture)) : undefined;
+    if (gesture && startClip) {
+      const duration = Math.max(startClip.duration, Number.EPSILON);
+      const spec = resolveClipCrossfadeSeconds(
+        gestureToClipState(gesture),
+        CROSSFADE_DURATION_S.gestureIn,
+        CROSSFADE_DURATION_S.gestureOut,
+      );
+      const poseAt = (time: number) => ({ ...pose, ...sampleRetargetedClip(startClip, time, false) });
+      const travelIn = Math.max(
+        armTravelM(lastApplied, poseAt(spec.fadeInS * gestureSpeed)),
+        armTravelM(lastApplied, poseAt(Math.min(duration * 0.45, ARM_FADE_MAX_S))),
+      ) * (outgoingGesture ? ARM_CHAIN_FACTOR : 1);
+      const travelOut = armTravelM(poseAt(Math.max(0, duration - spec.fadeOutS)), pose);
+      // Cử chỉ chạy nhanh/chậm thì đồng hồ clip cũng vậy: tính trên thời gian thật rồi nhân lại.
+      const real = duration / gestureSpeed;
+      const inS = armFadeS(travelIn, spec.fadeInS, real);
+      const outS = armFadeS(travelOut, spec.fadeOutS, real);
+      gestureArmFade = {
+        inS: inS * gestureSpeed,
+        outS: outS * gestureSpeed,
+        share: Math.min(armShare(travelIn, inS), armShare(travelOut, outS)),
+      };
+      // Lớp đang rút ra có đường tay của riêng nó: không vội hơn mức đó.
+      if (outgoingGesture) outgoingArmFadeS = armFadeS(armTravelM(lastApplied, pose) * ARM_CHAIN_FACTOR, inS);
+    }
+
     if (outgoingGesture) {
+      outgoingArmFadeS ??= armFadeS(armTravelM(lastApplied, pose), CROSSFADE_DURATION_S.gestureOut);
       outgoingGestureTime += safeDelta;
       outgoingGestureElapsed += safeDelta;
       const outKey = gestureToClipState(outgoingGesture);
@@ -1380,11 +1435,14 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         : CROSSFADE_DURATION_S.gestureOut;
       const release = smootherstep(Math.min(1, outgoingGestureElapsed / Math.max(fadeS, 1e-3)));
       const outWeight = outgoingGestureWeight * (1 - release);
-      if (!outClip || outWeight <= 1e-3) {
+      const armRelease = smootherstep(Math.min(1, outgoingGestureElapsed / Math.max(outgoingArmFadeS, 1e-3)));
+      const outArm = outgoingArmWeight * (1 - armRelease);
+      if (!outClip || Math.max(outWeight, outArm) <= 1e-3) {
         outgoingGesture = null;
+        outgoingArmWeight = 0;
       } else {
         const sampledOut = sampleRetargetedClip(outClip, outgoingGestureTime, false);
-        pose = overlayClip(pose, sampledOut, outWeight, legs);
+        pose = overlayGesture(pose, sampledOut, outWeight, outArm, legs);
         const outHips = sampleHipsPosition(outClip, outgoingGestureTime, false);
         if (outHips) hipsOffset = lerpVec3(hipsOffset, outHips, outWeight * legs);
       }
@@ -1411,7 +1469,13 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
           fadeOutS,
         );
         const sampledGesture = sampleRetargetedClip(gestureClip, gestureTime, false);
-        pose = overlayClip(pose, sampledGesture, gestureWeight * gestureAmplitude, legs);
+        const armWeight = evaluateGestureEnvelope(
+          gestureTime,
+          gestureDuration,
+          gestureArmFade?.inS ?? fadeInS,
+          gestureArmFade?.outS ?? fadeOutS,
+        ) * (gestureArmFade?.share ?? 1);
+        pose = overlayGesture(pose, sampledGesture, gestureWeight * gestureAmplitude, armWeight * gestureAmplitude, legs);
         const gestureHips = sampleHipsPosition(gestureClip, gestureTime, false);
         if (gestureHips) hipsOffset = lerpVec3(hipsOffset, gestureHips, gestureWeight * legs);
       } else {
@@ -1504,6 +1568,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   }
 
   function reset() {
+    gestureArmFade = null;
+    outgoingArmFadeS = null;
+    outgoingArmWeight = 0;
     state = "idle";
     previousState = "idle";
     crossfade = 1;

@@ -88,6 +88,12 @@ describe('sổ đăng ký: preferredClip', () => {
     }
   });
 
+  // Clip ngoài git che clip trong repo trên máy có tệp: khoá mới muốn dùng phải được so bằng mắt rồi thêm vào đây.
+  it('chỉ walk, idle_breathe và bow được che clip trong repo bằng clip Tripo', () => {
+    const keys = AVATAR_ANIMATION_REGISTRY.filter((def) => def.preferredClip).map((def) => def.key);
+    expect(keys.sort()).toEqual(['bow', 'idle_breathe', 'walk']);
+  });
+
   it('khoá nào có preferredClip cũng có clip dự phòng, và có mặt trong bộ clip mặc định app nạp', () => {
     for (const def of AVATAR_ANIMATION_REGISTRY) {
       if (!def.preferredClip) continue;
