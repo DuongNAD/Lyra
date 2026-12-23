@@ -245,6 +245,11 @@ const VIA_FULL_AT_DEG = 75;
 /** Cánh tay trên dang và xoay ngoài chừng này ở W, để bàn tay đi lên phía ngoài hông, không vào giữa thân. */
 const VIA_ABDUCT_DEG = 10;
 const VIA_TWIST_DEG = 40;
+/** Phần độ gập khuỷu đang có được trừ khỏi góc gập của W; trừ hết thì ngón giữa lọt vùng thắt lưng. */
+const VIA_BEND_DISCOUNT = 0.6;
+/** Gập quá mức tay buông (dáng buồn đang đưa tay lên) thì phần dư trừ gấp đôi, không thì `sad_comfort` vọt lên ngang vai. */
+const VIA_HANGING_BEND_DEG = 27;
+const VIA_RAISED_DISCOUNT = 2;
 
 const qc = new THREE.Quaternion();
 const qd = new THREE.Quaternion();
@@ -272,7 +277,12 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
     const s = side === 'left' ? 1 : -1;
     // Đích thấp hơn khuỷu thì W gập ít lại cho ngang đích, khỏi nhấc quá rồi hạ.
     const deep = (wristBelowShoulder(target, side) - DEFAULT_ARM_LENGTHS.upper) / DEFAULT_ARM_LENGTHS.lower;
-    const flex = Math.min(VIA_FLEX_DEG, Math.acos(Math.min(1, Math.max(-1, deep))) / DEG);
+    const want = Math.min(VIA_FLEX_DEG, Math.acos(Math.min(1, Math.max(-1, deep))) / DEG);
+    const lr = rest[`${side}LowerArm`] ?? [0, 0, 0];
+    const bend = new THREE.Vector3(1, 0, 0).applyQuaternion(qa.setFromEuler(e.set(lr[0], lr[1], lr[2], 'XYZ'))).angleTo(AXIS_X) / DEG;
+    // Trừ bớt độ gập tay đang có (tay buông gập sẵn ~25 độ, dáng buồn gập hơn), không thì W nhấc quá đích rồi hạ.
+    const flex = Math.max(0, want - VIA_BEND_DISCOUNT * Math.min(bend, VIA_HANGING_BEND_DEG)
+      - VIA_RAISED_DISCOUNT * Math.max(0, bend - VIA_HANGING_BEND_DEG));
     const k = Math.min(1, flex / VIA_FULL_AT_DEG);
     for (const part of ['UpperArm', 'LowerArm'] as const) {
       const bone = `${side}${part}`;
