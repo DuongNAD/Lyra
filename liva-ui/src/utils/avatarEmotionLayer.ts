@@ -127,6 +127,13 @@ export class EmotionLayer {
     return true;
   }
 
+  /** Giữ mặt do `set()` đặt thêm ít nhất `seconds` (clip thân cùng cảm xúc còn chạy). */
+  keepAlive(seconds: number): void {
+    if (this.sustained && this.holdRemaining > 0) {
+      this.holdRemaining = Math.max(this.holdRemaining, seconds);
+    }
+  }
+
   /** Tắt dần cảm xúc đang hiện. */
   release(): void {
     this.holdRemaining = 0;

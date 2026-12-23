@@ -1,6 +1,6 @@
 //! Miền tích hợp ngoài — Telegram và nhà thông minh.
 //!
-//! Tách khỏi `handle_command` 26/07/2026 (B1 bước 7). Ba nhánh, miền nhỏ nhất —
+//! Tách khỏi `handle_command` 26/07/2026 (B1 bước 7). Bốn nhánh, miền nhỏ nhất —
 //! nhưng cũng là miền duy nhất **đi ra khỏi máy**.
 //!
 //! ## Một chỗ đáng nhìn kỹ khi đọc miền này
@@ -24,12 +24,13 @@ const OWNED: &[&str] = &[
     "telegram:send_text",
     "integration:smart_home_control",
     "integrations:list",
+    "weather:current",
 ];
 
 /// Lệnh này có thuộc miền tích hợp ngoài không.
 ///
-/// Ba tiền tố khác nhau cho ba lệnh (`telegram:`, `integration:`,
-/// `integrations:` — hai cái sau chỉ khác một chữ `s`), nên `strip_prefix` vừa
+/// Bốn tiền tố khác nhau cho bốn lệnh (`weather:`, `telegram:`, `integration:`,
+/// `integrations:` — hai cái cuối chỉ khác một chữ `s`), nên `strip_prefix` vừa
 /// không gom được vừa dễ gõ nhầm. Danh sách tường minh là cách duy nhất đọc ra
 /// được rằng `integration:` và `integrations:` là HAI tiền tố có thật, không
 /// phải một lỗi chính tả.
@@ -58,6 +59,10 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
             Ok(json!({ "result": result }))
         }
         "integrations:list" => Ok(json!([integrations::smart_home::get_metadata()])),
+        "weather:current" => {
+            let refresh = payload.get("refresh").and_then(Value::as_bool) == Some(true);
+            Ok(integrations::weather::current_for_ground(refresh).await)
+        }
         _ => Err(format!("Unknown command: {command}")),
     }
 }
@@ -109,8 +114,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn owns_dung_ba_lenh_va_phan_biet_hai_tien_to_gan_giong() {
-        assert_eq!(OWNED.len(), 3);
+    fn owns_dung_bon_lenh_va_phan_biet_hai_tien_to_gan_giong() {
+        assert_eq!(OWNED.len(), 4);
         for name in OWNED {
             assert!(owns(name));
         }

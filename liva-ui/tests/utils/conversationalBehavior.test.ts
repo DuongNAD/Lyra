@@ -97,7 +97,7 @@ describe('K241 (KA5 Bước 2) — ConversationalBehaviorController & K212 conte
     expect(poseTriggered2).toBe('think_curious');
   });
 
-  it('phân bố hướng rời mắt nhận thức khớp ~39,3% lên / 31,3% ngang / 29,4% xuống và không vượt trần 20°/28°/22°', () => {
+  it('phân bố hướng rời mắt nhận thức ~55% lên / 45% ngang, không nhìn xuống, không vượt trần 20°/28°', () => {
     const rng = makeSeededRng(777);
     const counts = { up: 0, side: 0, down: 0 };
     const trials = 1200;
@@ -118,12 +118,10 @@ describe('K241 (KA5 Bước 2) — ConversationalBehaviorController & K212 conte
       expect(Math.abs(sample.eyePitchDeg)).toBeLessThanOrEqual(22 * 0.6 + 0.1);
     }
 
-    expect(counts.up / trials).toBeGreaterThan(0.35);
-    expect(counts.up / trials).toBeLessThan(0.44);
-    expect(counts.side / trials).toBeGreaterThan(0.27);
-    expect(counts.side / trials).toBeLessThan(0.36);
-    expect(counts.down / trials).toBeGreaterThan(0.25);
-    expect(counts.down / trials).toBeLessThan(0.34);
+    expect(counts.up / trials).toBeGreaterThan(0.5);
+    expect(counts.up / trials).toBeLessThan(0.6);
+    expect(counts.side / trials).toBeGreaterThan(0.4);
+    expect(counts.down).toBe(0);
   });
 
   it('LISTENING: giao mắt ~80%, đưa mắt về <= 200 ms, gật backchannel nod_small có cooldown 2,5 s và chớp cuối lượt', () => {
@@ -220,16 +218,24 @@ describe('K241 (KA5 Bước 2) — ConversationalBehaviorController & K212 conte
       expect(ctrl2.update(0.1).isEyeContact).toBe(true);
     }
 
-    // 5. Đo tỉ lệ giao mắt trung bình khi nói dài (~60%)
+    // 5. Đo tỉ lệ giao mắt trung bình khi nói dài (~85%), mỗi lần liếc đi 0,5–1,2 s
     const ctrl3 = createConversationalBehaviorController({ rng: makeSeededRng(333) });
     ctrl3.setSpeaking(true);
     let speakContact = 0;
+    const aways: number[] = [];
+    let away = 0;
     for (let i = 0; i < 3000; i += 1) {
-      if (ctrl3.update(0.1).isEyeContact) speakContact += 1;
+      if (ctrl3.update(0.1).isEyeContact) {
+        speakContact += 1;
+        if (away) aways.push(away * 0.1);
+        away = 0;
+      } else away += 1;
     }
+    expect(Math.max(...aways.slice(1))).toBeLessThanOrEqual(1.35);
+    expect(Math.min(...aways)).toBeGreaterThanOrEqual(0.45);
     const speakRatio = speakContact / 3000;
-    expect(speakRatio).toBeGreaterThan(0.52);
-    expect(speakRatio).toBeLessThan(0.75);
+    expect(speakRatio).toBeGreaterThan(0.75);
+    expect(speakRatio).toBeLessThan(0.92);
   });
 
   it('INTERRUPTED (barge-in): hủy ngay bộ đếm nghĩ & kéo mắt/đầu về người xem trong <= 250 ms', () => {

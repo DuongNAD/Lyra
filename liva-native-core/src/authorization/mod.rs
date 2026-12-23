@@ -80,6 +80,8 @@ const WIDGET_COMMANDS: &[&str] = &[
     "smart_drive:confirm_apply",
     "smart_drive:cancel_plan",
     "messenger:status",
+    // Dạng thời tiết để vẽ nền dưới chân nhân vật; chỉ ra mạng khi `refresh: true` (người dùng tự bật)
+    "weather:current",
     "telemetry:summary",
     // U20 Passive Observation (Read-Only Status & One-Way Emergency Revoke/Purge Only;
     // granting consent remains strictly Dashboard-only)

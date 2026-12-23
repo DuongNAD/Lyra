@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "liva-tu-do-v1",
+  "danhSachBo": [
+    {
+      "id": "vay-trang",
+      "ten": "Váy trắng",
+      "tep": "bellatrix-0.2.5-can-mat.vrm",
+      "anh_nho": "bellatrix-vay-trang.png",
+      "nhan_vat": "bellatrix"
+    },
+    {
+      "id": "co-ban",
+      "ten": "Đồ cơ bản",
+      "tep": "bellatrix-bo-co-ban.vrm",
+      "nhan_vat": "bellatrix",
+      "so_tam_giac": 35662
+    }
+  ]
+}
