@@ -109,6 +109,20 @@ fn mac_app_support_dir(home: Option<&std::path::Path>) -> Option<std::path::Path
     )
 }
 
+/// Gốc dữ liệu khi không có `LOCALAPPDATA`. macOS bỏ qua `xdg` và không bao giờ rơi
+/// về `~/.local/share`: dữ liệu phải nằm cùng chỗ với `app_local_data_dir` của Tauri.
+fn unix_home_dir(
+    mac: bool,
+    home: Option<std::path::PathBuf>,
+    xdg: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    if mac {
+        return mac_app_support_dir(home.as_deref());
+    }
+    xdg.or_else(|| home.map(|h| h.join(".local").join("share")))
+        .map(|goc| goc.join(APP_DATA_DIR_NAME))
+}
+
 /// Gốc dữ liệu người dùng: `LIVA_HOME` → neo mới → neo cũ → neo mới trống.
 ///
 /// Không có `LOCALAPPDATA` thì macOS dùng [`mac_app_support_dir`], Unix khác dùng
@@ -121,13 +135,11 @@ pub fn user_home_dir() -> Option<std::path::PathBuf> {
         if cfg!(windows) {
             return None;
         }
-        let home = non_empty_env_path("HOME");
-        if cfg!(target_os = "macos") {
-            return mac_app_support_dir(home.as_deref());
-        }
-        return non_empty_env_path("XDG_DATA_HOME")
-            .or_else(|| home.map(|h| h.join(".local").join("share")))
-            .map(|goc| goc.join(APP_DATA_DIR_NAME));
+        return unix_home_dir(
+            cfg!(target_os = "macos"),
+            non_empty_env_path("HOME"),
+            non_empty_env_path("XDG_DATA_HOME"),
+        );
     };
     let moi = local.join(APP_DATA_DIR_NAME);
     if co_du_lieu_nguoi_dung(&moi) {
@@ -290,6 +302,29 @@ mod mac_app_support_tests {
             None
         );
         assert_eq!(mac_app_support_dir(Some(std::path::Path::new(""))), None);
+    }
+
+    #[test]
+    fn mac_khong_roi_ve_local_share_con_linux_theo_xdg_roi_home() {
+        let home = std::env::temp_dir().join("nha");
+        let xdg = std::env::temp_dir().join("xdg");
+        let app_support = home.join("Library/Application Support/com.liva.cognitive-os");
+        for x in [None, Some(xdg.clone())] {
+            assert_eq!(
+                unix_home_dir(true, Some(home.clone()), x),
+                Some(app_support.clone())
+            );
+        }
+        assert_eq!(unix_home_dir(true, None, Some(xdg.clone())), None);
+        assert_eq!(
+            unix_home_dir(false, Some(home.clone()), Some(xdg.clone())),
+            Some(xdg.join("com.liva.cognitive-os"))
+        );
+        assert_eq!(
+            unix_home_dir(false, Some(home.clone()), None),
+            Some(home.join(".local/share/com.liva.cognitive-os"))
+        );
+        assert_eq!(unix_home_dir(false, None, None), None);
     }
 }
 
