@@ -1169,6 +1169,20 @@ impl TtsManager {
             .unwrap_or(false)
     }
 
+    /// Nạp lại VieNeu nếu nó đã bị nhả vì rảnh. Trả về việc cần chạy trên luồng blocking, sau khi
+    /// nhả khoá `TtsManager`; giọng đang bận thì thôi.
+    pub fn warm_up(&self) -> impl FnOnce() + Send + use<> {
+        let vieneu = self.vieneu.clone();
+        move || {
+            if let Some(vieneu) = vieneu
+                && let Ok(mut voice) = vieneu.try_lock()
+                && let Err(error) = voice.ensure_sessions()
+            {
+                tracing::warn!(%error, "Không nạp sẵn được VieNeu");
+            }
+        }
+    }
+
     pub fn vieneu_is_loaded(&self) -> bool {
         self.vieneu
             .as_ref()

@@ -67,9 +67,10 @@ pub fn cup_hardware_aec_denoise_mode() -> CupHardwareAecDenoiseMode {
 }
 
 /// Kiểm tra có bật chế độ GTCRN chỉ phục vụ VAD (`LIVA_DENOISE_VAD_ONLY`) hay không.
-/// Mặc định `false` cho tới khi hoàn tất đo A/B trên WIN1.
+/// Mặc định `true`: GTCRN làm méo phổ nên nuôi thẳng STT tăng tỉ lệ sai từ (đo A/B trên
+/// WIN1 bằng FLEURS-vi). Đặt `false` để quay lại hành vi cũ (GTCRN nuôi cả VAD lẫn STT).
 pub fn denoise_vad_only_enabled() -> bool {
-    crate::env_flag(DENOISE_VAD_ONLY_ENV, false)
+    crate::env_flag(DENOISE_VAD_ONLY_ENV, true)
 }
 
 #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -375,6 +376,13 @@ pub struct TurnAudioBuffer {
 }
 
 impl TurnAudioBuffer {
+    /// Âm thanh giữ lại trước `SpeechStart`, đủ cho phụ âm nhẹ đầu câu ("th", "ph") mà VAD chưa
+    /// nhận ra. So với 96 ms, số câu sai từ đầu giảm ở cả bốn cặp đo, tổng 52 xuống 46 trên 200
+    /// (FLEURS vi, 23/12/2026); tỉ lệ sai chung gần như không đổi.
+    pub const PRE_ROLL_SAMPLES: usize = 16_000 * 4 / 10; // 400 ms @ 16kHz
+    /// Khi Lyra đang nói thì giữ ít thôi: phần trước tiếng người dùng là tiếng Lyra còn sót trong mic.
+    pub const PRE_ROLL_WHILE_SPEAKING_SAMPLES: usize = 1536; // 96 ms @ 16kHz
+
     pub const MAX_TURN_SAMPLES: usize = 16_000 * 20; // 20 seconds @ 16kHz
     pub const MIN_TURN_SAMPLES: usize = 16_000 / 10; // 100ms @ 16kHz (1600 samples)
 
@@ -566,6 +574,12 @@ impl TurnAudioBuffer {
             None => Vec::new(),
         };
         self.ingest(chunk, &events).into_iter().next()
+    }
+
+    /// Bỏ bớt phần âm cũ nhất, chỉ giữ `max_samples` mẫu trước tiếng nói sắp tới.
+    pub fn trim_pre_roll(&mut self, max_samples: usize) {
+        let excess = self.pre_roll.len().saturating_sub(max_samples);
+        self.pre_roll.drain(..excess);
     }
 
     fn push_pre_roll(&mut self, chunk: &[f32]) {
@@ -888,7 +902,7 @@ impl VoiceSessionAudio {
     /// 2. `GTCRN` chạy trên âm hậu-AEC:
     ///    - Khi `denoise_vad_only = true`: âm sau GTCRN **chỉ** đưa vào Silero VAD; `speech_samples` trả về
     ///      giữ nguyên âm hậu-AEC (0 sao chép thừa khi GTCRN tắt).
-    ///    - Khi `denoise_vad_only = false`: âm sau GTCRN nuôi cả VAD lẫn `speech_samples` (hành vi mặc định cũ).
+    ///    - Khi `denoise_vad_only = false`: âm sau GTCRN nuôi cả VAD lẫn `speech_samples` (hành vi trước 23/12/2026).
     pub fn process_mic(&self, samples: Vec<f32>) -> Result<MicProcessingOutput, String> {
         let mut post_aec = samples;
 
@@ -976,6 +990,19 @@ mod tests {
         );
         session.disable_aec();
         assert!(!session.has_aec());
+    }
+
+    #[test]
+    fn cat_bot_pre_roll_giu_phan_moi_nhat() {
+        let mut buffer = TurnAudioBuffer::new(6_400);
+        buffer.ingest(&vec![0.1; 4_000], &[]);
+        buffer.ingest(&vec![0.2; 1_000], &[]);
+        buffer.trim_pre_roll(1_536);
+        buffer.ingest(&vec![0.5; 1_600], &[VadEvent::SpeechStart]);
+
+        let turn = buffer.force_end().expect("có lượt nói");
+        assert_eq!(turn.len(), 1_536 + 1_600);
+        assert_eq!((turn[535], turn[536], turn[1_536]), (0.1, 0.2, 0.5));
     }
 
     #[test]
@@ -1279,7 +1306,7 @@ mod tests {
             "luồng VAD và luồng STT phải tách biệt khi denoise_vad_only=true"
         );
 
-        // 2. Chế độ mặc định denoise_vad_only = false: cả VAD lẫn speech_samples đều nhận âm sau GTCRN (0.25).
+        // 2. Chế độ cũ denoise_vad_only = false: cả VAD lẫn speech_samples đều nhận âm sau GTCRN (0.25).
         let vad_seen_full = Arc::new(Mutex::new(Vec::<f32>::new()));
         let vad_capture_full = Arc::clone(&vad_seen_full);
         let session_full = VoiceSessionAudio::new(None, None, None)
