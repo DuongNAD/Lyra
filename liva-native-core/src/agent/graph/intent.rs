@@ -233,14 +233,33 @@ const TU_GHEP_SAU_TIET: [&str; 6] = ["lộ", "kiệm", "chế", "học", "mục"
 
 /// Từ được phép đứng cạnh "bao nhiêu độ" / "mấy độ" trong câu hỏi về trời.
 #[rustfmt::skip]
-const TU_DEM_HOI_DO: [&str; 34] = [
+const TU_DEM_HOI_DO: [&str; 39] = [
     "hôm", "nay", "hiện", "tại", "bây", "giờ", "lúc", "này", "ngoài", "trong", "trời", "đang", "là",
     "thì", "ở", "nhiệt", "độ", "bao", "nhiêu", "mấy", "khoảng", "cho", "tôi", "mình", "biết", "xem",
     "hỏi", "vậy", "thế", "nhỉ", "nhé", "ạ", "c", "lyra",
+    "ơi", "bạn", "à", "hả", "ngay",
 ];
 
-/// Địa danh một tiếng: đứng đầu câu thì chữ hoa không phân biệt được với từ thường.
-const DIA_DANH_MOT_TIENG: [&str; 3] = ["huế", "vinh", "pleiku"];
+/// Địa danh hay hỏi, đã bỏ dấu và viết thường: tỉnh thành trước và sau sáp nhập 2025, cùng các điểm
+/// du lịch lớn. Người gõ chat thường không viết hoa. Địa danh ngoài danh sách vẫn được nhận khi viết
+/// hoa.
+#[rustfmt::skip]
+const DIA_DANH: [&str; 104] = [
+    "an giang", "ba ria", "vung tau", "ba ria vung tau", "bac giang", "bac kan", "bac lieu",
+    "bac ninh", "ben tre", "binh dinh", "binh duong", "binh phuoc", "binh thuan", "ca mau",
+    "can tho", "cao bang", "da nang", "dak lak", "dac lac", "dak nong", "dac nong", "dien bien",
+    "dong nai", "dong thap", "gia lai", "ha giang", "ha nam", "ha noi", "ha tinh", "hai duong",
+    "hai phong", "hau giang", "hoa binh", "hung yen", "khanh hoa", "kien giang", "kon tum",
+    "lai chau", "lam dong", "lang son", "lao cai", "long an", "nam dinh", "nghe an", "ninh binh",
+    "ninh thuan", "phu tho", "phu yen", "quang binh", "quang nam", "quang ngai", "quang ninh",
+    "quang tri", "soc trang", "son la", "tay ninh", "thai binh", "thai nguyen", "thanh hoa",
+    "thua thien hue", "hue", "tien giang", "tra vinh", "tuyen quang", "vinh long", "vinh phuc",
+    "yen bai", "ho chi minh", "tp ho chi minh", "tphcm", "hcm", "tp hcm", "sai gon", "da lat",
+    "nha trang", "phan thiet", "mui ne", "phan rang", "quy nhon", "hoi an", "tam dao", "sa pa",
+    "sapa", "ha long", "cat ba", "do son", "phu quoc", "con dao", "ly son", "moc chau",
+    "buon ma thuot", "buon me thuot", "pleiku", "vinh", "bien hoa", "thu duc", "my tho",
+    "rach gia", "chau doc", "ha tien", "viet tri", "bao loc", "cam ranh", "dong hoi",
+];
 
 /// Câu hỏi nhiệt độ ngoài trời: `Some(địa điểm)` khi MỌI từ ngoài câu hỏi đều là từ đệm hoặc tên
 /// riêng. Nhiều thứ khác cũng tính bằng độ (lò nướng, rượu, độ chai pin, sốt), nên có một từ lạ là
@@ -259,23 +278,33 @@ fn hoi_do_ngoai_troi(text: &str) -> Option<Option<String>> {
     if !(co(&["bao", "nhiêu", "độ"]) || co(&["mấy", "độ"])) {
         return None;
     }
+    // "Nóng", "lạnh" chỉ là từ đệm khi câu có địa danh, "trời" hoặc "ngoài": "hôm nay nóng mấy độ"
+    // có thể là hỏi cơn sốt.
+    let ta_nhiet = |i: usize| matches!(tu[i].1.as_str(), "nóng" | "lạnh");
     let ten: Vec<usize> = (0..tu.len())
-        .filter(|&i| !TU_DEM_HOI_DO.contains(&tu[i].1.as_str()))
+        .filter(|&i| !TU_DEM_HOI_DO.contains(&tu[i].1.as_str()) && !ta_nhiet(i))
         .collect();
     let (Some(&dau), Some(&cuoi)) = (ten.first(), ten.last()) else {
-        let ve_troi =
-            co(&["hôm", "nay"]) || co(&["hiện", "tại"]) || co(&["bây", "giờ"]) || co(&["trời"]);
-        return ve_troi.then_some(None);
+        let ngoai_troi = co(&["trời"]) || co(&["ngoài"]);
+        let bay_gio = co(&["hôm", "nay"]) || co(&["hiện", "tại"]) || co(&["bây", "giờ"]);
+        return (ngoai_troi || (bay_gio && !(0..tu.len()).any(ta_nhiet))).then_some(None);
     };
-    let la_ten_rieng = cuoi - dau + 1 == ten.len()
+    if cuoi - dau + 1 != ten.len() {
+        return None;
+    }
+    let cum: Vec<&str> = tu[dau..=cuoi].iter().map(|(t, _)| *t).collect();
+    let cum = cum.join(" ");
+    let bo_dau = crate::wake::normalize_for_match(&cum);
+    let bo_dau = ["thanh pho ", "tinh "]
+        .iter()
+        .find_map(|cap| bo_dau.strip_prefix(cap))
+        .unwrap_or(&bo_dau);
+    // Đứng đầu câu thì chữ hoa không phân biệt được với từ thường, nên một tiếng là chưa đủ.
+    let viet_hoa = (ten.len() > 1 || dau > 0)
         && ten
             .iter()
-            .all(|&i| tu[i].0.chars().next().is_some_and(char::is_uppercase))
-        && (ten.len() > 1 || dau > 0 || DIA_DANH_MOT_TIENG.contains(&tu[dau].1.as_str()));
-    la_ten_rieng.then(|| {
-        let ten: Vec<&str> = tu[dau..=cuoi].iter().map(|(t, _)| *t).collect();
-        Some(ten.join(" "))
-    })
+            .all(|&i| tu[i].0.chars().next().is_some_and(char::is_uppercase));
+    (viet_hoa || DIA_DANH.contains(&bo_dau)).then_some(Some(cum))
 }
 
 /// Tách ý định và địa điểm thời tiết nếu có.
@@ -594,6 +623,18 @@ mod tests {
             ("Hôm nay bao nhiêu độ ở Đà Nẵng", Some("Đà Nẵng")),
             ("Ngoài trời đang mấy độ?", None),
             ("Huế hôm nay mấy độ", Some("Huế")),
+            ("hà nội hôm nay bao nhiêu độ", Some("hà nội")),
+            ("ha noi hôm nay bao nhiêu độ", Some("ha noi")),
+            ("Sài gòn hôm nay mấy độ", Some("Sài gòn")),
+            ("Lyra ơi, Hà Nội hôm nay bao nhiêu độ", Some("Hà Nội")),
+            ("Hà Nội hôm nay bao nhiêu độ vậy bạn", Some("Hà Nội")),
+            ("Cần Thơ nóng bao nhiêu độ", Some("Cần Thơ")),
+            ("Đà Lạt lạnh mấy độ", Some("Đà Lạt")),
+            (
+                "thành phố hồ chí minh bây giờ mấy độ",
+                Some("thành phố hồ chí minh"),
+            ),
+            ("Ngoài trời nóng mấy độ", None),
             ("Thành phố Hồ Chí Minh bây giờ nhiệt độ thế nào", None),
         ] {
             assert_eq!(
@@ -612,6 +653,8 @@ mod tests {
             "Góc vuông là bao nhiêu độ",
             "Hôm nay nên để điều hoà mấy độ",
             "Hôm nay bé nóng đến mấy độ?",
+            "Hôm nay nóng mấy độ thì uống thuốc",
+            "Hôm nay nóng mấy độ",
             "Bé nóng đến mấy độ hôm nay",
             "Lò nướng bây giờ bao nhiêu độ",
             "Hôm nay pha trà mấy độ thì ngon",
