@@ -326,12 +326,32 @@ const TU_CHEN_TRUOC_TEN: [&str; 23] = [
 
 /// Cụm viết thường đứng sau "ở" mà mở đầu bằng các từ này thì không phải tên nơi: dùng nơi đã đặt.
 #[rustfmt::skip]
-const KHONG_PHAI_TEN_NOI: [&str; 52] = [
+const KHONG_PHAI_TEN_NOI: [&str; 54] = [
     "nhà", "đây", "đó", "đấy", "kia", "ngoài", "trong", "trên", "dưới", "bên", "chỗ", "quê", "cơ",
     "công", "trường", "lớp", "chợ", "đường", "đâu", "nơi", "vùng", "phòng", "mình", "tôi", "tớ",
     "thế", "ra", "như", "có", "sao", "sẽ", "đang", "đẹp", "xấu", "tốt", "nóng", "lạnh", "mát", "khá",
-    "rất", "quá", "gì", "kiểu", "nào", "thì", "là", "được", "không", "đi", "mưa", "nắng", "tổ",
+    "rất", "quá", "gì", "kiểu", "nào", "thì", "là", "được", "không", "đi", "mưa", "nắng", "tổ", "cổ", "thời",
 ];
+
+/// "Thời tiết se lạnh" tả trời, không phải tên nơi.
+const TA_TROI: [&str; 9] = ["se", "lạnh", "nóng", "ấm", "mát", "ẩm", "oi", "khô", "hanh"];
+
+/// Chỉ dò nơi trong chừng này ký tự đầu: người dùng có thể dán cả bài viết vào ô chat.
+const DO_DAI_DO_NOI: usize = 400;
+
+/// Số từ chỉ cấp hành chính bắt đầu ở `i`: "quận" là 1, "thủ đô" là 2. "Quận 1" là cả cái tên.
+fn cap_hanh_chinh(thuong: &[String], i: usize) -> usize {
+    let ke = thuong.get(i + 1).map_or("", String::as_str);
+    match (thuong[i].as_str(), ke) {
+        ("thành", "phố") | ("thị", "xã" | "trấn") | ("thủ", "đô") => 2,
+        ("tỉnh" | "quận" | "huyện" | "phường" | "xã" | "nước", _)
+            if !ke.starts_with(|c: char| c.is_ascii_digit()) =>
+        {
+            1
+        }
+        _ => 0,
+    }
+}
 
 /// Hết tên nơi khi gặp các từ này (không xét từ đầu cụm: "mai châu").
 #[rustfmt::skip]
@@ -346,6 +366,10 @@ const HET_TEN_NOI: [&str; 37] = [
 /// Có chữ "tiết" thì lấy nơi đầu tiên sau nó, trừ "từ A vào B" là hỏi B. Không có thì lấy nơi cuối cùng
 /// trong vế nhắc tới mưa nắng, rồi mới tới nơi cuối câu.
 fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
+    let text = text
+        .char_indices()
+        .nth(DO_DAI_DO_NOI)
+        .map_or(text, |(i, _)| &text[..i]);
     let tu = dia_danh::tach_tu(text);
     let thuong: Vec<String> = tu.iter().map(|(_, t)| t.to_lowercase()).collect();
     let het = |i: usize| tu[i].0 + tu[i].1.len();
@@ -368,7 +392,17 @@ fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
             || (thuong[i] == "vực" && i > 0 && thuong[i - 1] == "khu")
     }) {
         let mut dau = moc + 1;
-        while dau < tu.len() && lien(dau - 1) && !hoa(dau) {
+        let mut phuong_xa = false;
+        while dau < tu.len() && lien(dau - 1) {
+            let cap = cap_hanh_chinh(&thuong, dau);
+            if cap > 0 {
+                phuong_xa |= matches!(thuong[dau].as_str(), "phường" | "xã");
+                dau += cap;
+                continue;
+            }
+            if hoa(dau) {
+                break;
+            }
             // "mai" trong "mai châu" không phải từ chỉ thời gian.
             if !TU_CHEN_TRUOC_TEN.contains(&thuong[dau].as_str())
                 || (thuong[dau] == "mai" && thuong.get(dau + 1).is_some_and(|t| t == "châu"))
@@ -382,16 +416,24 @@ fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
         }
         let ten_rieng = hoa(dau);
         let mut cuoi = dau;
-        while lien(cuoi)
-            && hoa(cuoi + 1) == ten_rieng
-            && (ten_rieng || !HET_TEN_NOI.contains(&thuong[cuoi + 1].as_str()))
-        {
+        while lien(cuoi) {
+            let ke = &thuong[cuoi + 1];
+            let so_quan = ke.bytes().all(|b| b.is_ascii_digit())
+                && matches!(thuong[cuoi].as_str(), "quận" | "phường");
+            if !so_quan
+                && (hoa(cuoi + 1) != ten_rieng
+                    || cap_hanh_chinh(&thuong, cuoi + 1) > 0
+                    || (!ten_rieng && HET_TEN_NOI.contains(&ke.as_str())))
+            {
+                break;
+            }
             cuoi += 1;
         }
         let trong_bang = noi
             .iter()
-            .find(|r| r.start >= tu[dau].0 && r.start < het(cuoi))
+            .filter(|r| r.end > tu[dau].0 && r.start < het(cuoi))
             .map(|r| r.start)
+            .min()
             // "Mai Châu Hoà Bình": Hoà Bình, Vinh cũng là từ thường nên `tim_trong_cau` bỏ qua khi đứng
             // sau một tên khác. Ở đây đã biết cả cụm là nơi chốn.
             .or_else(|| {
@@ -405,10 +447,11 @@ fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
             let truoc_bang = trong_bang.map_or(cuoi + 1, |p| {
                 (dau..=cuoi).find(|&i| tu[i].0 >= p).unwrap_or(dau)
             });
-            let cap_nho = matches!(
-                thuong[dau].as_str(),
-                "phường" | "xã" | "đường" | "phố" | "thành" | "thị" | "bán"
-            );
+            let cap_nho = phuong_xa
+                || matches!(
+                    thuong[dau].as_str(),
+                    "quận" | "phường" | "đường" | "phố" | "bán"
+                );
             let goi_ten = thuong.get(cuoi + 1).is_some_and(|t| t == "ơi");
             let du_dai = trong_bang.is_none() || (truoc_bang >= dau + 2 && !cap_nho);
             if truoc_bang > dau && du_dai && !goi_ten {
@@ -417,11 +460,14 @@ fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
         } else if trong_bang.is_none()
             && cuoi - dau < 4
             && !KHONG_PHAI_TEN_NOI.contains(&thuong[dau].as_str())
+            && !(dau..=cuoi).any(|i| TA_TROI.contains(&thuong[i].as_str()))
         {
             viet_thuong.get_or_insert(tu[dau].0..het(cuoi));
         }
     }
     noi.sort_by_key(|r| r.start);
+    // "tiết" và "ở" có thể cùng dẫn tới một tên.
+    noi.dedup_by(|sau, truoc| sau.start < truoc.end);
 
     let ve = |vi_tri: usize| text[..vi_tri].matches([',', '.', '?', '!', ';']).count();
     let nhac_troi = |i: usize| {
@@ -435,7 +481,8 @@ fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
         .map(|k| {
             // "từ Hà Nội vào Đà Nẵng"
             let ke = noi.get(k + 1).filter(|sau| {
-                let giua = text[noi[k].end..sau.start].trim().to_lowercase();
+                let giua = text.get(noi[k].end..sau.start).unwrap_or_default();
+                let giua = giua.trim().to_lowercase();
                 let truoc = tu.iter().rposition(|(p, _)| *p < noi[k].start);
                 matches!(
                     giua.as_str(),
@@ -454,7 +501,8 @@ fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
         })
         .or(viet_thuong.as_ref())
         .or(noi.last())
-        .map(|r| text[r.clone()].to_string())
+        .and_then(|r| text.get(r.clone()))
+        .map(str::to_string)
 }
 
 /// Suy ý định từ câu của người dùng.
@@ -706,6 +754,44 @@ mod tests {
         }
     }
 
+    /// Hồ sơ release đặt `panic = "abort"`: một câu làm hàm này sập là tắt cả app.
+    #[test]
+    fn chon_noi_khong_sap_voi_cau_ghep_bat_ky() {
+        #[rustfmt::skip]
+        const MANH: [&str; 58] = [
+            "thời tiết", "Thời tiết", "hời tiết", "ở", "tại", "khu vực", "hôm nay", "mai", "ngày mai",
+            "có mưa không", "trời", "nóng", "lạnh", "từ", "vào", "ra", "đến", "và", "còn", "thế nào",
+            "Hà Nội", "hà nội", "ha noi", "Đà Nẵng", "Hoà Bình", "Vinh", "vinh", "Hạ Long", "Hồ Chí Minh",
+            "Mai Châu", "mai châu", "Sóc Sơn", "Ba Vì", "Paris", "New York", "Saint-Denis", "東京", "İzmir",
+            "quận", "Quận", "huyện", "phường", "xã", "Thành phố", "thủ đô", "nước", "1", "12", "ơi", "anh",
+            "hỏi", "nhà", "đây", "se", "đường", "Đường", "Điện Biên Phủ", "🙂",
+        ];
+        const NOI: [&str; 6] = [" ", " ", " ", ", ", ". ", " - "];
+        let mut hat = 20261223_u64;
+        let mut chon = |n: usize| {
+            hat = hat
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (hat >> 33) as usize % n
+        };
+        for _ in 0..1500 {
+            let mut cau = String::from(MANH[chon(MANH.len())]);
+            for _ in 0..chon(8) {
+                cau.push_str(NOI[chon(NOI.len())]);
+                cau.push_str(MANH[chon(MANH.len())]);
+            }
+            for nghe_nham in [false, true] {
+                let noi = chon_noi(&cau, nghe_nham);
+                assert!(
+                    noi.iter().all(|n| !n.is_empty() && cau.contains(n)),
+                    "{cau}: {noi:?}"
+                );
+            }
+        }
+        // Dán cả bài viết dài.
+        assert_eq!(chon_noi(&"thời tiết ở ".repeat(20_000), false), None);
+    }
+
     #[test]
     fn tim_ten_noi_o_bat_ky_dau_trong_cau() {
         for (cau, dia_diem) in [
@@ -745,6 +831,22 @@ mod tests {
             ("Thời tiết ở Mai Châu Hoà Bình", Some("Mai Châu")),
             ("Thời tiết Vịnh Hạ Long", Some("Hạ Long")),
             ("Nguyễn Hoà Bình hỏi mai có mưa không", None),
+            // "Tiết" và "ở" cùng dẫn tới một tên: bản trước sập ở đây.
+            ("Thời tiết ở Sóc Sơn Hà Nội", Some("Sóc Sơn")),
+            ("Thời tiết hôm nay ở Ba Vì Hà Nội", Some("Ba Vì")),
+            // Từ chỉ cấp hành chính không phải tên nơi.
+            ("Thời tiết ở quận Cầu Giấy thế nào", Some("Cầu Giấy")),
+            ("Thời tiết huyện Mai Châu", Some("Mai Châu")),
+            ("Thời tiết thị trấn Mèo Vạc hôm nay", Some("Mèo Vạc")),
+            ("Thời tiết ở thủ đô Paris", Some("Paris")),
+            ("Thời tiết ở nước Nhật", Some("Nhật")),
+            ("Thời tiết Thành phố Thủ Đức hôm nay", Some("Thủ Đức")),
+            ("Thời tiết Quận 1 hôm nay", Some("Quận 1")),
+            ("thời tiết quận 1 hôm nay", Some("quận 1")),
+            ("Thời tiết Quận 1 Hồ Chí Minh", Some("Hồ Chí Minh")),
+            ("Thời tiết ở phường Bến Nghé", Some("Bến Nghé")),
+            ("Thời tiết ở quận hôm nay", None),
+            ("Tôi thích thời tiết se lạnh", None),
             // Hai nơi, câu không có chữ "tiết" ngay trước.
             ("Đà Nẵng có mưa không, tôi đang ở Hà Nội", Some("Đà Nẵng")),
             ("Thời tiết từ Hà Nội vào Đà Nẵng thế nào", Some("Đà Nẵng")),
