@@ -19,7 +19,7 @@
     "clip": "/animations/lyra/lyra_sad_comfort.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 4830,
+    "durationMs": 4500,
     "cooldownMs": 1800,
     "modelSelectable": true,
     "context": "empathy, disappointment or gentle bad news"
@@ -43,7 +43,7 @@
     "clip": "/animations/lyra/lyra_surprised_react.vrma",
     "layer": "upper_body",
     "loop": false,
-    "durationMs": 3330,
+    "durationMs": 2400,
     "cooldownMs": 1800,
     "modelSelectable": true,
     "context": "genuine surprise or an unexpected result"
@@ -572,7 +572,7 @@
     "clip": "/animations/lyra/lyra_apologize.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 3000,
+    "durationMs": 4200,
     "cooldownMs": 2500,
     "modelSelectable": false,
     "context": "sincere apology with a small bow after a mistake"

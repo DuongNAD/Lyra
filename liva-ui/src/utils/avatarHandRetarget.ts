@@ -66,10 +66,12 @@ const CHEST_FAR = 0.23;
 /** Đầu ngón trỏ chỉ làm điểm chạm khi nó tới gần hơn hẳn ba chỗ kia chừng này. */
 const INDEX_BIAS = 0.01;
 /** Đầu ngón trỏ ấn thêm vào mặt chừng này: lưới má mỗi thân dày mỏng khác nhau vài mm quanh chỗ tính được. */
-const INDEX_PRESS_M = 0.0042;
+const INDEX_PRESS_M = 0.0046;
 /** Hai bàn tay sát nhau dưới `PAIR_NEAR` thì giữ nguyên khoảng hở; nhả dần tới `PAIR_FAR`. */
-const PAIR_NEAR = 0.04;
-const PAIR_FAR = 0.07;
+const PAIR_NEAR = 0.07;
+const PAIR_FAR = 0.1;
+/** Hai lòng bàn tay ép thêm vào nhau chừng này: bàn tay mảnh hơn khung nguồn thì vẫn khép. */
+const PAIR_PRESS_M = 0.0033;
 /** Dưới ngưỡng này coi như không phải chỉnh. */
 const MIN_SHIFT_M = 0.001;
 
@@ -215,29 +217,31 @@ function headScaleOf(rig: HandRig): number {
 }
 
 /**
- * Hai tay chạm nhau trên khung nguồn (chắp tay, đan tay) thì dời chung một độ rồi đặt lại đúng khoảng hở cũ;
- * dời riêng từng tay theo mặt và ngực thì hai lòng bàn tay tách ra hay xuyên vào nhau.
+ * Hai lòng bàn tay áp nhau trên khung nguồn (chắp tay) thì dời chung một độ rồi đặt lại đúng khoảng hở cũ;
+ * dời riêng từng tay theo mặt và ngực thì hai lòng bàn tay tách ra hay xuyên vào nhau. Xương bàn tay mỗi
+ * thân xoè một kiểu, nên còn xoay bàn tay cho ngón chỉ cùng hướng như trên khung nguồn.
+ * Trả về phép xoay (hệ thế giới) của hai bàn tay từng khung.
  */
 function keepPair(frames: { from: Frame; to: Frame }[], left: THREE.Vector3[], right: THREE.Vector3[]) {
-  const gaps = frames.map((f) => {
-    const l = contacts(f.from, 'left');
-    const r = contacts(f.from, 'right');
-    return l.map((c, k) => c.clone().sub(r[k] ?? c));
-  });
-  // Một chỗ ghép cho cả clip: chỗ nào của hai tay tới sát nhau nhất.
-  const closest = gaps[0].map((_, k) => Math.min(...gaps.map((g) => g[k].length())));
-  const point = closest.indexOf(Math.min(...closest));
-  if (!(closest[point] < PAIR_NEAR)) return;
-  frames.forEach((f, i) => {
-    const gap = gaps[i][point];
+  return frames.map((f, i) => {
+    const gap = contacts(f.from, 'left')[0].sub(contacts(f.from, 'right')[0]);
     const weight = 1 - smooth(PAIR_NEAR, PAIR_FAR, gap.length());
-    const l = contacts(f.to, 'left')[point];
-    const r = contacts(f.to, 'right')[point];
-    if (!weight || !l || !r) return;
-    const mid = l.clone().add(r).add(left[i]).add(right[i]).multiplyScalar(0.5);
-    const half = gap.clone().multiplyScalar(0.5);
-    left[i].multiplyScalar(1 - weight).addScaledVector(mid.clone().add(half).sub(l), weight);
-    right[i].multiplyScalar(1 - weight).addScaledVector(mid.clone().sub(half).sub(r), weight);
+    if (!weight) return null;
+    const [l, r] = SIDES.map((side) => {
+      const along = (frame: Frame) => {
+        const [, knuckle, tip] = contacts(frame, side);
+        return (tip ?? knuckle).clone().sub(frame.p.get(`${side}Hand`)!).normalize();
+      };
+      const turn = new THREE.Quaternion().setFromUnitVectors(along(f.to), along(f.from));
+      turn.slerp(new THREE.Quaternion(), 1 - weight);
+      const wrist = f.to.p.get(`${side}Hand`)!;
+      return { turn, palm: contacts(f.to, side)[0].sub(wrist).applyQuaternion(turn).add(wrist) };
+    });
+    const mid = l.palm.clone().add(r.palm).add(left[i]).add(right[i]).multiplyScalar(0.5);
+    const half = gap.multiplyScalar(Math.max(0, 1 - PAIR_PRESS_M / (gap.length() || 1)) * 0.5);
+    left[i].multiplyScalar(1 - weight).addScaledVector(mid.clone().add(half).sub(l.palm), weight);
+    right[i].multiplyScalar(1 - weight).addScaledVector(mid.clone().sub(half).sub(r.palm), weight);
+    return { left: l.turn, right: r.turn };
   });
 }
 
@@ -345,7 +349,7 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
     return { side, shifts };
   });
 
-  if (plans.length === 2) keepPair(frames, plans[0].shifts, plans[1].shifts);
+  const turns = plans.length === 2 ? keepPair(frames, plans[0].shifts, plans[1].shifts) : [];
 
   for (const { side, shifts } of plans) {
     const rotations: Record<string, number[]> = { UpperArm: [], LowerArm: [], Hand: [] };
@@ -376,6 +380,8 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
 
       let upper = f.to.q.get(`${side}UpperArm`)!;
       let lower = f.to.q.get(`${side}LowerArm`)!;
+      const turn = turns[i]?.[side];
+      if (turn) changed = true;
       if (goal.distanceTo(wrist) > MIN_SHIFT_M) {
         changed = true;
         const { bend, swing } = reach(shoulder, elbow, wrist, goal);
@@ -387,7 +393,7 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
         UpperArm: parent.clone().invert().multiply(upper),
         LowerArm: upper.clone().invert().multiply(lower),
         // Bàn tay giữ hướng so với đầu và thân như trên thân chuẩn.
-        Hand: lower.clone().invert().multiply(f.to.q.get(`${side}Hand`)!),
+        Hand: lower.clone().invert().multiply(turn ? turn.clone().multiply(f.to.q.get(`${side}Hand`)!) : f.to.q.get(`${side}Hand`)!),
       };
       for (const [name, q] of Object.entries(local)) {
         flip(q);
