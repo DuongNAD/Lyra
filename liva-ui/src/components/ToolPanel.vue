@@ -210,7 +210,11 @@ const formattedPayload = computed(() => {
       <strong class="holo-data__title" data-holo-line>{{ holoErrorHeading }}</strong>
       <span class="holo-data__reason" data-holo-line style="--line: 1">{{ holoError }}</span>
     </div>
-    <div v-else-if="tool === 'get_weather'" class="holo-data__weather">
+    <div
+      v-else-if="tool === 'get_weather'"
+      class="holo-data__weather"
+      :class="{ 'holo-data__weather--short': holoDescription.length <= 20 }"
+    >
       <span class="holo-data__title" data-holo-line>{{ holoPlace }}</span>
       <div class="holo-data__now" data-holo-line style="--line: 1">
         <svg viewBox="0 0 28 28" aria-hidden="true"><path :d="holoIcon" /></svg>
@@ -496,6 +500,19 @@ const formattedPayload = computed(() => {
 .holo-data__now strong { font: 300 38px/1.05 system-ui, sans-serif; letter-spacing: -0.02em; }
 .holo-data__now small { margin-left: 1px; font-size: 16px; }
 .holo-data__desc { font: 550 13px/1.35 system-ui, sans-serif; }
+/* Chữ dài xuống dòng rồi mới cắt. */
+.holo-data__weather--short > .holo-data__title,
+.holo-data__weather > .holo-data__desc,
+.holo-data__label,
+.holo-data__list ul {
+  display: -webkit-box;
+  flex-shrink: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .holo-data__kv { color: rgba(236, 251, 249, 0.92); font: 400 11.5px/1.4 system-ui, sans-serif; }
 .holo-data__kv b { margin-left: 4px; font-weight: 650; }
 .holo-data__timer strong { font: 300 40px/1.1 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
@@ -510,13 +527,14 @@ const formattedPayload = computed(() => {
   -webkit-line-clamp: 4;
 }
 
-.holo-data__list ul { margin: 2px 0 0; padding: 0; list-style: none; }
+/* Màn nhỏ nhất 1440x900 cao 125px: mô tả hai dòng thì tên nơi chỉ còn một dòng, không thì mất dòng độ ẩm. */
+.holo-data:has(.holo-data__weather) { padding-block: 6px; }
+.holo-data:has(.holo-data__list) { justify-content: flex-start; }
+.holo-data__list { text-align: left; }
+.holo-data__list ul { margin: 2px 0 0; padding: 0; list-style: none; -webkit-line-clamp: 4; }
 .holo-data__list li {
-  overflow: hidden;
   color: rgba(236, 251, 249, 0.9);
   font: 400 11.5px/1.55 system-ui, sans-serif;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .holo-data__list li:first-of-type { color: #fff; font: 650 12.5px/1.55 system-ui, sans-serif; }
 
