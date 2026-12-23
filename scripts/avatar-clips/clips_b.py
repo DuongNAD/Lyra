@@ -242,6 +242,14 @@ def nhieu(t, T, seed, f0, loop):
     return out
 
 
+def truoc_bung(N, side):
+    """Bàn tay ở trước thân (trong bề ngang hông) mà thấp hơn thắt lưng: cổ tay dưới 1,045 m
+    hoặc đầu ngón dưới 1,01 m (thắt lưng mhjrt10 khoảng 1,04 m)."""
+    W = N.p[side + 'Hand'] - (N.p['hips'] - R0['hips'])
+    mui = W + N.G[side + 'Hand'] @ np.array([SG[side] * .07, 0, 0.])
+    return any(abs(q[0] - X0) < .16 and q[2] > .07 and q[1] < thap for q, thap in ((W, 1.045), (mui, 1.01)))
+
+
 def co_tay_o(N, side, p):
     u, lo, _ = khop(side, p[:9])
     Gu = N.G[side + 'Shoulder'] @ u
@@ -394,14 +402,12 @@ def dung_b(clip):
         for i in np.where(nong > 1e-3)[0]:
             KQ[i] = khung_(i)
     # Tay không được ở trước vùng dưới thắt lưng, kể cả lúc chuyển: dạng cánh tay ra cho đi vòng ngoài sườn.
-    for _ in range(12):
+    for _ in range(18):
         sua = False
         for side in SIDES:
             xau = []
             for i, N in enumerate(KQ):
-                W = N.p[side + 'Hand'] - (N.p['hips'] - R0['hips'])
-                mui = W + N.G[side + 'Hand'] @ np.array([SG[side] * .07, 0, 0.])
-                if abs(mui[0]) < .115 and mui[1] < 1.025 and mui[2] > .075:
+                if truoc_bung(N, side):
                     xau.append(i)
             if not xau:
                 continue
@@ -461,4 +467,5 @@ if __name__ == '__main__':
         t, KQ = me.dung_b(c)
         ghi(ten, c, t, KQ)
         import kiem_b
-        print(ten, kiem_b.do(ten, c, t, KQ))
+        bung = sum(me.truoc_bung(N, side) for N in KQ for side in SIDES)
+        print(ten, 'truoc_bung=%d/%d' % (bung, len(KQ)), kiem_b.do(ten, c, t, KQ))

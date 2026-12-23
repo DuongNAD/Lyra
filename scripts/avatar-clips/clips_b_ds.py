@@ -170,7 +170,7 @@ def yawn():
     T = 4.8
 
     def che(dy=0, dz=0):
-        return P(M('right', .014, 1.342 + dy, .150 + dz), f=V3('right', -.9, .43, -.05), p=(0, .05, -1), e=V3('right', .75, -.5, .5), ng_=CHE)
+        return P(M('right', .014, 1.356 + dy, .150 + dz), f=V3('right', -.9, .43, -.05), p=(0, .05, -1), e=V3('right', .75, -.5, .5), ng_=CHE)
 
     def vuon(dx, y, z=.01, ng_=XOE):
         return P(M('left', dx, y, z), f=V3('left', .55, .83, 0), p=(0, .1, 1), e=V3('left', .5, -.8, -.3), ng_=ng_)
