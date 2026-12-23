@@ -51,6 +51,13 @@ describe('avatarGroundPatch', () => {
     expect(patch.group.visible).toBe(false);
   });
 
+  it('vừa đáp sau khi bị xách thì hiện ngay, không chờ đứng yên', () => {
+    const patch = createAvatarGroundPatch({ kind: 'clear', isDay: true });
+    patch.track(1 / 60, { ...spot(0), landed: true });
+    expect(patch.group.visible).toBe(true);
+    expect(patch.group.position.y).toBeCloseTo(-0.4);
+  });
+
   it('dựng được mọi kiểu thời tiết, ngày và đêm, không sinh số hỏng', () => {
     const patch = createAvatarGroundPatch({ kind: 'clear', isDay: true });
     for (const kind of GROUND_WEATHER_KINDS) {

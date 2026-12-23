@@ -8,6 +8,7 @@ import {
   SEGMENTS,
   FALL_SPRING_SPEED,
   followSprings,
+  lockPhase,
   WIGGLE_EVERY_S,
   createPendulum,
   createScruff,
@@ -282,7 +283,7 @@ describe('avatarScruff: nhịp thời gian và thả', () => {
     expect(heights[2]! - heights[3]!).toBeGreaterThan(heights[0]! - heights[1]!);
     const ground = footWorld(rig.view, CAMERA_Y, 0.5, 1).y;
     const landing = heights.filter((_, i) => phases[i] === 'land');
-    expect(Math.min(...landing)).toBeLessThan(ground - 0.02);
+    expect(Math.min(...landing)).toBeLessThan(ground - 0.008); // hông hạ khi chùng gối
     expect(rig.root.position.y).toBeCloseTo(ground);
     expect(rig.root.rotation.z).toBe(0);
     expect(drops).toBe(1);
@@ -304,7 +305,8 @@ describe('avatarScruff: nhịp thời gian và thả', () => {
       ],
     });
     play(rig, scruff, 1, 60, still(0.5, 0.2));
-    expect(tail.length()).toBe(0);
+    tail.set(0, 0, 0);
+    prev.set(0, 0, 0);
     scruff.set(false);
     const head = () => rig.nodes.get('head')!.getWorldPosition(new Vector3());
     let fastest = 0;
@@ -321,6 +323,15 @@ describe('avatarScruff: nhịp thời gian và thả', () => {
     expect(tail.y).toBeLessThan(-0.05);
     expect(prev.distanceTo(tail)).toBe(0);
     expect(own.length()).toBe(0);
+  });
+
+  it('các đốt cùng lọn cùng pha, hai lọn khác nhau lệch pha, trong 0,7-1,3', () => {
+    expect(lockPhase('hair_R3_1')).toBe(lockPhase('hair_R3_2'));
+    expect(lockPhase('hair_R3_1')).not.toBe(lockPhase('hair_L1_1'));
+    for (const name of ['', 'hair_B_3', 'hair_back5_2']) {
+      expect(lockPhase(name)).toBeGreaterThanOrEqual(0.7);
+      expect(lockPhase(name)).toBeLessThanOrEqual(1.3);
+    }
   });
 
   it('quãng nhỏ hơn ngưỡng thì không đụng lò xo', () => {

@@ -427,6 +427,7 @@ export function use3DModel(
       z: avatarRoot.position.z,
       scale: avatarScale,
       grounded: Boolean(currentVrm) && !isAirborne,
+      landed: scruff.phase() === 'land',
     });
 
     const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
