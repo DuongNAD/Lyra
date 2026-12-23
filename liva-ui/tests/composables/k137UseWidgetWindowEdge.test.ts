@@ -146,7 +146,10 @@ describe('K137 useWidgetWindow — bám mép trái/trên, vùng tương tác ext
     };
     const engineRef = ref<AvatarEngineApi | null>({
       getScreenBounds: () => bounds,
-      isDragging: isDraggingAvatar,
+      // Đúng hình dạng qua template ref: boolean, không phải ref.
+      get isDragging() {
+        return isDraggingAvatar.value;
+      },
     } as unknown as AvatarEngineApi);
 
     const win = useWidgetWindow({

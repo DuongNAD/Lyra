@@ -1223,7 +1223,7 @@ export function use3DModel(
     renderFramePacer.reset();
 
     // Adaptive throttle: reduce FPS when window hidden
-    if (typeof document !== 'undefined') {
+    if (typeof document !== 'undefined' && !visibilityHandler) {
       // [Audit C-1] Store handler ref for cleanup in dispose()
       visibilityHandler = () => {
         isWindowVisible = !document.hidden;
@@ -2275,7 +2275,7 @@ export function use3DModel(
       targetYaw,
       targetPitch,
       sample: lastBehaviorSample,
-      headBusy: Boolean(animation.isGestureActive?.()),
+      headBusy: inspecting || Boolean(animation.isGestureActive?.()),
     });
     if (clipOwnsEyes) return;
     currentYaw = eyes.yawDeg;

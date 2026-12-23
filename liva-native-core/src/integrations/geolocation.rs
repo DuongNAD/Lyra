@@ -62,15 +62,17 @@ fn saved_profile_location() -> Option<String> {
 }
 
 /// `true` khi kết quả thời tiết của địa điểm này nói về chỗ người dùng đang ở: họ không nêu địa
-/// điểm, nêu đúng thành phố trong hồ sơ, hoặc hồ sơ chưa có thành phố nào để so.
+/// điểm, hoặc nêu đúng thành phố trong hồ sơ. Hồ sơ chưa có thành phố thì không biết nơi được
+/// hỏi có phải nhà không, nên không tính.
 pub(crate) fn is_home_location(explicit: Option<&str>) -> bool {
     matches_home(explicit, saved_profile_location().as_deref())
 }
 
 fn matches_home(explicit: Option<&str>, profile: Option<&str>) -> bool {
     match (non_empty(explicit), non_empty(profile)) {
+        (None, _) => true,
         (Some(asked), Some(home)) => asked.to_lowercase() == home.to_lowercase(),
-        _ => true,
+        (Some(_), None) => false,
     }
 }
 
@@ -187,7 +189,9 @@ mod tests {
     fn hoi_thoi_tiet_noi_khac_khong_duoc_tinh_la_cho_dang_o() {
         assert!(matches_home(None, Some("Hà Nội")));
         assert!(matches_home(Some(" hà nội "), Some("Hà Nội")));
-        assert!(matches_home(Some("Đà Nẵng"), None));
+        // Chưa biết nhà ở đâu thì nơi được hỏi đích danh không được tính là nhà.
+        assert!(!matches_home(Some("Đà Nẵng"), None));
+        assert!(matches_home(None, None));
         assert!(!matches_home(Some("Tokyo"), Some("Hà Nội")));
     }
 
