@@ -6,7 +6,7 @@ import {
   type MeshBasicMaterial,
 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { createAvatarGroundPatch, GROUND_LOOKS } from '../../src/utils/avatarGroundPatch';
+import { createAvatarGroundPatch, GROUND_LOOKS, PI_GROUND_BLADES } from '../../src/utils/avatarGroundPatch';
 import { GROUND_WEATHER_KINDS, normalizeGroundWeather } from '../../src/utils/groundWeather';
 
 const spot = (x: number, grounded = true) => ({ x, y: -0.4, z: 0, scale: 0.48, grounded });
@@ -110,5 +110,22 @@ describe('avatarGroundPatch', () => {
       kind: 'rain',
       isDay: false,
     });
+  });
+});
+
+describe('R19: cỏ nhẹ cho Cốc trên Pi', () => {
+  const vertices = (patch: ReturnType<typeof createAvatarGroundPatch>) =>
+    Math.max(
+      ...(patch.group.children as Mesh[]).map((m) => m.geometry?.getAttribute('position')?.count ?? 0),
+    );
+
+  it('ít ngọn hơn khoảng 60 phần trăm', () => {
+    const full = createAvatarGroundPatch({ kind: 'clear', isDay: true });
+    const light = createAvatarGroundPatch({ kind: 'clear', isDay: true }, PI_GROUND_BLADES);
+    expect(vertices(full)).toBe(900 * 3);
+    expect(vertices(light)).toBe(PI_GROUND_BLADES * 3);
+    expect(PI_GROUND_BLADES / 900).toBeCloseTo(0.4);
+    full.dispose();
+    light.dispose();
   });
 });

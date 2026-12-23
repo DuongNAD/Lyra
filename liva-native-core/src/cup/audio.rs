@@ -158,6 +158,14 @@ pub fn subscribe_voice_route() -> watch::Receiver<ActiveVoiceRoute> {
     VoiceRouteController::global().subscribe()
 }
 
+/// Nhịp xem lại thời tiết để báo cốc khi đang rảnh.
+const CUP_WEATHER_POLL: Duration = Duration::from_secs(60);
+
+/// Chỉ gửi thêm STATE khi cốc đang rảnh và thời tiết khác lần gửi trước.
+fn weather_changed(brain: BrainState, now: Option<&str>, sent: Option<&str>) -> bool {
+    brain == BrainState::Idle && now.is_some() && now != sent
+}
+
 /// Ánh xạ trạng thái `WebRTCActor` sang trạng thái dây dẫn `BrainState`.
 pub fn pipeline_state_to_brain_state(state: PipelineState) -> BrainState {
     match state {
@@ -967,23 +975,46 @@ impl CupAudioSession {
         let state_worker = tokio::spawn(async move {
             let mut rx = state_coordinator.subscribe_state_transitions();
             let mut last_sent = pipeline_state_to_brain_state(state_coordinator.state());
+            let mut weather_sent: Option<String> = None;
+            // Nhịp đầu nổ ngay (cốc vừa nối), sau đó mỗi phút xem thời tiết đã đổi chưa.
+            let mut weather_tick = tokio::time::interval(CUP_WEATHER_POLL);
             loop {
-                let next_state = match rx.recv().await {
-                    Ok(s) => s,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        state_coordinator.state()
+                let (brain, weather) = tokio::select! {
+                    next = rx.recv() => {
+                        let next_state = match next {
+                            Ok(s) => s,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                state_coordinator.state()
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        };
+                        let brain = pipeline_state_to_brain_state(next_state);
+                        if brain == last_sent {
+                            continue;
+                        }
+                        (brain, crate::integrations::weather::cup_weather_detail())
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    _ = weather_tick.tick() => {
+                        let weather = crate::integrations::weather::cup_weather_detail();
+                        if !weather_changed(last_sent, weather.as_deref(), weather_sent.as_deref()) {
+                            continue;
+                        }
+                        (last_sent, weather)
+                    }
                 };
-                let brain = pipeline_state_to_brain_state(next_state);
-                if brain == last_sent {
-                    continue;
-                }
                 last_sent = brain;
+                let detail = if brain == BrainState::Idle {
+                    weather
+                } else {
+                    None
+                };
+                if detail.is_some() {
+                    weather_sent = detail.clone();
+                }
                 let payload = StatePayload {
                     state: brain,
                     turn_epoch: state_coordinator.current_turn_epoch(),
-                    detail: None,
+                    detail,
                     emotion: None,
                 };
                 if state_ctrl_tx.send(CtrlFrame::State(payload)).await.is_err() {
@@ -1213,6 +1244,15 @@ mod tests {
         assert!((back[0] + 1.0).abs() < 1e-5);
         assert_eq!(back[1], 0.0);
         assert!(back[2] > 0.999 && back[2] <= 1.0);
+    }
+
+    #[test]
+    fn thoi_tiet_chi_gui_khi_ranh_va_khi_doi() {
+        let mua = Some("weather:mua");
+        assert!(weather_changed(BrainState::Idle, mua, None));
+        assert!(!weather_changed(BrainState::Idle, mua, mua));
+        assert!(!weather_changed(BrainState::Speaking, mua, None));
+        assert!(!weather_changed(BrainState::Idle, None, mua));
     }
 
     #[test]

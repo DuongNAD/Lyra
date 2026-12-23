@@ -89,7 +89,7 @@ import {
   computeContactShadow,
 } from '../utils/contactShadow';
 import {
-  createAvatarGroundPatch,
+  createAvatarGroundPatch, PI_GROUND_BLADES,
   type AvatarGroundPatch,
 } from '../utils/avatarGroundPatch';
 import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
@@ -581,7 +581,7 @@ function setGround(weather: GroundWeather | null) {
   } else if (groundPatch) {
     groundPatch.setWeather(weather);
   } else {
-    groundPatch = createAvatarGroundPatch(weather);
+    groundPatch = createAvatarGroundPatch(weather, activeRenderProfile.profile === 'pi' ? PI_GROUND_BLADES : undefined);
     scene.add(groundPatch.group);
   }
 }

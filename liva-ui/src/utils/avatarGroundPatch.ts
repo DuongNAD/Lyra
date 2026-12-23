@@ -158,7 +158,14 @@ export interface AvatarGroundPatch {
   dispose(): void;
 }
 
-export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPatch {
+/** Số ngọn cỏ cho Cốc trên Pi: cỏ đầy đủ tốn 7-8 ms p95; ít ngọn hơn thì mỗi ngọn rộng ra cho đỡ thưa. */
+export const PI_GROUND_BLADES = 360;
+
+export function createAvatarGroundPatch(
+  initial: GroundWeather,
+  bladeCount: number = BLADES
+): AvatarGroundPatch {
+  const bladeWidth = Math.sqrt(BLADES / bladeCount);
   const group = new THREE.Group();
   group.name = 'avatarGroundPatch';
   let opacity = 0;
@@ -217,11 +224,11 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
   // Cỏ: gộp thành một lưới tam giác, tốn đúng một lần vẽ.
   const random = seeded(20261222);
   const blades: Array<{ x: number; z: number; ratio: number; shade: number }> = [];
-  const bladePositions = new Float32Array(BLADES * 9);
+  const bladePositions = new Float32Array(bladeCount * 9);
   const bladeGeometry = new THREE.BufferGeometry();
   const bladePositionAttribute = new THREE.Float32BufferAttribute(bladePositions, 3);
-  const bladeColors = new THREE.Float32BufferAttribute(new Float32Array(BLADES * 9), 3);
-  for (let i = 0; i < BLADES; i++) {
+  const bladeColors = new THREE.Float32BufferAttribute(new Float32Array(bladeCount * 9), 3);
+  for (let i = 0; i < bladeCount; i++) {
     const a = random() * Math.PI * 2;
     const ratio = Math.sqrt(random()) * 0.98;
     const r = edgeRadius(a) * ratio;
@@ -315,7 +322,7 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
       const grown = blade.ratio >= look.grassFrom;
       const nearFeet = Math.min(1, 0.35 + blade.ratio * 0.9);
       const height = grown ? (0.022 + next() * 0.036) * nearFeet * look.grassHeight : 0;
-      const half = grown ? 0.0032 + next() * 0.0016 : 0;
+      const half = grown ? (0.0032 + next() * 0.0016) * bladeWidth : 0;
       const p = i * 3;
       bladePositionAttribute.setXYZ(p, blade.x - half, -0.004, blade.z);
       bladePositionAttribute.setXYZ(p + 1, blade.x + half, -0.004, blade.z);

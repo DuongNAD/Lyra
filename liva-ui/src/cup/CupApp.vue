@@ -128,6 +128,8 @@ import {
 } from './cupModelDiagnostics';
 import { useAvatarGround } from '../composables/useAvatarGround';
 import { normalizeGroundWeather } from '../utils/groundWeather';
+import { CUP_WEATHER_TTL_MS, parseCupWeatherDetail } from './cupWeather';
+import type { GroundWeather } from '../utils/groundWeather';
 import {
   formatCupFpsWindowProgressLine,
   formatCupFpsWindowSummaryLines,
@@ -1678,6 +1680,20 @@ function handleControl(message: CupControlInbound): void {
   }
 }
 
+// Nền dưới chân theo thời tiết lõi gửi; chưa có hoặc đã cũ thì chỉ còn bệ sáng.
+const cupWeather = ref<GroundWeather | null>(null);
+let cupWeatherExpiry: ReturnType<typeof setTimeout> | null = null;
+function applyCupWeather(weather: GroundWeather): void {
+  cupWeather.value = weather;
+  if (cupWeatherExpiry) clearTimeout(cupWeatherExpiry);
+  cupWeatherExpiry = setTimeout(() => {
+    cupWeather.value = null;
+  }, CUP_WEATHER_TTL_MS);
+}
+onUnmounted(() => {
+  if (cupWeatherExpiry) clearTimeout(cupWeatherExpiry);
+});
+
 function handleEnvelope(envelope: BodyLinkEnvelope): void {
   const { message } = envelope;
 
@@ -1702,6 +1718,8 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
       engineRef.value?.setThinking?.(state === 'thinking');
       engineRef.value?.setListening?.(state === 'listening');
       engineRef.value?.setSpeaking?.(state === 'speaking');
+      const weather = parseCupWeatherDetail(detail);
+      if (weather) applyCupWeather(weather);
       const parsedTimer = parseCupTimerDetail(detail);
       if (parsedTimer) {
         cupTimerOverlay.value = parsedTimer.mode === 'clear' ? null : parsedTimer;
