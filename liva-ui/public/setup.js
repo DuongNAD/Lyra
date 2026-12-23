@@ -40,7 +40,7 @@ const THONG_TIN_NHOM_THAN_THIEN = {
   },
   'tts-premium': {
     name: 'Giọng đọc tiếng Việt tự nhiên (VieNeu)',
-    broken: 'Chưa bật giọng VieNeu; Lyra sẽ dùng giọng tiếng Việt tiêu chuẩn.',
+    broken: 'Chưa có giọng Trúc Ly. Nếu cũng không có giọng tiêu chuẩn thì Lyra chỉ trả lời bằng chữ.',
   },
   'tts-voice-clone': {
     name: 'Nhân bản giọng nói cá nhân (tuỳ chọn)',
@@ -189,10 +189,143 @@ const moTaProfile = (id) => {
   if (id === 'minimal')
     return 'Cơ bản — đủ trò chuyện, nghe (Nemotron), nói bằng giọng Trúc Ly và bộ nhớ dài hạn'
   if (id === 'gọn')
-    return 'Gọn — như gói Cơ bản nhưng không tải giọng Trúc Ly; Lyra nói bằng giọng tiêu chuẩn'
+    return 'Gọn — như gói Cơ bản nhưng không tải giọng Trúc Ly; Lyra nói bằng giọng tiêu chuẩn (chỉ dùng phi thương mại)'
   if (id === 'full')
     return 'Đầy đủ — gói Cơ bản, thêm nhìn màn hình và nghe tiếng Việt chất lượng cao (Parakeet)'
   return 'Gói ' + id
+}
+
+const TEN_GIAY_PHEP = {
+  'LicenseRef-OpenMDW-1.1': 'OpenMDW 1.1',
+  'LicenseRef-NVIDIA-Open-Model-License': 'NVIDIA Open Model License',
+  'CC-BY-4.0': 'CC BY 4.0',
+  'CC-BY-4.0 AND LicenseRef-Lessac-Blizzard-2013': 'CC BY 4.0 và giấy phép dữ liệu Lessac',
+}
+
+const laPhiThuongMai = (license) => /Lessac|-NC(-|$)|non-?commercial/i.test(String(license ?? ''))
+
+// Trang chủ của kho chứa tệp, để người dùng đọc giới thiệu trước khi tải.
+const trangKho = (url) => {
+  const [, may, chu, kho] = /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)/.exec(String(url ?? '')) ?? []
+  if (!may) return null
+  const goc = may === 'raw.githubusercontent.com' ? 'github.com' : may
+  return { url: 'https://' + goc + '/' + chu + '/' + kho, ten: chu + '/' + kho }
+}
+
+const linkNgoai = (url, chu) =>
+  '<a href="' + thoatHtml(url) + '" data-ngoai>' + thoatHtml(chu) + '</a>'
+
+// Lệnh dán vào dòng lệnh của chính máy này: chỉ các tệp còn thiếu, và so SHA-256 vì
+// tệp tải bằng tay không đi qua bộ kiểm của lõi.
+const lenhTai = (sources) => {
+  const ds = sources.filter((f) => f.url && !f.present)
+  if (!ds.length) return ''
+  if (ds[0].path.includes('\\')) {
+    const q = (s) => "'" + String(s).replace(/'/g, "''") + "'"
+    return [
+      // curl.exe không nhận đường dẫn có dấu tiếng Việt (tên người dùng Windows), nên vào
+      // thư mục trước rồi chỉ đưa tên tệp cho nó.
+      'function Tai($u, $p, $h) { $d = Split-Path $p; [void][IO.Directory]::CreateDirectory($d); ' +
+        'Push-Location -LiteralPath $d; curl.exe -L --fail -C - -o (Split-Path $p -Leaf) $u; Pop-Location; ' +
+        'if ((Test-Path -LiteralPath $p) -and (Get-FileHash -LiteralPath $p).Hash -eq $h) { "OK   $p" } ' +
+        'else { "LOI  $p  -> xoa tep nay roi chay lai" } }',
+      ...ds.map((f) => 'Tai ' + [f.url, f.path, f.sha256].map(q).join(' ')),
+    ].join('\r\n') + '\r\n'
+  }
+  const q = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'"
+  return [
+    'tai() { curl -L --fail --create-dirs -C - -o "$2" "$1"; echo "$3  $2" | shasum -a 256 -c -; }',
+    ...ds.map((f) => 'tai ' + [f.url, f.path, f.sha256].map(q).join(' ')),
+  ].join('\n') + '\n'
+}
+
+let nguonHienTai = []
+
+function veNguon(sources) {
+  // Lõi cũ không gửi danh sách này: giữ các mục ẩn.
+  nguonHienTai = Array.isArray(sources) ? sources.filter((f) => f && f.url && f.path) : []
+  const co_ = nguonHienTai.length > 0
+  for (const id of ['muc-nguon', 'muc-tu-tai']) $(id).hidden = !co_
+  $('dong-y').hidden = !nguonHienTai.some((f) => !f.present)
+  $('dong-y-phi-thuong-mai').hidden = !nguonHienTai.some((f) => laPhiThuongMai(f.license))
+  $('lenh-tai').hidden = true
+  if (!co_) return
+
+  const nhom = new Map()
+  for (const f of nguonHienTai) {
+    if (!nhom.has(f.group)) nhom.set(f.group, [])
+    nhom.get(f.group).push(f)
+  }
+  $('nguon-list').innerHTML = [...nhom]
+    .map(([khoa, ds]) => {
+      const kho = new Map(ds.map((f) => trangKho(f.url)).filter(Boolean).map((k) => [k.url, k.ten]))
+      const phep = new Map(ds.map((f) => [f.license, f.licenseUrl]))
+      const phi = ds.some((f) => laPhiThuongMai(f.license))
+      return (
+        '<div class="nguon-dong"><div class="nguon-ten"><span>' +
+        thoatHtml(nhanNhomThanThien({ key: khoa, name: khoa })) +
+        '</span><span class="trangthai">' + co(ds.reduce((t, f) => t + f.bytes, 0)) + '</span></div>' +
+        '<div class="nguon-link"><span>Nguồn: ' +
+        [...kho].map(([u, t]) => linkNgoai(u, t)).join(', ') +
+        '</span><span>Giấy phép: ' +
+        [...phep]
+          .map(([l, u]) => (u ? linkNgoai(u, TEN_GIAY_PHEP[l] ?? l) : thoatHtml(l || 'chưa rõ')))
+          .join(', ') +
+        '</span></div>' +
+        (phi ? '<div class="nguon-canhbao">Chỉ dùng cho mục đích phi thương mại.</div>' : '') +
+        '</div>'
+      )
+    })
+    .join('')
+
+  $('ten-dong-lenh').textContent = nguonHienTai[0].path.includes('\\') ? 'PowerShell' : 'Terminal'
+  const thieu = nguonHienTai.filter((f) => !f.present)
+  $('chep-lenh').disabled = !thieu.length
+  $('tu-tai-list').innerHTML = thieu
+    .map(
+      (f) =>
+        '<div class="nguon-dong"><div class="nguon-ten">' +
+        linkNgoai(f.url, f.dest.split('/').pop()) +
+        '<span class="trangthai">' + co(f.bytes) + '</span></div>' +
+        '<code class="cho-dat">' + thoatHtml(f.path) + '</code></div>'
+    )
+    .join('')
+}
+
+async function chepLenhTai() {
+  const lenh = lenhTai(nguonHienTai)
+  if (!lenh) return
+  try {
+    await navigator.clipboard.writeText(lenh)
+    $('tu-tai-ghichu').textContent = 'Đã sao chép. Dán vào ' + $('ten-dong-lenh').textContent + ' rồi nhấn Enter.'
+  } catch {
+    $('lenh-tai').textContent = lenh
+    $('lenh-tai').hidden = false
+    $('tu-tai-ghichu').textContent = 'Không sao chép tự động được. Hãy bôi đen đoạn lệnh dưới đây để chép.'
+  }
+}
+
+async function kiemLai() {
+  $('tu-tai-ghichu').textContent = 'Đang kiểm tra…'
+  ketQuaLuot = null
+  await veTrangThai()
+  const thieu = nguonHienTai.filter((f) => !f.present).length
+  $('tu-tai-ghichu').textContent = thieu
+    ? 'Còn thiếu ' + thieu + ' tệp, xem danh sách dưới.'
+    : 'Đã đủ tệp. Hãy thoát hẳn rồi mở lại Lyra để nạp mô hình.'
+}
+
+async function moLinkNgoai(ev) {
+  const a = ev.target && ev.target.closest ? ev.target.closest('a[data-ngoai]') : null
+  if (!a) return
+  // Link phải mở ở trình duyệt; để mặc định thì trang tải chiếm mất cửa sổ này.
+  ev.preventDefault()
+  const url = a.getAttribute('href')
+  try {
+    await layTauri().core.invoke('plugin:opener|open_url', { url })
+  } catch {
+    hienThongBaoThuMuc('Không mở được trình duyệt. Địa chỉ là: ' + url)
+  }
 }
 
 let dangTai = false
@@ -308,12 +441,15 @@ async function veTrangThai() {
 
   // Lõi cũ không gửi trường này — chỉ cảnh báo khi lõi nói rõ là không thấy.
   const canhBaoEspeak = $('canhbao-espeak')
-  if (canhBaoEspeak) canhBaoEspeak.hidden = st.espeakFound !== false
+  // Chỉ giọng Piper (gói Gọn) cần espeak-ng; giọng Trúc Ly thì không.
+  const dungPiper = st.groups.some((g) => g.key === 'tts-vi')
+  if (canhBaoEspeak) canhBaoEspeak.hidden = st.espeakFound !== false || !dungPiper
 
   if (st.profile) {
     profileDangChon = st.profile
   }
   veDanhSachProfile(st.profiles)
+  veNguon(st.sources)
 
   $('danhsach').innerHTML = st.groups
     .map((g) => {
@@ -569,6 +705,9 @@ if ($('chon-thu-muc')) {
   $('chon-thu-muc').addEventListener('click', chonThuMucModel)
 }
 $('bo').addEventListener('click', boQua)
+$('chep-lenh').addEventListener('click', chepLenhTai)
+$('kiem-lai').addEventListener('click', kiemLai)
+for (const id of ['nguon-list', 'tu-tai-list']) $(id).addEventListener('click', moLinkNgoai)
 
 window.__LIVA_SETUP__ = {
   veTrangThai,
@@ -580,6 +719,7 @@ window.__LIVA_SETUP__ = {
   coTocDo,
   dinhDangEta,
   chuoiTocDoVaEta,
+  lenhTai,
   chonProfile: (p) => {
     profileDangChon = p
   },

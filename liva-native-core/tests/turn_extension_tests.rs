@@ -4,7 +4,9 @@
 //! bằng `note_turn_incomplete` (đúng điểm coordinator gọi sau mỗi lần hỏi).
 
 use liva_native_core::webrtc::session::{TurnAudioAction, TurnAudioBuffer};
-use liva_native_core::webrtc::turn_taking::TURN_EXTEND_MAX_MS;
+use liva_native_core::webrtc::turn_taking::{
+    DEFAULT_TURN_EXTEND_MS, TURN_EXTEND_MAX_MS, TURN_EXTEND_MIN_MS,
+};
 use liva_native_core::webrtc::vad::VadEvent;
 
 const CHUNK: usize = 512; // 32 ms @ 16 kHz, đúng một khung VAD
@@ -133,7 +135,8 @@ fn hint_does_not_leak_into_next_turn() {
 
 #[test]
 fn default_extension_ceiling_is_named_and_bounded() {
-    // Hằng số chưa đo: chỉ khẳng định nó có giới hạn hữu hạn và không rỗng.
-    const { assert!(TURN_EXTEND_MAX_MS > 0) };
+    const { assert!(TURN_EXTEND_MIN_MS > 0) };
+    const { assert!(DEFAULT_TURN_EXTEND_MS >= TURN_EXTEND_MIN_MS) };
+    const { assert!(DEFAULT_TURN_EXTEND_MS <= TURN_EXTEND_MAX_MS) };
     const { assert!(TURN_EXTEND_MAX_MS <= 3000) };
 }

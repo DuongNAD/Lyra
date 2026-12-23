@@ -311,7 +311,7 @@ impl VoiceCoordinator {
         // R5-3: tắt mặc định (`LIVA_TURN_EXTEND_ENABLED`), chưa đo trên giọng thật.
         turn_buffer.set_turn_extension(
             crate::webrtc::turn_taking::turn_extend_enabled(),
-            crate::webrtc::turn_taking::TURN_EXTEND_MAX_MS,
+            crate::webrtc::turn_taking::turn_extend_max_ms(),
         );
         let turn_audio = Arc::new(Mutex::new(turn_buffer));
         #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -774,7 +774,7 @@ impl VoiceCoordinator {
                             },
                         )) => {
                             info!(
-                                "[smart-turn:adaptive] model says incomplete utterance (p={:.3} < 0.50, cutoff={:.2}); only logged, turn still ends when VAD counts 14 frames",
+                                "[smart-turn:adaptive] model says incomplete utterance (p={:.3} < 0.50, cutoff={:.2}); held after VAD end only if LIVA_TURN_EXTEND_ENABLED is on",
                                 probability, cutoff_threshold
                             );
                             self.emit_event(VoiceIpcEvent::TextEvent {
