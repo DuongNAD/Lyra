@@ -262,3 +262,106 @@ fn binary_tu_choi_nguong_ngoai_khoang_va_duong_dan_classifier_doc_hai() {
         assert!(output.stdout.is_empty());
     }
 }
+
+struct FailingScorer;
+
+impl FrameScorer for FailingScorer {
+    type Error = FakeErr;
+
+    fn score_samples(&mut self, _samples: &[f32]) -> Result<Option<f32>, FakeErr> {
+        Err(FakeErr)
+    }
+}
+
+struct BrokenPipeWriter;
+
+impl io::Write for BrokenPipeWriter {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(io::Error::new(io::ErrorKind::BrokenPipe, "ống gãy"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::BrokenPipe, "ống gãy"))
+    }
+}
+
+#[test]
+fn scorer_loi_va_broken_pipe_tra_stream_error_va_bo_byte_le() {
+    let mut out = Vec::new();
+    let err = run_stream(
+        Cursor::new(pcm_bytes_for_steps(1)),
+        &mut out,
+        &mut FailingScorer,
+        DetectorConfig::default(),
+    )
+    .expect_err("lỗi scorer phải trả StreamError::Scorer");
+    assert!(matches!(err, StreamError::Scorer(_)));
+
+    let mut scorer_pipe = FakeScorer::from_scores([Some(0.9)]);
+    let err_pipe = run_stream(
+        Cursor::new(pcm_bytes_for_steps(1)),
+        BrokenPipeWriter,
+        &mut scorer_pipe,
+        DetectorConfig::default(),
+    )
+    .expect_err("broken pipe phải trả StreamError::Io");
+    assert!(matches!(err_pipe, StreamError::Io(ref e) if e.kind() == io::ErrorKind::BrokenPipe));
+
+    // Byte lẻ cuối luồng (ví dụ 5 byte = 2 mẫu + 1 byte dư) không panic và vẫn chỉ chấm 1 lần.
+    let mut scorer_odd = FakeScorer::from_scores([Some(0.1)]);
+    let mut out_odd = Vec::new();
+    let stats = run_stream(
+        Cursor::new(vec![0u8; 5]),
+        &mut out_odd,
+        &mut scorer_odd,
+        DetectorConfig::default(),
+    )
+    .expect("byte lẻ cuối luồng phải được bỏ qua sạch");
+    assert_eq!(stats.infer_count, 1);
+    assert_eq!(stats.wake_count, 0);
+}
+
+#[test]
+fn ld08_04_reduce_classifier_scores_handles_warmup_finite_and_non_finite() {
+    use std::collections::HashMap;
+    assert_eq!(
+        liva_cup_wake::reduce_classifier_scores(HashMap::new()),
+        Ok(None),
+        "HashMap rỗng lúc warmup phải trả Ok(None)"
+    );
+    let mut mixed = HashMap::new();
+    mixed.insert("a".to_string(), f32::NAN);
+    mixed.insert("b".to_string(), 0.71);
+    assert_eq!(
+        liva_cup_wake::reduce_classifier_scores(mixed),
+        Ok(Some(0.71))
+    );
+    let mut bad = HashMap::new();
+    bad.insert("a".to_string(), f32::NAN);
+    assert!(liva_cup_wake::reduce_classifier_scores(bad).is_err());
+}
+
+#[test]
+fn ld08_07_bad_sha256_format_exits_2() {
+    let bin = env!("CARGO_BIN_EXE_liva-cup-wake");
+    let hex = "a".repeat(64);
+    let out = Command::new(bin)
+        .args([
+            "--model-dir",
+            "/khong-ton-tai",
+            "--melspec-sha256",
+            "bad-hex",
+            "--embedding-sha256",
+            &hex,
+            "--classifier-sha256",
+            &hex,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear()
+        .output()
+        .expect("chạy binary");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+}
