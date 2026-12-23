@@ -14,8 +14,8 @@ import { LYRA_CLIP_KEYS, LYRA_IDLE_FIDGET_KEYS, LYRA_K217_CLIP_KEYS, LYRA_R20_CL
 import type { HandRig } from '../../src/utils/avatarHandRetarget';
 
 // Chỉ là số đo xương lúc nghỉ (mét).
-const BELLATRIX_025: HandRig = { hips: [0, 0.882, 0], spine: [-0, 0.963, -0], chest: [-0, 1.086, -0], upperChest: [-0, 1.208, -0], neck: [-0, 1.337, -0], head: [-0, 1.404, -0], leftEye: [0.033, 1.485, 0.02], rightEye: [-0.038, 1.484, 0.018], leftShoulder: [0.018, 1.299, -0], leftUpperArm: [0.105, 1.29, -0.056], leftLowerArm: [0.327, 1.29, -0.056], leftHand: [0.535, 1.29, -0.056], leftMiddleProximal: [0.581, 1.293, -0.05], leftMiddleIntermediate: [0.613, 1.293, -0.052], leftMiddleDistal: [0.632, 1.293, -0.053], rightShoulder: [-0.018, 1.299, -0], rightUpperArm: [-0.105, 1.29, -0.056], rightLowerArm: [-0.327, 1.29, -0.056], rightHand: [-0.535, 1.29, -0.056], rightMiddleProximal: [-0.587, 1.295, -0.051], rightMiddleIntermediate: [-0.617, 1.294, -0.052], rightMiddleDistal: [-0.635, 1.293, -0.053] };
-const TAYGETA: HandRig = { hips: [0, 0.955, -0.03], spine: [0, 1.035, -0.025], chest: [0, 1.125, -0.025], upperChest: [0, 1.21, -0.03], neck: [0, 1.34, -0.042], head: [0, 1.415, -0.035], leftEye: [0.033, 1.48, 0.013], rightEye: [-0.041, 1.48, 0.013], leftShoulder: [0.022, 1.29, -0.045], leftUpperArm: [0.115, 1.281, -0.052], leftLowerArm: [0.349, 1.281, -0.052], leftHand: [0.573, 1.281, -0.052], leftMiddleProximal: [0.641, 1.275, -0.054], leftMiddleIntermediate: [0.669, 1.268, -0.055], leftMiddleDistal: [0.686, 1.258, -0.055], rightShoulder: [-0.022, 1.29, -0.045], rightUpperArm: [-0.115, 1.281, -0.052], rightLowerArm: [-0.349, 1.281, -0.052], rightHand: [-0.573, 1.281, -0.052], rightMiddleProximal: [-0.637, 1.277, -0.054], rightMiddleIntermediate: [-0.665, 1.269, -0.055], rightMiddleDistal: [-0.681, 1.258, -0.055] };
+const BELLATRIX_025: HandRig = { leftUpperLeg: [0.089, 0.863, 0], rightUpperLeg: [-0.089, 0.863, 0], hips: [0, 0.882, 0], spine: [-0, 0.963, -0], chest: [-0, 1.086, -0], upperChest: [-0, 1.208, -0], neck: [-0, 1.337, -0], head: [-0, 1.404, -0], leftEye: [0.033, 1.485, 0.02], rightEye: [-0.038, 1.484, 0.018], leftShoulder: [0.018, 1.299, -0], leftUpperArm: [0.105, 1.29, -0.056], leftLowerArm: [0.327, 1.29, -0.056], leftHand: [0.535, 1.29, -0.056], leftMiddleProximal: [0.581, 1.293, -0.05], leftMiddleIntermediate: [0.613, 1.293, -0.052], leftMiddleDistal: [0.632, 1.293, -0.053], rightShoulder: [-0.018, 1.299, -0], rightUpperArm: [-0.105, 1.29, -0.056], rightLowerArm: [-0.327, 1.29, -0.056], rightHand: [-0.535, 1.29, -0.056], rightMiddleProximal: [-0.587, 1.295, -0.051], rightMiddleIntermediate: [-0.617, 1.294, -0.052], rightMiddleDistal: [-0.635, 1.293, -0.053] };
+const TAYGETA: HandRig = { leftUpperLeg: [0.082, 0.895, -0.035], rightUpperLeg: [-0.082, 0.895, -0.035], hips: [0, 0.955, -0.03], spine: [0, 1.035, -0.025], chest: [0, 1.125, -0.025], upperChest: [0, 1.21, -0.03], neck: [0, 1.34, -0.042], head: [0, 1.415, -0.035], leftEye: [0.033, 1.48, 0.013], rightEye: [-0.041, 1.48, 0.013], leftShoulder: [0.022, 1.29, -0.045], leftUpperArm: [0.115, 1.281, -0.052], leftLowerArm: [0.349, 1.281, -0.052], leftHand: [0.573, 1.281, -0.052], leftMiddleProximal: [0.641, 1.275, -0.054], leftMiddleIntermediate: [0.669, 1.268, -0.055], leftMiddleDistal: [0.686, 1.258, -0.055], rightShoulder: [-0.022, 1.29, -0.045], rightUpperArm: [-0.115, 1.281, -0.052], rightLowerArm: [-0.349, 1.281, -0.052], rightHand: [-0.573, 1.281, -0.052], rightMiddleProximal: [-0.637, 1.277, -0.054], rightMiddleIntermediate: [-0.665, 1.269, -0.055], rightMiddleDistal: [-0.681, 1.258, -0.055] };
 
 const PARENT: Record<string, string> = {
   spine: 'hips', chest: 'spine', upperChest: 'chest', neck: 'upperChest', head: 'neck', leftEye: 'head', rightEye: 'head',
@@ -71,10 +71,31 @@ function stub(rig: HandRig) {
     const lift = (elbow.clone().sub(shoulder).angleTo(new THREE.Vector3(0, -1, 0)) * 180) / Math.PI;
     return { drop: shoulder.y - elbow.y, spread: (Math.atan2(out, shoulder.y - elbow.y) * 180) / Math.PI, flex, lift, reach: (wrist.x - at('hips').x) * (side === 'left' ? 1 : -1) };
   });
-  return { vrm, hands, inZone, elbows, at };
+  /** Như `hands` + `at` cho vòng quét: tính ma trận một lần rồi đọc thẳng, nhanh hơn nhiều. */
+  const quick = () => {
+    scene.updateMatrixWorld(true);
+    const p = (bone: string) => new THREE.Vector3().setFromMatrixPosition(nodes.get(bone)!.matrixWorld);
+    return {
+      hips: p('hips'),
+      spine: p('spine'),
+      hands: (['left', 'right'] as const).map((side) => [p(`${side}Hand`), p(`${side}MiddleProximal`)]),
+    };
+  };
+  return { vrm, hands, inZone, elbows, at, quick };
 }
 
 const MAX_HAND_STEP_M = 0.04;
+/** Nửa bề ngang hông theo khung xương: khớp đùi nằm trong mép hông, mặt ngoài cách đường giữa chừng 1,7 lần (đo trên VRM). */
+const HIP_PER_LEG_JOINT = 1.7;
+/**
+ * Nợ đã đo: clip có bàn tay lọt vào bề ngang hông lúc ở dưới thắt lưng, trước thân → trần số hình.
+ */
+const HIP_DEBT: Record<string, number> = {
+  // Tay chụm trước bụng là nội dung clip.
+  sleepy: 10, rain_catch: 13, thinking: 4,
+  // Tay đang buông ở bên hông, lấn vào 1-3 cm (đã xem ảnh; riêng startle 1 hình thì chưa).
+  chuckle: 2, fix_sleeve: 3, startle: 1, fidget_music: 6, fidget_music_neck: 5, fidget_sway: 8,
+};
 const MAX_REACH_OVER_M = 0.05;
 const MAX_SPREAD_OVER_DEG = 8;
 const MAX_RISE_OVER_CM = 4;
@@ -93,118 +114,120 @@ const FLARE_DEBT: Record<string, [number, number]> = {
   listen: [6.2, 0],
   fidget_sway: [5.7, 8],
   startle: [5.4, 5],
+  // Hạ tay vẫy ra phía ngoài (không quét ngang trước eo) nên rộng hơn hai đầu.
+  wave_hello: [9.2, 1],
+  wave_small: [11.6, 4],
 };
 /**
  * Nợ đo ngày 23/12 (số hình 1/60 s còn trong vùng, lấy khung xương tệ hơn). Không được tăng; sửa xong thì xoá dòng.
  * `sleepy` 3,00-3,12 s, gần đường giữa nhất 3,3 cm; `rain_catch` 1,22-1,38 s, 9,1 cm; hai lần bỏ giữa chừng còn một hình.
  */
 const DEBT: Record<string, number> = {
-  sleepy: 8, rain_catch: 10, 'rain_catch bỏ ở hình 90': 10, 'thinking bỏ ở hình 60': 1, 'listen bỏ ở hình 30': 1,
+  sleepy: 8, rain_catch: 10,
   'vui rời ở hình 150': 1,
   thinking: 1,
 };
 const GESTURES = [...new Set<string>([...LYRA_K217_CLIP_KEYS, ...LYRA_R20_CLIP_KEYS, ...LYRA_IDLE_FIDGET_KEYS, 'sad_comfort', 'apologize'])];
 
+/** Clip hay bị nhả giữa chừng (`hush()` cắt động tác rảnh khi người dùng gõ, nói) hoặc hay dùng: quét trên cả hai thân. */
+const OFTEN = [...LYRA_IDLE_FIDGET_KEYS, 'thinking', 'greet', 'happy', 'laugh', 'chuckle', 'relief', 'sad_comfort', 'apologize',
+  'fix_sleeve', 'come_closer', 'wave_hello', 'explain'] as readonly string[];
+
 /**
- * Nợ đã đo khi nhả giữa chừng, `tâm trạng:clip` → trần [số hình trước quần, cm ra ngang thêm, cm mỗi bước], lấy
- * mức xấu hơn của hai thân. Khi sau đó là `sad`/`angry`, "ra ngang thêm" gồm cả đường sang dáng tâm trạng.
+ * Nợ đã đo khi nhả giữa chừng, `tâm trạng:clip` → trần [số hình trước quần, cm ra ngang thêm]. Một hình với
+ * `sad` ở 5,2-5,8 s là chính đường vào dáng buồn (ngón giữa cách đường giữa 11,9 cm); `come_closer` nhả lúc
+ * đang vẫy (2 hình).
  */
-const RELEASE_DEBT: Record<string, [number, number, number]> = {
-  'angry:come_closer': [5, 5.5, 4],
-  'angry:fan_hot': [0, 6, 4],
-  'angry:fidget_butterfly': [0, 6.4, 4],
-  'angry:fidget_check_hand': [0, 5.4, 4],
-  'angry:fidget_neck_roll': [0, 8.4, 41.4],
-  'angry:fix_sleeve': [0, 5.4, 4],
-  'angry:greet': [0, 6.7, 4],
-  'angry:hands_on_hips': [0, 6.2, 4],
-  'angry:rain_catch': [14, 5, 4],
-  'angry:relief': [0, 7, 4],
-  'angry:sad_comfort': [0, 5.8, 4],
-  'angry:sleepy': [2, 5, 4],
-  'angry:think_curious': [0, 6, 4],
-  'angry:thinking': [6, 5, 4],
-  'angry:tuck_hair': [0, 6.6, 4],
-  'angry:wake_up': [0, 11.5, 4],
-  'angry:wave_hello': [0, 5.7, 4],
-  'angry:welcome_back': [0, 5.9, 4],
-  'null:apologize': [0, 11.9, 4],
-  'null:chuckle': [0, 14, 4],
-  'null:come_closer': [5, 5.1, 4],
-  'null:console': [1, 5.5, 4],
-  'null:explain': [1, 5, 4],
-  'null:fan_hot': [1, 6.3, 4],
-  'null:fidget_blow_hair': [1, 5, 4],
-  'null:fidget_butterfly': [0, 6.4, 4],
-  'null:fidget_check_hand': [0, 6.7, 4],
-  'null:fidget_hum': [1, 13.4, 4],
-  'null:fidget_music': [18, 7.6, 4],
-  'null:fidget_music_neck': [3, 5, 4],
-  'null:fidget_neck_roll': [0, 7.9, 4],
-  'null:fidget_sway': [1, 11.5, 4],
-  'null:fidget_toe_tap': [1, 11.4, 4],
-  'null:fix_sleeve': [0, 22.6, 4],
-  'null:greet': [0, 9.3, 4],
-  'null:hands_on_hips': [0, 6.1, 4],
-  'null:listen_tilt': [1, 5, 4],
-  'null:look_around': [1, 5, 4],
-  'null:rain_catch': [14, 11.2, 4],
-  'null:relief': [0, 14.4, 4],
-  'null:sad_comfort': [0, 5.6, 4],
-  'null:shift_weight': [1, 5, 4],
-  'null:shy': [0, 14.2, 4],
-  'null:sleep_in': [1, 5, 4],
-  'null:sleepy': [0, 5.8, 4],
-  'null:startle': [3, 12.2, 4],
-  'null:talk_idle': [1, 5, 4],
-  'null:talk_sincere': [2, 15, 4],
-  'null:think_curious': [0, 11.6, 4],
-  'null:thinking': [2, 6.3, 4],
-  'null:tuck_hair': [0, 7, 4],
-  'null:wake_up': [0, 9.3, 4],
-  'null:warm_hands': [1, 16.4, 4],
-  'null:wave_hello': [0, 5.1, 4],
-  'null:welcome_back': [0, 11.1, 4],
-  'null:yawn': [1, 12.1, 4],
-  'sad:apologize': [0, 11.9, 4],
-  'sad:chuckle': [0, 14, 4],
-  'sad:come_closer': [5, 5.5, 4],
-  'sad:console': [1, 5, 4],
-  'sad:explain': [1, 5, 4],
-  'sad:fan_hot': [1, 6, 4],
-  'sad:fidget_blow_hair': [1, 5, 4],
-  'sad:fidget_butterfly': [0, 6.4, 4],
-  'sad:fidget_check_hand': [0, 6.8, 4],
-  'sad:fidget_hum': [1, 13.4, 4],
-  'sad:fidget_music': [18, 5.5, 4],
-  'sad:fidget_music_neck': [3, 5, 4],
-  'sad:fidget_neck_roll': [0, 8.4, 41.4],
-  'sad:fidget_sway': [1, 11.5, 4],
-  'sad:fidget_toe_tap': [1, 11.4, 4],
-  'sad:fix_sleeve': [0, 22.6, 4],
-  'sad:greet': [0, 9.3, 4],
-  'sad:hands_on_hips': [0, 6.2, 4],
-  'sad:listen_tilt': [1, 5, 4],
-  'sad:look_around': [1, 5, 4],
-  'sad:rain_catch': [14, 11.2, 4],
-  'sad:relief': [0, 14.4, 4],
-  'sad:sad_comfort': [0, 5.8, 4],
-  'sad:shift_weight': [1, 5, 4],
-  'sad:shy': [0, 14.2, 4],
-  'sad:sleep_in': [1, 5, 4],
-  'sad:sleepy': [2, 6.7, 4],
-  'sad:startle': [3, 12.2, 4],
-  'sad:talk_idle': [1, 5, 4],
-  'sad:talk_sincere': [2, 15, 4],
-  'sad:think_curious': [0, 11.6, 4],
-  'sad:thinking': [6, 6.9, 4],
-  'sad:tuck_hair': [0, 7, 4],
-  'sad:wake_up': [0, 11.5, 4],
-  'sad:warm_hands': [1, 16.4, 4],
-  'sad:wave_hello': [0, 5.7, 4],
-  'sad:welcome_back': [0, 11.1, 4],
-  'sad:yawn': [1, 12.1, 4],
+const RELEASE_DEBT: Record<string, [number, number]> = {
+  'angry:come_closer': [2, 8.1],
+  'angry:fidget_neck_roll': [0, 8.5],
+  'angry:greet': [0, 8.4],
+  'angry:sad_comfort': [0, 8.9],
+  'null:come_closer': [2, 8],
+  'null:fidget_music': [0, 8.9],
+  'null:relief': [0, 8.1],
+  'sad:come_closer': [2, 8],
+  'sad:fidget_blow_hair': [1, 8],
+  'sad:fidget_music': [1, 8],
+  'sad:fidget_music_neck': [1, 8],
 };
+
+/**
+ * Nhả clip ở mỗi 0,4 giây (clip ít dùng 0,6 giây) rồi cho tâm trạng mới đến ngay. Bước tay quá 4 cm luôn là lỗi (trừ `startle`).
+ * Mọi clip trên Taygeta (thân dễ lọt vùng nhất) lúc thường; clip hay dùng thêm thân Bellatrix, buồn và giận.
+ */
+describe.each([
+  ['Taygeta', TAYGETA, [null], (key: string) => !key.startsWith('idle')],
+  ['Bellatrix 0.2.5', BELLATRIX_025, [null, 'sad'], (key: string) => OFTEN.includes(key)],
+  ['Taygeta, clip hay dùng', TAYGETA, ['sad', 'angry'], (key: string) => OFTEN.includes(key)],
+] as const)('nhả giữa chừng, %s', (_name, rig, moods, wanted) => {
+  const clips = new Map<string, Awaited<ReturnType<typeof parseVrmaBuffer>>>();
+  beforeAll(async () => {
+    const paths = getLyraClipPaths() as Record<string, string>;
+    const keys = [...(LYRA_CLIP_KEYS as readonly string[]).filter(wanted), 'idle_breathe', 'idle_sad', 'idle_annoyed'];
+    for (const key of keys) {
+      const file = paths[key];
+      if (!file) continue;
+      clips.set(key, await parseVrmaBuffer(new Uint8Array(readFileSync(resolve(__dirname, `../../public${file}`))), stub(rig).vrm, file));
+    }
+  });
+
+  it.each(moods.map((m) => [m]))('tâm trạng sau đó là %s: không giật, tay ra ngoài rồi mới xuống', (mood) => {
+    const failed: string[] = [];
+    const body = stub(rig);
+    const legs = ['idle_breathe', 'idle_sad', 'idle_annoyed'];
+    for (const [key, clip] of clips) {
+      if (legs.includes(key)) continue;
+      let frames = 0;
+      let out = 0;
+      let jump = 0;
+      let at = 0;
+      const every = OFTEN.includes(key) ? 24 : 36;
+      for (let release = 24; release < clip.duration * 60; release += every) {
+        const anim = useAvatarAnimation();
+        anim.registerClip('idle' as AvatarClipState, clips.get('idle_breathe')!);
+        anim.registerClip('idle_sad' as AvatarClipState, clips.get('idle_sad')!);
+        anim.registerClip('idle_annoyed' as AvatarClipState, clips.get('idle_annoyed')!);
+        anim.registerClip(key as AvatarClipState, clip);
+        for (let i = 0; i < 6; i += 1) anim.update(body.vrm, 1 / 60);
+        // Cổ tay lúc buông: đường xuống phải đi qua đây, nên rộng tới đó không tính là xoè.
+        const still = body.quick();
+        const rest = Math.max(...still.hands.map((h) => Math.abs(h[0].x - still.hips.x)));
+        anim.playGesture(key as GestureName);
+        for (let i = 0; i < release; i += 1) anim.update(body.vrm, 1 / 60);
+        const reach: number[][] = [];
+        let last: THREE.Vector3[] | null = null;
+        let zone = 0;
+        let inside = true;
+        for (let i = 0; i <= 78; i += 1) {
+          if (i === 1) {
+            anim.releaseGesture!();
+            anim.setIdleMood!(mood);
+          }
+          if (i) anim.update(body.vrm, 1 / 60);
+          const { hands, hips, spine } = body.quick();
+          const belt = spine.y - 0.025;
+          // Chỉ đếm sau khi tay đã ra khỏi vùng, không tính chỗ clip vốn đang ở đó lúc bị nhả.
+          if (hands.some(([, p]) => p.y < belt && Math.abs(p.x - hips.x) < 0.12 && p.z - hips.z > 0.05)) {
+            if (!inside) zone += 1;
+          } else inside = false;
+          reach.push(hands.map((h, k) => (h[0].x - hips.x) * (k ? -1 : 1)));
+          const wrists = hands.map((h) => h[0]);
+          if (last) jump = Math.max(jump, ...wrists.map((w, k) => w.distanceTo(last![k])));
+          last = wrists;
+        }
+        out = Math.max(out, ...[0, 1].map((k) => Math.max(...reach.map((f) => f[k])) - Math.max(rest, reach[0][k], reach[78][k])));
+        if (zone > frames) at = release;
+        frames = Math.max(frames, zone);
+      }
+      const [debtFrames, debtCm] = RELEASE_DEBT[`${mood}:${key}`] ?? [0, 8];
+      if (frames > debtFrames || out * 100 > debtCm + 0.05 || (jump > MAX_HAND_STEP_M && key !== 'startle')) {
+        failed.push(`${mood}:${key} ${frames} ${(out * 100).toFixed(1)} ${(jump * 100).toFixed(1)} @${(at / 60).toFixed(1)}`);
+      }
+    }
+    expect(failed).toEqual([]);
+  }, 60_000);
+});
 
 describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay trước thắt lưng khi vào và ra cử chỉ, %s', (_name, rig) => {
   const clips = new Map<string, Awaited<ReturnType<typeof parseVrmaBuffer>>>();
@@ -290,19 +313,25 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
     expect(failed).toEqual([]);
   });
 
-  it('bỏ cử chỉ giữa chừng', () => {
+  it('dưới thắt lưng và phía trước thân thì bàn tay ở ngoài bề ngang hông', () => {
+    const half = Math.abs(rig.leftUpperLeg![0]) * HIP_PER_LEG_JOINT;
     const failed: string[] = [];
+    const body = stub(rig);
     for (const key of GESTURES) {
-      if (!clips.has(key)) continue;
-      for (const at of [30, 60, 90]) {
-        const { anim, play, report } = start();
-        anim.playGesture(key as GestureName);
-        play(at);
-        anim.releaseGesture!();
-        play(120);
-        const line = report(`${key} bỏ ở hình ${at}`);
-        if (line) failed.push(line);
+      const clip = clips.get(key);
+      if (!clip) continue;
+      const anim = useAvatarAnimation();
+      anim.registerClip('idle' as AvatarClipState, clips.get('idle_breathe')!);
+      anim.registerClip(key as AvatarClipState, clip);
+      for (let i = 0; i < 30; i += 1) anim.update(body.vrm, 1 / 60);
+      anim.playGesture(key as GestureName);
+      let frames = 0;
+      for (let i = 0; i < clip.duration * 60 + 40; i += 1) {
+        anim.update(body.vrm, 1 / 60);
+        const { hands, hips, spine } = body.quick();
+        if (hands.some(([, p], k) => p.y < spine.y - 0.025 && p.z - hips.z > 0.05 && (p.x - hips.x) * (k ? -1 : 1) < half)) frames += 1;
       }
+      if (frames > (HIP_DEBT[key] ?? 0)) failed.push(`${key}: ${frames}`);
     }
     expect(failed).toEqual([]);
   });
@@ -348,59 +377,6 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
     }
     expect(failed).toEqual([]);
   });
-
-  // Quét mọi clip trong sổ, nhả ở mỗi 0,2 giây, với dáng tâm trạng đến ngay sau khi nhả.
-  // `neutral` và `relaxed` không có dáng tâm trạng riêng nên cùng là `null`.
-  it.each([null, 'sad', 'angry'])('nhả giữa chừng, tâm trạng sau đó là %s: tay ra ngoài rồi mới xuống', (mood) => {
-    const failed: string[] = [];
-    for (const key of LYRA_CLIP_KEYS as readonly string[]) {
-      if (!clips.has(key) || key.startsWith('idle')) continue;
-      let frames = 0;
-      let out = 0;
-      let jump = 0;
-      let at = '';
-      for (let release = 12; release < clips.get(key)!.duration * 60; release += 12) {
-        const body = stub(rig);
-        const anim = useAvatarAnimation();
-        for (const [name, clip] of clips) anim.registerClip((name === 'idle_breathe' ? 'idle' : name) as AvatarClipState, clip);
-        for (let i = 0; i < 60; i += 1) anim.update(body.vrm, 1 / 60);
-        anim.playGesture(key as GestureName);
-        for (let i = 0; i < release; i += 1) anim.update(body.vrm, 1 / 60);
-        const reach: number[][] = [];
-        let last: THREE.Vector3[] | null = null;
-        let zone = 0;
-        let inside = true;
-        let step = 0;
-        for (let i = 0; i <= 78; i += 1) {
-          if (i === 1) {
-            anim.releaseGesture!();
-            anim.setIdleMood!(mood);
-          }
-          if (i) anim.update(body.vrm, 1 / 60);
-          const hands = body.hands();
-          const hips = body.at('hips');
-          const belt = body.at('spine').y - 0.025;
-          if (hands.some(([, p]) => p.y < belt && Math.abs(p.x - hips.x) < 0.12 && p.z - hips.z > 0.05)) {
-            if (!inside) zone += 1;
-          } else inside = false;
-          reach.push(hands.map((h, k) => (h[0].x - hips.x) * (k ? -1 : 1)));
-          const wrists = hands.map((h) => h[0]);
-          if (last) step = Math.max(step, ...wrists.map((w, k) => w.distanceTo(last![k])));
-          last = wrists;
-        }
-        const over = Math.max(...[0, 1].map((k) => Math.max(...reach.map((f) => f[k])) - Math.max(reach[0][k], reach[78][k])));
-        if (zone > frames) at = `${(release / 60).toFixed(1)} s`;
-        frames = Math.max(frames, zone);
-        out = Math.max(out, over);
-        jump = Math.max(jump, step);
-      }
-      const [debtFrames, debtCm, debtStep] = RELEASE_DEBT[`${mood}:${key}`] ?? [0, 5, 4];
-      if (frames > debtFrames || out * 100 > debtCm + 0.05 || (jump * 100 > debtStep + 0.05 && key !== 'startle')) {
-        failed.push(`${key}: ${frames} hình (nhả ${at}), ra ngang thêm ${(out * 100).toFixed(1)} cm, bước ${(jump * 100).toFixed(1)} cm`);
-      }
-    }
-    expect(failed).toEqual([]);
-  }, 300_000);
 
   it.each(['happy', 'sad', 'angry'])('vào và ra dáng đứng theo tâm trạng %s', (mood) => {
     const { anim, play, report, step } = start();

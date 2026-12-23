@@ -50,7 +50,7 @@ import {
   evaluateGestureEnvelope,
   smootherstep,
 } from "../utils/avatarMotionSoftener";
-import { gestureStateArms, armsFromHanging, stateArms } from "../utils/avatarStatePath";
+import { gestureStateArms, armsFromHanging, isArmHanging, type ArmPathMemory, stateArms } from "../utils/avatarStatePath";
 import { ARM_BONE_PATTERN, ARM_CHAIN_MIN_S, ARM_FADE_MAX_S, ARM_FADE_MAX_SHARE, armFadeS, armShare, armStepM, armTravelM, gestureClipTime, isHeadGesture } from "../utils/avatarArmFade";
 
 export type { LocomotionState, LyraClipKey };
@@ -626,6 +626,8 @@ function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose
 
 /** Quãng rút tay tối thiểu khi bỏ cử chỉ: đường vòng ngoài hông dài hơn đường thẳng. */
 const RELEASE_ARM_S = 0.85;
+/** Tay đang buông lúc nhả trả về dáng đứng nhanh gấp ngần này lần tay đang giơ. */
+const HANGING_RETURN = 4;
 
 /** Trả tay về dáng trạng thái dài hơn quãng nối một chút: tay bên buông phải đi vòng ngoài hông. */
 const STATE_RETURN_SHARE = 1.3;
@@ -872,7 +874,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   let outgoingHold: Pose | null = null;
   let outgoingHoldS = 0;
   /** Cử chỉ bị bỏ mà không có cử chỉ kế: dáng tay lúc bỏ và mốc bắt đầu rút (xem `releaseArms`). */
-  let released: { from: Pose; atS: number } | null = null;
+  let released: { from: Pose; atS: number; memory: ArmPathMemory; hang: Pose } | null = null;
   /** Cử chỉ hết giờ khi đang giữ dáng nghĩ/nghe: dáng tay lúc bắt đầu trả về và mốc thời gian đó. */
   let returnArms: { hold: Pose; fromS: number; kind: "think" | "chat" | "idle" } | null = null;
 
@@ -1528,7 +1530,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       const stateHeld = thinkingWeight > 0 || speakingWeight > 0 || listeningWeight > 0;
       // Còn đang giữ tay chờ cử chỉ kế thì chưa rút.
       if (!gesture && !stateHeld && !isHeadGesture(outgoingGesture) && outgoingGestureElapsed >= outgoingHoldS) {
-        released ??= { from: armBonesOf(lastApplied), atS: outgoingGestureElapsed };
+        released ??= { from: armBonesOf(lastApplied), atS: outgoingGestureElapsed, memory: new Map(), hang: armBonesOf(pose) };
       } else {
         released = null;
       }
@@ -1544,7 +1546,15 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         const sampledOut = sampleRetargetedClip(outClip, outTime, false);
         const under = pose;
         pose = overlayGesture(pose, { ...sampledOut, ...outgoingHold }, outWeight, outArm, legs);
-        if (released && left > 0) pose = armsFromHanging(pose, under, released.from, left);
+        if (released && left > 0) pose = armsFromHanging(pose, under, released.from, left, false, released.memory, released.hang);
+        if (released && left > 0) {
+          // Tay vốn đang buông thì trả sớm về dáng đứng: tâm trạng buồn đưa tay ấy ngang bụng, còn trộn với dáng
+          // buông thì tay đi ngang trước quần.
+          const from = released.from;
+          const early = Object.fromEntries(Object.entries(under).filter(([bone]) => ARM_BONE_PATTERN.test(bone)
+            && isArmHanging(from, bone.startsWith('left') ? 'left' : 'right'))) as Pose;
+          pose = blendPose(pose, { ...pose, ...early }, smootherstep(Math.min(1, (1 - left) * HANGING_RETURN)));
+        }
         const outHips = sampleHipsPosition(outClip, outTime, false);
         if (outHips) hipsOffset = lerpVec3(hipsOffset, outHips, outWeight * legs);
       }
@@ -1610,7 +1620,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
             const p = (gestureTime - returnArms.fromS) / Math.max(gestureDuration - returnArms.fromS, 1e-3);
             // Về đứng yên thì đi ngược đường vào; về dáng nghĩ, nghe thì theo đường giữa hai dáng tay.
             pose = returnArms.kind === "idle"
-              ? armsFromHanging(pose, base, returnArms.hold, 1 - Math.min(1, p))
+              ? armsFromHanging(pose, base, returnArms.hold, 1 - Math.min(1, p), false, undefined, undefined, true)
               : gestureStateArms(pose, { ...base, ...returnArms.hold }, base, p, returnArms.kind);
           }
         }
