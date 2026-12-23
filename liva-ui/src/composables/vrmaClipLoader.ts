@@ -16,7 +16,7 @@ import {
 import { extractVrmaChannels } from "../utils/avatarVrmaChannels";
 import { computeAvatarArmRestPose, measureHipSides } from "../utils/avatarArmRest";
 import {
-  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, spreadArms, fitHandsToHips, type HandRig,
+  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, spreadArms, fitHandsToHips, HIP_RESTS, type HandRig,
 } from "../utils/avatarHandRetarget";
 import { limitClipArms } from "../utils/avatarArmLimits";
 
@@ -237,9 +237,11 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   const rig = rest && buildHandRig(rest, vrm0);
   if (!rig || !source) return clip;
   const retargeted = retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
-  // Độ dạng tay tự khai của nhân vật (`scenes[0].extras.dangTay`, rad); không khai thì giữ nguyên clip.
-  const adapted = spreadArms(retargeted, rig, Number((targetVrm.scene as { userData?: { dangTay?: unknown } } | undefined)?.userData?.dangTay) || 0, vrm0);
-  if (clip.name !== "hands_on_hips") return adapted;
+  // Khai báo riêng của nhân vật trong `scenes[0].extras`; không khai thì giữ nguyên clip.
+  const own = (targetVrm.scene as { userData?: { dangTay?: unknown; tayTuaHong?: unknown } } | undefined)?.userData;
+  const adapted = spreadArms(retargeted, rig, Number(own?.dangTay) || 0, vrm0);
+  const hipRest = HIP_RESTS[clip.name];
+  if (!hipRest || (hipRest.declaredOnly && !own?.tayTuaHong)) return adapted;
   return fitHandsToHips(adapted, rig, (pose) => {
     try {
       return measureHipSides(targetVrm, pose);
@@ -247,7 +249,7 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
       // Lưới hay rig lạ không đo được thì giữ clip, clip vẫn phải nạp.
       return null;
     }
-  }, vrm0);
+  }, vrm0, hipRest);
 }
 
 /** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */

@@ -520,8 +520,23 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
 /** Khoảng cách (m) từ mặt giữa thân ra mặt ngoài hông, xem `measureHipSides`. */
 export type HipSides = (sign: 1 | -1, y: number, z: number) => number;
 
-/** Giây giữa pha giữ của `hands_on_hips`: tư thế đại diện cho lúc tay đã đặt lên hông. */
-const HIPS_REF_S = 1.2;
+/**
+ * Clip có tay tựa hông: giây giữa pha giữ (tư thế đại diện cho lúc tay đã đặt lên hông) và bên tay tựa.
+ * `declaredOnly`: dáng chủ dự án đã duyệt trên Lyra, chỉ đặt lại cho thân tự khai `tayTuaHong`.
+ */
+export const HIP_RESTS: Readonly<Record<string, HipRest>> = {
+  hands_on_hips: { atS: 1.2, sides: ['left', 'right'] },
+  lyra_come_closer: { atS: 1.1, sides: ['left'] },
+  lyra_idle_annoyed: { atS: 2.4, sides: ['right'], declaredOnly: true },
+  lyra_idle_music: { atS: 2.35, sides: ['right'], declaredOnly: true },
+  lyra_idle_music_neck: { atS: 2.35, sides: ['right'], declaredOnly: true },
+  lyra_idle_blow_hair: { atS: 4.1, sides: ['left'], declaredOnly: true },
+};
+export interface HipRest {
+  atS: number;
+  sides: readonly ('left' | 'right')[];
+  declaredOnly?: boolean;
+}
 /** Cổ tay gốc cách chỗ giữ dưới ngần này thì đặt hẳn lên hông; xa hơn `HIPS_DROP` thì để nguyên clip. */
 const HIPS_KEEP = 0.02;
 const HIPS_DROP = 0.14;
@@ -533,7 +548,7 @@ const HIPS_GAP = 0.008;
 const HIPS_FINGERS = [-0.15, -0.4, 0.9] as const;
 
 /**
- * Đặt hai bàn tay của clip chống hông lên mặt hông đo được của thân đích: lòng úp vào hông ngay trên
+ * Đặt bàn tay tựa hông của clip lên mặt hông đo được của thân đích: lòng úp vào hông ngay trên
  * thắt lưng, ngón ra trước. Góc khớp trong clip chỉ đúng cho một cỡ hông nên tay lơ lửng hay lún.
  * Ngoài pha giữ thì trộn dần về clip theo khoảng cách cổ tay, nên đường vào và ra vẫn liền.
  */
@@ -542,6 +557,7 @@ export function fitHandsToHips(
   rig: HandRig,
   measure: (pose: Record<string, THREE.Quaternion>) => HipSides | null,
   vrm0 = false,
+  rest: HipRest = HIP_RESTS.hands_on_hips,
 ): RetargetedClip {
   if (REQUIRED.some((bone) => !rig[bone]) || !rig.spine) return clip;
   const tracks = clip.tracks as Record<string, { times: number[]; values: number[] } | undefined>;
@@ -551,7 +567,7 @@ export function fitHandsToHips(
   if (!times.length) return clip;
   const frames = times.map((time) =>
     solveFrame(rig, new Map(chain.map((bone) => [bone, flip(sample(tracks[bone]!, time))]))));
-  const ref = times.reduce((best, t, i) => (Math.abs(t - HIPS_REF_S) < Math.abs(times[best] - HIPS_REF_S) ? i : best), 0);
+  const ref = times.reduce((best, t, i) => (Math.abs(t - rest.atS) < Math.abs(times[best] - rest.atS) ? i : best), 0);
   // Mặt hông đo ở đúng dáng giữ: hông nghiêng mà chân đứng thẳng thì da hông bên này phồng, bên kia xẹp.
   const sides = measure(Object.fromEntries(Object.keys(tracks)
     .filter((bone) => !/Shoulder|Arm|Hand|Thumb|Index|Middle|Ring|Little/.test(bone) && tracks[bone]!.times.length)
@@ -572,7 +588,7 @@ export function fitHandsToHips(
   const basis = (a: THREE.Vector3, b: THREE.Vector3) =>
     new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(a, b, cross(a, b)));
 
-  for (const side of SIDES) {
+  for (const side of rest.sides) {
     if (!tracks[`${side}UpperArm`] || !tracks[`${side}LowerArm`] || !tracks[`${side}Hand`]) continue;
     const s = side === 'left' ? 1 : -1;
     const at = frames[ref];
