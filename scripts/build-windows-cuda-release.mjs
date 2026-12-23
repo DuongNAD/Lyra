@@ -463,6 +463,8 @@ async function main() {
     CARGO_BUILD_JOBS: String(opts.jobs),
   }
   delete buildEnv.CUDAARCHS
+  // Bản phát hành: hook kiểm .vrm của Tauri phải chặt, biến bản-tại-máy không được lọt vào.
+  delete buildEnv.LIVA_BAN_DUNG_TAI_MAY
   if (useSccache) {
     buildEnv.RUSTC_WRAPPER = 'sccache'
     if (opts.sccacheDir) buildEnv.SCCACHE_DIR = opts.sccacheDir

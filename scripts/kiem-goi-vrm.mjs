@@ -4,7 +4,11 @@
  * danh sách dưới đây, và không được chứa symlink. Tên đúng mà nội dung khác (bản chỉ dùng tại máy)
  * cũng bị chặn. Chạy trước `tauri build` (release.yml, `build:ui:goi`, `installer:windows*`).
  *
- * Dùng: node scripts/kiem-goi-vrm.mjs [thư-mục-gốc-kho]. Thoát 0 = sạch, 1 = chặn.
+ * Dùng: node scripts/kiem-goi-vrm.mjs [--hook] [thư-mục-gốc-kho]. Thoát 0 = cho đóng gói, 1 = chặn.
+ *
+ * `--hook` chỉ dành cho `beforeBuildCommand` (mọi `tauri build`). Khi đó, và chỉ khi đó,
+ * `LIVA_BAN_DUNG_TAI_MAY=1` cho dựng bản thử trên máy chủ dự án kèm cảnh báo. Máy CI
+ * (`CI` hoặc `GITHUB_ACTIONS` có giá trị) luôn bỏ qua biến này.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -43,6 +47,12 @@ function duyet(dir, loi, choPhep, dem) {
   }
 }
 
+export const BIEN_TAI_MAY = 'LIVA_BAN_DUNG_TAI_MAY';
+
+export function choBanTaiMay(hook, env) {
+  return hook && env[BIEN_TAI_MAY] === '1' && !env.CI && !env.GITHUB_ACTIONS;
+}
+
 export function kiemGoiVrm(goc, { choPhep = VRM_DUOC_DONG_GOI, thuMuc = THU_MUC_DONG_GOI } = {}) {
   const loi = [];
   const dat = [];
@@ -57,11 +67,24 @@ export function kiemGoiVrm(goc, { choPhep = VRM_DUOC_DONG_GOI, thuMuc = THU_MUC_
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const goc = path.resolve(process.argv[2] ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
+  const args = process.argv.slice(2);
+  const hook = args.includes('--hook');
+  const goc = path.resolve(
+    args.find((a) => !a.startsWith('--')) ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..'),
+  );
   const { loi, dat } = kiemGoiVrm(goc);
-  if (loi.length > 0) {
-    process.stderr.write(`kiem-goi-vrm: CHẶN đóng gói (${loi.length} lỗi)\n${loi.map((l) => `  - ${l}`).join('\n')}\n`);
+  const dong = (ds) => ds.map((l) => `  - ${l}`).join('\n');
+  if (choBanTaiMay(hook, process.env)) {
+    process.stderr.write(
+      `kiem-goi-vrm: CẢNH BÁO: bản này chỉ dùng tại máy, không được gửi cho người khác (${BIEN_TAI_MAY}=1)\n` +
+        `${dong([...dat, ...loi])}\n`,
+    );
+  } else if (loi.length > 0) {
+    process.stderr.write(`kiem-goi-vrm: CHẶN đóng gói (${loi.length} lỗi)\n${dong(loi)}\n`);
     process.exit(1);
+  } else if (dat.length === 0) {
+    process.stderr.write('kiem-goi-vrm: CẢNH BÁO: không thấy tệp .vrm nào, bộ cài sẽ không kèm nhân vật 3D\n');
+  } else {
+    process.stdout.write(`kiem-goi-vrm: đạt, ${dat.length} tệp .vrm được phép trong thư mục đóng gói\n`);
   }
-  process.stdout.write(`kiem-goi-vrm: đạt, ${dat.length} tệp .vrm được phép trong thư mục đóng gói\n`);
 }
