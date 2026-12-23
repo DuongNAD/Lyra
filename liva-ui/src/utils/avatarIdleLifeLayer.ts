@@ -22,6 +22,7 @@
  * Cử chỉ lúc rảnh do bộ điều phối (`avatarDirector.ts`) quyết, không nằm ở lớp này.
  */
 
+import { createBoneFade } from './avatarBoneFade';
 import type { LyraClipKey } from './avatarAnimationRegistry';
 import {
   BREATH_CHEST_AMPLITUDE_DEG,
@@ -370,6 +371,7 @@ export function createPostureShiftController(
   let transitionElapsedS = transitionDurationS; // bắt đầu ở trạng thái đứng giữ ổn định
   let yieldLinear = 1;
   let shiftCount = 0;
+  const maskFade = createBoneFade();
 
   function pickNextPreset(current: PosturePresetId): PosturePresetId {
     const curSide = POSTURE_PRESETS[current].side;
@@ -392,6 +394,7 @@ export function createPostureShiftController(
     transitionElapsedS = transitionDurationS;
     yieldLinear = 1;
     shiftCount = 0;
+    maskFade.reset();
   }
 
   function update(deltaSeconds: number, input: PostureShiftUpdateInput): PostureShiftSample {
@@ -431,18 +434,22 @@ export function createPostureShiftController(
 
     const pFrom = POSTURE_PRESETS[fromPreset];
     const pTo = POSTURE_PRESETS[toPreset];
-    const masked = input.maskedBones;
+    // Xương bị khoá hoặc clip giành đầu thì phần lệch rút dần, không cắt ngay trong một khung.
+    const masked = new Set(input.maskedBones);
+    if (input.isHeadDrivenByClip) masked.add('neck').add('head');
+    maskFade.step(dt, masked);
 
     const hipsOffsetX =
-      masked?.has('hips') || activeWeight <= 0
+      activeWeight <= 0
         ? 0
-        : (pFrom.hipsOffsetX + (pTo.hipsOffsetX - pFrom.hipsOffsetX) * blendW) * activeWeight;
+        : (pFrom.hipsOffsetX + (pTo.hipsOffsetX - pFrom.hipsOffsetX) * blendW) * activeWeight
+          * maskFade.weight('hips');
 
     const boneOffsets: Partial<Record<IdleLifeBoneName, SoftenerEuler3>> = {};
     if (activeWeight > 0) {
       for (const bone of IDLE_LIFE_BONES) {
-        if (masked?.has(bone)) continue;
-        if (input.isHeadDrivenByClip && (bone === 'neck' || bone === 'head')) continue;
+        const shown = activeWeight * maskFade.weight(bone);
+        if (shown <= 0) continue;
         const a = pFrom.bones[bone];
         const b = pTo.bones[bone];
         if (!a && !b) continue;
@@ -452,9 +459,9 @@ export function createPostureShiftController(
         const bx = b?.[0] ?? 0;
         const by = b?.[1] ?? 0;
         const bz = b?.[2] ?? 0;
-        const rx = (ax + (bx - ax) * blendW) * activeWeight;
-        const ry = (ay + (by - ay) * blendW) * activeWeight;
-        const rz = (az + (bz - az) * blendW) * activeWeight;
+        const rx = (ax + (bx - ax) * blendW) * shown;
+        const ry = (ay + (by - ay) * blendW) * shown;
+        const rz = (az + (bz - az) * blendW) * shown;
         if (Math.abs(rx) > 1e-8 || Math.abs(ry) > 1e-8 || Math.abs(rz) > 1e-8) {
           boneOffsets[bone] = [rx, ry, rz];
         }
@@ -529,10 +536,12 @@ export function createAvatarIdleLifeLayer(
 
   let breathClock = 0;
   let breathScaleLinear = 1; // 1 = rảnh (1.0×), 0 = đang phát clip (clipBreathScale)
+  const neckFade = createBoneFade();
 
   function reset(): void {
     breathClock = 0;
     breathScaleLinear = 1;
+    neckFade.reset();
     postureCtrl.reset();
   }
 
@@ -570,14 +579,16 @@ export function createAvatarIdleLifeLayer(
     const boneOffsets: Partial<Record<IdleLifeBoneName, SoftenerEuler3>> = {
       ...posture.boneOffsets,
     };
-    const neckMasked = Boolean(input.maskedBones?.has('neck'));
-    if (!input.isHeadDrivenByClip && !neckMasked && fourPhaseBreath01 > 0 && breathScale > 0) {
+    neckFade.step(dt, input.isHeadDrivenByClip || input.maskedBones?.has('neck') ? new Set(['neck']) : undefined);
+    const neckWeight = neckFade.weight('neck');
+    if (neckWeight > 0 && fourPhaseBreath01 > 0 && breathScale > 0) {
       const neckCounterX =
         fourPhaseBreath01 *
         BREATH_CHEST_AMPLITUDE_DEG *
         DEG_TO_RAD *
         NECK_BREATH_COUNTER_RATIO *
-        breathScale;
+        breathScale *
+        neckWeight;
       if (Math.abs(neckCounterX) > 1e-8) {
         const cur = boneOffsets.neck ?? ([0, 0, 0] as const);
         boneOffsets.neck = [cur[0] + neckCounterX, cur[1], cur[2]];

@@ -1078,8 +1078,9 @@ describe('avatarWorker.ts', () => {
     mockAnimApi.getThinkingWeight.mockReturnValue(0.6);
 
     await dispatchWorkerMessage({ type: 'SET_FACE_TRACKING_ACTIVE', active: true });
-    mockDeltaQueue = [0.25, 0.25, 0.25];
-    for (let i = 0; i < 3; i++) {
+    // Mặt nạ tiếp xúc rút dần trong CONTACT_FADE_S, mỗi khung tính tối đa 0,1 s.
+    mockDeltaQueue = [0.25, 0.25, 0.25, 0.25, 0.25];
+    for (let i = 0; i < 5; i++) {
       const cb = rafQueue.shift();
       if (!cb) break;
       nowMs += 40;
@@ -1295,7 +1296,8 @@ describe('avatarWorker.ts', () => {
     });
 
     // dt = 0.1s (ngưỡng kẹp delta) đưa idleTime = 0.1s -> sin(0.1 * π/2) * 0.008 ≈ +0.001251 rad nếu còn thở thủ tục
-    stepFrame(0.1, 100);
+    // Lớp đứng yên rút dần khỏi xương khi clip tiếp quản.
+    for (let i = 0; i < 5; i += 1) stepFrame(0.1, 100);
     expect(sawCleanResetBeforeClip).toBe(true);
 
     const spine = latestVrm!.humanoid.getNormalizedBoneNode('spine')!;

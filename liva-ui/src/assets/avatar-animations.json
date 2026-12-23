@@ -8,6 +8,7 @@
     "layer": "full_body",
     "loop": false,
     "durationMs": 5700,
+    "crossfadeInS": 1.3,
     "cooldownMs": 1200,
     "modelSelectable": true,
     "context": "friendly, pleased, celebrating or greeting"

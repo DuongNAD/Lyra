@@ -1290,6 +1290,8 @@ export function use3DModel(
         (typeof animation.getThinkingWeight !== 'function' || animation.getThinkingWeight() <= 0.01) &&
         (typeof animation.getListeningWeight !== 'function' || animation.getListeningWeight() <= 0.01) &&
         !isHeadDrivenByClip() &&
+        // Đang múa tay thì không phải đứng yên: hạ còn 30 hình/giây là tay đi gấp đôi mỗi hình.
+        !animation.getActiveGesture?.() &&
         !adaptiveFraming.isTransitioning() &&
         facingCurrent === facingTarget;
       const baseThrottleInterval = isEcoMode
