@@ -120,6 +120,51 @@ describe('di chuyển', () => {
     expect(d.send({ type: 'move', x: 0.5, y: 1, reason: 'được-gọi', run: true, byUser: true }).move?.run).toBe(true);
   });
 
+  it.each([
+    ['nói 45 giây mới xong', false],
+    ['mở thẻ thứ hai khi lệnh về đang hoãn', true],
+  ])('về chỗ sau thẻ: %s', (_, secondCard) => {
+    const d = rig();
+    const ve = { type: 'move', x: 0.85, y: 1, reason: 'về-chỗ-cũ' } as const;
+    const tick = (s: number) => d.send({ type: 'tick', available: [] }, T0 + s * 1000).move;
+    d.signal({ speaking: true });
+    d.send(ve);
+    for (let s = 1; s <= 45; s++) expect(tick(s)).toBeUndefined();
+    if (secondCard) {
+      d.signal({ speaking: false }, T0 + 46_000);
+      expect(d.send({ type: 'move', x: 0.35, y: 0.96, reason: 'nhường-chỗ' }, T0 + 46_000).move?.x).toBe(0.35);
+      expect(tick(60)).toBeUndefined(); // thẻ mới đang mở: lệnh về cũ đã nhường
+      d.signal({ speaking: true }, T0 + 61_000);
+      d.send(ve, T0 + 61_000);
+    }
+    d.signal({ speaking: false }, T0 + 70_000);
+    expect(tick(70.5)).toBeUndefined(); // còn đợi câu đáp kịp bắt đầu
+    expect(tick(73)?.x).toBe(0.85);
+  });
+
+  it('về chỗ: thẻ đóng lúc rảnh thì về sau nhịp đợi; đang nghĩ, nghe, chờ xác nhận thì hoãn', () => {
+    const d = rig();
+    const tick = (s: number) => d.send({ type: 'tick', available: [] }, T0 + s * 1000).move;
+    d.send({ type: 'move', x: 0.85, y: 1, reason: 'về-chỗ-cũ' });
+    for (const [k, key] of (['thinking', 'listening', 'pending'] as const).entries()) {
+      d.signal({ [key]: true }, T0 + k * 100_000);
+      expect(tick(k * 100 + 50)).toBeUndefined();
+      d.signal({ [key]: false }, T0 + (k === 2 ? 250_000 : k * 100_000 + 60_000));
+      if (k < 2) d.signal({ [(['listening', 'pending'] as const)[k]]: true }, T0 + k * 100_000 + 60_000);
+    }
+    expect(tick(250.5)).toBeUndefined();
+    expect(tick(252)?.x).toBe(0.85);
+  });
+
+  it('về chỗ: người dùng kéo giữa chừng thì bỏ, không quay lại chỗ cũ', () => {
+    const d = rig();
+    d.signal({ speaking: true });
+    d.send({ type: 'move', x: 0.85, y: 1, reason: 'về-chỗ-cũ' });
+    d.signal({ dragging: true });
+    d.signal({ dragging: false, speaking: false });
+    expect(d.send({ type: 'tick', available: [] }, T0 + 60_000).move).toBeUndefined();
+  });
+
   it('đang nói thì hoãn, nói xong mới đi; quá lâu thì bỏ', () => {
     const d = rig();
     d.signal({ speaking: true });
@@ -131,7 +176,7 @@ describe('di chuyển', () => {
     d.signal({ listening: false }, T0 + 60_000);
     expect(d.send({ type: 'tick', available: AVAILABLE }, T0 + 60_000).move).toBeUndefined();
     d.signal({ dragging: true });
-    expect(d.send({ type: 'move', x: 0.2, y: 1, reason: 'về-chỗ-cũ' }).move).toBeUndefined();
+    expect(d.send({ type: 'move', x: 0.2, y: 1, reason: 'được-gọi' }).move).toBeUndefined();
   });
 });
 

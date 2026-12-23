@@ -76,7 +76,7 @@ export interface DirectorMemory {
   lastActivity: number;
   nextIdleAt: number;
   recent: readonly string[];
-  waitingMove: (MoveRequest & { until: number }) | null;
+  waitingMove: (MoveRequest & { until: number; notBefore?: number }) | null;
   seed: number;
   log: readonly LogEntry[];
 }
@@ -87,6 +87,8 @@ export const AWAY_GAP_S = [120, 180] as const;
 export const GOOD_NEWS_LOCK_MS = 10_000;
 const GREETING_MS = 10_000;
 const MOVE_WAIT_MS = 30_000;
+/** Về chỗ sau khi xem thẻ: đợi rảnh liền chừng này, để câu đáp kịp bắt đầu. */
+export const RETURN_SETTLE_MS = 1500;
 /** Sau một lượt nói chuyện, chờ chừng này rồi mới làm cử chỉ lúc rảnh. */
 const SETTLE_MS = 8_000;
 
@@ -209,6 +211,11 @@ function onMove(m: DirectorMemory, request: MoveRequest, now: number): Result {
   const state = stateOf(m, now);
   if (!MOVE_REASONS.includes(request.reason)) return nothing(record(m, now, ask, false, 'không có lý do'));
   if (state === 'drag') return nothing(record(m, now, ask, false, 'đang bị kéo'));
+  // Về chỗ không bao giờ đi ngay và không hết hạn: chỉ người dùng tự dời mới huỷ được.
+  if (!request.byUser && request.reason === 'về-chỗ-cũ') {
+    const waitingMove = { ...request, until: Infinity, notBefore: now + RETURN_SETTLE_MS };
+    return nothing(record({ ...m, waitingMove }, now, ask, false, 'đợi rảnh rồi về'));
+  }
   if (!request.byUser && (state === 'listening' || state === 'speaking' || state === 'pending')) {
     const waitingMove = { ...request, until: now + MOVE_WAIT_MS };
     return nothing(record({ ...m, waitingMove }, now, ask, false, `hoãn vì đang ${state}`));
@@ -225,9 +232,15 @@ function idleGapMs(m: DirectorMemory, roll: number, now: number): number {
 
 function onTick(m: DirectorMemory, available: readonly string[], now: number): Result {
   const state = stateOf(m, now);
-  if (m.waitingMove) {
-    if (now > m.waitingMove.until) return nothing({ ...m, waitingMove: null });
-    if (state === 'idle' || state === 'greeting' || state === 'thinking') return onMove(m, m.waitingMove, now);
+  const waiting = m.waitingMove;
+  if (waiting) {
+    if (now > waiting.until) return nothing({ ...m, waitingMove: null });
+    const calm = state === 'idle' || state === 'greeting';
+    if (waiting.notBefore === undefined) {
+      if (calm || state === 'thinking') return onMove(m, waiting, now);
+    } else if (calm && now >= waiting.notBefore) {
+      return { memory: record({ ...m, waitingMove: null }, now, 'về chỗ', true, waiting.reason), verdict: { move: { ...waiting, run: false } } };
+    }
   }
   if (state !== 'idle') return nothing({ ...m, nextIdleAt: Math.max(m.nextIdleAt, now + SETTLE_MS) });
   if (now < m.nextIdleAt) return nothing(m);
@@ -289,7 +302,14 @@ export function direct(m: DirectorMemory, event: DirectorEvent, now: number): Re
     case 'signals': {
       const signals = { ...m.signals, ...event.signals };
       const talked = signals.listening || signals.speaking || signals.dragging;
-      return nothing({ ...m, signals, lastActivity: talked ? now : m.lastActivity });
+      // Người dùng cầm nhân vật lên: chỗ mới là chỗ họ thả, bỏ lệnh đi đang đợi.
+      let waitingMove = signals.dragging ? null : m.waitingMove;
+      // Đang bận hay vừa hết bận thì nhịp đợi về chỗ tính lại từ đầu.
+      const busy = (s: DirectorSignals) => s.listening || s.speaking || s.thinking || s.pending;
+      if (waitingMove?.notBefore !== undefined && (busy(m.signals) || busy(signals))) {
+        waitingMove = { ...waitingMove, notBefore: now + RETURN_SETTLE_MS };
+      }
+      return nothing({ ...m, signals, waitingMove, lastActivity: talked ? now : m.lastActivity });
     }
     case 'activity':
       return nothing({ ...m, lastActivity: now });

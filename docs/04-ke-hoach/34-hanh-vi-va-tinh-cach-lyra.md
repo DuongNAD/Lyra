@@ -126,6 +126,8 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 | Trượt chân trụ, sau (lớn nhất cả pha, bỏ 2 khung đầu cuối) | 0,2 cm | 0,2 cm |
 
   Nguyên nhân: clip đi không biết cỡ chân và bề rộng màn hình; chân trong clip lùi khoảng 60% quãng gốc nhân vật tiến.
+- Đi xem thẻ rồi về: lệnh `về-chỗ-cũ` không hết hạn theo giờ, đợi hết nghe, nghĩ, nói, chờ xác nhận thêm 1,5 s mới đi; kéo nhân vật hoặc người dùng ra lệnh đi chỗ khác thì bỏ và chỗ mới là chỗ họ đặt (`utils/widgetStage.ts`). Trước đó lệnh về bị xoá sau 30 s nên câu đáp dài làm Lyra đứng lại cạnh thẻ.
+- Khung chat mở ra mà che nhân vật thì khung lùi sang trái (`chatShiftPx`); người dùng đã tự kéo khung thì để yên.
 - **Đã thử chưa được:** cho `StandingFootPlant` neo ngay khung dừng đi (nhận chỗ khoá đi đang giữ): Taygeta nhô tối đa 2,11 cm so với 1,54 cm, nên đã bỏ. Đỉnh nhô xuất hiện khi một chân bước thu về trong lúc chân kia đang cao hơn sàn; số đo giữa hai lần chạy còn lệch nhau (Bellatrix 0,54 và 1,30 cm).
 - **Còn ngoài ngưỡng:** khoảng 1 s sau khi dừng, hai chân bước thu về dáng đứng, cổ chân thấp nhất dao động −0,7 đến +1,6 cm; gối đổi tới 9,6° một khung khi đi (ngưỡng đề xuất 8°). Trượt chân đo theo phương ngang màn hình, không đo chiều sâu.
 - Cổ tay: `console`, `fix_sleeve`, `chuckle`, `think_curious` có vài khung bàn tay ở trước người dưới mức hông + 5 cm khi đưa tay lên (sâu nhất −4 cm). Clip đã được duyệt nên chưa loại.

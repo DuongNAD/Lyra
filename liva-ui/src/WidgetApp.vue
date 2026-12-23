@@ -32,6 +32,7 @@ import { computed } from 'vue';
 import { useVoicePipeline } from './composables/useVoicePipeline';
 import { useSpeakerPlayback } from './composables/useSpeakerPlayback';
 import { logger } from './utils/logger';
+import { createCardHome } from './utils/widgetStage';
 import { readRichTextChannel, renderSafeRichText } from './utils/richText';
 import ToolPanel from './components/ToolPanel.vue';
 import {
@@ -1159,6 +1160,7 @@ const {
   onDragStart,
   onDragMove,
   onDragEnd,
+  chatShift,
   snapPosition,
   verticalSnapPosition,
   snapToEdge,
@@ -1186,7 +1188,7 @@ logger.debug('Window controls initialized', { onDragMove, onDragEnd, snapToEdge 
 // ═══════════════════════════════════════════════════════
 
 /** Chỗ người dùng đặt Lyra, để trở về sau khi nhường chỗ cho bảng công cụ. */
-let homeX: number | null = null;
+const cardHome = createCardHome();
 
 const clearToolPresentationTimer = () => {
   if (toolPresentationTimer) clearTimeout(toolPresentationTimer);
@@ -1211,10 +1213,8 @@ const endToolPresentation = (outcome: 'done' | 'error' | 'closed') => {
   toolPresentationActive.value = false;
   clearToolPresentationTimer();
   engineRef.value?.clearInspection?.();
-  if (homeX !== null) {
-    engineRef.value?.moveTo?.(homeX, 1, { reason: 'về-chỗ-cũ' });
-    homeX = null;
-  }
+  const homeX = cardHome.back();
+  if (homeX !== null) engineRef.value?.moveTo?.(homeX, 1, { reason: 'về-chỗ-cũ' });
   if (outcome === 'error') {
     // Mặt và thân cùng một ý: hỏng việc thì xin lỗi, không lắc đầu như từ chối.
     applyAvatarEmotion('sad', { intensity: 0.5, holdMs: 3_000, clipKey: 'apologize' });
@@ -1237,7 +1237,7 @@ const startToolPresentation = (payload: GatewayPayload) => {
   nextTick(() => {
     if (!toolPresentationActive.value || toolPanel.value?.tool !== tool) return;
     const target = toolPanelTarget();
-    homeX ??= engineRef.value?.locomotionSnapshot?.()?.x ?? null;
+    cardHome.leave(engineRef.value?.locomotionSnapshot?.()?.x);
     engineRef.value?.moveTo?.(target.standX, 0.96, { reason: 'nhường-chỗ' });
     engineRef.value?.inspectScreenPoint?.(target.focusX, target.focusY);
     updateInteractiveZones();
@@ -1683,6 +1683,7 @@ onDeactivated(() => {
       :class="{ 'is-changing-monitor': isChangingMonitor }"
       style="position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%"
       @drag-outside="monitorTravel.followDrag($event)"
+      @user-placed="cardHome.userPlaced()"
       @avatar-failure="avatarFailure = $event"
       @model-load-failed="onModelLoadFailed"
     />
@@ -1747,6 +1748,7 @@ onDeactivated(() => {
       ]"
       :style="{
         'pointer-events': 'auto',
+        marginRight: chatShift ? 16 + chatShift + 'px' : undefined,
         left: dragOffset.x + 'px',
         top: dragOffset.y + 'px',
       }"

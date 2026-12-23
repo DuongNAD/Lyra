@@ -1,3 +1,4 @@
+import { chatShiftPx } from '../utils/widgetStage';
 import { ref, watch, nextTick, type Ref } from 'vue';
 import type { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import type { AvatarEngineApi } from './useWidgetAvatarControl';
@@ -39,6 +40,9 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
 
   // We declare dragOffset here so both Dragging and Collapse can use it.
   const dragOffset = ref({ x: 0, y: 0 });
+
+  /** Khung chat lùi sang trái để không che nhân vật; người dùng đã kéo khung đi thì để yên chỗ họ đặt. */
+  const chatShift = ref(0);
 
   const snapToEdge = () => {
     const collapsedWidth = 48; // w-12 is 48px
@@ -201,6 +205,11 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
       });
     }
 
+    if (!isDraggingAvatar) {
+      const moved = dragOffset.value.x !== 0 || dragOffset.value.y !== 0;
+      chatShift.value = isCollapsed.value || moved ? 0 : chatShiftPx(avatarBounds, window.innerWidth);
+    }
+
     const currentHash = JSON.stringify(zones);
     if (currentHash === lastZonesHash) {
       idleTickCount++;
@@ -260,6 +269,7 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     snapPosition,
     verticalSnapPosition,
     snapToEdge,
+    chatShift,
     toggleCollapse,
     updateInteractiveZones,
     startZonesInterval,

@@ -92,6 +92,7 @@ const emit = defineEmits<{
   (e: 'modelLoadFailed', paths: { failed: string; displayed: string | null }): void;
   /** Đang kéo nhân vật mà con trỏ đã ra khỏi cửa sổ, tức là sang màn hình bên cạnh. */
   (e: 'dragOutside', direction: MonitorDirection): void;
+  (e: 'userPlaced'): void;
 }>();
 
 const failure = ref<AvatarFailureKind | null>(null);
@@ -561,6 +562,7 @@ const fallbackStepper = createFixedLocomotionStepper((fixedDelta) => {
 }, locomotion.snapshot());
 
 function moveToAvatar(x: number, y: number, options?: MoveOptions) {
+  if (options?.byUser) emit('userPlaced');
   if (isWorkerActive.value) {
     locomotionMoveTo(x, y, options);
     return;
