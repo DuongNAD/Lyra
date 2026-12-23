@@ -8,7 +8,8 @@
 
 use crate::AppState;
 use crate::webrtc::frame::{
-    OP_FLUSH, OP_SPEAKER_OUT, OP_VISME, SpeakerEpochGate, VoiceFrame, speaker_turn_epoch,
+    OP_FLUSH, OP_REPLY_CLAUSE, OP_SPEAKER_OUT, OP_VISME, SpeakerEpochGate, VoiceFrame,
+    speaker_turn_epoch,
 };
 use crate::webrtc::pipeline::{PipelineState, VoiceOutbound, WebRTCActor, WebRTCPipelineHandle};
 use crate::webrtc::session::{
@@ -57,6 +58,58 @@ pub struct WakeProbeResponse {
     pub seq_id: u32,
 }
 
+/// RAM trống tối thiểu để nạp sẵn model. Nạp xong tốn thêm khoảng 2 GB (đo 23/12/2026: 6467 lên
+/// 8521 MB), phần còn lại chừa cho máy. Thiếu thì model nạp ở lượt nói đầu.
+const WARM_UP_MIN_FREE_RAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+fn enough_ram_to_warm_up(ram: Option<(u64, u64)>) -> bool {
+    ram.is_none_or(|(_, free)| free >= WARM_UP_MIN_FREE_RAM_BYTES)
+}
+
+/// Ước lượng loa còn phát tới khi nào. Lõi gửi tiếng nhanh hơn thời gian thực nên trạng thái đã về
+/// `Idle` mà loa vẫn đang đọc nốt phần đã nhận.
+#[derive(Default)]
+struct PlaybackClock(Mutex<Option<std::time::Instant>>);
+
+impl PlaybackClock {
+    /// Loa bắt đầu chậm hơn lúc gửi, và tiếng còn vang trong phòng một chút sau khi tắt.
+    const TAIL: Duration = Duration::from_millis(300);
+
+    fn sent(&self, now: std::time::Instant, audio: Duration) {
+        if let Ok(mut end) = self.0.lock() {
+            *end = Some(end.map_or(now, |e| e.max(now)) + audio);
+        }
+    }
+
+    fn flushed(&self, now: std::time::Instant) {
+        if let Ok(mut end) = self.0.lock()
+            && end.is_some()
+        {
+            *end = Some(now);
+        }
+    }
+
+    fn is_playing(&self, now: std::time::Instant) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|end| end.is_some_and(|e| now < e + Self::TAIL))
+    }
+}
+
+/// Khối mic của người dùng đã bấm mic có gia hạn cổng đánh thức không. Xem
+/// [`VoiceCoordinator::ingest_opened_mic_chunk`].
+fn mic_keeps_gate_open(state: PipelineState, events: &[crate::webrtc::vad::VadEvent]) -> bool {
+    use crate::webrtc::vad::VadEvent;
+    let busy = matches!(
+        state,
+        PipelineState::SttProcessing | PipelineState::LlmGenerating | PipelineState::TtsSpeaking
+    );
+    !busy
+        || events
+            .iter()
+            .any(|e| matches!(e, VadEvent::SpeechStart | VadEvent::SpeechSustained { .. }))
+}
+
 enum DataMessage {
     Speaker(Option<VoiceFrame>),
     Text(Option<String>),
@@ -81,6 +134,7 @@ pub struct VoiceCoordinator {
     turn_audio: Arc<Mutex<TurnAudioBuffer>>,
     wake_gate: Arc<Mutex<crate::wake::WakeGate>>,
     event_sink: Arc<RwLock<Option<VoiceEventSink>>>,
+    playback: Arc<PlaybackClock>,
     actor_handle: tokio::task::JoinHandle<()>,
     forwarder_handle: tokio::task::JoinHandle<()>,
     #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -239,12 +293,14 @@ impl VoiceCoordinator {
         let actor_handle = tokio::spawn(actor.run());
 
         let event_sink = Arc::new(RwLock::new(initial_sink));
+        let playback = Arc::new(PlaybackClock::default());
         let forwarder_handle = spawn_event_forwarder(
             speaker_rx,
             control_rx,
             text_rx,
             Arc::clone(&event_sink),
             async_sink,
+            Arc::clone(&playback),
         );
 
         let mut turn_buffer = TurnAudioBuffer::new(TurnAudioBuffer::PRE_ROLL_SAMPLES);
@@ -270,6 +326,7 @@ impl VoiceCoordinator {
             turn_audio,
             wake_gate,
             event_sink,
+            playback,
             actor_handle,
             forwarder_handle,
             #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -289,6 +346,10 @@ impl VoiceCoordinator {
     /// Nạp sẵn model nghe và giọng đọc ở nền. Gọi khi mở mic và khi vừa nghe thấy tiếng nói; model
     /// đã nạp rồi thì gần như không tốn gì.
     pub fn warm_up_models(&self) {
+        if !enough_ram_to_warm_up(crate::sysinfo::ram_bytes()) {
+            info!("RAM trống ít, không nạp sẵn model giọng nói");
+            return;
+        }
         let state = Arc::clone(&self.state);
         tokio::task::spawn_blocking(move || {
             let warm_up_tts = state
@@ -306,6 +367,12 @@ impl VoiceCoordinator {
                 stt.warm_up();
             }
         });
+    }
+
+    /// Loa còn đang đọc không, kể cả lúc lõi đã gửi xong tiếng và về `Idle`. Dùng để câu nhắc tự phát
+    /// (hẹn giờ…) chờ câu đang đọc thay vì cắt ngang.
+    pub fn is_playing(&self) -> bool {
+        self.playback.is_playing(std::time::Instant::now())
     }
 
     /// Clear the registered event sink callback.
@@ -401,7 +468,8 @@ impl VoiceCoordinator {
     /// Nhận mic của widget khi người dùng ĐÃ mở mic (bấm nút, hoặc wake probe vừa khớp).
     ///
     /// Widget tự giữ trạng thái thức/ngủ và chỉ gửi mic khi `ACTIVE`/`PROCESSING`, nên
-    /// mỗi khối tới đây đã có chủ ý của người dùng: mở `WakeGate` trước rồi mới xử lý.
+    /// mỗi khối tới đây đã có chủ ý của người dùng: mở `WakeGate` trước khi xét câu nói. Lúc Lyra
+    /// đang nghĩ hay đang nói thì chỉ khối có tiếng người mới gia hạn, không thì cổng mở mãi.
     /// Thiếu bước này, ở `asr_prefix`/`hybrid` người dùng bấm mic nói mà câu bị bỏ lặng
     /// lẽ vì không mở đầu bằng "Lyra". Cốc phát mic liên tục, phải gọi
     /// [`Self::ingest_mic_chunk`] để vẫn qua cổng đánh thức.
@@ -410,16 +478,20 @@ impl VoiceCoordinator {
         seq_id: u32,
         samples: Vec<f32>,
     ) -> Result<(), String> {
-        if !samples.is_empty()
-            && let Ok(mut gate) = self.wake_gate.lock()
-        {
-            gate.note_activity();
-        }
-        self.ingest_mic_chunk(seq_id, samples).await
+        self.ingest_mic(seq_id, samples, true).await
     }
 
     /// Ingest a microphone audio chunk (16kHz mono PCM f32) into the voice pipeline.
-    pub async fn ingest_mic_chunk(&self, _seq_id: u32, samples: Vec<f32>) -> Result<(), String> {
+    pub async fn ingest_mic_chunk(&self, seq_id: u32, samples: Vec<f32>) -> Result<(), String> {
+        self.ingest_mic(seq_id, samples, false).await
+    }
+
+    async fn ingest_mic(
+        &self,
+        _seq_id: u32,
+        samples: Vec<f32>,
+        opened_by_user: bool,
+    ) -> Result<(), String> {
         if samples.is_empty() {
             return Ok(());
         }
@@ -453,12 +525,21 @@ impl VoiceCoordinator {
             .into_iter()
             .map(|(event, _confidence)| event)
             .collect::<Vec<_>>();
+        let pipeline_state = self.pipeline_handle.state();
+        if opened_by_user
+            && mic_keeps_gate_open(pipeline_state, &vad_events)
+            && let Ok(mut gate) = self.wake_gate.lock()
+        {
+            gate.note_activity();
+        }
         let actions = {
             let mut turn_guard = self
                 .turn_audio
                 .lock()
                 .map_err(|_| "TurnAudioBuffer lock poisoned".to_string())?;
-            if self.pipeline_handle.state() == PipelineState::TtsSpeaking {
+            if pipeline_state == PipelineState::TtsSpeaking
+                || self.playback.is_playing(std::time::Instant::now())
+            {
                 turn_guard.trim_pre_roll(TurnAudioBuffer::PRE_ROLL_WHILE_SPEAKING_SAMPLES);
             }
             turn_guard.ingest(&cleaned_samples, &vad_events)
@@ -1111,6 +1192,7 @@ fn spawn_event_forwarder(
     mut text_rx: mpsc::Receiver<String>,
     forwarder_sink: Arc<RwLock<Option<VoiceEventSink>>>,
     async_media_sink: Option<VoiceAsyncMediaSink>,
+    playback: Arc<PlaybackClock>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut epoch_gate = SpeakerEpochGate::default();
@@ -1127,6 +1209,7 @@ fn spawn_event_forwarder(
                         Some(frame) => {
                             if frame.op_code == OP_FLUSH {
                                 epoch_gate.observe_flush(frame.seq_id);
+                                playback.flushed(std::time::Instant::now());
                                 if let Some(ref async_sink) = async_media_sink {
                                     (async_sink.on_flush)(frame.seq_id);
                                 } else if let Ok(guard) = forwarder_sink.read()
@@ -1154,6 +1237,12 @@ fn spawn_event_forwarder(
                                             frame.payload[4..8].try_into().unwrap_or([0, 0, 0, 0]),
                                         );
                                         let samples = decode_pcm_f32_le(&frame.payload[8..]);
+                                        playback.sent(
+                                            std::time::Instant::now(),
+                                            Duration::from_secs_f64(
+                                                samples.len() as f64 / f64::from(sample_rate.max(1)),
+                                            ),
+                                        );
                                         let event = VoiceIpcEvent::Speaker {
                                             turn_epoch,
                                             seq_id: frame.seq_id,
@@ -1215,6 +1304,17 @@ fn spawn_event_forwarder(
                                     sink(event);
                                 }
                             }
+                        } else if frame.op_code == OP_REPLY_CLAUSE
+                            // Cốc không có nhân vật nên không cần.
+                            && async_media_sink.is_none()
+                            && let Ok(payload) = serde_json::from_slice(&frame.payload)
+                            && let Ok(guard) = forwarder_sink.read()
+                            && let Some(ref sink) = *guard
+                        {
+                            sink(VoiceIpcEvent::TextEvent {
+                                event: "voice:reply_clause".to_string(),
+                                payload,
+                            });
                         }
                     }
                     DataMessage::Speaker(None) => speaker_open = false,
@@ -1330,6 +1430,66 @@ mod tests {
     }
 
     #[test]
+    fn loa_con_phat_sau_khi_loi_da_gui_xong_va_tat_ngay_khi_bi_ngat() {
+        let clock = PlaybackClock::default();
+        let t0 = std::time::Instant::now();
+        let ms = Duration::from_millis;
+        assert!(!clock.is_playing(t0));
+        // Ba gói 100 ms gửi liền một lúc: loa phát tới mốc 300 ms.
+        for _ in 0..3 {
+            clock.sent(t0, ms(100));
+        }
+        assert!(clock.is_playing(t0 + ms(299)));
+        assert!(clock.is_playing(t0 + ms(599)), "còn đuôi vang");
+        assert!(!clock.is_playing(t0 + ms(600)));
+
+        clock.sent(t0 + ms(1_000), ms(2_000));
+        clock.flushed(t0 + ms(1_100));
+        assert!(!clock.is_playing(t0 + ms(1_400)));
+    }
+
+    #[tokio::test]
+    async fn is_playing_cong_khai_bao_dung_khi_loa_con_doc_va_khi_bi_ngat() {
+        let state =
+            crate::webrtc::pipeline::aec_render_pacing_tests::build_minimal_test_app_state();
+        let coordinator = VoiceCoordinator::new(state, "is-playing".to_string()).await;
+        assert!(!coordinator.is_playing());
+        coordinator
+            .playback
+            .sent(std::time::Instant::now(), Duration::from_secs(60));
+        assert!(coordinator.is_playing());
+        coordinator
+            .playback
+            .flushed(std::time::Instant::now() - PlaybackClock::TAIL);
+        assert!(!coordinator.is_playing());
+    }
+
+    #[test]
+    fn dang_nghi_hay_noi_thi_chi_tieng_nguoi_moi_giu_cong_mo() {
+        use crate::webrtc::vad::VadEvent;
+        assert!(mic_keeps_gate_open(PipelineState::Idle, &[]));
+        for busy in [
+            PipelineState::SttProcessing,
+            PipelineState::LlmGenerating,
+            PipelineState::TtsSpeaking,
+        ] {
+            assert!(!mic_keeps_gate_open(busy, &[]));
+            assert!(mic_keeps_gate_open(busy, &[VadEvent::SpeechStart]));
+        }
+    }
+
+    #[test]
+    fn chi_nap_san_khi_con_du_ram() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        assert!(enough_ram_to_warm_up(Some((16 * GB, 4 * GB))));
+        assert!(!enough_ram_to_warm_up(Some((8 * GB, 4 * GB - 1))));
+        assert!(
+            enough_ram_to_warm_up(None),
+            "không đọc được RAM thì nạp như cũ"
+        );
+    }
+
+    #[test]
     fn decode_pcm_f32_le_handles_misaligned_and_trailing_bytes() {
         let mut buf = vec![0xAAu8]; // lệch 1 byte để slice sau không còn alignment 4
         buf.extend_from_slice(&0.25f32.to_le_bytes());
@@ -1352,7 +1512,14 @@ mod tests {
             received_sink.lock().expect("lock received").push(evt);
         });
         let event_sink = Arc::new(RwLock::new(Some(sink)));
-        let handle = spawn_event_forwarder(speaker_rx, control_rx, text_rx, event_sink, None);
+        let handle = spawn_event_forwarder(
+            speaker_rx,
+            control_rx,
+            text_rx,
+            event_sink,
+            None,
+            Arc::new(PlaybackClock::default()),
+        );
 
         let viseme_frame = |epoch: u64, seq_id: u32| VoiceFrame {
             op_code: OP_VISME,
@@ -1411,7 +1578,14 @@ mod tests {
         });
         let event_sink = Arc::new(RwLock::new(Some(sink)));
 
-        let handle = spawn_event_forwarder(speaker_rx, control_rx, text_rx, event_sink, None);
+        let handle = spawn_event_forwarder(
+            speaker_rx,
+            control_rx,
+            text_rx,
+            event_sink,
+            None,
+            Arc::default(),
+        );
 
         let make_speaker_frame = |turn_epoch: u32, seq_id: u32, sample_rate: u32, pcm: &[f32]| {
             let mut payload = Vec::with_capacity(8 + pcm.len() * 4);
