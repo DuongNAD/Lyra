@@ -970,7 +970,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         moodIdleTime = 0;
       }
     }
-    if (moodIdle) moodIdleTime += delta;
+    // Dáng vui đang rút thì đứng ở tư thế đang có: clip chạy tiếp là giơ nắm tay, dang tay giữa lúc rút.
+    // Dáng buồn, giận vẫn chạy: đường ra của chúng đã đo với clip đang chạy.
+    if (moodIdle && (moodIdle === moodIdleTarget || moodIdle !== MOOD_IDLE_CLIPS.happy)) moodIdleTime += delta;
   }
 
   function setSpeaking(active: boolean) {

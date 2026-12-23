@@ -1575,7 +1575,7 @@ function renderLoop(now: number) {
     resetUpperBodyRestPose(vrm);
 
     // Step 2: Base pose evaluation (retargeted clip + procedural fallback + FootPlantIK)
-    animation.setIdleMood?.(mood.lingering());
+    animation.setIdleMood?.(director.idleMood());
     animation.update(vrm, delta);
 
     // Step 3: Locomotion upper-body procedural layer (motionWeight > 0; clip wins on spine)

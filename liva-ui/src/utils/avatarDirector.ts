@@ -104,6 +104,9 @@ const ALLOWED: Partial<Record<DirectorState, ReadonlySet<string>>> = {
     ...['open', 'touch', 'swipe', 'point', 'close'].flatMap((n) => [`holo_${n}`, `holo_${n}_r`])]),
 };
 
+/** Cử chỉ được diễn khi đang nghĩ; cử chỉ khác còn đang chạy thì phải nhả. */
+export const fitsThinking = (name: string): boolean => LIFECYCLE.has(name) || ALLOWED.thinking!.has(name);
+
 /**
  * Cử chỉ nhỏ lúc rảnh và nhóm tính cách của nó. Không đưa clip mở miệng vào đây khi không có lý do:
  * `tilt_curious` (preset `surprised`) làm Lyra đang đứng yên bỗng há miệng.

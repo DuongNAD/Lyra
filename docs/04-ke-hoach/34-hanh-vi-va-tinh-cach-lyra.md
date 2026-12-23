@@ -118,6 +118,7 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 - Lõi báo mệnh đề và `idle` lúc gửi xong, không phải lúc loa phát: mỗi mệnh đề được giữ tới khi gói tiếng `seq_id` của nó tới lượt phát, rồi mới thành cử chỉ, cảm xúc, hành động. Chen ngang hay xả loa thì bỏ phần chưa phát. "Đang nói" theo loa, không theo `voice:state`.
 - "Đang nghe" lấy từ `voice:state`; thiếu thì từ tiếng người dùng (`userSpeaking` ở `composables/useVoicePipeline.ts`), không phải micro đang mở.
 - Cử chỉ đáp lại (`console`, `apologize`, `relief`, `startle`, `chuckle`) tới lúc còn đang nghe hay nghĩ thì để dành tối đa 15 s.
+- Vào suy nghĩ (`utils/avatarDirectorRuntime.ts`): cử chỉ đụng tay còn chạy dở hay đang đợi thì nhả ngay, gật/lắc/nghiêng đầu giữ; dáng đứng chờ theo tâm trạng tắt trong lúc nghĩ (dáng vui đang rút thì đứng ở tư thế đang có), để hai tay không dang ra trước khi vào dáng chống cằm.
 - Đường worker (OffscreenCanvas) và đường luồng chính cho cùng 18 quyết định với cùng kịch bản.
 - Đi bộ (`WalkFootLock`, `composables/footPlantIK.ts`):
 

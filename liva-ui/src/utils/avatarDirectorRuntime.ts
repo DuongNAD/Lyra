@@ -10,6 +10,7 @@ import {
   createDirector,
   direct,
   familyOf,
+  fitsThinking,
   profileFor,
   stanceOf,
   stateOf,
@@ -158,6 +159,17 @@ export function createDirectorRuntime(host: DirectorHost) {
     if (active && cheerful(active)) host.animation.releaseGesture?.();
   }
 
+  /**
+   * Vào suy nghĩ: cử chỉ còn chạy dở hay đang đợi (vẫy, giơ tay, chống hông…) nhả ngay, không để hai tay
+   * dang ra chen giữa đường vào dáng nghĩ. Gật, lắc, nghiêng đầu không đụng tay nên giữ.
+   */
+  function clearForThought(): void {
+    const stays = (name: GestureName) => fitsThinking(name) || isHeadGesture(name);
+    if (waiting && !stays(waiting.name)) waiting = null;
+    const active = host.animation.getActiveGesture?.();
+    if (active && !stays(active)) host.animation.releaseGesture?.();
+  }
+
   function gesture(name: GestureName, source: GestureSource = 'app'): boolean {
     if (atScreen() && (source === 'idle' || name.startsWith('fidget_'))) return false;
     const allowed = send({ type: 'gesture', name, source }).gesture as GestureName | undefined;
@@ -229,6 +241,7 @@ export function createDirectorRuntime(host: DirectorHost) {
     signals: (signals: Partial<DirectorSignals>) => {
       if (signals.dragging || signals.listening || signals.speaking || signals.thinking || signals.pending) hush();
       send({ type: 'signals', signals });
+      if (signals.thinking) clearForThought();
       if (signals.screen) {
         hush();
         const active = host.animation.getActiveGesture?.();
@@ -266,6 +279,11 @@ export function createDirectorRuntime(host: DirectorHost) {
       dropCheer();
     },
     gesture,
+    /**
+     * Tâm trạng cho dáng đứng chờ. Đang nghĩ thì không: clip tâm trạng tự giơ, dang tay theo nhịp riêng,
+     * chen giữa lúc nghĩ và dáng chống cằm.
+     */
+    idleMood: () => (memory.signals.thinking ? null : host.mood.lingering()),
     /** Đang có gì rơi quanh nhân vật (xem `avatarSky.ts`). */
     sky: () => skyFor(memory.signals.weather, host.animation.getActiveGesture?.() ?? null),
     /** Góc ngẩng nhìn trời (radian) của khung này. */
