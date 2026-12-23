@@ -356,6 +356,26 @@ describe('avatarWorker.ts', () => {
     expect(skelDispose).toHaveBeenCalledOnce();
   });
 
+  it('báo mất và khôi phục ngữ cảnh cả khi chưa có model', async () => {
+    const listeners: Record<string, () => void> = {};
+    const canvas = {
+      addEventListener: (type: string, fn: () => void) => {
+        listeners[type] = fn;
+      },
+    };
+    await dispatchWorkerMessage({
+      type: 'INIT',
+      canvas: canvas as unknown as OffscreenCanvas,
+      width: 400,
+      height: 700,
+      dpr: 1,
+    });
+    listeners.webglcontextlost?.();
+    expect(mockPostMessage).toHaveBeenCalledWith({ type: 'GRAPHICS_LOST' });
+    listeners.webglcontextrestored?.();
+    expect(mockPostMessage).toHaveBeenCalledWith({ type: 'GRAPHICS_RESET' });
+  });
+
   it('xử lý INIT (không model, có model, lỗi WebGL), LOAD_MODEL và LOAD_ANIMATIONS', async () => {
     await dispatchWorkerMessage({
       type: 'INIT',

@@ -148,12 +148,27 @@ fn loi_mang(ngu_canh: &str, e: impl std::fmt::Display) -> String {
     )
 }
 
+/// Trần cho một phản hồi của Open-Meteo; phản hồi thật nhỏ hơn nhiều (tra toạ độ xin tối đa 20 nơi).
+const TRAN_PHAN_HOI: usize = 256 * 1024;
+
+/// Đọc JSON theo từng mảnh và dừng ngay khi vượt trần, kể cả khi máy chủ không báo độ dài.
+async fn doc_json(mut res: reqwest::Response) -> Result<serde_json::Value, String> {
+    let mut than = Vec::new();
+    while let Some(manh) = res.chunk().await.map_err(|e| e.to_string())? {
+        if than.len() + manh.len() > TRAN_PHAN_HOI {
+            return Err(format!("phản hồi quá lớn (hơn {TRAN_PHAN_HOI} byte)"));
+        }
+        than.extend_from_slice(&manh);
+    }
+    serde_json::from_slice(&than).map_err(|e| e.to_string())
+}
+
 /// Tra toạ độ từ tên địa điểm. Địa danh Việt Nam hay hỏi có sẵn toạ độ nên không phải gọi mạng.
 async fn tim_toa_do(client: &reqwest::Client, ten: &str) -> Result<(f64, f64, String), String> {
     if let Some(co_san) = dia_danh::tra(ten) {
         return Ok(co_san);
     }
-    let ten = dia_danh::ten_quoc_te(ten).unwrap_or(ten);
+    let ten = dia_danh::ten_quoc_te(ten).unwrap_or_else(|| dia_danh::ten_de_tra(ten));
     let url = "https://geocoding-api.open-meteo.com/v1/search";
     let res = client
         .get(url)
@@ -162,8 +177,7 @@ async fn tim_toa_do(client: &reqwest::Client, ten: &str) -> Result<(f64, f64, St
         .send()
         .await
         .map_err(|e| loi_mang("tra toạ độ", e))?;
-    let body: serde_json::Value = res
-        .json()
+    let body = doc_json(res)
         .await
         .map_err(|e| loi_mang("đọc kết quả toạ độ", e))?;
     let hit = body["results"]
@@ -226,8 +240,7 @@ async fn lay_thoi_tiet(dia_diem: Option<&str>) -> Result<(String, ThoiTiet), Str
         .send()
         .await
         .map_err(|e| loi_mang("gọi API thời tiết", e))?;
-    let body: serde_json::Value = res
-        .json()
+    let body = doc_json(res)
         .await
         .map_err(|e| loi_mang("đọc kết quả thời tiết", e))?;
 
@@ -264,6 +277,40 @@ mod tests {
             choose_known_location(None, Some("Hà Nội"), true, Some("Tokyo")).unwrap(),
             Some("Hà Nội".to_string())
         );
+    }
+
+    /// Máy chủ một lượt trên loopback, trả thân `body` rồi đóng.
+    async fn phan_hoi(body: Vec<u8>) -> reqwest::Response {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = sock.read(&mut [0u8; 1024]).await;
+            // Không có Content-Length: trần phải chặn cả khi đang đọc dòng.
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = sock.write_all(&body).await;
+            let _ = sock.shutdown().await;
+        });
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn phan_hoi_mang_qua_tran_bi_tu_choi() {
+        let nho = doc_json(phan_hoi(br#"{"a":1}"#.to_vec()).await).await;
+        assert_eq!(nho.unwrap()["a"], 1);
+        let lon = format!("{{\"a\":\"{}\"}}", "x".repeat(1024 * 1024)).into_bytes();
+        let loi = doc_json(phan_hoi(lon).await).await.unwrap_err();
+        assert!(loi.contains("quá lớn"), "{loi}");
     }
 
     #[test]

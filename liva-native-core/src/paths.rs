@@ -26,8 +26,9 @@ pub fn config_file_path() -> std::path::PathBuf {
 /// Thư mục dữ liệu ghi được, không phụ thuộc working directory.
 ///
 /// Trong cây nguồn, ưu tiên thư mục chứa `data/liva-config.json`. Bản đóng gói
-/// dùng `%LOCALAPPDATA%\com.liva.cognitive-os\data`, trừ khi `LIVA_HOME` đặt
-/// một neo rõ ràng hoặc dữ liệu thật vẫn còn ở neo cũ.
+/// dùng `%LOCALAPPDATA%\com.liva.cognitive-os\data` (macOS:
+/// `~/Library/Application Support/com.liva.cognitive-os/data`), trừ khi
+/// `LIVA_HOME` đặt một neo rõ ràng hoặc dữ liệu thật vẫn còn ở neo cũ.
 pub fn data_dir() -> std::path::PathBuf {
     for prefix in ["", "..", "../.."] {
         let candidate = std::path::Path::new(prefix).join(CONFIG_REL_PATH);
@@ -82,14 +83,35 @@ fn co_du_lieu_nguoi_dung(home: &std::path::Path) -> bool {
     std::fs::read_dir(home.join("models")).is_ok_and(|mut d| d.next().is_some())
 }
 
+/// Gốc dữ liệu trên macOS, trùng `app_local_data_dir` của Tauri.
+///
+/// App mở từ Finder có cwd là `/`, nên thiếu neo này thì dữ liệu rơi về `data`
+/// tương đối, tức `/data`, chỗ không ghi được. `home` phải là đường tuyệt đối.
+fn mac_app_support_dir(home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let home = home.filter(|p| p.is_absolute())?;
+    Some(
+        home.join("Library")
+            .join("Application Support")
+            .join(APP_DATA_DIR_NAME),
+    )
+}
+
 /// Gốc dữ liệu người dùng: `LIVA_HOME` → neo mới → neo cũ → neo mới trống.
+///
+/// Không có `LOCALAPPDATA` thì macOS dùng [`mac_app_support_dir`]; Linux trả
+/// `None` như trước (thiết bị cốc đặt đường dẫn rõ ràng khi triển khai).
 pub fn user_home_dir() -> Option<std::path::PathBuf> {
     if let Some(h) = std::env::var_os("LIVA_HOME")
         && !h.is_empty()
     {
         return Some(std::path::PathBuf::from(h));
     }
-    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) else {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        return cfg!(target_os = "macos")
+            .then(|| mac_app_support_dir(home.as_deref()))
+            .flatten();
+    };
     let moi = local.join(APP_DATA_DIR_NAME);
     if co_du_lieu_nguoi_dung(&moi) {
         return Some(moi);
@@ -147,7 +169,7 @@ pub fn exe_dir() -> Option<std::path::PathBuf> {
 /// Các ứng viên tài nguyên chỉ-đọc theo thứ tự ưu tiên.
 ///
 /// Thứ tự là một phần của contract: cây dev → dữ liệu người dùng → cạnh binary
-/// → `resources/` cạnh binary. Không đổi thứ tự nếu chưa cập nhật test bản cài.
+/// → `resources/` cạnh binary → (macOS) `Contents/Resources` của gói `.app`. Không đổi thứ tự nếu chưa cập nhật test bản cài.
 pub fn resource_candidate_paths(
     rel: &str,
     user_root: Option<&std::path::Path>,
@@ -164,6 +186,12 @@ pub fn resource_candidate_paths(
     if let Some(dir) = exe_dir {
         ds.push(dir.join(raw));
         ds.push(dir.join("resources").join(raw));
+        // Gói `.app`: binary ở `Contents/MacOS`, tài nguyên ở `Contents/Resources`.
+        if cfg!(target_os = "macos")
+            && let Some(contents) = dir.parent()
+        {
+            ds.push(contents.join("Resources").join(raw));
+        }
     }
     ds
 }
@@ -221,6 +249,26 @@ pub fn tts_voice_path_from(override_value: Option<&str>) -> std::path::PathBuf {
 /// Đường dẫn voice embedding Kokoro đang hiệu lực (đọc `LIVA_TTS_VOICE_PATH`).
 pub fn tts_voice_path() -> std::path::PathBuf {
     tts_voice_path_from(std::env::var("LIVA_TTS_VOICE_PATH").ok().as_deref())
+}
+
+#[cfg(test)]
+mod mac_app_support_tests {
+    use super::*;
+
+    #[test]
+    fn neo_theo_bundle_id_va_chi_nhan_home_tuyet_doi() {
+        let home = std::env::temp_dir();
+        assert_eq!(
+            mac_app_support_dir(Some(&home)),
+            Some(home.join("Library/Application Support/com.liva.cognitive-os"))
+        );
+        assert_eq!(mac_app_support_dir(None), None);
+        assert_eq!(
+            mac_app_support_dir(Some(std::path::Path::new("nguoi-dung"))),
+            None
+        );
+        assert_eq!(mac_app_support_dir(Some(std::path::Path::new(""))), None);
+    }
 }
 
 #[cfg(test)]

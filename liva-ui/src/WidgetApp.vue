@@ -498,6 +498,10 @@ const monitorTravel = useMonitorTravel({
     voiceTurn.listening.value ||
     isSpeaking.value ||
     toolPresentationActive.value ||
+    // Người dùng đang soạn, đang được hỏi xác nhận hoặc đang có chuông: đừng bỏ đi.
+    inputText.value.trim() !== '' ||
+    Boolean(pendingDraft.value || pendingSmartDrivePlan.value) ||
+    timerAlerts.value.length > 0 ||
     engineRef.value?.isDragging === true,
 });
 const isChangingMonitor = monitorTravel.isCrossing;

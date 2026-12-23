@@ -48,6 +48,12 @@ export const CUP_PI_TEXTURE_ANISOTROPY = 4;
  * KHÔNG đổi sang `25`: khoảng 40 ms sát nhịp 20 ms×2, dao động thời gian nhỏ sẽ gây rơi khung.
  */
 export const CUP_PI_MAX_FPS = 30;
+/**
+ * Nhịp vẽ khi cốc ngủ (mất nối LIVA, màn gần đen): nhân vật vẫn thở, nền hạt vẫn trôi nên bộ canh khung hình
+ * của kiosk (`deploy/cup/kiosk-autostart.sh#watch_frames`) vẫn thấy trang sống. Không dùng khi đang có người
+ * trò chuyện: sàn 30 FPS cho nhân vật đang được nhìn (U31) giữ nguyên.
+ */
+export const REST_MAX_FPS = 10;
 
 export interface AvatarRenderProfileConfig {
   readonly profile: CupRenderProfileName;

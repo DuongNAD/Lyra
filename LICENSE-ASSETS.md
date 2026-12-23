@@ -30,11 +30,12 @@
   - Luôn giữ ghi công Tripo AI trong `CREDITS.md` và trong trường `thirdPartyLicenses` / `copyrightInformation` của `VRMC_vrm.meta`.
   - Không tuyên bố độc quyền bản quyền đối với phần lưới gốc Tripo Free; các thành phần tự tạo của dự án (mặt 2.5D tự vẽ, khung xương, clip `.vrma` tự keyframe) thuộc bản quyền dự án LIVA.
 
-### [NHÁNH B — NẾU SINH BẰNG GÓI TRIPO TRẢ PHÍ (PRO / PAID) Ở CHẾ ĐỘ RIÊNG TƯ (PRIVATE)]
+### [NHÁNH B — NẾU SINH BẰNG GÓI TRIPO TRẢ PHÍ (PRO / PAID)]
 
-- **Tệp áp dụng:** `[Điền danh sách tệp sinh bằng gói Paid Private, ngày sinh YYYY-MM-DD và mã hoá đơn/gói lưu ngoại tuyến]`
+- **Tệp áp dụng:** **Bellatrix** — chủ dự án xác nhận ngày 23/12/2026 là tạo bằng gói trả phí; lưới của bản đang dùng sinh ngày 15/12/2026. `[Các tệp Tripo khác: điền tên, ngày sinh YYYY-MM-DD và mã hoá đơn/gói lưu ngoại tuyến]`
 - **Điều khoản nguồn (Tripo ToS cập nhật `13/11/2026`, Mục `5.2.2(a)`, `(b)`, `(c)`):**
-  - *Paid Content* sinh ở chế độ riêng tư thuộc quyền sở hữu của người dùng và được dùng cho cả mục đích cá nhân lẫn thương mại.
+  - *Paid Content* (nội dung tạo trong lúc còn gói trả phí, hoặc bằng quyền lợi đã trả tiền) thuộc quyền sở hữu của người dùng, được phân phối và dùng cho cả mục đích cá nhân lẫn thương mại, kể cả sau khi gói hết hạn. Điều khoản **không** đòi model phải để riêng tư (đọc nguyên văn ngày 23/12/2026).
+  - Mục `5.2.3`: nếu tự để model ở chế độ công khai thì quyền sở hữu không đổi, nhưng người dùng Tripo khác được xem, tải và sửa để dùng cá nhân, phi thương mại. Muốn tránh thì để riêng tư.
   - Lưu ý Mục `5.2.2(c)`: nếu tệp là bản chỉnh sửa trả phí trên một `Free Output` cũ, chỉ phần sửa đổi mới là `Paid Content`, phần gốc Free vẫn chịu Nhánh A.
 - **Chính sách phân phối lại trong LIVA cho Nhánh B:**
   - Quyền sở hữu thuộc `Copyright (c) 2026 DuongNAD (LIVA project). All rights reserved.`
@@ -87,8 +88,8 @@ Mọi tệp `.vrm` do dự án xuất phải tuân thủ chuẩn `VRMC_vrm-1.0` 
 
 | Loại model `.vrm` | `avatarPermission` | `commercialUsage` | `creditNotation` | `allowRedistribution` | `modification` | `otherLicenseUrl` |
 |---|---|---|---|---|---|---|
-| **1. Bản thử nội bộ trước B0** *(Lyra thay đồ thử nghiệm, Bellatrix hiện hành)* | `"onlyAuthor"` | `"personalNonProfit"` | `"required"` | **`false`** | `"prohibited"` | Liên kết `LICENSE-ASSETS.md` |
-| **2. Lyra / Bellatrix sau B0 — Nhánh B (Tripo Paid Private)** | `"everyone"` *(người dùng ứng dụng LIVA)* hoặc `"onlyAuthor"` | `"corporation"` *(theo quyền chủ dự án)* | `"required"` | **`false`** | `"prohibited"` *(hoặc `"allowModification"` cục bộ)* | Liên kết `LICENSE-ASSETS.md` |
+| **1. Bản thử nội bộ trước B0** *(Lyra thay đồ thử nghiệm, Bellatrix hiện hành `0.2.6`)* | `"onlyAuthor"` | `"personalNonProfit"` | `"required"` | **`false`** | `"prohibited"` | Liên kết `LICENSE-ASSETS.md` |
+| **2. Lyra / Bellatrix sau B0 — Nhánh B (Tripo Paid)** | `"everyone"` *(người dùng ứng dụng LIVA)* hoặc `"onlyAuthor"` | `"corporation"` *(theo quyền chủ dự án)* | `"required"` | **`false`** | `"prohibited"` *(hoặc `"allowModification"` cục bộ)* | Liên kết `LICENSE-ASSETS.md` |
 | **3. Bản dựa trên Tripo Free — Nhánh A** *(chỉ thử nội bộ)* | `"onlyAuthor"` | `"personalNonProfit"` | `"required"` | **`false`** | `"prohibited"` | `"https://www.tripo3d.ai/terms"` |
 | **4a. Bản giữ chỗ công khai tự dựng hoặc Quaternius `CC0 1.0`** | `"everyone"` | `"corporation"` *(hoặc `"personalNonProfit"` cho fixture thử)* | `"unnecessary"` | **`true`** | `"allowModificationRedistribution"` | `"https://creativecommons.org/publicdomain/zero/1.0/"` |
 | **4b. Bản giữ chỗ dùng Quaternius `QAL v1.0`** | `"everyone"` | `"corporation"` | `"unnecessary"` | **`false`** | `"allowModification"` | `"https://quaternius.com/license.html"` |
@@ -96,7 +97,7 @@ Mọi tệp `.vrm` do dự án xuất phải tuân thủ chuẩn `VRMC_vrm-1.0` 
 
 ### Đối chiếu tệp `.vrm` thực tế hiện có của dự án
 
-1. **`bellatrix-0.2.4.vrm` (bản mặc định hiện hành, lưu ngoài Git):** `licenseUrl = "https://vrm.dev/licenses/1.0/"`, `avatarPermission = "onlyAuthor"`, `commercialUsage = "personalNonProfit"`, `creditNotation = "required"`, `allowRedistribution = false`, `modification = "prohibited"` — **khớp Loại 1 (bảo thủ trước B0)**. *(Ghi chú nhỏ: trường `meta.version` hiện là `"0.2.3-mieng"`, nên đồng bộ tên phiên bản ở lần xuất tiếp theo.)*
+1. **`bellatrix-0.2.6.vrm` (bản mặc định hiện hành và bản đóng vào bộ cài, lưu ngoài Git):** `licenseUrl = "https://vrm.dev/licenses/1.0/"`, `avatarPermission = "onlyAuthor"`, `commercialUsage = "personalNonProfit"`, `creditNotation = "required"`, `allowRedistribution = false`, `modification = "prohibited"`, `meta.version = "0.2.6"` — **khớp Loại 1 (bảo thủ trước B0)**. Meta không có trường `otherLicenseUrl`. Bộ cài chỉ được mang tệp `.vrm` nằm trong danh sách kèm sha256 của `scripts/kiem-goi-vrm.mjs`; tệp khác, kể cả bản chỉ dùng tại máy mang tên quen, làm bước đóng gói dừng lại.
 2. **`td4_test_face25d_synthetic.vrm` (mẫu hình học tự dựng + atlas giữ chỗ Pillow kiểm thử Mặt 2.5D, lưu ngoài Git):** `licenseUrl = "https://vrm.dev/licenses/1.0/"`, `otherLicenseUrl = "https://creativecommons.org/publicdomain/zero/1.0/"`, `avatarPermission = "everyone"`, `commercialUsage = "personalNonProfit"`, `creditNotation = "unnecessary"`, `allowRedistribution = true`, `modification = "allowModificationRedistribution"` — **khớp Loại 4a (bản giữ chỗ tự dựng/CC0)**.
 
 ---
