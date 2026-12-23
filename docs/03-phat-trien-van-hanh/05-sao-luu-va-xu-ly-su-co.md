@@ -144,6 +144,14 @@ Khi nghi ngờ hoặc xác nhận một token hay khoá bí mật đã bị lộ
 3. **Xoá hội thoại hoặc chủ thể ký ức cần thiết:** dùng nút xoá trên giao diện (tương ứng `liva-native-core/src/db/deletion.rs#delete_conversation` và `liva-native-core/src/db/deletion.rs#delete_subject`).
 4. **Kiểm tra lại bản sao lưu cũ:** mọi tệp sao lưu `.sqlite` (và `-wal`/`-shm`), `.device_key`, `liva_vault.app.bak-*` hoặc bản xuất log đã chép ra ngoài trước thời điểm sự cố vẫn chứa dữ liệu mã hoá bằng khoá cũ — cần thu hồi hoặc xoá an toàn nếu khoá cũ đã bị lộ.
 
+### 4.9. Windows báo thiếu WebView2
+
+Lyra kiểm WebView2 trước khi mở dữ liệu và cửa sổ; thiếu hoặc hỏng thì hiện hộp thoại nêu cách sửa rồi thoát (`liva-desktop/src-tauri/src/webview_check.rs#exit_if_unusable`).
+
+- Có mục "Microsoft Edge WebView2 Runtime" trong Cài đặt > Ứng dụng: chọn Sửa đổi rồi Sửa chữa, máy cần có mạng.
+- Không có mục đó: chạy lại bộ cài Lyra, trong đó có sẵn WebView2.
+- Hỏng do bản ghi trỏ tới thư mục phiên bản không còn (gặp trong Windows Sandbox ngày 23/12/2026) thì trước đây chỉ thấy cửa sổ trắng. Tự kiểm: so giá trị `EBWebView` ở `HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` với các thư mục trong `C:\Program Files (x86)\Microsoft\EdgeWebView\Application`.
+
 ## 5. Hạn chế đã biết
 
 - **[THIẾU]** Lệnh sao lưu/khôi phục cho người dùng: `backup_database` và `restore_database` chưa được nối vào `liva-tools`, IPC hay giao diện. Việc cần làm: thêm một điểm vào lấy `key_id` từ khoá đang dùng, dừng các tiến trình ghi trước khi khôi phục, và in đường dẫn bản rollback.

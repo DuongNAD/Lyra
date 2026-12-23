@@ -6,6 +6,8 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
+mod webview_check;
+
 use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Emitter;
@@ -1860,6 +1862,8 @@ pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(liva_native_core::tracing_env_filter())
         .try_init();
+
+    webview_check::exit_if_unusable();
 
     // Dựng AppState bằng đường DÙNG CHUNG với gateway (`boot::build_app_state`).
     // Trước đây khối này là ~155 dòng chép gần nguyên từ
