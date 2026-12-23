@@ -7,6 +7,8 @@
  * FBX: Auto-scale/center via Box3, AnimationMixer for embedded clips.
  */
 import { createDirectorRuntime } from '../utils/avatarDirectorRuntime';
+import { applySkyGlance, prefersReducedMotion } from '../utils/avatarSky';
+import { createAvatarWeatherFx, weatherBudget } from '../utils/avatarWeatherFx';
 import type { GestureSource, MoveRequest } from '../utils/avatarDirector';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -369,6 +371,11 @@ export function use3DModel(
       scene.add(groundPatch.group);
     }
   }
+
+  const weatherFx = createAvatarWeatherFx(scene, {
+    budget: weatherBudget(activeProfile.profile, globalThis.navigator?.hardwareConcurrency),
+    calm: prefersReducedMotion(),
+  });
 
   function updateContactShadow(deltaSeconds: number) {
     if (!contactShadowMesh) return;
@@ -1346,6 +1353,7 @@ export function use3DModel(
         // Lịch rảnh và cử chỉ chờ tới lượt; lệnh đi đã hoãn thì trả về cho nơi giữ locomotion.
         const move = director.frame(delta);
         if (move) moveHandler?.(move);
+        applySkyGlance(vrm.value, director.skyPitch());
 
         // Emotion layer (setExpression / triggerMotion), yields to face tracking
         keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
@@ -1403,6 +1411,12 @@ export function use3DModel(
       }
 
       updateContactShadow(delta);
+      weatherFx.update(delta, {
+        vrm: vrm.value,
+        sky: director.sky(),
+        scale: avatarScale,
+        ground: groundPatch?.visibility ?? 0,
+      });
       syncAdaptiveFraming(delta);
 
       if (renderer) {
@@ -2352,6 +2366,7 @@ export function use3DModel(
 
     // Dispose all models (VRM + FBX)
     disposePreviousModel();
+    weatherFx.dispose();
 
     setGround(null);
     if (contactShadowMesh) {

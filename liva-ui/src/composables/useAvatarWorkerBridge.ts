@@ -20,6 +20,7 @@
 import type { GestureSource, MoveReason, MoveRequest } from '../utils/avatarDirector';
 import { maxRenderPixels } from '../utils/renderPixelBudget';
 import type { GroundWeather } from '../utils/groundWeather';
+import { prefersReducedMotion } from '../utils/avatarSky';
 import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type Ref } from 'vue';
 import type * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
@@ -73,6 +74,7 @@ export type AvatarWorkerInbound =
       cameraFraming?: CupCameraFramingMode;
       cupCoolRim?: boolean;
       speechGesturesEnabled?: boolean;
+      reducedMotion?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -1139,6 +1141,7 @@ export function useAvatarWorkerBridge(
       postToWorker(
         {
           type: 'INIT',
+          ...(prefersReducedMotion() ? { reducedMotion: true } : {}),
           canvas: offscreen,
           width: w,
           height: h,

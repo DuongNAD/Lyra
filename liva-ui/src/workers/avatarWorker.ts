@@ -9,6 +9,8 @@
  */
 
 import { createDirectorRuntime } from '../utils/avatarDirectorRuntime';
+import { applySkyGlance } from '../utils/avatarSky';
+import { createAvatarWeatherFx, weatherBudget, type AvatarWeatherFx } from '../utils/avatarWeatherFx';
 import type { GestureSource, MoveReason } from '../utils/avatarDirector';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -166,6 +168,8 @@ export type AvatarWorkerInbound =
       cameraFraming?: CupCameraFramingMode;
       cupCoolRim?: boolean;
       speechGesturesEnabled?: boolean;
+      /** Luồng chính hỏi hộ: worker không có matchMedia. */
+      reducedMotion?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -566,6 +570,8 @@ function setGround(weather: GroundWeather | null) {
     scene.add(groundPatch.group);
   }
 }
+
+let weatherFx: AvatarWeatherFx | null = null;
 
 function updateContactShadow(deltaSeconds: number) {
   if (!contactShadowMesh) return;
@@ -1517,6 +1523,7 @@ function renderLoop(now: number) {
     updateSpringLookAt(delta);
     const move = director.frame(delta);
     if (move) workerLocomotion.moveTo(move.x, move.y, { run: move.run });
+    applySkyGlance(vrm, director.skyPitch());
     updateEmotions(delta);
     updateBargeIn(delta);
     applyVrmaAuxChannels();
@@ -1556,6 +1563,7 @@ function renderLoop(now: number) {
   }
 
   updateContactShadow(delta);
+  weatherFx?.update(delta, { vrm, sky: director.sky(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
   syncAdaptiveFraming(delta, now);
 
   // Step 7: Offscreen WebGL render
@@ -1807,6 +1815,8 @@ function disposeAll() {
     contactShadowMaterial = null;
   }
   setGround(null);
+  weatherFx?.dispose();
+  weatherFx = null;
   groundScreenY = null;
   groundedAnkleOffsetY = null;
   shadowTrackedVrm = null;
@@ -1857,8 +1867,14 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           cameraFraming,
           cupCoolRim,
           speechGesturesEnabled,
+          reducedMotion,
         } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
+        weatherFx?.dispose();
+        weatherFx = createAvatarWeatherFx(scene, {
+          budget: weatherBudget(activeRenderProfile.profile, globalThis.navigator?.hardwareConcurrency),
+          calm: reducedMotion === true,
+        });
         adaptiveFraming.setMode(cameraFraming ?? 'full');
         cupCoolRimEnabled = cupCoolRim === true;
         stateLightController.setEnabled(
