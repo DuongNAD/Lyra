@@ -254,6 +254,29 @@ describe('avatarHandRetarget', () => {
     expect(gap(wide, retargetHandsToBody(pray, wide)).distanceTo(wanted)).toBeLessThan(0.004);
   });
 
+  it('bàn tay đỡ khuỷu tay kia: tay trên đổi chỗ theo thân thì bàn tay đỡ đi theo, lệch dưới 6 mm', () => {
+    // Tay phải chống cằm, lòng bàn tay trái ngửa đỡ dưới khuỷu phải (giải ngược trên khung chuẩn).
+    const key = (side: 1 | -1, elbowAt: [number, number, number], wristAt: [number, number, number]) => {
+      const s = side === 1 ? 'left' : 'right';
+      const shoulder = new THREE.Vector3(...(AUTHORING_RIG[`${s}UpperArm`] as [number, number, number]));
+      const axis = new THREE.Vector3(side, 0, 0);
+      const elbow = new THREE.Vector3(...elbowAt);
+      const u = new THREE.Quaternion().setFromUnitVectors(axis, elbow.clone().sub(shoulder).normalize());
+      const l = new THREE.Quaternion().setFromUnitVectors(axis, new THREE.Vector3(...wristAt).sub(elbow).normalize().applyQuaternion(u.clone().invert()));
+      return { [`${s}UpperArm`]: u, [`${s}LowerArm`]: l };
+    };
+    const tracks = Object.fromEntries(Object.entries({
+      ...key(-1, [-0.08, 1.12, 0.13], [-0.03, 1.33, 0.09]),
+      ...key(1, [0.17, 1.09, 0.05], [-0.05, 1.07, 0.16]),
+    }).map(([bone, q]) => [bone, { times: [0], values: q.toArray() }]));
+    const think = { name: 'thu', duration: 1, tracks } as unknown as RetargetedClip;
+    const gap = (rig: HandRig, c: RetargetedClip) => palm(rig, c, 'left').sub(place(rig, c, arm('right').slice(0, -1)));
+    const wanted = gap(AUTHORING_RIG, think);
+    expect(wanted.length()).toBeLessThan(0.11);
+    const held = retargetHandsToBody(think, LOW);
+    expect(gap(LOW, held).distanceTo(wanted)).toBeLessThan(0.006);
+  });
+
   it('ngón trỏ duỗi là điểm chạm: đầu ngón về đúng chỗ trên mặt của thân thấp vai', () => {
     const c = toMouth();
     const tracks = c.tracks as unknown as Tracks;
