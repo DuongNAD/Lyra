@@ -1485,19 +1485,14 @@ function renderLoop(now: number) {
   if (dangleActive) {
     const targetBank = computeDangleBank(dangleVelocityX);
     avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, targetBank, 1 - Math.pow(0.005, delta));
-  } else if (facingCurrent !== facingTarget) {
-    const turnFactor = 1 - Math.pow(0.005, delta);
-    const prevFacing = facingCurrent;
-    facingCurrent = lerp(facingCurrent, facingTarget, turnFactor);
-    if (Math.abs(facingCurrent - facingTarget) < 0.001) {
-      facingCurrent = facingTarget;
-    }
-    avatarRoot.rotation.y = facingCurrent;
-    const turnVelocity = (facingCurrent - prevFacing) / (delta || 0.016);
-    const targetBank = Math.max(-0.08, Math.min(0.08, -turnVelocity * 0.015));
-    avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, targetBank, turnFactor);
   } else {
+    // Trên mặt sàn không nghiêng thân khi quay: nghiêng quanh gốc làm một bàn chân lún, một bàn hổng cả cm.
     avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, 0, 1 - Math.pow(0.01, delta));
+    if (facingCurrent !== facingTarget) {
+      facingCurrent = lerp(facingCurrent, facingTarget, 1 - Math.pow(0.005, delta));
+      if (Math.abs(facingCurrent - facingTarget) < 0.001) facingCurrent = facingTarget;
+      avatarRoot.rotation.y = facingCurrent;
+    }
   }
 
   // ── Unified 6-Step Humanoid Pose Execution Order ──

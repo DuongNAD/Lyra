@@ -1301,18 +1301,14 @@ export function use3DModel(
         // Con lắc quán tính khi bị xách gáy: thân đung đưa tự nhiên theo gia tốc rê chuột
         const targetBank = computeDangleBank(dangleVelocityX);
         avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, targetBank, 1 - Math.pow(0.005, delta));
-      } else if (facingCurrent !== facingTarget) {
-        const turnFactor = 1 - Math.pow(0.005, delta);
-        const prevFacing = facingCurrent;
-        facingCurrent = lerp(facingCurrent, facingTarget, turnFactor);
-        if (Math.abs(facingCurrent - facingTarget) < 0.001) facingCurrent = facingTarget;
-        avatarRoot.rotation.y = facingCurrent;
-        // Dynamic turn banking: nghiêng nhẹ thân theo lực ly tâm khi xoay người đổi hướng
-        const turnVelocity = (facingCurrent - prevFacing) / (delta || 0.016);
-        const targetBank = Math.max(-0.08, Math.min(0.08, -turnVelocity * 0.015));
-        avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, targetBank, turnFactor);
       } else {
+        // Trên mặt sàn không nghiêng thân khi quay: nghiêng quanh gốc làm một bàn chân lún, một bàn hổng cả cm.
         avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, 0, 1 - Math.pow(0.01, delta));
+        if (facingCurrent !== facingTarget) {
+          facingCurrent = lerp(facingCurrent, facingTarget, 1 - Math.pow(0.005, delta));
+          if (Math.abs(facingCurrent - facingTarget) < 0.001) facingCurrent = facingTarget;
+          avatarRoot.rotation.y = facingCurrent;
+        }
       }
 
       if (vrm.value) {

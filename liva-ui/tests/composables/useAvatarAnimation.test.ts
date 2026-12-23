@@ -433,12 +433,12 @@ describe("useAvatarAnimation", () => {
       },
     } as never;
     const anim = useAvatarAnimation();
-    anim.registerClip("walk", {
-      name: "walk",
+    anim.registerClip("run", {
+      name: "run",
       duration: 1,
       tracks: { leftFoot: { times: [0], values: [0, 0, 0, 1] } },
     });
-    anim.setState("walk");
+    anim.setState("run");
 
     // Cho tích luỹ sai lệch để nhánh "có correction" thật sự chạy — nhánh đó
     // mới là chỗ từng có lần duyệt thứ hai.

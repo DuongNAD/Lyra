@@ -211,16 +211,16 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
       }
     };
 
-    // Chạy đủ 60 giây rảnh (1 200 khung × 50 ms) và theo dõi dịch trọng tâm hông từ lớp đổi tư thế KA6
+    // Chạy 150 giây rảnh (3 000 khung × 50 ms; mỗi tư thế giữ 20–45 giây) và theo dõi dịch trọng tâm hông từ lớp đổi tư thế KA6
     let minHipsX = Infinity;
     let maxHipsX = -Infinity;
-    for (let i = 0; i < 1200; i += 1) {
+    for (let i = 0; i < 3000; i += 1) {
       stepFrames(1);
       const hx = normalized.get('hips')!.position.x;
       if (hx < minHipsX) minHipsX = hx;
       if (hx > maxHipsX) maxHipsX = hx;
     }
-    // Phải có ít nhất một lần chuyển tư thế đổi trọng tâm hông rõ rệt (> 5 mm) trong 60 giây đứng rảnh
+    // Phải có ít nhất một lần chuyển tư thế đổi trọng tâm hông rõ rệt (> 5 mm) trong 150 giây đứng rảnh
     expect(maxHipsX - minHipsX).toBeGreaterThan(0.005);
 
     // 1. Chớp mắt K212 mở lại đầy đủ, không kẹt nhắm

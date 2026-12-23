@@ -32,7 +32,7 @@ import {
   type Pose,
   type Vector3Tuple,
 } from "./mixamoRetarget";
-import { FootPlantIK, StandingFootPlant, type LocomotionState } from "./footPlantIK";
+import { FootPlantIK, StandingFootPlant, WalkFootLock, type LocomotionState } from "./footPlantIK";
 import {
   LYRA_CLIP_KEYS,
   resolveClipCrossfadeSeconds,
@@ -688,6 +688,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   const clips = new Map<AvatarClipState, RetargetedClip>();
   const footPlantIk = new FootPlantIK();
   const standingFeet = new StandingFootPlant();
+  const walkFeet = new WalkFootLock();
+  /** Đang trong một lượt chạy (kể cả lúc hãm về đi): clip chạy giữ cách bù cũ. */
+  let ranSinceIdle = false;
   let footPlantVrm: VRM | null = null;
   let hipsRestPosition: Vector3Tuple | null = null;
   // K203: mặc định dự phòng an toàn 1.22 rad (chưa điền ngón tới khi nạp VRM đo thật qua setArmRestPose)
@@ -805,9 +808,11 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       motionWeight = Math.min(1, safeSpeed / WALK_SPEED);
     }
 
-    if (!airborne && safeStep > 0 && weights.effectiveStride > 0) {
-      cadence = Math.min(2, Math.max(0.4, safeSpeed / weights.effectiveStride));
-      gaitPhase = (gaitPhase + safeStep / weights.effectiveStride) % 1;
+    // Đi: nhịp bước theo quãng chân clip thật đi được trên model này.
+    const stride = weights.effectiveStride * (weights.runWeight < 0.5 ? walkFeet.gain : 1);
+    if (!airborne && safeStep > 0 && stride > 0) {
+      cadence = Math.min(2, Math.max(0.4, safeSpeed / stride));
+      gaitPhase = (gaitPhase + safeStep / stride) % 1;
       stridePhase = getRenderGaitPhase() * Math.PI * 2;
     } else {
       stridePhase = gaitPhase * Math.PI * 2;
@@ -926,7 +931,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       return;
     }
 
-    if (!humanoid || !scene || !hasActiveLocomotionClip() || (state !== "walk" && state !== "run")) {
+    if (!humanoid || !scene || !hasActiveLocomotionClip() || state !== "run") {
       footPlantIk.reset();
       if (hips?.position && footPlantVrm === vrm && hipsRestPosition && (state !== "walk" && state !== "run" || hasNonZeroOffset)) {
         hips.position.set(
@@ -1484,6 +1489,11 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
 
     applyFootPlant(vrm, safeDelta, hipsOffset);
+    // Đi: ghim cổ chân trụ xuống sàn đứng và neo ngang; dừng thì nhả dần trước khi dáng đứng neo lại.
+    if (state === "idle") ranSinceIdle = false;
+    else if (state === "run") ranSinceIdle = true;
+    if (ranSinceIdle) walkFeet.unpin();
+    if (footPlantEnabled()) walkFeet.apply(vrm.scene, humanoid, safeDelta, state === "walk" && !ranSinceIdle && clips.has("walk"), standingFeet.floorY);
     // Đứng hẳn (đã trộn xong từ đi/chạy/nhảy) mới neo chân.
     if (footPlantEnabled() && state === "idle" && (crossfade >= 1 || isGroundState(previousState))) {
       standingFeet.apply(vrm.scene, humanoid, safeDelta);
@@ -1533,6 +1543,8 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     speaking = false;
     speakingWeight = 0;
     speakingTime = 0;
+    walkFeet.reset();
+    ranSinceIdle = false;
     footPlantIk.reset();
     standingFeet.reset();
     footPlantVrm = null;

@@ -261,7 +261,7 @@ let pointerIdleTimer: ReturnType<typeof setTimeout> | undefined;
 function updatePointerGaze() {
   pointerGazeRafId = null;
   if (isCameraOn.value) return; // Face tracking takes priority
-  if (inspectionPoint) return; // Screen inspection takes priority over mouse cursor
+  if (inspectionPoint && !isListeningActive) return; // Screen inspection takes priority over mouse cursor
   if (isThinkingActive || isListeningActive) {
     // Đang nghe hoặc đang nghĩ: mắt nhìn thẳng về phía người dùng, không chạy theo con trỏ
     updateLookAt(0, 4);
@@ -300,6 +300,7 @@ function handleSetThinking(active: boolean) {
 function handleSetListening(active: boolean) {
   isListeningActive = active;
   setListening?.(active);
+  if (inspectionPoint) setInspecting(!active);
   if (pointerGazeRafId === null && typeof requestAnimationFrame === 'function') {
     pointerGazeRafId = requestAnimationFrame(updatePointerGaze);
   }
@@ -626,7 +627,7 @@ function clearInspection() {
 }
 
 function syncInspectionForSnapshot(snap: LocomotionSnapshot) {
-  if (inspectionPoint && snap.state === 'idle') {
+  if (inspectionPoint && snap.state === 'idle' && !isListeningActive) {
     setInspecting(true);
     lookAtScreenPoint(inspectionPoint.x, inspectionPoint.y);
   } else if (inspectionPoint) {
@@ -640,7 +641,8 @@ function locomotionLoop(delta: number) {
   setScreenPosition(stepped.interpolated.x, stepped.interpolated.y);
   // U33b: không gọi `setLocomotionState` sau `fallbackStepper.advance` vì nó kéo
   // `drivenByFixedStep` về false, làm lệch nhánh blendspace và tiến `gaitPhase` hai lần/khung.
-  if (inspectionPoint && snap.state === 'idle') {
+  // Đang nghe thì thôi ngó bảng, quay về phía người dùng (bộ quay thân tự làm mượt ~0,5 s).
+  if (inspectionPoint && snap.state === 'idle' && !isListeningActive) {
     setInspecting(true);
     lookAtScreenPoint(inspectionPoint.x, inspectionPoint.y);
   } else {

@@ -489,7 +489,7 @@ const monitorTravel = useMonitorTravel({
   invoke: (command, args) => platform?.invokeBackend(command, args) ?? Promise.resolve(null),
   isBusy: () =>
     isThinking.value ||
-    isListening.value ||
+    voiceTurn.listening.value ||
     isSpeaking.value ||
     toolPresentationActive.value ||
     engineRef.value?.isDragging === true,
@@ -1041,10 +1041,11 @@ const avatarGround = useAvatarGround(async (refresh) => {
 const avatarGroundWeather = avatarGround.ground;
 const avatarSituations = useAvatarSituations({
   perform: (intent) => executeConversationIntent(intent),
-  isListening,
+  // Có tiếng người dùng, không phải micro đang mở: rảnh tay không được coi là bận mãi.
+  isListening: voiceTurn.listening,
   // Đang chờ người dùng xác nhận hay chuông đang báo thì không chào, không làm cử chỉ lúc rảnh.
   isBusy: () =>
-    isThinking.value || isSpeaking.value || isListening.value || toolPresentationActive.value ||
+    isThinking.value || isSpeaking.value || voiceTurn.listening.value || toolPresentationActive.value ||
     Boolean(pendingDraft.value) || Boolean(pendingSmartDrivePlan.value) || timerAlerts.value.length > 0,
   weather: avatarGroundWeather,
 });
