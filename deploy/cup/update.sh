@@ -279,10 +279,14 @@ run_health_once() {
     echo "[error] Không tồn tại user dịch vụ '${SERVICE_USER}' trên Pi; từ chối chạy --health bằng root (fail-closed)." >&2
     return 1
   fi
+  local -a health_args=(--health --state-dir "$STATE_DIR")
+  if [[ -n "$WEB_DEST" ]]; then
+    health_args+=(--web-dir "$WEB_DEST")
+  fi
   if command -v runuser >/dev/null 2>&1; then
-    run_root runuser -u "$SERVICE_USER" -- "$BIN_DEST" --health --state-dir "$STATE_DIR"
+    run_root runuser -u "$SERVICE_USER" -- "$BIN_DEST" "${health_args[@]}"
   elif command -v sudo >/dev/null 2>&1; then
-    run_root sudo -n -u "$SERVICE_USER" -- "$BIN_DEST" --health --state-dir "$STATE_DIR"
+    run_root sudo -n -u "$SERVICE_USER" -- "$BIN_DEST" "${health_args[@]}"
   else
     echo "[error] Thiếu runuser/sudo để hạ quyền sang '${SERVICE_USER}'; từ chối chạy --health bằng root (fail-closed)." >&2
     return 1
@@ -462,10 +466,14 @@ run_health_once() {
     echo "[error] Không tồn tại user dịch vụ '${SERVICE_USER}' trên Pi; từ chối chạy --health bằng root (fail-closed)." >&2
     return 1
   fi
+  local -a health_args=(--health --state-dir "$STATE_DIR")
+  if [[ -n "$WEB_DEST" ]]; then
+    health_args+=(--web-dir "$WEB_DEST")
+  fi
   if command -v runuser >/dev/null 2>&1; then
-    run_root runuser -u "$SERVICE_USER" -- "$BIN_DEST" --health --state-dir "$STATE_DIR"
+    run_root runuser -u "$SERVICE_USER" -- "$BIN_DEST" "${health_args[@]}"
   elif command -v sudo >/dev/null 2>&1; then
-    run_root sudo -n -u "$SERVICE_USER" -- "$BIN_DEST" --health --state-dir "$STATE_DIR"
+    run_root sudo -n -u "$SERVICE_USER" -- "$BIN_DEST" "${health_args[@]}"
   else
     echo "[error] Thiếu runuser/sudo để hạ quyền sang '${SERVICE_USER}'; từ chối chạy --health bằng root (fail-closed)." >&2
     return 1
@@ -561,34 +569,36 @@ rollback_auto() {
 
 swap_payload() {
   if [[ "$HAS_BIN" -eq 1 ]]; then
-    run_root install -d -m 0755 "$(dirname "$BIN_DEST")"
+    run_root install -d -m 0755 "$(dirname "$BIN_DEST")" || return 1
     if run_root test -f "$BIN_DEST"; then
       BIN_HAD_OLD=1
-      run_root cp -a "$BIN_DEST" "${BIN_PREV}.tmp"
-      run_root mv -f "${BIN_PREV}.tmp" "$BIN_PREV"
+      run_root cp -a "$BIN_DEST" "${BIN_PREV}.tmp" || return 1
+      run_root mv -f "${BIN_PREV}.tmp" "$BIN_PREV" || return 1
     fi
-    run_root install -m 0755 -o root -g root "${REMOTE_STAGE}/liva-cup-bridge" "${BIN_DEST}.new"
-    run_root mv -f "${BIN_DEST}.new" "$BIN_DEST"
+    run_root install -m 0755 -o root -g root "${REMOTE_STAGE}/liva-cup-bridge" "${BIN_DEST}.new" || return 1
     BIN_SWAPPED=1
+    run_root mv -f "${BIN_DEST}.new" "$BIN_DEST" || return 1
   fi
 
   if [[ "$HAS_WEB" -eq 1 ]]; then
-    run_root install -d -m 0755 "$(dirname "$WEB_DEST")"
+    run_root install -d -m 0755 "$(dirname "$WEB_DEST")" || return 1
     WEB_NEW_DIR="${WEB_DEST}.new.$$"
-    run_root rm -rf "$WEB_NEW_DIR"
-    run_root mkdir -p "$WEB_NEW_DIR"
-    run_root cp -a "${WEB_STAGE_DIR}/." "$WEB_NEW_DIR/"
-    run_root chown -R root:root "$WEB_NEW_DIR"
-    run_root find "$WEB_NEW_DIR" -type d -exec chmod 0755 {} +
-    run_root find "$WEB_NEW_DIR" -type f -exec chmod 0644 {} +
+    run_root rm -rf "$WEB_NEW_DIR" || return 1
+    run_root mkdir -p "$WEB_NEW_DIR" || return 1
+    run_root cp -a "${WEB_STAGE_DIR}/." "$WEB_NEW_DIR/" || return 1
+    run_root chown -R root:root "$WEB_NEW_DIR" || return 1
+    run_root find "$WEB_NEW_DIR" -type d -exec chmod 0755 {} + || return 1
+    run_root find "$WEB_NEW_DIR" -type f -exec chmod 0644 {} + || return 1
 
     if run_root test -d "$WEB_DEST"; then
       WEB_HAD_OLD=1
-      run_root rm -rf "$WEB_PREV"
-      run_root mv "$WEB_DEST" "$WEB_PREV"
+      run_root rm -rf "$WEB_PREV" || return 1
+      run_root mv "$WEB_DEST" "$WEB_PREV" || return 1
+      WEB_SWAPPED=1
+    else
+      WEB_SWAPPED=1
     fi
-    run_root mv "$WEB_NEW_DIR" "$WEB_DEST"
-    WEB_SWAPPED=1
+    run_root mv "$WEB_NEW_DIR" "$WEB_DEST" || return 1
   fi
 }
 
@@ -601,7 +611,11 @@ fi
 
 if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
   echo "[5/5] Khởi động lại ${SERVICE_NAME} và chờ --health (${HEALTH_TIMEOUT}s)..."
-  run_root systemctl restart -- "$SERVICE_NAME" || true
+  if ! run_root systemctl restart -- "$SERVICE_NAME"; then
+    echo "[error] Khởi động lại ${SERVICE_NAME} thất bại — kích hoạt tự động quay lui." >&2
+    rollback_auto
+    exit 1
+  fi
 else
   echo "[5/5] Không có systemd PID 1; kiểm tra trực tiếp --health (${HEALTH_TIMEOUT}s)..."
 fi

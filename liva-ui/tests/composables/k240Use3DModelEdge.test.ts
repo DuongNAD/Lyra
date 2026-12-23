@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { DANGLE_EXPRESSION_WEIGHTS } from '../../src/utils/avatarDangle';
 
 const {
   loadMixamoAnimationSetMock,
@@ -276,19 +275,13 @@ describe('K240 — use3DModel.ts điều khiển công khai, aux VRMA, barge-in,
     model.stepLocomotion(0.25, 1.5, false, 1 / 60);
     expect(animationMocks.updateLocomotionStep).toHaveBeenCalledWith(0.25, 1.5, false, 1 / 60);
 
-    // Dangle bật → đặt state dangle & biểu cảm ngạc nhiên dịu (#265 avatarDangle); tắt → phục hồi idle & xoá biểu cảm
-    model.setDangleState(true, 120);
+    // Bị xách → state dangle; thả khi chưa vẽ khung nào → về idle ngay
+    model.setDangleState(true, { x: 0.5, y: 0.4 });
     expect(animationMocks.setState).toHaveBeenCalledWith('dangle');
-    expect(rich.exprValues.surprised).toBeCloseTo(DANGLE_EXPRESSION_WEIGHTS.surprised, 5);
-    expect(rich.exprValues.oh).toBeCloseTo(DANGLE_EXPRESSION_WEIGHTS.oh, 5);
-    expect(rich.exprValues.aa).toBeCloseTo(DANGLE_EXPRESSION_WEIGHTS.aa, 5);
-
+    animationMocks.state = 'dangle';
     model.setDangleState(false);
-    expect(animationMocks.setState).toHaveBeenCalledWith('idle');
+    expect(animationMocks.setState).toHaveBeenLastCalledWith('idle');
     expect(animationMocks.setMotionWeight).toHaveBeenLastCalledWith(0);
-    expect(rich.exprValues.surprised).toBe(0);
-    expect(rich.exprValues.oh).toBe(0);
-    expect(rich.exprValues.aa).toBe(0);
 
     model.playGesture('wave');
     expect(animationMocks.playGesture).toHaveBeenCalledWith('wave');

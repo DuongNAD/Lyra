@@ -156,6 +156,19 @@ fn dashboard_duoc_quan_tri_ui_nhung_khong_co_cua_thoat_native_tho() {
     }
 }
 
+/// Nền thời tiết dưới chân nhân vật: chỉ cửa sổ widget cần, các nguồn khác không được kéo lõi ra mạng.
+#[test]
+fn weather_current_chi_mo_cho_widget() {
+    duoc(CommandPrincipal::TauriWidget, "weather:current");
+    for principal in [
+        CommandPrincipal::TauriDashboard,
+        CommandPrincipal::TauriSetup,
+        CommandPrincipal::Telegram,
+    ] {
+        bi_chan(principal, "weather:current");
+    }
+}
+
 #[test]
 fn principal_khong_tin_cay_mac_dinh_tu_choi_lenh_moi() {
     for principal in [

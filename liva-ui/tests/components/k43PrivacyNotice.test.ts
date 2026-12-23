@@ -299,4 +299,125 @@ describe("K43 PRIVACY-NOTICE (R6-9 / BL-41)", () => {
       `Phát hiện đường ra mạng trong mã nguồn chưa liệt kê trong PrivacyNoticePanel: ${undocumented.join("; ")}`,
     ).toEqual([]);
   });
+
+  it("N97 (1): priv_del_vault_desc does not promise per-key deletion in API Management (vi-VN & en-US)", () => {
+    const { setPreviewLanguage, t } = useI18n();
+
+    setPreviewLanguage("vi-VN");
+    const viVault = t("priv_del_vault_desc");
+    expect(viVault).not.toContain("Xoá từng khoá đã lưu trong màn Quản lý API");
+    expect(viVault).toContain("liva_vault.app");
+
+    setPreviewLanguage("en-US");
+    const enVault = t("priv_del_vault_desc");
+    expect(enVault).not.toContain("Remove individual saved keys in API Management");
+    expect(enVault).toContain("liva_vault.app");
+
+    setPreviewLanguage("vi-VN");
+  });
+
+  it("N97 (2): priv_del_manual_desc mentions LIVA_DB_PATH and the adjacent .device_key file (vi-VN & en-US)", () => {
+    const { setPreviewLanguage, t } = useI18n();
+
+    setPreviewLanguage("vi-VN");
+    const viManual = t("priv_del_manual_desc");
+    expect(viManual).toContain("LIVA_DB_PATH");
+    expect(viManual).toContain(".device_key");
+
+    setPreviewLanguage("en-US");
+    const enManual = t("priv_del_manual_desc");
+    expect(enManual).toContain("LIVA_DB_PATH");
+    expect(enManual).toContain(".device_key");
+
+    setPreviewLanguage("vi-VN");
+  });
+
+  it("N97 (5): memory reset intro copy matches the automatic SHA-256 backup receipt (vi-VN & en-US)", () => {
+    const { setPreviewLanguage, t } = useI18n();
+
+    setPreviewLanguage("vi-VN");
+    const viWipeDesc = t("set_wipe_desc");
+    const viWipeModalDesc = t("set_wipe_modal_desc");
+    expect(viWipeDesc).not.toContain("không thể hoàn tác");
+    expect(viWipeDesc).toContain("SHA-256");
+    expect(viWipeModalDesc).not.toContain("xóa vĩnh viễn");
+    expect(viWipeModalDesc).toContain("SHA-256");
+
+    setPreviewLanguage("en-US");
+    const enWipeDesc = t("set_wipe_desc");
+    const enWipeModalDesc = t("set_wipe_modal_desc");
+    expect(enWipeDesc).not.toContain("cannot be undone");
+    expect(enWipeDesc).toContain("SHA-256");
+    expect(enWipeModalDesc).not.toContain("permanently deleted");
+    expect(enWipeModalDesc).toContain("SHA-256");
+
+    setPreviewLanguage("vi-VN");
+  });
+
+  // Các câu dưới đây hướng dẫn xoá dữ liệu bằng tay: sai một đường dẫn là dữ liệu vẫn còn trên máy.
+  const repoFile = (rel: string) =>
+    fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..", rel), "utf-8");
+  const inBothLanguages = (key: string): Array<[string, string]> => {
+    const { setPreviewLanguage, t } = useI18n();
+    const texts = ["vi-VN", "en-US"].map((lang): [string, string] => {
+      setPreviewLanguage(lang);
+      return [lang, t(key)];
+    });
+    setPreviewLanguage("vi-VN");
+    return texts;
+  };
+
+  it("N97 (1b): câu xoá khoá bí mật chỉ đúng thư mục và kể cả các bản sao của kho khoá", () => {
+    // Mã: kho khoá luôn ở app_local_data_dir(); biến môi trường không dời nó đi.
+    const shell = repoFile("liva-desktop/src-tauri/src/lib.rs");
+    expect(shell).toContain('with_extension("app.legacybak")');
+    expect(shell).toContain("liva_vault.app.bak-");
+    for (const [lang, text] of inBothLanguages("priv_del_vault_desc")) {
+      expect(text, lang).toContain("%LOCALAPPDATA%\\com.liva.cognitive-os\\");
+      expect(text, lang).not.toMatch(/LIVA_VAULT_PATH|LIVA_HOME/);
+      expect(text, lang).toContain(".legacybak");
+      expect(text, lang).toContain(".bak-*");
+    }
+  });
+
+  it("N97 (2b): câu xoá toàn bộ đòi xoá cả thư mục mặc định lẫn LIVA_HOME, và mọi bản sao cạnh DB", () => {
+    expect(repoFile("liva-native-core/src/db/reset_memory.rs")).toContain("memory-pre-reset-{stamp}");
+    expect(repoFile("liva-native-core/src/db/l3_crypto.rs")).toContain("{db_file}.pre-l3-enc.bak");
+    for (const [lang, text] of inBothLanguages("priv_del_manual_desc")) {
+      expect(text, lang).toContain("%LOCALAPPDATA%\\com.liva.cognitive-os\\");
+      expect(text, lang).toContain("%LOCALAPPDATA%\\LIVA\\");
+      expect(text, lang).not.toMatch(/\((hoặc|or)[^)]*LIVA_HOME/);
+      expect(text, lang).toMatch(lang === "vi-VN" ? /thêm thư mục LIVA_HOME/ : /also the LIVA_HOME folder/);
+      for (const name of ["-wal/-shm", ".device_key", ".pre-l3-enc.bak", "memory-pre-reset-*", "backups"]) {
+        expect(text, lang).toContain(name);
+      }
+    }
+  });
+
+  it("N97 (5b): câu reset ký ức kể đủ những gì lõi giữ lại, theo đúng danh sách bảng trong mã", () => {
+    const words: Record<string, [string, string]> = {
+      tasks: ["việc cần làm", "tasks"],
+      timers: ["hẹn giờ", "timers"],
+      contacts: ["danh bạ", "contacts"],
+      message_outbox: ["tin nhắn đã soạn", "composed messages"],
+      skills: ["kỹ năng", "skills"],
+      skill_versions: ["kỹ năng", "skills"],
+      skill_signals: ["kỹ năng", "skills"],
+      turn_events: ["nhật ký kiểm toán", "audit logs"],
+      turn_telemetry: ["số liệu kỹ thuật", "technical metrics"],
+    };
+    const source = repoFile("liva-native-core/src/db/reset_memory.rs");
+    const list = /pub const PRESERVED_OPERATIONAL_TABLES[^=]*= &\[([^\]]*)\]/.exec(source)?.[1] ?? "";
+    const tables = [...list.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+    // Lõi thêm bảng được giữ lại thì phải thêm chữ tương ứng cho người dùng.
+    expect([...tables].sort()).toEqual(Object.keys(words).sort());
+    for (const [i, [lang, text]] of inBothLanguages("set_wipe_desc").entries()) {
+      for (const table of tables) expect(text, `${lang}: ${table}`).toContain(words[table][i]);
+      expect(text, lang).not.toMatch(/chỉ giữ lại|Only onboarding info/);
+    }
+    for (const [lang, text] of inBothLanguages("set_wipe_modal_desc")) {
+      expect(text, lang).not.toMatch(/trạng thái ban đầu|initial state/);
+      expect(text, lang).toMatch(/giữ lại|kept/);
+    }
+  });
 });

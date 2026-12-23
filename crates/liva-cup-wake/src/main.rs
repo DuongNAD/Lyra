@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use liva_cup_wake::{
     DEFAULT_CLASSIFIER_FILE, DEFAULT_REFRACTORY_MS, DetectorConfig, OnnxWakeScorer, SidecarEvent,
-    WakeModelHashes, resolve_model_paths, run_stream, verify_three_models, write_event,
+    WakeModelHashes, read_and_verify_three_models, resolve_model_paths, run_stream, write_event,
 };
 use liva_wake_engine::{DEFAULT_WAKE_THRESHOLD, validate_wake_threshold};
 
@@ -80,8 +80,18 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let classifier_sha256 =
         classifier_sha256.ok_or_else(|| format!("thiếu --classifier-sha256\n{USAGE}"))?;
 
-    // Kiểm sớm tên tệp trước khi động tới hệ thống tệp.
+    // Kiểm sớm tên tệp và định dạng SHA-256 (64 hex) trước khi động tới hệ thống tệp (LD08-07).
     liva_cup_wake::validate_model_filename(&classifier_name)?;
+    for (flag, raw) in [
+        ("--melspec-sha256", melspec_sha256.as_str()),
+        ("--embedding-sha256", embedding_sha256.as_str()),
+        ("--classifier-sha256", classifier_sha256.as_str()),
+    ] {
+        let trimmed = raw.trim();
+        if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("{flag} phải gồm đúng 64 ký tự hex"));
+        }
+    }
 
     Ok(Args {
         model_dir,
@@ -115,8 +125,8 @@ fn main() -> ExitCode {
         }
     };
 
-    // Bắt buộc xác minh SHA-256 cả ba tệp model TRƯỚC khi tạo phiên ORT.
-    let verified = match verify_three_models(&paths, &args.hashes) {
+    // Bắt buộc đọc + xác minh SHA-256 cả ba tệp model một lần rồi nạp ORT từ chính buffer byte đó (chặn TOCTOU).
+    let (verified, model_bytes) = match read_and_verify_three_models(&paths, &args.hashes) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("liva-cup-wake: xác minh model thất bại: {e}");
@@ -124,7 +134,8 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut scorer = match OnnxWakeScorer::from_paths(&paths, args.config.threshold) {
+    let mut scorer = match OnnxWakeScorer::from_verified_bytes(&model_bytes, args.config.threshold)
+    {
         Ok(s) => s,
         Err(e) => {
             eprintln!("liva-cup-wake: không nạp được model: {e}");
@@ -253,6 +264,19 @@ mod tests {
                 &hex('c'),
                 "--classifier-name",
                 "../evil.onnx",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--model-dir",
+                "/tmp/wake",
+                "--melspec-sha256",
+                "not-hex",
+                "--embedding-sha256",
+                &hex('b'),
+                "--classifier-sha256",
+                &hex('c'),
             ])
             .is_err()
         );

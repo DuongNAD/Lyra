@@ -13,19 +13,21 @@ Trong `liva-ui/src/assets/avatar-animations.json`, khoá nào có `preferredClip
 hoặc tệp hỏng thì app lặng lẽ dùng `clip` cũ ở `public/animations/lyra/`, nên bản
 dựng không có thư mục này (CI, bản clone mới) vẫn chạy như trước.
 
-Bảng ghép đang dùng (nguồn: `scripts/tripo-motion/manifest.json`):
+Bảng ghép app đang dùng (nguồn: `avatar-animations.json`, mẫu theo `scripts/tripo-motion/manifest.json`):
 
 | Khoá app | Mẫu Tripo | Đoạn giữ lại | Nét mặt chép từ |
 |---|---|---|---|
-| `idle` | `idle` (lặp) | cả clip | `lyra_idle_breathe` |
 | `idle_breathe` | `standing_relax` (lặp) | cả clip | `lyra_idle_breathe` |
-| `greet` | `greet_02` | cả clip | `lyra_greet_cup` |
-| `laugh` | `laugh_02` | cả clip | `lyra_laugh` |
 | `bow` | `bow` | 0,5–5 s | `lyra_bow_thanks` |
-| `happy` | `clap` | 0–4 s + 12–13,67 s | `lyra_happy_v2` |
-| `wake_up` | `scratch` (vươn vai) | 2,5–6 s + 12–13,79 s | `lyra_wake_up` |
-| `hands_on_hips` | `fold_arms` | 0–5 s + 15–17,08 s | `hands_on_hips` |
-| `shrug` | `complain_01` | 2–6,29 s | `lyra_shrug_dunno` |
+| `walk` | `greet_01` (chỉ lấy nhịp chân và tay trái) | làm thành vòng 1,18 s; thân, tay, ngón tự dựng | không có |
+
+Chỉ ba khoá trên được che clip trong repo (bài thử `tripoPreferredClips.test.ts` giữ danh sách này).
+`happy` (`clap`), `greet` (`greet_02`), `laugh` (`laugh_02`) và `hands_on_hips` (`fold_arms`) đã bỏ
+sau khi so ảnh ngày 23/12/2026: clip Lyra trong repo rõ nghĩa hơn, `fold_arms` còn sai nghĩa (khoanh tay).
+`manifest.json` vẫn dựng ra các tệp này nhưng app không nạp.
+
+Khoá `idle` không còn dùng mẫu Tripo: dáng đứng dồn trọng tâm tự dựng nằm trong repo
+(`lyra/lyra_idle_breathe.vrma`).
 
 Đã thử nhưng không dùng: `scared_01`/`frightened` cho ngạc nhiên (quay lưng, che mặt), `wave_goodbye_01` (quỳ một gối), `wave_goodbye_02`/`depressed`/`greet_01`/`greet_04` (đi xa 2–4 m), `angry_01` (dậm chân, quá gắt), `cry`/`sob` (quá nặng cho trợ lý), `agree` (giơ ngón cái 4 s, không thay được cái gật đầu 1 s).
 

@@ -42,6 +42,150 @@ const TOP_P: f32 = 0.95;
 const REP_PEN: f32 = 1.2;
 const MAX_NEW_FRAMES: usize = 300; // ~24 s ceiling @ 12.5 Hz
 
+/// Token kết thúc hụt hạng nhất không quá chừng này thì coi như model muốn dừng.
+///
+/// Luật cũ chỉ dừng khi nó đứng hạng nhất. Đo với giọng Trúc Ly: đọc xong câu
+/// ngắn, nó thường chỉ lên hạng hai, hụt 0,0-2,0; bỏ lỡ khung đó thì model nói
+/// tiếp 1-3 giây chữ vô nghĩa ("Vâng ạ" thành "Vâng ạ mình chi tối không nhè").
+/// Còn đang đọc giữa câu thì nó hụt từ 6 trở lên.
+const EOS_NEAR_MARGIN: f32 = 2.0;
+/// Câu tới chừng này âm tiết mới bị xét "đọc quá dài". Câu dài hơn hiếm khi lỡ
+/// điểm dừng, mà sinh lại thì tốn hàng giây.
+const OVERRUN_MAX_SYLLABLES: usize = 8;
+/// Số lượt sinh lại khi câu ngắn bị đọc quá dài.
+const OVERRUN_RETRIES: usize = 2;
+
+/// Một đoạn sóng của câu đang đọc, giao dần cho nơi phát.
+#[derive(Debug, Clone, Copy)]
+pub struct AudioPart<'a> {
+    pub samples: &'a [f32],
+    /// Phoneme của CẢ câu. `None` với giọng không cho phoneme tin cậy.
+    pub phonemes: Option<&'a str>,
+    /// Độ dài cả câu: đúng khi giao một lần, ước lượng theo số âm tiết khi còn đang tổng hợp.
+    pub total_ms: u64,
+}
+
+impl<'a> AudioPart<'a> {
+    /// Cả câu trong một lần giao.
+    pub fn whole(samples: &'a [f32], sample_rate: u32, phonemes: Option<&'a str>) -> Self {
+        Self {
+            samples,
+            phonemes,
+            total_ms: (samples.len() as f64 / f64::from(sample_rate) * 1000.0) as u64,
+        }
+    }
+}
+
+/// Nhận từng đoạn sóng mono của [`VieNeuVoice::synthesize_streaming`].
+pub type OnAudio<'a> = dyn FnMut(AudioPart<'_>) -> Result<(), String> + 'a;
+
+/// Đoạn đầu ngắn để ra tiếng sớm.
+const STREAM_FIRST_FRAMES: usize = 10;
+/// Sinh chậm hơn mức này (giây máy trên giây tiếng) thì chờ xong cả câu rồi mới giao, vì phát dần
+/// sẽ hụt tiếng giữa câu. Máy dev đo được 0,3-0,45.
+const STREAM_MAX_RTF: f32 = 0.6;
+/// Codec chạy 12,5 khung mỗi giây.
+const FRAME_SECS: f32 = 0.08;
+/// Các giọng có sẵn đọc khoảng 250 ms mỗi âm tiết (đo Trúc Ly, 23/12/2026).
+const MS_PER_SYLLABLE: u64 = 250;
+/// Đoạn sau ngắn nhất chừng này: phải sinh xong trước khi đoạn đang phát hết.
+const STREAM_NEXT_FRAMES: usize = 12;
+
+/// Câu gần nhất có phát dần kịp không. Là tính chất của máy nên dùng chung cho mọi giọng.
+static STREAMS_IN_TIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// `false` khi máy tổng hợp chậm hơn [`STREAM_MAX_RTF`]: phải chờ xong cả câu mới có tiếng, nên nơi
+/// cắt câu cần cắt ngắn hơn.
+pub fn streams_in_time() -> bool {
+    STREAMS_IN_TIME.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Số khung mới cần có để giao đoạn kế tiếp. Mỗi lần giải mã lại từ đầu câu, nên đoạn sau dài dần
+/// cho tổng khối lượng giải mã không tăng theo bình phương.
+fn stream_step(frames_sent: usize) -> usize {
+    if frames_sent == 0 {
+        STREAM_FIRST_FRAMES
+    } else {
+        STREAM_NEXT_FRAMES.max(frames_sent / 2)
+    }
+}
+
+/// Phần đã giao của một lượt [`VieNeuVoice::synthesize_streaming`].
+struct AudioStream<'a, 'b> {
+    on_audio: &'a mut OnAudio<'b>,
+    phonemes: &'a str,
+    expected_ms: u64,
+    samples: Vec<f32>,
+    frames_sent: usize,
+    started: std::time::Instant,
+}
+
+impl AudioStream<'_, '_> {
+    /// Có `frames` khung rồi thì đã nên giao đoạn kế tiếp chưa.
+    fn is_due(&self, frames: usize) -> bool {
+        if frames - self.frames_sent < stream_step(self.frames_sent) {
+            return false;
+        }
+        let rtf = self.started.elapsed().as_secs_f32() / (frames as f32 * FRAME_SECS);
+        self.frames_sent > 0 || rtf <= STREAM_MAX_RTF
+    }
+}
+
+/// Số khung (12,5 khung/giây) hợp lý cho một câu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameBudget {
+    /// Trước mốc này không dừng theo [`EOS_NEAR_MARGIN`].
+    min: usize,
+    /// Quá mốc này là đang nói thừa. `None` với câu dài.
+    overrun: Option<usize>,
+}
+
+impl FrameBudget {
+    fn for_text(text: &str) -> Self {
+        let n = syllable_count(text);
+        Self {
+            min: 2 * n,
+            // Các giọng có sẵn đọc khoảng 3-5 khung mỗi âm tiết.
+            overrun: (n <= OVERRUN_MAX_SYLLABLES).then_some(4 + 5 * n),
+        }
+    }
+}
+
+/// Đếm âm tiết theo cụm nguyên âm: từ tiếng Việt luôn là 1, "Lyra" là 2.
+fn syllable_count(text: &str) -> usize {
+    text.split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .map(|w| {
+            let mut groups = 0;
+            let mut in_vowel = false;
+            for c in w.chars().flat_map(char::to_lowercase) {
+                let vowel = c.is_alphabetic() && !"bcdfghjklmnpqrstvwxzđ".contains(c);
+                groups += usize::from(vowel && !in_vowel);
+                in_vowel = vowel;
+            }
+            groups.max(1)
+        })
+        .sum()
+}
+
+/// Logit của token kết thúc trừ logit lớn nhất trong các token còn lại.
+fn eos_margin(logits: &[f32], eos: usize) -> f32 {
+    let Some(&eos_logit) = logits.get(eos) else {
+        return f32::NEG_INFINITY;
+    };
+    let best_other = logits
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != eos)
+        .map(|(_, &x)| x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    eos_logit - best_other
+}
+
+fn should_stop(eos_margin: f32, frames: usize, min_frames: usize) -> bool {
+    eos_margin > 0.0 || (frames >= min_frames && eos_margin >= -EOS_NEAR_MARGIN)
+}
+
 /// Token ids + architecture sizes, read from `config.json`.
 struct Cfg {
     n_vq: usize,
@@ -146,7 +290,8 @@ pub struct VieNeuVoice {
 
 impl VieNeuVoice {
     /// Load the engine from a model directory. `voice` picks a preset by name;
-    /// `None` uses the `default_voice` from `voices_v3_turbo.json`.
+    /// `None` uses [`LYRA_VOICE`], or `default_voice` from `voices_v3_turbo.json`
+    /// when the bundle does not ship it.
     pub fn load(model_dir: &Path, voice: Option<&str>) -> Result<Self, String> {
         Self::load_inner(model_dir, None, None, voice)
     }
@@ -511,6 +656,21 @@ impl VieNeuVoice {
     ///
     /// Trả kèm chuỗi phoneme từ sea-g2p — nguyên liệu cho timeline viseme (VC-8).
     pub fn synthesize(&mut self, text: &str) -> Result<(Vec<f32>, String), String> {
+        self.synthesize_streaming(text, &|| false, None)
+    }
+
+    /// Như [`Self::synthesize`], nhưng giao từng đoạn sóng cho `on_audio` ngay khi giải mã xong để
+    /// nghe được tiếng đầu mà không phải chờ cả câu. Các đoạn nối lại đúng bằng kết quả trả về.
+    /// `on_audio` trả lỗi thì dừng ngay. `is_cancelled` được hỏi ở mỗi khung (80 ms tiếng) để lượt bị
+    /// huỷ nhả giọng cho lượt mới, không sinh nốt cả câu.
+    ///
+    /// Câu ngắn có trần độ dài có thể phải sinh lại từ đầu nên chỉ giao một lần, khi đã xong.
+    pub fn synthesize_streaming(
+        &mut self,
+        text: &str,
+        is_cancelled: &dyn Fn() -> bool,
+        mut on_audio: Option<&mut OnAudio<'_>>,
+    ) -> Result<(Vec<f32>, String), String> {
         self.ensure_sessions()?;
         let phonemes = self.g2p.phonemize(&punc::apply_punc_norm(text));
         if phonemes.trim().is_empty() {
@@ -550,10 +710,113 @@ impl VieNeuVoice {
         let t_prompt = rows.len();
         let prompt_embeds = self.embed_rows(&rows)?; // (T*H) row-major
 
+        let budget = FrameBudget::for_text(text);
+        for _ in 0..OVERRUN_RETRIES {
+            let Some(cap) = budget.overrun else { break };
+            if let Some(frames) = self.generate_frames(
+                &prompt_embeds,
+                t_prompt,
+                budget.min,
+                Some(cap),
+                is_cancelled,
+                None,
+            )? {
+                let samples = self.decode_codes(&frames)?;
+                if let Some(on_audio) = on_audio.as_deref_mut() {
+                    on_audio(AudioPart::whole(
+                        &samples,
+                        self.sample_rate,
+                        Some(&phonemes),
+                    ))?;
+                }
+                return Ok((samples, phonemes));
+            }
+            tracing::debug!("VieNeu đọc quá dài so với câu ngắn, sinh lại");
+        }
+        // Lượt cuối KHÔNG có trần theo câu: thà dài còn hơn cụt chữ (giọng tự tạo
+        // có thể đọc chậm thật).
+        let mut stream = on_audio.map(|on_audio| AudioStream {
+            on_audio,
+            phonemes: &phonemes,
+            expected_ms: syllable_count(text) as u64 * MS_PER_SYLLABLE,
+            samples: Vec::new(),
+            frames_sent: 0,
+            started: std::time::Instant::now(),
+        });
+        let frames = self
+            .generate_frames(
+                &prompt_embeds,
+                t_prompt,
+                budget.min,
+                None,
+                is_cancelled,
+                stream.as_mut(),
+            )?
+            .unwrap_or_default();
+        if let Some(mut stream) = stream {
+            if frames.len() > STREAM_FIRST_FRAMES {
+                STREAMS_IN_TIME.store(stream.frames_sent > 0, std::sync::atomic::Ordering::Relaxed);
+            }
+            if stream.frames_sent == 0 {
+                let samples = self.decode_codes(&frames)?;
+                (stream.on_audio)(AudioPart::whole(
+                    &samples,
+                    self.sample_rate,
+                    Some(&phonemes),
+                ))?;
+                return Ok((samples, phonemes));
+            }
+            self.stream_new_frames(&frames, &mut stream)?;
+            let samples = stream.samples;
+            return Ok((samples, phonemes));
+        }
+        if frames.is_empty() {
+            return Ok((Vec::new(), phonemes));
+        }
+        self.decode_codes(&frames)
+            .map(|samples| (samples, phonemes))
+    }
+
+    /// Giải mã từ đầu câu rồi chỉ giao phần mới. Codec chỉ nhìn về trước, nên các đoạn nối lại giống
+    /// hệt giải mã cả câu một lần; chỉ kèm 25 khung đứng trước thì lệch (SNR 17 dB, đo 23/12/2026).
+    fn stream_new_frames(
+        &mut self,
+        frames: &[Vec<i64>],
+        stream: &mut AudioStream<'_, '_>,
+    ) -> Result<(), String> {
+        if frames.len() <= stream.frames_sent {
+            return Ok(());
+        }
+        let decoded = self.decode_codes(frames)?;
+        let fresh = decoded.get(stream.samples.len()..).unwrap_or_default();
+        (stream.on_audio)(AudioPart {
+            samples: fresh,
+            phonemes: Some(stream.phonemes),
+            total_ms: stream.expected_ms,
+        })?;
+        stream.samples.extend_from_slice(fresh);
+        stream.frames_sent = frames.len();
+        Ok(())
+    }
+
+    /// Prefill rồi decode tự hồi quy. `None` = vượt `overrun_cap` mà model vẫn
+    /// chưa dừng, tức đang nói thừa chữ.
+    fn generate_frames(
+        &mut self,
+        prompt_embeds: &[f32],
+        t_prompt: usize,
+        min_frames: usize,
+        overrun_cap: Option<usize>,
+        is_cancelled: &dyn Fn() -> bool,
+        mut stream: Option<&mut AudioStream<'_, '_>>,
+    ) -> Result<Option<Vec<Vec<i64>>>, String> {
+        let n_col = self.cfg.n_vq + 1;
+        let pad = self.cfg.audio_pad;
+
         // ── prefill ────────────────────────────────────────────────────────
         let h_dim = self.cfg.hidden;
         let pre_inputs = ort::inputs![
-            "inputs_embeds" => Value::from_array((vec![1usize, t_prompt, h_dim], prompt_embeds))
+            "inputs_embeds" => Value::from_array((vec![1usize, t_prompt, h_dim], prompt_embeds.to_vec()))
                 .map_err(|e| e.to_string())?,
         ];
         let sess_pre = self
@@ -589,10 +852,21 @@ impl VieNeuVoice {
         // khỏi mặt chữ, ở đúng chỗ sổ sách KV dễ sai nhất.
         #[allow(clippy::explicit_counter_loop)]
         for t in 0..MAX_NEW_FRAMES {
-            let (codes, eos) = self.acoustic_frame(&h, &mut hist)?;
+            if is_cancelled() {
+                return Err("TTS synthesis cancelled".to_string());
+            }
+            let (codes, eos_margin) = self.acoustic_frame(&h, &mut hist)?;
             frames.push(codes.clone());
-            if eos {
+            if should_stop(eos_margin, frames.len(), min_frames) {
                 break;
+            }
+            if overrun_cap.is_some_and(|cap| frames.len() >= cap) {
+                return Ok(None);
+            }
+            if let Some(stream) = stream.as_deref_mut()
+                && stream.is_due(frames.len())
+            {
+                self.stream_new_frames(&frames, stream)?;
             }
             // Feed the sampled frame back into the backbone.
             let mut slot = vec![pad; n_col];
@@ -644,11 +918,7 @@ impl VieNeuVoice {
             past_len += 1;
         }
 
-        if frames.is_empty() {
-            return Ok((Vec::new(), phonemes));
-        }
-        self.decode_codes(&frames)
-            .map(|samples| (samples, phonemes))
+        Ok(Some(frames))
     }
 
     /// rows: each is `[text_or_slot_id, code_0..code_{n_vq-1}]`. Returns a
@@ -720,7 +990,7 @@ impl VieNeuVoice {
         &mut self,
         h: &[f32],
         hist: &mut [std::collections::HashSet<i64>],
-    ) -> Result<(Vec<i64>, bool), String> {
+    ) -> Result<(Vec<i64>, f32), String> {
         let hdim = self.cfg.hidden;
         let loc_heads = self.cfg.loc_heads;
         let loc_hd = self.cfg.loc_head_dim;
@@ -800,14 +1070,17 @@ impl VieNeuVoice {
             past_len += 1;
         }
 
-        // EOS when argmax(slot0 · text_emb^T) == speech_generation_end.
+        // Biên của token kết thúc: > 0 nghĩa là argmax(slot0 · text_emb^T) chính
+        // là speech_generation_end.
         let slot0v = ArrayView1::from(&slot0);
         let text_logits = self.text_emb.dot(&slot0v);
         let logits_slice = text_logits.as_slice().ok_or_else(|| {
             "VieNeu acoustic step: text_logits tensor is non-contiguous".to_string()
         })?;
-        let eos = argmax(logits_slice) as i64 == self.cfg.eos_speech;
-        Ok((codes, eos))
+        Ok((
+            codes,
+            eos_margin(logits_slice, self.cfg.eos_speech as usize),
+        ))
     }
 
     /// Sample one code for codebook `ch` from `logits = vec · audio_emb[ch]^T`.
@@ -1097,6 +1370,23 @@ pub struct VoiceInfo {
     pub source: String,
 }
 
+/// Giọng của Lyra khi người dùng chưa chọn giọng nào.
+const LYRA_VOICE: &str = "Trúc Ly";
+
+/// [`LYRA_VOICE`] nếu bộ model có, không thì `default_voice` của bộ model.
+fn default_preset<'a>(
+    voices: &'a serde_json::Value,
+    presets: &serde_json::Map<String, serde_json::Value>,
+) -> &'a str {
+    if presets.contains_key(LYRA_VOICE) {
+        return LYRA_VOICE;
+    }
+    voices
+        .get("default_voice")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+}
+
 /// Đọc danh mục giọng preset từ `voices_v3_turbo.json`.
 ///
 /// Cố ý **không** nạp ONNX: chỉ phân tích một file JSON ~116 KB. Nhờ vậy giao
@@ -1111,10 +1401,7 @@ pub fn list_voices(model_dir: &Path) -> Result<Vec<VoiceInfo>, String> {
         .get("presets")
         .and_then(|p| p.as_object())
         .ok_or("voices json has no 'presets' object")?;
-    let default_name = voices
-        .get("default_voice")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let default_name = default_preset(&voices, presets);
 
     let text = |entry: &serde_json::Value, key: &str| -> String {
         entry
@@ -1290,10 +1577,7 @@ fn select_voice(
         .get("presets")
         .and_then(|p| p.as_object())
         .ok_or("voices json has no 'presets' object")?;
-    let default_name = voices
-        .get("default_voice")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let default_name = default_preset(voices, presets);
     let name = match wanted {
         Some(w) if presets.contains_key(w) => w.to_string(),
         Some(w) => return Err(format!("voice '{}' not found in presets", w)),
@@ -1372,8 +1656,8 @@ mod voice_catalogue_tests {
             .collect();
         assert_eq!(
             mac_dinh,
-            vec!["Phạm Tuyên"],
-            "đúng một giọng được đánh dấu mặc định, và phải là giọng trong 'default_voice'"
+            vec!["Trúc Ly"],
+            "đúng một giọng được đánh dấu mặc định, và là giọng của Lyra dù 'default_voice' ghi giọng khác"
         );
 
         let truc_ly = voices.iter().find(|v| v.name == "Trúc Ly").unwrap();
@@ -1796,6 +2080,57 @@ mod pure_and_store_tests {
         }
     }
 
+    /// Biên thật đo từ giọng Trúc Ly, seed 42, câu "Được rồi bạn nhé.": đọc xong
+    /// ở khung 16 với biên -0,4, luật cũ bỏ lỡ và nói thừa tới khung 38.
+    #[test]
+    fn dung_khi_token_ket_thuc_hut_sat_nut() {
+        let bien = [
+            -12.3, -12.8, -13.6, -11.4, -13.6, -12.4, -11.2, -10.9, -10.6, -10.7, -10.6, -11.1,
+            -9.5, -8.5, -3.6, -0.4, -4.6, -3.1, -3.2, -3.2, -2.1, -5.3,
+        ];
+        let min = FrameBudget::for_text("Được rồi bạn nhé.").min;
+        let dung = (1..=bien.len()).find(|&n| should_stop(bien[n - 1], n, min));
+        assert_eq!(dung, Some(16));
+    }
+
+    #[test]
+    fn khong_dung_som_giua_cau() {
+        assert!(!should_stop(-0.4, 3, 8), "chưa đủ độ dài tối thiểu");
+        assert!(
+            !should_stop(-6.0, 20, 8),
+            "giữa câu, token kết thúc còn hụt xa"
+        );
+        assert!(
+            should_stop(0.1, 1, 8),
+            "đứng hạng nhất thì luôn dừng như cũ"
+        );
+    }
+
+    #[test]
+    fn bien_ket_thuc_tinh_tren_token_con_lai() {
+        assert_eq!(eos_margin(&[1.0, 5.0, 3.0], 1), 2.0);
+        assert_eq!(eos_margin(&[1.0, 5.0, 3.0], 2), -2.0);
+        assert_eq!(eos_margin(&[1.0], 9), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn dem_am_tiet_va_tran_do_dai() {
+        assert_eq!(syllable_count("Chiều nay trời quang, được nghỉ."), 6);
+        assert_eq!(syllable_count("mình là Lyra ."), 4);
+        assert_eq!(
+            FrameBudget::for_text("Vâng ạ."),
+            FrameBudget {
+                min: 4,
+                overrun: Some(14)
+            }
+        );
+        // Câu dài không bao giờ bị sinh lại.
+        assert_eq!(
+            FrameBudget::for_text("một hai ba bốn năm sáu bảy tám chín").overrun,
+            None
+        );
+    }
+
     #[test]
     fn cfg_from_json_hop_le_va_tu_choi_thieu_hoac_sai_kieu_tung_truong() {
         let base = valid_cfg_json();
@@ -2042,6 +2377,11 @@ mod pure_and_store_tests {
         let (def_name, _, _, def_sid) = select_voice(&voices, &cfg, None).unwrap();
         assert_eq!(def_name, "An");
         assert_eq!(def_sid, 20);
+
+        // Bộ model có giọng của Lyra thì `None` chọn giọng đó, không phải default_voice.
+        let mut co_truc_ly = voices.clone();
+        co_truc_ly["presets"]["Trúc Ly"] = json!({ "speaker_emb": [1.0, 2.0] });
+        assert_eq!(select_voice(&co_truc_ly, &cfg, None).unwrap().0, "Trúc Ly");
 
         // Unknown wanted preset fails cleanly.
         assert!(select_voice(&voices, &cfg, Some("KhongTonTai")).is_err());

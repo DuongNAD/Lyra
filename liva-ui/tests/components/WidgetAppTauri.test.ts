@@ -192,6 +192,19 @@ const AvatarEngineStub = defineComponent({
   },
 });
 
+const monitorTravelOptions = vi.hoisted(() => ({ current: null as null | { isBusy: () => boolean } }));
+
+vi.mock('../../src/composables/useMonitorTravel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/composables/useMonitorTravel')>();
+  return {
+    ...actual,
+    useMonitorTravel: (options: Parameters<typeof actual.useMonitorTravel>[0]) => {
+      monitorTravelOptions.current = options;
+      return actual.useMonitorTravel(options);
+    },
+  };
+});
+
 import WidgetApp from '../../src/WidgetApp.vue';
 import { TauriAdapter } from '../../src/platform/TauriAdapter';
 
@@ -490,7 +503,7 @@ describe('WidgetApp.vue trong Tauri (không MockWebSocket)', () => {
     await nextTick();
 
     expect(vm.engineMode).toBe('3D');
-    expect(vm.activeModelConfig?.filename).toBe('models/vrm/bellatrix-0.2.5-can-mat.vrm');
+    expect(vm.activeModelConfig?.filename).toBe('models/vrm/bellatrix-0.2.6.vrm');
     expect(vm.activeModelConfig?.filename).not.toContain('live2d');
   });
 
@@ -737,5 +750,34 @@ describe('WidgetApp.vue trong Tauri (không MockWebSocket)', () => {
     expect(voiceMock.setVoiceRoute).toHaveBeenCalledWith('desktop', null);
     expect(w.find('[data-testid="cup-route-indicator"]').exists()).toBe(false);
     expect(micBtn.attributes('disabled')).toBeUndefined();
+  });
+
+  it('đang gõ, có thẻ chờ xác nhận hoặc có chuông hẹn giờ thì Lyra không tự đi sang màn khác', async () => {
+    const { w, vm } = await mountTauriWidget();
+    const isBusy = () => monitorTravelOptions.current!.isBusy();
+    const state = vm as unknown as {
+      pendingDraft: unknown;
+      pendingSmartDrivePlan: unknown;
+      timerAlerts: unknown[];
+    };
+    expect(isBusy()).toBe(false);
+
+    await w.get('input[type="text"]').setValue('đang gõ dở');
+    expect(isBusy()).toBe(true);
+    await w.get('input[type="text"]').setValue('   ');
+    expect(isBusy()).toBe(false);
+
+    state.pendingDraft = { draft_id: 'd1', platform: 'telegram', display_name: 'A', handle: '1', text: 'x' };
+    expect(isBusy()).toBe(true);
+    state.pendingDraft = null;
+
+    state.pendingSmartDrivePlan = { planId: 'p1', operations: [], actions: [] };
+    expect(isBusy()).toBe(true);
+    state.pendingSmartDrivePlan = null;
+
+    state.timerAlerts = [{ id: 't1', kind: 'timer', label: 'trà' }];
+    expect(isBusy()).toBe(true);
+    state.timerAlerts = [];
+    expect(isBusy()).toBe(false);
   });
 });

@@ -22,9 +22,9 @@ import {
 } from '../../src/cup/cupRenderProfile';
 import {
   getRenderPixelRatio,
-  MAX_RENDER_PIXELS,
   useAvatarWorkerBridge,
 } from '../../src/composables/useAvatarWorkerBridge';
+import { MAX_RENDER_PIXELS } from '../../src/utils/renderPixelBudget';
 import { MockCupTransport } from '../../src/cup/CupTransport';
 import CupApp from '../../src/cup/CupApp.vue';
 
