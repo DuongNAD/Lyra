@@ -243,7 +243,8 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
 
     // 3. Khi bật mặt nạ tiếp xúc 'chin', toàn bộ chuỗi thân trên/cổ/đầu khoá cứng về 0 (không rò KA6)
     model.setAliveContactPreset?.('chin');
-    stepFrames(4);
+    // Mặt nạ rút dần trong CONTACT_FADE_S; cắt ngay thì tay, cổ nhảy trong một khung.
+    stepFrames(30);
     expect(normalized.get('chest')!.rotation.x).toBe(0);
     expect(normalized.get('upperChest')!.rotation.x).toBe(0);
     expect(normalized.get('spine')!.rotation.x).toBe(0);
