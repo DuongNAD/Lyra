@@ -525,6 +525,7 @@ async fn bridge_rediscovers_relocated_server_updates_paired_json_and_health_repo
         state_dir: state_dir.path().to_path_buf(),
         wled: None,
         connect_timeout: Duration::from_millis(500),
+        web_dir: None,
     };
     let report = run_health_check_with_audio(
         &health_cfg,
