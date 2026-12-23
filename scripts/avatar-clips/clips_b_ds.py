@@ -176,7 +176,7 @@ def yawn():
     T = 4.8
 
     def che(dy=0, dz=0):
-        return P(M('right', .016, 1.357 + dy, .122 + dz), f=V3('right', -.95, .25, -.05), p=(0, .05, -1), e=V3('right', .75, -.5, .5), ng_=CHE)
+        return P(M('right', .016, 1.356 + dy, .134 + dz), f=V3('right', -.95, .25, -.05), p=(0, .05, -1), e=V3('right', .75, -.5, .5), ng_=CHE)
 
     def vuon(dx, y, z=.01, ng_=NAM_GON):
         return P(M('left', dx, y, z), f=V3('left', .55, .83, 0), p=(0, .1, 1), e=V3('left', .5, -.8, -.3), ng_=ng_)
@@ -190,9 +190,9 @@ def yawn():
             'hy': nhip(T, (1.5, -5.0), (2.6, -4.0), (3.5, 3.0)),
             'raiseL': nhip(T, (1.4, 12.0), (2.4, 14.0), (3.3, -4.0), (4.1, 0)),
             'raiseR': nhip(T, (1.2, 7.0), (2.4, 7.0), (3.3, -3.0), (4.1, 0))}
-    tay = {'right': K((0, None), (.15, None), (.55, P(M('right', .15, 1.15, .22), f=V3('right', -.4, .9, .1), p=(0, 0, -1), e=V3('right', .9, -.4, 0), ng_=THA)),
+    tay = {'right': K((0, None), (.15, None), (.55, P(M('right', .25, 1.29, .18), f=V3('right', -.7, .7, .1), p=(0, 0, -1), e=V3('right', .9, -.4, .1), ng_=THA)),
                       (1.05, che()), (1.6, che(-.004, .006)), (2.55, che()), (3.05, che(-.02, .012)),
-                      (3.7, P(M('right', .19, 1.13, .16), f=V3('right', -.2, .8, .5), p=(0, 0, -1), e=V3('right', .8, -.6, 0), ng_=THA)), (4.5, None), (T, None)),
+                      (3.7, P(M('right', .26, 1.26, .15), f=V3('right', -.4, .8, .4), p=(0, 0, -1), e=V3('right', .9, -.45, 0), ng_=THA)), (4.5, None), (T, None)),
            'left': K((0, None), (.2, None), (.8, vuon(.27, 1.16, .08)), (1.45, vuon(.29, 1.44)), (2.0, vuon(.30, 1.50)), (2.55, vuon(.29, 1.47)),
                      (3.25, vuon(.30, 1.14, .06)), (4.0, A(THA, ab=10, fw=4, be=12)), (4.55, None), (T, None))}
     return dict(T=T, than=than, tay=tay, tre=.7, song=.7,
@@ -210,7 +210,7 @@ def chuckle():
     T = 3.4
 
     def mieng(dy=0, dz=0):
-        return P(M('right', .024, 1.343 + dy, .121 + dz), f=V3('right', -.72, .69, -.08), p=(0, .1, -1), e=V3('right', .8, -.35, .5), ng_=CHE)
+        return P(M('right', .024, 1.308 + dy, .142 + dz), f=V3('right', -.72, .69, -.08), p=(0, .1, -1), e=V3('right', .95, -.3, .6), ng_=CHE)
     xoc = [(.70, .4), (.92, 3.6), (1.11, .6), (1.30, 3.2), (1.49, .8), (1.68, 2.6), (1.87, .8), (2.08, 1.8), (2.35, 0)]
     than = {'Py': nhip(T, *[(t, -.0035 * v) for t, v in xoc]), 'Px': nhip(T, (.8, -.024), (2.3, -.022), (3.0, 0)),
             'Pr': nhip(T, (.8, -3.0), (2.3, -2.6), (3.0, 0)), 'Pq': nhip(T, (.8, 8.0), (2.3, 6.0), (3.0, 0)),
@@ -220,8 +220,8 @@ def chuckle():
             'hr': nhip(T, (.3, -2.0), (.8, 10.0), (1.9, 11.0), (2.6, -3.0), (3.1, 0)),
             'hy': nhip(T, (.8, 9.0), (1.9, 7.0), (2.55, -4.0), (3.1, 0)),
             'raiseL': nhip(T, *[(t, 3.0 * v) for t, v in xoc]), 'raiseR': nhip(T, *[(t + .02, 2.6 * v) for t, v in xoc])}
-    giua = P(M('right', .17, 1.14, .21), f=V3('right', -.4, .9, .1), p=(0, 0, -1), e=V3('right', 1, -.25, 0), ng_=CHE)
-    bung = P(M('left', .10, 1.075, .15), f=V3('left', -.9, -.1, .25), p=V3('left', -.1, .1, -1), e=V3('left', 1, -.1, -.2), ng_=THA)
+    giua = P(M('right', .25, 1.27, .18), f=V3('right', -.7, .7, .1), p=(0, 0, -1), e=V3('right', .95, -.3, .1), ng_=CHE)
+    bung = P(M('left', .115, 1.055, .15), f=V3('left', -.9, -.1, .25), p=V3('left', -.1, .1, -1), e=V3('left', 1, -.1, -.2), ng_=THA)
     tay = {'right': K((0, None), (.05, None), (.38, giua), (.72, mieng()), (1.11, mieng(-.008, .004)), (1.49, mieng()), (1.9, mieng(-.006, .004)),
                       (2.3, mieng()), (2.75, giua), (3.2, None), (T, None)),
            'left': K((0, None), (.12, None), (.55, A(THA, ab=24, fw=8, be=30, flex=-10)), (.95, bung), (2.3, bung), (2.75, A(THA, ab=18, be=16)), (3.2, None), (T, None))}
