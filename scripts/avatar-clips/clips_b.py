@@ -242,6 +242,14 @@ def nhieu(t, T, seed, f0, loop):
     return out
 
 
+def truoc_bung(N, side):
+    """Bàn tay ở trước thân (trong bề ngang hông) mà thấp hơn thắt lưng: cổ tay dưới 1,045 m
+    hoặc đầu ngón dưới 1,01 m (thắt lưng mhjrt10 khoảng 1,04 m)."""
+    W = N.p[side + 'Hand'] - (N.p['hips'] - R0['hips'])
+    mui = W + N.G[side + 'Hand'] @ np.array([SG[side] * .07, 0, 0.])
+    return any(abs(q[0] - X0) < .16 and q[2] > .07 and q[1] < thap for q, thap in ((W, 1.045), (mui, 1.01)))
+
+
 def co_tay_o(N, side, p):
     u, lo, _ = khop(side, p[:9])
     Gu = N.G[side + 'Shoulder'] @ u
@@ -381,7 +389,7 @@ def dung_b(clip):
                 w[max(i - nua, 0):i + nua + 1] = 1
             w = gaussian_filter1d(w[:len(t)], 1.5)[:, None]
             if not loop:
-                w *= (smooth(0, .3, t) * (1 - smooth(T - .3, T, t)))[:, None]
+                w *= (smooth(0, .07, t) * (1 - smooth(T - .07, T, t)))[:, None]
             X = ARM[side]
             if loop:
                 Y = gaussian_filter1d(X, 1.2, axis=0, mode='wrap')
@@ -393,6 +401,27 @@ def dung_b(clip):
             break
         for i in np.where(nong > 1e-3)[0]:
             KQ[i] = khung_(i)
+    # Tay không được ở trước vùng dưới thắt lưng, kể cả lúc chuyển: dạng cánh tay ra cho đi vòng ngoài sườn.
+    for _ in range(18):
+        sua = False
+        for side in SIDES:
+            xau = []
+            for i, N in enumerate(KQ):
+                if truoc_bung(N, side):
+                    xau.append(i)
+            if not xau:
+                continue
+            sua = True
+            w = np.zeros(len(t))
+            for i in xau:
+                w[max(i - 6, 0):i + 7] = 1
+            w = gaussian_filter1d(w, 3.0, mode='wrap' if loop else 'nearest')
+            for i in np.where(w > 1e-3)[0]:
+                A_ = Rt.from_euler('z', SG[side] * 4.0 * w[i], degrees=True).as_matrix()
+                ARM[side][i, :3] = Rt.from_matrix(UA0[side].T @ A_ @ UA0[side] @ rm(ARM[side][i, :3])).as_rotvec()
+        if not sua:
+            break
+        KQ = [khung_(i) for i in range(len(t))]
     return t, KQ
 
 
@@ -438,4 +467,5 @@ if __name__ == '__main__':
         t, KQ = me.dung_b(c)
         ghi(ten, c, t, KQ)
         import kiem_b
-        print(ten, kiem_b.do(ten, c, t, KQ))
+        bung = sum(me.truoc_bung(N, side) for N in KQ for side in SIDES)
+        print(ten, 'truoc_bung=%d/%d' % (bung, len(KQ)), kiem_b.do(ten, c, t, KQ))
