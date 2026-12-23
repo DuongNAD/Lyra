@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -12,6 +13,67 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+
+const pythonProbeCache = new Map();
+
+/**
+ * Tìm Python chạy được các bài kiểm `fetch-wake-public-corpus.py` mà không phụ
+ * thuộc cứng vào venv cục bộ `tools/wakeword/venv/Scripts/python.exe` (vốn bị
+ * `.gitignore` và không tồn tại trong worktree sạch / CI / macOS / Linux).
+ */
+function resolveWakePython(requiredModules = []) {
+  const key = requiredModules.join(",");
+  if (pythonProbeCache.has(key)) {
+    return pythonProbeCache.get(key);
+  }
+  const candidates = [];
+  if (process.env.LIVA_WAKE_PYTHON) {
+    candidates.push({ command: process.env.LIVA_WAKE_PYTHON, prefixArgs: [] });
+  }
+  for (const venvRel of [
+    join("tools", "wakeword", "venv", "Scripts", "python.exe"),
+    join("tools", "wakeword", "venv", "bin", "python"),
+  ]) {
+    if (existsSync(venvRel)) {
+      candidates.push({ command: venvRel, prefixArgs: [] });
+    }
+  }
+  candidates.push({ command: "python3", prefixArgs: [] });
+  candidates.push({ command: "python", prefixArgs: [] });
+  if (process.platform === "win32") {
+    candidates.push({ command: "py", prefixArgs: ["-3"] });
+  }
+  const probeScript =
+    requiredModules.length === 0
+      ? "import sys"
+      : requiredModules.map((mod) => `import ${mod}`).join("; ");
+
+  for (const candidate of candidates) {
+    const probe = spawnSync(
+      candidate.command,
+      [...candidate.prefixArgs, "-c", probeScript],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: { ...process.env, PYTHONUTF8: "1" },
+      },
+    );
+    if (!probe.error && probe.status === 0) {
+      pythonProbeCache.set(key, candidate);
+      return candidate;
+    }
+  }
+  pythonProbeCache.set(key, null);
+  return null;
+}
+
+function runWakePython(py, args, extraEnv = {}) {
+  return spawnSync(py.command, [...py.prefixArgs, ...args], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    env: { ...process.env, PYTHONUTF8: "1", ...extraEnv },
+  });
+}
 
 function makePcm16MonoWav(marker, sampleCount = 16_000) {
   const sampleRate = 16_000;
@@ -67,7 +129,12 @@ test("Speech Commands release holdout budgets enough audio for the one-hour gate
   assert.ok(speechCommands.max_samples.test >= 4_000);
 });
 
-test("fixture import lọc target phrase, dedup audio và giữ split gốc", () => {
+test("fixture import lọc target phrase, dedup audio và giữ split gốc", (t) => {
+  const py = resolveWakePython(["numpy", "soundfile", "soxr"]);
+  if (!py) {
+    t.skip("không tìm thấy Python có numpy/soundfile/soxr");
+    return;
+  }
   const tempRoot = mkdtempSync(join(tmpdir(), "liva-wake-public-"));
   const fixtureRoot = join(tempRoot, "fixture");
   const outputRoot = join(tempRoot, "output");
@@ -103,19 +170,15 @@ test("fixture import lọc target phrase, dedup audio và giữ split gốc", ()
         .join("\n")}\n`,
     );
 
-    const result = spawnSync(
-      "tools/wakeword/venv/Scripts/python.exe",
-      [
-        "scripts/fetch-wake-public-corpus.py",
-        "--manifest",
-        "tools/wakeword/public-datasets.json",
-        "--output",
-        outputRoot,
-        "--fixture-root",
-        fixtureRoot,
-      ],
-      { cwd: process.cwd(), encoding: "utf8" },
-    );
+    const result = runWakePython(py, [
+      "scripts/fetch-wake-public-corpus.py",
+      "--manifest",
+      "tools/wakeword/public-datasets.json",
+      "--output",
+      outputRoot,
+      "--fixture-root",
+      fixtureRoot,
+    ]);
 
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(readdirSync(join(outputRoot, "fleurs_vi", "train")).length, 1);
@@ -137,18 +200,16 @@ test("fixture import lọc target phrase, dedup audio và giữ split gốc", ()
 });
 
 test("dry-run lập kế hoạch tải đúng revision và ngân sách từng split", () => {
-  const result = spawnSync(
-    "tools/wakeword/venv/Scripts/python.exe",
-    [
-      "scripts/fetch-wake-public-corpus.py",
-      "--manifest",
-      "tools/wakeword/public-datasets.json",
-      "--output",
-      "tools/wakeword/work/public-corpus",
-      "--dry-run",
-    ],
-    { cwd: process.cwd(), encoding: "utf8" },
-  );
+  const py = resolveWakePython([]);
+  assert.ok(py, "cần Python 3 trên PATH hoặc LIVA_WAKE_PYTHON để chạy --dry-run");
+  const result = runWakePython(py, [
+    "scripts/fetch-wake-public-corpus.py",
+    "--manifest",
+    "tools/wakeword/public-datasets.json",
+    "--output",
+    "tools/wakeword/work/public-corpus",
+    "--dry-run",
+  ]);
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const plan = JSON.parse(result.stdout);
@@ -161,7 +222,12 @@ test("dry-run lập kế hoạch tải đúng revision và ngân sách từng sp
   assert.equal(plan.datasets[1].max_samples.train, 6000);
 });
 
-test("adapter HF đọc audio streaming và tạo corpus có provenance", () => {
+test("adapter HF đọc audio streaming và tạo corpus có provenance", (t) => {
+  const py = resolveWakePython(["numpy", "soundfile", "soxr"]);
+  if (!py) {
+    t.skip("không tìm thấy Python có numpy/soundfile/soxr");
+    return;
+  }
   const tempRoot = mkdtempSync(join(tmpdir(), "liva-wake-hf-adapter-"));
   const fakeModuleRoot = join(tempRoot, "fake-modules");
   const datasetsModule = join(fakeModuleRoot, "datasets");
@@ -215,8 +281,8 @@ def load_dataset(path, config=None, split=None, **_kwargs):
     }
     writeFileSync(manifestPath, JSON.stringify(fakeManifest));
 
-    const result = spawnSync(
-      "tools/wakeword/venv/Scripts/python.exe",
+    const result = runWakePython(
+      py,
       [
         "scripts/fetch-wake-public-corpus.py",
         "--manifest",
@@ -225,13 +291,8 @@ def load_dataset(path, config=None, split=None, **_kwargs):
         outputRoot,
       ],
       {
-        cwd: process.cwd(),
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          PYTHONPATH: fakeModuleRoot,
-          LIVA_FAKE_AUDIO_ROOT: audioRoot,
-        },
+        PYTHONPATH: fakeModuleRoot,
+        LIVA_FAKE_AUDIO_ROOT: audioRoot,
       },
     );
 
@@ -487,7 +548,12 @@ test("matrix runner pin datasets và không có đường promote model tự đ�
   assert.doesNotMatch(script, /Copy-Item[^\n]+models\\wake_liva/u);
 });
 
-test("Parquet adapter đọc theo batch từ cache cục bộ", () => {
+test("Parquet adapter đọc theo batch từ cache cục bộ", (t) => {
+  const py = resolveWakePython(["numpy", "soundfile", "soxr", "pyarrow"]);
+  if (!py) {
+    t.skip("không tìm thấy Python có numpy/soundfile/soxr/pyarrow");
+    return;
+  }
   const tempRoot = mkdtempSync(join(tmpdir(), "liva-wake-parquet-"));
   const parquetRoot = join(tempRoot, "parquet");
   const datasetRoot = join(parquetRoot, "google", "fleurs", "vi_vn");
@@ -522,11 +588,7 @@ for index, split in enumerate(("train-a", "train-b", "validation", "test")):
     for (let index = 0; index < 4; index += 1) {
       writeFileSync(join(audioRoot, `${index}.wav`), makePcm16MonoWav(70 + index));
     }
-    const generated = spawnSync(
-      "tools/wakeword/venv/Scripts/python.exe",
-      [generatorPath, datasetRoot, audioRoot],
-      { cwd: process.cwd(), encoding: "utf8" },
-    );
+    const generated = runWakePython(py, [generatorPath, datasetRoot, audioRoot]);
     assert.equal(generated.status, 0, generated.stderr || generated.stdout);
     writeFileSync(
       manifestPath,
@@ -557,19 +619,15 @@ for index, split in enumerate(("train-a", "train-b", "validation", "test")):
       }),
     );
 
-    const result = spawnSync(
-      "tools/wakeword/venv/Scripts/python.exe",
-      [
-        "scripts/fetch-wake-public-corpus.py",
-        "--manifest",
-        manifestPath,
-        "--output",
-        outputRoot,
-        "--local-parquet-root",
-        parquetRoot,
-      ],
-      { cwd: process.cwd(), encoding: "utf8" },
-    );
+    const result = runWakePython(py, [
+      "scripts/fetch-wake-public-corpus.py",
+      "--manifest",
+      manifestPath,
+      "--output",
+      outputRoot,
+      "--local-parquet-root",
+      parquetRoot,
+    ]);
 
     assert.equal(result.status, 0, result.stderr || result.stdout);
     const corpusManifest = JSON.parse(

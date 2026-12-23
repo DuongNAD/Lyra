@@ -52,9 +52,9 @@ test('cấu hình thật trong repo phải hợp lệ', () => {
   assert.deepEqual(loi, [], 'cấu hình bộ cài đang có lỗi')
 })
 
-test('bản phát hành Windows mang version v1.0.0', () => {
+test('bản phát hành Windows mang version 0.9.0 (QD-TAG-090-1512)', () => {
   const conf = JSON.parse(fs.readFileSync(path.join(REPO, CONF), 'utf8'))
-  assert.equal(conf.version, '1.0.0')
+  assert.equal(conf.version, '0.9.0')
 })
 
 test('dashboard khởi tạo ẩn để policy first-run chọn đúng cửa sổ', () => {
