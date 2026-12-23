@@ -43,6 +43,7 @@ describe('K240 — cup-main.ts bootstrap gắn monitor FPS có điều kiện v�
     vi.doMock('../../src/cup/CupApp.vue', () => ({ default: stubCupApp }));
     vi.doMock('../../src/cup/cupFpsMonitor', () => ({
       installCupFpsMonitorIfEnabled: installFpsMock,
+      isCupFpsHudEnabled: vi.fn(() => false),
     }));
 
     document.body.innerHTML = '<div id="app"></div>';
@@ -306,6 +307,9 @@ describe('K240 — cupMicCapture.ts nhánh biên bảo mật URL, hủy giữa c
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
       value: {
+        enumerateDevices: vi.fn().mockResolvedValue([
+          { kind: 'audioinput', deviceId: 'xvf-id', label: 'reSpeaker XVF3800 4-Mic Array' },
+        ]),
         getUserMedia: vi.fn(
           () =>
             new Promise<MediaStream>((resolve) => {
@@ -319,6 +323,9 @@ describe('K240 — cupMicCapture.ts nhánh biên bảo mật URL, hủy giữa c
     const startPromise = mic.start();
     // Gọi start() lần 2 trong lúc đã active → trả true không gọi lại getUserMedia
     expect(await mic.start()).toBe(true);
+    await vi.waitFor(() => {
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
+    });
 
     mic.stop();
     resolveStream(fakeStream);
@@ -332,7 +339,12 @@ describe('K240 — cupMicCapture.ts nhánh biên bảo mật URL, hủy giữa c
     const fakeStream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream;
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
-      value: { getUserMedia: vi.fn().mockResolvedValue(fakeStream) },
+      value: {
+        enumerateDevices: vi.fn().mockResolvedValue([
+          { kind: 'audioinput', deviceId: 'xvf-id', label: 'reSpeaker XVF3800 4-Mic Array' },
+        ]),
+        getUserMedia: vi.fn().mockResolvedValue(fakeStream),
+      },
     });
 
     // Trường hợp 1: thiếu cả AudioContext lẫn webkitAudioContext
@@ -376,7 +388,12 @@ describe('K240 — cupMicCapture.ts nhánh biên bảo mật URL, hủy giữa c
     const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
-      value: { getUserMedia: vi.fn().mockResolvedValue(fakeStream) },
+      value: {
+        enumerateDevices: vi.fn().mockResolvedValue([
+          { kind: 'audioinput', deviceId: 'xvf-id', label: 'reSpeaker XVF3800 4-Mic Array' },
+        ]),
+        getUserMedia: vi.fn().mockResolvedValue(fakeStream),
+      },
     });
 
     // Nhánh AudioWorklet: kiểm tra bỏ qua payload sai & payload sau stop()

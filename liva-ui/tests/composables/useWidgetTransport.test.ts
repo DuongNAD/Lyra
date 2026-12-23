@@ -45,6 +45,48 @@ describe('useWidgetTransport.ts — Speaker seq_id (QD-N23C-SEQID)', () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
+  it('chuyển tool_start và tool_result của lượt gõ chữ cho widget, không tính là chữ trả lời', async () => {
+    const received: Array<{ event: string; payload: unknown }> = [];
+    let push: (payload: unknown) => void = () => {};
+    tauri.listen.mockImplementation(async (_name: string, handler: (e: { payload: unknown }) => void) => {
+      push = (payload) => handler({ payload });
+      return vi.fn();
+    });
+    const platform = {
+      platformName: 'tauri',
+      invokeBackend: vi.fn(async (cmd: string) => {
+        if (cmd !== 'native_ipc_call_stream') return null;
+        push({ event: 'tool_start', payload: { tool: 'get_weather', label: 'Đang xem thời tiết…' } });
+        push({ event: 'tool_result', payload: { tool: 'get_weather', ok: true, data: {} } });
+        push({ data: { textChunk: '25,7 độ' } });
+        return { text: '25,7 độ' };
+      }),
+    } as unknown as IPlatformAdapter;
+    const transport = useWidgetTransport({
+      platform,
+      engineStatus: ref('booting'),
+      onConnected: vi.fn(),
+      onDisconnected: vi.fn(),
+      onJsonMessage: (message) => received.push(message as { event: string; payload: unknown }),
+      onSpeakerBinary: vi.fn(),
+      onFlushBinary: vi.fn(),
+    });
+
+    transport.sendMsg('user_voice_command', { text: 'Thời tiết Đà Nẵng' });
+    await vi.waitFor(() => expect(received.at(-1)?.event).toBe('ai_thinking_end'));
+
+    expect(received.map((m) => m.event)).toEqual([
+      'ai_thinking_start',
+      'tool_start',
+      'tool_result',
+      'ai_stream_start',
+      'ai_stream_chunk',
+      'ai_spoken_response',
+      'ai_thinking_end',
+    ]);
+    expect(received[1].payload).toEqual({ tool: 'get_weather', label: 'Đang xem thời tiết…' });
+  });
+
   it('Tauri Channel truyền đúng seq_id tuỳ chọn khi có và trả undefined khi lõi cũ không gửi seq_id', async () => {
     let capturedChannel: { onmessage: ((msg: unknown) => void) | null } | null = null;
     const platform = {

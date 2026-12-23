@@ -271,8 +271,8 @@ Bước này chạy **đầy đủ 100% như bản chính thức** (vì chỉ c�
    ```bash
    nc -zv -w 3 <IP_WINDOWS_LIVA> 9443
    ```
-2. **Ghép đôi bằng lệnh CLI `scripts/cup-pair.mjs` qua đường hầm SSH `127.0.0.1:9444`:**
-   > **Lưu ý hiện trạng trên `main`:** Trang `cup.html` chỉ hiển thị trạng thái kết nối và avatar — **không có form nhập IP/cổng/mã PIN trên giao diện web**. Việc gửi `pair_submit` tới `liva-cup-bridge` thực hiện bằng kịch bản `scripts/cup-pair.mjs` (đọc `<meta name="liva-cup-token">` cục bộ, nhập PIN ẩn, không bao giờ in mã PIN hay token phiên).
+2. **Ghép đôi dự phòng bằng lệnh CLI `scripts/cup-pair.mjs` qua đường hầm SSH `127.0.0.1:9444`:**
+   > **Lưu ý hiện trạng trên `main`:** Khi Cốc chưa ghép đôi, bấm một phím (F2, Enter, chữ, số hoặc dấu chấm) trên bàn phím USB cắm tạm vào Pi sẽ mở form ghép đôi ẩn (IP/cổng/mã PIN) trên `cup.html`; form cũng tự mở khi kích hoạt quét QR mà Cốc không có camera. Form gửi `pair_submit` giống `scripts/cup-pair.mjs`. Nếu không có bàn phím USB, dùng đường dự phòng là kịch bản `scripts/cup-pair.mjs` (đọc `<meta name="liva-cup-token">` cục bộ, nhập PIN ẩn, không bao giờ in mã PIN hay token phiên).
    - **Cửa sổ 1 (trên máy tính của bạn):** mở đường hầm SSH tạm tới cổng loopback `9444` của Pi 5:
      ```bash
      ssh -N -L 9444:127.0.0.1:9444 <USER>@lyra-cup.local

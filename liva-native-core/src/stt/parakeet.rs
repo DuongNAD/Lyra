@@ -28,6 +28,40 @@ use std::time::Instant;
 use super::StreamingTranscript;
 use super::anti_hallucination::{AntiHallucinationFilter, FilterDecision};
 use super::dsp::compute_mel_filterbank;
+use super::wake_spotter::WakeSpotter;
+
+/// Chữ trả về khi nghe ra tên gọi theo âm; nằm trong cụm mặc định của `wake.rs`.
+pub const WAKE_TRANSCRIPT: &str = "Hey Lyra";
+
+/// Kết quả nghe một cụm ngắn để tìm tên gọi.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WakeHeard {
+    pub text: String,
+    /// Mẫu bắt đầu câu lệnh nói liền sau tên gọi, nếu có.
+    pub command_at: Option<usize>,
+}
+
+impl From<String> for WakeHeard {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            command_at: None,
+        }
+    }
+}
+
+/// Chỗ nhỏ tiếng nhất (cửa sổ 20 ms) trong `[from, to)`, để cắt giữa hai từ chứ không giữa một từ.
+fn quietest_point(samples: &[f32], from: usize, to: usize) -> usize {
+    const WINDOW: usize = 320;
+    let to = to.min(samples.len());
+    let from = from.min(to);
+    samples[from..to]
+        .chunks_exact(WINDOW)
+        .map(|w| w.iter().map(|s| s * s).sum::<f32>())
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(from, |(i, _)| from + i * WINDOW)
+}
 
 const N_MELS: usize = 80;
 const FFT_SIZE: usize = 512;
@@ -79,6 +113,8 @@ impl ParakeetDsp {
     /// Returns `(features, T)` where `features` is **feature-major**
     /// (`features[m * T + t]`) to match the ONNX `[1, 80, T]` input layout.
     pub fn log_mel_per_feature(&self, samples: &[f32]) -> (Vec<f32>, usize) {
+        let samples = super::dsp::sanitize_samples(samples);
+        let samples: &[f32] = &samples;
         let n = samples.len();
         if n == 0 {
             return (Vec::new(), 0);
@@ -166,6 +202,7 @@ pub struct ParakeetVi {
     vocab: Vec<String>,
     dsp: ParakeetDsp,
     anti_hallucination: AntiHallucinationFilter,
+    wake_spotter: WakeSpotter,
 
     // Streaming state
     stream_buffer: Vec<f32>,
@@ -245,9 +282,11 @@ impl ParakeetVi {
             .commit_from_file(model_path)
             .map_err(|e| format!("load parakeet model {:?}: {}", model_path, e))?;
 
+        let wake_spotter = WakeSpotter::new(&vocab);
         Ok(Self {
             session,
             vocab,
+            wake_spotter,
             dsp: ParakeetDsp::new(),
             anti_hallucination: AntiHallucinationFilter::default(),
             stream_buffer: Vec::new(),
@@ -273,7 +312,21 @@ impl ParakeetVi {
         if t_frames == 0 || feat.is_empty() {
             return Ok((String::new(), 1.0, 0.0));
         }
+        let (logprobs, out_t, vocab_size) = self.run_onnx(feat, t_frames)?;
+        Ok(ctc_decode_with_stats(
+            &self.vocab,
+            &logprobs,
+            out_t,
+            vocab_size,
+        ))
+    }
 
+    /// Xác suất log từng khung `[T, V]` của model, chưa giải mã.
+    fn run_onnx(
+        &mut self,
+        feat: Vec<f32>,
+        t_frames: usize,
+    ) -> Result<(Vec<f32>, usize, usize), String> {
         let outputs = self
             .session
             .run(ort::inputs![
@@ -290,15 +343,38 @@ impl ParakeetVi {
         let (shape, logprobs) = lp_val
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("extract logprobs: {}", e))?;
-        let out_t = shape[1] as usize;
-        let vocab_size = shape[2] as usize;
+        let (out_t, vocab_size) = checked_logprobs_dims(&shape[..], logprobs.len())?;
+        Ok((logprobs.to_vec(), out_t, vocab_size))
+    }
 
-        Ok(ctc_decode_with_stats(
-            &self.vocab,
-            logprobs,
-            out_t,
-            vocab_size,
-        ))
+    /// Chép một cụm ngắn để tìm tên gọi. Nghe ra "hây lai ra" (đọc kiểu Việt của "Hey Lyra") thì trả
+    /// thẳng [`WAKE_TRANSCRIPT`]; không thì trả chữ như [`Self::transcribe`]. Không đụng bộ đệm của
+    /// câu đang nói.
+    pub fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<WakeHeard, String> {
+        let (feat, t_frames) = self.dsp.log_mel_per_feature(samples);
+        if t_frames == 0 {
+            return Ok(WakeHeard::default());
+        }
+        let (logprobs, out_t, vocab_size) = self.run_onnx(feat, t_frames)?;
+        if let Some(hit) = self.wake_spotter.detect(&logprobs, out_t, vocab_size) {
+            tracing::info!(
+                score = hit.score,
+                phrase = hit.phrase,
+                "Nghe ra tên gọi theo âm"
+            );
+            let command = self
+                .wake_spotter
+                .command_after(&logprobs, vocab_size, hit.end);
+            return Ok(WakeHeard {
+                text: WAKE_TRANSCRIPT.to_string(),
+                command_at: command.map(|first| {
+                    let frame = samples.len() / out_t.max(1);
+                    quietest_point(samples, hit.end * frame, (first + 1) * frame)
+                }),
+            });
+        }
+        let decoded = ctc_decode_with_stats(&self.vocab, &logprobs, out_t, vocab_size);
+        Ok(self.filter_text(decoded, samples.len()).into())
     }
 
     /// Run acoustic DSP and ONNX graph inference on a slice of PCM audio.
@@ -321,7 +397,8 @@ impl ParakeetVi {
         if self.stream_started_at.is_none() {
             self.stream_started_at = Some(Instant::now());
         }
-        self.stream_buffer.extend_from_slice(chunk);
+        self.stream_buffer
+            .extend_from_slice(&super::dsp::sanitize_samples(chunk));
 
         // Keep buffer bounded to prevent unbounded memory growth during continuous streaming
         if self.stream_buffer.len() > STREAMING_BUFFER_MAX_SAMPLES {
@@ -418,23 +495,30 @@ impl ParakeetVi {
             return Ok(String::new());
         }
 
-        let dur_sec = samples.len() as f32 / SAMPLE_RATE as f32;
-        let (raw_text, _conf, entropy) = self.run_inference_raw(samples)?;
+        let decoded = self.run_inference_raw(samples)?;
+        Ok(self.filter_text(decoded, samples.len()))
+    }
 
+    /// Bỏ chữ do model tự nghĩ ra trên đoạn im hoặc ồn.
+    fn filter_text(
+        &self,
+        (raw_text, _conf, entropy): (String, f32, f32),
+        samples: usize,
+    ) -> String {
         if raw_text.is_empty() {
-            return Ok(String::new());
+            return String::new();
         }
-
+        let dur_sec = samples as f32 / SAMPLE_RATE as f32;
         match self
             .anti_hallucination
             .filter(&raw_text, dur_sec, None, Some(entropy))
         {
             FilterDecision::Valid {
                 normalized_text, ..
-            } => Ok(normalized_text),
+            } => normalized_text,
             FilterDecision::Filtered { reason, .. } => {
                 tracing::info!("AntiHallucinationFilter rejected utterance: {}", reason);
-                Ok(String::new())
+                String::new()
             }
         }
     }
@@ -444,13 +528,65 @@ impl ParakeetVi {
     }
 }
 
+/// Kiểm tra hình dạng `logprobs` ONNX `[1, T, V]` trước khi giải mã: đủ hạng 3,
+/// chiều dương, và độ dài dữ liệu đủ `T * V` phần tử. Trả `(T, V)`.
+fn checked_logprobs_dims(shape: &[i64], data_len: usize) -> Result<(usize, usize), String> {
+    if shape.len() < 3 {
+        return Err(format!(
+            "Parakeet logprobs has rank {} (expected 3: [1, T, V])",
+            shape.len()
+        ));
+    }
+    let out_t = usize::try_from(shape[1])
+        .map_err(|_| format!("Parakeet logprobs has negative T dimension: {}", shape[1]))?;
+    let vocab_size = usize::try_from(shape[2]).map_err(|_| {
+        format!(
+            "Parakeet logprobs has negative vocab dimension: {}",
+            shape[2]
+        )
+    })?;
+    if vocab_size == 0 {
+        return Err("Parakeet logprobs has vocab size 0".to_string());
+    }
+    let needed = out_t
+        .checked_mul(vocab_size)
+        .ok_or_else(|| "Parakeet logprobs dimensions overflow".to_string())?;
+    if data_len < needed {
+        return Err(format!(
+            "Parakeet logprobs too short: need {needed} values for T={out_t}, V={vocab_size}, got {data_len}"
+        ));
+    }
+    Ok((out_t, vocab_size))
+}
+
+/// Argmax của một hàng logprob, coi NaN như -inf. Hàng rỗng hoặc toàn NaN → `None`.
+fn nan_safe_argmax(row: &[f32]) -> Option<(usize, f32)> {
+    let mut best: Option<(usize, f32)> = None;
+    for (k, &v) in row.iter().enumerate() {
+        if v.is_nan() {
+            continue;
+        }
+        if best.is_none_or(|(_, bv)| v > bv) {
+            best = Some((k, v));
+        }
+    }
+    best
+}
+
 /// CTC greedy decode with confidence and frame Shannon entropy statistics.
+///
+/// Phòng thủ: `vocab_size == 0` → rỗng; số khung bị cắt theo độ dài dữ liệu thật
+/// (không cắt lát vượt biên); NaN không bao giờ thắng argmax; độ tin cậy luôn hữu hạn.
 fn ctc_decode_with_stats(
     vocab: &[String],
     logprobs: &[f32],
     t_frames: usize,
     vocab_size: usize,
 ) -> (String, f32, f32) {
+    if vocab_size == 0 {
+        return (String::new(), 0.0, 0.0);
+    }
+    let t_frames = t_frames.min(logprobs.len() / vocab_size);
     let blank = vocab_size - 1;
     let mut ids: Vec<usize> = Vec::new();
     let mut prev: i64 = -1;
@@ -460,14 +596,8 @@ fn ctc_decode_with_stats(
     for t in 0..t_frames {
         let base = t * vocab_size;
         let row = &logprobs[base..base + vocab_size];
-        let mut best = 0usize;
-        let mut best_v = row[0];
-        for (k, &v) in row.iter().enumerate() {
-            if v > best_v {
-                best_v = v;
-                best = k;
-            }
-        }
+        // Hàng toàn NaN: coi như blank (không phát ký tự, không góp độ tin cậy).
+        let (best, best_v) = nan_safe_argmax(row).unwrap_or((blank, f32::NEG_INFINITY));
         if best != blank {
             total_confidence += best_v.exp();
             active_count += 1;
@@ -481,7 +611,8 @@ fn ctc_decode_with_stats(
     let raw_text = detokenize(vocab, &ids);
     let normalized = AntiHallucinationFilter::normalize_vietnamese_nfc(&raw_text);
     let confidence = if active_count > 0 {
-        (total_confidence / active_count as f32).clamp(0.0, 1.0)
+        let c = (total_confidence / active_count as f32).clamp(0.0, 1.0);
+        if c.is_finite() { c } else { 0.0 }
     } else {
         1.0
     };
@@ -694,5 +825,68 @@ mod tests {
                 assert_eq!(t_frames, max_frames);
             }
         }
+    }
+
+    // ---- LD09-07: bad ONNX shapes / NaN robustness (pure helpers, no model) ----
+
+    #[test]
+    fn logprobs_dims_reject_low_rank_zero_vocab_and_short_data() {
+        assert!(checked_logprobs_dims(&[1, 4], 100).is_err(), "rank 2");
+        assert!(checked_logprobs_dims(&[], 100).is_err(), "rank 0");
+        assert!(checked_logprobs_dims(&[1, 4, 0], 0).is_err(), "vocab 0");
+        assert!(checked_logprobs_dims(&[1, -1, 3], 100).is_err(), "neg T");
+        assert!(checked_logprobs_dims(&[1, 4, 3], 11).is_err(), "short data");
+        assert_eq!(checked_logprobs_dims(&[1, 4, 3], 12).unwrap(), (4, 3));
+    }
+
+    #[test]
+    fn ctc_decode_survives_vocab_zero_and_short_logprobs() {
+        let vocab = v(&["a", "b"]);
+        let (t, c, _) = ctc_decode_with_stats(&vocab, &[], 5, 0);
+        assert!(t.is_empty() && c.is_finite());
+        // claims 10 frames, only 2 frames of data: must not panic
+        let lp = onehot(&[0, 1], 3);
+        let (_t, c, _) = ctc_decode_with_stats(&vocab, &lp, 10, 3);
+        assert!(c.is_finite());
+    }
+
+    #[test]
+    fn argmax_skips_nan_even_when_first_element_is_nan() {
+        assert_eq!(
+            nan_safe_argmax(&[f32::NAN, -3.0, -0.5, -2.0]),
+            Some((2, -0.5))
+        );
+        assert_eq!(nan_safe_argmax(&[f32::NAN, f32::NAN]), None);
+        assert_eq!(nan_safe_argmax(&[]), None);
+    }
+
+    #[test]
+    fn ctc_confidence_is_finite_with_nan_rows() {
+        let vocab = v(&["a", "b"]);
+        // frame 0: row[0] NaN but label 1 clearly best; frame 1: all NaN
+        let lp = vec![f32::NAN, -0.01, -9.0, f32::NAN, f32::NAN, f32::NAN];
+        let (text, conf, ent) = ctc_decode_with_stats(&vocab, &lp, 2, 3);
+        assert!(
+            conf.is_finite() && (0.0..=1.0).contains(&conf),
+            "conf={conf}"
+        );
+        assert!(ent.is_finite());
+        assert!(text.contains('b'), "text={text:?}");
+    }
+
+    #[test]
+    fn log_mel_with_nan_sample_stays_finite() {
+        let dsp = ParakeetDsp::new();
+        let mut samples: Vec<f32> = (0..16_000)
+            .map(|i| ((i as f32) * 0.05).sin() * 0.3)
+            .collect();
+        samples[8_000] = f32::NAN;
+        samples[9_000] = f32::INFINITY;
+        let (feat, t) = dsp.log_mel_per_feature(&samples);
+        assert!(t > 0);
+        assert!(
+            feat.iter().all(|x| x.is_finite()),
+            "NaN poisoned mel features"
+        );
     }
 }

@@ -14,19 +14,24 @@ Thư mục `deploy/cup/` đóng gói dịch vụ `liva-cup-bridge` (PR `#38`), s
 | `liva-cup-bridge.service` | `/etc/systemd/system/liva-cup-bridge.service` | Unit systemd chạy dưới user `liva:liva`, `StateDirectoryMode=0700`, `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=true`, `MemoryDenyWriteExecute=true`, `SystemCallArchitectures=native` |
 | `mute-button.conf.example` | `/etc/systemd/system/liva-cup-bridge.service.d/mute-button.conf` *(tuỳ chọn)* | Drop-in systemd mẫu kích hoạt nút tắt mic phần mềm trên đế (`--mute-button-gpio 17`, `SupplementaryGroups=gpio`, M34) |
 | `kiosk-autostart.sh` | `/usr/local/bin/liva-cup-kiosk` | Xoay màn hình `wlr-randr --transform 180` (`CR7`), chờ `http://127.0.0.1:9444/cup.html?profile=pi`, mở Chromium Wayland `--kiosk` ở hồ sơ hiển thị nhẹ `pi` (trần scale `1.0`, bật MSAA, trần `30 FPS` → `25 FPS` thực tế trên màn `50 Hz`, tắt contact shadow/blur), tắt bong bóng dịch trang (`--disable-features=Translate`); hỗ trợ biến tuỳ chọn `LIVA_CUP_USE_ANGLE` (`gles`) và `LIVA_CUP_REMOTE_DEBUG_PORT` (chỉ nghe `127.0.0.1`, mặc định tắt) |
-| `liva-cup-kiosk.desktop` | `/etc/xdg/autostart/liva-cup-kiosk.desktop` | Autostart giao diện cốc khi phiên desktop Wayland (`labwc`) đăng nhập |
-| `chromium-policies/liva-cup-media.json` | `/etc/chromium/policies/managed/liva-cup-media.json` | Managed Policy Chromium (`0644`, `VideoCaptureAllowedUrls: ["http://127.0.0.1:9444"]`, 0 wildcard) giúp bỏ hộp thoại xin quyền camera trên màn không cảm ứng; camera vẫn tắt cứng lúc `unpaired` cho tới khi nhận `pairing_camera_open` (từ đánh thức + vỗ tay 2 cái, K251) |
+| `liva-cup-kiosk.desktop` | `/etc/xdg/autostart/liva-cup-kiosk.desktop` | Autostart giao diện cốc khi phiên desktop Wayland (`labwc`) đăng nhập; gọi `liva-cup-kiosk-launch` |
+| `kiosk-launch.sh` | `/usr/local/bin/liva-cup-kiosk-launch` | Chuyển môi trường Wayland sang `systemd --user` và bật `liva-cup-kiosk.service`; không có `systemd --user` thì chạy thẳng `liva-cup-kiosk` (N88 phần 2) |
+| `liva-cup-kiosk.service` | `/etc/systemd/user/liva-cup-kiosk.service` | Giám sát Chromium: `Restart=always`, giãn `2 s`→`30 s`, tối đa `5` lần/`600 s`, hết lượt thì `OnFailure=` màn báo lỗi |
+| `liva-cup-kiosk-error.service`, `kiosk-error.html` | `/etc/systemd/user/`, `/usr/local/share/liva-cup/kiosk-error.html` | Màn báo lỗi nền đen tĩnh (`file://`), không tự lặp |
+| `session-ended.sh`, `liva-cup-relogin.service`, `50-liva-cup-lightdm.conf` | `/usr/local/bin/liva-cup-session-ended`, `/etc/systemd/system/`, `/etc/lightdm/lightdm.conf.d/50-liva-cup.conf` | Phiên màn hình sập thì tự đăng nhập lại, tối đa `5` lần/`600 s` |
+| `chromium-policies/liva-cup-media.json` | `/etc/chromium/policies/managed/liva-cup-media.json` | Managed Policy Chromium (`0644`, `VideoCaptureAllowedUrls` và `AudioCaptureAllowedUrls` đều chỉ `["http://127.0.0.1:9444"]`, 0 wildcard; `TranslateEnabled: false` để không có bong bóng dịch che màn) giúp bỏ hộp thoại xin quyền camera/mic trên màn không cảm ứng; camera vẫn tắt cứng lúc `unpaired` cho tới khi nhận `pairing_camera_open` (từ đánh thức + vỗ tay 2 cái, K251) |
 | `check-pi-audio.sh` | `/usr/local/bin/liva-cup-check-audio` | Kiểm tra thiết bị phát mặc định **là ReSpeaker XVF3800 USB** (từ chối HDMI / `vc4hdmi` / onboard) theo `QD-CUP-SPEAKER` |
 | `51-liva-xvf3800-default.conf` | `/etc/wireplumber/wireplumber.conf.d/51-liva-xvf3800-default.conf` | Quy tắc WirePlumber `0.5.x` SPA-JSON (**Pi OS Trixie**, đường chính `QD-PI-0812`) tự ưu tiên ReSpeaker XVF3800 USB làm Audio Sink (`2500`) & Source (`3000`) mặc định (đã kiểm `wpexec` trong container, chưa chạy trên Pi 5 thật) |
 | `51-liva-xvf3800-default.lua` | `/etc/wireplumber/main.lua.d/51-liva-xvf3800-default.lua` | Quy tắc WirePlumber `0.4.x` Lua (Pi OS Bookworm) tương đương file `.conf` ở trên (`install.sh` tự chọn theo `wireplumber --version`; chưa chạy trên Pi 5 thật) |
 | `selftest.sh` | `/usr/local/bin/liva-cup-selftest` | Bộ tự kiểm phần cứng 7 bước cho ngày lắp ráp trên Pi 5 (màn hình, âm thanh `umask 077`, nút tắt mic GPIO17, LED WLED chỉ cho RFC1918 hoặc `*.local` phân giải về RFC1918 + `--resolve`, liệt kê camera, nhiệt/nguồn `vcgencmd`, cầu nối `--health` tự hạ quyền sang user `liva` khi chạy `sudo`); hỗ trợ `--display-transform`, `--skip-display` (chạy không màn / headless), `--skip-audio`, `--skip-button`, `--skip-led` cho giai đoạn bật Pi sớm và `--allow-loopback-for-test` cho kiểm thử |
 | `collect-logs.sh` | `/usr/local/bin/liva-cup-collect-logs` | Gom gói log chẩn đoán (`/var/tmp/liva-cup-logs-<giờ>.tar.gz`, quyền `0600`), giới hạn tệp soak CSV `<= 20 MiB`, tự che bí mật (cả dạng `key=val`, JSON lẫn cờ dòng lệnh cách khoảng trắng như `--password ...`) và không bao giờ đọc `/var/lib/liva-cup-bridge` |
-| `soak.sh` | Chạy trực tiếp trên Pi 5 | Đo bền 30 phút (trong vỏ cốc đóng nắp) nhiệt độ SoC (`measure_temp`), nhiệt PMIC (`measure_temp pmic`), xung GPU V3D (`measure_clock v3d`), cờ throttle (`get_throttled`, đạt khi `0x0`), %CPU & RSS của Chromium và `liva-cup-bridge`, xuất CSV |
+| `soak.sh` | Chạy trực tiếp trên Pi 5 | Đo bền 30 phút (trong vỏ cốc đóng nắp) nhiệt độ SoC (`measure_temp`), nhiệt PMIC (`measure_temp pmic`), xung GPU V3D (`measure_clock v3d`), cờ throttle (`get_throttled`, đạt khi `0x0`), %CPU (theo delta giữa hai mẫu từ `/proc/<pid>/stat`, không phải `ps pcpu` trung bình trọn đời; thang đo theo một nhân) & RSS của Chromium và `liva-cup-bridge`, xuất CSV |
 | `install.sh` | Chạy bằng `sudo` | Cài đặt idempotent: tạo user hệ thống `liva` (thêm vào nhóm `gpio` nếu có), cài binary/scripts/unit/Chromium policy/web, giữ `/var/lib/liva-cup-bridge` quyền `0700` |
 | `uninstall.sh` | Chạy bằng `sudo` | Gỡ idempotent (giữ nguyên dữ liệu ghép đôi trừ khi truyền `--purge-state`) |
 | `update.sh` | Chạy trên Mac / Linux / Windows (Git Bash) | Cập nhật từ xa binary + gói web qua `ssh`/`scp`, kiểm `sha256`, sao lưu `.prev`, chặn `--service` bắt đầu bằng `-`, chờ `liva-cup-bridge --health` dưới user `liva` (fail-closed, không chạy bằng `root`) trong 30 giây và **tự động quay lui** về `.prev` nếu lỗi; hỗ trợ `--rollback` thủ công |
 | `test-in-container.sh` | Chạy trên Mac/Linux có Docker | Bộ kiểm thử "Pi giả lập" 5 bước lặp lại được trên cả `debian:trixie` lẫn `debian:bookworm` (`arm64` qua `--runtime-image`): build, `cargo test`, `systemd-analyze verify` + kiểm quy tắc WirePlumber (`0.5` `.conf` + NC trên Trixie; `0.4` `.lua` trên Bookworm) + `install`/`uninstall` ×2, bridge phục vụ `cup.html` kèm token `0600`, `selftest` (cú pháp `gpiomon` v1/v2) + NC throttle + `test-sec-a2.sh` + `shellcheck` |
 | `test-sec-a2.sh` | Chạy trên Mac / Linux / Windows (Git Bash) | Bộ kiểm thử hồi quy và đối chứng âm cho 4 mục an ninh `SEC-A2-05`, `-08`, `-09`, `-10` trong `deploy/cup/` |
+| `test-kiosk-profile-ram.sh` | Chạy trên Mac / Linux | Kiểm hồ sơ Chromium của kiosk nằm trong RAM: chạy `kiosk-autostart.sh` với Chromium giả ở bốn trường hợp thư mục, kiểm các cờ bớt ghi thẻ, `RuntimeDirectory` của unit và chính sách tắt bong bóng dịch |
 | `EARLY-BRINGUP.md` | Hướng dẫn bật Pi sớm | Quy trình tự đứng được từng bước cho bộ Pi 5 + màn HDMI thường trước khi màn cốc, mic, loa, LED về |
 | `RUNBOOK.md` | Tài liệu vận hành | Sổ tay bringup từng bước, bảng kiểm sau cài và xử lý sự cố cho Raspberry Pi 5 |
 | `BRINGUP-CHECKLIST.md` | Bản in 1 trang | Giấy nghiệm thu 7 bước cho ngày lắp phần cứng Pi 5 thật |
@@ -67,9 +72,31 @@ sudo ./deploy/cup/install.sh \
 **Nhận lệnh khi PC tắt (N44, KA71), mặc định tắt.** Thêm `--offline-asr --asr-bin ./liva-cup-asr` (hai binary cùng ra từ `build-arm64.sh`). `install.sh` sẽ:
 - tải `libvosk` 0.3.45 aarch64 và model `vosk-model-small-vn-0.4` (cả hai Apache-2.0), kiểm SHA-256 cố định ghi trong script, lệch hash thì dừng;
 - cài `/usr/local/bin/liva-cup-asr`, `/usr/local/lib/libvosk.so` và model vào `/opt/liva-cup/asr/`;
-- ghi drop-in `/etc/systemd/system/liva-cup-bridge.service.d/20-offline-asr.conf`, thêm `--offline-asr-*` vào `ExecStart`. Mã băm thư mục model do `liva-cup-bridge --print-offline-model-sha256` tính.
+- ghi drop-in `/etc/systemd/system/liva-cup-bridge.service.d/20-offline-asr.conf`, đặt lại `ExecStart` bằng nguyên văn `ExecStart` của unit gốc rồi thêm `--offline-asr-*` (không chép tay; chạy lại `install.sh` thì drop-in theo unit mới; kiểm bằng `deploy/cup/test-offline-dropin.sh`). Mã băm thư mục model do `liva-cup-bridge --print-offline-model-sha256` tính.
 
 Pi không có mạng lúc cài thì truyền `--asr-cache-dir <thư mục có sẵn hai tệp zip>`. Script vẫn kiểm SHA-256. `uninstall.sh` gỡ cả phần này.
+
+**Hồ sơ Chromium của kiosk nằm trong RAM.** `liva-cup-kiosk.service` khai báo `RuntimeDirectory=liva-cup-kiosk`, nên hồ sơ nằm ở `/run/user/<uid>/liva-cup-kiosk/chromium` (tmpfs, không đụng `/etc/fstab`). systemd xoá thư mục này mỗi khi dịch vụ dừng, kể cả trước khi mở lại.
+
+- Không mất gì cần giữ: trang Cốc chỉ dùng `localStorage` cho cỡ chữ, ghép đôi nằm ở `/var/lib/liva-cup-bridge`, quyền mic và camera đến từ `/etc/chromium/policies/managed/`.
+- Rút điện giữa chừng không làm hỏng hồ sơ trình duyệt, vì hồ sơ không ở trên thẻ.
+- Cache đĩa có trần 64 MB, vì `/run/user/<uid>` dùng chung với PipeWire và Wayland. Đo ngay sau khi mở, hồ sơ chiếm 12 MB trên 807 MB.
+- Đặt `LIVA_CUP_PROFILE_DIR` để dùng thư mục khác. Không có thư mục RAM nào thì Chromium dùng hồ sơ mặc định trên thẻ như trước.
+- Kiosk cũng tắt tiện ích cài sẵn của Pi OS, việc tự tải thành phần phụ và cây trợ năng (`--disable-extensions`, `--disable-component-update`, `--disable-renderer-accessibility`).
+
+Đo trên Pi 5 (Chromium 156, đọc `sectors written` của thẻ và `write_bytes` của Chromium):
+
+| Cấu hình | Thẻ nhớ | Riêng Chromium |
+|---|---|---|
+| Ban đầu (21/12/2026, mẫu 120 s) | ~71 MB/giờ | không đo |
+| Chỉ đưa cache vào RAM (21–22/12/2026, 22 giờ) | ~50 MB/giờ | gần như toàn bộ |
+| Cả hồ sơ trong RAM (22/12/2026, mẫu 10 phút lúc cốc ngủ) | ~0,6 MB/giờ | 0 |
+
+Nguồn ghi lớn nhất còn lại sau khi đưa cache vào RAM là `BrowserMetrics-*.pma`: số liệu nội bộ 4 MB ánh xạ vào bộ nhớ, đã xoá tên nhưng Chromium vẫn mở, nên nhân ghi trang bẩn xuống thẻ liên tục. Tìm bằng sự kiện `ext4_writepages` của ftrace. Cờ `--disable-features=PersistentHistograms` không chặn được tệp này ở Chromium 156.
+
+**Trang sập hoặc treo thì tự mở lại.** `Restart=always` chỉ thấy khi Chromium thoát. Trang "Aw, Snap!" hay renderer treo thì tiến trình vẫn sống, nên `liva-cup-kiosk` đọc số lượt vẽ của GPU V3D mỗi 15 giây và chỉ báo "còn sống" cho systemd khi có khung mới. Quá 60 giây không có khung nào thì systemd mở lại. Rút cáp màn, màn bị tắt bằng `wlopm` hoặc máy không có số liệu GPU thì không mở lại. Thử trên Pi 5 ngày 22/12/2026: giết Chromium thì hồi sau 4 giây, giết tiến trình GPU 2 giây, giết renderer 64 giây, `SIGSTOP` renderer 70 giây.
+
+**Phiên màn hình sập thì tự vào lại.** Tự đăng nhập của LightDM chỉ chạy một lần lúc bật máy, nên labwc sập là cốc đứng ở màn đăng nhập mãi. `session-cleanup-script` gọi `liva-cup-session-ended`, script này nhờ `liva-cup-relogin.service` mở lại LightDM. Giết labwc trên Pi 5: trang Cốc vẽ lại sau 6 giây (22/12/2026). Đăng xuất bằng tay cũng tự vào lại, nên bảo trì thì dùng SSH. Muốn dừng hẳn màn hình: `sudo systemctl stop lightdm`.
 
 Gỡ cài đặt khi cần:
 
@@ -117,7 +144,7 @@ Script tự chép vào thư mục tạm qua `scp`, đối chiếu `sha256`, lưu
    - Chạy `liva-cup-check-audio` và bảo đảm thoát mã `0` (`Playback mặc định (USB): reSpeaker XVF3800...`).
 4. **Kiểm chứng nối ghép E2E qua Wi-Fi LAN:**
    - Trên LIVA Windows desktop (mạng `Private`): bật `LIVA_CUP_ENABLE=1` và `LIVA_CUP_BIND=lan:9443`.
-   - Gọi lệnh ghép đôi `cup:pair_start` trên Dashboard LIVA để lấy mã PIN 6 số, mở đường hầm SSH tới Pi (`ssh -N -L 9444:127.0.0.1:9444 <user>@lyra-cup.local`), rồi chạy `node scripts/cup-pair.mjs <IP_WINDOWS_LIVA> 9443` (trang `cup.html` trên `main` không có form nhập mã) để ghép đôi SPAKE2 và cất danh tính/thông tin máy chủ vào `/var/lib/liva-cup-bridge/cup_identity.json` và `paired_server.json` (`0600`).
+   - Gọi lệnh ghép đôi `cup:pair_start` trên Dashboard LIVA để lấy mã PIN 6 số, mở đường hầm SSH tới Pi (`ssh -N -L 9444:127.0.0.1:9444 <user>@lyra-cup.local`), rồi chạy `node scripts/cup-pair.mjs <IP_WINDOWS_LIVA> 9443` (đường dự phòng; nếu có bàn phím USB cắm tạm vào Pi thì bấm một phím khi Cốc chưa ghép đôi để mở form ghép đôi ẩn trên `cup.html`: nhập IP LIVA, cổng, mã PIN) để ghép đôi SPAKE2 và cất danh tính/thông tin máy chủ vào `/var/lib/liva-cup-bridge/cup_identity.json` và `paired_server.json` (`0600`).
    - Thử nói một câu tiếng Việt qua mic XVF3800 và xác nhận nhận phản hồi âm thanh + viseme khớp trên màn hình AMOLED, và barge-in dừng loa ngay khi ngắt lời.
 5. **Đo nhiệt độ & FPS thực tế (trong vỏ cốc đóng nắp):**
    - Mặc định `kiosk-autostart.sh` mở `http://127.0.0.1:9444/cup.html?profile=pi` (hồ sơ nhẹ cho Pi 5: trần render scale `1.0`, trần `30 FPS` / `33 ms` → trên màn `50 Hz` chỉ vẽ cách nhịp nên thực tế đạt **`25 FPS`**, ngưỡng đạt **`≥ 24 FPS` ổn định, `p95 ≤ ~42 ms`**; bật WebGL MSAA; tắt bóng tiếp xúc, quét hộp bao click-through và `backdrop-filter: blur`). Có thể bật dòng đo FPS thật góc màn hình (đọc `FPS_METRICS` của `avatarWorker.ts`, mặc định tắt) bằng `LIVA_CUP_URL="http://127.0.0.1:9444/cup.html?profile=pi&fps=1"`, bật `--use-angle=gles` qua `LIVA_CUP_USE_ANGLE=gles` (tuyệt đối không thêm `--ignore-gpu-blocklist`), và mở DevTools từ xa chỉ trên loopback cho đường hầm `ssh -L 9222:localhost:9222 <user>@lyra-cup` qua `LIVA_CUP_REMOTE_DEBUG_PORT=9222` (mặc định tắt).

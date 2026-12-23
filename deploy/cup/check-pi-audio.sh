@@ -9,6 +9,7 @@ set -euo pipefail
 #
 # Cho phép giả lập đầu ra bằng biến môi trường trong kiểm thử container:
 #   LIVA_AUDIO_MOCK_DEFAULT_SINK
+#   LIVA_AUDIO_MOCK_DEFAULT_SOURCE
 #   LIVA_AUDIO_MOCK_CAPTURE
 
 resolve_default_sink() {
@@ -32,6 +33,52 @@ resolve_default_sink() {
   if command -v pactl >/dev/null 2>&1; then
     local pa_out
     if pa_out="$(pactl get-default-sink 2>/dev/null)"; then
+      if [[ -n "$pa_out" ]]; then
+        printf '%s\n' "$pa_out"
+        return 0
+      fi
+    fi
+  fi
+
+  return 1
+}
+
+resolve_default_source() {
+  if [[ -n "${LIVA_AUDIO_MOCK_DEFAULT_SOURCE+x}" ]]; then
+    printf '%s\n' "$LIVA_AUDIO_MOCK_DEFAULT_SOURCE"
+    return 0
+  fi
+
+  if command -v wpctl >/dev/null 2>&1; then
+    local wp_out
+    if wp_out="$(wpctl inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null)"; then
+      local desc
+      desc="$(printf '%s\n' "$wp_out" | awk -F'"' '
+        /node\.name/        { if (n == "") n = $2 }
+        /node\.description/ { if (d == "") d = $2 }
+        /alsa\.card_name/   { if (c == "") c = $2 }
+        END {
+          ln = tolower(n); ld = tolower(d);
+          if (ln ~ /\.monitor$/ || ln ~ /^alsa_output\./ || ld ~ /^monitor of /) {
+            print (n != "" ? n : d);
+          } else if (d != "") {
+            print d;
+          } else if (n != "") {
+            print n;
+          } else if (c != "") {
+            print c;
+          }
+        }')"
+      if [[ -n "$desc" ]]; then
+        printf '%s\n' "$desc"
+        return 0
+      fi
+    fi
+  fi
+
+  if command -v pactl >/dev/null 2>&1; then
+    local pa_out
+    if pa_out="$(pactl get-default-source 2>/dev/null)"; then
       if [[ -n "$pa_out" ]]; then
         printf '%s\n' "$pa_out"
         return 0
@@ -73,6 +120,12 @@ matches_hdmi_or_onboard() {
   [[ "$text" == *"hdmi"* || "$text" == *"vc4hdmi"* || "$text" == *"bcm2835"* ]]
 }
 
+is_monitor_source() {
+  local text
+  text="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  [[ "$text" == *".monitor"* || "$text" == *"monitor of "* || "$text" == "alsa_output."* || "$text" == *" alsa_output."* ]]
+}
+
 DEFAULT_SINK="$(resolve_default_sink || true)"
 if [[ -z "$DEFAULT_SINK" ]]; then
   echo "[LỖI] Không đọc được thiết bị phát âm thanh mặc định (thiếu wpctl/pactl hoặc PipeWire chưa chạy)." >&2
@@ -95,6 +148,26 @@ if ! matches_xvf3800 "$DEFAULT_SINK"; then
   exit 1
 fi
 
+DEFAULT_SOURCE="$(resolve_default_source || true)"
+if [[ -z "$DEFAULT_SOURCE" ]]; then
+  echo "[LỖI] Không đọc được nguồn thu micro mặc định (thiếu wpctl/pactl hoặc PipeWire chưa chạy)." >&2
+  echo "Khắc phục: kiểm tra 'systemctl --user status pipewire wireplumber' rồi đặt nguồn XVF3800:" >&2
+  echo "  wpctl status && wpctl set-default <SOURCE_ID_XVF3800>" >&2
+  exit 1
+fi
+
+if is_monitor_source "$DEFAULT_SOURCE"; then
+  echo "[LỖI] Nguồn thu micro mặc định ('$DEFAULT_SOURCE') là nguồn monitor của loa phát (.monitor / Monitor of / alsa_output), KHÔNG phải micro thật ReSpeaker XVF3800!" >&2
+  echo "Khắc phục: đặt nguồn thu micro thật (alsa_input.*) bằng 'wpctl set-default <SOURCE_ID_XVF3800>'." >&2
+  exit 1
+fi
+
+if ! matches_xvf3800 "$DEFAULT_SOURCE"; then
+  echo "[LỖI] Nguồn thu micro mặc định ('$DEFAULT_SOURCE') KHÔNG phải ReSpeaker XVF3800 USB!" >&2
+  echo "Khắc phục: đặt nguồn mặc định sang ReSpeaker XVF3800 bằng 'wpctl set-default <SOURCE_ID_XVF3800>'." >&2
+  exit 1
+fi
+
 CAPTURE_LIST="$(resolve_capture_devices || true)"
 if ! matches_xvf3800 "$CAPTURE_LIST"; then
   echo "[LỖI] Không thấy thiết bị thu micro ReSpeaker XVF3800 USB trong danh sách capture:" >&2
@@ -105,4 +178,5 @@ fi
 
 echo "[OK] Âm thanh Pi đạt chuẩn QD-CUP-SPEAKER:"
 echo "  - Playback mặc định (USB): $DEFAULT_SINK"
+echo "  - Capture mặc định (USB) : $DEFAULT_SOURCE"
 echo "  - Capture XVF3800 USB    : đã phát hiện"

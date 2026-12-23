@@ -577,6 +577,13 @@ async fn set_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Value,
     }))
 }
 
+/// Vòng phát nhiều mệnh đề còn tiếp tục được không: stop_id hiện tại phải đúng bằng id
+/// do lần `play_*` gần nhất của chính vòng này trả về. Khác đi nghĩa là có
+/// `stop()`/barge-in/phát chen từ nơi khác.
+fn menh_de_con_hieu_luc(stop_id_hien_tai: usize, stop_id_cua_vong: usize) -> bool {
+    stop_id_hien_tai == stop_id_cua_vong
+}
+
 async fn tts_speak(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
     let text = payload["text"]
         .as_str()
@@ -619,7 +626,9 @@ async fn tts_speak(state: Arc<AppState>, payload: Value) -> Result<Value, String
 
     let mut current_stop_id = initial_stop_id;
     for chunk in chunks {
-        if state.tts_player.get_stop_id() != initial_stop_id {
+        // So với id do CHÍNH vòng này tạo ra (`play_*` tự tăng stop_id), không phải id ban đầu:
+        // nếu không, mệnh đề thứ hai luôn bị coi là "bị ngắt" và rơi mất.
+        if !menh_de_con_hieu_luc(state.tts_player.get_stop_id(), current_stop_id) {
             break;
         }
 
@@ -1105,5 +1114,55 @@ mod tests {
         .await
         .expect_err("volume=-0.2 phải bị chặn trước khi chạm engine");
         assert!(err_vol.contains("Âm lượng"), "lỗi bất ngờ: {err_vol}");
+    }
+}
+
+#[cfg(test)]
+mod menh_de_tests {
+    use super::*;
+    use crate::tts::audio::TtsAudioPlayer;
+
+    #[test]
+    fn menh_de_con_hieu_luc_bang_chan_ly() {
+        assert!(menh_de_con_hieu_luc(5, 5));
+        assert!(!menh_de_con_hieu_luc(6, 5));
+        assert!(!menh_de_con_hieu_luc(4, 5));
+    }
+
+    /// Mô phỏng vòng trong `tts_speak` với player dùng chung stop_id như production.
+    /// `dung_o`: sau mệnh đề thứ n có người ngoài gọi play() (giả lập barge-in).
+    fn chay(so_menh_de: usize, dung_o: Option<usize>, dung_id_ban_dau: bool) -> usize {
+        let player = TtsAudioPlayer::new(None);
+        let ngoai = player.clone();
+        let initial = player.get_stop_id();
+        let mut current = initial;
+        let mut da_phat = 0;
+        for i in 0..so_menh_de {
+            let so_voi = if dung_id_ban_dau { initial } else { current };
+            if !menh_de_con_hieu_luc(player.get_stop_id(), so_voi) {
+                break;
+            }
+            current = player.play_with_rate_and_volume(vec![0.0; 8], 24000, None);
+            da_phat += 1;
+            if dung_o == Some(i) {
+                ngoai.play(vec![0.0; 8]);
+            }
+        }
+        da_phat
+    }
+
+    #[test]
+    fn phat_het_cac_menh_de_khi_khong_bi_ngat() {
+        assert_eq!(chay(3, None, false), 3);
+    }
+
+    #[test]
+    fn bug_cu_so_voi_id_ban_dau_chi_phat_menh_de_dau() {
+        assert_eq!(chay(3, None, true), 1);
+    }
+
+    #[test]
+    fn ngat_tu_ben_ngoai_giua_chung_van_dung_cac_menh_de_con_lai() {
+        assert_eq!(chay(4, Some(1), false), 2);
     }
 }

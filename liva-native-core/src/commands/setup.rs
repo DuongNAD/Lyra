@@ -214,7 +214,7 @@ pub fn request_cancel() -> u64 {
 
 /// Danh sách profile hợp lệ lấy trực tiếp từ manifest (bỏ `"none"` và `"optional"` —
 /// nhóm thay thế hoặc phi thương mại/chưa rõ giấy phép không tải mặc định bởi setup).
-/// Luôn ưu tiên `"minimal"` trước rồi `"full"`.
+/// Luôn ưu tiên `"minimal"` trước, tới [`setup::PROFILE_GON`] rồi `"full"`.
 pub fn manifest_profiles(m: &setup::Manifest) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     for f in &m.files {
@@ -227,6 +227,12 @@ pub fn manifest_profiles(m: &setup::Manifest) -> Vec<String> {
     for preferred in ["minimal", "full"] {
         if seen.remove(preferred) {
             ordered.push(preferred.to_string());
+            if preferred == "minimal"
+                && setup::for_profile(m, setup::PROFILE_GON).len()
+                    < setup::for_profile(m, preferred).len()
+            {
+                ordered.push(setup::PROFILE_GON.to_string());
+            }
         }
     }
     ordered.extend(seen);
@@ -239,7 +245,7 @@ pub fn manifest_profiles(m: &setup::Manifest) -> Vec<String> {
 /// Profile hợp lệ; giá trị lạ rơi về `minimal` thay vì tải nhầm 5 GB.
 fn doc_profile(payload: &Value) -> String {
     match payload.get("profile").and_then(|v| v.as_str()) {
-        Some("full") => "full".to_string(),
+        Some(p @ ("full" | setup::PROFILE_GON)) => p.to_string(),
         _ => "minimal".to_string(),
     }
 }
@@ -773,8 +779,62 @@ fn goc_ghi() -> (std::path::PathBuf, std::path::PathBuf) {
     (crate::configured_models_dir(), crate::resource_write_root())
 }
 
+/// N95: nạp model router ngay sau khi Setup tải xong. Tách khỏi I/O: `nap` là
+/// đường nạp thật ở production (`try_load_configured_router_model`), và là bộ
+/// đếm trong test.
+///
+/// Chỉ gọi `nap` khi lượt tải KHÔNG bị huỷ và KHÔNG có tệp hỏng/thất bại. Trả về
+/// khối `router` cho Setup: `chatReady` chỉ `true` khi model thật sự nằm trong
+/// engine; nạp lỗi thì `chatReady=false` kèm `reason` cụ thể.
+async fn nap_router_sau_tai<F, Fut>(da_huy: bool, so_tep_hong: usize, nap: F) -> Value
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<crate::RouterLoadOutcome, String>>,
+{
+    if da_huy {
+        return json!({
+            "attempted": false, "loaded": false, "chatReady": false,
+            "reason": "đã huỷ lượt tải nên chưa nạp model",
+        });
+    }
+    if so_tep_hong > 0 {
+        return json!({
+            "attempted": false, "loaded": false, "chatReady": false,
+            "reason": format!("{so_tep_hong} tệp tải lỗi nên chưa nạp model"),
+        });
+    }
+    match nap().await {
+        Ok(crate::RouterLoadOutcome::Loaded) | Ok(crate::RouterLoadOutcome::AlreadyLoaded) => {
+            json!({ "attempted": true, "loaded": true, "chatReady": true, "reason": null })
+        }
+        Ok(crate::RouterLoadOutcome::Skipped(why)) => {
+            json!({ "attempted": true, "loaded": false, "chatReady": false, "reason": why })
+        }
+        Err(why) => {
+            json!({ "attempted": true, "loaded": false, "chatReady": false, "reason": why })
+        }
+    }
+}
+
+/// Khối `voice` cho Setup: `name` là giọng sẽ đọc tiếng Việt, `reason` khi chưa có.
+fn ket_qua_thoai(ket: Result<Option<String>, String>) -> Value {
+    let (name, reason) = match ket {
+        Ok(Some(name)) => (Some(name), None),
+        Ok(None) => (None, Some("chưa có tệp giọng đọc tiếng Việt".to_string())),
+        Err(why) => (None, Some(why)),
+    };
+    json!({ "ready": name.is_some(), "name": name, "reason": reason })
+}
+
+/// `espeakFound` cho Setup: chỉ có/không, không lộ đường dẫn trên máy.
+fn them_trang_thai_espeak(st: &mut Value, tim_duoc: Option<PathBuf>) {
+    if let Some(obj) = st.as_object_mut() {
+        obj.insert("espeakFound".to_string(), Value::Bool(tim_duoc.is_some()));
+    }
+}
+
 pub async fn handle(
-    _state: Arc<AppState>,
+    state: Arc<AppState>,
     command: &str,
     payload: Value,
     tx: Option<tokio::sync::mpsc::Sender<String>>,
@@ -801,6 +861,7 @@ pub async fn handle(
                     serde_json::to_value(disk).map_err(|e| e.to_string())?,
                 );
             }
+            them_trang_thai_espeak(&mut val, crate::tts::espeak::tim_espeak());
             Ok(val)
         }
 
@@ -876,6 +937,22 @@ pub async fn handle(
 
             match run_cancellable(start_gen, fetch_fut).await {
                 Ok(tt) => {
+                    // N95: tải xong sạch thì nạp luôn model router, không bắt người
+                    // dùng khởi động lại app. Khung `phase` báo "đang nạp" (UI cũ bỏ
+                    // qua khung không có `progress`).
+                    if tt.failed.is_empty() {
+                        gui(json!({ "phase": "loading_router", "done": false }));
+                    }
+                    let voice = if tt.failed.is_empty() {
+                        ket_qua_thoai(crate::boot::nap_thoai_con_thieu(&state).await)
+                    } else {
+                        Value::Null
+                    };
+                    // Có tệp lỗi thì `nap_router_sau_tai` không gọi closure.
+                    let router = nap_router_sau_tai(false, tt.failed.len(), || {
+                        crate::try_load_configured_router_model(state.clone(), true)
+                    })
+                    .await;
                     let st = setup::status(&m, &profile, &llm_dir, &res_root);
                     let ket = json!({
                         "profile": profile,
@@ -884,6 +961,10 @@ pub async fn handle(
                         "failed": tt.failed,
                         "skippedManual": tt.skipped_manual,
                         "status": serde_json::to_value(&st).map_err(|e| e.to_string())?,
+                        "router": router,
+                        "voice": voice,
+                        // Bộ nhớ dài hạn chỉ gắn vào lõi lúc khởi động.
+                        "memoryNeedsRestart": state.embedder.is_none(),
                         "done": true,
                     });
                     gui(ket.clone());
@@ -891,6 +972,11 @@ pub async fn handle(
                 }
                 Err(()) => {
                     let st = setup::status(&m, &profile, &llm_dir, &res_root);
+                    // Đã huỷ: `nap_router_sau_tai` không gọi closure.
+                    let router = nap_router_sau_tai(true, 0, || {
+                        crate::try_load_configured_router_model(state.clone(), true)
+                    })
+                    .await;
                     let ket = json!({
                         "profile": profile,
                         "cancelled": true,
@@ -898,6 +984,7 @@ pub async fn handle(
                         "failed": Vec::<String>::new(),
                         "skippedManual": Vec::<String>::new(),
                         "status": serde_json::to_value(&st).map_err(|e| e.to_string())?,
+                        "router": router,
                         "done": true,
                     });
                     gui(ket.clone());
@@ -926,6 +1013,80 @@ pub async fn handle(
 mod tests {
     use super::*;
 
+    // ---- N95: nạp router sau khi tải xong ----
+
+    async fn chay_nap(
+        da_huy: bool,
+        hong: usize,
+        ket: Result<crate::RouterLoadOutcome, String>,
+    ) -> (Value, usize) {
+        let dem = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let d2 = dem.clone();
+        let v = nap_router_sau_tai(da_huy, hong, move || async move {
+            d2.fetch_add(1, Ordering::SeqCst);
+            ket
+        })
+        .await;
+        (v, dem.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn n95_tai_xong_goi_nap_dung_mot_lan() {
+        let (v, n) = chay_nap(false, 0, Ok(crate::RouterLoadOutcome::Loaded)).await;
+        assert_eq!(n, 1);
+        assert_eq!(v["chatReady"], true);
+        assert_eq!(v["loaded"], true);
+    }
+
+    #[tokio::test]
+    async fn n95_huy_hoac_tep_hong_khong_goi_nap() {
+        let (v, n) = chay_nap(true, 0, Ok(crate::RouterLoadOutcome::Loaded)).await;
+        assert_eq!(n, 0);
+        assert_eq!(v["chatReady"], false);
+        let (v, n) = chay_nap(false, 2, Ok(crate::RouterLoadOutcome::Loaded)).await;
+        assert_eq!(n, 0);
+        assert_eq!(v["chatReady"], false);
+        assert!(v["reason"].as_str().unwrap().contains('2'));
+    }
+
+    #[tokio::test]
+    async fn n95_nap_loi_co_ly_do_va_khong_bao_san_sang() {
+        let (v, n) = chay_nap(false, 0, Err("không nạp được model x.gguf: hỏng".into())).await;
+        assert_eq!(n, 1);
+        assert_eq!(v["chatReady"], false);
+        assert_eq!(v["loaded"], false);
+        assert!(v["reason"].as_str().unwrap().contains("x.gguf"));
+    }
+
+    #[tokio::test]
+    async fn n95_engine_da_co_model_thi_van_chat_duoc() {
+        let (v, _) = chay_nap(false, 0, Ok(crate::RouterLoadOutcome::AlreadyLoaded)).await;
+        assert_eq!(v["chatReady"], true);
+    }
+
+    #[test]
+    fn ket_qua_thoai_chi_bao_san_sang_khi_co_ten_giong() {
+        let co = ket_qua_thoai(Ok(Some("Trúc Ly".into())));
+        assert_eq!(co["ready"], true);
+        assert_eq!(co["name"], "Trúc Ly");
+        for ket in [Ok(None), Err("hỏng".to_string())] {
+            let v = ket_qua_thoai(ket);
+            assert_eq!(v["ready"], false);
+            assert!(v["name"].is_null() && v["reason"].is_string(), "{v}");
+        }
+    }
+
+    #[test]
+    fn status_bao_espeak_bang_boolean_khong_lo_duong_dan() {
+        let mut co = json!({ "profile": "minimal" });
+        them_trang_thai_espeak(&mut co, Some(PathBuf::from("/bi/mat/espeak-ng")));
+        assert_eq!(co, json!({ "profile": "minimal", "espeakFound": true }));
+
+        let mut khong = json!({});
+        them_trang_thai_espeak(&mut khong, None);
+        assert_eq!(khong, json!({ "espeakFound": false }));
+    }
+
     #[test]
     fn nhan_dung_mien() {
         assert!(owns("setup:status"));
@@ -942,6 +1103,7 @@ mod tests {
     fn profile_la_thi_ve_minimal() {
         assert_eq!(doc_profile(&json!({})), "minimal");
         assert_eq!(doc_profile(&json!({"profile": "full"})), "full");
+        assert_eq!(doc_profile(&json!({"profile": "gọn"})), "gọn");
         assert_eq!(doc_profile(&json!({"profile": "FULL"})), "minimal");
         assert_eq!(doc_profile(&json!({"profile": 7})), "minimal");
     }
@@ -954,14 +1116,17 @@ mod tests {
         let res_root = tmp.path().join("res");
 
         let profiles = manifest_profiles(&m);
-        assert_eq!(profiles, vec!["minimal".to_string(), "full".to_string()]);
+        assert_eq!(profiles, vec!["minimal", "gọn", "full"]);
         assert!(!profiles.iter().any(|p| p == "none" || p == "optional"));
 
         let summaries = build_profile_summaries(&m, &llm_dir, &res_root);
-        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries.len(), 3);
 
         let minimal = &summaries[0];
-        let full = &summaries[1];
+        let gon = &summaries[1];
+        let full = &summaries[2];
+        // Người dùng thấy đúng phần tiết kiệm được khi bỏ giọng Trúc Ly.
+        assert_eq!(minimal.total_bytes - gon.total_bytes, 570_484_673);
         assert_eq!(minimal.id, "minimal");
         assert_eq!(full.id, "full");
 
@@ -1087,8 +1252,8 @@ mod tests {
             .copied()
             .filter(|f| f.url.is_some())
             .collect();
-        assert_eq!(real_full.len(), 32);
-        assert_eq!(real_dl.len(), 32);
+        assert_eq!(real_full.len(), 36);
+        assert_eq!(real_dl.len(), 36);
         assert!(
             real_full
                 .iter()

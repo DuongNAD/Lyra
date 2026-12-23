@@ -14,6 +14,7 @@ import { MockCupTransport } from '../../src/cup/CupTransport';
 import { encodeSpeakerPayloadFromBodyLink } from '../../src/cup/cupAudioBridge';
 import { PRESENCE_AWAY_DEBOUNCE_MS, PRESENCE_ENTER_DEBOUNCE_MS } from '../../src/cup/cupPresence';
 import { HOLD_TO_MUTE_MS } from '../../src/cup/cupTalkButton';
+import { REST_MAX_FPS } from '../../src/cup/cupRenderProfile';
 import CupApp from '../../src/cup/CupApp.vue';
 
 const mockAnalyser = { fftSize: 256 } as unknown as AnalyserNode;
@@ -434,6 +435,60 @@ describe('CupApp.vue — D20 phần 2 (trạng thái nối, ngủ/tối dần, n
     expect(engineMock.setExpression).toHaveBeenLastCalledWith('neutral');
 
     wrapper.unmount();
+  });
+
+  it('ngủ đủ lâu thì hạ nhịp vẽ avatar và nền, tỉnh thì trả nhịp đủ ngay', async () => {
+    vi.useFakeTimers();
+    const flags = globalThis as unknown as Record<string, unknown>;
+    delete flags.LIVA_AVATAR_DEMOTE_LEVEL;
+    try {
+      const transport = new MockCupTransport();
+      const wrapper = mount(CupApp, {
+        props: { transport, faceTracking: makeMockFaceTracking().api, renderProfile: 'pi' },
+        global: { stubs: { VRMEngine: VRMEngineStub } },
+      });
+      const backdropFps = () =>
+        wrapper.findComponent({ name: 'CupStageBackdrop' }).props('maxFps') as number;
+      const setLink = async (connection: 'connected' | 'reconnecting') => {
+        transport.emitControl({ type: 'status', connection, paired: true });
+        await nextTick();
+      };
+      await Promise.resolve();
+      await setLink('connected');
+      vi.advanceTimersByTime(60_000);
+      await nextTick();
+      expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).not.toBe('rest');
+      expect(backdropFps()).toBe(30);
+
+      // Vừa ngủ: động tác ngủ còn chạy nên vẫn đủ nhịp. Rớt mạng thoáng qua không hạ nhịp.
+      await setLink('reconnecting');
+      vi.advanceTimersByTime(10_000);
+      await nextTick();
+      expect(backdropFps()).toBe(30);
+      await setLink('connected');
+      vi.advanceTimersByTime(60_000);
+      await nextTick();
+      expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).not.toBe('rest');
+
+      await setLink('reconnecting');
+      vi.advanceTimersByTime(20_000);
+      await nextTick();
+      expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).toBe('rest');
+      expect(backdropFps()).toBe(REST_MAX_FPS);
+
+      await setLink('connected');
+      expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).toBe('normal');
+      expect(backdropFps()).toBe(30);
+
+      // Đóng trang lúc đang ngủ không để cờ chung lại cho trang khác.
+      await setLink('reconnecting');
+      vi.advanceTimersByTime(20_000);
+      wrapper.unmount();
+      expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).toBe('normal');
+    } finally {
+      delete flags.LIVA_AVATAR_DEMOTE_LEVEL;
+      vi.useRealTimers();
+    }
   });
 
   it('nút nói hỗ trợ bấm để nói, giữ để tắt mic (cả màn hình lẫn phím Space) và chặn MIC_IN khi tắt mic hoặc ngủ', async () => {
@@ -1058,7 +1113,12 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
     try {
       Object.defineProperty(navigator, 'mediaDevices', {
         configurable: true,
-        value: { getUserMedia },
+        value: {
+          enumerateDevices: vi.fn().mockResolvedValue([
+            { kind: 'audioinput', deviceId: 'xvf3800-id', label: 'reSpeaker XVF3800 4-Mic Array' },
+          ]),
+          getUserMedia,
+        },
       });
       vi.stubGlobal('AudioContext', FakeAudioContext);
 

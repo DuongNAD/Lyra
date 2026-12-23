@@ -451,8 +451,7 @@ describe('WidgetApp.vue', () => {
       state: 'loading',
       payload: { label: 'Đang xem thời tiết…' },
     });
-    expect(avatarEngineMock.setWander).toHaveBeenLastCalledWith(false);
-    expect(avatarEngineMock.moveTo).toHaveBeenCalledWith(expect.any(Number), 0.96, { run: false });
+    expect(avatarEngineMock.moveTo).toHaveBeenCalledWith(expect.any(Number), 0.96, { reason: 'nhường-chỗ' });
     expect(avatarEngineMock.inspectScreenPoint).toHaveBeenCalledWith(
       expect.any(Number),
       expect.any(Number)
@@ -462,7 +461,6 @@ describe('WidgetApp.vue', () => {
     } as MessageEvent);
     await nextTick();
     expect(avatarEngineMock.setThinking).toHaveBeenLastCalledWith(false);
-    expect(avatarEngineMock.setWander).toHaveBeenLastCalledWith(false);
     wrapper.unmount();
   });
 
@@ -504,6 +502,7 @@ describe('WidgetApp.vue', () => {
     const vm = wrapper.vm as unknown as { toolPanel: { state: string; payload: unknown } | null };
     expect(vm.toolPanel?.state).toBe('done');
     expect(wrapper.get('.tool-panel__weather').text()).toContain('Hà Nội');
+    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('done');
     expect(avatarEngineMock.clearInspection).toHaveBeenCalledTimes(1);
     expect(speakerMock.unblock).not.toHaveBeenCalled();
 
@@ -515,7 +514,60 @@ describe('WidgetApp.vue', () => {
     wrapper.unmount();
   });
 
-  it('exits loading with a shake on tool error or after thirty seconds', async () => {
+  it('reacts to what the user typed before the thinking state blocks gestures', async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: AvatarEngineStub, ResourceMeter: true },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    mockSockets[0].readyState = MockWebSocket.OPEN;
+    const vm = wrapper.vm as any;
+    vm.isCollapsed = false;
+    vm.inputText = 'bạn giỏi quá';
+    await nextTick();
+    avatarEngineMock.playGesture.mockClear();
+    vm.sendMessage();
+    expect(avatarEngineMock.playGesture).toHaveBeenCalledWith('chuckle');
+    wrapper.unmount();
+  });
+
+  it('plays notify for a new timer and confirm_ask once per pending draft', async () => {
+    vi.useFakeTimers();
+    // Cử chỉ lúc rảnh đổi theo giờ (khuya thì ngáp): cố định giữa trưa giờ địa phương.
+    vi.setSystemTime(new Date(2026, 11, 23, 12, 0, 0));
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: {
+          platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) },
+        },
+        stubs: { Live2DEngine: true, VRMEngine: AvatarEngineStub, ResourceMeter: true },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = mockSockets[0];
+    socket.readyState = MockWebSocket.OPEN;
+    const emit = async (event: string, payload: Record<string, unknown>) => {
+      await socket.onmessage?.({ data: JSON.stringify({ event, payload }) } as MessageEvent);
+      await nextTick();
+    };
+    avatarEngineMock.playGesture.mockClear();
+    await emit('timer:fired', { id: 't1', kind: 'timer', label: 'Trà', fired_at: 1 });
+    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('notify');
+
+    const draft = { draft_id: 'd1', platform: 'telegram', display_name: 'An', handle: 'an', text: 'Chào' };
+    await emit('message:pending_response', { drafts: [draft] });
+    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('confirm_ask');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await emit('message:pending_response', { drafts: [{ ...draft }] });
+    // Đang chờ xác nhận và chuông đang báo: lời đón lúc mở app (sau 6 giây) không được xen vào.
+    expect(avatarEngineMock.playGesture.mock.calls).toEqual([['notify'], ['confirm_ask']]);
+    wrapper.unmount();
+  });
+
+  it('exits loading with an apology on tool error or after thirty seconds', async () => {
     vi.useFakeTimers();
     const wrapper = mount(WidgetApp, {
       global: {
@@ -546,7 +598,8 @@ describe('WidgetApp.vue', () => {
       state: 'error',
       payload: { message: 'Mất kết nối.' },
     });
-    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('shake');
+    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('apologize', 'model');
+    expect(avatarEngineMock.setExpression).toHaveBeenLastCalledWith('sad', 0.5, 3_000);
 
     await emit('tool_start', { tool: 'get_weather', label: 'Đang xem thời tiết…' });
     await vi.advanceTimersByTimeAsync(29_999);
@@ -556,7 +609,8 @@ describe('WidgetApp.vue', () => {
     expect(vm.toolPanel?.state).toBe('error');
     expect(wrapper.get('.tool-panel__error').text()).toContain('30 giây');
     expect(avatarEngineMock.clearInspection).toHaveBeenCalled();
-    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('shake');
+    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('apologize', 'model');
+    expect(avatarEngineMock.setExpression).toHaveBeenLastCalledWith('sad', 0.5, 3_000);
     wrapper.unmount();
   });
 
@@ -597,7 +651,7 @@ describe('WidgetApp.vue', () => {
     const vm = wrapper.vm as unknown as { messages: Array<{ text: string }> };
     expect(vm.messages.at(-1)?.text).toBe('Xin chào');
     expect(avatarEngineMock.playGesture).toHaveBeenCalledTimes(1);
-    expect(avatarEngineMock.playGesture).toHaveBeenCalledWith('wave');
+    expect(avatarEngineMock.playGesture).toHaveBeenCalledWith('wave', 'model');
     expect(avatarEngineMock.moveTo).not.toHaveBeenCalled();
 
     await emit('ai_thinking_start');
@@ -642,17 +696,17 @@ describe('WidgetApp.vue', () => {
     });
 
     expect(avatarEngineMock.setExpression).toHaveBeenCalledWith('happy');
-    expect(avatarEngineMock.playGesture).toHaveBeenCalledWith('nod');
+    expect(avatarEngineMock.playGesture).toHaveBeenCalledWith('nod', 'model');
     expect(avatarEngineMock.jump).toHaveBeenCalledTimes(1);
-    expect(avatarEngineMock.moveTo).toHaveBeenNthCalledWith(1, 0.55, 0.9, { run: false });
-    expect(avatarEngineMock.moveTo).toHaveBeenNthCalledWith(2, 0.88, 1, { run: false });
+    expect(avatarEngineMock.moveTo).toHaveBeenNthCalledWith(1, 0.55, 0.9, { reason: 'được-gọi' });
+    expect(avatarEngineMock.moveTo).toHaveBeenNthCalledWith(2, 0.88, 1, { reason: 'được-gọi' });
 
     await emit('ai_stream_start');
     await emit('ai_stream_chunk', {
       textChunk: '[anim:201]Chào bằng animation ID',
       isThought: false,
     });
-    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('wave');
+    expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('wave', 'model');
     wrapper.unmount();
   });
 
@@ -867,7 +921,8 @@ describe('WidgetApp.vue', () => {
     await nextTick();
     await wrapper.get('button[title="wg_interrupt"]').trigger('click');
     expect(voiceMock.interrupt).toHaveBeenCalled();
-    expect(avatarEngineMock.triggerMotion).toHaveBeenCalled();
+    // Bắt đầu nghĩ không còn gọi triggerMotion (loé mặt vui lệch với chuyện người dùng đang kể).
+    expect(avatarEngineMock.triggerMotion).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 

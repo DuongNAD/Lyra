@@ -348,7 +348,7 @@ onDeactivated(() => {
         clearTimeout(resetTimeout);
         resetTimeout = null;
     }
-    gateway.offMemoryResetResult();
+    gateway.offMemoryResetResult(onMemoryResetResult);
     isLoadingResetPreview.value = false;
     isResetting.value = false;
 });
@@ -358,7 +358,7 @@ onUnmounted(() => {
         clearTimeout(resetTimeout);
         resetTimeout = null;
     }
-    gateway.offMemoryResetResult();
+    gateway.offMemoryResetResult(onMemoryResetResult);
     if (shortcutStatusUnlisten) {
         const unlisten = shortcutStatusUnlisten;
         shortcutStatusUnlisten = null;
@@ -467,7 +467,7 @@ const saveSettings = async () => {
 
 // K225: Memory Reset Two-Phase Confirmation
 const clearResetWait = () => {
-    gateway.offMemoryResetResult();
+    gateway.offMemoryResetResult(onMemoryResetResult);
     if (resetTimeout) {
         clearTimeout(resetTimeout);
         resetTimeout = null;

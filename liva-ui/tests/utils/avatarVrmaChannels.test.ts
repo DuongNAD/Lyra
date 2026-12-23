@@ -129,8 +129,9 @@ describe("K212 avatarVrmaChannels", () => {
     });
 
     expect(blended.weights.happy).toBeCloseTo(1.0, 5);
-    expect(blended.weights.relaxed).toBeCloseTo(0.3, 5);
-    expect(blended.weights.surprised).toBeCloseTo(0.25, 5);
+    // Cảm xúc clip tự mang mà hội thoại không có thì nhường hẳn; kênh không phải cảm xúc giữ nguyên
+    expect(blended.weights.relaxed).toBe(0);
+    expect(blended.weights.surprised).toBe(0);
     expect(blended.weights.bustLift).toBeCloseTo(0.6, 5);
     // Cảm xúc hội thoại bị giới hạn khi clip mang kênh biểu cảm
     expect(blended.weights.sad).toBeCloseTo(DEFAULT_CHAT_EMOTION_ADDITIVE_CAP, 5);
@@ -376,5 +377,29 @@ describe("K212 avatarVrmaChannels", () => {
     expect(zeroSample.clipOwnsBlink).toBe(false);
     expect(zeroSample.clipOwnsLookAt).toBe(false);
     expect(zeroSample.expressions).toEqual({});
+  });
+});
+
+describe('cảm xúc hội thoại lấn cảm xúc riêng của clip', () => {
+  const clipSample = {
+    clipWeight: 1,
+    expressions: { happy: 0.52, relaxed: 0.15 },
+    lookAt: null,
+    hasActiveExpressions: true,
+    clipOwnsBlink: false,
+    clipOwnsLookAt: false,
+  };
+
+  it('giận thì nụ cười trong clip khoanh tay tắt hẳn; không có cảm xúc hội thoại thì giữ nguyên', () => {
+    const angry = blendVrmaExpressions({ clipSample, chatEmotions: { angry: 0.6 } }).weights;
+    expect(angry.angry).toBeCloseTo(0.45);
+    expect(angry.happy).toBe(0);
+    expect(angry.relaxed).toBe(0);
+    expect(blendVrmaExpressions({ clipSample }).weights.happy).toBeCloseTo(0.52);
+  });
+
+  it('nhường dần, không tắt trong một khung', () => {
+    const { weights } = blendVrmaExpressions({ clipSample, chatEmotions: { sad: 0.1 } });
+    expect(weights.happy).toBeCloseTo(0.26);
   });
 });

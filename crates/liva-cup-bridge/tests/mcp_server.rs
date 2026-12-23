@@ -246,6 +246,7 @@ async fn t1_hello_capability_and_mcp_handshake() {
 
     let state_dir = tempfile::tempdir().unwrap();
     let store = liva_cup_bridge::BridgeStore::new(state_dir.path().to_path_buf());
+    let _ = store.load_or_generate_identity("cup-mcp-test").unwrap();
     store
         .save_paired_server(&liva_cup_bridge::PairedServerRecord {
             host: "127.0.0.1".into(),
@@ -657,6 +658,7 @@ async fn t4_malformed_unknown_and_v1_camera_disabled() {
 
     let state_dir = tempfile::tempdir().unwrap();
     let store = liva_cup_bridge::BridgeStore::new(state_dir.path().to_path_buf());
+    let _ = store.load_or_generate_identity("cup-mcp-test").unwrap();
     store
         .save_paired_server(&liva_cup_bridge::PairedServerRecord {
             host: "127.0.0.1".into(),

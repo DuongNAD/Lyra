@@ -109,6 +109,13 @@ impl BridgeStore {
                 .map_err(|e| BridgeError::Tls(e.to_string()));
         }
 
+        if self.state_dir.join(PAIRED_SERVER_FILE_NAME).exists() {
+            return Err(BridgeError::Store(
+                "phát hiện paired_server.json nhưng thiếu cup_identity.json — từ chối sinh định danh mới"
+                    .to_string(),
+            ));
+        }
+
         let identity = SelfSignedIdentity::generate(device_name, IdentityRole::Client)
             .map_err(|e| BridgeError::Tls(e.to_string()))?;
         let payload = StoredIdentityJson {
@@ -214,11 +221,12 @@ impl BridgeStore {
         Ok(())
     }
 
-    /// Xoá hồ sơ máy chủ đã ghép (dùng khi `unpair`).
+    /// Xoá hồ sơ máy chủ đã ghép (dùng khi `unpair`) và `fsync` thư mục cha để bền qua mất điện.
     pub fn delete_paired_server(&self) -> Result<(), BridgeError> {
         let path = self.state_dir.join(PAIRED_SERVER_FILE_NAME);
         if path.exists() {
-            fs::remove_file(path)?;
+            fs::remove_file(&path)?;
+            fsync_dir(&self.state_dir)?;
         }
         Ok(())
     }
@@ -318,6 +326,24 @@ pub fn write_secret_file_atomic(
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
 
+    fsync_dir(parent)?;
+    Ok(())
+}
+
+/// Đồng bộ mục thư mục xuống đĩa sau `rename`/`unlink` theo `fsync(2)` (N92 / KA83).
+pub(crate) fn fsync_dir(dir: &Path) -> Result<(), std::io::Error> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        let f = fs::File::open(dir)?;
+        f.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
     Ok(())
 }
 
@@ -558,5 +584,72 @@ mod tests {
             .expect("reload identity");
         let mode_after_reload = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode_after_reload, 0o700);
+    }
+
+    #[test]
+    fn ka83_refuses_new_identity_when_paired_server_exists_and_allows_first_boot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = BridgeStore::new(dir.path().to_path_buf());
+
+        // Lần chạy đầu (chưa có tệp nào): vẫn sinh định danh bình thường
+        let id = store
+            .load_or_generate_identity("cup-first-boot")
+            .expect("first boot should generate identity");
+        assert!(dir.path().join(IDENTITY_FILE_NAME).exists());
+
+        // Ghi hồ sơ ghép đôi rồi xoá cup_identity.json để mô phỏng mất định danh trên cốc đã ghép
+        let server_id =
+            SelfSignedIdentity::generate("srv-ka83", IdentityRole::Server).expect("srv");
+        store
+            .save_paired_server(&PairedServerRecord {
+                host: "127.0.0.1".to_string(),
+                pinned_host: "127.0.0.1".to_string(),
+                port: 9443,
+                server_fp: server_id.fingerprint(),
+                server_fp_hex: server_id.fingerprint_hex(),
+                device_id: "cup-ka83".to_string(),
+                auth_token: Zeroizing::new("tok-ka83".to_string()),
+            })
+            .expect("save paired");
+        fs::remove_file(dir.path().join(IDENTITY_FILE_NAME)).expect("remove id");
+
+        let err = store
+            .load_or_generate_identity("cup-first-boot")
+            .expect_err("must refuse regenerating identity when paired_server.json exists");
+        assert!(err.to_string().contains("paired_server.json"), "{err}");
+        assert!(
+            !dir.path().join(IDENTITY_FILE_NAME).exists(),
+            "không được tạo lại cup_identity.json"
+        );
+        let _ = id;
+    }
+
+    #[test]
+    fn ka83_atomic_write_readback_and_delete_paired_server() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = BridgeStore::new(dir.path().to_path_buf());
+        store.save_mic_muted(true).expect("save mic muted");
+        assert!(store.load_mic_muted().expect("load mic muted"));
+        let server_id =
+            SelfSignedIdentity::generate("srv-ka83-del", IdentityRole::Server).expect("srv");
+        store
+            .save_paired_server(&PairedServerRecord {
+                host: "127.0.0.1".to_string(),
+                pinned_host: "127.0.0.1".to_string(),
+                port: 9443,
+                server_fp: server_id.fingerprint(),
+                server_fp_hex: server_id.fingerprint_hex(),
+                device_id: "cup-ka83-del".to_string(),
+                auth_token: Zeroizing::new("tok-del".to_string()),
+            })
+            .expect("save paired");
+        assert!(store.load_paired_server().expect("load").is_some());
+        store.delete_paired_server().expect("delete paired");
+        assert!(
+            store
+                .load_paired_server()
+                .expect("load after del")
+                .is_none()
+        );
     }
 }

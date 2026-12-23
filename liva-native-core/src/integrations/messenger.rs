@@ -313,7 +313,27 @@ async fn liet_ke_tab() -> Result<Vec<Tab>, String> {
 
 #[cfg(any(test, feature = "messenger"))]
 fn la_tab_messenger(url: &str) -> bool {
-    url.contains("messenger.com") || url.contains("facebook.com/messages")
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower == "messenger.com" || host_lower.ends_with(".messenger.com") {
+        return true;
+    }
+    if host_lower == "facebook.com" || host_lower.ends_with(".facebook.com") {
+        let path = parsed.path();
+        return path == "/messages" || path.starts_with("/messages/");
+    }
+    false
 }
 
 /// Tìm tab Messenger đang mở; nếu chưa có thì lấy tab bất kỳ để điều hướng.
@@ -449,6 +469,8 @@ pub async fn send(handle: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Nội dung rỗng, không gửi".to_string());
     }
+    let handle = handle.trim();
+    crate::messaging::contacts::Platform::Messenger.validate_handle(handle)?;
 
     let tab = tim_tab().await?;
     let mut phien = Phien::noi(&tab.ws_url).await?;
@@ -665,10 +687,12 @@ pub async fn status() -> Result<Value, String> {
 }
 
 #[cfg(not(feature = "messenger"))]
-pub async fn send(_handle: &str, text: &str) -> Result<(), String> {
+pub async fn send(handle: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Nội dung rỗng, không gửi".to_string());
     }
+    let handle = handle.trim();
+    crate::messaging::contacts::Platform::Messenger.validate_handle(handle)?;
     Err(
         "Tính năng gửi Messenger chưa được bật trong bản build này (cần feature 'messenger')"
             .to_string(),
@@ -712,5 +736,55 @@ mod tests {
     async fn noi_dung_rong_bi_chan_som() {
         let e = send("123", "   ").await.unwrap_err();
         assert!(e.contains("rỗng"), "{e}");
+    }
+
+    #[test]
+    fn lg07_ld11_05_la_tab_messenger_rejects_spoofed_domains_and_non_http_schemes() {
+        for spoof in [
+            "https://evil.example/?next=messenger.com",
+            "https://messenger.com.evil.example/t/123",
+            "https://notmessenger.com/t/123",
+            "https://evil.example/facebook.com/messages/t/1",
+            "https://www.facebook.com/messages_evil",
+            "https://messenger.com@evil.example/t/123",
+            "https://user:pass@www.messenger.com/t/123",
+            "https://user@www.messenger.com/t/123",
+            "http://www.messenger.com/t/123",
+            "http://www.facebook.com/messages/t/123",
+            "javascript:alert('messenger.com')",
+            "file:///messenger.com/t/123",
+            "not-a-url-messenger.com",
+        ] {
+            assert!(
+                !la_tab_messenger(spoof),
+                "LD11-05: la_tab_messenger KHÔNG được khớp URL giả mạo {spoof:?}"
+            );
+        }
+
+        for valid in [
+            "https://www.messenger.com/t/123",
+            "https://messenger.com/t/123",
+            "https://m.messenger.com/t/123",
+            "https://www.facebook.com/messages/t/123",
+            "https://www.facebook.com/messages",
+        ] {
+            assert!(
+                la_tab_messenger(valid),
+                "la_tab_messenger phải nhận URL Messenger hợp lệ {valid:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ld20_535_2_messenger_send_rejects_malicious_handle() {
+        for bad in ["../../logout?x=1#y", "  ../../logout?x=1#y  ", "a/b"] {
+            let err = send(bad, "hi")
+                .await
+                .expect_err("LD20-535-2: messenger::send phải từ chối handle không hợp lệ");
+            assert!(
+                err.contains("handle Messenger không hợp lệ"),
+                "LD20-535-2: phải bị chặn ngay ở bước validate_handle cho {bad:?}, nhận: {err}"
+            );
+        }
     }
 }

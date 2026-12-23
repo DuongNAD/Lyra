@@ -62,16 +62,113 @@ export interface CupMicCaptureHandle {
   start(): Promise<boolean>;
   stop(): void;
   isCapturing(): boolean;
+  /** Gỡ listener `devicechange` và dừng thu mic an toàn khi tháo component (KA84 / N87). */
+  dispose?(): void;
+}
+
+/** Kết quả chọn thiết bị thu micro ReSpeaker XVF3800 theo quy tắc fail-closed (KA84 / N87). */
+export type Xvf3800MicSelection =
+  | { ok: true; deviceId: string; label: string }
+  | { ok: false; reason: 'no_labels' | 'not_found' | 'ambiguous'; count: number };
+
+const PSEUDO_DEVICE_IDS = new Set(['default', 'communications']);
+
+/**
+ * Nhận diện nguồn loopback/monitor của loa phát trên PipeWire/PulseAudio
+ * (`Monitor of ...`, `*.monitor`, `alsa_output.*`) để tuyệt đối không nhận nhầm là micro thật.
+ */
+export function isMonitorAudioSource(label: string, deviceId = ''): boolean {
+  const lowerLabel = label.trim().toLowerCase();
+  const lowerId = deviceId.trim().toLowerCase();
+  return (
+    lowerLabel.startsWith('monitor of ') ||
+    lowerLabel.includes('.monitor') ||
+    lowerLabel.includes('alsa_output.') ||
+    lowerId.includes('.monitor') ||
+    lowerId.startsWith('alsa_output.')
+  );
+}
+
+/**
+ * Quy tắc nhận diện thiết bị micro ReSpeaker XVF3800 duy nhất phía trang Cốc,
+ * khớp `deploy/cup/check-pi-audio.sh#matches_xvf3800` và
+ * `deploy/cup/51-liva-xvf3800-default.{conf,lua}`.
+ */
+export function matchesXvf3800MicLabel(label: string): boolean {
+  if (isMonitorAudioSource(label)) {
+    return false;
+  }
+  const lower = label.toLowerCase();
+  return lower.includes('xvf3800') || lower.includes('respeaker');
+}
+
+/**
+ * Chọn đúng một thiết bị `audioinput` là ReSpeaker XVF3800 từ `enumerateDevices()`.
+ * - Loại bỏ các pseudo-device (`""`, `"default"`, `"communications"`).
+ * - Không thấy nhãn nào -> `'no_labels'`.
+ * - 0 thiết bị khớp -> `'not_found'`.
+ * - ≥ 2 thiết bị khớp -> `'ambiguous'`.
+ * - Tuyệt đối không lùi sang mic mặc định hay mic khác.
+ */
+export function selectXvf3800MicDevice(
+  devices: readonly Pick<MediaDeviceInfo, 'kind' | 'deviceId' | 'label'>[],
+): Xvf3800MicSelection {
+  const allAudioInputs = devices.filter((d) => d.kind === 'audioinput');
+  if (allAudioInputs.length === 0) {
+    return { ok: false, reason: 'not_found', count: 0 };
+  }
+  if (allAudioInputs.every((d) => d.label.trim().length === 0)) {
+    return { ok: false, reason: 'no_labels', count: 0 };
+  }
+  const concreteInputs = allAudioInputs.filter((d) => {
+    const id = d.deviceId.trim();
+    return id.length > 0 && !PSEUDO_DEVICE_IDS.has(id);
+  });
+  if (concreteInputs.length === 0) {
+    return { ok: false, reason: 'not_found', count: 0 };
+  }
+  const matches = concreteInputs.filter(
+    (d) => !isMonitorAudioSource(d.label, d.deviceId) && matchesXvf3800MicLabel(d.label),
+  );
+  if (matches.length === 0) {
+    return { ok: false, reason: 'not_found', count: 0 };
+  }
+  if (matches.length > 1) {
+    return { ok: false, reason: 'ambiguous', count: matches.length };
+  }
+  return {
+    ok: true,
+    deviceId: matches[0].deviceId,
+    label: matches[0].label,
+  };
+}
+
+/** Thông báo lỗi tiếng Việt rõ ràng khi không chọn được duy nhất mic XVF3800. */
+export function describeXvf3800MicSelectionError(selection: Exclude<Xvf3800MicSelection, { ok: true }>): string {
+  switch (selection.reason) {
+    case 'no_labels':
+      return 'Không đọc được nhãn thiết bị micro từ trình duyệt (chưa cấp quyền mic trước khi liệt kê); từ chối thu để tránh mở nhầm mic.';
+    case 'ambiguous':
+      return `Phát hiện ${selection.count} thiết bị micro khớp ReSpeaker XVF3800 (mơ hồ); từ chối thu để tránh chọn nhầm.`;
+    case 'not_found':
+      return 'Không tìm thấy micro ReSpeaker XVF3800 trong danh sách thiết bị âm thanh; từ chối lùi sang mic khác.';
+  }
 }
 
 /**
  * Kiểm tra URL nạp `audioWorklet.addModule(...)` tuân thủ CSP `script-src 'self'`:
- * - Khác rỗng và không chứa khoảng trắng đầu/cuối ẩn.
- * - Tuyệt đối cấm `data:`, `blob:`, `javascript:`, `http://`, `https://` ngoài cùng nguồn
- *   khi chưa có kiểm tra (chỉ chấp nhận đường dẫn tương đối `./...`, `/...` hoặc cùng origin
- *   khi đang chạy trong trình duyệt).
+ * - Khác rỗng; từ chối mọi ký tự điều khiển (kể cả tab/xuống dòng ở đầu/cuối hay giữa chuỗi) và dấu `\`,
+ *   vì trình phân giải URL của trình duyệt bỏ tab/xuống dòng và coi `\` như `/` (ví dụ `/\evil.com/x.js`
+ *   hay `/<tab>/evil.com/x.js` thực chất là `//evil.com/...`, tức origin khác).
+ * - Tuyệt đối cấm `data:`, `blob:`, `javascript:` và URL bắt đầu bằng `//`.
+ * - Phần còn lại không tự đoán bằng tiền tố chuỗi mà PHÂN GIẢI bằng `new URL(url, origin trang)` và chỉ nhận khi
+ *   kết quả vẫn cùng giao thức + host với trang. Ngoài trình duyệt (không có `location.origin` dùng được) chỉ nhận
+ *   đường dẫn tương đối, phân giải trên một origin giả; URL tuyệt đối khi đó bị từ chối.
  */
 export function isSafeSameOriginWorkletUrl(url: string): boolean {
+  // Kiểm trên chuỗi gốc (chưa trim): tab/xuống dòng ở hai đầu cũng bị bỏ qua khi phân giải nên phải chặn sớm.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\\]/.test(url)) return false;
   const trimmed = url.trim();
   if (trimmed.length === 0) return false;
   const lower = trimmed.toLowerCase();
@@ -83,17 +180,21 @@ export function isSafeSameOriginWorkletUrl(url: string): boolean {
   ) {
     return false;
   }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
-    if (typeof globalThis.location?.origin === 'string' && globalThis.location.origin !== 'null') {
-      try {
-        return new URL(trimmed).origin === globalThis.location.origin;
-      } catch {
-        return false;
-      }
-    }
+
+  const pageOrigin = globalThis.location?.origin;
+  const hasPageOrigin = typeof pageOrigin === 'string' && pageOrigin !== 'null' && pageOrigin !== '';
+  const isAbsolute = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+  if (isAbsolute && !hasPageOrigin) return false;
+
+  try {
+    const base = new URL(hasPageOrigin ? pageOrigin : 'file:///');
+    const resolved = new URL(trimmed, base);
+    if (resolved.protocol !== base.protocol || resolved.host !== base.host) return false;
+    if (resolved.username !== '' || resolved.password !== '') return false;
+    return resolved.pathname.startsWith('/');
+  } catch {
     return false;
   }
-  return true;
 }
 
 /** Trả về URL bundle tĩnh cùng nguồn mặc định cho `cupMicWorklet.ts`. */
@@ -188,6 +289,7 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
 
   let active = false;
   let startGeneration = 0;
+  let activeDeviceId: string | null = null;
   let stream: MediaStream | null = null;
   let audioCtx: AudioContext | null = null;
   let sourceNode: MediaStreamAudioSourceNode | null = null;
@@ -195,6 +297,70 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
   let processorNode: ScriptProcessorNode | null = null;
   let fallbackResampler: StreamingPcm16Resampler | null = null;
   let muteGainNode: GainNode | null = null;
+  let boundMediaDevices: MediaDevices | null = null;
+
+  const handleDeviceChange = (): void => {
+    // Tuyệt đối không tự bật mic hoặc thu từ mic khác khi đang tắt.
+    if (!active || activeDeviceId === null) return;
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md || typeof md.enumerateDevices !== 'function') {
+      startGeneration += 1;
+      active = false;
+      activeDeviceId = null;
+      cleanupResources();
+      options.onError?.(new Error('Không thể kiểm tra lại thiết bị micro sau devicechange; đã dừng thu.'));
+      return;
+    }
+    const observedGen = startGeneration;
+    const expectedDeviceId = activeDeviceId;
+    void md
+      .enumerateDevices()
+      .then((devices) => {
+        if (!active || observedGen !== startGeneration) return;
+        const selection = selectXvf3800MicDevice(devices);
+        if (!selection.ok || selection.deviceId !== expectedDeviceId) {
+          startGeneration += 1;
+          active = false;
+          activeDeviceId = null;
+          cleanupResources();
+          options.onError?.(
+            new Error(
+              selection.ok
+                ? 'Thiết bị micro ReSpeaker XVF3800 đang dùng đã thay đổi; đã dừng thu.'
+                : describeXvf3800MicSelectionError(selection),
+            ),
+          );
+        }
+      })
+      .catch((err) => {
+        if (!active || observedGen !== startGeneration) return;
+        startGeneration += 1;
+        active = false;
+        activeDeviceId = null;
+        cleanupResources();
+        options.onError?.(err);
+      });
+  };
+
+  function ensureDeviceChangeBound(): void {
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md || typeof md.addEventListener !== 'function') return;
+    if (boundMediaDevices === md) return;
+    if (boundMediaDevices && typeof boundMediaDevices.removeEventListener === 'function') {
+      boundMediaDevices.removeEventListener('devicechange', handleDeviceChange);
+    }
+    md.addEventListener('devicechange', handleDeviceChange);
+    boundMediaDevices = md;
+  }
+
+  function unbindDeviceChange(): void {
+    if (boundMediaDevices && typeof boundMediaDevices.removeEventListener === 'function') {
+      boundMediaDevices.removeEventListener('devicechange', handleDeviceChange);
+    }
+    boundMediaDevices = null;
+  }
+
+  ensureDeviceChangeBound();
 
   function cleanupResources(): void {
     if (workletNode) {
@@ -278,20 +444,74 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
         return false;
       }
+      if (typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+        options.onError?.(
+          new Error('Trình duyệt thiếu navigator.mediaDevices.enumerateDevices; từ chối mở mic để tránh chọn nhầm.'),
+        );
+        return false;
+      }
 
+      ensureDeviceChangeBound();
       const myGen = ++startGeneration;
       active = true;
 
+      // Bất biến (LA12): mọi chỗ tăng `startGeneration` (stop(), dispose(), handleDeviceChange) đều gọi
+      // cleanupResources() NGAY lúc đó, nên tài nguyên lần start() này đã gán vào biến chung đã được dọn.
+      // Vì vậy khi lần start() bị bỏ thức dậy muộn thì chỉ được `return false`, TUYỆT ĐỐI không gọi
+      // cleanupResources(): lúc này `stream`/`audioCtx` có thể đã thuộc về lần start() mới.
+
       try {
+        let devices = await navigator.mediaDevices.enumerateDevices();
+        if (!active || myGen !== startGeneration) {
+          return false;
+        }
+        let selection = selectXvf3800MicDevice(devices);
+        if (!selection.ok && selection.reason === 'no_labels') {
+          // Xin quyền mic đúng một lần để trình duyệt mở khoá nhãn thiết bị;
+          // dừng mọi track ngay lập tức, tuyệt đối không nối đồ thị âm thanh hay gửi khung nào.
+          let probeStream: MediaStream;
+          try {
+            probeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } catch (probeErr) {
+            const detail = probeErr instanceof Error ? probeErr.message : String(probeErr);
+            throw new Error(
+              `Không được cấp quyền micro để đọc danh sách thiết bị ReSpeaker XVF3800: ${detail}`,
+              { cause: probeErr },
+            );
+          }
+          for (const track of probeStream.getTracks()) {
+            try {
+              track.stop();
+            } catch {
+              // Bỏ qua
+            }
+          }
+          if (!active || myGen !== startGeneration) {
+            return false;
+          }
+          devices = await navigator.mediaDevices.enumerateDevices();
+          if (!active || myGen !== startGeneration) {
+            return false;
+          }
+          selection = selectXvf3800MicDevice(devices);
+        }
+        if (!selection.ok) {
+          throw new Error(describeXvf3800MicSelectionError(selection));
+        }
+        activeDeviceId = selection.deviceId;
+
         const hardwareAecSource =
           typeof options.hardwareAec === 'function'
             ? options.hardwareAec()
             : options.hardwareAec;
         const mediaStream = await navigator.mediaDevices.getUserMedia({
-          audio: buildCupMicAudioConstraints({
-            targetSampleRate,
-            hardwareAec: hardwareAecSource,
-          }),
+          audio: {
+            ...buildCupMicAudioConstraints({
+              targetSampleRate,
+              hardwareAec: hardwareAecSource,
+            }),
+            deviceId: { exact: selection.deviceId },
+          },
         });
 
         if (!active || myGen !== startGeneration) {
@@ -319,7 +539,6 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
           await ctx.resume();
         }
         if (!active || myGen !== startGeneration) {
-          cleanupResources();
           return false;
         }
 
@@ -342,7 +561,6 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
 
           // Chống race khi stop() được gọi trong lúc đang chờ addModule(...)
           if (!active || myGen !== startGeneration) {
-            cleanupResources();
             return false;
           }
 
@@ -409,7 +627,12 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
         muteGainNode = muteGain;
         return true;
       } catch (err) {
+        if (myGen !== startGeneration) {
+          // Lần start() đã bị thay thế: phần của nó đã được dọn lúc tăng thế hệ; không đụng trạng thái của lần mới.
+          return false;
+        }
         active = false;
+        activeDeviceId = null;
         cleanupResources();
         options.onError?.(err);
         return false;
@@ -419,7 +642,16 @@ export function createCupMicCapture(options: CupMicCaptureOptions): CupMicCaptur
     stop(): void {
       startGeneration += 1;
       active = false;
+      activeDeviceId = null;
       cleanupResources();
+    },
+
+    dispose(): void {
+      startGeneration += 1;
+      active = false;
+      activeDeviceId = null;
+      cleanupResources();
+      unbindDeviceChange();
     },
   };
 }

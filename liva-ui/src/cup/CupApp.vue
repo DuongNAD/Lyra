@@ -41,6 +41,11 @@ import { BELLATRIX_VRM_RELATIVE_PATH } from '../utils/avatarDefaultModel';
 import { logger } from '../utils/logger';
 import type { BodyLinkEnvelope, BrainState, PresenceData, PresenceState } from './bodyLinkCodec';
 import {
+  createCupBridgeReconnectController,
+  fetchCupSessionToken,
+  type CupBridgeReconnectController,
+} from './cupBridgeReconnect';
+import {
   DEFAULT_CUP_BRIDGE_WS_URL,
   MockCupTransport,
   readCupSessionToken,
@@ -85,6 +90,10 @@ import {
 import { hasHardwareAecCapability } from './cupMicAecPolicy';
 import { createCupMicCapture } from './cupMicCapture';
 import {
+  createCupOfflineCommandResultController,
+  type CupOfflineCommandResultNotice,
+} from './cupOfflineCommandResult';
+import {
   resolveCupOfflineMicEnabled,
   shouldCaptureCupMic,
   type CupMicCaptureDecision,
@@ -92,6 +101,7 @@ import {
 import { CupScreenDimmerController, type CupScreenDimSnapshot } from './cupScreenDimmer';
 import { CupTalkButtonController, type CupMicMode } from './cupTalkButton';
 import {
+  REST_MAX_FPS,
   resolveCupRenderProfile,
   type AvatarRenderProfileConfig,
   type CupRenderProfileName,
@@ -102,6 +112,11 @@ import {
   isCupFpsHudEnabled,
   type CupFpsSnapshot,
 } from './cupFpsMonitor';
+import {
+  evaluateCupModelDiagnostics,
+  getCupModelDiagnosticsMonitor,
+  type CupModelDiagnosticsRaw,
+} from './cupModelDiagnostics';
 import {
   formatCupFpsWindowProgressLine,
   formatCupFpsWindowSummaryLines,
@@ -210,7 +225,7 @@ interface CupAvatarEngineApi {
   setOffAxisParallax?: (payload: CupCameraParallaxPayload | null) => void;
   setCameraFraming?: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
   getCameraFramingSnapshot?: () => CupCameraFramingSnapshot | null;
-  setDangleState?: (active: boolean, velocityX?: number) => void;
+  setDangleState?: (active: boolean, pointer?: { x: number; y: number }) => void;
 }
 
 interface CupMockHarnessApi {
@@ -249,7 +264,7 @@ interface CupMockHarnessApi {
   ) => CupParallaxFrameOutput | null;
   getCameraFramingSnapshot: () => CupCameraFramingSnapshot | null;
   setCameraFraming: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
-  setDangleState: (active: boolean, velocityX?: number) => void;
+  setDangleState: (active: boolean, pointer?: { x: number; y: number }) => void;
   emitPairingCameraArm: (ttlMs?: number) => void;
   emitPairingCameraOpen: (ttlMs?: number, source?: PairingCameraSource) => void;
   emitPairingCameraClose: (reason?: PairingCameraCloseReason) => void;
@@ -361,6 +376,12 @@ const offlineMicEnabled = computed(() =>
   }),
 );
 const offlineModeStatus = ref<CupControlOfflineModeStatusInbound | null>(null);
+const offlineCommandResult = ref<CupOfflineCommandResultNotice | null>(null);
+const offlineCommandResultController = createCupOfflineCommandResultController({
+  onChange: (notice) => {
+    offlineCommandResult.value = notice;
+  },
+});
 const resolvedParallaxConfig: CupOffAxisConfig = {
   ...DEFAULT_CUP_OFF_AXIS_CONFIG,
   ...(props.parallaxConfig ?? {}),
@@ -400,6 +421,17 @@ const fpsWindowSummaryLines = computed(() =>
     ? formatCupFpsWindowSummaryLines(fpsWindowSnapshot.value)
     : [],
 );
+const modelDiagRaw = ref<CupModelDiagnosticsRaw>(
+  fpsHudEnabled
+    ? getCupModelDiagnosticsMonitor().getRawSnapshot()
+    : { modelPath: null, lightRig: null, materialCounts: null },
+);
+const modelDiag = computed(() =>
+  evaluateCupModelDiagnostics({
+    ...modelDiagRaw.value,
+    coolRimRequested: cupCoolRimEnabled.value,
+  }),
+);
 const modelConfig = ref({
   filename: BELLATRIX_VRM_RELATIVE_PATH,
   path: BELLATRIX_VRM_RELATIVE_PATH,
@@ -410,6 +442,8 @@ const bridgeError = ref<CupControlErrorInbound | null>(null);
 
 const epochGate = new SpeakerEpochGate();
 const MAX_PENDING_SPEAKER_ACKS = 256;
+/** Chờ động tác ngủ và chuyển cảnh tối dần xong rồi mới hạ nhịp vẽ, để không thấy giật. */
+const CUP_REST_DELAY_MS = 20_000;
 const pendingSpeakerAcks: Array<{ turnEpoch: number; chunkSeq: number }> = [];
 let outboundSeqId = 1;
 const nextSeqId = (): number => {
@@ -468,6 +502,9 @@ interface ResolvedTransport {
   transport: CupTransport;
   demoMockStatus: CupControlStatusInbound | null;
   demoCameraNotice: boolean;
+  wsUrl?: string;
+  initialToken?: string;
+  autoReconnect?: boolean;
 }
 
 function parseDemoMockStatus(params: URLSearchParams): CupControlStatusInbound {
@@ -544,11 +581,16 @@ function resolveDefaultTransport(): ResolvedTransport {
     transport: new WebSocketCupTransport({ url: wsUrl, token }),
     demoMockStatus: null,
     demoCameraNotice: false,
+    wsUrl,
+    initialToken: token,
+    autoReconnect: true,
   };
 }
 
 const resolvedTransport = resolveDefaultTransport();
-const activeTransport = resolvedTransport.transport;
+let activeTransport = resolvedTransport.transport;
+let reconnectController: CupBridgeReconnectController | null = null;
+let mockHarnessInstalled = false;
 const transportState = ref<CupConnectionState>(activeTransport.state);
 const hasEverConnected = ref(false);
 const connectFailed = ref(false);
@@ -1194,6 +1236,39 @@ watch(isSleeping, (sleeping, wasSleeping) => {
   }
 });
 
+// ── Vẽ chậm khi ngủ ──────────────────────────────────────────────────────────
+// Lúc ngủ màn gần đen và không ai trò chuyện, nhưng nhân vật và nền hạt vẫn vẽ hết nhịp: Pi 5 bận ~60 % GPU
+// suốt thời gian chờ LIVA. Đợi động tác `sleep_in` chạy xong rồi mới hạ; tỉnh thì trả nhịp đủ ngay lập tức.
+const isStageResting = ref(false);
+let restTimer: ReturnType<typeof setTimeout> | null = null;
+function setStageResting(resting: boolean): void {
+  if (restTimer !== null) {
+    clearTimeout(restTimer);
+    restTimer = null;
+  }
+  isStageResting.value = resting;
+  // Cờ chung này tới được cả hai đường vẽ: worker (qua useAvatarWorkerBridge) lẫn luồng chính (use3DModel).
+  (globalThis as unknown as Record<string, unknown>).LIVA_AVATAR_DEMOTE_LEVEL = resting
+    ? 'rest'
+    : 'normal';
+}
+watch(
+  isSleeping,
+  (sleeping) => {
+    if (!sleeping) {
+      if (isStageResting.value || restTimer !== null) setStageResting(false);
+      return;
+    }
+    if (restTimer === null && !isStageResting.value) {
+      restTimer = setTimeout(() => setStageResting(true), CUP_REST_DELAY_MS);
+    }
+  },
+  { immediate: true },
+);
+onUnmounted(() => {
+  if (isStageResting.value || restTimer !== null) setStageResting(false);
+});
+
 // ── Ghép đôi không chạm K251: camera tắt cứng lúc unpaired, chỉ mở sau pairing_camera_open ──
 const isCupUnpaired = computed(
   () => uiState.value.connectionState === 'unpaired' && !uiState.value.paired,
@@ -1486,6 +1561,9 @@ function handleControl(message: CupControlInbound): void {
     case 'offline_mode_status':
       offlineModeStatus.value = message;
       break;
+    case 'offline_command_result':
+      offlineCommandResultController.handleInbound(message);
+      break;
     case 'mcp_ui_request':
       void handleMcpUiRequest(message);
       break;
@@ -1599,12 +1677,24 @@ onMounted(() => {
       getCupFpsMonitor().subscribeWindow((winSnap) => {
         fpsWindowSnapshot.value = winSnap;
       }),
+      getCupModelDiagnosticsMonitor().subscribe((diagSnap) => {
+        modelDiagRaw.value = diagSnap;
+      }),
     );
   }
-  unsubscribers.push(
-    activeTransport.onEnvelope(handleEnvelope),
-    activeTransport.onControl(handleControl),
-    activeTransport.onStateChange((next) => {
+  reconnectController = createCupBridgeReconnectController({
+    initialTransport: activeTransport,
+    initialToken: resolvedTransport.initialToken ?? '',
+    autoReconnect: resolvedTransport.autoReconnect === true,
+    createTransport: (nextToken) =>
+      new WebSocketCupTransport({
+        url: resolvedTransport.wsUrl ?? DEFAULT_CUP_BRIDGE_WS_URL,
+        token: nextToken,
+      }),
+    refreshToken: (signal) => fetchCupSessionToken({ signal }),
+    onEnvelope: handleEnvelope,
+    onControl: handleControl,
+    onStateChange: (next) => {
       transportState.value = next;
       if (next === 'connected') {
         hasEverConnected.value = true;
@@ -1612,19 +1702,28 @@ onMounted(() => {
       } else {
         offlineModeStatus.value = null;
       }
-    }),
-    activeTransport.onError((err) => {
+    },
+    onError: (err) => {
       logger.warn('[Cup]', `Transport error: ${err.message}`);
-    }),
-  );
-  void activeTransport
-    .connect()
-    .then(() => {
+    },
+    onTransportReplaced: (next) => {
+      activeTransport = next;
+    },
+    onWarn: (message) => {
+      logger.warn('[Cup]', message);
+    },
+    onConnected: (connectedTransport) => {
       if (!isMounted) return;
-      transportState.value = activeTransport.state;
-      activeTransport.sendControl({ type: 'get_status' });
-      if (resolvedTransport.demoMockStatus && activeTransport instanceof MockCupTransport) {
-        activeTransport.emitControl(resolvedTransport.demoMockStatus);
+      activeTransport = connectedTransport;
+      transportState.value = connectedTransport.state;
+      connectedTransport.sendControl({ type: 'get_status' });
+      if (
+        !mockHarnessInstalled &&
+        resolvedTransport.demoMockStatus &&
+        connectedTransport instanceof MockCupTransport
+      ) {
+        mockHarnessInstalled = true;
+        connectedTransport.emitControl(resolvedTransport.demoMockStatus);
         if (typeof window !== 'undefined') {
           const mockApi: CupMockHarnessApi = {
             playGesture: (name) => engineRef.value?.playGesture?.(name),
@@ -1656,7 +1755,7 @@ onMounted(() => {
               return typeof loaded === 'boolean' ? loaded : Boolean(loaded?.value);
             },
             setBrainState: (state, detail) => {
-              activeTransport.emitEnvelope(nextSeqId(), {
+              connectedTransport.emitEnvelope(nextSeqId(), {
                 type: 'state',
                 data: { state, turn_epoch: 1, ...(detail !== undefined ? { detail } : {}) },
               });
@@ -1667,7 +1766,7 @@ onMounted(() => {
             },
             setMicMuted: (muted, source = 'hardware') => {
               if (source === 'hardware') {
-                activeTransport.emitControl({
+                connectedTransport.emitControl({
                   type: 'status',
                   connection: bridgeStatus.value?.connection ?? 'connected',
                   paired: bridgeStatus.value?.paired ?? true,
@@ -1729,15 +1828,15 @@ onMounted(() => {
             },
             getCameraFramingSnapshot: () => engineRef.value?.getCameraFramingSnapshot?.() ?? null,
             setCameraFraming: (mode, coolRim) => engineRef.value?.setCameraFraming?.(mode, coolRim),
-            setDangleState: (active, velocityX) => engineRef.value?.setDangleState?.(active, velocityX),
+            setDangleState: (active, pointer) => engineRef.value?.setDangleState?.(active, pointer),
             emitPairingCameraArm: (ttlMs = 5_000) => {
-              activeTransport.emitControl({ type: 'pairing_camera_arm', ttl_ms: ttlMs });
+              connectedTransport.emitControl({ type: 'pairing_camera_arm', ttl_ms: ttlMs });
             },
             emitPairingCameraOpen: (ttlMs = 120_000, source: PairingCameraSource = 'wake_double_clap') => {
-              activeTransport.emitControl({ type: 'pairing_camera_open', ttl_ms: ttlMs, source });
+              connectedTransport.emitControl({ type: 'pairing_camera_open', ttl_ms: ttlMs, source });
             },
             emitPairingCameraClose: (reason: PairingCameraCloseReason = 'cancelled') => {
-              activeTransport.emitControl({ type: 'pairing_camera_close', reason });
+              connectedTransport.emitControl({ type: 'pairing_camera_close', reason });
             },
             openPairForm: (notice = null) => {
               openPairForm(notice);
@@ -1750,7 +1849,7 @@ onMounted(() => {
             mockApi;
         }
         if (resolvedTransport.demoCameraNotice) {
-          activeTransport.emitControl({
+          connectedTransport.emitControl({
             type: 'mcp_ui_request',
             req_id: 'demo-camera-notice',
             action: 'camera_notice',
@@ -1762,17 +1861,16 @@ onMounted(() => {
           });
         }
       }
-    })
-    .catch((err) => {
+    },
+    onConnectFailed: (err) => {
       if (isMounted) {
         connectFailed.value = true;
         transportState.value = activeTransport.state;
       }
-      logger.warn(
-        '[Cup]',
-        `Không thể kết nối liva-cup-bridge: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    });
+      logger.warn('[Cup]', `Không thể kết nối liva-cup-bridge: ${err.message}`);
+    },
+  });
+  void reconnectController.start();
 });
 
 onUnmounted(() => {
@@ -1791,6 +1889,8 @@ onUnmounted(() => {
     unsub?.();
   }
   micCapture.stop();
+  micCapture.dispose?.();
+  offlineCommandResultController.dispose();
   pendingSpeakerAcks.length = 0;
   talkController.dispose();
   presenceTracker.dispose();
@@ -1816,6 +1916,8 @@ onUnmounted(() => {
   if (unref(faceTracking.isTracking)) {
     faceTracking.stopTracking();
   }
+  reconnectController?.dispose();
+  reconnectController = null;
   activeTransport.disconnect();
   resetVisemes();
   speaker.close();
@@ -1823,7 +1925,9 @@ onUnmounted(() => {
 });
 
 defineExpose({
-  transport: activeTransport,
+  get transport() {
+    return activeTransport;
+  },
   handleEnvelope,
   bridgeStatus,
   bridgeError,
@@ -1868,6 +1972,7 @@ defineExpose({
   fpsHudEnabled,
   fpsSnapshot,
   fpsWindowSnapshot,
+  modelDiag,
   pairingArmActive,
   pairingCameraState,
   pairingBannerMessage,
@@ -1928,7 +2033,7 @@ defineExpose({
         ref="stageBackdropRef"
         :mode="stageMode"
         :is-pi-profile="renderProfileConfig.profile === 'pi'"
-        :max-fps="renderProfileConfig.maxFps"
+        :max-fps="isStageResting ? REST_MAX_FPS : renderProfileConfig.maxFps"
         :amoled-snapshot="amoledSnapshot"
         @drift-change="handleStageDriftChange"
       />
@@ -1984,35 +2089,61 @@ defineExpose({
         </span>
       </header>
 
-      <!-- Dòng số liệu FPS góc màn hình (chỉ hiện khi bật ?fps=1; kèm ?fpswin=600 hiện bảng tổng kết K74) -->
-      <div
-        v-if="fpsHudEnabled"
-        class="cup-fps-hud"
-        :class="{ 'cup-fps-hud--summary': fpsWindowSnapshot?.status === 'completed' }"
-        data-testid="cup-fps-hud"
-        role="status"
-        aria-live="off"
-      >
-        <template v-if="fpsWindowSnapshot?.status === 'completed'">
-          <div class="cup-fps-summary" data-testid="cup-fps-window-summary">
-            <div
-              v-for="(line, idx) in fpsWindowSummaryLines"
-              :key="idx"
-              :class="idx === 0 ? 'cup-fps-summary-title' : 'cup-fps-summary-row'"
-            >
-              {{ line }}
+      <!-- Dòng số liệu FPS & chẩn đoán model góc màn hình (chỉ hiện khi bật ?fps=1; KA74 / KA91) -->
+      <div v-if="fpsHudEnabled" class="cup-diag-stack" data-testid="cup-diag-stack">
+        <div
+          class="cup-fps-hud"
+          :class="{ 'cup-fps-hud--summary': fpsWindowSnapshot?.status === 'completed' }"
+          data-testid="cup-fps-hud"
+          role="status"
+          aria-live="off"
+        >
+          <template v-if="fpsWindowSnapshot?.status === 'completed'">
+            <div class="cup-fps-summary" data-testid="cup-fps-window-summary">
+              <div
+                v-for="(line, idx) in fpsWindowSummaryLines"
+                :key="idx"
+                :class="idx === 0 ? 'cup-fps-summary-title' : 'cup-fps-summary-row'"
+              >
+                {{ line }}
+              </div>
             </div>
+          </template>
+          <template v-else-if="fpsWindowSnapshot">
+            <div>{{ fpsHudText }}</div>
+            <div class="cup-fps-window-progress" data-testid="cup-fps-window-progress">
+              {{ fpsWindowProgressText }}
+            </div>
+          </template>
+          <template v-else>
+            {{ fpsHudText }}
+          </template>
+        </div>
+
+        <div
+          class="cup-model-diag-hud"
+          :class="{
+            'cup-model-diag-hud--fallback': modelDiag.isFallback,
+            'cup-model-diag-hud--unknown': modelDiag.status === 'unknown',
+          }"
+          data-testid="cup-model-diag-hud"
+          :data-model-status="modelDiag.status"
+          role="status"
+          aria-live="polite"
+        >
+          <div data-testid="cup-model-diag-path">{{ modelDiag.modelLine }}</div>
+          <div
+            v-if="modelDiag.warningLine"
+            class="cup-model-diag-warning"
+            data-testid="cup-model-diag-warning"
+            role="alert"
+          >
+            {{ modelDiag.warningLine }}
           </div>
-        </template>
-        <template v-else-if="fpsWindowSnapshot">
-          <div>{{ fpsHudText }}</div>
-          <div class="cup-fps-window-progress" data-testid="cup-fps-window-progress">
-            {{ fpsWindowProgressText }}
+          <div class="cup-model-diag-lighting" data-testid="cup-model-diag-lighting">
+            {{ modelDiag.lightingLine }}
           </div>
-        </template>
-        <template v-else>
-          {{ fpsHudText }}
-        </template>
+        </div>
       </div>
 
       <!-- Lớp chữ trạng thái, cảnh báo tắt mic tức thì và phụ đề tuỳ chọn (K236, đồng tông K223) -->
@@ -2035,6 +2166,7 @@ defineExpose({
         :presence-dim-hint="presenceDimHint"
         :subtitles-enabled="subtitlesEnabled"
         :subtitle-text="subtitleText"
+        :offline-command-result="offlineCommandResult"
       />
 
       <!-- K27 (BL-02): Đếm ngược / báo thức trên màn Cốc qua trường `STATE.detail` có sẵn -->
@@ -2307,10 +2439,20 @@ defineExpose({
   user-select: none;
 }
 
-.cup-fps-hud {
+.cup-diag-stack {
   position: absolute;
   top: 62px;
   right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  z-index: 12;
+  pointer-events: none;
+  user-select: none;
+}
+
+.cup-fps-hud {
   padding: 4px 10px;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.78);
@@ -2320,10 +2462,43 @@ defineExpose({
   font-size: 11px;
   line-height: 1.3;
   letter-spacing: 0.01em;
-  z-index: 12;
   pointer-events: none;
   user-select: none;
   white-space: nowrap;
+}
+
+.cup-model-diag-hud {
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  text-align: right;
+  max-width: min(92vw, 520px);
+  word-break: break-word;
+}
+
+.cup-model-diag-hud--unknown {
+  color: #94a3b8;
+}
+
+.cup-model-diag-hud--fallback {
+  background: rgba(69, 26, 3, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.92);
+  color: #fef3c7;
+}
+
+.cup-model-diag-warning {
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.cup-model-diag-lighting {
+  color: #94a3b8;
 }
 
 .cup-fps-hud--summary {
@@ -2919,8 +3094,10 @@ defineExpose({
  * box-shadow phát sáng nhiều lớp và animation vô hạn trên nền WebGL. */
 .cup-stage--pi .cup-pill,
 .cup-stage--pi :deep(.cup-info-backdrop) {
-  backdrop-filter: none;
+  /* Thứ tự này có chủ đích: để `backdrop-filter` trước thì lúc dựng nó bị gộp mất, chỉ còn bản -webkit-,
+   * và Chromium trên Pi vẫn làm mờ (thấy trên Pi 5 ngày 22/12/2026). */
   -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .cup-stage--pi .cup-frame--listening,

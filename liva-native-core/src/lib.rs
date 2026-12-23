@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod cup;
 pub mod db;
 pub mod db_actor;
+pub mod escrow_dialog;
 pub mod eval;
 #[cfg(feature = "experimental")]
 pub mod evolution;
@@ -41,7 +42,7 @@ pub mod tts;
 pub mod vision;
 pub mod visual_memory;
 pub mod wake;
-pub mod wake_model;
+pub use liva_wake_engine as wake_model;
 pub mod webrtc;
 
 pub use webrtc::voice_coordinator::{VoiceCoordinator, VoiceIpcEvent, WakeProbeResponse};
@@ -366,21 +367,6 @@ pub fn resolve_and_rekey(
     })
 }
 
-/// Dòng escrow hiện khoá thiết bị MỘT LẦN để người dùng sao lưu. Trả về khối
-/// văn bản; caller in ra stderr (standalone) hoặc dialog (Tauri). Tách thuần để
-/// test được.
-pub fn escrow_message(hex_key: &str) -> String {
-    format!(
-        "\n╔══════════════════════════════════════════════════════════════════╗\n\
-         ║  LIVA vừa SINH khoá mã hoá thiết bị mới cho dữ liệu của bạn.        ║\n\
-         ║  HÃY SAO LƯU khoá này ở nơi an toàn (trình quản lý mật khẩu…).      ║\n\
-         ║  Nếu Windows bị cài lại / reset mật khẩu, đây là cách DUY NHẤT để   ║\n\
-         ║  đọc lại ký ức: đặt biến môi trường LIVA_ENCRYPTION_KEY = khoá này. ║\n\
-         ╚══════════════════════════════════════════════════════════════════╝\n\
-         LIVA_ENCRYPTION_KEY={hex_key}\n"
-    )
-}
-
 /// Hướng khắc phục thêm cho lỗi khởi tạo DB, hoặc rỗng nếu không nhận ra.
 ///
 /// Lỗi DB thường quy về một nguyên nhân mà thông điệp gốc giấu kín: lỗi khởi tạo
@@ -403,7 +389,7 @@ pub fn db_error_hint(err: &str) -> &'static str {
     {
         "\n\nCơ sở dữ liệu có dấu hiệu hỏng. Không xóa hoặc ghi đè file gốc. \
          Sao lưu nguyên file hiện tại, rồi khôi phục một backup đã qua \
-         `quick_check` theo `docs/02-van-hanh/06-backup-restore-sqlite.md`."
+         `quick_check` theo `docs/03-phat-trien-van-hanh/05-sao-luu-va-xu-ly-su-co.md` (mục 3)."
     } else if normalized.contains("unable to open database file")
         || normalized.contains("readonly")
         || normalized.contains("read-only")
@@ -411,7 +397,8 @@ pub fn db_error_hint(err: &str) -> &'static str {
         || normalized.contains("access denied")
     {
         "\n\nLIVA không có quyền ghi vào thư mục dữ liệu. Kiểm tra quyền ghi của \
-         `%LOCALAPPDATA%\\com.liva.cognitive-os`, hoặc đặt `LIVA_HOME` tới một \
+         `%LOCALAPPDATA%\\com.liva.cognitive-os` (macOS: \
+         `~/Library/Application Support/com.liva.cognitive-os`), hoặc đặt `LIVA_HOME` tới một \
          thư mục riêng mà tài khoản hiện tại sở hữu."
     } else if normalized.contains("database or disk is full") || normalized.contains("disk full") {
         "\n\nỔ chứa dữ liệu LIVA đã đầy. Giải phóng dung lượng trên ổ của \
@@ -422,17 +409,144 @@ pub fn db_error_hint(err: &str) -> &'static str {
     }
 }
 
+/// Kết quả một lần nạp model router đã cấu hình (N95).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouterLoadOutcome {
+    /// Vừa nạp xong (kèm làm nóng) một model mới vào engine.
+    Loaded,
+    /// Engine đã có model và không cần đổi, nên không nạp lại.
+    AlreadyLoaded,
+    /// Không có gì để nạp (provider không phải `local`, hoặc actor không có engine).
+    Skipped(String),
+}
+
+#[cfg(test)]
+mod db_error_hint_tests {
+    use super::db_error_hint;
+
+    /// N97 / C11: đường dẫn tài liệu trong thông báo DB hỏng phải là tệp có thật
+    /// trong repo — thông báo từng dẫn tới `docs/02-van-hanh/…` chỉ còn ở lưu trữ.
+    #[test]
+    fn n97_thong_bao_db_hong_dan_toi_tai_lieu_co_that() {
+        let goi_y = db_error_hint("database disk image is malformed");
+        let duong_dan = goi_y
+            .split('`')
+            .find(|doan| doan.starts_with("docs/") && doan.ends_with(".md"))
+            .unwrap_or_else(|| panic!("thông báo không nêu đường dẫn docs/*.md: {goi_y}"));
+        let goc_repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("liva-native-core nằm trong thư mục gốc repo");
+        let tep = goc_repo.join(duong_dan);
+        assert!(
+            tep.is_file(),
+            "thông báo dẫn tới tệp không tồn tại: {}",
+            tep.display()
+        );
+        // Tài liệu đó phải thật sự nói về khôi phục, không chỉ trùng tên.
+        let noi_dung = std::fs::read_to_string(&tep).unwrap();
+        assert!(
+            noi_dung.contains("restore_database"),
+            "{} không mô tả khôi phục",
+            tep.display()
+        );
+        assert!(
+            db_error_hint("file is not a database").contains(duong_dan),
+            "hai dạng lỗi hỏng DB phải cùng một hướng dẫn"
+        );
+    }
+}
+
 /// Load the configured router model into the LLM engine. `force=false` only
 /// fills an empty engine (startup autoload); `force=true` also swaps when the
 /// configured file differs from the loaded one (after update_config).
+///
+/// Chỉ ghi nhật ký lỗi; chỗ cần biết lý do cụ thể (Setup sau khi tải xong) gọi
+/// [`try_load_configured_router_model`].
 pub async fn load_configured_router_model(state: Arc<AppState>, force: bool) {
+    // Lỗi đã được `try_…` ghi nhật ký tại chỗ xảy ra.
+    let _ = try_load_configured_router_model(state, force).await;
+}
+
+/// Quyết định nạp router (hàm thuần, để test bảng).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouterLoadDecision {
+    /// Engine rỗng, hoặc đang giữ model khác mà người gọi được phép tráo.
+    LoadNew,
+    /// Engine đã giữ đúng model cấu hình.
+    AlreadyLoaded,
+    /// Engine giữ model khác và người gọi (autoload) không được tráo ngầm.
+    Refuse(&'static str),
+}
+
+/// `loaded`: đường dẫn model engine đang giữ (None khi engine rỗng). `force`:
+/// `true` cho Setup sau khi tải và `update_config` (được tráo); `false` cho
+/// autoload lúc khởi động (chỉ điền engine rỗng, không tráo ngầm).
+pub fn decide_router_load(
+    loaded: Option<&std::path::Path>,
+    configured: &std::path::Path,
+    force: bool,
+) -> RouterLoadDecision {
+    match loaded {
+        None => RouterLoadDecision::LoadNew,
+        Some(p) if p == configured => RouterLoadDecision::AlreadyLoaded,
+        Some(_) if force => RouterLoadDecision::LoadNew,
+        Some(_) => {
+            RouterLoadDecision::Refuse("Model đang chạy khác cấu hình. Hãy kiểm tra model đã chọn.")
+        }
+    }
+}
+
+#[cfg(test)]
+mod decide_router_load_tests {
+    use super::{RouterLoadDecision as D, decide_router_load as dec};
+    use std::path::Path;
+
+    #[test]
+    fn ac01_bang_quyet_dinh_nap_router() {
+        let a = Path::new("a.gguf");
+        let b = Path::new("b.gguf");
+        // Engine rỗng: nạp, bất kể force.
+        assert_eq!(dec(None, b, false), D::LoadNew);
+        assert_eq!(dec(None, b, true), D::LoadNew);
+        // Cùng đường dẫn: không nạp lại.
+        assert_eq!(dec(Some(b), b, false), D::AlreadyLoaded);
+        assert_eq!(dec(Some(b), b, true), D::AlreadyLoaded);
+        // Khác đường dẫn từ Setup/update_config (force): tráo sang model cấu hình.
+        assert_eq!(dec(Some(a), b, true), D::LoadNew);
+        // Khác đường dẫn từ autoload: từ chối, không tráo ngầm, không báo sẵn sàng.
+        assert!(matches!(dec(Some(a), b, false), D::Refuse(_)));
+    }
+
+    #[test]
+    fn ac01_ly_do_tu_choi_khong_lo_duong_dan() {
+        let D::Refuse(why) = dec(
+            Some(Path::new("/x/y/a.gguf")),
+            Path::new("/x/y/b.gguf"),
+            false,
+        ) else {
+            panic!("phải từ chối")
+        };
+        assert!(!why.contains('/') && !why.contains('\\') && !why.contains(".gguf"));
+    }
+}
+
+/// Như [`load_configured_router_model`] nhưng trả lý do khi nạp lỗi, để Setup
+/// không báo "sẵn sàng" khi model chưa thật sự nạp.
+pub async fn try_load_configured_router_model(
+    state: Arc<AppState>,
+    force: bool,
+) -> Result<RouterLoadOutcome, String> {
     let Some(model_path) = configured_router_model_path() else {
         tracing::info!("LLM provider is not 'local'; skipping router model load");
-        return;
+        return Ok(RouterLoadOutcome::Skipped(
+            "nhà cung cấp LLM không phải local nên không có model cục bộ để nạp".to_string(),
+        ));
     };
     let Some(router) = state.llm.router() else {
         tracing::warn!("LLM service has no engine (test actor); skipping router model load");
-        return;
+        return Ok(RouterLoadOutcome::Skipped(
+            "dịch vụ LLM không có engine".to_string(),
+        ));
     };
     let models_dir = configured_models_dir();
     let model_path = match verify_model_artifact_async(models_dir.clone(), model_path.clone()).await
@@ -440,7 +554,7 @@ pub async fn load_configured_router_model(state: Arc<AppState>, force: bool) {
         Ok(path) => path,
         Err(error) => {
             tracing::error!("Từ chối nạp router model {:?}: {}", model_path, error);
-            return;
+            return Err("Xác minh tệp model thất bại. Hãy kiểm tra lại gói tải.".to_string());
         }
     };
     let mmproj_path = match configured_mmproj_path() {
@@ -459,16 +573,33 @@ pub async fn load_configured_router_model(state: Arc<AppState>, force: bool) {
     // Keep the vision projector path current so `vision:ask` can lazily build
     // the multimodal context for a VL model.
     llm_manager.set_mmproj_path(mmproj_path);
-    if llm_manager.engine.is_some() && (!force || llm_manager.current_model_path == model_path) {
-        return;
+    let loaded = llm_manager
+        .engine
+        .is_some()
+        .then(|| llm_manager.current_model_path.clone());
+    match decide_router_load(loaded.as_deref(), &model_path, force) {
+        RouterLoadDecision::AlreadyLoaded => return Ok(RouterLoadOutcome::AlreadyLoaded),
+        RouterLoadDecision::Refuse(why) => {
+            tracing::warn!(
+                "Từ chối tráo ngầm router model: đang chạy {:?}, cấu hình {:?}",
+                loaded,
+                model_path
+            );
+            return Err(why.to_string());
+        }
+        RouterLoadDecision::LoadNew => {}
     }
     tracing::info!("Loading router model {:?}...", model_path);
     match llm_manager.swap_model(&model_path, None, None, None).await {
         Ok(()) => {
             tracing::info!("Router model loaded: {:?}", model_path);
             warm_up_router_prefix(llm_manager).await;
+            Ok(RouterLoadOutcome::Loaded)
         }
-        Err(e) => tracing::error!("Failed to load router model {:?}: {}", model_path, e),
+        Err(e) => {
+            tracing::error!("Failed to load router model {:?}: {}", model_path, e);
+            Err("Không nạp được model vào engine. Kiểm tra nhật ký cục bộ.".to_string())
+        }
     }
 }
 
@@ -894,8 +1025,8 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
     let memories =
         agent::graph::recall_context_scoped(&state, &last_user_text, &memory_scope).await;
     let llm::prompt::chat_prompt::ChatPromptSlices {
-        slices: prompt_slices,
-        selection: prompt_selection,
+        slices: mut prompt_slices,
+        selection: mut prompt_selection,
     } = llm::prompt::chat_prompt::build_chat_prompt_slices(
         raw_messages,
         latest_user_idx,
@@ -974,6 +1105,24 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
 
     let start_instant = std::time::Instant::now();
     let (model_tx, model_rx) = tokio::sync::oneshot::channel();
+    // Vé huỷ theo lượt: cấp trước khi chạy công cụ và trước khi chờ khoá engine.
+    let turn_ticket = llm::engine::issue_turn_ticket();
+
+    let tool_event_tx = tx.as_ref().filter(|_| stream);
+    if let Some(ket_qua) = llm::tool_calling::weather_for_typed_turn(
+        &state,
+        &last_user_text,
+        &principal,
+        tool_event_tx,
+    )
+    .await
+    {
+        llm::prompt::chat_prompt::push_tool_result(
+            &mut prompt_slices,
+            &mut prompt_selection,
+            ket_qua,
+        );
+    }
 
     // Sinh trên luồng blocking, giữ khoá engine suốt lượt: `generate_budgeted_completion_from_slices_dual_channel`
     // cắt prompt theo ngân sách context (thay vì để llama.cpp từ chối prompt quá dài)
@@ -986,8 +1135,6 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
     // N14 / K264: Trần token sinh lấy từ payload (`max_tokens`/`maxTokens`), nếu thiếu
     // đọc từ `LivaConfig` (`ai.maxTokens`), chỉ về `None` khi cả hai đều thiếu hoặc sai.
     let request_cap = gen_params.max_tokens;
-    // Vé huỷ theo lượt: cấp ngay khi nhận request, trước khi chờ khoá engine.
-    let turn_ticket = llm::engine::issue_turn_ticket();
     let completion_res = tokio::task::spawn_blocking(move || {
         let _ticket_scope = llm::engine::adopt_turn_ticket(turn_ticket);
         let mut llm_manager = router.blocking_lock();

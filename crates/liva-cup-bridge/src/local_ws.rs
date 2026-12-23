@@ -42,6 +42,7 @@ use crate::protocol::{
 use crate::static_files::{StaticPathError, StaticWebDir, content_type_for, inject_cup_token_meta};
 use crate::store::ct_eq_str;
 use crate::upstream::{DownstreamPacket, UpstreamCommand, ensure_loopback_bind};
+use crate::wake_mode::decode_wake_pcm_b64;
 
 const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(20);
 const ACCEPT_BACKOFF_MAX: Duration = Duration::from_millis(500);
@@ -71,6 +72,8 @@ pub(crate) struct LocalAppState {
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
     offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    wake_audio_tx: Option<mpsc::Sender<Bytes>>,
+    wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
 }
 
@@ -87,6 +90,8 @@ pub(crate) async fn bind_and_prepare(
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
     offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    wake_audio_tx: Option<mpsc::Sender<Bytes>>,
+    wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
 ) -> Result<(SocketAddr, TcpListener, Arc<LocalAppState>), BridgeError> {
     ensure_loopback_bind(bind_addr)?;
@@ -113,6 +118,8 @@ pub(crate) async fn bind_and_prepare(
         ui_broker,
         mic_mute,
         offline_audio_tx,
+        wake_audio_tx,
+        wake_status_rx,
         pairing_gate,
     });
     Ok((bound_addr, listener, state))
@@ -417,6 +424,8 @@ async fn handle_ws_upgrade_request(
     let ui_broker = Arc::clone(&state.ui_broker);
     let mic_mute = Arc::clone(&state.mic_mute);
     let offline_audio_tx = state.offline_audio_tx.clone();
+    let wake_audio_tx = state.wake_audio_tx.clone();
+    let wake_status_rx = state.wake_status_rx.clone();
     let pairing_gate = state.pairing_gate.clone();
 
     tokio::spawn(async move {
@@ -438,6 +447,8 @@ async fn handle_ws_upgrade_request(
                     ui_broker,
                     mic_mute,
                     offline_audio_tx,
+                    wake_audio_tx,
+                    wake_status_rx,
                     pairing_gate,
                 )
                 .await;
@@ -473,6 +484,8 @@ async fn serve_ws_client(
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
     offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    wake_audio_tx: Option<mpsc::Sender<Bytes>>,
+    wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
 ) {
     let _ui_guard = ui_broker.on_client_connected();
@@ -486,6 +499,12 @@ async fn serve_ws_client(
         *mic_muted = mic_mute.is_muted();
     }
     if let Ok(json) = serde_json::to_string(&initial_status)
+        && ws_sink.send(Message::Text(json)).await.is_err()
+    {
+        return;
+    }
+    let initial_wake_status = wake_status_rx.borrow().clone();
+    if let Ok(json) = serde_json::to_string(&initial_wake_status)
         && ws_sink.send(Message::Text(json)).await.is_err()
     {
         return;
@@ -646,6 +665,22 @@ async fn serve_ws_client(
                             }
                             Ok(ClientControlCommand::PairingCameraCancel) => {
                                 pairing_gate.try_cancel();
+                            }
+                            Ok(ClientControlCommand::WakePcm { pcm_b64 }) => {
+                                // Khung wake_pcm CHỈ đi cục bộ vào sidecar liva-cup-wake;
+                                // TUYỆT ĐỐI không gửi qua cmd_tx / upstream PC.
+                                if !mic_mute.is_muted()
+                                    && let Some(ref tx) = wake_audio_tx
+                                {
+                                    match decode_wake_pcm_b64(&pcm_b64) {
+                                        Ok(pcm) => {
+                                            let _ = tx.try_send(pcm);
+                                        }
+                                        Err(err) => {
+                                            debug!(error = %err, "bỏ qua wake_pcm không hợp lệ");
+                                        }
+                                    }
+                                }
                             }
                             Err(err) => {
                                 let ev = BridgeControlEvent::Error {

@@ -298,14 +298,14 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
     dispatchPointer(window, "pointerup", { button: 0, clientX: 101, clientY: 101 });
     expect(bridgeMocks.triggerMotion).toHaveBeenCalledTimes(1);
 
-    // Kéo chuột sang phải nhanh -> setDangleState(true), thả -> setDangleState(false), playGesture('nod')
+    // Kéo chuột sang phải nhanh -> setDangleState(true), thả -> setDangleState(false), không gật đầu
     dispatchPointer(hitEl, "pointerdown", { button: 0, clientX: 100, clientY: 200 });
     vi.advanceTimersByTime(16);
     dispatchPointer(window, "pointermove", { button: 0, clientX: 220, clientY: 200 });
-    expect(bridgeMocks.setDangleState).toHaveBeenCalledWith(true, expect.any(Number));
+    expect(bridgeMocks.setDangleState).toHaveBeenCalledWith(true, { x: expect.any(Number), y: expect.any(Number) });
     dispatchPointer(window, "pointerup", { button: 0, clientX: 220, clientY: 200 });
-    expect(bridgeMocks.setDangleState).toHaveBeenLastCalledWith(false, 0);
-    expect(bridgeMocks.playGesture).toHaveBeenCalledWith("nod");
+    expect(bridgeMocks.setDangleState).toHaveBeenLastCalledWith(false);
+    expect(bridgeMocks.playGesture).not.toHaveBeenCalledWith("nod");
 
     // Double-click trên canvas và dockToCorner('left'|'right'|'auto') -> chạy tới đúng góc đích & gọi triggerMotion
     const vrmExposed = (
@@ -322,8 +322,8 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
     expect(typeof frameLoop).toBe("function");
     const stepLocomotion = () => {
       // Sau U33 (#78), fixedLocomotionStep kẹp dt <= MAX_FRAME_DELTA (0.05s) mỗi frame,
-      // nên cần 120 bước (~6s mô phỏng) để nhân vật chạy hết quãng 0.08 <-> 0.90.
-      for (let i = 0; i < 120; i++) frameLoop?.(0.05);
+      // nên cần 260 bước (~13s mô phỏng) để nhân vật đi bộ hết quãng 0.08 <-> 0.90.
+      for (let i = 0; i < 260; i++) frameLoop?.(0.05);
     };
 
     bridgeMocks.triggerMotion.mockClear();
@@ -405,12 +405,14 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
     dispatchPointer(hitEl, "pointerdown", { button: 0, clientX: 500, clientY: 300 });
     vi.advanceTimersByTime(16);
     dispatchPointer(window, "pointermove", { button: 0, clientX: 20, clientY: 300 });
-    expect(bridgeMocks.setDangleState).toHaveBeenCalledWith(true, expect.any(Number));
+    expect(bridgeMocks.setDangleState).toHaveBeenCalledWith(true, { x: expect.any(Number), y: expect.any(Number) });
     expect(exposed.locomotionSnapshot().x).toBeLessThan(0.1);
     dispatchPointer(window, "pointerup", { button: 0, clientX: 20, clientY: 300 });
-    expect(bridgeMocks.setDangleState).toHaveBeenLastCalledWith(false, 0);
-    expect(bridgeMocks.playGesture).toHaveBeenCalledWith("nod");
+    expect(bridgeMocks.setDangleState).toHaveBeenLastCalledWith(false);
+    expect(bridgeMocks.playGesture).not.toHaveBeenCalledWith("nod");
 
+    // Rơi và đáp xong mới đi về
+    vi.advanceTimersByTime(2000);
     step();
     expect(exposed.locomotionSnapshot().x).toBeCloseTo(0.5, 2);
 

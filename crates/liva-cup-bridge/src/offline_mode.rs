@@ -13,6 +13,7 @@
 //! - Khi PC nối lại (`ConnectionState::Connected`): cho lệnh đang xử lý hoàn tất tối đa `drain_timeout`
 //!   (mặc định 3 s) rồi tắt hẳn sidecar (reap tiến trình thật), nhưng giữ hẹn giờ cục bộ tiếp tục chạy.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -64,6 +65,22 @@ pub const MAX_MODEL_DIR_BYTES: u64 = 512 * 1024 * 1024;
 /// Kích thước hàng đợi khung PCM16 đẩy vào sidecar (bỏ khung cũ khi đầy, không chặn WS).
 pub const OFFLINE_AUDIO_CHANNEL_CAPACITY: usize = 64;
 
+/// Số lần tối đa tự khởi chạy lại sidecar trong `DEFAULT_OFFLINE_RESTART_WINDOW` (KA90 / N94).
+pub const DEFAULT_OFFLINE_MAX_RESTARTS: usize = 3;
+
+/// Cửa sổ thời gian đếm số lần khởi chạy lại sidecar (10 phút — KA90 / N94).
+pub const DEFAULT_OFFLINE_RESTART_WINDOW: Duration = Duration::from_secs(600);
+
+/// Giãn cách mặc định giữa các lần khởi chạy lại sidecar (lần 1/2/3).
+pub const DEFAULT_OFFLINE_RESTART_BACKOFFS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+];
+
+/// Kích thước kênh chuyển dòng JSON đầy đủ từ tác vụ đọc stdout sidecar về vòng điều khiển.
+const SIDECAR_LINE_CHANNEL_CAPACITY: usize = 16;
+
 /// Thời gian chờ ngắn cho sidecar thoát hợp tác sau khi đóng stdin trước khi gửi SIGKILL.
 const GRACEFUL_EXIT_WAIT: Duration = Duration::from_millis(250);
 
@@ -107,6 +124,12 @@ pub struct OfflineAsrConfig {
     pub tz_offset_minutes: i32,
     /// Ngưỡng độ tin cậy tối thiểu `[0.0, 1.0]` của dòng JSON từ sidecar (mặc định `0.0`).
     pub min_confidence: f32,
+    /// Số lần tối đa tự khởi chạy lại sidecar trong `restart_window` (mặc định `3`).
+    pub max_restarts: usize,
+    /// Cửa sổ thời gian đếm lượt khởi chạy lại sidecar (mặc định 10 phút).
+    pub restart_window: Duration,
+    /// Giãn cách theo từng lần thử lại (vượt quá chiều dài thì lặp phần tử cuối).
+    pub restart_backoffs: Vec<Duration>,
 }
 
 impl Default for OfflineAsrConfig {
@@ -121,6 +144,9 @@ impl Default for OfflineAsrConfig {
             drain_timeout: DEFAULT_OFFLINE_DRAIN_TIMEOUT,
             tz_offset_minutes: DEFAULT_OFFLINE_TZ_OFFSET_MINUTES,
             min_confidence: 0.0,
+            max_restarts: DEFAULT_OFFLINE_MAX_RESTARTS,
+            restart_window: DEFAULT_OFFLINE_RESTART_WINDOW,
+            restart_backoffs: DEFAULT_OFFLINE_RESTART_BACKOFFS.to_vec(),
         }
     }
 }
@@ -133,13 +159,28 @@ impl OfflineAsrConfig {
 }
 
 /// Dòng JSON hợp đồng stdout của sidecar ASR (không phụ thuộc engine Vosk hay sherpa-onnx).
+///
+/// `confidence` bắt buộc phải có mặt và nằm trong `[0.0, 1.0]` (KA90 / N94).
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct SidecarTranscriptLine {
     pub text: String,
-    #[serde(default)]
     pub confidence: f32,
     #[serde(default)]
     pub decode_ms: u64,
+}
+
+/// Kiểm tra và phân tích cờ ngưỡng độ tin cậy tối thiểu `--offline-asr-min-confidence` (`[0.0, 1.0]`).
+pub fn parse_offline_min_confidence(raw: &str) -> Result<f32, String> {
+    let val: f32 = raw
+        .trim()
+        .parse()
+        .map_err(|_| format!("ngưỡng độ tin cậy không phải số thực hợp lệ: {raw}"))?;
+    if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+        return Err(format!(
+            "ngưỡng độ tin cậy phải hữu hạn và nằm trong [0.0, 1.0], nhận {raw}"
+        ));
+    }
+    Ok(val)
 }
 
 /// Trạng thái quan sát trực tiếp (atomic, lock-free) cho kiểm thử & chẩn đoán.
@@ -289,7 +330,71 @@ pub fn build_wpctl_args(cmd: VolumeCommand) -> Vec<String> {
     }
 }
 
-/// Bộ thực thi âm lượng thật trên Raspberry Pi / Linux PipeWire gọi trực tiếp `wpctl` không qua shell.
+/// Kiểm tra sink mặc định hiện tại là ReSpeaker XVF3800 bằng đúng quy tắc dùng chung với
+/// `/health` (`health::parse_wpctl_inspect_value` + `health::is_xvf3800_sink`) trước khi
+/// chỉnh âm lượng (KA87 / N89 phần 3). Giữ gọn tại đây để dễ chuyển sang tiến trình phiên người dùng.
+async fn ensure_default_sink_is_xvf3800(wpctl_bin: &Path) -> Result<(), String> {
+    let output = Command::new(wpctl_bin)
+        .args(["inspect", "@DEFAULT_AUDIO_SINK@"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|err| format!("từ chối chỉnh âm lượng: không gọi được wpctl inspect: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "từ chối chỉnh âm lượng: không dò được sink mặc định qua wpctl (exit {:?})",
+            output.status.code()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let sink_name =
+        crate::health::parse_wpctl_inspect_value(&stdout, "node.name").ok_or_else(|| {
+            "từ chối chỉnh âm lượng: không đọc được node.name của sink mặc định".to_string()
+        })?;
+    if !crate::health::is_xvf3800_sink(Some(sink_name.as_str())) {
+        return Err(format!(
+            "từ chối chỉnh âm lượng: sink mặc định '{sink_name}' không phải ReSpeaker XVF3800"
+        ));
+    }
+    Ok(())
+}
+
+/// Chạy một lệnh âm lượng bằng `wpctl_bin` (không qua shell) sau khi qua cổng chặn sink XVF3800.
+/// Đây là phần chạy THẬT, chỉ được gọi trong tiến trình có PipeWire của phiên người dùng
+/// (`session_audio` helper, N89 phần 2); bridge hệ thống gọi nó qua `SessionAudioVolumeExecutor`.
+pub(crate) async fn execute_volume_with_wpctl(
+    wpctl_bin: &Path,
+    cmd: VolumeCommand,
+) -> Result<String, String> {
+    ensure_default_sink_is_xvf3800(wpctl_bin).await?;
+    let args = build_wpctl_args(cmd);
+    let output = Command::new(wpctl_bin)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|err| format!("không gọi được wpctl: {err}"))?;
+    if output.status.success() {
+        Ok(format_volume_result_text(cmd))
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!(
+            "wpctl thoát lỗi ({:?}): {}",
+            output.status.code(),
+            stderr.trim()
+        ))
+    }
+}
+
+/// Bộ thực thi âm lượng gọi TRỰC TIẾP `wpctl` trong chính tiến trình này, không qua shell.
+/// Chỉ đúng khi tiến trình đang chạy trong phiên người dùng có PipeWire; bridge hệ thống
+/// (`User=liva`, `ProtectHome=true`) không với tới PipeWire đó nên dùng `SessionAudioVolumeExecutor`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WpctlVolumeExecutor;
 
@@ -298,28 +403,7 @@ impl VolumeExecutor for WpctlVolumeExecutor {
         &'a self,
         cmd: VolumeCommand,
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
-        Box::pin(async move {
-            let args = build_wpctl_args(cmd);
-            let output = Command::new("wpctl")
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output()
-                .await
-                .map_err(|err| format!("không gọi được wpctl: {err}"))?;
-            if output.status.success() {
-                Ok(format_volume_result_text(cmd))
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                Err(format!(
-                    "wpctl thoát lỗi ({:?}): {}",
-                    output.status.code(),
-                    stderr.trim()
-                ))
-            }
-        })
+        Box::pin(async move { execute_volume_with_wpctl(Path::new("wpctl"), cmd).await })
     }
 }
 
@@ -581,12 +665,21 @@ impl LocalTimerState {
         match cmd {
             TimerCommand::Set { duration_secs } => {
                 let clamped = duration_secs.clamp(MIN_TIMER_SECS, MAX_TIMER_SECS);
+                let replaced = self.deadline.is_some() || self.ringing;
                 self.deadline = Some(now + Duration::from_secs(u64::from(clamped)));
                 self.ringing = false;
+                let text = if replaced {
+                    format!(
+                        "Đã thay hẹn giờ cũ bằng hẹn giờ cục bộ {}.",
+                        format_duration_vi(clamped)
+                    )
+                } else {
+                    format!("Đã đặt hẹn giờ cục bộ {}.", format_duration_vi(clamped))
+                };
                 BridgeControlEvent::OfflineCommandResult {
                     kind: "timer".to_string(),
                     ok: true,
-                    text: format!("Đã đặt hẹn giờ cục bộ {}.", format_duration_vi(clamped)),
+                    text,
                     spoken_time_hm: None,
                     unix_timestamp_secs: None,
                     volume_percent: None,
@@ -650,17 +743,44 @@ impl LocalTimerState {
                 }
             }
             TimerCommand::DismissAlarm => {
-                self.deadline = None;
-                self.ringing = false;
-                BridgeControlEvent::OfflineCommandResult {
-                    kind: "timer".to_string(),
-                    ok: true,
-                    text: "Đã tắt chuông hẹn giờ cục bộ.".to_string(),
-                    spoken_time_hm: None,
-                    unix_timestamp_secs: None,
-                    volume_percent: None,
-                    timer_remaining_secs: Some(0),
-                    timer_state: Some("dismissed".to_string()),
+                if self.ringing {
+                    self.deadline = None;
+                    self.ringing = false;
+                    BridgeControlEvent::OfflineCommandResult {
+                        kind: "timer".to_string(),
+                        ok: true,
+                        text: "Đã tắt chuông hẹn giờ cục bộ.".to_string(),
+                        spoken_time_hm: None,
+                        unix_timestamp_secs: None,
+                        volume_percent: None,
+                        timer_remaining_secs: Some(0),
+                        timer_state: Some("dismissed".to_string()),
+                    }
+                } else if let Some(rem) = self.remaining_secs(now) {
+                    BridgeControlEvent::OfflineCommandResult {
+                        kind: "timer".to_string(),
+                        ok: false,
+                        text: format!(
+                            "Không có chuông nào đang reo; hẹn giờ cục bộ vẫn còn {}.",
+                            format_duration_vi(rem)
+                        ),
+                        spoken_time_hm: None,
+                        unix_timestamp_secs: None,
+                        volume_percent: None,
+                        timer_remaining_secs: Some(rem),
+                        timer_state: Some("running".to_string()),
+                    }
+                } else {
+                    BridgeControlEvent::OfflineCommandResult {
+                        kind: "timer".to_string(),
+                        ok: false,
+                        text: "Hiện không có chuông nào đang reo.".to_string(),
+                        spoken_time_hm: None,
+                        unix_timestamp_secs: None,
+                        volume_percent: None,
+                        timer_remaining_secs: None,
+                        timer_state: Some("idle".to_string()),
+                    }
                 }
             }
         }
@@ -700,11 +820,44 @@ fn format_duration_vi(secs: u32) -> String {
 }
 
 /// Handle nội bộ cho một tiến trình sidecar ASR đang sống.
+///
+/// Việc đọc stdout chạy trong một tác vụ riêng giữ `BufReader` và bộ đệm tới hết dòng,
+/// gửi từng dòng hoàn chỉnh qua kênh có biên `line_rx` để `tokio::select!` không bao giờ
+/// huỷ giữa chừng và làm mất phần đầu dòng JSON (KA90 / N94).
 struct RunningSidecar {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    line_rx: mpsc::Receiver<std::io::Result<String>>,
+    reader_task: tokio::task::JoinHandle<()>,
     pid: Option<u32>,
+}
+
+fn spawn_stdout_reader(
+    stdout: ChildStdout,
+) -> (
+    mpsc::Receiver<std::io::Result<String>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (line_tx, line_rx) = mpsc::channel(SIDECAR_LINE_CHANNEL_CAPACITY);
+    let task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::with_capacity(512);
+        loop {
+            match read_bounded_line(&mut reader, &mut buf).await {
+                Ok(Some(line)) => {
+                    if line_tx.send(Ok(line)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    let _ = line_tx.send(Err(err)).await;
+                    break;
+                }
+            }
+        }
+    });
+    (line_rx, task)
 }
 
 impl RunningSidecar {
@@ -777,10 +930,13 @@ impl RunningSidecar {
             OfflineError::SpawnFailed("không lấy được stdout của sidecar".to_string())
         })?;
 
+        let (line_rx, reader_task) = spawn_stdout_reader(stdout);
+
         Ok(Self {
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            line_rx,
+            reader_task,
             pid,
         })
     }
@@ -812,19 +968,13 @@ impl RunningSidecar {
         let deadline = Instant::now() + wait_limit.min(DEFAULT_OFFLINE_DRAIN_TIMEOUT);
 
         if allow_drain && !mic_mute.is_muted() {
-            let mut drain_buf = Vec::with_capacity(256);
             loop {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() || mic_mute.is_muted() {
                     break;
                 }
-                match tokio::time::timeout(
-                    remaining,
-                    read_bounded_line(&mut self.stdout, &mut drain_buf),
-                )
-                .await
-                {
-                    Ok(Ok(Some(line))) => {
+                match tokio::time::timeout(remaining, self.line_rx.recv()).await {
+                    Ok(Some(Ok(line))) => {
                         if !mic_mute.is_muted() {
                             let _ = handle_sidecar_transcript(
                                 &line,
@@ -838,7 +988,7 @@ impl RunningSidecar {
                             .await;
                         }
                     }
-                    Ok(Ok(None)) | Ok(Err(_)) | Err(_) => break,
+                    Ok(None) | Ok(Some(Err(_))) | Err(_) => break,
                 }
             }
         }
@@ -851,6 +1001,10 @@ impl RunningSidecar {
         {
             let _ = self.child.start_kill();
             let _ = self.child.wait().await;
+        }
+        drop(self.line_rx);
+        if !self.reader_task.is_finished() {
+            self.reader_task.abort();
         }
     }
 }
@@ -939,6 +1093,8 @@ pub async fn handle_sidecar_transcript(
     };
     if !parsed_json.confidence.is_finite()
         || parsed_json.confidence < 0.0
+        || parsed_json.confidence > 1.0
+        || !min_confidence.is_finite()
         || parsed_json.confidence < min_confidence
     {
         return None;
@@ -998,6 +1154,168 @@ pub async fn handle_sidecar_transcript(
     Some(cmd)
 }
 
+/// Phân loại lỗi khởi chạy sidecar vĩnh viễn (chặn cả phiên, không thử lại).
+fn permanent_offline_error_reason(err: &OfflineError) -> Option<&'static str> {
+    match err {
+        OfflineError::ModelHashMismatch { .. } => Some("model_hash_mismatch"),
+        OfflineError::InvalidModelDir(_) => Some("invalid_model_dir"),
+        OfflineError::InvalidConfig(_) => Some("invalid_config"),
+        _ => None,
+    }
+}
+
+fn restart_backoff(backoffs: &[Duration], attempt_idx: usize) -> Duration {
+    backoffs
+        .get(attempt_idx)
+        .copied()
+        .or_else(|| backoffs.last().copied())
+        .unwrap_or(Duration::from_secs(1))
+}
+
+/// Xả bỏ toàn bộ PCM16 cũ tích lại khi sidecar chết hoặc đang xác minh model.
+fn drain_stale_pcm(audio_rx: &mut mpsc::Receiver<Bytes>) {
+    while audio_rx.try_recv().is_ok() {}
+}
+
+/// Theo dõi hạn mức tự khởi chạy lại sidecar trong cửa sổ trượt `restart_window` (KA90 / N94).
+#[derive(Debug, Default)]
+struct RestartTracker {
+    attempts: VecDeque<Instant>,
+    pending_at: Option<Instant>,
+    crash_blocked: bool,
+}
+
+impl RestartTracker {
+    fn reset_for_transition(&mut self) {
+        self.attempts.clear();
+        self.pending_at = None;
+        self.crash_blocked = false;
+    }
+
+    /// Ghi nhận một lần sidecar thoát hoặc lỗi khởi chạy tạm thời.
+    /// Trả `Some(delay)` nếu còn lượt để hẹn thử lại; trả `None` nếu đã hết lượt (`sidecar_crashed`).
+    fn record_failure(&mut self, cfg: &OfflineAsrConfig, now: Instant) -> Option<Duration> {
+        while let Some(&front) = self.attempts.front() {
+            if now.saturating_duration_since(front) >= cfg.restart_window {
+                self.attempts.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.attempts.len() >= cfg.max_restarts {
+            self.pending_at = None;
+            self.crash_blocked = true;
+            return None;
+        }
+        let delay = restart_backoff(&cfg.restart_backoffs, self.attempts.len());
+        self.attempts.push_back(now);
+        self.pending_at = Some(now + delay);
+        Some(delay)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_spawn_sidecar(
+    cfg: &OfflineAsrConfig,
+    mic_mute: &MicMuteState,
+    status_rx: &watch::Receiver<BridgeControlEvent>,
+    audio_rx: &mut mpsc::Receiver<Bytes>,
+    downstream_tx: &broadcast::Sender<DownstreamPacket>,
+    clock: &dyn OfflineClock,
+    volume_exec: &dyn VolumeExecutor,
+    timer: &mut LocalTimerState,
+    telemetry: &OfflineRuntimeTelemetry,
+    sidecar: &mut Option<RunningSidecar>,
+    hash_failed_for_session: &mut bool,
+    restarts: &mut RestartTracker,
+) {
+    match RunningSidecar::spawn_verified(cfg).await {
+        Ok(proc_handle) => {
+            // Chặn cuộc đua nếu mic bị tắt hoặc PC vừa nối lại trong lúc đang băm model.
+            if mic_mute.is_muted()
+                || connection_from_status(&status_rx.borrow()) == ConnectionState::Connected
+            {
+                proc_handle
+                    .stop_and_reap(
+                        GRACEFUL_EXIT_WAIT,
+                        false,
+                        cfg,
+                        mic_mute,
+                        clock,
+                        volume_exec,
+                        timer,
+                        downstream_tx,
+                    )
+                    .await;
+                telemetry.set_active(false);
+                telemetry.set_sidecar_pid(None);
+                return;
+            }
+            // Không đưa PCM16 tích tụ lúc sidecar chết hoặc đang băm model vào sidecar mới.
+            drain_stale_pcm(audio_rx);
+            let pid = proc_handle.pid;
+            telemetry.set_active(true);
+            telemetry.set_sidecar_pid(pid);
+            info!(
+                ?pid,
+                "bật chế độ lệnh ngoại tuyến cục bộ (sidecar ASR đã chạy)"
+            );
+            *sidecar = Some(proc_handle);
+            let _ = downstream_tx.send(DownstreamPacket::Control(
+                BridgeControlEvent::OfflineModeStatus {
+                    active: true,
+                    sidecar_running: true,
+                    reason: None,
+                },
+            ));
+        }
+        Err(err) => {
+            telemetry.set_active(false);
+            telemetry.set_sidecar_pid(None);
+            if let Some(reason_code) = permanent_offline_error_reason(&err) {
+                *hash_failed_for_session = true;
+                restarts.pending_at = None;
+                warn!(error = %err, reason = reason_code, "từ chối khởi chạy sidecar ASR ngoại tuyến (fail-closed)");
+                let _ = downstream_tx.send(DownstreamPacket::Control(
+                    BridgeControlEvent::OfflineModeStatus {
+                        active: false,
+                        sidecar_running: false,
+                        reason: Some(reason_code.to_string()),
+                    },
+                ));
+            } else if let Some(delay) = restarts.record_failure(cfg, Instant::now()) {
+                warn!(
+                    error = %err,
+                    attempt = restarts.attempts.len(),
+                    max_restarts = cfg.max_restarts,
+                    delay_ms = delay.as_millis() as u64,
+                    "khởi chạy sidecar ASR ngoại tuyến thất bại tạm thời, hẹn thử lại"
+                );
+                let _ = downstream_tx.send(DownstreamPacket::Control(
+                    BridgeControlEvent::OfflineModeStatus {
+                        active: false,
+                        sidecar_running: false,
+                        reason: Some("sidecar_spawn_failed".to_string()),
+                    },
+                ));
+            } else {
+                warn!(
+                    error = %err,
+                    max_restarts = cfg.max_restarts,
+                    "hết lượt khởi chạy lại sidecar ASR ngoại tuyến sau lỗi khởi chạy"
+                );
+                let _ = downstream_tx.send(DownstreamPacket::Control(
+                    BridgeControlEvent::OfflineModeStatus {
+                        active: false,
+                        sidecar_running: false,
+                        reason: Some("sidecar_crashed".to_string()),
+                    },
+                ));
+            }
+        }
+    }
+}
+
 /// Vòng điều khiển nền quản lý chế độ ngoại tuyến, vòng đời sidecar ASR và bộ hẹn giờ cục bộ.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_offline_controller(
@@ -1016,7 +1334,7 @@ pub(crate) async fn run_offline_controller(
     let mut timer = LocalTimerState::default();
     let mut sidecar: Option<RunningSidecar> = None;
     let mut hash_failed_for_session = false;
-    let mut line_buf = Vec::with_capacity(512);
+    let mut restarts = RestartTracker::default();
     let mut tick = tokio::time::interval(STATE_TICK_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -1033,49 +1351,28 @@ pub(crate) async fn run_offline_controller(
 
         if let Some(next_active) = machine.evaluate(conn, muted, now) {
             if next_active {
-                if !hash_failed_for_session {
-                    match RunningSidecar::spawn_verified(&cfg).await {
-                        Ok(proc_handle) => {
-                            let pid = proc_handle.pid;
-                            telemetry.set_active(true);
-                            telemetry.set_sidecar_pid(pid);
-                            info!(
-                                ?pid,
-                                "bật chế độ lệnh ngoại tuyến cục bộ (sidecar ASR đã chạy)"
-                            );
-                            sidecar = Some(proc_handle);
-                            let _ = downstream_tx.send(DownstreamPacket::Control(
-                                BridgeControlEvent::OfflineModeStatus {
-                                    active: true,
-                                    sidecar_running: true,
-                                    reason: None,
-                                },
-                            ));
-                        }
-                        Err(err) => {
-                            hash_failed_for_session = true;
-                            telemetry.set_active(false);
-                            telemetry.set_sidecar_pid(None);
-                            let reason_code = match &err {
-                                OfflineError::ModelHashMismatch { .. } => "model_hash_mismatch",
-                                OfflineError::InvalidModelDir(_) => "invalid_model_dir",
-                                OfflineError::InvalidConfig(_) => "invalid_config",
-                                _ => "sidecar_spawn_failed",
-                            };
-                            warn!(error = %err, reason = reason_code, "từ chối khởi chạy sidecar ASR ngoại tuyến (fail-closed)");
-                            let _ = downstream_tx.send(DownstreamPacket::Control(
-                                BridgeControlEvent::OfflineModeStatus {
-                                    active: false,
-                                    sidecar_running: false,
-                                    reason: Some(reason_code.to_string()),
-                                },
-                            ));
-                        }
-                    }
+                restarts.reset_for_transition();
+                if !hash_failed_for_session && sidecar.is_none() {
+                    try_spawn_sidecar(
+                        &cfg,
+                        mic_mute.as_ref(),
+                        &status_rx,
+                        &mut audio_rx,
+                        &downstream_tx,
+                        clock.as_ref(),
+                        volume_exec.as_ref(),
+                        &mut timer,
+                        telemetry.as_ref(),
+                        &mut sidecar,
+                        &mut hash_failed_for_session,
+                        &mut restarts,
+                    )
+                    .await;
                 }
             } else {
                 // Tắt chế độ cục bộ (do nối lại PC hoặc nhấn nút tắt mic).
                 telemetry.set_active(false);
+                restarts.reset_for_transition();
                 if let Some(proc_handle) = sidecar.take() {
                     let allow_drain = !muted && conn == ConnectionState::Connected;
                     let wait = if allow_drain {
@@ -1119,12 +1416,42 @@ pub(crate) async fn run_offline_controller(
                     hash_failed_for_session = false;
                 }
             }
+        } else if machine.is_active()
+            && sidecar.is_none()
+            && !hash_failed_for_session
+            && !restarts.crash_blocked
+            && restarts.pending_at.is_some_and(|at| Instant::now() >= at)
+        {
+            restarts.pending_at = None;
+            try_spawn_sidecar(
+                &cfg,
+                mic_mute.as_ref(),
+                &status_rx,
+                &mut audio_rx,
+                &downstream_tx,
+                clock.as_ref(),
+                volume_exec.as_ref(),
+                &mut timer,
+                telemetry.as_ref(),
+                &mut sidecar,
+                &mut hash_failed_for_session,
+                &mut restarts,
+            )
+            .await;
         }
 
-        // Chờ sự kiện tiếp theo: shutdown, status, timer hết hạn, audio PCM16, hoặc stdout sidecar.
+        // Chờ sự kiện tiếp theo: shutdown, status, timer hết hạn, audio PCM16, hoặc dòng từ kênh đọc stdout.
         let timer_sleep = async {
             if let Some(dl) = timer.next_deadline() {
                 tokio::time::sleep_until(dl).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let pending_restart_at = restarts.pending_at;
+        let restart_sleep = async {
+            if let Some(at) = pending_restart_at {
+                tokio::time::sleep_until(at).await;
             } else {
                 std::future::pending::<()>().await;
             }
@@ -1151,9 +1478,9 @@ pub(crate) async fn run_offline_controller(
                         }
                     }
                 }
-                line_res = read_bounded_line(&mut proc_handle.stdout, &mut line_buf) => {
-                    match line_res {
-                        Ok(Some(line)) => {
+                line_ev = proc_handle.line_rx.recv() => {
+                    match line_ev {
+                        Some(Ok(line)) => {
                             if !mic_mute.is_muted() {
                                 let _ = handle_sidecar_transcript(
                                     &line,
@@ -1167,8 +1494,8 @@ pub(crate) async fn run_offline_controller(
                                 .await;
                             }
                         }
-                        Ok(None) | Err(_) => {
-                            // Sidecar thoát sớm: thu hồi sạch và cập nhật telemetry (không tự khởi lại liên tục tránh crash-loop).
+                        Some(Err(_)) | None => {
+                            // Sidecar thoát ngoài ý muốn: thu hồi sạch và hẹn tự khởi chạy lại trong hạn mức (KA90 / N94).
                             if let Some(dead) = sidecar.take() {
                                 dead.stop_and_reap(
                                     Duration::from_millis(50),
@@ -1184,11 +1511,33 @@ pub(crate) async fn run_offline_controller(
                             }
                             telemetry.set_sidecar_pid(None);
                             telemetry.set_active(false);
+                            let reason = if machine.is_active()
+                                && !mic_mute.is_muted()
+                                && !hash_failed_for_session
+                            {
+                                if let Some(delay) = restarts.record_failure(&cfg, Instant::now()) {
+                                    warn!(
+                                        attempt = restarts.attempts.len(),
+                                        max_restarts = cfg.max_restarts,
+                                        delay_ms = delay.as_millis() as u64,
+                                        "sidecar ASR ngoại tuyến thoát sớm, hẹn khởi chạy lại"
+                                    );
+                                    "sidecar_exited"
+                                } else {
+                                    warn!(
+                                        max_restarts = cfg.max_restarts,
+                                        "sidecar ASR ngoại tuyến vượt trần khởi chạy lại, dừng tới lần chuyển trạng thái kế"
+                                    );
+                                    "sidecar_crashed"
+                                }
+                            } else {
+                                "sidecar_exited"
+                            };
                             let _ = downstream_tx.send(DownstreamPacket::Control(
                                 BridgeControlEvent::OfflineModeStatus {
                                     active: false,
                                     sidecar_running: false,
-                                    reason: Some("sidecar_exited".to_string()),
+                                    reason: Some(reason.to_string()),
                                 },
                             ));
                         }
@@ -1208,8 +1557,9 @@ pub(crate) async fn run_offline_controller(
                     let ev = timer.trigger_expired();
                     let _ = downstream_tx.send(DownstreamPacket::Control(ev));
                 }
+                _ = restart_sleep => {}
                 _ = audio_rx.recv() => {
-                    // Sidecar chưa bật hoặc đang mute: bỏ khung PCM16 an toàn, không giữ trong RAM.
+                    // Sidecar chưa bật, đang chờ khởi chạy lại hoặc đang mute: bỏ khung PCM16 an toàn.
                 }
                 _ = tick.tick() => {}
             }
@@ -1238,6 +1588,122 @@ pub(crate) async fn run_offline_controller(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ka89_dismiss_alarm_keeps_running_timer_and_rings_once() {
+        let t0 = Instant::now();
+        let mut timer = LocalTimerState::default();
+        let _ = timer.handle_command(TimerCommand::Set { duration_secs: 300 }, t0);
+
+        // Còn 4 phút: "tắt chuông" phải giữ nguyên hẹn, trả ok=false và nói rõ không có chuông nào đang reo.
+        let ev = timer.handle_command(TimerCommand::DismissAlarm, t0 + Duration::from_secs(60));
+        match ev {
+            BridgeControlEvent::OfflineCommandResult {
+                ok,
+                text,
+                timer_remaining_secs,
+                timer_state,
+                ..
+            } => {
+                assert!(!ok, "tắt chuông khi chưa reo phải trả ok=false");
+                assert!(text.contains("Không có chuông nào đang reo"), "text={text}");
+                assert_eq!(timer_remaining_secs, Some(240));
+                assert_eq!(timer_state.as_deref(), Some("running"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert_eq!(timer.next_deadline(), Some(t0 + Duration::from_secs(300)));
+        assert_eq!(timer.remaining_secs(t0 + Duration::from_secs(299)), Some(1));
+        assert_eq!(timer.remaining_secs(t0 + Duration::from_secs(300)), Some(0));
+
+        // Hết giờ -> reo đúng một lần
+        let ring = timer.trigger_expired();
+        assert!(timer.is_ringing());
+        match ring {
+            BridgeControlEvent::OfflineCommandResult {
+                ok, timer_state, ..
+            } => {
+                assert!(ok);
+                assert_eq!(timer_state.as_deref(), Some("ringing"));
+            }
+            other => panic!("unexpected ring event: {other:?}"),
+        }
+        assert_eq!(timer.next_deadline(), None);
+
+        // Bây giờ tắt chuông mới thành công
+        let dismissed =
+            timer.handle_command(TimerCommand::DismissAlarm, t0 + Duration::from_secs(302));
+        match dismissed {
+            BridgeControlEvent::OfflineCommandResult {
+                ok, timer_state, ..
+            } => {
+                assert!(ok);
+                assert_eq!(timer_state.as_deref(), Some("dismissed"));
+            }
+            other => panic!("unexpected dismissed event: {other:?}"),
+        }
+        assert!(!timer.is_ringing());
+    }
+
+    #[test]
+    fn ka89_dismiss_alarm_when_idle_and_set_replaces_existing_timer() {
+        let t0 = Instant::now();
+        let mut timer = LocalTimerState::default();
+
+        // Không có hẹn -> tắt chuông báo rõ
+        let idle = timer.handle_command(TimerCommand::DismissAlarm, t0);
+        match idle {
+            BridgeControlEvent::OfflineCommandResult {
+                ok,
+                text,
+                timer_state,
+                ..
+            } => {
+                assert!(!ok);
+                assert!(text.contains("Không có chuông") || text.contains("không có chuông"));
+                assert_eq!(timer_state.as_deref(), Some("idle"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Đặt 5 phút rồi đặt 2 phút -> thay hẹn cũ và nói rõ
+        let first = timer.handle_command(TimerCommand::Set { duration_secs: 300 }, t0);
+        match first {
+            BridgeControlEvent::OfflineCommandResult { ok, text, .. } => {
+                assert!(ok);
+                assert!(text.contains("Đã đặt hẹn giờ cục bộ 5 phút"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let second = timer.handle_command(
+            TimerCommand::Set { duration_secs: 120 },
+            t0 + Duration::from_secs(30),
+        );
+        match second {
+            BridgeControlEvent::OfflineCommandResult {
+                ok,
+                text,
+                timer_remaining_secs,
+                timer_state,
+                ..
+            } => {
+                assert!(ok);
+                assert!(
+                    text.contains("Đã thay hẹn giờ cũ"),
+                    "phải nói rõ thay hẹn cũ: {text}"
+                );
+                assert!(text.contains("2 phút"), "text={text}");
+                assert_eq!(timer_remaining_secs, Some(120));
+                assert_eq!(timer_state.as_deref(), Some("running"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert_eq!(
+            timer.remaining_secs(t0 + Duration::from_secs(30)),
+            Some(120)
+        );
+    }
 
     #[test]
     fn default_config_is_disabled() {
@@ -1403,5 +1869,136 @@ mod tests {
         assert_eq!((ict.hour, ict.minute, ict.second), (20, 30, 5));
         assert_eq!(ict.format_hm(), "20:30");
         assert_eq!(ict.format_vietnamese_speech(), "Bây giờ là 20 giờ 30 phút.");
+    }
+
+    #[tokio::test]
+    async fn confidence_validation_rejects_missing_nonfinite_out_of_range_and_below_min() {
+        let clock = SystemOfflineClock;
+        let vol = WpctlVolumeExecutor;
+        let (tx, _rx) = broadcast::channel(16);
+
+        let rejected_cases = [
+            (r#"{"text":"mấy giờ rồi","decode_ms":10}"#, 0.0),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":null,"decode_ms":10}"#,
+                0.0,
+            ),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":"0.9","decode_ms":10}"#,
+                0.0,
+            ),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":1e40,"decode_ms":10}"#,
+                0.0,
+            ),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":-0.01,"decode_ms":10}"#,
+                0.0,
+            ),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":1.01,"decode_ms":10}"#,
+                0.0,
+            ),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":0.49,"decode_ms":10}"#,
+                0.5,
+            ),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":0.9,"decode_ms":10}"#,
+                f32::NAN,
+            ),
+        ];
+        for (line, min_conf) in rejected_cases {
+            let mut timer = LocalTimerState::default();
+            let res =
+                handle_sidecar_transcript(line, min_conf, 420, &clock, &vol, &mut timer, &tx).await;
+            assert_eq!(res, None, "phải loại dòng {line} với min_conf={min_conf}");
+        }
+
+        let accepted_cases = [
+            (
+                r#"{"text":"mấy giờ rồi","confidence":0.0,"decode_ms":10}"#,
+                0.0,
+            ),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":0.5,"decode_ms":10}"#,
+                0.5,
+            ),
+            (
+                r#"{"text":"mấy giờ rồi","confidence":1.0,"decode_ms":10}"#,
+                0.5,
+            ),
+        ];
+        for (line, min_conf) in accepted_cases {
+            let mut timer = LocalTimerState::default();
+            let res =
+                handle_sidecar_transcript(line, min_conf, 420, &clock, &vol, &mut timer, &tx).await;
+            assert_eq!(
+                res,
+                Some(OfflineCommand::GetTime),
+                "phải nhận dòng {line} với min_conf={min_conf}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_offline_min_confidence_validates_range() {
+        for raw in ["0", "0.0", "0.65", "1", "1.0"] {
+            assert!(
+                parse_offline_min_confidence(raw).is_ok(),
+                "phải chấp nhận {raw}"
+            );
+        }
+        for raw in ["-0.01", "1.01", "NaN", "inf", "-inf", "abc", ""] {
+            assert!(
+                parse_offline_min_confidence(raw).is_err(),
+                "phải từ chối {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn restart_tracker_prunes_window_and_enforces_budget() {
+        let cfg = OfflineAsrConfig {
+            max_restarts: 3,
+            restart_window: Duration::from_secs(600),
+            restart_backoffs: vec![
+                Duration::from_secs(1),
+                Duration::from_secs(5),
+                Duration::from_secs(15),
+            ],
+            ..OfflineAsrConfig::default()
+        };
+        let t0 = Instant::now();
+        let mut tracker = RestartTracker::default();
+        assert_eq!(
+            tracker.record_failure(&cfg, t0),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            tracker.record_failure(&cfg, t0 + Duration::from_secs(10)),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            tracker.record_failure(&cfg, t0 + Duration::from_secs(20)),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(
+            tracker.record_failure(&cfg, t0 + Duration::from_secs(30)),
+            None
+        );
+        assert!(tracker.crash_blocked);
+
+        // Sau khi qua hết cửa sổ 600 s thì hạn mức được mở lại (khi reset hoặc khi hết cửa sổ).
+        tracker.reset_for_transition();
+        assert!(!tracker.crash_blocked);
+        assert_eq!(
+            tracker.record_failure(&cfg, t0 + Duration::from_secs(700)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            tracker.record_failure(&cfg, t0 + Duration::from_secs(1301)),
+            Some(Duration::from_secs(1))
+        );
     }
 }

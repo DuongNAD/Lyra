@@ -19,6 +19,9 @@ const AVATAR_CONTROL_TAGS: [&str; 11] = [
     "step_back",
 ];
 
+/// Các thẻ cảm xúc đứng đầu [`AVATAR_CONTROL_TAGS`].
+const EMOTION_TAG_COUNT: usize = 6;
+
 fn is_control_tag(tag: &str) -> bool {
     AVATAR_CONTROL_TAGS.contains(&tag) || is_animation_tag_syntax(tag)
 }
@@ -42,12 +45,28 @@ fn is_viable_tag_prefix(partial: &str) -> bool {
             .is_some_and(|id| id.len() <= 6 && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// Độ dài tối đa (ký tự) của phần giữa hai ngoặc mà ở chế độ tiền tố vẫn còn
+/// được coi là một thẻ điều khiển (`come_closer` = 11, `anim:999999` = 11).
+const MAX_PREFIX_TAG_LEN: usize = 16;
+
+/// Phần giữa ngoặc có "dáng" một thẻ điều khiển không: ngắn, chỉ gồm chữ/số/
+/// `_`/`:`, không khoảng trắng. `[Lưu ý: xem bên dưới]` hay `[2 + 2 = 4`
+/// không phải thẻ, nên không được nuốt.
+fn looks_like_control_tag(inner: &str) -> bool {
+    inner.len() <= MAX_PREFIX_TAG_LEN
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
+}
+
 /// Lọc tag điều khiển avatar ra khỏi văn bản trước khi đưa vào TTS.
 ///
 /// Hai chế độ, khác nhau có chủ đích:
 ///
-/// - **Tiền tố** (trước khi có chữ hiển thị): nuốt *mọi* cụm trong ngoặc vuông,
-///   quen hay lạ. Một `[dance]` do model bịa ra tuyệt đối không được đọc lên,
+/// - **Tiền tố** (trước khi có chữ hiển thị): nuốt *mọi* cụm ngắn dạng thẻ
+///   (`looks_like_control_tag`) trong ngoặc vuông, quen hay lạ. Ngoặc mở không
+///   bao giờ đóng, hoặc nội dung không giống thẻ, được đọc như chữ thường —
+///   không bao giờ nuốt cả câu trả lời (LD09-09). Một `[dance]` do model bịa ra tuyệt đối không được đọc lên,
 ///   và ở đầu câu trả lời thì không có ngoặc hợp lệ nào cần bảo vệ.
 /// - **Thân** (sau khi đã có chữ): chỉ nuốt ngoặc có nội dung khớp danh sách
 ///   trắng. Đây là thứ cho phép đổi cảm xúc giữa lượt trả lời, mà
@@ -56,6 +75,28 @@ fn is_viable_tag_prefix(partial: &str) -> bool {
 pub(crate) struct AvatarSpeechFilter {
     pending: String,
     reading_control_prefix: bool,
+    cue: AvatarCue,
+}
+
+/// Nét mặt và động tác model gắn cho đoạn chữ sắp đọc. Thẻ sau đè thẻ trước.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AvatarCue {
+    pub(crate) emotion: Option<&'static str>,
+    pub(crate) action: Option<&'static str>,
+}
+
+impl AvatarCue {
+    fn note(&mut self, tag: &str) {
+        let Some(index) = AVATAR_CONTROL_TAGS.iter().position(|known| *known == tag) else {
+            return;
+        };
+        let known = Some(AVATAR_CONTROL_TAGS[index]);
+        if index < EMOTION_TAG_COUNT {
+            self.emotion = known;
+        } else {
+            self.action = known;
+        }
+    }
 }
 
 impl Default for AvatarSpeechFilter {
@@ -63,11 +104,17 @@ impl Default for AvatarSpeechFilter {
         Self {
             pending: String::new(),
             reading_control_prefix: true,
+            cue: AvatarCue::default(),
         }
     }
 }
 
 impl AvatarSpeechFilter {
+    /// Lấy các thẻ đã lọc kể từ lần gọi trước.
+    pub(crate) fn take_cue(&mut self) -> AvatarCue {
+        std::mem::take(&mut self.cue)
+    }
+
     pub(crate) fn push(&mut self, chunk: &str) -> String {
         self.pending.push_str(chunk);
 
@@ -85,8 +132,19 @@ impl AvatarSpeechFilter {
             }
 
             let Some(closing_bracket) = self.pending.find(']') else {
-                return String::new();
+                // Chưa có `]`: chỉ giữ lại khi còn có thể là một thẻ ngắn đang
+                // bị cắt giữa chừng; còn lại coi `[` là chữ thường.
+                if looks_like_control_tag(&self.pending[1..]) {
+                    return String::new();
+                }
+                self.reading_control_prefix = false;
+                break;
             };
+            if !looks_like_control_tag(&self.pending[1..closing_bracket]) {
+                self.reading_control_prefix = false;
+                break;
+            }
+            self.cue.note(&self.pending[1..closing_bracket]);
             self.pending.drain(..=closing_bracket);
         }
 
@@ -122,7 +180,9 @@ impl AvatarSpeechFilter {
 
             let closing = open + 1 + rel_closing;
             out.push_str(&self.pending[..open]);
-            if !is_control_tag(&self.pending[open + 1..closing]) {
+            if is_control_tag(&self.pending[open + 1..closing]) {
+                self.cue.note(&self.pending[open + 1..closing]);
+            } else {
                 // Ngoặc thật trong văn bản — trả lại nguyên vẹn.
                 out.push_str(&self.pending[open..=closing]);
             }
@@ -280,7 +340,7 @@ mod tests {
     /// một tag mà UI đã nuốt, hoặc ngược lại.
     #[test]
     fn bang_ca_kiem_chung_voi_ban_typescript() {
-        let cases: [(&str, &str); 9] = [
+        let cases: [(&str, &str); 11] = [
             ("[happy] Xin chào.", "Xin chào."),
             ("[happy] [jump] [dance] Tuyệt quá!", "Tuyệt quá!"),
             ("Kết quả [2 + 2] là 4.", "Kết quả [2 + 2] là 4."),
@@ -302,6 +362,15 @@ mod tests {
                 "[sad] Nghe thật nặng nề. [relaxed] Hãy nghỉ một chút.",
                 "Nghe thật nặng nề.  Hãy nghỉ một chút.",
             ),
+            // LD09-09
+            (
+                "[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé.",
+                "[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé.",
+            ),
+            (
+                "[Lưu ý: xem bên dưới] rồi nói tiếp.",
+                "[Lưu ý: xem bên dưới] rồi nói tiếp.",
+            ),
         ];
 
         for (input, expected) in cases {
@@ -309,6 +378,39 @@ mod tests {
             let got = format!("{}{}", filter.push(input), filter.finish());
             assert_eq!(got, expected, "đầu vào: {input:?}");
         }
+    }
+
+    // ── LD09-09: ngoặc mở không đóng không được nuốt cả câu trả lời ─────────
+
+    #[test]
+    fn ld09_09_ngoac_mo_khong_dong_o_dau_cau_van_doc_duoc() {
+        let mut filter = AvatarSpeechFilter::default();
+        let mut spoken = filter.push("[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé.");
+        spoken.push_str(&filter.push(" Còn nữa."));
+        spoken.push_str(&filter.finish());
+        assert_eq!(
+            spoken,
+            "[Lưu ý rằng kết quả này chưa chắc chắn. Mình nói tiếp nhé. Còn nữa."
+        );
+    }
+
+    #[test]
+    fn ld09_09_ngoac_dau_cau_noi_dung_dai_co_dong_van_doc_duoc() {
+        let mut filter = AvatarSpeechFilter::default();
+        assert_eq!(
+            filter.push("[Lưu ý: xem bên dưới] rồi nói tiếp."),
+            "[Lưu ý: xem bên dưới] rồi nói tiếp."
+        );
+    }
+
+    #[test]
+    fn ld09_09_the_dau_cau_bi_cat_doi_van_ghep_dung_va_ngoac_ngan_chua_dong_duoc_nha() {
+        let mut filter = AvatarSpeechFilter::default();
+        assert_eq!(filter.push("[hap"), "");
+        assert_eq!(filter.push("py] Chào!"), "Chào!");
+
+        let mut filter = AvatarSpeechFilter::default();
+        assert_eq!(filter.push("[2 + 2"), "[2 + 2");
     }
 
     #[test]

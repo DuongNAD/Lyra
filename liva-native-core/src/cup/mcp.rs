@@ -60,6 +60,29 @@ pub fn cup_retrieval_examples() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
+/// Xoá mục `pending[id]` khi `request` kết thúc hoặc bị huỷ. Tokio `Mutex` không `await` được trong
+/// `Drop`: thử `try_lock` (không chặn) trước, bận thì giao việc xoá cho một task ngắn.
+struct PendingEntryGuard {
+    pending: Pending,
+    id: String,
+}
+
+impl Drop for PendingEntryGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.pending.try_lock() {
+            map.remove(&self.id);
+            return;
+        }
+        let pending = Arc::clone(&self.pending);
+        let id = std::mem::take(&mut self.id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                pending.lock().await.remove(&id);
+            });
+        }
+    }
+}
+
 /// Client MCP giao tiếp JSON-RPC 2.0 đơn qua khung `0x30 MCP_MESSAGE` của Body Link.
 pub struct BodyLinkMcpClient {
     device_id: String,
@@ -156,32 +179,50 @@ impl BodyLinkMcpClient {
         }
 
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id.clone(), tx);
-
-        if let Err(err) = self
-            .outbound_tx
-            .send(BodyLinkMessage::McpMessage(msg))
-            .await
         {
-            self.pending.lock().await.remove(&id);
-            return Err(format!(
-                "[cup] không gửi được {method} lên kênh Body Link: {err}"
-            ));
+            let mut pending = self.pending.lock().await;
+            if self.is_closed() {
+                return Err("server MCP 'cup' đã đóng kết nối".to_string());
+            }
+            pending.insert(id.clone(), tx);
+        }
+        // Từ đây mọi đường thoát (kể cả future bị huỷ/drop giữa chừng) đều xoá mục `pending` của `id`.
+        let _pending_guard = PendingEntryGuard {
+            pending: Arc::clone(&self.pending),
+            id: id.clone(),
+        };
+
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        match tokio::time::timeout_at(
+            deadline,
+            self.outbound_tx.send(BodyLinkMessage::McpMessage(msg)),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                return Err(format!(
+                    "[cup] không gửi được {method} lên kênh Body Link: {err}"
+                ));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "[cup] {method}: quá {} ms gửi lên kênh Body Link",
+                    self.timeout.as_millis()
+                ));
+            }
         }
 
-        match tokio::time::timeout(self.timeout, rx).await {
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(resp)) => match resp.error {
                 Some(err) => Err(format!("[cup] {method} lỗi {}: {}", err.code, err.message)),
                 None => Ok(resp.result.unwrap_or(Value::Null)),
             },
             Ok(Err(_)) => Err(format!("[cup] {method}: kênh hồi âm đã đóng")),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
-                Err(format!(
-                    "[cup] {method}: quá {} ms không hồi âm",
-                    self.timeout.as_millis()
-                ))
-            }
+            Err(_) => Err(format!(
+                "[cup] {method}: quá {} ms không hồi âm",
+                self.timeout.as_millis()
+            )),
         }
     }
 
@@ -198,10 +239,29 @@ impl BodyLinkMcpClient {
             .map_err(|e| format!("[cup] không dựng được notification {method}: {e}"))?;
         let msg = McpMessage { payload };
         msg.validate().map_err(|e| format!("[cup] {e}"))?;
-        self.outbound_tx
-            .send(BodyLinkMessage::McpMessage(msg))
-            .await
-            .map_err(|e| format!("[cup] không gửi được notification {method}: {e}"))
+
+        let wire_bytes = serde_json::to_vec(&msg.payload)
+            .map_err(|e| format!("[cup] lỗi đo kích thước notification {method}: {e}"))?;
+        if wire_bytes.len() > MAX_PAYLOAD_BYTES {
+            return Err(format!(
+                "[cup] payload notification {method} vượt giới hạn {} bytes",
+                MAX_PAYLOAD_BYTES
+            ));
+        }
+
+        match tokio::time::timeout(
+            self.timeout,
+            self.outbound_tx.send(BodyLinkMessage::McpMessage(msg)),
+        )
+        .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(format!("[cup] không gửi được notification {method}: {e}")),
+            Err(_) => Err(format!(
+                "[cup] notification {method}: quá {} ms gửi lên kênh Body Link",
+                self.timeout.as_millis()
+            )),
+        }
     }
 
     /// Bắt tay MCP `initialize` -> `notifications/initialized` -> `tools/list` (lọc `cup_*`).
@@ -328,5 +388,133 @@ impl DynamicMcpClient for BodyLinkMcpClient {
         Box::pin(async move {
             self.close_now(&reason).await;
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client() -> (BodyLinkMcpClient, mpsc::Receiver<BodyLinkMessage>) {
+        let (tx, rx) = mpsc::channel(8);
+        (
+            BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_secs(30)),
+            rx,
+        )
+    }
+
+    /// Huỷ `request` giữa chừng (future bị drop) không được để rò mục trong `pending`.
+    #[tokio::test]
+    async fn cancelled_request_does_not_leak_pending_entry() {
+        let (c, _rx) = client();
+        let res =
+            tokio::time::timeout(Duration::from_millis(50), c.request("tools/list", None)).await;
+        assert!(res.is_err(), "request phải còn treo khi bị huỷ");
+        // Cho task dọn dự phòng (nếu có) chạy.
+        tokio::task::yield_now().await;
+        assert!(
+            c.pending.lock().await.is_empty(),
+            "mục pending bị rò sau khi future bị huỷ"
+        );
+    }
+
+    /// Đường timeout nội bộ và đường kênh gửi đóng vẫn dọn sạch `pending`.
+    #[tokio::test]
+    async fn timed_out_and_send_failed_requests_clean_pending() {
+        let (tx, rx) = mpsc::channel(8);
+        let c = BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_millis(30));
+        let err = c.request("tools/list", None).await.unwrap_err();
+        assert!(err.contains("không hồi âm"), "{err}");
+        assert!(c.pending.lock().await.is_empty());
+        drop(rx);
+        let err = c.request("tools/list", None).await.unwrap_err();
+        assert!(err.contains("không gửi được"), "{err}");
+        assert!(c.pending.lock().await.is_empty());
+    }
+
+    /// LD01-02 (1): `request()` phải hết hạn theo `self.timeout` ngay cả khi kênh gửi đầy và
+    /// không được treo vô hạn ngoài `timeout`, đồng thời dọn sạch `pending`.
+    #[tokio::test]
+    async fn ld01_02_request_times_out_when_outbound_channel_full() {
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(BodyLinkMessage::McpMessage(McpMessage {
+            payload: json!({ "jsonrpc": "2.0", "method": "dummy" }),
+        }))
+        .expect("fill channel");
+        let c = BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_millis(60));
+        let outer =
+            tokio::time::timeout(Duration::from_millis(400), c.request("tools/list", None)).await;
+        let err = outer
+            .expect("request không được treo quá self.timeout khi outbound_tx đầy")
+            .expect_err("request phải trả Err khi outbound_tx hết hạn");
+        assert!(err.contains("quá") || err.contains("hết hạn"), "{err}");
+        assert!(c.pending.lock().await.is_empty());
+    }
+
+    /// LD01-02 (2): Đóng TOCTOU giữa `is_closed()` và `pending.lock()` với `close_now()` —
+    /// nếu client bị đóng trong lúc chờ khoá `pending`, `request()` phải từ chối ngay và không gửi khung.
+    #[tokio::test]
+    async fn ld01_02_request_rechecks_closed_under_pending_lock() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let c = Arc::new(BodyLinkMcpClient::new(
+            "cup-test".into(),
+            tx,
+            Duration::from_secs(5),
+        ));
+        let guard = c.pending.lock().await;
+        let c_task = Arc::clone(&c);
+        let handle = tokio::spawn(async move { c_task.request("tools/list", None).await });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        // Mô phỏng `close_now()` đặt cờ closed trước khi nhả khoá `pending`.
+        c.mark_closed();
+        drop(guard);
+
+        let outer = tokio::time::timeout(Duration::from_millis(400), handle)
+            .await
+            .expect("request không được chờ tới timeout sau khi đã đóng")
+            .expect("task join");
+        let err = outer.expect_err("request phải lỗi khi client đã đóng dưới khoá pending");
+        assert!(err.contains("đã đóng"), "{err}");
+        assert!(
+            rx.try_recv().is_err(),
+            "không được đẩy khung lên outbound_tx sau khi client đã đóng"
+        );
+        assert!(c.pending.lock().await.is_empty());
+    }
+
+    /// LD01-02 (3a): `notify()` phải kiểm trần `MAX_PAYLOAD_BYTES` giống `request()`.
+    #[tokio::test]
+    async fn ld01_02_notify_rejects_oversized_payload() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let c = BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_millis(100));
+        let huge = "x".repeat(MAX_PAYLOAD_BYTES + 128);
+        let err = c
+            .notify("notifications/test", Some(json!({ "blob": huge })))
+            .await
+            .expect_err("notify vượt MAX_PAYLOAD_BYTES phải bị từ chối");
+        assert!(err.contains("vượt giới hạn"), "{err}");
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// LD01-02 (3b): `notify()` phải có timeout khi `outbound_tx` đầy, không treo vô hạn.
+    #[tokio::test]
+    async fn ld01_02_notify_times_out_when_outbound_channel_full() {
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(BodyLinkMessage::McpMessage(McpMessage {
+            payload: json!({ "jsonrpc": "2.0", "method": "dummy" }),
+        }))
+        .expect("fill channel");
+        let c = BodyLinkMcpClient::new("cup-test".into(), tx, Duration::from_millis(60));
+        let outer = tokio::time::timeout(
+            Duration::from_millis(400),
+            c.notify("notifications/initialized", None),
+        )
+        .await;
+        let err = outer
+            .expect("notify không được treo quá self.timeout khi outbound_tx đầy")
+            .expect_err("notify phải trả Err khi outbound_tx hết hạn");
+        assert!(err.contains("quá") || err.contains("hết hạn"), "{err}");
     }
 }

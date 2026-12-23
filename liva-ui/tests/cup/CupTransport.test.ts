@@ -13,6 +13,7 @@ import {
   MockCupTransport,
   readCupSessionToken,
   validateLoopbackWsUrl,
+  WEB_TO_LIVA_ALLOWED_FRAME_TYPES,
   WebSocketCupTransport,
   type CupControlInbound,
   type CupControlOutbound,
@@ -66,10 +67,11 @@ const ALLOWED_OUTBOUND_FRAMES: BodyLinkMessage[] = [
     type: 'presence',
     data: { state: 'present', source: 'mmwave', confidence: 0.9, timestamp_ms: 1001 },
   },
-  { type: 'mcp_message', data: { payload: { jsonrpc: '2.0', method: 'ping' } } },
 ];
 
 const DISALLOWED_OUTBOUND_FRAMES: BodyLinkMessage[] = [
+  // LA08: bridge Rust cấm trang web tự phát MCP_MESSAGE (kênh này do bridge chủ quản).
+  { type: 'mcp_message', data: { payload: { jsonrpc: '2.0', method: 'ping' } } },
   {
     type: 'hello',
     data: {
@@ -381,5 +383,121 @@ describe('CupTransport.ts', () => {
 
     mock.disconnect();
     expect(mock.state).toBe('disconnected');
+  });
+
+  it('(LA08a) bảng cho phép web → LIVA ở TS khớp is_allowed_web_to_liva trong protocol.rs của liva-cup-bridge', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const rust = readFileSync(
+      resolve(here, '../../../crates/liva-cup-bridge/src/protocol.rs'),
+      'utf8'
+    );
+    const fn = rust.match(/pub const fn is_allowed_web_to_liva[\s\S]*?matches!\(([\s\S]*?)\)\s*\}/);
+    expect(fn).not.toBeNull();
+    const rustTypes = [...fn![1].matchAll(/FrameType::(\w+)/g)].map((m) =>
+      m[1].replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+    );
+    expect(rustTypes.length).toBeGreaterThan(0);
+    expect([...WEB_TO_LIVA_ALLOWED_FRAME_TYPES].sort()).toEqual([...rustTypes].sort());
+  });
+
+  it('(LA08b) disconnect() giữa lúc connect() đang chờ làm lời hứa connect() reject, không treo mãi', async () => {
+    FakeWebSocket.instances = [];
+    const transport = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: (url, protocols) => new FakeWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    const connectPromise = transport.connect();
+    const outcome = connectPromise.then(
+      () => 'resolved',
+      (err: Error) => `rejected:${err.message}`
+    );
+    transport.disconnect();
+    const result = await Promise.race([
+      outcome,
+      new Promise<string>((r) => setTimeout(() => r('hung'), 200)),
+    ]);
+    expect(result).toMatch(/^rejected:.*disconnect/);
+    expect(transport.state).toBe('disconnected');
+  });
+
+  it('(LC07) sau khi connect() thành công, abortPendingConnect về null và disconnect() không gọi closure cũ', async () => {
+    FakeWebSocket.instances = [];
+    const transport = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: (url, protocols) => new FakeWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    const internal = transport as unknown as {
+      abortPendingConnect: ((err: Error) => void) | null;
+    };
+    const connectPromise = transport.connect();
+    const origAbort = internal.abortPendingConnect;
+    expect(origAbort).toBeTypeOf('function');
+    const abortSpy = vi.fn((err: Error) => origAbort?.(err));
+    internal.abortPendingConnect = abortSpy;
+
+    FakeWebSocket.instances[0].triggerOpen();
+    await connectPromise;
+
+    expect(internal.abortPendingConnect).toBeNull();
+    transport.disconnect();
+    expect(abortSpy).not.toHaveBeenCalled();
+  });
+
+  it('(LC07) mọi đường reject của connect() (onerror, onclose, token subprotocol) đều xoá abortPendingConnect về null', async () => {
+    type InternalTransport = { abortPendingConnect: ((err: Error) => void) | null };
+
+    // 1) onerror
+    FakeWebSocket.instances = [];
+    const tErr = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: (url, protocols) => new FakeWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    const pErr = tErr.connect();
+    const origErr = (tErr as unknown as InternalTransport).abortPendingConnect;
+    const errSpy = vi.fn((e: Error) => origErr?.(e));
+    (tErr as unknown as InternalTransport).abortPendingConnect = errSpy;
+    FakeWebSocket.instances[0].triggerError();
+    await expect(pErr).rejects.toThrow();
+    expect((tErr as unknown as InternalTransport).abortPendingConnect).toBeNull();
+    tErr.disconnect();
+    expect(errSpy).not.toHaveBeenCalled();
+
+    // 2) onclose trước khi open
+    FakeWebSocket.instances = [];
+    const tClose = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: (url, protocols) => new FakeWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    const pClose = tClose.connect();
+    const origClose = (tClose as unknown as InternalTransport).abortPendingConnect;
+    const closeSpy = vi.fn((e: Error) => origClose?.(e));
+    (tClose as unknown as InternalTransport).abortPendingConnect = closeSpy;
+    FakeWebSocket.instances[0].close();
+    await expect(pClose).rejects.toThrow();
+    expect((tClose as unknown as InternalTransport).abortPendingConnect).toBeNull();
+    tClose.disconnect();
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    // 3) server phản hồi subprotocol chứa token
+    FakeWebSocket.instances = [];
+    const tEcho = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: (url, protocols) => new FakeWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    const pEcho = tEcho.connect();
+    const origEcho = (tEcho as unknown as InternalTransport).abortPendingConnect;
+    const echoSpy = vi.fn((e: Error) => origEcho?.(e));
+    (tEcho as unknown as InternalTransport).abortPendingConnect = echoSpy;
+    FakeWebSocket.instances[0].protocol = 'liva-token.a1b2c3d4e5f6';
+    FakeWebSocket.instances[0].triggerOpen();
+    await expect(pEcho).rejects.toThrow(/subprotocol/);
+    expect((tEcho as unknown as InternalTransport).abortPendingConnect).toBeNull();
+    tEcho.disconnect();
+    expect(echoSpy).not.toHaveBeenCalled();
   });
 });

@@ -28,7 +28,7 @@ Tài liệu này dành cho người dựng môi trường phát triển LIVA: c�
 | LLVM/Clang | Cần `libclang` để sinh binding khi biên dịch llama.cpp; đặt `LIBCLANG_PATH` trỏ vào thư mục `bin` của LLVM. CI cài bằng `choco install llvm` | `.github/workflows/test.yml:327`, `.github/workflows/test.yml:348-349` |
 | CMake | Llama.cpp được biên dịch từ mã C++ qua crate `cmake` | (khai báo trong `Cargo.lock`, gói `cmake`) |
 | Bộ biên dịch C++ | Trên Windows: MSVC (Visual Studio Build Tools, workload "Desktop development with C++") cho target `x86_64-pc-windows-msvc` | — |
-| `espeak-ng` | Trên `PATH` hoặc trỏ bằng `LIVA_ESPEAK_PATH`; TTS Piper/VieNeu dùng nó để chuyển chữ thành âm vị | `liva-native-core/src/tts/espeak.rs#resolve_espeak` |
+| `espeak-ng` | Trên `PATH` hoặc trỏ bằng `LIVA_ESPEAK_PATH`; TTS Piper/VieNeu dùng nó để chuyển chữ thành âm vị | `liva-native-core/src/tts/espeak.rs#tim_espeak` (chẩn đoán `--preflight` dùng cùng hàm này) |
 | `ffmpeg` | Trên `PATH`; chỉ cần cho tin nhắn thoại Telegram | `liva-native-core/src/telegram.rs#process_voice_message` |
 | CUDA Toolkit 12.x (tuỳ chọn) | Chỉ cho bản `--features cuda`; bản CPU không cần | `scripts/stage-cuda-redist.mjs#DLL` |
 
@@ -54,11 +54,11 @@ npm run build:ui
 
 `npm run setup` (script `setup` trong `package.json` gốc) gộp bước 1 và 4.
 
-**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:191`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của 13 mục `minimal` đó được 5,56 GB (~5,18 GiB, đếm từ `data/models-manifest.json`, khớp [mô hình AI](./02-mo-hinh-ai-va-tai-nguyen.md)). Tuỳ chọn hay dùng:
+**Bước 2 tải nhiều hơn VAD/GTCRN/embedding.** `setup:models` gọi `scripts/models.mjs#fetchModels` với profile `minimal` (`scripts/models.mjs#locTheoProfile`). Danh sách file nằm ở `data/models-manifest.json`, mục có `"profile": "minimal"` (`data/models-manifest.json:191`): LLM chat gemma-4-E4B (GGUF), STT Nemotron, TTS Piper tiếng Việt, giọng VieNeu (Trúc Ly), embedding cho bộ nhớ dài hạn, Silero VAD và GTCRN. Cộng trường `bytes` của 25 mục `minimal` đó được 6,13 GB (~5,71 GiB, đếm từ `data/models-manifest.json`, khớp [mô hình AI](./02-mo-hinh-ai-va-tai-nguyen.md)). Tuỳ chọn hay dùng:
 
 | Lệnh | Tác dụng |
 |---|---|
-| `npm run setup:models -- --profile full` | Tải thêm các nhóm tuỳ chọn (vision, VieNeu, wake word, Parakeet…; không gồm các model thay thế đánh dấu `profile: "none"`) |
+| `npm run setup:models -- --profile full` | Tải thêm các nhóm tuỳ chọn (vision, nhân bản giọng, wake word, Parakeet…; không gồm các model thay thế đánh dấu `profile: "none"`) |
 | `npm run setup:models -- --only stt,rag` | Chỉ tải các nhóm được nêu (kể cả nhóm `profile: "none"` như `--only chat-alt` cho Nemotron-SEA-LION-v5-E4B / Qwen3-VL-2B) |
 | `npm run setup:models -- --llm-dir <thư mục>` | Đặt thư mục chứa GGUF; mặc định là `ai.localModelsDir` trong `data/liva-config.json`, nếu không có thì `models/llm` |
 | `npm run setup:models -- --dry-run` | Chỉ in danh sách sẽ tải |

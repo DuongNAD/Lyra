@@ -796,6 +796,17 @@ impl Drop for ListenerAliveGuard {
     }
 }
 
+/// Hoàn chế độ bộ nhớ "Owner tới khi ngắt kết nối" về Guest khi một phiên Cốc kết thúc mà
+/// KHÔNG còn phiên nào kế nhiệm (unpair, tắt máy chủ, ghép đôi lại, guard tự tháo phiên).
+///
+/// Mọi đường lấy phiên ra khỏi `active_session` phải gọi hàm này đúng một lần cho mỗi phiên bị
+/// lấy ra, SAU KHI đã nhả khoá `active_session` (tránh giữ hai mutex lồng nhau). Riêng đường
+/// thay thế cùng thiết bị khi cài phiên mới (`SessionInstall::Installed(prev)`) cố ý KHÔNG gọi:
+/// phiên mới nối tiếp phiên cũ nên chế độ vẫn thuộc về phiên mới và sẽ được hoàn khi phiên mới kết thúc.
+fn revert_owner_mode_after_session_end() {
+    crate::commands::config::revert_cup_session_owner_mode_on_disconnect();
+}
+
 struct SessionCleanupGuard {
     shared: Arc<ServerShared>,
     session_id: u64,
@@ -843,7 +854,9 @@ impl Drop for SessionCleanupGuard {
             warn!("không giải phóng được awake lock khi đóng phiên Body Link: {err}");
         }
         if cleared {
-            crate::commands::config::revert_cup_session_owner_mode_on_disconnect();
+            // Chỉ guard tự tháo phiên mới hoàn tại đây; phiên đã bị `take()` ở nơi khác đã được hoàn tại chỗ đó
+            // (hoàn hai lần sẽ xoá nhầm chế độ Owner mà Dashboard vừa bật cho phiên kế tiếp).
+            revert_owner_mode_after_session_end();
             emit_status_snapshot(&self.shared);
         }
     }
@@ -1199,6 +1212,7 @@ impl CupHandle {
             if matches { active.take() } else { None }
         };
         let disconnected_active = if let Some(sess) = kicked {
+            revert_owner_mode_after_session_end();
             kick_session(
                 sess,
                 ErrorCode::ErrUnauthorized,
@@ -1369,6 +1383,7 @@ impl CupHandle {
             active.take()
         };
         if let Some(sess) = kicked {
+            revert_owner_mode_after_session_end();
             kick_session(
                 sess,
                 ErrorCode::ErrSessionSuperseded,
@@ -2382,6 +2397,8 @@ async fn handle_pairing_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             };
             if let Some(sess) = kicked {
+                // Thông tin xác thực cũ bị thu hồi và chưa có phiên kế nhiệm: hoàn chế độ Owner về Guest.
+                revert_owner_mode_after_session_end();
                 kick_session(
                     sess,
                     ErrorCode::ErrSessionSuperseded,
@@ -2400,11 +2417,14 @@ async fn handle_pairing_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 )
                 .await
             };
-            write_res?;
-            let _ = tokio::time::timeout(CONTROL_WRITE_TIMEOUT, writer.shutdown()).await;
-            info!(device_id = %result_device_id(&start.device_id), "ghép đôi SPAKE2 thành công");
+            // Thiết bị đã được lưu vào kho tin cậy (và phiên cũ đã bị kick) TRƯỚC khi ghi PAIR_RESULT,
+            // nên dù ghi thất bại vẫn phải phát ảnh chụp trạng thái rồi mới trả lỗi.
+            if write_res.is_ok() {
+                let _ = tokio::time::timeout(CONTROL_WRITE_TIMEOUT, writer.shutdown()).await;
+                info!(device_id = %result_device_id(&start.device_id), "ghép đôi SPAKE2 thành công");
+            }
             emit_status_snapshot(shared);
-            Ok(())
+            write_res.map(|_| ())
         }
         Err(liva_body_link::PairingError::ConfirmMismatch) => {
             send_error_and_close(
@@ -3180,7 +3200,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn b2_stalled_writer_unpair_frees_session_and_allows_second_device() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         {
@@ -3319,7 +3341,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn b1_accept_loop_survives_errors_backs_off_and_updates_running_status() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let handle = CupHandle {
@@ -3413,7 +3437,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn r1_revoked_device_between_auth_and_install_is_rejected() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let raw_token_stolen = "aa".repeat(32);
@@ -3553,7 +3579,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn r2_unclassified_accept_errors_throttle_without_busy_spin() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let handle = CupHandle {
@@ -3596,7 +3624,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn n3_periodic_pings_keep_session_alive_beyond_three_intervals() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let mut shared_owned = Arc::try_unwrap(test_shared(&dir)).ok().expect("unique");
         shared_owned.config.heartbeat_interval_ms = 60; // effective_idle_timeout = 180 ms
@@ -3772,7 +3802,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn m38_old_bridge_without_mic_status_keeps_status_unknown_none() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let peer = VerifiedCupPeer {
@@ -3848,8 +3880,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn m38_new_bridge_mic_status_updates_emits_events_drops_stale_seq_and_resets_on_disconnect()
      {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let peer = VerifiedCupPeer {
@@ -3989,7 +4023,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn m38_status_rpc_and_emit_never_return_torn_seq_or_out_of_order() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let handle = CupHandle {
@@ -4099,7 +4135,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn n1_per_ip_cap_isolates_ips_and_releases_guard_and_rate_limits_warns() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let mut owned = Arc::try_unwrap(test_shared(&dir)).ok().expect("unique");
         owned.config.max_concurrent_connections = 8;
@@ -4195,7 +4233,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn n13_pair_save_and_unpair_async_never_hold_paired_mutex_during_fsync() {
+        let _cup_mem_lock = crate::commands::config::cup_memory_mode_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let shared = test_shared(&dir);
         let handle = CupHandle {
@@ -4300,5 +4340,331 @@ mod tests {
         );
         limiter.remove(Some("cup-a"));
         assert!(limiter.check_and_record("cup-a", t0 + Duration::from_millis(102)));
+    }
+
+    // ---- LA11: chế độ bộ nhớ "Owner tới khi ngắt kết nối" phải hoàn về Guest ở MỌI đường kết thúc phiên ----
+
+    fn la11_pair_entry(id: &str, fp: u8) -> PairedDeviceEntry {
+        PairedDeviceEntry {
+            record: liva_body_link::PairedDeviceRecord {
+                device_id: id.to_string(),
+                device_name: id.to_string(),
+                client_cert_sha256: [fp; 32],
+                token_sha256: [2u8; 32],
+            },
+            paired_at_ms: 1,
+        }
+    }
+
+    /// Dựng máy chủ có một thiết bị đã ghép đôi và mở một phiên xác thực qua duplex.
+    async fn la11_open_session(
+        dir: &tempfile::TempDir,
+        id: &str,
+    ) -> (
+        Arc<ServerShared>,
+        CupHandle,
+        tokio::io::DuplexStream,
+        JoinHandle<Result<(), String>>,
+    ) {
+        let shared = test_shared(dir);
+        shared
+            .paired_devices
+            .lock()
+            .unwrap()
+            .entries
+            .insert(id.to_string(), la11_pair_entry(id, 1));
+        let handle = CupHandle {
+            shared: Arc::clone(&shared),
+        };
+        let (server_io, mut client_io) = tokio::io::duplex(8192);
+        let peer = VerifiedCupPeer {
+            device_id: id.to_string(),
+            device_name: id.to_string(),
+            fp_cup: [1u8; 32],
+            token_sha256: [2u8; 32],
+        };
+        let task = spawn_duplex_session(server_io, peer, Arc::clone(&shared), 50001);
+        let mut buf = BytesMut::with_capacity(512);
+        let mut frames = 0usize;
+        while frames < 2 {
+            let n = client_io.read_buf(&mut buf).await.unwrap();
+            assert!(n > 0);
+            while decode_envelope(&mut buf).unwrap().is_some() {
+                frames += 1;
+            }
+        }
+        assert!(handle.status().connected);
+        (shared, handle, client_io, task)
+    }
+
+    fn la11_bat_owner_toi_khi_ngat() {
+        crate::commands::config::set_cup_memory_mode(
+            crate::commands::config::CupMemoryMode::Owner,
+            None,
+        )
+        .expect("bật Owner tới khi ngắt kết nối");
+        assert_eq!(
+            crate::commands::config::effective_cup_memory_mode(),
+            crate::commands::config::CupMemoryMode::Owner
+        );
+    }
+
+    fn la11_che_do_hien_tai() -> crate::commands::config::CupMemoryMode {
+        crate::commands::config::effective_cup_memory_mode()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn la11_unpair_phien_dang_chay_hoan_owner_ve_guest() {
+        let _cup_mem_lock = crate::commands::config::CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let (_shared, handle, _client, task) = la11_open_session(&dir, "cup-la11-a").await;
+        la11_bat_owner_toi_khi_ngat();
+        let out = handle.unpair(Some("cup-la11-a")).unwrap();
+        assert!(out.disconnected_active);
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        assert_eq!(
+            la11_che_do_hien_tai(),
+            crate::commands::config::CupMemoryMode::Guest,
+            "unpair phải hoàn chế độ Owner về Guest"
+        );
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn la11_tat_may_chu_hoan_owner_ve_guest() {
+        let _cup_mem_lock = crate::commands::config::CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let (_shared, handle, _client, task) = la11_open_session(&dir, "cup-la11-b").await;
+        la11_bat_owner_toi_khi_ngat();
+        handle.request_shutdown();
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        assert_eq!(
+            la11_che_do_hien_tai(),
+            crate::commands::config::CupMemoryMode::Guest,
+            "request_shutdown phải hoàn chế độ Owner về Guest"
+        );
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn la11_cot_dut_ket_noi_tu_nhien_van_hoan_owner_mot_lan() {
+        let _cup_mem_lock = crate::commands::config::CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let (_shared, handle, client, task) = la11_open_session(&dir, "cup-la11-c").await;
+        la11_bat_owner_toi_khi_ngat();
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        assert!(!handle.status().connected);
+        assert_eq!(
+            la11_che_do_hien_tai(),
+            crate::commands::config::CupMemoryMode::Guest
+        );
+        // Dashboard bật lại cho lần sau: phiên đã đóng không được hoàn thêm lần nữa.
+        la11_bat_owner_toi_khi_ngat();
+        assert_eq!(
+            la11_che_do_hien_tai(),
+            crate::commands::config::CupMemoryMode::Owner
+        );
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn la11_unpair_roi_bat_owner_cho_phien_ke_tiep_khong_bi_hoan_nham() {
+        let _cup_mem_lock = crate::commands::config::CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let (_shared, handle, _client, task) = la11_open_session(&dir, "cup-la11-d").await;
+        la11_bat_owner_toi_khi_ngat();
+        handle.unpair(Some("cup-la11-d")).unwrap();
+        // Dashboard bật Owner cho phiên kế tiếp NGAY sau khi unpair, trước khi guard của phiên cũ chạy xong.
+        la11_bat_owner_toi_khi_ngat();
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        assert_eq!(
+            la11_che_do_hien_tai(),
+            crate::commands::config::CupMemoryMode::Owner,
+            "guest của phiên cũ không được hoàn lần hai và xoá chế độ của phiên kế tiếp"
+        );
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn la11_cung_thiet_bi_noi_lai_giu_owner_cho_phien_moi_roi_hoan_khi_phien_moi_dong() {
+        let _cup_mem_lock = crate::commands::config::CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, handle, _client1, task1) = la11_open_session(&dir, "cup-la11-e").await;
+        la11_bat_owner_toi_khi_ngat();
+
+        let (server_io2, mut client2) = tokio::io::duplex(8192);
+        let peer2 = VerifiedCupPeer {
+            device_id: "cup-la11-e".to_string(),
+            device_name: "cup-la11-e".to_string(),
+            fp_cup: [1u8; 32],
+            token_sha256: [2u8; 32],
+        };
+        let task2 = spawn_duplex_session(server_io2, peer2, Arc::clone(&shared), 50002);
+        let _ = tokio::time::timeout(Duration::from_secs(2), task1).await;
+        assert!(
+            handle.status().connected,
+            "phiên mới của cùng thiết bị phải đang chạy"
+        );
+        assert_eq!(
+            la11_che_do_hien_tai(),
+            crate::commands::config::CupMemoryMode::Owner,
+            "phiên mới thay thế cùng thiết bị: chế độ thuộc về phiên mới, chưa được hoàn"
+        );
+        client2.shutdown().await.ok();
+        drop(client2);
+        let _ = tokio::time::timeout(Duration::from_secs(2), task2).await;
+        assert_eq!(
+            la11_che_do_hien_tai(),
+            crate::commands::config::CupMemoryMode::Guest,
+            "phiên mới đóng thì chế độ phải hoàn về Guest"
+        );
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+    }
+
+    /// Chạy `handle_pairing_connection` qua duplex với một Cốc mô phỏng. Nếu `drop_truoc_ket_qua`,
+    /// Cốc đóng kết nối ngay sau PAIR_CONFIRM nên máy chủ ghi PAIR_RESULT thất bại.
+    async fn la11_ghep_doi_qua_duplex(
+        shared: &Arc<ServerShared>,
+        device_id: &str,
+        fp_cup: u8,
+        drop_truoc_ket_qua: bool,
+    ) -> Result<(), String> {
+        let code = shared.pairing.lock().unwrap().open(Duration::from_secs(60));
+        let fp_cup = [fp_cup; 32];
+        let (mut csession, start) = liva_body_link::ClientPairingSession::start(
+            &code,
+            fp_cup,
+            shared.identity.fingerprint(),
+            device_id.to_string(),
+            device_id.to_string(),
+        )
+        .unwrap();
+        let (server_io, mut client_io) = tokio::io::duplex(8192);
+        let shared2 = Arc::clone(shared);
+        let server = tokio::spawn(async move {
+            let (mut r, mut w) = tokio::io::split(server_io);
+            let mut buf = BytesMut::new();
+            let mut out_seq = 0u32;
+            handle_pairing_connection(
+                &mut r,
+                &mut w,
+                &mut buf,
+                &mut out_seq,
+                UnverifiedPairingPeer { fp_cup },
+                start,
+                1,
+                &shared2,
+            )
+            .await
+        });
+        let mut buf = BytesMut::with_capacity(1024);
+        let challenge = loop {
+            if let Some(env) = decode_envelope(&mut buf).unwrap() {
+                break env;
+            }
+            let n = client_io.read_buf(&mut buf).await.unwrap();
+            assert!(n > 0, "máy chủ đóng trước khi gửi PAIR_CHALLENGE");
+        };
+        let BodyLinkMessage::PairChallenge(ch) = challenge.message else {
+            panic!("chờ PAIR_CHALLENGE");
+        };
+        let confirm = csession.handle_challenge(&ch).unwrap();
+        let raw = encode_envelope(2, &BodyLinkMessage::PairConfirm(confirm)).unwrap();
+        client_io.write_all(&raw).await.unwrap();
+        if drop_truoc_ket_qua {
+            drop(client_io);
+            server.await.unwrap()
+        } else {
+            let res = server.await.unwrap();
+            drop(client_io);
+            res
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn la11_ghep_doi_lai_cung_thiet_bi_hoan_owner_ve_guest() {
+        let _cup_mem_lock = crate::commands::config::CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, handle, _client, task) = la11_open_session(&dir, "cup-la11-f").await;
+        la11_bat_owner_toi_khi_ngat();
+        la11_ghep_doi_qua_duplex(&shared, "cup-la11-f", 7, false)
+            .await
+            .expect("ghép đôi lại thành công");
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        assert!(!handle.status().connected);
+        assert_eq!(
+            la11_che_do_hien_tai(),
+            crate::commands::config::CupMemoryMode::Guest,
+            "ghép đôi lại thu hồi phiên cũ phải hoàn chế độ Owner về Guest"
+        );
+        crate::commands::config::reset_cup_memory_mode_runtime_for_test();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn la11_ghi_pair_result_that_bai_van_phat_snapshot_va_tra_loi() {
+        let _cup_mem_lock = crate::commands::config::CUP_MEMORY_MODE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let shared = test_shared(&dir);
+        let handle = CupHandle {
+            shared: Arc::clone(&shared),
+        };
+        let mut rx = handle.subscribe_status();
+        while rx.try_recv().is_ok() {}
+        let res = la11_ghep_doi_qua_duplex(&shared, "cup-la11-g", 9, true).await;
+        assert!(
+            res.is_err(),
+            "ghi PAIR_RESULT thất bại phải trả lỗi: {res:?}"
+        );
+        assert!(
+            shared
+                .paired_devices
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key("cup-la11-g"),
+            "thiết bị đã được lưu trước khi ghi PAIR_RESULT"
+        );
+        let mut thay = false;
+        while let Ok(snap) = rx.try_recv() {
+            if snap
+                .paired_devices
+                .iter()
+                .any(|d| d.device_id == "cup-la11-g")
+            {
+                thay = true;
+            }
+        }
+        assert!(
+            thay,
+            "phải phát snapshot có thiết bị vừa ghép dù ghi PAIR_RESULT lỗi"
+        );
     }
 }

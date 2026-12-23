@@ -403,31 +403,85 @@ pub(crate) fn kill_shared_daemon_child_by_pid_for_test(voice: &str) -> Result<u3
     Ok(pid)
 }
 
+/// Tìm một chương trình trên `PATH` (thêm `.exe`/`.cmd`/`.bat` trên Windows).
+/// Quét tệp chứ không spawn, để chẩn đoán gọi được mà không chạy gì.
+pub(crate) fn tim_tren_path(ten: &str) -> Option<PathBuf> {
+    let exts: &[&str] = if cfg!(windows) {
+        &["exe", "cmd", "bat"]
+    } else {
+        &[""]
+    };
+    let path = std::env::var_os("PATH")?;
+    for thu_muc in std::env::split_paths(&path) {
+        for ext in exts {
+            let ung_vien = if ext.is_empty() {
+                thu_muc.join(ten)
+            } else {
+                thu_muc.join(format!("{ten}.{ext}"))
+            };
+            if ung_vien.is_file() {
+                return Some(ung_vien);
+            }
+        }
+    }
+    None
+}
+
+/// Thư mục cài mặc định của eSpeak NG (chỉ Windows; nơi khác không có).
+fn ung_vien_cai_mac_dinh() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        vec![
+            PathBuf::from(r"C:\Program Files\eSpeak NG\espeak-ng.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\eSpeak NG\espeak-ng.exe"),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Thứ tự tìm `espeak-ng`: biến môi trường → `PATH` → thư mục cài mặc định.
+/// Thuần (nhận đầu vào) để test được; MỘT hàm duy nhất, dùng chung cho đường
+/// chạy thật ([`resolve_espeak`]) và chẩn đoán (`preflight`), nên hai bên không
+/// thể cho hai kết luận khác nhau (N97 mục 6 / C7).
+pub(crate) fn tim_espeak_tu(
+    env_path: Option<&str>,
+    tren_path: impl Fn(&str) -> Option<PathBuf>,
+    ung_vien: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(p) = env_path.map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    if let Some(p) = tren_path("espeak-ng") {
+        return Some(p);
+    }
+    ung_vien.iter().find(|p| p.is_file()).cloned()
+}
+
+/// Tìm `espeak-ng` trên máy này bằng đầu vào thật (`LIVA_ESPEAK_PATH`, `PATH`,
+/// thư mục cài mặc định). `None` = không thấy ở đâu cả.
+pub(crate) fn tim_espeak() -> Option<PathBuf> {
+    tim_espeak_tu(
+        std::env::var("LIVA_ESPEAK_PATH").ok().as_deref(),
+        // Đường chạy spawn thẳng tệp tìm được, nên trên Windows chỉ nhận `.exe`
+        // (giống `Command::new("espeak-ng")` cũ), không nhận `.cmd`/`.bat` vốn
+        // phải đi qua cmd.exe.
+        |ten| {
+            tim_tren_path(ten).filter(|p| {
+                !cfg!(windows) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            })
+        },
+        &ung_vien_cai_mac_dinh(),
+    )
+}
+
+/// Lệnh chạy khi đã có (hoặc không có) kết quả tìm: không thấy thì dùng tên
+/// trần để `spawn` báo lỗi rõ ràng.
+pub(crate) fn lenh_tu_ket_qua(tim_duoc: Option<PathBuf>) -> PathBuf {
+    tim_duoc.unwrap_or_else(|| PathBuf::from("espeak-ng"))
+}
+
 fn resolve_espeak() -> PathBuf {
-    if let Ok(p) = std::env::var("LIVA_ESPEAK_PATH") {
-        let p = PathBuf::from(p);
-        if p.exists() {
-            return p;
-        }
-    }
-
-    if Command::new("espeak-ng").arg("--version").output().is_ok() {
-        return PathBuf::from("espeak-ng");
-    }
-
-    #[cfg(windows)]
-    for candidate in [
-        r"C:\Program Files\eSpeak NG\espeak-ng.exe",
-        r"C:\Program Files (x86)\eSpeak NG\espeak-ng.exe",
-    ] {
-        let p = PathBuf::from(candidate);
-        if p.exists() {
-            return p;
-        }
-    }
-
-    // Last resort: bare name — spawn will fail with a clear message.
-    PathBuf::from("espeak-ng")
+    lenh_tu_ket_qua(tim_espeak())
 }
 
 pub(crate) fn espeak_command() -> Command {
@@ -637,6 +691,31 @@ fn espeak_ipa_oneshot(voice: &str, text: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn n97_tim_espeak_thu_tu_env_roi_path_roi_thu_muc_cai() {
+        let dir = std::env::temp_dir().join(format!("liva-espeak-n97-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env_file = dir.join("env-espeak");
+        let path_file = dir.join("path-espeak");
+        let cai_file = dir.join("cai-espeak");
+        for f in [&env_file, &path_file, &cai_file] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let co_path = |_: &str| Some(path_file.clone());
+        let khong_path = |_: &str| None;
+        let cai = [dir.join("khong-co"), cai_file.clone()];
+        let env = env_file.to_str();
+
+        assert_eq!(tim_espeak_tu(env, co_path, &cai), Some(env_file.clone()));
+        // Biến môi trường trỏ tệp không tồn tại ⇒ bỏ qua, xuống PATH.
+        let hong = dir.join("khong-ton-tai");
+        assert_eq!(tim_espeak_tu(hong.to_str(), co_path, &cai), Some(path_file));
+        // Không có PATH: thư mục cài mặc định (đúng ca C7 — cài mặc định, chưa vào PATH).
+        assert_eq!(tim_espeak_tu(None, khong_path, &cai), Some(cai_file));
+        assert_eq!(tim_espeak_tu(None, khong_path, &[hong]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

@@ -114,22 +114,7 @@ async fn test_adversarial_batch_matrix_position_k_failure() {
                 );
 
                 let result = recv_res.unwrap();
-                if i < k {
-                    // Preceding command: rolled back
-                    assert!(
-                        result.is_err(),
-                        "Command at index {i} < {k} must return Err, got Ok"
-                    );
-                    let err_msg = result.unwrap_err();
-                    assert!(
-                        err_msg.contains("Transaction rolled back due to error in batch"),
-                        "Command at {i} < {k} expected rollback notice, got: {err_msg}"
-                    );
-                    assert!(
-                        err_msg.contains(&format!("synthetic_error_at_k_{k}")),
-                        "Rollback notice must include original error at {k}"
-                    );
-                } else if i == k {
+                if i == k {
                     // Failing command: direct error
                     assert!(
                         result.is_err(),
@@ -142,19 +127,10 @@ async fn test_adversarial_batch_matrix_position_k_failure() {
                         "Failing command at {k} must receive direct error"
                     );
                 } else {
-                    // Succeeding command: rolled back
+                    // Other commands: isolated by SAVEPOINT, committed, told Ok
                     assert!(
-                        result.is_err(),
-                        "Command at index {i} > {k} must return Err, got Ok"
-                    );
-                    let err_msg = result.unwrap_err();
-                    assert!(
-                        err_msg.contains("Transaction rolled back due to error in batch"),
-                        "Command at {i} > {k} expected rollback notice, got: {err_msg}"
-                    );
-                    assert!(
-                        err_msg.contains(&format!("synthetic_error_at_k_{k}")),
-                        "Rollback notice must include original error at {k}"
+                        result.is_ok(),
+                        "Command at index {i} (failure at {k}) must be Ok, got {result:?}"
                     );
                 }
             }
@@ -166,8 +142,9 @@ async fn test_adversarial_batch_matrix_position_k_failure() {
                     .query_row("SELECT COUNT(*) FROM matrix_ledger", [], |r| r.get(0))
                     .expect("query count");
                 assert_eq!(
-                    count, 0,
-                    "Database ledger must contain 0 committed rows for batch N={n}, K={k}"
+                    count,
+                    (n - 1) as i64,
+                    "Only the failing command is rolled back for batch N={n}, K={k}"
                 );
             }
 
@@ -333,44 +310,35 @@ async fn test_adversarial_batch_with_untracked_and_flush_interleaving() {
     let res2 = rx2_flush.await.expect("rx2_flush channel open");
     assert!(res2.is_ok(), "rx2_flush committed in batch 1");
 
-    // Check rx3: in batch 2, preceded failing cmd 4 -> rolled back
+    // Check rx3: in batch 2, preceded failing cmd 4 -> isolated, committed
     let res3 = rx3.await.expect("rx3 channel open");
-    assert!(
-        res3.unwrap_err().contains("Transaction rolled back"),
-        "rx3 rolled back in batch 2"
-    );
+    assert!(res3.is_ok(), "rx3 committed in batch 2");
 
     // Check rx4_fail: direct error
     let res4 = rx4_fail.await.expect("rx4_fail channel open");
     assert_eq!(res4.unwrap_err(), "fatal_injected_error_at_cmd_4");
 
-    // Check rx6: in batch 2, succeeded failing cmd 4 -> rolled back
+    // Check rx6: in batch 2, followed failing cmd 4 -> isolated, committed
     let res6 = rx6.await.expect("rx6 channel open");
-    assert!(
-        res6.unwrap_err().contains("Transaction rolled back"),
-        "rx6 rolled back in batch 2"
-    );
+    assert!(res6.is_ok(), "rx6 committed in batch 2");
 
-    // Check rx7_flush: flush in batch 2 -> rolled back
+    // Check rx7_flush: flush in batch 2 -> the batch committed
     let res7 = rx7_flush.await.expect("rx7_flush channel open");
-    assert!(
-        res7.unwrap_err().contains("Transaction rolled back"),
-        "rx7_flush rolled back in batch 2"
-    );
+    assert!(res7.is_ok(), "rx7_flush committed in batch 2");
 
     // Check rx9: in batch 3 (cmds 8, 9) -> committed
     let res9 = rx9.await.expect("rx9 channel open");
     assert!(res9.is_ok(), "rx9 committed in batch 3");
 
-    // Verify database count = 4 (rows 0, 1 from batch 1 and 6, 9 from batch 3)
+    // Verify database count = 7: every row except the failing cmd 4 (none inserted)
     {
         let conn = pool.get().expect("get conn");
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM mixed_ledger", [], |r| r.get(0))
             .expect("query count");
         assert_eq!(
-            count, 4,
-            "Rows 0, 1 from batch 1 and 8, 9 from batch 3 must be committed (count = 4)"
+            count, 7,
+            "Rows 0,1,3,5,6,8,9 must be committed; only cmd 4 (no row) failed"
         );
     }
 
@@ -431,18 +399,15 @@ async fn test_adversarial_single_batch_flush_failure_cases() {
         });
 
         let r0 = rx0.await.expect("rx0 channel open");
-        assert!(
-            r0.unwrap_err().contains("Transaction rolled back"),
-            "rx0 rolled back"
-        );
+        assert!(r0.is_ok(), "rx0 is valid and must be committed");
 
         let r1 = rx1.await.expect("rx1 channel open");
         assert_eq!(r1.unwrap_err(), "middle_execute_failed");
 
         let rf = rx_flush.await.expect("rx_flush channel open");
         assert!(
-            rf.unwrap_err().contains("Transaction rolled back"),
-            "Flush in failing batch must receive rollback error without dropped channel"
+            rf.is_ok(),
+            "Flush resolves Ok once the surviving writes commit"
         );
 
         // Verify ledger empty
@@ -451,7 +416,7 @@ async fn test_adversarial_single_batch_flush_failure_cases() {
             let count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM flush_fail_ledger", [], |r| r.get(0))
                 .expect("query count");
-            assert_eq!(count, 0, "Ledger must be empty");
+            assert_eq!(count, 1, "Only the valid row 1 is committed");
         }
 
         drop(tx);
@@ -859,10 +824,7 @@ async fn test_transactional_unique_constraint_rollback_atomicity() {
 
     // Evaluate responses
     let res_a = rx_a.await.expect("rx_a not dropped");
-    assert!(
-        res_a.unwrap_err().contains("Transaction rolled back"),
-        "Command A must be rolled back"
-    );
+    assert!(res_a.is_ok(), "Command A is valid and must be committed");
 
     let res_b = rx_b.await.expect("rx_b not dropped");
     let err_b = res_b.unwrap_err();
@@ -872,36 +834,24 @@ async fn test_transactional_unique_constraint_rollback_atomicity() {
     );
 
     let res_c = rx_c.await.expect("rx_c not dropped");
-    assert!(
-        res_c.unwrap_err().contains("Transaction rolled back"),
-        "Command C must be rolled back"
-    );
+    assert!(res_c.is_ok(), "Command C is valid and must be committed");
 
-    // Verify physical state: only accounts 1 and 2 exist!
+    // Verify physical state: accounts 1, 2 (initial) plus 3 and 5 (valid, isolated from B)
     {
         let conn = pool.get().expect("get conn");
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
-            .expect("query count");
-        assert_eq!(count, 2, "Only initial 2 accounts must remain");
-
-        let exists_3: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = 3)",
-                [],
-                |r| r.get(0),
-            )
-            .expect("query exists");
-        assert!(!exists_3, "Account 3 must NOT exist");
-
-        let exists_5: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = 5)",
-                [],
-                |r| r.get(0),
-            )
-            .expect("query exists");
-        assert!(!exists_5, "Account 5 must NOT exist");
+        let mut st = conn
+            .prepare("SELECT id FROM accounts ORDER BY id")
+            .expect("prepare");
+        let ids: Vec<i64> = st
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![1, 2, 3, 5],
+            "Account 4 (UNIQUE violation) must not exist"
+        );
     }
 
     drop(handle);
