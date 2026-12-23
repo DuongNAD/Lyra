@@ -23,7 +23,17 @@ def rigs():
         text = open(os.path.join(UI, path), encoding='utf-8').read()
         body = re.search(r'const %s: HandRig = \{(.*?)\};' % name, text, re.S).group(1)
         out.append({k: np.array(json.loads(v)) for k, v in re.findall(r'(\w+): (\[[^\]]*\])', body)})
+    test = open(os.path.join(UI, 'tests/assets/armJointLimits.test.ts'), encoding='utf-8').read()
+    body = test[test.index('const CHEST_FRONT'):test.index('const inFrontOfChest')]
+    for rig, front in zip(out, re.findall(r': \[([^\]]*)\],', body)):
+        rig['front'] = np.array(json.loads('[' + front + ']'))
     return out
+
+
+def clearance(rig, K):
+    """Khe tới mặt ngực (mét), nội suy giữa các bậc 2,5 cm của số đo trong bài test."""
+    f = rig['front']
+    return K[:, 2] - np.interp((K[:, 1] - rig['spine'][1]) / .025 - .5, np.arange(len(f)), f)
 
 
 class Clip:
@@ -111,7 +121,7 @@ def solve(name, side, R):
         return None
     near = np.zeros(n, bool)
     for i in np.flatnonzero(bad):
-        near[max(0, i - 14):i + 15] = True
+        near[max(0, i - 18):i + 19] = True
     free = near.astype(float)
     free[[0, -1]] = 0
     free[still] = 0
@@ -122,7 +132,7 @@ def solve(name, side, R):
         ramp = np.minimum(ramp, np.r_[free[k:], np.zeros(k)] * min(1, k / 5) + (1 - min(1, k / 5)) * ramp)
     ramp[[0, -1]] = 0
     idx = np.flatnonzero(near)
-    knots = np.unique(np.r_[np.arange(idx[0], idx[-1] + 1, 4), idx[-1]])
+    knots = np.unique(np.r_[np.arange(idx[0], idx[-1] + 1, 3), idx[-1]])
     m = len(knots)
 
     def delta(v):
@@ -141,9 +151,11 @@ def solve(name, side, R):
             sx = np.clip((.132 - x) / .025, 0, None)
             sy = np.clip((r['upperChest'][1] + .012 - y) / .025, 0, None)
             sl = np.clip((y - r['spine'][1]) / .02, 0, None)
-            sz = np.clip((z - r['upperChest'][2] - .07) / .02, 0, 1)
+            sz = 1  # không cho lách bằng cách ép tay sát thân
             move = np.clip((speed - .14) / .06, 0, 1)
             out.append(np.minimum(np.minimum(sx, sy), sl) * sz * move * 1.6)
+            # chỗ còn phải đi ngang ngực thì không được sát thân hơn bản cũ
+            out.append(np.clip(np.minimum(clearance(r, K_), .1) - clearance(r, K), 0, None) / .004 * (np.minimum(np.minimum(sx, sy), sl) > 0))
             below = np.clip((.095 - x) / .02, 0, 1) * np.clip((r['spine'][1] - .03 - y) / .02, 0, 1) * np.clip((z - .09) / .02, 0, 1)
             out.append(below * 3)
             step0 = np.linalg.norm(np.diff(K_, axis=0), axis=1)
@@ -160,7 +172,7 @@ def solve(name, side, R):
     best = None
     for start in ((0, 0, 0, 0), (0, 0, s * .45, 0), (0, -s * .5, s * .2, 0), (-.5, 0, s * .3, .3)):
         v0 = np.tile(np.array(start, float), m)
-        sol = least_squares(res, v0, bounds=(-1.5, 1.5), max_nfev=40, diff_step=1e-4)
+        sol = least_squares(res, v0, bounds=(-1.5, 1.5), max_nfev=90, diff_step=1e-4)
         if best is None or sol.cost < best.cost:
             best = sol
     return delta(best.x)
