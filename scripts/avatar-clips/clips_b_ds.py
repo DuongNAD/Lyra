@@ -279,20 +279,33 @@ def come_closer():
 # ====================== 9. CÚI CẢM ƠN ======================
 @clip('lyra_bow_thanks')
 def bow_thanks():
-    T = 2.43
-    R = ep_nguc('right', 0, 1.20, .172)
-    mo = P(M('left', .315, 1.045, -.04), f=V3('left', .65, -.75, -.1), p=V3('left', .15, .1, 1), e=V3('left', .3, .2, -1), ng_=ONG)
-    than = {'Pz': nhip(T, (.22, .006), (.95, -.070), (1.45, -.064)), 'Py': nhip(T, (.95, -.020), (1.45, -.018)),
-            'Pp': nhip(T, (.22, -1.0), (.95, 9.0), (1.45, 8.5)), 'sp': nhip(T, (.22, -2.0), (1.0, 13.0), (1.5, 12.0), (2.1, -1.5)),
-            'cp': nhip(T, (.24, -2.5), (1.03, 12.0), (1.52, 11.0), (2.12, -1.5)), 'up': nhip(T, (1.05, 7.0), (1.54, 6.0)),
-            'hp': nhip(T, (.2, -5.0), (.9, 9.0), (1.2, 12.0), (1.55, 8.0), (2.0, -5.0)),
-            'hr': nhip(T, (1.0, -4.0), (1.55, -3.0), (2.0, 7.0)), 'Pq': nhip(T, (.9, -7.0), (1.5, -6.0)),
-            'raiseL': nhip(T, (.9, 4.0), (1.5, 3.0)), 'raiseR': nhip(T, (.9, 3.0), (1.5, 2.0))}
-    tay = {'right': K((0, None), (.03, None), (.40, P(M('right', .19, 1.10, .20), f=V3('right', -.4, .5, .6), p=(0, 0, -1), e=V3('right', .9, -.4, 0), ng_=THA)),
-                      (.75, R), (1.65, R), (2.02, P(M('right', .19, 1.05, .17), f=V3('right', -.2, .2, .9), p=V3('right', -1, 0, 0), e=V3('right', .8, -.4, -.3), ng_=THA)), (2.28, None), (T, None)),
-           'left': K((0, None), (.10, None), (.85, mo), (1.60, mo), (2.30, None), (T, None))}
-    return dict(T=T, than=than, tay=tay, tre=.6, song=.5,
-                mat=mat(T, relaxed_eye=[(.6, 0), (1.0, 1), (1.45, .9), (1.8, 0)], blink=[(.75, 0), (.98, 1), (1.45, 1), (1.7, 0)],
-                        happy=[(.3, .15), (1.7, .2), (2.05, .5)], blink_smile=[(1.75, 0), (2.0, .85), (2.2, .6)],
-                        brow_happy=[(.6, 1), (2.0, 1)]),
-                nhin=nhin(T, (.5, 0, 0), (.9, 0, -10), (1.5, 0, -8), (1.8, 0, 0)))
+    T = 4.4
+    # Hít nhẹ, cúi từ hông (lưng thẳng), đầu theo cột sống, giữ 0,8 s, đứng lên chậm hơn, đầu lên sau cùng rồi cười.
+    def cui(v, len_=0., dau=0.):
+        return [(0, 0), (.45 + dau, len_ * v), (1.55 + dau, v), (2.35 + dau, v * .97), (3.65 + dau, 0), (T, 0)]
+
+    def dui(side):
+        return P(M(side, .182, .835, .022), f=V3(side, -.04, -1, .12), p=V3(side, -1, 0, .45), e=V3(side, .25, .1, -1),
+                 pt='wrist', neo='hips', ng_=THA, bend=12.)
+
+    def thang(v):   # dáng đứng chờ dồn một bên hông; khi chào thì đứng thẳng, hông ngang và ở giữa hai chân
+        return [(0, 0), (.75, v), (3.4, v), (4.35, 0), (T, 0)]
+    than = {'Pz': cui(-.060, -.05), 'Px': thang(-.045), 'Py': [(0, 0), (.75, .018), (1.55, .016), (2.35, .016), (3.55, .018), (4.35, 0), (T, 0)],
+            'Pr': thang(-6.0), 'Pq': thang(4.0), 'Pp': cui(17.0, -.08),
+            'sr': thang(7.0), 'sy': thang(-3.6), 'sp': cui(7.0, -.12), 'cr': thang(2.5), 'cy': thang(-1.5), 'cp': cui(4.0, -.3),
+            'ur': thang(2.0), 'uy': thang(-2.5), 'up': cui(2.0, -.5), 'nr': thang(-3.0), 'ny': thang(3.0), 'np': cui(3.5, -.3, .1),
+            'hr': thang(-2.0), 'hy': thang(1.0), 'hp': cui(9.0, -.3, .15),
+            'raiseL': [(0, 0), (.45, 2.5), (1.3, 0), (T, 0)], 'raiseR': [(0, 0), (.45, 2.5), (1.3, 0), (T, 0)]}
+    tay = {'left': K((0, None), (.45, None), (1.55, dui('left')), (2.45, dui('left')), (3.75, None), (T, None))}
+    # Tay phải đặt lên ngực trên (biết ơn), tay trái buông cạnh đùi.
+    uc = P(M('right', -.012, 1.268, .199), f=V3('right', -.82, .57, -.05), p=V3('right', 0, .15, -1),
+           e=V3('right', .8, -.6, .15), ng_=ONG)
+    giua = P(M('right', .17, 1.08, .17), f=V3('right', -.45, .35, .8), p=V3('right', -.8, 0, -.6),
+             e=V3('right', .9, -.3, -.3), ng_=THA)
+    tay['right'] = K((0, None), (.25, None), (.65, giua), (1.15, uc), (3.0, uc), (3.55, giua), (4.1, None), (T, None))
+    return dict(T=T, than=than, tay=tay, tre=.6, song=.12, tho=.45,
+                mat=mat(T, nghi=.5, smile_soft=[(.45, .55), (1.0, .4), (2.4, .35), (3.2, .5), (3.85, .9), (4.2, .75)],
+                        relaxed_eye=[(.8, 0), (1.45, .5), (2.5, .45), (3.1, 0)],
+                        blink=[(.95, 0), (1.45, 1), (2.45, 1), (2.9, 0)],
+                        brow_happy=[(.45, .7), (3.6, .7), (4.0, 1)]),
+                nhin=nhin(T, (.6, 0, 0), (1.3, 0, -12), (2.5, 0, -10), (3.4, 0, 0)))
