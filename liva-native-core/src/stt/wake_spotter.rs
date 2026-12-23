@@ -1,0 +1,203 @@
+//! Tìm câu gọi "hây lai ra" ngay trên xác suất từng khung của Parakeet.
+//!
+//! "Hey Lyra" đọc kiểu Việt là ba âm không có trong từ điển, nên bộ chép chữ mỗi lần ghi một kiểu
+//! ("Hơi lai ra", "Hãy lại ra", "Hayai ra"...). So chữ thì hoặc trượt gần hết, hoặc phải nhận cả câu
+//! nói thường. Ở đây chấm thẳng từng cụm: điểm = log P(đường CTC tốt nhất đọc đúng cụm) trừ log
+//! P(đường tự do tốt nhất trên cùng các khung). 0 là model nghe đúng cụm đó, càng âm càng xa.
+
+/// Các cách viết một từ bằng mảnh BPE của model, mỗi cách là các mảnh cách nhau bằng dấu trắng.
+type Spellings = &'static [&'static str];
+
+const HEY: Spellings = &[
+    "▁h ây", "▁h ay", "▁hay", "▁hãy", "▁h ai", "▁h ơi", "▁h ê", "▁h e", "▁H ây", "▁H ay",
+];
+const LY: Spellings = &["▁l ai", "▁lại", "▁l ay", "▁l ây", "▁L ai"];
+const RA: Spellings = &["▁ra", "▁r a"];
+const CHAO: Spellings = &["▁ch ào", "▁C h ào"];
+const OI: Spellings = &["▁ơi", "▁ ơi"];
+
+/// (tên để ghi log, các từ, điểm thấp nhất được nhận).
+const PHRASES: &[(&str, &[Spellings], f32)] = &[
+    ("hây lai ra", &[HEY, LY, RA], -8.0),
+    ("lai ra ơi", &[LY, RA, OI], -8.0),
+    ("chào lai ra", &[CHAO, LY, RA], -8.0),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WakeHit {
+    pub phrase: &'static str,
+    pub score: f32,
+}
+
+struct Phrase {
+    name: &'static str,
+    /// Từng từ → từng cách viết → chuỗi trạng thái CTC (mảnh, blank, mảnh...).
+    words: Vec<Vec<Vec<usize>>>,
+    threshold: f32,
+}
+
+pub struct WakeSpotter {
+    phrases: Vec<Phrase>,
+    vocab_len: usize,
+}
+
+impl WakeSpotter {
+    /// Cách viết nào có mảnh không nằm trong `vocab` thì bỏ; từ nào không còn cách viết thì bỏ cả cụm.
+    pub fn new(vocab: &[String]) -> Self {
+        let blank = vocab.len();
+        let id = |piece: &str| vocab.iter().position(|v| v == piece);
+        let compile = |spelling: &&str| -> Option<Vec<usize>> {
+            let mut states = Vec::new();
+            for piece in spelling.split(' ') {
+                if !states.is_empty() {
+                    states.push(blank);
+                }
+                states.push(id(piece)?);
+            }
+            Some(states)
+        };
+        let phrases = PHRASES
+            .iter()
+            .filter_map(|(name, words, threshold)| {
+                let words: Vec<Vec<Vec<usize>>> = words
+                    .iter()
+                    .map(|w| w.iter().filter_map(compile).collect())
+                    .collect();
+                (!words.iter().any(Vec::is_empty)).then_some(Phrase {
+                    name,
+                    words,
+                    threshold: *threshold,
+                })
+            })
+            .collect();
+        Self {
+            phrases,
+            vocab_len: vocab.len(),
+        }
+    }
+
+    /// `logprobs` là `[t_frames, vocab_size]`, blank ở cột cuối.
+    pub fn detect(&self, logprobs: &[f32], t_frames: usize, vocab_size: usize) -> Option<WakeHit> {
+        if vocab_size != self.vocab_len + 1 {
+            return None;
+        }
+        // Khung có NaN thì cho điểm "không thể", để không lọt qua phép so sánh.
+        let rows: Vec<(&[f32], f32)> = logprobs
+            .chunks_exact(vocab_size)
+            .take(t_frames)
+            .map(|row| (row, row.iter().copied().fold(f32::NEG_INFINITY, f32::max)))
+            .collect();
+        let at = |t: usize, state: usize| {
+            let (row, best) = rows[t];
+            let s = row[state] - best;
+            if s.is_finite() { s } else { f32::NEG_INFINITY }
+        };
+        self.phrases
+            .iter()
+            .map(|p| WakeHit {
+                phrase: p.name,
+                score: phrase_score(&p.words, rows.len(), vocab_size - 1, &at),
+            })
+            .zip(&self.phrases)
+            .filter(|(hit, p)| hit.score >= p.threshold)
+            .map(|(hit, _)| hit)
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+    }
+}
+
+/// Viterbi: cụm được bắt đầu và kết thúc ở khung bất kỳ. `enter[t]` là điểm tốt nhất để từ kế tiếp
+/// bắt đầu ở khung `t`.
+fn phrase_score(
+    words: &[Vec<Vec<usize>>],
+    t_frames: usize,
+    blank: usize,
+    at: &impl Fn(usize, usize) -> f32,
+) -> f32 {
+    let mut enter = vec![0.0f32; t_frames + 1];
+    for word in words {
+        let mut leave = vec![f32::NEG_INFINITY; t_frames + 1];
+        for states in word {
+            let mut dp = vec![f32::NEG_INFINITY; states.len()];
+            for t in 0..t_frames {
+                for k in (0..states.len()).rev() {
+                    let mut best = dp[k].max(if k == 0 { enter[t] } else { dp[k - 1] });
+                    // Hai mảnh khác nhau thì được bỏ qua blank ở giữa.
+                    if k >= 2 && states[k] != blank && states[k] != states[k - 2] {
+                        best = best.max(dp[k - 2]);
+                    }
+                    dp[k] = best + at(t, states[k]);
+                }
+                leave[t + 1] = leave[t + 1].max(dp[states.len() - 1]);
+            }
+        }
+        for t in 0..t_frames {
+            leave[t + 1] = leave[t + 1].max(leave[t] + at(t, blank));
+        }
+        enter = leave;
+    }
+    enter.into_iter().fold(f32::NEG_INFINITY, f32::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VOCAB: &[&str] = &[
+        "▁h", "ây", "▁l", "ai", "▁lại", "▁ra", "▁ơi", "▁x", "▁ch", "ào",
+    ];
+
+    fn spotter() -> WakeSpotter {
+        WakeSpotter::new(&VOCAB.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    /// Mỗi khung một mảnh chắc chắn; `None` là blank.
+    fn frames(pieces: &[&str]) -> Vec<f32> {
+        let v = VOCAB.len() + 1;
+        let mut out = vec![-20.0f32; pieces.len() * v];
+        for (t, p) in pieces.iter().enumerate() {
+            let id = VOCAB.iter().position(|x| x == p).unwrap_or(v - 1);
+            out[t * v + id] = 0.0;
+        }
+        out
+    }
+
+    fn detect(pieces: &[&str]) -> Option<WakeHit> {
+        spotter().detect(&frames(pieces), pieces.len(), VOCAB.len() + 1)
+    }
+
+    #[test]
+    fn nghe_ra_ten_goi_o_dau_giua_va_cuoi_cum() {
+        for f in [
+            &["▁h", "ây", "▁l", "ai", "▁ra"][..],
+            &[
+                "_", "▁h", "▁h", "_", "ây", "_", "▁lại", "▁lại", "_", "▁ra", "_",
+            ],
+            &["▁x", "_", "▁h", "ây", "▁l", "ai", "▁ra", "▁x"],
+        ] {
+            let hit = detect(f).unwrap_or_else(|| panic!("phải nghe ra: {f:?}"));
+            assert_eq!((hit.phrase, hit.score), ("hây lai ra", 0.0));
+        }
+        assert_eq!(detect(&["▁lại", "▁ra", "▁ơi"]).unwrap().phrase, "lai ra ơi");
+        let chao = detect(&["▁ch", "ào", "▁l", "ai", "▁ra"]).unwrap();
+        assert_eq!(chao.phrase, "chào lai ra");
+    }
+
+    /// "Lại ra ngoài mua cà phê" là câu nói thường (C16), không được coi là gọi tên.
+    #[test]
+    fn lai_ra_tran_khong_phai_ten_goi() {
+        assert_eq!(detect(&["▁lại", "▁ra", "▁x"]), None);
+        assert_eq!(detect(&["▁h", "ây", "▁x", "▁x", "▁ra"]), None);
+        assert_eq!(detect(&["_"; 6]), None);
+        assert_eq!(detect(&[]), None);
+    }
+
+    #[test]
+    fn du_lieu_hong_khong_lam_nghe_nham() {
+        let s = spotter();
+        let v = VOCAB.len() + 1;
+        assert_eq!(s.detect(&vec![f32::NAN; 6 * v], 6, v), None);
+        // Model khác từ điển: im lặng, không đọc lệch cột.
+        assert_eq!(s.detect(&vec![0.0; 6 * (v + 3)], 6, v + 3), None);
+        assert!(WakeSpotter::new(&["▁h".to_string()]).phrases.is_empty());
+    }
+}

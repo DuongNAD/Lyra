@@ -4,6 +4,7 @@ pub mod engine;
 pub mod lang;
 pub mod parakeet;
 pub mod tokenizer;
+pub mod wake_spotter;
 
 use dsp::SttDsp;
 use engine::SttEngine;
@@ -36,6 +37,10 @@ pub(crate) fn prefers_parakeet_vi(configured_engine: Option<&str>) -> bool {
 
 pub trait ParakeetRecognizer: Send {
     fn transcribe(&mut self, samples: &[f32]) -> Result<String, String>;
+    /// Chép một cụm ngắn để tìm tên gọi, không đụng bộ đệm của câu đang nói.
+    fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<String, String> {
+        self.transcribe(samples)
+    }
     fn feed_chunk(
         &mut self,
         chunk: &[f32],
@@ -47,6 +52,10 @@ pub trait ParakeetRecognizer: Send {
 impl ParakeetRecognizer for ParakeetVi {
     fn transcribe(&mut self, samples: &[f32]) -> Result<String, String> {
         ParakeetVi::transcribe(self, samples)
+    }
+
+    fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<String, String> {
+        ParakeetVi::transcribe_for_wake(self, samples)
     }
 
     fn feed_chunk(
@@ -420,9 +429,19 @@ impl SttManager {
         self.feed_audio_inner(audio, is_last, true)
     }
 
-    /// Transcribe a full utterance for **wake-word** detection. Always uses the
-    /// lightweight streaming Nemotron engine.
+    /// Chép chữ một cụm ngắn để tìm tên gọi.
+    ///
+    /// Tiếng Việt dùng Parakeet: Nemotron chạy theo khối nên hay cụt chữ cuối của cụm ngắn ("Hây lai
+    /// ra" còn "Hây lai"). Chỉ nhường Nemotron khi nó đang nạp mà Parakeet thì không, để không nạp
+    /// thêm một model lúc máy đã bỏ bớt cho nhẹ RAM.
     pub fn transcribe_for_wake(&mut self, audio: &[f32]) -> Result<Option<String>, String> {
+        let prefer_parakeet = self.parakeet.is_some() || self.engine.is_none();
+        if prefer_parakeet && self.should_use_parakeet() && self.ensure_parakeet_loaded() {
+            self.last_used = Instant::now();
+            if let Some(pk) = self.parakeet.as_mut() {
+                return pk.transcribe_for_wake(audio).map(Some);
+            }
+        }
         self.feed_audio_inner(audio, true, false)
     }
 
@@ -713,6 +732,21 @@ mod tests {
         for c in full.chunks(4_000) {
             stt.feed_audio(c, false).unwrap();
         }
+        stt.feed_audio(&[], true).unwrap();
+        assert_eq!(captured.lock().unwrap().clone().expect("co lan cuoi"), full);
+    }
+
+    /// Hỏi tên gọi giữa lúc một câu đang được nối từng khúc thì câu đó không được mất khúc nào.
+    #[test]
+    fn wake_probe_keeps_the_utterance_being_fed() {
+        let (mut stt, (_, captured)): (SttManager, Probe) = manager_with_double();
+        let full = utterance(16_000 * 2);
+        stt.feed_audio(&full[..16_000], false).unwrap();
+        assert_eq!(
+            stt.transcribe_for_wake(&utterance(8_000)).unwrap(),
+            Some(String::new())
+        );
+        stt.feed_audio(&full[16_000..], false).unwrap();
         stt.feed_audio(&[], true).unwrap();
         assert_eq!(captured.lock().unwrap().clone().expect("co lan cuoi"), full);
     }
