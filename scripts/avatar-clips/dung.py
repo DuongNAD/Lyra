@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Dựng clip cử chỉ của Lyra bằng tính toán khớp (tư thế gốc = lyra_idle_breathe khung 0).
-   VRM=<model.vrm> RA=<thư mục ra> python3 -B dung.py [tên...]  ->  <RA>/<tên>.vrma"""
+   VRM=<model.vrm> RA=<thư mục ra> python3 -B dung.py [tên...]  ->  <RA>/<tên>.vrma
+   Lưu ý: khung xương ghi BÊN TRONG tệp .vrma (bản 0.2.5, tay ngắn) KHÁC thân dùng để tính khớp (model VRM=,
+   hiện là mhjrt10). App đặt lại bàn tay theo thân người dùng bằng khung của thân dựng, ghi tại
+   liva-ui/src/utils/avatarHandRetarget.ts (AUTHORING_RIG, AUTHORED_ON_REFERENCE): đổi thân dựng hay thêm
+   clip mới thì sửa hai chỗ đó."""
 import sys,json,struct,os
 from nen import *
 FPS=30
@@ -61,8 +65,14 @@ def nguoi(loc,hips,chan_=True,buoc=None):
 def ngon_loc(s,sp):
     if sp is None:return {b:NEN[b] for b in ngon_bones(s) if b in NEN}
     s1=1 if s=='left' else -1;N=L.Nguoi();N.p[s+'Hand']=R0[s+'Hand'].copy();N.dat(s+'Hand',np.eye(3))
-    L.ngon(N,s,sp['g'],sp.get('x',(4,1,-3,-7)),sp.get('c',(8,20,8,12,16)))
-    return {b:(N.G[cha[b]].T@N.G[b]) for b in ngon_bones(s) if b in N.G}
+    om=isinstance(sp.get('c'),str)   # c='om': ngón cái vắt ngoài đốt giữa ngón trỏ/giữa (nắm đấm)
+    L.ngon(N,s,sp['g'],sp.get('x',(4,1,-3,-7)),(8,20,8,12,16) if om else sp.get('c',(8,20,8,12,16)))
+    ra={b:(N.G[cha[b]].T@N.G[b]) for b in ngon_bones(s) if b in N.G}
+    if om:
+        k=(s,str(sp['g']))
+        if k not in L.CN:L.CN[k]=L.cai_nam(s,sp['g'],sp.get('x',(4,1,-3,-7)))
+        ra.update(dict(zip(*L.CN[k])))
+    return ra
 def diem_tay(s,ten,fl):
     """vi tri (he ban tay) cua diem neo"""
     s1=1 if s=='left' else -1
@@ -76,6 +86,8 @@ def diem_tay(s,ten,fl):
     return p+G@d*.95+G@np.array([0,-.006,0])
 def giai(N,s,sp):
     """giai mot tay theo mo ta sp; tra ve {xuong: quay cuc bo}"""
+    if 'loc' in sp:   # dáng đã dò sẵn trên lưới (tay đặt lên ức): dùng thẳng góc cục bộ
+        return dict({b:(np.array(sp['loc'][b]) if b in sp['loc'] else NEN[b]) for b in [s+a for a in ARM]+[b for b in ngon_bones(s) if b in NEN]},_=(0,0))
     s1=1 if s=='left' else -1
     an=sp.get('neo','upperChest');D=N.G[an]@N0.G[an].T
     T=N.p[an]+D@(np.array(sp['at'],float)-N0.p[an])
@@ -89,6 +101,11 @@ def giai(N,s,sp):
         u=n_(W2-E);a_=np.degrees(np.arccos(np.clip(u@f,-1,1)))
         if a_<=sp['co']:break
         f=Rt.from_rotvec(n_(np.cross(f,u))*np.radians(a_-sp['co']+.5)).apply(f);p=n_(p-f*(f@p));GH=L.tu([s1,0,0],[0,-1,0],f,p)
+        W=T-GH@diem_tay(s,sp.get('diem','wrist'),fl);E,W2,hut=L.ik2(S,W,l1,l2,pole)
+    for _ in range(10 if 'ngang' in sp else 0):  # bẻ ngang cổ tay không quá sp['ngang'] độ: xoay hướng ngón trong mặt lòng tay
+        u=n_(W2-E);lech=np.degrees(np.arctan2(u@np.cross(p,f),u@f))
+        if abs(lech)<=sp['ngang']:break
+        f=Rt.from_rotvec(p*np.radians(np.sign(lech)*(abs(lech)-sp['ngang']+.5))).apply(f);GH=L.tu([s1,0,0],[0,-1,0],f,p)
         W=T-GH@diem_tay(s,sp.get('diem','wrist'),fl);E,W2,hut=L.ik2(S,W,l1,l2,pole)
     d1=E-S;d2=W2-E;h=np.cross(d1,d2)*(-s1)
     Gu=L.tu([s1,0,0],[0,1,0],d1,h);g=L.tu([s1,0,0],[0,1,0],d2,h)
@@ -147,6 +164,20 @@ def dung(clip):
         if 'co_tay' in clip:
             for s in('left','right'):co_tay(loc,s,*clip['co_tay'])
             N=nguoi(loc,hips,buoc=buoc)
+        if 'xoan_ban' in clip:   # cắt phần xoắn bàn quá mức này (chừa chỗ cho lớp đặt lại tay theo thân)
+            for s in('left','right'):
+                q=Rt.from_matrix(loc[s+'Hand']).as_quat()
+                if q[3]<0:q=-q
+                tw=2*np.degrees(np.arctan2(q[0],q[3]));du=np.sign(tw)*max(abs(tw)-clip['xoan_ban'],0)
+                X=Rt.from_euler('x',du,degrees=True).as_matrix()
+                loc[s+'Hand']=loc[s+'Hand']@X.T
+            N=nguoi(loc,hips,buoc=buoc)
+        for s,giua,rong,do_ in clip.get('dang',[]):   # dạng cánh tay ra quanh `giua` để tay không lướt trước dưới thắt lưng
+            x=abs(u-giua)/rong
+            if x<1:
+                w=1-x*x*(3-2*x)
+                loc[s+'UpperArm']=Rt.from_euler('z',(1 if s=='left' else -1)*do_*w,degrees=True).as_matrix()@loc[s+'UpperArm']
+                N=nguoi(loc,hips,buoc=buoc)
         # Chân lấy theo kết quả IK trên N, không lấy góc đứng chờ còn trong `loc` (nếu không chân trượt theo hông).
         N.loc={b:v for b,v in loc.items() if not b.endswith(('UpperLeg','LowerLeg','Foot','Toes'))};KQ.append(N)
     return t,KQ,info
@@ -232,6 +263,8 @@ def so_do(ten,clip,t,KQ,info):
     return mid
 N0x=nguoi(dict(NEN),HIPS)
 from clips import CLIPS
+from clips_d import CLIPS_D   # ba clip thời tiết dựng lại, thay bản cũ
+CLIPS.update(CLIPS_D)
 if __name__=='__main__':
     ds=sys.argv[1:] or list(CLIPS)
     res=json.load(open('so-do.json')) if os.path.exists('so-do.json') else {}

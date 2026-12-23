@@ -2,6 +2,7 @@
  * Mảnh đất nhỏ dưới chân nhân vật, đổi theo thời tiết (chủ dự án 22/12/2026: "theo đất thời tiết đi").
  *
  * Vẽ hoàn toàn bằng mã (không tệp ảnh), dùng chung cho cả `avatarWorker.ts` và `use3DModel.ts`.
+ * Mưa và tuyết rơi nằm ở `avatarWeatherFx.ts`; ở đây chỉ có mặt đất và gợn nước.
  * Đơn vị trong nhóm là mét ở cỡ nhân vật thật; nơi gọi đặt `group.scale` bằng `avatarScale`.
  * Mảnh đất hiện khi nhân vật đứng yên và mờ/thu lại khi đi hoặc nhảy, để không có mảng đất trượt theo chân.
  */
@@ -21,8 +22,6 @@ interface GroundLook {
   grassFrom: number;
   flowers: boolean;
   wet: boolean;
-  drops: number;
-  flakes: number;
   mist: boolean;
 }
 
@@ -42,8 +41,6 @@ const MEADOW: GroundLook = {
   grassFrom: 0,
   flowers: true,
   wet: false,
-  drops: 0,
-  flakes: 0,
   mist: false,
 };
 
@@ -77,7 +74,6 @@ export const GROUND_LOOKS: Readonly<Record<GroundWeatherKind, GroundLook>> = {
     grassFrom: 0.74,
     flowers: false,
     wet: true,
-    drops: 26,
   },
   storm: {
     ...MEADOW,
@@ -89,7 +85,6 @@ export const GROUND_LOOKS: Readonly<Record<GroundWeatherKind, GroundLook>> = {
     grassFrom: 0.74,
     flowers: false,
     wet: true,
-    drops: 44,
   },
   snow: {
     ...MEADOW,
@@ -101,7 +96,6 @@ export const GROUND_LOOKS: Readonly<Record<GroundWeatherKind, GroundLook>> = {
     grassHeight: 0.7,
     grassFrom: 0.86,
     flowers: false,
-    flakes: 30,
   },
 };
 
@@ -142,6 +136,8 @@ export interface GroundSpot {
   scale: number;
   /** `false` khi đang nhảy hoặc bị nhấc lên. */
   grounded: boolean;
+  /** Vừa đáp sau khi bị xách: thảm hiện ngay, không chờ đứng yên. */
+  landed?: boolean;
 }
 
 /** Phải đứng yên bấy nhiêu giây mới coi là dừng, để nhịp bước không làm mảnh đất nhấp nháy. */
@@ -274,25 +270,6 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
     return mesh;
   });
 
-  // Mưa/tuyết rơi trong phạm vi mảnh đất, gộp vào một lưới.
-  const MAX_FALL = 44;
-  const fallAttribute = new THREE.Float32BufferAttribute(new Float32Array(MAX_FALL * 18), 3);
-  const fallGeometry = new THREE.BufferGeometry();
-  fallGeometry.setAttribute('position', fallAttribute);
-  const falling = add(
-    new THREE.Mesh(
-      fallGeometry,
-      basic({ color: 0xcfe2f7, side: THREE.DoubleSide, depthWrite: false })
-    ),
-    0.85,
-    4
-  );
-  const fallSeeds = Array.from({ length: MAX_FALL }, () => ({
-    a: random() * Math.PI * 2,
-    r: Math.sqrt(random()) * RADIUS * 0.95,
-    phase: random(),
-  }));
-
   // Sương: vài dải mỏng trôi sát đất.
   const mist = new THREE.Group();
   const mistGeometry = new THREE.CircleGeometry(1, 40);
@@ -355,52 +332,8 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
     flowerMaterial.color.copy(srgb([1, 0.97, 0.86], tint));
     flowers.visible = look.flowers;
     for (const ripple of ripples) ripple.visible = look.wet;
-    falling.visible = look.drops + look.flakes > 0;
-    (falling.material as THREE.MeshBasicMaterial).color.copy(
-      srgb(
-        // Ban ngày tuyết ngả xanh nhạt: màn hình nền sáng thì hạt trắng tinh sẽ chìm mất.
-        look.flakes
-          ? weather.isDay
-            ? [0.72, 0.83, 0.96]
-            : [0.94, 0.97, 1]
-          : weather.isDay
-            ? [0.36, 0.55, 0.82]
-            : [0.66, 0.78, 0.95],
-        [1, 1, 1]
-      )
-    );
     mist.visible = look.mist;
     mistMaterial.color.copy(srgb([0.93, 0.95, 0.97], weather.isDay ? [1, 1, 1] : [0.55, 0.62, 0.8]));
-  }
-
-  function updateFalling() {
-    const count = look.drops || look.flakes;
-    const snow = look.flakes > 0;
-    for (let i = 0; i < MAX_FALL; i++) {
-      const seed = fallSeeds[i];
-      const v = i * 6;
-      if (i >= count) {
-        for (let k = 0; k < 6; k++) fallAttribute.setXYZ(v + k, 0, -1, 0);
-        continue;
-      }
-      const t = (time * (snow ? 0.16 : 1.5) + seed.phase) % 1;
-      const y = 0.8 * (1 - t);
-      const x = Math.cos(seed.a) * seed.r + (snow ? Math.sin(time * 0.9 + seed.phase * 9) * 0.025 : 0);
-      const z = Math.sin(seed.a) * seed.r;
-      // Hạt nhỏ dần ở hai đầu quãng rơi để không hiện/mất đột ngột.
-      const grow = Math.min(1, t * 6, (1 - t) * 8);
-      // Nhân vật cao khoảng 200 điểm ảnh: hạt mảnh hơn mức này thì không còn nhìn thấy.
-      const size = 0.8 + seed.phase * 0.4;
-      const w = (snow ? 0.0095 : 0.0034) * grow * size;
-      const h = (snow ? 0.0095 : 0.042) * grow * size;
-      fallAttribute.setXYZ(v, x - w, y, z);
-      fallAttribute.setXYZ(v + 1, x, y - h, z);
-      fallAttribute.setXYZ(v + 2, x + w, y, z);
-      fallAttribute.setXYZ(v + 3, x - w, y, z);
-      fallAttribute.setXYZ(v + 4, x + w, y, z);
-      fallAttribute.setXYZ(v + 5, x, y + h, z);
-    }
-    fallAttribute.needsUpdate = true;
   }
 
   function update(deltaSeconds: number, standing: boolean) {
@@ -420,7 +353,6 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
         (ripple.material as THREE.MeshBasicMaterial).opacity = opacity * 0.7 * (1 - t);
       });
     }
-    if (falling.visible) updateFalling();
     if (look.mist) {
       mist.children.forEach((puff, i) => {
         puff.position.x = Math.sin(time * 0.22 + i * 1.9) * 0.09;
@@ -434,6 +366,10 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
     const moved = !(Math.abs(spot.x - lastX) <= MOVE_EPSILON * spot.scale);
     lastX = spot.x;
     stillFor = moved || !spot.grounded ? 0 : stillFor + Math.max(0, deltaSeconds);
+    if (spot.landed) {
+      stillFor = SETTLE_SECONDS;
+      opacity = 1;
+    }
     const standing = stillFor >= SETTLE_SECONDS;
     if (opacity <= 0.001) group.position.set(spot.x, spot.y, spot.z);
     group.scale.set(spot.scale, spot.scale, spot.scale);

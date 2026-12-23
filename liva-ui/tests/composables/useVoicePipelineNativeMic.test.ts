@@ -92,6 +92,27 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
     expect(stopMic).toHaveBeenCalledTimes(1);
   });
 
+  it('có tiếng người dùng thì báo cho nhân vật; tiếng loa của Lyra thì không', async () => {
+    const voice = await pipeline();
+    await voice.startPipeline();
+    voice.state.value = 'ACTIVE';
+    const loud = new Float32Array(256).fill(0.1);
+    const speak = () => {
+      for (let i = 0; i < 6; i++) feed(loud, loud);
+    };
+
+    voice.muteWakeWord();
+    speak();
+    expect(voice.userSpeaking.value).toBe(false);
+
+    voice.unmuteWakeWord();
+    speak();
+    expect(voice.userSpeaking.value).toBe(true);
+
+    await voice.stopPipeline();
+    expect(voice.userSpeaking.value).toBe(false);
+  });
+
   it('core không hỗ trợ thì quay về getUserMedia như cũ', async () => {
     startNativeMic.mockResolvedValue(null);
     const voice = await pipeline();

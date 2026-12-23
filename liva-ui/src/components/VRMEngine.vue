@@ -12,6 +12,8 @@
  * - Deep Dispose (VRAM cleanup on unmount/swap)
  * - Face Tracking: webcam → MediaPipe → VRM lookAt + expressions
  */
+import type { MoveReason } from '../utils/avatarDirector';
+import type { GestureName } from '../composables/useAvatarAnimation';
 import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
 import { computed, ref, onMounted, onUnmounted, watch, onActivated, onDeactivated } from 'vue';
 import {
@@ -92,6 +94,7 @@ const emit = defineEmits<{
   (e: 'modelLoadFailed', paths: { failed: string; displayed: string | null }): void;
   /** Đang kéo nhân vật mà con trỏ đã ra khỏi cửa sổ, tức là sang màn hình bên cạnh. */
   (e: 'dragOutside', direction: MonitorDirection): void;
+  (e: 'userPlaced'): void;
 }>();
 
 const failure = ref<AvatarFailureKind | null>(null);
@@ -174,7 +177,6 @@ const {
   locomotionTeleport,
   locomotionJump,
   locomotionStop,
-  locomotionSetWander,
   onLocomotionSnapshot,
   getLocomotionSnapshot,
   graphicsResetCount,
@@ -184,6 +186,10 @@ const {
   getLoadedClips,
   setDangleState,
   playGesture,
+  setPending,
+  noteUserText,
+  requestMove,
+  setMoveHandler,
   allowsJump,
   getScreenBounds,
   loadModel,
@@ -254,15 +260,16 @@ let mouseNormX = 0;
 let mouseNormY = 0;
 let pointerGazeRafId: number | null = null;
 let isThinkingActive = false;
+let isListeningActive = false;
 const POINTER_IDLE_MS = 4000;
 let pointerIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
 function updatePointerGaze() {
   pointerGazeRafId = null;
   if (isCameraOn.value) return; // Face tracking takes priority
-  if (inspectionPoint) return; // Screen inspection takes priority over mouse cursor
-  if (isThinkingActive) {
-    // Khi đang tập trung suy nghĩ, mắt nhìn thẳng về phía người dùng/camera
+  if (inspectionPoint && !isListeningActive) return; // Screen inspection takes priority over mouse cursor
+  if (isThinkingActive || isListeningActive) {
+    // Đang nghe hoặc đang nghĩ: mắt nhìn thẳng về phía người dùng, không chạy theo con trỏ
     updateLookAt(0, 4);
     return;
   }
@@ -297,7 +304,12 @@ function handleSetThinking(active: boolean) {
 }
 
 function handleSetListening(active: boolean) {
+  isListeningActive = active;
   setListening?.(active);
+  if (inspectionPoint) setInspecting(!active);
+  if (pointerGazeRafId === null && typeof requestAnimationFrame === 'function') {
+    pointerGazeRafId = requestAnimationFrame(updatePointerGaze);
+  }
 }
 
 function handleSetSpeaking(active: boolean) {
@@ -587,14 +599,16 @@ const fallbackStepper = createFixedLocomotionStepper((fixedDelta) => {
   stepLocomotion(snap.stepDistance, snap.speed, snap.airborne, fixedDelta);
   return snap;
 }, locomotion.snapshot());
-let wanderEnabled = false;
 
 function moveToAvatar(x: number, y: number, options?: MoveOptions) {
+  if (options?.byUser) emit('userPlaced');
   if (isWorkerActive.value) {
     locomotionMoveTo(x, y, options);
-  } else {
-    locomotion.moveTo(x, y, options);
+    return;
   }
+  const request = { x, y, run: options?.run, reason: options?.reason as MoveReason, byUser: options?.byUser };
+  const move = requestMove ? requestMove(request) : request;
+  if (move) locomotion.moveTo(move.x, move.y, { run: move.run });
 }
 
 function teleportAvatar(x: number, y: number) {
@@ -628,14 +642,6 @@ function stopAvatarMoving() {
   }
 }
 
-function setAvatarWander(enabled: boolean) {
-  wanderEnabled = enabled;
-  locomotion.setWander(enabled);
-  if (isWorkerActive.value) {
-    locomotionSetWander(enabled);
-  }
-}
-
 function getAvatarLocomotionSnapshot(): LocomotionSnapshot {
   if (isWorkerActive.value) {
     return getLocomotionSnapshot() ?? locomotion.snapshot();
@@ -662,7 +668,7 @@ function clearInspection() {
 }
 
 function syncInspectionForSnapshot(snap: LocomotionSnapshot) {
-  if (inspectionPoint && snap.state === 'idle') {
+  if (inspectionPoint && snap.state === 'idle' && !isListeningActive) {
     setInspecting(true);
     lookAtScreenPoint(inspectionPoint.x, inspectionPoint.y);
   } else if (inspectionPoint) {
@@ -676,7 +682,8 @@ function locomotionLoop(delta: number) {
   setScreenPosition(stepped.interpolated.x, stepped.interpolated.y);
   // U33b: không gọi `setLocomotionState` sau `fallbackStepper.advance` vì nó kéo
   // `drivenByFixedStep` về false, làm lệch nhánh blendspace và tiến `gaitPhase` hai lần/khung.
-  if (inspectionPoint && snap.state === 'idle') {
+  // Đang nghe thì thôi ngó bảng, quay về phía người dùng (bộ quay thân tự làm mượt ~0,5 s).
+  if (inspectionPoint && snap.state === 'idle' && !isListeningActive) {
     setInspecting(true);
     lookAtScreenPoint(inspectionPoint.x, inspectionPoint.y);
   } else {
@@ -692,6 +699,7 @@ function startLocomotion() {
     onLocomotionSnapshot(syncInspectionForSnapshot);
     return;
   }
+  setMoveHandler?.((move) => locomotion.moveTo(move.x, move.y, { run: move.run }));
   setFrameUpdate(locomotionLoop);
 }
 
@@ -845,41 +853,22 @@ const initEngine = async () => {
 // ═══════════════════════════════════════════════════════
 const isAvatarDragging = ref(false);
 let dragStartPos = { x: 0, y: 0 };
-let lastPointerTime = 0;
-let lastPointerPos = { x: 0, y: 0 };
-let pointerVelocityX = 0;
-let wasWanderingBeforeDrag = false;
-let wanderCooldownTimer: ReturnType<typeof setTimeout> | null = null;
-
-function suppressWanderTemporarily(durationMs = 30000) {
-  if (wanderCooldownTimer) clearTimeout(wanderCooldownTimer);
-  setAvatarWander(false);
-  wanderCooldownTimer = setTimeout(() => {
-    wanderCooldownTimer = null;
-    if (wasWanderingBeforeDrag) {
-      setAvatarWander(true);
-    }
-  }, durationMs);
-}
-
-/** Quãng ngắn thì đi bộ; chỉ chạy khi phải băng qua hơn nửa màn hình. */
-const isFar = (from: number, to: number) => Math.abs(to - from) > 0.5;
-
+/** Cốc: đợi rơi và đáp xong mới đi về chỗ quen. */
+const HOME_AFTER_DROP_MS = 2000;
+let homeTimer: ReturnType<typeof setTimeout> | null = null;
+let lastPointerX = 0;
 function dockToCorner(corner: 'left' | 'right' | 'auto' = 'auto') {
   const current = getAvatarLocomotionSnapshot();
   const targetX =
     corner === 'left' ? 0.08 : corner === 'right' ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
-  suppressWanderTemporarily(30000);
-  moveToAvatar(targetX, 1.0, { run: isFar(current.x, targetX) });
+  moveToAvatar(targetX, 1.0, { reason: 'được-gọi', byUser: true });
   triggerMotion();
 }
 
 function onAvatarPointerDown(e: PointerEvent) {
   if (e.button !== 0) return; // Chỉ nhận click chuột trái
   dragStartPos = { x: e.clientX, y: e.clientY };
-  lastPointerPos = { x: e.clientX, y: e.clientY };
-  lastPointerTime = performance.now();
-  pointerVelocityX = 0;
+  lastPointerX = e.clientX;
   isAvatarDragging.value = false;
 
   window.addEventListener('pointermove', onAvatarPointerMove);
@@ -904,34 +893,32 @@ function onAvatarPointerMove(e: PointerEvent) {
 
   if (!isAvatarDragging.value && distance > 6) {
     isAvatarDragging.value = true;
-    wasWanderingBeforeDrag = wanderEnabled || locomotion.isWandering();
-    setAvatarWander(false);
+    // Chỉ kéo thật mới huỷ lượt đi về chỗ cũ; chạm một cái thì vẫn về
+    cancelHomeWalk();
   }
 
   if (isAvatarDragging.value) {
-    const now = performance.now();
-    const dt = Math.max((now - lastPointerTime) / 1000, 0.001);
-    pointerVelocityX = (e.clientX - lastPointerPos.x) / dt;
-    lastPointerPos = { x: e.clientX, y: e.clientY };
-    lastPointerTime = now;
-
+    lastPointerX = e.clientX;
     const outside = pointerOutside(e.clientX, e.clientY);
     if (outside) emit('dragOutside', outside);
 
-    // Chuyển đổi toạ độ chuột thành toạ độ chuẩn hoá màn hình
-    const width = window.innerWidth || 1280;
-    const height = window.innerHeight || 720;
-    const nx = Math.min(Math.max(e.clientX / width, 0.06), 0.94);
-    // Điểm neo tại Gáy (nape of neck): gáy nhân vật gắn sát ngay dưới con trỏ chuột.
-    // Chân nhân vật nằm phía dưới gáy khoảng 0.38 đơn vị màn hình.
-    const ny = Math.min(Math.max(e.clientY / height + 0.38, 0.4), 1.0);
+    // Gáy bám con trỏ: engine tự chiếu điểm gáy thật (utils/avatarScruff)
+    const rect = canvas.value?.getBoundingClientRect();
+    const box = rect && rect.width > 0 && rect.height > 0
+      ? rect
+      : { left: 0, top: 0, width: window.innerWidth || 1280, height: window.innerHeight || 720 };
+    setDangleState(true, { x: (e.clientX - box.left) / box.width, y: (e.clientY - box.top) / box.height });
 
-    // Kích hoạt tư thế nhấc gáy, biểu cảm bất lực ngơ ngác & đung đưa con lắc theo vận tốc rê chuột
-    setDangleState(true, pointerVelocityX);
-    lookAtScreenPoint(nx, Math.max(0, ny - 0.45));
-
-    teleportAvatar(nx, ny);
+    // Locomotion giữ chỗ dưới sàn: thả ra là rơi xuống đúng chỗ này
+    teleportAvatar(floorX(e.clientX), 1);
   }
+}
+
+const floorX = (clientX: number) => Math.min(Math.max(clientX / (window.innerWidth || 1280), 0.06), 0.94);
+
+function cancelHomeWalk() {
+  if (homeTimer !== null) clearTimeout(homeTimer);
+  homeTimer = null;
 }
 
 function onAvatarPointerUp() {
@@ -941,19 +928,16 @@ function onAvatarPointerUp() {
 
   if (isAvatarDragging.value) {
     isAvatarDragging.value = false;
-    setDangleState(false, 0);
-    suppressWanderTemporarily(30000);
+    setDangleState(false);
     if (props.releaseTo === 'home') {
-      // Cốc: hạ xuống rồi đi bộ về chỗ đứng quen thuộc giữa màn
-      moveToAvatar(props.screenPos?.x ?? 0.5, props.screenPos?.y ?? 1.0);
+      // Cốc: rơi xuống rồi đi bộ về chỗ đứng quen thuộc giữa màn
+      homeTimer = setTimeout(() => {
+        moveToAvatar(props.screenPos?.x ?? 0.5, props.screenPos?.y ?? 1.0, { reason: 'về-chỗ-cũ', byUser: true });
+      }, HOME_AFTER_DROP_MS);
     } else {
-      // Ném theo quán tính hoặc vị trí thả, hạ cánh êm ái xuống mặt sàn góc màn hình
-      const current = getAvatarLocomotionSnapshot();
-      const targetX =
-        pointerVelocityX < -250 ? 0.08 : pointerVelocityX > 250 ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
-      moveToAvatar(targetX, 1.0, { run: isFar(current.x, targetX) });
+      // Đứng đúng chỗ người dùng thả: engine cho rơi thẳng xuống sàn
+      moveToAvatar(floorX(lastPointerX), 1.0, { reason: 'về-chỗ-cũ', byUser: true });
     }
-    playGesture('nod');
   } else {
     // Click thông thường mà không kéo: kích hoạt tương tác
     triggerMotion();
@@ -980,15 +964,12 @@ const cleanupEngine = () => {
   stopLocomotion();
   stopMouseLookAt();
   stopAudioLipSync();
+  cancelHomeWalk();
 
   window.removeEventListener('pointermove', onAvatarPointerMove);
   window.removeEventListener('pointerup', onAvatarPointerUp);
   window.removeEventListener('pointercancel', onAvatarPointerUp);
 
-  if (wanderCooldownTimer) {
-    clearTimeout(wanderCooldownTimer);
-    wanderCooldownTimer = null;
-  }
 
   if (isCameraOn.value) {
     stopTracking();
@@ -1003,7 +984,19 @@ const cleanupEngine = () => {
   disposeVRM();
 };
 
+/**
+ * Gọi thử động tác bằng tay (từ DevTools):
+ * window.dispatchEvent(new CustomEvent('liva:try-gesture', { detail: { gesture: 'rain_catch', weather: 'snow' } }))
+ */
+function onTryGesture(event: Event) {
+  const { gesture, weather } =
+    (event as CustomEvent<{ gesture?: GestureName; weather?: GroundWeather['kind'] }>).detail ?? {};
+  if (weather) setGround({ kind: weather, isDay: true });
+  if (gesture) playGesture(gesture);
+}
+
 onMounted(() => {
+  window.addEventListener('liva:try-gesture', onTryGesture);
   initEngine();
 });
 
@@ -1031,6 +1024,7 @@ onDeactivated(() => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('liva:try-gesture', onTryGesture);
   cleanupEngine();
 });
 
@@ -1057,11 +1051,12 @@ defineExpose({
   teleport: teleportAvatar,
   jump: jumpAvatar,
   stopMoving: stopAvatarMoving,
-  setWander: setAvatarWander,
   locomotionSnapshot: getAvatarLocomotionSnapshot,
   isDragging: isAvatarDragging,
   dockToCorner,
   playGesture,
+  setPending,
+  noteUserText,
   setThinking: handleSetThinking,
   setListening: handleSetListening,
   setSpeaking: handleSetSpeaking,

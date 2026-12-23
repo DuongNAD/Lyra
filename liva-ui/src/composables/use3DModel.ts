@@ -6,6 +6,10 @@
  * Idle: OpenSimplex noise-based micro-sway + breathing.
  * FBX: Auto-scale/center via Box3, AnimationMixer for embedded clips.
  */
+import { createDirectorRuntime } from '../utils/avatarDirectorRuntime';
+import { applySkyGlance, prefersReducedMotion } from '../utils/avatarSky';
+import { createAvatarWeatherFx, weatherBudget } from '../utils/avatarWeatherFx';
+import type { GestureSource, MoveRequest } from '../utils/avatarDirector';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
@@ -73,9 +77,7 @@ import {
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
 import {
-  easeOutQuad,
   lerp,
-  weightedRandom,
   MAX_SACCADE_AMPLITUDE_DEG,
   SACCADE_JUMP_DURATION_S,
   SACCADE_DRIFT_HALF_LIFE_S,
@@ -88,10 +90,11 @@ import {
   currentVisemeFromClock,
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
-import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
-import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
-import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
+import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
+import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
+import { createScruff, footWorld, type ScruffPointer } from '../utils/avatarScruff';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
   BASE_SHADOW_OPACITY,
@@ -111,6 +114,7 @@ import {
   REST_MAX_FPS,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
+import { createAvatarMotionGate } from '../utils/avatarMotionGate';
 import { computeAvatarArmRestPose } from '../utils/avatarArmRest';
 import {
   createAvatarAliveLayer,
@@ -120,7 +124,6 @@ import {
 import {
   createAvatarIdleLifeLayer,
   IDLE_LIFE_BONES,
-  KA6_IDLE_FIDGET_POOL,
   resolveContactHeadScale,
   resolveIdleLifeContactPreset,
   type IdleLifeBoneName,
@@ -131,6 +134,9 @@ import {
   SPEECH_GESTURE_BONES,
   type SpeechGestureBoneName,
 } from '../utils/avatarSpeechGestureLayer';
+import { limitHumanoidArms } from '../utils/avatarArmLimits';
+import { createButterfly } from '../utils/avatarButterfly';
+import { createHairBlow } from '../utils/avatarHairBlow';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
   createConversationalBehaviorController,
@@ -168,14 +174,18 @@ export interface Use3DModelReturn {
   setFacing: (direction: 1 | -1, turned: boolean) => void;
   setLocomotionState: (state: LocomotionState, motionWeight?: number) => void;
   stepLocomotion?: (stepDistance: number, speed: number, airborne: boolean, fixedDelta: number) => void;
-  setDangleState: (active: boolean, velocityX?: number) => void;
-  playGesture: (name: GestureName) => void;
+  setDangleState: (active: boolean, pointer?: ScruffPointer) => void;
+  playGesture: (name: GestureName, source?: GestureSource) => void;
+  setPending?: (active: boolean) => void;
+  noteUserText?: (text: string) => void;
+  requestMove?: (request: MoveRequest) => MoveRequest | null;
+  setMoveHandler?: (handler: ((move: MoveRequest) => void) | null) => void;
   allowsJump: () => boolean;
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
   setSpeaking?: (active: boolean) => void;
-  setSpeechText?: (text: string, durationMs?: number) => void;
+  setSpeechText?: (text: string, durationMs?: number, clause?: boolean) => void;
   setSpeechGesturesEnabled?: (enabled: boolean) => void;
   setVisemeTimeline?: (turnEpoch: number, cues: VisemeCue[]) => void;
   notifyUserSpeechPause?: (pauseDurationMs?: number) => void;
@@ -355,6 +365,7 @@ export function use3DModel(
   let groundPatch: AvatarGroundPatch | null = null;
 
   function setGround(weather: GroundWeather | null) {
+    director.signals({ weather });
     if (!weather) {
       if (groundPatch) scene.remove(groundPatch.group);
       groundPatch?.dispose();
@@ -367,6 +378,11 @@ export function use3DModel(
     }
   }
 
+  const weatherFx = createAvatarWeatherFx(scene, {
+    budget: weatherBudget(activeProfile.profile, globalThis.navigator?.hardwareConcurrency),
+    calm: prefersReducedMotion(),
+  });
+
   function updateContactShadow(deltaSeconds: number) {
     if (!contactShadowMesh) return;
 
@@ -376,7 +392,7 @@ export function use3DModel(
       shadowAnkleOffsetY = null;
     }
 
-    const isAirborne = animation.getState() === 'jump' || dangleActive;
+    const isAirborne = animation.getState() === 'jump' || dangleActive || scruff.airborne();
     if (!isAirborne || shadowGroundScreenY === null) {
       shadowGroundScreenY = avatarScreenY;
     }
@@ -424,6 +440,7 @@ export function use3DModel(
       z: avatarRoot.position.z,
       scale: avatarScale,
       grounded: Boolean(currentVrm) && !isAirborne,
+      landed: scruff.phase() === 'land',
     });
 
     const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
@@ -490,11 +507,12 @@ export function use3DModel(
 
   // Trạng thái bị xách gáy (scruff grab dangle) và chế độ soi
   let dangleActive = false;
-  let dangleVelocityX = 0;
+  const scruff = createScruff();
   let inspecting = false;
 
   // Tư thế thân thể (đi/chạy/nhảy/vẫy) — xem useAvatarAnimation.ts
   const animation: AvatarAnimationApi = useAvatarAnimation();
+  let moveHandler: ((move: MoveRequest) => void) | null = null;
   const rimState = useAvatarRimState();
 
   // FBX state
@@ -527,6 +545,7 @@ export function use3DModel(
   const springDtStepper = createSpringBoneDtStepper();
   let lastClipChangeVersion = 0;
   let wasClipAuxActive = false;
+  const faceAfterglow = new ExpressionAfterglow();
   let lastClipExprKeys: string[] = [];
   let savedLookAtTarget: THREE.Object3D | null = null;
   const currentLipSyncWeights: Record<LipSyncExpressionName, number> = {
@@ -554,7 +573,16 @@ export function use3DModel(
   const faceLife = createFaceLife();
   // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
   const mood = new AvatarMood();
-  const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
+  // Mọi cử chỉ, lệnh đi và nét mặt tự phát đều xin phép bộ điều phối (utils/avatarDirector.ts).
+  const director = createDirectorRuntime({
+    animation,
+    mood,
+    face: emotionLayer,
+    isWalking: () => ['walk', 'run', 'jump'].includes(animation.getState()),
+  });
+  // Gió ngắn vào tóc mái khi Lyra thổi tóc (utils/avatarHairBlow.ts).
+  const hairBlow = createHairBlow();
+  const butterfly = createButterfly();
   const TRIGGER_MOTION_HOLD_S = 0.6;
 
   // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + K241 hành vi hội thoại)
@@ -572,12 +600,6 @@ export function use3DModel(
   const ALIVE_FADE_IN_S = 0.25;
   const ALIVE_BREATH_BONES = ['chest', 'upperChest', 'leftShoulder', 'rightShoulder'] as const;
   const ALIVE_HEAD_BONES = ['neck', 'head'] as const;
-  let microExprTimer = 0;
-  let nextMicroExprAt = 5 + Math.random() * 8; // 5-13s
-  // NOSONAR
-  let activeMicroExpr: string | null = null;
-  let microExprIntensity = 0;
-  let microExprFading = false;
 
   // Spring-damped LookAt state
   let currentYaw = 0;
@@ -804,6 +826,7 @@ export function use3DModel(
     ny: number,
     windowOffset?: { x: number; y: number }
   ) {
+    director.pointer(nx, ny);
     const offsetX = windowOffset?.x ?? 0;
     const offsetY = windowOffset?.y ?? 0;
     const targetX = windowOffset ? (nx - offsetX) : Math.min(Math.max(nx, 0), 1);
@@ -1058,6 +1081,7 @@ export function use3DModel(
           lastClipChangeVersion = animation.getClipChangeVersion?.() ?? 0;
           wasClipAuxActive = false;
           lastClipExprKeys = [];
+          faceAfterglow.reset();
           savedLookAtTarget = null;
 
           if (loadedVRM.lookAt) {
@@ -1071,6 +1095,7 @@ export function use3DModel(
           aliveLayer.reset();
           idleLifeLayer.reset();
           speechGestureLayer.reset();
+          director.setCharacter(path);
           aliveElapsed = 0;
           applyLightRig(lightRigForModel(gltf.scene));
           applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeProfile);
@@ -1214,6 +1239,7 @@ export function use3DModel(
   const renderFramePacer = createFramePacer();
   const ecoTargetIntervalMs = computeTargetFrameIntervalMs(30);
   const hiddenTargetIntervalMs = computeTargetFrameIntervalMs(15);
+  const motionGate = createAvatarMotionGate();
   const restTargetIntervalMs = computeTargetFrameIntervalMs(REST_MAX_FPS);
 
   function setFrameUpdate(callback: ((delta: number) => void) | null) {
@@ -1257,6 +1283,7 @@ export function use3DModel(
 
       const isAvatarIdle =
         !dangleActive &&
+        !scruff.busy() &&
         !lipSyncActive &&
         !audioAnalyserActive &&
         !faceTrackingActive &&
@@ -1267,8 +1294,11 @@ export function use3DModel(
         (typeof animation.getThinkingWeight !== 'function' || animation.getThinkingWeight() <= 0.01) &&
         (typeof animation.getListeningWeight !== 'function' || animation.getListeningWeight() <= 0.01) &&
         !isHeadDrivenByClip() &&
+        // Đang múa tay thì không phải đứng yên: hạ còn 30 hình/giây là tay đi gấp đôi mỗi hình.
+        !animation.getActiveGesture?.() &&
         !adaptiveFraming.isTransitioning() &&
-        facingCurrent === facingTarget;
+        facingCurrent === facingTarget &&
+        !motionGate.moving;
       const baseThrottleInterval = demoteLevel === 'rest'
         ? restTargetIntervalMs
         : isEcoMode
@@ -1294,27 +1324,22 @@ export function use3DModel(
         );
       }
 
-      // Quay người mượt về hướng đang đi + nghiêng thân ly tâm (turn banking / pendulum dangle)
-      if (dangleActive) {
-        // Con lắc quán tính khi bị xách gáy: thân đung đưa tự nhiên theo gia tốc rê chuột
-        const targetBank = computeDangleBank(dangleVelocityX);
-        avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, targetBank, 1 - Math.pow(0.005, delta));
-      } else if (facingCurrent !== facingTarget) {
-        const turnFactor = 1 - Math.pow(0.005, delta);
-        const prevFacing = facingCurrent;
-        facingCurrent = lerp(facingCurrent, facingTarget, turnFactor);
+      // Quay người mượt về hướng đang đi. Khi bị xách, góc thân do con lắc (avatarScruff) đặt.
+      if (scruff.busy()) {
+        facingTarget = 0;
+      } else {
+        // Trên mặt sàn không nghiêng thân khi quay: nghiêng quanh gốc làm một bàn chân lún, một bàn hổng cả cm.
+        avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, 0, 1 - Math.pow(0.01, delta));
+      }
+      if (facingCurrent !== facingTarget) {
+        facingCurrent = lerp(facingCurrent, facingTarget, 1 - Math.pow(0.005, delta));
         if (Math.abs(facingCurrent - facingTarget) < 0.001) facingCurrent = facingTarget;
         avatarRoot.rotation.y = facingCurrent;
-        // Dynamic turn banking: nghiêng nhẹ thân theo lực ly tâm khi xoay người đổi hướng
-        const turnVelocity = (facingCurrent - prevFacing) / (delta || 0.016);
-        const targetBank = Math.max(-0.08, Math.min(0.08, -turnVelocity * 0.015));
-        avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, targetBank, turnFactor);
-      } else {
-        avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, 0, 1 - Math.pow(0.01, delta));
       }
 
       if (vrm.value) {
         // ── 1. Rest pose reset (spine, chest, upperChest, shoulders, neck, head) trước khi nạp clip ──
+        scruff.restore();
         resetUpperBodyRestPose(vrm.value);
 
         // ── 2. Base pose evaluation (retargeted clip thân trên + chi + FootPlantIK / fallback thủ tục) ──
@@ -1345,8 +1370,10 @@ export function use3DModel(
         // Spring-damped lookAt
         updateSpringLookAt(delta);
 
-        // Micro-expressions
-        updateMicroExpressions(delta);
+        // Lịch rảnh và cử chỉ chờ tới lượt; lệnh đi đã hoãn thì trả về cho nơi giữ locomotion.
+        const move = director.frame(delta);
+        if (move) moveHandler?.(move);
+        applySkyGlance(vrm.value, director.skyPitch(), director.skyRoll());
 
         // Emotion layer (setExpression / triggerMotion), yields to face tracking
         keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
@@ -1360,8 +1387,9 @@ export function use3DModel(
         updateBargeIn(delta);
 
         // K212: Trộn kênh biểu cảm + lookAt của clip VRMA với cảm xúc hội thoại, lip-sync và nhịp chớp nền
-        applyVrmaAuxChannels();
+        applyVrmaAuxChannels(delta);
         updateFaceLife(delta);
+        updateScruff(delta);
         // Mí hạ theo hướng nhìn không tính là đang nhắm.
         blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm.value) ? 0 : lastAppliedBlinkWeight, delta * 1000);
 
@@ -1375,6 +1403,11 @@ export function use3DModel(
           delta,
           lastRenderDurationMs
         );
+
+        // Cổ tay, cẳng tay không vượt giới hạn người sau mọi lớp cộng thêm.
+        limitHumanoidArms(vrm.value);
+        hairBlow.update(vrm.value, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ou, delta);
+        butterfly.update(scene!, vrm.value, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ih, delta);
 
         // ── 6. VRM secondary animation / spring bone physics update (K212 dt thật, không reset khi đổi clip) ──
         const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
@@ -1404,6 +1437,14 @@ export function use3DModel(
       }
 
       updateContactShadow(delta);
+      if (profileTargetFrameIntervalMs <= 0) motionGate.sample(vrm.value, delta);
+      weatherFx.update(delta, {
+        vrm: vrm.value,
+        sky: director.sky(),
+        lifted: scruff.busy(),
+        scale: avatarScale,
+        ground: groundPatch?.visibility ?? 0,
+      });
       syncAdaptiveFraming(delta);
 
       if (renderer) {
@@ -1472,6 +1513,28 @@ export function use3DModel(
     }
   }
 
+  function updateScruff(delta: number) {
+    if (!vrm.value || !scruff.busy()) return;
+    const view = getReferenceViewSize();
+    const { gaze, dropped } = scruff.update({
+      vrm: vrm.value,
+      root: avatarRoot,
+      camera,
+      delta,
+      base: footWorld(view, DEFAULT_AVATAR_CAMERA_POSITION.y, avatarScreenX, avatarScreenY),
+      view,
+      playfulness: director.memory().profile.playfulness,
+      speaking: lipSyncActive || audioAnalyserActive,
+    });
+    if (gaze) {
+      targetYaw = gaze.yaw;
+      targetPitch = gaze.pitch;
+    }
+    if (!dangleActive && !scruff.airborne()) endDangleState();
+    // Rơi thật thì đứng dậy xong chỉnh áo một lần
+    if (dropped) director.gesture('fix_sleeve');
+  }
+
   /** Lớp chuyển động thân trên khi di chuyển (clip thắng trên spine; thủ tục giữ cân bằng đầu & fallback) */
   function updateLocomotionUpperBody(vrmInstance: VRM) {
     const humanoid = vrmInstance.humanoid;
@@ -1487,7 +1550,7 @@ export function use3DModel(
         : 0;
     const currentState = animation.getState();
     const isDangling = dangleActive || currentState === 'dangle';
-    if (motionWeight <= 0 && !isDangling) return;
+    if (motionWeight <= 0 || isDangling) return;
 
     const rawStridePhase =
       typeof animation.getStridePhase === 'function'
@@ -1499,10 +1562,7 @@ export function use3DModel(
 
     const spine = humanoid.getNormalizedBoneNode('spine');
     if (spine) {
-      if (isDangling) {
-        // Spine hơi uốn cong tự nhiên khi bị xách gáy
-        spine.rotation.x += 0.16;
-      } else if (!clipDrivesUpperBody) {
+      if (!clipDrivesUpperBody) {
         // Spine yaw counter-rotation: -Math.sin(stridePhase) * 0.08 * motionWeight
         spine.rotation.y += -Math.sin(stridePhase) * 0.08 * motionWeight;
         // Spine pitch forward lean: (isRunning ? 0.2 : 0.06) * motionWeight
@@ -1512,10 +1572,7 @@ export function use3DModel(
 
     const head = humanoid.getNormalizedBoneNode('head');
     if (head) {
-      if (isDangling) {
-        // Đầu hơi chúc xuống ngơ ngác khi bị nhấc gáy
-        head.rotation.x -= 0.12;
-      } else if (!isHeadDrivenByClip()) {
+      if (!isHeadDrivenByClip()) {
         if (spine) {
           // Head pitch stabilization: levels gaze horizon during forward lean
           head.rotation.x += -spine.rotation.x * 0.6;
@@ -1616,15 +1673,11 @@ export function use3DModel(
 
     const hasAnimationClip = (key: AvatarClipState): boolean =>
       typeof animation.hasClip === 'function' && animation.hasClip(key);
-    const availableFidgets = mood.filterFidgets(
-      KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) => hasAnimationClip(key))
-    );
     const lifeSample = idleLifeLayer.update(safeDelta, {
       isCalmIdle,
       isClipPlaying,
       isHeadDrivenByClip: faceTrackingActive || isHeadDrivenByClip(),
       maskedBones: aliveLayer.getMaskedBones(),
-      availableFidgets,
       breathPhase01: aliveSample.breathPhase,
     });
 
@@ -1666,10 +1719,6 @@ export function use3DModel(
       }
     }
 
-    // 5. KA6: Cử động vặt không lặp từ bộ clip K207/K217 (chỉ khi rảnh hoàn toàn)
-    if (lifeSample.triggeredFidget && hasAnimationClip(lifeSample.triggeredFidget)) {
-      animation.playGesture(lifeSample.triggeredFidget);
-    }
 
     // 6. KA18: Cử chỉ tay & vai theo nhịp lời nói (cộng lên KA6, tự tắt trên hồ sơ Pi/clip toàn thân/dangle)
     const speechSample = speechGestureLayer.update(safeDelta, {
@@ -1683,7 +1732,7 @@ export function use3DModel(
       maskedBones: aliveLayer.getMaskedBones(),
     });
     for (const bone of SPEECH_GESTURE_BONES) {
-      applyAliveBoneOffset(currentVrm, bone, speechSample.boneOffsets[bone], aliveScale);
+      applyAliveBoneOffset(currentVrm, bone, speechSample.boneOffsets[bone], aliveScale * director.amplitude());
     }
 
     // 7. K241 (KA5 Bước 2): Hành vi hội thoại bám lượt lời & che độ trễ (mắt 60% / đầu 40%, clip nghĩ >= 2 s, chớp qua K212)
@@ -1708,9 +1757,9 @@ export function use3DModel(
     if (animation.isGestureActive?.()) {
       // giữ cử chỉ đang chạy
     } else if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
-      animation.playGesture('nod_small');
+      director.gesture('nod_small');
     } else if (behaviorSample.triggeredClip === 'think_curious' && hasAnimationClip('think_curious')) {
-      animation.playGesture('think_curious');
+      director.gesture('think_curious');
     }
     if (behaviorSample.contextualBlinkDelayS !== null) {
       naturalBlink.requestContextualBlink(behaviorSample.contextualBlinkDelayS);
@@ -1765,11 +1814,13 @@ export function use3DModel(
     lastAutoBlinkWeight = autoWeight;
   }
 
-  function applyVrmaAuxChannels() {
+  function applyVrmaAuxChannels(delta: number) {
     const currentVrm = vrm.value;
     if (!currentVrm) return;
     const clipSample = animation.getActiveAuxChannelsSample?.() ?? null;
-    if (!clipSample && !wasClipAuxActive) return;
+    // Clip vừa hết còn một khung nữa để trả hướng nhìn; sau đó chỉ còn phần giữ mặt, không đụng `lookAt`.
+    const clipOwnsFrame = Boolean(clipSample) || wasClipAuxActive;
+    if (!clipOwnsFrame && !faceAfterglow.isActive()) return;
 
     if (currentVrm.lookAt?.target && !wasClipAuxActive) {
       savedLookAtTarget = currentVrm.lookAt.target as THREE.Object3D;
@@ -1808,14 +1859,25 @@ export function use3DModel(
       },
     });
 
-    applyVrmaChannelsToVrm(currentVrm as never, blended, lookAtDecision);
+    // Mặt tan chậm hơn tay: cử chỉ xong còn giữ nụ cười, mày nhẹ rồi mới tan.
+    if (faceTrackingActive || bargeInTimer > 0) faceAfterglow.reset();
+    const gesture = animation.getActiveGesture?.();
+    const held = faceAfterglow.apply(delta, gesture, blended.weights, {
+      emotions: [emotionLayer.getTarget(AFTERGLOW_CLASH_MIN), mood.lingering()],
+      gestureEmotion: gestureEmotion(gesture),
+      softSmile: Boolean(currentVrm.expressionManager?.getExpression?.('smile_soft')),
+      speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
+    });
+
+    const target = clipOwnsFrame ? currentVrm : { expressionManager: currentVrm.expressionManager };
+    applyVrmaChannelsToVrm(target as never, blended, lookAtDecision);
     lastAppliedBlinkWeight = blended.weights.blink ?? 0;
     if (lookAtDecision.mode === 'clip' && currentVrm.lookAt?.applier) {
       currentVrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
     }
 
     wasClipAuxActive = Boolean(clipSample);
-    lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
+    lastClipExprKeys = [...new Set([...Object.keys(clipSample?.expressions ?? {}), ...held])];
   }
 
   /** Mày, miệng cười lệch và vi biểu cảm, ghi sau cùng trên các biểu cảm tách riêng. */
@@ -1825,7 +1887,8 @@ export function use3DModel(
       delta,
       {
         lidWeight: currentAutoBlinkWeight,
-        mood: mood.lingering(),
+        mood: director.faceMood(),
+        restSmile: director.restSmile(),
         happyWeight: emotionLayer.getWeight('happy'),
         speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
         listening: (animation.getListeningWeight?.() ?? 0) > 0.5,
@@ -1836,6 +1899,7 @@ export function use3DModel(
       },
       vrm.value.expressionManager,
     );
+    holdBackClashing(vrm.value.expressionManager, mood.lingering());
   }
 
   // ═══════════════════════════════════════════
@@ -2107,84 +2171,19 @@ export function use3DModel(
   }
 
   // ═══════════════════════════════════════════
-  //  Micro-Expressions (Idle Personality)
-  // ═══════════════════════════════════════════
-  function updateMicroExpressions(delta: number) {
-    if (!vrm.value?.expressionManager || faceTrackingActive || lipSyncActive || bargeInTimer > 0) return;
-    const em = vrm.value.expressionManager;
-    if (emotionLayer.isActive()) {
-      // Cảm xúc thật đang hiện: bỏ vi biểu cảm đang dở (nếu không nó kẹt ở giá trị cuối).
-      if (activeMicroExpr) {
-        em.setValue(activeMicroExpr, 0);
-        activeMicroExpr = null;
-        microExprTimer = 0;
-      }
-      return;
-    }
-
-    microExprTimer += delta;
-
-    if (!activeMicroExpr) {
-      // Schedule next micro-expression
-      if (microExprTimer >= nextMicroExprAt) {
-        const options = mood.filterMicroExpressions(['happy', 'relaxed', 'surprised']);
-        activeMicroExpr = weightedRandom(
-          options,
-          options.map((name) => MICRO_EXPR_WEIGHTS[name])
-        );
-        microExprIntensity = 0;
-        microExprFading = false;
-        microExprTimer = 0;
-      }
-    } else {
-      // Animate the micro-expression
-      if (!microExprFading) {
-        // Ramp up over ~400ms
-        microExprIntensity += delta / 0.4;
-        const targetIntensity = 0.2 + Math.random() * 0.3; // 0.2-0.5 (subtle)
-        // NOSONAR
-        if (microExprIntensity >= targetIntensity) {
-          microExprIntensity = targetIntensity;
-          microExprFading = true;
-          microExprTimer = 0;
-        }
-        em.setValue(activeMicroExpr, easeOutQuad(microExprIntensity));
-      } else {
-        // Hold for 0.5-1.5s then fade out
-        if (microExprTimer < 0.5 + Math.random()) {
-          // NOSONAR
-          em.setValue(activeMicroExpr, microExprIntensity);
-        } else {
-          // Fade out over ~600ms
-          microExprIntensity -= delta / 0.6;
-          if (microExprIntensity <= 0) {
-            em.setValue(activeMicroExpr, 0);
-            activeMicroExpr = null;
-            microExprTimer = 0;
-            nextMicroExprAt = 5 + Math.random() * 10; // 5-15s until next
-            // NOSONAR
-          } else {
-            em.setValue(activeMicroExpr, easeOutQuad(microExprIntensity));
-          }
-        }
-      }
-    }
-  }
-
-  // ═══════════════════════════════════════════
   //  Trigger Motion & Emotions (EmotionLayer: ramp → hold → fade)
   // ═══════════════════════════════════════════
   function triggerMotion() {
     // Phản ứng ngắn rồi tự tắt; không đè lên cảm xúc setExpression còn đang giữ.
-    const reaction = mood.pickReaction();
+    const reaction = director.stance() === 'normal'
+      ? mood.pickReaction()
+      : { expression: 'relaxed' as const, intensity: 0.2 };
     emotionLayer.pulse(reaction.expression, reaction.intensity, TRIGGER_MOTION_HOLD_S);
   }
 
   function setExpression(emotion: string, intensity?: number, holdMs?: number) {
     const holdS = holdMs === undefined ? undefined : holdMs / 1000;
-    emotionLayer.set(emotion, intensity, holdS);
-    mood.set(emotion, holdS);
-    releaseClashingGesture(mood, animation);
+    director.expression(emotion, intensity, holdS);
   }
 
   // ═══════════════════════════════════════════
@@ -2377,6 +2376,8 @@ export function use3DModel(
   //  Dispose — Full VRAM Cleanup
   // ═══════════════════════════════════════════
   function dispose() {
+    director.dispose();
+    butterfly.dispose();
     stopRenderLoop();
     stopLipSync();
     stopAudioDrivenLipSync();
@@ -2388,6 +2389,7 @@ export function use3DModel(
     lastClipChangeVersion = 0;
     wasClipAuxActive = false;
     lastClipExprKeys = [];
+    faceAfterglow.reset();
     savedLookAtTarget = null;
     rimState.reset();
     stateLightController.reset(avatarLights);
@@ -2401,7 +2403,6 @@ export function use3DModel(
     facingTarget = 0;
     facingCurrent = 0;
     faceTrackingActive = false;
-    activeMicroExpr = null;
     saccadesEnabled = true;
     saccadeYaw = 0;
     saccadePitch = 0;
@@ -2426,6 +2427,7 @@ export function use3DModel(
 
     // Dispose all models (VRM + FBX)
     disposePreviousModel();
+    weatherFx.dispose();
 
     setGround(null);
     if (contactShadowMesh) {
@@ -2473,9 +2475,6 @@ export function use3DModel(
   function setLocomotionState(state: LocomotionState, motionWeight = state === 'idle' ? 0 : 1) {
     animation.setMotionWeight(motionWeight);
     animation.setState(state);
-    if (state !== 'idle') {
-      idleLifeLayer.notifyActivity();
-    }
   }
 
   function stepLocomotion(
@@ -2487,27 +2486,31 @@ export function use3DModel(
     animation.updateLocomotionStep?.(stepDistance, speed, airborne, fixedDelta);
   }
 
-  function setDangleState(active: boolean, velocityX = 0) {
+  function setDangleState(active: boolean, pointer?: ScruffPointer) {
     dangleActive = active;
-    dangleVelocityX = velocityX;
+    scruff.set(active, pointer);
+    director.signals({ dragging: active });
     if (active) {
       animation.setMotionWeight(1);
       animation.setState('dangle');
-      applyDangleExpressions(vrm.value?.expressionManager, true);
-    } else {
-      if (animation.getState() === 'dangle') {
-        animation.setState('idle');
-        animation.setMotionWeight(0);
-      }
-      applyDangleExpressions(vrm.value?.expressionManager, false);
+    } else if (!scruff.airborne()) {
+      endDangleState();
+    }
+  }
+
+  /** Chạm đất rồi mới về dáng đứng: neo chân giữa không trung thì chân co lệch khi rơi. */
+  function endDangleState() {
+    if (animation.getState() === 'dangle') {
+      animation.setState('idle');
+      animation.setMotionWeight(0);
     }
   }
 
   function setThinking(active: boolean) {
+    director.signals({ thinking: active });
     conversationalBehavior.setThinking(active);
     if (active) {
       hasExternalLookAtTarget = false;
-      idleLifeLayer.notifyActivity();
       if (!faceTrackingActive) {
         // K241 tầng 1 (0–0,5 s): hướng mắt xác nhận "đã nghe" ngay trước khi sang rời mắt nhận thức
         targetYaw = 0;
@@ -2537,38 +2540,41 @@ export function use3DModel(
     setLocomotionState,
     stepLocomotion,
     setDangleState,
-    playGesture: (name: GestureName) => {
-      idleLifeLayer.notifyActivity();
-      const gesture = mood.resolveGesture(name);
-      if (gesture) animation.playGesture(gesture);
+    playGesture: (name: GestureName, source?: GestureSource) => {
+      director.gesture(name, source);
+    },
+    setPending: (active: boolean) => director.signals({ pending: active }),
+    noteUserText: (text: string) => director.userText(text),
+    requestMove: director.move,
+    setMoveHandler: (handler: ((move: MoveRequest) => void) | null) => {
+      moveHandler = handler;
     },
     /** Đường dự phòng nhảy bằng locomotion ở luồng chính nên hỏi tâm trạng trước. */
     allowsJump: () => mood.resolveGesture('jump') !== null,
     setInspecting: (active: boolean) => {
       inspecting = active;
-      if (active) idleLifeLayer.notifyActivity();
       animation.setInspecting(active);
     },
     setThinking,
     setListening: (active: boolean) => {
+      director.signals({ listening: active });
       conversationalBehavior.setListening(active);
       if (active) {
         hasExternalLookAtTarget = false;
-        idleLifeLayer.notifyActivity();
       }
       animation.setListening?.(active);
     },
     setSpeaking: (active: boolean) => {
+      director.signals({ speaking: active });
       conversationalBehavior.setSpeaking(active);
       speechGestureLayer.notifySpeakingState(active);
       if (active) {
         hasExternalLookAtTarget = false;
-        idleLifeLayer.notifyActivity();
       }
       animation.setSpeaking?.(active);
     },
-    setSpeechText: (text: string, durationMs?: number) => {
-      speechGestureLayer.notifySpeechText(text, durationMs);
+    setSpeechText: (text: string, durationMs?: number, clause?: boolean) => {
+      speechGestureLayer.notifySpeechText(text, durationMs, clause);
     },
     setSpeechGesturesEnabled: (enabled: boolean) => {
       speechGestureLayer.setEnabled(enabled);

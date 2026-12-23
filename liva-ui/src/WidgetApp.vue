@@ -9,6 +9,8 @@
  */
 import { useAvatarGround } from "./composables/useAvatarGround";
 import { useAvatarSituations } from "./composables/useAvatarSituations";
+import { useVoiceTurnEvents } from "./composables/useVoiceTurnEvents";
+import { AVATAR_ACTIONS } from "./utils/avatarControlTags";
 import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
 import {
   ref,
@@ -31,6 +33,7 @@ import { useVoicePipeline } from './composables/useVoicePipeline';
 import { useSpeakerPlayback } from './composables/useSpeakerPlayback';
 import { createIdleSuspender, IDLE_SUSPEND_MS } from './utils/idleAudioContext';
 import { logger } from './utils/logger';
+import { createCardHome } from './utils/widgetStage';
 import { readRichTextChannel, renderSafeRichText } from './utils/richText';
 import ToolPanel from './components/ToolPanel.vue';
 import {
@@ -248,7 +251,7 @@ const pushAssistantLine = (text: string) => {
 // ═══════════════════════════════════════════════════════
 const voice = useVoicePipeline({
   bypassSoftwareMute: true,
-  onFinalTranscript: (text) => avatarSituations.onUserMessage(text),
+  onFinalTranscript: (text) => onUserWords(text),
 });
 const volumeLevel = voice.volumeLevel;
 const wakeWordThreshold = voice.wakeWordThreshold;
@@ -417,6 +420,7 @@ const speaker = useSpeakerPlayback({
       voice.setPassive();
     }
   },
+  onChunkQueued: (chunk, delayS) => voiceTurn.chunkQueued(chunk, delayS),
   onChunkEnded: ({ turnEpoch, seqId }) => {
     if (!platform?.invokeBackend) return;
     void platform
@@ -450,8 +454,6 @@ const engineRef = ref<AvatarEngineApi | null>(null);
 
 const {
   avatarControlStream,
-  wanderEnabled,
-  restoreWanderWhenIdle,
   applyAvatarEmotion,
   executeConversationIntent,
   handleAvatarControl,
@@ -464,16 +466,45 @@ const {
   engineRef,
 });
 
-watch(isListening, (val) => {
+// "Đang nghe" là đang có TIẾNG người dùng (VAD), không phải micro đang mở: rảnh tay không bị kẹt.
+const isUserVoice = computed(
+  () => voice.userSpeaking?.value === true && ['ACTIVE', 'PROCESSING'].includes(voice.state.value),
+);
+// Sự kiện lượt nói của lõi (nếu có) đè lên tín hiệu cục bộ.
+const voiceTurn = useVoiceTurnEvents({
+  userVoice: isUserVoice,
+  thinking: isThinking,
+  speaking: isSpeaking,
+  onUserText: (text) => onUserWords(text),
+  onReplyClause: (text, emotion, action) => {
+    if (emotion) applyAvatarEmotion(emotion, { skipClip: true });
+    // Như thẻ điều khiển của model: vẫn phải qua bộ điều phối.
+    const known = AVATAR_ACTIONS.find((a) => a === action);
+    if (known) handleAvatarControl({ type: 'action', value: known });
+    engineRef.value?.setSpeechText?.(text, undefined, true);
+    avatarSituations.onSpokenText(`${text} `);
+  },
+});
+// Lượt nghĩ do lõi báo (lượt chat vẫn đi qua useWidgetAvatarControl).
+watch(voiceTurn.thinking, (val) => {
+  engineRef.value?.setThinking?.(val);
+});
+watch(voiceTurn.listening, (val) => {
   engineRef.value?.setListening?.(val);
 });
+
+/** Lời người dùng: bộ điều phối đặt thái độ trước, rồi mới tới cử chỉ đáp lại. */
+function onUserWords(text: string) {
+  engineRef.value?.noteUserText?.(text);
+  avatarSituations.onUserMessage(text);
+}
 
 const monitorTravel = useMonitorTravel({
   engineRef,
   invoke: (command, args) => platform?.invokeBackend(command, args) ?? Promise.resolve(null),
   isBusy: () =>
     isThinking.value ||
-    isListening.value ||
+    voiceTurn.listening.value ||
     isSpeaking.value ||
     toolPresentationActive.value ||
     // Người dùng đang soạn, đang được hỏi xác nhận hoặc đang có chuông: đừng bỏ đi.
@@ -481,19 +512,19 @@ const monitorTravel = useMonitorTravel({
     Boolean(pendingDraft.value || pendingSmartDrivePlan.value) ||
     timerAlerts.value.length > 0 ||
     engineRef.value?.isDragging === true,
-  restoreWander: restoreWanderWhenIdle,
-  isWanderEnabled: () => wanderEnabled.value,
 });
 const isChangingMonitor = monitorTravel.isCrossing;
 
-watch(isSpeaking, (val) => {
+watch(voiceTurn.speaking, (val) => {
   engineRef.value?.setSpeaking?.(val);
 });
 
 watch(engineRef, (engine) => {
   if (!engine) return;
-  engine.setListening?.(isListening.value);
-  engine.setSpeaking?.(isSpeaking.value);
+  engine.setListening?.(voiceTurn.listening.value);
+  engine.setSpeaking?.(voiceTurn.speaking.value);
+  engine.setThinking?.(voiceTurn.thinking.value);
+  engine.setPending?.(isAwaitingUser());
 });
 
 let speakerEpochGate = new SpeakerEpochGate();
@@ -531,7 +562,7 @@ const streamBatcher = new StreamBatcher<Message>({
     }
     if (chunk.length > 0) {
       feedAvatarSpokenText(chunk);
-      avatarSituations.onSpokenText(chunk);
+      if (!voiceTurn.hasClauses()) avatarSituations.onSpokenText(chunk);
     }
     return chunk.replace(/\n/g, '<br/>');
   },
@@ -854,6 +885,8 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       }
     } else if (data.event === 'vision_inspect_clear') {
       engineRef.value?.clearInspection?.();
+    } else if (voiceTurn.handle(data.event ?? '', data.payload)) {
+      // voice:state / voice:user_text / voice:reply_clause đã xử lý ở useVoiceTurnEvents.
     } else if (data.event === 'voice:route_changed') {
       // D22: cốc đang giữ tuyến thoại thì tắt hẳn track micro trên máy tính (tắt đèn OS)
       // và xả loa desktop; khi cốc rời đi thì mở lại mic nếu trước đó đang thu.
@@ -966,6 +999,7 @@ const {
   },
   onFlushBinary: (turnEpoch) => {
     speakerEpochGate.observeFlush(turnEpoch);
+    voiceTurn.drop();
     resetVisemes(); // VC-8: barge-in xoá cả timeline viseme đang treo
     engineRef.value?.flush?.();
     speaker.flush();
@@ -1027,10 +1061,11 @@ const avatarGround = useAvatarGround(async (refresh) => {
 const avatarGroundWeather = avatarGround.ground;
 const avatarSituations = useAvatarSituations({
   perform: (intent) => executeConversationIntent(intent),
-  isListening,
+  // Có tiếng người dùng, không phải micro đang mở: rảnh tay không được coi là bận mãi.
+  isListening: voiceTurn.listening,
   // Đang chờ người dùng xác nhận hay chuông đang báo thì không chào, không làm cử chỉ lúc rảnh.
   isBusy: () =>
-    isThinking.value || isSpeaking.value || isListening.value || toolPresentationActive.value ||
+    isThinking.value || isSpeaking.value || voiceTurn.listening.value || toolPresentationActive.value ||
     Boolean(pendingDraft.value) || Boolean(pendingSmartDrivePlan.value) || timerAlerts.value.length > 0,
   weather: avatarGroundWeather,
 });
@@ -1066,6 +1101,12 @@ const {
   pushTimerFired,
   dismissTimerAlert,
 } = useTimerNotifications();
+
+/** Đang có việc chờ người dùng: hộp xác nhận hoặc chuông. */
+function isAwaitingUser() {
+  return Boolean(pendingDraft.value) || Boolean(pendingSmartDrivePlan.value) || timerAlerts.value.length > 0;
+}
+watch(isAwaitingUser, (waiting) => engineRef.value?.setPending?.(waiting));
 
 // Thẻ mới hiện thì cả thân cùng báo. Theo id để lượt làm mới sau không lặp động tác.
 watch([() => pendingDraft.value?.draft_id, () => pendingSmartDrivePlan.value?.planId], (ids, before) => {
@@ -1132,6 +1173,7 @@ const {
   onDragStart,
   onDragMove,
   onDragEnd,
+  chatShift,
   snapPosition,
   verticalSnapPosition,
   snapToEdge,
@@ -1158,6 +1200,9 @@ logger.debug('Window controls initialized', { onDragMove, onDragEnd, snapToEdge 
 //  Thinking → trigger avatar motion (Extracted to useWidgetAvatarControl)
 // ═══════════════════════════════════════════════════════
 
+/** Chỗ người dùng đặt Lyra, để trở về sau khi nhường chỗ cho bảng công cụ. */
+const cardHome = createCardHome();
+
 const clearToolPresentationTimer = () => {
   if (toolPresentationTimer) clearTimeout(toolPresentationTimer);
   toolPresentationTimer = null;
@@ -1181,13 +1226,14 @@ const endToolPresentation = (outcome: 'done' | 'error' | 'closed') => {
   toolPresentationActive.value = false;
   clearToolPresentationTimer();
   engineRef.value?.clearInspection?.();
+  const homeX = cardHome.back();
+  if (homeX !== null) engineRef.value?.moveTo?.(homeX, 1, { reason: 'về-chỗ-cũ' });
   if (outcome === 'error') {
     // Mặt và thân cùng một ý: hỏng việc thì xin lỗi, không lắc đầu như từ chối.
     applyAvatarEmotion('sad', { intensity: 0.5, holdMs: 3_000, clipKey: 'apologize' });
   } else if (outcome === 'done') {
     engineRef.value?.playGesture?.('done');
   }
-  restoreWanderWhenIdle();
 };
 
 const startToolPresentation = (payload: GatewayPayload) => {
@@ -1200,12 +1246,12 @@ const startToolPresentation = (payload: GatewayPayload) => {
     state: 'loading',
     payload: { label: payload.label || `Đang dùng ${tool}…` },
   };
-  engineRef.value?.setWander?.(false);
 
   nextTick(() => {
     if (!toolPresentationActive.value || toolPanel.value?.tool !== tool) return;
     const target = toolPanelTarget();
-    engineRef.value?.moveTo?.(target.standX, 0.96, { run: false });
+    cardHome.leave(engineRef.value?.locomotionSnapshot?.()?.x);
+    engineRef.value?.moveTo?.(target.standX, 0.96, { reason: 'nhường-chỗ' });
     engineRef.value?.inspectScreenPoint?.(target.focusX, target.focusY);
     updateInteractiveZones();
   });
@@ -1366,7 +1412,7 @@ const sendMessage = () => {
   triggerRef(messages);
 
   // Trước khi gửi: `user_voice_command` bật ngay trạng thái nghĩ và cử chỉ sẽ bị chặn.
-  avatarSituations.onUserMessage(text);
+  onUserWords(text);
   sendMsg('user_voice_command', { text });
 
   inputText.value = '';
@@ -1456,7 +1502,7 @@ onMounted(() => {
       pendingPriorChatHistory = messages.value;
       messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
       triggerRef(messages);
-      avatarSituations.onUserMessage(text);
+      onUserWords(text);
       sendMsg('user_voice_command', { text });
       scrollToBottom();
     }
@@ -1650,6 +1696,7 @@ onDeactivated(() => {
       :class="{ 'is-changing-monitor': isChangingMonitor }"
       style="position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%"
       @drag-outside="monitorTravel.followDrag($event)"
+      @user-placed="cardHome.userPlaced()"
       @avatar-failure="avatarFailure = $event"
       @model-load-failed="onModelLoadFailed"
     />
@@ -1714,6 +1761,7 @@ onDeactivated(() => {
       ]"
       :style="{
         'pointer-events': 'auto',
+        marginRight: chatShift ? 16 + chatShift + 'px' : undefined,
         left: dragOffset.x + 'px',
         top: dragOffset.y + 'px',
       }"

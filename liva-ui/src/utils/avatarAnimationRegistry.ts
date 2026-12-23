@@ -1,4 +1,5 @@
 import registryJson from '../assets/avatar-animations.json';
+import { hasOptionalAsset } from './optionalAssets';
 
 export type AvatarAnimationKind = 'emotion' | 'state' | 'movement' | 'action';
 
@@ -108,6 +109,19 @@ export const LYRA_R20_CLIP_KEYS = [
   'startle',
 ] as const;
 
+/** Động tác tại chỗ lúc rảnh (`utils/avatarIdleVariety.ts` chọn). Tiền tố `fidget_` vì `idle_*` là dáng đứng nền. */
+export const LYRA_IDLE_FIDGET_KEYS = [
+  'fidget_music',
+  'fidget_music_neck',
+  'fidget_blow_hair',
+  'fidget_sway',
+  'fidget_toe_tap',
+  'fidget_butterfly',
+  'fidget_neck_roll',
+  'fidget_hum',
+  'fidget_check_hand',
+] as const;
+
 /**
  * 56 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221 + 8 tâm trạng + 18 đợt 23/12)
  * đóng gói tại `public/animations/lyra/`.
@@ -119,6 +133,7 @@ export const LYRA_CLIP_KEYS = [
   'step_back',
   ...LYRA_R19_MOOD_CLIP_KEYS,
   ...LYRA_R20_CLIP_KEYS,
+  ...LYRA_IDLE_FIDGET_KEYS,
 ] as const;
 
 /** Toàn bộ 59 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng + đợt 23/12). */
@@ -233,7 +248,8 @@ export function getPreferredClipPaths(
   const out: Record<string, string> = {};
   for (const def of AVATAR_ANIMATION_REGISTRY) {
     if (!def.clip) continue;
-    const preferred = (options.hasFingerBones ? def.fingerClip : undefined) ?? def.preferredClip;
+    const local = def.preferredClip && hasOptionalAsset(def.preferredClip) ? def.preferredClip : undefined;
+    const preferred = (options.hasFingerBones ? def.fingerClip : undefined) ?? local;
     if (preferred) out[def.key] = preferred;
   }
   return out;
