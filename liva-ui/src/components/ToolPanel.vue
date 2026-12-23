@@ -192,7 +192,7 @@ const cardText = computed(() => {
   const text = toolText.value;
   if (text && !/^[[{]/.test(text)) return text;
   if (props.payload === null || props.payload === undefined) return t("tp_no_data");
-  return t("tp_result_hidden", { label: cardTitle.value });
+  return t("tp_result_hidden", { tool: cardTitle.value });
 });
 
 const formattedPayload = computed(() => {
@@ -292,7 +292,7 @@ const formattedPayload = computed(() => {
     <div v-else-if="timerEnd !== null || timerCancelled" class="tool-panel__default">
       <strong>{{ timerCancelled ? t("tp_timer_cancelled") : cardTitle }}</strong>
       <span v-if="timerLabel">{{ timerLabel }}</span>
-      <span v-if="!timerCancelled">{{ t("tp_timer_left", { time: countdownText }) }}</span>
+      <span v-if="!timerCancelled">{{ t("tp_timer_left", { countdown: countdownText }) }}</span>
     </div>
     <div v-else class="tool-panel__default">
       <strong>{{ cardTitle }}</strong>
