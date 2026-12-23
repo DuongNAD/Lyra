@@ -1059,6 +1059,29 @@ async fn deliver_async_media(
     }
 }
 
+/// Giải mã PCM f32 little-endian từ payload mà KHÔNG panic: `bytemuck::cast_slice`
+/// panic khi con trỏ lệch alignment hoặc độ dài không chia hết cho 4. Phần dư cuối
+/// (< 4 byte) bị bỏ và ghi debug.
+fn decode_pcm_f32_le(bytes: &[u8]) -> Vec<f32> {
+    let chunks = bytes.chunks_exact(4);
+    let remainder = chunks.remainder().len();
+    if remainder != 0 {
+        tracing::debug!(
+            remainder,
+            "OP_SPEAKER_OUT: bỏ {remainder} byte dư cuối payload PCM"
+        );
+    }
+    chunks
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+/// `turn_epoch` của viseme là u64 trong JSON; epoch > u32::MAX không thể cũ hơn gate.
+#[inline]
+fn viseme_epoch_u32(turn_epoch: u64) -> u32 {
+    u32::try_from(turn_epoch).unwrap_or(u32::MAX)
+}
+
 fn spawn_event_forwarder(
     mut speaker_rx: mpsc::Receiver<VoiceFrame>,
     mut control_rx: mpsc::Receiver<VoiceFrame>,
@@ -1107,7 +1130,7 @@ fn spawn_event_forwarder(
                                         let sample_rate = u32::from_le_bytes(
                                             frame.payload[4..8].try_into().unwrap_or([0, 0, 0, 0]),
                                         );
-                                        let samples = bytemuck::cast_slice::<u8, f32>(&frame.payload[8..]).to_vec();
+                                        let samples = decode_pcm_f32_le(&frame.payload[8..]);
                                         let event = VoiceIpcEvent::Speaker {
                                             turn_epoch,
                                             seq_id: frame.seq_id,
@@ -1160,9 +1183,12 @@ fn spawn_event_forwarder(
                                     {
                                         break;
                                     }
-                                } else if let Ok(guard) = forwarder_sink.read()
+                                } else if epoch_gate.accepts_epoch(viseme_epoch_u32(turn_epoch))
+                                    && let Ok(guard) = forwarder_sink.read()
                                     && let Some(ref sink) = *guard
                                 {
+                                    // Nhánh desktop: viseme cũ sau barge-in (OP_FLUSH) không được
+                                    // làm miệng avatar cử động — cùng quy tắc epoch với nhánh cup.
                                     sink(event);
                                 }
                             }
@@ -1289,6 +1315,75 @@ mod tests {
         let event: VoiceIpcEvent =
             serde_json::from_str(json_flush).expect("deserialize lower-case flush");
         assert!(matches!(event, VoiceIpcEvent::Flush { seq_id: 99 }));
+    }
+
+    #[test]
+    fn decode_pcm_f32_le_handles_misaligned_and_trailing_bytes() {
+        let mut buf = vec![0xAAu8]; // lệch 1 byte để slice sau không còn alignment 4
+        buf.extend_from_slice(&0.25f32.to_le_bytes());
+        buf.extend_from_slice(&(-0.5f32).to_le_bytes());
+        buf.extend_from_slice(&[1, 2, 3]); // phần dư 3 byte
+        assert_eq!(decode_pcm_f32_le(&buf[1..]), vec![0.25, -0.5]);
+        assert!(decode_pcm_f32_le(&[]).is_empty());
+        assert!(decode_pcm_f32_le(&[1, 2, 3]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn viseme_cu_sau_flush_bi_chan_o_nhanh_desktop() {
+        let (speaker_tx, speaker_rx) = mpsc::channel::<VoiceFrame>(8);
+        let (control_tx, control_rx) = mpsc::channel::<VoiceFrame>(4);
+        let (text_tx, text_rx) = mpsc::channel::<String>(4);
+
+        let received = Arc::new(Mutex::new(Vec::<VoiceIpcEvent>::new()));
+        let received_sink = Arc::clone(&received);
+        let sink: VoiceEventSink = Arc::new(move |evt| {
+            received_sink.lock().expect("lock received").push(evt);
+        });
+        let event_sink = Arc::new(RwLock::new(Some(sink)));
+        let handle = spawn_event_forwarder(speaker_rx, control_rx, text_rx, event_sink, None);
+
+        let viseme_frame = |epoch: u64, seq_id: u32| VoiceFrame {
+            op_code: OP_VISME,
+            seq_id,
+            payload: format!(r#"{{"turn_epoch":{epoch},"base_seq_id":0,"visemes":[]}}"#)
+                .into_bytes()
+                .into(),
+        };
+        control_tx
+            .send(VoiceFrame {
+                op_code: OP_FLUSH,
+                seq_id: 5,
+                payload: Vec::new().into(),
+            })
+            .await
+            .expect("send flush");
+        speaker_tx
+            .send(viseme_frame(3, 1))
+            .await
+            .expect("stale viseme");
+        speaker_tx
+            .send(viseme_frame(5, 2))
+            .await
+            .expect("fresh viseme");
+
+        drop(speaker_tx);
+        drop(control_tx);
+        drop(text_tx);
+        handle.await.expect("forwarder join");
+
+        let events = received.lock().expect("lock received");
+        let epochs: Vec<u64> = events
+            .iter()
+            .filter_map(|e| match e {
+                VoiceIpcEvent::Viseme { turn_epoch, .. } => Some(*turn_epoch),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            epochs,
+            vec![5],
+            "viseme epoch 3 < flush 5 phải bị chặn: {events:?}"
+        );
     }
 
     #[tokio::test]

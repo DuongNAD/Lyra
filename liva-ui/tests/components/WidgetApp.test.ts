@@ -516,8 +516,30 @@ describe('WidgetApp.vue', () => {
     wrapper.unmount();
   });
 
+  it('reacts to what the user typed before the thinking state blocks gestures', async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: AvatarEngineStub, ResourceMeter: true },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    mockSockets[0].readyState = MockWebSocket.OPEN;
+    const vm = wrapper.vm as any;
+    vm.isCollapsed = false;
+    vm.inputText = 'bạn giỏi quá';
+    await nextTick();
+    avatarEngineMock.playGesture.mockClear();
+    vm.sendMessage();
+    expect(avatarEngineMock.playGesture).toHaveBeenCalledWith('chuckle');
+    wrapper.unmount();
+  });
+
   it('plays notify for a new timer and confirm_ask once per pending draft', async () => {
     vi.useFakeTimers();
+    // Cử chỉ lúc rảnh đổi theo giờ (khuya thì ngáp): cố định giữa trưa giờ địa phương.
+    vi.setSystemTime(new Date(2026, 11, 23, 12, 0, 0));
     const wrapper = mount(WidgetApp, {
       global: {
         provide: {
@@ -542,7 +564,8 @@ describe('WidgetApp.vue', () => {
     expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('confirm_ask');
     await vi.advanceTimersByTimeAsync(10_000);
     await emit('message:pending_response', { drafts: [{ ...draft }] });
-    expect(avatarEngineMock.playGesture).toHaveBeenCalledTimes(2);
+    // Đang chờ xác nhận và chuông đang báo: lời đón lúc mở app (sau 6 giây) không được xen vào.
+    expect(avatarEngineMock.playGesture.mock.calls).toEqual([['notify'], ['confirm_ask']]);
     wrapper.unmount();
   });
 

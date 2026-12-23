@@ -135,11 +135,17 @@ impl SpeakerEpochGate {
         self.minimum_epoch
     }
 
+    /// Epoch `epoch` còn hợp lệ (không cũ hơn lần flush gần nhất)? Dùng chung cho
+    /// speaker và viseme để hai nhánh (cup/desktop) không lệch nhau.
+    pub fn accepts_epoch(&self, epoch: u32) -> bool {
+        epoch >= self.minimum_epoch
+    }
+
     pub fn accepts(&self, frame: &VoiceFrame) -> bool {
         if frame.op_code != OP_SPEAKER_OUT {
             return true;
         }
-        speaker_turn_epoch(frame).is_some_and(|epoch| epoch >= self.minimum_epoch)
+        speaker_turn_epoch(frame).is_some_and(|epoch| self.accepts_epoch(epoch))
     }
 }
 
@@ -158,6 +164,21 @@ pub fn parse_ack_playing(frame: &VoiceFrame) -> Option<(u32, u32)> {
     }
     let epoch = u32::from_le_bytes(frame.payload[0..4].try_into().ok()?);
     Some((epoch, frame.seq_id))
+}
+
+#[cfg(test)]
+mod epoch_gate_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_epoch_chan_epoch_cu_sau_flush() {
+        let mut gate = SpeakerEpochGate::default();
+        assert!(gate.accepts_epoch(0));
+        gate.observe_flush(5);
+        assert!(!gate.accepts_epoch(4));
+        assert!(gate.accepts_epoch(5));
+        assert!(gate.accepts_epoch(6));
+    }
 }
 
 #[cfg(test)]

@@ -24,6 +24,8 @@ export interface MonitorTravelOptions {
   /** Đang nghĩ, dùng công cụ, bị kéo…: không tự ý bỏ đi sang màn khác. */
   isBusy: () => boolean;
   restoreWander: () => void;
+  /** Người dùng đã bật tự đi lại; tắt thì không tự sang màn khác (kéo thả vẫn sang được). */
+  isWanderEnabled: () => boolean;
   random?: () => number;
 }
 
@@ -140,7 +142,7 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
     const wait = MONITOR_STROLL_MIN_MS + random() * (MONITOR_STROLL_MAX_MS - MONITOR_STROLL_MIN_MS);
     strollTimer = setTimeout(() => {
       const sides = (['left', 'right'] as const).filter((side) => neighbours.value?.[side]);
-      const side = sides[Math.floor(random() * sides.length)];
+      const side = options.isWanderEnabled() ? sides[Math.floor(random() * sides.length)] : undefined;
       void (side ? stroll(side) : Promise.resolve(false)).finally(scheduleStroll);
     }, wait);
   }
