@@ -635,9 +635,12 @@ export interface HipOwn {
   out?: number | readonly [number, number];
   /** Khuỷu xoay ra ngoài quanh đường vai - cổ tay (rad). */
   elbow?: number;
+  /** Cổ tay đặt cao thêm (m), cho thân mà ngang khớp `spine` là váy xoè chứ chưa phải eo. */
+  raise?: number | readonly [number, number];
 }
 const MAX_HIP_OUT = 0.08;
 const MAX_HIP_ELBOW = 0.8;
+const MAX_HIP_RAISE = 0.12;
 /** Cổ tay gốc cách chỗ giữ dưới ngần này thì đặt hẳn lên hông; xa hơn `HIPS_DROP` thì để nguyên clip. */
 const HIPS_KEEP = 0.02;
 const HIPS_DROP = 0.14;
@@ -753,6 +756,7 @@ export function fitHandsToHips(
     // lên tới phía trên nó.
     let best: ReturnType<typeof place> = null;
     let cost = Infinity;
+    let chosen = 0;
     for (let lift = -0.01; lift <= 0.0501; lift += 0.005) {
       const height = rig.spine[1] + lift;
       const trial = place(height);
@@ -762,11 +766,23 @@ export function fitHandsToHips(
       if (score < cost) {
         cost = score;
         best = trial;
+        chosen = height;
       }
     }
     if (!best) continue;
-    const { turn } = best;
     const goal = best.goal.clone();
+    let { turn } = best;
+    const asked = (Array.isArray(own.raise) ? own.raise[s > 0 ? 0 : 1] : own.raise) ?? 0;
+    const raise = asked > 0 ? Math.min(MAX_HIP_RAISE, asked) : 0;
+    if (raise) {
+      // Mặt thân ở chỗ cao hơn có bề ngang và độ nghiêng khác: đo lại ở đó, còn độ cao thì cộng đúng số khai.
+      const higher = place(chosen + raise);
+      if (higher) {
+        goal.copy(higher.goal);
+        turn = higher.turn;
+      }
+      goal.y = best.goal.y + raise;
+    }
     goal.x += s * Math.min(MAX_HIP_OUT, Math.max(0, (Array.isArray(own.out) ? own.out[s > 0 ? 0 : 1] : own.out) ?? 0));
 
     const holdAt = toRest(at, at.p.get(`${side}Hand`)!);

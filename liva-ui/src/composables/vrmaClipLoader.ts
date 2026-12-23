@@ -224,9 +224,10 @@ function hangAngleOf(targetVrm: VRM): number | undefined {
   return hangAngles.get(targetVrm);
 }
 
-/** `tayHongRa` của thân: một số cho cả hai tay, hoặc `[trái, phải]`. */
-function hipOut(value: unknown): number | [number, number] {
-  return Array.isArray(value) ? [Number(value[0]) || 0, Number(value[1]) || 0] : Number(value) || 0;
+/** `tayHongRa`, `tayHongCao` của thân: một số cho cả hai tay, hoặc `[trái, phải]`. */
+function perSide(value: unknown): number | [number, number] {
+  const meters = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  return Array.isArray(value) ? [meters(value[0]), meters(value[1])] : meters(value);
 }
 
 const mouthGaps = new WeakMap<object, ReturnType<typeof measureMouthGap>>();
@@ -251,7 +252,7 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   if (!rig || !source) return clip;
   const retargeted = retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
   // Khai báo riêng của nhân vật trong `scenes[0].extras`; không khai thì giữ nguyên clip.
-  const own = (targetVrm.scene as { userData?: { dangTay?: unknown; tayTuaHong?: unknown; tayHongRa?: unknown; khuyuHongRa?: unknown } } | undefined)?.userData;
+  const own = (targetVrm.scene as { userData?: { dangTay?: unknown; tayTuaHong?: unknown; tayHongRa?: unknown; khuyuHongRa?: unknown; tayHongCao?: unknown } } | undefined)?.userData;
   let adapted = spreadArms(retargeted, rig, Number(own?.dangTay) || 0, vrm0);
   if (MOUTH_COVERS.has(clip.name) && !isAuthoringBody(rig)) {
     try {
@@ -270,7 +271,11 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
       // Lưới hay rig lạ không đo được thì giữ clip, clip vẫn phải nạp.
       return null;
     }
-  }, vrm0, hipRest, { out: hipOut(own?.tayHongRa), elbow: Number(own?.khuyuHongRa) || 0 });
+  }, vrm0, hipRest, {
+    out: perSide(own?.tayHongRa),
+    elbow: Number(own?.khuyuHongRa) || 0,
+    raise: perSide(own?.tayHongCao),
+  });
 }
 
 /** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */

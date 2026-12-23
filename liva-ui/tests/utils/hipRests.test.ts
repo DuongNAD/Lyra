@@ -6,6 +6,7 @@ import type { VRM } from '@pixiv/three-vrm';
 import { adaptClipToBody, parseVrmaBuffer } from '../../src/composables/vrmaClipLoader';
 import { CONTROLLED_BONES } from '../../src/composables/useAvatarAnimation';
 import { AUTHORING_RIG, HIP_RESTS, fitHandsToHips } from '../../src/utils/avatarHandRetarget';
+import { ARM_LIMITS, elbowAngle, wristAngles } from '../../src/utils/avatarArmLimits';
 
 async function load(file: string, name: string) {
   const scene = new THREE.Group();
@@ -136,6 +137,73 @@ describe('HIP_RESTS', () => {
     const uneven = tracks([0.07, 0.02]);
     for (const [bone, out] of [['leftUpperArm', 0.07], ['leftLowerArm', 0.07], ['rightUpperArm', 0.02], ['rightLowerArm', 0.02]] as const) {
       expect(uneven[bone], bone).toEqual(tracks(out)[bone]);
+    }
+  });
+});
+
+describe('`tayHongCao`', () => {
+  const rig = AUTHORING_RIG as unknown as Record<string, [number, number, number]>;
+  type Tracks = Record<string, { times: number[]; values: number[] } | undefined>;
+  const rotationAt = (track: NonNullable<Tracks[string]>, time: number) => {
+    let k = 0;
+    while (k + 1 < track.times.length && track.times[k + 1] <= time) k += 1;
+    const q = new THREE.Quaternion().fromArray(track.values, k * 4);
+    const next = Math.min(k + 1, track.times.length - 1);
+    const span = track.times[next] - track.times[k];
+    return span > 0 ? q.slerp(new THREE.Quaternion().fromArray(track.values, next * 4), Math.max(0, (time - track.times[k]) / span)) : q;
+  };
+  /** Cổ tay trong hệ model lúc `time`. */
+  const wrist = (tracks: Tracks, side: 'left' | 'right', time: number) => {
+    const q = new THREE.Quaternion();
+    const p = new THREE.Vector3(...rig.hips);
+    let from = 'hips';
+    for (const bone of ['spine', 'chest', 'upperChest', `${side}Shoulder`, `${side}UpperArm`, `${side}LowerArm`, `${side}Hand`]) {
+      if (tracks[from]) q.multiply(rotationAt(tracks[from]!, time));
+      p.add(new THREE.Vector3(...rig[bone]).sub(new THREE.Vector3(...rig[from])).applyQuaternion(q));
+      from = bone;
+    }
+    return p;
+  };
+  const adapted = async (extras: Record<string, unknown>) =>
+    adaptClipToBody(await load('hands_on_hips', 'hands_on_hips'), body(extras)).tracks as unknown as Tracks;
+
+  it('không khai, khai 0, chữ, NaN hay số âm thì clip giữ nguyên từng số', async () => {
+    const declared = { tayTuaHong: true, tayHongRa: 0.04, khuyuHongRa: 0.4 };
+    const before = await adapted(declared);
+    for (const tayHongCao of [0, -0.05, Number.NaN, '0.08', 'x', null, [0, -1], ['0.05', Number.NaN]]) {
+      expect(await adapted({ ...declared, tayHongCao }), String(tayHongCao)).toEqual(before);
+    }
+  });
+
+  // Trong tầm khuỷu cho phép; vượt tầm thì giới hạn khuỷu 145 độ thắng (bài dưới).
+  it('khai thì cổ tay cao thêm đúng số đó, mỗi bên theo số của mình, trần 0,12', async () => {
+    const hold = HIP_RESTS.hands_on_hips.atS;
+    const before = await adapted({});
+    for (const [asked, left, right] of [[0.05, 0.05, 0.05], [[0.08, 0.02], 0.08, 0.02], [[0, 0.5], 0, 0.12]] as const) {
+      const after = await adapted({ tayHongCao: asked });
+      expect(wrist(after, 'left', hold).y - wrist(before, 'left', hold).y).toBeCloseTo(left, 2);
+      expect(wrist(after, 'right', hold).y - wrist(before, 'right', hold).y).toBeCloseTo(right, 2);
+    }
+  });
+
+  it('ở trần, khớp vẫn trong giới hạn và cổ tay đi dưới 4 cm mỗi khung, cả lúc vào và ra dáng', async () => {
+    const tracks = await adapted({ tayHongCao: 0.12, tayHongRa: 0.046, khuyuHongRa: 0.8 });
+    const end = Math.max(...tracks.leftHand!.times);
+    for (const side of ['left', 'right'] as const) {
+      const hand = tracks[`${side}Hand`]!;
+      const lower = tracks[`${side}LowerArm`]!;
+      hand.times.forEach((time) => {
+        const angles = wristAngles(side, rotationAt(hand, time));
+        expect(Math.abs(angles.side)).toBeLessThanOrEqual(ARM_LIMITS.side + 0.5);
+        expect(Math.abs(angles.flex)).toBeLessThanOrEqual(ARM_LIMITS.flex + 0.5);
+        expect(elbowAngle(side, rotationAt(lower, time))).toBeLessThanOrEqual(ARM_LIMITS.elbow + 0.5);
+      });
+      let last = wrist(tracks, side, 0);
+      for (let time = 1 / 60; time <= end; time += 1 / 60) {
+        const at = wrist(tracks, side, time);
+        expect(at.distanceTo(last), `${side} ${time.toFixed(2)}s`).toBeLessThan(0.04);
+        last = at;
+      }
     }
   });
 });
