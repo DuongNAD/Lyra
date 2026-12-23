@@ -1466,7 +1466,14 @@ mod tests {
             received_sink.lock().expect("lock received").push(evt);
         });
         let event_sink = Arc::new(RwLock::new(Some(sink)));
-        let handle = spawn_event_forwarder(speaker_rx, control_rx, text_rx, event_sink, None);
+        let handle = spawn_event_forwarder(
+            speaker_rx,
+            control_rx,
+            text_rx,
+            event_sink,
+            None,
+            Arc::new(PlaybackClock::default()),
+        );
 
         let viseme_frame = |epoch: u64, seq_id: u32| VoiceFrame {
             op_code: OP_VISME,
