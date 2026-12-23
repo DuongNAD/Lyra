@@ -98,7 +98,7 @@ export type AvatarWorkerInbound =
   | { type: 'LOCOMOTION_TELEPORT'; x: number; y: number }
   | { type: 'LOCOMOTION_JUMP' }
   | { type: 'LOCOMOTION_STOP' }
-  | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
+  | { type: 'SET_DANGLE'; active: boolean; pointer?: { x: number; y: number } }
   | { type: 'PLAY_GESTURE'; name: GestureName; source?: GestureSource }
   | { type: 'SET_PENDING'; active: boolean }
   | { type: 'USER_TEXT'; text: string }
@@ -1345,12 +1345,12 @@ export function useAvatarWorkerBridge(
     return lastWorkerLocomotion ? { ...lastWorkerLocomotion } : null;
   }
 
-  function setDangleState(active: boolean, velocityX = 0) {
+  function setDangleState(active: boolean, pointer?: { x: number; y: number }) {
     if (!isWorkerActive.value) {
-      runFallback((m) => m.setDangleState(active, velocityX));
+      runFallback((m) => m.setDangleState(active, pointer));
       return;
     }
-    postToWorker({ type: 'SET_DANGLE', active, velocityX });
+    postToWorker({ type: 'SET_DANGLE', active, pointer });
   }
 
   function playGesture(name: GestureName, source?: GestureSource) {

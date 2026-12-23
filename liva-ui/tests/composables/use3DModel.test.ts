@@ -1703,19 +1703,17 @@ describe('use3DModel', () => {
       expect(bones.get('head')!.rotation.x).toBeCloseTo(-0.18 * 0.6, 6);
       expect(bones.get('head')!.rotation.y).toBeCloseTo(Math.sin(Math.PI / 4) * 0.03, 6);
 
-      // Dangle với motionWeight = 0 vẫn áp góc uốn lưng +0.16 và chúc đầu -0.12
+      // Dangle: lớp đi/chạy đứng ngoài, dáng do avatarScruff đặt
       vi.spyOn(THREE.Clock.prototype, 'getDelta').mockReturnValue(0.016);
       animationIsUpperBodyDrivenByClipMock.mockReturnValue(false);
       animationUpdateMock.mockImplementation(() => {});
-      model.setDangleState(true, 0);
+      model.setDangleState(true);
       animationGetMotionWeightMock.mockReturnValue(0);
 
       model.startRenderLoop();
       model.stopRenderLoop();
 
-      // Dangle: spine giữ góc uốn lưng thuần +0.16 (thở K210 đã chuyển sang chest/upperChest, không đè lên spine)
-      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0.16, 6);
-      expect(bones.get('head')!.rotation.x).toBeCloseTo(-0.12, 6);
+      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0, 6);
 
       model.dispose();
     });

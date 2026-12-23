@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AvatarWorkerInbound, AvatarWorkerOutbound } from '../avatarWorker';
 import { simplex2D as sharedSimplex2D } from '../../utils/openSimplexNoise';
-import { DANGLE_EXPRESSION_WEIGHTS } from '../../utils/avatarDangle';
 
 interface MockExpressionManager {
   values: Record<string, number>;
@@ -496,16 +495,13 @@ describe('avatarWorker.ts', () => {
       windowOffset: { x: 0.1, y: 0.1 },
     });
 
-    await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 120 });
-    expect(latestVrm?.expressionManager.values.surprised).toBe(DANGLE_EXPRESSION_WEIGHTS.surprised);
-    expect(latestVrm?.expressionManager.values.oh).toBe(DANGLE_EXPRESSION_WEIGHTS.oh);
-    expect(latestVrm?.expressionManager.values.aa).toBe(DANGLE_EXPRESSION_WEIGHTS.aa);
-    // K212 parity: SET_DANGLE không ghi đè kênh blink (tránh xung đột với naturalBlink).
+    await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, pointer: { x: 0.5, y: 0.4 } });
+    expect(mockAnimApi.setState).toHaveBeenCalledWith('dangle');
+    // Biểu cảm do avatarScruff ghi trong khung vẽ; SET_DANGLE không đụng kênh blink (K212)
     expect(latestVrm?.expressionManager.values.blink).toBeUndefined();
     mockAnimApi.getState.mockReturnValue('dangle');
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: false });
-    expect(latestVrm?.expressionManager.values.surprised).toBe(0);
-    expect(latestVrm?.expressionManager.values.oh).toBe(0);
+    expect(mockAnimApi.setState).toHaveBeenLastCalledWith('idle');
 
     mockAnimApi.setThinking.mockClear();
     await dispatchWorkerMessage({ type: 'SET_THINKING', active: true });
@@ -1397,13 +1393,13 @@ describe('avatarWorker.ts', () => {
     expect(spine.rotation.x).toBeCloseTo(0.06, 6);
     expect(head.rotation.x).toBeCloseTo(-0.06 * 0.6, 6);
 
-    // 3. Trạng thái bị xách gáy (dangle): luôn áp góc uốn lưng +0.16 và chúc đầu -0.12
+    // 3. Trạng thái bị xách gáy (dangle): lớp đi/chạy đứng ngoài, dáng do avatarScruff đặt
     mockAnimApi.getMotionWeight.mockReturnValue(0);
-    await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 0 });
+    await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, });
     mockAnimApi.getState.mockReturnValue('dangle');
     stepFrame(0.016, 50);
-    expect(spine.rotation.x).toBeCloseTo(0.16, 6);
-    expect(head.rotation.x).toBeCloseTo(-0.12, 6);
+    expect(spine.rotation.x).toBeCloseTo(0, 6);
+    expect(head.rotation.x).toBeCloseTo(0, 6);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
