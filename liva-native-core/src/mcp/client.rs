@@ -835,10 +835,21 @@ fn validate_python_package_spec(spec: &str) -> Result<(), String> {
             "gói Python '{s}' chưa ghim phiên bản chính xác (cần dạng pkg==<phiên bản> hoặc pkg@<phiên bản>)"
         ));
     };
-    let name_ok = !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'[' | b']' | b',')
-        });
+    // Dấu phẩy chỉ hợp lệ trong `[extras]`: ở ngoài, `--with "a,b==1"` là HAI gói đối với uv.
+    let is_name = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let name_ok = match name.split_once('[') {
+        Some((base, extras)) => {
+            is_name(base)
+                && extras
+                    .strip_suffix(']')
+                    .is_some_and(|list| list.split(',').all(is_name))
+        }
+        None => is_name(name),
+    };
     let version_ok = version.starts_with(|c: char| c.is_ascii_digit())
         && version
             .bytes()
@@ -1344,6 +1355,7 @@ fn validate_uv_run_args(args: &[String], skip_prefix: usize) -> Result<(), Strin
     while i < slice.len() {
         let arg = slice[i].as_str();
         if arg == "--" {
+            i += 1;
             break;
         }
         if let Some(used) =
@@ -1399,7 +1411,13 @@ fn validate_uv_run_args(args: &[String], skip_prefix: usize) -> Result<(), Strin
         // Đã tới lệnh vị trí đầu tiên (ví dụ `python srv.py`): dừng quét cờ của `uv run`.
         break;
     }
-    Ok(())
+    // `uv run <URL>` tải script từ mạng rồi chạy ngay.
+    match slice.get(i) {
+        Some(command) if command.contains("://") => Err(format!(
+            "'uv run {command}' tải và chạy script từ mạng; chỉ được chạy lệnh hoặc tệp cục bộ"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Kiểm tham số của một lệnh khởi chạy theo loại runner. Lệnh không phải runner
@@ -4150,6 +4168,36 @@ mod tests {
             ),
             ("pnpm", &["dlx", "-y", "good@1.0.0"]),
             ("npx", &["-p@scope/ok@1.0.0", "evilpkg"]),
+        ]);
+    }
+
+    #[test]
+    fn ld04_09_dau_phay_ngoai_extras_la_nhieu_goi() {
+        assert_chan(&[
+            ("uv", &["run", "--with", "evilpkg,good==1.0.0", "s.py"]),
+            ("uv", &["run", "-wevilpkg,good==1.0.0", "s.py"]),
+            ("uv", &["run", "--with=pkg[a],evil==1.0.0", "s.py"]),
+            ("uv", &["run", "--with", "pkg[a,b==1.0.0", "s.py"]),
+            ("uvx", &["--with", "evilpkg,good==1.0.0", "tool==1.0.0"]),
+        ]);
+        assert_cho_qua(&[
+            ("uv", &["run", "--with", "pkg[a,b]==1.0.0", "s.py"]),
+            ("uvx", &["pkg[a,b]==1.0.0"]),
+        ]);
+    }
+
+    #[test]
+    fn ld04_09_uv_run_khong_nhan_script_tu_mang() {
+        assert_chan(&[
+            ("uv", &["run", "https://vi-du.test/x.py"]),
+            ("uv", &["run", "--script", "https://vi-du.test/x.py"]),
+            ("uv", &["run", "--", "https://vi-du.test/x.py"]),
+            ("uv", &["run", "-q", "HTTP://vi-du.test/x.py"]),
+        ]);
+        assert_cho_qua(&[
+            ("uv", &["run", "python", "srv.py"]),
+            ("uv", &["run", "--", "server.py"]),
+            ("uv", &["run", "python", "srv.py", "https://vi-du.test/api"]),
         ]);
     }
 
