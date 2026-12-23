@@ -112,10 +112,25 @@ function raisedness(
   return smoother(Math.min(1, Math.max(0, (HANGING_M - wristBelowShoulder(pose, side)) / 0.08)));
 }
 
+/** 0 là cổ tay ở ngang vai trở ra sau (tay chắp lưng, chống hông), 1 là tay đưa ra trước hẳn. */
+function frontness(
+  pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
+  side: 'left' | 'right',
+): number {
+  return smoother(Math.min(1, Math.max(0, (wristFromShoulder(pose, side).z - 0.02) / 0.1)));
+}
+
 function wristBelowShoulder(
   pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
   side: 'left' | 'right',
 ): number {
+  return -wristFromShoulder(pose, side).y;
+}
+
+function wristFromShoulder(
+  pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
+  side: 'left' | 'right',
+): THREE.Vector3 {
   const s = side === 'left' ? 1 : -1;
   const at = (bone: string) => {
     const a = pose[bone] ?? [0, 0, 0];
@@ -123,9 +138,8 @@ function wristBelowShoulder(
   };
   const upper = at(`${side}UpperArm`);
   const fore = upper.clone().multiply(at(`${side}LowerArm`));
-  const y = new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.upper, 0, 0).applyQuaternion(upper).y
-    + new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.lower, 0, 0).applyQuaternion(fore).y;
-  return -y;
+  return new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.upper, 0, 0).applyQuaternion(upper)
+    .add(new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.lower, 0, 0).applyQuaternion(fore));
 }
 
 /**
@@ -268,6 +282,7 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
   rest: P,
   pose: P,
   progress: number,
+  soft = false,
 ): P {
   const t = smoother(Math.min(1, Math.max(0, progress)));
   const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
@@ -299,6 +314,11 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
       }
       qd.copy(qc).slerp(qb, t);
       qa.slerp(qc, t).slerp(qd, t);
+      // `soft`: đích đổi theo từng hình (dáng đứng theo tâm trạng), nên pha dần theo độ giơ thay vì bật/tắt.
+      if (soft) {
+        const straight = (out as Readonly<Partial<Record<string, readonly [number, number, number]>>>)[bone] ?? [0, 0, 0];
+        qa.slerp(qd.setFromEuler(e.set(straight[0], straight[1], straight[2], 'XYZ')), 1 - raisedness(target, side) * frontness(target, side));
+      }
       e.setFromQuaternion(qa, 'XYZ');
       next[bone] = [e.x, e.y, e.z];
     }
