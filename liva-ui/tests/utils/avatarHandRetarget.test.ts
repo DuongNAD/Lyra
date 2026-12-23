@@ -209,7 +209,7 @@ describe('avatarHandRetarget', () => {
   });
 
   /** Vị trí một chuỗi xương ở khung khoá 0, tính lại độc lập. */
-  function place(rig: HandRig, c: RetargetedClip, chain: string[]): THREE.Vector3 {
+  function place(rig: HandRig, c: RetargetedClip, chain: string[], key = 0): THREE.Vector3 {
     const tracks = c.tracks as unknown as Tracks;
     const world = new THREE.Quaternion();
     const at = new THREE.Vector3(...(rig.hips as [number, number, number]));
@@ -219,7 +219,7 @@ describe('avatarHandRetarget', () => {
         .sub(new THREE.Vector3(...(rig[last] as [number, number, number])));
       at.add(step.applyQuaternion(world));
       const v = tracks[bone]?.values;
-      if (v) world.multiply(new THREE.Quaternion().fromArray(v, 0));
+      if (v) world.multiply(new THREE.Quaternion().fromArray(v, key * 4));
       last = bone;
     }
     return at;
@@ -264,11 +264,11 @@ describe('avatarHandRetarget', () => {
     }
     const chain = arm('right', 'IndexProximal', 'IndexIntermediate', 'IndexDistal');
     const tip = (rig: HandRig, x: RetargetedClip) => {
-      const end = place(rig, x, chain);
-      return end.clone().add(end).sub(place(rig, x, chain.slice(0, -1)));
+      const end = place(rig, x, chain, 1);
+      return end.clone().add(end).sub(place(rig, x, chain.slice(0, -1), 1));
     };
     const wanted = tip(AUTHORING_RIG, c);
-    expect(tip(LOW, c).distanceTo(wanted)).toBeGreaterThan(0.012);
+    expect(tip(LOW, c).distanceTo(wanted)).toBeGreaterThan(0.02);
     expect(tip(LOW, retargetHandsToBody(c, LOW)).distanceTo(wanted)).toBeLessThan(0.01);
   });
 });
