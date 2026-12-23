@@ -278,9 +278,13 @@ export function installCupFpsMonitorIfEnabled(options?: {
   const OriginalWorker = target.Worker;
   target.__LIVA_CUP_FPS__ = monitor.getSnapshot();
 
+  let uninstalled = false;
+  const attachedListeners: Array<{ worker: Worker; handler: (ev: MessageEvent) => void }> = [];
+
   const attachMessageTap = (worker: Worker) => {
-    if (typeof worker.addEventListener !== 'function') return;
-    worker.addEventListener('message', (ev: MessageEvent) => {
+    if (uninstalled || typeof worker.addEventListener !== 'function') return;
+    const handler = (ev: MessageEvent) => {
+      if (uninstalled) return;
       const sample = parseWorkerFpsMetricsMessage(ev?.data, nowFn());
       if (!sample) return;
       const wasCompleted = monitor.getWindowSnapshot()?.status === 'completed';
@@ -298,7 +302,9 @@ export function installCupFpsMonitorIfEnabled(options?: {
           `[CupFPS] #${snap.sampleCount} ${formatCupFpsHudLine(snap)} (min=${Math.round(snap.minFps)} FPS, p95_draw=${snap.p95RenderMs.toFixed(1)}ms)`,
         );
       }
-    });
+    };
+    worker.addEventListener('message', handler);
+    attachedListeners.push({ worker, handler });
   };
 
   if (typeof OriginalWorker === 'function') {
@@ -312,6 +318,13 @@ export function installCupFpsMonitorIfEnabled(options?: {
   }
 
   const uninstall = () => {
+    uninstalled = true;
+    for (const { worker, handler } of attachedListeners) {
+      if (typeof worker.removeEventListener === 'function') {
+        worker.removeEventListener('message', handler);
+      }
+    }
+    attachedListeners.length = 0;
     if (typeof OriginalWorker === 'function') {
       target.Worker = OriginalWorker;
     }
