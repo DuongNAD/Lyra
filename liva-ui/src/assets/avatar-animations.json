@@ -608,7 +608,7 @@
     "clip": "/animations/lyra/lyra_confirm_ask.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 2600,
+    "durationMs": 3600,
     "cooldownMs": 2500,
     "modelSelectable": false,
     "context": "asks the user to confirm before acting"
