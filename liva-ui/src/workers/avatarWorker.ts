@@ -77,7 +77,8 @@ import {
 } from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
-import { AvatarMood, keepFaceWithGesture } from '../utils/avatarMood';
+import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
+import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
 import { createScruff, footWorld } from '../utils/avatarScruff';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
@@ -769,6 +770,7 @@ let lastAppliedBlinkWeight = 0;
 const springDtStepper = createSpringBoneDtStepper();
 let lastClipChangeVersion = 0;
 let wasClipAuxActive = false;
+const faceAfterglow = new ExpressionAfterglow();
 let lastClipExprKeys: string[] = [];
 let savedLookAtTarget: THREE.Object3D | null = null;
 const currentLipSyncWeights: Record<LipSyncExpressionName, number> = {
@@ -1173,10 +1175,12 @@ function updateBlink(delta: number) {
   lastAutoBlinkWeight = autoWeight;
 }
 
-function applyVrmaAuxChannels() {
+function applyVrmaAuxChannels(delta: number) {
   if (!vrm) return;
   const clipSample = animation.getActiveAuxChannelsSample?.() ?? null;
-  if (!clipSample && !wasClipAuxActive) return;
+  // Clip vừa hết còn một khung nữa để trả hướng nhìn; sau đó chỉ còn phần giữ mặt, không đụng `lookAt`.
+  const clipOwnsFrame = Boolean(clipSample) || wasClipAuxActive;
+  if (!clipOwnsFrame && !faceAfterglow.isActive()) return;
 
   if (vrm.lookAt?.target && !wasClipAuxActive) {
     savedLookAtTarget = vrm.lookAt.target as THREE.Object3D;
@@ -1215,14 +1219,25 @@ function applyVrmaAuxChannels() {
     },
   });
 
-  applyVrmaChannelsToVrm(vrm as never, blended, lookAtDecision);
+  // Mặt tan chậm hơn tay: cử chỉ xong còn giữ nụ cười, mày nhẹ rồi mới tan.
+  if (faceTrackingActive || bargeInTimer > 0) faceAfterglow.reset();
+  const gesture = animation.getActiveGesture?.();
+  const held = faceAfterglow.apply(delta, gesture, blended.weights, {
+    emotions: [emotionLayer.getTarget(AFTERGLOW_CLASH_MIN), mood.lingering()],
+    gestureEmotion: gestureEmotion(gesture),
+    softSmile: Boolean(vrm.expressionManager?.getExpression?.('smile_soft')),
+    speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
+  });
+
+  const target = clipOwnsFrame ? vrm : { expressionManager: vrm.expressionManager };
+  applyVrmaChannelsToVrm(target as never, blended, lookAtDecision);
   lastAppliedBlinkWeight = blended.weights.blink ?? 0;
   if (lookAtDecision.mode === 'clip' && vrm.lookAt?.applier) {
     vrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
   }
 
   wasClipAuxActive = Boolean(clipSample);
-  lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
+  lastClipExprKeys = [...new Set([...Object.keys(clipSample?.expressions ?? {}), ...held])];
 }
 
 /** Mày, miệng cười lệch và vi biểu cảm, ghi sau cùng trên các biểu cảm tách riêng. */
@@ -1560,7 +1575,7 @@ function renderLoop(now: number) {
     applySkyGlance(vrm, director.skyPitch(), director.skyRoll());
     updateEmotions(delta);
     updateBargeIn(delta);
-    applyVrmaAuxChannels();
+    applyVrmaAuxChannels(delta);
     updateFaceLife(delta);
     updateScruff(delta);
     // Mí hạ theo hướng nhìn không tính là đang nhắm.
@@ -1603,7 +1618,7 @@ function renderLoop(now: number) {
   }
 
   updateContactShadow(delta);
-  weatherFx?.update(delta, { vrm, sky: director.sky(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
+  weatherFx?.update(delta, { vrm, sky: director.sky(), lifted: scruff.busy(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
   syncAdaptiveFraming(delta, now);
 
   // Step 7: Offscreen WebGL render
@@ -1718,6 +1733,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         lastClipChangeVersion = animation.getClipChangeVersion?.() ?? 0;
         wasClipAuxActive = false;
         lastClipExprKeys = [];
+        faceAfterglow.reset();
         savedLookAtTarget = null;
 
         if (loadedVRM.lookAt) {
@@ -1844,6 +1860,7 @@ function disposeAll() {
   lastClipChangeVersion = 0;
   wasClipAuxActive = false;
   lastClipExprKeys = [];
+  faceAfterglow.reset();
   savedLookAtTarget = null;
   if (contactShadowMesh) {
     scene.remove(contactShadowMesh);

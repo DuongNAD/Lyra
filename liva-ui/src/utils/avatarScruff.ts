@@ -49,7 +49,7 @@ const TOE_TIP_RAD = 0.42; // mũi chân chạm trước, gót hạ sau
 const TOE_TIP_S = 0.07;
 const FOOT_LENGTH = 0.11; // cổ chân tới mũi, đơn vị model
 export const DIZZY_S = 1;
-const GRAVITY_SCREENS = 2.6; // chiều cao màn/s²: rơi nửa màn mất ~0,6 s
+export const GRAVITY_MS2 = 9.81; // rơi tự do theo cỡ nhân vật (đơn vị model là mét), không theo cỡ màn
 const SETTLE_S = 0.08; // góc và lệch ngang tắt khi đang rơi
 const SOFT_DROP_SCREENS = 0.04; // thấp hơn thì chỉ đặt chân xuống
 const SHAKE_SPEED = 0.8; // chiều cao màn/s mới tính là một lần giật
@@ -628,7 +628,7 @@ export function createScruff() {
 
     if (phase === 'fall') {
       if (offset.y > 0) {
-        fallSpeed += GRAVITY_SCREENS * f.view.height * dt;
+        fallSpeed += GRAVITY_MS2 * root.scale.y * dt;
         offset.y = Math.max(0, offset.y - fallSpeed * dt);
       } else {
         offset.y = Math.min(0, offset.y * Math.exp(-dt / SETTLE_S) + 1e-4);
