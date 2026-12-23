@@ -1283,4 +1283,29 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
       bridge.dispose();
     });
   });
+
+  describe('Báo "có gõ" sang worker', () => {
+    it('chỉ gửi tín hiệu, không kèm phím, tối đa 1 lần mỗi 5 giây; dispose thì thôi', () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+      const bridge = useAvatarWorkerBridge({ width: 400, height: 700, modelPath: 'models/avatar.vrm' });
+      expect(bridge.initBridge(document.createElement('canvas'))).toBe(true);
+      // Chỉ đếm worker của bridge này: bridge của ca khác chưa dispose vẫn nghe bàn phím.
+      const own = vi.mocked(MockWorker.instances[0].postMessage).mock.calls;
+      const typing = () => own.map((c) => c[0] as { type: string }).filter((m) => m.type === 'USER_TYPING');
+      const press = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+
+      press();
+      clock.mockReturnValue(104_999);
+      press();
+      expect(typing()).toEqual([{ type: 'USER_TYPING' }]);
+      clock.mockReturnValue(105_000);
+      press();
+      expect(typing()).toHaveLength(2);
+
+      bridge.dispose();
+      clock.mockReturnValue(200_000);
+      press();
+      expect(typing()).toHaveLength(2);
+    });
+  });
 });

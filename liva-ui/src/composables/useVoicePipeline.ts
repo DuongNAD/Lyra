@@ -493,8 +493,8 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   let activeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   const SILENCE_THRESHOLD = 0.02;
   /**
-   * `resetActiveTimeout` được gọi mỗi khung micro 16 ms có tiếng: 6 lần dồn liền mới coi là tiếng
-   * nói (các lần gọi lẻ khi đổi trạng thái không tính), im 1,2 s mới coi là dứt.
+   * Chỉ khung micro có tiếng (mỗi 16 ms, lúc loa không phát) được tính: 6 khung liền mới coi là
+   * tiếng nói, im 1,2 s mới coi là dứt. `keepAlive` và đổi trạng thái không tính.
    */
   const VOICE_ONSET_FRAMES = 6;
   const VOICE_GAP_MS = 150;
@@ -508,8 +508,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     const now = Date.now();
     loudFrames = now - lastLoudAt < VOICE_GAP_MS ? loudFrames + 1 : 1;
     lastLoudAt = now;
-    // Loa đang phát thì đòi lâu gấp đôi: tiếng vọng ngắn không được tính là chen ngang.
-    if (loudFrames < (speakerActive ? VOICE_ONSET_FRAMES * 2 : VOICE_ONSET_FRAMES)) return;
+    if (loudFrames < VOICE_ONSET_FRAMES) return;
     userSpeaking.value = true;
     if (voiceEndTimer) clearTimeout(voiceEndTimer);
     voiceEndTimer = setTimeout(() => {
@@ -679,7 +678,6 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   }
 
   function resetActiveTimeout() {
-    noteUserVoice();
     if (activeTimeoutId) clearTimeout(activeTimeoutId);
     activeTimeoutId = setTimeout(() => {
       if (state.value === 'ACTIVE' || state.value === 'PROCESSING') {
@@ -916,6 +914,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
           }
 
           if (rms >= SILENCE_THRESHOLD) {
+            if (!speakerActive) noteUserVoice(); // loa đang phát: tiếng vọng của chính Lyra
             resetActiveTimeout(); // Keeps session alive while speaking
           }
         }

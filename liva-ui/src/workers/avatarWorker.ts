@@ -8,7 +8,7 @@
  * Guarantees steady 60 FPS isolated from DOM layout, token streaming, and GC pauses.
  */
 
-import { createDirectorRuntime } from '../utils/avatarDirectorRuntime';
+import { createDirectorRuntime, defaultCalm } from '../utils/avatarDirectorRuntime';
 import { applySkyGlance } from '../utils/avatarSky';
 import { createAvatarWeatherFx, weatherBudget, type AvatarWeatherFx } from '../utils/avatarWeatherFx';
 import type { GestureSource, MoveReason } from '../utils/avatarDirector';
@@ -182,6 +182,7 @@ export type AvatarWorkerInbound =
   | { type: 'VISIBILITY_CHANGE'; visible: boolean }
   | { type: 'SET_ECO_MODE'; eco: boolean; demoteLevel?: 'normal' | 'eco' | 'freeze' | 'preempted' }
   | { type: 'SET_FOOT_PLANT'; enabled: boolean }
+  | { type: 'USER_TYPING' }
   | { type: 'SYNC_CLOCK'; clockOffset: number }
   | { type: 'SCHEDULE_CHUNK'; startTimeSec: number; durationSec: number }
   | { type: 'SET_VISEME_TIMELINE'; turnEpoch: number; cues: VisemeCue[] }
@@ -821,12 +822,15 @@ const emotionLayer = new EmotionLayer();
 const faceLife = createFaceLife();
 // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
 const mood = new AvatarMood();
+/** Luồng chính báo qua INIT. */
+let userReducedMotion = false;
 // Mọi cử chỉ, lệnh đi và nét mặt tự phát đều xin phép bộ điều phối (utils/avatarDirector.ts).
 const director = createDirectorRuntime({
   animation,
   mood,
   face: emotionLayer,
   isWalking: () => ['walk', 'run', 'jump'].includes(workerLocomotion.snapshot().state),
+  isCalm: () => userReducedMotion || defaultCalm(),
 });
 // Gió ngắn vào tóc mái khi Lyra thổi tóc (utils/avatarHairBlow.ts).
 const hairBlow = createHairBlow();
@@ -1883,6 +1887,7 @@ function disposeAll() {
   setGround(null);
   weatherFx?.dispose();
   weatherFx = null;
+  butterfly.dispose();
   groundScreenY = null;
   groundedAnkleOffsetY = null;
   shadowTrackedVrm = null;
@@ -1936,6 +1941,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           reducedMotion,
         } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
+        userReducedMotion = reducedMotion === true;
         weatherFx?.dispose();
         weatherFx = createAvatarWeatherFx(scene, {
           budget: weatherBudget(activeRenderProfile.profile, globalThis.navigator?.hardwareConcurrency),
@@ -2258,6 +2264,11 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       } else if (!scruff.airborne()) {
         endDangleState();
       }
+      break;
+    }
+
+    case 'USER_TYPING': {
+      director.typed();
       break;
     }
 
