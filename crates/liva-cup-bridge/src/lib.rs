@@ -555,6 +555,7 @@ impl BridgeServer {
         });
         let wake_status_in_rx = status_rx.clone();
 
+        let page_emotion = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (bound_addr, listener, local_state) = local_ws::bind_and_prepare(
             cfg.ws_bind,
             session_token.clone(),
@@ -569,6 +570,7 @@ impl BridgeServer {
             wake_audio_tx,
             wake_status_rx,
             pairing_gate.clone(),
+            std::sync::Arc::clone(&page_emotion),
         )
         .await?;
 
@@ -581,6 +583,7 @@ impl BridgeServer {
             hardware_aec_mode: cfg.hardware_aec,
             audio_probe_timeout: cfg.audio_probe_timeout,
             discovery: cfg.discovery,
+            page_emotion,
         };
         let upstream_identity = identity.clone();
         let upstream_shutdown = shutdown_rx.clone();

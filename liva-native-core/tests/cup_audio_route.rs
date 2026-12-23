@@ -1693,7 +1693,11 @@ async fn cup_nhan_nhan_cam_xuc_cua_cau_tra_loi_truoc_tieng_va_khong_nhan_chu() {
         &handle,
         "cup-cam-xuc",
         "Cup Cam Xuc",
-        vec!["audio_s16le".to_string(), "hardware_aec".to_string()],
+        vec![
+            "audio_s16le".to_string(),
+            "hardware_aec".to_string(),
+            "emotion_v1".to_string(),
+        ],
     )
     .await;
     client
@@ -1738,4 +1742,92 @@ async fn cup_nhan_nhan_cam_xuc_cua_cau_tra_loi_truoc_tieng_va_khong_nhan_chu() {
         }
     }
     srv.shutdown().await;
+}
+
+/// Một lượt bốn mệnh đề đều có thẻ cảm xúc; trả mọi `STATE` cốc nhận: (trạng thái, nhãn).
+/// Đọc hết khung, vì nhãn đi hàng media có thể tới SAU `STATE idle` của hàng điều khiển.
+async fn mot_luot_bon_cam_xuc(capabilities: &[&str]) -> Vec<(BrainState, Option<String>)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hooks = TestVoiceHooks {
+        vad: Some(build_amplitude_vad_hook()),
+        stt: Some(Arc::new(|_| Ok(Some("hôm nay tôi mệt".to_string())))),
+        llm: Some(Arc::new(|_| {
+            Ok(vec![
+                "[sad] Nghe mệt nhỉ. ".into(),
+                "[happy] Mai sẽ ổn thôi. ".into(),
+                "[relaxed] Nghỉ một chút nhé. ".into(),
+                "[happy] Mình ở đây.".into(),
+            ])
+        })),
+        tts: Some(Arc::new(|_| {
+            Ok(TestTtsAudio {
+                samples: vec![0.25; 48_000],
+                sample_rate: 24_000,
+                phonemes: None,
+            })
+        })),
+        ..Default::default()
+    };
+    let (srv, handle, _route) =
+        start_cup_server(&dir, minimal_app_state(), Some(hooks), None, false).await;
+    let (mut client, _ack) = pair_and_connect(
+        &handle,
+        "cup-thu-tu",
+        "Cup Thu Tu",
+        capabilities.iter().map(|c| c.to_string()).collect(),
+    )
+    .await;
+    client
+        .send(&marker_mic_in(100, 20_000))
+        .await
+        .expect("mic start");
+    client
+        .send(&marker_mic_in(164, 10_000))
+        .await
+        .expect("mic speech");
+    client.send(&marker_mic_in(228, 0)).await.expect("mic end");
+
+    let mut states = Vec::new();
+    let mut spoke = false;
+    // Hết lượt khi đã có tiếng và đường dây im đủ lâu.
+    while let Ok(env) = client
+        .recv_timeout(Duration::from_millis(if spoke { 1_500 } else { 4_000 }))
+        .await
+    {
+        match env.message {
+            BodyLinkMessage::State(st) => states.push((st.state, st.emotion)),
+            BodyLinkMessage::SpeakerOut(_) => spoke = true,
+            _ => {}
+        }
+    }
+    assert!(spoke, "lượt phải có tiếng: {states:?}");
+    srv.shutdown().await;
+    states
+}
+
+/// Theo bài thử `case_thu_tu_state_cuoi` của liva-case: khung cảm xúc không được làm trạng thái
+/// thật cuối cùng khác `idle`.
+#[tokio::test]
+async fn cup_co_nang_luc_emotion_thi_trang_thai_that_cuoi_cung_van_la_idle() {
+    for lan in 0..4 {
+        let states = mot_luot_bon_cam_xuc(&["audio_s16le", "hardware_aec", "emotion_v1"]).await;
+        assert!(
+            states.iter().any(|(_, e)| e.is_some()),
+            "lần {lan}: phải có nhãn: {states:?}"
+        );
+        let last_real = states.iter().rev().find(|(_, e)| e.is_none());
+        assert_eq!(
+            last_real.map(|(s, _)| *s),
+            Some(BrainState::Idle),
+            "lần {lan}: {states:?}"
+        );
+    }
+}
+
+/// Cốc đời cũ không khai `emotion_v1`: không nhận khung cảm xúc nào, trạng thái cuối là `idle`.
+#[tokio::test]
+async fn cup_khong_khai_nang_luc_emotion_thi_khong_nhan_khung_cam_xuc() {
+    let states = mot_luot_bon_cam_xuc(&["audio_s16le", "hardware_aec"]).await;
+    assert!(states.iter().all(|(_, e)| e.is_none()), "{states:?}");
+    assert_eq!(states.last().map(|(s, _)| *s), Some(BrainState::Idle));
 }

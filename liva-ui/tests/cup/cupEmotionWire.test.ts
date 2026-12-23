@@ -32,10 +32,14 @@ describe('nhãn cảm xúc trên STATE của cốc', () => {
     expect(decodeEnvelope(encodeEnvelope(1, message)).message).toEqual(message);
   });
 
-  it('nhãn lạ hoặc sai kiểu thì bỏ, khung vẫn dùng được; lõi cũ không gửi trường này', () => {
-    for (const extra of [{ emotion: 'bored' }, { emotion: 7 }, {}]) {
-      expect(decode({ ...base, ...extra })).toEqual({ type: 'state', data: base });
+  it('nhãn lạ hoặc sai kiểu: khung vẫn là khung cảm xúc (rỗng), không thành trạng thái thật', () => {
+    for (const emotion of ['bored', 7]) {
+      expect(decode({ ...base, emotion })).toEqual({ type: 'state', data: { ...base, emotion: null } });
     }
+  });
+
+  it('lõi cũ không gửi trường này', () => {
+    expect(decode(base)).toEqual({ type: 'state', data: base });
   });
 
   it('chuỗi máy cup_announce không thành phụ đề', () => {

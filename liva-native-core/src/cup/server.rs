@@ -23,14 +23,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::BytesMut;
 use liva_body_link::{
-    ALPN_PROTOCOL, BodyLinkMessage, BrainState, CAPABILITY_MIC_STATUS, CertFingerprint,
-    ClientCertPolicy, DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_PAIR_TTL_SECS, DEFAULT_PORT, Envelope,
-    ErrorCode, ErrorPayload, FirewallGuard, HEADER_BYTES, Hello, HelloAck, MAX_PAYLOAD_BYTES,
-    MicStatusPayload, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR, PairStart, PairingWindow,
-    PlatformError, PresencePayload, PresenceSource, PresenceState, SelfSignedIdentity,
-    ServerPairingSession, SleepInhibitor, StatePayload, UnsupportedPlatform, build_server_config,
-    ct_eq_32, decode_envelope, encode_envelope, extract_peer_fingerprint, format_pairing_qr_uri,
-    validate_device_id, verify_auth_token,
+    ALPN_PROTOCOL, BodyLinkMessage, BrainState, CAPABILITY_EMOTION, CAPABILITY_MIC_STATUS,
+    CertFingerprint, ClientCertPolicy, DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_PAIR_TTL_SECS,
+    DEFAULT_PORT, Envelope, ErrorCode, ErrorPayload, FirewallGuard, HEADER_BYTES, Hello, HelloAck,
+    MAX_PAYLOAD_BYTES, MicStatusPayload, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR, PairStart,
+    PairingWindow, PlatformError, PresencePayload, PresenceSource, PresenceState,
+    SelfSignedIdentity, ServerPairingSession, SleepInhibitor, StatePayload, UnsupportedPlatform,
+    build_server_config, ct_eq_32, decode_envelope, encode_envelope, extract_peer_fingerprint,
+    format_pairing_qr_uri, validate_device_id, verify_auth_token,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, WriteHalf};
@@ -2620,6 +2620,9 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
     if shared.app_state.is_some() {
         capabilities.push("audio_s16le".to_string());
         capabilities.push("viseme_v1".to_string());
+        if hello_capabilities.iter().any(|c| c == CAPABILITY_EMOTION) {
+            capabilities.push(CAPABILITY_EMOTION.to_string());
+        }
     }
     if cup_supports_mcp {
         capabilities.push(CUP_MCP_CAPABILITY.to_string());

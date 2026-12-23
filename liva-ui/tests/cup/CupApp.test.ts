@@ -309,7 +309,7 @@ describe('CupApp.vue + cupAudioBridge.ts (D9 phần 1)', () => {
       await new Promise((r) => setTimeout(r, 10));
       expect(calls).toEqual([
         {
-          url: 'ws://127.0.0.1:9444/ws',
+          url: 'ws://127.0.0.1:9444/ws?caps=emotion_v1',
           protocols: ['liva-cup-v1', 'liva-token.feedface00112233'],
         },
       ]);
@@ -1063,7 +1063,7 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
       });
 
       expect(mockWsFactory).toHaveBeenCalledWith(
-        'ws://127.0.0.1:41999/ws',
+        'ws://127.0.0.1:41999/ws?caps=emotion_v1',
         ['liva-cup-v1', 'liva-token.abcdef0123456789'],
       );
       wrapper.unmount();
@@ -1285,6 +1285,16 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
     expect(engineMock.setExpression).toHaveBeenCalledExactlyOnceWith('sad');
     expect(engineMock.setSpeaking).not.toHaveBeenCalled();
     expect(getAvatarRimState()).toBe('think');
+
+    // Nhãn lạ: bỏ cả khung.
+    transport.emitEnvelope(3, { type: 'state', data: { state: 'speaking', turn_epoch: 4, emotion: null } });
+    expect(getAvatarRimState()).toBe('think');
+
+    // Ngắt lời rồi mới tới khung còn trên đường truyền của lượt cũ.
+    transport.emitEnvelope(4, { type: 'flush', data: { min_turn_epoch: 5, reason: 'barge_in' } });
+    engineMock.setExpression.mockClear();
+    transport.emitEnvelope(5, { type: 'state', data: { state: 'speaking', turn_epoch: 4, emotion: 'happy' } });
+    expect(engineMock.setExpression).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 });

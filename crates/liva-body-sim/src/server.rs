@@ -771,6 +771,12 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 
     info!(%peer_addr, device_id = %hello.device_id, session_id, "cốc đã kết nối tới liva-sim");
 
+    // Như lõi thật: chỉ cốc khai `emotion_v1` mới nhận khung cảm xúc.
+    let wants_emotion = hello
+        .capabilities
+        .iter()
+        .any(|c| c == liva_body_link::CAPABILITY_EMOTION);
+
     // 3. Gửi HELLO_ACK + STATE(Idle)
     let hello_ack = BodyLinkMessage::HelloAck(HelloAck {
         protocol_major: PROTOCOL_VERSION_MAJOR,
@@ -947,6 +953,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     shared.config.clone(),
                                     lo_tx.clone(),
                                     cancel_rx,
+                                    wants_emotion,
                                 ));
                             }
                         }
@@ -1025,6 +1032,7 @@ fn spawn_reply_turn(
     config: SimConfig,
     lo_tx: mpsc::Sender<BodyLinkMessage>,
     mut cancel_rx: watch::Receiver<bool>,
+    wants_emotion: bool,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         if lo_tx
@@ -1059,6 +1067,20 @@ fn spawn_reply_turn(
             }))
             .await
             .is_err()
+        {
+            return;
+        }
+
+        if wants_emotion
+            && lo_tx
+                .send(BodyLinkMessage::State(StatePayload {
+                    state: BrainState::Speaking,
+                    turn_epoch,
+                    detail: None,
+                    emotion: Some("happy".to_string()),
+                }))
+                .await
+                .is_err()
         {
             return;
         }

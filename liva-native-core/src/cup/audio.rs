@@ -795,6 +795,9 @@ impl CupAudioSession {
         #[cfg(any(test, feature = "test-voice-hooks"))] test_default_aec_on: bool,
     ) -> Self {
         let hardware_aec = hello_capabilities.iter().any(|cap| cap == "hardware_aec");
+        let wants_emotion = hello_capabilities
+            .iter()
+            .any(|cap| cap == liva_body_link::CAPABILITY_EMOTION);
         #[allow(unused_mut)]
         let mut options = VoiceSessionOptions::cup(hardware_aec);
         #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -918,7 +921,7 @@ impl CupAudioSession {
                         }
                     }
                     VoiceIpcEvent::TextEvent { event, payload } => {
-                        if event != "voice:reply_clause" {
+                        if !wants_emotion || event != "voice:reply_clause" {
                             continue;
                         }
                         // Trạng thái THẬT lúc này: khung này không được kéo cốc về trạng thái cũ.
