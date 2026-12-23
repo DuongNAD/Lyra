@@ -33,6 +33,9 @@ import { useVoicePipeline } from './composables/useVoicePipeline';
 import { useSpeakerPlayback } from './composables/useSpeakerPlayback';
 import { logger } from './utils/logger';
 import { createCardHome } from './utils/widgetStage';
+import HoloScreen from './components/HoloScreen.vue';
+import { useHoloScreen } from './composables/useHoloScreen';
+import { holoTheme } from './utils/holoScreen';
 import { readRichTextChannel, renderSafeRichText } from './utils/richText';
 import ToolPanel from './components/ToolPanel.vue';
 import {
@@ -854,7 +857,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
     } else if (data.event === 'cua:emergency_stop_error') {
       pushAssistantLine(`${data.payload?.error || t('wg_cua_stop_failed')}`);
     } else if (data.event === 'timer:fired') {
-      pushTimerFired(data.payload);
+      onTimerFired(data.payload);
     } else if (data.event === 'ai_expert_suggestion') {
       const expertPayload = data.payload as { goi_y_expert?: boolean } | undefined;
       if (expertPayload?.goi_y_expert) {
@@ -1093,6 +1096,14 @@ const {
   dismissTimerAlert,
 } = useTimerNotifications();
 
+/** Hết giờ: hiện thẻ báo, và đóng màn đang đếm đúng hẹn đó (hẹn khác thì giữ nguyên). */
+const onTimerFired = (raw: unknown) => {
+  const alert = pushTimerFired(raw);
+  const panel = toolPanel.value;
+  if (!alert || panel?.tool !== 'set_timer' || panel.state !== 'done') return;
+  if (JSON.stringify(panel.payload).includes(alert.id)) closeToolPanel();
+};
+
 /** Đang có việc chờ người dùng: hộp xác nhận hoặc chuông. */
 function isAwaitingUser() {
   return Boolean(pendingDraft.value) || Boolean(pendingSmartDrivePlan.value) || timerAlerts.value.length > 0;
@@ -1191,6 +1202,25 @@ logger.debug('Window controls initialized', { onDragMove, onDragEnd, snapToEdge 
 //  Thinking → trigger avatar motion (Extracted to useWidgetAvatarControl)
 // ═══════════════════════════════════════════════════════
 
+// Màn hình ảo thay thẻ công cụ (V-1); tắt trong Cài đặt thì về thẻ cũ.
+const holo = useHoloScreen({
+  toolPanel,
+  engineRef,
+  avatarScale: () => avatarScale.value,
+  listening: voiceTurn.listening,
+  speaking: isSpeaking,
+  // Khung chat tự lùi qua màn (useWidgetWindow); ở đây chỉ tránh cụm nút.
+  obstacles: () => [miniIconsRef.value].flatMap((el) => {
+    const r = el?.getBoundingClientRect();
+    return r && r.width > 0 ? [{ x: r.left, y: r.top, width: r.width, height: r.height }] : [];
+  }),
+});
+const holoColors = computed(() => holoTheme(JSON.stringify(wornModelConfig.value ?? '')));
+const { enabled: holoEnabled, open: holoOpen, state: holoState, view: holoView } = holo;
+const { side: holoSide, rect: holoRectNow, lean: holoLean, reducedMotion: holoReducedMotion } = holo;
+/** Đo vùng bấm lại khi màn hiện, dời hay mất. */
+watch([holoOpen, holoRectNow], () => nextTick(updateInteractiveZones));
+
 /** Chỗ người dùng đặt Lyra, để trở về sau khi nhường chỗ cho bảng công cụ. */
 const cardHome = createCardHome();
 
@@ -1222,7 +1252,7 @@ const endToolPresentation = (outcome: 'done' | 'error' | 'closed') => {
   if (outcome === 'error') {
     // Mặt và thân cùng một ý: hỏng việc thì xin lỗi, không lắc đầu như từ chối.
     applyAvatarEmotion('sad', { intensity: 0.5, holdMs: 3_000, clipKey: 'apologize' });
-  } else if (outcome === 'done') {
+  } else if (outcome === 'done' && !holoEnabled.value) {
     engineRef.value?.playGesture?.('done');
   }
 };
@@ -1239,7 +1269,8 @@ const startToolPresentation = (payload: GatewayPayload) => {
   };
 
   nextTick(() => {
-    if (!toolPresentationActive.value || toolPanel.value?.tool !== tool) return;
+    // Màn ảo mở ngay cạnh Lyra, không phải đi tới đâu.
+    if (holoEnabled.value || !toolPresentationActive.value || toolPanel.value?.tool !== tool) return;
     const target = toolPanelTarget();
     cardHome.leave(engineRef.value?.locomotionSnapshot?.()?.x);
     engineRef.value?.moveTo?.(target.standX, 0.96, { reason: 'nhường-chỗ' });
@@ -1561,7 +1592,7 @@ onMounted(() => {
 
         // K27 (BL-02): lắng nghe sự kiện hẹn giờ/báo thức hết giờ từ lõi.
         listen('timer:fired', (ev: { payload: unknown }) => {
-          pushTimerFired(ev.payload);
+          onTimerFired(ev.payload);
         })
           .then((unlisten) => {
             if (widgetUnmounted) {
@@ -1671,6 +1702,47 @@ onDeactivated(() => {
       </div>
       <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ widgetError }}</div>
     </div>
+    <!-- Màn ảo hai lớp. Kính và viền đứng trước khung 3D trong DOM, cùng lớp: nhân vật vẽ đè lên nên tay
+         chạm vào mặt màn. Chữ và nút nằm lớp trên khung 3D, vì khung 3D bắt chuột cả cửa sổ. -->
+    <HoloScreen
+      v-if="holoOpen"
+      layer="back"
+      :rect="holoRectNow"
+      :side="holoSide"
+      :phase="holoState.phase"
+      :theme="holoColors"
+      :loading="holoView?.state === 'loading'"
+      :dissolve="holoState.dissolve"
+      :reducedMotion="holoReducedMotion"
+      :lean="holoLean"
+    />
+    <HoloScreen
+      v-if="holoOpen"
+      layer="front"
+      :rect="holoRectNow"
+      :side="holoSide"
+      :phase="holoState.phase"
+      :theme="holoColors"
+      :loading="holoView?.state === 'loading'"
+      :dissolve="holoState.dissolve"
+      :reducedMotion="holoReducedMotion"
+      :lean="holoLean"
+    >
+      <div ref="toolPanelZoneRef" class="holo-zone">
+        <!-- Đổi công cụ: nội dung cũ trượt ra hẳn rồi mới tới nội dung mới. -->
+        <Transition name="holo-swap" mode="out-in">
+          <ToolPanel
+            :key="holoState.seq"
+            variant="holo"
+            :tool="holoView!.tool"
+            :state="holoView!.state"
+            :payload="holoView!.payload"
+            @close="closeToolPanel"
+          />
+        </Transition>
+      </div>
+    </HoloScreen>
+
     <!-- 3D/2D Engine — khung vẽ phủ trọn màn hình để nhân vật đi lại được.
          `pointer-events: none` giữ click xuyên qua; vùng bắt chuột của riêng thân
          nhân vật do updateInteractiveZones() đăng ký với Rust theo hộp bao thật. -->
@@ -1725,7 +1797,7 @@ onDeactivated(() => {
     </button>
 
     <Transition name="tool-panel-fade">
-      <div v-if="toolPanel" ref="toolPanelZoneRef" class="tool-panel-zone">
+      <div v-if="toolPanel && !holoEnabled" ref="toolPanelZoneRef" class="tool-panel-zone">
         <ToolPanel
           :tool="toolPanel.tool"
           :state="toolPanel.state"
@@ -2810,6 +2882,35 @@ onDeactivated(() => {
   50% {
     opacity: 0.35;
   }
+}
+
+.holo-zone {
+  width: 100%;
+  height: 100%;
+}
+
+/* Công cụ tiếp theo trên cùng một màn: cũ trượt ra theo tay vuốt (0,13 s), rồi mới vào (0,18 s). */
+.holo-swap-leave-active {
+  transition: opacity 130ms ease-in, transform 130ms ease-in;
+}
+
+.holo-swap-enter-active {
+  transition: opacity 180ms ease-out, transform 180ms ease-out;
+}
+
+.holo-swap-leave-to {
+  opacity: 0;
+  transform: translateX(26px);
+}
+
+.holo-swap-enter-from {
+  opacity: 0;
+  transform: translateX(-26px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holo-swap-leave-active,
+  .holo-swap-enter-active { transition: none; }
 }
 
 .tool-panel-zone {

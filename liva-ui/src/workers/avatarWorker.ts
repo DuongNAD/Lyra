@@ -219,6 +219,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_CONTACT_PRESET'; preset: ContactMaskPreset }
   | { type: 'PLAY_GESTURE'; name: GestureName; source?: GestureSource }
   | { type: 'SET_PENDING'; active: boolean }
+  | { type: 'SET_SCREEN'; open: boolean }
   | { type: 'USER_TEXT'; text: string }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_EXPRESSION'; emotion: string; intensity?: number; holdMs?: number }
@@ -1022,6 +1023,8 @@ function updateIdle(delta: number) {
     isLocomotionOrDangle ||
     workerInspecting;
   const isCalmIdle =
+    // Đang đứng cạnh màn ảo thì không đổi tư thế; thở, chớp mắt, liếc vẫn chạy.
+    !director.memory().signals.screen &&
     !isLocomotionOrDangle &&
     !isGesturePlaying &&
     thinkingWeight <= 0.01 &&
@@ -2348,6 +2351,11 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_CONTACT_PRESET': {
       manualContactPreset = msg.preset;
       aliveLayer.setContactPreset(msg.preset);
+      break;
+    }
+
+    case 'SET_SCREEN': {
+      director.signals({ screen: msg.open });
       break;
     }
 
