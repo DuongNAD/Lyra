@@ -14,9 +14,9 @@ import {
   type Vector3Tuple,
 } from "./mixamoRetarget";
 import { extractVrmaChannels, closeClipMouth, MOUTH_CEILINGS, MOUTH_KEPT_CLIPS } from "../utils/avatarVrmaChannels";
-import { computeAvatarArmRestPose, measureHipSides } from "../utils/avatarArmRest";
+import { computeAvatarArmRestPose, measureHipSides, measureMouthGap } from "../utils/avatarArmRest";
 import {
-  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, spreadArms, fitHandsToHips, HIP_RESTS, type HandRig,
+  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, spreadArms, fitHandsToHips, fitHandToMouth, MOUTH_COVERS, HIP_RESTS, type HandRig,
 } from "../utils/avatarHandRetarget";
 import { limitClipArms } from "../utils/avatarArmLimits";
 
@@ -244,7 +244,15 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   const retargeted = retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
   // Khai báo riêng của nhân vật trong `scenes[0].extras`; không khai thì giữ nguyên clip.
   const own = (targetVrm.scene as { userData?: { dangTay?: unknown; tayTuaHong?: unknown; tayHongRa?: unknown; khuyuHongRa?: unknown } } | undefined)?.userData;
-  const adapted = spreadArms(retargeted, rig, Number(own?.dangTay) || 0, vrm0);
+  let adapted = spreadArms(retargeted, rig, Number(own?.dangTay) || 0, vrm0);
+  if (MOUTH_COVERS.has(clip.name)) {
+    try {
+      const gapOf = measureMouthGap(targetVrm);
+      if (gapOf) adapted = fitHandToMouth(adapted, rig, gapOf, vrm0);
+    } catch {
+      // Lưới hay rig lạ không đo được thì tay giữ chỗ cũ.
+    }
+  }
   const hipRest = HIP_RESTS[clip.name];
   if (!hipRest || (hipRest.declaredOnly && !own?.tayTuaHong)) return adapted;
   return fitHandsToHips(adapted, rig, (pose) => {

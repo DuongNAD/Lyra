@@ -188,7 +188,9 @@ interface Object3DWithMatrix extends THREE.Object3D {
   skeleton?: {
     dispose: () => void;
     bones?: THREE.Object3D[];
+    boneInverses?: Matrix4Like[];
   };
+  bindMatrix?: Matrix4Like;
 }
 
 interface TorsoEnvelope {
@@ -631,6 +633,141 @@ function buildTorsoEnvelope(
   });
 
   return { posX, negX, yMin, yMax, zMin, zMax, ny, nz, invY, invZ, sampleCount };
+}
+
+const FACE_CELL = 0.004;
+const HAND_RISE_MAX = 0.06;
+
+/** Một lưới có da: đỉnh đã đưa về không gian gắn lưới, kèm xương chính của từng đỉnh. */
+interface SkinPart {
+  obj: Object3DWithMatrix;
+  bones: THREE.Object3D[];
+  inverses: Matrix4Like[];
+  points: { at: Vec3; main: number; joints: number[]; weights: number[] }[];
+}
+
+/**
+ * Đo khe (m) giữa bàn tay phải và mặt trước khuôn mặt ở dáng `pose` (quay cục bộ xương chuẩn hoá), tính
+ * trên lưới thật, trong khung đầu: âm là tay lún vào mặt. Mặt đo lúc miệng khép, há miệng chỉ làm môi
+ * lùi lại nên khe thật không nhỏ hơn số trả về. `null` khi model không đo được; `Infinity` khi tay không
+ * nằm trước mặt. Tư thế xương được trả lại.
+ *
+ * `mouthY`: cao độ miệng tính từ xương đầu. `rise` là khoảng phải nâng bàn tay cho giữa bàn tay ngang
+ * miệng (không hạ, tối đa `HAND_RISE_MAX`), và `gap` đo với bàn tay đã nâng chừng đó.
+ */
+export function measureMouthGap(
+  vrm: VRM,
+): ((pose: Record<string, THREE.Quaternion>, mouthY: number) => { gap: number; rise: number }) | null {
+  const humanoid = vrm.humanoid;
+  const headNode = humanoid?.getRawBoneNode?.('head');
+  if (!vrm.scene || !headNode) return null;
+  const head = new Set<THREE.Object3D>();
+  const hand = new Set<THREE.Object3D>();
+  const springs = new Set<THREE.Object3D>();
+  collectSubtree(headNode, head);
+  collectSubtree(humanoid.getRawBoneNode('rightHand'), hand);
+  for (const joint of vrm.springBoneManager?.joints ?? []) collectSubtree(joint.bone, springs);
+  const sign = vrm.meta?.metaVersion === '0' ? -1 : 1;
+  const front = new Map<string, number>();
+  const hands: SkinPart[] = [];
+  let headInverse: ArrayLike<number> | undefined;
+  vrm.scene.traverse((raw) => {
+    const obj = raw as Object3DWithMatrix;
+    const { position, skinIndex, skinWeight } = obj.geometry?.attributes ?? {};
+    const bones = obj.skeleton?.bones;
+    const inverses = obj.skeleton?.boneInverses;
+    if (!obj.isSkinnedMesh || !position || !skinIndex || !skinWeight || !bones || !inverses) return;
+    const own = inverses[bones.indexOf(headNode)]?.elements;
+    if (own) headInverse = own;
+    const bind = obj.bindMatrix?.elements ?? IDENTITY_MAT4;
+    const part: SkinPart = { obj, bones, inverses, points: [] };
+    for (let i = 0; i < position.count; i += 1) {
+      const joints = [0, 1, 2, 3].map((k) => attrComponent(skinIndex, i, k));
+      const weights = [0, 1, 2, 3].map((k) => attrComponent(skinWeight, i, k));
+      const main = joints[weights.indexOf(Math.max(...weights))];
+      const bone = bones[main];
+      const onFace = own && head.has(bone) && !springs.has(bone);
+      if (!onFace && !hand.has(bone)) continue;
+      const at = transformPoint(bind, position.getX(i), position.getY(i), position.getZ(i), { x: 0, y: 0, z: 0 });
+      if (hand.has(bone)) {
+        part.points.push({ at, main, joints, weights });
+        continue;
+      }
+      // Mặt: toạ độ tính từ xương đầu lúc gắn lưới.
+      const rest = invertAffineMat4(own);
+      const x = (at.x - rest[12]) * sign;
+      const key = `${Math.round(x / FACE_CELL)},${Math.round((at.y - rest[13]) / FACE_CELL)}`;
+      const z = (at.z - rest[14]) * sign;
+      if (z > (front.get(key) ?? -Infinity)) front.set(key, z);
+    }
+    if (part.points.length) hands.push(part);
+  });
+  if (!front.size || !hands.length || !headInverse) return null;
+  const rest = invertAffineMat4(headInverse);
+  const faceAt = (x: number, y: number) => {
+    let z = -Infinity;
+    for (let i = -1; i <= 1; i += 1) {
+      for (let j = -1; j <= 1; j += 1) {
+        z = Math.max(z, front.get(`${Math.round(x / FACE_CELL) + i},${Math.round(y / FACE_CELL) + j}`) ?? -Infinity);
+      }
+    }
+    return z;
+  };
+
+  return (pose, mouthY) => {
+    const saved = Object.entries(pose).flatMap(([name, q]) => {
+      const node = humanoid.getNormalizedBoneNode(name as VRMHumanBoneName);
+      if (!node) return [];
+      const before = node.quaternion.clone();
+      node.quaternion.copy(q);
+      return [{ node, before }];
+    });
+    const apply = () => {
+      humanoid.update();
+      vrm.scene.updateMatrixWorld(true);
+    };
+    try {
+      apply();
+      // Đưa đỉnh đã tạo dáng về "đầu đứng yên": gắn-đầu * nghịch(đầu đang đứng) * xương * nghịch gắn.
+      const world = (node: THREE.Object3D) => (node as Object3DWithMatrix).matrixWorld?.elements ?? IDENTITY_MAT4;
+      const toHead = multiplyMat4(rest, invertAffineMat4(world(headNode)));
+      const posed: Vec3[] = [];
+      const p: Vec3 = { x: 0, y: 0, z: 0 };
+      for (const part of hands) {
+        const matrices = new Map<number, Float64Array>();
+        const matrix = (joint: number) => {
+          let m = matrices.get(joint);
+          if (!m) {
+            m = multiplyMat4(toHead, multiplyMat4(world(part.bones[joint]), part.inverses[joint].elements));
+            matrices.set(joint, m);
+          }
+          return m;
+        };
+        for (const point of part.points) {
+          let x = 0;
+          let y = 0;
+          let z = 0;
+          point.joints.forEach((joint, k) => {
+            const w = point.weights[k];
+            if (!w) return;
+            transformPoint(matrix(joint), point.at.x, point.at.y, point.at.z, p);
+            x += w * p.x;
+            y += w * p.y;
+            z += w * p.z;
+          });
+          posed.push({ x: (x - rest[12]) * sign, y: y - rest[13], z: (z - rest[14]) * sign });
+        }
+      }
+      const middle = posed.reduce((sum, at) => sum + at.y, 0) / posed.length;
+      const rise = Math.min(HAND_RISE_MAX, Math.max(0, mouthY - middle));
+      const gaps = posed.map((at) => at.z - faceAt(at.x, at.y + rise)).filter(Number.isFinite).sort((a, b) => a - b);
+      // Bỏ vài đỉnh lẻ nhất.
+      return { rise, gap: gaps.length ? gaps[Math.min(3, gaps.length - 1)] : Infinity };
+    } finally {
+      for (const { node, before } of saved) node.quaternion.copy(before);
+      apply();
+    }
+  };
 }
 
 /**

@@ -517,6 +517,95 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
   return { ...clip, tracks: { ...clip.tracks, ...out } as RetargetedClip['tracks'] };
 }
 
+/** Clip có bàn tay phải che miệng. */
+export const MOUTH_COVERS: ReadonlySet<string> = new Set(['lyra_yawn', 'lyra_chuckle']);
+/** Khe chừa giữa bàn tay và mặt khi che miệng, và độ dời tối đa cho phép. */
+const COVER_GAP = 0.001;
+const COVER_PULL_MAX = 0.09;
+const COVER_PUSH_MAX = 0.03;
+const COVER_STEP_S = 0.1;
+/** Miệng đang há thấp hơn mắt chừng này (m, trên thân chuẩn). */
+const COVER_MOUTH_DOWN = 0.062;
+/** Tay dựng clip cách miệng dưới `COVER_NEAR` là đang che (đẩy trọn); nhả dần tới `COVER_FAR`. */
+const COVER_NEAR = 0.19;
+const COVER_FAR = 0.25;
+
+/**
+ * Tay che miệng của clip đứng dưới miệng, cách mặt vài phân và còn trôi trong lúc che. Đo trên lưới thật
+ * từng nhịp rồi nâng bàn tay ngang miệng, dời theo hướng trước mặt cho khe còn `COVER_GAP`; nhân theo độ gần miệng trên khung dựng
+ * clip nên lúc đưa lên, hạ xuống không giật.
+ */
+export function fitHandToMouth(
+  clip: RetargetedClip,
+  rig: HandRig,
+  gapOf: (pose: Record<string, THREE.Quaternion>, mouthY: number) => { gap: number; rise: number },
+  vrm0 = false,
+): RetargetedClip {
+  if (sameBody(AUTHORING_RIG, rig) || REQUIRED.some((bone) => !rig[bone])) return clip;
+  const tracks = clip.tracks as Record<string, { times: number[]; values: number[] } | undefined>;
+  const flip = (q: THREE.Quaternion) => (vrm0 ? q.set(-q.x, q.y, -q.z, q.w) : q);
+  const chain = BONES.filter((bone) => tracks[bone]?.times.length);
+  const times = tracks.rightUpperArm?.times ?? [];
+  if (!times.length) return clip;
+  const local = (time: number) => new Map(chain.map((bone) => [bone, flip(sample(tracks[bone]!, time))]));
+  const weights = times.map((time) => {
+    const from = solveFrame(AUTHORING_RIG, local(time));
+    const face = anchors(AUTHORING_RIG, from, 1).face;
+    const near = Math.min(...contacts(from, 'right').map((c) => c.distanceTo(face)));
+    return 1 - smooth(COVER_NEAR, COVER_FAR, near);
+  });
+  // Đo thưa theo thời gian rồi nội suy: mỗi lần đo phải tạo dáng cả người.
+  const eyes = rig.leftEye ? rig.leftEye[1] - rig.head[1] : 0.05;
+  const mouthY = eyes - COVER_MOUTH_DOWN * headScaleOf(rig);
+  const measured: { time: number; pull: number; rise: number }[] = [];
+  times.forEach((time, i) => {
+    if (!weights[i] || (measured.length && time - measured[measured.length - 1].time < COVER_STEP_S)) return;
+    const pose = Object.fromEntries(Object.keys(tracks).map((bone) => [bone, sample(tracks[bone]!, time)]));
+    const { gap, rise } = gapOf(pose, mouthY);
+    if (Number.isFinite(gap)) {
+      measured.push({ time, rise, pull: Math.min(COVER_PULL_MAX, Math.max(-COVER_PUSH_MAX, gap - COVER_GAP)) });
+    }
+  });
+  if (!measured.length) return clip;
+  const at = (time: number, key: 'pull' | 'rise') => {
+    const next = measured.findIndex((m) => m.time >= time);
+    if (next < 0) return measured[measured.length - 1][key];
+    if (next === 0) return measured[0][key];
+    const a = measured[next - 1];
+    const b = measured[next];
+    return a[key] + (b[key] - a[key]) * ((time - a.time) / (b.time - a.time));
+  };
+
+  const rotations: Record<string, number[]> = { UpperArm: [], LowerArm: [], Hand: [] };
+  times.forEach((time, i) => {
+    const to = solveFrame(rig, local(time));
+    const shoulder = to.p.get('rightUpperArm')!;
+    const elbow = to.p.get('rightLowerArm')!;
+    const wrist = to.p.get('rightHand')!;
+    const goal = new THREE.Vector3(0, at(time, 'rise'), -at(time, 'pull'))
+      .multiplyScalar(weights[i]).applyQuaternion(to.q.get('head')!).add(wrist);
+    let upper = to.q.get('rightUpperArm')!;
+    let lower = to.q.get('rightLowerArm')!;
+    if (goal.distanceTo(wrist) > MIN_SHIFT_M) {
+      const { bend, swing } = reach(shoulder, elbow, wrist, goal);
+      upper = swing.clone().multiply(upper);
+      lower = swing.clone().multiply(bend).multiply(lower);
+    }
+    const parent = to.q.get(parentOf(rig, 'rightUpperArm')!)!;
+    const out = {
+      UpperArm: parent.clone().invert().multiply(upper),
+      LowerArm: upper.clone().invert().multiply(lower),
+      Hand: lower.clone().invert().multiply(to.q.get('rightHand')!),
+    };
+    for (const [name, q] of Object.entries(out)) {
+      flip(q);
+      rotations[name].push(q.x, q.y, q.z, q.w);
+    }
+  });
+  const fitted = Object.fromEntries(Object.entries(rotations).map(([name, values]) => [`right${name}`, { times, values }]));
+  return { ...clip, tracks: { ...clip.tracks, ...fitted } as RetargetedClip['tracks'] };
+}
+
 /** Khoảng cách (m) từ mặt giữa thân ra mặt ngoài hông, xem `measureHipSides`. */
 export type HipSides = (sign: 1 | -1, y: number, z: number) => number;
 
