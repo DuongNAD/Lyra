@@ -76,7 +76,7 @@ import {
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AvatarMood, keepFaceWithGesture } from '../utils/avatarMood';
-import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
+import { createScruff, footWorld } from '../utils/avatarScruff';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
   BASE_SHADOW_OPACITY,
@@ -196,7 +196,7 @@ export type AvatarWorkerInbound =
       ny: number;
       windowOffset?: { x: number; y: number };
     }
-  | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
+  | { type: 'SET_DANGLE'; active: boolean; pointer?: { x: number; y: number } }
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_SPEAKING'; active: boolean }
@@ -438,7 +438,7 @@ const MAX_TURN = 0.9;
 let facingTarget = 0;
 let facingCurrent = 0;
 let dangleActive = false;
-let dangleVelocityX = 0;
+const scruff = createScruff();
 
 // U33: locomotion do worker giữ; chỉ đi khi có lệnh kèm lý do.
 const workerLocomotion = useAvatarLocomotion({
@@ -575,7 +575,7 @@ function updateContactShadow(deltaSeconds: number) {
     groundedAnkleOffsetY = null;
   }
 
-  const isAirborne = animation.getState() === 'jump' || dangleActive;
+  const isAirborne = animation.getState() === 'jump' || dangleActive || scruff.airborne();
   if (!isAirborne || groundScreenY === null) {
     groundScreenY = avatarScreenY;
   }
@@ -879,6 +879,36 @@ function isHeadDrivenByClip(): boolean {
   );
 }
 
+/** Chạm đất rồi mới về dáng đứng: neo chân giữa không trung thì chân co lệch khi rơi. */
+function endDangleState() {
+  if (animation.getState() === 'dangle') {
+    animation.setState('idle');
+    animation.setMotionWeight(0);
+  }
+}
+
+function updateScruff(delta: number) {
+  if (!vrm || !scruff.busy()) return;
+  const view = getReferenceViewSize();
+  const { gaze, dropped } = scruff.update({
+    vrm: vrm,
+    root: avatarRoot,
+    camera,
+    delta,
+    base: footWorld(view, DEFAULT_AVATAR_CAMERA_POSITION.y, avatarScreenX, avatarScreenY),
+    view,
+    playfulness: director.memory().profile.playfulness,
+    speaking: isAudioActive || proceduralLipSyncActive,
+  });
+  if (gaze) {
+    targetYaw = gaze.yaw;
+    targetPitch = gaze.pitch;
+  }
+  if (!dangleActive && !scruff.airborne()) endDangleState();
+  // Rơi thật thì đứng dậy xong chỉnh áo một lần
+  if (dropped) director.gesture('fix_sleeve');
+}
+
 function updateLocomotionUpperBody(vrmInstance: VRM) {
   const humanoid = vrmInstance.humanoid;
   if (!humanoid) return;
@@ -886,7 +916,7 @@ function updateLocomotionUpperBody(vrmInstance: VRM) {
   const rawMotionWeight = animation.getMotionWeight();
   const motionWeight =
     Number.isFinite(rawMotionWeight) && rawMotionWeight > 0 ? Math.min(1, rawMotionWeight) : 0;
-  if (motionWeight <= 0 && !dangleActive) return;
+  if (motionWeight <= 0 || dangleActive) return;
 
   const stridePhase = animation.getStridePhase();
   const currentState = animation.getState();
@@ -895,9 +925,7 @@ function updateLocomotionUpperBody(vrmInstance: VRM) {
 
   const spine = humanoid.getNormalizedBoneNode('spine');
   if (spine) {
-    if (dangleActive) {
-      spine.rotation.x += 0.16;
-    } else if (!clipDrivesUpperBody) {
+    if (!clipDrivesUpperBody) {
       spine.rotation.y += -Math.sin(stridePhase) * 0.08 * motionWeight;
       spine.rotation.x += (isRunning ? 0.2 : 0.06) * motionWeight;
     }
@@ -905,9 +933,7 @@ function updateLocomotionUpperBody(vrmInstance: VRM) {
 
   const head = humanoid.getNormalizedBoneNode('head');
   if (head) {
-    if (dangleActive) {
-      head.rotation.x -= 0.12;
-    } else if (!isHeadDrivenByClip()) {
+    if (!isHeadDrivenByClip()) {
       if (spine) {
         head.rotation.x += -spine.rotation.x * 0.6;
       }
@@ -1432,6 +1458,7 @@ function renderLoop(now: number) {
   // Adaptive throttle
   const isAvatarIdle =
     !dangleActive &&
+    !scruff.busy() &&
     !isAudioActive &&
     !hasIncomingRms &&
     !proceduralLipSyncActive &&
@@ -1481,23 +1508,23 @@ function renderLoop(now: number) {
     emitScreenPosition(snap, stepped.interpolated, now);
   }
 
-  // Dynamic turn banking & pendulum dangle
-  if (dangleActive) {
-    const targetBank = computeDangleBank(dangleVelocityX);
-    avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, targetBank, 1 - Math.pow(0.005, delta));
+  // Khi bị xách, góc thân do con lắc (avatarScruff) đặt; lúc khác trả về thẳng.
+  if (scruff.busy()) {
+    facingTarget = 0;
   } else {
     // Trên mặt sàn không nghiêng thân khi quay: nghiêng quanh gốc làm một bàn chân lún, một bàn hổng cả cm.
     avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, 0, 1 - Math.pow(0.01, delta));
-    if (facingCurrent !== facingTarget) {
-      facingCurrent = lerp(facingCurrent, facingTarget, 1 - Math.pow(0.005, delta));
-      if (Math.abs(facingCurrent - facingTarget) < 0.001) facingCurrent = facingTarget;
-      avatarRoot.rotation.y = facingCurrent;
-    }
+  }
+  if (facingCurrent !== facingTarget) {
+    facingCurrent = lerp(facingCurrent, facingTarget, 1 - Math.pow(0.005, delta));
+    if (Math.abs(facingCurrent - facingTarget) < 0.001) facingCurrent = facingTarget;
+    avatarRoot.rotation.y = facingCurrent;
   }
 
   // ── Unified 6-Step Humanoid Pose Execution Order ──
   if (vrm) {
     // Step 1: Rest pose reset (spine, chest, upperChest, shoulders, neck, head) before clip evaluation
+    scruff.restore();
     resetUpperBodyRestPose(vrm);
 
     // Step 2: Base pose evaluation (retargeted clip + procedural fallback + FootPlantIK)
@@ -1521,6 +1548,7 @@ function renderLoop(now: number) {
     updateBargeIn(delta);
     applyVrmaAuxChannels();
     updateFaceLife(delta);
+    updateScruff(delta);
     // Mí hạ theo hướng nhìn không tính là đang nhắm.
     blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm) ? 0 : lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
@@ -2164,7 +2192,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_DANGLE': {
       director.signals({ dragging: msg.active });
       dangleActive = msg.active;
-      dangleVelocityX = msg.velocityX ?? 0;
+      scruff.set(msg.active, msg.pointer);
       if (msg.active) {
         if (workerLocomotionActive) {
           workerLocomotion.stop();
@@ -2172,13 +2200,8 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         }
         animation.setMotionWeight(1);
         animation.setState('dangle');
-        applyDangleExpressions(vrm?.expressionManager, true);
-      } else {
-        if (animation.getState() === 'dangle') {
-          animation.setState('idle');
-          animation.setMotionWeight(0);
-        }
-        applyDangleExpressions(vrm?.expressionManager, false);
+      } else if (!scruff.airborne()) {
+        endDangleState();
       }
       break;
     }
