@@ -119,7 +119,6 @@ export const LYRA_IDLE_FIDGET_KEYS = [
   'fidget_neck_roll',
   'fidget_hum',
   'fidget_check_hand',
-  'fidget_crouch_flower',
 ] as const;
 
 /**

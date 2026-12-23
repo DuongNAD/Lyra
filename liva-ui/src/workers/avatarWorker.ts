@@ -2200,6 +2200,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     }
 
     case 'LOOK_AT_SCREEN_POINT': {
+      director.pointer(msg.nx, msg.ny);
       const offsetX = msg.windowOffset?.x ?? 0;
       const offsetY = msg.windowOffset?.y ?? 0;
       const targetX = msg.windowOffset ? msg.nx - offsetX : Math.min(Math.max(msg.nx, 0), 1);

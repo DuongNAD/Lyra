@@ -83,9 +83,9 @@ function expressionPeak(clipPath: string, name: 'happy' | 'sad'): number {
 }
 
 describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo trùng việc và nối ý định/cảm xúc', () => {
-  it('có đủ 60 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221 + 8 tâm trạng + 18 đợt 23/12 + dáng nghĩ chống cằm, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
+  it('có đủ 69 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221 + 8 tâm trạng + 18 đợt 23/12 + dáng nghĩ chống cằm + 9 động tác đứng yên, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
     const files = fs.readdirSync(LYRA_DIR).filter((f) => f.endsWith('.vrma')).sort();
-    expect(files).toHaveLength(60);
+    expect(files).toHaveLength(69);
 
     for (const file of files) {
       const buf = fs.readFileSync(path.join(LYRA_DIR, file));
@@ -104,7 +104,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
     }
 
     const lyraPaths = getLyraClipPaths();
-    expect(Object.keys(lyraPaths)).toHaveLength(56);
+    expect(Object.keys(lyraPaths)).toHaveLength(65);
     expect(LYRA_K217_CLIP_KEYS).toHaveLength(20);
     for (const key of LYRA_CLIP_KEYS) {
       const clipPath = lyraPaths[key];
@@ -114,7 +114,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
     }
 
     const allPaths = getAllLyraClipPaths();
-    expect(Object.keys(allPaths)).toHaveLength(59);
+    expect(Object.keys(allPaths)).toHaveLength(68);
     const coveredFiles = new Set<string>();
     for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
       const clipPath = allPaths[key];
@@ -123,7 +123,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
       expect(fs.existsSync(diskPath)).toBe(true);
       coveredFiles.add(path.basename(diskPath));
     }
-    expect(coveredFiles.size).toBe(59);
+    expect(coveredFiles.size).toBe(68);
   });
 
   it('không clip nào trong registry mang happy và sad cùng lúc trên 0,1', () => {
