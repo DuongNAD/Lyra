@@ -174,9 +174,8 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
 
   function pickWanderTarget() {
     const nextX = bounds.minX + random() * (bounds.maxX - bounds.minX);
-    // Luôn giữ nhân vật bám sát mặt phẳng sàn khi đi lại tự do
-    const nextY = bounds.maxY;
-    moveTo(nextX, nextY, { run: random() < 0.25 });
+    // Tự đi thì chỉ đi bộ trên mặt sàn; chạy dành cho lệnh của người dùng.
+    moveTo(nextX, bounds.maxY);
   }
 
   function update(delta: number): LocomotionSnapshot {

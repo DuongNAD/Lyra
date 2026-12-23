@@ -438,10 +438,12 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
       };
       mockGetUserMedia.mockResolvedValue(mockStream);
 
-      const { state, startPipeline, activateWebSpeechFallback } = useVoicePipeline();
+      const order: string[] = [];
+      const onFinalTranscript = vi.fn(() => order.push('nghe'));
+      const { state, startPipeline, activateWebSpeechFallback } = useVoicePipeline({ onFinalTranscript });
       const mockWs = {
         readyState: 1, // WebSocket.OPEN
-        send: vi.fn(),
+        send: vi.fn(() => order.push('gui')),
       } as any;
 
       const startPromise = startPipeline(mockWs);
@@ -457,7 +459,16 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
       } as any;
       mockEvent.results[0].isFinal = true;
 
+      // Bản chép tạm không được tính là một lượt nói.
+      mockSpeechRecognitionInstance.onresult({
+        resultIndex: 0,
+        results: [Object.assign([{ transcript: 'Xin ch' }], { isFinal: false })],
+      });
+      expect(onFinalTranscript).not.toHaveBeenCalled();
+
       mockSpeechRecognitionInstance.onresult(mockEvent);
+      expect(onFinalTranscript).toHaveBeenCalledExactlyOnceWith('Xin chào LIVA');
+      expect(order.slice(-2)).toEqual(['nghe', 'gui']);
 
       expect(mockWs.send).toHaveBeenCalledWith(
         JSON.stringify({

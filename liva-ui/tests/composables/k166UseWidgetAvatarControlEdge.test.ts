@@ -49,11 +49,22 @@ function mountAvatarControlHarness(opts?: {
 
 describe("K166 — useWidgetAvatarControl.ts nhánh biên (action timer, pending queue, cooldown, watcher, cleanup)", () => {
   beforeEach(() => {
+    // Mặc định đứng yên; các ca dưới đây kiểm nhánh người dùng đã bật tự đi lại.
+    localStorage.setItem("liva_avatar_wander", "on");
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-13T12:00:00Z"));
   });
 
+  it("chưa bật thì không bao giờ cho tự đi lại", () => {
+    localStorage.removeItem("liva_avatar_wander");
+    const { engineRef, api, wrapper } = mountAvatarControlHarness();
+    api.restoreWanderWhenIdle();
+    expect((engineRef.value!.setWander as ReturnType<typeof vi.fn>).mock.calls).toEqual([[false]]);
+    wrapper.unmount();
+  });
+
   afterEach(() => {
+    localStorage.removeItem("liva_avatar_wander");
     vi.clearAllTimers();
     vi.useRealTimers();
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySpringRadiusScale } from '../../src/utils/avatarSpringScale';
+import { SPRING_REFERENCE_SCALE, applySpringRadiusScale } from '../../src/utils/avatarSpringScale';
 
 function makeVrm() {
   const shared = { shape: { radius: 0.06 } };
@@ -28,6 +28,18 @@ describe('avatarSpringScale — bán kính lò xo theo cỡ nhân vật', () => 
     applySpringRadiusScale(vrm, 1);
     expect(shared.shape.radius).toBe(0.06);
     expect(joints[0].settings.hitRadius).toBe(0.02);
+  });
+
+  it('độ cứng và trọng lực giữ nguyên ở cỡ mốc, đổi theo tỉ lệ ở cỡ khác, không cộng dồn', () => {
+    const settings = { hitRadius: 0.02, stiffness: 1.5, gravityPower: 0.2 };
+    const vrm = { springBoneManager: { joints: [{ settings }, { settings }] } };
+    applySpringRadiusScale(vrm, SPRING_REFERENCE_SCALE);
+    expect(settings.stiffness).toBeCloseTo(1.5, 9);
+    expect(settings.gravityPower).toBeCloseTo(0.2, 9);
+    for (const s of [1, 0.24, 0.24]) applySpringRadiusScale(vrm, s);
+    expect(settings.stiffness).toBeCloseTo(0.75, 9);
+    expect(settings.gravityPower).toBeCloseTo(0.1, 9);
+    expect(settings.hitRadius).toBeCloseTo(0.0048, 9);
   });
 
   it('bỏ qua mô hình không có lò xo, vật chặn không có bán kính và cỡ không hợp lệ', () => {

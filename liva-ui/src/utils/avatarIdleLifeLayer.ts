@@ -222,10 +222,16 @@ export interface IdleFidgetDefinition {
 }
 
 /**
- * 8 cử động vặt rảnh rỗi chọn lọc từ bộ clip sống động K207/K217 (`public/animations/lyra/`).
+ * Cử động vặt lúc rảnh (`public/animations/lyra/`): 5 biến thể đứng chờ cả người (trọng số cao) và 8 nhịp
+ * nhỏ K207/K217.
  * Loại trừ các clip mang ngữ cảnh giao tiếp mạnh (`greet`, `explain`, `bow`, `shake_no`, `wave_bye`, `wave_hello`).
  */
 export const KA6_IDLE_FIDGET_POOL: readonly IdleFidgetDefinition[] = Object.freeze([
+  Object.freeze({ key: 'shift_weight', weight: 3, contactPreset: 'none' }),
+  Object.freeze({ key: 'look_around', weight: 3, contactPreset: 'none' }),
+  Object.freeze({ key: 'tuck_hair', weight: 2, contactPreset: 'chin' }),
+  Object.freeze({ key: 'fix_sleeve', weight: 2, contactPreset: 'hips' }),
+  Object.freeze({ key: 'small_stretch', weight: 1, contactPreset: 'none' }),
   Object.freeze({ key: 'tilt_curious', weight: 2, contactPreset: 'none' }),
   Object.freeze({ key: 'nod_small', weight: 2, contactPreset: 'none' }),
   Object.freeze({ key: 'think_curious', weight: 2, contactPreset: 'chin' }),
