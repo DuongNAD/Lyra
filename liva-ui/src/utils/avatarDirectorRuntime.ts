@@ -138,7 +138,13 @@ export function createDirectorRuntime(host: DirectorHost) {
     send,
     expression,
     memory: () => memory,
-    signals: (signals: Partial<DirectorSignals>) => void send({ type: 'signals', signals }),
+    signals(signals: Partial<DirectorSignals>) {
+      send({ type: 'signals', signals });
+      // Bị xách hay người dùng đang nói thì không để tay còn đang chạm màn đã tan.
+      if ((signals.dragging || signals.listening) && host.animation.getActiveGesture?.()?.startsWith('holo_')) {
+        host.animation.releaseGesture?.();
+      }
+    },
     setCharacter(modelPath: string) {
       memory = { ...memory, profile: profileFor(modelPath) };
       const style = styleOf(memory.profile);

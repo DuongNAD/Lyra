@@ -35,7 +35,9 @@ export const AUTHORED_ON_REFERENCE: ReadonlySet<string> = new Set(`apologize chu
   jump_small laugh listen_attentive listen_tilt look_around nod_eager notify rain_catch relief run sad_comfort
   shake_no shift_weight shrug_dunno shy_bashful sleepy_idle small_stretch speak_explain_v2 startle step_back
   surprised_react talk_count talk_open talk_sincere think_curious thinking thinking_chin_rest tuck_hair wake_up walk
-  warm_hands wave_bye wave_hello wave_soft welcome_back yawn`.split(/\s+/).map((name) => `lyra_${name}`));
+  warm_hands wave_bye wave_hello wave_soft welcome_back yawn
+  holo_open holo_open_r holo_touch holo_touch_r holo_swipe
+  holo_swipe_r holo_point holo_point_r holo_close holo_close_r`.split(/\s+/).map((name) => `lyra_${name}`));
 
 const SIDES = ['left', 'right'] as const;
 type Side = (typeof SIDES)[number];
@@ -59,6 +61,9 @@ const HEAD_FAR = 0.24;
 const HEAD_ONLY = 0.07;
 const CHEST_NEAR = 0.12;
 const CHEST_FAR = 0.23;
+/** Clip màn ảo: mặt màn đứng yên trước thân, nên tay đưa ra trước thì giữ đúng chỗ đó trong không gian. */
+const SCREEN_FROM_Z = 0.03;
+const SCREEN_FULL_Z = 0.11;
 /** Dưới ngưỡng này coi như không phải chỉnh. */
 const MIN_SHIFT_M = 0.001;
 
@@ -288,7 +293,10 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
       const chestWeight = smooth(HEAD_ONLY, HEAD_NEAR, headDistance)
         * (1 - smooth(CHEST_NEAR, CHEST_FAR, c.distanceTo(from.chest)));
       const shift = new THREE.Vector3();
-      if (headWeight + chestWeight > 0) {
+      if (clip.name.startsWith('lyra_holo_')) {
+        const knuckle = contacts(f.from, side)[1];
+        shift.copy(knuckle).sub(contacts(f.to, side)[1]).multiplyScalar(smooth(SCREEN_FROM_Z, SCREEN_FULL_Z, knuckle.z));
+      } else if (headWeight + chestWeight > 0) {
         const onHead = c.clone().sub(from.face).applyQuaternion(from.faceQ.clone().invert())
           .multiplyScalar(headScale).applyQuaternion(to.faceQ).add(to.face);
         const rel = c.clone().sub(from.chest).applyQuaternion(from.chestQ.clone().invert());

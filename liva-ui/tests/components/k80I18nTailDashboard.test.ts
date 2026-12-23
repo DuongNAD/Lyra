@@ -217,7 +217,7 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
     wrapper.unmount();
   });
 
-  it("sau K80 PR A + PR B chỉ còn đúng 3 tệp .vue miễn thiếu useI18n (0 tệp sản phẩm)", () => {
+  it("sau K80 PR A + PR B chỉ còn đúng 4 tệp .vue miễn thiếu useI18n (0 tệp sản phẩm)", () => {
     const srcRoot = resolve(__dirname, "../../src");
     const missing = collectVueFiles(srcRoot)
       .filter((abs) => !readFileSync(abs, "utf-8").includes("useI18n"))
@@ -226,6 +226,8 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
 
     expect(missing).toEqual([
       "components/HelloWorld.vue",
+      // Khung màn ảo không có chữ nào của riêng nó (nội dung là ToolPanel trong slot).
+      "components/HoloScreen.vue",
       "components/Live2DEngine.vue",
       "components/VRMEngine.vue",
     ]);
