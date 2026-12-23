@@ -30,7 +30,7 @@
     <div id="canhbao-dia" class="canhbao-dia" role="alert" hidden></div>
 
     <div id="canhbao-espeak" class="canhbao-dia" role="status" hidden>
-      Chưa tìm thấy espeak-ng nên giọng đọc mặc định (Piper) chưa phát được tiếng. Bạn vẫn
+      Chưa tìm thấy espeak-ng nên giọng đọc của gói Gọn (Piper) chưa phát được tiếng. Bạn vẫn
       trò chuyện bằng chữ bình thường. Cách cài trên Windows: mở PowerShell và chạy
       <code>winget install eSpeak-NG.eSpeak-NG</code>, hoặc tải tệp .msi tại
       github.com/espeak-ng/espeak-ng/releases rồi cài. Cài xong hãy thoát hẳn và mở lại Lyra.
@@ -50,7 +50,41 @@
       <span class="trangthai" id="ghichu"></span>
     </div>
 
+    <p class="dong-y" id="dong-y" hidden>
+      Mô hình do các tác giả khác làm ra, Lyra không phát hành lại. Bấm Tải nghĩa là bạn đồng ý với
+      giấy phép của từng mô hình ở mục &ldquo;Nguồn và giấy phép&rdquo; bên dưới.
+      <span id="dong-y-phi-thuong-mai" hidden>
+        <strong>Gói này có giọng đọc chỉ được dùng cho mục đích phi thương mại.</strong>
+      </span>
+    </p>
+
     <div id="thongbao-thumuc" class="thongbao-thumuc" role="status" hidden></div>
+
+    <details id="muc-nguon" hidden>
+      <summary>Nguồn và giấy phép của từng mô hình</summary>
+      <div id="nguon-list"></div>
+    </details>
+
+    <details id="muc-tu-tai" hidden>
+      <summary>Tôi muốn tự tải</summary>
+      <ol class="tu-tai-buoc">
+        <li>
+          Cách nhanh: bấm &ldquo;Sao chép lệnh tải&rdquo;, mở <span id="ten-dong-lenh">PowerShell</span>
+          rồi dán vào. Lệnh chỉ tải các tệp còn thiếu từ nguồn gốc, đặt đúng chỗ và kiểm tra từng tệp.
+        </li>
+        <li>
+          Hoặc bấm vào từng link dưới đây, rồi lưu tệp <strong>đúng tên và đúng chỗ</strong> ghi bên cạnh.
+        </li>
+        <li>Tải xong bấm &ldquo;Kiểm tra lại&rdquo;, sau đó thoát hẳn rồi mở lại Lyra.</li>
+      </ol>
+      <div class="hang">
+        <button id="chep-lenh" class="phu" type="button">Sao chép lệnh tải</button>
+        <button id="kiem-lai" class="phu" type="button">Kiểm tra lại</button>
+        <span class="trangthai" id="tu-tai-ghichu" role="status"></span>
+      </div>
+      <pre id="lenh-tai" hidden></pre>
+      <div id="tu-tai-list"></div>
+    </details>
 
     <section class="privacy-summary" id="tomtat-riengtu" aria-labelledby="tieude-riengtu">
       <h2 class="privacy-summary-title" id="tieude-riengtu">Tóm tắt quyền riêng tư (lần chạy đầu)</h2>
