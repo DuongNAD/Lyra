@@ -539,8 +539,8 @@ export interface HipRest {
 }
 /** Khai riêng của thân có túi, bao đeo hay áo khoác che hông: tay tựa ngoài thêm và khuỷu ra ngang thêm. */
 export interface HipOwn {
-  /** Cổ tay dịch ra ngoài (m). */
-  out?: number;
+  /** Cổ tay dịch ra ngoài (m); `[trái, phải]` khi hai bên hông không giống nhau. */
+  out?: number | readonly [number, number];
   /** Khuỷu xoay ra ngoài quanh đường vai - cổ tay (rad). */
   elbow?: number;
 }
@@ -675,7 +675,7 @@ export function fitHandsToHips(
     if (!best) continue;
     const { turn } = best;
     const goal = best.goal.clone();
-    goal.x += s * Math.min(MAX_HIP_OUT, Math.max(0, own.out ?? 0));
+    goal.x += s * Math.min(MAX_HIP_OUT, Math.max(0, (Array.isArray(own.out) ? own.out[s > 0 ? 0 : 1] : own.out) ?? 0));
 
     const holdAt = toRest(at, at.p.get(`${side}Hand`)!);
     const solve = (f: Frame, weight: number, swivel: number) => {

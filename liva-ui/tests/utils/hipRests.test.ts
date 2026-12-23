@@ -128,4 +128,14 @@ describe('HIP_RESTS', () => {
       expect(adaptClipToBody(clip, body(extras)).tracks, JSON.stringify(extras)).toEqual(before);
     }
   });
+
+  it('`tayHongRa` khai `[trái, phải]` thì mỗi bên theo số của mình; một số vẫn như khai đều hai bên', async () => {
+    const clip = await load('hands_on_hips', 'hands_on_hips');
+    const tracks = (out: unknown) => adaptClipToBody(clip, body({ tayHongRa: out })).tracks as Record<string, unknown>;
+    expect(tracks([0.05, 0.05])).toEqual(tracks(0.05));
+    const uneven = tracks([0.07, 0.02]);
+    for (const [bone, out] of [['leftUpperArm', 0.07], ['leftLowerArm', 0.07], ['rightUpperArm', 0.02], ['rightLowerArm', 0.02]] as const) {
+      expect(uneven[bone], bone).toEqual(tracks(out)[bone]);
+    }
+  });
 });

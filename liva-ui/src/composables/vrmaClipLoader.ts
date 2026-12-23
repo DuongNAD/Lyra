@@ -224,6 +224,11 @@ function hangAngleOf(targetVrm: VRM): number | undefined {
   return hangAngles.get(targetVrm);
 }
 
+/** `tayHongRa` của thân: một số cho cả hai tay, hoặc `[trái, phải]`. */
+function hipOut(value: unknown): number | [number, number] {
+  return Array.isArray(value) ? [Number(value[0]) || 0, Number(value[1]) || 0] : Number(value) || 0;
+}
+
 /**
  * Giữ chỗ chạm mặt/ngực của clip trên thân đích. Khung nguồn: thân dựng cho clip `lyra_*` của dự án,
  * còn lại lấy khung trong tệp. Không đọc được khung nguồn hay đích thì để nguyên góc khớp.
@@ -249,7 +254,7 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
       // Lưới hay rig lạ không đo được thì giữ clip, clip vẫn phải nạp.
       return null;
     }
-  }, vrm0, hipRest, { out: Number(own?.tayHongRa) || 0, elbow: Number(own?.khuyuHongRa) || 0 });
+  }, vrm0, hipRest, { out: hipOut(own?.tayHongRa), elbow: Number(own?.khuyuHongRa) || 0 });
 }
 
 /** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */
