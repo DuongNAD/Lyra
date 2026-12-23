@@ -626,6 +626,8 @@ function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose
 
 /** Quãng rút tay tối thiểu khi bỏ cử chỉ: đường vòng ngoài hông dài hơn đường thẳng. */
 const RELEASE_ARM_S = 0.85;
+/** Cử chỉ giơ tay gần giữa mà đường hạ thường vẫn quét ngang eo. */
+const LOWER_WIDE: ReadonlySet<string> = new Set(['chuckle']);
 /** Tay đang buông lúc nhả trả về dáng đứng nhanh gấp ngần này lần tay đang giơ. */
 const HANGING_RETURN = 4;
 
@@ -1620,7 +1622,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
             const p = (gestureTime - returnArms.fromS) / Math.max(gestureDuration - returnArms.fromS, 1e-3);
             // Về đứng yên thì đi ngược đường vào; về dáng nghĩ, nghe thì theo đường giữa hai dáng tay.
             pose = returnArms.kind === "idle"
-              ? armsFromHanging(pose, base, returnArms.hold, 1 - Math.min(1, p), false, undefined, undefined, true)
+              ? armsFromHanging(pose, base, returnArms.hold, 1 - Math.min(1, p), false, undefined, undefined, LOWER_WIDE.has(gesture) ? "wide" : true)
               : gestureStateArms(pose, { ...base, ...returnArms.hold }, base, p, returnArms.kind);
           }
         }
