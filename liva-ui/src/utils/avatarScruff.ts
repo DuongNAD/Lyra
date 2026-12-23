@@ -42,7 +42,12 @@ export const KICK_AT_S = 4; // ngọ nguậy lần đầu
 export const KICK_S = 0.9; // co chân hai cái rồi rũ lại
 export const WIGGLE_EVERY_S = 8; // sau đó cứ 6-10 giây một cái
 const GAZE_EVERY_S = 4.2; // yên không quá 3 giây là lại ngước nhìn con trỏ
-export const LAND_S = 0.6;
+export const LAND_DOWN_S = 0.15; // chùng xuống nhanh khi chạm đất
+export const LAND_S = LAND_DOWN_S + 0.5; // rồi đứng dậy trong nửa giây
+const LAND_FLEX_RAD = 0.28; // cộng độ chùng sẵn của thế đứng: gối ~45 độ, hông hạ ~5 cm
+const TOE_TIP_RAD = 0.42; // mũi chân chạm trước, gót hạ sau
+const TOE_TIP_S = 0.07;
+const FOOT_LENGTH = 0.11; // cổ chân tới mũi, đơn vị model
 export const DIZZY_S = 1;
 const GRAVITY_SCREENS = 2.6; // chiều cao màn/s²: rơi nửa màn mất ~0,6 s
 const SETTLE_S = 0.08; // góc và lệch ngang tắt khi đang rơi
@@ -67,19 +72,35 @@ export const MASSES: ReadonlyArray<readonly [string, string, number]> = [
 export const FALL_SPRING_SPEED = 0.5;
 
 interface SpringTail {
+  bone?: { name?: string };
   center?: Object3D | null;
   _currentTail?: Vector3;
   _prevTail?: Vector3;
 }
 
+/** Lúc xách đung đưa: cho tóc bay rộng hơn lúc rơi nhưng không gom thành túm ngang. */
+export const HELD_SPRING_SPEED = 0.55;
+/** Tay chỉ đung nhẹ quanh dáng treo để bàn tay không trôi xuống dưới thắt lưng. */
+export const ARM_LAG_MAX_RAD = (9 * Math.PI) / 180;
+
+/** 0,7..1,3 theo tên lọn (bỏ số đốt), để các lọn lệch pha nhau. */
+export function lockPhase(name: string): number {
+  let hash = 0;
+  for (const c of name.replace(/[_.]?\d+$/, '')) hash = (hash * 31 + c.charCodeAt(0)) % 997;
+  return 0.7 + 0.6 * ((hash * 0.618) % 1);
+}
+
 /** Dời cả đuôi lò xo theo phần quãng vượt ngưỡng, coi như thân chưa từng đi nhanh đến thế. */
 export function followSprings(joints: Iterable<unknown>, moved: Vector3, limit: number): void {
   const length = moved.length();
-  if (length <= limit) return;
-  const excess = moved.clone().multiplyScalar(1 - limit / length);
+  if (length <= limit * 0.7) return;
+  const excess = new Vector3();
   for (const joint of joints as Iterable<SpringTail>) {
     // Lò xo có tâm riêng đã tính theo tâm ấy, không cần dời
     if (joint.center) continue;
+    const own = limit * lockPhase(joint.bone?.name ?? '');
+    if (length <= own) continue;
+    excess.copy(moved).multiplyScalar(1 - own / length);
     joint._currentTail?.add(excess);
     joint._prevTail?.add(excess);
   }
@@ -196,6 +217,7 @@ export function createScruff() {
   let yaw = 0;
   let tilt = 0;
   let side = 1;
+  let stance: { dirs: (Vector3 | null)[]; ankle: number | null } | null = null;
   const lastHead = new Vector3();
   let accumulator = 0;
   let sim: ScruffPointer | null = null;
@@ -224,6 +246,7 @@ export function createScruff() {
     pendulum = createPendulum();
     history.fill(0);
     yaw = tilt = 0;
+    stance = null;
     side = 1;
     accumulator = smoothVx = smoothVy = heldS = phaseS = weight = fallSpeed = crouch = 0;
     offset.set(0, 0, 0);
@@ -437,11 +460,12 @@ export function createScruff() {
       const odd = s > 0 ? 1 : 0; // hai bên lệch nhau cho tự nhiên
 
       // Tay chân mèo: khuỷu gập ~85 độ, hai bàn tay ngang bụng trên, lệch nhau vài cm
-      const arm = hang(s, 0.2, 30 + odd * 8 + breath, lag('upperArm'));
-      const fore = hang(-s, 0.4, 112 + odd * 8 + wiggle * 12, lag('foreArm'));
+      const sway = (segment: keyof typeof SEGMENTS) => clamp(lag(segment), -ARM_LAG_MAX_RAD, ARM_LAG_MAX_RAD);
+      const arm = hang(s, 0.2, 30 + odd * 8 + breath, sway('upperArm'));
+      const fore = hang(-s, 0.4, 112 + odd * 8 + wiggle * 12, sway('foreArm'));
       const perp = new Vector3(0, -1, 0).addScaledVector(fore, fore.y).normalize();
       const hand = fore.clone().multiplyScalar(Math.cos(55 * DEG)).addScaledVector(perp, Math.sin(55 * DEG))
-        .applyAxisAngle(Z_AXIS, lag('hand') - lag('foreArm'));
+        .applyAxisAngle(Z_AXIS, sway('hand'));
       const palm = V(0, -0.5, -1);
       aim(f, `${side}UpperArm`, `${side}LowerArm`, arm, FRONT, fore);
       aim(f, `${side}LowerArm`, `${side}Hand`, fore, PALM, palm);
@@ -464,40 +488,59 @@ export function createScruff() {
     }
   }
 
-  /** Hai chân duỗi thẳng đều trước khi chùng gối: dáng đứng nền lệch một bên sẽ làm co lệch chân. */
-  function straightLegs(f: ScruffFrame, w: number): void {
-    const down = V(0, -1, 0);
-    const armSide = f.vrm.scene && bone(f, 'leftUpperArm') ? Math.sign(va.copy(bone(f, 'leftUpperArm')!.position).applyQuaternion(f.vrm.scene.getWorldQuaternion(qScene)).x) || 1 : 1;
-    for (const side of ['left', 'right'] as const) {
-      aim(f, `${side}UpperLeg`, `${side}LowerLeg`, down, FRONT, FRONT, w);
-      aim(f, `${side}LowerLeg`, `${side}Foot`, down, FRONT, FRONT, w);
-      aim(f, `${side}Foot`, `${side}Toes`, V(0, -0.45, 0.9), FRONT, FRONT, w);
-      // Lúc vừa đáp, hai tay hơi mở ra giữ thăng bằng
-      const s = side === 'left' ? 1 : -1;
-      aim(f, `${side}UpperArm`, `${side}LowerArm`, V(s * armSide * 0.55, -0.83, 0.12), FRONT, FRONT, w * 0.8);
+  const LEGS = [
+    ['leftUpperLeg', 'leftLowerLeg'], ['leftLowerLeg', 'leftFoot'], ['leftFoot', 'leftToes'],
+    ['rightUpperLeg', 'rightLowerLeg'], ['rightLowerLeg', 'rightFoot'], ['rightFoot', 'rightToes'],
+  ] as const;
+
+  /** Độ cao cổ chân thấp nhất so với gốc nhân vật. */
+  function ankleHeight(f: ScruffFrame): number | null {
+    const left = bone(f, 'leftFoot');
+    const right = bone(f, 'rightFoot');
+    if (!left || !right) return null;
+    f.root.updateWorldMatrix(true, true);
+    return Math.min(left.getWorldPosition(va).y, right.getWorldPosition(vb).y) - f.root.position.y;
+  }
+
+  /** Nhớ thế đứng lúc vừa bị nhấc để đáp xuống đúng chỗ cũ, bàn chân không trượt. */
+  function rememberStance(f: ScruffFrame): void {
+    const dirs = LEGS.map(([from, to]) => {
+      const a = bone(f, from);
+      const b = bone(f, to);
+      return a && b ? b.getWorldPosition(new Vector3()).sub(a.getWorldPosition(va)).normalize() : null;
+    });
+    stance = { dirs, ankle: ankleHeight(f) };
+  }
+
+  /** Đưa hai chân về thế đứng đã nhớ. */
+  function standLegs(f: ScruffFrame, w: number): void {
+    LEGS.forEach(([from, to], i) => {
+      const dir = stance?.dirs[i];
+      if (dir) aim(f, from, to, dir, FRONT, FRONT, w);
+    });
+  }
+
+  /** Vừa chạm đất hai tay lệch nhau giữ thăng bằng: trái dang cao, phải đưa ra trước ngang eo. */
+  function balance(f: ScruffFrame, armSide: number, w: number): void {
+    for (const [side, s, out, fore] of [
+      ['left', 1, V(0.75, -0.55, 0.15), V(0.65, -0.25, 0.55)],
+      ['right', -1, V(0.3, -0.92, -0.05), V(0.4, -0.35, 0.7)],
+    ] as const) {
+      const x = s * armSide;
+      aim(f, `${side}UpperArm`, `${side}LowerArm`, V(Math.abs(out.x) * x, out.y, out.z), FRONT, FRONT, w);
+      aim(f, `${side}LowerArm`, `${side}Hand`, V(Math.abs(fore.x) * x, fore.y, fore.z), PALM, PALM, w);
     }
   }
 
-  /** Chùng gối đối xứng; trả độ hạ hông (world) để bàn chân vẫn chạm đất. */
-  function bend(f: ScruffFrame, angle: number): number {
-    if (!angle) return 0;
-    let drop = 0;
+  /** Chùng gối đối xứng quanh thế đứng. */
+  function bend(f: ScruffFrame, angle: number): void {
+    if (!angle) return;
     for (const side of ['left', 'right'] as const) {
-      const thigh = bone(f, `${side}UpperLeg`);
-      const shin = bone(f, `${side}LowerLeg`);
-      const foot = bone(f, `${side}Foot`);
-      turn(thigh, X_AXIS, -angle);
-      turn(shin, X_AXIS, angle * 2);
-      turn(foot, X_AXIS, -angle);
-      if (thigh && shin && foot) {
-        thigh.getWorldPosition(va);
-        shin.getWorldPosition(vb);
-        foot.getWorldPosition(vc);
-        drop = (va.distanceTo(vb) + vb.distanceTo(vc)) * (1 - Math.cos(angle));
-      }
+      turn(bone(f, `${side}UpperLeg`), X_AXIS, -angle);
+      turn(bone(f, `${side}LowerLeg`), X_AXIS, angle * 2);
+      turn(bone(f, `${side}Foot`), X_AXIS, -angle);
     }
-    turn(bone(f, 'spine'), X_AXIS, angle * 0.35);
-    return drop;
+    turn(bone(f, 'spine'), X_AXIS, angle * 0.45);
   }
 
   function expressions(f: ScruffFrame, pout: number): void {
@@ -563,6 +606,7 @@ export function createScruff() {
     if (phase === 'held') {
       heldS += dt;
       if (heldS <= dt) yaw = root.rotation.y;
+      if (!stance) rememberStance(f);
       simulate(f);
       // Xoay về phía đang kéo tới; chỉ đổi bên khi kéo dứt khoát
       if (Math.abs(smoothVx) > SHAKE_SPEED * 0.6) side = Math.sign(smoothVx);
@@ -593,7 +637,9 @@ export function createScruff() {
         offset.y = 0;
         phase = 'land';
         phaseS = 0;
-        crouch = fallScreens < SOFT_DROP_SCREENS ? 0.1 : clamp(0.35 + fallScreens * 1.3, 0, 0.9);
+        crouch = fallScreens < SOFT_DROP_SCREENS ? 0.1 : LAND_FLEX_RAD;
+        // Chạm đất thì thân thẳng ngay, bàn chân không xoay trượt trên sàn
+        pendulum.angle = pendulum.pitch = yaw = tilt = 0;
       }
     }
 
@@ -609,10 +655,23 @@ export function createScruff() {
     let drop = 0;
     if (phase === 'land') {
       const u = phaseS / LAND_S;
-      // Xuống nhanh, đứng dậy chậm và mềm
-      const k = u < 0.3 ? smooth(u / 0.3) : 1 - smooth((u - 0.3) / 0.7);
-      straightLegs(f, 1 - smooth((u - 0.6) / 0.4));
-      drop = bend(f, crouch * k);
+      // Chùng nhanh, đứng dậy chậm và mềm
+      const k = phaseS < LAND_DOWN_S ? smooth(phaseS / LAND_DOWN_S) : 1 - smooth((phaseS - LAND_DOWN_S) / (LAND_S - LAND_DOWN_S));
+      standLegs(f, 1 - smooth((u - 0.6) / 0.4));
+      const arm = bone(f, 'leftUpperArm');
+      if (arm && f.vrm.scene && crouch >= LAND_FLEX_RAD) {
+        const armSide = Math.sign(va.copy(arm.position).applyQuaternion(f.vrm.scene.getWorldQuaternion(qScene)).x) || 1;
+        balance(f, armSide, smooth(phaseS / 0.08) * (1 - smooth((u - 0.45) / 0.55)));
+      }
+      bend(f, crouch * k);
+      // Mũi chân chạm trước: gót còn hơi nhấc, hạ nốt trong vài khung
+      const tip = TOE_TIP_RAD * (1 - smooth(phaseS / TOE_TIP_S));
+      if (tip > 0) {
+        for (const foot of ['leftFoot', 'rightFoot']) turn(bone(f, foot), X_AXIS, tip);
+      }
+      // Hạ hông theo đúng cổ chân hiện tại nên không lún; mũi chúc thì gót còn kê cao
+      const ankle = ankleHeight(f);
+      if (ankle !== null && stance?.ankle != null) drop = ankle - stance.ankle - FOOT_LENGTH * root.scale.y * Math.sin(tip);
       // Vừa đứng dậy thì lắc đầu một cái cho tóc về chỗ
       const shakeHair = clamp((u - 0.45) / 0.55, 0, 1);
       if (fallScreens >= SOFT_DROP_SCREENS) turn(bone(f, 'head'), Y_AXIS, Math.sin(shakeHair * Math.PI * 4) * Math.sin(shakeHair * Math.PI) * 0.22);
@@ -672,8 +731,10 @@ export function createScruff() {
     if (head) {
       head.getWorldPosition(va);
       const joints = f.vrm.springBoneManager?.joints;
-      if (joints && (phase === 'fall' || phase === 'land')) {
-        followSprings(joints, vb.copy(va).sub(lastHead), FALL_SPRING_SPEED * root.scale.y * dt);
+      const speed = phase === 'held' ? HELD_SPRING_SPEED : FALL_SPRING_SPEED;
+      // Khung đầu chưa có vị trí cũ; lúc còn đang nhấc lên thì để lò xo tự theo
+      if (joints && (phase !== 'held' || heldS > PICKUP_S) && phase !== 'idle') {
+        followSprings(joints, vb.copy(va).sub(lastHead), speed * root.scale.y * dt);
       }
       lastHead.copy(va);
     }

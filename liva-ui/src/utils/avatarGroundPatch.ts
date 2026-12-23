@@ -136,6 +136,8 @@ export interface GroundSpot {
   scale: number;
   /** `false` khi đang nhảy hoặc bị nhấc lên. */
   grounded: boolean;
+  /** Vừa đáp sau khi bị xách: thảm hiện ngay, không chờ đứng yên. */
+  landed?: boolean;
 }
 
 /** Phải đứng yên bấy nhiêu giây mới coi là dừng, để nhịp bước không làm mảnh đất nhấp nháy. */
@@ -364,6 +366,10 @@ export function createAvatarGroundPatch(initial: GroundWeather): AvatarGroundPat
     const moved = !(Math.abs(spot.x - lastX) <= MOVE_EPSILON * spot.scale);
     lastX = spot.x;
     stillFor = moved || !spot.grounded ? 0 : stillFor + Math.max(0, deltaSeconds);
+    if (spot.landed) {
+      stillFor = SETTLE_SECONDS;
+      opacity = 1;
+    }
     const standing = stillFor >= SETTLE_SECONDS;
     if (opacity <= 0.001) group.position.set(spot.x, spot.y, spot.z);
     group.scale.set(spot.scale, spot.scale, spot.scale);

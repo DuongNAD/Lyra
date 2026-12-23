@@ -621,6 +621,7 @@ function updateContactShadow(deltaSeconds: number) {
     z: avatarRoot.position.z,
     scale: avatarScale,
     grounded: Boolean(vrm) && !isAirborne,
+    landed: scruff.phase() === 'land',
   });
 
   const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
