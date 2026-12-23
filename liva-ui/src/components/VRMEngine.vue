@@ -13,6 +13,7 @@
  * - Face Tracking: webcam → MediaPipe → VRM lookAt + expressions
  */
 import type { MoveReason } from '../utils/avatarDirector';
+import type { GestureName } from '../composables/useAvatarAnimation';
 import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
 import { computed, ref, onMounted, onUnmounted, watch, onActivated, onDeactivated } from 'vue';
 import {
@@ -943,7 +944,19 @@ const cleanupEngine = () => {
   disposeVRM();
 };
 
+/**
+ * Gọi thử động tác bằng tay (từ DevTools):
+ * window.dispatchEvent(new CustomEvent('liva:try-gesture', { detail: { gesture: 'rain_catch', weather: 'snow' } }))
+ */
+function onTryGesture(event: Event) {
+  const { gesture, weather } =
+    (event as CustomEvent<{ gesture?: GestureName; weather?: GroundWeather['kind'] }>).detail ?? {};
+  if (weather) setGround({ kind: weather, isDay: true });
+  if (gesture) playGesture(gesture);
+}
+
 onMounted(() => {
+  window.addEventListener('liva:try-gesture', onTryGesture);
   initEngine();
 });
 
@@ -971,6 +984,7 @@ onDeactivated(() => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('liva:try-gesture', onTryGesture);
   cleanupEngine();
 });
 

@@ -317,6 +317,25 @@ describe('VRMEngine.vue', () => {
     expect(captureFrameMock).toHaveBeenCalled();
   });
 
+  it('gọi thử động tác bằng sự kiện liva:try-gesture, gỡ khi unmount', async () => {
+    const wrapper = mount(VRMEngine, {
+      props: { modelConfig: { filename: 'avatar.vrm' } },
+    });
+    await flushPromises();
+    const tryGesture = (detail: Record<string, string>) =>
+      window.dispatchEvent(new CustomEvent('liva:try-gesture', { detail }));
+
+    // Các bài trước để lại thể hiện còn gắn, nên so số lần gọi trước và sau khi gỡ.
+    tryGesture({ gesture: 'fan_hot' });
+    const mounted = playGestureMock.mock.calls.length;
+    expect(playGestureMock).toHaveBeenCalledWith('fan_hot', undefined);
+
+    wrapper.unmount();
+    playGestureMock.mockClear();
+    tryGesture({ gesture: 'fan_hot' });
+    expect(playGestureMock).toHaveBeenCalledTimes(mounted - 1);
+  });
+
   it('should clean up on unmount', async () => {
     const wrapper = mount(VRMEngine, {
       props: { modelConfig: { filename: 'avatar.vrm' } },
