@@ -1,12 +1,16 @@
 //! Miền `setup:` — chuẩn bị model lần đầu, cho người dùng KHÔNG có Node/Rust/Git.
 //!
-//! Bốn lệnh (đều đã khai báo trong `SETUP_COMMANDS`):
+//! Sáu lệnh (đều đã khai báo trong `SETUP_COMMANDS`):
 //!
 //! - `setup:status` — thiếu gì, mất năng lực gì, còn bao nhiêu byte, danh sách
 //!   profile từ manifest và dung lượng trống trên ổ đĩa. Rẻ, chỉ đọc đĩa.
 //! - `setup:fetch`  — tải phần thiếu theo `profile` (đẩy tiến độ theo dòng như
 //!   `chat:completion`), có kiểm chỗ trống ổ đĩa trước khi tải; gửi
 //!   `{ "cancel": true }` để huỷ lượt đang tải mà vẫn giữ `.dangtai` nối tiếp.
+//! - `setup:find_local` — tìm tệp còn thiếu đã có sẵn ở nơi khác trên máy; chỉ đọc
+//!   tên thư mục và dung lượng.
+//! - `setup:use_local` — tìm lại rồi chép các tệp đó vào, chỉ nhận tệp đúng SHA-256.
+//!   Không nhận đường dẫn từ giao diện.
 //! - `setup:paths`  — trả đường dẫn thật của thư mục model, dữ liệu và cấu hình.
 //! - `setup:set_models_dir` — kiểm định đường dẫn thư mục chứa model GGUF rồi cập nhật
 //!   nguyên tử `ai.localModelsDir` trong `liva-config.json` (KM1).
@@ -296,6 +300,35 @@ pub fn build_profile_summaries(
                 manual_files,
                 blocking: st.blocking,
             }
+        })
+        .collect()
+}
+
+/// Từng tệp của gói đang chọn: nguồn, giấy phép và chỗ đặt trên máy này. Màn cài dùng
+/// để người dùng xem trước khi bấm tải, và để tự tải bằng tay nếu muốn.
+fn nguon_model(m: &setup::Manifest, profile: &str, llm_dir: &Path, res_root: &Path) -> Value {
+    setup::for_profile(m, profile)
+        .into_iter()
+        .map(|f| {
+            let path = setup::target_path(f, llm_dir, res_root);
+            let size = std::fs::metadata(&path).ok().map(|x| x.len());
+            // Nối bằng "/" với `dest` cho ra dấu lẫn lộn trên Windows; đưa về một kiểu
+            // để dán thẳng vào Explorer được.
+            let hien: PathBuf = path.components().collect();
+            json!({
+                "group": f.group,
+                "dest": f.dest,
+                "path": hien.display().to_string(),
+                "url": f.url,
+                "bytes": f.bytes,
+                "sha256": f.sha256,
+                "license": f.license,
+                "licenseUrl": f.license_url,
+                "present": matches!(
+                    setup::file_state(size, f),
+                    setup::FileState::Ok | setup::FileState::Drifted
+                ),
+            })
         })
         .collect()
 }
@@ -833,6 +866,10 @@ fn them_trang_thai_espeak(st: &mut Value, tim_duoc: Option<PathBuf>) {
     }
 }
 
+fn noi_tim_tren_may() -> Vec<setup::tim_san::NoiTim> {
+    setup::tim_san::noi_tim(|k| std::env::var_os(k).map(PathBuf::from))
+}
+
 pub async fn handle(
     state: Arc<AppState>,
     command: &str,
@@ -855,6 +892,10 @@ pub async fn handle(
                 obj.insert(
                     "profiles".to_string(),
                     serde_json::to_value(profiles).map_err(|e| e.to_string())?,
+                );
+                obj.insert(
+                    "sources".to_string(),
+                    nguon_model(&m, &profile, &llm_dir, &res_root),
                 );
                 obj.insert(
                     "disk".to_string(),
@@ -993,6 +1034,80 @@ pub async fn handle(
             }
         }
 
+        "find_local" => {
+            let m = setup::load_manifest()?;
+            tokio::task::spawn_blocking(move || {
+                let can = setup::con_thieu(&m, &profile, &llm_dir, &res_root);
+                let noi = noi_tim_tren_may();
+                let mut thay = setup::tim_san::quet(&can, &noi);
+                // Màn cài đếm theo model, nên mỗi model chỉ báo ứng viên đầu.
+                let mut da_co = std::collections::HashSet::new();
+                thay.retain(|t| da_co.insert(t.dest.clone()));
+                Ok(json!({
+                    "found": thay,
+                    "foundBytes": thay.iter().map(|t| t.bytes).sum::<u64>(),
+                    "missingFiles": can.len(),
+                }))
+            })
+            .await
+            .map_err(|e| format!("Lỗi tác vụ tìm mô hình trên máy: {e}"))?
+        }
+
+        "use_local" => {
+            let m = setup::load_manifest()?;
+            let start_gen = SETUP_CANCEL_GEN.load(Ordering::SeqCst);
+            tokio::task::spawn_blocking(move || {
+                let _luot = setup::tim_san::giu_luot_chep().ok_or_else(|| {
+                    "Đang chép mô hình rồi. Chờ lượt đó xong hoặc bấm huỷ.".to_string()
+                })?;
+                let can = setup::con_thieu(&m, &profile, &llm_dir, &res_root);
+                let thay = setup::tim_san::quet(&can, &noi_tim_tren_may());
+                let cong = |llm: bool| -> u64 {
+                    can.iter()
+                        .filter(|f| f.llm == llm && thay.iter().any(|t| t.dest == f.dest))
+                        .map(|f| f.bytes)
+                        .sum()
+                };
+                let dia = evaluate_disk_space(
+                    cong(true),
+                    cong(false),
+                    available_disk_bytes(&llm_dir),
+                    available_disk_bytes(&res_root),
+                    same_disk_volume(&llm_dir, &res_root),
+                );
+                if !dia.enough {
+                    return Err(dia.warning.unwrap_or_else(|| {
+                        "Không đủ chỗ trống trên ổ đĩa để chép mô hình.".to_string()
+                    }));
+                }
+                let mut lan_cuoi: Option<Instant> = None;
+                let ket = setup::chep_tu_may(
+                    &can,
+                    &thay,
+                    &llm_dir,
+                    &res_root,
+                    crate::artifact_trust::embedded_download_spec,
+                    &|| SETUP_CANCEL_GEN.load(Ordering::SeqCst) != start_gen,
+                    |p| {
+                        if lan_cuoi.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+                            return;
+                        }
+                        lan_cuoi = Some(Instant::now());
+                        if let (Some(tx), Some(id)) = (tx.as_ref(), req_id.as_ref()) {
+                            let khung = json!({
+                                "id": id, "status": "ok",
+                                "data": { "progress": p, "done": false },
+                            });
+                            let _ = tx.try_send(khung.to_string());
+                        }
+                    },
+                );
+                serde_json::to_value(ket).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| format!("Lỗi tác vụ chép mô hình: {e}"))?
+        }
+
         // `paths` để hướng dẫn khắc phục sự cố nói được ĐÚNG thư mục trên máy
         // này, thay vì bắt người dùng đoán `%LOCALAPPDATA%` nghĩa là gì.
         "paths" => Ok(json!({
@@ -1125,8 +1240,8 @@ mod tests {
         let minimal = &summaries[0];
         let gon = &summaries[1];
         let full = &summaries[2];
-        // Người dùng thấy đúng phần tiết kiệm được khi bỏ giọng Trúc Ly.
-        assert_eq!(minimal.total_bytes - gon.total_bytes, 570_484_673);
+        // Phần tiết kiệm được khi đổi giọng Trúc Ly (570 MB) lấy Piper (63 MB).
+        assert_eq!(minimal.total_bytes - gon.total_bytes, 507_278_519);
         assert_eq!(minimal.id, "minimal");
         assert_eq!(full.id, "full");
 
@@ -1149,6 +1264,45 @@ mod tests {
         assert!(full.downloadable_files > minimal.downloadable_files);
         assert_eq!(full.manual_files, 0);
         assert!(minimal.blocking);
+    }
+
+    #[test]
+    fn nguon_model_du_link_giay_phep_va_cho_dat() {
+        let m = setup::load_manifest().expect("đọc manifest thật");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (llm, res) = (tmp.path().join("llm"), tmp.path().join("res"));
+        for profile in ["minimal", setup::PROFILE_GON, "full"] {
+            let v = nguon_model(&m, profile, &llm, &res);
+            let ds = v.as_array().unwrap();
+            assert_eq!(ds.len(), setup::for_profile(&m, profile).len());
+            for f in ds {
+                let co = |k: &str| {
+                    f[k].as_str()
+                        .is_some_and(|s| !s.is_empty() && s != "unknown")
+                };
+                assert!(co("url") && co("license") && co("licenseUrl"), "{f}");
+                assert_eq!(f["present"], false);
+                let path = Path::new(f["path"].as_str().unwrap());
+                assert!(path.starts_with(&llm) || path.starts_with(&res), "{f}");
+                if cfg!(windows) {
+                    assert!(!f["path"].as_str().unwrap().contains('/'), "{f}");
+                }
+                let phi_thuong_mai = f["license"].as_str().unwrap().contains("Lessac");
+                assert!(!phi_thuong_mai || profile == setup::PROFILE_GON, "{f}");
+            }
+        }
+
+        // Tệp người dùng tự tải về đúng chỗ thì được nhận ra.
+        let vad = "models/silero_vad_v6.onnx";
+        let byte = m.files.iter().find(|f| f.dest == vad).unwrap().bytes;
+        std::fs::create_dir_all(res.join("models")).unwrap();
+        std::fs::File::create(res.join(vad))
+            .unwrap()
+            .set_len(byte)
+            .unwrap();
+        let v = nguon_model(&m, "minimal", &llm, &res);
+        let f = v.as_array().unwrap().iter().find(|f| f["dest"] == vad);
+        assert_eq!(f.unwrap()["present"], true);
     }
 
     #[test]
@@ -1252,8 +1406,8 @@ mod tests {
             .copied()
             .filter(|f| f.url.is_some())
             .collect();
-        assert_eq!(real_full.len(), 36);
-        assert_eq!(real_dl.len(), 36);
+        assert_eq!(real_full.len(), 34);
+        assert_eq!(real_dl.len(), 34);
         assert!(
             real_full
                 .iter()
@@ -1342,6 +1496,8 @@ mod tests {
                     exact_size: true,
                     manual: None,
                     sha256: Some(sha1),
+                    license: None,
+                    license_url: None,
                 },
                 setup::ModelFile {
                     group: "stt-vi-hq".to_string(),
@@ -1353,6 +1509,8 @@ mod tests {
                     exact_size: true,
                     manual: None,
                     sha256: Some(sha2),
+                    license: None,
+                    license_url: None,
                 },
             ],
         };
@@ -1653,6 +1811,8 @@ mod tests {
                     exact_size: true,
                     manual: None,
                     sha256: Some(sha1.clone()),
+                    license: None,
+                    license_url: None,
                 },
                 setup::ModelFile {
                     group: "vad".to_string(),
@@ -1664,6 +1824,8 @@ mod tests {
                     exact_size: true,
                     manual: None,
                     sha256: Some(sha_full.clone()),
+                    license: None,
+                    license_url: None,
                 },
             ],
         };
@@ -1778,6 +1940,8 @@ mod tests {
                 exact_size: false,
                 manual: None,
                 sha256: Some(sha.clone()),
+                license: None,
+                license_url: None,
             }],
         };
 

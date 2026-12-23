@@ -42,6 +42,8 @@ const SETUP_COMMANDS: &[&str] = &[
     "setup:status",
     "setup:paths",
     "setup:fetch",
+    "setup:find_local",
+    "setup:use_local",
     "setup:set_models_dir",
 ];
 

@@ -26,6 +26,8 @@
 //!   bằng chứng: 28/07/2026 có bốn file trên máy dev đúng từng byte mà nội dung
 //!   khác nguồn — ba trong số đó khớp tới từng byte một.
 
+pub mod tim_san;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -65,6 +67,11 @@ pub struct ModelFile {
     /// SHA-256 hex của nội dung. **Bắt buộc** khi có `url` — xem [`parse_manifest`].
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Mã giấy phép (SPDX hoặc `LicenseRef-…`) để màn cài cho người dùng xem trước khi tải.
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default, rename = "license_url")]
+    pub license_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -189,12 +196,15 @@ pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathB
     base.join(&f.dest)
 }
 
-/// Gói mặc định bỏ giọng Trúc Ly (0,57 GB), cho máy ít chỗ: Lyra nói bằng Piper.
+/// Gói mặc định thay giọng Trúc Ly (0,57 GB) bằng Piper (63 MB), cho máy ít chỗ.
+/// Piper tiếng Việt được tinh chỉnh từ giọng Lessac (dữ liệu chỉ cho dùng phi thương
+/// mại) nên chỉ tải khi người dùng chọn đúng gói này, không nằm trong gói mặc định.
 /// Màn cài hiện tên là "Gói gọn".
 pub const PROFILE_GON: &str = "gọn";
 const NHOM_GIONG_TRUC_LY: &str = "tts-premium";
+const NHOM_GIONG_PIPER_VI: &str = "tts-vi";
 
-/// Lọc theo profile: [`PROFILE_GON`] là `minimal` bỏ giọng Trúc Ly, `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
+/// Lọc theo profile: [`PROFILE_GON`] là `minimal` đổi giọng Trúc Ly lấy Piper, `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
 /// các mục thuộc `minimal` và `full` (loại `"none"` và `"optional"` — model thay thế
 /// hoặc phi thương mại/chưa rõ giấy phép chỉ tải khi người dùng chọn rõ).
 pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
@@ -203,8 +213,11 @@ pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
         .filter(|f| {
             if profile == "full" {
                 f.profile == "minimal" || f.profile == "full"
+            } else if profile == PROFILE_GON {
+                f.group == NHOM_GIONG_PIPER_VI
+                    || (f.profile == "minimal" && f.group != NHOM_GIONG_TRUC_LY)
             } else {
-                f.profile == "minimal" && !(profile == PROFILE_GON && f.group == NHOM_GIONG_TRUC_LY)
+                f.profile == "minimal"
             }
         })
         .collect()
@@ -670,6 +683,95 @@ fn doi_chieu_voi_neo(
     Ok(embedded)
 }
 
+/// Tệp của `profile` còn thiếu và có SHA-256, tức có thể nhận từ nơi khác trên máy.
+pub fn con_thieu<'a>(
+    m: &'a Manifest,
+    profile: &str,
+    llm_dir: &Path,
+    resource_root: &Path,
+) -> Vec<&'a ModelFile> {
+    for_profile(m, profile)
+        .into_iter()
+        .filter(|f| {
+            let co = kich_thuoc(&target_path(f, llm_dir, resource_root));
+            f.sha256.is_some() && file_state(co, f).needs_download(false)
+        })
+        .collect()
+}
+
+/// Kết quả một lượt chép từ nơi khác trên máy.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CopySummary {
+    pub copied: Vec<String>,
+    pub failed: Vec<String>,
+    pub cancelled: bool,
+}
+
+/// Chép các tệp `tim_san` tìm được vào chỗ của Lyra. Mã SHA-256 lấy từ manifest nhúng
+/// (K41), không lấy từ manifest trên đĩa. Một model có nhiều ứng viên thì thử lần lượt.
+///
+/// Chặn luồng gọi (đọc, băm, ghi vài GB): gọi trong `spawn_blocking`.
+pub fn chep_tu_may(
+    can: &[&ModelFile],
+    thay: &[tim_san::TepCoSan],
+    llm_dir: &Path,
+    resource_root: &Path,
+    tra_neo: impl Fn(&str) -> Result<crate::artifact_trust::EmbeddedDownloadSpec, String>,
+    da_huy: &dyn Fn() -> bool,
+    mut bao_tien_do: impl FnMut(Progress),
+) -> CopySummary {
+    let ds: Vec<(&ModelFile, Vec<&tim_san::TepCoSan>)> = can
+        .iter()
+        .map(|f| (*f, thay.iter().filter(|t| t.dest == f.dest).collect()))
+        .filter(|(_, u): &(_, Vec<_>)| !u.is_empty())
+        .collect();
+    let overall_total: u64 = ds.iter().map(|(f, _)| f.bytes).sum();
+    let mut ket = CopySummary::default();
+    let mut xong = 0u64;
+    for (i, (f, ung_vien)) in ds.iter().enumerate() {
+        let mut loi_cuoi = String::new();
+        let mut duoc = false;
+        match validate_manifest_dest(&f.dest).and_then(|()| doi_chieu_voi_neo(f, &tra_neo)) {
+            Err(e) => loi_cuoi = e,
+            Ok(neo) => {
+                let dich = target_path(f, llm_dir, resource_root);
+                for u in ung_vien {
+                    let kq = tim_san::chep_va_kiem(&u.path, &dich, &neo.sha256, da_huy, |da| {
+                        bao_tien_do(Progress {
+                            index: i + 1,
+                            total_files: ds.len(),
+                            dest: f.dest.clone(),
+                            downloaded: da,
+                            total: f.bytes,
+                            overall_downloaded: xong.saturating_add(da),
+                            overall_total,
+                            session_downloaded: xong.saturating_add(da),
+                        });
+                    });
+                    match kq {
+                        Ok(_) => {
+                            duoc = true;
+                            break;
+                        }
+                        Err(tim_san::LoiChep::Huy) => {
+                            ket.cancelled = true;
+                            return ket;
+                        }
+                        Err(tim_san::LoiChep::Khac(e)) => loi_cuoi = e,
+                    }
+                }
+            }
+        }
+        xong += f.bytes;
+        if duoc {
+            ket.copied.push(f.dest.clone());
+        } else {
+            ket.failed.push(format!("{}: {loi_cuoi}", f.dest));
+        }
+    }
+    ket
+}
+
 /// Tải mọi file còn thiếu của `profile`.
 ///
 /// `bao_tien_do` được gọi rất nhiều lần; người gọi tự giảm tần suất trước khi
@@ -836,6 +938,8 @@ mod tests {
             exact_size: exact,
             manual: None,
             sha256: Some(hex_sha256(dest.as_bytes())),
+            license: None,
+            license_url: None,
         }
     }
 
@@ -1013,7 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn goi_mac_dinh_co_giong_truc_ly_va_goi_gon_chi_bo_dung_giong_do() {
+    fn goi_mac_dinh_co_giong_truc_ly_va_goi_gon_doi_giong_do_lay_piper() {
         let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         p.pop();
         p.push(MANIFEST_REL);
@@ -1025,7 +1129,16 @@ mod tests {
                 .collect()
         };
         let (mac_dinh, gon) = (ten("minimal"), ten(PROFILE_GON));
-        assert!(gon.is_subset(&mac_dinh));
+        let them: Vec<_> = gon.difference(&mac_dinh).collect();
+        assert_eq!(them.len(), 2, "{them:?}");
+        assert!(
+            them.iter().all(|d| d.starts_with("models/piper/vi_VN-")),
+            "{them:?}"
+        );
+        assert!(
+            !mac_dinh.iter().any(|d| d.starts_with("models/piper/")),
+            "gói mặc định không được có giọng dựa trên dữ liệu phi thương mại"
+        );
         let bo: Vec<_> = mac_dinh.difference(&gon).collect();
         assert!(bo.iter().all(|d| d.starts_with("models/vieneu/")), "{bo:?}");
         // Bản cài không có cây nguồn: thiếu một trong các tệp này trong danh sách
@@ -1049,7 +1162,7 @@ mod tests {
             );
         }
 
-        // Thiếu giọng này không được chặn người dùng: đã có Piper.
+        // Thiếu giọng này không được chặn người dùng: vẫn trò chuyện bằng chữ, hoặc dùng Piper.
         assert!(!m.groups[NHOM_GIONG_TRUC_LY].required);
     }
 

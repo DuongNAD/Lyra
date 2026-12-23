@@ -2,7 +2,7 @@
 title: "Crate liva-core-types"
 updated: 2026-12-13
 commit: 65aa7b80
-stale-ok: 2aaa8a27
+stale-ok: 1420da10
 status: living
 covers:
   - crates/liva-core-types/Cargo.toml
@@ -67,7 +67,7 @@ Lược đồ JSON lấy từ chú thích doc của trường. `liva-native-core
 | `0.50 ≤ p ≤ cutoff` | `HesitationWait` | Nới cửa sổ chờ tới ~450 ms |
 | `p < 0.50` | `Incomplete` | Tiếp tục thu âm |
 
-Các mốc ~200 ms và ~450 ms chỉ nằm trong chú thích; giá trị thật do cấu hình VAD quyết định. Ở runtime chỉ `ImmediateCutoff` rút ngắn lượt; `HesitationWait` và `Incomplete` chỉ được ghi log và phát `voice:turn_arbitration` (kèm trường `cutoff_threshold` từ K177), lượt vẫn kết thúc khi VAD đếm đủ khung im lặng — trừ `Incomplete` khi bật `LIVA_TURN_EXTEND_ENABLED` (R5-3, `cf9c5299`, tắt mặc định), lúc đó bộ đệm giữ lượt thêm tối đa 3000 ms. `liva-native-core/src/webrtc/turn_shadow.rs#SmartTurnClassifier::evaluate_turn` đọc ngưỡng qua `liva-native-core/src/webrtc/turn_taking.rs#immediate_cutoff_threshold` (`LIVA_TURN_CUTOFF_THRESHOLD`, mặc định `0.92`) và gọi `liva-native-core/src/webrtc/turn_shadow.rs#SmartTurnClassifier::evaluate_turn_with_threshold`; `liva-native-core/src/webrtc/voice_coordinator.rs` rẽ nhánh theo ba biến thể.
+Các mốc ~200 ms và ~450 ms chỉ nằm trong chú thích; giá trị thật do cấu hình VAD quyết định. Ở runtime chỉ `ImmediateCutoff` rút ngắn lượt; `HesitationWait` và `Incomplete` chỉ được ghi log và phát `voice:turn_arbitration` (kèm trường `cutoff_threshold` từ K177), lượt vẫn kết thúc khi VAD đếm đủ khung im lặng — trừ `Incomplete` khi bật `LIVA_TURN_EXTEND_ENABLED` (R5-3, `cf9c5299`, tắt mặc định), lúc đó bộ đệm giữ lượt thêm tối đa `LIVA_TURN_EXTEND_MAX_MS` (mặc định 800 ms). `liva-native-core/src/webrtc/turn_shadow.rs#SmartTurnClassifier::evaluate_turn` đọc ngưỡng qua `liva-native-core/src/webrtc/turn_taking.rs#immediate_cutoff_threshold` (`LIVA_TURN_CUTOFF_THRESHOLD`, mặc định `0.92`) và gọi `liva-native-core/src/webrtc/turn_shadow.rs#SmartTurnClassifier::evaluate_turn_with_threshold`; `liva-native-core/src/webrtc/voice_coordinator.rs` rẽ nhánh theo ba biến thể.
 
 ## 3. Kiểu cho actor phiên hội thoại — **[THIẾU]**
 

@@ -27,7 +27,8 @@ const provider = ref<AIProvider>('local');
 const legacyCloudConfigured = ref(false);
 
 // Local Settings
-const localModelsDir = ref('E:\\AI_Models');
+// Trống khi lõi chưa gửi cấu hình: không điền sẵn ổ đĩa của máy khác.
+const localModelsDir = ref('');
 const routerModel = ref('gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf');
 const expertModel = ref('gemma-4-12B-it-qat-UD-Q4_K_XL.gguf');
 const mmprojModel = ref('');
@@ -171,7 +172,7 @@ watch(() => gateway.configData.value, (newVal) => {
     const aiCfg = newVal.ai as typeof newVal.ai & { mmprojModel?: string };
     legacyCloudConfigured.value = aiCfg.provider === 'cloud';
     provider.value = 'local';
-    localModelsDir.value = aiCfg.localModelsDir || 'E:\\AI_Models';
+    localModelsDir.value = aiCfg.localModelsDir || '';
     routerModel.value = aiCfg.routerModel || 'gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf';
     expertModel.value = aiCfg.expertModel || 'gemma-4-12B-it-qat-UD-Q4_K_XL.gguf';
     mmprojModel.value = aiCfg.mmprojModel ?? '';
@@ -190,7 +191,7 @@ const saveConfig = async () => {
     await gateway.updateConfig({
       ai: {
         provider: 'local',
-        localModelsDir: localModelsDir.value,
+        ...(localModelsDir.value.trim() ? { localModelsDir: localModelsDir.value.trim() } : {}),
         routerModel: routerModel.value,
         expertModel: expertModel.value,
         mmprojModel: mmprojModel.value.trim(),
@@ -269,7 +270,7 @@ onMounted(() => {
       <div class="form-group">
         <label class="form-label" for="local-models-dir">{{ t('ai_models_dir') }}</label>
         <div class="input-with-btn">
-          <input id="local-models-dir" v-model="localModelsDir" class="input" placeholder="E:\AI_Models" />
+          <input id="local-models-dir" v-model="localModelsDir" class="input" :placeholder="t('ai_models_dir_placeholder')" />
           <button
             type="button"
             class="btn btn-secondary"
