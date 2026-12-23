@@ -35,6 +35,7 @@ import {
   FIXED_STEP_SECONDS,
 } from '../composables/fixedLocomotionStep';
 import { useFaceTracking } from '../composables/useFaceTracking';
+import { useI18n } from '../composables/useI18n';
 import type { MonitorDirection } from '../composables/useMonitorTravel';
 import { resolveAvatarModelCandidates } from '../utils/avatarDefaultModel';
 import { logger } from '../utils/logger';
@@ -109,6 +110,8 @@ let loadSequence = 0;
 let pendingLoad: Promise<void> | null = null;
 /** Đường dẫn model đang hiện. */
 let displayedPath: string | null = null;
+/** `graphicsResetCount` lúc bắt đầu nạp model đang hiện; lệch nghĩa là ảnh của nó có thể đã mất. */
+let displayedResetCount = 0;
 
 function reportFailure(kind: AvatarFailureKind | null) {
   failure.value = isRenderBroken ? 'render' : kind;
@@ -177,6 +180,7 @@ const {
   onLocomotionSnapshot,
   getLocomotionSnapshot,
   graphicsResetCount,
+  graphicsLost,
   getBlinkTelemetry,
   getConversationalSnapshot,
   getLoadedClips,
@@ -414,7 +418,8 @@ const applyModel = async (config: ModelConfig | undefined, sequence: number) => 
   const resolved = resolveAvatarModelCandidates(config);
   const candidates = resolved.candidates;
   let activeModelPath: string | null = resolved.primaryPath;
-  if (activeModelPath && activeModelPath === displayedPath) return;
+  const resets = graphicsResetCount?.value ?? 0;
+  if (activeModelPath && activeModelPath === displayedPath && resets === displayedResetCount) return;
   let loaded = false;
 
   try {
@@ -451,6 +456,7 @@ const applyModel = async (config: ModelConfig | undefined, sequence: number) => 
       throw lastError ?? new Error('No model path provided');
     }
     displayedPath = activeModelPath;
+    displayedResetCount = resets;
     hasDisplayedModel = true;
 
     if (currentModelFormat.value === 'vrm') {
@@ -474,6 +480,16 @@ const applyModel = async (config: ModelConfig | undefined, sequence: number) => 
     // Nạp hỏng không gỡ model cũ: còn model trên màn thì giữ, không coi là lỗi avatar.
     const isKeeping = hasDisplayedModel && resolved.primaryPath !== null;
     loadError.value = isKeeping ? null : `Model load failed: ${errMsg}`;
+    // Model được giữ lại đã mất ảnh: nạp lại nó đúng một lần.
+    if (isKeeping && displayedPath && displayedResetCount !== resets) {
+      displayedResetCount = resets;
+      try {
+        await loadModel(displayedPath);
+        if (currentModelFormat.value === 'vrm') await loadAnimationClips();
+      } catch (reloadError: unknown) {
+        logger.warn('[VRMEngine]', 'Reload after graphics reset failed', reloadError);
+      }
+    }
     if (sequence === loadSequence) {
       if (!isKeeping) {
         hasDisplayedModel = false;
@@ -487,7 +503,30 @@ const applyModel = async (config: ModelConfig | undefined, sequence: number) => 
 
     isLoaded.value = true;
   }
+  // Lượt nạp bắt đầu sau lần khôi phục cuối đã xong: tắt dòng báo.
+  if (!graphicsLost?.value && resets === (graphicsResetCount?.value ?? 0)) {
+    showGraphicsNotice.value = false;
+  }
 };
+
+const { t } = useI18n();
+const showGraphicsNotice = ref(false);
+/** Khôi phục nhanh hơn mức này thì không báo, khỏi nháy. */
+const GRAPHICS_NOTICE_DELAY_MS = 2000;
+let graphicsNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+watch(
+  () => graphicsLost?.value,
+  (lost) => {
+    clearTimeout(graphicsNoticeTimer);
+    if (lost) {
+      graphicsNoticeTimer = setTimeout(() => {
+        showGraphicsNotice.value = true;
+      }, GRAPHICS_NOTICE_DELAY_MS);
+    }
+  }
+);
+onUnmounted(() => clearTimeout(graphicsNoticeTimer));
 
 watch(
   () => props.modelConfig,
@@ -504,7 +543,6 @@ watch(
   () => graphicsResetCount?.value,
   () => {
     logger.warn('[VRMEngine]', 'Graphics reset by the system, reloading model');
-    displayedPath = null;
     void loadSelectedModel(props.modelConfig);
   }
 );
@@ -699,6 +737,7 @@ function syncInitialEcoMode() {
   const demoteLevel: AvatarDemoteLevel | undefined =
     rawLevel === 'normal' ||
     rawLevel === 'eco' ||
+    rawLevel === 'rest' ||
     rawLevel === 'freeze' ||
     rawLevel === 'preempted'
       ? rawLevel
@@ -831,7 +870,6 @@ function onAvatarPointerDown(e: PointerEvent) {
   if (e.button !== 0) return; // Chỉ nhận click chuột trái
   dragStartPos = { x: e.clientX, y: e.clientY };
   lastPointerX = e.clientX;
-  cancelHomeWalk();
   isAvatarDragging.value = false;
 
   window.addEventListener('pointermove', onAvatarPointerMove);
@@ -856,6 +894,8 @@ function onAvatarPointerMove(e: PointerEvent) {
 
   if (!isAvatarDragging.value && distance > 6) {
     isAvatarDragging.value = true;
+    // Chỉ kéo thật mới huỷ lượt đi về chỗ cũ; chạm một cái thì vẫn về
+    cancelHomeWalk();
   }
 
   if (isAvatarDragging.value) {
@@ -1095,6 +1135,13 @@ defineExpose({
       <span class="cam-dot"></span>
       <span class="cam-text">CAM</span>
     </div>
+
+    <div
+      v-if="showGraphicsNotice && !props.hostHandlesFailure"
+      data-testid="vrm-graphics-lost"
+      class="vrm-error"
+      role="status"
+    >{{ t('avatar_graphics_restoring') }}</div>
 
     <!-- Error indicator -->
     <div v-if="loadError && !props.hostHandlesFailure" class="vrm-error">⚠ {{ loadError }}</div>

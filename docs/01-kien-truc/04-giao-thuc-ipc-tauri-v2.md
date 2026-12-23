@@ -1,8 +1,8 @@
 ---
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-23
-commit: 297e5c320
-stale-ok: b4aa8e151
+commit: 5743534e8
+stale-ok: 9c8b1f428
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -43,6 +43,7 @@ Chế độ "ghost" của widget không dùng hook chuột hệ thống: một l
 | `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh |
 | `voice_interrupt` | widget | Có, chỉ `widget` | Ngắt lượt thoại đang phát; **không nhận tham số** |
 | `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Không | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác |
+| `widget_monitors`, `widget_move_to_monitor` | widget | Có, chỉ `widget` | Đọc danh sách màn hình và chuyển cửa sổ nhân vật sang màn kề, hoặc khi đang kéo (`atCursor: true`) sang màn chứa con trỏ (`liva-desktop/src-tauri/src/monitors.rs`); phát sự kiện `widget:monitor-changed` khi đổi màn |
 | `open_dashboard` | widget, setup | Không | Hiện hoặc tạo lại cửa sổ `dashboard` |
 | `open_setup` | dashboard | Không | Mở cửa sổ `setup` |
 | `vault_secret_present`, `store_vault_secret`, `delete_vault_secret` | dashboard | Có, qua `liva-desktop/src-tauri/src/lib.rs#authorize_vault_window` | Đọc/ghi/xoá bí mật trong kho Stronghold (cả ba lệnh gọi `authorize_vault_window(window.label())` và từ chối nhãn khác `dashboard`) |
@@ -77,8 +78,8 @@ Gọi có luồng. Phía UI có hai nơi làm việc này: chat gõ chữ của 
 1. UI nghe sự kiện `ipc-stream:<reqId>` trước khi gọi.
 2. UI gọi `invoke('native_ipc_call_stream', { command, payload, reqId })` — Tauri v2 đổi tham số Rust `req_id` thành `reqId` phía JS.
 3. Rust mở `mpsc::channel::<String>(100)` và một task chuyển tiếp: mỗi chuỗi nhận được được phân tích thành JSON rồi `emit` lên **chính cửa sổ gọi** dưới tên `ipc-stream:<req_id>`; chuỗi không phải JSON bị bỏ và ghi log; `emit` lỗi (cửa sổ đã đóng) thì dừng vòng chuyển tiếp (`liva-desktop/src-tauri/src/lib.rs#native_ipc_call_stream`).
-4. Đầu kia của kênh là tham số `tx` của `handle_command_as`; với `chat:completion`, mỗi mảnh có dạng `{ id, status: "ok", data: { token, textChunk, done, isThought } }`. Mảnh cuối có `done: true` và chữ rỗng, và chỉ được gửi khi lượt thành công; lượt lỗi không có mảnh `done` (`liva-native-core/src/lib.rs#handle_chat_completion_scoped`).
-5. Kết quả cuối vẫn trả về qua giá trị của `invoke`: với `chat:completion` là `{ text, done, usage }`, trong đó `text` chỉ gồm phần chữ hiện cho người dùng, không gồm mảnh `isThought`; lỗi thì `invoke` bị từ chối bằng chuỗi lỗi. Task chuyển tiếp ở bước 3 chạy riêng, nên mảnh cuối có thể tới cửa sổ sau khi `invoke` đã trả về. Widget vì vậy lấy giá trị trả về làm câu trả lời cuối và bỏ mảnh tới muộn. Mảnh có `event` là `tool_start` hoặc `tool_result` (câu hẹn giờ gõ tay) được chuyển tiếp nguyên tên như đường giọng. Cả hai nơi gọi tự huỷ nghe sau 300 000 ms nếu lượt không kết thúc; nhánh dashboard còn huỷ nghe 2 000 ms sau khi `invoke` trả về mà chưa thấy mảnh `done` (`liva-ui/src/composables/useGateway.ts#handleTauriStream`).
+4. Đầu kia của kênh là tham số `tx` của `handle_command_as`; với `chat:completion`, mỗi mảnh có dạng `{ id, status: "ok", data: { token, textChunk, done, isThought } }`. Mảnh cuối có `done: true` và chữ rỗng, và chỉ được gửi khi lượt thành công; lượt lỗi không có mảnh `done` (`liva-native-core/src/lib.rs#handle_chat_completion_scoped`). Khi lượt có `stream: true` chạy công cụ, cùng kênh còn mang `{ event: "tool_start" | "tool_result", payload }`, không có `data`, và tới trước mảnh chữ đầu tiên.
+5. Kết quả cuối vẫn trả về qua giá trị của `invoke`: với `chat:completion` là `{ text, done, usage }`, trong đó `text` chỉ gồm phần chữ hiện cho người dùng, không gồm mảnh `isThought`; lỗi thì `invoke` bị từ chối bằng chuỗi lỗi. Task chuyển tiếp ở bước 3 chạy riêng, nên mảnh cuối có thể tới cửa sổ sau khi `invoke` đã trả về. Widget vì vậy lấy giá trị trả về làm câu trả lời cuối và bỏ mảnh tới muộn. Cả hai nơi gọi tự huỷ nghe sau 300 000 ms nếu lượt không kết thúc; nhánh dashboard còn huỷ nghe 2 000 ms sau khi `invoke` trả về mà chưa thấy mảnh `done` (`liva-ui/src/composables/useGateway.ts#handleTauriStream`).
 
 Payload thật của `chat:completion` là danh sách tin nhắn kiểu OpenAI:
 
@@ -98,6 +99,14 @@ Thiếu mảng `messages` thì lõi trả lỗi `Missing or invalid 'messages' a
 | `Viseme` | `turn_epoch`, `base_seq_id`, `visemes` (từ LD09-05 nhánh desktop cũng bỏ `Viseme` có `turn_epoch` cũ hơn mốc flush, như nhánh cốc) |
 | `Flush` | `seq_id` |
 | `TextEvent` | `event` (ví dụ `voice:turn_arbitration`), `payload` |
+
+Diễn biến lượt nói, để nhân vật bám theo, là ba `TextEvent`. Payload nào cũng có `turn_epoch`; giao diện tự bỏ lượt cũ:
+
+| `event` | Payload ngoài `turn_epoch` | Lúc gửi |
+|---|---|---|
+| `voice:state` | `state`: `idle`, `user_speaking`, `thinking`, `speaking`; `reason` khi về nghỉ hoặc bị ngắt: `done`, `barge_in`, `error` | Khi trạng thái nhìn thấy được thật sự đổi (`liva-native-core/src/webrtc/pipeline.rs#ui_state`). `idle` với `done` nghĩa là lõi đã gửi hết tiếng; loa còn phát tiếp phần đã nhận |
+| `voice:user_text` | `text` | Một lần mỗi lượt, bản nhận chữ cuối, sau khi lọc tiếng đệm và lệnh dừng |
+| `voice:reply_clause` | `seq_id`, `text` đã bỏ thẻ, `emotion`?, `action`? | Ngay trước tiếng của mệnh đề trong cùng hàng đợi, tức lúc lõi GỬI chứ không phải lúc loa phát tới; muốn khớp lời thì canh theo `seq_id` đang phát (`liva-native-core/src/webrtc/frame.rs#OP_REPLY_CLAUSE`) |
 
 Mọi sự kiện, kể cả mẫu âm thanh, đi qua kênh dưới dạng JSON. Phía UI khai báo lại kiểu này bằng tay trong `liva-ui/src/composables/useWidgetTransport.ts#VoiceIpcEvent`.
 

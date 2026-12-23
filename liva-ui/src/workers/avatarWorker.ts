@@ -8,7 +8,7 @@
  * Guarantees steady 60 FPS isolated from DOM layout, token streaming, and GC pauses.
  */
 
-import { createDirectorRuntime } from '../utils/avatarDirectorRuntime';
+import { createDirectorRuntime, defaultCalm } from '../utils/avatarDirectorRuntime';
 import { applySkyGlance } from '../utils/avatarSky';
 import { createAvatarWeatherFx, weatherBudget, type AvatarWeatherFx } from '../utils/avatarWeatherFx';
 import type { GestureSource, MoveReason } from '../utils/avatarDirector';
@@ -104,6 +104,7 @@ import {
   computeTargetFrameIntervalMs,
   createFramePacer,
   DEFAULT_AVATAR_RENDER_PROFILE,
+  REST_MAX_FPS,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
 import { createAvatarMotionGate } from '../utils/avatarMotionGate';
@@ -180,8 +181,9 @@ export type AvatarWorkerInbound =
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
   | { type: 'RESIZE'; width: number; height: number; dpr: number }
   | { type: 'VISIBILITY_CHANGE'; visible: boolean }
-  | { type: 'SET_ECO_MODE'; eco: boolean; demoteLevel?: 'normal' | 'eco' | 'freeze' | 'preempted' }
+  | { type: 'SET_ECO_MODE'; eco: boolean; demoteLevel?: 'normal' | 'eco' | 'rest' | 'freeze' | 'preempted' }
   | { type: 'SET_FOOT_PLANT'; enabled: boolean }
+  | { type: 'USER_TYPING' }
   | { type: 'SYNC_CLOCK'; clockOffset: number }
   | { type: 'SCHEDULE_CHUNK'; startTimeSec: number; durationSec: number }
   | { type: 'SET_VISEME_TIMELINE'; turnEpoch: number; cues: VisemeCue[] }
@@ -268,6 +270,7 @@ export type AvatarWorkerOutbound =
       conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
+  | { type: 'GRAPHICS_LOST' }
   | { type: 'GRAPHICS_RESET' }
   | { type: 'ERROR'; message: string; stack?: string };
 
@@ -822,12 +825,15 @@ const emotionLayer = new EmotionLayer();
 const faceLife = createFaceLife();
 // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
 const mood = new AvatarMood();
+/** Luồng chính báo qua INIT. */
+let userReducedMotion = false;
 // Mọi cử chỉ, lệnh đi và nét mặt tự phát đều xin phép bộ điều phối (utils/avatarDirector.ts).
 const director = createDirectorRuntime({
   animation,
   mood,
   face: emotionLayer,
   isWalking: () => ['walk', 'run', 'jump'].includes(workerLocomotion.snapshot().state),
+  isCalm: () => userReducedMotion || defaultCalm(),
 });
 // Gió ngắn vào tóc mái khi Lyra thổi tóc (utils/avatarHairBlow.ts).
 const hairBlow = createHairBlow();
@@ -853,10 +859,11 @@ let proceduralLipTime = 0;
 // Adaptive throttle & telemetry (KA25: dùng bộ đếm cố định cộng dồn có dung sai thay lastFrameTime = now)
 const ECO_FRAME_INTERVAL_MS = computeTargetFrameIntervalMs(30);
 const HIDDEN_FRAME_INTERVAL_MS = computeTargetFrameIntervalMs(15);
+const REST_FRAME_INTERVAL_MS = computeTargetFrameIntervalMs(REST_MAX_FPS);
 let activeRenderProfile: AvatarRenderProfileConfig = DEFAULT_AVATAR_RENDER_PROFILE;
 let isWindowVisible = true;
 let isEcoMode = false;
-let demoteLevel: 'normal' | 'eco' | 'freeze' | 'preempted' = 'normal';
+let demoteLevel: 'normal' | 'eco' | 'rest' | 'freeze' | 'preempted' = 'normal';
 const renderFramePacer = createFramePacer();
 let telemetryLastEmit = 0;
 let telemetryFrames = 0;
@@ -1515,13 +1522,15 @@ function renderLoop(now: number) {
     !motionGate.moving;
 
   const profileFrameInterval = computeTargetFrameIntervalMs(activeRenderProfile.maxFps);
-  const baseThrottleInterval = isEcoMode
-    ? ECO_FRAME_INTERVAL_MS
-    : !isWindowVisible
-      ? HIDDEN_FRAME_INTERVAL_MS
-      : isAvatarIdle && profileFrameInterval <= 0
-        ? ECO_FRAME_INTERVAL_MS
-        : 0;
+  const baseThrottleInterval = demoteLevel === 'rest'
+    ? REST_FRAME_INTERVAL_MS
+    : isEcoMode
+      ? ECO_FRAME_INTERVAL_MS
+      : !isWindowVisible
+        ? HIDDEN_FRAME_INTERVAL_MS
+        : isAvatarIdle && profileFrameInterval <= 0
+          ? ECO_FRAME_INTERVAL_MS
+          : 0;
   const throttleInterval = Math.max(baseThrottleInterval, profileFrameInterval);
 
   if (!renderFramePacer.shouldRun(now, throttleInterval)) {
@@ -1886,6 +1895,7 @@ function disposeAll() {
   setGround(null);
   weatherFx?.dispose();
   weatherFx = null;
+  butterfly.dispose();
   groundScreenY = null;
   groundedAnkleOffsetY = null;
   shadowTrackedVrm = null;
@@ -1939,6 +1949,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           reducedMotion,
         } = msg;
         activeRenderProfile = renderProfile ?? DEFAULT_AVATAR_RENDER_PROFILE;
+        userReducedMotion = reducedMotion === true;
         weatherFx?.dispose();
         weatherFx = createAvatarWeatherFx(scene, {
           budget: weatherBudget(activeRenderProfile.profile, globalThis.navigator?.hardwareConcurrency),
@@ -1971,9 +1982,13 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         });
         // Tiến trình đồ hoạ của hệ điều hành chết thì ảnh `ImageBitmap` của model mất theo; three chỉ
         // dựng lại ngữ cảnh nên nhân vật thành bóng đen. Ẩn đi và báo main thread nạp lại model.
+        canvas.addEventListener?.('webglcontextlost', () => {
+          if (!isDisposed) workerScope.postMessage({ type: 'GRAPHICS_LOST' });
+        });
         canvas.addEventListener?.('webglcontextrestored', () => {
-          if (isDisposed || !vrm) return;
-          vrm.scene.visible = false;
+          // Chưa có model vẫn phải báo: ảnh của lượt nạp đang chạy có thể đã mất.
+          if (isDisposed) return;
+          if (vrm) vrm.scene.visible = false;
           workerScope.postMessage({ type: 'GRAPHICS_RESET' });
         });
         renderer.setClearColor(0x000000, 0);
@@ -2261,6 +2276,11 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       } else if (!scruff.airborne()) {
         endDangleState();
       }
+      break;
+    }
+
+    case 'USER_TYPING': {
+      director.typed();
       break;
     }
 

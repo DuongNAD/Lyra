@@ -584,6 +584,45 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
   });
 
   describe('Audio Processing and WebSocket Valve', () => {
+    it('chữ đang trả lời (keepAlive) và tiếng loa lọt vào mic không tính là tiếng người dùng', async () => {
+      mockGetUserMedia.mockResolvedValue({ getTracks: vi.fn().mockReturnValue([{ stop: vi.fn() }]) });
+      const { state, userSpeaking, keepAlive, muteWakeWord, unmuteWakeWord, startPipeline, stopPipeline } =
+        useVoicePipeline();
+      const startPromise = startPipeline({ readyState: 1, send: vi.fn() } as any);
+      await vi.advanceTimersByTimeAsync(10);
+      await startPromise;
+      const port = mockAudioWorkletNodes[0].port;
+      const speak = async (frames: number) => {
+        for (let i = 0; i < frames; i++) {
+          port.onmessage?.({ data: new Float32Array(256).fill(0.1) } as MessageEvent<Float32Array>);
+          await vi.advanceTimersByTimeAsync(16);
+        }
+      };
+
+      state.value = 'PROCESSING';
+      for (let i = 0; i < 20; i++) {
+        keepAlive();
+        await vi.advanceTimersByTimeAsync(40);
+      }
+      expect(userSpeaking.value).toBe(false);
+
+      muteWakeWord();
+      await speak(30);
+      expect(userSpeaking.value).toBe(false);
+
+      unmuteWakeWord();
+      await speak(6);
+      expect(userSpeaking.value).toBe(true);
+
+      // keepAlive vẫn giữ phiên: quá 15 s nhưng còn chữ tới thì chưa về PASSIVE.
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        keepAlive();
+      }
+      expect(state.value).toBe('PROCESSING');
+      await stopPipeline();
+    });
+
     it('should process audio chunks and send to worker or websocket based on state', async () => {
       const mockStream = {
         getTracks: vi.fn().mockReturnValue([{ stop: vi.fn() }]),

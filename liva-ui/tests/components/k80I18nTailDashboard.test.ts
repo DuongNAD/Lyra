@@ -9,7 +9,7 @@
  * 3. Cả 5 thành phần chuyển ngôn ngữ đầy đủ giữa `vi-VN` và `en-US` trên DOM thật,
  *    đồng thời giữ nguyên bất biến K35 (không nhắc `LIVA_CUP_ENABLE` / `LIVA_CUP_BIND`).
  * 4. Đếm toàn `liva-ui/src/*.vue`: số tệp thiếu `useI18n` giảm từ 10 xuống còn đúng 5
- *    (3 tệp miễn `HelloWorld.vue`, `Live2DEngine.vue`, `VRMEngine.vue` + 2 tệp Cốc PR B).
+ *    (2 tệp miễn `HelloWorld.vue`, `Live2DEngine.vue` + 2 tệp Cốc PR B).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -217,7 +217,7 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
     wrapper.unmount();
   });
 
-  it("sau K80 PR A + PR B chỉ còn đúng 4 tệp .vue miễn thiếu useI18n (0 tệp sản phẩm)", () => {
+  it("sau K80 PR A + PR B chỉ còn đúng 2 tệp .vue miễn thiếu useI18n (0 tệp sản phẩm)", () => {
     const srcRoot = resolve(__dirname, "../../src");
     const missing = collectVueFiles(srcRoot)
       .filter((abs) => !readFileSync(abs, "utf-8").includes("useI18n"))
@@ -229,7 +229,6 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
       // Khung màn ảo không có chữ nào của riêng nó (nội dung là ToolPanel trong slot).
       "components/HoloScreen.vue",
       "components/Live2DEngine.vue",
-      "components/VRMEngine.vue",
     ]);
   });
 });

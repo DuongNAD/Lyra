@@ -30,6 +30,8 @@ pub const MAX_PARTIAL_REPLY_CHARS: usize = 2000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpokenClause {
     pub text: String,
+    /// `seq_id` của gói âm thanh đầu; biết được thì tính được phần đã nghe của một câu phát dở.
+    pub first_seq_id: Option<u32>,
     /// `seq_id` của gói âm thanh cuối của mệnh đề; `None` nếu chưa tổng hợp
     /// xong (chưa có gói nào để người dùng nghe trọn mệnh đề).
     pub last_seq_id: Option<u32>,
@@ -39,8 +41,32 @@ impl SpokenClause {
     pub fn new(text: impl Into<String>, last_seq_id: Option<u32>) -> Self {
         Self {
             text: text.into(),
+            first_seq_id: None,
             last_seq_id,
         }
+    }
+
+    /// Phần chữ đã nghe của câu đang phát dở, lùi về dấu phẩy gần nhất đã qua, và phần còn lại.
+    /// Tính theo tỉ lệ gói đã phát trên số từ. Chưa qua dấu phẩy nào thì phần đã nghe rỗng.
+    fn split_heard(&self, played: u32) -> (&str, &str) {
+        let text = self.text.trim();
+        let (Some(first), Some(last)) = (self.first_seq_id, self.last_seq_id) else {
+            return ("", text);
+        };
+        if played < first || last < first {
+            return ("", text);
+        }
+        let packets = u64::from(last - first) + 1;
+        let heard = (u64::from(played - first) + 1).min(packets);
+        let heard_words = text.split_whitespace().count() as u64 * heard / packets;
+        let cut = text
+            .char_indices()
+            .filter(|&(_, c)| matches!(c, ',' | ';' | ':' | '—'))
+            .map(|(i, c)| i + c.len_utf8())
+            .take_while(|&end| text[..end].split_whitespace().count() as u64 <= heard_words)
+            .last()
+            .unwrap_or(0);
+        (&text[..cut], text[cut..].trim_start())
     }
 }
 
@@ -70,12 +96,23 @@ fn heard_parts(clauses: &[SpokenClause], played_upto: Option<u32>) -> Vec<&str> 
 }
 
 /// Hàm thuần: danh sách mệnh đề kèm `seq_id` cuối và mốc đã phát → tin
-/// `assistant` chứa đúng phần đã nghe. `None` khi k = 0 (không thêm tin).
+/// `assistant` chứa đúng phần đã nghe, gồm cả các vế đã nghe trọn của câu đang phát dở. `None` khi
+/// k = 0 (không thêm tin).
 pub fn heard_assistant_message(
     clauses: &[SpokenClause],
     played_upto: Option<u32>,
 ) -> Option<HeardReply> {
-    let parts = heard_parts(clauses, played_upto);
+    let mut parts = heard_parts(clauses, played_upto);
+    let current = clauses
+        .iter()
+        .filter(|c| !c.text.trim().is_empty())
+        .nth(parts.len());
+    if let (Some(clause), Some(played)) = (current, played_upto) {
+        let (heard, _) = clause.split_heard(played);
+        if !heard.is_empty() {
+            parts.push(heard);
+        }
+    }
     if parts.is_empty() {
         return None;
     }
@@ -136,6 +173,21 @@ impl SpokenTracker {
         self.lock()
             .clauses
             .push(SpokenClause::new(text, last_seq_id));
+    }
+
+    /// Bắt đầu gửi tiếng của một mệnh đề. Ghi ngay từ gói đầu: bị ngắt lời lúc còn đang tổng hợp
+    /// thì mệnh đề vẫn nằm trong phần cần nói tiếp. Chưa có `last_seq_id` nên chưa tính là đã nghe.
+    pub fn begin_clause(&self, text: impl Into<String>, first_seq_id: u32) {
+        let mut clause = SpokenClause::new(text, None);
+        clause.first_seq_id = Some(first_seq_id);
+        self.lock().clauses.push(clause);
+    }
+
+    /// Gửi xong mệnh đề mở bằng [`Self::begin_clause`].
+    pub fn finish_clause(&self, last_seq_id: Option<u32>) {
+        if let Some(clause) = self.lock().clauses.last_mut() {
+            clause.last_seq_id = last_seq_id;
+        }
     }
 
     /// Nâng mốc đã phát (chỉ tăng, không lùi).
@@ -216,7 +268,8 @@ impl SpokenTracker {
     /// N76: tách danh sách mệnh đề hiện tại theo đúng ranh giới "đã nghe" của N23:
     /// trả về `(already_heard, remaining)` trong đó `remaining` bắt đầu ngay từ
     /// đầu mệnh đề đầu tiên chưa được client xác nhận phát xong (`last_seq_id > played_upto`
-    /// hoặc chưa có `played_upto`). Mệnh đề toàn khoảng trắng bị bỏ qua như `heard_parts`.
+    /// hoặc chưa có `played_upto`). Câu đang phát dở được cắt ở dấu phẩy gần nhất đã qua. Mệnh đề
+    /// toàn khoảng trắng bị bỏ qua như `heard_parts`.
     pub fn split_for_resume(&self) -> (Vec<String>, Vec<String>) {
         let g = self.lock();
         let non_empty: Vec<&SpokenClause> = g
@@ -231,14 +284,21 @@ impl SpokenTracker {
                 .count(),
             None => 0,
         };
-        let already_heard = non_empty[..heard_count]
+        let mut already_heard: Vec<String> = non_empty[..heard_count]
             .iter()
             .map(|c| c.text.trim().to_string())
             .collect();
-        let remaining = non_empty[heard_count..]
+        let mut remaining: Vec<String> = non_empty[heard_count..]
             .iter()
             .map(|c| c.text.trim().to_string())
             .collect();
+        if let (Some(clause), Some(played)) = (non_empty.get(heard_count), g.played_upto) {
+            let (heard, rest) = clause.split_heard(played);
+            if !heard.is_empty() && !rest.is_empty() {
+                already_heard.push(heard.to_string());
+                remaining[0] = rest.to_string();
+            }
+        }
         (already_heard, remaining)
     }
 
@@ -441,6 +501,35 @@ pub fn interrupted_turn_recovery(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cau_dang_phat_do_van_con_trong_phan_noi_tiep_va_giu_ve_da_nghe() {
+        let cau = "Hà Nội hôm nay có mây, trời khá lạnh, bạn nhớ mặc thêm áo ấm.";
+        let t = SpokenTracker::new();
+        t.begin_clause(cau, 10);
+        t.mark_played(12);
+        // Còn đang tổng hợp: chưa biết dài bao nhiêu nên chưa tính là đã nghe, nhưng không được mất.
+        assert_eq!(t.heard_reply(), None);
+        assert_eq!(t.split_for_resume(), (vec![], vec![cau.to_string()]));
+
+        t.finish_clause(Some(24));
+        assert_eq!(t.heard_reply(), None, "chưa qua dấu phẩy nào");
+        t.mark_played(17);
+        let heard = t.heard_reply().expect("đã nghe trọn vế đầu");
+        assert_eq!(heard.message["content"], "Hà Nội hôm nay có mây,");
+        assert_eq!(
+            t.split_for_resume(),
+            (
+                vec!["Hà Nội hôm nay có mây,".to_string()],
+                vec!["trời khá lạnh, bạn nhớ mặc thêm áo ấm.".to_string()]
+            )
+        );
+        t.mark_tts_finished();
+        assert!(!t.all_clauses_heard());
+        t.mark_played(24);
+        assert!(t.all_clauses_heard());
+        assert_eq!(t.heard_reply().unwrap().message["content"], cau);
+    }
 
     #[test]
     fn dung_o_menh_de_dau_tien_chua_nghe() {

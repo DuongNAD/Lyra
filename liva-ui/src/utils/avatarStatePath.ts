@@ -259,6 +259,14 @@ const VIA_FULL_AT_DEG = 75;
 /** Cánh tay trên dang và xoay ngoài chừng này ở W, để bàn tay đi lên phía ngoài hông, không vào giữa thân. */
 const VIA_ABDUCT_DEG = 10;
 const VIA_TWIST_DEG = 40;
+/** Thêm vào W khi hạ một tay đang giơ ra ngoài. */
+const VIA_LOWER_ABDUCT_DEG = 4;
+const VIA_LOWER_TWIST_DEG = 25;
+/** Và bớt gập khuỷu chừng này: gập đủ thì cẳng tay chĩa ra trước, bàn tay quét ngang trước eo. */
+const VIA_LOWER_UNBEND = 0.7;
+/** Lúc nhả giữa chừng tay đi từ dáng bất kỳ (bàn tay hay ở gần giữa), nên W dang và xoay ngoài nhiều hơn. */
+const VIA_RELEASE_ABDUCT_DEG = 20;
+const VIA_RELEASE_TWIST_DEG = 45;
 /** Phần độ gập khuỷu đang có được trừ khỏi góc gập của W; trừ hết thì ngón giữa lọt vùng thắt lưng. */
 const VIA_BEND_DISCOUNT = 0.6;
 /** Gập quá mức tay buông (dáng buồn đang đưa tay lên) thì phần dư trừ gấp đôi, không thì `sad_comfort` vọt lên ngang vai. */
@@ -267,9 +275,25 @@ const VIA_RAISED_DISCOUNT = 2;
 
 const qc = new THREE.Quaternion();
 const qd = new THREE.Quaternion();
+const qe = new THREE.Quaternion();
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
+
+/** Nhớ chiều quaternion hai đầu của một lượt nhả, để đường đi không lật giữa chừng. */
+export type ArmPathMemory = Map<string, { rest: THREE.Quaternion; to: THREE.Quaternion }>;
+
+const negate = (q: THREE.Quaternion) => q.set(-q.x, -q.y, -q.z, -q.w);
+
+/** Slerp giữ nguyên dấu hai đầu (không tự chọn đường ngắn). Ghi kết quả vào `from`. */
+function slerpKept(from: THREE.Quaternion, to: THREE.Quaternion, t: number): THREE.Quaternion {
+  const angle = Math.acos(Math.min(1, Math.max(-1, from.dot(to))));
+  const sin = Math.sin(angle);
+  if (sin < 1e-4) return from.slerp(to, t);
+  const a = Math.sin((1 - t) * angle) / sin;
+  const b = Math.sin(t * angle) / sin;
+  return from.set(a * from.x + b * to.x, a * from.y + b * to.y, a * from.z + b * to.z, a * from.w + b * to.w).normalize();
+}
 
 /**
  * Đường giữa tay buông và dáng tay của cử chỉ, đi như người thật: cánh tay trên giữ sát sườn, khuỷu gập trước
@@ -283,6 +307,9 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
   pose: P,
   progress: number,
   soft = false,
+  memory?: ArmPathMemory,
+  hang?: P,
+  lower: boolean | 'wide' = false,
 ): P {
   const t = smoother(Math.min(1, Math.max(0, progress)));
   const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
@@ -293,12 +320,18 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
     // Đích thấp hơn khuỷu thì W gập ít lại cho ngang đích, khỏi nhấc quá rồi hạ.
     const deep = (wristBelowShoulder(target, side) - DEFAULT_ARM_LENGTHS.upper) / DEFAULT_ARM_LENGTHS.lower;
     const want = Math.min(VIA_FLEX_DEG, Math.acos(Math.min(1, Math.max(-1, deep))) / DEG);
-    const lr = rest[`${side}LowerArm`] ?? [0, 0, 0];
+    const lr = (hang ?? rest)[`${side}LowerArm`] ?? [0, 0, 0];
     const bend = new THREE.Vector3(1, 0, 0).applyQuaternion(qa.setFromEuler(e.set(lr[0], lr[1], lr[2], 'XYZ'))).angleTo(AXIS_X) / DEG;
     // Trừ bớt độ gập tay đang có (tay buông gập sẵn ~25 độ, dáng buồn gập hơn), không thì W nhấc quá đích rồi hạ.
     const flex = Math.max(0, want - VIA_BEND_DISCOUNT * Math.min(bend, VIA_HANGING_BEND_DEG)
       - VIA_RAISED_DISCOUNT * Math.max(0, bend - VIA_HANGING_BEND_DEG));
     const k = Math.min(1, flex / VIA_FULL_AT_DEG);
+    // Hạ tay đang ở ngoài (vẫy) thì giữ nó ngoài hông: W dang và xoay ngoài thêm, không quét ngang trước eo.
+    const sideways = lower ? smoother(Math.min(1, Math.max(0, (s * wristFromShoulder(target, side).x - 0.05) / 0.15))) : 0;
+    // 'wide': tay giơ cao ở gần giữa mà hạ xuống vẫn quét ngang eo (chuckle), ép W rộng cho riêng tay đó.
+    const wide = lower === 'wide' ? smoother(Math.min(1, Math.max(0, (0.22 - wristBelowShoulder(target, side)) / 0.1))) : sideways;
+    const abduct = memory ? VIA_RELEASE_ABDUCT_DEG : VIA_ABDUCT_DEG + wide * VIA_LOWER_ABDUCT_DEG;
+    const twist = memory ? VIA_RELEASE_TWIST_DEG : VIA_TWIST_DEG + wide * VIA_LOWER_TWIST_DEG;
     for (const part of ['UpperArm', 'LowerArm'] as const) {
       const bone = `${side}${part}`;
       const a = rest[bone] ?? [0, 0, 0];
@@ -306,14 +339,33 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
       qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
       qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
       if (part === 'UpperArm') qc.setFromAxisAngle(AXIS_X, -(k * VIA_FORWARD_DEG) * DEG);
-      else qc.setFromAxisAngle(AXIS_Y, -s * (flex) * DEG);
-      qc.multiply(qa);
+      else qc.setFromAxisAngle(AXIS_Y, -s * (flex * (1 - VIA_LOWER_UNBEND * wide)) * DEG);
+      const hb = hang ? (hang as Readonly<Partial<Record<string, readonly [number, number, number]>>>)[bone] ?? [0, 0, 0] : a;
+      qc.multiply(qe.setFromEuler(e.set(hb[0], hb[1], hb[2], 'XYZ')));
       if (part === 'UpperArm') {
-        qd.setFromAxisAngle(AXIS_Z, s * (k * VIA_ABDUCT_DEG) * DEG);
-        qc.premultiply(qd).multiply(qd.setFromAxisAngle(AXIS_X, -(k * VIA_TWIST_DEG) * DEG));
+        qd.setFromAxisAngle(AXIS_Z, s * (k * abduct) * DEG);
+        qc.premultiply(qd).multiply(qd.setFromAxisAngle(AXIS_X, -(k * twist) * DEG));
       }
-      qd.copy(qc).slerp(qb, t);
-      qa.slerp(qc, t).slerp(qd, t);
+      // Dáng nền đổi trong lúc nhả (tâm trạng đang vào) có thể làm hai đầu cách nhau quá nửa vòng: slerp
+      // đường ngắn sẽ lật chiều và tay nhảy. Có `memory` thì giữ chiều đã chọn từ hình đầu.
+      if (memory) {
+        const kept = memory.get(bone);
+        if (kept) {
+          if (qc.dot(kept.rest) < 0) negate(qc);
+          if (qa.dot(qc) < 0) negate(qa);
+          if (qb.dot(kept.to) < 0) negate(qb);
+          kept.rest.copy(qc);
+        } else {
+          if (qa.dot(qc) < 0) negate(qc);
+          if (qc.dot(qb) < 0) negate(qb);
+          memory.set(bone, { rest: qc.clone(), to: qb.clone() });
+        }
+        slerpKept(qd.copy(qc), qb, t);
+        slerpKept(slerpKept(qa, qc, t), qd, t);
+      } else {
+        qd.copy(qc).slerp(qb, t);
+        qa.slerp(qc, t).slerp(qd, t);
+      }
       // `soft`: đích đổi theo từng hình (dáng đứng theo tâm trạng), nên pha dần theo độ giơ thay vì bật/tắt.
       if (soft) {
         const straight = (out as Readonly<Partial<Record<string, readonly [number, number, number]>>>)[bone] ?? [0, 0, 0];

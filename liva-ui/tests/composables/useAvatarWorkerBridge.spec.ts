@@ -1063,6 +1063,19 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
       bFreeze.dispose();
     });
 
+    it('forwards the cup rest level and its return to normal to worker', () => {
+      const bridge = useAvatarWorkerBridge({ width: 400, height: 700 });
+      expect(bridge.initBridge(document.createElement('canvas'))).toBe(true);
+      const postSpy = MockWorker.instances[0].postMessage as ReturnType<typeof vi.fn>;
+      postSpy.mockClear();
+
+      globalFlags.LIVA_AVATAR_DEMOTE_LEVEL = 'rest';
+      expect(postSpy).toHaveBeenLastCalledWith({ type: 'SET_ECO_MODE', eco: true, demoteLevel: 'rest' });
+      globalFlags.LIVA_AVATAR_DEMOTE_LEVEL = 'normal';
+      expect(postSpy).toHaveBeenLastCalledWith({ type: 'SET_ECO_MODE', eco: false, demoteLevel: 'normal' });
+      bridge.dispose();
+    });
+
     it('forwards eco_mode_changed, avatar_demote (eco/freeze/preempted), and avatar_restore (normal) to worker', () => {
       const canvas = document.createElement('canvas');
       const bridge = useAvatarWorkerBridge({ width: 400, height: 700 });
@@ -1281,6 +1294,31 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
       expect(scaleMsgs).toHaveLength(0);
 
       bridge.dispose();
+    });
+  });
+
+  describe('Báo "có gõ" sang worker', () => {
+    it('chỉ gửi tín hiệu, không kèm phím, tối đa 1 lần mỗi 5 giây; dispose thì thôi', () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+      const bridge = useAvatarWorkerBridge({ width: 400, height: 700, modelPath: 'models/avatar.vrm' });
+      expect(bridge.initBridge(document.createElement('canvas'))).toBe(true);
+      // Chỉ đếm worker của bridge này: bridge của ca khác chưa dispose vẫn nghe bàn phím.
+      const own = vi.mocked(MockWorker.instances[0].postMessage).mock.calls;
+      const typing = () => own.map((c) => c[0] as { type: string }).filter((m) => m.type === 'USER_TYPING');
+      const press = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+
+      press();
+      clock.mockReturnValue(104_999);
+      press();
+      expect(typing()).toEqual([{ type: 'USER_TYPING' }]);
+      clock.mockReturnValue(105_000);
+      press();
+      expect(typing()).toHaveLength(2);
+
+      bridge.dispose();
+      clock.mockReturnValue(200_000);
+      press();
+      expect(typing()).toHaveLength(2);
     });
   });
 });

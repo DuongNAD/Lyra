@@ -85,7 +85,7 @@ function makeRig(scale: number, width: number, height: number) {
 
 type Rig = ReturnType<typeof makeRig>;
 
-function frame(rig: Rig, scruff: ReturnType<typeof createScruff>, delta: number, extra: { speaking?: boolean; sx?: number } = {}) {
+function frame(rig: Rig, scruff: ReturnType<typeof createScruff>, delta: number, extra: { speaking?: boolean; sx?: number; playfulness?: number } = {}) {
   scruff.restore();
   return scruff.update({
     vrm: rig.vrm,
@@ -94,7 +94,7 @@ function frame(rig: Rig, scruff: ReturnType<typeof createScruff>, delta: number,
     delta,
     base: footWorld(rig.view, CAMERA_Y, extra.sx ?? 0.5, 1),
     view: rig.view,
-    playfulness: 0.35,
+    playfulness: extra.playfulness ?? 0.35,
     speaking: extra.speaking ?? false,
   });
 }
@@ -438,5 +438,85 @@ describe('avatarScruff: nhịp thời gian và thả', () => {
     expect(at('leftHand').distanceTo(at('rightHand'))).toBeGreaterThan(0.1);
     // Cổ tới bàn chân ngắn lại so với đứng thẳng (0,22 + 0,25 + 0,85 = 1,32 m)
     expect(at('neck').y - Math.min(at('leftFoot').y, at('rightFoot').y)).toBeLessThan(1.2);
+  });
+});
+
+const LIMBS = ['left', 'right'].flatMap((side) =>
+  (['UpperArm', 'LowerArm', 'Hand', 'UpperLeg', 'LowerLeg', 'Foot'] as const).map((part) => ({
+    name: `${side}${part}`,
+    child: `${side}${{ UpperArm: 'LowerArm', LowerArm: 'Hand', Hand: 'MiddleProximal', UpperLeg: 'LowerLeg', LowerLeg: 'Foot', Foot: 'Toes' }[part]}`,
+  })),
+);
+
+describe('avatarScruff: ngọ nguậy không vặn khớp', () => {
+  it.each([
+    ['bellatrix', 0.35, true],
+    ['bellatrix không xương ngón chân', 0.35, false],
+    ['taygeta', 0.7, true],
+  ] as const)('%s: 30 giây ở 60 khung/giây, không xương nào xoắn quá 3 độ một khung', (_, playfulness, toes) => {
+    const rig = makeRig(0.48, 1280, 720);
+    if (!toes) for (const side of ['left', 'right']) rig.nodes.delete(`${side}Toes`);
+    const scruff = createScruff();
+    const last = new Map<string, { q: Quaternion; dir: Vector3 }>();
+    const worst: Record<string, number> = {};
+    for (let i = 0; i < 30 * 60; i += 1) {
+      scruff.set(true, { x: 0.5, y: 0.35 });
+      frame(rig, scruff, 1 / 60, { playfulness });
+      if (i < 30) continue;
+      rig.root.updateMatrixWorld(true);
+      const rootInv = rig.root.getWorldQuaternion(new Quaternion()).invert();
+      for (const { name, child } of LIMBS) {
+        const next = rig.nodes.get(child);
+        if (!next) continue;
+        const q = rootInv.clone().multiply(rig.nodes.get(name)!.getWorldQuaternion(new Quaternion()));
+        const dir = next.position.clone().normalize().applyQuaternion(q);
+        const before = last.get(name);
+        if (before) {
+          // Phần xoay còn lại sau khi đã xoay theo hướng xương mới chính là xoắn quanh xương
+          const swung = new Quaternion().setFromUnitVectors(before.dir, dir).multiply(before.q);
+          worst[name] = Math.max(worst[name] ?? 0, (swung.angleTo(q) * 180) / Math.PI);
+        }
+        last.set(name, { q, dir });
+      }
+    }
+    expect(Object.entries(worst).filter(([, deg]) => deg >= 3)).toEqual([]);
+  });
+});
+
+describe('avatarScruff: xách lại giữa lúc rơi hay đáp thì nối tiếp dáng đang có', () => {
+  it.each([
+    ['đang rơi', 12],
+    ['đang đáp', 0],
+    ['vừa đáp gần xong', -1],
+  ] as const)('%s: không khớp nào bật quá 12 độ một khung', (_, fallFrames) => {
+    const rig = makeRig(0.48, 1280, 720);
+    const scruff = createScruff();
+    play(rig, scruff, 1.5, 60, still(0.5, 0.3));
+    scruff.set(false);
+    if (fallFrames > 0) {
+      for (let i = 0; i < fallFrames; i += 1) frame(rig, scruff, 1 / 60);
+      expect(scruff.phase()).toBe('fall');
+    } else {
+      for (let i = 0; i < 120 && scruff.phase() !== 'land'; i += 1) frame(rig, scruff, 1 / 60);
+      for (let i = 0; i < (fallFrames === 0 ? 6 : 30); i += 1) frame(rig, scruff, 1 / 60);
+      expect(scruff.phase()).toBe('land');
+    }
+    const pose = () => [...rig.nodes.values()].map((n) => n.quaternion.clone());
+    let before = pose();
+    let y = rig.root.position.y;
+    let jump = 0;
+    const steps: number[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      scruff.set(true, { x: 0.5, y: 0.3 });
+      frame(rig, scruff, 1 / 60);
+      const now = pose();
+      now.forEach((q, k) => (jump = Math.max(jump, (q.angleTo(before[k]!) * 180) / Math.PI)));
+      steps.push(Math.abs(rig.root.position.y - y));
+      before = now;
+      y = rig.root.position.y;
+    }
+    expect(jump).toBeLessThan(12);
+    // Gáy trượt về con trỏ theo đường nhanh dần: khung đầu chỉ bằng ~1/3 khung sau, hơn nữa là bật
+    expect(steps[0]).toBeLessThan(steps[1]! * 0.4);
   });
 });

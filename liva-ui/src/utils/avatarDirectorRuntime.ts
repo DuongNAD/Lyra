@@ -45,7 +45,7 @@ export interface DirectorHost {
 }
 
 /** Máy từ 4 nhân trở xuống (Pi) hoặc người dùng bật giảm chuyển động. Worker không có `matchMedia`. */
-function defaultCalm(): boolean {
+export function defaultCalm(): boolean {
   const cores = globalThis.navigator?.hardwareConcurrency ?? 8;
   return cores <= 4 || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
 }
@@ -247,6 +247,8 @@ export function createDirectorRuntime(host: DirectorHost) {
       }
       pointerAt = { x, y };
     },
+    /** Người dùng đang gõ (worker không nghe được bàn phím nên luồng chính báo sang). */
+    typed,
     dispose: () => globalThis.window?.removeEventListener?.('keydown', typed),
     setCharacter(modelPath: string) {
       character = /taygeta/i.test(modelPath) ? 'taygeta' : 'lyra';
