@@ -13,6 +13,7 @@ import { computed } from 'vue';
 import type { BrainState } from './bodyLinkCodec';
 import type { CupListeningIndicatorSnapshot } from './cupInfoPanel';
 import type { CupScreenDimSnapshot } from './cupScreenDimmer';
+import type { CupOfflineCommandResultNotice } from './cupOfflineCommandResult';
 import { useI18n } from './cupI18n';
 import { deriveCupTextLayerMode } from './cupTextLayer';
 
@@ -37,6 +38,7 @@ const props = defineProps<{
   presenceDimHint: string;
   subtitlesEnabled: boolean;
   subtitleText: string | null;
+  offlineCommandResult?: CupOfflineCommandResultNotice | null;
 }>();
 
 const activeMode = computed(() =>
@@ -160,6 +162,29 @@ const visibleSubtitle = computed(() => {
       aria-live="polite"
     >
       <p class="cup-subtitle-text" data-testid="cup-subtitle-text">{{ visibleSubtitle }}</p>
+    </div>
+
+    <!-- Kết quả lệnh ngoại tuyến cục bộ (KA89 / N93): dời xuống dưới băng tắt mic / đang nghe / đang nói / đang nghĩ -->
+    <div
+      v-if="offlineCommandResult"
+      class="cup-status-card cup-offline-result-banner"
+      :class="{
+        'cup-offline-result-banner--error': offlineCommandResult.isError,
+        'cup-offline-result-banner--ok': !offlineCommandResult.isError,
+        'cup-offline-result-banner--shifted':
+          isMicMuted ||
+          listeningIndicator.active ||
+          (isBrainSpeaking && !listeningIndicator.active && !isMicMuted) ||
+          activeMode === 'thinking',
+      }"
+      data-testid="cup-offline-command-result"
+      :data-kind="offlineCommandResult.kind"
+      :data-ok="String(offlineCommandResult.ok)"
+      :data-error="String(offlineCommandResult.isError)"
+      :role="offlineCommandResult.isError ? 'alert' : 'status'"
+      :aria-live="offlineCommandResult.isError ? 'assertive' : 'polite'"
+    >
+      <span class="cup-text-secondary cup-offline-result-text">{{ offlineCommandResult.text }}</span>
     </div>
 
     <!-- Lớp phủ ngủ khi mất kết nối LIVA (GĐ5) -->
@@ -424,5 +449,33 @@ const visibleSubtitle = computed(() => {
 
 .cup-text-layer--pi .cup-presence-dim-overlay {
   transition: background 0.25s linear;
+}
+
+/* Kết quả lệnh ngoại tuyến (KA89 / N93): luôn nằm ở vùng trên đầu, không che mắt và miệng Lyra */
+.cup-offline-result-banner {
+  z-index: 17;
+  opacity: 1;
+  transition: none;
+}
+
+.cup-offline-result-banner--shifted {
+  top: calc(var(--cup-scale-unit, 1px) * 390);
+}
+
+.cup-offline-result-banner--ok {
+  background: rgba(10, 14, 24, 0.94);
+  border: calc(var(--cup-scale-unit, 1px) * 4) solid rgba(var(--cup-speaking-rgb, 60, 200, 255), 0.85);
+  color: #f0f9ff;
+}
+
+.cup-offline-result-banner--error {
+  background: rgba(var(--cup-muted-rgb, 220, 20, 40), 0.92);
+  border: calc(var(--cup-scale-unit, 1px) * 5) solid var(--cup-muted-hex, #DC1428);
+  color: #ffffff;
+}
+
+.cup-offline-result-text {
+  overflow-wrap: break-word;
+  max-width: 100%;
 }
 </style>
