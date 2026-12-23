@@ -65,6 +65,27 @@ describe('avatarDirectorRuntime', () => {
     expect(r.played).toEqual(['shy']);
   });
 
+  it('chuyện buồn: nhả cả cử chỉ vui đang đợi, giữ cử chỉ trung tính', () => {
+    for (const name of ['happy', 'laugh', 'wave', 'wave_bye', 'greet'] as const) {
+      const r = setup();
+      r.runtime.gesture(name);
+      r.runtime.userText('mình buồn quá');
+      expect(r.animation.getActiveGesture(), name).toBeNull();
+    }
+    const calm = setup();
+    calm.runtime.gesture('nod_small');
+    calm.runtime.userText('mình buồn quá');
+    expect(calm.animation.getActiveGesture()).toBe('nod_small');
+
+    const queued = setup();
+    queued.world.walking = true;
+    queued.runtime.gesture('happy');
+    queued.runtime.userText('mình buồn quá');
+    queued.world.walking = false;
+    queued.pass(1000);
+    expect(queued.played).not.toContain('happy');
+  });
+
   it('đang đi thì dừng hẳn mới làm; chờ quá lâu thì bỏ', () => {
     const r = setup();
     r.world.walking = true;
