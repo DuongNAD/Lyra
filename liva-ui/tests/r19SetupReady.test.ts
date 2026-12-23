@@ -120,6 +120,43 @@ describe('R19 — trạng thái sẵn sàng', () => {
   });
 });
 
+describe('R19 — giọng nói sau khi tải', () => {
+  const router = { attempted: true, loaded: true, chatReady: true };
+
+  it.each([
+    ['nạp được Trúc Ly', { ready: true, name: 'Trúc Ly' }, 'Giọng đọc: Trúc Ly.'],
+    ['chỉ có Piper', { ready: true, name: 'Piper' }, 'Giọng đọc: giọng tiêu chuẩn.'],
+    ['chưa nạp được', { ready: false, name: null, reason: 'x' }, 'Chưa nạp được giọng đọc'],
+  ])('%s', async (_ten, voice, cau) => {
+    await mount({ fetch: done(router, { voice }) });
+    await download();
+    expect(text('mota')).toContain('sẵn sàng trò chuyện');
+    expect(text('mota')).toContain(cau);
+  });
+
+  it('bộ nhớ dài hạn vừa tải: nói rõ sẽ bật từ lần mở sau', async () => {
+    await mount({ fetch: done(router, { memoryNeedsRestart: true }) });
+    await download();
+    expect(text('mota')).toContain('Bộ nhớ dài hạn sẽ bật từ lần mở Lyra sau.');
+  });
+
+  it('lõi cũ không gửi trạng thái giọng: không nhắc tới', async () => {
+    await mount({ fetch: done(router) });
+    await download();
+    expect(text('mota')).not.toContain('iọng đọc');
+    expect(text('mota')).not.toContain('Bộ nhớ dài hạn');
+  });
+
+  it('mô tả gói: Trúc Ly thuộc gói Cơ bản, gói Gọn thì không', async () => {
+    const goi = (id: string) => ({ id, totalBytes: 1, missingBytes: 0, missingDownloadableFiles: 0, downloadableFiles: 1, manualFiles: 0 });
+    await mount({ status: { profiles: ['minimal', 'gọn', 'full'].map(goi) } });
+    const ten = [...document.querySelectorAll('.profile-title')].map((e) => e.textContent ?? '');
+    expect(ten[0]).toMatch(/^Cơ bản — .*nói bằng giọng Trúc Ly/);
+    expect(ten[1]).toMatch(/^Gọn — .*không tải giọng Trúc Ly/);
+    expect(ten[2]).toMatch(/^Đầy đủ — gói Cơ bản, thêm/);
+  });
+});
+
 describe('R19 — tải lỗi và huỷ', () => {
   it('không đăng ký được listener: mở lại các nút và báo lỗi', async () => {
     await mount({ missing: true, listen: () => Promise.reject(new Error('cấm listen')) });

@@ -184,6 +184,71 @@ fn gpu_layers_theo_vram(vram_trong: u64, can: u64) -> u32 {
     99
 }
 
+fn env_path(key: &str, mac_dinh: &str) -> String {
+    crate::resolve_resource_path(&std::env::var(key).unwrap_or_else(|_| mac_dinh.to_string()))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn dung_tts(
+    player: tts::audio::TtsAudioPlayer,
+    crypto: &crate::crypto::EncryptionEngine,
+) -> Result<tts::TtsManager, String> {
+    tts::TtsManager::from_bin_with_player_and_crypto(
+        std::path::PathBuf::from(env_path("LIVA_TTS_MODEL_PATH", "models/kokoro-v1.0.onnx")),
+        crate::paths::tts_voice_path(),
+        player,
+        crypto,
+    )
+}
+
+/// Nạp phần nghe và nói còn thiếu ngay sau khi màn cài tải xong.
+///
+/// Lúc khởi động lần đầu chưa có tệp nào, nên giọng đọc, bộ nghe và bộ nhận biết
+/// lúc nói đều trống; không gọi hàm này thì phải mở lại Lyra mới nghe và nói được.
+/// Phần đã nạp thì giữ nguyên. Trả về tên giọng đọc tiếng Việt đang dùng.
+pub async fn nap_thoai_con_thieu(state: &Arc<AppState>) -> Result<Option<String>, String> {
+    let thieu_giong = state
+        .tts
+        .lock()
+        .await
+        .as_ref()
+        .is_none_or(tts::TtsManager::thieu_giong_viet);
+    let (player, crypto) = (state.tts_player.clone(), state.crypto.clone());
+    let (stt_dir, tts_moi, thoai) = tokio::task::spawn_blocking(move || {
+        let stt_dir = env_path("LIVA_STT_MODEL_DIR", "models/nemotron-asr");
+        let tts_moi = thieu_giong.then(|| dung_tts(player, &crypto));
+        let thoai = webrtc::session::VoiceRuntimeComponents::from_env(&stt_dir);
+        (stt_dir, tts_moi, thoai)
+    })
+    .await
+    .map_err(|e| format!("Tác vụ nạp giọng nói hỏng: {e}"))?;
+
+    state.stt.lock().await.doc_lai_model(&stt_dir);
+    {
+        let mut vad = state.vad.lock().await;
+        *vad = vad.take().or(thoai.vad);
+    }
+    {
+        let mut denoiser = state.denoiser.lock().await;
+        *denoiser = denoiser.take().or(thoai.denoiser);
+    }
+    {
+        let mut turn_shadow = state.turn_shadow.lock().await;
+        *turn_shadow = turn_shadow.take().or(thoai.turn_shadow);
+    }
+
+    let mut tts = state.tts.lock().await;
+    if let Some(moi) = tts_moi {
+        let mut moi = moi?;
+        if let Some(cu) = tts.as_ref() {
+            moi.giu_lua_chon_cua(cu);
+        }
+        *tts = Some(moi);
+    }
+    Ok(tts.as_ref().and_then(tts::TtsManager::ten_giong_viet))
+}
+
 pub fn build_app_state() -> Result<Boot, BootError> {
     // Mặc định neo vào `data_dir()` — KHÔNG phải đường dẫn tương đối theo cwd.
     //
@@ -296,13 +361,7 @@ pub fn build_app_state() -> Result<Boot, BootError> {
     // Đường dẫn model tương đối phải resolve theo gốc repo THẬT: gateway chạy
     // từ repo root hoặc liva-native-core, còn Tauri chạy với cwd =
     // liva-desktop/src-tauri.
-    let env_path = |key: &str, mac_dinh: &str| -> String {
-        crate::resolve_resource_path(&std::env::var(key).unwrap_or_else(|_| mac_dinh.to_string()))
-            .to_string_lossy()
-            .into_owned()
-    };
     let stt_model_dir = env_path("LIVA_STT_MODEL_DIR", "models/nemotron-asr");
-    let tts_model_path = env_path("LIVA_TTS_MODEL_PATH", "models/kokoro-v1.0.onnx");
     let tts_voice_path_buf = crate::paths::tts_voice_path();
     if !tts_voice_path_buf.exists() {
         tracing::warn!(
@@ -310,17 +369,11 @@ pub fn build_app_state() -> Result<Boot, BootError> {
             tts_voice_path_buf.display()
         );
     }
-    let tts_voice_path = tts_voice_path_buf.to_string_lossy().into_owned();
 
     let stt_manager = stt::SttManager::new(&stt_model_dir);
     let tts_player = tts::audio::TtsAudioPlayer::on_demand();
     tts_player.set_volume(tts::configured_tts_volume().0);
-    let tts_manager = match tts::TtsManager::from_bin_with_player_and_crypto(
-        &tts_model_path,
-        &tts_voice_path,
-        tts_player.clone(),
-        &boot_crypto.engine,
-    ) {
+    let tts_manager = match dung_tts(tts_player.clone(), &boot_crypto.engine) {
         Ok(m) => Some(m),
         Err(e) => {
             error!("Không khởi tạo được TtsManager: {e}. Lệnh TTS sẽ báo lỗi.");
@@ -1112,8 +1165,7 @@ mod tests {
         assert_eq!(super::gpu_layers_theo_vram(u64::MAX, u64::MAX), 0);
     }
 
-    #[tokio::test]
-    async fn check_voice_idle_unload_non_blocking_when_locked() {
+    fn state_chua_co_model() -> Arc<AppState> {
         let db = db::DatabasePool::new_in_memory().expect("in-memory db");
         let stt_manager = stt::SttManager::new("non_existent_dir");
         let capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
@@ -1121,7 +1173,7 @@ mod tests {
             8,
             crate::vision::capture::PixelFormat::Rgba,
         ));
-        let state = Arc::new(AppState {
+        Arc::new(AppState {
             db,
             crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
             stt: tokio::sync::Mutex::new(stt_manager),
@@ -1140,7 +1192,37 @@ mod tests {
             embedder: AppState::empty_embedder(),
             active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
             cua: AppState::mock_cua(),
-        });
+        })
+    }
+
+    /// Chạy được cả trên máy có model lẫn CI không có: chỉ khoá phần không phụ thuộc tệp.
+    #[tokio::test]
+    async fn nap_thoai_sau_khi_tai_dung_lai_giong_va_giu_lua_chon() {
+        let state = state_chua_co_model();
+        let ten = nap_thoai_con_thieu(&state).await.expect("dựng lại giọng");
+        {
+            let mut tts = state.tts.lock().await;
+            let tts = tts.as_mut().expect("trước đó chưa có TtsManager");
+            assert_eq!(tts.ten_giong_viet(), ten);
+            tts.set_language("en");
+            tts.set_speech_rate(1.25).expect("tốc độ hợp lệ");
+        }
+        assert_ne!(
+            state.stt.lock().await.model_dir.to_str(),
+            Some("non_existent_dir"),
+            "bộ nghe phải trỏ lại tới nơi vừa tải"
+        );
+
+        assert_eq!(nap_thoai_con_thieu(&state).await, Ok(ten));
+        let tts = state.tts.lock().await;
+        let tts = tts.as_ref().expect("vẫn còn TtsManager");
+        assert_eq!(tts.language(), "en");
+        assert_eq!(tts.speech_rate(), 1.25);
+    }
+
+    #[tokio::test]
+    async fn check_voice_idle_unload_non_blocking_when_locked() {
+        let state = state_chua_co_model();
 
         // Simulate active transcription by holding state.stt lock
         let stt_guard = state.stt.lock().await;
