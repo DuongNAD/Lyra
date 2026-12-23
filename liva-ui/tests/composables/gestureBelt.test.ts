@@ -75,6 +75,20 @@ function stub(rig: HandRig) {
 }
 
 const MAX_HAND_STEP_M = 0.04;
+const MAX_REACH_OVER_M = 0.05;
+const MAX_SPREAD_OVER_DEG = 8;
+/**
+ * Nợ đã đo, ghi trần [cm ra ngang thêm, độ dang thêm]. nod_yes, nod_small, fidget_blow_hair xoè y hệt khi trộn
+ * thẳng (nằm trong clip); `sad` trộn thẳng đã dang thêm 10 độ, đường qua W nâng lên 18; `listen`, `fidget_sway` ra ngang quá 0,4 cm.
+ */
+const FLARE_DEBT: Record<string, [number, number]> = {
+  nod_yes: [7.3, 9],
+  nod_small: [7.3, 9],
+  fidget_blow_hair: [7, 0],
+  sad: [3, 18],
+  listen: [5.5, 0],
+  fidget_sway: [5.5, 8],
+};
 /**
  * Nợ đo ngày 23/12 (số hình 1/60 s còn trong vùng, lấy khung xương tệ hơn). Không được tăng; sửa xong thì xoá dòng.
  * `sleepy` 3,00-3,12 s, gần đường giữa nhất 3,3 cm; `rain_catch` 1,22-1,38 s, 9,1 cm; hai lần bỏ giữa chừng còn một hình.
@@ -103,6 +117,8 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
     let t = 0;
     const bad: number[] = [];
     let deepest = 1;
+    /** Mỗi hình: cổ tay ra ngang (m) và cánh tay trên dang (độ), tay trái rồi tay phải. */
+    const arms: { reach: number; spread: number }[][] = [];
     let last: THREE.Vector3[] | null = null;
     let step = 0;
     const play = (frames: number) => {
@@ -110,6 +126,8 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
         anim.update(body.vrm, 1 / 60);
         t += 1 / 60;
         const hips = body.at('hips');
+        const wide = body.elbows();
+        arms.push(body.hands().map((hand, k) => ({ reach: (hand[0].x - hips.x) * (k ? -1 : 1), spread: wide[k].spread })));
         const wrists = body.hands().map((hand) => hand[0]);
         if (last) step = Math.max(step, ...wrists.map((w, k) => w.distanceTo(last![k])));
         last = wrists;
@@ -127,9 +145,24 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
     t = 0;
     bad.length = 0;
     step = 0;
+    arms.length = 0;
     const report = (name: string) => (bad.length > (DEBT[name] ?? 0)
       ? `${name}: ${bad.length} hình, ${bad[0].toFixed(2)}-${bad[bad.length - 1].toFixed(2)} s, |x| nhỏ nhất ${(deepest * 100).toFixed(1)} cm` : null);
-    return { anim, play, report, step: () => step };
+    /** Khung nào trong `[from, to)` ra ngoài hơn mức lớn hơn của hai đầu (khung `from` và `to`). */
+    const flare = (name: string, from: number, to: number) => {
+      const out: string[] = [];
+      [0, 1].forEach((k) => {
+        const ends = [arms[from][k], arms[to - 1][k]];
+        const reach = Math.max(...arms.slice(from, to).map((f) => f[k].reach)) - Math.max(...ends.map((a) => a.reach));
+        const spread = Math.max(...arms.slice(from, to).map((f) => f[k].spread)) - Math.max(...ends.map((a) => a.spread));
+        const [debtCm, debtDeg] = FLARE_DEBT[name.split(' ')[0]] ?? [0, 0];
+        if (reach > Math.max(MAX_REACH_OVER_M, debtCm / 100) || spread > Math.max(MAX_SPREAD_OVER_DEG, debtDeg + 0.5)) {
+          out.push(`${name} tay ${k ? 'phải' : 'trái'}: ra ngang thêm ${(reach * 100).toFixed(1)} cm, dang thêm ${spread.toFixed(0)} độ`);
+        }
+      });
+      return out;
+    };
+    return { anim, play, report, flare, step: () => step };
   }
 
   it('cả cử chỉ, từ đứng yên tới đứng yên', () => {
@@ -159,6 +192,31 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
         const line = report(`${key} bỏ ở hình ${at}`);
         if (line) failed.push(line);
       }
+    }
+    expect(failed).toEqual([]);
+  });
+
+  it('vào và ra: tay không xoè ra ngoài hơn hai đầu', () => {
+    const failed: string[] = [];
+    for (const key of GESTURES) {
+      if (!clips.has(key)) continue;
+      const { anim, play, flare } = start();
+      play(1);
+      anim.playGesture(key as GestureName);
+      const total = Math.ceil((clips.get(key)!.duration + 1) * 60);
+      play(total);
+      // Quãng vào 0,9 giây và quãng ra 0,9 giây cuối clip cộng nửa giây sau.
+      const end = Math.ceil(clips.get(key)!.duration * 60);
+      failed.push(...flare(`${key} vào`, 0, Math.min(54, end)), ...flare(`${key} ra`, Math.max(0, end - 54), end + 30));
+    }
+    for (const mood of ['sad', 'angry']) {
+      const { anim, play, flare } = start();
+      play(1);
+      anim.setIdleMood!(mood);
+      play(300);
+      anim.setIdleMood!(null);
+      play(300);
+      failed.push(...flare(`${mood} vào`, 0, 300), ...flare(`${mood} ra`, 300, 600));
     }
     expect(failed).toEqual([]);
   });

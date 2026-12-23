@@ -236,10 +236,27 @@ export function stateArms<P extends Readonly<Partial<Record<string, readonly [nu
   return next as unknown as P;
 }
 
+/** Dáng trung gian của `armsFromHanging`: cánh tay trên đưa ra trước chừng này (độ), khuỷu gập tối đa chừng này. */
+const DEG = Math.PI / 180;
+const VIA_FORWARD_DEG = 6;
+const VIA_FLEX_DEG = 92;
+/** Gập từ chừng này trở lên thì W dang, xoay cánh tay đủ mức; đích gần buông thì W về sát tư thế buông. */
+const VIA_FULL_AT_DEG = 75;
+/** Cánh tay trên dang và xoay ngoài chừng này ở W, để bàn tay đi lên phía ngoài hông, không vào giữa thân. */
+const VIA_ABDUCT_DEG = 10;
+const VIA_TWIST_DEG = 40;
+
+const qc = new THREE.Quaternion();
+const qd = new THREE.Quaternion();
+const AXIS_X = new THREE.Vector3(1, 0, 0);
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
+const AXIS_Y = new THREE.Vector3(0, 1, 0);
+
 /**
- * Đường giữa tay buông và dáng tay của cử chỉ, cùng đường với dáng trạng thái: khuỷu gập trước, bàn tay đi
- * sát sườn, vòng ngoài hông; chiều ra đi ngược lại. Trộn thẳng thì bàn tay đi ngang trước quần. `progress`
- * 0 là đứng yên, 1 là đúng dáng `pose`; tay vốn đang buông ở dáng đó thì giữ cách trộn cũ trong `out`.
+ * Đường giữa tay buông và dáng tay của cử chỉ, đi như người thật: cánh tay trên giữ sát sườn, khuỷu gập trước
+ * cho cẳng tay chĩa ra trước (dáng trung gian W), rồi mới tới đích. Bézier bậc hai trên quaternion, chiều ra
+ * chạy ngược đúng đường vào. `progress` 0 là đứng yên, 1 là đúng dáng `pose`. Chỉ đổi cánh tay trên và cẳng
+ * tay; vai, cổ tay, ngón và tay vốn đang buông ở dáng đó giữ cách trộn thẳng trong `out`.
  */
 export function armsFromHanging<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
   out: P,
@@ -247,14 +264,34 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
   pose: P,
   progress: number,
 ): P {
-  const target = { ...rest, ...pose };
-  // Cả hai vòng tay (nghĩ và nói/nghe) cộng lại: cử chỉ đi mọi phía, một vòng không đủ kéo tay ra ngoài.
-  const bow = bowShape(smoother(progress));
-  const path = bowArms(phaseArms(out, rest, target, progress), bow, bow) as unknown as Record<string, Angles>;
+  const t = smoother(Math.min(1, Math.max(0, progress)));
   const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
+  const target = { ...rest, ...pose };
   for (const side of ['left', 'right'] as const) {
-    if (isArmHanging(pose, side)) continue;
-    for (const bone of Object.keys(path)) if (bone.startsWith(side) && ARM_BONE_PATTERN.test(bone)) next[bone] = path[bone];
+    if (isArmHanging(target, side)) continue;
+    const s = side === 'left' ? 1 : -1;
+    // Đích thấp hơn khuỷu thì W gập ít lại cho ngang đích, khỏi nhấc quá rồi hạ.
+    const deep = (wristBelowShoulder(target, side) - DEFAULT_ARM_LENGTHS.upper) / DEFAULT_ARM_LENGTHS.lower;
+    const flex = Math.min(VIA_FLEX_DEG, Math.acos(Math.min(1, Math.max(-1, deep))) / DEG);
+    const k = Math.min(1, flex / VIA_FULL_AT_DEG);
+    for (const part of ['UpperArm', 'LowerArm'] as const) {
+      const bone = `${side}${part}`;
+      const a = rest[bone] ?? [0, 0, 0];
+      const b = target[bone] ?? [0, 0, 0];
+      qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
+      qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
+      if (part === 'UpperArm') qc.setFromAxisAngle(AXIS_X, -(k * VIA_FORWARD_DEG) * DEG);
+      else qc.setFromAxisAngle(AXIS_Y, -s * (flex) * DEG);
+      qc.multiply(qa);
+      if (part === 'UpperArm') {
+        qd.setFromAxisAngle(AXIS_Z, s * (k * VIA_ABDUCT_DEG) * DEG);
+        qc.premultiply(qd).multiply(qd.setFromAxisAngle(AXIS_X, -(k * VIA_TWIST_DEG) * DEG));
+      }
+      qd.copy(qc).slerp(qb, t);
+      qa.slerp(qc, t).slerp(qd, t);
+      e.setFromQuaternion(qa, 'XYZ');
+      next[bone] = [e.x, e.y, e.z];
+    }
   }
   return next as unknown as P;
 }
