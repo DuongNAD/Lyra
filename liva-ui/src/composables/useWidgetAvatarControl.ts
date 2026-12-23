@@ -251,7 +251,6 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
     engineRef.value?.setThinking?.(val);
     // Không `triggerMotion` lúc bắt đầu nghĩ: nó loé mặt vui ngay khi người dùng vừa kể chuyện buồn.
     // Đứng yên trong lúc nghĩ để người dùng còn đọc được câu trả lời đang tới;
-    // chỉ đi lang thang lại khi không có hành động theo ngữ cảnh đang chạy.
     if (val) {
       engineRef.value?.stopMoving?.();
     } else if (previous) {
@@ -265,8 +264,7 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
 
   // Xả hoạt ảnh chờ và chạy hoạt ảnh đã hoãn khi trình bày tool kết thúc (K172)
   watch(toolPresentationActive, (val, previous) => {
-    if (val) {
-    } else if (previous) {
+    if (!val && previous) {
       if (pendingAvatarAnimationId !== null && !isThinking.value) {
         const id = pendingAvatarAnimationId;
         pendingAvatarAnimationId = null;

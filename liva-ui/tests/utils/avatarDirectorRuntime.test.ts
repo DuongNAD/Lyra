@@ -88,7 +88,7 @@ describe('avatarDirectorRuntime', () => {
     expect(r.pass(500)).toMatchObject({ x: 0.4 });
     r.pass(120_000);
     expect(r.played.length).toBeGreaterThan(0);
-    expect(r.runtime.faceMood()).toBeNull();
+    expect(r.runtime.stance()).toBe('normal');
   });
 
   it('tính cách theo model: Bellatrix đúng 1,0, Taygeta nhanh hơn', () => {
