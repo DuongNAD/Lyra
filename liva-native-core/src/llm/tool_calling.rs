@@ -2000,13 +2000,6 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// Nợ M10 — CƯỠNG CHẾ truy hồi: catalog nội bộ không được dài hơn `DEFAULT_TOP_K`.
-    ///
-    /// Từ lúc số tool vượt top-k, thứ hạng embedder âm thầm loại tool khỏi prompt
-    /// ở mọi lượt — "LIVA không hiểu lệnh" mà không có lỗi nào để nhìn. Test này
-    /// biến điều kiện cam kết trong U19 ("thêm tool phải đo lại tầng 1") thành
-    /// gate cứng: thêm tool mới mà không nâng `DEFAULT_TOP_K` (hoặc bớt tool) thì
-    /// đỏ ngay tại đây, kèm chỉ dẫn cách xử.
     #[test]
     fn cau_hoi_thoi_tiet_go_chu_chi_goi_cong_cu_cho_chu_may() {
         use crate::authorization::{DynamicToolPruner, Principal};
@@ -2031,6 +2024,13 @@ mod tests {
         assert!(loi.contains("Không chạy được") && loi.contains("mất mạng"));
     }
 
+    /// Nợ M10 — CƯỠNG CHẾ truy hồi: catalog nội bộ không được dài hơn `DEFAULT_TOP_K`.
+    ///
+    /// Từ lúc số tool vượt top-k, thứ hạng embedder âm thầm loại tool khỏi prompt
+    /// ở mọi lượt — "LIVA không hiểu lệnh" mà không có lỗi nào để nhìn. Test này
+    /// biến điều kiện cam kết trong U19 ("thêm tool phải đo lại tầng 1") thành
+    /// gate cứng: thêm tool mới mà không nâng `DEFAULT_TOP_K` (hoặc bớt tool) thì
+    /// đỏ ngay tại đây, kèm chỉ dẫn cách xử.
     #[test]
     fn catalog_noi_bo_khong_duoc_dai_hon_top_k() {
         let server = crate::mcp::server::NativeMcpServer::new("/tmp/liva-m10-guard");

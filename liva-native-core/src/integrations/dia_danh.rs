@@ -9,6 +9,8 @@
 //! 51 m dưới chân núi).
 
 use crate::wake::normalize_for_match;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// (tỉnh, nơi tra, vĩ độ, kinh độ, bí danh đã bỏ dấu). Tỉnh để trống khi trùng tên nơi tra. Có cả tên
 /// tỉnh trước sáp nhập 2025 vì người dùng vẫn hỏi bằng tên cũ.
@@ -181,6 +183,36 @@ fn tach_thanh(tu: &str) -> (String, usize) {
 /// Tên nơi cũng là từ thường hoặc tên người: chỉ nhận khi vị trí trong câu cho thấy là nơi chốn.
 const TRUNG_TU_THUONG: [&str; 3] = ["vinh", "hoa binh", "thai binh"];
 
+/// Một tên trong bảng, đã chuẩn hoá sẵn từng từ.
+struct TenSan {
+    khong_dau: Vec<String>,
+    thanh: Vec<(String, usize)>,
+    la_bi_danh: bool,
+}
+
+/// Tên theo từ đầu đã bỏ dấu. Hàm dò chạy ở mỗi câu hỏi thời tiết, chuẩn hoá lại cả bảng ở từng từ thì
+/// mất hơn 1 ms (bản debug).
+static TEN_THEO_TU_DAU: LazyLock<HashMap<String, Vec<TenSan>>> = LazyLock::new(|| {
+    let mut bang: HashMap<String, Vec<TenSan>> = HashMap::new();
+    for &(tinh, noi, _, _, bi_danh) in &DIA_DANH {
+        for (ten, la_bi_danh) in [(tinh, false), (noi, false)]
+            .into_iter()
+            .chain(bi_danh.iter().map(|b| (*b, true)))
+        {
+            let tu = tach_tu(ten);
+            let khong_dau: Vec<String> = tu.iter().map(|(_, t)| normalize_for_match(t)).collect();
+            if let Some(dau) = khong_dau.first() {
+                bang.entry(dau.clone()).or_default().push(TenSan {
+                    thanh: tu.iter().map(|(_, t)| tach_thanh(t)).collect(),
+                    khong_dau,
+                    la_bi_danh,
+                });
+            }
+        }
+    }
+    bang
+});
+
 /// Vị trí byte của mọi địa danh trong bảng có mặt trong câu, mỗi chỗ lấy tên dài nhất.
 ///
 /// STT hay nghe nhầm chữ đứng trước tên ("ở Đà Nẵng" thành "tổ Đà Nẵng"), nên tìm chính cái tên thay
@@ -189,25 +221,22 @@ pub(crate) fn tim_trong_cau(cau: &str) -> Vec<std::ops::Range<usize>> {
     let tu = tach_tu(cau);
     let khong_dau: Vec<String> = tu.iter().map(|(_, t)| normalize_for_match(t)).collect();
     let thuong: Vec<String> = tu.iter().map(|(_, t)| t.to_lowercase()).collect();
-    let khop = |i: usize, ten: &str, la_bi_danh: bool| -> Option<usize> {
-        let ten = tach_tu(ten);
-        let n = ten.len();
+    let khop = |i: usize, ten: &TenSan| -> Option<usize> {
+        let n = ten.khong_dau.len();
         let doan = tu.get(i..i + n)?;
-        if n == 0
-            || !ten
-                .iter()
-                .zip(&khong_dau[i..i + n])
-                .all(|((_, t), k)| normalize_for_match(t) == *k)
-        {
+        if ten.khong_dau[..] != khong_dau[i..i + n] {
             return None;
         }
         let dung_dau = ten
+            .thanh
             .iter()
             .zip(doan)
-            .all(|((_, a), (_, b))| tach_thanh(a) == tach_thanh(b));
+            .all(|(a, (_, b))| *a == tach_thanh(b));
         let viet_hoa = doan.iter().all(|(_, t)| t.starts_with(char::is_uppercase));
-        let chac =
-            la_bi_danh || dung_dau || doan.iter().all(|(_, t)| t.is_ascii()) || (n > 1 && viet_hoa);
+        let chac = ten.la_bi_danh
+            || dung_dau
+            || doan.iter().all(|(_, t)| t.is_ascii())
+            || (n > 1 && viet_hoa);
         if !chac {
             return None;
         }
@@ -243,15 +272,9 @@ pub(crate) fn tim_trong_cau(cau: &str) -> Vec<std::ops::Range<usize>> {
     let mut thay = Vec::new();
     let mut i = 0;
     while i < tu.len() {
-        let dai = DIA_DANH
-            .iter()
-            .flat_map(|&(tinh, noi, _, _, bi_danh)| {
-                [(tinh, false), (noi, false)]
-                    .into_iter()
-                    .chain(bi_danh.iter().map(|b| (*b, true)))
-            })
-            .filter_map(|(ten, la_bi_danh)| khop(i, ten, la_bi_danh))
-            .max();
+        let dai = TEN_THEO_TU_DAU
+            .get(&khong_dau[i])
+            .and_then(|ds| ds.iter().filter_map(|ten| khop(i, ten)).max());
         // "Đường Điện Biên Phủ" là tên đường.
         if let Some(n) = dai
             && (i == 0 || thuong[i - 1] != "đường")
@@ -264,20 +287,27 @@ pub(crate) fn tim_trong_cau(cau: &str) -> Vec<std::ops::Range<usize>> {
     thay
 }
 
+/// Khoá của [`tra`]: nơi tra, tỉnh và bí danh.
+static NOI_THEO_KHOA: LazyLock<HashMap<String, (f64, f64, String)>> = LazyLock::new(|| {
+    let mut bang = HashMap::new();
+    for &(tinh, noi, lat, lon, bi_danh) in &DIA_DANH {
+        let mut them = |k: String, nhan: String| {
+            bang.entry(k).or_insert((lat, lon, nhan));
+        };
+        them(khoa(noi), noi.to_string());
+        if !tinh.is_empty() {
+            them(khoa(tinh), format!("{noi}, {tinh}"));
+        }
+        for b in bi_danh {
+            them(b.to_string(), noi.to_string());
+        }
+    }
+    bang
+});
+
 /// Toạ độ và tên để đọc lên. Hỏi cả tỉnh thì ghi rõ thành phố đã tra: "Đà Lạt, Lâm Đồng".
 pub(crate) fn tra(ten: &str) -> Option<(f64, f64, String)> {
-    let k = khoa(ten);
-    DIA_DANH.iter().find_map(|&(tinh, noi, lat, lon, bi_danh)| {
-        if khoa(noi) == k {
-            return Some((lat, lon, noi.to_string()));
-        }
-        if !tinh.is_empty() && khoa(tinh) == k {
-            return Some((lat, lon, format!("{noi}, {tinh}")));
-        }
-        bi_danh
-            .contains(&k.as_str())
-            .then(|| (lat, lon, noi.to_string()))
-    })
+    NOI_THEO_KHOA.get(&khoa(ten)).cloned()
 }
 
 /// Tên nước ngoài viết theo tiếng Việt mà Open-Meteo không biết hoặc hiểu nhầm.
