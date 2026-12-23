@@ -172,6 +172,51 @@ function solveFrame(rig: HandRig, local: Map<string, THREE.Quaternion>): Frame {
   return frame;
 }
 
+/** Trần độ dạng tay khai theo nhân vật (rad). */
+const MAX_SPREAD = 0.35;
+
+/**
+ * Dạng bắp tay ra ngoài thêm `radians` cho thân mặc váy hay áo phồng (nhân vật tự khai `dangTay`).
+ * Độ dạng nhả dần về 0 khi bắp tay giơ lên, khi bàn tay ở ngang ngực trở lên hoặc vào giữa thân:
+ * những dáng đó không chạm váy, và dạng thêm thì hở chỗ hai tay chạm nhau.
+ */
+export function spreadArms(clip: RetargetedClip, target: HandRig, radians: number, vrm0 = false): RetargetedClip {
+  if (!(radians > 0) || REQUIRED.some((bone) => !target[bone])) return clip;
+  const amount = Math.min(radians, MAX_SPREAD);
+  const tracks = clip.tracks as Record<string, { times: number[]; values: number[] } | undefined>;
+  const flip = (q: THREE.Quaternion) => (vrm0 ? q.set(-q.x, q.y, -q.z, q.w) : q);
+  const chain = BONES.filter((bone) => tracks[bone]?.times.length);
+  const out: typeof tracks = {};
+  for (const side of SIDES) {
+    const track = tracks[`${side}UpperArm`];
+    if (!track?.times.length) continue;
+    const outward = side === 'left' ? 1 : -1;
+    const values: number[] = [];
+    for (const time of track.times) {
+      const local = new Map(chain.map((bone) => [bone, flip(sample(tracks[bone]!, time))]));
+      const frame = solveFrame(target, local);
+      const hips = frame.q.get('hips')!;
+      const back = hips.clone().invert();
+      const at = (bone: string) => frame.p.get(bone)!.clone().sub(frame.p.get('hips')!).applyQuaternion(back);
+      const upper = at(`${side}LowerArm`).sub(at(`${side}UpperArm`)).normalize();
+      const hand = at(`${side}Hand`);
+      const chest = at(frame.p.has('chest') ? 'chest' : 'head').y;
+      const waist = frame.p.has('spine') ? at('spine').y : chest / 2;
+      const weight = (1 - smooth(0.7, 1.4, Math.acos(Math.min(1, Math.max(-1, -upper.y)))))
+        * (1 - smooth(waist, Math.max(chest, waist + 0.05), hand.y))
+        * smooth(0.05, 0.12, outward * hand.x);
+      const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(hips);
+      const turned = new THREE.Quaternion().setFromAxisAngle(axis, outward * amount * weight)
+        .multiply(frame.q.get(`${side}UpperArm`)!);
+      const parent = frame.q.get(parentOf(target, `${side}UpperArm`)!)!;
+      const q = flip(parent.clone().invert().multiply(turned));
+      values.push(q.x, q.y, q.z, q.w);
+    }
+    out[`${side}UpperArm`] = { times: track.times, values };
+  }
+  return { ...clip, tracks: { ...tracks, ...out } as RetargetedClip['tracks'] };
+}
+
 /** Giữa lòng bàn tay, khớp gốc ngón, đầu ngón giữa và (khung có ngón trỏ) đầu ngón trỏ: những chỗ có thể là chỗ chạm. */
 function contacts(frame: Frame, side: Side): THREE.Vector3[] {
   const wrist = frame.p.get(`${side}Hand`)!;
