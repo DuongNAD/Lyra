@@ -816,6 +816,16 @@ where
     }
 }
 
+/// Khối `voice` cho Setup: `name` là giọng sẽ đọc tiếng Việt, `reason` khi chưa có.
+fn ket_qua_thoai(ket: Result<Option<String>, String>) -> Value {
+    let (name, reason) = match ket {
+        Ok(Some(name)) => (Some(name), None),
+        Ok(None) => (None, Some("chưa có tệp giọng đọc tiếng Việt".to_string())),
+        Err(why) => (None, Some(why)),
+    };
+    json!({ "ready": name.is_some(), "name": name, "reason": reason })
+}
+
 /// `espeakFound` cho Setup: chỉ có/không, không lộ đường dẫn trên máy.
 fn them_trang_thai_espeak(st: &mut Value, tim_duoc: Option<PathBuf>) {
     if let Some(obj) = st.as_object_mut() {
@@ -933,6 +943,11 @@ pub async fn handle(
                     if tt.failed.is_empty() {
                         gui(json!({ "phase": "loading_router", "done": false }));
                     }
+                    let voice = if tt.failed.is_empty() {
+                        ket_qua_thoai(crate::boot::nap_thoai_con_thieu(&state).await)
+                    } else {
+                        Value::Null
+                    };
                     // Có tệp lỗi thì `nap_router_sau_tai` không gọi closure.
                     let router = nap_router_sau_tai(false, tt.failed.len(), || {
                         crate::try_load_configured_router_model(state.clone(), true)
@@ -947,6 +962,9 @@ pub async fn handle(
                         "skippedManual": tt.skipped_manual,
                         "status": serde_json::to_value(&st).map_err(|e| e.to_string())?,
                         "router": router,
+                        "voice": voice,
+                        // Bộ nhớ dài hạn chỉ gắn vào lõi lúc khởi động.
+                        "memoryNeedsRestart": state.embedder.is_none(),
                         "done": true,
                     });
                     gui(ket.clone());
@@ -1044,6 +1062,18 @@ mod tests {
     async fn n95_engine_da_co_model_thi_van_chat_duoc() {
         let (v, _) = chay_nap(false, 0, Ok(crate::RouterLoadOutcome::AlreadyLoaded)).await;
         assert_eq!(v["chatReady"], true);
+    }
+
+    #[test]
+    fn ket_qua_thoai_chi_bao_san_sang_khi_co_ten_giong() {
+        let co = ket_qua_thoai(Ok(Some("Trúc Ly".into())));
+        assert_eq!(co["ready"], true);
+        assert_eq!(co["name"], "Trúc Ly");
+        for ket in [Ok(None), Err("hỏng".to_string())] {
+            let v = ket_qua_thoai(ket);
+            assert_eq!(v["ready"], false);
+            assert!(v["name"].is_null() && v["reason"].is_string(), "{v}");
+        }
     }
 
     #[test]

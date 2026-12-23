@@ -141,7 +141,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|
-| `LIVA_EMBEDDING_MODEL_DIR` | `models/embedding`, rồi `../` và `../../` | Thư mục `model.onnx` + `tokenizer.json`; thiếu thì RAG không chạy, phần còn lại vẫn chạy | `liva-native-core/src/llm/embedder.rs#resolve_model_dir` |
+| `LIVA_EMBEDDING_MODEL_DIR` | `models/embedding`, dò từ cây nguồn rồi tới thư mục dữ liệu người dùng | Thư mục `model.onnx` + `tokenizer.json`; thiếu thì RAG không chạy, phần còn lại vẫn chạy | `liva-native-core/src/llm/embedder.rs#resolve_model_dir` |
 | `LIVA_EMBEDDING_THREADS` | `1` | Luồng ONNX của embedder | `liva-native-core/src/llm/embedder.rs#EmbeddingEngine::load` |
 | `LIVA_RAG_TOP_K` | `3` | Số ký ức chèn vào prompt; ngoài 1–20 thì dùng 3 | `liva-native-core/src/agent/graph/memory_scope.rs#rag_top_k` |
 | `LIVA_RAG_MIN_SIMILARITY` | `0.832` (`0.0..=1.0`, `0.0` tắt) | K52: ngưỡng tương đồng tối thiểu để ký ức RAG được chèn vào prompt, lọc ký ức lạc đề | `liva-native-core/src/agent/graph/memory_scope.rs#DEFAULT_RAG_MIN_SIMILARITY`, `liva-native-core/src/agent/graph/memory_scope.rs#rag_min_similarity` |
