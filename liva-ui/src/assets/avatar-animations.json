@@ -341,7 +341,7 @@
     "clip": "/animations/lyra/lyra_shy_bashful.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 3200,
+    "durationMs": 4000,
     "cooldownMs": 3000,
     "modelSelectable": false,
     "context": "shy, bashful or gentle empathy",
