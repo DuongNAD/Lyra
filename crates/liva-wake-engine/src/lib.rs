@@ -89,6 +89,52 @@ fn constant_time_eq_ascii(a: &[u8], b: &[u8]) -> bool {
         == 0
 }
 
+/// Trần dung lượng tối đa cho một tệp model đánh thức khi đọc vào bộ nhớ để xác minh không TOCTOU (64 MiB).
+pub const MAX_WAKE_MODEL_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Đọc một lần duy nhất tệp model (có giới hạn `max_bytes`), xác minh SHA-256 hằng thời gian
+/// trên chính buffer byte đó rồi trả `(hex_chữ_thường, bytes)` để nạp ORT không bị TOCTOU.
+pub fn read_and_verify_wake_model_sha256(
+    path: &Path,
+    expected_hex: &str,
+    max_bytes: u64,
+) -> Result<(String, Vec<u8>), String> {
+    let expected = normalize_sha256_hex(expected_hex)?;
+    let display_name = file_display_name(path);
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("không mở được tệp model '{display_name}': {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("không đọc được thông tin tệp model '{display_name}': {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("tệp model '{display_name}' không phải tệp thường"));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "tệp model '{display_name}' vượt trần dung lượng ({} > {max_bytes} byte)",
+            meta.len()
+        ));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    let mut reader = (&mut file).take(max_bytes.saturating_add(1));
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("không đọc được tệp model '{display_name}': {e}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "tệp model '{display_name}' vượt trần dung lượng ({max_bytes} byte)"
+        ));
+    }
+    let actual = bytes_to_lower_hex(&Sha256::digest(&bytes));
+    if constant_time_eq_ascii(actual.as_bytes(), expected.as_bytes()) {
+        Ok((actual, bytes))
+    } else {
+        Err(format!(
+            "SHA-256 không khớp cho '{display_name}': mong đợi {expected}, thực tế {actual}"
+        ))
+    }
+}
+
 /// Xác minh SHA-256 của tệp model đánh thức theo hằng thời gian trước khi nạp ORT.
 /// Trả về chuỗi hex chữ thường đã xác minh; sai băm, thiếu tệp hoặc hex không hợp lệ đều trả `Err`.
 pub fn verify_wake_model_sha256(path: &Path, expected_hex: &str) -> Result<String, String> {
@@ -178,6 +224,21 @@ fn build_single_thread_session_redacted(path: &Path, label: &str) -> Result<Sess
         })
 }
 
+fn build_single_thread_session_from_bytes(
+    bytes: &[u8],
+    label: &str,
+    display_name: &str,
+) -> Result<Session, String> {
+    Session::builder()
+        .map_err(|e| format!("SessionBuilder: {}", e))?
+        .with_intra_threads(1)
+        .map_err(|e| format!("SessionBuilder intra_threads: {}", e))?
+        .with_inter_threads(1)
+        .map_err(|e| format!("SessionBuilder inter_threads: {}", e))?
+        .commit_from_memory(bytes)
+        .map_err(|e| format!("load {label} ({display_name}): {e}"))
+}
+
 fn resolve_bundled_model(env_var: &str, default_name: &str) -> std::path::PathBuf {
     use std::path::PathBuf;
     if let Ok(p) = std::env::var(env_var)
@@ -211,6 +272,12 @@ impl MelspectrogramModel {
 
     fn from_path(path: &Path) -> Result<Self, String> {
         let session = build_single_thread_session_redacted(path, "melspectrogram model")?;
+        Ok(Self { session })
+    }
+
+    fn from_bytes(bytes: &[u8], display_name: &str) -> Result<Self, String> {
+        let session =
+            build_single_thread_session_from_bytes(bytes, "melspectrogram model", display_name)?;
         Ok(Self { session })
     }
 
@@ -256,6 +323,12 @@ impl EmbeddingModel {
 
     fn from_path(path: &Path) -> Result<Self, String> {
         let session = build_single_thread_session_redacted(path, "embedding model")?;
+        Ok(Self { session })
+    }
+
+    fn from_bytes(bytes: &[u8], display_name: &str) -> Result<Self, String> {
+        let session =
+            build_single_thread_session_from_bytes(bytes, "embedding model", display_name)?;
         Ok(Self { session })
     }
 
@@ -434,6 +507,50 @@ impl TrainedWakeDetector {
         Ok(Self {
             mel_model: MelspectrogramModel::from_path(melspec_path)?,
             emb_model: EmbeddingModel::from_path(embedding_path)?,
+            classifiers,
+            ring: VecDeque::with_capacity(RING_LEN),
+            since_last_predict: 0,
+            threshold,
+            cache: Box::default(),
+        })
+    }
+
+    /// Nạp đủ ba model từ các buffer byte đã xác minh SHA-256 trong RAM (loại bỏ TOCTOU giữa bước
+    /// băm và bước mở tệp của ORT). Tên truyền kèm chỉ dùng để hiển thị lỗi/khoá classifier.
+    pub fn from_verified_bytes(
+        melspec: (&str, &[u8]),
+        embedding: (&str, &[u8]),
+        classifiers_input: &[(&str, &[u8])],
+        threshold: f32,
+    ) -> Result<Self, String> {
+        let threshold = validate_wake_threshold(threshold)?;
+        if classifiers_input.is_empty() {
+            return Err("cần ít nhất một tệp classifier".to_string());
+        }
+        let mut classifiers = HashMap::new();
+        for &(raw_name, bytes) in classifiers_input {
+            let display_name = file_display_name(Path::new(raw_name));
+            let key = Path::new(display_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("wakeword")
+                .to_string();
+            let session = build_single_thread_session_from_bytes(
+                bytes,
+                &format!("classifier '{key}'"),
+                display_name,
+            )?;
+            classifiers.insert(key, session);
+        }
+        Ok(Self {
+            mel_model: MelspectrogramModel::from_bytes(
+                melspec.1,
+                file_display_name(Path::new(melspec.0)),
+            )?,
+            emb_model: EmbeddingModel::from_bytes(
+                embedding.1,
+                file_display_name(Path::new(embedding.0)),
+            )?,
             classifiers,
             ring: VecDeque::with_capacity(RING_LEN),
             since_last_predict: 0,
@@ -1155,5 +1272,41 @@ mod tests {
             "error leaked full path: {err}"
         );
         assert!(err.contains("missing_cls.onnx"), "expected basename: {err}");
+    }
+
+    #[test]
+    fn ka96_read_and_verify_rejects_oversize_and_mismatch_and_matches_bytes() {
+        let unique = format!(
+            "liva-wake-read-verify-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let model_path = dir.join("tiny.onnx");
+        let payload = b"0123456789abcdef";
+        std::fs::write(&model_path, payload).expect("write payload");
+        let expected = bytes_to_lower_hex(&Sha256::digest(payload));
+
+        let (hex, got) =
+            read_and_verify_wake_model_sha256(&model_path, &expected, 64).expect("should match");
+        assert_eq!(hex, expected);
+        assert_eq!(got, payload);
+
+        let err_size = read_and_verify_wake_model_sha256(&model_path, &expected, 8)
+            .expect_err("must reject oversize");
+        assert!(err_size.contains("vượt trần"), "{err_size}");
+        assert!(!err_size.contains(&dir.display().to_string()));
+
+        let wrong_hex = "0".repeat(64);
+        let err_hash = read_and_verify_wake_model_sha256(&model_path, &wrong_hex, 64)
+            .expect_err("must reject mismatch");
+        assert!(err_hash.contains("SHA-256"), "{err_hash}");
+        assert!(!err_hash.contains(&dir.display().to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -45,6 +45,8 @@ export interface UseVoicePipelineOptions {
    * Mặc định: true (Full-Duplex chuẩn Blueprint 2026).
    */
   bypassSoftwareMute?: boolean;
+  /** Bản chép CUỐI của một lượt nói (không gọi cho bản tạm). Người nhận không được ghi log chữ. */
+  onFinalTranscript?: (text: string) => void;
 }
 
 export interface UseVoicePipelineReturn {
@@ -426,7 +428,10 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
         if (result && result.isFinal) {
           const text = result[0].transcript.trim();
           if (text) {
-            logger.info('[VoicePipeline] Web Speech transcript received:', text);
+            // Không ghi lời người dùng ra log, chỉ ghi độ dài.
+            logger.info('[VoicePipeline] Web Speech transcript received, chars:', text.length);
+            // Gọi trước khi gửi: gửi xong là Lyra vào trạng thái nghĩ, cử chỉ sẽ bị chặn.
+            options.onFinalTranscript?.(text);
             if (wsRef && wsRef.readyState === WebSocket.OPEN) {
               wsRef.send(JSON.stringify({ event: 'user_voice_command', payload: { text } }));
             }
