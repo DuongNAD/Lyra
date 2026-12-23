@@ -812,6 +812,7 @@ export function use3DModel(
     ny: number,
     windowOffset?: { x: number; y: number }
   ) {
+    director.pointer(nx, ny);
     const offsetX = windowOffset?.x ?? 0;
     const offsetY = windowOffset?.y ?? 0;
     const targetX = windowOffset ? (nx - offsetX) : Math.min(Math.max(nx, 0), 1);
@@ -2312,6 +2313,7 @@ export function use3DModel(
   //  Dispose — Full VRAM Cleanup
   // ═══════════════════════════════════════════
   function dispose() {
+    director.dispose();
     stopRenderLoop();
     stopLipSync();
     stopAudioDrivenLipSync();

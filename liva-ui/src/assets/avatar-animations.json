@@ -990,19 +990,5 @@
     "context": "idle: looks at her nails and giggles",
     "crossfadeInS": 0.35,
     "crossfadeOutS": 0.4
-  },
-  {
-    "id": 362,
-    "key": "fidget_crouch_flower",
-    "kind": "action",
-    "clip": "/animations/lyra/lyra_idle_crouch_flower.vrma",
-    "layer": "full_body",
-    "loop": false,
-    "durationMs": 8800,
-    "cooldownMs": 60000,
-    "modelSelectable": false,
-    "context": "idle: crouches with knees together to admire a flower",
-    "crossfadeInS": 0.35,
-    "crossfadeOutS": 0.4
   }
 ]
