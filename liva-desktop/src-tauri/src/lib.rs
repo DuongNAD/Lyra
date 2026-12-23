@@ -1879,10 +1879,7 @@ pub fn run() {
     if let Some(hex) = &escrow_hex {
         // Vỏ Tauri không có console ⇒ escrow phải qua hộp thoại, nếu không
         // người dùng mất khoá mà không hề biết mình vừa được đưa cho một khoá.
-        liva_native_core::keystore::show_message_box(
-            "Lyra — SAO LƯU khoá mã hoá",
-            &liva_native_core::escrow_message(hex),
-        );
+        liva_native_core::escrow_dialog::show(hex);
     }
     tracing::info!(
         "Khoá mã hoá: nguồn={}, rekey {} fact, {} bản khoá-chết",
@@ -2455,14 +2452,20 @@ mod h2_migration_tests {
     #[test]
     fn recovery_key_khong_duoc_ghi_ra_stderr() {
         let source = include_str!("lib.rs");
-        let forbidden = [
-            "eprint!",
-            "(\"{}\", liva_native_core::",
-            "escrow_message(hex))",
-        ]
-        .concat();
-        assert!(
-            !source.contains(&forbidden),
+        let (_, sau) = source
+            .split_once("if let Some(hex) = &escrow_hex {")
+            .expect("phải có chỗ giao khoá");
+        let lenh: Vec<&str> = sau
+            .split_once('}')
+            .expect("khối giao khoá phải đóng")
+            .0
+            .lines()
+            .map(str::trim)
+            .filter(|dong| !dong.is_empty() && !dong.starts_with("//"))
+            .collect();
+        assert_eq!(
+            lenh,
+            ["liva_native_core::escrow_dialog::show(hex);"],
             "recovery key chỉ được giao one-time qua local secure dialog"
         );
     }
