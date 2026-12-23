@@ -9,6 +9,7 @@ pub mod wake_spotter;
 use dsp::SttDsp;
 use engine::SttEngine;
 use parakeet::ParakeetVi;
+pub(crate) use parakeet::WakeHeard;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -38,8 +39,8 @@ pub(crate) fn prefers_parakeet_vi(configured_engine: Option<&str>) -> bool {
 pub trait ParakeetRecognizer: Send {
     fn transcribe(&mut self, samples: &[f32]) -> Result<String, String>;
     /// Chép một cụm ngắn để tìm tên gọi, không đụng bộ đệm của câu đang nói.
-    fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<String, String> {
-        self.transcribe(samples)
+    fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<WakeHeard, String> {
+        self.transcribe(samples).map(WakeHeard::from)
     }
     fn feed_chunk(
         &mut self,
@@ -54,7 +55,7 @@ impl ParakeetRecognizer for ParakeetVi {
         ParakeetVi::transcribe(self, samples)
     }
 
-    fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<String, String> {
+    fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<WakeHeard, String> {
         ParakeetVi::transcribe_for_wake(self, samples)
     }
 
@@ -434,7 +435,7 @@ impl SttManager {
     /// Tiếng Việt dùng Parakeet: Nemotron chạy theo khối nên hay cụt chữ cuối của cụm ngắn ("Hây lai
     /// ra" còn "Hây lai"). Chỉ nhường Nemotron khi nó đang nạp mà Parakeet thì không, để không nạp
     /// thêm một model lúc máy đã bỏ bớt cho nhẹ RAM.
-    pub fn transcribe_for_wake(&mut self, audio: &[f32]) -> Result<Option<String>, String> {
+    pub fn transcribe_for_wake(&mut self, audio: &[f32]) -> Result<Option<WakeHeard>, String> {
         let prefer_parakeet = self.parakeet.is_some() || self.engine.is_none();
         if prefer_parakeet && self.should_use_parakeet() && self.ensure_parakeet_loaded() {
             self.last_used = Instant::now();
@@ -442,7 +443,8 @@ impl SttManager {
                 return pk.transcribe_for_wake(audio).map(Some);
             }
         }
-        self.feed_audio_inner(audio, true, false)
+        let text = self.feed_audio_inner(audio, true, false)?;
+        Ok(text.map(WakeHeard::from))
     }
 
     fn feed_audio_inner(
@@ -744,7 +746,7 @@ mod tests {
         stt.feed_audio(&full[..16_000], false).unwrap();
         assert_eq!(
             stt.transcribe_for_wake(&utterance(8_000)).unwrap(),
-            Some(String::new())
+            Some(WakeHeard::default())
         );
         stt.feed_audio(&full[16_000..], false).unwrap();
         stt.feed_audio(&[], true).unwrap();
@@ -769,9 +771,14 @@ pub(crate) mod test_support {
         buffer: Vec<f32>,
         pub feed_false_calls: Arc<Mutex<usize>>,
         pub captured_final: Arc<Mutex<Option<Vec<f32>>>>,
+        pub wake: WakeHeard,
     }
 
     impl ParakeetRecognizer for BufferedParakeetDouble {
+        fn transcribe_for_wake(&mut self, _samples: &[f32]) -> Result<WakeHeard, String> {
+            Ok(self.wake.clone())
+        }
+
         fn transcribe(&mut self, _samples: &[f32]) -> Result<String, String> {
             Ok(String::new())
         }
@@ -803,7 +810,14 @@ pub(crate) mod test_support {
     pub(crate) type Probe = (Arc<Mutex<usize>>, Arc<Mutex<Option<Vec<f32>>>>);
 
     pub(crate) fn manager_with_double() -> (SttManager, Probe) {
-        let d = BufferedParakeetDouble::default();
+        manager_hearing(WakeHeard::default())
+    }
+
+    pub(crate) fn manager_hearing(wake: WakeHeard) -> (SttManager, Probe) {
+        let d = BufferedParakeetDouble {
+            wake,
+            ..Default::default()
+        };
         let probe = (d.feed_false_calls.clone(), d.captured_final.clone());
         let mut stt = SttManager::new("models/khong-ton-tai");
         stt.install_parakeet_for_test(Box::new(d));

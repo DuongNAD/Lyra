@@ -33,6 +33,36 @@ use super::wake_spotter::WakeSpotter;
 /// Chữ trả về khi nghe ra tên gọi theo âm; nằm trong cụm mặc định của `wake.rs`.
 pub const WAKE_TRANSCRIPT: &str = "Hey Lyra";
 
+/// Kết quả nghe một cụm ngắn để tìm tên gọi.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WakeHeard {
+    pub text: String,
+    /// Mẫu bắt đầu câu lệnh nói liền sau tên gọi, nếu có.
+    pub command_at: Option<usize>,
+}
+
+impl From<String> for WakeHeard {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            command_at: None,
+        }
+    }
+}
+
+/// Chỗ nhỏ tiếng nhất (cửa sổ 20 ms) trong `[from, to)`, để cắt giữa hai từ chứ không giữa một từ.
+fn quietest_point(samples: &[f32], from: usize, to: usize) -> usize {
+    const WINDOW: usize = 320;
+    let to = to.min(samples.len());
+    let from = from.min(to);
+    samples[from..to]
+        .chunks_exact(WINDOW)
+        .map(|w| w.iter().map(|s| s * s).sum::<f32>())
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(from, |(i, _)| from + i * WINDOW)
+}
+
 const N_MELS: usize = 80;
 const FFT_SIZE: usize = 512;
 const WIN_LENGTH: usize = 400;
@@ -320,10 +350,10 @@ impl ParakeetVi {
     /// Chép một cụm ngắn để tìm tên gọi. Nghe ra "hây lai ra" (đọc kiểu Việt của "Hey Lyra") thì trả
     /// thẳng [`WAKE_TRANSCRIPT`]; không thì trả chữ như [`Self::transcribe`]. Không đụng bộ đệm của
     /// câu đang nói.
-    pub fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<String, String> {
+    pub fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<WakeHeard, String> {
         let (feat, t_frames) = self.dsp.log_mel_per_feature(samples);
         if t_frames == 0 {
-            return Ok(String::new());
+            return Ok(WakeHeard::default());
         }
         let (logprobs, out_t, vocab_size) = self.run_onnx(feat, t_frames)?;
         if let Some(hit) = self.wake_spotter.detect(&logprobs, out_t, vocab_size) {
@@ -332,10 +362,19 @@ impl ParakeetVi {
                 phrase = hit.phrase,
                 "Nghe ra tên gọi theo âm"
             );
-            return Ok(WAKE_TRANSCRIPT.to_string());
+            let command = self
+                .wake_spotter
+                .command_after(&logprobs, vocab_size, hit.end);
+            return Ok(WakeHeard {
+                text: WAKE_TRANSCRIPT.to_string(),
+                command_at: command.map(|first| {
+                    let frame = samples.len() / out_t.max(1);
+                    quietest_point(samples, hit.end * frame, (first + 1) * frame)
+                }),
+            });
         }
         let decoded = ctc_decode_with_stats(&self.vocab, &logprobs, out_t, vocab_size);
-        Ok(self.filter_text(decoded, samples.len()))
+        Ok(self.filter_text(decoded, samples.len()).into())
     }
 
     /// Run acoustic DSP and ONNX graph inference on a slice of PCM audio.

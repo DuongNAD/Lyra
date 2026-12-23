@@ -32,6 +32,8 @@ const PHRASES: &[(&str, &[Spellings], f32)] = &[
 pub struct WakeHit {
     pub phrase: &'static str,
     pub score: f32,
+    /// Khung ngay sau cụm.
+    pub end: usize,
 }
 
 struct Phrase {
@@ -43,6 +45,8 @@ struct Phrase {
 
 pub struct WakeSpotter {
     phrases: Vec<Phrase>,
+    /// Mảnh có thể thuộc câu lệnh: `Some(mở đầu một từ?)`. Dấu câu và "ơi" là `None`.
+    command_piece: Vec<Option<bool>>,
     vocab_len: usize,
 }
 
@@ -75,8 +79,17 @@ impl WakeSpotter {
                 })
             })
             .collect();
+        let command_piece = vocab
+            .iter()
+            .map(|p| {
+                let letters = p.trim_start_matches('▁');
+                (letters != "ơi" && letters.chars().any(char::is_alphanumeric))
+                    .then_some(p.starts_with('▁'))
+            })
+            .collect();
         Self {
             phrases,
+            command_piece,
             vocab_len: vocab.len(),
         }
     }
@@ -101,14 +114,38 @@ impl WakeSpotter {
         let start = quiet_starts(rows.iter().map(|(row, best)| row[blank] >= *best));
         self.phrases
             .iter()
-            .map(|p| WakeHit {
-                phrase: p.name,
-                score: phrase_score(&p.words, start.clone(), blank, &at),
+            .map(|p| {
+                let (score, end) = phrase_score(&p.words, start.clone(), blank, &at);
+                WakeHit {
+                    phrase: p.name,
+                    score,
+                    end,
+                }
             })
             .zip(&self.phrases)
             .filter(|(hit, p)| hit.score >= p.threshold)
             .map(|(hit, _)| hit)
             .max_by(|a, b| a.score.total_cmp(&b.score))
+    }
+
+    /// Khung có âm đầu tiên của câu lệnh nói liền sau tên gọi ("Hây lai ra, mở nhạc đi"). Phải có từ
+    /// hai từ trở lên: gọi xong rồi im hay bị chép thêm một mẩu, và mẩu đó không phải câu lệnh.
+    pub fn command_after(&self, logprobs: &[f32], vocab_size: usize, end: usize) -> Option<usize> {
+        let mut words = 0;
+        let mut first = None;
+        let mut previous = None;
+        for (t, row) in logprobs.chunks_exact(vocab_size).enumerate().skip(end) {
+            let best = (0..vocab_size).max_by(|&a, &b| row[a].total_cmp(&row[b]));
+            let piece = best.and_then(|b| *self.command_piece.get(b)?);
+            if best != previous
+                && let Some(starts_word) = piece
+            {
+                words += usize::from(starts_word);
+                first = first.or(Some(t));
+            }
+            previous = best;
+        }
+        first.filter(|_| words >= 2)
     }
 }
 
@@ -129,14 +166,15 @@ fn quiet_starts(is_blank: impl Iterator<Item = bool>) -> Vec<f32> {
 
 /// Viterbi: cụm kết thúc ở khung bất kỳ. `enter[t]` là điểm tốt nhất để từ kế tiếp bắt đầu ở khung
 /// `t`; phần tử cuối là sau khung cuối. Hai từ liền nhau không được chung mảnh ở chỗ nối (có test).
+/// Trả điểm và khung ngay sau cụm.
 fn phrase_score(
     words: &[Vec<Vec<usize>>],
     mut enter: Vec<f32>,
     blank: usize,
     at: &impl Fn(usize, usize) -> f32,
-) -> f32 {
+) -> (f32, usize) {
     let t_frames = enter.len() - 1;
-    for word in words {
+    for (i, word) in words.iter().enumerate() {
         let mut leave = vec![f32::NEG_INFINITY; t_frames + 1];
         for states in word {
             let mut dp = vec![f32::NEG_INFINITY; states.len()];
@@ -152,12 +190,18 @@ fn phrase_score(
                 leave[t + 1] = leave[t + 1].max(dp[states.len() - 1]);
             }
         }
-        for t in 0..t_frames {
-            leave[t + 1] = leave[t + 1].max(leave[t] + at(t, blank));
+        // Sau từ cuối thì thôi, để biết cụm dứt ở đâu.
+        if i + 1 < words.len() {
+            for t in 0..t_frames {
+                leave[t + 1] = leave[t + 1].max(leave[t] + at(t, blank));
+            }
         }
         enter = leave;
     }
-    enter.into_iter().fold(f32::NEG_INFINITY, f32::max)
+    let score = enter.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    // Âm cuối kéo dài nhiều khung thì các khung đó cùng điểm: lấy khung sau cùng.
+    let end = enter.iter().rposition(|s| *s >= score - 1e-3).unwrap_or(0);
+    (score, end)
 }
 
 #[cfg(test)]
@@ -165,7 +209,7 @@ mod tests {
     use super::*;
 
     const VOCAB: &[&str] = &[
-        "▁h", "ây", "▁l", "ai", "▁lại", "▁ra", "▁ơi", "▁x", "▁ch", "ào",
+        "▁h", "ây", "▁l", "ai", "▁lại", "▁ra", "▁ơi", "▁x", "▁ch", "ào", "▁y", "▁.",
     ];
 
     fn spotter() -> WakeSpotter {
@@ -204,6 +248,30 @@ mod tests {
         assert_eq!(detect(&["▁lại", "▁ra", "▁ơi"]).unwrap().phrase, "lai ra ơi");
         let chao = detect(&["▁ch", "ào", "▁l", "ai", "▁ra"]).unwrap();
         assert_eq!(chao.phrase, "chào lai ra");
+    }
+
+    #[test]
+    fn cau_lenh_noi_lien_sau_ten_goi() {
+        let after = |f: &[&str]| {
+            let hit = detect(f).expect("phải nghe ra tên gọi");
+            spotter().command_after(&frames(f), VOCAB.len() + 1, hit.end)
+        };
+        let goi = ["▁h", "ây", "▁l", "ai", "▁ra", "▁ra"];
+        let with = |rest: &[&'static str]| [&goi[..], rest].concat();
+        assert_eq!(after(&with(&["_", "▁x", "▁x", "▁y"])), Some(7));
+        assert_eq!(after(&with(&["▁ơi", "_", "▁x", "▁y"])), Some(8));
+        assert_eq!(after(&with(&["▁x", "_", "▁x"])), Some(6));
+        // "mở" nghe mất đầu còn "ợ": vẫn phải giữ từ chỗ đó.
+        assert_eq!(after(&with(&["ây", "▁x", "▁y"])), Some(6));
+        // Gọi rồi im, gọi "ơi", hoặc chỉ một mẩu thừa thì không phải câu lệnh.
+        for rest in [
+            &[][..],
+            &["_", "▁."],
+            &["▁ơi", "▁."],
+            &["_", "▁x", "▁x", "▁."],
+        ] {
+            assert_eq!(after(&with(rest)), None, "{rest:?}");
+        }
     }
 
     /// "Lại ra ngoài mua cà phê" là câu nói thường (C16), không được coi là gọi tên.
