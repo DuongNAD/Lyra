@@ -4,7 +4,8 @@
  * danh sách dưới đây, và không được chứa symlink. Tên đúng mà nội dung khác (bản chỉ dùng tại máy)
  * cũng bị chặn. Chạy trước `tauri build` (release.yml, `build:ui:goi`, `installer:windows*`).
  *
- * Dùng: node scripts/kiem-goi-vrm.mjs [--hook] [thư-mục-gốc-kho]. Thoát 0 = cho đóng gói, 1 = chặn.
+ * Dùng: node scripts/kiem-goi-vrm.mjs [--hook] [--phai-co] [thư-mục-gốc-kho]. Thoát 0 = cho đóng gói,
+ * 1 = chặn. `--phai-co` (bộ cài gửi người dùng): thiếu bản mặc định ở `TEP_BAT_BUOC` cũng chặn.
  *
  * `--hook` chỉ dành cho `beforeBuildCommand` (mọi `tauri build`). Khi đó, và chỉ khi đó,
  * `LIVA_BAN_DUNG_TAI_MAY=1` cho dựng bản thử trên máy chủ dự án kèm cảnh báo. Máy CI
@@ -47,6 +48,9 @@ function duyet(dir, loi, choPhep, dem) {
   }
 }
 
+/** Đường dẫn app nạp bản mặc định; `--phai-co` đòi đúng tệp này. */
+export const TEP_BAT_BUOC = 'liva-ui/public/models/vrm/bellatrix-0.2.6.vrm';
+
 export const BIEN_TAI_MAY = 'LIVA_BAN_DUNG_TAI_MAY';
 
 export function choBanTaiMay(hook, env) {
@@ -73,6 +77,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     args.find((a) => !a.startsWith('--')) ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..'),
   );
   const { loi, dat } = kiemGoiVrm(goc);
+  if (args.includes('--phai-co') && !dat.includes(path.join(goc, TEP_BAT_BUOC))) {
+    loi.push(
+      `thiếu nhân vật 3D mặc định: đặt tệp đúng sha256 vào ${path.join(goc, TEP_BAT_BUOC)} rồi dựng lại`,
+    );
+  }
   const dong = (ds) => ds.map((l) => `  - ${l}`).join('\n');
   if (choBanTaiMay(hook, process.env)) {
     process.stderr.write(

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { kiemGoiVrm, VRM_DUOC_DONG_GOI } from './kiem-goi-vrm.mjs';
+import { kiemGoiVrm, TEP_BAT_BUOC, VRM_DUOC_DONG_GOI } from './kiem-goi-vrm.mjs';
 import { envPhatHanh } from './tauri-build-phat-hanh.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./kiem-goi-vrm.mjs', import.meta.url));
@@ -79,6 +79,17 @@ test('chế độ chặt không thấy tệp nào: chỉ cảnh báo, thoát 0',
   assert.match(r.stderr, /không thấy tệp \.vrm nào/);
 });
 
+test('--phai-co: thiếu bản mặc định thì thoát 1 và chỉ chỗ đặt; có đúng tệp thì 0', () => {
+  const r = chay(['--phai-co', kho({})]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /đặt tệp đúng sha256 vào .*liva-ui.public.models.vrm.bellatrix-0\.2\.6\.vrm/);
+  // Chỉ có ở dist, hoặc đúng tên sai băm ở đúng chỗ, đều không tính là có.
+  assert.equal(chay(['--phai-co', kho({ 'liva-ui/public/models/vrm/bellatrix-0.2.6.vrm': 'x' })]).status, 1);
+  const goc = kho({ [TEP_BAT_BUOC]: 'dung' });
+  const dat = kiemGoiVrm(goc, { choPhep }).dat;
+  assert.deepEqual(dat, [path.join(goc, TEP_BAT_BUOC)]);
+});
+
 test('--hook cùng LIVA_BAN_DUNG_TAI_MAY=1: cảnh báo, liệt kê tệp, thoát 0', () => {
   const goc = kho({ 'liva-ui/public/models/vrm/thu.vrm': 'x' });
   const r = chay(['--hook', goc], { LIVA_BAN_DUNG_TAI_MAY: '1' });
@@ -101,10 +112,12 @@ test('các lệnh bộ cài gỡ biến tại máy và không dùng --hook', () 
   const doc = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
   const { scripts } = JSON.parse(doc('package.json'));
   for (const ten of ['installer:windows', 'installer:windows:cuda']) {
-    assert.match(scripts[ten], /npm run kiem:vrm && node scripts\/tauri-build-phat-hanh\.mjs/);
+    assert.match(scripts[ten], /npm run kiem:vrm:phai-co && node scripts\/tauri-build-phat-hanh\.mjs/);
     assert.doesNotMatch(scripts[ten], /--hook|npx tauri/);
   }
-  assert.equal(scripts['kiem:vrm'], 'node scripts/kiem-goi-vrm.mjs');
+  assert.equal(scripts['kiem:vrm:phai-co'], 'node scripts/kiem-goi-vrm.mjs --phai-co');
+  assert.match(doc('scripts/build-windows-cuda-release.mjs'), /'scripts\/kiem-goi-vrm\.mjs', '--phai-co'/);
+  assert.doesNotMatch(doc('.github/workflows/release.yml'), /--phai-co|--hook/);
   assert.match(scripts['build:ui:goi'], /kiem:vrm:hook/);
   assert.match(doc('.github/workflows/release.yml'), /run: node scripts\/kiem-goi-vrm\.mjs\n/);
   assert.match(doc('scripts/build-windows-cuda-release.mjs'), /delete buildEnv\.LIVA_BAN_DUNG_TAI_MAY/);

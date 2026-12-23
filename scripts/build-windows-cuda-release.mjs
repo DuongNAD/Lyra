@@ -271,7 +271,7 @@ export function buildStepPlan(opts) {
     'preflight: kiểm CUDAARCHS rỗng, ổ build/tạm ngoài C:, dung lượng đĩa, RAM, CUDA Toolkit',
     'installer-checks: npm run check:installer && npm run test:installer',
     'stage-dlls: node scripts/stage-vc-runtime.mjs (--verify-staged) && node scripts/stage-cuda-redist.mjs',
-    'build-ui: npm run build:ui && node scripts/check-ui-dist.mjs',
+    'build-ui: npm run build:ui && node scripts/check-ui-dist.mjs && node scripts/kiem-goi-vrm.mjs --phai-co',
   ]
   if (!opts.skipCoreBin) {
     steps.push(
@@ -524,6 +524,10 @@ async function main() {
     report.steps.checkUiDist = runChecked(process.execPath, ['scripts/check-ui-dist.mjs'], {
       env: buildEnv,
       label: 'check-ui-dist',
+    }).elapsedSec
+    report.steps.checkVrm = runChecked(process.execPath, ['scripts/kiem-goi-vrm.mjs', '--phai-co'], {
+      env: buildEnv,
+      label: 'kiem-goi-vrm (--phai-co)',
     }).elapsedSec
 
     if (!opts.skipCoreBin) {
