@@ -16,6 +16,8 @@ export interface FaceLifeSink {
 export interface FaceLifeInput {
   /** Độ khép mí của lớp chớp nền (chớp tự nhiên, mí theo hướng nhìn); nhịp chớp chậm không được mở mí ra. */
   lidWeight?: number;
+  /** Tính cách: nhân vào nụ `smile_soft` lúc nghỉ (1 = mức đã duyệt). */
+  restSmile?: number;
   /** Cảm xúc đang hiện (hoặc còn dư âm). */
   mood: EmotionExpression | null;
   happyWeight: number;
@@ -190,7 +192,8 @@ export function createFaceLife(rng: () => number = Math.random) {
       const out = new Map<string, number>();
       if (rest > 0) {
         for (const [name, [idle, speaking]] of Object.entries(REST_FACE)) {
-          out.set(name, rest * (idle + (speaking - idle) * talk));
+          const gain = name === 'smile_soft' ? (input.restSmile ?? 1) : 1;
+          out.set(name, rest * (idle + (speaking - idle) * talk) * gain);
         }
       }
       if (smile > 0) out.set(`happy_mouth_${smileSide}`, smile * FACE_LIFE.smileSkew);

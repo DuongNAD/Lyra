@@ -1574,23 +1574,6 @@ describe('use3DModel', () => {
       modelB.dispose();
     });
 
-    it('covers full updateMicroExpressions cycle (trigger, ramp, hold, fade out, reschedule)', async () => {
-      vi.spyOn(Math, 'random').mockReturnValue(0.1);
-      const { happyHistory, stepFrames } = setupRenderVRM();
-
-      const model = use3DModel();
-      model.initRenderer(document.createElement('canvas'), 800, 600);
-      await model.loadModel('models/avatar.vrm');
-
-      model.startRenderLoop();
-      // nextMicroExprAt = 5.8s, ramp = 0.12s, hold = 0.6s, fade = 0.24s -> 220 frames (8.8s)
-      stepFrames(220);
-      model.stopRenderLoop();
-
-      expect(happyHistory.some((val) => val > 0)).toBe(true);
-      expect(happyHistory[happyHistory.length - 1]).toBe(0);
-      model.dispose();
-    });
   });
 
   describe('U32: thứ tự resetUpperBodyRestPose trước animation.update và quyền sở hữu thân trên', () => {

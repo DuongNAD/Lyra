@@ -1193,7 +1193,7 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
   // 9. U33 — Worker-owned Locomotion Intents & SCREEN_POSITION Sync
   // ═════════════════════════════════════════════════════════════════
   describe('U33 Worker Locomotion Intents', () => {
-    it('gửi đủ 5 lệnh ý định LOCOMOTION_* và đồng bộ SCREEN_POSITION trả về từ worker', () => {
+    it('gửi đủ 4 lệnh ý định LOCOMOTION_* và đồng bộ SCREEN_POSITION trả về từ worker', () => {
       const canvas = document.createElement('canvas');
       const bridge = useAvatarWorkerBridge({ width: 1280, height: 720 });
       bridge.initBridge(canvas);
@@ -1210,6 +1210,8 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
         x: 0.8,
         y: 1.0,
         run: true,
+        reason: undefined,
+        byUser: undefined,
       });
 
       bridge.locomotionJump();
@@ -1217,9 +1219,6 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
 
       bridge.locomotionStop();
       expect(postSpy).toHaveBeenLastCalledWith({ type: 'LOCOMOTION_STOP' });
-
-      bridge.locomotionSetWander(true);
-      expect(postSpy).toHaveBeenLastCalledWith({ type: 'LOCOMOTION_SET_WANDER', enabled: true });
 
       const onSnap = vi.fn();
       bridge.onLocomotionSnapshot(onSnap);

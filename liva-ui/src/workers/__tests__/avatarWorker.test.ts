@@ -787,7 +787,7 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
 
-  it('STOP_AUDIO_LIP_SYNC đưa isAudioActive về false để micro-expression và idle throttle chạy lại (Điểm 8)', async () => {
+  it('STOP_AUDIO_LIP_SYNC đưa isAudioActive về false để idle throttle chạy lại (Điểm 8)', async () => {
     await dispatchWorkerMessage({
       type: 'INIT',
       canvas: {} as OffscreenCanvas,
@@ -829,12 +829,6 @@ describe('avatarWorker.ts', () => {
     const rendersIdle = mockRendererRender.mock.calls.length;
     runStep(0.016, 16);
     expect(mockRendererRender.mock.calls.length).toBe(rendersIdle);
-
-    // Đẩy đủ thời gian (> nextMicroExprAt = 5 + 0.1*8 = 5.8s) -> updateMicroExpressions phải chạy lại
-    for (let i = 0; i < 70; i++) {
-      runStep(0.1, 50);
-    }
-    expect(latestVrm?.expressionManager.values.happy ?? 0).toBeGreaterThan(0);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
@@ -1435,7 +1429,7 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'LOCOMOTION_TELEPORT', x: 0.1, y: 1.0 });
     mockPostMessage.mockClear();
 
-    await dispatchWorkerMessage({ type: 'LOCOMOTION_MOVE_TO', x: 0.25, y: 1.0, run: false });
+    await dispatchWorkerMessage({ type: 'LOCOMOTION_MOVE_TO', x: 0.25, y: 1.0, reason: 'được-gọi' });
 
     const stepFrame = (dtSec: number, stepMs: number) => {
       mockDeltaQueue = [dtSec];
@@ -1476,7 +1470,7 @@ describe('avatarWorker.ts', () => {
       .filter((m) => m.type === 'SCREEN_POSITION');
     expect(idlePosMsgs).toHaveLength(0);
 
-    // Kiểm tra LOCOMOTION_JUMP và LOCOMOTION_SET_WANDER xử lý sạch
+    // Kiểm tra LOCOMOTION_JUMP xử lý sạch
     await dispatchWorkerMessage({ type: 'LOCOMOTION_JUMP' });
     stepFrame(1 / 60, 16);
     expect(mockAnimApi.updateLocomotionStep).toHaveBeenLastCalledWith(
@@ -1485,7 +1479,6 @@ describe('avatarWorker.ts', () => {
       true,
       expect.closeTo(1 / 120, 6)
     );
-    await dispatchWorkerMessage({ type: 'LOCOMOTION_SET_WANDER', enabled: false });
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });

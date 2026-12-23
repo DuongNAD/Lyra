@@ -345,7 +345,7 @@ describe('VRMEngine.vue', () => {
     // 2. Thả chuột để ném avatar về góc
     window.dispatchEvent(new PointerEvent('pointerup', { clientX: 520, clientY: 480 }));
     expect(setDangleStateMock).toHaveBeenCalledWith(false, 0);
-    expect(playGestureMock).toHaveBeenCalledWith('nod');
+    expect(playGestureMock).toHaveBeenCalledWith('nod', undefined);
 
     // 3. Gọi dockToCorner() trực tiếp
     expect((wrapper.vm as any).dockToCorner).toBeDefined();

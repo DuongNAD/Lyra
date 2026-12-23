@@ -6,6 +6,8 @@
  * Idle: OpenSimplex noise-based micro-sway + breathing.
  * FBX: Auto-scale/center via Box3, AnimationMixer for embedded clips.
  */
+import { createDirectorRuntime } from '../utils/avatarDirectorRuntime';
+import type { GestureSource, MoveRequest } from '../utils/avatarDirector';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
@@ -73,9 +75,7 @@ import {
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
 import {
-  easeOutQuad,
   lerp,
-  weightedRandom,
   MAX_SACCADE_AMPLITUDE_DEG,
   SACCADE_JUMP_DURATION_S,
   SACCADE_DRIFT_HALF_LIFE_S,
@@ -90,7 +90,7 @@ import {
 } from '../utils/phonemeLipSync';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
-import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
+import { AvatarMood, keepFaceWithGesture } from '../utils/avatarMood';
 import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
@@ -119,7 +119,6 @@ import {
 import {
   createAvatarIdleLifeLayer,
   IDLE_LIFE_BONES,
-  KA6_IDLE_FIDGET_POOL,
   resolveContactHeadScale,
   resolveIdleLifeContactPreset,
   type IdleLifeBoneName,
@@ -168,7 +167,11 @@ export interface Use3DModelReturn {
   setLocomotionState: (state: LocomotionState, motionWeight?: number) => void;
   stepLocomotion?: (stepDistance: number, speed: number, airborne: boolean, fixedDelta: number) => void;
   setDangleState: (active: boolean, velocityX?: number) => void;
-  playGesture: (name: GestureName) => void;
+  playGesture: (name: GestureName, source?: GestureSource) => void;
+  setPending?: (active: boolean) => void;
+  noteUserText?: (text: string) => void;
+  requestMove?: (request: MoveRequest) => MoveRequest | null;
+  setMoveHandler?: (handler: ((move: MoveRequest) => void) | null) => void;
   allowsJump: () => boolean;
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
@@ -354,6 +357,7 @@ export function use3DModel(
   let groundPatch: AvatarGroundPatch | null = null;
 
   function setGround(weather: GroundWeather | null) {
+    director.signals({ weather });
     if (!weather) {
       if (groundPatch) scene.remove(groundPatch.group);
       groundPatch?.dispose();
@@ -494,6 +498,7 @@ export function use3DModel(
 
   // Tư thế thân thể (đi/chạy/nhảy/vẫy) — xem useAvatarAnimation.ts
   const animation: AvatarAnimationApi = useAvatarAnimation();
+  let moveHandler: ((move: MoveRequest) => void) | null = null;
   const rimState = useAvatarRimState();
 
   // FBX state
@@ -553,7 +558,13 @@ export function use3DModel(
   const faceLife = createFaceLife();
   // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
   const mood = new AvatarMood();
-  const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
+  // Mọi cử chỉ, lệnh đi và nét mặt tự phát đều xin phép bộ điều phối (utils/avatarDirector.ts).
+  const director = createDirectorRuntime({
+    animation,
+    mood,
+    face: emotionLayer,
+    isWalking: () => ['walk', 'run', 'jump'].includes(animation.getState()),
+  });
   const TRIGGER_MOTION_HOLD_S = 0.6;
 
   // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + K241 hành vi hội thoại)
@@ -571,12 +582,6 @@ export function use3DModel(
   const ALIVE_FADE_IN_S = 0.25;
   const ALIVE_BREATH_BONES = ['chest', 'upperChest', 'leftShoulder', 'rightShoulder'] as const;
   const ALIVE_HEAD_BONES = ['neck', 'head'] as const;
-  let microExprTimer = 0;
-  let nextMicroExprAt = 5 + Math.random() * 8; // 5-13s
-  // NOSONAR
-  let activeMicroExpr: string | null = null;
-  let microExprIntensity = 0;
-  let microExprFading = false;
 
   // Spring-damped LookAt state
   let currentYaw = 0;
@@ -1070,6 +1075,7 @@ export function use3DModel(
           aliveLayer.reset();
           idleLifeLayer.reset();
           speechGestureLayer.reset();
+          director.setCharacter(path);
           aliveElapsed = 0;
           applyLightRig(lightRigForModel(gltf.scene));
           applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeProfile);
@@ -1341,8 +1347,9 @@ export function use3DModel(
         // Spring-damped lookAt
         updateSpringLookAt(delta);
 
-        // Micro-expressions
-        updateMicroExpressions(delta);
+        // Lịch rảnh và cử chỉ chờ tới lượt; lệnh đi đã hoãn thì trả về cho nơi giữ locomotion.
+        const move = director.frame(delta);
+        if (move) moveHandler?.(move);
 
         // Emotion layer (setExpression / triggerMotion), yields to face tracking
         keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
@@ -1612,15 +1619,11 @@ export function use3DModel(
 
     const hasAnimationClip = (key: AvatarClipState): boolean =>
       typeof animation.hasClip === 'function' && animation.hasClip(key);
-    const availableFidgets = mood.filterFidgets(
-      KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) => hasAnimationClip(key))
-    );
     const lifeSample = idleLifeLayer.update(safeDelta, {
       isCalmIdle,
       isClipPlaying,
       isHeadDrivenByClip: faceTrackingActive || isHeadDrivenByClip(),
       maskedBones: aliveLayer.getMaskedBones(),
-      availableFidgets,
       breathPhase01: aliveSample.breathPhase,
     });
 
@@ -1662,10 +1665,6 @@ export function use3DModel(
       }
     }
 
-    // 5. KA6: Cử động vặt không lặp từ bộ clip K207/K217 (chỉ khi rảnh hoàn toàn)
-    if (lifeSample.triggeredFidget && hasAnimationClip(lifeSample.triggeredFidget)) {
-      animation.playGesture(lifeSample.triggeredFidget);
-    }
 
     // 6. KA18: Cử chỉ tay & vai theo nhịp lời nói (cộng lên KA6, tự tắt trên hồ sơ Pi/clip toàn thân/dangle)
     const speechSample = speechGestureLayer.update(safeDelta, {
@@ -1679,7 +1678,7 @@ export function use3DModel(
       maskedBones: aliveLayer.getMaskedBones(),
     });
     for (const bone of SPEECH_GESTURE_BONES) {
-      applyAliveBoneOffset(currentVrm, bone, speechSample.boneOffsets[bone], aliveScale);
+      applyAliveBoneOffset(currentVrm, bone, speechSample.boneOffsets[bone], aliveScale * director.amplitude());
     }
 
     // 7. K241 (KA5 Bước 2): Hành vi hội thoại bám lượt lời & che độ trễ (mắt 60% / đầu 40%, clip nghĩ >= 2 s, chớp qua K212)
@@ -1704,9 +1703,9 @@ export function use3DModel(
     if (animation.isGestureActive?.()) {
       // giữ cử chỉ đang chạy
     } else if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
-      animation.playGesture('nod_small');
+      director.gesture('nod_small');
     } else if (behaviorSample.triggeredClip === 'think_curious' && hasAnimationClip('think_curious')) {
-      animation.playGesture('think_curious');
+      director.gesture('think_curious');
     }
     if (behaviorSample.contextualBlinkDelayS !== null) {
       naturalBlink.requestContextualBlink(behaviorSample.contextualBlinkDelayS);
@@ -1821,7 +1820,8 @@ export function use3DModel(
       delta,
       {
         lidWeight: currentAutoBlinkWeight,
-        mood: mood.lingering(),
+        mood: director.faceMood(),
+        restSmile: director.restSmile(),
         happyWeight: emotionLayer.getWeight('happy'),
         speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
         listening: (animation.getListeningWeight?.() ?? 0) > 0.5,
@@ -2103,84 +2103,19 @@ export function use3DModel(
   }
 
   // ═══════════════════════════════════════════
-  //  Micro-Expressions (Idle Personality)
-  // ═══════════════════════════════════════════
-  function updateMicroExpressions(delta: number) {
-    if (!vrm.value?.expressionManager || faceTrackingActive || lipSyncActive || bargeInTimer > 0) return;
-    const em = vrm.value.expressionManager;
-    if (emotionLayer.isActive()) {
-      // Cảm xúc thật đang hiện: bỏ vi biểu cảm đang dở (nếu không nó kẹt ở giá trị cuối).
-      if (activeMicroExpr) {
-        em.setValue(activeMicroExpr, 0);
-        activeMicroExpr = null;
-        microExprTimer = 0;
-      }
-      return;
-    }
-
-    microExprTimer += delta;
-
-    if (!activeMicroExpr) {
-      // Schedule next micro-expression
-      if (microExprTimer >= nextMicroExprAt) {
-        const options = mood.filterMicroExpressions(['happy', 'relaxed', 'surprised']);
-        activeMicroExpr = weightedRandom(
-          options,
-          options.map((name) => MICRO_EXPR_WEIGHTS[name])
-        );
-        microExprIntensity = 0;
-        microExprFading = false;
-        microExprTimer = 0;
-      }
-    } else {
-      // Animate the micro-expression
-      if (!microExprFading) {
-        // Ramp up over ~400ms
-        microExprIntensity += delta / 0.4;
-        const targetIntensity = 0.2 + Math.random() * 0.3; // 0.2-0.5 (subtle)
-        // NOSONAR
-        if (microExprIntensity >= targetIntensity) {
-          microExprIntensity = targetIntensity;
-          microExprFading = true;
-          microExprTimer = 0;
-        }
-        em.setValue(activeMicroExpr, easeOutQuad(microExprIntensity));
-      } else {
-        // Hold for 0.5-1.5s then fade out
-        if (microExprTimer < 0.5 + Math.random()) {
-          // NOSONAR
-          em.setValue(activeMicroExpr, microExprIntensity);
-        } else {
-          // Fade out over ~600ms
-          microExprIntensity -= delta / 0.6;
-          if (microExprIntensity <= 0) {
-            em.setValue(activeMicroExpr, 0);
-            activeMicroExpr = null;
-            microExprTimer = 0;
-            nextMicroExprAt = 5 + Math.random() * 10; // 5-15s until next
-            // NOSONAR
-          } else {
-            em.setValue(activeMicroExpr, easeOutQuad(microExprIntensity));
-          }
-        }
-      }
-    }
-  }
-
-  // ═══════════════════════════════════════════
   //  Trigger Motion & Emotions (EmotionLayer: ramp → hold → fade)
   // ═══════════════════════════════════════════
   function triggerMotion() {
     // Phản ứng ngắn rồi tự tắt; không đè lên cảm xúc setExpression còn đang giữ.
-    const reaction = mood.pickReaction();
+    const reaction = director.stance() === 'normal'
+      ? mood.pickReaction()
+      : { expression: 'relaxed' as const, intensity: 0.2 };
     emotionLayer.pulse(reaction.expression, reaction.intensity, TRIGGER_MOTION_HOLD_S);
   }
 
   function setExpression(emotion: string, intensity?: number, holdMs?: number) {
     const holdS = holdMs === undefined ? undefined : holdMs / 1000;
-    emotionLayer.set(emotion, intensity, holdS);
-    mood.set(emotion, holdS);
-    releaseClashingGesture(mood, animation);
+    director.expression(emotion, intensity, holdS);
   }
 
   // ═══════════════════════════════════════════
@@ -2397,7 +2332,6 @@ export function use3DModel(
     facingTarget = 0;
     facingCurrent = 0;
     faceTrackingActive = false;
-    activeMicroExpr = null;
     saccadesEnabled = true;
     saccadeYaw = 0;
     saccadePitch = 0;
@@ -2469,9 +2403,6 @@ export function use3DModel(
   function setLocomotionState(state: LocomotionState, motionWeight = state === 'idle' ? 0 : 1) {
     animation.setMotionWeight(motionWeight);
     animation.setState(state);
-    if (state !== 'idle') {
-      idleLifeLayer.notifyActivity();
-    }
   }
 
   function stepLocomotion(
@@ -2486,6 +2417,7 @@ export function use3DModel(
   function setDangleState(active: boolean, velocityX = 0) {
     dangleActive = active;
     dangleVelocityX = velocityX;
+    director.signals({ dragging: active });
     if (active) {
       animation.setMotionWeight(1);
       animation.setState('dangle');
@@ -2500,10 +2432,10 @@ export function use3DModel(
   }
 
   function setThinking(active: boolean) {
+    director.signals({ thinking: active });
     conversationalBehavior.setThinking(active);
     if (active) {
       hasExternalLookAtTarget = false;
-      idleLifeLayer.notifyActivity();
       if (!faceTrackingActive) {
         // K241 tầng 1 (0–0,5 s): hướng mắt xác nhận "đã nghe" ngay trước khi sang rời mắt nhận thức
         targetYaw = 0;
@@ -2533,33 +2465,36 @@ export function use3DModel(
     setLocomotionState,
     stepLocomotion,
     setDangleState,
-    playGesture: (name: GestureName) => {
-      idleLifeLayer.notifyActivity();
-      const gesture = mood.resolveGesture(name);
-      if (gesture) animation.playGesture(gesture);
+    playGesture: (name: GestureName, source?: GestureSource) => {
+      director.gesture(name, source);
+    },
+    setPending: (active: boolean) => director.signals({ pending: active }),
+    noteUserText: (text: string) => director.userText(text),
+    requestMove: director.move,
+    setMoveHandler: (handler: ((move: MoveRequest) => void) | null) => {
+      moveHandler = handler;
     },
     /** Đường dự phòng nhảy bằng locomotion ở luồng chính nên hỏi tâm trạng trước. */
     allowsJump: () => mood.resolveGesture('jump') !== null,
     setInspecting: (active: boolean) => {
       inspecting = active;
-      if (active) idleLifeLayer.notifyActivity();
       animation.setInspecting(active);
     },
     setThinking,
     setListening: (active: boolean) => {
+      director.signals({ listening: active });
       conversationalBehavior.setListening(active);
       if (active) {
         hasExternalLookAtTarget = false;
-        idleLifeLayer.notifyActivity();
       }
       animation.setListening?.(active);
     },
     setSpeaking: (active: boolean) => {
+      director.signals({ speaking: active });
       conversationalBehavior.setSpeaking(active);
       speechGestureLayer.notifySpeakingState(active);
       if (active) {
         hasExternalLookAtTarget = false;
-        idleLifeLayer.notifyActivity();
       }
       animation.setSpeaking?.(active);
     },

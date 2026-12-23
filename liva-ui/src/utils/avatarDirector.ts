@@ -118,6 +118,12 @@ export function profileFor(modelPath: string): Personality {
   return /taygeta/i.test(modelPath) ? personalities.taygeta : personalities.bellatrix;
 }
 
+/** Cử chỉ cùng nhóm thì trộn thẳng; khác nhóm phải nhả về dáng đứng rồi mới vào cái mới. */
+export function familyOf(name: string): 'vui' | 'trầm' | 'thường' {
+  if (/^(wave|greet|happy|laugh|nod_eager|welcome_back|chuckle|done|rain_catch|startle|surprised_react)/.test(name)) return 'vui';
+  return /^(console|sad_comfort|apologize)$/.test(name) ? 'trầm' : 'thường';
+}
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /** Bellatrix là mốc đã được duyệt động tác: biên độ và tốc độ của nó đúng bằng 1. */

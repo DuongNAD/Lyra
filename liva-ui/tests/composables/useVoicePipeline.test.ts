@@ -590,7 +590,7 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
       };
       mockGetUserMedia.mockResolvedValue(mockStream);
 
-      const { state, startPipeline, stopPipeline } = useVoicePipeline();
+      const { state, userSpeaking, startPipeline, stopPipeline } = useVoicePipeline();
       const mockWs = {
         readyState: 1, // WebSocket.OPEN
         send: vi.fn(),
@@ -620,6 +620,15 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
       state.value = 'ACTIVE';
       mockProcessor.port.onmessage?.({ data: noisyFrame } as MessageEvent<Float32Array>);
       expect(mockWs.send).toHaveBeenCalled();
+
+      // Tiếng người dùng: mở micro chưa phải "đang nghe", phải có tiếng liền đủ lâu; im 1,2 s thì thôi.
+      expect(userSpeaking.value).toBe(false);
+      for (let i = 0; i < 6; i++) {
+        mockProcessor.port.onmessage?.({ data: noisyFrame } as MessageEvent<Float32Array>);
+      }
+      expect(userSpeaking.value).toBe(true);
+      await vi.advanceTimersByTimeAsync(1300);
+      expect(userSpeaking.value).toBe(false);
 
       // 3. Off state -> should return early
       state.value = 'OFF';

@@ -247,7 +247,7 @@ const pushAssistantLine = (text: string) => {
 // ═══════════════════════════════════════════════════════
 const voice = useVoicePipeline({
   bypassSoftwareMute: true,
-  onFinalTranscript: (text) => avatarSituations.onUserMessage(text),
+  onFinalTranscript: (text) => onUserWords(text),
 });
 const volumeLevel = voice.volumeLevel;
 const wakeWordThreshold = voice.wakeWordThreshold;
@@ -441,8 +441,6 @@ const engineRef = ref<AvatarEngineApi | null>(null);
 
 const {
   avatarControlStream,
-  wanderEnabled,
-  restoreWanderWhenIdle,
   applyAvatarEmotion,
   executeConversationIntent,
   handleAvatarControl,
@@ -455,9 +453,19 @@ const {
   engineRef,
 });
 
-watch(isListening, (val) => {
+// "Đang nghe" là đang có TIẾNG người dùng (VAD), không phải micro đang mở: rảnh tay không bị kẹt.
+const isUserVoice = computed(
+  () => voice.userSpeaking?.value === true && ['ACTIVE', 'PROCESSING'].includes(voice.state.value),
+);
+watch(isUserVoice, (val) => {
   engineRef.value?.setListening?.(val);
 });
+
+/** Lời người dùng: bộ điều phối đặt thái độ trước, rồi mới tới cử chỉ đáp lại. */
+function onUserWords(text: string) {
+  engineRef.value?.noteUserText?.(text);
+  avatarSituations.onUserMessage(text);
+}
 
 const monitorTravel = useMonitorTravel({
   engineRef,
@@ -468,8 +476,6 @@ const monitorTravel = useMonitorTravel({
     isSpeaking.value ||
     toolPresentationActive.value ||
     engineRef.value?.isDragging === true,
-  restoreWander: restoreWanderWhenIdle,
-  isWanderEnabled: () => wanderEnabled.value,
 });
 const isChangingMonitor = monitorTravel.isCrossing;
 
@@ -479,8 +485,9 @@ watch(isSpeaking, (val) => {
 
 watch(engineRef, (engine) => {
   if (!engine) return;
-  engine.setListening?.(isListening.value);
+  engine.setListening?.(isUserVoice.value);
   engine.setSpeaking?.(isSpeaking.value);
+  engine.setPending?.(isAwaitingUser());
 });
 
 let speakerEpochGate = new SpeakerEpochGate();
@@ -1054,6 +1061,12 @@ const {
   dismissTimerAlert,
 } = useTimerNotifications();
 
+/** Đang có việc chờ người dùng: hộp xác nhận hoặc chuông. */
+function isAwaitingUser() {
+  return Boolean(pendingDraft.value) || Boolean(pendingSmartDrivePlan.value) || timerAlerts.value.length > 0;
+}
+watch(isAwaitingUser, (waiting) => engineRef.value?.setPending?.(waiting));
+
 // Thẻ mới hiện thì cả thân cùng báo. Theo id để lượt làm mới sau không lặp động tác.
 watch([() => pendingDraft.value?.draft_id, () => pendingSmartDrivePlan.value?.planId], (ids, before) => {
   if (ids.some((id, i) => id && id !== before[i])) executeConversationIntent('confirm_ask');
@@ -1145,6 +1158,9 @@ logger.debug('Window controls initialized', { onDragMove, onDragEnd, snapToEdge 
 //  Thinking → trigger avatar motion (Extracted to useWidgetAvatarControl)
 // ═══════════════════════════════════════════════════════
 
+/** Chỗ người dùng đặt Lyra, để trở về sau khi nhường chỗ cho bảng công cụ. */
+let homeX: number | null = null;
+
 const clearToolPresentationTimer = () => {
   if (toolPresentationTimer) clearTimeout(toolPresentationTimer);
   toolPresentationTimer = null;
@@ -1168,13 +1184,16 @@ const endToolPresentation = (outcome: 'done' | 'error' | 'closed') => {
   toolPresentationActive.value = false;
   clearToolPresentationTimer();
   engineRef.value?.clearInspection?.();
+  if (homeX !== null) {
+    engineRef.value?.moveTo?.(homeX, 1, { reason: 'về-chỗ-cũ' });
+    homeX = null;
+  }
   if (outcome === 'error') {
     // Mặt và thân cùng một ý: hỏng việc thì xin lỗi, không lắc đầu như từ chối.
     applyAvatarEmotion('sad', { intensity: 0.5, holdMs: 3_000, clipKey: 'apologize' });
   } else if (outcome === 'done') {
     engineRef.value?.playGesture?.('done');
   }
-  restoreWanderWhenIdle();
 };
 
 const startToolPresentation = (payload: GatewayPayload) => {
@@ -1187,12 +1206,12 @@ const startToolPresentation = (payload: GatewayPayload) => {
     state: 'loading',
     payload: { label: payload.label || `Đang dùng ${tool}…` },
   };
-  engineRef.value?.setWander?.(false);
 
   nextTick(() => {
     if (!toolPresentationActive.value || toolPanel.value?.tool !== tool) return;
     const target = toolPanelTarget();
-    engineRef.value?.moveTo?.(target.standX, 0.96, { run: false });
+    homeX ??= engineRef.value?.locomotionSnapshot?.()?.x ?? null;
+    engineRef.value?.moveTo?.(target.standX, 0.96, { reason: 'nhường-chỗ' });
     engineRef.value?.inspectScreenPoint?.(target.focusX, target.focusY);
     updateInteractiveZones();
   });
@@ -1353,7 +1372,7 @@ const sendMessage = () => {
   triggerRef(messages);
 
   // Trước khi gửi: `user_voice_command` bật ngay trạng thái nghĩ và cử chỉ sẽ bị chặn.
-  avatarSituations.onUserMessage(text);
+  onUserWords(text);
   sendMsg('user_voice_command', { text });
 
   inputText.value = '';
@@ -1443,7 +1462,7 @@ onMounted(() => {
       pendingPriorChatHistory = messages.value;
       messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
       triggerRef(messages);
-      avatarSituations.onUserMessage(text);
+      onUserWords(text);
       sendMsg('user_voice_command', { text });
       scrollToBottom();
     }

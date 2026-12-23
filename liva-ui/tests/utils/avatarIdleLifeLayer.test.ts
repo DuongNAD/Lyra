@@ -3,20 +3,16 @@ import * as THREE from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import {
   ACTIVE_CLIP_BREATH_SCALE,
-  FIDGET_DEFAULT_RECENT_WINDOW,
   FOUR_PHASE_BREATH_TIMING_S,
   IDLE_LIFE_BONES,
-  KA6_IDLE_FIDGET_POOL,
   POSTURE_PRESETS,
   createAvatarIdleLifeLayer,
-  createIdleFidgetScheduler,
   createPostureShiftController,
   evaluateFourPhaseBreathWave,
   resolveIdleLifeContactPreset,
   type PosturePresetId,
 } from '../../src/utils/avatarIdleLifeLayer';
 import { CONTACT_BONE_PRESETS } from '../../src/utils/avatarMotionSoftener';
-import type { LyraClipKey } from '../../src/utils/avatarAnimationRegistry';
 import { CONTROLLED_BONES } from '../../src/composables/useAvatarAnimation';
 import { use3DModel } from '../../src/composables/use3DModel';
 
@@ -28,7 +24,6 @@ function createSeededRng(seed = 14122026): () => number {
   };
 }
 
-const ALL_KA6_FIDGET_KEYS: LyraClipKey[] = KA6_IDLE_FIDGET_POOL.map((d) => d.key);
 
 function makeTestVrm() {
   const scene = new THREE.Group();
@@ -96,86 +91,6 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
     expect(resolveIdleLifeContactPreset(0, null, 'hips')).toBe('hips');
   });
 
-  it('createIdleFidgetScheduler: KHÔNG BAO GIỜ lặp trong cửa sổ 3 lần gần nhất trên 200 lượt và hạ tần suất fidget đặc trưng', () => {
-    const scheduler = createIdleFidgetScheduler({
-      rng: createSeededRng(20261214),
-      recentWindow: FIDGET_DEFAULT_RECENT_WINDOW,
-    });
-
-    const history: LyraClipKey[] = [];
-    const counts = new Map<LyraClipKey, number>();
-
-    for (let i = 0; i < 200; i += 1) {
-      const picked = scheduler.pickNext(ALL_KA6_FIDGET_KEYS);
-      expect(picked).not.toBeNull();
-      const key = picked!;
-      // Không được trùng bất kỳ phần tử nào trong 3 lượt ngay trước đó (kể cả qua ranh giới xáo túi mới)
-      const prevWindow = history.slice(-FIDGET_DEFAULT_RECENT_WINDOW);
-      expect(prevWindow).not.toContain(key);
-      history.push(key);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-
-    // Mọi clip trong nhóm 8 clip đều xuất hiện, và nhóm trọng số 2 xuất hiện nhiều hơn nhóm đặc trưng trọng số 1
-    expect(counts.size).toBe(ALL_KA6_FIDGET_KEYS.length);
-    const subtleTotal =
-      (counts.get('tilt_curious') ?? 0) +
-      (counts.get('nod_small') ?? 0) +
-      (counts.get('think_curious') ?? 0) +
-      (counts.get('shy') ?? 0);
-    const distinctiveTotal =
-      (counts.get('hands_on_hips') ?? 0) +
-      (counts.get('sleepy') ?? 0) +
-      (counts.get('shrug') ?? 0) +
-      (counts.get('wave_small') ?? 0);
-    expect(subtleTotal).toBeGreaterThan(distinctiveTotal * 1.4);
-
-    // An toàn khi không có clip nào hoặc chỉ có 1 clip
-    expect(scheduler.pickNext([])).toBeNull();
-    expect(scheduler.pickNext(['nod_small'])).toBe('nod_small');
-  });
-
-  it('createIdleFidgetScheduler: tuyệt đối KHÔNG giẫm clip đang phát và reset hẹn giờ sau notifyActivity()', () => {
-    const scheduler = createIdleFidgetScheduler({
-      rng: createSeededRng(99),
-      initialMinS: 6,
-      initialMaxS: 8,
-      intervalMinS: 10,
-      intervalMaxS: 12,
-    });
-
-    // Khi đang có clip / nói / di chuyển (`canTrigger = false`), chạy 120 s vẫn KHÔNG bắn fidget nào
-    for (let i = 0; i < 1200; i += 1) {
-      const fired = scheduler.update(0.1, {
-        canTrigger: false,
-        availableClips: ALL_KA6_FIDGET_KEYS,
-      });
-      expect(fired).toBeNull();
-    }
-
-    // Khi rảnh `5 s` rồi có hoạt động thật (`notifyActivity`), đồng hồ đặt lại `[10, 12] s` -> thêm 8 s chưa bắn
-    for (let i = 0; i < 50; i += 1) {
-      expect(
-        scheduler.update(0.1, { canTrigger: true, availableClips: ALL_KA6_FIDGET_KEYS }),
-      ).toBeNull();
-    }
-    scheduler.notifyActivity();
-    for (let i = 0; i < 80; i += 1) {
-      expect(
-        scheduler.update(0.1, { canTrigger: true, availableClips: ALL_KA6_FIDGET_KEYS }),
-      ).toBeNull();
-    }
-
-    // Thêm 6 s rảnh nữa -> bắn đúng 1 fidget hợp lệ
-    const triggered: LyraClipKey[] = [];
-    for (let i = 0; i < 60; i += 1) {
-      const f = scheduler.update(0.1, { canTrigger: true, availableClips: ALL_KA6_FIDGET_KEYS });
-      if (f) triggered.push(f);
-    }
-    expect(triggered.length).toBe(1);
-    expect(ALL_KA6_FIDGET_KEYS).toContain(triggered[0]);
-  });
-
   it('createPostureShiftController: giữ neutral >= 5 s đầu, đổi tư thế rời rạc có giữ, luân phiên trái/phải và nhường clip về 0', () => {
     const ctrl = createPostureShiftController({ rng: createSeededRng(42) });
 
@@ -191,7 +106,7 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
       expect(Object.keys(s.boneOffsets)).toHaveLength(0);
     }
 
-    // Chạy tiếp tới hết 60 s: phải có 3–10 lần đổi tư thế rời rạc, không lặp liền kề & không 2 tư thế cùng 1 bên nối tiếp
+    // Chạy tiếp tới hết 60 s: đổi tư thế rời rạc thưa (giữ 20–45 s), không lặp liền kề & không 2 tư thế cùng 1 bên nối tiếp
     const visited: PosturePresetId[] = ['neutral'];
     let sawHoldBetweenShifts = false;
     let sawNonZeroHipsShift = false;
@@ -217,7 +132,8 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
         sawNonZeroHipsShift = true;
       }
     }
-    expect(visited.length).toBeGreaterThanOrEqual(4);
+    expect(visited.length).toBeGreaterThanOrEqual(3);
+    expect(visited.length).toBeLessThanOrEqual(5);
     expect(sawHoldBetweenShifts).toBe(true);
     expect(sawNonZeroHipsShift).toBe(true);
 
@@ -235,7 +151,7 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
     expect(lastWeight).toBe(0);
   });
 
-  it('createAvatarIdleLifeLayer: giữ thở cộng thêm dịu 0,65× trên clip đang phát, tắt hoàn toàn trên xương tiếp xúc & 60 s rảnh không lặp', () => {
+  it('createAvatarIdleLifeLayer: giữ thở cộng thêm dịu 0,65× trên clip đang phát, tắt hoàn toàn trên xương tiếp xúc, không tự bắn cử chỉ', () => {
     const layer = createAvatarIdleLifeLayer({ rng: createSeededRng(777) });
 
     // 1. Khi clip đang phát: breathScale hạ mượt về ACTIVE_CLIP_BREATH_SCALE (0.65), posture nhường về 0, không bắn fidget
@@ -244,7 +160,6 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
       isClipPlaying: true,
       isHeadDrivenByClip: false,
       maskedBones: new Set(CONTACT_BONE_PRESETS.chin),
-      availableFidgets: ALL_KA6_FIDGET_KEYS,
     });
     for (let i = 0; i < 10; i += 1) {
       sample = layer.update(0.1, {
@@ -252,9 +167,7 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
         isClipPlaying: true,
         isHeadDrivenByClip: false,
         maskedBones: new Set(CONTACT_BONE_PRESETS.chin),
-        availableFidgets: ALL_KA6_FIDGET_KEYS,
       });
-      expect(sample.triggeredFidget).toBeNull();
       // Xương tiếp xúc `chin` bị khoá chặt -> tuyệt đối không có offset nào trên chuỗi thân trên/cổ/đầu
       for (const bone of CONTACT_BONE_PRESETS.chin) {
         expect((sample.boneOffsets as Record<string, unknown>)[bone]).toBeUndefined();
@@ -263,38 +176,13 @@ describe('KA6 — avatarIdleLifeLayer (lớp thở 4 pha, đổi tư thế rời
     expect(sample.breathScale).toBeCloseTo(ACTIVE_CLIP_BREATH_SCALE, 4);
     expect(sample.posture.activeWeight).toBe(0);
 
-    // 2. Chạy 60 s rảnh liên tiếp: kiểm chứng có đổi tư thế + >= 2 fidget không trùng nhau + không vòng lặp 10 s giống nhau
+    // 2. Rảnh thì thở hồi đủ; cử chỉ do bộ điều phối quyết, lớp này không tự bắn.
     layer.reset();
-    const fidgetsFired: LyraClipKey[] = [];
-    const windowSignatures: string[] = [];
-    for (let sec = 0; sec < 60; sec += 1) {
-      let latestPreset: PosturePresetId = 'neutral';
-      const secFidgets: string[] = [];
-      for (let step = 0; step < 10; step += 1) {
-        const s = layer.update(0.1, {
-          isCalmIdle: true,
-          isClipPlaying: false,
-          isHeadDrivenByClip: false,
-          availableFidgets: ALL_KA6_FIDGET_KEYS,
-        });
-        latestPreset = s.posture.targetPreset;
-        if (s.triggeredFidget) {
-          fidgetsFired.push(s.triggeredFidget);
-          secFidgets.push(s.triggeredFidget);
-        }
-      }
-      if ((sec + 1) % 10 === 0) {
-        windowSignatures.push(`${latestPreset}:${secFidgets.join(',')}`);
-      }
+    for (let step = 0; step < 600; step += 1) {
+      sample = layer.update(0.1, { isCalmIdle: true, isClipPlaying: false, isHeadDrivenByClip: false });
     }
-
-    expect(fidgetsFired.length).toBeGreaterThanOrEqual(2);
-    // Không có 2 fidget liên tiếp nào trùng nhau
-    for (let i = 1; i < fidgetsFired.length; i += 1) {
-      expect(fidgetsFired[i]).not.toBe(fidgetsFired[i - 1]);
-    }
-    // Không thể có vòng lặp cứng giữa 6 cửa sổ 10 s liên tiếp
-    expect(new Set(windowSignatures).size).toBeGreaterThanOrEqual(3);
+    expect(sample.breathScale).toBeCloseTo(1, 4);
+    expect(sample.posture.shiftCount).toBeGreaterThan(0);
   });
 
   it('Tích hợp use3DModel 60 giây rảnh: chớp mắt K212 luôn mở lại (0 kẹt nhắm), thở vẫn chạy trên clip & tôn trọng mặt nạ tiếp xúc', () => {

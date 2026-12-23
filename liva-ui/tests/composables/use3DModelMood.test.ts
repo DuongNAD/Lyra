@@ -153,15 +153,33 @@ describe('use3DModel — mặt và thân cùng một cảm xúc', () => {
     expect(state.face.happy).toBe(0);
   });
 
-  it('mặt buồn vừa tắt thì cử động vặt không vẫy tay, hết dư âm mới được', async () => {
-    // rng = 0: lịch cử động vặt nổ sau đúng 8 s rảnh, tức trong khoảng dư âm.
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    const { model, run } = await createEngine({ wave_small: 2 });
-    model.setExpression('sad');
-    run(16); // 4 s mặt buồn + 12 s dư âm
-    expect(state.face.sad).toBe(0);
-    expect(state.played).not.toContain('wave_small');
-    run(30);
-    expect(state.played).toContain('wave_small');
+  it('rảnh thì chỉ làm cử chỉ theo lịch của bộ điều phối, và không lúc nào dồn dập', async () => {
+    const clock = { at: new Date(2026, 11, 23, 10, 0, 0).getTime() };
+    vi.spyOn(Date, 'now').mockImplementation(() => clock.at);
+    const { model, run } = await createEngine({ shift_weight: 2, look_around: 2, wave_small: 2 });
+    model.playGesture('wave_small');
+    const tick = (seconds: number) => {
+      for (let i = 0; i < seconds * 2; i += 1) {
+        clock.at += 500;
+        run(0.5);
+      }
+    };
+    tick(20);
+    expect(state.played).toEqual(['wave_small']);
+    tick(60);
+    const idle = state.played.slice(1);
+    expect(idle.length).toBeGreaterThanOrEqual(1);
+    expect(idle.length).toBeLessThanOrEqual(3);
+    expect(idle).not.toContain('wave_small');
+  });
+
+  it('lời người dùng buồn làm mặt dịu lại và chặn vẫy vui', async () => {
+    const { model, run, animation } = await createEngine({ wave: 3, wave_soft: 3 });
+    model.noteUserText?.('hôm nay mình buồn quá');
+    model.playGesture('wave');
+    run(0.3);
+    expect(animation.getActiveGesture?.()).toBe('wave_soft');
+    expect(state.face.relaxed).toBeGreaterThan(0);
+    expect(state.face.sad ?? 0).toBe(0);
   });
 });

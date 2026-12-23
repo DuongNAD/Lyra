@@ -236,7 +236,7 @@ describe("useAvatarWorkerBridge full coverage", () => {
     expect(fallbackMock.setFacing).toHaveBeenCalledWith(-1, true);
     expect(fallbackMock.setLocomotionState).toHaveBeenCalledWith("walk", 0.6);
     expect(fallbackMock.setDangleState).toHaveBeenCalledWith(true, 12);
-    expect(fallbackMock.playGesture).toHaveBeenCalledWith("wave");
+    expect(fallbackMock.playGesture).toHaveBeenCalledWith("wave", undefined);
     expect(fallbackMock.setInspecting).toHaveBeenCalledWith(true);
     expect(fallbackMock.setThinking).toHaveBeenCalledWith(true);
     // Once lazy fallback is loaded, synchronous getters & methods delegate directly

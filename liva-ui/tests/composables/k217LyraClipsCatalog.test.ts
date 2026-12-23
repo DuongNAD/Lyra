@@ -243,7 +243,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
 
     api.applyAvatarEmotion('happy');
     expect(engine.setExpression).toHaveBeenCalledWith('happy');
-    expect(engine.playGesture).toHaveBeenCalledWith('happy');
+    expect(engine.playGesture).toHaveBeenCalledWith('happy', 'model');
 
     const fired = api.executeConversationIntent('thanks');
     expect(fired).toBe(true);

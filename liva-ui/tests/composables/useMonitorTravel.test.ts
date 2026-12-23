@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope, ref } from 'vue';
 import {
   MONITOR_FADE_MS,
-  MONITOR_STROLL_MAX_MS,
   useMonitorTravel,
   type MonitorTravelEngine,
 } from '../../src/composables/useMonitorTravel';
@@ -23,7 +22,6 @@ function setup(reply: { sides?: Parameters<typeof monitors>[0]; moved?: boolean;
       position.x = x;
       position.y = y;
     }),
-    setWander: vi.fn(),
     locomotionSnapshot: () => ({ ...position }),
   };
   const invoke = vi.fn(async (command: string) => {
@@ -31,20 +29,17 @@ function setup(reply: { sides?: Parameters<typeof monitors>[0]; moved?: boolean;
     return command === 'widget_monitors' ? monitors(reply.sides ?? {}) : { moved: reply.moved ?? true, current: 'B' };
   });
   const busy = { value: false };
-  const restoreWander = vi.fn();
   const scope = effectScope();
   const travel = scope.run(() =>
     useMonitorTravel({
       engineRef: ref<MonitorTravelEngine | null>(engine),
       invoke,
       isBusy: () => busy.value,
-      restoreWander,
-      isWanderEnabled: () => reply.wander ?? true,
       random: () => 0.5,
     }),
   )!;
   const moves = () => invoke.mock.calls.filter(([command]) => command === 'widget_move_to_monitor');
-  return { travel, engine, invoke, busy, restoreWander, moves };
+  return { travel, engine, invoke, busy, moves };
 }
 
 describe('useMonitorTravel — Lyra đi qua nhiều màn hình (giả lập)', () => {
@@ -52,34 +47,25 @@ describe('useMonitorTravel — Lyra đi qua nhiều màn hình (giả lập)', (
   afterEach(() => vi.useRealTimers());
 
   it('đi tới mép phải, mờ đi, sang màn bên cạnh rồi hiện ở mép trái và đi tiếp vào trong', async () => {
-    const { travel, engine, moves, restoreWander } = setup({ sides: { right: 'B' } });
+    const { travel, engine, moves } = setup({ sides: { right: 'B' } });
     await travel.refresh();
     const done = travel.stroll('right');
     await vi.advanceTimersByTimeAsync(130);
-    expect(engine.moveTo).toHaveBeenNthCalledWith(1, 0.94, 1);
+    expect(engine.moveTo).toHaveBeenNthCalledWith(1, 0.94, 1, { reason: 'đổi-màn', byUser: true });
     expect(travel.isCrossing.value).toBe(true);
     expect(moves()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(MONITOR_FADE_MS + 10);
     expect(await done).toBe(true);
     expect(moves()).toEqual([['widget_move_to_monitor', { direction: 'right' }]]);
     expect(engine.teleport).toHaveBeenCalledWith(0.06, 1);
-    expect(engine.moveTo).toHaveBeenLastCalledWith(0.4, 1);
+    expect(engine.moveTo).toHaveBeenLastCalledWith(0.4, 1, { reason: 'đổi-màn', byUser: true });
     expect(travel.isCrossing.value).toBe(false);
-    expect(restoreWander).toHaveBeenCalledTimes(1);
   });
 
-  it('chưa bật tự đi lại thì hẹn giờ không đưa Lyra sang màn khác', async () => {
-    const { travel, engine, moves } = setup({ sides: { right: 'B' }, wander: false });
-    await travel.start();
-    await vi.advanceTimersByTimeAsync(MONITOR_STROLL_MAX_MS * 3);
-    expect(engine.moveTo).not.toHaveBeenCalled();
-    expect(moves()).toHaveLength(0);
-  });
-
-  it('chỉ một màn thì không bao giờ tự đi sang đâu', async () => {
+  it('không còn hẹn giờ tự dạo sang màn khác', async () => {
     const { travel, engine, moves } = setup({});
     await travel.start();
-    await vi.advanceTimersByTimeAsync(MONITOR_STROLL_MAX_MS * 3);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(engine.moveTo).not.toHaveBeenCalled();
     expect(moves()).toHaveLength(0);
     travel.stop();
@@ -88,7 +74,7 @@ describe('useMonitorTravel — Lyra đi qua nhiều màn hình (giả lập)', (
   it('vỏ cũ chưa có lệnh thì im lặng, không ném lỗi', async () => {
     const { travel, engine } = setup({ missing: true });
     await travel.start();
-    await vi.advanceTimersByTimeAsync(MONITOR_STROLL_MAX_MS * 2);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(await travel.followDrag('left')).toBe(false);
     expect(engine.moveTo).not.toHaveBeenCalled();
     travel.stop();

@@ -309,6 +309,7 @@ export interface AvatarAnimationApi {
   playGesture: (name: GestureName) => void;
   /** Nhả êm cử chỉ đang phát (cảm xúc mới đến mà cử chỉ không còn hợp). */
   releaseGesture?: () => void;
+  setGestureStyle?: (amplitude: number, speed: number) => void;
   /** `true` khi đang phát một cử chỉ/clip tạm thời (K217 / KA6). */
   isGestureActive?: () => boolean;
   /** Khoá cử chỉ/clip đang phát hiện tại, hoặc `null` khi rảnh. */
@@ -655,6 +656,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
 
   let gesture: GestureName | null = null;
   let gestureTime = 0;
+  /** Tính cách của nhân vật: biên độ (chỉ giảm được, clip đã ở mức đầy) và tốc độ clip. */
+  let gestureAmplitude = 1;
+  let gestureSpeed = 1;
   let outgoingGesture: GestureName | null = null;
   let outgoingGestureTime = 0;
   let outgoingGestureWeight = 0;
@@ -838,6 +842,11 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
     gesture = null;
     gestureTime = 0;
+  }
+
+  function setGestureStyle(amplitude: number, speed: number) {
+    gestureAmplitude = Math.min(1, amplitude);
+    gestureSpeed = speed;
   }
 
   function playGesture(name: GestureName) {
@@ -1377,7 +1386,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
 
     if (gesture) {
-      gestureTime += safeDelta;
+      gestureTime += safeDelta * gestureSpeed;
       const gestureClip = clips.get(gestureToClipState(gesture));
       const gestureDuration = Math.max(gestureClip?.duration ?? GESTURE_SECONDS, Number.EPSILON);
       const progress = gestureTime / gestureDuration;
@@ -1397,7 +1406,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
           fadeOutS,
         );
         const sampledGesture = sampleRetargetedClip(gestureClip, gestureTime, false);
-        pose = overlayClip(pose, sampledGesture, gestureWeight, legs);
+        pose = overlayClip(pose, sampledGesture, gestureWeight * gestureAmplitude, legs);
         const gestureHips = sampleHipsPosition(gestureClip, gestureTime, false);
         if (gestureHips) hipsOffset = lerpVec3(hipsOffset, gestureHips, gestureWeight * legs);
       } else {
@@ -1571,6 +1580,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     getState: () => state,
     playGesture,
     releaseGesture,
+    setGestureStyle,
     isGestureActive: () => gesture !== null,
     getActiveGesture: () => gesture,
     setInspecting: (active) => { inspecting = active; },

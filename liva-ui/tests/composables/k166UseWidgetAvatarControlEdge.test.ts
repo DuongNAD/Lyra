@@ -50,70 +50,50 @@ function mountAvatarControlHarness(opts?: {
 describe("K166 — useWidgetAvatarControl.ts nhánh biên (action timer, pending queue, cooldown, watcher, cleanup)", () => {
   beforeEach(() => {
     // Mặc định đứng yên; các ca dưới đây kiểm nhánh người dùng đã bật tự đi lại.
-    localStorage.setItem("liva_avatar_wander", "on");
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-13T12:00:00Z"));
   });
 
-  it("chưa bật thì không bao giờ cho tự đi lại", () => {
-    localStorage.removeItem("liva_avatar_wander");
-    const { engineRef, api, wrapper } = mountAvatarControlHarness();
-    api.restoreWanderWhenIdle();
-    expect((engineRef.value!.setWander as ReturnType<typeof vi.fn>).mock.calls).toEqual([[false]]);
-    wrapper.unmount();
-  });
 
   afterEach(() => {
-    localStorage.removeItem("liva_avatar_wander");
     vi.clearAllTimers();
     vi.useRealTimers();
   });
 
-  it("executeAvatarAction chạy đủ 5 hành động, tạm tắt wander và khôi phục wander đúng hạn timer", () => {
+  it("executeAvatarAction chạy đủ 5 hành động, giữ đúng hạn timer", () => {
     const engine = createMockEngine();
     const { wrapper, api } = mountAvatarControlHarness({ initialEngine: engine });
 
     api.executeAvatarAction("wave");
     expect(engine.stopMoving).toHaveBeenCalledTimes(1);
-    expect(engine.setWander).toHaveBeenLastCalledWith(false);
-    expect(engine.playGesture).toHaveBeenCalledWith("wave");
+    expect(engine.playGesture).toHaveBeenCalledWith("wave", "model");
 
-    // Chưa hết 1.600ms → chưa bật lại wander
+    // Chưa hết 1.600ms → chưa chạy hoạt ảnh chờ
     vi.advanceTimersByTime(1_599);
-    expect(engine.setWander).not.toHaveBeenCalledWith(true);
 
-    // Đúng 1.600ms → hết hành động, restoreWanderWhenIdle() bật lại wander
     vi.advanceTimersByTime(1);
-    expect(engine.setWander).toHaveBeenLastCalledWith(true);
 
     // Hành động thứ 2 (nod 900ms) bị đè bởi jump (1.000ms) trước khi hết giờ → hủy timer cũ
-    engine.setWander.mockClear();
     api.executeAvatarAction("nod");
-    expect(engine.playGesture).toHaveBeenCalledWith("nod");
+    expect(engine.playGesture).toHaveBeenCalledWith("nod", "model");
     vi.advanceTimersByTime(500);
     api.executeAvatarAction("jump");
     expect(engine.jump).toHaveBeenCalledTimes(1);
 
     // Sau 400ms nữa (tổng 900ms từ nod) vẫn chưa được khôi phục vì timer nod đã bị hủy
     vi.advanceTimersByTime(400);
-    expect(engine.setWander).not.toHaveBeenCalledWith(true);
 
-    // Đủ 1.000ms từ jump → khôi phục wander
+    // Đủ 1.000ms từ jump → hết giữ
     vi.advanceTimersByTime(600);
-    expect(engine.setWander).toHaveBeenLastCalledWith(true);
 
     // come_closer & step_back dùng registryDurationMs tuỳ chọn và gọi đúng toạ độ
-    engine.setWander.mockClear();
     api.executeAvatarAction("come_closer", 250);
-    expect(engine.moveTo).toHaveBeenLastCalledWith(0.55, 0.9, { run: false });
+    expect(engine.moveTo).toHaveBeenLastCalledWith(0.55, 0.9, { reason: 'được-gọi' });
     vi.advanceTimersByTime(250);
-    expect(engine.setWander).toHaveBeenLastCalledWith(true);
 
-    engine.setWander.mockClear();
     api.executeAvatarAction("step_back", 300);
-    expect(engine.moveTo).toHaveBeenLastCalledWith(0.88, 1, { run: false });
+    expect(engine.moveTo).toHaveBeenLastCalledWith(0.88, 1, { reason: 'được-gọi' });
     vi.advanceTimersByTime(300);
-    expect(engine.setWander).toHaveBeenLastCalledWith(true);
 
     wrapper.unmount();
   });
@@ -147,9 +127,8 @@ describe("K166 — useWidgetAvatarControl.ts nhánh biên (action timer, pending
 
     // ID 202 = nod (kind: 'action', durationMs: 900, cooldownMs: 1800)
     api.executeRegisteredAvatarAnimation(202);
-    expect(engine.playGesture).toHaveBeenCalledWith("nod");
+    expect(engine.playGesture).toHaveBeenCalledWith("nod", "model");
     vi.advanceTimersByTime(900);
-    expect(engine.setWander).toHaveBeenLastCalledWith(true);
 
     wrapper.unmount();
   });
@@ -159,31 +138,27 @@ describe("K166 — useWidgetAvatarControl.ts nhánh biên (action timer, pending
     const { wrapper, api, isThinking, toolPresentationActive } =
       mountAvatarControlHarness({ initialEngine: engine });
 
-    // Bắt đầu suy nghĩ: bật setThinking(true), stopMoving, tắt wander
+    // Bắt đầu suy nghĩ: bật setThinking(true), stopMoving
     isThinking.value = true;
     await nextTick();
     expect(engine.setThinking).toHaveBeenLastCalledWith(true);
     // Không triggerMotion lúc nghĩ: nó loé mặt vui ngay sau khi người dùng kể chuyện buồn.
     expect(engine.triggerMotion).not.toHaveBeenCalled();
     expect(engine.stopMoving).toHaveBeenCalled();
-    expect(engine.setWander).toHaveBeenLastCalledWith(false);
 
     // Đăng ký animation trong lúc đang suy nghĩ → hoãn lại (pending), chưa chạy ngay
     api.executeRegisteredAvatarAnimation(1); // happy
     expect(engine.setExpression).not.toHaveBeenCalled();
 
-    // Kết thúc suy nghĩ khi không trình bày tool → xả pending animation và bật lại wander
-    engine.setWander.mockClear();
+    // Kết thúc suy nghĩ khi không trình bày tool → xả pending animation và chạy hoạt ảnh chờ
     isThinking.value = false;
     await nextTick();
     expect(engine.setThinking).toHaveBeenLastCalledWith(false);
     expect(engine.setExpression).toHaveBeenCalledTimes(1);
     expect(engine.setExpression).toHaveBeenLastCalledWith("happy");
-    expect(engine.setWander).toHaveBeenLastCalledWith(true);
 
     // Trường hợp toolPresentationActive=true: hoãn animation và KHÔNG xả khi isThinking kết thúc
     engine.setExpression.mockClear();
-    engine.setWander.mockClear();
     toolPresentationActive.value = true;
     isThinking.value = true;
     await nextTick();
@@ -194,16 +169,12 @@ describe("K166 — useWidgetAvatarControl.ts nhánh biên (action timer, pending
     isThinking.value = false;
     await nextTick();
     expect(engine.setExpression).not.toHaveBeenCalled();
-    expect(engine.setWander).not.toHaveBeenCalledWith(true);
 
-    // restoreWanderWhenIdle cũng không bật wander khi toolPresentationActive=true
-    api.restoreWanderWhenIdle();
-    expect(engine.setWander).not.toHaveBeenCalledWith(true);
 
     wrapper.unmount();
   });
 
-  it("đồng bộ thinking/wander khi engineRef gắn sau và hủy sạch action timer khi unmount", async () => {
+  it("đồng bộ thinking khi engineRef gắn sau và hủy sạch action timer khi unmount", async () => {
     const { wrapper, api, isThinking, engineRef } = mountAvatarControlHarness({
       initialThinking: true,
       initialEngine: null,
@@ -214,7 +185,6 @@ describe("K166 — useWidgetAvatarControl.ts nhánh biên (action timer, pending
     engineRef.value = engineA;
     await nextTick();
     expect(engineA.setThinking).toHaveBeenCalledWith(true);
-    expect(engineA.setWander).toHaveBeenCalledWith(false);
 
     // Gỡ engine về null không ném lỗi
     engineRef.value = null;
@@ -227,16 +197,11 @@ describe("K166 — useWidgetAvatarControl.ts nhánh biên (action timer, pending
     engineRef.value = engineB;
     await nextTick();
     expect(engineB.setThinking).toHaveBeenCalledWith(false);
-    expect(engineB.setWander).toHaveBeenCalledWith(true);
 
     // Bắt đầu action rồi unmount trước khi hết hạn → timer bị dọn, không gọi thêm setWander(true)
-    engineB.setWander.mockClear();
     api.executeAvatarAction("wave", 2_000);
-    expect(engineB.setWander).toHaveBeenLastCalledWith(false);
-    engineB.setWander.mockClear();
 
     wrapper.unmount();
     vi.advanceTimersByTime(5_000);
-    expect(engineB.setWander).not.toHaveBeenCalled();
   });
 });

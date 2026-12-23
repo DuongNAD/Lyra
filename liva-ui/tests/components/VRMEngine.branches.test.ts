@@ -322,8 +322,8 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
     expect(typeof frameLoop).toBe("function");
     const stepLocomotion = () => {
       // Sau U33 (#78), fixedLocomotionStep kẹp dt <= MAX_FRAME_DELTA (0.05s) mỗi frame,
-      // nên cần 120 bước (~6s mô phỏng) để nhân vật chạy hết quãng 0.08 <-> 0.90.
-      for (let i = 0; i < 120; i++) frameLoop?.(0.05);
+      // nên cần 260 bước (~13s mô phỏng) để nhân vật đi bộ hết quãng 0.08 <-> 0.90.
+      for (let i = 0; i < 260; i++) frameLoop?.(0.05);
     };
 
     bridgeMocks.triggerMotion.mockClear();

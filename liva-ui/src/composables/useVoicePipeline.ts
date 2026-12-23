@@ -52,6 +52,8 @@ export interface UseVoicePipelineOptions {
 export interface UseVoicePipelineReturn {
   state: Ref<'OFF' | 'PASSIVE' | 'ACTIVE' | 'PROCESSING'>;
   volumeLevel: Ref<number>;
+  /** Đang có TIẾNG người dùng (khác với micro đang mở): nhân vật chỉ "đang nghe" khi cờ này bật. */
+  userSpeaking: Ref<boolean>;
   isReady: Ref<boolean>;
   startPipeline: (transport?: unknown) => Promise<void>;
   stopPipeline: () => Promise<void>;
@@ -490,6 +492,26 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
 
   let activeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   const SILENCE_THRESHOLD = 0.02;
+  /** 6 khung 16 ms liền mới coi là tiếng nói; im 1,2 s mới coi là dứt. */
+  const VOICE_ONSET_FRAMES = 6;
+  const VOICE_HANG_MS = 1200;
+  const userSpeaking = shallowRef(false);
+  let loudFrames = 0;
+  let voiceEndTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function noteUserVoice(rms: number) {
+    // Loa đang phát thì đòi to gấp đôi: tiếng vọng không được tính là chen ngang.
+    if (rms < (speakerActive ? SILENCE_THRESHOLD * 2 : SILENCE_THRESHOLD)) {
+      loudFrames = 0;
+      return;
+    }
+    if (++loudFrames < VOICE_ONSET_FRAMES) return;
+    userSpeaking.value = true;
+    if (voiceEndTimer) clearTimeout(voiceEndTimer);
+    voiceEndTimer = setTimeout(() => {
+      userSpeaking.value = false;
+    }, VOICE_HANG_MS);
+  }
 
   /** seqId cho khung OP_WAKE_PROBE — đếm riêng với micSeqId. */
   let wakeProbeSeqId = 0;
@@ -888,6 +910,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
             );
           }
 
+          noteUserVoice(rms);
           if (rms >= SILENCE_THRESHOLD) {
             resetActiveTimeout(); // Keeps session alive while speaking
           }
@@ -1050,6 +1073,8 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
       resumeOnDesktopReturn = false;
     }
     state.value = 'OFF';
+    userSpeaking.value = false;
+    if (voiceEndTimer) clearTimeout(voiceEndTimer);
     isReady.value = false;
     pipelineError.value = '';
     pipelineErrorKind.value = 'none';
@@ -1250,6 +1275,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   return {
     state,
     volumeLevel,
+    userSpeaking,
     isReady,
     startPipeline,
     stopPipeline,

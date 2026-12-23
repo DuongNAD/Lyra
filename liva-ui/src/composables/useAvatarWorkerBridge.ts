@@ -17,6 +17,7 @@
  * - Full backward compatibility with Use3DModelReturn and AvatarEngineApi
  */
 
+import type { GestureSource, MoveReason, MoveRequest } from '../utils/avatarDirector';
 import { maxRenderPixels } from '../utils/renderPixelBudget';
 import type { GroundWeather } from '../utils/groundWeather';
 import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type Ref } from 'vue';
@@ -91,13 +92,14 @@ export type AvatarWorkerInbound =
   | { type: 'SET_GROUND'; weather: GroundWeather | null }
   | { type: 'SET_FACING'; direction: 1 | -1; turned: boolean }
   | { type: 'SET_LOCOMOTION'; state: LocomotionState; motionWeight?: number }
-  | { type: 'LOCOMOTION_MOVE_TO'; x: number; y: number; run?: boolean }
+  | { type: 'LOCOMOTION_MOVE_TO'; x: number; y: number; run?: boolean; reason?: MoveReason; byUser?: boolean }
   | { type: 'LOCOMOTION_TELEPORT'; x: number; y: number }
   | { type: 'LOCOMOTION_JUMP' }
   | { type: 'LOCOMOTION_STOP' }
-  | { type: 'LOCOMOTION_SET_WANDER'; enabled: boolean }
   | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
-  | { type: 'PLAY_GESTURE'; name: GestureName }
+  | { type: 'PLAY_GESTURE'; name: GestureName; source?: GestureSource }
+  | { type: 'SET_PENDING'; active: boolean }
+  | { type: 'USER_TEXT'; text: string }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
@@ -572,7 +574,6 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   locomotionTeleport: (x: number, y: number) => void;
   locomotionJump: () => void;
   locomotionStop: () => void;
-  locomotionSetWander: (enabled: boolean) => void;
   onLocomotionSnapshot: (cb: ((snap: LocomotionSnapshot) => void) | null) => void;
   getLocomotionSnapshot: () => LocomotionSnapshot | null;
   getBlinkTelemetry: () => BlinkTelemetrySnapshot | null;
@@ -1313,7 +1314,7 @@ export function useAvatarWorkerBridge(
 
   function locomotionMoveTo(x: number, y: number, opts?: MoveOptions) {
     if (!isWorkerActive.value) return;
-    postToWorker({ type: 'LOCOMOTION_MOVE_TO', x, y, run: opts?.run });
+    postToWorker({ type: 'LOCOMOTION_MOVE_TO', x, y, run: opts?.run, reason: opts?.reason, byUser: opts?.byUser });
   }
 
   function locomotionTeleport(x: number, y: number) {
@@ -1333,11 +1334,6 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'LOCOMOTION_STOP' });
   }
 
-  function locomotionSetWander(enabled: boolean) {
-    if (!isWorkerActive.value) return;
-    postToWorker({ type: 'LOCOMOTION_SET_WANDER', enabled });
-  }
-
   function onLocomotionSnapshot(cb: ((snap: LocomotionSnapshot) => void) | null) {
     locomotionSnapshotCb = cb;
   }
@@ -1354,12 +1350,37 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'SET_DANGLE', active, velocityX });
   }
 
-  function playGesture(name: GestureName) {
+  function playGesture(name: GestureName, source?: GestureSource) {
     if (!isWorkerActive.value) {
-      runFallback((m) => m.playGesture(name));
+      runFallback((m) => m.playGesture(name, source));
       return;
     }
-    postToWorker({ type: 'PLAY_GESTURE', name });
+    postToWorker({ type: 'PLAY_GESTURE', name, source });
+  }
+
+  function setPending(active: boolean) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setPending?.(active));
+      return;
+    }
+    postToWorker({ type: 'SET_PENDING', active });
+  }
+
+  function noteUserText(text: string) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.noteUserText?.(text));
+      return;
+    }
+    postToWorker({ type: 'USER_TEXT', text });
+  }
+
+  /** Đường dự phòng giữ locomotion ở luồng chính nên hỏi bộ điều phối ngay tại đây. */
+  function requestMove(request: MoveRequest): MoveRequest | null {
+    return fallbackModel?.requestMove ? fallbackModel.requestMove(request) : request;
+  }
+
+  function setMoveHandler(handler: ((move: MoveRequest) => void) | null) {
+    if (!isWorkerActive.value) runFallback((m) => m.setMoveHandler?.(handler));
   }
 
   /** Worker tự chặn nhảy theo tâm trạng; chỉ đường dự phòng cần hỏi ở luồng chính. */
@@ -1907,7 +1928,6 @@ export function useAvatarWorkerBridge(
     locomotionTeleport,
     locomotionJump,
     locomotionStop,
-    locomotionSetWander,
     onLocomotionSnapshot,
     getLocomotionSnapshot,
     getBlinkTelemetry: () => {
@@ -1930,6 +1950,10 @@ export function useAvatarWorkerBridge(
     },
     setDangleState,
     playGesture,
+    setPending,
+    noteUserText,
+    requestMove,
+    setMoveHandler,
     allowsJump,
     setInspecting,
     setThinking,

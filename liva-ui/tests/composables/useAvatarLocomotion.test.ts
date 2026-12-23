@@ -138,59 +138,18 @@ describe("useAvatarLocomotion", () => {
     expect(later.x).toBeCloseTo(0.75, 5); // không đi tiếp về đích cũ
   });
 
-  it("tự chọn đích mới khi bật đi lang thang", () => {
-    // Nguồn ngẫu nhiên tất định để kết quả lặp lại được
-    let seed = 0;
-    const random = () => {
-      seed = (seed * 9301 + 49297) % 233280;
-      return seed / 233280;
-    };
-    const loco = useAvatarLocomotion({ start: { x: 0.5, y: 1 }, random });
+  it("không bao giờ tự đi; thả trên cao thì rơi thẳng xuống, không bước giữa trời", () => {
+    const loco = useAvatarLocomotion({ start: { x: 0.5, y: 1 } });
+    const still = run(loco, 120);
+    expect([still.state, still.x]).toEqual(["idle", 0.5]);
 
-    const startX = loco.snapshot().x;
-    run(loco, 20);
-    expect(loco.snapshot().state).toBe("idle"); // chưa bật thì đứng yên mãi
-    expect(loco.snapshot().x).toBe(startX);
-
-    loco.setWander(true);
-    expect(loco.isWandering()).toBe(true);
-
-    // Đi lang thang xen kẽ nghỉ, nên kiểm tra "có lúc di chuyển" trong một
-    // quãng đủ dài, thay vì bắt đúng khoảnh khắc đang bước.
-    let sawMovement = false;
-    for (let i = 0; i < 60 * 40; i++) {
-      if (loco.update(1 / 60).state !== "idle") sawMovement = true;
-    }
-    expect(sawMovement).toBe(true);
-    expect(loco.snapshot().x).not.toBe(startX);
-
-    loco.setWander(false);
-    loco.stop();
-    const stopped = run(loco, 30);
-    expect(stopped.state).toBe("idle");
-  });
-
-  it("tự đi thì chỉ đi bộ, không bao giờ chạy, kể cả khi số ngẫu nhiên nhỏ", () => {
-    const loco = useAvatarLocomotion({ start: { x: 0.9, y: 1 }, random: () => 0.1 });
-    loco.setWander(true);
-    const states = new Set<string>();
-    for (let i = 0; i < 60 * 30; i++) states.add(loco.update(1 / 60).state);
-    expect([...states].sort()).toEqual(["idle", "walk"]);
-  });
-
-  it("đi lang thang luôn bám sát mặt phẳng sàn thay vì bay lơ lửng giữa trời", () => {
-    let seed = 42;
-    const random = () => {
-      seed = (seed * 9301 + 49297) % 233280;
-      return seed / 233280;
-    };
-    const loco = useAvatarLocomotion({ start: { x: 0.5, y: 1 }, random });
-    loco.setWander(true);
-
-    for (let i = 0; i < 60 * 60; i++) {
-      const snap = loco.update(1 / 60);
-      expect(snap.y).toBeCloseTo(1.0, 5); // Không bao giờ trôi lơ lửng
-    }
+    loco.teleport(0.3, 0.4);
+    loco.moveTo(0.3, 1);
+    const falling = loco.update(0.1);
+    expect([falling.state, falling.x]).toEqual(["idle", 0.3]);
+    expect(falling.y).toBeGreaterThan(0.4);
+    const landed = run(loco, 2);
+    expect([landed.state, landed.y]).toEqual(["idle", 1]);
   });
 
   it("bỏ qua tick có delta bằng 0 mà không nhích vị trí", () => {
