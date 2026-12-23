@@ -16,6 +16,11 @@ const RA: Spellings = &["▁ra", "▁r a"];
 const CHAO: Spellings = &["▁ch ào", "▁C h ào"];
 const OI: Spellings = &["▁ơi", "▁ ơi"];
 
+/// Số khung (80 ms) không có chữ nào ngay trước cụm. Gọi tên thì có ngắt hơi; "anh ấy hay lại ra
+/// ngoài" thì không. Đầu clip cũng tính là lặng. Đo trên 62 câu có "hay lại ra" ở giữa: 0 khung nhầm
+/// 53, 3 khung nhầm 6, 4 khung nhầm 1; số lần nhận câu gọi như nhau từ 3 đến 6 khung.
+const QUIET_FRAMES: usize = 4;
+
 /// (tên để ghi log, các từ, điểm thấp nhất được nhận).
 const PHRASES: &[(&str, &[Spellings], f32)] = &[
     ("hây lai ra", &[HEY, LY, RA], -8.0),
@@ -92,11 +97,13 @@ impl WakeSpotter {
             let s = row[state] - best;
             if s.is_finite() { s } else { f32::NEG_INFINITY }
         };
+        let blank = vocab_size - 1;
+        let start = quiet_starts(rows.iter().map(|(row, best)| row[blank] >= *best));
         self.phrases
             .iter()
             .map(|p| WakeHit {
                 phrase: p.name,
-                score: phrase_score(&p.words, rows.len(), vocab_size - 1, &at),
+                score: phrase_score(&p.words, start.clone(), blank, &at),
             })
             .zip(&self.phrases)
             .filter(|(hit, p)| hit.score >= p.threshold)
@@ -105,15 +112,30 @@ impl WakeSpotter {
     }
 }
 
-/// Viterbi: cụm được bắt đầu và kết thúc ở khung bất kỳ. `enter[t]` là điểm tốt nhất để từ kế tiếp
-/// bắt đầu ở khung `t`.
+/// Điểm vào ở từng khung: 0 nếu ngay trước đó là khoảng lặng, không thì "không thể".
+fn quiet_starts(is_blank: impl Iterator<Item = bool>) -> Vec<f32> {
+    let mut quiet = QUIET_FRAMES;
+    let mut start = vec![0.0f32];
+    for blank in is_blank {
+        quiet = if blank { quiet + 1 } else { 0 };
+        start.push(if quiet >= QUIET_FRAMES {
+            0.0
+        } else {
+            f32::NEG_INFINITY
+        });
+    }
+    start
+}
+
+/// Viterbi: cụm kết thúc ở khung bất kỳ. `enter[t]` là điểm tốt nhất để từ kế tiếp bắt đầu ở khung
+/// `t`; phần tử cuối là sau khung cuối. Hai từ liền nhau không được chung mảnh ở chỗ nối (có test).
 fn phrase_score(
     words: &[Vec<Vec<usize>>],
-    t_frames: usize,
+    mut enter: Vec<f32>,
     blank: usize,
     at: &impl Fn(usize, usize) -> f32,
 ) -> f32 {
-    let mut enter = vec![0.0f32; t_frames + 1];
+    let t_frames = enter.len() - 1;
     for word in words {
         let mut leave = vec![f32::NEG_INFINITY; t_frames + 1];
         for states in word {
@@ -172,7 +194,9 @@ mod tests {
             &[
                 "_", "▁h", "▁h", "_", "ây", "_", "▁lại", "▁lại", "_", "▁ra", "_",
             ],
-            &["▁x", "_", "▁h", "ây", "▁l", "ai", "▁ra", "▁x"],
+            &[
+                "▁x", "_", "_", "_", "_", "▁h", "ây", "▁l", "ai", "▁ra", "▁x",
+            ],
         ] {
             let hit = detect(f).unwrap_or_else(|| panic!("phải nghe ra: {f:?}"));
             assert_eq!((hit.phrase, hit.score), ("hây lai ra", 0.0));
@@ -189,6 +213,32 @@ mod tests {
         assert_eq!(detect(&["▁h", "ây", "▁x", "▁x", "▁ra"]), None);
         assert_eq!(detect(&["_"; 6]), None);
         assert_eq!(detect(&[]), None);
+    }
+
+    /// "Anh ấy hây lai ra": cụm nằm liền giữa câu thì không phải gọi tên.
+    #[test]
+    fn cum_nam_giua_cau_khong_phai_goi_ten() {
+        assert_eq!(detect(&["▁x", "▁h", "ây", "▁l", "ai", "▁ra"]), None);
+        assert_eq!(
+            detect(&["▁x", "_", "_", "_", "▁h", "ây", "▁l", "ai", "▁ra"]),
+            None
+        );
+    }
+
+    /// Hai mảnh giống nhau liền nhau phải có blank ở giữa, mà `phrase_score` không bắt điều đó ở chỗ
+    /// nối hai từ. Cụm mới vi phạm thì điểm bị cao hơn đúng.
+    #[test]
+    fn hai_tu_lien_nhau_khong_chung_manh_o_cho_noi() {
+        for (name, words, _) in PHRASES {
+            for pair in words.windows(2) {
+                for (a, b) in pair[0]
+                    .iter()
+                    .flat_map(|a| pair[1].iter().map(move |b| (a, b)))
+                {
+                    assert_ne!(a.split(' ').next_back(), b.split(' ').next(), "{name}");
+                }
+            }
+        }
     }
 
     #[test]
