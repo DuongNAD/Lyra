@@ -294,6 +294,9 @@ pub async fn run_upstream_manager(
             &mut shutdown_rx,
         )
         .await;
+        // Phiên đã kết thúc (mọi kết cục): không còn não nào đứng sau preset cuối cùng. Xoá về `idle`
+        // để bật lại mic lúc mất kết nối không đưa LED về màu `speaking`/`thinking` cũ (LA18).
+        mic_mute.set_brain_led_preset("idle");
 
         match session_outcome {
             SessionOutcome::Shutdown => break,
@@ -972,6 +975,8 @@ async fn run_pinned_session(
     // Trạng thái khởi đầu sau handshake là `idle`; chỉ đẩy WLED khi trạng thái thực sự chuyển đổi
     // để tránh bắn HTTP thừa trên khung `STATE: idle` khởi tạo hay khung lặp cùng trạng thái.
     let mut last_synced_led_preset: &'static str = "idle";
+    // Phiên mới bắt đầu ở trạng thái não `idle`; xoá preset não còn sót từ phiên trước (LA18).
+    mic_mute.set_brain_led_preset("idle");
 
     loop {
         tokio::select! {
@@ -1121,12 +1126,24 @@ async fn run_pinned_session(
                             ft if is_allowed_liva_to_web(ft) => {
                                 let mut fatal_reason: Option<String> = None;
                                 let mut synced_led_preset: Option<&'static str> = None;
-                                if ft == FrameType::State && !mic_mute.is_muted() {
+                                if ft == FrameType::State {
                                     let mut parse_buf = BytesMut::from(exact_bytes.as_ref());
                                     if let Ok(Some(env)) = decode_envelope(&mut parse_buf)
                                         && let BodyLinkMessage::State(st) = env.message
                                     {
-                                        synced_led_preset = led_preset_for_state(&st);
+                                        // LA18: luôn ghi nhớ trạng thái não, kể cả khi đang tắt mic.
+                                        // Đang tắt mic thì KHÔNG đẩy LED (giữ màu `muted`); khi bật lại,
+                                        // `run_mute_controller` đẩy đúng preset này. Đồng bộ
+                                        // `last_synced_led_preset` để khung lặp không bị đẩy trùng.
+                                        // Khung cảm xúc không phải trạng thái thật nên bỏ qua cả hai.
+                                        if let Some(preset) = led_preset_for_state(&st) {
+                                            mic_mute.set_brain_led_preset(preset);
+                                            if mic_mute.is_muted() {
+                                                last_synced_led_preset = preset;
+                                            } else {
+                                                synced_led_preset = Some(preset);
+                                            }
+                                        }
                                     }
                                 }
                                 if ft == FrameType::Error {

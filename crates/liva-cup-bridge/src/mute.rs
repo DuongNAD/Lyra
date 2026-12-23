@@ -24,7 +24,7 @@ use tracing::{info, warn};
 use crate::protocol::BridgeControlEvent;
 use crate::store::BridgeStore;
 use crate::upstream::DownstreamPacket;
-use crate::wled::{WledClient, build_mic_muted_wled_payload};
+use crate::wled::{WledClient, build_mic_muted_wled_payload, build_preset_wled_payload};
 
 /// Ngưỡng chống dội mặc định cho nút nhấn PBS-11B (ms, nằm trong khoảng 30–50 ms theo M34).
 pub const DEFAULT_MUTE_DEBOUNCE_MS: u64 = 40;
@@ -89,6 +89,9 @@ pub struct MuteSnapshot {
 pub struct MicMuteState {
     muted: AtomicBool,
     snapshot: Mutex<MuteSnapshot>,
+    /// Preset LED ứng với trạng thái não (`STATE`) gần nhất, kể cả khi nhận lúc đang tắt mic.
+    /// Khi bật lại mic, LED được đưa về đúng preset này thay vì `idle` cứng (LA18).
+    brain_led_preset: Mutex<&'static str>,
     watch_tx: watch::Sender<MuteSnapshot>,
 }
 
@@ -102,6 +105,7 @@ impl MicMuteState {
         Self {
             muted: AtomicBool::new(initial_muted),
             snapshot: Mutex::new(initial),
+            brain_led_preset: Mutex::new("idle"),
             watch_tx,
         }
     }
@@ -121,6 +125,22 @@ impl MicMuteState {
     /// Đăng ký nhận thông báo mỗi khi trạng thái tắt mic đổi kèm số thứ tự `seq` tăng đơn điệu.
     pub fn subscribe(&self) -> watch::Receiver<MuteSnapshot> {
         self.watch_tx.subscribe()
+    }
+
+    /// Ghi nhớ preset LED theo trạng thái não mới nhất (không đẩy LED; việc đẩy do phía gọi quyết định).
+    pub fn set_brain_led_preset(&self, preset: &'static str) {
+        *self
+            .brain_led_preset
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = preset;
+    }
+
+    /// Preset LED ứng với trạng thái não gần nhất (mặc định `idle` sau handshake).
+    pub fn brain_led_preset(&self) -> &'static str {
+        *self
+            .brain_led_preset
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -479,10 +499,18 @@ pub(crate) async fn run_mute_controller(
                         }
 
                         if let Some(ref client) = wled {
-                            let payload = build_mic_muted_wled_payload(
-                                next_muted,
-                                client.max_brightness(),
-                            );
+                            // Tắt mic: màu `muted`. Bật lại: preset của trạng thái não hiện tại (LA18).
+                            let payload = if next_muted {
+                                build_mic_muted_wled_payload(true, client.max_brightness())
+                            } else {
+                                build_preset_wled_payload(
+                                    mic_mute.brain_led_preset(),
+                                    client.max_brightness(),
+                                )
+                                .unwrap_or_else(|_| {
+                                    build_mic_muted_wled_payload(false, client.max_brightness())
+                                })
+                            };
                             if let Err(err) = client.post_state(&payload).await {
                                 warn!(
                                     mic_muted = next_muted,
