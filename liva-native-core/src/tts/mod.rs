@@ -97,24 +97,34 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokenizer::TtsTokenizer;
 
-pub(crate) use avatar_control::AvatarSpeechFilter;
+pub(crate) use avatar_control::{AvatarCue, AvatarSpeechFilter};
 
 pub mod style_vector;
 
 pub struct TtsChunker {
     buffer: String,
     dang_la_mau_dau: bool,
+    /// Giọng không phát dần được: xem [`TtsChunker::for_whole_clauses`].
+    cat_som: bool,
 }
 
-/// Ngưỡng luật CŨ (từ mẩu thứ hai trở đi).
-const COMMA_MIN_WORDS: usize = 6;
+/// Trần của một mẩu. Mỗi mẩu được tổng hợp riêng nên ngữ điệu gãy ở chỗ cắt: từ mẩu thứ hai chỉ
+/// cắt ở cuối câu, câu dài quá trần mới cắt, và cắt ở dấu phẩy cuối cùng đã qua.
+///
+/// Trước 23/12/2026 cắt ở mọi dấu phẩy sau 6 từ; chủ dự án nghe thấy giọng ngắt quãng ở dấu phẩy.
 const MAX_WORDS: usize = 25;
-/// Ngưỡng riêng cho mẩu ĐẦU lượt (VC-6). ⚠️ Ngưỡng dấu phẩy là **2**, không phải
-/// "≥3" như bản đầu của tài liệu: chính câu ví dụ trong nghiệm thu —
-/// "Chào bạn, mình có thể giúp gì cho bạn?" — có dấu phẩy sau từ THỨ HAI, nên
-/// ngưỡng 3 làm điều kiện nghiệm thu "mẫu đầu ra đời sớm hơn" tự mâu thuẫn.
-const FIRST_CHUNK_COMMA_MIN_WORDS: usize = 2;
-const FIRST_CHUNK_MAX_WORDS: usize = 9;
+/// Ngưỡng riêng cho mẩu ĐẦU lượt (VC-6): cắt sớm để ra tiếng sớm, nhưng không
+/// được cụt.
+///
+/// Ngưỡng dấu phẩy từng là 2 rồi 5, trần từng là 9 rồi 12: đều cắt câu thường ngày làm đôi. VieNeu
+/// nay phát tiếng ngay khi đang tổng hợp nên cả câu dài cũng ra tiếng sớm; ngưỡng này chỉ còn để
+/// khỏi chờ LLM viết hết một câu rất dài.
+/// Câu trọn vẹn (`.`, `!`, `?`) thì ngắn mấy cũng vẫn là một mẩu.
+const FIRST_CHUNK_COMMA_MIN_WORDS: usize = 10;
+/// Luật cho [`TtsChunker::for_whole_clauses`]: dấu phẩy ở mẩu đầu, ở các mẩu sau, và trần mẩu đầu.
+const EARLY_FIRST_COMMA_MIN_WORDS: usize = 5;
+const EARLY_COMMA_MIN_WORDS: usize = 6;
+const EARLY_FIRST_MAX_WORDS: usize = 12;
 
 /// Danh sách viết tắt kết thúc bằng dấu chấm KHÔNG được cắt câu trong [`TtsChunker`] (K139).
 ///
@@ -221,6 +231,16 @@ impl TtsChunker {
         Self {
             buffer: String::new(),
             dang_la_mau_dau: true,
+            cat_som: false,
+        }
+    }
+
+    /// Cho giọng phải tổng hợp xong cả mẩu mới có tiếng (máy chậm, giọng dự phòng, tốc độ khác 1.0):
+    /// cắt cả ở dấu phẩy để người nghe không phải chờ hết một câu dài.
+    pub fn for_whole_clauses() -> Self {
+        Self {
+            cat_som: true,
+            ..Self::new()
         }
     }
 
@@ -229,20 +249,15 @@ impl TtsChunker {
         let mut chunks = Vec::new();
 
         while !self.buffer.is_empty() {
-            // Ngưỡng áp dụng CHO MẨU ĐANG DỰNG — phải đọc lại MỖI VÒNG lặp: mẫu
-            // đầu ra đời giữa chừng (cờ flip) thì các mẩu kế tiếp trong cùng lần
-            // push phải quay về luật cũ ngay.
-            let comma_min_words = if self.dang_la_mau_dau {
-                FIRST_CHUNK_COMMA_MIN_WORDS
-            } else {
-                COMMA_MIN_WORDS
+            // Đọc cờ ở MỖI VÒNG: mẩu đầu ra đời giữa chừng thì các mẩu kế tiếp trong cùng lần push
+            // phải theo luật mẩu sau ngay.
+            let (comma_min_words, max_words) = match (self.cat_som, self.dang_la_mau_dau) {
+                (false, true) => (FIRST_CHUNK_COMMA_MIN_WORDS, MAX_WORDS),
+                (false, false) => (usize::MAX, MAX_WORDS),
+                (true, true) => (EARLY_FIRST_COMMA_MIN_WORDS, EARLY_FIRST_MAX_WORDS),
+                (true, false) => (EARLY_COMMA_MIN_WORDS, MAX_WORDS),
             };
-            let max_words = if self.dang_la_mau_dau {
-                FIRST_CHUNK_MAX_WORDS
-            } else {
-                MAX_WORDS
-            };
-
+            let mut last_comma = None;
             let mut split_at = None;
             let mut word_count = 0;
             let mut word_start = false;
@@ -260,26 +275,26 @@ impl TtsChunker {
                     || ch == '?'
                     || (ch == '.' && should_split_at_period(&self.buffer, idx))
                 {
-                    split_at = Some((idx + ch.len_utf8(), true));
+                    split_at = Some(idx + ch.len_utf8());
                     break;
                 }
 
-                // Comma-like punctuation splits only if we have enough words
-                if (ch == ',' || ch == ';' || ch == ':' || ch == '—')
-                    && word_count >= comma_min_words
-                {
-                    split_at = Some((idx + ch.len_utf8(), false));
-                    break;
+                if matches!(ch, ',' | ';' | ':' | '—') {
+                    last_comma = Some(idx + ch.len_utf8());
+                    if word_count >= comma_min_words {
+                        split_at = last_comma;
+                        break;
+                    }
                 }
 
                 // Maximum word limit
                 if word_count > max_words {
-                    split_at = Some((idx, true));
+                    split_at = Some(last_comma.filter(|_| !self.cat_som).unwrap_or(idx));
                     break;
                 }
             }
 
-            if let Some((split_idx, _)) = split_at {
+            if let Some(split_idx) = split_at {
                 let chunk: String = self.buffer.drain(0..split_idx).collect();
                 let trimmed = chunk.trim().to_string();
                 if !trimmed.is_empty() {
@@ -423,6 +438,67 @@ impl TtsSynthesisPlan {
         self.speed
     }
 
+    /// Như [`Self::synthesize`] nhưng giao sóng qua `on_audio(đoạn, tần số lấy mẫu)` ngay khi có,
+    /// để câu dài không phải chờ tổng hợp xong mới ra tiếng.
+    ///
+    /// Chỉ VieNeu ở tốc độ 1.0 mới phát dần; giọng khác hoặc tốc độ khác giao một lần. VieNeu hỏng
+    /// giữa chừng thì báo lỗi luôn, vì đổi sang giọng dự phòng lúc đó sẽ đọc lại từ đầu câu.
+    pub(crate) fn synthesize_streaming(
+        mut self,
+        is_cancelled: impl Fn() -> bool,
+        on_audio: &mut dyn FnMut(vieneu::AudioPart<'_>, u32) -> Result<(), String>,
+    ) -> Result<TtsSynthesisOutcome, String> {
+        let mut fallback_count = 0;
+        if clamp_tts_speed(self.speed) == 1.0
+            && let Some(engine) = self.vieneu.take()
+        {
+            if is_cancelled() {
+                return Err("TTS synthesis cancelled".to_string());
+            }
+            let mut started = false;
+            let result = match engine.lock() {
+                Ok(mut engine) => {
+                    let sample_rate = engine.sample_rate();
+                    engine
+                        .synthesize_streaming(
+                            &self.text,
+                            &is_cancelled,
+                            Some(&mut |part: vieneu::AudioPart<'_>| {
+                                started = true;
+                                on_audio(part, sample_rate)
+                            }),
+                        )
+                        .map(|(samples, phonemes)| TtsSynthesisOutcome {
+                            samples,
+                            sample_rate,
+                            backend: TtsBackend::VieNeu,
+                            fallback_count: 0,
+                            phonemes: Some(phonemes),
+                        })
+                }
+                Err(_) => Err("VieNeu TTS mutex poisoned".to_string()),
+            };
+            match result {
+                Err(error) if !started && !is_cancelled() => {
+                    tracing::warn!(%error, "VieNeu failed before any audio; trying the next voice");
+                    fallback_count = 1;
+                }
+                done => return done,
+            }
+        }
+        let mut outcome = self.synthesize(is_cancelled)?;
+        outcome.fallback_count += fallback_count;
+        on_audio(
+            vieneu::AudioPart::whole(
+                &outcome.samples,
+                outcome.sample_rate,
+                outcome.phonemes.as_deref(),
+            ),
+            outcome.sample_rate,
+        )?;
+        Ok(outcome)
+    }
+
     pub(crate) fn synthesize<F>(self, is_cancelled: F) -> Result<TtsSynthesisOutcome, String>
     where
         F: FnMut() -> bool,
@@ -491,33 +567,28 @@ pub struct TtsManager {
     speech_rate: f32,
     piper_vi: Option<Arc<Mutex<piper::PiperVoice>>>,
     piper_en: Option<Arc<Mutex<piper::PiperVoice>>>,
-    /// Optional premium tier: the bilingual VieNeu-TTS engine. Opt-in via
-    /// `LIVA_TTS_VIENEU=1`; `None` (default) keeps the Piper/Kokoro path.
+    /// The bilingual VieNeu-TTS engine, Lyra's default voice. `None` when it is
+    /// switched off or its models are missing: Piper/Kokoro speak instead.
     vieneu: Option<Arc<Mutex<vieneu::VieNeuVoice>>>,
 }
 
 /// Thư mục model VieNeu (`LIVA_VIENEU_MODEL_DIR`, mặc định `models/vieneu`).
 ///
-/// cwd khác nhau tuỳ điểm vào (gốc repo, `liva-native-core`, hay
-/// `liva-desktop/src-tauri`), nên phải dò lên tối đa hai cấp chứ không tin cwd.
+/// Dò như mọi model khác: từ cwd đi lên, rồi tới nơi màn cài lưu tệp tải về. Bản
+/// cài chạy với cwd bất kỳ, nên chỉ dò quanh cwd thì tải xong vẫn không thấy giọng.
 pub fn vieneu_model_dir() -> std::path::PathBuf {
     let rel =
         std::env::var("LIVA_VIENEU_MODEL_DIR").unwrap_or_else(|_| "models/vieneu".to_string());
-    let raw = std::path::PathBuf::from(&rel);
-    if raw.is_absolute() {
-        return raw;
-    }
-    ["", "..", "../.."]
-        .iter()
-        .map(|p| std::path::Path::new(p).join(&raw))
-        .find(|c| c.join("config.json").exists())
-        .unwrap_or(raw)
+    let config = crate::resolve_resource_path(&format!("{rel}/config.json"));
+    config
+        .parent()
+        .map_or_else(|| rel.into(), |dir| dir.to_path_buf())
 }
 
 /// Mục `tts` trong `data/liva-config.json`, `Null` nếu thiếu hoặc hỏng.
 ///
 /// Thiếu file cấu hình **không phải lỗi**: máy chưa chạy lần nào thì chưa có
-/// file, và VieNeu vốn tắt mặc định — trả `Null` rồi rơi về mặc định là đúng.
+/// file — trả `Null` rồi rơi về mặc định là đúng.
 fn tts_config_section() -> serde_json::Value {
     std::fs::read_to_string(crate::config_file_path())
         .ok()
@@ -540,7 +611,7 @@ fn vieneu_settings_from_config(
     let enabled = env_enabled.unwrap_or_else(|| {
         cfg.get("vieneuEnabled")
             .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+            .unwrap_or(true)
     });
     let voice = env_voice.or_else(|| {
         cfg.get("vieneuVoice")
@@ -553,10 +624,10 @@ fn vieneu_settings_from_config(
 
 fn vieneu_settings() -> (bool, Option<String>) {
     let cfg = tts_config_section();
-    let env_enabled = std::env::var("LIVA_TTS_VIENEU")
-        .ok()
-        .map(|_| crate::env_flag("LIVA_TTS_VIENEU", false));
-    let env_voice = std::env::var("LIVA_VIENEU_VOICE").ok();
+    // Biến đặt rỗng (`.env.example` để vậy) là chưa chọn, không phải tắt.
+    let env = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
+    let env_enabled = env("LIVA_TTS_VIENEU").map(|_| crate::env_flag("LIVA_TTS_VIENEU", false));
+    let env_voice = env("LIVA_VIENEU_VOICE");
     vieneu_settings_from_config(env_enabled, env_voice, &cfg)
 }
 
@@ -757,7 +828,7 @@ impl TtsManager {
     ) -> Result<Self, String> {
         let engine = TtsEngine::new(model_path, voice_data)?;
         let tokenizer = TtsTokenizer::new();
-        let chunker = TtsChunker::new();
+        let chunker = TtsChunker::for_whole_clauses();
 
         let (initial_speed, _) = configured_tts_speed();
         let (initial_volume, _) = configured_tts_volume();
@@ -792,14 +863,22 @@ impl TtsManager {
         Ok(valid)
     }
 
-    /// Load the premium VieNeu-TTS engine when it is switched on.
-    /// Heavy (~500 MB, ~2 s) so it stays opt-in; any failure logs and falls back
+    /// Load VieNeu-TTS unless it is switched off. Any failure logs and falls back
     /// to the Piper/Kokoro path (returns `None`).
     fn load_vieneu(
         crypto: Option<&crate::crypto::EncryptionEngine>,
     ) -> Option<Arc<Mutex<vieneu::VieNeuVoice>>> {
         let (enabled, voice) = vieneu_settings();
         if !enabled {
+            return None;
+        }
+        let model_dir = vieneu_model_dir();
+        if !model_dir.join("vieneu_backbone_shared.data").exists() {
+            // VieNeu bật mặc định nhưng người dùng có thể bỏ tải (Gói gọn).
+            tracing::warn!(
+                "Chưa có model VieNeu ở {}; dùng giọng Piper",
+                model_dir.display()
+            );
             return None;
         }
         let res = match crypto {
@@ -813,6 +892,23 @@ impl TtsManager {
                 None
             }
         }
+    }
+
+    /// Chưa có Piper tiếng Việt, hoặc VieNeu đang bật trong cấu hình mà chưa nạp được.
+    pub(crate) fn thieu_giong_viet(&self) -> bool {
+        self.piper_vi.is_none() || (self.vieneu.is_none() && vieneu_settings().0)
+    }
+
+    /// Tên giọng sẽ đọc tiếng Việt, `None` khi chưa có giọng nào.
+    pub(crate) fn ten_giong_viet(&self) -> Option<String> {
+        self.vieneu_voice_name()
+            .or_else(|| self.piper_vi.as_ref().map(|_| "Piper".to_string()))
+    }
+
+    /// Thay bộ giọng giữa phiên thì giữ ngôn ngữ và tốc độ người dùng đang chọn.
+    pub(crate) fn giu_lua_chon_cua(&mut self, cu: &Self) {
+        self.language.clone_from(&cu.language);
+        self.speech_rate = cu.speech_rate;
     }
 
     /// Tên giọng VieNeu đang nạp, `None` khi VieNeu đang tắt.
@@ -958,6 +1054,18 @@ impl TtsManager {
     /// chunk when loaded. Callers fall back to [`Self::piper_for_chunk`].
     pub fn vieneu_for_chunk(&self, _chunk: &str) -> Option<Arc<Mutex<vieneu::VieNeuVoice>>> {
         self.vieneu.clone()
+    }
+
+    /// Bộ cắt câu cho một lượt, theo việc giọng đang dùng có phát dần kịp hay không.
+    pub(crate) fn chunker(&self) -> TtsChunker {
+        if self.vieneu.is_some()
+            && clamp_tts_speed(self.speech_rate) == 1.0
+            && vieneu::streams_in_time()
+        {
+            TtsChunker::new()
+        } else {
+            TtsChunker::for_whole_clauses()
+        }
     }
 
     /// Chuẩn bị một clause cho chuỗi runtime fallback VieNeu → Piper → Kokoro.
@@ -1145,6 +1253,20 @@ impl TtsManager {
             .unwrap_or(false)
     }
 
+    /// Nạp lại VieNeu nếu nó đã bị nhả vì rảnh. Trả về việc cần chạy trên luồng blocking, sau khi
+    /// nhả khoá `TtsManager`; giọng đang bận thì thôi.
+    pub fn warm_up(&self) -> impl FnOnce() + Send + use<> {
+        let vieneu = self.vieneu.clone();
+        move || {
+            if let Some(vieneu) = vieneu
+                && let Ok(mut voice) = vieneu.try_lock()
+                && let Err(error) = voice.ensure_sessions()
+            {
+                tracing::warn!(%error, "Không nạp sẵn được VieNeu");
+            }
+        }
+    }
+
     pub fn vieneu_is_loaded(&self) -> bool {
         self.vieneu
             .as_ref()
@@ -1268,22 +1390,22 @@ mod tests {
 
     #[test]
     fn test_chunker_comma_minimum() {
-        // ⚠️ VC-6: chunker tươi đang ở LUẬT MẪU-ĐẦU (dấu phẩy cắt từ ≥2 từ),
-        // nên mẩu đầu cắt tại dấu phẩy thứ hai (5 từ ≥ 2) thay vì giữ nguyên cả
-        // câu như luật cũ. Luật cũ cho các mẩu SAU có test riêng bên dưới.
+        // Dấu phẩy ở từ thứ 1 và thứ 5: chưa đủ để cắt mẩu đầu.
         let mut chunker = TtsChunker::new();
-
         let chunks = chunker.push("Hello, my name is LIVA, I am your voice assistant.");
         assert_eq!(
             chunks,
-            vec!["Hello, my name is LIVA,", "I am your voice assistant."]
+            vec!["Hello, my name is LIVA, I am your voice assistant."]
         );
 
+        // Mẩu đầu dài 10 từ thì cắt ở dấu phẩy, không chờ LLM viết hết câu.
         let mut chunker2 = TtsChunker::new();
-        // 8 words before comma -> first-chunk rule (>=2) also splits here.
         let chunks2 =
-            chunker2.push("This is a very long clause right here, and then another clause");
-        assert_eq!(chunks2, vec!["This is a very long clause right here,"]);
+            chunker2.push("This is a very long clause right here for you, and then another clause");
+        assert_eq!(
+            chunks2,
+            vec!["This is a very long clause right here for you,"]
+        );
         let rem = chunker2.flush();
         assert_eq!(rem, Some("and then another clause".to_string()));
     }
@@ -1294,28 +1416,48 @@ mod tests {
         // A sentence with 30 words, should split at or before 25th word
         let sentence = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine thirty";
         let chunks = chunker.push(sentence);
-        // VC-6: mẩu ĐẦU có trần riêng 9 từ; push chỉ trả mẩu HOÀN CHỈNH nên
-        // 21 từ còn lại nằm trong buffer chờ.
         assert_eq!(chunks.len(), 1);
         let first_chunk_words: Vec<&str> = chunks[0].split_whitespace().collect();
-        assert_eq!(first_chunk_words.len(), 9);
+        assert_eq!(first_chunk_words.len(), 25);
+    }
 
-        // Các mẩu sau về luật cũ: đẩy thêm 5 từ (có khoảng trắng đầu) vượt trần
-        // 25 ⇒ cắt tại từ 26 tính cả buffer (21 + 5), một mẩu 25 từ.
-        let later = chunker.push(" alpha beta gamma delta epsilon");
-        assert_eq!(later.len(), 1);
-        let later_words: Vec<&str> = later[0].split_whitespace().collect();
-        assert_eq!(later_words.len(), 25);
+    /// Câu quá trần thì cắt ở dấu phẩy gần nhất, không cắt giữa cụm từ.
+    #[test]
+    fn cau_qua_dai_cat_o_dau_phay_cuoi_cung() {
+        let mut chunker = TtsChunker::new();
+        chunker.push("Xong.");
+        let words = |n: usize| vec!["từ"; n].join(" ");
+        let sentence = format!("{}, {}, {}.", words(8), words(8), words(12));
+        assert_eq!(
+            chunker.push(&sentence),
+            vec![
+                format!("{}, {},", words(8), words(8)),
+                format!("{}.", words(12))
+            ]
+        );
     }
 
     // ════════ VC-6 — mẩu đầu của lượt cắt sớm hơn ═══════════════════
 
     #[test]
     fn mau_dau_ra_doi_som_va_toan_bo_van_ban_ghep_lai_nguyen_van() {
-        // Câu ví dụ trong nghiệm thu, đẩy vào TỪNG TOKEN như luồng LLM thật.
+        // Đẩy vào TỪNG TOKEN như luồng LLM thật.
         let mut chunker = TtsChunker::new();
         let tokens = [
-            "Chào", " bạn", ",", " mình", " có", " thể", " giúp", " gì", " cho", " bạn", "?",
+            "Chào",
+            " bạn",
+            ",",
+            " mình",
+            " là",
+            " Lyra",
+            ",",
+            " mình",
+            " giúp",
+            " gì",
+            " được",
+            " cho",
+            " bạn",
+            "?",
         ];
         let mut emitted: Vec<String> = Vec::new();
         let mut first_chunk_at_token = None;
@@ -1330,33 +1472,53 @@ mod tests {
             emitted.push(rem);
         }
 
-        // Mẫu đầu ra đời ngay tại token dấu phẩy (index 2) — luật cũ phải chờ
-        // tới "?" ở index cuối cùng.
-        assert_eq!(first_chunk_at_token, Some(2));
-        assert_eq!(emitted.first().map(String::as_str), Some("Chào bạn,"));
+        // Câu 11 từ ra liền một mẩu ngay ở "?".
+        assert_eq!(first_chunk_at_token, Some(tokens.len() - 1));
         // Tổng văn bản mọi mẩu ghép lại không đổi một ký tự.
-        assert_eq!(emitted.join(" "), "Chào bạn, mình có thể giúp gì cho bạn?");
+        assert_eq!(emitted.join(" "), tokens.concat());
+    }
+
+    /// Hai câu chủ dự án nghe thử ngày 22/12/2026: bản cắt cũ cho ra "Chào bạn,",
+    /// "mình là Lyra." (VieNeu nói thừa chữ) và cắt giữa cụm "mưa rào vào | buổi chiều".
+    #[test]
+    fn khong_cat_ngan_o_dau_phay_va_khong_cat_giua_cum() {
+        assert_eq!(
+            tach_toan_bo(
+                "Chào bạn, mình là Lyra. Hôm nay trời Hà Nội hơi lạnh, khoảng mười tám độ, bạn nhớ mặc ấm nhé."
+            ),
+            vec![
+                "Chào bạn, mình là Lyra.",
+                "Hôm nay trời Hà Nội hơi lạnh, khoảng mười tám độ, bạn nhớ mặc ấm nhé."
+            ]
+        );
+        assert_eq!(
+            tach_toan_bo(
+                "Chào bạn. Cuối tuần này Đà Nẵng có mưa rào vào buổi chiều, nhưng sáng thì nắng đẹp."
+            ),
+            vec![
+                "Chào bạn.",
+                "Cuối tuần này Đà Nẵng có mưa rào vào buổi chiều, nhưng sáng thì nắng đẹp."
+            ]
+        );
+    }
+
+    /// Câu trọn vẹn dù ngắn vẫn ra ngay, không phải chờ câu sau.
+    #[test]
+    fn cau_tron_ven_ngan_van_ra_ngay() {
+        let mut chunker = TtsChunker::new();
+        assert_eq!(chunker.push("Ồ, hay quá!"), vec!["Ồ, hay quá!"]);
+        assert_eq!(tach_toan_bo("Vâng ạ."), vec!["Vâng ạ."]);
     }
 
     #[test]
-    fn mau_thu_hai_tro_di_giu_nguyen_luat_cu() {
+    fn mau_thu_hai_tro_di_khong_cat_o_dau_phay() {
+        let dau = "một hai ba bốn năm sáu bảy tám chín mười,";
         let mut chunker = TtsChunker::new();
-        assert_eq!(chunker.push("Chào bạn,"), vec!["Chào bạn,"]);
+        assert_eq!(chunker.push(dau), vec![dau]);
+        assert!(chunker.push(dau).is_empty());
 
-        // Từ mẩu thứ hai: dấu phẩy sau 2 từ KHÔNG còn cắt (cần ≥6); chỉ dấu '.'
-        // kết thúc mẩu. Nếu luật mẫu-đầu vẫn còn dính thì câu này bị cắt sớm.
-        let later = chunker.push("tôi là Nam, và tôi đến từ Hà Nội.");
-        assert_eq!(later, vec!["tôi là Nam, và tôi đến từ Hà Nội.".to_string()]);
-    }
-
-    #[test]
-    fn reset_tra_lai_luat_mau_dau_cho_luot_moi() {
-        let mut chunker = TtsChunker::new();
-        chunker.push("Chào bạn,");
-        chunker.reset(); // ranh giới lượt
-
-        // Lượt mới: luật mẫu-đầu có hiệu lực trở lại.
-        assert_eq!(chunker.push("Xin chào,"), vec!["Xin chào,"]);
+        chunker.reset(); // ranh giới lượt: luật mẩu đầu có hiệu lực trở lại
+        assert_eq!(chunker.push(dau), vec![dau]);
     }
 
     // ════════ K139 — không cắt câu sai ở dấu chấm trong số và viết tắt ═════
@@ -1710,9 +1872,18 @@ mod tts_manager_tests {
     }
 
     #[test]
-    fn k131_vieneu_mac_dinh_tat_opt_in_va_env_thang_cau_hinh() {
+    fn vieneu_bat_mac_dinh_va_lua_chon_cua_nguoi_dung_thang() {
         assert_eq!(
             super::vieneu_settings_from_config(None, None, &serde_json::Value::Null),
+            (true, None)
+        );
+        // Người dùng đã tự tắt trong cấu hình thì giữ nguyên.
+        assert_eq!(
+            super::vieneu_settings_from_config(
+                None,
+                None,
+                &serde_json::json!({ "vieneuEnabled": false })
+            ),
             (false, None)
         );
         assert_eq!(
@@ -1742,8 +1913,8 @@ mod tts_manager_tests {
             .unwrap_or(serde_json::Value::Null);
         let (enabled, voice) = super::vieneu_settings_from_config(None, None, &tts_cfg);
         assert!(
-            !enabled,
-            "data/liva-config.json mặc định phải giữ vieneuEnabled=false (opt-in)"
+            enabled,
+            "data/liva-config.json mặc định phải bật VieNeu (chủ dự án chọn Trúc Ly, 22/12/2026)"
         );
         assert_eq!(voice.as_deref(), Some("Trúc Ly"));
     }

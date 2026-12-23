@@ -65,10 +65,10 @@ export const SCREEN_ACTIVE_LED_BRIGHTNESS_MAX: number =
 /** Chuẩn hoá tên trạng thái (gồm cả alias `listen`/`think`/`speak`/`error`) về tên preset chuẩn. */
 export function normalizeCupStatusName(name: string): CupStatusPresetName {
   const key = name.trim().toLowerCase();
-  if (key in CUP_STATUS_PALETTE.states) {
+  if (Object.prototype.hasOwnProperty.call(CUP_STATUS_PALETTE.states, key)) {
     return key as CupStatusPresetName;
   }
-  if (key in CUP_STATUS_PALETTE.statusAliases) {
+  if (Object.prototype.hasOwnProperty.call(CUP_STATUS_PALETTE.statusAliases, key)) {
     return CUP_STATUS_PALETTE.statusAliases[key as CupStatusAliasName];
   }
   return 'idle';
@@ -88,6 +88,9 @@ export function formatRgbCssTuple(rgb: RgbTuple | null): string {
 
 /** Chuyển bộ `[R, G, B]` sang chuỗi `#RRGGBB` viết hoa để đối chiếu nhất quán. */
 export function rgbTupleToHex(rgb: RgbTuple): string {
-  const toHex = (n: number): string => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  const toHex = (n: number): string => {
+    const clamped = Number.isFinite(n) ? Math.max(0, Math.min(255, Math.round(n))) : 0;
+    return clamped.toString(16).padStart(2, '0');
+  };
   return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`.toUpperCase();
 }

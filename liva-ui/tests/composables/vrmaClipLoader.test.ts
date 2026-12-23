@@ -21,6 +21,7 @@ import {
 import {
   ensureVrmLookAtQuaternionProxy,
   extractVrmaRetargetedClip,
+  adaptClipToBody,
   isVrmaPath,
   loadVrmaClip,
   parseVrmaBuffer,
@@ -327,5 +328,44 @@ describe("vrmaClipLoader", () => {
     directSpy.mockRestore();
     gltfSpy.mockRestore();
     fbxSpy.mockRestore();
+  });
+});
+
+describe('adaptClipToBody', () => {
+  const rest = Object.fromEntries(Object.entries({
+    hips: [0, 0.95, 0], spine: [0, 0.08, 0], chest: [0, 0.08, 0], neck: [0, 0.22, 0], head: [0, 0.08, 0],
+    leftUpperArm: [0.11, -0.13, 0], leftLowerArm: [0.21, 0, 0], leftHand: [0.21, 0, 0], leftMiddleProximal: [0.06, 0, 0],
+    rightUpperArm: [-0.11, -0.13, 0], rightLowerArm: [-0.21, 0, 0], rightHand: [-0.21, 0, 0], rightMiddleProximal: [-0.06, 0, 0],
+  }).map(([bone, position]) => [bone, { position }]));
+  // Tay phải đưa lên trước mặt.
+  const clip = (name: string) => ({
+    name,
+    duration: 1,
+    tracks: {
+      rightUpperArm: { times: [0], values: [0, 0, 0.605, 0.796] },
+      rightLowerArm: { times: [0], values: [0, 0.94, 0, 0.342] },
+    },
+  }) as unknown as Parameters<typeof adaptClipToBody>[0];
+  const vrm = (humanoid: unknown) => ({ humanoid, meta: { metaVersion: '1' } }) as unknown as Parameters<typeof adaptClipToBody>[1];
+
+  it('để nguyên clip khi không biết khung đích hoặc khung nguồn', () => {
+    const lyra = clip('lyra_chuckle');
+    expect(adaptClipToBody(lyra, vrm({}))).toBe(lyra);
+    expect(adaptClipToBody(lyra, vrm(undefined))).toBe(lyra);
+    const other = clip('clip_cua_nguoi_dung');
+    expect(adaptClipToBody(other, vrm({ normalizedRestPose: rest }))).toBe(other);
+  });
+
+  it('clip lyra đặt lại tay theo thân, kể cả khi phép đo lưới ném lỗi', () => {
+    const lyra = clip('lyra_chuckle');
+    const broken = vrm({
+      normalizedRestPose: rest,
+      getNormalizedBoneNode: () => { throw new Error('rig la'); },
+      getRawBoneNode: () => null,
+    });
+    Object.assign(broken, { scene: {} });
+    const out = adaptClipToBody(lyra, broken);
+    expect(out).not.toBe(lyra);
+    expect(adaptClipToBody(lyra, vrm({ normalizedRestPose: rest }))).not.toBe(lyra);
   });
 });

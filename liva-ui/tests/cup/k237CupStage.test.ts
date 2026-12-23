@@ -201,6 +201,12 @@ describe('K237 — cupStageScene.ts (bệ phát sáng, 20–60 hạt, trôi 16�
     ).toBe('idle');
   });
 
+  it('hồ sơ Pi tắt mờ nền bằng backdrop-filter đứng sau bản -webkit-, để bước nén CSS không bỏ mất', () => {
+    const appSrc = readFileSync(resolve(UI_ROOT, 'src/cup/CupApp.vue'), 'utf8');
+    const rule = /\.cup-stage--pi \.cup-pill,[^{]*\{([^}]*)\}/.exec(appSrc)?.[1] ?? '';
+    expect(rule).toMatch(/-webkit-backdrop-filter: none;\s*backdrop-filter: none;/);
+  });
+
   it('renderCupStageFrame vẽ đủ bệ phát sáng + 20–60 hạt trên Canvas2D và không phụ thuộc Tauri/Three/K210', () => {
     const ctx = createMockCanvas2dContext();
     const particles = createCupDustParticles(CUP_STAGE_PARTICLE_MAX);

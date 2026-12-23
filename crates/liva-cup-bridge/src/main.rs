@@ -8,9 +8,10 @@ use std::time::Duration;
 use clap::Parser;
 use liva_cup_bridge::{
     BridgeConfig, BridgeServer, DEFAULT_MAX_LOCAL_CLIENTS, DEFAULT_OFFLINE_TZ_OFFSET_MINUTES,
+    DEFAULT_WAKE_CLASSIFIER_FILE, DEFAULT_WAKE_REFRACTORY_MS, DEFAULT_WAKE_THRESHOLD,
     DEFAULT_WLED_MAX_BRIGHTNESS, DiscoveryConfig, HardwareAecMode, HealthConfig, McpServerConfig,
-    OfflineAsrConfig, WledConfig, compute_model_dir_sha256, format_health_report,
-    parse_offline_min_confidence, run_health_check_with_audio,
+    OfflineAsrConfig, WakeWordConfig, WledConfig, compute_model_dir_sha256, format_health_report,
+    parse_offline_min_confidence, parse_wake_threshold, run_health_check_with_audio,
     session_audio::{self, DEFAULT_SOCKET_PATH, SessionAudioProbe},
 };
 use tracing::{error, info};
@@ -135,6 +136,43 @@ struct Cli {
     #[arg(long, value_name = "THƯ_MỤC")]
     print_offline_model_sha256: Option<PathBuf>,
 
+    /// Đường dẫn binary sidecar dò từ đánh thức cục bộ (`liva-cup-wake`). Mặc định TẮT (KA96).
+    #[arg(long)]
+    wake_sidecar: Option<PathBuf>,
+
+    /// Thư mục chứa cả ba tệp model `.onnx` cho `liva-cup-wake` (bắt buộc khi bật `--wake-sidecar`).
+    #[arg(long)]
+    wake_model_dir: Option<PathBuf>,
+
+    /// SHA-256 (64 hex) của `wakeword_melspec.onnx` (fail-closed trước `spawn`, KA96).
+    #[arg(long)]
+    wake_melspec_sha256: Option<String>,
+
+    /// SHA-256 (64 hex) của `wakeword_embedding.onnx` (fail-closed trước `spawn`, KA96).
+    #[arg(long)]
+    wake_embedding_sha256: Option<String>,
+
+    /// SHA-256 (64 hex) của classifier `.onnx` (fail-closed trước `spawn`, KA96).
+    #[arg(long)]
+    wake_classifier_sha256: Option<String>,
+
+    /// Tên tệp classifier đơn lẻ trong `--wake-model-dir` (mặc định `wake_liva_en_v3.onnx`).
+    #[arg(long, default_value = DEFAULT_WAKE_CLASSIFIER_FILE)]
+    wake_classifier_name: String,
+
+    /// Ngưỡng kích hoạt classifier `[0.30, 0.95]` cho `liva-cup-wake`.
+    #[arg(
+        long,
+        default_value_t = DEFAULT_WAKE_THRESHOLD,
+        allow_hyphen_values = true,
+        value_parser = parse_wake_threshold
+    )]
+    wake_threshold: f32,
+
+    /// Khoảng chống lặp sau mỗi lần phát hiện từ gọi (ms).
+    #[arg(long, default_value_t = DEFAULT_WAKE_REFRACTORY_MS)]
+    wake_refractory_ms: u64,
+
     /// Socket Unix của helper âm thanh trong phiên người dùng (N89 phần 2). Bridge nối tới đây để chỉnh
     /// âm lượng và dò sink/nguồn thu mặc định; ở chế độ `--session-audio-helper` đây là socket được tạo.
     #[arg(long, default_value = DEFAULT_SOCKET_PATH)]
@@ -212,10 +250,14 @@ async fn main() {
             state_dir: cli.state_dir,
             wled,
             connect_timeout: Duration::from_millis(cli.health_timeout_ms.max(200)),
+            web_dir: cli.web_dir,
         };
         let probe = SessionAudioProbe::new(cli.session_audio_socket.clone());
         let report = run_health_check_with_audio(&health_cfg, &probe).await;
         print!("{}", format_health_report(&report));
+        if !report.is_healthy() {
+            std::process::exit(1);
+        }
         return;
     }
 
@@ -259,6 +301,17 @@ async fn main() {
             tz_offset_minutes: cli.offline_tz_offset_minutes,
             min_confidence: cli.offline_asr_min_confidence,
             ..OfflineAsrConfig::default()
+        },
+        wake_word: WakeWordConfig {
+            sidecar_bin: cli.wake_sidecar,
+            model_dir: cli.wake_model_dir,
+            melspec_sha256: cli.wake_melspec_sha256,
+            embedding_sha256: cli.wake_embedding_sha256,
+            classifier_sha256: cli.wake_classifier_sha256,
+            classifier_name: cli.wake_classifier_name,
+            threshold: cli.wake_threshold,
+            refractory_ms: cli.wake_refractory_ms,
+            ..WakeWordConfig::default()
         },
         ..BridgeConfig::default()
     };

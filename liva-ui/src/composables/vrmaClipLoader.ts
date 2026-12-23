@@ -14,6 +14,11 @@ import {
   type Vector3Tuple,
 } from "./mixamoRetarget";
 import { extractVrmaChannels } from "../utils/avatarVrmaChannels";
+import { computeAvatarArmRestPose } from "../utils/avatarArmRest";
+import {
+  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, type HandRig,
+} from "../utils/avatarHandRetarget";
+import { limitClipArms } from "../utils/avatarArmLimits";
 
 const DEFAULT_LOOKAT_PROXY_NAME = "VRMLookAtQuaternionProxy";
 const QUATERNION_SUFFIX = ".quaternion";
@@ -199,18 +204,73 @@ export function vrmAnimationClipToRetargetedClip(
   return retargeted;
 }
 
+const hangAngles = new WeakMap<object, number | undefined>();
+
+/** Góc dạng tay an toàn của thân này, đo lưới một lần cho mỗi model. */
+function hangAngleOf(targetVrm: VRM): number | undefined {
+  if (!hangAngles.has(targetVrm)) {
+    let angle: number | undefined;
+    try {
+      const rest = computeAvatarArmRestPose(targetVrm);
+      // Góc đo được có thể bị chặn bởi cẳng tay chạm áo khoác trong khi bàn tay còn hở xa: phần hở dư đó
+      // (quá 2 cm, cánh tay dài chừng 0,5 m) được hạ tiếp, nếu không tay buông bị xoè ra.
+      const spare = Math.max(0, rest.handClearanceMeters - 0.02) / 0.5;
+      if (!rest.fallbackUsed) angle = Math.PI / 2 - rest.armDownAngle - spare;
+    } catch {
+      // Lưới hay rig lạ không đo được thì không mở tay, clip vẫn phải nạp.
+    }
+    hangAngles.set(targetVrm, angle);
+  }
+  return hangAngles.get(targetVrm);
+}
+
+/**
+ * Giữ chỗ chạm mặt/ngực của clip trên thân đích. Khung nguồn: thân dựng cho clip `lyra_*` của dự án,
+ * còn lại lấy khung trong tệp. Không đọc được khung nguồn hay đích thì để nguyên góc khớp.
+ */
+export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?: unknown): RetargetedClip {
+  const source: HandRig | null = AUTHORED_ON_REFERENCE.has(clip.name) ? AUTHORING_RIG : readVrmaRig(fileJson);
+  const rest = (targetVrm.humanoid as unknown as {
+    normalizedRestPose?: Record<string, { position?: readonly number[] } | undefined>;
+  } | undefined)?.normalizedRestPose;
+  const vrm0 = targetVrm.meta?.metaVersion === "0";
+  const rig = rest && buildHandRig(rest, vrm0);
+  if (!rig || !source) return clip;
+  return retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
+}
+
+/** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */
+export function limitClipToJoints(clip: RetargetedClip, targetVrm: VRM): RetargetedClip {
+  const rest = (targetVrm.humanoid as unknown as {
+    normalizedRestPose?: Record<string, { position?: readonly number[] } | undefined>;
+  } | undefined)?.normalizedRestPose;
+  const length = (bone: string, fallback: number) => Math.hypot(...(rest?.[bone]?.position ?? [fallback]));
+  const tracks = limitClipArms(clip.tracks, {
+    clipName: clip.name,
+    vrm0: targetVrm.meta?.metaVersion === "0",
+    arm: {
+      upper: length("leftLowerArm", 0.24),
+      lower: length("leftHand", 0.231),
+      hand: length("leftMiddleProximal", 0.075),
+    },
+  });
+  return tracks === clip.tracks ? clip : { ...clip, tracks: tracks as RetargetedClip["tracks"] };
+}
+
 /** Chuyển `VRMAnimation` sang `RetargetedClip` qua `createVRMAnimationClip` (đã tạo sẵn lookAt proxy). */
 export function extractVrmaRetargetedClip(
   vrmAnimation: VRMAnimation,
   targetVrm: VRM,
   clipName = "vrma",
+  fileJson?: unknown,
 ): RetargetedClip {
   ensureVrmLookAtQuaternionProxy(targetVrm);
   const animationClip = createVRMAnimationClip(
     vrmAnimation,
     targetVrm,
   ) as unknown as VrmaAnimationClipLike;
-  return vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName);
+  const clip = adaptClipToBody(vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName), targetVrm, fileJson);
+  return limitClipToJoints(clip, targetVrm);
 }
 
 function resolveClipName(pathHint?: string, gltf?: GltfSceneResult): string {
@@ -233,7 +293,8 @@ function finishLoadedVrma(gltf: GltfSceneResult, targetVrm: VRM, pathHint?: stri
   if (!vrmAnimation) {
     throw new Error(`VRMA "${pathHint ?? "buffer"}" does not contain a VRMAnimation`);
   }
-  return extractVrmaRetargetedClip(vrmAnimation, targetVrm, resolveClipName(pathHint, gltf));
+  const fileJson = (gltf as { parser?: { json?: unknown } }).parser?.json;
+  return extractVrmaRetargetedClip(vrmAnimation, targetVrm, resolveClipName(pathHint, gltf), fileJson);
 }
 
 function normalizeArrayBuffer(input: ArrayBuffer | ArrayBufferView): ArrayBuffer {

@@ -11,6 +11,7 @@
  */
 
 import { computed, ref, triggerRef, type ShallowRef } from 'vue';
+import { stripAvatarControlTags } from '../utils/avatarControlTags';
 import {
   DEFAULT_HISTORY_ENABLED,
   isSafeDisplayText,
@@ -73,9 +74,11 @@ export function mapStoredMessagesToWidgetMessages(
   for (const entry of stored) {
     if (!entry || (entry.role !== 'user' && entry.role !== 'assistant')) continue;
     const locked = Boolean(entry.locked);
+    // Lõi lưu nguyên câu trả lời, kể cả thẻ điều khiển nhân vật như `[neutral]`.
+    const content = isSafeDisplayText(entry.content, locked);
     const safeText = locked
       ? lockedPlaceholder
-      : isSafeDisplayText(entry.content, false).trim();
+      : (entry.role === 'assistant' ? stripAvatarControlTags(content) : content).trim();
     if (!safeText) continue;
     const seq = typeof entry.seq === 'number' && Number.isFinite(entry.seq) ? entry.seq : undefined;
     const id =

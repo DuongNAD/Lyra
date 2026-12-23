@@ -1165,10 +1165,13 @@ describe('K251 Câu 4(a) — Chromium Managed Policy loopback-only & install/uni
     const parsed = JSON.parse(raw) as {
       VideoCaptureAllowedUrls?: unknown;
       AudioCaptureAllowedUrls?: unknown;
+      TranslateEnabled?: unknown;
     };
     expect(parsed).toEqual({
       VideoCaptureAllowedUrls: ['http://127.0.0.1:9444'],
       AudioCaptureAllowedUrls: ['http://127.0.0.1:9444'],
+      // Chỉ tắt thêm thanh dịch trang của Chromium, không cấp quyền gì.
+      TranslateEnabled: false,
     });
     expect(raw).not.toContain('*');
   });

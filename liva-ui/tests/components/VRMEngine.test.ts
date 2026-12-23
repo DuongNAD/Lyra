@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
-import { defineComponent, KeepAlive, nextTick, ref } from 'vue';
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue';
 
 const initRendererMock = vi.fn();
 const loadModelMock = vi.fn().mockResolvedValue(true);
@@ -62,6 +62,7 @@ vi.mock('../../src/composables/use3DModel', () => ({
     setFaceTrackingActive: setFaceTrackingActiveMock,
     playGesture: playGestureMock,
     dispose: disposeVRMMock,
+    getScreenBounds: () => null,
   }),
 }));
 
@@ -82,6 +83,7 @@ vi.mock('../../src/composables/useFaceTracking', () => ({
 }));
 
 import VRMEngine from '../../src/components/VRMEngine.vue';
+import { useWidgetWindow } from '../../src/composables/useWidgetWindow';
 
 describe('VRMEngine.vue', () => {
   beforeEach(() => {
@@ -94,6 +96,56 @@ describe('VRMEngine.vue', () => {
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();
+  });
+
+  it('đang kéo mà con trỏ ra khỏi cửa sổ thì báo hướng màn hình bên cạnh, trong cửa sổ thì không', async () => {
+    const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+    await flushPromises();
+    const fire = (target: EventTarget, type: string, clientX: number, clientY: number) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }));
+    fire(wrapper.find('canvas').element, 'pointerdown', 300, 300);
+    fire(window, 'pointermove', 400, 300);
+    expect(wrapper.emitted('dragOutside')).toBeUndefined();
+    fire(window, 'pointermove', window.innerWidth + 40, 300);
+    fire(window, 'pointermove', -40, 300);
+    expect(wrapper.emitted('dragOutside')).toEqual([['right'], ['left']]);
+    fire(window, 'pointerup', -40, 300);
+    wrapper.unmount();
+  });
+
+  it('đang kéo nhân vật thì cả cửa sổ bắt chuột (đọc qua template ref thật)', async () => {
+    const invokeBackend = vi.fn().mockResolvedValue(undefined);
+    const engineRef = ref<any>(null);
+    let updateZones: () => void = () => {};
+    const Host = defineComponent({
+      setup() {
+        updateZones = useWidgetWindow({
+          isCollapsed: ref(true),
+          messagesLength: ref(0),
+          toolPanel: ref(null),
+          chatUIRef: ref(null),
+          chatContainer: ref(null),
+          miniIconsRef: ref(null),
+          toolPanelZoneRef: ref(null),
+          engineRef,
+          platform: { invokeBackend } as any,
+        }).updateInteractiveZones;
+        return () => h(VRMEngine, { ref: engineRef, modelConfig: { filename: 'avatar.vrm' } });
+      },
+    });
+    const wrapper = mount(Host);
+    await flushPromises();
+    const fire = (target: EventTarget, type: string, clientX: number) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: 300 }));
+    fire(wrapper.find('canvas').element, 'pointerdown', 300);
+    fire(window, 'pointermove', 400);
+    expect(engineRef.value.isDragging).toBe(true);
+    updateZones();
+    expect(invokeBackend).toHaveBeenLastCalledWith('update_interactive_zones', {
+      zones: [{ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }],
+    });
+    fire(window, 'pointerup', 400);
+    wrapper.unmount();
   });
 
   it('should mount and initialize the 3D engine and load the default model', async () => {
@@ -155,8 +207,9 @@ describe('VRMEngine.vue', () => {
     expect(loadModelMock).toHaveBeenCalledWith('file:///C:/models/my-avatar.vrm');
   });
 
-  it('thử bellatrix-0.2.5-can-mat.vrm trước rồi rơi về to15, k184 và Liva.vrm khi bật preferBellatrix nhưng thiếu tệp', async () => {
+  it('thử bellatrix-0.2.6.vrm trước rồi rơi về 0.2.5, to15, k184 và Liva.vrm khi bật preferBellatrix nhưng thiếu tệp', async () => {
     loadModelMock
+      .mockRejectedValueOnce(new Error('404 Not Found'))
       .mockRejectedValueOnce(new Error('404 Not Found'))
       .mockRejectedValueOnce(new Error('404 Not Found'))
       .mockRejectedValueOnce(new Error('404 Not Found'))
@@ -169,10 +222,11 @@ describe('VRMEngine.vue', () => {
     });
     await flushPromises();
 
-    expect(loadModelMock).toHaveBeenNthCalledWith(1, '/models/vrm/bellatrix-0.2.5-can-mat.vrm');
-    expect(loadModelMock).toHaveBeenNthCalledWith(2, '/models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
-    expect(loadModelMock).toHaveBeenNthCalledWith(3, '/models/vrm/bellatrix-0.2.0-k184.vrm');
-    expect(loadModelMock).toHaveBeenNthCalledWith(4, '/models/vrm/Liva.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(1, '/models/vrm/bellatrix-0.2.6.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(2, '/models/vrm/bellatrix-0.2.5-can-mat.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(3, '/models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(4, '/models/vrm/bellatrix-0.2.0-k184.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(5, '/models/vrm/Liva.vrm');
   });
 
   it('should expose start/stop lip sync APIs', async () => {
@@ -302,6 +356,25 @@ describe('VRMEngine.vue', () => {
     expect(captureFrameMock).toHaveBeenCalled();
   });
 
+  it('gọi thử động tác bằng sự kiện liva:try-gesture, gỡ khi unmount', async () => {
+    const wrapper = mount(VRMEngine, {
+      props: { modelConfig: { filename: 'avatar.vrm' } },
+    });
+    await flushPromises();
+    const tryGesture = (detail: Record<string, string>) =>
+      window.dispatchEvent(new CustomEvent('liva:try-gesture', { detail }));
+
+    // Các bài trước để lại thể hiện còn gắn, nên so số lần gọi trước và sau khi gỡ.
+    tryGesture({ gesture: 'fan_hot' });
+    const mounted = playGestureMock.mock.calls.length;
+    expect(playGestureMock).toHaveBeenCalledWith('fan_hot', undefined);
+
+    wrapper.unmount();
+    playGestureMock.mockClear();
+    tryGesture({ gesture: 'fan_hot' });
+    expect(playGestureMock).toHaveBeenCalledTimes(mounted - 1);
+  });
+
   it('should clean up on unmount', async () => {
     const wrapper = mount(VRMEngine, {
       props: { modelConfig: { filename: 'avatar.vrm' } },
@@ -325,18 +398,57 @@ describe('VRMEngine.vue', () => {
     canvas.element.dispatchEvent(new PointerEvent('pointerdown', { clientX: 500, clientY: 500, button: 0 }));
     window.dispatchEvent(new PointerEvent('pointermove', { clientX: 520, clientY: 480 }));
 
-    expect(setDangleStateMock).toHaveBeenCalledWith(true, expect.any(Number));
+    expect(setDangleStateMock).toHaveBeenCalledWith(true, { x: expect.any(Number), y: expect.any(Number) });
 
     // 2. Thả chuột để ném avatar về góc
     window.dispatchEvent(new PointerEvent('pointerup', { clientX: 520, clientY: 480 }));
-    expect(setDangleStateMock).toHaveBeenCalledWith(false, 0);
-    expect(playGestureMock).toHaveBeenCalledWith('nod');
+    expect(setDangleStateMock.mock.lastCall?.[0]).toBe(false);
+    // Thả không gật đầu
+    expect(playGestureMock).not.toHaveBeenCalled();
 
     // 3. Gọi dockToCorner() trực tiếp
     expect((wrapper.vm as any).dockToCorner).toBeDefined();
     (wrapper.vm as any).dockToCorner('left');
     (wrapper.vm as any).dockToCorner('right');
     expect(triggerMotionMock).toHaveBeenCalled();
+  });
+
+  it('cốc: chạm Lyra ngay sau khi thả không mất lượt đi về chỗ cũ, kéo lại thì huỷ', async () => {
+    const wrapper = mount(VRMEngine, {
+      props: { modelConfig: { filename: 'avatar.vrm' }, releaseTo: 'home', screenPos: { x: 0.5, y: 1 } },
+    });
+    await flushPromises();
+    const canvas = wrapper.find('canvas').element;
+    const fire = (target: EventTarget, type: string, clientX: number) =>
+      target.dispatchEvent(new PointerEvent(type, { clientX, clientY: 400, button: 0 }));
+    const drag = () => {
+      fire(canvas, 'pointerdown', 500);
+      fire(window, 'pointermove', 900);
+      fire(window, 'pointerup', 900);
+    };
+    const tap = () => {
+      fire(canvas, 'pointerdown', 900);
+      fire(window, 'pointerup', 900);
+    };
+    const update = setFrameUpdateMock.mock.calls[0]![0] as (delta: number) => void;
+    const walkHome = () => {
+      vi.advanceTimersByTime(2000);
+      for (let i = 0; i < 300; i += 1) update(1 / 60);
+      return setScreenPositionMock.mock.lastCall![0] as number;
+    };
+
+    drag();
+    tap();
+    expect(walkHome()).toBeCloseTo(0.5, 1);
+
+    // Kéo thật lần nữa trong lúc chờ thì lượt hẹn cũ bị huỷ: không đi trong lúc đang cầm
+    drag();
+    vi.advanceTimersByTime(1000);
+    fire(canvas, 'pointerdown', 900);
+    fire(window, 'pointermove', 200);
+    expect(walkHome()).toBeLessThan(0.3);
+    fire(window, 'pointerup', 200);
+    wrapper.unmount();
   });
 
   it('hỗ trợ click đúp (dblclick) để né tức thời sang góc đối diện', async () => {
@@ -348,6 +460,22 @@ describe('VRMEngine.vue', () => {
     const canvas = wrapper.find('canvas');
     await canvas.trigger('dblclick');
     expect(triggerMotionMock).toHaveBeenCalled();
+  });
+
+  it('con trỏ dưới màn hình → pitch dương (nhìn xuống); đứng yên 4 s thì trả ánh nhìn', async () => {
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    });
+    const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+    await flushPromises();
+    vi.useFakeTimers();
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: window.innerWidth, clientY: window.innerHeight }));
+    expect(updateLookAtMock).toHaveBeenLastCalledWith(25, 15);
+    vi.advanceTimersByTime(4000);
+    expect(updateLookAtMock).toHaveBeenLastCalledWith(0, 0);
+    vi.useRealTimers();
+    wrapper.unmount();
   });
 
   it('khôi phục pointermove gaze listener sau chu kỳ KeepAlive onDeactivated -> onActivated (Điểm 13)', async () => {
@@ -393,6 +521,27 @@ describe('VRMEngine.vue', () => {
     removeSpy.mockRestore();
   });
 
+  it('đường dự phòng: báo khi mất quá 2 giây, khôi phục thì nạp lại và tắt báo', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'a.vrm' } } });
+    await flushPromises();
+    const canvas = wrapper.find('canvas').element;
+    const before = loadModelMock.mock.calls.length;
+
+    canvas.dispatchEvent(new Event('webglcontextlost'));
+    await flushPromises();
+    vi.advanceTimersByTime(2100);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="vrm-graphics-lost"]').exists()).toBe(true);
+
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    await flushPromises();
+    expect(loadModelMock.mock.calls.length).toBe(before + 1);
+    expect(wrapper.find('[data-testid="vrm-graphics-lost"]').exists()).toBe(false);
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+
   describe('worker error surfacing', () => {
     function installWorkerEnv() {
       const origWorker = (globalThis as any).Worker;
@@ -432,6 +581,146 @@ describe('VRMEngine.vue', () => {
         },
       };
     }
+
+    it('đồ hoạ hệ thống khởi động lại thì nạp lại đúng model đang hiện', async () => {
+      const env = installWorkerEnv();
+      try {
+        const wrapper = mount(VRMEngine, { props: { modelConfig: { filename: 'avatar.vrm' } } });
+        const worker = env.workers[0];
+        const send = async (data: unknown) => {
+          worker.onmessage?.(new MessageEvent('message', { data }));
+          await flushPromises();
+        };
+        const loads = () =>
+          worker.postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === 'LOAD_MODEL');
+        await send({ type: 'MODEL_LOADED', format: 'vrm' });
+        await send({ type: 'ANIMATIONS_LOADED', loaded: [], failures: {} });
+        const before = loads().length;
+
+        await send({ type: 'GRAPHICS_RESET' });
+        expect(loads()).toHaveLength(before + 1);
+        expect(loads().at(-1)).toEqual({ type: 'LOAD_MODEL', modelPath: '/models/vrm/avatar.vrm' });
+        await send({ type: 'MODEL_LOADED', format: 'vrm' });
+        await send({ type: 'ANIMATIONS_LOADED', loaded: [], failures: {} });
+        expect(wrapper.find('.vrm-error').exists()).toBe(false);
+        wrapper.unmount();
+      } finally {
+        env.restore();
+      }
+    });
+
+    describe('mất ngữ cảnh đồ hoạ', () => {
+      const A = '/models/vrm/a.vrm';
+      const B = '/models/vrm/b.vrm';
+
+      function start(extra: Record<string, unknown> = {}) {
+        const env = installWorkerEnv();
+        const wrapper = mount(VRMEngine, {
+          props: { modelConfig: { filename: 'a.vrm' }, ...extra },
+        });
+        const worker = env.workers[0];
+        const send = async (data: unknown) => {
+          worker.onmessage?.(new MessageEvent('message', { data }));
+          await flushPromises();
+        };
+        const loads = () =>
+          worker.postMessage.mock.calls
+            .map(([m]) => m)
+            .filter((m) => m.type === 'LOAD_MODEL')
+            .map((m) => m.modelPath as string);
+        const finishLoad = async () => {
+          await send({ type: 'MODEL_LOADED', format: 'vrm' });
+          await send({ type: 'ANIMATIONS_LOADED', loaded: [], failures: {} });
+        };
+        const notice = () => wrapper.find('[data-testid="vrm-graphics-lost"]').exists();
+        const tick = async (ms: number) => {
+          vi.advanceTimersByTime(ms);
+          await flushPromises();
+        };
+        const done = () => {
+          wrapper.unmount();
+          env.restore();
+          vi.useRealTimers();
+        };
+        return { wrapper, send, loads, finishLoad, notice, tick, done };
+      }
+
+      it('khôi phục trong lần nạp đầu thì nạp lại đúng một lần', async () => {
+        const t = start();
+        await flushPromises();
+        expect(t.loads()).toEqual([A]);
+        await t.send({ type: 'GRAPHICS_RESET' });
+        await t.finishLoad();
+        expect(t.loads()).toEqual([A, A]);
+        await t.finishLoad();
+        expect(t.loads()).toEqual([A, A]);
+        t.done();
+      });
+
+      it('khôi phục lúc đang đổi đồ thì nạp lại đúng bộ đang chọn, một lần', async () => {
+        const t = start();
+        await t.finishLoad();
+        await t.wrapper.setProps({ modelConfig: { filename: 'b.vrm' } });
+        await flushPromises();
+        await t.send({ type: 'GRAPHICS_RESET' });
+        await t.send({ type: 'GRAPHICS_RESET' });
+        await t.finishLoad();
+        expect(t.loads()).toEqual([A, B, B]);
+        await t.finishLoad();
+        expect(t.loads()).toEqual([A, B, B]);
+        t.done();
+      });
+
+      it('đổi đồ hỏng sau khi khôi phục thì nạp lại bộ đang hiện, không lặp', async () => {
+        const t = start();
+        await t.finishLoad();
+        await t.wrapper.setProps({ modelConfig: { filename: 'b.vrm' } });
+        await flushPromises();
+        await t.send({ type: 'GRAPHICS_RESET' });
+        const fail = { type: 'ERROR', message: 'LOAD_MODEL failed: hỏng' };
+        await t.send(fail);
+        await t.send(fail);
+        expect(t.loads().at(-1)).toBe(A);
+        const count = t.loads().length;
+        await t.finishLoad();
+        expect(t.loads()).toHaveLength(count);
+        expect(t.loads().filter((path) => path === A)).toHaveLength(2);
+        t.done();
+      });
+
+      it('chỉ báo khi mất quá 2 giây và tắt khi nhân vật nạp lại xong', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const t = start();
+        await t.finishLoad();
+
+        await t.send({ type: 'GRAPHICS_LOST' });
+        await t.tick(1900);
+        expect(t.notice()).toBe(false);
+        await t.send({ type: 'GRAPHICS_RESET' });
+        await t.tick(5000);
+        expect(t.notice()).toBe(false);
+        await t.finishLoad();
+
+        await t.send({ type: 'GRAPHICS_LOST' });
+        await t.tick(2100);
+        expect(t.notice()).toBe(true);
+        await t.send({ type: 'GRAPHICS_RESET' });
+        expect(t.notice()).toBe(true);
+        await t.finishLoad();
+        expect(t.notice()).toBe(false);
+        t.done();
+      });
+
+      it('nơi nhúng tự xử lý hỏng thì không hiện dòng báo', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const t = start({ hostHandlesFailure: true });
+        await t.finishLoad();
+        await t.send({ type: 'GRAPHICS_LOST' });
+        await t.tick(3000);
+        expect(t.notice()).toBe(false);
+        t.done();
+      });
+    });
 
     it('renders loadError when worker.onerror fires during initial load (plain Event)', async () => {
       const env = installWorkerEnv();

@@ -187,14 +187,72 @@ const goi = (command, payload = {}) =>
 
 const moTaProfile = (id) => {
   if (id === 'minimal')
-    return 'Cơ bản — đủ trò chuyện, nghe (Nemotron), nói tiếng Việt và bộ nhớ dài hạn'
+    return 'Cơ bản — đủ trò chuyện, nghe (Nemotron), nói bằng giọng Trúc Ly và bộ nhớ dài hạn'
+  if (id === 'gọn')
+    return 'Gọn — như gói Cơ bản nhưng không tải giọng Trúc Ly; Lyra nói bằng giọng tiêu chuẩn'
   if (id === 'full')
-    return 'Đầy đủ — thêm nhìn màn hình, giọng đọc tự nhiên VieNeu và nghe tiếng Việt chất lượng cao (Parakeet)'
+    return 'Đầy đủ — gói Cơ bản, thêm nhìn màn hình và nghe tiếng Việt chất lượng cao (Parakeet)'
   return 'Gói ' + id
 }
 
 let dangTai = false
 let profileDangChon = 'minimal'
+// Khối `router` của lượt `setup:fetch` gần nhất có thử nạp model. `setup:status`
+// không trả nó, nên `null` nghĩa là "chưa biết model đã nạp hay chưa".
+let router = null
+// Khối `voice` của cùng lượt tải; lõi cũ không gửi thì giữ `null`.
+let giongNoi = null
+// Bộ nhớ dài hạn vừa tải chỉ được bật ở lần mở Lyra sau.
+let nhoCanMoLai = false
+// Câu kết của lượt tải bị huỷ/hỏng — làm mới trạng thái không được ghi đè.
+let ketQuaLuot = null
+
+function moTaTrangThai(st) {
+  if (ketQuaLuot) return ketQuaLuot
+  const chatDuoc = Boolean(router && router.chatReady === true)
+  const napLoi = Boolean(router && router.attempted && !chatDuoc)
+  if (napLoi) {
+    const lyDo = router.reason ? String(router.reason) : 'không rõ lý do'
+    return {
+      html:
+        '<span class="loi">Đã tải xong nhưng chưa nạp được mô hình trò chuyện: ' +
+        thoatHtml(lyDo) +
+        '. Hãy thoát hẳn rồi mở lại Lyra để thử nạp lại.</span>',
+    }
+  }
+  if (st.blocking) {
+    return {
+      text: 'Lyra còn thiếu mô hình bắt buộc. Ứng dụng vẫn mở để bạn tải lại hoặc trỏ tới thư mục có sẵn; các tính năng ở nhóm chưa có sẽ tạm chưa dùng được.',
+    }
+  }
+  const conThieu = st.missing.length
+    ? ' Phần còn thiếu của gói ' + profileDangChon + ' là tính năng tuỳ chọn.'
+    : ''
+  if (chatDuoc) {
+    let giong = ''
+    if (giongNoi) {
+      if (!giongNoi.ready) giong = ' Chưa nạp được giọng đọc — hãy thoát hẳn rồi mở lại Lyra.'
+      else if (giongNoi.name === 'Piper') giong = ' Giọng đọc: giọng tiêu chuẩn.'
+      else giong = ' Giọng đọc: ' + giongNoi.name + '.'
+    }
+    const nho = nhoCanMoLai ? ' Bộ nhớ dài hạn sẽ bật từ lần mở Lyra sau.' : ''
+    return { text: 'Đã nạp xong mô hình trò chuyện. Lyra sẵn sàng trò chuyện.' + giong + nho + conThieu }
+  }
+  const daTai = st.missing.length
+    ? 'Đã tải đủ mô hình bắt buộc.'
+    : 'Đã tải đủ mô hình cho gói ' + profileDangChon + '.'
+  return {
+    text:
+      daTai +
+      ' Màn hình này chưa biết mô hình trò chuyện đã nạp xong chưa — hãy mở Lyra và gửi thử một tin nhắn để xác nhận.' +
+      conThieu,
+  }
+}
+
+function veMoTa({ text, html }) {
+  if (html) $('mota').innerHTML = html
+  else $('mota').textContent = text
+}
 
 function veDanhSachProfile(profiles) {
   const host = $('profile-list')
@@ -227,6 +285,7 @@ function veDanhSachProfile(profiles) {
     input.addEventListener('change', (ev) => {
       if (dangTai) return
       profileDangChon = ev.target.value
+      ketQuaLuot = null
       void veTrangThai()
     })
   })
@@ -237,9 +296,19 @@ async function veTrangThai() {
   try {
     st = await goi('setup:status', { profile: profileDangChon })
   } catch (e) {
-    $('mota').innerHTML = '<span class="loi">Không đọc được danh sách model: ' + thoatHtml(e) + '</span>'
+    const loi = '<span class="loi">Không đọc được danh sách model: ' + thoatHtml(e) + '</span>'
+    if (ketQuaLuot) {
+      veMoTa(ketQuaLuot)
+      $('mota').insertAdjacentHTML('beforeend', ' ' + loi)
+    } else {
+      $('mota').innerHTML = loi
+    }
     return
   }
+
+  // Lõi cũ không gửi trường này — chỉ cảnh báo khi lõi nói rõ là không thấy.
+  const canhBaoEspeak = $('canhbao-espeak')
+  if (canhBaoEspeak) canhBaoEspeak.hidden = st.espeakFound !== false
 
   if (st.profile) {
     profileDangChon = st.profile
@@ -277,17 +346,13 @@ async function veTrangThai() {
     }
   }
 
+  veMoTa(moTaTrangThai(st))
   if (!st.missing.length) {
-    $('mota').textContent = 'Đã đủ mô hình cho gói ' + profileDangChon + '. Lyra sẵn sàng sử dụng ngay.'
     $('tai').disabled = true
     $('tai').textContent = 'Đã đủ model'
     $('bo').textContent = 'Đóng'
-  } else if (st.blocking) {
-    $('mota').textContent =
-      'Lyra còn thiếu mô hình bắt buộc. Ứng dụng vẫn mở để bạn tải lại hoặc trỏ tới thư mục có sẵn; các tính năng ở nhóm chưa có sẽ tạm chưa dùng được.'
   } else {
-    $('mota').textContent =
-      'Mô hình bắt buộc đã đủ. Phần còn thiếu của gói ' + profileDangChon + ' là tính năng tuỳ chọn.'
+    $('bo').textContent = 'Bỏ qua, dùng luôn'
   }
 
   if (taiDuoc.length && !dangTai) {
@@ -344,6 +409,8 @@ async function chonThuMucModel() {
       const thuMuc = Array.isArray(chon) ? chon[0] : chon
       if (typeof thuMuc === 'string' && thuMuc.trim()) {
         await goi('setup:set_models_dir', { llmDir: thuMuc.trim() })
+        router = null
+        ketQuaLuot = null
         hienThongBaoThuMuc(
           'Đã đổi thư mục mô hình sang: ' + thuMuc.trim() + '. Đang kiểm tra lại các tệp có sẵn…'
         )
@@ -359,7 +426,13 @@ async function chonThuMucModel() {
     'Đang mở Cài đặt Lyra — hãy vào mục Mô hình AI → bấm nút chọn thư mục ở ô Thư mục chứa model để trỏ tới ổ đĩa đã có sẵn mô hình rồi bấm Lưu cấu hình.'
   )
   if (tauri.core && typeof tauri.core.invoke === 'function') {
-    tauri.core.invoke('open_dashboard').catch(() => {})
+    try {
+      await tauri.core.invoke('open_dashboard')
+    } catch (e) {
+      hienThongBaoThuMuc(
+        'Không mở được Cài đặt Lyra: ' + e + '. Hãy thử lại, hoặc mở Lyra từ biểu tượng ở khay hệ thống.'
+      )
+    }
   }
 }
 
@@ -391,47 +464,69 @@ async function tai() {
     btnHuy.textContent = 'Huỷ tải'
   }
   $('khoitai').hidden = false
+  $('thanh').value = 0
+  $('tiendo').textContent = ''
+  ketQuaLuot = null
   capNhatDongTocDo('')
   $('mota').textContent =
     'Đang tải gói ' + profileDangChon + '. Có thể đóng cửa sổ hoặc bấm Huỷ tải — phần đã tải được giữ lại để tải tiếp.'
 
   const tauri = layTauri()
   const reqId = 'setup-' + Date.now()
-  const un = await tauri.event.listen('ipc-stream:' + reqId, (ev) => {
-    const d = ev.payload && ev.payload.data
-    if (!d || !d.progress) return
-    const p = d.progress
-    const pt = p.overall_total ? (p.overall_downloaded / p.overall_total) * 100 : 0
-    $('thanh').value = pt
-    const tongStr = p.overall_total > 0 ? ' / ' + co(p.overall_total) : ''
-    $('tiendo').textContent =
-      '[' + p.index + '/' + p.total_files + '] ' + p.dest +
-      ' — ' + co(p.overall_downloaded) + tongStr
-    capNhatDongTocDo(chuoiTocDoVaEta(p))
-  })
+  let un = null
+  let daXong = false
+  let thanhCong = false
+  let dangNghe = false
 
   try {
+    un = await tauri.event.listen('ipc-stream:' + reqId, (ev) => {
+      const d = ev.payload && ev.payload.data
+      if (!d || daXong) return
+      if (d.phase === 'loading_router') {
+        $('mota').textContent = 'Đã tải xong. Đang nạp mô hình trò chuyện và giọng nói — có thể mất vài phút…'
+        capNhatDongTocDo('')
+        if (btnHuy) btnHuy.hidden = true
+        return
+      }
+      if (!d.progress) return
+      const p = d.progress
+      const pt = p.overall_total ? (p.overall_downloaded / p.overall_total) * 100 : 0
+      $('thanh').value = pt
+      const tongStr = p.overall_total > 0 ? ' / ' + co(p.overall_total) : ''
+      $('tiendo').textContent =
+        '[' + p.index + '/' + p.total_files + '] ' + p.dest +
+        ' — ' + co(p.overall_downloaded) + tongStr
+      capNhatDongTocDo(chuoiTocDoVaEta(p))
+    })
+    dangNghe = true
+
     const kq = await tauri.core.invoke('native_ipc_call_stream', {
       command: 'setup:fetch',
       payload: { profile: profileDangChon },
       reqId,
     })
-    $('tiendo').textContent = ''
-    capNhatDongTocDo('')
+    if (kq && kq.router && kq.router.attempted) router = kq.router
+    if (kq && kq.voice) giongNoi = kq.voice
+    if (kq) nhoCanMoLai = kq.memoryNeedsRestart === true
     if (kq && kq.cancelled) {
-      $('mota').textContent = 'Đã huỷ tải. Phần tải dở được giữ lại để lần sau tải tiếp.'
+      ketQuaLuot = { text: 'Đã huỷ tải. Phần tải dở được giữ lại để lần sau tải tiếp.' }
     } else if (kq && kq.failed && kq.failed.length) {
-      $('mota').innerHTML =
-        '<span class="loi">' + kq.failed.length +
-        ' file tải hỏng. Bấm lại để tải tiếp — phần đã tải được giữ lại.</span>'
+      ketQuaLuot = {
+        html:
+          '<span class="loi">' + kq.failed.length +
+          ' file tải hỏng. Bấm lại để tải tiếp — phần đã tải được giữ lại.</span>',
+      }
       $('tiendo').innerHTML = '<pre class="loi">' + thoatHtml(kq.failed.join('\n')) + '</pre>'
     } else {
+      thanhCong = true
+      $('tiendo').textContent = ''
       $('mota').textContent = 'Tải xong.'
     }
   } catch (e) {
-    $('mota').innerHTML = '<span class="loi">Tải hỏng: ' + thoatHtml(e) + '</span>'
+    const dau = dangNghe ? 'Tải hỏng: ' : 'Chưa bắt đầu tải được vì không theo dõi được tiến độ: '
+    ketQuaLuot = { html: '<span class="loi">' + dau + thoatHtml(e) + '</span>' }
   } finally {
-    un()
+    daXong = true
     dangTai = false
     capNhatDongTocDo('')
     khoaChonProfile(false)
@@ -443,8 +538,26 @@ async function tai() {
       btnHuy.disabled = false
       btnHuy.textContent = 'Huỷ tải'
     }
-    $('thanh').value = 100
+    if (thanhCong) {
+      $('thanh').value = 100
+    } else {
+      $('tai').disabled = false
+    }
+    if (ketQuaLuot) veMoTa(ketQuaLuot)
+    if (un) un()
     await veTrangThai()
+  }
+}
+
+async function boQua() {
+  hienThongBaoThuMuc('')
+  try {
+    await layTauri().core.invoke('open_dashboard')
+    await layTauri().window.getCurrentWindow().close()
+  } catch (e) {
+    hienThongBaoThuMuc(
+      'Không mở được Lyra: ' + e + '. Cửa sổ này được giữ lại — hãy bấm lại để thử.'
+    )
   }
 }
 
@@ -455,10 +568,7 @@ if ($('huy')) {
 if ($('chon-thu-muc')) {
   $('chon-thu-muc').addEventListener('click', chonThuMucModel)
 }
-$('bo').addEventListener('click', () => {
-  layTauri().core.invoke('open_dashboard').catch(() => {})
-  layTauri().window.getCurrentWindow().close()
-})
+$('bo').addEventListener('click', boQua)
 
 window.__LIVA_SETUP__ = {
   veTrangThai,
