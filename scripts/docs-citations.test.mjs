@@ -332,3 +332,11 @@ test('cổng thoát 0 khi quét ít nhất một trích dẫn kiểm được v�
   const r = chayTrenRepoGia({ 'a.md': '# a\n\nXem `src/a.rs:2`.\n' })
   assert.equal(r.status, 0, r.out)
 })
+
+test('cổng thoát 1 khi tài liệu chỉ có trích dẫn ngoài repo (ngoaiRepo)', () => {
+  const r = chayTrenRepoGia({
+    'a.md': '# a\n\nVí dụ minh hoạ ngoài repo: `path/to/fake.rs:1`.\n',
+  })
+  assert.equal(r.status, 1, r.out)
+  assert.match(r.out, /0 trích dẫn được kiểm/u)
+})
