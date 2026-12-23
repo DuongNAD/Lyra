@@ -1,11 +1,6 @@
 """Nội dung 25 clip đợt B. Toạ độ: M(tay, cách giữa thân về phía tay đó, cao, trước); V3 cũng tính "ra ngoài"."""
 from clips_b import *  # noqa: F401,F403
 from clips_b import SIDES
-import clips_b as cb
-
-# tay phải đặt ngực trên: 9 tham số tay ở chỗ chạm và lúc sắp chạm
-NGUC_P = [0.495, 0.56, -1.366, 0.0, 128.651, -7.627, 0.0, 0.0, -1.207]
-NGUC_RA_P = [0.427, 0.558, -1.14, 0.0, 116.047, -26.335, 0.0, 0.0, -1.035]
 
 
 def chop(*giay):
@@ -301,16 +296,9 @@ def bow_thanks():
             'ur': thang(2.0), 'uy': thang(-2.5), 'up': cui(2.0, -.5), 'nr': thang(-3.0), 'ny': thang(3.0), 'np': cui(3.5, -.3, .1),
             'hr': thang(-2.0), 'hy': thang(1.0), 'hp': cui(9.0, -.3, .15),
             'raiseL': [(0, 0), (.45, 2.5), (1.3, 0), (T, 0)], 'raiseR': [(0, 0), (.45, 2.5), (1.3, 0), (T, 0)]}
-    tay = {'left': K((0, None), (.45, None), (1.55, dui('left')), (2.45, dui('left')), (3.75, None), (T, None))}
-    # Tay phải đặt phẳng lên ngực trên bên trái, ngay dưới xương đòn, phía trên bầu ngực (biết ơn).
-    # Góc khớp dò trên lưới mhjrt10 (lòng tay cách áo khoảng 1,4 cm, cẳng tay lún dưới 6 mm, khuỷu thấp hơn vai).
-    giua = P(M('right', .17, 1.08, .17), f=V3('right', -.45, .35, .8), p=V3('right', -.8, 0, -.6),
-             e=V3('right', .9, -.3, -.3), ng_=THA)
-
-    ngon = cb.ngon_vec('right', ONG)
-    uc, ra = THO(NGUC_P, ngon), THO(NGUC_RA_P, ngon)
-    tay['right'] = K((0, None), (.25, None), (.62, giua), (.90, ra), (1.20, uc), (2.95, uc), (3.25, ra),
-                     (3.6, giua), (4.1, None), (T, None))
+    # Hai tay buông xuôi hai bên đùi. Phương án đặt tay phải lên ngực trên đã thử hai lần: áo dày và ngực lớn làm khuỷu
+    # bung ra, bàn tay không tới được giữa ngực.
+    tay = {s: K((0, None), (.45, None), (1.55, dui(s)), (2.45, dui(s)), (3.75, None), (T, None)) for s in ('left', 'right')}
     return dict(T=T, than=than, tay=tay, tre=.6, song=.12, tho=.45,
                 mat=mat(T, nghi=.5, smile_soft=[(.45, .9), (.85, 1.0), (1.55, .55), (2.4, .5), (3.2, .9), (3.75, 1.0), (4.15, .85)],
                         relaxed_mouth=[(.45, .6), (.85, .75), (1.55, .45), (2.4, .4), (3.2, .65), (3.75, .8), (4.15, .65)],
