@@ -170,6 +170,18 @@ export function createDirectorRuntime(host: DirectorHost) {
     if (active && !stays(active)) host.animation.releaseGesture?.();
   }
 
+  /**
+   * Bắt đầu nghe hay chờ xác nhận: cử chỉ còn chạy dở hay đang đợi mà không diễn được lúc này (ngó quanh,
+   * vuốt tóc…) nhả ngay, để mặt hướng về người dùng và vào đúng dáng của trạng thái.
+   */
+  function dropUnfit(): void {
+    const fits = (name: GestureName) =>
+      direct(memory, { type: 'gesture', name, source: 'app' }, now()).verdict.gesture === name;
+    if (waiting && !fits(waiting.name)) waiting = null;
+    const active = host.animation.getActiveGesture?.();
+    if (active && !fits(active)) host.animation.releaseGesture?.();
+  }
+
   function gesture(name: GestureName, source: GestureSource = 'app'): boolean {
     if (atScreen() && (source === 'idle' || name.startsWith('fidget_'))) return false;
     const allowed = send({ type: 'gesture', name, source }).gesture as GestureName | undefined;
@@ -242,14 +254,15 @@ export function createDirectorRuntime(host: DirectorHost) {
       if (signals.dragging || signals.listening || signals.speaking || signals.thinking || signals.pending) hush();
       send({ type: 'signals', signals });
       if (signals.thinking) clearForThought();
+      if (signals.listening || signals.pending) dropUnfit();
       if (signals.screen) {
         hush();
         const active = host.animation.getActiveGesture?.();
         if (waiting && spare(waiting.name)) waiting = null;
         if (active && spare(active)) host.animation.releaseGesture?.();
       }
-      // Bị xách hay người dùng đang nói thì không để tay còn đang chạm màn đã tan.
-      if ((signals.dragging || signals.listening) && host.animation.getActiveGesture?.()?.startsWith('holo_')) {
+      // Bị xách thì không để tay còn đang chạm màn đã tan.
+      if (signals.dragging && host.animation.getActiveGesture?.()?.startsWith('holo_')) {
         host.animation.releaseGesture?.();
       }
     },
@@ -280,10 +293,13 @@ export function createDirectorRuntime(host: DirectorHost) {
     },
     gesture,
     /**
-     * Tâm trạng cho dáng đứng chờ. Đang nghĩ thì không: clip tâm trạng tự giơ, dang tay theo nhịp riêng,
-     * chen giữa lúc nghĩ và dáng chống cằm.
+     * Tâm trạng cho dáng đứng chờ. Đang nghe, nghĩ, chờ xác nhận thì không: clip tâm trạng có dáng tay,
+     * dáng đầu riêng, chen vào dáng của trạng thái.
      */
-    idleMood: () => (memory.signals.thinking ? null : host.mood.lingering()),
+    idleMood: () => {
+      const { listening, thinking, pending } = memory.signals;
+      return listening || thinking || pending ? null : host.mood.lingering();
+    },
     /** Đang có gì rơi quanh nhân vật (xem `avatarSky.ts`). */
     sky: () => skyFor(memory.signals.weather, host.animation.getActiveGesture?.() ?? null),
     /** Góc ngẩng nhìn trời (radian) của khung này. */

@@ -90,6 +90,7 @@ export interface ConversationalBehaviorSnapshot {
 
 export interface ConversationalBehaviorController {
   setListening: (active: boolean) => void;
+  setPending: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setSpeaking: (active: boolean) => void;
   onBargeIn: () => void;
@@ -150,8 +151,8 @@ export const CONVERSATIONAL_BEHAVIOR_CONFIG = {
     dirSideProb: 0.575,
     dirDownProb: 0.288,
     dirUpProb: 0.137,
-    /** Biên độ đầu nhẹ x0.4 từ 28°/20°/22° → ngang ~11,2°, lên ~8°, xuống ~8,8°. */
-    headScale: 0.4,
+    /** Biên độ đầu nhẹ x0.34 từ 28°/20°/22° → ngang ~9,5°, lên ~7°, xuống ~7,5°; cộng liếc vi mô vẫn dưới 12°. */
+    headScale: 0.34,
     pauseMinDurationMs: 150,
     pausePhysiologicalFloorMs: 110,
     backchannelCooldownS: 2.5,
@@ -293,6 +294,7 @@ export function createConversationalBehaviorController(
 
   let listeningFlag = false;
   let thinkingFlag = false;
+  let pendingFlag = false;
   let speakingFlag = false;
 
   let activeState: ConversationalState = 'idle';
@@ -529,6 +531,11 @@ export function createConversationalBehaviorController(
       return;
     }
 
+    if (pendingFlag && (activeState === 'idle' || activeState === 'listening')) {
+      setCenterGaze(1);
+      return;
+    }
+
     if (activeState === 'thinking') {
       const cfg = CONVERSATIONAL_BEHAVIOR_CONFIG.thinking;
       thinkingElapsedS += dtS;
@@ -722,6 +729,11 @@ export function createConversationalBehaviorController(
       syncStateTransition();
     },
 
+    /** Đang chờ người dùng xác nhận: không liếc đi, nhìn thẳng người dùng. */
+    setPending(active: boolean) {
+      pendingFlag = Boolean(active);
+    },
+
     setThinking(active: boolean) {
       const next = Boolean(active);
       if (thinkingFlag === next) return;
@@ -890,6 +902,7 @@ export function createConversationalBehaviorController(
 
     reset() {
       listeningFlag = false;
+      pendingFlag = false;
       thinkingFlag = false;
       speakingFlag = false;
       activeState = 'idle';
