@@ -83,14 +83,14 @@ beforeAll(async () => {
   }
 });
 
-function rig() {
+function rig(fps = 60) {
   const { vrm, hands, spread, arm } = stub();
   const anim = useAvatarAnimation();
   for (const [key, clip] of clips) anim.registerClip(key as AvatarClipState, clip);
   const run = (n: number) => {
-    for (let i = 0; i < n; i += 1) anim.update(vrm, 1 / 60);
+    for (let i = 0; i < n; i += 1) anim.update(vrm, 1 / fps);
   };
-  run(90);
+  run(Math.round(1.5 * fps));
   return { anim, hands, spread, arm, run };
 }
 
@@ -380,42 +380,66 @@ describe('Rời dáng chống hông: cổ tay không nhảy khi vào dáng trạ
     a.setSpeaking!(x === 's');
   };
 
-  it.each(SEQUENCES)('chuỗi %s, rời ở 0,5, 1,4 và 2,4 giây', (seq) => {
-    const bad: string[] = [];
-    for (const start of [0.5, 1.4, 2.4]) {
-      let step = 0;
-      let change = 0;
-      for (const gap of [3, 8, 15, 24, 40]) {
-        for (const released of [false, true]) {
-          const { anim, hands, run } = rig();
-          anim.playGesture('hands_on_hips' as GestureName);
-          run(Math.round(start * 60));
-          if (released) anim.releaseGesture?.();
-          let last = hands();
-          const before = [0, 0];
-          for (let i = 0; i < 170; i += 1) {
-            if (i % gap === 0 && i / gap < seq.length) {
-              set(anim, seq[i / gap]);
-              if (!released && i === 0) anim.releaseGesture?.();
-            }
-            run(1);
-            const now = hands();
-            now.forEach((p, n) => {
-              const d = p.distanceTo(last[n]) * 100;
-              step = Math.max(step, d);
-              if (i > 0) change = Math.max(change, Math.abs(d - before[n]));
-              before[n] = d;
-            });
-            last = now;
+  /** Bước / đổi bước cổ tay lớn nhất (cm mỗi khung) qua mọi quãng đổi, cả khi nhả trước lẫn không. */
+  function steps(seq: string, start: number, fps: number) {
+    let step = 0;
+    let change = 0;
+    for (const gap of [3, 8, 15, 24, 40]) {
+      for (const released of [false, true]) {
+        const { anim, hands, run } = rig(fps);
+        anim.playGesture('hands_on_hips' as GestureName);
+        run(Math.round(start * fps));
+        if (released) anim.releaseGesture?.();
+        let last = hands();
+        const before = [0, 0];
+        let next = 0;
+        // `tick` tính theo khung 60: lúc đổi trạng thái giống nhau ở mọi tốc độ khung.
+        for (let tick = 0; tick < 170; tick += 60 / fps) {
+          while (next < seq.length && next * gap <= tick) {
+            set(anim, seq[next]);
+            if (!released && next === 0) anim.releaseGesture?.();
+            next += 1;
           }
+          run(1);
+          const now = hands();
+          now.forEach((p, n) => {
+            const d = p.distanceTo(last[n]) * 100;
+            step = Math.max(step, d);
+            if (tick > 0) change = Math.max(change, Math.abs(d - before[n]));
+            before[n] = d;
+          });
+          last = now;
         }
       }
+    }
+    return { step, change };
+  }
+
+  it.each(SEQUENCES)('chuỗi %s, rời ở 0,5, 1,4 và 2,4 giây, 60 khung/giây', (seq) => {
+    const bad: string[] = [];
+    for (const start of [0.5, 1.4, 2.4]) {
+      const { step, change } = steps(seq, start, 60);
       const old = OLD_STEPS[`${seq}@${start}`] ?? [0, 0];
-      // Riêng "ltn" nền cũ giật 16 cm ở chỗ tắt nghĩ, không thuộc đường rời chống hông: giữ mức đó.
-      const ceiling = seq === 'ltn' ? Infinity : STEP_CEILING_CM;
-      const maxStep = NOT_YET[`${seq}@${start}`] ?? Math.min(ceiling, Math.max(MAX_STEP_CM, old[0]));
-      const maxChange = Math.min(ceiling, Math.max(MAX_STEP_CHANGE_CM, old[1]));
+      // "ltn" nền cũ giật 16 cm lúc tắt nghĩ (hai lớp dở dang cùng rút); trần riêng 2,5 cm đổi bước.
+      const maxStep = NOT_YET[`${seq}@${start}`] ?? Math.min(STEP_CEILING_CM, Math.max(MAX_STEP_CM, seq === 'ltn' ? 0 : old[0]));
+      const maxChange = seq === 'ltn' ? 2.5 : Math.min(STEP_CEILING_CM, Math.max(MAX_STEP_CHANGE_CM, old[1]));
       if (step > maxStep + 0.05 || change > maxChange + 0.05) {
+        bad.push(`${seq}@${start}: bước ${step.toFixed(2)}/${maxStep} đổi bước ${change.toFixed(2)}/${maxChange}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  }, 60_000);
+
+  // Pi chạy khoảng 31 khung/giây: cùng đường tay thì bước mỗi khung dài gấp đôi, trần cũng gấp đôi (10 / 5 cm).
+  // Trần riêng [bước, đổi bước]. Không ca nào là cổ tay nhảy một khung; là tay tăng tốc ngay khi một lớp trạng
+  // thái rút hết giữa đường và lớp còn lại đi một mình (st, tl), hoặc lúc tắt hết giữa đường (ltn).
+  const OWN_30: Record<string, readonly [number, number]> = { st: [11.15, 6.55], tl: [10, 5.05], ltn: [10, 5.1] };
+  it.each(SEQUENCES)('chuỗi %s ở 30 khung/giây', (seq) => {
+    const bad: string[] = [];
+    const [maxStep, maxChange] = OWN_30[seq] ?? [10, 5];
+    for (const start of [0.5, 1.4, 2.4]) {
+      const { step, change } = steps(seq, start, 30);
+      if (step > maxStep || change > maxChange) {
         bad.push(`${seq}@${start}: bước ${step.toFixed(2)}/${maxStep} đổi bước ${change.toFixed(2)}/${maxChange}`);
       }
     }

@@ -1321,12 +1321,16 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const crossfadeWeight = smootherstep(crossfade);
 
     const thinkingTarget = thinking ? 1 : 0;
+    // Tắt hết khi còn hai lớp dở dang: chia nhịp rút theo tỉ lệ. Tay tính theo tổng hai mức, mỗi lớp rút đủ nhịp
+    // thì tổng tụt nhanh gấp đôi và tay giật.
+    const stateSum = thinkingWeight + Math.min(1, listeningWeight + speakingWeight);
+    const offShare = (weight: number) => (thinking || listening || speaking || stateSum <= weight ? 1 : weight / stateSum);
     // Dáng nghĩ khoanh tay và chống cằm: đường tay dài hơn các trạng thái khác nên có thời gian chuyển riêng.
     const thinkingFade = resolveClipCrossfadeSeconds("thinking", CROSSFADE_SECONDS, CROSSFADE_SECONDS);
     if (thinkingWeight < thinkingTarget) {
       thinkingWeight = Math.min(thinkingTarget, thinkingWeight + safeDelta / thinkingFade.fadeInS);
     } else if (thinkingWeight > thinkingTarget) {
-      thinkingWeight = Math.max(thinkingTarget, thinkingWeight - safeDelta / thinkingFade.fadeOutS);
+      thinkingWeight = Math.max(thinkingTarget, thinkingWeight - (safeDelta / thinkingFade.fadeOutS) * offShare(thinkingWeight));
     }
     if (thinking || thinkingWeight > 0) thinkingTime += safeDelta;
     const smoothThinkingWeight = smootherstep(thinkingWeight);
@@ -1340,7 +1344,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     if (listeningWeight < listeningTarget) {
       listeningWeight = Math.min(listeningTarget, listeningWeight + safeDelta / chatFadeS);
     } else if (listeningWeight > listeningTarget) {
-      listeningWeight = Math.max(listeningTarget, listeningWeight - safeDelta / chatFadeS);
+      listeningWeight = Math.max(listeningTarget, listeningWeight - (safeDelta / chatFadeS) * offShare(listeningWeight));
     }
     if (listening || listeningWeight > 0) listeningTime += safeDelta;
     const smoothListeningWeight = smootherstep(listeningWeight);
@@ -1349,7 +1353,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     if (speakingWeight < speakingTarget) {
       speakingWeight = Math.min(speakingTarget, speakingWeight + safeDelta / chatFadeS);
     } else if (speakingWeight > speakingTarget) {
-      speakingWeight = Math.max(speakingTarget, speakingWeight - safeDelta / chatFadeS);
+      speakingWeight = Math.max(speakingTarget, speakingWeight - (safeDelta / chatFadeS) * offShare(speakingWeight));
     }
     if (speaking || speakingWeight > 0) speakingTime += safeDelta;
     const smoothSpeakingWeight = smootherstep(speakingWeight);

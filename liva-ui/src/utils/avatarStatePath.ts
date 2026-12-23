@@ -214,24 +214,27 @@ export function stateArms<P extends Readonly<Partial<Record<string, readonly [nu
   listen: StateLayer,
 ): P {
   const chat = mixArms(listen, speak);
+  // Hai lớp dở dang cộng đủ 1 vẫn phải ra dáng trộn: `phaseArms` ở đúng 1 trả `out`, mà `out` còn lớp nghe, nói
+  // chồng lên dáng nghĩ, tay nhảy một khung.
+  const along = (base: P, target: P, progress: number) => phaseArms(out, base, target, Math.min(progress, 1 - 1e-9));
   const thinking = think.pose !== null && think.weight > 0;
   const chatting = chat.pose !== null && chat.weight > 0;
   if (!thinking && !chatting) return out;
   const path = (layer: StateLayer, share: number) => {
     const total = Math.min(1, layer.weight);
     const bow = bowShape(smoother(total));
-    return bowArms(phaseArms(out, rest, { ...rest, ...layer.pose }, total), bow * share, bow * (1 - share));
+    return bowArms(along(rest, { ...rest, ...layer.pose }, total), bow * share, bow * (1 - share));
   };
   const chatOnly = path(chat, 0);
   if (!thinking) return chatOnly;
   if (!chatting) return path(think, 1);
   const direct = path(mixArms(think, chat), think.weight / (think.weight + chat.weight));
-  const chatRest = phaseArms(out, rest, { ...rest, ...chat.pose }, Math.min(1, chat.weight));
+  const chatRest = along(rest, { ...rest, ...chat.pose }, chat.weight);
   // Đường rời dáng nghĩ lấy dáng nói/nghe làm chỗ đến, nên hết dáng nghĩ là khớp đúng dáng đó.
   const total = Math.min(1, think.weight);
   const solo = bowArms(
     // Không lấy `chatOnly`: vòng tay của nói/nghe tính cho đường đi từ đứng yên, cộng ở đây là hai tay dang ra.
-    phaseArms(out, chatRest, { ...rest, ...think.pose }, total), bowShape(smoother(total)),
+    along(chatRest, { ...rest, ...think.pose }, total), bowShape(smoother(total)),
     bowShape(smoother(Math.min(1, chat.weight))) * (1 - smoother(Math.min(1, total * 3))),
   ) as unknown as Record<string, Angles>;
   const next: Record<string, Angles> = { ...(direct as unknown as Record<string, Angles>) };
