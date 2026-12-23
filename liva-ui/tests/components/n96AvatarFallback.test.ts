@@ -206,11 +206,11 @@ afterEach(() => {
 });
 
 describe('N96: thiếu nhân vật 3D', () => {
-  it('thiếu cả bốn ứng viên: hiện diện thay thế bằng tiếng Việt, không lộ lỗi kỹ thuật', async () => {
+  it('thiếu cả năm ứng viên: hiện diện thay thế bằng tiếng Việt, không lộ lỗi kỹ thuật', async () => {
     missAll();
     const w = await mountWidget();
 
-    expect(loadedPaths()).toHaveLength(4);
+    expect(loadedPaths()).toHaveLength(5);
     const fallback = fallbackOf(w);
     expect(fallback.exists()).toBe(true);
     expect(fallback.attributes('data-kind')).toBe('missing-model');
@@ -230,7 +230,7 @@ describe('N96: thiếu nhân vật 3D', () => {
     const w = await mountWidget();
 
     expect(loadedPaths().at(-1)).toBe('/models/vrm/Liva.vrm');
-    expect(loadedPaths()).toHaveLength(4);
+    expect(loadedPaths()).toHaveLength(5);
     expect(fallbackOf(w).exists()).toBe(false);
     const canvas = w.find('.vrm-container canvas').element as HTMLCanvasElement;
     expect(canvas.style.visibility).toBe('visible');
