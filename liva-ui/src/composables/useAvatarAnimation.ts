@@ -628,6 +628,8 @@ function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose
 const RELEASE_ARM_S = 0.85;
 /** Rời chống hông đi đường thẳng, đầu đường nhanh: cho dài hơn để mỗi khung cổ tay không quá 4 cm. */
 const RELEASE_HIPS_S = 1.1;
+/** Cử chỉ ngắn (đóng màn ảo 1,3 s) nối từ chống hông: cho quãng vào dài hơn, không thì cổ tay quá 4 cm mỗi khung. */
+const HIPS_CHAIN_SHARE = 0.55;
 /** Cử chỉ giơ tay gần giữa mà đường hạ thường vẫn quét ngang eo. */
 const LOWER_WIDE: ReadonlySet<string> = new Set(['chuckle']);
 /** Giữ tay chờ cử chỉ kế: tách khỏi eo trong chừng này giây. */
@@ -1501,7 +1503,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       const chained = Boolean(outgoingGesture) && !head;
       // Giật mình giữ nhịp của riêng nó.
       const enter = chained && gesture !== "startle"
-        ? Math.max(inS, Math.min(ARM_CHAIN_MIN_S, real * ARM_FADE_MAX_SHARE))
+        ? Math.max(inS, Math.min(ARM_CHAIN_MIN_S, real * (outgoingGesture === "hands_on_hips" ? HIPS_CHAIN_SHARE : ARM_FADE_MAX_SHARE)))
         : inS;
       gestureArmFade = {
         inS: enter * gestureSpeed,

@@ -125,6 +125,12 @@ describe("useWidgetTransport.ts — D30 branch coverage (Tauri stream, errors, v
     streamCallback?.({ payload: { data: { done: true } } });
     expect(ctx.onJsonMessage.mock.calls.some((c) => c[0].event === "ai_stream_start")).toBe(false);
 
+    // Sự kiện công cụ (hẹn giờ gõ tay) đi cùng kênh: chuyển nguyên tên và dữ liệu
+    for (const event of ["tool_start", "tool_result"]) {
+      streamCallback?.({ payload: { event, payload: { tool: "set_timer" } } as unknown as IpcStreamChunk });
+      expect(ctx.onJsonMessage).toHaveBeenCalledWith({ event, payload: { tool: "set_timer" } });
+    }
+
     // Mảnh suy nghĩ (isThought: true) kích ai_stream_start nhưng KHÔNG cộng vào streamedText
     streamCallback?.({ payload: { data: { textChunk: "nghĩ...", isThought: true } } });
     // Mảnh chữ thường qua trường `token` cộng vào streamedText

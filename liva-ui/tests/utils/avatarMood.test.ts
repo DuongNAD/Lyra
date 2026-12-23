@@ -85,7 +85,8 @@ const SAD_OK = `apologize bow come_closer confirm_ask console cover_face cry exp
   shy sigh sleep_in sleepy step_back talk talk_count talk_idle talk_open talk_sincere think think_curious thinking tilt_curious
   tuck_hair wake_up walk warm_hands wave_bye yawn fan_hot small_stretch speak_explain stretch nod_yes surprised_react surprised
   idle_sad idle_annoyed idle_look_around idle_sway fidget_blow_hair fidget_neck_roll fidget_check_hand head_shake lean_peek
-  lyra_nod_yes point`.split(/\s+/);
+  lyra_nod_yes point holo_open holo_open_r holo_touch holo_touch_r holo_swipe holo_swipe_r holo_point holo_point_r holo_close
+  holo_close_r`.split(/\s+/);
 
 describe('đang buồn: quét mọi cử chỉ', () => {
   const vrma = readdirSync(resolve(process.cwd(), 'public/animations/vrma')).filter((f) => f.endsWith('.vrma'));
