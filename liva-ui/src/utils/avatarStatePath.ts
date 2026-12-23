@@ -259,6 +259,11 @@ const VIA_FULL_AT_DEG = 75;
 /** Cánh tay trên dang và xoay ngoài chừng này ở W, để bàn tay đi lên phía ngoài hông, không vào giữa thân. */
 const VIA_ABDUCT_DEG = 10;
 const VIA_TWIST_DEG = 40;
+/** Thêm vào W khi hạ một tay đang giơ ra ngoài. */
+const VIA_LOWER_ABDUCT_DEG = 4;
+const VIA_LOWER_TWIST_DEG = 25;
+/** Và bớt gập khuỷu chừng này: gập đủ thì cẳng tay chĩa ra trước, bàn tay quét ngang trước eo. */
+const VIA_LOWER_UNBEND = 0.7;
 /** Lúc nhả giữa chừng tay đi từ dáng bất kỳ (bàn tay hay ở gần giữa), nên W dang và xoay ngoài nhiều hơn. */
 const VIA_RELEASE_ABDUCT_DEG = 20;
 const VIA_RELEASE_TWIST_DEG = 45;
@@ -304,6 +309,7 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
   soft = false,
   memory?: ArmPathMemory,
   hang?: P,
+  lower = false,
 ): P {
   const t = smoother(Math.min(1, Math.max(0, progress)));
   const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
@@ -320,6 +326,10 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
     const flex = Math.max(0, want - VIA_BEND_DISCOUNT * Math.min(bend, VIA_HANGING_BEND_DEG)
       - VIA_RAISED_DISCOUNT * Math.max(0, bend - VIA_HANGING_BEND_DEG));
     const k = Math.min(1, flex / VIA_FULL_AT_DEG);
+    // Hạ tay đang ở ngoài (vẫy) thì giữ nó ngoài hông: W dang và xoay ngoài thêm, không quét ngang trước eo.
+    const wide = lower ? smoother(Math.min(1, Math.max(0, (s * wristFromShoulder(target, side).x - 0.05) / 0.15))) : 0;
+    const abduct = memory ? VIA_RELEASE_ABDUCT_DEG : VIA_ABDUCT_DEG + wide * VIA_LOWER_ABDUCT_DEG;
+    const twist = memory ? VIA_RELEASE_TWIST_DEG : VIA_TWIST_DEG + wide * VIA_LOWER_TWIST_DEG;
     for (const part of ['UpperArm', 'LowerArm'] as const) {
       const bone = `${side}${part}`;
       const a = rest[bone] ?? [0, 0, 0];
@@ -327,12 +337,12 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
       qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
       qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
       if (part === 'UpperArm') qc.setFromAxisAngle(AXIS_X, -(k * VIA_FORWARD_DEG) * DEG);
-      else qc.setFromAxisAngle(AXIS_Y, -s * (flex) * DEG);
+      else qc.setFromAxisAngle(AXIS_Y, -s * (flex * (1 - VIA_LOWER_UNBEND * wide)) * DEG);
       const hb = hang ? (hang as Readonly<Partial<Record<string, readonly [number, number, number]>>>)[bone] ?? [0, 0, 0] : a;
       qc.multiply(qe.setFromEuler(e.set(hb[0], hb[1], hb[2], 'XYZ')));
       if (part === 'UpperArm') {
-        qd.setFromAxisAngle(AXIS_Z, s * (k * (memory ? VIA_RELEASE_ABDUCT_DEG : VIA_ABDUCT_DEG)) * DEG);
-        qc.premultiply(qd).multiply(qd.setFromAxisAngle(AXIS_X, -(k * (memory ? VIA_RELEASE_TWIST_DEG : VIA_TWIST_DEG)) * DEG));
+        qd.setFromAxisAngle(AXIS_Z, s * (k * abduct) * DEG);
+        qc.premultiply(qd).multiply(qd.setFromAxisAngle(AXIS_X, -(k * twist) * DEG));
       }
       // Dáng nền đổi trong lúc nhả (tâm trạng đang vào) có thể làm hai đầu cách nhau quá nửa vòng: slerp
       // đường ngắn sẽ lật chiều và tay nhảy. Có `memory` thì giữ chiều đã chọn từ hình đầu.

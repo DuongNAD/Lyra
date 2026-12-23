@@ -14,8 +14,8 @@ import { LYRA_CLIP_KEYS, LYRA_IDLE_FIDGET_KEYS, LYRA_K217_CLIP_KEYS, LYRA_R20_CL
 import type { HandRig } from '../../src/utils/avatarHandRetarget';
 
 // Chỉ là số đo xương lúc nghỉ (mét).
-const BELLATRIX_025: HandRig = { hips: [0, 0.882, 0], spine: [-0, 0.963, -0], chest: [-0, 1.086, -0], upperChest: [-0, 1.208, -0], neck: [-0, 1.337, -0], head: [-0, 1.404, -0], leftEye: [0.033, 1.485, 0.02], rightEye: [-0.038, 1.484, 0.018], leftShoulder: [0.018, 1.299, -0], leftUpperArm: [0.105, 1.29, -0.056], leftLowerArm: [0.327, 1.29, -0.056], leftHand: [0.535, 1.29, -0.056], leftMiddleProximal: [0.581, 1.293, -0.05], leftMiddleIntermediate: [0.613, 1.293, -0.052], leftMiddleDistal: [0.632, 1.293, -0.053], rightShoulder: [-0.018, 1.299, -0], rightUpperArm: [-0.105, 1.29, -0.056], rightLowerArm: [-0.327, 1.29, -0.056], rightHand: [-0.535, 1.29, -0.056], rightMiddleProximal: [-0.587, 1.295, -0.051], rightMiddleIntermediate: [-0.617, 1.294, -0.052], rightMiddleDistal: [-0.635, 1.293, -0.053] };
-const TAYGETA: HandRig = { hips: [0, 0.955, -0.03], spine: [0, 1.035, -0.025], chest: [0, 1.125, -0.025], upperChest: [0, 1.21, -0.03], neck: [0, 1.34, -0.042], head: [0, 1.415, -0.035], leftEye: [0.033, 1.48, 0.013], rightEye: [-0.041, 1.48, 0.013], leftShoulder: [0.022, 1.29, -0.045], leftUpperArm: [0.115, 1.281, -0.052], leftLowerArm: [0.349, 1.281, -0.052], leftHand: [0.573, 1.281, -0.052], leftMiddleProximal: [0.641, 1.275, -0.054], leftMiddleIntermediate: [0.669, 1.268, -0.055], leftMiddleDistal: [0.686, 1.258, -0.055], rightShoulder: [-0.022, 1.29, -0.045], rightUpperArm: [-0.115, 1.281, -0.052], rightLowerArm: [-0.349, 1.281, -0.052], rightHand: [-0.573, 1.281, -0.052], rightMiddleProximal: [-0.637, 1.277, -0.054], rightMiddleIntermediate: [-0.665, 1.269, -0.055], rightMiddleDistal: [-0.681, 1.258, -0.055] };
+const BELLATRIX_025: HandRig = { leftUpperLeg: [0.089, 0.863, 0], rightUpperLeg: [-0.089, 0.863, 0], hips: [0, 0.882, 0], spine: [-0, 0.963, -0], chest: [-0, 1.086, -0], upperChest: [-0, 1.208, -0], neck: [-0, 1.337, -0], head: [-0, 1.404, -0], leftEye: [0.033, 1.485, 0.02], rightEye: [-0.038, 1.484, 0.018], leftShoulder: [0.018, 1.299, -0], leftUpperArm: [0.105, 1.29, -0.056], leftLowerArm: [0.327, 1.29, -0.056], leftHand: [0.535, 1.29, -0.056], leftMiddleProximal: [0.581, 1.293, -0.05], leftMiddleIntermediate: [0.613, 1.293, -0.052], leftMiddleDistal: [0.632, 1.293, -0.053], rightShoulder: [-0.018, 1.299, -0], rightUpperArm: [-0.105, 1.29, -0.056], rightLowerArm: [-0.327, 1.29, -0.056], rightHand: [-0.535, 1.29, -0.056], rightMiddleProximal: [-0.587, 1.295, -0.051], rightMiddleIntermediate: [-0.617, 1.294, -0.052], rightMiddleDistal: [-0.635, 1.293, -0.053] };
+const TAYGETA: HandRig = { leftUpperLeg: [0.082, 0.895, -0.035], rightUpperLeg: [-0.082, 0.895, -0.035], hips: [0, 0.955, -0.03], spine: [0, 1.035, -0.025], chest: [0, 1.125, -0.025], upperChest: [0, 1.21, -0.03], neck: [0, 1.34, -0.042], head: [0, 1.415, -0.035], leftEye: [0.033, 1.48, 0.013], rightEye: [-0.041, 1.48, 0.013], leftShoulder: [0.022, 1.29, -0.045], leftUpperArm: [0.115, 1.281, -0.052], leftLowerArm: [0.349, 1.281, -0.052], leftHand: [0.573, 1.281, -0.052], leftMiddleProximal: [0.641, 1.275, -0.054], leftMiddleIntermediate: [0.669, 1.268, -0.055], leftMiddleDistal: [0.686, 1.258, -0.055], rightShoulder: [-0.022, 1.29, -0.045], rightUpperArm: [-0.115, 1.281, -0.052], rightLowerArm: [-0.349, 1.281, -0.052], rightHand: [-0.573, 1.281, -0.052], rightMiddleProximal: [-0.637, 1.277, -0.054], rightMiddleIntermediate: [-0.665, 1.269, -0.055], rightMiddleDistal: [-0.681, 1.258, -0.055] };
 
 const PARENT: Record<string, string> = {
   spine: 'hips', chest: 'spine', upperChest: 'chest', neck: 'upperChest', head: 'neck', leftEye: 'head', rightEye: 'head',
@@ -85,6 +85,17 @@ function stub(rig: HandRig) {
 }
 
 const MAX_HAND_STEP_M = 0.04;
+/** Nửa bề ngang hông theo khung xương: khớp đùi nằm trong mép hông, mặt ngoài cách đường giữa chừng 1,7 lần (đo trên VRM). */
+const HIP_PER_LEG_JOINT = 1.7;
+/**
+ * Nợ đã đo: clip có bàn tay lọt vào bề ngang hông lúc ở dưới thắt lưng, trước thân → trần số hình.
+ */
+const HIP_DEBT: Record<string, number> = {
+  // Tay chụm trước bụng là nội dung clip.
+  sleepy: 10, rain_catch: 13, thinking: 4,
+  // Tay đang buông ở bên hông, lấn vào 1-3 cm (đã xem ảnh; riêng startle 1 hình thì chưa).
+  chuckle: 2, fix_sleeve: 3, startle: 1, fidget_music: 6, fidget_music_neck: 5, fidget_sway: 8,
+};
 const MAX_REACH_OVER_M = 0.05;
 const MAX_SPREAD_OVER_DEG = 8;
 const MAX_RISE_OVER_CM = 4;
@@ -103,6 +114,9 @@ const FLARE_DEBT: Record<string, [number, number]> = {
   listen: [6.2, 0],
   fidget_sway: [5.7, 8],
   startle: [5.4, 5],
+  // Hạ tay vẫy ra phía ngoài (không quét ngang trước eo) nên rộng hơn hai đầu.
+  wave_hello: [9.2, 1],
+  wave_small: [11.6, 4],
 };
 /**
  * Nợ đo ngày 23/12 (số hình 1/60 s còn trong vùng, lấy khung xương tệ hơn). Không được tăng; sửa xong thì xoá dòng.
@@ -295,6 +309,29 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
       const line = report(key);
       if (line) failed.push(line);
       if (key !== 'startle' && step() > MAX_HAND_STEP_M) failed.push(`${key}: bước tay ${(step() * 100).toFixed(1)} cm`);
+    }
+    expect(failed).toEqual([]);
+  });
+
+  it('dưới thắt lưng và phía trước thân thì bàn tay ở ngoài bề ngang hông', () => {
+    const half = Math.abs(rig.leftUpperLeg![0]) * HIP_PER_LEG_JOINT;
+    const failed: string[] = [];
+    const body = stub(rig);
+    for (const key of GESTURES) {
+      const clip = clips.get(key);
+      if (!clip) continue;
+      const anim = useAvatarAnimation();
+      anim.registerClip('idle' as AvatarClipState, clips.get('idle_breathe')!);
+      anim.registerClip(key as AvatarClipState, clip);
+      for (let i = 0; i < 30; i += 1) anim.update(body.vrm, 1 / 60);
+      anim.playGesture(key as GestureName);
+      let frames = 0;
+      for (let i = 0; i < clip.duration * 60 + 40; i += 1) {
+        anim.update(body.vrm, 1 / 60);
+        const { hands, hips, spine } = body.quick();
+        if (hands.some(([, p], k) => p.y < spine.y - 0.025 && p.z - hips.z > 0.05 && (p.x - hips.x) * (k ? -1 : 1) < half)) frames += 1;
+      }
+      if (frames > (HIP_DEBT[key] ?? 0)) failed.push(`${key}: ${frames}`);
     }
     expect(failed).toEqual([]);
   });

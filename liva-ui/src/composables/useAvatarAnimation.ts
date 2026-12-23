@@ -1620,7 +1620,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
             const p = (gestureTime - returnArms.fromS) / Math.max(gestureDuration - returnArms.fromS, 1e-3);
             // Về đứng yên thì đi ngược đường vào; về dáng nghĩ, nghe thì theo đường giữa hai dáng tay.
             pose = returnArms.kind === "idle"
-              ? armsFromHanging(pose, base, returnArms.hold, 1 - Math.min(1, p))
+              ? armsFromHanging(pose, base, returnArms.hold, 1 - Math.min(1, p), false, undefined, undefined, true)
               : gestureStateArms(pose, { ...base, ...returnArms.hold }, base, p, returnArms.kind);
           }
         }
