@@ -79,6 +79,9 @@ export interface IpcStreamChunk {
     done?: boolean;
     isThought?: boolean;
   };
+  /** Lõi chạy công cụ trong lượt: `tool_start`, `tool_result` đi cùng kênh, không có `data`. */
+  event?: string;
+  payload?: unknown;
 }
 
 /**
@@ -277,10 +280,9 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
     try {
       const off = await listen<IpcStreamChunk>(`ipc-stream:${reqId}`, (tauriEvent) => {
         if (settled) return;
-        // Hẹn giờ gõ tay: sự kiện công cụ đi cùng kênh với các mảnh chữ.
-        const tool = tauriEvent.payload as { event?: string; payload?: unknown };
-        if (tool?.event === 'tool_start' || tool?.event === 'tool_result') {
-          emitEvent(tool.event, tool.payload);
+        const toolEvent = tauriEvent.payload?.event;
+        if (toolEvent === 'tool_start' || toolEvent === 'tool_result') {
+          emitEvent(toolEvent, tauriEvent.payload.payload);
           return;
         }
         const chunk = tauriEvent.payload?.data;
