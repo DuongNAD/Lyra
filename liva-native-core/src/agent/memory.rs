@@ -3,6 +3,8 @@ use crate::crypto::{EncryptionEngine, FactRead};
 use crate::db::DatabasePool;
 use std::sync::Arc;
 
+const SAVE_ATTEMPTS: usize = 5;
+
 pub struct SqliteCheckpointer {
     db: Arc<DatabasePool>,
     crypto: EncryptionEngine,
@@ -16,6 +18,21 @@ impl SqliteCheckpointer {
     pub async fn save_checkpoint(&self, thread_id: &str, state: &AgentState) -> Result<(), String> {
         let state_json = serde_json::to_string(state).map_err(|e| e.to_string())?;
         let encrypted = self.crypto.encrypt(&state_json)?;
+        // DB trong bộ nhớ dùng `cache=shared`: chỗ khác đang đọc đúng bảng này thì lệnh ghi báo
+        // "locked" ngay, `busy_timeout` không áp dụng. Lượt đọc rất ngắn nên thử lại như `turn_ledger`.
+        for _ in 1..SAVE_ATTEMPTS {
+            match self
+                .db
+                .writer_actor
+                .save_agent_checkpoint(thread_id.to_string(), encrypted.clone())
+                .await
+            {
+                Err(e) if e.contains("locked") || e.contains("busy") => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                done => return done,
+            }
+        }
         self.db
             .writer_actor
             .save_agent_checkpoint(thread_id.to_string(), encrypted)
@@ -85,6 +102,36 @@ mod tests {
         };
         st.context.insert("mood".to_string(), json!("vui"));
         st
+    }
+
+    /// Có chỗ đang đọc dở bảng checkpoint thì lượt lưu chờ rồi thử lại, không mất dữ liệu.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn luu_checkpoint_thu_lai_khi_bang_dang_bi_doc() {
+        let db = pool();
+        let cp = SqliteCheckpointer::new(Arc::clone(&db), crypto());
+        cp.save_checkpoint("conv-khoa", &state("router", "một"))
+            .await
+            .unwrap();
+
+        let (reading_tx, reading_rx) = tokio::sync::oneshot::channel();
+        let reader = std::thread::spawn(move || {
+            let conn = db.readers.get().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT state_json FROM agent_checkpoints")
+                .unwrap();
+            let mut rows = stmt.query([]).unwrap();
+            rows.next().unwrap().expect("có một dòng");
+            reading_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        });
+        reading_rx.await.unwrap();
+
+        cp.save_checkpoint("conv-khoa", &state("router", "hai"))
+            .await
+            .expect("lượt đọc xong thì phải lưu được");
+        reader.join().unwrap();
+        let saved = cp.load_checkpoint("conv-khoa").await.unwrap().unwrap();
+        assert_eq!(saved.messages[1]["content"], "hai");
     }
 
     /// Hợp đồng nền của trí nhớ đa lượt: ghi rồi đọc lại **cùng** `thread_id`
