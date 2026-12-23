@@ -192,7 +192,8 @@ fn default_threshold_constant_maps_to_sustained_frames_and_env_override() {
 /// `SttCompleted` của `session_id` cũ (đơn điệu).
 #[tokio::test]
 async fn verify_duplex_actor_preemption_and_stale_session_safety() {
-    let (handle, mut control_rx) = spawn_actor(PipelineState::Idle);
+    // Ngưỡng 0: bài này đo độ trễ ngắt và phiên cũ, không đo ngưỡng.
+    let (handle, mut control_rx) = spawn_actor_with_hold(PipelineState::Idle, Duration::ZERO);
     assert_eq!(handle.state(), PipelineState::Idle);
 
     handle.on_vad_start().unwrap();

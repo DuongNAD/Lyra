@@ -85,7 +85,8 @@ impl PlaybackClock {
         if let Ok(mut end) = self.0.lock()
             && end.is_some()
         {
-            *end = Some(now);
+            // Loa đã bị cắt: không còn đuôi, câu nói ngay sau đó là lượt mới.
+            *end = now.checked_sub(Self::TAIL);
         }
     }
 
@@ -281,6 +282,11 @@ impl VoiceCoordinator {
             voice_session.aec_handle(),
         );
         actor = actor.with_voice_session(voice_session.clone());
+        let playback = Arc::new(PlaybackClock::default());
+        let probe = Arc::clone(&playback);
+        actor = actor.with_speaker_playing(Arc::new(move || {
+            probe.is_playing(std::time::Instant::now())
+        }));
         #[cfg(any(test, feature = "test-voice-hooks"))]
         let (test_wake_factory, test_stt_wake, on_wake_detected) = match test_hooks.as_ref() {
             Some(hooks) => (
@@ -297,7 +303,6 @@ impl VoiceCoordinator {
         let actor_handle = tokio::spawn(actor.run());
 
         let event_sink = Arc::new(RwLock::new(initial_sink));
-        let playback = Arc::new(PlaybackClock::default());
         let forwarder_handle = spawn_event_forwarder(
             speaker_rx,
             control_rx,
@@ -498,6 +503,18 @@ impl VoiceCoordinator {
             return Ok(());
         }
 
+        // Lúc bận hoặc loa còn phát, đoạn nói phải bắt đầu chắc hơn mới tính (tiếng phòng).
+        let hold_on = !crate::webrtc::vad::barge_in_min_duration().is_zero();
+        let speaker_busy = self.playback.is_playing(std::time::Instant::now());
+        let busy = speaker_busy
+            || matches!(
+                self.pipeline_handle.state(),
+                PipelineState::SttProcessing
+                    | PipelineState::LlmGenerating
+                    | PipelineState::TtsSpeaking
+            );
+        self.voice_session.set_vad_strict_start(hold_on && busy);
+
         let voice_session_capture = self.voice_session.clone();
         let samples_vec = samples;
         // LD09-04: AEC/GTCRN/VAD (`process_mic`) và classifier wake streaming
@@ -557,8 +574,8 @@ impl VoiceCoordinator {
         // N24: lúc Lyra đang nói và có ngưỡng ngắt lời, TTS còn phát tiếp nếu chỉ
         // là tiếng động ngắn; giữ tham chiếu AEC tới khi `SpeechSustained` xác
         // nhận ngắt lời thật (xoá sau vòng lặp).
-        let tts_speaking_with_hold = self.pipeline_handle.state() == PipelineState::TtsSpeaking
-            && !crate::webrtc::vad::barge_in_min_duration().is_zero();
+        let tts_speaking_with_hold =
+            hold_on && (self.pipeline_handle.state() == PipelineState::TtsSpeaking || speaker_busy);
 
         for action in actions {
             match action {
