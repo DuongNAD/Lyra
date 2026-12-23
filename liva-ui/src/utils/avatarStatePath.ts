@@ -6,6 +6,7 @@
  * thuộc mức trộn đang có, nên đổi ý giữa chừng thì tay đi ngược đúng đường cũ, không nhảy.
  */
 import * as THREE from 'three';
+import { DEFAULT_ARM_LENGTHS } from './avatarArmLimits';
 import { ARM_BONE_PATTERN } from './avatarArmFade';
 
 type Angles = [number, number, number];
@@ -89,6 +90,63 @@ export function phaseArms<P extends Readonly<Partial<Record<string, readonly [nu
     qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
     e.setFromQuaternion(qa.slerp(qb, armBlendWeight(progress, bone)), 'XYZ');
     next[bone] = [e.x, e.y, e.z];
+  }
+  return next as unknown as P;
+}
+
+/** Cổ tay thấp hơn vai ngần này (mét) là tay đang buông; tay buông dài 0,47 m, tay giơ ngang ngực khoảng 0,2 m. */
+const HANGING_M = 0.33;
+
+export function isArmHanging(
+  pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
+  side: 'left' | 'right',
+): boolean {
+  const s = side === 'left' ? 1 : -1;
+  const at = (bone: string) => {
+    const a = pose[bone] ?? [0, 0, 0];
+    return new THREE.Quaternion().setFromEuler(new THREE.Euler(a[0], a[1], a[2], 'XYZ'));
+  };
+  const upper = at(`${side}UpperArm`);
+  const fore = upper.clone().multiply(at(`${side}LowerArm`));
+  const y = new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.upper, 0, 0).applyQuaternion(upper).y
+    + new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.lower, 0, 0).applyQuaternion(fore).y;
+  return y < -HANGING_M;
+}
+
+/**
+ * Tay giữa dáng của cử chỉ (`progress` 0) và dáng trạng thái đang giữ (1). Bên tay đang buông trong cử chỉ
+ * đi theo đường đổi trạng thái (khuỷu gập trước, vòng ngoài hông); bên đang giơ thì đi thẳng, hạ xuống rồi
+ * mới lên lại là một nhịp thừa.
+ */
+export function gestureStateArms<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  gesture: P,
+  state: P,
+  progress: number,
+  kind: 'think' | 'chat',
+): P {
+  const p = Math.min(1, Math.max(0, progress));
+  const s = smoother(p);
+  const mixed: Record<string, Angles> = {};
+  for (const bone of Object.keys({ ...gesture, ...state })) {
+    if (!ARM_BONE_PATTERN.test(bone)) continue;
+    const a = gesture[bone] ?? [0, 0, 0];
+    const b = state[bone] ?? [0, 0, 0];
+    qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
+    qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
+    e.setFromQuaternion(qa.slerp(qb, s), 'XYZ');
+    mixed[bone] = [e.x, e.y, e.z];
+  }
+  // Đường của `avatarStatePath` tính từ dáng buông (0) lên dáng trạng thái (1): đúng chiều `progress` ở đây.
+  const path = bowArms(
+    phaseArms(mixed as unknown as P, gesture, state, p),
+    kind === 'think' ? bowShape(s) : 0,
+    kind === 'chat' ? bowShape(s) : 0,
+  ) as unknown as Record<string, Angles>;
+  const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
+  for (const side of ['left', 'right'] as const) {
+    const from = isArmHanging(gesture, side) ? path : mixed;
+    for (const bone of Object.keys(mixed)) if (bone.startsWith(side)) next[bone] = from[bone];
   }
   return next as unknown as P;
 }
