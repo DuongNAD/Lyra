@@ -637,6 +637,14 @@ function buildTorsoEnvelope(
 
 const FACE_CELL = 0.004;
 const HAND_RISE_MAX = 0.06;
+/** Lưới ô mặt trước phủ từ `-FACE_HALF` tới `FACE_HALF` ngang và `FACE_LOW`..`FACE_HIGH` dọc, tính từ xương đầu. */
+const FACE_HALF = 0.12;
+const FACE_LOW = -0.2;
+const FACE_HIGH = 0.2;
+const FACE_COLUMNS = Math.round((2 * FACE_HALF) / FACE_CELL) + 1;
+const FACE_ROWS = Math.round((FACE_HIGH - FACE_LOW) / FACE_CELL) + 1;
+/** Số đỉnh bàn tay nhiều nhất đem đo: lưới dày hơn thì lấy cách quãng, đủ để thấy chỗ sát mặt nhất. */
+const HAND_POINTS_MAX = 4000;
 
 /** Một lưới có da: đỉnh đã đưa về không gian gắn lưới, kèm xương chính của từng đỉnh. */
 interface SkinPart {
@@ -668,7 +676,10 @@ export function measureMouthGap(
   collectSubtree(humanoid.getRawBoneNode('rightHand'), hand);
   for (const joint of vrm.springBoneManager?.joints ?? []) collectSubtree(joint.bone, springs);
   const sign = vrm.meta?.metaVersion === '0' ? -1 : 1;
-  const front = new Map<string, number>();
+  const front = new Float32Array(FACE_COLUMNS * FACE_ROWS).fill(-Infinity);
+  let faces = 0;
+  let headRest: Float64Array | undefined;
+  let headOf: ArrayLike<number> | undefined;
   const hands: SkinPart[] = [];
   let headInverse: ArrayLike<number> | undefined;
   vrm.scene.traverse((raw) => {
@@ -681,37 +692,54 @@ export function measureMouthGap(
     if (own) headInverse = own;
     const bind = obj.bindMatrix?.elements ?? IDENTITY_MAT4;
     const part: SkinPart = { obj, bones, inverses, points: [] };
+    if (own && own !== headOf) {
+      headOf = own;
+      headRest = invertAffineMat4(own);
+    }
+    const isFace = bones.map((bone) => !!own && head.has(bone) && !springs.has(bone));
+    const isHand = bones.map((bone) => hand.has(bone));
+    const at: Vec3 = { x: 0, y: 0, z: 0 };
     for (let i = 0; i < position.count; i += 1) {
-      const joints = [0, 1, 2, 3].map((k) => attrComponent(skinIndex, i, k));
-      const weights = [0, 1, 2, 3].map((k) => attrComponent(skinWeight, i, k));
-      const main = joints[weights.indexOf(Math.max(...weights))];
-      const bone = bones[main];
-      const onFace = own && head.has(bone) && !springs.has(bone);
-      if (!onFace && !hand.has(bone)) continue;
-      const at = transformPoint(bind, position.getX(i), position.getY(i), position.getZ(i), { x: 0, y: 0, z: 0 });
-      if (hand.has(bone)) {
-        part.points.push({ at, main, joints, weights });
+      let main = 0;
+      let heaviest = -1;
+      for (let k = 0; k < 4; k += 1) {
+        const w = attrComponent(skinWeight, i, k);
+        if (w > heaviest) {
+          heaviest = w;
+          main = attrComponent(skinIndex, i, k);
+        }
+      }
+      if (!isFace[main] && !isHand[main]) continue;
+      transformPoint(bind, position.getX(i), position.getY(i), position.getZ(i), at);
+      if (isHand[main]) {
+        const joints = [0, 1, 2, 3].map((k) => attrComponent(skinIndex, i, k));
+        const weights = [0, 1, 2, 3].map((k) => attrComponent(skinWeight, i, k));
+        part.points.push({ at: { ...at }, main, joints, weights });
         continue;
       }
-      // Mặt: toạ độ tính từ xương đầu lúc gắn lưới.
-      const rest = invertAffineMat4(own);
-      const x = (at.x - rest[12]) * sign;
-      const key = `${Math.round(x / FACE_CELL)},${Math.round((at.y - rest[13]) / FACE_CELL)}`;
-      const z = (at.z - rest[14]) * sign;
-      if (z > (front.get(key) ?? -Infinity)) front.set(key, z);
+      // Mặt: toạ độ tính từ xương đầu lúc gắn lưới. Ghi cả tám ô quanh, lúc đo chỉ đọc một ô.
+      const column = Math.round(((at.x - headRest![12]) * sign + FACE_HALF) / FACE_CELL);
+      const row = Math.round((at.y - headRest![13] - FACE_LOW) / FACE_CELL);
+      const z = (at.z - headRest![14]) * sign;
+      for (let c = Math.max(0, column - 1); c <= Math.min(FACE_COLUMNS - 1, column + 1); c += 1) {
+        for (let r = Math.max(0, row - 1); r <= Math.min(FACE_ROWS - 1, row + 1); r += 1) {
+          const cell = r * FACE_COLUMNS + c;
+          if (z > front[cell]) front[cell] = z;
+        }
+      }
+      faces += 1;
     }
     if (part.points.length) hands.push(part);
   });
-  if (!front.size || !hands.length || !headInverse) return null;
+  if (!faces || !hands.length || !headInverse) return null;
+  const stride = Math.ceil(hands.reduce((sum, part) => sum + part.points.length, 0) / HAND_POINTS_MAX);
+  for (const part of hands) part.points = part.points.filter((_, i) => i % stride === 0);
   const rest = invertAffineMat4(headInverse);
   const faceAt = (x: number, y: number) => {
-    let z = -Infinity;
-    for (let i = -1; i <= 1; i += 1) {
-      for (let j = -1; j <= 1; j += 1) {
-        z = Math.max(z, front.get(`${Math.round(x / FACE_CELL) + i},${Math.round(y / FACE_CELL) + j}`) ?? -Infinity);
-      }
-    }
-    return z;
+    const column = Math.round((x + FACE_HALF) / FACE_CELL);
+    const row = Math.round((y - FACE_LOW) / FACE_CELL);
+    if (column < 0 || column >= FACE_COLUMNS || row < 0 || row >= FACE_ROWS) return -Infinity;
+    return front[row * FACE_COLUMNS + column];
   };
 
   return (pose, mouthY) => {

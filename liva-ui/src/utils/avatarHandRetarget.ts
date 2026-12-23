@@ -264,6 +264,9 @@ function sameBody(a: HandRig, b: HandRig): boolean {
   return REQUIRED.every((bone) => vec(a[bone]).distanceTo(vec(b[bone])) < 0.005);
 }
 
+/** Thân trùng khung dựng clip (Lyra): tay giữ đúng clip, khỏi phải đo gì. */
+export const isAuthoringBody = (rig: HandRig) => sameBody(AUTHORING_RIG, rig);
+
 /** Cỡ đầu lấy theo khoảng cách hai mắt, kẹp để một rig mắt lạ không kéo tay đi xa. */
 function headScaleOf(rig: HandRig): number {
   if (!rig.leftEye || !rig.rightEye) return 1;
@@ -541,7 +544,7 @@ export function fitHandToMouth(
   gapOf: (pose: Record<string, THREE.Quaternion>, mouthY: number) => { gap: number; rise: number },
   vrm0 = false,
 ): RetargetedClip {
-  if (sameBody(AUTHORING_RIG, rig) || REQUIRED.some((bone) => !rig[bone])) return clip;
+  if (isAuthoringBody(rig) || REQUIRED.some((bone) => !rig[bone])) return clip;
   const tracks = clip.tracks as Record<string, { times: number[]; values: number[] } | undefined>;
   const flip = (q: THREE.Quaternion) => (vrm0 ? q.set(-q.x, q.y, -q.z, q.w) : q);
   const chain = BONES.filter((bone) => tracks[bone]?.times.length);

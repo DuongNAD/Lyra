@@ -16,7 +16,7 @@ import {
 import { extractVrmaChannels, closeClipMouth, MOUTH_CEILINGS, MOUTH_KEPT_CLIPS } from "../utils/avatarVrmaChannels";
 import { computeAvatarArmRestPose, measureHipSides, measureMouthGap } from "../utils/avatarArmRest";
 import {
-  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, spreadArms, fitHandsToHips, fitHandToMouth, MOUTH_COVERS, HIP_RESTS, type HandRig,
+  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, spreadArms, fitHandsToHips, fitHandToMouth, MOUTH_COVERS, isAuthoringBody, HIP_RESTS, type HandRig,
 } from "../utils/avatarHandRetarget";
 import { limitClipArms } from "../utils/avatarArmLimits";
 
@@ -229,6 +229,14 @@ function hipOut(value: unknown): number | [number, number] {
   return Array.isArray(value) ? [Number(value[0]) || 0, Number(value[1]) || 0] : Number(value) || 0;
 }
 
+const mouthGaps = new WeakMap<object, ReturnType<typeof measureMouthGap>>();
+
+/** Phép đo tay che miệng của thân này: quét lưới một lần, mọi clip che miệng dùng chung. */
+function mouthGapOf(targetVrm: VRM): ReturnType<typeof measureMouthGap> {
+  if (!mouthGaps.has(targetVrm)) mouthGaps.set(targetVrm, measureMouthGap(targetVrm));
+  return mouthGaps.get(targetVrm) ?? null;
+}
+
 /**
  * Giữ chỗ chạm mặt/ngực của clip trên thân đích. Khung nguồn: thân dựng cho clip `lyra_*` của dự án,
  * còn lại lấy khung trong tệp. Không đọc được khung nguồn hay đích thì để nguyên góc khớp.
@@ -245,9 +253,9 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   // Khai báo riêng của nhân vật trong `scenes[0].extras`; không khai thì giữ nguyên clip.
   const own = (targetVrm.scene as { userData?: { dangTay?: unknown; tayTuaHong?: unknown; tayHongRa?: unknown; khuyuHongRa?: unknown } } | undefined)?.userData;
   let adapted = spreadArms(retargeted, rig, Number(own?.dangTay) || 0, vrm0);
-  if (MOUTH_COVERS.has(clip.name)) {
+  if (MOUTH_COVERS.has(clip.name) && !isAuthoringBody(rig)) {
     try {
-      const gapOf = measureMouthGap(targetVrm);
+      const gapOf = mouthGapOf(targetVrm);
       if (gapOf) adapted = fitHandToMouth(adapted, rig, gapOf, vrm0);
     } catch {
       // Lưới hay rig lạ không đo được thì tay giữ chỗ cũ.

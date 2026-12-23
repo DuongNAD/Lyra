@@ -1,12 +1,37 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
-import { parseVrmaBuffer } from '../../src/composables/vrmaClipLoader';
+import { adaptClipToBody, parseVrmaBuffer } from '../../src/composables/vrmaClipLoader';
 import { CONTROLLED_BONES } from '../../src/composables/useAvatarAnimation';
 import { measureMouthGap } from '../../src/utils/avatarArmRest';
 import { AUTHORING_RIG, fitHandToMouth, type HandRig } from '../../src/utils/avatarHandRetarget';
+
+vi.mock('../../src/utils/avatarArmRest', async (original) => {
+  const real = await original<typeof import('../../src/utils/avatarArmRest')>();
+  return { ...real, computeAvatarArmRestPose: () => ({ fallbackUsed: true }), measureMouthGap: vi.fn(real.measureMouthGap) };
+});
+
+/** Thân đủ cho `adaptClipToBody`: mọi xương là khung dựng clip nhân `scale`. */
+function body(scale: number) {
+  const parent = (bone: string): string | undefined => {
+    const side = bone.startsWith('left') ? 'left' : bone.startsWith('right') ? 'right' : '';
+    const up: Record<string, string> = {
+      spine: 'hips', chest: 'spine', upperChest: 'chest', neck: 'upperChest', head: 'neck',
+      [`${side}Shoulder`]: 'upperChest', [`${side}UpperArm`]: `${side}Shoulder`, [`${side}LowerArm`]: `${side}UpperArm`,
+      [`${side}Hand`]: `${side}LowerArm`,
+    };
+    return up[bone] ?? (side ? `${side}Hand` : undefined);
+  };
+  const world = AUTHORING_RIG as unknown as Record<string, number[]>;
+  const normalizedRestPose = Object.fromEntries(Object.entries(world).map(([bone, at]) => {
+    let up = parent(bone);
+    while (up && !world[up]) up = parent(up);
+    return [bone, { position: at.map((v, i) => scale * (v - (up ? world[up][i] : 0))) }];
+  }));
+  return { scene: { userData: {} }, meta: { metaVersion: '1' }, humanoid: { normalizedRestPose } } as unknown as VRM;
+}
 
 async function yawn() {
   const scene = new THREE.Group();
@@ -134,5 +159,20 @@ describe('measureMouthGap', () => {
     const { gap, rise } = measureMouthGap(vrm)!({}, -0.05);
     expect(gap).toBeCloseTo(0.05, 3);
     expect(rise).toBeCloseTo(0.02, 3);
+  });
+});
+
+describe('adaptClipToBody, clip che miệng', () => {
+  it('thân dựng clip (Lyra) không quét lưới; thân khác quét một lần cho mọi clip', async () => {
+    const clip = await yawn();
+    const measure = vi.mocked(measureMouthGap);
+    measure.mockClear();
+    adaptClipToBody(clip, body(1));
+    expect(measure).not.toHaveBeenCalled();
+    const other = body(0.95);
+    measure.mockReturnValue(null);
+    adaptClipToBody(clip, other);
+    adaptClipToBody({ ...clip, name: 'lyra_chuckle' }, other);
+    expect(measure).toHaveBeenCalledTimes(1);
   });
 });
