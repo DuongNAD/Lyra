@@ -65,8 +65,14 @@ def nguoi(loc,hips,chan_=True,buoc=None):
 def ngon_loc(s,sp):
     if sp is None:return {b:NEN[b] for b in ngon_bones(s) if b in NEN}
     s1=1 if s=='left' else -1;N=L.Nguoi();N.p[s+'Hand']=R0[s+'Hand'].copy();N.dat(s+'Hand',np.eye(3))
-    L.ngon(N,s,sp['g'],sp.get('x',(4,1,-3,-7)),sp.get('c',(8,20,8,12,16)))
-    return {b:(N.G[cha[b]].T@N.G[b]) for b in ngon_bones(s) if b in N.G}
+    om=isinstance(sp.get('c'),str)   # c='om': ngón cái vắt ngoài đốt giữa ngón trỏ/giữa (nắm đấm)
+    L.ngon(N,s,sp['g'],sp.get('x',(4,1,-3,-7)),(8,20,8,12,16) if om else sp.get('c',(8,20,8,12,16)))
+    ra={b:(N.G[cha[b]].T@N.G[b]) for b in ngon_bones(s) if b in N.G}
+    if om:
+        k=(s,str(sp['g']))
+        if k not in L.CN:L.CN[k]=L.cai_nam(s,sp['g'],sp.get('x',(4,1,-3,-7)))
+        ra.update(dict(zip(*L.CN[k])))
+    return ra
 def diem_tay(s,ten,fl):
     """vi tri (he ban tay) cua diem neo"""
     s1=1 if s=='left' else -1
