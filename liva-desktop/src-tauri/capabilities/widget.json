@@ -15,6 +15,8 @@
     "allow-toggle-ghost-mode",
     "allow-set-eco-mode",
     "allow-update-interactive-zones",
+    "allow-widget-monitors",
+    "allow-widget-move-to-monitor",
     "allow-open-dashboard",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

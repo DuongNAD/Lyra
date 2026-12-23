@@ -258,6 +258,7 @@ export type AvatarWorkerOutbound =
       conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
+  | { type: 'GRAPHICS_LOST' }
   | { type: 'GRAPHICS_RESET' }
   | { type: 'ERROR'; message: string; stack?: string };
 
@@ -1950,9 +1951,13 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         });
         // Tiến trình đồ hoạ của hệ điều hành chết thì ảnh `ImageBitmap` của model mất theo; three chỉ
         // dựng lại ngữ cảnh nên nhân vật thành bóng đen. Ẩn đi và báo main thread nạp lại model.
+        canvas.addEventListener?.('webglcontextlost', () => {
+          if (!isDisposed) workerScope.postMessage({ type: 'GRAPHICS_LOST' });
+        });
         canvas.addEventListener?.('webglcontextrestored', () => {
-          if (isDisposed || !vrm) return;
-          vrm.scene.visible = false;
+          // Chưa có model vẫn phải báo: ảnh của lượt nạp đang chạy có thể đã mất.
+          if (isDisposed) return;
+          if (vrm) vrm.scene.visible = false;
           workerScope.postMessage({ type: 'GRAPHICS_RESET' });
         });
         renderer.setClearColor(0x000000, 0);

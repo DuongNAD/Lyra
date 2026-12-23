@@ -1,8 +1,8 @@
 ---
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
-updated: 2026-12-22
-commit: 04dbdf1e
-stale-ok: aa03bce57
+updated: 2026-12-23
+commit: 5743534e8
+stale-ok: e03a6685d
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -30,9 +30,9 @@ Tài liệu này mô tả cách giao diện và các tiến trình khác gửi l
 
 Chế độ "ghost" của widget không dùng hook chuột hệ thống: một luồng nền hỏi `cursor_position()` định kỳ, so với các vùng tương tác do UI gửi lên (`liva-desktop/src-tauri/src/lib.rs#check_cursor_in_zones`) rồi bật/tắt `set_ignore_cursor_events` cho cửa sổ `widget`.
 
-## 2. Mười chín lệnh Tauri
+## 2. Hai mươi mốt lệnh Tauri
 
-`invoke_handler` trong `liva-desktop/src-tauri/src/lib.rs#run` đăng ký đúng 19 lệnh (thêm `get_global_shortcut_status` chỉ-dashboard ở K49 và cặp `get_timer_notification_enabled` / `set_timer_notification_enabled` chỉ-dashboard ở K64), cũng là danh sách trong app manifest của `liva-desktop/src-tauri/build.rs#main`. Mỗi file capability chỉ cấp một phần cho từng cửa sổ (`liva-desktop/src-tauri/capabilities/*.json`).
+`invoke_handler` trong `liva-desktop/src-tauri/src/lib.rs#run` đăng ký đúng 21 lệnh (thêm `get_global_shortcut_status` chỉ-dashboard ở K49 và cặp `get_timer_notification_enabled` / `set_timer_notification_enabled` chỉ-dashboard ở K64), cũng là danh sách trong app manifest của `liva-desktop/src-tauri/build.rs#main`. Mỗi file capability chỉ cấp một phần cho từng cửa sổ (`liva-desktop/src-tauri/capabilities/*.json`).
 
 | Lệnh | Cửa sổ được cấp (capability) | Kiểm nhãn trong code Rust | Việc làm |
 |---|---|---|---|
@@ -45,6 +45,7 @@ Chế độ "ghost" của widget không dùng hook chuột hệ thống: một l
 | `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh |
 | `voice_interrupt` | widget | Có, chỉ `widget` | Ngắt lượt thoại đang phát; **không nhận tham số** |
 | `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Không | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác |
+| `widget_monitors`, `widget_move_to_monitor` | widget | Có, chỉ `widget` | Đọc danh sách màn hình và chuyển cửa sổ nhân vật sang màn kề, hoặc khi đang kéo (`atCursor: true`) sang màn chứa con trỏ (`liva-desktop/src-tauri/src/monitors.rs`); phát sự kiện `widget:monitor-changed` khi đổi màn |
 | `open_dashboard` | widget, setup | Không | Hiện hoặc tạo lại cửa sổ `dashboard` |
 | `open_setup` | dashboard | Không | Mở cửa sổ `setup` |
 | `vault_secret_present`, `store_vault_secret`, `delete_vault_secret` | dashboard | Có, qua `liva-desktop/src-tauri/src/lib.rs#authorize_vault_window` | Đọc/ghi/xoá bí mật trong kho Stronghold (cả ba lệnh gọi `authorize_vault_window(window.label())` và từ chối nhãn khác `dashboard`) |
