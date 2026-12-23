@@ -212,21 +212,20 @@ async fn test_on_interrupted_rapid_preemption_latency_under_20ms() {
 
 /// Feature 8 Verification:
 /// TtsChunker Low-Latency Clause 1 Segmentation (VC-6):
-/// Verifies that the first chunk splits immediately upon reaching 2 words with a comma,
-/// enabling sub-50ms token accumulation for Fast Voice turn turnaround.
+/// Verifies that the first chunk splits at the first comma that closes at least 5 words.
+/// Shorter chunks made VieNeu babble extra words, so they join the next clause.
 #[test]
 fn test_tts_chunker_first_clause_low_latency_segmentation() {
     let mut chunker = TtsChunker::new();
 
-    // Simulated LLM token stream: "Chào", " bạn,", " hôm", " nay", " bạn", " thế", " nào?"
-    let c1 = chunker.push("Chào");
-    assert!(c1.is_empty(), "1 word must not split yet");
+    let c1 = chunker.push("Chào bạn,");
+    assert!(c1.is_empty(), "2 words are too short to speak alone");
 
-    let c2 = chunker.push(" bạn,");
+    let c2 = chunker.push(" mình nghe đây,");
     assert_eq!(
         c2,
-        vec!["Chào bạn,".to_string()],
-        "Must split immediately at 2 words on comma for rapid TTFS"
+        vec!["Chào bạn, mình nghe đây,".to_string()],
+        "Must split immediately at 5 words on comma for rapid TTFS"
     );
 
     // Clause 2 accumulates 6+ words before comma split
@@ -242,11 +241,11 @@ fn test_tts_chunker_first_clause_low_latency_segmentation() {
 
     // Verify reset re-arms first chunk low latency rule
     chunker.reset();
-    let r1 = chunker.push("Dạ vâng,");
+    let r1 = chunker.push("Dạ vâng, mình nghe đây,");
     assert_eq!(
         r1,
-        vec!["Dạ vâng,".to_string()],
-        "After reset, first chunk must split at 2 words on comma again"
+        vec!["Dạ vâng, mình nghe đây,".to_string()],
+        "After reset, first chunk must split at 5 words on comma again"
     );
 }
 

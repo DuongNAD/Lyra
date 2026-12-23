@@ -177,8 +177,8 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_TTS_LANGUAGE` | `vi` | Ngôn ngữ TTS mặc định | `liva-native-core/src/tts/mod.rs#TtsManager::new` |
 | `LIVA_TTS_SPEED` | `tts.speechRate` trong config, không có thì `1.0` (`0.75..=1.50`) | K88: tốc độ đọc TTS, ưu tiên cao hơn `liva-config.json` (khoá thanh chỉnh trên UI khi đặt qua env) | `liva-native-core/src/tts/mod.rs#configured_tts_speed`, `liva-native-core/src/tts/mod.rs#resolve_tts_speed_from` |
 | `LIVA_TTS_VOLUME` | `tts.volume` trong config, không có thì `1.0` (`0.0..=1.0`) | K88: âm lượng TTS, ưu tiên cao hơn `liva-config.json` (khoá thanh chỉnh trên UI khi đặt qua env) | `liva-native-core/src/tts/mod.rs#configured_tts_volume`, `liva-native-core/src/tts/mod.rs#resolve_tts_volume_from` |
-| `LIVA_TTS_VIENEU` | `vieneuEnabled` trong config, không có thì `false` | **[MỘT PHẦN]** Bật VieNeu (ưu tiên trước Piper cho tiếng Việt) | `liva-native-core/src/tts/mod.rs#vieneu_settings` |
-| `LIVA_VIENEU_VOICE` | `vieneuVoice` trong config, không có thì giọng mặc định của model | Tên giọng VieNeu | `liva-native-core/src/tts/mod.rs#vieneu_settings` |
+| `LIVA_TTS_VIENEU` | `vieneuEnabled` trong config, không có thì `true` | **[MỘT PHẦN]** Bật VieNeu (ưu tiên trước Piper cho tiếng Việt; thiếu model thì dùng Piper) | `liva-native-core/src/tts/mod.rs#vieneu_settings` |
+| `LIVA_VIENEU_VOICE` | `vieneuVoice` trong config, không có thì `Trúc Ly` | Tên giọng VieNeu | `liva-native-core/src/tts/mod.rs#vieneu_settings` |
 | `LIVA_VIENEU_MODEL_DIR` | `models/vieneu` | Thư mục model VieNeu | `liva-native-core/src/tts/mod.rs#vieneu_model_dir` |
 | `LIVA_VIENEU_THREADS` | `4` | Luồng ONNX của VieNeu | `liva-native-core/src/tts/vieneu/mod.rs#VieNeuVoice::load` |
 | `LIVA_VIENEU_SEED` | (không đặt) | Seed cố định để tái lập kết quả | `liva-native-core/src/tts/vieneu/mod.rs#VieNeuVoice::load` |

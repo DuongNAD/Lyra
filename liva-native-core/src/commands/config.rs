@@ -430,7 +430,7 @@ fn default_config_json() -> Value {
             "proactiveEnabled": proactive_enabled_env()
         },
         "tts": {
-            "vieneuEnabled": false
+            "vieneuEnabled": true
         },
         "voice": {
             "enabled": true,
@@ -3418,7 +3418,7 @@ mod tests {
     }
 
     #[test]
-    fn k131_cau_hinh_mac_dinh_tat_geolocation_va_vieneu_opt_in() {
+    fn cau_hinh_mac_dinh_tat_geolocation_va_bat_vieneu() {
         let defaults = default_config_json();
         assert_eq!(
             defaults["system"]["geolocationEnabled"],
@@ -3427,8 +3427,8 @@ mod tests {
         );
         assert_eq!(
             defaults["tts"]["vieneuEnabled"],
-            json!(false),
-            "get_config mặc định phải tắt VieNeu (opt-in)"
+            json!(true),
+            "get_config mặc định phải bật VieNeu"
         );
 
         let repo_cfg_path =
@@ -3444,8 +3444,8 @@ mod tests {
         );
         assert_eq!(
             parsed["tts"]["vieneuEnabled"],
-            json!(false),
-            "data/liva-config.json phải để vieneuEnabled=false (opt-in)"
+            json!(true),
+            "data/liva-config.json phải để vieneuEnabled=true"
         );
     }
 

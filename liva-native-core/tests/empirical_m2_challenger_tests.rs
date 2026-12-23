@@ -396,13 +396,13 @@ fn test_tts_chunker_vietnamese_clause_segmentation_stress() {
     let mut chunker = TtsChunker::new();
 
     // Case 1: Short polite particle opener
-    // "Dạ vâng, em hiểu rồi ạ." -> First chunk splits at "Dạ vâng," (2 words on comma)
+    // "Dạ vâng, em hiểu rồi ạ." -> "Dạ vâng," alone is too short, so it joins the rest
     let c1 = chunker.push("Dạ");
     assert!(c1.is_empty());
     let c2 = chunker.push(" vâng,");
-    assert_eq!(c2, vec!["Dạ vâng,".to_string()]);
+    assert!(c2.is_empty());
     let c3 = chunker.push(" em hiểu rồi ạ.");
-    assert_eq!(c3, vec!["em hiểu rồi ạ.".to_string()]);
+    assert_eq!(c3, vec!["Dạ vâng, em hiểu rồi ạ.".to_string()]);
 
     // Case 2: Multi-clause complex sentence after reset
     chunker.reset();
@@ -420,13 +420,17 @@ fn test_tts_chunker_vietnamese_clause_segmentation_stress() {
         collected.push(rem);
     }
 
-    assert_eq!(collected[0], "Theo báo cáo,"); // First chunk splits at 3 words on comma
+    // "Theo báo cáo," (3 words) is too short; the next comma closes the first chunk
+    assert_eq!(
+        collected[0],
+        "Theo báo cáo, doanh thu quý này đạt mức cao nhất,"
+    );
     assert!(collected.len() >= 2);
 
     // Case 3: Vietnamese question with particle
     chunker.reset();
     let q1 = chunker.push("Hôm nay, bạn có cần mình hỗ trợ kiểm tra sổ phụ ngân hàng không?");
-    assert_eq!(q1[0], "Hôm nay,"); // 2 words split on comma
+    assert_eq!(q1[0], "Hôm nay, bạn có cần mình hỗ trợ kiểm tra sổ phụ"); // 12-word cap
 }
 
 /// Challenge 5: WebSocket Telemetry `voice:turn_arbitration` Payload Structure & Accuracy
