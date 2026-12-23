@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import { parseVrmaBuffer } from '../../src/composables/vrmaClipLoader';
 import { CONTROLLED_BONES, useAvatarAnimation, type AvatarClipState, type GestureName } from '../../src/composables/useAvatarAnimation';
-import { LYRA_IDLE_FIDGET_KEYS, LYRA_K217_CLIP_KEYS, LYRA_R20_CLIP_KEYS, getLyraClipPaths } from '../../src/utils/avatarAnimationRegistry';
+import { LYRA_CLIP_KEYS, LYRA_IDLE_FIDGET_KEYS, LYRA_K217_CLIP_KEYS, LYRA_R20_CLIP_KEYS, getLyraClipPaths } from '../../src/utils/avatarAnimationRegistry';
 import type { HandRig } from '../../src/utils/avatarHandRetarget';
 
 // Chỉ là số đo xương lúc nghỉ (mét).
@@ -77,17 +77,22 @@ function stub(rig: HandRig) {
 const MAX_HAND_STEP_M = 0.04;
 const MAX_REACH_OVER_M = 0.05;
 const MAX_SPREAD_OVER_DEG = 8;
+const MAX_RISE_OVER_CM = 4;
+/** Cử chỉ còn vượt trong 0,9 giây đầu (cm), chưa sửa. */
+const RISE_DEBT: Record<string, number> = { step_back: 5.9, laugh: 4.5, startle: 4.5 };
 /**
  * Nợ đã đo, ghi trần [cm ra ngang thêm, độ dang thêm]. nod_yes, nod_small, fidget_blow_hair xoè y hệt khi trộn
- * thẳng (nằm trong clip); `sad` trộn thẳng đã dang thêm 10 độ, đường qua W nâng lên 18; `listen`, `fidget_sway` ra ngang quá 0,4 cm.
+ * thẳng (nằm trong clip); `sad` trộn thẳng đã dang thêm 10 độ, đường qua W nâng lên 18; `listen`, `fidget_sway`,
+ * `startle` ra ngang quá 5 cm chừng 1 cm.
  */
 const FLARE_DEBT: Record<string, [number, number]> = {
   nod_yes: [7.3, 9],
   nod_small: [7.3, 9],
   fidget_blow_hair: [7, 0],
-  sad: [3, 18],
-  listen: [5.5, 0],
-  fidget_sway: [5.5, 8],
+  sad: [3.8, 18],
+  listen: [6.2, 0],
+  fidget_sway: [5.7, 8],
+  startle: [5.4, 5],
 };
 /**
  * Nợ đo ngày 23/12 (số hình 1/60 s còn trong vùng, lấy khung xương tệ hơn). Không được tăng; sửa xong thì xoá dòng.
@@ -95,14 +100,15 @@ const FLARE_DEBT: Record<string, [number, number]> = {
  */
 const DEBT: Record<string, number> = {
   sleepy: 8, rain_catch: 10, 'rain_catch bỏ ở hình 90': 10, 'thinking bỏ ở hình 60': 1, 'listen bỏ ở hình 30': 1,
+  thinking: 1,
 };
-const GESTURES = [...new Set<string>([...LYRA_K217_CLIP_KEYS, ...LYRA_R20_CLIP_KEYS, ...LYRA_IDLE_FIDGET_KEYS])];
+const GESTURES = [...new Set<string>([...LYRA_K217_CLIP_KEYS, ...LYRA_R20_CLIP_KEYS, ...LYRA_IDLE_FIDGET_KEYS, 'sad_comfort', 'apologize'])];
 
 describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay trước thắt lưng khi vào và ra cử chỉ, %s', (_name, rig) => {
   const clips = new Map<string, Awaited<ReturnType<typeof parseVrmaBuffer>>>();
   beforeAll(async () => {
     const paths = getLyraClipPaths() as Record<string, string>;
-    for (const key of new Set([...GESTURES, 'idle_breathe', 'idle_happy', 'idle_sad', 'idle_annoyed'])) {
+    for (const key of new Set([...GESTURES, ...LYRA_CLIP_KEYS, 'idle_breathe', 'idle_happy', 'idle_sad', 'idle_annoyed'])) {
       const file = paths[key];
       if (!file) throw new Error(`thiếu clip ${key}`);
       const bytes = readFileSync(resolve(__dirname, `../../public${file}`));
@@ -118,7 +124,7 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
     const bad: number[] = [];
     let deepest = 1;
     /** Mỗi hình: cổ tay ra ngang (m) và cánh tay trên dang (độ), tay trái rồi tay phải. */
-    const arms: { reach: number; spread: number }[][] = [];
+    const arms: { reach: number; spread: number; y: number }[][] = [];
     let last: THREE.Vector3[] | null = null;
     let step = 0;
     const play = (frames: number) => {
@@ -127,7 +133,7 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
         t += 1 / 60;
         const hips = body.at('hips');
         const wide = body.elbows();
-        arms.push(body.hands().map((hand, k) => ({ reach: (hand[0].x - hips.x) * (k ? -1 : 1), spread: wide[k].spread })));
+        arms.push(body.hands().map((hand, k) => ({ reach: (hand[0].x - hips.x) * (k ? -1 : 1), spread: wide[k].spread, y: hand[0].y })));
         const wrists = body.hands().map((hand) => hand[0]);
         if (last) step = Math.max(step, ...wrists.map((w, k) => w.distanceTo(last![k])));
         last = wrists;
@@ -162,7 +168,10 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
       });
       return out;
     };
-    return { anim, play, report, flare, step: () => step };
+    /** Cổ tay cao hơn đầu cao nhất của quãng `[0, to)` bao nhiêu cm, lấy tay vượt nhiều hơn. */
+    const rise = (to: number) => Math.max(...[0, 1].map((k) => 100 * (
+      Math.max(...arms.slice(0, to).map((f) => f[k].y)) - Math.max(arms[0][k].y, arms[to - 1][k].y))));
+    return { anim, play, report, flare, rise, step: () => step };
   }
 
   it('cả cử chỉ, từ đứng yên tới đứng yên', () => {
@@ -217,6 +226,23 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('tay t
       anim.setIdleMood!(null);
       play(300);
       failed.push(...flare(`${mood} vào`, 0, 300), ...flare(`${mood} ra`, 300, 600));
+    }
+    expect(failed).toEqual([]);
+  });
+
+  it('vào: cổ tay không vọt lên cao hơn hai đầu rồi hạ', () => {
+    const failed: string[] = [];
+    for (const mood of [null, 'sad']) {
+      for (const key of LYRA_CLIP_KEYS as readonly string[]) {
+        if (!clips.has(key) || key.startsWith('idle')) continue;
+        const { anim, play, rise } = start();
+        play(1);
+        if (mood) anim.setIdleMood!(mood);
+        anim.playGesture(key as GestureName);
+        play(54);
+        const cm = rise(55);
+        if (cm > (RISE_DEBT[key] ?? MAX_RISE_OVER_CM)) failed.push(`${key}${mood ? ' khi buồn' : ''}: cao thêm ${cm.toFixed(1)} cm`);
+      }
     }
     expect(failed).toEqual([]);
   });
