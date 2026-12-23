@@ -4,15 +4,23 @@ import {
   AFTERGLOW_FADE_S,
   AFTERGLOW_HOLD_S,
   ExpressionAfterglow,
+  type AfterglowCues,
 } from '../../src/utils/avatarExpressionAfterglow';
 
 const STEP = 0.05;
 
-function run(glow: ExpressionAfterglow, seconds: number, gesture: string | null, value = 0, name = 'happy') {
+function run(
+  glow: ExpressionAfterglow,
+  seconds: number,
+  gesture: string | null,
+  value = 0,
+  name = 'happy',
+  cues: AfterglowCues = {},
+) {
   let weights: Record<string, number> = {};
   for (let i = 0; i < Math.round(seconds / STEP); i += 1) {
     weights = { [name]: value };
-    glow.apply(STEP, gesture, weights);
+    glow.apply(STEP, gesture, weights, cues);
   }
   return weights;
 }
@@ -43,11 +51,40 @@ describe('ExpressionAfterglow', () => {
     }
   });
 
-  it('cử chỉ mới thay thì mức sàn cũ tan nhanh, không nhảy bậc', () => {
+  it('vui rồi buồn: nụ cười tan trong 0,3 s, không vừa buồn vừa cười', () => {
     const glow = new ExpressionAfterglow();
     run(glow, 1, 'laugh', 0.8);
-    expect(run(glow, STEP, 'sad').happy).toBeGreaterThan(AFTERGLOW_CAP * 0.9);
-    expect(run(glow, 0.5, 'sad').happy).toBe(0);
+    run(glow, 0.2, null);
+    expect(run(glow, 0.35, null, 0, 'happy', { emotions: ['sad'] }).happy).toBe(0);
+    expect(glow.isActive()).toBe(false);
+  });
+
+  it('buồn rồi vui: mày buồn tan trong 0,3 s', () => {
+    const glow = new ExpressionAfterglow();
+    run(glow, 1, 'console', 0.8, 'brow_sad', { emotions: ['sad'], gestureEmotion: 'sad' });
+    expect(run(glow, 0.2, null, 0, 'brow_sad').brow_sad).toBeCloseTo(AFTERGLOW_CAP, 2);
+    expect(run(glow, 0.35, 'laugh', 0, 'brow_sad', { gestureEmotion: 'happy' }).brow_sad).toBe(0);
+  });
+
+  it('vui rồi vui: giữ nguyên, không tụt', () => {
+    const glow = new ExpressionAfterglow();
+    run(glow, 1, 'laugh', 0.8);
+    expect(run(glow, 0.5, null, 0, 'happy', { emotions: ['happy'] }).happy).toBeCloseTo(AFTERGLOW_CAP, 2);
+  });
+
+  it('cử chỉ mới cùng chiều: nụ cười nối liền', () => {
+    const glow = new ExpressionAfterglow();
+    run(glow, 1, 'laugh', 0.8);
+    expect(run(glow, 0.5, 'chuckle', 0, 'happy', { gestureEmotion: 'happy' }).happy).toBeCloseTo(AFTERGLOW_CAP, 2);
+  });
+
+  it('có smile_soft thì nụ cười còn lại là cười ngậm miệng, không giữ happy', () => {
+    const glow = new ExpressionAfterglow();
+    const cues = { softSmile: true };
+    expect(run(glow, 1, 'laugh', 0.8, 'happy', cues).smile_soft ?? 0).toBe(0);
+    const after = run(glow, 0.3, null, 0, 'happy', cues);
+    expect(after.happy).toBe(0);
+    expect(after.smile_soft).toBeCloseTo(0.6, 2);
   });
 
   it('reset bỏ ngay', () => {

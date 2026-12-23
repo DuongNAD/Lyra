@@ -94,6 +94,11 @@ const GESTURE_EMOTION: Readonly<Partial<Record<GestureName, EmotionExpression>>>
   relief: 'relaxed',
 };
 
+/** Cảm xúc mà clip thân mang, không có thì `null`. */
+export function gestureEmotion(gesture: GestureName | null | undefined): EmotionExpression | null {
+  return (gesture && GESTURE_EMOTION[gesture]) || null;
+}
+
 /** Vi biểu cảm / phản ứng bấm được phép theo cảm xúc đang hoặc vừa có. */
 const MOOD_FACES: Readonly<Record<EmotionExpression, readonly string[]>> = {
   sad: ['relaxed'],
