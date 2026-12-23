@@ -879,3 +879,69 @@ async fn k274_k40_32_clips_real_path_benchmark() {
         }
     }
 }
+
+/// Tiếng được gửi từng đoạn khi câu còn đang tổng hợp, nên ngắt lời có thể rơi vào GIỮA câu, lúc
+/// chưa biết gói cuối. Câu đó phải còn trong phần nói tiếp, không được biến mất.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ngat_loi_giua_luc_gui_tieng_van_giu_cau_dang_noi() {
+    let tracker = SpokenTracker::new();
+    record_sent_clause(&tracker, "Mệnh đề một đã nghe xong.", 0, 2);
+    record_sent_clause(&tracker, "Mệnh đề hai đang nói dở.", 2, 5);
+
+    let (stt, _) = fake_stt(Some("dạ"));
+    // 10 s tiếng cho hàng đợi 2 gói: bên gửi kẹt giữa câu tới khi bị ngắt.
+    let long_tts: ResumeTts = Arc::new(|_| Ok((vec![0.05; 160_000], 16_000)));
+    let resumed = Arc::new(Mutex::new(None::<SpokenTracker>));
+    let seen = Arc::clone(&resumed);
+    let observer: ResumeTrackerObserver = Arc::new(move |t| {
+        seen.lock().unwrap().get_or_insert(t);
+    });
+    let (sp_tx, mut sp_rx) = mpsc::channel::<VoiceFrame>(2);
+    let (ct_tx, mut ct_rx) = mpsc::channel::<VoiceFrame>(64);
+    let (handle, actor) = WebRTCActor::new(
+        build_test_app_state(),
+        VoiceOutbound::new(sp_tx, ct_tx).with_speaker_backpressure_timeout(Duration::from_secs(10)),
+        "ngat-giua-cau".to_string(),
+        Arc::new(Mutex::new(None)),
+    );
+    let actor_task = tokio::spawn(
+        actor
+            .with_barge_in_hold(HOLD)
+            .with_state_for_test(PipelineState::TtsSpeaking)
+            .with_tracker_for_test(tracker)
+            .with_stop_stt_for_test(stt)
+            .with_resume_tts_for_test(long_tts)
+            .with_resume_tracker_observer_for_test(observer)
+            .run(),
+    );
+    handle.on_ack_playing(0, 2).unwrap();
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    handle.on_vad_start().unwrap();
+    handle.on_speech_sustained().unwrap();
+    handle.on_vad_end(vec![0.05f32; 8_000]).unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), sp_rx.recv())
+        .await
+        .expect("phải nói tiếp")
+        .expect("speaker closed");
+    assert_eq!(first.op_code, OP_SPEAKER_OUT);
+
+    // Ngắt lần hai khi câu mới gửi được vài gói trên tổng số 100.
+    while ct_rx.try_recv().is_ok() {}
+    handle.on_vad_start().unwrap();
+    handle.on_speech_sustained().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), ct_rx.recv())
+        .await
+        .expect("OP_FLUSH timeout")
+        .expect("control closed");
+
+    let resumed = resumed.lock().unwrap().clone().expect("có pha nói tiếp");
+    assert!(!resumed.all_clauses_heard());
+    assert_eq!(
+        resumed.split_for_resume(),
+        (
+            vec!["Mệnh đề một đã nghe xong.".to_string()],
+            vec!["Mệnh đề hai đang nói dở.".to_string()]
+        )
+    );
+    actor_task.abort();
+}
