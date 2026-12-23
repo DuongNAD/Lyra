@@ -1431,6 +1431,7 @@ export function use3DModel(
       weatherFx.update(delta, {
         vrm: vrm.value,
         sky: director.sky(),
+        lifted: scruff.busy(),
         scale: avatarScale,
         ground: groundPatch?.visibility ?? 0,
       });

@@ -1609,7 +1609,7 @@ function renderLoop(now: number) {
   }
 
   updateContactShadow(delta);
-  weatherFx?.update(delta, { vrm, sky: director.sky(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
+  weatherFx?.update(delta, { vrm, sky: director.sky(), lifted: scruff.busy(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
   syncAdaptiveFraming(delta, now);
 
   // Step 7: Offscreen WebGL render
