@@ -537,6 +537,15 @@ export interface HipRest {
   sides: readonly ('left' | 'right')[];
   declaredOnly?: boolean;
 }
+/** Khai riêng của thân có túi, bao đeo hay áo khoác che hông: tay tựa ngoài thêm và khuỷu ra ngang thêm. */
+export interface HipOwn {
+  /** Cổ tay dịch ra ngoài (m). */
+  out?: number;
+  /** Khuỷu xoay ra ngoài quanh đường vai - cổ tay (rad). */
+  elbow?: number;
+}
+const MAX_HIP_OUT = 0.08;
+const MAX_HIP_ELBOW = 0.8;
 /** Cổ tay gốc cách chỗ giữ dưới ngần này thì đặt hẳn lên hông; xa hơn `HIPS_DROP` thì để nguyên clip. */
 const HIPS_KEEP = 0.02;
 const HIPS_DROP = 0.14;
@@ -558,6 +567,7 @@ export function fitHandsToHips(
   measure: (pose: Record<string, THREE.Quaternion>) => HipSides | null,
   vrm0 = false,
   rest: HipRest = HIP_RESTS.hands_on_hips,
+  own: HipOwn = {},
 ): RetargetedClip {
   if (REQUIRED.some((bone) => !rig[bone]) || !rig.spine) return clip;
   const tracks = clip.tracks as Record<string, { times: number[]; values: number[] } | undefined>;
@@ -663,7 +673,9 @@ export function fitHandsToHips(
       }
     }
     if (!best) continue;
-    const { goal, turn } = best;
+    const { turn } = best;
+    const goal = best.goal.clone();
+    goal.x += s * Math.min(MAX_HIP_OUT, Math.max(0, own.out ?? 0));
 
     const holdAt = toRest(at, at.p.get(`${side}Hand`)!);
     const solve = (f: Frame, weight: number, swivel: number) => {
@@ -697,6 +709,18 @@ export function fitHandsToHips(
         cheapest = cost;
         swivel = (deg * Math.PI) / 180;
       }
+    }
+    const spread = Math.min(MAX_HIP_ELBOW, Math.max(0, own.elbow ?? 0));
+    if (spread) {
+      // Chiều xoay đưa khuỷu ra xa thân: thử hai phía quanh góc đã chọn.
+      const shoulder = at.p.get(`${side}UpperArm`)!;
+      const wrist = at.p.get(`${side}Hand`)!;
+      const { swing } = reach(shoulder, at.p.get(`${side}LowerArm`)!, wrist, fromRest(at, goal));
+      const arm = at.p.get(`${side}LowerArm`)!.clone().sub(shoulder).applyQuaternion(swing);
+      const axis = fromRest(at, goal).sub(shoulder).normalize();
+      const outward = new THREE.Vector3(s, 0, 0).applyQuaternion(at.q.get('hips')!);
+      const reachOut = (angle: number) => arm.clone().applyAxisAngle(axis, angle).dot(outward);
+      swivel += reachOut(swivel + spread) >= reachOut(swivel - spread) ? spread : -spread;
     }
 
     const rotations: Record<string, number[]> = { UpperArm: [], LowerArm: [], Hand: [] };

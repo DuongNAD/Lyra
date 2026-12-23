@@ -238,7 +238,7 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   if (!rig || !source) return clip;
   const retargeted = retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
   // Khai báo riêng của nhân vật trong `scenes[0].extras`; không khai thì giữ nguyên clip.
-  const own = (targetVrm.scene as { userData?: { dangTay?: unknown; tayTuaHong?: unknown } } | undefined)?.userData;
+  const own = (targetVrm.scene as { userData?: { dangTay?: unknown; tayTuaHong?: unknown; tayHongRa?: unknown; khuyuHongRa?: unknown } } | undefined)?.userData;
   const adapted = spreadArms(retargeted, rig, Number(own?.dangTay) || 0, vrm0);
   const hipRest = HIP_RESTS[clip.name];
   if (!hipRest || (hipRest.declaredOnly && !own?.tayTuaHong)) return adapted;
@@ -249,7 +249,7 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
       // Lưới hay rig lạ không đo được thì giữ clip, clip vẫn phải nạp.
       return null;
     }
-  }, vrm0, hipRest);
+  }, vrm0, hipRest, { out: Number(own?.tayHongRa) || 0, elbow: Number(own?.khuyuHongRa) || 0 });
 }
 
 /** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */

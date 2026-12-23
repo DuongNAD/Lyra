@@ -87,4 +87,45 @@ describe('HIP_RESTS', () => {
       expect(declared[side], name).not.toEqual((clip.tracks as Record<string, unknown>)[side]);
     }
   });
+
+  it('thân khai `tayHongRa`, `khuyuHongRa` thì cổ tay và khuỷu ở xa thân hơn, hai bên như nhau', async () => {
+    const clip = await load('hands_on_hips', 'hands_on_hips');
+    const rig = AUTHORING_RIG as unknown as Record<string, number[]>;
+    /** Vị trí khuỷu và cổ tay lúc giữ dáng, trong hệ hông. */
+    const at = (tracks: unknown, side: 'left' | 'right') => {
+      const all = tracks as Record<string, { times: number[]; values: number[] } | undefined>;
+      const q = new THREE.Quaternion();
+      const p = new THREE.Vector3();
+      let from = 'hips';
+      const out: Record<string, THREE.Vector3> = {};
+      for (const bone of ['spine', 'chest', 'upperChest', `${side}Shoulder`, `${side}UpperArm`, `${side}LowerArm`, `${side}Hand`]) {
+        if (!rig[bone]) continue;
+        p.add(new THREE.Vector3(...(rig[bone] as [number, number, number])).sub(new THREE.Vector3(...(rig[from] as [number, number, number]))).applyQuaternion(q));
+        out[bone] = p.clone();
+        const track = all[bone];
+        if (track) {
+          let k = 0;
+          while (k + 1 < track.times.length && track.times[k + 1] <= HIP_RESTS.hands_on_hips.atS) k += 1;
+          q.multiply(new THREE.Quaternion().fromArray(track.values, k * 4));
+        }
+        from = bone;
+      }
+      return { elbow: out[`${side}LowerArm`], wrist: out[`${side}Hand`] };
+    };
+    const plain = adaptClipToBody(clip, body()).tracks;
+    const wider = adaptClipToBody(clip, body({ tayHongRa: 0.04, khuyuHongRa: 0.4 })).tracks;
+    for (const side of ['left', 'right'] as const) {
+      const s = side === 'left' ? 1 : -1;
+      expect(s * (at(wider, side).wrist.x - at(plain, side).wrist.x), side).toBeGreaterThan(0.02);
+      expect(s * (at(wider, side).elbow.x - at(plain, side).elbow.x), side).toBeGreaterThan(0.01);
+    }
+  });
+
+  it('thân không khai `tayHongRa`, `khuyuHongRa` (hoặc khai 0, khai sai kiểu) thì ra đúng phép đặt tay cũ', async () => {
+    const clip = await load('hands_on_hips', 'hands_on_hips');
+    const before = fitHandsToHips(clip, AUTHORING_RIG, () => wide).tracks;
+    for (const extras of [{}, { tayHongRa: 0, khuyuHongRa: 0 }, { tayHongRa: 'x', khuyuHongRa: -1 }]) {
+      expect(adaptClipToBody(clip, body(extras)).tracks, JSON.stringify(extras)).toEqual(before);
+    }
+  });
 });
