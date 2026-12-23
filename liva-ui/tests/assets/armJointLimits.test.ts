@@ -122,7 +122,7 @@ function faults(name: string, tracks: Tracks, rig: HandRig): Fault[] {
 const DEBT: Record<Kind, string> = {
   khop: `clap dance_sway greet happy lyra_apologize lyra_fan_hot lyra_laugh lyra_notify lyra_shy_bashful lyra_small_stretch lyra_speak_explain_v2 lyra_talk_count lyra_talk_open lyra_talk_sincere lyra_tuck_hair run surprised talk think yawn`,
   buoc: `cheer goodbye greet happy surprised yawn`,
-  'that-lung': `bow lyra_console shy`,
+  'that-lung': `bow shy`,
 };
 
 async function load(file: string, rig: HandRig, off: boolean) {
