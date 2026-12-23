@@ -853,7 +853,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
     } else if (data.event === 'cua:emergency_stop_error') {
       pushAssistantLine(`${data.payload?.error || t('wg_cua_stop_failed')}`);
     } else if (data.event === 'timer:fired') {
-      pushTimerFired(data.payload);
+      onTimerFired(data.payload);
     } else if (data.event === 'ai_expert_suggestion') {
       const expertPayload = data.payload as { goi_y_expert?: boolean } | undefined;
       if (expertPayload?.goi_y_expert) {
@@ -1091,6 +1091,14 @@ const {
   pushTimerFired,
   dismissTimerAlert,
 } = useTimerNotifications();
+
+/** Hết giờ: hiện thẻ báo, và đóng màn đang đếm đúng hẹn đó (hẹn khác thì giữ nguyên). */
+const onTimerFired = (raw: unknown) => {
+  const alert = pushTimerFired(raw);
+  const panel = toolPanel.value;
+  if (!alert || panel?.tool !== 'set_timer' || panel.state !== 'done') return;
+  if (JSON.stringify(panel.payload).includes(alert.id)) closeToolPanel();
+};
 
 /** Đang có việc chờ người dùng: hộp xác nhận hoặc chuông. */
 function isAwaitingUser() {
@@ -1580,7 +1588,7 @@ onMounted(() => {
 
         // K27 (BL-02): lắng nghe sự kiện hẹn giờ/báo thức hết giờ từ lõi.
         listen('timer:fired', (ev: { payload: unknown }) => {
-          pushTimerFired(ev.payload);
+          onTimerFired(ev.payload);
         })
           .then((unlisten) => {
             if (widgetUnmounted) {

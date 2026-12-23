@@ -141,4 +141,53 @@ describe("ToolPanel", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
+
+  const timerResult = (data: Record<string, unknown>) => ({
+    content: [{ type: "text", text: JSON.stringify(data) }],
+  });
+
+  it("màn hẹn giờ vẽ nhãn, không tự đóng sau 10 giây, chỉ đóng khi quá hạn 5 giây", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ToolPanel, {
+      props: {
+        variant: "holo" as const,
+        tool: "set_timer",
+        state: "done" as const,
+        payload: timerResult({ id: "t1", label: "tắt bếp", fire_at_ms: Date.now() + 60_000 }),
+      },
+    });
+    expect(wrapper.get(".holo-data__timer").text()).toContain("tắt bếp");
+    expect(wrapper.get(".holo-data__timer strong").text()).toBe("01:00");
+    await vi.advanceTimersByTimeAsync(64_000);
+    expect(wrapper.emitted("close")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("huỷ hẹn giờ: nói đã huỷ cái nào rồi đóng nhanh", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ToolPanel, {
+      props: {
+        variant: "holo" as const,
+        tool: "cancel_timer",
+        state: "done" as const,
+        payload: timerResult({ id: "t1", label: "tắt bếp", cancelled: true }),
+      },
+    });
+    expect(wrapper.text()).toContain("Đã huỷ hẹn giờ");
+    expect(wrapper.text()).toContain("tắt bếp");
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it.each([["set_timer", "Chưa hẹn được"], ["cancel_timer", "Chưa huỷ được"]])(
+    "lỗi của %s có tiêu đề đúng việc",
+    (tool, heading) => {
+      const wrapper = mount(ToolPanel, {
+        props: { variant: "holo" as const, tool, state: "error" as const, payload: { message: "Lý do." } },
+      });
+      expect(wrapper.get(".holo-data__title").text()).toBe(heading);
+      expect(wrapper.text()).toContain("Lý do.");
+    },
+  );
 });

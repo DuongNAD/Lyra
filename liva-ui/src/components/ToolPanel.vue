@@ -25,13 +25,6 @@ const clearAutoClose = () => {
   autoCloseTimer = null;
 };
 
-watch(() => props.state, (state) => {
-  clearAutoClose();
-  if (state === "done") {
-    autoCloseTimer = setTimeout(() => emit("close"), 10_000);
-  }
-}, { immediate: true });
-
 onBeforeUnmount(clearAutoClose);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
@@ -104,13 +97,29 @@ const holoTitle = computed(() => {
   return label.startsWith("tp_title_") ? props.tool : label;
 });
 
-/** Mốc đổ chuông của hẹn giờ, nếu dữ liệu có; không có thì không vẽ đồng hồ. */
-const timerEnd = computed(() => {
+const isTimer = computed(() => /timer|alarm/.test(props.tool));
+
+/** Dữ liệu hẹn giờ: đối tượng gửi thẳng, hoặc JSON nằm trong phần chữ của công cụ. */
+const timerData = computed<Record<string, unknown> | null>(() => {
+  if (!isTimer.value || props.state !== "done") return null;
   let data: unknown = props.payload;
   if (/^\{/.test(toolText.value)) {
     try { data = JSON.parse(toolText.value); } catch { return null; }
   }
-  if (!/timer|alarm/.test(props.tool) || !isRecord(data)) return null;
+  return isRecord(data) ? data : null;
+});
+
+/** Việc cần nhắc; nhãn mặc định của lõi thì tiêu đề đã nói rồi. */
+const timerLabel = computed(() => {
+  const label = timerData.value?.label;
+  return typeof label === "string" && label !== "Hẹn giờ" && label !== "Báo thức" ? label.trim() : "";
+});
+const timerCancelled = computed(() => timerData.value?.cancelled === true);
+
+/** Mốc đổ chuông của hẹn giờ, nếu dữ liệu có; không có thì không vẽ đồng hồ. */
+const timerEnd = computed(() => {
+  const data = timerData.value;
+  if (!data) return null;
   if (typeof data.fire_at_ms === "number") return data.fire_at_ms;
   return typeof data.remaining_ms === "number" ? Date.now() + data.remaining_ms : null;
 });
@@ -128,6 +137,19 @@ const countdownText = computed(() => {
   const mmss = `${String(Math.floor(total / 60) % 60).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
   return h ? `${h}:${mmss}` : mmss;
 });
+
+// Bảng thường tự đóng sau 10 giây. Đồng hồ đếm ngược thì ở lại tới khi đổ chuông
+// (WidgetApp đóng theo `timer:fired`); quá hạn 5 giây mà không có sự kiện thì tự đóng.
+watch([() => props.state, timerEnd], ([state, end]) => {
+  clearAutoClose();
+  if (state !== "done") return;
+  const wait = timerCancelled.value ? 2_500 : end === null ? 10_000 : Math.max(0, end - Date.now()) + 5_000;
+  autoCloseTimer = setTimeout(() => emit("close"), wait);
+}, { immediate: true });
+
+const holoErrorHeading = computed(() => t(!isTimer.value
+  ? "tp_holo_error_heading"
+  : props.tool.startsWith("cancel") ? "tp_holo_cancel_error_heading" : "tp_holo_timer_error_heading"));
 
 const holoError = computed(() => holoErrorText(props.tool, errorMessage.value, currentLang.value.startsWith("vi")));
 
@@ -185,7 +207,7 @@ const formattedPayload = computed(() => {
       <span data-holo-line>{{ loadingLabel }}</span>
     </div>
     <div v-else-if="state === 'error'" class="holo-data__error" role="alert">
-      <strong class="holo-data__title" data-holo-line>{{ t("tp_holo_error_heading") }}</strong>
+      <strong class="holo-data__title" data-holo-line>{{ holoErrorHeading }}</strong>
       <span class="holo-data__reason" data-holo-line style="--line: 1">{{ holoError }}</span>
     </div>
     <div v-else-if="tool === 'get_weather'" class="holo-data__weather">
@@ -202,6 +224,11 @@ const formattedPayload = computed(() => {
     <div v-else-if="timerEnd !== null" class="holo-data__timer">
       <span class="holo-data__title" data-holo-line>{{ holoTitle }}</span>
       <strong data-holo-line style="--line: 1">{{ countdownText }}</strong>
+      <span v-if="timerLabel" class="holo-data__desc holo-data__label" data-holo-line style="--line: 2">{{ timerLabel }}</span>
+    </div>
+    <div v-else-if="timerCancelled" class="holo-data__timer">
+      <span class="holo-data__title" data-holo-line>{{ t("tp_timer_cancelled") }}</span>
+      <span v-if="timerLabel" class="holo-data__desc holo-data__label" data-holo-line style="--line: 1">{{ timerLabel }}</span>
     </div>
     <div v-else class="holo-data__list">
       <span class="holo-data__title" data-holo-line>{{ holoTitle }}</span>

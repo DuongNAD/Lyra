@@ -376,6 +376,33 @@ describe('WidgetApp.vue', () => {
     wrapper.unmount();
   });
 
+  it('màn hẹn giờ đóng khi đúng hẹn đó đổ chuông, hẹn khác thì giữ', async () => {
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    await nextTick();
+    const socket = mockSockets[0];
+    const emit = async (event: string, payload: Record<string, unknown> = {}) => {
+      socket.onmessage?.({ data: JSON.stringify({ event, payload }) } as MessageEvent);
+      await nextTick();
+    };
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onopen?.(new Event('open'));
+    const vm = wrapper.vm as unknown as { toolPanel: unknown };
+    const text = JSON.stringify({ id: 'hen-2', label: 'tắt bếp', fire_at_ms: Date.now() + 60_000 });
+
+    await emit('tool_start', { tool: 'set_timer', label: 'Đang đặt hẹn giờ…' });
+    await emit('tool_result', { tool: 'set_timer', ok: true, data: { content: [{ type: 'text', text }] } });
+    await emit('timer:fired', { id: 'hen-1', kind: 'timer', label: 'nấu cơm' });
+    expect(vm.toolPanel).not.toBeNull();
+    await emit('timer:fired', { id: 'hen-2', kind: 'timer', label: 'tắt bếp' });
+    expect(vm.toolPanel).toBeNull();
+    wrapper.unmount();
+  });
+
   it('registers the tool panel as interactive only while it is visible', async () => {
     const invokeBackend = vi.fn().mockResolvedValue(null);
     const wrapper = mount(WidgetApp, {
