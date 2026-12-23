@@ -830,7 +830,6 @@ function onAvatarPointerDown(e: PointerEvent) {
   if (e.button !== 0) return; // Chỉ nhận click chuột trái
   dragStartPos = { x: e.clientX, y: e.clientY };
   lastPointerX = e.clientX;
-  cancelHomeWalk();
   isAvatarDragging.value = false;
 
   window.addEventListener('pointermove', onAvatarPointerMove);
@@ -855,6 +854,8 @@ function onAvatarPointerMove(e: PointerEvent) {
 
   if (!isAvatarDragging.value && distance > 6) {
     isAvatarDragging.value = true;
+    // Chỉ kéo thật mới huỷ lượt đi về chỗ cũ; chạm một cái thì vẫn về
+    cancelHomeWalk();
   }
 
   if (isAvatarDragging.value) {

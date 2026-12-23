@@ -374,6 +374,44 @@ describe('VRMEngine.vue', () => {
     expect(triggerMotionMock).toHaveBeenCalled();
   });
 
+  it('cốc: chạm Lyra ngay sau khi thả không mất lượt đi về chỗ cũ, kéo lại thì huỷ', async () => {
+    const wrapper = mount(VRMEngine, {
+      props: { modelConfig: { filename: 'avatar.vrm' }, releaseTo: 'home', screenPos: { x: 0.5, y: 1 } },
+    });
+    await flushPromises();
+    const canvas = wrapper.find('canvas').element;
+    const fire = (target: EventTarget, type: string, clientX: number) =>
+      target.dispatchEvent(new PointerEvent(type, { clientX, clientY: 400, button: 0 }));
+    const drag = () => {
+      fire(canvas, 'pointerdown', 500);
+      fire(window, 'pointermove', 900);
+      fire(window, 'pointerup', 900);
+    };
+    const tap = () => {
+      fire(canvas, 'pointerdown', 900);
+      fire(window, 'pointerup', 900);
+    };
+    const update = setFrameUpdateMock.mock.calls[0]![0] as (delta: number) => void;
+    const walkHome = () => {
+      vi.advanceTimersByTime(2000);
+      for (let i = 0; i < 300; i += 1) update(1 / 60);
+      return setScreenPositionMock.mock.lastCall![0] as number;
+    };
+
+    drag();
+    tap();
+    expect(walkHome()).toBeCloseTo(0.5, 1);
+
+    // Kéo thật lần nữa trong lúc chờ thì lượt hẹn cũ bị huỷ: không đi trong lúc đang cầm
+    drag();
+    vi.advanceTimersByTime(1000);
+    fire(canvas, 'pointerdown', 900);
+    fire(window, 'pointermove', 200);
+    expect(walkHome()).toBeLessThan(0.3);
+    fire(window, 'pointerup', 200);
+    wrapper.unmount();
+  });
+
   it('hỗ trợ click đúp (dblclick) để né tức thời sang góc đối diện', async () => {
     const wrapper = mount(VRMEngine, {
       props: { modelConfig: { filename: 'avatar.vrm' } },

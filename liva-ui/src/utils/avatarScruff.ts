@@ -37,6 +37,7 @@ const HISTORY = 64; // đủ cho độ trễ dài nhất
 
 /* ── Nhịp thời gian ──────────────────────────────────────────────────── */
 export const PICKUP_S = 0.18; // gáy trượt về con trỏ, không dịch chuyển tức thời (lò xo tóc không nổ)
+const RAISE_S = 0.25; // vào thế treo, nhanh dần
 export const LOOK_AT_HAND_S = 1.5;
 export const KICK_AT_S = 4; // ngọ nguậy lần đầu
 export const KICK_S = 0.9; // co chân hai cái rồi rũ lại
@@ -228,6 +229,11 @@ export function createScruff() {
   let clockS = 0;
   let weight = 0;
   const offset = new Vector3();
+  /** Túm lại giữa lúc đang rơi/đáp: dáng đang có, để chuyển tiếp sang dáng treo thay vì về dáng đứng. */
+  let carry: Map<Object3D, Quaternion> | null = null;
+  let carryWeight = 0;
+  /** Hông đang hạ bao nhiêu khi đáp. */
+  let sunk = 0;
   /** Độ lệch lúc vừa túm (túm lại giữa lúc đang rơi thì không giật về sàn). */
   const from = new Vector3();
   let fallSpeed = 0;
@@ -247,6 +253,8 @@ export function createScruff() {
     history.fill(0);
     yaw = tilt = 0;
     stance = null;
+    carry = null;
+    carryWeight = sunk = 0;
     side = 1;
     accumulator = smoothVx = smoothVy = heldS = phaseS = weight = fallSpeed = crouch = 0;
     offset.set(0, 0, 0);
@@ -260,12 +268,15 @@ export function createScruff() {
   function set(active: boolean, at?: ScruffPointer): void {
     if (active) {
       if (phase !== 'held') {
+        // Gọi giữa hai khung nên xương còn nguyên dáng vừa vẽ
+        carry = phase === 'idle' ? null : new Map([...saved.keys()].map((node) => [node, node.quaternion.clone()]));
+        carryWeight = phase === 'idle' ? 0 : weight;
         phase = 'held';
         heldS = phaseS = 0;
         last = sim = null;
         reversals = [];
         dizzy = false;
-        from.copy(offset);
+        from.set(offset.x, offset.y - sunk, offset.z);
       }
       if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) pointer = { x: at.x, y: at.y };
     } else if (phase === 'held' && heldS === 0) {
@@ -407,6 +418,19 @@ export function createScruff() {
     }
   }
 
+  /**
+   * Hướng tham chiếu giữ độ vặn cho xương đang cử động: lấy ở hướng nghỉ `rest` rồi xoay theo xương.
+   * Chiếu thẳng một trục cố định lên xương thì khi xương gần song song trục ấy, độ vặn nhảy hàng chục độ.
+   */
+  const carried = (ref: Vector3, rest: Vector3, dir: Vector3): Vector3 =>
+    ref.clone().addScaledVector(rest, -ref.dot(rest)).normalize().applyQuaternion(new Quaternion().setFromUnitVectors(rest, dir));
+
+  /** Bàn tay rũ 55 độ so với cẳng tay. */
+  const droop = (fore: Vector3): Vector3 => {
+    const perp = new Vector3(0, -1, 0).addScaledVector(fore, fore.y).normalize();
+    return fore.clone().multiplyScalar(Math.cos(55 * DEG)).addScaledVector(perp, Math.sin(55 * DEG));
+  };
+
   const V = (x: number, y: number, z: number) => new Vector3(x, y, z).normalize();
   const FRONT = new Vector3(0, 0, 1);
   const PALM = new Vector3(0, -1, 0);
@@ -463,13 +487,12 @@ export function createScruff() {
       const sway = (segment: keyof typeof SEGMENTS) => clamp(lag(segment), -ARM_LAG_MAX_RAD, ARM_LAG_MAX_RAD);
       const arm = hang(s, 0.2, 30 + odd * 8 + breath, sway('upperArm'));
       const fore = hang(-s, 0.4, 112 + odd * 8 + wiggle * 12, sway('foreArm'));
-      const perp = new Vector3(0, -1, 0).addScaledVector(fore, fore.y).normalize();
-      const hand = fore.clone().multiplyScalar(Math.cos(55 * DEG)).addScaledVector(perp, Math.sin(55 * DEG))
-        .applyAxisAngle(Z_AXIS, sway('hand'));
+      const hand = droop(fore).applyAxisAngle(Z_AXIS, sway('hand'));
+      const foreRest = hang(-s, 0.4, 112 + odd * 8, 0);
       const palm = V(0, -0.5, -1);
       aim(f, `${side}UpperArm`, `${side}LowerArm`, arm, FRONT, fore);
-      aim(f, `${side}LowerArm`, `${side}Hand`, fore, PALM, palm);
-      aim(f, `${side}Hand`, `${side}MiddleProximal`, hand, PALM, palm);
+      aim(f, `${side}LowerArm`, `${side}Hand`, fore, PALM, carried(palm, foreRest, fore));
+      aim(f, `${side}Hand`, `${side}MiddleProximal`, hand, PALM, carried(palm, droop(foreRest), hand));
       curlFingers(f, side);
 
       // Co chân như mèo con: đùi gập cao, gối gập sâu, hai gối khép và cùng ngả sang một bên
@@ -479,9 +502,10 @@ export function createScruff() {
       const knee = 100 + odd * 6 - stiffKnee * 14 + wiggle * 24 + bounce * 1.5;
       const lean = 10 * DEG;
       const thighDir = hang(-s, 0.09, thigh, lag('thigh')).applyAxisAngle(Y_AXIS, lean);
+      const thighRest = hang(-s, 0.09, 66 + odd * 8 + stiffKnee * 8, 0).applyAxisAngle(Y_AXIS, lean);
       // Cẳng chân bắt chéo nhẹ
       const shinDir = hang(-s, 0.13 + odd * 0.04, thigh - knee, lag('shin')).applyAxisAngle(Y_AXIS, lean);
-      aim(f, `${side}UpperLeg`, `${side}LowerLeg`, thighDir, FRONT, FRONT);
+      aim(f, `${side}UpperLeg`, `${side}LowerLeg`, thighDir, FRONT, carried(FRONT, thighRest, thighDir));
       aim(f, `${side}LowerLeg`, `${side}Foot`, shinDir, FRONT, FRONT);
       // Bàn chân buông, mũi chúc xuống
       aim(f, `${side}Foot`, `${side}Toes`, hang(-s, 0.1, 24 - odd * 8, lag('foot')), FRONT, FRONT);
@@ -611,9 +635,10 @@ export function createScruff() {
       // Xoay về phía đang kéo tới; chỉ đổi bên khi kéo dứt khoát
       if (Math.abs(smoothVx) > SHAKE_SPEED * 0.6) side = Math.sign(smoothVx);
       yaw += (side * SCRUFF_YAW_RAD - yaw) * (1 - Math.exp(-dt / YAW_EASE_S));
-      // Rơi vào thế treo: nhanh dần trong 0,25 giây
-      weight = Math.min(1, heldS / 0.25) ** 2;
+      // Rơi vào thế treo: nhanh dần
+      weight = Math.min(1, heldS / RAISE_S) ** 2;
     } else {
+      carry = null;
       const decay = Math.exp(-dt / SETTLE_S);
       pendulum.angle *= decay;
       pendulum.pitch *= decay;
@@ -650,7 +675,19 @@ export function createScruff() {
     root.updateWorldMatrix(true, true);
     root.getWorldQuaternion(qRoot);
 
-    if (weight > 0) limbs(f);
+    if (carry) {
+      // Dựng đủ dáng treo rồi trộn từ dáng đang có sang; trọng số thấp thì sẽ sụt về dáng đứng
+      const ramp = weight;
+      weight = 1;
+      limbs(f);
+      weight = Math.max(carryWeight, ramp);
+      // Cùng nhịp với trọng số dáng: trộn xong đúng lúc trọng số đủ 1
+      const k = smooth(heldS / RAISE_S);
+      for (const node of carry.keys()) touch(node);
+      for (const [node, base] of saved) node.quaternion.slerpQuaternions(carry.get(node) ?? base, qa.copy(node.quaternion), k);
+      root.updateWorldMatrix(false, true);
+      if (k >= 1) carry = null;
+    } else if (weight > 0) limbs(f);
 
     let drop = 0;
     if (phase === 'land') {
@@ -692,6 +729,7 @@ export function createScruff() {
 
     expressions(f, pout);
 
+    sunk = drop;
     root.position.set(f.base.x, f.base.y - drop, 0);
     if (phase === 'held') {
       root.updateWorldMatrix(false, true);
