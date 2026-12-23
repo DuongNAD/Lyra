@@ -52,6 +52,10 @@ const GLANCE_GAP_S = [26, 18] as const;
 const GLANCE_S = 3;
 const GLANCE_EASE_S = 0.8;
 const GLANCE_RAD = 0.3;
+// Hứng tuyết thì nghiêng đầu ngắm bông, từ lúc hai tay đã đưa ra cho tới gần hết động tác.
+const SNOW_GAZE_FROM_S = 2.2;
+const SNOW_GAZE_TO_S = 5;
+const SNOW_GAZE_RAD = 0.14;
 
 export function createDirectorRuntime(host: DirectorHost) {
   const now = host.now ?? (() => Date.now());
@@ -62,6 +66,16 @@ export function createDirectorRuntime(host: DirectorHost) {
   let held: { name: GestureName; source: GestureSource; until: number } | null = null;
   let lastRainCatch = -Infinity;
   const glance = { wait: GLANCE_GAP_S[0] as number, left: 0, weight: 0, count: 0 };
+
+  const snowGaze = { elapsed: 0, weight: 0 };
+
+  function gazeAtSnow(deltaS: number) {
+    const sky = skyFor(memory.signals.weather, host.animation.getActiveGesture?.() ?? null);
+    snowGaze.elapsed = sky.gesture === 'rain_catch' ? snowGaze.elapsed + deltaS : 0;
+    const on = sky.kind === 'snow' && snowGaze.elapsed > SNOW_GAZE_FROM_S && snowGaze.elapsed < SNOW_GAZE_TO_S;
+    const step = deltaS / GLANCE_EASE_S;
+    snowGaze.weight = on ? Math.min(1, snowGaze.weight + step) : Math.max(0, snowGaze.weight - step);
+  }
 
   function start(name: GestureName) {
     if (name === 'rain_catch') lastRainCatch = now();
@@ -142,6 +156,8 @@ export function createDirectorRuntime(host: DirectorHost) {
     sky: () => skyFor(memory.signals.weather, host.animation.getActiveGesture?.() ?? null),
     /** Góc ngẩng nhìn trời (radian) của khung này. */
     skyPitch: () => glance.weight * glance.weight * (3 - 2 * glance.weight) * GLANCE_RAD,
+    /** Góc nghiêng đầu (radian) khi đang hứng tuyết. */
+    skyRoll: () => snowGaze.weight * snowGaze.weight * (3 - 2 * snowGaze.weight) * SNOW_GAZE_RAD,
     move: (request: MoveRequest): MoveRequest | null => send({ type: 'move', ...request }).move ?? null,
     /** Gọi mỗi khung; trả lệnh đi đã hoãn nay tới lúc thực hiện. */
     frame(deltaS: number): MoveRequest | null {
@@ -156,6 +172,7 @@ export function createDirectorRuntime(host: DirectorHost) {
         if (now() <= until) gesture(name, source);
       }
       lookAtSky(deltaS);
+      gazeAtSnow(deltaS);
       sinceTick += deltaS;
       if (sinceTick < TICK_S) return null;
       sinceTick = 0;

@@ -360,3 +360,32 @@ describe('bộ điều phối', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('nghiêng đầu ngắm tuyết', () => {
+  function roll(kind: GroundWeather['kind'], gesture: GestureName | null) {
+    const runtime = createDirectorRuntime({
+      animation: { playGesture: () => {}, getActiveGesture: () => gesture, hasClip: () => false },
+      mood: new AvatarMood(),
+      face: { set: vi.fn() },
+      now: () => new Date(2026, 11, 23, 10).getTime(),
+    });
+    runtime.signals({ weather: { kind, isDay: true } });
+    let early = 0;
+    let late = 0;
+    for (let i = 1; i <= 25; i++) {
+      runtime.frame(0.25);
+      if (i <= 8) early = Math.max(early, runtime.skyRoll());
+      else late = Math.max(late, runtime.skyRoll());
+    }
+    return { early, late, end: runtime.skyRoll() };
+  }
+
+  it('chỉ khi hứng tuyết, sau lúc đưa tay ra, và trả đầu về', () => {
+    const snow = roll('snow', 'rain_catch');
+    expect(snow.early).toBe(0);
+    expect(snow.late).toBeCloseTo(0.14, 2);
+    expect(snow.end).toBe(0);
+    expect(roll('rain', 'rain_catch').late).toBe(0);
+    expect(roll('snow', null).late).toBe(0);
+  });
+});

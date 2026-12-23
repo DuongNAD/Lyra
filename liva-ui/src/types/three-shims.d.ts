@@ -69,6 +69,11 @@ declare module "three" {
     getDelta: () => number;
   }
 
+  export class Vector2 {
+    x: number;
+    y: number;
+  }
+
   export class Vector3 {
     constructor(x?: number, y?: number, z?: number);
     x: number;
@@ -266,6 +271,7 @@ declare module "three" {
     constructor(geometry?: unknown, material?: unknown);
     geometry: { dispose: () => void };
     material: Material | Material[];
+    onBeforeRender: (renderer: { getSize?: (target: Vector2) => Vector2 }) => void;
   }
 
   export class Material {

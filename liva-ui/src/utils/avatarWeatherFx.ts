@@ -20,9 +20,9 @@ export function weatherBudget(profile: string, cores?: number): number {
 export const SKY_FADE_IN_S = 0.6;
 export const SKY_FADE_OUT_S = 1;
 /** Phần trần hạt để dành cho giọt trên tay, toé và hơi thở. */
-const FX_SHARE = 0.3;
-/** Số hạt rơi ở máy thường; bão dày gấp đôi mưa. */
-const FALLING: Record<SkyKind, number> = { rain: 42, storm: 84, snow: 54 };
+const FX_SHARE = 0.2;
+/** Số hạt rơi ở máy thường; bão lấy hết phần trần còn lại. */
+const FALLING: Record<SkyKind, number> = { rain: 67, storm: 96, snow: 54 };
 /** Tốc độ rơi (m/s): mưa chậm hơn ngoài đời một chút cho nhìn rõ, tuyết lượn. */
 const FALL_SPEED: Record<SkyKind, number> = { rain: 1.9, storm: 2.6, snow: 0.3 };
 /** Độ nghiêng theo gió (m ngang trên mỗi m rơi). */
@@ -58,9 +58,9 @@ const GRAVITY = 2.6;
 const BODY_SPLASH_GAP_S = 0.28;
 /** Ba lớp mưa gần / giữa / xa: độ dài, độ đậm. */
 const RAIN_LAYERS = [
-  { length: 1.25, alpha: 0.55 },
-  { length: 1, alpha: 0.45 },
-  { length: 0.7, alpha: 0.35 },
+  { length: 1.25, alpha: 0.75 },
+  { length: 1, alpha: 0.68 },
+  { length: 0.7, alpha: 0.6 },
 ] as const;
 /** Vùng mặt (nửa rộng, nửa cao, m): hạt phía trước không vẽ đè lên. */
 const FACE_X = 0.14;
@@ -79,6 +79,8 @@ const SETTLED = [
   ['rightUpperArm', -0.015, 0.045, 0.065],
 ] as const;
 const FLAKE_TEXTURE_PX = 64;
+/** Vệt mưa không mảnh hơn chừng này trên màn hình (px), ở mọi cỡ nhân vật. */
+export const MIN_STREAK_PX = 1.5;
 /** Hai luồng hơi: khi tay tới gần miệng, hoặc muộn nhất sau chừng này giây. */
 const BREATH_PUFFS = 2;
 const BREATH_GAP_S = 1.2;
@@ -97,13 +99,19 @@ const BREATH: Rgb = [0.74, 0.81, 0.91];
 
 const VERTEX = /* glsl */ `
 attribute vec4 tint;
-attribute vec3 info;
+attribute vec4 info;
+uniform float screenWidth;
 varying vec4 vTint;
 varying vec3 vInfo;
 void main() {
   vTint = tint;
-  vInfo = info;
+  vInfo = info.xyz;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  // Vệt mưa (info.z = 0): nới hai mép cho đủ bề rộng tối thiểu trên màn hình.
+  if (info.z < 0.5) {
+    float lack = ${MIN_STREAK_PX.toFixed(1)} / screenWidth * gl_Position.w - info.w * projectionMatrix[0][0];
+    gl_Position.x += info.x * max(0.0, lack);
+  }
 }`;
 
 // Không viền: mưa là vệt xám xanh trong, sáng ở đầu dưới; tuyết trắng có bóng mờ lệch xuống
@@ -130,7 +138,7 @@ void main() {
   float alpha;
   if (shape < 0.5) {
     float across = abs(p.x);
-    alpha = (1.0 - smoothstep(0.6, 1.0, across)) * (1.0 - 0.75 * smoothstep(-0.6, 1.0, p.y)) * (1.0 - smoothstep(0.82, 1.0, -p.y));
+    alpha = (1.0 - smoothstep(0.75, 1.0, across)) * (1.0 - 0.75 * smoothstep(-0.6, 1.0, p.y)) * (1.0 - smoothstep(0.82, 1.0, -p.y));
     float light = (1.0 - smoothstep(0.0, 0.8, across)) * (1.0 - smoothstep(-0.9, 0.3, p.y));
     color = mix(vec3(0.4, 0.5, 0.65), vec3(0.92, 0.96, 1.0), light);
   } else if (shape < 1.5) {
@@ -144,9 +152,10 @@ void main() {
     float turn = fract(vInfo.z + 0.001) * 1.1635;
     vec2 q = p * 1.3;
     float body = snow(q - vec2(0.0, 0.12), shape, turn);
-    float shade = snow(q + vec2(-0.08, 0.2), shape, turn) * 0.62;
+    float shade = snow(q + vec2(-0.08, 0.2), shape, turn) * 0.45;
     alpha = max(body, shade);
-    color = mix(vec3(0.46, 0.56, 0.7), vTint.rgb, body / max(alpha, 0.001));
+    // Bóng đậm màu mà nhạt: nền sáng vẫn rõ như cũ, nền tối chỉ còn một nửa.
+    color = mix(vec3(0.33, 0.41, 0.54), vTint.rgb, body / max(alpha, 0.001));
   } else if (shape < 5.5) {
     float r = length(p);
     alpha = smoothstep(0.5, 0.78, r) * (1.0 - smoothstep(0.82, 1.0, r));
@@ -316,7 +325,7 @@ export function createAvatarWeatherFx(
     geometry = new THREE.BufferGeometry();
     position = new THREE.BufferAttribute(new Float32Array(budget * 18), 3);
     tint = new THREE.BufferAttribute(new Float32Array(budget * 24), 4);
-    info = new THREE.BufferAttribute(new Float32Array(budget * 18), 3);
+    info = new THREE.BufferAttribute(new Float32Array(budget * 24), 4);
     geometry.setAttribute('position', position);
     geometry.setAttribute('tint', tint);
     geometry.setAttribute('info', info);
@@ -324,7 +333,7 @@ export function createAvatarWeatherFx(
     mesh = new THREE.Mesh(
       geometry,
       new THREE.ShaderMaterial({
-        uniforms: { flake: { value: texture } },
+        uniforms: { flake: { value: texture }, screenWidth: { value: 360 } },
         vertexShader: VERTEX,
         fragmentShader: FRAGMENT,
         transparent: true,
@@ -332,6 +341,13 @@ export function createAvatarWeatherFx(
         side: THREE.DoubleSide,
       })
     );
+    // Bề rộng khung vẽ theo px màn hình (CSS), để tính bề rộng tối thiểu của vệt.
+    const material = mesh.material as unknown as { uniforms: { screenWidth: { value: number } } };
+    const size = new THREE.Vector2();
+    mesh.onBeforeRender = (renderer: { getSize?: (target: THREE.Vector2) => THREE.Vector2 }) => {
+      const width = renderer.getSize?.(size).x;
+      if (width) material.uniforms.screenWidth.value = width;
+    };
     mesh.name = 'avatarWeatherFx';
     mesh.renderOrder = 5;
     mesh.frustumCulled = false;
@@ -348,7 +364,7 @@ export function createAvatarWeatherFx(
       const v = CORNERS[i * 2 + 1];
       position.setXYZ(base + i, x + u * w + v * shear, y + v * h, z);
       tint.setXYZW(base + i, rgb[0], rgb[1], rgb[2], alpha);
-      info.setXYZ(base + i, u, v, shape);
+      info.setXYZW(base + i, u, v, shape, w);
     }
     written += 1;
   }

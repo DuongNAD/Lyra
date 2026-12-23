@@ -1523,7 +1523,7 @@ function renderLoop(now: number) {
     updateSpringLookAt(delta);
     const move = director.frame(delta);
     if (move) workerLocomotion.moveTo(move.x, move.y, { run: move.run });
-    applySkyGlance(vrm, director.skyPitch());
+    applySkyGlance(vrm, director.skyPitch(), director.skyRoll());
     updateEmotions(delta);
     updateBargeIn(delta);
     applyVrmaAuxChannels();

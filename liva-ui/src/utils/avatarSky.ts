@@ -25,14 +25,16 @@ export function skyFor(weather: GroundWeather | null, gesture: string | null): S
 /** Phần góc ngẩng chia cho cổ (còn lại cho đầu) để gáy không gãy một khớp. */
 const NECK_SHARE = 0.45;
 
-/** Cộng góc ngẩng (radian) vào cổ và đầu; gọi sau khi animation đã đặt tư thế của khung. */
-export function applySkyGlance(vrm: VRM, pitch: number): void {
-  if (!(pitch > 0)) return;
+/** Cộng góc ngẩng và góc nghiêng (radian) vào cổ và đầu; gọi sau khi animation đã đặt tư thế của khung. */
+export function applySkyGlance(vrm: VRM, pitch: number, roll = 0): void {
+  if (!(pitch > 0) && !(roll > 0)) return;
   // Trục X của VRM0 quay ngược so với VRM1.
   const forward = vrm.meta?.metaVersion === '0' ? -1 : 1;
   for (const [bone, share] of [['neck', NECK_SHARE], ['head', 1 - NECK_SHARE]] as const) {
     const node = vrm.humanoid?.getNormalizedBoneNode(bone);
-    if (node) node.rotation.x -= forward * pitch * share;
+    if (!node) continue;
+    node.rotation.x -= forward * pitch * share;
+    node.rotation.z += forward * roll * share;
   }
 }
 

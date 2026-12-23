@@ -1353,7 +1353,7 @@ export function use3DModel(
         // Lịch rảnh và cử chỉ chờ tới lượt; lệnh đi đã hoãn thì trả về cho nơi giữ locomotion.
         const move = director.frame(delta);
         if (move) moveHandler?.(move);
-        applySkyGlance(vrm.value, director.skyPitch());
+        applySkyGlance(vrm.value, director.skyPitch(), director.skyRoll());
 
         // Emotion layer (setExpression / triggerMotion), yields to face tracking
         keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
