@@ -7,6 +7,7 @@
  * đích giống thân chuẩn thì clip không đổi, và hướng khuỷu, hướng bàn tay được giữ.
  */
 import * as THREE from 'three';
+import { limitWristPose } from './avatarArmLimits';
 import type { RetargetedClip } from '../composables/mixamoRetarget';
 
 export type HandRig = Readonly<Record<string, readonly [number, number, number]>>;
@@ -28,6 +29,8 @@ export const AUTHORING_RIG: HandRig = {
   rightShoulder: [-0.054, 1.318, -0.035], rightUpperArm: [-0.112, 1.318, -0.042], rightLowerArm: [-0.352, 1.318, -0.042],
   rightHand: [-0.59, 1.318, -0.042], rightMiddleProximal: [-0.661, 1.328, -0.033],
   rightMiddleIntermediate: [-0.687, 1.328, -0.033], rightMiddleDistal: [-0.711, 1.328, -0.033],
+  leftIndexProximal: [0.663, 1.327, -0.014], leftIndexIntermediate: [0.687, 1.327, -0.014], leftIndexDistal: [0.71, 1.327, -0.014],
+  rightIndexProximal: [-0.663, 1.33, -0.015], rightIndexIntermediate: [-0.687, 1.33, -0.015], rightIndexDistal: [-0.709, 1.33, -0.015],
 };
 /** Clip dựng trên `AUTHORING_RIG`; clip khác dùng khung trong chính tệp của nó. */
 export const AUTHORED_ON_REFERENCE: ReadonlySet<string> = new Set(`apologize chuckle come_closer confirm_ask
@@ -35,7 +38,8 @@ export const AUTHORED_ON_REFERENCE: ReadonlySet<string> = new Set(`apologize chu
   jump_small laugh listen_attentive listen_tilt look_around nod_eager notify rain_catch relief run sad_comfort
   shake_no shift_weight shrug_dunno shy_bashful sleepy_idle small_stretch speak_explain_v2 startle step_back
   surprised_react talk_count talk_open talk_sincere think_curious thinking thinking_chin_rest tuck_hair wake_up walk
-  warm_hands wave_bye wave_hello wave_soft welcome_back yawn`.split(/\s+/).map((name) => `lyra_${name}`));
+  warm_hands wave_bye wave_hello wave_small wave_soft welcome_back yawn bow_thanks`.split(/\s+/).map((name) => `lyra_${name}`)
+  .concat('hands_on_hips'));
 
 const SIDES = ['left', 'right'] as const;
 type Side = (typeof SIDES)[number];
@@ -46,6 +50,8 @@ const PARENTS: Record<string, string> = {
     [`${s}Shoulder`, 'upperChest'], [`${s}UpperArm`, `${s}Shoulder`], [`${s}LowerArm`, `${s}UpperArm`],
     [`${s}Hand`, `${s}LowerArm`], [`${s}MiddleProximal`, `${s}Hand`],
     [`${s}MiddleIntermediate`, `${s}MiddleProximal`], [`${s}MiddleDistal`, `${s}MiddleIntermediate`],
+    [`${s}IndexProximal`, `${s}Hand`], [`${s}IndexIntermediate`, `${s}IndexProximal`],
+    [`${s}IndexDistal`, `${s}IndexIntermediate`],
   ])),
 };
 /** Cha đứng trước con. */
@@ -59,6 +65,18 @@ const HEAD_FAR = 0.24;
 const HEAD_ONLY = 0.07;
 const CHEST_NEAR = 0.12;
 const CHEST_FAR = 0.23;
+/** Đầu ngón trỏ chỉ làm điểm chạm khi nó tới gần hơn hẳn ba chỗ kia chừng này. */
+const INDEX_BIAS = 0.01;
+/** Đầu ngón trỏ ấn thêm vào mặt chừng này: lưới má mỗi thân dày mỏng khác nhau vài mm quanh chỗ tính được. */
+const INDEX_PRESS_M = 0.0046;
+/** Hai bàn tay sát nhau dưới `PAIR_NEAR` thì giữ nguyên khoảng hở; nhả dần tới `PAIR_FAR`. */
+const PAIR_NEAR = 0.07;
+const PAIR_FAR = 0.1;
+/** Hai lòng bàn tay ép thêm vào nhau chừng này: bàn tay mảnh hơn khung nguồn thì vẫn khép. */
+const PAIR_PRESS_M = 0.0033;
+/** Lòng bàn tay cách khuỷu tay kia dưới `SUPPORT_NEAR` là đang đỡ khuỷu; nhả dần tới `SUPPORT_FAR`. */
+const SUPPORT_NEAR = 0.11;
+const SUPPORT_FAR = 0.15;
 /** Dưới ngưỡng này coi như không phải chỉnh. */
 const MIN_SHIFT_M = 0.001;
 
@@ -149,13 +167,17 @@ function solveFrame(rig: HandRig, local: Map<string, THREE.Quaternion>): Frame {
   return frame;
 }
 
-/** Giữa lòng bàn tay, khớp gốc ngón, đầu ngón giữa: ba chỗ có thể là chỗ chạm. */
+/** Giữa lòng bàn tay, khớp gốc ngón, đầu ngón giữa và (khung có ngón trỏ) đầu ngón trỏ: những chỗ có thể là chỗ chạm. */
 function contacts(frame: Frame, side: Side): THREE.Vector3[] {
   const wrist = frame.p.get(`${side}Hand`)!;
   const knuckle = frame.p.get(`${side}MiddleProximal`)!;
   const distal = frame.p.get(`${side}MiddleDistal`) ?? knuckle;
   const joint = frame.p.get(`${side}MiddleIntermediate`) ?? knuckle;
-  return [wrist.clone().lerp(knuckle, 0.6), knuckle, distal.clone().add(distal).sub(joint)];
+  const tip = (end: THREE.Vector3, before: THREE.Vector3) => end.clone().add(end).sub(before);
+  const points = [wrist.clone().lerp(knuckle, 0.6), knuckle, tip(distal, joint)];
+  const index = frame.p.get(`${side}IndexDistal`);
+  if (index) points.push(tip(index, frame.p.get(`${side}IndexIntermediate`) ?? knuckle));
+  return points;
 }
 
 interface Anchors {
@@ -199,6 +221,35 @@ function headScaleOf(rig: HandRig): number {
   return Math.min(1.15, Math.max(0.85, vec(rig.leftEye).distanceTo(vec(rig.rightEye)) / ref));
 }
 
+/**
+ * Hai lòng bàn tay áp nhau trên khung nguồn (chắp tay) thì dời chung một độ rồi đặt lại đúng khoảng hở cũ;
+ * dời riêng từng tay theo mặt và ngực thì hai lòng bàn tay tách ra hay xuyên vào nhau. Xương bàn tay mỗi
+ * thân xoè một kiểu, nên còn xoay bàn tay cho ngón chỉ cùng hướng như trên khung nguồn.
+ * Trả về phép xoay (hệ thế giới) của hai bàn tay từng khung.
+ */
+function keepPair(frames: { from: Frame; to: Frame }[], left: THREE.Vector3[], right: THREE.Vector3[]) {
+  return frames.map((f, i) => {
+    const gap = contacts(f.from, 'left')[0].sub(contacts(f.from, 'right')[0]);
+    const weight = 1 - smooth(PAIR_NEAR, PAIR_FAR, gap.length());
+    if (!weight) return null;
+    const [l, r] = SIDES.map((side) => {
+      const along = (frame: Frame) => {
+        const [, knuckle, tip] = contacts(frame, side);
+        return (tip ?? knuckle).clone().sub(frame.p.get(`${side}Hand`)!).normalize();
+      };
+      const turn = new THREE.Quaternion().setFromUnitVectors(along(f.to), along(f.from));
+      turn.slerp(new THREE.Quaternion(), 1 - weight);
+      const wrist = f.to.p.get(`${side}Hand`)!;
+      return { turn, palm: contacts(f.to, side)[0].sub(wrist).applyQuaternion(turn).add(wrist) };
+    });
+    const mid = l.palm.clone().add(r.palm).add(left[i]).add(right[i]).multiplyScalar(0.5);
+    const half = gap.multiplyScalar(Math.max(0, 1 - PAIR_PRESS_M / (gap.length() || 1)) * 0.5);
+    left[i].multiplyScalar(1 - weight).addScaledVector(mid.clone().add(half).sub(l.palm), weight);
+    right[i].multiplyScalar(1 - weight).addScaledVector(mid.clone().sub(half).sub(r.palm), weight);
+    return { left: l.turn, right: r.turn };
+  });
+}
+
 /** Đưa cổ tay tới `goal`: đổi độ gập khuỷu rồi xoay cả tay từ vai. Ngoài tầm thì duỗi hết mức. */
 function reach(shoulder: THREE.Vector3, elbow: THREE.Vector3, wrist: THREE.Vector3, goal: THREE.Vector3) {
   const upper = shoulder.clone().sub(elbow);
@@ -215,6 +266,33 @@ function reach(shoulder: THREE.Vector3, elbow: THREE.Vector3, wrist: THREE.Vecto
   const bent = fore.clone().applyQuaternion(bend).add(elbow).sub(shoulder).normalize();
   const swing = new THREE.Quaternion().setFromUnitVectors(bent, goal.clone().sub(shoulder).normalize());
   return { bend, swing };
+}
+
+/**
+ * Một bàn tay đỡ khuỷu tay kia (chống cằm): khuỷu kia đi theo chỗ chạm của tay nó trên thân đích, nên bàn
+ * tay đỡ phải tới đúng chỗ khuỷu mới, giữ nguyên khoảng hở của khung nguồn. Trả về bên đang đỡ.
+ */
+function keepSupport(frames: { from: Frame; to: Frame }[], shifts: Record<Side, THREE.Vector3[]>): Side | undefined {
+  const [best] = SIDES.map((side) => {
+    const other = side === 'left' ? 'right' : 'left';
+    const gaps = frames.map((f) => contacts(f.from, side)[0].sub(f.from.p.get(`${other}LowerArm`)!));
+    return { side, other, gaps, closest: Math.min(...gaps.map((g) => g.length())) } as const;
+  }).sort((a, b) => a.closest - b.closest);
+  if (!(best.closest < SUPPORT_NEAR)) return undefined;
+  const { side, other, gaps } = best;
+  frames.forEach((f, i) => {
+    const weight = 1 - smooth(SUPPORT_NEAR, SUPPORT_FAR, gaps[i].length());
+    if (!weight) return;
+    const shoulder = f.to.p.get(`${other}UpperArm`)!;
+    const wrist = f.to.p.get(`${other}Hand`)!;
+    const elbow = f.to.p.get(`${other}LowerArm`)!.clone();
+    if (shifts[other][i].length() > MIN_SHIFT_M) {
+      const { swing } = reach(shoulder, elbow, wrist, wrist.clone().add(shifts[other][i]));
+      elbow.sub(shoulder).applyQuaternion(swing).add(shoulder);
+    }
+    shifts[side][i].lerp(elbow.add(gaps[i]).sub(contacts(f.to, side)[0]), weight);
+  });
+  return side;
 }
 
 function sample(track: { times: number[]; values: number[] }, time: number) {
@@ -263,21 +341,21 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
   const targetAnchors = frames.map((f) => anchors(target, f.to, headScale));
   const out: typeof tracks = {};
 
-  for (const side of SIDES) {
-    if (!tracks[`${side}UpperArm`]) continue;
+  /** Chỗ chạm của mỗi tay và độ dời cổ tay từng khung. */
+  const plans = SIDES.filter((side) => tracks[`${side}UpperArm`]).map((side) => {
     // Chỗ chạm cố định cho cả clip (đổi giữa chừng thì tay giật): chỗ nào tới gần mặt hay ngực nhất.
-    const nearest = [Infinity, Infinity, Infinity];
+    const nearest = [Infinity, Infinity, Infinity, Infinity];
     frames.forEach((f, i) => {
+      const a = sourceAnchors[i];
       contacts(f.from, side).forEach((c, k) => {
-        const a = sourceAnchors[i];
-        nearest[k] = Math.min(nearest[k], c.distanceTo(a.face), c.distanceTo(a.ear[side]), c.distanceTo(a.chest));
+        if (k < contacts(f.to, side).length) {
+          nearest[k] = Math.min(nearest[k], c.distanceTo(a.face), c.distanceTo(a.ear[side]), c.distanceTo(a.chest));
+        }
       });
     });
+    nearest[3] += INDEX_BIAS;
     const point = nearest.indexOf(Math.min(...nearest));
-    const rotations: Record<string, number[]> = { UpperArm: [], LowerArm: [], Hand: [] };
-    let changed = false;
-
-    frames.forEach((f, i) => {
+    const shifts = frames.map((f, i) => {
       const from = sourceAnchors[i];
       const to = targetAnchors[i];
       const c = contacts(f.from, side)[point];
@@ -291,13 +369,27 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
       if (headWeight + chestWeight > 0) {
         const onHead = c.clone().sub(from.face).applyQuaternion(from.faceQ.clone().invert())
           .multiplyScalar(headScale).applyQuaternion(to.faceQ).add(to.face);
+        if (point === 3) onHead.add(new THREE.Vector3(0, 0, -INDEX_PRESS_M).applyQuaternion(to.faceQ));
         const rel = c.clone().sub(from.chest).applyQuaternion(from.chestQ.clone().invert());
         rel.x *= widthScale;
         const onChest = rel.applyQuaternion(to.chestQ).add(to.chest);
         shift.addScaledVector(onHead.sub(current), headWeight).addScaledVector(onChest.sub(current), chestWeight)
           .multiplyScalar(Math.max(headWeight, chestWeight) / (headWeight + chestWeight));
       }
+      return shift;
+    });
+    return { side, shifts };
+  });
 
+  const turns = plans.length === 2 ? keepPair(frames, plans[0].shifts, plans[1].shifts) : [];
+  const supporter = plans.length === 2 ? keepSupport(frames, { left: plans[0].shifts, right: plans[1].shifts }) : undefined;
+
+  for (const { side, shifts } of plans) {
+    const rotations: Record<string, number[]> = { UpperArm: [], LowerArm: [], Hand: [] };
+    let changed = false;
+
+    frames.forEach((f, i) => {
+      const shift = shifts[i];
       const shoulder = f.to.p.get(`${side}UpperArm`)!;
       const elbow = f.to.p.get(`${side}LowerArm`)!;
       const wrist = f.to.p.get(`${side}Hand`)!;
@@ -321,6 +413,8 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
 
       let upper = f.to.q.get(`${side}UpperArm`)!;
       let lower = f.to.q.get(`${side}LowerArm`)!;
+      const turn = turns[i]?.[side];
+      if (turn) changed = true;
       if (goal.distanceTo(wrist) > MIN_SHIFT_M) {
         changed = true;
         const { bend, swing } = reach(shoulder, elbow, wrist, goal);
@@ -332,8 +426,10 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
         UpperArm: parent.clone().invert().multiply(upper),
         LowerArm: upper.clone().invert().multiply(lower),
         // Bàn tay giữ hướng so với đầu và thân như trên thân chuẩn.
-        Hand: lower.clone().invert().multiply(f.to.q.get(`${side}Hand`)!),
+        Hand: lower.clone().invert().multiply(turn ? turn.clone().multiply(f.to.q.get(`${side}Hand`)!) : f.to.q.get(`${side}Hand`)!),
       };
+      // Cẳng tay bên đỡ xoay theo khuỷu kia mà bàn tay giữ hướng cũ: phần xoắn thừa của cổ tay sang cẳng tay.
+      if (side === supporter) limitWristPose(side, local.LowerArm, local.Hand);
       for (const [name, q] of Object.entries(local)) {
         flip(q);
         rotations[name].push(q.x, q.y, q.z, q.w);

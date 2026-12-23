@@ -79,7 +79,8 @@ export function gestureForSpokenSentence(sentence: string): LyraClipKey | null {
 export function ambientGestures(weather: GroundWeather | null, hour: number): LyraClipKey[] {
   const out: LyraClipKey[] = [];
   if (hour >= 23 || hour < 5) out.push('yawn');
-  if (weather?.kind === 'rain' || weather?.kind === 'storm') out.push('rain_catch');
+  const kind = weather?.kind;
+  if (kind === 'rain' || kind === 'storm' || kind === 'snow') out.push('rain_catch');
   const temp = weather?.temperatureC;
   if (weather?.kind === 'snow' || (temp !== undefined && temp < COLD_BELOW_C)) out.push('warm_hands');
   if (temp !== undefined && temp > HOT_ABOVE_C) out.push('fan_hot');

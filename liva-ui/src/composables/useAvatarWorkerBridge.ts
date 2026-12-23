@@ -20,6 +20,7 @@
 import type { GestureSource, MoveReason, MoveRequest } from '../utils/avatarDirector';
 import { maxRenderPixels } from '../utils/renderPixelBudget';
 import type { GroundWeather } from '../utils/groundWeather';
+import { prefersReducedMotion } from '../utils/avatarSky';
 import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type Ref } from 'vue';
 import type * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
@@ -73,6 +74,7 @@ export type AvatarWorkerInbound =
       cameraFraming?: CupCameraFramingMode;
       cupCoolRim?: boolean;
       speechGesturesEnabled?: boolean;
+      reducedMotion?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -96,7 +98,7 @@ export type AvatarWorkerInbound =
   | { type: 'LOCOMOTION_TELEPORT'; x: number; y: number }
   | { type: 'LOCOMOTION_JUMP' }
   | { type: 'LOCOMOTION_STOP' }
-  | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
+  | { type: 'SET_DANGLE'; active: boolean; pointer?: { x: number; y: number } }
   | { type: 'PLAY_GESTURE'; name: GestureName; source?: GestureSource }
   | { type: 'SET_PENDING'; active: boolean }
   | { type: 'USER_TEXT'; text: string }
@@ -1139,6 +1141,7 @@ export function useAvatarWorkerBridge(
       postToWorker(
         {
           type: 'INIT',
+          ...(prefersReducedMotion() ? { reducedMotion: true } : {}),
           canvas: offscreen,
           width: w,
           height: h,
@@ -1342,12 +1345,12 @@ export function useAvatarWorkerBridge(
     return lastWorkerLocomotion ? { ...lastWorkerLocomotion } : null;
   }
 
-  function setDangleState(active: boolean, velocityX = 0) {
+  function setDangleState(active: boolean, pointer?: { x: number; y: number }) {
     if (!isWorkerActive.value) {
-      runFallback((m) => m.setDangleState(active, velocityX));
+      runFallback((m) => m.setDangleState(active, pointer));
       return;
     }
-    postToWorker({ type: 'SET_DANGLE', active, velocityX });
+    postToWorker({ type: 'SET_DANGLE', active, pointer });
   }
 
   function playGesture(name: GestureName, source?: GestureSource) {

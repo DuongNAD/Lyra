@@ -12,6 +12,9 @@ covers:
   - liva-ui/src/utils/avatarMood.ts
   - liva-ui/src/utils/avatarDirector.ts
   - liva-ui/src/utils/avatarDirectorRuntime.ts
+  - liva-ui/src/utils/avatarIdleVariety.ts
+  - liva-ui/src/utils/avatarHairBlow.ts
+  - liva-ui/src/utils/avatarButterfly.ts
   - liva-ui/src/composables/useVoiceTurnEvents.ts
   - liva-ui/src/composables/footPlantIK.ts
 ---
@@ -132,3 +135,14 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 - **Còn ngoài ngưỡng:** khoảng 1 s sau khi dừng, hai chân bước thu về dáng đứng, cổ chân thấp nhất dao động −0,7 đến +1,6 cm; gối đổi tới 9,6° một khung khi đi (ngưỡng đề xuất 8°). Trượt chân đo theo phương ngang màn hình, không đo chiều sâu.
 - Cổ tay: `console`, `fix_sleeve`, `chuckle`, `think_curious` có vài khung bàn tay ở trước người dưới mức hông + 5 cm khi đưa tay lên (sâu nhất −4 cm). Clip đã được duyệt nên chưa loại.
 - Chưa làm: test đo từng cặp chuyển động tác trong git; biên độ clip trên 1,0.
+
+## g. Động tác lúc đứng yên (23/12/2026)
+
+- **Clip:** `scripts/avatar-clips/clips_c.py` dựng `lyra_idle_*`; khoá trong app là `fidget_*`. Gồm nghe nhạc (bản tai nghe đội đầu và bản đeo cổ cho Taygeta), thổi tóc, chắp tay sau lưng, vẽ mũi giày, đón bướm, xoay cổ, ngân nga, ngắm móng. Ngồi ngắm hoa đã thử, chưa đủ đẹp nên không đưa vào.
+- **Lịch** (`utils/avatarIdleVariety.ts`, gọi từ `utils/avatarDirectorRuntime.ts`): 14-28 s một động tác, không trùng ba cái gần nhất, xen `shift_weight`, `look_around`, `small_stretch`, `fix_sleeve`, `tuck_hair`. Khi model có clip `fidget_*`, lịch này thay phần cử chỉ rảnh của bộ điều phối; cử chỉ theo trời vẫn như mục c. Bellatrix ưa chắp tay, ngân nga, xoay cổ; Taygeta ưa nghe nhạc, vẽ mũi giày, đón bướm.
+- **Thưa đi:** đang gõ hay rê chuột thì gấp đôi và chỉ việc nhỏ; máy từ 4 nhân trở xuống, bật giảm chuyển động hoặc vắng người 10 phút thì gấp ba. Đang buồn hoặc lo thì không nghe nhạc, ngân nga, đón bướm. Đang ngủ thì không có gì.
+- **Dừng:** nghe, nghĩ, nói, chờ xác nhận, bị kéo, gửi chữ hay gõ phím thì nhả `fidget_*` ngay.
+- **Tóc:** `utils/avatarHairBlow.ts` đẩy gió vào chuỗi lò xo mái giữa trán đúng lúc clip thổi, rồi trả lại giá trị cũ.
+- **Bướm:** `utils/avatarButterfly.ts` vẽ con bướm thật (một lưới, tạo khi cần, giải phóng khi xong), đậu lên đầu ngón trỏ; đồng hồ là kênh `ih` thô của clip.
+- **Giới hạn:** worker không có `matchMedia` nên "giảm chuyển động" chỉ có tác dụng ở đường dự phòng; phím gõ ngoài cửa sổ LIVA không thấy được.
+- `tilt_curious` không còn phát lúc rảnh vì clip mang preset `surprised`, làm miệng há.

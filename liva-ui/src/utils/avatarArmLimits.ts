@@ -36,13 +36,12 @@ export interface ArmLengths {
 export const DEFAULT_ARM_LENGTHS: ArmLengths = { upper: 0.24, lower: 0.231, hand: 0.075 };
 
 const RAD = Math.PI / 180;
-/** Kẹp mềm: giữ nguyên tới `max - knee`, sau đó tiệm cận `max`. */
-const KNEE = 4;
+/** Kẹp mềm: giữ nguyên tới 80% ngưỡng, sau đó tiệm cận `max`. */
 export function softLimit(value: number, max: number): number {
-  const start = max - KNEE;
+  const start = max * 0.8;
   const size = Math.abs(value);
   if (size <= start) return value;
-  return Math.sign(value) * (start + KNEE * Math.tanh((size - start) / KNEE));
+  return Math.sign(value) * (start + (max - start) * Math.tanh((size - start) / (max - start)));
 }
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const wrap = (deg: number) => ((((deg + 180) % 360) + 360) % 360) - 180;
@@ -78,15 +77,18 @@ function wristQuat(side: ArmSide, sideDeg: number, flexDeg: number, twistDeg: nu
   return mul(new THREE.Quaternion().setFromUnitVectors(V(s, 0, 0), d), rx(twistDeg));
 }
 
-const limitedWrist = (side: ArmSide, hand: THREE.Quaternion, flexMax: number) => {
+/** `limit` là kẹp mềm (lúc nạp) hay kẹp thẳng (lúc chạy). */
+const limitedWrist = (side: ArmSide, hand: THREE.Quaternion, flexMax: number, limit = softLimit) => {
   const a = wristAngles(side, hand);
   return wristQuat(
     side,
-    softLimit(a.side, ARM_LIMITS.side),
-    softLimit(a.flex, flexMax),
-    softLimit(a.twist, ARM_LIMITS.handTwist),
+    limit(a.side, ARM_LIMITS.side),
+    limit(a.flex, flexMax),
+    limit(a.twist, ARM_LIMITS.handTwist),
   );
 };
+
+const hardLimit = (value: number, max: number) => clamp(value, -max, max);
 
 const wristExcess = (side: ArmSide, hand: THREE.Quaternion, flexMax: number) => {
   const a = wristAngles(side, hand);
@@ -105,8 +107,9 @@ export function elbowAngle(side: ArmSide, lower: THREE.Quaternion): number {
 }
 
 /**
- * Kẹp một tư thế lúc chạy: xoắn thừa của bàn tay sang cẳng tay (hướng bàn tay giữ nguyên), rồi kẹp cẳng
- * tay và cổ tay. Sửa tại chỗ; trả `false` khi tư thế vốn đã trong giới hạn.
+ * Kẹp một tư thế lúc chạy: xoắn thừa của bàn tay sang cẳng tay (hướng bàn tay giữ nguyên), rồi kẹp khuỷu,
+ * cẳng tay và cổ tay. Kẹp thẳng đúng ở ngưỡng: liên tục, áp lại mỗi khung không trôi, và tư thế đã qua
+ * kẹp mềm lúc nạp thì không bị nén lần hai. Sửa tại chỗ; trả `false` khi vốn đã trong giới hạn.
  */
 export function limitWristPose(
   side: ArmSide,
@@ -115,14 +118,15 @@ export function limitWristPose(
   flexMax: number = ARM_LIMITS.flexClose,
 ): boolean {
   const fore = twistOf(lower);
+  const bend = elbowAngle(side, lower);
   const excess = wristExcess(side, hand, flexMax);
-  if (Math.abs(fore) <= ARM_LIMITS.foreTwist && excess.every((v) => v <= 0)) return false;
+  if (Math.abs(fore) <= ARM_LIMITS.foreTwist && bend <= ARM_LIMITS.elbow && excess.every((v) => v <= 0)) return false;
   const own = twistOf(hand);
-  const moved = own - softLimit(own, ARM_LIMITS.handTwist);
-  const target = softLimit(wrap(fore + moved), ARM_LIMITS.foreTwist);
+  const target = hardLimit(wrap(fore + own - hardLimit(own, ARM_LIMITS.handTwist)), ARM_LIMITS.foreTwist);
   const world = mul(lower, hand);
-  lower.multiply(rx(target - fore));
-  hand.copy(limitedWrist(side, mul(inv(lower), world), flexMax));
+  const swing = mul(lower, rx(-fore));
+  lower.copy(mul(bend > ARM_LIMITS.elbow ? bent(side, swing, ARM_LIMITS.elbow) : swing, rx(target)));
+  hand.copy(limitedWrist(side, mul(inv(lower), world), flexMax, hardLimit));
   return true;
 }
 
@@ -144,7 +148,9 @@ interface ArmFrame {
 /** Cùng trục gập, góc khác. */
 function bent(side: ArmSide, swing: THREE.Quaternion, bend: number): THREE.Quaternion {
   const size = Math.hypot(swing.x, swing.y, swing.z);
-  const axis = size > 1e-5 ? V(swing.x / size, swing.y / size, swing.z / size) : V(0, side === 'left' ? -1 : 1, 0);
+  // q và -q là một phép quay; lấy trục theo nửa w >= 0, không thì khuỷu gập ngược ra phía đối diện.
+  const k = (swing.w < 0 ? -1 : 1) / size;
+  const axis = size > 1e-5 ? V(swing.x * k, swing.y * k, swing.z * k) : V(0, side === 'left' ? -1 : 1, 0);
   return about(axis, bend);
 }
 
@@ -204,11 +210,15 @@ function swivelled(side: ArmSide, frame: ArmFrame, swivel: number, arm: ArmLengt
   return { upper: mul(spin, frame.upper), wrist, world };
 }
 
+/** Cẳng tay đổi độ xoắn tối đa mỗi khung khoá (độ). */
+const FORE_RATE = 25;
+
 /** Chia độ xoắn tổng giữa cẳng tay và bàn tay, giữ chia cũ khi còn trong giới hạn. */
 function splitTwist(foreArm: THREE.Quaternion, world: THREE.Quaternion, previous: number) {
   const total = previous + wrap(twistOf(mul(inv(foreArm), world)) - previous);
   const keep = clamp(total - previous, -ARM_LIMITS.handTwist + 2, ARM_LIMITS.handTwist - 2);
-  return softLimit(total - keep, ARM_LIMITS.foreTwist);
+  // Qua mốc 180 độ thì tổng xoắn đổi dấu đột ngột: cẳng tay chỉ đuổi theo, không nhảy trong một khung.
+  return clamp(softLimit(total - keep, ARM_LIMITS.foreTwist), previous - FORE_RATE, previous + FORE_RATE);
 }
 
 function cost(side: ArmSide, frame: ArmFrame, swivel: number, arm: ArmLengths, flexMax: number): number {
@@ -267,30 +277,25 @@ function solveFrame(
   const knuckle = V(s * arm.hand, 0, 0).applyQuaternion(pose.world).add(pose.wrist);
   let upper = pose.upper;
   let swing = frame.swing;
-  let bend = Math.min(frame.bend, ARM_LIMITS.elbow);
   let world = pose.world;
-  let fore = previous;
-  let hand = new THREE.Quaternion();
   for (let pass = 0; pass < 6; pass += 1) {
     const foreArm = mul(upper, swing);
-    fore = splitTwist(foreArm, world, previous);
-    const frameQ = mul(foreArm, rx(fore));
-    hand = limitedWrist(side, mul(inv(frameQ), world), flexMax);
-    world = mul(frameQ, hand);
+    const frameQ = mul(foreArm, rx(splitTwist(foreArm, world, previous)));
+    world = mul(frameQ, limitedWrist(side, mul(inv(frameQ), world), flexMax));
     // Đặt lại cổ tay để khớp gốc ngón đứng yên với hướng bàn tay mới.
     const goal = knuckle.clone().sub(V(s * arm.hand, 0, 0).applyQuaternion(world));
     const d = clamp(goal.length(), Math.abs(arm.upper - arm.lower) + 0.02, arm.upper + arm.lower - 1e-4);
     const cos = (d * d - arm.upper ** 2 - arm.lower ** 2) / (2 * arm.upper * arm.lower);
-    bend = Math.min(ARM_LIMITS.elbow, Math.acos(clamp(cos, -1, 1)) / RAD);
+    const bend = Math.min(ARM_LIMITS.elbow, Math.acos(clamp(cos, -1, 1)) / RAD);
     swing = bent(side, frame.swing, bend);
     const now = V(s * arm.upper, 0, 0).applyQuaternion(upper)
       .add(V(s * arm.lower, 0, 0).applyQuaternion(mul(upper, swing)));
     upper = new THREE.Quaternion().setFromUnitVectors(now.normalize(), goal.normalize()).multiply(upper);
   }
   const foreArm = mul(upper, swing);
-  fore = splitTwist(foreArm, world, previous);
+  const fore = splitTwist(foreArm, world, previous);
   const frameQ = mul(foreArm, rx(fore));
-  hand = limitedWrist(side, mul(inv(frameQ), world), flexMax);
+  const hand = limitedWrist(side, mul(inv(frameQ), world), flexMax);
   return { upper, lower: mul(swing, rx(fore)), hand, fore };
 }
 

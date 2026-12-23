@@ -7,6 +7,8 @@
  * FBX: Auto-scale/center via Box3, AnimationMixer for embedded clips.
  */
 import { createDirectorRuntime } from '../utils/avatarDirectorRuntime';
+import { applySkyGlance, prefersReducedMotion } from '../utils/avatarSky';
+import { createAvatarWeatherFx, weatherBudget } from '../utils/avatarWeatherFx';
 import type { GestureSource, MoveRequest } from '../utils/avatarDirector';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -91,7 +93,7 @@ import {
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AvatarMood, keepFaceWithGesture } from '../utils/avatarMood';
-import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
+import { createScruff, footWorld, type ScruffPointer } from '../utils/avatarScruff';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
   BASE_SHADOW_OPACITY,
@@ -130,6 +132,8 @@ import {
   type SpeechGestureBoneName,
 } from '../utils/avatarSpeechGestureLayer';
 import { limitHumanoidArms } from '../utils/avatarArmLimits';
+import { createButterfly } from '../utils/avatarButterfly';
+import { createHairBlow } from '../utils/avatarHairBlow';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
   createConversationalBehaviorController,
@@ -167,7 +171,7 @@ export interface Use3DModelReturn {
   setFacing: (direction: 1 | -1, turned: boolean) => void;
   setLocomotionState: (state: LocomotionState, motionWeight?: number) => void;
   stepLocomotion?: (stepDistance: number, speed: number, airborne: boolean, fixedDelta: number) => void;
-  setDangleState: (active: boolean, velocityX?: number) => void;
+  setDangleState: (active: boolean, pointer?: ScruffPointer) => void;
   playGesture: (name: GestureName, source?: GestureSource) => void;
   setPending?: (active: boolean) => void;
   noteUserText?: (text: string) => void;
@@ -371,6 +375,11 @@ export function use3DModel(
     }
   }
 
+  const weatherFx = createAvatarWeatherFx(scene, {
+    budget: weatherBudget(activeProfile.profile, globalThis.navigator?.hardwareConcurrency),
+    calm: prefersReducedMotion(),
+  });
+
   function updateContactShadow(deltaSeconds: number) {
     if (!contactShadowMesh) return;
 
@@ -380,7 +389,7 @@ export function use3DModel(
       shadowAnkleOffsetY = null;
     }
 
-    const isAirborne = animation.getState() === 'jump' || dangleActive;
+    const isAirborne = animation.getState() === 'jump' || dangleActive || scruff.airborne();
     if (!isAirborne || shadowGroundScreenY === null) {
       shadowGroundScreenY = avatarScreenY;
     }
@@ -428,6 +437,7 @@ export function use3DModel(
       z: avatarRoot.position.z,
       scale: avatarScale,
       grounded: Boolean(currentVrm) && !isAirborne,
+      landed: scruff.phase() === 'land',
     });
 
     const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
@@ -494,7 +504,7 @@ export function use3DModel(
 
   // Trạng thái bị xách gáy (scruff grab dangle) và chế độ soi
   let dangleActive = false;
-  let dangleVelocityX = 0;
+  const scruff = createScruff();
   let inspecting = false;
 
   // Tư thế thân thể (đi/chạy/nhảy/vẫy) — xem useAvatarAnimation.ts
@@ -566,6 +576,9 @@ export function use3DModel(
     face: emotionLayer,
     isWalking: () => ['walk', 'run', 'jump'].includes(animation.getState()),
   });
+  // Gió ngắn vào tóc mái khi Lyra thổi tóc (utils/avatarHairBlow.ts).
+  const hairBlow = createHairBlow();
+  const butterfly = createButterfly();
   const TRIGGER_MOTION_HOLD_S = 0.6;
 
   // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + K241 hành vi hội thoại)
@@ -809,6 +822,7 @@ export function use3DModel(
     ny: number,
     windowOffset?: { x: number; y: number }
   ) {
+    director.pointer(nx, ny);
     const offsetX = windowOffset?.x ?? 0;
     const offsetY = windowOffset?.y ?? 0;
     const targetX = windowOffset ? (nx - offsetX) : Math.min(Math.max(nx, 0), 1);
@@ -1262,6 +1276,7 @@ export function use3DModel(
 
       const isAvatarIdle =
         !dangleActive &&
+        !scruff.busy() &&
         !lipSyncActive &&
         !audioAnalyserActive &&
         !faceTrackingActive &&
@@ -1297,23 +1312,22 @@ export function use3DModel(
         );
       }
 
-      // Quay người mượt về hướng đang đi + nghiêng thân ly tâm (turn banking / pendulum dangle)
-      if (dangleActive) {
-        // Con lắc quán tính khi bị xách gáy: thân đung đưa tự nhiên theo gia tốc rê chuột
-        const targetBank = computeDangleBank(dangleVelocityX);
-        avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, targetBank, 1 - Math.pow(0.005, delta));
+      // Quay người mượt về hướng đang đi. Khi bị xách, góc thân do con lắc (avatarScruff) đặt.
+      if (scruff.busy()) {
+        facingTarget = 0;
       } else {
         // Trên mặt sàn không nghiêng thân khi quay: nghiêng quanh gốc làm một bàn chân lún, một bàn hổng cả cm.
         avatarRoot.rotation.z = lerp(avatarRoot.rotation.z, 0, 1 - Math.pow(0.01, delta));
-        if (facingCurrent !== facingTarget) {
-          facingCurrent = lerp(facingCurrent, facingTarget, 1 - Math.pow(0.005, delta));
-          if (Math.abs(facingCurrent - facingTarget) < 0.001) facingCurrent = facingTarget;
-          avatarRoot.rotation.y = facingCurrent;
-        }
+      }
+      if (facingCurrent !== facingTarget) {
+        facingCurrent = lerp(facingCurrent, facingTarget, 1 - Math.pow(0.005, delta));
+        if (Math.abs(facingCurrent - facingTarget) < 0.001) facingCurrent = facingTarget;
+        avatarRoot.rotation.y = facingCurrent;
       }
 
       if (vrm.value) {
         // ── 1. Rest pose reset (spine, chest, upperChest, shoulders, neck, head) trước khi nạp clip ──
+        scruff.restore();
         resetUpperBodyRestPose(vrm.value);
 
         // ── 2. Base pose evaluation (retargeted clip thân trên + chi + FootPlantIK / fallback thủ tục) ──
@@ -1347,6 +1361,7 @@ export function use3DModel(
         // Lịch rảnh và cử chỉ chờ tới lượt; lệnh đi đã hoãn thì trả về cho nơi giữ locomotion.
         const move = director.frame(delta);
         if (move) moveHandler?.(move);
+        applySkyGlance(vrm.value, director.skyPitch(), director.skyRoll());
 
         // Emotion layer (setExpression / triggerMotion), yields to face tracking
         keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
@@ -1362,6 +1377,7 @@ export function use3DModel(
         // K212: Trộn kênh biểu cảm + lookAt của clip VRMA với cảm xúc hội thoại, lip-sync và nhịp chớp nền
         applyVrmaAuxChannels();
         updateFaceLife(delta);
+        updateScruff(delta);
         // Mí hạ theo hướng nhìn không tính là đang nhắm.
         blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm.value) ? 0 : lastAppliedBlinkWeight, delta * 1000);
 
@@ -1378,6 +1394,8 @@ export function use3DModel(
 
         // Cổ tay, cẳng tay không vượt giới hạn người sau mọi lớp cộng thêm.
         limitHumanoidArms(vrm.value);
+        hairBlow.update(vrm.value, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ou, delta);
+        butterfly.update(scene!, vrm.value, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ih, delta);
 
         // ── 6. VRM secondary animation / spring bone physics update (K212 dt thật, không reset khi đổi clip) ──
         const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
@@ -1407,6 +1425,12 @@ export function use3DModel(
       }
 
       updateContactShadow(delta);
+      weatherFx.update(delta, {
+        vrm: vrm.value,
+        sky: director.sky(),
+        scale: avatarScale,
+        ground: groundPatch?.visibility ?? 0,
+      });
       syncAdaptiveFraming(delta);
 
       if (renderer) {
@@ -1475,6 +1499,28 @@ export function use3DModel(
     }
   }
 
+  function updateScruff(delta: number) {
+    if (!vrm.value || !scruff.busy()) return;
+    const view = getReferenceViewSize();
+    const { gaze, dropped } = scruff.update({
+      vrm: vrm.value,
+      root: avatarRoot,
+      camera,
+      delta,
+      base: footWorld(view, DEFAULT_AVATAR_CAMERA_POSITION.y, avatarScreenX, avatarScreenY),
+      view,
+      playfulness: director.memory().profile.playfulness,
+      speaking: lipSyncActive || audioAnalyserActive,
+    });
+    if (gaze) {
+      targetYaw = gaze.yaw;
+      targetPitch = gaze.pitch;
+    }
+    if (!dangleActive && !scruff.airborne()) endDangleState();
+    // Rơi thật thì đứng dậy xong chỉnh áo một lần
+    if (dropped) director.gesture('fix_sleeve');
+  }
+
   /** Lớp chuyển động thân trên khi di chuyển (clip thắng trên spine; thủ tục giữ cân bằng đầu & fallback) */
   function updateLocomotionUpperBody(vrmInstance: VRM) {
     const humanoid = vrmInstance.humanoid;
@@ -1490,7 +1536,7 @@ export function use3DModel(
         : 0;
     const currentState = animation.getState();
     const isDangling = dangleActive || currentState === 'dangle';
-    if (motionWeight <= 0 && !isDangling) return;
+    if (motionWeight <= 0 || isDangling) return;
 
     const rawStridePhase =
       typeof animation.getStridePhase === 'function'
@@ -1502,10 +1548,7 @@ export function use3DModel(
 
     const spine = humanoid.getNormalizedBoneNode('spine');
     if (spine) {
-      if (isDangling) {
-        // Spine hơi uốn cong tự nhiên khi bị xách gáy
-        spine.rotation.x += 0.16;
-      } else if (!clipDrivesUpperBody) {
+      if (!clipDrivesUpperBody) {
         // Spine yaw counter-rotation: -Math.sin(stridePhase) * 0.08 * motionWeight
         spine.rotation.y += -Math.sin(stridePhase) * 0.08 * motionWeight;
         // Spine pitch forward lean: (isRunning ? 0.2 : 0.06) * motionWeight
@@ -1515,10 +1558,7 @@ export function use3DModel(
 
     const head = humanoid.getNormalizedBoneNode('head');
     if (head) {
-      if (isDangling) {
-        // Đầu hơi chúc xuống ngơ ngác khi bị nhấc gáy
-        head.rotation.x -= 0.12;
-      } else if (!isHeadDrivenByClip()) {
+      if (!isHeadDrivenByClip()) {
         if (spine) {
           // Head pitch stabilization: levels gaze horizon during forward lean
           head.rotation.x += -spine.rotation.x * 0.6;
@@ -2308,6 +2348,8 @@ export function use3DModel(
   //  Dispose — Full VRAM Cleanup
   // ═══════════════════════════════════════════
   function dispose() {
+    director.dispose();
+    butterfly.dispose();
     stopRenderLoop();
     stopLipSync();
     stopAudioDrivenLipSync();
@@ -2356,6 +2398,7 @@ export function use3DModel(
 
     // Dispose all models (VRM + FBX)
     disposePreviousModel();
+    weatherFx.dispose();
 
     setGround(null);
     if (contactShadowMesh) {
@@ -2414,20 +2457,23 @@ export function use3DModel(
     animation.updateLocomotionStep?.(stepDistance, speed, airborne, fixedDelta);
   }
 
-  function setDangleState(active: boolean, velocityX = 0) {
+  function setDangleState(active: boolean, pointer?: ScruffPointer) {
     dangleActive = active;
-    dangleVelocityX = velocityX;
+    scruff.set(active, pointer);
     director.signals({ dragging: active });
     if (active) {
       animation.setMotionWeight(1);
       animation.setState('dangle');
-      applyDangleExpressions(vrm.value?.expressionManager, true);
-    } else {
-      if (animation.getState() === 'dangle') {
-        animation.setState('idle');
-        animation.setMotionWeight(0);
-      }
-      applyDangleExpressions(vrm.value?.expressionManager, false);
+    } else if (!scruff.airborne()) {
+      endDangleState();
+    }
+  }
+
+  /** Chạm đất rồi mới về dáng đứng: neo chân giữa không trung thì chân co lệch khi rơi. */
+  function endDangleState() {
+    if (animation.getState() === 'dangle') {
+      animation.setState('idle');
+      animation.setMotionWeight(0);
     }
   }
 

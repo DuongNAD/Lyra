@@ -65,8 +65,14 @@ def nguoi(loc,hips,chan_=True,buoc=None):
 def ngon_loc(s,sp):
     if sp is None:return {b:NEN[b] for b in ngon_bones(s) if b in NEN}
     s1=1 if s=='left' else -1;N=L.Nguoi();N.p[s+'Hand']=R0[s+'Hand'].copy();N.dat(s+'Hand',np.eye(3))
-    L.ngon(N,s,sp['g'],sp.get('x',(4,1,-3,-7)),sp.get('c',(8,20,8,12,16)))
-    return {b:(N.G[cha[b]].T@N.G[b]) for b in ngon_bones(s) if b in N.G}
+    om=isinstance(sp.get('c'),str)   # c='om': ngón cái vắt ngoài đốt giữa ngón trỏ/giữa (nắm đấm)
+    L.ngon(N,s,sp['g'],sp.get('x',(4,1,-3,-7)),(8,20,8,12,16) if om else sp.get('c',(8,20,8,12,16)))
+    ra={b:(N.G[cha[b]].T@N.G[b]) for b in ngon_bones(s) if b in N.G}
+    if om:
+        k=(s,str(sp['g']))
+        if k not in L.CN:L.CN[k]=L.cai_nam(s,sp['g'],sp.get('x',(4,1,-3,-7)))
+        ra.update(dict(zip(*L.CN[k])))
+    return ra
 def diem_tay(s,ten,fl):
     """vi tri (he ban tay) cua diem neo"""
     s1=1 if s=='left' else -1
@@ -93,6 +99,11 @@ def giai(N,s,sp):
         u=n_(W2-E);a_=np.degrees(np.arccos(np.clip(u@f,-1,1)))
         if a_<=sp['co']:break
         f=Rt.from_rotvec(n_(np.cross(f,u))*np.radians(a_-sp['co']+.5)).apply(f);p=n_(p-f*(f@p));GH=L.tu([s1,0,0],[0,-1,0],f,p)
+        W=T-GH@diem_tay(s,sp.get('diem','wrist'),fl);E,W2,hut=L.ik2(S,W,l1,l2,pole)
+    for _ in range(10 if 'ngang' in sp else 0):  # bẻ ngang cổ tay không quá sp['ngang'] độ: xoay hướng ngón trong mặt lòng tay
+        u=n_(W2-E);lech=np.degrees(np.arctan2(u@np.cross(p,f),u@f))
+        if abs(lech)<=sp['ngang']:break
+        f=Rt.from_rotvec(p*np.radians(np.sign(lech)*(abs(lech)-sp['ngang']+.5))).apply(f);GH=L.tu([s1,0,0],[0,-1,0],f,p)
         W=T-GH@diem_tay(s,sp.get('diem','wrist'),fl);E,W2,hut=L.ik2(S,W,l1,l2,pole)
     d1=E-S;d2=W2-E;h=np.cross(d1,d2)*(-s1)
     Gu=L.tu([s1,0,0],[0,1,0],d1,h);g=L.tu([s1,0,0],[0,1,0],d2,h)
@@ -236,6 +247,8 @@ def so_do(ten,clip,t,KQ,info):
     return mid
 N0x=nguoi(dict(NEN),HIPS)
 from clips import CLIPS
+from clips_d import CLIPS_D   # ba clip thời tiết dựng lại, thay bản cũ
+CLIPS.update(CLIPS_D)
 if __name__=='__main__':
     ds=sys.argv[1:] or list(CLIPS)
     res=json.load(open('so-do.json')) if os.path.exists('so-do.json') else {}
