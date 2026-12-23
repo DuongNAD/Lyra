@@ -33,3 +33,55 @@ export function createCardHome() {
     },
   };
 }
+
+export interface ChatShiftSample {
+  avatar: { x: number; width: number } | null | undefined;
+  viewportWidth: number;
+  /** Khung đang mở ở chỗ mặc định (người dùng tự kéo đi thì coi như không). */
+  open: boolean;
+  /** Con trỏ gõ đang ở trong khung. */
+  typing: boolean;
+  /** Người dùng đang cầm nhân vật. */
+  dragging: boolean;
+  /** ms, đơn điệu. */
+  now: number;
+}
+
+/**
+ * Giữ độ lùi của khung chat qua các lần đo. Chỉ tính lại lúc khung vừa mở, hoặc khi nhân vật đã
+ * đứng yên (tâm lệch dưới 4 px qua hai lần đo liền) và không ai đang gõ.
+ */
+export function createChatShift() {
+  let shift = 0;
+  let wasOpen = false;
+  let last: { center: number; at: number } | null = null;
+  let still = 0;
+
+  return (s: ChatShiftSample): number => {
+    if (!s.open) {
+      wasOpen = false;
+      last = null;
+      return (shift = 0);
+    }
+    const opening = !wasOpen;
+    wasOpen = true;
+    const center = s.avatar ? s.avatar.x + s.avatar.width / 2 : null;
+    if (center === null || s.dragging) {
+      last = null;
+      still = 0;
+    } else if (!last || s.now - last.at >= 100) {
+      // Các lần đo dồn cùng lúc (watcher và hẹn giờ) không tính: đang đi cũng ra hai số giống nhau.
+      still = last && Math.abs(center - last.center) < 4 ? still + 1 : 0;
+      last = { center, at: s.now };
+    }
+    if (opening) return (shift = chatShiftPx(s.avatar, s.viewportWidth));
+    if (still < 2 || s.typing || !s.avatar) return shift;
+
+    const next = chatShiftPx(s.avatar, s.viewportWidth);
+    const right = s.viewportWidth - 16 - shift;
+    const covers = right > s.avatar.x && right - 400 < s.avatar.x + s.avatar.width;
+    // Vùng trễ: lệch một bậc mà khung chưa đè lên nhân vật thì để yên, nhịp thở không làm khung rung.
+    if (!covers && Math.abs(next - shift) <= 16) return shift;
+    return (shift = next);
+  };
+}

@@ -1,4 +1,4 @@
-import { chatShiftPx } from '../utils/widgetStage';
+import { createChatShift } from '../utils/widgetStage';
 import { ref, watch, nextTick, type Ref } from 'vue';
 import type { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import type { AvatarEngineApi } from './useWidgetAvatarControl';
@@ -43,6 +43,7 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
 
   /** Khung chat lùi sang trái để không che nhân vật; người dùng đã kéo khung đi thì để yên chỗ họ đặt. */
   const chatShift = ref(0);
+  const nextChatShift = createChatShift();
 
   const snapToEdge = () => {
     const collapsedWidth = 48; // w-12 is 48px
@@ -205,10 +206,15 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
       });
     }
 
-    if (!isDraggingAvatar) {
-      const moved = dragOffset.value.x !== 0 || dragOffset.value.y !== 0;
-      chatShift.value = isCollapsed.value || moved ? 0 : chatShiftPx(avatarBounds, window.innerWidth);
-    }
+    const focused = globalThis.document.activeElement;
+    chatShift.value = nextChatShift({
+      avatar: avatarBounds,
+      viewportWidth: window.innerWidth,
+      open: !isCollapsed.value && dragOffset.value.x === 0 && dragOffset.value.y === 0,
+      typing: !!focused?.matches('input, textarea') && !!chatUIRef.value?.contains(focused),
+      dragging: !!isDraggingAvatar,
+      now: performance.now(),
+    });
 
     const currentHash = JSON.stringify(zones);
     if (currentHash === lastZonesHash) {
