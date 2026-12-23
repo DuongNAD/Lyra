@@ -103,7 +103,7 @@ describe('K219 + K221 — Nạp 8 clip trạng thái và 5 clip di chuyển số
   it('chuyển toàn bộ đường dẫn chính sang /animations/lyra/*.vrma và đã gỡ sạch 6 tệp mixamo/*.fbx khỏi repo', () => {
     expect(LYRA_K219_STATE_CLIP_KEYS).toHaveLength(8);
     expect(LYRA_K221_LOCOMOTION_CLIP_KEYS).toHaveLength(5);
-    expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(59);
+    expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(78);
 
     for (const entry of avatarAnimations) {
       if (entry.clip) {
@@ -483,19 +483,19 @@ describe('K219 + K221 — Nạp 8 clip trạng thái và 5 clip di chuyển số
     const hostWrapper = mount(Host);
 
     api.applyAvatarEmotion('sad');
-    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('sad_comfort');
+    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('sad_comfort', 'model');
     api.applyAvatarEmotion('surprised');
-    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('surprised_react');
+    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('surprised_react', 'model');
     expect(api.executeConversationIntent('laugh')).toBe(true);
     expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('laugh');
 
     api.executeAvatarAction('come_closer', 500);
-    expect(widgetEngine.moveTo).toHaveBeenLastCalledWith(0.55, 0.9, { run: false });
-    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('come_closer');
+    expect(widgetEngine.moveTo).toHaveBeenLastCalledWith(0.55, 0.9, { reason: 'được-gọi' });
+    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('come_closer', 'model');
 
     api.executeAvatarAction('step_back', 500);
-    expect(widgetEngine.moveTo).toHaveBeenLastCalledWith(0.88, 1, { run: false });
-    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('step_back');
+    expect(widgetEngine.moveTo).toHaveBeenLastCalledWith(0.88, 1, { reason: 'được-gọi' });
+    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('step_back', 'model');
 
     hostWrapper.unmount();
   });

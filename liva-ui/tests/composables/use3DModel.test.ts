@@ -481,7 +481,7 @@ describe('use3DModel', () => {
       vrmInstance,
       {},
       undefined,
-      expect.objectContaining({ laugh: '/animations/tripo/laugh_02.vrma', greet: '/animations/tripo/greet_02.vrma' }),
+      expect.objectContaining({ bow: '/animations/tripo/bow.vrma', walk: '/animations/tripo/walk.vrma' }),
     );
 
     await model.loadAnimationClips({ walk: '/animations/custom-walk.vrma' });
@@ -1620,23 +1620,6 @@ describe('use3DModel', () => {
       modelB.dispose();
     });
 
-    it('covers full updateMicroExpressions cycle (trigger, ramp, hold, fade out, reschedule)', async () => {
-      vi.spyOn(Math, 'random').mockReturnValue(0.1);
-      const { happyHistory, stepFrames } = setupRenderVRM();
-
-      const model = use3DModel();
-      model.initRenderer(document.createElement('canvas'), 800, 600);
-      await model.loadModel('models/avatar.vrm');
-
-      model.startRenderLoop();
-      // nextMicroExprAt = 5.8s, ramp = 0.12s, hold = 0.6s, fade = 0.24s -> 220 frames (8.8s)
-      stepFrames(220);
-      model.stopRenderLoop();
-
-      expect(happyHistory.some((val) => val > 0)).toBe(true);
-      expect(happyHistory[happyHistory.length - 1]).toBe(0);
-      model.dispose();
-    });
   });
 
   describe('U32: thứ tự resetUpperBodyRestPose trước animation.update và quyền sở hữu thân trên', () => {
@@ -1766,19 +1749,17 @@ describe('use3DModel', () => {
       expect(bones.get('head')!.rotation.x).toBeCloseTo(-0.18 * 0.6, 6);
       expect(bones.get('head')!.rotation.y).toBeCloseTo(Math.sin(Math.PI / 4) * 0.03, 6);
 
-      // Dangle với motionWeight = 0 vẫn áp góc uốn lưng +0.16 và chúc đầu -0.12
+      // Dangle: lớp đi/chạy đứng ngoài, dáng do avatarScruff đặt
       vi.spyOn(THREE.Clock.prototype, 'getDelta').mockReturnValue(0.016);
       animationIsUpperBodyDrivenByClipMock.mockReturnValue(false);
       animationUpdateMock.mockImplementation(() => {});
-      model.setDangleState(true, 0);
+      model.setDangleState(true);
       animationGetMotionWeightMock.mockReturnValue(0);
 
       model.startRenderLoop();
       model.stopRenderLoop();
 
-      // Dangle: spine giữ góc uốn lưng thuần +0.16 (thở K210 đã chuyển sang chest/upperChest, không đè lên spine)
-      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0.16, 6);
-      expect(bones.get('head')!.rotation.x).toBeCloseTo(-0.12, 6);
+      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0, 6);
 
       model.dispose();
     });

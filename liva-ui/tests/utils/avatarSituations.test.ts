@@ -4,6 +4,7 @@ import {
   ambientGestures,
   gestureForSpokenSentence,
   gestureForUserMessage,
+  isRecovery,
   startupGesture,
   WELCOME_BACK_AFTER_MS,
 } from '../../src/utils/avatarSituations';
@@ -62,6 +63,7 @@ describe('chọn cử chỉ theo tình huống', () => {
 
   it('thời tiết và giờ', () => {
     expect(ambientGestures({ kind: 'rain', isDay: true, temperatureC: 26 }, 14)).toEqual(['rain_catch']);
+    expect(ambientGestures({ kind: 'snow', isDay: true, temperatureC: 0 }, 10)).toEqual(['rain_catch', 'warm_hands']);
     expect(ambientGestures({ kind: 'clear', isDay: true, temperatureC: 14 }, 9)).toEqual(['warm_hands']);
     expect(ambientGestures({ kind: 'clear', isDay: true, temperatureC: 36 }, 13)).toEqual(['fan_hot']);
     expect(ambientGestures(null, 23)).toEqual(['yawn']);
@@ -83,7 +85,7 @@ describe('chọn cử chỉ theo tình huống', () => {
     const mood = new AvatarMood();
     mood.set('sad', 5);
     expect(mood.resolveGesture('chuckle')).toBeNull();
-    expect(mood.resolveGesture('welcome_back')).toBe('wave_soft');
+    expect(mood.resolveGesture('welcome_back')).toBeNull();
     expect(mood.resolveGesture('console')).toBe('console');
     expect(mood.resolveGesture('startle')).toBeNull();
     mood.set('happy', 5);
@@ -145,3 +147,25 @@ describe('useAvatarSituations', () => {
     scope.stop();
   });
 });
+
+describe('phủ định và câu dễ lẫn', () => {
+  it.each([
+    ['mình không buồn đâu', null],
+    ['mình không còn buồn nữa', null],
+    ['buồn ngủ quá', null],
+    ['hết buồn rồi', null],
+    ['đỡ mệt rồi', null],
+    ['mình chưa hết buồn', 'console'],
+    ['vẫn chưa đỡ mệt', 'console'],
+    ['câu đó không sai rồi còn gì', null],
+    ['buồn cười ghê', 'chuckle'],
+    ['mình buồn quá', 'console'],
+  ])('%s → %s', (text, expected) => {
+    expect(gestureForUserMessage(text)).toBe(expected);
+  });
+});
+
+it.each([['hết buồn rồi', true], ['đỡ mệt rồi', true], ['mình chưa hết buồn', false], ['mình buồn quá', false]])(
+  'tin đã đỡ: %s → %s',
+  (text, expected) => expect(isRecovery(text)).toBe(expected),
+);

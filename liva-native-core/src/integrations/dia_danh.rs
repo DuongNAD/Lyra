@@ -9,6 +9,8 @@
 //! 51 m dưới chân núi).
 
 use crate::wake::normalize_for_match;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// (tỉnh, nơi tra, vĩ độ, kinh độ, bí danh đã bỏ dấu). Tỉnh để trống khi trùng tên nơi tra. Có cả tên
 /// tỉnh trước sáp nhập 2025 vì người dùng vẫn hỏi bằng tên cũ.
@@ -108,27 +110,204 @@ const DIA_DANH: [DiaDanh; 80] = [
 pub(super) fn khoa(ten: &str) -> String {
     let ten = ten.split(',').next().unwrap_or(ten).replace('Ð', "Đ");
     let k = normalize_for_match(&ten);
-    ["thanh pho ", "tp ", "tinh "]
-        .iter()
-        .find_map(|cap| k.strip_prefix(cap))
-        .unwrap_or(&k)
-        .to_string()
+    // "Quận 1" giữ nguyên: bỏ "quận" thì chỉ còn con số.
+    [
+        "thanh pho ",
+        "tp ",
+        "tinh ",
+        "huyen ",
+        "quan ",
+        "thi xa ",
+        "thi tran ",
+    ]
+    .iter()
+    .find_map(|cap| k.strip_prefix(cap))
+    .filter(|con| con.starts_with(char::is_alphabetic))
+    .unwrap_or(&k)
+    .to_string()
 }
 
+/// Tên để hỏi API: bỏ cấp hành chính và tỉnh đứng sau dấu phẩy, giữ nguyên dấu.
+pub(super) fn ten_de_tra(ten: &str) -> &str {
+    let dau = ten.split(',').next().unwrap_or(ten).trim();
+    let tu = tach_tu(dau);
+    let giu = tach_tu(&khoa(dau)).len();
+    tu.len()
+        .checked_sub(giu)
+        .and_then(|i| tu.get(i))
+        .map_or(dau, |(vi_tri, _)| &dau[*vi_tri..])
+}
+
+/// Các từ trong câu, kèm vị trí byte.
+pub(crate) fn tach_tu(cau: &str) -> Vec<(usize, &str)> {
+    cau.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| (t.as_ptr() as usize - cau.as_ptr() as usize, t))
+        .collect()
+}
+
+/// Tách thanh khỏi âm tiết, để "hoà" và "hòa" là một còn "vinh" và "vịnh" là hai.
+fn tach_thanh(tu: &str) -> (String, usize) {
+    const HANG: [&str; 12] = [
+        "aàáảãạ",
+        "ăằắẳẵặ",
+        "âầấẩẫậ",
+        "eèéẻẽẹ",
+        "êềếểễệ",
+        "iìíỉĩị",
+        "oòóỏõọ",
+        "ôồốổỗộ",
+        "ơờớởỡợ",
+        "uùúủũụ",
+        "ưừứửữự",
+        "yỳýỷỹỵ",
+    ];
+    let mut thanh = 0;
+    let goc = tu
+        .replace('Ð', "Đ")
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            for hang in HANG {
+                if let Some(i) = hang.chars().position(|h| h == c) {
+                    thanh = thanh.max(i);
+                    return hang.chars().next().unwrap_or(c);
+                }
+            }
+            c
+        })
+        .collect();
+    (goc, thanh)
+}
+
+/// Tên nơi cũng là từ thường hoặc tên người: chỉ nhận khi vị trí trong câu cho thấy là nơi chốn.
+const TRUNG_TU_THUONG: [&str; 3] = ["vinh", "hoa binh", "thai binh"];
+
+/// Một tên trong bảng, đã chuẩn hoá sẵn từng từ.
+struct TenSan {
+    khong_dau: Vec<String>,
+    thanh: Vec<(String, usize)>,
+    la_bi_danh: bool,
+}
+
+/// Tên theo từ đầu đã bỏ dấu. Hàm dò chạy ở mỗi câu hỏi thời tiết, chuẩn hoá lại cả bảng ở từng từ thì
+/// mất hơn 1 ms (bản debug).
+static TEN_THEO_TU_DAU: LazyLock<HashMap<String, Vec<TenSan>>> = LazyLock::new(|| {
+    let mut bang: HashMap<String, Vec<TenSan>> = HashMap::new();
+    for &(tinh, noi, _, _, bi_danh) in &DIA_DANH {
+        for (ten, la_bi_danh) in [(tinh, false), (noi, false)]
+            .into_iter()
+            .chain(bi_danh.iter().map(|b| (*b, true)))
+        {
+            let tu = tach_tu(ten);
+            let khong_dau: Vec<String> = tu.iter().map(|(_, t)| normalize_for_match(t)).collect();
+            if let Some(dau) = khong_dau.first() {
+                bang.entry(dau.clone()).or_default().push(TenSan {
+                    thanh: tu.iter().map(|(_, t)| tach_thanh(t)).collect(),
+                    khong_dau,
+                    la_bi_danh,
+                });
+            }
+        }
+    }
+    bang
+});
+
+/// Vị trí byte của mọi địa danh trong bảng có mặt trong câu, mỗi chỗ lấy tên dài nhất.
+///
+/// STT hay nghe nhầm chữ đứng trước tên ("ở Đà Nẵng" thành "tổ Đà Nẵng"), nên tìm chính cái tên thay
+/// vì dựa vào giới từ.
+pub(crate) fn tim_trong_cau(cau: &str) -> Vec<std::ops::Range<usize>> {
+    let tu = tach_tu(cau);
+    let khong_dau: Vec<String> = tu.iter().map(|(_, t)| normalize_for_match(t)).collect();
+    let thuong: Vec<String> = tu.iter().map(|(_, t)| t.to_lowercase()).collect();
+    let khop = |i: usize, ten: &TenSan| -> Option<usize> {
+        let n = ten.khong_dau.len();
+        let doan = tu.get(i..i + n)?;
+        if ten.khong_dau[..] != khong_dau[i..i + n] {
+            return None;
+        }
+        let dung_dau = ten
+            .thanh
+            .iter()
+            .zip(doan)
+            .all(|(a, (_, b))| *a == tach_thanh(b));
+        let viet_hoa = doan.iter().all(|(_, t)| t.starts_with(char::is_uppercase));
+        let chac = ten.la_bi_danh
+            || dung_dau
+            || doan.iter().all(|(_, t)| t.is_ascii())
+            || (n > 1 && viet_hoa);
+        if !chac {
+            return None;
+        }
+        // Tên người: "Khánh Hoà ơi", "anh Thái Nguyên hỏi".
+        let ke = thuong.get(i + n).map(String::as_str);
+        let xung_ho = i > 0
+            && matches!(
+                thuong[i - 1].as_str(),
+                "anh" | "chị" | "bạn" | "em" | "cô" | "chú" | "bác" | "ông" | "bà"
+            );
+        if ke == Some("ơi") || (xung_ho && matches!(ke, Some("hỏi" | "nói" | "bảo" | "nhờ")))
+        {
+            return None;
+        }
+        if TRUNG_TU_THUONG.contains(&khong_dau[i..i + n].join(" ").as_str()) {
+            let truoc = i.checked_sub(1).map(|j| thuong[j].as_str());
+            let noi_chon = matches!(
+                truoc,
+                Some("ở" | "tại" | "tiết" | "phố" | "tỉnh" | "tổ" | "trời")
+            );
+            let di_chuyen = matches!(
+                truoc,
+                None | Some(
+                    "đi" | "vào" | "ra" | "về" | "tới" | "đến" | "và" | "hay" | "nay" | "mai"
+                )
+            );
+            if ke == Some("à") || !(noi_chon || (viet_hoa && di_chuyen)) {
+                return None;
+            }
+        }
+        Some(n)
+    };
+    let mut thay = Vec::new();
+    let mut i = 0;
+    while i < tu.len() {
+        let dai = TEN_THEO_TU_DAU
+            .get(&khong_dau[i])
+            .and_then(|ds| ds.iter().filter_map(|ten| khop(i, ten)).max());
+        // "Đường Điện Biên Phủ" là tên đường.
+        if let Some(n) = dai
+            && (i == 0 || thuong[i - 1] != "đường")
+        {
+            let (cuoi, t) = tu[i + n - 1];
+            thay.push(tu[i].0..cuoi + t.len());
+        }
+        i += dai.unwrap_or(1);
+    }
+    thay
+}
+
+/// Khoá của [`tra`]: nơi tra, tỉnh và bí danh.
+static NOI_THEO_KHOA: LazyLock<HashMap<String, (f64, f64, String)>> = LazyLock::new(|| {
+    let mut bang = HashMap::new();
+    for &(tinh, noi, lat, lon, bi_danh) in &DIA_DANH {
+        let mut them = |k: String, nhan: String| {
+            bang.entry(k).or_insert((lat, lon, nhan));
+        };
+        them(khoa(noi), noi.to_string());
+        if !tinh.is_empty() {
+            them(khoa(tinh), format!("{noi}, {tinh}"));
+        }
+        for b in bi_danh {
+            them(b.to_string(), noi.to_string());
+        }
+    }
+    bang
+});
+
 /// Toạ độ và tên để đọc lên. Hỏi cả tỉnh thì ghi rõ thành phố đã tra: "Đà Lạt, Lâm Đồng".
-pub(super) fn tra(ten: &str) -> Option<(f64, f64, String)> {
-    let k = khoa(ten);
-    DIA_DANH.iter().find_map(|&(tinh, noi, lat, lon, bi_danh)| {
-        if khoa(noi) == k {
-            return Some((lat, lon, noi.to_string()));
-        }
-        if !tinh.is_empty() && khoa(tinh) == k {
-            return Some((lat, lon, format!("{noi}, {tinh}")));
-        }
-        bi_danh
-            .contains(&k.as_str())
-            .then(|| (lat, lon, noi.to_string()))
-    })
+pub(crate) fn tra(ten: &str) -> Option<(f64, f64, String)> {
+    NOI_THEO_KHOA.get(&khoa(ten)).cloned()
 }
 
 /// Tên nước ngoài viết theo tiếng Việt mà Open-Meteo không biết hoặc hiểu nhầm.
@@ -177,6 +356,20 @@ pub(super) fn chon<'a>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ten_de_tra_bo_cap_hanh_chinh_va_tinh() {
+        for (hoi, tra) in [
+            ("huyện Mai Châu", "Mai Châu"),
+            ("Mai Châu, Hoà Bình", "Mai Châu"),
+            ("thị trấn Mèo Vạc", "Mèo Vạc"),
+            ("Quận 1", "Quận 1"),
+            ("Tokyo", "Tokyo"),
+            ("", ""),
+        ] {
+            assert_eq!(ten_de_tra(hoi), tra, "{hoi}");
+        }
+    }
 
     #[test]
     fn tra_dung_noi_cho_ten_tinh_bi_danh_va_ten_khong_dau() {

@@ -17,8 +17,10 @@
  * - Full backward compatibility with Use3DModelReturn and AvatarEngineApi
  */
 
+import type { GestureSource, MoveReason, MoveRequest } from '../utils/avatarDirector';
 import { maxRenderPixels } from '../utils/renderPixelBudget';
 import type { GroundWeather } from '../utils/groundWeather';
+import { prefersReducedMotion } from '../utils/avatarSky';
 import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type Ref } from 'vue';
 import type * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
@@ -56,7 +58,11 @@ export interface ScreenBoundsRect {
   height: number;
 }
 
-export type AvatarDemoteLevel = 'normal' | 'eco' | 'freeze' | 'preempted';
+/**
+ * `rest`: nhân vật vẫn thở nhưng vẽ chậm (`REST_MAX_FPS`), dùng khi cốc ngủ và màn gần đen.
+ * Khác `eco` (sàn 30 FPS vì người dùng vẫn đang nhìn, U31) và `freeze` (đứng hình).
+ */
+export type AvatarDemoteLevel = 'normal' | 'eco' | 'rest' | 'freeze' | 'preempted';
 
 export type AvatarWorkerInbound =
   | {
@@ -72,6 +78,7 @@ export type AvatarWorkerInbound =
       cameraFraming?: CupCameraFramingMode;
       cupCoolRim?: boolean;
       speechGesturesEnabled?: boolean;
+      reducedMotion?: boolean;
     }
   | { type: 'LOAD_MODEL'; modelPath: string }
   | { type: 'LOAD_ANIMATIONS'; paths?: Partial<Record<AvatarClipState, string>> }
@@ -79,6 +86,7 @@ export type AvatarWorkerInbound =
   | { type: 'VISIBILITY_CHANGE'; visible: boolean }
   | { type: 'SET_ECO_MODE'; eco: boolean; demoteLevel?: AvatarDemoteLevel }
   | { type: 'SET_FOOT_PLANT'; enabled: boolean }
+  | { type: 'USER_TYPING' }
   | { type: 'SYNC_CLOCK'; clockOffset: number }
   | { type: 'SCHEDULE_CHUNK'; startTimeSec: number; durationSec: number }
   | { type: 'SET_VISEME_TIMELINE'; turnEpoch: number; cues: VisemeCue[] }
@@ -91,18 +99,20 @@ export type AvatarWorkerInbound =
   | { type: 'SET_GROUND'; weather: GroundWeather | null }
   | { type: 'SET_FACING'; direction: 1 | -1; turned: boolean }
   | { type: 'SET_LOCOMOTION'; state: LocomotionState; motionWeight?: number }
-  | { type: 'LOCOMOTION_MOVE_TO'; x: number; y: number; run?: boolean }
+  | { type: 'LOCOMOTION_MOVE_TO'; x: number; y: number; run?: boolean; reason?: MoveReason; byUser?: boolean }
   | { type: 'LOCOMOTION_TELEPORT'; x: number; y: number }
   | { type: 'LOCOMOTION_JUMP' }
   | { type: 'LOCOMOTION_STOP' }
-  | { type: 'LOCOMOTION_SET_WANDER'; enabled: boolean }
-  | { type: 'SET_DANGLE'; active: boolean; velocityX?: number }
-  | { type: 'PLAY_GESTURE'; name: GestureName }
+  | { type: 'SET_DANGLE'; active: boolean; pointer?: { x: number; y: number } }
+  | { type: 'PLAY_GESTURE'; name: GestureName; source?: GestureSource }
+  | { type: 'SET_PENDING'; active: boolean }
+  | { type: 'SET_SCREEN'; open: boolean }
+  | { type: 'USER_TEXT'; text: string }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_SPEAKING'; active: boolean }
-  | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number }
+  | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number; clause?: boolean }
   | { type: 'SET_SPEECH_GESTURES_ENABLED'; enabled: boolean }
   | { type: 'NOTIFY_USER_SPEECH_PAUSE'; pauseDurationMs?: number }
   | { type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY'; pauseDurationMs?: number }
@@ -472,11 +482,18 @@ function createGlobalFlagChannel(propName: string): GlobalFlagChannel {
   };
 }
 
-const VALID_DEMOTE_LEVELS = new Set<AvatarDemoteLevel>(['normal', 'eco', 'freeze', 'preempted']);
+const VALID_DEMOTE_LEVELS = new Set<AvatarDemoteLevel>([
+  'normal',
+  'eco',
+  'rest',
+  'freeze',
+  'preempted',
+]);
 
 const footPlantGlobalChannel = createGlobalFlagChannel('LIVA_FOOT_PLANT');
 const ecoModeGlobalChannel = createGlobalFlagChannel('LIVA_ECO_MODE');
 const demoteLevelGlobalChannel = createGlobalFlagChannel('LIVA_AVATAR_DEMOTE_LEVEL');
+const TYPING_SIGNAL_MS = 5000;
 
 /** Đọc cờ runtime `globalThis.LIVA_FOOT_PLANT` (mặc định BẬT khi `undefined`). */
 export function readFootPlantFlag(): boolean {
@@ -556,7 +573,7 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   // Lifecycle & High-Resolution Clock Sync APIs
   setListening: (active: boolean) => void;
   setSpeaking: (active: boolean) => void;
-  setSpeechText: (text: string, durationMs?: number) => void;
+  setSpeechText: (text: string, durationMs?: number, clause?: boolean) => void;
   setSpeechGesturesEnabled: (enabled: boolean) => void;
   initBridge: (canvasEl?: HTMLCanvasElement | null, width?: number, height?: number) => boolean;
   syncClock: (clockOffset: number) => void;
@@ -575,7 +592,6 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   locomotionTeleport: (x: number, y: number) => void;
   locomotionJump: () => void;
   locomotionStop: () => void;
-  locomotionSetWander: (enabled: boolean) => void;
   onLocomotionSnapshot: (cb: ((snap: LocomotionSnapshot) => void) | null) => void;
   getLocomotionSnapshot: () => LocomotionSnapshot | null;
   getBlinkTelemetry: () => BlinkTelemetrySnapshot | null;
@@ -865,6 +881,23 @@ export function useAvatarWorkerBridge(
     visibilityListenerAttached = false;
   }
 
+  // Worker không nghe được bàn phím. Chỉ báo "có gõ" (không kèm phím nào), thưa hơn BUSY_HAND_MS.
+  let lastTypingSent = -Infinity;
+  function handleTyping(): void {
+    const now = Date.now();
+    if (now - lastTypingSent < TYPING_SIGNAL_MS) return;
+    if (postToWorker({ type: 'USER_TYPING' })) lastTypingSent = now;
+  }
+
+  function attachTypingListener(): void {
+    if (typeof window !== 'undefined') window.addEventListener('keydown', handleTyping);
+  }
+
+  function detachTypingListener(): void {
+    if (typeof window !== 'undefined') window.removeEventListener('keydown', handleTyping);
+    lastTypingSent = -Infinity;
+  }
+
   function handleWindowPageHide(): void {
     dispose({ immediate: true });
   }
@@ -1147,6 +1180,7 @@ export function useAvatarWorkerBridge(
       postToWorker(
         {
           type: 'INIT',
+          ...(prefersReducedMotion() ? { reducedMotion: true } : {}),
           canvas: offscreen,
           width: w,
           height: h,
@@ -1166,6 +1200,7 @@ export function useAvatarWorkerBridge(
 
       attachVisibilityListener();
       attachPageHideListener();
+      attachTypingListener();
       attachFootPlantSync();
       attachEcoModeSync();
 
@@ -1331,7 +1366,7 @@ export function useAvatarWorkerBridge(
 
   function locomotionMoveTo(x: number, y: number, opts?: MoveOptions) {
     if (!isWorkerActive.value) return;
-    postToWorker({ type: 'LOCOMOTION_MOVE_TO', x, y, run: opts?.run });
+    postToWorker({ type: 'LOCOMOTION_MOVE_TO', x, y, run: opts?.run, reason: opts?.reason, byUser: opts?.byUser });
   }
 
   function locomotionTeleport(x: number, y: number) {
@@ -1351,11 +1386,6 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'LOCOMOTION_STOP' });
   }
 
-  function locomotionSetWander(enabled: boolean) {
-    if (!isWorkerActive.value) return;
-    postToWorker({ type: 'LOCOMOTION_SET_WANDER', enabled });
-  }
-
   function onLocomotionSnapshot(cb: ((snap: LocomotionSnapshot) => void) | null) {
     locomotionSnapshotCb = cb;
   }
@@ -1364,20 +1394,53 @@ export function useAvatarWorkerBridge(
     return lastWorkerLocomotion ? { ...lastWorkerLocomotion } : null;
   }
 
-  function setDangleState(active: boolean, velocityX = 0) {
+  function setDangleState(active: boolean, pointer?: { x: number; y: number }) {
     if (!isWorkerActive.value) {
-      runFallback((m) => m.setDangleState(active, velocityX));
+      runFallback((m) => m.setDangleState(active, pointer));
       return;
     }
-    postToWorker({ type: 'SET_DANGLE', active, velocityX });
+    postToWorker({ type: 'SET_DANGLE', active, pointer });
   }
 
-  function playGesture(name: GestureName) {
+  function playGesture(name: GestureName, source?: GestureSource) {
     if (!isWorkerActive.value) {
-      runFallback((m) => m.playGesture(name));
+      runFallback((m) => m.playGesture(name, source));
       return;
     }
-    postToWorker({ type: 'PLAY_GESTURE', name });
+    postToWorker({ type: 'PLAY_GESTURE', name, source });
+  }
+
+  function setPending(active: boolean) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setPending?.(active));
+      return;
+    }
+    postToWorker({ type: 'SET_PENDING', active });
+  }
+
+  function setScreenOpen(open: boolean) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setScreenOpen?.(open));
+      return;
+    }
+    postToWorker({ type: 'SET_SCREEN', open });
+  }
+
+  function noteUserText(text: string) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.noteUserText?.(text));
+      return;
+    }
+    postToWorker({ type: 'USER_TEXT', text });
+  }
+
+  /** Đường dự phòng giữ locomotion ở luồng chính nên hỏi bộ điều phối ngay tại đây. */
+  function requestMove(request: MoveRequest): MoveRequest | null {
+    return fallbackModel?.requestMove ? fallbackModel.requestMove(request) : request;
+  }
+
+  function setMoveHandler(handler: ((move: MoveRequest) => void) | null) {
+    if (!isWorkerActive.value) runFallback((m) => m.setMoveHandler?.(handler));
   }
 
   /** Worker tự chặn nhảy theo tâm trạng; chỉ đường dự phòng cần hỏi ở luồng chính. */
@@ -1756,11 +1819,11 @@ export function useAvatarWorkerBridge(
     }
   }
 
-  function setSpeechText(text: string, durationMs?: number): void {
+  function setSpeechText(text: string, durationMs?: number, clause?: boolean): void {
     if (isWorkerActive.value) {
-      postToWorker({ type: 'SET_SPEECH_TEXT', text, durationMs });
+      postToWorker({ type: 'SET_SPEECH_TEXT', text, durationMs, clause });
     } else if (fallbackModel) {
-      fallbackModel.setSpeechText?.(text, durationMs);
+      fallbackModel.setSpeechText?.(text, durationMs, clause);
     }
   }
 
@@ -1823,6 +1886,7 @@ export function useAvatarWorkerBridge(
     watchedCanvas = null;
     detachVisibilityListener();
     detachPageHideListener();
+    detachTypingListener();
     detachFootPlantSync();
     detachEcoModeSync();
     if (bridgeRafId !== null) {
@@ -1926,7 +1990,6 @@ export function useAvatarWorkerBridge(
     locomotionTeleport,
     locomotionJump,
     locomotionStop,
-    locomotionSetWander,
     onLocomotionSnapshot,
     getLocomotionSnapshot,
     getBlinkTelemetry: () => {
@@ -1949,6 +2012,11 @@ export function useAvatarWorkerBridge(
     },
     setDangleState,
     playGesture,
+    setPending,
+    setScreenOpen,
+    noteUserText,
+    requestMove,
+    setMoveHandler,
     allowsJump,
     setInspecting,
     setThinking,

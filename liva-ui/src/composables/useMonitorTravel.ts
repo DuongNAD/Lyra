@@ -7,14 +7,14 @@
  */
 import { onUnmounted, ref, type Ref } from 'vue';
 import { logger } from '../utils/logger';
+import type { MoveOptions } from './useAvatarLocomotion';
 
 export type MonitorDirection = 'left' | 'right' | 'up' | 'down';
 type Neighbours = Record<MonitorDirection, string | null>;
 
 export interface MonitorTravelEngine {
-  moveTo?: (x: number, y: number, options?: { run?: boolean }) => void;
+  moveTo?: (x: number, y: number, options?: MoveOptions) => void;
   teleport?: (x: number, y: number) => void;
-  setWander?: (enabled: boolean) => void;
   locomotionSnapshot?: () => { x: number; y: number };
 }
 
@@ -23,20 +23,15 @@ export interface MonitorTravelOptions {
   invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
   /** Đang nghĩ, dùng công cụ, bị kéo…: không tự ý bỏ đi sang màn khác. */
   isBusy: () => boolean;
-  restoreWander: () => void;
-  /** Người dùng đã bật tự đi lại; tắt thì không tự sang màn khác (kéo thả vẫn sang được). */
-  isWanderEnabled: () => boolean;
   random?: () => number;
 }
 
 export const MONITOR_FADE_MS = 180;
-/** Tự đi sang màn khác thưa thôi: người dùng cần biết tìm Lyra ở đâu. */
-export const MONITOR_STROLL_MIN_MS = 120_000;
-export const MONITOR_STROLL_MAX_MS = 420_000;
 const ARRIVE_POLL_MS = 120;
 const ARRIVE_TIMEOUT_MS = 20_000;
 const EDGE_LEFT = 0.06;
 const EDGE_RIGHT = 0.94;
+const WALK: MoveOptions = { reason: 'đổi-màn', byUser: true };
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
@@ -56,7 +51,6 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
   /** Một lần dời cửa sổ tại một thời điểm, dù đi bộ hay đang kéo. */
   let moveInFlight = false;
   let disposed = false;
-  let strollTimer: ReturnType<typeof setTimeout> | null = null;
 
   async function refresh(): Promise<void> {
     try {
@@ -100,7 +94,7 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
   }
 
   async function walkTo(edge: number): Promise<boolean> {
-    options.engineRef.value?.moveTo?.(edge, 1);
+    options.engineRef.value?.moveTo?.(edge, 1, WALK);
     for (let waited = 0; waited < ARRIVE_TIMEOUT_MS; waited += ARRIVE_POLL_MS) {
       await sleep(ARRIVE_POLL_MS);
       if (disposed || options.isBusy()) return false;
@@ -115,16 +109,14 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
   async function stroll(direction: 'left' | 'right'): Promise<boolean> {
     if (travelling || disposed || !neighbours.value?.[direction] || options.isBusy()) return false;
     travelling = true;
-    options.engineRef.value?.setWander?.(false);
     try {
       if (!(await walkTo(direction === 'left' ? EDGE_LEFT : EDGE_RIGHT))) return false;
       const moved = await cross(direction);
       const inward = 0.2 + random() * 0.4;
-      if (!disposed) options.engineRef.value?.moveTo?.(direction === 'left' ? 1 - inward : inward, 1);
+      if (!disposed) options.engineRef.value?.moveTo?.(direction === 'left' ? 1 - inward : inward, 1, WALK);
       return moved;
     } finally {
       travelling = false;
-      if (!disposed) options.restoreWander();
     }
   }
 
@@ -143,25 +135,12 @@ export function useMonitorTravel(options: MonitorTravelOptions) {
     }
   }
 
-  function scheduleStroll() {
-    if (disposed) return;
-    const wait = MONITOR_STROLL_MIN_MS + random() * (MONITOR_STROLL_MAX_MS - MONITOR_STROLL_MIN_MS);
-    strollTimer = setTimeout(() => {
-      const sides = (['left', 'right'] as const).filter((side) => neighbours.value?.[side]);
-      const side = options.isWanderEnabled() ? sides[Math.floor(random() * sides.length)] : undefined;
-      void (side ? stroll(side) : Promise.resolve(false)).finally(scheduleStroll);
-    }, wait);
-  }
-
   async function start(): Promise<void> {
     await refresh();
-    if (strollTimer === null) scheduleStroll();
   }
 
   function stop() {
     disposed = true;
-    if (strollTimer) clearTimeout(strollTimer);
-    strollTimer = null;
   }
 
   onUnmounted(stop);

@@ -207,8 +207,9 @@ describe('VRMEngine.vue', () => {
     expect(loadModelMock).toHaveBeenCalledWith('file:///C:/models/my-avatar.vrm');
   });
 
-  it('thử bellatrix-0.2.5-can-mat.vrm trước rồi rơi về to15, k184 và Liva.vrm khi bật preferBellatrix nhưng thiếu tệp', async () => {
+  it('thử bellatrix-0.2.6.vrm trước rồi rơi về 0.2.5, to15, k184 và Liva.vrm khi bật preferBellatrix nhưng thiếu tệp', async () => {
     loadModelMock
+      .mockRejectedValueOnce(new Error('404 Not Found'))
       .mockRejectedValueOnce(new Error('404 Not Found'))
       .mockRejectedValueOnce(new Error('404 Not Found'))
       .mockRejectedValueOnce(new Error('404 Not Found'))
@@ -221,10 +222,11 @@ describe('VRMEngine.vue', () => {
     });
     await flushPromises();
 
-    expect(loadModelMock).toHaveBeenNthCalledWith(1, '/models/vrm/bellatrix-0.2.5-can-mat.vrm');
-    expect(loadModelMock).toHaveBeenNthCalledWith(2, '/models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
-    expect(loadModelMock).toHaveBeenNthCalledWith(3, '/models/vrm/bellatrix-0.2.0-k184.vrm');
-    expect(loadModelMock).toHaveBeenNthCalledWith(4, '/models/vrm/Liva.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(1, '/models/vrm/bellatrix-0.2.6.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(2, '/models/vrm/bellatrix-0.2.5-can-mat.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(3, '/models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(4, '/models/vrm/bellatrix-0.2.0-k184.vrm');
+    expect(loadModelMock).toHaveBeenNthCalledWith(5, '/models/vrm/Liva.vrm');
   });
 
   it('should expose start/stop lip sync APIs', async () => {
@@ -354,6 +356,25 @@ describe('VRMEngine.vue', () => {
     expect(captureFrameMock).toHaveBeenCalled();
   });
 
+  it('gọi thử động tác bằng sự kiện liva:try-gesture, gỡ khi unmount', async () => {
+    const wrapper = mount(VRMEngine, {
+      props: { modelConfig: { filename: 'avatar.vrm' } },
+    });
+    await flushPromises();
+    const tryGesture = (detail: Record<string, string>) =>
+      window.dispatchEvent(new CustomEvent('liva:try-gesture', { detail }));
+
+    // Các bài trước để lại thể hiện còn gắn, nên so số lần gọi trước và sau khi gỡ.
+    tryGesture({ gesture: 'fan_hot' });
+    const mounted = playGestureMock.mock.calls.length;
+    expect(playGestureMock).toHaveBeenCalledWith('fan_hot', undefined);
+
+    wrapper.unmount();
+    playGestureMock.mockClear();
+    tryGesture({ gesture: 'fan_hot' });
+    expect(playGestureMock).toHaveBeenCalledTimes(mounted - 1);
+  });
+
   it('should clean up on unmount', async () => {
     const wrapper = mount(VRMEngine, {
       props: { modelConfig: { filename: 'avatar.vrm' } },
@@ -377,18 +398,57 @@ describe('VRMEngine.vue', () => {
     canvas.element.dispatchEvent(new PointerEvent('pointerdown', { clientX: 500, clientY: 500, button: 0 }));
     window.dispatchEvent(new PointerEvent('pointermove', { clientX: 520, clientY: 480 }));
 
-    expect(setDangleStateMock).toHaveBeenCalledWith(true, expect.any(Number));
+    expect(setDangleStateMock).toHaveBeenCalledWith(true, { x: expect.any(Number), y: expect.any(Number) });
 
     // 2. Thả chuột để ném avatar về góc
     window.dispatchEvent(new PointerEvent('pointerup', { clientX: 520, clientY: 480 }));
-    expect(setDangleStateMock).toHaveBeenCalledWith(false, 0);
-    expect(playGestureMock).toHaveBeenCalledWith('nod');
+    expect(setDangleStateMock.mock.lastCall?.[0]).toBe(false);
+    // Thả không gật đầu
+    expect(playGestureMock).not.toHaveBeenCalled();
 
     // 3. Gọi dockToCorner() trực tiếp
     expect((wrapper.vm as any).dockToCorner).toBeDefined();
     (wrapper.vm as any).dockToCorner('left');
     (wrapper.vm as any).dockToCorner('right');
     expect(triggerMotionMock).toHaveBeenCalled();
+  });
+
+  it('cốc: chạm Lyra ngay sau khi thả không mất lượt đi về chỗ cũ, kéo lại thì huỷ', async () => {
+    const wrapper = mount(VRMEngine, {
+      props: { modelConfig: { filename: 'avatar.vrm' }, releaseTo: 'home', screenPos: { x: 0.5, y: 1 } },
+    });
+    await flushPromises();
+    const canvas = wrapper.find('canvas').element;
+    const fire = (target: EventTarget, type: string, clientX: number) =>
+      target.dispatchEvent(new PointerEvent(type, { clientX, clientY: 400, button: 0 }));
+    const drag = () => {
+      fire(canvas, 'pointerdown', 500);
+      fire(window, 'pointermove', 900);
+      fire(window, 'pointerup', 900);
+    };
+    const tap = () => {
+      fire(canvas, 'pointerdown', 900);
+      fire(window, 'pointerup', 900);
+    };
+    const update = setFrameUpdateMock.mock.calls[0]![0] as (delta: number) => void;
+    const walkHome = () => {
+      vi.advanceTimersByTime(2000);
+      for (let i = 0; i < 300; i += 1) update(1 / 60);
+      return setScreenPositionMock.mock.lastCall![0] as number;
+    };
+
+    drag();
+    tap();
+    expect(walkHome()).toBeCloseTo(0.5, 1);
+
+    // Kéo thật lần nữa trong lúc chờ thì lượt hẹn cũ bị huỷ: không đi trong lúc đang cầm
+    drag();
+    vi.advanceTimersByTime(1000);
+    fire(canvas, 'pointerdown', 900);
+    fire(window, 'pointermove', 200);
+    expect(walkHome()).toBeLessThan(0.3);
+    fire(window, 'pointerup', 200);
+    wrapper.unmount();
   });
 
   it('hỗ trợ click đúp (dblclick) để né tức thời sang góc đối diện', async () => {

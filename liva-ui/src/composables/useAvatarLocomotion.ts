@@ -9,6 +9,7 @@
  * Mọi toạ độ đều chuẩn hoá [0,1] theo khung nhìn: (0,0) góc trái trên,
  * y tính theo CHÂN nhân vật. Khớp thẳng với setScreenPosition() của use3DModel.
  */
+import type { MoveReason } from '../utils/avatarDirector';
 import type { LocomotionState } from "./useAvatarAnimation";
 
 export interface LocomotionSnapshot {
@@ -31,6 +32,10 @@ export interface LocomotionSnapshot {
 export interface MoveOptions {
   /** Chạy thay vì đi bộ */
   run?: boolean;
+  /** Lý do đi; bộ điều phối từ chối lệnh không có lý do. */
+  reason?: MoveReason;
+  /** Người dùng trực tiếp ra lệnh. */
+  byUser?: boolean;
 }
 
 export interface LocomotionOptions {
@@ -38,8 +43,6 @@ export interface LocomotionOptions {
   start?: { x: number; y: number };
   /** Biên di chuyển, mặc định chừa mép để nhân vật không dính cạnh màn hình */
   bounds?: { minX: number; maxX: number; minY: number; maxY: number };
-  /** Nguồn ngẫu nhiên — thay được để kiểm thử tất định */
-  random?: () => number;
 }
 
 export interface AvatarLocomotionApi {
@@ -51,9 +54,6 @@ export interface AvatarLocomotionApi {
   teleport: (x: number, y: number) => void;
   jump: () => void;
   stop: () => void;
-  /** Bật/tắt tự đi lang thang khi rảnh */
-  setWander: (enabled: boolean) => void;
-  isWandering: () => boolean;
   update: (delta: number) => LocomotionSnapshot;
   reset: () => void;
 }
@@ -65,6 +65,7 @@ const WALK_ACCELERATION = 0.28;
 const RUN_ACCELERATION = 0.75;
 const WALK_DECELERATION = 0.34;
 const RUN_DECELERATION = 0.9;
+const DROP_ACCELERATION = 2.5;
 /** Coi như đã tới nơi khi còn cách dưới ngưỡng này */
 const ARRIVE_EPSILON = 0.004;
 
@@ -75,9 +76,6 @@ const JUMP_SECONDS = 1.1;
 /** Độ cao đỉnh nhảy, theo phần chiều cao màn hình (khoảng 28 cm trên nhân vật) */
 const JUMP_HEIGHT = 0.045;
 
-/** Khoảng nghỉ giữa hai chặng lang thang (giây) */
-const WANDER_PAUSE_MIN = 2.5;
-const WANDER_PAUSE_MAX = 7;
 
 const DEFAULT_BOUNDS = { minX: 0.06, maxX: 0.94, minY: 0.55, maxY: 1 };
 
@@ -87,7 +85,6 @@ function clamp(value: number, min: number, max: number): number {
 
 export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLocomotionApi {
   const bounds = { ...DEFAULT_BOUNDS, ...options.bounds };
-  const random = options.random ?? Math.random;
   const startX = options.start?.x ?? 0.85;
   const startY = options.start?.y ?? 1;
 
@@ -103,8 +100,6 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
 
   let jumpTime: number | null = null;
 
-  let wander = false;
-  let wanderPause = 0;
   let lastStepDistance = 0;
 
   function currentY(): number {
@@ -114,9 +109,12 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
     return groundY - JUMP_HEIGHT * 4 * p * (1 - p);
   }
 
+  /** Chỉ còn hạ xuống sàn (vừa được thả tay): rơi thẳng, không bước đi giữa không trung. */
+  const isDropping = () => targetX === x && targetY !== null && targetY > groundY;
+
   function currentState(): LocomotionState {
     if (jumpTime !== null) return "jump";
-    if (targetX === null && targetY === null) return "idle";
+    if (isDropping() || (targetX === null && targetY === null)) return "idle";
     return running ? "run" : "walk";
   }
 
@@ -172,12 +170,6 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
     lastStepDistance = 0;
   }
 
-  function pickWanderTarget() {
-    const nextX = bounds.minX + random() * (bounds.maxX - bounds.minX);
-    // Tự đi thì chỉ đi bộ trên mặt sàn; chạy dành cho lệnh của người dùng.
-    moveTo(nextX, bounds.maxY);
-  }
-
   function update(delta: number): LocomotionSnapshot {
     lastStepDistance = 0;
     if (delta > 0 && jumpTime !== null) {
@@ -194,7 +186,11 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
       const dy = goalY - groundY;
       const distance = Math.hypot(dx, dy);
 
-      if (distance <= ARRIVE_EPSILON) {
+      if (isDropping()) {
+        currentSpeed += DROP_ACCELERATION * delta;
+        groundY = Math.min(goalY, groundY + currentSpeed * delta);
+        if (groundY >= goalY) stop();
+      } else if (distance <= ARRIVE_EPSILON) {
         x = goalX;
         groundY = goalY;
         stop();
@@ -216,14 +212,6 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
       }
     }
 
-    if (wander && targetX === null && targetY === null && jumpTime === null) {
-      wanderPause -= delta;
-      if (wanderPause <= 0) {
-        pickWanderTarget();
-        wanderPause = WANDER_PAUSE_MIN + random() * (WANDER_PAUSE_MAX - WANDER_PAUSE_MIN);
-      }
-    }
-
     return snapshot();
   }
 
@@ -236,8 +224,6 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
     running = false;
     currentSpeed = 0;
     jumpTime = null;
-    wander = false;
-    wanderPause = 0;
     lastStepDistance = 0;
   }
 
@@ -248,11 +234,6 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
     teleport,
     jump,
     stop,
-    setWander: (enabled: boolean) => {
-      wander = enabled;
-      if (enabled && wanderPause <= 0) wanderPause = WANDER_PAUSE_MIN;
-    },
-    isWandering: () => wander,
     update,
     reset,
   };

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AvatarWorkerInbound, AvatarWorkerOutbound } from '../avatarWorker';
 import { simplex2D as sharedSimplex2D } from '../../utils/openSimplexNoise';
-import { DANGLE_EXPRESSION_WEIGHTS } from '../../utils/avatarDangle';
 
 interface MockExpressionManager {
   values: Record<string, number>;
@@ -516,16 +515,13 @@ describe('avatarWorker.ts', () => {
       windowOffset: { x: 0.1, y: 0.1 },
     });
 
-    await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 120 });
-    expect(latestVrm?.expressionManager.values.surprised).toBe(DANGLE_EXPRESSION_WEIGHTS.surprised);
-    expect(latestVrm?.expressionManager.values.oh).toBe(DANGLE_EXPRESSION_WEIGHTS.oh);
-    expect(latestVrm?.expressionManager.values.aa).toBe(DANGLE_EXPRESSION_WEIGHTS.aa);
-    // K212 parity: SET_DANGLE không ghi đè kênh blink (tránh xung đột với naturalBlink).
+    await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, pointer: { x: 0.5, y: 0.4 } });
+    expect(mockAnimApi.setState).toHaveBeenCalledWith('dangle');
+    // Biểu cảm do avatarScruff ghi trong khung vẽ; SET_DANGLE không đụng kênh blink (K212)
     expect(latestVrm?.expressionManager.values.blink).toBeUndefined();
     mockAnimApi.getState.mockReturnValue('dangle');
     await dispatchWorkerMessage({ type: 'SET_DANGLE', active: false });
-    expect(latestVrm?.expressionManager.values.surprised).toBe(0);
-    expect(latestVrm?.expressionManager.values.oh).toBe(0);
+    expect(mockAnimApi.setState).toHaveBeenLastCalledWith('idle');
 
     mockAnimApi.setThinking.mockClear();
     await dispatchWorkerMessage({ type: 'SET_THINKING', active: true });
@@ -807,7 +803,7 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
 
-  it('STOP_AUDIO_LIP_SYNC đưa isAudioActive về false để micro-expression và idle throttle chạy lại (Điểm 8)', async () => {
+  it('STOP_AUDIO_LIP_SYNC đưa isAudioActive về false để idle throttle chạy lại (Điểm 8)', async () => {
     await dispatchWorkerMessage({
       type: 'INIT',
       canvas: {} as OffscreenCanvas,
@@ -849,12 +845,6 @@ describe('avatarWorker.ts', () => {
     const rendersIdle = mockRendererRender.mock.calls.length;
     runStep(0.016, 16);
     expect(mockRendererRender.mock.calls.length).toBe(rendersIdle);
-
-    // Đẩy đủ thời gian (> nextMicroExprAt = 5 + 0.1*8 = 5.8s) -> updateMicroExpressions phải chạy lại
-    for (let i = 0; i < 70; i++) {
-      runStep(0.1, 50);
-    }
-    expect(latestVrm?.expressionManager.values.happy ?? 0).toBeGreaterThan(0);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
@@ -1108,8 +1098,9 @@ describe('avatarWorker.ts', () => {
     mockAnimApi.getThinkingWeight.mockReturnValue(0.6);
 
     await dispatchWorkerMessage({ type: 'SET_FACE_TRACKING_ACTIVE', active: true });
-    mockDeltaQueue = [0.25, 0.25, 0.25];
-    for (let i = 0; i < 3; i++) {
+    // Mặt nạ tiếp xúc rút dần trong CONTACT_FADE_S, mỗi khung tính tối đa 0,1 s.
+    mockDeltaQueue = [0.25, 0.25, 0.25, 0.25, 0.25];
+    for (let i = 0; i < 5; i++) {
       const cb = rafQueue.shift();
       if (!cb) break;
       nowMs += 40;
@@ -1325,7 +1316,8 @@ describe('avatarWorker.ts', () => {
     });
 
     // dt = 0.1s (ngưỡng kẹp delta) đưa idleTime = 0.1s -> sin(0.1 * π/2) * 0.008 ≈ +0.001251 rad nếu còn thở thủ tục
-    stepFrame(0.1, 100);
+    // Lớp đứng yên rút dần khỏi xương khi clip tiếp quản.
+    for (let i = 0; i < 5; i += 1) stepFrame(0.1, 100);
     expect(sawCleanResetBeforeClip).toBe(true);
 
     const spine = latestVrm!.humanoid.getNormalizedBoneNode('spine')!;
@@ -1423,13 +1415,13 @@ describe('avatarWorker.ts', () => {
     expect(spine.rotation.x).toBeCloseTo(0.06, 6);
     expect(head.rotation.x).toBeCloseTo(-0.06 * 0.6, 6);
 
-    // 3. Trạng thái bị xách gáy (dangle): luôn áp góc uốn lưng +0.16 và chúc đầu -0.12
+    // 3. Trạng thái bị xách gáy (dangle): lớp đi/chạy đứng ngoài, dáng do avatarScruff đặt
     mockAnimApi.getMotionWeight.mockReturnValue(0);
-    await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, velocityX: 0 });
+    await dispatchWorkerMessage({ type: 'SET_DANGLE', active: true, });
     mockAnimApi.getState.mockReturnValue('dangle');
     stepFrame(0.016, 50);
-    expect(spine.rotation.x).toBeCloseTo(0.16, 6);
-    expect(head.rotation.x).toBeCloseTo(-0.12, 6);
+    expect(spine.rotation.x).toBeCloseTo(0, 6);
+    expect(head.rotation.x).toBeCloseTo(0, 6);
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
@@ -1455,7 +1447,7 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'LOCOMOTION_TELEPORT', x: 0.1, y: 1.0 });
     mockPostMessage.mockClear();
 
-    await dispatchWorkerMessage({ type: 'LOCOMOTION_MOVE_TO', x: 0.25, y: 1.0, run: false });
+    await dispatchWorkerMessage({ type: 'LOCOMOTION_MOVE_TO', x: 0.25, y: 1.0, reason: 'được-gọi' });
 
     const stepFrame = (dtSec: number, stepMs: number) => {
       mockDeltaQueue = [dtSec];
@@ -1496,7 +1488,7 @@ describe('avatarWorker.ts', () => {
       .filter((m) => m.type === 'SCREEN_POSITION');
     expect(idlePosMsgs).toHaveLength(0);
 
-    // Kiểm tra LOCOMOTION_JUMP và LOCOMOTION_SET_WANDER xử lý sạch
+    // Kiểm tra LOCOMOTION_JUMP xử lý sạch
     await dispatchWorkerMessage({ type: 'LOCOMOTION_JUMP' });
     stepFrame(1 / 60, 16);
     expect(mockAnimApi.updateLocomotionStep).toHaveBeenLastCalledWith(
@@ -1505,7 +1497,6 @@ describe('avatarWorker.ts', () => {
       true,
       expect.closeTo(1 / 120, 6)
     );
-    await dispatchWorkerMessage({ type: 'LOCOMOTION_SET_WANDER', enabled: false });
 
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
