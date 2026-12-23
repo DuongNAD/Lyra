@@ -387,13 +387,22 @@ fn process_transactional_batch(conn: &Connection, cmds: Vec<DbWriteCommand>) -> 
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_millis() as i64;
-                match conn.execute(
-                    "INSERT INTO session_events (session_id, event_seq, event_type, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![session_id, event_seq as i64, event_type, payload, now_ms],
-                ) {
-                    Ok(_) => row_id = conn.last_insert_rowid(),
-                    Err(err) => op_err = Some(StorageError::Db(err)),
+                    .as_millis();
+                let now_ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
+                match i64::try_from(event_seq) {
+                    Ok(event_seq_i64) => match conn.execute(
+                        "INSERT INTO session_events (session_id, event_seq, event_type, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        rusqlite::params![session_id, event_seq_i64, event_type, payload, now_ms],
+                    ) {
+                        Ok(_) => row_id = conn.last_insert_rowid(),
+                        Err(err) => op_err = Some(StorageError::Db(err)),
+                    },
+                    Err(_) => {
+                        op_err = Some(StorageError::Actor(format!(
+                            "event_seq {event_seq} exceeds SQLite i64::MAX ({})",
+                            i64::MAX
+                        )));
+                    }
                 }
             }
             _ => {}
@@ -533,6 +542,9 @@ impl TrieNode {
     /// Recursively collects all unique fact keys stored in this node and its descendants.
     pub fn collect_all_fact_keys(&self, out: &mut Vec<String>) {
         if self.children.is_empty() {
+            if !self.is_end_of_word {
+                return;
+            }
             if out.is_empty() {
                 out.reserve(self.fact_keys.len());
                 for k in &self.fact_keys {
@@ -680,17 +692,10 @@ impl FactTrie {
             return results;
         }
 
+        let norm_prefix = trimmed.to_lowercase();
         let mut curr = &self.root;
-        for ch in trimmed.chars() {
-            if ch.is_uppercase() {
-                for lc in ch.to_lowercase() {
-                    if let Ok(idx) = curr.children.binary_search_by_key(&lc, |(c, _)| *c) {
-                        curr = &curr.children[idx].1;
-                    } else {
-                        return vec![];
-                    }
-                }
-            } else if let Ok(idx) = curr.children.binary_search_by_key(&ch, |(c, _)| *c) {
+        for ch in norm_prefix.chars() {
+            if let Ok(idx) = curr.children.binary_search_by_key(&ch, |(c, _)| *c) {
                 curr = &curr.children[idx].1;
             } else {
                 return vec![];
@@ -727,6 +732,42 @@ impl Default for ActiveRecallManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Default TTL (seconds) before an unanswered `PendingRecall` challenge expires and is pruned (LD05-11).
+const PENDING_RECALL_TTL_SECS: i64 = 300;
+/// Maximum number of concurrent pending active-recall sessions kept in memory (LD05-11).
+const MAX_PENDING_RECALLS: usize = 256;
+
+/// Compares a user's recall answer against `expected_answer` using contiguous
+/// Unicode alphanumeric word-token matching (avoiding substring false positives
+/// such as `"an"` matching `"banana"` or out-of-order scattered words).
+fn recall_answer_matches(user_text: &str, expected_answer: &str) -> bool {
+    let norm_expected = expected_answer.trim().to_lowercase();
+    if norm_expected.is_empty() {
+        return false;
+    }
+    let norm_user = user_text.trim().to_lowercase();
+    if norm_user.is_empty() {
+        return false;
+    }
+
+    let expected_tokens: Vec<&str> = norm_expected
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if expected_tokens.is_empty() {
+        return norm_user == norm_expected;
+    }
+
+    let user_tokens: Vec<&str> = norm_user
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    user_tokens.len() >= expected_tokens.len()
+        && user_tokens
+            .windows(expected_tokens.len())
+            .any(|window| window == expected_tokens.as_slice())
 }
 
 #[allow(deprecated)]
@@ -794,25 +835,37 @@ impl ActiveRecallManager {
 
     /// Intercept a conversation turn to evaluate or initiate active recall.
     pub fn try_intercept_turn(&self, user_text: &str, session_id: &str) -> Option<String> {
+        let now_ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        self.try_intercept_turn_at(user_text, session_id, now_ts)
+    }
+
+    fn try_intercept_turn_at(
+        &self,
+        user_text: &str,
+        session_id: &str,
+        now_ts: i64,
+    ) -> Option<String> {
         let mut pending = self
             .pending_challenges
             .lock()
             .unwrap_or_else(|e| e.into_inner());
 
-        // 1. Check if there's a pending challenge for this session.
+        // Prune expired pending challenges so abandoned sessions cannot leak unboundedly.
+        pending.retain(|_, item| {
+            let age = now_ts.saturating_sub(item.asked_at_ts);
+            (0..=PENDING_RECALL_TTL_SECS).contains(&age)
+        });
+
+        // 1. Check if there's an active (non-expired) pending challenge for this session.
         if let Some(challenge) = pending.remove(session_id) {
-            let norm_expected = challenge.expected_answer.trim().to_lowercase();
-            // Critical safeguard: empty expected_answer must never trigger a match.
-            if norm_expected.is_empty() {
+            if challenge.expected_answer.trim().is_empty() {
                 return None;
             }
 
-            let norm_user = user_text.trim().to_lowercase();
-            let is_correct = norm_user.contains(&norm_expected)
-                || norm_expected
-                    .split_whitespace()
-                    .all(|word| norm_user.contains(word));
-
+            let is_correct = recall_answer_matches(user_text, &challenge.expected_answer);
             let reply = if is_correct {
                 format!("Chính xác! Đáp án là: {}.", challenge.expected_answer)
             } else {
@@ -848,10 +901,17 @@ impl ActiveRecallManager {
                 return None;
             }
 
-            let now_ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64;
+            if !pending.contains_key(session_id)
+                && pending.len() >= MAX_PENDING_RECALLS
+                && let Some(oldest_key) = pending
+                    .iter()
+                    .min_by(|(ka, va), (kb, vb)| {
+                        va.asked_at_ts.cmp(&vb.asked_at_ts).then_with(|| ka.cmp(kb))
+                    })
+                    .map(|(k, _)| k.clone())
+            {
+                pending.remove(&oldest_key);
+            }
 
             pending.insert(
                 session_id.to_string(),
@@ -1140,5 +1200,190 @@ mod tests {
             }
             other => panic!("Expected StorageError::Db, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn ld05_09_append_session_event_rejects_event_seq_overflow() {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE session_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                event_seq INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );",
+        )
+        .expect("create table");
+
+        let (tx_max_ok, rx_max_ok) = oneshot::channel();
+        let (tx_over_one, rx_over_one) = oneshot::channel();
+        let (tx_u64_max, rx_u64_max) = oneshot::channel();
+        let (tx_sibling_ok, rx_sibling_ok) = oneshot::channel();
+
+        let cmds = vec![
+            DbWriteCommand::AppendSessionEvent {
+                session_id: "sess-ovf".to_string(),
+                event_seq: i64::MAX as u64,
+                event_type: "BoundaryOk".to_string(),
+                payload: "{}".to_string(),
+                responder: Some(tx_max_ok),
+            },
+            DbWriteCommand::AppendSessionEvent {
+                session_id: "sess-ovf".to_string(),
+                event_seq: (i64::MAX as u64) + 1,
+                event_type: "OverflowMin".to_string(),
+                payload: "{}".to_string(),
+                responder: Some(tx_over_one),
+            },
+            DbWriteCommand::AppendSessionEvent {
+                session_id: "sess-ovf".to_string(),
+                event_seq: u64::MAX,
+                event_type: "OverflowMax".to_string(),
+                payload: "{}".to_string(),
+                responder: Some(tx_u64_max),
+            },
+            DbWriteCommand::AppendSessionEvent {
+                session_id: "sess-ovf".to_string(),
+                event_seq: 42,
+                event_type: "SiblingOk".to_string(),
+                payload: "{}".to_string(),
+                responder: Some(tx_sibling_ok),
+            },
+        ];
+
+        assert!(process_transactional_batch(&conn, cmds));
+
+        assert!(rx_max_ok.blocking_recv().expect("rx_max_ok").is_ok());
+        match rx_over_one.blocking_recv().expect("rx_over_one") {
+            Err(StorageError::Actor(msg)) => assert!(
+                msg.contains("exceeds SQLite i64::MAX"),
+                "unexpected msg: {msg}"
+            ),
+            other => panic!("expected StorageError::Actor for i64::MAX + 1, got {other:?}"),
+        }
+        match rx_u64_max.blocking_recv().expect("rx_u64_max") {
+            Err(StorageError::Actor(msg)) => assert!(
+                msg.contains("exceeds SQLite i64::MAX"),
+                "unexpected msg: {msg}"
+            ),
+            other => panic!("expected StorageError::Actor for u64::MAX, got {other:?}"),
+        }
+        assert!(
+            rx_sibling_ok
+                .blocking_recv()
+                .expect("rx_sibling_ok")
+                .is_ok()
+        );
+
+        let seqs: Vec<i64> = conn
+            .prepare("SELECT event_seq FROM session_events ORDER BY id")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(seqs, vec![i64::MAX, 42]);
+    }
+
+    #[test]
+    fn ld05_10_fact_trie_search_prefix_unicode_consistent_with_insert() {
+        let mut trie = FactTrie::new();
+        trie.insert("\u{01C5}a", "titlecase_dz");
+        assert_eq!(
+            trie.search_prefix("\u{01C5}"),
+            vec!["titlecase_dz".to_string()],
+            "titlecase prefix must match lowercase trie key inserted via str::to_lowercase"
+        );
+        assert_eq!(
+            trie.search_prefix("\u{01C6}"),
+            vec!["titlecase_dz".to_string()]
+        );
+
+        trie.insert("\u{038C}\u{03A3}", "greek_final_sigma");
+        assert_eq!(
+            trie.search_prefix("\u{038C}\u{03A3}"),
+            vec!["greek_final_sigma".to_string()],
+            "Greek final sigma prefix must match str::to_lowercase normalization"
+        );
+    }
+
+    #[test]
+    fn ld05_10_trie_node_collect_all_fact_keys_respects_is_end_of_word_on_leaf() {
+        let leaf = TrieNode {
+            children: Vec::new(),
+            is_end_of_word: false,
+            fact_keys: vec!["stale_leaf_key".to_string()],
+        };
+        let mut out = Vec::new();
+        leaf.collect_all_fact_keys(&mut out);
+        assert!(
+            out.is_empty(),
+            "leaf node with is_end_of_word=false must not emit fact_keys"
+        );
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn ld05_11_pending_recall_expires_after_ttl_and_bounds_capacity() {
+        let mut arm = ActiveRecallManager::new();
+        arm.register_challenge("thủ đô", "capital", Some("Thủ đô?".into()), "Hà Nội");
+        arm.pending_challenges.lock().unwrap().insert(
+            "sess_expired".to_string(),
+            PendingRecall {
+                fact_key: "capital".to_string(),
+                expected_answer: "Hà Nội".to_string(),
+                asked_at_ts: 1,
+            },
+        );
+        assert!(
+            arm.try_intercept_turn("Hà Nội", "sess_expired").is_none(),
+            "expired pending recall must be pruned instead of grading stale sessions"
+        );
+        assert!(arm.pending_challenges.lock().unwrap().is_empty());
+
+        for i in 0..300usize {
+            let sid = format!("sess_{i:04}");
+            assert!(arm.try_intercept_turn("hỏi về thủ đô", &sid).is_some());
+        }
+        let len = arm.pending_challenges.lock().unwrap().len();
+        assert!(
+            len <= 256,
+            "pending_challenges leaked beyond cap: {len} > 256"
+        );
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn ld05_11_grading_rejects_partial_substrings_and_scattered_words() {
+        let mut arm = ActiveRecallManager::new();
+        arm.register_challenge("quả", "fruit", Some("Gì?".into()), "an");
+        arm.register_challenge("thủ đô", "capital", Some("Thủ đô?".into()), "Hà Nội");
+
+        assert!(arm.try_intercept_turn("quả này", "s1").is_some());
+        let r1 = arm.try_intercept_turn("banana", "s1").expect("reply");
+        assert!(
+            !r1.starts_with("Chính xác!"),
+            "substring 'an' inside 'banana' must not grade correct: {r1}"
+        );
+
+        assert!(arm.try_intercept_turn("hỏi thủ đô", "s2").is_some());
+        let r2 = arm
+            .try_intercept_turn("Nội dung bài viết ở Hà Lan", "s2")
+            .expect("reply");
+        assert!(
+            !r2.starts_with("Chính xác!"),
+            "scattered words 'Hà' and 'Nội' must not grade correct: {r2}"
+        );
+
+        assert!(arm.try_intercept_turn("hỏi thủ đô", "s3").is_some());
+        let r3 = arm
+            .try_intercept_turn("Chắc chắn là Hà Nội nhé!", "s3")
+            .expect("reply");
+        assert!(
+            r3.starts_with("Chính xác!"),
+            "contiguous phrase 'Hà Nội' must grade correct: {r3}"
+        );
     }
 }

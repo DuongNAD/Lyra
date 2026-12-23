@@ -35,9 +35,10 @@ impl EmergencyKillSwitch {
         self.is_active.load(Ordering::SeqCst)
     }
 
-    /// Registers a SessionActor turn cancellation token.
+    /// Registers a SessionActor turn cancellation token, pruning already-dropped caller tokens.
     pub fn register_cancel_token(&self, token: Arc<AtomicBool>) {
         if let Ok(mut tokens) = self.registered_cancel_tokens.write() {
+            tokens.retain(|t| Arc::strong_count(t) > 1);
             tokens.push(token);
         }
     }
@@ -50,7 +51,7 @@ impl EmergencyKillSwitch {
             ));
         }
         let cur = self.epoch.load(Ordering::SeqCst);
-        if token_epoch < cur {
+        if token_epoch != cur {
             return Err(SecurityError::TokenEpochRevoked(token_epoch, cur));
         }
         Ok(())
@@ -183,5 +184,40 @@ mod tests {
             Err(SecurityError::TokenEpochRevoked(2, 3))
         ));
         assert!(ks.validate_grant(3).is_ok());
+    }
+
+    #[test]
+    fn ld04_13_kill_switch_rejects_future_epoch_and_prunes_dead_cancel_tokens() {
+        let ks = EmergencyKillSwitch::new();
+        assert_eq!(ks.current_epoch(), 1);
+        assert!(
+            matches!(
+                ks.validate_grant(u64::MAX),
+                Err(SecurityError::TokenEpochRevoked(u64::MAX, 1))
+            ),
+            "LD04-13: epoch tương lai (u64::MAX) phải bị từ chối thay vì lọt qua"
+        );
+        assert!(
+            matches!(
+                ks.validate_grant(2),
+                Err(SecurityError::TokenEpochRevoked(2, 1))
+            ),
+            "LD04-13: epoch lớn hơn current_epoch phải bị từ chối"
+        );
+
+        let live = Arc::new(AtomicBool::new(false));
+        ks.register_cancel_token(Arc::clone(&live));
+        for _ in 0..50 {
+            let dead = Arc::new(AtomicBool::new(false));
+            ks.register_cancel_token(dead);
+        }
+        let live2 = Arc::new(AtomicBool::new(false));
+        ks.register_cancel_token(Arc::clone(&live2));
+
+        let stored = ks.registered_cancel_tokens.read().unwrap().len();
+        assert!(
+            stored <= 2,
+            "LD04-13: cancel token đã drop bên ngoài phải được dọn khi đăng ký mới, còn {stored}"
+        );
     }
 }

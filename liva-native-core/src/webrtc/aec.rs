@@ -381,7 +381,7 @@ struct SendStream(cpal::Stream);
 unsafe impl Send for SendStream {}
 
 struct WasapiLoopbackInner {
-    running: AtomicBool,
+    running: Arc<AtomicBool>,
     stream: Mutex<Option<SendStream>>,
     device_name: String,
     sample_rate: u32,
@@ -404,12 +404,96 @@ impl Drop for WasapiLoopbackInner {
 /// directly into the AEC's far-end reference buffer via `push_loopback_render`.
 #[derive(Clone)]
 pub struct WasapiLoopbackCapturer {
+    lease: Arc<LoopbackLease>,
     inner: Arc<WasapiLoopbackInner>,
 }
 
+type Subscriber = (
+    std::sync::Weak<AtomicBool>,
+    std::sync::Weak<Mutex<Option<SelfEchoCanceller>>>,
+);
 struct SharedLoopbackManager {
-    capturer: WasapiLoopbackCapturer,
-    subscribers: Arc<Mutex<Vec<std::sync::Weak<Mutex<Option<SelfEchoCanceller>>>>>>,
+    inner: Arc<WasapiLoopbackInner>,
+    subscribers: Arc<Mutex<Vec<Subscriber>>>,
+}
+
+struct LoopbackLease {
+    active: Arc<AtomicBool>,
+    inner: std::sync::Weak<WasapiLoopbackInner>,
+}
+
+impl LoopbackLease {
+    fn release(&self, shared: &Mutex<Option<SharedLoopbackManager>>) {
+        if !self.active.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let Some(expected_inner) = self.inner.upgrade() else {
+            return;
+        };
+        let mut slot = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(manager) = slot.as_ref() else { return };
+        if !Arc::ptr_eq(&manager.inner, &expected_inner) {
+            return;
+        }
+        {
+            let mut subs = manager
+                .subscribers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            subs.retain(|(flag, weak)| {
+                flag.upgrade().is_some_and(|v| v.load(Ordering::SeqCst)) && weak.upgrade().is_some()
+            });
+            if !subs.is_empty() {
+                return;
+            }
+        }
+        manager.inner.running.store(false, Ordering::SeqCst);
+        let stream = manager
+            .inner
+            .stream
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        *slot = None;
+        drop(slot);
+        drop(stream);
+    }
+}
+
+impl Drop for LoopbackLease {
+    fn drop(&mut self) {
+        self.release(&SHARED_LOOPBACK);
+    }
+}
+
+/// Deliver one downmixed mono loopback frame to all active subscribers without blocking
+/// the real-time OS audio callback thread.
+fn dispatch_loopback_mono(
+    running: &AtomicBool,
+    subscribers: &Mutex<Vec<Subscriber>>,
+    mono: &[f32],
+    sample_rate: u32,
+) {
+    if !running.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut list) = subscribers.try_lock() {
+        list.retain(|(flag, weak)| {
+            if !flag.upgrade().is_some_and(|v| v.load(Ordering::SeqCst)) {
+                return false;
+            }
+            if let Some(strong) = weak.upgrade() {
+                if let Ok(mut guard) = strong.try_lock()
+                    && let Some(ref mut echo) = *guard
+                {
+                    echo.push_os_loopback_render(mono, sample_rate);
+                }
+                true
+            } else {
+                false
+            }
+        });
+    }
 }
 
 static SHARED_LOOPBACK: Mutex<Option<SharedLoopbackManager>> = Mutex::new(None);
@@ -417,30 +501,42 @@ static SHARED_LOOPBACK: Mutex<Option<SharedLoopbackManager>> = Mutex::new(None);
 impl WasapiLoopbackCapturer {
     /// Create a stopped / idle capturer handle (useful for testing or fallback).
     pub fn new() -> Self {
+        let inner = Arc::new(WasapiLoopbackInner {
+            running: Arc::new(AtomicBool::new(false)),
+            stream: Mutex::new(None),
+            device_name: "MockLoopback".to_string(),
+            sample_rate: 16000,
+            channels: 1,
+        });
         Self {
-            inner: Arc::new(WasapiLoopbackInner {
-                running: AtomicBool::new(false),
-                stream: Mutex::new(None),
-                device_name: "MockLoopback".to_string(),
-                sample_rate: 16000,
-                channels: 1,
+            lease: Arc::new(LoopbackLease {
+                active: Arc::new(AtomicBool::new(false)),
+                inner: std::sync::Weak::new(),
             }),
+            inner,
         }
     }
 
     /// Discover the default output device and start continuous loopback capture into AEC.
     /// Reuses existing running loopback stream across sessions to avoid hardware stream leaks.
     pub fn start(aec_handle: crate::webrtc::session::SessionAec) -> Result<Self, String> {
+        let flag = Arc::new(AtomicBool::new(true));
         let mut shared_guard = SHARED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref manager) = *shared_guard {
-            if manager.capturer.is_running() {
-                let mut subs = manager
-                    .subscribers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                subs.push(Arc::downgrade(&aec_handle));
-                return Ok(manager.capturer.clone());
-            }
+        if let Some(ref manager) = *shared_guard
+            && manager.inner.running.load(Ordering::SeqCst)
+        {
+            let mut subs = manager
+                .subscribers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            subs.push((Arc::downgrade(&flag), Arc::downgrade(&aec_handle)));
+            return Ok(Self {
+                lease: Arc::new(LoopbackLease {
+                    active: flag,
+                    inner: Arc::downgrade(&manager.inner),
+                }),
+                inner: manager.inner.clone(),
+            });
         }
 
         let host = cpal::default_host();
@@ -466,12 +562,16 @@ impl WasapiLoopbackCapturer {
 
         let running = Arc::new(AtomicBool::new(true));
         let running_clone = Arc::clone(&running);
-        let subscribers: Arc<Mutex<Vec<std::sync::Weak<Mutex<Option<SelfEchoCanceller>>>>>> =
-            Arc::new(Mutex::new(vec![Arc::downgrade(&aec_handle)]));
+        let subscribers: Arc<Mutex<Vec<Subscriber>>> = Arc::new(Mutex::new(vec![(
+            Arc::downgrade(&flag),
+            Arc::downgrade(&aec_handle),
+        )]));
         let subs_clone = Arc::clone(&subscribers);
 
+        let running_err = Arc::clone(&running);
         let err_fn = move |err: cpal::StreamError| {
             tracing::warn!("WASAPI loopback stream error: {err}");
+            running_err.store(false, Ordering::SeqCst);
         };
 
         let stream = match sample_format {
@@ -481,24 +581,11 @@ impl WasapiLoopbackCapturer {
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                        if !r.load(Ordering::Relaxed) {
+                        if !r.load(Ordering::Acquire) {
                             return;
                         }
                         let mono = downmix_f32_to_mono(data, channels);
-                        if let Ok(mut list) = subs.lock() {
-                            list.retain(|weak| {
-                                if let Some(strong) = weak.upgrade() {
-                                    if let Ok(mut guard) = strong.lock()
-                                        && let Some(ref mut echo) = *guard
-                                    {
-                                        echo.push_os_loopback_render(&mono, sample_rate);
-                                    }
-                                    true
-                                } else {
-                                    false
-                                }
-                            });
-                        }
+                        dispatch_loopback_mono(&r, &subs, &mono, sample_rate);
                     },
                     err_fn,
                     None,
@@ -510,24 +597,11 @@ impl WasapiLoopbackCapturer {
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                        if !r.load(Ordering::Relaxed) {
+                        if !r.load(Ordering::Acquire) {
                             return;
                         }
                         let mono = downmix_i16_to_mono(data, channels);
-                        if let Ok(mut list) = subs.lock() {
-                            list.retain(|weak| {
-                                if let Some(strong) = weak.upgrade() {
-                                    if let Ok(mut guard) = strong.lock()
-                                        && let Some(ref mut echo) = *guard
-                                    {
-                                        echo.push_os_loopback_render(&mono, sample_rate);
-                                    }
-                                    true
-                                } else {
-                                    false
-                                }
-                            });
-                        }
+                        dispatch_loopback_mono(&r, &subs, &mono, sample_rate);
                     },
                     err_fn,
                     None,
@@ -546,36 +620,34 @@ impl WasapiLoopbackCapturer {
             .play()
             .map_err(|e| format!("Failed to start WASAPI loopback stream: {}", e))?;
 
+        let inner = Arc::new(WasapiLoopbackInner {
+            running,
+            stream: Mutex::new(Some(SendStream(stream))),
+            device_name,
+            sample_rate,
+            channels: channels as u16,
+        });
         let capturer = Self {
-            inner: Arc::new(WasapiLoopbackInner {
-                running: AtomicBool::new(true),
-                stream: Mutex::new(Some(SendStream(stream))),
-                device_name,
-                sample_rate,
-                channels: channels as u16,
+            lease: Arc::new(LoopbackLease {
+                active: flag,
+                inner: Arc::downgrade(&inner),
             }),
+            inner: Arc::clone(&inner),
         };
 
-        *shared_guard = Some(SharedLoopbackManager {
-            capturer: capturer.clone(),
-            subscribers,
-        });
+        let old = shared_guard.replace(SharedLoopbackManager { inner, subscribers });
+        drop(shared_guard);
+        drop(old);
 
         Ok(capturer)
     }
 
     pub fn is_running(&self) -> bool {
-        self.inner.running.load(Ordering::SeqCst)
+        self.lease.active.load(Ordering::SeqCst) && self.inner.running.load(Ordering::SeqCst)
     }
 
     pub fn stop(&self) {
-        self.inner.running.store(false, Ordering::SeqCst);
-        if let Ok(mut guard) = self.inner.stream.lock() {
-            let _ = guard.take();
-        }
-        if let Ok(mut shared) = SHARED_LOOPBACK.lock() {
-            *shared = None;
-        }
+        self.lease.release(&SHARED_LOOPBACK);
     }
 
     pub fn device_name(&self) -> &str {
@@ -606,6 +678,34 @@ impl Default for SelfEchoCanceller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lease_stop_is_local_until_last_subscriber() {
+        let inner = WasapiLoopbackCapturer::new().inner;
+        inner.running.store(true, Ordering::SeqCst);
+        let a = LoopbackLease {
+            active: Arc::new(AtomicBool::new(true)),
+            inner: Arc::downgrade(&inner),
+        };
+        let b = LoopbackLease {
+            active: Arc::new(AtomicBool::new(true)),
+            inner: Arc::downgrade(&inner),
+        };
+        let aec = Arc::new(Mutex::new(None));
+        let slot = Mutex::new(Some(SharedLoopbackManager {
+            inner: inner.clone(),
+            subscribers: Arc::new(Mutex::new(vec![
+                (Arc::downgrade(&a.active), Arc::downgrade(&aec)),
+                (Arc::downgrade(&b.active), Arc::downgrade(&aec)),
+            ])),
+        }));
+        a.release(&slot);
+        a.release(&slot);
+        assert!(inner.running.load(Ordering::SeqCst));
+        b.release(&slot);
+        assert!(!inner.running.load(Ordering::SeqCst));
+        assert!(slot.lock().unwrap().is_none());
+    }
 
     #[test]
     fn process_capture_preserves_length_and_stays_finite() {
@@ -1240,5 +1340,395 @@ mod tests {
             aec.clear_render();
             assert_eq!(aec.render_queue_len(), 0);
         }
+    }
+
+    static TEST_LOOPBACK_SERIAL: Mutex<()> = Mutex::new(());
+
+    struct SharedLoopbackResetGuard;
+
+    impl Drop for SharedLoopbackResetGuard {
+        fn drop(&mut self) {
+            let mut slot = SHARED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+        }
+    }
+
+    struct MockSharedLoopback {
+        _reset: SharedLoopbackResetGuard,
+        running: Arc<AtomicBool>,
+        subscribers: Arc<Mutex<Vec<Subscriber>>>,
+    }
+
+    fn seed_mock_shared_loopback() -> MockSharedLoopback {
+        let running = Arc::new(AtomicBool::new(true));
+        let inner = Arc::new(WasapiLoopbackInner {
+            running: Arc::clone(&running),
+            stream: Mutex::new(None),
+            device_name: "MockSharedLoopback".to_string(),
+            sample_rate: 16_000,
+            channels: 2,
+        });
+        let subscribers = Arc::new(Mutex::new(Vec::new()));
+        let mut slot = SHARED_LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(SharedLoopbackManager {
+            inner,
+            subscribers: Arc::clone(&subscribers),
+        });
+        MockSharedLoopback {
+            _reset: SharedLoopbackResetGuard,
+            running,
+            subscribers,
+        }
+    }
+
+    #[test]
+    fn ld09_01_stopping_session_a_keeps_session_b_running() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _reset = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        assert!(cap_a.is_running());
+        assert!(cap_b.is_running());
+
+        cap_a.stop();
+
+        assert!(
+            !cap_a.is_running(),
+            "session A must report stopped after stop()"
+        );
+        assert!(
+            cap_b.is_running(),
+            "LD09-01: stopping session A must keep session B running"
+        );
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "LD09-01: shared loopback manager must stay alive while session B is running"
+        );
+
+        cap_b.stop();
+        assert!(!cap_b.is_running());
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "stopping the last active session must tear down shared loopback"
+        );
+    }
+
+    #[test]
+    fn ld09_01_dropping_all_sessions_releases_shared_loopback() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _reset = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        drop(cap_a);
+        assert!(
+            cap_b.is_running(),
+            "dropping session A must keep session B running"
+        );
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "shared loopback manager must stay alive while session B is still alive"
+        );
+
+        drop(cap_b);
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "LD09-01: dropping the last active session must release shared loopback"
+        );
+    }
+
+    #[test]
+    fn ld09_01_repeated_stop_does_not_panic_or_kill_sibling() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _reset = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        // Idle capturer calling stop() repeatedly must not panic or disturb active shared loopback.
+        let idle = WasapiLoopbackCapturer::new();
+        idle.stop();
+        idle.stop();
+        idle.stop();
+        assert!(
+            cap_b.is_running(),
+            "LD09-01: stopping an idle capturer must not affect active session B"
+        );
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "LD09-01: stopping an idle capturer must not clear SHARED_LOOPBACK"
+        );
+
+        // Repeated stop() on session A must be idempotent and must not panic or kill session B.
+        cap_a.stop();
+        cap_a.stop();
+        cap_a.stop();
+        assert!(!cap_a.is_running());
+        assert!(
+            cap_b.is_running(),
+            "LD09-01: repeated stop() on session A must keep session B running"
+        );
+
+        // Repeated stop() on last session B must be idempotent and must not panic.
+        cap_b.stop();
+        cap_b.stop();
+        cap_b.stop();
+        assert!(!cap_b.is_running());
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ld09_01_locked_session_a_does_not_block_loopback_delivery_to_session_b() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mock = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let _cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let _cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        // Hold session A's AEC mutex and pump a non-silent loopback frame from another thread.
+        let lock_a = aec_a.lock().unwrap_or_else(|e| e.into_inner());
+        let running = Arc::clone(&mock.running);
+        let subscribers = Arc::clone(&mock.subscribers);
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let worker = std::thread::spawn(move || {
+            let frame = vec![0.35f32; FRAME_SIZE];
+            dispatch_loopback_mono(&running, &subscribers, &frame, 16_000);
+            let _ = tx.send(());
+        });
+
+        let delivered_before_a_release = rx
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_ok();
+        let b_len_before_a_release = aec_b
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .expect("session B AEC must exist")
+            .render_queue_len();
+
+        // Always release lock_a before asserting so even a failing negative control joins cleanly.
+        drop(lock_a);
+        worker.join().expect("loopback callback thread should join");
+
+        assert!(
+            delivered_before_a_release,
+            "LD09-01: audio callback must not block on session A's AEC mutex"
+        );
+        assert_eq!(
+            b_len_before_a_release, FRAME_SIZE,
+            "LD09-01: session B must receive the loopback frame before session A releases its AEC lock"
+        );
+        assert_eq!(
+            aec_a
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .expect("session A AEC must exist")
+                .render_queue_len(),
+            0,
+            "session A was locked during the first frame so that frame should be skipped for A"
+        );
+
+        // Once session A releases its AEC lock, subsequent frames reach both A and B.
+        let frame = vec![0.25f32; FRAME_SIZE];
+        dispatch_loopback_mono(&mock.running, &mock.subscribers, &frame, 16_000);
+        assert_eq!(
+            aec_a
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .unwrap()
+                .render_queue_len(),
+            FRAME_SIZE
+        );
+        assert_eq!(
+            aec_b
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .unwrap()
+                .render_queue_len(),
+            FRAME_SIZE * 2
+        );
+    }
+
+    #[test]
+    fn ld09_01_stopping_last_session_flips_shared_callback_running_flag() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mock = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        // Stop A: callback running flag stays true, only B receives the next frame.
+        cap_a.stop();
+        assert!(mock.running.load(Ordering::SeqCst));
+        let frame = vec![0.4f32; FRAME_SIZE];
+        dispatch_loopback_mono(&mock.running, &mock.subscribers, &frame, 16_000);
+        assert_eq!(
+            aec_a
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .unwrap()
+                .render_queue_len(),
+            0,
+            "stopped session A must not receive further loopback frames"
+        );
+        assert_eq!(
+            aec_b
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .unwrap()
+                .render_queue_len(),
+            FRAME_SIZE,
+            "active session B must continue receiving loopback frames after session A stops"
+        );
+
+        // Stop B (last session): shared callback running flag must flip to false immediately.
+        cap_b.stop();
+        assert!(
+            !mock.running.load(Ordering::SeqCst),
+            "LD09-01: stopping last session must flip the shared callback running flag to false"
+        );
+        dispatch_loopback_mono(&mock.running, &mock.subscribers, &frame, 16_000);
+        assert_eq!(
+            aec_b
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .unwrap()
+                .render_queue_len(),
+            FRAME_SIZE,
+            "no frames should be delivered once the shared callback running flag is false"
+        );
+    }
+
+    #[test]
+    fn ld09_01_locked_subscribers_does_not_block_audio_callback() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mock = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let _cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+
+        let subs_guard = mock.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        let running = Arc::clone(&mock.running);
+        let subscribers = Arc::clone(&mock.subscribers);
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let worker = std::thread::spawn(move || {
+            let frame = vec![0.3f32; FRAME_SIZE];
+            dispatch_loopback_mono(&running, &subscribers, &frame, 16_000);
+            let _ = tx.send(());
+        });
+
+        let returned_before_unlock = rx
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_ok();
+        drop(subs_guard);
+        worker.join().expect("callback thread should join");
+
+        assert!(
+            returned_before_unlock,
+            "LD09-01: audio callback must use try_lock on subscribers and never block"
+        );
+    }
+
+    #[test]
+    fn ld20_531_release_prunes_dead_aec_subscriber_and_releases_shared_loopback() {
+        let _serial = TEST_LOOPBACK_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mock = seed_mock_shared_loopback();
+
+        let aec_a = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+        let aec_b = Arc::new(Mutex::new(Some(SelfEchoCanceller::new())));
+
+        let cap_a = WasapiLoopbackCapturer::start(Arc::clone(&aec_a))
+            .expect("session A should attach to mock shared loopback");
+        let cap_b = WasapiLoopbackCapturer::start(Arc::clone(&aec_b))
+            .expect("session B should attach to mock shared loopback");
+
+        // Drop session B's AEC handle while its capturer lease is still alive.
+        drop(aec_b);
+
+        // Stopping session A must prune both A and dead-AEC subscriber B, releasing the shared stream.
+        cap_a.stop();
+        assert!(
+            !mock.running.load(Ordering::SeqCst),
+            "LD20-531-2: releasing last live subscriber must stop shared loopback when remaining subscriber's AEC handle was dropped"
+        );
+        assert!(
+            SHARED_LOOPBACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "LD20-531-2: SHARED_LOOPBACK must be cleared once no live AEC subscribers remain"
+        );
+        assert!(!cap_b.is_running());
     }
 }

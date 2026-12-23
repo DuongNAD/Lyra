@@ -28,6 +28,40 @@ use std::time::Instant;
 use super::StreamingTranscript;
 use super::anti_hallucination::{AntiHallucinationFilter, FilterDecision};
 use super::dsp::compute_mel_filterbank;
+use super::wake_spotter::WakeSpotter;
+
+/// Chữ trả về khi nghe ra tên gọi theo âm; nằm trong cụm mặc định của `wake.rs`.
+pub const WAKE_TRANSCRIPT: &str = "Hey Lyra";
+
+/// Kết quả nghe một cụm ngắn để tìm tên gọi.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WakeHeard {
+    pub text: String,
+    /// Mẫu bắt đầu câu lệnh nói liền sau tên gọi, nếu có.
+    pub command_at: Option<usize>,
+}
+
+impl From<String> for WakeHeard {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            command_at: None,
+        }
+    }
+}
+
+/// Chỗ nhỏ tiếng nhất (cửa sổ 20 ms) trong `[from, to)`, để cắt giữa hai từ chứ không giữa một từ.
+fn quietest_point(samples: &[f32], from: usize, to: usize) -> usize {
+    const WINDOW: usize = 320;
+    let to = to.min(samples.len());
+    let from = from.min(to);
+    samples[from..to]
+        .chunks_exact(WINDOW)
+        .map(|w| w.iter().map(|s| s * s).sum::<f32>())
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(from, |(i, _)| from + i * WINDOW)
+}
 
 const N_MELS: usize = 80;
 const FFT_SIZE: usize = 512;
@@ -168,6 +202,7 @@ pub struct ParakeetVi {
     vocab: Vec<String>,
     dsp: ParakeetDsp,
     anti_hallucination: AntiHallucinationFilter,
+    wake_spotter: WakeSpotter,
 
     // Streaming state
     stream_buffer: Vec<f32>,
@@ -247,9 +282,11 @@ impl ParakeetVi {
             .commit_from_file(model_path)
             .map_err(|e| format!("load parakeet model {:?}: {}", model_path, e))?;
 
+        let wake_spotter = WakeSpotter::new(&vocab);
         Ok(Self {
             session,
             vocab,
+            wake_spotter,
             dsp: ParakeetDsp::new(),
             anti_hallucination: AntiHallucinationFilter::default(),
             stream_buffer: Vec::new(),
@@ -275,7 +312,21 @@ impl ParakeetVi {
         if t_frames == 0 || feat.is_empty() {
             return Ok((String::new(), 1.0, 0.0));
         }
+        let (logprobs, out_t, vocab_size) = self.run_onnx(feat, t_frames)?;
+        Ok(ctc_decode_with_stats(
+            &self.vocab,
+            &logprobs,
+            out_t,
+            vocab_size,
+        ))
+    }
 
+    /// Xác suất log từng khung `[T, V]` của model, chưa giải mã.
+    fn run_onnx(
+        &mut self,
+        feat: Vec<f32>,
+        t_frames: usize,
+    ) -> Result<(Vec<f32>, usize, usize), String> {
         let outputs = self
             .session
             .run(ort::inputs![
@@ -293,13 +344,37 @@ impl ParakeetVi {
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("extract logprobs: {}", e))?;
         let (out_t, vocab_size) = checked_logprobs_dims(&shape[..], logprobs.len())?;
+        Ok((logprobs.to_vec(), out_t, vocab_size))
+    }
 
-        Ok(ctc_decode_with_stats(
-            &self.vocab,
-            logprobs,
-            out_t,
-            vocab_size,
-        ))
+    /// Chép một cụm ngắn để tìm tên gọi. Nghe ra "hây lai ra" (đọc kiểu Việt của "Hey Lyra") thì trả
+    /// thẳng [`WAKE_TRANSCRIPT`]; không thì trả chữ như [`Self::transcribe`]. Không đụng bộ đệm của
+    /// câu đang nói.
+    pub fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<WakeHeard, String> {
+        let (feat, t_frames) = self.dsp.log_mel_per_feature(samples);
+        if t_frames == 0 {
+            return Ok(WakeHeard::default());
+        }
+        let (logprobs, out_t, vocab_size) = self.run_onnx(feat, t_frames)?;
+        if let Some(hit) = self.wake_spotter.detect(&logprobs, out_t, vocab_size) {
+            tracing::info!(
+                score = hit.score,
+                phrase = hit.phrase,
+                "Nghe ra tên gọi theo âm"
+            );
+            let command = self
+                .wake_spotter
+                .command_after(&logprobs, vocab_size, hit.end);
+            return Ok(WakeHeard {
+                text: WAKE_TRANSCRIPT.to_string(),
+                command_at: command.map(|first| {
+                    let frame = samples.len() / out_t.max(1);
+                    quietest_point(samples, hit.end * frame, (first + 1) * frame)
+                }),
+            });
+        }
+        let decoded = ctc_decode_with_stats(&self.vocab, &logprobs, out_t, vocab_size);
+        Ok(self.filter_text(decoded, samples.len()).into())
     }
 
     /// Run acoustic DSP and ONNX graph inference on a slice of PCM audio.
@@ -420,23 +495,30 @@ impl ParakeetVi {
             return Ok(String::new());
         }
 
-        let dur_sec = samples.len() as f32 / SAMPLE_RATE as f32;
-        let (raw_text, _conf, entropy) = self.run_inference_raw(samples)?;
+        let decoded = self.run_inference_raw(samples)?;
+        Ok(self.filter_text(decoded, samples.len()))
+    }
 
+    /// Bỏ chữ do model tự nghĩ ra trên đoạn im hoặc ồn.
+    fn filter_text(
+        &self,
+        (raw_text, _conf, entropy): (String, f32, f32),
+        samples: usize,
+    ) -> String {
         if raw_text.is_empty() {
-            return Ok(String::new());
+            return String::new();
         }
-
+        let dur_sec = samples as f32 / SAMPLE_RATE as f32;
         match self
             .anti_hallucination
             .filter(&raw_text, dur_sec, None, Some(entropy))
         {
             FilterDecision::Valid {
                 normalized_text, ..
-            } => Ok(normalized_text),
+            } => normalized_text,
             FilterDecision::Filtered { reason, .. } => {
                 tracing::info!("AntiHallucinationFilter rejected utterance: {}", reason);
-                Ok(String::new())
+                String::new()
             }
         }
     }

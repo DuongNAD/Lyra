@@ -438,10 +438,12 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
       };
       mockGetUserMedia.mockResolvedValue(mockStream);
 
-      const { state, startPipeline, activateWebSpeechFallback } = useVoicePipeline();
+      const order: string[] = [];
+      const onFinalTranscript = vi.fn(() => order.push('nghe'));
+      const { state, startPipeline, activateWebSpeechFallback } = useVoicePipeline({ onFinalTranscript });
       const mockWs = {
         readyState: 1, // WebSocket.OPEN
-        send: vi.fn(),
+        send: vi.fn(() => order.push('gui')),
       } as any;
 
       const startPromise = startPipeline(mockWs);
@@ -457,7 +459,16 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
       } as any;
       mockEvent.results[0].isFinal = true;
 
+      // Bản chép tạm không được tính là một lượt nói.
+      mockSpeechRecognitionInstance.onresult({
+        resultIndex: 0,
+        results: [Object.assign([{ transcript: 'Xin ch' }], { isFinal: false })],
+      });
+      expect(onFinalTranscript).not.toHaveBeenCalled();
+
       mockSpeechRecognitionInstance.onresult(mockEvent);
+      expect(onFinalTranscript).toHaveBeenCalledExactlyOnceWith('Xin chào LIVA');
+      expect(order.slice(-2)).toEqual(['nghe', 'gui']);
 
       expect(mockWs.send).toHaveBeenCalledWith(
         JSON.stringify({
@@ -573,13 +584,52 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
   });
 
   describe('Audio Processing and WebSocket Valve', () => {
+    it('chữ đang trả lời (keepAlive) và tiếng loa lọt vào mic không tính là tiếng người dùng', async () => {
+      mockGetUserMedia.mockResolvedValue({ getTracks: vi.fn().mockReturnValue([{ stop: vi.fn() }]) });
+      const { state, userSpeaking, keepAlive, muteWakeWord, unmuteWakeWord, startPipeline, stopPipeline } =
+        useVoicePipeline();
+      const startPromise = startPipeline({ readyState: 1, send: vi.fn() } as any);
+      await vi.advanceTimersByTimeAsync(10);
+      await startPromise;
+      const port = mockAudioWorkletNodes[0].port;
+      const speak = async (frames: number) => {
+        for (let i = 0; i < frames; i++) {
+          port.onmessage?.({ data: new Float32Array(256).fill(0.1) } as MessageEvent<Float32Array>);
+          await vi.advanceTimersByTimeAsync(16);
+        }
+      };
+
+      state.value = 'PROCESSING';
+      for (let i = 0; i < 20; i++) {
+        keepAlive();
+        await vi.advanceTimersByTimeAsync(40);
+      }
+      expect(userSpeaking.value).toBe(false);
+
+      muteWakeWord();
+      await speak(30);
+      expect(userSpeaking.value).toBe(false);
+
+      unmuteWakeWord();
+      await speak(6);
+      expect(userSpeaking.value).toBe(true);
+
+      // keepAlive vẫn giữ phiên: quá 15 s nhưng còn chữ tới thì chưa về PASSIVE.
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        keepAlive();
+      }
+      expect(state.value).toBe('PROCESSING');
+      await stopPipeline();
+    });
+
     it('should process audio chunks and send to worker or websocket based on state', async () => {
       const mockStream = {
         getTracks: vi.fn().mockReturnValue([{ stop: vi.fn() }]),
       };
       mockGetUserMedia.mockResolvedValue(mockStream);
 
-      const { state, startPipeline, stopPipeline } = useVoicePipeline();
+      const { state, userSpeaking, startPipeline, stopPipeline } = useVoicePipeline();
       const mockWs = {
         readyState: 1, // WebSocket.OPEN
         send: vi.fn(),
@@ -609,6 +659,15 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
       state.value = 'ACTIVE';
       mockProcessor.port.onmessage?.({ data: noisyFrame } as MessageEvent<Float32Array>);
       expect(mockWs.send).toHaveBeenCalled();
+
+      // Tiếng người dùng: mở micro chưa phải "đang nghe", phải có tiếng liền đủ lâu; im 1,2 s thì thôi.
+      expect(userSpeaking.value).toBe(false);
+      for (let i = 0; i < 6; i++) {
+        mockProcessor.port.onmessage?.({ data: noisyFrame } as MessageEvent<Float32Array>);
+      }
+      expect(userSpeaking.value).toBe(true);
+      await vi.advanceTimersByTimeAsync(1300);
+      expect(userSpeaking.value).toBe(false);
 
       // 3. Off state -> should return early
       state.value = 'OFF';

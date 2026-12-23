@@ -90,6 +90,10 @@ import {
 import { hasHardwareAecCapability } from './cupMicAecPolicy';
 import { createCupMicCapture } from './cupMicCapture';
 import {
+  createCupOfflineCommandResultController,
+  type CupOfflineCommandResultNotice,
+} from './cupOfflineCommandResult';
+import {
   resolveCupOfflineMicEnabled,
   shouldCaptureCupMic,
   type CupMicCaptureDecision,
@@ -97,6 +101,7 @@ import {
 import { CupScreenDimmerController, type CupScreenDimSnapshot } from './cupScreenDimmer';
 import { CupTalkButtonController, type CupMicMode } from './cupTalkButton';
 import {
+  REST_MAX_FPS,
   resolveCupRenderProfile,
   type AvatarRenderProfileConfig,
   type CupRenderProfileName,
@@ -220,7 +225,7 @@ interface CupAvatarEngineApi {
   setOffAxisParallax?: (payload: CupCameraParallaxPayload | null) => void;
   setCameraFraming?: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
   getCameraFramingSnapshot?: () => CupCameraFramingSnapshot | null;
-  setDangleState?: (active: boolean, velocityX?: number) => void;
+  setDangleState?: (active: boolean, pointer?: { x: number; y: number }) => void;
 }
 
 interface CupMockHarnessApi {
@@ -259,7 +264,7 @@ interface CupMockHarnessApi {
   ) => CupParallaxFrameOutput | null;
   getCameraFramingSnapshot: () => CupCameraFramingSnapshot | null;
   setCameraFraming: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
-  setDangleState: (active: boolean, velocityX?: number) => void;
+  setDangleState: (active: boolean, pointer?: { x: number; y: number }) => void;
   emitPairingCameraArm: (ttlMs?: number) => void;
   emitPairingCameraOpen: (ttlMs?: number, source?: PairingCameraSource) => void;
   emitPairingCameraClose: (reason?: PairingCameraCloseReason) => void;
@@ -371,6 +376,12 @@ const offlineMicEnabled = computed(() =>
   }),
 );
 const offlineModeStatus = ref<CupControlOfflineModeStatusInbound | null>(null);
+const offlineCommandResult = ref<CupOfflineCommandResultNotice | null>(null);
+const offlineCommandResultController = createCupOfflineCommandResultController({
+  onChange: (notice) => {
+    offlineCommandResult.value = notice;
+  },
+});
 const resolvedParallaxConfig: CupOffAxisConfig = {
   ...DEFAULT_CUP_OFF_AXIS_CONFIG,
   ...(props.parallaxConfig ?? {}),
@@ -431,6 +442,8 @@ const bridgeError = ref<CupControlErrorInbound | null>(null);
 
 const epochGate = new SpeakerEpochGate();
 const MAX_PENDING_SPEAKER_ACKS = 256;
+/** Chờ động tác ngủ và chuyển cảnh tối dần xong rồi mới hạ nhịp vẽ, để không thấy giật. */
+const CUP_REST_DELAY_MS = 20_000;
 const pendingSpeakerAcks: Array<{ turnEpoch: number; chunkSeq: number }> = [];
 let outboundSeqId = 1;
 const nextSeqId = (): number => {
@@ -1223,6 +1236,39 @@ watch(isSleeping, (sleeping, wasSleeping) => {
   }
 });
 
+// ── Vẽ chậm khi ngủ ──────────────────────────────────────────────────────────
+// Lúc ngủ màn gần đen và không ai trò chuyện, nhưng nhân vật và nền hạt vẫn vẽ hết nhịp: Pi 5 bận ~60 % GPU
+// suốt thời gian chờ LIVA. Đợi động tác `sleep_in` chạy xong rồi mới hạ; tỉnh thì trả nhịp đủ ngay lập tức.
+const isStageResting = ref(false);
+let restTimer: ReturnType<typeof setTimeout> | null = null;
+function setStageResting(resting: boolean): void {
+  if (restTimer !== null) {
+    clearTimeout(restTimer);
+    restTimer = null;
+  }
+  isStageResting.value = resting;
+  // Cờ chung này tới được cả hai đường vẽ: worker (qua useAvatarWorkerBridge) lẫn luồng chính (use3DModel).
+  (globalThis as unknown as Record<string, unknown>).LIVA_AVATAR_DEMOTE_LEVEL = resting
+    ? 'rest'
+    : 'normal';
+}
+watch(
+  isSleeping,
+  (sleeping) => {
+    if (!sleeping) {
+      if (isStageResting.value || restTimer !== null) setStageResting(false);
+      return;
+    }
+    if (restTimer === null && !isStageResting.value) {
+      restTimer = setTimeout(() => setStageResting(true), CUP_REST_DELAY_MS);
+    }
+  },
+  { immediate: true },
+);
+onUnmounted(() => {
+  if (isStageResting.value || restTimer !== null) setStageResting(false);
+});
+
 // ── Ghép đôi không chạm K251: camera tắt cứng lúc unpaired, chỉ mở sau pairing_camera_open ──
 const isCupUnpaired = computed(
   () => uiState.value.connectionState === 'unpaired' && !uiState.value.paired,
@@ -1515,6 +1561,9 @@ function handleControl(message: CupControlInbound): void {
     case 'offline_mode_status':
       offlineModeStatus.value = message;
       break;
+    case 'offline_command_result':
+      offlineCommandResultController.handleInbound(message);
+      break;
     case 'mcp_ui_request':
       void handleMcpUiRequest(message);
       break;
@@ -1779,7 +1828,7 @@ onMounted(() => {
             },
             getCameraFramingSnapshot: () => engineRef.value?.getCameraFramingSnapshot?.() ?? null,
             setCameraFraming: (mode, coolRim) => engineRef.value?.setCameraFraming?.(mode, coolRim),
-            setDangleState: (active, velocityX) => engineRef.value?.setDangleState?.(active, velocityX),
+            setDangleState: (active, pointer) => engineRef.value?.setDangleState?.(active, pointer),
             emitPairingCameraArm: (ttlMs = 5_000) => {
               connectedTransport.emitControl({ type: 'pairing_camera_arm', ttl_ms: ttlMs });
             },
@@ -1841,6 +1890,7 @@ onUnmounted(() => {
   }
   micCapture.stop();
   micCapture.dispose?.();
+  offlineCommandResultController.dispose();
   pendingSpeakerAcks.length = 0;
   talkController.dispose();
   presenceTracker.dispose();
@@ -1983,7 +2033,7 @@ defineExpose({
         ref="stageBackdropRef"
         :mode="stageMode"
         :is-pi-profile="renderProfileConfig.profile === 'pi'"
-        :max-fps="renderProfileConfig.maxFps"
+        :max-fps="isStageResting ? REST_MAX_FPS : renderProfileConfig.maxFps"
         :amoled-snapshot="amoledSnapshot"
         @drift-change="handleStageDriftChange"
       />
@@ -2116,6 +2166,7 @@ defineExpose({
         :presence-dim-hint="presenceDimHint"
         :subtitles-enabled="subtitlesEnabled"
         :subtitle-text="subtitleText"
+        :offline-command-result="offlineCommandResult"
       />
 
       <!-- K27 (BL-02): Đếm ngược / báo thức trên màn Cốc qua trường `STATE.detail` có sẵn -->
@@ -3043,8 +3094,10 @@ defineExpose({
  * box-shadow phát sáng nhiều lớp và animation vô hạn trên nền WebGL. */
 .cup-stage--pi .cup-pill,
 .cup-stage--pi :deep(.cup-info-backdrop) {
-  backdrop-filter: none;
+  /* Thứ tự này có chủ đích: để `backdrop-filter` trước thì lúc dựng nó bị gộp mất, chỉ còn bản -webkit-,
+   * và Chromium trên Pi vẫn làm mờ (thấy trên Pi 5 ngày 22/12/2026). */
   -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .cup-stage--pi .cup-frame--listening,

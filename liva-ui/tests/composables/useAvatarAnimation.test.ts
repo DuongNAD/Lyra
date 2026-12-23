@@ -362,17 +362,17 @@ describe("useAvatarAnimation", () => {
     const half = angle / 2;
     anim.registerClip("wave", {
       name: "mixamo-wave",
-      duration: 1,
+      duration: 4,
       tracks: {
         rightUpperArm: {
-          times: [0, 1],
+          times: [0, 4],
           values: [Math.sin(half), 0, 0, Math.cos(half), Math.sin(half), 0, 0, Math.cos(half)],
         },
       },
     });
 
     anim.playGesture("wave");
-    advance(anim, vrm, 0.4);
+    advance(anim, vrm, 1.7);
 
     expect(nodes.get("rightUpperArm")!.rotation.x).toBeCloseTo(angle, 2);
   });
@@ -433,12 +433,12 @@ describe("useAvatarAnimation", () => {
       },
     } as never;
     const anim = useAvatarAnimation();
-    anim.registerClip("walk", {
-      name: "walk",
+    anim.registerClip("run", {
+      name: "run",
       duration: 1,
       tracks: { leftFoot: { times: [0], values: [0, 0, 0, 1] } },
     });
-    anim.setState("walk");
+    anim.setState("run");
 
     // Cho tích luỹ sai lệch để nhánh "có correction" thật sự chạy — nhánh đó
     // mới là chỗ từng có lần duyệt thứ hai.
@@ -547,6 +547,9 @@ describe("useAvatarAnimation", () => {
 
     anim.setThinking(true);
     advance(anim, vrm, 0.65);
+    // Dáng nghĩ có thời gian chuyển riêng (1,7 s): giữa chừng tay chưa tới nơi
+    expect(nodes.get("rightUpperArm")!.rotation.x).toBeGreaterThan(angle + 0.05);
+    advance(anim, vrm, 1.15);
 
     expect(nodes.get("rightUpperArm")!.rotation.x).toBeCloseTo(angle, 2);
     expect(nodes.get("rightUpperArm")!.rotation.z).toBeCloseTo(0, 2);
@@ -1383,6 +1386,114 @@ describe("useAvatarAnimation", () => {
 
       animBig.reset();
       expect(animBig.getStrideScale?.()).toBe(1);
+    });
+  });
+  describe("KA60 — trộn quaternion slerp và nhả mềm cử chỉ cũ", () => {
+    function quatZ(rad: number): number[] {
+      return [0, 0, Math.sin(rad / 2), Math.cos(rad / 2)];
+    }
+
+    it("đi đường ngắn nhất qua biên ±π (không giật ngang qua 0 như nội suy Euler)", () => {
+      const anim = useAvatarAnimation();
+      const { vrm, nodes } = makeVRM();
+      anim.registerClip("idle", {
+        name: "idle-wrap",
+        duration: 2,
+        tracks: {
+          rightLowerArm: { times: [0], values: quatZ(Math.PI - 0.12) },
+        },
+      });
+      anim.registerClip("wave", {
+        name: "wave-wrap",
+        duration: 2,
+        tracks: {
+          rightLowerArm: { times: [0], values: quatZ(-(Math.PI - 0.12)) },
+        },
+      });
+
+      advance(anim, vrm, 0.2);
+      anim.playGesture("wave");
+      // Giữa khoảng trộn vào (~0.175 s): Euler lerp đi ngang qua 0, slerp luôn bám gần ±π
+      let maxAbsDuringBlend = 0;
+      let crossedZero = false;
+      for (let i = 0; i < 24; i += 1) {
+        anim.update(vrm, 1 / 60);
+        const z = nodes.get("rightLowerArm")!.rotation.z;
+        maxAbsDuringBlend = Math.max(maxAbsDuringBlend, Math.abs(z));
+        if (Math.abs(z) < 2.0) crossedZero = true;
+      }
+      expect(maxAbsDuringBlend).toBeGreaterThan(2.9);
+      expect(crossedZero).toBe(false);
+    });
+
+    it("nhả mềm cử chỉ cũ khi cử chỉ mới chen vào (không tụt về 0 trong một khung)", () => {
+      const anim = useAvatarAnimation();
+      const { vrm, nodes } = makeVRM();
+      anim.registerClip("idle", {
+        name: "idle-zero",
+        duration: 2,
+        tracks: {
+          rightUpperArm: { times: [0], values: quatZ(0) },
+        },
+      });
+      anim.registerClip("wave", {
+        name: "wave-raised",
+        duration: 6,
+        tracks: {
+          rightUpperArm: { times: [0], values: quatZ(-1.1) },
+        },
+      });
+      anim.registerClip("nod", {
+        name: "nod-head",
+        duration: 2,
+        tracks: {
+          head: { times: [0], values: [Math.sin(0.25 / 2), 0, 0, Math.cos(0.25 / 2)] },
+        },
+      });
+
+      advance(anim, vrm, 0.2);
+      anim.playGesture("wave");
+      advance(anim, vrm, 1.8); // wave đã vào ổn định ở -1.1 rad
+      const beforeInterrupt = nodes.get("rightUpperArm")!.rotation.z;
+      expect(Math.abs(beforeInterrupt)).toBeGreaterThan(0.95);
+
+      anim.playGesture("nod");
+      anim.update(vrm, 1 / 60);
+      const firstFrameAfter = nodes.get("rightUpperArm")!.rotation.z;
+      // Không được rơi về 0 trong một khung; phải giảm dần
+      expect(Math.abs(firstFrameAfter)).toBeGreaterThan(0.8);
+      expect(Math.abs(beforeInterrupt - firstFrameAfter)).toBeLessThan(0.15);
+
+      // Đường tay xa thì nhả lâu hơn 0,35 s.
+      advance(anim, vrm, 1.8);
+      expect(Math.abs(nodes.get("rightUpperArm")!.rotation.z)).toBeLessThan(0.05);
+    });
+
+    it("reset() xoá sạch lớp cử chỉ cũ đang nhả", () => {
+      const anim = useAvatarAnimation();
+      const { vrm, nodes } = makeVRM();
+      anim.registerClip("idle", {
+        name: "idle-reset",
+        duration: 2,
+        tracks: { rightUpperArm: { times: [0], values: quatZ(0) } },
+      });
+      anim.registerClip("wave", {
+        name: "wave-reset",
+        duration: 2,
+        tracks: { rightUpperArm: { times: [0], values: quatZ(-1.0) } },
+      });
+      anim.registerClip("nod", {
+        name: "nod-reset",
+        duration: 2,
+        tracks: { head: { times: [0], values: [0.1, 0, 0, Math.cos(Math.asin(0.1))] } },
+      });
+      anim.playGesture("wave");
+      advance(anim, vrm, 0.5);
+      anim.playGesture("nod");
+      anim.update(vrm, 1 / 60);
+      anim.reset();
+      anim.update(vrm, 1 / 60);
+      expect(nodes.get("rightUpperArm")!.rotation.z).toBeCloseTo(0, 5);
     });
   });
 });

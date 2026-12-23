@@ -846,7 +846,6 @@ export function evaluateClipOnRig(
       isClipPlaying: blendClipWeight >= 0.05,
       isHeadDrivenByClip: Boolean(clip.boneRotations.head) && blendClipWeight > 0.5,
       maskedBones: aliveLayer.getMaskedBones(),
-      availableFidgets: [],
       breathPhase01: aliveSample.breathPhase,
     });
 

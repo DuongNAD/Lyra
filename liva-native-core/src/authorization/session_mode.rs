@@ -3,6 +3,54 @@
 use crate::cognitive::policy::RiskTier;
 pub use liva_core_types::{RuleOfTwoVertices, SecurityError, SessionMode};
 
+/// Khớp tiền tố hành động ở đầu tên hoặc sau ký tự phân tách (`_`, `/`, `:`, `.`, `-`),
+/// bảo đảm cả tên gốc (`Send_Email`) lẫn tên có namespace/tiền tố (`mcp/delete_file`, `ping_delete_all`)
+/// đều bị bắt (LD04-05).
+fn has_action_prefix(name: &str, prefix: &str) -> bool {
+    name.starts_with(prefix)
+        || name.match_indices(prefix).any(|(idx, _)| {
+            name[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_ascii_alphanumeric())
+        })
+}
+
+/// Tên công cụ có dạng đột biến ra ngoài (gửi, ghi, xoá, điều khiển, shell, webhook, POST, exec).
+///
+/// Khớp không phân biệt hoa/thường: `PolicyEngine::classify_tool` đã hạ chữ thường nên các
+/// nhánh theo tên phải cùng quy ước, nếu không `Send_Email` hay `ping_post` lọt qua (LD04-05).
+/// Dùng chung cho chế độ Reader và nhánh dữ liệu ô nhiễm để hai nơi không lệch nhau.
+pub(crate) fn is_mutating_tool_name(tool_name: &str) -> bool {
+    let name = tool_name.trim().to_lowercase();
+    has_action_prefix(&name, "send_")
+        || has_action_prefix(&name, "write_")
+        || has_action_prefix(&name, "delete_")
+        || has_action_prefix(&name, "control_")
+        || name.contains("mutate")
+        || name.contains("webhook")
+        || name.contains("powershell")
+        || name.contains("shell")
+        || name.contains("post")
+        || name.contains("exec")
+}
+
+/// Tên công cụ chạm kho cá nhân hoặc dữ liệu nhạy cảm (cấm trong phiên Browser).
+/// Khớp không phân biệt hoa/thường, cùng lý do với [`is_mutating_tool_name`].
+pub(crate) fn is_vault_or_sensitive_tool_name(tool_name: &str) -> bool {
+    let name = tool_name.trim().to_lowercase();
+    name.contains("vault")
+        || name.contains("memory")
+        || name.contains("markdown")
+        || name.contains("get_fact")
+        || name.contains("credential")
+        || name.contains("keyring")
+        || name.contains("pkm")
+        || name.contains("profile")
+        || name.contains("contact")
+        || name.contains("get_tasks")
+}
+
 pub struct SessionModeGovernor;
 
 impl SessionModeGovernor {
@@ -37,16 +85,8 @@ impl SessionModeGovernor {
         match mode {
             SessionMode::Reader => {
                 // Reader cấm mọi công cụ có tính đột biến (Reversible, ExternalSideEffect, PhysicalOrIrreversible, Forbidden)
-                let is_mutation = risk_tier >= RiskTier::Reversible
-                    || tool_name.starts_with("send_")
-                    || tool_name.starts_with("write_")
-                    || tool_name.starts_with("delete_")
-                    || tool_name.starts_with("control_")
-                    || tool_name.contains("mutate")
-                    || tool_name.contains("webhook")
-                    || tool_name.contains("powershell")
-                    || tool_name.contains("shell")
-                    || tool_name.contains("POST");
+                let is_mutation =
+                    risk_tier >= RiskTier::Reversible || is_mutating_tool_name(tool_name);
 
                 if is_mutation {
                     return Err(SecurityError::MutationForbiddenInReaderMode(format!(
@@ -56,18 +96,8 @@ impl SessionModeGovernor {
             }
             SessionMode::Browser => {
                 // Browser cấm mọi truy cập vào kho cá nhân hoặc bộ nhớ nhạy cảm
-                let is_vault_or_sensitive = accesses_vault
-                    || tool_name.contains("vault")
-                    || tool_name.contains("memory")
-                    || tool_name.contains("markdown")
-                    || tool_name.starts_with("read_markdown")
-                    || tool_name.contains("get_fact")
-                    || tool_name.contains("credential")
-                    || tool_name.contains("keyring")
-                    || tool_name.contains("pkm")
-                    || tool_name.contains("profile")
-                    || tool_name.contains("contact")
-                    || tool_name.contains("get_tasks");
+                let is_vault_or_sensitive =
+                    accesses_vault || is_vault_or_sensitive_tool_name(tool_name);
 
                 if is_vault_or_sensitive {
                     return Err(SecurityError::VaultAccessForbiddenInBrowserMode(format!(
@@ -182,6 +212,55 @@ mod tests {
                 SessionMode::Actor,
                 "send_message",
                 RiskTier::R3,
+                false
+            )
+            .is_ok()
+        );
+    }
+
+    /// LD04-05: `check_tool_call` phải khớp tên không phân biệt hoa/thường như
+    /// `PolicyEngine::classify_tool`. Truyền `RiskTier::R0` để chỉ phần khớp tên quyết định.
+    #[test]
+    fn test_ld04_05_check_tool_call_case_insensitive() {
+        for name in [
+            "Send_Email",
+            "DELETE_file",
+            "Control_Light",
+            "ping_post",
+            "Ping_Shell",
+        ] {
+            assert!(
+                matches!(
+                    SessionModeGovernor::check_tool_call(
+                        SessionMode::Reader,
+                        name,
+                        RiskTier::R0,
+                        false
+                    ),
+                    Err(SecurityError::MutationForbiddenInReaderMode(_))
+                ),
+                "Reader phải chặn '{name}'"
+            );
+        }
+        for name in ["Search_Vault", "READ_MARKDOWN", "Get_Credential"] {
+            assert!(
+                matches!(
+                    SessionModeGovernor::check_tool_call(
+                        SessionMode::Browser,
+                        name,
+                        RiskTier::R0,
+                        false
+                    ),
+                    Err(SecurityError::VaultAccessForbiddenInBrowserMode(_))
+                ),
+                "Browser phải chặn '{name}'"
+            );
+        }
+        assert!(
+            SessionModeGovernor::check_tool_call(
+                SessionMode::Reader,
+                "Read_File",
+                RiskTier::R0,
                 false
             )
             .is_ok()

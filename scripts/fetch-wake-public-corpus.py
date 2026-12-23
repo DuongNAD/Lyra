@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import sys
 import unicodedata
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any, Iterable
 
 ALLOWED_SPLITS = {"train", "validation", "test"}
 ALLOWED_LICENSES = {"cc-by-4.0"}
+SAFE_DATASET_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class RejectedAudioSample(ValueError):
@@ -23,6 +25,22 @@ class RejectedAudioSample(ValueError):
 
 def fail(message: str) -> None:
     raise RuntimeError(message)
+
+
+def validate_dataset_id(dataset_id: str) -> str:
+    if not SAFE_DATASET_ID_RE.fullmatch(dataset_id):
+        fail(f"Unsafe dataset_id {dataset_id!r}: must match ^[A-Za-z0-9_-]+$")
+    return dataset_id
+
+
+def resolve_within(root: Path, candidate: Path, label: str) -> Path:
+    root_resolved = root.resolve()
+    target_resolved = candidate.resolve()
+    try:
+        target_resolved.relative_to(root_resolved)
+    except ValueError:
+        fail(f"{label}: path escapes root {root_resolved}: {candidate}")
+    return target_resolved
 
 
 def normalize_text(value: object) -> str:
@@ -80,7 +98,9 @@ def fixture_records(root: Path) -> Iterable[dict[str, Any]]:
         if not raw.strip():
             continue
         record = json.loads(raw)
-        record["audio_path"] = str((root / record["audio_path"]).resolve())
+        raw_audio_path = str(record.get("audio_path", ""))
+        resolved_audio = resolve_within(root, root / raw_audio_path, f"fixture line {line_number}")
+        record["audio_path"] = str(resolved_audio)
         record["fixture_line"] = line_number
         yield record
 
@@ -141,7 +161,11 @@ def parquet_records(
             ):
                 break
             if local_root is not None:
-                parquet_path = local_root / dataset["repo_id"] / filename
+                parquet_path = resolve_within(
+                    local_root,
+                    local_root / str(dataset["repo_id"]) / filename,
+                    f"{dataset_id} parquet",
+                )
                 if not parquet_path.is_file():
                     fail(f"{parquet_path}: local Parquet file is missing")
             else:
@@ -240,6 +264,8 @@ def huggingface_records(
                     streaming=True,
                 )
             stream = stream.cast_column("audio", Audio(decode=False))
+            if all(counts[s] >= int(budgets[s]) for s in ALLOWED_SPLITS):
+                break
             for item in stream:
                 group = str(item.get(dataset["group_field"], "")).strip()
                 if not group:
@@ -252,6 +278,8 @@ def huggingface_records(
                 if counts[split] >= int(budgets[split]):
                     if dataset["split_strategy"] == "native":
                         break
+                    if all(counts[s] >= int(budgets[s]) for s in ALLOWED_SPLITS):
+                        break
                     continue
                 audio = item.get("audio") or {}
                 counts[split] += 1
@@ -263,6 +291,8 @@ def huggingface_records(
                     "audio_path": audio.get("path"),
                     "audio_bytes": audio.get("bytes"),
                 }
+                if all(counts[s] >= int(budgets[s]) for s in ALLOWED_SPLITS):
+                    break
 
 
 def import_records(
@@ -318,9 +348,14 @@ def import_records(
             continue
         seen_audio.add(audio_hash)
 
-        split_dir = output / dataset_id / split
+        validate_dataset_id(dataset_id)
+        split_dir = resolve_within(output, output / dataset_id / split, f"{dataset_id} split_dir")
         split_dir.mkdir(parents=True, exist_ok=True)
-        destination = split_dir / f"{dataset_id}_{audio_hash[:20]}.wav"
+        destination = resolve_within(
+            output,
+            split_dir / f"{dataset_id}_{audio_hash[:20]}.wav",
+            f"{dataset_id} destination",
+        )
         destination.write_bytes(wav_bytes)
         metadata.append(
             {
@@ -350,6 +385,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
     if manifest.get("schema_version") != 1:
         fail("Unsupported public dataset manifest schema")
     for dataset in manifest.get("datasets", []):
+        validate_dataset_id(str(dataset.get("id", "")))
         if dataset.get("license") not in ALLOWED_LICENSES or not dataset.get("commercial_use"):
             fail(f"{dataset.get('id')}: license is not approved")
         revision = str(dataset.get("revision", ""))

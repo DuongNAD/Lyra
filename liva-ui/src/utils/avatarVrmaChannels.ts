@@ -106,12 +106,18 @@ export function evaluateNaturalBlinkShape(elapsedSinceStartS: number): number {
   return 1 - Math.pow(smootherstep01((x - holdEnd) / openDurationS), openCurveExp);
 }
 
+/** Độ dài riêng của từng cái chớp (0,85–1,3 lần), suy từ giờ chớp nên không lệch chuỗi ngẫu nhiên. */
+export function blinkPace(startS: number): number {
+  const x = Math.sin(startS * 12.9898) * 43758.5453;
+  return 0.85 + 0.45 * (x - Math.floor(x));
+}
+
 /**
  * Bộ sinh nhịp chớp mắt nền liên tục của app (2,2–5,5 s, trung bình ~3,5 s, 12% chớp đôi;
  * 75/35/130 ms). Luôn chạy độc lập và lấy `max` với kênh blink của clip (K212 bổ sung 19:04).
  */
 export function createNaturalBlinkController(
-  options: { rng?: () => number; initialDelayS?: number } = {},
+  options: { rng?: () => number; initialDelayS?: number; varyDuration?: boolean } = {},
 ): NaturalBlinkController {
   let state = 12345;
   const defaultRng = () => {
@@ -147,7 +153,7 @@ export function createNaturalBlinkController(
     for (let i = 0; i < blinkTimes.length; i += 1) {
       const start = blinkTimes[i];
       if (start > t) break;
-      const val = evaluateNaturalBlinkShape(t - start);
+      const val = evaluateNaturalBlinkShape((t - start) / (options.varyDuration ? blinkPace(start) : 1));
       if (val > w) w = val;
     }
     return clamp01(w);
@@ -270,6 +276,12 @@ export interface BlendVrmaExpressionsInput {
   clipSample?: SampledVrmaChannels | null;
   chatEmotions?: Readonly<Record<string, number>> | null;
   lipSyncWeights?: Readonly<Partial<Record<LipSyncExpressionName, number>>> | null;
+  /** Trọng số đang nói (0–1) để miệng của clip nhường khẩu hình. */
+  speakingWeight?: number;
+  /** Tâm trạng đang có. */
+  mood?: string | null;
+  /** Model có biểu cảm tên này không (hình tuỳ chọn như `smile_soft`). */
+  hasExpression?: (name: string) => boolean;
   autoBlinkWeight?: number;
   maxChatAdditive?: number;
   managedExpressions?: readonly string[];
@@ -682,14 +694,22 @@ export function sampleVrmaChannels(
   };
 }
 
+/** Cảm xúc hội thoại đạt mức này thì cảm xúc khác của clip tắt hẳn. */
+const CHAT_EMOTION_TAKEOVER = 0.2;
+
 /**
  * Trộn biểu cảm theo đúng quy tắc ưu tiên K212 (kèm bổ sung 19:04):
  * 1. Khẩu hình (`aa`, `ih`, `ou`, `ee`, `oh`) luôn do `lipSyncWeights` kiểm soát độc quyền.
  * 2. Biểu cảm trong clip là lớp nền; cảm xúc hội thoại cộng thêm có giới hạn `maxChatAdditive`
  *    (mặc định `0,45` khi clip có kênh biểu cảm; giữ nguyên `[0, 1]` khi clip không có biểu cảm).
+ *    Cảm xúc khác mà clip tự mang thì nhường dần, để không vừa giận vừa cười.
  * 3. Nhịp chớp mắt nền của app KHÔNG bao giờ bị tắt khi clip có kênh blink: lấy `max(clipBlink, autoBlinkWeight)`
  *    và ghi đè trực tiếp giá trị cuối mỗi khung (tránh lỗi `PropertyMixer` làm mắt kẹt nhắm).
  */
+const SMILE_SET = new Set(["relaxed_mouth", "brow_happy", "happy_eye", "blink_smile", "smile_soft", "smile_eyes"]);
+/** Đang nói thì nụ cười ngậm miệng không vượt mức này. */
+export const SMILE_SOFT_SPEAKING_MAX = 0.3;
+
 export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedVrmaExpressions {
   const clipSample = input.clipSample ?? null;
   const chatEmotions = input.chatEmotions ?? {};
@@ -710,6 +730,10 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
   ]);
 
   const clipHasExprLayer = Boolean(clipSample?.hasActiveExpressions);
+  const emotionKeys = new Set<string>(EMOTION_EXPRESSIONS);
+  const chatPresence = clamp01(
+    Math.max(0, ...EMOTION_EXPRESSIONS.map((e) => chatEmotions[e] ?? 0)) / CHAT_EMOTION_TAKEOVER,
+  );
 
   for (const key of allNonMouthKeys) {
     if (LIP_SYNC_SET.has(key)) continue;
@@ -725,12 +749,32 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
       continue;
     }
 
-    const clipBase = clamp01(clipSample?.expressions[key] ?? 0);
+    const clipRaw = clamp01(clipSample?.expressions[key] ?? 0);
+    const clashes = emotionKeys.has(key) && !((chatEmotions[key] ?? 0) > 0);
+    const clipBase = clashes ? clipRaw * (1 - chatPresence) : clipRaw;
     if (clipBase > 0) activeClipExpressions.push(key);
 
     const rawChat = clamp01(chatEmotions[key] ?? 0);
     const boundedChat = clipHasExprLayer ? Math.min(rawChat, maxChatAdditive) : rawChat;
     weights[key] = clamp01(clipBase + boundedChat);
+  }
+
+  // Model có hình cười riêng thì thay cho hình ghép, không chồng hai lớp.
+  if (input.hasExpression?.("smile_soft") && clipSample?.expressions.smile_soft !== undefined) {
+    weights.relaxed_mouth = 0;
+  }
+  if (input.hasExpression?.("smile_eyes") && (clipSample?.expressions.smile_eyes ?? 0) > 0) {
+    weights.blink_smile = 0;
+    weights.happy_eye = 0;
+  }
+
+  // Đang nói thì miệng của clip nhường khẩu hình; đang buồn hay giận thì không cười.
+  const talking = clamp01(input.speakingWeight ?? 0);
+  const noSmile = input.mood === "sad" || input.mood === "angry";
+  for (const key of Object.keys(weights)) {
+    if (noSmile && SMILE_SET.has(key)) weights[key] = 0;
+    else if (key === "smile_soft") weights[key] = Math.min(weights[key], 1 - (1 - SMILE_SOFT_SPEAKING_MAX) * talking);
+    else if (talking > 0 && (key.includes("_mouth") || emotionKeys.has(key))) weights[key] *= 1 - 0.75 * talking;
   }
 
   // 2. Khẩu hình lip-sync độc quyền — tuyệt đối không bị clip hay cảm xúc hội thoại ghi đè

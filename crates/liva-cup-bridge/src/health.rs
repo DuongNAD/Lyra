@@ -115,6 +115,8 @@ pub struct HealthConfig {
     pub state_dir: PathBuf,
     pub wled: Option<WledConfig>,
     pub connect_timeout: Duration,
+    /// Thư mục gói web tĩnh để kiểm `cup.html` (None → báo `unknown`, không giả đạt).
+    pub web_dir: Option<PathBuf>,
 }
 
 impl Default for HealthConfig {
@@ -123,6 +125,7 @@ impl Default for HealthConfig {
             state_dir: PathBuf::from("/var/lib/liva-cup-bridge"),
             wled: None,
             connect_timeout: DEFAULT_HEALTH_TIMEOUT,
+            web_dir: None,
         }
     }
 }
@@ -169,16 +172,101 @@ pub enum MicMuteHealth {
     CorruptFailClosed,
 }
 
+/// Trạng thái tệp định danh `cup_identity.json` (chỉ-đọc, không bao giờ in khoá/chứng chỉ).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdentityHealth {
+    Readable,
+    Missing,
+    Unreadable(String),
+}
+
+/// Trạng thái tệp `cup.html` trong thư mục web tĩnh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebBundleHealth {
+    Present,
+    Missing,
+    Unknown,
+}
+
 /// Báo cáo tình trạng cốc chỉ-đọc (không chứa token, chứng chỉ hay khoá).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthReport {
     pub version: &'static str,
     pub identity_present: bool,
+    pub identity: IdentityHealth,
+    pub web_bundle: WebBundleHealth,
     pub pairing: PairingHealth,
     pub liva: LivaReachability,
     pub wled: WledHealth,
     pub mic_mute: MicMuteHealth,
     pub default_audio_device: String,
+}
+
+impl HealthReport {
+    /// Tiêu chí máy đọc được quyết định mã thoát của `liva-cup-bridge --health`.
+    /// - Trả `false` (thoát 1) khi định danh thiếu/hỏng, ghép đôi hỏng, tệp mic hỏng,
+    ///   cấu hình WLED không hợp lệ, hoặc thiếu `cup.html` (khi đã truyền `--web-dir`).
+    /// - Không ép lỗi khi PC tắt (`liva_reachable: no`), chưa ghép đôi (`paired: no`),
+    ///   hoặc WLED chưa cấu hình/mất mạng tạm thời.
+    pub fn is_healthy(&self) -> bool {
+        let id_ok = matches!(self.identity, IdentityHealth::Readable);
+        let pairing_ok = !matches!(self.pairing, PairingHealth::Corrupt(_));
+        let web_ok = !matches!(self.web_bundle, WebBundleHealth::Missing);
+        let mic_ok = !matches!(self.mic_mute, MicMuteHealth::CorruptFailClosed);
+        let wled_ok = !matches!(self.wled, WledHealth::InvalidConfig(_));
+        id_ok && pairing_ok && web_ok && mic_ok && wled_ok
+    }
+}
+
+/// Kiểm định dạng `cup_identity.json` thuần chỉ-đọc (bọc `Zeroizing`, không in bí mật, không ghi đĩa).
+fn read_identity_readonly(state_dir: &std::path::Path) -> IdentityHealth {
+    let path = state_dir.join(IDENTITY_FILE_NAME);
+    if !path.exists() {
+        return IdentityHealth::Missing;
+    }
+    let raw = match fs::read(&path) {
+        Ok(b) => zeroize::Zeroizing::new(b),
+        Err(e) => return IdentityHealth::Unreadable(format!("không đọc được tệp: {e}")),
+    };
+    let parsed: serde_json::Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(_) => return IdentityHealth::Unreadable("JSON hỏng định dạng".to_string()),
+    };
+    let Some(cert_hex) = parsed.get("cert_der_hex").and_then(|v| v.as_str()) else {
+        return IdentityHealth::Unreadable("thiếu cert_der_hex".to_string());
+    };
+    let Some(key_hex) = parsed.get("key_pkcs8_der_hex").and_then(|v| v.as_str()) else {
+        return IdentityHealth::Unreadable("thiếu key_pkcs8_der_hex".to_string());
+    };
+    let Ok(cert_bytes) = hex::decode(cert_hex.trim()) else {
+        return IdentityHealth::Unreadable("cert_der_hex hỏng".to_string());
+    };
+    let Ok(key_bytes) = hex::decode(key_hex.trim()) else {
+        return IdentityHealth::Unreadable("key_pkcs8_der_hex hỏng".to_string());
+    };
+    if cert_bytes.is_empty() || key_bytes.is_empty() {
+        return IdentityHealth::Unreadable("chứng chỉ hoặc khoá rỗng".to_string());
+    }
+    match liva_body_link::SelfSignedIdentity::from_der(
+        rustls_pki_types::CertificateDer::from(cert_bytes),
+        key_bytes,
+    ) {
+        Ok(_) => IdentityHealth::Readable,
+        Err(_) => IdentityHealth::Unreadable("cặp chứng chỉ/khoá không hợp lệ".to_string()),
+    }
+}
+
+fn check_web_bundle_readonly(web_dir: Option<&std::path::Path>) -> WebBundleHealth {
+    match web_dir {
+        None => WebBundleHealth::Unknown,
+        Some(dir) => {
+            if dir.join("cup.html").is_file() {
+                WebBundleHealth::Present
+            } else {
+                WebBundleHealth::Missing
+            }
+        }
+    }
 }
 
 /// Trait tách phần dò thiết bị âm thanh mặc định để dễ giả lập trong test.
@@ -563,7 +651,9 @@ pub async fn run_health_check_with_audio(
     cfg: &HealthConfig,
     audio_probe: &dyn AudioProbe,
 ) -> HealthReport {
-    let identity_present = cfg.state_dir.join(IDENTITY_FILE_NAME).exists();
+    let identity = read_identity_readonly(&cfg.state_dir);
+    let identity_present = !matches!(identity, IdentityHealth::Missing);
+    let web_bundle = check_web_bundle_readonly(cfg.web_dir.as_deref());
     let store = BridgeStore::new(cfg.state_dir.clone());
 
     let pairing = match store.load_paired_server() {
@@ -596,6 +686,8 @@ pub async fn run_health_check_with_audio(
     HealthReport {
         version: env!("CARGO_PKG_VERSION"),
         identity_present,
+        identity,
+        web_bundle,
         pairing,
         liva,
         wled,
@@ -614,6 +706,26 @@ pub fn format_health_report(report: &HealthReport) -> String {
         "cup_identity_present : {}",
         if report.identity_present { "yes" } else { "no" }
     );
+    match &report.identity {
+        IdentityHealth::Readable => {
+            let _ = writeln!(out, "cup_identity_readable: yes");
+        }
+        IdentityHealth::Missing => {
+            let _ = writeln!(
+                out,
+                "cup_identity_readable: unknown (chưa có cup_identity.json)"
+            );
+        }
+        IdentityHealth::Unreadable(reason) => {
+            let _ = writeln!(out, "cup_identity_readable: no ({reason})");
+        }
+    }
+    let web_str = match report.web_bundle {
+        WebBundleHealth::Present => "present (có cup.html)",
+        WebBundleHealth::Missing => "missing (thiếu cup.html)",
+        WebBundleHealth::Unknown => "unknown (chưa truyền --web-dir)",
+    };
+    let _ = writeln!(out, "web_cup_html         : {web_str}");
 
     match &report.pairing {
         PairingHealth::Paired {
@@ -672,11 +784,27 @@ pub fn format_health_report(report: &HealthReport) -> String {
         MicMuteHealth::Unavailable => "unavailable (chưa có mic_mute_state.json)",
         MicMuteHealth::CorruptFailClosed => "true (tệp mic_mute_state.json lỗi — fail-closed)",
     };
+    let mic_saved_str = match report.mic_mute {
+        MicMuteHealth::Muted => "true",
+        MicMuteHealth::Active => "false",
+        MicMuteHealth::Unavailable => "unknown",
+        MicMuteHealth::CorruptFailClosed => "corrupt_fail_closed",
+    };
     let _ = writeln!(out, "mic_muted            : {mic_str}");
+    let _ = writeln!(out, "mic_muted_saved      : {mic_saved_str}");
+    let _ = writeln!(
+        out,
+        "mic_muted_applied    : unknown (chế độ chỉ-đọc không truy vấn RAM bridge)"
+    );
     let _ = writeln!(
         out,
         "default_audio_device : {}",
         report.default_audio_device
+    );
+    let _ = writeln!(
+        out,
+        "health_ok            : {}",
+        if report.is_healthy() { "yes" } else { "no" }
     );
     out
 }
