@@ -38,7 +38,9 @@ export const AUTHORED_ON_REFERENCE: ReadonlySet<string> = new Set(`apologize chu
   jump_small laugh listen_attentive listen_tilt look_around nod_eager notify rain_catch relief run sad_comfort
   shake_no shift_weight shrug_dunno shy_bashful sleepy_idle small_stretch speak_explain_v2 startle step_back
   surprised_react talk_count talk_open talk_sincere think_curious thinking thinking_chin_rest tuck_hair wake_up walk
-  warm_hands wave_bye wave_hello wave_small wave_soft welcome_back yawn bow_thanks`.split(/\s+/).map((name) => `lyra_${name}`)
+  warm_hands wave_bye wave_hello wave_small wave_soft welcome_back yawn bow_thanks
+  holo_open holo_open_r holo_touch holo_touch_r holo_swipe
+  holo_swipe_r holo_point holo_point_r holo_close holo_close_r`.split(/\s+/).map((name) => `lyra_${name}`)
   .concat('hands_on_hips'));
 
 const SIDES = ['left', 'right'] as const;
@@ -65,6 +67,9 @@ const HEAD_FAR = 0.24;
 const HEAD_ONLY = 0.07;
 const CHEST_NEAR = 0.12;
 const CHEST_FAR = 0.23;
+/** Clip màn ảo: mặt màn đứng yên trước thân, nên tay đưa ra trước thì giữ đúng chỗ đó trong không gian. */
+const SCREEN_FROM_Z = 0.03;
+const SCREEN_FULL_Z = 0.11;
 /** Đầu ngón trỏ chỉ làm điểm chạm khi nó tới gần hơn hẳn ba chỗ kia chừng này. */
 const INDEX_BIAS = 0.01;
 /** Đầu ngón trỏ ấn thêm vào mặt chừng này: lưới má mỗi thân dày mỏng khác nhau vài mm quanh chỗ tính được. */
@@ -366,7 +371,10 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
       const chestWeight = smooth(HEAD_ONLY, HEAD_NEAR, headDistance)
         * (1 - smooth(CHEST_NEAR, CHEST_FAR, c.distanceTo(from.chest)));
       const shift = new THREE.Vector3();
-      if (headWeight + chestWeight > 0) {
+      if (clip.name.startsWith('lyra_holo_')) {
+        const knuckle = contacts(f.from, side)[1];
+        shift.copy(knuckle).sub(contacts(f.to, side)[1]).multiplyScalar(smooth(SCREEN_FROM_Z, SCREEN_FULL_Z, knuckle.z));
+      } else if (headWeight + chestWeight > 0) {
         const onHead = c.clone().sub(from.face).applyQuaternion(from.faceQ.clone().invert())
           .multiplyScalar(headScale).applyQuaternion(to.faceQ).add(to.face);
         if (point === 3) onHead.add(new THREE.Vector3(0, 0, -INDEX_PRESS_M).applyQuaternion(to.faceQ));
@@ -438,6 +446,26 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
 
     if (!changed) continue;
     for (const [name, values] of Object.entries(rotations)) out[`${side}${name}`] = { times, values };
+  }
+
+  // Chỉ ngón: thân có ngón trỏ cong sẵn lúc nghỉ (Taygeta) thì ngón chỉ vào màn bị quặp thêm chừng ấy.
+  if (clip.name.startsWith('lyra_holo_')) {
+    for (const side of SIDES) {
+      const bones = ['Proximal', 'Intermediate', 'Distal'].map((n) => `${side}Index${n}`);
+      if (bones.some((b) => !tracks[b]?.times.length || !source[b] || !target[b])) continue;
+      const segment = (rig: HandRig, i: number) => vec(rig[bones[i + 1]]).sub(vec(rig[bones[i]])).normalize();
+      // Đốt cuối không có xương đầu ngón nên bù như đốt giữa.
+      const fix = [0, 1, 1].map((i) => new THREE.Quaternion().setFromUnitVectors(segment(target, i), segment(source, i)));
+      bones.forEach((bone, i) => {
+        const before = i ? fix[i - 1].clone().invert() : new THREE.Quaternion();
+        const values = times.flatMap((time) => {
+          const q = before.clone().multiply(flip(sample(tracks[bone]!, time))).multiply(fix[i]);
+          flip(q);
+          return [q.x, q.y, q.z, q.w];
+        });
+        out[bone] = { times, values };
+      });
+    }
   }
 
   if (!Object.keys(out).length) return clip;

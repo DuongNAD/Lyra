@@ -140,7 +140,10 @@ Chip XMOS trên ReSpeaker XVF3800 gom cả **4 micro** lẫn **kênh phát loa L
      wpctl set-default <SINK_ID_XVF3800>
      wpctl set-default <SOURCE_ID_XVF3800>
      ```
-4. *(Tham chiếu nâng cao)* Nếu cần kiểm tra nút Mute cứng (`X1D09` / LED đỏ `X0D30`) hoặc đọc thanh ghi mức khuếch đại/AEC, dùng công cụ `host_control/rpi_64bit/xvf_host` của Seeed. Firmware USB **`16 kHz` (`16k6ch`)** khớp trực tiếp đường thu âm 16 kHz của LIVA (không cần resample); với PipeWire chia sẻ giữa Chromium và cầu nối, giữ rate sạch (`16000` / `48000`).
+4. *(Tham chiếu nâng cao)* Nếu cần kiểm tra nút Mute cứng (`X1D09` / LED đỏ `X0D30`) hoặc đọc thanh ghi mức khuếch đại/AEC, dùng công cụ `host_control/rpi_64bit/xvf_host` của Seeed. Khi thu qua PipeWire chia sẻ giữa Chromium và cầu nối, giữ rate sạch (`16000` / `48000`).
+   - **Bo thật của dự án (đọc trên macOS 23/12/2026, chưa cắm vào Pi):** USB `2886:001a`, phiên bản thiết bị `0x0211`, khai dòng `400 mA`; thu **2 kênh**, phát **2 kênh**, `16000 Hz`. Đây **không phải** bản `16k6ch` (6 kênh) mà sổ tay này từng giả định.
+   - Bản 2 kênh dùng được với đường đang có: giao diện cốc mở mic với `channelCount: 1` (`liva-ui/src/cup/cupMicAecPolicy.ts`), còn mục 3.1 chỉ định tuyến hai kênh Trái/Phải. Không có mã nào trong repo đọc kênh 3 tới 6. **Không nạp firmware khác khi chủ dự án chưa đồng ý.**
+   - Chưa đo: mức tiếng ở 1 m và 3 m, nút Mute, và thanh ghi qua `xvf_host`.
 
 ### 3.1 Cấu hình kênh ASR của ReSpeaker XVF3800 (`configure-xvf3800-asr.sh`, R8-14 / K178)
 
