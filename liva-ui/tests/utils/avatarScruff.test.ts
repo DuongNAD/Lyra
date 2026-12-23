@@ -6,6 +6,8 @@ import {
   NAPE_BACK,
   SCRUFF_MAX_RAD,
   SEGMENTS,
+  FALL_SPRING_SPEED,
+  followSprings,
   WIGGLE_EVERY_S,
   createPendulum,
   createScruff,
@@ -287,6 +289,44 @@ describe('avatarScruff: nhịp thời gian và thả', () => {
     expect(scruff.busy()).toBe(false);
     expect(rig.values.get('oh') ?? 0).toBe(0);
     expect(phases).not.toContain('dizzy');
+  });
+
+  it('rơi nhanh thì lò xo chỉ thấy đầu đi trong ngưỡng, đuôi được dời theo phần thừa', () => {
+    const rig = makeRig(0.48, 1280, 720);
+    const scruff = createScruff();
+    const tail = new Vector3();
+    const prev = new Vector3();
+    const own = new Vector3();
+    Object.assign(rig.vrm.springBoneManager as object, {
+      joints: [
+        { _currentTail: tail, _prevTail: prev },
+        { center: new Object3D(), _currentTail: own, _prevTail: own },
+      ],
+    });
+    play(rig, scruff, 1, 60, still(0.5, 0.2));
+    expect(tail.length()).toBe(0);
+    scruff.set(false);
+    const head = () => rig.nodes.get('head')!.getWorldPosition(new Vector3());
+    let fastest = 0;
+    for (let i = 0; i < 40; i += 1) {
+      const before = head();
+      const shifted = tail.clone();
+      frame(rig, scruff, 1 / 60);
+      rig.root.updateMatrixWorld(true);
+      if (scruff.phase() !== 'fall' && scruff.phase() !== 'land') break;
+      const seen = head().sub(before).sub(tail.clone().sub(shifted)).length();
+      fastest = Math.max(fastest, seen);
+    }
+    expect(fastest).toBeLessThanOrEqual(FALL_SPRING_SPEED * 0.48 * (1 / 60) + 1e-6);
+    expect(tail.y).toBeLessThan(-0.05);
+    expect(prev.distanceTo(tail)).toBe(0);
+    expect(own.length()).toBe(0);
+  });
+
+  it('quãng nhỏ hơn ngưỡng thì không đụng lò xo', () => {
+    const tail = new Vector3();
+    followSprings([{ _currentTail: tail, _prevTail: tail }], new Vector3(0, 0.001, 0), 0.01);
+    expect(tail.length()).toBe(0);
   });
 
   it('thả sát đất chỉ đặt chân xuống nhẹ', () => {
