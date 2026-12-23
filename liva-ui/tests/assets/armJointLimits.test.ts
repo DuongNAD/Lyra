@@ -120,7 +120,7 @@ function faults(name: string, tracks: Tracks, rig: HandRig): Fault[] {
  * `khop` lớp chặn sửa được lúc chạy; `buoc` và `that-lung` là nội dung clip, lớp chặn không sửa.
  */
 const DEBT: Record<Kind, string> = {
-  khop: `clap dance_sway greet happy lyra_apologize lyra_fan_hot lyra_laugh lyra_notify lyra_shy_bashful lyra_small_stretch lyra_speak_explain_v2 lyra_talk_count lyra_talk_open lyra_talk_sincere lyra_tuck_hair run surprised talk think yawn`,
+  khop: `clap dance_sway greet happy lyra_apologize lyra_fan_hot lyra_laugh lyra_notify lyra_shy_bashful lyra_small_stretch lyra_speak_explain_v2 lyra_talk_sincere lyra_tuck_hair run surprised talk think yawn`,
   buoc: `cheer goodbye greet happy surprised yawn`,
   'that-lung': `bow shy`,
 };
