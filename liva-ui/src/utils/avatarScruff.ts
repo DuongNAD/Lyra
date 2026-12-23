@@ -63,6 +63,28 @@ export const MASSES: ReadonlyArray<readonly [string, string, number]> = [
   ['leftUpperLeg', 'leftLowerLeg', 0.11], ['rightUpperLeg', 'rightLowerLeg', 0.11],
   ['leftLowerLeg', 'leftFoot', 0.07], ['rightLowerLeg', 'rightFoot', 0.07],
 ];
+/** Lúc rơi/đáp, lò xo chỉ "thấy" thân đi tối đa chừng này (đơn vị model/giây): tóc, áo bốc nhẹ, không dựng ngược. */
+export const FALL_SPRING_SPEED = 0.5;
+
+interface SpringTail {
+  center?: Object3D | null;
+  _currentTail?: Vector3;
+  _prevTail?: Vector3;
+}
+
+/** Dời cả đuôi lò xo theo phần quãng vượt ngưỡng, coi như thân chưa từng đi nhanh đến thế. */
+export function followSprings(joints: Iterable<unknown>, moved: Vector3, limit: number): void {
+  const length = moved.length();
+  if (length <= limit) return;
+  const excess = moved.clone().multiplyScalar(1 - limit / length);
+  for (const joint of joints as Iterable<SpringTail>) {
+    // Lò xo có tâm riêng đã tính theo tâm ấy, không cần dời
+    if (joint.center) continue;
+    joint._currentTail?.add(excess);
+    joint._prevTail?.add(excess);
+  }
+}
+
 /** Gáy nằm sau xương cổ một đoạn bằng chừng này lần khoảng cổ-đầu (chỗ cổ áo). */
 export const NAPE_BACK = 0.45;
 
@@ -111,7 +133,7 @@ export interface ScruffHumanoidHost {
     getValue?: (name: string) => number | null | undefined;
     getExpression?: (name: string) => unknown;
   } | null;
-  springBoneManager?: { reset?: () => void } | null;
+  springBoneManager?: { reset?: () => void; joints?: Iterable<unknown> } | null;
   scene?: Object3D | null;
 }
 
@@ -174,6 +196,7 @@ export function createScruff() {
   let yaw = 0;
   let tilt = 0;
   let side = 1;
+  const lastHead = new Vector3();
   let accumulator = 0;
   let sim: ScruffPointer | null = null;
   let smoothVx = 0;
@@ -644,6 +667,16 @@ export function createScruff() {
       result.gaze = phase === 'land' || phase === 'fall' ? { yaw: 0, pitch: 0 } : null;
     }
     root.updateWorldMatrix(false, true);
+    // Rơi nhanh thì tóc và áo chỉ theo một phần, không bị bỏ lại dựng ngược
+    const head = bone(f, 'head');
+    if (head) {
+      head.getWorldPosition(va);
+      const joints = f.vrm.springBoneManager?.joints;
+      if (joints && (phase === 'fall' || phase === 'land')) {
+        followSprings(joints, vb.copy(va).sub(lastHead), FALL_SPRING_SPEED * root.scale.y * dt);
+      }
+      lastHead.copy(va);
+    }
 
     if (phase === 'idle') {
       root.rotation.x = root.rotation.y = root.rotation.z = 0;
