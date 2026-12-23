@@ -10,6 +10,8 @@ import { isHeadGesture } from '../../src/utils/avatarArmFade';
 import { getAvatarAnimationByKey, getLyraClipPaths } from '../../src/utils/avatarAnimationRegistry';
 import { DEFAULT_ARM_LENGTHS } from '../../src/utils/avatarArmLimits';
 import { SETTLE_GESTURE_MS } from '../../src/utils/avatarDirectorRuntime';
+import { createDirector, direct, profileFor } from '../../src/utils/avatarDirector';
+import { createConversationalBehaviorController } from '../../src/utils/conversationalBehavior';
 
 /** Mọi cử chỉ trong registry, không chỉ các nhóm đã đặt tên. */
 const GESTURES = Object.keys(getLyraClipPaths()).filter((key) => getAvatarAnimationByKey(key)?.kind === 'action');
@@ -419,4 +421,43 @@ describe('Rời dáng chống hông: cổ tay không nhảy khi vào dáng trạ
     }
     expect(bad).toEqual([]);
   }, 60_000);
+});
+
+/** Ảnh Pi: lượt nghĩ thứ hai phát thêm `think_curious` (một tay) trong khi dáng nghĩ hai tay đang vào. */
+describe('Vào dáng nghĩ từ tay buông: khuỷu phải không chìa ngang khi tay trái còn buông', () => {
+  it.each([60, 30])('ba lượt nghĩ liên tiếp ở %i khung/giây, qua bộ điều phối', (fps) => {
+    const { anim, hands, spread, run } = rig();
+    const behavior = createConversationalBehaviorController({});
+    let memory = createDirector(profileFor('lyra'), 0, 7);
+    const step = Math.round(60 / fps);
+    for (let turn = 0; turn < 3; turn++) {
+      memory = direct(memory, { type: 'signals', signals: { thinking: true } }, turn * 20_000).memory;
+      behavior.setThinking(true);
+      let pose = false;
+      let alone = 0;
+      let longest = 0;
+      for (let i = 1; i <= fps * 6; i++) {
+        const sample = behavior.update(1 / fps);
+        if (sample.thinkingPoseActive !== pose) {
+          pose = sample.thinkingPoseActive;
+          anim.setThinking(pose);
+        }
+        if (sample.triggeredClip === 'think_curious') {
+          const result = direct(memory, { type: 'gesture', name: 'think_curious', source: 'app' }, turn * 20_000);
+          memory = result.memory;
+          if (result.verdict.gesture) anim.playGesture(result.verdict.gesture as GestureName);
+        }
+        run(step);
+        alone = spread()[1] > 28 && hands()[0].y < -0.33 ? alone + 1 / fps : 0;
+        longest = Math.max(longest, alone);
+      }
+      expect(pose).toBe(true);
+      expect(hands()[0].y).toBeGreaterThan(-0.33);
+      expect(longest).toBeLessThanOrEqual(0.3);
+      memory = direct(memory, { type: 'signals', signals: { thinking: false } }, turn * 20_000 + 10_000).memory;
+      behavior.setThinking(false);
+      anim.setThinking(false);
+      run(240);
+    }
+  });
 });

@@ -98,7 +98,7 @@ const ALLOWED: Partial<Record<DirectorState, ReadonlySet<string>>> = {
   drag: new Set(),
   pending: new Set(['confirm_ask', 'notify']),
   listening: new Set(['nod', 'nod_small', 'nod_agree', 'tilt_curious', 'listen', 'listen_tilt', 'listen_nod']),
-  thinking: new Set(['thinking', 'think_curious', 'done', 'apologize', 'notify', 'confirm_ask']),
+  thinking: new Set(['thinking', 'done', 'apologize', 'notify', 'confirm_ask']),
 };
 
 /**
