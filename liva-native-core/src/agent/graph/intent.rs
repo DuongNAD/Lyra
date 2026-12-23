@@ -1,3 +1,5 @@
+use crate::integrations::dia_danh;
+
 /// Ý định mà node `router` suy ra từ câu của người dùng.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
@@ -233,32 +235,13 @@ const TU_GHEP_SAU_TIET: [&str; 6] = ["lộ", "kiệm", "chế", "học", "mục"
 
 /// Từ được phép đứng cạnh "bao nhiêu độ" / "mấy độ" trong câu hỏi về trời.
 #[rustfmt::skip]
-const TU_DEM_HOI_DO: [&str; 39] = [
+const TU_DEM_HOI_DO: [&str; 41] = [
     "hôm", "nay", "hiện", "tại", "bây", "giờ", "lúc", "này", "ngoài", "trong", "trời", "đang", "là",
     "thì", "ở", "nhiệt", "độ", "bao", "nhiêu", "mấy", "khoảng", "cho", "tôi", "mình", "biết", "xem",
     "hỏi", "vậy", "thế", "nhỉ", "nhé", "ạ", "c", "lyra",
-    "ơi", "bạn", "à", "hả", "ngay",
-];
-
-/// Địa danh hay hỏi, đã bỏ dấu và viết thường: tỉnh thành trước và sau sáp nhập 2025, cùng các điểm
-/// du lịch lớn. Người gõ chat thường không viết hoa. Địa danh ngoài danh sách vẫn được nhận khi viết
-/// hoa.
-#[rustfmt::skip]
-const DIA_DANH: [&str; 104] = [
-    "an giang", "ba ria", "vung tau", "ba ria vung tau", "bac giang", "bac kan", "bac lieu",
-    "bac ninh", "ben tre", "binh dinh", "binh duong", "binh phuoc", "binh thuan", "ca mau",
-    "can tho", "cao bang", "da nang", "dak lak", "dac lac", "dak nong", "dac nong", "dien bien",
-    "dong nai", "dong thap", "gia lai", "ha giang", "ha nam", "ha noi", "ha tinh", "hai duong",
-    "hai phong", "hau giang", "hoa binh", "hung yen", "khanh hoa", "kien giang", "kon tum",
-    "lai chau", "lam dong", "lang son", "lao cai", "long an", "nam dinh", "nghe an", "ninh binh",
-    "ninh thuan", "phu tho", "phu yen", "quang binh", "quang nam", "quang ngai", "quang ninh",
-    "quang tri", "soc trang", "son la", "tay ninh", "thai binh", "thai nguyen", "thanh hoa",
-    "thua thien hue", "hue", "tien giang", "tra vinh", "tuyen quang", "vinh long", "vinh phuc",
-    "yen bai", "ho chi minh", "tp ho chi minh", "tphcm", "hcm", "tp hcm", "sai gon", "da lat",
-    "nha trang", "phan thiet", "mui ne", "phan rang", "quy nhon", "hoi an", "tam dao", "sa pa",
-    "sapa", "ha long", "cat ba", "do son", "phu quoc", "con dao", "ly son", "moc chau",
-    "buon ma thuot", "buon me thuot", "pleiku", "vinh", "bien hoa", "thu duc", "my tho",
-    "rach gia", "chau doc", "ha tien", "viet tri", "bao loc", "cam ranh", "dong hoi",
+    "ơi", "bạn", "à", "hả", "ngay", "rồi",
+    // "Ở" bị nghe thành "tổ".
+    "tổ",
 ];
 
 /// Câu hỏi nhiệt độ ngoài trời: `Some(địa điểm)` khi MỌI từ ngoài câu hỏi đều là từ đệm hoặc tên
@@ -294,17 +277,12 @@ fn hoi_do_ngoai_troi(text: &str) -> Option<Option<String>> {
     }
     let cum: Vec<&str> = tu[dau..=cuoi].iter().map(|(t, _)| *t).collect();
     let cum = cum.join(" ");
-    let bo_dau = crate::wake::normalize_for_match(&cum);
-    let bo_dau = ["thanh pho ", "tinh "]
-        .iter()
-        .find_map(|cap| bo_dau.strip_prefix(cap))
-        .unwrap_or(&bo_dau);
     // Đứng đầu câu thì chữ hoa không phân biệt được với từ thường, nên một tiếng là chưa đủ.
     let viet_hoa = (ten.len() > 1 || dau > 0)
         && ten
             .iter()
             .all(|&i| tu[i].0.chars().next().is_some_and(char::is_uppercase));
-    (viet_hoa || DIA_DANH.contains(&bo_dau)).then_some(Some(cum))
+    (viet_hoa || dia_danh::tra(&cum).is_some()).then_some(Some(cum))
 }
 
 /// Tách ý định và địa điểm thời tiết nếu có.
@@ -336,6 +314,37 @@ pub(super) fn tach_thoi_tiet(text: &str, tokens: &[String]) -> Option<Option<Str
         return None;
     }
 
+    let theo_gioi_tu = dia_diem_theo_gioi_tu(text, nghe_nham);
+    let Some(trong_bang) = dia_danh_trong_cau(text) else {
+        return Some(theo_gioi_tu);
+    };
+    // "Mai Châu, Hoà Bình": hỏi Mai Châu, tên trong bảng chỉ là tỉnh đứng sau.
+    let noi_nho_hon = theo_gioi_tu.filter(|t| {
+        t.split_once(',').is_some_and(|(dau, _)| {
+            dia_danh::tim_trong_cau(dau).is_empty()
+                && dia_danh::tach_tu(t)
+                    .iter()
+                    .all(|(_, tu)| tu.starts_with(char::is_uppercase))
+        })
+    });
+    Some(Some(noi_nho_hon.unwrap_or(trong_bang)))
+}
+
+/// Địa danh người dùng hỏi: tên đầu tiên sau chữ "tiết"; không có thì tên cuối câu, vì "từ Hà Nội
+/// vào Đà Nẵng, trời có mưa không" là hỏi nơi đến.
+fn dia_danh_trong_cau(text: &str) -> Option<String> {
+    let thay = dia_danh::tim_trong_cau(text);
+    let sau_tiet = dia_danh::tach_tu(text)
+        .iter()
+        .find(|(_, t)| t.to_lowercase() == "tiết")
+        .and_then(|(vi_tri, _)| thay.iter().find(|r| r.start > *vi_tri));
+    sau_tiet
+        .or(thay.last())
+        .map(|r| text[r.clone()].to_string())
+}
+
+/// Địa điểm đứng sau "ở", "tại", "khu vực" hoặc ngay sau "thời tiết", cho nơi không có trong bảng.
+fn dia_diem_theo_gioi_tu(text: &str, nghe_nham: bool) -> Option<String> {
     let goc: Vec<&str> = text.split_whitespace().collect();
     let gap: Vec<String> = goc
         .iter()
@@ -368,7 +377,7 @@ pub(super) fn tach_thoi_tiet(text: &str, tokens: &[String]) -> Option<Option<Str
                         .trim_matches(|c: char| !c.is_alphanumeric())
                         .to_string();
                     if !loc.is_empty() {
-                        return Some(Some(loc));
+                        return Some(loc);
                     }
                 }
             }
@@ -413,7 +422,7 @@ pub(super) fn tach_thoi_tiet(text: &str, tokens: &[String]) -> Option<Option<Str
                             .trim_matches(|c: char| !c.is_alphanumeric())
                             .to_string();
                         if !loc.is_empty() {
-                            return Some(Some(loc));
+                            return Some(loc);
                         }
                     }
                 }
@@ -421,7 +430,7 @@ pub(super) fn tach_thoi_tiet(text: &str, tokens: &[String]) -> Option<Option<Str
         }
     }
 
-    Some(None)
+    None
 }
 
 /// Suy ý định từ câu của người dùng.
@@ -635,7 +644,10 @@ mod tests {
                 Some("thành phố hồ chí minh"),
             ),
             ("Ngoài trời nóng mấy độ", None),
-            ("Thành phố Hồ Chí Minh bây giờ nhiệt độ thế nào", None),
+            (
+                "Thành phố Hồ Chí Minh bây giờ nhiệt độ thế nào",
+                Some("Hồ Chí Minh"),
+            ),
         ] {
             assert_eq!(
                 route_intent(cau),
@@ -667,6 +679,69 @@ mod tests {
                 !matches!(route_intent(cau), Intent::Weather { .. }),
                 "nhận nhầm: {cau}"
             );
+        }
+    }
+
+    #[test]
+    fn tim_ten_noi_o_bat_ky_dau_trong_cau() {
+        for (cau, dia_diem) in [
+            ("Thời tiết tổ Đà Nẵng hôm nay thế nào?", Some("Đà Nẵng")),
+            ("Hôm nay tổ Đà Nẵng bao nhiêu độ?", Some("Đà Nẵng")),
+            ("Thời tiết hôm nay ở Hà Nội thế nào rồi?", Some("Hà Nội")),
+            ("Đà Nẵng mai có mưa không?", Some("Đà Nẵng")),
+            ("mai da nang co mua không, trời mưa à", Some("da nang")),
+            ("Trời Đà Nẳng có mưa không", Some("Đà Nẳng")),
+            // Hai địa danh.
+            ("Tôi ở Hà Nội, thời tiết Đà Nẵng thế nào?", Some("Đà Nẵng")),
+            ("Từ Hà Nội vào Đà Nẵng, trời có mưa không?", Some("Đà Nẵng")),
+            ("Thời tiết Hà Nội và Đà Nẵng hôm nay", Some("Hà Nội")),
+            ("Thời tiết ở Mai Châu, Hoà Bình", Some("Mai Châu, Hoà Bình")),
+            ("Thời tiết ở Đà Lạt, Lâm Đồng", Some("Đà Lạt")),
+            ("Thời tiết Bà Rịa - Vũng Tàu", Some("Bà Rịa - Vũng Tàu")),
+            ("Thời tiết đường Điện Biên Phủ, Hà Nội", Some("Hà Nội")),
+            // Tên trùng từ thường hoặc tên người.
+            ("Thời tiết ở Vinh hôm nay", Some("Vinh")),
+            ("Vinh hôm nay có mưa không", Some("Vinh")),
+            ("Vinh ơi, mai có mưa không?", None),
+            ("Bạn Vinh hỏi trời có mưa không", None),
+            ("Thời tiết Vĩnh Long thế nào", Some("Vĩnh Long")),
+            ("Thời tiết Hòa Bình hôm nay", Some("Hòa Bình")),
+            ("Mong thế giới hoà bình, mai có mưa không", None),
+            ("Lễ hội hoa huệ mai có mưa không", None),
+            // Nơi không có trong bảng vẫn đi đường cũ.
+            ("Thời tiết ở Bắc Kinh hôm nay", Some("Bắc Kinh")),
+        ] {
+            assert_eq!(
+                route_intent(cau),
+                Intent::Weather {
+                    location: dia_diem.map(str::to_string)
+                },
+                "{cau}"
+            );
+        }
+    }
+
+    #[test]
+    fn bang_co_du_dia_danh_cua_danh_sach_cu() {
+        #[rustfmt::skip]
+        let cu = [
+    "an giang", "ba ria", "vung tau", "ba ria vung tau", "bac giang", "bac kan", "bac lieu",
+    "bac ninh", "ben tre", "binh dinh", "binh duong", "binh phuoc", "binh thuan", "ca mau",
+    "can tho", "cao bang", "da nang", "dak lak", "dac lac", "dak nong", "dac nong", "dien bien",
+    "dong nai", "dong thap", "gia lai", "ha giang", "ha nam", "ha noi", "ha tinh", "hai duong",
+    "hai phong", "hau giang", "hoa binh", "hung yen", "khanh hoa", "kien giang", "kon tum",
+    "lai chau", "lam dong", "lang son", "lao cai", "long an", "nam dinh", "nghe an", "ninh binh",
+    "ninh thuan", "phu tho", "phu yen", "quang binh", "quang nam", "quang ngai", "quang ninh",
+    "quang tri", "soc trang", "son la", "tay ninh", "thai binh", "thai nguyen", "thanh hoa",
+    "thua thien hue", "hue", "tien giang", "tra vinh", "tuyen quang", "vinh long", "vinh phuc",
+    "yen bai", "ho chi minh", "tp ho chi minh", "tphcm", "hcm", "tp hcm", "sai gon", "da lat",
+    "nha trang", "phan thiet", "mui ne", "phan rang", "quy nhon", "hoi an", "tam dao", "sa pa",
+    "sapa", "ha long", "cat ba", "do son", "phu quoc", "con dao", "ly son", "moc chau",
+    "buon ma thuot", "buon me thuot", "pleiku", "vinh", "bien hoa", "thu duc", "my tho",
+    "rach gia", "chau doc", "ha tien", "viet tri", "bao loc", "cam ranh", "dong hoi",
+        ];
+        for ten in cu {
+            assert!(dia_danh::tra(ten).is_some(), "thiếu {ten}");
         }
     }
 }

@@ -153,7 +153,7 @@ async fn tim_toa_do(client: &reqwest::Client, ten: &str) -> Result<(f64, f64, St
     if let Some(co_san) = dia_danh::tra(ten) {
         return Ok(co_san);
     }
-    let ten = dia_danh::ten_quoc_te(ten).unwrap_or(ten);
+    let ten = dia_danh::ten_quoc_te(ten).unwrap_or_else(|| dia_danh::ten_de_tra(ten));
     let url = "https://geocoding-api.open-meteo.com/v1/search";
     let res = client
         .get(url)
