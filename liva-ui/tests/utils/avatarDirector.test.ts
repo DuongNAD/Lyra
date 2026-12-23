@@ -82,7 +82,7 @@ describe('tâm trạng và quán tính', () => {
     expect(stanceOf(d.memory(), T0)).toBe('concern');
     expect(d.send({ type: 'emotion', emotion: 'sad' }).emotion).toBe('relaxed');
     expect(d.send({ type: 'gesture', name: 'console', source: 'app' }).gesture).toBe('console');
-    expect(d.send({ type: 'gesture', name: 'wave', source: 'model' }).gesture).toBe('wave_soft');
+    expect(d.send({ type: 'gesture', name: 'wave', source: 'model' }).gesture).toBeUndefined();
     expect(d.send({ type: 'gesture', name: 'laugh', source: 'model' }).gesture).toBeUndefined();
   });
 

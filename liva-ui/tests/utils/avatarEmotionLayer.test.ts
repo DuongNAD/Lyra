@@ -3,6 +3,7 @@ import {
   DEFAULT_EMOTION_HOLD_S,
   DEFAULT_EMOTION_INTENSITY,
   EmotionLayer,
+  holdBackClashing,
   SPEAKING_EMOTION_CAP,
 } from '../../src/utils/avatarEmotionLayer';
 
@@ -98,6 +99,63 @@ describe('EmotionLayer', () => {
     run(layer, sink, 2.5);
     expect(sink.values.get('happy')).toBe(0);
     expect(sink.values.get('sad')).toBeCloseTo(DEFAULT_EMOTION_INTENSITY, 2);
+  });
+
+  it('đổi cảm xúc: không khung nào cả hai cùng trên 0,15, và từ mặt trung tính thì không phải chờ', () => {
+    const layer = new EmotionLayer();
+    const frame = () => layer.update(1 / 60, null);
+    layer.set('happy', 1);
+    for (let i = 0; i < 6; i += 1) frame();
+    expect(layer.getWeight('happy')).toBeGreaterThan(0.5); // từ trung tính: vào ngay
+    for (let i = 0; i < 60; i += 1) frame();
+    layer.set('sad', 0.7);
+    let both = 0;
+    let gap = 0;
+    for (let i = 0; i < 90; i += 1) {
+      frame();
+      both = Math.max(both, Math.min(layer.getWeight('happy'), layer.getWeight('sad')));
+      if (layer.getWeight('sad') === 0) gap += 1;
+    }
+    expect(both).toBeLessThanOrEqual(0.15);
+    expect(gap / 60).toBeLessThan(0.5);
+    expect(layer.getWeight('sad')).toBeGreaterThan(0.6);
+  });
+
+  it('hai nhóm mặt trái nhau: mặt mới bị giữ thấp tới khi mặt cũ rút, từ mọi nguồn', () => {
+    const face: Record<string, number> = { happy: 0.6, brow_happy: 0.3, brow_sad: 0.34, sad_mouth: 0.5 };
+    const sink = { getValue: (n: string) => face[n] ?? 0, setValue: (n: string, w: number) => { face[n] = w; } };
+    holdBackClashing(sink, 'sad');
+    expect([face.happy, face.brow_happy]).toEqual([0.6, 0.3]);
+    expect(Math.max(face.brow_sad, face.sad_mouth)).toBeLessThan(0.15);
+    Object.assign(face, { happy: 0.1, brow_happy: 0, brow_sad: 0.34 });
+    holdBackClashing(sink, 'sad');
+    expect(face.brow_sad).toBe(0.34);
+    Object.assign(face, { happy: 0.6, brow_sad: 0, sad_mouth: 0 });
+    holdBackClashing(sink, 'happy');
+    expect(face.happy).toBe(0.6);
+    Object.assign(face, { brow_sad: 0.4 });
+    holdBackClashing(sink, 'happy');
+    expect([face.brow_sad, face.happy < 0.15]).toEqual([0.4, true]);
+    Object.assign(face, { happy: 0.6 });
+    holdBackClashing(sink, null);
+    holdBackClashing({ setValue: sink.setValue }, 'sad');
+    holdBackClashing(null, 'sad');
+    expect([face.happy, face.brow_sad]).toEqual([0.6, 0.4]);
+  });
+
+  it('defer: giữ mặt mới lại, mặt đang có thì không bị kéo xuống', () => {
+    const layer = new EmotionLayer();
+    const run = (s: number) => { for (let i = 0; i < s * 60; i += 1) layer.update(1 / 60, null); };
+    layer.set('happy', 0.7);
+    run(1);
+    layer.defer(0.45);
+    run(0.2);
+    expect(layer.getWeight('happy')).toBeCloseTo(0.7, 2);
+    layer.set('relaxed', 0.7);
+    run(0.2);
+    expect(layer.getWeight('relaxed')).toBe(0);
+    run(1);
+    expect(layer.getWeight('relaxed')).toBeGreaterThan(0.6);
   });
 
   it('pulse không đè lên cảm xúc set() còn đang giữ, nhưng chạy được sau khi hết giữ', () => {

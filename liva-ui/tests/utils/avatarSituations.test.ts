@@ -85,7 +85,7 @@ describe('chọn cử chỉ theo tình huống', () => {
     const mood = new AvatarMood();
     mood.set('sad', 5);
     expect(mood.resolveGesture('chuckle')).toBeNull();
-    expect(mood.resolveGesture('welcome_back')).toBe('wave_soft');
+    expect(mood.resolveGesture('welcome_back')).toBeNull();
     expect(mood.resolveGesture('console')).toBe('console');
     expect(mood.resolveGesture('startle')).toBeNull();
     mood.set('happy', 5);
