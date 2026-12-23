@@ -1,0 +1,307 @@
+/**
+ * Đường tay lúc đổi giữa đứng yên, nghĩ, nghe và nói.
+ *
+ * Trộn thẳng hai tư thế (slerp) kéo bàn tay đi ngang trước vùng dưới thắt lưng. Giữa đường, hai cánh tay được
+ * xoay thêm cho vòng ra ngoài thân; ở hai đầu phần xoay thêm bằng 0 nên tư thế giữ không đổi. Phần này chỉ phụ
+ * thuộc mức trộn đang có, nên đổi ý giữa chừng thì tay đi ngược đúng đường cũ, không nhảy.
+ */
+import * as THREE from 'three';
+import { DEFAULT_ARM_LENGTHS } from './avatarArmLimits';
+import { ARM_BONE_PATTERN } from './avatarArmFade';
+
+type Angles = [number, number, number];
+export type ArmBow = Readonly<Record<string, readonly [number, number, number]>>;
+
+/** Xoay thêm (radian, Euler XYZ, nhân sau) ở mức trộn giữa đường. Bảng `think`: dáng nghĩ, tay đi xa nhất. */
+export const STATE_ARM_BOW: { think: ArmBow; chat: ArmBow } = {
+  think: {
+    leftUpperArm: [-0.668, -0.24, 0.412], leftLowerArm: [-0.049, -0.633, 0.305],
+    rightUpperArm: [-0.076, -0.044, -0.071], rightLowerArm: [0.073, 0.075, -0.7],
+  },
+  chat: {
+    leftUpperArm: [-0.004, -0.002, -0.015], leftLowerArm: [0.047, -0.119, 0.296],
+    rightUpperArm: [-0.142, 0.071, -0.4], rightLowerArm: [0.083, 0.45, -0.45],
+  },
+};
+
+/** 0 ở hai đầu, 0,5 ở giữa đường. */
+export const bowShape = (weight: number): number => (weight > 0 && weight < 1 ? 2 * weight * (1 - weight) : 0);
+
+const q = new THREE.Quaternion();
+const extra = new THREE.Quaternion();
+const e = new THREE.Euler();
+
+/** Trả tư thế đã vòng tay ra ngoài. `think` và `chat` là `bowShape` của mức trộn tương ứng. */
+export function bowArms<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  pose: P,
+  think: number,
+  chat: number,
+): P {
+  if (think <= 0 && chat <= 0) return pose;
+  const out: Record<string, Angles> = { ...(pose as unknown as Record<string, Angles>) };
+  for (const bone of Object.keys(STATE_ARM_BOW.think)) {
+    const a = STATE_ARM_BOW.think[bone];
+    const b = STATE_ARM_BOW.chat[bone];
+    const now = out[bone] ?? [0, 0, 0];
+    q.setFromEuler(e.set(now[0], now[1], now[2], 'XYZ'));
+    extra.setFromEuler(e.set(a[0] * think + b[0] * chat, a[1] * think + b[1] * chat, a[2] * think + b[2] * chat, 'XYZ'));
+    e.setFromQuaternion(q.multiply(extra), 'XYZ');
+    out[bone] = [e.x, e.y, e.z];
+  }
+  return out as unknown as P;
+}
+
+/**
+ * Lệch pha khi trộn tay, tính trên tiến độ thẳng 0..1 của lớp. Khuỷu gập trước (xong ở `lowerEnd`), cánh tay
+ * trên rời sườn sau (bắt đầu ở `upperStart`), tay phải đi sau tay trái `lag`. Lúc rút ra tiến độ chạy ngược:
+ * tay phải rời cằm trước, cánh tay trên hạ xuống sát sườn rồi khuỷu mới duỗi.
+ */
+export const STATE_ARM_PHASE = { upperStart: 0.191, lowerEnd: 0.92, lag: 0.09 };
+
+const smoother = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * x * (x * (x * 6 - 15) + 10));
+
+/** Mức trộn của một xương tay ở tiến độ `progress`. Shoulder đi cùng cánh tay trên; cổ tay, ngón đi cùng khuỷu. */
+export function armBlendWeight(progress: number, bone: string): number {
+  const { upperStart, lowerEnd, lag } = STATE_ARM_PHASE;
+  const right = bone.startsWith('right');
+  const upper = /Shoulder|UpperArm/.test(bone);
+  const from = (upper ? upperStart : 0) + (right ? lag : 0);
+  const to = upper ? (right ? 1 : 1 - lag) : Math.min(1, lowerEnd + (right ? lag : 0));
+  return smoother((progress - from) / Math.max(to - from, 1e-3));
+}
+
+const qa = new THREE.Quaternion();
+const qb = new THREE.Quaternion();
+
+/** Ghi đè các xương tay của `out` bằng mức trộn lệch pha giữa `base` và `target`. */
+export function phaseArms<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  base: P,
+  target: P,
+  progress: number,
+): P {
+  if (progress <= 0 || progress >= 1) return out;
+  const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
+  for (const bone of Object.keys(next)) {
+    if (!ARM_BONE_PATTERN.test(bone)) continue;
+    const a = base[bone] ?? [0, 0, 0];
+    const b = target[bone] ?? [0, 0, 0];
+    qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
+    qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
+    e.setFromQuaternion(qa.slerp(qb, armBlendWeight(progress, bone)), 'XYZ');
+    next[bone] = [e.x, e.y, e.z];
+  }
+  return next as unknown as P;
+}
+
+/** Cổ tay thấp hơn vai ngần này (mét) là tay đang buông; tay buông dài 0,47 m, tay giơ ngang ngực khoảng 0,2 m. */
+const HANGING_M = 0.33;
+
+export function isArmHanging(
+  pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
+  side: 'left' | 'right',
+): boolean {
+  return wristBelowShoulder(pose, side) > HANGING_M;
+}
+
+/** 0 là tay buông, 1 là tay giơ; quãng giữa 8 cm để đổi đường đi không nhảy. */
+function raisedness(
+  pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
+  side: 'left' | 'right',
+): number {
+  return smoother(Math.min(1, Math.max(0, (HANGING_M - wristBelowShoulder(pose, side)) / 0.08)));
+}
+
+function wristBelowShoulder(
+  pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
+  side: 'left' | 'right',
+): number {
+  const s = side === 'left' ? 1 : -1;
+  const at = (bone: string) => {
+    const a = pose[bone] ?? [0, 0, 0];
+    return new THREE.Quaternion().setFromEuler(new THREE.Euler(a[0], a[1], a[2], 'XYZ'));
+  };
+  const upper = at(`${side}UpperArm`);
+  const fore = upper.clone().multiply(at(`${side}LowerArm`));
+  const y = new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.upper, 0, 0).applyQuaternion(upper).y
+    + new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.lower, 0, 0).applyQuaternion(fore).y;
+  return -y;
+}
+
+/**
+ * Tay giữa dáng của cử chỉ (`progress` 0) và dáng trạng thái đang giữ (1). Bên tay đang buông trong cử chỉ
+ * đi theo đường đổi trạng thái (khuỷu gập trước, vòng ngoài hông); bên đang giơ thì đi thẳng, hạ xuống rồi
+ * mới lên lại là một nhịp thừa.
+ */
+export function gestureStateArms<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  gesture: P,
+  state: P,
+  progress: number,
+  kind: 'think' | 'chat',
+): P {
+  const p = Math.min(1, Math.max(0, progress));
+  const s = smoother(p);
+  const mixed: Record<string, Angles> = {};
+  for (const bone of Object.keys({ ...gesture, ...state })) {
+    if (!ARM_BONE_PATTERN.test(bone)) continue;
+    const a = gesture[bone] ?? [0, 0, 0];
+    const b = state[bone] ?? [0, 0, 0];
+    qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
+    qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
+    e.setFromQuaternion(qa.slerp(qb, s), 'XYZ');
+    mixed[bone] = [e.x, e.y, e.z];
+  }
+  // Đường của `avatarStatePath` tính từ dáng buông (0) lên dáng trạng thái (1): đúng chiều `progress` ở đây.
+  const path = bowArms(
+    phaseArms(mixed as unknown as P, gesture, state, p),
+    kind === 'think' ? bowShape(s) : 0,
+    kind === 'chat' ? bowShape(s) : 0,
+  ) as unknown as Record<string, Angles>;
+  const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
+  for (const side of ['left', 'right'] as const) {
+    const from = isArmHanging(gesture, side) ? path : mixed;
+    for (const bone of Object.keys(mixed)) if (bone.startsWith(side)) next[bone] = from[bone];
+  }
+  return next as unknown as P;
+}
+
+type StateLayer = { pose: Readonly<Partial<Record<string, readonly [number, number, number]>>> | null; weight: number };
+
+/** Hai dáng tay trộn thẳng theo `share` (0 là `a`, 1 là `b`), tăng giảm tốc mượt. */
+function mixArms(a: StateLayer, b: StateLayer): StateLayer {
+  if (!a.pose || a.weight <= 0) return b;
+  if (!b.pose || b.weight <= 0) return a;
+  const s = smoother(b.weight / (a.weight + b.weight));
+  const pose: Record<string, Angles> = {};
+  for (const bone of Object.keys({ ...a.pose, ...b.pose })) {
+    if (!ARM_BONE_PATTERN.test(bone)) continue;
+    const x = a.pose[bone] ?? [0, 0, 0];
+    const y = b.pose[bone] ?? [0, 0, 0];
+    qa.setFromEuler(e.set(x[0], x[1], x[2], 'XYZ'));
+    qb.setFromEuler(e.set(y[0], y[1], y[2], 'XYZ'));
+    e.setFromQuaternion(qa.slerp(qb, s), 'XYZ');
+    pose[bone] = [e.x, e.y, e.z];
+  }
+  return { pose, weight: Math.min(1, a.weight + b.weight) };
+}
+
+/**
+ * Tay của ba lớp trạng thái (nghĩ, nói, nghe) tính chung. Một lớp đơn lẻ thì đi đường của `phaseArms` từ dáng
+ * buông. Đổi thẳng giữa nghĩ và nói/nghe thì xét từng tay: tay còn giơ ở dáng nói/nghe đi thẳng từ dáng này
+ * sang dáng kia; tay buông ở đó đi đúng đường rời (vào) dáng nghĩ. Chồng hai đường lên nhau thì cẳng tay duỗi
+ * ra khi cánh tay trên còn đang nâng, hai tay dang sang hai bên.
+ */
+export function stateArms<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  rest: P,
+  think: StateLayer,
+  speak: StateLayer,
+  listen: StateLayer,
+): P {
+  const chat = mixArms(listen, speak);
+  const thinking = think.pose !== null && think.weight > 0;
+  const chatting = chat.pose !== null && chat.weight > 0;
+  if (!thinking && !chatting) return out;
+  const path = (layer: StateLayer, share: number) => {
+    const total = Math.min(1, layer.weight);
+    const bow = bowShape(smoother(total));
+    return bowArms(phaseArms(out, rest, { ...rest, ...layer.pose }, total), bow * share, bow * (1 - share));
+  };
+  const chatOnly = path(chat, 0);
+  if (!thinking) return chatOnly;
+  if (!chatting) return path(think, 1);
+  const direct = path(mixArms(think, chat), think.weight / (think.weight + chat.weight));
+  const chatRest = phaseArms(out, rest, { ...rest, ...chat.pose }, Math.min(1, chat.weight));
+  // Đường rời dáng nghĩ lấy dáng nói/nghe làm chỗ đến, nên hết dáng nghĩ là khớp đúng dáng đó.
+  const total = Math.min(1, think.weight);
+  const solo = bowArms(
+    // Không lấy `chatOnly`: vòng tay của nói/nghe tính cho đường đi từ đứng yên, cộng ở đây là hai tay dang ra.
+    phaseArms(out, chatRest, { ...rest, ...think.pose }, total), bowShape(smoother(total)),
+    bowShape(smoother(Math.min(1, chat.weight))) * (1 - smoother(Math.min(1, total * 3))),
+  ) as unknown as Record<string, Angles>;
+  const next: Record<string, Angles> = { ...(direct as unknown as Record<string, Angles>) };
+  for (const side of ['left', 'right'] as const) {
+    const keep = 1 - raisedness(chat.pose!, side);
+    for (const bone of Object.keys(next)) {
+      if (!bone.startsWith(side) || !ARM_BONE_PATTERN.test(bone)) continue;
+      const a = next[bone];
+      const b = solo[bone] ?? [0, 0, 0];
+      qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
+      qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
+      e.setFromQuaternion(qa.slerp(qb, keep), 'XYZ');
+      next[bone] = [e.x, e.y, e.z];
+    }
+  }
+  return next as unknown as P;
+}
+
+/** Dáng trung gian của `armsFromHanging`: cánh tay trên đưa ra trước chừng này (độ), khuỷu gập tối đa chừng này. */
+const DEG = Math.PI / 180;
+const VIA_FORWARD_DEG = 6;
+const VIA_FLEX_DEG = 92;
+/** Gập từ chừng này trở lên thì W dang, xoay cánh tay đủ mức; đích gần buông thì W về sát tư thế buông. */
+const VIA_FULL_AT_DEG = 75;
+/** Cánh tay trên dang và xoay ngoài chừng này ở W, để bàn tay đi lên phía ngoài hông, không vào giữa thân. */
+const VIA_ABDUCT_DEG = 10;
+const VIA_TWIST_DEG = 40;
+/** Phần độ gập khuỷu đang có được trừ khỏi góc gập của W; trừ hết thì ngón giữa lọt vùng thắt lưng. */
+const VIA_BEND_DISCOUNT = 0.6;
+/** Gập quá mức tay buông (dáng buồn đang đưa tay lên) thì phần dư trừ gấp đôi, không thì `sad_comfort` vọt lên ngang vai. */
+const VIA_HANGING_BEND_DEG = 27;
+const VIA_RAISED_DISCOUNT = 2;
+
+const qc = new THREE.Quaternion();
+const qd = new THREE.Quaternion();
+const AXIS_X = new THREE.Vector3(1, 0, 0);
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
+const AXIS_Y = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Đường giữa tay buông và dáng tay của cử chỉ, đi như người thật: cánh tay trên giữ sát sườn, khuỷu gập trước
+ * cho cẳng tay chĩa ra trước (dáng trung gian W), rồi mới tới đích. Bézier bậc hai trên quaternion, chiều ra
+ * chạy ngược đúng đường vào. `progress` 0 là đứng yên, 1 là đúng dáng `pose`. Chỉ đổi cánh tay trên và cẳng
+ * tay; vai, cổ tay, ngón và tay vốn đang buông ở dáng đó giữ cách trộn thẳng trong `out`.
+ */
+export function armsFromHanging<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  rest: P,
+  pose: P,
+  progress: number,
+): P {
+  const t = smoother(Math.min(1, Math.max(0, progress)));
+  const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
+  const target = { ...rest, ...pose };
+  for (const side of ['left', 'right'] as const) {
+    if (isArmHanging(target, side)) continue;
+    const s = side === 'left' ? 1 : -1;
+    // Đích thấp hơn khuỷu thì W gập ít lại cho ngang đích, khỏi nhấc quá rồi hạ.
+    const deep = (wristBelowShoulder(target, side) - DEFAULT_ARM_LENGTHS.upper) / DEFAULT_ARM_LENGTHS.lower;
+    const want = Math.min(VIA_FLEX_DEG, Math.acos(Math.min(1, Math.max(-1, deep))) / DEG);
+    const lr = rest[`${side}LowerArm`] ?? [0, 0, 0];
+    const bend = new THREE.Vector3(1, 0, 0).applyQuaternion(qa.setFromEuler(e.set(lr[0], lr[1], lr[2], 'XYZ'))).angleTo(AXIS_X) / DEG;
+    // Trừ bớt độ gập tay đang có (tay buông gập sẵn ~25 độ, dáng buồn gập hơn), không thì W nhấc quá đích rồi hạ.
+    const flex = Math.max(0, want - VIA_BEND_DISCOUNT * Math.min(bend, VIA_HANGING_BEND_DEG)
+      - VIA_RAISED_DISCOUNT * Math.max(0, bend - VIA_HANGING_BEND_DEG));
+    const k = Math.min(1, flex / VIA_FULL_AT_DEG);
+    for (const part of ['UpperArm', 'LowerArm'] as const) {
+      const bone = `${side}${part}`;
+      const a = rest[bone] ?? [0, 0, 0];
+      const b = target[bone] ?? [0, 0, 0];
+      qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
+      qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
+      if (part === 'UpperArm') qc.setFromAxisAngle(AXIS_X, -(k * VIA_FORWARD_DEG) * DEG);
+      else qc.setFromAxisAngle(AXIS_Y, -s * (flex) * DEG);
+      qc.multiply(qa);
+      if (part === 'UpperArm') {
+        qd.setFromAxisAngle(AXIS_Z, s * (k * VIA_ABDUCT_DEG) * DEG);
+        qc.premultiply(qd).multiply(qd.setFromAxisAngle(AXIS_X, -(k * VIA_TWIST_DEG) * DEG));
+      }
+      qd.copy(qc).slerp(qb, t);
+      qa.slerp(qc, t).slerp(qd, t);
+      e.setFromQuaternion(qa, 'XYZ');
+      next[bone] = [e.x, e.y, e.z];
+    }
+  }
+  return next as unknown as P;
+}

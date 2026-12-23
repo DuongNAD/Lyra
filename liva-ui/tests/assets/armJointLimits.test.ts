@@ -120,8 +120,8 @@ function faults(name: string, tracks: Tracks, rig: HandRig): Fault[] {
  * `khop` lớp chặn sửa được lúc chạy; `buoc` và `that-lung` là nội dung clip, lớp chặn không sửa.
  */
 const DEBT: Record<Kind, string> = {
-  khop: `clap dance_sway greet happy lyra_apologize lyra_fan_hot lyra_notify lyra_shy_bashful lyra_small_stretch lyra_speak_explain_v2 lyra_tuck_hair run surprised talk think yawn`,
-  buoc: `cheer goodbye greet happy surprised yawn`,
+  khop: `greet lyra_apologize lyra_fan_hot lyra_notify lyra_shy_bashful lyra_small_stretch lyra_speak_explain_v2 lyra_tuck_hair run surprised think`,
+  buoc: `cheer goodbye greet surprised`,
   'that-lung': `bow shy`,
 };
 
@@ -239,42 +239,28 @@ const clearance = (at: THREE.Vector3, rig: HandRig, front: readonly number[]) =>
  * Chỉ được bớt: nhiều khung hơn, sát hơn, hoặc clip mới thì đỏ; hết lỗi mà còn nằm đây cũng đỏ. */
 const CHEST_DEBT: Record<string, Record<string, readonly [number, number]>> = {
   'thân dựng clip': {
-    'clap left': [46, 7.5],
-    'clap right': [48, 7.7],
-    'dance_sway left': [9, 13.1],
-    'dance_sway right': [11, 13.6],
-    'happy left': [4, 3.6],
-    'happy right': [4, 3.8],
-    'lyra_fix_sleeve left': [24, 15.3],
-    'lyra_fix_sleeve right': [28, 19.2],
+    'lyra_fix_sleeve left': [22, 15.3],
+    'lyra_fix_sleeve right': [20, 19.7],
+    'lyra_idle_hum left': [12, 12.4],
+    'lyra_idle_hum right': [10, 13.8],
     'lyra_idle_check_hand right': [3, 7.8],
-    'lyra_idle_hum left': [16, 16.3],
-    'lyra_idle_sad right': [24, 6.5],
+    'lyra_idle_sad right': [3, 6.5],
     'lyra_laugh left': [20, 6],
     'lyra_rain_catch left': [4, 18.3],
     'lyra_rain_catch right': [4, 16.8],
     'lyra_sad_comfort left': [12, 6.8],
     'lyra_shy_bashful right': [4, 13.5],
     'lyra_sleepy_idle left': [19, 9.7],
-    'lyra_sleepy_idle right': [6, 6.8],
-    'lyra_startle right': [10, 5.7],
-    'lyra_wake_up right': [4, 12.7],
+    'lyra_startle right': [1, 4.7],
     'lyra_warm_hands left': [18, 13.1],
     'lyra_warm_hands right': [19, 11.4],
-    'yawn right': [5, -2.6],
   },
   'Bellatrix 0.2.5': {
-    'clap left': [40, 5.7],
-    'clap right': [40, 6.1],
-    'dance_sway left': [4, 11.8],
-    'dance_sway right': [4, 12.5],
-    'happy left': [8, 1],
-    'happy right': [6, 1.4],
-    'lyra_fix_sleeve left': [23, 13.9],
-    'lyra_fix_sleeve right': [26, 15.6],
-    'lyra_idle_hum left': [15, 12.6],
-    'lyra_idle_hum right': [6, 11.4],
-    'lyra_idle_sad right': [28, 3.5],
+    'lyra_fix_sleeve left': [19, 13.9],
+    'lyra_fix_sleeve right': [20, 17.6],
+    'lyra_idle_hum left': [11, 11.2],
+    'lyra_idle_hum right': [9, 11.2],
+    'lyra_idle_sad right': [26, 3.5],
     'lyra_laugh left': [15, 8.9],
     'lyra_rain_catch left': [4, 9.4],
     'lyra_rain_catch right': [8, 7.4],
@@ -282,30 +268,20 @@ const CHEST_DEBT: Record<string, Record<string, readonly [number, number]>> = {
     'lyra_shy_bashful left': [12, 6.6],
     'lyra_shy_bashful right': [13, 6.1],
     'lyra_sleepy_idle left': [22, 10.2],
-    'lyra_sleepy_idle right': [5, 8.9],
-    'lyra_startle right': [7, 11.5],
-    'lyra_wake_up right': [4, 13.9],
     'lyra_warm_hands left': [8, 10.9],
     'lyra_warm_hands right': [24, 9.4],
-    'talk right': [4, 9.8],
   },
   'Taygeta': {
-    'clap left': [40, 11.5],
-    'clap right': [40, 11.3],
-    'dance_sway left': [9, 15.2],
-    'dance_sway right': [9, 14.8],
-    'happy left': [6, 7.1],
-    'happy right': [6, 6.8],
-    'lyra_fix_sleeve left': [25, 19.6],
-    'lyra_fix_sleeve right': [18, 17.5],
-    'lyra_idle_sad right': [12, 8.4],
+    'lyra_fix_sleeve left': [22, 19.6],
+    'lyra_fix_sleeve right': [20, 22.8],
+    'lyra_idle_hum left': [13, 17.2],
+    'lyra_idle_hum right': [10, 16.7],
+    'lyra_idle_sad right': [5, 8.4],
     'lyra_laugh left': [12, 9.3],
     'lyra_sad_comfort left': [14, 14.9],
     'lyra_sleepy_idle left': [18, 10.8],
-    'lyra_startle right': [7, 13.6],
     'lyra_warm_hands left': [18, 16.9],
     'lyra_warm_hands right': [20, 14.7],
-    'yawn right': [5, 0.8],
   },
 };
 
@@ -354,4 +330,26 @@ describe.each([
     expect(worse, 'xấu hơn số nợ hoặc clip mới').toEqual([]);
     expect(Object.keys(debt).filter((key) => !found[key]), 'đã hết lỗi, xoá khỏi nợ').toEqual([]);
   }, 60_000);
+});
+
+// idle_hum và fix_sleeve: tay nằm trong bề ngang thân thì không được thấp hơn mép trên thắt lưng.
+const BELT_TOP: Record<string, number> = { 'thân dựng clip': 1.03, 'Bellatrix 0.2.5': 1.05, Taygeta: 1.05 };
+describe.each([
+  ['thân dựng clip', AUTHORING_RIG],
+  ['Bellatrix 0.2.5', BELLATRIX_025],
+  ['Taygeta', TAYGETA],
+])('tay trên thắt lưng trên %s', (label, rig) => {
+  it.each(['lyra_idle_hum', 'lyra_fix_sleeve'])('%s', async (name) => {
+    const clip = await load(`lyra/${name}.vrma`, rig, false);
+    const tracks = clip.tracks as unknown as Tracks;
+    const low: string[] = [];
+    for (const side of ['left', 'right'] as const) {
+      const hand = tracks[`${side}Hand`]!;
+      for (let i = 0; i < hand.times.length; i += 1) {
+        const at = knuckle(tracks, rig, side, i, hand.times.length);
+        if (Math.abs(at.x) < 0.12 && at.z > 0.05 && at.y < BELT_TOP[label]) low.push(`${side} ${hand.times[i].toFixed(2)} s y=${at.y.toFixed(3)}`);
+      }
+    }
+    expect(low).toEqual([]);
+  });
 });

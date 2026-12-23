@@ -55,6 +55,16 @@ describe('avatarDirectorRuntime', () => {
     expect(r.played).toEqual(['wave', 'apologize']);
   });
 
+  it('đang chờ tay cũ nhả thì động tác lúc rảnh không chen ngang cử chỉ đang đợi', () => {
+    const r = setup();
+    r.runtime.gesture('apologize');
+    r.pass(300_000); // đang diễn nên lịch rảnh quá hạn
+    r.played.length = 0;
+    r.runtime.gesture('shy');
+    r.pass(SETTLE_GESTURE_MS + 250);
+    expect(r.played).toEqual(['shy']);
+  });
+
   it('đang đi thì dừng hẳn mới làm; chờ quá lâu thì bỏ', () => {
     const r = setup();
     r.world.walking = true;

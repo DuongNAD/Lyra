@@ -90,7 +90,7 @@ import {
   currentVisemeFromClock,
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
-import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
@@ -113,6 +113,7 @@ import {
   DEFAULT_AVATAR_RENDER_PROFILE,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
+import { createAvatarMotionGate } from '../utils/avatarMotionGate';
 import { computeAvatarArmRestPose } from '../utils/avatarArmRest';
 import {
   createAvatarAliveLayer,
@@ -1239,6 +1240,7 @@ export function use3DModel(
   const renderFramePacer = createFramePacer();
   const ecoTargetIntervalMs = computeTargetFrameIntervalMs(30);
   const hiddenTargetIntervalMs = computeTargetFrameIntervalMs(15);
+  const motionGate = createAvatarMotionGate();
 
   function setFrameUpdate(callback: ((delta: number) => void) | null) {
     frameUpdate = callback;
@@ -1295,7 +1297,8 @@ export function use3DModel(
         // Đang múa tay thì không phải đứng yên: hạ còn 30 hình/giây là tay đi gấp đôi mỗi hình.
         !animation.getActiveGesture?.() &&
         !adaptiveFraming.isTransitioning() &&
-        facingCurrent === facingTarget;
+        facingCurrent === facingTarget &&
+        !motionGate.moving;
       const baseThrottleInterval = isEcoMode
         ? ecoTargetIntervalMs
         : !isWindowVisible
@@ -1432,6 +1435,7 @@ export function use3DModel(
       }
 
       updateContactShadow(delta);
+      if (profileTargetFrameIntervalMs <= 0) motionGate.sample(vrm.value, delta);
       weatherFx.update(delta, {
         vrm: vrm.value,
         sky: director.sky(),
@@ -1895,6 +1899,7 @@ export function use3DModel(
       },
       vrm.value.expressionManager,
     );
+    holdBackClashing(vrm.value.expressionManager, mood.lingering());
   }
 
   // ═══════════════════════════════════════════

@@ -135,7 +135,7 @@
     "cooldownMs": 0,
     "modelSelectable": false,
     "context": "system thinking state; higher priority than chat gestures",
-    "crossfadeInS": 1.1,
+    "crossfadeInS": 1.7,
     "crossfadeOutS": 0.85
   },
   {
@@ -437,7 +437,7 @@
     "clip": "/animations/lyra/lyra_talk_idle.vrma",
     "layer": "upper_body",
     "loop": true,
-    "durationMs": 6000,
+    "durationMs": 12000,
     "cooldownMs": 0,
     "modelSelectable": false,
     "context": "looping body posture while speaking TTS with zero mouth visemes (K219)"

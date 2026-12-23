@@ -2,6 +2,7 @@
  * Phần nối bộ điều phối vào engine, dùng chung cho `workers/avatarWorker.ts` và
  * `composables/use3DModel.ts`: giữ bộ nhớ, đổi quyết định thành động tác và nét mặt.
  */
+import { isHeadGesture } from './avatarArmFade';
 import type { GestureName } from '../composables/useAvatarAnimation';
 import {
   AWAY_AFTER_MS,
@@ -26,13 +27,16 @@ import { skyFor } from './avatarSky';
 export interface DirectorHost {
   animation: {
     playGesture: (name: GestureName) => void;
-    releaseGesture?: () => void;
+    releaseGesture?: (armHoldS?: number) => void;
     getActiveGesture?: () => GestureName | null;
     hasClip?: (key: never) => boolean;
     setGestureStyle?: (amplitude: number, speed: number) => void;
   };
   mood: AvatarMood;
-  face: { set: (emotion: string, intensity?: number, holdS?: number) => void };
+  face: {
+    set: (emotion: string, intensity?: number, holdS?: number) => void;
+    defer?: (seconds: number) => void;
+  };
   /** Đang đi thì dừng hẳn rồi mới làm cử chỉ. */
   isWalking?: () => boolean;
   now?: () => number;
@@ -56,6 +60,8 @@ const TICK_S = 0.25;
 /** Thời gian nhả cử chỉ cũ về dáng đứng trước khi vào cử chỉ khác nhóm. */
 export const SETTLE_GESTURE_MS = 450;
 const WAIT_GESTURE_MS = 6000;
+/** Dài hơn quãng chờ một nhịp khung, để cử chỉ kế bắt đầu khi tay còn đứng. */
+const ARM_WAIT_S = (SETTLE_GESTURE_MS + 150) / 1000;
 /** Cử chỉ đáp lại lời người dùng: chữ tới lúc còn đang nghe hay nghĩ thì để dành tới khi đáp. */
 const REPLY_CUES: ReadonlySet<string> = new Set(['console', 'apologize', 'relief', 'startle', 'chuckle']);
 const HOLD_REPLY_MS = 15_000;
@@ -160,7 +166,12 @@ export function createDirectorRuntime(host: DirectorHost) {
   function play(name: GestureName) {
     const active = host.animation.getActiveGesture?.();
     const clash = !!active && familyOf(active) !== familyOf(name);
-    if (clash) host.animation.releaseGesture?.();
+    // Cử chỉ kế có dùng tay thì tay đứng chờ tại chỗ: buông về đứng yên rồi lại giơ lên là một nhịp chúi thừa.
+    if (clash) {
+      host.animation.releaseGesture?.(isHeadGesture(name) ? 0 : ARM_WAIT_S);
+      // Mặt mới vào cùng lúc cử chỉ mới bắt đầu, không đi trước tay.
+      host.face.defer?.(SETTLE_GESTURE_MS / 1000);
+    }
     if (clash || host.isWalking?.()) {
       waiting = { name, from: now() + (clash ? SETTLE_GESTURE_MS : 0), until: now() + WAIT_GESTURE_MS };
       return;
@@ -185,7 +196,7 @@ export function createDirectorRuntime(host: DirectorHost) {
       variety = postpone(variety, at + AFTER_TALK_MS);
       return;
     }
-    if (sleeping || host.animation.getActiveGesture?.() || host.isWalking?.()) return;
+    if (sleeping || waiting || host.animation.getActiveGesture?.() || host.isWalking?.()) return;
     const picked = pickIdle(variety, {
       now: at,
       available: host.mood.filterFidgets([...IDLE_FIDGETS, ...IDLE_SMALL].filter(has) as GestureName[]),
@@ -265,7 +276,7 @@ export function createDirectorRuntime(host: DirectorHost) {
       sinceTick += deltaS;
       if (sinceTick < TICK_S) return null;
       sinceTick = 0;
-      const busy = !!host.animation.getActiveGesture?.() || host.isWalking?.() === true;
+      const busy = !!waiting || !!host.animation.getActiveGesture?.() || host.isWalking?.() === true;
       // Một lịch rảnh mỗi lượt: trời đi trước; model có clip `fidget_*` thì lịch đứng yên thay phần
       // cử chỉ rảnh của bộ điều phối, chỉ chạy khi trời không đòi gì.
       const varied = IDLE_FIDGETS.some(has);

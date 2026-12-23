@@ -75,7 +75,7 @@ import {
   createAvatarFxaaComposer,
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
-import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
@@ -106,6 +106,7 @@ import {
   DEFAULT_AVATAR_RENDER_PROFILE,
   type AvatarRenderProfileConfig,
 } from '../cup/cupRenderProfile';
+import { createAvatarMotionGate } from '../utils/avatarMotionGate';
 import {
   applyCameraProjectionWithParallax,
   DEFAULT_AVATAR_CAMERA_FOV_DEG,
@@ -1262,6 +1263,7 @@ function updateFaceLife(delta: number) {
     },
     vrm.expressionManager,
   );
+  holdBackClashing(vrm.expressionManager, mood.lingering());
 }
 
 function updateEyeSaccades(delta: number) {
@@ -1479,6 +1481,8 @@ export function computeScreenBounds(): ScreenBoundsRect | null {
 // 7. Master Render Loop & Adaptive Throttle
 // ─────────────────────────────────────────────────────────────────────────────
 
+const motionGate = createAvatarMotionGate();
+
 function renderLoop(now: number) {
   if (!isRunningRenderLoop || isDisposed) return;
   animFrameId = requestAnimationFrame(renderLoop);
@@ -1507,7 +1511,8 @@ function renderLoop(now: number) {
     // Đang múa tay thì không phải đứng yên: hạ còn 30 hình/giây là tay đi gấp đôi mỗi hình.
     !animation.getActiveGesture?.() &&
     !adaptiveFraming.isTransitioning() &&
-    facingCurrent === facingTarget;
+    facingCurrent === facingTarget &&
+    !motionGate.moving;
 
   const profileFrameInterval = computeTargetFrameIntervalMs(activeRenderProfile.maxFps);
   const baseThrottleInterval = isEcoMode
@@ -1623,6 +1628,8 @@ function renderLoop(now: number) {
   }
 
   updateContactShadow(delta);
+  // Hồ sơ có trần riêng (Pi) vẽ theo trần đó, khỏi đo.
+  if (profileFrameInterval <= 0) motionGate.sample(vrm, delta);
   weatherFx?.update(delta, { vrm, sky: director.sky(), lifted: scruff.busy(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
   syncAdaptiveFraming(delta, now);
 
