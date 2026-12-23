@@ -91,6 +91,26 @@ describe('avatarDirectorRuntime', () => {
     expect(r.runtime.stance()).toBe('normal');
   });
 
+  it('lời đáp tới lúc còn đang nghe hay nghĩ thì để dành tới khi đáp; quá lâu thì bỏ', () => {
+    const r = setup();
+    r.runtime.signals({ listening: true });
+    r.runtime.userText('mình buồn quá');
+    r.runtime.gesture('console');
+    r.runtime.signals({ listening: false, thinking: true });
+    r.pass(1000);
+    expect(r.played).toEqual([]);
+    r.runtime.signals({ thinking: false, speaking: true });
+    r.pass(250);
+    expect(r.played).toEqual(['console']);
+    r.stopGesture();
+    r.runtime.signals({ speaking: false, listening: true });
+    r.runtime.gesture('relief');
+    r.pass(16_000);
+    r.runtime.signals({ listening: false });
+    r.pass(250);
+    expect(r.played).toEqual(['console']);
+  });
+
   it('tính cách theo model: Bellatrix đúng 1,0, Taygeta nhanh hơn', () => {
     const r = setup();
     r.runtime.setCharacter('/models/vrm/bellatrix.vrm');

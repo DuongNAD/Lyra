@@ -38,6 +38,9 @@ const TICK_S = 0.25;
 /** Thời gian nhả cử chỉ cũ về dáng đứng trước khi vào cử chỉ khác nhóm. */
 export const SETTLE_GESTURE_MS = 450;
 const WAIT_GESTURE_MS = 6000;
+/** Cử chỉ đáp lại lời người dùng: chữ tới lúc còn đang nghe hay nghĩ thì để dành tới khi đáp. */
+const REPLY_CUES: ReadonlySet<string> = new Set(['console', 'apologize', 'relief', 'startle', 'chuckle']);
+const HOLD_REPLY_MS = 15_000;
 const WEATHER_GESTURES = ['yawn', 'rain_catch', 'warm_hands', 'fan_hot'];
 const STANCE_FACE_S = 6;
 
@@ -46,6 +49,16 @@ export function createDirectorRuntime(host: DirectorHost) {
   let memory = createDirector(profileFor(''), now(), now() >>> 0);
   let sinceTick = 0;
   let waiting: { name: GestureName; from: number; until: number } | null = null;
+
+  let held: { name: GestureName; source: GestureSource; until: number } | null = null;
+  const busyWithUser = () => memory.signals.listening || memory.signals.thinking;
+
+  function gesture(name: GestureName, source: GestureSource = 'app'): boolean {
+    const allowed = send({ type: 'gesture', name, source }).gesture as GestureName | undefined;
+    if (allowed) play(allowed);
+    else if (REPLY_CUES.has(name) && busyWithUser()) held = { name, source, until: now() + HOLD_REPLY_MS };
+    return !!allowed;
+  }
 
   function send(event: DirectorEvent): Verdict {
     const result = direct(memory, event, now());
@@ -91,11 +104,7 @@ export function createDirectorRuntime(host: DirectorHost) {
       host.mood.set(emotion, STANCE_FACE_S);
       releaseClashingGesture(host.mood, host.animation);
     },
-    gesture(name: GestureName, source: GestureSource = 'app'): boolean {
-      const allowed = send({ type: 'gesture', name, source }).gesture as GestureName | undefined;
-      if (allowed) play(allowed);
-      return !!allowed;
-    },
+    gesture,
     move: (request: MoveRequest): MoveRequest | null => send({ type: 'move', ...request }).move ?? null,
     /** Gọi mỗi khung; trả lệnh đi đã hoãn nay tới lúc thực hiện. */
     frame(deltaS: number): MoveRequest | null {
@@ -103,6 +112,11 @@ export function createDirectorRuntime(host: DirectorHost) {
         const { name, until } = waiting;
         waiting = null;
         if (now() <= until) host.animation.playGesture(name);
+      }
+      if (held && !busyWithUser()) {
+        const { name, source, until } = held;
+        held = null;
+        if (now() <= until) gesture(name, source);
       }
       sinceTick += deltaS;
       if (sinceTick < TICK_S) return null;

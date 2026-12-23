@@ -470,6 +470,10 @@ const voiceTurn = useVoiceTurnEvents({
     avatarSituations.onSpokenText(`${text} `);
   },
 });
+// Lượt nghĩ do lõi báo (lượt chat vẫn đi qua useWidgetAvatarControl).
+watch(voiceTurn.thinking, (val) => {
+  engineRef.value?.setThinking?.(val);
+});
 watch(voiceTurn.listening, (val) => {
   engineRef.value?.setListening?.(val);
 });
@@ -500,6 +504,7 @@ watch(engineRef, (engine) => {
   if (!engine) return;
   engine.setListening?.(voiceTurn.listening.value);
   engine.setSpeaking?.(voiceTurn.speaking.value);
+  engine.setThinking?.(voiceTurn.thinking.value);
   engine.setPending?.(isAwaitingUser());
 });
 
