@@ -538,6 +538,8 @@ describe('WidgetApp.vue', () => {
 
   it('plays notify for a new timer and confirm_ask once per pending draft', async () => {
     vi.useFakeTimers();
+    // Cử chỉ lúc rảnh đổi theo giờ (khuya thì ngáp): cố định giữa trưa giờ địa phương.
+    vi.setSystemTime(new Date(2026, 11, 23, 12, 0, 0));
     const wrapper = mount(WidgetApp, {
       global: {
         provide: {
@@ -562,9 +564,8 @@ describe('WidgetApp.vue', () => {
     expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('confirm_ask');
     await vi.advanceTimersByTimeAsync(10_000);
     await emit('message:pending_response', { drafts: [{ ...draft }] });
-    // Lời đón lúc mở app (`welcome_back`, sau 6 giây) không tính.
-    const notices = avatarEngineMock.playGesture.mock.calls.filter(([name]) => name !== 'welcome_back');
-    expect(notices).toEqual([['notify'], ['confirm_ask']]);
+    // Đang chờ xác nhận và chuông đang báo: lời đón lúc mở app (sau 6 giây) không được xen vào.
+    expect(avatarEngineMock.playGesture.mock.calls).toEqual([['notify'], ['confirm_ask']]);
     wrapper.unmount();
   });
 

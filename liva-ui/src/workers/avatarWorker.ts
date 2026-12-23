@@ -1199,6 +1199,7 @@ function updateFaceLife(delta: number) {
   faceLife.update(
     delta,
     {
+      lidWeight: currentAutoBlinkWeight,
       mood: mood.lingering(),
       happyWeight: emotionLayer.getWeight('happy'),
       speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
@@ -1723,6 +1724,8 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         VRMUtils.removeUnnecessaryVertices(gltf.scene);
         VRMUtils.combineSkeletons(gltf.scene);
         VRMUtils.rotateVRM0(loadedVRM);
+        // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
+        loadedVRM.scene.traverse?.((o) => { o.frustumCulled = false; });
         naturalBlink.reset();
         blinkTracker.reset();
         currentAutoBlinkWeight = 0;

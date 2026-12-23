@@ -30,6 +30,29 @@ describe('chọn cử chỉ theo tình huống', () => {
     expect(gestureForUserMessage('Mở giúp tệp báo cáo')).toBeNull();
   });
 
+  it.each([
+    ['Mình buồn cười quá', 'chuckle'],
+    ['Buồn cười ghê haha', 'chuckle'],
+    ['Mình buồn ngủ', null],
+    ['Buồn ngủ quá đi', null],
+    ['Em buồn nôn quá', null],
+    ['Mình không buồn đâu', null],
+    ['Không còn buồn quá nữa', null],
+    ['Hết buồn quá rồi', null],
+    ['Mình không thấy mệt quá', null],
+    ['Chẳng buồn cười chút nào', null],
+    ['Không hay quá', null],
+    ['Cười muốn khóc luôn', null],
+    ['Vui đến phát khóc', null],
+    ['Mình buồn lắm', 'console'],
+    ['Buồn quá à', 'console'],
+    ['Mình muốn khóc', 'console'],
+    ['Áp lực quá', 'console'],
+    ['Không đúng rồi', 'apologize'],
+  ])('câu dễ lẫn "%s" -> %s', (text, gesture) => {
+    expect(gestureForUserMessage(text)).toBe(gesture);
+  });
+
   it('câu đang nói: đếm ý, chân thành, giải thích', () => {
     expect(gestureForSpokenSentence('Đầu tiên, bạn mở cài đặt.')).toBe('talk_count');
     expect(gestureForSpokenSentence('Mình hiểu cảm giác đó.')).toBe('talk_sincere');

@@ -441,6 +441,7 @@ const engineRef = ref<AvatarEngineApi | null>(null);
 
 const {
   avatarControlStream,
+  wanderEnabled,
   restoreWanderWhenIdle,
   applyAvatarEmotion,
   executeConversationIntent,
@@ -468,6 +469,7 @@ const monitorTravel = useMonitorTravel({
     toolPresentationActive.value ||
     engineRef.value?.isDragging === true,
   restoreWander: restoreWanderWhenIdle,
+  isWanderEnabled: () => wanderEnabled.value,
 });
 const isChangingMonitor = monitorTravel.isCrossing;
 
@@ -1013,8 +1015,10 @@ const avatarGroundWeather = avatarGround.ground;
 const avatarSituations = useAvatarSituations({
   perform: (intent) => executeConversationIntent(intent),
   isListening,
+  // Đang chờ người dùng xác nhận hay chuông đang báo thì không chào, không làm cử chỉ lúc rảnh.
   isBusy: () =>
-    isThinking.value || isSpeaking.value || isListening.value || toolPresentationActive.value,
+    isThinking.value || isSpeaking.value || isListening.value || toolPresentationActive.value ||
+    Boolean(pendingDraft.value) || Boolean(pendingSmartDrivePlan.value) || timerAlerts.value.length > 0,
   weather: avatarGroundWeather,
 });
 const avatarScreenPos = ref({ x: 0.85, y: 1.0 });

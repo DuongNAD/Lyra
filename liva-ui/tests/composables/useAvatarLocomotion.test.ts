@@ -170,6 +170,14 @@ describe("useAvatarLocomotion", () => {
     expect(stopped.state).toBe("idle");
   });
 
+  it("tự đi thì chỉ đi bộ, không bao giờ chạy, kể cả khi số ngẫu nhiên nhỏ", () => {
+    const loco = useAvatarLocomotion({ start: { x: 0.9, y: 1 }, random: () => 0.1 });
+    loco.setWander(true);
+    const states = new Set<string>();
+    for (let i = 0; i < 60 * 30; i++) states.add(loco.update(1 / 60).state);
+    expect([...states].sort()).toEqual(["idle", "walk"]);
+  });
+
   it("đi lang thang luôn bám sát mặt phẳng sàn thay vì bay lơ lửng giữa trời", () => {
     let seed = 42;
     const random = () => {

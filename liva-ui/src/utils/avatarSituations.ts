@@ -17,6 +17,13 @@ function words(text: string): string {
   return ` ${text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 }
 
+/** "buồn cười", "buồn ngủ", "không buồn"… chứa từ cảm xúc nhưng không mang nghĩa đó: bỏ trước khi so. */
+const NOT_SAD = / (?:buồn (?=ngủ|nôn|tè|đi )|(?:không|chẳng|chả|hết|đỡ|bớt)(?: còn| hề| thấy| bị)? (?:buồn(?! ngủ)|mệt|chán)(?: cười)?|(?:vui|cười|sướng|hạnh phúc)(?: đến| phát)? (?:muốn )?khóc)/g;
+const NOT_PRAISE = / (?:không|chẳng|chả|chưa)(?: hề| được| có)? (?:buồn cười|giỏi|hay|dễ thương|đáng yêu|xinh)/g;
+
+/** "mình buồn cười" là đang vui: tách chủ ngữ ra để "mình buồn" không khớp, "buồn cười" vẫn khớp. */
+const FUNNY = / (mình|tôi|em|anh) (?=buồn cười )/g;
+
 const has = (hay: string, phrases: readonly string[]) => phrases.some((p) => hay.includes(` ${p} `));
 
 type Rule = readonly [LyraClipKey, readonly string[]];
@@ -44,7 +51,7 @@ function match(rules: readonly Rule[], text: string): LyraClipKey | null {
 
 /** Cử chỉ đáp lại câu người dùng vừa nói hoặc gõ. */
 export function gestureForUserMessage(text: string): LyraClipKey | null {
-  return match(USER_RULES, text);
+  return match(USER_RULES, words(text).replace(NOT_SAD, ' 0').replace(NOT_PRAISE, ' 0').replace(FUNNY, ' $1 0 '));
 }
 
 /** Cử chỉ đi cùng một câu Lyra đang nói. */

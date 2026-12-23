@@ -134,3 +134,19 @@ describe('mặt sống', () => {
     expect(values.get('smile_soft')).toBe(0);
   });
 });
+
+describe('nhịp chớp chậm không đè lớp chớp nền', () => {
+  it('mí đang khép theo hướng nhìn thì không bị mở ra, chớp chậm vẫn khép kín', () => {
+    const blinks: number[] = [];
+    const life = createFaceLife(() => 0.99);
+    for (let i = 0; i < 60 * 60; i++) {
+      life.update(
+        1 / 60,
+        { mood: null, happyWeight: 0, speaking: false, listening: false, mouthOpen: 0, lidWeight: 0.6 },
+        { setValue: (name, weight) => { if (name === 'blink') blinks.push(weight); } },
+      );
+    }
+    expect(Math.max(...blinks)).toBe(1);
+    expect(Math.min(...blinks)).toBe(0.6);
+  });
+});
