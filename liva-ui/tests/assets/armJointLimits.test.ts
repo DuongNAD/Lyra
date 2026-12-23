@@ -120,12 +120,20 @@ function faults(name: string, tracks: Tracks, rig: HandRig): Fault[] {
  * `khop` lớp chặn sửa được lúc chạy; `buoc` và `that-lung` là nội dung clip, lớp chặn không sửa.
  */
 const DEBT: Record<Kind, string> = {
-  khop: `clap dance_sway greet happy lyra_apologize lyra_fan_hot lyra_laugh lyra_notify lyra_shy_bashful lyra_small_stretch lyra_speak_explain_v2 lyra_talk_sincere lyra_tuck_hair run surprised talk think yawn `
-    // Màn ảo: tệp sạch trên thân dựng clip; trên thân tay ngắn hơn, việc đặt lại tay cho chạm mặt màn làm cổ tay
-    // lệch quá giới hạn, lớp chặn đưa về lúc chạy.
-    + ['open', 'touch', 'swipe', 'point', 'close'].map((n) => `lyra_holo_${n} lyra_holo_${n}_r`).join(' '),
+  khop: `clap dance_sway greet happy lyra_apologize lyra_fan_hot lyra_notify lyra_shy_bashful lyra_small_stretch lyra_speak_explain_v2 lyra_tuck_hair run surprised talk think yawn`,
   buoc: `cheer goodbye greet happy surprised yawn`,
   'that-lung': `bow shy`,
+};
+
+/**
+ * Nợ riêng từng thân: tệp sạch trên thân dựng clip, chỉ lệch sau khi đặt lại tay. Khoá là nhãn thân ở `describe.each`.
+ * Màn ảo (V-1): giữ điểm chạm đứng yên trước mặt màn trên tay ngắn hoặc dài khác thì cổ tay phải bẻ ngang
+ * (0.2.5) hoặc xoắn (Taygeta) quá giới hạn một chút; lớp chặn đưa về lúc chạy (đã xem cận cảnh).
+ */
+const HOLO_CLIPS = ['open', 'touch', 'swipe', 'point', 'close'].flatMap((n) => [`lyra_holo_${n}`, `lyra_holo_${n}_r`]);
+const BODY_KHOP_DEBT: Record<string, readonly string[]> = {
+  'Bellatrix 0.2.5': HOLO_CLIPS,
+  Taygeta: HOLO_CLIPS,
 };
 
 async function load(file: string, rig: HandRig, off: boolean) {
@@ -138,7 +146,7 @@ describe.each([
   ['thân dựng clip', AUTHORING_RIG],
   ['Bellatrix 0.2.5', BELLATRIX_025],
   ['Taygeta', TAYGETA],
-])('giới hạn khớp tay của mọi clip trên %s', (_label, rig) => {
+])('giới hạn khớp tay của mọi clip trên %s', (label, rig) => {
   it('lớp chặn đưa mọi khớp về giới hạn, không thêm bậc, chỗ chạm lệch ít; lỗi trong tệp nằm trong danh sách nợ', async () => {
     expect(files.length).toBeGreaterThan(60);
     const bad: string[] = [];
@@ -171,7 +179,7 @@ describe.each([
     expect(bad).toEqual([]);
     expect(drift.cm, drift.at).toBeLessThan(1.5);
     for (const kind of Object.keys(found) as Kind[]) {
-      const debt = new Set(DEBT[kind].split(/\s+/).filter(Boolean));
+      const debt = new Set([...DEBT[kind].split(/\s+/).filter(Boolean), ...(kind === 'khop' ? BODY_KHOP_DEBT[label] ?? [] : [])]);
       const extra = [...found[kind]].filter((n) => !debt.has(n)).sort();
       expect(extra, `nợ ${kind} chưa khai`).toEqual([]);
     }
@@ -188,6 +196,20 @@ describe('nợ clip', () => {
           return faults(clip.name, clip.tracks as unknown as Tracks, rig).some((f) => f.kind === kind);
         }));
         expect(hit.some(Boolean), `${name} (${kind}) đã hết lỗi, xoá khỏi nợ`).toBe(true);
+      }
+    }
+  }, 60_000);
+
+  it('nợ riêng từng thân vẫn còn lỗi trên đúng thân đó, và thân dựng clip không có nợ màn ảo', async () => {
+    const rigs: Record<string, HandRig> = { 'Bellatrix 0.2.5': BELLATRIX_025, Taygeta: TAYGETA };
+    for (const [label, names] of Object.entries(BODY_KHOP_DEBT)) {
+      for (const name of names) {
+        const file = files.find((f) => f.endsWith(`/${name}.vrma`))!;
+        const onBody = await load(file, rigs[label], true);
+        const onRef = await load(file, AUTHORING_RIG, true);
+        const khop = (tracks: unknown, rig: HandRig) => faults(name, tracks as Tracks, rig).filter((f) => f.kind === 'khop');
+        expect(khop(onBody.tracks, rigs[label]).length, `${name} hết lỗi trên ${label}, xoá khỏi nợ`).toBeGreaterThan(0);
+        expect(khop(onRef.tracks, AUTHORING_RIG), `${name} trên thân dựng clip`).toEqual([]);
       }
     }
   }, 60_000);

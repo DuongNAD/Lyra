@@ -191,6 +191,22 @@ describe('luật: hứng mưa phải có mưa hoặc tuyết', () => {
   });
 });
 
+describe('trời đổi giữa lúc hứng', () => {
+  it.each([
+    ['snow', null, 'rain'],
+    ['snow', 'rain', 'rain'],
+    ['rain', 'snow', 'snow'],
+  ] as const)('bắt đầu %s, trời sang %s: giữ loại cũ tới hết động tác', (from, to, after) => {
+    const r = setup();
+    r.run(1, 'rain_catch', weather(from));
+    r.run(2, 'rain_catch', to ? weather(to) : null);
+    expect(r.fx.snapshot().kind).toBe(from);
+    r.run(0.2, null, to ? weather(to) : null);
+    // Trời quang thì loại cũ tan dần; còn mưa hay tuyết thật thì theo trời.
+    expect(r.fx.snapshot().kind).toBe(to ? after : from);
+  });
+});
+
 describe('giọt trúng tay', () => {
   it('đủ số giọt rơi đúng lòng bàn tay (lệch dưới 3 cm), có toé và vũng đọng', () => {
     const r = setup();

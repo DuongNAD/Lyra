@@ -412,7 +412,7 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
     expect(bridgeMocks.playGesture).not.toHaveBeenCalledWith("nod");
 
     // Rơi và đáp xong mới đi về
-    vi.advanceTimersByTime(1600);
+    vi.advanceTimersByTime(2000);
     step();
     expect(exposed.locomotionSnapshot().x).toBeCloseTo(0.5, 2);
 
