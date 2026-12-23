@@ -65,7 +65,7 @@ def cai_nam(s,gap,xoe):  # ngón cái ôm ngoài đốt giữa ngón trỏ/giữ
     N=Nguoi();N.p[s+'Hand']=R0[s+'Hand'].copy();N.dat(s+'Hand',np.eye(3));ngon(N,s,gap,xoe)
     g=lambda k,a:N.p[s+k+a];I=(g('Index','Intermediate')+g('Index','Distal'))/2;Md=(g('Middle','Intermediate')*.4+g('Middle','Distal')*.6)
     d=n_(R0[b[2]]-R0[b[1]]);lt=np.linalg.norm(R0[b[2]]-R0[b[1]])*.85;k=n_(np.cross(d,n_([0,-.6,-.8])));ng=np.array([0,-1.,0])
-    t1=I+ng*.015+np.array([-s1*.0,0,0]);t2=Md+ng*.013;rg=np.random.default_rng(3);x=np.full(5,1e-3)
+    t1=I+np.array([-s1*.012,-.002,.015]);t2=I+np.array([s1*.004,-.004,.011]);rg=np.random.default_rng(3);x=np.full(5,1e-3)
     def f(x):
         w=x[:3];an=np.linalg.norm(w)+1e-9;A=quay(w,an);B=A@quay(k,x[3]);C=B@quay(k,x[4]);p1=R0[b[0]]+A@(R0[b[1]]-R0[b[0]]);p2=p1+B@(R0[b[2]]-R0[b[1]]);p3=p2+C@d*lt
         return 1e4*((p2-t1)@(p2-t1)+1.6*(p3-t2)@(p3-t2))+.6*w@w+.15*(x[3]**2+x[4]**2)+50*(max(-x[3],0)+max(-x[4],0)+max(x[3]-1,0)+max(x[4]-1.2,0)),(A,B,C)
