@@ -1,12 +1,16 @@
 //! Miền `setup:` — chuẩn bị model lần đầu, cho người dùng KHÔNG có Node/Rust/Git.
 //!
-//! Bốn lệnh (đều đã khai báo trong `SETUP_COMMANDS`):
+//! Sáu lệnh (đều đã khai báo trong `SETUP_COMMANDS`):
 //!
 //! - `setup:status` — thiếu gì, mất năng lực gì, còn bao nhiêu byte, danh sách
 //!   profile từ manifest và dung lượng trống trên ổ đĩa. Rẻ, chỉ đọc đĩa.
 //! - `setup:fetch`  — tải phần thiếu theo `profile` (đẩy tiến độ theo dòng như
 //!   `chat:completion`), có kiểm chỗ trống ổ đĩa trước khi tải; gửi
 //!   `{ "cancel": true }` để huỷ lượt đang tải mà vẫn giữ `.dangtai` nối tiếp.
+//! - `setup:find_local` — tìm tệp còn thiếu đã có sẵn ở nơi khác trên máy; chỉ đọc
+//!   tên thư mục và dung lượng.
+//! - `setup:use_local` — tìm lại rồi chép các tệp đó vào, chỉ nhận tệp đúng SHA-256.
+//!   Không nhận đường dẫn từ giao diện.
 //! - `setup:paths`  — trả đường dẫn thật của thư mục model, dữ liệu và cấu hình.
 //! - `setup:set_models_dir` — kiểm định đường dẫn thư mục chứa model GGUF rồi cập nhật
 //!   nguyên tử `ai.localModelsDir` trong `liva-config.json` (KM1).
@@ -862,6 +866,10 @@ fn them_trang_thai_espeak(st: &mut Value, tim_duoc: Option<PathBuf>) {
     }
 }
 
+fn noi_tim_tren_may() -> Vec<setup::tim_san::NoiTim> {
+    setup::tim_san::noi_tim(|k| std::env::var_os(k).map(PathBuf::from))
+}
+
 pub async fn handle(
     state: Arc<AppState>,
     command: &str,
@@ -1024,6 +1032,80 @@ pub async fn handle(
                     Ok(ket)
                 }
             }
+        }
+
+        "find_local" => {
+            let m = setup::load_manifest()?;
+            tokio::task::spawn_blocking(move || {
+                let can = setup::con_thieu(&m, &profile, &llm_dir, &res_root);
+                let noi = noi_tim_tren_may();
+                let mut thay = setup::tim_san::quet(&can, &noi);
+                // Màn cài đếm theo model, nên mỗi model chỉ báo ứng viên đầu.
+                let mut da_co = std::collections::HashSet::new();
+                thay.retain(|t| da_co.insert(t.dest.clone()));
+                Ok(json!({
+                    "found": thay,
+                    "foundBytes": thay.iter().map(|t| t.bytes).sum::<u64>(),
+                    "missingFiles": can.len(),
+                }))
+            })
+            .await
+            .map_err(|e| format!("Lỗi tác vụ tìm mô hình trên máy: {e}"))?
+        }
+
+        "use_local" => {
+            let m = setup::load_manifest()?;
+            let start_gen = SETUP_CANCEL_GEN.load(Ordering::SeqCst);
+            tokio::task::spawn_blocking(move || {
+                let _luot = setup::tim_san::giu_luot_chep().ok_or_else(|| {
+                    "Đang chép mô hình rồi. Chờ lượt đó xong hoặc bấm huỷ.".to_string()
+                })?;
+                let can = setup::con_thieu(&m, &profile, &llm_dir, &res_root);
+                let thay = setup::tim_san::quet(&can, &noi_tim_tren_may());
+                let cong = |llm: bool| -> u64 {
+                    can.iter()
+                        .filter(|f| f.llm == llm && thay.iter().any(|t| t.dest == f.dest))
+                        .map(|f| f.bytes)
+                        .sum()
+                };
+                let dia = evaluate_disk_space(
+                    cong(true),
+                    cong(false),
+                    available_disk_bytes(&llm_dir),
+                    available_disk_bytes(&res_root),
+                    same_disk_volume(&llm_dir, &res_root),
+                );
+                if !dia.enough {
+                    return Err(dia.warning.unwrap_or_else(|| {
+                        "Không đủ chỗ trống trên ổ đĩa để chép mô hình.".to_string()
+                    }));
+                }
+                let mut lan_cuoi: Option<Instant> = None;
+                let ket = setup::chep_tu_may(
+                    &can,
+                    &thay,
+                    &llm_dir,
+                    &res_root,
+                    crate::artifact_trust::embedded_download_spec,
+                    &|| SETUP_CANCEL_GEN.load(Ordering::SeqCst) != start_gen,
+                    |p| {
+                        if lan_cuoi.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+                            return;
+                        }
+                        lan_cuoi = Some(Instant::now());
+                        if let (Some(tx), Some(id)) = (tx.as_ref(), req_id.as_ref()) {
+                            let khung = json!({
+                                "id": id, "status": "ok",
+                                "data": { "progress": p, "done": false },
+                            });
+                            let _ = tx.try_send(khung.to_string());
+                        }
+                    },
+                );
+                serde_json::to_value(ket).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| format!("Lỗi tác vụ chép mô hình: {e}"))?
         }
 
         // `paths` để hướng dẫn khắc phục sự cố nói được ĐÚNG thư mục trên máy
