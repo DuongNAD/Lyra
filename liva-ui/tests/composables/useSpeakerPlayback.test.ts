@@ -340,9 +340,11 @@ describe("useSpeakerPlayback", () => {
 
   it("N23c ca 1: chunk phát hết tự nhiên gọi onChunkEnded đúng một lần với turnEpoch và seqId", async () => {
     const onChunkEnded = vi.fn();
-    const speaker = useSpeakerPlayback({ graceTimeoutMs: 0, onChunkEnded });
+    const onChunkQueued = vi.fn();
+    const speaker = useSpeakerPlayback({ graceTimeoutMs: 0, onChunkEnded, onChunkQueued });
 
     await speaker.enqueueSpeakerPayload(pcmChunk(), { seqId: 42 });
+    expect(onChunkQueued).toHaveBeenCalledWith({ turnEpoch: 7, seqId: 42 }, expect.any(Number));
     expect(sources).toHaveLength(1);
 
     sources[0].onended?.();

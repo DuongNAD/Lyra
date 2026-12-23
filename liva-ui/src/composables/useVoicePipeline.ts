@@ -45,11 +45,15 @@ export interface UseVoicePipelineOptions {
    * Mặc định: true (Full-Duplex chuẩn Blueprint 2026).
    */
   bypassSoftwareMute?: boolean;
+  /** Bản chép CUỐI của một lượt nói (không gọi cho bản tạm). Người nhận không được ghi log chữ. */
+  onFinalTranscript?: (text: string) => void;
 }
 
 export interface UseVoicePipelineReturn {
   state: Ref<'OFF' | 'PASSIVE' | 'ACTIVE' | 'PROCESSING'>;
   volumeLevel: Ref<number>;
+  /** Đang có TIẾNG người dùng (khác với micro đang mở): nhân vật chỉ "đang nghe" khi cờ này bật. */
+  userSpeaking: Ref<boolean>;
   isReady: Ref<boolean>;
   startPipeline: (transport?: unknown) => Promise<void>;
   stopPipeline: () => Promise<void>;
@@ -426,7 +430,10 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
         if (result && result.isFinal) {
           const text = result[0].transcript.trim();
           if (text) {
-            logger.info('[VoicePipeline] Web Speech transcript received:', text);
+            // Không ghi lời người dùng ra log, chỉ ghi độ dài.
+            logger.info('[VoicePipeline] Web Speech transcript received, chars:', text.length);
+            // Gọi trước khi gửi: gửi xong là Lyra vào trạng thái nghĩ, cử chỉ sẽ bị chặn.
+            options.onFinalTranscript?.(text);
             if (wsRef && wsRef.readyState === WebSocket.OPEN) {
               wsRef.send(JSON.stringify({ event: 'user_voice_command', payload: { text } }));
             }
@@ -485,6 +492,29 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
 
   let activeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   const SILENCE_THRESHOLD = 0.02;
+  /**
+   * Chỉ khung micro có tiếng (mỗi 16 ms, lúc loa không phát) được tính: 6 khung liền mới coi là
+   * tiếng nói, im 1,2 s mới coi là dứt. `keepAlive` và đổi trạng thái không tính.
+   */
+  const VOICE_ONSET_FRAMES = 6;
+  const VOICE_GAP_MS = 150;
+  const VOICE_HANG_MS = 1200;
+  const userSpeaking = shallowRef(false);
+  let loudFrames = 0;
+  let lastLoudAt = 0;
+  let voiceEndTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function noteUserVoice() {
+    const now = Date.now();
+    loudFrames = now - lastLoudAt < VOICE_GAP_MS ? loudFrames + 1 : 1;
+    lastLoudAt = now;
+    if (loudFrames < VOICE_ONSET_FRAMES) return;
+    userSpeaking.value = true;
+    if (voiceEndTimer) clearTimeout(voiceEndTimer);
+    voiceEndTimer = setTimeout(() => {
+      userSpeaking.value = false;
+    }, VOICE_HANG_MS);
+  }
 
   /** seqId cho khung OP_WAKE_PROBE — đếm riêng với micSeqId. */
   let wakeProbeSeqId = 0;
@@ -884,6 +914,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
           }
 
           if (rms >= SILENCE_THRESHOLD) {
+            if (!speakerActive) noteUserVoice(); // loa đang phát: tiếng vọng của chính Lyra
             resetActiveTimeout(); // Keeps session alive while speaking
           }
         }
@@ -1045,6 +1076,8 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
       resumeOnDesktopReturn = false;
     }
     state.value = 'OFF';
+    userSpeaking.value = false;
+    if (voiceEndTimer) clearTimeout(voiceEndTimer);
     isReady.value = false;
     pipelineError.value = '';
     pipelineErrorKind.value = 'none';
@@ -1245,6 +1278,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   return {
     state,
     volumeLevel,
+    userSpeaking,
     isReady,
     startPipeline,
     stopPipeline,

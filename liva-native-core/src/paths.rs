@@ -39,7 +39,8 @@ fn non_empty_env_path(var_name: &str) -> Option<std::path::PathBuf> {
 ///
 /// Ưu tiên tuyệt đối biến môi trường `LIVA_HOME` khi được đặt tường minh (LD25-04).
 /// Khi không có `LIVA_HOME`, trong cây nguồn ưu tiên thư mục chứa `data/liva-config.json`,
-/// còn bản đóng gói dùng `%LOCALAPPDATA%\com.liva.cognitive-os\data` (hoặc XDG/HOME trên Unix).
+/// còn bản đóng gói dùng `%LOCALAPPDATA%\com.liva.cognitive-os\data` (macOS:
+/// `~/Library/Application Support/com.liva.cognitive-os/data`; Linux: XDG/HOME).
 pub fn data_dir() -> std::path::PathBuf {
     if let Some(home) = non_empty_env_path("LIVA_HOME") {
         return home.join("data");
@@ -95,32 +96,48 @@ fn co_du_lieu_nguoi_dung(home: &std::path::Path) -> bool {
     std::fs::read_dir(home.join("models")).is_ok_and(|mut d| d.next().is_some())
 }
 
+/// Gốc dữ liệu trên macOS, trùng `app_local_data_dir` của Tauri.
+///
+/// App mở từ Finder có cwd là `/`, nên thiếu neo này thì dữ liệu rơi về `data`
+/// tương đối, tức `/data`, chỗ không ghi được. `home` phải là đường tuyệt đối.
+fn mac_app_support_dir(home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let home = home.filter(|p| p.is_absolute())?;
+    Some(
+        home.join("Library")
+            .join("Application Support")
+            .join(APP_DATA_DIR_NAME),
+    )
+}
+
 /// Gốc dữ liệu người dùng: `LIVA_HOME` → neo mới → neo cũ → neo mới trống.
+///
+/// Không có `LOCALAPPDATA` thì macOS dùng [`mac_app_support_dir`], Unix khác dùng
+/// `XDG_DATA_HOME` rồi `~/.local/share`; Windows trả `None`. Biến rỗng coi như không đặt.
 pub fn user_home_dir() -> Option<std::path::PathBuf> {
     if let Some(h) = non_empty_env_path("LIVA_HOME") {
         return Some(h);
     }
-    if let Some(local_raw) = non_empty_env_path("LOCALAPPDATA") {
-        let moi = local_raw.join(APP_DATA_DIR_NAME);
-        if co_du_lieu_nguoi_dung(&moi) {
-            return Some(moi);
+    let Some(local) = non_empty_env_path("LOCALAPPDATA") else {
+        if cfg!(windows) {
+            return None;
         }
-        let cu = local_raw.join(LEGACY_DATA_DIR_NAME);
-        if co_du_lieu_nguoi_dung(&cu) {
-            return Some(cu);
+        let home = non_empty_env_path("HOME");
+        if cfg!(target_os = "macos") {
+            return mac_app_support_dir(home.as_deref());
         }
+        return non_empty_env_path("XDG_DATA_HOME")
+            .or_else(|| home.map(|h| h.join(".local").join("share")))
+            .map(|goc| goc.join(APP_DATA_DIR_NAME));
+    };
+    let moi = local.join(APP_DATA_DIR_NAME);
+    if co_du_lieu_nguoi_dung(&moi) {
         return Some(moi);
     }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg) = non_empty_env_path("XDG_DATA_HOME") {
-            return Some(xdg.join(APP_DATA_DIR_NAME));
-        }
-        if let Some(home) = non_empty_env_path("HOME") {
-            return Some(home.join(".local").join("share").join(APP_DATA_DIR_NAME));
-        }
+    let cu = local.join(LEGACY_DATA_DIR_NAME);
+    if co_du_lieu_nguoi_dung(&cu) {
+        return Some(cu);
     }
-    None
+    Some(moi)
 }
 
 /// Gốc để ghi tài nguyên lớn và dò tài nguyên của bản cài.
@@ -169,7 +186,7 @@ pub fn exe_dir() -> Option<std::path::PathBuf> {
 /// Các ứng viên tài nguyên chỉ-đọc theo thứ tự ưu tiên.
 ///
 /// Thứ tự là một phần của contract: cây dev → dữ liệu người dùng → cạnh binary
-/// → `resources/` cạnh binary. Không đổi thứ tự nếu chưa cập nhật test bản cài.
+/// → `resources/` cạnh binary → (macOS) `Contents/Resources` của gói `.app`. Không đổi thứ tự nếu chưa cập nhật test bản cài.
 pub fn resource_candidate_paths(
     rel: &str,
     user_root: Option<&std::path::Path>,
@@ -186,6 +203,12 @@ pub fn resource_candidate_paths(
     if let Some(dir) = exe_dir {
         ds.push(dir.join(raw));
         ds.push(dir.join("resources").join(raw));
+        // Gói `.app`: binary ở `Contents/MacOS`, tài nguyên ở `Contents/Resources`.
+        if cfg!(target_os = "macos")
+            && let Some(contents) = dir.parent()
+        {
+            ds.push(contents.join("Resources").join(raw));
+        }
     }
     ds
 }
@@ -248,6 +271,26 @@ pub fn tts_voice_path_from(override_value: Option<&str>) -> std::path::PathBuf {
 /// Đường dẫn voice embedding Kokoro đang hiệu lực (đọc `LIVA_TTS_VOICE_PATH`).
 pub fn tts_voice_path() -> std::path::PathBuf {
     tts_voice_path_from(std::env::var("LIVA_TTS_VOICE_PATH").ok().as_deref())
+}
+
+#[cfg(test)]
+mod mac_app_support_tests {
+    use super::*;
+
+    #[test]
+    fn neo_theo_bundle_id_va_chi_nhan_home_tuyet_doi() {
+        let home = std::env::temp_dir();
+        assert_eq!(
+            mac_app_support_dir(Some(&home)),
+            Some(home.join("Library/Application Support/com.liva.cognitive-os"))
+        );
+        assert_eq!(mac_app_support_dir(None), None);
+        assert_eq!(
+            mac_app_support_dir(Some(std::path::Path::new("nguoi-dung"))),
+            None
+        );
+        assert_eq!(mac_app_support_dir(Some(std::path::Path::new(""))), None);
+    }
 }
 
 #[cfg(test)]

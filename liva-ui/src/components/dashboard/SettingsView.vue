@@ -4,6 +4,7 @@ import type { LivaConfig, ProfileMemoryMode } from 'liva-common';
 import { useGateway } from '../../composables/useGateway';
 import { useI18n } from '../../composables/useI18n';
 import { useFontSize, type FontSizeLevel } from '../../composables/useFontSize';
+import { readHoloEnabled, writeHoloEnabled } from '../../composables/useHoloScreen';
 import { useToast } from '../../composables/useToast';
 import { logger } from '../../utils/logger';
 import { formatMemoryResetError } from '../../utils/memoryResetError';
@@ -100,6 +101,11 @@ const autostartEnabled = ref(false);
 const autostartBusy = ref(false);
 const globalShortcutStatus = ref<GlobalShortcutStatus | null>(null);
 // K64 (N60): Thông báo hệ thống khi hẹn giờ/báo thức đổ chuông (mặc định bật)
+const holoEnabled = ref(readHoloEnabled());
+const onHoloChange = (event: Event) => {
+    holoEnabled.value = (event.target as HTMLInputElement).checked;
+    writeHoloEnabled(holoEnabled.value);
+};
 const timerNotifyEnabled = ref(true);
 const timerNotifyBusy = ref(false);
 let shortcutStatusUnlisten: (() => void) | null = null;
@@ -670,6 +676,22 @@ const cancelReset = () => {
                 <p class="form-help text-xs ml-8">
                     {{ desktopRuntime ? t('set_autostart_desc') : t('set_autostart_desktop_only') }}
                 </p>
+            </div>
+
+            <div class="flex flex-col gap-1" data-testid="holo-screen-row">
+                <label class="toggle-label cursor-pointer" for="holoScreenEnabled">
+                    <input
+                        type="checkbox"
+                        id="holoScreenEnabled"
+                        name="holoScreenEnabled"
+                        data-testid="holo-screen-toggle"
+                        :checked="holoEnabled"
+                        @change="onHoloChange"
+                        class="form-checkbox h-5 w-5"
+                    />
+                    <span class="font-medium">{{ t('set_holo_label') }}</span>
+                </label>
+                <p class="form-help text-xs ml-8">{{ t('set_holo_desc') }}</p>
             </div>
 
             <!-- K64 (N60): Thông báo hệ thống khi hẹn giờ / báo thức đổ chuông (mặc định bật) -->

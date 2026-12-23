@@ -5,6 +5,31 @@ import os
 import time
 import threading
 import queue
+from pathlib import Path
+from typing import Mapping, Tuple
+
+
+def resolve_paths(
+    script_file: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Tuple[Path, Path, Path]:
+    """Resolve repo root, liva-native-core binary path, and default GGUF model path (LD29-08)."""
+    env_map = os.environ if env is None else env
+    resolved_script = Path(__file__ if script_file is None else script_file).resolve()
+    project_root = resolved_script.parents[2]
+    target_dir = (
+        Path(env_map["CARGO_TARGET_DIR"])
+        if env_map.get("CARGO_TARGET_DIR")
+        else project_root / "target"
+    )
+    binary_name = "liva-native-core.exe" if os.name == "nt" else "liva-native-core"
+    binary_path = target_dir / "debug" / binary_name
+    model_path = (
+        Path(env_map["LIVA_LLM_MODEL_PATH"])
+        if env_map.get("LIVA_LLM_MODEL_PATH")
+        else project_root / "models" / "llm" / "gemma-4-E4B_q4_0-it.gguf"
+    )
+    return project_root, binary_path, model_path
 
 def enqueue_output(out, q):
     for line in iter(out.readline, ''):
@@ -44,9 +69,10 @@ def main():
     print("==========================================================")
 
     # 1. Paths configuration
-    project_root = os.path.dirname(os.path.abspath(__file__))
-    binary_path = os.path.join(project_root, "liva-native-core", "target", "debug", "liva-native-core.exe")
-    model_path = os.path.join(project_root, "liva-ai-engine", "models", "gemma-4-E4B_q4_0-it.gguf")
+    project_root, binary_path, model_path = resolve_paths(__file__, os.environ)
+    project_root = str(project_root)
+    binary_path = str(binary_path)
+    model_path = str(model_path)
 
     print(f"Project root: {project_root}")
     print(f"Binary path: {binary_path}")

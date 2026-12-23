@@ -1,3 +1,4 @@
+import { createChatShift } from '../utils/widgetStage';
 import { ref, watch, nextTick, type Ref } from 'vue';
 import type { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import type { AvatarEngineApi } from './useWidgetAvatarControl';
@@ -39,6 +40,10 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
 
   // We declare dragOffset here so both Dragging and Collapse can use it.
   const dragOffset = ref({ x: 0, y: 0 });
+
+  /** Khung chat lùi sang trái để không che nhân vật; người dùng đã kéo khung đi thì để yên chỗ họ đặt. */
+  const chatShift = ref(0);
+  const nextChatShift = createChatShift();
 
   const snapToEdge = () => {
     const collapsedWidth = 48; // w-12 is 48px
@@ -182,7 +187,8 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     }
 
     const avatarBounds = engineRef.value?.getScreenBounds?.();
-    const isDraggingAvatar = (engineRef.value as { isDragging?: { value?: boolean } } | null)?.isDragging?.value;
+    // Qua template ref, `isDragging` mà VRMEngine expose đã được mở ref: là boolean.
+    const isDraggingAvatar = engineRef.value?.isDragging === true;
 
     if (isDraggingAvatar) {
       zones.push({
@@ -200,6 +206,26 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
         height: Math.round(avatarBounds.height + pad * 2),
       });
     }
+
+    const focused = globalThis.document.activeElement;
+    // Màn ảo đứng cạnh nhân vật: khung chat lùi qua cả hai.
+    const holo = toolPanelZoneRef.value?.classList.contains('holo-zone')
+      ? toolPanelZoneRef.value.getBoundingClientRect()
+      : null;
+    const occupied = avatarBounds && holo && holo.width > 0
+      ? {
+        x: Math.min(avatarBounds.x, holo.left),
+        width: Math.max(avatarBounds.x + avatarBounds.width, holo.right) - Math.min(avatarBounds.x, holo.left),
+      }
+      : avatarBounds;
+    chatShift.value = nextChatShift({
+      avatar: occupied,
+      viewportWidth: window.innerWidth,
+      open: !isCollapsed.value && dragOffset.value.x === 0 && dragOffset.value.y === 0,
+      typing: !!focused?.matches('input, textarea') && !!chatUIRef.value?.contains(focused),
+      dragging: !!isDraggingAvatar,
+      now: performance.now(),
+    });
 
     const currentHash = JSON.stringify(zones);
     if (currentHash === lastZonesHash) {
@@ -260,6 +286,7 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     snapPosition,
     verticalSnapPosition,
     snapToEdge,
+    chatShift,
     toggleCollapse,
     updateInteractiveZones,
     startZonesInterval,

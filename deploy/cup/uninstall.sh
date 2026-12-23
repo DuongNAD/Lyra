@@ -16,6 +16,9 @@ KIOSK_LAUNCH_DEST="/usr/local/bin/liva-cup-kiosk-launch"
 KIOSK_USER_UNIT_DEST="/etc/systemd/user/liva-cup-kiosk.service"
 KIOSK_ERROR_UNIT_DEST="/etc/systemd/user/liva-cup-kiosk-error.service"
 KIOSK_ERROR_PAGE_DEST="/usr/local/share/liva-cup/kiosk-error.html"
+SESSION_ENDED_DEST="/usr/local/bin/liva-cup-session-ended"
+RELOGIN_UNIT_DEST="/etc/systemd/system/liva-cup-relogin.service"
+LIGHTDM_CONF_DEST="/etc/lightdm/lightdm.conf.d/50-liva-cup.conf"
 AUDIO_CHECK_DEST="/usr/local/bin/liva-cup-check-audio"
 SELFTEST_DEST="/usr/local/bin/liva-cup-selftest"
 LOG_COLLECT_DEST="/usr/local/bin/liva-cup-collect-logs"
@@ -75,6 +78,7 @@ rm -f "$SERVICE_DEST" "$AUTOSTART_DEST" "$BIN_DEST" "$KIOSK_DEST" "$AUDIO_CHECK_
 rm -f "$AUDIO_USER_UNIT_DEST" "$AUDIO_TMPFILES_DEST"
 rm -rf /run/liva-cup-audio
 rm -f "$KIOSK_LAUNCH_DEST" "$KIOSK_USER_UNIT_DEST" "$KIOSK_ERROR_UNIT_DEST" "$KIOSK_ERROR_PAGE_DEST"
+rm -f "$LIGHTDM_CONF_DEST" "$SESSION_ENDED_DEST" "$RELOGIN_UNIT_DEST"
 rmdir "$(dirname "$KIOSK_ERROR_PAGE_DEST")" 2>/dev/null || true
 rm -f "$ASR_BIN_DEST" "$ASR_LIB_DEST" "$SERVICE_DROPIN"
 rmdir "$(dirname "$SERVICE_DROPIN")" 2>/dev/null || true

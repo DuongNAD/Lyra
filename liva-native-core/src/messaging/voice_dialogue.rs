@@ -79,19 +79,19 @@ impl VoiceMessageDialogue {
     }
 
     pub fn follow_up(&mut self, text: &str) -> Option<VoiceMessageAction> {
-        match self.pending.as_ref()? {
-            PendingVoiceMessage::Body { .. } => {
+        match self.pending.take()? {
+            PendingVoiceMessage::Body {
+                recipient,
+                platform,
+            } => {
                 let body = text.trim();
                 if body.is_empty() {
+                    self.pending = Some(PendingVoiceMessage::Body {
+                        recipient,
+                        platform,
+                    });
                     return Some(VoiceMessageAction::AskBody);
                 }
-                let PendingVoiceMessage::Body {
-                    recipient,
-                    platform,
-                } = self.pending.take()?
-                else {
-                    unreachable!("pending state was checked above")
-                };
                 match platform {
                     Some(platform) => Some(VoiceMessageAction::Draft {
                         recipient,
@@ -107,12 +107,10 @@ impl VoiceMessageDialogue {
                     }
                 }
             }
-            PendingVoiceMessage::Platform { .. } => {
+            PendingVoiceMessage::Platform { recipient, body } => {
                 let Some(platform) = platform_from_phrase(text) else {
+                    self.pending = Some(PendingVoiceMessage::Platform { recipient, body });
                     return Some(VoiceMessageAction::AskPlatform);
-                };
-                let PendingVoiceMessage::Platform { recipient, body } = self.pending.take()? else {
-                    unreachable!("pending state was checked above")
                 };
                 Some(VoiceMessageAction::Draft {
                     recipient,
@@ -120,20 +118,15 @@ impl VoiceMessageDialogue {
                     platform,
                 })
             }
-            PendingVoiceMessage::Confirmation { .. } if is_confirmation(text) => {
-                let PendingVoiceMessage::Confirmation { draft_id } = self.pending.take()? else {
-                    unreachable!("pending state was checked above")
-                };
-                Some(VoiceMessageAction::Confirm { draft_id })
-            }
-            PendingVoiceMessage::Confirmation { .. } if is_cancellation(text) => {
-                let PendingVoiceMessage::Confirmation { draft_id } = self.pending.take()? else {
-                    unreachable!("pending state was checked above")
-                };
-                Some(VoiceMessageAction::Cancel { draft_id })
-            }
-            PendingVoiceMessage::Confirmation { .. } => {
-                Some(VoiceMessageAction::RepeatConfirmation)
+            PendingVoiceMessage::Confirmation { draft_id } => {
+                if is_confirmation(text) {
+                    Some(VoiceMessageAction::Confirm { draft_id })
+                } else if is_cancellation(text) {
+                    Some(VoiceMessageAction::Cancel { draft_id })
+                } else {
+                    self.pending = Some(PendingVoiceMessage::Confirmation { draft_id });
+                    Some(VoiceMessageAction::RepeatConfirmation)
+                }
             }
         }
     }
@@ -168,4 +161,66 @@ fn platform_from_phrase(text: &str) -> Option<Platform> {
             _ => None,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ld15_07_follow_up_transitions_without_unreachable_panics() {
+        let mut dlg = VoiceMessageDialogue::default();
+        assert_eq!(
+            dlg.begin("An".to_string(), "   ".to_string(), None),
+            VoiceMessageAction::AskBody
+        );
+        assert_eq!(dlg.follow_up("   "), Some(VoiceMessageAction::AskBody));
+        assert!(dlg.is_pending());
+
+        assert_eq!(
+            dlg.follow_up("Chào An"),
+            Some(VoiceMessageAction::AskPlatform)
+        );
+        assert_eq!(
+            dlg.follow_up("không rõ"),
+            Some(VoiceMessageAction::AskPlatform)
+        );
+        assert_eq!(
+            dlg.follow_up("gửi qua telegram"),
+            Some(VoiceMessageAction::Draft {
+                recipient: "An".to_string(),
+                body: "Chào An".to_string(),
+                platform: Platform::Telegram,
+            })
+        );
+        assert!(!dlg.is_pending());
+
+        dlg.await_confirmation("draft_1".to_string());
+        assert_eq!(
+            dlg.follow_up("nói lại xem"),
+            Some(VoiceMessageAction::RepeatConfirmation)
+        );
+        assert_eq!(
+            dlg.follow_up("ok"),
+            Some(VoiceMessageAction::Confirm {
+                draft_id: "draft_1".to_string(),
+            })
+        );
+        assert!(!dlg.is_pending());
+
+        dlg.await_confirmation("draft_2".to_string());
+        assert_eq!(
+            dlg.follow_up("hủy đi"),
+            Some(VoiceMessageAction::Cancel {
+                draft_id: "draft_2".to_string(),
+            })
+        );
+
+        let src = include_str!("voice_dialogue.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            !prod.contains("unreachable!("),
+            "LD15-07: voice_dialogue.rs không được còn unreachable!() ở mã sản phẩm"
+        );
+    }
 }

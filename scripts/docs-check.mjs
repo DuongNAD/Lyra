@@ -364,6 +364,10 @@ const anchorsOf = (abs) => {
   return set
 }
 
+const safeDecodeUri = (s) => {
+  try { return decodeURIComponent(s) } catch { return s }
+}
+
 const LINK = /\[([^\]\n]{1,120})\]\(([^)\s]+)\)/g
 let anchorsChecked = 0
 for (const [p, d] of [...docs, ...rootDocs]) {
@@ -375,10 +379,10 @@ for (const [p, d] of [...docs, ...rootDocs]) {
     if (/^(https?:|mailto:)/.test(raw)) continue
     const cut = raw.indexOf('#')
     const filePart = cut < 0 ? raw : raw.slice(0, cut)
-    const frag = cut < 0 ? '' : decodeURIComponent(raw.slice(cut + 1))
+    const frag = cut < 0 ? '' : safeDecodeUri(raw.slice(cut + 1))
     // Không có phần file ⇒ neo trỏ vào chính tài liệu đang đọc.
     const target = filePart
-      ? path.resolve(path.dirname(path.join(REPO, p)), decodeURIComponent(filePart))
+      ? path.resolve(path.dirname(path.join(REPO, p)), safeDecodeUri(filePart))
       : path.join(REPO, p)
     if (filePart && !fs.existsSync(target)) { err(p, `liên kết hỏng → \`${raw}\``); continue }
     if (!frag || frozen || !target.endsWith('.md')) continue
@@ -441,7 +445,7 @@ for (const [p, d] of docs) {
   for (const m of stripCode(d.text).matchAll(POINTER)) {
     pointers++
     const t = m[2].split('#')[0]
-    const target = path.resolve(path.dirname(path.join(REPO, p)), decodeURIComponent(t))
+    const target = path.resolve(path.dirname(path.join(REPO, p)), safeDecodeUri(t))
     const key = rel(target)
     if (!fs.existsSync(target)) { err(p, `"Nguồn đầy đủ" trỏ tới file không tồn tại: \`${m[2]}\``); continue }
     const td = docs.get(key)

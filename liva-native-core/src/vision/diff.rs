@@ -628,6 +628,9 @@ pub fn should_co_scale(bbox: &BoundingBox, screen_w: usize, screen_h: usize) -> 
 /// Fast downsampling of RGB byte buffer to standard 720p resolution (max 1280x720).
 /// Keeps visual tokens <= 384 and TTFT inference within 250-380 ms.
 pub fn downsample_rgb_to_720p(data: &[u8], src_w: usize, src_h: usize) -> (usize, usize, Vec<u8>) {
+    if src_w == 0 || src_h == 0 {
+        return (0, 0, Vec::new());
+    }
     if src_w <= 1280 && src_h <= 720 {
         return (src_w, src_h, data.to_vec());
     }
@@ -1514,5 +1517,12 @@ mod tests {
         let r = res.unwrap();
         assert_eq!(r.difference, 0.0);
         assert!(!r.is_changed);
+    }
+
+    #[test]
+    fn lg07_ld11_08_downsample_rgb_to_720p_zero_width_or_height_does_not_panic() {
+        assert_eq!(downsample_rgb_to_720p(&[], 2000, 0), (0, 0, Vec::new()));
+        assert_eq!(downsample_rgb_to_720p(&[], 0, 1000), (0, 0, Vec::new()));
+        assert_eq!(downsample_rgb_to_720p(&[], 0, 0), (0, 0, Vec::new()));
     }
 }

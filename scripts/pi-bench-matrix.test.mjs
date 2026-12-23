@@ -111,7 +111,7 @@ test('KA75: đọc modelPath từ log VRMEngine và SHA-256 từ sha256sum', () 
 
 test('KA75: model trang nạp khác tệp đích thì ô là FAIL model-mismatch', () => {
   const sha = 'c'.repeat(64);
-  const target = 'bellatrix-0.2.5-can-mat.vrm';
+  const target = 'bellatrix-0.2.6.vrm';
   const ok = evaluateModelIdentity({
     targetFilename: target,
     sourceSha256: sha,
@@ -172,7 +172,7 @@ test('KA75: model trang nạp khác tệp đích thì ô là FAIL model-mismatch
     ],
   });
   assert.match(md, /FAIL model-mismatch/);
-  assert.match(md, /bellatrix-0\.2\.5-can-mat\.vrm/);
+  assert.match(md, /bellatrix-0\.2\.6\.vrm/);
   const row = md.split('\n').find((l) => l.startsWith('| `s1_aa_to15_off`'));
   assert.ok(row, 'phải có dòng của ô lệch model');
   // Cột FPS TB (cột thứ 8) để trống, không ghi số.

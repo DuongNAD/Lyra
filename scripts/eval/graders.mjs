@@ -172,7 +172,9 @@ export function chuanHoaVanBan(text) {
   return boTheAvatarDauCau(text)
     .normalize('NFC')
     .toLowerCase()
-    .replace(/["""''`()[\]{}.,!?;:…]+/g, ' ')
+    // Giữ nguyên dấu chấm thập phân giữa hai chữ số (21.5) để không tách số thành "21 5" (LD35-03).
+    .replace(/["""''`()[\]{},!?;:…]+/g, ' ')
+    .replace(/(?<!\d)\.+|\.(?!\d)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -217,8 +219,8 @@ export function chuaDapAnChuanHoa(text, dapAnList) {
   for (const raw of danhSach) {
     const cand = chuanHoaVanBan(raw)
     if (!cand) continue
-    if (/^\d+$/.test(cand)) {
-      const re = new RegExp(`(?:^|[^\\p{N}])${escapeRegExp(cand)}(?:$|[^\\p{N}])`, 'u')
+    if (/^\d+(?:\.\d+)?$/.test(cand)) {
+      const re = new RegExp(`(?:^|[^\\p{N}.])${escapeRegExp(cand)}(?:$|[^\\p{N}.])`, 'u')
       if (re.test(normReply)) {
         return { dat: true, chi_tiet: `khop=${cand}` }
       }

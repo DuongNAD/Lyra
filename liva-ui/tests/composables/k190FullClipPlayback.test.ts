@@ -86,20 +86,20 @@ describe('K190 — phát đầy đủ 30 xương ngón, cổ/đầu, dịch hôn
 
     const tracks: RetargetedClip['tracks'] = {
       rightUpperArm: {
-        times: [0, 0.5, 1.0],
+        times: [0, 2, 4],
         values: [...axisAngle('z', 0), ...axisAngle('z', -0.9), ...axisAngle('z', 0)],
       },
     };
     for (const finger of FINGER_BONES) {
       tracks[finger] = {
-        times: [0, 0.5, 1.0],
+        times: [0, 2, 4],
         values: [...axisAngle('z', 0), ...axisAngle('z', 0.65), ...axisAngle('z', 0)],
       };
     }
-    anim.registerClip('wave', { name: 'wave_fingers', duration: 1.0, tracks });
+    anim.registerClip('wave', { name: 'wave_fingers', duration: 4, tracks });
 
     anim.playGesture('wave');
-    for (let i = 0; i < 30; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
       anim.update(vrm, 1 / 60);
     }
 
@@ -108,8 +108,8 @@ describe('K190 — phát đầy đủ 30 xương ngón, cổ/đầu, dịch hôn
       expect(Math.abs(rotZ)).toBeGreaterThan(0.4);
     }
 
-    // Chạy qua hết thời lượng clip (1.0 s): mọi ngón phải trở về tư thế nghỉ (0,0,0), không kẹt góc cũ
-    for (let i = 0; i < 40; i += 1) {
+    // Chạy qua hết thời lượng clip (4 s): mọi ngón phải trở về tư thế nghỉ (0,0,0), không kẹt góc cũ
+    for (let i = 0; i < 150; i += 1) {
       anim.update(vrm, 1 / 60);
     }
     for (const finger of FINGER_BONES) {
@@ -289,11 +289,11 @@ describe('K190 — phát đầy đủ 30 xương ngón, cổ/đầu, dịch hôn
     model.updateLookAt(24, -10);
     model.startRenderLoop();
 
-    // 1. Khi idle: look-at theo người dùng thắng (yaw > 10°), isHeadDrivenByClip() === false
+    // 1. Khi idle: look-at theo người dùng thắng (mắt gánh 60% của 24°, đầu gánh phần còn lại), isHeadDrivenByClip() === false
     stepFrames(15, 50);
     const lastIdleYaw = applyYawPitch.mock.calls.at(-1)?.[0] ?? 0;
     expect(model.isHeadDrivenByClip?.()).toBe(false);
-    expect(lastIdleYaw).toBeGreaterThan(15);
+    expect(lastIdleYaw).toBeCloseTo(14.4, 0);
 
     // 2. Khi phát clip đầu nod.vrma: clip thắng trên đầu/cổ, look-at nhường về gần 0
     model.playGesture('nod');
@@ -317,7 +317,7 @@ describe('K190 — phát đầy đủ 30 xương ngón, cổ/đầu, dịch hôn
     stepFrames(60, 50);
     expect(model.isHeadDrivenByClip?.()).toBe(false);
     const resumedYaw = applyYawPitch.mock.calls.at(-1)?.[0] ?? 0;
-    expect(resumedYaw).toBeGreaterThan(15);
+    expect(resumedYaw).toBeCloseTo(14.4, 0);
 
     model.dispose();
   });

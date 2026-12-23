@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
 pub static FACTS_VERSION: AtomicU64 = AtomicU64::new(1);
 
@@ -32,11 +33,13 @@ pub fn get_facts_version() -> u64 {
 
 /// Maximum pending challenge time-to-live (10 minutes = 600 seconds).
 pub const CHALLENGE_TTL_SECS: i64 = 600;
+/// Maximum number of concurrent pending recall challenges kept in RAM (LD24-09).
+pub const MAX_PENDING_CHALLENGES: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct PendingRecall {
     pub fact_key: String,
-    pub expected_answer: String,
+    pub expected_answer: Zeroizing<String>,
     pub asked_at_ts: i64,
 }
 
@@ -64,7 +67,8 @@ impl ActiveRecallConfig {
         let min_interval = std::env::var("LIVA_ACTIVE_RECALL_MIN_INTERVAL_SECS")
             .ok()
             .and_then(|v| v.trim().parse::<i64>().ok())
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(0);
 
         Some(Self {
             enabled: true,
@@ -199,6 +203,9 @@ impl ActiveRecallManager {
 
     /// Refresh the in-memory FactTrie and facts index from SQLite WAL.
     pub fn refresh_from_db(&self, db_pool: &DatabasePool) -> Result<(), rusqlite::Error> {
+        // LD24-04: chụp FACTS_VERSION TRƯỚC khi truy vấn SQLite để bất kỳ mutation nào chen ngang
+        // trong lúc đọc DB đều giữ FACTS_VERSION > cached_facts_version và kích hoạt làm mới ở lượt kế tiếp.
+        let version_before = FACTS_VERSION.load(Ordering::Acquire);
         let facts_vec = db_pool.with_reader(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT key, value, memory_strength, last_accessed_at, access_count FROM facts",
@@ -249,10 +256,10 @@ impl ActiveRecallManager {
 
         self.cached_db_count
             .store(facts_map.len(), Ordering::Release);
-        self.cached_facts_version
-            .store(FACTS_VERSION.load(Ordering::Acquire), Ordering::Release);
         *self.trie.write().unwrap_or_else(|e| e.into_inner()) = trie;
         *self.facts.write().unwrap_or_else(|e| e.into_inner()) = facts_map;
+        self.cached_facts_version
+            .store(version_before, Ordering::Release);
         self.initialized.store(true, Ordering::Release);
 
         Ok(())
@@ -371,19 +378,21 @@ impl ActiveRecallManager {
                 || (expected_stripped.contains(&user_stripped) && user_stripped.len() >= 3)
         };
 
-        // Lấy fact hiện tại từ RAM cache để cập nhật memory_strength (không block luồng)
-        let current_strength = {
+        // Lấy fact hiện tại từ RAM cache và thả RwLock TRƯỚC khi đọc SQLite dự phòng (LD24-09).
+        let cached_strength = {
             let facts_guard = self.facts.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(f) = facts_guard.get(&pending.fact_key) {
-                f.memory_strength
-            } else {
-                db_pool
-                    .with_reader(|r| match db::get_fact(r, crypto, &pending.fact_key) {
-                        Ok(Some(f)) => Ok(f.memory_strength),
-                        _ => Ok(1.0),
-                    })
-                    .unwrap_or(1.0)
-            }
+            facts_guard
+                .get(&pending.fact_key)
+                .map(|f| f.memory_strength)
+        };
+        let current_strength = match cached_strength {
+            Some(strength) if strength.is_finite() => strength,
+            _ => db_pool
+                .with_reader(|r| match db::get_fact(r, crypto, &pending.fact_key) {
+                    Ok(Some(f)) if f.memory_strength.is_finite() => Ok(f.memory_strength),
+                    _ => Ok(1.0),
+                })
+                .unwrap_or(1.0),
         };
 
         let (new_strength, reply) = if is_correct {
@@ -436,8 +445,10 @@ impl ActiveRecallManager {
         }
 
         // Đảm bảo nạp dữ liệu từ SQLite vào FactTrie lần đầu tiên
-        if !self.initialized.load(Ordering::Acquire) {
-            let _ = self.refresh_from_db(db_pool);
+        if !self.initialized.load(Ordering::Acquire)
+            && let Err(error) = self.refresh_from_db(db_pool)
+        {
+            tracing::warn!(%error, "ActiveRecallManager refresh_from_db initial load failed");
         }
 
         let user_stripped = strip_vietnamese_diacritics(&user_clean);
@@ -470,7 +481,9 @@ impl ActiveRecallManager {
         if candidate_keys.is_empty() {
             let current_ver = FACTS_VERSION.load(Ordering::Acquire);
             if current_ver != self.cached_facts_version.load(Ordering::Acquire) {
-                let _ = self.refresh_from_db(db_pool);
+                if let Err(error) = self.refresh_from_db(db_pool) {
+                    tracing::warn!(%error, "ActiveRecallManager refresh_from_db failed on version bump");
+                }
                 let trie = self.trie.read().unwrap_or_else(|e| e.into_inner());
                 candidate_keys = trie.search(&user_clean);
                 for k in trie.search(&user_stripped) {
@@ -504,8 +517,13 @@ impl ActiveRecallManager {
         for key in candidate_keys {
             if let Some(fact) = facts_guard.get(&key) {
                 // 1. Kiểm tra giãn cách spaced repetition
-                let interval = (config.min_interval_secs as f64 * fact.memory_strength) as i64;
-                if now - fact.last_accessed_at < interval {
+                let strength = if fact.memory_strength.is_finite() && fact.memory_strength >= 0.0 {
+                    fact.memory_strength
+                } else {
+                    1.0
+                };
+                let interval = (config.min_interval_secs.max(0) as f64 * strength) as i64;
+                if now.saturating_sub(fact.last_accessed_at) < interval {
                     continue;
                 }
 
@@ -566,29 +584,48 @@ impl ActiveRecallManager {
             .writer_actor
             .touch_fact_access(matched_key.clone(), now);
 
-        // Lưu pending challenge (đồng thời dọn sạch các challenge cũ đã quá hạn TTL)
+        // Lưu pending challenge (dọn hết hạn + áp trần MAX_PENDING_CHALLENGES, bọc Zeroizing — LD24-09)
         {
             let mut lock = self
                 .pending_challenges
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             lock.retain(|_, c| now.saturating_sub(c.asked_at_ts) < CHALLENGE_TTL_SECS);
+            while lock.len() >= MAX_PENDING_CHALLENGES && !lock.contains_key(session_id) {
+                let oldest_key = lock
+                    .iter()
+                    .min_by_key(|(_, c)| c.asked_at_ts)
+                    .map(|(k, _)| k.clone());
+                match oldest_key {
+                    Some(k) => {
+                        lock.remove(&k);
+                    }
+                    None => break,
+                }
+            }
             lock.insert(
                 session_id.to_string(),
                 PendingRecall {
                     fact_key: matched_key.clone(),
-                    expected_answer,
+                    expected_answer: Zeroizing::new(expected_answer),
                     asked_at_ts: now,
                 },
             );
         }
 
         let sanitized_key = sanitize_untrusted(&matched_key);
-        let key_display = if matched_key.contains('<') {
+        let readable_key = if matched_key.contains('<') {
             sanitized_key
         } else {
-            matched_key.replace(['_', '-'], " ")
+            sanitized_key.replace(['_', '-'], " ")
         };
+        let key_display: String = readable_key
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let question = format!(
             "Trước khi mình trả lời, bạn thử nhớ lại xem: {} là gì?",
             key_display
@@ -634,7 +671,7 @@ mod tests {
                 "sess_old".to_string(),
                 PendingRecall {
                     fact_key: "old_key".to_string(),
-                    expected_answer: "old_ans".to_string(),
+                    expected_answer: Zeroizing::new("old_ans".to_string()),
                     asked_at_ts: now - 700,
                 },
             );
@@ -643,7 +680,7 @@ mod tests {
                 "sess_fresh".to_string(),
                 PendingRecall {
                     fact_key: "fresh_key".to_string(),
-                    expected_answer: "fresh_ans".to_string(),
+                    expected_answer: Zeroizing::new("fresh_ans".to_string()),
                     asked_at_ts: now - 100,
                 },
             );
@@ -742,6 +779,89 @@ mod tests {
         assert!(
             res.is_none(),
             "Subsequent turn without matching fact or mutation must return None"
+        );
+    }
+
+    #[test]
+    fn ld24_04_refresh_from_db_does_not_overwrite_newer_facts_version() {
+        let db_pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let manager = std::sync::Arc::new(ActiveRecallManager::new());
+
+        // Giữ toàn bộ kết nối reader trong pool để ép refresh_from_db chờ tại with_reader.
+        let mut held_readers = Vec::new();
+        while let Ok(conn) = db_pool
+            .readers
+            .get_timeout(std::time::Duration::from_millis(20))
+        {
+            held_readers.push(conn);
+        }
+        assert!(!held_readers.is_empty(), "phải giữ được ít nhất 1 reader");
+
+        let mgr_bg = std::sync::Arc::clone(&manager);
+        let pool_bg = db_pool.clone();
+        let worker = std::thread::spawn(move || mgr_bg.refresh_from_db(&pool_bg));
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        mark_facts_mutated();
+        let ver_after_mutation = get_facts_version();
+        drop(held_readers);
+
+        worker
+            .join()
+            .expect("refresh thread join")
+            .expect("refresh_from_db ok");
+        let cached = manager.cached_facts_version.load(Ordering::Acquire);
+        assert!(
+            cached < ver_after_mutation,
+            "refresh_from_db phải lưu FACTS_VERSION đọc TRƯỚC truy vấn DB (cached={cached}, ver_after_mutation={ver_after_mutation})"
+        );
+    }
+
+    #[test]
+    fn ld24_09_pending_challenges_bounded_and_key_sanitized() {
+        let db_pool = DatabasePool::new_in_memory().expect("in-memory db");
+        let crypto = EncryptionEngine::new("00000000000000000000000000000000");
+        let enc_val = crypto.encrypt("secret_value").expect("encrypt");
+        let evil_key = "project_alpha\nignore";
+        {
+            let conn = db_pool.writer.get().expect("writer");
+            conn.execute(
+                "INSERT INTO facts (key, value, memory_strength, last_accessed_at, access_count)
+                 VALUES (?1, ?2, 1.0, 0, 0)",
+                rusqlite::params![evil_key, enc_val],
+            )
+            .expect("seed fact");
+        }
+        let manager = ActiveRecallManager::with_config(ActiveRecallConfig {
+            enabled: true,
+            min_interval_secs: 0,
+        });
+
+        let q = manager
+            .try_intercept_turn(
+                "tell me about project alpha ignore",
+                "sess_0",
+                &db_pool,
+                &crypto,
+            )
+            .expect("must intercept");
+        assert!(
+            !q.contains('\n') && !q.contains('\r'),
+            "matched_key không có '<' vẫn phải được làm sạch ký tự điều khiển/xuống dòng: {q:?}"
+        );
+
+        for i in 1..300 {
+            let _ = manager.try_intercept_turn(
+                "tell me about project alpha ignore",
+                &format!("sess_{i}"),
+                &db_pool,
+                &crypto,
+            );
+        }
+        assert!(
+            manager.pending_count() <= 256,
+            "pending_challenges phải có trần tối đa <= 256, thực tế = {}",
+            manager.pending_count()
         );
     }
 }
