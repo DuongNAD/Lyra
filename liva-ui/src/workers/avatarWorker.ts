@@ -35,7 +35,7 @@ import {
   DEFAULT_FULL_AVATAR_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from '../composables/mixamoClipLoader';
-import { getPreferredClipPaths } from '../utils/avatarAnimationRegistry';
+import { getPreferredClipPaths, modelHasFingerBones } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
   addAvatarLights,
@@ -51,6 +51,7 @@ import {
   resolveDesktopStateLightingEnabled,
 } from '../utils/avatarStateLighting';
 import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
+import { applySpringRadiusScale } from '../utils/avatarSpringScale';
 import type { FaceExpressions } from '../composables/useFaceTracking';
 import {
   easeOutQuad,
@@ -73,6 +74,7 @@ import {
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
 import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
@@ -80,6 +82,11 @@ import {
   RADIAL_SHADOW_STOPS,
   computeContactShadow,
 } from '../utils/contactShadow';
+import {
+  createAvatarGroundPatch,
+  type AvatarGroundPatch,
+} from '../utils/avatarGroundPatch';
+import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
 import { useAvatarRimState, type AvatarRimState } from '../composables/useAvatarRimState';
 import {
   useAvatarLocomotion,
@@ -117,6 +124,7 @@ import {
   createAvatarIdleLifeLayer,
   IDLE_LIFE_BONES,
   KA6_IDLE_FIDGET_POOL,
+  resolveContactHeadScale,
   resolveIdleLifeContactPreset,
   type IdleLifeBoneName,
 } from '../utils/avatarIdleLifeLayer';
@@ -131,6 +139,7 @@ import {
   type ConversationalBehaviorSample,
   type ConversationalBehaviorSnapshot,
 } from '../utils/conversationalBehavior';
+import { createGazeController, hasEyeGaze, stepAvatarGaze } from '../utils/avatarGaze';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Types & Message Protocol
@@ -179,6 +188,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_SCREEN_POS'; nx: number; ny: number }
   | { type: 'SET_SCREEN_POSITION'; nx: number; ny: number }
   | { type: 'SET_SCALE'; scale: number }
+  | { type: 'SET_GROUND'; weather: GroundWeather | null }
   | { type: 'SET_FACING'; direction: 1 | -1; turned: boolean }
   | { type: 'LOOK_AT'; yaw: number; pitch: number }
   | {
@@ -247,6 +257,7 @@ export type AvatarWorkerOutbound =
       conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
+  | { type: 'GRAPHICS_RESET' }
   | { type: 'ERROR'; message: string; stack?: string };
 
 const workerScope = self as unknown as {
@@ -540,7 +551,22 @@ function ensureContactShadow() {
   scene.add(contactShadowMesh);
 }
 
-function updateContactShadow() {
+let groundPatch: AvatarGroundPatch | null = null;
+
+function setGround(weather: GroundWeather | null) {
+  if (!weather) {
+    if (groundPatch) scene.remove(groundPatch.group);
+    groundPatch?.dispose();
+    groundPatch = null;
+  } else if (groundPatch) {
+    groundPatch.setWeather(weather);
+  } else {
+    groundPatch = createAvatarGroundPatch(weather);
+    scene.add(groundPatch.group);
+  }
+}
+
+function updateContactShadow(deltaSeconds: number) {
   if (!contactShadowMesh) return;
 
   if (vrm !== shadowTrackedVrm) {
@@ -579,6 +605,14 @@ function updateContactShadow() {
     shadowLeftFootPos.set(avatarRoot.position.x - halfStance, avatarRoot.position.y, avatarRoot.position.z);
     shadowRightFootPos.set(avatarRoot.position.x + halfStance, avatarRoot.position.y, avatarRoot.position.z);
   }
+
+  groundPatch?.track(deltaSeconds, {
+    x: avatarRoot.position.x,
+    y: groundWorldY,
+    z: avatarRoot.position.z,
+    scale: avatarScale,
+    grounded: Boolean(vrm) && !isAirborne,
+  });
 
   const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
   const shadow = computeContactShadow({
@@ -693,6 +727,7 @@ export function applyScreenPosition() {
   const worldY = topY - avatarScreenY * view.height;
   avatarRoot.position.set(worldX, worldY, 0);
   avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
+  applySpringRadiusScale(vrm, avatarScale);
   animation.setStrideScale?.(avatarScale, view.width);
   if (adaptiveFraming.getMode() === 'bust') {
     syncAdaptiveFraming(0, performance.now());
@@ -759,6 +794,7 @@ const aliveLayer = createAvatarAliveLayer();
 const idleLifeLayer = createAvatarIdleLifeLayer();
 const speechGestureLayer = createAvatarSpeechGestureLayer();
 const conversationalBehavior = createConversationalBehaviorController();
+const gazeController = createGazeController();
 let lastBehaviorSample: ConversationalBehaviorSample | null = null;
 let lastThinkingPoseActive = false;
 let aliveElapsed = 0;
@@ -773,6 +809,9 @@ let microExprIntensity = 0;
 let microExprFading = false;
 // Cảm xúc do LLM (SET_EXPRESSION) hoặc phản ứng ngắn (TRIGGER_MOTION): lên, giữ, tự tắt.
 const emotionLayer = new EmotionLayer();
+// Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
+const mood = new AvatarMood();
+const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
 const TRIGGER_MOTION_HOLD_S = 0.6;
 // Trạng thái viền sáng (rimListen / rimThink / rimSpeak) dùng lại logic từ useAvatarRimState.
 const rimState = useAvatarRimState();
@@ -957,8 +996,8 @@ function updateIdle(delta: number) {
 
   const hasAnimationClip = (key: AvatarClipState): boolean =>
     typeof animation.hasClip === 'function' && animation.hasClip(key);
-  const availableFidgets = KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) =>
-    hasAnimationClip(key)
+  const availableFidgets = mood.filterFidgets(
+    KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) => hasAnimationClip(key))
   );
   const lifeSample = idleLifeLayer.update(safeDelta, {
     isCalmIdle,
@@ -1036,7 +1075,7 @@ function updateIdle(delta: number) {
   const behaviorSample = conversationalBehavior.update(safeDelta, {
     clipOwnsHeadOrLookAt: faceTrackingActive || gestureOwnsLookAt,
     clipHeadAngleDeg,
-    hasEyeGaze: Boolean(vrm.lookAt?.applier),
+    hasEyeGaze: hasEyeGaze(vrm),
   });
   lastBehaviorSample = behaviorSample;
 
@@ -1057,17 +1096,18 @@ function updateIdle(delta: number) {
     behaviorSample.authorityWeight > 0.01 &&
     (conversationalBehavior.isActiveTurn() || (!isHeadDrivenByClip() && !hasExternalLookAtTarget))
   ) {
+    const contactHeadScale = resolveContactHeadScale(contactPreset, thinkingWeight);
     const headNode = vrm.humanoid?.getNormalizedBoneNode('head');
     const neckNode = vrm.humanoid?.getNormalizedBoneNode('neck');
     if (headNode) {
-      headNode.rotation.x += behaviorSample.headPitchRad * 0.7;
-      headNode.rotation.y += behaviorSample.headYawRad * 0.7;
-      headNode.rotation.z += behaviorSample.headRollRad * 0.7;
+      headNode.rotation.x += behaviorSample.headPitchRad * 0.7 * contactHeadScale;
+      headNode.rotation.y += behaviorSample.headYawRad * 0.7 * contactHeadScale;
+      headNode.rotation.z += behaviorSample.headRollRad * 0.7 * contactHeadScale;
     }
     if (neckNode) {
-      neckNode.rotation.x += behaviorSample.headPitchRad * 0.3;
-      neckNode.rotation.y += behaviorSample.headYawRad * 0.3;
-      neckNode.rotation.z += behaviorSample.headRollRad * 0.3;
+      neckNode.rotation.x += behaviorSample.headPitchRad * 0.3 * contactHeadScale;
+      neckNode.rotation.y += behaviorSample.headYawRad * 0.3 * contactHeadScale;
+      neckNode.rotation.z += behaviorSample.headRollRad * 0.3 * contactHeadScale;
     }
   }
 }
@@ -1084,7 +1124,7 @@ function updateBlink(delta: number) {
   if (!autoBlinkEnabled || faceTrackingActive || !vrm?.expressionManager) return;
   const em = vrm.expressionManager;
   const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
-  const autoWeight = naturalBlink.advance(safeDelta);
+  const autoWeight = Math.max(naturalBlink.advance(safeDelta), gazeController.lidWeight(vrm));
   currentAutoBlinkWeight = autoWeight;
   const hasClipAux = Boolean(animation.getActiveAuxChannelsSample?.());
   if (!hasClipAux && !wasClipAuxActive) {
@@ -1192,28 +1232,28 @@ function updateEyeSaccades(delta: number) {
 function updateSpringLookAt(delta: number) {
   if (!vrm?.lookAt?.applier) return;
   const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
-  if (animation.isGestureActive?.() && clipAux?.clipOwnsLookAt) return;
+  const clipOwnsEyes = Boolean(animation.isGestureActive?.() && clipAux?.clipOwnsLookAt);
   const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
   const clipDrivesHead = isHeadDrivenByClip();
   const behaviorDrivesTurn =
     !faceTrackingActive &&
     Boolean(lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) &&
     conversationalBehavior.isActiveTurn();
-  const springFactor = 1 - Math.pow(clipDrivesHead && !behaviorDrivesTurn ? 1e-6 : 0.001, safeDelta);
-  let effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
-  let effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
-  if (!faceTrackingActive && lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) {
-    if (behaviorDrivesTurn) {
-      effectiveTargetYaw = lastBehaviorSample.eyeYawDeg;
-      effectiveTargetPitch = lastBehaviorSample.eyePitchDeg;
-    } else if (!clipDrivesHead && !hasExternalLookAtTarget) {
-      effectiveTargetYaw = targetYaw + lastBehaviorSample.eyeYawDeg;
-      effectiveTargetPitch = targetPitch + lastBehaviorSample.eyePitchDeg;
-    }
-  }
-
-  currentYaw = lerp(currentYaw, effectiveTargetYaw, springFactor);
-  currentPitch = lerp(currentPitch, effectiveTargetPitch, springFactor);
+  const eyes = stepAvatarGaze(gazeController, vrm, safeDelta, {
+    faceTracking: faceTrackingActive,
+    clipDrivesHead,
+    behaviorDrivesTurn,
+    externalTarget: hasExternalLookAtTarget,
+    clipOwnsEyes,
+    targetYaw,
+    targetPitch,
+    sample: lastBehaviorSample,
+    headBusy: workerInspecting || Boolean(animation.isGestureActive?.()),
+  });
+  if (clipOwnsEyes) return;
+  currentYaw = eyes.yawDeg;
+  currentPitch = eyes.pitchDeg;
+  if (eyes.blink) naturalBlink.requestContextualBlink(0);
 
   const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
   const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
@@ -1301,7 +1341,11 @@ function updateMicroExpressions(delta: number) {
 
   if (!activeMicroExpr) {
     if (microExprTimer >= nextMicroExprAt) {
-      activeMicroExpr = weightedRandom(['happy', 'relaxed', 'surprised'], [0.5, 0.35, 0.15]);
+      const options = mood.filterMicroExpressions(['happy', 'relaxed', 'surprised']);
+      activeMicroExpr = weightedRandom(
+        options,
+        options.map((name) => MICRO_EXPR_WEIGHTS[name])
+      );
       microExprIntensity = 0;
       microExprFading = false;
       microExprTimer = 0;
@@ -1335,6 +1379,8 @@ function updateMicroExpressions(delta: number) {
 }
 
 function updateEmotions(delta: number) {
+  keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
+  mood.update(delta);
   emotionLayer.update(delta, vrm?.expressionManager ?? null, {
     paused: faceTrackingActive,
     speaking: isAudioActive || proceduralLipSyncActive,
@@ -1493,6 +1539,7 @@ function renderLoop(now: number) {
     resetUpperBodyRestPose(vrm);
 
     // Step 2: Base pose evaluation (retargeted clip + procedural fallback + FootPlantIK)
+    animation.setIdleMood?.(mood.lingering());
     animation.update(vrm, delta);
 
     // Step 3: Locomotion upper-body procedural layer (motionWeight > 0; clip wins on spine)
@@ -1510,7 +1557,8 @@ function renderLoop(now: number) {
     updateEmotions(delta);
     updateBargeIn(delta);
     applyVrmaAuxChannels();
-    blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
+    // Mí hạ theo hướng nhìn không tính là đang nhắm.
+    blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm) ? 0 : lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
     stateLightController.update(
       avatarLights,
@@ -1543,7 +1591,7 @@ function renderLoop(now: number) {
     }
   }
 
-  updateContactShadow();
+  updateContactShadow(delta);
   syncAdaptiveFraming(delta, now);
 
   // Step 7: Offscreen WebGL render
@@ -1642,7 +1690,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
           avatarRoot.remove(vrm.scene);
           vrm = null;
         }
-        emotionLayer.reset();
+        // Không reset cảm xúc, tâm trạng và trạng thái nghe/nói: đổi trang phục phải giữ nguyên.
 
         VRMUtils.removeUnnecessaryVertices(gltf.scene);
         VRMUtils.combineSkeletons(gltf.scene);
@@ -1668,7 +1716,6 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         aliveLayer.reset();
         idleLifeLayer.reset();
         speechGestureLayer.reset();
-        conversationalBehavior.reset();
         lastBehaviorSample = null;
         lastThinkingPoseActive = false;
         hasExternalLookAtTarget = false;
@@ -1715,7 +1762,9 @@ export function deepDispose(root: THREE.Object3D) {
     if (obj.material) {
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       mats.forEach((m) => {
-        Object.values(m).forEach((val) => {
+        // MToon giữ texture trong uniforms, `Object.values(m)` không thấy.
+        const uniforms = (m as { uniforms?: Record<string, { value?: unknown }> }).uniforms;
+        [...Object.values(m), ...Object.values(uniforms ?? {}).map((u) => u?.value)].forEach((val) => {
           if (
             val &&
             typeof val === 'object' &&
@@ -1746,6 +1795,7 @@ function disposeAll() {
     vrm = null;
   }
   emotionLayer.reset();
+  mood.reset();
   aliveLayer.reset();
   idleLifeLayer.reset();
   speechGestureLayer.reset();
@@ -1788,6 +1838,7 @@ function disposeAll() {
     contactShadowMesh = null;
     contactShadowMaterial = null;
   }
+  setGround(null);
   groundScreenY = null;
   groundedAnkleOffsetY = null;
   shadowTrackedVrm = null;
@@ -1865,6 +1916,13 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
           alpha: true,
           antialias: activeRenderProfile.antialias,
         });
+        // Tiến trình đồ hoạ của hệ điều hành chết thì ảnh `ImageBitmap` của model mất theo; three chỉ
+        // dựng lại ngữ cảnh nên nhân vật thành bóng đen. Ẩn đi và báo main thread nạp lại model.
+        canvas.addEventListener?.('webglcontextrestored', () => {
+          if (isDisposed || !vrm) return;
+          vrm.scene.visible = false;
+          workerScope.postMessage({ type: 'GRAPHICS_RESET' });
+        });
         renderer.setClearColor(0x000000, 0);
         renderer.setPixelRatio(devicePixelRatio);
         (renderer.setSize as (w: number, h: number, updateStyle?: boolean) => void)(
@@ -1930,6 +1988,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
       try {
         await loadVRMModel(msg.modelPath);
       } catch (err) {
+        if (vrm) vrm.scene.visible = true;
         workerScope.postMessage({
           type: 'ERROR',
           message: `LOAD_MODEL failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -1955,7 +2014,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
             vrm,
             DEFAULT_FULL_AVATAR_CLIP_PATHS,
             undefined,
-            getPreferredClipPaths() as Partial<Record<AvatarClipState, string>>,
+            getPreferredClipPaths({ hasFingerBones: modelHasFingerBones(vrm) }) as Partial<Record<AvatarClipState, string>>,
           );
         const loadedKeys = Object.keys(result.clips) as AvatarClipState[];
         loadedKeys.forEach((key) => {
@@ -2049,7 +2108,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'LOCOMOTION_JUMP': {
       workerLocomotionActive = true;
-      workerLocomotion.jump();
+      if (mood.resolveGesture('jump')) workerLocomotion.jump();
       break;
     }
 
@@ -2084,6 +2143,12 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_SCALE': {
       avatarScale = Math.min(Math.max(msg.scale, 0.05), 4);
       applyScreenPosition();
+      break;
+    }
+
+    case 'SET_GROUND': {
+      setGround(msg.weather);
+      workerLocomotion.setFloor(msg.weather ? GROUND_FLOOR_Y : 1);
       break;
     }
 
@@ -2228,7 +2293,8 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'PLAY_GESTURE': {
       idleLifeLayer.notifyActivity();
-      animation.playGesture(msg.name);
+      const gesture = mood.resolveGesture(msg.name);
+      if (gesture) animation.playGesture(gesture);
       break;
     }
 
@@ -2239,11 +2305,10 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     }
 
     case 'SET_EXPRESSION': {
-      emotionLayer.set(
-        msg.emotion,
-        msg.intensity,
-        msg.holdMs === undefined ? undefined : msg.holdMs / 1000
-      );
+      const holdS = msg.holdMs === undefined ? undefined : msg.holdMs / 1000;
+      emotionLayer.set(msg.emotion, msg.intensity, holdS);
+      mood.set(msg.emotion, holdS);
+      releaseClashingGesture(mood, animation);
       break;
     }
 
@@ -2405,8 +2470,8 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'TRIGGER_MOTION': {
       // Phản ứng ngắn rồi tự tắt; không đè lên cảm xúc SET_EXPRESSION còn đang giữ.
-      const expr = weightedRandom(['happy', 'surprised', 'relaxed'], [0.45, 0.3, 0.25]);
-      emotionLayer.pulse(expr, 0.4 + Math.random() * 0.4, TRIGGER_MOTION_HOLD_S);
+      const reaction = mood.pickReaction();
+      emotionLayer.pulse(reaction.expression, reaction.intensity, TRIGGER_MOTION_HOLD_S);
       break;
     }
 

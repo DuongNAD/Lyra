@@ -16,6 +16,10 @@ declare module "three" {
     scale: Vector3;
     matrixWorld?: { elements: ArrayLike<number> };
     visible: boolean;
+    renderOrder: number;
+    frustumCulled: boolean;
+    children: Object3D[];
+    clear: () => void;
     skeleton?: { dispose: () => void };
     add: (...objects: unknown[]) => void;
     remove: (...objects: unknown[]) => void;
@@ -23,6 +27,7 @@ declare module "three" {
     updateWorldMatrix: (updateParents: boolean, updateChildren: boolean) => void;
     getWorldPosition: (target: Vector3) => Vector3;
     getWorldQuaternion: (target: Quaternion) => Quaternion;
+    getWorldScale: (target: Vector3) => Vector3;
     worldToLocal: (vector: Vector3) => Vector3;
     traverse: (callback: (object: Object3D) => void) => void;
   }
@@ -85,6 +90,10 @@ declare module "three" {
     applyMatrix4: (m: Matrix4) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
     clone: () => Vector3;
+    setY: (y: number) => this;
+    normalize: () => this;
+    angleTo: (v: Vector3) => number;
+    lerpVectors: (a: Vector3, b: Vector3, alpha: number) => this;
     /** Chiếu điểm world → toạ độ clip [-1,1] của camera (dùng để suy ra hộp bao trên màn hình) */
     project: (camera: PerspectiveCamera) => this;
   }
@@ -125,6 +134,10 @@ declare module "three" {
     dot: (q: Quaternion) => number;
     length: () => number;
     slerp: (qb: Quaternion, t: number) => this;
+    slerpQuaternions: (a: Quaternion, b: Quaternion, t: number) => this;
+    angleTo: (q: Quaternion) => number;
+    setFromAxisAngle: (axis: Vector3, angle: number) => this;
+    setFromUnitVectors: (from: Vector3, to: Vector3) => this;
     setFromEuler: (euler: Euler) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
   }
@@ -185,6 +198,40 @@ declare module "three" {
     constructor(canvas: HTMLCanvasElement);
   }
 
+  export const DoubleSide: number;
+  export const SRGBColorSpace: string;
+
+  export class Color {
+    r: number;
+    g: number;
+    b: number;
+    setRGB: (r: number, g: number, b: number, colorSpace?: string) => Color;
+    copy: (color: Color) => Color;
+    clone: () => Color;
+    multiplyScalar: (scalar: number) => Color;
+  }
+
+  export class BufferAttribute {
+    constructor(array: ArrayLike<number>, itemSize: number);
+    count: number;
+    needsUpdate: boolean;
+    setXYZ: (index: number, x: number, y: number, z: number) => BufferAttribute;
+  }
+  export class Float32BufferAttribute extends BufferAttribute {}
+
+  export class BufferGeometry {
+    setAttribute: (name: string, attribute: BufferAttribute) => BufferGeometry;
+    getAttribute: (name: string) => BufferAttribute;
+    setIndex: (index: number[]) => BufferGeometry;
+    dispose: () => void;
+  }
+  export class CircleGeometry extends BufferGeometry {
+    constructor(radius?: number, segments?: number);
+  }
+  export class RingGeometry extends BufferGeometry {
+    constructor(innerRadius?: number, outerRadius?: number, thetaSegments?: number);
+  }
+
   export class PlaneGeometry {
     constructor(width?: number, height?: number);
     dispose: () => void;
@@ -198,8 +245,13 @@ declare module "three" {
       transparent?: boolean;
       opacity?: number;
       depthWrite?: boolean;
+      vertexColors?: boolean;
+      side?: number;
+      toneMapped?: boolean;
     });
     map?: Texture;
+    color: Color;
+    opacity: number;
   }
 
   export class Mesh extends Object3D {

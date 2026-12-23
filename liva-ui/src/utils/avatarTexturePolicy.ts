@@ -96,6 +96,24 @@ function isTextureObject(value: unknown): value is TextureLike {
   );
 }
 
+/**
+ * Liệt kê các khe có thể chứa texture của một vật liệu. `MToonMaterial` của three-vrm là `ShaderMaterial`:
+ * `map`, `shadeMultiplyTexture`… là getter trên prototype nên `Object.entries` không thấy, texture thật
+ * nằm ở `material.uniforms.<khe>.value`.
+ */
+function textureSlots(mat: Record<string, unknown>): Array<[string, unknown]> {
+  const slots = Object.entries(mat);
+  const uniforms = mat.uniforms;
+  if (uniforms && typeof uniforms === 'object') {
+    for (const [name, uniform] of Object.entries(uniforms as Record<string, unknown>)) {
+      if (uniform && typeof uniform === 'object') {
+        slots.push([name, (uniform as { value?: unknown }).value]);
+      }
+    }
+  }
+  return slots;
+}
+
 function shouldSkipTexture(slotName: string, tex: TextureLike): boolean {
   if (slotName === 'envMap') return true;
   if (
@@ -155,7 +173,7 @@ export function applyAvatarTexturePolicy(
     for (const mat of materials) {
       if (!mat || typeof mat !== 'object') continue;
 
-      for (const [slotName, value] of Object.entries(mat as Record<string, unknown>)) {
+      for (const [slotName, value] of textureSlots(mat as Record<string, unknown>)) {
         if (!isTextureObject(value)) continue;
         if (seen.has(value)) continue;
         seen.add(value);

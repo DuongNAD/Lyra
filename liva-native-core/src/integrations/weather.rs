@@ -20,7 +20,8 @@
 //!    `smart_home` trong dự án này là fail-closed nhanh hơn fail-silent chậm.
 
 pub use liva_core_types::WeatherArgs;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Hạn chờ mỗi lượt gọi mạng. Ngắn có chủ đích: nếu máy đang offline thì
 /// `reqwest` thường lỗi ngay, còn mạng chậm tới mức quá ngưỡng này thì việc
@@ -45,6 +46,95 @@ fn mo_ta_wmo(ma: i64) -> &'static str {
         95..=99 => "dông",
         _ => "không rõ dạng thời tiết",
     }
+}
+
+/// Mã thời tiết WMO → kiểu nền dưới chân nhân vật (`liva-ui/src/utils/avatarGroundPatch.ts`).
+/// Mã lạ trả `None` để giao diện quay về nền theo giờ máy, không đoán.
+fn kieu_nen(ma: i64) -> Option<&'static str> {
+    match ma {
+        0 | 1 => Some("clear"),
+        2 | 3 => Some("cloudy"),
+        45 | 48 => Some("fog"),
+        51..=67 | 80..=82 => Some("rain"),
+        71..=77 | 85 | 86 => Some("snow"),
+        95..=99 => Some("storm"),
+        _ => None,
+    }
+}
+
+/// Kết quả còn mới thì dùng lại, không gọi mạng.
+const NEN_CON_MOI: Duration = Duration::from_secs(25 * 60);
+/// Quá mức này thì coi như không biết thời tiết.
+const NEN_HET_HAN: Duration = Duration::from_secs(2 * 60 * 60);
+/// Khoảng cách tối thiểu giữa hai lần gọi, kể cả khi lần trước hỏng (máy offline).
+const NEN_CHO_THU_LAI: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ThoiTiet {
+    nhiet: f64,
+    am: Option<f64>,
+    ma: i64,
+    ban_ngay: bool,
+}
+
+#[derive(Debug, Default)]
+struct BoNhoNen {
+    gan_nhat: Option<(Instant, ThoiTiet)>,
+    lan_goi: Option<Instant>,
+}
+
+static BO_NHO_NEN: Mutex<BoNhoNen> = Mutex::new(BoNhoNen {
+    gan_nhat: None,
+    lan_goi: None,
+});
+
+impl BoNhoNen {
+    fn nen_goi_mang(&self, luc: Instant) -> bool {
+        let qua = |moc: Instant, han: Duration| luc.saturating_duration_since(moc) >= han;
+        self.gan_nhat.is_none_or(|(moc, _)| qua(moc, NEN_CON_MOI))
+            && self.lan_goi.is_none_or(|moc| qua(moc, NEN_CHO_THU_LAI))
+    }
+
+    fn tra_loi(&self, luc: Instant) -> serde_json::Value {
+        let con_han = self
+            .gan_nhat
+            .filter(|(moc, _)| luc.saturating_duration_since(*moc) < NEN_HET_HAN)
+            .and_then(|(_, tt)| kieu_nen(tt.ma).map(|kieu| (kieu, tt)));
+        match con_han {
+            Some((kieu, tt)) => serde_json::json!({
+                "available": true,
+                "kind": kieu,
+                "isDay": tt.ban_ngay,
+                "temperatureC": tt.nhiet,
+            }),
+            None => serde_json::json!({ "available": false }),
+        }
+    }
+}
+
+fn bo_nho_nen() -> std::sync::MutexGuard<'static, BoNhoNen> {
+    BO_NHO_NEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lệnh `weather:current`: dạng thời tiết để vẽ nền dưới chân nhân vật.
+///
+/// `refresh = false` **không bao giờ** ra mạng: chỉ đọc lại kết quả của lần gọi trước, kể cả lần
+/// người dùng tự hỏi qua `get_weather`. `refresh = true` chỉ được gửi khi người dùng đã bật nền
+/// "Theo thời tiết". Hỏng mạng hay chưa có thành phố thì trả `available: false`, không báo lỗi:
+/// đây là phần trang trí, giao diện tự quay về nền ngày/đêm.
+pub async fn current_for_ground(refresh: bool) -> serde_json::Value {
+    let can_goi = refresh && {
+        let mut nho = bo_nho_nen();
+        let can = nho.nen_goi_mang(Instant::now());
+        if can {
+            nho.lan_goi = Some(Instant::now());
+        }
+        can
+    };
+    if can_goi && let Err(e) = lay_thoi_tiet(None).await {
+        tracing::debug!("Chưa cập nhật được nền thời tiết: {e}");
+    }
+    bo_nho_nen().tra_loi(Instant::now())
 }
 
 fn loi_mang(ngu_canh: &str, e: impl std::fmt::Display) -> String {
@@ -94,7 +184,19 @@ async fn tim_toa_do(client: &reqwest::Client, ten: &str) -> Result<(f64, f64, St
 pub async fn get_weather(arguments: serde_json::Value) -> Result<String, String> {
     let args: WeatherArgs = serde_json::from_value(arguments)
         .map_err(|e| format!("Tham số get_weather không hợp lệ: {e}"))?;
-    let ten = super::geolocation::resolve_location(args.location.as_deref()).await?;
+    let (nhan, tt) = lay_thoi_tiet(args.location.as_deref()).await?;
+
+    let mut cau = format!("{nhan}: {:.0}°C, {}", tt.nhiet, mo_ta_wmo(tt.ma));
+    if let Some(am) = tt.am {
+        cau.push_str(&format!(", độ ẩm {:.0}%", am));
+    }
+    cau.push('.');
+    Ok(cau)
+}
+
+/// Gọi Open-Meteo cho một địa điểm (`None` = chỗ người dùng đang ở) và ghi nhớ kết quả cho nền.
+async fn lay_thoi_tiet(dia_diem: Option<&str>) -> Result<(String, ThoiTiet), String> {
+    let ten = super::geolocation::resolve_location(dia_diem).await?;
 
     let client = reqwest::Client::builder()
         .timeout(HAN_CHO)
@@ -110,7 +212,7 @@ pub async fn get_weather(arguments: serde_json::Value) -> Result<String, String>
             ("longitude", lon.to_string()),
             (
                 "current",
-                "temperature_2m,relative_humidity_2m,weather_code".to_string(),
+                "temperature_2m,relative_humidity_2m,weather_code,is_day".to_string(),
             ),
             ("timezone", "auto".to_string()),
         ])
@@ -129,13 +231,16 @@ pub async fn get_weather(arguments: serde_json::Value) -> Result<String, String>
         .ok_or_else(|| "Kết quả thiếu nhiệt độ".to_string())?;
     let am = cur["relative_humidity_2m"].as_f64();
     let ma = cur["weather_code"].as_i64().unwrap_or(-1);
-
-    let mut cau = format!("{nhan}: {:.0}°C, {}", nhiet, mo_ta_wmo(ma));
-    if let Some(am) = am {
-        cau.push_str(&format!(", độ ẩm {:.0}%", am));
+    let tt = ThoiTiet {
+        nhiet,
+        am,
+        ma,
+        ban_ngay: cur["is_day"].as_i64() != Some(0),
+    };
+    if super::geolocation::is_home_location(dia_diem) {
+        bo_nho_nen().gan_nhat = Some((Instant::now(), tt));
     }
-    cau.push('.');
-    Ok(cau)
+    Ok((nhan, tt))
 }
 
 #[cfg(test)]
@@ -177,6 +282,52 @@ mod tests {
         // lượt nói của LIVA sẽ thành "Hà Nội: 30°C, ." — vô nghĩa mà không lỗi.
         assert_eq!(mo_ta_wmo(12345), "không rõ dạng thời tiết");
         assert_eq!(mo_ta_wmo(-1), "không rõ dạng thời tiết");
+    }
+
+    #[test]
+    fn kieu_nen_phu_moi_nhom_ma_va_khong_doan_ma_la() {
+        for (ma, kieu) in [
+            (0, "clear"),
+            (3, "cloudy"),
+            (48, "fog"),
+            (53, "rain"),
+            (81, "rain"),
+            (75, "snow"),
+            (86, "snow"),
+            (95, "storm"),
+        ] {
+            assert_eq!(kieu_nen(ma), Some(kieu), "mã {ma}");
+        }
+        assert_eq!(kieu_nen(-1), None);
+        assert_eq!(kieu_nen(12345), None);
+    }
+
+    #[test]
+    fn nen_dung_lai_ket_qua_moi_va_khong_goi_don_dap_khi_hong_mang() {
+        let goc = Instant::now();
+        let tt = ThoiTiet {
+            nhiet: 20.0,
+            am: None,
+            ma: 61,
+            ban_ngay: false,
+        };
+        let mut nho = BoNhoNen::default();
+        assert!(nho.nen_goi_mang(goc));
+        assert_eq!(nho.tra_loi(goc)["available"], false);
+
+        nho.lan_goi = Some(goc);
+        assert!(!nho.nen_goi_mang(goc + Duration::from_secs(60)));
+        assert!(nho.nen_goi_mang(goc + NEN_CHO_THU_LAI));
+
+        nho.gan_nhat = Some((goc, tt));
+        assert!(!nho.nen_goi_mang(goc + Duration::from_secs(20 * 60)));
+        assert!(nho.nen_goi_mang(goc + NEN_CON_MOI));
+        let tra = nho.tra_loi(goc + Duration::from_secs(60 * 60));
+        assert_eq!(
+            (&tra["kind"], &tra["isDay"]),
+            (&"rain".into(), &false.into())
+        );
+        assert_eq!(nho.tra_loi(goc + NEN_HET_HAN)["available"], false);
     }
 
     #[test]
