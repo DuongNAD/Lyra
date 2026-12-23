@@ -12,6 +12,7 @@
  * - Deep Dispose (VRAM cleanup on unmount/swap)
  * - Face Tracking: webcam → MediaPipe → VRM lookAt + expressions
  */
+import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
 import { computed, ref, onMounted, onUnmounted, watch, onActivated, onDeactivated } from 'vue';
 import {
   useAvatarWorkerBridge,
@@ -32,6 +33,7 @@ import {
   FIXED_STEP_SECONDS,
 } from '../composables/fixedLocomotionStep';
 import { useFaceTracking } from '../composables/useFaceTracking';
+import type { MonitorDirection } from '../composables/useMonitorTravel';
 import { resolveAvatarModelCandidates } from '../utils/avatarDefaultModel';
 import { logger } from '../utils/logger';
 import type { AvatarFailureKind } from './AvatarFallback.vue';
@@ -58,6 +60,8 @@ const props = defineProps<{
   screenPos?: { x: number; y: number };
   /** Cỡ nhân vật so với khung nhìn; 1.0 = cao ~64% chiều cao màn hình. */
   avatarScale?: number;
+  /** Mảnh đất dưới chân theo thời tiết; bỏ trống hoặc `null` = chỉ có bóng chân. */
+  ground?: GroundWeather | null;
   /** Hồ sơ hiển thị tuỳ chọn (vd. `pi` cho Cốc trên Raspberry Pi 5); bỏ trống = mặc định desktop. */
   renderProfile?: AvatarRenderProfileConfig;
   /** Cờ bật đèn viền/phụ đổi màu theo trạng thái cho bản máy bàn (KM3, mặc định tắt). */
@@ -83,6 +87,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'avatarFailure', kind: AvatarFailureKind | null): void;
+  /** Nạp model hỏng; `displayed` là model còn trên màn (nếu có). */
+  (e: 'modelLoadFailed', paths: { failed: string; displayed: string | null }): void;
+  /** Đang kéo nhân vật mà con trỏ đã ra khỏi cửa sổ, tức là sang màn hình bên cạnh. */
+  (e: 'dragOutside', direction: MonitorDirection): void;
 }>();
 
 const failure = ref<AvatarFailureKind | null>(null);
@@ -94,6 +102,10 @@ let hasDisplayedModel = false;
 /** Đang trong `initRenderer()`: lỗi báo đồng bộ lúc này là worker không khởi động được. */
 let isStartingRenderer = false;
 let loadSequence = 0;
+/** Lượt nạp đang chạy; nạp lần lượt để lần bấm sau luôn thắng. */
+let pendingLoad: Promise<void> | null = null;
+/** Đường dẫn model đang hiện. */
+let displayedPath: string | null = null;
 
 function reportFailure(kind: AvatarFailureKind | null) {
   failure.value = isRenderBroken ? 'render' : kind;
@@ -142,6 +154,7 @@ const {
   resize,
   setScreenPosition,
   setScale,
+  setGround,
   setFacing,
   lookAtScreenPoint,
   setInspecting,
@@ -161,11 +174,13 @@ const {
   locomotionSetWander,
   onLocomotionSnapshot,
   getLocomotionSnapshot,
+  graphicsResetCount,
   getBlinkTelemetry,
   getConversationalSnapshot,
   getLoadedClips,
   setDangleState,
   playGesture,
+  allowsJump,
   getScreenBounds,
   loadModel,
   loadAnimationClips,
@@ -235,6 +250,8 @@ let mouseNormX = 0;
 let mouseNormY = 0;
 let pointerGazeRafId: number | null = null;
 let isThinkingActive = false;
+const POINTER_IDLE_MS = 4000;
+let pointerIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
 function updatePointerGaze() {
   pointerGazeRafId = null;
@@ -247,7 +264,7 @@ function updatePointerGaze() {
   }
   // Map normalized -1..1 → VRM yaw/pitch degrees
   const yaw = mouseNormX * 25; // ±25° max
-  const pitch = -mouseNormY * 15; // ±15° max (invert Y: cursor up = look up)
+  const pitch = mouseNormY * 15; // ±15° max; pitch dương = nhìn xuống (quy ước three-vrm)
   updateLookAt(yaw, pitch);
 }
 
@@ -258,6 +275,13 @@ function onPointerMove(e: PointerEvent) {
   if (pointerGazeRafId === null && typeof requestAnimationFrame === 'function') {
     pointerGazeRafId = requestAnimationFrame(updatePointerGaze);
   }
+  clearTimeout(pointerIdleTimer);
+  pointerIdleTimer = setTimeout(releasePointerGaze, POINTER_IDLE_MS);
+}
+
+/** Con trỏ đứng yên thì trả ánh nhìn cho lớp hành vi (rảnh tự đổi điểm nhìn). */
+function releasePointerGaze() {
+  if (!isCameraOn.value && !inspectionPoint) updateLookAt(0, 0);
 }
 
 function handleSetThinking(active: boolean) {
@@ -283,6 +307,7 @@ function startMouseLookAt() {
 
 function stopMouseLookAt() {
   window.removeEventListener('pointermove', onPointerMove);
+  clearTimeout(pointerIdleTimer);
   if (pointerGazeRafId !== null) {
     if (typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(pointerGazeRafId);
@@ -358,11 +383,26 @@ function captureFrameForAI(): string | null {
   return captureFrame();
 }
 
-const loadSelectedModel = async (config: ModelConfig | undefined) => {
+const loadSelectedModel = (config: ModelConfig | undefined) => {
+  const sequence = ++loadSequence;
+  // Yêu cầu đã bị yêu cầu mới hơn thay thế khi còn xếp hàng thì bỏ qua.
+  const run = async () => {
+    if (sequence === loadSequence) await applyModel(config, sequence);
+  };
+  const next = pendingLoad ? pendingLoad.then(run) : run();
+  pendingLoad = next;
+  void next.finally(() => {
+    if (pendingLoad === next) pendingLoad = null;
+  });
+  return next;
+};
+
+const applyModel = async (config: ModelConfig | undefined, sequence: number) => {
   const resolved = resolveAvatarModelCandidates(config);
   const candidates = resolved.candidates;
   let activeModelPath: string | null = resolved.primaryPath;
-  const sequence = ++loadSequence;
+  if (activeModelPath && activeModelPath === displayedPath) return;
+  let loaded = false;
 
   try {
     logger.info('[VRMEngine]', 'Loading model', {
@@ -376,7 +416,6 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     }
 
     let lastError: unknown = null;
-    let loaded = false;
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
       activeModelPath = candidate;
@@ -398,6 +437,8 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     if (!loaded) {
       throw lastError ?? new Error('No model path provided');
     }
+    displayedPath = activeModelPath;
+    hasDisplayedModel = true;
 
     if (currentModelFormat.value === 'vrm') {
       const animations = await loadAnimationClips();
@@ -408,7 +449,6 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     }
     isLoaded.value = true;
     loadError.value = null;
-    hasDisplayedModel = true;
     if (sequence === loadSequence) reportFailure(null);
     logger.info('[VRMEngine]', 'Model loaded successfully', {
       modelPath: activeModelPath,
@@ -418,11 +458,18 @@ const loadSelectedModel = async (config: ModelConfig | undefined) => {
     const errMsg = e instanceof Error ? e.message : String(e);
     logger.warn('[VRMEngine]', `Model "${activeModelPath}" load failed: ${errMsg}`, e);
 
-    loadError.value = `Model load failed: ${errMsg}`;
+    // Nạp hỏng không gỡ model cũ: còn model trên màn thì giữ, không coi là lỗi avatar.
+    const isKeeping = hasDisplayedModel && resolved.primaryPath !== null;
+    loadError.value = isKeeping ? null : `Model load failed: ${errMsg}`;
     if (sequence === loadSequence) {
-      // Lần nạp mới đã bỏ model cũ khỏi cảnh, không còn gì để giữ lại.
-      hasDisplayedModel = false;
-      reportFailure('missing-model');
+      if (!isKeeping) {
+        hasDisplayedModel = false;
+        displayedPath = null;
+        reportFailure('missing-model');
+      }
+      if (!loaded && resolved.primaryPath) {
+        emit('modelLoadFailed', { failed: resolved.primaryPath, displayed: displayedPath });
+      }
     }
 
     isLoaded.value = true;
@@ -437,6 +484,16 @@ watch(
     }
   },
   { deep: true }
+);
+
+// Đồ hoạ vừa được hệ điều hành dựng lại: ảnh của model đã mất nên nạp lại đúng model đang hiện.
+watch(
+  () => graphicsResetCount?.value,
+  () => {
+    logger.warn('[VRMEngine]', 'Graphics reset by the system, reloading model');
+    displayedPath = null;
+    void loadSelectedModel(props.modelConfig);
+  }
 );
 
 // ═══════════════════════════════════════════════════════
@@ -517,7 +574,7 @@ function teleportAvatar(x: number, y: number) {
 function jumpAvatar() {
   if (isWorkerActive.value) {
     locomotionJump();
-  } else {
+  } else if (allowsJump?.() ?? true) {
     locomotion.jump();
   }
 }
@@ -651,6 +708,16 @@ watch(
 );
 
 watch(
+  () => props.ground,
+  (ground, previous) => {
+    if (!ground && !previous) return;
+    setGround(ground ?? null);
+    locomotion.setFloor(ground ? GROUND_FLOOR_Y : 1);
+  },
+  { immediate: true }
+);
+
+watch(
   () => [props.cameraFraming, props.cupCoolRim] as const,
   ([framing, coolRim]) => {
     if (framing !== undefined || coolRim !== undefined) {
@@ -756,12 +823,15 @@ function suppressWanderTemporarily(durationMs = 30000) {
   }, durationMs);
 }
 
+/** Quãng ngắn thì đi bộ; chỉ chạy khi phải băng qua hơn nửa màn hình. */
+const isFar = (from: number, to: number) => Math.abs(to - from) > 0.5;
+
 function dockToCorner(corner: 'left' | 'right' | 'auto' = 'auto') {
   const current = getAvatarLocomotionSnapshot();
   const targetX =
     corner === 'left' ? 0.08 : corner === 'right' ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
   suppressWanderTemporarily(30000);
-  moveToAvatar(targetX, 1.0, { run: true });
+  moveToAvatar(targetX, 1.0, { run: isFar(current.x, targetX) });
   triggerMotion();
 }
 
@@ -776,6 +846,16 @@ function onAvatarPointerDown(e: PointerEvent) {
   window.addEventListener('pointermove', onAvatarPointerMove);
   window.addEventListener('pointerup', onAvatarPointerUp);
   window.addEventListener('pointercancel', onAvatarPointerUp);
+}
+
+/** Con trỏ vượt mép cửa sổ về phía nào; mép là hết màn thì con trỏ bị chặn lại nên không bao giờ vượt. */
+function pointerOutside(x: number, y: number): MonitorDirection | null {
+  const slack = 2;
+  if (x < -slack) return 'left';
+  if (x > window.innerWidth + slack) return 'right';
+  if (y < -slack) return 'up';
+  if (y > window.innerHeight + slack) return 'down';
+  return null;
 }
 
 function onAvatarPointerMove(e: PointerEvent) {
@@ -795,6 +875,9 @@ function onAvatarPointerMove(e: PointerEvent) {
     pointerVelocityX = (e.clientX - lastPointerPos.x) / dt;
     lastPointerPos = { x: e.clientX, y: e.clientY };
     lastPointerTime = now;
+
+    const outside = pointerOutside(e.clientX, e.clientY);
+    if (outside) emit('dragOutside', outside);
 
     // Chuyển đổi toạ độ chuột thành toạ độ chuẩn hoá màn hình
     const width = window.innerWidth || 1280;
@@ -829,7 +912,7 @@ function onAvatarPointerUp() {
       const current = getAvatarLocomotionSnapshot();
       const targetX =
         pointerVelocityX < -250 ? 0.08 : pointerVelocityX > 250 ? 0.9 : current.x < 0.5 ? 0.08 : 0.9;
-      moveToAvatar(targetX, 1.0, { run: true });
+      moveToAvatar(targetX, 1.0, { run: isFar(current.x, targetX) });
     }
     playGesture('nod');
   } else {
@@ -932,6 +1015,7 @@ defineExpose({
   getScreenBounds: () => (hideCanvas.value ? null : getScreenBounds()),
   // Locomotion — điều khiển LIVA đi lại
   moveTo: moveToAvatar,
+  teleport: teleportAvatar,
   jump: jumpAvatar,
   stopMoving: stopAvatarMoving,
   setWander: setAvatarWander,

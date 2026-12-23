@@ -1,3 +1,5 @@
+import { Object3D, Quaternion, Vector3 } from "three";
+
 export type LocomotionState = "idle" | "walk" | "run" | "jump" | "dangle";
 
 export interface Point3 {
@@ -311,4 +313,310 @@ export class FootPlantIK {
       holding,
     );
   }
+}
+
+// ── Bám sàn khi đứng ─────────────────────────────────────────────────────────
+// Trộn góc khớp giữa hai tư thế đứng làm cổ chân trôi ngang. Lớp này neo bàn chân xuống sàn,
+// giải IK hai khúc cho chân, và khi tư thế đích đặt chân chỗ khác thì nhấc từng chân bước sang.
+// Số đo theo mét của model, co theo chiều dài chân (mốc 0,8 m).
+
+const STEP_TRIGGER_M = 0.018;
+const STEP_TRIGGER_YAW = 0.25;
+const STEP_SECONDS = 0.42;
+const STEP_LIFT_M = 0.04;
+/** Clip chủ động nhấc chân cao hơn mức này thì chân theo clip; xuống dưới `LAND_M` thì neo lại. */
+const FREE_M = 0.035;
+const LAND_M = 0.025;
+/** Sàn ước lượng được nhích lên chậm, để một lần lún của clip không làm chân bị coi là nhấc mãi. */
+const FLOOR_RISE_M_PER_S = 0.01;
+const SETTLED_M_PER_S = 0.05;
+const RELEASE_SECONDS = 0.4;
+/** Khớp chân sau IK không đổi nhanh hơn mức này: gần thẳng gối, lệch vài mm đã thành cả chục độ. */
+const MAX_JOINT_RAD_PER_S = (11 * Math.PI * 60) / 180;
+
+const ease = (t: number): number => {
+  const x = Math.min(1, Math.max(0, t));
+  return x * x * x * (x * (x * 6 - 15) + 10);
+};
+
+interface Leg {
+  upper: Object3D;
+  lower: Object3D;
+  foot: Object3D;
+}
+
+interface FootMemory {
+  /** Vị trí (so với gốc `scene`, mét của model) và hướng thế giới của bàn chân đang hiển thị. */
+  pos: Vector3;
+  quat: Quaternion;
+  from: Vector3;
+  fromQuat: Quaternion;
+  want: Vector3;
+  floor: number;
+  /** >= 0 là đang bước (giây đã trôi). */
+  step: number;
+  lift: number;
+  duration: number;
+  free: boolean;
+  waited: number;
+}
+
+export interface StandingHumanoid {
+  getNormalizedBoneNode(name: string): unknown;
+}
+
+export class StandingFootPlant {
+  private feet: FootMemory[] | null = null;
+  private saved: { node: Object3D; quat: Quaternion }[] = [];
+  /** 1 = đang neo đủ; khi nhả giảm dần về 0 cùng độ lệch đã chốt. */
+  private weight = 1;
+  private offsets: Vector3[] = [];
+  private shown = new Map<Object3D, Quaternion>();
+  private hips: Object3D | null = null;
+  private written = { pos: new Vector3(), rot: new Vector3() };
+  /** Phần các lớp chạy sau (đổi tư thế đứng) cộng thêm vào hông ở khung trước. */
+  private extra = { pos: new Vector3(), rot: new Vector3() };
+
+  reset(): void {
+    this.feet = null;
+    this.weight = 1;
+    this.shown.clear();
+    this.hips = null;
+    this.saved = [];
+    this.extra.pos.set(0, 0, 0);
+    this.extra.rot.set(0, 0, 0);
+  }
+
+  /** Gọi trước khi ghi tư thế mới: trả góc chân trước IK và đọc phần cộng thêm lên hông. */
+  restore(): void {
+    for (const { node, quat } of this.saved) node.quaternion.copy(quat);
+    this.saved = [];
+    const hips = this.hips;
+    if (!hips) return;
+    this.extra.pos.copy(hips.position).sub(this.written.pos);
+    const { x, y, z } = hips.rotation;
+    this.extra.rot.set(x, y, z).sub(this.written.rot);
+    if (this.extra.pos.length() > 0.05) this.extra.pos.set(0, 0, 0);
+    if (this.extra.rot.length() > 0.1) this.extra.rot.set(0, 0, 0);
+  }
+
+  /** Đi/chạy/nhảy: trả chân về tư thế của clip trong `RELEASE_SECONDS`. */
+  release(scene: Object3D, humanoid: StandingHumanoid, delta: number): void {
+    if (!this.feet) return;
+    if (this.weight >= 1) this.offsets = this.feet.map((f) => f.pos.clone().sub(f.want));
+    this.weight -= Number.isFinite(delta) && delta > 0 ? delta / RELEASE_SECONDS : 0;
+    if (this.weight <= 0) this.reset();
+    else this.apply(scene, humanoid, delta, true);
+  }
+
+  apply(scene: Object3D, humanoid: StandingHumanoid, delta: number, releasing = false): void {
+    const bone = (name: string) => humanoid.getNormalizedBoneNode(name) as Object3D | null | undefined;
+    const hips = bone("hips");
+    const legs: Leg[] = [];
+    for (const side of ["left", "right"]) {
+      const upper = bone(`${side}UpperLeg`);
+      const lower = bone(`${side}LowerLeg`);
+      const foot = bone(`${side}Foot`);
+      if (upper?.quaternion && lower?.quaternion && foot?.quaternion) legs.push({ upper, lower, foot });
+    }
+    if (!hips?.parent || legs.length !== 2 || typeof scene?.updateWorldMatrix !== "function") return;
+
+    const dt = Number.isFinite(delta) && delta > 0 ? Math.min(delta, 0.1) : 0;
+    const rot = hips.rotation;
+    const clean = { pos: hips.position.clone(), rot: new Vector3(rot.x, rot.y, rot.z) };
+    hips.position.add(this.extra.pos);
+    rot.x += this.extra.rot.x;
+    rot.y += this.extra.rot.y;
+    rot.z += this.extra.rot.z;
+    // Chỉ cập nhật chuỗi cha và khung xương dưới hông, không duyệt cả scene.
+    hips.updateWorldMatrix(true, true);
+
+    // Neo đi theo gốc nhân vật khi nó dịch chuyển nhưng không xoay theo: xoay người thì chân bước.
+    const origin = scene.getWorldPosition(new Vector3());
+    const sceneScale = scene.getWorldScale(new Vector3()).y || 1;
+    const at = (node: Object3D) =>
+      node.getWorldPosition(new Vector3()).sub(origin).divideScalar(sceneScale);
+
+    const chains = legs.map((leg) => {
+      const hip = at(leg.upper);
+      const knee = at(leg.lower);
+      const ankle = at(leg.foot);
+      const quat = leg.foot.getWorldQuaternion(new Quaternion());
+      return { leg, hip, knee, ankle, quat, a: hip.distanceTo(knee), b: knee.distanceTo(ankle) };
+    });
+    const size = (chains[0].a + chains[0].b) / 0.8;
+    if (!(size > 0)) return;
+
+    // Bắt đầu giữa bước thì một chân đang nhấc: sàn lấy theo chân thấp hơn.
+    const floor = Math.min(chains[0].ankle.y, chains[1].ankle.y);
+    this.feet ??= chains.map(({ ankle, quat }) => ({
+      pos: ankle.clone(),
+      quat: quat.clone(),
+      from: ankle.clone(),
+      fromQuat: quat.clone(),
+      want: ankle.clone(),
+      floor,
+      step: -1,
+      lift: 0,
+      duration: STEP_SECONDS,
+      free: false,
+      waited: 0,
+    }));
+
+    if (releasing) {
+      const keep = ease(this.weight);
+      chains.forEach(({ ankle, quat }, i) => {
+        const foot = this.feet![i];
+        foot.pos.copy(ankle).addScaledVector(this.offsets[i], keep);
+        foot.quat.slerpQuaternions(quat, foot.quat.clone(), keep);
+      });
+    } else {
+      this.weight = 1;
+      chains.forEach(({ ankle, quat }, i) => this.moveFoot(i, ankle, quat, size, dt));
+    }
+
+    // Chân neo nằm ngoài tầm với thì hạ hông vừa đủ, không kéo chân lê theo.
+    let drop = 0;
+    chains.forEach(({ hip, ankle, a, b }, i) => {
+      const target = this.feet![i].pos;
+      const reach = Math.max(hip.distanceTo(ankle), 0.998 * (a + b));
+      const flat = Math.hypot(hip.x - target.x, hip.z - target.z);
+      if (hip.distanceTo(target) > reach) {
+        // Kẹp `flat` để độ hạ liên tục cả khi chân neo ra ngoài tầm ngang.
+        const near = Math.min(flat, 0.9 * reach);
+        drop = Math.max(drop, hip.y - target.y - Math.sqrt(reach * reach - near * near));
+      }
+    });
+    // Hạ quá sâu trông như khuỵu gối; phần thiếu để bước sau lo.
+    drop = Math.min(drop, 0.05 * size);
+    if (drop > 0) {
+      const from = hips.getWorldPosition(new Vector3());
+      const before = hips.parent.worldToLocal(from.clone());
+      from.y -= drop * sceneScale;
+      const shift = hips.parent.worldToLocal(from).sub(before);
+      hips.position.add(shift);
+      clean.pos.add(shift);
+      hips.updateWorldMatrix(true, true);
+    }
+
+    const lateral = chains[0].hip.clone().sub(chains[1].hip).setY(0).normalize();
+    chains.forEach(({ leg, a, b }, i) => {
+      const memory = this.feet![i];
+      for (const node of [leg.upper, leg.lower, leg.foot]) {
+        this.saved.push({ node, quat: node.quaternion.clone() });
+      }
+      solveLeg(
+        leg,
+        memory.pos.clone().multiplyScalar(sceneScale).add(origin),
+        lateral,
+        a * sceneScale,
+        b * sceneScale,
+      );
+      setWorldQuaternion(leg.foot, memory.quat.clone());
+      for (const node of [leg.upper, leg.lower, leg.foot]) {
+        const last = this.shown.get(node);
+        const turned = last ? last.angleTo(node.quaternion) : 0;
+        const max = MAX_JOINT_RAD_PER_S * dt;
+        if (last && dt > 0 && turned > max) node.quaternion.slerpQuaternions(last, node.quaternion.clone(), max / turned);
+        this.shown.set(node, node.quaternion.clone());
+      }
+    });
+
+    this.hips = hips;
+    this.written.pos.copy(clean.pos);
+    this.written.rot.copy(clean.rot);
+    hips.position.copy(clean.pos);
+    rot.x = clean.rot.x;
+    rot.y = clean.rot.y;
+    rot.z = clean.rot.z;
+  }
+
+  private moveFoot(index: number, ankle: Vector3, quat: Quaternion, size: number, dt: number): void {
+    const feet = this.feet!;
+    const foot = feet[index];
+    const speed = dt > 0 ? Math.hypot(ankle.x - foot.want.x, ankle.z - foot.want.z) / dt : 0;
+    const offset = foot.pos.clone().sub(foot.want);
+    foot.want.copy(ankle);
+    foot.floor = Math.min(ankle.y, foot.floor + FLOOR_RISE_M_PER_S * size * dt);
+    const height = ankle.y - foot.floor;
+    const gap = Math.hypot(ankle.x - foot.pos.x, ankle.z - foot.pos.z);
+    if (gap > 0.8 * size) {
+      foot.pos.copy(ankle);
+      foot.quat.copy(quat);
+      foot.step = -1;
+      return;
+    }
+
+    if (foot.step >= 0) {
+      foot.step += dt;
+      const p = Math.min(1, foot.step / foot.duration);
+      // Đi ngang chỉ khi chân đã rời sàn: đầu và cuối bước nhấc/đặt thẳng đứng.
+      const across = ease((p - 0.2) / 0.6);
+      // Sắp chạm sàn thì chốt chỗ đặt; đích còn trôi để bước sau lo.
+      if (p < 0.8) foot.pos.lerpVectors(foot.from, ankle, across);
+      // sin² để lúc rời và chạm sàn không giật: gối đang thẳng rất nhạy với độ cao cổ chân.
+      foot.pos.y = ankle.y + foot.lift * Math.sin(Math.PI * p) ** 2;
+      if (p < 0.8) foot.quat.slerpQuaternions(foot.fromQuat, quat, across);
+      if (p >= 1) {
+        foot.step = -1;
+        foot.waited = 0;
+      }
+      return;
+    }
+
+    if (height > FREE_M * size) foot.free = true;
+    else if (height < LAND_M * size) foot.free = false;
+    if (foot.free) {
+      // Bám theo clip, chỉ phần lệch so với chỗ đã neo tắt dần (không trễ pha với cú đá nhanh).
+      // Lệch xa thì thu về với tốc độ có trần, không quật chân trong một khung.
+      const length = offset.length();
+      const keep = Math.max(Math.exp(-14 * dt), length > 0 ? 1 - (size * dt) / length : 0);
+      foot.pos.copy(ankle).addScaledVector(offset, keep);
+      foot.pos.y = ankle.y;
+      foot.quat.slerp(quat, 1 - keep);
+      return;
+    }
+
+    foot.pos.y = ankle.y;
+    const off = gap > STEP_TRIGGER_M * size || foot.quat.angleTo(quat) > STEP_TRIGGER_YAW;
+    foot.waited = off ? foot.waited + dt : 0;
+    const other = feet[1 - index];
+    if (!off || other.step >= 0 || other.free) return;
+    // Cả hai cùng lệch thì chân lệch nhiều hơn bước trước.
+    const otherGap = Math.hypot(other.want.x - other.pos.x, other.want.z - other.pos.z);
+    if (otherGap > gap && otherGap > STEP_TRIGGER_M * size) return;
+    // Đợi tư thế đích gần đứng lại rồi mới bước, tránh bước đuổi theo đích đang trôi.
+    if (speed > SETTLED_M_PER_S * size && foot.waited < 0.5 && gap < 0.1 * size) return;
+    foot.step = 0;
+    // Bước ngắn thì nhấc thấp.
+    foot.lift = Math.min(STEP_LIFT_M * size, 0.015 * size + 0.6 * gap);
+    // Bước dài hoặc xoay nhiều thì lâu hơn, để chân không quật qua.
+    foot.duration = STEP_SECONDS + 0.8 * (gap / size) + 0.3 * foot.quat.angleTo(quat);
+    foot.from.copy(foot.pos);
+    foot.fromQuat.copy(foot.quat);
+  }
+}
+
+function setWorldQuaternion(node: Object3D, world: Quaternion): void {
+  const parent = node.parent!.getWorldQuaternion(new Quaternion());
+  node.quaternion.copy(parent.invert().multiply(world));
+  node.updateWorldMatrix(false, true);
+}
+
+/**
+ * IK hai khúc cho chân: chỉ gập/duỗi gối quanh trục ngang của nhân vật (khớp bản lề, không vặn),
+ * rồi xoay cả chân từ hông cho cổ chân tới `target`.
+ */
+function solveLeg(leg: Leg, target: Vector3, lateral: Vector3, a: number, b: number): void {
+  const hip = leg.upper.getWorldPosition(new Vector3());
+  const thigh = leg.lower.getWorldPosition(new Vector3()).sub(hip);
+  const shin = leg.foot.getWorldPosition(new Vector3()).sub(hip).sub(thigh);
+  const distance = Math.min(hip.distanceTo(target), (a + b) * 0.9999);
+  const cos = (distance * distance - a * a - b * b) / (2 * a * b);
+  const flex = Math.acos(Math.min(1, Math.max(-1, cos))) - thigh.angleTo(shin);
+  const turn = (node: Object3D, delta: Quaternion) =>
+    setWorldQuaternion(node, delta.multiply(node.getWorldQuaternion(new Quaternion())));
+  turn(leg.lower, new Quaternion().setFromAxisAngle(lateral, flex));
+  const ankle = leg.foot.getWorldPosition(new Vector3()).sub(hip).normalize();
+  turn(leg.upper, new Quaternion().setFromUnitVectors(ankle, target.clone().sub(hip).normalize()));
 }

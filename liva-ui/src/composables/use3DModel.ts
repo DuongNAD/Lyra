@@ -49,7 +49,8 @@ import {
   DEFAULT_MIXAMO_CLIP_PATHS,
   loadMixamoAnimationSet,
 } from './mixamoClipLoader';
-import { getPreferredClipPaths } from '../utils/avatarAnimationRegistry';
+import { maxRenderPixels } from '../utils/renderPixelBudget';
+import { getPreferredClipPaths, modelHasFingerBones } from '../utils/avatarAnimationRegistry';
 import {
   AVATAR_TONE_MAPPING,
   addAvatarLights,
@@ -65,6 +66,7 @@ import {
   resolveDesktopStateLightingEnabled,
 } from '../utils/avatarStateLighting';
 import { applyAvatarTexturePolicy } from '../utils/avatarTexturePolicy';
+import { applySpringRadiusScale } from '../utils/avatarSpringScale';
 import { captureFixedStepAlpha } from './fixedLocomotionStep';
 import {
   createAvatarFxaaComposer,
@@ -87,6 +89,8 @@ import {
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { createFaceLife } from '../utils/avatarFaceLife';
+import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
 import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
@@ -94,6 +98,11 @@ import {
   RADIAL_SHADOW_STOPS,
   computeContactShadow,
 } from '../utils/contactShadow';
+import {
+  createAvatarGroundPatch,
+  type AvatarGroundPatch,
+} from '../utils/avatarGroundPatch';
+import type { GroundWeather } from '../utils/groundWeather';
 import { getAvatarRimState, setAvatarRimState, useAvatarRimState } from './useAvatarRimState';
 import {
   computeTargetFrameIntervalMs,
@@ -111,6 +120,7 @@ import {
   createAvatarIdleLifeLayer,
   IDLE_LIFE_BONES,
   KA6_IDLE_FIDGET_POOL,
+  resolveContactHeadScale,
   resolveIdleLifeContactPreset,
   type IdleLifeBoneName,
 } from '../utils/avatarIdleLifeLayer';
@@ -126,6 +136,7 @@ import {
   type ConversationalBehaviorSample,
   type ConversationalBehaviorSnapshot,
 } from '../utils/conversationalBehavior';
+import { createGazeController, hasEyeGaze, stepAvatarGaze } from '../utils/avatarGaze';
 
 /**
  * Khoảng cách khung hình tối thiểu khi ECO Mode bật, tính bằng mili-giây.
@@ -151,11 +162,14 @@ export interface Use3DModelReturn {
   resize: (width: number, height: number) => void;
   setScreenPosition: (nx: number, ny: number) => void;
   setScale: (scale: number) => void;
+  /** Mảnh đất dưới chân theo thời tiết; `null` = chỉ còn bóng chân. */
+  setGround: (weather: GroundWeather | null) => void;
   setFacing: (direction: 1 | -1, turned: boolean) => void;
   setLocomotionState: (state: LocomotionState, motionWeight?: number) => void;
   stepLocomotion?: (stepDistance: number, speed: number, airborne: boolean, fixedDelta: number) => void;
   setDangleState: (active: boolean, velocityX?: number) => void;
   playGesture: (name: GestureName) => void;
+  allowsJump: () => boolean;
   setInspecting: (active: boolean) => void;
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
@@ -229,8 +243,9 @@ function deepDispose(root: THREE.Object3D) {
     if (obj.material) {
       const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
       materials.forEach((mat) => {
-        // Quét tất cả texture maps (diffuse, normal, emissive, etc.)
-        Object.values(mat).forEach((val) => {
+        // Quét tất cả texture maps; MToon giữ chúng trong uniforms.
+        const uniforms = (mat as { uniforms?: Record<string, { value?: unknown }> }).uniforms;
+        [...Object.values(mat), ...Object.values(uniforms ?? {}).map((u) => u?.value)].forEach((val) => {
           if (
             val &&
             typeof val === 'object' &&
@@ -336,7 +351,22 @@ export function use3DModel(
     scene.add(contactShadowMesh);
   }
 
-  function updateContactShadow() {
+  let groundPatch: AvatarGroundPatch | null = null;
+
+  function setGround(weather: GroundWeather | null) {
+    if (!weather) {
+      if (groundPatch) scene.remove(groundPatch.group);
+      groundPatch?.dispose();
+      groundPatch = null;
+    } else if (groundPatch) {
+      groundPatch.setWeather(weather);
+    } else {
+      groundPatch = createAvatarGroundPatch(weather);
+      scene.add(groundPatch.group);
+    }
+  }
+
+  function updateContactShadow(deltaSeconds: number) {
     if (!contactShadowMesh) return;
 
     const currentVrm = vrm.value;
@@ -387,6 +417,14 @@ export function use3DModel(
       );
     }
 
+    groundPatch?.track(deltaSeconds, {
+      x: avatarRoot.position.x,
+      y: groundWorldY,
+      z: avatarRoot.position.z,
+      scale: avatarScale,
+      grounded: Boolean(currentVrm) && !isAirborne,
+    });
+
     const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
     const shadow = computeContactShadow({
       leftFoot: shadowLeftFootPos,
@@ -406,13 +444,11 @@ export function use3DModel(
     }
   }
 
-  const MAX_RENDER_PIXELS = 1920 * 1080;
-
   function getRenderPixelRatio(width: number, height: number): number {
     const safeWidth = Number.isFinite(width) && width > 0 ? width : 1;
     const safeHeight = Number.isFinite(height) && height > 0 ? height : 1;
     const deviceRatio = Math.max(window.devicePixelRatio || 1, 1);
-    const unclamped = Math.min(deviceRatio, Math.sqrt(MAX_RENDER_PIXELS / (safeWidth * safeHeight)));
+    const unclamped = Math.min(deviceRatio, Math.sqrt(maxRenderPixels() / (safeWidth * safeHeight)));
     const scaleCap = activeProfile.maxRenderScale;
     if (typeof scaleCap === 'number' && Number.isFinite(scaleCap) && scaleCap > 0) {
       return Math.min(unclamped, scaleCap);
@@ -482,7 +518,7 @@ export function use3DModel(
   }
 
   // Blink state & K212 VRMA aux channels + spring bone dt stepper
-  const naturalBlink = createNaturalBlinkController({ rng: () => Math.random() }); // NOSONAR
+  const naturalBlink = createNaturalBlinkController({ rng: () => Math.random(), varyDuration: true }); // NOSONAR
   let currentAutoBlinkWeight = 0;
   let lastAutoBlinkWeight = 0;
   let lastAppliedBlinkWeight = 0;
@@ -514,12 +550,17 @@ export function use3DModel(
 
   // Cảm xúc (setExpression) và phản ứng ngắn (triggerMotion): lên, giữ, tự tắt — cập nhật trong animate().
   const emotionLayer = new EmotionLayer();
+  const faceLife = createFaceLife();
+  // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
+  const mood = new AvatarMood();
+  const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
   const TRIGGER_MOTION_HOLD_S = 0.6;
 
   // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + K241 hành vi hội thoại)
   const aliveLayer = createAvatarAliveLayer();
   const idleLifeLayer = createAvatarIdleLifeLayer();
   const conversationalBehavior = createConversationalBehaviorController();
+  const gazeController = createGazeController();
   let lastBehaviorSample: ConversationalBehaviorSample | null = null;
   let lastThinkingPoseActive = false;
   let hasExternalLookAtTarget = false;
@@ -732,6 +773,7 @@ export function use3DModel(
     const worldY = topY - avatarScreenY * view.height;
     avatarRoot.position.set(worldX, worldY, 0);
     avatarRoot.scale.set(avatarScale, avatarScale, avatarScale);
+    applySpringRadiusScale(vrm.value, avatarScale);
     animation.setStrideScale?.(avatarScale, view.width);
     if (adaptiveFraming.getMode() === 'bust') {
       syncAdaptiveFraming(0);
@@ -872,12 +914,16 @@ export function use3DModel(
   /**
    * Dispose previous model (VRM or FBX) — prevents VRAM leak on swap.
    */
-  function disposePreviousModel() {
-    emotionLayer.reset();
+  function disposePreviousModel(keepMood = false) {
+    if (!keepMood) {
+      emotionLayer.reset();
+      faceLife.reset();
+      mood.reset();
+    }
     aliveLayer.reset();
     idleLifeLayer.reset();
     speechGestureLayer.reset();
-    conversationalBehavior.reset();
+    if (!keepMood) conversationalBehavior.reset();
     lastBehaviorSample = null;
     lastThinkingPoseActive = false;
     hasExternalLookAtTarget = false;
@@ -939,12 +985,12 @@ export function use3DModel(
   async function loadModel(path: string, onProgress?: (pct: number) => void) {
     // Dispose previous model (VRM or FBX) — critical for memory
     logger.info('[use3DModel]', 'loadModel called', { path });
-    disposePreviousModel();
 
     const ext = path.split('.').pop()?.toLowerCase();
     logger.info('[use3DModel]', 'Resolved model extension', { ext, path });
 
     if (ext === 'fbx') {
+      disposePreviousModel();
       await loadFBX(path, onProgress);
     } else {
       await loadVRM(path, onProgress);
@@ -996,6 +1042,10 @@ export function use3DModel(
           // thế do chính thư viện chỉ định cho một hàm đã deprecated, nên
           // không làm gì mới là lựa chọn tệ hơn.
           VRMUtils.rotateVRM0(loadedVRM);
+          // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
+          loadedVRM.scene.traverse?.((o) => { o.frustumCulled = false; });
+          // Chỉ gỡ model cũ khi model mới đã nạp xong; nạp hỏng thì model cũ còn nguyên.
+          disposePreviousModel(true);
           naturalBlink.reset();
           blinkTracker.reset();
           loadedClipSet.clear();
@@ -1065,7 +1115,7 @@ export function use3DModel(
         currentVrm,
         DEFAULT_FULL_AVATAR_CLIP_PATHS ?? DEFAULT_MIXAMO_CLIP_PATHS,
         undefined,
-        getPreferredClipPaths() as Partial<Record<AvatarClipState, string>>,
+        getPreferredClipPaths({ hasFingerBones: modelHasFingerBones(currentVrm) }) as Partial<Record<AvatarClipState, string>>,
       );
     if (result.preferredUsed?.length) {
       logger.info('[use3DModel]', 'Preferred clips loaded', { states: result.preferredUsed });
@@ -1264,6 +1314,7 @@ export function use3DModel(
         resetUpperBodyRestPose(vrm.value);
 
         // ── 2. Base pose evaluation (retargeted clip thân trên + chi + FootPlantIK / fallback thủ tục) ──
+        animation.setIdleMood?.(mood.lingering());
         animation.update(vrm.value, delta);
 
         // ── 3. Locomotion upper-body procedural layer (clip thắng trên spine; giữ cân bằng đầu) ──
@@ -1294,6 +1345,8 @@ export function use3DModel(
         updateMicroExpressions(delta);
 
         // Emotion layer (setExpression / triggerMotion), yields to face tracking
+        keepFaceWithGesture(mood, emotionLayer, animation.getActiveGesture?.());
+        mood.update(delta);
         emotionLayer.update(delta, vrm.value.expressionManager ?? null, {
           paused: faceTrackingActive,
           speaking: lipSyncActive || audioAnalyserActive,
@@ -1304,7 +1357,9 @@ export function use3DModel(
 
         // K212: Trộn kênh biểu cảm + lookAt của clip VRMA với cảm xúc hội thoại, lip-sync và nhịp chớp nền
         applyVrmaAuxChannels();
-        blinkTracker.sample(lastAppliedBlinkWeight, delta * 1000);
+        updateFaceLife(delta);
+        // Mí hạ theo hướng nhìn không tính là đang nhắm.
+        blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm.value) ? 0 : lastAppliedBlinkWeight, delta * 1000);
 
         // Trạng thái viền sáng theo nghe / nghĩ / nói (no-op nếu model không có rim*)
         rimState.update(vrm.value.expressionManager, delta);
@@ -1344,7 +1399,7 @@ export function use3DModel(
         mixer.update(delta);
       }
 
-      updateContactShadow();
+      updateContactShadow(delta);
       syncAdaptiveFraming(delta);
 
       if (renderer) {
@@ -1557,8 +1612,8 @@ export function use3DModel(
 
     const hasAnimationClip = (key: AvatarClipState): boolean =>
       typeof animation.hasClip === 'function' && animation.hasClip(key);
-    const availableFidgets = KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) =>
-      hasAnimationClip(key)
+    const availableFidgets = mood.filterFidgets(
+      KA6_IDLE_FIDGET_POOL.map((d) => d.key).filter((key) => hasAnimationClip(key))
     );
     const lifeSample = idleLifeLayer.update(safeDelta, {
       isCalmIdle,
@@ -1637,7 +1692,7 @@ export function use3DModel(
     const behaviorSample = conversationalBehavior.update(safeDelta, {
       clipOwnsHeadOrLookAt: faceTrackingActive || gestureOwnsLookAt,
       clipHeadAngleDeg,
-      hasEyeGaze: Boolean(currentVrm.lookAt?.applier),
+      hasEyeGaze: hasEyeGaze(currentVrm),
     });
     lastBehaviorSample = behaviorSample;
 
@@ -1645,7 +1700,10 @@ export function use3DModel(
       lastThinkingPoseActive = behaviorSample.thinkingPoseActive;
       animation.setThinking(behaviorSample.thinkingPoseActive);
     }
-    if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
+    // Gật hay ngó nghĩ ngợi không được cắt ngang cử chỉ đang đáp lại người dùng.
+    if (animation.isGestureActive?.()) {
+      // giữ cử chỉ đang chạy
+    } else if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
       animation.playGesture('nod_small');
     } else if (behaviorSample.triggeredClip === 'think_curious' && hasAnimationClip('think_curious')) {
       animation.playGesture('think_curious');
@@ -1658,17 +1716,18 @@ export function use3DModel(
       behaviorSample.authorityWeight > 0.01 &&
       (conversationalBehavior.isActiveTurn() || (!isHeadDrivenByClip() && !hasExternalLookAtTarget))
     ) {
+      const contactHeadScale = resolveContactHeadScale(contactPreset, thinkingWeight);
       const headNode = currentVrm.humanoid?.getNormalizedBoneNode('head');
       const neckNode = currentVrm.humanoid?.getNormalizedBoneNode('neck');
       if (headNode) {
-        headNode.rotation.x += behaviorSample.headPitchRad * 0.7;
-        headNode.rotation.y += behaviorSample.headYawRad * 0.7;
-        headNode.rotation.z += behaviorSample.headRollRad * 0.7;
+        headNode.rotation.x += behaviorSample.headPitchRad * 0.7 * contactHeadScale;
+        headNode.rotation.y += behaviorSample.headYawRad * 0.7 * contactHeadScale;
+        headNode.rotation.z += behaviorSample.headRollRad * 0.7 * contactHeadScale;
       }
       if (neckNode) {
-        neckNode.rotation.x += behaviorSample.headPitchRad * 0.3;
-        neckNode.rotation.y += behaviorSample.headYawRad * 0.3;
-        neckNode.rotation.z += behaviorSample.headRollRad * 0.3;
+        neckNode.rotation.x += behaviorSample.headPitchRad * 0.3 * contactHeadScale;
+        neckNode.rotation.y += behaviorSample.headYawRad * 0.3 * contactHeadScale;
+        neckNode.rotation.z += behaviorSample.headRollRad * 0.3 * contactHeadScale;
       }
     }
   }
@@ -1687,7 +1746,7 @@ export function use3DModel(
     if (!vrm.value?.expressionManager) return;
     const em = vrm.value.expressionManager;
     const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
-    const autoWeight = naturalBlink.advance(safeDelta);
+    const autoWeight = Math.max(naturalBlink.advance(safeDelta), gazeController.lidWeight(vrm.value));
     currentAutoBlinkWeight = autoWeight;
     isBlinking = autoWeight > 0;
 
@@ -1728,6 +1787,9 @@ export function use3DModel(
       clipSample,
       chatEmotions,
       lipSyncWeights: currentLipSyncWeights,
+      hasExpression: (name) => Boolean(currentVrm.expressionManager?.getExpression?.(name)),
+      speakingWeight: animation.getSpeakingWeight?.() ?? 0,
+      mood: mood.lingering(),
       autoBlinkWeight: !faceTrackingActive ? currentAutoBlinkWeight : 0,
       managedExpressions: lastClipExprKeys,
     });
@@ -1750,6 +1812,26 @@ export function use3DModel(
 
     wasClipAuxActive = Boolean(clipSample);
     lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
+  }
+
+  /** Mày, miệng cười lệch và vi biểu cảm, ghi sau cùng trên các biểu cảm tách riêng. */
+  function updateFaceLife(delta: number) {
+    if (!vrm.value) return;
+    faceLife.update(
+      delta,
+      {
+        lidWeight: currentAutoBlinkWeight,
+        mood: mood.lingering(),
+        happyWeight: emotionLayer.getWeight('happy'),
+        speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
+        listening: (animation.getListeningWeight?.() ?? 0) > 0.5,
+        mouthOpen: Math.max(...Object.values(currentLipSyncWeights)),
+        paused: faceTrackingActive || Boolean(animation.isGestureActive?.()),
+        holdRest: !faceTrackingActive,
+        owned: new Set(lastClipExprKeys),
+      },
+      vrm.value.expressionManager,
+    );
   }
 
   // ═══════════════════════════════════════════
@@ -2041,9 +2123,11 @@ export function use3DModel(
     if (!activeMicroExpr) {
       // Schedule next micro-expression
       if (microExprTimer >= nextMicroExprAt) {
-        const options = ['happy', 'relaxed', 'surprised'];
-        const weights = [0.5, 0.35, 0.15]; // Happy most common
-        activeMicroExpr = weightedRandom(options, weights);
+        const options = mood.filterMicroExpressions(['happy', 'relaxed', 'surprised']);
+        activeMicroExpr = weightedRandom(
+          options,
+          options.map((name) => MICRO_EXPR_WEIGHTS[name])
+        );
         microExprIntensity = 0;
         microExprFading = false;
         microExprTimer = 0;
@@ -2088,12 +2172,15 @@ export function use3DModel(
   // ═══════════════════════════════════════════
   function triggerMotion() {
     // Phản ứng ngắn rồi tự tắt; không đè lên cảm xúc setExpression còn đang giữ.
-    const expr = weightedRandom(['happy', 'surprised', 'relaxed'], [0.45, 0.3, 0.25]);
-    emotionLayer.pulse(expr, 0.4 + Math.random() * 0.4, TRIGGER_MOTION_HOLD_S); // NOSONAR
+    const reaction = mood.pickReaction();
+    emotionLayer.pulse(reaction.expression, reaction.intensity, TRIGGER_MOTION_HOLD_S);
   }
 
   function setExpression(emotion: string, intensity?: number, holdMs?: number) {
-    emotionLayer.set(emotion, intensity, holdMs === undefined ? undefined : holdMs / 1000);
+    const holdS = holdMs === undefined ? undefined : holdMs / 1000;
+    emotionLayer.set(emotion, intensity, holdS);
+    mood.set(emotion, holdS);
+    releaseClashingGesture(mood, animation);
   }
 
   // ═══════════════════════════════════════════
@@ -2171,7 +2258,7 @@ export function use3DModel(
   function updateSpringLookAt(delta: number) {
     if (!vrm.value?.lookAt) return;
     const clipAux = animation.getActiveAuxChannelsSample?.() ?? null;
-    if (animation.isGestureActive?.() && clipAux?.clipOwnsLookAt) return;
+    const clipOwnsEyes = Boolean(animation.isGestureActive?.() && clipAux?.clipOwnsLookAt);
 
     const safeDelta = Number.isFinite(delta) && delta > 0 ? delta : 0;
     const clipDrivesHead = isHeadDrivenByClip();
@@ -2179,28 +2266,26 @@ export function use3DModel(
       !faceTrackingActive &&
       Boolean(lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) &&
       conversationalBehavior.isActiveTurn();
-    // Khi clip đầu (nod/head_shake/listen) đang phát, nhường góc nhìn về 0 để clip thắng;
-    // khi idle thì targetYaw/targetPitch (nhìn theo người dùng) thắng.
-    const springFactor = 1 - Math.pow(clipDrivesHead && !behaviorDrivesTurn ? 1e-6 : 0.001, safeDelta);
-    let effectiveTargetYaw = clipDrivesHead ? 0 : targetYaw;
-    let effectiveTargetPitch = clipDrivesHead ? 0 : targetPitch;
-    if (!faceTrackingActive && lastBehaviorSample && lastBehaviorSample.authorityWeight > 0.01) {
-      if (behaviorDrivesTurn) {
-        effectiveTargetYaw = lastBehaviorSample.eyeYawDeg;
-        effectiveTargetPitch = lastBehaviorSample.eyePitchDeg;
-      } else if (!clipDrivesHead && !hasExternalLookAtTarget) {
-        effectiveTargetYaw = targetYaw + lastBehaviorSample.eyeYawDeg;
-        effectiveTargetPitch = targetPitch + lastBehaviorSample.eyePitchDeg;
-      }
-    }
-
-    currentYaw = lerp(currentYaw, effectiveTargetYaw, springFactor);
-    currentPitch = lerp(currentPitch, effectiveTargetPitch, springFactor);
+    const eyes = stepAvatarGaze(gazeController, vrm.value, safeDelta, {
+      faceTracking: faceTrackingActive,
+      clipDrivesHead,
+      behaviorDrivesTurn,
+      externalTarget: hasExternalLookAtTarget,
+      clipOwnsEyes,
+      targetYaw,
+      targetPitch,
+      sample: lastBehaviorSample,
+      headBusy: Boolean(animation.isGestureActive?.()),
+    });
+    if (clipOwnsEyes) return;
+    currentYaw = eyes.yawDeg;
+    currentPitch = eyes.pitchDeg;
+    if (eyes.blink) naturalBlink.requestContextualBlink(0);
 
     const la = vrm.value.lookAt;
     if (la.applier) {
       // Additive fixational micro-saccades on top of primary gaze vector (tạm nhường khi clip lái đầu)
-      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
+      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
       const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
       la.applier.applyYawPitch(finalYaw, finalPitch);
     }
@@ -2322,6 +2407,8 @@ export function use3DModel(
       isBlinking = false;
     }
     emotionLayer.reset();
+    faceLife.reset();
+    mood.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
     speechGestureLayer.reset();
@@ -2336,6 +2423,7 @@ export function use3DModel(
     // Dispose all models (VRM + FBX)
     disposePreviousModel();
 
+    setGround(null);
     if (contactShadowMesh) {
       scene.remove(contactShadowMesh);
       contactShadowMesh.geometry.dispose();
@@ -2440,14 +2528,18 @@ export function use3DModel(
     resize,
     setScreenPosition,
     setScale,
+    setGround,
     setFacing,
     setLocomotionState,
     stepLocomotion,
     setDangleState,
     playGesture: (name: GestureName) => {
       idleLifeLayer.notifyActivity();
-      animation.playGesture(name);
+      const gesture = mood.resolveGesture(name);
+      if (gesture) animation.playGesture(gesture);
     },
+    /** Đường dự phòng nhảy bằng locomotion ở luồng chính nên hỏi tâm trạng trước. */
+    allowsJump: () => mood.resolveGesture('jump') !== null,
     setInspecting: (active: boolean) => {
       inspecting = active;
       if (active) idleLifeLayer.notifyActivity();

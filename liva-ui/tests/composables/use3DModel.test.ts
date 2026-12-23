@@ -475,7 +475,7 @@ describe('use3DModel', () => {
       vrmInstance,
       {},
       undefined,
-      expect.objectContaining({ idle: '/animations/tripo/idle.vrma', greet: '/animations/tripo/greet_02.vrma' }),
+      expect.objectContaining({ laugh: '/animations/tripo/laugh_02.vrma', greet: '/animations/tripo/greet_02.vrma' }),
     );
 
     await model.loadAnimationClips({ walk: '/animations/custom-walk.vrma' });
@@ -1471,6 +1471,7 @@ describe('use3DModel', () => {
       });
 
       return {
+        applyYawPitch: vrmInstance.lookAt.applier.applyYawPitch,
         blinkHistory,
         happyHistory,
         stepFrames: (count: number, simStart = 1000) => {
@@ -1483,6 +1484,21 @@ describe('use3DModel', () => {
         },
       };
     }
+
+    it('mắt nhảy tới điểm nhìn mới trong ~80 ms (nối avatarGaze), không trôi theo lò xo', async () => {
+      vi.spyOn(Math, 'random').mockReturnValue(0.9);
+      const { stepFrames, applyYawPitch } = setupRenderVRM();
+      const model = use3DModel();
+      model.initRenderer(document.createElement('canvas'), 800, 600);
+      await model.loadModel('models/avatar.vrm');
+      model.updateLookAt(20, 0);
+      model.startRenderLoop();
+      stepFrames(2);
+      model.stopRenderLoop();
+      // Lò xo cũ sau 80 ms mới được ~8,5°.
+      expect(applyYawPitch.mock.calls.at(-1)?.[0]).toBeGreaterThan(14);
+      model.dispose();
+    });
 
     it('covers single-blink branch (Math.random >= 0.2) without double-blink', async () => {
       vi.spyOn(Math, 'random').mockReturnValue(0.9);
@@ -1867,3 +1883,37 @@ describe('use3DModel', () => {
   });
 });
 
+
+describe('use3DModel — đổi trang phục', () => {
+  it('nạp hỏng giữ model cũ; đổi 10 lần chỉ còn một model, bộ cũ được giải phóng cả texture trong uniforms', async () => {
+    const { Object3D, Mesh, BoxGeometry, ShaderMaterial, Texture } = THREE;
+    const disposed = new Set<string>();
+    const makeGltf = (name: string) => {
+      const texture = new Texture();
+      texture.addEventListener('dispose', () => disposed.add(name));
+      const scene = new Object3D();
+      scene.name = name;
+      scene.add(new Mesh(new BoxGeometry(), new ShaderMaterial({ uniforms: { map: { value: texture } } })));
+      return { scene, userData: { vrm: { ...mockVRM, scene } } };
+    };
+    const model = use3DModel();
+    const root = () => model.scene.getObjectByName('bo-0')?.parent ?? null;
+
+    mockLoadGLTF.mockImplementationOnce((_p, onLoad) => onLoad(makeGltf('bo-0')));
+    await model.loadModel('models/vrm/a.vrm');
+    const avatarRoot = root()!;
+
+    mockLoadGLTF.mockImplementationOnce((_p, _l, _pr, onError) => onError(new Error('hỏng')));
+    await expect(model.loadModel('models/vrm/b.vrm')).rejects.toThrow('hỏng');
+    expect(avatarRoot.children.map((c) => c.name)).toEqual(['bo-0']);
+    expect(disposed.size).toBe(0);
+
+    for (let i = 1; i <= 10; i += 1) {
+      mockLoadGLTF.mockImplementationOnce((_p, onLoad) => onLoad(makeGltf(`bo-${i}`)));
+      await model.loadModel('models/vrm/a.vrm');
+    }
+    expect(avatarRoot.children.map((c) => c.name)).toEqual(['bo-10']);
+    expect(disposed.size).toBe(10);
+    model.dispose();
+  });
+});

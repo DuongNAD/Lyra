@@ -22,6 +22,11 @@ export interface AvatarAnimationDefinition {
    * App thử nạp clip này trước; thiếu tệp hoặc tệp hỏng thì dùng `clip` như cũ.
    */
   preferredClip?: string;
+  /**
+   * Clip chỉ dành cho model có xương ngón tay (vd. nắm tay chống cằm). Model cũ không có xương ngón
+   * không nắm tay lại được nên vẫn dùng `clip`.
+   */
+  fingerClip?: string;
 }
 
 /** 20 khoá clip sống động đợt đầu của Lyra tại `public/animations/lyra/` (K217). */
@@ -69,8 +74,42 @@ export const LYRA_K221_LOCOMOTION_CLIP_KEYS = [
   'step_back',
 ] as const;
 
+/** 8 khoá clip theo tâm trạng và báo việc: ba vòng đứng chờ, chào nhỏ, xin lỗi, xong việc, báo tin, hỏi xác nhận. */
+export const LYRA_R19_MOOD_CLIP_KEYS = [
+  'idle_happy',
+  'idle_sad',
+  'idle_annoyed',
+  'wave_soft',
+  'apologize',
+  'done',
+  'notify',
+  'confirm_ask',
+] as const;
+
+/** 18 cử chỉ đợt 23/12: đứng chờ, khi nói, khi nghe, phản ứng, thời tiết và đón người dùng. */
+export const LYRA_R20_CLIP_KEYS = [
+  'shift_weight',
+  'tuck_hair',
+  'fix_sleeve',
+  'small_stretch',
+  'look_around',
+  'talk_open',
+  'talk_count',
+  'talk_sincere',
+  'listen_tilt',
+  'chuckle',
+  'relief',
+  'console',
+  'rain_catch',
+  'warm_hands',
+  'fan_hot',
+  'yawn',
+  'welcome_back',
+  'startle',
+] as const;
+
 /**
- * 30 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221)
+ * 56 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221 + 8 tâm trạng + 18 đợt 23/12)
  * đóng gói tại `public/animations/lyra/`.
  */
 export const LYRA_CLIP_KEYS = [
@@ -78,9 +117,11 @@ export const LYRA_CLIP_KEYS = [
   ...LYRA_K219_STATE_CLIP_KEYS,
   'come_closer',
   'step_back',
+  ...LYRA_R19_MOOD_CLIP_KEYS,
+  ...LYRA_R20_CLIP_KEYS,
 ] as const;
 
-/** Toàn bộ 33 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221). */
+/** Toàn bộ 59 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng + đợt 23/12). */
 export const ALL_LYRA_VRMA_CLIP_KEYS = [
   ...LYRA_CLIP_KEYS,
   'walk',
@@ -137,7 +178,7 @@ export function isLyraClipKey(value: string): value is LyraClipKey {
 }
 
 /**
- * Trả về bảng ánh xạ đầy đủ 30 khoá clip cử chỉ/trạng thái Lyra -> đường dẫn `/animations/lyra/*.vrma`
+ * Trả về bảng ánh xạ đầy đủ 56 khoá clip cử chỉ/trạng thái Lyra -> đường dẫn `/animations/lyra/*.vrma`
  * đọc trực tiếp từ `avatar-animations.json` (nguồn sự thật duy nhất).
  */
 export function getLyraClipPaths(): Record<LyraClipKey, string> {
@@ -151,7 +192,7 @@ export function getLyraClipPaths(): Record<LyraClipKey, string> {
   return out;
 }
 
-/** Trả về bảng ánh xạ đủ 33 tệp `/animations/lyra/*.vrma` (gồm cả `walk`/`run`/`jump` K221). */
+/** Trả về bảng ánh xạ đủ 59 tệp `/animations/lyra/*.vrma` (gồm cả `walk`/`run`/`jump` K221). */
 export function getAllLyraClipPaths(): Record<AllLyraVrmaClipKey, string> {
   const out = {} as Record<AllLyraVrmaClipKey, string>;
   for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
@@ -163,17 +204,37 @@ export function getAllLyraClipPaths(): Record<AllLyraVrmaClipKey, string> {
   return out;
 }
 
+/** Các xương ngón tối thiểu để nắm tay lại được. */
+const FINGER_BONES = [
+  'rightIndexProximal',
+  'rightMiddleProximal',
+  'leftIndexProximal',
+  'leftMiddleProximal',
+] as const;
+
+/** `true` khi model có xương ngón tay ở cả hai bàn tay. */
+export function modelHasFingerBones(vrm: {
+  humanoid?: { getNormalizedBoneNode?: (bone: (typeof FINGER_BONES)[number]) => unknown } | null;
+}): boolean {
+  const humanoid = vrm.humanoid;
+  if (typeof humanoid?.getNormalizedBoneNode !== 'function') return false;
+  return FINGER_BONES.every((bone) => Boolean(humanoid.getNormalizedBoneNode?.(bone)));
+}
+
 /**
  * Bảng khoá -> clip ưu tiên ngoài git (`preferredClip`), chỉ gồm khoá có cả `clip` dự phòng.
  * Tệp không nằm trong repo (xem `public/animations/tripo/README.md`), nên mỗi đường dẫn ở đây
  * có thể thiếu; bộ nạp tự quay về `clip` khi thiếu.
+ * `hasFingerBones`: model có xương ngón tay thì lấy thêm các `fingerClip` (nằm trong git).
  */
-export function getPreferredClipPaths(): Record<string, string> {
+export function getPreferredClipPaths(
+  options: { hasFingerBones?: boolean } = {},
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const def of AVATAR_ANIMATION_REGISTRY) {
-    if (def.clip && def.preferredClip) {
-      out[def.key] = def.preferredClip;
-    }
+    if (!def.clip) continue;
+    const preferred = (options.hasFingerBones ? def.fingerClip : undefined) ?? def.preferredClip;
+    if (preferred) out[def.key] = preferred;
   }
   return out;
 }
@@ -266,6 +327,35 @@ export const INTENT_TO_LYRA_CLIP: Readonly<Record<string, LyraClipKey>> = {
   closer: 'come_closer',
   step_back: 'step_back',
   back_up: 'step_back',
+  apologize: 'apologize',
+  sorry: 'apologize',
+  done: 'done',
+  task_done: 'done',
+  notify: 'notify',
+  reminder: 'notify',
+  confirm_ask: 'confirm_ask',
+  shift_weight: 'shift_weight',
+  tuck_hair: 'tuck_hair',
+  fix_sleeve: 'fix_sleeve',
+  small_stretch: 'small_stretch',
+  look_around: 'look_around',
+  talk_open: 'talk_open',
+  talk_count: 'talk_count',
+  talk_sincere: 'talk_sincere',
+  listen_tilt: 'listen_tilt',
+  chuckle: 'chuckle',
+  relief: 'relief',
+  console: 'console',
+  rain_catch: 'rain_catch',
+  warm_hands: 'warm_hands',
+  fan_hot: 'fan_hot',
+  yawn: 'yawn',
+  welcome_back: 'welcome_back',
+  startle: 'startle',
+  count: 'talk_count',
+  sincere: 'talk_sincere',
+  praise: 'chuckle',
+  phew: 'relief',
 };
 
 export function resolveLyraClipForEmotion(emotion: string): LyraClipKey | null {

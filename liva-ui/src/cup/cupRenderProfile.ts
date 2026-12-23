@@ -51,7 +51,7 @@ export const CUP_PI_MAX_FPS = 30;
 
 export interface AvatarRenderProfileConfig {
   readonly profile: CupRenderProfileName;
-  /** Trần tỉ lệ điểm ảnh (render scale / DPR). `null` = dùng mặc định desktop (`MAX_RENDER_PIXELS`). */
+  /** Trần tỉ lệ điểm ảnh (render scale / DPR). `null` = dùng mặc định desktop (`maxRenderPixels()`). */
   readonly maxRenderScale: number | null;
   /** Trần FPS tối đa (kể cả khi đang nói). `null` = không ép trần khi hoạt động. */
   readonly maxFps: number | null;
