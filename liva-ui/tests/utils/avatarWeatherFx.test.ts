@@ -207,6 +207,36 @@ describe('trời đổi giữa lúc hứng', () => {
   });
 });
 
+describe('động tác hứng bị ngắt', () => {
+  it.each([
+    ['bị xách', 'rain_catch', true],
+    ['cử chỉ khác', 'wave', false],
+    ['bỏ cử chỉ sớm', null, false],
+  ] as const)('%s: mưa do động tác tan trong 0,3 giây', (_name, gesture, lifted) => {
+    const r = setup();
+    r.run(2, 'rain_catch');
+    expect(r.fx.snapshot().particles).toBeGreaterThan(0);
+    const step = () =>
+      r.fx.update(1 / 60, { vrm: r.vrm, sky: skyFor(weather('clear'), gesture), scale: SCALE, ground: 1, lifted });
+    for (let i = 0; i < 20; i++) step();
+    expect(r.fx.snapshot().intensity).toBe(0);
+    expect(r.fx.snapshot().particles).toBe(0);
+    // Đáp xuống mà cử chỉ còn chạy thì không mưa lại.
+    for (let i = 0; i < 60; i++) step();
+    expect(r.fx.snapshot().particles).toBe(0);
+  });
+
+  it('trời đang mưa thật thì giữ nguyên', () => {
+    const r = setup();
+    r.run(2, 'rain_catch', weather('rain'));
+    for (let i = 0; i < 60; i++) {
+      r.fx.update(1 / 60, { vrm: r.vrm, sky: skyFor(weather('rain'), 'rain_catch'), scale: SCALE, ground: 1, lifted: true });
+    }
+    expect(r.fx.snapshot().intensity).toBe(1);
+    expect(r.fx.snapshot().particles).toBeGreaterThan(40);
+  });
+});
+
 describe('giọt trúng tay', () => {
   it('đủ số giọt rơi đúng lòng bàn tay (lệch dưới 3 cm), có toé và vũng đọng', () => {
     const r = setup();
@@ -358,7 +388,7 @@ describe('bộ điều phối', () => {
     expect(d.played).not.toContain('rain_catch');
     expect(d.looked()).toBe(0);
     d.runtime.gesture('rain_catch');
-    expect(d.runtime.sky()).toEqual({ kind: 'rain', forced: true, gesture: 'rain_catch' });
+    expect(d.runtime.sky()).toEqual({ kind: 'rain', forced: true, gesture: 'rain_catch', real: null });
   });
 
   it('ngẩng đầu đúng chiều cho VRM0 và VRM1; đọc được cài đặt giảm chuyển động', () => {

@@ -12,6 +12,8 @@ export interface Sky {
   kind: SkyKind | null;
   /** Đang diễn hứng mưa: mưa/tuyết phải hiện kể cả khi không có đất. */
   forced: boolean;
+  /** Mưa/bão/tuyết thật đang có; `null` là không (hạt nếu có là do động tác). */
+  real: SkyKind | null;
   gesture: string | null;
 }
 
@@ -19,7 +21,7 @@ export function skyFor(weather: GroundWeather | null, gesture: string | null): S
   const real =
     weather?.kind === 'rain' || weather?.kind === 'storm' || weather?.kind === 'snow' ? weather.kind : null;
   const forced = gesture === 'rain_catch';
-  return { kind: real ?? (forced ? 'rain' : null), forced, gesture };
+  return { kind: real ?? (forced ? 'rain' : null), forced, gesture, real };
 }
 
 /** Phần góc ngẩng chia cho cổ (còn lại cho đầu) để gáy không gãy một khớp. */

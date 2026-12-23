@@ -279,8 +279,15 @@ describe('P2-3 — Nối dây K212 (avatarVrmaChannels: biểu cảm + lookAt + 
     expect(exprValues.get('bustLift')).toBe(0);
     // Mặt tan chậm hơn tay: cử chỉ xong còn giữ nụ cười nhẹ, khoảng 2 s sau thì hết.
     expect(exprValues.get('happy')).toBeCloseTo(0.55 * 0.45, 2);
-    step(45);
+    // Đang giữ mặt, nơi khác đổi đích nhìn (màn hình ảo, liếc trời): không được ghi đè lại.
+    const otherTarget = new THREE.Object3D();
+    vrm.lookAt!.target = otherTarget;
+    step(5);
+    expect(exprValues.get('happy')).toBeGreaterThan(0);
+    expect(vrm.lookAt?.target).toBe(otherTarget);
+    step(40);
     expect(exprValues.get('happy')).toBe(0);
+    expect(vrm.lookAt?.target).toBe(otherTarget);
     expect(springResetSpy).not.toHaveBeenCalled();
     expect(updateSpy).toHaveBeenCalled();
     // Tuyệt đối không bao giờ đọc getValue('blink') trong đường chớp mắt

@@ -189,3 +189,146 @@ describe('nợ clip', () => {
     }
   }, 60_000);
 });
+
+// Tay đang di chuyển không được đi ngang trước ngực: lên tới xương đòn rồi mới đưa vào, hạ ra theo đường ngược lại.
+// Vùng ngực tính trên khung tay (không tính thân nghiêng): giữa hai vai, từ trên eo tới khớp ngực trên (phần trên
+// ức, chỗ đặt tay, nằm cao hơn), phía trước thân. Tay đứng yên tại chỗ chạm thì không tính. Lướt qua không quá
+// 0,12 giây mà cách mặt ngực trên 8 cm thì cho qua.
+const CHEST_HALF_WIDTH = 0.12;
+const MOVING_M_PER_S = 0.2;
+const PASS_SECONDS = 0.12;
+const PASS_CLEARANCE_M = 0.08;
+/** Mặt trước thân (z, mét) lúc nghỉ, mỗi 2,5 cm từ khớp `spine` lên. Đo trên lưới thân và áo, |x| < 12 cm:
+ * Lyra mhjrt12d, Bellatrix 0.2.5, Taygeta v4. Chỉ là số đo, không chép lưới. */
+const CHEST_FRONT: Record<string, readonly number[]> = {
+  'thân dựng clip': [0.076, 0.096, 0.105, 0.12, 0.138, 0.145, 0.146, 0.139, 0.121, 0.105, 0.079, 0.063],
+  'Bellatrix 0.2.5': [0.07, 0.082, 0.085, 0.086, 0.075, 0.071, 0.075, 0.108, 0.111, 0.104, 0.111, 0.111],
+  Taygeta: [0.091, 0.074, 0.076, 0.079, 0.081, 0.082, 0.082, 0.082, 0.079, 0.068, 0.053, 0.048],
+};
+const inFrontOfChest = (at: THREE.Vector3, rig: HandRig) => Math.abs(at.x) < CHEST_HALF_WIDTH
+  && at.y > rig.spine[1] + 0.02 && at.y < rig.upperChest[1] && at.z > rig.upperChest[2] + 0.08;
+const clearance = (at: THREE.Vector3, rig: HandRig, front: readonly number[]) =>
+  at.z - front[Math.min(front.length - 1, Math.max(0, Math.floor((at.y - rig.spine[1]) / 0.025)))];
+
+/** Nợ đường tay: "clip tay" -> [số khung vi phạm, khe nhỏ nhất tới mặt ngực tính bằng cm]. Âm là lún vào lưới nghỉ.
+ * Chỉ được bớt: nhiều khung hơn, sát hơn, hoặc clip mới thì đỏ; hết lỗi mà còn nằm đây cũng đỏ. */
+const CHEST_DEBT: Record<string, Record<string, readonly [number, number]>> = {
+  'thân dựng clip': {
+    'clap left': [46, 7.5],
+    'clap right': [48, 7.7],
+    'dance_sway left': [9, 13.1],
+    'dance_sway right': [11, 13.6],
+    'hands_on_hips left': [2, 3.3],
+    'happy left': [4, 3.6],
+    'happy right': [4, 3.8],
+    'lyra_fix_sleeve left': [24, 15.3],
+    'lyra_fix_sleeve right': [28, 19.2],
+    'lyra_idle_check_hand right': [4, 7.8],
+    'lyra_idle_hum left': [16, 16.3],
+    'lyra_idle_sad right': [24, 6.5],
+    'lyra_laugh left': [20, 6],
+    'lyra_rain_catch left': [4, 18.3],
+    'lyra_rain_catch right': [4, 16.8],
+    'lyra_sad_comfort left': [12, 6.8],
+    'lyra_shy_bashful right': [4, 13.5],
+    'lyra_sleepy_idle left': [19, 9.7],
+    'lyra_sleepy_idle right': [6, 6.8],
+    'lyra_startle right': [12, 5.7],
+    'lyra_wake_up right': [4, 12.7],
+    'lyra_warm_hands left': [31, 12.1],
+    'lyra_warm_hands right': [30, 10.5],
+    'yawn right': [5, -2.6],
+  },
+  'Bellatrix 0.2.5': {
+    'clap left': [40, 5.7],
+    'clap right': [40, 6.1],
+    'dance_sway left': [4, 11.8],
+    'dance_sway right': [4, 12.5],
+    'hands_on_hips left': [1, 0.8],
+    'happy left': [8, 1],
+    'happy right': [6, 1.4],
+    'lyra_fix_sleeve left': [23, 13.9],
+    'lyra_fix_sleeve right': [26, 15.6],
+    'lyra_idle_hum left': [15, 12.6],
+    'lyra_idle_hum right': [6, 11.4],
+    'lyra_idle_sad right': [28, 3.5],
+    'lyra_laugh left': [15, 8.9],
+    'lyra_rain_catch left': [4, 9.4],
+    'lyra_rain_catch right': [8, 7.4],
+    'lyra_sad_comfort left': [11, 11.6],
+    'lyra_shy_bashful left': [12, 6.6],
+    'lyra_shy_bashful right': [13, 6.1],
+    'lyra_sleepy_idle left': [22, 10.2],
+    'lyra_sleepy_idle right': [5, 8.9],
+    'lyra_startle right': [9, 11.2],
+    'lyra_wake_up right': [4, 13.9],
+    'lyra_warm_hands left': [37, 10.7],
+    'lyra_warm_hands right': [31, 9.3],
+    'talk right': [4, 9.8],
+  },
+  'Taygeta': {
+    'clap left': [40, 11.5],
+    'clap right': [40, 11.3],
+    'dance_sway left': [9, 15.2],
+    'dance_sway right': [9, 14.8],
+    'happy left': [6, 7.1],
+    'happy right': [6, 6.8],
+    'lyra_fix_sleeve left': [25, 19.6],
+    'lyra_fix_sleeve right': [18, 17.5],
+    'lyra_idle_sad right': [12, 8.4],
+    'lyra_laugh left': [12, 9.3],
+    'lyra_sad_comfort left': [14, 14.9],
+    'lyra_sleepy_idle left': [18, 10.8],
+    'lyra_startle right': [8, 13.6],
+    'lyra_warm_hands left': [32, 16],
+    'lyra_warm_hands right': [30, 14.2],
+    'yawn right': [5, 0.8],
+  },
+};
+
+describe.each([
+  ['thân dựng clip', AUTHORING_RIG],
+  ['Bellatrix 0.2.5', BELLATRIX_025],
+  ['Taygeta', TAYGETA],
+])('tay không đi trước ngực trên %s', (label, rig) => {
+  it('không có clip mới và không clip nào xấu hơn số nợ đã đo', async () => {
+    const found: Record<string, [number, number, number, string]> = {};
+    for (const file of files) {
+      const clip = await load(file, rig, false);
+      const tracks = clip.tracks as unknown as Tracks;
+      for (const side of ['left', 'right'] as const) {
+        const hand = tracks[`${side}Hand`];
+        if (!hand || !tracks[`${side}UpperArm`] || !tracks[`${side}LowerArm`]) continue;
+        const runs: { from: number; to: number; frames: number; gap: number }[] = [];
+        let last = knuckle(tracks, rig, side, 0, hand.times.length);
+        let previous = -2;
+        for (let i = 1; i < hand.times.length; i += 1) {
+          const at = knuckle(tracks, rig, side, i, hand.times.length);
+          const speed = at.distanceTo(last) / Math.max(1e-3, hand.times[i] - hand.times[i - 1]);
+          last = at;
+          if (speed <= MOVING_M_PER_S || !inFrontOfChest(at, rig)) continue;
+          if (previous !== i - 1) runs.push({ from: hand.times[i - 1], to: hand.times[i], frames: 0, gap: Infinity });
+          const run = runs[runs.length - 1];
+          run.to = hand.times[i];
+          run.frames += 1;
+          run.gap = Math.min(run.gap, clearance(at, rig, CHEST_FRONT[label]));
+          previous = i;
+        }
+        const bad = runs.filter((r) => r.to - r.from > PASS_SECONDS + 1e-3 || r.gap <= PASS_CLEARANCE_M);
+        if (!bad.length) continue;
+        found[`${clip.name} ${side}`] = [
+          bad.reduce((n, r) => n + r.frames, 0),
+          Math.round(Math.min(...bad.map((r) => r.gap)) * 1000) / 10,
+          Math.max(...bad.map((r) => r.frames)),
+          bad.map((r) => `${r.from.toFixed(2)}-${r.to.toFixed(2)}`).join(' '),
+        ];
+      }
+    }
+    if (process.env.CHEST_REPORT) process.stdout.write(`CHEST ${JSON.stringify([label, found])}\n`);
+    const debt = CHEST_DEBT[label] ?? {};
+    const worse = Object.entries(found).filter(([key, [frames, gap]]) => !debt[key] || frames > debt[key][0] || gap < debt[key][1] - 0.5)
+      .map(([key, [frames, gap, , times]]) => `${key}: ${frames} khung, khe ${gap} cm, ${times} (nợ ${JSON.stringify(debt[key] ?? 'chưa có')})`);
+    expect(worse, 'xấu hơn số nợ hoặc clip mới').toEqual([]);
+    expect(Object.keys(debt).filter((key) => !found[key]), 'đã hết lỗi, xoá khỏi nợ').toEqual([]);
+  }, 60_000);
+});

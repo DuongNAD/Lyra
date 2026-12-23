@@ -156,6 +156,11 @@ export class EmotionLayer {
     return (this.target !== null && this.targetWeight > 0) || this.weights.size > 0;
   }
 
+  /** Cảm xúc đang được đặt làm đích với cường độ trên `min`, không thì `null`. */
+  getTarget(min = 0): EmotionExpression | null {
+    return this.targetWeight > min ? this.target : null;
+  }
+
   getWeight(name: string): number {
     return isEmotionExpression(name) ? (this.weights.get(name) ?? 0) : 0;
   }

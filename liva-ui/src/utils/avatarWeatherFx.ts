@@ -19,6 +19,10 @@ export function weatherBudget(profile: string, cores?: number): number {
 /** Hiện dần và tan dần (giây). */
 export const SKY_FADE_IN_S = 0.6;
 export const SKY_FADE_OUT_S = 1;
+/** Động tác bị ngắt (xách gáy, cử chỉ khác) thì mưa/tuyết do nó gây ra tan nhanh. */
+export const SKY_CUT_S = 0.3;
+/** Hứng ngắn hơn chừng này mà đã hết cử chỉ là bị ngắt (clip dài 6,2 giây). */
+const CATCH_DONE_S = 4.5;
 /** Phần trần hạt để dành cho giọt trên tay, toé và hơi thở. */
 const FX_SHARE = 0.2;
 /** Số hạt rơi ở máy thường; bão lấy hết phần trần còn lại. */
@@ -240,6 +244,8 @@ interface Hand {
 }
 
 export interface WeatherFrame {
+  /** Đang bị xách hoặc rơi: động tác hứng coi như bị ngắt. */
+  lifted?: boolean;
   vrm: VRM | null;
   sky: Sky;
   /** Cỡ nhân vật (`avatarScale`). */
@@ -293,6 +299,7 @@ export function createAvatarWeatherFx(
   let tint!: THREE.BufferAttribute;
   let info!: THREE.BufferAttribute;
   let written = 0;
+  let dim = 1;
 
   let model: VRM | null = null;
   let time = 0;
@@ -300,6 +307,8 @@ export function createAvatarWeatherFx(
   let kind: SkyKind = 'rain';
   /** Loại đang rơi lúc bắt đầu hứng; giữ tới hết động tác. */
   let held: SkyKind | null = null;
+  let cut = false;
+  let quick = false;
   let gesture: string | null = null;
   let gestureTime = 0;
   let caught = 0;
@@ -361,6 +370,8 @@ export function createAvatarWeatherFx(
   const CORNERS = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1];
   /** Một hạt = hai tam giác quay mặt về camera; `shear` là độ lệch ngang giữa đầu và đuôi. */
   function quad(x: number, y: number, z: number, w: number, h: number, shear: number, rgb: Rgb, alpha: number, shape: number) {
+    // Hơi thở (Soft) không thuộc mưa tuyết.
+    if (shape !== Shape.Soft) alpha *= dim;
     if (written >= budget || alpha <= 0.01) return;
     const base = written * 6;
     for (let i = 0; i < 6; i++) {
@@ -707,8 +718,10 @@ export function createAvatarWeatherFx(
       reset();
     }
     if (sky.gesture !== gesture) {
+      if (gesture === 'rain_catch' && (sky.gesture !== null || gestureTime < CATCH_DONE_S)) quick = true;
       gesture = sky.gesture;
       held = null;
+      cut = false;
       gestureTime = 0;
       caught = 0;
       puffs = 0;
@@ -717,14 +730,27 @@ export function createAvatarWeatherFx(
     }
     time += dt;
     gestureTime += dt;
+    // Bị nhấc lên giữa chừng: hết hứng, kể cả khi cử chỉ còn chạy tiếp sau lúc đáp.
+    if (frame.lifted && gesture === 'rain_catch' && !cut) cut = quick = true;
+    const catching = gesture === 'rain_catch' && !cut;
     // Đang hứng mà trời đổi thì vẫn rơi loại cũ; hết động tác mới theo trời thật.
-    if (sky.kind) kind = gesture === 'rain_catch' ? (held ??= sky.kind) : sky.kind;
-    snowFor = sky.kind && kind === 'snow' ? snowFor + dt : 0;
-    const target = !sky.kind ? 0 : sky.forced ? 1 : clamp01(frame.ground);
+    const shown = catching ? (held ??= sky.kind) : sky.real;
+    if (shown) kind = shown;
+    snowFor = shown === 'snow' ? snowFor + dt : 0;
+    const target = catching ? 1 : sky.real ? clamp01(frame.ground) : 0;
+    if (catching || sky.real) quick = false;
     intensity =
       target > intensity
         ? Math.min(target, intensity + dt / SKY_FADE_IN_S)
-        : Math.max(target, intensity - dt / SKY_FADE_OUT_S);
+        : Math.max(target, intensity - dt / (quick ? SKY_CUT_S : SKY_FADE_OUT_S));
+    // Ngắt: giọt trên tay và tia toé cũng mờ theo rồi bỏ.
+    dim = quick ? intensity : 1;
+    if (quick && intensity === 0) {
+      for (const p of particles) if (p.type !== Fx.Breath) p.type = Fx.Free;
+      for (const hand of hands) hand.pool = 0;
+      quick = false;
+      dim = 1;
+    }
     const busy =
       intensity > 0 ||
       gesture === 'warm_hands' ||
@@ -745,12 +771,17 @@ export function createAvatarWeatherFx(
     }
     onGround = frame.ground > 0.5;
     breathe(vrm, s);
+    // Hạt đang rơi đã mờ theo `intensity`; chỉ hạt trên tay và tia toé nhân thêm `dim`.
+    const keep = dim;
+    dim = 1;
     if (intensity > 0) {
       falling(s);
       settled(vrm, s);
     }
+    dim = keep;
     effects(dt, s);
     pools(dt, s);
+    dim = 1;
     mesh!.visible = written > 0;
     geometry.setDrawRange(0, written * 6);
     position.needsUpdate = tint.needsUpdate = info.needsUpdate = true;
