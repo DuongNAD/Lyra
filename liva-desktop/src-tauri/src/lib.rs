@@ -1240,7 +1240,11 @@ async fn voice_mic_chunk(
     let coordinator = guard
         .as_ref()
         .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?;
-    coordinator.ingest_mic_chunk(seq_id, samples).await
+    // Mic vừa mở lần đầu: nạp model trong lúc người dùng còn chưa nói xong câu.
+    if seq_id == 0 {
+        coordinator.warm_up_models();
+    }
+    coordinator.ingest_opened_mic_chunk(seq_id, samples).await
 }
 
 #[tauri::command]
