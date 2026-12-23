@@ -65,6 +65,11 @@ pub struct ModelFile {
     /// SHA-256 hex của nội dung. **Bắt buộc** khi có `url` — xem [`parse_manifest`].
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Mã giấy phép (SPDX hoặc `LicenseRef-…`) để màn cài cho người dùng xem trước khi tải.
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default, rename = "license_url")]
+    pub license_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -189,12 +194,15 @@ pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathB
     base.join(&f.dest)
 }
 
-/// Gói mặc định bỏ giọng Trúc Ly (0,57 GB), cho máy ít chỗ: Lyra nói bằng Piper.
+/// Gói mặc định thay giọng Trúc Ly (0,57 GB) bằng Piper (63 MB), cho máy ít chỗ.
+/// Piper tiếng Việt được tinh chỉnh từ giọng Lessac (dữ liệu chỉ cho dùng phi thương
+/// mại) nên chỉ tải khi người dùng chọn đúng gói này, không nằm trong gói mặc định.
 /// Màn cài hiện tên là "Gói gọn".
 pub const PROFILE_GON: &str = "gọn";
 const NHOM_GIONG_TRUC_LY: &str = "tts-premium";
+const NHOM_GIONG_PIPER_VI: &str = "tts-vi";
 
-/// Lọc theo profile: [`PROFILE_GON`] là `minimal` bỏ giọng Trúc Ly, `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
+/// Lọc theo profile: [`PROFILE_GON`] là `minimal` đổi giọng Trúc Ly lấy Piper, `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
 /// các mục thuộc `minimal` và `full` (loại `"none"` và `"optional"` — model thay thế
 /// hoặc phi thương mại/chưa rõ giấy phép chỉ tải khi người dùng chọn rõ).
 pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
@@ -203,8 +211,11 @@ pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
         .filter(|f| {
             if profile == "full" {
                 f.profile == "minimal" || f.profile == "full"
+            } else if profile == PROFILE_GON {
+                f.group == NHOM_GIONG_PIPER_VI
+                    || (f.profile == "minimal" && f.group != NHOM_GIONG_TRUC_LY)
             } else {
-                f.profile == "minimal" && !(profile == PROFILE_GON && f.group == NHOM_GIONG_TRUC_LY)
+                f.profile == "minimal"
             }
         })
         .collect()
@@ -836,6 +847,8 @@ mod tests {
             exact_size: exact,
             manual: None,
             sha256: Some(hex_sha256(dest.as_bytes())),
+            license: None,
+            license_url: None,
         }
     }
 
@@ -1013,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn goi_mac_dinh_co_giong_truc_ly_va_goi_gon_chi_bo_dung_giong_do() {
+    fn goi_mac_dinh_co_giong_truc_ly_va_goi_gon_doi_giong_do_lay_piper() {
         let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         p.pop();
         p.push(MANIFEST_REL);
@@ -1025,7 +1038,16 @@ mod tests {
                 .collect()
         };
         let (mac_dinh, gon) = (ten("minimal"), ten(PROFILE_GON));
-        assert!(gon.is_subset(&mac_dinh));
+        let them: Vec<_> = gon.difference(&mac_dinh).collect();
+        assert_eq!(them.len(), 2, "{them:?}");
+        assert!(
+            them.iter().all(|d| d.starts_with("models/piper/vi_VN-")),
+            "{them:?}"
+        );
+        assert!(
+            !mac_dinh.iter().any(|d| d.starts_with("models/piper/")),
+            "gói mặc định không được có giọng dựa trên dữ liệu phi thương mại"
+        );
         let bo: Vec<_> = mac_dinh.difference(&gon).collect();
         assert!(bo.iter().all(|d| d.starts_with("models/vieneu/")), "{bo:?}");
         // Bản cài không có cây nguồn: thiếu một trong các tệp này trong danh sách
@@ -1049,7 +1071,7 @@ mod tests {
             );
         }
 
-        // Thiếu giọng này không được chặn người dùng: đã có Piper.
+        // Thiếu giọng này không được chặn người dùng: vẫn trò chuyện bằng chữ, hoặc dùng Piper.
         assert!(!m.groups[NHOM_GIONG_TRUC_LY].required);
     }
 

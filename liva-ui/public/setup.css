@@ -114,6 +114,24 @@ button.huy {
   font-size: 13px;
 }
 
+/* Nguồn, giấy phép và lối tự tải mô hình */
+.dong-y { margin: 12px 0 0; color: #9aa0a6; font-size: 12.5px; }
+.dong-y strong { color: #ffc27a; }
+.nguon-dong { padding: 8px 0; border-top: 1px solid #24272c; font-size: 13px; }
+.nguon-dong:first-child { border-top: 0; }
+.nguon-ten { display: flex; gap: 10px; justify-content: space-between; color: #e6e8ea; }
+.nguon-ten .trangthai { flex: 0 0 auto; }
+.nguon-link { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 2px; }
+.nguon-link a, .nguon-dong a { color: #7db8ff; word-break: break-all; }
+.nguon-canhbao { color: #ffc27a; font-size: 12.5px; }
+.cho-dat {
+  display: block; margin-top: 2px;
+  font: 12px/1.5 Consolas, monospace; color: #b6bcc2;
+  word-break: break-all; user-select: all;
+}
+.tu-tai-buoc { margin: 10px 0 0; padding-left: 20px; font-size: 13px; color: #c7ccd1; }
+.tu-tai-buoc li { margin-bottom: 4px; }
+
 /* K238: bản tóm tắt quyền riêng tư ở màn hình chuẩn bị lần đầu (tuân thủ CSP style-src 'self') */
 .privacy-summary {
   margin-top: 18px;
