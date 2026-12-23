@@ -254,9 +254,7 @@ fn write_new_exclusive(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Hiện hộp thoại thông báo modal (Win32 MessageBox), chặn tới khi bấm OK.
-/// Dùng cho escrow khoá ở vỏ Tauri (không có console). No-op ngoài Windows.
-/// (Win32 MessageBox cho Ctrl+C sao chép toàn bộ nội dung — người dùng copy
-/// được khoá.)
+/// Dùng cho lỗi khởi động ở vỏ Tauri (không có console). No-op ngoài Windows.
 #[cfg(windows)]
 pub fn show_message_box(title: &str, text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
