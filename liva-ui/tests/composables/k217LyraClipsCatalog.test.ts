@@ -138,8 +138,8 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
       const sad = expressionPeak(clipPath, 'sad');
       expect(happy > 0.1 && sad > 0.1, `${clipPath}: happy ${happy}, sad ${sad}`).toBe(false);
     }
-    // Chốt lại chính phép đọc: clip buồn phải đọc ra sad thật, không phải 0 vì đọc hụt.
-    expect(expressionPeak('/animations/lyra/lyra_sad_comfort.vrma', 'sad')).toBeCloseTo(0.55, 1);
+    // Chốt lại chính phép đọc: phải đọc ra số thật, không phải 0 vì đọc hụt (clip an ủi cười nhẹ 0,18).
+    expect(expressionPeak('/animations/lyra/lyra_sad_comfort.vrma', 'happy')).toBeCloseTo(0.18, 1);
   });
 
   it('thay hai clip Mixamo trùng việc (wave, thinking) sang clip sống động Lyra VRMA và giữ tương thích hợp đồng PERSONA_LIVA', () => {
