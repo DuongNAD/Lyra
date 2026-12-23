@@ -90,7 +90,7 @@ import {
   currentVisemeFromClock,
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
-import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
+import { EmotionLayer, holdBackClashing, StateFaceYield } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
@@ -572,6 +572,7 @@ export function use3DModel(
 
   // Cảm xúc (setExpression) và phản ứng ngắn (triggerMotion): lên, giữ, tự tắt — cập nhật trong animate().
   const emotionLayer = new EmotionLayer();
+  const stateFaceYield = new StateFaceYield();
   const faceLife = createFaceLife();
   // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
   const mood = new AvatarMood();
@@ -1904,6 +1905,15 @@ export function use3DModel(
       vrm.value.expressionManager,
     );
     holdBackClashing(vrm.value.expressionManager, mood.lingering());
+    // Đang nghe, nghĩ, chờ xác nhận thì mặt tâm trạng nhường; lớp này ghi sau mọi lớp mặt khác.
+    const signals = director.memory().signals;
+    const talking = signals.speaking || lipSyncActive || audioAnalyserActive;
+    stateFaceYield.update(
+      delta,
+      !talking && !faceTrackingActive && Boolean(signals.thinking || signals.listening || signals.pending),
+      vrm.value.expressionManager,
+      talking ? 0 : (lastBehaviorSample?.browRaise ?? 0),
+    );
   }
 
   // ═══════════════════════════════════════════

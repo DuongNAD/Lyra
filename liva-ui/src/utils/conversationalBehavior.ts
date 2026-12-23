@@ -55,6 +55,8 @@ export interface ConversationalBehaviorSample {
   headYawRad: number;
   headPitchRad: number;
   headRollRad: number;
+  /** Mức nhướng mày (`brow_surprised`) lúc vừa bắt đầu nghĩ. */
+  browRaise: number;
   /** Quyền điều khiển hiện tại của lớp hội thoại [0..1] (0 = nhường hoàn toàn cho clip/face tracking). */
   authorityWeight: number;
   /** Điểm nhìn tổng chưa lọc (độ, pitch dương = lên), đã nhân quyền — để mắt nhảy trước đầu (avatarGaze). */
@@ -170,9 +172,13 @@ export const CONVERSATIONAL_BEHAVIOR_CONFIG = {
     maxUpDeg: 20,
     maxSideDeg: 28,
     maxDownDeg: 22,
-    /** Khẽ gật/nghiêng đầu xác nhận "đã nghe" trong 0–0,5 s. */
+    /** Khẽ gật đầu xác nhận "đã nghe" trong 0–0,5 s. */
     ackHeadPitchRad: 0.055,
-    ackHeadRollRad: 0.06,
+    /** Dấu hiệu ngay lúc bắt đầu nghĩ: liếc lên chếch, đầu nghiêng khẽ (giữ tới khi tay vào dáng), mày nhướng. */
+    earlyGazeYawDeg: 14,
+    earlyGazePitchDeg: 19,
+    headRollRad: 0.102,
+    browRaise: 0.3,
   },
 
   /** §2.2 SPEAKING — Andrist IVA 2013, Kendon 1967, HeadAudio README, TalkingHead, Canales 2023. */
@@ -299,6 +305,8 @@ export function createConversationalBehaviorController(
   let thinkingPoseActive = false;
   let thinkingLongTurnCount = 0;
   let thinkingCognitiveTriggered = false;
+  let thinkingSide = 1;
+  let smoothedBrowRaise = 0;
 
   let backchannelCooldownS = 0;
 
@@ -420,8 +428,12 @@ export function createConversationalBehaviorController(
         lCfg.endOfTurnBlinkMaxDelayS,
       );
     }
-    // Tầng 1 (0–0,5 s): nhìn người xem xác nhận "đã nghe"
-    setCenterGaze(CONVERSATIONAL_BEHAVIOR_CONFIG.thinking.ackEndS);
+    // Tầng 1 (0–0,5 s): liếc lên chếch ngay, để thấy đã bắt đầu nghĩ trước khi tay đưa lên.
+    const tCfg = CONVERSATIONAL_BEHAVIOR_CONFIG.thinking;
+    thinkingSide = -thinkingSide;
+    isEyeContact = false;
+    gazeTarget = { yawDeg: thinkingSide * tCfg.earlyGazeYawDeg, pitchDeg: tCfg.earlyGazePitchDeg, direction: 'up' };
+    gazePhaseTimerS = tCfg.ackEndS;
   }
 
   function enterSpeaking(): void {
@@ -535,6 +547,14 @@ export function createConversationalBehaviorController(
           },
           1.0,
         );
+        // Cùng phía với cái liếc đầu, mắt không quét ngang qua mặt người xem.
+        const yawDeg = thinkingSide * Math.abs(gazeTarget.yawDeg);
+        const sideways = gazeTarget.direction === 'side_left' || gazeTarget.direction === 'side_right';
+        gazeTarget = {
+          yawDeg,
+          pitchDeg: gazeTarget.pitchDeg,
+          direction: sideways ? (yawDeg < 0 ? 'side_left' : 'side_right') : gazeTarget.direction,
+        };
         gazePhaseTimerS = sampleGaussianClamped(
           rng,
           cfg.cognitiveAvertMeanS,
@@ -797,13 +817,19 @@ export function createConversationalBehaviorController(
       // Đầu/cổ: 40% góc nhìn (hoặc 100% khi model không xoay mắt) + khẽ gật/nghiêng xác nhận "đã nghe" ở tầng 1 THINKING
       const tier = currentThinkingTier();
       const desiredHeadYawRad = gazeTarget.yawDeg * headShare * DEG2RAD * smoothedAuthority;
+      // Tầng 1 chỉ mắt liếc lên, đầu vẫn khẽ gật; từ tầng 2 đầu mới ngẩng theo.
+      const headFollowsPitch = tier === 'ack' && hasEyeGaze ? 0 : 1;
       const desiredHeadPitchRad =
-        (-gazeTarget.pitchDeg * headShare * DEG2RAD +
+        (-gazeTarget.pitchDeg * headShare * headFollowsPitch * DEG2RAD +
           (tier === 'ack' ? CONVERSATIONAL_BEHAVIOR_CONFIG.thinking.ackHeadPitchRad : 0)) *
         smoothedAuthority;
+      const early = tier === 'ack' || tier === 'cognitive_aversion';
       const desiredHeadRollRad =
-        (tier === 'ack' ? CONVERSATIONAL_BEHAVIOR_CONFIG.thinking.ackHeadRollRad : 0) *
+        (early ? thinkingSide * CONVERSATIONAL_BEHAVIOR_CONFIG.thinking.headRollRad : 0) *
         smoothedAuthority;
+      // Mày nhướng nhanh, hạ chậm để nối vào mày của clip nghĩ.
+      const browGoal = early ? CONVERSATIONAL_BEHAVIOR_CONFIG.thinking.browRaise : 0;
+      smoothedBrowRaise = expLerp(smoothedBrowRaise, browGoal, safeDt, early ? 0.08 : 0.4);
 
       const eyeTau =
         activeState === 'interrupted'
@@ -834,6 +860,7 @@ export function createConversationalBehaviorController(
         headYawRad: smoothedHeadYawRad,
         headPitchRad: smoothedHeadPitchRad,
         headRollRad: smoothedHeadRollRad,
+        browRaise: smoothedBrowRaise,
         authorityWeight: smoothedAuthority,
         gazeYawDeg: gazeTarget.yawDeg * smoothedAuthority,
         gazePitchDeg: gazeTarget.pitchDeg * smoothedAuthority,
@@ -885,6 +912,7 @@ export function createConversationalBehaviorController(
       smoothedHeadYawRad = 0;
       smoothedHeadPitchRad = 0;
       smoothedHeadRollRad = 0;
+      smoothedBrowRaise = 0;
       smoothedAuthority = 1;
     },
   };
