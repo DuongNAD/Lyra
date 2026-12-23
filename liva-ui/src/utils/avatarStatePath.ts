@@ -309,7 +309,7 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
   soft = false,
   memory?: ArmPathMemory,
   hang?: P,
-  lower = false,
+  lower: boolean | 'wide' = false,
 ): P {
   const t = smoother(Math.min(1, Math.max(0, progress)));
   const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
@@ -327,7 +327,9 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
       - VIA_RAISED_DISCOUNT * Math.max(0, bend - VIA_HANGING_BEND_DEG));
     const k = Math.min(1, flex / VIA_FULL_AT_DEG);
     // Hạ tay đang ở ngoài (vẫy) thì giữ nó ngoài hông: W dang và xoay ngoài thêm, không quét ngang trước eo.
-    const wide = lower ? smoother(Math.min(1, Math.max(0, (s * wristFromShoulder(target, side).x - 0.05) / 0.15))) : 0;
+    const sideways = lower ? smoother(Math.min(1, Math.max(0, (s * wristFromShoulder(target, side).x - 0.05) / 0.15))) : 0;
+    // 'wide': tay giơ cao ở gần giữa mà hạ xuống vẫn quét ngang eo (chuckle), ép W rộng cho riêng tay đó.
+    const wide = lower === 'wide' ? smoother(Math.min(1, Math.max(0, (0.22 - wristBelowShoulder(target, side)) / 0.1))) : sideways;
     const abduct = memory ? VIA_RELEASE_ABDUCT_DEG : VIA_ABDUCT_DEG + wide * VIA_LOWER_ABDUCT_DEG;
     const twist = memory ? VIA_RELEASE_TWIST_DEG : VIA_TWIST_DEG + wide * VIA_LOWER_TWIST_DEG;
     for (const part of ['UpperArm', 'LowerArm'] as const) {

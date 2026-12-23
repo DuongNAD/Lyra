@@ -94,7 +94,7 @@ const HIP_DEBT: Record<string, number> = {
   // Tay chụm trước bụng là nội dung clip.
   sleepy: 10, rain_catch: 13, thinking: 4,
   // Tay đang buông ở bên hông, lấn vào 1-3 cm (đã xem ảnh; riêng startle 1 hình thì chưa).
-  chuckle: 2, fix_sleeve: 3, startle: 1, fidget_music: 6, fidget_music_neck: 5, fidget_sway: 8,
+  fix_sleeve: 3, startle: 1, fidget_music: 6, fidget_music_neck: 5, fidget_sway: 8,
 };
 const MAX_REACH_OVER_M = 0.05;
 const MAX_SPREAD_OVER_DEG = 8;
@@ -117,6 +117,7 @@ const FLARE_DEBT: Record<string, [number, number]> = {
   // Hạ tay vẫy ra phía ngoài (không quét ngang trước eo) nên rộng hơn hai đầu.
   wave_hello: [9.2, 1],
   wave_small: [11.6, 4],
+  chuckle: [7.6, 0],
 };
 /**
  * Nợ đo ngày 23/12 (số hình 1/60 s còn trong vùng, lấy khung xương tệ hơn). Không được tăng; sửa xong thì xoá dòng.
