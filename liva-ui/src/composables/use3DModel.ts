@@ -2302,7 +2302,10 @@ export function use3DModel(
     const la = vrm.value.lookAt;
     if (la.applier) {
       // Additive fixational micro-saccades on top of primary gaze vector (tạm nhường khi clip lái đầu)
-      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
+      // Đang nghe, chờ xác nhận thì mắt không liếc chơi đi chỗ khác.
+      const { listening, pending } = director.memory().signals;
+      const glance = listening || pending ? 0 : faceLife.glanceDeg();
+      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + glance;
       const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
       la.applier.applyYawPitch(finalYaw, finalPitch);
     }
@@ -2557,7 +2560,10 @@ export function use3DModel(
     playGesture: (name: GestureName, source?: GestureSource) => {
       director.gesture(name, source);
     },
-    setPending: (active: boolean) => director.signals({ pending: active }),
+    setPending: (active: boolean) => {
+      director.signals({ pending: active });
+      conversationalBehavior.setPending(active);
+    },
     setScreenOpen: (open: boolean) => director.signals({ screen: open }),
     noteUserText: (text: string) => director.userText(text),
     requestMove: director.move,

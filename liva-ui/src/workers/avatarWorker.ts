@@ -1353,7 +1353,10 @@ function updateSpringLookAt(delta: number) {
   currentPitch = eyes.pitchDeg;
   if (eyes.blink) naturalBlink.requestContextualBlink(0);
 
-  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
+  // Đang nghe, chờ xác nhận thì mắt không liếc chơi đi chỗ khác.
+  const { listening, pending } = director.memory().signals;
+  const glance = listening || pending ? 0 : faceLife.glanceDeg();
+  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + glance;
   const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
   vrm.lookAt.applier.applyYawPitch(finalYaw, finalPitch);
 }
@@ -2371,6 +2374,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_PENDING': {
       director.signals({ pending: msg.active });
+      conversationalBehavior.setPending(msg.active);
       break;
     }
 
