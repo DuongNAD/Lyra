@@ -230,21 +230,41 @@ async fn set_settings_at(
     Ok(out)
 }
 
-async fn stt_chunk(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
+/// Trần kích thước một chunk PCM f32 giải mã từ `voice:stt_chunk` (2 MiB ≈ 32 giây @ 16 kHz mono f32, LD02-03).
+const MAX_STT_CHUNK_RAW_BYTES: usize = 2 * 1024 * 1024;
+/// Trần độ dài chuỗi base64 tương ứng, kiểm tra TRƯỚC khi gọi `base64::decode`.
+const MAX_STT_CHUNK_BASE64_BYTES: usize = (MAX_STT_CHUNK_RAW_BYTES / 3 + 1) * 4;
+/// Trần độ dài văn bản UTF-8 cho một lệnh `voice:tts_speak` (64 KiB, LD02-03).
+const MAX_TTS_SPEAK_TEXT_BYTES: usize = 64 * 1024;
+
+/// Giải mã base64 PCM f32 little-endian của `voice:stt_chunk` với kiểm trần trước giải mã
+/// và khử các mẫu non-finite (`NaN`/`±Inf` -> `0.0`, LD02-03).
+fn decode_stt_chunk_samples(chunk_b64: &str) -> Result<Vec<f32>, String> {
     use base64::Engine;
 
-    let chunk_b64 = payload["chunk"]
-        .as_str()
-        .ok_or_else(|| "Missing 'chunk'".to_string())?;
-    let is_last = payload["isLast"].as_bool().unwrap_or(false);
+    if chunk_b64.len() > MAX_STT_CHUNK_BASE64_BYTES {
+        return Err(format!(
+            "Chuỗi âm thanh base64 quá lớn ({} byte > trần {} byte)",
+            chunk_b64.len(),
+            MAX_STT_CHUNK_BASE64_BYTES
+        ));
+    }
 
     let audio_bytes = base64::engine::general_purpose::STANDARD
         .decode(chunk_b64)
         .map_err(|e| format!("Base64 decode failed: {}", e))?;
 
+    if audio_bytes.len() > MAX_STT_CHUNK_RAW_BYTES {
+        return Err(format!(
+            "Dữ liệu âm thanh giải mã quá lớn ({} byte > trần {} byte)",
+            audio_bytes.len(),
+            MAX_STT_CHUNK_RAW_BYTES
+        ));
+    }
+
     let len_rounded = (audio_bytes.len() / 4) * 4;
     let audio_bytes_aligned = &audio_bytes[..len_rounded];
-    let audio_samples: Vec<f32> =
+    let mut audio_samples: Vec<f32> =
         if (audio_bytes_aligned.as_ptr() as usize).is_multiple_of(std::mem::align_of::<f32>()) {
             bytemuck::cast_slice(audio_bytes_aligned).to_vec()
         } else {
@@ -253,6 +273,23 @@ async fn stt_chunk(state: Arc<AppState>, payload: Value) -> Result<Value, String
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect()
         };
+
+    for s in &mut audio_samples {
+        if !s.is_finite() {
+            *s = 0.0;
+        }
+    }
+
+    Ok(audio_samples)
+}
+
+async fn stt_chunk(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
+    let chunk_b64 = payload["chunk"]
+        .as_str()
+        .ok_or_else(|| "Missing 'chunk'".to_string())?;
+    let is_last = payload["isLast"].as_bool().unwrap_or(false);
+
+    let audio_samples = decode_stt_chunk_samples(chunk_b64)?;
 
     let text = tokio::task::spawn_blocking(move || {
         let mut stt = state.stt.blocking_lock();
@@ -390,19 +427,7 @@ async fn enroll_vieneu_voice(state: Arc<AppState>, payload: Value) -> Result<Val
     let (voice_info, voices, clone_models) = tokio::task::spawn_blocking(move || {
         let wav_bytes = match source {
             AudioSource::Bytes(b) => b,
-            AudioSource::Path(p) => {
-                let meta = std::fs::metadata(&p)
-                    .map_err(|e| format!("Không truy cập được tệp WAV {}: {e}", p.display()))?;
-                if meta.len() > tts::vieneu::enroll::MAX_WAV_BYTES as u64 {
-                    return Err(format!(
-                        "Tệp WAV quá lớn ({} bytes, tối đa {} bytes)",
-                        meta.len(),
-                        tts::vieneu::enroll::MAX_WAV_BYTES
-                    ));
-                }
-                std::fs::read(&p)
-                    .map_err(|e| format!("Không đọc được tệp WAV {}: {e}", p.display()))?
-            }
+            AudioSource::Path(p) => tts::vieneu::enroll::read_wav_file_bytes_bounded(&p)?,
         };
         let voice_info = tts::enroll_vieneu_voice_with_crypto(
             &name,
@@ -588,6 +613,14 @@ async fn tts_speak(state: Arc<AppState>, payload: Value) -> Result<Value, String
     let text = payload["text"]
         .as_str()
         .ok_or_else(|| "Missing 'text'".to_string())?;
+
+    if text.len() > MAX_TTS_SPEAK_TEXT_BYTES {
+        return Err(format!(
+            "Văn bản TTS quá dài ({} byte > trần {} byte)",
+            text.len(),
+            MAX_TTS_SPEAK_TEXT_BYTES
+        ));
+    }
 
     let flush = payload["flush"].as_bool().unwrap_or(false);
 
@@ -861,6 +894,59 @@ mod tests {
         }
     }
 
+    /// LD02-03: `stt_chunk` phải chặn chuỗi base64 quá lớn TRƯỚC khi giải mã (trước đây
+    /// 8 MiB PCM giải mã xong rồi mới tới lỗi STT chưa nạp — không có trần nào).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ld02_03_stt_chunk_chan_chuoi_base64_vuot_tran() {
+        use base64::Engine;
+
+        let state = test_state();
+        let huge = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 8 * 1024 * 1024]);
+        let err = handle(
+            Arc::clone(&state),
+            "stt_chunk",
+            json!({ "chunk": huge, "isLast": false }),
+        )
+        .await
+        .expect_err("chunk 8 MiB phải bị từ chối");
+        assert!(
+            err.contains("quá lớn"),
+            "phải là lỗi vượt trần, không phải lỗi STT chưa nạp: {err}"
+        );
+    }
+
+    /// LD02-03: mẫu `NaN`/`+Inf`/`-Inf` trong PCM f32 của `stt_chunk` phải được thay bằng `0.0`.
+    #[test]
+    fn ld02_03_stt_chunk_loc_mau_non_finite_ve_khong() {
+        use base64::Engine;
+
+        let raw = [0.25f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5f32];
+        let mut bytes = Vec::with_capacity(raw.len() * 4);
+        for s in raw {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let decoded = decode_stt_chunk_samples(&b64).expect("chunk hợp lệ phải giải mã được");
+        assert_eq!(decoded, vec![0.25, 0.0, 0.0, 0.0, -0.5]);
+    }
+
+    /// LD02-03: `tts_speak` phải chặn văn bản quá dài TRƯỚC khi chạm engine TTS.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ld02_03_tts_speak_chan_van_ban_vuot_tran() {
+        let state = test_state();
+        let err = handle(
+            Arc::clone(&state),
+            "tts_speak",
+            json!({ "text": "a".repeat(1024 * 1024) }),
+        )
+        .await
+        .expect_err("text 1 MiB phải bị từ chối");
+        assert!(
+            err.contains("quá dài"),
+            "phải là lỗi vượt trần, không phải 'TTS engine not initialized': {err}"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stt_chunk_va_stt_stop_khi_chua_nap_stt_tra_loi_sach_khong_panic() {
         use base64::Engine;
@@ -1114,6 +1200,67 @@ mod tests {
         .await
         .expect_err("volume=-0.2 phải bị chặn trước khi chạm engine");
         assert!(err_vol.contains("Âm lượng"), "lỗi bất ngờ: {err_vol}");
+    }
+
+    /// LD02-03: đường IPC thật `voice:enroll_vieneu_voice` phải chặn `\??\UNC\...` và đi qua
+    /// hàm đọc có giới hạn (`File::open` + `is_file()` + `take`) thay vì `metadata` + `fs::read`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ld02_03_enroll_vieneu_voice_ipc_chan_nt_unc_va_tep_khong_thuong() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state();
+
+        let err_nt = handle(
+            Arc::clone(&state),
+            "enroll_vieneu_voice",
+            json!({
+                "consent_confirmed": true,
+                "name": "giong_thu",
+                "wav_path": r"\??\UNC\attacker\share\a.wav",
+            }),
+        )
+        .await
+        .expect_err("IPC phải chặn đường dẫn NT \\??\\UNC\\");
+        assert!(
+            err_nt.contains("không được phép"),
+            "IPC phải bị chặn ngay ở validate_safe_input_path (không được đi tới fs::metadata), lỗi thực tế: {err_nt}"
+        );
+
+        // Truyền một thư mục (không phải tệp thường): phải bị chặn bởi kiểm tra `is_file()` của
+        // bộ đọc có giới hạn (trên Unix đồng thời chặn cả `/dev/zero`, FIFO).
+        let err_dir = handle(
+            Arc::clone(&state),
+            "enroll_vieneu_voice",
+            json!({
+                "consent_confirmed": true,
+                "name": "giong_thu",
+                "wav_path": dir.path().to_string_lossy().to_string(),
+            }),
+        )
+        .await
+        .expect_err("IPC phải từ chối đường dẫn không phải tệp thường");
+        assert!(
+            err_dir.contains("không phải tệp thường"),
+            "IPC phải đi qua bộ đọc kiểm is_file(), lỗi thực tế: {err_dir}"
+        );
+
+        #[cfg(unix)]
+        {
+            let err_zero = handle(
+                Arc::clone(&state),
+                "enroll_vieneu_voice",
+                json!({
+                    "consent_confirmed": true,
+                    "name": "giong_thu",
+                    "wav_path": "/dev/zero",
+                }),
+            )
+            .await
+            .expect_err("IPC trên Unix phải chặn /dev/zero ngay bằng is_file() không treo");
+            assert!(
+                err_zero.contains("không phải tệp thường"),
+                "lỗi bất ngờ cho /dev/zero: {err_zero}"
+            );
+        }
     }
 }
 

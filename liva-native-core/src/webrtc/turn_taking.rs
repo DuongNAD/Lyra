@@ -12,7 +12,7 @@
 //!   (448 ms, `LIVA_VAD_END_FRAMES`).
 //! - R5-3 (cờ `LIVA_TURN_EXTEND_ENABLED`, tắt mặc định): nếu `p < 0.50` ở lần hỏi
 //!   gần nhất thì khi VAD báo hết lượt, `TurnAudioBuffer` giữ lượt thêm tối đa
-//!   `TURN_EXTEND_MAX_MS`; nói tiếp thì gộp, hết hạn thì chốt như cũ.
+//!   `turn_extend_max_ms()` (`LIVA_TURN_EXTEND_MAX_MS`); nói tiếp thì gộp, hết hạn thì chốt như cũ.
 //! - Bản STT tạm cho prefill trước lấy ở 4 khung im lặng (128 ms,
 //!   `LIVA_VAD_SPECULATIVE_FRAMES`), xem `TurnAudioAction::SpeculativePrefill`.
 //!
@@ -29,12 +29,45 @@ pub const TURN_CUTOFF_THRESHOLD_ENV: &str = "LIVA_TURN_CUTOFF_THRESHOLD";
 /// luận. Chỉ dùng để ghi cờ `sla_met`, không điều khiển hành vi.
 pub const SLA_DEADLINE_MS: f64 = 225.0;
 
-/// Thời gian chờ thêm tối đa (ms) sau khi VAD báo hết tiếng nói mà lần hỏi Smart
-/// Turn gần nhất trả "chưa xong" (R5-3). CHƯA ĐO: 3000 ms lấy theo trần của hai
-/// hệ tham chiếu (Pipecat `stop_secs`, LiveKit `max_delay`), xem
-/// `docs/04-ke-hoach/08-nghien-cuu-luot-noi-tieng-viet.md` mục 2.2 và 6. Tính từ
-/// lúc VAD báo hết lượt (tức sau 14 khung im lặng), không tính 448 ms đó.
+/// Tên biến môi trường đặt thời gian chờ thêm khi người nói ngập ngừng.
+pub const TURN_EXTEND_MAX_MS_ENV: &str = "LIVA_TURN_EXTEND_MAX_MS";
+
+/// Thời gian chờ thêm mặc định (ms) sau khi VAD báo hết tiếng nói mà lần hỏi Smart
+/// Turn gần nhất trả "chưa xong" (R5-3). Tính từ lúc VAD báo hết lượt (tức sau 14
+/// khung im lặng), không tính 448 ms đó.
+pub const DEFAULT_TURN_EXTEND_MS: u64 = 800;
+
+/// Sàn và trần của `LIVA_TURN_EXTEND_MAX_MS`. Trần 3000 ms lấy theo hai hệ tham
+/// chiếu (Pipecat `stop_secs`, LiveKit `max_delay`), xem
+/// `docs/04-ke-hoach/08-nghien-cuu-luot-noi-tieng-viet.md` mục 2.2 và 6.
+pub const TURN_EXTEND_MIN_MS: u64 = 200;
 pub const TURN_EXTEND_MAX_MS: u64 = 3000;
+
+/// Phân tích `LIVA_TURN_EXTEND_MAX_MS`: rỗng hoặc không phải số nguyên thì về mặc
+/// định, ngoài khoảng thì kẹp vào `[TURN_EXTEND_MIN_MS, TURN_EXTEND_MAX_MS]`.
+pub fn parse_turn_extend_max_ms(raw: Option<&str>) -> u64 {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFAULT_TURN_EXTEND_MS;
+    };
+    match trimmed.parse::<u64>() {
+        Ok(value) => value.clamp(TURN_EXTEND_MIN_MS, TURN_EXTEND_MAX_MS),
+        Err(_) => {
+            tracing::warn!(
+                env = TURN_EXTEND_MAX_MS_ENV,
+                raw = trimmed,
+                fallback = DEFAULT_TURN_EXTEND_MS,
+                "Thời gian chờ ngập ngừng không hợp lệ (cần số nguyên ms); dùng mặc định"
+            );
+            DEFAULT_TURN_EXTEND_MS
+        }
+    }
+}
+
+/// Thời gian chờ thêm (ms) khi người nói ngập ngừng, đọc từ môi trường.
+pub fn turn_extend_max_ms() -> u64 {
+    let raw = std::env::var(TURN_EXTEND_MAX_MS_ENV).ok();
+    parse_turn_extend_max_ms(raw.as_deref())
+}
 
 /// Cờ `LIVA_TURN_EXTEND_ENABLED` (R5-3), MẶC ĐỊNH TẮT. Lý do: theo nguồn tham
 /// chiếu, một phần câu tiếng Việt đã xong bị mô hình coi là "chưa xong" và sẽ chờ
@@ -85,6 +118,23 @@ mod tests {
         // 6 khung * 32 ms = 192 ms mốc probe mặc định.
         let probe_ms = 6.0 * 32.0;
         assert_eq!(SLA_DEADLINE_MS - probe_ms, 33.0);
+    }
+
+    #[test]
+    fn thoi_gian_cho_ngap_ngung_co_mac_dinh_va_bi_kep() {
+        for rong in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("abc"),
+            Some("-5"),
+            Some("0.8"),
+        ] {
+            assert_eq!(parse_turn_extend_max_ms(rong), DEFAULT_TURN_EXTEND_MS);
+        }
+        assert_eq!(parse_turn_extend_max_ms(Some(" 600 ")), 600);
+        assert_eq!(parse_turn_extend_max_ms(Some("0")), TURN_EXTEND_MIN_MS);
+        assert_eq!(parse_turn_extend_max_ms(Some("99999")), TURN_EXTEND_MAX_MS);
     }
 
     #[test]

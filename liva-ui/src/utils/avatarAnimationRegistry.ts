@@ -109,6 +109,20 @@ export const LYRA_R20_CLIP_KEYS = [
   'startle',
 ] as const;
 
+/** Động tác với màn hình ảo (V-1); đuôi `_r` là màn ở bên tay trái nhân vật. */
+export const LYRA_HOLO_CLIP_KEYS = [
+  'holo_open',
+  'holo_open_r',
+  'holo_touch',
+  'holo_touch_r',
+  'holo_swipe',
+  'holo_swipe_r',
+  'holo_point',
+  'holo_point_r',
+  'holo_close',
+  'holo_close_r',
+] as const;
+
 /** Động tác tại chỗ lúc rảnh (`utils/avatarIdleVariety.ts` chọn). Tiền tố `fidget_` vì `idle_*` là dáng đứng nền. */
 export const LYRA_IDLE_FIDGET_KEYS = [
   'fidget_music',
@@ -123,7 +137,7 @@ export const LYRA_IDLE_FIDGET_KEYS = [
 ] as const;
 
 /**
- * 56 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221 + 8 tâm trạng + 18 đợt 23/12)
+ * 66 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221 + 8 tâm trạng + 18 đợt 23/12)
  * đóng gói tại `public/animations/lyra/`.
  */
 export const LYRA_CLIP_KEYS = [
@@ -133,10 +147,11 @@ export const LYRA_CLIP_KEYS = [
   'step_back',
   ...LYRA_R19_MOOD_CLIP_KEYS,
   ...LYRA_R20_CLIP_KEYS,
+  ...LYRA_HOLO_CLIP_KEYS,
   ...LYRA_IDLE_FIDGET_KEYS,
 ] as const;
 
-/** Toàn bộ 59 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng + đợt 23/12). */
+/** Toàn bộ 78 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng + đợt 23/12). */
 export const ALL_LYRA_VRMA_CLIP_KEYS = [
   ...LYRA_CLIP_KEYS,
   'walk',
@@ -368,6 +383,16 @@ export const INTENT_TO_LYRA_CLIP: Readonly<Record<string, LyraClipKey>> = {
   yawn: 'yawn',
   welcome_back: 'welcome_back',
   startle: 'startle',
+  holo_open: 'holo_open',
+  holo_open_r: 'holo_open_r',
+  holo_touch: 'holo_touch',
+  holo_touch_r: 'holo_touch_r',
+  holo_swipe: 'holo_swipe',
+  holo_swipe_r: 'holo_swipe_r',
+  holo_point: 'holo_point',
+  holo_point_r: 'holo_point_r',
+  holo_close: 'holo_close',
+  holo_close_r: 'holo_close_r',
   count: 'talk_count',
   sincere: 'talk_sincere',
   praise: 'chuckle',

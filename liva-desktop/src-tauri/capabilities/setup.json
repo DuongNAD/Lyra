@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "setup",
-  "description": "LIVA setup: artifact setup IPC and close/return controls only",
+  "description": "LIVA setup: artifact setup IPC, close/return controls, and opening model source/license pages in the browser",
   "windows": ["setup"],
   "permissions": [
     "allow-native-ipc-call",
@@ -9,6 +9,21 @@
     "allow-open-dashboard",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:window:allow-close"
+    "core:window:allow-close",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://huggingface.co/*" },
+        { "url": "https://github.com/*" },
+        { "url": "https://raw.githubusercontent.com/*" },
+        { "url": "https://www.apache.org/licenses/*" },
+        { "url": "https://openmdw.ai/license/*" },
+        { "url": "https://ai.google.dev/gemma/*" },
+        { "url": "https://opensource.org/licenses/*" },
+        { "url": "https://creativecommons.org/licenses/*" },
+        { "url": "https://www.cstr.ed.ac.uk/projects/blizzard/*" },
+        { "url": "https://developer.download.nvidia.com/licenses/*" }
+      ]
+    }
   ]
 }
