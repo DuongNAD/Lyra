@@ -165,6 +165,27 @@ describe('use3DModel — mặt và thân cùng một cảm xúc', () => {
     expect(state.face.happy).toBeGreaterThan(0.3);
   });
 
+  it('đang mừng mà người dùng nói chuyện buồn thì tay nhả và mặt vui rút ngay', async () => {
+    const { model, run, animation } = await createEngine({ happy: 6 });
+    model.setExpression('happy');
+    model.playGesture('happy');
+    run(1.5);
+    model.noteUserText?.('bạn tên gì'); // câu thường: giữ nguyên
+    model.noteUserText?.('mai mình đi chơi, vui quá');
+    run(0.2);
+    expect(animation.getActiveGesture?.()).toBe('happy');
+    expect(state.face.happy).toBeGreaterThan(0.5);
+    model.noteUserText?.('hôm nay mình buồn quá');
+    expect(animation.getActiveGesture?.()).toBeNull();
+    run(0.2);
+    expect(state.face.happy).toBeLessThan(0.3);
+    run(0.1);
+    expect(state.face.happy).toBeLessThan(0.15);
+    model.playGesture('happy'); // tự phát trong lúc còn lo cho bạn: không được vui lại
+    run(0.3);
+    expect(animation.getActiveGesture?.()).toBeNull();
+  });
+
   it('mặt giữ tới khi clip cùng cảm xúc chạy xong rồi mới tắt', async () => {
     const { model, run } = await createEngine({ laugh: 6 });
     model.setExpression('happy');

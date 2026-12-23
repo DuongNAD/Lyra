@@ -119,3 +119,50 @@ describe('Cử chỉ trả tay về dáng nghĩ, nghe', () => {
     expect(r.step).toBeLessThan(0.04);
   });
 });
+
+describe('nhả happy giữa chừng rồi gọi sad_comfort khi tay đang hạ', () => {
+  beforeAll(async () => {
+    const paths = getLyraClipPaths() as Record<string, string>;
+    for (const key of ['happy', 'sad_comfort']) {
+      const bytes = fs.readFileSync(path.resolve(__dirname, `../../public${paths[key]}`));
+      const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      clips.set(key, await parseVrmaBuffer(buffer, stub().vrm, paths[key]));
+    }
+  });
+
+  it('tay đi tiếp vào dáng an ủi: không giật khung nào, không đứng khựng', () => {
+    for (const waitFrames of [6, 18, 36]) {
+      const { vrm, nodes } = stub();
+      const anim = useAvatarAnimation();
+      for (const [key, clip] of clips) anim.registerClip(key as AvatarClipState, clip);
+      const track: THREE.Vector3[][] = [];
+      const run = (n: number) => {
+        for (let i = 0; i < n; i += 1) {
+          anim.update(vrm, 1 / 60);
+          track.push(handsOf(nodes));
+        }
+      };
+      run(120);
+      anim.playGesture('happy');
+      run(72);
+      const from = track.length;
+      anim.releaseGesture!();
+      run(waitFrames);
+      anim.playGesture('sad_comfort');
+      run(90);
+      const steps = track.slice(from).map((hands, i) => Math.max(...hands.map((p, s) => p.distanceTo(track[from + i - 1][s]))));
+      expect(Math.max(...steps), `chờ ${waitFrames}: bước lớn nhất (m)`).toBeLessThan(0.03);
+      // Từ lúc gọi sad_comfort tới lúc tay tới nơi (cách dáng cuối dưới 5 cm) không đứng quá 0,2 giây.
+      const end = track[track.length - 1];
+      let still = 0;
+      let worst = 0;
+      for (let i = from + waitFrames; i < track.length; i += 1) {
+        if (track[i].every((p, s) => p.distanceTo(end[s]) < 0.05)) break;
+        still = track[i].every((p, s) => p.distanceTo(track[i - 1][s]) < 0.0008) ? still + 1 : 0;
+        worst = Math.max(worst, still);
+      }
+      expect(worst, `chờ ${waitFrames}: số khung đứng khựng`).toBeLessThanOrEqual(12);
+      expect(Math.max(...steps), 'tay phải thật sự chuyển động').toBeGreaterThan(0.003);
+    }
+  });
+});

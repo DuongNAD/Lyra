@@ -141,6 +141,17 @@ export function createDirectorRuntime(host: DirectorHost) {
   globalThis.window?.addEventListener?.('keydown', typed);
   const busyWithUser = () => memory.signals.listening || memory.signals.thinking;
 
+  /**
+   * Người dùng kể chuyện buồn hay chê: cử chỉ vui đang chạy hoặc đang đợi nhả ngay, không đợi
+   * `sad_comfort`. "Vui" = cử chỉ mà bảng tâm trạng buồn chặn hoặc đổi; gật, nghiêng, nghĩ thì giữ.
+   */
+  function dropCheer(): void {
+    const cheerful = (name: GestureName) => host.mood.resolveGesture(name, 'sad') !== name;
+    if (waiting && cheerful(waiting.name)) waiting = null;
+    const active = host.animation.getActiveGesture?.();
+    if (active && cheerful(active)) host.animation.releaseGesture?.();
+  }
+
   function gesture(name: GestureName, source: GestureSource = 'app'): boolean {
     const allowed = send({ type: 'gesture', name, source }).gesture as GestureName | undefined;
     if (allowed) {
@@ -233,7 +244,7 @@ export function createDirectorRuntime(host: DirectorHost) {
       if (!emotion) return;
       host.face.set(emotion, 0.5, STANCE_FACE_S);
       host.mood.set(emotion, STANCE_FACE_S);
-      releaseClashingGesture(host.mood, host.animation);
+      dropCheer();
     },
     gesture,
     /** Đang có gì rơi quanh nhân vật (xem `avatarSky.ts`). */
