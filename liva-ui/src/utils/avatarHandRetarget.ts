@@ -28,6 +28,8 @@ export const AUTHORING_RIG: HandRig = {
   rightShoulder: [-0.054, 1.318, -0.035], rightUpperArm: [-0.112, 1.318, -0.042], rightLowerArm: [-0.352, 1.318, -0.042],
   rightHand: [-0.59, 1.318, -0.042], rightMiddleProximal: [-0.661, 1.328, -0.033],
   rightMiddleIntermediate: [-0.687, 1.328, -0.033], rightMiddleDistal: [-0.711, 1.328, -0.033],
+  leftIndexProximal: [0.663, 1.327, -0.014], leftIndexIntermediate: [0.687, 1.327, -0.014], leftIndexDistal: [0.71, 1.327, -0.014],
+  rightIndexProximal: [-0.663, 1.33, -0.015], rightIndexIntermediate: [-0.687, 1.33, -0.015], rightIndexDistal: [-0.709, 1.33, -0.015],
 };
 /** Clip dựng trên `AUTHORING_RIG`; clip khác dùng khung trong chính tệp của nó. */
 export const AUTHORED_ON_REFERENCE: ReadonlySet<string> = new Set(`apologize chuckle come_closer confirm_ask
@@ -46,6 +48,8 @@ const PARENTS: Record<string, string> = {
     [`${s}Shoulder`, 'upperChest'], [`${s}UpperArm`, `${s}Shoulder`], [`${s}LowerArm`, `${s}UpperArm`],
     [`${s}Hand`, `${s}LowerArm`], [`${s}MiddleProximal`, `${s}Hand`],
     [`${s}MiddleIntermediate`, `${s}MiddleProximal`], [`${s}MiddleDistal`, `${s}MiddleIntermediate`],
+    [`${s}IndexProximal`, `${s}Hand`], [`${s}IndexIntermediate`, `${s}IndexProximal`],
+    [`${s}IndexDistal`, `${s}IndexIntermediate`],
   ])),
 };
 /** Cha đứng trước con. */
@@ -59,6 +63,13 @@ const HEAD_FAR = 0.24;
 const HEAD_ONLY = 0.07;
 const CHEST_NEAR = 0.12;
 const CHEST_FAR = 0.23;
+/** Đầu ngón trỏ chỉ làm điểm chạm khi nó tới gần hơn hẳn ba chỗ kia chừng này. */
+const INDEX_BIAS = 0.01;
+/** Đầu ngón trỏ ấn thêm vào mặt chừng này: lưới má mỗi thân dày mỏng khác nhau vài mm quanh chỗ tính được. */
+const INDEX_PRESS_M = 0.0042;
+/** Hai bàn tay sát nhau dưới `PAIR_NEAR` thì giữ nguyên khoảng hở; nhả dần tới `PAIR_FAR`. */
+const PAIR_NEAR = 0.04;
+const PAIR_FAR = 0.07;
 /** Dưới ngưỡng này coi như không phải chỉnh. */
 const MIN_SHIFT_M = 0.001;
 
@@ -149,13 +160,17 @@ function solveFrame(rig: HandRig, local: Map<string, THREE.Quaternion>): Frame {
   return frame;
 }
 
-/** Giữa lòng bàn tay, khớp gốc ngón, đầu ngón giữa: ba chỗ có thể là chỗ chạm. */
+/** Giữa lòng bàn tay, khớp gốc ngón, đầu ngón giữa và (khung có ngón trỏ) đầu ngón trỏ: những chỗ có thể là chỗ chạm. */
 function contacts(frame: Frame, side: Side): THREE.Vector3[] {
   const wrist = frame.p.get(`${side}Hand`)!;
   const knuckle = frame.p.get(`${side}MiddleProximal`)!;
   const distal = frame.p.get(`${side}MiddleDistal`) ?? knuckle;
   const joint = frame.p.get(`${side}MiddleIntermediate`) ?? knuckle;
-  return [wrist.clone().lerp(knuckle, 0.6), knuckle, distal.clone().add(distal).sub(joint)];
+  const tip = (end: THREE.Vector3, before: THREE.Vector3) => end.clone().add(end).sub(before);
+  const points = [wrist.clone().lerp(knuckle, 0.6), knuckle, tip(distal, joint)];
+  const index = frame.p.get(`${side}IndexDistal`);
+  if (index) points.push(tip(index, frame.p.get(`${side}IndexIntermediate`) ?? knuckle));
+  return points;
 }
 
 interface Anchors {
@@ -197,6 +212,33 @@ function headScaleOf(rig: HandRig): number {
   if (!rig.leftEye || !rig.rightEye) return 1;
   const ref = vec(AUTHORING_RIG.leftEye).distanceTo(vec(AUTHORING_RIG.rightEye));
   return Math.min(1.15, Math.max(0.85, vec(rig.leftEye).distanceTo(vec(rig.rightEye)) / ref));
+}
+
+/**
+ * Hai tay chạm nhau trên khung nguồn (chắp tay, đan tay) thì dời chung một độ rồi đặt lại đúng khoảng hở cũ;
+ * dời riêng từng tay theo mặt và ngực thì hai lòng bàn tay tách ra hay xuyên vào nhau.
+ */
+function keepPair(frames: { from: Frame; to: Frame }[], left: THREE.Vector3[], right: THREE.Vector3[]) {
+  const gaps = frames.map((f) => {
+    const l = contacts(f.from, 'left');
+    const r = contacts(f.from, 'right');
+    return l.map((c, k) => c.clone().sub(r[k] ?? c));
+  });
+  // Một chỗ ghép cho cả clip: chỗ nào của hai tay tới sát nhau nhất.
+  const closest = gaps[0].map((_, k) => Math.min(...gaps.map((g) => g[k].length())));
+  const point = closest.indexOf(Math.min(...closest));
+  if (!(closest[point] < PAIR_NEAR)) return;
+  frames.forEach((f, i) => {
+    const gap = gaps[i][point];
+    const weight = 1 - smooth(PAIR_NEAR, PAIR_FAR, gap.length());
+    const l = contacts(f.to, 'left')[point];
+    const r = contacts(f.to, 'right')[point];
+    if (!weight || !l || !r) return;
+    const mid = l.clone().add(r).add(left[i]).add(right[i]).multiplyScalar(0.5);
+    const half = gap.clone().multiplyScalar(0.5);
+    left[i].multiplyScalar(1 - weight).addScaledVector(mid.clone().add(half).sub(l), weight);
+    right[i].multiplyScalar(1 - weight).addScaledVector(mid.clone().sub(half).sub(r), weight);
+  });
 }
 
 /** Đưa cổ tay tới `goal`: đổi độ gập khuỷu rồi xoay cả tay từ vai. Ngoài tầm thì duỗi hết mức. */
@@ -263,21 +305,21 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
   const targetAnchors = frames.map((f) => anchors(target, f.to, headScale));
   const out: typeof tracks = {};
 
-  for (const side of SIDES) {
-    if (!tracks[`${side}UpperArm`]) continue;
+  /** Chỗ chạm của mỗi tay và độ dời cổ tay từng khung. */
+  const plans = SIDES.filter((side) => tracks[`${side}UpperArm`]).map((side) => {
     // Chỗ chạm cố định cho cả clip (đổi giữa chừng thì tay giật): chỗ nào tới gần mặt hay ngực nhất.
-    const nearest = [Infinity, Infinity, Infinity];
+    const nearest = [Infinity, Infinity, Infinity, Infinity];
     frames.forEach((f, i) => {
+      const a = sourceAnchors[i];
       contacts(f.from, side).forEach((c, k) => {
-        const a = sourceAnchors[i];
-        nearest[k] = Math.min(nearest[k], c.distanceTo(a.face), c.distanceTo(a.ear[side]), c.distanceTo(a.chest));
+        if (k < contacts(f.to, side).length) {
+          nearest[k] = Math.min(nearest[k], c.distanceTo(a.face), c.distanceTo(a.ear[side]), c.distanceTo(a.chest));
+        }
       });
     });
+    nearest[3] += INDEX_BIAS;
     const point = nearest.indexOf(Math.min(...nearest));
-    const rotations: Record<string, number[]> = { UpperArm: [], LowerArm: [], Hand: [] };
-    let changed = false;
-
-    frames.forEach((f, i) => {
+    const shifts = frames.map((f, i) => {
       const from = sourceAnchors[i];
       const to = targetAnchors[i];
       const c = contacts(f.from, side)[point];
@@ -291,13 +333,26 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
       if (headWeight + chestWeight > 0) {
         const onHead = c.clone().sub(from.face).applyQuaternion(from.faceQ.clone().invert())
           .multiplyScalar(headScale).applyQuaternion(to.faceQ).add(to.face);
+        if (point === 3) onHead.add(new THREE.Vector3(0, 0, -INDEX_PRESS_M).applyQuaternion(to.faceQ));
         const rel = c.clone().sub(from.chest).applyQuaternion(from.chestQ.clone().invert());
         rel.x *= widthScale;
         const onChest = rel.applyQuaternion(to.chestQ).add(to.chest);
         shift.addScaledVector(onHead.sub(current), headWeight).addScaledVector(onChest.sub(current), chestWeight)
           .multiplyScalar(Math.max(headWeight, chestWeight) / (headWeight + chestWeight));
       }
+      return shift;
+    });
+    return { side, shifts };
+  });
 
+  if (plans.length === 2) keepPair(frames, plans[0].shifts, plans[1].shifts);
+
+  for (const { side, shifts } of plans) {
+    const rotations: Record<string, number[]> = { UpperArm: [], LowerArm: [], Hand: [] };
+    let changed = false;
+
+    frames.forEach((f, i) => {
+      const shift = shifts[i];
       const shoulder = f.to.p.get(`${side}UpperArm`)!;
       const elbow = f.to.p.get(`${side}LowerArm`)!;
       const wrist = f.to.p.get(`${side}Hand`)!;
