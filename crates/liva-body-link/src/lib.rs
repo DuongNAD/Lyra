@@ -144,6 +144,7 @@ mod tests {
                 state: BrainState::Speaking,
                 turn_epoch: 7,
                 detail: Some("tts_streaming".to_string()),
+                emotion: None,
             }),
             BodyLinkMessage::Presence(PresencePayload {
                 state: PresenceState::Present,

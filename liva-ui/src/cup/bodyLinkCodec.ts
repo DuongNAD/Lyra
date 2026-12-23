@@ -5,6 +5,8 @@
  * crate Rust `crates/liva-body-link` (header 12 byte Little-Endian, 17 opcode).
  */
 
+import { AVATAR_EMOTIONS, type AvatarEmotion } from '../utils/avatarControlTags';
+
 export const PROTOCOL_VERSION_MAJOR = 1;
 export const PROTOCOL_VERSION_MINOR = 0;
 export const HEADER_BYTES = 12;
@@ -247,6 +249,8 @@ export interface StateData {
   state: BrainState;
   turn_epoch: number;
   detail?: string;
+  /** Nhãn cảm xúc của câu sắp đọc; khung có nhãn chỉ để đổi nét mặt. */
+  emotion?: AvatarEmotion;
 }
 
 export interface PresenceData {
@@ -744,6 +748,9 @@ function encodeMessagePayload(message: BodyLinkMessage): Uint8Array {
       if (d.detail !== undefined) {
         obj.detail = d.detail;
       }
+      if (d.emotion !== undefined) {
+        obj.emotion = d.emotion;
+      }
       return encodeJsonPayload(FrameType.STATE, obj);
     }
 
@@ -1163,6 +1170,11 @@ function decodeMessagePayload(op: FrameTypeCode, payload: Uint8Array): BodyLinkM
       };
       if (!isAbsent(raw.detail)) {
         data.detail = reqString(op, raw, 'detail');
+      }
+      // Nhãn lạ (lõi đời mới hơn) thì bỏ, không lỗi khung.
+      const emotion = AVATAR_EMOTIONS.find((e) => e === raw.emotion);
+      if (emotion) {
+        data.emotion = emotion;
       }
       return { type: 'state', data };
     }

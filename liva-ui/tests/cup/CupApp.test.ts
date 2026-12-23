@@ -1267,4 +1267,24 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
 
     wrapper.unmount();
   });
+
+  it('STATE mang nhãn cảm xúc chỉ đổi nét mặt, không kéo trạng thái nói hay phụ đề', async () => {
+    const transport = new MockCupTransport();
+    const wrapper = mount(CupApp, {
+      props: { transport },
+      global: { stubs: { VRMEngine: VRMEngineStub } },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    transport.emitEnvelope(1, { type: 'state', data: { state: 'thinking', turn_epoch: 4 } });
+    engineMock.setSpeaking.mockClear();
+    engineMock.setExpression.mockClear();
+
+    transport.emitEnvelope(2, { type: 'state', data: { state: 'speaking', turn_epoch: 4, emotion: 'sad' } });
+
+    expect(engineMock.setExpression).toHaveBeenCalledExactlyOnceWith('sad');
+    expect(engineMock.setSpeaking).not.toHaveBeenCalled();
+    expect(getAvatarRimState()).toBe('think');
+    wrapper.unmount();
+  });
 });

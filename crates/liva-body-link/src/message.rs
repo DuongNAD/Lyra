@@ -653,6 +653,10 @@ pub struct StatePayload {
     pub turn_epoch: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Nhãn cảm xúc của câu đang sắp đọc (`happy|sad|angry|surprised|neutral|relaxed`), không kèm
+    /// lời. Đầu nhận bỏ qua nhãn lạ; đầu đời cũ bỏ qua cả trường.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emotion: Option<String>,
 }
 
 /// Trạng thái có người / rời đi từ cảm biến trên cốc.

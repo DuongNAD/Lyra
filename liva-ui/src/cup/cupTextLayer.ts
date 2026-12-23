@@ -130,7 +130,8 @@ export function extractCupSubtitleFromStateDetail(
   if (typeof detail !== 'string') {
     return null;
   }
-  if (parseCupTimerDetail(detail) !== null) {
+  // `cup_announce` là nhãn máy của lõi (âm báo), không phải lời để hiện.
+  if (parseCupTimerDetail(detail) !== null || detail === 'cup_announce') {
     return null;
   }
   const normalized = detail.replace(/\s+/g, ' ').trim();

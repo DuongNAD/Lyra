@@ -338,6 +338,8 @@ Bảng tổng hợp tất cả `frame_type` của Body Link v1:
 | `TtsSpeaking` | `"speaking"` | Đồng bộ ánh sáng/trạng thái nói cùng `VISEME` |
 | `Interrupted` | `"interrupted"` | Cắt hiệu ứng nói, chuyển ngay sang lắng nghe |
 
+- **Nhãn cảm xúc (tuỳ chọn):** `"emotion": "happy" | "sad" | "angry" | "surprised" | "neutral" | "relaxed"`. Lõi lấy từ thẻ cảm xúc của câu trả lời và gửi **một khung riêng** trên đường media, đứng trước tiếng của mệnh đề đó; chỉ có nhãn, không kèm lời. `state` là trạng thái thật lúc gửi; trang cốc nhận khung có `emotion` thì chỉ đổi nét mặt. Nhãn lạ thì bỏ; đầu nhận đời cũ bỏ qua trường này.
+
 ### 4.10 `0x21` `PRESENCE` (sự kiện có người / người rời đi)
 
 - **Chiều:** Cốc → LIVA.

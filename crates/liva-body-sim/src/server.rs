@@ -793,6 +793,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             state: BrainState::Idle,
             turn_epoch: 0,
             detail: Some("ready".to_string()),
+            emotion: None,
         }),
     )
     .await?;
@@ -906,11 +907,13 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             state: BrainState::Interrupted,
                             turn_epoch: current_epoch,
                             detail: Some("flush".to_string()),
+                            emotion: None,
                         })).await;
                         let _ = hi_tx.send(BodyLinkMessage::State(StatePayload {
                             state: BrainState::Idle,
                             turn_epoch: current_epoch,
                             detail: None,
+                            emotion: None,
                         })).await;
                     }
                     BodyLinkMessage::MicIn(_) => {
@@ -930,6 +933,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     state: BrainState::Listening,
                                     turn_epoch: current_epoch,
                                     detail: Some("mic_stream".to_string()),
+                                    emotion: None,
                                 })).await;
                             }
                             if mic_in_turn >= shared.config.mic_trigger_frames {
@@ -1028,6 +1032,7 @@ fn spawn_reply_turn(
                 state: BrainState::Thinking,
                 turn_epoch,
                 detail: Some("sim_llm".to_string()),
+                emotion: None,
             }))
             .await
             .is_err()
@@ -1050,6 +1055,7 @@ fn spawn_reply_turn(
                 state: BrainState::Speaking,
                 turn_epoch,
                 detail: Some("sim_wav".to_string()),
+                emotion: None,
             }))
             .await
             .is_err()
@@ -1102,6 +1108,7 @@ fn spawn_reply_turn(
                     state: BrainState::Idle,
                     turn_epoch,
                     detail: Some("turn_done".to_string()),
+                    emotion: None,
                 }))
                 .await;
         }

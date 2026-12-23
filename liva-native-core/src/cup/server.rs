@@ -2646,6 +2646,7 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
             state: BrainState::Idle,
             turn_epoch: 0,
             detail: Some("ready".to_string()),
+            emotion: None,
         }),
         write_timeout,
     )

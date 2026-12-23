@@ -743,6 +743,23 @@ pub(crate) fn log_cup_session_aec(device_id: &str, session_id: u64, mode: CupSes
     );
 }
 
+/// Tập nhãn đóng được phép đi sang cốc; trùng 6 thẻ cảm xúc của `tts::avatar_control`.
+const CUP_EMOTIONS: [&str; 6] = ["happy", "sad", "angry", "surprised", "neutral", "relaxed"];
+
+/// `STATE` mang nhãn cảm xúc của một mệnh đề. Chỉ lấy `turn_epoch` và nhãn; nhãn lạ thì bỏ.
+fn emotion_state_payload(state: BrainState, clause: &serde_json::Value) -> Option<StatePayload> {
+    let emotion = clause.get("emotion")?.as_str()?;
+    if !CUP_EMOTIONS.contains(&emotion) {
+        return None;
+    }
+    Some(StatePayload {
+        state,
+        turn_epoch: u32::try_from(clause.get("turn_epoch")?.as_u64()?).ok()?,
+        detail: None,
+        emotion: Some(emotion.to_string()),
+    })
+}
+
 pub(crate) struct CupAudioSession {
     device_id: String,
     session_id: u64,
@@ -850,6 +867,7 @@ impl CupAudioSession {
 
         let worker_media_tx = media_tx;
         let worker_flush_signal = Arc::clone(&flush_signal);
+        let worker_coordinator = Arc::clone(&coordinator);
         let media_worker = tokio::spawn(async move {
             while let Some(evt) = cup_event_rx.recv().await {
                 match evt {
@@ -899,7 +917,24 @@ impl CupAudioSession {
                             }
                         }
                     }
-                    VoiceIpcEvent::Flush { .. } | VoiceIpcEvent::TextEvent { .. } => {}
+                    VoiceIpcEvent::TextEvent { event, payload } => {
+                        if event != "voice:reply_clause" {
+                            continue;
+                        }
+                        // Trạng thái THẬT lúc này: khung này không được kéo cốc về trạng thái cũ.
+                        let state = pipeline_state_to_brain_state(worker_coordinator.state());
+                        if let Some(frame) = emotion_state_payload(state, &payload)
+                            && !send_media_with_flush_preempt(
+                                &worker_media_tx,
+                                &worker_flush_signal,
+                                MediaFrame::StateAfterMedia(frame),
+                            )
+                            .await
+                        {
+                            break;
+                        }
+                    }
+                    VoiceIpcEvent::Flush { .. } => {}
                 }
             }
         });
@@ -946,6 +981,7 @@ impl CupAudioSession {
                     state: brain,
                     turn_epoch: state_coordinator.current_turn_epoch(),
                     detail: None,
+                    emotion: None,
                 };
                 if state_ctrl_tx.send(CtrlFrame::State(payload)).await.is_err() {
                     break;
@@ -1074,6 +1110,25 @@ impl Drop for CupAudioSession {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nhan_cam_xuc_sang_coc_chi_gom_tap_dong_va_khong_kem_loi() {
+        let clause = |emotion: serde_json::Value| serde_json::json!({ "turn_epoch": 7, "text": "lời nói", "emotion": emotion });
+        for emotion in super::CUP_EMOTIONS {
+            let got = super::emotion_state_payload(
+                liva_body_link::BrainState::Speaking,
+                &clause(emotion.into()),
+            )
+            .expect("nhãn hợp lệ");
+            assert_eq!((got.turn_epoch, got.detail), (7, None));
+            assert_eq!(got.emotion.as_deref(), Some(emotion));
+        }
+        for bad in [serde_json::json!("bored"), serde_json::json!(3)] {
+            let got =
+                super::emotion_state_payload(liva_body_link::BrainState::Speaking, &clause(bad));
+            assert!(got.is_none());
+        }
+    }
+
     use super::*;
     use liva_body_link::{pcm_f32_to_i16, pcm_i16_to_f32};
 
@@ -1211,6 +1266,7 @@ mod tests {
                     state: BrainState::Thinking,
                     turn_epoch: 1,
                     detail: Some(format!("fill-{i}")),
+                    emotion: None,
                 }))
                 .expect("ctrl_tx capacity");
         }
