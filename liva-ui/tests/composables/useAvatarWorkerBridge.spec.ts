@@ -13,11 +13,11 @@ import {
   calculateClockOffset,
   wireAudioClockToBridge,
   WorkerVisemeEvaluator,
-  MAX_RENDER_PIXELS,
   getRenderPixelRatio,
   readFootPlantFlag,
   readEcoModeState,
 } from '../../src/composables/useAvatarWorkerBridge';
+import { MAX_RENDER_PIXELS } from '../../src/utils/renderPixelBudget';
 import type { VisemeCue } from '../../src/utils/speakerFrame';
 
 // ═══════════════════════════════════════════════════════════════════
@@ -300,6 +300,18 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
 
       bridge.dispose();
       bridge2.dispose();
+      dprSpy.mockRestore();
+    });
+
+    it('màn Retina của MacBook được vẽ đúng độ nét, hệ khác giữ trần Full HD', () => {
+      const dprSpy = vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(2);
+      const uaSpy = vi.spyOn(navigator, 'userAgent', 'get');
+      uaSpy.mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)');
+      expect(getRenderPixelRatio(1470, 956)).toBe(2);
+      expect(getRenderPixelRatio(3840, 2160)).toBeLessThan(1);
+      uaSpy.mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+      expect(getRenderPixelRatio(1470, 956)).toBeCloseTo(1.215, 3);
+      uaSpy.mockRestore();
       dprSpy.mockRestore();
     });
 

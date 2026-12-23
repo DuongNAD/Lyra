@@ -35,6 +35,9 @@ export interface AvatarEngineApi {
   setScale?: (scale: number) => void;
   getScreenBounds?: () => { x: number; y: number; width: number; height: number } | null;
   moveTo?: (x: number, y: number, options?: { run?: boolean }) => void;
+  teleport?: (x: number, y: number) => void;
+  locomotionSnapshot?: () => { x: number; y: number };
+  isDragging?: boolean;
   jump?: () => void;
   stopMoving?: () => void;
   setWander?: (enabled: boolean) => void;
@@ -64,6 +67,8 @@ export interface UseWidgetAvatarControlOptions {
   engineRef: Ref<AvatarEngineApi | null>;
 }
 
+export const WANDER_STORAGE_KEY = 'liva_avatar_wander';
+
 /**
  * useWidgetAvatarControl
  * ======================
@@ -73,7 +78,8 @@ export interface UseWidgetAvatarControlOptions {
 export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
   const { isThinking, toolPresentationActive, engineRef } = options;
   const avatarControlStream = new AvatarControlTagStream();
-  const wanderEnabled = ref(true);
+  // Mặc định đứng yên tại chỗ; chỉ tự đi lại khi người dùng đã bật.
+  const wanderEnabled = ref(localStorage.getItem(WANDER_STORAGE_KEY) === 'on');
 
   let avatarActionTimer: ReturnType<typeof setTimeout> | null = null;
   let avatarActionActive = false;
@@ -252,9 +258,7 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
 
   watch(isThinking, (val, previous) => {
     engineRef.value?.setThinking?.(val);
-    if (val && engineRef.value?.triggerMotion) {
-      engineRef.value.triggerMotion();
-    }
+    // Không `triggerMotion` lúc bắt đầu nghĩ: nó loé mặt vui ngay khi người dùng vừa kể chuyện buồn.
     // Đứng yên trong lúc nghĩ để người dùng còn đọc được câu trả lời đang tới;
     // chỉ đi lang thang lại khi không có hành động theo ngữ cảnh đang chạy.
     if (val) {
@@ -308,6 +312,7 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
   return {
     avatarControlStream,
     avatarEmotionScheduler,
+    wanderEnabled,
     restoreWanderWhenIdle,
     applyAvatarEmotion,
     executeAvatarAction,

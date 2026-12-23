@@ -43,6 +43,8 @@ export interface LocomotionOptions {
 }
 
 export interface AvatarLocomotionApi {
+  /** Đổi độ cao mặt sàn (phần chiều cao màn hình). Đang đứng trên sàn cũ thì dời theo sàn mới. */
+  setFloor: (y: number) => void;
   snapshot: () => LocomotionSnapshot;
   moveTo: (x: number, y: number, options?: MoveOptions) => void;
   /** Đặt vị trí tức thì, huỷ mọi chặng đang đi. Dùng khi bên ngoài ấn định chỗ đứng. */
@@ -66,9 +68,12 @@ const RUN_DECELERATION = 0.9;
 /** Coi như đã tới nơi khi còn cách dưới ngưỡng này */
 const ARRIVE_EPSILON = 0.004;
 
-const JUMP_SECONDS = 0.62;
-/** Độ cao đỉnh nhảy, theo phần chiều cao màn hình */
-const JUMP_HEIGHT = 0.13;
+/** Nhịp nhảy khớp `lyra_jump_small.vrma`: nhún lấy đà, rời đất, đáp rồi nhún gối hồi lại (giây). */
+const JUMP_TAKEOFF_S = 0.25;
+const JUMP_LANDING_S = 0.61;
+const JUMP_SECONDS = 1.1;
+/** Độ cao đỉnh nhảy, theo phần chiều cao màn hình (khoảng 28 cm trên nhân vật) */
+const JUMP_HEIGHT = 0.045;
 
 /** Khoảng nghỉ giữa hai chặng lang thang (giây) */
 const WANDER_PAUSE_MIN = 2.5;
@@ -103,9 +108,9 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
   let lastStepDistance = 0;
 
   function currentY(): number {
-    if (jumpTime === null) return groundY;
+    if (jumpTime === null || jumpTime < JUMP_TAKEOFF_S || jumpTime > JUMP_LANDING_S) return groundY;
     // Parabol: 4·p·(1−p) đạt đỉnh 1 ở giữa quãng, về 0 ở hai đầu
-    const p = jumpTime / JUMP_SECONDS;
+    const p = (jumpTime - JUMP_TAKEOFF_S) / (JUMP_LANDING_S - JUMP_TAKEOFF_S);
     return groundY - JUMP_HEIGHT * 4 * p * (1 - p);
   }
 
@@ -121,7 +126,7 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
       y: currentY(),
       state: currentState(),
       facing,
-      airborne: jumpTime !== null,
+      airborne: jumpTime !== null, // cả lúc nhún: lớp động tác dựa vào cờ này để phát clip nhảy
       speed: currentSpeed,
       motion: targetX === null && targetY === null ? 0 : clamp(currentSpeed / speed, 0, 1),
       stepDistance: lastStepDistance,
@@ -147,6 +152,13 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
     lastStepDistance = 0;
   }
 
+  function setFloor(y: number) {
+    const onFloor = groundY >= bounds.maxY;
+    bounds.maxY = clamp(y, bounds.minY, 1);
+    groundY = onFloor ? bounds.maxY : Math.min(groundY, bounds.maxY);
+    if (targetY !== null) targetY = Math.min(targetY, bounds.maxY);
+  }
+
   function jump() {
     if (jumpTime !== null) return; // đang bay thì không nhảy chồng
     jumpTime = 0;
@@ -162,9 +174,8 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
 
   function pickWanderTarget() {
     const nextX = bounds.minX + random() * (bounds.maxX - bounds.minX);
-    // Luôn giữ nhân vật bám sát mặt phẳng sàn khi đi lại tự do
-    const nextY = bounds.maxY;
-    moveTo(nextX, nextY, { run: random() < 0.25 });
+    // Tự đi thì chỉ đi bộ trên mặt sàn; chạy dành cho lệnh của người dùng.
+    moveTo(nextX, bounds.maxY);
   }
 
   function update(delta: number): LocomotionSnapshot {
@@ -231,6 +242,7 @@ export function useAvatarLocomotion(options: LocomotionOptions = {}): AvatarLoco
   }
 
   return {
+    setFloor,
     snapshot,
     moveTo,
     teleport,

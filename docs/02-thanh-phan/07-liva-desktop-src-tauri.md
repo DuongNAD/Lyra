@@ -2,7 +2,7 @@
 title: "Crate liva-desktop (src-tauri): vỏ ứng dụng Tauri v2"
 updated: 2026-12-08
 commit: 992917d2
-stale-ok: bf155811
+stale-ok: b50752d2
 status: living
 covers:
   - liva-desktop/src-tauri/Cargo.toml
@@ -35,7 +35,7 @@ covers:
 |---|---|---|
 | `widget` | `tauri.conf.json`, `/widget.html` | Trong suốt, không viền, `alwaysOnTop`, `skipTaskbar`, `maximized`, không đổ bóng (`liva-desktop/src-tauri/tauri.conf.json:15-28`). Hiển thị avatar 3D (`three` + `@pixiv/three-vrm` trong `liva-ui/package.json`), mic và nút HITL (`liva-ui/src/WidgetApp.vue:2001`). |
 | `dashboard` | `tauri.conf.json`, `/dashboard.html` | 1200×800, tối thiểu 900×600, **`decorations: false`** — thanh tiêu đề là component Vue riêng (`liva-ui/src/components/dashboard/TitleBar.vue`), ẩn lúc tạo (`liva-desktop/src-tauri/tauri.conf.json:29-43`). Đóng rồi thì `open_dashboard` dựng lại với cùng cấu hình (`liva-desktop/src-tauri/src/lib.rs#open_dashboard`). |
-| `setup` | tạo động, `setup.html` | 680×620, tiêu đề "Lyra — Chuẩn bị lần đầu" (`liva-desktop/src-tauri/src/lib.rs#mo_cua_so_setup`). Chỉ làm một việc: chuẩn bị/tải model qua `setup:status`, `setup:paths`, `setup:fetch`, `setup:set_models_dir`. Khi `setup:fetch` tải xong sạch (không huỷ, không tệp lỗi), lõi nạp luôn model router đã cấu hình (một lần, không cần khởi động lại; `liva-native-core/src/commands/setup.rs#nap_router_sau_tai`) và trả khối `router` `{ attempted, loaded, chatReady, reason }` trong khung `done`; nạp lỗi thì `chatReady=false` kèm `reason`. Nhóm `wake` trong `setup:status` chỉ `ready` khi đủ melspec, embedding và classifier, thiếu thì liệt kê ở `missingFiles` (`liva-native-core/src/setup/mod.rs#WAKE_BAT_BUOC`); giao diện `setup.js` chưa đọc hai trường mới này. Không tạo mật khẩu. Không tự đóng: nút "Bỏ qua, dùng luôn" mở dashboard rồi đóng cửa sổ (`liva-ui/public/setup.js`, dòng 113–116). |
+| `setup` | tạo động, `setup.html` | 680×620, tiêu đề "Lyra — Chuẩn bị lần đầu" (`liva-desktop/src-tauri/src/lib.rs#mo_cua_so_setup`). Chỉ làm một việc: chuẩn bị/tải model qua `setup:status`, `setup:paths`, `setup:fetch`, `setup:set_models_dir`. Khi `setup:fetch` tải xong sạch (không huỷ, không tệp lỗi), lõi nạp luôn model router đã cấu hình (một lần, không cần khởi động lại; `liva-native-core/src/commands/setup.rs#nap_router_sau_tai`) và trả khối `router` `{ attempted, loaded, chatReady, reason }` trong khung `done`; nạp lỗi thì `chatReady=false` kèm `reason`. Cùng lúc đó lõi nạp phần nghe và nói còn thiếu (`liva-native-core/src/boot.rs#nap_thoai_con_thieu`) và trả khối `voice` `{ ready, name, reason }`; bộ nhớ dài hạn chỉ gắn lúc khởi động nên có thêm `memoryNeedsRestart`. Nhóm `wake` trong `setup:status` chỉ `ready` khi đủ melspec, embedding và classifier, thiếu thì liệt kê ở `missingFiles` (`liva-native-core/src/setup/mod.rs#WAKE_BAT_BUOC`); giao diện `setup.js` chưa đọc hai trường mới này. Không tạo mật khẩu. Không tự đóng: nút "Bỏ qua, dùng luôn" mở dashboard rồi đóng cửa sổ (`liva-ui/public/setup.js`, dòng 113–116). |
 
 ## 3. Quyền theo cửa sổ và CSP
 
@@ -70,7 +70,7 @@ Widget phủ toàn màn hình nên phải để click đi xuyên xuống ứng d
 | | `update_interactive_zones` | Cập nhật vùng nhận click | **[OK]** |
 | | `set_eco_mode` | Chỉ lưu một cờ làm chậm luồng hit-test (`liva-desktop/src-tauri/src/lib.rs#set_eco_mode`) | **[THIẾU]** — 0 call-site trong `liva-ui/src` |
 | | `open_dashboard` | Hiện hoặc dựng lại dashboard | **[OK]** |
-| | `open_setup` | Mở cửa sổ setup (`liva-desktop/src-tauri/src/lib.rs#open_setup`) | **[THIẾU]** — 0 call-site trong `liva-ui/src`; setup chỉ mở tự động lúc khởi động |
+| | `open_setup` | Mở cửa sổ setup (`liva-desktop/src-tauri/src/lib.rs#open_setup`); phải là lệnh `async`, vì tạo cửa sổ trong lệnh đồng bộ làm kẹt app trên Windows | **[OK]** — nút tải model trong Cài đặt của dashboard; widget không có quyền nên lùi về `open_dashboard` |
 | | `get_global_shortcut_status` | Chỉ cửa sổ `dashboard` (`liva-desktop/src-tauri/src/lib.rs#authorize_dashboard_only_command`): trả trạng thái đăng ký phím tắt toàn cục duy nhất `Ctrl+Shift+S` (`liva-desktop/src-tauri/src/lib.rs#GLOBAL_SENSORY_SHORTCUT`, đăng ký phía Rust với `tauri-plugin-global-shortcut` và phát `liva:global-sensory-capture` tới `widget`; xung đột phím chỉ ghi cảnh báo và báo lên Cài đặt, không làm chết app). Song song, `tauri-plugin-autostart` khởi tạo với mặc định tắt (`liva-desktop/src-tauri/src/lib.rs#AUTOSTART_DEFAULT_ENABLED`) | **[OK]** |
 | | `get_timer_notification_enabled`, `set_timer_notification_enabled` | Chỉ cửa sổ `dashboard` (`liva-desktop/src-tauri/src/lib.rs#authorize_dashboard_only_command`): đọc/lưu bền tuỳ chọn thông báo hệ thống cho hẹn giờ và báo thức (`liva-desktop/src-tauri/src/lib.rs#TimerNotificationState::set_enabled`, mặc định bật). Bộ chuyển tiếp `liva-desktop/src-tauri/src/lib.rs#spawn_timer_notification_forwarder_with` chỉ gửi thông báo hệ thống khi đang bật và không có cửa sổ Lyra nào ở trước mặt (`liva-desktop/src-tauri/src/lib.rs#should_send_timer_notification`), mỗi hẹn giờ tối đa một lần, không gửi loại thông báo nào khác | **[OK]** |
 | Vault | `vault_secret_present`, `store_vault_secret`, `delete_vault_secret` | Kiểm/lưu/xoá bí mật trong `liva_vault.app` (`liva-desktop/src-tauri/src/lib.rs#store_vault_secret`) | **[OK]** |
@@ -100,7 +100,7 @@ Bộ cài NSIS, cài theo người dùng hiện tại, tiếng Việt và tiến
 ## 9. Hạn chế đã biết
 
 - System tray có từ K33 (không còn là hạn chế): `liva-desktop/src-tauri/Cargo.toml` bật feature `tray-icon` của `tauri`; `liva-desktop/src-tauri/src/lib.rs#setup_system_tray` dựng biểu tượng `lyra-tray` với menu Mở/Ẩn/Thoát, và `liva-desktop/src-tauri/src/lib.rs#window_close_policy` làm nút đóng cửa sổ `dashboard` chỉ ẩn cửa sổ (`ClosePolicy::HideInstead`) cho tới khi chọn Thoát ở tray (test `liva-desktop/src-tauri/src/lib.rs#k33_tray_quit_tests`).
-- `set_eco_mode`, `open_setup`, `toggle_ghost_mode` và hai sự kiện Eco Mode là mã mồ côi trên bản build (mục 4, 5 và 7).
+- `set_eco_mode`, `toggle_ghost_mode` và hai sự kiện Eco Mode là mã mồ côi trên bản build (mục 4, 5 và 7).
 - Dashboard có quyền gọi `cua:query_audit_logs` nhưng chưa có màn hình nào hiển thị sổ kiểm toán CUA (xem [liva-cua](05-liva-cua.md)).
 - Ghost Mode dựa trên thăm dò định kỳ, nên trạng thái click xuyên qua có thể trễ tới một chu kỳ (30–500 ms khi có vùng tương tác; 1000 ms khi widget ẩn hoặc danh sách vùng rỗng; dài hơn ở Eco Mode) sau khi con trỏ đổi vùng.
 

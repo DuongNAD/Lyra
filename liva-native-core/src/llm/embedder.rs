@@ -271,25 +271,15 @@ pub fn compute_model_id_from_file(onnx_path: &Path) -> Result<String, String> {
 /// mà còn chậm.
 const MAX_TOKENS: usize = 512;
 
-/// Resolve thư mục model: env override, rồi `models/embedding` với fallback
-/// `../` và `../../` (cwd khác nhau tuỳ điểm vào — repo root, liva-native-core,
-/// hay liva-desktop/src-tauri).
+/// Resolve thư mục model: env override, rồi `models/embedding` dò như mọi model
+/// khác, gồm cả nơi màn cài lưu tệp tải về (bản cài không chạy từ cây nguồn).
 pub fn resolve_model_dir() -> PathBuf {
     if let Ok(p) = std::env::var("LIVA_EMBEDDING_MODEL_DIR")
         && !p.trim().is_empty()
     {
         return PathBuf::from(p);
     }
-    for candidate in [
-        PathBuf::from("models/embedding"),
-        PathBuf::from("../models/embedding"),
-        PathBuf::from("../../models/embedding"),
-    ] {
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    PathBuf::from("models/embedding")
+    crate::resolve_resource_path("models/embedding")
 }
 
 /// Thread-safe wrapper around `ort::Session`: một `Mutex` bảo vệ phiên suy luận.

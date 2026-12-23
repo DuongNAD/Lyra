@@ -93,9 +93,14 @@ describe("useAvatarLocomotion", () => {
     const loco = useAvatarLocomotion({ start: { x: 0.5, y: 1 } });
     loco.jump();
 
-    // 30 tick ≈ 0,5 s — vẫn còn trong quãng bay 0,62 s
+    // Nhún lấy đà 0,25 s: đã vào trạng thái nhảy nhưng chân chưa rời đất
+    const crouch = run(loco, 0.2);
+    expect(crouch).toMatchObject({ state: "jump", airborne: true });
+    expect(crouch.y).toBeCloseTo(1, 5);
+
+    // Thêm 0,3 s — còn trong quãng bay (đáp ở 0,61 s)
     const heights: number[] = [];
-    for (let i = 0; i < 30; i++) heights.push(loco.update(1 / 60).y);
+    for (let i = 0; i < 18; i++) heights.push(loco.update(1 / 60).y);
 
     const peak = Math.min(...heights); // y nhỏ = cao hơn trên màn hình
     expect(peak).toBeLessThan(1); // có rời mặt đất
@@ -163,6 +168,14 @@ describe("useAvatarLocomotion", () => {
     loco.stop();
     const stopped = run(loco, 30);
     expect(stopped.state).toBe("idle");
+  });
+
+  it("tự đi thì chỉ đi bộ, không bao giờ chạy, kể cả khi số ngẫu nhiên nhỏ", () => {
+    const loco = useAvatarLocomotion({ start: { x: 0.9, y: 1 }, random: () => 0.1 });
+    loco.setWander(true);
+    const states = new Set<string>();
+    for (let i = 0; i < 60 * 30; i++) states.add(loco.update(1 / 60).state);
+    expect([...states].sort()).toEqual(["idle", "walk"]);
   });
 
   it("đi lang thang luôn bám sát mặt phẳng sàn thay vì bay lơ lửng giữa trời", () => {

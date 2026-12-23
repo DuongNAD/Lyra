@@ -17,6 +17,8 @@
  * - Full backward compatibility with Use3DModelReturn and AvatarEngineApi
  */
 
+import { maxRenderPixels } from '../utils/renderPixelBudget';
+import type { GroundWeather } from '../utils/groundWeather';
 import { ref, shallowRef, computed, unref, onUnmounted, getCurrentInstance, type Ref } from 'vue';
 import type * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
@@ -86,6 +88,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_SCREEN_POS'; nx: number; ny: number }
   | { type: 'SET_SCREEN_POSITION'; nx: number; ny: number }
   | { type: 'SET_SCALE'; scale: number }
+  | { type: 'SET_GROUND'; weather: GroundWeather | null }
   | { type: 'SET_FACING'; direction: 1 | -1; turned: boolean }
   | { type: 'SET_LOCOMOTION'; state: LocomotionState; motionWeight?: number }
   | { type: 'LOCOMOTION_MOVE_TO'; x: number; y: number; run?: boolean }
@@ -159,6 +162,7 @@ export type AvatarWorkerOutbound =
       conversational?: ConversationalBehaviorSnapshot;
     }
   | { type: 'CAMERA_FRAMING_UPDATED'; snapshot: CupCameraFramingSnapshot }
+  | { type: 'GRAPHICS_RESET' }
   | { type: 'ERROR'; message: string; stack?: string };
 
 // ═══════════════════════════════════════════════════════
@@ -384,10 +388,7 @@ export function checkOffscreenCanvasSupport(): boolean {
   );
 }
 
-/** Trần tổng số pixel vẽ giống `use3DModel.ts` (1920×1080) để không quá tải GPU trên màn 4K/HiDPI. */
-export const MAX_RENDER_PIXELS = 1920 * 1080;
-
-/** Tính DPR bị kẹp theo trần `MAX_RENDER_PIXELS` (và trần `maxRenderScale` của hồ sơ hiển thị nếu có) cho cả `INIT` lẫn `RESIZE`. */
+/** Tính DPR bị kẹp theo trần `maxRenderPixels()` (và trần `maxRenderScale` của hồ sơ hiển thị nếu có) cho cả `INIT` lẫn `RESIZE`. */
 export function getRenderPixelRatio(
   width: number,
   height: number,
@@ -402,7 +403,7 @@ export function getRenderPixelRatio(
       : typeof window !== 'undefined'
         ? Math.min(Math.max(window.devicePixelRatio || 1, 1), 2)
         : 1;
-  const unclamped = Math.min(baseDpr, Math.sqrt(MAX_RENDER_PIXELS / (safeWidth * safeHeight)));
+  const unclamped = Math.min(baseDpr, Math.sqrt(maxRenderPixels() / (safeWidth * safeHeight)));
   if (typeof maxRenderScale === 'number' && Number.isFinite(maxRenderScale) && maxRenderScale > 0) {
     return Math.min(unclamped, maxRenderScale);
   }
@@ -546,6 +547,8 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   frameTimeMs: Ref<number>;
   interactiveBounds: Ref<ScreenBoundsRect | null>;
   error: Ref<string | null>;
+  /** Tăng mỗi lần hệ điều hành dựng lại đồ hoạ: ảnh của model đã mất, phải nạp lại model. */
+  graphicsResetCount: Ref<number>;
 
   // Lifecycle & High-Resolution Clock Sync APIs
   setListening: (active: boolean) => void;
@@ -596,6 +599,7 @@ export function useAvatarWorkerBridge(
   const frameTimeMs = ref(16.6);
   const interactiveBounds = ref<ScreenBoundsRect | null>(null);
   const error = ref<string | null>(null);
+  const graphicsResetCount = ref(0);
 
   // Fallback Reference (lazy dynamic import so main thread skips vendor-three + use3DModel when OffscreenCanvas worker is active)
   let fallbackModel: Use3DModelReturn | null = null;
@@ -702,6 +706,7 @@ export function useAvatarWorkerBridge(
   let avatarScreenX = 0.5;
   let avatarScreenY = 1.0;
   let avatarScale = 0.45;
+  let groundWeather: GroundWeather | null = null;
   const activeAnimationClips = new Set<AvatarClipState>();
   let lastWorkerBlinkTelemetry: BlinkTelemetrySnapshot | null = null;
   let lastWorkerCameraFraming: CupCameraFramingSnapshot | null = null;
@@ -970,6 +975,10 @@ export function useAvatarWorkerBridge(
         }
         break;
 
+      case 'GRAPHICS_RESET':
+        graphicsResetCount.value += 1;
+        break;
+
       case 'CAMERA_FRAMING_UPDATED':
         lastWorkerCameraFraming = msg.snapshot;
         break;
@@ -1154,6 +1163,9 @@ export function useAvatarWorkerBridge(
       if (avatarScale !== 0.45) {
         postToWorker({ type: 'SET_SCALE', scale: avatarScale });
       }
+      if (groundWeather) {
+        postToWorker({ type: 'SET_GROUND', weather: groundWeather });
+      }
       if (currentRimState !== 'idle') {
         postToWorker({ type: 'SET_RIM_STATE', state: currentRimState });
       }
@@ -1195,9 +1207,26 @@ export function useAvatarWorkerBridge(
     }
   }
 
+  /** Đường vẽ trên main thread; canvas đã chuyển cho worker thì sự kiện do worker báo. */
+  function initFallbackRenderer(canvasEl: HTMLCanvasElement, width: number, height: number) {
+    if (canvasEl !== watchedCanvas) {
+      watchedCanvas?.removeEventListener?.('webglcontextrestored', onFallbackContextRestored);
+      canvasEl.addEventListener?.('webglcontextrestored', onFallbackContextRestored);
+      watchedCanvas = canvasEl;
+    }
+    runFallback((m) => m.initRenderer(canvasEl, width, height));
+  }
+
+  let watchedCanvas: HTMLCanvasElement | null = null;
+  function onFallbackContextRestored() {
+    const model = fallbackModel?.vrm.value;
+    if (model) model.scene.visible = false;
+    graphicsResetCount.value += 1;
+  }
+
   function initRenderer(canvasEl: HTMLCanvasElement, width: number, height: number) {
     if (!isSupported.value) {
-      runFallback((m) => m.initRenderer(canvasEl, width, height));
+      initFallbackRenderer(canvasEl, width, height);
       return;
     }
 
@@ -1208,7 +1237,7 @@ export function useAvatarWorkerBridge(
 
     const success = initBridge(canvasEl, width, height);
     if (!success) {
-      runFallback((m) => m.initRenderer(canvasEl, width, height));
+      initFallbackRenderer(canvasEl, width, height);
     }
   }
 
@@ -1244,6 +1273,15 @@ export function useAvatarWorkerBridge(
       return;
     }
     postToWorker({ type: 'SET_SCALE', scale: avatarScale });
+  }
+
+  function setGround(weather: GroundWeather | null) {
+    groundWeather = weather ? { kind: weather.kind, isDay: weather.isDay } : null;
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setGround(groundWeather));
+      return;
+    }
+    postToWorker({ type: 'SET_GROUND', weather: groundWeather });
   }
 
   function setFacing(direction: 1 | -1, turned: boolean) {
@@ -1322,6 +1360,11 @@ export function useAvatarWorkerBridge(
       return;
     }
     postToWorker({ type: 'PLAY_GESTURE', name });
+  }
+
+  /** Worker tự chặn nhảy theo tâm trạng; chỉ đường dự phòng cần hỏi ở luồng chính. */
+  function allowsJump(): boolean {
+    return fallbackModel?.allowsJump?.() ?? true;
   }
 
   function setInspecting(active: boolean) {
@@ -1758,6 +1801,8 @@ export function useAvatarWorkerBridge(
   }
 
   function dispose(disposeOptions?: AvatarWorkerDisposeOptions): void {
+    watchedCanvas?.removeEventListener?.('webglcontextrestored', onFallbackContextRestored);
+    watchedCanvas = null;
     detachVisibilityListener();
     detachPageHideListener();
     detachFootPlantSync();
@@ -1827,6 +1872,7 @@ export function useAvatarWorkerBridge(
   return {
     // Reactive State
     isSupported,
+    graphicsResetCount,
     isWorkerActive,
     isLoaded,
     isLoading,
@@ -1853,6 +1899,7 @@ export function useAvatarWorkerBridge(
     resize,
     setScreenPosition,
     setScale,
+    setGround,
     setFacing,
     setLocomotionState,
     stepLocomotion,
@@ -1883,6 +1930,7 @@ export function useAvatarWorkerBridge(
     },
     setDangleState,
     playGesture,
+    allowsJump,
     setInspecting,
     setThinking,
     setListening,

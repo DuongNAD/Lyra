@@ -638,6 +638,13 @@ describe('avatarWorker.ts', () => {
     runFrames(60);
     expect(values.sad).toBe(0);
 
+    // Vừa buồn xong (còn dư âm): bấm vào chỉ được `relaxed` nhẹ, không loé mặt vui.
+    await dispatchWorkerMessage({ type: 'TRIGGER_MOTION' });
+    runFrames(2);
+    expect(values.relaxed).toBeGreaterThan(0);
+    expect(values.happy ?? 0).toBe(0);
+    runFrames(130); // hết 12 s dư âm
+
     // Trước đây mỗi TRIGGER_MOTION gọi setValue một lần rồi bỏ đó → kẹt mãi.
     for (let i = 0; i < 5; i++) {
       await dispatchWorkerMessage({ type: 'TRIGGER_MOTION' });
