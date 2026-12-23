@@ -1,7 +1,7 @@
 ---
 title: "Đồ vật ánh sáng (23/12/2026): màn hình ảo (V-1, đã làm trên Mac), ghế và tách trà (kế hoạch)"
 updated: 2026-12-23
-commit: 5bbef95dc
+commit: c992b0d0a
 status: living
 covers:
   - liva-ui/src/components/ToolPanel.vue
