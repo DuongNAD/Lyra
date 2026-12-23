@@ -228,51 +228,54 @@ pub(super) fn has_word(tokens: &[String], word: &str) -> bool {
 /// Không nhận "hỏi": "hỏi tiết 3 học gì" là chuyện khác.
 const THOI_NGHE_NHAM: [&str; 5] = ["hời", "ời", "thơi", "thới", "trời"];
 
-/// Có một trong các từ này thì "bao nhiêu độ" không hỏi về trời.
-const DO_CUA_VAT_KHAC: [&str; 7] = ["hoà", "hòa", "máy", "tủ", "sốt", "góc", "nước"];
+/// "Trời tiết lộ…", "trời tiết kiệm…" là từ ghép khác.
+const TU_GHEP_SAU_TIET: [&str; 6] = ["lộ", "kiệm", "chế", "học", "mục", "canh"];
 
-/// Địa điểm đứng trước "bao nhiêu độ" / "mấy độ": "hôm nay Hà Nội bao nhiêu độ" → "Hà Nội".
-fn dia_diem_truoc_so_do(goc: &[&str]) -> Option<String> {
-    let tu: Vec<String> = goc
-        .iter()
-        .map(|t| {
-            t.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        })
+/// Từ được phép đứng cạnh "bao nhiêu độ" / "mấy độ" trong câu hỏi về trời.
+#[rustfmt::skip]
+const TU_DEM_HOI_DO: [&str; 34] = [
+    "hôm", "nay", "hiện", "tại", "bây", "giờ", "lúc", "này", "ngoài", "trong", "trời", "đang", "là",
+    "thì", "ở", "nhiệt", "độ", "bao", "nhiêu", "mấy", "khoảng", "cho", "tôi", "mình", "biết", "xem",
+    "hỏi", "vậy", "thế", "nhỉ", "nhé", "ạ", "c", "lyra",
+];
+
+/// Địa danh một tiếng: đứng đầu câu thì chữ hoa không phân biệt được với từ thường.
+const DIA_DANH_MOT_TIENG: [&str; 3] = ["huế", "vinh", "pleiku"];
+
+/// Câu hỏi nhiệt độ ngoài trời: `Some(địa điểm)` khi MỌI từ ngoài câu hỏi đều là từ đệm hoặc tên
+/// riêng. Nhiều thứ khác cũng tính bằng độ (lò nướng, rượu, độ chai pin, sốt), nên có một từ lạ là
+/// bỏ qua: nhận nhầm thì người dùng nhận thẻ thời tiết cho câu hỏi khác.
+fn hoi_do_ngoai_troi(text: &str) -> Option<Option<String>> {
+    let tu: Vec<(&str, String)> = text
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|t| !t.is_empty())
+        .map(|t| (t, t.to_lowercase()))
         .collect();
-    let la_tu_dem = |i: usize| {
-        matches!(
-            tu[i].as_str(),
-            "" | "hôm"
-                | "nay"
-                | "hiện"
-                | "tại"
-                | "bây"
-                | "giờ"
-                | "lúc"
-                | "ngoài"
-                | "trời"
-                | "đang"
-                | "là"
-                | "thì"
-                | "ở"
-                | "nhiệt"
-                | "độ"
-                | "cho"
-                | "tôi"
-                | "mình"
-                | "biết"
-                | "xem"
-        )
+    let co = |cum: &[&str]| {
+        tu.windows(cum.len())
+            .any(|w| w.iter().map(|(_, t)| t.as_str()).eq(cum.iter().copied()))
     };
-    let het = (0..tu.len()).find(|&i| {
-        let sau = tu[i..].iter().map(String::as_str);
-        sau.clone().take(3).eq(["bao", "nhiêu", "độ"]) || sau.take(2).eq(["mấy", "độ"])
-    })?;
-    let cuoi = (0..het).rev().find(|&i| !la_tu_dem(i))?;
-    let dau = (0..cuoi).rev().find(|&i| la_tu_dem(i)).map_or(0, |i| i + 1);
-    let ten = goc[dau..=cuoi].join(" ");
-    Some(ten.trim_matches(|c: char| !c.is_alphanumeric()).to_string())
+    if !(co(&["bao", "nhiêu", "độ"]) || co(&["mấy", "độ"])) {
+        return None;
+    }
+    let ten: Vec<usize> = (0..tu.len())
+        .filter(|&i| !TU_DEM_HOI_DO.contains(&tu[i].1.as_str()))
+        .collect();
+    let (Some(&dau), Some(&cuoi)) = (ten.first(), ten.last()) else {
+        let ve_troi =
+            co(&["hôm", "nay"]) || co(&["hiện", "tại"]) || co(&["bây", "giờ"]) || co(&["trời"]);
+        return ve_troi.then_some(None);
+    };
+    let la_ten_rieng = cuoi - dau + 1 == ten.len()
+        && ten
+            .iter()
+            .all(|&i| tu[i].0.chars().next().is_some_and(char::is_uppercase))
+        && (ten.len() > 1 || dau > 0 || DIA_DANH_MOT_TIENG.contains(&tu[dau].1.as_str()));
+    la_ten_rieng.then(|| {
+        let ten: Vec<&str> = tu[dau..=cuoi].iter().map(|(t, _)| *t).collect();
+        Some(ten.join(" "))
+    })
 }
 
 /// Tách ý định và địa điểm thời tiết nếu có.
@@ -280,18 +283,17 @@ fn dia_diem_truoc_so_do(goc: &[&str]) -> Option<String> {
 /// Bỏ sót một câu hỏi thời tiết không chỉ là thiếu tính năng: câu rơi xuống LLM và model tự bịa
 /// nhiệt độ (đo trên E4B ngày 23/12/2026: 7/8 lượt với "Hời tiết Hà Nội hôm nay thế nào").
 pub(super) fn tach_thoi_tiet(text: &str, tokens: &[String]) -> Option<Option<String>> {
-    let nghe_nham = tokens
-        .windows(2)
-        .any(|w| w[1] == "tiết" && THOI_NGHE_NHAM.contains(&w[0].as_str()));
-    let hoi_so_do = (has_phrase(tokens, &["bao", "nhiêu", "độ"])
-        || has_phrase(tokens, &["mấy", "độ"]))
-        && (has_phrase(tokens, &["hôm", "nay"])
-            || has_phrase(tokens, &["hiện", "tại"])
-            || has_phrase(tokens, &["bây", "giờ"])
-            || has_word(tokens, "trời"))
-        && !DO_CUA_VAT_KHAC.iter().any(|w| has_word(tokens, w));
+    if let Some(dia_diem) = hoi_do_ngoai_troi(text) {
+        return Some(dia_diem);
+    }
+    let nghe_nham = tokens.windows(2).enumerate().any(|(i, w)| {
+        w[1] == "tiết"
+            && THOI_NGHE_NHAM.contains(&w[0].as_str())
+            && !tokens
+                .get(i + 2)
+                .is_some_and(|sau| TU_GHEP_SAU_TIET.contains(&sau.as_str()))
+    });
     let la_thoi_tiet = nghe_nham
-        || hoi_so_do
         || has_phrase(tokens, &["thời", "tiết"])
         || has_phrase(tokens, &["dự", "báo", "thời", "tiết"])
         || has_phrase(tokens, &["nhiệt", "độ"])
@@ -310,11 +312,6 @@ pub(super) fn tach_thoi_tiet(text: &str, tokens: &[String]) -> Option<Option<Str
         .iter()
         .map(|t| crate::wake::normalize_for_match(t))
         .collect();
-
-    // 0. "Hà Nội bao nhiêu độ": địa điểm đứng trước câu hỏi
-    if hoi_so_do && let Some(dia_diem) = dia_diem_truoc_so_do(&goc) {
-        return Some(Some(dia_diem));
-    }
 
     // 1. Tìm sau "ở", "tại", "khu vực"
     for i in 0..gap.len() {
@@ -596,6 +593,8 @@ mod tests {
             ("Trời ở Huế hôm nay bao nhiêu độ", Some("Huế")),
             ("Hôm nay bao nhiêu độ ở Đà Nẵng", Some("Đà Nẵng")),
             ("Ngoài trời đang mấy độ?", None),
+            ("Huế hôm nay mấy độ", Some("Huế")),
+            ("Thành phố Hồ Chí Minh bây giờ nhiệt độ thế nào", None),
         ] {
             assert_eq!(
                 route_intent(cau),
@@ -612,6 +611,14 @@ mod tests {
             "Hôm nay con sốt bao nhiêu độ thì phải đi khám?",
             "Góc vuông là bao nhiêu độ",
             "Hôm nay nên để điều hoà mấy độ",
+            "Hôm nay bé nóng đến mấy độ?",
+            "Bé nóng đến mấy độ hôm nay",
+            "Lò nướng bây giờ bao nhiêu độ",
+            "Hôm nay pha trà mấy độ thì ngon",
+            "Rượu này mấy độ hôm nay",
+            "Pin hôm nay còn mấy độ chai",
+            "Trời tiết lộ cho tôi điều gì?",
+            "Trời, tiết kiệm điện kiểu gì",
         ] {
             assert!(
                 !matches!(route_intent(cau), Intent::Weather { .. }),
