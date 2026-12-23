@@ -267,30 +267,25 @@ function solveFrame(
   const knuckle = V(s * arm.hand, 0, 0).applyQuaternion(pose.world).add(pose.wrist);
   let upper = pose.upper;
   let swing = frame.swing;
-  let bend = Math.min(frame.bend, ARM_LIMITS.elbow);
   let world = pose.world;
-  let fore = previous;
-  let hand = new THREE.Quaternion();
   for (let pass = 0; pass < 6; pass += 1) {
     const foreArm = mul(upper, swing);
-    fore = splitTwist(foreArm, world, previous);
-    const frameQ = mul(foreArm, rx(fore));
-    hand = limitedWrist(side, mul(inv(frameQ), world), flexMax);
-    world = mul(frameQ, hand);
+    const frameQ = mul(foreArm, rx(splitTwist(foreArm, world, previous)));
+    world = mul(frameQ, limitedWrist(side, mul(inv(frameQ), world), flexMax));
     // Đặt lại cổ tay để khớp gốc ngón đứng yên với hướng bàn tay mới.
     const goal = knuckle.clone().sub(V(s * arm.hand, 0, 0).applyQuaternion(world));
     const d = clamp(goal.length(), Math.abs(arm.upper - arm.lower) + 0.02, arm.upper + arm.lower - 1e-4);
     const cos = (d * d - arm.upper ** 2 - arm.lower ** 2) / (2 * arm.upper * arm.lower);
-    bend = Math.min(ARM_LIMITS.elbow, Math.acos(clamp(cos, -1, 1)) / RAD);
+    const bend = Math.min(ARM_LIMITS.elbow, Math.acos(clamp(cos, -1, 1)) / RAD);
     swing = bent(side, frame.swing, bend);
     const now = V(s * arm.upper, 0, 0).applyQuaternion(upper)
       .add(V(s * arm.lower, 0, 0).applyQuaternion(mul(upper, swing)));
     upper = new THREE.Quaternion().setFromUnitVectors(now.normalize(), goal.normalize()).multiply(upper);
   }
   const foreArm = mul(upper, swing);
-  fore = splitTwist(foreArm, world, previous);
+  const fore = splitTwist(foreArm, world, previous);
   const frameQ = mul(foreArm, rx(fore));
-  hand = limitedWrist(side, mul(inv(frameQ), world), flexMax);
+  const hand = limitedWrist(side, mul(inv(frameQ), world), flexMax);
   return { upper, lower: mul(swing, rx(fore)), hand, fore };
 }
 

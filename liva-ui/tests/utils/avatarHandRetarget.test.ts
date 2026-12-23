@@ -52,7 +52,7 @@ const scaled = (change: Partial<Record<string, [number, number, number]>>): Hand
 const LOW = (() => {
   const rig: Record<string, [number, number, number]> = {};
   for (const [name, p] of Object.entries(AUTHORING_RIG)) {
-    const arm = /Arm|Hand|Middle|Shoulder/.test(name);
+    const arm = /Arm|Hand|Middle|Index|Shoulder/.test(name);
     rig[name] = [arm ? p[0] * 0.93 : p[0], arm ? p[1] - 0.045 : p[1], p[2]];
   }
   return rig;
@@ -206,5 +206,69 @@ describe('avatarHandRetarget', () => {
     for (const name of AUTHORED_ON_REFERENCE) {
       expect(existsSync(resolve(process.cwd(), 'public/animations/lyra', `${name}.vrma`)), name).toBe(true);
     }
+  });
+
+  /** Vị trí một chuỗi xương ở khung khoá 0, tính lại độc lập. */
+  function place(rig: HandRig, c: RetargetedClip, chain: string[]): THREE.Vector3 {
+    const tracks = c.tracks as unknown as Tracks;
+    const world = new THREE.Quaternion();
+    const at = new THREE.Vector3(...(rig.hips as [number, number, number]));
+    let last = 'hips';
+    for (const bone of ['spine', 'chest', 'upperChest', ...chain]) {
+      const step = new THREE.Vector3(...(rig[bone] as [number, number, number]))
+        .sub(new THREE.Vector3(...(rig[last] as [number, number, number])));
+      at.add(step.applyQuaternion(world));
+      const v = tracks[bone]?.values;
+      if (v) world.multiply(new THREE.Quaternion().fromArray(v, 0));
+      last = bone;
+    }
+    return at;
+  }
+  const arm = (s: string, ...rest: string[]) => ['Shoulder', 'UpperArm', 'LowerArm', 'Hand', ...rest].map((n) => `${s}${n}`);
+  const palm = (rig: HandRig, c: RetargetedClip, s: string) =>
+    place(rig, c, arm(s)).lerp(place(rig, c, arm(s, 'MiddleProximal')), 0.6);
+
+  it('hai lòng bàn tay chắp trước ngực: khoảng hở trên thân khác giữ nguyên dưới 4 mm', () => {
+    // Giải ngược tư thế chắp tay trên khung chuẩn: khuỷu ra ngoài, hai lòng bàn tay sát nhau trước ngực.
+    const key = (side: 1 | -1) => {
+      const s = side === 1 ? 'left' : 'right';
+      const shoulder = new THREE.Vector3(...(AUTHORING_RIG[`${s}UpperArm`] as [number, number, number]));
+      const axis = new THREE.Vector3(side, 0, 0);
+      const elbow = new THREE.Vector3(side * 0.17, 1.13, 0.06);
+      const wrist = new THREE.Vector3(side * 0.012, 1.21, 0.2);
+      const u = new THREE.Quaternion().setFromUnitVectors(axis, elbow.clone().sub(shoulder).normalize());
+      const l = new THREE.Quaternion().setFromUnitVectors(axis, wrist.clone().sub(elbow).normalize().applyQuaternion(u.clone().invert()));
+      const h = new THREE.Quaternion().setFromUnitVectors(axis, new THREE.Vector3(0, 1, 0.1).normalize().applyQuaternion(u.clone().multiply(l).invert()));
+      return { [`${s}UpperArm`]: u, [`${s}LowerArm`]: l, [`${s}Hand`]: h };
+    };
+    const tracks = Object.fromEntries(Object.entries({ ...key(1), ...key(-1) })
+      .map(([bone, q]) => [bone, { times: [0], values: q.toArray() }]));
+    const pray = { name: 'thu', duration: 1, tracks } as unknown as RetargetedClip;
+    const gap = (rig: HandRig, c: RetargetedClip) => palm(rig, c, 'left').sub(palm(rig, c, 'right'));
+    const wanted = gap(AUTHORING_RIG, pray);
+    expect(wanted.length()).toBeLessThan(0.04);
+    // Thân vai rộng hơn: giữ nguyên góc khớp thì hai tay tách ra.
+    const wide: HandRig = Object.fromEntries(Object.entries(LOW).map(([bone, p]) =>
+      [bone, [p[0] + (bone.startsWith('left') ? 0.02 : bone.startsWith('right') ? -0.02 : 0), p[1], p[2]]]));
+    expect(gap(wide, pray).distanceTo(wanted)).toBeGreaterThan(0.02);
+    expect(gap(wide, retargetHandsToBody(pray, wide)).distanceTo(wanted)).toBeLessThan(0.004);
+  });
+
+  it('ngón trỏ duỗi là điểm chạm: đầu ngón về đúng chỗ trên mặt của thân thấp vai', () => {
+    const c = toMouth();
+    const tracks = c.tracks as unknown as Tracks;
+    // Gập cả ba đốt ngón giữa để chỉ còn ngón trỏ duỗi ra.
+    for (const bone of ['rightMiddleProximal', 'rightMiddleIntermediate', 'rightMiddleDistal']) {
+      const q = quat(0, 0, -1.6).toArray();
+      tracks[bone] = { times: [0, 1], values: [...q, ...q] };
+    }
+    const chain = arm('right', 'IndexProximal', 'IndexIntermediate', 'IndexDistal');
+    const tip = (rig: HandRig, x: RetargetedClip) => {
+      const end = place(rig, x, chain);
+      return end.clone().add(end).sub(place(rig, x, chain.slice(0, -1)));
+    };
+    const wanted = tip(AUTHORING_RIG, c);
+    expect(tip(LOW, c).distanceTo(wanted)).toBeGreaterThan(0.012);
+    expect(tip(LOW, retargetHandsToBody(c, LOW)).distanceTo(wanted)).toBeLessThan(0.01);
   });
 });
