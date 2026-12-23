@@ -120,3 +120,32 @@ describe('avatarDirectorRuntime', () => {
     expect(r.runtime.amplitude()).toBeGreaterThan(1);
   });
 });
+
+describe('màn ảo đang mở', () => {
+  it('không động tác rảnh nào chạy dù chờ lâu; đóng màn thì lịch rảnh chạy lại', () => {
+    const r = setup();
+    r.runtime.signals({ screen: true });
+    for (let i = 0; i < 40; i++) {
+      r.pass(15_000);
+      r.stopGesture();
+    }
+    expect(r.played).toEqual([]);
+    expect(r.runtime.gesture('fidget_butterfly' as GestureName, 'app')).toBe(false);
+    expect(r.runtime.gesture('small_stretch', 'idle')).toBe(false);
+    r.runtime.signals({ screen: false });
+    for (let i = 0; i < 40; i++) {
+      r.pass(15_000);
+      r.stopGesture();
+    }
+    expect(r.played.length).toBeGreaterThan(0);
+  });
+
+  it('màn mở giữa một động tác rảnh thì nhả nó; động tác với màn vẫn chạy', () => {
+    const r = setup();
+    r.runtime.gesture('fidget_music' as GestureName, 'app');
+    r.runtime.signals({ screen: true });
+    expect(r.animation.releaseGesture).toHaveBeenCalled();
+    r.runtime.signals({ thinking: true });
+    expect(r.runtime.gesture('holo_open' as GestureName, 'app')).toBe(true);
+  });
+});

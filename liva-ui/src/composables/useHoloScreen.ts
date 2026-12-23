@@ -130,6 +130,9 @@ export function useHoloScreen(options: UseHoloScreenOptions) {
     timer ??= setInterval(tick, TICK_MS);
   };
 
+  // Động cơ nhân vật biết màn đang mở để thôi động tác rảnh; động cơ nạp lại thì báo lại.
+  watch([open, options.engineRef], ([isOpen]) => options.engineRef.value?.setScreenOpen?.(isOpen), { flush: 'sync' });
+
   watch(options.toolPanel, (panel, previous) => {
     if (!enabled.value) return;
     if (!panel) {

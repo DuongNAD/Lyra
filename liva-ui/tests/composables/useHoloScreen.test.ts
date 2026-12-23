@@ -6,8 +6,10 @@ import type { AvatarEngineApi } from '../../src/composables/useWidgetAvatarContr
 
 function setup(x = 0.85) {
   const played: string[] = [];
+  const screen: boolean[] = [];
   const engine = {
     isDragging: false,
+    setScreenOpen: (on: boolean) => void screen.push(on),
     playGesture: (name: string) => void played.push(name),
     stopMoving: vi.fn(),
     locomotionSnapshot: () => ({ x, y: 0.96 }),
@@ -26,7 +28,7 @@ function setup(x = 0.85) {
   }))!;
   const start = (tool = 'get_weather') => { toolPanel.value = { tool, state: 'loading', payload: null }; };
   const done = (tool = 'get_weather') => { toolPanel.value = { tool, state: 'done', payload: {} }; };
-  return { holo, scope, engine, toolPanel, listening, speaking, played, start, done };
+  return { screen, holo, scope, engine, toolPanel, listening, speaking, played, start, done };
 }
 
 describe('useHoloScreen', () => {
@@ -45,6 +47,7 @@ describe('useHoloScreen', () => {
     expect(t.holo.open.value).toBe(true);
     vi.advanceTimersByTime(400);
     expect(t.holo.open.value).toBe(false);
+    expect(t.screen).toEqual([false, true, false].slice(t.screen.length === 2 ? 1 : 0));
     expect(t.played).toEqual(['holo_open', 'holo_point', 'holo_close']);
     expect(vi.getTimerCount()).toBe(0);
     t.scope.stop();

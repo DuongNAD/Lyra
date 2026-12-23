@@ -175,6 +175,8 @@ export interface Use3DModelReturn {
   setDangleState: (active: boolean, pointer?: ScruffPointer) => void;
   playGesture: (name: GestureName, source?: GestureSource) => void;
   setPending?: (active: boolean) => void;
+  /** Màn ảo đang mở: Lyra chỉ thở, chớp mắt, liếc; không chạy động tác đứng yên. */
+  setScreenOpen?: (open: boolean) => void;
   noteUserText?: (text: string) => void;
   requestMove?: (request: MoveRequest) => MoveRequest | null;
   setMoveHandler?: (handler: ((move: MoveRequest) => void) | null) => void;
@@ -1639,6 +1641,8 @@ export function use3DModel(
       isLocomotionOrDangle ||
       inspecting;
     const isCalmIdle =
+      // Đang đứng cạnh màn ảo thì không đổi tư thế; thở, chớp mắt, liếc vẫn chạy.
+      !director.memory().signals.screen &&
       !isLocomotionOrDangle &&
       !isGesturePlaying &&
       thinkingWeight <= 0.01 &&
@@ -2523,6 +2527,7 @@ export function use3DModel(
       director.gesture(name, source);
     },
     setPending: (active: boolean) => director.signals({ pending: active }),
+    setScreenOpen: (open: boolean) => director.signals({ screen: open }),
     noteUserText: (text: string) => director.userText(text),
     requestMove: director.move,
     setMoveHandler: (handler: ((move: MoveRequest) => void) | null) => {

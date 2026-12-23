@@ -53,7 +53,7 @@ Thứ tự ưu tiên: bị xách, rồi nghe và nói, rồi dùng đồ vật, 
 | Nội dung | `ToolPanel.vue`, biến thể `holo` (thời tiết, đếm ngược, danh sách tối đa 5 dòng, lỗi) |
 | Năm động tác, hai bên | `scripts/avatar-clips/clips_f.py`, `lyra_holo_{open,touch,swipe,point,close}{,_r}.vrma` |
 
-**Hành vi.** Màn hiện lần đầu khoảng 0,7 giây, gập 0,3 giây, tan 0,25 giây khi bị xách, khi nghe, hoặc khi nói quá 6 giây. Công cụ xong nhanh vẫn giữ tối thiểu 1,8 giây. Bấm đóng thì gập ngay và kết quả về sau của lượt đó bị bỏ. Trò chuyện không gọi công cụ thì không hiện màn. Công cụ tiếp theo dùng lại màn đang mở. Đứng sát mép thì màn đổi bên. Công tắc tắt nằm trong cài đặt; "giảm chuyển động" thì chỉ mờ dần.
+**Hành vi.** Màn hiện lần đầu khoảng 0,7 giây, gập 0,3 giây, tan 0,25 giây khi bị xách, khi nghe, hoặc khi nói quá 6 giây. Công cụ xong nhanh vẫn giữ tối thiểu 1,8 giây. Bấm đóng thì gập ngay và kết quả về sau của lượt đó bị bỏ. Trò chuyện không gọi công cụ thì không hiện màn. Công cụ tiếp theo dùng lại màn đang mở. Đứng sát mép thì màn đổi bên. Khi màn đang mở Lyra chỉ thở, chớp mắt và liếc: không động tác đứng yên, không ngắm bướm, không đổi tư thế, không tự đi. Công tắc tắt nằm trong cài đặt; "giảm chuyển động" thì chỉ mờ dần.
 
 **Đã đo (Chrome trên Mac).**
 
@@ -66,7 +66,8 @@ Thứ tự ưu tiên: bị xách, rồi nghe và nói, rồi dùng đồ vật, 
 **Chưa đạt.**
 
 - Đầu ngón chưa giữ được trong 1 cm trên cả ba thân. Lệch theo chiều sâu đo được (âm là thiếu tới màn): thân 12d -1,7 tới 2,8 cm; 0.2.5 -2,0 tới 1,0 cm; Taygeta 1,0 tới 4,8 cm. Màn phẳng nên trên hình người xem không thấy chiều sâu này.
-- Trên thân 0.2.5 và Taygeta, việc đặt lại tay cho chạm mặt màn làm cổ tay lệch quá giới hạn trong dữ liệu clip; lớp chặn khớp đưa về lúc chạy. Mười clip được ghi nợ `khop` trong `liva-ui/tests/assets/armJointLimits.test.ts`.
+- Trên thân 0.2.5 (bản 0.2.6 cùng khung tay) và Taygeta, việc đặt lại tay cho chạm mặt màn làm cổ tay bẻ ngang hoặc xoắn quá giới hạn trong dữ liệu clip (đo trên khung `bellatrix-0.2.6-thu5.vrm` và `taygeta-v5.vrm`); lớp chặn khớp đưa về lúc chạy, xem cận cảnh chỉ vào màn không thấy gãy cổ tay. Mười clip được ghi nợ `khop` riêng cho hai thân này trong `liva-ui/tests/assets/armJointLimits.test.ts`; thân dựng clip và khung mhjrt12d không có lỗi.
+- Ngón trỏ của Taygeta cong sẵn lúc nghỉ nên lúc đầu nhìn như nắm tay. Lúc nạp clip màn, `retargetHandsToBody` bù lại độ cong đó (đốt giữa lệch so với đốt gốc: 17 độ còn 4 độ, đo trong app).
 
 **Chưa có.** Lõi chưa phát `tool_start` cho hẹn giờ (hẹn giờ đi đường `timer:set`), nên bố cục đếm ngược chưa hiện được trong app. Thời tiết chỉ có bốn trường vì lõi trả một câu chữ. Chưa thử chế độ worker.
 

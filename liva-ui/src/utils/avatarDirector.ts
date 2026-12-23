@@ -32,6 +32,8 @@ export interface DirectorSignals {
   speaking: boolean;
   thinking: boolean;
   weather: GroundWeather | null;
+  /** Màn ảo đang mở (V-1). */
+  screen?: boolean;
 }
 
 export interface MoveRequest {

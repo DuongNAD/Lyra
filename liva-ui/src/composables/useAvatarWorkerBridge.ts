@@ -101,6 +101,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_DANGLE'; active: boolean; pointer?: { x: number; y: number } }
   | { type: 'PLAY_GESTURE'; name: GestureName; source?: GestureSource }
   | { type: 'SET_PENDING'; active: boolean }
+  | { type: 'SET_SCREEN'; open: boolean }
   | { type: 'USER_TEXT'; text: string }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_THINKING'; active: boolean }
@@ -1369,6 +1370,14 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'SET_PENDING', active });
   }
 
+  function setScreenOpen(open: boolean) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setScreenOpen?.(open));
+      return;
+    }
+    postToWorker({ type: 'SET_SCREEN', open });
+  }
+
   function noteUserText(text: string) {
     if (!isWorkerActive.value) {
       runFallback((m) => m.noteUserText?.(text));
@@ -1954,6 +1963,7 @@ export function useAvatarWorkerBridge(
     setDangleState,
     playGesture,
     setPending,
+    setScreenOpen,
     noteUserText,
     requestMove,
     setMoveHandler,

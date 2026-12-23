@@ -448,6 +448,26 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
     for (const [name, values] of Object.entries(rotations)) out[`${side}${name}`] = { times, values };
   }
 
+  // Chỉ ngón: thân có ngón trỏ cong sẵn lúc nghỉ (Taygeta) thì ngón chỉ vào màn bị quặp thêm chừng ấy.
+  if (clip.name.startsWith('lyra_holo_')) {
+    for (const side of SIDES) {
+      const bones = ['Proximal', 'Intermediate', 'Distal'].map((n) => `${side}Index${n}`);
+      if (bones.some((b) => !tracks[b]?.times.length || !source[b] || !target[b])) continue;
+      const segment = (rig: HandRig, i: number) => vec(rig[bones[i + 1]]).sub(vec(rig[bones[i]])).normalize();
+      // Đốt cuối không có xương đầu ngón nên bù như đốt giữa.
+      const fix = [0, 1, 1].map((i) => new THREE.Quaternion().setFromUnitVectors(segment(target, i), segment(source, i)));
+      bones.forEach((bone, i) => {
+        const before = i ? fix[i - 1].clone().invert() : new THREE.Quaternion();
+        const values = times.flatMap((time) => {
+          const q = before.clone().multiply(flip(sample(tracks[bone]!, time))).multiply(fix[i]);
+          flip(q);
+          return [q.x, q.y, q.z, q.w];
+        });
+        out[bone] = { times, values };
+      });
+    }
+  }
+
   if (!Object.keys(out).length) return clip;
   return { ...clip, tracks: { ...clip.tracks, ...out } as RetargetedClip['tracks'] };
 }
