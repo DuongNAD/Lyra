@@ -13,6 +13,7 @@ covers:
   - liva-ui/src/utils/avatarDirector.ts
   - liva-ui/src/utils/avatarDirectorRuntime.ts
   - liva-ui/src/composables/useVoiceTurnEvents.ts
+  - liva-ui/src/composables/footPlantIK.ts
 ---
 
 # Hành vi và tính cách của Lyra
@@ -106,10 +107,23 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 
 ## f. Đã làm và số đo (23/12/2026)
 
-- Nhánh `lead/r19-dong-tac-2` (bc90abfba) đã trộn; công tắc tự đi lại của nó bị xoá cùng phần lang thang.
-- `voice:state`, `voice:user_text`, `voice:reply_clause` đã nối (`composables/useVoiceTurnEvents.ts`); lõi chưa phát ba sự kiện này.
-- Cử chỉ đáp lại (`console`, `apologize`, `relief`, `startle`, `chuckle`) tới lúc còn đang nghe hay nghĩ thì để dành tối đa 15 s.
-- Widget thật chạy 88 s bằng đồng hồ ảo 60 Hz, Bellatrix, đường luồng chính (không phải worker): khi đứng, chân thấp nhất lệch nền từ −0,5 đến +1,0 cm; **khi đi bộ xuống tới −4,2 cm** (chưa sửa clip đi); chân đứng trượt dưới 0,4 cm; gối đổi nhiều nhất 3,8° một khung. Không đo độ trượt chân lúc đi.
-- Cổ tay: `console`, `fix_sleeve`, `chuckle`, `think_curious` có vài khung bàn tay ở trước người ngang hoặc dưới mức hông + 5 cm khi đưa tay lên (sâu nhất −4 cm, `console`). Clip đã được duyệt nên chưa loại.
-- Chưa làm: xoay thân về người dùng khi nghe; test đo từng cặp chuyển trong git; biên độ clip trên 1,0 (lớp cử chỉ khi nói thì có).
+Đo trên widget thật, đồng hồ ảo 60 Hz; chân là cổ chân thấp nhất so với dáng đứng.
 
+- Nhánh `lead/r19-dong-tac-2` (bc90abfba) đã trộn; công tắc tự đi lại của nó bị xoá cùng phần lang thang.
+- `voice:state`, `voice:user_text`, `voice:reply_clause` (kèm `emotion`, `action` tuỳ chọn) đã nối ở `composables/useVoiceTurnEvents.ts`. Khi có mệnh đề, cử chỉ tay theo chữ, không theo từng đoạn khẩu hình.
+- "Đang nghe" lấy từ `voice:state`; thiếu thì từ tiếng người dùng (`userSpeaking` ở `composables/useVoicePipeline.ts`), không phải micro đang mở.
+- Cử chỉ đáp lại (`console`, `apologize`, `relief`, `startle`, `chuckle`) tới lúc còn đang nghe hay nghĩ thì để dành tối đa 15 s.
+- Đường worker (OffscreenCanvas) và đường luồng chính cho cùng 18 quyết định với cùng kịch bản.
+- Đi bộ (`WalkFootLock`, `composables/footPlantIK.ts`):
+
+| | Bellatrix 0.2.5 | Taygeta v3b |
+|---|---|---|
+| Chân trụ so với nền, trước | −3,9 đến +0,8 cm | −4,5 đến +0,4 cm |
+| Chân trụ so với nền, sau | −0,2 đến +0,3 cm | −0,05 đến +0,21 cm |
+| Trượt chân trụ, trước (trung vị, lớn nhất) | 9,1 và 11,6 cm | 10,1 và 11,9 cm |
+| Trượt chân trụ, sau (lớn nhất cả pha, bỏ 2 khung đầu cuối) | 0,8 cm | 1,2 cm |
+
+  Nguyên nhân: clip đi không biết cỡ chân và bề rộng màn hình; chân trong clip lùi khoảng 60% quãng gốc nhân vật tiến.
+- **Còn ngoài ngưỡng:** khoảng 1 s sau khi dừng, hai chân bước thu về dáng đứng, cổ chân thấp nhất dao động −1,2 đến +1,5 cm; gối đổi tới 8,8° một khung khi đi (ngưỡng đề xuất 8°). Trượt chân đo theo phương ngang màn hình, không đo chiều sâu.
+- Cổ tay: `console`, `fix_sleeve`, `chuckle`, `think_curious` có vài khung bàn tay ở trước người dưới mức hông + 5 cm khi đưa tay lên (sâu nhất −4 cm). Clip đã được duyệt nên chưa loại.
+- Chưa làm: test đo từng cặp chuyển động tác trong git; biên độ clip trên 1,0.
