@@ -1063,6 +1063,19 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
       bFreeze.dispose();
     });
 
+    it('forwards the cup rest level and its return to normal to worker', () => {
+      const bridge = useAvatarWorkerBridge({ width: 400, height: 700 });
+      expect(bridge.initBridge(document.createElement('canvas'))).toBe(true);
+      const postSpy = MockWorker.instances[0].postMessage as ReturnType<typeof vi.fn>;
+      postSpy.mockClear();
+
+      globalFlags.LIVA_AVATAR_DEMOTE_LEVEL = 'rest';
+      expect(postSpy).toHaveBeenLastCalledWith({ type: 'SET_ECO_MODE', eco: true, demoteLevel: 'rest' });
+      globalFlags.LIVA_AVATAR_DEMOTE_LEVEL = 'normal';
+      expect(postSpy).toHaveBeenLastCalledWith({ type: 'SET_ECO_MODE', eco: false, demoteLevel: 'normal' });
+      bridge.dispose();
+    });
+
     it('forwards eco_mode_changed, avatar_demote (eco/freeze/preempted), and avatar_restore (normal) to worker', () => {
       const canvas = document.createElement('canvas');
       const bridge = useAvatarWorkerBridge({ width: 400, height: 700 });
