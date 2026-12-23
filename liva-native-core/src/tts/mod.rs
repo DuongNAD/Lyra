@@ -106,18 +106,19 @@ pub struct TtsChunker {
     dang_la_mau_dau: bool,
 }
 
-/// Dấu phẩy ở mẩu thứ hai trở đi.
-const COMMA_MIN_WORDS: usize = 6;
+/// Trần của một mẩu. Mỗi mẩu được tổng hợp riêng nên ngữ điệu gãy ở chỗ cắt: từ mẩu thứ hai chỉ
+/// cắt ở cuối câu, câu dài quá trần mới cắt, và cắt ở dấu phẩy cuối cùng đã qua.
+///
+/// Trước 23/12/2026 cắt ở mọi dấu phẩy sau 6 từ; chủ dự án nghe thấy giọng ngắt quãng ở dấu phẩy.
 const MAX_WORDS: usize = 25;
 /// Ngưỡng riêng cho mẩu ĐẦU lượt (VC-6): cắt sớm để ra tiếng sớm, nhưng không
 /// được cụt.
 ///
-/// Ngưỡng dấu phẩy từng là 2, nên "Chào bạn, mình là Lyra." bị đọc rời thành
-/// "Chào bạn," rồi "mình là Lyra.". Trần từng là 9, nên "có mưa rào vào buổi
-/// chiều" bị cắt giữa cụm. Chủ dự án nghe thử ngày 22/12/2026 và yêu cầu sửa.
+/// Ngưỡng dấu phẩy từng là 2 rồi 5, trần từng là 9 rồi 12: đều cắt câu thường ngày làm đôi. VieNeu
+/// nay phát tiếng ngay khi đang tổng hợp nên cả câu dài cũng ra tiếng sớm; ngưỡng này chỉ còn để
+/// khỏi chờ LLM viết hết một câu rất dài.
 /// Câu trọn vẹn (`.`, `!`, `?`) thì ngắn mấy cũng vẫn là một mẩu.
-const FIRST_CHUNK_COMMA_MIN_WORDS: usize = 5;
-const FIRST_CHUNK_MAX_WORDS: usize = 12;
+const FIRST_CHUNK_COMMA_MIN_WORDS: usize = 10;
 
 /// Danh sách viết tắt kết thúc bằng dấu chấm KHÔNG được cắt câu trong [`TtsChunker`] (K139).
 ///
@@ -232,20 +233,7 @@ impl TtsChunker {
         let mut chunks = Vec::new();
 
         while !self.buffer.is_empty() {
-            // Ngưỡng áp dụng CHO MẨU ĐANG DỰNG — phải đọc lại MỖI VÒNG lặp: mẫu
-            // đầu ra đời giữa chừng (cờ flip) thì các mẩu kế tiếp trong cùng lần
-            // push phải quay về luật cũ ngay.
-            let comma_min_words = if self.dang_la_mau_dau {
-                FIRST_CHUNK_COMMA_MIN_WORDS
-            } else {
-                COMMA_MIN_WORDS
-            };
-            let max_words = if self.dang_la_mau_dau {
-                FIRST_CHUNK_MAX_WORDS
-            } else {
-                MAX_WORDS
-            };
-
+            let mut last_comma = None;
             let mut split_at = None;
             let mut word_count = 0;
             let mut word_start = false;
@@ -263,26 +251,28 @@ impl TtsChunker {
                     || ch == '?'
                     || (ch == '.' && should_split_at_period(&self.buffer, idx))
                 {
-                    split_at = Some((idx + ch.len_utf8(), true));
+                    split_at = Some(idx + ch.len_utf8());
                     break;
                 }
 
-                // Comma-like punctuation splits only if we have enough words
-                if (ch == ',' || ch == ';' || ch == ':' || ch == '—')
-                    && word_count >= comma_min_words
-                {
-                    split_at = Some((idx + ch.len_utf8(), false));
-                    break;
+                if matches!(ch, ',' | ';' | ':' | '—') {
+                    last_comma = Some(idx + ch.len_utf8());
+                    // Đọc cờ ở MỖI VÒNG: mẩu đầu ra đời giữa chừng thì các mẩu kế tiếp trong
+                    // cùng lần push phải theo luật mẩu sau ngay.
+                    if self.dang_la_mau_dau && word_count >= FIRST_CHUNK_COMMA_MIN_WORDS {
+                        split_at = last_comma;
+                        break;
+                    }
                 }
 
                 // Maximum word limit
-                if word_count > max_words {
-                    split_at = Some((idx, true));
+                if word_count > MAX_WORDS {
+                    split_at = Some(last_comma.unwrap_or(idx));
                     break;
                 }
             }
 
-            if let Some((split_idx, _)) = split_at {
+            if let Some(split_idx) = split_at {
                 let chunk: String = self.buffer.drain(0..split_idx).collect();
                 let trimmed = chunk.trim().to_string();
                 if !trimmed.is_empty() {
@@ -424,6 +414,69 @@ impl TtsSynthesisPlan {
     #[cfg(test)]
     pub(crate) fn speed(&self) -> f32 {
         self.speed
+    }
+
+    /// Như [`Self::synthesize`] nhưng giao sóng qua `on_audio(đoạn, tần số lấy mẫu)` ngay khi có,
+    /// để câu dài không phải chờ tổng hợp xong mới ra tiếng.
+    ///
+    /// Chỉ VieNeu ở tốc độ 1.0 mới phát dần; giọng khác hoặc tốc độ khác giao một lần. VieNeu hỏng
+    /// giữa chừng thì báo lỗi luôn, vì đổi sang giọng dự phòng lúc đó sẽ đọc lại từ đầu câu.
+    pub(crate) fn synthesize_streaming(
+        mut self,
+        mut is_cancelled: impl FnMut() -> bool,
+        on_audio: &mut dyn FnMut(vieneu::AudioPart<'_>, u32) -> Result<(), String>,
+    ) -> Result<TtsSynthesisOutcome, String> {
+        let mut fallback_count = 0;
+        if clamp_tts_speed(self.speed) == 1.0
+            && let Some(engine) = self.vieneu.take()
+        {
+            if is_cancelled() {
+                return Err("TTS synthesis cancelled".to_string());
+            }
+            let mut started = false;
+            let result = match engine.lock() {
+                Ok(mut engine) => {
+                    let sample_rate = engine.sample_rate();
+                    engine
+                        .synthesize_streaming(
+                            &self.text,
+                            Some(&mut |part: vieneu::AudioPart<'_>| {
+                                if is_cancelled() {
+                                    return Err("TTS synthesis cancelled".to_string());
+                                }
+                                started = true;
+                                on_audio(part, sample_rate)
+                            }),
+                        )
+                        .map(|(samples, phonemes)| TtsSynthesisOutcome {
+                            samples,
+                            sample_rate,
+                            backend: TtsBackend::VieNeu,
+                            fallback_count: 0,
+                            phonemes: Some(phonemes),
+                        })
+                }
+                Err(_) => Err("VieNeu TTS mutex poisoned".to_string()),
+            };
+            match result {
+                Err(error) if !started && !is_cancelled() => {
+                    tracing::warn!(%error, "VieNeu failed before any audio; trying the next voice");
+                    fallback_count = 1;
+                }
+                done => return done,
+            }
+        }
+        let mut outcome = self.synthesize(is_cancelled)?;
+        outcome.fallback_count += fallback_count;
+        on_audio(
+            vieneu::AudioPart::whole(
+                &outcome.samples,
+                outcome.sample_rate,
+                outcome.phonemes.as_deref(),
+            ),
+            outcome.sample_rate,
+        )?;
+        Ok(outcome)
     }
 
     pub(crate) fn synthesize<F>(self, is_cancelled: F) -> Result<TtsSynthesisOutcome, String>
@@ -1305,22 +1358,22 @@ mod tests {
 
     #[test]
     fn test_chunker_comma_minimum() {
-        // ⚠️ VC-6: chunker tươi đang ở LUẬT MẪU-ĐẦU (dấu phẩy cắt từ ≥5 từ),
-        // nên mẩu đầu cắt tại dấu phẩy thứ hai (5 từ) thay vì giữ nguyên cả
-        // câu. Luật cho các mẩu SAU có test riêng bên dưới.
+        // Dấu phẩy ở từ thứ 1 và thứ 5: chưa đủ để cắt mẩu đầu.
         let mut chunker = TtsChunker::new();
-
         let chunks = chunker.push("Hello, my name is LIVA, I am your voice assistant.");
         assert_eq!(
             chunks,
-            vec!["Hello, my name is LIVA,", "I am your voice assistant."]
+            vec!["Hello, my name is LIVA, I am your voice assistant."]
         );
 
+        // Mẩu đầu dài 10 từ thì cắt ở dấu phẩy, không chờ LLM viết hết câu.
         let mut chunker2 = TtsChunker::new();
-        // 8 words before comma -> first-chunk rule (>=5) also splits here.
         let chunks2 =
-            chunker2.push("This is a very long clause right here, and then another clause");
-        assert_eq!(chunks2, vec!["This is a very long clause right here,"]);
+            chunker2.push("This is a very long clause right here for you, and then another clause");
+        assert_eq!(
+            chunks2,
+            vec!["This is a very long clause right here for you,"]
+        );
         let rem = chunker2.flush();
         assert_eq!(rem, Some("and then another clause".to_string()));
     }
@@ -1331,18 +1384,25 @@ mod tests {
         // A sentence with 30 words, should split at or before 25th word
         let sentence = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine thirty";
         let chunks = chunker.push(sentence);
-        // VC-6: mẩu ĐẦU có trần riêng 12 từ; push chỉ trả mẩu HOÀN CHỈNH nên
-        // 18 từ còn lại nằm trong buffer chờ.
         assert_eq!(chunks.len(), 1);
         let first_chunk_words: Vec<&str> = chunks[0].split_whitespace().collect();
-        assert_eq!(first_chunk_words.len(), 12);
+        assert_eq!(first_chunk_words.len(), 25);
+    }
 
-        // Các mẩu sau về luật cũ: đẩy thêm 8 từ (có khoảng trắng đầu) vượt trần
-        // 25 ⇒ cắt tại từ 26 tính cả buffer (18 + 8), một mẩu 25 từ.
-        let later = chunker.push(" alpha beta gamma delta epsilon zeta eta theta");
-        assert_eq!(later.len(), 1);
-        let later_words: Vec<&str> = later[0].split_whitespace().collect();
-        assert_eq!(later_words.len(), 25);
+    /// Câu quá trần thì cắt ở dấu phẩy gần nhất, không cắt giữa cụm từ.
+    #[test]
+    fn cau_qua_dai_cat_o_dau_phay_cuoi_cung() {
+        let mut chunker = TtsChunker::new();
+        chunker.push("Xong.");
+        let words = |n: usize| vec!["từ"; n].join(" ");
+        let sentence = format!("{}, {}, {}.", words(8), words(8), words(12));
+        assert_eq!(
+            chunker.push(&sentence),
+            vec![
+                format!("{}, {},", words(8), words(8)),
+                format!("{}.", words(12))
+            ]
+        );
     }
 
     // ════════ VC-6 — mẩu đầu của lượt cắt sớm hơn ═══════════════════
@@ -1380,10 +1440,8 @@ mod tests {
             emitted.push(rem);
         }
 
-        // Mẩu đầu ra đời ngay ở dấu phẩy đầu tiên đủ 5 từ (index 6), không chờ
-        // tới "?"; dấu phẩy sau "Chào bạn" thì chưa đủ.
-        assert_eq!(first_chunk_at_token, Some(6));
-        assert_eq!(emitted[0], "Chào bạn, mình là Lyra,");
+        // Câu 11 từ ra liền một mẩu ngay ở "?".
+        assert_eq!(first_chunk_at_token, Some(tokens.len() - 1));
         // Tổng văn bản mọi mẩu ghép lại không đổi một ký tự.
         assert_eq!(emitted.join(" "), tokens.concat());
     }
@@ -1398,17 +1456,16 @@ mod tests {
             ),
             vec![
                 "Chào bạn, mình là Lyra.",
-                "Hôm nay trời Hà Nội hơi lạnh,",
-                "khoảng mười tám độ, bạn nhớ mặc ấm nhé."
+                "Hôm nay trời Hà Nội hơi lạnh, khoảng mười tám độ, bạn nhớ mặc ấm nhé."
             ]
         );
         assert_eq!(
             tach_toan_bo(
-                "Cuối tuần này Đà Nẵng có mưa rào vào buổi chiều, nhưng sáng thì nắng đẹp."
+                "Chào bạn. Cuối tuần này Đà Nẵng có mưa rào vào buổi chiều, nhưng sáng thì nắng đẹp."
             ),
             vec![
-                "Cuối tuần này Đà Nẵng có mưa rào vào buổi chiều,",
-                "nhưng sáng thì nắng đẹp."
+                "Chào bạn.",
+                "Cuối tuần này Đà Nẵng có mưa rào vào buổi chiều, nhưng sáng thì nắng đẹp."
             ]
         );
     }
@@ -1422,33 +1479,14 @@ mod tests {
     }
 
     #[test]
-    fn mau_thu_hai_tro_di_giu_nguyen_luat_cu() {
+    fn mau_thu_hai_tro_di_khong_cat_o_dau_phay() {
+        let dau = "một hai ba bốn năm sáu bảy tám chín mười,";
         let mut chunker = TtsChunker::new();
-        assert_eq!(
-            chunker.push("Chào bạn nhé, Nam đây,"),
-            vec!["Chào bạn nhé, Nam đây,"]
-        );
+        assert_eq!(chunker.push(dau), vec![dau]);
+        assert!(chunker.push(dau).is_empty());
 
-        // Từ mẩu thứ hai: dấu phẩy sau 5 từ KHÔNG còn cắt (cần ≥6); chỉ dấu '.'
-        // kết thúc mẩu. Nếu luật mẫu-đầu vẫn còn dính thì câu này bị cắt sớm.
-        let later = chunker.push("tôi là người Hà Nội, tôi thích phở.");
-        assert_eq!(
-            later,
-            vec!["tôi là người Hà Nội, tôi thích phở.".to_string()]
-        );
-    }
-
-    #[test]
-    fn reset_tra_lai_luat_mau_dau_cho_luot_moi() {
-        let mut chunker = TtsChunker::new();
-        chunker.push("Chào bạn nhé, Nam đây,");
-        chunker.reset(); // ranh giới lượt
-
-        // Lượt mới: luật mẫu-đầu có hiệu lực trở lại.
-        assert_eq!(
-            chunker.push("Xin chào, mình là Lyra,"),
-            vec!["Xin chào, mình là Lyra,"]
-        );
+        chunker.reset(); // ranh giới lượt: luật mẩu đầu có hiệu lực trở lại
+        assert_eq!(chunker.push(dau), vec![dau]);
     }
 
     // ════════ K139 — không cắt câu sai ở dấu chấm trong số và viết tắt ═════

@@ -2052,15 +2052,7 @@ impl WebRTCActor {
                     let Some(plan) = plan else {
                         return Ok(());
                     };
-                    let outcome = plan.synthesize(is_cancelled)?;
-                    emit_part(
-                        whole(
-                            &outcome.samples,
-                            outcome.sample_rate,
-                            outcome.phonemes.as_deref(),
-                        ),
-                        outcome.sample_rate,
-                    )?;
+                    let outcome = plan.synthesize_streaming(is_cancelled, &mut emit_part)?;
                     info!(
                         turn_epoch = session_id,
                         backend = outcome.backend.as_str(),

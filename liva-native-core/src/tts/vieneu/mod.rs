@@ -76,6 +76,52 @@ impl<'a> AudioPart<'a> {
     }
 }
 
+/// Nhận từng đoạn sóng mono của [`VieNeuVoice::synthesize_streaming`].
+pub type OnAudio<'a> = dyn FnMut(AudioPart<'_>) -> Result<(), String> + 'a;
+
+/// Đoạn đầu ngắn để ra tiếng sớm.
+const STREAM_FIRST_FRAMES: usize = 10;
+/// Sinh chậm hơn mức này (giây máy trên giây tiếng) thì chờ xong cả câu rồi mới giao, vì phát dần
+/// sẽ hụt tiếng giữa câu. Máy dev đo được 0,3-0,45.
+const STREAM_MAX_RTF: f32 = 0.6;
+/// Codec chạy 12,5 khung mỗi giây.
+const FRAME_SECS: f32 = 0.08;
+/// Các giọng có sẵn đọc khoảng 250 ms mỗi âm tiết (đo Trúc Ly, 23/12/2026).
+const MS_PER_SYLLABLE: u64 = 250;
+/// Đoạn sau ngắn nhất chừng này: phải sinh xong trước khi đoạn đang phát hết.
+const STREAM_NEXT_FRAMES: usize = 12;
+
+/// Số khung mới cần có để giao đoạn kế tiếp. Mỗi lần giải mã lại từ đầu câu, nên đoạn sau dài dần
+/// cho tổng khối lượng giải mã không tăng theo bình phương.
+fn stream_step(frames_sent: usize) -> usize {
+    if frames_sent == 0 {
+        STREAM_FIRST_FRAMES
+    } else {
+        STREAM_NEXT_FRAMES.max(frames_sent / 2)
+    }
+}
+
+/// Phần đã giao của một lượt [`VieNeuVoice::synthesize_streaming`].
+struct AudioStream<'a, 'b> {
+    on_audio: &'a mut OnAudio<'b>,
+    phonemes: &'a str,
+    expected_ms: u64,
+    samples: Vec<f32>,
+    frames_sent: usize,
+    started: std::time::Instant,
+}
+
+impl AudioStream<'_, '_> {
+    /// Có `frames` khung rồi thì đã nên giao đoạn kế tiếp chưa.
+    fn is_due(&self, frames: usize) -> bool {
+        if frames - self.frames_sent < stream_step(self.frames_sent) {
+            return false;
+        }
+        let rtf = self.started.elapsed().as_secs_f32() / (frames as f32 * FRAME_SECS);
+        self.frames_sent > 0 || rtf <= STREAM_MAX_RTF
+    }
+}
+
 /// Số khung (12,5 khung/giây) hợp lý cho một câu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FrameBudget {
@@ -601,6 +647,19 @@ impl VieNeuVoice {
     ///
     /// Trả kèm chuỗi phoneme từ sea-g2p — nguyên liệu cho timeline viseme (VC-8).
     pub fn synthesize(&mut self, text: &str) -> Result<(Vec<f32>, String), String> {
+        self.synthesize_streaming(text, None)
+    }
+
+    /// Như [`Self::synthesize`], nhưng giao từng đoạn sóng cho `on_audio` ngay khi giải mã xong để
+    /// nghe được tiếng đầu mà không phải chờ cả câu. Các đoạn nối lại đúng bằng kết quả trả về.
+    /// `on_audio` trả lỗi (lượt bị huỷ) thì dừng ngay.
+    ///
+    /// Câu ngắn có trần độ dài có thể phải sinh lại từ đầu nên chỉ giao một lần, khi đã xong.
+    pub fn synthesize_streaming(
+        &mut self,
+        text: &str,
+        mut on_audio: Option<&mut OnAudio<'_>>,
+    ) -> Result<(Vec<f32>, String), String> {
         self.ensure_sessions()?;
         let phonemes = self.g2p.phonemize(&punc::apply_punc_norm(text));
         if phonemes.trim().is_empty() {
@@ -644,22 +703,74 @@ impl VieNeuVoice {
         for _ in 0..OVERRUN_RETRIES {
             let Some(cap) = budget.overrun else { break };
             if let Some(frames) =
-                self.generate_frames(&prompt_embeds, t_prompt, budget.min, Some(cap))?
+                self.generate_frames(&prompt_embeds, t_prompt, budget.min, Some(cap), None)?
             {
-                return Ok((self.decode_codes(&frames)?, phonemes));
+                let samples = self.decode_codes(&frames)?;
+                if let Some(on_audio) = on_audio.as_deref_mut() {
+                    on_audio(AudioPart::whole(
+                        &samples,
+                        self.sample_rate,
+                        Some(&phonemes),
+                    ))?;
+                }
+                return Ok((samples, phonemes));
             }
             tracing::debug!("VieNeu đọc quá dài so với câu ngắn, sinh lại");
         }
         // Lượt cuối KHÔNG có trần theo câu: thà dài còn hơn cụt chữ (giọng tự tạo
         // có thể đọc chậm thật).
+        let mut stream = on_audio.map(|on_audio| AudioStream {
+            on_audio,
+            phonemes: &phonemes,
+            expected_ms: syllable_count(text) as u64 * MS_PER_SYLLABLE,
+            samples: Vec::new(),
+            frames_sent: 0,
+            started: std::time::Instant::now(),
+        });
         let frames = self
-            .generate_frames(&prompt_embeds, t_prompt, budget.min, None)?
+            .generate_frames(&prompt_embeds, t_prompt, budget.min, None, stream.as_mut())?
             .unwrap_or_default();
+        if let Some(mut stream) = stream {
+            if stream.frames_sent == 0 {
+                let samples = self.decode_codes(&frames)?;
+                (stream.on_audio)(AudioPart::whole(
+                    &samples,
+                    self.sample_rate,
+                    Some(&phonemes),
+                ))?;
+                return Ok((samples, phonemes));
+            }
+            self.stream_new_frames(&frames, &mut stream)?;
+            let samples = stream.samples;
+            return Ok((samples, phonemes));
+        }
         if frames.is_empty() {
             return Ok((Vec::new(), phonemes));
         }
         self.decode_codes(&frames)
             .map(|samples| (samples, phonemes))
+    }
+
+    /// Giải mã từ đầu câu rồi chỉ giao phần mới. Codec chỉ nhìn về trước, nên các đoạn nối lại giống
+    /// hệt giải mã cả câu một lần; chỉ kèm 25 khung đứng trước thì lệch (SNR 17 dB, đo 23/12/2026).
+    fn stream_new_frames(
+        &mut self,
+        frames: &[Vec<i64>],
+        stream: &mut AudioStream<'_, '_>,
+    ) -> Result<(), String> {
+        if frames.len() <= stream.frames_sent {
+            return Ok(());
+        }
+        let decoded = self.decode_codes(frames)?;
+        let fresh = decoded.get(stream.samples.len()..).unwrap_or_default();
+        (stream.on_audio)(AudioPart {
+            samples: fresh,
+            phonemes: Some(stream.phonemes),
+            total_ms: stream.expected_ms,
+        })?;
+        stream.samples.extend_from_slice(fresh);
+        stream.frames_sent = frames.len();
+        Ok(())
     }
 
     /// Prefill rồi decode tự hồi quy. `None` = vượt `overrun_cap` mà model vẫn
@@ -670,6 +781,7 @@ impl VieNeuVoice {
         t_prompt: usize,
         min_frames: usize,
         overrun_cap: Option<usize>,
+        mut stream: Option<&mut AudioStream<'_, '_>>,
     ) -> Result<Option<Vec<Vec<i64>>>, String> {
         let n_col = self.cfg.n_vq + 1;
         let pad = self.cfg.audio_pad;
@@ -720,6 +832,11 @@ impl VieNeuVoice {
             }
             if overrun_cap.is_some_and(|cap| frames.len() >= cap) {
                 return Ok(None);
+            }
+            if let Some(stream) = stream.as_deref_mut()
+                && stream.is_due(frames.len())
+            {
+                self.stream_new_frames(&frames, stream)?;
             }
             // Feed the sampled frame back into the backbone.
             let mut slot = vec![pad; n_col];
