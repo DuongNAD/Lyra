@@ -101,6 +101,21 @@ export function isArmHanging(
   pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
   side: 'left' | 'right',
 ): boolean {
+  return wristBelowShoulder(pose, side) > HANGING_M;
+}
+
+/** 0 là tay buông, 1 là tay giơ; quãng giữa 8 cm để đổi đường đi không nhảy. */
+function raisedness(
+  pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
+  side: 'left' | 'right',
+): number {
+  return smoother(Math.min(1, Math.max(0, (HANGING_M - wristBelowShoulder(pose, side)) / 0.08)));
+}
+
+function wristBelowShoulder(
+  pose: Readonly<Partial<Record<string, readonly [number, number, number]>>>,
+  side: 'left' | 'right',
+): number {
   const s = side === 'left' ? 1 : -1;
   const at = (bone: string) => {
     const a = pose[bone] ?? [0, 0, 0];
@@ -110,7 +125,7 @@ export function isArmHanging(
   const fore = upper.clone().multiply(at(`${side}LowerArm`));
   const y = new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.upper, 0, 0).applyQuaternion(upper).y
     + new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.lower, 0, 0).applyQuaternion(fore).y;
-  return y < -HANGING_M;
+  return -y;
 }
 
 /**
@@ -147,6 +162,76 @@ export function gestureStateArms<P extends Readonly<Partial<Record<string, reado
   for (const side of ['left', 'right'] as const) {
     const from = isArmHanging(gesture, side) ? path : mixed;
     for (const bone of Object.keys(mixed)) if (bone.startsWith(side)) next[bone] = from[bone];
+  }
+  return next as unknown as P;
+}
+
+type StateLayer = { pose: Readonly<Partial<Record<string, readonly [number, number, number]>>> | null; weight: number };
+
+/** Hai dáng tay trộn thẳng theo `share` (0 là `a`, 1 là `b`), tăng giảm tốc mượt. */
+function mixArms(a: StateLayer, b: StateLayer): StateLayer {
+  if (!a.pose || a.weight <= 0) return b;
+  if (!b.pose || b.weight <= 0) return a;
+  const s = smoother(b.weight / (a.weight + b.weight));
+  const pose: Record<string, Angles> = {};
+  for (const bone of Object.keys({ ...a.pose, ...b.pose })) {
+    if (!ARM_BONE_PATTERN.test(bone)) continue;
+    const x = a.pose[bone] ?? [0, 0, 0];
+    const y = b.pose[bone] ?? [0, 0, 0];
+    qa.setFromEuler(e.set(x[0], x[1], x[2], 'XYZ'));
+    qb.setFromEuler(e.set(y[0], y[1], y[2], 'XYZ'));
+    e.setFromQuaternion(qa.slerp(qb, s), 'XYZ');
+    pose[bone] = [e.x, e.y, e.z];
+  }
+  return { pose, weight: Math.min(1, a.weight + b.weight) };
+}
+
+/**
+ * Tay của ba lớp trạng thái (nghĩ, nói, nghe) tính chung. Một lớp đơn lẻ thì đi đường của `phaseArms` từ dáng
+ * buông. Đổi thẳng giữa nghĩ và nói/nghe thì xét từng tay: tay còn giơ ở dáng nói/nghe đi thẳng từ dáng này
+ * sang dáng kia; tay buông ở đó đi đúng đường rời (vào) dáng nghĩ. Chồng hai đường lên nhau thì cẳng tay duỗi
+ * ra khi cánh tay trên còn đang nâng, hai tay dang sang hai bên.
+ */
+export function stateArms<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  rest: P,
+  think: StateLayer,
+  speak: StateLayer,
+  listen: StateLayer,
+): P {
+  const chat = mixArms(listen, speak);
+  const thinking = think.pose !== null && think.weight > 0;
+  const chatting = chat.pose !== null && chat.weight > 0;
+  if (!thinking && !chatting) return out;
+  const path = (layer: StateLayer, share: number) => {
+    const total = Math.min(1, layer.weight);
+    const bow = bowShape(smoother(total));
+    return bowArms(phaseArms(out, rest, { ...rest, ...layer.pose }, total), bow * share, bow * (1 - share));
+  };
+  const chatOnly = path(chat, 0);
+  if (!thinking) return chatOnly;
+  if (!chatting) return path(think, 1);
+  const direct = path(mixArms(think, chat), think.weight / (think.weight + chat.weight));
+  const chatRest = phaseArms(out, rest, { ...rest, ...chat.pose }, Math.min(1, chat.weight));
+  // Đường rời dáng nghĩ lấy dáng nói/nghe làm chỗ đến, nên hết dáng nghĩ là khớp đúng dáng đó.
+  const total = Math.min(1, think.weight);
+  const solo = bowArms(
+    // Không lấy `chatOnly`: vòng tay của nói/nghe tính cho đường đi từ đứng yên, cộng ở đây là hai tay dang ra.
+    phaseArms(out, chatRest, { ...rest, ...think.pose }, total), bowShape(smoother(total)),
+    bowShape(smoother(Math.min(1, chat.weight))) * (1 - smoother(Math.min(1, total * 3))),
+  ) as unknown as Record<string, Angles>;
+  const next: Record<string, Angles> = { ...(direct as unknown as Record<string, Angles>) };
+  for (const side of ['left', 'right'] as const) {
+    const keep = 1 - raisedness(chat.pose!, side);
+    for (const bone of Object.keys(next)) {
+      if (!bone.startsWith(side) || !ARM_BONE_PATTERN.test(bone)) continue;
+      const a = next[bone];
+      const b = solo[bone] ?? [0, 0, 0];
+      qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
+      qb.setFromEuler(e.set(b[0], b[1], b[2], 'XYZ'));
+      e.setFromQuaternion(qa.slerp(qb, keep), 'XYZ');
+      next[bone] = [e.x, e.y, e.z];
+    }
   }
   return next as unknown as P;
 }

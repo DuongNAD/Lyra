@@ -50,7 +50,7 @@ import {
   evaluateGestureEnvelope,
   smootherstep,
 } from "../utils/avatarMotionSoftener";
-import { bowArms, bowShape, gestureStateArms, phaseArms } from "../utils/avatarStatePath";
+import { gestureStateArms, stateArms } from "../utils/avatarStatePath";
 import { ARM_BONE_PATTERN, ARM_CHAIN_MIN_S, ARM_FADE_MAX_S, ARM_FADE_MAX_SHARE, armFadeS, armShare, armStepM, armTravelM, gestureClipTime, isHeadGesture } from "../utils/avatarArmFade";
 
 export type { LocomotionState, LyraClipKey };
@@ -1302,7 +1302,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const smoothThinkingWeight = smootherstep(thinkingWeight);
 
     // Còn đang rời dáng nghĩ thì nghe và nói vào chậm theo: tay đi từ cằm xuống, 0,35 s là giật.
-    const chatFadeS = thinkingWeight > 0 && !thinking ? thinkingFade.fadeOutS : CROSSFADE_SECONDS;
+    // Sang dáng nghĩ thì nói/nghe rút đúng bằng quãng vào dáng, để tay đi thẳng chứ không buông rồi giơ lại.
+    const chatFadeS = thinkingWeight > 0 && !thinking ? thinkingFade.fadeOutS
+      : thinking && (listeningWeight > 0 || speakingWeight > 0) ? thinkingFade.fadeInS : CROSSFADE_SECONDS;
 
     const listeningTarget = listening ? 1 : 0;
     if (listeningWeight < listeningTarget) {
@@ -1376,13 +1378,18 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
 
     let { pose, hipsOffset } = sampled;
 
+    const restPose = pose;
+    let thinkArms: Pose | null = null;
+    let speakArms: Pose | null = null;
+    let listenArms: Pose | null = null;
     const thinkingClip = clips.get("thinking");
     if (thinkingClip && smoothThinkingWeight > 0) {
       const thinkingPose = {
         ...pose,
         ...sampleRetargetedClip(thinkingClip, thinkingTime, true),
       };
-      pose = phaseArms(blendPose(pose, thinkingPose, smoothThinkingWeight), pose, thinkingPose, thinkingWeight);
+      pose = blendPose(pose, thinkingPose, smoothThinkingWeight);
+      thinkArms = thinkingPose;
       const thinkingHips = sampleHipsPosition(thinkingClip, thinkingTime, true);
       if (thinkingHips) {
         hipsOffset = lerpVec3(hipsOffset, thinkingHips, smoothThinkingWeight);
@@ -1399,7 +1406,8 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const speakingClip = clips.get("talk_idle");
     if (speakingClip && smoothSpeakingWeight > 0) {
       const sampledSpeak = sampleRetargetedClip(speakingClip, speakingTime, true);
-      pose = phaseArms(overlayClip(pose, sampledSpeak, smoothSpeakingWeight, legs), pose, { ...pose, ...sampledSpeak }, speakingWeight);
+      speakArms = { ...pose, ...sampledSpeak };
+      pose = overlayClip(pose, sampledSpeak, smoothSpeakingWeight, legs);
       const speakHips = sampleHipsPosition(speakingClip, speakingTime, true);
       if (speakHips) {
         hipsOffset = lerpVec3(hipsOffset, speakHips, smoothSpeakingWeight * legs);
@@ -1409,18 +1417,21 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const listenClip = clips.get("listen") ?? clips.get("listen_nod");
     if (listenClip && smoothListeningWeight > 0) {
       const sampledListen = sampleRetargetedClip(listenClip, listeningTime, true);
-      pose = phaseArms(overlayClip(pose, sampledListen, smoothListeningWeight, legs), pose, { ...pose, ...sampledListen }, listeningWeight);
+      listenArms = { ...pose, ...sampledListen };
+      pose = overlayClip(pose, sampledListen, smoothListeningWeight, legs);
       const listenHips = sampleHipsPosition(listenClip, listeningTime, true);
       if (listenHips) {
         hipsOffset = lerpVec3(hipsOffset, listenHips, smoothListeningWeight * legs);
       }
     }
 
-    // Giữa đường đổi trạng thái thì vòng tay ra ngoài thân (xem `avatarStatePath`).
-    pose = bowArms(
+    // Tay của ba lớp trạng thái tính chung một lần (xem `avatarStatePath`).
+    pose = stateArms(
       pose,
-      thinkingClip ? bowShape(smoothThinkingWeight) : 0,
-      Math.max(listenClip ? bowShape(smoothListeningWeight) : 0, speakingClip ? bowShape(smoothSpeakingWeight) : 0),
+      restPose,
+      { pose: thinkArms, weight: thinkingWeight },
+      { pose: speakArms, weight: speakingWeight },
+      { pose: listenArms, weight: listeningWeight },
     );
 
     if (inspecting) {
