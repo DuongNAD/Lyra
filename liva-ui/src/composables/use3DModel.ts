@@ -1042,6 +1042,8 @@ export function use3DModel(
           // thế do chính thư viện chỉ định cho một hàm đã deprecated, nên
           // không làm gì mới là lựa chọn tệ hơn.
           VRMUtils.rotateVRM0(loadedVRM);
+          // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
+          loadedVRM.scene.traverse?.((o) => { o.frustumCulled = false; });
           // Chỉ gỡ model cũ khi model mới đã nạp xong; nạp hỏng thì model cũ còn nguyên.
           disposePreviousModel(true);
           naturalBlink.reset();
@@ -1818,6 +1820,7 @@ export function use3DModel(
     faceLife.update(
       delta,
       {
+        lidWeight: currentAutoBlinkWeight,
         mood: mood.lingering(),
         happyWeight: emotionLayer.getWeight('happy'),
         speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,

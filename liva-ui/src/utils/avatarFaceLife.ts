@@ -14,6 +14,8 @@ export interface FaceLifeSink {
 }
 
 export interface FaceLifeInput {
+  /** Độ khép mí của lớp chớp nền (chớp tự nhiên, mí theo hướng nhìn); nhịp chớp chậm không được mở mí ra. */
+  lidWeight?: number;
   /** Cảm xúc đang hiện (hoặc còn dư âm). */
   mood: EmotionExpression | null;
   happyWeight: number;
@@ -207,7 +209,7 @@ export function createFaceLife(rng: () => number = Math.random) {
       const write = (name: string, weight: number) => {
         if (input.owned?.has(name)) return false;
         if (sink.getExpression && !sink.getExpression(name)) return false;
-        sink.setValue(name, weight);
+        sink.setValue(name, name === 'blink' ? Math.max(weight, input.lidWeight ?? 0) : weight);
         return true;
       };
       for (const name of written) {
