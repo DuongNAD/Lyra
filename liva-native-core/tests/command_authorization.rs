@@ -51,8 +51,15 @@ fn bi_chan(principal: CommandPrincipal, command: &str) {
 
 #[test]
 fn setup_chi_duoc_dung_mien_setup() {
-    for command in ["setup:status", "setup:paths", "setup:fetch"] {
+    for command in [
+        "setup:status",
+        "setup:paths",
+        "setup:fetch",
+        "setup:find_local",
+        "setup:use_local",
+    ] {
         duoc(CommandPrincipal::TauriSetup, command);
+        bi_chan(CommandPrincipal::TauriWidget, command);
     }
 
     for command in [

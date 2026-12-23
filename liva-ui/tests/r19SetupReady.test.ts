@@ -229,9 +229,16 @@ describe('R19 — nút bỏ qua', () => {
   });
 });
 
+const PIPER = { key: 'tts-vi', name: 'Piper', ready: false, required: false, broken: '' };
+
 describe('R19 — espeak-ng', () => {
+  it('gói không có giọng Piper: thiếu espeak-ng không phải là lỗi', async () => {
+    await mount({ status: { espeakFound: false } });
+    expect(el('canhbao-espeak').hidden).toBe(true);
+  });
+
   it('thiếu: hiện cách cài trên Windows, không khoá việc tải/chat', async () => {
-    await mount({ missing: true, status: { espeakFound: false } });
+    await mount({ missing: true, status: { espeakFound: false, groups: [PIPER] } });
     expect(el('canhbao-espeak').hidden).toBe(false);
     expect(text('canhbao-espeak')).toContain('winget install');
     expect(button('tai').disabled).toBe(false);
@@ -239,8 +246,8 @@ describe('R19 — espeak-ng', () => {
   });
 
   it.each([
-    ['có espeak-ng', { espeakFound: true }],
-    ['lõi cũ không gửi trường', {}],
+    ['có espeak-ng', { espeakFound: true, groups: [PIPER] }],
+    ['lõi cũ không gửi trường', { groups: [PIPER] }],
   ])('%s: không cảnh báo', async (_ten, status) => {
     await mount({ status });
     expect(el('canhbao-espeak').hidden).toBe(true);

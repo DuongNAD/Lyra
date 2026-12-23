@@ -26,69 +26,103 @@ import { fileURLToPath } from 'node:url'
 import { khoiDong } from '../scripts/lib/stdin-client.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const argv = process.argv.slice(2)
 
-function resolveBinary() {
-  const idx = argv.indexOf('--bin')
-  if (idx >= 0 && argv[idx + 1]) return path.resolve(argv[idx + 1])
-  if (process.env.LIVA_CORE_BIN) return path.resolve(process.env.LIVA_CORE_BIN)
-  const profile = argv.includes('--release') ? 'release' : 'debug'
+export function resolveBinary(args = process.argv.slice(2), env = process.env) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === '--bin') {
+      const value = args[i + 1]
+      if (!value || value.startsWith('-')) {
+        throw new Error(
+          'Cờ --bin thiếu giá trị đường dẫn hợp lệ (không được bỏ trống hoặc nối ngay bằng một cờ khác).',
+        )
+      }
+      return path.resolve(value)
+    }
+    if (arg.startsWith('--bin=')) {
+      const value = arg.slice('--bin='.length)
+      if (!value || value.startsWith('-')) {
+        throw new Error(
+          'Cờ --bin= thiếu giá trị đường dẫn hợp lệ (không được bỏ trống hoặc truyền tên cờ).',
+        )
+      }
+      return path.resolve(value)
+    }
+  }
+  if (env.LIVA_CORE_BIN) return path.resolve(env.LIVA_CORE_BIN)
+  const profile = args.includes('--release') ? 'release' : 'debug'
   const exe = process.platform === 'win32' ? 'liva-native-core.exe' : 'liva-native-core'
-  const targetDir = process.env.CARGO_TARGET_DIR
-    ? path.resolve(process.env.CARGO_TARGET_DIR)
+  const targetDir = env.CARGO_TARGET_DIR
+    ? path.resolve(env.CARGO_TARGET_DIR)
     : path.join(ROOT, 'target')
   return path.join(targetDir, profile, exe)
 }
 
-const bin = resolveBinary()
-if (!fs.existsSync(bin)) {
-  console.error(`Không tìm thấy binary lõi tại: ${bin}`)
-  console.error('Hãy build trước: cargo build --bin liva-native-core -j 2 (hoặc truyền --bin <đường-dẫn>).')
-  process.exit(1)
+async function main() {
+  let bin
+  try {
+    bin = resolveBinary()
+  } catch (err) {
+    console.error(`❌ ${err instanceof Error ? err.message : String(err)}`)
+    console.error('Cách dùng: node examples/gateway-quickstart.mjs [--release | --bin <đường-dẫn>]')
+    return 1
+  }
+  if (!fs.existsSync(bin)) {
+    console.error(`Không tìm thấy binary lõi tại: ${bin}`)
+    console.error('Hãy build trước: cargo build --bin liva-native-core -j 2 (hoặc truyền --bin <đường-dẫn>).')
+    return 1
+  }
+
+  console.log(`Khởi chạy lõi qua stdin/stdout: ${bin}\n`)
+
+  const client = khoiDong({
+    bin,
+    cwd: ROOT,
+    env: {
+      LIVA_DB_IN_MEMORY: '1',
+      LIVA_LLM_WARMUP: '0',
+      LIVA_MODEL_AUTO_LOAD: '0',
+      LIVA_ENCRYPTION_KEY: process.env.LIVA_ENCRYPTION_KEY || '12345678901234567890123456789012',
+    },
+  })
+
+  let passed = 0
+  const check = (label, ok, detail) => {
+    if (ok) passed += 1
+    console.log(`${ok ? '✅' : '❌'} ${label}${detail ? ` — ${detail}` : ''}`)
+  }
+
+  try {
+    // 1. ping
+    const ping = await client.goi('ping', {}, 15_000)
+    check('1. ping', ping.status === 'ok' && ping.data?.pong === true, JSON.stringify(ping.data ?? ping.error))
+
+    // 2. status
+    const status = await client.goi('status', {}, 15_000)
+    check(
+      '2. status',
+      status.status === 'ok' && typeof status.data === 'object' && status.data !== null,
+      JSON.stringify(status.data ?? status.error),
+    )
+
+    // 3. llm:health_check
+    const health = await client.goi('llm:health_check', {}, 15_000)
+    check(
+      '3. llm:health_check',
+      health.status === 'ok' && typeof health.data === 'object' && health.data !== null,
+      JSON.stringify(health.data ?? health.error),
+    )
+  } finally {
+    await client.dong()
+  }
+
+  console.log(`\nKết quả: ${passed}/3 bước đạt.`)
+  return passed === 3 ? 0 : 1
 }
 
-console.log(`Khởi chạy lõi qua stdin/stdout: ${bin}\n`)
+const isDirectRun =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
-const client = khoiDong({
-  bin,
-  cwd: ROOT,
-  env: {
-    LIVA_DB_IN_MEMORY: '1',
-    LIVA_LLM_WARMUP: '0',
-    LIVA_MODEL_AUTO_LOAD: '0',
-    LIVA_ENCRYPTION_KEY: process.env.LIVA_ENCRYPTION_KEY || '12345678901234567890123456789012',
-  },
-})
-
-let passed = 0
-const check = (label, ok, detail) => {
-  if (ok) passed += 1
-  console.log(`${ok ? '✅' : '❌'} ${label}${detail ? ` — ${detail}` : ''}`)
+if (isDirectRun) {
+  main().then((code) => process.exit(code))
 }
-
-try {
-  // 1. ping
-  const ping = await client.goi('ping', {}, 15_000)
-  check('1. ping', ping.status === 'ok' && ping.data?.pong === true, JSON.stringify(ping.data ?? ping.error))
-
-  // 2. status
-  const status = await client.goi('status', {}, 15_000)
-  check(
-    '2. status',
-    status.status === 'ok' && typeof status.data === 'object' && status.data !== null,
-    JSON.stringify(status.data ?? status.error),
-  )
-
-  // 3. llm:health_check
-  const health = await client.goi('llm:health_check', {}, 15_000)
-  check(
-    '3. llm:health_check',
-    health.status === 'ok' && typeof health.data === 'object' && health.data !== null,
-    JSON.stringify(health.data ?? health.error),
-  )
-} finally {
-  await client.dong()
-}
-
-console.log(`\nKết quả: ${passed}/3 bước đạt.`)
-process.exit(passed === 3 ? 0 : 1)
