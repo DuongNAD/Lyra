@@ -1,7 +1,7 @@
 ---
 title: "Crate liva-body-link và liva-body-sim: giao thức Body Link v1"
-updated: 2026-12-20
-commit: 92f8e045
+updated: 2026-12-23
+commit: dffb5aeec
 stale-ok: 0dd4c35d
 status: living
 covers:
@@ -64,7 +64,7 @@ Byte 12..    : payload (payload_len byte)
 | Ghép đôi | `0x16` | `PAIR_CHALLENGE` | `PairChallenge` (JSON: thông điệp SPAKE2 chủ + nonce) | `262_144` B |
 | Ghép đôi | `0x17` | `PAIR_CONFIRM` | `PairConfirm` (JSON: HMAC xác nhận khoá chung) | `262_144` B |
 | Ghép đôi | `0x18` | `PAIR_RESULT` | `PairResult` (JSON: `ok`, `device_id`, `auth_token`, HMAC máy chủ) | `262_144` B |
-| Trạng thái | `0x20` | `STATE` | `StatePayload` (JSON: `BrainState`, `turn_epoch`, `detail`) | `262_144` B |
+| Trạng thái | `0x20` | `STATE` | `StatePayload` (JSON: `BrainState`, `turn_epoch`, `detail`?, `emotion`? — nhãn cảm xúc của câu sắp đọc, đầu nhận đời cũ bỏ qua) | `262_144` B |
 | Trạng thái | `0x21` | `PRESENCE` | `PresencePayload` (JSON: `PresenceState`, `PresenceSource`, `confidence`) | `262_144` B |
 | Trạng thái | `0x22` | `MIC_STATUS` | `MicStatusPayload` (JSON: `mic_muted`, `seq >= 1`; một chiều Cốc → LIVA, chỉ gửi khi cả hai phía quảng bá `CAPABILITY_MIC_STATUS` = `mic_status_v1`, M38) | `262_144` B |
 | Mở rộng | `0x30` | `MCP_MESSAGE` | `McpMessage` (JSON-RPC 2.0 bọc trong đường truyền Body Link) | `262_144` B |
