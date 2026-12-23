@@ -1057,6 +1057,9 @@ pub async fn handle(
             let m = setup::load_manifest()?;
             let start_gen = SETUP_CANCEL_GEN.load(Ordering::SeqCst);
             tokio::task::spawn_blocking(move || {
+                let _luot = setup::tim_san::giu_luot_chep().ok_or_else(|| {
+                    "Đang chép mô hình rồi. Chờ lượt đó xong hoặc bấm huỷ.".to_string()
+                })?;
                 let can = setup::con_thieu(&m, &profile, &llm_dir, &res_root);
                 let thay = setup::tim_san::quet(&can, &noi_tim_tren_may());
                 let cong = |llm: bool| -> u64 {

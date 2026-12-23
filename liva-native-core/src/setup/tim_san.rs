@@ -133,6 +133,18 @@ pub enum LoiChep {
     Khac(String),
 }
 
+/// Giữ quyền chép cho một lượt; `None` khi lượt khác đang chép. Hai lượt cùng ghi một tệp tạm
+/// thì tệp đích có thể hỏng mà mã băm (tính trên dữ liệu đọc) vẫn khớp.
+pub fn giu_luot_chep() -> Option<std::sync::MutexGuard<'static, ()>> {
+    use std::sync::{Mutex, TryLockError};
+    static LUOT: Mutex<()> = Mutex::new(());
+    match LUOT.try_lock() {
+        Ok(giu) => Some(giu),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Chép `nguon` sang `dich`, băm trong lúc chép. Chỉ đổi sang tên thật khi SHA-256 khớp;
 /// mọi đường ra khác đều xoá tệp tạm. Tệp nguồn không bị đụng tới.
 pub fn chep_va_kiem(
@@ -196,6 +208,19 @@ pub fn chep_va_kiem(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chi_mot_luot_chep_mot_luc() {
+        let luot_mot = giu_luot_chep().expect("chưa ai chép");
+        assert!(
+            std::thread::spawn(|| giu_luot_chep().is_none())
+                .join()
+                .unwrap(),
+            "lượt hai phải bị từ chối khi lượt một còn chép"
+        );
+        drop(luot_mot);
+        assert!(giu_luot_chep().is_some(), "xong lượt một thì chép được");
+    }
 
     fn model(dest: &str, noi_dung: &[u8]) -> ModelFile {
         ModelFile {
