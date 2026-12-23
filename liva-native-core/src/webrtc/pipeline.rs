@@ -2881,7 +2881,7 @@ mod outbound_tests {
 }
 
 #[cfg(test)]
-mod aec_render_pacing_tests {
+pub(crate) mod aec_render_pacing_tests {
     use super::*;
     use crate::webrtc::aec::SelfEchoCanceller;
     use std::sync::Mutex;
@@ -2999,7 +2999,7 @@ mod aec_render_pacing_tests {
         }
     }
 
-    pub(super) fn build_minimal_test_app_state() -> Arc<AppState> {
+    pub(crate) fn build_minimal_test_app_state() -> Arc<AppState> {
         let db = crate::db::DatabasePool::new_in_memory().expect("in-memory database");
         let stt_manager = crate::stt::SttManager::new("non-existent-model");
         let mock_capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(

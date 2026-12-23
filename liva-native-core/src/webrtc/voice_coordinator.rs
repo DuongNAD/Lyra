@@ -369,6 +369,12 @@ impl VoiceCoordinator {
         });
     }
 
+    /// Loa còn đang đọc không, kể cả lúc lõi đã gửi xong tiếng và về `Idle`. Dùng để câu nhắc tự phát
+    /// (hẹn giờ…) chờ câu đang đọc thay vì cắt ngang.
+    pub fn is_playing(&self) -> bool {
+        self.playback.is_playing(std::time::Instant::now())
+    }
+
     /// Clear the registered event sink callback.
     pub fn unsubscribe(&self) {
         if let Ok(mut guard) = self.event_sink.write() {
@@ -1416,6 +1422,22 @@ mod tests {
         clock.sent(t0 + ms(1_000), ms(2_000));
         clock.flushed(t0 + ms(1_100));
         assert!(!clock.is_playing(t0 + ms(1_400)));
+    }
+
+    #[tokio::test]
+    async fn is_playing_cong_khai_bao_dung_khi_loa_con_doc_va_khi_bi_ngat() {
+        let state =
+            crate::webrtc::pipeline::aec_render_pacing_tests::build_minimal_test_app_state();
+        let coordinator = VoiceCoordinator::new(state, "is-playing".to_string()).await;
+        assert!(!coordinator.is_playing());
+        coordinator
+            .playback
+            .sent(std::time::Instant::now(), Duration::from_secs(60));
+        assert!(coordinator.is_playing());
+        coordinator
+            .playback
+            .flushed(std::time::Instant::now() - PlaybackClock::TAIL);
+        assert!(!coordinator.is_playing());
     }
 
     #[test]
