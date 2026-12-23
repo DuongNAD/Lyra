@@ -295,3 +295,39 @@ describe('avatarHandRetarget', () => {
     expect(tip(LOW, retargetHandsToBody(c, LOW)).distanceTo(wanted)).toBeLessThan(0.01);
   });
 });
+
+describe('ngón trỏ của clip màn ảo', () => {
+  /** Thân có ngón trỏ cúi sẵn lúc nghỉ ở hai đốt ngoài (kiểu Taygeta). */
+  const bent: HandRig = {
+    ...AUTHORING_RIG,
+    rightUpperArm: [-0.115, 1.281, -0.052],
+    rightIndexIntermediate: [-0.686, 1.324, -0.015],
+    rightIndexDistal: [-0.708, 1.315, -0.015],
+  };
+  const bones = ['rightIndexProximal', 'rightIndexIntermediate', 'rightIndexDistal'];
+  const authored = clip({
+    rightUpperArm: [[0, 0.3, 1.2]], rightLowerArm: [[0, 0.8, 0]], rightHand: [[0.1, 0, 0]],
+    rightIndexProximal: [[0, 0.1, 0.05]], rightIndexIntermediate: [[0, 0, 0.07]], rightIndexDistal: [[0, 0, 0.03]],
+  });
+
+  /** Hướng của hai đốt đo được trong hệ bàn tay. */
+  function segments(c: RetargetedClip, rig: HandRig) {
+    const world = new THREE.Quaternion();
+    return [0, 1].map((i) => {
+      world.multiply(new THREE.Quaternion().fromArray((c.tracks as unknown as Tracks)[bones[i]].values));
+      const [a, b] = [rig[bones[i]], rig[bones[i + 1]]];
+      return new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize().applyQuaternion(world);
+    });
+  }
+
+  it('chỉ hướng y như trên thân dựng clip', () => {
+    const want = segments(authored, AUTHORING_RIG);
+    const got = segments(retargetHandsToBody({ ...authored, name: 'lyra_holo_point_r' }, bent), bent);
+    want.forEach((dir, i) => expect(THREE.MathUtils.radToDeg(dir.angleTo(got[i]))).toBeLessThan(0.1));
+  });
+
+  it('clip khác giữ nguyên góc ngón', () => {
+    const out = retargetHandsToBody({ ...authored, name: 'lyra_wave_hello' }, bent);
+    expect((out.tracks as unknown as Tracks).rightIndexIntermediate).toBe((authored.tracks as unknown as Tracks).rightIndexIntermediate);
+  });
+});
