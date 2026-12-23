@@ -50,7 +50,7 @@ import {
   evaluateGestureEnvelope,
   smootherstep,
 } from "../utils/avatarMotionSoftener";
-import { gestureStateArms, armsFromHanging, isArmHanging, type ArmPathMemory, stateArms, swingArmsOut } from "../utils/avatarStatePath";
+import { gestureStateArms, armsFromHanging, isArmHanging, type ArmPathMemory, stateArms, lineArms } from "../utils/avatarStatePath";
 import { ARM_BONE_PATTERN, ARM_CHAIN_MIN_S, ARM_FADE_MAX_S, ARM_FADE_MAX_SHARE, armFadeS, armShare, armStepM, armTravelM, gestureClipTime, isHeadGesture } from "../utils/avatarArmFade";
 
 export type { LocomotionState, LyraClipKey };
@@ -628,15 +628,6 @@ function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose
 const RELEASE_ARM_S = 0.85;
 /** Cử chỉ giơ tay gần giữa mà đường hạ thường vẫn quét ngang eo. */
 const LOWER_WIDE: ReadonlySet<string> = new Set(['chuckle']);
-/** Rời dáng chống hông sang cử chỉ khác: dang thêm tay chừng này, lên dần, giữ rồi thu (giây). */
-const HIPS_EXIT_DEG = 18;
-const HIPS_EXIT_IN_S = 0.3;
-/** Giật mình vung tay trong 0,1 s nên phải dang ra nhanh theo. */
-const HIPS_EXIT_STARTLE_IN_S = 0.1;
-const HIPS_EXIT_HOLD_S = 1;
-const HIPS_EXIT_OUT_S = 0.7;
-/** Cử chỉ kế đến trong ngần này sau lúc bỏ dáng chống hông thì còn phải vòng ngoài hông. */
-const HIPS_EXIT_WAIT_S = 2;
 /** Tay đang buông lúc nhả trả về dáng đứng nhanh gấp ngần này lần tay đang giơ. */
 const HANGING_RETURN = 4;
 
@@ -659,9 +650,10 @@ function armBonesOf(pose: Pose): Pose {
  * Nối cử chỉ: tay đi thẳng từ dáng đang có sang dáng của clip mới. Rút tay cũ về đứng yên cùng lúc
  * đưa tay mới vào thì giữa đường là dáng đứng yên, hai tay chúi xuống rồi mới lên lại.
  */
-function chainArms(base: Pose, out: Pose, from: Pose, clip: Pose, amplitude: number, progress: number): Pose {
+function chainArms(base: Pose, out: Pose, from: Pose, clip: Pose, amplitude: number, progress: number, straight: boolean): Pose {
   const target = blendPose(base, { ...base, ...clip }, amplitude);
-  const arms = blendPose({ ...base, ...from }, target, smootherstep(progress));
+  let arms = blendPose({ ...base, ...from }, target, smootherstep(progress));
+  if (straight) arms = lineArms(arms, { ...base, ...from }, target, progress);
   return { ...out, ...armBonesOf(arms) };
 }
 
@@ -887,14 +879,11 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   /** Cử chỉ bị bỏ mà không có cử chỉ kế: dáng tay lúc bỏ và mốc bắt đầu rút (xem `releaseArms`). */
   let released: { from: Pose; atS: number; memory: ArmPathMemory; hang: Pose } | null = null;
   /** Cử chỉ hết giờ khi đang giữ dáng nghĩ/nghe: dáng tay lúc bắt đầu trả về và mốc thời gian đó. */
+  /** `armFrom` chụp lúc đang rời dáng chống hông. */
+  let armFromHips = false;
   let returnArms: { hold: Pose; fromS: number; kind: "think" | "chat" | "idle" } | null = null;
 
-  /** Giây từ lúc bỏ dở dáng chống hông (chờ cử chỉ kế) và từ lúc cử chỉ kế vào; vô cực là không có. */
-  let hipsLeftS = Infinity;
-  let hipsExitS = Infinity;
-
   function releaseGesture(armHoldS = 0) {
-    if (gesture === "hands_on_hips") hipsLeftS = 0;
     // Đổi/bỏ cử chỉ khi cử chỉ cũ còn chạy: trước đây `gestureTime = 0` làm trọng số rơi từ ~1
     // xuống 0 trong một khung, tay giật về tư thế đứng rồi mới trộn lại. Giữ cử chỉ cũ chạy tiếp
     // như một lớp đang rút ra, nhả dần (trong lúc cử chỉ mới, nếu có, trộn vào).
@@ -1513,6 +1502,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         share: head ? Math.min(armShare(travelIn, inS), armShare(travelOut, outS)) : 1,
       };
       armFrom = chained ? armBonesOf(lastApplied) : null;
+      armFromHips = chained && outgoingGesture === "hands_on_hips";
       returnArms = null;
       if (outgoingGesture) {
         if (head) {
@@ -1562,7 +1552,12 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         const sampledOut = sampleRetargetedClip(outClip, outTime, false);
         const under = pose;
         pose = overlayGesture(pose, { ...sampledOut, ...outgoingHold }, outWeight, outArm, legs);
-        if (released && left > 0) pose = armsFromHanging(pose, under, released.from, left, false, released.memory, released.hang);
+        // Từ eo về thì đi thẳng: đường rút vòng ngoài hông làm hai tay xoè ra.
+        if (released && left > 0) {
+          pose = outgoingGesture === "hands_on_hips"
+            ? { ...pose, ...armBonesOf(lineArms(pose, released.from, under, 1 - left)) }
+            : armsFromHanging(pose, under, released.from, left, false, released.memory, released.hang);
+        }
         if (released && left > 0) {
           // Tay vốn đang buông thì trả sớm về dáng đứng: tâm trạng buồn đưa tay ấy ngang bụng, còn trộn với dáng
           // buông thì tay đi ngang trước quần.
@@ -1610,7 +1605,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         if (armFrom && gestureTime < enterS) {
           // Đích là dáng của clip lúc trộn xong: clip mở đầu từ tư thế buông, bám theo từng hình thì tay lại chúi.
           const ahead = sampleRetargetedClip(gestureClip, gestureClipTime(gesture, enterS), false);
-          pose = chainArms(base, pose, armFrom, ahead, gestureAmplitude, gestureTime / enterS);
+          pose = chainArms(base, pose, armFrom, ahead, gestureAmplitude, gestureTime / enterS, armFromHips);
         } else {
           armFrom = null;
           // Vào từ tay buông (không nối cử chỉ, không có dáng trạng thái): đi đường sát sườn.
@@ -1648,18 +1643,6 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
 
     lastApplied = pose;
-    // Cộng sau `lastApplied`: cử chỉ kế chụp dáng tay làm điểm đầu thì không cộng hai lần.
-    // Không có cử chỉ kế thì đường rút tay đã đi ngoài hông sẵn, dang thêm chỉ làm tay xoè.
-    if (gesture && hipsLeftS < HIPS_EXIT_WAIT_S) {
-      hipsLeftS = Infinity;
-      hipsExitS = 0;
-    }
-    hipsLeftS += safeDelta;
-    if (hipsExitS < HIPS_EXIT_HOLD_S + HIPS_EXIT_OUT_S) {
-      hipsExitS += safeDelta;
-      const out = smootherstep(hipsExitS / (gesture === "startle" ? HIPS_EXIT_STARTLE_IN_S : HIPS_EXIT_IN_S)) * (1 - smootherstep((hipsExitS - HIPS_EXIT_HOLD_S) / HIPS_EXIT_OUT_S));
-      pose = swingArmsOut(pose, armRestPose, out * HIPS_EXIT_DEG);
-    }
     upperBodyDrivenByClip = UPPER_BODY_CLIP_BONES.some((bone) => Boolean(pose[bone]));
     headDrivenByClip = HEAD_CLIP_BONES.some((bone) => Boolean(pose[bone]));
 
