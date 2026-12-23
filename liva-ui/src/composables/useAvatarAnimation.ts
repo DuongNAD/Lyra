@@ -50,7 +50,7 @@ import {
   evaluateGestureEnvelope,
   smootherstep,
 } from "../utils/avatarMotionSoftener";
-import { gestureStateArms, armsFromHanging, isArmHanging, type ArmPathMemory, stateArms } from "../utils/avatarStatePath";
+import { gestureStateArms, armsFromHanging, isArmHanging, type ArmPathMemory, stateArms, swingArmsOut } from "../utils/avatarStatePath";
 import { ARM_BONE_PATTERN, ARM_CHAIN_MIN_S, ARM_FADE_MAX_S, ARM_FADE_MAX_SHARE, armFadeS, armShare, armStepM, armTravelM, gestureClipTime, isHeadGesture } from "../utils/avatarArmFade";
 
 export type { LocomotionState, LyraClipKey };
@@ -628,6 +628,15 @@ function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose
 const RELEASE_ARM_S = 0.85;
 /** Cử chỉ giơ tay gần giữa mà đường hạ thường vẫn quét ngang eo. */
 const LOWER_WIDE: ReadonlySet<string> = new Set(['chuckle']);
+/** Rời dáng chống hông sang cử chỉ khác: dang thêm tay chừng này, lên dần, giữ rồi thu (giây). */
+const HIPS_EXIT_DEG = 18;
+const HIPS_EXIT_IN_S = 0.3;
+/** Giật mình vung tay trong 0,1 s nên phải dang ra nhanh theo. */
+const HIPS_EXIT_STARTLE_IN_S = 0.1;
+const HIPS_EXIT_HOLD_S = 1;
+const HIPS_EXIT_OUT_S = 0.7;
+/** Cử chỉ kế đến trong ngần này sau lúc bỏ dáng chống hông thì còn phải vòng ngoài hông. */
+const HIPS_EXIT_WAIT_S = 2;
 /** Tay đang buông lúc nhả trả về dáng đứng nhanh gấp ngần này lần tay đang giơ. */
 const HANGING_RETURN = 4;
 
@@ -880,7 +889,12 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   /** Cử chỉ hết giờ khi đang giữ dáng nghĩ/nghe: dáng tay lúc bắt đầu trả về và mốc thời gian đó. */
   let returnArms: { hold: Pose; fromS: number; kind: "think" | "chat" | "idle" } | null = null;
 
+  /** Giây từ lúc bỏ dở dáng chống hông (chờ cử chỉ kế) và từ lúc cử chỉ kế vào; vô cực là không có. */
+  let hipsLeftS = Infinity;
+  let hipsExitS = Infinity;
+
   function releaseGesture(armHoldS = 0) {
+    if (gesture === "hands_on_hips") hipsLeftS = 0;
     // Đổi/bỏ cử chỉ khi cử chỉ cũ còn chạy: trước đây `gestureTime = 0` làm trọng số rơi từ ~1
     // xuống 0 trong một khung, tay giật về tư thế đứng rồi mới trộn lại. Giữ cử chỉ cũ chạy tiếp
     // như một lớp đang rút ra, nhả dần (trong lúc cử chỉ mới, nếu có, trộn vào).
@@ -1634,6 +1648,18 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     }
 
     lastApplied = pose;
+    // Cộng sau `lastApplied`: cử chỉ kế chụp dáng tay làm điểm đầu thì không cộng hai lần.
+    // Không có cử chỉ kế thì đường rút tay đã đi ngoài hông sẵn, dang thêm chỉ làm tay xoè.
+    if (gesture && hipsLeftS < HIPS_EXIT_WAIT_S) {
+      hipsLeftS = Infinity;
+      hipsExitS = 0;
+    }
+    hipsLeftS += safeDelta;
+    if (hipsExitS < HIPS_EXIT_HOLD_S + HIPS_EXIT_OUT_S) {
+      hipsExitS += safeDelta;
+      const out = smootherstep(hipsExitS / (gesture === "startle" ? HIPS_EXIT_STARTLE_IN_S : HIPS_EXIT_IN_S)) * (1 - smootherstep((hipsExitS - HIPS_EXIT_HOLD_S) / HIPS_EXIT_OUT_S));
+      pose = swingArmsOut(pose, armRestPose, out * HIPS_EXIT_DEG);
+    }
     upperBodyDrivenByClip = UPPER_BODY_CLIP_BONES.some((bone) => Boolean(pose[bone]));
     headDrivenByClip = HEAD_CLIP_BONES.some((bone) => Boolean(pose[bone]));
 

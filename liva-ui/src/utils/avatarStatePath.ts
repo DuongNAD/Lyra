@@ -377,3 +377,22 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
   }
   return next as unknown as P;
 }
+
+/** Dang thêm hai cánh tay trên ra ngoài `deg` độ: rời dáng chống hông thì tay vòng ngoài hông, không qua trước quần. */
+export function swingArmsOut<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  rest: P,
+  deg: number,
+): P {
+  if (deg <= 0) return out;
+  const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
+  for (const side of ['left', 'right'] as const) {
+    const bone = `${side}UpperArm`;
+    const a = next[bone] ?? rest[bone] ?? [0, 0, 0];
+    qa.setFromEuler(e.set(a[0], a[1], a[2], 'XYZ'));
+    qa.premultiply(qd.setFromAxisAngle(AXIS_Z, (side === 'left' ? 1 : -1) * deg * DEG));
+    e.setFromQuaternion(qa, 'XYZ');
+    next[bone] = [e.x, e.y, e.z];
+  }
+  return next as unknown as P;
+}
