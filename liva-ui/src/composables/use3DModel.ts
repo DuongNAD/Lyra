@@ -90,6 +90,7 @@ import {
   currentVisemeFromClock,
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
+import { MouthOpening, limitMouthOpening, readLinearAmplitude } from '../utils/mouthOpening';
 import { EmotionLayer, holdBackClashing, StateFaceYield } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
@@ -2010,6 +2011,8 @@ export function use3DModel(
   const BAND_EXPRESSIONS: ReadonlyArray<string> = ['aa', 'oh', 'ee', 'ih', 'ou'];
   /** Dead zone threshold — below this, treat as silence to prevent jitter */
   const RMS_DEAD_ZONE = 0.05;
+  const mouthOpening = new MouthOpening();
+  let audioTimeData = new Float32Array(0);
   /** Asymmetric attack/decay filter coefficients for real-time acoustic envelope tracking (F7) */
   const RMS_ATTACK_FACTOR = 0.8; // Fast rise: opening mouth quickly (<15ms)
   const RMS_DECAY_FACTOR = 0.65; // KA13: xả nhanh về <0.05 trong khoảng lặng dấu phẩy (~200 ms) thay vì giữ mở 330 ms
@@ -2047,6 +2050,8 @@ export function use3DModel(
 
     audioAnalyserNode = analyser;
     audioFreqData = new Uint8Array(analyser.frequencyBinCount); // 128 bins
+    audioTimeData = new Float32Array(analyser.fftSize);
+    mouthOpening.reset();
     audioAnalyserActive = true;
 
     // Zero out smoothed values for fresh start
@@ -2075,6 +2080,7 @@ export function use3DModel(
 
     // Read current frequency spectrum
     audioAnalyserNode.getByteFrequencyData(audioFreqData as unknown as Uint8Array<ArrayBuffer>);
+    const amplitude = readLinearAmplitude(audioAnalyserNode, audioTimeData);
 
     const viseme = currentVisemeFromClock(DEFAULT_VISEME_ANTICIPATION_MS);
     const values: number[] = new Array(BAND_EXPRESSIONS.length).fill(0);
@@ -2103,6 +2109,7 @@ export function use3DModel(
     }
 
     applyPhonemeVisemeToBands(values, BAND_EXPRESSIONS, viseme);
+    if (amplitude !== null) limitMouthOpening(values, mouthOpening.step(amplitude, performance.now()));
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
       const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;

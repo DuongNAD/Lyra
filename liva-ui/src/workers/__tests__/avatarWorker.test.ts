@@ -879,6 +879,16 @@ describe('avatarWorker.ts', () => {
     expect(latestVrm?.expressionManager.values.ih).toBeCloseTo(0.1, 5);
     expect(latestVrm?.expressionManager.values.ou).toBeCloseTo(0.05, 5);
 
+    // Có độ mở theo nhịp tiếng nói: mọi kênh thu cùng tỉ lệ, giữ nguyên hình miệng
+    await dispatchWorkerMessage({
+      type: 'AUDIO_RMS',
+      bands: new Float32Array([0.8, 0.2, 0, 0, 0]),
+      opening: 0.4,
+    });
+    runStep();
+    expect(latestVrm?.expressionManager.values.aa).toBeCloseTo(0.4, 5);
+    expect(latestVrm?.expressionManager.values.oh).toBeCloseTo(0.1, 5);
+
     // RMS tổng cao (> 1.05) phải bị kẹp về tổng đúng 1.05 (giữ nguyên kênh chủ đạo aa=0.6 <= 0.88)
     await dispatchWorkerMessage({
       type: 'AUDIO_RMS',

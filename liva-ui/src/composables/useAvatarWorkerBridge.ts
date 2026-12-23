@@ -17,6 +17,7 @@
  * - Full backward compatibility with Use3DModelReturn and AvatarEngineApi
  */
 
+import { MouthOpening, readLinearAmplitude } from '../utils/mouthOpening';
 import type { GestureSource, MoveReason, MoveRequest } from '../utils/avatarDirector';
 import { maxRenderPixels } from '../utils/renderPixelBudget';
 import type { GroundWeather } from '../utils/groundWeather';
@@ -90,7 +91,7 @@ export type AvatarWorkerInbound =
   | { type: 'SYNC_CLOCK'; clockOffset: number }
   | { type: 'SCHEDULE_CHUNK'; startTimeSec: number; durationSec: number }
   | { type: 'SET_VISEME_TIMELINE'; turnEpoch: number; cues: VisemeCue[] }
-  | { type: 'AUDIO_RMS'; bands: Float32Array }
+  | { type: 'AUDIO_RMS'; bands: Float32Array; opening?: number }
   | { type: 'STOP_AUDIO_LIP_SYNC' }
   | { type: 'FLUSH'; seq_id?: number }
   | { type: 'SET_SCREEN_POS'; nx: number; ny: number }
@@ -851,6 +852,8 @@ export function useAvatarWorkerBridge(
   let audioFreqData: Uint8Array | null = null;
   let audioRafId: number | null = null;
   const audioRmsPacer = createFramePacer();
+  const mouthOpening = new MouthOpening();
+  let audioTimeData = new Float32Array(0);
   const audioRmsTargetIntervalMs = computeTargetFrameIntervalMs(options.renderProfile?.maxFps ?? null);
   const smoothedBandRMS = new Float32Array(5);
 
@@ -1081,6 +1084,7 @@ export function useAvatarWorkerBridge(
       }
     }
     (audioAnalyserNode.getByteFrequencyData as (arr: Uint8Array) => void)(audioFreqData);
+    const amplitude = readLinearAmplitude(audioAnalyserNode, audioTimeData);
 
     const bands = new Float32Array(5);
     for (let band = 0; band < BAND_RANGES.length; band++) {
@@ -1100,7 +1104,8 @@ export function useAvatarWorkerBridge(
       bands[band] = Math.min(smoothedBandRMS[band] * BAND_SENSITIVITY[band], 1.0);
     }
 
-    postToWorker({ type: 'AUDIO_RMS', bands });
+    if (amplitude === null) postToWorker({ type: 'AUDIO_RMS', bands });
+    else postToWorker({ type: 'AUDIO_RMS', bands, opening: mouthOpening.step(amplitude, performance.now()) });
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -1635,6 +1640,8 @@ export function useAvatarWorkerBridge(
     }
     audioAnalyserNode = analyser;
     audioFreqData = new Uint8Array(analyser.frequencyBinCount);
+    audioTimeData = new Float32Array(analyser.fftSize);
+    mouthOpening.reset();
     smoothedBandRMS.fill(0);
     if (audioRafId === null) {
       audioRmsPacer.reset();

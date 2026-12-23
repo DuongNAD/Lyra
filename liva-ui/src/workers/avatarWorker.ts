@@ -70,6 +70,7 @@ import {
   DEFAULT_VISEME_ANTICIPATION_MS,
   TimelineQueue,
 } from '../utils/phonemeLipSync';
+import { limitMouthOpening } from '../utils/mouthOpening';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
   createAvatarFxaaComposer,
@@ -187,7 +188,7 @@ export type AvatarWorkerInbound =
   | { type: 'SYNC_CLOCK'; clockOffset: number }
   | { type: 'SCHEDULE_CHUNK'; startTimeSec: number; durationSec: number }
   | { type: 'SET_VISEME_TIMELINE'; turnEpoch: number; cues: VisemeCue[] }
-  | { type: 'AUDIO_RMS'; bands: Float32Array }
+  | { type: 'AUDIO_RMS'; bands: Float32Array; opening?: number }
   | { type: 'STOP_AUDIO_LIP_SYNC' }
   | { type: 'FLUSH'; seq_id?: number }
   | { type: 'SET_LOCOMOTION'; state: LocomotionState; motionWeight?: number }
@@ -854,6 +855,8 @@ const BARGE_IN_DURATION_S = 0.35;
 const BAND_EXPRESSIONS: ReadonlyArray<string> = ['aa', 'oh', 'ee', 'ih', 'ou'];
 const smoothedBandRMS = new Float32Array(5);
 let hasIncomingRms = false;
+/** Độ mở miệng theo nhịp tiếng nói do bridge đo; `null` khi nguồn âm không cho đọc miền thời gian. */
+let incomingOpening: number | null = null;
 let proceduralLipSyncActive = false;
 let proceduralLipTime = 0;
 
@@ -1382,6 +1385,7 @@ function updateAudioLipSync(delta: number) {
     }
 
     applyPhonemeVisemeToBands(values, BAND_EXPRESSIONS, phonemeViseme);
+    if (incomingOpening !== null) limitMouthOpening(values, incomingOpening);
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
       const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;
@@ -2601,6 +2605,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'AUDIO_RMS': {
       hasIncomingRms = true;
+      incomingOpening = typeof msg.opening === 'number' && Number.isFinite(msg.opening) ? msg.opening : null;
       let peakRms = 0;
       for (let i = 0; i < 5 && i < msg.bands.length; i++) {
         const raw = msg.bands[i];
