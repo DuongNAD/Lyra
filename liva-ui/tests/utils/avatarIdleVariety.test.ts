@@ -156,6 +156,35 @@ describe('bộ điều phối và động tác đứng yên', () => {
 });
 
 describe('cử chỉ há miệng', () => {
+  it.each([
+    ['model có clip fidget', () => true],
+    ['model không có clip fidget', (key: string) => !key.startsWith('fidget_')],
+  ])('%s: rảnh một giờ không lần nào phát tilt_curious', (_, hasClip) => {
+    let at = 0;
+    let active: string | null = null;
+    const played: string[] = [];
+    const runtime = createDirectorRuntime({
+      animation: {
+        playGesture: (name: string) => void played.push((active = name)),
+        getActiveGesture: () => active as never,
+        hasClip: hasClip as (key: never) => boolean,
+      },
+      mood: new AvatarMood(),
+      face: { set: vi.fn() },
+      now: () => at,
+      isCalm: () => false,
+    });
+    for (let i = 0; i < 4 * 3600; i++) {
+      at += 250;
+      // Giữ người dùng "còn đó" để lịch không giãn thành lịch vắng người.
+      if (i % 400 === 0) runtime.send({ type: 'activity' });
+      if (i % 40 === 0) active = null;
+      runtime.frame(0.25);
+    }
+    expect(played.length).toBeGreaterThan(20);
+    expect(played).not.toContain('tilt_curious');
+  });
+
   it('lúc rảnh không tự nghiêng đầu há miệng', () => {
     expect(Object.keys(IDLE_GESTURES)).not.toContain('tilt_curious');
     expect(IDLE_SMALL).not.toContain('tilt_curious');
