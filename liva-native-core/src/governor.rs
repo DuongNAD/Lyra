@@ -480,6 +480,33 @@ mod macos_cpu {
             host_info_out_cnt: *mut c_uint,
         ) -> c_int;
         fn getrusage(who: c_int, r_usage: *mut RUsage) -> c_int;
+        #[cfg(target_arch = "aarch64")]
+        fn sysctlbyname(
+            name: *const std::os::raw::c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *mut c_void,
+            newlen: usize,
+        ) -> c_int;
+    }
+
+    /// Tổng RAM vật lý (`sysctl hw.memsize`).
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn total_ram_bytes() -> Option<u64> {
+        let mut bytes: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        // SAFETY: `hw.memsize` là số nguyên 64 bit; `bytes`/`len` khớp đúng kích thước đó
+        // và tên là chuỗi C tĩnh.
+        let rc = unsafe {
+            sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&raw mut bytes).cast::<c_void>(),
+                &raw mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (rc == 0 && bytes > 0).then_some(bytes)
     }
 
     fn host_port() -> u32 {
@@ -643,6 +670,15 @@ pub fn gpu_vram_bytes() -> Option<(u64, u64)> {
         .as_ref()?;
     let mem = nvml.device_by_index(0).ok()?.memory_info().ok()?;
     Some((mem.total, mem.used))
+}
+
+/// RAM dùng chung CPU/GPU của Mac chip Apple, theo byte. `None` trên mọi máy khác:
+/// ở đó GPU có VRAM riêng (hoặc không có GPU), hỏi bằng [`gpu_vram_bytes`].
+pub fn apple_unified_ram_bytes() -> Option<u64> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return macos_cpu::total_ram_bytes();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    None
 }
 
 /// Ảnh chụp tải của máy tại một thời điểm, cho vòng lặp chủ động (U29).
