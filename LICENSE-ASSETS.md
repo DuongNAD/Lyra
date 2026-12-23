@@ -87,7 +87,7 @@ Mọi tệp `.vrm` do dự án xuất phải tuân thủ chuẩn `VRMC_vrm-1.0` 
 
 | Loại model `.vrm` | `avatarPermission` | `commercialUsage` | `creditNotation` | `allowRedistribution` | `modification` | `otherLicenseUrl` |
 |---|---|---|---|---|---|---|
-| **1. Bản thử nội bộ trước B0** *(Lyra thay đồ thử nghiệm, Bellatrix hiện hành)* | `"onlyAuthor"` | `"personalNonProfit"` | `"required"` | **`false`** | `"prohibited"` | Liên kết `LICENSE-ASSETS.md` |
+| **1. Bản thử nội bộ trước B0** *(Lyra thay đồ thử nghiệm, Bellatrix hiện hành `0.2.6`)* | `"onlyAuthor"` | `"personalNonProfit"` | `"required"` | **`false`** | `"prohibited"` | Liên kết `LICENSE-ASSETS.md` |
 | **2. Lyra / Bellatrix sau B0 — Nhánh B (Tripo Paid)** | `"everyone"` *(người dùng ứng dụng LIVA)* hoặc `"onlyAuthor"` | `"corporation"` *(theo quyền chủ dự án)* | `"required"` | **`false`** | `"prohibited"` *(hoặc `"allowModification"` cục bộ)* | Liên kết `LICENSE-ASSETS.md` |
 | **3. Bản dựa trên Tripo Free — Nhánh A** *(chỉ thử nội bộ)* | `"onlyAuthor"` | `"personalNonProfit"` | `"required"` | **`false`** | `"prohibited"` | `"https://www.tripo3d.ai/terms"` |
 | **4a. Bản giữ chỗ công khai tự dựng hoặc Quaternius `CC0 1.0`** | `"everyone"` | `"corporation"` *(hoặc `"personalNonProfit"` cho fixture thử)* | `"unnecessary"` | **`true`** | `"allowModificationRedistribution"` | `"https://creativecommons.org/publicdomain/zero/1.0/"` |
@@ -96,7 +96,7 @@ Mọi tệp `.vrm` do dự án xuất phải tuân thủ chuẩn `VRMC_vrm-1.0` 
 
 ### Đối chiếu tệp `.vrm` thực tế hiện có của dự án
 
-1. **`bellatrix-0.2.4.vrm` (bản mặc định hiện hành, lưu ngoài Git):** `licenseUrl = "https://vrm.dev/licenses/1.0/"`, `avatarPermission = "onlyAuthor"`, `commercialUsage = "personalNonProfit"`, `creditNotation = "required"`, `allowRedistribution = false`, `modification = "prohibited"` — **khớp Loại 1 (bảo thủ trước B0)**. *(Ghi chú nhỏ: trường `meta.version` hiện là `"0.2.3-mieng"`, nên đồng bộ tên phiên bản ở lần xuất tiếp theo.)*
+1. **`bellatrix-0.2.6.vrm` (bản mặc định hiện hành và bản đóng vào bộ cài, lưu ngoài Git):** `licenseUrl = "https://vrm.dev/licenses/1.0/"`, `avatarPermission = "onlyAuthor"`, `commercialUsage = "personalNonProfit"`, `creditNotation = "required"`, `allowRedistribution = false`, `modification = "prohibited"`, `meta.version = "0.2.6"` — **khớp Loại 1 (bảo thủ trước B0)**. Meta không có trường `otherLicenseUrl`. Bộ cài chỉ được mang tệp `.vrm` nằm trong danh sách kèm sha256 của `scripts/kiem-goi-vrm.mjs`; tệp khác, kể cả bản chỉ dùng tại máy mang tên quen, làm bước đóng gói dừng lại.
 2. **`td4_test_face25d_synthetic.vrm` (mẫu hình học tự dựng + atlas giữ chỗ Pillow kiểm thử Mặt 2.5D, lưu ngoài Git):** `licenseUrl = "https://vrm.dev/licenses/1.0/"`, `otherLicenseUrl = "https://creativecommons.org/publicdomain/zero/1.0/"`, `avatarPermission = "everyone"`, `commercialUsage = "personalNonProfit"`, `creditNotation = "unnecessary"`, `allowRedistribution = true`, `modification = "allowModificationRedistribution"` — **khớp Loại 4a (bản giữ chỗ tự dựng/CC0)**.
 
 ---

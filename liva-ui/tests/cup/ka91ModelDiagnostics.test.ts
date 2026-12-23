@@ -35,8 +35,8 @@ describe('cupModelDiagnostics (KA91 / N82 phần 1)', () => {
   });
 
   it('extractModelBasename tách đúng tên tệp khi có query, hash hoặc backslash', () => {
-    expect(extractModelBasename('/models/vrm/bellatrix-0.2.5-can-mat.vrm')).toBe(
-      'bellatrix-0.2.5-can-mat.vrm',
+    expect(extractModelBasename('/models/vrm/bellatrix-0.2.6.vrm')).toBe(
+      'bellatrix-0.2.6.vrm',
     );
     expect(extractModelBasename('/models/vrm/Liva.vrm?v=2#frag')).toBe('Liva.vrm');
     expect(extractModelBasename('C:\\liva\\models\\bellatrix-0.2.3-mieng-to15.vrm')).toBe(

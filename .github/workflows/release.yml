@@ -82,6 +82,11 @@ jobs:
 
     # Build Tauri desktop installer. Note: redundant manual UI build is eliminated
     # because tauri.conf.json already executes "beforeBuildCommand": "npm run build:ui --prefix .."
+    # Chỉ tệp .vrm đúng tên và đúng sha256 trong danh sách mới được vào bộ cài. Hook
+    # beforeBuildCommand của Tauri chạy lại bước này sau khi dựng `liva-ui/dist`.
+    - name: Check packaged VRM allowlist
+      run: node scripts/kiem-goi-vrm.mjs
+
     - name: Build desktop installer (Tauri)
       run: npx tauri build
       working-directory: liva-desktop
