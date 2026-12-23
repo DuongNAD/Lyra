@@ -116,6 +116,11 @@ def V3(side, x, y, z):
     return (SG[side] * x, y, z)
 
 
+def THO(p, ngon):
+    """Tư thế đã giải sẵn: 9 tham số tay và vectơ ngón (dùng cho chỗ chạm dò theo lưới)."""
+    return dict(kind='tho', p=np.array(p, float), fing=np.array(ngon, float))
+
+
 def A(ng_=None, **kw):
     """Cộng thêm vào dáng đứng: ab (dạng ra), fw (đưa trước), roll, be (gập khuỷu), fore, side, flex, tw."""
     return dict(kind='goc', ng=ng_, kw=kw)
@@ -300,6 +305,8 @@ def dung_b(clip):
         for tk, sp in keys:
             if sp is None:
                 p, fing = P0[side].copy(), np.zeros(3 * len(NGON[side]))
+            elif sp['kind'] == 'tho':
+                p, fing = sp['p'], sp['fing']
             elif sp['kind'] == 'goc':
                 p, fing = goc(side, sp)
             else:
