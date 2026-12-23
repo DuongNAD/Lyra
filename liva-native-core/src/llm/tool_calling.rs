@@ -1866,6 +1866,69 @@ pub async fn execute_call_with_source(
     dispatch_call_raw(state, call, event_sender, "agent_pipeline", source_event_id).await
 }
 
+/// Câu hỏi thời tiết gõ chữ: chạy `get_weather` và trả nội dung cho lượt `tool` của prompt.
+///
+/// Đường nói định tuyến qua đồ thị; đường chữ đi thẳng tới model nên trước đây model tự bịa nhiệt độ
+/// (23/12/2026: đáp "33 độ" khi Đà Nẵng 25,7 độ). Chỉ chạy cho chủ máy: câu không nêu nơi sẽ dùng nơi
+/// ở đã đặt, không để kênh ngoài biết.
+pub(crate) async fn weather_for_typed_turn(
+    state: &crate::AppState,
+    text: &str,
+    principal: &crate::authorization::Principal,
+    event_sender: Option<&tokio::sync::mpsc::Sender<String>>,
+) -> Option<String> {
+    let call = weather_call_for_typed_turn(text, principal)?;
+    let ket_qua = execute_call(state, &call, event_sender).await;
+    Some(tool_result_text(&call, ket_qua))
+}
+
+fn weather_call_for_typed_turn(
+    text: &str,
+    principal: &crate::authorization::Principal,
+) -> Option<ResolvedCall> {
+    use crate::agent::graph::{Intent, route_intent};
+    use crate::authorization::Principal;
+    if !matches!(principal, Principal::Owner | Principal::OwnerDevice { .. }) {
+        return None;
+    }
+    let Intent::Weather { location } = route_intent(text) else {
+        return None;
+    };
+    Some(ResolvedCall {
+        server: NATIVE_SERVER.to_string(),
+        name: "get_weather".to_string(),
+        arguments: json!({ "location": location }),
+        policy: ExecPolicy::Auto,
+    })
+}
+
+/// Lỗi cũng thành chữ để model nói thật là không tra được, thay vì đoán.
+fn tool_result_text(
+    call: &ResolvedCall,
+    ket_qua: Result<crate::mcp::protocol::CallToolResult, String>,
+) -> String {
+    let noi_dung = match ket_qua {
+        Ok(res) => {
+            let chu = res
+                .content
+                .iter()
+                .filter_map(|c| match c {
+                    crate::mcp::protocol::ToolContent::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if res.is_error {
+                format!("Công cụ {} báo lỗi: {chu}", call.qualified())
+            } else {
+                chu
+            }
+        }
+        Err(e) => format!("Không chạy được công cụ {}: {e}", call.qualified()),
+    };
+    crate::llm::prompt::chat_prompt::cap_tool_result(&noi_dung)
+}
+
 /// Chạy một lời gọi tool kèm cửa phòng thủ thứ hai theo ngữ cảnh dữ liệu lạ (`K231 / R8-19`).
 ///
 /// 1. Kiểm lại [`ExecPolicy::for_tool_in_turn`] ngay tại cửa thực thi: nếu lượt đã có dữ liệu lạ
@@ -1936,6 +1999,30 @@ impl ResolvedCall {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn cau_hoi_thoi_tiet_go_chu_chi_goi_cong_cu_cho_chu_may() {
+        use crate::authorization::{DynamicToolPruner, Principal};
+        let cau = "Thời tiết Đà Nẵng hôm nay thế nào";
+        let goi = weather_call_for_typed_turn(cau, &Principal::Owner).expect("phải gọi công cụ");
+        assert_eq!(goi.name, "get_weather");
+        assert_eq!(goi.arguments, json!({ "location": "Đà Nẵng" }));
+        assert_eq!(
+            ExecPolicy::for_tool(&goi.server, &goi.name),
+            ExecPolicy::Auto
+        );
+        for kenh in ["telegram", "openai", "la"] {
+            let khach = DynamicToolPruner::principal_for_entry_path(kenh);
+            assert_eq!(weather_call_for_typed_turn(cau, &khach), None, "{kenh}");
+        }
+        assert_eq!(
+            weather_call_for_typed_turn("1 + 1 bằng mấy", &Principal::Owner),
+            None
+        );
+        // Tra hỏng thì model phải biết là hỏng.
+        let loi = tool_result_text(&goi, Err("mất mạng".into()));
+        assert!(loi.contains("Không chạy được") && loi.contains("mất mạng"));
+    }
 
     /// Nợ M10 — CƯỠNG CHẾ truy hồi: catalog nội bộ không được dài hơn `DEFAULT_TOP_K`.
     ///

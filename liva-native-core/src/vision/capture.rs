@@ -195,6 +195,9 @@ pub fn clamp_rgb_dimensions(
     max_w: u32,
     max_h: u32,
 ) -> (u32, u32, Vec<u8>) {
+    if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
+        return (0, 0, Vec::new());
+    }
     if w <= max_w && h <= max_h {
         return (w, h, src_rgb.to_vec());
     }
@@ -213,32 +216,43 @@ pub fn clamp_rgb_dimensions(
         max_h
     );
 
-    let mut out = Vec::with_capacity((target_w * target_h * 3) as usize);
+    let capacity = (target_w as usize)
+        .checked_mul(target_h as usize)
+        .and_then(|px| px.checked_mul(3))
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(capacity);
     let x_scale = w as f32 / target_w as f32;
     let y_scale = h as f32 / target_h as f32;
 
+    let max_x = (w - 1) as i64;
+    let max_y = (h - 1) as i64;
+    let sample_at = |y: usize, x: usize, c: usize| -> f32 {
+        y.checked_mul(w as usize)
+            .and_then(|row| row.checked_add(x))
+            .and_then(|px| px.checked_mul(3))
+            .and_then(|base| base.checked_add(c))
+            .and_then(|idx| src_rgb.get(idx))
+            .copied()
+            .unwrap_or(0) as f32
+    };
+
     for dy in 0..target_h {
         let sy = (dy as f32 + 0.5) * y_scale - 0.5;
-        let y0 = (sy.floor() as i32).clamp(0, (h - 1) as i32) as usize;
-        let y1 = (y0 + 1).min((h - 1) as usize);
+        let y0 = (sy.floor() as i64).clamp(0, max_y) as usize;
+        let y1 = y0.saturating_add(1).min((h - 1) as usize);
         let y_weight = (sy - y0 as f32).clamp(0.0, 1.0);
 
         for dx in 0..target_w {
             let sx = (dx as f32 + 0.5) * x_scale - 0.5;
-            let x0 = (sx.floor() as i32).clamp(0, (w - 1) as i32) as usize;
-            let x1 = (x0 + 1).min((w - 1) as usize);
+            let x0 = (sx.floor() as i64).clamp(0, max_x) as usize;
+            let x1 = x0.saturating_add(1).min((w - 1) as usize);
             let x_weight = (sx - x0 as f32).clamp(0.0, 1.0);
 
-            let idx00 = (y0 * w as usize + x0) * 3;
-            let idx01 = (y0 * w as usize + x1) * 3;
-            let idx10 = (y1 * w as usize + x0) * 3;
-            let idx11 = (y1 * w as usize + x1) * 3;
-
             for c in 0..3 {
-                let p00 = src_rgb.get(idx00 + c).copied().unwrap_or(0) as f32;
-                let p01 = src_rgb.get(idx01 + c).copied().unwrap_or(0) as f32;
-                let p10 = src_rgb.get(idx10 + c).copied().unwrap_or(0) as f32;
-                let p11 = src_rgb.get(idx11 + c).copied().unwrap_or(0) as f32;
+                let p00 = sample_at(y0, x0, c);
+                let p01 = sample_at(y0, x1, c);
+                let p10 = sample_at(y1, x0, c);
+                let p11 = sample_at(y1, x1, c);
 
                 let top = p00 * (1.0 - x_weight) + p01 * x_weight;
                 let bottom = p10 * (1.0 - x_weight) + p11 * x_weight;
@@ -270,8 +284,8 @@ pub fn clamp_to_visual_tokens(
     h: u32,
     max_tokens: usize,
 ) -> (u32, u32, Vec<u8>) {
-    if w == 0 || h == 0 {
-        return (w, h, src_rgb.to_vec());
+    if w == 0 || h == 0 || max_tokens == 0 {
+        return (0, 0, Vec::new());
     }
 
     let calc_tokens = |cw: u32, ch: u32| -> usize {
@@ -291,11 +305,11 @@ pub fn clamp_to_visual_tokens(
     let mut target_gw = ((gw as f32 * scale).floor() as usize).max(1);
     let mut target_gh = ((gh as f32 * scale).floor() as usize).max(1);
 
-    while target_gw * target_gh > max_tokens {
-        if target_gw * h as usize >= target_gh * w as usize {
-            target_gw = target_gw.saturating_sub(1).max(1);
+    while target_gw * target_gh > max_tokens && (target_gw > 1 || target_gh > 1) {
+        if target_gw > 1 && (target_gh == 1 || target_gw * h as usize >= target_gh * w as usize) {
+            target_gw -= 1;
         } else {
-            target_gh = target_gh.saturating_sub(1).max(1);
+            target_gh -= 1;
         }
     }
 
@@ -885,5 +899,59 @@ mod tests {
         capturer.set_frame_data(vec![100; 1920 * 1080 * 4]);
         let res = capture_for_vision_from(&capturer, &slot);
         assert!(res.is_ok(), "Should recover from poisoned mutex");
+    }
+
+    #[test]
+    fn lg07_ld11_06_clamp_to_visual_tokens_terminates_for_zero_and_extreme_ratios() {
+        // 1. max_tokens == 0 không được treo vòng lặp vô hạn.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let dummy = vec![128u8; 64 * 64 * 3];
+            let res = clamp_to_visual_tokens(&dummy, 64, 64, 0);
+            let _ = tx.send(res);
+        });
+        let (w, h, out) = rx
+            .recv_timeout(std::time::Duration::from_millis(400))
+            .expect("LD11-06: clamp_to_visual_tokens(..., max_tokens=0) không được lặp vô hạn");
+        assert_eq!((w, h), (0, 0));
+        assert!(out.is_empty());
+
+        // 2. Tỉ lệ cực lệch với max_tokens == 1 cũng phải kết thúc nhanh.
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let dummy = vec![64u8; 28 * 28 * 3];
+            let res = clamp_to_visual_tokens(&dummy, 100, 10_000, 1);
+            let _ = tx2.send(res);
+        });
+        let (w2, h2, _) = rx2
+            .recv_timeout(std::time::Duration::from_millis(400))
+            .expect("LD11-06: clamp_to_visual_tokens với tỉ lệ cực lệch và max_tokens=1 phải dừng");
+        assert!(w2 <= 28 && h2 <= 28);
+    }
+
+    #[test]
+    fn lg07_ld11_07_clamp_rgb_dimensions_zero_width_or_height_does_not_panic() {
+        assert_eq!(clamp_rgb_dimensions(&[], 10, 0, 5, 5), (0, 0, Vec::new()));
+        assert_eq!(clamp_rgb_dimensions(&[], 0, 10, 5, 5), (0, 0, Vec::new()));
+        assert_eq!(
+            clamp_rgb_dimensions(&[1, 2, 3], 1, 1, 0, 5),
+            (0, 0, Vec::new())
+        );
+        assert_eq!(
+            clamp_rgb_dimensions(&[1, 2, 3], 1, 1, 5, 0),
+            (0, 0, Vec::new())
+        );
+    }
+
+    #[test]
+    fn ld20_535_3_clamp_rgb_dimensions_above_i32_max_does_not_panic() {
+        let (tw1, th1, out1) = clamp_rgb_dimensions(&[], u32::MAX, u32::MAX, 2, 2);
+        assert_eq!((tw1, th1), (2, 2));
+        assert_eq!(out1.len(), 2 * 2 * 3);
+
+        let big = i32::MAX as u32 + 10;
+        let (tw2, th2, out2) = clamp_rgb_dimensions(&[], big, big, 4, 4);
+        assert_eq!((tw2, th2), (4, 4));
+        assert_eq!(out2.len(), 4 * 4 * 3);
     }
 }

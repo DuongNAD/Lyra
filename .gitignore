@@ -204,6 +204,9 @@ models/embedding/
 # với `*.gguf` / `*.onnx`.
 #
 *.vrm
+# Danh sách tủ đồ và ảnh nhỏ đi cùng model (mẫu: tu-do.mau.json)
+liva-ui/public/models/vrm/*
+!liva-ui/public/models/vrm/tu-do.mau.json
 # Clip Mixamo: tải ngoài băng, không đưa vào repo. Repo này công khai, mà điều
 # khoản Mixamo chỉ cho dùng chuyển động trong sản phẩm, không cho phát tán file
 # gốc. 6 file từng được theo dõi từ `95d641a` đến 11/12/2026 thì bị `git rm`;

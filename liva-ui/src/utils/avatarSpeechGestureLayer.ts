@@ -794,7 +794,8 @@ export interface AvatarSpeechGestureLayer {
   setEnabled: (enabled: boolean) => void;
   isEnabled: () => boolean;
   notifyVisemeTimeline: (cues: readonly VisemeCue[], durationMs?: number) => void;
-  notifySpeechText: (text: string, durationMs?: number) => void;
+  /** `clause`: chữ là một mệnh đề do lõi báo; từ đó ranh giới câu lấy theo chữ, không theo từng đoạn khẩu hình. */
+  notifySpeechText: (text: string, durationMs?: number, clause?: boolean) => void;
   notifySpeakingState: (active: boolean) => void;
   notifyAudioEnergy: (rms01: number) => void;
   update: (deltaSeconds: number, input: AvatarSpeechGestureUpdateInput) => AvatarSpeechGestureSample;
@@ -824,6 +825,8 @@ export function createAvatarSpeechGestureLayer(
 
   let enabled = options.enabled ?? true;
   let speakingFlag = false;
+  /** Lõi đang báo từng mệnh đề: khẩu hình tới theo đoạn nhỏ, hết một đoạn chưa phải hết câu. */
+  let clauseMode = false;
   let utteranceClockMs = 0;
   let queuedEvents: SpeechGestureCueEvent[] = [];
   let nextEventIdx = 0;
@@ -885,7 +888,7 @@ export function createAvatarSpeechGestureLayer(
 
   function notifyVisemeTimeline(cues: readonly VisemeCue[], durationMs?: number): void {
     latestVisemeCues = cues;
-    if (!enabled || cues.length === 0) return;
+    if (!enabled || clauseMode || cues.length === 0) return;
     const events = extractVisemeRhythmEvents(cues);
     if (events.length === 0) return;
     if (durationMs && Number.isFinite(durationMs) && durationMs > 0) {
@@ -897,12 +900,15 @@ export function createAvatarSpeechGestureLayer(
     scheduleEvents(events);
   }
 
-  function notifySpeechText(text: string, durationMs?: number): void {
+  function notifySpeechText(text: string, durationMs?: number, clause = false): void {
     if (!enabled) return;
-    const events = analyzeSpeechTextCues(text, {
+    clauseMode ||= clause;
+    let events = analyzeSpeechTextCues(text, {
       durationMs,
-      visemeCues: latestVisemeCues ?? undefined,
+      visemeCues: clauseMode ? undefined : (latestVisemeCues ?? undefined),
     });
+    // Mệnh đề dừng ở dấu phẩy thì câu còn tiếp: tay không hạ.
+    if (clauseMode && !/[.!?…]["')\]]*\s*$/.test(text)) events = events.filter((e) => e.kind !== 'sentence_end');
     if (events.length > 0) {
       scheduleEvents(events);
     }
@@ -925,6 +931,7 @@ export function createAvatarSpeechGestureLayer(
       }
     } else if (!active && wasSpeaking) {
       // Kết thúc lượt nói: hạ tay cuối câu mượt mà
+      clauseMode = false;
       queuedEvents = [];
       nextEventIdx = 0;
       latestVisemeCues = null;
@@ -956,6 +963,7 @@ export function createAvatarSpeechGestureLayer(
 
   function flush(): void {
     speakingFlag = false;
+    clauseMode = false;
     queuedEvents = [];
     nextEventIdx = 0;
     utteranceClockMs = 0;

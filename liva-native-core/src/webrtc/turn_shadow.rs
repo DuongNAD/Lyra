@@ -62,6 +62,35 @@ pub struct SmartTurnClassifier {
     mel_filters: Arc<[Vec<f32>]>, // N_MELS x (N_FFT/2+1)
 }
 
+/// Xác suất không hữu hạn (NaN/Inf) = không có quyết định → `Err`, để caller
+/// rơi về nhánh lỗi hiện có thay vì coi `NaN > 0.5` (= false) là "chưa xong lượt".
+fn verdict_from_probability(probability: f32) -> Result<TurnVerdict, String> {
+    if !probability.is_finite() {
+        return Err("Smart Turn trả xác suất không hữu hạn".to_string());
+    }
+    Ok(TurnVerdict {
+        probability,
+        complete: probability > 0.5,
+    })
+}
+
+/// Cắt/đệm 0 phía đầu về đúng `N_SAMPLES` và ép mẫu NaN/Inf về 0.0 (thuần, test được).
+fn trailing_window(samples: &[f32]) -> Vec<f32> {
+    let mut windowed = vec![0.0f32; N_SAMPLES];
+    if samples.len() >= N_SAMPLES {
+        let start = samples.len() - N_SAMPLES;
+        windowed.copy_from_slice(&samples[start..]);
+    } else {
+        let lead_zeros = N_SAMPLES - samples.len();
+        windowed[lead_zeros..].copy_from_slice(samples);
+    }
+    // NaN/Inf trong mẫu → log-mel Inf → logits NaN. Ép về 0.0 trước khi chuẩn hoá.
+    for s in windowed.iter_mut() {
+        *s = crate::webrtc::vad::sanitize_sample(*s);
+    }
+    windowed
+}
+
 impl SmartTurnClassifier {
     pub fn new<P: AsRef<Path>>(model_path: P) -> Result<Self, String> {
         let session = Session::builder()
@@ -124,10 +153,7 @@ impl SmartTurnClassifier {
             .map_err(|e| format!("Failed to extract 'logits': {}", e))?;
 
         let probability = *logits.first().ok_or("Empty 'logits' output")?;
-        Ok(TurnVerdict {
-            probability,
-            complete: probability > 0.5,
-        })
+        verdict_from_probability(probability)
     }
 
     /// Áp ngưỡng cắt sớm lên kết quả dự đoán Smart Turn.
@@ -155,14 +181,7 @@ impl SmartTurnClassifier {
 
     fn log_mel_features(&self, samples: &[f32]) -> Vec<f32> {
         // 1. Trailing-anchor to exactly N_SAMPLES.
-        let mut windowed = vec![0.0f32; N_SAMPLES];
-        if samples.len() >= N_SAMPLES {
-            let start = samples.len() - N_SAMPLES;
-            windowed.copy_from_slice(&samples[start..]);
-        } else {
-            let lead_zeros = N_SAMPLES - samples.len();
-            windowed[lead_zeros..].copy_from_slice(samples);
-        }
+        let mut windowed = trailing_window(samples);
 
         // 2. Zero-mean/unit-variance over the FULL padded buffer (padding
         //    included), matching transformers' WhisperFeatureExtractor.
@@ -219,6 +238,26 @@ impl SmartTurnClassifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_window_sanitizes_non_finite_samples() {
+        let w = trailing_window(&[0.5, f32::INFINITY, f32::NAN, f32::NEG_INFINITY, -0.5]);
+        assert_eq!(w.len(), N_SAMPLES);
+        assert!(w.iter().all(|v| v.is_finite()));
+        assert_eq!(&w[N_SAMPLES - 5..], &[0.5, 0.0, 0.0, 0.0, -0.5]);
+        let long = vec![f32::NAN; N_SAMPLES + 10];
+        assert!(trailing_window(&long).iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn verdict_from_probability_rejects_non_finite() {
+        assert!(verdict_from_probability(f32::NAN).is_err());
+        assert!(verdict_from_probability(f32::INFINITY).is_err());
+        assert!(verdict_from_probability(f32::NEG_INFINITY).is_err());
+        let v = verdict_from_probability(0.7).unwrap();
+        assert!(v.complete);
+        assert!(!verdict_from_probability(0.2).unwrap().complete);
+    }
 
     fn model_path_for_test() -> Option<std::path::PathBuf> {
         let p = resolve_model_path();

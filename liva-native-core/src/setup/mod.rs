@@ -114,19 +114,87 @@ pub fn file_state(actual: Option<u64>, f: &ModelFile) -> FileState {
     }
 }
 
+/// Kiểm tra `ModelFile.dest` là đường dẫn tương đối an toàn nằm gọn trong thư mục đích (LD11-03).
+///
+/// Chặn rỗng, ký tự điều khiển/`\0`, `\`, `:` (ổ đĩa Windows / ADS), đường dẫn tuyệt đối,
+/// `..`, `.` và phân đoạn rỗng (`//`).
+pub fn validate_manifest_dest(dest: &str) -> Result<(), String> {
+    if dest.is_empty() || dest.trim() != dest {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} rỗng hoặc có khoảng trắng đầu/cuối"
+        ));
+    }
+    if dest
+        .chars()
+        .any(|c| c == '\0' || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} chứa ký tự điều khiển không hợp lệ"
+        ));
+    }
+    if dest.contains('\\') || dest.contains(':') || dest.starts_with('/') {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không phải đường dẫn tương đối hợp lệ"
+        ));
+    }
+    let path = Path::new(dest);
+    if path.is_absolute() {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không được là đường dẫn tuyệt đối"
+        ));
+    }
+    if dest
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} chứa phân đoạn rỗng, '.' hoặc '..'"
+        ));
+    }
+    let mut normal_count = 0usize;
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Normal(_) => normal_count += 1,
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::CurDir => {
+                return Err(format!(
+                    "danh sách model hỏng: dest {dest:?} chứa thành phần đường dẫn bị cấm"
+                ));
+            }
+        }
+    }
+    if normal_count == 0 {
+        return Err(format!(
+            "danh sách model hỏng: dest {dest:?} không có tên tệp"
+        ));
+    }
+    Ok(())
+}
+
 /// Đường dẫn thật của một file model.
 ///
 /// Hai gốc khác nhau là có chủ đích: GGUF thường nằm ở ổ khác (vài GB, người
 /// dùng hay để riêng), còn ONNX đi kèm ứng dụng.
+///
+/// Defense-in-depth (LD11-03): nếu `f.dest` không đạt [`validate_manifest_dest`] (ví dụ
+/// dựng trực tiếp `ModelFile` mà không qua `parse_manifest`), không bao giờ cho thoát ra
+/// ngoài `llm_dir` / `resource_root`.
 pub fn target_path(f: &ModelFile, llm_dir: &Path, resource_root: &Path) -> PathBuf {
-    if f.llm {
-        llm_dir.join(&f.dest)
-    } else {
-        resource_root.join(&f.dest)
+    let base = if f.llm { llm_dir } else { resource_root };
+    if validate_manifest_dest(&f.dest).is_err() {
+        return base.join("__invalid_manifest_dest__");
     }
+    base.join(&f.dest)
 }
 
-/// Lọc theo profile: `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
+/// Gói mặc định bỏ giọng Trúc Ly (0,57 GB), cho máy ít chỗ: Lyra nói bằng Piper.
+/// Màn cài hiện tên là "Gói gọn".
+pub const PROFILE_GON: &str = "gọn";
+const NHOM_GIONG_TRUC_LY: &str = "tts-premium";
+
+/// Lọc theo profile: [`PROFILE_GON`] là `minimal` bỏ giọng Trúc Ly, `minimal` là bộ tối thiểu để LIVA dùng được, `full` gồm đúng
 /// các mục thuộc `minimal` và `full` (loại `"none"` và `"optional"` — model thay thế
 /// hoặc phi thương mại/chưa rõ giấy phép chỉ tải khi người dùng chọn rõ).
 pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
@@ -136,7 +204,7 @@ pub fn for_profile<'a>(m: &'a Manifest, profile: &str) -> Vec<&'a ModelFile> {
             if profile == "full" {
                 f.profile == "minimal" || f.profile == "full"
             } else {
-                f.profile == "minimal"
+                f.profile == "minimal" && !(profile == PROFILE_GON && f.group == NHOM_GIONG_TRUC_LY)
             }
         })
         .collect()
@@ -255,6 +323,7 @@ pub fn parse_manifest(raw: &str) -> Result<Manifest, String> {
     let m: Manifest =
         serde_json::from_str(raw).map_err(|e| format!("danh sách model hỏng: {e}"))?;
     for f in &m.files {
+        validate_manifest_dest(&f.dest)?;
         if !m.groups.contains_key(&f.group) {
             return Err(format!(
                 "danh sách model hỏng: {} thuộc nhóm \"{}\" chưa khai báo",
@@ -690,6 +759,11 @@ async fn fetch_missing_with_trust_resolver(
 
     let tong_file = can_tai.len();
     for (i, f) in can_tai.iter().enumerate() {
+        if let Err(e) = validate_manifest_dest(&f.dest) {
+            overall_done += f.bytes;
+            failed.push(format!("{}: {e}", f.dest));
+            continue;
+        }
         let dich = target_path(f, llm_dir, resource_root);
         let da_xong_truoc = overall_done;
         let dest = f.dest.clone();
@@ -916,6 +990,67 @@ mod tests {
         let it = for_profile(&m, "minimal").len();
         let het = for_profile(&m, "full").len();
         assert!(it > 0 && it < het, "minimal={it} full={het}");
+    }
+
+    #[test]
+    fn moi_giong_piper_deu_tai_kem_tep_cau_hinh() {
+        let m = load_manifest().expect("đọc manifest thật");
+        let giong: Vec<_> = m
+            .files
+            .iter()
+            .filter(|f| f.dest.starts_with("models/piper/") && f.dest.ends_with(".onnx"))
+            .collect();
+        assert!(!giong.is_empty());
+        for f in giong {
+            let cau_hinh = format!("{}.json", f.dest);
+            assert!(
+                m.files
+                    .iter()
+                    .any(|c| c.dest == cau_hinh && c.profile == f.profile && c.group == f.group),
+                "thiếu {cau_hinh}: PiperVoice::load không nạp được giọng này trên bản cài"
+            );
+        }
+    }
+
+    #[test]
+    fn goi_mac_dinh_co_giong_truc_ly_va_goi_gon_chi_bo_dung_giong_do() {
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.push(MANIFEST_REL);
+        let m = parse_manifest(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let ten = |profile: &str| -> std::collections::BTreeSet<String> {
+            for_profile(&m, profile)
+                .iter()
+                .map(|f| f.dest.clone())
+                .collect()
+        };
+        let (mac_dinh, gon) = (ten("minimal"), ten(PROFILE_GON));
+        assert!(gon.is_subset(&mac_dinh));
+        let bo: Vec<_> = mac_dinh.difference(&gon).collect();
+        assert!(bo.iter().all(|d| d.starts_with("models/vieneu/")), "{bo:?}");
+        // Bản cài không có cây nguồn: thiếu một trong các tệp này trong danh sách
+        // tải thì giọng không nạp được dù đã tải 0,57 GB.
+        for can in [
+            "config.json",
+            "tokenizer.json",
+            "voices_v3_turbo.json",
+            "vieneu_v3_heads.npz",
+            "vieneu_prefill.onnx",
+            "vieneu_decode_step.onnx",
+            "vieneu_acoustic_cached.onnx",
+            "vieneu_backbone_shared.data",
+            "moss_audio_tokenizer_decode_full.onnx",
+            "moss_audio_tokenizer_decode_shared.data",
+            "sea_g2p.bin",
+        ] {
+            assert!(
+                mac_dinh.contains(&format!("models/vieneu/{can}")),
+                "danh sách tải thiếu {can}"
+            );
+        }
+
+        // Thiếu giọng này không được chặn người dùng: đã có Piper.
+        assert!(!m.groups[NHOM_GIONG_TRUC_LY].required);
     }
 
     #[test]
@@ -1422,5 +1557,55 @@ mod tests {
         })
         .expect("khớp URL và hash (khác hoa/thường) phải qua");
         assert_eq!(spec.sha256, sha_lower);
+    }
+
+    #[test]
+    fn lg07_ld11_03_parse_manifest_and_target_path_reject_traversal_and_absolute_dest() {
+        for bad_dest in [
+            "../../../../evil.bin",
+            "models/../../evil.bin",
+            "/etc/passwd",
+            r"C:\Windows\win.ini",
+            "C:evil.bin",
+            r"models\subdir\evil.bin",
+            "",
+            "   ",
+            ".",
+            "..",
+            "models/./evil.bin",
+            "models//evil.bin",
+            "models/evil\0.bin",
+        ] {
+            let escaped = serde_json::to_string(bad_dest).unwrap();
+            let raw = format!(
+                r#"{{
+                  "version": 1,
+                  "groups": {{ "g": {{"name":"G","required":false,"broken":"","note":""}} }},
+                  "files": [{{
+                    "group": "g", "profile": "minimal", "llm": true,
+                    "dest": {escaped}, "bytes": 10
+                  }}]
+                }}"#
+            );
+            assert!(
+                parse_manifest(&raw).is_err(),
+                "LD11-03: parse_manifest phải từ chối dest không an toàn {bad_dest:?}"
+            );
+        }
+
+        // Defense-in-depth: gọi trực tiếp target_path với ModelFile có dest độc hại không được thoát thư mục gốc.
+        let tmp = tempfile::tempdir().unwrap();
+        let llm = tmp.path().join("llm");
+        let res = tmp.path().join("res");
+        let traversal = f("../../../../evil.bin", 10, false, true);
+        let p = target_path(&traversal, &llm, &res);
+        assert!(
+            p.starts_with(&llm)
+                && !p
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "LD11-03: target_path không được thoát khỏi llm_dir, nhận: {}",
+            p.display()
+        );
     }
 }

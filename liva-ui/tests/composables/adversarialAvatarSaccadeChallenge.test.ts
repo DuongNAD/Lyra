@@ -11,6 +11,7 @@ function createSeededRandom(seed: number): () => number {
   };
 }
 import { use3DModel, ECO_FRAME_INTERVAL_MS } from "../../src/composables/use3DModel";
+import { GAZE_CONFIG } from "../../src/utils/avatarGaze";
 const SIM_FRAME_STEP_MS = ECO_FRAME_INTERVAL_MS + 1;
 import {
   MAX_SACCADE_AMPLITUDE_DEG,
@@ -293,8 +294,10 @@ describe("Adversarial Benchmark & Stress Challenge: Feature 10 & 11", () => {
       expect(model.getSaccadeOffset()).toEqual({ yaw: 0, pitch: 0 });
 
       // Base gaze applied to VRM applier must match the static target gaze with ZERO cumulative drift
-      expect(lastAppliedYaw).toBeCloseTo(targetGazeYaw, 3);
-      expect(lastAppliedPitch).toBeCloseTo(targetGazePitch, 3);
+      // (đầu gánh headShare, mắt gánh phần còn lại)
+      const eyeShare = 1 - GAZE_CONFIG.headShare;
+      expect(lastAppliedYaw).toBeCloseTo(targetGazeYaw * eyeShare, 3);
+      expect(lastAppliedPitch).toBeCloseTo(targetGazePitch * eyeShare, 3);
 
       model.stopRenderLoop();
       model.dispose();

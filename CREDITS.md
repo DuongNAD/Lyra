@@ -28,7 +28,8 @@
 
 - **Hệ thống Mặt 2.5D (đặc tả khuôn ô atlas, atlas giữ chỗ kỹ thuật sinh thuần Pillow, bộ điều khiển biểu cảm/chớp mắt/khẩu hình/đảo mắt trong `liva-ui`):** Dự án LIVA.
 - **Hình vẽ Atlas Mặt 2.5D bản cuối:** Chủ dự án **DuongNAD** `[điền tên/bút danh hoạ sĩ nếu thuê ngoài]`.
-- **Bộ 27 tệp chuyển động `.vrma` chuẩn (`liva-ui/public/animations/vrma/*.vrma`):** Dự án LIVA (tự keyframe hoàn toàn, không dùng tệp motion bên thứ ba).
+- **Bộ 24 tệp chuyển động `.vrma` chuẩn (`liva-ui/public/animations/vrma/*.vrma`):** Dự án LIVA (tự keyframe hoàn toàn, không dùng tệp motion bên thứ ba).
+- **69 clip chuyển động `.vrma` của Lyra (`liva-ui/public/animations/lyra/*.vrma`):** Dự án LIVA tự dựng bằng tính toán khớp (`scripts/avatar-clips`) và keyframe trong Blender, không dùng tệp motion bên thứ ba.
 
 ---
 

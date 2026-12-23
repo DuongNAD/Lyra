@@ -22,6 +22,13 @@ use std::time::{Duration, Instant};
 /// Synthetic root window HWND assigned to Android target devices.
 pub const ANDROID_SYNTHETIC_HWND_BASE: u64 = 0xADB0_0000;
 
+/// Synthetic PID reported for Android windows.
+///
+/// Must never equal a real host PID: `SecurityGovernor` always refuses LIVA's own PID, so a
+/// collision would block every ADB action. Windows PIDs are multiples of 4 and Unix PIDs stay
+/// below 2^22, so this odd, large value is unreachable on both.
+pub const ANDROID_SYNTHETIC_PID: u32 = 0xADB0_0001;
+
 /// Native Android Computer-Use Agent driver implementing `CuaDriverTrait`.
 pub struct AdbCuaDriver {
     transport: Arc<dyn AdbTransport>,
@@ -166,7 +173,7 @@ impl CuaDriverTrait for AdbCuaDriver {
 
         let window_info = CuaWindowInfo {
             hwnd: self.synthetic_hwnd,
-            pid: 1000,
+            pid: ANDROID_SYNTHETIC_PID,
             title: format!("Android Device ({})", ser_label),
             class_name: "AndroidWindow".to_string(),
             process_name: Some(pkg),
@@ -198,7 +205,7 @@ impl CuaDriverTrait for AdbCuaDriver {
 
         let window_info = CuaWindowInfo {
             hwnd: if hwnd == 0 { self.synthetic_hwnd } else { hwnd },
-            pid: 1000,
+            pid: ANDROID_SYNTHETIC_PID,
             title: format!("Android Device ({})", ser_label),
             class_name: "AndroidWindow".to_string(),
             process_name: Some(pkg),
@@ -212,7 +219,7 @@ impl CuaDriverTrait for AdbCuaDriver {
 
         Ok(WindowStateVerdict::Valid {
             hwnd: window_info.hwnd,
-            pid: 1000,
+            pid: ANDROID_SYNTHETIC_PID,
             title: window_info.title.clone(),
             bounds,
             window_info: Some(window_info),
@@ -520,7 +527,7 @@ impl CuaDriverTrait for AdbCuaDriver {
             success: true,
             action_type: action_name.to_string(),
             target_hwnd,
-            target_pid: Some(1000),
+            target_pid: Some(ANDROID_SYNTHETIC_PID),
             delivery_used: CuaDeliveryMode::Background,
             effect: CuaActionEffect::Completed,
             error: None,

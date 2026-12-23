@@ -103,7 +103,7 @@ describe('K219 + K221 — Nạp 8 clip trạng thái và 5 clip di chuyển số
   it('chuyển toàn bộ đường dẫn chính sang /animations/lyra/*.vrma và đã gỡ sạch 6 tệp mixamo/*.fbx khỏi repo', () => {
     expect(LYRA_K219_STATE_CLIP_KEYS).toHaveLength(8);
     expect(LYRA_K221_LOCOMOTION_CLIP_KEYS).toHaveLength(5);
-    expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(33);
+    expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(68);
 
     for (const entry of avatarAnimations) {
       if (entry.clip) {
@@ -243,6 +243,42 @@ describe('K219 + K221 — Nạp 8 clip trạng thái và 5 clip di chuyển số
       animFallback.update(vrm, 1 / 60);
     }
     expect(animFallback.getListeningWeight()).toBe(1);
+  });
+
+  it('dáng đi không gù, tay không giơ như xin đồ: lưng gần thẳng, cánh tay vung thấp', async () => {
+    const measure = async (rel: string) => {
+      const { vrm } = createNormalizedVrmStub();
+      const bytes = fs.readFileSync(path.join(PUBLIC_DIR, rel));
+      const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const clip = await parseVrmaBuffer(ab, vrm, `/${rel}`);
+      const times = Array.from({ length: 32 }, (_, i) => (i / 32) * clip.duration);
+      const at = (bone: ControlledBone, time: number) => {
+        const track = clip.tracks[bone];
+        if (!track) return new THREE.Quaternion();
+        const next = Math.max(1, track.times.findIndex((value) => value >= time));
+        const span = track.times[next] - track.times[next - 1];
+        const from = new THREE.Quaternion().fromArray(track.values, (next - 1) * 4);
+        const to = new THREE.Quaternion().fromArray(track.values, next * 4);
+        return from.slerp(to, (time - track.times[next - 1]) / span);
+      };
+      const deg = THREE.MathUtils.radToDeg;
+      let lean = 0;
+      let maxElbow = 0;
+      for (const time of times) {
+        const chest = at('hips', time).multiply(at('spine', time)).multiply(at('chest', time));
+        const up = new THREE.Vector3(0, 1, 0).applyQuaternion(chest);
+        lean += deg(Math.atan2(up.z, up.y)) / times.length;
+        maxElbow = Math.max(maxElbow, deg(at('leftLowerArm', time).angleTo(new THREE.Quaternion())));
+      }
+      return { lean, maxElbow };
+    };
+
+    const walk = await measure('animations/lyra/lyra_walk.vrma');
+    expect(Math.abs(walk.lean)).toBeLessThan(2.5);
+    expect(walk.maxElbow).toBeLessThan(28);
+    const run = await measure('animations/lyra/lyra_run.vrma');
+    expect(run.lean).toBeGreaterThan(0);
+    expect(run.lean).toBeLessThan(9);
   });
 
   it('K221 + K210 chuyển trạng thái idle -> walk -> run -> jump -> idle mượt không giật trên clip thật', async () => {
@@ -447,19 +483,19 @@ describe('K219 + K221 — Nạp 8 clip trạng thái và 5 clip di chuyển số
     const hostWrapper = mount(Host);
 
     api.applyAvatarEmotion('sad');
-    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('sad_comfort');
+    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('sad_comfort', 'model');
     api.applyAvatarEmotion('surprised');
-    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('surprised_react');
+    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('surprised_react', 'model');
     expect(api.executeConversationIntent('laugh')).toBe(true);
     expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('laugh');
 
     api.executeAvatarAction('come_closer', 500);
-    expect(widgetEngine.moveTo).toHaveBeenLastCalledWith(0.55, 0.9, { run: false });
-    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('come_closer');
+    expect(widgetEngine.moveTo).toHaveBeenLastCalledWith(0.55, 0.9, { reason: 'được-gọi' });
+    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('come_closer', 'model');
 
     api.executeAvatarAction('step_back', 500);
-    expect(widgetEngine.moveTo).toHaveBeenLastCalledWith(0.88, 1, { run: false });
-    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('step_back');
+    expect(widgetEngine.moveTo).toHaveBeenLastCalledWith(0.88, 1, { reason: 'được-gọi' });
+    expect(widgetEngine.playGesture).toHaveBeenLastCalledWith('step_back', 'model');
 
     hostWrapper.unmount();
   });

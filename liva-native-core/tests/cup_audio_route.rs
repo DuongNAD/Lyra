@@ -1607,3 +1607,63 @@ fn turn_frame_tracker_completes_when_ctrl_idle_arrives_before_or_between_speaker
     t_after.observe(&state(BrainState::Idle));
     assert!(t_after.is_complete());
 }
+
+/// Widget máy bàn: đã bấm mic thì câu KHÔNG có "Lyra" vẫn phải tới LLM ở `asr_prefix`;
+/// cùng câu đó qua `ingest_mic_chunk` (đường Cốc) vẫn bị cổng đánh thức chặn.
+#[tokio::test]
+async fn desktop_bam_mic_khong_can_goi_ten_o_asr_prefix() {
+    use liva_native_core::VoiceCoordinator;
+    use liva_native_core::wake::{WakeGate, WakeMode};
+
+    for (da_mo_mic, mong_doi) in [(true, 1), (false, 0)] {
+        let llm_calls = Arc::new(AtomicUsize::new(0));
+        let llm_calls_cb = Arc::clone(&llm_calls);
+        let hooks = TestVoiceHooks {
+            vad: Some(build_amplitude_vad_hook()),
+            stt: Some(Arc::new(|_| Ok(Some("một cộng một bằng mấy".to_string())))),
+            llm: Some(Arc::new(move |_| {
+                llm_calls_cb.fetch_add(1, Ordering::SeqCst);
+                Ok(vec!["Bằng hai.".to_string()])
+            })),
+            tts: Some(Arc::new(|_| {
+                Ok(TestTtsAudio {
+                    samples: vec![0.2; 2_400],
+                    sample_rate: 24_000,
+                    phonemes: None,
+                })
+            })),
+            wake_gate_factory: Some(Arc::new(|| {
+                WakeGate::from_explicit_config(WakeMode::AsrPrefix, "", 45, "", 0.58)
+            })),
+            ..Default::default()
+        };
+        let coordinator = VoiceCoordinator::with_options_and_test_hooks(
+            minimal_app_state(),
+            format!("desktop-bam-mic-{da_mo_mic}"),
+            VoiceSessionOptions::desktop(),
+            None,
+            hooks,
+        )
+        .await;
+
+        for (seq, bien_do) in [(1, 0.6), (2, 0.3), (3, 0.0)] {
+            let mau = vec![bien_do; 1024];
+            if da_mo_mic {
+                coordinator.ingest_opened_mic_chunk(seq, mau).await
+            } else {
+                coordinator.ingest_mic_chunk(seq, mau).await
+            }
+            .expect("ingest mic");
+        }
+
+        let han = Instant::now() + Duration::from_secs(if da_mo_mic { 5 } else { 1 });
+        while llm_calls.load(Ordering::SeqCst) == 0 && Instant::now() < han {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            llm_calls.load(Ordering::SeqCst),
+            mong_doi,
+            "đã mở mic = {da_mo_mic}"
+        );
+    }
+}

@@ -949,7 +949,7 @@ async fn run_pipeline_wer_mode(args: &Args, clips: &[ClipSpec]) -> Result<String
         let clip_started = Instant::now();
 
         voice_session.reset_dsp();
-        let mut turn_audio = TurnAudioBuffer::new(1536);
+        let mut turn_audio = TurnAudioBuffer::new(TurnAudioBuffer::PRE_ROLL_SAMPLES);
         turn_audio.set_turn_extension(turn_extend_enabled(), TURN_EXTEND_MAX_MS);
 
         let stats = replay_clip_through_turn_buffer(
@@ -1276,7 +1276,7 @@ mod tests {
     fn replay_clip_through_turn_buffer_preserves_speech_samples_and_handles_early_cutoff() {
         // 8 khung 512 mẫu = 4096 mẫu (> MIN_TURN_SAMPLES = 1600) mang giá trị đặc trưng 0.42f32.
         let samples = vec![0.42f32; CHUNK_SAMPLES * 8];
-        let mut turn_audio = TurnAudioBuffer::new(1536);
+        let mut turn_audio = TurnAudioBuffer::new(TurnAudioBuffer::PRE_ROLL_SAMPLES);
         let mut chunk_idx = 0usize;
         let mut vad_forced = 0usize;
         let mut captured_audio: Vec<Vec<f32>> = Vec::new();
@@ -1342,7 +1342,7 @@ mod tests {
     #[test]
     fn replay_clip_through_turn_buffer_flushes_tail_when_vad_never_ends() {
         let samples = vec![0.25f32; CHUNK_SAMPLES * 5];
-        let mut turn_audio = TurnAudioBuffer::new(1536);
+        let mut turn_audio = TurnAudioBuffer::new(TurnAudioBuffer::PRE_ROLL_SAMPLES);
         let mut chunk_idx = 0usize;
 
         let stats = replay_clip_through_turn_buffer(
