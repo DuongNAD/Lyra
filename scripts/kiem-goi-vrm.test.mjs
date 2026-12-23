@@ -119,7 +119,7 @@ test('các lệnh bộ cài gỡ biến tại máy và không dùng --hook', () 
   assert.match(doc('scripts/build-windows-cuda-release.mjs'), /'scripts\/kiem-goi-vrm\.mjs', '--phai-co'/);
   assert.doesNotMatch(doc('.github/workflows/release.yml'), /--phai-co|--hook/);
   assert.match(scripts['build:ui:goi'], /kiem:vrm:hook/);
-  assert.match(doc('.github/workflows/release.yml'), /run: node scripts\/kiem-goi-vrm\.mjs\n/);
+  assert.match(doc('.github/workflows/release.yml'), /run: node scripts\/kiem-goi-vrm\.mjs\r?\n/);
   assert.match(doc('scripts/build-windows-cuda-release.mjs'), /delete buildEnv\.LIVA_BAN_DUNG_TAI_MAY/);
 });
 
