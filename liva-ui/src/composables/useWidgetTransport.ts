@@ -79,6 +79,9 @@ export interface IpcStreamChunk {
     done?: boolean;
     isThought?: boolean;
   };
+  /** Lõi chạy công cụ trong lượt: `tool_start`, `tool_result` đi cùng kênh, không có `data`. */
+  event?: string;
+  payload?: unknown;
 }
 
 /**
@@ -277,6 +280,11 @@ export function useWidgetTransport(options: UseWidgetTransportOptions) {
     try {
       const off = await listen<IpcStreamChunk>(`ipc-stream:${reqId}`, (tauriEvent) => {
         if (settled) return;
+        const toolEvent = tauriEvent.payload?.event;
+        if (toolEvent === 'tool_start' || toolEvent === 'tool_result') {
+          emitEvent(toolEvent, tauriEvent.payload.payload);
+          return;
+        }
         const chunk = tauriEvent.payload?.data;
         const piece = chunk?.textChunk ?? chunk?.token ?? '';
         if (!piece) return; // mảnh `done` mang chữ rỗng

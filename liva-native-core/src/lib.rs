@@ -1038,8 +1038,8 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
     let memories =
         agent::graph::recall_context_scoped(&state, &last_user_text, &memory_scope).await;
     let llm::prompt::chat_prompt::ChatPromptSlices {
-        slices: prompt_slices,
-        selection: prompt_selection,
+        slices: mut prompt_slices,
+        selection: mut prompt_selection,
     } = llm::prompt::chat_prompt::build_chat_prompt_slices(
         raw_messages,
         latest_user_idx,
@@ -1118,6 +1118,24 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
 
     let start_instant = std::time::Instant::now();
     let (model_tx, model_rx) = tokio::sync::oneshot::channel();
+    // Vé huỷ theo lượt: cấp trước khi chạy công cụ và trước khi chờ khoá engine.
+    let turn_ticket = llm::engine::issue_turn_ticket();
+
+    let tool_event_tx = tx.as_ref().filter(|_| stream);
+    if let Some(ket_qua) = llm::tool_calling::weather_for_typed_turn(
+        &state,
+        &last_user_text,
+        &principal,
+        tool_event_tx,
+    )
+    .await
+    {
+        llm::prompt::chat_prompt::push_tool_result(
+            &mut prompt_slices,
+            &mut prompt_selection,
+            ket_qua,
+        );
+    }
 
     // Sinh trên luồng blocking, giữ khoá engine suốt lượt: `generate_budgeted_completion_from_slices_dual_channel`
     // cắt prompt theo ngân sách context (thay vì để llama.cpp từ chối prompt quá dài)
@@ -1130,8 +1148,6 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
     // N14 / K264: Trần token sinh lấy từ payload (`max_tokens`/`maxTokens`), nếu thiếu
     // đọc từ `LivaConfig` (`ai.maxTokens`), chỉ về `None` khi cả hai đều thiếu hoặc sai.
     let request_cap = gen_params.max_tokens;
-    // Vé huỷ theo lượt: cấp ngay khi nhận request, trước khi chờ khoá engine.
-    let turn_ticket = llm::engine::issue_turn_ticket();
     let completion_res = tokio::task::spawn_blocking(move || {
         let _ticket_scope = llm::engine::adopt_turn_ticket(turn_ticket);
         let mut llm_manager = router.blocking_lock();
