@@ -34,6 +34,14 @@ Dành cho người dùng trên Windows 10 hoặc 11. Bộ cài Lyra chỉ có �
 
 ## 3. Tải mô hình
 
+### Đã có sẵn mô hình trên máy?
+
+Bấm **Tìm trên máy này**. Lyra tìm trong kho Hugging Face, LM Studio, Ollama và thư mục Tải xuống, chỉ xem tên thư mục và dung lượng tệp. Thấy tệp dùng lại được thì Lyra hỏi trước. Bạn bấm **Dùng các tệp này** thì Lyra chép vào thư mục của mình, kiểm mã SHA-256, rồi bạn chỉ cần tải phần còn thiếu.
+
+- Chỉ nhận đúng bản Lyra cần. Cùng tên mô hình nhưng khác bản nén thì không dùng được.
+- Tệp gốc giữ nguyên, nên cần đủ chỗ trống cho bản chép.
+- Bỏ qua tệp OneDrive chưa tải về máy.
+
 ### Cách A: để Lyra tải giúp
 
 Mở mục "Nguồn và giấy phép của từng mô hình" để xem trước, rồi bấm **Tải**. Lyra kiểm mã SHA-256 của từng tệp. Mất mạng hay đóng cửa sổ giữa chừng thì lần sau tải tiếp phần còn lại.

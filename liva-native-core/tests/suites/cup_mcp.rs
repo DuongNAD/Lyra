@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use liva_body_link::{BodyLinkMessage, IdentityRole, McpMessage, SelfSignedIdentity};
@@ -20,8 +20,6 @@ use liva_native_core::mcp::protocol::CallToolRequest;
 use liva_native_core::{AppState, db, stt, tts};
 use serde_json::json;
 use tokio::sync::Notify;
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn loopback_ephemeral() -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
@@ -448,16 +446,18 @@ async fn t5_cup_mcp_security_policies_spoofing_batch_and_anti_shadowing() {
 
     // QD-M26-B7 Q2: hard privacy lock on cup_take_photo even under LIVA_MCP_AUTOEXEC=cup/*
     {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = crate::common::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let prev = std::env::var("LIVA_MCP_AUTOEXEC").ok();
-        // SAFETY: serialized via ENV_LOCK across tests.
+        // SAFETY: serialized via TEST_ENV_LOCK across tests.
         unsafe { std::env::set_var("LIVA_MCP_AUTOEXEC", "cup/*,cup/cup_take_photo") };
         let dummy_cfg = std::path::PathBuf::from("/tmp/nonexistent-liva-m26-cfg.json");
         let photo_policy =
             ExecPolicy::for_tool_from_path(CUP_MCP_SERVER_NAME, "cup_take_photo", &dummy_cfg);
         let led_policy =
             ExecPolicy::for_tool_from_path(CUP_MCP_SERVER_NAME, "cup_set_led", &dummy_cfg);
-        // SAFETY: restore env inside ENV_LOCK.
+        // SAFETY: restore env inside TEST_ENV_LOCK.
         unsafe {
             match prev {
                 Some(v) => std::env::set_var("LIVA_MCP_AUTOEXEC", v),
@@ -616,7 +616,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:r})+'\\n');});
         struct EnvGuard(Option<String>);
         impl Drop for EnvGuard {
             fn drop(&mut self) {
-                // SAFETY: serialized via ENV_LOCK across tests.
+                // SAFETY: serialized via TEST_ENV_LOCK across tests.
                 unsafe {
                     match &self.0 {
                         Some(v) => std::env::set_var("LIVA_TOOL_CALLING_SERVERS", v),
@@ -625,9 +625,11 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:r})+'\\n');});
                 }
             }
         }
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = crate::common::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let _env_restore = EnvGuard(std::env::var("LIVA_TOOL_CALLING_SERVERS").ok());
-        // SAFETY: serialized via ENV_LOCK across tests.
+        // SAFETY: serialized via TEST_ENV_LOCK across tests.
         unsafe { std::env::set_var("LIVA_TOOL_CALLING_SERVERS", "cup,evil") };
         build_catalog_with_registry_and_disabled(&state, &disabled, &registry).await
     };

@@ -114,6 +114,9 @@ button.huy {
   font-size: 13px;
 }
 
+.may-nay-ds { margin: 6px 0; padding-left: 18px; max-height: 130px; overflow-y: auto; }
+.may-nay-ds:empty { display: none; }
+
 /* Nguồn, giấy phép và lối tự tải mô hình */
 .dong-y { margin: 12px 0 0; color: #9aa0a6; font-size: 12.5px; }
 .dong-y strong { color: #ffc27a; }
