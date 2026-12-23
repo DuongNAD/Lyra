@@ -72,9 +72,11 @@ const weather = computed(() => {
 });
 
 // ── Trình bày trên màn ảo: chỉ trường có thật trong dữ liệu ──
-const holoPlace = computed(() => (currentLang.value.startsWith("vi")
-  ? weather.value.location.replace(/\bViet ?nam\b/i, "Việt Nam")
-  : weather.value.location));
+/** Nơi trong nước bỏ đuôi tên nước cho khỏi bị cắt; nơi nước ngoài giữ. */
+const holoPlace = computed(() => {
+  const place = weather.value.location.replace(/,\s*(?:Viet ?nam|Việt Nam)\s*$/i, "");
+  return currentLang.value.startsWith("vi") ? place.replace(/\bViet ?nam\b/i, "Việt Nam") : place;
+});
 const holoDescription = computed(() => {
   const d = weather.value.description;
   return d ? d.charAt(0).toLocaleUpperCase() + d.slice(1) : d;

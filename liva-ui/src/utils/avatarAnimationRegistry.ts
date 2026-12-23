@@ -1,4 +1,5 @@
 import registryJson from '../assets/avatar-animations.json';
+import { hasOptionalAsset } from './optionalAssets';
 
 export type AvatarAnimationKind = 'emotion' | 'state' | 'movement' | 'action';
 
@@ -262,7 +263,8 @@ export function getPreferredClipPaths(
   const out: Record<string, string> = {};
   for (const def of AVATAR_ANIMATION_REGISTRY) {
     if (!def.clip) continue;
-    const preferred = (options.hasFingerBones ? def.fingerClip : undefined) ?? def.preferredClip;
+    const local = def.preferredClip && hasOptionalAsset(def.preferredClip) ? def.preferredClip : undefined;
+    const preferred = (options.hasFingerBones ? def.fingerClip : undefined) ?? local;
     if (preferred) out[def.key] = preferred;
   }
   return out;

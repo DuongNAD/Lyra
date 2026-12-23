@@ -1113,10 +1113,10 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       hipsOffset: sampleClipHipsAtTime(clip, moodIdleTime, true),
     };
     const blended = blendSampledPose(base, mood, smootherstep(moodIdleWeight));
-    // Vào và ra dáng tâm trạng theo cùng đường tay với cử chỉ, không cắt ngang trước quần.
-    // Riêng dáng vui (tay ở phía sau) trộn thẳng đã sạch, đi đường vòng lại đưa tay ra trước.
-    if (moodIdle === MOOD_IDLE_CLIPS.happy) return blended;
-    return { ...blended, pose: armsFromHanging(blended.pose, base.pose, mood.pose, moodIdleWeight) };
+    // Vào và ra dáng tâm trạng theo cùng đường tay với cử chỉ, không cắt ngang trước quần. Dáng vui có lúc tay
+    // ở sau lưng (trộn thẳng đã sạch) và lúc giơ nắm tay, nên chỉ đi đường vòng theo độ giơ.
+    const happy = moodIdle === MOOD_IDLE_CLIPS.happy;
+    return { ...blended, pose: armsFromHanging(blended.pose, base.pose, mood.pose, moodIdleWeight, happy) };
   }
 
   function evaluateGroundBlendspace(weights: BlendspaceWeights, idleTime: number): SampledPose {
@@ -1545,6 +1545,13 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         const under = pose;
         pose = overlayGesture(pose, { ...sampledOut, ...outgoingHold }, outWeight, outArm, legs);
         if (released && left > 0) pose = armsFromHanging(pose, under, released.from, left);
+        // Cử chỉ màn ảo làm một tay (`_r` là tay trái); tay kia theo thẳng lớp dưới. Trộn thêm lần nữa với clip là
+        // tay đó cắt góc qua trước quần lúc đang vào dáng buồn.
+        if (released && outgoingGesture.startsWith('holo_')) {
+          const free = outgoingGesture.endsWith('_r') ? 'right' : 'left';
+          const own = Object.entries(under).filter(([bone]) => bone.startsWith(free) && ARM_BONE_PATTERN.test(bone));
+          pose = { ...pose, ...Object.fromEntries(own) };
+        }
         const outHips = sampleHipsPosition(outClip, outTime, false);
         if (outHips) hipsOffset = lerpVec3(hipsOffset, outHips, outWeight * legs);
       }

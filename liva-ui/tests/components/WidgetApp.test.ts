@@ -325,7 +325,7 @@ describe('WidgetApp.vue', () => {
     // Kính sau khung nhân vật, chữ và nút ở lớp trước.
     expect(wrapper.findAll('.holo').map((h) => h.classes().includes('holo--front'))).toEqual([false, true]);
     expect(wrapper.get('.holo--front').find('button.holo-data__close').exists()).toBe(true);
-    expect(wrapper.get('.holo-data__weather').text()).toContain('Việt Nam');
+    expect(wrapper.get('.holo-data__weather').text()).toContain('Hà Nội');
     expect(wrapper.get('.holo-data__weather').text()).toContain('72%');
     const zone = wrapper.get('.holo-zone').element as HTMLElement;
     vi.spyOn(zone, 'getBoundingClientRect').mockReturnValue({
