@@ -19,7 +19,9 @@ impl SqliteCheckpointer {
         let state_json = serde_json::to_string(state).map_err(|e| e.to_string())?;
         let encrypted = self.crypto.encrypt(&state_json)?;
         // DB trong bộ nhớ dùng `cache=shared`: chỗ khác đang đọc đúng bảng này thì lệnh ghi báo
-        // "locked" ngay, `busy_timeout` không áp dụng. Lượt đọc rất ngắn nên thử lại như `turn_ledger`.
+        // "table is locked" ngay, `busy_timeout` không áp dụng. Lượt đọc rất ngắn nên thử lại.
+        // "database is locked" (SQLITE_BUSY) thì đã chờ hết `busy_timeout`: trả lỗi luôn. Actor ghi
+        // chỉ trả chuỗi nên phân biệt bằng thông điệp, không có mã lỗi mở rộng.
         for _ in 1..SAVE_ATTEMPTS {
             match self
                 .db
@@ -27,7 +29,7 @@ impl SqliteCheckpointer {
                 .save_agent_checkpoint(thread_id.to_string(), encrypted.clone())
                 .await
             {
-                Err(e) if e.contains("locked") || e.contains("busy") => {
+                Err(e) if e.contains("table is locked") => {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
                 done => return done,
@@ -132,6 +134,33 @@ mod tests {
         reader.join().unwrap();
         let saved = cp.load_checkpoint("conv-khoa").await.unwrap().unwrap();
         assert_eq!(saved.messages[1]["content"], "hai");
+    }
+
+    /// "database is locked" (SQLITE_BUSY) đã chờ hết `busy_timeout` rồi: trả lỗi ngay, không thử lại.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn luu_checkpoint_khong_thu_lai_khi_db_bi_khoa() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("khoa.db");
+        let db = Arc::new(DatabasePool::new(&path).expect("dựng DB trên đĩa"));
+        db.writer_actor
+            .execute(|conn| {
+                conn.busy_timeout(std::time::Duration::from_secs(1))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let cp = SqliteCheckpointer::new(db, crypto());
+        let started = std::time::Instant::now();
+        let err = cp
+            .save_checkpoint("conv-ban", &state("router", "một"))
+            .await
+            .expect_err("kết nối khác đang giữ khoá ghi");
+        assert!(err.contains("database is locked"), "{err}");
+        // Một lượt chờ khoảng 1 giây; thử lại 5 lượt thì hơn 5 giây.
+        assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
     }
 
     /// Hợp đồng nền của trí nhớ đa lượt: ghi rồi đọc lại **cùng** `thread_id`
