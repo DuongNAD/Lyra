@@ -90,6 +90,10 @@ import {
 import { hasHardwareAecCapability } from './cupMicAecPolicy';
 import { createCupMicCapture } from './cupMicCapture';
 import {
+  createCupOfflineCommandResultController,
+  type CupOfflineCommandResultNotice,
+} from './cupOfflineCommandResult';
+import {
   resolveCupOfflineMicEnabled,
   shouldCaptureCupMic,
   type CupMicCaptureDecision,
@@ -371,6 +375,12 @@ const offlineMicEnabled = computed(() =>
   }),
 );
 const offlineModeStatus = ref<CupControlOfflineModeStatusInbound | null>(null);
+const offlineCommandResult = ref<CupOfflineCommandResultNotice | null>(null);
+const offlineCommandResultController = createCupOfflineCommandResultController({
+  onChange: (notice) => {
+    offlineCommandResult.value = notice;
+  },
+});
 const resolvedParallaxConfig: CupOffAxisConfig = {
   ...DEFAULT_CUP_OFF_AXIS_CONFIG,
   ...(props.parallaxConfig ?? {}),
@@ -1515,6 +1525,9 @@ function handleControl(message: CupControlInbound): void {
     case 'offline_mode_status':
       offlineModeStatus.value = message;
       break;
+    case 'offline_command_result':
+      offlineCommandResultController.handleInbound(message);
+      break;
     case 'mcp_ui_request':
       void handleMcpUiRequest(message);
       break;
@@ -1841,6 +1854,7 @@ onUnmounted(() => {
   }
   micCapture.stop();
   micCapture.dispose?.();
+  offlineCommandResultController.dispose();
   pendingSpeakerAcks.length = 0;
   talkController.dispose();
   presenceTracker.dispose();
@@ -2116,6 +2130,7 @@ defineExpose({
         :presence-dim-hint="presenceDimHint"
         :subtitles-enabled="subtitlesEnabled"
         :subtitle-text="subtitleText"
+        :offline-command-result="offlineCommandResult"
       />
 
       <!-- K27 (BL-02): Đếm ngược / báo thức trên màn Cốc qua trường `STATE.detail` có sẵn -->
