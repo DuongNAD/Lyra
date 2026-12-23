@@ -7,6 +7,7 @@
  * đích giống thân chuẩn thì clip không đổi, và hướng khuỷu, hướng bàn tay được giữ.
  */
 import * as THREE from 'three';
+import { limitWristPose } from './avatarArmLimits';
 import type { RetargetedClip } from '../composables/mixamoRetarget';
 
 export type HandRig = Readonly<Record<string, readonly [number, number, number]>>;
@@ -264,15 +265,15 @@ function reach(shoulder: THREE.Vector3, elbow: THREE.Vector3, wrist: THREE.Vecto
 
 /**
  * Một bàn tay đỡ khuỷu tay kia (chống cằm): khuỷu kia đi theo chỗ chạm của tay nó trên thân đích, nên bàn
- * tay đỡ phải tới đúng chỗ khuỷu mới, giữ nguyên khoảng hở của khung nguồn.
+ * tay đỡ phải tới đúng chỗ khuỷu mới, giữ nguyên khoảng hở của khung nguồn. Trả về bên đang đỡ.
  */
-function keepSupport(frames: { from: Frame; to: Frame }[], shifts: Record<Side, THREE.Vector3[]>) {
+function keepSupport(frames: { from: Frame; to: Frame }[], shifts: Record<Side, THREE.Vector3[]>): Side | undefined {
   const [best] = SIDES.map((side) => {
     const other = side === 'left' ? 'right' : 'left';
     const gaps = frames.map((f) => contacts(f.from, side)[0].sub(f.from.p.get(`${other}LowerArm`)!));
     return { side, other, gaps, closest: Math.min(...gaps.map((g) => g.length())) } as const;
   }).sort((a, b) => a.closest - b.closest);
-  if (!(best.closest < SUPPORT_NEAR)) return;
+  if (!(best.closest < SUPPORT_NEAR)) return undefined;
   const { side, other, gaps } = best;
   frames.forEach((f, i) => {
     const weight = 1 - smooth(SUPPORT_NEAR, SUPPORT_FAR, gaps[i].length());
@@ -286,6 +287,7 @@ function keepSupport(frames: { from: Frame; to: Frame }[], shifts: Record<Side, 
     }
     shifts[side][i].lerp(elbow.add(gaps[i]).sub(contacts(f.to, side)[0]), weight);
   });
+  return side;
 }
 
 function sample(track: { times: number[]; values: number[] }, time: number) {
@@ -374,9 +376,10 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
     return { side, shifts };
   });
 
+  let supporter: Side | undefined;
   if (plans.length === 2) {
     keepPair(frames, plans[0].shifts, plans[1].shifts);
-    keepSupport(frames, { left: plans[0].shifts, right: plans[1].shifts });
+    supporter = keepSupport(frames, { left: plans[0].shifts, right: plans[1].shifts });
   }
 
   for (const { side, shifts } of plans) {
@@ -421,6 +424,8 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
         // Bàn tay giữ hướng so với đầu và thân như trên thân chuẩn.
         Hand: lower.clone().invert().multiply(f.to.q.get(`${side}Hand`)!),
       };
+      // Cẳng tay bên đỡ xoay theo khuỷu kia mà bàn tay giữ hướng cũ: phần xoắn thừa của cổ tay sang cẳng tay.
+      if (side === supporter) limitWristPose(side, local.LowerArm, local.Hand);
       for (const [name, q] of Object.entries(local)) {
         flip(q);
         rotations[name].push(q.x, q.y, q.z, q.w);
