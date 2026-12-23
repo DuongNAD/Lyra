@@ -140,12 +140,18 @@ const countdownText = computed(() => {
   return h ? `${h}:${mmss}` : mmss;
 });
 
-// Bảng thường tự đóng sau 10 giây. Đồng hồ đếm ngược thì ở lại tới khi đổ chuông
-// (WidgetApp đóng theo `timer:fired`); quá hạn 5 giây mà không có sự kiện thì tự đóng.
+// Bảng tự đóng sau 10 giây. Riêng màn ảo đếm ngược hẹn còn từ 5 phút trở xuống thì ở lại tới khi đổ chuông
+// (WidgetApp đóng theo `timer:fired`); quá hạn 5 giây mà không có sự kiện thì tự đóng. Hẹn dài hơn không ở lại:
+// màn che chuột và Lyra thôi động tác rảnh suốt thời gian đó.
+const HOLO_STAY_MAX_MS = 5 * 60_000;
 watch([() => props.state, timerEnd], ([state, end]) => {
   clearAutoClose();
   if (state !== "done") return;
-  const wait = timerCancelled.value ? 2_500 : end === null ? 10_000 : Math.max(0, end - Date.now()) + 5_000;
+  const holo = props.variant === "holo";
+  const left = end === null ? null : end - Date.now();
+  const wait = holo && timerCancelled.value ? 2_500
+    : holo && left !== null && left <= HOLO_STAY_MAX_MS ? Math.max(0, left) + 5_000
+      : 10_000;
   autoCloseTimer = setTimeout(() => emit("close"), wait);
 }, { immediate: true });
 

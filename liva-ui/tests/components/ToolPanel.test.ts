@@ -164,6 +164,30 @@ describe("ToolPanel", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
+  const mountTimer = (variant: "holo" | "card", ms: number) => mount(ToolPanel, {
+    props: {
+      variant,
+      tool: "set_timer",
+      state: "done" as const,
+      payload: timerResult({ id: "t1", label: "nấu cơm", fire_at_ms: Date.now() + ms }),
+    },
+  });
+
+  it.each([
+    ["holo", "hẹn đúng 5 phút ở lại tới khi quá hạn", 300_000, 305_000],
+    ["holo", "hẹn trên 5 phút đóng sau 10 giây", 301_000, 10_000],
+    ["holo", "hẹn 3 tiếng đóng sau 10 giây", 10_800_000, 10_000],
+    ["card", "thẻ cũ có hẹn 1 phút vẫn đóng sau 10 giây", 60_000, 10_000],
+    ["card", "thẻ cũ có hẹn 3 tiếng vẫn đóng sau 10 giây", 10_800_000, 10_000],
+  ] as const)("%s: %s", async (variant, _name, ms, closesAt) => {
+    vi.useFakeTimers();
+    const wrapper = mountTimer(variant, ms);
+    await vi.advanceTimersByTimeAsync(closesAt - 1);
+    expect(wrapper.emitted("close")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
   it("huỷ hẹn giờ: nói đã huỷ cái nào rồi đóng nhanh", async () => {
     vi.useFakeTimers();
     const wrapper = mount(ToolPanel, {

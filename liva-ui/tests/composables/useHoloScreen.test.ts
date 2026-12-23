@@ -142,6 +142,24 @@ describe('useHoloScreen', () => {
     t.scope.stop();
   });
 
+  it('tắt màn lúc đang mở thì dừng hẹn giờ và quên nội dung; bật lại không hiện màn cũ', () => {
+    const t = setup();
+    t.start('set_timer');
+    t.done('set_timer');
+    vi.advanceTimersByTime(800);
+    expect(t.holo.open.value).toBe(true);
+    writeHoloEnabled(false);
+    window.dispatchEvent(new StorageEvent('storage', { key: HOLO_STORAGE_KEY }));
+    expect(t.holo.state.value.phase).toBe('closed');
+    expect(t.holo.view.value).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(t.screen.at(-1)).toBe(false);
+    writeHoloEnabled(true);
+    window.dispatchEvent(new StorageEvent('storage', { key: HOLO_STORAGE_KEY }));
+    expect(t.holo.open.value).toBe(false);
+    t.scope.stop();
+  });
+
   it('kết quả đến khi chưa mở màn thì mở rồi hiện; không có động cơ nhân vật vẫn mở được', () => {
     const toolPanel = ref<ToolPanelView | null>(null);
     const scope = effectScope();

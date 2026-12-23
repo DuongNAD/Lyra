@@ -149,6 +149,14 @@ export function useHoloScreen(options: UseHoloScreenOptions) {
     send({ type: 'result', ok: panel.state === 'done' });
   }, { flush: 'sync' });
 
+  // Tắt giữa chừng: quên hẳn màn đang mở, bật lại không hiện nội dung cũ.
+  watch(enabled, (on) => {
+    if (on) return;
+    stop();
+    state.value = HOLO_CLOSED;
+    view.value = null;
+  }, { flush: 'sync' });
+
   const onStorage = (e: StorageEvent) => {
     if (e.key === HOLO_STORAGE_KEY) enabled.value = readHoloEnabled();
   };

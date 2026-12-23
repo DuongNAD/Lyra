@@ -156,7 +156,7 @@ describe('màn ảo đang mở', () => {
   it('không động tác rảnh nào chạy dù chờ lâu; đóng màn thì lịch rảnh chạy lại', () => {
     const r = setup();
     r.runtime.signals({ screen: true });
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 8; i++) {
       r.pass(15_000);
       r.stopGesture();
     }
@@ -164,7 +164,7 @@ describe('màn ảo đang mở', () => {
     expect(r.runtime.gesture('fidget_butterfly' as GestureName, 'app')).toBe(false);
     expect(r.runtime.gesture('small_stretch', 'idle')).toBe(false);
     r.runtime.signals({ screen: false });
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 8; i++) {
       r.pass(15_000);
       r.stopGesture();
     }

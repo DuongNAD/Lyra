@@ -20,9 +20,13 @@ Ngày 23/12/2026 chủ dự án nói (qua máy Windows): "model 3D cũng nên c�
 
 | Đồ vật | Khi nào hiện | Lyra làm gì | Khi nào tan |
 |---|---|---|---|
-| **Màn hình ảo** | **Mọi lần** Lyra tra cứu hoặc dùng công cụ (chủ dự án chốt 23/12) | Vẫy tay mở màn, nhìn theo, chạm và vuốt | Xong việc và bạn đã xem, hoặc bạn bấm đóng |
+| **Màn hình ảo** | **Mọi lần** Lyra tra cứu hoặc dùng công cụ (chủ dự án chốt 23/12) | Vẫy tay mở màn, nhìn theo, chạm và vuốt | Xong việc và bạn đã xem (10 giây), hoặc bạn bấm đóng. Đồng hồ đếm ngược: xem luật 5 phút bên dưới |
 | **Ghế** | Bạn im lặng lâu, hoặc bảo "ngồi đi" | Phẩy tay ra sau, ghế hiện, ngồi xuống, đung đưa chân | Bạn gọi, nói chuyện, hoặc xách lên |
 | **Tách trà** | Đang nghỉ (nhất là khi ngồi), hoặc trò chuyện nhẹ | Xoè tay, tách hiện trong lòng bàn tay, thổi, nhấp một ngụm | Lyra cần nói dài hoặc cần tay |
+
+**Luật 5 phút (23/12).** Màn đếm ngược chỉ ở lại suốt khi hẹn còn từ 5 phút trở xuống, và đóng khi đổ chuông. Hẹn dài hơn thì màn đóng sau 10 giây. Thẻ cũ (khi tắt màn ảo) luôn đóng sau 10 giây. Esc không đóng màn: Esc là phím dừng khẩn.
+
+**Nợ.** Đến giờ chuông, màn của hẹn dài không hiện lại: lúc chuông chỉ có thẻ báo sẵn có của widget, chưa có đường mở lại màn.
 
 Đồ vật hiện **vì có lý do**, không ngẫu nhiên. Trên màn hình ảo chỉ có dữ liệu thật; không vẽ số trang trí giả.
 
@@ -69,7 +73,9 @@ Thứ tự ưu tiên: bị xách, rồi nghe và nói, rồi dùng đồ vật, 
 - Trên thân 0.2.5 (bản 0.2.6 cùng khung tay) và Taygeta, việc đặt lại tay cho chạm mặt màn làm cổ tay bẻ ngang hoặc xoắn quá giới hạn trong dữ liệu clip (đo trên khung `bellatrix-0.2.6-thu5.vrm` và `taygeta-v5.vrm`); lớp chặn khớp đưa về lúc chạy, xem cận cảnh chỉ vào màn không thấy gãy cổ tay. Mười clip được ghi nợ `khop` riêng cho hai thân này trong `liva-ui/tests/assets/armJointLimits.test.ts`; thân dựng clip và khung mhjrt12d không có lỗi.
 - Ngón trỏ của Taygeta cong sẵn lúc nghỉ nên lúc đầu nhìn như nắm tay. Lúc nạp clip màn, `retargetHandsToBody` bù lại độ cong đó (đốt giữa lệch so với đốt gốc: 17 độ còn 4 độ, đo trong app).
 
-**Chưa có.** Lõi chưa phát `tool_start` cho hẹn giờ (hẹn giờ đi đường `timer:set`), nên bố cục đếm ngược chưa hiện được trong app. Thời tiết chỉ có bốn trường vì lõi trả một câu chữ. Chưa thử chế độ worker.
+Bố cục đếm ngược cần lõi phát `tool_start`, `tool_result` cho hẹn giờ; phần đó nằm ở nhánh `lead/r19-hen-gio-su-kien`, liva-case đã xem hai nhánh chạy chung trên Windows.
+
+**Chưa có.** Thời tiết chỉ có bốn trường vì lõi trả một câu chữ. Chưa thử chế độ worker.
 
 ### V-2 · Ghế
 
