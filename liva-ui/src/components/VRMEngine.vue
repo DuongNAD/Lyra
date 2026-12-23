@@ -728,6 +728,7 @@ function syncInitialEcoMode() {
   const demoteLevel: AvatarDemoteLevel | undefined =
     rawLevel === 'normal' ||
     rawLevel === 'eco' ||
+    rawLevel === 'rest' ||
     rawLevel === 'freeze' ||
     rawLevel === 'preempted'
       ? rawLevel
