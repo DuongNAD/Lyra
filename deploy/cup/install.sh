@@ -172,7 +172,7 @@ if [[ -n "$WEB_SRC_DIR" ]]; then
     echo "[error] --web-dir phải chứa file cup.html: $WEB_SRC_DIR" >&2
     exit 1
   fi
-  rm -rf "${WEB_DEST:?}"/*
+  find "${WEB_DEST:?}" -mindepth 1 -delete
   cp -a "$WEB_SRC_DIR"/. "$WEB_DEST"/
   chown -R root:root "$WEB_DEST"
   find "$WEB_DEST" -type d -exec chmod 0755 {} +
