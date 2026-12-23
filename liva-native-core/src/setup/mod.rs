@@ -26,6 +26,8 @@
 //!   bằng chứng: 28/07/2026 có bốn file trên máy dev đúng từng byte mà nội dung
 //!   khác nguồn — ba trong số đó khớp tới từng byte một.
 
+pub mod tim_san;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -679,6 +681,95 @@ fn doi_chieu_voi_neo(
     }
 
     Ok(embedded)
+}
+
+/// Tệp của `profile` còn thiếu và có SHA-256, tức có thể nhận từ nơi khác trên máy.
+pub fn con_thieu<'a>(
+    m: &'a Manifest,
+    profile: &str,
+    llm_dir: &Path,
+    resource_root: &Path,
+) -> Vec<&'a ModelFile> {
+    for_profile(m, profile)
+        .into_iter()
+        .filter(|f| {
+            let co = kich_thuoc(&target_path(f, llm_dir, resource_root));
+            f.sha256.is_some() && file_state(co, f).needs_download(false)
+        })
+        .collect()
+}
+
+/// Kết quả một lượt chép từ nơi khác trên máy.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CopySummary {
+    pub copied: Vec<String>,
+    pub failed: Vec<String>,
+    pub cancelled: bool,
+}
+
+/// Chép các tệp `tim_san` tìm được vào chỗ của Lyra. Mã SHA-256 lấy từ manifest nhúng
+/// (K41), không lấy từ manifest trên đĩa. Một model có nhiều ứng viên thì thử lần lượt.
+///
+/// Chặn luồng gọi (đọc, băm, ghi vài GB): gọi trong `spawn_blocking`.
+pub fn chep_tu_may(
+    can: &[&ModelFile],
+    thay: &[tim_san::TepCoSan],
+    llm_dir: &Path,
+    resource_root: &Path,
+    tra_neo: impl Fn(&str) -> Result<crate::artifact_trust::EmbeddedDownloadSpec, String>,
+    da_huy: &dyn Fn() -> bool,
+    mut bao_tien_do: impl FnMut(Progress),
+) -> CopySummary {
+    let ds: Vec<(&ModelFile, Vec<&tim_san::TepCoSan>)> = can
+        .iter()
+        .map(|f| (*f, thay.iter().filter(|t| t.dest == f.dest).collect()))
+        .filter(|(_, u): &(_, Vec<_>)| !u.is_empty())
+        .collect();
+    let overall_total: u64 = ds.iter().map(|(f, _)| f.bytes).sum();
+    let mut ket = CopySummary::default();
+    let mut xong = 0u64;
+    for (i, (f, ung_vien)) in ds.iter().enumerate() {
+        let mut loi_cuoi = String::new();
+        let mut duoc = false;
+        match validate_manifest_dest(&f.dest).and_then(|()| doi_chieu_voi_neo(f, &tra_neo)) {
+            Err(e) => loi_cuoi = e,
+            Ok(neo) => {
+                let dich = target_path(f, llm_dir, resource_root);
+                for u in ung_vien {
+                    let kq = tim_san::chep_va_kiem(&u.path, &dich, &neo.sha256, da_huy, |da| {
+                        bao_tien_do(Progress {
+                            index: i + 1,
+                            total_files: ds.len(),
+                            dest: f.dest.clone(),
+                            downloaded: da,
+                            total: f.bytes,
+                            overall_downloaded: xong.saturating_add(da),
+                            overall_total,
+                            session_downloaded: xong.saturating_add(da),
+                        });
+                    });
+                    match kq {
+                        Ok(_) => {
+                            duoc = true;
+                            break;
+                        }
+                        Err(tim_san::LoiChep::Huy) => {
+                            ket.cancelled = true;
+                            return ket;
+                        }
+                        Err(tim_san::LoiChep::Khac(e)) => loi_cuoi = e,
+                    }
+                }
+            }
+        }
+        xong += f.bytes;
+        if duoc {
+            ket.copied.push(f.dest.clone());
+        } else {
+            ket.failed.push(format!("{}: {loi_cuoi}", f.dest));
+        }
+    }
+    ket
 }
 
 /// Tải mọi file còn thiếu của `profile`.
