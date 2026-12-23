@@ -94,6 +94,11 @@ def giai(N,s,sp):
         if a_<=sp['co']:break
         f=Rt.from_rotvec(n_(np.cross(f,u))*np.radians(a_-sp['co']+.5)).apply(f);p=n_(p-f*(f@p));GH=L.tu([s1,0,0],[0,-1,0],f,p)
         W=T-GH@diem_tay(s,sp.get('diem','wrist'),fl);E,W2,hut=L.ik2(S,W,l1,l2,pole)
+    for _ in range(10 if 'ngang' in sp else 0):  # bẻ ngang cổ tay không quá sp['ngang'] độ: xoay hướng ngón trong mặt lòng tay
+        u=n_(W2-E);lech=np.degrees(np.arctan2(u@np.cross(p,f),u@f))
+        if abs(lech)<=sp['ngang']:break
+        f=Rt.from_rotvec(p*np.radians(np.sign(lech)*(abs(lech)-sp['ngang']+.5))).apply(f);GH=L.tu([s1,0,0],[0,-1,0],f,p)
+        W=T-GH@diem_tay(s,sp.get('diem','wrist'),fl);E,W2,hut=L.ik2(S,W,l1,l2,pole)
     d1=E-S;d2=W2-E;h=np.cross(d1,d2)*(-s1)
     Gu=L.tu([s1,0,0],[0,1,0],d1,h);g=L.tu([s1,0,0],[0,1,0],d2,h)
     a=L.xoan(g.T@GH,np.array([s1,0,0.]));a=(a+np.pi)%(2*np.pi)-np.pi
@@ -236,6 +241,8 @@ def so_do(ten,clip,t,KQ,info):
     return mid
 N0x=nguoi(dict(NEN),HIPS)
 from clips import CLIPS
+from clips_d import CLIPS_D   # ba clip thời tiết dựng lại, thay bản cũ
+CLIPS.update(CLIPS_D)
 if __name__=='__main__':
     ds=sys.argv[1:] or list(CLIPS)
     res=json.load(open('so-do.json')) if os.path.exists('so-do.json') else {}
