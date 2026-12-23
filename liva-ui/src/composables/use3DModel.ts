@@ -1785,6 +1785,7 @@ export function use3DModel(
       clipSample,
       chatEmotions,
       lipSyncWeights: currentLipSyncWeights,
+      hasExpression: (name) => Boolean(currentVrm.expressionManager?.getExpression?.(name)),
       speakingWeight: animation.getSpeakingWeight?.() ?? 0,
       mood: mood.lingering(),
       autoBlinkWeight: !faceTrackingActive ? currentAutoBlinkWeight : 0,

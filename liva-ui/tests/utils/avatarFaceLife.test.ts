@@ -110,4 +110,27 @@ describe('mặt sống', () => {
     const varied = createNaturalBlinkController({ initialDelayS: 1, varyDuration: true });
     expect(varied.getScheduledTimes()).toEqual(plain.getScheduledTimes());
   });
+
+  it('cười nghỉ dùng smile_soft khi model có, nhẹ lúc nghỉ, khi nói tối đa 0,3 và không giật', () => {
+    const life = createFaceLife(() => 0.5);
+    const values = new Map<string, number>();
+    const sink = {
+      setValue: (n: string, v: number) => void values.set(n, v),
+      getExpression: (_name: string) => ({}),
+    };
+    for (let i = 0; i < 300; i += 1) life.update(1 / 60, base, sink);
+    expect(values.get('smile_soft')).toBeGreaterThanOrEqual(0.3);
+    expect(values.get('smile_soft')).toBeLessThanOrEqual(0.45);
+    expect(values.has('relaxed_mouth')).toBe(false);
+    let prev = values.get('smile_soft') ?? 0;
+    for (let i = 0; i < 240; i += 1) {
+      life.update(1 / 60, { ...base, speaking: i < 120 }, sink);
+      const now = values.get('smile_soft') ?? 0;
+      expect(Math.abs(now - prev)).toBeLessThan(0.05);
+      if (i === 119) expect(now).toBeLessThanOrEqual(0.3);
+      prev = now;
+    }
+    for (let i = 0; i < 300; i += 1) life.update(1 / 60, { ...base, mood: 'sad' }, sink);
+    expect(values.get('smile_soft')).toBe(0);
+  });
 });

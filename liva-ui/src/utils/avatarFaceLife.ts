@@ -68,6 +68,8 @@ function pulseWeight(p: Pulse): number {
  * Cùng mức với `MAT_NGHI` trong `scripts/avatar-clips/clips.py`.
  */
 export const REST_FACE: Readonly<Record<string, readonly [number, number]>> = {
+  // Chỉ một trong hai được ghi: `smile_soft` nếu model có, không thì `relaxed_mouth`.
+  smile_soft: [0.38, 0.2],
   relaxed_mouth: [0.95, 0.2],
   brow_happy: [0.55, 0.3],
   happy_eye: [0.22, 0.1],
@@ -104,6 +106,7 @@ export function createFaceLife(rng: () => number = Math.random) {
     if (pick === 'smile') {
       add('blink_smile', 0.4, 0.35, 0.8, 0.7);
       add('relaxed_mouth', 1, 0.35, 0.8, 0.7);
+      add('smile_soft', 0.85, 0.35, 0.8, 0.7);
       add('brow_happy', 1, 0.35, 0.8, 0.7);
     } else if (pick === 'glance') {
       glance = { t: 0, yaw: (rng() < 0.5 ? -1 : 1) * FACE_LIFE.glanceDeg };
@@ -191,8 +194,12 @@ export function createFaceLife(rng: () => number = Math.random) {
       if (smile > 0) out.set(`happy_mouth_${smileSide}`, smile * FACE_LIFE.smileSkew);
       pulses = pulses.filter((p) => (p.t += dt) < p.attack + p.hold + p.release);
       for (const p of pulses) out.set(p.name, Math.max(out.get(p.name) ?? 0, pulseWeight(p)));
+      // Nhịp cười còn dở lúc bắt đầu nói thì hạ dần theo `talk`, không cắt phắt.
+      const soft = out.get('smile_soft');
+      if (soft !== undefined) out.set('smile_soft', Math.min(soft, 1 - 0.7 * talk));
 
       if (!sink) return;
+      out.delete(sink.getExpression?.('smile_soft') ? 'relaxed_mouth' : 'smile_soft');
       if (input.paused && !input.holdRest) {
         out.clear();
         rest = 0;

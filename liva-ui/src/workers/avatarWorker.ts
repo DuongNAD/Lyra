@@ -1166,6 +1166,7 @@ function applyVrmaAuxChannels() {
     clipSample,
     chatEmotions,
     lipSyncWeights: currentLipSyncWeights,
+    hasExpression: (name) => Boolean(vrm?.expressionManager?.getExpression?.(name)),
     speakingWeight: animation.getSpeakingWeight?.() ?? 0,
     mood: mood.lingering(),
     autoBlinkWeight: !faceTrackingActive && autoBlinkEnabled ? currentAutoBlinkWeight : 0,

@@ -280,6 +280,8 @@ export interface BlendVrmaExpressionsInput {
   speakingWeight?: number;
   /** Tâm trạng đang có. */
   mood?: string | null;
+  /** Model có biểu cảm tên này không (hình tuỳ chọn như `smile_soft`). */
+  hasExpression?: (name: string) => boolean;
   autoBlinkWeight?: number;
   maxChatAdditive?: number;
   managedExpressions?: readonly string[];
@@ -704,7 +706,9 @@ const CHAT_EMOTION_TAKEOVER = 0.2;
  * 3. Nhịp chớp mắt nền của app KHÔNG bao giờ bị tắt khi clip có kênh blink: lấy `max(clipBlink, autoBlinkWeight)`
  *    và ghi đè trực tiếp giá trị cuối mỗi khung (tránh lỗi `PropertyMixer` làm mắt kẹt nhắm).
  */
-const SMILE_SET = new Set(["relaxed_mouth", "brow_happy", "happy_eye", "blink_smile"]);
+const SMILE_SET = new Set(["relaxed_mouth", "brow_happy", "happy_eye", "blink_smile", "smile_soft", "smile_eyes"]);
+/** Đang nói thì nụ cười ngậm miệng không vượt mức này. */
+export const SMILE_SOFT_SPEAKING_MAX = 0.3;
 
 export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedVrmaExpressions {
   const clipSample = input.clipSample ?? null;
@@ -755,11 +759,21 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
     weights[key] = clamp01(clipBase + boundedChat);
   }
 
+  // Model có hình cười riêng thì thay cho hình ghép, không chồng hai lớp.
+  if (input.hasExpression?.("smile_soft") && clipSample?.expressions.smile_soft !== undefined) {
+    weights.relaxed_mouth = 0;
+  }
+  if (input.hasExpression?.("smile_eyes") && (clipSample?.expressions.smile_eyes ?? 0) > 0) {
+    weights.blink_smile = 0;
+    weights.happy_eye = 0;
+  }
+
   // Đang nói thì miệng của clip nhường khẩu hình; đang buồn hay giận thì không cười.
   const talking = clamp01(input.speakingWeight ?? 0);
   const noSmile = input.mood === "sad" || input.mood === "angry";
   for (const key of Object.keys(weights)) {
     if (noSmile && SMILE_SET.has(key)) weights[key] = 0;
+    else if (key === "smile_soft") weights[key] = Math.min(weights[key], 1 - (1 - SMILE_SOFT_SPEAKING_MAX) * talking);
     else if (talking > 0 && (key.includes("_mouth") || emotionKeys.has(key))) weights[key] *= 1 - 0.75 * talking;
   }
 
