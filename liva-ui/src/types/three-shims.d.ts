@@ -196,6 +196,10 @@ declare module "three" {
     mipmaps?: unknown[];
   }
 
+  export class DataTexture extends Texture {
+    constructor(data: ArrayLike<number>, width: number, height: number);
+  }
+
   export class CanvasTexture extends Texture {
     constructor(canvas: HTMLCanvasElement);
   }
@@ -270,6 +274,7 @@ declare module "three" {
 
   export class ShaderMaterial extends Material {
     constructor(parameters?: {
+      uniforms?: Record<string, { value: unknown }>;
       vertexShader?: string;
       fragmentShader?: string;
       transparent?: boolean;

@@ -10,6 +10,7 @@ import type { GroundWeather } from '../../src/utils/groundWeather';
 import {
   CATCH_DROPS,
   CATCH_FLAKES,
+  SETTLED_AFTER_S,
   SPAWN_ABOVE_HEAD,
   WEATHER_BUDGET,
   createAvatarWeatherFx,
@@ -112,6 +113,65 @@ describe('luật: hứng mưa phải có mưa hoặc tuyết', () => {
     expect(r.fx.snapshot().intensity).toBe(0);
   });
 
+  it('hạt phía trước không đè lên mặt; phía trước thưa hơn phía sau', () => {
+    for (const kind of ['storm', 'snow'] as const) {
+      const r = setup();
+      let front = 0;
+      let back = 0;
+      for (let step = 0; step < 120; step++) {
+        r.run(1 / 20, null, weather(kind), 0.4);
+        const geometry = r.mesh()!.geometry;
+        const position = geometry.getAttribute('position');
+        const tint = geometry.getAttribute('tint');
+        for (let i = 0; i < geometry.drawRange.count; i += 6) {
+          const x = (position.getX(i) + position.getX(i + 2)) / 2;
+          const y = (position.getY(i) + position.getY(i + 2)) / 2;
+          const z = position.getZ(i);
+          if (z > 0.02) front += 1;
+          if (z < -0.02) back += 1;
+          if (z > 0 && tint.getW(i) > 0.05) {
+            expect(Math.hypot((x / SCALE) / 0.14, (y / SCALE - 1.42) / 0.15)).toBeGreaterThan(0.95);
+          }
+        }
+      }
+      expect(front / back).toBeLessThan(0.62);
+    }
+  });
+
+  it('hạt chạm đất: mưa có gợn, tuyết nằm lại rồi mờ; mất đất thì thôi', () => {
+    for (const kind of ['rain', 'snow'] as const) {
+      const low = (ground: number) => {
+        const r = setup();
+        r.run(8, 'rain_catch', weather(kind), ground);
+        const geometry = r.mesh()!.geometry;
+        const info = geometry.getAttribute('info');
+        let count = 0;
+        for (let step = 0; step < 240; step++) {
+          r.run(1 / 60, null, weather(kind), ground);
+          for (let i = 0; i < geometry.drawRange.count; i += 6) {
+            const shape = Math.floor(info.getZ(i));
+            const y = geometry.getAttribute('position').getY(i);
+            if (y < 0.03 && (kind === 'rain' ? shape === 5 : shape === 3)) count += 1;
+          }
+        }
+        return count;
+      };
+      if (kind === 'rain') {
+        expect(low(1)).toBeGreaterThan(0);
+        expect(low(0.3)).toBe(0);
+      } else expect(low(1)).toBeGreaterThan(low(0.3));
+    }
+  });
+
+  it('tuyết lâu hơn 20 giây thì đọng trên tóc và vai', () => {
+    const r = setup();
+    const top = () => r.run(1, null, weather('snow'), 0);
+    top();
+    const before = r.run(1, null, weather('snow'), 1);
+    r.run(SETTLED_AFTER_S + 8, null, weather('snow'), 1);
+    expect(r.run(1, null, weather('snow'), 1)).toBeGreaterThanOrEqual(before + 3);
+  });
+
   it('hạt bắt đầu cao hơn đầu và rơi cả trước lẫn sau người', () => {
     const r = setup();
     r.run(3, null, weather('rain'));
@@ -149,7 +209,7 @@ describe('giọt trúng tay', () => {
     expect(Math.max(...scored)).toBeLessThan(0.03);
     const snap = r.fx.snapshot();
     expect(snap.holding).toEqual([true, true]);
-    expect(snap.splashes).toBeGreaterThanOrEqual(CATCH_DROPS * 3);
+    expect(snap.splashes).toBeGreaterThanOrEqual(CATCH_DROPS * 2);
     expect(Math.max(...snap.pools)).toBeGreaterThan(0.5);
 
     // Hạ tay: vũng chảy xuống và cạn.
@@ -210,9 +270,9 @@ describe('giá rẻ', () => {
     const full = setup().run(5, 'rain_catch', weather('storm'));
     const weak = setup(WEATHER_BUDGET.weak).run(5, 'rain_catch', weather('storm'));
     const calm = setup(WEATHER_BUDGET.normal, true).run(5, 'rain_catch', weather('storm'));
-    expect(full).toBeGreaterThan(90);
+    expect(full).toBeGreaterThan(75);
     expect(full).toBeLessThanOrEqual(120);
-    expect(weak).toBeGreaterThan(20);
+    expect(weak).toBeGreaterThan(18);
     expect(weak).toBeLessThanOrEqual(40);
     expect(calm).toBeLessThan(full * 0.65);
   });

@@ -20,9 +20,9 @@ export function weatherBudget(profile: string, cores?: number): number {
 export const SKY_FADE_IN_S = 0.6;
 export const SKY_FADE_OUT_S = 1;
 /** Phần trần hạt để dành cho giọt trên tay, toé và hơi thở. */
-const FX_SHARE = 0.27;
-/** Số hạt rơi ở máy thường; bão dày hơn, tuyết thưa hơn cho đỡ rối. */
-const FALLING: Record<SkyKind, number> = { rain: 62, storm: 88, snow: 54 };
+const FX_SHARE = 0.3;
+/** Số hạt rơi ở máy thường; bão dày gấp đôi mưa. */
+const FALLING: Record<SkyKind, number> = { rain: 42, storm: 84, snow: 54 };
 /** Tốc độ rơi (m/s): mưa chậm hơn ngoài đời một chút cho nhìn rõ, tuyết lượn. */
 const FALL_SPEED: Record<SkyKind, number> = { rain: 1.9, storm: 2.6, snow: 0.3 };
 /** Độ nghiêng theo gió (m ngang trên mỗi m rơi). */
@@ -38,12 +38,12 @@ export const SPAWN_ABOVE_HEAD = 0.55;
 
 /** Giọt đậu lòng bàn tay mỗi lần hứng. */
 export const CATCH_DROPS = 7;
-export const CATCH_FLAKES = 6;
+export const CATCH_FLAKES = 5;
 const DROP_GAP_S = 0.22;
 const DROP_FALL_S = 0.34;
 const FLAKE_GAP_S = 0.34;
 const FLAKE_FALL_S = 0.9;
-export const FLAKE_MELT_S = 1;
+export const FLAKE_MELT_S = 1.5;
 /** "Giữ tay hứng": lòng ngửa (pháp tuyến hướng lên), gần đứng yên và đủ lâu. Đọc từ tư thế của clip. */
 const PALM_UP_MIN = 0.55;
 const PALM_STILL_SPEED = 0.3;
@@ -56,19 +56,42 @@ const DRAIN_S = 0.7;
 const DRIP_GAP_S = 0.11;
 const GRAVITY = 2.6;
 const BODY_SPLASH_GAP_S = 0.28;
+/** Ba lớp mưa gần / giữa / xa: độ dài, độ đậm. */
+const RAIN_LAYERS = [
+  { length: 1.25, alpha: 0.55 },
+  { length: 1, alpha: 0.45 },
+  { length: 0.7, alpha: 0.35 },
+] as const;
+/** Vùng mặt (nửa rộng, nửa cao, m): hạt phía trước không vẽ đè lên. */
+const FACE_X = 0.14;
+const FACE_Y = 0.15;
+/** Mặt đất dưới chân (m): chỉ hạt chạm trong vòng này mới gợn hay nằm lại. */
+const GROUND_R = 0.42;
+const SNOW_REST_S = 0.5;
+/** Tuyết rơi lâu chừng này thì đọng trên tóc và vai. */
+export const SETTLED_AFTER_S = 20;
+/** Chỗ đọng: xương, lệch ngang, cao, ra trước (m). */
+const SETTLED = [
+  ['head', -0.055, 0.2, 0.075],
+  ['head', 0.04, 0.215, 0.07],
+  ['leftUpperArm', 0.015, 0.045, 0.065],
+  ['leftUpperArm', -0.035, 0.055, 0.06],
+  ['rightUpperArm', -0.015, 0.045, 0.065],
+] as const;
+const FLAKE_TEXTURE_PX = 64;
 /** Hai luồng hơi: khi tay tới gần miệng, hoặc muộn nhất sau chừng này giây. */
 const BREATH_PUFFS = 2;
 const BREATH_GAP_S = 1.2;
 const BREATH_LATEST_S = 1.6;
 const BREATH_NEAR = 0.3;
 
-/** Hình hạt trong shader: vệt mưa, chấm tròn, đốm mềm. */
-const Shape = { Streak: 0, Dot: 1, Soft: 2 } as const;
-const Fx = { Free: 0, Splash: 1, Drop: 2, Flake: 3, Breath: 4 } as const;
+/** Hình hạt trong shader; phần lẻ của `Star` mang góc xoay (một phần sáu vòng). */
+const Shape = { Streak: 0, Drop: 1, Soft: 2, Snow: 3, Star: 4, Ring: 5, Pool: 6 } as const;
+const Fx = { Free: 0, Splash: 1, Drop: 2, Flake: 3, Breath: 4, Ripple: 5, Rest: 6 } as const;
 type FxType = (typeof Fx)[keyof typeof Fx];
 
 type Rgb = readonly [number, number, number];
-const WATER: Rgb = [0.84, 0.93, 1];
+const WATER: Rgb = [0.66, 0.76, 0.88];
 const SNOW: Rgb = [0.98, 0.99, 1];
 const BREATH: Rgb = [0.74, 0.81, 0.91];
 
@@ -83,33 +106,93 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
 
-// Ruột sáng, viền xanh đậm: thấy được cả trên nền trắng lẫn nền đen của màn hình phía sau.
+// Không viền: mưa là vệt xám xanh trong, sáng ở đầu dưới; tuyết trắng có bóng mờ lệch xuống
+// nên vẫn thấy trên nền trắng của màn hình phía sau.
 const FRAGMENT = /* glsl */ `
+uniform sampler2D flake;
 varying vec4 vTint;
 varying vec3 vInfo;
+
+float snow(vec2 p, float shape, float turn) {
+  float r = length(p);
+  if (shape < 3.5) return 1.0 - smoothstep(0.25, 1.0, r);
+  // Ngoài vòng tròn thì bỏ (xoay quá mép texture sẽ kéo thành vệt chéo); nhân thay vì thoát sớm
+  // để GPU vẫn chọn đúng mức mipmap ở mép.
+  float c = cos(turn);
+  float s = sin(turn);
+  return texture2D(flake, mat2(c, s, -s, c) * p * 0.5 + 0.5).a * step(r, 0.98);
+}
+
 void main() {
   vec2 p = vInfo.xy;
-  float body;
-  float core;
-  if (vInfo.z < 0.5) {
-    float d = abs(p.x) / mix(1.0, 0.35, smoothstep(-0.6, 1.0, p.y));
-    body = (1.0 - smoothstep(0.65, 1.0, d)) * (1.0 - 0.82 * smoothstep(-0.3, 1.0, p.y)) * (1.0 - smoothstep(0.75, 1.0, -p.y));
-    core = 1.0 - smoothstep(0.1, 0.6, d);
-  } else if (vInfo.z < 1.5) {
+  float shape = floor(vInfo.z + 0.001);
+  vec3 color = vTint.rgb;
+  float alpha;
+  if (shape < 0.5) {
+    float across = abs(p.x);
+    alpha = (1.0 - smoothstep(0.6, 1.0, across)) * (1.0 - 0.75 * smoothstep(-0.6, 1.0, p.y)) * (1.0 - smoothstep(0.82, 1.0, -p.y));
+    float light = (1.0 - smoothstep(0.0, 0.8, across)) * (1.0 - smoothstep(-0.9, 0.3, p.y));
+    color = mix(vec3(0.4, 0.5, 0.65), vec3(0.92, 0.96, 1.0), light);
+  } else if (shape < 1.5) {
     float r = length(p);
-    body = 1.0 - smoothstep(0.7, 1.0, r);
-    core = 1.0 - smoothstep(0.5, 0.95, r);
+    alpha = 1.0 - smoothstep(0.6, 1.0, r);
+    color = mix(vTint.rgb, vec3(0.93, 0.97, 1.0), 1.0 - smoothstep(0.0, 0.35, r));
+  } else if (shape < 2.5) {
+    float r = length(p);
+    alpha = exp(-3.0 * r * r) * (1.0 - smoothstep(0.8, 1.0, r));
+  } else if (shape < 4.5) {
+    float turn = fract(vInfo.z + 0.001) * 1.1635;
+    vec2 q = p * 1.3;
+    float body = snow(q - vec2(0.0, 0.12), shape, turn);
+    float shade = snow(q + vec2(-0.08, 0.2), shape, turn) * 0.62;
+    alpha = max(body, shade);
+    color = mix(vec3(0.46, 0.56, 0.7), vTint.rgb, body / max(alpha, 0.001));
+  } else if (shape < 5.5) {
+    float r = length(p);
+    alpha = smoothstep(0.5, 0.78, r) * (1.0 - smoothstep(0.82, 1.0, r));
   } else {
     float r = length(p);
-    body = exp(-3.0 * r * r) * (1.0 - smoothstep(0.8, 1.0, r));
-    core = 1.0;
+    float rim = smoothstep(0.4, 0.95, r);
+    alpha = (1.0 - smoothstep(0.8, 1.0, r)) * mix(0.5, 0.8, rim);
+    color = mix(vec3(0.82, 0.9, 0.98), vec3(0.54, 0.66, 0.82), rim);
   }
-  float alpha = vTint.a * body;
+  alpha *= vTint.a;
   if (alpha < 0.01) discard;
-  // Chấm tròn (tuyết, giọt) viền nhạt hơn vệt mưa, không thì bông tuyết trông như bong bóng.
-  vec3 rim = vInfo.z < 0.5 ? vec3(0.3, 0.5, 0.78) : vec3(0.43, 0.6, 0.86);
-  gl_FragColor = vec4(mix(rim, vTint.rgb, core), alpha);
+  gl_FragColor = vec4(color, alpha);
 }`;
+
+/** Bông tuyết sáu cánh, mỗi cánh hai nhánh con; vẽ bằng mã nên worker cũng dựng được. */
+function flakeTexture(): THREE.DataTexture {
+  const n = FLAKE_TEXTURE_PX;
+  const data = new Uint8Array(n * n * 4).fill(255);
+  const SIN = Math.sin(Math.PI / 3);
+  const segment = (x: number, y: number, ax: number, ay: number, bx: number, by: number) => {
+    const t = clamp01(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2));
+    return Math.hypot(x - ax - (bx - ax) * t, y - ay - (by - ay) * t);
+  };
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const x = ((i + 0.5) / n) * 2 - 1;
+      const y = ((j + 0.5) / n) * 2 - 1;
+      const r = Math.hypot(x, y);
+      // Gập mọi điểm về một cánh (đối xứng sáu và soi gương).
+      const angle = Math.abs(((Math.atan2(y, x) + Math.PI * 2) % (Math.PI / 3)) - Math.PI / 6);
+      const u = r * Math.cos(angle);
+      const v = r * Math.sin(angle);
+      const d = Math.min(
+        segment(u, v, 0, 0, 0.78, 0),
+        segment(u, v, 0.42, 0, 0.42 + 0.24 * 0.5, 0.24 * SIN)
+      );
+      data[(j * n + i) * 4 + 3] = Math.round(255 * Math.max(clamp01((0.15 - d) / 0.09), clamp01((0.24 - r) / 0.1)));
+    }
+  }
+  const texture = new THREE.DataTexture(data, n, n);
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 /** Số giả ngẫu nhiên 0..1 từ hai số nguyên. */
 function hash(a: number, b: number): number {
@@ -190,6 +273,11 @@ export function createAvatarWeatherFx(
 
   let mesh: THREE.Mesh | null = null;
   let geometry: THREE.BufferGeometry;
+  let texture: THREE.DataTexture;
+  /** Vòng rơi trước đó của từng hạt, để biết lúc nó chạm đất. */
+  const cycles = new Int32Array(fallSlots).fill(-1);
+  let snowFor = 0;
+  let onGround = false;
   let position!: THREE.BufferAttribute;
   let tint!: THREE.BufferAttribute;
   let info!: THREE.BufferAttribute;
@@ -232,9 +320,11 @@ export function createAvatarWeatherFx(
     geometry.setAttribute('position', position);
     geometry.setAttribute('tint', tint);
     geometry.setAttribute('info', info);
+    texture = flakeTexture();
     mesh = new THREE.Mesh(
       geometry,
       new THREE.ShaderMaterial({
+        uniforms: { flake: { value: texture } },
         vertexShader: VERTEX,
         fragmentShader: FRAGMENT,
         transparent: true,
@@ -336,11 +426,11 @@ export function createAvatarWeatherFx(
     const turn = hands[caught % 2].holding ? caught % 2 : 1 - (caught % 2);
     if (!hands[turn].holding) return;
     serial += 1;
-    const p = spawn(snow ? Fx.Flake : Fx.Drop, snow ? FLAKE_FALL_S + FLAKE_MELT_S : DROP_FALL_S, 0, 0, 0, snow ? 0.0145 : 0.009);
+    const p = spawn(snow ? Fx.Flake : Fx.Drop, snow ? FLAKE_FALL_S + FLAKE_MELT_S : DROP_FALL_S, 0, 0, 0, snow ? 0.015 : 0.009);
     if (!p) return;
     p.hand = turn;
     // Lệch nhau tối đa cỡ 1 cm quanh tâm lòng bàn tay.
-    p.x = (hash(serial, 5) - 0.5) * 0.018 * s;
+    p.x = (hash(serial, 5) - 0.5) * (snow ? 0.038 : 0.018) * s;
     p.z = (hash(serial, 6) - 0.5) * 0.012 * s;
     caught += 1;
     nextCatch = time + (snow ? FLAKE_GAP_S : DROP_GAP_S);
@@ -352,9 +442,9 @@ export function createAvatarWeatherFx(
     bodyTurn += 1;
     const jitter = (hash(bodyTurn, 7) - 0.5) * s;
     const which = bodyTurn % 3;
-    if (which === 0) splash(head.x + jitter * 0.13, head.y + 0.21 * s, head.z + 0.08 * s, 2, 0.007, s);
+    if (which === 0) splash(head.x + jitter * 0.13, head.y + 0.21 * s, head.z + 0.08 * s, 2, 0.0048, s);
     else if (bone(vrm, which === 1 ? 'leftUpperArm' : 'rightUpperArm', a)) {
-      splash(a.x + jitter * 0.06, a.y + 0.04 * s, a.z + 0.07 * s, 2, 0.007, s);
+      splash(a.x + jitter * 0.06, a.y + 0.04 * s, a.z + 0.07 * s, 2, 0.0048, s);
     }
   }
 
@@ -382,6 +472,39 @@ export function createAvatarWeatherFx(
     nextPuff = time + BREATH_GAP_S;
   }
 
+  /** 0 nếu hạt phía trước đè lên mặt, 1 nếu ở ngoài; mờ dần ở mép. */
+  function clearOfFace(x: number, y: number, z: number, halfHeight: number, s: number): number {
+    if (z < head.z - 0.04 * s) return 1;
+    const dx = Math.abs(x - head.x) / (FACE_X * s);
+    const dy = Math.max(0, Math.abs(y - head.y - 0.07 * s) - halfHeight) / (FACE_Y * s);
+    return clamp01((Math.hypot(dx, dy) - 1) * 2.5);
+  }
+
+  /** Hạt vừa chạm đất: gợn và tia nhỏ (mưa) hay nằm lại rồi mờ (tuyết). Chừa chỗ cho hạt trên tay. */
+  function land(x: number, z: number, snow: boolean, size: number, s: number) {
+    if (!onGround || Math.hypot(x - centre.x, z - centre.z) > GROUND_R * s) return;
+    let free = 0;
+    for (const p of particles) if (p.type === Fx.Free) free += 1;
+    if (free <= particles.length * 0.4) return;
+    const y = floor + 0.012 * s;
+    if (snow) spawn(Fx.Rest, SNOW_REST_S + 0.5, x, y, z, size);
+    else {
+      spawn(Fx.Ripple, 0.4, x, y, z, 0.05);
+      splash(x, y, z, 1, 0.0045, s);
+    }
+  }
+
+  function settled(vrm: VRM, s: number) {
+    const grow = clamp01((snowFor - SETTLED_AFTER_S) / 6) * intensity;
+    if (grow <= 0 || budget <= WEATHER_BUDGET.weak) return;
+    for (let i = 0; i < SETTLED.length; i++) {
+      const [name, dx, dy, dz] = SETTLED[i];
+      if (!bone(vrm, name, a)) continue;
+      const r = (0.008 + 0.004 * hash(i, 21)) * s;
+      quad(a.x + dx * s, a.y + dy * s, a.z + dz * s, r, r * 0.7, 0, SNOW, 0.9 * grow, Shape.Snow);
+    }
+  }
+
   function falling(s: number) {
     const snow = kind === 'snow';
     const share = (calm ? CALM_COUNT : 1) * (fallSlots / (WEATHER_BUDGET.normal - Math.floor(WEATHER_BUDGET.normal * FX_SHARE)));
@@ -390,29 +513,50 @@ export function createAvatarWeatherFx(
     const wind = WIND[kind];
     for (let i = 0; i < count; i++) {
       const phase = hash(i, 11);
-      const pace = FALL_SPEED[kind] * (0.82 + 0.36 * hash(i, 12)) * speedScale * s;
+      const size = hash(i, 13);
+      // Trước thân thưa bằng nửa phía sau; hạt trước là lớp gần, phía sau chia giữa và xa.
+      const front = i % 3 === 0;
+      const layer = RAIN_LAYERS[front ? 0 : i % 3];
+      const pace = FALL_SPEED[kind] * (0.82 + 0.36 * hash(i, 12)) * (snow ? 1 : 0.8 + 0.2 * layer.length) * speedScale * s;
       const t = (time * pace) / height + phase;
       const cycle = Math.floor(t);
       const u = t - cycle;
-      const tri = hash(i, cycle * 4) + hash(i, cycle * 4 + 1) - 1;
-      const depth = hash(i, cycle * 4 + 2) + hash(i, cycle * 4 + 3) - 1;
-      let x = centre.x + tri * SPREAD_X * s + wind * (u - 0.5) * height;
-      let z = centre.z + depth * SPREAD_Z * s;
+      const lane = (turn: number) => {
+        const tri = hash(i, turn * 4) + hash(i, turn * 4 + 1) - 1;
+        const deep = hash(i, turn * 4 + 2);
+        return {
+          tri,
+          x: centre.x + tri * SPREAD_X * s,
+          z: centre.z + (front ? 0.12 + deep * (SPREAD_Z - 0.12) : -0.08 - deep * (SPREAD_Z - 0.08)) * s,
+        };
+      };
+      if (cycles[i] !== cycle) {
+        if (cycle === cycles[i] + 1 && intensity > 0.5) {
+          const last = lane(cycles[i]);
+          land(last.x + wind * 0.5 * height, last.z, snow, (0.011 + 0.008 * size) * s, s);
+        }
+        cycles[i] = cycle;
+      }
+      const at = lane(cycle);
+      let x = at.x + wind * (u - 0.5) * height;
+      let z = at.z;
       const y = top - u * height;
-      // Mờ ở đỉnh, đáy và mép; hạt phía sau nhạt hơn một chút để có chiều sâu.
-      const fade =
-        clamp01(u / 0.14) * clamp01((1 - u) / 0.16) * clamp01((1 - Math.abs(tri)) / 0.4) * (depth < 0 ? 0.72 : 1) * intensity;
-      const size = hash(i, 13);
+      // Mờ ở đỉnh, đáy và mép.
+      let fade = clamp01(u / 0.14) * clamp01((1 - u) / 0.05) * clamp01((1 - Math.abs(at.tri)) / 0.4) * intensity;
       if (snow) {
         const sway = time * (0.5 + 0.6 * size) * speedScale + phase * 6.283;
         x += Math.sin(sway) * 0.06 * s;
-        z += Math.cos(sway) * 0.04 * s;
-        // Phần lớn nhỏ, vài bông to.
-        const r = (0.0105 + 0.019 * size * size) * s;
-        quad(x, y, z, r, r, 0, SNOW, 0.95 * fade, size > 0.82 ? Shape.Soft : Shape.Dot);
+        z += Math.cos(sway) * 0.03 * s;
+        const star = i % 4 === 1;
+        const r = (star ? 0.021 + 0.007 * size : 0.0145 + 0.011 * size) * (front ? 1.15 : 1) * s;
+        fade *= clearOfFace(x, y, z, r, s);
+        // Góc xoay chậm, nằm trong phần lẻ của mã hình (bông sáu cánh lặp sau 60 độ).
+        const turn = (((time * (0.12 + 0.16 * size) * (i % 2 ? 1 : -1) + phase) % 1) + 1) % 1;
+        quad(x, y, z, r, r, 0, SNOW, (front ? 0.95 : 0.8) * fade, star ? Shape.Star + 0.9 * turn : Shape.Snow);
       } else {
-        const half = (0.038 + 0.026 * size) * s;
-        quad(x, y, z, (0.0062 + 0.0022 * size) * s, half, -wind * half, WATER, 0.88 * fade, Shape.Streak);
+        const half = (0.062 + 0.026 * size) * layer.length * s;
+        fade *= clearOfFace(x, y, z, half, s);
+        quad(x, y, z, (0.0027 + 0.0007 * size) * s, half, -wind * half, WATER, layer.alpha * fade, Shape.Streak);
       }
     }
   }
@@ -422,6 +566,25 @@ export function createAvatarWeatherFx(
       if (p.type === Fx.Free) continue;
       p.age += dt;
       const hand = hands[p.hand];
+      if (p.type === Fx.Ripple || p.type === Fx.Rest) {
+        if (p.age >= p.life) {
+          p.type = Fx.Free;
+          continue;
+        }
+        const u = p.age / p.life;
+        if (p.type === Fx.Ripple) {
+          const r = p.size * (0.3 + 0.7 * u) * s;
+          // Vũng trên tay đi theo tay; gợn trên đất đứng yên.
+          const x = p.hand ? hands[p.hand - 1].palm.x + p.x : p.x;
+          const y = p.hand ? hands[p.hand - 1].palm.y + p.y : p.y;
+          const z = p.hand ? hands[p.hand - 1].palm.z + p.z : p.z;
+          quad(x, y, z, r, r * 0.38, 0, WATER, 0.85 * (1 - u), Shape.Ring);
+        } else {
+          const fade = clamp01((p.life - p.age) / (p.life - SNOW_REST_S));
+          quad(p.x, p.y, p.z, p.size, p.size * 0.55, 0, SNOW, 0.9 * fade, Shape.Snow);
+        }
+        continue;
+      }
       if (p.type === Fx.Splash || p.type === Fx.Breath) {
         if (p.age >= p.life) {
           p.type = Fx.Free;
@@ -432,7 +595,7 @@ export function createAvatarWeatherFx(
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;
-        if (p.type === Fx.Splash) quad(p.x, p.y, p.z, p.size * s, p.size * s, 0, WATER, 0.95 * (1 - u * u), Shape.Dot);
+        if (p.type === Fx.Splash) quad(p.x, p.y, p.z, p.size * s, p.size * s, 0, WATER, 0.85 * (1 - u * u), Shape.Drop);
         else {
           const r = p.size * (1 + 1.5 * u) * s;
           quad(p.x, p.y, p.z, r, r, 0, BREATH, 0.5 * Math.sin(Math.PI * Math.min(1, u * 1.15)), Shape.Soft);
@@ -450,11 +613,13 @@ export function createAvatarWeatherFx(
           hits += 1;
           lastHit.set(x, hand.palm.y, z);
           hand.pool = Math.min(1, hand.pool + 0.24);
-          splash(x, hand.palm.y, z, calm ? 3 : 4, 0.0075, s);
+          splash(x, hand.palm.y, z, calm ? 2 : 3, 0.0042, s);
+          const ring = spawn(Fx.Ripple, 0.45, p.x, 0.001 * s, PALM_LIFT * s + 0.002 * s, 0.038);
+          if (ring) ring.hand = p.hand + 1;
           continue;
         }
-        const half = 0.045 * s;
-        quad(x, hand.palm.y + rise * (1 - u ** 1.5), z, p.size * s, half, 0, WATER, clamp01(u * 5), Shape.Streak);
+        const half = 0.06 * s;
+        quad(x, hand.palm.y + rise * (1 - u ** 1.5) + half * (1 - u), z, 0.0036 * s, half, 0, WATER, 0.8 * clamp01(u * 5), Shape.Streak);
         continue;
       }
       if (p.age >= p.life) {
@@ -467,8 +632,10 @@ export function createAvatarWeatherFx(
         hits += 1;
         lastHit.set(x, hand.palm.y, z);
       }
-      const r = p.size * (1 - 0.6 * melt) * s;
-      quad(x, hand.palm.y + rise * (1 - u) + (u >= 1 ? r * 0.4 : 0), z, r, r, 0, SNOW, clamp01(u * 4) * (1 - melt * melt), Shape.Dot);
+      const r = p.size * (1 - 0.55 * melt) * s;
+      // Bông đã đậu nằm xoè quanh lòng tay, hơi dẹt như đang tan.
+      const landed = u >= 1;
+      quad(x, hand.palm.y + rise * (1 - u) + (landed ? r * 0.3 : 0), z, r, landed ? r * 0.75 : r, 0, SNOW, clamp01(u * 4) * (1 - melt * melt), Shape.Star + 0.9 * ((p.size * 997 + p.x * 4099) % 1 + 1) % 1);
     }
   }
 
@@ -484,11 +651,11 @@ export function createAvatarWeatherFx(
         if (hand.drip <= 0) {
           hand.drip = DRIP_GAP_S;
           serial += 1;
-          spawn(Fx.Splash, 0.4, x + (hash(serial, 9) - 0.5) * 0.05 * s, hand.palm.y, z, 0.008);
+          spawn(Fx.Splash, 0.4, x + (hash(serial, 9) - 0.5) * 0.05 * s, hand.palm.y, z, 0.0055);
         }
       }
-      const w = (0.012 + 0.019 * hand.pool) * s;
-      quad(x, hand.palm.y, z, w, w * 0.45, 0, WATER, 0.85 * clamp01(hand.pool * 2), Shape.Dot);
+      const w = (0.012 + 0.016 * hand.pool) * s;
+      quad(x, hand.palm.y, z, w, w * 0.42, 0, WATER, 0.8 * clamp01(hand.pool * 2), Shape.Pool);
       quad(x - w * 0.3, hand.palm.y + w * 0.12, z, w * 0.2, w * 0.14, 0, SNOW, clamp01(hand.pool * 2), Shape.Soft);
     }
   }
@@ -501,6 +668,8 @@ export function createAvatarWeatherFx(
       hand.still = 0;
       hand.pool = 0;
     }
+    cycles.fill(-1);
+    snowFor = 0;
   }
 
   function idle() {
@@ -528,6 +697,7 @@ export function createAvatarWeatherFx(
     time += dt;
     gestureTime += dt;
     if (sky.kind) kind = sky.kind;
+    snowFor = sky.kind === 'snow' ? snowFor + dt : 0;
     const target = !sky.kind ? 0 : sky.forced ? 1 : clamp01(frame.ground);
     intensity =
       target > intensity
@@ -551,8 +721,12 @@ export function createAvatarWeatherFx(
       scheduleCatch(s);
       bodySplashes(vrm, s);
     }
+    onGround = frame.ground > 0.5;
     breathe(vrm, s);
-    if (intensity > 0) falling(s);
+    if (intensity > 0) {
+      falling(s);
+      settled(vrm, s);
+    }
     effects(dt, s);
     pools(dt, s);
     mesh!.visible = written > 0;
@@ -576,6 +750,7 @@ export function createAvatarWeatherFx(
       if (mesh) {
         scene.remove(mesh);
         geometry.dispose();
+        texture.dispose();
         (mesh.material as THREE.Material).dispose();
         mesh = null;
       }
