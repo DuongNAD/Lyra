@@ -143,6 +143,26 @@ describe("DashboardApp.vue", () => {
     vi.useRealTimers();
   });
 
+  it.each(["complete", "skip"])("keeps the dashboard inert until onboarding is dismissed by %s", async (event) => {
+    userProfileRef.value = {};
+    const wrapper = mount(DashboardApp, { global: { stubs: baseStubs } });
+    const body = () => wrapper.get(".dashboard-body").element;
+    expect(body().hasAttribute("inert")).toBe(false);
+
+    vi.advanceTimersByTime(3500);
+    await nextTick();
+    expect(body().hasAttribute("inert")).toBe(true);
+    const overlay = wrapper.get(".onboarding-overlay").element;
+    expect(body().contains(overlay)).toBe(false);
+    expect(wrapper.find("title-bar-stub").element.closest("[inert]")).toBeNull();
+
+    wrapper.findComponent(baseStubs.OnboardingForm).vm.$emit(event);
+    await nextTick();
+    expect(wrapper.find(".onboarding-overlay").exists()).toBe(false);
+    expect(body().hasAttribute("inert")).toBe(false);
+    wrapper.unmount();
+  });
+
   it("mounts dashboard shell, counts online/busy services, switches AI provider label, and cleans up on unmount", async () => {
     systemStatusRef.value = {
       healthChecks: {

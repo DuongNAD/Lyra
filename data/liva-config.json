@@ -50,7 +50,7 @@
     "proactiveMinute": 0
   },
   "tts": {
-    "vieneuEnabled": false,
+    "vieneuEnabled": true,
     "vieneuVoice": "Trúc Ly"
   },
   "ui": {

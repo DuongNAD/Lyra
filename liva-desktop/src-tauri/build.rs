@@ -66,6 +66,8 @@ fn main() {
                 "toggle_ghost_mode",
                 "set_eco_mode",
                 "update_interactive_zones",
+                "widget_monitors",
+                "widget_move_to_monitor",
                 "open_dashboard",
                 "open_setup",
                 "vault_secret_present",

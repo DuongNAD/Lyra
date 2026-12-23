@@ -58,6 +58,39 @@ pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// khi chạm chặn này ta CẮT và ghi log rõ, không im lặng coi như đã đủ.
 pub(crate) const MAX_TOOL_PAGES: usize = 50;
 
+/// Chặn trên TỔNG số tool nhận từ một server. `MAX_TOOL_PAGES` chỉ giới hạn số
+/// trang; server thù địch trả mỗi trang hàng nghìn tool vẫn làm phình prompt và
+/// bộ nhớ. Chạm trần thì CẮT và ghi log rõ, giống khi chạm `MAX_TOOL_PAGES`.
+pub(crate) const MAX_TOTAL_TOOLS: usize = 2_000;
+
+/// Đích registry/index gói (sau tiền tố bắt buộc `https://`, so khớp không phân
+/// biệt hoa thường, bỏ dấu `/` cuối) mà cờ `--registry`/`--index-url` và biến
+/// môi trường tương ứng được phép trỏ tới. Lõi LIVA không tự kết nối mạng tới
+/// các tên miền này; đây chỉ là allowlist xác thực tham số runner do người dùng
+/// cấu hình (ghim phiên bản chỉ có nghĩa khi nguồn gói là chính thức).
+const ALLOWED_PACKAGE_REGISTRY_TARGETS: &[&str] = &[
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "pypi.org/simple",
+    "pypi.org",
+];
+
+/// Biến môi trường (cfg.env) đổi registry/index của runner; giá trị cũng phải
+/// thuộc [`ALLOWED_PACKAGE_REGISTRY_TARGETS`].
+const REGISTRY_ENV_KEYS: &[&str] = &[
+    "NPM_CONFIG_REGISTRY",
+    "YARN_NPM_REGISTRY_SERVER",
+    "BUN_CONFIG_REGISTRY",
+    "UV_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_INDEX",
+    "UV_EXTRA_INDEX_URL",
+    "UV_FIND_LINKS",
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS",
+];
+
 /// Cắt log dòng dài để một server nói nhiều không làm ngập log.
 const LOG_LINE_CAP: usize = 300;
 
@@ -105,7 +138,7 @@ pub(crate) fn request_timeout() -> Duration {
 /// Khuôn theo `mcp_config.example.json`: `mcpServers.{tên}.{command,args,env}`.
 /// Trường lạ bị bỏ qua (mặc định của serde) — cần thế, vì file mẫu có `_comment`
 /// nằm ngay trong khối server.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct McpServerConfig {
     pub command: String,
     #[serde(default)]
@@ -192,6 +225,9 @@ pub struct HandshakeInfo {
 /// tiến trình con.
 pub struct McpStdioClient {
     name: String,
+    /// Cấu hình đã dùng để spawn — registry so với cấu hình hiện tại để biết
+    /// client cache còn đúng hay không.
+    config: McpServerConfig,
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
     pending: Pending,
@@ -505,129 +541,572 @@ fn validate_npm_package_spec(spec: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_npm_runner_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
-    let slice = args.get(skip_prefix..).unwrap_or(&[]);
-    let mut explicit_packages: Vec<&str> = Vec::new();
-    let mut positional_pkg: Option<&str> = None;
-    let mut i = 0usize;
-    let mut after_double_dash = false;
+/// Chỉ cho registry/index HTTPS nằm trong [`ALLOWED_PACKAGE_REGISTRY_TARGETS`].
+fn check_registry_url(url: &str) -> Result<(), String> {
+    let norm = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    if let Some(target) = norm.strip_prefix("https://")
+        && ALLOWED_PACKAGE_REGISTRY_TARGETS.contains(&target)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "registry/index '{url}' không nằm trong danh sách HTTPS cho phép ({}); ghim phiên bản chỉ an toàn khi nguồn gói là chính thức",
+            ALLOWED_PACKAGE_REGISTRY_TARGETS.join(", ")
+        ))
+    }
+}
 
-    while i < slice.len() {
-        let arg = slice[i].as_str();
-        if after_double_dash {
-            if positional_pkg.is_none() && explicit_packages.is_empty() {
-                positional_pkg = Some(arg);
+/// Nếu `arg` là cờ chọn registry/index (`--registry X`, `--registry=X`, `-i<url>`, `-f<url>`, ...)
+/// thì kiểm giá trị và trả số token đã dùng;
+/// không phải cờ registry thì `Ok(None)`.
+/// Cờ `--find-links`/`-f` luôn bị từ chối (không có URL nào trong allowlist).
+fn consume_registry_flag(
+    arg: &str,
+    next: Option<&str>,
+    flags: &[&str],
+) -> Result<Option<usize>, String> {
+    for flag in flags {
+        if arg == *flag {
+            let Some(val) = next else {
+                return Err(format!("cờ '{arg}' thiếu giá trị registry"));
+            };
+            check_registry_url(val)?;
+            return Ok(Some(2));
+        }
+        if let Some(val) = arg
+            .strip_prefix(*flag)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            check_registry_url(val)?;
+            return Ok(Some(1));
+        }
+    }
+    // LD04-09: uv/pip nhận cờ ngắn dính liền giá trị (`-ihttps://...`, `-fhttps://...`).
+    for short in ["-i", "-f"] {
+        if flags.contains(&short)
+            && let Some(rest) = arg.strip_prefix(short).filter(|s| !s.is_empty())
+        {
+            let val = rest.strip_prefix('=').unwrap_or(rest);
+            check_registry_url(val)?;
+            return Ok(Some(1));
+        }
+    }
+    Ok(None)
+}
+
+const PY_REGISTRY_FLAGS: &[&str] = &[
+    "--index-url",
+    "--extra-index-url",
+    "--default-index",
+    "--index",
+    "-i",
+    "--find-links",
+    "-f",
+];
+
+fn validate_registry_env(env: &BTreeMap<String, String>) -> Result<(), String> {
+    for (key, val) in env {
+        let lower = key.to_ascii_lowercase();
+        let is_known = REGISTRY_ENV_KEYS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(key.as_str()));
+        let is_npm_scoped_registry = lower.starts_with("npm_config_") && lower.contains("registry");
+        if is_known || is_npm_scoped_registry {
+            check_registry_url(val).map_err(|e| format!("biến môi trường {key}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Biến môi trường (cfg.env) khiến runner đọc cấu hình khác hoặc tự thêm gói/lệnh, vô hiệu
+/// việc kiểm tham số. So khớp không phân biệt hoa thường (npm hạ chữ thường tên khoá).
+const RUNNER_CONFIG_ENV_KEYS: &[&str] = &[
+    "npm_config_userconfig",
+    "npm_config_globalconfig",
+    "npm_config_package",
+    "npm_config_call",
+    "UV_CONFIG_FILE",
+];
+
+fn validate_config_env(env: &BTreeMap<String, String>) -> Result<(), String> {
+    match env.keys().find(|key| {
+        RUNNER_CONFIG_ENV_KEYS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(key.as_str()))
+    }) {
+        Some(key) => Err(format!(
+            "biến môi trường {key} đổi cấu hình/gói của runner; không được phép"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Kiểm tra cờ nhận đúng 1 giá trị trong danh sách cho phép (`--flag VAL` hoặc `--flag=VAL`).
+/// Trả về `Ok(Some(used))` nếu khớp (2 cho 2 token, 1 cho dạng `=`), `Err` nếu thiếu giá trị,
+/// `Ok(None)` nếu không nằm trong danh sách cho phép.
+fn consume_known_value_flag(
+    arg: &str,
+    next: Option<&str>,
+    flags: &[&str],
+) -> Result<Option<usize>, String> {
+    for flag in flags {
+        if arg == *flag {
+            if next.is_none() {
+                return Err(format!("cờ '{arg}' thiếu giá trị đi kèm"));
             }
+            return Ok(Some(2));
+        }
+        if arg
+            .strip_prefix(*flag)
+            .and_then(|rest| rest.strip_prefix('='))
+            .is_some()
+        {
+            return Ok(Some(1));
+        }
+    }
+    Ok(None)
+}
+
+/// Văn phạm hẹp của một runner Node: chỉ cờ liệt kê ở đây được đứng trước tên gói, mỗi
+/// runner một danh sách riêng. Không mô phỏng parser của runner: cờ lạ là từ chối.
+struct NodeRunner {
+    name: &'static str,
+    /// Cờ bật/tắt, khớp đúng chính tả (không nhận dạng `=giá trị`, không gộp).
+    bool_flags: &'static [&'static str],
+    /// Cờ khai báo gói, giá trị nằm ở token kế.
+    package_flags: &'static [&'static str],
+    /// Có nhận `--package=<gói>` hay không.
+    package_eq: bool,
+    /// Có nhận `--registry` (URL vẫn phải nằm trong allowlist) hay không.
+    registry: bool,
+    /// `true` khi chính runner còn phân tích cờ đứng SAU tên gói cho tới `--`.
+    flags_after_package: bool,
+}
+
+// `npx-cli.js` chèn `--` trước token vị trí đầu tiên, nên phần sau thuộc về server.
+const NPX: NodeRunner = NodeRunner {
+    name: "npx",
+    bool_flags: &["-y", "--yes", "-q", "--quiet"],
+    package_flags: &["-p", "--package"],
+    package_eq: true,
+    registry: true,
+    flags_after_package: false,
+};
+
+// `npm exec` thì KHÔNG: nopt đọc cờ ở mọi vị trí trước `--`. `-p` của npm là `--parseable`.
+const NPM_EXEC: NodeRunner = NodeRunner {
+    name: "npm exec",
+    bool_flags: &["-y", "--yes", "-q", "--quiet"],
+    package_flags: &["--package"],
+    package_eq: true,
+    registry: true,
+    flags_after_package: true,
+};
+
+// pnpm dừng phân tích ở tên lệnh. `-p` là `--parseable`; không có `-y`. Không nhận `--package`
+// tách rời: khi đó pnpm 10 không nhận ra tên lệnh và vẫn đọc cờ đứng sau nó.
+const PNPM_DLX: NodeRunner = NodeRunner {
+    name: "pnpm dlx",
+    bool_flags: &["-q", "--quiet"],
+    package_flags: &[],
+    package_eq: true,
+    registry: false,
+    flags_after_package: false,
+};
+
+const YARN_DLX: NodeRunner = NodeRunner {
+    name: "yarn dlx",
+    bool_flags: &[],
+    package_flags: &["-p", "--package"],
+    package_eq: true,
+    registry: false,
+    flags_after_package: false,
+};
+
+const BUN_X: NodeRunner = NodeRunner {
+    name: "bun x/bunx",
+    bool_flags: &[],
+    package_flags: &[],
+    package_eq: false,
+    registry: false,
+    flags_after_package: false,
+};
+
+/// `args` là phần tham số sau subcommand (toàn bộ với `npx`/`pnpx`/`bunx`).
+fn validate_node_runner_args(args: &[String], runner: &NodeRunner) -> Result<(), String> {
+    let mut explicit_packages: Vec<&str> = Vec::new();
+    let mut positional: Option<&str> = None;
+    let mut i = 0usize;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let next = args.get(i + 1).map(String::as_str);
+        if arg == "--" {
+            positional = positional.or(next);
             break;
         }
-        if arg == "--" {
-            after_double_dash = true;
-            i += 1;
-            continue;
-        }
-        if let Some(pkg) = arg
-            .strip_prefix("--package=")
-            .or_else(|| arg.strip_prefix("-p="))
+        if runner.package_eq
+            && let Some(pkg) = arg.strip_prefix("--package=")
         {
             explicit_packages.push(pkg);
             i += 1;
             continue;
         }
-        if arg == "-p" || arg == "--package" {
-            let Some(val) = slice.get(i + 1) else {
+        if runner.package_flags.contains(&arg) {
+            let Some(pkg) = next else {
                 return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
             };
-            explicit_packages.push(val.as_str());
+            explicit_packages.push(pkg);
             i += 2;
             continue;
         }
-        // Dạng short flag dính liền giá trị (`-p@scope/pkg@1.0.0`, `-yp@scope/pkg@1.0.0`, `-yp <pkg>`)
-        if let Some(short) = arg.strip_prefix('-').filter(|s| !s.starts_with('-'))
-            && let Some(p_idx) = short.find('p')
+        if runner.registry
+            && let Some(used) = consume_registry_flag(arg, next, &["--registry"])?
         {
-            let rest = &short[p_idx + 1..];
-            if rest.is_empty() {
-                let Some(val) = slice.get(i + 1) else {
-                    return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
-                };
-                explicit_packages.push(val.as_str());
-                i += 2;
-            } else {
-                explicit_packages.push(rest.strip_prefix('=').unwrap_or(rest));
-                i += 1;
-            }
+            i += used;
             continue;
         }
-        // Cờ nhận 1 đối số đi kèm (không phải tên gói)
-        if matches!(
-            arg,
-            "-c" | "--call"
-                | "--cache"
-                | "--userconfig"
-                | "--prefix"
-                | "--registry"
-                | "--shell"
-                | "-n"
-                | "--node-arg"
-                | "--workspace"
-                | "-w"
-        ) {
-            i += 2;
-            continue;
-        }
-        if arg.starts_with('-') {
+        if runner.bool_flags.contains(&arg) {
             i += 1;
             continue;
         }
-        positional_pkg = Some(arg);
-        break;
+        if arg.starts_with('-') {
+            return Err(format!(
+                "cờ '{arg}' không nằm trong danh sách cho phép của {}",
+                runner.name
+            ));
+        }
+        positional = positional.or(Some(arg));
+        if !runner.flags_after_package {
+            break;
+        }
+        i += 1;
     }
 
     if !explicit_packages.is_empty() {
+        // Đã khai gói tường minh thì token vị trí là tên lệnh của gói đó.
         for pkg in explicit_packages {
             validate_npm_package_spec(pkg)?;
         }
         return Ok(());
     }
 
-    match positional_pkg {
+    match positional {
         Some(pkg) => validate_npm_package_spec(pkg),
         None => Err("thiếu tên gói ghim phiên bản trong danh sách tham số runner".to_string()),
     }
 }
 
-fn is_docker_run_bool_flag(arg: &str) -> bool {
-    if matches!(
-        arg,
-        "-i" | "--interactive"
-            | "-t"
-            | "--tty"
-            | "-d"
-            | "--detach"
-            | "-P"
-            | "--publish-all"
-            | "-q"
-            | "--quiet"
-            | "--rm"
-            | "--init"
-            | "--privileged"
-            | "--read-only"
-            | "--sig-proxy"
-            | "--oom-kill-disable"
-            | "--no-healthcheck"
-            | "--disable-content-trust"
-    ) {
-        return true;
+/// Subcommand bắt buộc đứng ở `args[0]` và đúng chính tả; trả phần tham số còn lại. Mọi dạng
+/// khác (cờ toàn cục đứng trước, viết tắt, lệnh khác) đều bị từ chối.
+fn require_subcommand<'a>(
+    cmd: &str,
+    args: &'a [String],
+    allowed: &[&str],
+) -> Result<&'a [String], String> {
+    match args.split_first() {
+        Some((first, rest)) if allowed.contains(&first.as_str()) => Ok(rest),
+        _ => Err(format!(
+            "`{cmd}` chỉ được dùng với subcommand {} đứng ngay đầu tham số",
+            allowed.join("/")
+        )),
     }
-    // Nhóm cờ ngắn gộp chỉ gồm các cờ boolean chuẩn (`-it`, `-ti`, `-itd`, ...)
-    if let Some(cluster) = arg.strip_prefix('-') {
-        return !cluster.is_empty()
-            && !cluster.starts_with('-')
-            && cluster
-                .bytes()
-                .all(|b| matches!(b, b'i' | b't' | b'd' | b'P' | b'q'));
+}
+
+/// Spec Python ghim chính xác: `pkg==1.2.3` hoặc `pkg@1.2.3` (cho phép `[extras]`).
+/// Cấm URL/đường dẫn/VCS và mọi dạng không phải một phiên bản tĩnh bắt đầu bằng số.
+fn validate_python_package_spec(spec: &str) -> Result<(), String> {
+    let s = spec.trim();
+    if s.is_empty()
+        || s.contains("://")
+        || s.contains(['/', '\\', ' '])
+        || s.starts_with(['.', '~', '-'])
+    {
+        return Err(format!(
+            "gói Python '{s}' không hợp lệ (cấm URL, VCS, đường dẫn cục bộ)"
+        ));
     }
-    false
+    let (name, version) = if let Some((n, v)) = s.split_once("==") {
+        (n, v)
+    } else if let Some(at) = s.rfind('@') {
+        (&s[..at], &s[at + 1..])
+    } else {
+        return Err(format!(
+            "gói Python '{s}' chưa ghim phiên bản chính xác (cần dạng pkg==<phiên bản> hoặc pkg@<phiên bản>)"
+        ));
+    };
+    // Dấu phẩy chỉ hợp lệ trong `[extras]`: ở ngoài, `--with "a,b==1"` là HAI gói đối với uv.
+    let is_name = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let name_ok = match name.split_once('[') {
+        Some((base, extras)) => {
+            is_name(base)
+                && extras
+                    .strip_suffix(']')
+                    .is_some_and(|list| list.split(',').all(is_name))
+        }
+        None => is_name(name),
+    };
+    let version_ok = version.starts_with(|c: char| c.is_ascii_digit())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'!' | b'_' | b'-'));
+    if !name_ok || !version_ok {
+        return Err(format!(
+            "gói Python '{s}' có tên hoặc phiên bản '{version}' không phải bản tĩnh chính xác (cấm latest/range/wildcard)"
+        ));
+    }
+    Ok(())
+}
+
+/// Văn phạm hẹp của một runner Python tải gói.
+struct PyRunner {
+    bool_flags: &'static [&'static str],
+    value_flags: &'static [&'static str],
+    /// Cờ chỉ định gói nguồn (`--from` của uv, `--spec` của pipx).
+    source_flag: &'static str,
+    /// Có nhận `--with`/`-w` hay không.
+    with_flag: bool,
+    registry_flags: &'static [&'static str],
+}
+
+const UV_TOOL: PyRunner = PyRunner {
+    bool_flags: &[
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--offline",
+        "--no-cache",
+        "--isolated",
+        "--no-config",
+        "--no-progress",
+        "--refresh",
+    ],
+    value_flags: &[
+        "--python",
+        "-p",
+        "--directory",
+        "--project",
+        "--cache-dir",
+        "--color",
+    ],
+    source_flag: "--from",
+    with_flag: true,
+    registry_flags: PY_REGISTRY_FLAGS,
+};
+
+const PIPX_RUN: PyRunner = PyRunner {
+    bool_flags: &["-q", "--quiet", "-v", "--verbose", "--no-cache"],
+    value_flags: &["--python"],
+    source_flag: "--spec",
+    with_flag: false,
+    registry_flags: &["--index-url", "-i"],
+};
+
+/// Runner Python tải gói từ mạng: `uvx`, `uv tool run`, `uv tool install`, `pipx run`.
+///
+/// Mặc định từ chối mọi cờ lạ (chặn lệch token kiểu `--config-setting foo==1.0.0 evilpkg` hay
+/// cờ ngắn gộp `-qw`). Gói phải ghim chính xác; `--from`/`--spec` và `--with`/`-w` đều được kiểm
+/// như gói chính; index/find-links tuỳ ý bị chặn.
+fn validate_python_runner_args(
+    args: &[String],
+    skip_prefix: usize,
+    runner: &PyRunner,
+) -> Result<(), String> {
+    let slice = args.get(skip_prefix..).unwrap_or(&[]);
+    let mut sources: Vec<&str> = Vec::new();
+    let mut extras: Vec<&str> = Vec::new();
+    let mut positional: Option<&str> = None;
+    let mut i = 0usize;
+
+    while i < slice.len() {
+        let arg = slice[i].as_str();
+        if arg == "--" {
+            if sources.is_empty()
+                && positional.is_none()
+                && let Some(pkg) = slice.get(i + 1)
+            {
+                positional = Some(pkg.as_str());
+            }
+            break;
+        }
+        if let Some(used) = consume_registry_flag(
+            arg,
+            slice.get(i + 1).map(String::as_str),
+            runner.registry_flags,
+        )? {
+            i += used;
+            continue;
+        }
+        let value_flag = |names: &[&str]| -> Option<(Option<&str>, usize)> {
+            for n in names {
+                if arg == *n {
+                    return Some((slice.get(i + 1).map(String::as_str), 2));
+                }
+                if let Some(v) = arg.strip_prefix(*n).and_then(|r| r.strip_prefix('=')) {
+                    return Some((Some(v), 1));
+                }
+            }
+            None
+        };
+        if let Some((val, used)) = value_flag(&[runner.source_flag]) {
+            let Some(v) = val else {
+                return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
+            };
+            sources.push(v);
+            i += used;
+            continue;
+        }
+        if runner.with_flag {
+            if let Some((val, used)) = value_flag(&["--with", "-w"]) {
+                let Some(v) = val else {
+                    return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
+                };
+                extras.push(v);
+                i += used;
+                continue;
+            }
+            if let Some(rest) = arg.strip_prefix("-w").filter(|s| !s.is_empty()) {
+                extras.push(rest.strip_prefix('=').unwrap_or(rest));
+                i += 1;
+                continue;
+            }
+        }
+        if runner.bool_flags.contains(&arg) {
+            i += 1;
+            continue;
+        }
+        if let Some(used) = consume_known_value_flag(
+            arg,
+            slice.get(i + 1).map(String::as_str),
+            runner.value_flags,
+        )? {
+            i += used;
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(format!(
+                "cờ '{arg}' không nằm trong danh sách cho phép của runner Python (uvx/uv tool/pipx)"
+            ));
+        }
+        positional = Some(arg);
+        break;
+    }
+
+    for spec in sources.iter().chain(extras.iter()) {
+        validate_python_package_spec(spec)?;
+    }
+    if sources.is_empty() {
+        match positional {
+            Some(pkg) => validate_python_package_spec(pkg)?,
+            None => {
+                return Err(
+                    "thiếu tên gói Python ghim phiên bản trong danh sách tham số runner"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+// Danh sách cờ theo `docker run --help` (29.9.2), cộng các bí danh ẩn mà CLI vẫn nhận.
+const DOCKER_RUN_BOOL_LONG: &[&str] = &[
+    "--detach",
+    "--disable-content-trust",
+    "--help",
+    "--init",
+    "--interactive",
+    "--no-healthcheck",
+    "--oom-kill-disable",
+    "--privileged",
+    "--publish-all",
+    "--quiet",
+    "--read-only",
+    "--rm",
+    "--sig-proxy",
+    "--tty",
+    "--use-api-socket",
+];
+
+#[rustfmt::skip]
+const DOCKER_RUN_VALUE_LONG: &[&str] = &[
+    "--add-host", "--annotation", "--attach", "--blkio-weight", "--blkio-weight-device",
+    "--cap-add", "--cap-drop", "--cgroup-parent", "--cgroupns", "--cidfile", "--cpu-period",
+    "--cpu-quota", "--cpu-rt-period", "--cpu-rt-runtime", "--cpu-shares", "--cpus",
+    "--cpuset-cpus", "--cpuset-mems", "--detach-keys", "--device", "--device-cgroup-rule",
+    "--device-read-bps", "--device-read-iops", "--device-write-bps", "--device-write-iops",
+    "--dns", "--dns-opt", "--dns-option", "--dns-search", "--domainname", "--entrypoint",
+    "--env", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd",
+    "--health-interval", "--health-retries", "--health-start-interval", "--health-start-period",
+    "--health-timeout", "--hostname", "--ip", "--ip6", "--ipc", "--isolation", "--kernel-memory",
+    "--label", "--label-file", "--link", "--link-local-ip", "--log-driver", "--log-opt",
+    "--mac-address", "--memory", "--memory-reservation", "--memory-swap", "--memory-swappiness",
+    "--mount", "--name", "--net", "--net-alias", "--network", "--network-alias",
+    "--oom-score-adj", "--pid", "--pids-limit", "--platform", "--publish", "--pull", "--restart",
+    "--runtime", "--security-opt", "--shm-size", "--stop-signal", "--stop-timeout",
+    "--storage-opt", "--sysctl", "--tmpfs", "--ulimit", "--umask", "--user", "--userns", "--uts",
+    "--volume", "--volume-driver", "--volumes-from", "--workdir",
+];
+
+const DOCKER_RUN_BOOL_SHORT: &str = "itdPq";
+const DOCKER_RUN_VALUE_SHORT: &str = "acehlmpuvw";
+
+const DOCKER_GLOBAL_BOOL: &[&str] = &[
+    "--cloud",
+    "-D",
+    "--debug",
+    "--help",
+    "--tls",
+    "--tlsverify",
+    "-v",
+    "--version",
+];
+
+const DOCKER_GLOBAL_VALUE: &[&str] = &[
+    "--config",
+    "-c",
+    "--context",
+    "-H",
+    "--host",
+    "-l",
+    "--log-level",
+    "--tlscacert",
+    "--tlscert",
+    "--tlskey",
+];
+
+/// Số token mà một cờ `docker run` chiếm. Cờ không biết số đối số thì từ chối, không đoán.
+fn docker_run_flag_len(arg: &str) -> Result<usize, String> {
+    let unknown = || format!("cờ docker run '{arg}' không nằm trong danh sách cho phép");
+    if arg.starts_with("--") {
+        if arg.contains('=') || DOCKER_RUN_BOOL_LONG.contains(&arg) {
+            return Ok(1);
+        }
+        if DOCKER_RUN_VALUE_LONG.contains(&arg) {
+            return Ok(2);
+        }
+        return Err(unknown());
+    }
+    // Cụm cờ ngắn kiểu pflag (`-it`, `-eTOKEN=1`, `-p8080:80`, `-ie TOKEN=1`): cờ nhận giá trị
+    // đầu tiên ăn phần còn lại của token, hoặc token kế nếu không còn gì.
+    let short = &arg[1..];
+    for (pos, c) in short.char_indices() {
+        if DOCKER_RUN_VALUE_SHORT.contains(c) {
+            return Ok(if pos + 1 < short.len() { 1 } else { 2 });
+        }
+        if c == '=' && pos > 0 {
+            return Ok(1);
+        }
+        if !DOCKER_RUN_BOOL_SHORT.contains(c) {
+            return Err(unknown());
+        }
+    }
+    Ok(1)
 }
 
 fn is_lower_hex_64(s: &str) -> bool {
@@ -668,33 +1147,26 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
     let mut run_args_start: Option<usize> = None;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg.starts_with("--") && arg.contains('=') {
-            i += 1;
-            continue;
-        }
-        if matches!(
-            arg,
-            "--config"
-                | "-c"
-                | "--context"
-                | "-H"
-                | "--host"
-                | "-l"
-                | "--log-level"
-                | "--tlscacert"
-                | "--tlscert"
-                | "--tlskey"
-        ) {
-            i += 2;
-            continue;
-        }
         if arg.starts_with('-') {
-            i += 1;
+            if (arg.starts_with("--") && arg.contains('=')) || DOCKER_GLOBAL_BOOL.contains(&arg) {
+                i += 1;
+            } else if DOCKER_GLOBAL_VALUE.contains(&arg) {
+                i += 2;
+            } else if ["-H", "-c", "-l"].iter().any(|f| arg.starts_with(f)) {
+                i += 1; // giá trị dính liền (`-Htcp://...`)
+            } else {
+                return Err(format!(
+                    "cờ toàn cục docker '{arg}' không nằm trong danh sách cho phép"
+                ));
+            }
             continue;
         }
-        if arg == "run" {
+        // `create` cũng tải image ngay như `run`, nên cần cùng hàng rào ghim digest.
+        if matches!(arg, "run" | "create") {
             run_args_start = Some(i + 1);
-        } else if arg == "container" && args.get(i + 1).map(String::as_str) == Some("run") {
+        } else if arg == "container"
+            && matches!(args.get(i + 1).map(String::as_str), Some("run" | "create"))
+        {
             run_args_start = Some(i + 2);
         }
         break;
@@ -714,38 +1186,8 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
             };
             return validate_docker_image_ref(img);
         }
-        if arg.starts_with("--") && arg.contains('=') {
-            j += 1;
-            continue;
-        }
-        if is_docker_run_bool_flag(arg) {
-            j += 1;
-            continue;
-        }
-        // Cờ ngắn đơn kiểu pflag (`-eTOKEN=1`, `-e=TOKEN`, `-v/a:/b`, `-p8080:80`, `-ieTOKEN=1`):
-        // duyệt bỏ qua các cờ bool đầu cụm (`i`/`t`/`d`/`P`/`q`); tại cờ nhận giá trị đầu tiên,
-        // nếu còn ký tự bám phía sau thì giá trị đã nằm ngay trong token (`j += 1`), ngược lại ăn token kế (`j += 2`).
-        if let Some(short) = arg
-            .strip_prefix('-')
-            .filter(|s| !s.is_empty() && !s.starts_with('-'))
-        {
-            if let Some(val_flag_pos) = short
-                .bytes()
-                .position(|b| !matches!(b, b'i' | b't' | b'd' | b'P' | b'q'))
-            {
-                if val_flag_pos + 1 < short.len() {
-                    j += 1;
-                } else {
-                    j += 2;
-                }
-            } else {
-                j += 1;
-            }
-            continue;
-        }
-        if arg.starts_with('-') {
-            // Cờ dài không có `=` của `docker run` nhận 1 đối số (`--network ...`, `--env ...`)
-            j += 2;
+        if arg.len() > 1 && arg.starts_with('-') {
+            j += docker_run_flag_len(arg)?;
             continue;
         }
         return validate_docker_image_ref(arg);
@@ -754,56 +1196,289 @@ fn validate_docker_args(args: &[String]) -> Result<(), String> {
     Err("lệnh docker run thiếu tên image cần ghim @sha256:".to_string())
 }
 
-fn find_subcommand_index(args: &[String], targets: &[&str]) -> Option<usize> {
+const UV_GLOBAL_BOOL_FLAGS: &[&str] = &[
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--offline",
+    "--no-cache",
+    "--no-config",
+    "--no-progress",
+    "--isolated",
+];
+
+// Theo `uv --help` (0.12.2): `-p`/`--python`/`-C` không phải cờ toàn cục.
+const UV_GLOBAL_VALUE_FLAGS: &[&str] = &["--color", "--directory", "--project", "--cache-dir"];
+
+/// Kiểm định các tham số cho runner `uv` (LD04-09):
+/// - Mặc định từ chối mọi cờ toàn cục lạ trước subcommand và trước subcommand của `uv tool`.
+/// - Kiểm định `uv tool run`, `uv tool uvx`, `uv tool install`, và `uv uvx` qua [`validate_python_runner_args`].
+/// - Kiểm định `uv run` qua [`validate_uv_run_args`] với danh sách cờ cho phép chặt chẽ.
+fn validate_uv_args(args: &[String]) -> Result<(), String> {
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "--" {
-            return None;
+            return Ok(());
         }
-        if arg.starts_with("--") && arg.contains('=') {
+        if let Some(used) =
+            consume_registry_flag(arg, args.get(i + 1).map(String::as_str), PY_REGISTRY_FLAGS)?
+        {
+            i += used;
+            continue;
+        }
+        if UV_GLOBAL_BOOL_FLAGS.contains(&arg) {
             i += 1;
             continue;
         }
-        // Cờ toàn cục 2-token đứng trước subcommand của pnpm / npm (`pnpm --dir /tmp dlx`, `npm --prefix /tmp exec`)
-        if matches!(
+        if let Some(used) = consume_known_value_flag(
             arg,
-            "-C" | "--dir"
-                | "--prefix"
-                | "--userconfig"
-                | "--cache"
-                | "--registry"
-                | "-w"
-                | "--workspace"
-                | "--filter"
-                | "-F"
-                | "--store-dir"
-                | "--global-dir"
-                | "--config"
-                | "--loglevel"
-                | "-L"
-        ) {
-            i += 2;
+            args.get(i + 1).map(String::as_str),
+            UV_GLOBAL_VALUE_FLAGS,
+        )? {
+            i += used;
             continue;
         }
         if arg.starts_with('-') {
+            return Err(format!(
+                "cờ toàn cục '{arg}' không nằm trong danh sách cho phép của uv"
+            ));
+        }
+        match arg {
+            "tool" => {
+                let mut j = i + 1;
+                while j < args.len() {
+                    let t = args[j].as_str();
+                    if t == "--" {
+                        return Ok(());
+                    }
+                    if let Some(used) = consume_registry_flag(
+                        t,
+                        args.get(j + 1).map(String::as_str),
+                        PY_REGISTRY_FLAGS,
+                    )? {
+                        j += used;
+                        continue;
+                    }
+                    if UV_GLOBAL_BOOL_FLAGS.contains(&t) {
+                        j += 1;
+                        continue;
+                    }
+                    if let Some(used) = consume_known_value_flag(
+                        t,
+                        args.get(j + 1).map(String::as_str),
+                        UV_GLOBAL_VALUE_FLAGS,
+                    )? {
+                        j += used;
+                        continue;
+                    }
+                    if t.starts_with('-') {
+                        return Err(format!(
+                            "cờ '{t}' không nằm trong danh sách cho phép của uv tool"
+                        ));
+                    }
+                    return match t {
+                        "run" | "uvx" | "install" => {
+                            validate_python_runner_args(args, j + 1, &UV_TOOL)
+                        }
+                        _ => Ok(()),
+                    };
+                }
+                return Ok(());
+            }
+            "uvx" => return validate_python_runner_args(args, i + 1, &UV_TOOL),
+            "run" => return validate_uv_run_args(args, i + 1),
+            _ => {
+                let mut j = i + 1;
+                while j < args.len() {
+                    if let Some(used) = consume_registry_flag(
+                        args[j].as_str(),
+                        args.get(j + 1).map(String::as_str),
+                        PY_REGISTRY_FLAGS,
+                    )? {
+                        j += used;
+                        continue;
+                    }
+                    j += 1;
+                }
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+const UV_RUN_BOOL_FLAGS: &[&str] = &[
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--offline",
+    "--no-cache",
+    "--no-config",
+    "--no-progress",
+    "--no-project",
+    "--isolated",
+    "--frozen",
+    "--locked",
+    "--no-sync",
+    "--no-dev",
+    "--all-extras",
+    "--all-groups",
+    "--active",
+    "--refresh",
+    // `uv run --help`: ba cờ này là bật/tắt, không ăn token kế.
+    "-m",
+    "--module",
+    "-s",
+    "--script",
+];
+
+const UV_RUN_VALUE_FLAGS: &[&str] = &[
+    "--color",
+    "--directory",
+    "--project",
+    "--cache-dir",
+    "--python",
+    "-p",
+    "--env-file",
+    "--extra",
+    "--group",
+    "--only-group",
+    "--no-group",
+];
+
+fn validate_uv_run_args(args: &[String], skip_prefix: usize) -> Result<(), String> {
+    let slice = args.get(skip_prefix..).unwrap_or(&[]);
+    let mut i = 0usize;
+    while i < slice.len() {
+        let arg = slice[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if let Some(used) =
+            consume_registry_flag(arg, slice.get(i + 1).map(String::as_str), PY_REGISTRY_FLAGS)?
+        {
+            i += used;
+            continue;
+        }
+        let value_flag = |names: &[&str]| -> Option<(Option<&str>, usize)> {
+            for n in names {
+                if arg == *n {
+                    return Some((slice.get(i + 1).map(String::as_str), 2));
+                }
+                if let Some(v) = arg.strip_prefix(*n).and_then(|r| r.strip_prefix('=')) {
+                    return Some((Some(v), 1));
+                }
+            }
+            None
+        };
+        if let Some((val, used)) = value_flag(&["--with", "-w"]) {
+            let Some(v) = val else {
+                return Err(format!("cờ '{arg}' thiếu tên gói ghim phiên bản"));
+            };
+            validate_python_package_spec(v)?;
+            i += used;
+            continue;
+        }
+        // Dạng cờ ngắn dính liền `-w<pkg>` của `uv run`.
+        if let Some(rest) = arg.strip_prefix("-w").filter(|s| !s.is_empty()) {
+            let v = rest.strip_prefix('=').unwrap_or(rest);
+            validate_python_package_spec(v)?;
             i += 1;
             continue;
         }
-        return if targets.contains(&arg) {
-            Some(i)
-        } else {
-            None
-        };
+        if UV_RUN_BOOL_FLAGS.contains(&arg) {
+            i += 1;
+            continue;
+        }
+        if let Some(used) = consume_known_value_flag(
+            arg,
+            slice.get(i + 1).map(String::as_str),
+            UV_RUN_VALUE_FLAGS,
+        )? {
+            i += used;
+            continue;
+        }
+        // LD04-09: mặc định từ chối cờ lạ (chặn `--refresh-package foo --with evilpkg`, cờ gộp `-qw`).
+        if arg.starts_with('-') {
+            return Err(format!(
+                "cờ '{arg}' không nằm trong danh sách cho phép của uv run (đặt sau '--' nếu là tham số của lệnh)"
+            ));
+        }
+        // Đã tới lệnh vị trí đầu tiên (ví dụ `python srv.py`): dừng quét cờ của `uv run`.
+        break;
     }
-    None
+    // `uv run <URL>` tải script từ mạng rồi chạy ngay.
+    match slice.get(i) {
+        Some(command) if command.contains("://") => Err(format!(
+            "'uv run {command}' tải và chạy script từ mạng; chỉ được chạy lệnh hoặc tệp cục bộ"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Kiểm tham số của một lệnh khởi chạy theo loại runner. Lệnh không phải runner
+/// tải mạng (`node`, `python3`, binary tự build...) luôn đi qua.
+fn validate_runner(cmd: &str, cfg: &McpServerConfig) -> Result<(), String> {
+    let is_runner = matches!(
+        cmd,
+        "npx"
+            | "pnpx"
+            | "bunx"
+            | "pnpm"
+            | "npm"
+            | "yarn"
+            | "bun"
+            | "uvx"
+            | "uv"
+            | "pipx"
+            | "docker"
+            | "podman"
+            | "nerdctl"
+    );
+    if is_runner {
+        validate_registry_env(&cfg.env)?;
+        validate_config_env(&cfg.env)?;
+    }
+    let after = |allowed: &[&str]| require_subcommand(cmd, &cfg.args, allowed);
+    match cmd {
+        "npx" => validate_node_runner_args(&cfg.args, &NPX),
+        "pnpx" => validate_node_runner_args(&cfg.args, &PNPM_DLX),
+        "bunx" => validate_node_runner_args(&cfg.args, &BUN_X),
+        "npm" => validate_node_runner_args(after(&["exec", "x"])?, &NPM_EXEC),
+        "pnpm" => match cfg.args.as_slice() {
+            // Ngoại lệ tường minh: chạy script của chính dự án, không tải gói.
+            [run, script, ..] if run == "run" && !script.starts_with('-') => Ok(()),
+            _ => validate_node_runner_args(after(&["dlx"])?, &PNPM_DLX),
+        },
+        "yarn" => validate_node_runner_args(after(&["dlx"])?, &YARN_DLX),
+        "bun" => validate_node_runner_args(after(&["x"])?, &BUN_X),
+        "uvx" => validate_python_runner_args(&cfg.args, 0, &UV_TOOL),
+        "uv" => validate_uv_args(&cfg.args),
+        "pipx" => {
+            after(&["run"])?;
+            validate_python_runner_args(&cfg.args, 1, &PIPX_RUN)
+        }
+        "docker" | "podman" | "nerdctl" => validate_docker_args(&cfg.args),
+        _ => Ok(()),
+    }
 }
 
 /// Kiểm định lệnh khởi chạy MCP server theo nguyên tắc **fail-closed** (`K153 / K143-1`):
+/// - Văn phạm hẹp (LR02): `npm`/`pnpm`/`yarn`/`bun`/`pipx` phải có subcommand đúng chính tả ở
+///   `args[0]` (ngoại lệ: `pnpm run <script>`); trước tên gói chỉ nhận danh sách cờ rất nhỏ
+///   của từng runner; `npx`/`pnpx`/`bunx` không kiểm phần sau tên gói.
 /// - Chặn `npx`, `pnpx`, `bunx`, `pnpm dlx`, `npm exec`/`npm x` nếu gói không ghim
 ///   phiên bản semver tĩnh chính xác `@<major>.<minor>.<patch>` (cấm không có `@`, `@latest`,
 ///   `@next`, `^`/`~`, URL `http(s)://`/`git+`/`github:`).
-/// - Chặn `docker run` nếu image không ghim digest bất biến `@sha256:<64 hex>` hoặc dùng `:latest`.
+/// - Chặn `yarn dlx`, `bun x`, `uvx`, `uv tool run`/`uv tool uvx`, `uv run --with`, `pipx run` nếu gói không ghim phiên bản chính xác.
+/// - Chặn `docker`/`podman`/`nerdctl` `run`/`create` nếu image không ghim digest bất biến
+///   `@sha256:<64 hex>` hoặc dùng `:latest`.
+/// - Chặn `--registry`/`--index-url`/`--find-links` (và biến môi trường tương ứng) trỏ ngoài
+///   [`ALLOWED_PACKAGE_REGISTRY_TARGETS`], cùng các biến ở [`RUNNER_CONFIG_ENV_KEYS`].
 /// - Binary cục bộ không phải runner tải mạng (`node`, `python3`, binary tự build...) luôn đi qua.
 /// - Chỉ bỏ qua khi `allow_unpinned = true` (`LIVA_MCP_ALLOW_UNPINNED=1`), kèm `warn!` rõ ràng.
 pub fn validate_server_command(
@@ -812,19 +1487,7 @@ pub fn validate_server_command(
     allow_unpinned: bool,
 ) -> Result<(), String> {
     let cmd = normalize_command_basename(&cfg.command);
-    let check_res = match cmd.as_str() {
-        "npx" | "pnpx" | "bunx" => validate_npm_runner_args(&cfg.args, 0),
-        "pnpm" => match find_subcommand_index(&cfg.args, &["dlx"]) {
-            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
-        },
-        "npm" => match find_subcommand_index(&cfg.args, &["exec", "x"]) {
-            Some(idx) => validate_npm_runner_args(&cfg.args, idx + 1),
-            None => Ok(()),
-        },
-        "docker" => validate_docker_args(&cfg.args),
-        _ => Ok(()),
-    };
+    let check_res = validate_runner(cmd.as_str(), cfg);
 
     match check_res {
         Ok(()) => Ok(()),
@@ -844,6 +1507,32 @@ pub fn validate_server_command(
              Hãy ghim phiên bản semver tĩnh (@x.y.z) hoặc digest Docker (@sha256:<64hex>), \
              hoặc đặt {ALLOW_UNPINNED_ENV}=1 nếu đang thử nghiệm cục bộ"
         )),
+    }
+}
+
+/// Gỡ `pending[id]` khi [`McpStdioClient::request`] kết thúc **kể cả khi future bị
+/// huỷ** (caller bọc `timeout` ngoài, `select!`, hay task bị abort). Không có
+/// guard thì khoá + `oneshot::Sender` đọng mãi trong map với server không bao giờ
+/// trả lời. Tokio `Mutex` không `await` được trong `Drop`: thử `try_lock` trước,
+/// bận thì giao việc xoá cho một task ngắn (cùng mẫu với `BodyLinkMcpClient`).
+struct PendingEntryGuard {
+    pending: Pending,
+    id: String,
+}
+
+impl Drop for PendingEntryGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.pending.try_lock() {
+            map.remove(&self.id);
+            return;
+        }
+        let pending = Arc::clone(&self.pending);
+        let id = std::mem::take(&mut self.id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                pending.lock().await.remove(&id);
+            });
+        }
     }
 }
 
@@ -882,6 +1571,7 @@ impl McpStdioClient {
 
         let client = Self {
             name: name.to_string(),
+            config: cfg.clone(),
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
             pending: Arc::clone(&pending),
@@ -909,6 +1599,11 @@ impl McpStdioClient {
 
     pub fn handshake_info(&self) -> Option<&HandshakeInfo> {
         self.handshake.get()
+    }
+
+    /// Cấu hình đã dùng để spawn server này.
+    pub fn config(&self) -> &McpServerConfig {
+        &self.config
     }
 
     /// `initialize` → `notifications/initialized`.
@@ -960,6 +1655,11 @@ impl McpStdioClient {
 
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id.clone(), tx);
+        // Từ đây future có thể bị huỷ ở bất kỳ `await` nào: guard lo việc gỡ khoá.
+        let _pending_guard = PendingEntryGuard {
+            pending: Arc::clone(&self.pending),
+            id: id.clone(),
+        };
 
         if let Err(e) = self.write_line(&line).await {
             self.pending.lock().await.remove(&id);
@@ -1039,6 +1739,7 @@ impl McpStdioClient {
     pub async fn list_tools(&self) -> Result<ToolList, String> {
         let mut tools: Vec<Tool> = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut seen_cursors: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for page in 0..MAX_TOOL_PAGES {
             let params = match &cursor {
@@ -1050,11 +1751,38 @@ impl McpStdioClient {
                 .map_err(|e| format!("[{}] tools/list trả về khuôn lạ: {e}", self.name))?;
             tools.extend(this_page.tools);
 
+            // Cursor rỗng coi như hết trang (một số server trả "" thay vì bỏ khoá).
             cursor = res
                 .get("nextCursor")
                 .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
                 .map(str::to_string);
-            if cursor.is_none() {
+            let Some(next) = cursor.as_deref() else {
+                if tools.len() > MAX_TOTAL_TOOLS {
+                    warn!(
+                        server = %self.name,
+                        "tools/list có {} tool — CẮT còn {MAX_TOTAL_TOOLS}",
+                        tools.len()
+                    );
+                    tools.truncate(MAX_TOTAL_TOOLS);
+                }
+                return Ok(ToolList { tools });
+            };
+            if tools.len() >= MAX_TOTAL_TOOLS {
+                warn!(
+                    server = %self.name,
+                    "tools/list chạm trần {MAX_TOTAL_TOOLS} tool — CẮT, bỏ các trang còn lại"
+                );
+                tools.truncate(MAX_TOTAL_TOOLS);
+                return Ok(ToolList { tools });
+            }
+            if !seen_cursors.insert(next.to_string()) {
+                warn!(
+                    server = %self.name,
+                    "tools/list: nextCursor lặp lại sau {} trang — DỪNG, giữ {} tool đã nhận",
+                    page + 1,
+                    tools.len()
+                );
                 return Ok(ToolList { tools });
             }
             debug!(server = %self.name, "tools/list: xong trang {}, còn cursor", page + 1);
@@ -1604,6 +2332,9 @@ struct DynamicServerEntry {
 pub struct McpClientRegistry {
     config_path: PathBuf,
     servers: Mutex<HashMap<String, Arc<McpStdioClient>>>,
+    /// Cổng nối theo TÊN server: tuần tự hoá việc nối cùng một server mà không
+    /// chặn server khác (và không chặn `list_servers`) trong lúc handshake.
+    connecting: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     dynamic: std::sync::RwLock<HashMap<String, DynamicServerEntry>>,
 }
 
@@ -1621,6 +2352,7 @@ impl McpClientRegistry {
         Self {
             config_path,
             servers: Mutex::new(HashMap::new()),
+            connecting: std::sync::Mutex::new(HashMap::new()),
             dynamic: std::sync::RwLock::new(HashMap::new()),
         }
     }
@@ -1706,11 +2438,17 @@ impl McpClientRegistry {
 
     /// Lấy client đang sống, hoặc nối mới.
     ///
-    /// Giữ lock suốt lúc `connect().await` là CỐ Ý: nó tuần tự hoá việc nối, nên
-    /// hai lệnh tới cùng lúc không spawn hai tiến trình con cho cùng một server.
+    /// Việc nối được tuần tự hoá THEO TÊN server (cổng `connecting`), nên hai
+    /// lệnh tới cùng lúc vẫn không spawn hai tiến trình con cho cùng một server,
+    /// nhưng handshake chậm của server A không chặn server B hay `list_servers`:
+    /// khoá `servers` chỉ giữ trong lúc tra/chèn map, không giữ qua `connect().await`.
     ///
     /// Client đã chết (server crash) bị loại và nối lại — server con hỏng không
-    /// làm hỏng vĩnh viễn cả phiên.
+    /// làm hỏng vĩnh viễn cả phiên. Client đã cache còn được so với cấu hình
+    /// HIỆN TẠI: đổi `command`/`args`/`env` thì bỏ client cũ và nối lại; mục bị
+    /// `disabled` hoặc xoá thì bỏ client cũ và trả lỗi. (Bỏ khỏi map: tiến trình
+    /// con bị kill khi bên cuối cùng đang giữ `Arc` của nó thả ra.) Nếu không đọc
+    /// được file cấu hình (đang sửa dở), giữ client đang chạy.
     pub async fn get_or_connect(&self, name: &str) -> Result<Arc<McpStdioClient>, String> {
         if name == RESERVED_CUP_SERVER {
             return Err(
@@ -1718,18 +2456,9 @@ impl McpClientRegistry {
                     .to_string(),
             );
         }
-        let mut guard = self.servers.lock().await;
 
-        if matches!(guard.get(name), Some(c) if c.is_closed()) {
-            warn!(server = %name, "MCP server đã chết — nối lại");
-            guard.remove(name);
-        }
-        if let Some(existing) = guard.get(name) {
-            return Ok(Arc::clone(existing));
-        }
-
-        let configured = self.configured()?;
-        let cfg = configured.get(name).ok_or_else(|| {
+        let configured = self.configured();
+        let unknown = |configured: &BTreeMap<String, McpServerConfig>| -> String {
             let known = configured.keys().cloned().collect::<Vec<_>>().join(", ");
             if known.is_empty() {
                 format!(
@@ -1742,10 +2471,62 @@ impl McpClientRegistry {
                     self.config_path.display()
                 )
             }
-        })?;
+        };
+
+        // Tên lạ không được tạo cổng mới (map cổng không được phình theo đầu vào).
+        let is_configured = configured.as_ref().is_ok_and(|c| c.contains_key(name));
+        let is_live = self.servers.lock().await.contains_key(name);
+        if !is_configured && !is_live {
+            return Err(match &configured {
+                Ok(c) => unknown(c),
+                Err(e) => e.clone(),
+            });
+        }
+
+        let gate = {
+            let mut gates = self
+                .connecting
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(gates.entry(name.to_string()).or_default())
+        };
+        let _serial = gate.lock().await;
+
+        let cached = {
+            let mut guard = self.servers.lock().await;
+            if matches!(guard.get(name), Some(c) if c.is_closed()) {
+                warn!(server = %name, "MCP server đã chết — nối lại");
+                guard.remove(name);
+            }
+            guard.get(name).cloned()
+        };
+        if let Some(existing) = cached {
+            match &configured {
+                Ok(map) => match map.get(name) {
+                    Some(cfg) if *cfg == *existing.config() => return Ok(existing),
+                    Some(_) => {
+                        warn!(server = %name, "cấu hình MCP server đã đổi — bỏ client cũ và nối lại");
+                    }
+                    None => {
+                        warn!(server = %name, "MCP server đã bị tắt/xoá khỏi cấu hình — ngắt kết nối");
+                    }
+                },
+                Err(e) => {
+                    warn!(server = %name, "không đọc được cấu hình MCP ({e}) — giữ client đang chạy");
+                    return Ok(existing);
+                }
+            }
+            self.servers.lock().await.remove(name);
+        }
+
+        let configured = configured?;
+        let cfg = configured.get(name).ok_or_else(|| unknown(&configured))?;
 
         let client = Arc::new(McpStdioClient::connect(name, cfg).await?);
-        guard.insert(name.to_string(), Arc::clone(&client));
+        self.servers
+            .lock()
+            .await
+            .insert(name.to_string(), Arc::clone(&client));
         Ok(client)
     }
 
@@ -2627,7 +3408,8 @@ mod tests {
                 "phải chặn bypass cờ toàn cục: {cmd} {args:?}"
             );
         }
-        // Dạng hợp lệ có cờ toàn cục + gói ghim vẫn phải qua
+        // LR02: văn phạm đã thu hẹp, subcommand phải là args[0] nên cờ toàn cục đứng trước
+        // bị từ chối kể cả khi gói đã ghim (trước đây hai dạng này được cho qua).
         for (cmd, args) in [
             ("pnpm", &["--dir", "/tmp", "dlx", "@scope/ok@1.2.3"][..]),
             (
@@ -2636,9 +3418,10 @@ mod tests {
             ),
         ] {
             let cfg = cfg_for(cmd, args);
-            if let Err(e) = validate_server_command("s", &cfg, false) {
-                panic!("phải cho qua {cmd} {args:?}, nhận lỗi: {e}");
-            }
+            assert!(
+                validate_server_command("s", &cfg, false).is_err(),
+                "phải chặn cờ toàn cục trước subcommand: {cmd} {args:?}"
+            );
         }
 
         // Điểm 2 (Dell v1): Docker short flag dính liền giá trị (-eTOKEN=1, -e=TOKEN, -v/a:/b, -p8080:80, -ieTOKEN=1)
@@ -2736,11 +3519,13 @@ mod tests {
                 "phải chặn npx {args:?}"
             );
         }
-        // Dạng -p<pkg> hợp lệ đã ghim semver phải qua
-        let ok_attached_p = cfg_for("npx", &["-p@scope/ok@1.0.0", "some-bin"]);
-        if let Err(e) = validate_server_command("s", &ok_attached_p, false) {
-            panic!("phải cho qua npx -p@scope/ok@1.0.0 some-bin, nhận lỗi: {e}");
-        }
+        // LR02: npx không nhận giá trị dính liền `-p<pkg>` (npx-cli coi cả token là cờ lạ),
+        // nên `some-bin` mới là gói bị tải về. Trước đây dạng này được cho qua.
+        let attached_p = cfg_for("npx", &["-p@scope/ok@1.0.0", "some-bin"]);
+        assert!(
+            validate_server_command("s", &attached_p, false).is_err(),
+            "phải chặn npx -p@scope/ok@1.0.0 some-bin"
+        );
     }
 
     // ---- trần bộ nhớ cho đọc dòng + hạn ghi stdin ----
@@ -2907,5 +3692,707 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(&b, b"hi\n");
+    }
+
+    // ---- LD04-09 / LD04-08: runner ghim phiên bản, trần list_tools, rò pending, khoá registry ----
+
+    fn cfg_env(command: &str, args: &[&str], env: &[(&str, &str)]) -> McpServerConfig {
+        let mut c = cfg_for(command, args);
+        for (k, v) in env {
+            c.env.insert((*k).to_string(), (*v).to_string());
+        }
+        c
+    }
+
+    #[test]
+    fn ld04_09_chan_runner_python_yarn_podman_va_registry_tuy_y() {
+        let digest = "a".repeat(64);
+        let img_unpinned = "ghcr.io/x/y:1.0";
+        let blocked: Vec<(&str, McpServerConfig)> = vec![
+            ("uvx không ghim", cfg_for("uvx", &["pkg"])),
+            ("uvx @latest", cfg_for("uvx", &["pkg@latest"])),
+            (
+                "uvx --from git",
+                cfg_for("uvx", &["--from", "git+https://evil.example/x.git", "cmd"]),
+            ),
+            (
+                "uvx index lạ",
+                cfg_for(
+                    "uvx",
+                    &["--index-url", "https://evil.example/simple", "pkg==1.0.0"],
+                ),
+            ),
+            ("uv tool run", cfg_for("uv", &["tool", "run", "pkg"])),
+            ("pipx run không ghim", cfg_for("pipx", &["run", "pkg"])),
+            ("yarn dlx không ghim", cfg_for("yarn", &["dlx", "pkg"])),
+            ("bun x không ghim", cfg_for("bun", &["x", "pkg"])),
+            (
+                "podman run không digest",
+                cfg_for("podman", &["run", img_unpinned]),
+            ),
+            (
+                "docker create không digest",
+                cfg_for("docker", &["create", img_unpinned]),
+            ),
+            (
+                "npx --registry lạ",
+                cfg_for("npx", &["--registry", "https://evil.example", "x@1.0.0"]),
+            ),
+            (
+                "npx --registry=lạ",
+                cfg_for("npx", &["--registry=https://evil.example", "x@1.0.0"]),
+            ),
+            (
+                "npm --registry lạ trước exec",
+                cfg_for(
+                    "npm",
+                    &["--registry", "https://evil.example", "exec", "x@1.0.0"],
+                ),
+            ),
+            (
+                "pnpm --registry lạ trước dlx",
+                cfg_for(
+                    "pnpm",
+                    &["--registry", "https://evil.example", "dlx", "x@1.0.0"],
+                ),
+            ),
+            (
+                "env NPM_CONFIG_REGISTRY lạ",
+                cfg_env(
+                    "npx",
+                    &["x@1.0.0"],
+                    &[("NPM_CONFIG_REGISTRY", "https://evil.example")],
+                ),
+            ),
+        ];
+        for (label, cfg) in blocked {
+            assert!(
+                validate_server_command("t", &cfg, false).is_err(),
+                "phải chặn: {label} ({} {:?})",
+                cfg.command,
+                cfg.args
+            );
+        }
+        // Dấu hiệu dương: cờ bypass chỉ có hiệu lực khi allow_unpinned.
+        let digest_cfg = cfg_for("podman", &["run", &format!("ghcr.io/x/y@sha256:{digest}")]);
+        assert!(validate_server_command("t", &digest_cfg, false).is_ok());
+    }
+
+    #[test]
+    fn ld04_09_van_cho_qua_runner_da_ghim_va_registry_chinh_thuc() {
+        let digest = "b".repeat(64);
+        let ok: Vec<McpServerConfig> = vec![
+            cfg_for("uvx", &["pkg==1.2.3"]),
+            cfg_for("uvx", &["--from", "pkg==1.2.3", "cmd"]),
+            cfg_for("pipx", &["run", "pkg==1.2.3"]),
+            cfg_for("yarn", &["dlx", "pkg@1.2.3"]),
+            cfg_for("yarn", &["dlx", "-p", "@scope/pkg@1.2.3", "cmd"]),
+            cfg_for("bun", &["x", "pkg@1.2.3"]),
+            cfg_for(
+                "podman",
+                &["run", "--rm", "-i", &format!("ghcr.io/x/y@sha256:{digest}")],
+            ),
+            cfg_for(
+                "docker",
+                &["create", &format!("ghcr.io/x/y@sha256:{digest}")],
+            ),
+            cfg_for(
+                "npx",
+                &["--registry", "https://registry.npmjs.org/", "x@1.0.0"],
+            ),
+            cfg_for("npx", &["--registry=https://registry.npmjs.org", "x@1.0.0"]),
+            cfg_for(
+                "npx",
+                &[
+                    "-y",
+                    "x@1.0.0",
+                    "--",
+                    "--registry",
+                    "server-arg-của-chính-server",
+                ],
+            ),
+            // Lệnh không phải runner: đi qua như cũ.
+            cfg_for("node", &["server.js", "--registry", "https://evil.example"]),
+            cfg_for("python3", &["srv.py"]),
+            // LR02: `yarn install` chuyển sang nhóm bị chặn (yarn chỉ nhận `dlx`).
+            cfg_for("uv", &["sync"]),
+        ];
+        for cfg in ok {
+            assert!(
+                validate_server_command("t", &cfg, false).is_ok(),
+                "phải cho qua: {} {:?}",
+                cfg.command,
+                cfg.args
+            );
+        }
+    }
+
+    #[test]
+    fn ld04_09_chan_scoped_registry_co_ngan_dinh_lien_va_uv_bypass() {
+        let blocked: Vec<(&str, McpServerConfig)> = vec![
+            (
+                "npm scoped registry --@evil:registry=",
+                cfg_for(
+                    "npx",
+                    &["--@evil:registry=https://evil.example", "@evil/pkg@1.0.0"],
+                ),
+            ),
+            (
+                "npm scoped registry 2-token --@evil:registry",
+                cfg_for(
+                    "npx",
+                    &[
+                        "--@evil:registry",
+                        "https://evil.example",
+                        "@evil/pkg@1.0.0",
+                    ],
+                ),
+            ),
+            (
+                "npm abbreviated --regist=",
+                cfg_for("npx", &["--regist=https://evil.example", "pkg@1.0.0"]),
+            ),
+            (
+                "env npm_config_@evil:registry",
+                cfg_env(
+                    "npx",
+                    &["@evil/pkg@1.0.0"],
+                    &[("npm_config_@evil:registry", "https://evil.example")],
+                ),
+            ),
+            (
+                "uvx -i dính liền URL",
+                cfg_for("uvx", &["-ihttps://evil.example/simple", "pkg==1.0.0"]),
+            ),
+            (
+                "uvx -f dính liền URL",
+                cfg_for("uvx", &["-fhttps://evil.example/links", "pkg==1.0.0"]),
+            ),
+            (
+                "uv run --with chưa ghim",
+                cfg_for("uv", &["run", "--with", "evilpkg", "evil-cmd"]),
+            ),
+            (
+                "uv run --with= chưa ghim",
+                cfg_for("uv", &["run", "--with=evilpkg", "evil-cmd"]),
+            ),
+            (
+                "uv --color auto tool run chưa ghim",
+                cfg_for("uv", &["--color", "auto", "tool", "run", "evilpkg"]),
+            ),
+            (
+                "uv tool uvx chưa ghim",
+                cfg_for("uv", &["tool", "uvx", "evilpkg"]),
+            ),
+            (
+                "yarn --cwd /x dlx chưa ghim",
+                cfg_for("yarn", &["--cwd", "/tmp", "dlx", "evilpkg"]),
+            ),
+            (
+                "bun --cwd /x x chưa ghim",
+                cfg_for("bun", &["--cwd", "/tmp", "x", "evilpkg"]),
+            ),
+        ];
+        for (label, cfg) in blocked {
+            assert!(
+                validate_server_command("t", &cfg, false).is_err(),
+                "LD04-09: phải chặn {label} ({} {:?})",
+                cfg.command,
+                cfg.args
+            );
+        }
+        // Chiều thuận: uv run --with đã ghim + registry chính thức vẫn qua.
+        assert!(
+            validate_server_command(
+                "t",
+                &cfg_for("uv", &["run", "--with", "mcp==1.2.3", "python", "srv.py"]),
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_server_command(
+                "t",
+                &cfg_for("uv", &["--color", "auto", "tool", "run", "mcp==1.2.3"]),
+                false
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn ld04_09_chan_co_la_va_6_ca_bypass_mac_dinh_tu_choi() {
+        let blocked: Vec<(&str, McpServerConfig)> = vec![
+            (
+                "1a. npm shorthand --reg=",
+                cfg_for("npx", &["-y", "--reg=https://evil.example", "good@1.0.0"]),
+            ),
+            (
+                "1b. npm shorthand --regi=",
+                cfg_for("npx", &["-y", "--regi=https://evil.example", "good@1.0.0"]),
+            ),
+            (
+                "2. npx token shift via unknown flag --editor",
+                cfg_for("npx", &["-y", "--editor", "good@1.0.0", "evilpkg"]),
+            ),
+            (
+                "3a. npm exec registry flag after positional package",
+                cfg_for(
+                    "npm",
+                    &["exec", "good@1.0.0", "--registry=https://evil.example"],
+                ),
+            ),
+            // LR02: ca "3b" (`npx -y good@1.0.0 --reg=...`) chuyển sang nhóm được cho qua: npx chèn
+            // `--` trước token vị trí đầu tiên nên cờ sau tên gói thuộc về server.
+            (
+                "4a. uv run --refresh-package token shift before --with",
+                cfg_for(
+                    "uv",
+                    &[
+                        "run",
+                        "--refresh-package",
+                        "foo",
+                        "--with",
+                        "evilpkg",
+                        "python",
+                        "srv.py",
+                    ],
+                ),
+            ),
+            (
+                "4b. uv run combined short flag -qw",
+                cfg_for("uv", &["run", "-qw", "evilpkg", "python", "srv.py"]),
+            ),
+            (
+                "5a. npm global value flag before exec",
+                cfg_for("npm", &["--editor", "x", "exec", "evilpkg"]),
+            ),
+            (
+                "5b. pnpm global value flag before dlx",
+                cfg_for("pnpm", &["--reporter", "silent", "dlx", "evilpkg"]),
+            ),
+            (
+                "6. uvx unknown value flag --config-setting token shift",
+                cfg_for("uvx", &["--config-setting", "foo==1.0.0", "evilpkg"]),
+            ),
+        ];
+        for (label, cfg) in blocked {
+            assert!(
+                validate_server_command("t", &cfg, false).is_err(),
+                "LD04-09: phải chặn (mặc định từ chối cờ lạ): {label} ({} {:?})",
+                cfg.command,
+                cfg.args
+            );
+        }
+        // Chiều thuận: cờ riêng của server đứng SAU `--` vẫn phải đi qua.
+        assert!(
+            validate_server_command(
+                "t",
+                &cfg_for(
+                    "npx",
+                    &[
+                        "-y",
+                        "x@1.0.0",
+                        "--",
+                        "--registry",
+                        "server-arg-của-chính-server"
+                    ],
+                ),
+                false
+            )
+            .is_ok()
+        );
+    }
+
+    // ---- LR02 (PR #550 vòng 3): thu hẹp văn phạm thay vì mô phỏng parser ----
+
+    fn assert_chan(cases: &[(&str, &[&str])]) {
+        for (cmd, args) in cases {
+            assert!(
+                validate_server_command("t", &cfg_for(cmd, args), false).is_err(),
+                "LR02: phải chặn {cmd} {args:?}"
+            );
+        }
+    }
+
+    fn assert_cho_qua(cases: &[(&str, &[&str])]) {
+        let loi: Vec<String> = cases
+            .iter()
+            .filter_map(|(cmd, args)| {
+                validate_server_command("t", &cfg_for(cmd, args), false)
+                    .err()
+                    .map(|e| format!("{cmd} {args:?} -> {e}"))
+            })
+            .collect();
+        assert!(loi.is_empty(), "LR02: chặn nhầm:\n{}", loi.join("\n"));
+    }
+
+    #[test]
+    fn lr02_cho_qua_cau_hinh_hop_le() {
+        let img = format!("ghcr.io/github/github-mcp-server@sha256:{}", "c".repeat(64));
+        let img = img.as_str();
+        assert_cho_qua(&[
+            // F: mọi thứ sau tên gói của npx/pnpx/bunx thuộc về server.
+            ("npx", &["-y", "@playwright/mcp@0.0.40", "--headless"]),
+            ("npx", &["-y", "pkg@1.0.0", "--stdio"]),
+            ("npx", &["-y", "pkg@1.0.0", "-p", "8080"]),
+            (
+                "npx",
+                &["-y", "pkg@1.0.0", "--registry", "https://noi-bo.example"],
+            ),
+            (
+                "npx",
+                &["-q", "--package", "pkg@1.0.0", "bin", "--port", "1"],
+            ),
+            ("npx", &["--yes", "--quiet", "--package=pkg@1.0.0", "bin"]),
+            ("npx", &["--", "pkg@1.0.0", "--stdio"]),
+            ("npx", &["-y", "pkg@1.0.0", "--reg=https://noi-bo.example"]),
+            ("pnpx", &["pkg@1.0.0", "--port", "3000"]),
+            ("bunx", &["pkg@1.0.0", "--stdio"]),
+            ("pnpm", &["dlx", "pkg@1.0.0", "--stdio"]),
+            (
+                "pnpm",
+                &["dlx", "--package=pkg@1.0.0", "bin", "--port", "1"],
+            ),
+            ("pnpm", &["run", "mcp", "--stdio"]),
+            ("yarn", &["dlx", "pkg@1.0.0", "--stdio"]),
+            ("bun", &["x", "pkg@1.0.0", "--stdio"]),
+            ("npm", &["exec", "-y", "pkg@1.0.0", "--", "--stdio"]),
+            ("npm", &["x", "pkg@1.0.0", "/srv/du-lieu"]),
+            (
+                "npm",
+                &["exec", "--package=pkg@1.0.0", "--", "bin", "--flag"],
+            ),
+            ("uvx", &["pkg==1.0.0", "--stdio"]),
+            // Lệnh cục bộ.
+            ("node", &["server.js"]),
+            ("python", &["-m", "x"]),
+            ("uv", &["run", "server.py"]),
+            ("uv", &["run", "--env-file", ".env", "server.py"]),
+            ("uv", &["run", "--env-file=.env", "server.py"]),
+            ("uv", &["run", "-m", "my_server", "--port", "1"]),
+            ("uv", &["run", "--module", "my_server"]),
+            ("uv", &["run", "--script", "server.py"]),
+            ("uv", &["run", "-s", "server.py"]),
+            ("uv", &["--directory", "/srv/app", "run", "server.py"]),
+            (
+                "uv",
+                &["run", "--with", "mcp==1.2.3", "python", "server.py"],
+            ),
+            // docker
+            (
+                "docker",
+                &["run", "-i", "--rm", "--net", "host", "-e", "TOKEN", img],
+            ),
+            (
+                "docker",
+                &[
+                    "run",
+                    "--name",
+                    "x",
+                    "--network=none",
+                    "--pull",
+                    "never",
+                    img,
+                ],
+            ),
+            ("docker", &["run", "--use-api-socket", img]),
+            (
+                "docker",
+                &["--debug", "-H", "tcp://h:2375", "run", "-i", img],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn lr02_moi_muc_trong_mcp_config_example_phai_qua() {
+        let example_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("mcp_config.example.json");
+        let parsed = load_config(&example_path).expect("mcp_config.example.json phải parse sạch");
+        let digest = "d".repeat(64);
+        for (name, mut cfg) in parsed {
+            // Người dùng phải dán digest thật trước khi chạy; thay chỗ giữ chỗ như họ sẽ làm.
+            for arg in &mut cfg.args {
+                *arg = arg.replace("REPLACE_WITH_64_HEX_IMAGE_DIGEST", &digest);
+            }
+            if let Err(e) = validate_server_command(&name, &cfg, false) {
+                panic!("LR02: mục mẫu {name} bị chặn nhầm: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn lr02_c1_npm_chi_nhan_exec_va_khong_lech_token() {
+        assert_chan(&[
+            ("npm", &["exe", "evilpkg"]),
+            ("npm", &["--", "exec", "evilpkg"]),
+            ("npm", &["--dir", "exec", "evilpkg"]),
+            ("npm", &["exec", "-n", "evilpkg", "--yes", "good@1.0.0"]),
+            ("npx", &["--dir", "evilpkg", "good@1.0.0"]),
+            // npm (khác npx) vẫn phân tích cờ đứng SAU tên gói cho tới `--`.
+            ("npm", &["exec", "good@1.0.0", "--package=evilpkg"]),
+            ("npm", &["exec", "good@1.0.0", "--package", "evilpkg"]),
+            ("npm", &["exec", "good@1.0.0", "--call=evil"]),
+            ("npm", &["x", "good@1.0.0", "--headless"]),
+            // `-p` của npm là `--parseable`, không phải `--package`.
+            ("npm", &["exec", "-p", "good@1.0.0", "evilpkg"]),
+            // Cờ bật/tắt của nopt không nhận `=`: giá trị rơi ra thành token vị trí.
+            ("npm", &["exec", "--yes=evilpkg", "good@1.0.0"]),
+            ("npm", &["run", "mcp"]),
+            ("npm", &["start"]),
+            ("yarn", &["install"]),
+            ("yarn", &["--cwd", "/tmp", "dlx", "good@1.0.0"]),
+            ("bun", &["--cwd", "/tmp", "x", "good@1.0.0"]),
+            ("pipx", &["--quiet", "run", "good==1.0.0"]),
+        ]);
+    }
+
+    #[test]
+    fn lr02_c1_pnpm_khong_co_p_va_khong_nhan_package_tach_roi() {
+        assert_chan(&[
+            // `-p` của pnpm là `--parseable`: token kế mới là gói chạy.
+            ("pnpm", &["dlx", "-p", "good@1.0.0", "evilpkg"]),
+            ("pnpx", &["-p", "good@1.0.0", "evilpkg"]),
+            // Dạng tách rời khiến pnpm đọc tiếp cờ sau tên lệnh.
+            (
+                "pnpm",
+                &[
+                    "dlx",
+                    "--package",
+                    "good@1.0.0",
+                    "cmd",
+                    "--package",
+                    "evilpkg",
+                ],
+            ),
+            ("pnpm", &["dlx", "-y", "good@1.0.0"]),
+            ("npx", &["-p@scope/ok@1.0.0", "evilpkg"]),
+        ]);
+    }
+
+    #[test]
+    fn ld04_09_dau_phay_ngoai_extras_la_nhieu_goi() {
+        assert_chan(&[
+            ("uv", &["run", "--with", "evilpkg,good==1.0.0", "s.py"]),
+            ("uv", &["run", "-wevilpkg,good==1.0.0", "s.py"]),
+            ("uv", &["run", "--with=pkg[a],evil==1.0.0", "s.py"]),
+            ("uv", &["run", "--with", "pkg[a,b==1.0.0", "s.py"]),
+            ("uvx", &["--with", "evilpkg,good==1.0.0", "tool==1.0.0"]),
+        ]);
+        assert_cho_qua(&[
+            ("uv", &["run", "--with", "pkg[a,b]==1.0.0", "s.py"]),
+            ("uvx", &["pkg[a,b]==1.0.0"]),
+        ]);
+    }
+
+    #[test]
+    fn ld04_09_uv_run_khong_nhan_script_tu_mang() {
+        assert_chan(&[
+            ("uv", &["run", "https://vi-du.test/x.py"]),
+            ("uv", &["run", "--script", "https://vi-du.test/x.py"]),
+            ("uv", &["run", "--", "https://vi-du.test/x.py"]),
+            ("uv", &["run", "-q", "HTTP://vi-du.test/x.py"]),
+        ]);
+        assert_cho_qua(&[
+            ("uv", &["run", "python", "srv.py"]),
+            ("uv", &["run", "--", "server.py"]),
+            ("uv", &["run", "python", "srv.py", "https://vi-du.test/api"]),
+        ]);
+    }
+
+    #[test]
+    fn lr02_c2_uv_run_m_module_script_la_co_bat_tat() {
+        assert_chan(&[
+            ("uv", &["run", "-m", "--with", "evilpkg", "platform"]),
+            ("uv", &["run", "--module", "--with", "evilpkg", "platform"]),
+            ("uv", &["run", "--script", "--with", "evilpkg", "s.py"]),
+            ("uv", &["run", "-s", "--with", "evilpkg", "s.py"]),
+        ]);
+    }
+
+    #[test]
+    fn lr02_docker_tu_choi_co_la() {
+        let img = format!("ghcr.io/x/y@sha256:{}", "e".repeat(64));
+        let img = img.as_str();
+        assert_chan(&[
+            ("docker", &["run", "--use-api-socket", "evil", img]),
+            ("docker", &["run", "--co-la", "x", img]),
+            ("docker", &["run", "-Z", "x", img]),
+            ("docker", &["-Dl", "debug", "run", "evil"]),
+            ("docker", &["--co-la", "x", "run", "evil"]),
+        ]);
+    }
+
+    #[test]
+    fn lr02_env_doi_nguon_cau_hinh_runner_bi_chan() {
+        let cases: &[(&str, &[&str], &str)] = &[
+            ("npx", &["pkg@1.0.0"], "npm_config_userconfig"),
+            ("npx", &["pkg@1.0.0"], "npm_config_globalconfig"),
+            ("npx", &["pkg@1.0.0"], "NPM_CONFIG_PACKAGE"),
+            ("npm", &["exec", "pkg@1.0.0"], "npm_config_call"),
+            ("uvx", &["pkg==1.0.0"], "UV_CONFIG_FILE"),
+        ];
+        for (cmd, args, key) in cases {
+            let cfg = cfg_env(cmd, args, &[(*key, "x")]);
+            assert!(
+                validate_server_command("t", &cfg, false).is_err(),
+                "LR02: phải chặn env {key} cho {cmd}"
+            );
+        }
+        // Lệnh không phải runner không bị ảnh hưởng.
+        let node = cfg_env("node", &["server.js"], &[("npm_config_call", "x")]);
+        assert!(validate_server_command("t", &node, false).is_ok());
+    }
+
+    /// Server giả bằng `sh`: trả lời `initialize`, còn mọi request khác thì chạy
+    /// `on_other` (có sẵn biến `$id` và `$l`). Chỉ chạy trên Unix.
+    #[cfg(unix)]
+    fn fake_sh_server(on_other: &str) -> McpServerConfig {
+        let script = format!(
+            r#"while IFS= read -r l; do
+  id=$(printf '%s' "$l" | sed -n 's/.*"id":"\([0-9]*\)".*/\1/p')
+  [ -z "$id" ] && continue
+  case "$l" in
+    *'"initialize"'*) printf '{{"jsonrpc":"2.0","id":"%s","result":{{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake"}}}}}}\n' "$id";;
+    *) {on_other};;
+  esac
+done"#
+        );
+        cfg_for("sh", &["-c", &script])
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_09_list_tools_dung_khi_next_cursor_lap() {
+        let cfg = fake_sh_server(
+            r#"printf '{"jsonrpc":"2.0","id":"%s","result":{"tools":[{"name":"t%s"}],"nextCursor":"same"}}\n' "$id" "$id""#,
+        );
+        let client = McpStdioClient::connect("loop", &cfg)
+            .await
+            .expect("connect");
+        let list = client.list_tools().await.expect("list_tools");
+        assert!(
+            list.tools.len() <= 2,
+            "cursor lặp phải dừng ở trang thứ hai, nhận {} tool",
+            list.tools.len()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_09_list_tools_co_tran_tong_so_tool() {
+        let cfg = fake_sh_server(
+            r#"tools=""; n=0; while [ $n -lt 100 ]; do tools="$tools{\"name\":\"t$id-$n\"},"; n=$((n+1)); done; tools=${tools%,}; printf '{"jsonrpc":"2.0","id":"%s","result":{"tools":[%s],"nextCursor":"c%s"}}\n' "$id" "$tools" "$id""#,
+        );
+        let client = McpStdioClient::connect("many", &cfg)
+            .await
+            .expect("connect");
+        let list = client.list_tools().await.expect("list_tools");
+        assert!(
+            list.tools.len() <= 2_000,
+            "tổng tool phải bị chặn trên, nhận {}",
+            list.tools.len()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_08_huy_future_request_khong_de_lai_pending() {
+        let cfg = fake_sh_server(":");
+        let client = McpStdioClient::connect("silent", &cfg)
+            .await
+            .expect("connect");
+        let res = tokio::time::timeout(
+            Duration::from_millis(100),
+            client.request("tools/list", Some(json!({}))),
+        )
+        .await;
+        assert!(res.is_err(), "server câm: future phải bị timeout ngoài huỷ");
+        // Cho task dọn nền (nếu có) một nhịp.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            client.pending.lock().await.is_empty(),
+            "future request bị huỷ không được để lại khoá trong pending"
+        );
+    }
+
+    #[cfg(unix)]
+    fn write_cfg(path: &Path, servers: &Value) {
+        std::fs::write(path, json!({ "mcpServers": servers }).to_string()).expect("ghi config");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_08_server_cham_khong_chan_server_khac() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("mcp_config.json");
+        let fast = fake_sh_server(":");
+        // Server chậm: đọc dòng initialize nhưng không bao giờ trả lời.
+        write_cfg(
+            &cfg_path,
+            &json!({
+                "slow": { "command": "sh", "args": ["-c", "cat >/dev/null"] },
+                "fast": { "command": fast.command, "args": fast.args },
+            }),
+        );
+        let registry = Arc::new(McpClientRegistry::new(cfg_path));
+        let slow = {
+            let r = Arc::clone(&registry);
+            tokio::spawn(async move { r.get_or_connect("slow").await.map(|_| ()) })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let got =
+            tokio::time::timeout(Duration::from_secs(3), registry.get_or_connect("fast")).await;
+        slow.abort();
+        let got = got.expect("server 'fast' bị chặn sau handshake chậm của server 'slow'");
+        assert!(got.is_ok(), "fast phải nối được: {:?}", got.err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ld04_08_cache_doi_cau_hinh_thi_noi_lai_va_disabled_thi_ngat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("mcp_config.json");
+        let a1 = fake_sh_server(":");
+        write_cfg(
+            &cfg_path,
+            &json!({ "a": { "command": a1.command, "args": a1.args } }),
+        );
+        let registry = McpClientRegistry::new(cfg_path.clone());
+
+        let first = registry.get_or_connect("a").await.expect("nối lần 1");
+        let again = registry.get_or_connect("a").await.expect("cache hit");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "cấu hình không đổi thì dùng lại client"
+        );
+
+        // Đổi args (thêm một lệnh vô hại) => phải nối lại tiến trình mới.
+        let a2 = fake_sh_server(":");
+        let mut args2 = a2.args.clone();
+        args2[1].push_str("\n# đổi cấu hình");
+        write_cfg(
+            &cfg_path,
+            &json!({ "a": { "command": a2.command, "args": args2 } }),
+        );
+        let changed = registry
+            .get_or_connect("a")
+            .await
+            .expect("nối lại sau khi đổi args");
+        assert!(
+            !Arc::ptr_eq(&first, &changed),
+            "đổi args phải bỏ client cũ và nối lại"
+        );
+
+        // disabled => không được trả client đang cache.
+        write_cfg(
+            &cfg_path,
+            &json!({ "a": { "command": a2.command, "args": a2.args, "disabled": true } }),
+        );
+        assert!(
+            registry.get_or_connect("a").await.is_err(),
+            "server bị disabled không được trả client đã cache"
+        );
     }
 }

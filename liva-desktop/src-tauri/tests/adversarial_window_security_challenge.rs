@@ -370,6 +370,8 @@ fn test_empirical_cross_window_command_isolation_matrix() {
         "allow-toggle-ghost-mode",
         "allow-set-eco-mode",
         "allow-update-interactive-zones",
+        "allow-widget-monitors",
+        "allow-widget-move-to-monitor",
     ];
     let dashboard_perms = string_set(&capability("dashboard"), "permissions");
     let setup_perms = string_set(&capability("setup"), "permissions");

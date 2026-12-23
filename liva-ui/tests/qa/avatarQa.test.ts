@@ -100,7 +100,7 @@ function makeConstantClip(
   };
 }
 
-describe('KA22 — glbRigLoader (GLB, VRM 1.0, VRM 0.x & 33 clip VRMA thật)', () => {
+describe('KA22 — glbRigLoader (GLB, VRM 1.0, VRM 0.x & 41 clip VRMA thật)', () => {
   it('từ chối GLB quá ngắn, sai magic hoặc thiếu JSON chunk', () => {
     expect(() => parseGlb(new Uint8Array(8))).toThrow(/quá ngắn/);
     const badMagic = new Uint8Array(24);
@@ -220,8 +220,8 @@ describe('KA22 — glbRigLoader (GLB, VRM 1.0, VRM 0.x & 33 clip VRMA thật)', 
     expect(() => loadVrmaClipFromGlb(plainGlb, 'bad_clip')).toThrow(/VRMC_vrm_animation/);
   });
 
-  it('nạp thành công đủ 33 tệp .vrma thật của Lyra trong liva-ui/public/animations/lyra/', () => {
-    expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(33);
+  it('nạp thành công đủ 41 tệp .vrma thật của Lyra trong liva-ui/public/animations/lyra/', () => {
+    expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(78);
     for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
       const clip = readRealVrmaClip(key);
       expect(clip.durationS).toBeGreaterThan(0.2);

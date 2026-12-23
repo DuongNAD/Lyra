@@ -12,8 +12,9 @@ export default defineConfig({
     },
     setupFiles: ['./tests/setup.ts'],
     globals: true,
+    // Máy của GitHub chậm hơn máy phát triển 4 tới 6 lần; bài duyệt mọi động tác quá 5 giây ở đó.
+    testTimeout: 30_000,
     // LC01-02: tránh hết hạn 5s/10s và nghẽn CPU khi chạy toàn bộ suite kèm istanbul coverage trên Windows
-    testTimeout: 20_000,
     hookTimeout: 30_000,
     maxWorkers: 4,
     // Coverage Configuration

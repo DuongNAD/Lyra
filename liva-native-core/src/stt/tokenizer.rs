@@ -1,6 +1,34 @@
 use std::path::Path;
 use tokenizers::Tokenizer;
 
+/// Các khoá cấp cao nhất mà `tokenizers` hiểu.
+const KNOWN_KEYS: [&str; 9] = [
+    "version",
+    "truncation",
+    "padding",
+    "added_tokens",
+    "normalizer",
+    "pre_tokenizer",
+    "post_processor",
+    "decoder",
+    "model",
+];
+
+/// Đọc `tokenizer.json`, bỏ các khoá cấp cao nhất mà `tokenizers` không biết.
+///
+/// Bản gốc của Nemotron có thêm khoá `pretokenizer` (viết liền). `tokenizers` 0.21 gặp khoá lạ
+/// thì không đọc bỏ giá trị của nó nên báo lỗi cú pháp ở khoá kế tiếp hoặc cuối tệp, và máy cài
+/// mới không nghe được dù tệp tải về đúng mã băm. Bỏ khoá đó không đổi kết quả: `decode` bên dưới
+/// chỉ tra bảng từ.
+fn parse_tokenizer(bytes: &[u8]) -> Result<Tokenizer, String> {
+    let mut json: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("Failed to load tokenizer: {}", e))?;
+    if let Some(map) = json.as_object_mut() {
+        map.retain(|key, _| KNOWN_KEYS.contains(&key.as_str()));
+    }
+    serde_json::from_value(json).map_err(|e| format!("Failed to load tokenizer: {}", e))
+}
+
 pub struct SttTokenizer {
     tokenizer: Tokenizer,
     blank_id: u32,
@@ -16,8 +44,9 @@ impl SttTokenizer {
             ));
         }
 
-        let tokenizer = Tokenizer::from_file(&tokenizer_path)
-            .map_err(|e| format!("Failed to load tokenizer: {}", e))?;
+        let bytes = std::fs::read(&tokenizer_path)
+            .map_err(|e| format!("Failed to read {:?}: {}", tokenizer_path, e))?;
+        let tokenizer = parse_tokenizer(&bytes)?;
 
         // Standard blank ID for Nemotron is 13087
         let blank_id = 13087;
@@ -91,6 +120,45 @@ impl SttTokenizer {
 mod tests {
     use super::*;
 
+    /// Cùng hình dạng với bản gốc của Nemotron: khoá lạ `pretokenizer` nằm cuối tệp.
+    const UPSTREAM_SHAPE: &str = r#"{
+  "version": "1.0",
+  "truncation": null,
+  "padding": null,
+  "added_tokens": [],
+  "normalizer": { "type": "Replace", "pattern": { "String": " " }, "content": "▁" },
+  "pre_tokenizer": null,
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "Unigram",
+    "unk_id": 0,
+    "vocab": [["<unk>", 0.0], ["▁X", -1.0], ["in", -1.5], ["▁ch", -2.0], ["à", -2.5], ["o", -3.0]]
+  },
+  "pretokenizer": {
+    "pretokenizers": [{ "type": "Metaspace", "add_prefix_space": false }]
+  }
+}"#;
+
+    #[test]
+    fn load_accepts_upstream_file_with_unknown_top_level_key() {
+        // Thư viện tự nó không đọc được. Khi nâng `tokenizers` mà dòng này hỏng thì bỏ được bộ lọc.
+        assert!(Tokenizer::from_bytes(UPSTREAM_SHAPE).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tokenizer.json"), UPSTREAM_SHAPE).unwrap();
+        let tk = SttTokenizer::load(dir.path()).expect("load tokenizer");
+        assert_eq!(tk.decode(&[1, 2, 3, 4, 5]).unwrap(), "Xin chào");
+    }
+
+    #[test]
+    fn load_reports_broken_json_instead_of_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tokenizer.json"), "{\"version\": ").unwrap();
+        let err = SttTokenizer::load(dir.path()).err().expect("must fail");
+        assert!(err.starts_with("Failed to load tokenizer"), "{err}");
+    }
+
     /// Round-trips Vietnamese text through the real model tokenizer when the
     /// model directory is present (skipped otherwise, e.g. in CI).
     #[test]
@@ -111,7 +179,8 @@ mod tests {
         let text = "Xin chào, tôi là trợ lý ảo Liva";
         let enc = {
             // Encode with the underlying HF tokenizer to obtain piece ids.
-            let raw = Tokenizer::from_file(model_dir.join("tokenizer.json")).unwrap();
+            let bytes = std::fs::read(model_dir.join("tokenizer.json")).unwrap();
+            let raw = parse_tokenizer(&bytes).unwrap();
             raw.encode(text, false).unwrap().get_ids().to_vec()
         };
         let decoded = tk.decode(&enc).expect("decode");

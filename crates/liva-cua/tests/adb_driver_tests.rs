@@ -16,6 +16,7 @@ use liva_cua::kill_switch::{HaltReason, KillSwitchController};
 use liva_cua::traits::CuaDriverTrait;
 use liva_cua::types::{
     CuaAction, CuaConfig, CuaDeliveryMode, CuaError, CuaRect, MouseButton, PermissionMode,
+    WindowStateVerdict,
 };
 use liva_cua::CuaEngine;
 use std::sync::Arc;
@@ -614,6 +615,40 @@ async fn test_adb_security_governor_bounded_mode_process_allowlist() {
             other
         ),
     }
+}
+
+/// PID giả của thiết bị Android không được trùng PID thật nào: `SecurityGovernor` luôn từ chối
+/// PID của chính LIVA, nên trùng là mọi thao tác ADB bị chặn (đã gặp trên CI Windows với PID 1000).
+#[tokio::test]
+async fn test_adb_synthetic_pid_never_collides_with_a_real_process() {
+    let driver = AdbCuaDriver::new(Arc::new(MockAdbTransport::new()));
+    let window = driver.list_windows(None).await.expect("list")[0].clone();
+    let inspected = match driver.inspect_window(window.hwnd).await.expect("inspect") {
+        WindowStateVerdict::Valid { pid, .. } => pid,
+        other => panic!("cửa sổ Android phải hợp lệ, nhận {other:?}"),
+    };
+    let acted = driver
+        .dispatch_action(CuaAction::RestoreWindow {
+            target_hwnd: window.hwnd,
+        })
+        .await
+        .expect("restore")
+        .target_pid;
+
+    // PID trên Windows luôn chia hết cho 4; Linux tối đa 2^22, macOS còn thấp hơn.
+    assert_ne!(
+        window.pid % 4,
+        0,
+        "PID {} có thể là PID Windows thật",
+        window.pid
+    );
+    assert!(
+        window.pid > 1 << 22,
+        "PID {} có thể là PID Unix thật",
+        window.pid
+    );
+    assert_eq!(inspected, window.pid);
+    assert_eq!(acted, Some(window.pid));
 }
 
 #[tokio::test]
