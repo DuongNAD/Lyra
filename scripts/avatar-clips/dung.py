@@ -162,6 +162,14 @@ def dung(clip):
         if 'co_tay' in clip:
             for s in('left','right'):co_tay(loc,s,*clip['co_tay'])
             N=nguoi(loc,hips,buoc=buoc)
+        if 'xoan_ban' in clip:   # cắt phần xoắn bàn quá mức này (chừa chỗ cho lớp đặt lại tay theo thân)
+            for s in('left','right'):
+                q=Rt.from_matrix(loc[s+'Hand']).as_quat()
+                if q[3]<0:q=-q
+                tw=2*np.degrees(np.arctan2(q[0],q[3]));du=np.sign(tw)*max(abs(tw)-clip['xoan_ban'],0)
+                X=Rt.from_euler('x',du,degrees=True).as_matrix()
+                loc[s+'Hand']=loc[s+'Hand']@X.T
+            N=nguoi(loc,hips,buoc=buoc)
         # Chân lấy theo kết quả IK trên N, không lấy góc đứng chờ còn trong `loc` (nếu không chân trượt theo hông).
         N.loc={b:v for b,v in loc.items() if not b.endswith(('UpperLeg','LowerLeg','Foot','Toes'))};KQ.append(N)
     return t,KQ,info
