@@ -11,11 +11,22 @@ export type GroundWeatherKind = (typeof GROUND_WEATHER_KINDS)[number];
 export interface GroundWeather {
   kind: GroundWeatherKind;
   isDay: boolean;
+  /** Nhiệt độ lõi trả kèm (làm tròn độ); chỉ để chọn cử chỉ nóng/lạnh. */
+  temperatureC?: number;
 }
 
 export function normalizeGroundWeather(raw: unknown): GroundWeather | null {
   if (!raw || typeof raw !== 'object') return null;
-  const { kind, isDay } = raw as { kind?: unknown; isDay?: unknown };
+  const { kind, isDay, temperatureC } = raw as {
+    kind?: unknown;
+    isDay?: unknown;
+    temperatureC?: unknown;
+  };
   const known = GROUND_WEATHER_KINDS.find((k) => k === kind);
-  return known ? { kind: known, isDay: isDay !== false } : null;
+  if (!known) return null;
+  const weather: GroundWeather = { kind: known, isDay: isDay !== false };
+  if (typeof temperatureC === 'number' && Number.isFinite(temperatureC)) {
+    weather.temperatureC = Math.round(temperatureC);
+  }
+  return weather;
 }

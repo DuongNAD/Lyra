@@ -8,6 +8,7 @@
  * - Phantom Bounding Box Fix (Phương án 1: pointer-events + IPC)
  */
 import { useAvatarGround } from "./composables/useAvatarGround";
+import { useAvatarSituations } from "./composables/useAvatarSituations";
 import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
 import {
   ref,
@@ -244,7 +245,10 @@ const pushAssistantLine = (text: string) => {
 // ═══════════════════════════════════════════════════════
 //  Voice Input (Microphone → STT)
 // ═══════════════════════════════════════════════════════
-const voice = useVoicePipeline({ bypassSoftwareMute: true });
+const voice = useVoicePipeline({
+  bypassSoftwareMute: true,
+  onFinalTranscript: (text) => avatarSituations.onUserMessage(text),
+});
 const volumeLevel = voice.volumeLevel;
 const wakeWordThreshold = voice.wakeWordThreshold;
 const wakeProbeFeedback = voice.wakeProbeFeedback;
@@ -437,6 +441,7 @@ const engineRef = ref<AvatarEngineApi | null>(null);
 
 const {
   avatarControlStream,
+  wanderEnabled,
   restoreWanderWhenIdle,
   applyAvatarEmotion,
   executeConversationIntent,
@@ -468,6 +473,7 @@ const monitorTravel = useMonitorTravel({
     timerAlerts.value.length > 0 ||
     engineRef.value?.isDragging === true,
   restoreWander: restoreWanderWhenIdle,
+  isWanderEnabled: () => wanderEnabled.value,
 });
 const isChangingMonitor = monitorTravel.isCrossing;
 
@@ -516,6 +522,7 @@ const streamBatcher = new StreamBatcher<Message>({
     }
     if (chunk.length > 0) {
       feedAvatarSpokenText(chunk);
+      avatarSituations.onSpokenText(chunk);
     }
     return chunk.replace(/\n/g, '<br/>');
   },
@@ -1009,6 +1016,15 @@ const avatarGround = useAvatarGround(async (refresh) => {
   });
 });
 const avatarGroundWeather = avatarGround.ground;
+const avatarSituations = useAvatarSituations({
+  perform: (intent) => executeConversationIntent(intent),
+  isListening,
+  // Đang chờ người dùng xác nhận hay chuông đang báo thì không chào, không làm cử chỉ lúc rảnh.
+  isBusy: () =>
+    isThinking.value || isSpeaking.value || isListening.value || toolPresentationActive.value ||
+    Boolean(pendingDraft.value) || Boolean(pendingSmartDrivePlan.value) || timerAlerts.value.length > 0,
+  weather: avatarGroundWeather,
+});
 const avatarScreenPos = ref({ x: 0.85, y: 1.0 });
 
 // Cỡ nhân vật so với khung nhìn. VRM giữ tỉ lệ người thật (~1.6m) nên trông nhỏ
@@ -1340,6 +1356,8 @@ const sendMessage = () => {
   messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
   triggerRef(messages);
 
+  // Trước khi gửi: `user_voice_command` bật ngay trạng thái nghĩ và cử chỉ sẽ bị chặn.
+  avatarSituations.onUserMessage(text);
   sendMsg('user_voice_command', { text });
 
   inputText.value = '';
@@ -1429,6 +1447,7 @@ onMounted(() => {
       pendingPriorChatHistory = messages.value;
       messages.value = [...messages.value, { id: generateMsgId(), role: 'user', text }];
       triggerRef(messages);
+      avatarSituations.onUserMessage(text);
       sendMsg('user_voice_command', { text });
       scrollToBottom();
     }

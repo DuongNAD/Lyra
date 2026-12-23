@@ -13,7 +13,7 @@ const monitors = (sides: Partial<Record<'left' | 'right' | 'up' | 'down', string
   neighbours: { left: null, right: null, up: null, down: null, ...sides },
 });
 
-function setup(reply: { sides?: Parameters<typeof monitors>[0]; moved?: boolean; missing?: boolean }) {
+function setup(reply: { sides?: Parameters<typeof monitors>[0]; moved?: boolean; missing?: boolean; wander?: boolean }) {
   const position = { x: 0.5, y: 1 };
   const engine = {
     moveTo: vi.fn((x: number) => {
@@ -39,6 +39,7 @@ function setup(reply: { sides?: Parameters<typeof monitors>[0]; moved?: boolean;
       invoke,
       isBusy: () => busy.value,
       restoreWander,
+      isWanderEnabled: () => reply.wander ?? true,
       random: () => 0.5,
     }),
   )!;
@@ -65,6 +66,14 @@ describe('useMonitorTravel — Lyra đi qua nhiều màn hình (giả lập)', (
     expect(engine.moveTo).toHaveBeenLastCalledWith(0.4, 1);
     expect(travel.isCrossing.value).toBe(false);
     expect(restoreWander).toHaveBeenCalledTimes(1);
+  });
+
+  it('chưa bật tự đi lại thì hẹn giờ không đưa Lyra sang màn khác', async () => {
+    const { travel, engine, moves } = setup({ sides: { right: 'B' }, wander: false });
+    await travel.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_STROLL_MAX_MS * 3);
+    expect(engine.moveTo).not.toHaveBeenCalled();
+    expect(moves()).toHaveLength(0);
   });
 
   it('chỉ một màn thì không bao giờ tự đi sang đâu', async () => {

@@ -74,6 +74,7 @@ import {
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { createFaceLife } from '../utils/avatarFaceLife';
 import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
 import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
@@ -751,7 +752,7 @@ const UPPER_BODY_BONES = [
 
 // Blink & K212 VRMA aux channels + spring bone dt stepper
 let autoBlinkEnabled = true;
-const naturalBlink = createNaturalBlinkController({ rng: () => Math.random() }); // NOSONAR
+const naturalBlink = createNaturalBlinkController({ rng: () => Math.random(), varyDuration: true }); // NOSONAR
 const blinkTracker = createBlinkReopenTracker();
 let currentAutoBlinkWeight = 0;
 let lastAutoBlinkWeight = 0;
@@ -810,6 +811,7 @@ let microExprIntensity = 0;
 let microExprFading = false;
 // Cảm xúc do LLM (SET_EXPRESSION) hoặc phản ứng ngắn (TRIGGER_MOTION): lên, giữ, tự tắt.
 const emotionLayer = new EmotionLayer();
+const faceLife = createFaceLife();
 // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
 const mood = new AvatarMood();
 const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
@@ -1084,7 +1086,10 @@ function updateIdle(delta: number) {
     lastThinkingPoseActive = behaviorSample.thinkingPoseActive;
     animation.setThinking(behaviorSample.thinkingPoseActive);
   }
-  if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
+  // Gật hay ngó nghĩ ngợi không được cắt ngang cử chỉ đang đáp lại người dùng.
+  if (animation.isGestureActive?.()) {
+    // giữ cử chỉ đang chạy
+  } else if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
     animation.playGesture('nod_small');
   } else if (behaviorSample.triggeredClip === 'think_curious' && hasAnimationClip('think_curious')) {
     animation.playGesture('think_curious');
@@ -1162,6 +1167,9 @@ function applyVrmaAuxChannels() {
     clipSample,
     chatEmotions,
     lipSyncWeights: currentLipSyncWeights,
+    hasExpression: (name) => Boolean(vrm?.expressionManager?.getExpression?.(name)),
+    speakingWeight: animation.getSpeakingWeight?.() ?? 0,
+    mood: mood.lingering(),
     autoBlinkWeight: !faceTrackingActive && autoBlinkEnabled ? currentAutoBlinkWeight : 0,
     managedExpressions: lastClipExprKeys,
   });
@@ -1184,6 +1192,26 @@ function applyVrmaAuxChannels() {
 
   wasClipAuxActive = Boolean(clipSample);
   lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
+}
+
+/** Mày, miệng cười lệch và vi biểu cảm, ghi sau cùng trên các biểu cảm tách riêng. */
+function updateFaceLife(delta: number) {
+  if (!vrm) return;
+  faceLife.update(
+    delta,
+    {
+      lidWeight: currentAutoBlinkWeight,
+      mood: mood.lingering(),
+      happyWeight: emotionLayer.getWeight('happy'),
+      speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
+      listening: (animation.getListeningWeight?.() ?? 0) > 0.5,
+      mouthOpen: Math.max(...Object.values(currentLipSyncWeights)),
+      paused: faceTrackingActive || Boolean(animation.isGestureActive?.()),
+      holdRest: !faceTrackingActive,
+      owned: new Set(lastClipExprKeys),
+    },
+    vrm.expressionManager,
+  );
 }
 
 function updateEyeSaccades(delta: number) {
@@ -1256,7 +1284,7 @@ function updateSpringLookAt(delta: number) {
   currentPitch = eyes.pitchDeg;
   if (eyes.blink) naturalBlink.requestContextualBlink(0);
 
-  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
+  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
   const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
   vrm.lookAt.applier.applyYawPitch(finalYaw, finalPitch);
 }
@@ -1558,6 +1586,7 @@ function renderLoop(now: number) {
     updateEmotions(delta);
     updateBargeIn(delta);
     applyVrmaAuxChannels();
+    updateFaceLife(delta);
     // Mí hạ theo hướng nhìn không tính là đang nhắm.
     blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm) ? 0 : lastAppliedBlinkWeight, delta * 1000);
     rimState.update(vrm.expressionManager, delta);
@@ -1696,6 +1725,8 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         VRMUtils.removeUnnecessaryVertices(gltf.scene);
         VRMUtils.combineSkeletons(gltf.scene);
         VRMUtils.rotateVRM0(loadedVRM);
+        // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
+        loadedVRM.scene.traverse?.((o) => { o.frustumCulled = false; });
         naturalBlink.reset();
         blinkTracker.reset();
         currentAutoBlinkWeight = 0;
@@ -1796,6 +1827,7 @@ function disposeAll() {
     vrm = null;
   }
   emotionLayer.reset();
+  faceLife.reset();
   mood.reset();
   aliveLayer.reset();
   idleLifeLayer.reset();

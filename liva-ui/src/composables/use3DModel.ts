@@ -89,6 +89,7 @@ import {
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
+import { createFaceLife } from '../utils/avatarFaceLife';
 import { AvatarMood, keepFaceWithGesture, releaseClashingGesture } from '../utils/avatarMood';
 import { applyDangleExpressions, computeDangleBank } from '../utils/avatarDangle';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
@@ -517,7 +518,7 @@ export function use3DModel(
   }
 
   // Blink state & K212 VRMA aux channels + spring bone dt stepper
-  const naturalBlink = createNaturalBlinkController({ rng: () => Math.random() }); // NOSONAR
+  const naturalBlink = createNaturalBlinkController({ rng: () => Math.random(), varyDuration: true }); // NOSONAR
   let currentAutoBlinkWeight = 0;
   let lastAutoBlinkWeight = 0;
   let lastAppliedBlinkWeight = 0;
@@ -549,6 +550,7 @@ export function use3DModel(
 
   // Cảm xúc (setExpression) và phản ứng ngắn (triggerMotion): lên, giữ, tự tắt — cập nhật trong animate().
   const emotionLayer = new EmotionLayer();
+  const faceLife = createFaceLife();
   // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
   const mood = new AvatarMood();
   const MICRO_EXPR_WEIGHTS = { happy: 0.5, relaxed: 0.35, surprised: 0.15 };
@@ -915,6 +917,7 @@ export function use3DModel(
   function disposePreviousModel(keepMood = false) {
     if (!keepMood) {
       emotionLayer.reset();
+      faceLife.reset();
       mood.reset();
     }
     aliveLayer.reset();
@@ -1039,6 +1042,8 @@ export function use3DModel(
           // thế do chính thư viện chỉ định cho một hàm đã deprecated, nên
           // không làm gì mới là lựa chọn tệ hơn.
           VRMUtils.rotateVRM0(loadedVRM);
+          // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
+          loadedVRM.scene.traverse?.((o) => { o.frustumCulled = false; });
           // Chỉ gỡ model cũ khi model mới đã nạp xong; nạp hỏng thì model cũ còn nguyên.
           disposePreviousModel(true);
           naturalBlink.reset();
@@ -1352,6 +1357,7 @@ export function use3DModel(
 
         // K212: Trộn kênh biểu cảm + lookAt của clip VRMA với cảm xúc hội thoại, lip-sync và nhịp chớp nền
         applyVrmaAuxChannels();
+        updateFaceLife(delta);
         // Mí hạ theo hướng nhìn không tính là đang nhắm.
         blinkTracker.sample(lastAppliedBlinkWeight <= gazeController.lidWeight(vrm.value) ? 0 : lastAppliedBlinkWeight, delta * 1000);
 
@@ -1694,7 +1700,10 @@ export function use3DModel(
       lastThinkingPoseActive = behaviorSample.thinkingPoseActive;
       animation.setThinking(behaviorSample.thinkingPoseActive);
     }
-    if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
+    // Gật hay ngó nghĩ ngợi không được cắt ngang cử chỉ đang đáp lại người dùng.
+    if (animation.isGestureActive?.()) {
+      // giữ cử chỉ đang chạy
+    } else if (behaviorSample.triggeredClip === 'nod_small' && hasAnimationClip('nod_small')) {
       animation.playGesture('nod_small');
     } else if (behaviorSample.triggeredClip === 'think_curious' && hasAnimationClip('think_curious')) {
       animation.playGesture('think_curious');
@@ -1778,6 +1787,9 @@ export function use3DModel(
       clipSample,
       chatEmotions,
       lipSyncWeights: currentLipSyncWeights,
+      hasExpression: (name) => Boolean(currentVrm.expressionManager?.getExpression?.(name)),
+      speakingWeight: animation.getSpeakingWeight?.() ?? 0,
+      mood: mood.lingering(),
       autoBlinkWeight: !faceTrackingActive ? currentAutoBlinkWeight : 0,
       managedExpressions: lastClipExprKeys,
     });
@@ -1800,6 +1812,26 @@ export function use3DModel(
 
     wasClipAuxActive = Boolean(clipSample);
     lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
+  }
+
+  /** Mày, miệng cười lệch và vi biểu cảm, ghi sau cùng trên các biểu cảm tách riêng. */
+  function updateFaceLife(delta: number) {
+    if (!vrm.value) return;
+    faceLife.update(
+      delta,
+      {
+        lidWeight: currentAutoBlinkWeight,
+        mood: mood.lingering(),
+        happyWeight: emotionLayer.getWeight('happy'),
+        speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
+        listening: (animation.getListeningWeight?.() ?? 0) > 0.5,
+        mouthOpen: Math.max(...Object.values(currentLipSyncWeights)),
+        paused: faceTrackingActive || Boolean(animation.isGestureActive?.()),
+        holdRest: !faceTrackingActive,
+        owned: new Set(lastClipExprKeys),
+      },
+      vrm.value.expressionManager,
+    );
   }
 
   // ═══════════════════════════════════════════
@@ -2253,7 +2285,7 @@ export function use3DModel(
     const la = vrm.value.lookAt;
     if (la.applier) {
       // Additive fixational micro-saccades on top of primary gaze vector (tạm nhường khi clip lái đầu)
-      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw;
+      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
       const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
       la.applier.applyYawPitch(finalYaw, finalPitch);
     }
@@ -2375,6 +2407,7 @@ export function use3DModel(
       isBlinking = false;
     }
     emotionLayer.reset();
+    faceLife.reset();
     mood.reset();
     aliveLayer.reset();
     idleLifeLayer.reset();
