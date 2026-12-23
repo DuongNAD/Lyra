@@ -107,7 +107,7 @@ export function createDirectorRuntime(host: DirectorHost) {
   function lookAtSky(deltaS: number) {
     const sky = skyFor(memory.signals.weather, null).kind;
     const free =
-      !!sky && !atScreen() && stateOf(memory, now()) === 'idle' && !host.animation.getActiveGesture?.() && !host.isWalking?.();
+      !!sky && !atScreen() && !sleeping && stateOf(memory, now()) === 'idle' && !host.animation.getActiveGesture?.() && !host.isWalking?.();
     if (free) {
       if (glance.left > 0) glance.left -= deltaS;
       else if ((glance.wait -= deltaS) <= 0) {
@@ -124,6 +124,7 @@ export function createDirectorRuntime(host: DirectorHost) {
   let character: 'lyra' | 'taygeta' = 'lyra';
   let handAt = -Infinity;
   let pointerAt: { x: number; y: number } | null = null;
+  /** Cốc ngủ: không ngáp, hứng mưa, nhìn trời hay diễn động tác đứng yên tới `wake_up`. */
   let sleeping = false;
   const isCalm = host.isCalm ?? defaultCalm;
 
@@ -294,7 +295,7 @@ export function createDirectorRuntime(host: DirectorHost) {
       // cử chỉ rảnh của bộ điều phối, chỉ chạy khi trời không đòi gì.
       const varied = IDLE_FIDGETS.some(has);
       const own = varied ? WEATHER_GESTURES : [...Object.keys(IDLE_GESTURES), ...WEATHER_GESTURES];
-      const available = busy || atScreen()
+      const available = busy || atScreen() || sleeping
         ? []
         : host.mood.filterFidgets(
             own.filter(

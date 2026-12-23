@@ -86,8 +86,9 @@ describe('avatarIdleVariety', () => {
 });
 
 describe('bộ điều phối và động tác đứng yên', () => {
-  function setup(isCalm = () => false) {
-    let at = 0;
+  // Mặc định giữa trưa: ban đêm còn có `yawn` theo giờ, kết quả sẽ tuỳ múi giờ của máy chạy bài.
+  function setup(isCalm = () => false, start = new Date(2026, 0, 5, 12)) {
+    let at = start.getTime();
     let active: string | null = null;
     const animation = {
       playGesture: vi.fn((name: string) => void (active = name)),
@@ -141,6 +142,23 @@ describe('bộ điều phối và động tác đứng yên', () => {
     runtime.gesture('wake_up' as never);
     animation.releaseGesture();
     pass(60);
+    expect(animation.playGesture.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('đang ngủ: không ngáp ban đêm, không hứng tuyết, không sưởi tay', () => {
+    const { runtime, animation, pass } = setup(() => false, new Date(2026, 0, 5, 1));
+    runtime.signals({ weather: { kind: 'snow', temperatureC: 2 } as never });
+    runtime.gesture('sleep_in' as never);
+    animation.releaseGesture();
+    animation.playGesture.mockClear();
+    for (let i = 0; i < 600; i++) {
+      pass(1);
+      expect(runtime.skyPitch()).toBe(0);
+    }
+    expect(animation.playGesture).not.toHaveBeenCalled();
+    runtime.gesture('wake_up' as never);
+    animation.releaseGesture();
+    pass(120);
     expect(animation.playGesture.mock.calls.length).toBeGreaterThan(1);
   });
 

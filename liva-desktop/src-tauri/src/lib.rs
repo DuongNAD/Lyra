@@ -14,6 +14,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_notification::NotificationExt;
 
 mod monitors;
+mod webview_check;
 
 /// K49 (BL-26 phần 1): Khởi động cùng hệ thống mặc định TẮT; vỏ desktop tuyệt đối
 /// không tự gọi `autolaunch().enable()` lúc khởi động.
@@ -1860,6 +1861,8 @@ pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(liva_native_core::tracing_env_filter())
         .try_init();
+
+    webview_check::exit_if_unusable();
 
     // Dựng AppState bằng đường DÙNG CHUNG với gateway (`boot::build_app_state`).
     // Trước đây khối này là ~155 dòng chép gần nguyên từ

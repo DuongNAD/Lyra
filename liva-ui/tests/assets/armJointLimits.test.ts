@@ -45,7 +45,7 @@ function fakeVrm(rig: HandRig): VRM {
 
 const root = resolve(process.cwd(), 'public/animations');
 const files = readdirSync(root, { recursive: true })
-  .map(String)
+  .map((f) => String(f).replaceAll('\\', '/'))
   .filter((f) => f.endsWith('.vrma'))
   .sort();
 
