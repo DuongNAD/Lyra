@@ -136,7 +136,7 @@
     "cooldownMs": 0,
     "modelSelectable": false,
     "context": "system thinking state; higher priority than chat gestures",
-    "crossfadeInS": 1.1,
+    "crossfadeInS": 1.7,
     "crossfadeOutS": 0.85
   },
   {
