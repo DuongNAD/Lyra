@@ -253,6 +253,8 @@ export interface AvatarWeatherFx {
   /** Số đo để kiểm thử và chẩn đoán. */
   snapshot(): {
     particles: number;
+    /** Loại đang rơi (hay vừa rơi). */
+    kind: SkyKind;
     intensity: number;
     hits: number;
     lastHit: THREE.Vector3;
@@ -296,6 +298,8 @@ export function createAvatarWeatherFx(
   let time = 0;
   let intensity = 0;
   let kind: SkyKind = 'rain';
+  /** Loại đang rơi lúc bắt đầu hứng; giữ tới hết động tác. */
+  let held: SkyKind | null = null;
   let gesture: string | null = null;
   let gestureTime = 0;
   let caught = 0;
@@ -704,6 +708,7 @@ export function createAvatarWeatherFx(
     }
     if (sky.gesture !== gesture) {
       gesture = sky.gesture;
+      held = null;
       gestureTime = 0;
       caught = 0;
       puffs = 0;
@@ -712,8 +717,9 @@ export function createAvatarWeatherFx(
     }
     time += dt;
     gestureTime += dt;
-    if (sky.kind) kind = sky.kind;
-    snowFor = sky.kind === 'snow' ? snowFor + dt : 0;
+    // Đang hứng mà trời đổi thì vẫn rơi loại cũ; hết động tác mới theo trời thật.
+    if (sky.kind) kind = gesture === 'rain_catch' ? (held ??= sky.kind) : sky.kind;
+    snowFor = sky.kind && kind === 'snow' ? snowFor + dt : 0;
     const target = !sky.kind ? 0 : sky.forced ? 1 : clamp01(frame.ground);
     intensity =
       target > intensity
@@ -753,6 +759,7 @@ export function createAvatarWeatherFx(
   return {
     update,
     snapshot: () => ({
+      kind,
       particles: mesh?.visible ? written : 0,
       intensity,
       hits,
