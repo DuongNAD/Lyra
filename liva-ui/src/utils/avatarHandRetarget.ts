@@ -37,7 +37,8 @@ export const AUTHORED_ON_REFERENCE: ReadonlySet<string> = new Set(`apologize chu
   jump_small laugh listen_attentive listen_tilt look_around nod_eager notify rain_catch relief run sad_comfort
   shake_no shift_weight shrug_dunno shy_bashful sleepy_idle small_stretch speak_explain_v2 startle step_back
   surprised_react talk_count talk_open talk_sincere think_curious thinking thinking_chin_rest tuck_hair wake_up walk
-  warm_hands wave_bye wave_hello wave_soft welcome_back yawn`.split(/\s+/).map((name) => `lyra_${name}`));
+  warm_hands wave_bye wave_hello wave_small wave_soft welcome_back yawn bow_thanks`.split(/\s+/).map((name) => `lyra_${name}`)
+  .concat('hands_on_hips'));
 
 const SIDES = ['left', 'right'] as const;
 type Side = (typeof SIDES)[number];

@@ -370,7 +370,7 @@
     "preferredClip": "/animations/tripo/fold_arms.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 7000,
+    "durationMs": 3167,
     "cooldownMs": 3000,
     "modelSelectable": false,
     "context": "confident stance or mild frustration",
