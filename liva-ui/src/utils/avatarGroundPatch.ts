@@ -158,7 +158,11 @@ export interface AvatarGroundPatch {
   dispose(): void;
 }
 
-/** Số ngọn cỏ cho Cốc trên Pi: cỏ đầy đủ tốn 7-8 ms p95; ít ngọn hơn thì mỗi ngọn rộng ra cho đỡ thưa. */
+/**
+ * Số ngọn cỏ mặc định của hồ sơ `pi` (máy khác giữ đủ), mỗi ngọn rộng ra cho đỡ thưa: nhìn gần như
+ * nhau mà GPU đỡ việc. CHƯA chứng minh được là nhanh hơn: p95 ba lần nạp trên Pi 23/12/2026 là
+ * 40,7/47,9/48,0 ms với cỏ đủ và 39,8/48,0/39,0 ms với cỏ nhẹ.
+ */
 export const PI_GROUND_BLADES = 360;
 
 export function createAvatarGroundPatch(

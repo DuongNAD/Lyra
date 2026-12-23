@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import CupApp from '../../src/cup/CupApp.vue';
@@ -33,6 +33,35 @@ describe('R19: thời tiết trong STATE.detail', () => {
     }
   });
 
+  it('nhắc lại mỗi 30 phút thì quá 2 giờ nền vẫn còn; mất lõi quá 2 giờ thì về theo giờ', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 23, 10, 0, 0));
+    const VRMEngine = defineComponent({
+      name: 'VRMEngine',
+      props: ['ground'],
+      setup: (props) => () => h('div', { 'data-ground': JSON.stringify(props.ground ?? null), class: 'gia-lap' }),
+    });
+    const transport = new MockCupTransport();
+    const wrapper = mount(CupApp, {
+      props: { transport, cameraToolEnabled: false, shutterClosed: true },
+      global: { stubs: { VRMEngine } },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    const kind = () => JSON.parse(wrapper.get('.gia-lap').attributes('data-ground')!).kind;
+    const send = () =>
+      transport.emitEnvelope(1, { type: 'state', data: { state: 'idle', turn_epoch: 0, detail: DETAIL } });
+    send();
+    for (let i = 0; i < 5; i++) {
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      send();
+    }
+    expect(kind()).toBe('rain');
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000 + 60_000);
+    expect(kind()).toBe('clear');
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+
   it('CupApp truyền nền cho VRMEngine khi nhận STATE Idle có thời tiết', async () => {
     const VRMEngine = defineComponent({
       name: 'VRMEngine',
@@ -46,7 +75,7 @@ describe('R19: thời tiết trong STATE.detail', () => {
     });
     await flushPromises();
     const ground = () => wrapper.get('.gia-lap').attributes('data-ground');
-    expect(ground()).toBe('null');
+    expect(JSON.parse(ground()!).kind).toBe('clear');
     transport.emitEnvelope(1, { type: 'state', data: { state: 'idle', turn_epoch: 0, detail: DETAIL } });
     await nextTick();
     expect(JSON.parse(ground()!)).toEqual({ kind: 'rain', isDay: false, temperatureC: 25 });

@@ -161,9 +161,22 @@ pub fn subscribe_voice_route() -> watch::Receiver<ActiveVoiceRoute> {
 /// Nhịp xem lại thời tiết để báo cốc khi đang rảnh.
 const CUP_WEATHER_POLL: Duration = Duration::from_secs(60);
 
-/// Chỉ gửi thêm STATE khi cốc đang rảnh và thời tiết khác lần gửi trước.
-fn weather_changed(brain: BrainState, now: Option<&str>, sent: Option<&str>) -> bool {
-    brain == BrainState::Idle && now.is_some() && now != sent
+/// Cốc bỏ nền sau 2 giờ không nghe gì, nên phải nhắc lại dù trời không đổi.
+const CUP_WEATHER_RESEND: Duration = Duration::from_secs(30 * 60);
+
+/// Chỉ gửi thêm STATE khi cốc đang rảnh, và thời tiết khác lần gửi trước hoặc đã tới hạn nhắc lại.
+fn weather_due(
+    brain: BrainState,
+    now_detail: Option<&str>,
+    sent: Option<&(String, Instant)>,
+    now: Instant,
+) -> bool {
+    brain == BrainState::Idle
+        && now_detail.is_some_and(|detail| {
+            sent.is_none_or(|(last, at)| {
+                last != detail || now.saturating_duration_since(*at) >= CUP_WEATHER_RESEND
+            })
+        })
 }
 
 /// Ánh xạ trạng thái `WebRTCActor` sang trạng thái dây dẫn `BrainState`.
@@ -975,8 +988,8 @@ impl CupAudioSession {
         let state_worker = tokio::spawn(async move {
             let mut rx = state_coordinator.subscribe_state_transitions();
             let mut last_sent = pipeline_state_to_brain_state(state_coordinator.state());
-            let mut weather_sent: Option<String> = None;
-            // Nhịp đầu nổ ngay (cốc vừa nối), sau đó mỗi phút xem thời tiết đã đổi chưa.
+            let mut weather_sent: Option<(String, Instant)> = None;
+            // Nhịp đầu nổ ngay (cốc vừa nối), sau đó mỗi phút xem đã đổi hoặc tới hạn nhắc lại chưa.
             let mut weather_tick = tokio::time::interval(CUP_WEATHER_POLL);
             loop {
                 let (brain, weather) = tokio::select! {
@@ -996,7 +1009,7 @@ impl CupAudioSession {
                     }
                     _ = weather_tick.tick() => {
                         let weather = crate::integrations::weather::cup_weather_detail();
-                        if !weather_changed(last_sent, weather.as_deref(), weather_sent.as_deref()) {
+                        if !weather_due(last_sent, weather.as_deref(), weather_sent.as_ref(), Instant::now()) {
                             continue;
                         }
                         (last_sent, weather)
@@ -1008,8 +1021,8 @@ impl CupAudioSession {
                 } else {
                     None
                 };
-                if detail.is_some() {
-                    weather_sent = detail.clone();
+                if let Some(sent) = &detail {
+                    weather_sent = Some((sent.clone(), Instant::now()));
                 }
                 let payload = StatePayload {
                     state: brain,
@@ -1247,12 +1260,29 @@ mod tests {
     }
 
     #[test]
-    fn thoi_tiet_chi_gui_khi_ranh_va_khi_doi() {
+    fn thoi_tiet_gui_ngay_khi_noi_va_nhac_lai_moi_30_phut() {
+        let start = Instant::now();
         let mua = Some("weather:mua");
-        assert!(weather_changed(BrainState::Idle, mua, None));
-        assert!(!weather_changed(BrainState::Idle, mua, mua));
-        assert!(!weather_changed(BrainState::Speaking, mua, None));
-        assert!(!weather_changed(BrainState::Idle, None, mua));
+        // Đồng hồ giả: chạy đúng nhịp một phút của state_worker trong 2 giờ rưỡi, trời không đổi.
+        let mut sent: Option<(String, Instant)> = None;
+        let mut minutes = Vec::new();
+        for minute in 0..=150u64 {
+            let now = start + Duration::from_secs(minute * 60);
+            if weather_due(BrainState::Idle, mua, sent.as_ref(), now) {
+                sent = Some(("weather:mua".to_string(), now));
+                minutes.push(minute);
+            }
+        }
+        assert_eq!(minutes, [0, 30, 60, 90, 120, 150]);
+        let at = sent.as_ref();
+        assert!(weather_due(
+            BrainState::Idle,
+            Some("weather:nang"),
+            at,
+            start
+        ));
+        assert!(!weather_due(BrainState::Speaking, mua, None, start));
+        assert!(!weather_due(BrainState::Idle, None, None, start));
     }
 
     #[test]

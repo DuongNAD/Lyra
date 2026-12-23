@@ -426,11 +426,14 @@ const handleCupAvatarScale = () => {
 
 // Nền dưới chân theo thời tiết như app chính; Cốc chưa có lệnh hỏi thời tiết nên theo giờ máy.
 // `?ground=off|clear|rain|snow|...` ép kiểu nền (off = bệ sáng).
+const cupWeather = ref<GroundWeather | null>(null);
 const { ground: liveGround, start: startCupGround, stop: stopCupGround } = useAvatarGround(async () => null);
 const groundParam =
   typeof window !== 'undefined' ? new URLSearchParams(window.location?.search ?? '').get('ground') : null;
 const forcedGround = groundParam ? normalizeGroundWeather({ kind: groundParam, isDay: true }) : null;
-const cupGround = computed(() => (groundParam === 'off' ? null : (forcedGround ?? liveGround.value)));
+const cupGround = computed(() =>
+  groundParam === 'off' ? null : (forcedGround ?? cupWeather.value ?? liveGround.value),
+);
 // Có mảnh đất thì nhấc chân lên để thành đất không bị mép dưới cắt ở cỡ nhân vật của Cốc.
 const cupScreenPos = computed(() => (cupGround.value === null ? CUP_RING_POS : CUP_GROUND_POS));
 onMounted(() => {
@@ -1680,8 +1683,7 @@ function handleControl(message: CupControlInbound): void {
   }
 }
 
-// Nền dưới chân theo thời tiết lõi gửi; chưa có hoặc đã cũ thì chỉ còn bệ sáng.
-const cupWeather = ref<GroundWeather | null>(null);
+// Thời tiết lõi gửi; chưa có hoặc đã cũ (mất lõi) thì `cupGround` về theo giờ máy.
 let cupWeatherExpiry: ReturnType<typeof setTimeout> | null = null;
 function applyCupWeather(weather: GroundWeather): void {
   cupWeather.value = weather;
@@ -1713,12 +1715,17 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
         if (emotion && epochGate.accepts(turn_epoch)) engineRef.value?.setExpression?.(emotion);
         break;
       }
+      // Lõi nhắc lại thời tiết khi trạng thái không đổi: chỉ cập nhật nền, không đụng phụ đề hay động tác.
+      const weather = parseCupWeatherDetail(detail);
+      if (weather && state === brainState.value) {
+        applyCupWeather(weather);
+        break;
+      }
       brainState.value = state;
       setAvatarRimState(mapBrainStateToRimState(state));
       engineRef.value?.setThinking?.(state === 'thinking');
       engineRef.value?.setListening?.(state === 'listening');
       engineRef.value?.setSpeaking?.(state === 'speaking');
-      const weather = parseCupWeatherDetail(detail);
       if (weather) applyCupWeather(weather);
       const parsedTimer = parseCupTimerDetail(detail);
       if (parsedTimer) {
