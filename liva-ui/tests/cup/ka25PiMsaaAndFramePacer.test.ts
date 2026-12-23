@@ -102,8 +102,8 @@ describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <
   });
 
   it('parseCupPiMaxFps chỉ nhận 25|30|50|60 và resolveCupRenderProfile ưu tiên ?maxfps= > <meta liva-cup-maxfps> > 30', () => {
-    expect(CUP_PI_ALLOWED_MAX_FPS).toEqual([25, 30, 50, 60]);
-    for (const valid of [25, 30, 50, 60]) {
+    expect(CUP_PI_ALLOWED_MAX_FPS).toEqual([25, 30, 40, 50, 60]);
+    for (const valid of [25, 30, 40, 50, 60]) {
       expect(parseCupPiMaxFps(String(valid))).toBe(valid);
       expect(parseCupPiMaxFps(`  ${valid} `)).toBe(valid);
     }
@@ -126,7 +126,7 @@ describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <
     }
 
     // Query ?maxfps= trên hồ sơ pi
-    for (const cap of [25, 30, 50, 60]) {
+    for (const cap of [25, 30, 40, 50, 60]) {
       const cfg = resolveCupRenderProfile({ search: `?profile=pi&maxfps=${cap}`, metaContent: '' });
       expect(cfg.maxFps).toBe(cap);
       expect(cfg.antialias).toBe(true);
@@ -224,7 +224,7 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
     const legacyFps30 = simulateLegacyFloorThrottle(timestamps, 30);
     expect(legacyFps30).toBeLessThan(27); // Tụt rõ rệt khỏi 30 FPS giống số đo 23,3 FPS trên Pi
 
-    for (const cap of [25, 30, 50, 60]) {
+    for (const cap of [25, 30, 40, 50, 60]) {
       const pacer = createFramePacer();
       const interval = computeTargetFrameIntervalMs(cap);
       let rendered = 0;
@@ -246,7 +246,7 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
     const timestamps = generateJitteredVsyncTimestamps(50, 10, 0.5, 2002);
     const elapsedSec = (timestamps[timestamps.length - 1] - timestamps[0]) / 1000;
 
-    for (const cap of [25, 30, 50, 60]) {
+    for (const cap of [25, 30, 40, 50, 60]) {
       const pacer = createFramePacer();
       const interval = computeTargetFrameIntervalMs(cap);
       let rendered = 0;

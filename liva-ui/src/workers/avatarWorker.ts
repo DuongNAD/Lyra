@@ -199,6 +199,7 @@ export type AvatarWorkerInbound =
   | { type: 'LOCOMOTION_TELEPORT'; x: number; y: number }
   | { type: 'LOCOMOTION_JUMP' }
   | { type: 'LOCOMOTION_STOP' }
+  | { type: 'SET_ROAM_RANGE'; range: { minX: number; maxX: number } | null }
   | { type: 'SET_SCREEN_POS'; nx: number; ny: number }
   | { type: 'SET_SCREEN_POSITION'; nx: number; ny: number }
   | { type: 'SET_SCALE'; scale: number }
@@ -506,6 +507,7 @@ function emitScreenPosition(
 }
 
 // Shading & Contact Shadow
+type GroundLevel = { isAirborne: boolean; groundWorldY: number };
 let contactShadowMesh: THREE.Mesh | null = null;
 let contactShadowMaterial: (THREE.MeshBasicMaterial & { opacity: number }) | null = null;
 let groundScreenY: number | null = null;
@@ -586,14 +588,8 @@ function setGround(weather: GroundWeather | null) {
 
 let weatherFx: AvatarWeatherFx | null = null;
 
-function updateContactShadow(deltaSeconds: number) {
-  if (!contactShadowMesh) return;
-
-  if (vrm !== shadowTrackedVrm) {
-    shadowTrackedVrm = vrm;
-    groundedAnkleOffsetY = null;
-  }
-
+/** Mặt sàn và mảnh đất theo thời tiết; tách khỏi bóng chân vì hồ sơ `pi` tắt bóng nhưng vẫn cần đất. */
+function trackGround(deltaSeconds: number): GroundLevel {
   const isAirborne = animation.getState() === 'jump' || dangleActive || scruff.airborne();
   if (!isAirborne || groundScreenY === null) {
     groundScreenY = avatarScreenY;
@@ -601,6 +597,25 @@ function updateContactShadow(deltaSeconds: number) {
 
   const view = getReferenceViewSize();
   const groundWorldY = DEFAULT_AVATAR_CAMERA_POSITION.y + view.height / 2 - groundScreenY * view.height;
+
+  groundPatch?.track(deltaSeconds, {
+    x: avatarRoot.position.x,
+    y: groundWorldY,
+    z: avatarRoot.position.z,
+    scale: avatarScale,
+    grounded: Boolean(vrm) && !isAirborne,
+    landed: scruff.phase() === 'land',
+  });
+  return { isAirborne, groundWorldY };
+}
+
+function updateContactShadow({ isAirborne, groundWorldY }: GroundLevel) {
+  if (!contactShadowMesh) return;
+
+  if (vrm !== shadowTrackedVrm) {
+    shadowTrackedVrm = vrm;
+    groundedAnkleOffsetY = null;
+  }
 
   const leftFootNode = vrm?.humanoid?.getNormalizedBoneNode('leftFoot');
   const rightFootNode = vrm?.humanoid?.getNormalizedBoneNode('rightFoot');
@@ -625,15 +640,6 @@ function updateContactShadow(deltaSeconds: number) {
     shadowLeftFootPos.set(avatarRoot.position.x - halfStance, avatarRoot.position.y, avatarRoot.position.z);
     shadowRightFootPos.set(avatarRoot.position.x + halfStance, avatarRoot.position.y, avatarRoot.position.z);
   }
-
-  groundPatch?.track(deltaSeconds, {
-    x: avatarRoot.position.x,
-    y: groundWorldY,
-    z: avatarRoot.position.z,
-    scale: avatarScale,
-    grounded: Boolean(vrm) && !isAirborne,
-    landed: scruff.phase() === 'land',
-  });
 
   const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
   const shadow = computeContactShadow({
@@ -1658,7 +1664,7 @@ function renderLoop(now: number) {
     updateOutfitChange(delta);
   }
 
-  updateContactShadow(delta);
+  updateContactShadow(trackGround(delta));
   // Hồ sơ có trần riêng (Pi) vẽ theo trần đó, khỏi đo.
   if (profileFrameInterval <= 0) motionGate.sample(vrm, delta);
   weatherFx?.update(delta, { vrm, sky: director.sky(), lifted: scruff.busy(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
@@ -2392,6 +2398,11 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_SCALE': {
       avatarScale = Math.min(Math.max(msg.scale, 0.05), 4);
       applyScreenPosition();
+      break;
+    }
+
+    case 'SET_ROAM_RANGE': {
+      workerLocomotion.setRangeX(msg.range);
       break;
     }
 

@@ -6,14 +6,14 @@
  * tiết kiệm GPU/CPU mà KHÔNG làm đổi hành vi hồ sơ mặc định của desktop:
  * - Trần tỉ lệ điểm ảnh (`maxRenderScale = 0.75` → 810×1800 thay vì 966×2147, giảm ~29.7% pixel);
  *   Hỗ trợ thử nghiệm/tuỳ chọn cho hồ sơ `pi` qua `?aa=off|msaa|fxaa` (hoặc `<meta name="liva-cup-aa">`),
- *   `?scale=0.75|0.85|1` (hoặc `<meta name="liva-cup-scale">`) cho K202 và `?maxfps=25|30|50|60`
+ *   `?scale=0.75|0.85|1` (hoặc `<meta name="liva-cup-scale">`) cho K202 và `?maxfps=25|30|40|50|60`
  *   (hoặc `<meta name="liva-cup-maxfps">`) cho KA25.
  * - Khử răng cưa mặc định `aa=msaa` (`antialias = true`, `fxaa = false`) theo số đo thực tế trên
  *   Raspberry Pi 5 ngày 14/12 (`test_runs/lead_PI_BELLATRIX_1412.md`: `to15` + MSAA 4× chỉ làm GPU bận
  *   tăng từ 17,7 % lên 21,4 %, FPS không đổi, mỗi khung vẽ 2–3 ms); `?aa=off|fxaa` vẫn ghi đè được.
  * - Trần 30 FPS mặc định (`CUP_PI_MAX_FPS = 30`, cả lúc đang nói/khẩu hình lẫn vòng đọc FFT RMS);
  *   bộ đếm nhịp cố định cộng dồn có dung sai (`createFramePacer`) khắc phục lỗi tụt 23,3 FPS trên
- *   màn 60 Hz do jitter vsync và hỗ trợ thử `?maxfps=25|30|50|60` trong ma trận đo Pi (KA20).
+ *   màn 60 Hz do jitter vsync và hỗ trợ thử `?maxfps=25|30|40|50|60` trong ma trận đo Pi (KA20).
  * - Tắt bóng tiếp xúc dưới chân (`contactShadow = false`, vốn vô hình trên nền #000000 của Cốc);
  * - Giới hạn bước phụ vật lý spring-bone (`maxPhysicsSubsteps = 1`);
  * - Tắt quét hộp bao click-through 10 Hz (`boundsPolling = false`, chỉ cần cho cửa sổ desktop);
@@ -30,7 +30,7 @@ export const CUP_RENDER_SCALE_META_NAME = 'liva-cup-scale';
 export const CUP_RENDER_MAX_FPS_META_NAME = 'liva-cup-maxfps';
 export const CUP_PI_MAX_RENDER_SCALE = 0.75;
 export const CUP_PI_ALLOWED_RENDER_SCALES: readonly number[] = Object.freeze([0.75, 0.85, 1]);
-export const CUP_PI_ALLOWED_MAX_FPS: readonly number[] = Object.freeze([25, 30, 50, 60]);
+export const CUP_PI_ALLOWED_MAX_FPS: readonly number[] = Object.freeze([25, 30, 40, 50, 60]);
 /**
  * Ngưỡng dung sai sớm tối đa (ms) cho bộ đếm nhịp khung hình cố định cộng dồn (KA25).
  * Hấp thụ dao động vsync ±0,5 ms (và jitter nhẹ tới ±1,5 ms) mà vẫn tách sạch 1 nhịp 60 Hz
@@ -204,7 +204,7 @@ function readMetaContent(
  *
  * Riêng với hồ sơ `'pi'`, đọc thêm tuỳ chọn khử răng cưa (`?aa=off|msaa|fxaa` hoặc `<meta name="liva-cup-aa">`),
  * tỉ lệ dựng hình (`?scale=0.75|0.85|1` hoặc `<meta name="liva-cup-scale">`), và trần FPS thử nghiệm
- * (`?maxfps=25|30|50|60` hoặc `<meta name="liva-cup-maxfps">`). Giá trị lạ hoặc trống luôn giữ nguyên
+ * (`?maxfps=25|30|40|50|60` hoặc `<meta name="liva-cup-maxfps">`). Giá trị lạ hoặc trống luôn giữ nguyên
  * mặc định (`antialias: true`, `fxaa: false`, `maxRenderScale: 0.75`, `maxFps: 30`).
  */
 export function resolveCupRenderProfile(

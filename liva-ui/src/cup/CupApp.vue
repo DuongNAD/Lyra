@@ -126,6 +126,8 @@ import {
   getCupModelDiagnosticsMonitor,
   type CupModelDiagnosticsRaw,
 } from './cupModelDiagnostics';
+import { useAvatarGround } from '../composables/useAvatarGround';
+import { normalizeGroundWeather } from '../utils/groundWeather';
 import {
   formatCupFpsWindowProgressLine,
   formatCupFpsWindowSummaryLines,
@@ -282,6 +284,13 @@ interface CupMockHarnessApi {
   closePairForm: () => void;
 }
 
+/** Cỡ và khoảng đi của nhân vật trên bệ sáng của Cốc. */
+const CUP_AVATAR_SCALE_LANDSCAPE = 1.22;
+const CUP_AVATAR_SCALE_PORTRAIT = 1.08;
+const CUP_ROAM_RANGE = { minX: 0.36, maxX: 0.64 };
+const CUP_RING_POS = { x: 0.5, y: 0.96 };
+const CUP_GROUND_POS = { x: 0.5, y: 0.925 };
+
 const props = withDefaults(
   defineProps<{
     /** Cho phép tiêm transport trong test (mặc định tạo WebSocketCupTransport tới 127.0.0.1:9444/ws). */
@@ -403,6 +412,34 @@ let parallaxController: CupOffAxisParallaxController | null = null;
 let parallaxEverActivated = false;
 const parallaxOutput = ref<CupParallaxFrameOutput | null>(null);
 const subtitleText = ref<string | null>(null);
+// Cỡ nhân vật trên Cốc: khoảng 65 % chiều cao khung ngang, 57 % khung dọc (app máy tính giữ 0.48).
+const readCupAvatarScale = () =>
+  typeof window !== 'undefined' && Math.min(window.innerHeight, 2400) > Math.min(window.innerWidth, 1080)
+    ? CUP_AVATAR_SCALE_PORTRAIT
+    : CUP_AVATAR_SCALE_LANDSCAPE;
+const cupAvatarScale = ref(readCupAvatarScale());
+const handleCupAvatarScale = () => {
+  cupAvatarScale.value = readCupAvatarScale();
+};
+
+// Nền dưới chân theo thời tiết như app chính; Cốc chưa có lệnh hỏi thời tiết nên theo giờ máy.
+// `?ground=off|clear|rain|snow|...` ép kiểu nền (off = bệ sáng).
+const { ground: liveGround, start: startCupGround, stop: stopCupGround } = useAvatarGround(async () => null);
+const groundParam =
+  typeof window !== 'undefined' ? new URLSearchParams(window.location?.search ?? '').get('ground') : null;
+const forcedGround = groundParam ? normalizeGroundWeather({ kind: groundParam, isDay: true }) : null;
+const cupGround = computed(() => (groundParam === 'off' ? null : (forcedGround ?? liveGround.value)));
+// Có mảnh đất thì nhấc chân lên để thành đất không bị mép dưới cắt ở cỡ nhân vật của Cốc.
+const cupScreenPos = computed(() => (cupGround.value === null ? CUP_RING_POS : CUP_GROUND_POS));
+onMounted(() => {
+  window.addEventListener('resize', handleCupAvatarScale);
+  startCupGround();
+});
+onUnmounted(() => {
+  window.removeEventListener('resize', handleCupAvatarScale);
+  stopCupGround();
+});
+
 const fpsHudEnabled = props.fpsHud !== undefined ? props.fpsHud : isCupFpsHudEnabled();
 const resolvedFpsWindowSec =
   props.fpsWindowSec !== undefined
@@ -2110,11 +2147,13 @@ defineExpose({
         :is-pi-profile="renderProfileConfig.profile === 'pi'"
         :max-fps="isStageResting ? REST_MAX_FPS : renderProfileConfig.maxFps"
         :amoled-snapshot="amoledSnapshot"
+        :hide-pedestal="cupGround !== null"
         @drift-change="handleStageDriftChange"
       />
 
       <!-- K223: Bệ phát sáng dưới chân nhân vật đồng tông với viền sáng & LED đế -->
       <div
+        v-show="cupGround === null"
         class="cup-pedestal-glow"
         :class="[`cup-pedestal-glow--${activeCupStatus}`]"
         data-testid="cup-pedestal-glow"
@@ -2133,8 +2172,11 @@ defineExpose({
             ref="engineRef"
             :model-config="wornModelConfig"
             :full-screen="true"
-            :screen-pos="{ x: 0.5, y: 0.96 }"
-            :avatar-scale="0.72"
+            :screen-pos="cupScreenPos"
+            :fit-container="true"
+            :avatar-scale="cupAvatarScale"
+            :roam-range="CUP_ROAM_RANGE"
+            :ground="cupGround"
             :render-profile="renderProfileConfig"
             release-to="home"
             :camera-framing="cameraFramingMode"
@@ -2462,13 +2504,20 @@ defineExpose({
 }
 
 /* K223: Bệ phát sáng dưới chân nhân vật đồng tông từ bảng màu nguồn duy nhất */
+/* Khung vẽ 3D theo khung cốc, không theo cửa sổ (nếu không, màn ngang lệch phải). */
+.cup-avatar-drift :deep(.vrm-container.full-screen) {
+  width: 100%;
+  height: 100%;
+}
+
+/* Đồng tâm với vòng sáng vẽ trên canvas sân khấu (cupStageScene: 94,6 % chiều cao). */
 .cup-pedestal-glow {
   position: absolute;
   left: 50%;
-  bottom: 132px;
+  top: 94.6%;
   width: min(76%, 360px);
   height: 54px;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
   border-radius: 50%;
   background: radial-gradient(
     ellipse at center,

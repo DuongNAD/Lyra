@@ -38,11 +38,13 @@ const props = withDefaults(
     maxFps?: number | null;
     amoledSnapshot?: CupAmoledGuardSnapshot | null;
     particleCount?: number;
+    hidePedestal?: boolean;
   }>(),
   {
     maxFps: null,
     amoledSnapshot: null,
     particleCount: undefined,
+    hidePedestal: false,
   },
 );
 
@@ -144,6 +146,7 @@ function renderAtElapsed(elapsedMs: number, forceEmit: boolean = false): void {
     drift,
     particles,
     particleCountOverride: props.particleCount,
+    hidePedestal: props.hidePedestal,
   });
   const dt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
 
