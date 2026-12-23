@@ -170,6 +170,12 @@ def dung(clip):
                 X=Rt.from_euler('x',du,degrees=True).as_matrix()
                 loc[s+'Hand']=loc[s+'Hand']@X.T
             N=nguoi(loc,hips,buoc=buoc)
+        for s,giua,rong,do_ in clip.get('dang',[]):   # dạng cánh tay ra quanh `giua` để tay không lướt trước dưới thắt lưng
+            x=abs(u-giua)/rong
+            if x<1:
+                w=1-x*x*(3-2*x)
+                loc[s+'UpperArm']=Rt.from_euler('z',(1 if s=='left' else -1)*do_*w,degrees=True).as_matrix()@loc[s+'UpperArm']
+                N=nguoi(loc,hips,buoc=buoc)
         # Chân lấy theo kết quả IK trên N, không lấy góc đứng chờ còn trong `loc` (nếu không chân trượt theo hông).
         N.loc={b:v for b,v in loc.items() if not b.endswith(('UpperLeg','LowerLeg','Foot','Toes'))};KQ.append(N)
     return t,KQ,info
