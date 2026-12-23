@@ -240,6 +240,14 @@ impl SttManager {
         }
     }
 
+    /// Nạp sẵn model cho ngôn ngữ đang dùng, để lượt nói đầu (hoặc lượt đầu sau khi model bị nhả vì
+    /// rảnh) không phải chờ nạp: đo được 4,6 giây trên máy dev.
+    pub fn warm_up(&mut self) {
+        if self.should_use_parakeet() && self.ensure_parakeet_loaded() {
+            self.last_used = Instant::now();
+        }
+    }
+
     /// Vietnamese engine currently ready.
     pub fn active_vietnamese_engine(&self) -> (&'static str, Option<&str>) {
         if self.parakeet.is_some() {
