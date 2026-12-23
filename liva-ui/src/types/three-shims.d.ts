@@ -69,6 +69,11 @@ declare module "three" {
     getDelta: () => number;
   }
 
+  export class Vector2 {
+    x: number;
+    y: number;
+  }
+
   export class Vector3 {
     constructor(x?: number, y?: number, z?: number);
     x: number;
@@ -80,6 +85,8 @@ declare module "three" {
     addScaledVector: (vector: Vector3, scale: number) => this;
     sub: (vector: Vector3) => this;
     subVectors: (a: Vector3, b: Vector3) => this;
+    crossVectors: (a: Vector3, b: Vector3) => this;
+    negate: () => this;
     multiplyScalar: (scalar: number) => this;
     divideScalar: (scalar: number) => this;
     dot: (v: Vector3) => number;
@@ -194,6 +201,10 @@ declare module "three" {
     mipmaps?: unknown[];
   }
 
+  export class DataTexture extends Texture {
+    constructor(data: ArrayLike<number>, width: number, height: number);
+  }
+
   export class CanvasTexture extends Texture {
     constructor(canvas: HTMLCanvasElement);
   }
@@ -216,6 +227,7 @@ declare module "three" {
     count: number;
     needsUpdate: boolean;
     setXYZ: (index: number, x: number, y: number, z: number) => BufferAttribute;
+    setXYZW: (index: number, x: number, y: number, z: number, w: number) => BufferAttribute;
   }
   export class Float32BufferAttribute extends BufferAttribute {}
 
@@ -223,6 +235,7 @@ declare module "three" {
     setAttribute: (name: string, attribute: BufferAttribute) => BufferGeometry;
     getAttribute: (name: string) => BufferAttribute;
     setIndex: (index: number[]) => BufferGeometry;
+    setDrawRange: (start: number, count: number) => void;
     dispose: () => void;
   }
   export class CircleGeometry extends BufferGeometry {
@@ -258,10 +271,22 @@ declare module "three" {
     constructor(geometry?: unknown, material?: unknown);
     geometry: { dispose: () => void };
     material: Material | Material[];
+    onBeforeRender: (renderer: { getSize?: (target: Vector2) => Vector2 }) => void;
   }
 
   export class Material {
     dispose: () => void;
+  }
+
+  export class ShaderMaterial extends Material {
+    constructor(parameters?: {
+      uniforms?: Record<string, { value: unknown }>;
+      vertexShader?: string;
+      fragmentShader?: string;
+      transparent?: boolean;
+      depthWrite?: boolean;
+      side?: number;
+    });
   }
 }
 

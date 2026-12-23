@@ -63,6 +63,7 @@ describe('chọn cử chỉ theo tình huống', () => {
 
   it('thời tiết và giờ', () => {
     expect(ambientGestures({ kind: 'rain', isDay: true, temperatureC: 26 }, 14)).toEqual(['rain_catch']);
+    expect(ambientGestures({ kind: 'snow', isDay: true, temperatureC: 0 }, 10)).toEqual(['rain_catch', 'warm_hands']);
     expect(ambientGestures({ kind: 'clear', isDay: true, temperatureC: 14 }, 9)).toEqual(['warm_hands']);
     expect(ambientGestures({ kind: 'clear', isDay: true, temperatureC: 36 }, 13)).toEqual(['fan_hot']);
     expect(ambientGestures(null, 23)).toEqual(['yawn']);
