@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-widget-move-to-monitor"
+description = "Enables the widget_move_to_monitor command without any pre-configured scope."
+commands.allow = ["widget_move_to_monitor"]
+
+[[permission]]
+identifier = "deny-widget-move-to-monitor"
+description = "Denies the widget_move_to_monitor command without any pre-configured scope."
+commands.deny = ["widget_move_to_monitor"]
