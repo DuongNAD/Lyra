@@ -212,42 +212,29 @@ async fn test_on_interrupted_rapid_preemption_latency_under_20ms() {
 
 /// Feature 8 Verification:
 /// TtsChunker Low-Latency Clause 1 Segmentation (VC-6):
-/// Verifies that the first chunk splits immediately upon reaching 2 words with a comma,
-/// enabling sub-50ms token accumulation for Fast Voice turn turnaround.
+/// Only a long opening clause (10 words) is worth speaking before its sentence ends. Shorter cuts
+/// broke the intonation at the comma, and streaming synthesis already gives a fast first sound.
 #[test]
 fn test_tts_chunker_first_clause_low_latency_segmentation() {
     let mut chunker = TtsChunker::new();
 
-    // Simulated LLM token stream: "Chào", " bạn,", " hôm", " nay", " bạn", " thế", " nào?"
-    let c1 = chunker.push("Chào");
-    assert!(c1.is_empty(), "1 word must not split yet");
-
-    let c2 = chunker.push(" bạn,");
+    assert!(chunker.push("Chào bạn, mình nghe đây,").is_empty());
     assert_eq!(
-        c2,
-        vec!["Chào bạn,".to_string()],
-        "Must split immediately at 2 words on comma for rapid TTFS"
+        chunker.push(" hôm nay mình có thể giúp gì cho bạn?"),
+        vec!["Chào bạn, mình nghe đây, hôm nay mình có thể giúp gì cho bạn?".to_string()],
+        "A short opening clause must be read together with its sentence"
     );
 
-    // Clause 2 accumulates 6+ words before comma split
-    let c3 = chunker.push(" hôm nay mình có thể giúp gì cho");
-    assert!(c3.is_empty(), "Must accumulate before second split");
-
-    let c4 = chunker.push(" bạn?");
-    assert_eq!(
-        c4,
-        vec!["hôm nay mình có thể giúp gì cho bạn?".to_string()],
-        "Terminal punctuation flushes remaining sentence"
-    );
-
-    // Verify reset re-arms first chunk low latency rule
+    let long_clause = "Hôm nay trời khá mát nên mình nghĩ đi dạo được,";
     chunker.reset();
-    let r1 = chunker.push("Dạ vâng,");
-    assert_eq!(
-        r1,
-        vec!["Dạ vâng,".to_string()],
-        "After reset, first chunk must split at 2 words on comma again"
-    );
+    assert_eq!(chunker.push(long_clause), vec![long_clause.to_string()]);
+
+    // Later clauses wait for the end of the sentence.
+    assert!(chunker.push(&format!(" {long_clause}")).is_empty());
+
+    // Verify reset re-arms the first chunk rule
+    chunker.reset();
+    assert_eq!(chunker.push(long_clause), vec![long_clause.to_string()]);
 }
 
 /// Feature 8 Verification:

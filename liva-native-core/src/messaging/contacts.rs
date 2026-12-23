@@ -68,12 +68,20 @@ impl Platform {
                 )
             }),
             // Messenger: thread id dạng số, hoặc username/vanity trong URL.
-            // Không đòi chặt hơn được vì cả hai đều hợp lệ trong URL hội thoại.
+            // LD11-04: chỉ chấp nhận [A-Za-z0-9._-] (1..=128 ký tự, không '..'), chặn path
+            // traversal / query / fragment / ký tự điều khiển trước khi ghép URL CDP.
             Platform::Messenger => {
-                if handle.contains(char::is_whitespace) {
+                if handle.len() > 128
+                    || handle == "."
+                    || handle == ".."
+                    || handle.contains("..")
+                    || !handle
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                {
                     Err(format!(
-                        "handle Messenger không được chứa khoảng trắng: '{handle}'. \
-                         Dùng phần cuối URL hội thoại (t.me/… kiểu id số hoặc username)."
+                        "handle Messenger không hợp lệ: '{handle}'. \
+                         Chỉ chấp nhận 1..=128 ký tự [A-Za-z0-9._-] (không chứa '..', '/', '?', '#', khoảng trắng)."
                     ))
                 } else {
                     Ok(())
@@ -664,5 +672,37 @@ mod tests {
         .expect("corrupt handle");
         let bad_err = list_encrypted(&conn, &right, None).unwrap_err();
         assert!(bad_err.contains("từ chối trả ciphertext"), "{bad_err}");
+    }
+
+    #[test]
+    fn lg07_ld11_04_messenger_validate_handle_rejects_url_traversal_query_fragment_and_control() {
+        for bad in [
+            "../../logout?x=1#y",
+            "../settings",
+            "foo/bar",
+            r"foo\bar",
+            "user?next=evil",
+            "user#frag",
+            "@evil.com",
+            "user..name",
+            ".",
+            "..",
+            "user\nheader",
+            "user\0null",
+            "with space",
+            &"a".repeat(129),
+        ] {
+            assert!(
+                Platform::Messenger.validate_handle(bad).is_err(),
+                "LD11-04: Messenger::validate_handle phải từ chối handle không an toàn {bad:?}"
+            );
+        }
+
+        for good in ["123456789", "hien.nguyen", "minh-hien_99", "a"] {
+            assert!(
+                Platform::Messenger.validate_handle(good).is_ok(),
+                "handle Messenger hợp lệ {good:?} phải được chấp nhận"
+            );
+        }
     }
 }

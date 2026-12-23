@@ -19,16 +19,10 @@
  *    - Không lặp cùng tư thế liền kề, luân phiên trái/phải tự nhiên, và nhường mượt về `0` khi có
  *      clip/cử chỉ/di chuyển/nói/theo dõi mặt để không bao giờ giẫm lên clip đang phát.
  *
- * 3. **Lịch cử động vặt không lặp (`createIdleFidgetScheduler`):**
- *    - Chọn từ 8 clip rảnh thích hợp trong bộ K207/K217 (`public/animations/lyra/`), dùng túi xáo trộn
- *      có trọng số (fidget đặc trưng như `hands_on_hips`/`sleepy`/`shrug`/`wave_small` có trọng số thấp
- *      hơn theo cảnh báo Avalanche ở ghi chú 04 dòng 34, 61) kết hợp cửa sổ cấm lặp `recentWindow = 3`.
- *    - Tuyệt đối không chen ngang khi đang có clip, cử chỉ, di chuyển, nghe, nghĩ, nói hay cảm xúc;
- *      trả `contactPreset` tương ứng (`chin`/`hips`) để K210 không làm trượt tay.
- *
- * Thuần toán học TS, không phụ thuộc DOM — chạy đồng nhất trong OffscreenCanvas Worker và `use3DModel`.
+ * Cử chỉ lúc rảnh do bộ điều phối (`avatarDirector.ts`) quyết, không nằm ở lớp này.
  */
 
+import { createBoneFade } from './avatarBoneFade';
 import type { LyraClipKey } from './avatarAnimationRegistry';
 import {
   BREATH_CHEST_AMPLITUDE_DEG,
@@ -60,8 +54,8 @@ export const NECK_BREATH_COUNTER_RATIO = 0.22;
 /** Thời gian giữ & chuyển mượt đổi tư thế rời rạc (giây — ghi chú 04 §1 TalkingHead 5–30 s, 1–2 s). */
 export const POSTURE_INITIAL_HOLD_MIN_S = 5.0;
 export const POSTURE_INITIAL_HOLD_MAX_S = 9.0;
-export const POSTURE_HOLD_MIN_S = 5.5;
-export const POSTURE_HOLD_MAX_S = 14.0;
+export const POSTURE_HOLD_MIN_S = 20;
+export const POSTURE_HOLD_MAX_S = 45;
 export const POSTURE_TRANSITION_MIN_S = 1.4;
 export const POSTURE_TRANSITION_MAX_S = 2.0;
 
@@ -69,12 +63,6 @@ export const POSTURE_TRANSITION_MAX_S = 2.0;
 export const POSTURE_YIELD_OUT_S = 0.35;
 export const POSTURE_YIELD_IN_S = 0.6;
 
-/** Khoảng cách ngẫu nhiên giữa các cử động vặt lúc rảnh (giây — tránh vòng lặp nhận ra được trong 60 s). */
-export const FIDGET_INITIAL_MIN_S = 8.0;
-export const FIDGET_INITIAL_MAX_S = 14.0;
-export const FIDGET_INTERVAL_MIN_S = 12.0;
-export const FIDGET_INTERVAL_MAX_S = 24.0;
-export const FIDGET_DEFAULT_RECENT_WINDOW = 3;
 
 export type IdleLifeBoneName =
   | 'hips'
@@ -222,10 +210,16 @@ export interface IdleFidgetDefinition {
 }
 
 /**
- * 8 cử động vặt rảnh rỗi chọn lọc từ bộ clip sống động K207/K217 (`public/animations/lyra/`).
+ * Cử động vặt lúc rảnh (`public/animations/lyra/`): 5 biến thể đứng chờ cả người (trọng số cao) và 8 nhịp
+ * nhỏ K207/K217.
  * Loại trừ các clip mang ngữ cảnh giao tiếp mạnh (`greet`, `explain`, `bow`, `shake_no`, `wave_bye`, `wave_hello`).
  */
 export const KA6_IDLE_FIDGET_POOL: readonly IdleFidgetDefinition[] = Object.freeze([
+  Object.freeze({ key: 'shift_weight', weight: 3, contactPreset: 'none' }),
+  Object.freeze({ key: 'look_around', weight: 3, contactPreset: 'none' }),
+  Object.freeze({ key: 'tuck_hair', weight: 2, contactPreset: 'chin' }),
+  Object.freeze({ key: 'fix_sleeve', weight: 2, contactPreset: 'hips' }),
+  Object.freeze({ key: 'small_stretch', weight: 1, contactPreset: 'none' }),
   Object.freeze({ key: 'tilt_curious', weight: 2, contactPreset: 'none' }),
   Object.freeze({ key: 'nod_small', weight: 2, contactPreset: 'none' }),
   Object.freeze({ key: 'think_curious', weight: 2, contactPreset: 'chin' }),
@@ -307,6 +301,15 @@ export function resolveIdleLifeContactPreset(
   return manualPreset;
 }
 
+/**
+ * Phần góc quay đầu hội thoại còn được cộng khi cằm đang tì lên nắm tay (`preset` là `chin`).
+ * Quay riêng đầu lúc này sẽ kéo cằm rời khỏi tay, nên hướng nhìn chuyển hết sang mắt.
+ */
+export function resolveContactHeadScale(preset: ContactMaskPreset, thinkingWeight: number): number {
+  if (preset !== 'chin') return 1;
+  return Number.isFinite(thinkingWeight) ? 1 - smootherstep(clamp01(thinkingWeight)) : 1;
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  2. Bộ điều khiển đổi tư thế rời rạc (`createPostureShiftController`)
 // ═══════════════════════════════════════════════════════════════════════
@@ -368,6 +371,7 @@ export function createPostureShiftController(
   let transitionElapsedS = transitionDurationS; // bắt đầu ở trạng thái đứng giữ ổn định
   let yieldLinear = 1;
   let shiftCount = 0;
+  const maskFade = createBoneFade();
 
   function pickNextPreset(current: PosturePresetId): PosturePresetId {
     const curSide = POSTURE_PRESETS[current].side;
@@ -390,6 +394,7 @@ export function createPostureShiftController(
     transitionElapsedS = transitionDurationS;
     yieldLinear = 1;
     shiftCount = 0;
+    maskFade.reset();
   }
 
   function update(deltaSeconds: number, input: PostureShiftUpdateInput): PostureShiftSample {
@@ -429,18 +434,22 @@ export function createPostureShiftController(
 
     const pFrom = POSTURE_PRESETS[fromPreset];
     const pTo = POSTURE_PRESETS[toPreset];
-    const masked = input.maskedBones;
+    // Xương bị khoá hoặc clip giành đầu thì phần lệch rút dần, không cắt ngay trong một khung.
+    const masked = new Set(input.maskedBones);
+    if (input.isHeadDrivenByClip) masked.add('neck').add('head');
+    maskFade.step(dt, masked);
 
     const hipsOffsetX =
-      masked?.has('hips') || activeWeight <= 0
+      activeWeight <= 0
         ? 0
-        : (pFrom.hipsOffsetX + (pTo.hipsOffsetX - pFrom.hipsOffsetX) * blendW) * activeWeight;
+        : (pFrom.hipsOffsetX + (pTo.hipsOffsetX - pFrom.hipsOffsetX) * blendW) * activeWeight
+          * maskFade.weight('hips');
 
     const boneOffsets: Partial<Record<IdleLifeBoneName, SoftenerEuler3>> = {};
     if (activeWeight > 0) {
       for (const bone of IDLE_LIFE_BONES) {
-        if (masked?.has(bone)) continue;
-        if (input.isHeadDrivenByClip && (bone === 'neck' || bone === 'head')) continue;
+        const shown = activeWeight * maskFade.weight(bone);
+        if (shown <= 0) continue;
         const a = pFrom.bones[bone];
         const b = pTo.bones[bone];
         if (!a && !b) continue;
@@ -450,9 +459,9 @@ export function createPostureShiftController(
         const bx = b?.[0] ?? 0;
         const by = b?.[1] ?? 0;
         const bz = b?.[2] ?? 0;
-        const rx = (ax + (bx - ax) * blendW) * activeWeight;
-        const ry = (ay + (by - ay) * blendW) * activeWeight;
-        const rz = (az + (bz - az) * blendW) * activeWeight;
+        const rx = (ax + (bx - ax) * blendW) * shown;
+        const ry = (ay + (by - ay) * blendW) * shown;
+        const rz = (az + (bz - az) * blendW) * shown;
         if (Math.abs(rx) > 1e-8 || Math.abs(ry) > 1e-8 || Math.abs(rz) > 1e-8) {
           boneOffsets[bone] = [rx, ry, rz];
         }
@@ -478,153 +487,12 @@ export function createPostureShiftController(
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-//  3. Bộ chọn cử động vặt không lặp (`createIdleFidgetScheduler`)
-// ═══════════════════════════════════════════════════════════════════════
-
-export interface IdleFidgetSchedulerOptions {
-  rng?: () => number;
-  pool?: readonly IdleFidgetDefinition[];
-  /** Số lượt gần nhất tuyệt đối không được lặp lại (mặc định `3`). */
-  recentWindow?: number;
-  initialMinS?: number;
-  initialMaxS?: number;
-  intervalMinS?: number;
-  intervalMaxS?: number;
-}
-
-export interface IdleFidgetScheduler {
-  /** Chọn ngay cử động kế tiếp từ danh sách clip đang nạp, bảo đảm không lặp trong `recentWindow`. */
-  pickNext: (availableClips: Iterable<LyraClipKey>) => LyraClipKey | null;
-  /** Tiến đồng hồ chờ rảnh; trả khoá clip khi đến hạn & đủ điều kiện, ngược lại `null`. */
-  update: (
-    deltaSeconds: number,
-    opts: { canTrigger: boolean; availableClips: Iterable<LyraClipKey> },
-  ) => LyraClipKey | null;
-  /** Gọi khi có tương tác/clip thật để đặt lại nhịp chờ, tránh fidget chen sát hội thoại. */
-  notifyActivity: () => void;
-  getRecentHistory: () => readonly LyraClipKey[];
-  reset: () => void;
-}
-
-export function createIdleFidgetScheduler(
-  options: IdleFidgetSchedulerOptions = {},
-): IdleFidgetScheduler {
-  const rng = options.rng ?? (() => Math.random()); // NOSONAR
-  const pool = options.pool && options.pool.length > 0 ? options.pool : KA6_IDLE_FIDGET_POOL;
-  const recentWindow =
-    options.recentWindow !== undefined && Number.isFinite(options.recentWindow)
-      ? Math.max(1, Math.floor(options.recentWindow))
-      : FIDGET_DEFAULT_RECENT_WINDOW;
-  const initialMinS = options.initialMinS ?? FIDGET_INITIAL_MIN_S;
-  const initialMaxS = options.initialMaxS ?? FIDGET_INITIAL_MAX_S;
-  const intervalMinS = options.intervalMinS ?? FIDGET_INTERVAL_MIN_S;
-  const intervalMaxS = options.intervalMaxS ?? FIDGET_INTERVAL_MAX_S;
-
-  let bag: LyraClipKey[] = [];
-  let recentHistory: LyraClipKey[] = [];
-  let countdownS = drawInRange(rng, initialMinS, initialMaxS);
-
-  function buildShuffledWeightedBag(availableSet: ReadonlySet<LyraClipKey>): LyraClipKey[] {
-    const items: LyraClipKey[] = [];
-    for (const def of pool) {
-      if (!availableSet.has(def.key)) continue;
-      const copies = Math.max(1, Math.floor(def.weight));
-      for (let i = 0; i < copies; i += 1) {
-        items.push(def.key);
-      }
-    }
-    // Fisher–Yates shuffle với RNG có thể gieo hạt
-    for (let i = items.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(safeUnitRng(rng) * (i + 1));
-      const tmp = items[i];
-      items[i] = items[j];
-      items[j] = tmp;
-    }
-    return items;
-  }
-
-  function pickNext(availableClips: Iterable<LyraClipKey>): LyraClipKey | null {
-    const availableSet = new Set<LyraClipKey>(availableClips);
-    const uniqueEligible = pool.filter((d) => availableSet.has(d.key)).map((d) => d.key);
-    if (uniqueEligible.length === 0) return null;
-
-    const effectiveWindow = Math.min(recentWindow, Math.max(0, uniqueEligible.length - 1));
-    const blocked = new Set<LyraClipKey>(
-      effectiveWindow > 0 ? recentHistory.slice(-effectiveWindow) : [],
-    );
-
-    const findEligibleIndex = (list: readonly LyraClipKey[]): number =>
-      list.findIndex((k) => availableSet.has(k) && !blocked.has(k));
-
-    let idx = findEligibleIndex(bag);
-    if (idx < 0) {
-      bag = buildShuffledWeightedBag(availableSet);
-      idx = findEligibleIndex(bag);
-    }
-
-    let chosen: LyraClipKey;
-    if (idx >= 0) {
-      chosen = bag.splice(idx, 1)[0];
-    } else {
-      // Dự phòng an toàn tuyệt đối nếu chỉ còn 1 clip duy nhất trong hệ thống
-      chosen = uniqueEligible[0];
-    }
-
-    if (effectiveWindow > 0) {
-      recentHistory.push(chosen);
-      if (recentHistory.length > effectiveWindow) {
-        recentHistory = recentHistory.slice(-effectiveWindow);
-      }
-    } else {
-      recentHistory = [chosen];
-    }
-    return chosen;
-  }
-
-  function notifyActivity(): void {
-    countdownS = drawInRange(rng, intervalMinS, intervalMaxS);
-  }
-
-  function reset(): void {
-    bag = [];
-    recentHistory = [];
-    countdownS = drawInRange(rng, initialMinS, initialMaxS);
-  }
-
-  function update(
-    deltaSeconds: number,
-    opts: { canTrigger: boolean; availableClips: Iterable<LyraClipKey> },
-  ): LyraClipKey | null {
-    const dt = Number.isFinite(deltaSeconds) && deltaSeconds > 0 ? Math.min(deltaSeconds, 0.1) : 0;
-    if (!opts.canTrigger || dt <= 0) {
-      return null;
-    }
-    countdownS -= dt;
-    if (countdownS > 0) {
-      return null;
-    }
-    const picked = pickNext(opts.availableClips);
-    countdownS = drawInRange(rng, intervalMinS, intervalMaxS);
-    return picked;
-  }
-
-  return {
-    pickNext,
-    update,
-    notifyActivity,
-    getRecentHistory: () => [...recentHistory],
-    reset,
-  };
-}
-
-// ═══════════════════════════════════════════════════════════════════════
 //  4. Lớp tổng hợp KA6 chạy cùng K210 (`createAvatarIdleLifeLayer`)
 // ═══════════════════════════════════════════════════════════════════════
 
 export interface AvatarIdleLifeLayerOptions {
   rng?: () => number;
   posture?: PostureShiftOptions;
-  fidget?: IdleFidgetSchedulerOptions;
   /** Tỉ lệ co lớp thở cộng thêm khi clip đang phát (`0..1`, mặc định `0.65`). */
   activeClipBreathScale?: number;
 }
@@ -638,8 +506,6 @@ export interface AvatarIdleLifeUpdateInput {
   isHeadDrivenByClip: boolean;
   /** Tập xương tiếp xúc hiện hành từ `aliveLayer.getMaskedBones()` (K210). */
   maskedBones?: ReadonlySet<string>;
-  /** Danh sách clip rảnh K207/K217 đã nạp sẵn trong `animation`. */
-  availableFidgets: Iterable<LyraClipKey>;
   /** Pha thở hiện hành `[0, 1]` từ K210 (nếu không truyền sẽ tự dùng chu kỳ 4 pha nội bộ). */
   breathPhase01?: number;
 }
@@ -653,15 +519,11 @@ export interface AvatarIdleLifeSample {
   readonly boneOffsets: Partial<Record<IdleLifeBoneName, SoftenerEuler3>>;
   /** Dịch ngang hông (mét) của lớp đổi tư thế (bằng `0` khi có clip hoặc xương `hips` bị khoá). */
   readonly hipsOffsetX: number;
-  /** Khoá clip fidget K207/K217 được kích hoạt ở khung này, hoặc `null`. */
-  readonly triggeredFidget: LyraClipKey | null;
   readonly posture: PostureShiftSample;
 }
 
 export interface AvatarIdleLifeLayer {
   update: (deltaSeconds: number, input: AvatarIdleLifeUpdateInput) => AvatarIdleLifeSample;
-  notifyActivity: () => void;
-  getRecentFidgets: () => readonly LyraClipKey[];
   reset: () => void;
 }
 
@@ -671,16 +533,16 @@ export function createAvatarIdleLifeLayer(
   const rng = options.rng ?? (() => Math.random()); // NOSONAR
   const clipBreathScale = clamp01(options.activeClipBreathScale ?? ACTIVE_CLIP_BREATH_SCALE);
   const postureCtrl = createPostureShiftController({ rng, ...options.posture });
-  const fidgetScheduler = createIdleFidgetScheduler({ rng, ...options.fidget });
 
   let breathClock = 0;
   let breathScaleLinear = 1; // 1 = rảnh (1.0×), 0 = đang phát clip (clipBreathScale)
+  const neckFade = createBoneFade();
 
   function reset(): void {
     breathClock = 0;
     breathScaleLinear = 1;
+    neckFade.reset();
     postureCtrl.reset();
-    fidgetScheduler.reset();
   }
 
   function update(
@@ -717,40 +579,33 @@ export function createAvatarIdleLifeLayer(
     const boneOffsets: Partial<Record<IdleLifeBoneName, SoftenerEuler3>> = {
       ...posture.boneOffsets,
     };
-    const neckMasked = Boolean(input.maskedBones?.has('neck'));
-    if (!input.isHeadDrivenByClip && !neckMasked && fourPhaseBreath01 > 0 && breathScale > 0) {
+    neckFade.step(dt, input.isHeadDrivenByClip || input.maskedBones?.has('neck') ? new Set(['neck']) : undefined);
+    const neckWeight = neckFade.weight('neck');
+    if (neckWeight > 0 && fourPhaseBreath01 > 0 && breathScale > 0) {
       const neckCounterX =
         fourPhaseBreath01 *
         BREATH_CHEST_AMPLITUDE_DEG *
         DEG_TO_RAD *
         NECK_BREATH_COUNTER_RATIO *
-        breathScale;
+        breathScale *
+        neckWeight;
       if (Math.abs(neckCounterX) > 1e-8) {
         const cur = boneOffsets.neck ?? ([0, 0, 0] as const);
         boneOffsets.neck = [cur[0] + neckCounterX, cur[1], cur[2]];
       }
     }
 
-    // 4. Lịch cử động vặt K207/K217 không lặp — tuyệt đối chỉ kích khi rảnh hoàn toàn
-    const triggeredFidget = fidgetScheduler.update(dt, {
-      canTrigger: input.isCalmIdle && !input.isClipPlaying,
-      availableClips: input.availableFidgets,
-    });
-
     return {
       breathScale,
       fourPhaseBreath01,
       boneOffsets,
       hipsOffsetX: posture.hipsOffsetX,
-      triggeredFidget,
       posture,
     };
   }
 
   return {
     update,
-    notifyActivity: () => fidgetScheduler.notifyActivity(),
-    getRecentFidgets: () => fidgetScheduler.getRecentHistory(),
     reset,
   };
 }

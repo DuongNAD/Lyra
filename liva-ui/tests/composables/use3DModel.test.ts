@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { use3DModel } from '../../src/composables/use3DModel';
 import * as THREE from 'three';
+import { stepAvatarGaze } from '../../src/utils/avatarGaze';
+
+vi.mock('../../src/utils/avatarGaze', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/utils/avatarGaze')>();
+  return { ...actual, stepAvatarGaze: vi.fn(actual.stepAvatarGaze) };
+});
 
 function createSeededRandom(seed: number): () => number {
   let s = seed >>> 0;
@@ -475,7 +481,7 @@ describe('use3DModel', () => {
       vrmInstance,
       {},
       undefined,
-      expect.objectContaining({ idle: '/animations/tripo/idle.vrma', greet: '/animations/tripo/greet_02.vrma' }),
+      expect.objectContaining({ bow: '/animations/tripo/bow.vrma', walk: '/animations/tripo/walk.vrma' }),
     );
 
     await model.loadAnimationClips({ walk: '/animations/custom-walk.vrma' });
@@ -507,6 +513,46 @@ describe('use3DModel', () => {
       vrmUpdate.mock.invocationCallOrder[0]
     );
     model.stopRenderLoop();
+  });
+
+  it('chạy lại vòng vẽ không gắn thêm listener visibilitychange', () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const model = use3DModel();
+    model.startRenderLoop();
+    model.stopRenderLoop();
+    model.startRenderLoop();
+    model.stopRenderLoop();
+    expect(addSpy.mock.calls.filter(([type]) => type === 'visibilitychange')).toHaveLength(1);
+    model.dispose();
+    addSpy.mockRestore();
+  });
+
+  it('đang ngắm đồ vật thì đầu không chạy theo mắt (khớp engine worker)', async () => {
+    const scene = new THREE.Object3D();
+    mockLoadGLTF.mockImplementation((_url, onLoad) => {
+      onLoad({
+        userData: {
+          vrm: {
+            scene,
+            humanoid: { getNormalizedBoneNode: vi.fn(() => null) },
+            expressionManager: { setValue: vi.fn(), getValue: vi.fn(), update: vi.fn() },
+            lookAt: { applier: { lookAt: vi.fn(), applyYawPitch: vi.fn() } },
+            update: vi.fn(),
+          },
+        },
+        scene,
+      });
+    });
+    const model = use3DModel();
+    await model.loadModel('models/avatar.vrm');
+    for (const inspecting of [false, true]) {
+      model.setInspecting(inspecting);
+      model.updateLookAt(20, 0);
+      vi.mocked(stepAvatarGaze).mockClear();
+      model.startRenderLoop();
+      model.stopRenderLoop();
+      expect(vi.mocked(stepAvatarGaze).mock.calls[0][3].headBusy).toBe(inspecting);
+    }
   });
 
   it('uses one frame delta for locomotion callbacks and skeleton animation', async () => {
@@ -1471,6 +1517,7 @@ describe('use3DModel', () => {
       });
 
       return {
+        applyYawPitch: vrmInstance.lookAt.applier.applyYawPitch,
         blinkHistory,
         happyHistory,
         stepFrames: (count: number, simStart = 1000) => {
@@ -1483,6 +1530,21 @@ describe('use3DModel', () => {
         },
       };
     }
+
+    it('mắt nhảy tới điểm nhìn mới trong ~80 ms (nối avatarGaze), không trôi theo lò xo', async () => {
+      vi.spyOn(Math, 'random').mockReturnValue(0.9);
+      const { stepFrames, applyYawPitch } = setupRenderVRM();
+      const model = use3DModel();
+      model.initRenderer(document.createElement('canvas'), 800, 600);
+      await model.loadModel('models/avatar.vrm');
+      model.updateLookAt(20, 0);
+      model.startRenderLoop();
+      stepFrames(2);
+      model.stopRenderLoop();
+      // Lò xo cũ sau 80 ms mới được ~8,5°.
+      expect(applyYawPitch.mock.calls.at(-1)?.[0]).toBeGreaterThan(14);
+      model.dispose();
+    });
 
     it('covers single-blink branch (Math.random >= 0.2) without double-blink', async () => {
       vi.spyOn(Math, 'random').mockReturnValue(0.9);
@@ -1558,23 +1620,6 @@ describe('use3DModel', () => {
       modelB.dispose();
     });
 
-    it('covers full updateMicroExpressions cycle (trigger, ramp, hold, fade out, reschedule)', async () => {
-      vi.spyOn(Math, 'random').mockReturnValue(0.1);
-      const { happyHistory, stepFrames } = setupRenderVRM();
-
-      const model = use3DModel();
-      model.initRenderer(document.createElement('canvas'), 800, 600);
-      await model.loadModel('models/avatar.vrm');
-
-      model.startRenderLoop();
-      // nextMicroExprAt = 5.8s, ramp = 0.12s, hold = 0.6s, fade = 0.24s -> 220 frames (8.8s)
-      stepFrames(220);
-      model.stopRenderLoop();
-
-      expect(happyHistory.some((val) => val > 0)).toBe(true);
-      expect(happyHistory[happyHistory.length - 1]).toBe(0);
-      model.dispose();
-    });
   });
 
   describe('U32: thứ tự resetUpperBodyRestPose trước animation.update và quyền sở hữu thân trên', () => {
@@ -1704,19 +1749,17 @@ describe('use3DModel', () => {
       expect(bones.get('head')!.rotation.x).toBeCloseTo(-0.18 * 0.6, 6);
       expect(bones.get('head')!.rotation.y).toBeCloseTo(Math.sin(Math.PI / 4) * 0.03, 6);
 
-      // Dangle với motionWeight = 0 vẫn áp góc uốn lưng +0.16 và chúc đầu -0.12
+      // Dangle: lớp đi/chạy đứng ngoài, dáng do avatarScruff đặt
       vi.spyOn(THREE.Clock.prototype, 'getDelta').mockReturnValue(0.016);
       animationIsUpperBodyDrivenByClipMock.mockReturnValue(false);
       animationUpdateMock.mockImplementation(() => {});
-      model.setDangleState(true, 0);
+      model.setDangleState(true);
       animationGetMotionWeightMock.mockReturnValue(0);
 
       model.startRenderLoop();
       model.stopRenderLoop();
 
-      // Dangle: spine giữ góc uốn lưng thuần +0.16 (thở K210 đã chuyển sang chest/upperChest, không đè lên spine)
-      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0.16, 6);
-      expect(bones.get('head')!.rotation.x).toBeCloseTo(-0.12, 6);
+      expect(bones.get('spine')!.rotation.x).toBeCloseTo(0, 6);
 
       model.dispose();
     });
@@ -1867,3 +1910,37 @@ describe('use3DModel', () => {
   });
 });
 
+
+describe('use3DModel — đổi trang phục', () => {
+  it('nạp hỏng giữ model cũ; đổi 10 lần chỉ còn một model, bộ cũ được giải phóng cả texture trong uniforms', async () => {
+    const { Object3D, Mesh, BoxGeometry, ShaderMaterial, Texture } = THREE;
+    const disposed = new Set<string>();
+    const makeGltf = (name: string) => {
+      const texture = new Texture();
+      texture.addEventListener('dispose', () => disposed.add(name));
+      const scene = new Object3D();
+      scene.name = name;
+      scene.add(new Mesh(new BoxGeometry(), new ShaderMaterial({ uniforms: { map: { value: texture } } })));
+      return { scene, userData: { vrm: { ...mockVRM, scene } } };
+    };
+    const model = use3DModel();
+    const root = () => model.scene.getObjectByName('bo-0')?.parent ?? null;
+
+    mockLoadGLTF.mockImplementationOnce((_p, onLoad) => onLoad(makeGltf('bo-0')));
+    await model.loadModel('models/vrm/a.vrm');
+    const avatarRoot = root()!;
+
+    mockLoadGLTF.mockImplementationOnce((_p, _l, _pr, onError) => onError(new Error('hỏng')));
+    await expect(model.loadModel('models/vrm/b.vrm')).rejects.toThrow('hỏng');
+    expect(avatarRoot.children.map((c) => c.name)).toEqual(['bo-0']);
+    expect(disposed.size).toBe(0);
+
+    for (let i = 1; i <= 10; i += 1) {
+      mockLoadGLTF.mockImplementationOnce((_p, onLoad) => onLoad(makeGltf(`bo-${i}`)));
+      await model.loadModel('models/vrm/a.vrm');
+    }
+    expect(avatarRoot.children.map((c) => c.name)).toEqual(['bo-10']);
+    expect(disposed.size).toBe(10);
+    model.dispose();
+  });
+});

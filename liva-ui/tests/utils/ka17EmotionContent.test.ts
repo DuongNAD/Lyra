@@ -373,12 +373,12 @@ describe('KA17 — Bộ điều phối chống nháy >= 1,5 s & hợp nhất 4 c
     expect(engine.setExpression).toHaveBeenLastCalledWith('happy');
     api.feedAvatarSpokenText('Chúc mừng, thật tuyệt vời!');
     expect(engine.setExpression).toHaveBeenLastCalledWith('happy', EMOTION_INTENSITY_BY_LEVEL.strong, undefined);
-    expect(engine.playGesture).toHaveBeenLastCalledWith('laugh');
+    expect(engine.playGesture).toHaveBeenLastCalledWith('laugh', 'model');
 
     // Sang lượt mới: câu không thẻ mang sắc thái tò mò -> kích `think_curious`
     api.resetAvatarEmotionStream();
     api.feedAvatarSpokenText('Thú vị đấy, để tôi xem.');
-    expect(engine.playGesture).toHaveBeenLastCalledWith('think_curious');
+    expect(engine.playGesture).toHaveBeenLastCalledWith('think_curious', 'model');
 
     // Khi đang suy nghĩ (isThinking=true): vẫn cập nhật nét mặt nhưng KHÔNG cắt ngang bằng clip cơ thể
     (engine.playGesture as ReturnType<typeof vi.fn>).mockClear();
@@ -396,7 +396,7 @@ describe('KA17 — Bộ điều phối chống nháy >= 1,5 s & hợp nhất 4 c
     isThinking.value = false;
     api.resetAvatarEmotionStream();
     api.feedAvatarSpokenText('Thật bất ngờ khi phát hiện lỗi này!');
-    expect(engine.playGesture).toHaveBeenLastCalledWith('surprised_react');
+    expect(engine.playGesture).toHaveBeenLastCalledWith('surprised_react', 'model');
 
     // Sang lượt mới: lời xin lỗi không thẻ -> sad mild (0.42) + `sad_comfort`
     api.resetAvatarEmotionStream();
@@ -406,7 +406,7 @@ describe('KA17 — Bộ điều phối chống nháy >= 1,5 s & hợp nhất 4 c
       EMOTION_INTENSITY_BY_LEVEL.mild,
       undefined
     );
-    expect(engine.playGesture).toHaveBeenLastCalledWith('sad_comfort');
+    expect(engine.playGesture).toHaveBeenLastCalledWith('sad_comfort', 'model');
 
     wrapper.unmount();
   });

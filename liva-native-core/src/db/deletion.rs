@@ -630,6 +630,78 @@ pub fn delete_conversation(
     })
 }
 
+/// Kiểm tra `delete_filter` trong `vector_dlq` có chứa đúng tên `domain` với ranh giới phân tách
+/// thật hay không (LD11-01: tránh `memory_owner:telegram:10` khớp nhầm vào
+/// `memory_owner:telegram:100`, `memory_owner:alice` khớp nhầm `memory_owner:alice@work`,
+/// `alice+1`, `alice/2`, `alice#x`, hay dấu kết hợp Unicode như `an\u{0301}`).
+fn delete_filter_matches_domain(filter: &str, domain: &str) -> bool {
+    if domain.is_empty() {
+        return false;
+    }
+    let is_before_boundary =
+        |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ',' | '(' | ';' | '=' | '{' | '[');
+    let is_after_boundary =
+        |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ')' | ';' | '}' | ']');
+    let mut offset = 0usize;
+    while let Some(rel) = filter[offset..].find(domain) {
+        let start = offset + rel;
+        let end = start + domain.len();
+        let before_ok = filter[..start]
+            .chars()
+            .next_back()
+            .is_none_or(is_before_boundary);
+        let after_ok = filter[end..].chars().next().is_none_or(is_after_boundary);
+        if before_ok && after_ok {
+            return true;
+        }
+        if let Some(ch) = filter[start..].chars().next() {
+            offset = start + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// Thu thập danh sách `rowid` trong `vector_dlq` khớp chính xác ranh giới định danh với một
+/// trong các `domains` trong cùng transaction (LD11-01).
+fn collect_matching_vector_dlq_rowids(
+    tx: &rusqlite::Transaction<'_>,
+    domains: &[&str],
+) -> Result<Vec<i64>, rusqlite::Error> {
+    let mut stmt = tx.prepare("SELECT rowid, delete_filter FROM vector_dlq")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut matched = Vec::new();
+    for row in rows {
+        let (rowid, filter) = row?;
+        if domains
+            .iter()
+            .any(|domain| delete_filter_matches_domain(&filter, domain))
+        {
+            matched.push(rowid);
+        }
+    }
+    Ok(matched)
+}
+
+/// Xoá đúng các `rowid` của `vector_dlq` đã đếm trước trong cùng transaction và kiểm số lượng.
+fn delete_vector_dlq_rowids(
+    tx: &rusqlite::Transaction<'_>,
+    rowids: &[i64],
+    expected: i64,
+) -> Result<(), rusqlite::Error> {
+    let mut deleted = 0usize;
+    for &rowid in rowids {
+        deleted += tx.execute("DELETE FROM vector_dlq WHERE rowid = ?1", [rowid])?;
+    }
+    if deleted as i64 != expected {
+        return Err(mismatch("vector_dlq", expected, deleted));
+    }
+    Ok(())
+}
+
 /// Xóa toàn bộ bộ nhớ cá nhân của subject local.
 ///
 /// Xóa toàn bộ dữ liệu của một subject (người dùng) theo owner domain.
@@ -646,7 +718,8 @@ pub fn delete_subject(
         ));
     }
 
-    let is_local = owner_id == "local";
+    // LD11-02: chấp nhận cả "local" lẫn chuỗi domain chuẩn "memory_owner:local".
+    let is_local = owner_id == "local" || owner_id == "memory_owner:local";
     let (owner_domain, legacy_domain) = if is_local {
         (
             "memory_owner:local".to_string(),
@@ -670,6 +743,12 @@ pub fn delete_subject(
 
     conn.execute_batch("PRAGMA secure_delete = ON;")?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+
+    let vector_dlq_rowids = if let Some(ref leg) = legacy_domain {
+        collect_matching_vector_dlq_rowids(&tx, &[owner_domain.as_str(), leg.as_str()])?
+    } else {
+        collect_matching_vector_dlq_rowids(&tx, &[owner_domain.as_str()])?
+    };
 
     let (
         events,
@@ -707,10 +786,7 @@ pub fn delete_subject(
                  SELECT eventId FROM events WHERE domain IN (?1, ?2)
              )",
         )?;
-        let vector_dlq = count_domains(
-            "SELECT COUNT(*) FROM vector_dlq
-             WHERE instr(delete_filter, ?1) > 0 OR instr(delete_filter, ?2) > 0",
-        )?;
+        let vector_dlq = vector_dlq_rowids.len() as i64;
         let conversations =
             count_domains("SELECT COUNT(*) FROM conversations WHERE owner_domain IN (?1, ?2)")?;
         let conversation_messages = count_domains(
@@ -766,10 +842,7 @@ pub fn delete_subject(
                  SELECT eventId FROM events WHERE domain = ?1
              )",
         )?;
-        let vector_dlq = count_domains(
-            "SELECT COUNT(*) FROM vector_dlq
-             WHERE instr(delete_filter, ?1) > 0",
-        )?;
+        let vector_dlq = vector_dlq_rowids.len() as i64;
         let conversations =
             count_domains("SELECT COUNT(*) FROM conversations WHERE owner_domain = ?1")?;
         let conversation_messages =
@@ -991,14 +1064,7 @@ pub fn delete_subject(
             if deleted as i64 != counts.dlq {
                 return Err(mismatch("dlq_consolidation", counts.dlq, deleted));
             }
-            let deleted = tx.execute(
-                "DELETE FROM vector_dlq
-                 WHERE instr(delete_filter, ?1) > 0 OR instr(delete_filter, ?2) > 0",
-                domains,
-            )?;
-            if deleted as i64 != counts.vector_dlq {
-                return Err(mismatch("vector_dlq", counts.vector_dlq, deleted));
-            }
+            delete_vector_dlq_rowids(&tx, &vector_dlq_rowids, counts.vector_dlq)?;
             for (table, expected) in [
                 ("vectors_fts", counts.vectors_fts),
                 ("vec_idx", counts.vec_idx),
@@ -1074,14 +1140,7 @@ pub fn delete_subject(
             if deleted as i64 != counts.dlq {
                 return Err(mismatch("dlq_consolidation", counts.dlq, deleted));
             }
-            let deleted = tx.execute(
-                "DELETE FROM vector_dlq
-                 WHERE instr(delete_filter, ?1) > 0",
-                domains,
-            )?;
-            if deleted as i64 != counts.vector_dlq {
-                return Err(mismatch("vector_dlq", counts.vector_dlq, deleted));
-            }
+            delete_vector_dlq_rowids(&tx, &vector_dlq_rowids, counts.vector_dlq)?;
             for (table, expected) in [
                 ("vectors_fts", counts.vectors_fts),
                 ("vec_idx", counts.vec_idx),
@@ -1312,5 +1371,221 @@ pub(crate) fn truncate_wal(conn: &Connection, operation: &str) -> bool {
             tracing::warn!(%error, %operation, "privacy deletion could not truncate WAL");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{DatabasePool, Fact};
+
+    #[test]
+    fn lg07_ld11_01_delete_subject_vector_dlq_does_not_cross_delete_prefix_tenant() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = DatabasePool::new(dir.path().join("ld11_01.db")).unwrap();
+        let conn = pool.writer.get().unwrap();
+
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+            ["domain = 'memory_owner:telegram:10'"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+            ["domain = 'memory_owner:telegram:100'"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+            [r#"{"domain":"memory_owner:telegram:10","vec":"a"}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+            [r#"{"domain":"memory_owner:telegram:100","vec":"b"}"#],
+        )
+        .unwrap();
+
+        let dry = delete_subject(&conn, "telegram:10", true).unwrap();
+        assert_eq!(
+            dry.counts.vector_dlq, 2,
+            "LD11-01: dry-run xoá telegram:10 chỉ được đếm đúng 2 dòng của telegram:10 (không chạm telegram:100)"
+        );
+
+        let report = delete_subject(&conn, "telegram:10", false).unwrap();
+        assert_eq!(
+            report.counts.vector_dlq, 2,
+            "LD11-01: xoá telegram:10 chỉ được xoá 2 dòng vector_dlq của telegram:10"
+        );
+
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM vector_dlq", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            remaining, 2,
+            "LD11-01: 2 dòng vector_dlq của telegram:100 phải còn nguyên vẹn"
+        );
+    }
+
+    #[test]
+    fn ld20_535_1_delete_subject_vector_dlq_respects_unicode_tenant_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = DatabasePool::new(dir.path().join("ld20_535_1.db")).unwrap();
+        let conn = pool.writer.get().unwrap();
+
+        for filter in [
+            "domain = 'memory_owner:an'",
+            "domain = 'memory_owner:anđ'",
+            r#"{"domain":"memory_owner:an","vec":"a"}"#,
+            r#"{"domain":"memory_owner:anđ","vec":"b"}"#,
+        ] {
+            conn.execute(
+                "INSERT INTO vector_dlq (delete_filter, status, retry_count) VALUES (?1, 'pending', 0)",
+                [filter],
+            )
+            .unwrap();
+        }
+
+        let dry = delete_subject(&conn, "an", true).unwrap();
+        assert_eq!(
+            dry.counts.vector_dlq, 2,
+            "LD20-535-1: dry-run xoá 'an' không được khớp nhầm tenant Unicode 'anđ'"
+        );
+
+        let report = delete_subject(&conn, "an", false).unwrap();
+        assert_eq!(
+            report.counts.vector_dlq, 2,
+            "LD20-535-1: xoá 'an' chỉ được xoá 2 dòng của 'memory_owner:an'"
+        );
+
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM vector_dlq", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            remaining, 2,
+            "LD20-535-1: 2 dòng vector_dlq của 'memory_owner:anđ' phải còn nguyên vẹn"
+        );
+    }
+
+    #[test]
+    fn lg07_ld11_02_delete_subject_memory_owner_local_deletes_local_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = DatabasePool::new(dir.path().join("ld11_02.db")).unwrap();
+        let crypto = crate::EncryptionEngine::new("ld11-02-local-delete-test-key-32");
+        let conn = pool.writer.get().unwrap();
+
+        let fact = Fact {
+            key: "lg07_local_fact".to_string(),
+            value: "Ha Noi".to_string(),
+            createdAt: "2026-12-20".to_string(),
+            updatedAt: "2026-12-20".to_string(),
+            ttlDays: None,
+            source: "user_explicit".to_string(),
+            category: Some("profile".to_string()),
+            importance: 0.8,
+            confidenceScore: 1.0,
+            sourceTurnId: None,
+            memory_strength: 1.0,
+            last_accessed_at: 0,
+            access_count: 0,
+        };
+        crate::db::set_fact(&conn, &crypto, &fact).unwrap();
+        conn.execute(
+            "INSERT INTO agent_checkpoints(thread_id, state_json) VALUES ('local-session-ld11', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO turn_layer_nodes(turnId, temporal_anchor, userMsg, aiReply, createdAt)
+             VALUES ('turn-ld11', 1, 'hi', 'hello', '2026-12-20')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events (eventId, timestamp, domain, category, consolidation_status)
+             VALUES ('ev-legacy-ld11', 1, 'memory_owner:legacy_unowned', 'conversation:c1', 'consolidated')",
+            [],
+        )
+        .unwrap();
+
+        let report = delete_subject(&conn, "memory_owner:local", false).unwrap();
+        assert_eq!(
+            report.counts.facts, 1,
+            "LD11-02: delete_subject('memory_owner:local') phải xoá facts cục bộ như 'local'"
+        );
+        assert_eq!(
+            report.counts.checkpoints, 1,
+            "LD11-02: delete_subject('memory_owner:local') phải xoá agent_checkpoints cục bộ"
+        );
+        assert_eq!(
+            report.counts.turns, 1,
+            "LD11-02: delete_subject('memory_owner:local') phải xoá turn_layer_nodes cục bộ"
+        );
+        assert_eq!(
+            report.counts.events, 1,
+            "LD11-02: delete_subject('memory_owner:local') phải dọn cả memory_owner:legacy_unowned"
+        );
+    }
+
+    #[test]
+    fn ld11_01_delete_filter_requires_real_delimiter_boundaries_for_special_chars() {
+        // Phải chặn hậu tố chứa ký tự đặc biệt hợp lệ trong owner_id như @, +, /, #, hoặc dấu kết hợp Unicode.
+        for non_match in [
+            "domain = 'memory_owner:alice@work'",
+            "domain = 'memory_owner:alice+1'",
+            "domain = 'memory_owner:alice/2'",
+            "domain = 'memory_owner:alice#x'",
+            "memory_owner:alice@work",
+        ] {
+            assert!(
+                !delete_filter_matches_domain(non_match, "memory_owner:alice"),
+                "LD11-01: 'memory_owner:alice' không được khớp nhầm '{non_match}'"
+            );
+        }
+        assert!(
+            !delete_filter_matches_domain("domain = 'memory_owner:an\u{0301}'", "memory_owner:an"),
+            "LD11-01: 'memory_owner:an' không được khớp nhầm dấu kết hợp U+0301"
+        );
+        for valid_match in [
+            "memory_owner:alice",
+            "domain = 'memory_owner:alice'",
+            "domain = \"memory_owner:alice\"",
+            "domain IN ('memory_owner:alice', 'memory_owner:bob')",
+            "domain=memory_owner:alice;",
+            "domain = memory_owner:alice AND kind = 'fact'",
+        ] {
+            assert!(
+                delete_filter_matches_domain(valid_match, "memory_owner:alice"),
+                "LD11-01: ranh giới hợp lệ phải khớp: '{valid_match}'"
+            );
+        }
+
+        // Kiểm chứng mức DB thật: xoá 'alice' không được xoá nhầm 'alice@work'.
+        let dir = tempfile::tempdir().unwrap();
+        let pool = DatabasePool::new(dir.path().join("ld11_01_at.db")).unwrap();
+        let conn = pool.writer.get().unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status) VALUES (?1, 'pending')",
+            ["domain = 'memory_owner:alice'"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_dlq (delete_filter, status) VALUES (?1, 'pending')",
+            ["domain = 'memory_owner:alice@work'"],
+        )
+        .unwrap();
+
+        let report = delete_subject(&conn, "alice", false).unwrap();
+        assert_eq!(
+            report.counts.vector_dlq, 1,
+            "LD11-01: xoá 'alice' chỉ được xoá đúng 1 dòng của 'memory_owner:alice'"
+        );
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM vector_dlq", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            remaining, 1,
+            "LD11-01: dòng vector_dlq của 'memory_owner:alice@work' phải còn nguyên vẹn"
+        );
     }
 }

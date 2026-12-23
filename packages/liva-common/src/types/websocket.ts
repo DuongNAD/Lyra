@@ -101,6 +101,7 @@ export type IpcClientCommand =
     | 'messenger:status'
     // Tích hợp & MCP
     | 'integrations:list'
+    | 'weather:current'
     | 'mcp:list_tools'
     | 'mcp_client:list_servers'
     | 'mcp_client:list_tools'

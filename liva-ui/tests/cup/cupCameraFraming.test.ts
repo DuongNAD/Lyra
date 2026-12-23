@@ -85,8 +85,8 @@ vi.mock('../../src/components/VRMEngine.vue', () => ({
         setCameraFraming: (mode: CupCameraFramingMode, coolRim?: boolean) =>
           engineSetCameraFraming(mode, coolRim),
         getCameraFramingSnapshot: () => engineMockFramingSnapshot,
-        setDangleState: (active: boolean, velocityX?: number) =>
-          engineSetDangleState(active, velocityX),
+        setDangleState: (active: boolean, pointer?: { x: number; y: number }) =>
+          engineSetDangleState(active, pointer),
         isLoaded: ref(true),
       });
       return () =>
@@ -683,7 +683,7 @@ describe('KA12 — cupCameraFraming (khung hình thích ứng bán thân FOV 22�
         __LIVA_CUP_MOCK__?: {
           getCameraFramingSnapshot: () => CupCameraFramingSnapshot | null;
           setCameraFraming: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
-          setDangleState: (active: boolean, velocityX?: number) => void;
+          setDangleState: (active: boolean, pointer?: { x: number; y: number }) => void;
         };
       }
     ).__LIVA_CUP_MOCK__;
@@ -692,8 +692,8 @@ describe('KA12 — cupCameraFraming (khung hình thích ứng bán thân FOV 22�
     expect(mockApi?.getCameraFramingSnapshot()?.configuredMode).toBe('bust');
     mockApi?.setCameraFraming('bust', true);
     expect(engineSetCameraFraming).toHaveBeenCalledWith('bust', true);
-    mockApi?.setDangleState(true, 120);
-    expect(engineSetDangleState).toHaveBeenCalledWith(true, 120);
+    mockApi?.setDangleState(true, { x: 0.5, y: 0.4 });
+    expect(engineSetDangleState).toHaveBeenCalledWith(true, { x: 0.5, y: 0.4 });
     wrapperQuery.unmount();
   });
 });
