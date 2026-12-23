@@ -75,7 +75,7 @@ import {
   createAvatarFxaaComposer,
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
-import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
+import { EmotionLayer, holdBackClashing, StateFaceYield } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
@@ -822,6 +822,7 @@ const ALIVE_BREATH_BONES = ['chest', 'upperChest', 'leftShoulder', 'rightShoulde
 const ALIVE_HEAD_BONES = ['neck', 'head'] as const;
 // Cảm xúc do LLM (SET_EXPRESSION) hoặc phản ứng ngắn (TRIGGER_MOTION): lên, giữ, tự tắt.
 const emotionLayer = new EmotionLayer();
+const stateFaceYield = new StateFaceYield();
 const faceLife = createFaceLife();
 // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
 const mood = new AvatarMood();
@@ -1271,6 +1272,15 @@ function updateFaceLife(delta: number) {
     vrm.expressionManager,
   );
   holdBackClashing(vrm.expressionManager, mood.lingering());
+  // Đang nghe, nghĩ, chờ xác nhận thì mặt tâm trạng nhường; lớp này ghi sau mọi lớp mặt khác.
+  const signals = director.memory().signals;
+  const talking = signals.speaking || isAudioActive || proceduralLipSyncActive;
+  stateFaceYield.update(
+    delta,
+    !talking && !faceTrackingActive && Boolean(signals.thinking || signals.listening || signals.pending),
+    vrm?.expressionManager,
+    talking ? 0 : (lastBehaviorSample?.browRaise ?? 0),
+  );
 }
 
 function updateEyeSaccades(delta: number) {
