@@ -57,6 +57,11 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
     return useVoicePipeline(options);
   }
 
+  function chooseMic(name: string) {
+    localStorage.setItem('liva_voice_input_device_id', 'abc');
+    localStorage.setItem('liva_voice_input_device_name', JSON.stringify({ id: 'abc', name }));
+  }
+
   it('không mở micro của WebView; âm thô đi tới core, âm sạch đi tới bộ đánh thức', async () => {
     const voice = await pipeline();
     await voice.startPipeline();
@@ -113,11 +118,7 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
   });
 
   it('micro đã chọn bị rút ra thì dùng micro mặc định và báo cho người dùng', async () => {
-    localStorage.setItem('liva_voice_input_device_id', 'abc');
-    localStorage.setItem(
-      'liva_voice_input_device_name',
-      JSON.stringify({ id: 'abc', name: 'Micro USB' })
-    );
+    chooseMic('Micro USB');
     const { NativeMicStartError } = await import('../../src/utils/nativeMic');
     startNativeMic.mockRejectedValueOnce(new NativeMicStartError('no-device', ''));
     const voice = await pipeline();
@@ -125,6 +126,60 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
     expect(startNativeMic.mock.calls.map(([name]) => name)).toEqual(['Micro USB', null]);
     expect(voice.isReady.value).toBe(true);
     expect(voice.inputDeviceFallbackNotice.value).not.toBe('');
+  });
+
+  it('micro mặc định cũng không mở được thì báo lỗi, không báo đã chuyển micro', async () => {
+    chooseMic('Micro USB');
+    const { NativeMicStartError } = await import('../../src/utils/nativeMic');
+    startNativeMic
+      .mockRejectedValueOnce(new NativeMicStartError('no-device', ''))
+      .mockRejectedValueOnce(new NativeMicStartError('failure', 'Không mở được micro'));
+    const voice = await pipeline();
+    await expect(voice.startPipeline()).rejects.toThrow('Không mở được micro');
+    expect(startNativeMic.mock.calls.map(([name]) => name)).toEqual(['Micro USB', null]);
+    expect(voice.pipelineErrorKind.value).toBe('failure');
+    expect(voice.pipelineError.value).toBe('Không mở được micro');
+    expect(voice.inputDeviceFallbackNotice.value).toBe('');
+    expect(voice.isReady.value).toBe(false);
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('người dùng đã tắt thì lỗi mở micro đến muộn không hiện ra', async () => {
+    chooseMic('Micro USB');
+    const { NativeMicStartError } = await import('../../src/utils/nativeMic');
+    const gone = new NativeMicStartError('no-device', '');
+    // Lần 1 tắt trong lúc mở micro đã chọn, lần 2 tắt trong lúc thử micro mặc định.
+    for (const failuresBeforeStop of [0, 1]) {
+      startNativeMic.mockReset();
+      if (failuresBeforeStop) startNativeMic.mockRejectedValueOnce(gone);
+      let fail: (err: unknown) => void = () => {};
+      startNativeMic.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+      const voice = await pipeline();
+      const starting = voice.startPipeline();
+      await vi.waitFor(() =>
+        expect(startNativeMic).toHaveBeenCalledTimes(failuresBeforeStop + 1)
+      );
+      await voice.stopPipeline();
+      fail(gone);
+      await starting;
+      expect(startNativeMic).toHaveBeenCalledTimes(failuresBeforeStop + 1);
+      expect(voice.pipelineError.value).toBe('');
+      expect(voice.state.value).toBe('OFF');
+    }
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('tên micro đã lưu bị hỏng thì tra lại tên', async () => {
+    localStorage.setItem('liva_voice_input_device_id', 'abc');
+    localStorage.setItem('liva_voice_input_device_name', '{hỏng');
+    getUserMedia.mockResolvedValue({ getTracks: () => [{ label: 'Micro USB', stop: vi.fn() }] });
+    const voice = await pipeline();
+    await voice.startPipeline();
+    expect(startNativeMic).toHaveBeenCalledWith('Micro USB', expect.any(Function));
+    expect(JSON.parse(localStorage.getItem('liva_voice_input_device_name') ?? '')).toEqual({
+      id: 'abc',
+      name: 'Micro USB',
+    });
   });
 
   it('không tra được tên micro đã chọn thì để WebView mở đúng micro đó', async () => {
