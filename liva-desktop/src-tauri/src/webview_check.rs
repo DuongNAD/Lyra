@@ -45,6 +45,22 @@ mod tests {
         }
     }
 
+    /// WebView2 gọi lệnh Rust qua `http://ipc.localhost` (macOS, Linux dùng `ipc:`). CSP chặn địa chỉ
+    /// này thì mọi lệnh rơi về đường dự phòng `postMessage`.
+    #[test]
+    fn csp_cho_phep_duong_goi_lenh_cua_windows() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("JSON hợp lệ");
+        let csp = config["app"]["security"]["csp"].as_str().expect("có CSP");
+        let connect = csp
+            .split(';')
+            .find(|part| part.trim().starts_with("connect-src "))
+            .expect("có connect-src");
+        for source in ["ipc:", "http://ipc.localhost"] {
+            assert!(connect.split_whitespace().any(|s| s == source), "{connect}");
+        }
+    }
+
     #[test]
     fn kiem_truoc_khi_mo_du_lieu() {
         let source = include_str!("lib.rs");

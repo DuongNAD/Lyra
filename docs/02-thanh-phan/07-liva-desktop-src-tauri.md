@@ -50,7 +50,7 @@ Ba capability gắn đúng một cửa sổ mỗi cái (`liva-desktop/src-tauri/
 
 Lớp thứ hai nằm ở lõi: `native_ipc_call` đổi label cửa sổ thành `CommandPrincipal` (`TauriWidget`, `TauriDashboard`, `TauriSetup`) rồi đối chiếu danh sách lệnh cho phép (`liva-desktop/src-tauri/src/lib.rs#authorize_tauri_principal`, `liva-native-core/src/authorization/mod.rs#authorize_command`). Cửa sổ `setup` chỉ gọi được `setup:status`, `setup:paths`, `setup:fetch`, `setup:set_models_dir` (`liva-native-core/src/authorization/mod.rs#SETUP_COMMANDS`). Các lệnh `voice_*` còn tự từ chối mọi cửa sổ khác `widget` (`liva-desktop/src-tauri/src/lib.rs#voice_subscribe`), và ba lệnh `vault_secret_*` tự từ chối mọi cửa sổ khác `dashboard` phía Rust.
 
-CSP (`liva-desktop/src-tauri/tauri.conf.json:51`): `default-src 'self'`; `connect-src` chỉ gồm `'self'`, `ipc:` và Vite dev server `http://localhost:5173` / `ws://localhost:5173` (HMR khi chạy `tauri dev`, không phải lõi); `script-src`/`style-src` `'self'`; `img-src 'self' asset: data:`; `object-src 'none'`; `frame-ancestors 'none'`.
+CSP (`liva-desktop/src-tauri/tauri.conf.json:51`): `default-src 'self'`; `connect-src` chỉ gồm `'self'`, đường gọi lệnh Rust (`ipc:`, trên Windows là `http://ipc.localhost`) và Vite dev server `http://localhost:5173` / `ws://localhost:5173` (HMR khi chạy `tauri dev`, không phải lõi); `script-src`/`style-src` `'self'`; `img-src 'self' asset: data:`; `object-src 'none'`; `frame-ancestors 'none'`.
 
 ## 4. Click xuyên qua widget (Ghost Mode)
 
