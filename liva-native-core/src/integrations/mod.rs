@@ -1,3 +1,4 @@
+mod dia_danh;
 pub mod geolocation;
 pub mod messenger;
 pub mod os_control;
