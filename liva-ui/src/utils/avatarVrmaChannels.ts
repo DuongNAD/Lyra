@@ -922,3 +922,56 @@ export function createSpringBoneDtStepper(
     },
   };
 }
+
+/** Độ hở môi của từng biểu cảm so với `aa` = 1, đo trên morph của Lyra. */
+export const MOUTH_OPENNESS: Readonly<Record<string, number>> = {
+  aa: 1, oh: 0.69, happy: 0.68, happy_mouth: 0.68, ee: 0.6, surprised: 0.53, surprised_mouth: 0.53,
+  ou: 0.48, happy_mouth_R: 0.36, happy_mouth_L: 0.31, ih: 0.29,
+};
+
+/** Không nói thì không há miệng: ngưỡng độ hở cho phép, và mức co về khi vượt. */
+export const CLOSED_MOUTH_LIMIT = 0.1;
+const CLOSED_MOUTH_TARGET = 0.03;
+
+/**
+ * Clip giữ nguyên miệng: dáng chủ dự án đã duyệt, và clip mà há/chu miệng chính là động tác
+ * (ngáp, thổi tóc, thổi cho mát).
+ */
+export const MOUTH_KEPT_CLIPS: ReadonlySet<string> = new Set([
+  'hands_on_hips', 'lyra_apologize', 'lyra_bow_thanks', 'lyra_startle', 'lyra_warm_hands', 'lyra_happy_v2',
+  'lyra_shrug_dunno', 'lyra_wave_hello', 'lyra_thinking', 'lyra_thinking_chin_rest', 'lyra_talk_idle',
+  'lyra_listen_attentive', 'lyra_rain_catch', 'lyra_sad_comfort',
+  'lyra_yawn', 'lyra_idle_blow_hair', 'lyra_fan_hot',
+]);
+
+/** Độ hở miệng tại giây `timeS` do các kênh biểu cảm của clip. */
+export function clipMouthOpening(channels: VrmaAuxChannels, timeS: number): number {
+  return Object.entries(channels.expressions).reduce(
+    (sum, [name, track]) => sum + (MOUTH_OPENNESS[name] ?? 0) * clamp01(sampleScalarTrack(track, timeS, false)), 0);
+}
+
+/**
+ * Co các kênh mở miệng của clip cho độ hở không quá `CLOSED_MOUTH_LIMIT`. Phần `happy` bỏ đi được trả
+ * bằng `smile_soft` (cười khép môi) khi model có. Khẩu hình lúc nói chạy riêng nên không bị ảnh hưởng.
+ */
+export function closeClipMouth(channels: VrmaAuxChannels, hasSmileSoft: boolean): VrmaAuxChannels {
+  const tracks = Object.entries(channels.expressions);
+  const times = tracks.filter(([name]) => MOUTH_OPENNESS[name]).flatMap(([, track]) => track.times);
+  const peak = times.reduce((max, time) => Math.max(max, clipMouthOpening(channels, time)), 0);
+  if (peak <= CLOSED_MOUTH_LIMIT) return channels;
+  const keep = CLOSED_MOUTH_TARGET / peak;
+  const expressions = Object.fromEntries(tracks.map(([name, track]) => [name, MOUTH_OPENNESS[name]
+    ? { times: track.times, values: track.values.map((v) => v * keep) }
+    : track]));
+  const happy = channels.expressions.happy;
+  if (happy && hasSmileSoft) {
+    const smile = channels.expressions.smile_soft;
+    const at = [...new Set([...happy.times, ...(smile?.times ?? [])])].sort((a, b) => a - b);
+    expressions.smile_soft = {
+      times: at,
+      values: at.map((time) => clamp01(Math.max(
+        smile ? sampleScalarTrack(smile, time, false) : 0, sampleScalarTrack(happy, time, false)))),
+    };
+  }
+  return { ...channels, expressions };
+}
