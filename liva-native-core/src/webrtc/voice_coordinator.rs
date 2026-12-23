@@ -628,6 +628,7 @@ impl VoiceCoordinator {
                                     }
                                     let mut stt = state_wake.stt.blocking_lock();
                                     stt.transcribe_for_wake(&audio_for_stt)
+                                        .map(|h| h.map(|h| h.text))
                                 })
                                 .await;
 
@@ -747,6 +748,7 @@ impl VoiceCoordinator {
                             }
                             let mut stt = state_wake.stt.blocking_lock();
                             stt.transcribe_for_wake(&audio_for_stt)
+                                .map(|h| h.map(|h| h.text))
                         })
                         .await;
 
@@ -804,13 +806,25 @@ impl VoiceCoordinator {
                 let transcript = tokio::task::spawn_blocking(move || {
                     let mut stt = state_probe.stt.blocking_lock();
                     stt.transcribe_for_wake(&audio_for_stt)
+                        .map(|heard| (heard, audio_for_stt))
                 })
                 .await;
 
-                match transcript {
-                    Ok(Ok(Some(text))) => Some(text),
-                    _ => None,
+                let Ok(Ok((Some(heard), audio))) = transcript else {
+                    return None;
+                };
+                // Widget bỏ hết đoạn đã đem đi hỏi khi trúng tên, nên câu lệnh nói liền sau tên phải
+                // vào đường mic từ đây, trước khi widget biết để gửi mic tiếp.
+                if let Some(command) = heard.command_at.and_then(|at| audio.get(at..))
+                    && self
+                        .wake_gate
+                        .lock()
+                        .is_ok_and(|g| g.matches_phrase(&heard.text))
+                    && let Err(e) = self.ingest_opened_mic_chunk(seq_id, command.to_vec()).await
+                {
+                    error!("Không đưa được câu lệnh sau tên gọi vào đường mic: {e}");
                 }
+                Some(heard.text)
             },
         )
         .await
@@ -1433,6 +1447,70 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn state_with_stt(stt: crate::stt::SttManager) -> Arc<AppState> {
+        let capturer = Arc::new(crate::vision::capture::MockScreenCapturer::new(
+            8,
+            8,
+            crate::vision::capture::PixelFormat::Rgba,
+        ));
+        Arc::new(AppState {
+            db: crate::db::DatabasePool::new_in_memory().expect("in-memory db"),
+            crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
+            stt: tokio::sync::Mutex::new(stt),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                capturer,
+                crate::vision::VisionConfig::default(),
+            )),
+            embedder: AppState::empty_embedder(),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        })
+    }
+
+    /// Câu lệnh nói liền sau tên phải vào đường mic; gọi tên không thôi, hay cụm không phải tên gọi,
+    /// thì không được đẩy gì vào.
+    #[tokio::test]
+    async fn wake_probe_feeds_the_command_said_after_the_name() {
+        use crate::stt::{WakeHeard, test_support::manager_hearing};
+        use crate::wake::{WakeGate, WakeMode};
+
+        for (text, command_at, fed) in [
+            ("Hey Lyra", Some(8_000), true),
+            ("Hey Lyra", None, false),
+            ("Hey Lyra", Some(99_999), false),
+            ("Mở nhạc đi", Some(8_000), false),
+        ] {
+            let (stt, _) = manager_hearing(WakeHeard {
+                text: text.to_string(),
+                command_at,
+            });
+            let state = state_with_stt(stt);
+            let coordinator = VoiceCoordinator::new(state, "wake-command".to_string()).await;
+            *coordinator.wake_gate.lock().unwrap() =
+                WakeGate::for_mode_for_test(WakeMode::AsrPrefix, 0.58);
+
+            let resp = coordinator
+                .evaluate_wake_probe(1, vec![0.0; 32_000])
+                .await
+                .unwrap();
+            assert_eq!(resp.matched, text == "Hey Lyra");
+            // Chỉ khối mic đã mở mới đánh thức cổng.
+            assert_eq!(
+                coordinator.wake_gate.lock().unwrap().is_awake(),
+                fed,
+                "{text} {command_at:?}"
+            );
+        }
     }
 
     #[tokio::test]
