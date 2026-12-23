@@ -147,12 +147,6 @@ fn finish_streamed_completion_with_tracker(
     Ok(text)
 }
 
-/// Áp `ExecPolicy` của tool mà LLM đã chọn và trả tên nút kế tiếp.
-///
-/// `Auto` → chạy qua `mcp_tool_exec`. `ProposeOnly` (ask) → ghi câu "hỏi" của
-/// sổ sự kiện gắn `turn_id`, đưa đề xuất vào hội thoại, KHÔNG chạy; lõi chưa có
-/// đường để người dùng chấp nhận/từ chối đề xuất tool nên câu hỏi được đóng
-/// bằng `expired` khi quá hạn. `Block` → không chạy.
 /// Công cụ có sẵn chỉ đọc, chạy lại được. Công cụ khác đều coi là có tác dụng phụ.
 fn is_read_only_tool(server: &str, name: &str) -> bool {
     server == crate::llm::tool_calling::NATIVE_SERVER
@@ -164,6 +158,12 @@ fn is_read_only_tool(server: &str, name: &str) -> bool {
 
 const TURN_DROPPED: &str = "LLM cancelled: turn merged into the next utterance";
 
+/// Áp `ExecPolicy` của tool mà LLM đã chọn và trả tên nút kế tiếp.
+///
+/// `Auto` → chạy qua `mcp_tool_exec`. `ProposeOnly` (ask) → ghi câu "hỏi" của
+/// sổ sự kiện gắn `turn_id`, đưa đề xuất vào hội thoại, KHÔNG chạy; lõi chưa có
+/// đường để người dùng chấp nhận/từ chối đề xuất tool nên câu hỏi được đóng
+/// bằng `expired` khi quá hạn. `Block` → không chạy.
 pub(crate) async fn ap_dung_chinh_sach_tool(
     ss: &AppState,
     turn_id: &str,

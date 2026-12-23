@@ -2512,7 +2512,6 @@ impl WebRTCActor {
         self.pending_barge_in = None;
         self.suspended_turn = None;
         self.resumed_full_reply = None;
-        self.merge.close();
         self.tracker.keep_turn();
         self.tracker
             .mark_cancel_reason(reason == VoiceCancelReason::BargeIn);
@@ -2523,6 +2522,8 @@ impl WebRTCActor {
         self.session_id += 1;
         self.active_session_id
             .store(self.session_id, std::sync::atomic::Ordering::SeqCst);
+        // Sau khi tăng epoch: thả sớm hơn thì tiếng đang giữ của lượt cũ lọt ra.
+        self.merge.close();
         // Lấy sở hữu tracker của lượt bị huỷ ngay sau khi tăng epoch (ack cũ bị bỏ
         // nên snapshot `heard_reply` lúc này là cuối cùng).
         let cancelled_tracker = std::mem::take(&mut self.tracker);

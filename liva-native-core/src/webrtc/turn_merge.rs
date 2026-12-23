@@ -20,8 +20,9 @@ pub const MERGE_MAX_GAP: Duration = Duration::from_secs(4);
 /// Trần âm thanh của một lượt đã ghép, để thời gian chép lại và bộ nhớ không tăng mãi.
 pub const MERGE_MAX_SAMPLES: usize = 30 * 16_000;
 
-/// Trần thời gian giữ tiếng đầu, phòng khi mất sự kiện dứt lời.
-const HOLD_MAX: Duration = Duration::from_secs(30);
+/// Trần thời gian giữ tiếng đầu: người nói tiếp lâu hơn, tivi nói liên tục, hoặc mất sự kiện dứt
+/// lời. Hết trần thì xử như ngắt lời thường. Chọn tay, chưa đo: đủ cho một câu nói tiếp dài.
+const HOLD_MAX: Duration = Duration::from_secs(12);
 
 /// Sức chứa kênh chữ khi bật ghép: tiếng bị giữ thì model vẫn sinh tiếp, không được nghẽn.
 pub const HELD_TOKEN_CAPACITY: usize = 4096;
@@ -179,7 +180,8 @@ impl TurnMerge {
         self.open.as_ref().is_some_and(|o| o.text.is_some())
     }
 
-    /// Nối lượt đang mở với đoạn `id` và mọi đoạn sau nó.
+    /// Nối lượt đang mở với đoạn `id` và mọi đoạn sau nó. Tiếng của lượt cũ vẫn bị giữ tới
+    /// [`Self::close`], gọi sau khi epoch đã tăng.
     pub fn take_merged(&mut self, id: u64, segment_text: &str) -> Option<MergedTurn> {
         let open = self.open.take()?;
         let mut audio = open.audio;
@@ -188,7 +190,6 @@ impl TurnMerge {
             audio.extend_from_slice(&segment.audio);
             ended_at = segment.ended_at;
         }
-        self.hold.store(false, Ordering::SeqCst);
         // Lượt mở chưa có chữ (chính nó là lượt ghép đang chép): thứ cần thay là lượt trước nữa.
         let replaces = match &open.text {
             Some(text) => Some(Replaced {
