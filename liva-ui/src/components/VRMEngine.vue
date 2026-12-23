@@ -814,7 +814,7 @@ const initEngine = async () => {
 const isAvatarDragging = ref(false);
 let dragStartPos = { x: 0, y: 0 };
 /** Cốc: đợi rơi và đáp xong mới đi về chỗ quen. */
-const HOME_AFTER_DROP_MS = 1600;
+const HOME_AFTER_DROP_MS = 2000;
 let homeTimer: ReturnType<typeof setTimeout> | null = null;
 let lastPointerX = 0;
 function dockToCorner(corner: 'left' | 'right' | 'auto' = 'auto') {

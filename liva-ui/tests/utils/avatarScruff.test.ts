@@ -8,6 +8,7 @@ import {
   SEGMENTS,
   FALL_SPRING_SPEED,
   followSprings,
+  GRAVITY_MS2,
   lockPhase,
   WIGGLE_EVERY_S,
   createPendulum,
@@ -338,6 +339,25 @@ describe('avatarScruff: nhịp thời gian và thả', () => {
     const tail = new Vector3();
     followSprings([{ _currentTail: tail, _prevTail: tail }], new Vector3(0, 0.001, 0), 0.01);
     expect(tail.length()).toBe(0);
+  });
+
+  it('rơi đúng gia tốc trọng trường theo cỡ nhân vật, màn to nhỏ như nhau', () => {
+    for (const [scale, width, height] of [[0.48, 1280, 720], [1, 1920, 1032]] as const) {
+      const rig = makeRig(scale, width, height);
+      const scruff = createScruff();
+      play(rig, scruff, 1, 60, still(0.5, 0.15));
+      scruff.set(false);
+      const ys: number[] = [];
+      for (let i = 0; i < 12; i += 1) {
+        frame(rig, scruff, 1 / 60);
+        ys.push(rig.root.position.y);
+      }
+      expect(scruff.phase()).toBe('fall');
+      for (let i = 4; i < ys.length; i += 1) {
+        const accel = (ys[i]! - 2 * ys[i - 1]! + ys[i - 2]!) * 3600;
+        expect(accel).toBeCloseTo(-GRAVITY_MS2 * scale, 1);
+      }
+    }
   });
 
   it('thả sát đất chỉ đặt chân xuống nhẹ', () => {
