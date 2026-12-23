@@ -376,6 +376,13 @@ pub struct TurnAudioBuffer {
 }
 
 impl TurnAudioBuffer {
+    /// Âm thanh giữ lại trước `SpeechStart`, đủ cho phụ âm nhẹ đầu câu ("th", "ph") mà VAD chưa
+    /// nhận ra. So với 96 ms, số câu sai từ đầu giảm ở cả bốn cặp đo, tổng 52 xuống 46 trên 200
+    /// (FLEURS vi, 23/12/2026); tỉ lệ sai chung gần như không đổi.
+    pub const PRE_ROLL_SAMPLES: usize = 16_000 * 4 / 10; // 400 ms @ 16kHz
+    /// Khi Lyra đang nói thì giữ ít thôi: phần trước tiếng người dùng là tiếng Lyra còn sót trong mic.
+    pub const PRE_ROLL_WHILE_SPEAKING_SAMPLES: usize = 1536; // 96 ms @ 16kHz
+
     pub const MAX_TURN_SAMPLES: usize = 16_000 * 20; // 20 seconds @ 16kHz
     pub const MIN_TURN_SAMPLES: usize = 16_000 / 10; // 100ms @ 16kHz (1600 samples)
 
@@ -567,6 +574,12 @@ impl TurnAudioBuffer {
             None => Vec::new(),
         };
         self.ingest(chunk, &events).into_iter().next()
+    }
+
+    /// Bỏ bớt phần âm cũ nhất, chỉ giữ `max_samples` mẫu trước tiếng nói sắp tới.
+    pub fn trim_pre_roll(&mut self, max_samples: usize) {
+        let excess = self.pre_roll.len().saturating_sub(max_samples);
+        self.pre_roll.drain(..excess);
     }
 
     fn push_pre_roll(&mut self, chunk: &[f32]) {
@@ -943,6 +956,19 @@ mod tests {
             !Arc::ptr_eq(&aec_a, &aec_b),
             "TTS render/capture state must be owned by one WebSocket only"
         );
+    }
+
+    #[test]
+    fn cat_bot_pre_roll_giu_phan_moi_nhat() {
+        let mut buffer = TurnAudioBuffer::new(6_400);
+        buffer.ingest(&vec![0.1; 4_000], &[]);
+        buffer.ingest(&vec![0.2; 1_000], &[]);
+        buffer.trim_pre_roll(1_536);
+        buffer.ingest(&vec![0.5; 1_600], &[VadEvent::SpeechStart]);
+
+        let turn = buffer.force_end().expect("có lượt nói");
+        assert_eq!(turn.len(), 1_536 + 1_600);
+        assert_eq!((turn[535], turn[536], turn[1_536]), (0.1, 0.2, 0.5));
     }
 
     #[test]

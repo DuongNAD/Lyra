@@ -247,7 +247,7 @@ impl VoiceCoordinator {
             async_sink,
         );
 
-        let mut turn_buffer = TurnAudioBuffer::new(1536);
+        let mut turn_buffer = TurnAudioBuffer::new(TurnAudioBuffer::PRE_ROLL_SAMPLES);
         // R5-3: tắt mặc định (`LIVA_TURN_EXTEND_ENABLED`), chưa đo trên giọng thật.
         turn_buffer.set_turn_extension(
             crate::webrtc::turn_taking::turn_extend_enabled(),
@@ -284,6 +284,28 @@ impl VoiceCoordinator {
         if let Ok(mut guard) = self.event_sink.write() {
             *guard = Some(sink);
         }
+    }
+
+    /// Nạp sẵn model nghe và giọng đọc ở nền. Gọi khi mở mic và khi vừa nghe thấy tiếng nói; model
+    /// đã nạp rồi thì gần như không tốn gì.
+    pub fn warm_up_models(&self) {
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let warm_up_tts = state
+                .tts
+                .try_lock()
+                .ok()
+                .and_then(|tts| tts.as_ref().map(|tts| tts.warm_up()));
+            if let Some(warm_up_tts) = warm_up_tts {
+                warm_up_tts();
+            }
+        });
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            if let Ok(mut stt) = state.stt.try_lock() {
+                stt.warm_up();
+            }
+        });
     }
 
     /// Clear the registered event sink callback.
@@ -426,6 +448,9 @@ impl VoiceCoordinator {
                 .turn_audio
                 .lock()
                 .map_err(|_| "TurnAudioBuffer lock poisoned".to_string())?;
+            if self.pipeline_handle.state() == PipelineState::TtsSpeaking {
+                turn_guard.trim_pre_roll(TurnAudioBuffer::PRE_ROLL_WHILE_SPEAKING_SAMPLES);
+            }
             turn_guard.ingest(&cleaned_samples, &vad_events)
         };
 
@@ -450,6 +475,7 @@ impl VoiceCoordinator {
                     }
                     let is_awake = self.wake_gate.lock().map(|g| g.is_awake()).unwrap_or(true);
                     if is_awake {
+                        self.warm_up_models();
                         if let Err(e) = self.pipeline_handle.on_vad_start() {
                             error!("Failed on_vad_start: {e}");
                         }
