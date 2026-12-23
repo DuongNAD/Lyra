@@ -19,6 +19,7 @@
 //! 3. **Hạn chờ cứng.** Một tool treo sẽ kéo theo cả lượt chat, và bài học
 //!    `smart_home` trong dự án này là fail-closed nhanh hơn fail-silent chậm.
 
+use super::dia_danh;
 pub use liva_core_types::WeatherArgs;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -147,12 +148,16 @@ fn loi_mang(ngu_canh: &str, e: impl std::fmt::Display) -> String {
     )
 }
 
-/// Tra toạ độ từ tên địa điểm.
+/// Tra toạ độ từ tên địa điểm. Địa danh Việt Nam hay hỏi có sẵn toạ độ nên không phải gọi mạng.
 async fn tim_toa_do(client: &reqwest::Client, ten: &str) -> Result<(f64, f64, String), String> {
+    if let Some(co_san) = dia_danh::tra(ten) {
+        return Ok(co_san);
+    }
+    let ten = dia_danh::ten_quoc_te(ten).unwrap_or(ten);
     let url = "https://geocoding-api.open-meteo.com/v1/search";
     let res = client
         .get(url)
-        .query(&[("name", ten), ("count", "1"), ("language", "vi")])
+        .query(&[("name", ten), ("count", "20"), ("language", "vi")])
         .timeout(HAN_CHO)
         .send()
         .await
@@ -162,7 +167,8 @@ async fn tim_toa_do(client: &reqwest::Client, ten: &str) -> Result<(f64, f64, St
         .await
         .map_err(|e| loi_mang("đọc kết quả toạ độ", e))?;
     let hit = body["results"]
-        .get(0)
+        .as_array()
+        .and_then(|ds| dia_danh::chon(ten, ds))
         .ok_or_else(|| format!("Không tìm thấy địa điểm '{ten}'."))?;
     let lat = hit["latitude"]
         .as_f64()
@@ -361,6 +367,31 @@ mod tests {
         assert!(s.contains("°C"), "được: {s}");
         assert!(s.contains("Hà Nội") || s.contains("Hanoi"), "được: {s}");
         println!("  → {s}");
+    }
+
+    /// Kiểm thật với địa danh ngoài bảng: nơi ở Việt Nam, thành phố nước ngoài, tên phiên âm.
+    #[tokio::test]
+    #[ignore = "chạm Internet — chạy tay, không để CI phụ thuộc mạng"]
+    async fn dia_danh_ngoai_bang_tra_dung_nuoc() {
+        let client = reqwest::Client::new();
+        for (hoi, lat, lon) in [
+            ("Củ Chi", 10.97, 106.49),
+            ("Mai Châu", 20.67, 105.08),
+            ("Bắc Hà", 22.54, 104.29),
+            ("Tokyo", 35.69, 139.69),
+            ("Paris", 48.85, 2.35),
+            ("London", 51.51, -0.13),
+            ("Bắc Kinh", 39.91, 116.40),
+            ("Băng Cốc", 13.75, 100.50),
+            ("Viêng Chăn", 17.97, 102.60),
+        ] {
+            let (la, lo, nhan) = tim_toa_do(&client, hoi).await.unwrap();
+            assert!(
+                (la - lat).abs() < 0.1 && (lo - lon).abs() < 0.1,
+                "{hoi} ra {nhan} ({la}, {lo})"
+            );
+            println!("  {hoi} -> {nhan}");
+        }
     }
 
     #[tokio::test]
