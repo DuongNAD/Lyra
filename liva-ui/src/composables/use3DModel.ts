@@ -92,8 +92,8 @@ import {
 } from '../utils/phonemeLipSync';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
-import { ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
-import { AvatarMood, keepFaceWithGesture } from '../utils/avatarMood';
+import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
+import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
 import { createScruff, footWorld, type ScruffPointer } from '../utils/avatarScruff';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
@@ -1433,6 +1433,7 @@ export function use3DModel(
       weatherFx.update(delta, {
         vrm: vrm.value,
         sky: director.sky(),
+        lifted: scruff.busy(),
         scale: avatarScale,
         ground: groundPatch?.visibility ?? 0,
       });
@@ -1811,7 +1812,9 @@ export function use3DModel(
     const currentVrm = vrm.value;
     if (!currentVrm) return;
     const clipSample = animation.getActiveAuxChannelsSample?.() ?? null;
-    if (!clipSample && !wasClipAuxActive && !faceAfterglow.isActive()) return;
+    // Clip vừa hết còn một khung nữa để trả hướng nhìn; sau đó chỉ còn phần giữ mặt, không đụng `lookAt`.
+    const clipOwnsFrame = Boolean(clipSample) || wasClipAuxActive;
+    if (!clipOwnsFrame && !faceAfterglow.isActive()) return;
 
     if (currentVrm.lookAt?.target && !wasClipAuxActive) {
       savedLookAtTarget = currentVrm.lookAt.target as THREE.Object3D;
@@ -1852,15 +1855,22 @@ export function use3DModel(
 
     // Mặt tan chậm hơn tay: cử chỉ xong còn giữ nụ cười, mày nhẹ rồi mới tan.
     if (faceTrackingActive || bargeInTimer > 0) faceAfterglow.reset();
-    const held = faceAfterglow.apply(delta, animation.getActiveGesture?.(), blended.weights);
+    const gesture = animation.getActiveGesture?.();
+    const held = faceAfterglow.apply(delta, gesture, blended.weights, {
+      emotions: [emotionLayer.getTarget(AFTERGLOW_CLASH_MIN), mood.lingering()],
+      gestureEmotion: gestureEmotion(gesture),
+      softSmile: Boolean(currentVrm.expressionManager?.getExpression?.('smile_soft')),
+      speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
+    });
 
-    applyVrmaChannelsToVrm(currentVrm as never, blended, lookAtDecision);
+    const target = clipOwnsFrame ? currentVrm : { expressionManager: currentVrm.expressionManager };
+    applyVrmaChannelsToVrm(target as never, blended, lookAtDecision);
     lastAppliedBlinkWeight = blended.weights.blink ?? 0;
     if (lookAtDecision.mode === 'clip' && currentVrm.lookAt?.applier) {
       currentVrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
     }
 
-    wasClipAuxActive = Boolean(clipSample) || held.length > 0;
+    wasClipAuxActive = Boolean(clipSample);
     lastClipExprKeys = [...new Set([...Object.keys(clipSample?.expressions ?? {}), ...held])];
   }
 

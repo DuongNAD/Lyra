@@ -77,8 +77,8 @@ import {
 } from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
-import { ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
-import { AvatarMood, keepFaceWithGesture } from '../utils/avatarMood';
+import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
+import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
 import { createScruff, footWorld } from '../utils/avatarScruff';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
 import {
@@ -1181,7 +1181,9 @@ function updateBlink(delta: number) {
 function applyVrmaAuxChannels(delta: number) {
   if (!vrm) return;
   const clipSample = animation.getActiveAuxChannelsSample?.() ?? null;
-  if (!clipSample && !wasClipAuxActive && !faceAfterglow.isActive()) return;
+  // Clip vừa hết còn một khung nữa để trả hướng nhìn; sau đó chỉ còn phần giữ mặt, không đụng `lookAt`.
+  const clipOwnsFrame = Boolean(clipSample) || wasClipAuxActive;
+  if (!clipOwnsFrame && !faceAfterglow.isActive()) return;
 
   if (vrm.lookAt?.target && !wasClipAuxActive) {
     savedLookAtTarget = vrm.lookAt.target as THREE.Object3D;
@@ -1222,15 +1224,22 @@ function applyVrmaAuxChannels(delta: number) {
 
   // Mặt tan chậm hơn tay: cử chỉ xong còn giữ nụ cười, mày nhẹ rồi mới tan.
   if (faceTrackingActive || bargeInTimer > 0) faceAfterglow.reset();
-  const held = faceAfterglow.apply(delta, animation.getActiveGesture?.(), blended.weights);
+  const gesture = animation.getActiveGesture?.();
+  const held = faceAfterglow.apply(delta, gesture, blended.weights, {
+    emotions: [emotionLayer.getTarget(AFTERGLOW_CLASH_MIN), mood.lingering()],
+    gestureEmotion: gestureEmotion(gesture),
+    softSmile: Boolean(vrm.expressionManager?.getExpression?.('smile_soft')),
+    speaking: (animation.getSpeakingWeight?.() ?? 0) > 0.01,
+  });
 
-  applyVrmaChannelsToVrm(vrm as never, blended, lookAtDecision);
+  const target = clipOwnsFrame ? vrm : { expressionManager: vrm.expressionManager };
+  applyVrmaChannelsToVrm(target as never, blended, lookAtDecision);
   lastAppliedBlinkWeight = blended.weights.blink ?? 0;
   if (lookAtDecision.mode === 'clip' && vrm.lookAt?.applier) {
     vrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
   }
 
-  wasClipAuxActive = Boolean(clipSample) || held.length > 0;
+  wasClipAuxActive = Boolean(clipSample);
   lastClipExprKeys = [...new Set([...Object.keys(clipSample?.expressions ?? {}), ...held])];
 }
 
@@ -1612,7 +1621,7 @@ function renderLoop(now: number) {
   }
 
   updateContactShadow(delta);
-  weatherFx?.update(delta, { vrm, sky: director.sky(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
+  weatherFx?.update(delta, { vrm, sky: director.sky(), lifted: scruff.busy(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
   syncAdaptiveFraming(delta, now);
 
   // Step 7: Offscreen WebGL render
