@@ -186,6 +186,15 @@ const loadingLabel = computed(() => {
   return t("tp_loading_default", { tool: props.tool });
 });
 
+// Thẻ cũ: tiêu đề là nhãn đọc được, và không bao giờ in JSON ra cho người xem.
+const cardTitle = computed(() => (holoTitle.value === props.tool ? t("tp_title_generic") : holoTitle.value));
+const cardText = computed(() => {
+  const text = toolText.value;
+  if (text && !/^[[{]/.test(text)) return text;
+  if (props.payload === null || props.payload === undefined) return t("tp_no_data");
+  return t("tp_result_hidden", { label: cardTitle.value });
+});
+
 const formattedPayload = computed(() => {
   if (props.payload === null || props.payload === undefined) return t("tp_no_data");
   if (typeof props.payload === "string") return props.payload;
@@ -280,9 +289,14 @@ const formattedPayload = computed(() => {
       </strong>
       <span class="tool-panel__description">{{ weather.description }}</span>
     </div>
+    <div v-else-if="timerEnd !== null || timerCancelled" class="tool-panel__default">
+      <strong>{{ timerCancelled ? t("tp_timer_cancelled") : cardTitle }}</strong>
+      <span v-if="timerLabel">{{ timerLabel }}</span>
+      <span v-if="!timerCancelled">{{ t("tp_timer_left", { time: countdownText }) }}</span>
+    </div>
     <div v-else class="tool-panel__default">
-      <strong>{{ tool }}</strong>
-      <pre>{{ formattedPayload }}</pre>
+      <strong>{{ cardTitle }}</strong>
+      <pre>{{ cardText }}</pre>
     </div>
   </section>
 </template>
