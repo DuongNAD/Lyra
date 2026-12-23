@@ -143,7 +143,7 @@ Chip XMOS trên ReSpeaker XVF3800 gom cả **4 micro** lẫn **kênh phát loa L
 4. *(Tham chiếu nâng cao)* Nếu cần kiểm tra nút Mute cứng (`X1D09` / LED đỏ `X0D30`) hoặc đọc thanh ghi mức khuếch đại/AEC, dùng công cụ `host_control/rpi_64bit/xvf_host` của Seeed. Khi thu qua PipeWire chia sẻ giữa Chromium và cầu nối, giữ rate sạch (`16000` / `48000`).
    - **Bo thật của dự án (đọc trên macOS 23/12/2026, chưa cắm vào Pi):** USB `2886:001a`, phiên bản thiết bị `0x0211`, khai dòng `400 mA`; thu **2 kênh**, phát **2 kênh**, `16000 Hz`. Đây **không phải** bản `16k6ch` (6 kênh) mà sổ tay này từng giả định.
    - Bản 2 kênh dùng được với đường đang có: giao diện cốc mở mic với `channelCount: 1` (`liva-ui/src/cup/cupMicAecPolicy.ts`), còn mục 3.1 chỉ định tuyến hai kênh Trái/Phải. Không có mã nào trong repo đọc kênh 3 tới 6. **Không nạp firmware khác khi chủ dự án chưa đồng ý.**
-   - Chưa đo: mức tiếng ở 1 m và 3 m, nút Mute, và thanh ghi qua `xvf_host`.
+   - Số đo thật và cách xử lý tiếng vỡ: xem mục 3.2. Chưa đọc thanh ghi nào qua `xvf_host`.
 
 ### 3.1 Cấu hình kênh ASR của ReSpeaker XVF3800 (`configure-xvf3800-asr.sh`, R8-14 / K178)
 
@@ -191,6 +191,38 @@ Theo tài liệu XMOS XVF3800 (`XM-014888-PC`), đầu ra hội thoại mặc đ
      ```
      - **Đúng:** Thu xong phát lại rõ tiếng qua loa cốc `4 Ω 3 W`, không rè/câm.
      - **Sai:** Không có âm thanh phát ra (kiểm tra nút Mute LED đỏ trên bo mic XVF3800 hoặc giắc JST `PHR-2` đã cắm sát chân chưa).
+
+### 3.2 Số đo bo thật ngày 23/12/2026 và bộ tự tăng âm (AGC)
+
+Lead Mac thu trên macOS, 16 kHz, 2 kênh, một người nói. Khoảng cách chỉ áng chừng. Bản thu không nằm trong repo.
+
+| Đoạn | Trái: nói / nền (dBFS) | Phải: nói / nền (dBFS) | Mẫu chạm trần trái / phải |
+|---|---|---|---|
+| Khoảng 1 m, 12 giây | -17,0 / -57,2 | -13,8 / -38,2 | 249 / 25 |
+| Khoảng 3 m, 12 giây | -19,5 / -57,0 | -13,3 / -36,3 | 0 / 25 |
+| Nói gần bo, 15 giây | chưa ghi | chưa ghi | 384 / 6515 |
+
+- **Nút Mute: ĐẠT.** Bấm giữa lúc nói thì cả hai kênh còn khoảng -95 dBFS, bấm lại có tiếng ngay; chủ dự án xác nhận đèn đỏ giữa bo sáng. Nhìn mặt có chữ Seeed, cổng USB quay xuống: Mute ở **mép trái**, Reset ở **mép phải**. Vỏ cốc phải chừa chỗ bấm Mute và để nhìn thấy đèn đỏ.
+- **Vỡ tiếng khi nói gần**, nặng ở kênh phải. Nghi do AGC: phòng yên lâu thì nền kênh trái lên khoảng -39, nói xong thì tụt còn -57. Đây là suy từ mức đo, chưa đọc thanh ghi.
+- **Kênh nào nghe tốt hơn: chưa kết luận.** Whisper large-v3-turbo chép đủ câu ở kênh trái cả hai khoảng cách; kênh phải ở khoảng 3 m ra chữ sai. Mới một người, một lượt, và không phải bộ nhận giọng của Lyra. Kết quả này **trái chiều** với Phương án A ở mục 3.1 (cả hai kênh lấy đầu ra ASR), nên đo bằng bộ nhận giọng của Lyra trước khi áp dụng.
+- **Vì có AGC, không chấm khoảng cách bằng dB.** Chấm bằng tỉ lệ nhận ra câu gọi.
+- **Chưa biết Chromium lấy kênh trái hay trộn hai kênh** khi mở `channelCount: 1`. Kiểm trên Pi: gõ nhẹ vào bo khi chỉ một kênh có tiếng (đặt kênh kia im bằng `AUDIO_MGR_OP_R 0 0`), so mức thu trong trang cốc với lúc cả hai kênh có tiếng.
+
+**Đọc trước, chỉ đọc:**
+```bash
+XVF=~/host_control/rpi_64bit/xvf_host
+for c in VERSION PP_AGCONOFF PP_AGCGAIN PP_AGCMAXGAIN PP_AGCDESIREDLEVEL AUDIO_MGR_MIC_GAIN AUDIO_MGR_OP_L AUDIO_MGR_OP_R AEC_ASROUTONOFF; do "$XVF" "$c"; done
+```
+
+**Hạ trần tự tăng âm, tạm thời:** các hệ số này là số nhân, không phải dB. Tài liệu XMOS v3.2.1 ghi mặc định `PP_AGCGAIN 32`, `PP_AGCMAXGAIN 125` (khoảng 42 dB), `PP_AGCDESIREDLEVEL 0.0045`; firmware trên bo có thể khác, nên ghi lại số đọc được trước.
+1. Nói ở mức nhỏ hơn giọng thường khoảng 10 dB, chờ vài giây, đọc `PP_AGCGAIN`. Lấy số đó làm trần.
+2. `"$XVF" PP_AGCMAXGAIN <số vừa đọc>`, để phòng yên 30 giây rồi nói gần bo, đếm lại mẫu chạm trần.
+3. Trả lại: ghi số cũ, hoặc rút điện bo. Theo XMOS, thanh ghi về mặc định khi bo khởi động lại.
+
+- **Không chạy `SAVE_CONFIGURATION`** (ghi vĩnh viễn vào bo) và không nạp firmware khi chủ dự án chưa đồng ý.
+- Không đổi hằng số thời gian của AGC; hãng khuyên giữ nguyên.
+- Chưa có nguồn nào nói AGC có tác động lên đầu ra ASR hay không.
+- Nguồn: [XMOS, bảng lệnh](https://www.xmos.com/documentation/XM-014888-PC/html/modules/fwk_xvf/doc/user_guide/AA_control_command_appendix.html), [XMOS, chỉnh tham số](https://www.xmos.com/documentation/XM-014888-PC/html/modules/fwk_xvf/doc/user_guide/04_tuning_the_application.html), [Seeed](https://wiki.seeedstudio.com/respeaker_xvf3800_introduction/).
 
 ---
 
