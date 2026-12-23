@@ -27,6 +27,7 @@ FLEX_GAN = (-71., 71.)
 ONG = ng(((3, 5, 3), (4, 6, 4), (6, 8, 5), (8, 10, 6)), x=(3, 0, -2, -5), c=(8, 18, 8, 10, 12))   # khép, gần thẳng
 CHE = ng(((14, 20, 12), (18, 26, 16), (24, 32, 20), (30, 36, 22)), x=(1, 0, -1, -3), c=(14, 26, 16, 16, 18))   # che miệng
 MOC = ng(((45, 60, 35), (55, 70, 40), (62, 75, 40), (68, 75, 40)), x=(1, 0, -2, -4), c=(12, 24, 14, 16, 18))   # nắm tay hờ
+NAM_GON = ng(((70, 90, 58), (76, 92, 58), (80, 94, 58), (84, 94, 58)), x=(0, 0, -1, -1), c=(16, 26, 16, 34, 36))   # nắm hờ gọn, ngón khép
 CHI = ng(((4, 6, 4), (70, 85, 45), (76, 85, 45), (80, 85, 45)), x=(2, 0, -2, -4), c=(14, 28, 16, 22, 26))
 HONG = ng(((10, 14, 8), (14, 18, 10), (18, 22, 14), (24, 28, 16)), x=(2, 0, -2, -5), c=(2, 6, 0, 0, 0))
 
@@ -247,7 +248,9 @@ def truoc_bung(N, side):
     hoặc đầu ngón dưới 1,01 m (thắt lưng mhjrt10 khoảng 1,04 m)."""
     W = N.p[side + 'Hand'] - (N.p['hips'] - R0['hips'])
     mui = W + N.G[side + 'Hand'] @ np.array([SG[side] * .07, 0, 0.])
-    return any(abs(q[0] - X0) < .16 and q[2] > .07 and q[1] < thap for q, thap in ((W, 1.045), (mui, 1.01)))
+    # q đã bỏ dịch chuyển của hông nên so với vị trí nghỉ của hông
+    x0, z0 = R0['hips'][0], R0['hips'][2]
+    return any(abs(q[0] - x0) < .178 and q[2] - z0 > .065 and q[1] < thap for q, thap in ((W, 1.052), (mui, 1.018)))
 
 
 def co_tay_o(N, side, p):
