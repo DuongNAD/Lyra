@@ -55,6 +55,27 @@ const OVERRUN_MAX_SYLLABLES: usize = 8;
 /// Số lượt sinh lại khi câu ngắn bị đọc quá dài.
 const OVERRUN_RETRIES: usize = 2;
 
+/// Một đoạn sóng của câu đang đọc, giao dần cho nơi phát.
+#[derive(Debug, Clone, Copy)]
+pub struct AudioPart<'a> {
+    pub samples: &'a [f32],
+    /// Phoneme của CẢ câu. `None` với giọng không cho phoneme tin cậy.
+    pub phonemes: Option<&'a str>,
+    /// Độ dài cả câu: đúng khi giao một lần, ước lượng theo số âm tiết khi còn đang tổng hợp.
+    pub total_ms: u64,
+}
+
+impl<'a> AudioPart<'a> {
+    /// Cả câu trong một lần giao.
+    pub fn whole(samples: &'a [f32], sample_rate: u32, phonemes: Option<&'a str>) -> Self {
+        Self {
+            samples,
+            phonemes,
+            total_ms: (samples.len() as f64 / f64::from(sample_rate) * 1000.0) as u64,
+        }
+    }
+}
+
 /// Số khung (12,5 khung/giây) hợp lý cho một câu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FrameBudget {

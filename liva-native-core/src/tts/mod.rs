@@ -97,7 +97,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokenizer::TtsTokenizer;
 
-pub(crate) use avatar_control::AvatarSpeechFilter;
+pub(crate) use avatar_control::{AvatarCue, AvatarSpeechFilter};
 
 pub mod style_vector;
 

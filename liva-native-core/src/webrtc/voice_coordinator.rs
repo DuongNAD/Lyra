@@ -8,7 +8,8 @@
 
 use crate::AppState;
 use crate::webrtc::frame::{
-    OP_FLUSH, OP_SPEAKER_OUT, OP_VISME, SpeakerEpochGate, VoiceFrame, speaker_turn_epoch,
+    OP_FLUSH, OP_REPLY_CLAUSE, OP_SPEAKER_OUT, OP_VISME, SpeakerEpochGate, VoiceFrame,
+    speaker_turn_epoch,
 };
 use crate::webrtc::pipeline::{PipelineState, VoiceOutbound, WebRTCActor, WebRTCPipelineHandle};
 use crate::webrtc::session::{
@@ -1165,6 +1166,17 @@ fn spawn_event_forwarder(
                                     sink(event);
                                 }
                             }
+                        } else if frame.op_code == OP_REPLY_CLAUSE
+                            // Cốc không có nhân vật nên không cần.
+                            && async_media_sink.is_none()
+                            && let Ok(payload) = serde_json::from_slice(&frame.payload)
+                            && let Ok(guard) = forwarder_sink.read()
+                            && let Some(ref sink) = *guard
+                        {
+                            sink(VoiceIpcEvent::TextEvent {
+                                event: "voice:reply_clause".to_string(),
+                                payload,
+                            });
                         }
                     }
                     DataMessage::Speaker(None) => speaker_open = false,
