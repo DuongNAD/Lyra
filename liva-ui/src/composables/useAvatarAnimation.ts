@@ -50,6 +50,7 @@ import {
   evaluateGestureEnvelope,
   smootherstep,
 } from "../utils/avatarMotionSoftener";
+import { bowArms, bowShape, phaseArms } from "../utils/avatarStatePath";
 import { ARM_BONE_PATTERN, ARM_CHAIN_FACTOR, ARM_FADE_MAX_S, armFadeS, armShare, armTravelM } from "../utils/avatarArmFade";
 
 export type { LocomotionState, LyraClipKey };
@@ -1271,20 +1272,23 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     if (thinking || thinkingWeight > 0) thinkingTime += safeDelta;
     const smoothThinkingWeight = smootherstep(thinkingWeight);
 
+    // Còn đang rời dáng nghĩ thì nghe và nói vào chậm theo: tay đi từ cằm xuống, 0,35 s là giật.
+    const chatFadeS = thinkingWeight > 0 && !thinking ? thinkingFade.fadeOutS : CROSSFADE_SECONDS;
+
     const listeningTarget = listening ? 1 : 0;
     if (listeningWeight < listeningTarget) {
-      listeningWeight = Math.min(listeningTarget, listeningWeight + safeDelta / CROSSFADE_SECONDS);
+      listeningWeight = Math.min(listeningTarget, listeningWeight + safeDelta / chatFadeS);
     } else if (listeningWeight > listeningTarget) {
-      listeningWeight = Math.max(listeningTarget, listeningWeight - safeDelta / CROSSFADE_SECONDS);
+      listeningWeight = Math.max(listeningTarget, listeningWeight - safeDelta / chatFadeS);
     }
     if (listening || listeningWeight > 0) listeningTime += safeDelta;
     const smoothListeningWeight = smootherstep(listeningWeight);
 
     const speakingTarget = speaking ? 1 : 0;
     if (speakingWeight < speakingTarget) {
-      speakingWeight = Math.min(speakingTarget, speakingWeight + safeDelta / CROSSFADE_SECONDS);
+      speakingWeight = Math.min(speakingTarget, speakingWeight + safeDelta / chatFadeS);
     } else if (speakingWeight > speakingTarget) {
-      speakingWeight = Math.max(speakingTarget, speakingWeight - safeDelta / CROSSFADE_SECONDS);
+      speakingWeight = Math.max(speakingTarget, speakingWeight - safeDelta / chatFadeS);
     }
     if (speaking || speakingWeight > 0) speakingTime += safeDelta;
     const smoothSpeakingWeight = smootherstep(speakingWeight);
@@ -1349,7 +1353,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         ...pose,
         ...sampleRetargetedClip(thinkingClip, thinkingTime, true),
       };
-      pose = blendPose(pose, thinkingPose, smoothThinkingWeight);
+      pose = phaseArms(blendPose(pose, thinkingPose, smoothThinkingWeight), pose, thinkingPose, thinkingWeight);
       const thinkingHips = sampleHipsPosition(thinkingClip, thinkingTime, true);
       if (thinkingHips) {
         hipsOffset = lerpVec3(hipsOffset, thinkingHips, smoothThinkingWeight);
@@ -1366,7 +1370,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const speakingClip = clips.get("talk_idle");
     if (speakingClip && smoothSpeakingWeight > 0) {
       const sampledSpeak = sampleRetargetedClip(speakingClip, speakingTime, true);
-      pose = overlayClip(pose, sampledSpeak, smoothSpeakingWeight, legs);
+      pose = phaseArms(overlayClip(pose, sampledSpeak, smoothSpeakingWeight, legs), pose, { ...pose, ...sampledSpeak }, speakingWeight);
       const speakHips = sampleHipsPosition(speakingClip, speakingTime, true);
       if (speakHips) {
         hipsOffset = lerpVec3(hipsOffset, speakHips, smoothSpeakingWeight * legs);
@@ -1376,12 +1380,19 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const listenClip = clips.get("listen") ?? clips.get("listen_nod");
     if (listenClip && smoothListeningWeight > 0) {
       const sampledListen = sampleRetargetedClip(listenClip, listeningTime, true);
-      pose = overlayClip(pose, sampledListen, smoothListeningWeight, legs);
+      pose = phaseArms(overlayClip(pose, sampledListen, smoothListeningWeight, legs), pose, { ...pose, ...sampledListen }, listeningWeight);
       const listenHips = sampleHipsPosition(listenClip, listeningTime, true);
       if (listenHips) {
         hipsOffset = lerpVec3(hipsOffset, listenHips, smoothListeningWeight * legs);
       }
     }
+
+    // Giữa đường đổi trạng thái thì vòng tay ra ngoài thân (xem `avatarStatePath`).
+    pose = bowArms(
+      pose,
+      thinkingClip ? bowShape(smoothThinkingWeight) : 0,
+      Math.max(listenClip ? bowShape(smoothListeningWeight) : 0, speakingClip ? bowShape(smoothSpeakingWeight) : 0),
+    );
 
     if (inspecting) {
       if (thinkingClip && thinkingWeight <= 0) {
