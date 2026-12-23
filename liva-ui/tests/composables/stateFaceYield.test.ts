@@ -6,14 +6,32 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { use3DModel } from '../../src/composables/use3DModel';
 import { createConversationalBehaviorController } from '../../src/utils/conversationalBehavior';
+import { StateFaceYield } from '../../src/utils/avatarEmotionLayer';
 
 const state = vi.hoisted(() => ({
   animation: null as unknown,
   clips: {} as Record<string, { name: string; duration: number; tracks: object }>,
   face: {} as Record<string, number>,
   played: [] as string[],
+  pending: [] as boolean[],
   dt: 1 / 60,
 }));
+
+vi.mock('../../src/utils/conversationalBehavior', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/utils/conversationalBehavior')>();
+  return {
+    ...actual,
+    createConversationalBehaviorController: (...args: Parameters<typeof actual.createConversationalBehaviorController>) => {
+      const controller = actual.createConversationalBehaviorController(...args);
+      const setPending = controller.setPending;
+      controller.setPending = (active) => {
+        state.pending.push(active);
+        setPending(active);
+      };
+      return controller;
+    },
+  };
+});
 
 vi.mock('../../src/composables/useAvatarAnimation', async (importOriginal) => {
   const actual =
@@ -218,5 +236,37 @@ describe.each([60, 30])('mặt theo trạng thái (%i khung/giây)', (fps) => {
       expect(rollDeg).toBeLessThanOrEqual(6);
       expect(sample.thinkingPoseActive).toBe(false);
     }
+  });
+});
+
+describe('đường luồng chính', () => {
+  it('setPending của engine tới được lớp ánh nhìn: chờ xác nhận thì không liếc đi', async () => {
+    state.pending = [];
+    const { model } = await createEngine(60);
+    model.setPending?.(true);
+    model.setPending?.(false);
+    expect(state.pending).toEqual([true, false]);
+  });
+});
+
+describe('StateFaceYield hãm mặt lúc đổi trạng thái', () => {
+  const dt = 1 / 60;
+  it.each([
+    ['vào', false, 0, 1],
+    ['ra', true, 1, 0],
+  ])('lúc %s, clip giành hay trả một hình thì mặt đi từng nấc', (_label, attentive, from, to) => {
+    const values: Record<string, number> = { blink_smile: from };
+    const face = {
+      getValue: (name: string) => values[name] ?? 0,
+      setValue: (name: string, weight: number) => {
+        values[name] = weight;
+      },
+    };
+    const layer = new StateFaceYield();
+    layer.update(dt, attentive, face);
+    const before = values.blink_smile;
+    values.blink_smile = to;
+    layer.update(dt, !attentive, face);
+    expect(Math.abs(values.blink_smile - before)).toBeLessThanOrEqual(4 * dt + 1e-6);
   });
 });
