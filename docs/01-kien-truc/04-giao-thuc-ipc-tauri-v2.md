@@ -1,8 +1,8 @@
 ---
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-23
-commit: 5743534e8
-stale-ok: e03a6685d
+commit: 04dbdf1e
+stale-ok: b94435f5
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -99,6 +99,14 @@ Thiếu mảng `messages` thì lõi trả lỗi `Missing or invalid 'messages' a
 | `Viseme` | `turn_epoch`, `base_seq_id`, `visemes` (từ LD09-05 nhánh desktop cũng bỏ `Viseme` có `turn_epoch` cũ hơn mốc flush, như nhánh cốc) |
 | `Flush` | `seq_id` |
 | `TextEvent` | `event` (ví dụ `voice:turn_arbitration`), `payload` |
+
+Diễn biến lượt nói, để nhân vật bám theo, là ba `TextEvent`. Payload nào cũng có `turn_epoch`; giao diện tự bỏ lượt cũ:
+
+| `event` | Payload ngoài `turn_epoch` | Lúc gửi |
+|---|---|---|
+| `voice:state` | `state`: `idle`, `user_speaking`, `thinking`, `speaking`; `reason` khi về nghỉ hoặc bị ngắt: `done`, `barge_in`, `error` | Khi trạng thái nhìn thấy được thật sự đổi (`liva-native-core/src/webrtc/pipeline.rs#ui_state`). `idle` với `done` nghĩa là lõi đã gửi hết tiếng; loa còn phát tiếp phần đã nhận |
+| `voice:user_text` | `text` | Một lần mỗi lượt, bản nhận chữ cuối, sau khi lọc tiếng đệm và lệnh dừng |
+| `voice:reply_clause` | `seq_id`, `text` đã bỏ thẻ, `emotion`?, `action`? | Ngay trước tiếng của mệnh đề trong cùng hàng đợi, tức lúc lõi GỬI chứ không phải lúc loa phát tới; muốn khớp lời thì canh theo `seq_id` đang phát (`liva-native-core/src/webrtc/frame.rs#OP_REPLY_CLAUSE`) |
 
 Mọi sự kiện, kể cả mẫu âm thanh, đi qua kênh dưới dạng JSON. Phía UI khai báo lại kiểu này bằng tay trong `liva-ui/src/composables/useWidgetTransport.ts#VoiceIpcEvent`.
 

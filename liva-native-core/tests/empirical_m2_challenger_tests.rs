@@ -430,7 +430,16 @@ fn test_tts_chunker_vietnamese_clause_segmentation_stress() {
     // Case 3: Vietnamese question with particle
     chunker.reset();
     let q1 = chunker.push("Hôm nay, bạn có cần mình hỗ trợ kiểm tra sổ phụ ngân hàng không?");
-    assert_eq!(q1[0], "Hôm nay, bạn có cần mình hỗ trợ kiểm tra sổ phụ"); // 12-word cap
+    // VieNeu phát tiếng ngay khi đang tổng hợp nên câu này không còn bị cắt giữa cụm ở từ thứ 12.
+    assert_eq!(
+        q1,
+        vec!["Hôm nay, bạn có cần mình hỗ trợ kiểm tra sổ phụ ngân hàng không?".to_string()]
+    );
+
+    // Giọng phải tổng hợp xong cả mẩu mới có tiếng thì vẫn giữ trần 12 từ ở mẩu đầu.
+    let mut early = TtsChunker::for_whole_clauses();
+    let q2 = early.push("Hôm nay, bạn có cần mình hỗ trợ kiểm tra sổ phụ ngân hàng không?");
+    assert_eq!(q2[0], "Hôm nay, bạn có cần mình hỗ trợ kiểm tra sổ phụ");
 }
 
 /// Challenge 5: WebSocket Telemetry `voice:turn_arbitration` Payload Structure & Accuracy
