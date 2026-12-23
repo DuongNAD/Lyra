@@ -189,3 +189,39 @@ describe('nợ clip', () => {
     }
   }, 60_000);
 });
+
+// Tay đang di chuyển không được đi ngang trước ngực: lên tới xương đòn rồi mới đưa vào, hạ ra theo đường ngược lại.
+// Vùng ngực tính trên khung tay (không tính thân nghiêng): giữa hai vai, từ trên eo tới khớp ngực trên (phần trên ức, chỗ đặt tay, nằm cao hơn),
+// phía trước thân. Tay đứng yên tại chỗ chạm thì không tính.
+const CHEST_HALF_WIDTH = 0.12;
+const MOVING_M_PER_S = 0.2;
+const inFrontOfChest = (at: THREE.Vector3, rig: HandRig) => Math.abs(at.x) < CHEST_HALF_WIDTH
+  && at.y > rig.spine[1] + 0.02 && at.y < rig.upperChest[1] && at.z > rig.upperChest[2] + 0.08;
+
+describe.each([
+  ['thân dựng clip', AUTHORING_RIG],
+  ['Bellatrix 0.2.5', BELLATRIX_025],
+  ['Taygeta', TAYGETA],
+])('tay không đi trước ngực trên %s', (_label, rig) => {
+  it('không clip nào đưa bàn tay đang di chuyển ngang trước ngực', async () => {
+    const bad: string[] = [];
+    for (const file of files) {
+      const clip = await load(file, rig, false);
+      const tracks = clip.tracks as unknown as Tracks;
+      for (const side of ['left', 'right'] as const) {
+        const hand = tracks[`${side}Hand`];
+        if (!hand || !tracks[`${side}UpperArm`] || !tracks[`${side}LowerArm`]) continue;
+        const hits: number[] = [];
+        let last = knuckle(tracks, rig, side, 0, hand.times.length);
+        for (let i = 1; i < hand.times.length; i += 1) {
+          const at = knuckle(tracks, rig, side, i, hand.times.length);
+          const speed = at.distanceTo(last) / Math.max(1e-3, hand.times[i] - hand.times[i - 1]);
+          if (speed > MOVING_M_PER_S && inFrontOfChest(at, rig)) hits.push(hand.times[i]);
+          last = at;
+        }
+        if (hits.length) bad.push(`${clip.name} ${side} ${hits[0].toFixed(2)}-${hits[hits.length - 1].toFixed(2)}s (${hits.length} khung)`);
+      }
+    }
+    expect(bad).toEqual([]);
+  }, 60_000);
+});
