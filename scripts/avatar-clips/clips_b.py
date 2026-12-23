@@ -121,6 +121,20 @@ def THO(p, ngon):
     return dict(kind='tho', p=np.array(p, float), fing=np.array(ngon, float))
 
 
+def LOC(loc):
+    """Dáng đã dò sẵn trên lưới, cho bằng góc cục bộ từng xương (tay_nguc.json)."""
+    return dict(kind='loc', loc=loc)
+
+
+def tu_goc_cuc_bo(side, loc):
+    u, lo, h = (np.array(loc[side + n]) for n in ('UpperArm', 'LowerArm', 'Hand'))
+    U2, p = phan_tich(side, u, lo, h)
+    p = np.array(p, float)
+    p[0:3] = Rt.from_matrix(UA0[side].T @ U2).as_rotvec()
+    fing = np.concatenate([Rt.from_matrix(NEN[b].T @ np.array(loc[b])).as_rotvec() if b in loc else np.zeros(3) for b in NGON[side]])
+    return p, fing
+
+
 def A(ng_=None, **kw):
     """Cộng thêm vào dáng đứng: ab (dạng ra), fw (đưa trước), roll, be (gập khuỷu), fore, side, flex, tw."""
     return dict(kind='goc', ng=ng_, kw=kw)
@@ -309,6 +323,8 @@ def dung_b(clip):
                 p, fing = sp['p'], sp['fing']
             elif sp['kind'] == 'goc':
                 p, fing = goc(side, sp)
+            elif sp['kind'] == 'loc':
+                p, fing = tu_goc_cuc_bo(side, sp['loc'])
             else:
                 p, fing = giai(nguoi(*than(cf, tk)), side, sp)
             vals.append(np.concatenate([p, fing]))
