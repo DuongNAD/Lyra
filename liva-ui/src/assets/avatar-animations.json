@@ -584,7 +584,7 @@
     "clip": "/animations/lyra/lyra_done.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 1800,
+    "durationMs": 2000,
     "cooldownMs": 2500,
     "modelSelectable": false,
     "context": "task finished, small satisfied nod"
