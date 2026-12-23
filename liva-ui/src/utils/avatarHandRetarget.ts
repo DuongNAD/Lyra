@@ -70,6 +70,9 @@ const INDEX_PRESS_M = 0.0042;
 /** Hai bàn tay sát nhau dưới `PAIR_NEAR` thì giữ nguyên khoảng hở; nhả dần tới `PAIR_FAR`. */
 const PAIR_NEAR = 0.04;
 const PAIR_FAR = 0.07;
+/** Lòng bàn tay cách khuỷu tay kia dưới `SUPPORT_NEAR` là đang đỡ khuỷu; nhả dần tới `SUPPORT_FAR`. */
+const SUPPORT_NEAR = 0.11;
+const SUPPORT_FAR = 0.15;
 /** Dưới ngưỡng này coi như không phải chỉnh. */
 const MIN_SHIFT_M = 0.001;
 
@@ -259,6 +262,32 @@ function reach(shoulder: THREE.Vector3, elbow: THREE.Vector3, wrist: THREE.Vecto
   return { bend, swing };
 }
 
+/**
+ * Một bàn tay đỡ khuỷu tay kia (chống cằm): khuỷu kia đi theo chỗ chạm của tay nó trên thân đích, nên bàn
+ * tay đỡ phải tới đúng chỗ khuỷu mới, giữ nguyên khoảng hở của khung nguồn.
+ */
+function keepSupport(frames: { from: Frame; to: Frame }[], shifts: Record<Side, THREE.Vector3[]>) {
+  const [best] = SIDES.map((side) => {
+    const other = side === 'left' ? 'right' : 'left';
+    const gaps = frames.map((f) => contacts(f.from, side)[0].sub(f.from.p.get(`${other}LowerArm`)!));
+    return { side, other, gaps, closest: Math.min(...gaps.map((g) => g.length())) } as const;
+  }).sort((a, b) => a.closest - b.closest);
+  if (!(best.closest < SUPPORT_NEAR)) return;
+  const { side, other, gaps } = best;
+  frames.forEach((f, i) => {
+    const weight = 1 - smooth(SUPPORT_NEAR, SUPPORT_FAR, gaps[i].length());
+    if (!weight) return;
+    const shoulder = f.to.p.get(`${other}UpperArm`)!;
+    const wrist = f.to.p.get(`${other}Hand`)!;
+    const elbow = f.to.p.get(`${other}LowerArm`)!.clone();
+    if (shifts[other][i].length() > MIN_SHIFT_M) {
+      const { swing } = reach(shoulder, elbow, wrist, wrist.clone().add(shifts[other][i]));
+      elbow.sub(shoulder).applyQuaternion(swing).add(shoulder);
+    }
+    shifts[side][i].lerp(elbow.add(gaps[i]).sub(contacts(f.to, side)[0]), weight);
+  });
+}
+
 function sample(track: { times: number[]; values: number[] }, time: number) {
   const { times, values } = track;
   let i = 0;
@@ -345,7 +374,10 @@ export function retargetHandsToBody(clip: RetargetedClip, target: HandRig, optio
     return { side, shifts };
   });
 
-  if (plans.length === 2) keepPair(frames, plans[0].shifts, plans[1].shifts);
+  if (plans.length === 2) {
+    keepPair(frames, plans[0].shifts, plans[1].shifts);
+    keepSupport(frames, { left: plans[0].shifts, right: plans[1].shifts });
+  }
 
   for (const { side, shifts } of plans) {
     const rotations: Record<string, number[]> = { UpperArm: [], LowerArm: [], Hand: [] };
