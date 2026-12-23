@@ -235,3 +235,26 @@ export function stateArms<P extends Readonly<Partial<Record<string, readonly [nu
   }
   return next as unknown as P;
 }
+
+/**
+ * Đường giữa tay buông và dáng tay của cử chỉ, cùng đường với dáng trạng thái: khuỷu gập trước, bàn tay đi
+ * sát sườn, vòng ngoài hông; chiều ra đi ngược lại. Trộn thẳng thì bàn tay đi ngang trước quần. `progress`
+ * 0 là đứng yên, 1 là đúng dáng `pose`; tay vốn đang buông ở dáng đó thì giữ cách trộn cũ trong `out`.
+ */
+export function armsFromHanging<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  rest: P,
+  pose: P,
+  progress: number,
+): P {
+  const target = { ...rest, ...pose };
+  // Cả hai vòng tay (nghĩ và nói/nghe) cộng lại: cử chỉ đi mọi phía, một vòng không đủ kéo tay ra ngoài.
+  const bow = bowShape(smoother(progress));
+  const path = bowArms(phaseArms(out, rest, target, progress), bow, bow) as unknown as Record<string, Angles>;
+  const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
+  for (const side of ['left', 'right'] as const) {
+    if (isArmHanging(pose, side)) continue;
+    for (const bone of Object.keys(path)) if (bone.startsWith(side) && ARM_BONE_PATTERN.test(bone)) next[bone] = path[bone];
+  }
+  return next as unknown as P;
+}
