@@ -47,18 +47,32 @@ function stub() {
       const d = new THREE.Vector3(s, 0, 0).applyQuaternion(nodes.get(`${side}UpperArm`)!.quaternion);
       return (Math.atan2(s * d.x, -d.y) * 180) / Math.PI;
     });
+  /** Cổ tay, giữa cẳng tay, đầu ngón giữa: toạ độ trên khung mhjrt (gốc giữa hai chân). */
+  const arm = () =>
+    (['left', 'right'] as const).map((side) => {
+      const s = side === 'left' ? 1 : -1;
+      const q = (part: string) => nodes.get(`${side}${part}`)!.quaternion;
+      const fore = q('UpperArm').clone().multiply(q('LowerArm'));
+      const elbow = new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.upper, 0, 0).applyQuaternion(q('UpperArm'))
+        .add(new THREE.Vector3(s * 0.118, 1.318, -0.042));
+      const along = new THREE.Vector3(s * (DEFAULT_ARM_LENGTHS.lower + DEFAULT_ARM_LENGTHS.hand), 0, 0).applyQuaternion(fore);
+      const wrist = elbow.clone().add(along);
+      const tip = wrist.clone().add(new THREE.Vector3(s * 0.14, 0, 0).applyQuaternion(fore.clone().multiply(q('Hand'))));
+      return [wrist, elbow.clone().lerp(wrist, 0.5), tip];
+    });
   const hands = () =>
     (['left', 'right'] as const).map((side) =>
       handAt(side, nodes.get(`${side}UpperArm`)!.quaternion, nodes.get(`${side}LowerArm`)!.quaternion),
     );
-  return { vrm, hands, spread };
+  return { vrm, hands, spread, arm };
 }
 
 const clips = new Map<string, Awaited<ReturnType<typeof parseVrmaBuffer>>>();
 
 beforeAll(async () => {
   const paths = getLyraClipPaths() as Record<string, string>;
-  for (const key of GESTURES) {
+  // Kèm clip dáng trạng thái; `thinking` còn được phát như một cử chỉ.
+  for (const key of [...GESTURES, 'thinking', 'listen', 'listen_nod', 'talk_idle']) {
     const file = paths[key];
     if (!file) continue;
     const bytes = fs.readFileSync(path.resolve(__dirname, `../../public${file}`));
@@ -68,14 +82,14 @@ beforeAll(async () => {
 });
 
 function rig() {
-  const { vrm, hands, spread } = stub();
+  const { vrm, hands, spread, arm } = stub();
   const anim = useAvatarAnimation();
   for (const [key, clip] of clips) anim.registerClip(key as AvatarClipState, clip);
   const run = (n: number) => {
     for (let i = 0; i < n; i += 1) anim.update(vrm, 1 / 60);
   };
   run(90);
-  return { anim, hands, spread, run };
+  return { anim, hands, spread, arm, run };
 }
 
 type Way = 'thang' | 'nhả rồi vào' | 'đạo diễn' | 'bỏ' | 'hết giờ';
@@ -232,6 +246,74 @@ describe('Rời dáng chống hông: hai tay không xoè ra', () => {
         // Cùng ngưỡng với bài nối cử chỉ; giật mình có nhịp riêng.
         const fast = b !== 'startle' && step > MAX_HAND_STEP_M;
         return Math.max(...over) > 1 || fast ? [`${b}@${at} ${over.map((v) => v.toFixed(0)).join('/')} bước ${step.toFixed(3)}`] : [];
+      }),
+    );
+    expect(bad).toEqual([]);
+  });
+});
+
+/** Thân là trụ bầu dục theo độ cao: [độ cao, nửa bề ngang, mặt trước], đo trên lưới Lyra mhjrt12d; lưng 10 cm. */
+const TORSO_M: ReadonlyArray<readonly [number, number, number]> = [
+  [0.88, 0.198, 0.071], [0.96, 0.185, 0.075], [1.04, 0.129, 0.087], [1.12, 0.141, 0.113],
+  [1.2, 0.143, 0.145], [1.28, 0.137, 0.108], [1.36, 0.123, 0.068],
+];
+const TORSO_BACK_M = 0.1;
+const MAX_SINK_M = 0.005;
+
+/** Điểm lún vào trong thân bao nhiêu mét. */
+function sink(p: THREE.Vector3) {
+  if (p.y < TORSO_M[0][0] || p.y > TORSO_M[TORSO_M.length - 1][0]) return 0;
+  const i = Math.max(1, TORSO_M.findIndex(([y]) => y >= p.y));
+  const [y0, a0, f0] = TORSO_M[i - 1];
+  const [y1, a1, f1] = TORSO_M[i];
+  const k = (p.y - y0) / (y1 - y0);
+  const r = Math.hypot(p.x / (a0 + (a1 - a0) * k), p.z / (p.z > 0 ? f0 + (f1 - f0) * k : TORSO_BACK_M));
+  return r >= 1 ? 0 : (1 - r) * Math.hypot(p.x, p.z) / Math.max(r, 1e-6);
+}
+
+type Then = string;
+const PART = ['cổ tay', 'cẳng tay', 'ngón'];
+
+/** Độ lún sâu nhất của từng điểm khi rời chống hông sang `then`, và của riêng hai đầu (dáng đầu, dáng đích). */
+function sinks(then: Then, at: number) {
+  const state = (anim: ReturnType<typeof rig>['anim']) => {
+    if (then === 'dáng:thinking') anim.setThinking(true);
+    else if (then === 'dáng:listening') anim.setListening!(true);
+    else if (then === 'dáng:speaking') anim.setSpeaking!(true);
+    else if (then !== 'dáng:idle') anim.playGesture(then as GestureName);
+  };
+  // Đích: dáng đó vào từ đứng yên, từ giây 1,1 (hết quãng nối).
+  const own = rig();
+  state(own.anim);
+  const end = [0, 0, 0];
+  const take = (into: number[], arm: ReturnType<typeof own.arm>) =>
+    arm.forEach((hand) => hand.forEach((p, n) => (into[n] = Math.max(into[n], sink(p)))));
+  for (let i = 0; i < 240; i += 1) {
+    own.run(1);
+    if (i >= 66) take(end, own.arm());
+  }
+  const { anim, arm, run } = rig();
+  anim.playGesture('hands_on_hips' as GestureName);
+  run(Math.round(at * 60));
+  take(end, arm());
+  if (then.startsWith('dáng:')) anim.releaseGesture?.();
+  state(anim);
+  const worst = [0, 0, 0];
+  for (let i = 0; i < 150; i += 1) {
+    run(1);
+    take(worst, arm());
+  }
+  return { worst, end };
+}
+
+describe('Rời dáng chống hông: tay không xuyên thân', () => {
+  it('mọi cử chỉ action và các dáng trạng thái', () => {
+    const list: Then[] = ['thinking', 'dáng:thinking', 'dáng:listening', 'dáng:speaking', 'dáng:idle', ...GESTURES.filter((g) => g !== 'hands_on_hips' && clips.has(g))];
+    const bad = list.flatMap((then) =>
+      [0.5, 1.4].flatMap((at) => {
+        const { worst, end } = sinks(then, at);
+        const over = worst.flatMap((d, n) => (d > Math.max(MAX_SINK_M, end[n] + MAX_SINK_M) ? [`${PART[n]} ${(d * 100).toFixed(1)}/${(end[n] * 100).toFixed(1)}`] : []));
+        return over.length ? [`${then}@${at} ${over.join(' ')}`] : [];
       }),
     );
     expect(bad).toEqual([]);
