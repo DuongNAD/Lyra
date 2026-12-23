@@ -1,11 +1,18 @@
 """18 clip cử chỉ tự dựng (đợt 23/12). Toạ độ thế giới của tư thế đứng khung 0:
 x+ = bên trái nhân vật, y = cao, z+ = phía trước; giữa người x ≈ 0,045; cằm ≈ 1,37 m.
 Mỗi clip: lấy đà - nhịp chính - dư âm; hông đi trước, rồi ngực, đầu, tay, ngón sau cùng."""
+import json
+import os
+
 import numpy as np
 from nen import N0
 
 X0 = .045
 CLIPS = {}
+
+
+# Góc cục bộ của tay đặt lên ức, dò trên lưới Lyra mhjrt12d (khuỷu xuôi, cẳng tay không xuyên áo).
+TAY_NGUC = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tay_nguc.json')))
 
 
 def K(*moc):
@@ -314,8 +321,7 @@ def cuoi():
 def chan_thanh():
     T = 4.4
     # lòng tay phải đặt trên xương ức, ngay dưới cổ
-    N = guong(S([-0.0102, 1.2974, 0.1518], [-0.727, 0.4111, 0.55], [-0.3185, 0.5078, -0.8004], [2.0, -0.3288, 0.4159], ng(((8, 12, 8), (10, 16, 10), (14, 20, 12), (18, 24, 14)), x=(3, 0, -2, -5), c=(2, 14, 4, 6, 8)), diem='palm', phan=0.776))
-    duong = dict(doi(N, -.02, -.03, .06), co=14)
+    N, duong, ra = ({'loc': TAY_NGUC['sincere'][k]} for k in ('giu', 'duong', 'ra'))
     than = {'Pz': nhip(T, (1.2, .008), (3.0, .008)),
             'sp': nhip(T, (.35, -.5), (1.2, 1.4), (3.0, 1.2)),
             'cp': nhip(T, (.4, -1.0), (1.3, 1.8), (2.1, .6), (2.6, 1.8), (3.6, 0)),
@@ -325,7 +331,7 @@ def chan_thanh():
             'hr': nhip(T, (1.45, 6.0), (3.0, 5.5), (4.0, 0)),
             'raiseR': nhip(T, (.3, -1.0), (1.1, 3.0), (3.0, 2.0)),
             'fwdR': nhip(T, (1.2, 4.0), (3.0, 4.0), (4.0, 0))}
-    tay = {'right': K((0, None), (.12, None), (.65, duong), (1.20, doi(N, 0, 0, .008)), (1.55, doi(N, 0, -.006, .006)), (2.35, doi(N, 0, 0, .008)), (2.95, doi(N, 0, -.004, .006)), (3.45, duong), (4.20, None), (T, None)),
+    tay = {'right': K((0, None), (.08, None), (.45, ra), (.80, duong), (1.25, N), (2.95, N), (3.40, duong), (3.80, ra), (4.30, None), (T, None)),
            'left': buong(T, 'left', (1.4, (.010, 0, .012)), (3.2, (.008, 0, .008)))}
     return dict(T=T, than=than, tay=tay, tre=.6, co_tay=(52., 42.),
                 mat=mat(T, relaxed_eye=[(.5, 0), (1.3, .75), (2.3, .6), (3.3, .4), (3.9, 0)],
@@ -420,7 +426,7 @@ def an_ui():
     # tay phải ngửa đưa về phía người dùng, tay trái đặt lên ngực
     # tay phải ngửa đưa ra chếch trước, khuỷu thấp sát thân, cổ tay gần thẳng; tay trái đặt lên ngực
     R = S([-0.2345, 1.1237, 0.2421], [-0.589, 0.055, 0.9686], [0.4553, 0.9688, 0.142], [-0.1116, -0.9307, -0.8002], THA, diem='palm', phan=0.757)
-    L = S([-0.0102, 1.2974, 0.1518], [-0.727, 0.4111, 0.55], [-0.3185, 0.5078, -0.8004], [2.0, -0.3288, 0.4159], ng(((8, 10, 6), (10, 12, 8), (14, 18, 12), (18, 22, 14)), x=(2, 0, -2, -4), c=(2, 14, 4, 6, 8)), diem='palm', phan=0.776)
+    L, Lv, Lr = ({'loc': TAY_NGUC['console'][k]} for k in ('giu', 'duong', 'ra'))
     than = {'Pz': nhip(T, (.4, -.008), (1.4, .045), (3.6, .042)),
             'Py': nhip(T, (1.4, -.012), (3.6, -.011)),
             'sp': nhip(T, (.45, -.8), (1.45, 6.5), (3.6, 6.0)),
@@ -433,7 +439,7 @@ def an_ui():
             'raiseL': nhip(T, (1.4, 2.5), (3.6, 2.0)),
             'raiseR': nhip(T, (1.3, 2.5), (3.6, 2.0))}
     tay = {'right': K((0, None), (.20, None), (1.30, R), (2.10, doi(R, .012, .009, .006)), (2.90, doi(R, .004, -.008, 0)), (3.55, R), (4.65, None), (T, None)),
-           'left': K((0, None), (.38, None), (1.08, dict(doi(L, .02, -.03, .06), co=14)), (1.55, L), (2.30, doi(L, -.006, .004, 0)), (3.50, L), (4.10, dict(doi(L, .02, -.03, .06), co=14)), (4.72, None), (T, None))}
+           'left': K((0, None), (.30, None), (.72, Lr), (1.10, Lv), (1.55, L), (2.30, L), (3.50, L), (3.95, Lv), (4.35, Lr), (4.75, None), (T, None))}
     return dict(T=T, than=than, tay=tay, tre=1.3, xoan_ban=14., dang=[('left', 4.4, .45, 7.)],
                 mat=mat(T, nghi=.35, brow_sad=[(.35, .4), (1.0, 1), (2.2, .75), (2.8, 1), (3.6, .85), (4.4, .2)],
                         relaxed_eye=[(.9, 0), (4.4, 0)],
