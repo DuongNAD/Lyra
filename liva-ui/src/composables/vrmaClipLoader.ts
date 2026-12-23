@@ -14,6 +14,10 @@ import {
   type Vector3Tuple,
 } from "./mixamoRetarget";
 import { extractVrmaChannels } from "../utils/avatarVrmaChannels";
+import { computeAvatarArmRestPose } from "../utils/avatarArmRest";
+import {
+  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, type HandRig,
+} from "../utils/avatarHandRetarget";
 
 const DEFAULT_LOOKAT_PROXY_NAME = "VRMLookAtQuaternionProxy";
 const QUATERNION_SUFFIX = ".quaternion";
@@ -199,18 +203,51 @@ export function vrmAnimationClipToRetargetedClip(
   return retargeted;
 }
 
+const hangAngles = new WeakMap<object, number | undefined>();
+
+/** Góc dạng tay an toàn của thân này, đo lưới một lần cho mỗi model. */
+function hangAngleOf(targetVrm: VRM): number | undefined {
+  if (!hangAngles.has(targetVrm)) {
+    let angle: number | undefined;
+    try {
+      const rest = computeAvatarArmRestPose(targetVrm);
+      if (!rest.fallbackUsed) angle = Math.PI / 2 - rest.armDownAngle;
+    } catch {
+      // Lưới hay rig lạ không đo được thì không mở tay, clip vẫn phải nạp.
+    }
+    hangAngles.set(targetVrm, angle);
+  }
+  return hangAngles.get(targetVrm);
+}
+
+/**
+ * Giữ chỗ chạm mặt/ngực của clip trên thân đích. Khung nguồn: thân dựng cho clip `lyra_*` của dự án,
+ * còn lại lấy khung trong tệp. Không đọc được khung nguồn hay đích thì để nguyên góc khớp.
+ */
+export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?: unknown): RetargetedClip {
+  const source: HandRig | null = AUTHORED_ON_REFERENCE.has(clip.name) ? AUTHORING_RIG : readVrmaRig(fileJson);
+  const rest = (targetVrm.humanoid as unknown as {
+    normalizedRestPose?: Record<string, { position?: readonly number[] } | undefined>;
+  } | undefined)?.normalizedRestPose;
+  const vrm0 = targetVrm.meta?.metaVersion === "0";
+  const rig = rest && buildHandRig(rest, vrm0);
+  if (!rig || !source) return clip;
+  return retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
+}
+
 /** Chuyển `VRMAnimation` sang `RetargetedClip` qua `createVRMAnimationClip` (đã tạo sẵn lookAt proxy). */
 export function extractVrmaRetargetedClip(
   vrmAnimation: VRMAnimation,
   targetVrm: VRM,
   clipName = "vrma",
+  fileJson?: unknown,
 ): RetargetedClip {
   ensureVrmLookAtQuaternionProxy(targetVrm);
   const animationClip = createVRMAnimationClip(
     vrmAnimation,
     targetVrm,
   ) as unknown as VrmaAnimationClipLike;
-  return vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName);
+  return adaptClipToBody(vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName), targetVrm, fileJson);
 }
 
 function resolveClipName(pathHint?: string, gltf?: GltfSceneResult): string {
@@ -233,7 +270,8 @@ function finishLoadedVrma(gltf: GltfSceneResult, targetVrm: VRM, pathHint?: stri
   if (!vrmAnimation) {
     throw new Error(`VRMA "${pathHint ?? "buffer"}" does not contain a VRMAnimation`);
   }
-  return extractVrmaRetargetedClip(vrmAnimation, targetVrm, resolveClipName(pathHint, gltf));
+  const fileJson = (gltf as { parser?: { json?: unknown } }).parser?.json;
+  return extractVrmaRetargetedClip(vrmAnimation, targetVrm, resolveClipName(pathHint, gltf), fileJson);
 }
 
 function normalizeArrayBuffer(input: ArrayBuffer | ArrayBufferView): ArrayBuffer {

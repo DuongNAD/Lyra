@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Dựng clip cử chỉ của Lyra bằng tính toán khớp (tư thế gốc = lyra_idle_breathe khung 0).
-   VRM=<model.vrm> RA=<thư mục ra> python3 -B dung.py [tên...]  ->  <RA>/<tên>.vrma"""
+   VRM=<model.vrm> RA=<thư mục ra> python3 -B dung.py [tên...]  ->  <RA>/<tên>.vrma
+   Lưu ý: khung xương ghi BÊN TRONG tệp .vrma (bản 0.2.5, tay ngắn) KHÁC thân dùng để tính khớp (model VRM=,
+   hiện là mhjrt10). App đặt lại bàn tay theo thân người dùng bằng khung của thân dựng, ghi tại
+   liva-ui/src/utils/avatarHandRetarget.ts (AUTHORING_RIG, AUTHORED_ON_REFERENCE): đổi thân dựng hay thêm
+   clip mới thì sửa hai chỗ đó."""
 import sys,json,struct,os
 from nen import *
 FPS=30
