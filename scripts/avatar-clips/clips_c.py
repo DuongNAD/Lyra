@@ -10,7 +10,7 @@ from scipy.spatial.transform import Rotation as Rt
 
 import dung
 from dung import N0, R0, NEN, L, cha
-from clips import X0, MEM, XOE, THA, S, ben, doi, guong, mat, nhin, ng
+from clips import X0, MEM, XOE, THA, S, K, ben, doi, guong, mat, nhin, nhip, ng
 
 # Khung xương ghi trong tệp là khung của chính thân dựng: app đọc nó để đặt lại bàn tay trên thân khác
 # (avatarHandRetarget.readVrmaRig) mà không cần thêm tên vào danh sách AUTHORED_ON_REFERENCE.
@@ -642,7 +642,39 @@ def ngam_mong():
                   (4.95, 0, 0), (6.8, 0, 0)))
 
 
+# ======================= KHI NÓI (clip nền, hiện nhiều nhất) =======================
+# Bàn tay mở thả lỏng, ngón cong nhẹ, ngón cái xuôi theo bàn tay (không dựng).
+NOI = ng(((7, 13, 8), (11, 18, 11), (15, 22, 13), (19, 26, 15)), x=(3, 1, -2, -4), c=(12, 18, 6, 10, 10))
+
+
+def noi_cho():
+    """Lời nói thường: một tay, rồi tay kia, rồi cả hai, có quãng buông nghỉ; nhịp không đều. Lòng tay hơi ngửa,
+    khuỷu sát sườn, bàn tay ngang sườn dưới và nằm ngoài thân nên không che ngực. Mặt để lớp cảm xúc lo."""
+    T = 12.0
+    R = S([X0 - .295, 1.130, .200], [-.38, .22, .90], [.45, .88, -.02], [-.55, -1, -.35], NOI, diem='palm', phan=.62)
+    L_ = guong(R)
+    r = lambda dx=0, dy=0, dz=0: doi(R, dx, dy, dz)
+    l = lambda dx=0, dy=0, dz=0: doi(L_, dx, dy, dz)
+    than = {'cp': nhip(T, (.8, 1.0), (1.9, .3), (2.5, .9), (3.8, -.3), (5.2, .8), (7.4, 1.2), (8.6, .2), (9.6, .9), (11.0, -.2)),
+            'cy': nhip(T, (1.0, -2.0), (3.0, -.5), (5.3, 2.2), (6.6, 0), (7.9, -.6), (9.9, -1.8), (11.2, 0)),
+            'np': nhip(T, (.9, -.4), (1.55, 1.4), (2.3, .1), (2.75, 1.0), (5.0, -.3), (5.85, 1.5), (7.95, 1.8), (8.6, -.2), (9.75, 1.2)),
+            'hp': nhip(T, (.9, -.8), (1.6, 2.2), (2.3, -.3), (2.8, 1.4), (4.0, -.4), (5.9, 2.4), (7.0, -.6), (7.95, 2.6), (8.7, -.4), (9.8, 1.6), (11.0, -.2)),
+            'hr': nhip(T, (1.2, 2.6), (3.2, 1.0), (4.4, -.6), (5.4, -3.0), (6.8, -.8), (7.8, 1.6), (9.9, 2.4), (11.3, 0)),
+            'hy': nhip(T, (1.1, -2.4), (3.4, -.6), (5.2, 2.8), (6.7, .4), (8.0, -.8), (9.8, -2.0), (11.2, 0))}
+    tay = {'right': K((0, None), (.25, None), (1.00, R), (1.55, r(-.012, -.022, .020)), (2.10, r(.004, .006, 0)), (2.70, r(-.020, -.012, .010)),
+                      (3.45, None), (6.55, None), (7.45, r(-.006, .012, 0)), (7.95, r(-.016, -.020, .022)), (8.55, r(.006, -.004, 0)),
+                      (9.45, r(.020, -.028, -.012)), (10.15, r(.012, -.012, .004)), (11.20, None), (T, None)),
+           'left': K((0, None), (4.15, None), (5.05, l(.004, -.014, 0)), (5.80, l(.018, .016, .016)), (6.40, l(.006, -.010, 0)),
+                     (6.90, l(.0, -.030, -.010)), (7.65, l(.012, -.004, -.006)), (8.20, l(.020, -.032, .010)), (9.20, None), (T, None))}
+    # Lúc lên và xuống, cánh tay dạng thêm một chút để bàn tay đi ngoài hông chứ không quệt trước quần.
+    dang = [('right', .62, .55, 8), ('right', 3.10, .60, 8), ('right', 6.98, .60, 8), ('right', 10.70, .70, 9),
+            ('left', 4.62, .60, 8), ('left', 8.72, .70, 8)]
+    return dict(T=T, than=than, tay=tay, dang=dang, tre=1.0, co_tay=(45., 34.),
+                mat={'blink': [(0, 0), (2.9, 0), (3.02, 1), (3.22, 0), (6.1, 0), (6.22, 1), (6.42, 0), (10.6, 0), (10.72, 1), (10.92, 0), (T, 0)]})
+
+
 CLIPS = {
+    'lyra_talk_idle': noi_cho,
     'lyra_idle_butterfly': don_buom,
     'lyra_idle_neck_roll': xoay_co,
     'lyra_idle_hum': ngan_nga,

@@ -65,7 +65,10 @@ function stub(rig: HandRig) {
     const shoulder = at(`${side}UpperArm`);
     const elbow = at(`${side}LowerArm`);
     const out = (elbow.x - shoulder.x) * (side === 'left' ? 1 : -1);
-    return { drop: shoulder.y - elbow.y, spread: (Math.atan2(out, shoulder.y - elbow.y) * 180) / Math.PI };
+    const wrist = at(`${side}Hand`);
+    const flex = (elbow.clone().sub(shoulder).angleTo(wrist.clone().sub(elbow)) * 180) / Math.PI;
+    const lift = (elbow.clone().sub(shoulder).angleTo(new THREE.Vector3(0, -1, 0)) * 180) / Math.PI;
+    return { drop: shoulder.y - elbow.y, spread: (Math.atan2(out, shoulder.y - elbow.y) * 180) / Math.PI, flex, lift, reach: (wrist.x - at('hips').x) * (side === 'left' ? 1 : -1) };
   });
   return { vrm, hands, inZone, elbows };
 }
@@ -85,6 +88,11 @@ const MIN_ELBOW_DROP_M = 0.12;
 const MAX_SPREAD_DEG = 25;
 /** Dư cho đường cong đi quá dáng giữ một chút. */
 const SPREAD_SLACK_DEG = 3;
+/** Khuỷu duỗi quá mức này thì cánh tay trên phải đã hạ về gần thân (lệch phương đứng không quá LOWERED_DEG). */
+const MIN_BENT_DEG = 45;
+const LOWERED_DEG = 30;
+/** Cổ tay không ra ngang quá đường chuẩn và hai đầu của đường đi quá chừng này. */
+const REACH_SLACK_M = 0.02;
 
 describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('đường tay giữa các trạng thái, %s', (_name, rig) => {
   const clips = new Map<string, Awaited<ReturnType<typeof parseVrmaBuffer>>>();
@@ -167,6 +175,38 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('đư�
     }
     expect(failed).toEqual([]);
   });
+
+  it.each([['think', 'speak'], ['think', 'listen'], ['listen', 'think'], ['speak', 'think']] as [State, State][])(
+    'đổi thẳng %s sang %s: khuỷu còn gập chừng nào cánh tay trên chưa hạ, tay đi sát sườn', (from, to) => {
+      // Mức chuẩn: đường rời dáng nghĩ về đứng yên (hay vào dáng nghĩ từ đứng yên).
+      const ref = run('listen');
+      ref.set(from === 'think' ? 'think' : 'idle');
+      ref.play(300);
+      ref.set(from === 'think' ? 'idle' : 'think');
+      const refReach = [0, 0];
+      for (let i = 0; i < 110; i += 1) {
+        ref.play(1);
+        ref.body.elbows().forEach((arm, k) => { refReach[k] = Math.max(refReach[k], arm.reach); });
+      }
+      const { set, play, body } = run('listen');
+      set(from);
+      play(300);
+      const start = body.elbows();
+      set(to);
+      const worst = [0, 0];
+      const reach = [0, 0];
+      for (let i = 0; i < 110; i += 1) {
+        play(1);
+        body.elbows().forEach((arm, k) => {
+          if (arm.flex < MIN_BENT_DEG) worst[k] = Math.max(worst[k], arm.lift);
+          reach[k] = Math.max(reach[k], arm.reach);
+        });
+      }
+      const over = body.elbows().map((arm, k) => Math.max(0, reach[k] - Math.max(refReach[k], start[k].reach, arm.reach) - REACH_SLACK_M));
+      expect(over.map((m) => Math.round(m * 100))).toEqual([0, 0]);
+      expect(worst.map((lift) => Math.round(Math.max(lift, LOWERED_DEG)))).toEqual([LOWERED_DEG, LOWERED_DEG]);
+    },
+  );
 
   it('đổi ý giữa chừng: tay không nhảy và không vào vùng cấm', () => {
     const failed: string[] = [];
