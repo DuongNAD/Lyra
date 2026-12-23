@@ -86,6 +86,8 @@ def diem_tay(s,ten,fl):
     return p+G@d*.95+G@np.array([0,-.006,0])
 def giai(N,s,sp):
     """giai mot tay theo mo ta sp; tra ve {xuong: quay cuc bo}"""
+    if 'loc' in sp:   # dáng đã dò sẵn trên lưới (tay đặt lên ức): dùng thẳng góc cục bộ
+        return dict({b:(np.array(sp['loc'][b]) if b in sp['loc'] else NEN[b]) for b in [s+a for a in ARM]+[b for b in ngon_bones(s) if b in NEN]},_=(0,0))
     s1=1 if s=='left' else -1
     an=sp.get('neo','upperChest');D=N.G[an]@N0.G[an].T
     T=N.p[an]+D@(np.array(sp['at'],float)-N0.p[an])
