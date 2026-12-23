@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod cup;
 pub mod db;
 pub mod db_actor;
+pub mod escrow_dialog;
 pub mod eval;
 #[cfg(feature = "experimental")]
 pub mod evolution;
@@ -364,21 +365,6 @@ pub fn resolve_and_rekey(
         personal_data_locked: personal.locked,
         source,
     })
-}
-
-/// Dòng escrow hiện khoá thiết bị MỘT LẦN để người dùng sao lưu. Trả về khối
-/// văn bản; caller in ra stderr (standalone) hoặc dialog (Tauri). Tách thuần để
-/// test được.
-pub fn escrow_message(hex_key: &str) -> String {
-    format!(
-        "\n╔══════════════════════════════════════════════════════════════════╗\n\
-         ║  LIVA vừa SINH khoá mã hoá thiết bị mới cho dữ liệu của bạn.        ║\n\
-         ║  HÃY SAO LƯU khoá này ở nơi an toàn (trình quản lý mật khẩu…).      ║\n\
-         ║  Nếu Windows bị cài lại / reset mật khẩu, đây là cách DUY NHẤT để   ║\n\
-         ║  đọc lại ký ức: đặt biến môi trường LIVA_ENCRYPTION_KEY = khoá này. ║\n\
-         ╚══════════════════════════════════════════════════════════════════╝\n\
-         LIVA_ENCRYPTION_KEY={hex_key}\n"
-    )
 }
 
 /// Hướng khắc phục thêm cho lỗi khởi tạo DB, hoặc rỗng nếu không nhận ra.
