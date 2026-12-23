@@ -77,6 +77,7 @@ import {
 } from '../utils/avatarFxaaComposer';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
+import { ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, keepFaceWithGesture } from '../utils/avatarMood';
 import { createScruff, footWorld } from '../utils/avatarScruff';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
@@ -769,6 +770,7 @@ let lastAppliedBlinkWeight = 0;
 const springDtStepper = createSpringBoneDtStepper();
 let lastClipChangeVersion = 0;
 let wasClipAuxActive = false;
+const faceAfterglow = new ExpressionAfterglow();
 let lastClipExprKeys: string[] = [];
 let savedLookAtTarget: THREE.Object3D | null = null;
 const currentLipSyncWeights: Record<LipSyncExpressionName, number> = {
@@ -1173,10 +1175,10 @@ function updateBlink(delta: number) {
   lastAutoBlinkWeight = autoWeight;
 }
 
-function applyVrmaAuxChannels() {
+function applyVrmaAuxChannels(delta: number) {
   if (!vrm) return;
   const clipSample = animation.getActiveAuxChannelsSample?.() ?? null;
-  if (!clipSample && !wasClipAuxActive) return;
+  if (!clipSample && !wasClipAuxActive && !faceAfterglow.isActive()) return;
 
   if (vrm.lookAt?.target && !wasClipAuxActive) {
     savedLookAtTarget = vrm.lookAt.target as THREE.Object3D;
@@ -1215,14 +1217,18 @@ function applyVrmaAuxChannels() {
     },
   });
 
+  // Mặt tan chậm hơn tay: cử chỉ xong còn giữ nụ cười, mày nhẹ rồi mới tan.
+  if (faceTrackingActive || bargeInTimer > 0) faceAfterglow.reset();
+  const held = faceAfterglow.apply(delta, animation.getActiveGesture?.(), blended.weights);
+
   applyVrmaChannelsToVrm(vrm as never, blended, lookAtDecision);
   lastAppliedBlinkWeight = blended.weights.blink ?? 0;
   if (lookAtDecision.mode === 'clip' && vrm.lookAt?.applier) {
     vrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
   }
 
-  wasClipAuxActive = Boolean(clipSample);
-  lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
+  wasClipAuxActive = Boolean(clipSample) || held.length > 0;
+  lastClipExprKeys = [...new Set([...Object.keys(clipSample?.expressions ?? {}), ...held])];
 }
 
 /** Mày, miệng cười lệch và vi biểu cảm, ghi sau cùng trên các biểu cảm tách riêng. */
@@ -1560,7 +1566,7 @@ function renderLoop(now: number) {
     applySkyGlance(vrm, director.skyPitch(), director.skyRoll());
     updateEmotions(delta);
     updateBargeIn(delta);
-    applyVrmaAuxChannels();
+    applyVrmaAuxChannels(delta);
     updateFaceLife(delta);
     updateScruff(delta);
     // Mí hạ theo hướng nhìn không tính là đang nhắm.
@@ -1718,6 +1724,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         lastClipChangeVersion = animation.getClipChangeVersion?.() ?? 0;
         wasClipAuxActive = false;
         lastClipExprKeys = [];
+        faceAfterglow.reset();
         savedLookAtTarget = null;
 
         if (loadedVRM.lookAt) {
@@ -1844,6 +1851,7 @@ function disposeAll() {
   lastClipChangeVersion = 0;
   wasClipAuxActive = false;
   lastClipExprKeys = [];
+  faceAfterglow.reset();
   savedLookAtTarget = null;
   if (contactShadowMesh) {
     scene.remove(contactShadowMesh);

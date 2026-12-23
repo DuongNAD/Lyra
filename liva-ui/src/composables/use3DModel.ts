@@ -92,6 +92,7 @@ import {
 } from '../utils/phonemeLipSync';
 import { EmotionLayer } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
+import { ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, keepFaceWithGesture } from '../utils/avatarMood';
 import { createScruff, footWorld, type ScruffPointer } from '../utils/avatarScruff';
 import { anchorFaceHairToHead } from '../utils/vrmHairAnchor';
@@ -542,6 +543,7 @@ export function use3DModel(
   const springDtStepper = createSpringBoneDtStepper();
   let lastClipChangeVersion = 0;
   let wasClipAuxActive = false;
+  const faceAfterglow = new ExpressionAfterglow();
   let lastClipExprKeys: string[] = [];
   let savedLookAtTarget: THREE.Object3D | null = null;
   const currentLipSyncWeights: Record<LipSyncExpressionName, number> = {
@@ -1077,6 +1079,7 @@ export function use3DModel(
           lastClipChangeVersion = animation.getClipChangeVersion?.() ?? 0;
           wasClipAuxActive = false;
           lastClipExprKeys = [];
+          faceAfterglow.reset();
           savedLookAtTarget = null;
 
           if (loadedVRM.lookAt) {
@@ -1375,7 +1378,7 @@ export function use3DModel(
         updateBargeIn(delta);
 
         // K212: Trộn kênh biểu cảm + lookAt của clip VRMA với cảm xúc hội thoại, lip-sync và nhịp chớp nền
-        applyVrmaAuxChannels();
+        applyVrmaAuxChannels(delta);
         updateFaceLife(delta);
         updateScruff(delta);
         // Mí hạ theo hướng nhìn không tính là đang nhắm.
@@ -1800,11 +1803,11 @@ export function use3DModel(
     lastAutoBlinkWeight = autoWeight;
   }
 
-  function applyVrmaAuxChannels() {
+  function applyVrmaAuxChannels(delta: number) {
     const currentVrm = vrm.value;
     if (!currentVrm) return;
     const clipSample = animation.getActiveAuxChannelsSample?.() ?? null;
-    if (!clipSample && !wasClipAuxActive) return;
+    if (!clipSample && !wasClipAuxActive && !faceAfterglow.isActive()) return;
 
     if (currentVrm.lookAt?.target && !wasClipAuxActive) {
       savedLookAtTarget = currentVrm.lookAt.target as THREE.Object3D;
@@ -1843,14 +1846,18 @@ export function use3DModel(
       },
     });
 
+    // Mặt tan chậm hơn tay: cử chỉ xong còn giữ nụ cười, mày nhẹ rồi mới tan.
+    if (faceTrackingActive || bargeInTimer > 0) faceAfterglow.reset();
+    const held = faceAfterglow.apply(delta, animation.getActiveGesture?.(), blended.weights);
+
     applyVrmaChannelsToVrm(currentVrm as never, blended, lookAtDecision);
     lastAppliedBlinkWeight = blended.weights.blink ?? 0;
     if (lookAtDecision.mode === 'clip' && currentVrm.lookAt?.applier) {
       currentVrm.lookAt.applier.applyYawPitch(lookAtDecision.yawDeg, lookAtDecision.pitchDeg);
     }
 
-    wasClipAuxActive = Boolean(clipSample);
-    lastClipExprKeys = clipSample ? Object.keys(clipSample.expressions) : [];
+    wasClipAuxActive = Boolean(clipSample) || held.length > 0;
+    lastClipExprKeys = [...new Set([...Object.keys(clipSample?.expressions ?? {}), ...held])];
   }
 
   /** Mày, miệng cười lệch và vi biểu cảm, ghi sau cùng trên các biểu cảm tách riêng. */
@@ -2361,6 +2368,7 @@ export function use3DModel(
     lastClipChangeVersion = 0;
     wasClipAuxActive = false;
     lastClipExprKeys = [];
+    faceAfterglow.reset();
     savedLookAtTarget = null;
     rimState.reset();
     stateLightController.reset(avatarLights);

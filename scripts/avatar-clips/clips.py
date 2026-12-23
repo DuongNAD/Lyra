@@ -309,9 +309,10 @@ def cuoi():
             'hy': nhip(T, (.8, -3.0), (1.9, 3.0), (3.0, 0)),
             'raiseL': rung(3.8, -.5), 'raiseR': rung(3.8, -.5),
             'Py': rung(-.010, .004), 'Px': nhip(T, (1.0, -.010), (2.5, -.006), (3.4, 0))}
-    tay = {'right': K((0, None), (.14, None), (.82, M), (1.55, doi(M, -.008, -.008, .006)), (2.15, M), (2.55, doi(M, -.010, -.012, .004)), (2.92, dict(doi(M, -.085, -.010, .085), co=14)), (3.22, dict(doi(M, -.140, -.150, .075), co=14)), (3.74, None), (T, None)),
-           'left': K((0, None), (.22, None), (.98, B), (2.60, B), (2.95, dict(doi(B, .095, -.005, .070), co=16)), (3.28, dict(doi(B, .150, -.075, .034), co=16)), (3.76, None), (T, None))}
-    return dict(T=T, than=than, tay=tay, tre=.9, co_tay=(48., 16.), dang=[('left', .62, .50, 20.)],
+    # Tay trái lên từ bên hông (không đi trước bụng dưới). Hạ tay: ra ngoài rồi xuống một mạch khoảng 0,55 s, chậm dần ở cuối.
+    tay = {'right': K((0, None), (.14, None), (.82, M), (1.55, doi(M, -.008, -.008, .006)), (2.15, M), (2.55, doi(M, -.010, -.012, .004)), (2.92, dict(doi(M, -.085, -.010, .085), co=14)), (3.18, dict(doi(M, -.150, -.130, .110), co=14)), (3.64, None), (T, None)),
+           'left': K((0, None), (.22, None), (.60, dict(doi(B, .140, -.040, -.010), co=16)), (.98, B), (2.60, B), (2.95, dict(doi(B, .095, -.005, .070), co=16)), (3.18, dict(doi(B, .150, -.055, .040), co=16)), (3.64, None), (T, None))}
+    return dict(T=T, than=than, tay=tay, tre=.9, co_tay=(48., 16.),
                 mat=mat(T, nghi=.5, 
                         relaxed_mouth=[(.5, .5), (2.8, .8)], brow_happy=[(.5, .2), (.9, .9), (2.6, .7), (3.3, .2)],
                         aa=[(.45, 0), (.7, .5), (1.0, .42), (1.28, .2), (1.55, .45), (1.83, .2), (2.10, .38), (2.45, .1), (2.8, 0)],

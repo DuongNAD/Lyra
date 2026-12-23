@@ -277,6 +277,9 @@ describe('P2-3 — Nối dây K212 (avatarVrmaChannels: biểu cảm + lookAt + 
     step(15);
     expect(vrm.lookAt?.target).toBe(camTarget);
     expect(exprValues.get('bustLift')).toBe(0);
+    // Mặt tan chậm hơn tay: cử chỉ xong còn giữ nụ cười nhẹ, khoảng 2 s sau thì hết.
+    expect(exprValues.get('happy')).toBeCloseTo(0.55 * 0.45, 2);
+    step(45);
     expect(exprValues.get('happy')).toBe(0);
     expect(springResetSpy).not.toHaveBeenCalled();
     expect(updateSpy).toHaveBeenCalled();
