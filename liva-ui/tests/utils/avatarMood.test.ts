@@ -41,7 +41,8 @@ describe('AvatarMood', () => {
     for (const name of ['happy', 'laugh', 'jump', 'hands_on_hips', 'shrug'] as const) {
       expect(mood.resolveGesture(name)).toBeNull();
     }
-    for (const name of ['wave_bye', 'apologize', 'sad_comfort', 'listen', 'talk_idle', 'shake'] as const) {
+    expect(mood.resolveGesture('wave_bye')).toBe('nod_small');
+    for (const name of ['apologize', 'sad_comfort', 'listen', 'talk_idle', 'shake'] as const) {
       expect(mood.resolveGesture(name)).toBe(name);
     }
   });

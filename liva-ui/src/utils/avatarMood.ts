@@ -21,7 +21,7 @@ const KEEP_ALIVE_S = 0.25;
 export type MoodGesture = GestureName | 'jump' | 'clap' | 'dance_sway' | 'cheer' | 'jump_small';
 type MoodRules = Readonly<Partial<Record<MoodGesture, GestureName | null>>>;
 
-/** Nhóm động tác vui: khi buồn/giận thì đổi sang bản nhẹ hoặc bỏ (`wave_bye` giữ được). */
+/** Nhóm động tác vui: khi buồn/giận thì đổi sang bản nhẹ hoặc bỏ (`wave_bye` chỉ buồn mới đổi). */
 const NO_CHEER: MoodRules = {
   wave: 'nod_small',
   wave_hello: 'nod_small',
@@ -67,6 +67,7 @@ export const MOOD_GESTURE_RULES: Readonly<Record<EmotionExpression, MoodRules>> 
     greet: null,
     wave_soft: null,
     welcome_back: null,
+    wave_bye: 'nod_small',
   },
   // Khoanh tay chính là động tác của giận nên không bị chặn.
   angry: {
