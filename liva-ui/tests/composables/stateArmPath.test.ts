@@ -60,7 +60,14 @@ function stub(rig: HandRig) {
     const hips = at('hips');
     return Math.abs(p.x - hips.x) < 0.16 && p.y < at('spine').y - 0.025 && p.z - hips.z > 0.07;
   };
-  return { vrm, hands, inZone };
+  /** Khuỷu thấp hơn vai bao nhiêu (m) và cánh tay trên dang khỏi phương đứng bao nhiêu độ, nhìn chính diện. */
+  const elbows = () => (['left', 'right'] as const).map((side) => {
+    const shoulder = at(`${side}UpperArm`);
+    const elbow = at(`${side}LowerArm`);
+    const out = (elbow.x - shoulder.x) * (side === 'left' ? 1 : -1);
+    return { drop: shoulder.y - elbow.y, spread: (Math.atan2(out, shoulder.y - elbow.y) * 180) / Math.PI };
+  });
+  return { vrm, hands, inZone, elbows };
 }
 
 const FILES = {
@@ -73,6 +80,11 @@ const PAIRS: [State, State][] = [
   ['listen', 'think'], ['think', 'speak'], ['think', 'listen'], ['speak', 'think'],
 ];
 const MAX_HAND_STEP_M = 0.04;
+/** Khuỷu thấp hơn vai chừng này và cánh tay trên dang không quá chừng này, trừ khi dáng ở hai đầu đã hơn thế. */
+const MIN_ELBOW_DROP_M = 0.12;
+const MAX_SPREAD_DEG = 25;
+/** Dư cho đường cong đi quá dáng giữ một chút. */
+const SPREAD_SLACK_DEG = 3;
 
 describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('đường tay giữa các trạng thái, %s', (_name, rig) => {
   const clips = new Map<string, Awaited<ReturnType<typeof parseVrmaBuffer>>>();
@@ -106,7 +118,7 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('đư�
       }
       return { bad, step };
     };
-    return { set, play };
+    return { set, play, body, anim };
   }
 
   it.each(['listen', 'listen_nod'] as const)('không khung nào có tay trước vùng dưới thắt lưng (nghe: %s)', (listenKey) => {
@@ -118,6 +130,40 @@ describe.each([['Bellatrix 0.2.5', BELLATRIX_025], ['Taygeta', TAYGETA]])('đư�
       set(to);
       const { bad, step } = play(180);
       if (bad > 0 || step > MAX_HAND_STEP_M) failed.push(`${from}>${to}: ${bad} hình, bước ${(step * 100).toFixed(1)} cm`);
+    }
+    expect(failed).toEqual([]);
+  });
+
+  it('khuỷu ở dưới vai và cánh tay trên không dang ra suốt đường đi', () => {
+    const failed: string[] = [];
+    for (const [from, to] of PAIRS) {
+      const { set, play, body } = run('listen');
+      set(from);
+      play(180);
+      const start = body.elbows();
+      set(to);
+      const path: ReturnType<typeof body.elbows>[] = [];
+      for (let i = 0; i < 110; i += 1) {
+        play(1);
+        path.push(body.elbows());
+      }
+      // Clip của trạng thái đích còn tự cử động sau khi trộn xong (đang nói thì tay khua): đó là mức được phép.
+      const hold: typeof path = [];
+      for (let i = 0; i < 600; i += 1) {
+        play(1);
+        hold.push(body.elbows());
+      }
+      [0, 1].forEach((k) => {
+        const drop = Math.min(...path.map((f) => f[k].drop));
+        const spread = Math.max(...path.map((f) => f[k].spread));
+        const settledDrop = Math.min(start[k].drop, ...hold.map((f) => f[k].drop));
+        const settledSpread = Math.max(start[k].spread, ...hold.map((f) => f[k].spread));
+        const needDrop = Math.min(MIN_ELBOW_DROP_M, settledDrop) - 0.01;
+        const allowed = Math.max(MAX_SPREAD_DEG, settledSpread) + SPREAD_SLACK_DEG;
+        if (drop < needDrop || spread > allowed) {
+          failed.push(`${from}>${to} tay ${k ? 'phải' : 'trái'}: khuỷu dưới vai ${(drop * 100).toFixed(1)} cm, dang ${spread.toFixed(0)} độ`);
+        }
+      });
     }
     expect(failed).toEqual([]);
   });

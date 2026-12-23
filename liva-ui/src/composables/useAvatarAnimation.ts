@@ -50,7 +50,7 @@ import {
   evaluateGestureEnvelope,
   smootherstep,
 } from "../utils/avatarMotionSoftener";
-import { bowArms, bowShape } from "../utils/avatarStatePath";
+import { bowArms, bowShape, phaseArms } from "../utils/avatarStatePath";
 import { ARM_BONE_PATTERN, ARM_CHAIN_FACTOR, ARM_FADE_MAX_S, armFadeS, armShare, armTravelM } from "../utils/avatarArmFade";
 
 export type { LocomotionState, LyraClipKey };
@@ -1353,7 +1353,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         ...pose,
         ...sampleRetargetedClip(thinkingClip, thinkingTime, true),
       };
-      pose = blendPose(pose, thinkingPose, smoothThinkingWeight);
+      pose = phaseArms(blendPose(pose, thinkingPose, smoothThinkingWeight), pose, thinkingPose, thinkingWeight);
       const thinkingHips = sampleHipsPosition(thinkingClip, thinkingTime, true);
       if (thinkingHips) {
         hipsOffset = lerpVec3(hipsOffset, thinkingHips, smoothThinkingWeight);
@@ -1370,7 +1370,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const speakingClip = clips.get("talk_idle");
     if (speakingClip && smoothSpeakingWeight > 0) {
       const sampledSpeak = sampleRetargetedClip(speakingClip, speakingTime, true);
-      pose = overlayClip(pose, sampledSpeak, smoothSpeakingWeight, legs);
+      pose = phaseArms(overlayClip(pose, sampledSpeak, smoothSpeakingWeight, legs), pose, { ...pose, ...sampledSpeak }, speakingWeight);
       const speakHips = sampleHipsPosition(speakingClip, speakingTime, true);
       if (speakHips) {
         hipsOffset = lerpVec3(hipsOffset, speakHips, smoothSpeakingWeight * legs);
@@ -1380,7 +1380,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const listenClip = clips.get("listen") ?? clips.get("listen_nod");
     if (listenClip && smoothListeningWeight > 0) {
       const sampledListen = sampleRetargetedClip(listenClip, listeningTime, true);
-      pose = overlayClip(pose, sampledListen, smoothListeningWeight, legs);
+      pose = phaseArms(overlayClip(pose, sampledListen, smoothListeningWeight, legs), pose, { ...pose, ...sampledListen }, listeningWeight);
       const listenHips = sampleHipsPosition(listenClip, listeningTime, true);
       if (listenHips) {
         hipsOffset = lerpVec3(hipsOffset, listenHips, smoothListeningWeight * legs);
