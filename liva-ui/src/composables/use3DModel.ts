@@ -129,6 +129,7 @@ import {
   SPEECH_GESTURE_BONES,
   type SpeechGestureBoneName,
 } from '../utils/avatarSpeechGestureLayer';
+import { limitHumanoidArms } from '../utils/avatarArmLimits';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
   createConversationalBehaviorController,
@@ -1374,6 +1375,9 @@ export function use3DModel(
           delta,
           lastRenderDurationMs
         );
+
+        // Cổ tay, cẳng tay không vượt giới hạn người sau mọi lớp cộng thêm.
+        limitHumanoidArms(vrm.value);
 
         // ── 6. VRM secondary animation / spring bone physics update (K212 dt thật, không reset khi đổi clip) ──
         const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
