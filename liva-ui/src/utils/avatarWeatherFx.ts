@@ -291,8 +291,12 @@ export function createAvatarWeatherFx(
   let mesh: THREE.Mesh | null = null;
   let geometry: THREE.BufferGeometry;
   let texture: THREE.DataTexture;
-  /** Vòng rơi trước đó của từng hạt, để biết lúc nó chạm đất. */
-  const cycles = new Int32Array(fallSlots).fill(-1);
+  /**
+   * Pha rơi 0..1 và số vòng đã rơi của từng hạt. Cộng dồn theo dt: tính từ tổng thời gian chia chiều cao
+   * (đổi theo đầu từng khung) thì app mở lâu hạt nhảy loạn và bay ngược.
+   */
+  const fall = Float64Array.from({ length: fallSlots }, (_, i) => hash(i, 11));
+  const laps = new Int32Array(fallSlots);
   let snowFor = 0;
   let onGround = false;
   let position!: THREE.BufferAttribute;
@@ -536,7 +540,7 @@ export function createAvatarWeatherFx(
     }
   }
 
-  function falling(s: number) {
+  function falling(dt: number, s: number) {
     const snow = kind === 'snow';
     const share = (calm ? CALM_COUNT : 1) * (fallSlots / (WEATHER_BUDGET.normal - Math.floor(WEATHER_BUDGET.normal * FX_SHARE)));
     const count = Math.min(fallSlots, Math.round(FALLING[kind] * share));
@@ -549,9 +553,9 @@ export function createAvatarWeatherFx(
       const front = i % 3 === 0;
       const layer = RAIN_LAYERS[front ? 0 : i % 3];
       const pace = FALL_SPEED[kind] * (0.82 + 0.36 * hash(i, 12)) * (snow ? 1 : 0.8 + 0.2 * layer.length) * speedScale * s;
-      const t = (time * pace) / height + phase;
-      const cycle = Math.floor(t);
-      const u = t - cycle;
+      const t = fall[i] + (dt * pace) / height;
+      const wrapped = Math.floor(t);
+      const u = (fall[i] = t - wrapped);
       const lane = (turn: number) => {
         const tri = hash(i, turn * 4) + hash(i, turn * 4 + 1) - 1;
         const deep = hash(i, turn * 4 + 2);
@@ -561,14 +565,14 @@ export function createAvatarWeatherFx(
           z: centre.z + (front ? 0.12 + deep * (SPREAD_Z - 0.12) : -0.08 - deep * (SPREAD_Z - 0.08)) * s,
         };
       };
-      if (cycles[i] !== cycle) {
-        if (cycle === cycles[i] + 1 && intensity > 0.5) {
-          const last = lane(cycles[i]);
+      if (wrapped > 0) {
+        if (intensity > 0.5) {
+          const last = lane(laps[i]);
           land(last.x + wind * 0.5 * height, last.z, snow, (0.011 + 0.008 * size) * s, s);
         }
-        cycles[i] = cycle;
+        laps[i] += wrapped;
       }
-      const at = lane(cycle);
+      const at = lane(laps[i]);
       let x = at.x + wind * (u - 0.5) * height;
       let z = at.z;
       const y = top - u * height;
@@ -699,7 +703,6 @@ export function createAvatarWeatherFx(
       hand.still = 0;
       hand.pool = 0;
     }
-    cycles.fill(-1);
     snowFor = 0;
   }
 
@@ -775,7 +778,7 @@ export function createAvatarWeatherFx(
     const keep = dim;
     dim = 1;
     if (intensity > 0) {
-      falling(s);
+      falling(dt, s);
       settled(vrm, s);
     }
     dim = keep;

@@ -52,6 +52,7 @@
 | Khuôn ô & Atlas giữ chỗ Mặt 2.5D (`lyra_eye_*`, `lyra_iris_*`, `lyra_mouth_*`) | Dự án LIVA (sinh thuần script Pillow, 0 ảnh AI, 0 ảnh ngoài) | `MIT OR Apache-2.0` | **Có** | Bản giữ chỗ kỹ thuật phục vụ phát triển và kiểm thử mã Mặt 2.5D. |
 | Atlas Mặt 2.5D bản cuối (chủ dự án vẽ) | Chủ dự án (`DuongNAD`) | `All rights reserved` *(hoặc giấy phép chủ dự án chọn)* | `[Chờ chủ dự án]` | Không tự động áp `MIT OR Apache-2.0` nếu chủ dự án muốn giữ độc quyền hình tượng Lyra. |
 | Bộ 24 tệp chuyển động `.vrma` tự keyframe | `liva-ui/public/animations/vrma/*.vrma` | `MIT OR Apache-2.0` | **Có** | 100% tự keyframe nội bộ bằng script Python/Blender, không dùng motion capture bên thứ ba. |
+| 69 tệp chuyển động `.vrma` của Lyra tự dựng | `liva-ui/public/animations/lyra/*.vrma` | `MIT OR Apache-2.0` | **Có** | Dự án tự dựng: theo trường `asset.generator`, 56 tệp từ `lyra lam-tu-the.py`, 3 tệp từ script dựng đi/chạy/thông báo, 10 tệp keyframe xuất từ Blender. Không dùng motion capture bên thứ ba. |
 | Clip chuyển động mẫu Tripo (`preset:biped:*`) ghép lên Lyra | `liva-ui/public/animations/tripo/*.vrma` (ngoài Git; bảng ghép `scripts/tripo-motion/manifest.json`) | **Paid Output** của tài khoản Tripo trả phí của chủ dự án theo ToS Tripo 13/11/2026 mục 5.2.2 — **không** thuộc `MIT OR Apache-2.0` | **Không** *(`.gitignore` chặn)* | Dùng trong app và phát hành kèm bản cài như model Tripo (Nhánh B); không phát tán tệp lẻ trong repo công khai. Mẫu chuyển động là Company Properties (ToS 3.7(g), 3.3(a)) nên chỉ phát hành dạng đã ghép, không phát hành tệp mẫu gốc. Giữ dấu nguồn gốc trong `asset.generator`/`extras` (ToS 3.2). App tự dùng clip cũ khi thiếu tệp. Bộ chuyển `scripts/tripo-motion/tripo2vrma.py` là mã của dự án (`MIT OR Apache-2.0`). |
 
 ---
@@ -104,7 +105,7 @@ Mọi tệp `.vrm` do dự án xuất phải tuân thủ chuẩn `VRMC_vrm-1.0` 
 
 Quy tắc `.gitignore` mới ngăn mọi tài sản Tripo/riêng tư mới đi vào Git, nhưng **không** tự gỡ các tệp đã được commit từ trước. Kiểm tra toàn bộ cây `origin/main` ghi nhận **11 tệp cũ** (tổng `10 997 784` byte), trong đó **6 tệp Mixamo đã được gỡ khỏi Git**, còn lại **5 tệp `tripo_convert_*`** (`7 476 008` byte) chờ chủ dự án rà soát khi chốt B0:
 
-1. **6 tệp hoạt ảnh Mixamo `.fbx` (`3 521 776` byte — Adobe Mixamo cấm phân phối lại tệp thô công khai) — ĐÃ GỠ KHỎI GIT (`#269` / `KA11`, thay thế hoàn toàn bởi 33 tệp `.vrma` tự keyframe trong `liva-ui/public/animations/lyra/`):**
+1. **6 tệp hoạt ảnh Mixamo `.fbx` (`3 521 776` byte — Adobe Mixamo cấm phân phối lại tệp thô công khai) — ĐÃ GỠ KHỎI GIT (`#269` / `KA11`, thay thế hoàn toàn bởi các tệp `.vrma` tự dựng trong `liva-ui/public/animations/lyra/`, nay 69 tệp):**
    - ~~`liva-ui/public/animations/mixamo/idle.fbx`~~ *(đã gỡ)*
    - ~~`liva-ui/public/animations/mixamo/jump.fbx`~~ *(đã gỡ)*
    - ~~`liva-ui/public/animations/mixamo/run.fbx`~~ *(đã gỡ)*
