@@ -299,9 +299,56 @@ pub fn build_chat_prompt_slices_with_profile(
     ChatPromptSlices { slices, selection }
 }
 
+/// Nối kết quả công cụ của chính lượt này vào sau câu người dùng; bắt buộc giữ như câu đó.
+pub(crate) fn push_tool_result(
+    slices: &mut Vec<PromptSlice>,
+    selection: &mut PromptSelection,
+    content: String,
+) {
+    const ID: &str = "turn_tool_result";
+    let seq = slices.iter().map(|s| s.sequence_order).max().unwrap_or(0) + 1;
+    slices.push(PromptSlice::new(
+        ID,
+        SlicePriority::P0_SystemCore,
+        seq,
+        ChatMessage {
+            role: "tool".to_string(),
+            content,
+        },
+    ));
+    selection.mandatory_ids.push(ID.to_string());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ket_qua_cong_cu_dung_ngay_sau_cau_nguoi_dung_va_khong_bi_bo() {
+        let tin = |role: &str, content: &str| ChatMessage {
+            role: role.into(),
+            content: content.into(),
+        };
+        let mut p = build_chat_prompt_slices(
+            vec![
+                tin("user", "chào"),
+                tin("assistant", "chào bạn"),
+                tin("user", "thời tiết"),
+            ],
+            2,
+            None,
+            None,
+        );
+        push_tool_result(&mut p.slices, &mut p.selection, "25,7 độ".into());
+        let mut lat: Vec<_> = p.slices.iter().collect();
+        lat.sort_by_key(|s| s.sequence_order);
+        let cuoi: Vec<_> = lat[lat.len() - 2..]
+            .iter()
+            .map(|s| (s.message.role.as_str(), s.message.content.as_str()))
+            .collect();
+        assert_eq!(cuoi, [("user", "thời tiết"), ("tool", "25,7 độ")]);
+        assert!(p.selection.mandatory_ids.contains(&lat[lat.len() - 1].id));
+    }
 
     #[test]
     fn truncate_chars_dung_ranh_gioi_utf8() {

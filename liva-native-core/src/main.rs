@@ -140,11 +140,7 @@ async fn async_main() {
     } = boot;
 
     if let Some(hex) = &escrow_hex {
-        // Gateway: escrow ra stderr (stdout dành cho IPC). Vỏ Tauri hiện dialog.
-        liva_native_core::keystore::show_message_box(
-            "LIVA - BACK UP ENCRYPTION KEY",
-            &liva_native_core::escrow_message(hex),
-        );
+        liva_native_core::escrow_dialog::show(hex);
     }
     info!(
         "Khoá mã hoá: nguồn={}, rekey {} fact, {} bản khoá-chết (không mất, đọc lại được khi đúng khoá)",

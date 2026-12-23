@@ -6,7 +6,7 @@
   "build": {
     "devUrl": "http://localhost:5173",
     "frontendDist": "../../liva-ui/dist",
-    "beforeBuildCommand": "npm run build:ui --prefix .."
+    "beforeBuildCommand": "npm run build:ui:goi --prefix .."
   },
   "app": {
     "macOSPrivateApi": true,
@@ -48,7 +48,7 @@
         "dashboard",
         "setup"
       ],
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://localhost:5173 ws://localhost:5173; script-src 'self'; style-src 'self'; img-src 'self' asset: data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173; script-src 'self'; style-src 'self'; img-src 'self' asset: data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
     }
   },
   "bundle": {

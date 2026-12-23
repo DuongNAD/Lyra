@@ -15,6 +15,7 @@ use tauri_plugin_notification::NotificationExt;
 
 mod monitors;
 mod native_mic;
+mod webview_check;
 
 /// K49 (BL-26 phần 1): Khởi động cùng hệ thống mặc định TẮT; vỏ desktop tuyệt đối
 /// không tự gọi `autolaunch().enable()` lúc khởi động.
@@ -1864,6 +1865,8 @@ pub fn run() {
         .with_env_filter(liva_native_core::tracing_env_filter())
         .try_init();
 
+    webview_check::exit_if_unusable();
+
     // Dựng AppState bằng đường DÙNG CHUNG với gateway (`boot::build_app_state`).
     // Trước đây khối này là ~155 dòng chép gần nguyên từ
     // liva-native-core/src/main.rs, và hai bản sao đã trôi lệch — xem bảng ở
@@ -1881,10 +1884,7 @@ pub fn run() {
     if let Some(hex) = &escrow_hex {
         // Vỏ Tauri không có console ⇒ escrow phải qua hộp thoại, nếu không
         // người dùng mất khoá mà không hề biết mình vừa được đưa cho một khoá.
-        liva_native_core::keystore::show_message_box(
-            "Lyra — SAO LƯU khoá mã hoá",
-            &liva_native_core::escrow_message(hex),
-        );
+        liva_native_core::escrow_dialog::show(hex);
     }
     tracing::info!(
         "Khoá mã hoá: nguồn={}, rekey {} fact, {} bản khoá-chết",
@@ -2466,14 +2466,20 @@ mod h2_migration_tests {
     #[test]
     fn recovery_key_khong_duoc_ghi_ra_stderr() {
         let source = include_str!("lib.rs");
-        let forbidden = [
-            "eprint!",
-            "(\"{}\", liva_native_core::",
-            "escrow_message(hex))",
-        ]
-        .concat();
-        assert!(
-            !source.contains(&forbidden),
+        let (_, sau) = source
+            .split_once("if let Some(hex) = &escrow_hex {")
+            .expect("phải có chỗ giao khoá");
+        let lenh: Vec<&str> = sau
+            .split_once('}')
+            .expect("khối giao khoá phải đóng")
+            .0
+            .lines()
+            .map(str::trim)
+            .filter(|dong| !dong.is_empty() && !dong.starts_with("//"))
+            .collect();
+        assert_eq!(
+            lenh,
+            ["liva_native_core::escrow_dialog::show(hex);"],
             "recovery key chỉ được giao one-time qua local secure dialog"
         );
     }
