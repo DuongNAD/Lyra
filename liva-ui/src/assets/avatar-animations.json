@@ -341,7 +341,7 @@
     "clip": "/animations/lyra/lyra_shy_bashful.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 3200,
+    "durationMs": 4000,
     "cooldownMs": 3000,
     "modelSelectable": false,
     "context": "shy, bashful or gentle empathy",
@@ -584,7 +584,7 @@
     "clip": "/animations/lyra/lyra_done.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 1800,
+    "durationMs": 2000,
     "cooldownMs": 2500,
     "modelSelectable": false,
     "context": "task finished, small satisfied nod"
@@ -608,7 +608,7 @@
     "clip": "/animations/lyra/lyra_confirm_ask.vrma",
     "layer": "full_body",
     "loop": false,
-    "durationMs": 2600,
+    "durationMs": 3600,
     "cooldownMs": 2500,
     "modelSelectable": false,
     "context": "asks the user to confirm before acting"
