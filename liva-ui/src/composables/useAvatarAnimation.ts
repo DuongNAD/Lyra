@@ -1113,10 +1113,10 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       hipsOffset: sampleClipHipsAtTime(clip, moodIdleTime, true),
     };
     const blended = blendSampledPose(base, mood, smootherstep(moodIdleWeight));
-    // Vào và ra dáng tâm trạng theo cùng đường tay với cử chỉ, không cắt ngang trước quần.
-    // Riêng dáng vui (tay ở phía sau) trộn thẳng đã sạch, đi đường vòng lại đưa tay ra trước.
-    if (moodIdle === MOOD_IDLE_CLIPS.happy) return blended;
-    return { ...blended, pose: armsFromHanging(blended.pose, base.pose, mood.pose, moodIdleWeight) };
+    // Vào và ra dáng tâm trạng theo cùng đường tay với cử chỉ, không cắt ngang trước quần. Dáng vui có lúc tay
+    // ở sau lưng (trộn thẳng đã sạch) và lúc giơ nắm tay, nên chỉ đi đường vòng theo độ giơ.
+    const happy = moodIdle === MOOD_IDLE_CLIPS.happy;
+    return { ...blended, pose: armsFromHanging(blended.pose, base.pose, mood.pose, moodIdleWeight, happy) };
   }
 
   function evaluateGroundBlendspace(weights: BlendspaceWeights, idleTime: number): SampledPose {
