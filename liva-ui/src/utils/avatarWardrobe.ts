@@ -5,6 +5,7 @@
  */
 import { getCurrentScope, onScopeDispose, shallowRef } from 'vue';
 import { safeFetch } from './fetch';
+import { hasOptionalAsset } from './optionalAssets';
 
 export const WARDROBE_URL = '/models/vrm/tu-do.json';
 export const WARDROBE_STORAGE_KEY = 'liva_avatar_outfit';
@@ -53,6 +54,7 @@ export function parseWardrobe(raw: unknown): Outfit[] {
 }
 
 export async function loadWardrobe(): Promise<Outfit[]> {
+  if (!hasOptionalAsset(WARDROBE_URL)) return [];
   try {
     // Máy đang nặng tải thì tệp trong app cũng đọc chậm; hết giờ là mất tủ đồ cả phiên.
     const response = await safeFetch(WARDROBE_URL, undefined, 30_000);

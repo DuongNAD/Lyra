@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
 import { resolve } from 'path'
+import { optionalAssetsPlugin } from './vite.optionalAssets'
 
 export function vendorChunkName(id: string): string | undefined {
   if (!id.includes('node_modules')) return undefined
@@ -23,7 +24,8 @@ export function vendorChunkName(id: string): string | undefined {
 export default defineConfig({
   plugins: [
     vue(),
-    UnoCSS()
+    UnoCSS(),
+    optionalAssetsPlugin(resolve(__dirname, 'public'))
   ],
   base: './',
   build: {
