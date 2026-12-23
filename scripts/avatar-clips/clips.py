@@ -411,7 +411,7 @@ def an_ui():
             'raiseR': nhip(T, (1.3, 2.5), (3.6, 2.0))}
     tay = {'right': K((0, None), (.20, None), (1.30, R), (2.10, doi(R, .012, .009, .006)), (2.90, doi(R, .004, -.008, 0)), (3.55, R), (4.65, None), (T, None)),
            'left': K((0, None), (.38, None), (1.08, dict(doi(L, .02, -.03, .06), co=14)), (1.55, L), (2.30, doi(L, -.006, .004, 0)), (3.50, L), (4.10, dict(doi(L, .02, -.03, .06), co=14)), (4.72, None), (T, None))}
-    return dict(T=T, than=than, tay=tay, tre=1.3,
+    return dict(T=T, than=than, tay=tay, tre=1.3, xoan_ban=14.,
                 mat=mat(T, nghi=.35, brow_sad=[(.35, .4), (1.0, 1), (2.2, .75), (2.8, 1), (3.6, .85), (4.4, .2)],
                         relaxed_eye=[(.9, 0), (4.4, 0)],
                         sad_eye=[(.6, 0), (1.3, .07), (3.6, .05), (4.4, 0)],
