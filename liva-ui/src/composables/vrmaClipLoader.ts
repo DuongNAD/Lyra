@@ -211,7 +211,10 @@ function hangAngleOf(targetVrm: VRM): number | undefined {
     let angle: number | undefined;
     try {
       const rest = computeAvatarArmRestPose(targetVrm);
-      if (!rest.fallbackUsed) angle = Math.PI / 2 - rest.armDownAngle;
+      // Góc đo được có thể bị chặn bởi cẳng tay chạm áo khoác trong khi bàn tay còn hở xa: phần hở dư đó
+      // (quá 2 cm, cánh tay dài chừng 0,5 m) được hạ tiếp, nếu không tay buông bị xoè ra.
+      const spare = Math.max(0, rest.handClearanceMeters - 0.02) / 0.5;
+      if (!rest.fallbackUsed) angle = Math.PI / 2 - rest.armDownAngle - spare;
     } catch {
       // Lưới hay rig lạ không đo được thì không mở tay, clip vẫn phải nạp.
     }
