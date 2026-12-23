@@ -1381,7 +1381,7 @@ export function use3DModel(
 
         // Cổ tay, cẳng tay không vượt giới hạn người sau mọi lớp cộng thêm.
         limitHumanoidArms(vrm.value);
-        hairBlow.update(vrm.value, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ou);
+        hairBlow.update(vrm.value, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ou, delta);
 
         // ── 6. VRM secondary animation / spring bone physics update (K212 dt thật, không reset khi đổi clip) ──
         const nextClipVer = animation.getClipChangeVersion?.() ?? 0;

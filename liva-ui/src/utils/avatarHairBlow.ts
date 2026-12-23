@@ -42,7 +42,7 @@ interface Picked {
 }
 
 /** Model không có hình chu môi: `ou` vừa phải kèm chút mím ra môi tròn nhỏ; `ou` cao hơn thì thành lỗ tối. */
-const PUCKER = { ou: 0.45, angry_mouth: 0.1 } as const;
+const PUCKER = { ou: 0.44, oh: 0.08, angry_mouth: 0.2 } as const;
 
 /** Chuỗi lò xo nằm trong đầu, có ít nhất một đốt rủ trước mặt, ngang trán. */
 function pickFringe(vrm: BlowVrm): Picked[] {
@@ -104,6 +104,8 @@ export function createHairBlow() {
   let picked: Picked[] | null = null;
   let owner: BlowVrm | null = null;
   const wind = new THREE.Vector3();
+  /** Đã thổi được mấy giây (để mái bay lên trước rồi mới dạt sang bên). */
+  let blown = 0;
 
   /** Trả lò xo về đúng giá trị trước khi thổi. */
   function reset(): void {
@@ -118,13 +120,16 @@ export function createHairBlow() {
   return {
     reset,
     /** Gọi mỗi khung, sau khi đã trộn biểu cảm của clip và trước `vrm.update()`. */
-    update(vrm: BlowVrm, gesture: string | null | undefined, blow: number | undefined): void {
+    update(vrm: BlowVrm, gesture: string | null | undefined, blow: number | undefined, delta = 1 / 60): void {
       const puff = gesture === HAIR_BLOW_GESTURE ? Math.min(1, Math.max(0, blow ?? 0)) : 0;
       if (picked && owner !== vrm) reset();
       if (puff <= 0) {
         if (picked) reset();
+        blown = 0;
         return;
       }
+      blown += delta;
+      const sideways = 0.1 + 0.7 * Math.min(1, Math.max(0, (blown - 0.18) / 0.35));
       for (const [name, weight] of Object.entries(PUCKER)) vrm.expressionManager?.setValue(name, weight * puff);
       if (!picked) {
         picked = pickFringe(vrm);
@@ -136,7 +141,7 @@ export function createHairBlow() {
       const scale = vrm.scene.getWorldScale(new THREE.Vector3()).x || 1;
       for (const p of picked) {
         const power = Math.max(MIN_POWER * scale, p.ratio * (p.joint.settings.stiffness ?? 1));
-        wind.set(0.15 * flip, 1, 0.75 * flip).normalize().applyQuaternion(basis).multiplyScalar(power * puff);
+        wind.set(-sideways * flip, 1, 0.75 * flip).normalize().applyQuaternion(basis).multiplyScalar(power * puff);
         wind.addScaledVector(p.dir, p.power);
         const length = wind.length();
         p.joint.settings.gravityPower = length;

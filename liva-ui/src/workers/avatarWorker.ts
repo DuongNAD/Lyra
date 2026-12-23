@@ -1538,7 +1538,7 @@ function renderLoop(now: number) {
 
     // Cổ tay, cẳng tay không vượt giới hạn người sau mọi lớp cộng thêm.
     limitHumanoidArms(vrm);
-    hairBlow.update(vrm, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ou);
+    hairBlow.update(vrm, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ou, delta);
 
     // Step 6: VRM secondary animation / spring bone physics (K212 dt thật, không reset khi đổi clip)
     const nextClipVer = animation.getClipChangeVersion?.() ?? 0;

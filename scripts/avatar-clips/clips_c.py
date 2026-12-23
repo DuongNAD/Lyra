@@ -43,7 +43,7 @@ def chan(N, s, lech=None):
     x = (l1 * l1 - l2 * l2 + D2 * D2) / (2 * D2)
     p = dung.n_((K0 - H) - u * (u @ (K0 - H)))
     if v[5]:
-        w = np.array([-s1 * .34, 0, 1.])
+        w = L.ry(np.radians(v[4])) @ np.array([-s1 * .34, 0, 1.])
         p = dung.n_(p * (1 - min(v[5], 1)) + dung.n_(w - u * (u @ w)) * min(v[5], 1))
     K = H + u * x + p * np.sqrt(max(l1 * l1 - x * x, 0))
     Gu = dung.quay_ve(K0 - H, K - H) @ Gu0
@@ -182,7 +182,7 @@ NHIP = ng(((18, 28, 16), (30, 40, 22), (40, 48, 26), (48, 52, 28)), x=(4, 0, -3,
 def nghe_nhac(o_co=False):
     """Một tay đỡ tai nghe (trên tai, hoặc ở cổ với model đeo tai nghe ở cổ), nhún gối, gật đầu theo nhịp."""
     T = 7.6
-    nhip_ = 1.55  # nhịp mỗi giây
+    nhip_ = 100 / 60  # nhịp mỗi giây
     w = lambda t: 2 * np.pi * nhip_ * (t - 1.25)
     nhun = lambda t: (1 - np.cos(w(t))) / 2          # 0 ở đỉnh, 1 lúc chùng gối
     than = {
@@ -194,8 +194,8 @@ def nghe_nhac(o_co=False):
         'cr': mem(T, lambda t: -1.4 * np.sin(w(t) / 2 - .55), (.8, 1.7), 1.3),
         'cp': mem(T, lambda t: 1.3 * nhun(t - .06) - .6, (.6, 1.5), 1.2),
         'cy': mem(T, lambda t: -3.0 + 2.0 * np.sin(w(t) / 2 - .6), (.4, 1.4), 1.3),
-        'np': mem(T, lambda t: 2.6 * nhun(t - .09) - 1.0, (.8, 1.6), 1.2),
-        'hp': mem(T, lambda t: 4.4 * nhun(t - .13) - 1.6, (.8, 1.6), 1.2),
+        'np': mem(T, lambda t: 3.6 * nhun(t - .09) - 1.4, (.8, 1.6), 1.2),
+        'hp': mem(T, lambda t: 6.8 * nhun(t - .13) - 2.6, (.8, 1.6), 1.2),
         'hr': mem(T, lambda t: -6.5 + 3.4 * np.sin(w(t) / 2 - .9), (.5, 1.5), 1.4),
         'hy': mem(T, lambda t: -3.0 * np.sin(w(t) / 2 - .5), (.8, 1.8), 1.4),
         'raiseL': mem(T, lambda t: 2.2 * nhun(t - .10) + 1.2 * np.sin(w(t) / 2), (.8, 1.6), 1.2),
@@ -222,12 +222,18 @@ def nghe_nhac(o_co=False):
     phai = [(0, None), (.12, None), (.62, NUA), (.98, GAN)] + [(u, T_(u)) for u in moc] + \
            [(6.05, GAN), (6.45, NUA), (7.20, None), (T, None)]
 
+    def vay(b):
+        """Hai ngón trỏ, giữa vẫy theo nhịp."""
+        g = [(a - 22 * (i < 2) * (1 - b) + 16 * (i < 2) * b, q - 26 * (i < 2) * (1 - b) + 16 * (i < 2) * b, c)
+             for i, (a, q, c) in enumerate(NHIP['g'])]
+        return ng(tuple(g), x=NHIP['x'], c=NHIP['c'])
+
     def trai_(u):
         """Tay kia buông hờ cách hông, đung đưa theo nhịp, ngón búng nhẹ."""
         b = nhun(u - .12)
         s = np.sin(w(u - .1) / 2)
         return S([.300 + .022 * s, .915 + .050 * b, .100 + .045 * s], [.45, -.70 + .25 * b, .55],
-                 [-.45, -.45, -.30 - .2 * b], [.7, -.15, -1], NHIP if b > .5 else MEM, 'hips', 'palm', .5)
+                 [-.45, -.45, -.30 - .2 * b], [.7, -.15, -1], vay(b), 'hips', 'palm', .5)
 
     trai = [(0, None), (.30, None)] + [(u, trai_(u)) for u in moc[:-1]] + [(6.30, S([.285, .905, .075], [.15, -.93, .3], [-.95, -.2, -.15], [.6, -.1, -1], MEM, 'hips', 'palm', .5)), (7.15, None), (T, None)]
     return dict(
@@ -245,6 +251,14 @@ def nhac_co():
 
 def nhac_tai():
     return doi_ben(nghe_nhac())
+
+
+def go_got(c):
+    """Gót chân phải nhịp rất nhẹ theo bài."""
+    T = c['T']
+    zero = [(0, 0), (T, 0)]
+    nhac = mem(T, lambda t: 11.0 * (1 - np.cos(2 * np.pi * 100 / 60 * (t - 1.25))) / 2, (1.0, 1.7), 1.3)
+    return dict(c, buoc={'right': [zero, zero, zero, nhac]})
 
 
 def doi_ben(c):
@@ -322,49 +336,49 @@ def ve_mui_giay():
     """Nhìn xuống, mũi giày phải vẽ hai vòng nhỏ trên cỏ rồi ngẩng lên cười."""
     T = 7.8
     ve = lambda t: cua(t, .75, 1.55, 5.0, 5.75)        # chân đưa ra
-    vong = lambda t: 2 * np.pi * muot(1.55, 4.75, t) * 2.25
+    vong = lambda t: 2 * np.pi * muot(1.7, 4.5, t) * 1.25
     r = lambda t: cua(t, 1.45, 1.95, 4.45, 4.85)
     nhac = lambda t: cua(t, .70, 1.05, 1.10, 1.55) + cua(t, 4.95, 5.35, 5.40, 5.85)   # nhấc chân khi đưa ra, rút về
     buoc = {
-        'right': [ham(T, lambda t: -.075 * ve(t) + .050 * r(t) * np.sin(vong(t))),
+        'right': [ham(T, lambda t: -.058 * ve(t) + .030 * r(t) * np.sin(vong(t))),
                   ham(T, lambda t: .030 * nhac(t)),
-                  ham(T, lambda t: .120 * ve(t) + .042 * r(t) * np.cos(vong(t))),
-                  ham(T, lambda t: 38 * ve(t)),
-                  ham(T, lambda t: -16 * ve(t) + 9 * r(t) * np.sin(vong(t) + .5))],
+                  ham(T, lambda t: .112 * ve(t) + .026 * r(t) * np.cos(vong(t))),
+                  ham(T, lambda t: 34 * ve(t)),
+                  ham(T, lambda t: -12 * ve(t) + 7 * r(t) * np.sin(vong(t) + .5))],
     }
     cui = lambda t: cua(t, .45, 1.45, 4.75, 5.75)
     lan = lambda t: r(t) * np.sin(vong(t))
     than = {
-        'Px': ham(T, lambda t: .048 * cua(t, .35, 1.15, 5.3, 6.4) + .007 * lan(t - .1)),
+        'Px': ham(T, lambda t: .036 * cua(t, .35, 1.15, 5.3, 6.4) + .007 * lan(t - .1)),
         'Py': ham(T, lambda t: -.020 * cua(t, .5, 1.3, 5.2, 6.2) - .012 * cua(t, 6.0, 6.3, 6.35, 6.8)),
         'Pr': ham(T, lambda t: 4.2 * cua(t, .4, 1.2, 5.3, 6.4)),
         'Pq': ham(T, lambda t: -6.0 * cua(t, .6, 1.5, 5.1, 6.1) + 2.0 * lan(t)),
         'sr': ham(T, lambda t: -2.0 * cua(t, .5, 1.3, 5.3, 6.4)),
-        'sp': ham(T, lambda t: 4.0 * cui(t - .05)),
+        'sp': ham(T, lambda t: 2.0 * cui(t - .05)),
         'cr': ham(T, lambda t: -2.6 * cua(t, .6, 1.4, 5.3, 6.4) - 1.0 * lan(t - .15)),
-        'cp': ham(T, lambda t: 5.0 * cui(t - .10) - 3.0 * cua(t, 5.5, 6.2, 6.6, 7.5)),
+        'cp': ham(T, lambda t: 2.0 * cui(t - .10) - 3.0 * cua(t, 5.5, 6.2, 6.6, 7.5)),
         'cy': ham(T, lambda t: -3.0 * cui(t) - 2.0 * lan(t - .2)),
-        'np': ham(T, lambda t: 9.0 * cui(t - .08) - 2.0 * cua(t, 5.6, 6.2, 6.7, 7.5)),
-        'hp': ham(T, lambda t: 15.0 * cui(t - .12) - 7.0 * cua(t, 5.55, 6.15, 6.7, 7.6)),
+        'np': ham(T, lambda t: 3.5 * cui(t - .08) - 2.0 * cua(t, 5.6, 6.2, 6.7, 7.5)),
+        'hp': ham(T, lambda t: 7.0 * cui(t - .12) - 6.0 * cua(t, 5.55, 6.15, 6.7, 7.6)),
         'hy': ham(T, lambda t: -9.0 * cui(t - .1) - 3.0 * lan(t - .25)),
         'hr': cong(T, (.5, -1.0), (1.5, -7.0), (2.4, -3.0), (3.2, -8.0), (4.1, -4.0), (4.9, -6.0), (6.2, 10.0), (6.9, 8.0)),
         'raiseL': ham(T, lambda t: 3.0 * cua(t, .5, 1.4, 5.3, 6.4) + 1.0 * lan(t - .2)),
         'raiseR': ham(T, lambda t: 2.0 * cua(t, .5, 1.4, 5.3, 6.4) - 1.0 * lan(t - .2)),
     }
 
-    # hai tay hơi dang giữ thăng bằng, cổ tay vểnh nhẹ; không đối xứng
-    def trai(u):
-        a = lan(u - .25)
-        return S([.345 + .014 * a, 1.005 + .014 * a, .030], [.72, -.64, .26], [-.12, -.97, -.20], [.5, -.1, -1], XOE, 'hips', 'palm', .45)
+    # hai tay đan nhẹ sau lưng
+    TR = S([.092, .985, -.178], [-.72, -.68, .12], [-.08, -.10, -1], [.28, .05, -1], THA, 'hips', 'palm', .55)
+    PH = S([.004, .995, -.188], [.86, -.48, .10], [.10, -.05, -1], [-.28, .05, -1], DAN, 'hips', 'palm', .55)
+    VT = S([.270, .920, -.100], [.15, -.90, -.40], [-.75, -.15, -.62], [.35, .1, -1], THA, 'hips', 'palm', .5)
+    VP = S([-.180, .920, -.100], [-.15, -.90, -.40], [.75, -.15, -.62], [-.35, .1, -1], THA, 'hips', 'palm', .5)
 
-    def phai(u):
-        a = lan(u - .35)
-        return S([-.235 - .014 * a, .915 - .012 * a, .040], [-.55, -.80, .22], [.25, -.55, -.80], [-.5, -.1, -1], THA, 'hips', 'palm', .45)
-    ts = [1.35, 1.9, 2.45, 3.0, 3.55, 4.1, 4.65, 5.15]
+    def dua(sp, k):
+        return lambda u: dict(sp, at=[sp['at'][0] - .010 * lan(u - .25), sp['at'][1] + .008 * k * lan(u - .35), sp['at'][2]])
+    ts = [1.45, 2.2, 3.0, 3.8, 4.6, 5.4]
     return dict(
         T=T, than=than, buoc=buoc,
-        tay={'left': [(0, None), (.30, None)] + [(u, trai(u)) for u in ts] + [(6.2, ben('left', .03, 0, .02)), (7.2, None), (T, None)],
-             'right': [(0, None), (.45, None)] + [(u + .08, phai(u)) for u in ts] + [(6.3, ben('right', .025, 0, .01)), (7.3, None), (T, None)]},
+        tay={'left': [(0, None), (.10, None), (.65, VT)] + [(u, dua(TR, 1)(u)) for u in ts] + [(6.5, VT), (7.3, None), (T, None)],
+             'right': [(0, None), (.22, None), (.80, VP)] + [(u + .06, dua(PH, -1)(u)) for u in ts] + [(6.6, VP), (7.4, None), (T, None)]},
         mat=mat(T, relaxed_eye=[(.8, 0), (1.5, .18), (4.6, .18), (5.2, 0)],
                 smile_soft=[(1.0, .5), (4.6, .55), (5.7, .6), (6.25, 1.0), (7.0, .8)],
                 blink_smile=[(5.7, 0), (6.25, .72), (6.9, .6), (7.35, 0)],
@@ -405,7 +419,7 @@ def thoi_toc():
              'right': [(0, None), (.55, None), (1.3, buong_(1.3, 0)), (1.8, buong_(1.8, 1)), (2.7, buong_(2.7, -.3)),
                        (3.4, buong_(3.4, 1)), (4.2, buong_(4.2, 0)), (4.9, buong_(4.9, .6)), (5.75, None), (T, None)]},
         mat=mat(T, ou=[(1.72, 0), (1.90, 1.0), (2.55, .95), (2.80, 0), (3.20, 0), (3.34, 1.0), (3.66, .85), (3.85, 0)],
-                angry_mouth=[(.55, 0), (.85, .22), (1.15, .06), (1.70, .02), (1.90, .12), (2.70, .10), (2.95, .16), (3.20, .05), (3.40, .12), (3.90, 0)],
+                angry_mouth=[(.55, 0), (.85, .22), (1.15, .05), (1.40, .30), (1.70, .28), (1.90, .06), (2.70, .05), (2.95, .20), (3.20, .08), (3.40, .05), (3.90, 0)],
                 brow_sad=[(.4, 0), (.8, .35), (1.3, .15), (2.8, 0), (3.0, .25), (3.4, 0), (4.6, 0), (5.0, .45), (5.6, .2)],
                 brow_surprised=[(1.2, 0), (1.55, .55), (2.0, .15), (2.9, 0)],
                 brow_angry=[(.4, 0), (.75, .20), (1.2, 0), (1.75, 0), (2.0, .25), (2.6, .2), (2.9, 0)],
@@ -486,7 +500,7 @@ def xoay_co():
         'raiseL': ham(T, lambda t: 4.0 * cua(t, 4.9, 5.55, 5.7, 6.1) - 2.5 * cua(t, 5.8, 6.3, 6.6, 7.6)),
         'raiseR': ham(T, lambda t: 3.0 * cua(t, .5, 1.3, 4.7, 5.5) - 2.5 * cua(t, 5.8, 6.3, 6.6, 7.6)),
     }
-    GAY = S([-.092, 1.432, -.070], [.50, -.70, -.50], [.60, -.10, .80], [-1, .35, .65], CHAM, 'neck', 'palm', .62)
+    GAY = S([-.112, 1.450, -.062], [.50, -.70, -.50], [.60, -.10, .80], [-1, .35, .65], CHAM, 'neck', 'palm', .62)
     TRUOC = S([-.170, 1.390, .030], [.55, .55, -.62], [.75, -.30, .58], [-1, -.3, .7], THA, 'upperChest', 'palm', .6)
     NUA = S([-.200, 1.100, .180], [.30, .85, .35], [.85, -.25, -.45], [-1, -.8, .2], THA)
 
@@ -535,8 +549,8 @@ def ngan_nga():
         'raiseL': ham(T, lambda t: -1.0 * cua(t, .5, 1.6, 6.6, 7.8) + 2.0 * lac(t - .2)),
         'raiseR': ham(T, lambda t: -1.0 * cua(t, .5, 1.6, 6.6, 7.8) - 2.0 * lac(t - .2)),
     }
-    TR = S([.090, 1.058, .200], [-.86, -.20, .46], [-.30, -.35, -.89], [.55, -1, .45], DAN, 'upperChest', 'palm', .55)
-    PH = S([.012, 1.072, .215], [.84, -.30, .46], [.25, -.45, -.86], [-.55, -1, .45], THA, 'upperChest', 'palm', .55)
+    TR = S([.090, 1.055, .222], [-.86, -.20, .46], [-.30, -.35, -.89], [.68, -1, .55], DAN, 'upperChest', 'palm', .55)
+    PH = S([.012, 1.070, .236], [.84, -.30, .46], [.25, -.45, -.86], [-.68, -1, .55], THA, 'upperChest', 'palm', .55)
     VT = S([.230, 1.000, .150], [-.20, -.55, .80], [-.95, -.1, -.3], [1, -.4, 0], MEM, 'upperChest', 'palm', .5)
     VP = S([-.150, 1.000, .160], [.20, -.55, .80], [.95, -.1, -.3], [-1, -.4, 0], MEM, 'upperChest', 'palm', .5)
 
@@ -600,14 +614,86 @@ def ngam_mong():
                   (4.95, 0, 0), (6.8, 0, 0)))
 
 
+def ngam_hoa():
+    """Ngồi xổm khép gối, người nghiêng nhẹ, ngắm và chạm bông hoa trên cỏ rồi đứng dậy."""
+    T = 8.8
+    g = lambda t: cua(t, .75, 2.25, 5.9, 7.45)                # ngồi xuống rồi đứng lên
+    da = lambda t: cua(t, .25, .65, .75, 1.15)                # lấy đà: rướn nhẹ
+    lo = lambda t: cua(t, 7.15, 7.55, 7.6, 8.2)               # đứng lên lố một chút
+    tho = lambda t: cua(t, 2.4, 3.0, 5.4, 5.9) * np.sin(2 * np.pi * .7 * (t - 2.4))
+    than = {
+        'Px': ham(T, lambda t: .006 * g(t) + .006 * tho(t)),
+        'Py': ham(T, lambda t: -.500 * g(t) + .006 * da(t) + .006 * lo(t) + .005 * tho(t)),
+        'Pz': ham(T, lambda t: -.085 * g(t - .04)),
+        'Pq': ham(T, lambda t: -24.0 * g(t - .02)),
+        'Pp': ham(T, lambda t: 10.0 * g(t - .05)),
+        'Pr': ham(T, lambda t: -2.0 * g(t)),
+        'sp': ham(T, lambda t: 9.0 * g(t - .08) - 2.0 * da(t)),
+        'cp': ham(T, lambda t: 7.0 * g(t - .12) + 1.2 * tho(t - .1) - 3.0 * lo(t)),
+        'sr': ham(T, lambda t: -2.0 * g(t - .1)),
+        'cr': ham(T, lambda t: -4.0 * g(t - .15)),
+        'cy': ham(T, lambda t: -6.0 * g(t - .15)),
+        'np': ham(T, lambda t: -2.0 * g(t - .2) + 2.0 * da(t)),
+        'hp': ham(T, lambda t: 1.0 * g(t - .2) + 3.0 * tho(t - .2) - 4.0 * lo(t - .1)),
+        'hy': cong(T, (.9, -6.0), (2.4, -8.0), (3.6, -10.0), (4.8, -4.0), (5.4, 8.0), (6.6, 5.0), (7.6, 0)),
+        'hr': cong(T, (1.0, -4.0), (2.5, -10.0), (3.7, -13.0), (4.9, -6.0), (5.45, 11.0), (6.6, 6.0), (7.7, -2.0)),
+    }
+
+    def chan_(dx, dz):
+        vao = lambda t: muot(.3, 1.2, t) * (1 - muot(7.3, 8.3, t))
+        return [ham(T, lambda t: dx * vao(t)), ham(T, lambda t: .022 * (cua(t, .3, .7, .75, 1.2) + cua(t, 7.3, 7.7, 7.8, 8.3))),
+                ham(T, lambda t: dz * vao(t)), ham(T, lambda t: 34 * g(t - .05)),
+                ham(T, lambda t: -20 * muot(.4, 1.6, t) * (1 - muot(6.6, 7.9, t))), ham(T, g)]
+    buoc = {'left': chan_(-.020, .030), 'right': chan_(.022, -.050)}
+    cf = {k: (lambda u, v=v: dung.curve(v, u)[0]) for k, v in than.items()}
+
+    def the_(u):
+        N = dung.nguoi(*dung.than(cf, u), buoc={s: np.array([dung.curve(k, u)[0] for k in x]) for s, x in buoc.items()})
+        return N, N.G['hips'] @ N0.G['hips'].T
+
+    def dat(u, dich, f, p, pole, ngon):
+        """Đích và hướng cho theo thế giới lúc u, đổi sang neo hông để bộ giải đặt đúng chỗ đó."""
+        N, D = the_(u)
+        at = list(N0.p['hips'] + D.T @ (np.array(dich) - N.p['hips']))
+        return S(at, list(D.T @ f), list(D.T @ p), list(D.T @ pole), ngon, 'hips', 'palm', .55)
+
+    def hoa(u):
+        cham = np.exp(-((u - 3.35) / .22) ** 2) + np.exp(-((u - 4.15) / .22) ** 2)   # chạm hai cái
+        return dat(u, [-.285 + .008 * np.sin(2.1 * u), .275 - .050 * cham, .245 + .020 * cham],
+                   [-.30, -.62, .72], [.20, -.76, -.62], [-1, .1, -.2], CHAM)
+
+    def goi(u):
+        N, _ = the_(u)
+        k = (N.p['leftLowerLeg'] + N.p['rightLowerLeg']) / 2
+        return dat(u, k + np.array([.045, .070, .012]), [-.80, -.20, .55], [0, -1, -.15], [1, -.35, .2], THA)
+    VP = S([-.230, .930, .170], [-.2, -.7, .68], [.9, -.3, -.3], [-1, -.2, -.3], MEM, 'hips', 'palm', .5)
+    VT = S([.200, .950, .180], [-.3, -.6, .74], [-.8, -.3, -.5], [1, -.2, -.3], MEM, 'hips', 'palm', .5)
+    return dict(
+        T=T, than=than, buoc=buoc,
+        tay={'right': [(0, None), (.30, None), (1.15, VP), (1.95, dat(1.95, [-.270, .420, .250], [-.3, -.45, .84], [.25, -.85, -.45], [-1, .1, -.2], XOE))] +
+                      [(u, hoa(u)) for u in (2.6, 3.0, 3.35, 3.7, 4.15, 4.6, 5.1)] +
+                      [(5.85, dat(5.85, [-.250, .420, .220], [-.3, -.7, .65], [.6, -.6, -.5], [-1, .1, -.2], MEM)), (6.8, VP), (8.1, None), (T, None)],
+             'left': [(0, None), (.35, None), (1.15, VT)] + [(u, goi(u)) for u in (2.2, 3.0, 3.8, 4.6, 5.4, 5.9)] + [(6.8, VT), (8.15, None), (T, None)]},
+        mat=mat(T, surprised_eye=[(.5, 0), (.95, .55), (1.6, 0)],
+                brow_surprised=[(.5, 0), (1.0, .7), (1.8, .2), (2.4, 0)],
+                blink_smile=[(3.0, 0), (3.5, .5), (4.2, .4), (4.8, 0), (5.25, 0), (5.75, .92), (6.7, .85), (7.4, 0)],
+                smile_soft=[(1.6, .5), (3.2, 1.0), (4.6, .6), (5.6, 1.0), (7.2, .8)],
+                relaxed_mouth=[(1.5, .6), (5.0, .8), (6.0, 1.0)],
+                brow_happy=[(1.6, .9), (6.8, 1.0)],
+                blink=[(.35, 0), (.47, 1), (.67, 0), (2.7, 0), (2.82, 1), (3.02, 0), (4.95, 0), (5.07, 1), (5.27, 0), (7.6, 0), (7.72, 1), (7.92, 0)]),
+        nhin=nhin(T, (.35, 0, 0), (.65, -14, -18), (1.6, -12, -20), (2.6, -8, -24), (3.4, -12, -26), (4.2, -9, -25), (4.9, -10, -20),
+                  (5.35, 10, 6), (6.3, 8, 2), (7.2, 0, 0)))
+
+
 CLIPS = {
+    'lyra_idle_crouch_flower': ngam_hoa,
     'lyra_idle_butterfly': don_buom,
     'lyra_idle_neck_roll': xoay_co,
     'lyra_idle_hum': ngan_nga,
     'lyra_idle_check_hand': ngam_mong,
     'lyra_idle_blow_hair': thoi_toc,
-    'lyra_idle_music': nhac_tai,
-    'lyra_idle_music_neck': nhac_co,
+    'lyra_idle_music': lambda: go_got(nhac_tai()),
+    'lyra_idle_music_neck': lambda: go_got(nhac_co()),
     'lyra_idle_sway': chap_lung,
     'lyra_idle_toe_tap': ve_mui_giay,
 }
