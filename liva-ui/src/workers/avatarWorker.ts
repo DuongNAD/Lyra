@@ -135,6 +135,7 @@ import {
   type SpeechGestureBoneName,
 } from '../utils/avatarSpeechGestureLayer';
 import { limitHumanoidArms } from '../utils/avatarArmLimits';
+import { createButterfly } from '../utils/avatarButterfly';
 import { createHairBlow } from '../utils/avatarHairBlow';
 import {
   createConversationalBehaviorController,
@@ -819,6 +820,7 @@ const director = createDirectorRuntime({
 });
 // Gió ngắn vào tóc mái khi Lyra thổi tóc (utils/avatarHairBlow.ts).
 const hairBlow = createHairBlow();
+const butterfly = createButterfly();
 const TRIGGER_MOTION_HOLD_S = 0.6;
 // Trạng thái viền sáng (rimListen / rimThink / rimSpeak) dùng lại logic từ useAvatarRimState.
 const rimState = useAvatarRimState();
@@ -1539,6 +1541,7 @@ function renderLoop(now: number) {
     // Cổ tay, cẳng tay không vượt giới hạn người sau mọi lớp cộng thêm.
     limitHumanoidArms(vrm);
     hairBlow.update(vrm, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ou, delta);
+    butterfly.update(scene!, vrm, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ih, delta);
 
     // Step 6: VRM secondary animation / spring bone physics (K212 dt thật, không reset khi đổi clip)
     const nextClipVer = animation.getClipChangeVersion?.() ?? 0;

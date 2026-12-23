@@ -66,7 +66,7 @@ function mouth(vrm: BlowVrm, puff: number): void {
   const manager = vrm.expressionManager;
   if (!manager) return;
   const shape: Record<string, number> = manager.getExpression?.('pucker')
-    ? { pucker: 0.9, ou: 0 }
+    ? { pucker: 0.9, ou: 0, angry_mouth: 0 }
     : { ou: CLIP_OU, angry_mouth: 0.2 };
   for (const [name, weight] of Object.entries(shape)) manager.setValue(name, weight * puff);
 }

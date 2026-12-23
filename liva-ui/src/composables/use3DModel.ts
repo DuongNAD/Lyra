@@ -130,6 +130,7 @@ import {
   type SpeechGestureBoneName,
 } from '../utils/avatarSpeechGestureLayer';
 import { limitHumanoidArms } from '../utils/avatarArmLimits';
+import { createButterfly } from '../utils/avatarButterfly';
 import { createHairBlow } from '../utils/avatarHairBlow';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
@@ -569,6 +570,7 @@ export function use3DModel(
   });
   // Gió ngắn vào tóc mái khi Lyra thổi tóc (utils/avatarHairBlow.ts).
   const hairBlow = createHairBlow();
+  const butterfly = createButterfly();
   const TRIGGER_MOTION_HOLD_S = 0.6;
 
   // Idle animation state (K210 lớp "sống" cộng thêm + KA6 đổi tư thế rời rạc & fidget không lặp + K241 hành vi hội thoại)
@@ -1383,6 +1385,7 @@ export function use3DModel(
         // Cổ tay, cẳng tay không vượt giới hạn người sau mọi lớp cộng thêm.
         limitHumanoidArms(vrm.value);
         hairBlow.update(vrm.value, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ou, delta);
+        butterfly.update(scene!, vrm.value, animation.getActiveGesture?.(), animation.getActiveAuxChannelsSample?.()?.expressions.ih, delta);
 
         // ── 6. VRM secondary animation / spring bone physics update (K212 dt thật, không reset khi đổi clip) ──
         const nextClipVer = animation.getClipChangeVersion?.() ?? 0;
@@ -2314,6 +2317,7 @@ export function use3DModel(
   // ═══════════════════════════════════════════
   function dispose() {
     director.dispose();
+    butterfly.dispose();
     stopRenderLoop();
     stopLipSync();
     stopAudioDrivenLipSync();
