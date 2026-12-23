@@ -95,6 +95,10 @@ declare module "three" {
     lerp: (v: Vector3, alpha: number) => this;
     applyQuaternion: (q: Quaternion) => this;
     applyMatrix4: (m: Matrix4) => this;
+    crossVectors: (a: Vector3, b: Vector3) => this;
+    applyAxisAngle: (axis: Vector3, angle: number) => this;
+    lengthSq: () => number;
+    unproject: (camera: PerspectiveCamera) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
     clone: () => Vector3;
     setY: (y: number) => this;
@@ -120,6 +124,9 @@ declare module "three" {
     elements: number[];
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
     decompose: (position: Vector3, quaternion: Quaternion, scale: Vector3) => this;
+    makeBasis: (x: Vector3, y: Vector3, z: Vector3) => this;
+    multiply: (m: Matrix4) => this;
+    transpose: () => this;
     copy: (m: Matrix4) => this;
     clone: () => Matrix4;
   }
@@ -136,6 +143,7 @@ declare module "three" {
     identity: () => this;
     multiply: (q: Quaternion) => this;
     premultiply: (q: Quaternion) => this;
+    setFromRotationMatrix: (m: Matrix4) => this;
     invert: () => this;
     normalize: () => this;
     dot: (q: Quaternion) => number;

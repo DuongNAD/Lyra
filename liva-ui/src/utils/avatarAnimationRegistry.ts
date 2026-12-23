@@ -122,6 +122,19 @@ export const LYRA_HOLO_CLIP_KEYS = [
   'holo_close_r',
 ] as const;
 
+/** Động tác tại chỗ lúc rảnh (`utils/avatarIdleVariety.ts` chọn). Tiền tố `fidget_` vì `idle_*` là dáng đứng nền. */
+export const LYRA_IDLE_FIDGET_KEYS = [
+  'fidget_music',
+  'fidget_music_neck',
+  'fidget_blow_hair',
+  'fidget_sway',
+  'fidget_toe_tap',
+  'fidget_butterfly',
+  'fidget_neck_roll',
+  'fidget_hum',
+  'fidget_check_hand',
+] as const;
+
 /**
  * 66 khoá clip cử chỉ/trạng thái sống động của Lyra (20 K217 + 8 K219 + 2 hành động bước K221 + 8 tâm trạng + 18 đợt 23/12)
  * đóng gói tại `public/animations/lyra/`.
@@ -134,9 +147,10 @@ export const LYRA_CLIP_KEYS = [
   ...LYRA_R19_MOOD_CLIP_KEYS,
   ...LYRA_R20_CLIP_KEYS,
   ...LYRA_HOLO_CLIP_KEYS,
+  ...LYRA_IDLE_FIDGET_KEYS,
 ] as const;
 
-/** Toàn bộ 69 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng + đợt 23/12). */
+/** Toàn bộ 78 khoá clip VRMA nội bộ Lyra trong `public/animations/lyra/` (K217 + K219 + K221 + tâm trạng + đợt 23/12). */
 export const ALL_LYRA_VRMA_CLIP_KEYS = [
   ...LYRA_CLIP_KEYS,
   'walk',

@@ -317,6 +317,25 @@ describe('VRMEngine.vue', () => {
     expect(captureFrameMock).toHaveBeenCalled();
   });
 
+  it('gọi thử động tác bằng sự kiện liva:try-gesture, gỡ khi unmount', async () => {
+    const wrapper = mount(VRMEngine, {
+      props: { modelConfig: { filename: 'avatar.vrm' } },
+    });
+    await flushPromises();
+    const tryGesture = (detail: Record<string, string>) =>
+      window.dispatchEvent(new CustomEvent('liva:try-gesture', { detail }));
+
+    // Các bài trước để lại thể hiện còn gắn, nên so số lần gọi trước và sau khi gỡ.
+    tryGesture({ gesture: 'fan_hot' });
+    const mounted = playGestureMock.mock.calls.length;
+    expect(playGestureMock).toHaveBeenCalledWith('fan_hot', undefined);
+
+    wrapper.unmount();
+    playGestureMock.mockClear();
+    tryGesture({ gesture: 'fan_hot' });
+    expect(playGestureMock).toHaveBeenCalledTimes(mounted - 1);
+  });
+
   it('should clean up on unmount', async () => {
     const wrapper = mount(VRMEngine, {
       props: { modelConfig: { filename: 'avatar.vrm' } },
@@ -340,12 +359,13 @@ describe('VRMEngine.vue', () => {
     canvas.element.dispatchEvent(new PointerEvent('pointerdown', { clientX: 500, clientY: 500, button: 0 }));
     window.dispatchEvent(new PointerEvent('pointermove', { clientX: 520, clientY: 480 }));
 
-    expect(setDangleStateMock).toHaveBeenCalledWith(true, expect.any(Number));
+    expect(setDangleStateMock).toHaveBeenCalledWith(true, { x: expect.any(Number), y: expect.any(Number) });
 
     // 2. Thả chuột để ném avatar về góc
     window.dispatchEvent(new PointerEvent('pointerup', { clientX: 520, clientY: 480 }));
-    expect(setDangleStateMock).toHaveBeenCalledWith(false, 0);
-    expect(playGestureMock).toHaveBeenCalledWith('nod', undefined);
+    expect(setDangleStateMock.mock.lastCall?.[0]).toBe(false);
+    // Thả không gật đầu
+    expect(playGestureMock).not.toHaveBeenCalled();
 
     // 3. Gọi dockToCorner() trực tiếp
     expect((wrapper.vm as any).dockToCorner).toBeDefined();

@@ -79,6 +79,13 @@ export function holoRect(a: HoloAnchor, side: HoloSide): Rect {
 }
 
 const EDGE = 12;
+/** Phần vẽ lòi ra ngoài khung: tấm sau lệch 12 px ra ngoài và 10 px lên, thêm 6 px đi theo đầu; phối cảnh vài px. */
+const PAD = { outer: EDGE + 20, inner: EDGE + 8, top: EDGE + 18, bottom: EDGE + 8 };
+const bounds = (side: HoloSide, viewportWidth: number) => {
+  const left = side === 'left' ? PAD.outer : PAD.inner;
+  const right = viewportWidth - (side === 'left' ? PAD.inner : PAD.outer);
+  return { left, right };
+};
 const overlap = (a: Rect, b: Rect) =>
   Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
   Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
@@ -90,7 +97,8 @@ const overlap = (a: Rect, b: Rect) =>
 export function placeHolo(a: HoloAnchor, obstacles: readonly Rect[] = [], prefer: HoloSide = 'left'): { side: HoloSide; rect: Rect } {
   const cost = (side: HoloSide) => {
     const r = holoRect(a, side);
-    const spill = Math.max(0, EDGE - r.x) + Math.max(0, r.x + r.width - (a.viewportWidth - EDGE));
+    const { left, right } = bounds(side, a.viewportWidth);
+    const spill = Math.max(0, left - r.x) + Math.max(0, r.x + r.width - right);
     return spill * r.height + obstacles.reduce((sum, o) => sum + overlap(r, o), 0);
   };
   const other: HoloSide = prefer === 'left' ? 'right' : 'left';
@@ -101,11 +109,12 @@ export function placeHolo(a: HoloAnchor, obstacles: readonly Rect[] = [], prefer
 /** Khung ở một bên đã chọn, kéo vào trong cửa sổ. */
 export function fitHolo(a: HoloAnchor, side: HoloSide): Rect {
   const r = holoRect(a, side);
-  const clamp = (v: number, max: number) => Math.min(Math.max(v, EDGE), Math.max(EDGE, max));
+  const { left, right } = bounds(side, a.viewportWidth);
+  const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), Math.max(min, max));
   return {
     ...r,
-    x: clamp(r.x, a.viewportWidth - EDGE - r.width),
-    y: clamp(r.y, a.viewportHeight - EDGE - r.height),
+    x: clamp(r.x, left, right - r.width),
+    y: clamp(r.y, PAD.top, a.viewportHeight - PAD.bottom - r.height),
   };
 }
 

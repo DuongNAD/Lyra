@@ -4,6 +4,7 @@
  */
 import type { GestureName } from '../composables/useAvatarAnimation';
 import {
+  AWAY_AFTER_MS,
   IDLE_GESTURES,
   createDirector,
   direct,
@@ -18,6 +19,7 @@ import {
   type MoveRequest,
   type Verdict,
 } from './avatarDirector';
+import { IDLE_FIDGETS, IDLE_SMALL, createIdleVariety, pickIdle, postpone } from './avatarIdleVariety';
 import { releaseClashingGesture, type AvatarMood } from './avatarMood';
 import { skyFor } from './avatarSky';
 
@@ -34,7 +36,21 @@ export interface DirectorHost {
   /** Đang đi thì dừng hẳn rồi mới làm cử chỉ. */
   isWalking?: () => boolean;
   now?: () => number;
+  /** Máy yếu hoặc "giảm chuyển động": diễn thưa đi. */
+  isCalm?: () => boolean;
 }
+
+/** Máy từ 4 nhân trở xuống (Pi) hoặc người dùng bật giảm chuyển động. Worker không có `matchMedia`. */
+function defaultCalm(): boolean {
+  const cores = globalThis.navigator?.hardwareConcurrency ?? 8;
+  return cores <= 4 || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+}
+/** Còn coi là đang gõ hay rê chuột trong chừng này sau lần cuối. */
+const BUSY_HAND_MS = 12_000;
+/** Sau lúc nói chuyện, chờ chừng này mới diễn. */
+const AFTER_TALK_MS = 8_000;
+/** Con trỏ dịch chừng này (tỉ lệ màn hình) mới tính là rê chuột. */
+const POINTER_STEP = 0.004;
 
 const TICK_S = 0.25;
 /** Thời gian nhả cử chỉ cũ về dáng đứng trước khi vào cử chỉ khác nhóm. */
@@ -98,11 +114,33 @@ export function createDirectorRuntime(host: DirectorHost) {
     glance.weight = free && glance.left > 0 ? Math.min(1, glance.weight + step) : Math.max(0, glance.weight - step);
   }
 
+  let variety = createIdleVariety(now(), now() >>> 0);
+  let character: 'lyra' | 'taygeta' = 'lyra';
+  let handAt = -Infinity;
+  let pointerAt: { x: number; y: number } | null = null;
+  let sleeping = false;
+  const isCalm = host.isCalm ?? defaultCalm;
+
+  /** Người dùng gọi tới: động tác lúc rảnh nhả ngay về dáng đứng. */
+  function hush(): void {
+    if (waiting?.name.startsWith('fidget_')) waiting = null;
+    if (host.animation.getActiveGesture?.()?.startsWith('fidget_')) host.animation.releaseGesture?.();
+  }
+
+  function typed(): void {
+    handAt = now();
+    hush();
+    send({ type: 'activity' });
+  }
+  globalThis.window?.addEventListener?.('keydown', typed);
   const busyWithUser = () => memory.signals.listening || memory.signals.thinking;
 
   function gesture(name: GestureName, source: GestureSource = 'app'): boolean {
     const allowed = send({ type: 'gesture', name, source }).gesture as GestureName | undefined;
-    if (allowed) play(allowed);
+    if (allowed) {
+      if (allowed === 'sleep_in' || allowed === 'wake_up') sleeping = allowed === 'sleep_in';
+      play(allowed);
+    }
     else if (REPLY_CUES.has(name) && busyWithUser()) held = { name, source, until: now() + HOLD_REPLY_MS };
     return !!allowed;
   }
@@ -134,23 +172,56 @@ export function createDirectorRuntime(host: DirectorHost) {
 
   const has = (key: string) => host.animation.hasClip?.(key as never) === true;
 
+  /** Lịch động tác đứng yên (utils/avatarIdleVariety.ts). */
+  function idle(): void {
+    const at = now();
+    if (stateOf(memory, at) !== 'idle') {
+      variety = postpone(variety, at + AFTER_TALK_MS);
+      return;
+    }
+    if (sleeping || host.animation.getActiveGesture?.() || host.isWalking?.()) return;
+    const picked = pickIdle(variety, {
+      now: at,
+      available: host.mood.filterFidgets([...IDLE_FIDGETS, ...IDLE_SMALL].filter(has) as GestureName[]),
+      character,
+      sad: stanceOf(memory, at) !== 'normal' || host.mood.lingering() === 'sad',
+      busy: at - handAt < BUSY_HAND_MS,
+      // Vắng người lâu cũng thưa đi như máy yếu.
+      calm: isCalm() || at - memory.lastActivity >= AWAY_AFTER_MS,
+    });
+    variety = picked.state;
+    if (picked.name) gesture(picked.name as GestureName, 'idle');
+  }
+
   return {
     send,
     expression,
     memory: () => memory,
-    signals(signals: Partial<DirectorSignals>) {
+    signals: (signals: Partial<DirectorSignals>) => {
+      if (signals.dragging || signals.listening || signals.speaking || signals.thinking || signals.pending) hush();
       send({ type: 'signals', signals });
       // Bị xách hay người dùng đang nói thì không để tay còn đang chạm màn đã tan.
       if ((signals.dragging || signals.listening) && host.animation.getActiveGesture?.()?.startsWith('holo_')) {
         host.animation.releaseGesture?.();
       }
     },
+    /** Vị trí con trỏ (tỉ lệ màn hình) mà engine đang nhìn theo. */
+    pointer(x: number, y: number) {
+      if (pointerAt && Math.hypot(x - pointerAt.x, y - pointerAt.y) >= POINTER_STEP) {
+        handAt = now();
+        send({ type: 'activity' });
+      }
+      pointerAt = { x, y };
+    },
+    dispose: () => globalThis.window?.removeEventListener?.('keydown', typed),
     setCharacter(modelPath: string) {
+      character = /taygeta/i.test(modelPath) ? 'taygeta' : 'lyra';
       memory = { ...memory, profile: profileFor(modelPath) };
       const style = styleOf(memory.profile);
       host.animation.setGestureStyle?.(style.amplitude, style.speed);
     },
     userText(text: string) {
+      hush();
       const { emotion } = send({ type: 'user_text', text });
       if (!emotion) return;
       host.face.set(emotion, 0.5, STANCE_FACE_S);
@@ -183,15 +254,22 @@ export function createDirectorRuntime(host: DirectorHost) {
       if (sinceTick < TICK_S) return null;
       sinceTick = 0;
       const busy = !!host.animation.getActiveGesture?.() || host.isWalking?.() === true;
+      // Một lịch rảnh mỗi lượt: trời đi trước; model có clip `fidget_*` thì lịch đứng yên thay phần
+      // cử chỉ rảnh của bộ điều phối, chỉ chạy khi trời không đòi gì.
+      const varied = IDLE_FIDGETS.some(has);
+      const own = varied ? WEATHER_GESTURES : [...Object.keys(IDLE_GESTURES), ...WEATHER_GESTURES];
       const available = busy
         ? []
         : host.mood.filterFidgets(
-            [...Object.keys(IDLE_GESTURES), ...WEATHER_GESTURES].filter(
+            own.filter(
               (key) => has(key) && (key !== 'rain_catch' || now() - lastRainCatch >= RAIN_CATCH_GAP_MS)
             ) as GestureName[]
           );
       const verdict = send({ type: 'tick', available });
-      if (verdict.gesture) play(verdict.gesture as GestureName);
+      if (verdict.gesture) {
+        variety = postpone(variety, now() + AFTER_TALK_MS * 2);
+        play(verdict.gesture as GestureName);
+      } else if (varied) idle();
       return verdict.move ?? null;
     },
     /** Tâm trạng cho các nhịp mặt nhỏ: đang lo cho bạn hay đang nhận lỗi thì không cười. */

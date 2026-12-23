@@ -1,0 +1,194 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
+import type { VRM } from '@pixiv/three-vrm';
+import { parseVrmaBuffer } from '../../src/composables/vrmaClipLoader';
+import { AUTHORING_RIG, type HandRig } from '../../src/utils/avatarHandRetarget';
+import { ARM_LIMITS, CLOSE_HAND_CLIPS, elbowAngle, wristAngles, type ArmTrack } from '../../src/utils/avatarArmLimits';
+
+/** `off`: nạp clip mà không qua lớp chặn, để đo tệp gốc. */
+const limiter = vi.hoisted(() => ({ off: false }));
+vi.mock('../../src/utils/avatarArmLimits', async (original) => {
+  const real = await original<typeof import('../../src/utils/avatarArmLimits')>();
+  return { ...real, limitClipArms: (...a: Parameters<typeof real.limitClipArms>) => (limiter.off ? a[0] : real.limitClipArms(...a)) };
+});
+
+// Chỉ là số đo xương lúc nghỉ (mét); không có lưới hay dữ liệu nào khác của model.
+const BELLATRIX_025: HandRig = { hips: [0, 0.882, 0], spine: [-0, 0.963, -0], chest: [-0, 1.086, -0], upperChest: [-0, 1.208, -0], neck: [-0, 1.337, -0], head: [-0, 1.404, -0], leftEye: [0.033, 1.485, 0.02], rightEye: [-0.038, 1.484, 0.018], leftShoulder: [0.018, 1.299, -0], leftUpperArm: [0.105, 1.29, -0.056], leftLowerArm: [0.327, 1.29, -0.056], leftHand: [0.535, 1.29, -0.056], leftMiddleProximal: [0.581, 1.293, -0.05], leftMiddleIntermediate: [0.613, 1.293, -0.052], leftMiddleDistal: [0.632, 1.293, -0.053], rightShoulder: [-0.018, 1.299, -0], rightUpperArm: [-0.105, 1.29, -0.056], rightLowerArm: [-0.327, 1.29, -0.056], rightHand: [-0.535, 1.29, -0.056], rightMiddleProximal: [-0.587, 1.295, -0.051], rightMiddleIntermediate: [-0.617, 1.294, -0.052], rightMiddleDistal: [-0.635, 1.293, -0.053] };
+const TAYGETA: HandRig = { hips: [0, 0.955, -0.03], spine: [0, 1.035, -0.025], chest: [0, 1.125, -0.025], upperChest: [0, 1.21, -0.03], neck: [0, 1.34, -0.042], head: [0, 1.415, -0.035], leftEye: [0.033, 1.48, 0.013], rightEye: [-0.041, 1.48, 0.013], leftShoulder: [0.022, 1.29, -0.045], leftUpperArm: [0.115, 1.281, -0.052], leftLowerArm: [0.349, 1.281, -0.052], leftHand: [0.573, 1.281, -0.052], leftMiddleProximal: [0.641, 1.275, -0.054], leftMiddleIntermediate: [0.669, 1.268, -0.055], leftMiddleDistal: [0.686, 1.258, -0.055], rightShoulder: [-0.022, 1.29, -0.045], rightUpperArm: [-0.115, 1.281, -0.052], rightLowerArm: [-0.349, 1.281, -0.052], rightHand: [-0.573, 1.281, -0.052], rightMiddleProximal: [-0.637, 1.277, -0.054], rightMiddleIntermediate: [-0.665, 1.269, -0.055], rightMiddleDistal: [-0.681, 1.258, -0.055] };
+
+const PARENT: Record<string, string> = {
+  spine: 'hips', chest: 'spine', upperChest: 'chest', neck: 'upperChest', head: 'neck',
+  leftEye: 'head', rightEye: 'head',
+};
+for (const s of ['left', 'right']) {
+  const chain = ['upperChest', 'Shoulder', 'UpperArm', 'LowerArm', 'Hand', 'MiddleProximal', 'MiddleIntermediate', 'MiddleDistal']
+    .map((n, i) => (i ? `${s}${n}` : n));
+  chain.slice(1).forEach((bone, i) => { PARENT[bone] = chain[i]; });
+}
+
+function fakeVrm(rig: HandRig): VRM {
+  const rest = Object.fromEntries(Object.entries(rig).map(([bone, p]) => {
+    const base = PARENT[bone] ? rig[PARENT[bone]] : [0, 0, 0];
+    return [bone, { position: [p[0] - base[0], p[1] - base[1], p[2] - base[2]] }];
+  }));
+  return {
+    meta: { metaVersion: '1' },
+    scene: new THREE.Group(),
+    humanoid: {
+      normalizedRestPose: rest,
+      getNormalizedBoneNode: (name: string) => ({ name }),
+    },
+  } as unknown as VRM;
+}
+
+const root = resolve(process.cwd(), 'public/animations');
+const files = readdirSync(root, { recursive: true })
+  .map(String)
+  .filter((f) => f.endsWith('.vrma'))
+  .sort();
+
+const quat = (track: ArmTrack, i: number) => new THREE.Quaternion().fromArray(track.values, i * 4);
+/** Sai số do lưu float 32 bit. */
+const EPS = 0.5;
+/** Góc đổi lớn nhất của một xương tay giữa hai khung khoá (30 khung/giây). */
+const MAX_STEP = 40;
+
+/** Vùng cấm: trước thân (cách trục quá 10 cm), giữa hai hông (lệch dưới 8 cm), thấp hơn xương sống 4 cm. */
+const inFrontBelowWaist = (at: THREE.Vector3, rig: HandRig) => Math.abs(at.x) < 0.08 && at.y < rig.spine[1] - 0.04 && at.z > 0.1;
+
+/** Vị trí khớp gốc ngón giữa (chỗ chạm) ở khung `i`, trong hệ của model. */
+function knuckle(tracks: Tracks, rig: HandRig, side: 'left' | 'right', i: number, frames: number): THREE.Vector3 {
+  const s = side === 'left' ? 1 : -1;
+  const len = (from: string, to: string) => new THREE.Vector3(...rig[from]).distanceTo(new THREE.Vector3(...rig[to]));
+  const q = new THREE.Quaternion();
+  for (const bone of ['hips', 'spine', 'chest', 'upperChest', `${side}Shoulder`]) {
+    const track = tracks[bone];
+    if (track && track.times.length === frames) q.multiply(quat(track, i));
+  }
+  const at = new THREE.Vector3(...rig[`${side}UpperArm`]);
+  for (const [bone, from, to] of [['UpperArm', 'UpperArm', 'LowerArm'], ['LowerArm', 'LowerArm', 'Hand'], ['Hand', 'Hand', 'MiddleProximal']]) {
+    q.multiply(quat(tracks[`${side}${bone}`]!, i));
+    at.add(new THREE.Vector3(s * len(`${side}${from}`, `${side}${to}`), 0, 0).applyQuaternion(q));
+  }
+  return at;
+}
+
+type Tracks = Record<string, ArmTrack | undefined>;
+type Kind = 'khop' | 'buoc' | 'that-lung';
+interface Fault { kind: Kind; side: string; time: number; text: string; size: number }
+
+function faults(name: string, tracks: Tracks, rig: HandRig): Fault[] {
+  const out: Fault[] = [];
+  const flex = CLOSE_HAND_CLIPS.has(name) ? ARM_LIMITS.flexClose : ARM_LIMITS.flex;
+  for (const side of ['left', 'right'] as const) {
+    const upper = tracks[`${side}UpperArm`];
+    const lower = tracks[`${side}LowerArm`];
+    const hand = tracks[`${side}Hand`];
+    if (!upper || !lower || !hand) continue;
+    const see = (kind: Kind, what: string, over: number, value: number, time: number) => {
+      if (over > EPS) out.push({ kind, side, time, size: value, text: `${name} ${side} ${time.toFixed(2)}s ${what} ${value.toFixed(0)}` });
+    };
+    hand.times.forEach((time, i) => {
+      const a = wristAngles(side, quat(hand, i));
+      see('khop', 'be-ngang', Math.abs(a.side) - ARM_LIMITS.side, a.side, time);
+      see('khop', 'gap', Math.abs(a.flex) - flex, a.flex, time);
+      see('khop', 'xoan-ban-tay', Math.abs(a.twist) - ARM_LIMITS.handTwist, a.twist, time);
+      const at = knuckle(tracks, rig, side, i, hand.times.length);
+      see('that-lung', 'truoc-duoi-that-lung', inFrontBelowWaist(at, rig) ? 1 : 0, at.z * 100, time);
+    });
+    lower.times.forEach((time, i) => {
+      const q = quat(lower, i);
+      const twist = ((2 * Math.atan2(q.x, q.w) * 180) / Math.PI + 540) % 360 - 180;
+      see('khop', 'xoan-cang-tay', Math.abs(twist) - ARM_LIMITS.foreTwist, twist, time);
+      see('khop', 'khuyu', elbowAngle(side, q) - ARM_LIMITS.elbow, elbowAngle(side, q), time);
+    });
+    for (const [label, track] of [['buoc-canh-tay', upper], ['buoc-cang-tay', lower], ['buoc-ban-tay', hand]] as const) {
+      for (let i = 1; i < track.times.length; i += 1) {
+        const step = (quat(track, i - 1).angleTo(quat(track, i)) * 180) / Math.PI;
+        see('buoc', label, step - MAX_STEP, step, track.times[i]);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Lỗi có sẵn TRONG TỆP, nợ của nhánh dựng lại clip (lead/r19-co-tay). Khi trộn nhánh đó danh sách này
+ * phải rỗng: mục nào hết lỗi mà còn nằm đây thì bài kiểm cũng đỏ.
+ * `khop` lớp chặn sửa được lúc chạy; `buoc` và `that-lung` là nội dung clip, lớp chặn không sửa.
+ */
+const DEBT: Record<Kind, string> = {
+  khop: `clap dance_sway greet happy lyra_apologize lyra_fan_hot lyra_laugh lyra_notify lyra_shy_bashful lyra_small_stretch lyra_speak_explain_v2 lyra_talk_sincere lyra_tuck_hair run surprised talk think yawn `
+    // Màn ảo: tệp sạch trên thân dựng clip; trên thân tay ngắn hơn, việc đặt lại tay cho chạm mặt màn làm cổ tay
+    // lệch quá giới hạn, lớp chặn đưa về lúc chạy.
+    + ['open', 'touch', 'swipe', 'point', 'close'].map((n) => `lyra_holo_${n} lyra_holo_${n}_r`).join(' '),
+  buoc: `cheer goodbye greet happy surprised yawn`,
+  'that-lung': `bow shy`,
+};
+
+async function load(file: string, rig: HandRig, off: boolean) {
+  limiter.off = off;
+  const data = readFileSync(resolve(root, file));
+  return parseVrmaBuffer(new Uint8Array(data), fakeVrm(rig), `/animations/${file}`);
+}
+
+describe.each([
+  ['thân dựng clip', AUTHORING_RIG],
+  ['Bellatrix 0.2.5', BELLATRIX_025],
+  ['Taygeta', TAYGETA],
+])('giới hạn khớp tay của mọi clip trên %s', (_label, rig) => {
+  it('lớp chặn đưa mọi khớp về giới hạn, không thêm bậc, chỗ chạm lệch ít; lỗi trong tệp nằm trong danh sách nợ', async () => {
+    expect(files.length).toBeGreaterThan(60);
+    const bad: string[] = [];
+    const found: Record<Kind, Set<string>> = { khop: new Set(), buoc: new Set(), 'that-lung': new Set() };
+    let drift = { cm: 0, at: '' };
+    for (const file of files) {
+      const raw = await load(file, rig, true);
+      const done = await load(file, rig, false);
+      const before = raw.tracks as unknown as Tracks;
+      const after = done.tracks as unknown as Tracks;
+      const inFile = faults(raw.name, before, rig);
+      inFile.forEach((f) => found[f.kind].add(raw.name));
+      for (const f of faults(done.name, after, rig)) {
+        // Bậc và vùng thắt lưng có sẵn trong tệp thì tính là nợ; lớp chặn không được gây thêm.
+        const same = inFile.some((r) => r.kind === f.kind && r.side === f.side && Math.abs(r.time - f.time) < 0.2
+          && (f.kind !== 'buoc' || f.size <= r.size + 10));
+        if (f.kind === 'khop' || !same) bad.push(f.text);
+      }
+      for (const side of ['left', 'right'] as const) {
+        const hand = before[`${side}Hand`];
+        if (!hand || after[`${side}Hand`] === hand || !before[`${side}UpperArm`]) continue;
+        hand.times.forEach((time, i) => {
+          // Cần khuỷu gập quá mức người mới giữ được chỗ chạm: không với tới, là nợ của clip đó (tuck_hair).
+          if ([before, after].some((t) => elbowAngle(side, quat(t[`${side}LowerArm`]!, i)) > ARM_LIMITS.elbow - 1)) return;
+          const cm = 100 * knuckle(before, rig, side, i, hand.times.length).distanceTo(knuckle(after, rig, side, i, hand.times.length));
+          if (cm > drift.cm) drift = { cm, at: `${raw.name} ${side} ${time.toFixed(2)}s` };
+        });
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(drift.cm, drift.at).toBeLessThan(1.5);
+    for (const kind of Object.keys(found) as Kind[]) {
+      const debt = new Set(DEBT[kind].split(/\s+/).filter(Boolean));
+      const extra = [...found[kind]].filter((n) => !debt.has(n)).sort();
+      expect(extra, `nợ ${kind} chưa khai`).toEqual([]);
+    }
+  }, 60_000);
+});
+
+describe('nợ clip', () => {
+  it('mục khai nợ phải còn lỗi trên ít nhất một khung', async () => {
+    for (const kind of Object.keys(DEBT) as Kind[]) {
+      for (const name of DEBT[kind].split(/\s+/).filter(Boolean)) {
+        const file = files.find((f) => f.endsWith(`/${name}.vrma`) || f === `${name}.vrma`)!;
+        const hit = await Promise.all([AUTHORING_RIG, BELLATRIX_025, TAYGETA].map(async (rig) => {
+          const clip = await load(file, rig, true);
+          return faults(clip.name, clip.tracks as unknown as Tracks, rig).some((f) => f.kind === kind);
+        }));
+        expect(hit.some(Boolean), `${name} (${kind}) đã hết lỗi, xoá khỏi nợ`).toBe(true);
+      }
+    }
+  }, 60_000);
+});

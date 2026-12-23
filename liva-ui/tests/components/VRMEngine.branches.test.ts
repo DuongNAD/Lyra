@@ -298,14 +298,14 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
     dispatchPointer(window, "pointerup", { button: 0, clientX: 101, clientY: 101 });
     expect(bridgeMocks.triggerMotion).toHaveBeenCalledTimes(1);
 
-    // Kéo chuột sang phải nhanh -> setDangleState(true), thả -> setDangleState(false), playGesture('nod')
+    // Kéo chuột sang phải nhanh -> setDangleState(true), thả -> setDangleState(false), không gật đầu
     dispatchPointer(hitEl, "pointerdown", { button: 0, clientX: 100, clientY: 200 });
     vi.advanceTimersByTime(16);
     dispatchPointer(window, "pointermove", { button: 0, clientX: 220, clientY: 200 });
-    expect(bridgeMocks.setDangleState).toHaveBeenCalledWith(true, expect.any(Number));
+    expect(bridgeMocks.setDangleState).toHaveBeenCalledWith(true, { x: expect.any(Number), y: expect.any(Number) });
     dispatchPointer(window, "pointerup", { button: 0, clientX: 220, clientY: 200 });
-    expect(bridgeMocks.setDangleState).toHaveBeenLastCalledWith(false, 0);
-    expect(bridgeMocks.playGesture).toHaveBeenCalledWith("nod");
+    expect(bridgeMocks.setDangleState).toHaveBeenLastCalledWith(false);
+    expect(bridgeMocks.playGesture).not.toHaveBeenCalledWith("nod");
 
     // Double-click trên canvas và dockToCorner('left'|'right'|'auto') -> chạy tới đúng góc đích & gọi triggerMotion
     const vrmExposed = (
@@ -405,12 +405,14 @@ describe("VRMEngine.vue — D30 branch coverage (paths, camera, drag/fling, resi
     dispatchPointer(hitEl, "pointerdown", { button: 0, clientX: 500, clientY: 300 });
     vi.advanceTimersByTime(16);
     dispatchPointer(window, "pointermove", { button: 0, clientX: 20, clientY: 300 });
-    expect(bridgeMocks.setDangleState).toHaveBeenCalledWith(true, expect.any(Number));
+    expect(bridgeMocks.setDangleState).toHaveBeenCalledWith(true, { x: expect.any(Number), y: expect.any(Number) });
     expect(exposed.locomotionSnapshot().x).toBeLessThan(0.1);
     dispatchPointer(window, "pointerup", { button: 0, clientX: 20, clientY: 300 });
-    expect(bridgeMocks.setDangleState).toHaveBeenLastCalledWith(false, 0);
-    expect(bridgeMocks.playGesture).toHaveBeenCalledWith("nod");
+    expect(bridgeMocks.setDangleState).toHaveBeenLastCalledWith(false);
+    expect(bridgeMocks.playGesture).not.toHaveBeenCalledWith("nod");
 
+    // Rơi và đáp xong mới đi về
+    vi.advanceTimersByTime(1600);
     step();
     expect(exposed.locomotionSnapshot().x).toBeCloseTo(0.5, 2);
 

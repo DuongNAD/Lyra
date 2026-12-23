@@ -220,7 +220,7 @@ interface CupAvatarEngineApi {
   setOffAxisParallax?: (payload: CupCameraParallaxPayload | null) => void;
   setCameraFraming?: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
   getCameraFramingSnapshot?: () => CupCameraFramingSnapshot | null;
-  setDangleState?: (active: boolean, velocityX?: number) => void;
+  setDangleState?: (active: boolean, pointer?: { x: number; y: number }) => void;
 }
 
 interface CupMockHarnessApi {
@@ -259,7 +259,7 @@ interface CupMockHarnessApi {
   ) => CupParallaxFrameOutput | null;
   getCameraFramingSnapshot: () => CupCameraFramingSnapshot | null;
   setCameraFraming: (mode: CupCameraFramingMode, coolRim?: boolean) => void;
-  setDangleState: (active: boolean, velocityX?: number) => void;
+  setDangleState: (active: boolean, pointer?: { x: number; y: number }) => void;
   emitPairingCameraArm: (ttlMs?: number) => void;
   emitPairingCameraOpen: (ttlMs?: number, source?: PairingCameraSource) => void;
   emitPairingCameraClose: (reason?: PairingCameraCloseReason) => void;
@@ -1779,7 +1779,7 @@ onMounted(() => {
             },
             getCameraFramingSnapshot: () => engineRef.value?.getCameraFramingSnapshot?.() ?? null,
             setCameraFraming: (mode, coolRim) => engineRef.value?.setCameraFraming?.(mode, coolRim),
-            setDangleState: (active, velocityX) => engineRef.value?.setDangleState?.(active, velocityX),
+            setDangleState: (active, pointer) => engineRef.value?.setDangleState?.(active, pointer),
             emitPairingCameraArm: (ttlMs = 5_000) => {
               connectedTransport.emitControl({ type: 'pairing_camera_arm', ttl_ms: ttlMs });
             },

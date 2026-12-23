@@ -83,9 +83,9 @@ function expressionPeak(clipPath: string, name: 'happy' | 'sad'): number {
 }
 
 describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo trùng việc và nối ý định/cảm xúc', () => {
-  it('có đủ 60 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221 + 8 tâm trạng + 18 đợt 23/12 + dáng nghĩ chống cằm, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
+  it('có đủ 79 tệp .vrma hợp lệ (20 K217 + 8 K219 + 5 K221 + 8 tâm trạng + 18 đợt 23/12 + dáng nghĩ chống cằm + 9 động tác đứng yên + 10 động tác màn ảo, magic glTF) trong public/animations/lyra/ và không trùng ID/key trong avatar-animations.json', () => {
     const files = fs.readdirSync(LYRA_DIR).filter((f) => f.endsWith('.vrma')).sort();
-    expect(files).toHaveLength(70);
+    expect(files).toHaveLength(79);
 
     for (const file of files) {
       const buf = fs.readFileSync(path.join(LYRA_DIR, file));
@@ -104,7 +104,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
     }
 
     const lyraPaths = getLyraClipPaths();
-    expect(Object.keys(lyraPaths)).toHaveLength(66);
+    expect(Object.keys(lyraPaths)).toHaveLength(75);
     expect(LYRA_K217_CLIP_KEYS).toHaveLength(20);
     for (const key of LYRA_CLIP_KEYS) {
       const clipPath = lyraPaths[key];
@@ -114,7 +114,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
     }
 
     const allPaths = getAllLyraClipPaths();
-    expect(Object.keys(allPaths)).toHaveLength(69);
+    expect(Object.keys(allPaths)).toHaveLength(78);
     const coveredFiles = new Set<string>();
     for (const key of ALL_LYRA_VRMA_CLIP_KEYS) {
       const clipPath = allPaths[key];
@@ -123,7 +123,7 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
       expect(fs.existsSync(diskPath)).toBe(true);
       coveredFiles.add(path.basename(diskPath));
     }
-    expect(coveredFiles.size).toBe(69);
+    expect(coveredFiles.size).toBe(78);
   });
 
   it('không clip nào trong registry mang happy và sad cùng lúc trên 0,1', () => {
@@ -138,8 +138,8 @@ describe('K217 — Nạp trọn bộ 20 clip sống động Lyra, thay Mixamo tr
       const sad = expressionPeak(clipPath, 'sad');
       expect(happy > 0.1 && sad > 0.1, `${clipPath}: happy ${happy}, sad ${sad}`).toBe(false);
     }
-    // Chốt lại chính phép đọc: clip buồn phải đọc ra sad thật, không phải 0 vì đọc hụt.
-    expect(expressionPeak('/animations/lyra/lyra_sad_comfort.vrma', 'sad')).toBeCloseTo(0.55, 1);
+    // Chốt lại chính phép đọc: phải đọc ra số thật, không phải 0 vì đọc hụt (clip an ủi cười nhẹ 0,18).
+    expect(expressionPeak('/animations/lyra/lyra_sad_comfort.vrma', 'happy')).toBeCloseTo(0.18, 1);
   });
 
   it('thay hai clip Mixamo trùng việc (wave, thinking) sang clip sống động Lyra VRMA và giữ tương thích hợp đồng PERSONA_LIVA', () => {

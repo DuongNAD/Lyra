@@ -1,6 +1,6 @@
 import { effectScope, nextTick, ref, shallowRef } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HOLO_LONG_SPEECH_MS, useHoloScreen } from '../../src/composables/useHoloScreen';
+import { HOLO_LONG_SPEECH_MS, HOLO_STORAGE_KEY, readHoloEnabled, useHoloScreen, writeHoloEnabled } from '../../src/composables/useHoloScreen';
 import type { ToolPanelView } from '../../src/types/ui';
 import type { AvatarEngineApi } from '../../src/composables/useWidgetAvatarControl';
 
@@ -102,5 +102,54 @@ describe('useHoloScreen', () => {
     expect(t.played).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
     t.scope.stop();
+  });
+
+  it('tấm sau dịch theo đầu, tối đa 6 px, và đi theo khi Lyra đổi chỗ', () => {
+    const t = setup();
+    let box = { x: 900, y: 600, width: 100, height: 200 };
+    Object.assign(t.engine, { getScreenBounds: () => box });
+    t.start();
+    vi.advanceTimersByTime(400);
+    expect(t.holo.lean.value).toEqual({ x: 0, y: 0 });
+    box = { ...box, x: 940, y: 580 };
+    vi.advanceTimersByTime(400);
+    expect(t.holo.lean.value).toEqual({ x: 6, y: -6 });
+    const before = t.holo.rect.value.x;
+    t.engine.locomotionSnapshot = () => ({ x: 0.6, y: 0.96 });
+    vi.advanceTimersByTime(100);
+    expect(t.holo.rect.value.x).toBeLessThan(before);
+    t.scope.stop();
+  });
+
+  it('công tắc lưu được, đổi ở cửa sổ khác thì theo; bộ nhớ bị chặn thì coi như bật', () => {
+    const t = setup();
+    writeHoloEnabled(false);
+    expect(readHoloEnabled()).toBe(false);
+    window.dispatchEvent(new StorageEvent('storage', { key: HOLO_STORAGE_KEY }));
+    expect(t.holo.enabled.value).toBe(false);
+    writeHoloEnabled(true);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'khac' }));
+    expect(t.holo.enabled.value).toBe(false);
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('chặn'); });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('chặn'); });
+    expect(readHoloEnabled()).toBe(true);
+    expect(() => writeHoloEnabled(false)).not.toThrow();
+    get.mockRestore();
+    set.mockRestore();
+    t.scope.stop();
+  });
+
+  it('kết quả đến khi chưa mở màn thì mở rồi hiện; không có động cơ nhân vật vẫn mở được', () => {
+    const toolPanel = ref<ToolPanelView | null>(null);
+    const scope = effectScope();
+    const holo = scope.run(() => useHoloScreen({
+      toolPanel, engineRef: shallowRef(null), avatarScale: () => 0.48,
+      listening: ref(false), speaking: ref(false), obstacles: () => [],
+    }))!;
+    toolPanel.value = { tool: 'get_weather', state: 'done', payload: {} };
+    expect(holo.open.value).toBe(true);
+    vi.advanceTimersByTime(200);
+    scope.stop();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

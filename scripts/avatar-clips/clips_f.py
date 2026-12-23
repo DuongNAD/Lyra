@@ -2,7 +2,10 @@
 """Năm động tác của màn hình ảo (V-1), mỗi động tác hai bên: `holo_x` (màn bên tay phải nhân vật, tức bên
 trái người xem) và `holo_x_r` (bên kia). Đầu ngón chạm mặt màn khai trong liva-ui/src/utils/holoScreen.ts.
    VRM=<model.vrm> RA=<thư mục ra> python3 -B clips_f.py   ->  <RA>/lyra_holo_*.vrma, in khoảng cách ngón - mặt màn"""
+import os
+import subprocess
 import numpy as np
+import dung as _dung
 from dung import dung, ghi, giai, nguoi, than, curve
 from clips import K, S, doi, mat, nhin, nhip, ng, MEM, THA, NAM_LONG
 
@@ -132,3 +135,4 @@ if __name__ == '__main__':
         ghi(ten, clip, t, KQ)
         hut = max((h for *_, h, _x in info), default=0)
         print(ten, round(float(t[-1]), 2), 'ik hut mm', hut)
+        subprocess.run(['node', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'chan_khop.mjs'), f'{_dung.RA}/{ten}.vrma'], check=True)

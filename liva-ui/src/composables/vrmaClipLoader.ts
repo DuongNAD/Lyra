@@ -18,6 +18,7 @@ import { computeAvatarArmRestPose } from "../utils/avatarArmRest";
 import {
   AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, type HandRig,
 } from "../utils/avatarHandRetarget";
+import { limitClipArms } from "../utils/avatarArmLimits";
 
 const DEFAULT_LOOKAT_PROXY_NAME = "VRMLookAtQuaternionProxy";
 const QUATERNION_SUFFIX = ".quaternion";
@@ -238,6 +239,24 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   return retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
 }
 
+/** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */
+export function limitClipToJoints(clip: RetargetedClip, targetVrm: VRM): RetargetedClip {
+  const rest = (targetVrm.humanoid as unknown as {
+    normalizedRestPose?: Record<string, { position?: readonly number[] } | undefined>;
+  } | undefined)?.normalizedRestPose;
+  const length = (bone: string, fallback: number) => Math.hypot(...(rest?.[bone]?.position ?? [fallback]));
+  const tracks = limitClipArms(clip.tracks, {
+    clipName: clip.name,
+    vrm0: targetVrm.meta?.metaVersion === "0",
+    arm: {
+      upper: length("leftLowerArm", 0.24),
+      lower: length("leftHand", 0.231),
+      hand: length("leftMiddleProximal", 0.075),
+    },
+  });
+  return tracks === clip.tracks ? clip : { ...clip, tracks: tracks as RetargetedClip["tracks"] };
+}
+
 /** Chuyển `VRMAnimation` sang `RetargetedClip` qua `createVRMAnimationClip` (đã tạo sẵn lookAt proxy). */
 export function extractVrmaRetargetedClip(
   vrmAnimation: VRMAnimation,
@@ -250,7 +269,8 @@ export function extractVrmaRetargetedClip(
     vrmAnimation,
     targetVrm,
   ) as unknown as VrmaAnimationClipLike;
-  return adaptClipToBody(vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName), targetVrm, fileJson);
+  const clip = adaptClipToBody(vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName), targetVrm, fileJson);
+  return limitClipToJoints(clip, targetVrm);
 }
 
 function resolveClipName(pathHint?: string, gltf?: GltfSceneResult): string {

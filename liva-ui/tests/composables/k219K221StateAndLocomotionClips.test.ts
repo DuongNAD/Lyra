@@ -103,7 +103,7 @@ describe('K219 + K221 — Nạp 8 clip trạng thái và 5 clip di chuyển số
   it('chuyển toàn bộ đường dẫn chính sang /animations/lyra/*.vrma và đã gỡ sạch 6 tệp mixamo/*.fbx khỏi repo', () => {
     expect(LYRA_K219_STATE_CLIP_KEYS).toHaveLength(8);
     expect(LYRA_K221_LOCOMOTION_CLIP_KEYS).toHaveLength(5);
-    expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(59);
+    expect(ALL_LYRA_VRMA_CLIP_KEYS).toHaveLength(78);
 
     for (const entry of avatarAnimations) {
       if (entry.clip) {

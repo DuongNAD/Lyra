@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  HOLO_CLOSED, HOLO_MIN_HOLD_MS, holoErrorText, holoStep, holoTheme, placeHolo, projectAvatarPoint, weatherIcon,
+  HOLO_CLOSED, HOLO_MIN_HOLD_MS, holoErrorText, holoStep, holoTheme, placeHolo, fitHolo, projectAvatarPoint, weatherIcon,
   type HoloEvent, type HoloState,
 } from '../../src/utils/holoScreen';
 
@@ -111,5 +111,25 @@ describe('lỗi hiện trên màn ảo', () => {
     expect(holoErrorText('get_weather', "Không tìm thấy địa điểm 'Xyz'.", true)).toBe("Không tìm thấy địa điểm 'Xyz'.");
     expect(holoErrorText('search_vault', `Vault hỏng. Chi tiết: os error 2`, true)).toBe('Vault hỏng.');
     expect(holoErrorText('x', 'a'.repeat(300), true)).toHaveLength(120);
+  });
+});
+
+describe('màn không sát mép cửa sổ', () => {
+  it('giữ mọi phía cách mép ít nhất 12 px kể cả tấm sau, ở hai cỡ cửa sổ và hai mép', () => {
+    for (const [viewportWidth, viewportHeight] of [[1440, 900], [1920, 1080], [800, 600]]) {
+      for (const x of [0, 0.03, 0.5, 0.97, 1]) {
+        for (const y of [0.1, 1]) {
+          const { side, rect } = placeHolo({ x, y, scale: 0.48, viewportWidth, viewportHeight });
+          // Tấm sau lệch 12 px ra ngoài, 10 px lên, và đi theo đầu tối đa 6 px.
+          const out = side === 'left' ? [18, 6] : [6, 18];
+          expect(rect.x - out[0]).toBeGreaterThanOrEqual(12);
+          expect(viewportWidth - rect.x - rect.width - out[1]).toBeGreaterThanOrEqual(12);
+          expect(rect.y - 16).toBeGreaterThanOrEqual(12);
+          expect(viewportHeight - rect.y - rect.height - 6).toBeGreaterThanOrEqual(12);
+        }
+      }
+    }
+    expect(placeHolo({ x: 0.02, y: 1, scale: 0.48, viewportWidth: 1440, viewportHeight: 900 }).side).toBe('right');
+    expect(placeHolo({ x: 0.98, y: 1, scale: 0.48, viewportWidth: 1440, viewportHeight: 900 }).side).toBe('left');
   });
 });

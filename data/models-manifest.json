@@ -279,7 +279,7 @@
       "license_url": "https://openmdw.ai/license/1-1/",
       "bytes": 642525,
       "altBytes": [694801],
-      "note": "642 525 byte là bản GỐC (LF). Máy dev có bản 694 801 do một editor lưu lại thành CRLF — hai bản cho ra cùng một tokenizer, bản gốc dùng được.",
+      "note": "642 525 byte là bản GỐC (LF), có khoá lạ `pretokenizer` ở cuối; SttTokenizer::load bỏ khoá đó khi đọc. Bản 694 801 trên máy dev KHÔNG chỉ khác xuống dòng (đổi bản gốc sang CRLF ra 694 916), nên chạy được trên máy dev không chứng minh bản gốc chạy được.",
       "sha256": "24e1e8335c8396884a86f06880271376ae46a29381cfc35c82c6295d407acec7"
     },
     {
