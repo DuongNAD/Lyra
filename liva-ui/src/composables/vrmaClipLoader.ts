@@ -13,7 +13,7 @@ import {
   type RetargetedPositionTrack,
   type Vector3Tuple,
 } from "./mixamoRetarget";
-import { extractVrmaChannels, closeClipMouth, MOUTH_KEPT_CLIPS } from "../utils/avatarVrmaChannels";
+import { extractVrmaChannels, closeClipMouth, MOUTH_CEILINGS, MOUTH_KEPT_CLIPS } from "../utils/avatarVrmaChannels";
 import { computeAvatarArmRestPose, measureHipSides } from "../utils/avatarArmRest";
 import {
   AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, spreadArms, fitHandsToHips, HIP_RESTS, type HandRig,
@@ -285,9 +285,9 @@ export function extractVrmaRetargetedClip(
   const clip = adaptClipToBody(vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName), targetVrm, fileJson);
   const aux = clip.auxChannels;
   if (!aux || MOUTH_KEPT_CLIPS.has(clip.name)) return limitClipToJoints(clip, targetVrm);
-  const smile = !!(targetVrm.expressionManager as { getExpression?: (name: string) => unknown } | undefined)
-    ?.getExpression?.("smile_soft");
-  return limitClipToJoints({ ...clip, auxChannels: closeClipMouth(aux, smile) }, targetVrm);
+  const manager = targetVrm.expressionManager as { getExpression?: (name: string) => unknown } | undefined;
+  const auxChannels = closeClipMouth(aux, (name) => !!manager?.getExpression?.(name), MOUTH_CEILINGS[clip.name]);
+  return limitClipToJoints({ ...clip, auxChannels }, targetVrm);
 }
 
 function resolveClipName(pathHint?: string, gltf?: GltfSceneResult): string {

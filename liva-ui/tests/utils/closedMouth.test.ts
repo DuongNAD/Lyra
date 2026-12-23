@@ -5,10 +5,13 @@ import * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import { parseVrmaBuffer } from '../../src/composables/vrmaClipLoader';
 import { CONTROLLED_BONES } from '../../src/composables/useAvatarAnimation';
-import { CLOSED_MOUTH_LIMIT, MOUTH_KEPT_CLIPS, MOUTH_OPENNESS, clipMouthOpening } from '../../src/utils/avatarVrmaChannels';
+import {
+  CLOSED_MOUTH_CEILING, MOUTH_CEILINGS, MOUTH_KEPT_CLIPS, SMILE_STACK, blendVrmaExpressions, clipMouthOpening, sampleVrmaChannels,
+} from '../../src/utils/avatarVrmaChannels';
 import { getLyraClipPaths } from '../../src/utils/avatarAnimationRegistry';
 
-const NAMES = [...Object.keys(MOUTH_OPENNESS), 'smile_soft', 'blink', 'brow_happy'];
+const NAMES = ['aa', 'oh', 'ee', 'ih', 'ou', 'happy', 'happy_mouth', 'happy_mouth_L', 'happy_mouth_R', 'surprised',
+  'surprised_mouth', 'relaxed', 'relaxed_mouth', 'smile_soft', 'happy_eye', 'brow_happy', 'blink'];
 
 function body() {
   const scene = new THREE.Group();
@@ -42,7 +45,7 @@ async function load(file: string) {
 }
 
 describe('không há miệng khi không nói', () => {
-  it('mọi clip ngoài danh sách giữ nguyên đều hở môi không quá ngưỡng', async () => {
+  it('mọi clip ngoài danh sách giữ nguyên đều hở môi không quá trần của nó', async () => {
     const over: string[] = [];
     let seen = 0;
     for (const file of new Set(Object.values(getLyraClipPaths() as Record<string, string>))) {
@@ -51,17 +54,36 @@ describe('không há miệng khi không nói', () => {
       const times = Object.values(clip.auxChannels.expressions).flatMap((t) => t.times);
       seen += times.length ? 1 : 0;
       const peak = Math.max(0, ...times.map((time) => clipMouthOpening(clip.auxChannels!, time)));
-      if (peak > CLOSED_MOUTH_LIMIT) over.push(`${clip.name} ${peak.toFixed(2)}`);
+      if (peak > (MOUTH_CEILINGS[clip.name] ?? CLOSED_MOUTH_CEILING) + 1e-3) over.push(`${clip.name} ${peak.toFixed(2)}`);
     }
     expect(seen).toBeGreaterThan(20);
     expect(over).toEqual([]);
   }, 30000);
 
-  it('come_closer đổi sang cười khép miệng, chào hỏi đã duyệt giữ nguyên', async () => {
-    const closer = (await load('/animations/lyra/lyra_come_closer.vrma')).auxChannels!.expressions;
-    expect(Math.max(...closer.happy.values)).toBeLessThan(0.1);
-    expect(Math.max(...closer.smile_soft.values)).toBeGreaterThan(0.9);
+  it('clip vui khép miệng vẫn cười: khoé miệng, mắt và mày không dưới mặt nghỉ, lúc vui nhất thì rõ', async () => {
+    for (const name of ['come_closer', 'idle_happy', 'welcome_back', 'greet_cup', 'wave_bye', 'wave_small', 'nod_eager', 'done']) {
+      const aux = (await load(`/animations/lyra/lyra_${name}.vrma`)).auxChannels!;
+      const peak = (key: string) => Math.max(...aux.expressions[key].values);
+      expect([peak('smile_soft'), peak('relaxed_mouth'), peak('brow_happy')], name).toEqual([1, 1, 1]);
+      expect(peak('happy_eye'), name).toBeGreaterThanOrEqual(0.6);
+      expect(Math.min(...aux.expressions.smile_soft.values), name).toBeGreaterThanOrEqual(0.37);
+      const at = aux.expressions[SMILE_STACK];
+      const time = at.times[at.values.indexOf(Math.max(...at.values))];
+      const { weights } = blendVrmaExpressions({
+        clipSample: sampleVrmaChannels(aux, time), hasExpression: (n: string) => NAMES.includes(n),
+      });
+      expect(weights.relaxed_mouth, name).toBeGreaterThan(0.9);
+      expect(weights[SMILE_STACK], name).toBeUndefined();
+    }
+  });
+
+  it('chào hỏi đã duyệt giữ nguyên, clip há miệng là động tác chỉ hạ tới trần riêng', async () => {
     const hello = (await load('/animations/lyra/lyra_wave_hello.vrma')).auxChannels!.expressions;
     expect(Math.max(...hello.happy.values)).toBeCloseTo(0.7, 1);
+    for (const [name, ceiling] of Object.entries(MOUTH_CEILINGS)) {
+      const aux = (await load(`/animations/lyra/${name}.vrma`)).auxChannels!;
+      const times = Object.values(aux.expressions).flatMap((t) => t.times);
+      expect(Math.max(...times.map((time) => clipMouthOpening(aux, time))), name).toBeCloseTo(ceiling, 2);
+    }
   });
 });
