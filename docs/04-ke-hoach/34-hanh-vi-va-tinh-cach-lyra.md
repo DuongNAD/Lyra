@@ -14,6 +14,7 @@ covers:
   - liva-ui/src/utils/avatarDirectorRuntime.ts
   - liva-ui/src/utils/avatarIdleVariety.ts
   - liva-ui/src/utils/avatarHairBlow.ts
+  - liva-ui/src/utils/avatarButterfly.ts
   - liva-ui/src/composables/useVoiceTurnEvents.ts
   - liva-ui/src/composables/footPlantIK.ts
 ---
@@ -142,5 +143,6 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 - **Thưa đi:** đang gõ hay rê chuột thì gấp đôi và chỉ việc nhỏ; máy từ 4 nhân trở xuống, bật giảm chuyển động hoặc vắng người 10 phút thì gấp ba. Đang buồn hoặc lo thì không nghe nhạc, ngân nga, đón bướm. Đang ngủ thì không có gì.
 - **Dừng:** nghe, nghĩ, nói, chờ xác nhận, bị kéo, gửi chữ hay gõ phím thì nhả `fidget_*` ngay.
 - **Tóc:** `utils/avatarHairBlow.ts` đẩy gió vào chuỗi lò xo mái giữa trán đúng lúc clip thổi, rồi trả lại giá trị cũ.
+- **Bướm:** `utils/avatarButterfly.ts` vẽ con bướm thật (một lưới, tạo khi cần, giải phóng khi xong), đậu lên đầu ngón trỏ; đồng hồ là kênh `ih` thô của clip.
 - **Giới hạn:** worker không có `matchMedia` nên "giảm chuyển động" chỉ có tác dụng ở đường dự phòng; phím gõ ngoài cửa sổ LIVA không thấy được.
 - `tilt_curious` không còn phát lúc rảnh vì clip mang preset `surprised`, làm miệng há.
