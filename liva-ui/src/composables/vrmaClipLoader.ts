@@ -18,6 +18,7 @@ import { computeAvatarArmRestPose } from "../utils/avatarArmRest";
 import {
   AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, type HandRig,
 } from "../utils/avatarHandRetarget";
+import { clearArmsFromShell, measureBodyShell } from "../utils/avatarArmClearance";
 import { limitClipArms } from "../utils/avatarArmLimits";
 
 const DEFAULT_LOOKAT_PROXY_NAME = "VRMLookAtQuaternionProxy";
@@ -257,6 +258,24 @@ export function limitClipToJoints(clip: RetargetedClip, targetVrm: VRM): Retarge
   return tracks === clip.tracks ? clip : { ...clip, tracks: tracks as RetargetedClip["tracks"] };
 }
 
+/** Kéo cẳng tay và tay áo ra ngoài thân và áo của model này (đo lưới một lần). */
+export function clearClipFromBody(clip: RetargetedClip, targetVrm: VRM): RetargetedClip {
+  const rest = (targetVrm.humanoid as unknown as {
+    normalizedRestPose?: Record<string, { position?: readonly number[] } | undefined>;
+  } | undefined)?.normalizedRestPose;
+  const vrm0 = targetVrm.meta?.metaVersion === "0";
+  const rig = rest && buildHandRig(rest, vrm0);
+  let shell = null;
+  try {
+    shell = rig && measureBodyShell(targetVrm, rig);
+  } catch {
+    // Lưới lạ không đo được thì giữ nguyên, clip vẫn phải nạp.
+  }
+  if (!rig || !shell) return clip;
+  const tracks = clearArmsFromShell(clip.tracks, rig, shell, { clipName: clip.name, vrm0 });
+  return tracks === clip.tracks ? clip : { ...clip, tracks: tracks as RetargetedClip["tracks"] };
+}
+
 /** Chuyển `VRMAnimation` sang `RetargetedClip` qua `createVRMAnimationClip` (đã tạo sẵn lookAt proxy). */
 export function extractVrmaRetargetedClip(
   vrmAnimation: VRMAnimation,
@@ -270,7 +289,7 @@ export function extractVrmaRetargetedClip(
     targetVrm,
   ) as unknown as VrmaAnimationClipLike;
   const clip = adaptClipToBody(vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName), targetVrm, fileJson);
-  return limitClipToJoints(clip, targetVrm);
+  return clearClipFromBody(limitClipToJoints(clip, targetVrm), targetVrm);
 }
 
 function resolveClipName(pathHint?: string, gltf?: GltfSceneResult): string {
