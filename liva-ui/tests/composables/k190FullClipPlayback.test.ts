@@ -289,11 +289,11 @@ describe('K190 — phát đầy đủ 30 xương ngón, cổ/đầu, dịch hôn
     model.updateLookAt(24, -10);
     model.startRenderLoop();
 
-    // 1. Khi idle: look-at theo người dùng thắng (yaw > 10°), isHeadDrivenByClip() === false
+    // 1. Khi idle: look-at theo người dùng thắng (mắt gánh 60% của 24°, đầu gánh phần còn lại), isHeadDrivenByClip() === false
     stepFrames(15, 50);
     const lastIdleYaw = applyYawPitch.mock.calls.at(-1)?.[0] ?? 0;
     expect(model.isHeadDrivenByClip?.()).toBe(false);
-    expect(lastIdleYaw).toBeGreaterThan(15);
+    expect(lastIdleYaw).toBeCloseTo(14.4, 0);
 
     // 2. Khi phát clip đầu nod.vrma: clip thắng trên đầu/cổ, look-at nhường về gần 0
     model.playGesture('nod');
@@ -317,7 +317,7 @@ describe('K190 — phát đầy đủ 30 xương ngón, cổ/đầu, dịch hôn
     stepFrames(60, 50);
     expect(model.isHeadDrivenByClip?.()).toBe(false);
     const resumedYaw = applyYawPitch.mock.calls.at(-1)?.[0] ?? 0;
-    expect(resumedYaw).toBeGreaterThan(15);
+    expect(resumedYaw).toBeCloseTo(14.4, 0);
 
     model.dispose();
   });

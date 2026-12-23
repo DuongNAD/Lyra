@@ -7,6 +7,8 @@
  * - Zero cross-contamination: engine không dùng = 0 bytes RAM
  * - Phantom Bounding Box Fix (Phương án 1: pointer-events + IPC)
  */
+import { useAvatarGround } from "./composables/useAvatarGround";
+import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
 import {
   ref,
   shallowRef,
@@ -52,6 +54,7 @@ import type {
   WidgetModelConfig,
 } from './types/gateway';
 import { useWidgetWindow } from './composables/useWidgetWindow';
+import { useMonitorTravel } from './composables/useMonitorTravel';
 import { createConsentStateSync } from './composables/consentStateSync';
 import { useTimerNotifications } from './composables/useTimerNotifications';
 import type { ToolPanelView } from './types/ui';
@@ -113,6 +116,22 @@ const engineMode = ref<EngineMode>('3D');
 const activeModelConfig = ref<WidgetModelConfig | null>(null);
 const hardwareInfo = ref<string>('');
 const engineStatus = ref<string>('booting');
+
+// Trang phục: đổi tệp model theo bộ đang chọn ở dashboard.
+const wardrobe = useWardrobe();
+const wornModelConfig = computed(() =>
+  activeModelConfig.value
+    ? dressModel(activeModelConfig.value, wardrobe.outfits.value, wardrobe.selection.value)
+    : null,
+);
+const wardrobeNotice = ref('');
+/** Bộ mới nạp hỏng: trả lựa chọn về bộ còn trên màn và báo một câu ngắn, tự tắt. */
+const onModelLoadFailed = ({ failed, displayed }: { failed: string; displayed: string | null }) => {
+  const outfit = wardrobe.revert(failed, displayed, activeModelConfig.value?.filename);
+  if (!outfit) return;
+  wardrobeNotice.value = t('av_wardrobe_failed', { name: outfit.ten });
+  setTimeout(() => { wardrobeNotice.value = ''; }, 6000);
+};
 
 const applyWidgetConfig = (config: GatewayPayload, source: string) => {
   const nextEngine = resolveEngineFromConfig(config);
@@ -419,6 +438,8 @@ const engineRef = ref<AvatarEngineApi | null>(null);
 const {
   avatarControlStream,
   restoreWanderWhenIdle,
+  applyAvatarEmotion,
+  executeConversationIntent,
   handleAvatarControl,
   feedAvatarSpokenText,
   flushAvatarEmotionStream,
@@ -432,6 +453,19 @@ const {
 watch(isListening, (val) => {
   engineRef.value?.setListening?.(val);
 });
+
+const monitorTravel = useMonitorTravel({
+  engineRef,
+  invoke: (command, args) => platform?.invokeBackend(command, args) ?? Promise.resolve(null),
+  isBusy: () =>
+    isThinking.value ||
+    isListening.value ||
+    isSpeaking.value ||
+    toolPresentationActive.value ||
+    engineRef.value?.isDragging === true,
+  restoreWander: restoreWanderWhenIdle,
+});
+const isChangingMonitor = monitorTravel.isCrossing;
 
 watch(isSpeaking, (val) => {
   engineRef.value?.setSpeaking?.(val);
@@ -963,12 +997,20 @@ const {
 // Vị trí nhân vật trên màn hình, chuẩn hoá [0,1]; y tính theo chân.
 // Mặc định đứng sát mép phải-dưới — chỗ cũ của avatar trước khi mở toàn màn hình.
 // Đây là biến mà lớp locomotion sẽ điều khiển để LIVA đi lại quanh desktop.
+const avatarGround = useAvatarGround(async (refresh) => {
+  if (platform?.platformName !== 'tauri') return null;
+  return platform.invokeBackend('native_ipc_call', {
+    command: 'weather:current',
+    payload: { refresh },
+  });
+});
+const avatarGroundWeather = avatarGround.ground;
 const avatarScreenPos = ref({ x: 0.85, y: 1.0 });
 
 // Cỡ nhân vật so với khung nhìn. VRM giữ tỉ lệ người thật (~1.6m) nên trông nhỏ
-// hơn FBX cùng hệ số — FBX bị autoScaleAndCenter kéo lên 1.9. 0.6 cho ra ~31%
-// chiều cao màn hình, xấp xỉ cỡ avatar trước khi mở toàn màn hình.
-const avatarScale = ref(0.6);
+// hơn FBX cùng hệ số — FBX bị autoScaleAndCenter kéo lên 1.9. 0.48 cho ra ~25%
+// chiều cao màn hình (22/12/2026 chủ dự án muốn nhỏ hơn mức 0.6 ≈ 31% trước đó).
+const avatarScale = ref(0.48);
 
 // ═══════════════════════════════════════════════════════
 //  Platform Bridge (Agnostic IPC)
@@ -989,11 +1031,20 @@ const observationRevoking = ref(false);
 let consentChangedUnlisten: (() => void) | null = null;
 let globalSensoryCaptureUnlisten: (() => void) | null = null;
 let timerFiredUnlisten: (() => void) | null = null;
+let monitorChangedUnlisten: (() => void) | null = null;
 const {
   activeAlerts: timerAlerts,
   pushTimerFired,
   dismissTimerAlert,
 } = useTimerNotifications();
+
+// Thẻ mới hiện thì cả thân cùng báo. Theo id để lượt làm mới sau không lặp động tác.
+watch([() => pendingDraft.value?.draft_id, () => pendingSmartDrivePlan.value?.planId], (ids, before) => {
+  if (ids.some((id, i) => id && id !== before[i])) executeConversationIntent('confirm_ask');
+});
+watch(() => timerAlerts.value.map((alert) => alert.id), (ids, before) => {
+  if (ids.some((id) => !before.includes(id))) executeConversationIntent('notify');
+});
 let widgetUnmounted = false;
 
 const syncObservationRecordingFlag = (nextActive: boolean) => {
@@ -1097,11 +1148,16 @@ const toolPanelTarget = () => {
   };
 };
 
-const endToolPresentation = (withErrorGesture: boolean) => {
+const endToolPresentation = (outcome: 'done' | 'error' | 'closed') => {
   toolPresentationActive.value = false;
   clearToolPresentationTimer();
   engineRef.value?.clearInspection?.();
-  if (withErrorGesture) engineRef.value?.playGesture?.('shake');
+  if (outcome === 'error') {
+    // Mặt và thân cùng một ý: hỏng việc thì xin lỗi, không lắc đầu như từ chối.
+    applyAvatarEmotion('sad', { intensity: 0.5, holdMs: 3_000, clipKey: 'apologize' });
+  } else if (outcome === 'done') {
+    engineRef.value?.playGesture?.('done');
+  }
   restoreWanderWhenIdle();
 };
 
@@ -1132,7 +1188,7 @@ const startToolPresentation = (payload: GatewayPayload) => {
       state: 'error',
       payload: { message: 'Công cụ không phản hồi sau 30 giây.' },
     };
-    endToolPresentation(true);
+    endToolPresentation('error');
   }, TOOL_PRESENTATION_TIMEOUT_MS);
 };
 
@@ -1140,7 +1196,7 @@ const finishToolPresentation = (payload: GatewayPayload) => {
   if (!toolPresentationActive.value || !payload.tool || toolPanel.value?.tool !== payload.tool) return;
   if (payload.ok) {
     toolPanel.value = { tool: payload.tool, state: 'done', payload: payload.data };
-    endToolPresentation(false);
+    endToolPresentation('done');
     return;
   }
 
@@ -1149,11 +1205,11 @@ const finishToolPresentation = (payload: GatewayPayload) => {
     state: 'error',
     payload: { message: payload.reason || 'Công cụ không hoàn tất.' },
   };
-  endToolPresentation(true);
+  endToolPresentation('error');
 };
 
 const closeToolPanel = () => {
-  if (toolPresentationActive.value) endToolPresentation(false);
+  if (toolPresentationActive.value) endToolPresentation('closed');
   toolPanel.value = null;
   nextTick(updateInteractiveZones);
 };
@@ -1315,6 +1371,7 @@ let detachFontSizeSync: (() => void) | null = null;
 let detachVoiceSettingsSync: (() => void) | null = null;
 
 onMounted(() => {
+  avatarGround.start();
   initFontSize();
   detachFontSizeSync = attachFontSizeStorageSync();
   detachVoiceSettingsSync = attachVoiceAudioSettingsSync({
@@ -1376,8 +1433,21 @@ onMounted(() => {
   // 3. Đăng ký nghe consent:changed TRƯỚC rồi mới hỏi consent:get để không bỏ lỡ
   // chuyển đổi active: false -> true của collector trong lúc widget vừa mount.
   if (platform?.platformName === 'tauri') {
+    void monitorTravel.start();
     import('@tauri-apps/api/event')
       .then(({ listen }) => {
+        // Đổi màn từ khay hệ thống hoặc rút màn hình: danh sách màn kề đã khác.
+        listen('widget:monitor-changed', () => {
+          void monitorTravel.refresh();
+        })
+          .then((unlisten) => {
+            if (widgetUnmounted) unlisten();
+            else monitorChangedUnlisten = unlisten;
+          })
+          .catch((err) => {
+            logger.warn('[Widget] Failed to listen widget:monitor-changed:', err);
+          });
+
         // K49 (BL-26 phần 1): nghe phím tắt toàn cục Ctrl+Shift+S từ vỏ Rust,
         // gọi đúng cùng hàm triggerSensoryCapture() như phím cục bộ handleKeydown.
         listen('liva:global-sensory-capture', () => {
@@ -1447,6 +1517,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  avatarGround.stop();
   widgetUnmounted = true;
   detachFontSizeSync?.();
   detachFontSizeSync = null;
@@ -1464,6 +1535,13 @@ onUnmounted(() => {
   if (timerFiredUnlisten) {
     const unlisten = timerFiredUnlisten;
     timerFiredUnlisten = null;
+    Promise.resolve()
+      .then(() => unlisten())
+      .catch(() => undefined);
+  }
+  if (monitorChangedUnlisten) {
+    const unlisten = monitorChangedUnlisten;
+    monitorChangedUnlisten = null;
     Promise.resolve()
       .then(() => unlisten())
       .catch(() => undefined);
@@ -1530,15 +1608,21 @@ onDeactivated(() => {
     <component
       :is="activeEngine"
       ref="engineRef"
-      :modelConfig="activeModelConfig"
+      :modelConfig="wornModelConfig"
       :fullScreen="true"
       :screenPos="avatarScreenPos"
       :avatarScale="avatarScale"
+      :ground="avatarGroundWeather"
       :hostHandlesFailure="true"
+      class="avatar-engine"
+      :class="{ 'is-changing-monitor': isChangingMonitor }"
       style="position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%"
+      @drag-outside="monitorTravel.followDrag($event)"
       @avatar-failure="avatarFailure = $event"
+      @model-load-failed="onModelLoadFailed"
     />
     <AvatarFallback v-if="avatarFailure" :kind="avatarFailure" :state="avatarRimState" />
+    <div v-if="wardrobeNotice" class="wardrobe-notice" role="status">{{ wardrobeNotice }}</div>
     <!-- U16: đồng hồ chi phí. `pointer-events: none` để không phá Ghost Mode
          (widget phải click xuyên qua được). -->
     <div class="resource-meter-slot">
@@ -2355,6 +2439,14 @@ onDeactivated(() => {
 </template>
 
 <style>
+/* Mờ đi rồi hiện lại khi Lyra sang màn hình khác; phải khớp MONITOR_FADE_MS. */
+.avatar-engine {
+  transition: opacity 180ms ease;
+}
+.avatar-engine.is-changing-monitor {
+  opacity: 0;
+}
+
 @keyframes blob {
   0% {
     transform: translate(0px, 0px) scale(1);
@@ -2679,5 +2771,20 @@ onDeactivated(() => {
   .tool-panel-fade-leave-active {
     transition: none;
   }
+}
+
+.wardrobe-notice {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 100;
+  max-width: 320px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(20, 20, 32, 0.9);
+  color: #f2f2f7;
+  font-size: 12px;
+  pointer-events: none;
 }
 </style>

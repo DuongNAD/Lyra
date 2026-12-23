@@ -50,6 +50,7 @@ vi.mock("../../src/composables/useI18n", () => ({
   }),
 }));
 
+import { BELLATRIX_VRM_RELATIVE_PATH } from "../../src/utils/avatarDefaultModel";
 import AvatarGallery from "../../src/components/dashboard/AvatarGallery.vue";
 
 describe("AvatarGallery.vue", () => {
@@ -73,6 +74,25 @@ describe("AvatarGallery.vue", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("cấu hình mặc định của máy mới (auto, 2d, chưa có model 2D) vẫn hiện tủ đồ của nhân vật 3D", async () => {
+    const bo = (id: string, tep: string) => ({ id, ten: id, tep, nhan_vat: "bellatrix" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      schemaVersion: "liva-tu-do-v1",
+      danhSachBo: [bo("trang", BELLATRIX_VRM_RELATIVE_PATH.split("/").pop()!), bo("dem-xanh", "dem-xanh.vrm")],
+    }))));
+    configDataRef.value = {};
+    const wrapper = mount(AvatarGallery);
+    // Cấu hình từ lõi tới sau khi trang đã mở.
+    configDataRef.value = {
+      avatar: { engineMode: "auto", activeType: "2d", activeModel: "", live2dModel: "", vrmModel: "" },
+      ui: { avatarMode: "auto" },
+    };
+    await flushPromises();
+    expect(wrapper.find(".wardrobe").exists()).toBe(true);
+    wrapper.unmount();
+    vi.unstubAllGlobals();
   });
 
   it("mounts, requests models/config, renders 3D models & active banner, and switches tabs/modes", async () => {

@@ -169,6 +169,18 @@ impl SttManager {
         }
     }
 
+    /// Trỏ lại tới model vừa tải xong. Không đụng tới engine đang chạy.
+    pub fn doc_lai_model(&mut self, model_dir: &str) {
+        if self.engine.is_none() {
+            self.model_dir = PathBuf::from(model_dir);
+        }
+        if self.parakeet.is_none() {
+            let configured = std::env::var("LIVA_STT_VI_ENGINE").ok();
+            self.use_parakeet_vi = prefers_parakeet_vi(configured.as_deref());
+            self.parakeet_fallback_reason = None;
+        }
+    }
+
     pub fn init(&mut self) -> Result<(), String> {
         if self.engine.is_none() {
             let mut engine = SttEngine::new(&self.model_dir)?;
@@ -530,6 +542,18 @@ impl SttManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hỏng một lần khi chưa có tệp thì Parakeet bị bỏ hẳn; tải xong phải được thử lại.
+    #[test]
+    fn doc_lai_model_cho_thu_lai_parakeet_va_tro_dung_thu_muc() {
+        let mut stt = SttManager::new("chua-co");
+        let mac_dinh = stt.use_parakeet_vi;
+        stt.record_parakeet_fallback_for_test("thiếu tệp");
+        stt.doc_lai_model("da-tai");
+        assert_eq!(stt.model_dir, PathBuf::from("da-tai"));
+        assert_eq!(stt.use_parakeet_vi, mac_dinh);
+        assert!(stt.parakeet_fallback_reason.is_none());
+    }
 
     #[test]
     fn streaming_transcript_struct_serialization() {

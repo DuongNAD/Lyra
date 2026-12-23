@@ -35,6 +35,9 @@ export interface AvatarEngineApi {
   setScale?: (scale: number) => void;
   getScreenBounds?: () => { x: number; y: number; width: number; height: number } | null;
   moveTo?: (x: number, y: number, options?: { run?: boolean }) => void;
+  teleport?: (x: number, y: number) => void;
+  locomotionSnapshot?: () => { x: number; y: number };
+  isDragging?: boolean;
   jump?: () => void;
   stopMoving?: () => void;
   setWander?: (enabled: boolean) => void;
@@ -252,9 +255,7 @@ export function useWidgetAvatarControl(options: UseWidgetAvatarControlOptions) {
 
   watch(isThinking, (val, previous) => {
     engineRef.value?.setThinking?.(val);
-    if (val && engineRef.value?.triggerMotion) {
-      engineRef.value.triggerMotion();
-    }
+    // Không `triggerMotion` lúc bắt đầu nghĩ: nó loé mặt vui ngay khi người dùng vừa kể chuyện buồn.
     // Đứng yên trong lúc nghĩ để người dùng còn đọc được câu trả lời đang tới;
     // chỉ đi lang thang lại khi không có hành động theo ngữ cảnh đang chạy.
     if (val) {
