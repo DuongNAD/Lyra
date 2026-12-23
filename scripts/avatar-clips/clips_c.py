@@ -142,6 +142,32 @@ def kep_clip(KQ):
             N.dat(s + 'Hand', N.G[s + 'LowerArm'] @ hand.as_matrix())
 
 
+# App đặt lại tay theo thân nên xoắn bàn tay trên Taygeta, 0.2.5 lớn hơn trên thân dựng tới 20°.
+# Trần riêng (độ) cho những tay vượt 25° sau khi đặt lại; phần dư dồn lên cẳng tay, hướng bàn tay giữ nguyên.
+TRAN_XOAN = {
+    'lyra_idle_music': {'left': 3},
+    'lyra_idle_music_neck': {'left': 1},
+    'lyra_idle_neck_roll': {'right': 9},
+    'lyra_idle_check_hand': {'right': 16},
+}
+
+
+def don_xoan(ten, KQ):
+    for s, tran in TRAN_XOAN.get(ten, {}).items():
+        for N in KQ:
+            lo, hand = Rt.from_matrix(N.loc[s + 'LowerArm']), Rt.from_matrix(N.loc[s + 'Hand'])
+            q = hand.as_quat()
+            goc = (np.degrees(2 * np.arctan2(q[0], q[3])) + 180) % 360 - 180
+            q = lo.as_quat()
+            cang = (np.degrees(2 * np.arctan2(q[0], q[3])) + 180) % 360 - 180
+            # Cẳng tay không quá 84° (giới hạn sấp ngửa của app là 85°).
+            du = Rt.from_euler('x', np.clip(cang + goc - np.clip(goc, -tran, tran), -max(84, abs(cang)), max(84, abs(cang))) - cang, degrees=True)
+            lo, hand = lo * du, du.inv() * hand
+            N.loc[s + 'LowerArm'], N.loc[s + 'Hand'] = lo.as_matrix(), hand.as_matrix()
+            N.dat(s + 'LowerArm', N.G[s + 'UpperArm'] @ lo.as_matrix())
+            N.dat(s + 'Hand', N.G[s + 'LowerArm'] @ hand.as_matrix())
+
+
 # ---------- đường cong ----------
 def muot(a, b, x):
     x = np.clip((x - a) / (b - a), 0, 1)
@@ -704,6 +730,8 @@ if __name__ == '__main__':
         clip = CLIPS[ten]()
         t, KQ, info = dung.dung(clip)
         kep_clip(KQ)
+        don_xoan(ten, KQ)
+        kep_clip(KQ)  # dồn xoắn xoay trục gập: kẹp lại cổ tay
         dung.ghi(ten, clip, t, KQ)
         print(ten, do(ten, clip, t, KQ))
         hut = [(s, u, h, a) for s, u, h, a in info if h > 4]
