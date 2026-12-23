@@ -63,6 +63,8 @@ export interface UseSpeakerPlaybackOptions {
   onChunkScheduled?: (info: { startTimeSec: number; durationSec: number }) => void;
   /** Chunk PCM phát hết tự nhiên (không phải stop/flush); dùng để gửi voice:ack_playing (N23c). */
   onChunkEnded?: (info: SpeakerChunkAck) => void;
+  /** Gói có `seq_id` vừa được xếp lịch; `delayS` giây nữa thì nó phát ra loa. */
+  onChunkQueued?: (info: SpeakerChunkAck, delayS: number) => void;
   /** Queue emptied naturally or playback stopped — stop lip-sync, release voice state. */
   onQueueDrained?: () => void;
 }
@@ -317,6 +319,7 @@ export function useSpeakerPlayback(
       // VC-8: chỉ chunk PCM mới neo timeline viseme (MP3 legacy không có cặp
       // timeline đi kèm).
       const scheduled = scheduleBuffer(ctx, audioBuffer, 0, ackMeta);
+      if (ackMeta) options.onChunkQueued?.(ackMeta, Math.max(0, scheduled.startTimeSec - ctx.currentTime));
       if (options.onChunkScheduled) {
         options.onChunkScheduled({
           startTimeSec: scheduled.startTimeSec,

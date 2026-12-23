@@ -492,20 +492,24 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
 
   let activeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   const SILENCE_THRESHOLD = 0.02;
-  /** 6 khung 16 ms liền mới coi là tiếng nói; im 1,2 s mới coi là dứt. */
+  /**
+   * `resetActiveTimeout` được gọi mỗi khung micro 16 ms có tiếng: 6 lần dồn liền mới coi là tiếng
+   * nói (các lần gọi lẻ khi đổi trạng thái không tính), im 1,2 s mới coi là dứt.
+   */
   const VOICE_ONSET_FRAMES = 6;
+  const VOICE_GAP_MS = 150;
   const VOICE_HANG_MS = 1200;
   const userSpeaking = shallowRef(false);
   let loudFrames = 0;
+  let lastLoudAt = 0;
   let voiceEndTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function noteUserVoice(rms: number) {
-    // Loa đang phát thì đòi to gấp đôi: tiếng vọng không được tính là chen ngang.
-    if (rms < (speakerActive ? SILENCE_THRESHOLD * 2 : SILENCE_THRESHOLD)) {
-      loudFrames = 0;
-      return;
-    }
-    if (++loudFrames < VOICE_ONSET_FRAMES) return;
+  function noteUserVoice() {
+    const now = Date.now();
+    loudFrames = now - lastLoudAt < VOICE_GAP_MS ? loudFrames + 1 : 1;
+    lastLoudAt = now;
+    // Loa đang phát thì đòi lâu gấp đôi: tiếng vọng ngắn không được tính là chen ngang.
+    if (loudFrames < (speakerActive ? VOICE_ONSET_FRAMES * 2 : VOICE_ONSET_FRAMES)) return;
     userSpeaking.value = true;
     if (voiceEndTimer) clearTimeout(voiceEndTimer);
     voiceEndTimer = setTimeout(() => {
@@ -675,6 +679,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   }
 
   function resetActiveTimeout() {
+    noteUserVoice();
     if (activeTimeoutId) clearTimeout(activeTimeoutId);
     activeTimeoutId = setTimeout(() => {
       if (state.value === 'ACTIVE' || state.value === 'PROCESSING') {
@@ -910,7 +915,6 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
             );
           }
 
-          noteUserVoice(rms);
           if (rms >= SILENCE_THRESHOLD) {
             resetActiveTimeout(); // Keeps session alive while speaking
           }

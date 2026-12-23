@@ -410,6 +410,7 @@ const speaker = useSpeakerPlayback({
       voice.setPassive();
     }
   },
+  onChunkQueued: (chunk, delayS) => voiceTurn.chunkQueued(chunk, delayS),
   onChunkEnded: ({ turnEpoch, seqId }) => {
     if (!platform?.invokeBackend) return;
     void platform
@@ -984,6 +985,7 @@ const {
   },
   onFlushBinary: (turnEpoch) => {
     speakerEpochGate.observeFlush(turnEpoch);
+    voiceTurn.drop();
     resetVisemes(); // VC-8: barge-in xoá cả timeline viseme đang treo
     engineRef.value?.flush?.();
     speaker.flush();

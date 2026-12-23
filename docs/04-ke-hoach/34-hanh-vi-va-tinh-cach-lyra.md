@@ -112,6 +112,7 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 - Nhánh `lead/r19-tay-theo-dang` (f6d148706) đã trộn, số đo chân là sau khi trộn.
 - Nhánh `lead/r19-dong-tac-2` (bc90abfba) đã trộn; công tắc tự đi lại của nó bị xoá cùng phần lang thang.
 - `voice:state`, `voice:user_text`, `voice:reply_clause` (kèm `emotion`, `action` tuỳ chọn) đã nối ở `composables/useVoiceTurnEvents.ts`. Khi có mệnh đề, cử chỉ tay theo chữ, không theo từng đoạn khẩu hình.
+- Lõi báo mệnh đề và `idle` lúc gửi xong, không phải lúc loa phát: mỗi mệnh đề được giữ tới khi gói tiếng `seq_id` của nó tới lượt phát, rồi mới thành cử chỉ, cảm xúc, hành động. Chen ngang hay xả loa thì bỏ phần chưa phát. "Đang nói" theo loa, không theo `voice:state`.
 - "Đang nghe" lấy từ `voice:state`; thiếu thì từ tiếng người dùng (`userSpeaking` ở `composables/useVoicePipeline.ts`), không phải micro đang mở.
 - Cử chỉ đáp lại (`console`, `apologize`, `relief`, `startle`, `chuckle`) tới lúc còn đang nghe hay nghĩ thì để dành tối đa 15 s.
 - Đường worker (OffscreenCanvas) và đường luồng chính cho cùng 18 quyết định với cùng kịch bản.
@@ -125,6 +126,7 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 | Trượt chân trụ, sau (lớn nhất cả pha, bỏ 2 khung đầu cuối) | 0,2 cm | 0,2 cm |
 
   Nguyên nhân: clip đi không biết cỡ chân và bề rộng màn hình; chân trong clip lùi khoảng 60% quãng gốc nhân vật tiến.
+- **Đã thử chưa được:** cho `StandingFootPlant` neo ngay khung dừng đi (nhận chỗ khoá đi đang giữ): Taygeta nhô tối đa 2,11 cm so với 1,54 cm, nên đã bỏ. Đỉnh nhô xuất hiện khi một chân bước thu về trong lúc chân kia đang cao hơn sàn; số đo giữa hai lần chạy còn lệch nhau (Bellatrix 0,54 và 1,30 cm).
 - **Còn ngoài ngưỡng:** khoảng 1 s sau khi dừng, hai chân bước thu về dáng đứng, cổ chân thấp nhất dao động −0,7 đến +1,6 cm; gối đổi tới 9,6° một khung khi đi (ngưỡng đề xuất 8°). Trượt chân đo theo phương ngang màn hình, không đo chiều sâu.
 - Cổ tay: `console`, `fix_sleeve`, `chuckle`, `think_curious` có vài khung bàn tay ở trước người dưới mức hông + 5 cm khi đưa tay lên (sâu nhất −4 cm). Clip đã được duyệt nên chưa loại.
 - Chưa làm: test đo từng cặp chuyển động tác trong git; biên độ clip trên 1,0.
