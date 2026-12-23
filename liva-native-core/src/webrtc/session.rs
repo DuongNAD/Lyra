@@ -67,9 +67,10 @@ pub fn cup_hardware_aec_denoise_mode() -> CupHardwareAecDenoiseMode {
 }
 
 /// Kiểm tra có bật chế độ GTCRN chỉ phục vụ VAD (`LIVA_DENOISE_VAD_ONLY`) hay không.
-/// Mặc định `false` cho tới khi hoàn tất đo A/B trên WIN1.
+/// Mặc định `true`: GTCRN làm méo phổ nên nuôi thẳng STT tăng tỉ lệ sai từ (đo A/B trên
+/// WIN1 bằng FLEURS-vi). Đặt `false` để quay lại hành vi cũ (GTCRN nuôi cả VAD lẫn STT).
 pub fn denoise_vad_only_enabled() -> bool {
-    crate::env_flag(DENOISE_VAD_ONLY_ENV, false)
+    crate::env_flag(DENOISE_VAD_ONLY_ENV, true)
 }
 
 #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -867,7 +868,7 @@ impl VoiceSessionAudio {
     /// 2. `GTCRN` chạy trên âm hậu-AEC:
     ///    - Khi `denoise_vad_only = true`: âm sau GTCRN **chỉ** đưa vào Silero VAD; `speech_samples` trả về
     ///      giữ nguyên âm hậu-AEC (0 sao chép thừa khi GTCRN tắt).
-    ///    - Khi `denoise_vad_only = false`: âm sau GTCRN nuôi cả VAD lẫn `speech_samples` (hành vi mặc định cũ).
+    ///    - Khi `denoise_vad_only = false`: âm sau GTCRN nuôi cả VAD lẫn `speech_samples` (hành vi trước 23/12/2026).
     pub fn process_mic(&self, samples: Vec<f32>) -> Result<MicProcessingOutput, String> {
         let mut post_aec = samples;
 
@@ -1245,7 +1246,7 @@ mod tests {
             "luồng VAD và luồng STT phải tách biệt khi denoise_vad_only=true"
         );
 
-        // 2. Chế độ mặc định denoise_vad_only = false: cả VAD lẫn speech_samples đều nhận âm sau GTCRN (0.25).
+        // 2. Chế độ cũ denoise_vad_only = false: cả VAD lẫn speech_samples đều nhận âm sau GTCRN (0.25).
         let vad_seen_full = Arc::new(Mutex::new(Vec::<f32>::new()));
         let vad_capture_full = Arc::clone(&vad_seen_full);
         let session_full = VoiceSessionAudio::new(None, None, None)
