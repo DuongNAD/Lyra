@@ -211,9 +211,19 @@ pub(crate) fn tim_trong_cau(cau: &str) -> Vec<std::ops::Range<usize>> {
         if !chac {
             return None;
         }
+        // Tên người: "Khánh Hoà ơi", "anh Thái Nguyên hỏi".
+        let ke = thuong.get(i + n).map(String::as_str);
+        let xung_ho = i > 0
+            && matches!(
+                thuong[i - 1].as_str(),
+                "anh" | "chị" | "bạn" | "em" | "cô" | "chú" | "bác" | "ông" | "bà"
+            );
+        if ke == Some("ơi") || (xung_ho && matches!(ke, Some("hỏi" | "nói" | "bảo" | "nhờ")))
+        {
+            return None;
+        }
         if TRUNG_TU_THUONG.contains(&khong_dau[i..i + n].join(" ").as_str()) {
             let truoc = i.checked_sub(1).map(|j| thuong[j].as_str());
-            let sau = thuong.get(i + n).map(String::as_str);
             let noi_chon = matches!(
                 truoc,
                 Some("ở" | "tại" | "tiết" | "phố" | "tỉnh" | "tổ" | "trời")
@@ -224,7 +234,7 @@ pub(crate) fn tim_trong_cau(cau: &str) -> Vec<std::ops::Range<usize>> {
                     "đi" | "vào" | "ra" | "về" | "tới" | "đến" | "và" | "hay" | "nay" | "mai"
                 )
             );
-            if matches!(sau, Some("ơi" | "à")) || !(noi_chon || (viet_hoa && di_chuyen)) {
+            if ke == Some("à") || !(noi_chon || (viet_hoa && di_chuyen)) {
                 return None;
             }
         }

@@ -235,11 +235,11 @@ const TU_GHEP_SAU_TIET: [&str; 6] = ["lộ", "kiệm", "chế", "học", "mục"
 
 /// Từ được phép đứng cạnh "bao nhiêu độ" / "mấy độ" trong câu hỏi về trời.
 #[rustfmt::skip]
-const TU_DEM_HOI_DO: [&str; 41] = [
+const TU_DEM_HOI_DO: [&str; 42] = [
     "hôm", "nay", "hiện", "tại", "bây", "giờ", "lúc", "này", "ngoài", "trong", "trời", "đang", "là",
     "thì", "ở", "nhiệt", "độ", "bao", "nhiêu", "mấy", "khoảng", "cho", "tôi", "mình", "biết", "xem",
     "hỏi", "vậy", "thế", "nhỉ", "nhé", "ạ", "c", "lyra",
-    "ơi", "bạn", "à", "hả", "ngay", "rồi",
+    "ơi", "bạn", "à", "hả", "ngay", "rồi", "đây",
     // "Ở" bị nghe thành "tổ".
     "tổ",
 ];
@@ -314,123 +314,147 @@ pub(super) fn tach_thoi_tiet(text: &str, tokens: &[String]) -> Option<Option<Str
         return None;
     }
 
-    let theo_gioi_tu = dia_diem_theo_gioi_tu(text, nghe_nham);
-    let Some(trong_bang) = dia_danh_trong_cau(text) else {
-        return Some(theo_gioi_tu);
+    Some(chon_noi(text, nghe_nham))
+}
+
+/// Từ được bỏ qua giữa "thời tiết" hoặc "ở" và tên nơi.
+#[rustfmt::skip]
+const TU_CHEN_TRUOC_TEN: [&str; 23] = [
+    "hôm", "nay", "ngày", "mai", "tối", "sáng", "chiều", "trưa", "đêm", "bây", "giờ", "hiện", "tuần",
+    "này", "cuối", "ở", "tại", "khu", "vực", "của", "thành", "phố", "tỉnh",
+];
+
+/// Cụm viết thường đứng sau "ở" mà mở đầu bằng các từ này thì không phải tên nơi: dùng nơi đã đặt.
+#[rustfmt::skip]
+const KHONG_PHAI_TEN_NOI: [&str; 52] = [
+    "nhà", "đây", "đó", "đấy", "kia", "ngoài", "trong", "trên", "dưới", "bên", "chỗ", "quê", "cơ",
+    "công", "trường", "lớp", "chợ", "đường", "đâu", "nơi", "vùng", "phòng", "mình", "tôi", "tớ",
+    "thế", "ra", "như", "có", "sao", "sẽ", "đang", "đẹp", "xấu", "tốt", "nóng", "lạnh", "mát", "khá",
+    "rất", "quá", "gì", "kiểu", "nào", "thì", "là", "được", "không", "đi", "mưa", "nắng", "tổ",
+];
+
+/// Hết tên nơi khi gặp các từ này (không xét từ đầu cụm: "mai châu").
+#[rustfmt::skip]
+const HET_TEN_NOI: [&str; 37] = [
+    "hôm", "nay", "ngày", "mai", "mốt", "tối", "sáng", "chiều", "trưa", "đêm", "bây", "giờ", "hiện",
+    "tuần", "cuối", "lúc", "có", "không", "thế", "như", "ra", "sao", "nào", "và", "còn", "thì", "nhỉ",
+    "nhé", "ạ", "à", "vậy", "đang", "chưa", "rồi", "hay", "mưa", "nắng",
+];
+
+/// Nơi người dùng hỏi thời tiết. `None` là dùng nơi ở đã đặt.
+///
+/// Có chữ "tiết" thì lấy nơi đầu tiên sau nó, trừ "từ A vào B" là hỏi B. Không có thì lấy nơi cuối cùng
+/// trong vế nhắc tới mưa nắng, rồi mới tới nơi cuối câu.
+fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
+    let tu = dia_danh::tach_tu(text);
+    let thuong: Vec<String> = tu.iter().map(|(_, t)| t.to_lowercase()).collect();
+    let het = |i: usize| tu[i].0 + tu[i].1.len();
+    let hoa = |i: usize| tu[i].1.starts_with(char::is_uppercase);
+    // Hai từ liền nhau không có dấu câu ở giữa.
+    let lien = |i: usize| {
+        i + 1 < tu.len()
+            && text[het(i)..tu[i + 1].0]
+                .chars()
+                .all(|c| c.is_whitespace() || matches!(c, '-' | '\'' | '’'))
     };
-    // "Mai Châu, Hoà Bình": hỏi Mai Châu, tên trong bảng chỉ là tỉnh đứng sau.
-    let noi_nho_hon = theo_gioi_tu.filter(|t| {
-        t.split_once(',').is_some_and(|(dau, _)| {
-            dia_danh::tim_trong_cau(dau).is_empty()
-                && dia_danh::tach_tu(t)
-                    .iter()
-                    .all(|(_, tu)| tu.starts_with(char::is_uppercase))
-        })
-    });
-    Some(Some(noi_nho_hon.unwrap_or(trong_bang)))
-}
+    let mut noi = dia_danh::tim_trong_cau(text);
+    let tiet =
+        (1..tu.len()).find(|&i| thuong[i] == "tiết" && (thuong[i - 1] == "thời" || nghe_nham));
 
-/// Địa danh người dùng hỏi: tên đầu tiên sau chữ "tiết"; không có thì tên cuối câu, vì "từ Hà Nội
-/// vào Đà Nẵng, trời có mưa không" là hỏi nơi đến.
-fn dia_danh_trong_cau(text: &str) -> Option<String> {
-    let thay = dia_danh::tim_trong_cau(text);
-    let sau_tiet = dia_danh::tach_tu(text)
-        .iter()
-        .find(|(_, t)| t.to_lowercase() == "tiết")
-        .and_then(|(vi_tri, _)| thay.iter().find(|r| r.start > *vi_tri));
-    sau_tiet
-        .or(thay.last())
-        .map(|r| text[r.clone()].to_string())
-}
-
-/// Địa điểm đứng sau "ở", "tại", "khu vực" hoặc ngay sau "thời tiết", cho nơi không có trong bảng.
-fn dia_diem_theo_gioi_tu(text: &str, nghe_nham: bool) -> Option<String> {
-    let goc: Vec<&str> = text.split_whitespace().collect();
-    let gap: Vec<String> = goc
-        .iter()
-        .map(|t| crate::wake::normalize_for_match(t))
-        .collect();
-
-    // 1. Tìm sau "ở", "tại", "khu vực"
-    for i in 0..gap.len() {
-        if gap[i] == "o"
-            || gap[i] == "tai"
-            || (gap[i] == "khu" && i + 1 < gap.len() && gap[i + 1] == "vuc")
+    let mut viet_thuong = None;
+    for moc in (0..tu.len()).filter(|&i| {
+        Some(i) == tiet
+            || matches!(thuong[i].as_str(), "ở" | "tại")
+            || (thuong[i] == "vực" && i > 0 && thuong[i - 1] == "khu")
+    }) {
+        let mut dau = moc + 1;
+        while dau < tu.len() && lien(dau - 1) && !hoa(dau) {
+            // "mai" trong "mai châu" không phải từ chỉ thời gian.
+            if !TU_CHEN_TRUOC_TEN.contains(&thuong[dau].as_str())
+                || (thuong[dau] == "mai" && thuong.get(dau + 1).is_some_and(|t| t == "châu"))
+            {
+                break;
+            }
+            dau += 1;
+        }
+        if dau >= tu.len() || !lien(dau - 1) {
+            continue;
+        }
+        let ten_rieng = hoa(dau);
+        let mut cuoi = dau;
+        while lien(cuoi)
+            && hoa(cuoi + 1) == ten_rieng
+            && (ten_rieng || !HET_TEN_NOI.contains(&thuong[cuoi + 1].as_str()))
         {
-            let start = if gap[i] == "khu" { i + 2 } else { i + 1 };
-            if start < goc.len() {
-                let mut end = goc.len();
-                while end > start {
-                    let last_norm = &gap[end - 1];
-                    if matches!(
-                        last_norm.as_str(),
-                        "hom" | "nay" | "the" | "nao" | "nhi" | "khong" | "nhe" | "a"
-                    ) {
-                        end -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                if end > start {
-                    let loc = goc[start..end]
-                        .join(" ")
-                        .trim_matches(|c: char| !c.is_alphanumeric())
-                        .to_string();
-                    if !loc.is_empty() {
-                        return Some(loc);
-                    }
-                }
+            cuoi += 1;
+        }
+        let trong_bang = noi
+            .iter()
+            .find(|r| r.start >= tu[dau].0 && r.start < het(cuoi))
+            .map(|r| r.start)
+            // "Mai Châu Hoà Bình": Hoà Bình, Vinh cũng là từ thường nên `tim_trong_cau` bỏ qua khi đứng
+            // sau một tên khác. Ở đây đã biết cả cụm là nơi chốn.
+            .or_else(|| {
+                (dau + 2..=cuoi)
+                    .find(|&i| ten_rieng && dia_danh::tra(&text[tu[i].0..het(cuoi)]).is_some())
+                    .map(|i| tu[i].0)
+            });
+        if ten_rieng {
+            // "Mai Châu Hoà Bình" là Mai Châu; "Vịnh Hạ Long", "Phường Bến Nghé Hồ Chí Minh" lấy tên
+            // trong bảng.
+            let truoc_bang = trong_bang.map_or(cuoi + 1, |p| {
+                (dau..=cuoi).find(|&i| tu[i].0 >= p).unwrap_or(dau)
+            });
+            let cap_nho = matches!(
+                thuong[dau].as_str(),
+                "phường" | "xã" | "đường" | "phố" | "thành" | "thị" | "bán"
+            );
+            let goi_ten = thuong.get(cuoi + 1).is_some_and(|t| t == "ơi");
+            let du_dai = trong_bang.is_none() || (truoc_bang >= dau + 2 && !cap_nho);
+            if truoc_bang > dau && du_dai && !goi_ten {
+                noi.push(tu[dau].0..het(truoc_bang - 1));
             }
+        } else if trong_bang.is_none()
+            && cuoi - dau < 4
+            && !KHONG_PHAI_TEN_NOI.contains(&thuong[dau].as_str())
+        {
+            viet_thuong.get_or_insert(tu[dau].0..het(cuoi));
         }
     }
+    noi.sort_by_key(|r| r.start);
 
-    // 2. Tìm ngay sau cụm "thời tiết" nếu từ kế tiếp không phải từ chỉ thời gian / câu hỏi
-    for i in 0..gap.len().saturating_sub(1) {
-        if gap[i + 1] == "tiet" && (gap[i] == "thoi" || nghe_nham) {
-            let start = i + 2;
-            if start < goc.len() {
-                let mut end = goc.len();
-                while end > start {
-                    let last_norm = &gap[end - 1];
-                    if matches!(
-                        last_norm.as_str(),
-                        "hom"
-                            | "nay"
-                            | "the"
-                            | "nao"
-                            | "nhi"
-                            | "khong"
-                            | "nhe"
-                            | "a"
-                            | "mai"
-                            | "sao"
-                            | "chua"
-                    ) {
-                        end -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                if end > start {
-                    let first_norm = &gap[start];
-                    if !matches!(
-                        first_norm.as_str(),
-                        "hom" | "nay" | "mai" | "the" | "ra" | "gio" | "bay" | "sao"
-                    ) {
-                        let loc = goc[start..end]
-                            .join(" ")
-                            .trim_matches(|c: char| !c.is_alphanumeric())
-                            .to_string();
-                        if !loc.is_empty() {
-                            return Some(loc);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    None
+    let ve = |vi_tri: usize| text[..vi_tri].matches([',', '.', '?', '!', ';']).count();
+    let nhac_troi = |i: usize| {
+        matches!(
+            thuong[i].as_str(),
+            "tiết" | "mưa" | "nắng" | "nóng" | "lạnh" | "độ"
+        )
+    };
+    let sau_tiet = tiet
+        .and_then(|i| noi.iter().position(|r| r.start > tu[i].0))
+        .map(|k| {
+            // "từ Hà Nội vào Đà Nẵng"
+            let ke = noi.get(k + 1).filter(|sau| {
+                let giua = text[noi[k].end..sau.start].trim().to_lowercase();
+                let truoc = tu.iter().rposition(|(p, _)| *p < noi[k].start);
+                matches!(
+                    giua.as_str(),
+                    "vào" | "ra" | "đến" | "tới" | "về" | "đi" | "lên" | "xuống"
+                ) && truoc.is_some_and(|i| thuong[i] == "từ")
+            });
+            ke.unwrap_or(&noi[k])
+        });
+    sau_tiet
+        .or_else(|| {
+            let ve_troi: Vec<usize> = (0..tu.len())
+                .filter(|&i| nhac_troi(i))
+                .map(|i| ve(tu[i].0))
+                .collect();
+            noi.iter().rfind(|r| ve_troi.contains(&ve(r.start)))
+        })
+        .or(viet_thuong.as_ref())
+        .or(noi.last())
+        .map(|r| text[r.clone()].to_string())
 }
 
 /// Suy ý định từ câu của người dùng.
@@ -695,7 +719,7 @@ mod tests {
             ("Tôi ở Hà Nội, thời tiết Đà Nẵng thế nào?", Some("Đà Nẵng")),
             ("Từ Hà Nội vào Đà Nẵng, trời có mưa không?", Some("Đà Nẵng")),
             ("Thời tiết Hà Nội và Đà Nẵng hôm nay", Some("Hà Nội")),
-            ("Thời tiết ở Mai Châu, Hoà Bình", Some("Mai Châu, Hoà Bình")),
+            ("Thời tiết ở Mai Châu, Hoà Bình", Some("Mai Châu")),
             ("Thời tiết ở Đà Lạt, Lâm Đồng", Some("Đà Lạt")),
             ("Thời tiết Bà Rịa - Vũng Tàu", Some("Bà Rịa - Vũng Tàu")),
             ("Thời tiết đường Điện Biên Phủ, Hà Nội", Some("Hà Nội")),
@@ -708,8 +732,32 @@ mod tests {
             ("Thời tiết Hòa Bình hôm nay", Some("Hòa Bình")),
             ("Mong thế giới hoà bình, mai có mưa không", None),
             ("Lễ hội hoa huệ mai có mưa không", None),
-            // Nơi không có trong bảng vẫn đi đường cũ.
+            ("Khánh Hoà ơi, mai có mưa không?", None),
+            ("Anh Thái Nguyên hỏi trời có mưa không", None),
+            // Nơi không có trong bảng.
             ("Thời tiết ở Bắc Kinh hôm nay", Some("Bắc Kinh")),
+            ("Thời tiết ở Bắc Kinh, tôi đang ở Hà Nội", Some("Bắc Kinh")),
+            ("Thời tiết Paris hôm nay, còn Hà Nội thì sao", Some("Paris")),
+            ("Thời tiết Seoul và Hà Nội hôm nay", Some("Seoul")),
+            ("Thời tiết hôm nay ở New York thế nào", Some("New York")),
+            ("thời tiết bắc kinh thế nào", Some("bắc kinh")),
+            ("ở mai châu có mưa không", Some("mai châu")),
+            ("Thời tiết ở Mai Châu Hoà Bình", Some("Mai Châu")),
+            ("Thời tiết Vịnh Hạ Long", Some("Hạ Long")),
+            ("Nguyễn Hoà Bình hỏi mai có mưa không", None),
+            // Hai nơi, câu không có chữ "tiết" ngay trước.
+            ("Đà Nẵng có mưa không, tôi đang ở Hà Nội", Some("Đà Nẵng")),
+            ("Thời tiết từ Hà Nội vào Đà Nẵng thế nào", Some("Đà Nẵng")),
+            // "Ở" không đi với tên nơi.
+            ("Tối nay ở nhà có mưa không", None),
+            ("Ở đây có mưa không", None),
+            ("Ở đó có mưa không", None),
+            ("Ngoài đường có mưa không", None),
+            ("Thời tiết ở chỗ này thế nào", None),
+            ("Ở quê hôm nay có mưa không", None),
+            ("Ở cơ quan có mưa không", None),
+            ("Thời tiết đẹp quá", None),
+            ("Thời tiết thế nào Lyra", None),
         ] {
             assert_eq!(
                 route_intent(cau),
