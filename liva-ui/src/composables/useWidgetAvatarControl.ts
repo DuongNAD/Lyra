@@ -44,6 +44,7 @@ export interface AvatarEngineApi {
   stopMoving?: () => void;
   playGesture?: (name: GestureName, source?: GestureSource) => void;
   setPending?: (active: boolean) => void;
+  setScreenOpen?: (open: boolean) => void;
   noteUserText?: (text: string) => void;
   setThinking?: (active: boolean) => void;
   setListening?: (active: boolean) => void;

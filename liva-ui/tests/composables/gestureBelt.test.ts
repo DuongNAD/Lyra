@@ -100,7 +100,16 @@ const MAX_REACH_OVER_M = 0.05;
 const MAX_SPREAD_OVER_DEG = 8;
 const MAX_RISE_OVER_CM = 4;
 /** Cử chỉ còn vượt trong 0,9 giây đầu (cm), chưa sửa. */
-const RISE_DEBT: Record<string, number> = { step_back: 5.9, laugh: 4.5, startle: 4.5 };
+const RISE_DEBT: Record<string, number> = {
+  step_back: 5.9, laugh: 4.5, startle: 4.5,
+  // Màn hình ảo: tay với lên chụm màn rồi mới hạ, vọt lên là chính động tác (`scripts/avatar-clips/clips_f.py`).
+  // Trần nới khi gộp 3a8f5e3d vì tay hạ sớm hơn, không phải giơ cao hơn. Đo ngày 23/12 (Bellatrix 0.2.5, thường),
+  // cổ tay ở 701c7b39 -> aa88530c: holo_close đỉnh 1,212 m @0,58 s cả hai, hình 54: 1,148 -> 1,108 m, vọt 6,4 -> 10,4 cm;
+  // holo_close_r đỉnh 1,211 m @0,58 s cả hai, hình 54: 1,140 -> 1,119 m, vọt 7,1 -> 9,3 cm.
+  holo_close: 10.5, holo_close_r: 9.4,
+  // Chỉ vào màn khi buồn: tay xuất phát thấp hơn, đo 4,4 cm.
+  holo_point_r: 4.5,
+};
 /**
  * Nợ đã đo, ghi trần [cm ra ngang thêm, độ dang thêm]. nod_yes, nod_small, fidget_blow_hair xoè y hệt khi trộn
  * thẳng (nằm trong clip); `sad` trộn thẳng đã dang thêm 10 độ, đường qua W nâng lên 18; `listen`, `fidget_sway`,

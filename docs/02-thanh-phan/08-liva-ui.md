@@ -2,7 +2,7 @@
 title: "Thành phần liva-ui: giao diện Vue 3"
 updated: 2026-12-23
 commit: f84aa063a
-stale-ok: 9c8b1f428
+stale-ok: c79e67fee
 status: living
 covers:
   - liva-ui/package.json
@@ -157,6 +157,7 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
 | Thành phần | Hành vi | Trạng thái |
 |---|---|---|
 | Bảng công cụ (`ToolPanel.vue`) | `tool_start` mở bảng ở trạng thái đang chạy và đưa avatar tới cạnh bảng; `tool_result` chuyển sang xong hoặc lỗi; quá `TOOL_PRESENTATION_TIMEOUT_MS` = 30 000 ms không có kết quả thì báo lỗi (`liva-ui/src/WidgetApp.vue#TOOL_PRESENTATION_TIMEOUT_MS`) | **[OK]** cho lượt thoại; lượt gõ chữ chỉ có với câu hỏi thời tiết |
+| Màn hình ảo (V-1, `HoloScreen.vue`, bật mặc định, tắt trong cài đặt) | Khi bật, thay thẻ công cụ bằng một màn ánh sáng cạnh Lyra, cùng dữ liệu `toolPanel`; máy trạng thái ở `liva-ui/src/utils/holoScreen.ts#holoStep`, chi tiết ở [kế hoạch 35](../04-ke-hoach/35-do-vat-anh-sang.md) | **[MỘT PHẦN]** chưa thử trong vỏ Tauri |
 | Đồng hồ tài nguyên (`ResourceMeter.vue`) | Gọi `get_system_status` qua `useGateway` mỗi `NHIP_MS` = 2000 ms (`liva-ui/src/components/ResourceMeter.vue#NHIP_MS`); kết quả được đọc vì đi qua `mapTauriResponse` | **[OK]** |
 | Nút mở dashboard | `invokeBackend('open_dashboard')` | **[OK]** |
 | Ô chat gõ chữ | `liva-ui/src/WidgetApp.vue#sendMessage` gửi `user_voice_command`; transport đổi thành `chat:completion` có luồng mảnh, chữ hiện dần trong bong bóng, lỗi của lõi hiện thành `⚠️ <lỗi>` (mục 3.3) | **[OK]** — kiểm bằng `liva-ui/tests/components/WidgetAppTauri.test.ts`; chưa chạy thử trong bản build Tauri |

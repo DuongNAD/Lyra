@@ -27,6 +27,23 @@ import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_BOOTSTRAP_SEED = 20261215
 export const DEFAULT_BOOTSTRAP_ITERATIONS = 10_000
+export const MAX_BOOTSTRAP_ITERATIONS = 1_000_000
+export const MAX_AGGREGATE_REF_WORDS = 1_000_000
+
+function validateBootstrapOptions(seed, iterations) {
+  if (!Number.isSafeInteger(seed)) {
+    throw new RangeError(`seed không hợp lệ (cần số nguyên an toàn): ${seed}`)
+  }
+  if (!Number.isSafeInteger(iterations) || iterations < 1 || iterations > MAX_BOOTSTRAP_ITERATIONS) {
+    throw new RangeError(
+      `iterations ngoài miền hợp lệ [1..${MAX_BOOTSTRAP_ITERATIONS}]: ${iterations}`,
+    )
+  }
+}
+
+function scalePercent(v) {
+  return v === null || !Number.isFinite(v) ? null : round6(v * 100)
+}
 
 /** Bộ sinh số giả ngẫu nhiên tất định Mulberry32 (thuần JS, khớp graders.mjs). */
 export function createMulberry32(seed) {
@@ -66,12 +83,19 @@ export function bootstrapMeanCi95(
   values,
   { seed = DEFAULT_BOOTSTRAP_SEED, iterations = DEFAULT_BOOTSTRAP_ITERATIONS } = {},
 ) {
+  validateBootstrapOptions(seed, iterations)
   const n = Array.isArray(values) ? values.length : 0
   if (n === 0) {
     return { n: 0, mean: null, ci95: null, seed, iterations }
   }
   let sum = 0
-  for (let i = 0; i < n; i++) sum += values[i]
+  for (let i = 0; i < n; i++) {
+    const v = values[i]
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new RangeError(`values[${i}] không phải số hữu hạn: ${v}`)
+    }
+    sum += v
+  }
   const mean = sum / n
 
   const rng = createMulberry32(seed)
@@ -100,6 +124,7 @@ export function bootstrapRatioCi95(
   items,
   { seed = DEFAULT_BOOTSTRAP_SEED, iterations = DEFAULT_BOOTSTRAP_ITERATIONS } = {},
 ) {
+  validateBootstrapOptions(seed, iterations)
   const n = Array.isArray(items) ? items.length : 0
   if (n === 0) {
     return { n: 0, mean: null, ci95: null, seed, iterations }
@@ -107,10 +132,24 @@ export function bootstrapRatioCi95(
   let numSum = 0
   let denSum = 0
   for (let i = 0; i < n; i++) {
-    numSum += items[i].num
-    denSum += items[i].den
+    const num = items[i]?.num
+    const den = items[i]?.den
+    if (
+      typeof num !== 'number' ||
+      !Number.isFinite(num) ||
+      typeof den !== 'number' ||
+      !Number.isFinite(den) ||
+      den < 0
+    ) {
+      throw new RangeError(`items[${i}] không hợp lệ (num=${num}, den=${den})`)
+    }
+    numSum += num
+    denSum += den
   }
-  const mean = denSum > 0 ? numSum / denSum : 0
+  if (denSum <= 0) {
+    return { n, mean: null, ci95: null, seed, iterations }
+  }
+  const mean = numSum / denSum
 
   const rng = createMulberry32(seed)
   const samples = new Float64Array(iterations)
@@ -407,8 +446,8 @@ export function analyzeWerEval(
       reference_words: pairs.reduce((s, p) => s + p.den, 0),
       wer: stat,
       wer_percent: {
-        mean: round6(stat.mean * 100),
-        ci95: stat.ci95 ? [round6(stat.ci95[0] * 100), round6(stat.ci95[1] * 100)] : null,
+        mean: scalePercent(stat.mean),
+        ci95: stat.ci95 ? [scalePercent(stat.ci95[0]), scalePercent(stat.ci95[1])] : null,
       },
     })
     return { dataset: rawJson?.dataset ?? null, entries }
@@ -438,8 +477,8 @@ export function analyzeWerEval(
         reference_words: pairs.reduce((s, p) => s + p.den, 0),
         wer: stat,
         wer_percent: {
-          mean: round6(stat.mean * 100),
-          ci95: stat.ci95 ? [round6(stat.ci95[0] * 100), round6(stat.ci95[1] * 100)] : null,
+          mean: scalePercent(stat.mean),
+          ci95: stat.ci95 ? [scalePercent(stat.ci95[0]), scalePercent(stat.ci95[1])] : null,
         },
       })
       continue
@@ -447,8 +486,16 @@ export function analyzeWerEval(
 
     // Aggregate fallback (wer-fleurs-vi.json không lưu per-utterance; dựng đúng tổng S+D+I trên N từ tham chiếu)
     const refWords = Number(r.reference_words ?? 0)
+    if (!Number.isSafeInteger(refWords) || refWords < 0 || refWords > MAX_AGGREGATE_REF_WORDS) {
+      throw new RangeError(
+        `reference_words ngoài miền hợp lệ [0..${MAX_AGGREGATE_REF_WORDS}] cho engine=${label}: ${r.reference_words}`,
+      )
+    }
     const totalEdits =
       Number(r.substitutions ?? 0) + Number(r.deletions ?? 0) + Number(r.insertions ?? 0)
+    if (!Number.isFinite(totalEdits) || totalEdits < 0) {
+      throw new RangeError(`tổng lỗi WER không hợp lệ cho engine=${label}: ${totalEdits}`)
+    }
     // Phân bổ lỗi trên N từ tham chiếu: mỗi từ có số lỗi nguyên (0, 1, hoặc >=1 nếu totalEdits > refWords)
     const wordErrors = new Float64Array(refWords)
     const baseErr = refWords > 0 ? Math.floor(totalEdits / refWords) : 0
@@ -468,8 +515,8 @@ export function analyzeWerEval(
       total_edits: totalEdits,
       wer: stat,
       wer_percent: {
-        mean: round6(stat.mean * 100),
-        ci95: stat.ci95 ? [round6(stat.ci95[0] * 100), round6(stat.ci95[1] * 100)] : null,
+        mean: scalePercent(stat.mean),
+        ci95: stat.ci95 ? [scalePercent(stat.ci95[0]), scalePercent(stat.ci95[1])] : null,
       },
     })
   }
@@ -477,13 +524,26 @@ export function analyzeWerEval(
   return { dataset: rawJson?.dataset ?? null, entries }
 }
 
+function hasValidCi95(stat) {
+  return Boolean(
+    stat &&
+      typeof stat.mean === 'number' &&
+      Number.isFinite(stat.mean) &&
+      Array.isArray(stat.ci95) &&
+      typeof stat.ci95[0] === 'number' &&
+      Number.isFinite(stat.ci95[0]) &&
+      typeof stat.ci95[1] === 'number' &&
+      Number.isFinite(stat.ci95[1]),
+  )
+}
+
 function fmtPct(stat) {
-  if (!stat || stat.mean === null || !stat.ci95) return '—'
+  if (!hasValidCi95(stat)) return '—'
   return `${(stat.mean * 100).toFixed(2)}% [${(stat.ci95[0] * 100).toFixed(2)}%, ${(stat.ci95[1] * 100).toFixed(2)}%]`
 }
 
 function fmtPp(stat) {
-  if (!stat || stat.mean === null || !stat.ci95) return '—'
+  if (!hasValidCi95(stat)) return '—'
   const sign = stat.mean >= 0 ? '+' : ''
   return `${sign}${(stat.mean * 100).toFixed(2)} pp [${(stat.ci95[0] * 100).toFixed(2)}, ${(stat.ci95[1] * 100).toFixed(2)}]`
 }
@@ -547,7 +607,7 @@ export function renderMarkdownSummary(report) {
     lines.push('|---|---|---:|---:|---|')
     for (const w of report.wer) {
       for (const e of w.entries) {
-        const ci = e.wer_percent.ci95
+        const ci = hasValidCi95(e.wer_percent)
           ? `${e.wer_percent.mean.toFixed(2)}% [${e.wer_percent.ci95[0].toFixed(2)}%, ${e.wer_percent.ci95[1].toFixed(2)}%]`
           : '—'
         lines.push(`| \`${e.engine}\` | \`${e.granularity}\` | ${e.samples} | ${e.reference_words} | ${ci} |`)
@@ -557,6 +617,18 @@ export function renderMarkdownSummary(report) {
   }
 
   return `${lines.join('\n')}\n`
+}
+
+function parseStrictIntArg(raw, flag) {
+  const trimmed = String(raw).trim()
+  if (!/^-?\d+$/.test(trimmed)) {
+    throw new Error(`Giá trị cho ${flag} phải là số nguyên hợp lệ: ${raw}`)
+  }
+  const n = Number(trimmed)
+  if (!Number.isSafeInteger(n)) {
+    throw new Error(`Giá trị cho ${flag} vượt miền số nguyên an toàn: ${raw}`)
+  }
+  return n
 }
 
 export function parseCliArgs(argv) {
@@ -572,16 +644,28 @@ export function parseCliArgs(argv) {
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--seed') opts.seed = Number.parseInt(argv[++i], 10)
-    else if (a === '--iterations') opts.iterations = Number.parseInt(argv[++i], 10)
-    else if (a === '--tasks') opts.tasks.push(argv[++i])
-    else if (a === '--compare-tasks') opts.compareTasks.push(argv[++i])
-    else if (a === '--memory') opts.memory = argv[++i]
-    else if (a === '--wer') opts.wer.push(argv[++i])
-    else if (a === '--json-out') opts.jsonOut = argv[++i]
-    else if (a === '--md-out') opts.mdOut = argv[++i]
+    const nextValue = (flag) => {
+      if (i + 1 >= argv.length) {
+        throw new Error(`Thiếu giá trị sau cờ ${flag}`)
+      }
+      const val = argv[++i]
+      if (typeof val !== 'string' || val.length === 0 || val.startsWith('--')) {
+        throw new Error(`Thiếu giá trị hợp lệ sau cờ ${flag} (nhận ${JSON.stringify(val)})`)
+      }
+      return val
+    }
+    if (a === '--seed') opts.seed = parseStrictIntArg(nextValue('--seed'), '--seed')
+    else if (a === '--iterations') {
+      opts.iterations = parseStrictIntArg(nextValue('--iterations'), '--iterations')
+    } else if (a === '--tasks') opts.tasks.push(nextValue('--tasks'))
+    else if (a === '--compare-tasks') opts.compareTasks.push(nextValue('--compare-tasks'))
+    else if (a === '--memory') opts.memory = nextValue('--memory')
+    else if (a === '--wer') opts.wer.push(nextValue('--wer'))
+    else if (a === '--json-out') opts.jsonOut = nextValue('--json-out')
+    else if (a === '--md-out') opts.mdOut = nextValue('--md-out')
     else throw new Error(`Tham số không hợp lệ: ${a}`)
   }
+  validateBootstrapOptions(opts.seed, opts.iterations)
   return opts
 }
 

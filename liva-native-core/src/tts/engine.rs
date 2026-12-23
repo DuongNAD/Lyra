@@ -127,3 +127,96 @@ impl TtsEngine {
         Self::generate_from_session(&mut session, &voice_data, token_ids, speed_val)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn unique_temp_path(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "liva-tts-engine-test-{label}-{}-{nanos}.onnx",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn new_is_lazy_and_preserves_voice_data() {
+        let missing = unique_temp_path("lazy-missing");
+        let voice = vec![0.25_f32; 512];
+        let engine =
+            TtsEngine::new(&missing, voice.clone()).expect("TtsEngine::new should succeed");
+
+        assert!(!engine.is_loaded(), "session must be lazy-loaded");
+        assert!(
+            !engine.model_available(),
+            "model_available must report false when model file does not exist"
+        );
+        assert_eq!(engine.voice_data.as_slice(), voice.as_slice());
+    }
+
+    #[test]
+    fn model_available_reflects_disk_presence() {
+        let path = unique_temp_path("exists");
+        std::fs::write(&path, b"not-a-valid-onnx").expect("write temp file");
+        let engine = TtsEngine::new(&path, vec![0.0; 256]).expect("TtsEngine::new");
+        assert!(engine.model_available());
+        let _ = std::fs::remove_file(&path);
+        assert!(!engine.model_available());
+    }
+
+    #[test]
+    fn missing_model_returns_explicit_error_across_inference_entry_points() {
+        let missing = unique_temp_path("no-file");
+        let mut engine = TtsEngine::new(&missing, vec![0.1; 256]).expect("TtsEngine::new");
+
+        let err_session = engine
+            .ensure_session()
+            .expect_err("ensure_session must fail when model file is missing");
+        assert!(
+            err_session.contains("Kokoro ONNX model not found"),
+            "unexpected error: {err_session}"
+        );
+        assert!(!engine.is_loaded());
+
+        let err_prepare = engine
+            .prepare_inference()
+            .expect_err("prepare_inference must propagate missing model error");
+        assert!(err_prepare.contains("Kokoro ONNX model not found"));
+
+        let err_gen = engine
+            .generate(&[1, 2, 3], 1.0)
+            .expect_err("generate must fail when model file is missing");
+        assert!(err_gen.contains("Kokoro ONNX model not found"));
+    }
+
+    #[test]
+    fn unload_and_idle_check_when_unloaded_are_safe_noops() {
+        let missing = unique_temp_path("idle");
+        let mut engine = TtsEngine::new(&missing, vec![0.0; 256]).expect("TtsEngine::new");
+
+        engine.unload_session();
+        assert!(!engine.is_loaded());
+        assert!(
+            !engine.check_idle_unload(Duration::ZERO),
+            "check_idle_unload must return false when no session is loaded"
+        );
+    }
+
+    #[test]
+    fn ensure_session_rejects_corrupt_onnx_file_without_marking_loaded() {
+        let path = unique_temp_path("corrupt");
+        std::fs::write(&path, b"corrupt-onnx-payload").expect("write temp file");
+        let mut engine = TtsEngine::new(&path, vec![0.0; 256]).expect("TtsEngine::new");
+
+        let res = engine.ensure_session();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(res.is_err(), "corrupt ONNX bytes must fail session load");
+        assert!(!engine.is_loaded());
+    }
+}

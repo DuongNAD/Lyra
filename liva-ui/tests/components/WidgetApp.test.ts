@@ -201,6 +201,8 @@ describe('WidgetApp.vue', () => {
   beforeEach(() => {
     mockSockets.length = 0;
     vi.clearAllMocks();
+    // Các ca thẻ công cụ bên dưới chạy với màn ảo đã tắt; ca màn ảo tự bật lại.
+    localStorage.setItem('liva_ui_holo_screen', '0');
     voiceMock.state.value = 'OFF';
     voiceMock.isReady.value = false;
     voiceMock.pipelineError.value = '';
@@ -296,6 +298,108 @@ describe('WidgetApp.vue', () => {
     await wrapper.get('button[aria-label="Đóng bảng công cụ"]').trigger('click');
     expect(vm.toolPanel).toBeNull();
     expect(wrapper.find('.tool-panel').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('màn ảo thay thẻ: một khung, nút đóng bấm được, vùng bấm chỉ quanh màn', async () => {
+    localStorage.removeItem('liva_ui_holo_screen');
+    const invokeBackend = vi.fn().mockResolvedValue(null);
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    const vm = wrapper.vm as unknown as {
+      toolPanel: { tool: string; state: 'loading' | 'done' | 'error'; payload: unknown } | null;
+      updateInteractiveZones: () => void;
+    };
+
+    vm.toolPanel = { tool: 'get_weather', state: 'loading', payload: null };
+    await nextTick();
+    vm.toolPanel = { tool: 'get_weather', state: 'done', payload: { content: [{ type: 'text', text: 'Hà Nội, Vietnam: 24°C, có mây, độ ẩm 72%.' }] } };
+    await nextTick();
+
+    expect(wrapper.find('.tool-panel').exists()).toBe(false);
+    expect(wrapper.findAll('.holo-data')).toHaveLength(1);
+    // Kính sau khung nhân vật, chữ và nút ở lớp trước.
+    expect(wrapper.findAll('.holo').map((h) => h.classes().includes('holo--front'))).toEqual([false, true]);
+    expect(wrapper.get('.holo--front').find('button.holo-data__close').exists()).toBe(true);
+    expect(wrapper.get('.holo-data__weather').text()).toContain('Hà Nội');
+    expect(wrapper.get('.holo-data__weather').text()).toContain('72%');
+    const zone = wrapper.get('.holo-zone').element as HTMLElement;
+    vi.spyOn(zone, 'getBoundingClientRect').mockReturnValue({
+      x: 40, y: 90, left: 40, top: 90, right: 240, bottom: 210, width: 200, height: 120, toJSON: () => ({}),
+    });
+    invokeBackend.mockClear();
+    vm.updateInteractiveZones();
+    const zones = invokeBackend.mock.lastCall?.[1].zones as Array<{ width: number; height: number }>;
+    expect(zones).toContainEqual({ x: 40, y: 90, width: 200, height: 120 });
+    // Không vùng nào phủ cả cửa sổ: chỗ trống quanh nhân vật vẫn cho chuột xuyên xuống.
+    expect(zones.some((z) => z.width >= window.innerWidth && z.height >= window.innerHeight)).toBe(false);
+
+    await wrapper.get('button[aria-label="Đóng bảng công cụ"]').trigger('click');
+    expect(vm.toolPanel).toBeNull();
+    wrapper.unmount();
+  });
+
+  it('màn ảo: trò chuyện thường không mở màn; bấm X rồi thì kết quả cũ không mở lại', async () => {
+    localStorage.removeItem('liva_ui_holo_screen');
+    vi.useFakeTimers();
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = mockSockets[0];
+    const emit = async (event: string, payload: Record<string, unknown> = {}) => {
+      socket.onmessage?.({ data: JSON.stringify({ event, payload }) } as MessageEvent);
+      await nextTick();
+    };
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onopen?.(new Event('open'));
+
+    await emit('ai_thinking_start');
+    await emit('ai_stream_start');
+    await emit('ai_stream_end');
+    await emit('ai_thinking_end');
+    expect(wrapper.find('.holo').exists()).toBe(false);
+
+    await emit('tool_start', { tool: 'get_weather', label: 'Đang xem thời tiết…' });
+    expect(wrapper.find('.holo').exists()).toBe(true);
+    await wrapper.get('button[aria-label="Đóng bảng công cụ"]').trigger('click');
+    await emit('tool_result', { tool: 'get_weather', ok: true, data: 'Hà Nội: 24°C' });
+    expect((wrapper.vm as unknown as { toolPanel: unknown }).toolPanel).toBeNull();
+    expect(wrapper.findAll('.holo').every((h) => h.classes().includes('holo--closing'))).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('màn hẹn giờ đóng khi đúng hẹn đó đổ chuông, hẹn khác thì giữ', async () => {
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    await nextTick();
+    const socket = mockSockets[0];
+    const emit = async (event: string, payload: Record<string, unknown> = {}) => {
+      socket.onmessage?.({ data: JSON.stringify({ event, payload }) } as MessageEvent);
+      await nextTick();
+    };
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onopen?.(new Event('open'));
+    const vm = wrapper.vm as unknown as { toolPanel: unknown };
+    const text = JSON.stringify({ id: 'hen-2', label: 'tắt bếp', fire_at_ms: Date.now() + 60_000 });
+
+    await emit('tool_start', { tool: 'set_timer', label: 'Đang đặt hẹn giờ…' });
+    await emit('tool_result', { tool: 'set_timer', ok: true, data: { content: [{ type: 'text', text }] } });
+    await emit('timer:fired', { id: 'hen-1', kind: 'timer', label: 'nấu cơm' });
+    expect(vm.toolPanel).not.toBeNull();
+    await emit('timer:fired', { id: 'hen-2', kind: 'timer', label: 'tắt bếp' });
+    expect(vm.toolPanel).toBeNull();
     wrapper.unmount();
   });
 
