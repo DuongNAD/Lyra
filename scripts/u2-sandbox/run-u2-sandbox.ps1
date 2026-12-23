@@ -39,11 +39,22 @@ if (-not (Test-Path $templatePath)) {
     exit 2
 }
 
+function Remove-StageDirSafe([string]$PathToRemove) {
+    if (-not (Test-Path -LiteralPath $PathToRemove)) {
+        return
+    }
+    $item = Get-Item -LiteralPath $PathToRemove -Force
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "REFUSED (LD29-07): $PathToRemove là junction/symlink (ReparsePoint), không xoá đệ quy."
+    }
+    Remove-Item -LiteralPath $PathToRemove -Recurse -Force
+}
+
 # Tạo thư mục out sạch và thư mục stage nằm NGOÀI out (tránh map lồng nhau ReadOnly trong ReadWrite).
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $resolvedOut = (Resolve-Path $OutDir).Path
 $stageDir = "${resolvedOut}_installer_stage"
-if (Test-Path $stageDir) { Remove-Item -Path $stageDir -Recurse -Force }
+Remove-StageDirSafe $stageDir
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 Copy-Item -Path $resolvedInstaller -Destination (Join-Path $stageDir (Split-Path $resolvedInstaller -Leaf)) -Force
 
@@ -67,6 +78,15 @@ $proc = Start-Process -FilePath $wsbExe -ArgumentList "`"$wsbPath`"" -PassThru
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 while (-not (Test-Path $doneFlag)) {
+    $proc.Refresh()
+    if ($proc.HasExited) {
+        Start-Sleep -Seconds 2
+        if (Test-Path $doneFlag) {
+            break
+        }
+        Write-Error "u2-sandbox: tiến trình WindowsSandbox.exe đã thoát sớm (exit code $($proc.ExitCode)) trước khi tạo $doneFlag."
+        exit 1
+    }
     if ($sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
         Write-Error "u2-sandbox: quá hạn ${TimeoutSeconds}s mà chưa thấy $doneFlag."
         exit 1
@@ -82,7 +102,11 @@ while (-not $proc.HasExited -and $waitClose -lt 30) {
 }
 
 # Dọn thư mục bản sao tạm bộ cài (giữ lại toàn bộ kết quả).
-Remove-Item -Path $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+try {
+    Remove-StageDirSafe $stageDir
+} catch {
+    Write-Warning $_.Exception.Message
+}
 
 Write-Host "u2-sandbox: hoàn tất sau $([math]::Round($sw.Elapsed.TotalSeconds, 1))s."
 Write-Host "  Báo cáo : $(Join-Path $resolvedOut 'sandbox_report.txt')"

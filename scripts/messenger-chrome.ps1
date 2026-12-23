@@ -36,10 +36,25 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ($Port -eq 0) {
-    if ($env:LIVA_MESSENGER_CDP_PORT) { $Port = [int]$env:LIVA_MESSENGER_CDP_PORT } else { $Port = 9222 }
+    if ($env:LIVA_MESSENGER_CDP_PORT) {
+        $parsedPort = 0
+        if (-not [int]::TryParse($env:LIVA_MESSENGER_CDP_PORT.Trim(), [ref]$parsedPort)) {
+            throw "Bien moi truong LIVA_MESSENGER_CDP_PORT khong phai so nguyen hop le: '$($env:LIVA_MESSENGER_CDP_PORT)'."
+        }
+        $Port = $parsedPort
+    } else {
+        $Port = 9222
+    }
+}
+if ($Port -lt 1024 -or $Port -gt 65535) {
+    throw "Cong CDP -Port phai nam trong khoang 1024..65535 (nhan: $Port)."
 }
 if ([string]::IsNullOrWhiteSpace($ProfileDir)) {
     $ProfileDir = Join-Path $env:LOCALAPPDATA "liva-messenger-profile"
+}
+$ProfileDir = $ProfileDir.Trim().TrimEnd('\')
+if ($ProfileDir -match '["\r\n\0]') {
+    throw "Duong dan -ProfileDir chua ky tu khong hop le (dau ngoac kep hoac ky tu dieu khien)."
 }
 
 $chrome = @(
@@ -54,12 +69,12 @@ if (-not $chrome) {
 
 # Cổng đã có người giữ: nếu là chính profile này thì thôi, còn là ai khác thì
 # dừng — cướp cổng của tiến trình khác là cách hỏng khó tìm nhất.
-$dangGiu = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-if ($dangGiu) {
+$dangGiu = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+if ($dangGiu.Count -gt 0) {
     $chu = Get-Process -Id $dangGiu[0].OwningProcess -ErrorAction SilentlyContinue
     if ($chu -and $chu.ProcessName -eq "chrome") {
         Write-Host "Cong $Port da co Chrome giu (PID $($chu.Id)). Dung lai ban dang chay, khong mo them."
-        Write-Host "Kiem tra bang lenh 'messenger:status' qua WebSocket 8002."
+        Write-Host "Kiem tra bang lenh 'messenger:status' trong ung dung desktop LIVA."
         exit 0
     }
     throw "Cong $Port dang bi '$($chu.ProcessName)' (PID $($dangGiu[0].OwningProcess)) giu. Chon cong khac bang -Port."
@@ -72,6 +87,7 @@ if ($dangGiu) {
 $daCo = Test-Path $ProfileDir
 
 $args = @(
+    "--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=$Port",
     "--user-data-dir=`"$ProfileDir`"",
     # Không dùng chung tiến trình với Chrome đang chạy của bạn.

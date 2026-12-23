@@ -14,6 +14,7 @@ import {
   bootstrapMeanCi95,
   bootstrapRatioCi95,
   compareTasksEval,
+  parseCliArgs,
   renderMarkdownSummary,
 } from './bootstrap-ci.mjs'
 
@@ -208,5 +209,86 @@ describe('K272 (R8-16) — scripts/eval/bootstrap-ci.mjs tất định 10.000 m�
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
+  })
+
+  it('LD35-01: parseCliArgs từ chối cờ cụt, giá trị là cờ khác, NaN và ngoài miền iterations/seed', () => {
+    assert.throws(() => parseCliArgs(['--seed']), /--seed|thiếu|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--iterations']), /--iterations|thiếu|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--wer']), /--wer|thiếu|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--wer', '--json-out', 'out.json']), /--wer|thiếu|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--iterations', 'abc']), /iterations|nguyên|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--iterations', '10abc']), /iterations|nguyên|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--iterations', '0']), /iterations|miền|>= 1|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--iterations', '-5']), /iterations|miền|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--iterations', '999999999']), /iterations|trần|miền|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--seed', 'abc']), /seed|nguyên|hợp lệ/i)
+    assert.throws(() => parseCliArgs(['--seed', '12.5']), /seed|nguyên|hợp lệ/i)
+  })
+
+  it('LD35-01: kiểm miền iterations, seed, refWords và giá trị không hữu hạn trong bootstrap/analyzeWerEval', () => {
+    assert.throws(() => bootstrapMeanCi95([1, 2], { iterations: 0 }), /iterations/i)
+    assert.throws(() => bootstrapMeanCi95([1, 2], { iterations: Number.NaN }), /iterations/i)
+    assert.throws(() => bootstrapMeanCi95([1, 2], { seed: Number.NaN }), /seed/i)
+    assert.throws(() => bootstrapMeanCi95([1, undefined]), /hữu hạn|số|values/i)
+    assert.throws(() => bootstrapRatioCi95([{ num: 1, den: 2 }], { iterations: 0 }), /iterations/i)
+    assert.throws(
+      () =>
+        analyzeWerEval({
+          results: [{ engine: 'bad-neg', reference_words: -5, substitutions: 0, deletions: 0, insertions: 0 }],
+        }),
+      /reference_words|refWords/i,
+    )
+    assert.throws(
+      () =>
+        analyzeWerEval({
+          results: [{ engine: 'bad-huge', reference_words: 50_000_000, substitutions: 1, deletions: 0, insertions: 0 }],
+        }),
+      /reference_words|refWords/i,
+    )
+  })
+
+  it('LD35-02: tập 0 từ tham chiếu phải ra WER = null (không ra 0.00%) và renderMarkdownSummary không ném TypeError', () => {
+    const aggZero = analyzeWerEval(
+      {
+        results: [
+          {
+            engine: 'empty-agg',
+            samples: 0,
+            reference_words: 0,
+            substitutions: 0,
+            deletions: 0,
+            insertions: 0,
+          },
+        ],
+      },
+      { iterations: 200 },
+    )
+    assert.equal(aggZero.entries[0].wer.mean, null)
+    assert.equal(aggZero.entries[0].wer.ci95, null)
+    assert.equal(aggZero.entries[0].wer_percent.mean, null)
+    assert.equal(aggZero.entries[0].wer_percent.ci95, null)
+
+    const uttZero = analyzeWerEval(
+      {
+        engine: 'empty-utt',
+        clips: [{ ref_words: 0, substitutions: 0, deletions: 0, insertions: 0 }],
+      },
+      { iterations: 200 },
+    )
+    assert.equal(uttZero.entries[0].wer.mean, null)
+    assert.equal(uttZero.entries[0].wer_percent.mean, null)
+    assert.equal(uttZero.entries[0].wer_percent.ci95, null)
+
+    const md = renderMarkdownSummary({
+      seed: DEFAULT_BOOTSTRAP_SEED,
+      iterations: 200,
+      tasks: [],
+      task_comparisons: [],
+      memory: null,
+      wer: [aggZero, uttZero],
+    })
+    assert.ok(md.includes('| `empty-agg` |'))
+    assert.ok(md.includes('| — |'))
+    assert.ok(!md.includes('0.00%'))
   })
 })
