@@ -1,6 +1,7 @@
 """Nội dung 25 clip đợt B. Toạ độ: M(tay, cách giữa thân về phía tay đó, cao, trước); V3 cũng tính "ra ngoài"."""
 from clips_b import *  # noqa: F401,F403
 from clips_b import SIDES
+from clips import TAY_NGUC
 
 
 def chop(*giay):
@@ -156,8 +157,10 @@ def startle():
             'cr': nhip(T, (.6, 3.0), (1.7, 1.0)), 'hp': nhip(T, (.14, 4.0), (.55, -9.0), (.9, -4.0), (1.4, -6.0), (2.1, 6.0), (2.7, 0)),
             'hr': nhip(T, (.65, -6.0), (1.3, -4.0), (2.1, 7.0), (2.8, 1.0)), 'hy': nhip(T, (.55, -6.0), (1.5, 6.0), (2.2, -2.0)),
             'raiseL': nhip(T, (.45, 13.0), (1.0, 7.0), (1.7, 3.0), (2.4, -2.0)), 'raiseR': nhip(T, (.43, 14.0), (1.0, 8.0), (1.7, 3.0), (2.4, -2.0))}
-    nguc = P(M('right', -.005, 1.212, .200), f=V3('right', -.8, .6, -.05), p=V3('right', 0, .1, -1), e=V3('right', .95, -.2, .7), ng_=THA)
-    tay = {'right': K((0, None), (.04, None), (.55, Rq), (.78, R), (1.25, R), (1.75, nguc), (2.15, P(M('right', 0, 1.20, .200), f=V3('right', -.8, .6, -.05), p=V3('right', 0, .1, -1), e=V3('right', .95, -.2, .7), ng_=THA)), (2.95, None), (T, None)),
+    # tay đặt lên ngực trên, ngay dưới xương đòn: dáng và đường đi vòng bên sườn dùng chung với talk_sincere
+    Nc, Nb, Na, N = (LOC(TAY_NGUC['sincere'][k]) for k in ('c', 'b', 'a', 'giu'))
+    tay = {'right': K((0, None), (.04, None), (.55, Rq), (.78, R), (1.20, R), (1.45, Nb), (1.62, Nc), (1.85, N), (2.15, N),
+                      (2.36, Nc), (2.55, Nb), (2.74, Na), (2.98, None), (T, None)),
            'left': K((0, None), (.08, None), (.60, Lq), (.85, Lt), (1.3, Lt), (2.1, A(THA, ab=14, fw=6, be=14)), (2.9, None), (T, None))}
     buoc = {'right': ([(0, 0), (T, 0)],
                       [(0, 0), (.12, 0), (.30, .034), (.52, 0), (1.95, 0), (2.20, .025), (2.45, 0), (T, 0)],

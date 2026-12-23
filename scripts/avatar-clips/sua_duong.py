@@ -157,7 +157,7 @@ def solve(name, side, R):
             # chỗ còn phải đi ngang ngực thì không được sát thân hơn bản cũ
             out.append(np.clip(np.minimum(clearance(r, K_), .1) - clearance(r, K), 0, None) / .004 * (np.minimum(np.minimum(sx, sy), sl) > 0))
             below = np.clip((.095 - x) / .02, 0, 1) * np.clip((r['spine'][1] - .03 - y) / .02, 0, 1) * np.clip((z - .09) / .02, 0, 1)
-            out.append(below * 3)
+            out.append(below * 12)
             step0 = np.linalg.norm(np.diff(K_, axis=0), axis=1)
             step = np.linalg.norm(np.diff(K, axis=0), axis=1)
             out.append(np.clip(step - np.maximum(step0, .028), 0, None) / .006)
