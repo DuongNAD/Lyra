@@ -91,6 +91,15 @@ const MS_PER_SYLLABLE: u64 = 250;
 /// Đoạn sau ngắn nhất chừng này: phải sinh xong trước khi đoạn đang phát hết.
 const STREAM_NEXT_FRAMES: usize = 12;
 
+/// Câu gần nhất có phát dần kịp không. Là tính chất của máy nên dùng chung cho mọi giọng.
+static STREAMS_IN_TIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// `false` khi máy tổng hợp chậm hơn [`STREAM_MAX_RTF`]: phải chờ xong cả câu mới có tiếng, nên nơi
+/// cắt câu cần cắt ngắn hơn.
+pub fn streams_in_time() -> bool {
+    STREAMS_IN_TIME.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Số khung mới cần có để giao đoạn kế tiếp. Mỗi lần giải mã lại từ đầu câu, nên đoạn sau dài dần
 /// cho tổng khối lượng giải mã không tăng theo bình phương.
 fn stream_step(frames_sent: usize) -> usize {
@@ -647,17 +656,19 @@ impl VieNeuVoice {
     ///
     /// Trả kèm chuỗi phoneme từ sea-g2p — nguyên liệu cho timeline viseme (VC-8).
     pub fn synthesize(&mut self, text: &str) -> Result<(Vec<f32>, String), String> {
-        self.synthesize_streaming(text, None)
+        self.synthesize_streaming(text, &|| false, None)
     }
 
     /// Như [`Self::synthesize`], nhưng giao từng đoạn sóng cho `on_audio` ngay khi giải mã xong để
     /// nghe được tiếng đầu mà không phải chờ cả câu. Các đoạn nối lại đúng bằng kết quả trả về.
-    /// `on_audio` trả lỗi (lượt bị huỷ) thì dừng ngay.
+    /// `on_audio` trả lỗi thì dừng ngay. `is_cancelled` được hỏi ở mỗi khung (80 ms tiếng) để lượt bị
+    /// huỷ nhả giọng cho lượt mới, không sinh nốt cả câu.
     ///
     /// Câu ngắn có trần độ dài có thể phải sinh lại từ đầu nên chỉ giao một lần, khi đã xong.
     pub fn synthesize_streaming(
         &mut self,
         text: &str,
+        is_cancelled: &dyn Fn() -> bool,
         mut on_audio: Option<&mut OnAudio<'_>>,
     ) -> Result<(Vec<f32>, String), String> {
         self.ensure_sessions()?;
@@ -702,9 +713,14 @@ impl VieNeuVoice {
         let budget = FrameBudget::for_text(text);
         for _ in 0..OVERRUN_RETRIES {
             let Some(cap) = budget.overrun else { break };
-            if let Some(frames) =
-                self.generate_frames(&prompt_embeds, t_prompt, budget.min, Some(cap), None)?
-            {
+            if let Some(frames) = self.generate_frames(
+                &prompt_embeds,
+                t_prompt,
+                budget.min,
+                Some(cap),
+                is_cancelled,
+                None,
+            )? {
                 let samples = self.decode_codes(&frames)?;
                 if let Some(on_audio) = on_audio.as_deref_mut() {
                     on_audio(AudioPart::whole(
@@ -728,9 +744,19 @@ impl VieNeuVoice {
             started: std::time::Instant::now(),
         });
         let frames = self
-            .generate_frames(&prompt_embeds, t_prompt, budget.min, None, stream.as_mut())?
+            .generate_frames(
+                &prompt_embeds,
+                t_prompt,
+                budget.min,
+                None,
+                is_cancelled,
+                stream.as_mut(),
+            )?
             .unwrap_or_default();
         if let Some(mut stream) = stream {
+            if frames.len() > STREAM_FIRST_FRAMES {
+                STREAMS_IN_TIME.store(stream.frames_sent > 0, std::sync::atomic::Ordering::Relaxed);
+            }
             if stream.frames_sent == 0 {
                 let samples = self.decode_codes(&frames)?;
                 (stream.on_audio)(AudioPart::whole(
@@ -781,6 +807,7 @@ impl VieNeuVoice {
         t_prompt: usize,
         min_frames: usize,
         overrun_cap: Option<usize>,
+        is_cancelled: &dyn Fn() -> bool,
         mut stream: Option<&mut AudioStream<'_, '_>>,
     ) -> Result<Option<Vec<Vec<i64>>>, String> {
         let n_col = self.cfg.n_vq + 1;
@@ -825,6 +852,9 @@ impl VieNeuVoice {
         // khỏi mặt chữ, ở đúng chỗ sổ sách KV dễ sai nhất.
         #[allow(clippy::explicit_counter_loop)]
         for t in 0..MAX_NEW_FRAMES {
+            if is_cancelled() {
+                return Err("TTS synthesis cancelled".to_string());
+            }
             let (codes, eos_margin) = self.acoustic_frame(&h, &mut hist)?;
             frames.push(codes.clone());
             if should_stop(eos_margin, frames.len(), min_frames) {

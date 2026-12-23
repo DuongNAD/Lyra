@@ -853,10 +853,10 @@ fn emit_speaker_clause_frames(
 
 /// Ghi mệnh đề vừa gửi các gói `[first_seq, next_seq)` vào `tracker` (N23b),
 /// `seq_id` cuối là `next_seq - 1`; không gửi gói nào thì `None`. Gọi SAU khi
-/// gửi hết gói của mệnh đề: mệnh đề bị huỷ giữa chừng thì không được ghi.
+/// gửi hết gói của mệnh đề. Mệnh đề đang gửi dở thì dùng [`SpokenTracker::begin_clause`].
 pub fn record_sent_clause(tracker: &SpokenTracker, text: &str, first_seq: u32, next_seq: u32) {
-    let last = (next_seq != first_seq).then(|| next_seq.wrapping_sub(1));
-    tracker.record_clause(text, last);
+    tracker.begin_clause(text, first_seq);
+    tracker.finish_clause((next_seq != first_seq).then(|| next_seq.wrapping_sub(1)));
 }
 
 /// Trần tổng số mẫu PCM giữ trong `PendingBargeIn` (2 giây @ 16 kHz,
@@ -1903,7 +1903,11 @@ impl WebRTCActor {
         #[cfg(any(test, feature = "test-voice-hooks"))]
         let test_tts_delay = self.test_hooks.as_ref().and_then(|h| h.tts_chunk_delay);
         let tts_handle = tokio::task::spawn_blocking(move || {
-            let mut chunker = crate::tts::TtsChunker::new();
+            let mut chunker = state_tts
+                .tts
+                .blocking_lock()
+                .as_ref()
+                .map_or_else(crate::tts::TtsChunker::new, crate::tts::TtsManager::chunker);
             let mut avatar_speech_filter = crate::tts::AvatarSpeechFilter::default();
             let mut seq_id = initial_seq_id;
             let mut is_speaking = false;
@@ -1930,15 +1934,20 @@ impl WebRTCActor {
 
                 let first_seq = seq_id;
                 let mut clause_ms = 0u64;
+                let mut opened = false;
                 let mut emit_part = |part: crate::tts::vieneu::AudioPart<'_>,
                                      sample_rate: u32|
                  -> Result<(), String> {
                     if is_cancelled() {
                         return Err("Session cancelled post-inference".to_string());
                     }
+                    let is_first_part = !std::mem::replace(&mut opened, true);
+                    if is_first_part {
+                        tracker.begin_clause(chunk, first_seq);
+                    }
                     // Đi trước tiếng của mệnh đề, cùng kênh FIFO: chữ mà gửi lúc model viết ra thì
                     // sớm hơn tiếng vài giây, nhân vật sẽ diễn trước lời.
-                    if clause_ms == 0 && outgoing.text_event_tx.is_some() {
+                    if is_first_part && outgoing.text_event_tx.is_some() {
                         let mut payload = serde_json::json!({
                             "turn_epoch": session_id,
                             "seq_id": first_seq,
@@ -2061,8 +2070,8 @@ impl WebRTCActor {
                         "TTS clause synthesized for voice stream"
                     );
                 }
-                // Gửi hết gói của mệnh đề rồi mới ghi (N23b).
-                record_sent_clause(&tracker, chunk, first_seq, seq_id);
+                // Gửi hết gói rồi mới có mốc cuối để tính là đã nghe trọn (N23b).
+                tracker.finish_clause((seq_id != first_seq).then(|| seq_id.wrapping_sub(1)));
                 Ok(())
             };
 

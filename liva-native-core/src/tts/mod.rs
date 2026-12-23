@@ -104,6 +104,8 @@ pub mod style_vector;
 pub struct TtsChunker {
     buffer: String,
     dang_la_mau_dau: bool,
+    /// Giọng không phát dần được: xem [`TtsChunker::for_whole_clauses`].
+    cat_som: bool,
 }
 
 /// Trần của một mẩu. Mỗi mẩu được tổng hợp riêng nên ngữ điệu gãy ở chỗ cắt: từ mẩu thứ hai chỉ
@@ -119,6 +121,10 @@ const MAX_WORDS: usize = 25;
 /// khỏi chờ LLM viết hết một câu rất dài.
 /// Câu trọn vẹn (`.`, `!`, `?`) thì ngắn mấy cũng vẫn là một mẩu.
 const FIRST_CHUNK_COMMA_MIN_WORDS: usize = 10;
+/// Luật cho [`TtsChunker::for_whole_clauses`]: dấu phẩy ở mẩu đầu, ở các mẩu sau, và trần mẩu đầu.
+const EARLY_FIRST_COMMA_MIN_WORDS: usize = 5;
+const EARLY_COMMA_MIN_WORDS: usize = 6;
+const EARLY_FIRST_MAX_WORDS: usize = 12;
 
 /// Danh sách viết tắt kết thúc bằng dấu chấm KHÔNG được cắt câu trong [`TtsChunker`] (K139).
 ///
@@ -225,6 +231,16 @@ impl TtsChunker {
         Self {
             buffer: String::new(),
             dang_la_mau_dau: true,
+            cat_som: false,
+        }
+    }
+
+    /// Cho giọng phải tổng hợp xong cả mẩu mới có tiếng (máy chậm, giọng dự phòng, tốc độ khác 1.0):
+    /// cắt cả ở dấu phẩy để người nghe không phải chờ hết một câu dài.
+    pub fn for_whole_clauses() -> Self {
+        Self {
+            cat_som: true,
+            ..Self::new()
         }
     }
 
@@ -233,6 +249,14 @@ impl TtsChunker {
         let mut chunks = Vec::new();
 
         while !self.buffer.is_empty() {
+            // Đọc cờ ở MỖI VÒNG: mẩu đầu ra đời giữa chừng thì các mẩu kế tiếp trong cùng lần push
+            // phải theo luật mẩu sau ngay.
+            let (comma_min_words, max_words) = match (self.cat_som, self.dang_la_mau_dau) {
+                (false, true) => (FIRST_CHUNK_COMMA_MIN_WORDS, MAX_WORDS),
+                (false, false) => (usize::MAX, MAX_WORDS),
+                (true, true) => (EARLY_FIRST_COMMA_MIN_WORDS, EARLY_FIRST_MAX_WORDS),
+                (true, false) => (EARLY_COMMA_MIN_WORDS, MAX_WORDS),
+            };
             let mut last_comma = None;
             let mut split_at = None;
             let mut word_count = 0;
@@ -257,17 +281,15 @@ impl TtsChunker {
 
                 if matches!(ch, ',' | ';' | ':' | '—') {
                     last_comma = Some(idx + ch.len_utf8());
-                    // Đọc cờ ở MỖI VÒNG: mẩu đầu ra đời giữa chừng thì các mẩu kế tiếp trong
-                    // cùng lần push phải theo luật mẩu sau ngay.
-                    if self.dang_la_mau_dau && word_count >= FIRST_CHUNK_COMMA_MIN_WORDS {
+                    if word_count >= comma_min_words {
                         split_at = last_comma;
                         break;
                     }
                 }
 
                 // Maximum word limit
-                if word_count > MAX_WORDS {
-                    split_at = Some(last_comma.unwrap_or(idx));
+                if word_count > max_words {
+                    split_at = Some(last_comma.filter(|_| !self.cat_som).unwrap_or(idx));
                     break;
                 }
             }
@@ -423,7 +445,7 @@ impl TtsSynthesisPlan {
     /// giữa chừng thì báo lỗi luôn, vì đổi sang giọng dự phòng lúc đó sẽ đọc lại từ đầu câu.
     pub(crate) fn synthesize_streaming(
         mut self,
-        mut is_cancelled: impl FnMut() -> bool,
+        is_cancelled: impl Fn() -> bool,
         on_audio: &mut dyn FnMut(vieneu::AudioPart<'_>, u32) -> Result<(), String>,
     ) -> Result<TtsSynthesisOutcome, String> {
         let mut fallback_count = 0;
@@ -440,10 +462,8 @@ impl TtsSynthesisPlan {
                     engine
                         .synthesize_streaming(
                             &self.text,
+                            &is_cancelled,
                             Some(&mut |part: vieneu::AudioPart<'_>| {
-                                if is_cancelled() {
-                                    return Err("TTS synthesis cancelled".to_string());
-                                }
                                 started = true;
                                 on_audio(part, sample_rate)
                             }),
@@ -808,7 +828,7 @@ impl TtsManager {
     ) -> Result<Self, String> {
         let engine = TtsEngine::new(model_path, voice_data)?;
         let tokenizer = TtsTokenizer::new();
-        let chunker = TtsChunker::new();
+        let chunker = TtsChunker::for_whole_clauses();
 
         let (initial_speed, _) = configured_tts_speed();
         let (initial_volume, _) = configured_tts_volume();
@@ -1034,6 +1054,18 @@ impl TtsManager {
     /// chunk when loaded. Callers fall back to [`Self::piper_for_chunk`].
     pub fn vieneu_for_chunk(&self, _chunk: &str) -> Option<Arc<Mutex<vieneu::VieNeuVoice>>> {
         self.vieneu.clone()
+    }
+
+    /// Bộ cắt câu cho một lượt, theo việc giọng đang dùng có phát dần kịp hay không.
+    pub(crate) fn chunker(&self) -> TtsChunker {
+        if self.vieneu.is_some()
+            && clamp_tts_speed(self.speech_rate) == 1.0
+            && vieneu::streams_in_time()
+        {
+            TtsChunker::new()
+        } else {
+            TtsChunker::for_whole_clauses()
+        }
     }
 
     /// Chuẩn bị một clause cho chuỗi runtime fallback VieNeu → Piper → Kokoro.
