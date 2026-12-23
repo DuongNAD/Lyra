@@ -21,6 +21,13 @@ function words(text: string): string {
 const NOT_SAD = / (?:buồn (?=ngủ|nôn|tè|đi )|(?:không|chẳng|chả|hết|đỡ|bớt)(?: còn| hề| thấy| bị)? (?:buồn(?! ngủ)|mệt|chán)(?: cười)?|(?:vui|cười|sướng|hạnh phúc)(?: đến| phát)? (?:muốn )?khóc)/g;
 const NOT_PRAISE = / (?:không|chẳng|chả|chưa)(?: hề| được| có)? (?:buồn cười|giỏi|hay|dễ thương|đáng yêu|xinh)/g;
 
+/** "không sai", "chẳng tệ": lời khen nhẹ, không phải lời chê. */
+const NOT_SCOLD = / (?:không|chẳng|chả)(?: hề| có| bị)? (?:sai rồi|dở quá|tệ quá|ngu quá|vô dụng|thất vọng)/g;
+/** "chưa hết buồn", "chưa đỡ mệt" là vẫn còn buồn. */
+const STILL_LOW = / (?:chưa|không) (?:hề )?(?:hết|đỡ|bớt) (?:buồn(?! ngủ| cười)|mệt|chán) /;
+/** "hết buồn rồi", "đỡ mệt rồi" là tin vui. */
+const BETTER = / (?:hết|đỡ|bớt)(?: còn)? (?:buồn(?! ngủ| cười)|mệt|chán|lo) /;
+
 /** "mình buồn cười" là đang vui: tách chủ ngữ ra để "mình buồn" không khớp, "buồn cười" vẫn khớp. */
 const FUNNY = / (mình|tôi|em|anh) (?=buồn cười )/g;
 
@@ -51,7 +58,16 @@ function match(rules: readonly Rule[], text: string): LyraClipKey | null {
 
 /** Cử chỉ đáp lại câu người dùng vừa nói hoặc gõ. */
 export function gestureForUserMessage(text: string): LyraClipKey | null {
-  return match(USER_RULES, words(text).replace(NOT_SAD, ' 0').replace(NOT_PRAISE, ' 0').replace(FUNNY, ' $1 0 '));
+  const hay = words(text);
+  if (STILL_LOW.test(hay)) return 'console';
+  const cleaned = hay.replace(NOT_SAD, ' 0').replace(NOT_PRAISE, ' 0').replace(NOT_SCOLD, ' 0').replace(FUNNY, ' $1 0 ');
+  return match(USER_RULES, cleaned);
+}
+
+/** "Hết buồn rồi", "đỡ mệt rồi": không cần cử chỉ, nhưng Lyra được vui lại sớm. */
+export function isRecovery(text: string): boolean {
+  const hay = words(text);
+  return BETTER.test(hay) && !STILL_LOW.test(hay);
 }
 
 /** Cử chỉ đi cùng một câu Lyra đang nói. */

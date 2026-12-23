@@ -254,6 +254,7 @@ let mouseNormX = 0;
 let mouseNormY = 0;
 let pointerGazeRafId: number | null = null;
 let isThinkingActive = false;
+let isListeningActive = false;
 const POINTER_IDLE_MS = 4000;
 let pointerIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -261,8 +262,8 @@ function updatePointerGaze() {
   pointerGazeRafId = null;
   if (isCameraOn.value) return; // Face tracking takes priority
   if (inspectionPoint) return; // Screen inspection takes priority over mouse cursor
-  if (isThinkingActive) {
-    // Khi đang tập trung suy nghĩ, mắt nhìn thẳng về phía người dùng/camera
+  if (isThinkingActive || isListeningActive) {
+    // Đang nghe hoặc đang nghĩ: mắt nhìn thẳng về phía người dùng, không chạy theo con trỏ
     updateLookAt(0, 4);
     return;
   }
@@ -297,7 +298,11 @@ function handleSetThinking(active: boolean) {
 }
 
 function handleSetListening(active: boolean) {
+  isListeningActive = active;
   setListening?.(active);
+  if (pointerGazeRafId === null && typeof requestAnimationFrame === 'function') {
+    pointerGazeRafId = requestAnimationFrame(updatePointerGaze);
+  }
 }
 
 function handleSetSpeaking(active: boolean) {

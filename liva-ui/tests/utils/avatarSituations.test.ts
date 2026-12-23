@@ -4,6 +4,7 @@ import {
   ambientGestures,
   gestureForSpokenSentence,
   gestureForUserMessage,
+  isRecovery,
   startupGesture,
   WELCOME_BACK_AFTER_MS,
 } from '../../src/utils/avatarSituations';
@@ -145,3 +146,25 @@ describe('useAvatarSituations', () => {
     scope.stop();
   });
 });
+
+describe('phủ định và câu dễ lẫn', () => {
+  it.each([
+    ['mình không buồn đâu', null],
+    ['mình không còn buồn nữa', null],
+    ['buồn ngủ quá', null],
+    ['hết buồn rồi', null],
+    ['đỡ mệt rồi', null],
+    ['mình chưa hết buồn', 'console'],
+    ['vẫn chưa đỡ mệt', 'console'],
+    ['câu đó không sai rồi còn gì', null],
+    ['buồn cười ghê', 'chuckle'],
+    ['mình buồn quá', 'console'],
+  ])('%s → %s', (text, expected) => {
+    expect(gestureForUserMessage(text)).toBe(expected);
+  });
+});
+
+it.each([['hết buồn rồi', true], ['đỡ mệt rồi', true], ['mình chưa hết buồn', false], ['mình buồn quá', false]])(
+  'tin đã đỡ: %s → %s',
+  (text, expected) => expect(isRecovery(text)).toBe(expected),
+);

@@ -5,7 +5,7 @@
  * Thiết kế: docs/04-ke-hoach/34-hanh-vi-va-tinh-cach-lyra.md.
  */
 import { MOOD_GESTURE_RULES } from './avatarMood';
-import { ambientGestures, gestureForUserMessage } from './avatarSituations';
+import { ambientGestures, gestureForUserMessage, isRecovery } from './avatarSituations';
 import type { GroundWeather } from './groundWeather';
 import personalities from './avatarPersonality.json';
 
@@ -260,7 +260,7 @@ function onUserText(m: DirectorMemory, text: string, now: number): Result {
     const why = stance === 'concern' ? 'bạn buồn: dịu và lo cho bạn' : 'bị chê: nhận lỗi';
     return { memory: record({ ...active, stance, negativeUntil }, now, 'lời người dùng', true, why), verdict: { emotion: 'relaxed' } };
   }
-  if ((cue === 'relief' || cue === 'chuckle') && now < m.negativeUntil) {
+  if ((cue === 'relief' || cue === 'chuckle' || isRecovery(text)) && now < m.negativeUntil) {
     const negativeUntil = Math.min(m.negativeUntil, now + GOOD_NEWS_LOCK_MS);
     return nothing(record({ ...active, negativeUntil }, now, 'lời người dùng', true, 'tin vui: sắp vui lại được'));
   }

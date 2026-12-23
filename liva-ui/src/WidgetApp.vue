@@ -9,6 +9,7 @@
  */
 import { useAvatarGround } from "./composables/useAvatarGround";
 import { useAvatarSituations } from "./composables/useAvatarSituations";
+import { useVoiceTurnEvents } from "./composables/useVoiceTurnEvents";
 import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
 import {
   ref,
@@ -457,7 +458,19 @@ const {
 const isUserVoice = computed(
   () => voice.userSpeaking?.value === true && ['ACTIVE', 'PROCESSING'].includes(voice.state.value),
 );
-watch(isUserVoice, (val) => {
+// Sự kiện lượt nói của lõi (nếu có) đè lên tín hiệu cục bộ.
+const voiceTurn = useVoiceTurnEvents({
+  userVoice: isUserVoice,
+  thinking: isThinking,
+  speaking: isSpeaking,
+  onUserText: (text) => onUserWords(text),
+  onReplyClause: (text, emotion) => {
+    if (emotion) applyAvatarEmotion(emotion, { skipClip: true });
+    engineRef.value?.setSpeechText?.(text);
+    avatarSituations.onSpokenText(`${text} `);
+  },
+});
+watch(voiceTurn.listening, (val) => {
   engineRef.value?.setListening?.(val);
 });
 
@@ -479,14 +492,14 @@ const monitorTravel = useMonitorTravel({
 });
 const isChangingMonitor = monitorTravel.isCrossing;
 
-watch(isSpeaking, (val) => {
+watch(voiceTurn.speaking, (val) => {
   engineRef.value?.setSpeaking?.(val);
 });
 
 watch(engineRef, (engine) => {
   if (!engine) return;
-  engine.setListening?.(isUserVoice.value);
-  engine.setSpeaking?.(isSpeaking.value);
+  engine.setListening?.(voiceTurn.listening.value);
+  engine.setSpeaking?.(voiceTurn.speaking.value);
   engine.setPending?.(isAwaitingUser());
 });
 
@@ -525,7 +538,7 @@ const streamBatcher = new StreamBatcher<Message>({
     }
     if (chunk.length > 0) {
       feedAvatarSpokenText(chunk);
-      avatarSituations.onSpokenText(chunk);
+      if (!voiceTurn.hasClauses()) avatarSituations.onSpokenText(chunk);
     }
     return chunk.replace(/\n/g, '<br/>');
   },
@@ -848,6 +861,8 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       }
     } else if (data.event === 'vision_inspect_clear') {
       engineRef.value?.clearInspection?.();
+    } else if (voiceTurn.handle(data.event ?? '', data.payload)) {
+      // voice:state / voice:user_text / voice:reply_clause đã xử lý ở useVoiceTurnEvents.
     } else if (data.event === 'voice:route_changed') {
       // D22: cốc đang giữ tuyến thoại thì tắt hẳn track micro trên máy tính (tắt đèn OS)
       // và xả loa desktop; khi cốc rời đi thì mở lại mic nếu trước đó đang thu.
