@@ -10,6 +10,7 @@
 import { useAvatarGround } from "./composables/useAvatarGround";
 import { useAvatarSituations } from "./composables/useAvatarSituations";
 import { useVoiceTurnEvents } from "./composables/useVoiceTurnEvents";
+import { AVATAR_ACTIONS } from "./utils/avatarControlTags";
 import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
 import {
   ref,
@@ -464,9 +465,12 @@ const voiceTurn = useVoiceTurnEvents({
   thinking: isThinking,
   speaking: isSpeaking,
   onUserText: (text) => onUserWords(text),
-  onReplyClause: (text, emotion) => {
+  onReplyClause: (text, emotion, action) => {
     if (emotion) applyAvatarEmotion(emotion, { skipClip: true });
-    engineRef.value?.setSpeechText?.(text);
+    // Như thẻ điều khiển của model: vẫn phải qua bộ điều phối.
+    const known = AVATAR_ACTIONS.find((a) => a === action);
+    if (known) handleAvatarControl({ type: 'action', value: known });
+    engineRef.value?.setSpeechText?.(text, undefined, true);
     avatarSituations.onSpokenText(`${text} `);
   },
 });

@@ -104,7 +104,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_SPEAKING'; active: boolean }
-  | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number }
+  | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number; clause?: boolean }
   | { type: 'SET_SPEECH_GESTURES_ENABLED'; enabled: boolean }
   | { type: 'NOTIFY_USER_SPEECH_PAUSE'; pauseDurationMs?: number }
   | { type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY'; pauseDurationMs?: number }
@@ -555,7 +555,7 @@ export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
   // Lifecycle & High-Resolution Clock Sync APIs
   setListening: (active: boolean) => void;
   setSpeaking: (active: boolean) => void;
-  setSpeechText: (text: string, durationMs?: number) => void;
+  setSpeechText: (text: string, durationMs?: number, clause?: boolean) => void;
   setSpeechGesturesEnabled: (enabled: boolean) => void;
   initBridge: (canvasEl?: HTMLCanvasElement | null, width?: number, height?: number) => boolean;
   syncClock: (clockOffset: number) => void;
@@ -1759,11 +1759,11 @@ export function useAvatarWorkerBridge(
     }
   }
 
-  function setSpeechText(text: string, durationMs?: number): void {
+  function setSpeechText(text: string, durationMs?: number, clause?: boolean): void {
     if (isWorkerActive.value) {
-      postToWorker({ type: 'SET_SPEECH_TEXT', text, durationMs });
+      postToWorker({ type: 'SET_SPEECH_TEXT', text, durationMs, clause });
     } else if (fallbackModel) {
-      fallbackModel.setSpeechText?.(text, durationMs);
+      fallbackModel.setSpeechText?.(text, durationMs, clause);
     }
   }
 

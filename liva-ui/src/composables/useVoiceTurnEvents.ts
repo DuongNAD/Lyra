@@ -13,7 +13,7 @@ export interface UseVoiceTurnEventsOptions {
   thinking: Ref<boolean>;
   speaking: Ref<boolean>;
   onUserText: (text: string) => void;
-  onReplyClause: (text: string, emotion?: string) => void;
+  onReplyClause: (text: string, emotion?: string, action?: string) => void;
 }
 
 export function useVoiceTurnEvents(options: UseVoiceTurnEventsOptions) {
@@ -39,10 +39,10 @@ export function useVoiceTurnEvents(options: UseVoiceTurnEventsOptions) {
       if (event === 'voice:user_text') {
         options.onUserText(data.text);
       } else {
-        const { emotion, seq_id: seqId } = data;
+        const { emotion, action, seq_id: seqId } = data;
         if (typeof seqId !== 'number' || (emotion !== undefined && typeof emotion !== 'string')) return true;
         clausesSeen.value = true;
-        options.onReplyClause(data.text, emotion);
+        options.onReplyClause(data.text, emotion, typeof action === 'string' ? action : undefined);
       }
     }
     latestEpoch = epoch;

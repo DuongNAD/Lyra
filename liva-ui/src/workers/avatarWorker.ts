@@ -200,7 +200,7 @@ export type AvatarWorkerInbound =
   | { type: 'SET_THINKING'; active: boolean }
   | { type: 'SET_LISTENING'; active: boolean }
   | { type: 'SET_SPEAKING'; active: boolean }
-  | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number }
+  | { type: 'SET_SPEECH_TEXT'; text: string; durationMs?: number; clause?: boolean }
   | { type: 'SET_SPEECH_GESTURES_ENABLED'; enabled: boolean }
   | { type: 'NOTIFY_USER_SPEECH_PAUSE'; pauseDurationMs?: number }
   | { type: 'NOTIFY_SPEECH_SEGMENT_BOUNDARY'; pauseDurationMs?: number }
@@ -2223,7 +2223,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     }
 
     case 'SET_SPEECH_TEXT': {
-      speechGestureLayer.notifySpeechText(msg.text, msg.durationMs);
+      speechGestureLayer.notifySpeechText(msg.text, msg.durationMs, msg.clause);
       break;
     }
 

@@ -39,7 +39,10 @@ describe('useVoiceTurnEvents', () => {
     turn.handle('voice:state', { turn_epoch: 3, state: 'speaking' });
     turn.handle('voice:reply_clause', { turn_epoch: 3, seq_id: 0, text: 'mình ở đây.', emotion: 'relaxed' });
     turn.handle('voice:reply_clause', { turn_epoch: 3, seq_id: 1, text: 'nghe bạn đây.' });
-    expect(onReplyClause.mock.calls).toEqual([['mình ở đây.', 'relaxed'], ['nghe bạn đây.', undefined]]);
+    expect(onReplyClause.mock.calls).toEqual([['mình ở đây.', 'relaxed', undefined], ['nghe bạn đây.', undefined, undefined]]);
+    turn.handle('voice:reply_clause', { turn_epoch: 3, seq_id: 2, text: 'chào bạn.', action: 'wave' });
+    turn.handle('voice:reply_clause', { turn_epoch: 3, seq_id: 3, text: 'nhé.', action: 7 });
+    expect(onReplyClause.mock.calls.slice(2)).toEqual([['chào bạn.', undefined, 'wave'], ['nhé.', undefined, undefined]]);
     expect(turn.hasClauses()).toBe(true);
     turn.handle('voice:state', { turn_epoch: 4, state: 'user_speaking', reason: 'barge_in' });
     expect([turn.listening.value, turn.speaking.value, turn.hasClauses()]).toEqual([true, false, false]);

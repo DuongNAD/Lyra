@@ -177,7 +177,7 @@ export interface Use3DModelReturn {
   setThinking: (active: boolean) => void;
   setListening?: (active: boolean) => void;
   setSpeaking?: (active: boolean) => void;
-  setSpeechText?: (text: string, durationMs?: number) => void;
+  setSpeechText?: (text: string, durationMs?: number, clause?: boolean) => void;
   setSpeechGesturesEnabled?: (enabled: boolean) => void;
   setVisemeTimeline?: (turnEpoch: number, cues: VisemeCue[]) => void;
   notifyUserSpeechPause?: (pauseDurationMs?: number) => void;
@@ -2494,8 +2494,8 @@ export function use3DModel(
       }
       animation.setSpeaking?.(active);
     },
-    setSpeechText: (text: string, durationMs?: number) => {
-      speechGestureLayer.notifySpeechText(text, durationMs);
+    setSpeechText: (text: string, durationMs?: number, clause?: boolean) => {
+      speechGestureLayer.notifySpeechText(text, durationMs, clause);
     },
     setSpeechGesturesEnabled: (enabled: boolean) => {
       speechGestureLayer.setEnabled(enabled);
