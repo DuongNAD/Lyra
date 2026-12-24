@@ -1230,9 +1230,14 @@ mod tests {
     /// Chạy đồ thị thoại thật, đợi `chat_completion` mở dòng `turn_ledger`, rồi
     /// `abort()` lúc `k = 0` như `WebRTCActor::cancel_active_operations`. Trả
     /// `(ended_at, outcome, err_kind, partial_reply)` của dòng sổ sau khi đóng.
+    #[allow(clippy::await_holding_lock)]
     async fn chay_do_thi_abort_k0(
         barge_in: bool,
     ) -> (Option<i64>, Option<String>, Option<String>, Option<String>) {
+        // Cờ huỷ là toàn cục: bài khác bật nó giữa chừng thì lý do huỷ ghi vào sổ sẽ sai.
+        let _cancel_lock = crate::llm::engine::CANCEL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let state_shared = state_khong_co_embedder();
         let scope = ConversationMemoryScope::new("test_user", "c31c_k0_conv").unwrap();
         let (tx, _rx) = mpsc::channel(16);
