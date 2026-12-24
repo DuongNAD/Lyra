@@ -144,7 +144,7 @@ import {
 import { limitHumanoidArms } from '../utils/avatarArmLimits';
 import { createButterfly } from '../utils/avatarButterfly';
 import { createHairBlow } from '../utils/avatarHairBlow';
-import { createOutfitScan, mirrorPose, OUTFIT_SCAN_SECONDS, setClipping, texturesOf, type OutfitScan } from '../utils/avatarOutfitScan';
+import { createOutfitScan, mirrorPose, OUTFIT_SCAN_SECONDS, OUTFIT_SCAN_STYLES, setClipping, texturesOf, type OutfitScan } from '../utils/avatarOutfitScan';
 import {
   createConversationalBehaviorController,
   type ConversationalBehaviorSample,
@@ -1752,6 +1752,8 @@ interface OutfitChange {
   readonly done: () => void;
 }
 let outfitChange: OutfitChange | null = null;
+/** Vòng quét đang có trong cảnh, kể cả lúc còn chuẩn bị. */
+let outfitScan: OutfitScan | null = null;
 
 /** Mặc xong thì khoe: vui, nhún nhảy, xem tay áo. Lần lượt để không lặp. */
 const OUTFIT_REACTIONS: readonly GestureName[] = ['happy', 'fidget_sway', 'fidget_check_hand', 'hands_on_hips'];
@@ -1795,13 +1797,16 @@ async function changeOutfit(incoming: VRM, gltfScene: THREE.Object3D, modelPath:
   applyAvatarTexturePolicy(incoming.scene, active, activeRenderProfile);
   for (const texture of texturesOf(incoming.scene)) {
     await nextFrame();
-    if (isDisposed) return;
+    if (isDisposed) {
+      deepDispose(incoming.scene);
+      return;
+    }
     active.initTexture(texture);
   }
-  const scan = createOutfitScan(avatarRoot);
+  const scan = outfitScan = createOutfitScan(avatarRoot, OUTFIT_SCAN_STYLES[outfitsWorn % OUTFIT_SCAN_STYLES.length]);
   active.localClippingEnabled = true;
   await active.compileAsync(incoming.scene, camera, scene);
-  await setClipping(incoming.scene, scan.keepBelow);
+  await setClipping(incoming.scene, scan.keepNew);
   await active.compileAsync(incoming.scene, camera, scene);
   await active.compileAsync(scan.group, camera, scene);
   // Lần vẽ đầu mới đẩy lưới lên GPU: cho vẽ từng mảnh một, còn đang bị cắt sạch nên chưa ai thấy.
@@ -1826,7 +1831,7 @@ async function changeOutfit(incoming: VRM, gltfScene: THREE.Object3D, modelPath:
     deepDispose(incoming.scene);
     return;
   }
-  await setClipping(vrm.scene, scan.keepAbove, nextFrame);
+  await setClipping(vrm.scene, scan.keepOld, nextFrame);
   // Cửa sổ bị che hay mất ảnh giữa chừng thì vòng vẽ dừng: hết giờ vẫn đổi xong, không treo lượt nạp sau.
   await new Promise<void>((done) => {
     outfitChange = { incoming, scan, done };
@@ -1847,6 +1852,7 @@ async function changeOutfit(incoming: VRM, gltfScene: THREE.Object3D, modelPath:
   if (old) avatarRoot.remove(old.scene);
   await nextFrame();
   scan.dispose();
+  outfitScan = null;
   await setClipping(incoming.scene, null, nextFrame);
   if (old) deepDispose(old.scene);
   announceModel();
@@ -1895,6 +1901,9 @@ async function loadVRMModel(modelPath: string): Promise<void> {
             // Chuẩn bị hỏng giữa chừng: bỏ bộ mới, nhân vật cũ vẫn trên màn.
             avatarRoot.remove(loadedVRM.scene);
             deepDispose(loadedVRM.scene);
+            outfitScan?.dispose();
+            outfitScan = null;
+            if (vrm) void setClipping(vrm.scene, null);
             reject(error instanceof Error ? error : new Error(String(error)));
           });
           return;

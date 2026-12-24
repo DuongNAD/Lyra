@@ -7,6 +7,7 @@ interface MockExpressionManager {
   setValue: ReturnType<typeof vi.fn>;
   getValue: ReturnType<typeof vi.fn>;
   getExpression?: ReturnType<typeof vi.fn>;
+  expressions: unknown[];
 }
 
 interface MockBoneNode {
@@ -23,6 +24,8 @@ interface MockVrmInstance {
   };
   humanoid: {
     getNormalizedBoneNode: (name: string) => MockBoneNode | null;
+    normalizedHumanBones: Record<string, unknown>;
+    normalizedRestPose: Record<string, unknown>;
   };
   expressionManager: MockExpressionManager;
   lookAt: {
@@ -49,6 +52,8 @@ const mockRendererSetClearColor = vi.fn<() => void>();
 const mockRendererSetPixelRatio = vi.fn<() => void>();
 const mockRendererSetSize = vi.fn<() => void>();
 let mockRendererShouldThrow = false;
+/** Có thì worker đổi đồ bằng vòng quét; mặc định không có nên thay thẳng. */
+let mockCompileAsync: ReturnType<typeof vi.fn> | undefined;
 let lastWebGLRendererParams: Record<string, unknown> | undefined;
 
 let mockDeltaQueue: number[] = [0.016];
@@ -119,9 +124,12 @@ function createMockVrm(): MockVrmInstance {
     },
     humanoid: {
       getNormalizedBoneNode: (name: string) => bones[name] ?? null,
+      normalizedHumanBones: {},
+      normalizedRestPose: {},
     },
     expressionManager: {
       values,
+      expressions: [],
       setValue: vi.fn((name: string, val: number) => {
         values[name] = val;
       }),
@@ -151,6 +159,8 @@ vi.mock('three', async () => {
     render = mockRendererRender;
     dispose = mockRendererDispose;
     forceContextLoss = mockRendererForceContextLoss;
+    compileAsync = mockCompileAsync;
+    initTexture = vi.fn();
 
     constructor(params?: Record<string, unknown>) {
       if (mockRendererShouldThrow) {
@@ -238,6 +248,8 @@ vi.mock('../../composables/useAvatarAnimation', async () => {
 vi.mock('../../composables/mixamoClipLoader', () => ({
   loadMixamoAnimationSet: (...args: unknown[]) => mockLoadMixamoAnimationSet(...args),
   nextFrame: () => Promise.resolve(),
+  DEFAULT_FULL_AVATAR_CLIP_PATHS: {},
+  getPreferredClipPaths: () => ({}),
 }));
 
 async function dispatchWorkerMessage(msg: AvatarWorkerInbound): Promise<void> {
@@ -261,6 +273,7 @@ describe('avatarWorker.ts', () => {
     mockDeltaQueue = [0.016];
     mockLoadBehavior = 'ok';
     mockRendererShouldThrow = false;
+    mockCompileAsync = undefined;
     lastWebGLRendererParams = undefined;
     latestVrm = null;
     mockSupportedExpressions = null;
@@ -375,6 +388,67 @@ describe('avatarWorker.ts', () => {
     expect(mockPostMessage).toHaveBeenCalledWith({ type: 'GRAPHICS_LOST' });
     listeners.webglcontextrestored?.();
     expect(mockPostMessage).toHaveBeenCalledWith({ type: 'GRAPHICS_RESET' });
+  });
+
+  describe('đổi đồ bằng vòng quét', () => {
+    const disposed = (instance: MockVrmInstance | null) => {
+      let count = 0;
+      instance?.scene.traverse((o) => { count += (o as { geometry: { dispose: ReturnType<typeof vi.fn> } }).geometry.dispose.mock.calls.length; });
+      return count > 0;
+    };
+    const loads = () => mockPostMessage.mock.calls.filter(([m]) => m.type === 'MODEL_LOADED').length;
+
+    async function wear(modelPath: string): Promise<number> {
+      let finished = false;
+      const done = dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath }).then(() => { finished = true; });
+      let frames = 0;
+      while (!finished && frames < 400) {
+        for (let i = 0; i < 40; i++) await Promise.resolve();
+        nowMs += 50;
+        for (const cb of rafQueue.splice(0)) cb(nowMs);
+        frames += 1;
+      }
+      await done;
+      return frames;
+    }
+
+    beforeEach(async () => {
+      mockCompileAsync = vi.fn().mockResolvedValue(undefined);
+      mockDeltaQueue = [0.05];
+      mockLoadMixamoAnimationSet.mockResolvedValue({ clips: { idle: { name: 'idle' } }, failures: {} });
+      await dispatchWorkerMessage({ type: 'INIT', canvas: {} as OffscreenCanvas, width: 800, height: 600, dpr: 1 });
+      await wear('/a.vrm');
+    });
+
+    it('giữ người cũ tới khi quét xong rồi mới dọn; mặc lại bộ cũ thì không tính lại clip', async () => {
+      const first = latestVrm;
+      const frames = await wear('/b.vrm');
+      // 1,7 giây quét ở 0,05 giây mỗi khung.
+      expect(frames).toBeGreaterThanOrEqual(34);
+      expect(disposed(first)).toBe(true);
+      expect(disposed(latestVrm)).toBe(false);
+      expect(loads()).toBe(2);
+
+      const parsed = mockLoadMixamoAnimationSet.mock.calls.length;
+      await wear('/c.vrm');
+      expect(mockLoadMixamoAnimationSet.mock.calls.length).toBe(parsed + 1);
+      await wear('/b.vrm');
+      expect(mockLoadMixamoAnimationSet.mock.calls.length).toBe(parsed + 1);
+      expect(loads()).toBe(4);
+    });
+
+    it('bộ mới hỏng lúc chuẩn bị thì người cũ vẫn đứng đó, báo lỗi một lần, lần sau vẫn đổi được', async () => {
+      const first = latestVrm;
+      mockCompileAsync?.mockRejectedValueOnce(new Error('shader hỏng'));
+      await wear('/b.vrm');
+      expect(disposed(first)).toBe(false);
+      expect(disposed(latestVrm)).toBe(true);
+      expect(mockPostMessage.mock.calls.filter(([m]) => m.type === 'ERROR')).toHaveLength(1);
+
+      await wear('/b.vrm');
+      expect(disposed(first)).toBe(true);
+      expect(loads()).toBe(2);
+    });
   });
 
   it('xử lý INIT (không model, có model, lỗi WebGL), LOAD_MODEL và LOAD_ANIMATIONS', async () => {

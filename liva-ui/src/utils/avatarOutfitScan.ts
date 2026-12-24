@@ -1,9 +1,10 @@
 /**
- * Hoạt cảnh thay đồ: một vòng sáng quét từ chân lên đầu, dưới vòng đã là bộ mới, trên vòng còn bộ cũ.
+ * Hoạt cảnh thay đồ: một vòng sáng quét dọc người, phía vòng đã đi qua là bộ mới, phía trước vòng còn bộ cũ.
+ * Có vài kiểu quét ({@link OUTFIT_SCAN_STYLES}) để đổi nhiều lần không lặp.
  *
  * Mỗi bộ đồ là một tệp VRM trọn vẹn nên lúc quét có hai nhân vật chồng khít nhau trong cảnh. Nhân vật cũ vẫn
  * do mọi lớp động tác điều khiển; nhân vật mới chép tư thế, nét mặt và hướng nhìn từng khung ({@link mirrorPose}),
- * nên hết vòng quét đổi vai không giật. Phần thấy được chia bằng mặt cắt ngang của three (`clippingPlanes`).
+ * nên hết vòng quét đổi vai không giật. Phần thấy được chia bằng mặt cắt của three (`clippingPlanes`).
  */
 import * as THREE from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
@@ -14,8 +15,23 @@ const SCAN_FROM = -0.04;
 const SCAN_TO = 1.72;
 const RING_RADIUS = 0.4;
 const SPARKS = 48;
-const COLOR = new THREE.Color(0x4ff0ff);
-const ACCENT = new THREE.Color(0xff4fd8);
+
+export interface OutfitScanStyle {
+  readonly color: number;
+  readonly accent: number;
+  /** Quét từ đầu xuống chân. */
+  readonly downward?: boolean;
+  /** Độ nghiêng của vòng, rad. */
+  readonly tilt?: number;
+}
+
+/** Dùng lần lượt. */
+export const OUTFIT_SCAN_STYLES: readonly OutfitScanStyle[] = [
+  { color: 0x4ff0ff, accent: 0xff4fd8 },
+  { color: 0xff5fd2, accent: 0x5fe6ff, downward: true },
+  { color: 0xc8ff4f, accent: 0x4ff0ff, tilt: 0.38 },
+  { color: 0xffb347, accent: 0xff4f7a, downward: true, tilt: -0.3 },
+];
 
 type MaterialOwner = THREE.Object3D & { material?: THREE.Material | THREE.Material[] };
 
@@ -105,11 +121,13 @@ void main(){
   gl_FragColor = vec4(uColor * smoothstep(1.0, 0.1, r) * 0.16 * wave * uFade, 1.0);
 }`;
 
-function glow(fragmentShader: string): THREE.ShaderMaterial {
+function glow(fragmentShader: string, style: OutfitScanStyle): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: RING_VERTEX,
     fragmentShader,
-    uniforms: { uColor: { value: COLOR }, uAccent: { value: ACCENT }, uTime: { value: 0 }, uFade: { value: 0 } },
+    uniforms: {
+      uColor: { value: new THREE.Color(style.color) }, uAccent: { value: new THREE.Color(style.accent) }, uTime: { value: 0 }, uFade: { value: 0 },
+    },
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     transparent: true,
@@ -120,18 +138,20 @@ function glow(fragmentShader: string): THREE.ShaderMaterial {
 export interface OutfitScan {
   /** Nằm trong gốc nhân vật (`avatarRoot`) nên theo cỡ và vị trí của nhân vật. */
   readonly group: THREE.Group;
-  readonly keepBelow: THREE.Plane;
-  readonly keepAbove: THREE.Plane;
+  /** Mặt cắt cho nhân vật mới: chỉ để lại phía vòng đã đi qua. */
+  readonly keepNew: THREE.Plane;
+  readonly keepOld: THREE.Plane;
   /** Chạy tiếp một khung; `true` khi đã quét xong. */
   update(deltaSeconds: number): boolean;
   dispose(): void;
 }
 
 /** Vòng quét và hai mặt cắt đi cùng; người gọi gán mặt cắt cho hai nhân vật bằng {@link setClipping}. */
-export function createOutfitScan(root: THREE.Object3D, seconds = OUTFIT_SCAN_SECONDS): OutfitScan {
+export function createOutfitScan(root: THREE.Object3D, style: OutfitScanStyle = OUTFIT_SCAN_STYLES[0]): OutfitScan {
   const group = new THREE.Group();
+  group.rotation.z = style.tilt ?? 0;
   root.add(group);
-  const lights = [glow(RING_FRAGMENT), glow(DISC_FRAGMENT)] as const;
+  const lights = [glow(RING_FRAGMENT, style), glow(DISC_FRAGMENT, style)] as const;
   const ringGeometry = new THREE.CylinderGeometry(RING_RADIUS, RING_RADIUS, 0.12, 48, 1, true);
   const discGeometry = new THREE.CircleGeometry(RING_RADIUS, 40);
   const ring = new THREE.Mesh(ringGeometry, lights[0]);
@@ -146,7 +166,7 @@ export function createOutfitScan(root: THREE.Object3D, seconds = OUTFIT_SCAN_SEC
   const sparkGeometry = new THREE.BufferGeometry();
   sparkGeometry.setAttribute('position', positions);
   const sparkMaterial = new THREE.PointsMaterial({
-    color: COLOR, size: 0.014, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false,
+    color: new THREE.Color(style.color), size: 0.014, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false,
   });
   for (const part of [ring, disc, new THREE.Points(sparkGeometry, sparkMaterial)]) {
     part.frustumCulled = false;
@@ -155,26 +175,34 @@ export function createOutfitScan(root: THREE.Object3D, seconds = OUTFIT_SCAN_SEC
   group.visible = false;
 
   // Chưa quét: cắt sạch nhân vật mới, giữ nguyên nhân vật cũ.
-  const keepBelow = new THREE.Plane(new THREE.Vector3(0, -1, 0), -1e4);
-  const keepAbove = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e4);
+  const keepNew = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1e4);
+  const keepOld = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e4);
+  // Vòng nghiêng phải đi xa hơn ở hai đầu mới quét hết cả hai bên người.
+  const margin = Math.abs(Math.tan(style.tilt ?? 0)) * RING_RADIUS;
+  const from = style.downward ? SCAN_TO + margin : SCAN_FROM - margin;
+  const to = style.downward ? SCAN_FROM - margin : SCAN_TO + margin;
+  const ahead = new THREE.Vector3();
+  const centre = new THREE.Vector3();
   let elapsed = 0;
 
   function place(progress: number) {
-    const height = SCAN_FROM + (SCAN_TO - SCAN_FROM) * progress;
-    group.position.y = height;
-    const worldY = root.position.y + height * root.scale.y;
-    keepBelow.constant = worldY;
-    keepAbove.constant = -worldY;
+    group.position.y = from + (to - from) * progress;
+    group.updateWorldMatrix(true, false);
+    const world = group.matrixWorld as THREE.Matrix4;
+    centre.setFromMatrixPosition(world);
+    ahead.set(0, style.downward ? -1 : 1, 0).transformDirection(world);
+    keepOld.setFromNormalAndCoplanarPoint(ahead, centre);
+    keepNew.setFromNormalAndCoplanarPoint(ahead.negate(), centre);
   }
 
   return {
     group,
-    keepBelow,
-    keepAbove,
+    keepNew,
+    keepOld,
     update(deltaSeconds) {
       elapsed += deltaSeconds;
       group.visible = true;
-      const t = Math.min(1, elapsed / seconds);
+      const t = Math.min(1, elapsed / OUTFIT_SCAN_SECONDS);
       // Vào ra êm, giữa đều tay.
       place(t * t * (3 - 2 * t));
       const fade = Math.min(1, t / 0.08, (1 - t) / 0.1);
@@ -192,7 +220,7 @@ export function createOutfitScan(root: THREE.Object3D, seconds = OUTFIT_SCAN_SEC
     },
     dispose() {
       // Mặt cắt còn gán trên nhân vật mới tới khi được gỡ: để nó không cắt gì nữa.
-      keepBelow.constant = 1e4;
+      keepNew.constant = 1e4;
       root.remove(group);
       for (const resource of [ringGeometry, discGeometry, sparkGeometry, sparkMaterial, ...lights]) resource.dispose();
     },

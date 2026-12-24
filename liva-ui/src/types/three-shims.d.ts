@@ -101,6 +101,8 @@ declare module "three" {
     crossVectors: (a: Vector3, b: Vector3) => this;
     applyAxisAngle: (axis: Vector3, angle: number) => this;
     lengthSq: () => number;
+    setFromMatrixPosition: (m: Matrix4) => this;
+    transformDirection: (m: Matrix4) => this;
     unproject: (camera: PerspectiveCamera) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
     clone: () => Vector3;
@@ -174,6 +176,8 @@ declare module "three" {
     constructor(normal?: Vector3, constant?: number);
     normal: Vector3;
     constant: number;
+    distanceToPoint: (point: Vector3) => number;
+    setFromNormalAndCoplanarPoint: (normal: Vector3, point: Vector3) => this;
   }
 
   export class AnimationMixer {

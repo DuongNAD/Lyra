@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import { describe, expect, it, vi } from 'vitest';
-import { createOutfitScan, mirrorPose, OUTFIT_SCAN_SECONDS, setClipping } from '../../src/utils/avatarOutfitScan';
+import { createOutfitScan, mirrorPose, OUTFIT_SCAN_SECONDS, OUTFIT_SCAN_STYLES, setClipping } from '../../src/utils/avatarOutfitScan';
 
 function fakeVrm(hipsY: number, expressions: string[]) {
   const nodes = { hips: new THREE.Object3D(), head: new THREE.Object3D() };
@@ -46,28 +46,34 @@ describe('hoạt cảnh thay đồ', () => {
     expect(to.vrm.lookAt!.yaw).toBe(12);
   });
 
-  it('chưa quét thì bộ mới bị cắt sạch; quét từ dưới lên; xong thì không cắt gì', () => {
-    const root = new THREE.Object3D();
-    root.position.y = 0.5;
-    root.scale.setScalar(0.5);
-    const scan = createOutfitScan(root);
-    const shows = (y: number) => ({
-      moi: scan.keepBelow.distanceToPoint(new THREE.Vector3(0, y, 0)) >= 0,
-      cu: scan.keepAbove.distanceToPoint(new THREE.Vector3(0, y, 0)) >= 0,
-    });
-    const foot = 0.52;
-    const head = 1.25;
-    expect([shows(foot), shows(head)]).toEqual([{ moi: false, cu: true }, { moi: false, cu: true }]);
+  it.each(OUTFIT_SCAN_STYLES.map((style, i) => [i, style] as const))(
+    'kiểu quét %i: chưa quét thì bộ mới bị cắt sạch, nửa chừng thì mỗi bộ một phía, xong thì chỉ còn bộ mới',
+    (_, style) => {
+      const root = new THREE.Object3D();
+      root.position.y = 0.5;
+      root.scale.setScalar(0.5);
+      const scan = createOutfitScan(root, style);
+      const shows = (x: number, y: number) => {
+        const point = new THREE.Vector3(x, 0.5 + y * 0.5, 0);
+        return { moi: scan.keepNew.distanceToPoint(point) >= 0, cu: scan.keepOld.distanceToPoint(point) >= 0 };
+      };
+      // Mũi chân, đỉnh đầu, hai bên vai.
+      const body = [[0, 0], [0, 1.6], [-0.3, 1.3], [0.3, 1.3]] as const;
+      const seen = () => body.map(([x, y]) => shows(x, y));
+      expect(seen().every(({ moi, cu }) => cu && !moi)).toBe(true);
 
-    expect(scan.update(OUTFIT_SCAN_SECONDS / 2)).toBe(false);
-    expect([shows(foot), shows(head)]).toEqual([{ moi: true, cu: false }, { moi: false, cu: true }]);
+      expect(scan.update(OUTFIT_SCAN_SECONDS / 2)).toBe(false);
+      const [foot, head] = seen();
+      expect(foot).toEqual(style.downward ? { moi: false, cu: true } : { moi: true, cu: false });
+      expect(head).toEqual(style.downward ? { moi: true, cu: false } : { moi: false, cu: true });
 
-    expect(scan.update(OUTFIT_SCAN_SECONDS / 2)).toBe(true);
-    expect([shows(foot), shows(head)]).toEqual([{ moi: true, cu: false }, { moi: true, cu: false }]);
-    scan.dispose();
-    expect(shows(5).moi).toBe(true);
-    expect(root.children).toHaveLength(0);
-  });
+      expect(scan.update(OUTFIT_SCAN_SECONDS / 2)).toBe(true);
+      expect(seen().every(({ moi, cu }) => moi && !cu)).toBe(true);
+      scan.dispose();
+      expect(scan.keepNew.distanceToPoint(new THREE.Vector3(0, 5, 0))).toBeGreaterThan(0);
+      expect(root.children).toHaveLength(0);
+    },
+  );
 
   it('gỡ mặt cắt lần lượt, nghỉ sau mỗi vật liệu', async () => {
     const root = new THREE.Object3D();
