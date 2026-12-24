@@ -922,7 +922,12 @@ pub async fn recall_context_scoped(
     query: &str,
     scope: &ConversationMemoryScope,
 ) -> Option<String> {
-    recall_context_scoped_with_graph(state, query, scope, l3_graph_recall_enabled()).await
+    let memories =
+        recall_context_scoped_with_graph(state, query, scope, l3_graph_recall_enabled()).await;
+    match (super::clock::clock_line(query), memories) {
+        (Some(clock), Some(memories)) => Some(format!("{clock}\n{memories}")),
+        (clock, memories) => clock.or(memories),
+    }
 }
 
 pub async fn recall_context_scoped_with_graph(
