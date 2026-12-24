@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
-import { ref } from 'vue';
+import { defineComponent, h, KeepAlive, ref } from 'vue';
 import ReportsView from '../../ReportsView.vue';
 
 const invokeMock = vi.fn();
@@ -193,5 +193,28 @@ describe('ReportsView.vue', () => {
     await wrapper.find('[data-test="report-item"]').trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-test="detail"]').text()).toContain('đang bị khoá');
+  });
+
+  it('LD12-16: tải lại báo cáo khi kích hoạt lại trong KeepAlive (onActivated)', async () => {
+    setup();
+    const visible = ref(true);
+    const Host = defineComponent({
+      setup() {
+        return () => h(KeepAlive, null, { default: () => (visible.value ? h(ReportsView) : null) });
+      },
+    });
+    const wrapper = mount(Host);
+    await flushPromises();
+    const initialCalls = callsOf('reports:list').length;
+    expect(initialCalls).toBeGreaterThanOrEqual(1);
+
+    // Ẩn rồi hiện lại trong KeepAlive -> phải kích hoạt onActivated và gọi reports:list thêm lần nữa
+    visible.value = false;
+    await flushPromises();
+    visible.value = true;
+    await flushPromises();
+
+    expect(callsOf('reports:list').length).toBeGreaterThan(initialCalls);
+    wrapper.unmount();
   });
 });

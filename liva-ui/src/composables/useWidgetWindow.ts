@@ -1,5 +1,5 @@
 import { createChatShift } from '../utils/widgetStage';
-import { ref, watch, nextTick, type Ref } from 'vue';
+import { ref, watch, nextTick, getCurrentInstance, onUnmounted, type Ref } from 'vue';
 import type { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import type { AvatarEngineApi } from './useWidgetAvatarControl';
 import type { ToolPanelView } from '../types/ui';
@@ -276,6 +276,15 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     },
     { deep: true }
   );
+
+  if (getCurrentInstance()) {
+    onUnmounted(() => {
+      isDragging.value = false;
+      globalThis.document.removeEventListener('mousemove', onDragMove);
+      globalThis.document.removeEventListener('mouseup', onDragEnd);
+      pauseZonesInterval();
+    });
+  }
 
   return {
     dragOffset,

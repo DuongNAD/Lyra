@@ -144,7 +144,7 @@ fn validate_history_config_patch(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_update_config_patch(value: &Value, config_path: &Path) -> Result<(), String> {
+fn validate_update_config_patch(value: &mut Value, config_path: &Path) -> Result<(), String> {
     ensure_config_patch_has_no_secrets(value)?;
     ensure_config_patch_has_no_skills_override(value)?;
     validate_history_config_patch(value)?;
@@ -185,18 +185,74 @@ fn ensure_config_patch_keeps_cup_memory_mode(
     Ok(())
 }
 
+/// Chuẩn hoá đường dẫn mặc định cho `ai.localModelsDir` về dạng tuyệt đối, không chứa `..`
+/// (ví dụ khi chạy từ `liva-native-core/` làm `models_dir_fallback()` trả `"../models/llm"`,
+/// hoặc trên Unix khi không đặt `LIVA_HOME` trả `"./models/llm"`).
+fn default_local_models_dir_string() -> String {
+    let raw = crate::models_dir_fallback();
+    let joined = if raw.is_absolute() {
+        raw
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(raw)
+    } else {
+        raw
+    };
+    let mut normalized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized.to_string_lossy().into_owned()
+}
+
+/// Kiểm tra đường dẫn tương đối theo ổ đĩa Windows (`C:foo`) hoặc gốc thiếu ổ đĩa (`\foo`).
+fn is_ambiguous_relative_path(dir: &str, path: &Path) -> bool {
+    let bytes = dir.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && !matches!(bytes.get(2), Some(b'\\') | Some(b'/'))
+    {
+        return true;
+    }
+    if !path.is_absolute() && dir.starts_with(['/', '\\']) {
+        return true;
+    }
+    let mut has_prefix = false;
+    let mut has_root = false;
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(_) => has_prefix = true,
+            std::path::Component::RootDir => has_root = true,
+            _ => {}
+        }
+    }
+    has_prefix && !has_root
+}
+
 /// `ai.localModelsDir` qua `update_config` phải qua cùng cổng `K246` với Setup: chặn UNC/đường
-/// dẫn thiết bị, ký tự điều khiển, quá dài, thư mục gốc/hệ thống; nếu thư mục đã tồn tại thì kiểm
-/// lại sau `canonicalize` (symlink/junction trỏ ra SMB hay vào thư mục hệ thống). Thư mục chưa
-/// tồn tại vẫn lưu được (UI mặc định có thể chưa có ổ đó).
-fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
+/// dẫn thiết bị, ký tự điều khiển, quá dài, thành phần `..`, dạng tương đối theo ổ đĩa (`C:foo`),
+/// thư mục gốc/hệ thống; với đường dẫn tương đối an toàn (như `./models/llm`), tuyệt đối hoá theo
+/// `current_dir`, tìm tổ tiên tồn tại gần nhất để `canonicalize` và kiểm lại phần đuôi
+/// (chống symlink/junction trỏ ra SMB hay vào thư mục hệ thống kể cả khi thư mục con chưa tồn tại),
+/// rồi **ghi đè giá trị tuyệt đối đã chuẩn hoá vào patch** (không bao giờ lưu chuỗi tương đối thô
+/// để tránh lần khởi động sau có `cwd = System32` đi lọt cổng K246).
+/// Thư mục chưa tồn tại (ví dụ ổ đĩa khác) vẫn lưu được.
+fn validate_models_dir_config_patch(value: &mut Value) -> Result<(), String> {
     let Some(raw) = value.get("ai").and_then(|ai| ai.get("localModelsDir")) else {
         return Ok(());
     };
     let Some(dir) = raw.as_str() else {
         return Err("Field 'ai.localModelsDir' must be a string".to_string());
     };
-    let dir = dir.trim();
+    let dir = dir.trim().to_string();
     if dir.is_empty() {
         return Ok(());
     }
@@ -207,9 +263,64 @@ fn validate_models_dir_config_patch(value: &Value) -> Result<(), String> {
     {
         return Err("Field 'ai.localModelsDir' is too long or has control characters".to_string());
     }
-    super::setup::validate_canonical_models_dir_str(dir)?;
-    if let Ok(canonical) = std::fs::canonicalize(dir) {
-        super::setup::validate_canonical_models_dir_str(&canonical.to_string_lossy())?;
+    super::setup::validate_canonical_models_dir_str(&dir)?;
+    let path = Path::new(&dir);
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+        || dir.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return Err("Field 'ai.localModelsDir' cannot contain '..'".to_string());
+    }
+    if is_ambiguous_relative_path(&dir, path) {
+        return Err(
+            "Field 'ai.localModelsDir' cannot be a drive-relative or root-ambiguous path"
+                .to_string(),
+        );
+    }
+
+    let raw_resolved: PathBuf = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let cwd = std::env::current_dir().map_err(|err| {
+            format!("Field 'ai.localModelsDir' cannot resolve current directory: {err}")
+        })?;
+        cwd.join(path)
+    };
+    let mut resolved = PathBuf::new();
+    for component in raw_resolved.components() {
+        if !matches!(component, std::path::Component::CurDir) {
+            resolved.push(component.as_os_str());
+        }
+    }
+    let mut normalized_abs =
+        super::setup::validate_canonical_models_dir_str(&resolved.to_string_lossy())?;
+
+    let mut existing_ancestor: Option<&Path> = None;
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cursor = Some(resolved.as_path());
+    while let Some(cur) = cursor {
+        if std::fs::symlink_metadata(cur).is_ok() {
+            existing_ancestor = Some(cur);
+            break;
+        }
+        if let Some(name) = cur.file_name() {
+            tail.push(name);
+        }
+        cursor = cur.parent();
+    }
+    if let Some(ancestor) = existing_ancestor {
+        let mut canonical = std::fs::canonicalize(ancestor)
+            .map_err(|err| format!("Field 'ai.localModelsDir' cannot be canonicalized: {err}"))?;
+        for segment in tail.into_iter().rev() {
+            canonical.push(segment);
+        }
+        normalized_abs =
+            super::setup::validate_canonical_models_dir_str(&canonical.to_string_lossy())?;
+    }
+
+    if let Some(ai_obj) = value.get_mut("ai").and_then(Value::as_object_mut) {
+        ai_obj.insert("localModelsDir".to_string(), Value::String(normalized_abs));
     }
     Ok(())
 }
@@ -980,7 +1091,7 @@ fn mac_dinh_ai() -> Value {
         // KHÔNG phải `DEFAULT_MODELS_DIR` (`E:\AI_Models`): đây là giá trị UI
         // hiển thị rồi lưu lại khi người dùng bấm Lưu, nên một ổ đĩa của máy dev
         // sẽ được ghi thẳng vào config của họ.
-        "localModelsDir": crate::models_dir_fallback().to_string_lossy(),
+        "localModelsDir": default_local_models_dir_string(),
         "routerModel": DEFAULT_ROUTER_MODEL,
         "expertModel": DEFAULT_EXPERT_MODEL,
         "mmprojModel": "",
@@ -1005,14 +1116,15 @@ fn get_ai_config() -> Result<Value, String> {
 }
 
 pub fn update_config_at(path: &std::path::Path, payload: &Value) -> Result<Value, String> {
-    validate_update_config_patch(payload, path)?;
-    update_config_file_at(path, payload)?;
+    let mut normalized = payload.clone();
+    validate_update_config_patch(&mut normalized, path)?;
+    update_config_file_at(path, &normalized)?;
     Ok(json!({ "success": true }))
 }
 
-async fn update_config(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
+async fn update_config(state: Arc<AppState>, mut payload: Value) -> Result<Value, String> {
     let path = config_file_path();
-    validate_update_config_patch(&payload, &path)?;
+    validate_update_config_patch(&mut payload, &path)?;
     let reload_ai = payload.get("ai").is_some();
     tokio::task::spawn_blocking(move || update_config_at(&path, &payload))
         .await
@@ -2341,9 +2453,12 @@ mod tests {
         let ai = mac_dinh_ai();
         assert_eq!(ai["routerModel"], DEFAULT_ROUTER_MODEL);
         assert_eq!(ai["mmprojModel"], "");
-        assert_eq!(
-            ai["localModelsDir"],
-            crate::models_dir_fallback().to_string_lossy().to_string()
+        assert_eq!(ai["localModelsDir"], default_local_models_dir_string());
+        let local_models_dir = ai["localModelsDir"].as_str().unwrap_or_default();
+        assert!(
+            std::path::Path::new(local_models_dir).is_absolute()
+                && !local_models_dir.split(['/', '\\']).any(|seg| seg == ".."),
+            "localModelsDir mặc định phải là đường dẫn tuyệt đối sạch, nhận: {local_models_dir}"
         );
         assert_ne!(
             ai["localModelsDir"], DEFAULT_MODELS_DIR,
@@ -3598,11 +3713,136 @@ mod tests {
             &json!({"ai":{"localModelsDir": good,"routerModel":"x.gguf"}}),
         )
         .expect("thư mục cục bộ hợp lệ");
-        // Thư mục chưa tồn tại (mặc định UI) vẫn lưu được.
-        update_config_at(
-            &cfg,
-            &json!({"ai":{"localModelsDir": "/nonexistent-liva-dir/models"}}),
-        )
-        .expect("chưa tồn tại vẫn nhận");
+        // Thư mục tuyệt đối chưa tồn tại (mặc định UI) vẫn lưu được trên mọi HĐH.
+        let nonexistent_abs = dir
+            .path()
+            .join("nonexistent-liva-dir")
+            .join("models")
+            .to_string_lossy()
+            .to_string();
+        update_config_at(&cfg, &json!({"ai":{"localModelsDir": nonexistent_abs}}))
+            .expect("chưa tồn tại vẫn nhận");
+    }
+
+    #[test]
+    fn lg05_512_1_local_models_dir_rejects_parent_traversal_relative_and_symlink_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config.json");
+
+        // 1. Chặn đường dẫn chứa `..` (kể cả đích chưa tồn tại) và đường dẫn tương đối theo ổ đĩa.
+        let parent_inside_tmp = dir
+            .path()
+            .join("sub")
+            .join("..")
+            .join("nonexistent_models_lg05")
+            .to_string_lossy()
+            .to_string();
+        for bad in [
+            r"C:\Users\Public\..\..\Windows\nonexistent_lg05",
+            "/tmp/../etc/nonexistent_lg05",
+            parent_inside_tmp.as_str(),
+            "C:models",
+            "./models/../etc",
+            "../etc",
+        ] {
+            let patch = json!({"ai":{"localModelsDir": bad}});
+            assert!(
+                update_config_at(&cfg, &patch).is_err(),
+                "LG04-512-1: validate_models_dir_config_patch phải chặn đường dẫn '{bad}'"
+            );
+        }
+        assert!(
+            !cfg.exists(),
+            "không được ghi tệp cấu hình khi patch ai.localModelsDir bị từ chối"
+        );
+
+        // 2. Chặn symlink/junction tổ tiên trỏ vào thư mục hệ thống kèm thư mục con chưa tồn tại.
+        struct LinkCleanupGuard(PathBuf);
+        impl Drop for LinkCleanupGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.0);
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let link = dir.path().join("sys_link_lg05");
+        #[cfg(windows)]
+        let link_created = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(r"C:\Windows")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        #[cfg(unix)]
+        let link_created = std::os::unix::fs::symlink("/etc", &link).is_ok();
+
+        let _link_guard = LinkCleanupGuard(link.clone());
+        assert!(
+            link_created,
+            "phải tạo được liên kết/junction thử nghiệm trong tempdir"
+        );
+        let nested_nonexistent = link
+            .join("nonexistent_child_lg05")
+            .to_string_lossy()
+            .to_string();
+        assert!(
+            update_config_at(&cfg, &json!({"ai":{"localModelsDir": nested_nonexistent}})).is_err(),
+            "LG04-512-1: phải canonicalize tổ tiên gần nhất và chặn symlink/junction vào thư mục hệ thống"
+        );
+    }
+
+    #[test]
+    fn lg05_512_1_default_config_and_safe_relative_models_dir_are_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config-default.json");
+
+        // 1. Chính config mặc định do core sinh ra đi qua update_config phải được chấp nhận.
+        let default_cfg = default_config_json();
+        update_config_at(&cfg, &default_cfg)
+            .expect("default_config_json() phải qua được update_config mà không tự từ chối");
+
+        // 2. Đường dẫn tương đối an toàn không chứa `..` (như cấu hình cũ `./models/llm`) vẫn lưu được.
+        for ok_rel in ["./models/llm", "models/llm"] {
+            update_config_at(&cfg, &json!({"ai":{"localModelsDir": ok_rel}})).unwrap_or_else(|e| {
+                panic!("đường dẫn tương đối an toàn '{ok_rel}' bị chặn nhầm: {e}")
+            });
+        }
+
+        // 3. Dạng drive-relative `C:foo` và path traversal `../models/llm` vẫn phải bị từ chối.
+        for bad in ["C:foo", "../models/llm", "./models/../etc"] {
+            assert!(
+                update_config_at(&cfg, &json!({"ai":{"localModelsDir": bad}})).is_err(),
+                "đường dẫn không an toàn '{bad}' phải tiếp tục bị chặn"
+            );
+        }
+    }
+
+    #[test]
+    fn lg05_512_1_relative_models_dir_is_persisted_as_absolute_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("liva-config-abs.json");
+
+        for rel in ["models", "./models/llm"] {
+            update_config_at(&cfg, &json!({"ai":{"localModelsDir": rel}})).unwrap_or_else(|e| {
+                panic!("đường dẫn tương đối an toàn '{rel}' phải lưu được: {e}")
+            });
+            let raw = std::fs::read_to_string(&cfg).expect("đọc lại tệp config vừa lưu");
+            let parsed: Value = serde_json::from_str(&raw).expect("parse config JSON");
+            let stored = parsed["ai"]["localModelsDir"]
+                .as_str()
+                .expect("ai.localModelsDir phải là chuỗi");
+            assert!(
+                Path::new(stored).is_absolute(),
+                "LG05: đường dẫn tương đối '{rel}' sau khi lưu phải được tuyệt đối hoá (tránh lệ thuộc cwd lần chạy sau như System32), nhận: '{stored}'"
+            );
+            assert!(
+                !Path::new(stored).components().any(|c| matches!(
+                    c,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )),
+                "LG05: đường dẫn lưu ra không được còn '.' hay '..', nhận: '{stored}'"
+            );
+        }
     }
 }
