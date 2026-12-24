@@ -101,6 +101,7 @@ export function parseCliArgs(argv, env = process.env) {
     dryRun: false,
     keepStaged: false,
     skipCoreBin: false,
+    skipDiskCheck: false,
     allowCustomCudaArchs: false,
     help: false,
   }
@@ -118,6 +119,7 @@ export function parseCliArgs(argv, env = process.env) {
     else if (arg === '--smoke-e2e') opts.smokeE2e = true
     else if (arg === '--keep-staged') opts.keepStaged = true
     else if (arg === '--skip-core-bin') opts.skipCoreBin = true
+    else if (arg === '--skip-disk-check') opts.skipDiskCheck = true
     else if (arg === '--allow-custom-cudaarchs') opts.allowCustomCudaArchs = true
     else if (arg === '--target-dir') opts.targetDir = next()
     else if (arg === '--temp-dir') opts.tempDir = next()
@@ -147,6 +149,7 @@ export function validatePreflight({
   freeRamGb = null,
   platform = process.platform,
   allowCustomCudaArchs = false,
+  skipDiskCheck = false,
 }) {
   const errors = []
   const warnings = []
@@ -178,22 +181,45 @@ export function validatePreflight({
     errors.push(`--jobs phải là số nguyên trong đoạn 1..=${MAX_BUILD_JOBS} (nhận: ${jobs}) để giữ trần RAM an toàn.`)
   }
 
-  if (typeof targetDriveFreeGb === 'number' && targetDriveFreeGb < MIN_TARGET_DISK_GB) {
-    errors.push(
-      `Ổ build còn ${targetDriveFreeGb.toFixed(2)} GB trống (< ngưỡng bắt buộc ${MIN_TARGET_DISK_GB} GB cho biên dịch multi-arch CUDA).`,
-    )
+  if (typeof targetDriveFreeGb === 'number' && Number.isFinite(targetDriveFreeGb)) {
+    if (targetDriveFreeGb < MIN_TARGET_DISK_GB) {
+      errors.push(
+        `Ổ build còn ${targetDriveFreeGb.toFixed(2)} GB trống (< ngưỡng bắt buộc ${MIN_TARGET_DISK_GB} GB cho biên dịch multi-arch CUDA).`,
+      )
+    }
+  } else if (platform === 'win32') {
+    const msg =
+      'Không đo được dung lượng trống ổ build (PowerShell Get-PSDrive thất bại hoặc đường dẫn thiếu ký tự ổ).'
+    if (skipDiskCheck) {
+      warnings.push(`${msg} Đã bỏ qua theo cờ --skip-disk-check.`)
+    } else {
+      errors.push(`${msg} Hãy sửa lỗi đo đĩa hoặc truyền --skip-disk-check để bỏ qua có chủ đích.`)
+    }
   }
 
-  if (typeof cDriveFreeGb === 'number' && cDriveFreeGb < MIN_C_DISK_GB) {
-    errors.push(
-      `Ổ C: còn ${cDriveFreeGb.toFixed(2)} GB trống (< ngưỡng an toàn ${MIN_C_DISK_GB} GB).`,
-    )
+  if (typeof cDriveFreeGb === 'number' && Number.isFinite(cDriveFreeGb)) {
+    if (cDriveFreeGb < MIN_C_DISK_GB) {
+      errors.push(
+        `Ổ C: còn ${cDriveFreeGb.toFixed(2)} GB trống (< ngưỡng an toàn ${MIN_C_DISK_GB} GB).`,
+      )
+    }
+  } else if (platform === 'win32') {
+    const msg = 'Không đo được dung lượng trống ổ C: (PowerShell Get-PSDrive thất bại).'
+    if (skipDiskCheck) {
+      warnings.push(`${msg} Đã bỏ qua theo cờ --skip-disk-check.`)
+    } else {
+      errors.push(`${msg} Hãy sửa lỗi đo đĩa hoặc truyền --skip-disk-check để bỏ qua có chủ đích.`)
+    }
   }
 
-  if (typeof freeRamGb === 'number' && freeRamGb < MIN_FREE_RAM_GB) {
-    errors.push(
-      `RAM trống hiện tại ${freeRamGb.toFixed(2)} GB (< ngưỡng tối thiểu ${MIN_FREE_RAM_GB} GB trước build/test).`,
-    )
+  if (typeof freeRamGb === 'number' && Number.isFinite(freeRamGb)) {
+    if (freeRamGb < MIN_FREE_RAM_GB) {
+      errors.push(
+        `RAM trống hiện tại ${freeRamGb.toFixed(2)} GB (< ngưỡng tối thiểu ${MIN_FREE_RAM_GB} GB trước build/test).`,
+      )
+    }
+  } else if (platform === 'win32') {
+    errors.push('Không đo được dung lượng RAM trống hiện tại.')
   }
 
   return { ok: errors.length === 0, errors, warnings }
@@ -399,9 +425,79 @@ Tuỳ chọn:
   --report-json <file>       Ghi biên bản kết quả JSON (commit, SHA-256, DLL deps, E2E)
   --keep-staged              Không dọn liva-desktop/src-tauri/cuda-redist sau khi chạy
   --skip-core-bin            Bỏ qua bước biên dịch riêng binary liva-native-core.exe
+  --skip-disk-check          Cho phép tiếp tục khi PowerShell không đo được dung lượng đĩa (mặc định fail-closed)
   --dry-run                  Chỉ kiểm preflight và in kế hoạch các bước, không biên dịch
   --help, -h                 Hiện hướng dẫn này
 `)
+}
+
+/**
+ * Tạm trỏ `ai.localModelsDir` trong `liva-config.json` khi chạy `--smoke-e2e --models-dir`
+ * và luôn hoàn nguyên sạch (kể cả khi thiếu tệp cấu hình ban đầu ENOENT, ném lỗi, hoặc nhận SIGINT/SIGTERM — LD13-10).
+ */
+export function withTemporaryModelsDirConfig(
+  configPath,
+  modelsDir,
+  fn,
+  { signalTarget = process, onSignalExit = (sig) => process.exit(sig === 'SIGINT' ? 130 : 143) } = {},
+) {
+  if (!modelsDir) {
+    return fn()
+  }
+  let originalConfig = null
+  let existed = false
+  let restored = false
+
+  const restore = () => {
+    if (restored) return
+    restored = true
+    try {
+      if (existed && originalConfig !== null) {
+        fs.writeFileSync(configPath, originalConfig, 'utf8')
+      } else if (!existed && fs.existsSync(configPath)) {
+        fs.rmSync(configPath, { force: true })
+      }
+    } catch (err) {
+      console.error(`⚠️ Không hoàn nguyên được ${configPath}: ${err.message}`)
+    }
+  }
+
+  const onSigInt = () => {
+    restore()
+    onSignalExit('SIGINT')
+  }
+  const onSigTerm = () => {
+    restore()
+    onSignalExit('SIGTERM')
+  }
+
+  signalTarget.once('SIGINT', onSigInt)
+  signalTarget.once('SIGTERM', onSigTerm)
+
+  try {
+    try {
+      originalConfig = fs.readFileSync(configPath, 'utf8')
+      existed = true
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        originalConfig = null
+        existed = false
+      } else {
+        throw err
+      }
+    }
+
+    const cfg = existed ? JSON.parse(originalConfig) : {}
+    cfg.ai = cfg.ai || {}
+    cfg.ai.localModelsDir = modelsDir
+    fs.mkdirSync(path.dirname(configPath), { recursive: true })
+    fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8')
+    return fn()
+  } finally {
+    signalTarget.off('SIGINT', onSigInt)
+    signalTarget.off('SIGTERM', onSigTerm)
+    restore()
+  }
 }
 
 async function main() {
@@ -426,6 +522,7 @@ async function main() {
     freeRamGb,
     platform: process.platform,
     allowCustomCudaArchs: opts.allowCustomCudaArchs,
+    skipDiskCheck: opts.skipDiskCheck,
   })
 
   const plan = buildStepPlan(opts)
@@ -640,14 +737,7 @@ async function main() {
       delete smokeEnv.Path
 
       const configPath = path.join(ROOT, 'data', 'liva-config.json')
-      const originalConfig = opts.modelsDir ? fs.readFileSync(configPath, 'utf8') : null
-      try {
-        if (opts.modelsDir) {
-          const cfg = JSON.parse(originalConfig)
-          cfg.ai = cfg.ai || {}
-          cfg.ai.localModelsDir = opts.modelsDir
-          fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8')
-        }
+      withTemporaryModelsDirConfig(configPath, opts.modelsDir, () => {
         const e2eRes = runChecked(
           process.execPath,
           ['scripts/e2e-gateway-ci.mjs', '--release', '--bin', isolatedCore],
@@ -664,11 +754,7 @@ async function main() {
         if (!parsedE2e.ok) {
           throw new Error(`e2e-gateway-ci không đạt: ${JSON.stringify(parsedE2e)}`)
         }
-      } finally {
-        if (originalConfig !== null) {
-          fs.writeFileSync(configPath, originalConfig, 'utf8')
-        }
-      }
+      })
     }
 
     report.totalElapsedSec = Number(((Date.now() - tStart) / 1000).toFixed(2))

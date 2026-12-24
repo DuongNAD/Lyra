@@ -697,13 +697,18 @@ mod tests {
         assert_eq!(title, "Lập kế hoạch khám sức khoẻ");
         assert_eq!(desc, "Đặt lịch phòng khám trước thứ sáu");
 
-        // Tương thích ngược bản rõ cũ chưa mã hoá (kể cả chứa dấu ':')
-        conn.execute(
-            "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at)
-             VALUES ('task_plan_legacy_1', '10:30:00 họp nhóm', 'Ghi chú bản rõ cũ', 'todo', 'medium', 1000, 1000)",
-            [],
-        )
-        .expect("insert legacy task");
+        // Tương thích ngược bản rõ cũ chưa mã hoá (kể cả chứa dấu ':') — ghi qua writer pool
+        // vì readers pool bật PRAGMA query_only = ON (LD05-05).
+        {
+            let writer = state.db.writer.get().expect("writer");
+            writer
+                .execute(
+                    "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at)
+                     VALUES ('task_plan_legacy_1', '10:30:00 họp nhóm', 'Ghi chú bản rõ cũ', 'todo', 'medium', 1000, 1000)",
+                    [],
+                )
+                .expect("insert legacy task");
+        }
         let (legacy_title, legacy_desc) =
             load_task_for_planning(&conn, &state.crypto, "task_plan_legacy_1")
                 .expect("load_task_for_planning reads legacy plaintext");

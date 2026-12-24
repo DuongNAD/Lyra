@@ -10,7 +10,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const RAW_CLIP = /^clip_(\d{6})\.wav$/u;
 const PUBLIC_TRAIN_PREFIX = 600_000;
@@ -133,10 +134,11 @@ function publicMetadata(publicRoot) {
     );
 }
 
-function safePublicPath(publicRoot, record) {
-  const source = resolve(publicRoot, record.path);
-  const rel = relative(publicRoot, source);
-  if (!rel || rel.startsWith(`..${sep}`) || rel === "..") {
+export function safePublicPath(publicRoot, record) {
+  const safeRoot = resolve(publicRoot);
+  const source = resolve(safeRoot, record.path);
+  const rel = relative(safeRoot, source);
+  if (!rel || rel.startsWith(`..${sep}`) || rel === ".." || isAbsolute(rel)) {
     fail(`Public corpus path escapes root: ${record.path}`);
   }
   if (!existsSync(source)) fail(`${source}: public corpus file is missing`);
@@ -276,9 +278,13 @@ function main() {
   process.stdout.write(`${JSON.stringify({ variants: summaries })}\n`);
 }
 
-try {
-  main();
-} catch (error) {
-  process.stderr.write(`wake variants: FAIL - ${error.message}\n`);
-  process.exitCode = 1;
+const isDirectRun =
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isDirectRun) {
+  try {
+    main();
+  } catch (error) {
+    process.stderr.write(`wake variants: FAIL - ${error.message}\n`);
+    process.exitCode = 1;
+  }
 }
