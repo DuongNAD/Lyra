@@ -136,6 +136,18 @@ pub fn gpu_layers_mac_dinh() -> u32 {
     .sum::<u64>();
 
     let Some((tong, dang_dung)) = crate::governor::gpu_vram_bytes() else {
+        // Mac chip Apple: GPU dùng chung RAM nên không có VRAM để hỏi, và "không đọc
+        // được VRAM" từng bị hiểu là "không có GPU": model chạy 100% bằng CPU.
+        if let Some(ram) = crate::governor::apple_unified_ram_bytes() {
+            let layers = gpu_layers_theo_ram_chung(ram, can);
+            tracing::info!(
+                "GPU: chip Apple, RAM dùng chung {} MiB · model+projector {} MiB ⇒ n_gpu_layers={}",
+                ram / (1024 * 1024),
+                can / (1024 * 1024),
+                layers
+            );
+            return layers;
+        }
         tracing::info!(
             "GPU: không đọc được VRAM (không có NVIDIA/driver) ⇒ chạy LLM trên CPU. \
              Ép bằng LIVA_LLM_N_GPU_LAYERS nếu bạn biết máy mình kham được."
@@ -161,6 +173,13 @@ pub fn gpu_layers_mac_dinh() -> u32 {
 /// `LIVA_LLM_N_CTX` mà hàm này không biết trước. Chọn sai về phía rộng thì mất
 /// tốc độ; chọn sai về phía hẹp thì **OOM lúc đang phục vụ**, tệ hơn nhiều.
 const DU_PHONG_VRAM: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Chip Apple: chỉ giao model cho GPU khi model + [`DU_PHONG_VRAM`] nằm gọn trong 2/3 RAM.
+/// Metal cho một tiến trình dùng khoảng 3/4 RAM (đo M5 32 GB: 26,8 GB); lấy 2/3 để còn chỗ
+/// cho phần nghe, phần đọc và app khác.
+fn gpu_layers_theo_ram_chung(ram: u64, can: u64) -> u32 {
+    gpu_layers_theo_vram(ram / 3 * 2, can)
+}
 
 /// Tách khỏi [`gpu_layers_mac_dinh`] để test được mà không cần GPU thật.
 ///
@@ -1192,6 +1211,15 @@ mod tests {
         // `can + DU_PHONG` phải dùng saturating_add: tràn sẽ quấn về số nhỏ và
         // biến điều kiện thành "đủ VRAM", đúng ngược ý.
         assert_eq!(super::gpu_layers_theo_vram(u64::MAX, u64::MAX), 0);
+    }
+
+    #[test]
+    fn chip_apple_giao_model_cho_gpu_khi_ram_du() {
+        // Gemma E4B + projector ≈ 5 GiB: Mac 16 GB trở lên chạy GPU, 8 GB thì không.
+        assert_eq!(super::gpu_layers_theo_ram_chung(32 * GIB, 5 * GIB), 99);
+        assert_eq!(super::gpu_layers_theo_ram_chung(16 * GIB, 5 * GIB), 99);
+        assert_eq!(super::gpu_layers_theo_ram_chung(8 * GIB, 5 * GIB), 0);
+        assert_eq!(super::gpu_layers_theo_ram_chung(32 * GIB, 0), 0);
     }
 
     fn state_chua_co_model() -> Arc<AppState> {

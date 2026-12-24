@@ -363,6 +363,7 @@ mod tests {
                 Some(command_at) => WakeHeard {
                     text: WAKE_TRANSCRIPT.into(),
                     command_at,
+                    ..WakeHeard::default()
                 },
                 None => "nháp".to_string().into(),
             })

@@ -23,6 +23,7 @@ pub const LOCKED_PLACEHOLDER: &str =
 const LOCAL_OWNER_DOMAIN: &str = "memory_owner:local";
 const MAX_EXPORT_CONVERSATIONS: i64 = 5_000;
 const MAX_EXPORT_MESSAGES_PER_CONV: i64 = 50_000;
+const MAX_EXPORT_TOTAL_MESSAGES: usize = 100_000;
 const MAX_EXPORT_FACTS: i64 = 5_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,8 +202,13 @@ fn load_conversation_messages(
     conn: &Connection,
     crypto: &EncryptionEngine,
     conversation_id: &str,
+    max_messages: i64,
     skipped_locked: &mut usize,
 ) -> Result<Vec<ExportedMessage>, rusqlite::Error> {
+    if max_messages <= 0 {
+        return Ok(Vec::new());
+    }
+    let effective_limit = MAX_EXPORT_MESSAGES_PER_CONV.min(max_messages);
     let mut stmt = conn.prepare(
         "SELECT seq, role, content_enc, model_id, created_at_ms
          FROM conversation_messages
@@ -212,11 +218,7 @@ fn load_conversation_messages(
     )?;
     let rows = stmt
         .query_map(
-            params![
-                LOCAL_OWNER_DOMAIN,
-                conversation_id,
-                MAX_EXPORT_MESSAGES_PER_CONV
-            ],
+            params![LOCAL_OWNER_DOMAIN, conversation_id, effective_limit],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -308,14 +310,21 @@ fn load_exported_conversations(
     };
 
     let mut result = Vec::with_capacity(headers.len());
+    let mut remaining_messages: i64 = MAX_EXPORT_TOTAL_MESSAGES as i64;
     for (conversation_id, channel, title_enc, created_at_ms, updated_at_ms, pinned) in headers {
         let (title, title_locked) = decrypt_strict_export(crypto, &title_enc, true);
         if title_locked {
             *skipped_locked += 1;
         }
-        let messages =
-            load_conversation_messages(conn, crypto, &conversation_id, skipped_locked)
-                .map_err(|e| format!("Failed to read messages for '{conversation_id}': {e}"))?;
+        let messages = load_conversation_messages(
+            conn,
+            crypto,
+            &conversation_id,
+            remaining_messages,
+            skipped_locked,
+        )
+        .map_err(|e| format!("Failed to read messages for '{conversation_id}': {e}"))?;
+        remaining_messages = remaining_messages.saturating_sub(messages.len() as i64);
         result.push(ExportedConversation {
             conversation_id,
             title,

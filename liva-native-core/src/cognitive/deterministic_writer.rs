@@ -460,6 +460,96 @@ fn looks_like_interrogative(clause: &str, extracted: &str) -> bool {
         || lower.contains("không nhỉ")
 }
 
+/// Đại từ mở đầu `matched` có đứng làm CHỦ của câu không, hay chỉ là "của tôi".
+///
+/// "Con mèo của mình tên là Bún", "mẹ tôi thích phở" đều chứa "mình tên là", "tôi thích",
+/// nhưng nói về con mèo và người mẹ. Trước 23/12/2026 chúng ghi đè lên tên và sở thích
+/// của chính người dùng.
+fn speaks_about_self(clause: &str, matched: &regex::Match<'_>) -> bool {
+    let lower = matched.as_str().to_lowercase();
+    if !["tôi", "mình", "em"].iter().any(|p| lower.starts_with(p)) {
+        return true; // "tên của tôi là", "nhà mình ở", "công ty của tôi là"
+    }
+    let before = clause[..matched.start()].trim_end().to_lowercase();
+    if before.is_empty() || before.ends_with(|c: char| c.is_ascii_punctuation()) {
+        return true;
+    }
+    let mut words = before.split_whitespace().rev();
+    let prev = words.next().unwrap_or_default();
+    // "Chào bạn mình tên là Khoa": "bạn" ở đây là người nghe, không phải "bạn của mình".
+    if matches!(words.next(), Some("chào" | "ơn" | "với")) {
+        return true;
+    }
+    !matches!(
+        prev,
+        "của"
+            | "mẹ"
+            | "má"
+            | "bố"
+            | "ba"
+            | "cha"
+            | "bu"
+            | "thầy"
+            | "vợ"
+            | "chồng"
+            | "con"
+            | "cháu"
+            | "ông"
+            | "bà"
+            | "cô"
+            | "chú"
+            | "bác"
+            | "dì"
+            | "cậu"
+            | "mợ"
+            | "thím"
+            | "anh"
+            | "chị"
+            | "em"
+            | "trai"
+            | "gái"
+            | "út"
+            | "rể"
+            | "dâu"
+            | "nội"
+            | "ngoại"
+            | "bạn"
+            | "thân"
+            | "yêu"
+            | "nghiệp"
+            | "sếp"
+            | "đình"
+            | "họ"
+            | "người"
+            | "mèo"
+            | "chó"
+            | "cún"
+            | "cưng"
+            | "nhà"
+            | "ty"
+            | "trường"
+            | "lớp"
+            | "nhóm"
+            | "đội"
+            | "hàng"
+            | "quán"
+            | "án"
+            | "phòng"
+            | "xe"
+            | "máy"
+            | "kênh"
+    )
+}
+
+/// Các lần khớp của `re` mà người nói đang nói về chính mình.
+fn self_captures<'t>(
+    re: &'static Regex,
+    clause: &'t str,
+) -> impl Iterator<Item = regex::Captures<'t>> {
+    re.captures_iter(clause)
+        .filter(move |c| c.get(0).is_some_and(|m| speaks_about_self(clause, &m)))
+}
+
 /// Ứng viên hồ sơ chuẩn hoá dùng riêng cho đường runtime mã hoá (F16 / K57).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProfileSignal {
@@ -485,7 +575,7 @@ fn extract_structured_first_person(
     let is_inferred = origin == FactOrigin::Inferred;
 
     // 1. Tên người dùng
-    if let Some(caps) = RE_PROFILE_NAME.captures(nfc_clause)
+    if let Some(caps) = self_captures(&RE_PROFILE_NAME, nfc_clause).next()
         && let Some(m) = caps.get(1)
     {
         let val = clean_extracted_value(m.as_str());
@@ -501,7 +591,7 @@ fn extract_structured_first_person(
     }
 
     // 2. Nơi làm việc
-    if let Some(caps) = RE_PROFILE_WORKS_AT.captures(nfc_clause)
+    if let Some(caps) = self_captures(&RE_PROFILE_WORKS_AT, nfc_clause).next()
         && let Some(m) = caps.get(1)
     {
         let val = clean_extracted_value(m.as_str());
@@ -517,7 +607,7 @@ fn extract_structured_first_person(
     }
 
     // 3. Nơi sống
-    if let Some(caps) = RE_PROFILE_LIVES_IN.captures(nfc_clause)
+    if let Some(caps) = self_captures(&RE_PROFILE_LIVES_IN, nfc_clause).next()
         && let Some(m) = caps.get(1)
     {
         let full = caps
@@ -542,7 +632,7 @@ fn extract_structured_first_person(
     }
 
     // 4. Vai trò / nghề nghiệp
-    if let Some(caps) = RE_PROFILE_ROLE.captures(nfc_clause)
+    if let Some(caps) = self_captures(&RE_PROFILE_ROLE, nfc_clause).next()
         && let Some(m) = caps.get(1)
     {
         let val = clean_extracted_value(m.as_str());
@@ -558,7 +648,7 @@ fn extract_structured_first_person(
     }
 
     // 5. Dị ứng
-    for caps in RE_PROFILE_ALLERGY.captures_iter(nfc_clause) {
+    for caps in self_captures(&RE_PROFILE_ALLERGY, nfc_clause) {
         if let Some(m) = caps.get(1) {
             let val = clean_extracted_value(m.as_str());
             if !val.is_empty() && (!is_inferred || !looks_like_interrogative(nfc_clause, &val)) {
@@ -575,7 +665,7 @@ fn extract_structured_first_person(
     }
 
     // 6. Phủ định sở thích (kiểm trước preference để không rút nhầm)
-    for caps in RE_PROFILE_DISLIKE.captures_iter(nfc_clause) {
+    for caps in self_captures(&RE_PROFILE_DISLIKE, nfc_clause) {
         if let Some(m) = caps.get(1) {
             let target = clean_extracted_value(m.as_str());
             if !target.is_empty()
@@ -590,7 +680,7 @@ fn extract_structured_first_person(
     }
 
     // 7. Sở thích dương tính (bỏ qua nếu ngay trước từ khoá có phủ định "không"/"chưa"/"đừng")
-    for caps in RE_PROFILE_PREFERENCE.captures_iter(nfc_clause) {
+    for caps in self_captures(&RE_PROFILE_PREFERENCE, nfc_clause) {
         if let Some(m) = caps.get(1) {
             let start = caps.get(0).map(|x| x.start()).unwrap_or(0);
             let before = &nfc_clause[..start];
@@ -2732,6 +2822,50 @@ mod tests {
             ds.cau_thu.len(),
             failures.join("\n")
         );
+    }
+
+    fn auto_facts(text: &str) -> Vec<(String, String)> {
+        extract_profile_signals(text, ProfileMemoryMode::Auto)
+            .into_iter()
+            .filter_map(|s| match s {
+                ProfileSignal::Upsert {
+                    predicate, value, ..
+                } => Some((predicate, value)),
+                ProfileSignal::Forget { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ten_va_so_thich_cua_nguoi_khac_khong_thanh_cua_nguoi_dung() {
+        for cau in [
+            "Con mèo của mình tên là Bún, nó ba tuổi",
+            "Con mèo mình tên là Bún",
+            "Mẹ tôi tên là Hoa",
+            "Bạn thân em tên là Lan",
+            "Anh trai mình thích đá bóng",
+            "Vợ tôi dị ứng hải sản",
+            "Công ty mình tên là Alpha",
+            "Mình tên là gì, bạn còn nhớ không",
+        ] {
+            assert_eq!(auto_facts(cau), Vec::new(), "{cau}");
+        }
+    }
+
+    #[test]
+    fn van_nhan_ten_va_so_thich_cua_chinh_nguoi_dung() {
+        let ten = |v: &str| ("name".to_string(), v.to_string());
+        assert_eq!(auto_facts("Mình tên là Khoa"), vec![ten("Khoa")]);
+        assert_eq!(auto_facts("Chào bạn mình tên là Khoa"), vec![ten("Khoa")]);
+        assert_eq!(auto_facts("Lyra ơi em tên Lan"), vec![ten("Lan")]);
+        assert_eq!(auto_facts("Tên của tôi là An"), vec![ten("An")]);
+        assert_eq!(
+            auto_facts("Con mèo của mình tên là Bún, còn mình tên là Khoa"),
+            vec![ten("Khoa")]
+        );
+        let so_thich = auto_facts("Hôm nay mình thích uống trà đào");
+        assert_eq!(so_thich.len(), 1);
+        assert_eq!(so_thich[0].1, "uống trà đào");
     }
 
     #[test]

@@ -365,20 +365,23 @@ def ve_mui_giay():
     vong = lambda t: 2 * np.pi * muot(1.7, 4.5, t) * 1.25
     r = lambda t: cua(t, 1.45, 1.95, 4.45, 4.85)
     nhac = lambda t: cua(t, .70, 1.05, 1.10, 1.55) + cua(t, 4.95, 5.35, 5.40, 5.85)   # nhấc chân khi đưa ra, rút về
+    # Đưa chân ra ít và nhón vừa: ủng không có xương mũi chân, vươn xa kèm nhón sâu thì ống chân với ủng
+    # thẳng một đường, trông như chân bị kéo dài. Mũi giày lướt cách nền 12 mm (cỏ che) để app giữ chân
+    # ở trạng thái đang nhấc suốt lúc vẽ.
     buoc = {
-        'right': [ham(T, lambda t: -.058 * ve(t) + .030 * r(t) * np.sin(vong(t))),
-                  ham(T, lambda t: .030 * nhac(t)),
-                  ham(T, lambda t: .112 * ve(t) + .026 * r(t) * np.cos(vong(t))),
-                  ham(T, lambda t: 34 * ve(t)),
-                  ham(T, lambda t: -12 * ve(t) + 7 * r(t) * np.sin(vong(t) + .5))],
+        'right': [ham(T, lambda t: -.018 * ve(t) + .020 * r(t) * np.sin(vong(t))),
+                  ham(T, lambda t: .030 * nhac(t) + .012 * ve(t)),
+                  ham(T, lambda t: .055 * ve(t) + .016 * r(t) * np.cos(vong(t))),
+                  ham(T, lambda t: 28 * ve(t)),
+                  ham(T, lambda t: -7 * ve(t) + 5 * r(t) * np.sin(vong(t) + .5))],
     }
     cui = lambda t: cua(t, .45, 1.45, 4.75, 5.75)
     lan = lambda t: r(t) * np.sin(vong(t))
     than = {
-        'Px': ham(T, lambda t: .036 * cua(t, .35, 1.15, 5.3, 6.4) + .007 * lan(t - .1)),
+        'Px': ham(T, lambda t: .024 * cua(t, .35, 1.15, 5.3, 6.4) + .005 * lan(t - .1)),
         'Py': ham(T, lambda t: -.020 * cua(t, .5, 1.3, 5.2, 6.2) - .012 * cua(t, 6.0, 6.3, 6.35, 6.8)),
         'Pr': ham(T, lambda t: 4.2 * cua(t, .4, 1.2, 5.3, 6.4)),
-        'Pq': ham(T, lambda t: -6.0 * cua(t, .6, 1.5, 5.1, 6.1) + 2.0 * lan(t)),
+        'Pq': ham(T, lambda t: -3.5 * cua(t, .6, 1.5, 5.1, 6.1) + 1.5 * lan(t)),
         'sr': ham(T, lambda t: -2.0 * cua(t, .5, 1.3, 5.3, 6.4)),
         'sp': ham(T, lambda t: 2.0 * cui(t - .05)),
         'cr': ham(T, lambda t: -2.6 * cua(t, .6, 1.4, 5.3, 6.4) - 1.0 * lan(t - .15)),

@@ -85,7 +85,8 @@ impl PlaybackClock {
         if let Ok(mut end) = self.0.lock()
             && end.is_some()
         {
-            *end = Some(now);
+            // Loa đã bị cắt: không còn đuôi, câu nói ngay sau đó là lượt mới.
+            *end = now.checked_sub(Self::TAIL);
         }
     }
 
@@ -281,6 +282,11 @@ impl VoiceCoordinator {
             voice_session.aec_handle(),
         );
         actor = actor.with_voice_session(voice_session.clone());
+        let playback = Arc::new(PlaybackClock::default());
+        let probe = Arc::clone(&playback);
+        actor = actor.with_speaker_playing(Arc::new(move || {
+            probe.is_playing(std::time::Instant::now())
+        }));
         #[cfg(any(test, feature = "test-voice-hooks"))]
         let (test_wake_factory, test_stt_wake, on_wake_detected) = match test_hooks.as_ref() {
             Some(hooks) => (
@@ -297,7 +303,6 @@ impl VoiceCoordinator {
         let actor_handle = tokio::spawn(actor.run());
 
         let event_sink = Arc::new(RwLock::new(initial_sink));
-        let playback = Arc::new(PlaybackClock::default());
         let forwarder_handle = spawn_event_forwarder(
             speaker_rx,
             control_rx,
@@ -508,6 +513,18 @@ impl VoiceCoordinator {
             return Ok(());
         }
 
+        // Lúc bận hoặc loa còn phát, đoạn nói phải bắt đầu chắc hơn mới tính (tiếng phòng).
+        let hold_on = !crate::webrtc::vad::barge_in_min_duration().is_zero();
+        let speaker_busy = self.playback.is_playing(std::time::Instant::now());
+        let busy = speaker_busy
+            || matches!(
+                self.pipeline_handle.state(),
+                PipelineState::SttProcessing
+                    | PipelineState::LlmGenerating
+                    | PipelineState::TtsSpeaking
+            );
+        self.voice_session.set_vad_strict_start(hold_on && busy);
+
         let voice_session_capture = self.voice_session.clone();
         let samples_vec = samples;
         // LD09-04: AEC/GTCRN/VAD (`process_mic`) và classifier wake streaming
@@ -567,8 +584,8 @@ impl VoiceCoordinator {
         // N24: lúc Lyra đang nói và có ngưỡng ngắt lời, TTS còn phát tiếp nếu chỉ
         // là tiếng động ngắn; giữ tham chiếu AEC tới khi `SpeechSustained` xác
         // nhận ngắt lời thật (xoá sau vòng lặp).
-        let tts_speaking_with_hold = self.pipeline_handle.state() == PipelineState::TtsSpeaking
-            && !crate::webrtc::vad::barge_in_min_duration().is_zero();
+        let tts_speaking_with_hold =
+            hold_on && (self.pipeline_handle.state() == PipelineState::TtsSpeaking || speaker_busy);
 
         for action in actions {
             match action {
@@ -898,6 +915,17 @@ impl VoiceCoordinator {
         seq_id: u32,
         samples: Vec<f32>,
     ) -> Result<WakeProbeResponse, String> {
+        self.evaluate_wake_window(seq_id, samples, false).await
+    }
+
+    /// Như [`Self::evaluate_wake_probe`]. `still_talking`: clip cắt giữa lúc trong phòng còn đang có
+    /// tiếng nói, nên tiếng ngay sau tên gọi luôn là phần đầu của câu lệnh.
+    pub async fn evaluate_wake_window(
+        &self,
+        seq_id: u32,
+        samples: Vec<f32>,
+        still_talking: bool,
+    ) -> Result<WakeProbeResponse, String> {
         let _ingest_guard = self.ingest_lock.lock().await;
         let state_probe = self.state.clone();
         Self::evaluate_wake_probe_with(
@@ -909,7 +937,8 @@ impl VoiceCoordinator {
             move |audio_for_stt| async move {
                 let transcript = tokio::task::spawn_blocking(move || {
                     let mut stt = state_probe.stt.blocking_lock();
-                    hear_name(&mut stt, &audio_for_stt).map(|heard| (heard, audio_for_stt))
+                    hear_name(&mut stt, &audio_for_stt, still_talking)
+                        .map(|heard| (heard, audio_for_stt))
                 })
                 .await;
 
@@ -1410,7 +1439,11 @@ fn wake_head(audio: &[f32]) -> &[f32] {
 fn hear_name(
     stt: &mut crate::stt::SttManager,
     audio: &[f32],
+    still_talking: bool,
 ) -> Result<Option<crate::stt::WakeHeard>, String> {
+    if still_talking {
+        return hear_name_among_voices(stt, audio, None);
+    }
     let head = wake_head(audio);
     let heard = stt.transcribe_for_wake(head)?;
     let name_only = heard
@@ -1419,7 +1452,54 @@ fn hear_name(
     if name_only && head.len() < audio.len() {
         return stt.transcribe_for_wake(audio);
     }
+    if let Some(said) = heard.as_ref().filter(|h| h.name_end.is_none())
+        && let Some(found) = hear_name_among_voices(stt, audio, Some(&said.text))?
+    {
+        return Ok(Some(found));
+    }
     Ok(heard)
+}
+
+/// Trong clip còn có tiếng người khác: nghe riêng từng khúc ngắn trượt dọc clip. `said` là chữ đã chép
+/// từ cả clip; `None` nghĩa là người dùng còn đang nói và chưa chép lần nào.
+fn hear_name_among_voices(
+    stt: &mut crate::stt::SttManager,
+    audio: &[f32],
+    said: Option<&str>,
+) -> Result<Option<crate::stt::WakeHeard>, String> {
+    use crate::stt::wake_crops;
+    const COMMAND_MIN: usize = 6_400;
+    let still_talking = said.is_none();
+    let plain_sentence = match said {
+        Some(said) => wake_crops::is_plain_sentence(said),
+        None => stt
+            .transcribe_for_wake(audio)?
+            .is_some_and(|heard| wake_crops::is_plain_sentence(&heard.text)),
+    };
+    if plain_sentence {
+        return Ok(None);
+    }
+    for start in wake_crops::starts(audio) {
+        let (crop, origin) = wake_crops::crop(audio, start);
+        let Some(mut heard) = stt.transcribe_for_wake(&crop)? else {
+            // Bộ nghe này không tìm tên theo âm được.
+            return Ok(None);
+        };
+        let Some(end) = heard.name_end else { continue };
+        let end = usize::try_from(origin + end as isize)
+            .unwrap_or(0)
+            .min(audio.len());
+        let rest = &audio[end..];
+        let has_command = still_talking
+            || (rest.len() >= COMMAND_MIN
+                && stt.transcribe_for_wake(rest)?.is_some_and(|said| {
+                    said.name_end.is_none() && said.text.split_whitespace().count() >= 2
+                }));
+        heard.command_at = has_command.then_some(end);
+        heard.name_end = Some(end);
+        return Ok(Some(heard));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -1740,6 +1820,7 @@ mod tests {
             let (stt, _) = manager_hearing(WakeHeard {
                 text: text.to_string(),
                 command_at,
+                ..Default::default()
             });
             let state = state_with_stt(stt);
             let coordinator = VoiceCoordinator::new(state, "wake-command".to_string()).await;
@@ -1775,6 +1856,7 @@ mod tests {
             let (stt, _) = manager_hearing(WakeHeard {
                 text: "Hey Lyra".to_string(),
                 command_at: Some(command_at),
+                ..Default::default()
             });
             let coordinator =
                 VoiceCoordinator::new(state_with_stt(stt), "wake-long".to_string()).await;
@@ -1791,6 +1873,84 @@ mod tests {
                 "{secs} s: câu lệnh phải vào đường mic"
             );
         }
+    }
+
+    /// Bộ nghe giả như Parakeet thật: có tiếng người khác trong clip thì không ra tên, nghe riêng khúc
+    /// tiếng gọi (to nhất) thì ra.
+    struct LostAmongVoices(Arc<Mutex<Vec<usize>>>, &'static str);
+    impl crate::stt::ParakeetRecognizer for LostAmongVoices {
+        fn transcribe(&mut self, _: &[f32]) -> Result<String, String> {
+            Ok("mở nhạc đi".to_string())
+        }
+        fn transcribe_for_wake(
+            &mut self,
+            samples: &[f32],
+        ) -> Result<crate::stt::WakeHeard, String> {
+            self.0.lock().unwrap().push(samples.len());
+            let voice = |level: f32| samples.iter().position(|s| (s.abs() - level).abs() < 0.001);
+            Ok(match (voice(0.1), voice(0.3)) {
+                (None, Some(at)) => crate::stt::WakeHeard {
+                    text: "Hey Lyra".to_string(),
+                    command_at: None,
+                    name_end: Some(at + 12_800),
+                },
+                _ => self.1.to_string().into(),
+            })
+        }
+        fn feed_chunk(
+            &mut self,
+            _: &[f32],
+            _: bool,
+        ) -> Result<Option<crate::stt::StreamingTranscript>, String> {
+            Ok(None)
+        }
+        fn reset_stream(&mut self) {}
+    }
+
+    #[test]
+    fn name_is_found_between_other_voices() {
+        let part = |secs: f32, level: f32| vec![level; (secs * 16_000.0) as usize];
+        let hear_as = |said, audio: &[f32], still_talking| {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let mut stt = crate::stt::SttManager::new("models/khong-ton-tai");
+            stt.install_parakeet_for_test(Box::new(LostAmongVoices(Arc::clone(&calls), said)));
+            let heard = hear_name(&mut stt, audio, still_talking)
+                .unwrap()
+                .unwrap_or_default();
+            let calls = calls.lock().unwrap().len();
+            (heard, calls)
+        };
+        let hear = |audio: &[f32], still_talking| hear_as("mở nhạc đi", audio, still_talking);
+
+        // TV 1,5 s, nghỉ, gọi 0,8 s, nghỉ.
+        let tv_then_name = [
+            part(1.5, 0.1),
+            part(0.4, 0.0),
+            part(0.8, 0.3),
+            part(0.6, 0.0),
+        ]
+        .concat();
+        for still_talking in [false, true] {
+            let (heard, _) = hear(&tv_then_name, still_talking);
+            assert_eq!(heard.text, "Hey Lyra", "{still_talking}");
+            assert_eq!(heard.name_end, Some(43_200));
+            // Đuôi clip là câu lệnh khi còn đang nói, hoặc khi nghe ra chữ trong đó.
+            assert_eq!(heard.command_at, Some(43_200), "{still_talking}");
+        }
+        // Cả clip nghe ra rõ là câu nói thường: không cắt khúc để tìm tên.
+        for still_talking in [false, true] {
+            let said = "Anh ấy hay lại ra ngoài";
+            let (heard, calls) = hear_as(said, &tv_then_name, still_talking);
+            assert_eq!((heard.name_end, calls), (None, 1), "{still_talking}");
+        }
+        // Gọi tên rồi hết clip: không có câu lệnh.
+        let (heard, _) = hear(&tv_then_name[..44_000], false);
+        assert_eq!((heard.text.as_str(), heard.command_at), ("Hey Lyra", None));
+
+        // Chỉ có TV: không có tên, và số lần nghe có hạn.
+        let (heard, calls) = hear(&part(3.0, 0.1), false);
+        assert_ne!(heard.text, "Hey Lyra");
+        assert!(calls <= 8, "{calls}");
     }
 
     #[tokio::test]

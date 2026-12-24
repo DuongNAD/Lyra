@@ -682,7 +682,13 @@ async fn run_wake_mode(args: &Args, clips: &[ClipSpec]) -> Result<String, String
         let samples = read_wav_16k_mono(&clip.audio)?;
         let duration_secs = samples.len() as f64 / f64::from(EXPECTED_SAMPLE_RATE);
         let started = Instant::now();
-        let resp = coordinator.evaluate_wake_probe(idx as u32, samples).await?;
+        let resp = coordinator
+            .evaluate_wake_window(
+                idx as u32,
+                samples,
+                clip.audio.to_string_lossy().contains("_giua"),
+            )
+            .await?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
 
         if resp.matched {

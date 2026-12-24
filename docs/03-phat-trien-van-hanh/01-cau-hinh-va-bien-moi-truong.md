@@ -107,7 +107,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|
 | `LIVA_LLM_N_CTX` | `4096` | Cửa sổ ngữ cảnh khi nạp router | `liva-native-core/src/boot.rs#build_app_state` |
-| `LIVA_LLM_N_GPU_LAYERS` | tự tính | Số lớp đưa lên GPU. Không đặt: đọc VRAM trống (NVIDIA), trừ 2 GiB dự phòng, so với kích thước router + mmproj; không đọc được VRAM thì `0` (CPU) | `liva-native-core/src/boot.rs#gpu_layers_mac_dinh`, `liva-native-core/src/boot.rs#DU_PHONG_VRAM` |
+| `LIVA_LLM_N_GPU_LAYERS` | tự tính | Số lớp đưa lên GPU. Không đặt: đọc VRAM trống (NVIDIA), trừ 2 GiB dự phòng, so với kích thước router + mmproj; không đọc được VRAM thì `0` (CPU). Mac chip Apple không có VRAM riêng: so với 2/3 RAM dùng chung | `liva-native-core/src/boot.rs#gpu_layers_mac_dinh`, `liva-native-core/src/boot.rs#gpu_layers_theo_ram_chung`, `liva-native-core/src/boot.rs#DU_PHONG_VRAM` |
 | `LIVA_LLM_MAX_TOKENS` | (không đặt) | Trần số token sinh tối đa mỗi lượt. Không đặt, rỗng, `"0"`, hoặc không phải số dương → không giới hạn (dùng toàn bộ ngữ cảnh còn lại). Số dương → trần token sinh; trần thực tế = min(giá trị này, `max_tokens` của request, `n_ctx − prompt_tokens − 1`), tối thiểu 1 (chỉ vượt phần ngữ cảnh còn lại khi prompt đã chiếm gần hết `n_ctx`) | `liva-native-core/src/llm/engine.rs#env_max_tokens` |
 | `LIVA_THINK_TOKENS` | `160` | Số token Gemma 4 được nghĩ ngầm trước khi đáp câu có số và phải tính; `0` là tắt. Phần nghĩ không đọc, không hiện, không tính vào trần độ dài câu trả lời (`max_tokens`, `LIVA_LLM_MAX_TOKENS`) | `liva-native-core/src/llm/engine.rs#think_tokens_from` |
 | `LIVA_VISION_MAX_TOKENS` | `512` | K62 (TK E): trần số mảnh/token hiển thị cho `vision:ask`. Lấy `min(payload.max_tokens, LIVA_VISION_MAX_TOKENS)` khi cả hai đều đặt, kẹp trong `[1, 512]`; dừng vòng sinh qua callback của `answer_with_image` và trả `stop_reason: "max_tokens"` | `liva-native-core/src/commands/vision.rs#resolve_vision_max_tokens` |
@@ -169,6 +169,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_PARAKEET_MODEL_PATH` | `models/parakeet_vi.onnx` | Model Parakeet | `liva-native-core/src/stt/mod.rs#resolve_parakeet_paths` |
 | `LIVA_PARAKEET_VOCAB_PATH` | `parakeet_vi_vocab.json` cạnh model | Vocab Parakeet | `liva-native-core/src/stt/mod.rs#resolve_parakeet_paths` |
 | `LIVA_PARAKEET_THREADS` | `4` | Luồng intra-op của Parakeet | `liva-native-core/src/stt/parakeet.rs#ParakeetVi::load` |
+| `LIVA_NEMOTRON_THREADS` | `4` | Luồng của encoder Nemotron; số nguyên từ 1, giá trị khác thì dùng `4` | `liva-native-core/src/stt/engine.rs#encoder_threads` |
 
 ### 3.7. Tổng hợp giọng nói (TTS)
 
@@ -223,6 +224,7 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_TURN_CUTOFF_THRESHOLD` | `0.92` | K177 / K175-2 (`4d35959d`): ngưỡng `ImmediateCutoff` của Smart Turn. Chỉ nhận số hữu hạn thuộc khoảng mở `(0.50, 1.0)`; giá trị sai cú pháp, `NaN`, `±Inf`, `<= 0.50` hoặc `>= 1.0` ghi `WARN` và quay về mặc định `0.92` (fail-safe). Mặc định giữ `0.92` cho tới khi đo giọng hội thoại thật P4 | `liva-native-core/src/webrtc/turn_taking.rs#immediate_cutoff_threshold` |
 | `LIVA_TURN_EXTEND_ENABLED` | `false` | R5-3 (`cf9c5299`): bật thì khi lần hỏi Smart Turn gần nhất trả `p < 0.50` và VAD báo hết tiếng nói, bộ đệm giữ lượt thêm tối đa `LIVA_TURN_EXTEND_MAX_MS` (nói tiếp thì gộp vào cùng lượt, hết hạn thì chốt). Nhận `1`/`true`/`yes`/`on` và `0`/`false`/`no`/`off`. Tắt mặc định vì chưa đo trên giọng thật: câu tiếng Việt đã xong bị coi là chưa xong sẽ chờ thêm hết khoảng đó thay vì chốt ở 448 ms. Chỉ có tác dụng khi Smart Turn chạy | `liva-native-core/src/webrtc/turn_taking.rs#turn_extend_enabled` |
 | `LIVA_TURN_EXTEND_MAX_MS` | `800` | Số ms chờ thêm khi người nói ngập ngừng, tính từ lúc VAD báo hết tiếng nói (đã qua 448 ms im lặng). Số nguyên, kẹp vào `[200, 3000]`; rỗng hoặc sai cú pháp thì dùng `800`. Chỉ có tác dụng khi `LIVA_TURN_EXTEND_ENABLED` bật | `liva-native-core/src/webrtc/turn_taking.rs#turn_extend_max_ms` |
+| `LIVA_TURN_MERGE_ENABLED` | `true` | Người dùng nói tiếp trước tiếng đầu của câu trả lời thì ghép vào cùng lượt thay vì thành câu mới | `liva-native-core/src/webrtc/turn_merge.rs#turn_merge_enabled` |
 | `LIVA_AEC_ENABLED` | `true` trên Windows, `false` nơi khác | Khử tiếng vọng của chính LIVA khi người dùng nói chen. macOS tự bật khi micro mở từ lõi; đặt `0` thì quay về micro của WebView | `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 
 Ngưỡng 225 ms cho quyết định kết thúc lượt là hằng số trong mã, không chỉnh bằng biến môi trường (`liva-native-core/src/webrtc/turn_taking.rs#SLA_DEADLINE_MS`), và chỉ dùng để ghi cờ `sla_met`. Biến `LIVA_TURN_SPECULATIVE_MS` (mặc định 140) từng được `ActiveTurnGate` đọc; struct đó không có lời gọi lúc chạy nên đã bị gỡ ở R55 (`11da2489`) và biến này không còn được mã nào đọc.

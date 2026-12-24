@@ -2,7 +2,7 @@
 title: "Crate liva-desktop (src-tauri): vỏ ứng dụng Tauri v2"
 updated: 2026-12-23
 commit: 5743534e8
-stale-ok: 94ddb4d2
+stale-ok: 00aa6fd5
 status: living
 covers:
   - liva-desktop/src-tauri/Cargo.toml
@@ -80,7 +80,7 @@ Widget phủ toàn màn hình nên phải để click đi xuyên xuống ứng d
 | Thoại | `voice_subscribe` | Tạo `VoiceCoordinator` (nếu chưa có), đẩy sự kiện qua `tauri::ipc::Channel`, và theo dõi `liva_native_core::cup::subscribe_voice_route` (`liva-desktop/src-tauri/src/lib.rs#voice_subscribe`) — khi chuyển sang Cốc thì gọi `coordinator.interrupt()` dừng loa desktop và phát sự kiện `voice:route_changed` | **[OK]** |
 | | `voice_mic_chunk` | Kiểm trần số mẫu (`MAX_VOICE_MIC_CHUNK_SAMPLES`) và đẩy khung âm thanh mic tuần tự qua khoá ingest riêng vào coordinator (`liva-desktop/src-tauri/src/lib.rs#voice_mic_chunk`) qua `ingest_opened_mic_chunk` (mic đã mở nên không đòi câu gọi tên) để giữ đúng thứ tự khung AEC/VAD mà không chặn `voice_interrupt`/`voice:ack_playing`; bỏ qua chunk khi tuyến Cốc đang hoạt động | **[OK]** |
 | | `voice_mic_start`, `voice_mic_stop` | macOS: xin quyền micro, mở micro từ lõi và bật AEC3 cho phiên (`liva-desktop/src-tauri/src/native_mic.rs#voice_mic_start`); chuyển sang Cốc thì vỏ tự đóng micro (`liva-desktop/src-tauri/src/native_mic.rs#stop_native_mic`); trang widget nạp lại, WebView chết hoặc cửa sổ bị huỷ cũng vậy (`liva-desktop/src-tauri/src/native_mic.rs#on_page_gone`). `LIVA_AEC_ENABLED=0` thì giữ micro của WebView | **[OK]** trên macOS |
-| | `voice_wake_probe` | Kiểm trần số mẫu (`MAX_VOICE_WAKE_PROBE_SAMPLES`) và chấm điểm wake-word tuần tự qua khoá ingest riêng (`liva-desktop/src-tauri/src/lib.rs#voice_wake_probe`); trả `matched = false` (`tier = "cup_route_active"`) khi Cốc đang nắm tuyến thoại | **[OK]** |
+| | `voice_wake_probe` | Kiểm trần số mẫu (`MAX_VOICE_WAKE_PROBE_SAMPLES`) và chấm điểm wake-word tuần tự qua khoá ingest riêng (`liva-desktop/src-tauri/src/lib.rs#voice_wake_probe`); `stillTalking` báo đoạn cắt giữa lúc còn tiếng nói; trả `matched = false` (`tier = "cup_route_active"`) khi Cốc đang nắm tuyến thoại | **[OK]** |
 | | `voice_interrupt` | Ngắt câu trả lời đang phát mà không chờ khoá ingest (`liva-desktop/src-tauri/src/lib.rs#voice_interrupt`) | **[OK]** |
 
 ## 6. Kho bí mật (vault)

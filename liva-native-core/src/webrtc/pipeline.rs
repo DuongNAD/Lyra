@@ -2,6 +2,7 @@ use crate::AppState;
 use crate::agent::graph::SpokenTracker;
 use crate::webrtc::frame::{OP_FLUSH, VoiceFrame, speaker_frame_samples, speaker_frames};
 use crate::webrtc::session::{SessionAec, VoiceSessionAudio};
+use crate::webrtc::turn_merge::TurnMerge;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -262,6 +263,13 @@ pub enum PipelineEvent {
     VadStart,
     /// Đoạn nói đã đủ số khung có tiếng nói (ngưỡng ngắt lời, N24).
     SpeechSustained,
+    /// Bản chép của đoạn đủ ngưỡng đã dứt lúc đang nghĩ: chỉ huỷ lượt khi ra chữ có nghĩa.
+    SoftBargeChecked {
+        session_id: u64,
+        /// Mã đoạn nói trong `TurnMerge`.
+        segment: u64,
+        result: Result<Option<String>, String>,
+    },
     VadEnd(Vec<f32>),           // Raw audio samples
     AudioChunk(Vec<f32>),       // Streaming audio chunk during speech
     SpeculativePrefill(String), // Speculative prompt prefill at the speculative silence mark (default 4 frames = 128 ms)
@@ -457,6 +465,9 @@ impl WebRTCPipelineHandle {
     }
 }
 
+/// Thao tác điều khiển máy gần hơn mức này thì coi như còn đang làm dở.
+const CUA_RECENT: Duration = Duration::from_secs(30);
+
 pub struct WebRTCActor {
     state: PipelineState,
     /// Token huỷ tác vụ cũ khi barge-in. TĂNG mỗi lượt VAD (xem
@@ -501,6 +512,10 @@ pub struct WebRTCActor {
     barge_in_hold: std::time::Duration,
     /// `SpeechStart` đang chờ `SpeechSustained`: mốc thời gian + chunk đã nhận.
     pending_barge_in: Option<PendingBargeIn>,
+    /// Ghép câu nói tiếp vào lượt chưa phát tiếng.
+    merge: TurnMerge,
+    /// Loa còn đang đọc không (lõi có thể đã về `Idle`). `None` = chỉ tin vào trạng thái.
+    speaker_playing: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// R5-2: STT cho đoạn ngắn lúc `TtsSpeaking`. `None` = dùng `AppState::stt`
     /// (`try_lock`, không chờ); test gắn bản giả qua `with_stop_stt_for_test`.
     stop_stt: Option<StopStt>,
@@ -550,11 +565,23 @@ struct SuspendedTurn {
     stt_session_id: Option<u64>,
     vad_speech_ms: u64,
     deadline: Instant,
+    /// Người dùng dứt lời khi còn trong cửa sổ nói tiếp. Chốt lúc `VadEnd` để máy chậm
+    /// (STT quá 2,5 giây) không làm mất câu đang đọc dở.
+    ended_in_window: bool,
 }
 
 enum TtsInput {
     TokenStream(mpsc::Receiver<String>),
     PreSplitClauses(Vec<String>),
+}
+
+/// Đoạn chỉ một từ ("thôi") mà thiếu im lặng hai đầu thì Nemotron trả rỗng (đo 23/12/2026).
+fn pad_for_stt(audio: &[f32]) -> Vec<f32> {
+    const SILENCE: usize = 16_000;
+    let mut padded = vec![0.0; SILENCE];
+    padded.extend_from_slice(audio);
+    padded.resize(padded.len() + SILENCE, 0.0);
+    padded
 }
 
 /// Prefill trước chờ khoá engine tối đa chừng này (≈ một khúc `n_ubatch` của lần
@@ -869,6 +896,8 @@ pub const MAX_PENDING_BARGE_IN_SAMPLES: usize = 32_000;
 struct PendingBargeIn {
     /// Lúc actor nhận `VadStart` (để đo độ trễ tới `OP_FLUSH`).
     started: Instant,
+    /// Đã đủ ngưỡng N24 nhưng lúc đó loa im (đang nghĩ).
+    confirmed: bool,
     /// Bộ đệm vòng giữ tối đa [`MAX_PENDING_BARGE_IN_SAMPLES`] mẫu mới nhất.
     samples: std::collections::VecDeque<f32>,
 }
@@ -877,6 +906,7 @@ impl PendingBargeIn {
     fn new(started: Instant) -> Self {
         Self {
             started,
+            confirmed: false,
             samples: std::collections::VecDeque::new(),
         }
     }
@@ -953,6 +983,8 @@ impl WebRTCActor {
             ms_stt_done: TurnMilestone::none(),
             barge_in_hold: crate::webrtc::vad::barge_in_min_duration(),
             pending_barge_in: None,
+            merge: TurnMerge::new(super::turn_merge::turn_merge_enabled()),
+            speaker_playing: None,
             stop_stt: None,
             resume_tts: None,
             resume_window: Duration::from_millis(
@@ -972,9 +1004,37 @@ impl WebRTCActor {
         (handle, actor)
     }
 
+    /// Cho actor biết loa còn đang phát hay không.
+    pub fn with_speaker_playing(mut self, probe: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.speaker_playing = Some(probe);
+        self
+    }
+
+    /// Lyra đang đọc: trạng thái `TtsSpeaking`, hoặc đã về `Idle` mà loa chưa đọc xong.
+    fn is_speaking(&self) -> bool {
+        self.state == PipelineState::TtsSpeaking
+            || (self.state == PipelineState::Idle
+                && self.speaker_playing.as_ref().is_some_and(|p| p()))
+    }
+
+    /// Đang đọc hoặc đang nghĩ: `SpeechStart` chỉ được chờ, chưa huỷ gì.
+    fn is_busy(&self) -> bool {
+        self.is_speaking()
+            || matches!(
+                self.state,
+                PipelineState::SttProcessing | PipelineState::LlmGenerating
+            )
+    }
+
     /// Đặt ngưỡng ngắt lời (ghi đè giá trị từ biến môi trường).
     pub fn with_barge_in_hold(mut self, hold: std::time::Duration) -> Self {
         self.barge_in_hold = hold;
+        self
+    }
+
+    /// Bật/tắt ghép câu nói tiếp (ghi đè `LIVA_TURN_MERGE_ENABLED`).
+    pub fn with_turn_merge(mut self, enabled: bool) -> Self {
+        self.merge = TurnMerge::new(enabled);
         self
     }
 
@@ -1065,6 +1125,15 @@ impl WebRTCActor {
                 PipelineEvent::SpeechSustained => {
                     self.handle_speech_sustained().await;
                 }
+                PipelineEvent::SoftBargeChecked {
+                    session_id,
+                    segment,
+                    result,
+                } => {
+                    self.handle_soft_barge_checked(session_id, segment, result)
+                        .await;
+                    self.merge.refresh_hold(self.pending_barge_in.is_some());
+                }
                 PipelineEvent::AudioChunk(chunk) => {
                     self.handle_audio_chunk(chunk).await;
                 }
@@ -1130,6 +1199,11 @@ impl WebRTCActor {
     fn transition_to(&mut self, new_state: PipelineState) {
         let old = self.state;
         self.state = new_state;
+        if matches!(new_state, PipelineState::Idle | PipelineState::TtsSpeaking) {
+            // Đã có tiếng hoặc đã xong: từ đây nói tiếp là câu mới.
+            self.merge.close();
+            self.tracker.keep_turn();
+        }
         let _ = self.state_tx.send(new_state);
         let _ = self.state_events_tx.send(new_state);
         info!("🔄 [State Transition] {:?} ➡️ {:?}", old, new_state);
@@ -1166,29 +1240,43 @@ impl WebRTCActor {
         // các số `*_us` không tính độ trễ hàng đợi `try_send` lẫn độ trễ VAD.
         // Đánh đổi: đoạn nói ngắn hơn ngưỡng lúc đang nói (vd "dừng") bị bỏ.
         let t_start = Instant::now();
-        if self.state == PipelineState::TtsSpeaking && !self.barge_in_hold.is_zero() {
-            // Đang nói: chưa huỷ, chờ đoạn nói qua ngưỡng (N24).
+        if !self.barge_in_hold.is_zero() && self.is_busy() {
+            // Đang bận: chưa huỷ, chờ đoạn nói qua ngưỡng (N24).
             if self.pending_barge_in.is_none() {
                 info!(
                     hold_ms = self.barge_in_hold.as_millis() as u64,
-                    "🎙️ [VAD] Speech START while TTS speaking; waiting for barge-in threshold."
+                    "🎙️ [VAD] Speech START while busy; waiting for barge-in threshold."
                 );
                 self.pending_barge_in = Some(PendingBargeIn::new(t_start));
+                self.merge.refresh_hold(true);
             }
             return;
         }
         self.begin_speech(t_start).await;
     }
 
-    /// VAD báo đoạn nói đã đủ thời lượng tiếng nói thật: coi là ngắt lời.
+    /// VAD báo đoạn nói đã đủ thời lượng tiếng nói thật. Loa đang đọc thì ngắt ngay (bản chép
+    /// rỗng hoặc tiếng đệm sẽ nói tiếp, N76). Đang nghĩ thì chưa huỷ gì, vì huỷ lúc này là mất
+    /// câu trả lời: chờ dứt lời rồi STT ra chữ có nghĩa mới huỷ. Nếu TTS sắp phát mà người
+    /// dùng vẫn đang nói thì `handle_tts_speaking` ngắt lúc đó.
     /// Không có `VadStart` đang chờ (Idle/đã huỷ) thì bỏ qua.
     async fn handle_speech_sustained(&mut self) {
-        if let Some(pending) = self.pending_barge_in.take() {
-            self.begin_speech(pending.started).await;
-            let buffered = pending.into_contiguous();
-            if !buffered.is_empty() {
-                self.feed_stt_chunk(buffered);
-            }
+        let Some(mut pending) = self.pending_barge_in.take() else {
+            return;
+        };
+        if self.is_speaking() || !self.is_busy() {
+            self.commit_barge_in(pending).await;
+            return;
+        }
+        pending.confirmed = true;
+        self.pending_barge_in = Some(pending);
+    }
+
+    async fn commit_barge_in(&mut self, pending: PendingBargeIn) {
+        self.begin_speech(pending.started).await;
+        let buffered = pending.into_contiguous();
+        if !buffered.is_empty() {
+            self.feed_stt_chunk(buffered);
         }
     }
 
@@ -1204,7 +1292,7 @@ impl WebRTCActor {
         // N76 (K40 §3): chụp lại phần mệnh đề đã nghe và phần còn dở TRƯỚC khi
         // `cancel_active_operations` thay `self.tracker`, để có thể nói tiếp từ
         // đầu mệnh đề đang dở nếu `VadEnd` + STT xác nhận đây là tiếng đệm.
-        let pending_suspend = if from_state == PipelineState::TtsSpeaking {
+        let pending_suspend = if self.is_speaking() {
             let (already_heard, remaining_clauses) = self.tracker.split_for_resume();
             let was_full_reply_saved = self.tracker.was_full_reply_saved();
             let mut full_parts = already_heard.clone();
@@ -1240,6 +1328,7 @@ impl WebRTCActor {
                 stt_session_id: None,
                 vad_speech_ms: 0,
                 deadline: Instant::now() + self.resume_window,
+                ended_in_window: false,
             });
         }
         info!(
@@ -1261,13 +1350,13 @@ impl WebRTCActor {
             return;
         }
         if let Some(mut pending) = self.pending_barge_in.take() {
-            if self.state == PipelineState::TtsSpeaking {
+            if self.is_busy() {
                 // Chưa đủ khung có tiếng: giữ chunk có trần bộ nhớ, chờ `SpeechSustained`.
                 pending.push_chunk(&chunk);
                 self.pending_barge_in = Some(pending);
                 return;
             }
-            // TTS đã tự hết trong lúc chờ: đây là lượt nói thật; gộp thành 1 khối duy nhất.
+            // Lyra đã xong việc trong lúc chờ: đây là lượt nói thật; gộp thành 1 khối duy nhất.
             self.begin_speech(pending.started).await;
             pending.push_chunk(&chunk);
             let buffered = pending.into_contiguous();
@@ -1408,16 +1497,24 @@ impl WebRTCActor {
         if audio_data.is_empty() {
             tracing::warn!("[WebRTCActor] Received empty audio_data in handle_vad_end, ignoring");
             self.pending_barge_in = None;
+            self.merge.refresh_hold(false);
             return;
         }
         if let Some(pending) = self.pending_barge_in.take() {
-            if self.state == PipelineState::TtsSpeaking {
+            if self.is_busy() {
+                if pending.confirmed {
+                    let segment = self.merge.push_segment(&audio_data, pending.started);
+                    self.merge.refresh_hold(false);
+                    self.spawn_soft_barge_check(segment, audio_data);
+                    return;
+                }
+                self.merge.refresh_hold(false);
                 // Đoạn nói kết thúc mà chưa đủ khung có tiếng (không có
                 // `SpeechSustained`): tiếng động ngắn, TTS chạy tiếp.
                 info!(
                     since_start_ms = pending.started.elapsed().as_millis() as u64,
                     hold_ms = self.barge_in_hold.as_millis() as u64,
-                    "🎙️ [VAD] Speech shorter than barge-in threshold; TTS continues."
+                    "🎙️ [VAD] Speech shorter than barge-in threshold; turn continues."
                 );
                 self.spawn_stop_check(audio_data);
                 return;
@@ -1448,11 +1545,28 @@ impl WebRTCActor {
         let has_pending_resume = if let Some(ref mut suspended) = pending_resume {
             suspended.stt_session_id = Some(session_id);
             suspended.vad_speech_ms = vad_speech_ms;
+            suspended.ended_in_window = Instant::now() <= suspended.deadline;
             self.suspended_turn = pending_resume;
             true
         } else {
             false
         };
+        if !has_pending_resume {
+            self.merge.open(session_id, &audio_data, turn_t0);
+        }
+        self.transition_to(PipelineState::VadEnd);
+        self.transition_to(PipelineState::SttProcessing);
+        self.spawn_turn_stt(session_id, turn_t0, audio_data, has_pending_resume);
+    }
+
+    /// Chép trọn đoạn nói của lượt `session_id`. `turn_t0` là lúc dứt lời.
+    fn spawn_turn_stt(
+        &mut self,
+        session_id: u64,
+        turn_t0: Instant,
+        audio_data: Vec<f32>,
+        has_pending_resume: bool,
+    ) {
         self.turn_origin = Some((session_id, turn_t0));
         self.ms_stt_done = TurnMilestone::at_turn(session_id, turn_t0);
         info!(
@@ -1461,8 +1575,6 @@ impl WebRTCActor {
             elapsed_ms = turn_t0.elapsed().as_millis() as u64,
             "Voice turn milestone"
         );
-        self.transition_to(PipelineState::VadEnd);
-        self.transition_to(PipelineState::SttProcessing);
 
         let state_shared = Arc::clone(&self.state_shared);
         let event_tx = self.event_tx.clone();
@@ -1518,6 +1630,7 @@ impl WebRTCActor {
         let state_shared = Arc::clone(&self.state_shared);
         let active = Arc::clone(&self.active_session_id);
         tokio::spawn(async move {
+            let audio = pad_for_stt(&audio);
             let result = tokio::task::spawn_blocking(move || {
                 if active.load(std::sync::atomic::Ordering::SeqCst) != session_id {
                     return Err("stop-check cancelled".to_string());
@@ -1541,19 +1654,114 @@ impl WebRTCActor {
         });
     }
 
+    /// Chép đoạn đủ ngưỡng đã dứt lúc đang nghĩ. Chờ khoá STT (lượt đang chép giữ nó) vì
+    /// bỏ qua là mất câu của người dùng.
+    fn spawn_soft_barge_check(&self, segment: u64, audio: Vec<f32>) {
+        let session_id = self.session_id;
+        let event_tx = self.event_tx.clone();
+        let injected = self.stop_stt.clone();
+        #[cfg(any(test, feature = "test-voice-hooks"))]
+        let injected = injected.or_else(|| self.test_hooks.as_ref().and_then(|h| h.stt.clone()));
+        let state_shared = Arc::clone(&self.state_shared);
+        tokio::spawn(async move {
+            let audio = pad_for_stt(&audio);
+            let result = tokio::task::spawn_blocking(move || {
+                if let Some(f) = injected {
+                    return f(&audio);
+                }
+                let mut manager = state_shared.stt.blocking_lock();
+                let r = manager.feed_full_utterance(&audio, true);
+                manager.reset_stream();
+                r
+            })
+            .await
+            .map_err(|e| format!("soft barge-in task panicked: {}", e))
+            .and_then(|r| r);
+            let _ = event_tx
+                .send(PipelineEvent::SoftBargeChecked {
+                    session_id,
+                    segment,
+                    result,
+                })
+                .await;
+        });
+    }
+
+    async fn handle_soft_barge_checked(
+        &mut self,
+        session_id: u64,
+        segment: u64,
+        result: Result<Option<String>, String>,
+    ) {
+        use super::stop_command::{BargeInUtteranceClass, classify_barge_in_utterance};
+        // Đã có lượt khác, hoặc người dùng đang nói đoạn mới: bản chép này cũ.
+        if session_id != self.session_id || self.state == PipelineState::VadStart {
+            return;
+        }
+        let Ok(Some(text)) = result else {
+            self.merge.forget_segment(segment);
+            return;
+        };
+        if text.trim().is_empty() {
+            self.merge.forget_segment(segment);
+            return;
+        }
+        match classify_barge_in_utterance(Some(&text), 0) {
+            BargeInUtteranceClass::StopCommand => self.stop_or_hand_over(text).await,
+            BargeInUtteranceClass::FalseBargeIn => self.merge.forget_segment(segment),
+            BargeInUtteranceClass::RealBargeIn => {
+                // Chưa có chữ nghĩa là đồ thị chưa chạy, không có gì phải bỏ.
+                let merged = if self.merge.can_merge(segment)
+                    && (!self.merge.has_text() || self.tracker.try_drop_turn())
+                {
+                    self.merge.take_merged(segment, &text)
+                } else {
+                    None
+                };
+                let alone = self.merge.take_segment(segment);
+                // Người dùng có thể đã nói sang đoạn nữa: huỷ lượt cũ không được làm mất đoạn đó.
+                let speaking_again = self.pending_barge_in.take();
+                let session_id = self
+                    .cancel_active_operations(VoiceCancelReason::BargeIn, true)
+                    .await;
+                self.pending_barge_in = speaking_again;
+                self.transition_to(PipelineState::SttProcessing);
+                if let Some(merged) = merged {
+                    info!(
+                        turn_epoch = session_id,
+                        audio_ms = merged.audio.len() as u64 / 16,
+                        "[TurnMerge] User kept talking before the reply started; merging."
+                    );
+                    self.merge.open_merged(session_id, &merged);
+                    self.spawn_turn_stt(session_id, merged.ended_at, merged.audio, false);
+                } else {
+                    // Câu mới: nói tiếp nữa thì ghép vào chính nó.
+                    if let Some((audio, ended_at)) = alone {
+                        self.merge.open(session_id, &audio, ended_at);
+                    }
+                    self.handle_stt_completed(session_id, Ok(Some(text))).await;
+                }
+            }
+        }
+    }
+
     async fn handle_stop_check_completed(
         &mut self,
         session_id: u64,
         result: Result<Option<String>, String>,
     ) {
         use super::stop_command::{echoes_spoken, is_short_stop_command};
-        if session_id != self.session_id || self.state != PipelineState::TtsSpeaking {
+        if session_id != self.session_id || !self.is_busy() {
             return;
         }
         let Ok(Some(text)) = result else {
             return;
         };
         if !is_short_stop_command(&text) {
+            info!(
+                chars = text.chars().count(),
+                "[StopCommand] Short sound while speaking is not a stop command; talking on."
+            );
             return;
         }
         let (clauses, _) = self.tracker.snapshot();
@@ -1566,7 +1774,26 @@ impl WebRTCActor {
             chars = text.chars().count(),
             "🛑 [StopCommand] Short stop command while TTS speaking; interrupting."
         );
-        self.handle_interrupted().await;
+        self.stop_or_hand_over(text).await;
+    }
+
+    /// Đang bấm chuột, gõ phím hộ: "dừng" có thể là bảo dừng tay, phải tới được
+    /// `cua_emergency_halt`.
+    fn cua_may_be_working(&self) -> bool {
+        self.state_shared.cua.acted_within(CUA_RECENT)
+    }
+
+    /// Bảo dừng: im ngay. Đang điều khiển máy thì câu đó còn đi tiếp tới model.
+    async fn stop_or_hand_over(&mut self, text: String) {
+        if !self.cua_may_be_working() {
+            self.handle_interrupted().await;
+            return;
+        }
+        let session_id = self
+            .cancel_active_operations(VoiceCancelReason::BargeIn, true)
+            .await;
+        self.transition_to(PipelineState::SttProcessing);
+        self.handle_stt_completed(session_id, Ok(Some(text))).await;
     }
 
     async fn handle_interrupted(&mut self) {
@@ -1618,7 +1845,7 @@ impl WebRTCActor {
         );
         let question = std::mem::take(&mut self.turn_question);
         self.transition_to(PipelineState::LlmGenerating);
-        self.spawn_llm_and_tts(question).await;
+        self.spawn_llm_and_tts(question, None).await;
         true
     }
 
@@ -1685,16 +1912,31 @@ impl WebRTCActor {
             .take()
             .filter(|s| s.stt_session_id == Some(session_id))
         {
+            // Không ra chữ nào (tiếng động, tiếng vọng, STT hỏng): nói tiếp từ chỗ dở.
             let heard_nothing = result
                 .as_ref()
                 .map_or(true, |t| t.as_deref().is_none_or(|t| t.trim().is_empty()));
-            if heard_nothing && self.answer_again(&suspended).await {
+            if heard_nothing {
+                if self.answer_again(&suspended).await {
+                    return;
+                }
+                if suspended.remaining_clauses.is_empty() {
+                    self.reset_turn_dsp();
+                    self.transition_to(PipelineState::Idle);
+                } else {
+                    info!(
+                        turn_epoch = session_id,
+                        "🔁 [N76] Barge-in produced no text; resuming from interrupted clause."
+                    );
+                    self.resume_suspended_turn(session_id, suspended).await;
+                }
                 return;
             }
             if let Ok(ref text_opt) = result {
                 use super::stop_command::{BargeInUtteranceClass, classify_barge_in_utterance};
-                let within_window = Instant::now() <= suspended.deadline;
+                let within_window = suspended.ended_in_window;
                 match classify_barge_in_utterance(text_opt.as_deref(), suspended.vad_speech_ms) {
+                    BargeInUtteranceClass::StopCommand if self.cua_may_be_working() => {}
                     BargeInUtteranceClass::StopCommand => {
                         info!(
                             turn_epoch = session_id,
@@ -1743,15 +1985,28 @@ impl WebRTCActor {
             }
         }
 
-        match result {
+        match self.merge.rescue(session_id, result) {
+            // Lyra vừa đọc xong, hay loa còn vang nốt: bảo dừng thì thôi, không trả lời câu đó.
+            Ok(Some(text))
+                if super::stop_command::is_stop_call(&text) && !self.cua_may_be_working() =>
+            {
+                info!("🛑 [StopCommand] Stop command as a whole turn; staying quiet.");
+                self.reset_turn_dsp();
+                self.transition_to(PipelineState::Idle);
+            }
             Ok(Some(text)) if !text.trim().is_empty() => {
                 info!(chars = text.chars().count(), "🎙️ [Pipeline] Transcribed");
                 self.transition_to(PipelineState::LlmGenerating);
-                self.outgoing.try_send_text_event(
-                    "voice:user_text",
-                    serde_json::json!({ "turn_epoch": self.session_id, "text": text }),
-                );
-                self.spawn_llm_and_tts(text).await;
+                let replaced = self.merge.set_text(session_id, &text);
+                let mut payload =
+                    serde_json::json!({ "turn_epoch": self.session_id, "text": text });
+                if let Some(old) = &replaced {
+                    payload["replaces_epoch"] = old.epoch.into();
+                }
+                self.outgoing
+                    .try_send_text_event("voice:user_text", payload);
+                self.spawn_llm_and_tts(text, replaced.map(|old| old.text))
+                    .await;
             }
             Ok(_) => {
                 info!("[STT] Completed empty transcript. Standing by.");
@@ -1767,7 +2022,8 @@ impl WebRTCActor {
         }
     }
 
-    async fn spawn_llm_and_tts(&mut self, text: String) {
+    /// `replaced_text`: câu của lượt trước đã được ghép vào `text`, phải bỏ khỏi lịch sử.
+    async fn spawn_llm_and_tts(&mut self, text: String, replaced_text: Option<String>) {
         let session_id = self.session_id;
         let conversation_id = if self.conversation_id.trim().is_empty() {
             "default".to_string()
@@ -1789,9 +2045,17 @@ impl WebRTCActor {
         let active_session_id_llm = Arc::clone(&self.active_session_id);
         let tool_event_tx = self.outgoing.text_event_tx.clone();
 
-        let (llm_chunk_tx, llm_chunk_rx) = mpsc::channel::<String>(100);
+        let capacity = if self.merge.enabled() {
+            super::turn_merge::HELD_TOKEN_CAPACITY
+        } else {
+            100
+        };
+        let (llm_chunk_tx, llm_chunk_rx) = mpsc::channel::<String>(capacity);
         self.tracker = SpokenTracker::new();
         self.turn_question.clone_from(&text);
+        if self.merge.is_open() {
+            self.tracker.defer_turn();
+        }
         let tracker_graph = self.tracker.clone();
         let tracker_tts = self.tracker.clone();
         let draining = self.draining_llm.take();
@@ -1846,6 +2110,9 @@ impl WebRTCActor {
             let loaded = checkpointer.load_checkpoint(&thread_id).await;
             let state = match loaded {
                 Ok(Some(mut st)) => {
+                    if let Some(old) = &replaced_text {
+                        super::turn_merge::drop_replaced_turn(&mut st.messages, old);
+                    }
                     // Cùng hàm dựng tin với prefill trước (N25).
                     st.messages = super::prefill_ahead::voice_turn_messages(
                         Some(std::mem::take(&mut st.messages)),
@@ -1914,6 +2181,7 @@ impl WebRTCActor {
         let event_tx_tts = self.event_tx.clone();
         let outgoing = self.outgoing.clone();
         let active_session_id_tts = Arc::clone(&self.active_session_id);
+        let hold_audio = self.merge.hold_flag();
         let resume_tts = match &input {
             TtsInput::PreSplitClauses(_) => self.resume_tts.clone(),
             TtsInput::TokenStream(_) => None,
@@ -1971,6 +2239,11 @@ impl WebRTCActor {
                  -> Result<(), String> {
                     if is_cancelled() {
                         return Err("Session cancelled post-inference".to_string());
+                    }
+                    if !is_speaking
+                        && !super::turn_merge::wait_until_released(&hold_audio, is_cancelled)
+                    {
+                        return Err("Session cancelled".to_string());
                     }
                     let is_first_part = !std::mem::replace(&mut opened, true);
                     if is_first_part {
@@ -2177,6 +2450,10 @@ impl WebRTCActor {
             PipelineState::LlmGenerating | PipelineState::SttProcessing
         ) {
             self.transition_to(PipelineState::TtsSpeaking);
+            // Sắp phát mà người dùng còn đang nói (đã đủ ngưỡng): nhường lời, giữ chỗ đọc dở.
+            if let Some(pending) = self.pending_barge_in.take_if(|p| p.confirmed) {
+                self.commit_barge_in(pending).await;
+            }
         }
     }
 
@@ -2252,6 +2529,7 @@ impl WebRTCActor {
         self.pending_barge_in = None;
         self.suspended_turn = None;
         self.resumed_full_reply = None;
+        self.tracker.keep_turn();
         self.tracker
             .mark_cancel_reason(reason == VoiceCancelReason::BargeIn);
         if record_on_handle {
@@ -2261,6 +2539,8 @@ impl WebRTCActor {
         self.session_id += 1;
         self.active_session_id
             .store(self.session_id, std::sync::atomic::Ordering::SeqCst);
+        // Sau khi tăng epoch: thả sớm hơn thì tiếng đang giữ của lượt cũ lọt ra.
+        self.merge.close();
         // Lấy sở hữu tracker của lượt bị huỷ ngay sau khi tăng epoch (ack cũ bị bỏ
         // nên snapshot `heard_reply` lúc này là cuối cùng).
         let cancelled_tracker = std::mem::take(&mut self.tracker);
@@ -2356,6 +2636,7 @@ impl WebRTCActor {
 
 impl Drop for WebRTCActor {
     fn drop(&mut self) {
+        self.tracker.keep_turn();
         self.active_session_id
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.ahead.cancel();
@@ -2709,6 +2990,110 @@ mod outbound_tests {
             handle.on_vad_end(vec![0.05; 8_000]).unwrap();
             let asked = tokio::time::timeout(Duration::from_secs(5), asked_rx.recv()).await;
             assert_eq!(asked.unwrap().unwrap(), "Ba áo hết bao nhiêu tiền?");
+            task.abort();
+        }
+    }
+
+    /// Bộ điều khiển máy vừa bấm một cái vào cửa sổ giả.
+    async fn cua_vua_bam() -> Arc<liva_cua::CuaEngine> {
+        use liva_cua::*;
+        let driver = Arc::new(MockCuaDriver::new());
+        driver.insert_window(CuaWindowInfo {
+            hwnd: 1,
+            pid: 999_999_001,
+            title: "Test".into(),
+            class_name: "Test".into(),
+            process_name: Some("test_app.exe".into()),
+            bounds: CuaRect::new(0, 0, 400, 300),
+            is_on_screen: true,
+            is_minimized: false,
+            z_index: 0,
+            is_uwp_frame: false,
+            uwp_app_pid: None,
+        });
+        let config = CuaConfig {
+            permission_mode: PermissionMode::Unrestricted,
+            ..Default::default()
+        };
+        let engine = CuaEngine::new_with_driver(config, driver);
+        engine.kill_switch.stop_poller();
+        let recent = Duration::from_secs(30);
+        assert!(!engine.acted_within(recent));
+        engine
+            .execute_action(CuaAction::BringToFront { target_hwnd: 1 })
+            .await
+            .unwrap();
+        assert!(engine.acted_within(recent));
+        Arc::new(engine)
+    }
+
+    /// "Lyra dừng" lúc đang đọc hay ngay sau khi đọc xong: im luôn. "Dừng xe ở đâu" thì vẫn trả lời.
+    /// Vừa bấm chuột hộ mà nghe "dừng lại ngay" thì không được nuốt: model phải nghe để dừng tay.
+    #[tokio::test]
+    async fn bao_dung_thi_im_khong_tra_loi_cau_do() {
+        use PipelineState::{Idle, LlmGenerating, TtsSpeaking};
+        // Câu nghe được, Lyra đang làm gì, đoạn nói có đủ dài, đang điều khiển máy, có tới model.
+        for (heard, doing, long, driving, answered) in [
+            ("Lyra, dừng lại đi.", TtsSpeaking, true, false, false),
+            ("Lyra, dừng lại đi.", Idle, true, false, false),
+            ("Dừng lại!", TtsSpeaking, false, false, false),
+            ("Dừng lại!", LlmGenerating, true, false, false),
+            ("Dừng xe ở đâu?", Idle, true, false, true),
+            ("Dừng lại ngay!", Idle, true, true, true),
+            ("Dừng lại!", TtsSpeaking, true, true, true),
+            ("Dừng lại!", TtsSpeaking, false, true, true),
+            ("Dừng lại!", LlmGenerating, true, true, true),
+        ] {
+            let case = format!("{heard} {doing:?} dài={long} điều khiển={driving}");
+            let mut state = super::aec_render_pacing_tests::build_minimal_test_app_state();
+            if driving {
+                Arc::get_mut(&mut state).unwrap().cua = cua_vua_bam().await;
+            }
+            let (speaker_tx, _speaker_rx) = mpsc::channel(64);
+            let (control_tx, _control_rx) = mpsc::channel(64);
+            let (asked_tx, mut asked_rx) = mpsc::unbounded_channel();
+            let hooks = TestVoiceHooks {
+                stt: Some(Arc::new(move |_: &[f32]| Ok(Some(heard.to_string())))),
+                llm: Some(Arc::new(move |question: &str| {
+                    let _ = asked_tx.send(question.to_string());
+                    Ok(vec![])
+                })),
+                ..Default::default()
+            };
+            let (handle, actor) = WebRTCActor::new(
+                state,
+                VoiceOutbound::new(speaker_tx, control_tx),
+                "bao-dung".to_string(),
+                Arc::new(std::sync::Mutex::new(None)),
+            );
+            let mut actor = actor
+                .with_test_hooks(hooks)
+                .with_state_for_test(doing)
+                .with_stop_stt_for_test(Arc::new(move |_: &[f32]| Ok(Some(heard.to_string()))));
+            if doing == TtsSpeaking {
+                let tracker = SpokenTracker::new();
+                record_sent_clause(&tracker, "Hà Nội là thủ đô của Việt Nam.", 0, 3);
+                actor = actor.with_tracker_for_test(tracker);
+            }
+            let mut states = handle.subscribe_state_transitions();
+            let task = tokio::spawn(actor.run());
+            handle.on_vad_start().unwrap();
+            if long {
+                handle.on_speech_sustained().unwrap();
+            }
+            handle.on_vad_end(vec![0.05; 16_000]).unwrap();
+            if answered {
+                let asked = tokio::time::timeout(Duration::from_secs(5), asked_rx.recv()).await;
+                let asked = asked.unwrap_or_else(|_| panic!("model phải nghe: {case}"));
+                assert_eq!(asked.unwrap(), heard);
+            } else {
+                let idle = async { while states.recv().await.unwrap() != PipelineState::Idle {} };
+                tokio::time::timeout(Duration::from_secs(5), idle)
+                    .await
+                    .unwrap_or_else(|_| panic!("phải về nghỉ: {case}"));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert!(asked_rx.try_recv().is_err(), "không được hỏi model: {case}");
+            }
             task.abort();
         }
     }

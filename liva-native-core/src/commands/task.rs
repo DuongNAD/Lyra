@@ -23,6 +23,20 @@ const OWNED: &[&str] = &["get_tasks", "add_task", "delete_task", "update_task"];
 
 /// Trần thời điểm hạn công việc hợp lệ (01/01/2100 UTC, UNIX giây) tránh tràn khi đổi sang ms.
 pub const MAX_TASK_DUE_AT_SECS: i64 = 4_102_444_800;
+const MAX_TASK_LIST_ROWS: i64 = 1_000;
+const MAX_TASK_ID_BYTES: usize = 128;
+const MAX_TASK_TITLE_BYTES: usize = 512;
+const MAX_TASK_DESCRIPTION_BYTES: usize = 16_384;
+const MAX_TASK_RESULT_BYTES: usize = 32_768;
+
+fn check_task_field_len(field: &str, value: &str, max_bytes: usize) -> Result<(), String> {
+    if value.len() > max_bytes {
+        return Err(format!(
+            "Trường '{field}' vượt giới hạn kích thước ({max_bytes} byte)"
+        ));
+    }
+    Ok(())
+}
 
 /// Lệnh này có thuộc miền task không.
 pub fn owns(command: &str) -> bool {
@@ -164,10 +178,10 @@ async fn get_tasks_from_db_inner(
             let mut stmt = conn.prepare(
                 "SELECT id, title, description, status, priority, result, created_at, updated_at, \
                         due_at, due_reminded_at \
-                 FROM tasks",
+                 FROM tasks ORDER BY created_at DESC, id LIMIT ?1",
             )?;
 
-            let rows = stmt.query_map([], |row| {
+            let rows = stmt.query_map([MAX_TASK_LIST_ROWS], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -289,7 +303,18 @@ async fn add_task_to_db_inner(
     let priority = payload["priority"].as_str().unwrap_or("medium").to_string();
     let status = payload["status"].as_str().unwrap_or("pending").to_string();
     let result_plain = payload["result"].as_str().unwrap_or("").to_string();
+    check_task_field_len("title", &title, MAX_TASK_TITLE_BYTES)?;
+    check_task_field_len("description", &description, MAX_TASK_DESCRIPTION_BYTES)?;
+    check_task_field_len("result", &result_plain, MAX_TASK_RESULT_BYTES)?;
     let due_at = parse_optional_due_at(&payload)?;
+
+    let id = match payload.get("id").and_then(|v| v.as_str()) {
+        Some(id_str) => {
+            check_task_field_len("id", id_str, MAX_TASK_ID_BYTES)?;
+            id_str.to_string()
+        }
+        None => rand::random::<u64>().to_string(),
+    };
 
     let (stored_title, stored_desc, stored_result) = match crypto {
         Some(engine) => (
@@ -298,11 +323,6 @@ async fn add_task_to_db_inner(
             encrypt_stored_field(engine, &result_plain)?,
         ),
         None => (title, description, result_plain),
-    };
-
-    let id = match payload.get("id").and_then(|v| v.as_str()) {
-        Some(id_str) => id_str.to_string(),
-        None => rand::random::<u64>().to_string(),
     };
 
     let now = bay_gio();
@@ -373,10 +393,20 @@ async fn update_task_in_db_inner(
     payload: Value,
 ) -> Result<Value, String> {
     let id = chuoi_bat_buoc(&payload, "id")?;
+    check_task_field_len("id", &id, MAX_TASK_ID_BYTES)?;
     let updates = payload["updates"]
         .as_object()
         .cloned()
         .ok_or_else(|| "Missing or invalid 'updates' object".to_string())?;
+    if let Some(t) = updates.get("title").and_then(|v| v.as_str()) {
+        check_task_field_len("title", t, MAX_TASK_TITLE_BYTES)?;
+    }
+    if let Some(d) = updates.get("description").and_then(|v| v.as_str()) {
+        check_task_field_len("description", d, MAX_TASK_DESCRIPTION_BYTES)?;
+    }
+    if let Some(r) = updates.get("result").and_then(|v| v.as_str()) {
+        check_task_field_len("result", r, MAX_TASK_RESULT_BYTES)?;
+    }
     let due_patch = parse_due_at_patch_from_map(&updates)?;
 
     db.writer_actor
@@ -1195,5 +1225,58 @@ mod tests {
                 .unwrap();
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].label, "Đến hạn: Khám tổng quát 08:30:00");
+    }
+
+    #[tokio::test]
+    async fn ld02_11_task_rejects_oversized_title_and_limits_get_tasks() {
+        let db = DatabasePool::new_in_memory().expect("in-memory db");
+        let err = add_task_to_db(&db, json!({ "title": "t".repeat(1024) }))
+            .await
+            .expect_err("LD02-11: title vượt trần phải trả Err");
+        assert!(
+            err.contains("title") || err.contains("giới hạn"),
+            "LD02-11: lỗi phải nêu giới hạn title, nhận: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ld02_11_get_tasks_returns_newest_1000_when_exceeding_cap() {
+        let db = DatabasePool::new_in_memory().expect("in-memory db");
+        {
+            let mut conn = db.writer.get().expect("writer");
+            let tx = conn.transaction().expect("begin tx");
+            for i in 1..=1001_i64 {
+                let id = format!("task_{i:04}");
+                let title = format!("Task #{i}");
+                let ts = 1_700_000_000 + i;
+                tx.execute(
+                    "INSERT INTO tasks (id, title, description, status, priority, created_at, updated_at)
+                     VALUES (?1, ?2, '', 'pending', 'medium', ?3, ?3)",
+                    rusqlite::params![id, title, ts],
+                )
+                .expect("insert task");
+            }
+            tx.commit().expect("commit 1001 tasks");
+        }
+
+        let rows = get_tasks_from_db(&db).await.expect("get_tasks");
+        let arr = rows["tasks"].as_array().expect("tasks array");
+        assert_eq!(
+            arr.len(),
+            MAX_TASK_LIST_ROWS as usize,
+            "LD02-11: get_tasks phải giới hạn đúng MAX_TASK_LIST_ROWS"
+        );
+        assert!(
+            arr.iter().any(|item| item["id"] == "task_1001"),
+            "LD02-11: task mới nhất (task_1001) phải có mặt khi bảng vượt 1000 dòng"
+        );
+        assert_eq!(
+            arr[0]["id"], "task_1001",
+            "LD02-11: get_tasks phải sắp theo created_at DESC, id để task mới nhất đứng đầu"
+        );
+        assert!(
+            !arr.iter().any(|item| item["id"] == "task_0001"),
+            "LD02-11: task cũ nhất (task_0001) phải bị cắt thay vì cắt task mới"
+        );
     }
 }

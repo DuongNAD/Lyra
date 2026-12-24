@@ -194,6 +194,8 @@ async fn main() -> Result<(), String> {
         "verify_duplex".to_string(),
         Arc::new(std::sync::Mutex::new(None)),
     );
+    // Ngưỡng 0: bin này đo độ trễ ngắt tức thì.
+    let actor = actor.with_barge_in_hold(Duration::ZERO);
     let actor_handle = tokio::spawn(actor.run());
 
     // Initial state check

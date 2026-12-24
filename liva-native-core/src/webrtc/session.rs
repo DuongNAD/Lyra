@@ -381,7 +381,7 @@ impl TurnAudioBuffer {
     /// (FLEURS vi, 23/12/2026); tỉ lệ sai chung gần như không đổi.
     pub const PRE_ROLL_SAMPLES: usize = 16_000 * 4 / 10; // 400 ms @ 16kHz
     /// Khi Lyra đang nói thì giữ ít thôi: phần trước tiếng người dùng là tiếng Lyra còn sót trong mic.
-    pub const PRE_ROLL_WHILE_SPEAKING_SAMPLES: usize = 1536; // 96 ms @ 16kHz
+    pub const PRE_ROLL_WHILE_SPEAKING_SAMPLES: usize = 5120; // 320 ms @ 16kHz, đủ các khung bắt đầu chặt và phần đầu chữ
 
     pub const MAX_TURN_SAMPLES: usize = 16_000 * 20; // 20 seconds @ 16kHz
     pub const MIN_TURN_SAMPLES: usize = 16_000 / 10; // 100ms @ 16kHz (1600 samples)
@@ -820,6 +820,15 @@ impl VoiceSessionAudio {
     pub fn evaluate_turn(&self, samples: &[f32]) -> Option<Result<AdaptiveTurnDecision, String>> {
         let guard = self.turn_shadow.lock().ok()?;
         guard.as_ref().map(|c| c.evaluate_turn(samples))
+    }
+
+    /// Xem [`VadEngine::set_strict_start`].
+    pub fn set_vad_strict_start(&self, strict: bool) {
+        if let Ok(mut guard) = self.vad.lock()
+            && let Some(vad) = guard.as_mut()
+        {
+            vad.set_strict_start(strict);
+        }
     }
 
     pub fn force_vad_speech_end(&self) {

@@ -302,6 +302,10 @@ impl WindowsProcessGuard {
 
     pub fn with_memory_limit(memory_limit_bytes: usize) -> Result<Self, SidecarError> {
         use windows_sys::Win32::System::JobObjects::*;
+        // SAFETY: `CreateJobObjectW(null, null)` creates an anonymous Job Object; `info` is a
+        // plain-old-data Win32 struct zero-initialized with exact byte size passed to
+        // `SetInformationJobObject`. On failure `job` is closed immediately; on success ownership
+        // transfers to `Self` and closes in `Drop`.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job == 0 {
@@ -350,6 +354,8 @@ impl WindowsProcessGuard {
         process_handle: windows_sys::Win32::Foundation::HANDLE,
     ) -> Result<(), SidecarError> {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: `self.job_handle` is a live Job Object handle owned by `self`, and
+        // `process_handle` is a process handle supplied by the caller for assignment.
         unsafe {
             let res = AssignProcessToJobObject(self.job_handle, process_handle);
             if res == 0 {
@@ -366,6 +372,8 @@ impl WindowsProcessGuard {
 impl Drop for WindowsProcessGuard {
     fn drop(&mut self) {
         if self.job_handle != 0 {
+            // SAFETY: `WindowsProcessGuard` exclusively owns this non-null Win32 Job Object
+            // handle and closes it exactly once on drop.
             unsafe {
                 windows_sys::Win32::Foundation::CloseHandle(self.job_handle);
             }

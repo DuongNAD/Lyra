@@ -260,6 +260,16 @@ pub struct SttEngine {
     cached_decoder_output: Vec<f32>,
 }
 
+/// Số luồng của encoder Nemotron (phần nặng nhất). Cùng mặc định với Parakeet;
+/// đổi qua `LIVA_NEMOTRON_THREADS`.
+fn encoder_threads() -> usize {
+    std::env::var("LIVA_NEMOTRON_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(4)
+}
+
 impl SttEngine {
     pub fn new<P: AsRef<Path>>(model_dir: P) -> Result<Self, String> {
         let encoder_path = model_dir.as_ref().join("encoder.onnx");
@@ -273,7 +283,7 @@ impl SttEngine {
         // Initialize ONNX sessions on CPU
         let encoder_session = Session::builder()
             .map_err(|e| format!("Failed to create session builder: {}", e))?
-            .with_intra_threads(2)
+            .with_intra_threads(encoder_threads())
             .map_err(|e| format!("Failed to set intra threads: {}", e))?
             .with_inter_threads(1)
             .map_err(|e| format!("Failed to set inter threads: {}", e))?

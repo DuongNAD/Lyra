@@ -1421,6 +1421,7 @@ async fn voice_wake_probe(
     window: tauri::Window,
     seq_id: u32,
     samples: Vec<f32>,
+    still_talking: Option<bool>,
     coordinator_state: tauri::State<'_, VoiceCoordinatorState>,
 ) -> Result<WakeProbeResponse, String> {
     if window.label() != "widget" {
@@ -1443,7 +1444,9 @@ async fn voice_wake_probe(
             .cloned()
             .ok_or_else(|| "VoiceCoordinator chưa sẵn sàng".to_string())?
     };
-    coordinator.evaluate_wake_probe(seq_id, samples).await
+    coordinator
+        .evaluate_wake_window(seq_id, samples, still_talking.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
@@ -3838,7 +3841,7 @@ mod ld03_desktop_hardening_tests {
         let source = prod_source();
         for (sig, await_call) in [
             ("async fn voice_mic_chunk(", ".ingest_opened_mic_chunk("),
-            ("async fn voice_wake_probe(", ".evaluate_wake_probe("),
+            ("async fn voice_wake_probe(", ".evaluate_wake_window("),
         ] {
             let body = extract_fn_block(source, sig);
             assert!(

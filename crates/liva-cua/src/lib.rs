@@ -26,7 +26,7 @@ pub mod window;
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 pub use adb::*;
@@ -55,6 +55,8 @@ pub struct CuaEngine {
     pub audit_recorder: Arc<CuaAuditRecorder>,
     pub show_me_overlay: Arc<ShowMeOverlayController>,
     action_counter: Arc<AtomicU64>,
+    /// Mili giây từ `start_time` tới thao tác gần nhất, cộng 1; 0 là chưa có thao tác nào.
+    last_action_ms: AtomicU64,
     driver: Arc<dyn CuaDriverTrait>,
     start_time: Instant,
 }
@@ -122,6 +124,7 @@ impl CuaEngine {
             audit_recorder,
             show_me_overlay: Arc::new(ShowMeOverlayController::new()),
             action_counter: Arc::new(AtomicU64::new(0)),
+            last_action_ms: AtomicU64::new(0),
             driver,
             start_time: Instant::now(),
         }
@@ -572,6 +575,10 @@ impl CuaEngine {
             .begin_action(target_hwnd, is_foreground, dest);
 
         // 6. Driver Dispatch with Instant Mid-Flight Cancellation Guard (< 15ms SLA)
+        self.last_action_ms.store(
+            self.start_time.elapsed().as_millis() as u64 + 1,
+            Ordering::Relaxed,
+        );
         let cancel_token = self.kill_switch.cancellation_token();
         let dispatch_res = tokio::select! {
             res = self.driver.dispatch_action(action) => res,
@@ -663,6 +670,13 @@ impl CuaEngine {
         self.kill_switch.trigger_halt(HaltReason::ManualTrigger {
             detail: "Emergency halt triggered via CuaEngine".into(),
         })
+    }
+
+    /// Có thao tác chuột hay phím nào trong khoảng `within` vừa qua không.
+    pub fn acted_within(&self, within: Duration) -> bool {
+        let last = self.last_action_ms.load(Ordering::Relaxed);
+        let now = self.start_time.elapsed().as_millis() as u64;
+        last != 0 && now < last.saturating_add(within.as_millis() as u64)
     }
 
     /// Reset emergency halt signal after human authorization.

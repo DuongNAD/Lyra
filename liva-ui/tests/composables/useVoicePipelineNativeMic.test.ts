@@ -107,6 +107,38 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
     expect(stopMic).toHaveBeenCalledTimes(1);
   });
 
+  it('nói liền sau tên: phần giữ lại gửi về lõi là âm thô, không phải bản đã khử ồn', async () => {
+    let reply: (value: unknown) => void = () => {};
+    invoke.mockImplementation((command: string) =>
+      command === 'voice_wake_probe'
+        ? new Promise((resolve) => (reply = resolve))
+        : Promise.resolve(undefined)
+    );
+    try {
+      const voice = await pipeline();
+      voice.onWakeWordDetected(() => {});
+      await voice.startPipeline();
+      FakeWorker.last.onmessage?.({
+        data: { type: 'candidate', audio: new Float32Array(256).buffer, ongoing: true },
+      });
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('voice_wake_probe', expect.anything())
+      );
+      feed(new Float32Array(256).fill(0.5), new Float32Array(256).fill(0.25));
+      reply({ matched: true, score: null, transcript: 'Hey Lyra' });
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('voice_mic_chunk', {
+          seqId: 0,
+          samples: Array(256).fill(0.5),
+        })
+      );
+      expect(voice.state.value).toBe('ACTIVE');
+      await voice.stopPipeline();
+    } finally {
+      invoke.mockReset().mockResolvedValue(undefined);
+    }
+  });
+
   it('có tiếng người dùng thì báo cho nhân vật; tiếng loa của Lyra thì không', async () => {
     const voice = await pipeline();
     await voice.startPipeline();

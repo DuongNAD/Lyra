@@ -151,6 +151,10 @@ struct TrackerInner {
     barge_in_cancel: Option<bool>,
     /// Câu nói trong lúc model nghĩ. Người dùng nghe thấy, nhưng không thuộc câu trả lời.
     filler: Option<&'static str>,
+    fate: TurnFate,
+    /// Đã bắt đầu chạy một công cụ có tác dụng phụ.
+    side_effect: bool,
+    fate_changed: Arc<tokio::sync::Notify>,
 }
 
 impl TrackerInner {
@@ -162,6 +166,18 @@ impl TrackerInner {
             None => clause,
         }
     }
+}
+
+/// Lượt có được ghi vào trí nhớ dài hạn không.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum TurnFate {
+    /// Không ai trì hoãn: ghi ngay.
+    #[default]
+    Kept,
+    /// Chưa phát tiếng nào, còn có thể bị ghép vào câu nói tiếp.
+    Undecided,
+    /// Đã ghép vào lượt sau.
+    Dropped,
 }
 
 /// Bộ ghi dùng chung giữa nơi phát (đường thoại) và đồ thị: nơi phát ghi
@@ -286,6 +302,62 @@ impl SpokenTracker {
     /// Lượt này bị huỷ do ngắt lời bằng giọng (`true`) hay lý do khác (`false`).
     pub fn is_barge_in_cancel(&self) -> bool {
         self.lock().barge_in_cancel.unwrap_or(false)
+    }
+
+    /// Hoãn ghi trí nhớ dài hạn tới khi biết lượt này không bị ghép vào câu nói tiếp.
+    pub fn defer_turn(&self) {
+        self.lock().fate = TurnFate::Undecided;
+    }
+
+    pub fn is_turn_undecided(&self) -> bool {
+        self.lock().fate == TurnFate::Undecided
+    }
+
+    /// Lượt đã có tiếng, đã xong hoặc bị huỷ theo cách khác: giữ như thường.
+    pub fn keep_turn(&self) {
+        let mut g = self.lock();
+        if g.fate == TurnFate::Undecided {
+            g.fate = TurnFate::Kept;
+            g.fate_changed.notify_waiters();
+        }
+    }
+
+    /// Bỏ lượt để ghép vào câu nói tiếp. `false` khi đã phát tiếng hoặc công cụ có tác dụng
+    /// phụ đã chạy.
+    pub fn try_drop_turn(&self) -> bool {
+        let mut g = self.lock();
+        if g.fate != TurnFate::Undecided || g.side_effect {
+            return false;
+        }
+        g.fate = TurnFate::Dropped;
+        g.fate_changed.notify_waiters();
+        true
+    }
+
+    /// Gọi ngay trước khi chạy công cụ có tác dụng phụ. `false` thì không được chạy: lượt đã
+    /// bị ghép. Cùng khoá với [`Self::try_drop_turn`] nên hai việc không xảy ra cùng lúc.
+    pub fn begin_side_effect(&self) -> bool {
+        let mut g = self.lock();
+        if g.fate == TurnFate::Dropped {
+            return false;
+        }
+        g.side_effect = true;
+        true
+    }
+
+    /// Chờ tới khi biết số phận của lượt; `true` là được ghi trí nhớ.
+    pub async fn turn_kept(&self) -> bool {
+        let changed = Arc::clone(&self.lock().fate_changed);
+        loop {
+            let notified = changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let fate = self.lock().fate;
+            match fate {
+                TurnFate::Undecided => notified.await,
+                fate => return fate == TurnFate::Kept,
+            }
+        }
     }
 
     /// N76: tách danh sách mệnh đề hiện tại theo đúng ranh giới "đã nghe" của N23:
@@ -524,6 +596,48 @@ pub fn interrupted_turn_recovery(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn luot_bi_ghep_khong_ghi_tri_nho_con_luot_co_tieng_thi_ghi() {
+        assert!(
+            SpokenTracker::new().turn_kept().await,
+            "không hoãn thì ghi ngay"
+        );
+
+        for (merged, expected) in [(true, false), (false, true)] {
+            let t = SpokenTracker::new();
+            t.defer_turn();
+            let waiter = tokio::spawn({
+                let t = t.clone();
+                async move { t.turn_kept().await }
+            });
+            tokio::task::yield_now().await;
+            assert!(!waiter.is_finished());
+            if merged {
+                assert!(t.try_drop_turn());
+            }
+            t.keep_turn();
+            assert_eq!(waiter.await.unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn cong_cu_co_tac_dung_phu_va_viec_ghep_loai_tru_nhau() {
+        let t = SpokenTracker::new();
+        t.defer_turn();
+        assert!(t.begin_side_effect());
+        assert!(!t.try_drop_turn(), "đã gọi công cụ thì không ghép");
+
+        let t = SpokenTracker::new();
+        t.defer_turn();
+        assert!(t.try_drop_turn());
+        assert!(!t.begin_side_effect(), "đã ghép thì không gọi công cụ nữa");
+
+        let t = SpokenTracker::new();
+        t.defer_turn();
+        t.keep_turn();
+        assert!(!t.try_drop_turn(), "đã có tiếng thì không ghép");
+    }
 
     #[test]
     fn cau_dang_phat_do_van_con_trong_phan_noi_tiep_va_giu_ve_da_nghe() {

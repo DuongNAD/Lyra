@@ -62,6 +62,23 @@ describe('R19: thời tiết trong STATE.detail', () => {
     vi.useRealTimers();
   });
 
+  it('thời tiết đi kèm lần đổi trạng thái thì vẫn đổi trạng thái', async () => {
+    const transport = new MockCupTransport();
+    const wrapper = mount(CupApp, {
+      props: { transport, cameraToolEnabled: false, shutterClosed: true },
+      global: { stubs: { VRMEngine: true } },
+    });
+    await flushPromises();
+    const state = () => wrapper.get('[data-brain-state]').attributes('data-brain-state');
+    transport.emitEnvelope(1, { type: 'state', data: { state: 'thinking', turn_epoch: 0, detail: null } });
+    await nextTick();
+    expect(state()).toBe('thinking');
+    transport.emitEnvelope(2, { type: 'state', data: { state: 'idle', turn_epoch: 0, detail: DETAIL } });
+    await nextTick();
+    expect(state()).toBe('idle');
+    wrapper.unmount();
+  });
+
   it('CupApp truyền nền cho VRMEngine khi nhận STATE Idle có thời tiết', async () => {
     const VRMEngine = defineComponent({
       name: 'VRMEngine',
