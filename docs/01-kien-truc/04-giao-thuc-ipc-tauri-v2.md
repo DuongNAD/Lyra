@@ -2,7 +2,7 @@
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-23
 commit: 5743534e8
-stale-ok: 5b49a199
+stale-ok: 08ab1843a
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -106,7 +106,7 @@ Diễn biến lượt nói, để nhân vật bám theo, là ba `TextEvent`. Pay
 |---|---|---|
 | `voice:state` | `state`: `idle`, `user_speaking`, `thinking`, `speaking`; `reason` khi về nghỉ hoặc bị ngắt: `done`, `barge_in`, `error` | Khi trạng thái nhìn thấy được thật sự đổi (`liva-native-core/src/webrtc/pipeline.rs#ui_state`). `idle` với `done` nghĩa là lõi đã gửi hết tiếng; loa còn phát tiếp phần đã nhận |
 | `voice:user_text` | `text` | Một lần mỗi lượt, bản nhận chữ cuối, sau khi lọc tiếng đệm và lệnh dừng |
-| `voice:reply_clause` | `seq_id`, `text` đã bỏ thẻ, `emotion`?, `action`? | Ngay trước tiếng của mệnh đề trong cùng hàng đợi, tức lúc lõi GỬI chứ không phải lúc loa phát tới; muốn khớp lời thì canh theo `seq_id` đang phát (`liva-native-core/src/webrtc/frame.rs#OP_REPLY_CLAUSE`) |
+| `voice:reply_clause` | `seq_id`, `text` đã bỏ thẻ, `emotion`?, `action`? | Ngay trước tiếng của mệnh đề trong cùng hàng đợi, tức lúc lõi GỬI chứ không phải lúc loa phát tới; muốn khớp lời thì canh theo `seq_id` đang phát (`liva-native-core/src/webrtc/frame.rs#OP_REPLY_CLAUSE`). Phiên cốc không nhận sự kiện này: lõi chỉ chuyển `emotion` thành trường `STATE.emotion` của Body Link, không kèm chữ |
 
 Mọi sự kiện, kể cả mẫu âm thanh, đi qua kênh dưới dạng JSON. Phía UI khai báo lại kiểu này bằng tay trong `liva-ui/src/composables/useWidgetTransport.ts#VoiceIpcEvent`.
 

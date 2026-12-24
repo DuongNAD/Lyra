@@ -2,16 +2,17 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::{Bytes, BytesMut};
 use liva_body_link::{
-    ALPN_PROTOCOL, BodyLinkMessage, CAPABILITY_MIC_STATUS, CertFingerprint, ClientPairingSession,
-    DEFAULT_HEARTBEAT_INTERVAL_MS, ErrorCode, FrameType, HEADER_BYTES, HeartbeatPacket, Hello,
-    MAX_PAYLOAD_BYTES, MicStatusPayload, PROTOCOL_VERSION_MAJOR, PROTOCOL_VERSION_MINOR, RawFrame,
-    SelfSignedIdentity, ServerCertPolicy, body_link_server_name, build_client_config,
-    decode_envelope, encode_envelope, extract_peer_fingerprint, fingerprint_to_hex,
-    parse_fingerprint_hex,
+    ALPN_PROTOCOL, BodyLinkMessage, CAPABILITY_EMOTION, CAPABILITY_MIC_STATUS, CertFingerprint,
+    ClientPairingSession, DEFAULT_HEARTBEAT_INTERVAL_MS, ErrorCode, FrameType, HEADER_BYTES,
+    HeartbeatPacket, Hello, MAX_PAYLOAD_BYTES, MicStatusPayload, PROTOCOL_VERSION_MAJOR,
+    PROTOCOL_VERSION_MINOR, RawFrame, SelfSignedIdentity, ServerCertPolicy, StatePayload,
+    body_link_server_name, build_client_config, decode_envelope, encode_envelope,
+    extract_peer_fingerprint, fingerprint_to_hex, parse_fingerprint_hex,
 };
 use rand::Rng;
 use rand::rngs::OsRng;
@@ -66,6 +67,8 @@ pub enum UpstreamCommand {
     PairCancel,
     Unpair,
     Reconnect,
+    /// Trang cốc vừa khai một capability mà `HELLO` của phiên đang chạy chưa có: nối lại để khai.
+    PageCapabilities,
 }
 
 /// Gói tin đẩy từ chiều LIVA xuống mọi client WebSocket cục bộ.
@@ -84,6 +87,8 @@ pub struct UpstreamConfig {
     pub hardware_aec_mode: HardwareAecMode,
     pub audio_probe_timeout: Duration,
     pub discovery: DiscoveryConfig,
+    /// Bật khi một trang cốc đã khai `emotion_v1` qua WebSocket cục bộ; không tự tắt.
+    pub page_emotion: Arc<AtomicBool>,
 }
 
 /// Chạy vòng điều phối chính của kết nối chiều ra LIVA tới khi nhận tín hiệu tắt.
@@ -159,6 +164,8 @@ pub async fn run_upstream_manager(
                         UpstreamCommand::PairCancel => {
                             manual_pair_mode = false;
                         }
+                        // Lượt `HELLO` tới sẽ đọc cờ của trang.
+                        UpstreamCommand::PageCapabilities => {}
                         UpstreamCommand::PairSubmit { host, port, code, server_fp } => {
                             manual_pair_mode = false;
                             publish_status(
@@ -280,6 +287,7 @@ pub async fn run_upstream_manager(
             &audio_probe,
             cfg.hardware_aec_mode,
             cfg.audio_probe_timeout,
+            &cfg.page_emotion,
             &mut cmd_rx,
             &status_tx,
             &downstream_tx,
@@ -490,6 +498,7 @@ pub async fn run_upstream_manager(
                                 manual_pair_mode = true;
                                 in_reconnect_loop = false;
                             }
+                            UpstreamCommand::PageCapabilities => {}
                             UpstreamCommand::Unpair => {
                                 match store.delete_paired_server() {
                                     Ok(()) => {
@@ -685,6 +694,14 @@ async fn resolve_hardware_aec_for_hello(
     }
 }
 
+/// Preset đèn theo một khung `STATE`. Khung mang nhãn cảm xúc không phải trạng thái thật (nó đi
+/// đường media, có thể tới sau `idle`) nên không đổi đèn.
+fn led_preset_for_state(st: &StatePayload) -> Option<&'static str> {
+    st.emotion
+        .is_none()
+        .then(|| crate::wled::brain_state_to_wled_preset(st.state))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_pinned_session(
     rec: &PairedServerRecord,
@@ -695,6 +712,7 @@ async fn run_pinned_session(
     audio_probe: &Arc<dyn AudioProbe>,
     hardware_aec_mode: HardwareAecMode,
     audio_probe_timeout: Duration,
+    cfg_page_emotion: &AtomicBool,
     cmd_rx: &mut mpsc::Receiver<UpstreamCommand>,
     status_tx: &watch::Sender<BridgeControlEvent>,
     downstream_tx: &broadcast::Sender<DownstreamPacket>,
@@ -776,6 +794,10 @@ async fn run_pinned_session(
         resolve_hardware_aec_for_hello(audio_probe, hardware_aec_mode, audio_probe_timeout).await;
     if advertised_hardware_aec {
         capabilities.push(CAPABILITY_HARDWARE_AEC.into());
+    }
+    // Chỉ khai thay trang khi chính trang đã khai (cầu không tự nhận là trang hiểu).
+    if cfg_page_emotion.load(Ordering::Relaxed) {
+        capabilities.push(CAPABILITY_EMOTION.into());
     }
     let advertised_capabilities = capabilities.clone();
 
@@ -1064,6 +1086,14 @@ async fn run_pinned_session(
                         return SessionOutcome::ResetProgressReconnect;
                     }
                     UpstreamCommand::PairCancel => {}
+                    UpstreamCommand::PageCapabilities => {
+                        if cfg_page_emotion.load(Ordering::Relaxed)
+                            && !advertised_capabilities.iter().any(|c| c == CAPABILITY_EMOTION)
+                        {
+                            shutdown_bounded(&mut tls_write).await;
+                            return SessionOutcome::ResetProgressReconnect;
+                        }
+                    }
                 }
             }
             read_res = read_raw_frame(&mut tls_read, &mut read_buf) => {
@@ -1101,17 +1131,18 @@ async fn run_pinned_session(
                                     if let Ok(Some(env)) = decode_envelope(&mut parse_buf)
                                         && let BodyLinkMessage::State(st) = env.message
                                     {
-                                        let preset =
-                                            crate::wled::brain_state_to_wled_preset(st.state);
                                         // LA18: luôn ghi nhớ trạng thái não, kể cả khi đang tắt mic.
                                         // Đang tắt mic thì KHÔNG đẩy LED (giữ màu `muted`); khi bật lại,
                                         // `run_mute_controller` đẩy đúng preset này. Đồng bộ
                                         // `last_synced_led_preset` để khung lặp không bị đẩy trùng.
-                                        mic_mute.set_brain_led_preset(preset);
-                                        if mic_mute.is_muted() {
-                                            last_synced_led_preset = preset;
-                                        } else {
-                                            synced_led_preset = Some(preset);
+                                        // Khung cảm xúc không phải trạng thái thật nên bỏ qua cả hai.
+                                        if let Some(preset) = led_preset_for_state(&st) {
+                                            mic_mute.set_brain_led_preset(preset);
+                                            if mic_mute.is_muted() {
+                                                last_synced_led_preset = preset;
+                                            } else {
+                                                synced_led_preset = Some(preset);
+                                            }
                                         }
                                     }
                                 }
@@ -1664,6 +1695,7 @@ mod tests {
                 enabled: false,
                 ..DiscoveryConfig::default()
             },
+            page_emotion: Arc::new(AtomicBool::new(false)),
         };
 
         let store_task = store.clone();
@@ -1797,5 +1829,28 @@ mod tests {
     async fn fill_buffer_once<W: AsyncWrite + Unpin>(w: &mut W) -> usize {
         // Một lần ghi lớn hơn bộ đệm trả về số byte nhận được rồi dừng, không chờ phần còn lại.
         w.write(&[0u8; 1024]).await.unwrap_or(0)
+    }
+
+    #[test]
+    fn khung_cam_xuc_khong_doi_den_cuoi_cung_van_la_idle() {
+        let st = |state, emotion: Option<&str>| StatePayload {
+            state,
+            turn_epoch: 1,
+            detail: None,
+            emotion: emotion.map(str::to_string),
+        };
+        // Thứ tự liva-case dựng lại: nhãn đi hàng media tới sau `idle`.
+        let frames = [
+            st(liva_body_link::BrainState::Speaking, None),
+            st(liva_body_link::BrainState::Idle, None),
+            st(liva_body_link::BrainState::Speaking, Some("happy")),
+            st(liva_body_link::BrainState::Thinking, Some("relaxed")),
+        ];
+        assert_eq!(
+            frames.iter().filter_map(led_preset_for_state).next_back(),
+            Some(crate::wled::brain_state_to_wled_preset(
+                liva_body_link::BrainState::Idle
+            ))
+        );
     }
 }

@@ -295,9 +295,22 @@ impl SpyUpstreamServer {
                 state,
                 turn_epoch,
                 detail: None,
+                emotion: None,
             }))
             .await
             .expect("gửi STATE xuống cầu nối");
+    }
+
+    async fn send_emotion(&self, turn_epoch: u32) {
+        self.frame_tx
+            .send(BodyLinkMessage::State(StatePayload {
+                state: BrainState::Idle,
+                turn_epoch,
+                detail: None,
+                emotion: Some("happy".into()),
+            }))
+            .await
+            .expect("gửi STATE cảm xúc");
     }
 
     async fn call_mcp_get_status(&self, req_id: &str) -> Value {
@@ -1112,6 +1125,10 @@ async fn unmute_restores_led_to_current_brain_state_not_hardcoded_idle() {
     // 3. Trong lúc mute, não chuyển `thinking`: LED KHÔNG được đổi.
     spy.send_brain_state(BrainState::Thinking, 2).await;
     assert_no_wled(&mut wled_rx, "STATE thinking khi đang mute").await;
+
+    // 3b. Khung cảm xúc lúc đang mute không được ghi đè trạng thái thật.
+    spy.send_emotion(2).await;
+    assert_no_wled(&mut wled_rx, "khung cảm xúc khi đang mute").await;
 
     // 4. Bật lại mic -> LED về `thinking` (não hiện tại), đúng một POST.
     button.press_at(t0 + DEFAULT_MUTE_DEBOUNCE + Duration::from_millis(10));
