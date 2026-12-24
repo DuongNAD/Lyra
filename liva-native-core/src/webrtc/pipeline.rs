@@ -457,6 +457,9 @@ impl WebRTCPipelineHandle {
     }
 }
 
+/// Thao tác điều khiển máy gần hơn mức này thì coi như còn đang làm dở.
+const CUA_RECENT: Duration = Duration::from_secs(30);
+
 pub struct WebRTCActor {
     state: PipelineState,
     /// Token huỷ tác vụ cũ khi barge-in. TĂNG mỗi lượt VAD (xem
@@ -1554,6 +1557,10 @@ impl WebRTCActor {
             return;
         };
         if !is_short_stop_command(&text) {
+            info!(
+                chars = text.chars().count(),
+                "[StopCommand] Short sound while speaking is not a stop command; talking on."
+            );
             return;
         }
         let (clauses, _) = self.tracker.snapshot();
@@ -1744,6 +1751,17 @@ impl WebRTCActor {
         }
 
         match result {
+            // Lyra vừa đọc xong, hay loa còn vang nốt: bảo dừng thì thôi, không trả lời câu đó.
+            // Đang bấm chuột, gõ phím hộ thì khác: câu đó có thể là bảo dừng tay, phải tới được
+            // `cua_emergency_halt`.
+            Ok(Some(text))
+                if super::stop_command::is_stop_call(&text)
+                    && !self.state_shared.cua.acted_within(CUA_RECENT) =>
+            {
+                info!("🛑 [StopCommand] Stop command as a whole turn; staying quiet.");
+                self.reset_turn_dsp();
+                self.transition_to(PipelineState::Idle);
+            }
             Ok(Some(text)) if !text.trim().is_empty() => {
                 info!(chars = text.chars().count(), "🎙️ [Pipeline] Transcribed");
                 self.transition_to(PipelineState::LlmGenerating);
@@ -2709,6 +2727,98 @@ mod outbound_tests {
             handle.on_vad_end(vec![0.05; 8_000]).unwrap();
             let asked = tokio::time::timeout(Duration::from_secs(5), asked_rx.recv()).await;
             assert_eq!(asked.unwrap().unwrap(), "Ba áo hết bao nhiêu tiền?");
+            task.abort();
+        }
+    }
+
+    /// Bộ điều khiển máy vừa bấm một cái vào cửa sổ giả.
+    async fn cua_vua_bam() -> Arc<liva_cua::CuaEngine> {
+        use liva_cua::*;
+        let driver = Arc::new(MockCuaDriver::new());
+        driver.insert_window(CuaWindowInfo {
+            hwnd: 1,
+            pid: 999_999_001,
+            title: "Test".into(),
+            class_name: "Test".into(),
+            process_name: Some("test_app.exe".into()),
+            bounds: CuaRect::new(0, 0, 400, 300),
+            is_on_screen: true,
+            is_minimized: false,
+            z_index: 0,
+            is_uwp_frame: false,
+            uwp_app_pid: None,
+        });
+        let config = CuaConfig {
+            permission_mode: PermissionMode::Unrestricted,
+            ..Default::default()
+        };
+        let engine = CuaEngine::new_with_driver(config, driver);
+        engine.kill_switch.stop_poller();
+        let recent = Duration::from_secs(30);
+        assert!(!engine.acted_within(recent));
+        engine
+            .execute_action(CuaAction::BringToFront { target_hwnd: 1 })
+            .await
+            .unwrap();
+        assert!(engine.acted_within(recent));
+        Arc::new(engine)
+    }
+
+    /// "Lyra dừng" lúc đang đọc hay ngay sau khi đọc xong: im luôn. "Dừng xe ở đâu" thì vẫn trả lời.
+    /// Vừa bấm chuột hộ mà nghe "dừng lại ngay" thì không được nuốt: model phải nghe để dừng tay.
+    #[tokio::test]
+    async fn bao_dung_thi_im_khong_tra_loi_cau_do() {
+        for (heard, speaking, driving, answered) in [
+            ("Lyra, dừng lại đi.", true, false, false),
+            ("Lyra, dừng lại đi.", false, false, false),
+            ("Dừng xe ở đâu?", false, false, true),
+            ("Dừng lại ngay!", false, true, true),
+        ] {
+            let mut state = super::aec_render_pacing_tests::build_minimal_test_app_state();
+            if driving {
+                Arc::get_mut(&mut state).unwrap().cua = cua_vua_bam().await;
+            }
+            let (speaker_tx, _speaker_rx) = mpsc::channel(64);
+            let (control_tx, _control_rx) = mpsc::channel(64);
+            let (asked_tx, mut asked_rx) = mpsc::unbounded_channel();
+            let hooks = TestVoiceHooks {
+                stt: Some(Arc::new(move |_: &[f32]| Ok(Some(heard.to_string())))),
+                llm: Some(Arc::new(move |question: &str| {
+                    let _ = asked_tx.send(question.to_string());
+                    Ok(vec![])
+                })),
+                ..Default::default()
+            };
+            let (handle, actor) = WebRTCActor::new(
+                state,
+                VoiceOutbound::new(speaker_tx, control_tx),
+                "bao-dung".to_string(),
+                Arc::new(std::sync::Mutex::new(None)),
+            );
+            let mut actor = actor.with_test_hooks(hooks);
+            if speaking {
+                let tracker = SpokenTracker::new();
+                record_sent_clause(&tracker, "Hà Nội là thủ đô của Việt Nam.", 0, 3);
+                actor = actor
+                    .with_state_for_test(PipelineState::TtsSpeaking)
+                    .with_tracker_for_test(tracker);
+            }
+            let mut states = handle.subscribe_state_transitions();
+            let task = tokio::spawn(actor.run());
+            handle.on_vad_start().unwrap();
+            handle.on_speech_sustained().unwrap();
+            handle.on_vad_end(vec![0.05; 16_000]).unwrap();
+            if answered {
+                let asked = tokio::time::timeout(Duration::from_secs(5), asked_rx.recv()).await;
+                assert_eq!(asked.unwrap().unwrap(), heard);
+            } else {
+                let idle = async { while states.recv().await.unwrap() != PipelineState::Idle {} };
+                tokio::time::timeout(Duration::from_secs(5), idle)
+                    .await
+                    .expect("phải về nghỉ");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert!(asked_rx.try_recv().is_err(), "không được hỏi model");
+            }
             task.abort();
         }
     }

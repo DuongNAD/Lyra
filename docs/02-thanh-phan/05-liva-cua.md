@@ -54,6 +54,8 @@ Ba nguồn kích hoạt (`crates/liva-cua/src/kill_switch.rs#HaltReason`):
 - người dùng giằng chuột thật lệch quá 50 px trong khi đang có thao tác tổng hợp (cùng luồng thăm dò, ngưỡng trong `KillSwitchConfig::default`);
 - lệnh IPC `cua:emergency_stop` → `crates/liva-cua/src/lib.rs#CuaEngine::trigger_emergency_halt` → `crates/liva-cua/src/kill_switch.rs#KillSwitchController::trigger_halt`.
 
+`crates/liva-cua/src/lib.rs#CuaEngine::acted_within` cho biết vừa có thao tác hay không; đường thoại dùng nó để không nuốt câu "dừng lại" khi máy đang được điều khiển hộ.
+
 Khi dừng, token huỷ được bật để cắt vòng gõ phím/kéo thả đang chạy, rồi `crates/liva-cua/src/kill_switch.rs#release_all_synthetic_inputs` gửi `SendInput` nhả chuột trái/phải/giữa và các phím bổ trợ, kèm `PostMessageW` `WM_*BUTTONUP` vào cửa sổ đích. Luồng thăm dò khởi động ngay trong `KillSwitchController::new` khi `LIVA_CUA_KILL_SWITCH` bật. **[OK]** trên Windows. Chú thích trong mã ghi độ trễ dừng "< 15ms"; con số này chưa được đo lại trong tài liệu này.
 
 ### 3.3. Kiểm soát quyền và cửa sổ được bảo vệ

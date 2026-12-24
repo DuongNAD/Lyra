@@ -174,10 +174,93 @@ pub fn is_short_stop_command(transcript: &str) -> bool {
     if n.is_empty() {
         return false;
     }
-    if classify(&n) == StopCheck::Command {
+    if classify(&n) == StopCheck::Command || is_stop_call(&n) || sounds_like_stop(&n) {
         return true;
     }
     K40_PAUSE_STOP_COMMANDS.iter().any(|c| normalize(c) == n)
+}
+
+/// "Dừng" và "stop" nói cụt hay bị nghe thành chữ gần âm. Danh sách lấy từ 54 câu của ba giọng máy qua cả
+/// hai bộ nghe (24/12/2026): "dừng" ra "rừng", "râng", "chân"; "dừng lại" ra "rừng lài", "từng lại";
+/// "Lai ra, dừng" ra "tay ra dừng", "Liza dừng".
+///
+/// Chỉ dùng cho câu chen ngang lúc Lyra đang nói: lúc đó cả câu chỉ có chừng ấy chữ thì gần như chắc là
+/// bảo dừng (90 đoạn ngắn cắt từ tiếng người đọc: không đoạn nào khớp). Lúc khác "sốt" hay "rừng" là câu
+/// trả lời thật.
+fn sounds_like_stop(n: &str) -> bool {
+    const NAME_END: [&str; 9] = [
+        "ra", "rà", "già", "liza", "lisa", "laisa", "lyra", "laira", "lira",
+    ];
+    const DUNG: [&str; 20] = [
+        "dừng",
+        "rừng",
+        "râng",
+        "dâng",
+        "dùng",
+        "rung",
+        "rồng",
+        "chừng",
+        "trân",
+        "chân",
+        "dựng",
+        "đừng",
+        "giừng",
+        "giường",
+        "từng",
+        "lừng",
+        "ngừng",
+        "dưng",
+        "dứng",
+        "vừng",
+    ];
+    const STOP: [&str; 10] = [
+        "stop", "sốt", "sốc", "sóc", "tốp", "tóp", "xốp", "stốp", "súp", "tóc",
+    ];
+    let words: Vec<&str> = n.split(' ').collect();
+    let after_name = (1..words.len().min(4))
+        .rev()
+        .find(|&i| NAME_END.contains(&words[i - 1]))
+        .unwrap_or(0);
+    match &words[after_name..] {
+        [w] => DUNG.contains(w) || STOP.contains(w),
+        [w, "lại" | "lài" | "lái" | "là" | "đi"]
+        | [w, "lại" | "nói" | "đọc", "đi"]
+        | [w, "nói" | "đọc", "nữa"] => DUNG.contains(w),
+        _ => false,
+    }
+}
+
+/// Bảo Lyra dừng nói theo cách nói thật: "Lyra dừng", "stop stop", "dừng lại đi", "thôi dừng đi",
+/// "đừng nói nữa". Mọi từ trong câu phải thuộc nhóm lệnh dừng, nên "dừng xe ở đâu", "dừng nhạc",
+/// "nút stop ở đâu" không phải.
+pub fn is_stop_call(transcript: &str) -> bool {
+    const NAME: [&str; 10] = [
+        "lyra", "laira", "lira", "hey", "hây", "hi", "ơi", "ê", "này", "à",
+    ];
+    const STOP: [&str; 3] = ["dừng", "ngừng", "stop"];
+    const TAIL: [&str; 19] = [
+        "lại", "đi", "nhé", "nha", "nào", "ngay", "luôn", "ạ", "nói", "đọc", "thôi", "đã", "rồi",
+        "được", "it", "talking", "please", "now", "nữa",
+    ];
+    let n = normalize(transcript);
+    let mut words: Vec<&str> = n.split(' ').filter(|w| !NAME.contains(w)).collect();
+    // Bộ nghe tiếng Việt chép "Lyra" thành hai chữ.
+    if let ["lai" | "lại" | "ly" | "li", "ra" | "rà", ..] = words[..] {
+        words.drain(..2);
+    }
+    // "Dừng lại" nói nhanh hay bị nghe thành "rừng lại", mà cả câu chỉ có vậy thì không ai nói về rừng.
+    if let ["rừng", "lại" | "đi", ..] = words[..] {
+        words[0] = "dừng";
+    }
+    if words.is_empty() || words.len() > 6 {
+        return false;
+    }
+    let words = words.strip_prefix(&["thôi"]).unwrap_or(&words);
+    matches!(
+        words,
+        ["đừng", "nói" | "đọc", "nữa"] | ["im"] | ["im", "đi" | "lặng"] | ["im", "lặng", "đi"]
+    ) || (words.first().is_some_and(|w| STOP.contains(w))
+        && words.iter().all(|w| STOP.contains(w) || TAIL.contains(w)))
 }
 
 /// Kiểm tra một câu đã chuẩn hoá có khớp tập đóng tiếng đệm K40 + N35 `BACKCHANNELS` không.
@@ -200,7 +283,7 @@ fn is_stop_barge_in_normalized(n: &str) -> bool {
     if n.is_empty() {
         return false;
     }
-    if classify(n) == StopCheck::Command {
+    if classify(n) == StopCheck::Command || is_stop_call(n) || sounds_like_stop(n) {
         return true;
     }
     if K40_PAUSE_STOP_COMMANDS.iter().any(|c| normalize(c) == n) {
@@ -400,6 +483,91 @@ mod tests {
                 !BACKCHANNELS[..i].contains(b),
                 "lặp trong BACKCHANNELS: {b}"
             );
+        }
+    }
+
+    #[test]
+    fn stop_call_accepts_name_repeats_and_politeness_only() {
+        for text in [
+            "Dừng.",
+            "Stop!",
+            "Lyra dừng",
+            "Lyra ơi, dừng lại đi.",
+            "Hey Lyra, stop.",
+            "Dừng, dừng, dừng!",
+            "stop stop",
+            "Thôi dừng đi",
+            "Ngừng nói đi",
+            "Đừng nói nữa",
+            "Thôi đừng đọc nữa",
+            "Im đi Lyra",
+            "lai ra dừng lại đi",
+            "Hây lai ra, dừng.",
+            "rừng lại",
+            "Stop talking please",
+        ] {
+            assert!(is_stop_call(text), "{text}");
+            assert!(is_short_stop_command(text), "{text}");
+            assert_eq!(
+                classify_barge_in_utterance(Some(text), 1_500),
+                BargeInUtteranceClass::StopCommand,
+                "{text}"
+            );
+        }
+        for text in [
+            "",
+            "Lyra ơi",
+            "đúng rồi",
+            "Dừng xe ở đâu?",
+            "Dừng nhạc",
+            "Dừng hẹn giờ đi",
+            "Nút stop ở đâu",
+            "Đừng dừng lại",
+            "Lyra nói tiếp đi",
+            "Bao giờ thì dừng",
+            "Stop là gì",
+            "Đi thôi",
+            "Rừng",
+            "Rừng lại cháy rồi",
+            "Lai ra",
+            "Đừng nói nữa thì ai kể tiếp",
+        ] {
+            assert!(!is_stop_call(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn misheard_stop_counts_only_while_lyra_is_talking() {
+        for text in [
+            "Sốt.",
+            "Rừng",
+            "đừng",
+            "rừng lài",
+            "rừng là",
+            "Từng lại.",
+            "tay ra dừng lại đi",
+            "Liza dừng",
+            "Lai già rừng.",
+            "giường nói đi",
+        ] {
+            assert!(is_short_stop_command(text), "{text}");
+            assert_eq!(
+                classify_barge_in_utterance(Some(text), 400),
+                BargeInUtteranceClass::StopCommand
+            );
+            assert!(!is_stop_call(text), "{text}: lượt thường thì phải trả lời");
+        }
+        for text in [
+            "Sốt cao quá",
+            "rừng ở đâu",
+            "đừng quên nhé",
+            "chân đau",
+            "lai ra",
+            "ra",
+            "đúng rồi",
+            "nói lại đi",
+        ] {
+            assert!(!is_short_stop_command(text), "{text}");
         }
     }
 
