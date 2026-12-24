@@ -161,6 +161,22 @@ describe('LivaWakeWorker', () => {
    * cần ~1,96 s mới chạy, STT cần ≳1,3 s mới ra chữ. Một cụm "hey Liva" chỉ dài
    * ~0,7 s nên nếu không nới ngược thì cả hai tầng đều im lặng.
    */
+  it('gọi tên rồi hỏi liền 6 giây vẫn gửi đủ cả câu, kể cả phần đầu', async () => {
+    await onmessage({ data: { type: 'init', data: {} } });
+    const frames = Math.ceil((6 * 16000) / FRAME);
+    const loud = Array.from({ length: frames }, (_, i) => speechFrame(i < 10 ? 0.5 : 0.1));
+    await feed(onmessage, [...Array.from({ length: 10 }, silentFrame), ...loud]);
+    await feed(onmessage, Array.from({ length: 10 }, silentFrame));
+
+    const sent = candidates();
+    expect(sent).toHaveLength(1);
+    const audio = new Float32Array(sent[0].audio);
+    expect(audio.length).toBeGreaterThanOrEqual(frames * FRAME);
+    const first = audio.findIndex((x) => Math.abs(x) > 0.3);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(FRAME * 10);
+  });
+
   it('nới ngược vào vòng đệm cho đủ minProbeMs', async () => {
     await onmessage({ data: { type: 'init' } });
 

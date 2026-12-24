@@ -13,6 +13,28 @@ const HEY: Spellings = &[
 ];
 const LY: Spellings = &["▁l ai", "▁lại", "▁l ay", "▁l ây", "▁L ai"];
 const RA: Spellings = &["▁ra", "▁r a"];
+/// "Lyra" đọc gần tiếng Anh thì Parakeet nghe âm cuối thành các chữ này. Chỉ ghép với [`LAI`]: đi với
+/// "lại" thì thành câu nói thường ("hay lại già rồi", "hai lại giờ này mới về").
+const LAI: Spellings = &["▁l ai", "▁l ay", "▁l ây", "▁L ai"];
+const RA_LOAI: Spellings = &[
+    "▁già",
+    "▁gi à",
+    "▁r à",
+    "▁rà",
+    "▁r ơ",
+    "▁r ờ",
+    "▁giờ",
+    "▁gi ờ",
+    "▁d à",
+    "▁rồi",
+    "sa",
+    "s a",
+];
+/// "Hey Lyra" đọc kiểu Anh dính thành một từ "Heli ra", "Helir". Riêng "he li" là câu nói thường
+/// ("Hello mọi người", "heo lai"), nên phải có âm cuối.
+const HE: Spellings = &["▁h ê", "▁h e", "▁H e", "▁H ê"];
+const LI: Spellings = &["li", "l i"];
+const RA_SAU_LI: Spellings = &["▁ra", "▁r a", "▁rồi", "r"];
 const CHAO: Spellings = &["▁ch ào", "▁C h ào"];
 const OI: Spellings = &["▁ơi", "▁ ơi"];
 
@@ -22,8 +44,15 @@ const OI: Spellings = &["▁ơi", "▁ ơi"];
 const QUIET_FRAMES: usize = 4;
 
 /// (tên để ghi log, các từ, điểm thấp nhất được nhận).
+///
+/// Đo 24/12/2026 trên 72 câu gọi (6 câu giọng thật, còn lại giọng máy Việt và Anh) và 256 câu nói
+/// thường cố ý chọn gần âm: thêm ba cụm "hây lai rà", "hây li ra", "hê li ra" thì nhận 62 câu gọi, nhận
+/// nhầm 19 câu thường.
 const PHRASES: &[(&str, &[Spellings], f32)] = &[
     ("hây lai ra", &[HEY, LY, RA], -8.0),
+    ("hây lai rà", &[HEY, LAI, RA_LOAI], -8.0),
+    ("hây li ra", &[HEY, LI, RA], -6.0),
+    ("hê li ra", &[HE, LI, RA_SAU_LI], -4.0),
     ("lai ra ơi", &[LY, RA, OI], -8.0),
     ("chào lai ra", &[CHAO, LY, RA], -8.0),
 ];
@@ -209,7 +238,8 @@ mod tests {
     use super::*;
 
     const VOCAB: &[&str] = &[
-        "▁h", "ây", "▁l", "ai", "▁lại", "▁ra", "▁ơi", "▁x", "▁ch", "ào", "▁y", "▁.",
+        "▁h", "ây", "▁l", "ai", "▁lại", "▁ra", "▁ơi", "▁x", "▁ch", "ào", "▁y", "▁.", "▁già", "e",
+        "li", "r",
     ];
 
     fn spotter() -> WakeSpotter {
@@ -281,6 +311,18 @@ mod tests {
         assert_eq!(detect(&["▁h", "ây", "▁x", "▁x", "▁ra"]), None);
         assert_eq!(detect(&["_"; 6]), None);
         assert_eq!(detect(&[]), None);
+    }
+
+    /// "Hey Laira" đọc gần tiếng Anh: âm cuối thành "già", "rà"... Đi với "lại" thì là câu nói thường.
+    #[test]
+    fn doc_gan_tieng_anh_van_la_ten_goi() {
+        assert_eq!(
+            detect(&["▁h", "ây", "▁l", "ai", "▁già"]).unwrap().phrase,
+            "hây lai rà"
+        );
+        assert_eq!(detect(&["▁h", "ây", "▁lại", "▁già"]), None);
+        assert_eq!(detect(&["▁h", "e", "li", "r"]).unwrap().phrase, "hê li ra");
+        assert_eq!(detect(&["▁h", "e", "li", "▁x"]), None);
     }
 
     /// "Anh ấy hây lai ra": cụm nằm liền giữa câu thì không phải gọi tên.

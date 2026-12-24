@@ -104,7 +104,10 @@ const DEFAULT_CONFIG: WakeWordConfig = {
   // tiếng ho/click/âm tiết rời vốn chỉ làm tốn một lượt STT nhưng vẫn chừa biên
   // cho câu gọi được nói nhanh.
   minUtteranceMs: 500,
-  maxUtteranceMs: 3000,
+  // Gọi tên rồi hỏi liền một hơi ("Hey Laira, hôm nay ở Đà Nẵng bao nhiêu độ") dài 4 đến 6 giây; quá
+  // giới hạn thì mất phần đầu có tên gọi. Core chỉ nghe 4 giây đầu để tìm tên nên câu dài không tốn
+  // thêm. Cộng pre-roll vẫn phải dưới 160 000 mẫu (`MAX_VOICE_WAKE_PROBE_SAMPLES` ở lớp vỏ).
+  maxUtteranceMs: 9_000,
   cooldownMs: 1200,
   minProbeMs: 2300,
   sampleRate: 16000,
@@ -120,10 +123,10 @@ let isReady = false;
 let isPaused = false;
 
 /**
- * Vòng đệm ~4 s. Phải chứa được pre-roll + câu dài nhất; 4 s cho biên rộng rãi
- * mà vẫn chỉ 256 KB.
+ * Vòng đệm 12 s (768 KB). Phải chứa được pre-roll + câu dài nhất + khoảng lặng dứt câu, nếu không
+ * phần đầu câu (chính là tên gọi) bị ghi đè và cả câu bị bỏ.
  */
-const RING_SAMPLES = 64000;
+const RING_SAMPLES = 12 * 16_000;
 const ring = new Float32Array(RING_SAMPLES);
 /** Tổng số mẫu đã ghi từ trước tới giờ — dùng làm mốc thời gian tuyệt đối. */
 let ringWritten = 0;
@@ -292,8 +295,8 @@ self.onmessage = async (event: MessageEvent) => {
           'info',
           `[WakeWorker] Cụm ứng viên ${candidate.speechMs.toFixed(0)} ms → gửi core xác minh`
         );
-        // Chuyển quyền sở hữu buffer thay vì sao chép: câu ứng viên tới 3 s là
-        // 192 KB, cấu trúc sao chép mặc định của postMessage sẽ nhân đôi nó.
+        // Chuyển quyền sở hữu buffer thay vì sao chép: câu ứng viên tới 9 s là
+        // 576 KB, cấu trúc sao chép mặc định của postMessage sẽ nhân đôi nó.
         post(
           {
             type: 'candidate',
