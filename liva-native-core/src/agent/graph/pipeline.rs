@@ -46,6 +46,19 @@ pub async fn send_llm_chunk_if_current(
         .await
 }
 
+/// Câu nói trước khi Lyra nghĩ, theo thứ tiếng của câu hỏi.
+fn thinking_phrase(question: &str) -> &'static str {
+    let words = question
+        .split_whitespace()
+        .filter(|word| word.starts_with(|c: char| c.is_alphabetic()))
+        .count();
+    if words > 2 && !crate::tts::is_vietnamese_text(question) {
+        "Let me think. "
+    } else {
+        "Để tôi nghĩ một chút. "
+    }
+}
+
 async fn send_llm_chunk_if_current_with_tracker(
     tx: &mpsc::Sender<String>,
     active_session_id: &std::sync::atomic::AtomicU64,
@@ -697,6 +710,7 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                 let messages_for_llm = chat_messages.clone();
                 let as_gen = Arc::clone(&as_val);
                 let tracker_gen = tracker.clone();
+                let cue = thinking_phrase(&user_text);
                 let gen_res = tokio::task::spawn_blocking(move || {
                     // N2-T5 / K278: Giao vé huỷ đã cấp cho luồng sinh để `GeneratingGuard::enter`
                     // kế thừa đúng vé của lượt thoại, đồng thời kiểm vé ngay sau khi lấy khoá.
@@ -721,6 +735,12 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                         );
                     }
                     let _ = model_tx.send(llm.current_model_path.to_string_lossy().to_string());
+                    llm.think_budget = crate::llm::engine::think_budget_for(do_kho);
+                    if llm.think_budget.is_some() && crate::llm::engine::can_think() {
+                        // Nghĩ mất hơn một giây; nói trước một câu để người nghe biết Lyra đã
+                        // nghe. Câu này không vào lịch sử, để model không bắt chước.
+                        let _ = token_tx.blocking_send(cue.to_string());
+                    }
                     // Ngân sách prompt: lát RAG/lịch sử bị cắt cho vừa n_ctx thay vì
                     // để llama.cpp từ chối cả prompt.
                     llm.generate_budgeted_completion(
@@ -1095,6 +1115,13 @@ mod tests {
     /// đề ⇒ checkpoint có tin `assistant` = mệnh đề đó, `turn_ledger.partial_reply`
     /// là bản mã giải ra đúng mệnh đề đó. Giới hạn: không chạy LLM thật nên chỉ
     /// phủ nhánh huỷ-trước-khoá, không phủ nhánh `finish_streamed_completion`.
+    #[test]
+    fn cau_dem_theo_thu_tieng_cau_hoi() {
+        assert!(thinking_phrase("Vay 120 triệu lãi 1% thì trả bao nhiêu").starts_with("Để"));
+        assert!(thinking_phrase("12 x 7 + 5 = ?").starts_with("Để"));
+        assert!(thinking_phrase("How long does the trip take?").starts_with("Let"));
+    }
+
     #[tokio::test]
     async fn do_thi_that_bi_huy_ghi_checkpoint_va_partial_reply() {
         use crate::agent::memory::SqliteCheckpointer;

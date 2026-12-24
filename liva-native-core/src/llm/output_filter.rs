@@ -322,6 +322,11 @@ impl VisibleOutputFilter {
         }
     }
 
+    /// Model đang viết phần nghĩ, chưa tới câu trả lời.
+    pub fn is_in_thought(&self) -> bool {
+        self.splitter.is_in_thought()
+    }
+
     /// Consume one raw token piece and return only user-visible output.
     pub fn push(&mut self, chunk: &str) -> String {
         let chunks = self.splitter.process_token(chunk);
