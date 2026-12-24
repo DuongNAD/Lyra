@@ -64,6 +64,11 @@ interface WakeWordConfig {
    * dùng cần chỉnh, và nó là RMS thật — không phải "confidence" của model nào.
    */
   speechFloor: number;
+  /**
+   * Phòng ồn thì sàn tự nâng lên bằng chừng này lần mức ồn nền (`noiseFloor`). Sàn cố định nằm dưới
+   * tiếng ồn thì không khung nào được coi là im, câu không bao giờ dứt và không lần gọi nào được gửi đi.
+   */
+  noiseRatio: number;
   /** Số khung liên tiếp ≥ sàn thì mới vào trạng thái SPEECH (chống click/gõ phím). */
   onsetFrames: number;
   /** Số khung liên tiếp < sàn thì mới coi là dứt câu. */
@@ -97,6 +102,7 @@ interface WakeWordConfig {
 
 const DEFAULT_CONFIG: WakeWordConfig = {
   speechFloor: 0.015,
+  noiseRatio: 2,
   onsetFrames: 2,
   hangoverFrames: 8,
   prerollFrames: 8,
@@ -104,7 +110,10 @@ const DEFAULT_CONFIG: WakeWordConfig = {
   // tiếng ho/click/âm tiết rời vốn chỉ làm tốn một lượt STT nhưng vẫn chừa biên
   // cho câu gọi được nói nhanh.
   minUtteranceMs: 500,
-  maxUtteranceMs: 3000,
+  // Gọi tên rồi hỏi liền một hơi ("Hey Laira, hôm nay ở Đà Nẵng bao nhiêu độ") dài 4 đến 6 giây; quá
+  // giới hạn thì mất phần đầu có tên gọi. Core chỉ nghe 4 giây đầu để tìm tên nên câu dài không tốn
+  // thêm. Cộng pre-roll vẫn phải dưới 160 000 mẫu (`MAX_VOICE_WAKE_PROBE_SAMPLES` ở lớp vỏ).
+  maxUtteranceMs: 9_000,
   cooldownMs: 1200,
   minProbeMs: 2300,
   sampleRate: 16000,
@@ -120,10 +129,10 @@ let isReady = false;
 let isPaused = false;
 
 /**
- * Vòng đệm ~4 s. Phải chứa được pre-roll + câu dài nhất; 4 s cho biên rộng rãi
- * mà vẫn chỉ 256 KB.
+ * Vòng đệm 12 s (768 KB). Phải chứa được pre-roll + câu dài nhất + khoảng lặng dứt câu, nếu không
+ * phần đầu câu (chính là tên gọi) bị ghi đè và cả câu bị bỏ.
  */
-const RING_SAMPLES = 64000;
+const RING_SAMPLES = 12 * 16_000;
 const ring = new Float32Array(RING_SAMPLES);
 /** Tổng số mẫu đã ghi từ trước tới giờ — dùng làm mốc thời gian tuyệt đối. */
 let ringWritten = 0;
@@ -138,6 +147,45 @@ let silenceRun = 0;
 
 let peakRmsInSecond = 0;
 let lastDebugLogTime = 0;
+
+/**
+ * Mức ồn nền: RMS làm mượt thấp nhất trong 3 s gần đây. Lời nói luôn có khe hở giữa các tiếng nên mức
+ * thấp nhất vẫn là tiếng phòng, còn quạt hay điều hoà thì đều đều nên lộ ra ngay.
+ */
+const NOISE_BLOCKS = 6;
+const NOISE_BLOCK_SAMPLES = 8_000;
+const MAX_FLOOR = 0.08;
+let noiseBlocks: number[] = [];
+let blockMin = Infinity;
+let blockSamples = 0;
+let smoothRms = 0;
+
+function resetNoise() {
+  noiseBlocks = [];
+  blockMin = Infinity;
+  blockSamples = 0;
+  smoothRms = 0;
+}
+
+function trackNoise(rms: number, samples: number) {
+  smoothRms = smoothRms === 0 ? rms : smoothRms + (rms - smoothRms) * Math.min(1, samples / 1024);
+  blockMin = Math.min(blockMin, smoothRms);
+  blockSamples += samples;
+  if (blockSamples < NOISE_BLOCK_SAMPLES) return;
+  noiseBlocks.push(blockMin);
+  if (noiseBlocks.length > NOISE_BLOCKS) noiseBlocks.shift();
+  blockMin = Infinity;
+  blockSamples = 0;
+}
+
+/** Sàn đang dùng. Giữa câu thì chỉ tin mức ồn khi đã nghe đủ 3 s, kẻo lấy nhầm lời nói làm tiếng ồn. */
+function currentFloor(): number {
+  if (noiseBlocks.length === 0 || (inSpeech && noiseBlocks.length < NOISE_BLOCKS)) {
+    return config.speechFloor;
+  }
+  const noise = Math.min(...noiseBlocks);
+  return Math.max(config.speechFloor, Math.min(MAX_FLOOR, noise * config.noiseRatio));
+}
 
 function resetSegmentation() {
   inSpeech = false;
@@ -211,7 +259,8 @@ function processAudioFrame(audioData: Float32Array): WakeCandidate | null {
     lastDebugLogTime = now;
   }
 
-  const speaking = rms >= config.speechFloor;
+  trackNoise(rms, audioData.length);
+  const speaking = rms >= currentFloor();
 
   if (!inSpeech) {
     onsetRun = speaking ? onsetRun + 1 : 0;
@@ -292,8 +341,8 @@ self.onmessage = async (event: MessageEvent) => {
           'info',
           `[WakeWorker] Cụm ứng viên ${candidate.speechMs.toFixed(0)} ms → gửi core xác minh`
         );
-        // Chuyển quyền sở hữu buffer thay vì sao chép: câu ứng viên tới 3 s là
-        // 192 KB, cấu trúc sao chép mặc định của postMessage sẽ nhân đôi nó.
+        // Chuyển quyền sở hữu buffer thay vì sao chép: câu ứng viên tới 9 s là
+        // 576 KB, cấu trúc sao chép mặc định của postMessage sẽ nhân đôi nó.
         post(
           {
             type: 'candidate',
@@ -330,6 +379,7 @@ self.onmessage = async (event: MessageEvent) => {
       // bậc năng lượng mà bộ cắt câu đọc thành một cụm giả.
       ringWritten = 0;
       ring.fill(0);
+      resetNoise();
       resetSegmentation();
       peakRmsInSecond = 0;
       log('info', '[WakeWorker] Reset');
