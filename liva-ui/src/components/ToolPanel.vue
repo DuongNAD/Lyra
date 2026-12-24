@@ -343,4 +343,18 @@ const cardText = computed(() => {
   animation: tool-panel-spin 0.8s linear infinite;
 }
 
+@keyframes tool-panel-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-panel__spinner {
+    animation-duration: 1.6s;
+  }
+
+  .tool-panel__close {
+    transition: none;
+  }
+}
+
 </style>
