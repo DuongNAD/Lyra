@@ -1308,16 +1308,41 @@ fn spawn_event_forwarder(
                                 }
                             }
                         } else if frame.op_code == OP_REPLY_CLAUSE
-                            // Cốc không có nhân vật nên không cần.
-                            && async_media_sink.is_none()
-                            && let Ok(payload) = serde_json::from_slice(&frame.payload)
-                            && let Ok(guard) = forwarder_sink.read()
-                            && let Some(ref sink) = *guard
+                            && let Ok(payload) =
+                                serde_json::from_slice::<serde_json::Value>(&frame.payload)
                         {
-                            sink(VoiceIpcEvent::TextEvent {
-                                event: "voice:reply_clause".to_string(),
-                                payload,
-                            });
+                            if let Some(ref async_sink) = async_media_sink {
+                                // Cốc chỉ cần nét mặt: bỏ lời ngay tại đây, cùng hàng đợi với
+                                // tiếng để nhãn tới trước mệnh đề của nó.
+                                if let (Some(emotion), Some(turn_epoch)) =
+                                    (payload.get("emotion"), payload["turn_epoch"].as_u64())
+                                    && !deliver_async_media(
+                                        &async_sink.media_tx,
+                                        &async_sink.on_flush,
+                                        &mut control_rx,
+                                        &mut control_open,
+                                        &mut epoch_gate,
+                                        VoiceIpcEvent::TextEvent {
+                                            event: "voice:reply_clause".to_string(),
+                                            payload: serde_json::json!({
+                                                "turn_epoch": turn_epoch,
+                                                "emotion": emotion,
+                                            }),
+                                        },
+                                        viseme_epoch_u32(turn_epoch),
+                                    )
+                                    .await
+                                {
+                                    break;
+                                }
+                            } else if let Ok(guard) = forwarder_sink.read()
+                                && let Some(ref sink) = *guard
+                            {
+                                sink(VoiceIpcEvent::TextEvent {
+                                    event: "voice:reply_clause".to_string(),
+                                    payload,
+                                });
+                            }
                         }
                     }
                     DataMessage::Speaker(None) => speaker_open = false,

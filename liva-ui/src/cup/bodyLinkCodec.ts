@@ -5,10 +5,14 @@
  * crate Rust `crates/liva-body-link` (header 12 byte Little-Endian, 17 opcode).
  */
 
+import { AVATAR_EMOTIONS, type AvatarEmotion } from '../utils/avatarControlTags';
+
 export const PROTOCOL_VERSION_MAJOR = 1;
 export const PROTOCOL_VERSION_MINOR = 0;
 export const HEADER_BYTES = 12;
 export const CAPABILITY_MIC_STATUS = 'mic_status_v1';
+/** Trang hiểu khung `STATE` chỉ mang nhãn cảm xúc; khớp `CAPABILITY_EMOTION` bên Rust. */
+export const CAPABILITY_EMOTION = 'emotion_v1';
 
 export const MAX_PAYLOAD_BYTES = 262_144;
 export const MAX_MIC_IN_PAYLOAD_BYTES = 65_536;
@@ -247,6 +251,11 @@ export interface StateData {
   state: BrainState;
   turn_epoch: number;
   detail?: string;
+  /**
+   * Nhãn cảm xúc của câu sắp đọc. Khung có trường này không phải trạng thái thật;
+   * `null` = nhãn trang này không hiểu, bỏ cả khung.
+   */
+  emotion?: AvatarEmotion | null;
 }
 
 export interface PresenceData {
@@ -744,6 +753,9 @@ function encodeMessagePayload(message: BodyLinkMessage): Uint8Array {
       if (d.detail !== undefined) {
         obj.detail = d.detail;
       }
+      if (d.emotion !== undefined) {
+        obj.emotion = d.emotion;
+      }
       return encodeJsonPayload(FrameType.STATE, obj);
     }
 
@@ -1163,6 +1175,10 @@ function decodeMessagePayload(op: FrameTypeCode, payload: Uint8Array): BodyLinkM
       };
       if (!isAbsent(raw.detail)) {
         data.detail = reqString(op, raw, 'detail');
+      }
+      // Nhãn lạ (lõi đời mới hơn) không lỗi khung, nhưng cũng không được đọc thành trạng thái thật.
+      if (raw.emotion !== undefined) {
+        data.emotion = AVATAR_EMOTIONS.find((e) => e === raw.emotion) ?? null;
       }
       return { type: 'state', data };
     }
