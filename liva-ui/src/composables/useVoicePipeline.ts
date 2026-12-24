@@ -102,6 +102,8 @@ export interface UseVoicePipelineReturn {
 
 /** Nút micro đi qua PASSIVE trước khi sang ACTIVE, nên không nhả micro ngay lập tức. */
 export const MIC_IDLE_RELEASE_MS = 1500;
+/** Trần giữ phiên theo loa: lỡ mất tin "loa dứt" thì micro cũng không mở mãi. */
+const SPEAKING_HOLD_MAX_MS = 5 * 60_000;
 
 // Global worker to avoid reloading
 let wakeWordWorker: Worker | null = null;
@@ -719,9 +721,16 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     if (enabled) await startPipeline(lastSocketRef ?? undefined);
   }
 
+  let playbackSince: number | null = null;
+
   function resetActiveTimeout() {
     if (activeTimeoutId) clearTimeout(activeTimeoutId);
     activeTimeoutId = setTimeout(() => {
+      // Chữ về hết từ lâu nhưng loa còn đọc: chưa hết lượt, người dùng vẫn phải ngắt lời được.
+      if (playbackSince !== null && Date.now() - playbackSince < SPEAKING_HOLD_MAX_MS) {
+        resetActiveTimeout();
+        return;
+      }
       if (state.value === 'ACTIVE' || state.value === 'PROCESSING') {
         logger.warn('[VoicePipeline] 15s timeout reached. Returning to PASSIVE.');
         state.value = 'PASSIVE';
@@ -1142,6 +1151,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     // Trạng thái chặn tự-nghe là module-scope: pipeline mới không nên thừa hưởng
     // một lần mute còn treo của lần chạy trước.
     speakerActive = false;
+    playbackSince = null;
     wakeWordMutedUntil = 0;
 
     await releaseAudioResources();
@@ -1246,6 +1256,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
 
   /** Loa bắt đầu phát TTS — ngưng nạp mic cho bộ wake-word. */
   function muteWakeWord() {
+    playbackSince ??= Date.now();
     if (!bypassSoftwareMute) {
       speakerActive = true;
     }
@@ -1257,6 +1268,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
    * loa) và cái bậc năng lượng đó lại rất giống một cụm wake-word.
    */
   function unmuteWakeWord() {
+    playbackSince = null;
     speakerActive = false;
     if (!bypassSoftwareMute) {
       wakeWordMutedUntil = Date.now() + WAKE_WORD_ECHO_TAIL_MS;
