@@ -2,7 +2,7 @@
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-23
 commit: 5743534e8
-stale-ok: 0ae7ad38
+stale-ok: f247c4da
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -37,15 +37,15 @@ Chế độ "ghost" của widget không dùng hook chuột hệ thống: một l
 | Lệnh | Cửa sổ được cấp (capability) | Kiểm nhãn trong code Rust | Việc làm |
 |---|---|---|---|
 | `native_ipc_call` | widget, dashboard, setup | Có, qua `authorize_tauri_principal` (riêng `voice:ack_playing` chỉ cho `widget`) | Gọi một lệnh lõi, trả kết quả; chặn `voice:ack_playing` chuyển thẳng tới `VoiceCoordinator::ack_playing`; sau `voice:get_settings` / `voice:set_settings` (K88) đồng bộ nóng ngưỡng đánh thức & ảnh chụp `WakeGate` với `VoiceCoordinator` qua `liva-desktop/src-tauri/src/lib.rs#sync_post_ipc_voice_settings`; `consent:grant` buộc xác nhận bằng hộp thoại gốc; mọi chuyển đổi trạng thái `{ granted, active, pausedReason, diskWarning }` đi theo kênh FIFO `liva-desktop/src-tauri/src/lib.rs#spawn_consent_state_forwarder_with`, còn `consent:revoke`/`consent:purge` phát thêm thống kê/cảnh báo qua `liva-desktop/src-tauri/src/lib.rs#post_ipc_consent_broadcast_payload` (`liva-desktop/src-tauri/src/lib.rs#CONSENT_CHANGED_EVENT`, `liva-desktop/src-tauri/src/lib.rs#should_broadcast_consent_changed`) |
-| `native_ipc_call_stream` | widget, dashboard, setup | Có, qua `validate_stream_command` và `authorize_tauri_principal` | Như trên, kèm luồng mảnh trả lời (mục 4); chặn toàn bộ lệnh `consent:*` bằng `liva-desktop/src-tauri/src/lib.rs#validate_stream_command` |
+| `native_ipc_call_stream` | widget, dashboard, setup | Có, qua `validate_stream_command`, `validate_stream_req_id` và `authorize_tauri_principal` | Như trên, kèm luồng mảnh trả lời (mục 4); chỉ cho phép danh sách trắng 3 lệnh stream (`chat:completion`, `task_plan_chat`, `setup:fetch`) qua `liva-desktop/src-tauri/src/lib.rs#validate_stream_command` và kiểm `req_id` (`1..=128` byte `[A-Za-z0-9_-]`) qua `liva-desktop/src-tauri/src/lib.rs#validate_stream_req_id`, chặn mọi lệnh khác gồm `consent:*` |
 | `voice_subscribe` | widget | Có, chỉ `widget` | Đăng ký `Channel<VoiceIpcEvent>` (mục 5) |
-| `voice_mic_chunk` | widget | Có, chỉ `widget` | Đẩy khung micro `{ seq_id, samples }` vào bộ điều phối thoại |
-| `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh |
-| `voice_interrupt` | widget | Có, chỉ `widget` | Ngắt lượt thoại đang phát; **không nhận tham số** |
-| `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Không | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác |
+| `voice_mic_chunk` | widget | Có, chỉ `widget` | Đẩy khung micro `{ seq_id, samples }` (kiểm trần mẫu, tuần tự hoá qua khoá ingest riêng không chặn `voice_interrupt`/`voice:ack_playing`) vào bộ điều phối thoại |
+| `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh (kiểm trần mẫu, tuần tự hoá qua khoá ingest riêng) |
+| `voice_interrupt` | widget | Có, chỉ `widget` | Ngắt lượt thoại đang phát (không chờ khoá ingest); **không nhận tham số** |
+| `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Có, chỉ `widget` qua `liva-desktop/src-tauri/src/lib.rs#authorize_widget_only_command` | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác (tối đa `MAX_INTERACTIVE_ZONES` = 256 vùng hữu hạn) |
 | `widget_monitors`, `widget_move_to_monitor` | widget | Có, chỉ `widget` | Đọc danh sách màn hình và chuyển cửa sổ nhân vật sang màn kề, hoặc khi đang kéo (`atCursor: true`) sang màn chứa con trỏ (`liva-desktop/src-tauri/src/monitors.rs`); phát sự kiện `widget:monitor-changed` khi đổi màn |
-| `open_dashboard` | widget, setup | Không | Hiện hoặc tạo lại cửa sổ `dashboard` |
-| `open_setup` | dashboard | Không | Mở cửa sổ `setup` |
+| `open_dashboard` | widget, setup | Có, chỉ `widget`/`setup` qua `liva-desktop/src-tauri/src/lib.rs#authorize_open_dashboard_window` | Hiện hoặc tạo lại cửa sổ `dashboard` |
+| `open_setup` | dashboard | Có, chỉ `dashboard` qua `liva-desktop/src-tauri/src/lib.rs#authorize_dashboard_only_command` | Mở cửa sổ `setup` |
 | `vault_secret_present`, `store_vault_secret`, `delete_vault_secret` | dashboard | Có, qua `liva-desktop/src-tauri/src/lib.rs#authorize_vault_window` | Đọc/ghi/xoá bí mật trong kho Stronghold (cả ba lệnh gọi `authorize_vault_window(window.label())` và từ chối nhãn khác `dashboard`) |
 | `get_global_shortcut_status` | dashboard | Có, qua `authorize_dashboard_only_command` | Trả trạng thái đăng ký phím tắt toàn cục `Ctrl+Shift+S` |
 | `get_timer_notification_enabled`, `set_timer_notification_enabled` | dashboard | Có, qua `authorize_dashboard_only_command` | Đọc và bật/tắt (lưu bền trong `timer_notification.json`, mặc định bật) thông báo hệ thống khi hẹn giờ/báo thức đổ chuông lúc cửa sổ Lyra không ở trước mặt (`liva-desktop/src-tauri/src/lib.rs#spawn_timer_notification_forwarder_with`) |
@@ -143,7 +143,7 @@ Từ N23b (`4b3a10ed`) lõi có điểm vào cho xác nhận đã phát từ cli
 - **Nhánh luồng của `useGateway` không có lời gọi.** `liva-ui/src/composables/useGateway.ts#sendMsg` chỉ đi nhánh luồng khi payload có `stream: true`, và không nơi nào trong `liva-ui/src` gửi payload như vậy qua nó; chat của widget gọi `native_ipc_call_stream` thẳng từ `useWidgetTransport`. **[MỘT PHẦN]**
 - **Widget huỷ lượt chat đang sinh qua `llm:cancel` (đã mở từ K31).** Trước K31, `llm:cancel` không nằm trong `liva-native-core/src/authorization/mod.rs#WIDGET_COMMANDS` nên widget không gọi được `liva-native-core/src/llm/engine.rs#request_cancel`. Nay `llm:cancel` nằm trong cả `WIDGET_COMMANDS` và `DASHBOARD_COMMANDS` (từ chối `TauriSetup` và `Telegram`, test `liva-native-core/src/authorization/mod.rs#llm_cancel_cho_widget_va_dashboard_cam_telegram_va_setup`). Riêng `voice_interrupt` vẫn chỉ ngắt kênh thoại, không gọi `request_cancel`.
 - **`voice_interrupt` bỏ qua `epoch_id`.** UI gửi `{ epoch_id }` nhưng hàm Rust không có tham số nào; mọi lời gọi ngắt lượt hiện tại bất kể epoch.
-- **Lệnh `vault_*` kiểm nhãn cửa sổ ở cả hai lớp:** capability `dashboard.json` và `liva-desktop/src-tauri/src/lib.rs#authorize_vault_window` (test `liva-desktop/src-tauri/src/lib.rs#vault_commands_deu_goi_authorize_vault_window`). Các lệnh `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones`, `open_*` thì chỉ dựa vào capability.
+- **Lệnh cửa sổ và `vault_*` kiểm nhãn cửa sổ ở cả hai lớp:** capability `*.json` và hàm kiểm nhãn phía Rust (`liva-desktop/src-tauri/src/lib.rs#authorize_vault_window`, `#authorize_widget_only_command`, `#authorize_open_dashboard_window`, `#authorize_dashboard_only_command`).
 - `LocalCli` (binary độc lập qua stdin, mục 6) có quyền rộng với các lệnh cục bộ (chỉ chặn `cup:*`), nên tiến trình nào điều khiển được stdin vẫn cần được tin cậy; API HTTP OpenAI kiểm Bearer token (`LIVA_OPENAI_TOKEN`, tối thiểu 32 ký tự).
 
 ## Liên quan
