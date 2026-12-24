@@ -28,6 +28,35 @@ mod tests {
     }
     use crate::crypto::EncryptionEngine;
 
+    /// Pool ghi mở hai kết nối cùng lúc. Trên tệp mới tinh, cả hai cùng chuyển sang WAL thì một
+    /// bên báo "database is locked"; r2d2 chỉ ghi ERROR rồi thử lại nên phải thử từ kết nối.
+    #[test]
+    fn tep_moi_mo_hai_ket_noi_ghi_cung_luc_khong_bi_khoa() {
+        for round in 0..40 {
+            let dir = tempfile::tempdir().expect("thư mục tạm");
+            let manager = CustomSqliteManager {
+                inner: Arc::new(SqliteConnectionManager::file(dir.path().join("moi.sqlite"))),
+                read_only: false,
+            };
+            enable_wal_before_pooling(&manager);
+
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let open = || {
+                    barrier.wait();
+                    r2d2::ManageConnection::connect(&manager).map(drop)
+                };
+                let other = scope.spawn(open);
+                let mine = open();
+                let other = other.join().expect("luồng mở kết nối");
+                assert!(
+                    mine.is_ok() && other.is_ok(),
+                    "vòng {round}: {mine:?} / {other:?}"
+                );
+            });
+        }
+    }
+
     #[test]
     fn pending_consolidation_query_uses_ordered_partial_index() {
         let pool = DatabasePool::new_in_memory().expect("create in-memory db");
