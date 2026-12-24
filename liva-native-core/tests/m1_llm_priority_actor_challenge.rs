@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-use liva_llm::{LlmActor, LlmActorHandle, LlmBackendFn, Priority};
+use liva_llm::{LlmActor, LlmActorHandle, LlmBackendFn, LlmStreamingBackendFn, Priority};
 use liva_native_core::crypto::EncryptionEngine;
 use liva_native_core::db::DatabasePool;
 use liva_native_core::{AppState, stt, tts};
@@ -118,17 +118,32 @@ async fn test_appstate_llm_concurrent_multi_handle_burst() {
 /// Adversarial Challenge 2: Voice Head-of-Line Preemption over Agent Backlog
 ///
 /// Simulates 10 low-priority autonomous agent graph tasks (each taking 30ms).
-/// While task 0 is running, a High-priority voice dialogue turn arrives.
-/// Verifies that the voice turn is executed IMMEDIATELY after task 0,
+/// While the first task is running, a High-priority voice dialogue turn arrives.
+/// Verifies that the voice turn is executed IMMEDIATELY after that task,
 /// rather than waiting behind the remaining 9 agent tasks.
+///
+/// Việc đầu tiên chỉ kết thúc khi actor đã nhận lượt giọng nói (cờ huỷ bật), không dựa vào thời gian:
+/// trước đây nó chạy đúng 30 ms, máy bận thì lượt giọng nói tới sau khi việc thứ hai đã bắt đầu.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_appstate_voice_priority_preempts_agent_backlog() {
     let (tx, rx) = mpsc::channel(64);
     let execution_order = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let order_clone = execution_order.clone();
 
-    let backend: LlmBackendFn = Box::new(move |prompt| {
-        if prompt.starts_with("agent_task_") {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut started_tx = Some(started_tx);
+    let backend: LlmStreamingBackendFn = Box::new(move |prompt, _token_tx, cancel| {
+        if let Some(started) = started_tx.take() {
+            let _ = started.send(());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !cancel.load(Ordering::SeqCst) {
+                assert!(
+                    Instant::now() < deadline,
+                    "Voice turn never preempted the running agent task"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        } else if prompt.starts_with("agent_task_") {
             std::thread::sleep(Duration::from_millis(30));
         } else if prompt == "voice_dialogue_turn" {
             std::thread::sleep(Duration::from_millis(5));
@@ -137,7 +152,7 @@ async fn test_appstate_voice_priority_preempts_agent_backlog() {
         Ok(format!("Processed: {}", prompt))
     });
 
-    let actor = LlmActor::new(rx).with_backend(backend);
+    let actor = LlmActor::new(rx).with_streaming_backend(backend);
     let actor_task = tokio::spawn(actor.run());
     let handle = LlmActorHandle::new(tx);
     let state = create_test_state_with_llm(handle);
@@ -153,10 +168,11 @@ async fn test_appstate_voice_priority_preempts_agent_backlog() {
         }));
     }
 
-    // 2. Allow task 0 to start executing on the worker thread (10ms delay)
+    // 2. Wait until the first task is really executing, then let the others queue up behind it
+    started_rx.await.expect("first agent task must start");
     tokio::time::sleep(Duration::from_millis(10)).await;
 
-    // 3. High-priority voice dialogue arrives while task 0 is in-flight
+    // 3. High-priority voice dialogue arrives while the first task is in-flight
     let s_voice = state.clone();
     let voice_start = Instant::now();
     let voice_fut = tokio::spawn(async move {
@@ -180,7 +196,7 @@ async fn test_appstate_voice_priority_preempts_agent_backlog() {
     println!("Actual execution order: {:?}", order);
     assert_eq!(order.len(), 11, "All 11 tasks must be processed");
 
-    // Task 1 MUST BE the voice turn because it preempted agent_task_1..9!
+    // Position 1 MUST BE the voice turn because it preempted the 9 queued agent tasks!
     assert_eq!(
         order[1], "voice_dialogue_turn",
         "Voice turn MUST execute in position 1, preempting all 9 queued agent tasks! Execution order was: {:?}",
@@ -188,7 +204,7 @@ async fn test_appstate_voice_priority_preempts_agent_backlog() {
     );
 
     // Voice elapsed must be significantly less than waiting for all 10 tasks (10 * 30ms = 300ms)
-    // It only waited for task 0 to finish (~30ms) + its own execution (~5ms).
+    // It only waited for the first task to stop + its own execution (~5ms).
     assert!(
         voice_elapsed < Duration::from_millis(150),
         "Voice turn took {:?}, which indicates it waited for the whole queue instead of preempting!",

@@ -25,10 +25,12 @@
 //
 //   node scripts/stage-cuda-redist.mjs          # dàn dựng, báo lỗi nếu thiếu
 //   node scripts/stage-cuda-redist.mjs --check   # chỉ báo cáo, luôn exit 0
-//   node scripts/stage-cuda-redist.mjs --clean   # xoá thư mục dàn dựng
+//   node scripts/stage-cuda-redist.mjs --clean   # xoá DLL đã dàn dựng, giữ thư mục rỗng
 //
 // Bản CPU **không cần** chạy lệnh này: thư mục dàn dựng rỗng thì mẫu glob
 // trong `tauri.conf.json` không khớp gì và bundle vẫn dựng được như cũ.
+// `installer:windows` tự chạy `--clean` trước: DLL còn lại của lần dựng CUDA trước từng lọt vào bộ cài
+// CPU, làm nó nặng 795 MB thay vì 338 MB.
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -42,7 +44,9 @@ const CLEAN = argv.includes('--clean')
 
 if (CLEAN) {
   fs.rmSync(DICH, { recursive: true, force: true })
-  console.log(`stage-cuda-redist: đã xoá ${path.relative(ROOT, DICH)}`)
+  // Giữ thư mục rỗng: `tauri.conf.json` trỏ tới nó, thiếu thì đóng gói hỏng.
+  fs.mkdirSync(DICH, { recursive: true })
+  console.log(`stage-cuda-redist: đã dọn ${path.relative(ROOT, DICH)}`)
   process.exit(0)
 }
 

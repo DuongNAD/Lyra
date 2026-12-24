@@ -32,7 +32,7 @@
     "test:version-sync": "node --test scripts/check-version-sync.test.mjs",
     "test:installer": "node --test scripts/check-installer-config.test.mjs scripts/stage-vc-runtime.test.mjs scripts/check-dll-deps.test.mjs scripts/build-windows-cuda-release.test.mjs scripts/license-policy.test.mjs scripts/models.test.mjs scripts/kiem-goi-vrm.test.mjs",
     "test:voice-turn": "node --test scripts/voice-turn-latency.test.mjs",
-    "installer:windows": "npm run check:installer && node scripts/stage-vc-runtime.mjs && npm run build:ui && npm run kiem:vrm:phai-co && node scripts/tauri-build-phat-hanh.mjs",
+    "installer:windows": "npm run check:installer && node scripts/stage-vc-runtime.mjs && node scripts/stage-cuda-redist.mjs --clean && npm run build:ui && npm run kiem:vrm:phai-co && node scripts/tauri-build-phat-hanh.mjs",
     "installer:windows:cuda": "npm run check:installer && node scripts/stage-vc-runtime.mjs && node scripts/stage-cuda-redist.mjs && npm run build:ui && npm run kiem:vrm:phai-co && node scripts/tauri-build-phat-hanh.mjs -- --features cuda",
     "release:windows:cuda": "node scripts/build-windows-cuda-release.mjs",
     "vc:stage": "node scripts/stage-vc-runtime.mjs",

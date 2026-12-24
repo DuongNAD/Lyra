@@ -107,13 +107,25 @@ struct PendingUiGuard<'a> {
 
 impl Drop for PendingUiGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.broker.pending.lock() {
-            map.remove(&self.req_id);
-        }
+        let mut map = self.broker.lock_pending();
+        map.remove(&self.req_id);
     }
 }
 
 impl UiMcpBroker {
+    /// Khoá bảng `pending`, tự hồi phục khi mutex bị poison.
+    ///
+    /// An toàn vì mọi thao tác trên map chỉ là `insert`/`remove` đơn lẻ trên `HashMap`
+    /// (không có bất biến nào trải qua nhiều bước), nên một panic ở luồng khác không thể
+    /// để lại entry dở dang. Panic ở đây sẽ kéo sập cả daemon cầu nối.
+    fn lock_pending(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, oneshot::Sender<UiMcpResponse>>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn new(downstream_tx: broadcast::Sender<DownstreamPacket>) -> Self {
         Self {
             connected_ui_clients: AtomicUsize::new(0),
@@ -159,7 +171,7 @@ impl UiMcpBroker {
         let req_id = format!("cup-ui-{id_num}");
         let (tx, rx) = oneshot::channel();
         {
-            let mut map = self.pending.lock().expect("UiMcpBroker pending mutex");
+            let mut map = self.lock_pending();
             map.insert(req_id.clone(), tx);
         }
         let _cleanup = PendingUiGuard {
@@ -196,7 +208,7 @@ impl UiMcpBroker {
     /// Định tuyến `mcp_ui_response` nhận từ WebSocket về người chờ tương ứng.
     pub fn handle_ui_response(&self, resp: UiMcpResponse) {
         let sender = {
-            let mut map = self.pending.lock().expect("UiMcpBroker pending mutex");
+            let mut map = self.lock_pending();
             map.remove(&resp.req_id)
         };
         if let Some(tx) = sender {
@@ -1084,6 +1096,36 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_broker_survives_poisoned_pending_mutex() {
+        let (downstream_tx, _rx) = broadcast::channel(8);
+        let broker = Arc::new(UiMcpBroker::new(downstream_tx));
+        let b2 = Arc::clone(&broker);
+        let joined = std::thread::spawn(move || {
+            let _g = b2.pending.lock().unwrap();
+            panic!("cố ý làm poison mutex");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(broker.pending.is_poisoned());
+
+        // Đường JSON-RPC (handle_ui_response + guard dọn dẹp) vẫn chạy, không panic.
+        let (tx, _rx) = oneshot::channel();
+        broker.lock_pending().insert("cup-ui-x".to_string(), tx);
+        broker.handle_ui_response(UiMcpResponse {
+            req_id: "cup-ui-x".to_string(),
+            ok: true,
+            result: None,
+            error: None,
+            error_code: None,
+        });
+        assert!(broker.lock_pending().is_empty());
+        drop(PendingUiGuard {
+            broker: &broker,
+            req_id: "none".to_string(),
+        });
+    }
 
     #[tokio::test(start_paused = true)]
     async fn mcp_outer_request_timeout_25s_returns_timeout_and_releases_permit() {
