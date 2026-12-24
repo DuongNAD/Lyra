@@ -1709,10 +1709,10 @@ async fn run_doctor(args: DoctorArgs) -> anyhow::Result<()> {
         }
     }
 
-    if model_found {
+    if let (true, Some(router_path)) = (model_found, router_model_path.as_deref()) {
         println!(
             "PASS (Router checkpoint verified: {})",
-            router_model_path.as_deref().unwrap().display()
+            router_path.display()
         );
         for item in &found_aux {
             println!("      + Found {item}");
