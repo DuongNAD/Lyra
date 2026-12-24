@@ -2,7 +2,7 @@
 title: "Crate liva-native-core"
 updated: 2026-12-22
 commit: 29f624f0
-stale-ok: a32d69e15
+stale-ok: 1c639bf36
 status: living
 covers:
   - liva-native-core/Cargo.toml
