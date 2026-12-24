@@ -285,6 +285,29 @@ fn hoi_do_ngoai_troi(text: &str) -> Option<Option<String>> {
     (viet_hoa || dia_danh::tra(&cum).is_some()).then_some(Some(cum))
 }
 
+/// Từ đứng ngay sau "nhiệt độ" cho biết đang nói về một vật, không phải ngoài trời.
+#[rustfmt::skip]
+const NHIET_DO_CUA_VAT: [&str; 17] = [
+    "cpu", "gpu", "card", "chip", "ổ", "máy", "pin", "lò", "nước", "cơ", "thân", "sôi", "nóng",
+    "tủ", "phòng", "màu", "đông",
+];
+
+/// Có hỏi "nhiệt độ" ngoài trời. Câu tự đưa số đo ("sáng 22 độ, trưa tăng 9 độ") là bài toán, và
+/// "nhiệt độ CPU" là nhiệt độ của một vật.
+fn hoi_nhiet_do_troi(tokens: &[String]) -> bool {
+    let da_cho_so = tokens
+        .windows(2)
+        .any(|w| w[1] == "độ" && w[0].starts_with(|c: char| c.is_ascii_digit()));
+    !da_cho_so
+        && tokens.windows(2).enumerate().any(|(i, w)| {
+            w[0] == "nhiệt"
+                && w[1] == "độ"
+                && !tokens
+                    .get(i + 2)
+                    .is_some_and(|sau| NHIET_DO_CUA_VAT.contains(&sau.as_str()))
+        })
+}
+
 /// Tách ý định và địa điểm thời tiết nếu có.
 ///
 /// Bỏ sót một câu hỏi thời tiết không chỉ là thiếu tính năng: câu rơi xuống LLM và model tự bịa
@@ -303,7 +326,7 @@ pub(super) fn tach_thoi_tiet(text: &str, tokens: &[String]) -> Option<Option<Str
     let la_thoi_tiet = nghe_nham
         || has_phrase(tokens, &["thời", "tiết"])
         || has_phrase(tokens, &["dự", "báo", "thời", "tiết"])
-        || has_phrase(tokens, &["nhiệt", "độ"])
+        || hoi_nhiet_do_troi(tokens)
         || has_phrase(tokens, &["mưa", "không"])
         || has_phrase(tokens, &["có", "mưa"])
         || (has_word(tokens, "mưa")
@@ -745,6 +768,9 @@ mod tests {
             "Rượu này mấy độ hôm nay",
             "Pin hôm nay còn mấy độ chai",
             "Trời tiết lộ cho tôi điều gì?",
+            "Nhiệt độ buổi sáng là 22 độ C, trưa tăng 9 độ C, tối giảm 6 độ C. Buổi tối là mấy độ?",
+            "Kiểm tra giúp tôi nhiệt độ CPU ngay lúc này là bao nhiêu độ",
+            "Nhiệt độ sôi của nước là bao nhiêu",
             "Trời, tiết kiệm điện kiểu gì",
         ] {
             assert!(
