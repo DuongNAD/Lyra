@@ -118,54 +118,95 @@ export function fitHolo(a: HoloAnchor, side: HoloSide): Rect {
   };
 }
 
-/** Đường viền bo góc, mép trên và dưới võng nhẹ. */
-export function holoOutline(w: number, h: number, inset = 0, radius = 14, sag = 3): string {
-  const l = inset, r = w - inset, t = inset, b = h - inset, q = Math.min(radius, (b - t) / 3), mid = (l + r) / 2;
-  return `M${l + q} ${t} Q${mid} ${t + 2 * sag} ${r - q} ${t} Q${r} ${t} ${r} ${t + q} L${r} ${b - q} ` +
-    `Q${r} ${b} ${r - q} ${b} Q${mid} ${b - 2 * sag} ${l + q} ${b} Q${l} ${b} ${l} ${b - q} L${l} ${t + q} Q${l} ${t} ${l + q} ${t} Z`;
+// ── Mặt màn cong ──────────────────────────────────────────
+/**
+ * Tấm chữ nhật uốn như màn hình cong: gần như phẳng ở mép phía nhân vật, càng ra xa càng ngả về phía sau.
+ * Góc tính bằng độ so với mặt phẳng nhìn; `depth` là khoảng nhìn, tính theo bề dài tấm.
+ */
+const BEND = { from: 6, to: 60, depth: 1.5, steps: 96 } as const;
+/** Theo bề dài tấm kể từ mép phía nhân vật: chỗ chiếu ngang (0..1) và tỉ lệ cao. */
+const BENT = (() => {
+  const raw: Array<{ x: number; k: number }> = [];
+  let x = 0, z = 0;
+  for (let i = 0; i <= BEND.steps; i++) {
+    const k = BEND.depth / (BEND.depth + z);
+    raw.push({ x: x * k, k });
+    const angle = ((BEND.from + (BEND.to - BEND.from) * ((i + 0.5) / BEND.steps)) * Math.PI) / 180;
+    x += Math.cos(angle) / BEND.steps;
+    z += Math.sin(angle) / BEND.steps;
+  }
+  const full = raw[raw.length - 1].x;
+  return raw.map((p) => ({ x: p.x / full, k: p.k }));
+})();
+
+/**
+ * Điểm trên mặt màn (0..1) ra chỗ vẽ (0..1), cho màn bên trái nhân vật: `u` = 1 là mép phía nhân vật.
+ * Mép đó giữ nguyên chỗ và chiều cao nên tay vẫn chạm đúng.
+ */
+export function holoPoint(u: number, v: number): { x: number; y: number } {
+  const at = Math.max(0, Math.min(1, 1 - u)) * BEND.steps;
+  const i = Math.min(BEND.steps - 1, Math.floor(at));
+  const a = BENT[i], b = BENT[i + 1], f = at - i;
+  return { x: 1 - (a.x + (b.x - a.x) * f), y: 0.5 + (v - 0.5) * (a.k + (b.k - a.k) * f) };
 }
 
-/** Hai góc ngoặc sáng ở phía nhân vật. */
-export function holoCorners(w: number, h: number, side: HoloSide, arm = 22, q = 14): string {
-  // Màn bên trái nhân vật thì mép phía nhân vật là mép phải.
-  const x = side === 'left' ? w : 0;
-  const d = side === 'left' ? -1 : 1;
-  return `M${x + d * arm} 0 L${x + d * q} 0 Q${x} 0 ${x} ${q} L${x} ${arm} ` +
-    `M${x + d * arm} ${h} L${x + d * q} ${h} Q${x} ${h} ${x} ${h - q} L${x} ${h - arm}`;
+export type SurfacePoint = readonly [number, number];
+/** Đường gấp khúc trên mặt màn phẳng cỡ w × h, uốn theo mặt cong. */
+export function holoPath(points: readonly SurfacePoint[], w: number, h: number, close = false): string {
+  return points.map(([x, y], i) => {
+    const p = holoPoint(x / w, y / h);
+    return `${i ? 'L' : 'M'}${(p.x * w).toFixed(2)} ${(p.y * h).toFixed(2)}`;
+  }).join(' ') + (close ? ' Z' : '');
+}
+/** Đoạn thẳng, chia nhỏ để uốn mượt. */
+export function holoSegment(from: SurfacePoint, to: SurfacePoint, parts = 16): SurfacePoint[] {
+  return Array.from({ length: parts + 1 }, (_, i) => [
+    from[0] + ((to[0] - from[0]) * i) / parts, from[1] + ((to[1] - from[1]) * i) / parts,
+  ] as const);
+}
+/** Cung elip, góc tính bằng độ, theo chiều kim đồng hồ từ phía phải. */
+export function holoArc(cx: number, cy: number, rx: number, ry: number, from = 0, to = 360, parts = 48): SurfacePoint[] {
+  return Array.from({ length: parts + 1 }, (_, i) => {
+    const a = ((from + ((to - from) * i) / parts) * Math.PI) / 180;
+    return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)] as const;
+  });
+}
+/** Chữ nhật bo góc. */
+export function holoBox(x: number, y: number, w: number, h: number, r: number): SurfacePoint[] {
+  const right = x + w, bottom = y + h;
+  return [
+    ...holoSegment([x + r, y], [right - r, y], 32), ...holoArc(right - r, y + r, r, r, -90, 0, 6),
+    ...holoArc(right - r, bottom - r, r, r, 0, 90, 6), ...holoSegment([right - r, bottom], [x + r, bottom], 32),
+    ...holoArc(x + r, bottom - r, r, r, 90, 180, 6), ...holoArc(x + r, y + r, r, r, 180, 270, 6),
+  ];
 }
 
-// ── Màu và biểu tượng ─────────────────────────────────────
+const mirror = (path: string, w: number) =>
+  path.replace(/([ML])(-?[\d.]+) /g, (_, op: string, x: string) => `${op}${(w - Number(x)).toFixed(2)} `);
+
+/** Đường viền của tấm màn. */
+export function holoOutline(w: number, h: number, side: HoloSide, radius = 11): string {
+  const d = holoPath(holoBox(0, 0, w, h, Math.min(radius, h / 3)), w, h, true);
+  return side === 'left' ? d : mirror(d, w);
+}
+
+/** Hai góc ngoặc sáng ở phía nhân vật, nằm đúng trên đường viền. */
+export function holoCorners(w: number, h: number, side: HoloSide, arm = 22, q = 11): string {
+  const top = [...holoSegment([w - arm, 0], [w - q, 0], 4), ...holoArc(w - q, q, q, q, -90, 0, 6), [w, arm] as const];
+  const d = `${holoPath(top, w, h)} ${holoPath(top.map(([x, y]) => [x, h - y] as const), w, h)}`;
+  return side === 'left' ? d : mirror(d, w);
+}
+
+// ── Màu ─────────────────────────────────────
 export interface HoloTheme { accent: string; accent2: string }
 const DEFAULT_THEME: HoloTheme = { accent: '94, 231, 216', accent2: '150, 210, 255' };
+/** Công cụ hỏng: cả viền lẫn hoa văn đổi sang màu này. */
+export const HOLO_ERROR_THEME: HoloTheme = { accent: '255, 164, 104', accent2: '255, 120, 130' };
 const THEMES: ReadonlyArray<readonly [RegExp, HoloTheme]> = [
   [/taygeta/i, { accent: '255, 170, 96', accent2: '186, 146, 255' }],
 ];
 export function holoTheme(model: string | null | undefined): HoloTheme {
   return THEMES.find(([re]) => re.test(model ?? ''))?.[1] ?? DEFAULT_THEME;
-}
-
-export type WeatherIcon = 'clear' | 'cloud' | 'fog' | 'rain' | 'snow' | 'storm' | 'unknown';
-/** Theo mô tả mà lõi trả (`mo_ta_wmo` trong `integrations/weather.rs`). */
-export function weatherIcon(description: string): WeatherIcon {
-  const d = description.toLowerCase();
-  if (/dông|giông|storm|thunder/.test(d)) return 'storm';
-  if (/tuyết|snow/.test(d)) return 'snow';
-  if (/mưa|rain|drizzle/.test(d)) return 'rain';
-  if (/sương|fog|mist/.test(d)) return 'fog';
-  if (/mây|cloud/.test(d)) return 'cloud';
-  if (/quang|nắng|clear|sunny/.test(d)) return 'clear';
-  return 'unknown';
-}
-
-// ── Lỗi ──────────────────────────────────────────────────
-/** Lý do lỗi để hiện: loại đã biết thì nói cho dễ hiểu, lạ thì giữ lý do gốc rút gọn. */
-export function holoErrorText(tool: string, reason: string, vietnamese: boolean): string {
-  // `integrations/weather.rs`: lỗi mạng kèm "Chi tiết:" của reqwest; chỉ lỗi gửi yêu cầu mới là mất mạng.
-  if (tool === 'get_weather' && /error sending request|dns error|failed to lookup|network is unreachable/i.test(reason)) {
-    return vietnamese ? 'Chưa xem được thời tiết: máy đang không có mạng.' : "Can't get the weather: no network connection.";
-  }
-  const short = reason.split(/\s+Chi tiết:/)[0].trim();
-  return short.length > 120 ? `${short.slice(0, 119).trimEnd()}…` : short;
 }
 
 // ── Máy trạng thái ────────────────────────────────────────
@@ -179,6 +220,15 @@ export const HOLO_POINT_AFTER_MS = 1_100;
 
 export type HoloPhase = 'closed' | 'opening' | 'open' | 'closing';
 export type HoloGesture = 'holo_open' | 'holo_touch' | 'holo_swipe' | 'holo_point' | 'holo_close';
+/** Lần phát động tác gần nhất; `seq` đổi mỗi lần để hiệu ứng trên mặt màn chạy lại. */
+export interface HoloAct { gesture: HoloGesture | null; seq: number }
+/**
+ * Lúc đầu ngón tới mặt màn (ms từ khi phát động tác), đo trên clip `lyra_holo_*.vrma`:
+ * chạm hai nhịp, vuốt về phía thân, chỉ thì giữ tay.
+ */
+export const HOLO_TOUCH_AT_MS = [550, 900] as const;
+export const HOLO_SWIPE_AT_MS = [600, 900] as const;
+export const HOLO_POINT_AT_MS = [450, 2_200] as const;
 /** Công cụ còn chạy thì thỉnh thoảng chạm vào màn. */
 export const HOLO_TOUCH_AFTER_MS = 2_000;
 export const HOLO_TOUCH_EVERY_MS = 3_200;

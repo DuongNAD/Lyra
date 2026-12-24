@@ -14,6 +14,8 @@ export interface UseWidgetWindowOptions {
   miniIconsRef: Ref<HTMLElement | null>;
   toolPanelZoneRef: Ref<HTMLElement | null>;
   extraZoneRefs?: Ref<HTMLElement | null>[];
+  /** Màn ảo đứng cạnh nhân vật, nếu đang mở: khung chat lùi qua cả hai. Không phải vùng bấm. */
+  besideAvatar?: () => { x: number; width: number } | null;
   engineRef: Ref<AvatarEngineApi | null>;
   platform: IPlatformAdapter | null | undefined;
 }
@@ -28,6 +30,7 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     miniIconsRef,
     toolPanelZoneRef,
     extraZoneRefs = [],
+    besideAvatar,
     engineRef,
     platform,
   } = options;
@@ -208,15 +211,10 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     }
 
     const focused = globalThis.document.activeElement;
-    // Màn ảo đứng cạnh nhân vật: khung chat lùi qua cả hai.
-    const holo = toolPanelZoneRef.value?.classList.contains('holo-zone')
-      ? toolPanelZoneRef.value.getBoundingClientRect()
-      : null;
-    const occupied = avatarBounds && holo && holo.width > 0
-      ? {
-        x: Math.min(avatarBounds.x, holo.left),
-        width: Math.max(avatarBounds.x + avatarBounds.width, holo.right) - Math.min(avatarBounds.x, holo.left),
-      }
+    const beside = besideAvatar?.() ?? null;
+    const left = avatarBounds && beside ? Math.min(avatarBounds.x, beside.x) : 0;
+    const occupied = avatarBounds && beside
+      ? { x: left, width: Math.max(avatarBounds.x + avatarBounds.width, beside.x + beside.width) - left }
       : avatarBounds;
     chatShift.value = nextChatShift({
       avatar: occupied,

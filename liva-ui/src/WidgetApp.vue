@@ -34,8 +34,9 @@ import { useSpeakerPlayback } from './composables/useSpeakerPlayback';
 import { logger } from './utils/logger';
 import { createCardHome } from './utils/widgetStage';
 import HoloScreen from './components/HoloScreen.vue';
+import HoloDecor from './components/HoloDecor.vue';
 import { useHoloScreen } from './composables/useHoloScreen';
-import { holoTheme } from './utils/holoScreen';
+import { HOLO_ERROR_THEME, holoTheme } from './utils/holoScreen';
 import { readRichTextChannel, renderSafeRichText } from './utils/richText';
 import ToolPanel from './components/ToolPanel.vue';
 import {
@@ -1195,6 +1196,7 @@ const {
   miniIconsRef,
   toolPanelZoneRef,
   extraZoneRefs: [recordingBadgeRef],
+  besideAvatar: () => (holoOpen.value ? holoRectNow.value : null),
   engineRef,
   platform,
 });
@@ -1218,9 +1220,11 @@ const holo = useHoloScreen({
     return r && r.width > 0 ? [{ x: r.left, y: r.top, width: r.width, height: r.height }] : [];
   }),
 });
-const holoColors = computed(() => holoTheme(JSON.stringify(wornModelConfig.value ?? '')));
 const { enabled: holoEnabled, open: holoOpen, state: holoState, view: holoView } = holo;
-const { side: holoSide, rect: holoRectNow, lean: holoLean, reducedMotion: holoReducedMotion } = holo;
+const holoColors = computed(() => (holoView.value?.state === 'error'
+  ? HOLO_ERROR_THEME
+  : holoTheme(JSON.stringify(wornModelConfig.value ?? ''))));
+const { side: holoSide, rect: holoRectNow, lean: holoLean, reducedMotion: holoReducedMotion, act: holoAct } = holo;
 /** Đo vùng bấm lại khi màn hiện, dời hay mất. */
 watch([holoOpen, holoRectNow], () => nextTick(updateInteractiveZones));
 
@@ -1727,23 +1731,10 @@ onDeactivated(() => {
       </div>
       <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ widgetError }}</div>
     </div>
-    <!-- Màn ảo hai lớp. Kính và viền đứng trước khung 3D trong DOM, cùng lớp: nhân vật vẽ đè lên nên tay
-         chạm vào mặt màn. Chữ và nút nằm lớp trên khung 3D, vì khung 3D bắt chuột cả cửa sổ. -->
+    <!-- Màn ảo để Lyra nhìn: đứng trước khung 3D trong DOM, cùng lớp, nên nhân vật vẽ đè lên và tay chạm
+         vào mặt màn. Không chữ, không nút, chuột đi xuyên qua; tự tan sau khi xong hay hỏng. -->
     <HoloScreen
       v-if="holoOpen"
-      layer="back"
-      :rect="holoRectNow"
-      :side="holoSide"
-      :phase="holoState.phase"
-      :theme="holoColors"
-      :loading="holoView?.state === 'loading'"
-      :dissolve="holoState.dissolve"
-      :reducedMotion="holoReducedMotion"
-      :lean="holoLean"
-    />
-    <HoloScreen
-      v-if="holoOpen"
-      layer="front"
       :rect="holoRectNow"
       :side="holoSide"
       :phase="holoState.phase"
@@ -1753,19 +1744,13 @@ onDeactivated(() => {
       :reducedMotion="holoReducedMotion"
       :lean="holoLean"
     >
-      <div ref="toolPanelZoneRef" class="holo-zone">
-        <!-- Đổi công cụ: nội dung cũ trượt ra hẳn rồi mới tới nội dung mới. -->
-        <Transition name="holo-swap" mode="out-in">
-          <ToolPanel
-            :key="holoState.seq"
-            variant="holo"
-            :tool="holoView!.tool"
-            :state="holoView!.state"
-            :payload="holoView!.payload"
-            @close="closeToolPanel"
-          />
-        </Transition>
-      </div>
+      <HoloDecor
+        :state="holoView!.state"
+        :side="holoSide"
+        :act="holoAct"
+        :reducedMotion="holoReducedMotion"
+        @close="closeToolPanel"
+      />
     </HoloScreen>
 
     <!-- 3D/2D Engine — khung vẽ phủ trọn màn hình để nhân vật đi lại được.
@@ -2907,35 +2892,6 @@ onDeactivated(() => {
   50% {
     opacity: 0.35;
   }
-}
-
-.holo-zone {
-  width: 100%;
-  height: 100%;
-}
-
-/* Công cụ tiếp theo trên cùng một màn: cũ trượt ra theo tay vuốt (0,13 s), rồi mới vào (0,18 s). */
-.holo-swap-leave-active {
-  transition: opacity 130ms ease-in, transform 130ms ease-in;
-}
-
-.holo-swap-enter-active {
-  transition: opacity 180ms ease-out, transform 180ms ease-out;
-}
-
-.holo-swap-leave-to {
-  opacity: 0;
-  transform: translateX(26px);
-}
-
-.holo-swap-enter-from {
-  opacity: 0;
-  transform: translateX(-26px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .holo-swap-leave-active,
-  .holo-swap-enter-active { transition: none; }
 }
 
 .tool-panel-zone {
