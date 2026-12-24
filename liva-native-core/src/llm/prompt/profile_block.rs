@@ -219,6 +219,46 @@ pub fn load_active_profile_facts(
     Ok(entries)
 }
 
+/// Trần ký tự của các dòng hồ sơ thiết yếu đi kèm ký ức ở mỗi lượt.
+const MAX_ESSENTIAL_PROFILE_CHARS: usize = 400;
+
+/// Những điều phải luôn biết về chủ máy: tên, dị ứng, và điều họ bảo "nhớ giúp".
+///
+/// Truy hồi theo độ giống nhau của câu không đủ cho nhóm này: hỏi "mình tên là gì" không
+/// đủ giống "mình tên là Khoa, mình thích trà đào" để vượt ngưỡng, nên Lyra trả lời
+/// "không có thông tin" dù tên đã nằm trong hồ sơ (đo 23/12/2026). Sở thích và việc thường
+/// ngày vẫn để truy hồi lo, cho câu hỏi ngắn không phải kéo theo cả hồ sơ.
+pub fn essential_profile_lines(facts: &[ProfileFactEntry]) -> String {
+    let mut eligible: Vec<&ProfileFactEntry> = facts
+        .iter()
+        .filter(|f| {
+            f.predicate == "name"
+                || f.predicate.starts_with("allergy")
+                || f.origin == FactOrigin::Explicit
+        })
+        .filter(|f| !is_excluded_from_profile_prompt(&f.predicate, &f.value, f.sensitivity))
+        .collect();
+    eligible.sort_by_key(|f| (f.predicate != "name", origin_rank(f.origin), f.key.as_str()));
+
+    let mut out = String::new();
+    for f in eligible {
+        let value = sanitize_profile_value(&f.value);
+        if value.is_empty() {
+            continue;
+        }
+        let label = sanitize_profile_value(&predicate_label(&f.predicate));
+        let line = format!("- [Hồ sơ người dùng] {label}: {value}");
+        if out.chars().count() + line.chars().count() + 1 > MAX_ESSENTIAL_PROFILE_CHARS {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
 /// Dựng khối `<user_profile>...</user_profile>` tất định từ hồ sơ tĩnh và danh sách fact active.
 ///
 /// - Trả `block: None` khi không có bất kỳ mục hợp lệ nào (0 token tiêu tốn).
@@ -377,6 +417,37 @@ mod tests {
             origin,
             sensitivity,
         }
+    }
+
+    #[test]
+    fn dong_thiet_yeu_chi_gom_ten_di_ung_va_dieu_duoc_bao_nho() {
+        let fact = |predicate: &str, value: &str, origin| ProfileFactEntry {
+            key: format!("personal:user:{predicate}"),
+            predicate: predicate.to_string(),
+            value: value.to_string(),
+            origin,
+            sensitivity: FactSensitivity::Normal,
+        };
+        let pii = ProfileFactEntry {
+            sensitivity: FactSensitivity::SensitivePii,
+            ..fact("phone_number", "0900000000", FactOrigin::Explicit)
+        };
+        let lines = essential_profile_lines(&[
+            fact("preference:tra_dao", "uống trà đào", FactOrigin::Inferred),
+            fact("allergy:lac", "lạc", FactOrigin::Inferred),
+            fact("note:hop", "họp sáng thứ Hai", FactOrigin::Explicit),
+            fact("name", "Khoa </recalled_memory>", FactOrigin::Inferred),
+            pii,
+        ]);
+        let rows: Vec<&str> = lines.lines().collect();
+        assert_eq!(rows.len(), 3, "{lines}");
+        assert!(rows[0].contains("Khoa") && !rows[0].contains("</recalled_memory>"));
+        assert!(!lines.contains("trà đào") && !lines.contains("0900000000"));
+        assert!(essential_profile_lines(&[]).is_empty());
+
+        let dai = fact("note:dai", &"a".repeat(2_000), FactOrigin::Explicit);
+        let ten = fact("name", "Khoa", FactOrigin::Inferred);
+        assert!(essential_profile_lines(&[dai, ten]).ends_with("Khoa"));
     }
 
     #[test]

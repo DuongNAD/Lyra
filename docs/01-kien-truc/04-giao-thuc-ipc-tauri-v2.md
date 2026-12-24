@@ -2,7 +2,7 @@
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-23
 commit: 5743534e8
-stale-ok: 68310345f
+stale-ok: bb875f872
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -40,7 +40,7 @@ Chế độ "ghost" của widget không dùng hook chuột hệ thống: một l
 | `native_ipc_call_stream` | widget, dashboard, setup | Có, qua `validate_stream_command`, `validate_stream_req_id` và `authorize_tauri_principal` | Như trên, kèm luồng mảnh trả lời (mục 4); chỉ cho phép danh sách trắng 3 lệnh stream (`chat:completion`, `task_plan_chat`, `setup:fetch`) qua `liva-desktop/src-tauri/src/lib.rs#validate_stream_command` và kiểm `req_id` (`1..=128` byte `[A-Za-z0-9_-]`) qua `liva-desktop/src-tauri/src/lib.rs#validate_stream_req_id`, chặn mọi lệnh khác gồm `consent:*` |
 | `voice_subscribe` | widget | Có, chỉ `widget` | Đăng ký `Channel<VoiceIpcEvent>` (mục 5) |
 | `voice_mic_chunk` | widget | Có, chỉ `widget` | Đẩy khung micro `{ seq_id, samples }` (kiểm trần mẫu, tuần tự hoá qua khoá ingest riêng không chặn `voice_interrupt`/`voice:ack_playing`) vào bộ điều phối thoại |
-| `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh (kiểm trần mẫu, tuần tự hoá qua khoá ingest riêng) |
+| `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh `{ seq_id, samples, still_talking? }` (`still_talking`: đoạn cắt lúc còn tiếng nói; kiểm trần mẫu, tuần tự hoá qua khoá ingest riêng) |
 | `voice_interrupt` | widget | Có, chỉ `widget` | Ngắt lượt thoại đang phát (không chờ khoá ingest); **không nhận tham số** |
 | `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Có, chỉ `widget` qua `liva-desktop/src-tauri/src/lib.rs#authorize_widget_only_command` | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác (tối đa `MAX_INTERACTIVE_ZONES` = 256 vùng hữu hạn) |
 | `widget_monitors`, `widget_move_to_monitor` | widget | Có, chỉ `widget` | Đọc danh sách màn hình và chuyển cửa sổ nhân vật sang màn kề, hoặc khi đang kéo (`atCursor: true`) sang màn chứa con trỏ (`liva-desktop/src-tauri/src/monitors.rs`); phát sự kiện `widget:monitor-changed` khi đổi màn |
@@ -105,7 +105,7 @@ Diễn biến lượt nói, để nhân vật bám theo, là ba `TextEvent`. Pay
 | `event` | Payload ngoài `turn_epoch` | Lúc gửi |
 |---|---|---|
 | `voice:state` | `state`: `idle`, `user_speaking`, `thinking`, `speaking`; `reason` khi về nghỉ hoặc bị ngắt: `done`, `barge_in`, `error` | Khi trạng thái nhìn thấy được thật sự đổi (`liva-native-core/src/webrtc/pipeline.rs#ui_state`). `idle` với `done` nghĩa là lõi đã gửi hết tiếng; loa còn phát tiếp phần đã nhận |
-| `voice:user_text` | `text` | Một lần mỗi lượt, bản nhận chữ cuối, sau khi lọc tiếng đệm và lệnh dừng |
+| `voice:user_text` | `text`, `replaces_epoch`? | Một lần mỗi lượt, bản nhận chữ cuối, sau khi lọc tiếng đệm và lệnh dừng. Có `replaces_epoch` thì đây là câu đã ghép, thay cho chữ của lượt `replaces_epoch`; nơi nhận không biết trường này vẫn chạy như cũ |
 | `voice:reply_clause` | `seq_id`, `text` đã bỏ thẻ, `emotion`?, `action`? | Ngay trước tiếng của mệnh đề trong cùng hàng đợi, tức lúc lõi GỬI chứ không phải lúc loa phát tới; muốn khớp lời thì canh theo `seq_id` đang phát (`liva-native-core/src/webrtc/frame.rs#OP_REPLY_CLAUSE`). Phiên cốc không nhận sự kiện này: lõi chỉ chuyển `emotion` thành trường `STATE.emotion` của Body Link, không kèm chữ |
 
 Mọi sự kiện, kể cả mẫu âm thanh, đi qua kênh dưới dạng JSON. Phía UI khai báo lại kiểu này bằng tay trong `liva-ui/src/composables/useWidgetTransport.ts#VoiceIpcEvent`.

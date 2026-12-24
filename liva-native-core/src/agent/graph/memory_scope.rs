@@ -773,6 +773,32 @@ pub async fn recall_context(state: &Arc<AppState>, query: &str) -> Option<String
     recall_context_scoped(state, query, &scope).await
 }
 
+/// Dòng hồ sơ thiết yếu của chủ máy, chỉ cho hội thoại cục bộ của chính họ: nhóm Telegram,
+/// API và chế độ khách của cốc không bao giờ thấy.
+fn owner_profile_lines(
+    conn: &rusqlite::Connection,
+    crypto: &crate::crypto::EncryptionEngine,
+    scope: &ConversationMemoryScope,
+    cup_mode: crate::commands::config::CupMemoryMode,
+) -> String {
+    use crate::llm::prompt::profile_block::{essential_profile_lines, load_active_profile_facts};
+    // Tắt ghi nhớ hồ sơ thì cũng không đem hồ sơ cũ ra dùng.
+    if classify_profile_write_clearance_with_cup_mode(scope, None, cup_mode)
+        != ProfileWriteClearance::LocalOwner
+        || crate::commands::config::load_profile_memory_mode()
+            == crate::cognitive::deterministic_writer::ProfileMemoryMode::Off
+    {
+        return String::new();
+    }
+    match load_active_profile_facts(conn, crypto) {
+        Ok(facts) => essential_profile_lines(&facts),
+        Err(e) => {
+            tracing::warn!("Không đọc được hồ sơ người dùng cho câu trả lời: {e}");
+            String::new()
+        }
+    }
+}
+
 /// Bước truy hồi L2 RAG + (tuỳ chọn) khối đồ thị L3 từ SQLite/CSR sau khi đã có vector câu hỏi.
 ///
 /// Khi `l3_graph_recall == false` (mặc định từ K58 / `QD-MEMORY-0712` mục 4),
@@ -880,11 +906,18 @@ pub(crate) fn recall_memory_from_db_with_cup_mode(
         String::new()
     };
 
-    if hits.is_empty() && graph_context.is_empty() {
+    let profile = owner_profile_lines(&conn, crypto, scope, cup_mode);
+    if hits.is_empty() && graph_context.is_empty() && profile.is_empty() {
         return None;
     }
 
     let rag_text = ConversationMemoryScope::format_recalled_hits(&hits);
+    // Hồ sơ đứng đầu: vượt trần thì `combine_memory_parts` và khối ký ức cắt từ đuôi.
+    let rag_text = match (profile.is_empty(), rag_text.is_empty()) {
+        (true, _) => rag_text,
+        (false, true) => profile,
+        (false, false) => format!("{profile}\n{rag_text}"),
+    };
 
     Some(combine_memory_parts(&rag_text, &graph_context))
 }
@@ -1951,6 +1984,75 @@ mod tests {
             msg.ends_with("\n[2026-12-13] Bạn thích cà phê đá."),
             "{msg}"
         );
+    }
+
+    /// Tên và điều người dùng bảo nhớ luôn đi cùng câu trả lời của chính họ, kể cả khi không
+    /// câu cũ nào đủ giống câu hỏi; nhóm, người khác, API và khách của cốc không bao giờ thấy.
+    #[tokio::test]
+    async fn ho_so_thiet_yeu_chi_hien_cho_chu_may() {
+        use super::{ConversationMemoryScope, recall_memory_from_db_with_cup_mode};
+        use crate::commands::config::CupMemoryMode;
+        let state = crate::agent::graph::state_khong_co_embedder();
+        {
+            let conn = state.db.writer.get().expect("writer");
+            for (i, cau) in [
+                "Mình tên là Khoa",
+                "Con mèo của mình tên là Bún",
+                "Nhớ là họp nhóm vào sáng thứ Hai",
+            ]
+            .iter()
+            .enumerate()
+            {
+                crate::cognitive::deterministic_writer::DeterministicPostTurnWriter::process_turn_encrypted(
+                    &conn,
+                    &state.crypto,
+                    cau,
+                    "Ok",
+                    liva_core_types::CommandPrincipal::TauriDashboard,
+                    crate::db::bitemporal::SourceChannel::Tauri,
+                    false,
+                    crate::cognitive::deterministic_writer::ProfileMemoryMode::Auto,
+                    Some("s1"),
+                    Some(&format!("t{i}")),
+                )
+                .expect("ghi hồ sơ");
+            }
+        }
+        let hoi = |scope: &ConversationMemoryScope, mode| {
+            recall_memory_from_db_with_cup_mode(
+                &state.db,
+                &state.crypto,
+                "Mình tên là gì, bạn còn nhớ không?",
+                &unit_basis_vec(3),
+                scope,
+                3,
+                ConversationMemoryScope::DEFAULT_RAG_MIN_SIMILARITY,
+                0,
+                false,
+                mode,
+            )
+        };
+        let chu_may = ConversationMemoryScope::new("local", "phien-moi").unwrap();
+        let nho = hoi(&chu_may, CupMemoryMode::Guest).expect("chủ máy phải có hồ sơ");
+        assert!(nho.contains("Khoa"), "{nho}");
+        assert!(
+            !nho.contains("Bún"),
+            "tên mèo không phải tên người dùng: {nho}"
+        );
+        assert!(nho.contains("họp nhóm vào sáng thứ Hai"), "{nho}");
+
+        let cam = [
+            ConversationMemoryScope::new_audience_scoped("local", "nhom").unwrap(),
+            ConversationMemoryScope::new("telegram:12345", "dm").unwrap(),
+            ConversationMemoryScope::new("openai_api", "x").unwrap(),
+            ConversationMemoryScope::new_ephemeral_guest("coc", "s").unwrap(),
+        ];
+        for scope in &cam {
+            assert_eq!(hoi(scope, CupMemoryMode::Owner), None, "{scope:?}");
+        }
+        let coc = ConversationMemoryScope::new("local", "cup-1").unwrap();
+        assert_eq!(hoi(&coc, CupMemoryMode::Guest), None);
+        assert!(hoi(&coc, CupMemoryMode::Owner).is_some_and(|m| m.contains("Khoa")));
     }
 
     #[tokio::test]

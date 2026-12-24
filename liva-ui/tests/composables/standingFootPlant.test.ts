@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { useAvatarAnimation, RUN_SPEED, WALK_SPEED } from "../../src/composables/useAvatarAnimation";
+import { StandingFootPlant } from "../../src/composables/footPlantIK";
 import type { RetargetedClip } from "../../src/composables/mixamoRetarget";
 
 /** Khung chân thật (Object3D) để đo được vị trí cổ chân trong không gian. */
@@ -161,4 +162,59 @@ describe("vào và ra khỏi đi/chạy: không bật tư thế", () => {
       expect(THREE.MathUtils.radToDeg(worst)).toBeLessThan(12);
     });
   }
+});
+
+describe("một chân nhấc lâu trong lúc chân kia đứng vững", () => {
+  /** Chân phải co lên `bend` rồi đưa qua lại; trả độ lệch ngang giữa cổ chân hiển thị và cổ chân của clip. */
+  function runner() {
+    const rig = makeRig();
+    const plant = new StandingFootPlant();
+    const step = (bend: number, swing: number) => {
+      plant.restore();
+      rig.nodes.get("rightUpperLeg")!.rotation.set(-bend * 0.53, 0, swing);
+      rig.nodes.get("rightLowerLeg")!.rotation.set(bend, 0, 0);
+      rig.nodes.get("rightFoot")!.rotation.set(-bend * 0.47, 0, -swing);
+      const want = rig.ankle("right");
+      plant.apply(rig.scene, rig.vrm.humanoid, 1 / 60);
+      const shown = rig.ankle("right");
+      return Math.hypot(shown.x - want.x, shown.z - want.z);
+    };
+    return { rig, step };
+  }
+
+  it("mũi giày vẽ trên cỏ 6 giây: bàn chân theo clip suốt, không bị khoá giữa chừng", () => {
+    const { step } = runner();
+    for (let i = 0; i < 30; i++) step(0, 0);
+    let worst = 0;
+    for (let i = 0; i < 360; i++) {
+      const off = step(0.75 * Math.min(1, i / 20), 0.05 * Math.sin(i / 18));
+      if (i > 60) worst = Math.max(worst, off);
+    }
+    expect(worst).toBeLessThan(0.002);
+  });
+
+  it("hạ chân xuống lại thì vẫn neo: thân trôi nhẹ không kéo lê bàn chân", () => {
+    const { rig, step } = runner();
+    for (let i = 0; i < 30; i++) step(0, 0);
+    for (let i = 0; i < 300; i++) step(0.75 * Math.min(1, i / 20, (299 - i) / 20), 0);
+    for (let i = 0; i < 30; i++) step(0, 0);
+    const from = rig.ankle("right");
+    for (let i = 0; i < 30; i++) step(0, 0.015 * (i / 30));
+    const to = rig.ankle("right");
+    expect(Math.hypot(to.x - from.x, to.z - from.z)).toBeLessThan(0.001);
+  });
+
+  it("cả người lún một nhịp rồi lên: hai chân neo lại chứ không bị coi là nhấc mãi", () => {
+    const { rig, step } = runner();
+    const hips = rig.nodes.get("hips")!;
+    for (let i = 0; i < 30; i++) step(0, 0);
+    hips.position.y -= 0.05;
+    for (let i = 0; i < 12; i++) step(0, 0);
+    hips.position.y += 0.05;
+    for (let i = 0; i < 240; i++) step(0, 0);
+    const from = rig.ankle("right");
+    for (let i = 0; i < 30; i++) step(0, 0.015 * (i / 30));
+    const to = rig.ankle("right");
+    expect(Math.hypot(to.x - from.x, to.z - from.z)).toBeLessThan(0.001);
+  });
 });

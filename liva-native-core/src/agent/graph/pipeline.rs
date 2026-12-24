@@ -46,6 +46,31 @@ pub async fn send_llm_chunk_if_current(
         .await
 }
 
+/// Đáp khi người dùng chỉ gọi tên. Model hay đáp lạc đề vì câu không có gì để trả lời.
+const NAME_ONLY_REPLY: &str = "Dạ, mình nghe đây.";
+
+/// Câu chỉ có tên gọi: "Lyra ơi", "Hey Lyra". Có thêm chữ nào khác thì không phải.
+fn only_calls_name(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    // Bộ nghe hay ghi "Lyra" đọc kiểu Việt thành hai chữ này.
+    if let [.., "lai" | "lay", "ra"] = words[..]
+        && words.len() <= 3
+        && words[..words.len() - 2]
+            .iter()
+            .all(|word| matches!(*word, "hey" | "hây" | "hay" | "ê"))
+    {
+        return true;
+    }
+    text.contains("lyra")
+        && words
+            .iter()
+            .all(|word| matches!(*word, "lyra" | "hey" | "hi" | "ơi" | "này" | "ê"))
+}
+
 /// Câu nói trước khi Lyra nghĩ, theo thứ tiếng của câu hỏi.
 fn thinking_phrase(question: &str) -> &'static str {
     let words = question
@@ -146,6 +171,17 @@ fn finish_streamed_completion_with_tracker(
     }
     Ok(text)
 }
+
+/// Công cụ có sẵn chỉ đọc, chạy lại được. Công cụ khác đều coi là có tác dụng phụ.
+fn is_read_only_tool(server: &str, name: &str) -> bool {
+    server == crate::llm::tool_calling::NATIVE_SERVER
+        && matches!(
+            name,
+            "get_weather" | "read_markdown" | "search_vault" | "cua_inspect_ui"
+        )
+}
+
+const TURN_DROPPED: &str = "LLM cancelled: turn merged into the next utterance";
 
 /// Áp `ExecPolicy` của tool mà LLM đã chọn và trả tên nút kế tiếp.
 ///
@@ -251,7 +287,9 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
     let ss1 = Arc::clone(&state_shared);
     let tx1 = llm_chunk_tx.clone();
     let as1 = Arc::clone(&active_session_id);
+    let tracker_router = tracker.clone();
     graph.add_node("router", move |mut state: AgentState| {
+        let tracker = tracker_router.clone();
         let ss = Arc::clone(&ss1);
         let _tx = tx1.clone();
         let _as = Arc::clone(&as1);
@@ -368,6 +406,12 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                         };
                         match call {
                             Some(call) => {
+                                // Hỏi xác nhận để lại một yêu cầu chờ, cũng là tác dụng phụ.
+                                if matches!(call.policy, crate::llm::ExecPolicy::ProposeOnly)
+                                    && !tracker.begin_side_effect()
+                                {
+                                    return Err(TURN_DROPPED.to_string());
+                                }
                                 ap_dung_chinh_sach_tool(&ss, &turn_id_ctx, &mut state, call).await
                             }
                             None => "chat_completion".to_string(),
@@ -386,7 +430,9 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
     // allowlist một lần nữa ngay trước khi chạy.
     let ss_mcp = Arc::clone(&state_shared);
     let tx_mcp = tool_event_tx;
+    let tracker_mcp = tracker.clone();
     graph.add_node("mcp_tool_exec", move |mut state: AgentState| {
+        let tracker = tracker_mcp.clone();
         let ss = Arc::clone(&ss_mcp);
         let tx = tx_mcp.clone();
         async move {
@@ -401,6 +447,9 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                 arguments: goi["arguments"].clone(),
                 policy: crate::llm::ExecPolicy::Auto,
             };
+            if !is_read_only_tool(&call.server, &call.name) && !tracker.begin_side_effect() {
+                return Err(TURN_DROPPED.to_string());
+            }
 
             let turn_id = state
                 .context
@@ -455,9 +504,14 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
     // dùng nghe. Việc gửi chỉ xảy ra khi người dùng bấm xác nhận, tức một lệnh
     // `message:confirm` riêng do UI phát.
     let ss_msg = Arc::clone(&state_shared);
+    let tracker_msg = tracker.clone();
     graph.add_node("message_draft", move |mut state: AgentState| {
         let ss = Arc::clone(&ss_msg);
+        let tracker = tracker_msg.clone();
         async move {
+            if !tracker.begin_side_effect() {
+                return Err(TURN_DROPPED.to_string());
+            }
             let to = state
                 .context
                 .get("message_to")
@@ -526,9 +580,14 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
     });
 
     let ss_tool_exec = Arc::clone(&state_shared);
+    let tracker_tool = tracker.clone();
     graph.add_node("tool_exec", move |mut state: AgentState| {
         let ss = Arc::clone(&ss_tool_exec);
+        let tracker = tracker_tool.clone();
         async move {
+            if !tracker.begin_side_effect() {
+                return Err(TURN_DROPPED.to_string());
+            }
             let device_val = state
                 .context
                 .get("device")
@@ -671,6 +730,18 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                 // trước khi vào chờ khoá engine.
                 drop(model_tx);
                 Err(crate::llm::engine::ERR_LLM_CANCELLED.to_string())
+            } else if only_calls_name(&user_text) {
+                drop(model_tx);
+                send_llm_chunk_if_current_with_tracker(
+                    &tx,
+                    as_val.as_ref(),
+                    session_id,
+                    NAME_ONLY_REPLY,
+                    LLM_TTS_BACKPRESSURE_TIMEOUT,
+                    Some(&tracker),
+                )
+                .await
+                .map(|()| (NAME_ONLY_REPLY.to_string(), 0, 0, 0, false, Vec::new()))
             } else {
                 let router = match ss.llm.require_router() {
                     Ok(r) => r,
@@ -868,7 +939,19 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
 
             // Lưu lượt này thành ký ức trước khi cắt lịch sử — nếu không, nội
             // dung bị cắt khỏi cửa sổ ngữ cảnh sẽ mất hẳn.
-            persist_turn_scoped(&ss_persist, &user_text, &final_text, &memory_scope).await;
+            if tracker.is_turn_undecided() {
+                // Chờ ở tác vụ riêng: chờ ngay đây thì đồ thị không đóng được luồng chữ, và câu
+                // trả lời ngắn sẽ không bao giờ tới tiếng đầu.
+                let (tracker, ss) = (tracker.clone(), Arc::clone(&ss_persist));
+                let (scope, reply) = (memory_scope.clone(), final_text.clone());
+                tokio::spawn(async move {
+                    if tracker.turn_kept().await {
+                        persist_turn_scoped(&ss, &user_text, &reply, &scope).await;
+                    }
+                });
+            } else {
+                persist_turn_scoped(&ss_persist, &user_text, &final_text, &memory_scope).await;
+            }
 
             // Lượt này trọn vẹn: bỏ cờ "bị ngắt lời" của lượt trước (nếu có).
             state
@@ -1114,6 +1197,112 @@ mod tests {
         let enc = heard_partial_reply(&t, &crypto).expect("k = 1");
         assert!(enc.starts_with("v2:"));
         assert_eq!(crypto.try_decrypt(&enc).unwrap(), "một");
+    }
+
+    #[test]
+    fn chi_goi_ten_moi_dap_san() {
+        for text in ["Lyra ơi", "Lyra ơi.", "Hey Lyra!", "Ê, Lyra này", "lyra"] {
+            assert!(only_calls_name(text), "{text}");
+        }
+        for text in ["Lay ra", "Lai ra.", "Hây lai ra", "Ê, lay ra"] {
+            assert!(only_calls_name(text), "{text}");
+        }
+        for text in [
+            "Ra",
+            "Lại ra",
+            "Lai ra ngoài",
+            "Mua khoai lai ra",
+            "Hey hey lai ra",
+        ] {
+            assert!(!only_calls_name(text), "{text}");
+        }
+        for text in [
+            "",
+            "ơi",
+            "Lyra ơi mấy giờ rồi",
+            "Lyra là ai?",
+            "Hey",
+            "Lyrae",
+        ] {
+            assert!(!only_calls_name(text), "{text}");
+        }
+    }
+
+    /// Đang thức mà chỉ gọi tên: đáp ngay, không chờ model (khoá model đang bị giữ).
+    #[tokio::test]
+    async fn chi_goi_ten_thi_dap_ngay_khong_can_model() {
+        let shared = state_khong_co_embedder();
+        let router = shared.llm.require_router().unwrap();
+        let _busy = router.lock().await;
+        let (tx, mut rx) = mpsc::channel(16);
+        let graph = build_pipeline_graph(
+            Arc::clone(&shared),
+            ConversationMemoryScope::new("test_user", "goi_ten").unwrap(),
+            tx,
+            None,
+            1,
+            Arc::new(AtomicU64::new(1)),
+        );
+        let mut init = AgentState::default();
+        init.messages
+            .push(json!({ "role": "user", "content": "Lyra ơi" }));
+        let done = tokio::time::timeout(std::time::Duration::from_secs(10), graph.run(init))
+            .await
+            .expect("không được chờ model")
+            .unwrap();
+        assert_eq!(rx.recv().await.as_deref(), Some(NAME_ONLY_REPLY));
+        let last = done.messages.last().unwrap();
+        assert_eq!(last["role"], "assistant");
+        assert_eq!(last["content"], NAME_ONLY_REPLY);
+    }
+
+    /// Lượt đã ghép vào câu nói tiếp: nút công cụ không được chạy gì.
+    #[tokio::test]
+    async fn luot_da_ghep_thi_khong_chay_cong_cu() {
+        let (tx, _rx) = mpsc::channel(16);
+        let tracker = SpokenTracker::new();
+        tracker.defer_turn();
+        assert!(tracker.try_drop_turn());
+        let graph = build_pipeline_graph_with_tracker(
+            state_khong_co_embedder(),
+            ConversationMemoryScope::new("test_user", "ghep").unwrap(),
+            tx,
+            None,
+            1,
+            Arc::new(AtomicU64::new(1)),
+            tracker,
+        );
+        let mut context = std::collections::HashMap::new();
+        context.insert("device".to_string(), json!("đèn"));
+        context.insert("action".to_string(), json!("bật"));
+        context.insert(
+            "mcp_call".to_string(),
+            json!({ "server": crate::llm::tool_calling::NATIVE_SERVER, "name": "control_volume", "arguments": {} }),
+        );
+        for node in ["tool_exec", "mcp_tool_exec", "message_draft"] {
+            let state = AgentState {
+                messages: vec![json!({"role": "user", "content": "bật đèn"})],
+                current_node: node.to_string(),
+                context: context.clone(),
+            };
+            let err = graph.run(state).await.unwrap_err();
+            assert!(err.contains(TURN_DROPPED), "{node}: {err}");
+        }
+    }
+
+    #[test]
+    fn chi_cong_cu_chi_doc_moi_duoc_chay_lai() {
+        let native = crate::llm::tool_calling::NATIVE_SERVER;
+        assert!(is_read_only_tool(native, "get_weather"));
+        for name in [
+            "control_volume",
+            "write_markdown",
+            "set_timer",
+            "cua_execute_som",
+        ] {
+            assert!(!is_read_only_tool(native, name));
+        }
+        assert!(!is_read_only_tool("may-chu-la", "get_weather"));
     }
 
     /// Đồ thị THẬT (`build_pipeline_graph_with_tracker`): phiên bị huỷ trước khi
