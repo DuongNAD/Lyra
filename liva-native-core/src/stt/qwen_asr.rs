@@ -50,10 +50,17 @@ fn best_token(logits: &[f32]) -> (i32, f32) {
     (best, -sum.ln())
 }
 
-/// `LIVA_QWEN_ASR_DIR`, mặc định `models/qwen3-asr`.
+/// `LIVA_QWEN_ASR_DIR`; không đặt hoặc để rỗng thì `models/qwen3-asr`.
+fn model_dir(configured: Option<&str>) -> &str {
+    configured
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or("models/qwen3-asr")
+}
+
 pub fn resolve_qwen_asr_paths() -> (PathBuf, PathBuf) {
-    let dir = std::env::var("LIVA_QWEN_ASR_DIR").unwrap_or_else(|_| "models/qwen3-asr".to_string());
-    let dir = crate::resolve_resource_path(&dir);
+    let configured = std::env::var("LIVA_QWEN_ASR_DIR").ok();
+    let dir = crate::resolve_resource_path(model_dir(configured.as_deref()));
     (
         dir.join("qwen3-asr-0.6b-Q8_0.gguf"),
         dir.join("mmproj-qwen3-asr-0.6b-F16.gguf"),
@@ -101,10 +108,36 @@ fn after_likely_name(text: &str) -> Option<String> {
         })
     };
     let first = (0..2).find(|&at| starts(at, &["l"]))?;
+    if is_whole_name(words[first]) {
+        return Some(words[first + 1..].join(" "));
+    }
     if starts(first + 1, &["r", "d", "gi"]) {
         return Some(words[first + 2..].join(" "));
     }
     (words.len() <= 3).then(String::new)
+}
+
+/// Tên viết liền một chữ: "Lyra", "Laira", "Lisa". Âm tiết tiếng Việt không có dạng này, nên từ kế
+/// tiếp đã là câu nói ("Lyra dừng lại").
+fn is_whole_name(word: &str) -> bool {
+    let word = word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    word.len() >= 4
+        && word.is_ascii()
+        && ["ra", "la", "sa", "da", "ya", "za"]
+            .iter()
+            .any(|end| word.ends_with(end))
+}
+
+/// Phần sau tên có nội dung, không chỉ là tiếng gọi ("ơi", có khi chép thành "ôi").
+fn has_command(rest: &str) -> bool {
+    rest.split_whitespace()
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .any(|word| !matches!(word.as_str(), "" | "ơi" | "ôi" | "ời" | "à" | "ạ" | "này"))
 }
 
 pub struct QwenAsr {
@@ -240,14 +273,11 @@ impl DraftThenFinal {
             return Some(text);
         };
         match self.draft.transcribe_for_wake(samples) {
-            Ok(heard) if heard.text == WAKE_TRANSCRIPT => {
-                let command = heard.command_at.is_some() && rest.contains(char::is_alphanumeric);
-                Some(if command {
-                    rest
-                } else {
-                    "Lyra ơi".to_string()
-                })
-            }
+            Ok(heard) if heard.text == WAKE_TRANSCRIPT => Some(if has_command(&rest) {
+                rest
+            } else {
+                "Lyra ơi".to_string()
+            }),
             _ => Some(text),
         }
     }
@@ -447,6 +477,10 @@ mod tests {
                 "một cộng một",
             ),
             ("Mở nhạc đi", Some(None), "Mở nhạc đi"),
+            // Parakeet chỉ báo chỗ bắt đầu câu lệnh khi sau tên có từ hai từ.
+            ("Lyra, dừng.", Some(None), "dừng."),
+            ("Lyra dừng lại.", Some(Some(9_000)), "dừng lại."),
+            ("Lay ra ôi!", Some(None), "Lyra ơi"),
         ] {
             let (mut stt, _) = pair(Ok(text));
             stt.draft = Box::new(Draft(wake));
@@ -461,6 +495,12 @@ mod tests {
             ("Hai, lai giả.", Some("")),
             ("Lai ra ơi", Some("ơi")),
             ("Hây lai ra, mấy giờ rồi?", Some("mấy giờ rồi?")),
+            ("Lyra dừng lại.", Some("dừng lại.")),
+            (
+                "Hey Lyra, remind me to call mom",
+                Some("remind me to call mom"),
+            ),
+            ("Laira giúp tôi với", Some("giúp tôi với")),
             ("Hôm nay thời tiết thế nào", None),
             ("Tôi muốn lấy ra", None),
             ("Hay là ta nghe nhạc nhé", None),
@@ -468,6 +508,13 @@ mod tests {
         ] {
             assert_eq!(after_likely_name(text).as_deref(), rest, "{text}");
         }
+    }
+
+    #[test]
+    fn thu_muc_de_rong_thi_ve_mac_dinh() {
+        assert_eq!(model_dir(None), "models/qwen3-asr");
+        assert_eq!(model_dir(Some("  ")), "models/qwen3-asr");
+        assert_eq!(model_dir(Some("D:/qwen")), "D:/qwen");
     }
 
     #[test]

@@ -601,6 +601,18 @@ impl SttManager {
 mod tests {
     use super::*;
 
+    #[test]
+    fn qwen_chi_bat_khi_duoc_chon() {
+        for engine in [None, Some(""), Some("parakeet"), Some("nemotron")] {
+            assert!(!prefers_qwen_final(engine), "{engine:?}");
+        }
+        assert!(prefers_qwen_final(Some(" Qwen3 ")));
+        assert!(
+            prefers_parakeet_vi(Some("qwen3")),
+            "bản nháp vẫn cần Parakeet"
+        );
+    }
+
     /// Hỏng một lần khi chưa có tệp thì Parakeet bị bỏ hẳn; tải xong phải được thử lại.
     #[test]
     fn doc_lai_model_cho_thu_lai_parakeet_va_tro_dung_thu_muc() {
