@@ -1,7 +1,7 @@
 ---
 title: "Crate liva-native-core"
 updated: 2026-12-22
-commit: aa25b40a
+commit: 29f624f0
 stale-ok: f3846884
 status: living
 covers:
