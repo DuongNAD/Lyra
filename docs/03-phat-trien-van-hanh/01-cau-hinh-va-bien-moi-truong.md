@@ -162,7 +162,8 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|
 | `LIVA_STT_MODEL_DIR` | `models/nemotron-asr` | Thư mục Nemotron (streaming, wake-word, fallback) | `liva-native-core/src/boot.rs#build_app_state` |
-| `LIVA_STT_VI_ENGINE` | (không đặt) → `parakeet` | `parakeet` dùng Parakeet cho tiếng Việt cả câu; giá trị khác (vd. `nemotron`) dùng Nemotron | `liva-native-core/src/stt/mod.rs#prefers_parakeet_vi` |
+| `LIVA_STT_VI_ENGINE` | (không đặt) → `parakeet` | `parakeet` dùng Parakeet cho tiếng Việt cả câu; `qwen3` để Parakeet lo bản nháp và tên gọi, Qwen3-ASR chép bản cuối; giá trị khác (vd. `nemotron`) dùng Nemotron | `liva-native-core/src/stt/mod.rs#prefers_parakeet_vi`, `liva-native-core/src/stt/mod.rs#prefers_qwen_final` |
+| `LIVA_QWEN_ASR_DIR` | `models/qwen3-asr` | Thư mục chứa `qwen3-asr-0.6b-Q8_0.gguf` và `mmproj-qwen3-asr-0.6b-F16.gguf`; chỉ đọc khi `LIVA_STT_VI_ENGINE=qwen3`, thiếu tệp thì dùng Parakeet | `liva-native-core/src/stt/qwen_asr.rs#resolve_qwen_asr_paths` |
 | `LIVA_STT_LANGUAGE` | `vi` | Ngôn ngữ nhận dạng mặc định | `liva-native-core/src/stt/mod.rs#SttManager::new`, `liva-native-core/src/stt/lang.rs#DEFAULT_LANGUAGE` |
 | `LIVA_PARAKEET_MODEL_PATH` | `models/parakeet_vi.onnx` | Model Parakeet | `liva-native-core/src/stt/mod.rs#resolve_parakeet_paths` |
 | `LIVA_PARAKEET_VOCAB_PATH` | `parakeet_vi_vocab.json` cạnh model | Vocab Parakeet | `liva-native-core/src/stt/mod.rs#resolve_parakeet_paths` |

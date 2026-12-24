@@ -2,7 +2,7 @@
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-23
 commit: 5743534e8
-stale-ok: 08ab1843a
+stale-ok: 68310345f
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
