@@ -6,6 +6,7 @@ import {
   clampWakeSpeechFloor,
   normalizeInputDeviceId,
   readStoredInputDeviceId,
+  readStoredWakeByName,
   readStoredWakeSpeechFloor,
   writeStoredInputDeviceId,
   writeStoredWakeSpeechFloor,
@@ -95,7 +96,12 @@ export interface UseVoicePipelineReturn {
   cupRouteDeviceId: Ref<string | null>;
   /** Chuyển tuyến thoại: sang `cup` thì dừng hẳn track mic OS, về `desktop` thì thu lại. */
   setVoiceRoute: (route: VoiceRoute, deviceId?: string | null) => Promise<void>;
+  /** Bật: luôn nghe để nhận tên gọi. Tắt: micro chỉ mở lúc trò chuyện. */
+  setWakeByName: (enabled: boolean) => Promise<void>;
 }
+
+/** Nút micro đi qua PASSIVE trước khi sang ACTIVE, nên không nhả micro ngay lập tức. */
+export const MIC_IDLE_RELEASE_MS = 1500;
 
 // Global worker to avoid reloading
 let wakeWordWorker: Worker | null = null;
@@ -673,6 +679,46 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     };
   }
 
+  // Tắt gọi tên thì rảnh là nhả micro: không nghe lén trong phòng, và macOS mới nhận "Hey Siri"
+  // (nó bỏ qua câu gọi khi có app khác đang thu).
+  const wakeByName = ref(readStoredWakeByName());
+  let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleRelease: Promise<void> | null = null;
+
+  watch(
+    [state, wakeByName],
+    () => {
+      if (idleReleaseTimer) clearTimeout(idleReleaseTimer);
+      idleReleaseTimer = null;
+      if (wakeByName.value || state.value !== 'PASSIVE') return;
+      idleReleaseTimer = setTimeout(() => {
+        idleReleaseTimer = null;
+        const pending = releaseIdleMic()
+          .catch((err: unknown) =>
+            logger.warn('[VoicePipeline]', 'Failed to release idle microphone:', err)
+          )
+          .finally(() => {
+            if (idleRelease === pending) idleRelease = null;
+          });
+        idleRelease = pending;
+      }, MIC_IDLE_RELEASE_MS);
+    },
+    { flush: 'sync' }
+  );
+
+  async function releaseIdleMic(): Promise<void> {
+    const stopping = stopPipelineInternal(false);
+    const generation = lifecycleGeneration;
+    await stopping;
+    // Dừng pipeline kết thúc luôn worker cắt câu; dựng sẵn cái mới để lần bấm sau không phải chờ.
+    if (generation === lifecycleGeneration) await initWorker();
+  }
+
+  async function setWakeByName(enabled: boolean): Promise<void> {
+    wakeByName.value = enabled;
+    if (enabled) await startPipeline(lastSocketRef ?? undefined);
+  }
+
   function resetActiveTimeout() {
     if (activeTimeoutId) clearTimeout(activeTimeoutId);
     activeTimeoutId = setTimeout(() => {
@@ -714,6 +760,11 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   }
 
   async function startPipelineOnce(ws: unknown, generation: number) {
+    // Bấm micro đúng lúc đang nhả: chờ nhả xong, không thì phần dọn dở tắt nhầm micro vừa mở.
+    if (idleRelease) {
+      await idleRelease;
+      if (generation !== lifecycleGeneration) return;
+    }
     wsRef = (ws as WebSocket) ?? null;
     if (!isTauriRuntime() && ws && typeof (ws as WebSocket).addEventListener === 'function') {
       attachCoreListener(ws as WebSocket);
@@ -876,7 +927,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
         //    bộ đếm đó không bao giờ chạy, câu không bao giờ đóng, và không một
         //    cụm ứng viên nào được phát ra. Bản cũ lọc được vì nó suy luận trên
         //    từng khung độc lập, không có khái niệm biên câu.
-        if (state.value === 'PASSIVE' && !isWakeWordMuted(bypassSoftwareMute)) {
+        if (state.value === 'PASSIVE' && wakeByName.value && !isWakeWordMuted(bypassSoftwareMute)) {
           // Sao chép rồi chuyển quyền sở hữu bản sao: `inputData` là buffer của
           // worklet, transfer thẳng nó sẽ tháo mất buffer khỏi nhánh OP_MIC_IN
           // bên dưới.
@@ -1142,6 +1193,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     cupRouteDeviceId.value = null;
     if (wasCup && resumeOnDesktopReturn) {
       resumeOnDesktopReturn = false;
+      if (!wakeByName.value) return;
       logger.info('[VoicePipeline]', 'Voice route returned to desktop — resuming desktop microphone capture');
       await startPipeline(lastSocketRef ?? undefined);
     }
@@ -1302,6 +1354,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     voiceRoute,
     cupRouteDeviceId,
     setVoiceRoute,
+    setWakeByName,
   };
 }
 
