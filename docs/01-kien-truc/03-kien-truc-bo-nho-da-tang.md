@@ -2,7 +2,7 @@
 title: "Bộ nhớ đa tầng và truy xuất kết hợp"
 updated: 2026-12-15
 commit: 6bdc937b
-stale-ok: 3b65bd9c
+stale-ok: 8d7a7ac79
 status: living
 covers:
   - crates/liva-storage/src/lib.rs
@@ -55,6 +55,7 @@ PRAGMA cho mọi kết nối (`crates/liva-storage/src/pragmas.rs#configure_conn
 | `temp_store` | `MEMORY` | mọi kết nối |
 | `journal_mode` | `WAL` | kết nối ghi |
 | `synchronous` | `NORMAL` | mọi kết nối |
+| `query_only` | `ON` | kết nối đọc |
 | `journal_size_limit` | `67108864` (64 MB) | kết nối ghi |
 | `wal_autocheckpoint` | `1000` (trang) | kết nối ghi |
 

@@ -51,13 +51,19 @@ pub fn encode_wav_pcm16_mono(sample_rate: u32, samples: &[i16]) -> Result<Vec<u8
     if samples.is_empty() {
         return Err("dữ liệu WAV không được rỗng".to_string());
     }
-    let data_bytes = u32::try_from(samples.len() * 2).map_err(|_| "WAV quá lớn".to_string())?;
+    let data_bytes_usize = samples
+        .len()
+        .checked_mul(2)
+        .ok_or_else(|| "WAV quá lớn".to_string())?;
+    let data_bytes = u32::try_from(data_bytes_usize).map_err(|_| "WAV quá lớn".to_string())?;
     let riff_size = 36u32
         .checked_add(data_bytes)
         .ok_or_else(|| "kích thước RIFF tràn u32".to_string())?;
-    let byte_rate = sample_rate * 2;
+    let byte_rate = sample_rate
+        .checked_mul(2)
+        .ok_or_else(|| "sample_rate WAV tràn byte_rate u32".to_string())?;
 
-    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    let mut out = Vec::with_capacity(44 + data_bytes_usize);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&riff_size.to_le_bytes());
     out.extend_from_slice(b"WAVE");
@@ -113,10 +119,20 @@ pub fn parse_wav_pcm16_mono(bytes: &[u8]) -> Result<WavAudio, String> {
             let audio_format = u16::from_le_bytes([body[0], body[1]]);
             let channels = u16::from_le_bytes([body[2], body[3]]);
             let rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+            let byte_rate = u32::from_le_bytes([body[8], body[9], body[10], body[11]]);
+            let block_align = u16::from_le_bytes([body[12], body[13]]);
             let bits_per_sample = u16::from_le_bytes([body[14], body[15]]);
             if audio_format != 1 || channels != 1 || bits_per_sample != 16 || rate == 0 {
                 return Err(format!(
                     "WAV phải là PCM16 mono rate>0 (thực tế fmt={audio_format}, ch={channels}, bits={bits_per_sample}, rate={rate})"
+                ));
+            }
+            let expected_byte_rate = rate
+                .checked_mul(2)
+                .ok_or_else(|| "sample_rate WAV tràn byte_rate u32".to_string())?;
+            if block_align != 2 || byte_rate != expected_byte_rate {
+                return Err(format!(
+                    "fmt chunk WAV không nhất quán (block_align={block_align}, byte_rate={byte_rate}, kỳ vọng 2/{expected_byte_rate})"
                 ));
             }
             sample_rate = Some(rate);
@@ -186,5 +202,34 @@ mod tests {
         let mut stereo = encode_wav_pcm16_mono(16_000, &[1, 2]).unwrap();
         stereo[22] = 2; // channels = 2
         assert!(parse_wav_pcm16_mono(&stereo).is_err());
+    }
+
+    #[test]
+    fn ld07_04_encode_rejects_u32_max_sample_rate_and_parse_checks_byte_rate_block_align() {
+        // 1. encode_wav_pcm16_mono với sample_rate = u32::MAX phải trả Err chứ không panic tràn số.
+        let res = std::panic::catch_unwind(|| encode_wav_pcm16_mono(u32::MAX, &[1, 2]));
+        let inner =
+            res.expect("LD07-04: encode_wav_pcm16_mono không được panic khi sample_rate tràn");
+        assert!(
+            inner.is_err(),
+            "LD07-04: sample_rate = u32::MAX phải trả Err"
+        );
+
+        // 2. parse_wav_pcm16_mono phải kiểm byte_rate == rate * 2 và block_align == 2.
+        let valid = encode_wav_pcm16_mono(16_000, &[1, -1, 2, -2]).unwrap();
+
+        let mut bad_byte_rate = valid.clone();
+        bad_byte_rate[28..32].copy_from_slice(&999u32.to_le_bytes());
+        assert!(
+            parse_wav_pcm16_mono(&bad_byte_rate).is_err(),
+            "LD07-04: byte_rate lệch phải bị từ chối"
+        );
+
+        let mut bad_block_align = valid;
+        bad_block_align[32..34].copy_from_slice(&4u16.to_le_bytes());
+        assert!(
+            parse_wav_pcm16_mono(&bad_block_align).is_err(),
+            "LD07-04: block_align != 2 phải bị từ chối"
+        );
     }
 }

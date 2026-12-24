@@ -85,7 +85,7 @@ export function isMonitorAudioSource(label: string, deviceId = ''): boolean {
     lowerLabel.includes('.monitor') ||
     lowerLabel.includes('alsa_output.') ||
     lowerId.includes('.monitor') ||
-    lowerId.startsWith('alsa_output.')
+    lowerId.includes('alsa_output.')
   );
 }
 

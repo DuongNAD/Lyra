@@ -13,8 +13,8 @@ use liva_body_link::{
     FrameType, HelloAck, MAX_SPEAKER_OUT_PAYLOAD_BYTES, McpMessage, PROTOCOL_VERSION_MAJOR,
     PROTOCOL_VERSION_MINOR, PairedDeviceRecord, PairingError, PairingWindow, PresenceState,
     SelfSignedIdentity, ServerPairingSession, SpeakerOut, StatePayload, Viseme, VisemeCue,
-    build_server_config, ct_eq_32, extract_peer_fingerprint, validate_plaintext_loopback_addr,
-    verify_auth_token,
+    build_server_config, ct_eq_32, extract_peer_fingerprint, hash_auth_token,
+    validate_plaintext_loopback_addr, verify_auth_token,
 };
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, WriteHalf};
@@ -35,6 +35,15 @@ const PEER_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Số mẫu `i16` tối đa trong một khung `SPEAKER_OUT`: payload = 12 byte tiêu đề + 2 byte/mẫu.
 const MAX_SPEAKER_OUT_SAMPLES: u64 = ((MAX_SPEAKER_OUT_PAYLOAD_BYTES - 12) / 2) as u64;
+
+/// Bước nhảy tối đa cho `flush.min_turn_epoch` trên một khung FLUSH để tránh neo kẹt `u32::MAX` (LD07-07).
+const MAX_FLUSH_EPOCH_JUMP: u32 = 1_024;
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Cấu hình chạy của `SimServer`.
 #[derive(Debug, Clone)]
@@ -192,10 +201,7 @@ impl SimServer {
                                 warn!(%peer_addr, "phiên liva-sim kết thúc: {err}");
                             }
                         });
-                        let mut guard = accept_shared
-                            .conn_handles
-                            .lock()
-                            .expect("conn_handles mutex");
+                        let mut guard = lock_unpoisoned(&accept_shared.conn_handles);
                         guard.retain(|existing| !existing.is_finished());
                         guard.push(h.abort_handle());
                     }
@@ -275,10 +281,7 @@ impl SimServer {
                                 warn!(%peer_addr, "phiên TLS liva-sim kết thúc: {err}");
                             }
                         });
-                        let mut guard = accept_shared
-                            .conn_handles
-                            .lock()
-                            .expect("conn_handles mutex");
+                        let mut guard = lock_unpoisoned(&accept_shared.conn_handles);
                         guard.retain(|existing| !existing.is_finished());
                         guard.push(h.abort_handle());
                     }
@@ -307,53 +310,30 @@ impl SimServer {
     }
 
     pub fn open_pairing_window(&self, ttl: Duration) -> String {
-        self.shared
-            .pairing_window
-            .lock()
-            .expect("pairing_window mutex")
+        lock_unpoisoned(&self.shared.pairing_window)
             .open(ttl)
             .to_string()
     }
 
     pub fn close_pairing_window(&self) {
-        self.shared
-            .pairing_window
-            .lock()
-            .expect("pairing_window mutex")
-            .close();
+        lock_unpoisoned(&self.shared.pairing_window).close();
     }
 
     pub fn insert_paired_device(&self, record: PairedDeviceRecord) {
-        self.shared
-            .paired_devices
-            .lock()
-            .expect("paired_devices mutex")
-            .insert(record.device_id.clone(), record);
+        lock_unpoisoned(&self.shared.paired_devices).insert(record.device_id.clone(), record);
     }
 
     pub fn is_paired(&self, device_id: &str) -> bool {
-        self.shared
-            .paired_devices
-            .lock()
-            .expect("paired_devices mutex")
-            .contains_key(device_id)
+        lock_unpoisoned(&self.shared.paired_devices).contains_key(device_id)
     }
 
     /// Gỡ ghép đôi thiết bị; nếu thiết bị đang nối thì lập tức gửi `ErrUnauthorized` và cắt socket.
     pub fn unpair_device(&self, device_id: &str) -> bool {
-        let removed = self
-            .shared
-            .paired_devices
-            .lock()
-            .expect("paired_devices mutex")
+        let removed = lock_unpoisoned(&self.shared.paired_devices)
             .remove(device_id)
             .is_some();
 
-        let active = self
-            .shared
-            .active_session
-            .lock()
-            .expect("active_session mutex");
+        let active = lock_unpoisoned(&self.shared.active_session);
         if let Some(sess) = active.as_ref()
             && sess.device_id == device_id
         {
@@ -366,7 +346,7 @@ impl SimServer {
     }
 
     pub fn stats(&self) -> SimStats {
-        self.shared.stats.lock().expect("stats mutex").clone()
+        lock_unpoisoned(&self.shared.stats).clone()
     }
 
     /// Gửi một JSON-RPC 2.0 request qua kênh `MCP_MESSAGE` tới cốc đang kết nối và chờ hồi âm.
@@ -378,11 +358,7 @@ impl SimServer {
         wait: Duration,
     ) -> Result<Value, String> {
         let lo_tx = {
-            let guard = self
-                .shared
-                .active_session
-                .lock()
-                .expect("active_session mutex");
+            let guard = lock_unpoisoned(&self.shared.active_session);
             guard
                 .as_ref()
                 .map(|s| s.lo_tx.clone())
@@ -399,22 +375,14 @@ impl SimServer {
         }
 
         let (tx, rx) = oneshot::channel();
-        self.shared
-            .pending_mcp
-            .lock()
-            .expect("pending_mcp mutex")
-            .insert(id.to_string(), tx);
+        lock_unpoisoned(&self.shared.pending_mcp).insert(id.to_string(), tx);
 
         if lo_tx
             .send(BodyLinkMessage::McpMessage(McpMessage { payload: req }))
             .await
             .is_err()
         {
-            self.shared
-                .pending_mcp
-                .lock()
-                .expect("pending_mcp mutex")
-                .remove(id);
+            lock_unpoisoned(&self.shared.pending_mcp).remove(id);
             return Err("kênh gửi tới cốc đã đóng".to_string());
         }
 
@@ -422,13 +390,19 @@ impl SimServer {
             Ok(Ok(resp)) => Ok(resp),
             Ok(Err(_)) => Err("kênh chờ MCP response bị huỷ".to_string()),
             Err(_) => {
-                self.shared
-                    .pending_mcp
-                    .lock()
-                    .expect("pending_mcp mutex")
-                    .remove(id);
+                lock_unpoisoned(&self.shared.pending_mcp).remove(id);
                 Err(format!("MCP request {id} quá hạn {wait:?}"))
             }
+        }
+    }
+
+    fn abort_conn_handles(&self) {
+        let handles: Vec<_> = {
+            let mut guard = lock_unpoisoned(&self.shared.conn_handles);
+            std::mem::take(&mut *guard)
+        };
+        for h in handles {
+            h.abort();
         }
     }
 
@@ -436,6 +410,7 @@ impl SimServer {
         if let Some(h) = self.accept_handle.take() {
             h.abort();
         }
+        self.abort_conn_handles();
     }
 
     /// Dừng hẳn listener lẫn mọi kết nối đang mở và chờ giải phóng cổng TCP để mở lại cùng địa chỉ.
@@ -444,13 +419,7 @@ impl SimServer {
             h.abort();
             let _ = h.await;
         }
-        let handles: Vec<_> = {
-            let mut guard = self.shared.conn_handles.lock().expect("conn_handles mutex");
-            std::mem::take(&mut *guard)
-        };
-        for h in handles {
-            h.abort();
-        }
+        self.abort_conn_handles();
         tokio::task::yield_now().await;
     }
 }
@@ -460,6 +429,7 @@ impl Drop for SimServer {
         if let Some(h) = self.accept_handle.take() {
             h.abort();
         }
+        self.abort_conn_handles();
     }
 }
 
@@ -523,11 +493,7 @@ async fn handle_pairing_handshake<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(());
     }
 
-    let attempt = shared
-        .pairing_window
-        .lock()
-        .expect("pairing_window mutex")
-        .claim_attempt(Instant::now());
+    let attempt = lock_unpoisoned(&shared.pairing_window).claim_attempt(Instant::now());
     let code_digits = match attempt {
         Ok(c) => c,
         Err(code) => {
@@ -597,11 +563,7 @@ async fn handle_pairing_handshake<S: AsyncRead + AsyncWrite + Unpin>(
 
     match session.verify_confirm(&confirm) {
         Ok((record, result)) => {
-            shared
-                .paired_devices
-                .lock()
-                .expect("paired_devices mutex")
-                .insert(record.device_id.clone(), record);
+            lock_unpoisoned(&shared.paired_devices).insert(record.device_id.clone(), record);
             write_message(writer, out_seq, &BodyLinkMessage::PairResult(result)).await?;
             Ok(())
         }
@@ -696,13 +658,14 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     }
 
     let authorized = if let Some(fp_cup) = peer_fp {
-        let paired = shared.paired_devices.lock().expect("paired_devices mutex");
+        let paired = lock_unpoisoned(&shared.paired_devices);
         paired.get(&hello.device_id).is_some_and(|record| {
             verify_auth_token(&hello.auth_token, &record.token_sha256)
                 && ct_eq_32(&fp_cup, &record.client_cert_sha256)
         })
     } else {
-        hello.auth_token == shared.config.expected_auth_token
+        let expected_hash = hash_auth_token(&shared.config.expected_auth_token);
+        verify_auth_token(&hello.auth_token, &expected_hash)
     };
 
     if !authorized {
@@ -725,7 +688,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         watch::channel::<Option<(ErrorCode, &'static str)>>(None);
 
     let install_result = {
-        let mut active = shared.active_session.lock().expect("active_session mutex");
+        let mut active = lock_unpoisoned(&shared.active_session);
         if let Some(prev) = active.as_ref()
             && prev.device_id != hello.device_id
         {
@@ -765,7 +728,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     }
 
     {
-        let mut st = shared.stats.lock().expect("stats mutex");
+        let mut st = lock_unpoisoned(&shared.stats);
         st.active_device_id = Some(hello.device_id.clone());
     }
 
@@ -884,10 +847,10 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                     BodyLinkMessage::Presence(p) => {
                         // QD-BODYLINK Q3: chỉ cập nhật trạng thái hiện diện, không kích LLM
-                        shared.stats.lock().expect("stats mutex").last_presence = Some(p.state);
+                        lock_unpoisoned(&shared.stats).last_presence = Some(p.state);
                     }
                     BodyLinkMessage::AckPlaying(ack) => {
-                        shared.stats.lock().expect("stats mutex").last_ack_playing =
+                        lock_unpoisoned(&shared.stats).last_ack_playing =
                             Some((ack.turn_epoch, ack.played_seq_id));
                     }
                     BodyLinkMessage::McpMessage(mcp) => {
@@ -901,9 +864,13 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             h.abort();
                         }
                         mic_in_turn = 0;
-                        current_epoch = current_epoch.saturating_add(1).max(flush.min_turn_epoch);
+                        let next_epoch = current_epoch.saturating_add(1).min(u32::MAX - 1);
+                        let max_epoch = next_epoch
+                            .saturating_add(MAX_FLUSH_EPOCH_JUMP)
+                            .min(u32::MAX - 1);
+                        current_epoch = flush.min_turn_epoch.clamp(next_epoch, max_epoch);
                         min_allowed_epoch.store(current_epoch, Ordering::SeqCst);
-                        shared.stats.lock().expect("stats mutex").flushes_handled += 1;
+                        lock_unpoisoned(&shared.stats).flushes_handled += 1;
 
                         let _ = hi_tx.send(BodyLinkMessage::Flush(Flush {
                             min_turn_epoch: current_epoch,
@@ -923,7 +890,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         })).await;
                     }
                     BodyLinkMessage::MicIn(_) => {
-                        shared.stats.lock().expect("stats mutex").mic_frames_received += 1;
+                        lock_unpoisoned(&shared.stats).mic_frames_received += 1;
                         // Lượt trả lời đã tự kết thúc (không qua FLUSH) thì dọn cờ để mở lượt mới.
                         if active_turn_handle
                             .as_ref()
@@ -945,7 +912,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             if mic_in_turn >= shared.config.mic_trigger_frames {
                                 mic_in_turn = 0;
                                 current_epoch = current_epoch.saturating_add(1);
-                                shared.stats.lock().expect("stats mutex").turns_started += 1;
+                                lock_unpoisoned(&shared.stats).turns_started += 1;
                                 let (cancel_tx, cancel_rx) = watch::channel(false);
                                 active_turn_cancel = Some(cancel_tx);
                                 active_turn_handle = Some(spawn_reply_turn(
@@ -976,10 +943,10 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     drop(hi_tx);
     let _ = writer_task.await;
 
-    let mut active = shared.active_session.lock().expect("active_session mutex");
+    let mut active = lock_unpoisoned(&shared.active_session);
     if active.as_ref().is_some_and(|s| s.session_id == session_id) {
         *active = None;
-        shared.stats.lock().expect("stats mutex").active_device_id = None;
+        lock_unpoisoned(&shared.stats).active_device_id = None;
     }
     Ok(())
 }
@@ -991,18 +958,11 @@ async fn handle_incoming_mcp(
 ) {
     let is_response = payload.get("result").is_some() || payload.get("error").is_some();
     if is_response {
-        shared
-            .stats
-            .lock()
-            .expect("stats mutex")
+        lock_unpoisoned(&shared.stats)
             .mcp_responses
             .push(payload.clone());
         if let Some(id_str) = payload.get("id").and_then(Value::as_str)
-            && let Some(tx) = shared
-                .pending_mcp
-                .lock()
-                .expect("pending_mcp mutex")
-                .remove(id_str)
+            && let Some(tx) = lock_unpoisoned(&shared.pending_mcp).remove(id_str)
         {
             let _ = tx.send(payload);
         }
