@@ -301,42 +301,45 @@ pub fn phan_loai_do_kho_with_embedder(text: &str, embedder: Option<&dyn ToolEmbe
         return DoKho::Kho;
     }
 
-    // Tầng 2: RouteLLM Causal Embedding Centroids nếu có embedder khả dụng
+    // Tầng 2: embedding. Bộ học trên E5 quyết định dứt khoát; model embedding khác thì dùng tâm mỏ neo.
     if let Some(emb) = embedder {
-        match ComplexityCentroids::get_or_compute(emb) {
-            Ok(centroids) => match emb.embed_query_vec(raw_trimmed) {
-                Ok(vec) if vec.len() == EMBEDDING_DIM => {
-                    let margin_th = std::env::var("LIVA_ROUTING_THRESHOLD")
-                        .ok()
-                        .and_then(|v| v.parse::<f32>().ok())
-                        .unwrap_or(DEFAULT_ROUTING_THRESHOLD);
-                    let abs_th = std::env::var("LIVA_ROUTING_ABS_THRESHOLD")
-                        .ok()
-                        .and_then(|v| v.parse::<f32>().ok())
-                        .unwrap_or(COMPLEX_ABSOLUTE_THRESHOLD);
-
-                    let dokho = centroids.classify_vector(&vec, margin_th, abs_th);
-                    if dokho == DoKho::Kho {
-                        return DoKho::Kho;
-                    }
+        match emb.embed_query_vec(raw_trimmed) {
+            Ok(vec) if vec.len() == EMBEDDING_DIM => {
+                if let Some(do_kho) = super::complexity_e5::phan_loai(&vec) {
+                    return do_kho;
                 }
-                Err(e) => {
-                    tracing::warn!(
-                        "Lỗi embedding query '{raw_trimmed}': {e}; rơi về Tier 3 heuristic"
-                    );
+                if phan_loai_theo_tam(emb, &vec) == Some(DoKho::Kho) {
+                    return DoKho::Kho;
                 }
-                _ => {}
-            },
-            Err(e) => {
-                tracing::warn!(
-                    "Lỗi tính toán RouteLLM centroids từ anchors: {e}; rơi về Tier 3 heuristic"
-                );
             }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("Lỗi embedding câu hỏi: {e}; rơi về Tier 3 heuristic"),
         }
     }
 
     // Tầng 3: Dự phòng an toàn tuyệt đối bằng Heuristic đa tín hiệu
     phan_loai_do_kho_heuristic(raw_trimmed)
+}
+
+/// So khoảng cách tới hai tâm mỏ neo; `None` nếu không tính được tâm.
+fn phan_loai_theo_tam(emb: &dyn ToolEmbedder, vec: &[f32]) -> Option<DoKho> {
+    let nguong = |ten: &str, mac_dinh: f32| {
+        std::env::var(ten)
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(mac_dinh)
+    };
+    match ComplexityCentroids::get_or_compute(emb) {
+        Ok(tam) => Some(tam.classify_vector(
+            vec,
+            nguong("LIVA_ROUTING_THRESHOLD", DEFAULT_ROUTING_THRESHOLD),
+            nguong("LIVA_ROUTING_ABS_THRESHOLD", COMPLEX_ABSOLUTE_THRESHOLD),
+        )),
+        Err(e) => {
+            tracing::warn!("Lỗi tính tâm mỏ neo: {e}; rơi về Tier 3 heuristic");
+            None
+        }
+    }
 }
 
 /// Phân loại độ phức tạp bằng heuristic đa tín hiệu (đường fallback khi chưa nạp model nhúng).

@@ -1,8 +1,8 @@
 ---
 title: "Mô hình actor và vòng một lượt hội thoại"
 updated: 2026-12-15
-commit: f80b6876
-stale-ok: b4b6ac786
+commit: 6ea5eed6
+stale-ok: a3312d1e
 status: living
 covers:
   - crates/liva-llm/src/actor.rs
@@ -35,7 +35,7 @@ Tài liệu này mô tả một lượt hội thoại đi qua lõi như thế n�
 1. Ghép các lát prompt theo độ ưu tiên: persona (P0), lược đồ công cụ MCP (P1, chỉ khi `LIVA_TOOL_CALLING` bật — từ N10b), lịch sử (P4), lượt người dùng mới nhất (bắt buộc giữ, kèm khối ký ức nếu có; từ N10b/N10d không còn lát ký ức P3 riêng). Dựng bằng `liva-native-core/src/llm/prompt/chat_prompt.rs#build_chat_prompt_slices`.
 2. Truy hồi ký ức bằng `liva-native-core/src/agent/graph/memory_scope.rs#recall_context_scoped` — chỉ chạy khi có model embedding, không có thì bỏ qua (xem [bộ nhớ](./03-kien-truc-bo-nho-da-tang.md)). Kết quả vào khối `<recalled_memory>` đặt **sau** câu của người dùng trong lượt cuối, để lịch sử (dựng bằng câu gốc) vẫn là tiền tố KV của lượt sau (chi tiết ở [harness](./05-harness-va-system-prompt.md) mục 4 và 8). **[MỘT PHẦN]**
 3. Active Recall: `liva-native-core/src/active_recall.rs#ActiveRecallManager::try_intercept_turn` có thể trả lời thẳng mà không gọi LLM; chỉ bật khi `LIVA_ENABLE_ACTIVE_RECALL=1` (`liva-native-core/src/active_recall.rs#ActiveRecallConfig::from_env`). **[MỘT PHẦN]**
-4. Khoá engine llama.cpp dùng chung (`liva-native-core/src/llm/service.rs#LlmService::require_router`), tự tráo sang model expert theo độ khó nếu file model expert đã được cấu hình và tồn tại, rồi sinh có ngân sách token; khi `stream: true` từng mảnh được đẩy qua kênh `tx` (xem [IPC](./04-giao-thuc-ipc-tauri-v2.md)).
+4. Khoá engine llama.cpp dùng chung (`liva-native-core/src/llm/service.rs#LlmService::require_router`), tự tráo sang model expert theo độ khó nếu file model expert đã được cấu hình và tồn tại, mở kênh nghĩ ngầm nếu câu phải tính (`liva-native-core/src/agent/graph/can_tinh.rs#can_nghi`), rồi sinh có ngân sách token; khi `stream: true` từng mảnh được đẩy qua kênh `tx` (xem [IPC](./04-giao-thuc-ipc-tauri-v2.md)).
 5. Lưu lượt hội thoại qua DbActor bằng `liva-native-core/src/agent/graph/memory_scope.rs#persist_turn_scoped` — cũng cần model embedding; thiếu thì lượt không được lưu vào bộ nhớ dài hạn.
 
 Trần token sinh và tham số sinh (N14 `3e4a3ba1`; K264 PR A): `liva-native-core/src/lib.rs#handle_chat_completion_scoped` chặn trần lịch sử đứng trước tin `user` cuối trong `messages` bằng `liva-native-core/src/lib.rs#cap_chat_history_messages` (mặc định `20` tin không phải `system` ≈ `10` lượt qua `liva-native-core/src/agent/state.rs#max_history_messages`, giữ ranh giới bắt đầu bằng `user`), và phân giải `(temperature, top_p, max_tokens)` theo thứ tự payload (`temperature`, `top_p`/`topP`, `max_tokens`/`maxTokens`) → cấu hình `ai` trong `data/liva-config.json` → hằng mặc định (`TEMP_DEFAULT = 0.7`, `TOP_P_DEFAULT = 0.9`, `None`) qua `liva-native-core/src/lib.rs#resolve_chat_generation_params_at`; trước khi sinh, bước 4 đặt `request_max_tokens` và xoá nó sau lượt, kết quả trả thêm `stop_reason` (`liva-native-core/src/llm/engine.rs#StopReason`). Trần thực tế còn tính với `LIVA_LLM_MAX_TOKENS` và phần ngữ cảnh còn lại (`liva-native-core/src/llm/engine.rs#max_new_tokens`; chi tiết ở [cấu hình](../03-phat-trien-van-hanh/01-cau-hinh-va-bien-moi-truong.md)). Đường thoại không có `max_tokens` của request nên chỉ chịu hai ràng buộc còn lại.

@@ -140,7 +140,11 @@ pub fn normalize_system_persona(messages: &mut Vec<Value>) {
 pub fn voice_turn_messages(loaded: Option<Vec<Value>>, user_text: &str) -> Vec<Value> {
     let mut messages = loaded.unwrap_or_default();
     normalize_system_persona(&mut messages);
-    messages.push(serde_json::json!({"role": "user", "content": user_text}));
+    // Lượt trước bị cắt khi chưa nói được gì rồi chạy lại: câu hỏi đã nằm cuối lịch sử.
+    let current = serde_json::json!({"role": "user", "content": user_text});
+    if messages.last() != Some(&current) {
+        messages.push(current);
+    }
     crate::agent::state::trim_messages(&mut messages);
     messages
 }
@@ -282,6 +286,11 @@ mod tests {
         let cuoi = voice_turn_messages(Some(hist), "mở nhạc cho tôi nghe");
         assert_eq!(tam[..3], cuoi[..3], "lịch sử trước câu mới phải y hệt");
         assert_eq!(cuoi.last().unwrap()["content"], "mở nhạc cho tôi nghe");
+        let hoi_lai = voice_turn_messages(Some(cuoi.clone()), "mở nhạc cho tôi nghe");
+        assert_eq!(
+            hoi_lai, cuoi,
+            "hỏi lại câu chưa được trả lời thì không chép hai lần"
+        );
         let moi = voice_turn_messages(None, "xin chào");
         assert_eq!(moi[0]["role"], "system");
         assert_eq!(moi.len(), 2);

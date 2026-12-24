@@ -510,6 +510,8 @@ pub struct WebRTCActor {
     resume_window: Duration,
     /// N76: snapshot nhẹ của lượt TTS vừa bị tạm dừng khi `SpeechSustained` xảy ra lúc `TtsSpeaking`.
     suspended_turn: Option<SuspendedTurn>,
+    /// Câu hỏi của lượt đang chạy, để hỏi lại khi tiếng ho cắt ngang lúc chưa trả lời được gì.
+    turn_question: String,
     /// N76 × N23: nếu lượt trước đã lưu bản đầy đủ vào checkpoint và vừa được nói tiếp
     /// ở `session_id`, khôi phục lại tin đầy đủ khi pha nói tiếp phát xong trọn vẹn.
     resumed_full_reply: Option<(u64, String)>,
@@ -957,6 +959,7 @@ impl WebRTCActor {
                 super::stop_command::FALSE_BARGE_IN_RESUME_WINDOW_MS,
             ),
             suspended_turn: None,
+            turn_question: String::new(),
             resumed_full_reply: None,
             resume_tracker_observer: None,
             tracker: SpokenTracker::new(),
@@ -1593,6 +1596,7 @@ impl WebRTCActor {
         // `None`: không phát mốc theo gốc lượt. Truyền gốc của một lượt cũ thì
         // đo được một con số vô nghĩa nhưng trông hợp lệ (bẫy 2 VC-4).
         self.tracker = SpokenTracker::new();
+        self.turn_question.clear();
         self.spawn_tts_receiver(
             session_id,
             TtsInput::TokenStream(text_rx),
@@ -1600,6 +1604,22 @@ impl WebRTCActor {
             self.tracker.clone(),
             0,
         );
+    }
+
+    /// Tiếng ho hay tiếng đệm cắt ngang lúc mới nói câu chờ, chưa trả lời gì: hỏi lại model.
+    async fn answer_again(&mut self, suspended: &SuspendedTurn) -> bool {
+        if !suspended.full_reply_text.is_empty() || self.turn_question.is_empty() {
+            return false;
+        }
+        info!(
+            turn_epoch = self.session_id,
+            vad_speech_ms = suspended.vad_speech_ms,
+            "🔁 [N76] False barge-in before any reply was spoken; answering again."
+        );
+        let question = std::mem::take(&mut self.turn_question);
+        self.transition_to(PipelineState::LlmGenerating);
+        self.spawn_llm_and_tts(question).await;
+        true
     }
 
     async fn resume_suspended_turn(&mut self, session_id: u64, suspended: SuspendedTurn) {
@@ -1665,6 +1685,12 @@ impl WebRTCActor {
             .take()
             .filter(|s| s.stt_session_id == Some(session_id))
         {
+            let heard_nothing = result
+                .as_ref()
+                .map_or(true, |t| t.as_deref().is_none_or(|t| t.trim().is_empty()));
+            if heard_nothing && self.answer_again(&suspended).await {
+                return;
+            }
             if let Ok(ref text_opt) = result {
                 use super::stop_command::{BargeInUtteranceClass, classify_barge_in_utterance};
                 let within_window = Instant::now() <= suspended.deadline;
@@ -1680,6 +1706,9 @@ impl WebRTCActor {
                         return;
                     }
                     BargeInUtteranceClass::FalseBargeIn if within_window => {
+                        if self.answer_again(&suspended).await {
+                            return;
+                        }
                         if !suspended.remaining_clauses.is_empty() {
                             info!(
                                 turn_epoch = session_id,
@@ -1762,6 +1791,7 @@ impl WebRTCActor {
 
         let (llm_chunk_tx, llm_chunk_rx) = mpsc::channel::<String>(100);
         self.tracker = SpokenTracker::new();
+        self.turn_question.clone_from(&text);
         let tracker_graph = self.tracker.clone();
         let tracker_tts = self.tracker.clone();
         let draining = self.draining_llm.take();
@@ -1922,6 +1952,7 @@ impl WebRTCActor {
             let mut ms_first_token = TurnMilestone::from_origin(turn_origin);
             let mut ms_first_frame = TurnMilestone::from_origin(turn_origin);
 
+            let tracker_input = tracker.clone();
             let mut process_and_send_chunk = |chunk: &str,
                                               cue: crate::tts::AvatarCue|
              -> Result<(), String> {
@@ -2092,7 +2123,7 @@ impl WebRTCActor {
                             // LLM. Chunk rỗng không bao giờ tới được đây
                             // (`agent/graph/pipeline.rs#send_llm_chunk_if_current` trả
                             // sớm với chunk rỗng) — phép kiểm dưới chỉ là lá chắn rẻ.
-                            if !token.is_empty() {
+                            if !token.is_empty() && !tracker_input.is_filler(&token) {
                                 ms_first_token.fire("first_token");
                             }
                             for clause in push_tts_token(
@@ -2640,6 +2671,46 @@ mod outbound_tests {
                 ("Rồi làm tiếp.".to_string(), None, None),
             ]
         );
+    }
+
+    /// Ho hay "ừm" lúc mới nghe "Để tôi nghĩ một chút": hỏi lại câu cũ, không im luôn.
+    #[tokio::test]
+    async fn tieng_ho_luc_dang_nghi_khong_lam_mat_cau_tra_loi() {
+        for heard in [Some("Dạ.".to_string()), None] {
+            let (speaker_tx, _speaker_rx) = mpsc::channel(64);
+            let (control_tx, _control_rx) = mpsc::channel(64);
+            let (asked_tx, mut asked_rx) = mpsc::unbounded_channel();
+            let hooks = TestVoiceHooks {
+                llm: Some(Arc::new(move |question: &str| {
+                    let _ = asked_tx.send(question.to_string());
+                    Ok(vec![])
+                })),
+                ..Default::default()
+            };
+            let tracker = SpokenTracker::new();
+            tracker.set_filler("Để tôi nghĩ một chút.");
+            record_sent_clause(&tracker, "Để tôi nghĩ một chút.", 0, 3);
+            let (handle, actor) = WebRTCActor::new(
+                super::aec_render_pacing_tests::build_minimal_test_app_state(),
+                VoiceOutbound::new(speaker_tx, control_tx),
+                "ho-luc-nghi".to_string(),
+                Arc::new(std::sync::Mutex::new(None)),
+            );
+            let mut actor = actor
+                .with_test_hooks(hooks)
+                .with_state_for_test(PipelineState::TtsSpeaking)
+                .with_tracker_for_test(tracker)
+                .with_stop_stt_for_test(Arc::new(move |_: &[f32]| Ok(heard.clone())));
+            actor.turn_question = "Ba áo hết bao nhiêu tiền?".to_string();
+            let task = tokio::spawn(actor.run());
+
+            handle.on_vad_start().unwrap();
+            handle.on_speech_sustained().unwrap();
+            handle.on_vad_end(vec![0.05; 8_000]).unwrap();
+            let asked = tokio::time::timeout(Duration::from_secs(5), asked_rx.recv()).await;
+            assert_eq!(asked.unwrap().unwrap(), "Ba áo hết bao nhiêu tiền?");
+            task.abort();
+        }
     }
 
     /// Ba sự kiện nhân vật bám theo: mệnh đề đi ngay trước tiếng của nó kèm đúng nét mặt, và trạng
