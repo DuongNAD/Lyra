@@ -220,7 +220,9 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
       avatar: occupied,
       viewportWidth: window.innerWidth,
       open: !isCollapsed.value && dragOffset.value.x === 0 && dragOffset.value.y === 0,
-      typing: !!focused?.matches('input, textarea') && !!chatUIRef.value?.contains(focused),
+      // Vừa gửi câu hỏi thì con trỏ còn trong ô trống: vẫn phải lùi khỏi màn vừa mở.
+      typing: !!focused?.matches('input, textarea') && !!chatUIRef.value?.contains(focused)
+        && !(beside && !(focused as HTMLInputElement).value),
       dragging: !!isDraggingAvatar,
       now: performance.now(),
     });
