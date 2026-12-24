@@ -592,6 +592,7 @@ impl NativeMcpServer {
                         snippet: Option<String>,
                     }
 
+                    #[allow(clippy::too_many_arguments)]
                     fn search_dir(
                         dir: &Path,
                         vault_path: &Path,
@@ -600,8 +601,13 @@ impl NativeMcpServer {
                         scanned_count: &mut usize,
                         max_results: usize,
                         max_scan: usize,
+                        depth: usize,
                     ) -> std::io::Result<()> {
-                        if matches.len() >= max_results || *scanned_count >= max_scan {
+                        const MAX_SEARCH_DEPTH: usize = 16;
+                        if depth > MAX_SEARCH_DEPTH
+                            || matches.len() >= max_results
+                            || *scanned_count >= max_scan
+                        {
                             return Ok(());
                         }
 
@@ -621,6 +627,10 @@ impl NativeMcpServer {
                                     break;
                                 }
 
+                                // Đếm MỌI mục đọc từ read_dir vào ngân sách max_scan (LD04-15)
+                                // để thư mục chứa hàng chục nghìn tệp không phải .md/.txt không vượt trần.
+                                *scanned_count += 1;
+
                                 let entry = entry?;
                                 let loai = entry.file_type()?;
                                 if loai.is_symlink() {
@@ -629,6 +639,9 @@ impl NativeMcpServer {
 
                                 let path = entry.path();
                                 if loai.is_dir() {
+                                    if depth >= MAX_SEARCH_DEPTH {
+                                        continue;
+                                    }
                                     let dir_name = entry.file_name();
                                     let dir_str = dir_name.to_string_lossy();
                                     if dir_str.starts_with('.')
@@ -646,6 +659,7 @@ impl NativeMcpServer {
                                         scanned_count,
                                         max_results,
                                         max_scan,
+                                        depth + 1,
                                     )?;
                                 } else if loai.is_file() {
                                     let ext = path
@@ -657,25 +671,30 @@ impl NativeMcpServer {
                                         continue;
                                     }
 
-                                    *scanned_count += 1;
-
-                                    let file_size = match std::fs::metadata(&path) {
-                                        Ok(meta) => {
-                                            if meta.len() > MAX_FILE_SIZE {
-                                                continue;
-                                            }
-                                            meta.len()
-                                        }
-                                        Err(_) => continue,
-                                    };
-
                                     let Ok(rel_path) = path.strip_prefix(vault_path) else {
                                         continue;
                                     };
                                     let rel_str = rel_path.to_string_lossy().replace('\\', "/");
                                     let rel_lower = rel_str.to_lowercase();
 
-                                    let Ok(content) = std::fs::read_to_string(&path) else {
+                                    // Đọc bị chặn kích thước trên cùng một handle (tránh TOCTOU metadata + read_to_string).
+                                    let Ok(file) = std::fs::File::open(&path) else {
+                                        continue;
+                                    };
+                                    let mut buf = Vec::new();
+                                    if std::io::Read::read_to_end(
+                                        &mut std::io::Read::take(file, MAX_FILE_SIZE + 1),
+                                        &mut buf,
+                                    )
+                                    .is_err()
+                                    {
+                                        continue;
+                                    }
+                                    if buf.len() as u64 > MAX_FILE_SIZE {
+                                        continue;
+                                    }
+                                    let file_size = buf.len() as u64;
+                                    let Ok(content) = String::from_utf8(buf) else {
                                         continue;
                                     };
 
@@ -723,6 +742,7 @@ impl NativeMcpServer {
                         &mut scanned_count,
                         MAX_RESULTS,
                         MAX_SCAN_FILES,
+                        0,
                     ) {
                         return Err(format!("Error reading vault directory: {}", e));
                     }
@@ -1692,6 +1712,87 @@ mod sandbox_tests {
         assert!(
             cua.kill_switch.is_halted(),
             "kill switch must stay halted after MCP reset attempt"
+        );
+    }
+
+    #[tokio::test]
+    async fn ld04_15_search_vault_enforces_max_depth() {
+        use crate::mcp::protocol::ToolContent;
+        use std::fs;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("liva_ld04_15_depth_{}", uuid::Uuid::new_v4()));
+        let mut nested = temp_dir.clone();
+        for i in 1..=20 {
+            nested.push(format!("d{i:02}"));
+        }
+        fs::create_dir_all(&nested).expect("create deeply nested dirs");
+        fs::write(nested.join("deep.md"), "ld04_15_deep_needle_token").expect("write deep note");
+
+        let server = NativeMcpServer::new(temp_dir.to_str().unwrap());
+        let res = server
+            .call_tool(CallToolRequest {
+                name: "search_vault".to_string(),
+                arguments: serde_json::json!({ "query": "ld04_15_deep_needle_token" }),
+            })
+            .await
+            .expect("search_vault call succeeds");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert!(!res.is_error);
+        let ToolContent::Text { text } = &res.content[0] else {
+            panic!("Expected Text content");
+        };
+        assert!(
+            text.contains("No matching files found"),
+            "LD04-15: search_vault không được đệ quy sâu quá giới hạn (depth=20 vẫn tìm thấy): {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ld04_15_search_vault_counts_non_markdown_entries_against_scan_cap() {
+        use crate::mcp::protocol::ToolContent;
+        use std::fs;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("liva_ld04_15_cap_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).expect("create temp vault");
+
+        // 20 thư mục × (100 tệp .bin + 1 tệp .md khớp) = 2020 mục:
+        // bất kể thứ tự read_dir, mỗi thư mục tiêu tốn >= 101 mục nên với trần 1000
+        // không bao giờ chạm đủ cả 20 tệp .md nếu mục không phải .md/.txt được tính vào ngân sách quét.
+        for d in 0..20usize {
+            let sub = temp_dir.join(format!("bucket_{d:02}"));
+            fs::create_dir_all(&sub).expect("create bucket");
+            for b in 0..100usize {
+                fs::write(sub.join(format!("noise_{b:03}.bin")), b"").expect("write bin");
+            }
+            fs::write(
+                sub.join(format!("hit_{d:02}.md")),
+                "ld04_15_scan_cap_needle",
+            )
+            .expect("write hit md");
+        }
+
+        let server = NativeMcpServer::new(temp_dir.to_str().unwrap());
+        let res = server
+            .call_tool(CallToolRequest {
+                name: "search_vault".to_string(),
+                arguments: serde_json::json!({ "query": "ld04_15_scan_cap_needle" }),
+            })
+            .await
+            .expect("search_vault call succeeds");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert!(!res.is_error);
+        let ToolContent::Text { text } = &res.content[0] else {
+            panic!("Expected Text content");
+        };
+        assert!(
+            !text.contains("(20 found)"),
+            "LD04-15: search_vault bỏ qua tệp .bin khỏi bộ đếm max_scan nên quét vượt trần tới đủ 20 kết quả: {text}"
         );
     }
 }

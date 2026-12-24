@@ -2,6 +2,7 @@
 title: "Crate liva-body-link và liva-body-sim: giao thức Body Link v1"
 updated: 2026-12-23
 commit: cf4473a23
+stale-ok: 85e3417d
 status: living
 covers:
   - crates/liva-body-link/Cargo.toml
@@ -83,7 +84,7 @@ Hàm đóng/mở cấp cao: `crates/liva-body-link/src/message.rs#encode_envelop
 ### 3.2. Ghép đôi 6 chữ số SPAKE2 (`pairing.rs`)
 
 1. Chủ dự án mở cửa sổ ghép đôi (`crates/liva-body-link/src/pairing.rs#PairingWindow::open`) sinh mã 6 chữ số (`generate_pairing_code`, `Zeroizing<String>`), hết hạn sau `DEFAULT_PAIR_TTL_SECS = 120` s, tối đa `MAX_PAIR_ATTEMPTS = 1` lần thử (`PairingWindow::claim_attempt` tự đóng cửa sổ ngay sau 1 lần dùng để chặn dò vét). Cả `PairingWindow`, `PairedCredentials` đều che `[REDACTED]` trong `fmt::Debug`; `expected_client_confirm`/`server_confirm` bọc `Zeroizing<[u8; 32]>`; `device_id` qua `validate_device_id` ở cả hai đầu `ClientPairingSession::start` và `ServerPairingSession::respond`.
-2. Chuỗi trao đổi 4 khung trên kênh TLS 1.3 đã ghim vân tay máy chủ (mã QR do `format_pairing_qr_uri` tạo):
+2. Chuỗi trao đổi 4 khung trên kênh TLS 1.3 đã ghim vân tay máy chủ (mã QR do `format_pairing_qr_uri` tạo; địa chỉ máy chủ rỗng, có khoảng trắng hoặc ký tự đặc biệt của URI thì bị từ chối, IPv6 tự được thêm ngoặc vuông — `crates/liva-body-link/src/pairing.rs#format_pairing_host`):
    - Khách gọi `ClientPairingSession::start` → gửi `PAIR_START` (`0x15`);
    - Máy chủ gọi `ServerPairingSession::respond` (ràng buộc cả vân tay TLS chủ và khách) → trả `PAIR_CHALLENGE` (`0x16`);
    - Khách gọi `ClientPairingSession::handle_challenge` → gửi `PAIR_CONFIRM` (`0x17`);
@@ -111,11 +112,11 @@ Bản cài đặt sẵn trong crate chỉ là `UnsupportedPlatform` (`crates/liv
 | `--print-pin` | `false` | Cờ opt-in in `[DEV-SIM-ONLY] pairing_code=... qr_uri=...` ra `stderr` khi dùng cùng `--tls --pair` (`SEC-CUP-06`) |
 | `--insecure-loopback-dev` | `false` | Chạy TCP thuần chỉ trên loopback để phát triển (`QD-BODYLINK` Q5) |
 | `--token <STR>` | `dev-sim-token` | Token xác thực phát triển cho chế độ `--insecure-loopback-dev` |
-| `--wav <PATH>` | *(nhúng sẵn)* | Tệp WAV PCM16 mono thay cho mẫu `testdata/sample_reply.wav` |
-| `--visemes <PATH>` | *(nhúng sẵn)* | Tệp JSON viseme đi kèm `--wav` |
+| `--wav <PATH>` | *(nhúng sẵn)* | Tệp WAV PCM16 mono thay cho mẫu `testdata/sample_reply.wav`; phải đi cùng `--visemes` |
+| `--visemes <PATH>` | *(nhúng sẵn)* | Tệp JSON viseme; phải đi cùng `--wav` |
 | `--pace-ms <MS>` | `100` | Nhịp phát mỗi khung loa 100 ms |
 
-Về độ bền của máy chủ giả lập: bắt tay TLS và khung đầu tiên (`HELLO` hoặc `PAIR_START`) có hạn 10 giây, quá hạn thì kết nối bị đóng; lượt trả lời tự kết thúc thì `MIC_IN` kế tiếp mở được lượt mới mà không cần `FLUSH`; số mẫu mỗi chunk `SPEAKER_OUT` bị kẹp theo trần khung của giao thức (`crates/liva-body-sim/src/server.rs#spawn_reply_turn`, `crates/liva-body-sim/src/server.rs#handle_connection`). **[OK]**
+Về độ bền của máy chủ giả lập: bắt tay TLS và khung đầu tiên (`HELLO` hoặc `PAIR_START`) có hạn 10 giây, quá hạn thì kết nối bị đóng; lượt trả lời tự kết thúc thì `MIC_IN` kế tiếp mở được lượt mới mà không cần `FLUSH`; số mẫu mỗi chunk `SPEAKER_OUT` bị kẹp theo trần khung của giao thức; `FLUSH` chỉ đẩy số lượt lên tối đa 1 024 mỗi lần (`crates/liva-body-sim/src/server.rs#spawn_reply_turn`, `crates/liva-body-sim/src/server.rs#handle_connection`). **[OK]**
 
 ## 6. Kiểm thử có sẵn
 

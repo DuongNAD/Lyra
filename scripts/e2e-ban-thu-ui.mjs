@@ -7,17 +7,17 @@
  *
  * Luồng kiểm tra trên trang thật `cup.html?mock=1&fps=1&profile=pi`:
  *   1. Phục vụ `liva-ui/dist` trên `127.0.0.1:0` (chỉ loopback), trỏ đường dẫn model mặc định
- *      sang `bellatrix-0.2.3-mieng-to15.vrm` (qua `--model` hoặc tự dò từ Hub).
+ *      sang tệp `.vrm` do người chạy truyền qua `--model` hoặc biến môi trường `LIVA_E2E_MODEL`.
  *   2. Đợi mô hình và bộ clip sẵn sàng, xác nhận `0` lỗi console/page.
  *   3. Phát lần lượt từng clip trong danh mục 3 giây mỗi clip (`--clip-seconds 3`), thu mẫu
  *      `FPS_METRICS` thật và theo dõi `BlinkReopenTracker` (mắt chớp và mở lại, không kẹt nhắm).
  *   4. Chụp khung hình live của từng clip rồi ghép thành một tờ lưới ảnh có nhãn (`PNG`)
  *      ngay trong trình duyệt (không cần Python/Pillow) + xuất báo cáo JSON.
  *
- * Ví dụ chạy trên WIN2:
+ * Ví dụ chạy:
  *   node scripts/e2e-ban-thu-ui.mjs \
- *     --model "G:\My Drive\LIVA_Agent_Hub\artifacts\bellatrix\k213-mieng-to\bellatrix-0.2.3-mieng-to15.vrm" \
- *     --out-dir "G:\My Drive\LIVA_Agent_Hub\test_runs\dell_K218_e2e"
+ *     --model "<duong-dan-toi-tep-model.vrm>" \
+ *     --out-dir "<thu-muc-xuat-bao-cao>"
  */
 
 import crypto from 'node:crypto';
@@ -204,29 +204,27 @@ export function resolveClipListFromCatalog(catalogEntries, explicitClips = null)
   return ['wave', 'nod', 'shake'];
 }
 
-/** Tự dò tệp `bellatrix-0.2.3-mieng-to15.vrm` trên Hub nếu người dùng không truyền `--model`. */
+/** Kiểm tra containment đường dẫn tệp tĩnh bằng `path.relative` (chặn sibling-prefix và vượt ổ đĩa — LD13-09). */
+export function resolveSafeStaticPath(rootDir, reqUrlPath) {
+  const safeRoot = path.resolve(rootDir);
+  const relReq = reqUrlPath === '/' ? 'cup.html' : String(reqUrlPath || '').replace(/^\/+/, '');
+  const resolved = path.resolve(safeRoot, relReq);
+  const relToRoot = path.relative(safeRoot, resolved);
+  if (
+    !relToRoot ||
+    relToRoot === '..' ||
+    relToRoot.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relToRoot)
+  ) {
+    return null;
+  }
+  return resolved;
+}
+
+/** Xác định tệp model VRM từ `--model` / `LIVA_E2E_MODEL` (hoặc `--allow-default-model` trong repo; không nhúng đường dẫn ổ đĩa cá nhân cứng — LD13-09). */
 export function discoverBellatrixTo15Path(explicitModelPath, allowDefaultModel = false) {
   if (explicitModelPath && fs.existsSync(explicitModelPath)) {
     return { modelPath: explicitModelPath, isBellatrixTo15: explicitModelPath.includes('to15') };
-  }
-  const candidates = [
-    'G:\\My Drive\\LIVA_Agent_Hub\\artifacts\\bellatrix\\k213-mieng-to\\bellatrix-0.2.3-mieng-to15.vrm',
-    'G:\\Drive của tôi\\LIVA_Agent_Hub\\artifacts\\bellatrix\\k213-mieng-to\\bellatrix-0.2.3-mieng-to15.vrm',
-    path.join(
-      os.homedir(),
-      'Library',
-      'CloudStorage',
-      'GoogleDrive',
-      'My Drive',
-      'LIVA_Agent_Hub',
-      'artifacts',
-      'bellatrix',
-      'k213-mieng-to',
-      'bellatrix-0.2.3-mieng-to15.vrm'
-    ),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return { modelPath: c, isBellatrixTo15: true };
   }
   if (allowDefaultModel) {
     const publicVrmDir = path.join(REPO_ROOT, 'liva-ui', 'public', 'models', 'vrm');
@@ -311,9 +309,8 @@ export function buildStaticServer({ distDir, modelPath, clipsDir, stats, extraHa
       }
     }
 
-    const relPath = reqUrl === '/' ? 'cup.html' : reqUrl.replace(/^\/+/, '');
-    const resolved = path.resolve(safeDist, relPath);
-    if (!resolved.startsWith(safeDist) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+    const resolved = resolveSafeStaticPath(safeDist, reqUrl);
+    if (!resolved || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
       res.writeHead(404);
       res.end('Not found');
       return;
@@ -499,120 +496,128 @@ async function main() {
   const require = createRequire(path.join(REPO_ROOT, 'package.json'));
   const { chromium } = require('playwright');
   const executablePath = resolveChromeExecutable(opts.chromePath);
-  const browser = await chromium.launch({
-    ...(executablePath ? { executablePath } : {}),
-    headless: true,
-    args: ['--use-gl=angle', '--enable-webgl', '--ignore-gpu-blocklist', '--no-sandbox'],
-  });
-
+  let browser = null;
   const consoleErrors = [];
   const pageErrors = [];
-  const page = await browser.newPage({ viewport: DEFAULT_VIEWPORT });
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
-  });
-  page.on('pageerror', (err) => pageErrors.push(err.message));
-
-  await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
-
-  // Đợi __LIVA_CUP_MOCK__ & model sẵn sàng + có mẫu FPS đầu tiên
-  await page.waitForFunction(
-    () => {
-      const m = window.__LIVA_CUP_MOCK__;
-      return Boolean(m && m.isModelReady() && m.getFpsSnapshot()?.sampleCount >= 1);
-    },
-    { timeout: 45_000 }
-  );
-
-  // Cho app chạy ổn định thêm 1.5 s để mọi clip preload xong
-  await page.waitForTimeout(1500);
-
-  const loadedClips = await page.evaluate(() => window.__LIVA_CUP_MOCK__?.getLoadedClips() ?? []);
+  let loadedClips = [];
   const allFpsSamples = [];
   const clipResults = [];
   const capturedFrames = [];
+  let finalBlink = null;
+  let fpsSummary = null;
+  let blinkGate = null;
+  const gridPngPath = path.join(opts.outDir, 'e2e_ban_thu_ui_grid.png');
 
-  for (let i = 0; i < clips.length; i++) {
-    const clip = clips[i];
-    await page.evaluate((name) => window.__LIVA_CUP_MOCK__?.playGesture(name), clip);
+  try {
+    browser = await chromium.launch({
+      ...(executablePath ? { executablePath } : {}),
+      headless: true,
+      args: ['--use-gl=angle', '--enable-webgl', '--ignore-gpu-blocklist', '--no-sandbox'],
+    });
 
-    const clipFps = [];
-    const totalMs = Math.round(opts.clipSeconds * 1000);
-    const captureAtMs = Math.round(totalMs * 0.45);
-    const stepMs = 250;
-    let shotBase64 = null;
+    const page = await browser.newPage({ viewport: DEFAULT_VIEWPORT });
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    for (let elapsed = 0; elapsed < totalMs; elapsed += stepMs) {
-      await page.waitForTimeout(stepMs);
-      const snap = await page.evaluate(() => ({
-        fps: window.__LIVA_CUP_MOCK__?.getFpsSnapshot() ?? null,
-        blink: window.__LIVA_CUP_MOCK__?.getBlinkTelemetry() ?? null,
-      }));
-      if (snap.fps && snap.fps.currentFps > 0) {
-        clipFps.push(snap.fps);
-        allFpsSamples.push(snap.fps);
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+
+    // Đợi __LIVA_CUP_MOCK__ & model sẵn sàng + có mẫu FPS đầu tiên
+    await page.waitForFunction(
+      () => {
+        const m = window.__LIVA_CUP_MOCK__;
+        return Boolean(m && m.isModelReady() && m.getFpsSnapshot()?.sampleCount >= 1);
+      },
+      { timeout: 45_000 }
+    );
+
+    // Cho app chạy ổn định thêm 1.5 s để mọi clip preload xong
+    await page.waitForTimeout(1500);
+
+    loadedClips = await page.evaluate(() => window.__LIVA_CUP_MOCK__?.getLoadedClips() ?? []);
+
+    for (let i = 0; i < clips.length; i++) {
+      const clip = clips[i];
+      await page.evaluate((name) => window.__LIVA_CUP_MOCK__?.playGesture(name), clip);
+
+      const clipFps = [];
+      const totalMs = Math.round(opts.clipSeconds * 1000);
+      const captureAtMs = Math.round(totalMs * 0.45);
+      const stepMs = 250;
+      let shotBase64 = null;
+
+      for (let elapsed = 0; elapsed < totalMs; elapsed += stepMs) {
+        await page.waitForTimeout(stepMs);
+        const snap = await page.evaluate(() => ({
+          fps: window.__LIVA_CUP_MOCK__?.getFpsSnapshot() ?? null,
+          blink: window.__LIVA_CUP_MOCK__?.getBlinkTelemetry() ?? null,
+        }));
+        if (snap.fps && snap.fps.currentFps > 0) {
+          clipFps.push(snap.fps);
+          allFpsSamples.push(snap.fps);
+        }
+        if (!shotBase64 && elapsed + stepMs >= captureAtMs) {
+          const buf = await page.screenshot({ type: 'png' });
+          shotBase64 = buf.toString('base64');
+        }
       }
-      if (!shotBase64 && elapsed + stepMs >= captureAtMs) {
-        const buf = await page.screenshot({ type: 'png' });
-        shotBase64 = buf.toString('base64');
-      }
+
+      const endBlink = await page.evaluate(() => window.__LIVA_CUP_MOCK__?.getBlinkTelemetry() ?? null);
+      const clipFpsSummary = summarizeFpsSamples(clipFps);
+      clipResults.push({
+        index: i + 1,
+        clip,
+        durationSec: opts.clipSeconds,
+        fpsP50: clipFpsSummary.fpsP50,
+        fpsMean: clipFpsSummary.fpsMean,
+        drawCallsP50: clipFpsSummary.drawCallsP50,
+        blinkClosedCount: endBlink?.closedCount ?? 0,
+        blinkReopenedCount: endBlink?.reopenedCount ?? 0,
+        blinkMaxClosedMs: endBlink?.maxConsecutiveClosedMs ?? 0,
+      });
+      capturedFrames.push({
+        clip,
+        pngBase64: shotBase64,
+        fpsP50: clipFpsSummary.fpsP50,
+        blinkClosed: endBlink?.closedCount ?? 0,
+        blinkReopened: endBlink?.reopenedCount ?? 0,
+      });
+      console.log(
+        `[K218] [${String(i + 1).padStart(2, '0')}/${clips.length}] ${clip.padEnd(16)} FPS p50=${clipFpsSummary.fpsP50} | blink=${endBlink?.reopenedCount ?? 0}/${endBlink?.closedCount ?? 0} (max=${endBlink?.maxConsecutiveClosedMs ?? 0}ms)`
+      );
     }
 
-    const endBlink = await page.evaluate(() => window.__LIVA_CUP_MOCK__?.getBlinkTelemetry() ?? null);
-    const clipFpsSummary = summarizeFpsSamples(clipFps);
-    clipResults.push({
-      index: i + 1,
-      clip,
-      durationSec: opts.clipSeconds,
-      fpsP50: clipFpsSummary.fpsP50,
-      fpsMean: clipFpsSummary.fpsMean,
-      drawCallsP50: clipFpsSummary.drawCallsP50,
-      blinkClosedCount: endBlink?.closedCount ?? 0,
-      blinkReopenedCount: endBlink?.reopenedCount ?? 0,
-      blinkMaxClosedMs: endBlink?.maxConsecutiveClosedMs ?? 0,
-    });
-    capturedFrames.push({
-      clip,
-      pngBase64: shotBase64,
-      fpsP50: clipFpsSummary.fpsP50,
-      blinkClosed: endBlink?.closedCount ?? 0,
-      blinkReopened: endBlink?.reopenedCount ?? 0,
-    });
-    console.log(
-      `[K218] [${String(i + 1).padStart(2, '0')}/${clips.length}] ${clip.padEnd(16)} FPS p50=${clipFpsSummary.fpsP50} | blink=${endBlink?.reopenedCount ?? 0}/${endBlink?.closedCount ?? 0} (max=${endBlink?.maxConsecutiveClosedMs ?? 0}ms)`
-    );
-  }
-
-  // Nếu phiên chạy quá ngắn chưa kịp xảy ra 1 nhịp chớp tự nhiên (trung bình ~3,5s), chờ tối đa 6s để bắt nhịp chớp & mở lại
-  let finalBlink = await page.evaluate(() => window.__LIVA_CUP_MOCK__?.getBlinkTelemetry() ?? null);
-  for (let w = 0; w < 12 && (finalBlink?.reopenedCount ?? 0) < 1; w++) {
-    await page.waitForTimeout(500);
+    // Nếu phiên chạy quá ngắn chưa kịp xảy ra 1 nhịp chớp tự nhiên (trung bình ~3,5s), chờ tối đa 6s để bắt nhịp chớp & mở lại
     finalBlink = await page.evaluate(() => window.__LIVA_CUP_MOCK__?.getBlinkTelemetry() ?? null);
+    for (let w = 0; w < 12 && (finalBlink?.reopenedCount ?? 0) < 1; w++) {
+      await page.waitForTimeout(500);
+      finalBlink = await page.evaluate(() => window.__LIVA_CUP_MOCK__?.getBlinkTelemetry() ?? null);
+    }
+
+    fpsSummary = summarizeFpsSamples(allFpsSamples);
+    blinkGate = evaluateBlinkReopenGate(finalBlink, {
+      minReopened: 1,
+      maxStuckClosedMs: opts.maxStuckClosedMs,
+    });
+
+    await composeGridContactSheet(browser, {
+      frames: capturedFrames,
+      meta: {
+        clipSeconds: opts.clipSeconds,
+        modelFile: path.basename(modelPath),
+        modelSha: sha256Short(modelPath),
+        fps: fpsSummary,
+        blink: finalBlink,
+        blinkGate,
+        consoleErrorCount: consoleErrors.length + pageErrors.length,
+      },
+      outPngPath: gridPngPath,
+    });
+  } finally {
+    await browser?.close();
+    server.close();
   }
-
-  const fpsSummary = summarizeFpsSamples(allFpsSamples);
-  const blinkGate = evaluateBlinkReopenGate(finalBlink, {
-    minReopened: 1,
-    maxStuckClosedMs: opts.maxStuckClosedMs,
-  });
-
-  const gridPngPath = path.join(opts.outDir, 'e2e_ban_thu_ui_grid.png');
-  await composeGridContactSheet(browser, {
-    frames: capturedFrames,
-    meta: {
-      clipSeconds: opts.clipSeconds,
-      modelFile: path.basename(modelPath),
-      modelSha: sha256Short(modelPath),
-      fps: fpsSummary,
-      blink: finalBlink,
-      blinkGate,
-      consoleErrorCount: consoleErrors.length + pageErrors.length,
-    },
-    outPngPath: gridPngPath,
-  });
-
-  await browser.close();
-  server.close();
 
   const failures = [];
   if (stats.modelRequests < 1) failures.push('cup.html không tải model mục tiêu');

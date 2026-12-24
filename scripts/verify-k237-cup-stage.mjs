@@ -92,15 +92,8 @@ async function main() {
     process.exit(2);
   }
 
-  const fallbackHubModel = path.resolve(
-    'G:/My Drive/LIVA_Agent_Hub/artifacts/bellatrix/k213-mieng-to/bellatrix-0.2.3-mieng-to15.vrm',
-  );
   const resolvedModel =
-    opts.modelPath && fs.existsSync(opts.modelPath)
-      ? opts.modelPath
-      : fs.existsSync(fallbackHubModel)
-        ? fallbackHubModel
-        : '';
+    opts.modelPath && fs.existsSync(opts.modelPath) ? opts.modelPath : '';
 
   const server = http.createServer((req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
@@ -121,7 +114,13 @@ async function main() {
     }
     const rel = urlPath === '/' ? 'cup.html' : urlPath.replace(/^\/+/, '');
     const full = path.resolve(safeDist, rel);
-    if (!full.startsWith(safeDist) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+    const relToRoot = path.relative(safeDist, full);
+    const insideDist =
+      relToRoot !== '' &&
+      relToRoot !== '..' &&
+      !relToRoot.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relToRoot);
+    if (!insideDist || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
       res.writeHead(404);
       res.end('Not found');
       return;
@@ -135,16 +134,16 @@ async function main() {
   const { port } = server.address();
 
   const chromePath = resolveChrome();
-  const browser = await chromium.launch({
-    ...(chromePath ? { executablePath: chromePath } : {}),
-    headless: true,
-    args: ['--use-gl=angle', '--enable-webgl', '--ignore-gpu-blocklist', '--no-sandbox'],
-  });
-
+  let browser = null;
   const consoleErrors = [];
   const pageErrors = [];
 
   try {
+    browser = await chromium.launch({
+      ...(chromePath ? { executablePath: chromePath } : {}),
+      headless: true,
+      args: ['--use-gl=angle', '--enable-webgl', '--ignore-gpu-blocklist', '--no-sandbox'],
+    });
     const page = await browser.newPage({
       viewport: { width: 1080, height: 2400 },
       deviceScaleFactor: 1,
@@ -311,7 +310,7 @@ async function main() {
       process.exitCode = 1;
     }
   } finally {
-    await browser.close();
+    await browser?.close();
     server.close();
   }
 }

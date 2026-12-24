@@ -275,3 +275,157 @@ fn engine_error_is_reported_not_swallowed() {
     assert!(matches!(err, StreamError::Engine(_)), "{err}");
     assert!(out.is_empty());
 }
+
+/// Reader trả đúng 2 byte (1 mẫu PCM16) mỗi lần `read`, lặp `remaining` lần.
+struct RepeatedSampleReader {
+    remaining: usize,
+}
+
+impl Read for RepeatedSampleReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 || buf.len() < 2 {
+            return Ok(0);
+        }
+        self.remaining -= 1;
+        buf[0] = 0;
+        buf[1] = 0;
+        Ok(2)
+    }
+}
+
+/// Engine giả chốt 1 câu ở mỗi lần `accept`, dùng kiểm trần thống kê khi chạy dài ngày (LD08-05).
+struct EveryChunkEngine;
+
+impl AsrEngine for EveryChunkEngine {
+    type Error = FakeError;
+
+    fn accept(&mut self, _pcm: &[i16]) -> Result<Option<Utterance>, FakeError> {
+        Ok(Some(Utterance {
+            text: "mấy giờ rồi".to_string(),
+            confidence: 0.9,
+        }))
+    }
+
+    fn finish(&mut self) -> Result<Option<Utterance>, FakeError> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn stream_stats_decode_ms_is_bounded_on_long_stream() {
+    let total_utterances = 5_000usize;
+    let reader = RepeatedSampleReader {
+        remaining: total_utterances,
+    };
+    let stats =
+        run_stream(reader, io::sink(), &mut EveryChunkEngine).expect("run_stream không lỗi");
+    assert_eq!(stats.lines_out, total_utterances as u64);
+    assert!(
+        stats.decode_ms.len() <= 1_024,
+        "StreamStats::decode_ms phình không trần: {} mẫu cho {} dòng",
+        stats.decode_ms.len(),
+        stats.lines_out
+    );
+}
+
+#[test]
+fn parse_vosk_result_sanitizes_non_finite_and_overflowing_conf() {
+    // +inf + -inf trong f32 tạo NaN; clamp(0.0, 1.0) giữ nguyên NaN ở mã cũ (LD08-05).
+    let nan_case = liva_cup_asr::parse_vosk_result(
+        r#"{"result":[{"conf":1e40,"word":"mấy"},{"conf":-1e40,"word":"giờ"}],"text":"mấy giờ"}"#,
+    )
+    .expect("có câu");
+    assert!(
+        nan_case.confidence.is_finite() && (0.0..=1.0).contains(&nan_case.confidence),
+        "confidence phải hữu hạn trong [0, 1], thực tế: {}",
+        nan_case.confidence
+    );
+    assert_eq!(
+        nan_case.confidence, 0.0,
+        "mọi conf không hữu hạn phải quy về 0.0 (fail-closed)"
+    );
+
+    // Một conf = +inf đơn lẻ không được thổi phồng thành 1.0.
+    let inf_only =
+        liva_cup_asr::parse_vosk_result(r#"{"result":[{"conf":1e40,"word":"mấy"}],"text":"mấy"}"#)
+            .expect("có câu");
+    assert_eq!(inf_only.confidence, 0.0);
+
+    // Conf không hữu hạn bị loại, chỉ lấy trung bình các conf hữu hạn còn lại.
+    let mixed = liva_cup_asr::parse_vosk_result(
+        r#"{"result":[{"conf":1e40,"word":"mấy"},{"conf":0.5,"word":"giờ"}],"text":"mấy giờ"}"#,
+    )
+    .expect("có câu");
+    assert!(
+        (mixed.confidence - 0.5).abs() < 1e-6,
+        "kỳ vọng 0.5, thực tế {}",
+        mixed.confidence
+    );
+
+    // Tổng f32 tràn thành +inf với các số hữu hạn cân bằng (+3e38, +3e38, -3e38, -3e38).
+    let sum_overflow = liva_cup_asr::parse_vosk_result(
+        r#"{"result":[{"conf":3e38},{"conf":3e38},{"conf":-3e38},{"conf":-3e38}],"text":"mấy giờ"}"#,
+    )
+    .expect("có câu");
+    assert!(
+        sum_overflow.confidence.is_finite() && sum_overflow.confidence == 0.0,
+        "trung bình 0.0 không được tràn f32 thành {}",
+        sum_overflow.confidence
+    );
+}
+
+struct TempFileGuard(std::path::PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn cli_rejects_oversized_grammar_file_before_loading_engine() {
+    let unique = format!(
+        "liva-cup-asr-ld08-05-grammar-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("đồng hồ hệ thống")
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(unique);
+    let guard = TempFileGuard(path);
+
+    // Tệp JSON hợp lệ nhưng vượt trần 1 MiB (LD08-05).
+    let mut payload = String::with_capacity(1024 * 1024 + 128);
+    payload.push_str("[\"mấy giờ\",");
+    payload.extend(std::iter::repeat_n(' ', 1024 * 1024 + 64));
+    payload.push_str("\"[unk]\"]");
+    std::fs::write(&guard.0, &payload).expect("ghi tệp ngữ pháp tạm");
+
+    let missing_dir =
+        std::env::temp_dir().join(format!("liva-cup-asr-missing-dir-{}", std::process::id()));
+    let missing_lib = missing_dir.join("khong-ton-tai-libvosk");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_liva-cup-asr"))
+        .arg("--vosk-lib")
+        .arg(&missing_lib)
+        .arg("--model-dir")
+        .arg(&missing_dir)
+        .arg("--grammar")
+        .arg(&guard.0)
+        .stdin(std::process::Stdio::null())
+        .env_clear()
+        .output()
+        .expect("chạy binary liva-cup-asr");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "mã thoát phải là 3 (lỗi nạp ngữ pháp), stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("ngữ pháp") && stderr.contains("vượt trần"),
+        "phải từ chối tệp ngữ pháp vượt trần trước khi nạp Vosk; stderr thực tế: {stderr}"
+    );
+}

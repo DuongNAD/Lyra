@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_CLIP_SECONDS,
   evaluateBlinkReopenGate,
   parseCliArgs,
   percentile,
   resolveClipListFromCatalog,
+  resolveSafeStaticPath,
   summarizeFpsSamples,
 } from './e2e-ban-thu-ui.mjs';
+import { safePublicPath } from './prepare-wake-variants.mjs';
+
+const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 test('parseCliArgs đọc đúng tham số dòng lệnh K218', () => {
   const opts = parseCliArgs(
@@ -109,4 +117,62 @@ test('resolveClipListFromCatalog ưu tiên toàn bộ clip /animations/lyra/ và
     { key: 'idle', clip: '/animations/vrma/idle.vrma' },
   ]);
   assert.deepEqual(fallback, ['wave', 'nod', 'shake']);
+});
+
+test('LD13-09 không dùng startsWith kiểm containment, không nhúng G:/My Drive cứng, và bọc browser/server trong finally', () => {
+  const e2eSrc = fs.readFileSync(path.join(SCRIPTS_DIR, 'e2e-ban-thu-ui.mjs'), 'utf8');
+  const k237Src = fs.readFileSync(path.join(SCRIPTS_DIR, 'verify-k237-cup-stage.mjs'), 'utf8');
+  const wakeSrc = fs.readFileSync(path.join(SCRIPTS_DIR, 'prepare-wake-variants.mjs'), 'utf8');
+
+  assert.equal(
+    e2eSrc.includes('!resolved.startsWith(safeDist)'),
+    false,
+    'LD13-09: e2e-ban-thu-ui.mjs không được kiểm containment bằng startsWith (lọt sibling prefix)',
+  );
+  assert.equal(
+    k237Src.includes('!full.startsWith(safeDist)'),
+    false,
+    'LD13-09: verify-k237-cup-stage.mjs không được kiểm containment bằng startsWith',
+  );
+  assert.equal(
+    k237Src.includes('G:/My Drive'),
+    false,
+    'LD13-09: verify-k237-cup-stage.mjs không được nhúng cứng đường dẫn G:/My Drive',
+  );
+  assert.equal(
+    e2eSrc.includes('G:\\\\My Drive'),
+    false,
+    'LD13-09: e2e-ban-thu-ui.mjs không được nhúng cứng đường dẫn G:\\My Drive',
+  );
+  assert.ok(
+    /finally\s*\{[\s\S]*?browser\??\.close\(\)[\s\S]*?server\.close\(\)/.test(e2eSrc),
+    'LD13-09: e2e-ban-thu-ui.mjs phải đóng browser và server trong khối finally',
+  );
+  assert.ok(
+    wakeSrc.includes('isAbsolute(rel)'),
+    'LD13-09: prepare-wake-variants.mjs safePublicPath phải chặn isAbsolute(rel) cho đường dẫn khác ổ trên Windows',
+  );
+
+  // Kiểm runtime thực cho resolveSafeStaticPath & safePublicPath (sibling prefix, .., đường dẫn tuyệt đối/khác ổ)
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'liva-ld13-09-'));
+  try {
+    const distDir = path.join(tmpBase, 'dist');
+    const siblingDir = path.join(tmpBase, 'dist-secret');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.mkdirSync(siblingDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'cup.html'), 'ok');
+    fs.writeFileSync(path.join(siblingDir, 'secret.txt'), 'nope');
+
+    assert.equal(resolveSafeStaticPath(distDir, '/cup.html'), path.join(distDir, 'cup.html'));
+    assert.equal(resolveSafeStaticPath(distDir, '/../dist-secret/secret.txt'), null);
+    assert.equal(resolveSafeStaticPath(distDir, '/../../etc/passwd'), null);
+    if (process.platform === 'win32') {
+      assert.equal(resolveSafeStaticPath(distDir, 'D:\\secret\\a.txt'), null);
+      const otherDrive = distDir.toUpperCase().startsWith('C:') ? 'D:\\win-cross-drive.wav' : 'C:\\win-cross-drive.wav';
+      assert.throws(() => safePublicPath(distDir, { path: otherDrive }), /escapes root/i);
+    }
+    assert.throws(() => safePublicPath(distDir, { path: '../dist-secret/secret.txt' }), /escapes root/i);
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
 });

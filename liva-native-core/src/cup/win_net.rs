@@ -898,6 +898,14 @@ pub fn disable_cup_lan_firewall(port: u16) -> Result<(), PlatformError> {
 // Cài đặt Windows thật (`#[cfg(windows)]`)
 // ============================================================================
 
+/// Cấp bộ đệm `Vec<u64>` có căn lề >= 8 byte và sức chứa tối thiểu `byte_len` byte
+/// cho `GetAdaptersAddresses` (`IP_ADAPTER_ADDRESSES_LH` đòi căn lề 8 byte trên x64, LD14-04).
+#[cfg(any(windows, test))]
+pub(crate) fn allocate_aligned_adapter_buffer(byte_len: usize) -> Vec<u64> {
+    let words = byte_len.div_ceil(std::mem::size_of::<u64>()).max(1);
+    vec![0u64; words]
+}
+
 #[cfg(windows)]
 mod windows_impl {
     use std::collections::HashMap;
@@ -1319,12 +1327,20 @@ mod windows_impl {
 
     impl NetworkProfileProvider for WinNetworkProfileProvider {
         fn list_interfaces(&self) -> Result<Vec<NetInterface>, PlatformError> {
+            const {
+                assert!(
+                    std::mem::align_of::<IP_ADAPTER_ADDRESSES_LH>() <= std::mem::align_of::<u64>()
+                );
+            }
             let categories = query_nlm_adapter_categories()?;
             let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
             let mut buf_len: u32 = 16 * 1024;
-            let mut buf: Vec<u8> = vec![0u8; buf_len as usize];
+            let mut buf: Vec<u64> = super::allocate_aligned_adapter_buffer(buf_len as usize);
 
             for _ in 0..4 {
+                // SAFETY: `buf` là `Vec<u64>` căn lề >= align_of::<IP_ADAPTER_ADDRESSES_LH>() và có
+                // dung lượng byte `buf.len() * 8 >= buf_len as usize`; `GetAdaptersAddresses` chỉ ghi
+                // tối đa `buf_len` byte vào vùng đệm hợp lệ này.
                 let ret = unsafe {
                     GetAdaptersAddresses(
                         AF_INET as u32,
@@ -1338,10 +1354,14 @@ mod windows_impl {
                     let mut result = Vec::new();
                     let mut ptr = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
                     while !ptr.is_null() {
+                        // SAFETY: `GetAdaptersAddresses` trả `ERROR_SUCCESS` nên chuỗi liên kết nút
+                        // `IP_ADAPTER_ADDRESSES_LH` nằm gọn trong `buf` đã căn lề 8 byte và sống hết
+                        // vòng lặp trước khi `buf` bị thả.
                         let adapter = unsafe { &*ptr };
                         let adapter_guid = if adapter.AdapterName.is_null() {
                             String::new()
                         } else {
+                            // SAFETY: `AdapterName` là chuỗi C kết thúc bằng NUL do Win32 cấp trong `buf`.
                             let cstr = unsafe { CStr::from_ptr(adapter.AdapterName.cast()) };
                             normalize_adapter_guid(&cstr.to_string_lossy())
                         };
@@ -1357,8 +1377,11 @@ mod windows_impl {
 
                         let mut unicast = adapter.FirstUnicastAddress;
                         while !unicast.is_null() {
+                            // SAFETY: `FirstUnicastAddress` / `Next` do Win32 ghi hợp lệ trong `buf`.
                             let ua = unsafe { &*unicast };
                             let sa = ua.Address.lpSockaddr;
+                            // SAFETY: khi `sa` khác null, Win32 bảo đảm con trỏ tới cấu trúc `SOCKADDR`
+                            // hợp lệ và khi `sa_family == AF_INET` thì có bố cục `SOCKADDR_IN`.
                             if !sa.is_null() && unsafe { (*sa).sa_family } == AF_INET {
                                 let sa_in = unsafe { &*(sa.cast::<SOCKADDR_IN>()) };
                                 let octets = unsafe { sa_in.sin_addr.S_un.S_addr.to_ne_bytes() };
@@ -1380,7 +1403,7 @@ mod windows_impl {
                     return Ok(result);
                 }
                 if ret == ERROR_BUFFER_OVERFLOW && buf_len > 0 {
-                    buf.resize(buf_len as usize, 0);
+                    buf = super::allocate_aligned_adapter_buffer(buf_len as usize);
                     continue;
                 }
                 return Err(PlatformError::Failed(format!(
@@ -1867,6 +1890,46 @@ Ok.\r\n"
                 [0x8d, 0x69, 0x19, 0x9f, 0xdb, 0xa5, 0x72, 0x3b]
             ),
             "dcb00c01-570f-4a9b-8d69-199fdba5723b"
+        );
+    }
+
+    #[test]
+    fn ld14_04_win_net_uses_aligned_u64_buffer_for_get_adapters_addresses() {
+        let src = include_str!("win_net.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            !prod.contains("let mut buf: Vec<u8> = vec![0u8; buf_len as usize];"),
+            "LD14-04: không được cấp Vec<u8> căn lề 1 byte cho IP_ADAPTER_ADDRESSES_LH"
+        );
+        assert!(
+            prod.contains("allocate_aligned_adapter_buffer("),
+            "LD14-04: list_interfaces phải dùng bộ đệm Vec<u64> căn lề 8 byte qua allocate_aligned_adapter_buffer"
+        );
+
+        for req_bytes in [0usize, 1, 7, 8, 9, 16 * 1024, 16 * 1024 + 3] {
+            let buf = allocate_aligned_adapter_buffer(req_bytes);
+            assert!(
+                buf.len() * std::mem::size_of::<u64>() >= req_bytes,
+                "sức chứa byte phải >= {req_bytes}"
+            );
+            assert_eq!(
+                (buf.as_ptr() as usize) % std::mem::align_of::<u64>(),
+                0,
+                "con trỏ bộ đệm phải căn lề 8 byte"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ld14_04_win_net_live_list_interfaces_readonly_succeeds() {
+        let provider = WinNetworkProfileProvider;
+        let ifaces = provider.list_interfaces().expect(
+            "đọc danh sách card mạng Windows (chỉ-đọc) bằng bộ đệm căn lề 8 byte phải thành công",
+        );
+        assert!(
+            !ifaces.is_empty(),
+            "GetAdaptersAddresses thật trên Windows phải trả ít nhất 1 giao diện IPv4"
         );
     }
 }
