@@ -1,7 +1,7 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
 updated: 2026-12-24
-commit: a6fec75c7
+commit: 485dcb210
 stale-ok: c3918d2e
 status: living
 covers:
