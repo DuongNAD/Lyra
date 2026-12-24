@@ -46,6 +46,31 @@ pub async fn send_llm_chunk_if_current(
         .await
 }
 
+/// Đáp khi người dùng chỉ gọi tên. Model hay đáp lạc đề vì câu không có gì để trả lời.
+const NAME_ONLY_REPLY: &str = "Dạ, mình nghe đây.";
+
+/// Câu chỉ có tên gọi: "Lyra ơi", "Hey Lyra". Có thêm chữ nào khác thì không phải.
+fn only_calls_name(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    // Bộ nghe hay ghi "Lyra" đọc kiểu Việt thành hai chữ này.
+    if let [.., "lai" | "lay", "ra"] = words[..]
+        && words.len() <= 3
+        && words[..words.len() - 2]
+            .iter()
+            .all(|word| matches!(*word, "hey" | "hây" | "hay" | "ê"))
+    {
+        return true;
+    }
+    text.contains("lyra")
+        && words
+            .iter()
+            .all(|word| matches!(*word, "lyra" | "hey" | "hi" | "ơi" | "này" | "ê"))
+}
+
 /// Câu nói trước khi Lyra nghĩ, theo thứ tiếng của câu hỏi.
 fn thinking_phrase(question: &str) -> &'static str {
     let words = question
@@ -705,6 +730,18 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                 // trước khi vào chờ khoá engine.
                 drop(model_tx);
                 Err(crate::llm::engine::ERR_LLM_CANCELLED.to_string())
+            } else if only_calls_name(&user_text) {
+                drop(model_tx);
+                send_llm_chunk_if_current_with_tracker(
+                    &tx,
+                    as_val.as_ref(),
+                    session_id,
+                    NAME_ONLY_REPLY,
+                    LLM_TTS_BACKPRESSURE_TIMEOUT,
+                    Some(&tracker),
+                )
+                .await
+                .map(|()| (NAME_ONLY_REPLY.to_string(), 0, 0, 0, false, Vec::new()))
             } else {
                 let router = match ss.llm.require_router() {
                     Ok(r) => r,
@@ -1160,6 +1197,63 @@ mod tests {
         let enc = heard_partial_reply(&t, &crypto).expect("k = 1");
         assert!(enc.starts_with("v2:"));
         assert_eq!(crypto.try_decrypt(&enc).unwrap(), "một");
+    }
+
+    #[test]
+    fn chi_goi_ten_moi_dap_san() {
+        for text in ["Lyra ơi", "Lyra ơi.", "Hey Lyra!", "Ê, Lyra này", "lyra"] {
+            assert!(only_calls_name(text), "{text}");
+        }
+        for text in ["Lay ra", "Lai ra.", "Hây lai ra", "Ê, lay ra"] {
+            assert!(only_calls_name(text), "{text}");
+        }
+        for text in [
+            "Ra",
+            "Lại ra",
+            "Lai ra ngoài",
+            "Mua khoai lai ra",
+            "Hey hey lai ra",
+        ] {
+            assert!(!only_calls_name(text), "{text}");
+        }
+        for text in [
+            "",
+            "ơi",
+            "Lyra ơi mấy giờ rồi",
+            "Lyra là ai?",
+            "Hey",
+            "Lyrae",
+        ] {
+            assert!(!only_calls_name(text), "{text}");
+        }
+    }
+
+    /// Đang thức mà chỉ gọi tên: đáp ngay, không chờ model (khoá model đang bị giữ).
+    #[tokio::test]
+    async fn chi_goi_ten_thi_dap_ngay_khong_can_model() {
+        let shared = state_khong_co_embedder();
+        let router = shared.llm.require_router().unwrap();
+        let _busy = router.lock().await;
+        let (tx, mut rx) = mpsc::channel(16);
+        let graph = build_pipeline_graph(
+            Arc::clone(&shared),
+            ConversationMemoryScope::new("test_user", "goi_ten").unwrap(),
+            tx,
+            None,
+            1,
+            Arc::new(AtomicU64::new(1)),
+        );
+        let mut init = AgentState::default();
+        init.messages
+            .push(json!({ "role": "user", "content": "Lyra ơi" }));
+        let done = tokio::time::timeout(std::time::Duration::from_secs(10), graph.run(init))
+            .await
+            .expect("không được chờ model")
+            .unwrap();
+        assert_eq!(rx.recv().await.as_deref(), Some(NAME_ONLY_REPLY));
+        let last = done.messages.last().unwrap();
+        assert_eq!(last["role"], "assistant");
+        assert_eq!(last["content"], NAME_ONLY_REPLY);
     }
 
     /// Lượt đã ghép vào câu nói tiếp: nút công cụ không được chạy gì.
