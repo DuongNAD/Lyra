@@ -64,6 +64,11 @@ interface WakeWordConfig {
    * dùng cần chỉnh, và nó là RMS thật — không phải "confidence" của model nào.
    */
   speechFloor: number;
+  /**
+   * Phòng ồn thì sàn tự nâng lên bằng chừng này lần mức ồn nền (`noiseFloor`). Sàn cố định nằm dưới
+   * tiếng ồn thì không khung nào được coi là im, câu không bao giờ dứt và không lần gọi nào được gửi đi.
+   */
+  noiseRatio: number;
   /** Số khung liên tiếp ≥ sàn thì mới vào trạng thái SPEECH (chống click/gõ phím). */
   onsetFrames: number;
   /** Số khung liên tiếp < sàn thì mới coi là dứt câu. */
@@ -97,6 +102,7 @@ interface WakeWordConfig {
 
 const DEFAULT_CONFIG: WakeWordConfig = {
   speechFloor: 0.015,
+  noiseRatio: 2,
   onsetFrames: 2,
   hangoverFrames: 8,
   prerollFrames: 8,
@@ -141,6 +147,45 @@ let silenceRun = 0;
 
 let peakRmsInSecond = 0;
 let lastDebugLogTime = 0;
+
+/**
+ * Mức ồn nền: RMS làm mượt thấp nhất trong 3 s gần đây. Lời nói luôn có khe hở giữa các tiếng nên mức
+ * thấp nhất vẫn là tiếng phòng, còn quạt hay điều hoà thì đều đều nên lộ ra ngay.
+ */
+const NOISE_BLOCKS = 6;
+const NOISE_BLOCK_SAMPLES = 8_000;
+const MAX_FLOOR = 0.08;
+let noiseBlocks: number[] = [];
+let blockMin = Infinity;
+let blockSamples = 0;
+let smoothRms = 0;
+
+function resetNoise() {
+  noiseBlocks = [];
+  blockMin = Infinity;
+  blockSamples = 0;
+  smoothRms = 0;
+}
+
+function trackNoise(rms: number, samples: number) {
+  smoothRms = smoothRms === 0 ? rms : smoothRms + (rms - smoothRms) * Math.min(1, samples / 1024);
+  blockMin = Math.min(blockMin, smoothRms);
+  blockSamples += samples;
+  if (blockSamples < NOISE_BLOCK_SAMPLES) return;
+  noiseBlocks.push(blockMin);
+  if (noiseBlocks.length > NOISE_BLOCKS) noiseBlocks.shift();
+  blockMin = Infinity;
+  blockSamples = 0;
+}
+
+/** Sàn đang dùng. Giữa câu thì chỉ tin mức ồn khi đã nghe đủ 3 s, kẻo lấy nhầm lời nói làm tiếng ồn. */
+function currentFloor(): number {
+  if (noiseBlocks.length === 0 || (inSpeech && noiseBlocks.length < NOISE_BLOCKS)) {
+    return config.speechFloor;
+  }
+  const noise = Math.min(...noiseBlocks);
+  return Math.max(config.speechFloor, Math.min(MAX_FLOOR, noise * config.noiseRatio));
+}
 
 function resetSegmentation() {
   inSpeech = false;
@@ -214,7 +259,8 @@ function processAudioFrame(audioData: Float32Array): WakeCandidate | null {
     lastDebugLogTime = now;
   }
 
-  const speaking = rms >= config.speechFloor;
+  trackNoise(rms, audioData.length);
+  const speaking = rms >= currentFloor();
 
   if (!inSpeech) {
     onsetRun = speaking ? onsetRun + 1 : 0;
@@ -333,6 +379,7 @@ self.onmessage = async (event: MessageEvent) => {
       // bậc năng lượng mà bộ cắt câu đọc thành một cụm giả.
       ringWritten = 0;
       ring.fill(0);
+      resetNoise();
       resetSegmentation();
       peakRmsInSecond = 0;
       log('info', '[WakeWorker] Reset');

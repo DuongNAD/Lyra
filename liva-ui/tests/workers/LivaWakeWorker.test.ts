@@ -164,7 +164,10 @@ describe('LivaWakeWorker', () => {
   it('gọi tên rồi hỏi liền 6 giây vẫn gửi đủ cả câu, kể cả phần đầu', async () => {
     await onmessage({ data: { type: 'init', data: {} } });
     const frames = Math.ceil((6 * 16000) / FRAME);
-    const loud = Array.from({ length: frames }, (_, i) => speechFrame(i < 10 ? 0.5 : 0.1));
+    // Lời nói thật có khe hở giữa các tiếng; một tiếng đều đều 6 giây là quạt chứ không phải câu nói.
+    const loud = Array.from({ length: frames }, (_, i) =>
+      speechFrame(i < 10 ? 0.5 : i % 20 < 3 ? 0.002 : 0.1)
+    );
     await feed(onmessage, [...Array.from({ length: 10 }, silentFrame), ...loud]);
     await feed(onmessage, Array.from({ length: 10 }, silentFrame));
 
@@ -175,6 +178,22 @@ describe('LivaWakeWorker', () => {
     const first = audio.findIndex((x) => Math.abs(x) > 0.3);
     expect(first).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThan(FRAME * 10);
+  });
+
+  it('phòng ồn hơn sàn cố định thì vẫn dứt câu và gửi lời gọi đi', async () => {
+    await onmessage({ data: { type: 'init', data: {} } });
+    const fan = (n: number) => Array.from({ length: n }, () => speechFrame(0.03)); // RMS ≈ 0,021 > sàn 0,015
+    // Quạt chạy sẵn: mất 3 giây để biết đó là tiếng ồn, đoạn đầu bị đem đi hỏi một lần là cùng.
+    await feed(onmessage, fan(160));
+    expect(candidates().length).toBeLessThanOrEqual(1);
+    await onmessage({ data: { type: 'probeResult', data: { accepted: false } } });
+    postMessageMock.mockClear();
+
+    await feed(onmessage, [...Array.from({ length: 25 }, () => speechFrame(0.3)), ...fan(10)]);
+    const sent = candidates();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].speechMs).toBeGreaterThan(700);
+    expect(sent[0].speechMs).toBeLessThan(900);
   });
 
   it('nới ngược vào vòng đệm cho đủ minProbeMs', async () => {
