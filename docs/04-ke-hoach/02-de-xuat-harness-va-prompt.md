@@ -55,7 +55,8 @@ Mục tiêu: mỗi lượt chỉ nạp những lát prompt mà lượt đó cầ
 - `liva-native-core/src/agent/graph/intent.rs#route_intent` chọn nhánh bằng bảng từ khoá, không tốn token (harness, mục 3). Comment ở `Intent::OsControl` giải thích vì sao giữ từ khoá: model 2B chọn sai các câu đa nghĩa.
 - `liva-native-core/src/agent/graph/complexity.rs#phan_loai_do_kho_with_embedder` là bộ phân loại hai lớp, `DoKho::Thuong` và `DoKho::Kho`, chạy theo ba tầng:
   1. Câu dài từ 280 ký tự hoặc có khối code thì xếp Khó ngay.
-  2. Nếu có embedder, so câu với hai tâm (`ComplexityCentroids`). Mỗi tâm tính từ 10 câu mỏ neo song ngữ: `ANCHOR_COMPLEX_QUERIES` cho tâm Khó, `ANCHOR_SIMPLE_QUERIES` cho tâm Thường. Ngưỡng là `LIVA_ROUTING_THRESHOLD` (mặc định `0.02`) và `LIVA_ROUTING_ABS_THRESHOLD` (mặc định `0.95`).
+  2. Nếu có embedder và vector đến từ `multilingual-e5-small`, bộ học trong `liva-native-core/src/agent/graph/complexity_e5.rs` quyết định, bỏ qua bước sau. Trọng số sinh bằng `scripts/eval/train-router-do-kho.py` từ `data/eval/router_vi.json`; tập test giữ kín 160 câu: đúng 81,2% (khoảng 95%: 75,0–86,9), cách cũ 55,0%. Nhãn do agent viết, chưa có người chấm lại.
+     Với model embedding khác, so câu với hai tâm (`ComplexityCentroids`). Mỗi tâm tính từ 10 câu mỏ neo song ngữ: `ANCHOR_COMPLEX_QUERIES` cho tâm Khó, `ANCHOR_SIMPLE_QUERIES` cho tâm Thường. Ngưỡng là `LIVA_ROUTING_THRESHOLD` (mặc định `0.02`) và `LIVA_ROUTING_ABS_THRESHOLD` (mặc định `0.95`).
   3. Còn lại thì dùng heuristic.
 
   Kết quả hiện chỉ quyết định hai việc: có tráo router ↔ expert không (`liva-native-core/src/llm/engine.rs#maybe_auto_swap_blocking`, mặc định tắt từ U14a, `1b9c94fc`; bật bằng `LIVA_ENABLE_EXPERT_AUTOSWAP`) và cờ `goi_y_expert`. Nó không đổi nội dung prompt.
