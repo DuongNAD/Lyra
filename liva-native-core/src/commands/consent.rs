@@ -262,9 +262,16 @@ pub async fn revoke_and_purge_at_with_runtime(
             return Err(purge_err);
         }
     };
-    let active = path
-        .as_deref()
-        .is_some_and(|p| crate::consent::is_capture_active_for_with_runtime(p, &runtime));
+    let active = if let Some(p) = path {
+        let runtime_for_active = Arc::clone(&runtime);
+        tokio::task::spawn_blocking(move || {
+            crate::consent::is_capture_active_for_with_runtime(&p, &runtime_for_active)
+        })
+        .await
+        .map_err(|e| format!("consent revoke active-check task lỗi: {e}"))?
+    } else {
+        false
+    };
     Ok(json!({
         "stateSeq": revoke_seq,
         "granted": false,
@@ -296,16 +303,19 @@ pub async fn handle(state: Arc<AppState>, verb: &str, _payload: Value) -> Result
             // Chụp `state_seq` TRƯỚC khi đọc đĩa/cờ để không bao giờ gắn `stateSeq` tương lai lên dữ liệu cũ.
             let state_seq = runtime.state_seq();
             let path = crate::consent::consent_file_path();
-            let consent_state = tokio::task::spawn_blocking(crate::consent::load)
-                .await
-                .map_err(|e| format!("consent get task lỗi: {e}"))?;
-            Ok(to_json_with_seq(
-                &state,
-                path.as_deref(),
-                &runtime,
-                &consent_state,
-                state_seq,
-            ))
+            let state_clone = Arc::clone(&state);
+            tokio::task::spawn_blocking(move || {
+                let consent_state = crate::consent::load();
+                to_json_with_seq(
+                    &state_clone,
+                    path.as_deref(),
+                    &runtime,
+                    &consent_state,
+                    state_seq,
+                )
+            })
+            .await
+            .map_err(|e| format!("consent get task lỗi: {e}"))
         }
         "grant" => {
             let runtime = crate::consent::global_runtime();
@@ -315,13 +325,18 @@ pub async fn handle(state: Arc<AppState>, verb: &str, _payload: Value) -> Result
                     .await
                     .map_err(|e| format!("consent grant task lỗi: {e}"))??;
             clear_db_pending_revoke(&state).await;
-            Ok(to_json_with_seq(
-                &state,
-                path.as_deref(),
-                &runtime,
-                &consent_state,
-                state_seq,
-            ))
+            let state_clone = Arc::clone(&state);
+            tokio::task::spawn_blocking(move || {
+                to_json_with_seq(
+                    &state_clone,
+                    path.as_deref(),
+                    &runtime,
+                    &consent_state,
+                    state_seq,
+                )
+            })
+            .await
+            .map_err(|e| format!("consent grant snapshot task lỗi: {e}"))
         }
         "revoke" => {
             let path = crate::consent::consent_file_path();
@@ -334,25 +349,32 @@ pub async fn handle(state: Arc<AppState>, verb: &str, _payload: Value) -> Result
             // Chụp `state_seq` TRƯỚC khi đọc đĩa/DB để đồng bộ nhân quả với kênh `consent:changed`.
             let state_seq = runtime.state_seq();
             let path = crate::consent::consent_file_path();
-            let consent_state = tokio::task::spawn_blocking(crate::consent::load)
+            let state_clone = Arc::clone(&state);
+            let (consent_state, active, paused, disk_warning) =
+                tokio::task::spawn_blocking(move || {
+                    let consent_state = crate::consent::load();
+                    let active = path.as_deref().is_some_and(|p| {
+                        crate::consent::is_capture_active_for_with_runtime(p, &runtime)
+                    });
+                    let paused = if consent_state.granted && runtime.is_paused_game_mode() {
+                        Some("game_mode")
+                    } else {
+                        None
+                    };
+                    let disk_warning =
+                        resolve_disk_warning(&state_clone, path.as_deref(), &runtime);
+                    (consent_state, active, paused, disk_warning)
+                })
                 .await
                 .map_err(|e| format!("consent stats task lỗi: {e}"))?;
             let st = read_observation_stats(&state).await?;
-            let active = path
-                .as_deref()
-                .is_some_and(|p| crate::consent::is_capture_active_for_with_runtime(p, &runtime));
-            let paused = if consent_state.granted && runtime.is_paused_game_mode() {
-                Some("game_mode")
-            } else {
-                None
-            };
             Ok(json!({
                 "stateSeq": state_seq,
                 "granted": consent_state.granted,
                 "updatedAt": consent_state.updated_at_unix,
                 "active": active,
                 "pausedReason": paused,
-                "diskWarning": resolve_disk_warning(&state, path.as_deref(), &runtime),
+                "diskWarning": disk_warning,
                 "rows": st.rows,
                 "totalBytes": st.total_bytes,
                 "oldestTsUnix": st.oldest_ts_unix,
@@ -369,5 +391,93 @@ pub async fn handle(state: Arc<AppState>, verb: &str, _payload: Value) -> Result
             }))
         }
         _ => Err(format!("Lệnh consent không rõ: consent:{verb}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn create_test_state() -> Arc<AppState> {
+        let pool = crate::db::DatabasePool::new_in_memory().expect("in-memory db");
+        Arc::new(AppState {
+            db: pool,
+            crypto: crate::crypto::EncryptionEngine::new("00000000000000000000000000000000"),
+            stt: tokio::sync::Mutex::new(crate::stt::SttManager::new(".")),
+            tts: tokio::sync::Mutex::new(None),
+            tts_player: crate::tts::audio::TtsAudioPlayer::new(None),
+            llm: AppState::mock_llm(),
+            vad: tokio::sync::Mutex::new(None),
+            denoiser: tokio::sync::Mutex::new(None),
+            turn_shadow: tokio::sync::Mutex::new(None),
+            aec: tokio::sync::Mutex::new(None),
+            mcp_server: Arc::new(crate::mcp::server::NativeMcpServer::new("test_vault")),
+            vision: tokio::sync::Mutex::new(crate::vision::VisionManager::new(
+                Arc::new(crate::vision::capture::MockScreenCapturer::new(
+                    64,
+                    64,
+                    crate::vision::capture::PixelFormat::Rgba,
+                )),
+                crate::vision::VisionConfig::default(),
+            )),
+            embedder: AppState::empty_embedder(),
+            active_recall: Arc::new(crate::active_recall::ActiveRecallManager::new()),
+            cua: AppState::mock_cua(),
+        })
+    }
+
+    #[test]
+    fn ld02_05_consent_get_does_not_block_current_thread_runtime_on_db_writer() {
+        let state = create_test_state();
+        let db_for_holder = state.db.clone();
+
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        // Giữ kín slot writer còn lại ngoài persistent_conn của DbActor (max_size = 2)
+        // cho tới khi một tác vụ Tokio chạy cùng runtime `current_thread` phát tín hiệu nhả.
+        let holder = std::thread::spawn(move || {
+            let _g1 = db_for_holder.writer.get().expect("writer slot");
+            let _ = acquired_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        });
+        acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("holder phải giữ được writer slot trước khi gọi consent:get");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+        let state_for_rt = Arc::clone(&state);
+        let rt_thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("current_thread runtime");
+            let res = rt.block_on(async move {
+                // Nếu `consent:get` gọi `state.db.writer.get()` đồng bộ trên luồng Tokio,
+                // runtime `current_thread` bị nghẽn cứng và tác vụ nhả sau 120ms không bao giờ được poll.
+                let releaser = tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let _ = release_tx.send(());
+                });
+                let out = handle(state_for_rt, "get", Value::Null).await;
+                let _ = releaser.await;
+                out
+            });
+            let _ = done_tx.send(res);
+        });
+
+        let result = done_rx.recv_timeout(Duration::from_millis(900));
+        assert!(
+            result.is_ok(),
+            "LD02-05: consent:get đã chặn cứng luồng Tokio current_thread khi gọi resolve_disk_warning đồng bộ"
+        );
+        let payload = result
+            .unwrap()
+            .expect("consent:get phải trả Ok khi writer được nhả từ tác vụ Tokio đồng thời");
+        assert!(payload.get("stateSeq").is_some());
+
+        let _ = rt_thread.join();
+        let _ = holder.join();
     }
 }

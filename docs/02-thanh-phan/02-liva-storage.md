@@ -2,7 +2,7 @@
 title: "Crate liva-storage"
 updated: 2026-12-07
 commit: d86c441c
-stale-ok: d623f66b
+stale-ok: 85e3417d
 status: living
 covers:
   - crates/liva-storage/Cargo.toml
@@ -37,8 +37,8 @@ Phụ thuộc (`crates/liva-storage/Cargo.toml`): `rusqlite`, `libsqlite3-sys` 0
 
 | Trình biên dịch | Cờ |
 |---|---|
-| MSVC | `/O2`, `/fp:fast`, `/arch:AVX2`, `/utf-8` (không định nghĩa `SQLITE_VEC_ENABLE_AVX` — chú thích trong file ghi nó gây lỗi cú pháp và crash trên MSVC) |
-| Khác (GCC/Clang) | `-O3`, `-ffast-math`, `-mavx2`, `-mfma` |
+| MSVC | `/O2`, `/fp:fast`, `/utf-8`; thêm `/arch:AVX2` **chỉ khi** đích `CARGO_CFG_TARGET_ARCH == "x86_64"` và không đặt `LIVA_PORTABLE_BUILD=1\|true\|yes` (không định nghĩa `SQLITE_VEC_ENABLE_AVX` — chú thích trong file ghi nó gây lỗi cú pháp và crash trên MSVC) |
+| Khác (GCC/Clang) | `-O3`, `-ffast-math`; thêm `-mavx2`, `-mfma` **chỉ khi** đích `CARGO_CFG_TARGET_ARCH == "x86_64"` và không đặt `LIVA_PORTABLE_BUILD=1\|true\|yes` (trên `aarch64` hoặc bản build di động bỏ hai cờ này; bản `x86_64` mặc định vẫn yêu cầu CPU có AVX2 và có thể `SIGILL` trên CPU x86_64 cũ không hỗ trợ AVX2) |
 
 Không cần nạp `vec0.dll` lúc chạy. Đăng ký có hai đường:
 
@@ -61,6 +61,7 @@ Không cần nạp `vec0.dll` lúc chạy. Đăng ký có hai đường:
 | `journal_mode` | `WAL` | chỉ kết nối ghi |
 | `journal_size_limit` | `67108864` (64 MiB) | chỉ kết nối ghi |
 | `wal_autocheckpoint` | `1000` (trang) | chỉ kết nối ghi |
+| `query_only` | `ON` | chỉ kết nối đọc |
 
 Pool đọc của native-core mở file với `SQLITE_OPEN_READ_ONLY` nên nhận `read_only = true` (`liva-native-core/src/db.rs#DatabasePool::new`). Số bảng do native-core tạo, không do crate này: xem [liva-native-core](./01-liva-native-core.md) mục 3.
 

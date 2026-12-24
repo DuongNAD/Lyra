@@ -106,7 +106,7 @@ async fn immediate_vad_start_during_llm_or_zero_hold_tts_marks_barge_in() {
     let llm_tracker = SpokenTracker::new();
     let (llm_handle, mut llm_ctrl) = spawn_actor(
         PipelineState::LlmGenerating,
-        Duration::from_millis(300),
+        Duration::ZERO,
         llm_tracker.clone(),
     );
 

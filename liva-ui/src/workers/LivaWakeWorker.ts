@@ -27,7 +27,11 @@
  * ## Máy trạng thái
  *
  *   SILENCE ──rms ≥ floor, ≥2 khung──▶ SPEECH ──rms < floor, ≥8 khung──▶ SILENCE
- *                                                        └─▶ phát `candidate`
+ *                                        │                └─▶ phát `candidate`
+ *                                        └─ nói mãi không dứt: cứ `windowStepMs` phát đoạn mới nhất
+ *
+ * TV hay người khác nói liên tục thì câu không bao giờ dứt, tên gọi nằm giữa đoạn đó. Chờ hết câu mới
+ * hỏi thì mất lần gọi (đo 24/12/2026: nhận 1–2 trên 9), nên phải hỏi ngay trong lúc còn tiếng.
  *
  * Câu ứng viên gửi ra gồm pre-roll (~256 ms trước khi bắt đầu nói, để không cụt
  * phụ âm đầu "h" trong "hey") + đoạn nói + đuôi.
@@ -97,6 +101,15 @@ interface WakeWordConfig {
    * cảnh âm thanh, khoảng lặng số hoá không phải là ngữ cảnh.
    */
   minProbeMs: number;
+  /** Đoạn nói dài tới mức này mà chưa dứt thì hỏi luôn, không chờ. */
+  windowAfterMs: number;
+  /** Hỏi lại sau mỗi chừng này. */
+  windowStepMs: number;
+  /**
+   * Mỗi lần hỏi gồm phần mới và chừng này của lần trước. Tên gọi dài gần 1 s có thể
+   * bị cắt đôi ở mép, nên phần gối phải dài hơn mức đó.
+   */
+  windowOverlapMs: number;
   sampleRate: number;
 }
 
@@ -106,16 +119,18 @@ const DEFAULT_CONFIG: WakeWordConfig = {
   onsetFrames: 2,
   hangoverFrames: 8,
   prerollFrames: 8,
-  // “Hey Liva” đo thực tế dài khoảng 600–700 ms. Giữ sàn 500 ms loại phần lớn
-  // tiếng ho/click/âm tiết rời vốn chỉ làm tốn một lượt STT nhưng vẫn chừa biên
-  // cho câu gọi được nói nhanh.
-  minUtteranceMs: 500,
+  // Chủ dự án gọi "hây lai ra" nhanh chỉ còn khoảng 550 ms, và trong phòng có tiếng khác thì sàn cao
+  // lên làm phần vượt sàn ngắn hơn nữa: để 500 ms thì mất 5 trên 9 lần gọi (24/12/2026).
+  minUtteranceMs: 300,
   // Gọi tên rồi hỏi liền một hơi ("Hey Laira, hôm nay ở Đà Nẵng bao nhiêu độ") dài 4 đến 6 giây; quá
   // giới hạn thì mất phần đầu có tên gọi. Core chỉ nghe 4 giây đầu để tìm tên nên câu dài không tốn
   // thêm. Cộng pre-roll vẫn phải dưới 160 000 mẫu (`MAX_VOICE_WAKE_PROBE_SAMPLES` ở lớp vỏ).
   maxUtteranceMs: 9_000,
   cooldownMs: 1200,
   minProbeMs: 2300,
+  windowAfterMs: 2_500,
+  windowStepMs: 1_500,
+  windowOverlapMs: 1_500,
   sampleRate: 16000,
 };
 
@@ -127,6 +142,17 @@ let config: WakeWordConfig = { ...DEFAULT_CONFIG };
 let lastCandidateTime = 0;
 let isReady = false;
 let isPaused = false;
+
+/**
+ * Core đang xác minh một clip. Mỗi lúc một clip: hai cửa sổ gối nhau cùng chứa một tiếng gọi thì không
+ * được đánh thức hai lần. Quá hạn mà không thấy trả lời thì coi như bị từ chối.
+ */
+let awaitingSince: number | null = null;
+const PROBE_TIMEOUT_MS = 5_000;
+/** Câu dứt trong lúc core còn bận: giữ lại, hỏi ngay khi core rảnh. */
+let pending: { from: number; to: number; ongoing: boolean; speechMs: number } | null = null;
+/** Mốc mẫu cuối của clip gần nhất đã gửi trong đoạn nói này. */
+let probedTo = 0;
 
 /**
  * Vòng đệm 12 s (768 KB). Phải chứa được pre-roll + câu dài nhất + khoảng lặng dứt câu, nếu không
@@ -236,6 +262,8 @@ function rmsOf(audio: Float32Array): number {
 
 interface WakeCandidate {
   audio: Float32Array;
+  /** Người ta còn đang nói (clip cắt giữa chừng), hay câu đã dứt. */
+  ongoing: boolean;
   /** Độ dài đoạn nói thật (không tính pre-roll) — để log/chẩn đoán. */
   speechMs: number;
   peakRms: number;
@@ -275,38 +303,98 @@ function processAudioFrame(audioData: Float32Array): WakeCandidate | null {
   }
 
   silenceRun = speaking ? 0 : silenceRun + 1;
-  if (silenceRun < config.hangoverFrames) return null;
+  const ms = (samples: number) => (samples / config.sampleRate) * 1000;
+  const samplesOf = (duration: number) => Math.floor((duration / 1000) * config.sampleRate);
+
+  if (silenceRun < config.hangoverFrames) {
+    const spokenMs = ms(ringWritten - speechStartedAt);
+    if (spokenMs < config.windowAfterMs) return null;
+    if (ms(ringWritten - Math.max(probedTo, speechStartedAt)) < config.windowStepMs) return null;
+    if (isCoreBusy(now)) return null;
+    const start = speechStartedAt - audioData.length * config.prerollFrames;
+    const from = Math.max(
+      start,
+      probedTo - samplesOf(config.windowOverlapMs),
+      ringWritten - samplesOf(config.maxUtteranceMs)
+    );
+    probedTo = ringWritten;
+    return cut(from, ringWritten, true, spokenMs, now);
+  }
 
   // ── Dứt câu ── (chốt mốc TRƯỚC khi reset, reset xoá `speechStartedAt`)
   const segmentStart = speechStartedAt;
   const segmentEnd = ringWritten - audioData.length * config.hangoverFrames;
-  const speechMs = ((segmentEnd - segmentStart) / config.sampleRate) * 1000;
+  const speechMs = ms(segmentEnd - segmentStart);
+  const probedInside = probedTo > segmentStart;
   resetSegmentation();
 
   if (speechMs < config.minUtteranceMs) return null;
-  if (now - lastCandidateTime < config.cooldownMs) return null;
 
   const preroll = audioData.length * config.prerollFrames;
-  const maxSamples = Math.floor((config.maxUtteranceMs / 1000) * config.sampleRate);
   let from = Math.max(0, segmentStart - preroll);
-  const to = Math.min(segmentEnd + preroll, from + preroll + maxSamples);
+  let to = Math.min(segmentEnd + preroll, from + preroll + samplesOf(config.maxUtteranceMs));
+  if (probedInside) {
+    // Phần đầu đã hỏi rồi; chỉ còn đoạn cuối chưa nghe trọn.
+    to = segmentEnd + preroll;
+    from = Math.max(
+      from,
+      probedTo - samplesOf(config.windowOverlapMs),
+      to - samplesOf(config.maxUtteranceMs)
+    );
+  }
 
   // Nới ngược cho đủ minProbeMs. Giới hạn dưới là mẫu cũ nhất còn nguyên vẹn
   // trong vòng đệm; chừa 1 khung an toàn vì `ringWritten` vừa nhích lên.
-  const minProbeSamples = Math.floor((config.minProbeMs / 1000) * config.sampleRate);
-  if (to - from < minProbeSamples) {
+  if (to - from < samplesOf(config.minProbeMs)) {
     const oldestAvailable = Math.max(0, ringWritten - RING_SAMPLES + audioData.length);
-    from = Math.max(oldestAvailable, to - minProbeSamples);
+    from = Math.max(oldestAvailable, to - samplesOf(config.minProbeMs));
   }
 
-  const audio = readRing(from, to);
+  if (isCoreBusy(now)) {
+    pending = { from, to, ongoing: false, speechMs };
+    return null;
+  }
+  return cut(from, to, false, speechMs, now);
+}
+
+function isCoreBusy(now: number): boolean {
+  if (awaitingSince !== null && now - awaitingSince < PROBE_TIMEOUT_MS) return true;
+  return now - lastCandidateTime < config.cooldownMs;
+}
+
+function cut(
+  from: number,
+  to: number,
+  ongoing: boolean,
+  speechMs: number,
+  now: number
+): WakeCandidate | null {
+  const audio = readRing(Math.max(0, from), to);
   if (!audio) {
     log('warn', '[WakeWorker] Câu ứng viên đã bị vòng đệm ghi đè, bỏ qua.');
     return null;
   }
-
   lastCandidateTime = now;
-  return { audio, speechMs, peakRms: rms };
+  awaitingSince = now;
+  // Câu cũ còn giữ (core quá hạn không trả lời) đã lỡ: không hỏi lại sau clip mới này.
+  pending = null;
+  return { audio, ongoing, speechMs, peakRms: rmsOf(audio) };
+}
+
+function sendCandidate(candidate: WakeCandidate) {
+  log('info', `[WakeWorker] Cụm ứng viên ${candidate.speechMs.toFixed(0)} ms → gửi core xác minh`);
+  // Chuyển quyền sở hữu buffer thay vì sao chép: câu ứng viên tới 9 s là
+  // 576 KB, cấu trúc sao chép mặc định của postMessage sẽ nhân đôi nó.
+  post(
+    {
+      type: 'candidate',
+      audio: candidate.audio.buffer,
+      ongoing: candidate.ongoing,
+      speechMs: candidate.speechMs,
+      peakRms: candidate.peakRms,
+    },
+    [candidate.audio.buffer]
+  );
 }
 
 // ============================================================================
@@ -336,23 +424,7 @@ self.onmessage = async (event: MessageEvent) => {
       const audioData = new Float32Array(data.audio);
       const candidate = processAudioFrame(audioData);
 
-      if (candidate) {
-        log(
-          'info',
-          `[WakeWorker] Cụm ứng viên ${candidate.speechMs.toFixed(0)} ms → gửi core xác minh`
-        );
-        // Chuyển quyền sở hữu buffer thay vì sao chép: câu ứng viên tới 9 s là
-        // 576 KB, cấu trúc sao chép mặc định của postMessage sẽ nhân đôi nó.
-        post(
-          {
-            type: 'candidate',
-            audio: candidate.audio.buffer,
-            speechMs: candidate.speechMs,
-            peakRms: candidate.peakRms,
-          },
-          [candidate.audio.buffer]
-        );
-      }
+      if (candidate) sendCandidate(candidate);
       break;
     }
 
@@ -374,6 +446,9 @@ self.onmessage = async (event: MessageEvent) => {
 
     case 'reset': {
       lastCandidateTime = 0;
+      awaitingSince = null;
+      pending = null;
+      probedTo = 0;
       // Bỏ luôn audio đang tồn trong vòng đệm. Sau một quãng bị chặn (loa LIVA
       // đang phát), phần còn lại là audio cũ; ghép nó với audio mới tạo ra một
       // bậc năng lượng mà bộ cắt câu đọc thành một cụm giả.
@@ -404,8 +479,14 @@ self.onmessage = async (event: MessageEvent) => {
       // từ chối không được tiếp tục khóa câu “Hey Liva” thật nói ngay sau tiếng
       // TV/người khác. Khi accepted, pipeline sẽ chuyển ACTIVE nên giữ cooldown
       // cũ để tránh một frame trễ tạo probe thứ hai.
+      awaitingSince = null;
+      const waiting = pending;
+      pending = null;
       if (data?.accepted === false) {
         lastCandidateTime = 0;
+        const next =
+          waiting && cut(waiting.from, waiting.to, waiting.ongoing, waiting.speechMs, Date.now());
+        if (next) sendCandidate(next);
       }
       break;
     }

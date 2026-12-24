@@ -6,6 +6,7 @@ import {
   clampWakeSpeechFloor,
   normalizeInputDeviceId,
   readStoredInputDeviceId,
+  readStoredWakeByName,
   readStoredWakeSpeechFloor,
   writeStoredInputDeviceId,
   writeStoredWakeSpeechFloor,
@@ -95,7 +96,14 @@ export interface UseVoicePipelineReturn {
   cupRouteDeviceId: Ref<string | null>;
   /** Chuyển tuyến thoại: sang `cup` thì dừng hẳn track mic OS, về `desktop` thì thu lại. */
   setVoiceRoute: (route: VoiceRoute, deviceId?: string | null) => Promise<void>;
+  /** Bật: luôn nghe để nhận tên gọi. Tắt: micro chỉ mở lúc trò chuyện. */
+  setWakeByName: (enabled: boolean) => Promise<void>;
 }
+
+/** Nút micro đi qua PASSIVE trước khi sang ACTIVE, nên không nhả micro ngay lập tức. */
+export const MIC_IDLE_RELEASE_MS = 1500;
+/** Trần giữ phiên theo loa: lỡ mất tin "loa dứt" thì micro cũng không mở mãi. */
+const SPEAKING_HOLD_MAX_MS = 5 * 60_000;
 
 // Global worker to avoid reloading
 let wakeWordWorker: Worker | null = null;
@@ -258,7 +266,7 @@ function initWorker(): Promise<boolean> {
       } else if (type === 'candidate') {
         // Worker vừa cắt được một cụm ngắn. Nó KHÔNG biết cụm đó là gì — hỏi
         // core. UI chỉ chuyển ACTIVE khi core trả `wake_word_triggered`.
-        sendWakeProbe(new Float32Array(event.data.audio));
+        sendWakeProbe(new Float32Array(event.data.audio), event.data.ongoing === true);
       } else if (type === 'thresholdChanged') {
         if (event.data.threshold !== undefined) {
           wakeWordThreshold.value = clampWakeSpeechFloor(event.data.threshold);
@@ -285,14 +293,14 @@ function sendToWorker(type: string, data?: unknown, transfer?: Transferable[]) {
  * là singleton, khớp thiết kế sẵn có) nhưng `wsRef` nằm trong composable, nên
  * composable đăng ký hàm gửi thật vào đây khi nó dựng xong.
  */
-let wakeProbeSender: ((audio: Float32Array) => void) | null = null;
+let wakeProbeSender: ((audio: Float32Array, stillTalking: boolean) => void) | null = null;
 
-function sendWakeProbe(audio: Float32Array) {
+function sendWakeProbe(audio: Float32Array, stillTalking: boolean) {
   if (!wakeProbeSender) {
     logger.warn('[WakeWord]', 'Có cụm ứng viên nhưng chưa có kết nối core để xác minh — bỏ qua.');
     return;
   }
-  wakeProbeSender(audio);
+  wakeProbeSender(audio, stillTalking);
 }
 
 interface SpeechRecognitionResult {
@@ -515,39 +523,87 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   /** seqId cho khung OP_WAKE_PROBE — đếm riêng với micSeqId. */
   let wakeProbeSeqId = 0;
 
-  wakeProbeSender = (audio: Float32Array) => {
+  /**
+   * Tiếng thu trong lúc core còn đang xác minh. Trúng tên thì đây là phần câu lệnh nói liền sau tên,
+   * phải gửi trước khung mic kế tiếp, nếu không mấy chữ đầu rơi mất.
+   */
+  let heldFrames: Float32Array[] | null = null;
+  const HELD_FRAMES_MAX = 625; // 10 s, khung 16 ms
+  /** Đang gửi nốt phần tiếng giữ lại; khung mic mới xếp hàng sau nó. */
+  let micBacklog: Float32Array[] | null = null;
+  const BACKLOG_BATCH_FRAMES = 64; // ~1 s, dưới trần 32 768 mẫu của voice_mic_chunk
+
+  function finishProbe(accepted: boolean) {
+    const held = heldFrames;
+    heldFrames = null;
+    sendToWorker('probeResult', { accepted });
+    // Đã sang ACTIVE bằng nút micro thì các khung này core có rồi.
+    if (!accepted || state.value !== 'PASSIVE') return;
+    detectedCallback?.();
+    if (held?.length && (state.value as string) === 'ACTIVE') void sendBacklog(held);
+  }
+
+  /**
+   * Gửi từng đoạn một, xong đoạn này mới gửi đoạn sau. Gọi dồn nhiều lệnh cùng lúc thì các lệnh giành
+   * khoá của core không theo thứ tự (đo 60 khung: lần nào cũng đảo), tiếng thành vụn.
+   */
+  async function sendBacklog(frames: Float32Array[]) {
+    micBacklog = frames;
+    while (micBacklog === frames && frames.length && state.value !== 'PASSIVE') {
+      const batch = frames.splice(0, BACKLOG_BATCH_FRAMES);
+      const joined = new Float32Array(batch.reduce((total, frame) => total + frame.length, 0));
+      let at = 0;
+      for (const frame of batch) {
+        joined.set(frame, at);
+        at += frame.length;
+      }
+      await sendMicFrame(joined);
+    }
+    if (micBacklog === frames) micBacklog = null;
+  }
+
+  wakeProbeSender = (audio: Float32Array, stillTalking: boolean) => {
+    heldFrames = [];
     const seqId = wakeProbeSeqId;
     wakeProbeSeqId = (wakeProbeSeqId + 1) >>> 0;
 
     if (isTauriRuntime()) {
       import('@tauri-apps/api/core')
         .then(({ invoke }) => {
-          return invoke<{ matched: boolean; score: number; transcript: string }>('voice_wake_probe', {
-            seqId,
-            samples: Array.from(audio),
-          });
+          return invoke<{ matched: boolean; score: number; transcript: string }>(
+            'voice_wake_probe',
+            {
+              seqId,
+              samples: Array.from(audio),
+              stillTalking,
+            }
+          );
         })
         .then((resp) => {
-          if (!resp) return;
+          if (!resp) {
+            finishProbe(false);
+            return;
+          }
           if (resp.matched) {
             wakeProbeFeedback.value = {
               outcome: 'accepted',
-              score: typeof resp.score === 'number' && Number.isFinite(resp.score) ? resp.score : null,
+              score:
+                typeof resp.score === 'number' && Number.isFinite(resp.score) ? resp.score : null,
               transcript: (resp.transcript || '').trim(),
             };
             logger.info('[WakeWord]', 'Core xác nhận cụm đánh thức:', resp.transcript);
-            sendToWorker('probeResult', { accepted: true });
             if (diagnosticsPanelRef.value) {
               diagnosticsPanelRef.value.style.setProperty(
                 '--confidence-level',
                 wakeConfidencePercent(resp.score)
               );
             }
-            detectedCallback?.();
+            finishProbe(true);
           } else {
             wakeProbeFeedback.value = {
               outcome: 'rejected',
-              score: typeof resp.score === 'number' && Number.isFinite(resp.score) ? resp.score : null,
+              score:
+                typeof resp.score === 'number' && Number.isFinite(resp.score) ? resp.score : null,
               transcript: (resp.transcript || '').trim(),
             };
             logger.info(
@@ -555,7 +611,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
               'Bỏ qua, không phải cụm đánh thức. Nghe ra:',
               resp.transcript || '(không ra chữ)'
             );
-            sendToWorker('probeResult', { accepted: false });
+            finishProbe(false);
             if (diagnosticsPanelRef.value) {
               diagnosticsPanelRef.value.style.setProperty(
                 '--confidence-level',
@@ -564,7 +620,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
             }
           }
         })
-        .catch(() => {});
+        .catch(() => finishProbe(false));
     } else if (wsRef && (wsRef as unknown as { readyState?: number }).readyState === 1) {
       // Chỉ dùng cho unit test giả lập WebSocket ngoài Tauri; không bao giờ chạy trong Tauri (N4).
       (wsRef as unknown as { send: (data: unknown) => void }).send(
@@ -601,14 +657,13 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
         transcript: parsed.payload?.transcript?.trim() ?? '',
       };
       logger.info('[WakeWord]', 'Core xác nhận cụm đánh thức:', parsed.payload?.transcript ?? '');
-      sendToWorker('probeResult', { accepted: true });
       if (diagnosticsPanelRef.value) {
         diagnosticsPanelRef.value.style.setProperty(
           '--confidence-level',
           wakeConfidencePercent(parsed.payload?.score)
         );
       }
-      detectedCallback?.();
+      finishProbe(true);
     } else if (parsed.event === 'wake_probe_rejected') {
       wakeProbeFeedback.value = {
         outcome: 'rejected',
@@ -626,7 +681,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
         'Bỏ qua, không phải cụm đánh thức. Nghe ra:',
         parsed.payload?.transcript || '(không ra chữ)'
       );
-      sendToWorker('probeResult', { accepted: false });
+      finishProbe(false);
       if (diagnosticsPanelRef.value) {
         diagnosticsPanelRef.value.style.setProperty(
           '--confidence-level',
@@ -673,9 +728,56 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     };
   }
 
+  // Tắt gọi tên thì rảnh là nhả micro: không nghe lén trong phòng, và macOS mới nhận "Hey Siri"
+  // (nó bỏ qua câu gọi khi có app khác đang thu).
+  const wakeByName = ref(readStoredWakeByName());
+  let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleRelease: Promise<void> | null = null;
+
+  watch(
+    [state, wakeByName],
+    () => {
+      if (idleReleaseTimer) clearTimeout(idleReleaseTimer);
+      idleReleaseTimer = null;
+      if (wakeByName.value || state.value !== 'PASSIVE') return;
+      idleReleaseTimer = setTimeout(() => {
+        idleReleaseTimer = null;
+        const pending = releaseIdleMic()
+          .catch((err: unknown) =>
+            logger.warn('[VoicePipeline]', 'Failed to release idle microphone:', err)
+          )
+          .finally(() => {
+            if (idleRelease === pending) idleRelease = null;
+          });
+        idleRelease = pending;
+      }, MIC_IDLE_RELEASE_MS);
+    },
+    { flush: 'sync' }
+  );
+
+  async function releaseIdleMic(): Promise<void> {
+    const stopping = stopPipelineInternal(false);
+    const generation = lifecycleGeneration;
+    await stopping;
+    // Dừng pipeline kết thúc luôn worker cắt câu; dựng sẵn cái mới để lần bấm sau không phải chờ.
+    if (generation === lifecycleGeneration) await initWorker();
+  }
+
+  async function setWakeByName(enabled: boolean): Promise<void> {
+    wakeByName.value = enabled;
+    if (enabled) await startPipeline(lastSocketRef ?? undefined);
+  }
+
+  let playbackSince: number | null = null;
+
   function resetActiveTimeout() {
     if (activeTimeoutId) clearTimeout(activeTimeoutId);
     activeTimeoutId = setTimeout(() => {
+      // Chữ về hết từ lâu nhưng loa còn đọc: chưa hết lượt, người dùng vẫn phải ngắt lời được.
+      if (playbackSince !== null && Date.now() - playbackSince < SPEAKING_HOLD_MAX_MS) {
+        resetActiveTimeout();
+        return;
+      }
       if (state.value === 'ACTIVE' || state.value === 'PROCESSING') {
         logger.warn('[VoicePipeline] 15s timeout reached. Returning to PASSIVE.');
         state.value = 'PASSIVE';
@@ -688,6 +790,26 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   const isCupRoute = () => voiceRoute.value === 'cup';
   let resumeOnDesktopReturn = false;
   let lastSocketRef: unknown = null;
+
+  async function sendMicFrame(samples: Float32Array): Promise<void> {
+    const seqId = micSeqId;
+    micSeqId = (micSeqId + 1) >>> 0;
+
+    if (isTauriRuntime()) {
+      await loadTauriInvoke()
+        .then((invoke) => invoke('voice_mic_chunk', { seqId, samples: Array.from(samples) }))
+        .catch(() => {});
+    } else if (wsRef && (wsRef as unknown as { readyState?: number }).readyState === 1) {
+      // Chỉ dùng cho unit test giả lập WebSocket ngoài Tauri; không bao giờ chạy trong Tauri (N4).
+      (wsRef as unknown as { send: (data: unknown) => void }).send(
+        serializeVoiceFrame(
+          OP_MIC_IN,
+          seqId,
+          new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength)
+        )
+      );
+    }
+  }
 
   function startPipeline(ws?: unknown): Promise<void> {
     if (ws !== undefined) lastSocketRef = ws;
@@ -714,6 +836,11 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
   }
 
   async function startPipelineOnce(ws: unknown, generation: number) {
+    // Bấm micro đúng lúc đang nhả: chờ nhả xong, không thì phần dọn dở tắt nhầm micro vừa mở.
+    if (idleRelease) {
+      await idleRelease;
+      if (generation !== lifecycleGeneration) return;
+    }
     wsRef = (ws as WebSocket) ?? null;
     if (!isTauriRuntime() && ws && typeof (ws as WebSocket).addEventListener === 'function') {
       attachCoreListener(ws as WebSocket);
@@ -876,38 +1003,21 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
         //    bộ đếm đó không bao giờ chạy, câu không bao giờ đóng, và không một
         //    cụm ứng viên nào được phát ra. Bản cũ lọc được vì nó suy luận trên
         //    từng khung độc lập, không có khái niệm biên câu.
-        if (state.value === 'PASSIVE' && !isWakeWordMuted(bypassSoftwareMute)) {
+        if (state.value === 'PASSIVE' && wakeByName.value && !isWakeWordMuted(bypassSoftwareMute)) {
           // Sao chép rồi chuyển quyền sở hữu bản sao: `inputData` là buffer của
           // worklet, transfer thẳng nó sẽ tháo mất buffer khỏi nhánh OP_MIC_IN
           // bên dưới.
           const frame = new Float32Array(inputData);
           sendToWorker('audio', { audio: frame.buffer }, [frame.buffer]);
+          if (heldFrames && heldFrames.length < HELD_FRAMES_MAX) {
+            heldFrames.push(new Float32Array(inputData));
+          }
         }
 
         // 2. VALVE: Send mic chunks if ACTIVE or PROCESSING (Full-Duplex Barge-in)
         if (state.value === 'ACTIVE' || state.value === 'PROCESSING') {
-          const seqId = micSeqId;
-          micSeqId = (micSeqId + 1) >>> 0;
-
-          if (isTauriRuntime()) {
-            loadTauriInvoke()
-              .then((invoke) => {
-                invoke('voice_mic_chunk', {
-                  seqId,
-                  samples: Array.from(inputData),
-                }).catch(() => {});
-              })
-              .catch(() => {});
-          } else if (wsRef && (wsRef as unknown as { readyState?: number }).readyState === 1) {
-            // Chỉ dùng cho unit test giả lập WebSocket ngoài Tauri; không bao giờ chạy trong Tauri (N4).
-            (wsRef as unknown as { send: (data: unknown) => void }).send(
-              serializeVoiceFrame(
-                OP_MIC_IN,
-                seqId,
-                new Uint8Array(inputData.buffer, inputData.byteOffset, inputData.byteLength)
-              )
-            );
-          }
+          if (micBacklog) micBacklog.push(new Float32Array(inputData));
+          else void sendMicFrame(inputData);
 
           if (rms >= SILENCE_THRESHOLD) {
             if (!speakerActive) noteUserVoice(); // loa đang phát: tiếng vọng của chính Lyra
@@ -1091,7 +1201,10 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     // Trạng thái chặn tự-nghe là module-scope: pipeline mới không nên thừa hưởng
     // một lần mute còn treo của lần chạy trước.
     speakerActive = false;
+    playbackSince = null;
     wakeWordMutedUntil = 0;
+    heldFrames = null;
+    micBacklog = null;
 
     await releaseAudioResources();
 
@@ -1133,7 +1246,10 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
       if (wasActiveOrStarting || mediaStream !== null || audioContext !== null) {
         await stopPipelineInternal(false);
       }
-      logger.info('[VoicePipeline]', `Switched voice route to cup (${deviceId ?? 'unknown'}) — desktop mic tracks stopped`);
+      logger.info(
+        '[VoicePipeline]',
+        `Switched voice route to cup (${deviceId ?? 'unknown'}) — desktop mic tracks stopped`
+      );
       return;
     }
 
@@ -1142,6 +1258,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     cupRouteDeviceId.value = null;
     if (wasCup && resumeOnDesktopReturn) {
       resumeOnDesktopReturn = false;
+      if (!wakeByName.value) return;
       logger.info('[VoicePipeline]', 'Voice route returned to desktop — resuming desktop microphone capture');
       await startPipeline(lastSocketRef ?? undefined);
     }
@@ -1194,6 +1311,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
 
   /** Loa bắt đầu phát TTS — ngưng nạp mic cho bộ wake-word. */
   function muteWakeWord() {
+    playbackSince ??= Date.now();
     if (!bypassSoftwareMute) {
       speakerActive = true;
     }
@@ -1205,6 +1323,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
    * loa) và cái bậc năng lượng đó lại rất giống một cụm wake-word.
    */
   function unmuteWakeWord() {
+    playbackSince = null;
     speakerActive = false;
     if (!bypassSoftwareMute) {
       wakeWordMutedUntil = Date.now() + WAKE_WORD_ECHO_TAIL_MS;
@@ -1302,6 +1421,7 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     voiceRoute,
     cupRouteDeviceId,
     setVoiceRoute,
+    setWakeByName,
   };
 }
 

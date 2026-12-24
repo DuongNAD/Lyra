@@ -247,6 +247,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
     mockWorkerThrowOnConstruct = false;
     mockWorkletOnConstruct = null;
     localStorage.clear();
+    localStorage.setItem('liva_wake_by_name', '1');
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     delete (globalThis as unknown as Record<string, unknown>).SpeechRecognition;
     delete (globalThis as unknown as Record<string, unknown>).webkitSpeechRecognition;

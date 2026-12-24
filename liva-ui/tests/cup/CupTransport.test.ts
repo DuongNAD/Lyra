@@ -138,7 +138,7 @@ describe('CupTransport.ts', () => {
     expect(states).toEqual(['connecting']);
     const ws = FakeWebSocket.instances[0];
     // Trang khai capability cho cầu nối ngay trên URL.
-    expect(ws.url).toBe('ws://127.0.0.1:9444/ws?caps=emotion_v1');
+    expect(ws.url).toBe('ws://127.0.0.1:9444/ws?caps=emotion_v1&caps=outfit_v1');
     expect(ws.url).not.toContain('token');
     expect(ws.protocols).toEqual(['liva-cup-v1', 'liva-token.a1b2c3d4e5f6']);
     expect(ws.binaryType).toBe('arraybuffer');
@@ -500,5 +500,64 @@ describe('CupTransport.ts', () => {
     expect((tEcho as unknown as InternalTransport).abortPendingConnect).toBeNull();
     tEcho.disconnect();
     expect(echoSpy).not.toHaveBeenCalled();
+  });
+
+  it('(LG04-504-1) wsFactory ném lỗi đồng bộ hoặc ws.onerror không kèm onclose phải trả state về disconnected và bỏ qua onerror của socket cũ', async () => {
+    // 1) wsFactory ném lỗi đồng bộ -> reject, state về 'disconnected', gọi error handler
+    const throwErrorSpy = vi.fn();
+    const tThrow = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: () => {
+        throw new Error('wsFactory boom');
+      },
+    });
+    tThrow.onError(throwErrorSpy);
+    await expect(tThrow.connect()).rejects.toThrow('wsFactory boom');
+    expect(tThrow.state).toBe('disconnected');
+    expect(throwErrorSpy).toHaveBeenCalledTimes(1);
+
+    // 2) ws.onerror khi đang connecting mà không phát onclose -> reject, state về 'disconnected', đóng socket
+    FakeWebSocket.instances = [];
+    const onErrSpy = vi.fn();
+    const tErr = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: (url, protocols) => new FakeWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    tErr.onError(onErrSpy);
+    const pErr = tErr.connect();
+    expect(tErr.state).toBe('connecting');
+    const wsErr = FakeWebSocket.instances[0];
+    wsErr.triggerError();
+    await expect(pErr).rejects.toThrow();
+    expect(tErr.state).toBe('disconnected');
+    expect(wsErr.closed).toBe(true);
+    expect(onErrSpy).toHaveBeenCalledTimes(1);
+
+    // 3) onerror bị gọi muộn từ socket cũ (this.ws !== ws) phải bị bỏ qua
+    FakeWebSocket.instances = [];
+    const staleSpy = vi.fn();
+    const tStale = new WebSocketCupTransport({
+      url: DEFAULT_CUP_BRIDGE_WS_URL,
+      token: 'a1b2c3d4e5f6',
+      webSocketFactory: (url, protocols) => new FakeWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    tStale.onError(staleSpy);
+    const p1 = tStale.connect();
+    const ws1 = FakeWebSocket.instances[0];
+    const capturedOldOnError = ws1.onerror;
+    const p2 = tStale.connect();
+    await expect(p1).rejects.toThrow();
+    const ws2 = FakeWebSocket.instances[1];
+    ws2.triggerOpen();
+    await p2;
+    expect(tStale.state).toBe('connected');
+    staleSpy.mockClear();
+
+    capturedOldOnError?.(new Event('error'));
+    expect(staleSpy).not.toHaveBeenCalled();
+    expect(tStale.state).toBe('connected');
+    tStale.disconnect();
   });
 });

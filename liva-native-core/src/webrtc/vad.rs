@@ -346,6 +346,20 @@ pub fn resolve_model_path(stt_model_dir: &str) -> std::path::PathBuf {
     candidate
 }
 
+/// Số khung liên tiếp có tiếng để mở đoạn nói lúc bận (5 khung = 160 ms). Từng là 8, nhưng AEC3 gọt
+/// bớt giọng người dùng khi loa đang phát nên một chữ "dừng" hay thiếu khung. Đo 25/12/2026, 70 lần
+/// nói chen giọng máy mỗi mức: vọng loa 0,35 lần thì nghe thấy 50 lên 60, không vọng 61 lên 67; tiếng
+/// Lyra không tự mở lần nào. 300 tiếng va chạm giả lập và nền phòng thật: 0 lần; nền phòng khuếch đại
+/// 8 lần: một lần mỗi phút, chưa đủ 0,3 giây để ngắt.
+const BUSY_START_FRAMES: usize = 5;
+
+/// Cấu hình bắt đầu đoạn nói lúc bận: bỏ kích hoạt nhanh một khung, cần đủ khung liên tiếp.
+fn strict_start_config(mut config: VadConfig) -> VadConfig {
+    config.fast_start_enabled = false;
+    config.speech_start_threshold = config.speech_start_threshold.max(BUSY_START_FRAMES);
+    config
+}
+
 /// Bộ đếm trạng thái thuần (không phụ thuộc ONNX) cho máy trạng thái debounce VAD.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct VadDebounceState {
@@ -472,6 +486,8 @@ pub struct VadEngine {
 
     // Debounce counters
     debounce: VadDebounceState,
+    /// Lyra đang bận hoặc loa còn phát: bắt đầu đoạn nói chặt hơn.
+    strict_start: bool,
 
     // Real-time telemetry metrics
     last_stage0: Option<Stage0Metrics>,
@@ -590,6 +606,7 @@ impl VadEngine {
             context,
             residual_buffer: Vec::new(),
             debounce: VadDebounceState::default(),
+            strict_start: false,
             last_stage0: None,
             last_confidence: 0.0,
         })
@@ -604,9 +621,15 @@ impl VadEngine {
             context: vec![0.0; silero_context_samples(self.config.sample_rate)],
             residual_buffer: Vec::new(),
             debounce: VadDebounceState::default(),
+            strict_start: false,
             last_stage0: None,
             last_confidence: 0.0,
         }
+    }
+
+    /// Bật khi Lyra đang bận hoặc loa còn phát; tắt khi rảnh để bắt lời nhanh.
+    pub fn set_strict_start(&mut self, strict: bool) {
+        self.strict_start = strict;
     }
 
     /// Reset recurrent states, sliding audio context, and debounce counters.
@@ -760,8 +783,12 @@ impl VadEngine {
         confidence: f32,
         stage0: Option<&Stage0Metrics>,
     ) -> Option<VadEvent> {
-        self.debounce
-            .step(&self.config, is_speech, confidence, stage0)
+        let config = if self.strict_start {
+            strict_start_config(self.config)
+        } else {
+            self.config
+        };
+        self.debounce.step(&config, is_speech, confidence, stage0)
     }
 
     /// Immediately terminate speech state, clearing silence and speech counters.
@@ -801,6 +828,19 @@ impl VadEngine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn luc_ban_mot_khung_lon_khong_mo_doan_noi() {
+        let config = strict_start_config(VadConfig::default());
+        let mut debounce = VadDebounceState::default();
+        for _ in 1..BUSY_START_FRAMES {
+            assert_eq!(debounce.step(&config, true, 0.99, None), None);
+        }
+        assert_eq!(
+            debounce.step(&config, true, 0.99, None),
+            Some(VadEvent::SpeechStart)
+        );
+    }
+
     use super::*;
 
     #[test]

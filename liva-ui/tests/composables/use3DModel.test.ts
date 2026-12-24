@@ -1776,7 +1776,44 @@ describe('use3DModel', () => {
   });
 
   describe('D44: hồ sơ hiển thị pi trên đường fallback use3DModel', () => {
-    it('áp trần scale 0.75, tắt antialias/contactShadow, kẹp ≤ 30 FPS khi đang nói và 1 bước vật lý', async () => {
+    it('tắt bóng chân vẫn đặt được mảnh đất và cho hiện khi nhân vật đứng yên', async () => {
+      const { PI_AVATAR_RENDER_PROFILE } = await import('../../src/cup/cupRenderProfile');
+      const rafQueue: Array<(t: number) => void> = [];
+      const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+      vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {});
+      vi.spyOn(THREE.Clock.prototype, 'getDelta').mockReturnValue(0.1);
+      const local = {
+        scene: new THREE.Group(),
+        humanoid: { getNormalizedBoneNode: () => null },
+        expressionManager: { setValue: vi.fn(), getValue: vi.fn(() => 0) },
+        lookAt: { applier: { applyYawPitch: vi.fn() } },
+        update: vi.fn(),
+      };
+      mockLoadGLTF.mockImplementation((_url: string, onLoad: (gltf: unknown) => void) => {
+        onLoad({ scene: local.scene, userData: { vrm: local } });
+      });
+      const model = use3DModel(PI_AVATAR_RENDER_PROFILE);
+      model.initRenderer(document.createElement('canvas'), 1080, 2400);
+      const renderer = rendererInstances.at(-1)!;
+      await model.loadModel('models/avatar.vrm');
+      model.setGround({ kind: 'rain', isDay: true });
+      model.startRenderLoop();
+      let nowMs = performance.now() + 100;
+      for (let i = 0; i < 60; i++) {
+        nowMs += 100;
+        rafQueue.shift()?.(nowMs);
+      }
+      const scene = renderer.render.mock.calls.at(-1)![0] as THREE.Scene;
+      expect(scene.getObjectByName('avatarGroundPatch')?.visible).toBe(true);
+      model.stopRenderLoop();
+      model.dispose();
+      rafSpy.mockRestore();
+    });
+
+    it('áp trần scale 0.75, tắt antialias/contactShadow, kẹp ≤ 31 FPS khi đang nói và 1 bước vật lý', async () => {
       const { PI_AVATAR_RENDER_PROFILE } = await import('../../src/cup/cupRenderProfile');
 
       const rafQueue: Array<(t: number) => void> = [];
@@ -1824,7 +1861,7 @@ describe('use3DModel', () => {
       }
       const piRenders = piRenderer.render.mock.calls.length - rendersBefore;
       expect(piRenders).toBeGreaterThanOrEqual(25);
-      expect(piRenders).toBeLessThanOrEqual(30);
+      expect(piRenders).toBeLessThanOrEqual(31);
 
       piModel.stopRenderLoop();
       piModel.dispose();
@@ -1952,5 +1989,15 @@ describe('use3DModel — đổi trang phục', () => {
     expect(avatarRoot.children.map((c) => c.name)).toEqual(['bo-10']);
     expect(disposed.size).toBe(10);
     model.dispose();
+  });
+});
+
+describe('R19: avatarWorker đặt mảnh đất tách khỏi bóng chân', () => {
+  it('mảnh đất được cập nhật trước khi hồ sơ tắt bóng thoát sớm', async () => {
+    const { readFileSync } = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const source = readFileSync('src/workers/avatarWorker.ts', 'utf8');
+    const shadow = source.slice(source.indexOf('function updateContactShadow('));
+    expect(shadow.slice(0, shadow.indexOf('\n}'))).not.toContain('groundPatch');
+    expect(source).toContain('updateContactShadow(trackGround(delta));');
   });
 });

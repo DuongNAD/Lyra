@@ -10,6 +10,7 @@
 import type { BrainState } from './bodyLinkCodec';
 import type { CupRenderProfileName } from './cupRenderProfile';
 import { parseCupTimerDetail } from '../composables/useTimerNotifications';
+import { isCupWeatherDetail } from './cupWeather';
 
 /** Độ phân giải màn AMOLED dọc chuẩn của Cốc (DFR1262). */
 export const CUP_DISPLAY_WIDTH_PX = 1080;
@@ -131,7 +132,7 @@ export function extractCupSubtitleFromStateDetail(
     return null;
   }
   // `cup_announce` là nhãn máy của lõi (âm báo), không phải lời để hiện.
-  if (parseCupTimerDetail(detail) !== null || detail === 'cup_announce') {
+  if (parseCupTimerDetail(detail) !== null || detail === 'cup_announce' || isCupWeatherDetail(detail)) {
     return null;
   }
   const normalized = detail.replace(/\s+/g, ' ').trim();

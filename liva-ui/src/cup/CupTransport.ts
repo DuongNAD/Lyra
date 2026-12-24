@@ -29,6 +29,8 @@ import {
 } from './cupPairQr';
 
 export const DEFAULT_CUP_BRIDGE_WS_URL = 'ws://127.0.0.1:9444/ws';
+/** Trang biết thay đồ (`cup_set_outfit`) và nhớ bộ đang mặc. */
+export const CAPABILITY_OUTFIT = 'outfit_v1';
 export const CUP_WS_SUBPROTOCOL = 'liva-cup-v1';
 export const CUP_WS_TOKEN_SUBPROTOCOL_PREFIX = 'liva-token.';
 export const CUP_SESSION_TOKEN_META_NAME = 'liva-cup-token';
@@ -49,10 +51,12 @@ const OUTBOUND_CONTROL_TYPES = new Set([
   'mcp_ui_response',
   'pairing_wake_detected',
   'pairing_camera_cancel',
+  'outfit_changed',
 ]);
 
 export const CUP_MCP_UI_ACTIONS = [
   'set_expression',
+  'set_outfit',
   'camera_notice',
   'capture_frame',
   'get_ui_status',
@@ -153,7 +157,14 @@ export interface CupControlOfflineCommandResultInbound {
   timer_state?: string | null;
 }
 
+/** Bộ đồ `liva-cup-bridge` nhớ hộ (nhân vật → id bộ), gửi một lần khi trang nối vào. */
+export interface CupControlOutfitMemoryInbound {
+  type: 'outfit_memory';
+  selection: Record<string, string>;
+}
+
 export type CupControlInbound =
+  | CupControlOutfitMemoryInbound
   | CupControlStatusInbound
   | CupControlPairingResultInbound
   | CupControlErrorInbound
@@ -183,6 +194,7 @@ export type CupControlOutbound =
   | { type: 'reconnect' }
   | { type: 'pairing_wake_detected' }
   | { type: 'pairing_camera_cancel' }
+  | { type: 'outfit_changed'; selection: Record<string, string> }
   | CupControlMcpUiResponseOutbound;
 
 export type Unsubscribe = () => void;
@@ -329,6 +341,12 @@ export function isCupControlInbound(value: unknown): value is CupControlInbound 
         typeof obj.ok === 'boolean' &&
         typeof obj.text === 'string'
       );
+    case 'outfit_memory':
+      return (
+        obj.selection !== null &&
+        typeof obj.selection === 'object' &&
+        Object.values(obj.selection).every((id) => typeof id === 'string')
+      );
     default:
       return false;
   }
@@ -379,8 +397,9 @@ export class WebSocketCupTransport implements CupTransport {
     const baseUrl = options.url ?? DEFAULT_CUP_BRIDGE_WS_URL;
     const parsed = validateLoopbackWsUrl(baseUrl);
     this.token = (options.token ?? '').trim();
-    // Cầu nối chỉ xin lõi khung cảm xúc khi trang khai; cầu đời cũ bỏ qua tham số.
+    // Cầu nối chỉ xin lõi khung cảm xúc, chỉ gửi bộ đồ đã nhớ khi trang khai; cầu đời cũ bỏ qua tham số.
     parsed.searchParams.set('caps', CAPABILITY_EMOTION);
+    parsed.searchParams.append('caps', CAPABILITY_OUTFIT);
     this.url = parsed.toString();
     this.wsFactory =
       options.webSocketFactory ??
@@ -438,8 +457,18 @@ export class WebSocketCupTransport implements CupTransport {
           reject(err);
         }
       };
-      const ws = this.wsFactory(this.url, protocols);
-      ws.binaryType = 'arraybuffer';
+      let ws: WebSocket;
+      try {
+        ws = this.wsFactory(this.url, protocols);
+        ws.binaryType = 'arraybuffer';
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.ws = null;
+        this.setState('disconnected');
+        this.emitError(error);
+        settleReject(error);
+        return;
+      }
       this.ws = ws;
       this.abortPendingConnect = (abortErr: Error) => {
         settleReject(abortErr);
@@ -496,7 +525,21 @@ export class WebSocketCupTransport implements CupTransport {
       };
 
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         const err = new Error('Lỗi kết nối WebSocket tới liva-cup-bridge');
+        if (this._state === 'connecting') {
+          this.ws = null;
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          this.setState('disconnected');
+          try {
+            ws.close();
+          } catch {
+            // Bỏ qua lỗi khi đóng socket đã lỗi
+          }
+        }
         this.emitError(err);
         settleReject(err);
       };

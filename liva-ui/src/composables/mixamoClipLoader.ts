@@ -144,7 +144,7 @@ export function loadAvatarClip(path: string, targetVrm: VRM): Promise<Retargeted
 }
 
 /** Chờ vẽ xong một khung. Cửa sổ bị ẩn thì `requestAnimationFrame` không chạy, nên có hạn chờ. */
-function nextFrame(): Promise<void> {
+export function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, 50);
     if (typeof requestAnimationFrame !== "function") return;

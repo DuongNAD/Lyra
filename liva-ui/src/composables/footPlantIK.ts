@@ -541,7 +541,11 @@ export class StandingFootPlant {
     const speed = dt > 0 ? Math.hypot(ankle.x - foot.want.x, ankle.z - foot.want.z) / dt : 0;
     const offset = foot.pos.clone().sub(foot.want);
     foot.want.copy(ankle);
-    foot.floor = Math.min(ankle.y, foot.floor + FLOOR_RISE_M_PER_S * size * dt);
+    const other = feet[1 - index];
+    // Chân kia đứng vững và thấp hơn hẳn thì chân này nhấc thật: sàn không nhích theo, không thì nhấc
+    // vài giây là bị neo lại giữa động tác.
+    const raised = foot.free && !other.free && ankle.y - other.floor > LAND_M * size;
+    foot.floor = Math.min(ankle.y, foot.floor + (raised ? 0 : FLOOR_RISE_M_PER_S * size * dt));
     const height = ankle.y - foot.floor;
     const gap = Math.hypot(ankle.x - foot.pos.x, ankle.z - foot.pos.z);
     if (gap > 0.8 * size) {
@@ -584,7 +588,6 @@ export class StandingFootPlant {
     foot.pos.y = ankle.y;
     const off = gap > STEP_TRIGGER_M * size || foot.quat.angleTo(quat) > STEP_TRIGGER_YAW;
     foot.waited = off ? foot.waited + dt : 0;
-    const other = feet[1 - index];
     if (!off || other.step >= 0 || other.free) return;
     // Cả hai cùng lệch thì chân lệch nhiều hơn bước trước.
     const otherGap = Math.hypot(other.want.x - other.pos.x, other.want.z - other.pos.z);

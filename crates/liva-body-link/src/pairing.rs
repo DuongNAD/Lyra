@@ -39,6 +39,8 @@ pub enum PairingError {
     ServerRejected,
     #[error("vân tay chứng chỉ máy chủ trả về không khớp phiên TLS hiện tại")]
     FingerprintMismatch,
+    #[error("địa chỉ máy chủ ghép đôi không hợp lệ: {0}")]
+    InvalidHost(String),
 }
 
 /// Hồ sơ thiết bị đã ghép đôi lưu ở phía LIVA (`token_sha256` + `client_cert_sha256`).
@@ -94,6 +96,48 @@ pub fn normalize_pairing_code(input: &str) -> Result<Zeroizing<String>, PairingE
     }
 }
 
+fn format_pairing_host(host: &str) -> Result<String, PairingError> {
+    if host.is_empty() || host.len() > 255 {
+        return Err(PairingError::InvalidHost(
+            "host rỗng hoặc vượt quá 255 byte".to_string(),
+        ));
+    }
+    if host.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                '&' | '#' | '?' | '/' | '@' | '%' | '\\' | '\'' | '"' | '<' | '>'
+            )
+    }) {
+        return Err(PairingError::InvalidHost(
+            "host chứa ký tự điều khiển, khoảng trắng hoặc ký tự đặc biệt URI".to_string(),
+        ));
+    }
+    if host.starts_with('[') || host.ends_with(']') {
+        let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+            return Err(PairingError::InvalidHost(
+                "ngoặc vuông IPv6 không cân xứng".to_string(),
+            ));
+        };
+        if inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(PairingError::InvalidHost(
+                "địa chỉ IPv6 trong ngoặc vuông không hợp lệ".to_string(),
+            ));
+        }
+        return Ok(host.to_string());
+    }
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Ok(format!("[{host}]"));
+    }
+    if host.contains(':') {
+        return Err(PairingError::InvalidHost(
+            "host chứa ':' nhưng không phải địa chỉ IPv6 hợp lệ".to_string(),
+        ));
+    }
+    Ok(host.to_string())
+}
+
 /// Dựng URI mã QR theo đúng `10-body-link-spec.md §6.3`.
 pub fn format_pairing_qr_uri(
     host: &str,
@@ -101,9 +145,10 @@ pub fn format_pairing_qr_uri(
     fp_liva: &CertFingerprint,
     code: &str,
 ) -> Result<String, PairingError> {
+    let formatted_host = format_pairing_host(host)?;
     let normalized = normalize_pairing_code(code)?;
     Ok(format!(
-        "liva-pair://v1?host={host}&port={port}&fp={}&code={}",
+        "liva-pair://v1?host={formatted_host}&port={port}&fp={}&code={}",
         fingerprint_to_hex(fp_liva),
         normalized.as_str()
     ))
@@ -662,5 +707,39 @@ mod tests {
         let err_srv =
             ServerPairingSession::respond("123-456", fake_fp(0x11), fake_fp(0x22), &bad_start);
         assert!(matches!(err_srv, Err(PairingError::InvalidMessage(_))));
+    }
+
+    #[test]
+    fn ld07_06_format_pairing_qr_uri_brackets_ipv6_and_rejects_query_injection() {
+        let fp = fake_fp(0xab);
+
+        let v6 = format_pairing_qr_uri("::1", 9443, &fp, "123-456")
+            .expect("IPv6 hợp lệ phải tạo được URI");
+        assert!(
+            v6.contains("host=[::1]&port=9443"),
+            "LD07-06: IPv6 phải được bọc trong [], nhận: {v6}"
+        );
+        let v6_bracketed = format_pairing_qr_uri("[::1]", 9443, &fp, "123-456")
+            .expect("IPv6 đã bọc [] phải được giữ nguyên");
+        assert!(v6_bracketed.contains("host=[::1]&port=9443"));
+        let v4 = format_pairing_qr_uri("192.168.1.5", 9443, &fp, "123-456")
+            .expect("IPv4 hợp lệ phải thành công");
+        assert!(v4.contains("host=192.168.1.5&port=9443"));
+
+        for bad_host in [
+            "",
+            "192.168.1.5&code=000000",
+            "host#frag",
+            "host?x=1",
+            "host with space",
+            "host\nline",
+            "host:8080",
+            "[not-ipv6]",
+        ] {
+            assert!(
+                format_pairing_qr_uri(bad_host, 9443, &fp, "123-456").is_err(),
+                "LD07-06: host độc hại {bad_host:?} phải bị từ chối"
+            );
+        }
     }
 }

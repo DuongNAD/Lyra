@@ -103,11 +103,20 @@ impl fmt::Display for RiskTier {
 pub fn canonicalize_json(val: &serde_json::Value) -> String {
     match val {
         serde_json::Value::Object(map) => {
-            let mut entries: Vec<_> = map.iter().collect();
-            entries.sort_by_key(|(k, _)| *k);
+            let mut entries: Vec<(String, &str, &serde_json::Value)> = map
+                .iter()
+                .map(|(k, v)| (k.nfc().collect::<String>(), k.as_str(), v))
+                .collect();
+            entries.sort_by(|(a_nfc, a_raw, _), (b_nfc, b_raw, _)| {
+                a_nfc.cmp(b_nfc).then_with(|| a_raw.cmp(b_raw))
+            });
             let parts: Vec<String> = entries
                 .into_iter()
-                .map(|(k, v)| format!("\"{}\":{}", k, canonicalize_json(v)))
+                .map(|(k, _, v)| {
+                    let escaped_key =
+                        serde_json::to_string(&k).unwrap_or_else(|_| format!("{k:?}"));
+                    format!("{}:{}", escaped_key, canonicalize_json(v))
+                })
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
@@ -116,8 +125,8 @@ pub fn canonicalize_json(val: &serde_json::Value) -> String {
             format!("[{}]", parts.join(","))
         }
         serde_json::Value::String(s) => {
-            let nfc: String = s.trim().nfc().collect();
-            serde_json::to_string(&nfc).unwrap_or_else(|_| format!("\"{}\"", s))
+            let nfc: String = s.nfc().collect();
+            serde_json::to_string(&nfc).unwrap_or_else(|_| format!("{nfc:?}"))
         }
         other => other.to_string(),
     }
@@ -285,50 +294,65 @@ impl PolicyEngine {
             return RiskTier::R4;
         }
 
-        // 2. Known Safe Read-Only tools (explicit whitelist) -> R0
-        if matches_prefix("read_markdown")
-            || matches_prefix("search_vault")
-            || matches_prefix("get_weather")
-            || matches_prefix("get_memory_data")
-            || matches_prefix("get_config")
-            || matches_prefix("ping")
-            || matches_prefix("system_status")
-            || matches_prefix("list_tasks")
-            || matches_prefix("mcp:list_tools")
-            || matches_prefix("mcp_client:list_servers")
-            || matches_prefix("mcp_client:list_tools")
-            || matches_prefix("vision:status")
-            || matches_prefix("voice:status")
-            || matches_prefix("consent:get_status")
-            || matches_prefix("memory:get")
-            || matches_prefix("memory:search")
-            || matches_prefix("memory:conflict_list")
-        {
-            return RiskTier::R0;
-        }
+        // Only bare internal tool names or explicit `native/<tool>` may match R0/R1/R2 allowlists,
+        // and only by exact equality (never prefix or untrusted MCP server stripping).
+        let internal_name: Option<&str> = match full.split_once('/') {
+            None => Some(full.as_str()),
+            Some(("native", tool)) if !tool.contains('/') => Some(tool),
+            Some(_) => None,
+        };
 
-        // 3. Known Safe Reversible local state adjustments (explicit whitelist) -> R1
-        if matches_prefix("control_volume")
-            || matches_prefix("control_media")
-            || matches_prefix("toggle_light")
-            || matches_prefix("adjust_room_lighting")
-            || matches_prefix("set_volume")
-            || matches_prefix("set_brightness")
-            || matches_prefix("play_pause")
-            || matches_prefix("next_track")
-            || matches_prefix("previous_track")
-            || matches_prefix("stop_media")
-            || matches_prefix("control_smarthome")
-        {
-            return RiskTier::R1;
-        }
+        if let Some(exact) = internal_name {
+            // 2. Known Safe Read-Only tools (explicit exact allowlist) -> R0
+            if matches!(
+                exact,
+                "read_markdown"
+                    | "search_vault"
+                    | "get_weather"
+                    | "get_memory_data"
+                    | "get_config"
+                    | "ping"
+                    | "system_status"
+                    | "list_tasks"
+                    | "mcp:list_tools"
+                    | "mcp_client:list_servers"
+                    | "mcp_client:list_tools"
+                    | "vision:status"
+                    | "voice:status"
+                    | "consent:get_status"
+                    | "memory:get"
+                    | "memory:get_fact"
+                    | "memory:get_facts"
+                    | "memory:get_conversation"
+                    | "memory:search"
+                    | "memory:search_hybrid"
+                    | "memory:conflict_list"
+            ) {
+                return RiskTier::R0;
+            }
 
-        // 4. Standing Grants (pre-authorized bounded actions) -> R2
-        if matches_prefix("standing_grant")
-            || matches_prefix("periodic_sync")
-            || matches_prefix("batch_read")
-        {
-            return RiskTier::R2;
+            // 3. Known Safe Reversible local state adjustments (explicit exact allowlist) -> R1
+            if matches!(
+                exact,
+                "control_volume"
+                    | "control_media"
+                    | "toggle_light"
+                    | "adjust_room_lighting"
+                    | "set_volume"
+                    | "set_brightness"
+                    | "play_pause"
+                    | "next_track"
+                    | "previous_track"
+                    | "stop_media"
+                    | "control_smarthome"
+            ) {
+                return RiskTier::R1;
+            }
+
+            // 4. Standing Grants (pre-authorized bounded actions, exact allowlist) -> R2
+            if matches!(exact, "standing_grant" | "periodic_sync" | "batch_read") {
+                return RiskTier::R2;
+            }
         }
 
         // 5. Tier R3: External Side Effects & Mutating actions
@@ -519,5 +543,98 @@ mod tests {
         let (vis_invis, has_inv) = visualize_invisible_chars(input_invis);
         assert!(has_inv);
         assert_eq!(vis_invis, "secret[ZWSP]text[RLO]attack[BOM]");
+    }
+
+    #[test]
+    fn lg08_ld10b_01_classify_tool_prefix_whitelist_must_not_bypass_r3() {
+        let cases = [
+            "ping/shell_exec",
+            "evil_mcp/ping",
+            "evil_mcp/read_markdown",
+            "ping_delete_database",
+            "control_volume/rm_rf",
+            "batch_read/delete_database",
+            "read_markdown_and_exfil",
+        ];
+        for tool in cases {
+            assert_eq!(
+                PolicyEngine::classify_tool(tool),
+                RiskTier::R3,
+                "Tool '{tool}' must NOT be downgraded below R3 by prefix/leaf whitelist"
+            );
+        }
+    }
+
+    #[test]
+    fn lg08_ld10b_02_canonicalize_json_escapes_keys_and_preserves_whitespace() {
+        let single_key = serde_json::json!({ "a\":\"1\",\"b": "2" });
+        let two_keys = serde_json::json!({ "a": "1", "b": "2" });
+        assert_ne!(
+            canonicalize_json(&single_key),
+            canonicalize_json(&two_keys),
+            "Escaped object keys must not collide with distinct multi-key objects"
+        );
+        assert_ne!(
+            compute_canonical_args_hash(&single_key),
+            compute_canonical_args_hash(&two_keys),
+            "BLAKE3 args hash must differ for distinct JSON objects"
+        );
+
+        let a = serde_json::json!({ "path": "a" });
+        let b = serde_json::json!({ "path": "  a  " });
+        assert_ne!(
+            compute_canonical_args_hash(&a),
+            compute_canonical_args_hash(&b),
+            "Meaningful surrounding whitespace in args must not collide"
+        );
+    }
+
+    #[test]
+    fn lg08_ld20_536_3_classify_tool_allows_exact_native_and_memory_read_tools() {
+        assert_eq!(PolicyEngine::classify_tool("native/ping"), RiskTier::R0);
+        assert_eq!(
+            PolicyEngine::classify_tool("native/read_markdown"),
+            RiskTier::R0
+        );
+        assert_eq!(
+            PolicyEngine::classify_tool("native/control_volume"),
+            RiskTier::R1
+        );
+        assert_eq!(
+            PolicyEngine::classify_tool("native/batch_read"),
+            RiskTier::R2
+        );
+        assert_eq!(PolicyEngine::classify_tool("native/a/ping"), RiskTier::R3);
+        assert_eq!(PolicyEngine::classify_tool("memory:get_fact"), RiskTier::R0);
+        assert_eq!(
+            PolicyEngine::classify_tool("memory:get_facts"),
+            RiskTier::R0
+        );
+        assert_eq!(
+            PolicyEngine::classify_tool("memory:get_conversation"),
+            RiskTier::R0
+        );
+        assert_eq!(
+            PolicyEngine::classify_tool("memory:search_hybrid"),
+            RiskTier::R0
+        );
+    }
+
+    #[test]
+    fn lg08_ld20_536_3_canonicalize_json_nfd_nfc_key_collision_deterministic() {
+        let mut map = serde_json::Map::new();
+        map.insert("e\u{0301}".to_string(), serde_json::json!(1));
+        map.insert("\u{00e9}".to_string(), serde_json::json!(2));
+        let both = serde_json::Value::Object(map);
+        let single = serde_json::json!({ "\u{00e9}": 2 });
+
+        let c1 = canonicalize_json(&both);
+        let c2 = canonicalize_json(&both);
+        assert_eq!(c1, c2);
+        assert_ne!(
+            compute_canonical_args_hash(&both),
+            compute_canonical_args_hash(&single),
+            "NFD+NFC colliding keys must not silently drop an entry or collide with single-key object"
+        );
     }
 }

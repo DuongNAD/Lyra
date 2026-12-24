@@ -220,6 +220,7 @@ CHROMIUM_BIN="$(find_chromium)"
 
 CHROMIUM_ARGS=(
   --kiosk
+  --force-dark-mode # nền chờ của Chromium màu đen, không chớp trắng lúc mở
   --ozone-platform=wayland
   --noerrdialogs
   --disable-infobars
@@ -260,7 +261,7 @@ if [[ -n "$USE_ANGLE_BACKEND" ]]; then
 fi
 
 if [[ -n "$REMOTE_DEBUG_PORT" ]]; then
-  if [[ ! "$REMOTE_DEBUG_PORT" =~ ^[0-9]+$ ]] || (( REMOTE_DEBUG_PORT < 1024 || REMOTE_DEBUG_PORT > 65535 )); then
+  if [[ ! "$REMOTE_DEBUG_PORT" =~ ^[1-9][0-9]{3,4}$ ]] || (( 10#$REMOTE_DEBUG_PORT < 1024 || 10#$REMOTE_DEBUG_PORT > 65535 )); then
     echo "[error] LIVA_CUP_REMOTE_DEBUG_PORT phải là cổng 1024–65535 (nhận: '$REMOTE_DEBUG_PORT')" >&2
     exit 2
   fi

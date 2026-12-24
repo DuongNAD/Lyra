@@ -7,6 +7,7 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::mtmd::{
     MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText, mtmd_default_marker,
 };
+use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
@@ -951,6 +952,11 @@ pub struct LlamaRouterManager {
     /// API). Người gọi đặt trường này trong lúc giữ khoá, và
     /// `generate_completion` lấy ra bằng `take()` ngay đầu lượt sinh.
     pub request_max_tokens: Option<usize>,
+    /// Số token model được nghĩ ngầm trước khi đáp ở lượt sắp sinh. Người gọi đặt khi giữ khoá;
+    /// `generate_budgeted_completion*` lấy ra bằng `take()`. Chỉ có tác dụng với Gemma 4.
+    pub think_budget: Option<usize>,
+    /// Phần nghĩ đã mở sẵn ở đuôi prompt của lượt sắp sinh.
+    thinking: Option<Thinking>,
     /// N25: dấu vết prefill trước; lượt sinh kế tiếp lấy ra (`take`) để log số
     /// token dùng lại nhờ nó.
     pub ahead_mark: Option<AheadMark>,
@@ -1101,6 +1107,107 @@ pub fn check_prompt_fits(prompt_tokens_len: usize, n_ctx: usize) -> Result<(), S
 
 /// Trần token cho câu trả lời chọn tool có grammar (`TOOL: n` + `ARGS: {...}`).
 pub const TOOL_SELECTION_MAX_TOKENS: usize = 256;
+
+/// Số token nghĩ ngầm cho câu khó. Đo 24/12/2026 trên Gemma 4 E4B, 40 câu nhiều bước có đáp số:
+/// đáp thẳng đúng 27,5%, nghĩ tối đa 160 token đúng 85%.
+pub const THINK_TOKENS_DEFAULT: usize = 160;
+
+const THINK_OPEN: &str = "<|channel>thought\n";
+const THINK_CHANNEL: &str = "<|channel>";
+const THINK_CLOSE: &str = "<channel|>";
+/// Mồi cho phần nghĩ ngắn lại. Không có câu này thì model viết dàn ý dài và hết phần được nghĩ
+/// trước khi tính xong.
+const THINK_HINT: &str = "Tính thật ngắn, chỉ ghi phép tính:\n";
+
+/// `LIVA_THINK_TOKENS`: số token nghĩ cho câu khó; `0` là tắt.
+pub fn think_tokens_from(env_value: Option<&str>) -> Option<usize> {
+    let tokens = env_value
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(THINK_TOKENS_DEFAULT);
+    (tokens > 0).then_some(tokens)
+}
+
+/// Phần được nghĩ của lượt này. Chỉ câu phải tính mới được nghĩ: trên 216 câu thường ngày
+/// (24/12/2026), nghĩ trước câu giải thích hay câu soạn thảo không đúng hơn mà chậm thêm 1,5 giây.
+pub fn think_budget_for(question: &str, do_kho: crate::agent::graph::DoKho) -> Option<usize> {
+    crate::agent::graph::can_nghi(question, do_kho)
+        .then(|| think_tokens_from(std::env::var("LIVA_THINK_TOKENS").ok().as_deref()))
+        .flatten()
+}
+
+/// Model đang nạp có kênh nghĩ mà `think_budget` dùng được.
+pub fn can_think() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    super::prompt::GEMMA4_MARKERS.load(Relaxed) && !super::prompt::CHATML.load(Relaxed)
+}
+
+/// Giữ phần nghĩ trong giới hạn, để lượt nào cũng có câu trả lời.
+#[derive(Debug, Clone, Copy)]
+struct Thinking {
+    budget: usize,
+    /// Số token đã nghĩ; không tính vào trần độ dài câu trả lời.
+    used: usize,
+    /// Dấu mở phần nghĩ. Cấm model tự sinh: bị ép đóng rồi nó hay mở lại, và lượt đó không có
+    /// chữ nào cho người dùng.
+    open: LlamaToken,
+    close: LlamaToken,
+}
+
+impl Thinking {
+    /// Đóng phần nghĩ khi đã hết số token, hoặc khi model định kết thúc mà chưa đáp gì.
+    fn steer(&mut self, sampled: LlamaToken, ends_turn: bool, in_thought: bool) -> LlamaToken {
+        if !in_thought {
+            return sampled;
+        }
+        let out_of_budget = self.used >= self.budget;
+        self.used += 1;
+        if ends_turn || out_of_budget {
+            self.close
+        } else {
+            sampled
+        }
+    }
+}
+
+/// Chữ của một token. Dấu đóng phần nghĩ là token điều khiển, có bản GGUF không in ra chữ; bị ép
+/// đóng giữa một ký tự nhiều byte thì bỏ các byte còn dở để không dính vào câu trả lời.
+fn piece_text(
+    model: &LlamaModel,
+    token: LlamaToken,
+    thinking: Option<Thinking>,
+    decoder: &mut encoding_rs::Decoder,
+) -> String {
+    if thinking.is_some_and(|t| t.close == token) {
+        *decoder = encoding_rs::UTF_8.new_decoder();
+        return THINK_CLOSE.to_string();
+    }
+    model
+        .token_to_piece(token, decoder, false, None)
+        .unwrap_or_default()
+}
+
+fn reply_sampler(
+    model: &LlamaModel,
+    thinking: Option<Thinking>,
+    temperature: f32,
+    top_p: f32,
+) -> LlamaSampler {
+    match thinking {
+        Some(t) => super::sampler::create_sampler_without(model, t.open, temperature, top_p),
+        None => super::sampler::create_sampler(temperature, top_p),
+    }
+}
+
+/// Bộ lọc nhìn đuôi prompt để biết model đang nghĩ; câu mồi [`THINK_HINT`] che mất dấu đó.
+fn visible_filter(prompt: &str) -> super::output_filter::VisibleOutputFilter {
+    let tail = prompt.strip_suffix(THINK_HINT).unwrap_or(prompt);
+    super::output_filter::VisibleOutputFilter::from_prompt_tail(tail)
+}
+
+fn reasoning_splitter(prompt: &str) -> super::output_filter::ReasoningStreamSplitter {
+    let tail = prompt.strip_suffix(THINK_HINT).unwrap_or(prompt);
+    super::output_filter::ReasoningStreamSplitter::from_prompt_tail(tail)
+}
 
 /// N14: Trần số token sinh cho một lượt.
 ///
@@ -1404,6 +1511,8 @@ impl LlamaRouterManager {
             can_shift_kv: false,
             warm_up_token_count: 0,
             request_max_tokens: None,
+            think_budget: None,
+            thinking: None,
             ahead_mark: None,
             pending_dropped_slice_ids: Vec::new(),
             warmed_persona_tokens: None,
@@ -1968,6 +2077,8 @@ impl LlamaRouterManager {
     {
         use super::prompt::dynamic_prompt::{ContextTokenBudget, DynamicPromptAssembler};
 
+        let think_budget = self.think_budget.take();
+
         #[cfg(test)]
         {
             if let Some(stub) = self.test_dual_channel_stub.take() {
@@ -2038,7 +2149,38 @@ impl LlamaRouterManager {
         )
         .map_err(|error| error.to_string())?;
         self.pending_dropped_slice_ids = compiled.dropped_slice_ids.clone();
-        self.generate_completion(&compiled.prompt, temperature, top_p, token_callback)
+        let prompt = self.open_thinking(compiled.prompt, think_budget);
+        self.generate_completion(&prompt, temperature, top_p, token_callback)
+    }
+
+    /// Mở sẵn phần nghĩ ở đuôi prompt. Trả lại prompt nguyên vẹn nếu model không phải Gemma 4 hoặc
+    /// prompt đã quá dài.
+    fn open_thinking(&mut self, prompt: String, budget: Option<usize>) -> String {
+        let (Some(budget), Some(engine), true) = (budget, self.engine.as_ref(), can_think()) else {
+            return prompt;
+        };
+        let marker = |text| match engine.model.str_to_token(text, AddBos::Never) {
+            Ok(tokens) if tokens.len() == 1 => Some(tokens[0]),
+            _ => None,
+        };
+        let (Some(open), Some(close)) = (marker(THINK_CHANNEL), marker(THINK_CLOSE)) else {
+            return prompt;
+        };
+        let opened = format!("{prompt}{THINK_OPEN}{THINK_HINT}");
+        let fits = engine
+            .model
+            .str_to_token(&opened, AddBos::Always)
+            .is_ok_and(|tokens| check_prompt_fits(tokens.len() + budget, self.n_ctx).is_ok());
+        if !fits {
+            return prompt;
+        }
+        self.thinking = Some(Thinking {
+            budget,
+            used: 0,
+            open,
+            close,
+        });
+        opened
     }
 
     /// Compile, measure and evict history using dynamic token budgeting with dual-channel CoT streaming.
@@ -2138,6 +2280,8 @@ impl LlamaRouterManager {
     {
         use super::prompt::dynamic_prompt::{ContextTokenBudget, DynamicPromptAssembler};
 
+        let think_budget = self.think_budget.take();
+
         #[cfg(test)]
         {
             self.last_observed_generation = Some((temperature, top_p, self.request_max_tokens));
@@ -2214,7 +2358,8 @@ impl LlamaRouterManager {
         )
         .map_err(|error| error.to_string())?;
         self.pending_dropped_slice_ids = compiled.dropped_slice_ids.clone();
-        self.generate_completion_dual_channel(&compiled.prompt, temperature, top_p, token_callback)
+        let prompt = self.open_thinking(compiled.prompt, think_budget);
+        self.generate_completion_dual_channel(&prompt, temperature, top_p, token_callback)
     }
 
     /// N27: Chạy lời gọi phụ `f` (làm đổi KV chuỗi chính) rồi đưa KV, `last_tokens`
@@ -2529,6 +2674,7 @@ impl LlamaRouterManager {
         // N14: lấy trần của request NGAY, trước mọi `return Err`, để không rò sang lượt sau.
         let request_cap = self.request_max_tokens.take();
         let dropped_slice_ids = std::mem::take(&mut self.pending_dropped_slice_ids);
+        let mut thinking = self.thinking.take();
         if self.vocab_only {
             return Err("Cannot generate completions on a vocab-only model".to_string());
         }
@@ -2613,15 +2759,21 @@ impl LlamaRouterManager {
         };
 
         // N14: Tính trần token sinh.
-        let token_limit =
-            max_new_tokens(self.n_ctx, prompt_tokens_len, env_max_tokens(), request_cap);
+        // Trần chỉ đếm câu trả lời, nên chừa sẵn chỗ cho phần nghĩ trong ngữ cảnh.
+        let think_room = thinking.map_or(0, |t| t.budget + 1);
+        let token_limit = max_new_tokens(
+            self.n_ctx,
+            prompt_tokens_len + think_room,
+            env_max_tokens(),
+            request_cap,
+        );
 
-        let mut sampler =
-            grammar_sampler.unwrap_or_else(|| super::sampler::create_sampler(temperature, top_p));
+        let mut sampler = grammar_sampler
+            .unwrap_or_else(|| reply_sampler(&engine.model, thinking, temperature, top_p));
         let mut decoder = encoding_rs::UTF_8.new_decoder();
         let mut response_text = String::with_capacity(1024);
         let mut raw_response_bytes = 0usize;
-        let mut output_filter = super::output_filter::VisibleOutputFilter::from_prompt_tail(prompt);
+        let mut output_filter = visible_filter(prompt);
         let mut callback_active = true;
         let mut completion_tokens_count = 0;
         let mut stop_reason = StopReason::EndOfTurn;
@@ -2647,6 +2799,13 @@ impl LlamaRouterManager {
             // only coincidentally correct for single-token batches and reads
             // the wrong row right after a multi-token prefill.
             let token = sampler.sample(&engine.context, -1);
+            let token = thinking.as_mut().map_or(token, |t| {
+                t.steer(
+                    token,
+                    engine.model.is_eog_token(token),
+                    output_filter.is_in_thought(),
+                )
+            });
             // `LlamaSampler::sample` (llama_sampler_sample) đã tự accept token.
             // Grammar có trạng thái: accept lần hai sẽ lệch và có thể ném
             // ngoại lệ C++ qua FFI, nên với grammar không accept thủ công.
@@ -2662,11 +2821,8 @@ impl LlamaRouterManager {
                 break;
             }
 
-            if let Ok(piece) = engine
-                .model
-                .token_to_piece(token, &mut decoder, false, None)
-                && !piece.is_empty()
-            {
+            let piece = piece_text(&engine.model, token, thinking, &mut decoder);
+            if !piece.is_empty() {
                 raw_response_bytes = raw_response_bytes.saturating_add(piece.len());
                 let keep_running = super::output_filter::forward_filtered_piece(
                     &mut output_filter,
@@ -2685,7 +2841,7 @@ impl LlamaRouterManager {
 
             // N14: Trần token sinh. Kiểm SAU khi token này đã được phát ra (EOG đã
             // xử lý ở trên nên lượt kết thúc tự nhiên không bị báo nhầm là MaxTokens).
-            if completion_tokens_count >= token_limit {
+            if completion_tokens_count - thinking.map_or(0, |t| t.used) >= token_limit {
                 tracing::info!(
                     "Generation stopped: max_tokens reached (prompt={}, generated={}, limit={})",
                     prompt_tokens_len,
@@ -2757,6 +2913,7 @@ impl LlamaRouterManager {
         // N14: lấy trần của request NGAY, trước mọi `return Err`, để không rò sang lượt sau.
         let request_cap = self.request_max_tokens.take();
         let dropped_slice_ids = std::mem::take(&mut self.pending_dropped_slice_ids);
+        let mut thinking = self.thinking.take();
         if self.vocab_only {
             return Err("Cannot generate completions on a vocab-only model".to_string());
         }
@@ -2808,14 +2965,20 @@ impl LlamaRouterManager {
         self.last_tokens = prompt_tokens;
 
         // N14: Tính trần token sinh.
-        let token_limit =
-            max_new_tokens(self.n_ctx, prompt_tokens_len, env_max_tokens(), request_cap);
+        // Trần chỉ đếm câu trả lời, nên chừa sẵn chỗ cho phần nghĩ trong ngữ cảnh.
+        let think_room = thinking.map_or(0, |t| t.budget + 1);
+        let token_limit = max_new_tokens(
+            self.n_ctx,
+            prompt_tokens_len + think_room,
+            env_max_tokens(),
+            request_cap,
+        );
 
-        let mut sampler = super::sampler::create_sampler(temperature, top_p);
+        let mut sampler = reply_sampler(&engine.model, thinking, temperature, top_p);
         let mut decoder = encoding_rs::UTF_8.new_decoder();
         let mut response_text = String::with_capacity(1024);
         let mut raw_response_bytes = 0usize;
-        let mut splitter = super::output_filter::ReasoningStreamSplitter::from_prompt_tail(prompt);
+        let mut splitter = reasoning_splitter(prompt);
         let mut callback_active = true;
         let mut completion_tokens_count = 0;
         let mut stop_reason = StopReason::EndOfTurn;
@@ -2838,6 +3001,13 @@ impl LlamaRouterManager {
             );
 
             let token = sampler.sample(&engine.context, -1);
+            let token = thinking.as_mut().map_or(token, |t| {
+                t.steer(
+                    token,
+                    engine.model.is_eog_token(token),
+                    splitter.is_in_thought(),
+                )
+            });
             sampler.accept(token);
             completion_tokens_count += 1;
 
@@ -2845,11 +3015,8 @@ impl LlamaRouterManager {
                 break;
             }
 
-            if let Ok(piece) = engine
-                .model
-                .token_to_piece(token, &mut decoder, false, None)
-                && !piece.is_empty()
-            {
+            let piece = piece_text(&engine.model, token, thinking, &mut decoder);
+            if !piece.is_empty() {
                 raw_response_bytes = raw_response_bytes.saturating_add(piece.len());
                 let chunks = splitter.process_token(&piece);
                 for chunk in chunks {
@@ -2882,7 +3049,7 @@ impl LlamaRouterManager {
             }
 
             // N14: Trần token sinh (xem chú thích ở `generate_completion`).
-            if completion_tokens_count >= token_limit {
+            if completion_tokens_count - thinking.map_or(0, |t| t.used) >= token_limit {
                 tracing::info!(
                     "Generation stopped: max_tokens reached (prompt={}, generated={}, limit={})",
                     prompt_tokens_len,
@@ -3843,6 +4010,51 @@ mod tests {
         // cap = 0 → cap.max(1) = 1
         assert_eq!(max_new_tokens(4096, 3000, Some(0), None), 1);
         assert_eq!(max_new_tokens(4096, 3000, None, Some(0)), 1);
+    }
+
+    #[test]
+    fn phan_nghi_luon_dong_truoc_khi_het_luot() {
+        let (word, end, close) = (LlamaToken(1), LlamaToken(2), LlamaToken(3));
+        let new = || Thinking {
+            budget: 2,
+            used: 0,
+            open: LlamaToken(4),
+            close,
+        };
+        let mut t = new();
+        assert_eq!(t.steer(word, false, true), word);
+        assert_eq!(t.steer(word, false, true), word);
+        assert_eq!(t.steer(word, false, true), close);
+        // Đã sang phần trả lời thì không can thiệp và không đếm nữa.
+        assert_eq!(t.steer(word, false, false), word);
+        assert_eq!(t.steer(end, true, false), end);
+        assert_eq!(t.used, 3);
+        // Model kết thúc lượt khi còn đang nghĩ thì người dùng không nghe được gì.
+        assert_eq!(new().steer(end, true, true), close);
+    }
+
+    #[test]
+    fn chi_cau_kho_moi_duoc_nghi() {
+        use crate::agent::graph::DoKho;
+        assert_eq!(think_tokens_from(None), Some(THINK_TOKENS_DEFAULT));
+        assert_eq!(think_tokens_from(Some(" 80 ")), Some(80));
+        assert_eq!(think_tokens_from(Some("0")), None);
+        assert_eq!(think_tokens_from(Some("abc")), Some(THINK_TOKENS_DEFAULT));
+        assert_eq!(think_budget_for("Chào bạn", DoKho::Kho), None);
+    }
+
+    #[test]
+    fn phan_nghi_mo_san_khong_lot_ra_ngoai() {
+        let prompt = format!("<|turn>model\n{THINK_OPEN}{THINK_HINT}");
+        assert!(reasoning_splitter(&prompt).is_in_thought());
+        let mut filter = visible_filter(&prompt);
+        assert!(filter.is_in_thought());
+        let mut out = filter.push("12 x 3 = 36");
+        out.push_str(&filter.push(THINK_CLOSE));
+        assert!(!filter.is_in_thought());
+        out.push_str(&filter.push("Kết quả là 36."));
+        out.push_str(&filter.finish());
+        assert_eq!(out, "Kết quả là 36.");
     }
 
     // ─── N14: Tests cho env_max_tokens_from ─────────────────────────────────

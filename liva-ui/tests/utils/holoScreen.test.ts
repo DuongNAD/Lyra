@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  HOLO_CLOSED, HOLO_MIN_HOLD_MS, holoErrorText, holoStep, holoTheme, placeHolo, fitHolo, projectAvatarPoint, weatherIcon,
+  HOLO_CLOSED, HOLO_MIN_HOLD_MS, holoOutline, holoPoint, holoStep, holoTheme, placeHolo, fitHolo, projectAvatarPoint,
   type HoloEvent, type HoloState,
 } from '../../src/utils/holoScreen';
 
@@ -93,24 +93,8 @@ describe('hình học màn ảo', () => {
     }
   });
 
-  it('màu theo nhân vật và biểu tượng theo mô tả của lõi', () => {
+  it('màu theo nhân vật', () => {
     expect(holoTheme('taygeta-v3c.vrm')).not.toEqual(holoTheme('bellatrix.vrm'));
-    expect(['trời quang', 'có mây', 'sương mù', 'mưa rào', 'mưa tuyết', 'dông', 'không rõ'].map(weatherIcon))
-      .toEqual(['clear', 'cloud', 'fog', 'rain', 'snow', 'storm', 'unknown']);
-  });
-});
-
-describe('lỗi hiện trên màn ảo', () => {
-  const offline = 'Không lấy được thời tiết (tra toạ độ) — tool này cần Internet, mọi phần khác của LIVA vẫn chạy offline bình thường. Chi tiết: error sending request for url (https://x)';
-
-  it('mất mạng thì nói dễ hiểu', () => {
-    expect(holoErrorText('get_weather', offline, true)).toBe('Chưa xem được thời tiết: máy đang không có mạng.');
-  });
-
-  it('lỗi lạ giữ lý do gốc rút gọn, không đoán là mất mạng', () => {
-    expect(holoErrorText('get_weather', "Không tìm thấy địa điểm 'Xyz'.", true)).toBe("Không tìm thấy địa điểm 'Xyz'.");
-    expect(holoErrorText('search_vault', `Vault hỏng. Chi tiết: os error 2`, true)).toBe('Vault hỏng.');
-    expect(holoErrorText('x', 'a'.repeat(300), true)).toHaveLength(120);
   });
 });
 
@@ -131,5 +115,44 @@ describe('màn không sát mép cửa sổ', () => {
     }
     expect(placeHolo({ x: 0.02, y: 1, scale: 0.48, viewportWidth: 1440, viewportHeight: 900 }).side).toBe('right');
     expect(placeHolo({ x: 0.98, y: 1, scale: 0.48, viewportWidth: 1440, viewportHeight: 900 }).side).toBe('left');
+  });
+});
+
+describe('mặt màn cong', () => {
+  const height = (u: number) => holoPoint(u, 1).y - holoPoint(u, 0).y;
+
+  it('mép phía nhân vật giữ nguyên, càng ra xa càng thấp và dày lại: tấm ngả về phía sau', () => {
+    expect(holoPoint(1, 0)).toEqual({ x: 1, y: 0 });
+    expect(holoPoint(0, 0.5)).toEqual({ x: 0, y: 0.5 });
+    const u = [1, 0.75, 0.5, 0.25, 0];
+    const drops = u.slice(1).map((at, i) => height(u[i]) - height(at));
+    const spans = u.slice(1).map((at, i) => holoPoint(u[i], 0.5).x - holoPoint(at, 0.5).x);
+    expect(drops.every((d) => d > 0)).toBe(true);
+    expect(spans.every((d, i) => d > 0 && (i === 0 || d < spans[i - 1]))).toBe(true);
+  });
+
+  it('mép trên võng xuống giữa hai góc, mép dưới vẫn phồng ra', () => {
+    const [near, far] = [holoPoint(1, 0), holoPoint(0, 0)];
+    for (const u of [0.8, 0.5, 0.2]) {
+      const p = holoPoint(u, 0);
+      expect(p.y).toBeGreaterThan(near.y + (far.y - near.y) * (1 - p.x) + 0.015);
+    }
+    expect(holoPoint(0.5, 1).y).toBeGreaterThan((holoPoint(0, 1).y + 1) / 2);
+  });
+
+  it('viền không ra ngoài khung, và hai bên đối xứng gương', () => {
+    const xs = (d: string) => [...d.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    const left = xs(holoOutline(200, 120, 'left'));
+    const right = xs(holoOutline(200, 120, 'right'));
+    for (const [x, y] of left) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThanOrEqual(200);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThanOrEqual(120);
+    }
+    right.forEach(([x, y], i) => {
+      expect(x).toBeCloseTo(200 - left[i][0], 1);
+      expect(y).toBe(left[i][1]);
+    });
   });
 });

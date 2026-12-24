@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { translateA11y } from "../composables/a11yLabels";
 import { useI18n } from "../composables/useI18n";
-import { holoErrorText, weatherIcon, type WeatherIcon } from "../utils/holoScreen";
 
 const { t, currentLang } = useI18n();
 
@@ -10,8 +9,6 @@ const props = defineProps<{
   tool: string;
   state: "loading" | "done" | "error";
   payload: unknown;
-  /** `holo`: chỉ dữ liệu, đặt lên mặt màn ảo (khung do `HoloScreen` vẽ). */
-  variant?: "card" | "holo";
 }>();
 
 const emit = defineEmits<{
@@ -48,16 +45,11 @@ const toolText = computed(() => {
 const weather = computed(() => {
   const data = isRecord(props.payload) ? props.payload : {};
   const parsed = toolText.value.match(
-    /^(.+?):\s*(-?\d+(?:[.,]\d+)?)°C,\s*([^,.]+)(?:,\s*độ ẩm\s*(\d+(?:[.,]\d+)?)%)?\.?$/i,
+    /^(.+?):\s*(-?\d+(?:[.,]\d+)?)°C,\s*([^,.]+)(?:,\s*độ ẩm\s*\d+(?:[.,]\d+)?%)?\.?$/i,
   );
   const parsedDescription = parsed?.[3]?.trim() ?? "";
 
-  const humidity = typeof data.humidity === "number"
-    ? data.humidity
-    : parsed?.[4] ? Number(parsed[4].replace(",", ".")) : null;
-
   return {
-    humidity,
     location: typeof data.location === "string" ? data.location : (parsed?.[1]?.trim() ?? t("tp_weather_default_location")),
     icon: typeof data.icon === "string" ? data.icon : "",
     temperature: typeof data.temperature === "number"
@@ -71,29 +63,7 @@ const weather = computed(() => {
   };
 });
 
-// ── Trình bày trên màn ảo: chỉ trường có thật trong dữ liệu ──
-/** Nơi trong nước bỏ đuôi tên nước cho khỏi bị cắt; nơi nước ngoài giữ. */
-const holoPlace = computed(() => {
-  const place = weather.value.location.replace(/,\s*(?:Viet ?nam|Việt Nam)\s*$/i, "");
-  return currentLang.value.startsWith("vi") ? place.replace(/\bViet ?nam\b/i, "Việt Nam") : place;
-});
-const holoDescription = computed(() => {
-  const d = weather.value.description;
-  return d ? d.charAt(0).toLocaleUpperCase() + d.slice(1) : d;
-});
-
-const HOLO_ICONS: Record<WeatherIcon, string> = {
-  clear: "M14 9.5a4.5 4.5 0 1 0 0 9a4.5 4.5 0 1 0 0-9ZM14 3v3M14 22v3M3 14h3M22 14h3M6.2 6.2l2.1 2.1M19.7 19.7l2.1 2.1M21.8 6.2l-2.1 2.1M8.3 19.7l-2.1 2.1",
-  cloud: "M8 21h12a5 5 0 0 0 .6-10A7 7 0 0 0 7.4 12.600A4.4 4.4 0 0 0 8 21Z",
-  fog: "M5 10h18M3 15h20M7 20h18",
-  rain: "M8 17h12a5 5 0 0 0 .6-10A7 7 0 0 0 7.400 8.600A4.400 4.400 0 0 0 8 17ZM9 21l-1.500 3M15 21l-1.500 3M21 21l-1.500 3",
-  snow: "M8 17h12a5 5 0 0 0 .6-10A7 7 0 0 0 7.400 8.600A4.400 4.400 0 0 0 8 17ZM9 22h.01M14 24h.01M19 22h.01",
-  storm: "M8 17h12a5 5 0 0 0 .6-10A7 7 0 0 0 7.400 8.600A4.400 4.400 0 0 0 8 17ZM15 17l-4 6h4l-2 4",
-  unknown: "M14 7a7 7 0 1 0 0 14a7 7 0 1 0 0-14Z",
-};
-const holoIcon = computed(() => HOLO_ICONS[weatherIcon(weather.value.description)]);
-
-const holoTitle = computed(() => {
+const toolTitle = computed(() => {
   const key = /timer|alarm/.test(props.tool) ? "timer" : props.tool;
   const label = t(`tp_title_${key}` as Parameters<typeof t>[0]);
   return label.startsWith("tp_title_") ? props.tool : label;
@@ -140,33 +110,11 @@ const countdownText = computed(() => {
   return h ? `${h}:${mmss}` : mmss;
 });
 
-// Bảng tự đóng sau 10 giây. Riêng màn ảo đếm ngược hẹn còn từ 5 phút trở xuống thì ở lại tới khi đổ chuông
-// (WidgetApp đóng theo `timer:fired`); quá hạn 5 giây mà không có sự kiện thì tự đóng. Hẹn dài hơn không ở lại:
-// màn che chuột và Lyra thôi động tác rảnh suốt thời gian đó.
-const HOLO_STAY_MAX_MS = 5 * 60_000;
-watch([() => props.state, timerEnd], ([state, end]) => {
+// Bảng tự đóng sau 10 giây.
+watch(() => props.state, (state) => {
   clearAutoClose();
-  if (state !== "done") return;
-  const holo = props.variant === "holo";
-  const left = end === null ? null : end - Date.now();
-  const wait = holo && timerCancelled.value ? 2_500
-    : holo && left !== null && left <= HOLO_STAY_MAX_MS ? Math.max(0, left) + 5_000
-      : 10_000;
-  autoCloseTimer = setTimeout(() => emit("close"), wait);
+  if (state === "done") autoCloseTimer = setTimeout(() => emit("close"), 10_000);
 }, { immediate: true });
-
-const holoErrorHeading = computed(() => t(!isTimer.value
-  ? "tp_holo_error_heading"
-  : props.tool.startsWith("cancel") ? "tp_holo_cancel_error_heading" : "tp_holo_timer_error_heading"));
-
-const holoError = computed(() => holoErrorText(props.tool, errorMessage.value, currentLang.value.startsWith("vi")));
-
-/** Tối đa 5 dòng; dòng đầu được làm nổi. */
-const holoLines = computed(() => (toolText.value || formattedPayload.value)
-  .split("\n")
-  .map((line) => line.replace(/^\s*(?:[-*#>]+|\d+[.)])\s*/, "").trim())
-  .filter(Boolean)
-  .slice(0, 5));
 
 const errorMessage = computed(() => {
   if (typeof props.payload === "string" && props.payload.trim()) return props.payload;
@@ -187,79 +135,17 @@ const loadingLabel = computed(() => {
 });
 
 // Thẻ cũ: tiêu đề là nhãn đọc được, và không bao giờ in JSON ra cho người xem.
-const cardTitle = computed(() => (holoTitle.value === props.tool ? t("tp_title_generic") : holoTitle.value));
+const cardTitle = computed(() => (toolTitle.value === props.tool ? t("tp_title_generic") : toolTitle.value));
 const cardText = computed(() => {
   const text = toolText.value;
   if (text && !/^[[{]/.test(text)) return text;
   if (props.payload === null || props.payload === undefined) return t("tp_no_data");
   return t("tp_result_hidden", { tool: cardTitle.value });
 });
-
-const formattedPayload = computed(() => {
-  if (props.payload === null || props.payload === undefined) return t("tp_no_data");
-  if (typeof props.payload === "string") return props.payload;
-  try {
-    return JSON.stringify(props.payload, null, 2);
-  } catch {
-    return String(props.payload);
-  }
-});
 </script>
 
 <template>
   <section
-    v-if="variant === 'holo'"
-    class="holo-data"
-    :class="`holo-data--${state}`"
-    role="status"
-    aria-live="polite"
-  >
-    <button
-      class="holo-data__close"
-      type="button"
-      :aria-label="translateA11y('a11y_close_tool_panel', currentLang)"
-      @click="emit('close')"
-    >×</button>
-    <div v-if="state === 'loading'" class="holo-data__wait">
-      <span data-holo-line>{{ loadingLabel }}</span>
-    </div>
-    <div v-else-if="state === 'error'" class="holo-data__error" role="alert">
-      <strong class="holo-data__title" data-holo-line>{{ holoErrorHeading }}</strong>
-      <span class="holo-data__reason" data-holo-line style="--line: 1">{{ holoError }}</span>
-    </div>
-    <div
-      v-else-if="tool === 'get_weather'"
-      class="holo-data__weather"
-      :class="{ 'holo-data__weather--short': holoDescription.length <= 20 }"
-    >
-      <span class="holo-data__title" data-holo-line>{{ holoPlace }}</span>
-      <div class="holo-data__now" data-holo-line style="--line: 1">
-        <svg viewBox="0 0 28 28" aria-hidden="true"><path :d="holoIcon" /></svg>
-        <strong>{{ weather.temperature === null ? "—" : weather.temperature }}<small>°C</small></strong>
-      </div>
-      <span class="holo-data__desc" data-holo-line style="--line: 2">{{ holoDescription }}</span>
-      <span v-if="weather.humidity !== null" class="holo-data__kv" data-holo-line style="--line: 3">
-        {{ t("tp_weather_humidity") }} <b>{{ weather.humidity }}%</b>
-      </span>
-    </div>
-    <div v-else-if="timerEnd !== null" class="holo-data__timer">
-      <span class="holo-data__title" data-holo-line>{{ holoTitle }}</span>
-      <strong data-holo-line style="--line: 1">{{ countdownText }}</strong>
-      <span v-if="timerLabel" class="holo-data__desc holo-data__label" data-holo-line style="--line: 2">{{ timerLabel }}</span>
-    </div>
-    <div v-else-if="timerCancelled" class="holo-data__timer">
-      <span class="holo-data__title" data-holo-line>{{ t("tp_timer_cancelled") }}</span>
-      <span v-if="timerLabel" class="holo-data__desc holo-data__label" data-holo-line style="--line: 1">{{ timerLabel }}</span>
-    </div>
-    <div v-else class="holo-data__list">
-      <span class="holo-data__title" data-holo-line>{{ holoTitle }}</span>
-      <ul>
-        <li v-for="(line, i) in holoLines" :key="i" data-holo-line :style="{ '--line': i + 1 }">{{ line }}</li>
-      </ul>
-    </div>
-  </section>
-  <section
-    v-else
     class="tool-panel"
     role="status"
     aria-live="polite"
@@ -457,109 +343,6 @@ const formattedPayload = computed(() => {
   animation: tool-panel-spin 0.8s linear infinite;
 }
 
-/* Màn ảo: không nền thẻ. Lớp tối mềm sau chữ giữ tương phản trên mọi hình nền. */
-.holo-data {
-  box-sizing: border-box;
-  position: relative;
-  display: flex;
-  width: 100%;
-  height: 100%;
-  flex-direction: column;
-  justify-content: center;
-  padding: 10px 16px;
-  overflow: hidden;
-  font-family: system-ui, sans-serif;
-  color: #f4fdfc;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-  user-select: text;
-}
-
-.holo-data__close {
-  position: absolute;
-  top: 4px;
-  right: 6px;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  color: rgba(244, 253, 252, 0.75);
-  font: 400 16px/1 system-ui, sans-serif;
-  background: none;
-  border: 0;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.holo-data__close:hover { color: #fff; }
-.holo-data__close:focus-visible { outline: 2px solid rgb(var(--holo-accent)); }
-
-.holo-data__title {
-  overflow: hidden;
-  padding-right: 14px;
-  color: rgb(var(--holo-accent));
-  color: color-mix(in srgb, rgb(var(--holo-accent)) 45%, #fff);
-  font: 650 10.5px/1.5 system-ui, sans-serif;
-  letter-spacing: 0.08em;
-  text-overflow: ellipsis;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.holo-data__weather,
-.holo-data__timer,
-.holo-data__list,
-.holo-data__error { display: flex; min-height: 0; flex-direction: column; gap: 2px; }
-
-.holo-data__now { display: flex; align-items: center; gap: 10px; }
-.holo-data__now svg {
-  width: 32px;
-  height: 32px;
-  fill: none;
-  stroke: rgb(var(--holo-accent));
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.holo-data__now strong { font: 300 38px/1.05 system-ui, sans-serif; letter-spacing: -0.02em; }
-.holo-data__now small { margin-left: 1px; font-size: 16px; }
-.holo-data__desc { font: 550 13px/1.35 system-ui, sans-serif; }
-/* Chữ dài xuống dòng rồi mới cắt. */
-.holo-data__weather--short > .holo-data__title,
-.holo-data__weather > .holo-data__desc,
-.holo-data__label,
-.holo-data__list ul {
-  display: -webkit-box;
-  flex-shrink: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.holo-data__kv { color: rgba(236, 251, 249, 0.92); font: 400 11.5px/1.4 system-ui, sans-serif; }
-.holo-data__kv b { margin-left: 4px; font-weight: 650; }
-.holo-data__timer strong { font: 300 40px/1.1 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
-.holo-data__wait { font: 500 12.5px/1.5 system-ui, sans-serif; text-align: center; }
-.holo-data--error { filter: saturate(0.55); }
-.holo-data__error .holo-data__title { color: #ffb4b4; white-space: normal; }
-.holo-data__reason {
-  display: -webkit-box;
-  overflow: hidden;
-  font: 500 11.5px/1.4 system-ui, sans-serif;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-}
-
-/* Màn nhỏ nhất 1440x900 cao 125px: mô tả hai dòng thì tên nơi chỉ còn một dòng, không thì mất dòng độ ẩm. */
-.holo-data:has(.holo-data__weather) { padding-block: 6px; }
-.holo-data:has(.holo-data__list) { justify-content: flex-start; }
-.holo-data__list { text-align: left; }
-.holo-data__list ul { margin: 2px 0 0; padding: 0; list-style: none; -webkit-line-clamp: 4; }
-.holo-data__list li {
-  color: rgba(236, 251, 249, 0.9);
-  font: 400 11.5px/1.55 system-ui, sans-serif;
-}
-.holo-data__list li:first-of-type { color: #fff; font: 650 12.5px/1.55 system-ui, sans-serif; }
-
 @keyframes tool-panel-spin {
   to { transform: rotate(360deg); }
 }
@@ -573,4 +356,5 @@ const formattedPayload = computed(() => {
     transition: none;
   }
 }
+
 </style>

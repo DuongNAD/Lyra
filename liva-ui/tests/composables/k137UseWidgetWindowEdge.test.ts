@@ -5,6 +5,7 @@ import type { AvatarEngineApi } from '../../src/composables/useWidgetAvatarContr
 import type { ToolPanelView } from '../../src/types/ui';
 import { useWidgetWindow } from '../../src/composables/useWidgetWindow';
 import { logger } from '../../src/utils/logger';
+import { chatShiftPx } from '../../src/utils/widgetStage';
 
 function makeElementWithRect(rect: { left: number; top: number; width: number; height: number }): HTMLElement {
   return {
@@ -195,6 +196,72 @@ describe('K137 useWidgetWindow — bám mép trái/trên, vùng tương tác ext
     await Promise.resolve();
     expect(warnSpy).toHaveBeenCalledWith('[Widget] Failed to update interactive zones:', boom);
   });
+
+  it('màn ảo cạnh nhân vật: khung chat lùi qua cả màn, nhưng màn không thành vùng bấm', () => {
+    const invokeMock = vi.fn().mockResolvedValue(undefined);
+    let screen: { x: number; width: number } | null = null;
+    const win = useWidgetWindow({
+      isCollapsed: ref(false),
+      messagesLength: ref(0),
+      toolPanel: ref<ToolPanelView | null>(null),
+      chatUIRef: ref(null),
+      chatContainer: ref(null),
+      miniIconsRef: ref(null),
+      toolPanelZoneRef: ref(null),
+      besideAvatar: () => screen,
+      engineRef: ref({
+        getScreenBounds: () => ({ x: 680, y: 100, width: 175, height: 400 }),
+      } as unknown as AvatarEngineApi),
+      platform: makePlatform(invokeMock),
+    });
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+    win.updateInteractiveZones();
+    expect(win.chatShift.value).toBe(0);
+    screen = { x: 865, width: 200 };
+    // Khung chỉ dời khi cả hai đã đứng yên qua vài lần đo.
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(150);
+      win.updateInteractiveZones();
+    }
+    expect(win.chatShift.value).toBe(chatShiftPx({ x: 680, width: 385 }, 1280));
+    expect(win.chatShift.value).toBeGreaterThan(0);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['', true], ['đang gõ dở', false]])(
+    'màn ảo mở khi con trỏ còn trong ô chat chứa "%s": khung lùi = %s',
+    (value, moves) => {
+      const chat = document.createElement('div');
+      const input = chat.appendChild(document.createElement('input'));
+      document.body.appendChild(chat);
+      input.value = value;
+      input.focus();
+      let screen: { x: number; width: number } | null = null;
+      const win = useWidgetWindow({
+        isCollapsed: ref(false),
+        messagesLength: ref(0),
+        toolPanel: ref<ToolPanelView | null>(null),
+        chatUIRef: ref(chat),
+        chatContainer: ref(null),
+        miniIconsRef: ref(null),
+        toolPanelZoneRef: ref(null),
+        besideAvatar: () => screen,
+        engineRef: ref({
+          getScreenBounds: () => ({ x: 680, y: 100, width: 175, height: 400 }),
+        } as unknown as AvatarEngineApi),
+        platform: makePlatform(),
+      });
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      win.updateInteractiveZones();
+      screen = { x: 865, width: 200 };
+      for (let i = 0; i < 4; i++) {
+        vi.advanceTimersByTime(150);
+        win.updateInteractiveZones();
+      }
+      expect(win.chatShift.value > 0).toBe(moves);
+      chat.remove();
+    },
+  );
 
   it('startZonesInterval tự hạ nhịp 150ms→500ms khi tĩnh, tăng lại 150ms khi đổi vùng hoặc watch kích hoạt', async () => {
     const invokeMock = vi.fn().mockResolvedValue(undefined);

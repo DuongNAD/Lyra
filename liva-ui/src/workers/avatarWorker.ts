@@ -38,6 +38,7 @@ import {
 import {
   DEFAULT_FULL_AVATAR_CLIP_PATHS,
   loadMixamoAnimationSet,
+  nextFrame,
 } from '../composables/mixamoClipLoader';
 import { getPreferredClipPaths, modelHasFingerBones } from '../utils/avatarAnimationRegistry';
 import {
@@ -88,7 +89,7 @@ import {
   computeContactShadow,
 } from '../utils/contactShadow';
 import {
-  createAvatarGroundPatch,
+  createAvatarGroundPatch, PI_GROUND_BLADES,
   type AvatarGroundPatch,
 } from '../utils/avatarGroundPatch';
 import { GROUND_FLOOR_Y, type GroundWeather } from '../utils/groundWeather';
@@ -143,6 +144,8 @@ import {
 import { limitHumanoidArms } from '../utils/avatarArmLimits';
 import { createButterfly } from '../utils/avatarButterfly';
 import { createHairBlow } from '../utils/avatarHairBlow';
+import { shareImages, type SharedImages } from '../utils/avatarSharedTextures';
+import { createOutfitScan, mirrorPose, OUTFIT_SCAN_SECONDS, OUTFIT_SCAN_STYLES, setClipping, texturesOf, type OutfitScan } from '../utils/avatarOutfitScan';
 import {
   createConversationalBehaviorController,
   type ConversationalBehaviorSample,
@@ -196,6 +199,7 @@ export type AvatarWorkerInbound =
   | { type: 'LOCOMOTION_TELEPORT'; x: number; y: number }
   | { type: 'LOCOMOTION_JUMP' }
   | { type: 'LOCOMOTION_STOP' }
+  | { type: 'SET_ROAM_RANGE'; range: { minX: number; maxX: number } | null }
   | { type: 'SET_SCREEN_POS'; nx: number; ny: number }
   | { type: 'SET_SCREEN_POSITION'; nx: number; ny: number }
   | { type: 'SET_SCALE'; scale: number }
@@ -503,6 +507,7 @@ function emitScreenPosition(
 }
 
 // Shading & Contact Shadow
+type GroundLevel = { isAirborne: boolean; groundWorldY: number };
 let contactShadowMesh: THREE.Mesh | null = null;
 let contactShadowMaterial: (THREE.MeshBasicMaterial & { opacity: number }) | null = null;
 let groundScreenY: number | null = null;
@@ -576,21 +581,15 @@ function setGround(weather: GroundWeather | null) {
   } else if (groundPatch) {
     groundPatch.setWeather(weather);
   } else {
-    groundPatch = createAvatarGroundPatch(weather);
+    groundPatch = createAvatarGroundPatch(weather, activeRenderProfile.profile === 'pi' ? PI_GROUND_BLADES : undefined);
     scene.add(groundPatch.group);
   }
 }
 
 let weatherFx: AvatarWeatherFx | null = null;
 
-function updateContactShadow(deltaSeconds: number) {
-  if (!contactShadowMesh) return;
-
-  if (vrm !== shadowTrackedVrm) {
-    shadowTrackedVrm = vrm;
-    groundedAnkleOffsetY = null;
-  }
-
+/** Mặt sàn và mảnh đất theo thời tiết; tách khỏi bóng chân vì hồ sơ `pi` tắt bóng nhưng vẫn cần đất. */
+function trackGround(deltaSeconds: number): GroundLevel {
   const isAirborne = animation.getState() === 'jump' || dangleActive || scruff.airborne();
   if (!isAirborne || groundScreenY === null) {
     groundScreenY = avatarScreenY;
@@ -598,6 +597,25 @@ function updateContactShadow(deltaSeconds: number) {
 
   const view = getReferenceViewSize();
   const groundWorldY = DEFAULT_AVATAR_CAMERA_POSITION.y + view.height / 2 - groundScreenY * view.height;
+
+  groundPatch?.track(deltaSeconds, {
+    x: avatarRoot.position.x,
+    y: groundWorldY,
+    z: avatarRoot.position.z,
+    scale: avatarScale,
+    grounded: Boolean(vrm) && !isAirborne,
+    landed: scruff.phase() === 'land',
+  });
+  return { isAirborne, groundWorldY };
+}
+
+function updateContactShadow({ isAirborne, groundWorldY }: GroundLevel) {
+  if (!contactShadowMesh) return;
+
+  if (vrm !== shadowTrackedVrm) {
+    shadowTrackedVrm = vrm;
+    groundedAnkleOffsetY = null;
+  }
 
   const leftFootNode = vrm?.humanoid?.getNormalizedBoneNode('leftFoot');
   const rightFootNode = vrm?.humanoid?.getNormalizedBoneNode('rightFoot');
@@ -622,15 +640,6 @@ function updateContactShadow(deltaSeconds: number) {
     shadowLeftFootPos.set(avatarRoot.position.x - halfStance, avatarRoot.position.y, avatarRoot.position.z);
     shadowRightFootPos.set(avatarRoot.position.x + halfStance, avatarRoot.position.y, avatarRoot.position.z);
   }
-
-  groundPatch?.track(deltaSeconds, {
-    x: avatarRoot.position.x,
-    y: groundWorldY,
-    z: avatarRoot.position.z,
-    scale: avatarScale,
-    grounded: Boolean(vrm) && !isAirborne,
-    landed: scruff.phase() === 'land',
-  });
 
   const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
   const shadow = computeContactShadow({
@@ -1532,6 +1541,7 @@ function renderLoop(now: number) {
     (typeof animation.getSpeakingWeight !== 'function' || animation.getSpeakingWeight() <= 0.01) &&
     !(animation.isGestureActive?.()) &&
     !isHeadDrivenByClip() &&
+    !outfitChange &&
     // Đang múa tay thì không phải đứng yên: hạ còn 30 hình/giây là tay đi gấp đôi mỗi hình.
     !animation.getActiveGesture?.() &&
     !adaptiveFraming.isTransitioning() &&
@@ -1651,9 +1661,10 @@ function renderLoop(now: number) {
         vrm.update(physicsDelta);
       }
     }
+    updateOutfitChange(delta);
   }
 
-  updateContactShadow(delta);
+  updateContactShadow(trackGround(delta));
   // Hồ sơ có trần riêng (Pi) vẽ theo trần đó, khỏi đo.
   if (profileFrameInterval <= 0) motionGate.sample(vrm, delta);
   weatherFx?.update(delta, { vrm, sky: director.sky(), lifted: scruff.busy(), scale: avatarScale, ground: groundPatch?.visibility ?? 0 });
@@ -1723,6 +1734,177 @@ function renderLoop(now: number) {
 // 8. Model Loading & Deep Disposal
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Bộ động tác đã tính cho từng tệp nhân vật: tính một lần mất hơn 1 giây, mặc lại bộ cũ thì dùng luôn. */
+const clipSets = new Map<string, Awaited<ReturnType<typeof loadMixamoAnimationSet>>>();
+let shownModelPath = '';
+/** Ảnh bề mặt của nhân vật đang đứng trên màn, cho bộ đồ kế tiếp dùng lại. */
+let shownImages: Promise<SharedImages> = Promise.resolve(new Map());
+
+/** Bộ mặc định: thử clip ưu tiên ngoài git trước (Tripo). */
+async function defaultClipsFor(target: VRM, modelPath: string) {
+  const known = clipSets.get(modelPath);
+  if (known) return known;
+  const loaded = await loadMixamoAnimationSet(
+    target,
+    DEFAULT_FULL_AVATAR_CLIP_PATHS,
+    undefined,
+    getPreferredClipPaths({ hasFingerBones: modelHasFingerBones(target) }) as Partial<Record<AvatarClipState, string>>,
+  );
+  // Còn clip nạp hỏng thì lần sau thử lại.
+  if (Object.keys(loaded.failures).length === 0) clipSets.set(modelPath, loaded);
+  return loaded;
+}
+
+interface OutfitChange {
+  readonly incoming: VRM;
+  readonly scan: OutfitScan;
+  readonly done: () => void;
+}
+let outfitChange: OutfitChange | null = null;
+/** Vòng quét đang có trong cảnh, kể cả lúc còn chuẩn bị. */
+let outfitScan: OutfitScan | null = null;
+
+/** Mặc xong thì khoe: vui, nhún nhảy, xem tay áo. Lần lượt để không lặp. */
+const OUTFIT_REACTIONS: readonly GestureName[] = ['happy', 'fidget_sway', 'fidget_check_hand', 'hands_on_hips'];
+let outfitsWorn = 0;
+
+/** Dọn nhân vật vừa nạp. Mỗi `yield` là chỗ nghỉ được: đang đổi đồ thì cho vẽ một khung rồi mới làm tiếp. */
+function* prepareSteps(loadedVRM: VRM, gltfScene: THREE.Object3D): Generator<void> {
+  VRMUtils.removeUnnecessaryVertices(gltfScene);
+  yield;
+  VRMUtils.combineSkeletons(gltfScene);
+  VRMUtils.rotateVRM0(loadedVRM);
+  // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
+  const skins: SkinnedPart[] = [];
+  loadedVRM.scene.traverse?.((o) => {
+    o.frustumCulled = false;
+    if ((o as unknown as SkinnedPart).isSkinnedMesh) skins.push(o as unknown as SkinnedPart);
+  });
+  if (loadedVRM.lookAt) {
+    loadedVRM.lookAt.target = undefined;
+  }
+  // Lần vẽ đầu three duyệt từng đỉnh theo xương để có hình cầu bao, chỉ để xếp thứ tự vẽ: trên Pi một khung mất
+  // 110 ms. Hình cầu của lưới lúc nghỉ là đủ.
+  for (const skin of skins) {
+    yield;
+    skin.geometry.computeBoundingSphere();
+    skin.boundingSphere = skin.geometry.boundingSphere?.clone() ?? null;
+  }
+}
+
+interface SkinnedPart {
+  readonly isSkinnedMesh?: boolean;
+  readonly geometry: { computeBoundingSphere(): void; boundingSphere: { clone(): unknown } | null };
+  boundingSphere: unknown;
+}
+
+function announceModel() {
+  workerScope.postMessage({ type: 'READY', format: 'vrm', hasClips: false });
+  workerScope.postMessage({ type: 'MODEL_LOADED', format: 'vrm', hasClips: false });
+}
+
+/** Đang có nhân vật trên màn và đang vẽ: đổi bằng vòng quét. Còn lại thì thay thẳng. */
+function canScanOutfit(modelPath: string): boolean {
+  return modelPath !== shownModelPath && Boolean(vrm && typeof renderer?.compileAsync === 'function') && isRunningRenderLoop && isWindowVisible
+    && (demoteLevel === 'normal' || demoteLevel === 'eco') && !dangleActive && !scruff.busy() && !outfitChange;
+}
+
+/**
+ * Đổi đồ có hoạt cảnh: chuẩn bị nhân vật mới trong lúc nhân vật cũ vẫn cử động (chia nhỏ việc nặng, mỗi khung
+ * một ít), rồi mới quét. Trả về khi bộ mới đã thay hẳn.
+ */
+async function changeOutfit(incoming: VRM, gltf: { scene: THREE.Object3D }, modelPath: string): Promise<void> {
+  const gltfScene = gltf.scene;
+  const active = renderer as THREE.WebGLRenderer;
+  // Cúi nhìn tay áo trong lúc bộ mới được chuẩn bị, để người vừa vuốt thấy nhân vật đáp lại ngay.
+  director.gesture('fix_sleeve', 'idle');
+  const steps = prepareSteps(incoming, gltfScene);
+  while (!steps.next().done) await nextFrame();
+  await nextFrame();
+  incoming.scene.visible = false;
+  avatarRoot.add(incoming.scene);
+  applySpringRadiusScale(incoming, avatarScale);
+  anchorFaceHairToHead(incoming);
+  applyAvatarTexturePolicy(incoming.scene, active, activeRenderProfile);
+  const worn = await shownImages;
+  const images = await shareImages(gltf, worn);
+  const onGpu = new Set(worn.values());
+  for (const texture of texturesOf(incoming.scene)) {
+    if (!onGpu.has(texture.source)) await nextFrame();
+    if (isDisposed) {
+      deepDispose(incoming.scene);
+      return;
+    }
+    active.initTexture(texture);
+    onGpu.add(texture.source);
+  }
+  const scan = outfitScan = createOutfitScan(avatarRoot, OUTFIT_SCAN_STYLES[outfitsWorn % OUTFIT_SCAN_STYLES.length]);
+  active.localClippingEnabled = true;
+  await active.compileAsync(incoming.scene, camera, scene);
+  await setClipping(incoming.scene, scan.keepNew);
+  await active.compileAsync(incoming.scene, camera, scene);
+  await active.compileAsync(scan.group, camera, scene);
+  // Lần vẽ đầu mới đẩy lưới lên GPU: cho vẽ từng mảnh một, còn đang bị cắt sạch nên chưa ai thấy.
+  const hidden: THREE.Object3D[] = [];
+  incoming.scene.traverse((part) => { if ((part as THREE.Mesh).isMesh && part.visible) hidden.push(part); });
+  for (const part of hidden) part.visible = false;
+  incoming.scene.visible = true;
+  if (vrm) mirrorPose(vrm, incoming);
+  incoming.update(0);
+  for (const part of hidden) {
+    part.visible = true;
+    // Hộp bao three chỉ tính một lần cho mỗi mảnh; để tới lượt đo vùng bấm thì dồn hết vào một khung.
+    if (activeRenderProfile?.boundsPolling) (part as THREE.Object3D & { computeBoundingBox?: () => void }).computeBoundingBox?.();
+    await nextFrame();
+  }
+  const clips = await defaultClipsFor(incoming, modelPath);
+  await nextFrame();
+  const armRest = computeAvatarArmRestPose(incoming);
+  await nextFrame();
+  if (isDisposed || !vrm) {
+    scan.dispose();
+    deepDispose(incoming.scene);
+    return;
+  }
+  await setClipping(vrm.scene, scan.keepOld, nextFrame);
+  // Cửa sổ bị che hay mất ảnh giữa chừng thì vòng vẽ dừng: hết giờ vẫn đổi xong, không treo lượt nạp sau.
+  await new Promise<void>((done) => {
+    outfitChange = { incoming, scan, done };
+    setTimeout(done, OUTFIT_SCAN_SECONDS * 1000 + 1500);
+  });
+
+  const old = vrm as VRM | null;
+  outfitChange = null;
+  vrm = incoming;
+  shownModelPath = modelPath;
+  shownImages = Promise.resolve(images);
+  animation.setArmRestPose?.(armRest);
+  for (const [state, clip] of Object.entries(clips.clips)) {
+    if (clip) animation.registerClip(state as AvatarClipState, clip);
+  }
+  director.setCharacter(modelPath);
+  applyLightRig(lightRigForModel(gltfScene));
+  applyScreenPosition();
+  if (old) avatarRoot.remove(old.scene);
+  await nextFrame();
+  scan.dispose();
+  outfitScan = null;
+  await setClipping(incoming.scene, null, nextFrame);
+  if (old) deepDispose(old.scene);
+  announceModel();
+  director.gesture(OUTFIT_REACTIONS[outfitsWorn % OUTFIT_REACTIONS.length], 'idle');
+  outfitsWorn += 1;
+}
+
+/** Nhân vật mới bám theo nhân vật cũ trong lúc quét. */
+function updateOutfitChange(delta: number) {
+  if (!outfitChange || !vrm) return;
+  const { incoming, scan, done } = outfitChange;
+  mirrorPose(vrm, incoming);
+  incoming.update(delta);
+  if (scan.update(delta)) done();
+}
+
 async function loadVRMModel(modelPath: string): Promise<void> {
   const loader = new GLTFLoader();
   loader.register(
@@ -1750,6 +1932,19 @@ async function loadVRMModel(modelPath: string): Promise<void> {
           return;
         }
 
+        if (canScanOutfit(modelPath)) {
+          changeOutfit(loadedVRM, gltf, modelPath).then(resolve, (error: unknown) => {
+            // Chuẩn bị hỏng giữa chừng: bỏ bộ mới, nhân vật cũ vẫn trên màn.
+            avatarRoot.remove(loadedVRM.scene);
+            deepDispose(loadedVRM.scene);
+            outfitScan?.dispose();
+            outfitScan = null;
+            if (vrm) void setClipping(vrm.scene, null);
+            reject(error instanceof Error ? error : new Error(String(error)));
+          });
+          return;
+        }
+
         if (vrm) {
           deepDispose(vrm.scene);
           avatarRoot.remove(vrm.scene);
@@ -1757,11 +1952,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         }
         // Không reset cảm xúc, tâm trạng và trạng thái nghe/nói: đổi trang phục phải giữ nguyên.
 
-        VRMUtils.removeUnnecessaryVertices(gltf.scene);
-        VRMUtils.combineSkeletons(gltf.scene);
-        VRMUtils.rotateVRM0(loadedVRM);
-        // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
-        loadedVRM.scene.traverse?.((o) => { o.frustumCulled = false; });
+        Array.from(prepareSteps(loadedVRM, gltf.scene));
         naturalBlink.reset();
         blinkTracker.reset();
         currentAutoBlinkWeight = 0;
@@ -1774,12 +1965,9 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         faceAfterglow.reset();
         savedLookAtTarget = null;
 
-        if (loadedVRM.lookAt) {
-          loadedVRM.lookAt.target = undefined;
-        }
-
         avatarRoot.add(loadedVRM.scene);
         vrm = loadedVRM;
+        shownModelPath = modelPath;
         animation.setArmRestPose?.(computeAvatarArmRestPose(loadedVRM));
         aliveLayer.reset();
         idleLifeLayer.reset();
@@ -1791,16 +1979,12 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         aliveElapsed = 0;
         applyLightRig(lightRigForModel(gltf.scene));
         applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeRenderProfile);
+        shownImages = shareImages(gltf).catch(() => new Map());
         applyScreenPosition();
         // Tóc mái và các lọn trước mặt tính spring theo đầu, để không bị hất qua mắt khi bị kéo (xem vrmHairAnchor.ts).
         anchorFaceHairToHead(loadedVRM);
 
-        workerScope.postMessage({ type: 'READY', format: 'vrm', hasClips: false });
-        workerScope.postMessage({
-          type: 'MODEL_LOADED',
-          format: 'vrm',
-          hasClips: false,
-        });
+        announceModel();
         resolve();
       },
       (progressEvent) => {
@@ -2092,15 +2276,9 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
         break;
       }
       try {
-        // Bộ mặc định thì thử clip ưu tiên ngoài git trước (Tripo); đường dẫn do người gọi chỉ định thì giữ nguyên.
         const result = msg.paths
           ? await loadMixamoAnimationSet(vrm, msg.paths)
-          : await loadMixamoAnimationSet(
-            vrm,
-            DEFAULT_FULL_AVATAR_CLIP_PATHS,
-            undefined,
-            getPreferredClipPaths({ hasFingerBones: modelHasFingerBones(vrm) }) as Partial<Record<AvatarClipState, string>>,
-          );
+          : await defaultClipsFor(vrm, shownModelPath);
         const loadedKeys = Object.keys(result.clips) as AvatarClipState[];
         loadedKeys.forEach((key) => {
           const clip = result.clips[key];
@@ -2220,6 +2398,11 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
     case 'SET_SCALE': {
       avatarScale = Math.min(Math.max(msg.scale, 0.05), 4);
       applyScreenPosition();
+      break;
+    }
+
+    case 'SET_ROAM_RANGE': {
+      workerLocomotion.setRangeX(msg.range);
       break;
     }
 
