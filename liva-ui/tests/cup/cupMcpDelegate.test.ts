@@ -64,11 +64,13 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     expect(v1Manifest.map((t) => t.name)).toEqual([
       'cup_set_expression',
       'cup_set_led',
+      'cup_set_outfit',
       'cup_get_status',
     ]);
     expect(v1Manifest.map((t) => t.qualifiedName)).toEqual([
       'cup/cup_set_expression',
       'cup/cup_set_led',
+      'cup/cup_set_outfit',
       'cup/cup_get_status',
     ]);
     expect(v1Manifest.every((t) => t.execPolicy === 'auto')).toBe(true);
@@ -88,6 +90,43 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     expect(photoTool).toBeDefined();
     expect(photoTool?.qualifiedName).toBe('cup/cup_take_photo');
     expect(photoTool?.execPolicy).toBe('ask');
+  });
+
+  it('set_outfit thay đúng bộ được gọi tên, không có thì kể các bộ đang có', async () => {
+    const outfit = (id: string, ten: string) => ({ id, ten, tep: `${id}.vrm`, nhanVat: 'lyra' });
+    const items = [outfit('goc', 'Đồ thường ngày'), outfit('cy-noel', 'Áo Noel')];
+    let worn = items[0];
+    const wear = vi.fn((next: (typeof items)[number]) => {
+      worn = next;
+    });
+    const options = { applyExpression: vi.fn(), getUiState: () => makeSnapshot(), onCameraNoticeChange: vi.fn() };
+    const delegate = new CupMcpUiDelegate({ ...options, wardrobe: { closet: () => ({ items, worn }), wear } });
+    const ask = (target: CupMcpUiDelegate, outfitName: unknown) =>
+      target.handleRequest({
+        type: 'mcp_ui_request',
+        req_id: 'o1',
+        action: 'set_outfit',
+        params: { outfit: outfitName },
+      });
+
+    expect(await ask(delegate, 'đồ noel đi')).toMatchObject({
+      ok: true,
+      result: { outfit: 'Áo Noel', message: 'Đang thay sang bộ "Áo Noel"' },
+    });
+    expect(await ask(delegate, 'áo noel')).toMatchObject({ ok: true, result: { message: 'Đang mặc sẵn bộ "Áo Noel"' } });
+    expect(wear).toHaveBeenCalledTimes(1);
+
+    const missing = await ask(delegate, 'áo dài');
+    expect(missing).toMatchObject({ ok: false, error_code: 'OUTFIT_NOT_FOUND' });
+    expect(missing.error).toContain('Đồ thường ngày, Áo Noel');
+    for (const bad of [undefined, 3, 'x'.repeat(81)]) {
+      expect(await ask(delegate, bad)).toMatchObject({ ok: false, error_code: 'INVALID_PARAMS' });
+    }
+    const empty = new CupMcpUiDelegate(options);
+    expect(await ask(empty, 'đồ noel')).toMatchObject({ ok: false, error_code: 'NO_WARDROBE' });
+
+    const status = await delegate.handleRequest({ type: 'mcp_ui_request', req_id: 's1', action: 'get_ui_status' });
+    expect(status.result).toMatchObject({ outfit: 'Áo Noel', outfits: ['Đồ thường ngày', 'Áo Noel'] });
   });
 
   it('set_expression chỉ nhận đúng 6 biểu cảm trong allowlist, kiểm biên tham số và từ chối khi cốc đang ngủ', async () => {

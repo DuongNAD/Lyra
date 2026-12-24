@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { kiemGoiVrm, TEP_BAT_BUOC, VRM_DUOC_DONG_GOI } from './kiem-goi-vrm.mjs';
+import { kiemGoiVrm, TEP_BAT_BUOC, TEP_PHAI_CO, thieuTepPhaiCo, VRM_DUOC_DONG_GOI } from './kiem-goi-vrm.mjs';
 import { envPhatHanh } from './tauri-build-phat-hanh.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./kiem-goi-vrm.mjs', import.meta.url));
@@ -88,6 +88,51 @@ test('--phai-co: thiếu bản mặc định thì thoát 1 và chỉ chỗ đặ
   const goc = kho({ [TEP_BAT_BUOC]: 'dung' });
   const dat = kiemGoiVrm(goc, { choPhep }).dat;
   assert.deepEqual(dat, [path.join(goc, TEP_BAT_BUOC)]);
+});
+
+test('thư mục nhân vật chỉ nhận nhân vật được phép và tệp mẫu', () => {
+  const goc = kho({
+    [TEP_BAT_BUOC]: 'dung',
+    'liva-ui/public/models/vrm/tu-do.mau.json': '{}',
+    'liva-ui/public/models/khac.json': '{}',
+  });
+  assert.deepEqual(kiemGoiVrm(goc, { choPhep }).loi, []);
+  const rieng = kho({
+    'liva-ui/public/models/vrm/tu-do.json': '{}',
+    'liva-ui/dist/models/vrm/lyra-rieng.glb': 'x',
+  });
+  const { loi } = kiemGoiVrm(rieng, { choPhep });
+  assert.equal(loi.length, 2);
+  assert.match(loi[0], /tu-do\.json: tệp riêng của máy này/);
+});
+
+test('thư mục con của thư mục nhân vật cũng bị soi, thư mục tên gần giống thì không', () => {
+  const goc = kho({
+    'liva-ui/public/models/vrm/anh/rieng.glb': 'x',
+    'liva-ui/dist/models/vrm/a/b/tu-do.json': '{}',
+    'liva-ui/public/models/vrm-khac/anh.png': 'x',
+  });
+  const { loi } = kiemGoiVrm(goc, { choPhep });
+  assert.equal(loi.length, 2);
+  assert.match(loi.join('\n'), /rieng\.glb: tệp riêng của máy này/);
+  assert.match(loi.join('\n'), /b.tu-do\.json: tệp riêng của máy này/);
+});
+
+test('--phai-co đòi đủ và đúng từng tệp ngoài git', () => {
+  const phaiCo = { 'a/walk.vrma': sha('dung'), 'a/bow.vrma': sha('dung') };
+  assert.deepEqual(thieuTepPhaiCo(kho({ 'a/walk.vrma': 'dung', 'a/bow.vrma': 'dung' }), phaiCo), []);
+  const thieu = thieuTepPhaiCo(kho({ 'a/walk.vrma': 'cu' }), phaiCo);
+  assert.equal(thieu.length, 2);
+  assert.match(thieu[0], /walk\.vrma/);
+  assert.match(chay(['--phai-co', kho({})]).stderr, /tripo.walk\.vrma/);
+});
+
+test('danh sách phải có gồm nhân vật mặc định và mọi động tác ưu tiên của app', () => {
+  const nguon = fs.readFileSync(new URL('../liva-ui/src/assets/avatar-animations.json', import.meta.url), 'utf8');
+  const uuTien = [...nguon.matchAll(/"preferredClip": "([^"]+)"/g)].map((m) => `liva-ui/public${m[1]}`);
+  assert.ok(uuTien.length > 0);
+  assert.deepEqual(Object.keys(TEP_PHAI_CO).sort(), [TEP_BAT_BUOC, ...uuTien].sort());
+  for (const bam of Object.values(TEP_PHAI_CO)) assert.match(bam, /^[0-9a-f]{64}$/);
 });
 
 test('--hook cùng LIVA_BAN_DUNG_TAI_MAY=1: cảnh báo, liệt kê tệp, thoát 0', () => {

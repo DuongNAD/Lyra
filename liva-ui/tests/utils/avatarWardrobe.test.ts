@@ -70,6 +70,17 @@ describe('avatarWardrobe', () => {
     expect(dressModel(model, OUTFITS, { b: 'den' })).toEqual({ filename: 'models/vrm/den.vrm' });
   });
 
+  it('model mặc định lên bản mới mà tu-do.json còn ghi bản cũ thì vẫn có tủ đồ', () => {
+    const closet = parseWardrobe(doc(bo('noel', 'lyra-noel.vrm'), bo('goc', 'bellatrix-0.2.6.vrm')));
+    const model = { filename: 'models/vrm/bellatrix-0.2.7.vrm' };
+    expect(wardrobeFor(closet, {}, model.filename)?.worn.id).toBe('goc');
+    expect(dressModel(model, closet, { b: 'goc' })).toBe(model);
+    expect(dressModel(model, closet, { b: 'noel' })).toEqual({ filename: 'models/vrm/lyra-noel.vrm' });
+    // Tệp khác của Bellatrix không phải bản mặc định, nhân vật khác cũng không được nhận vơ.
+    expect(wardrobeFor(closet, {}, 'models/vrm/bellatrix-bo-co-ban.vrm')).toBeNull();
+    expect(wardrobeFor(closet, {}, 'models/vrm/kochab-0.2.7.vrm')).toBeNull();
+  });
+
   it('lựa chọn hỏng trong localStorage bị bỏ', () => {
     expect(parseSelection('{hỏng')).toEqual({});
     expect(parseSelection('{"a":1,"b":"c"}')).toEqual({ b: 'c' });

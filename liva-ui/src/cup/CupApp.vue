@@ -38,6 +38,7 @@ import {
   setVisemeTimeline,
 } from '../utils/phonemeLipSync';
 import { BELLATRIX_VRM_RELATIVE_PATH } from '../utils/avatarDefaultModel';
+import { dressModel, useWardrobe, wardrobeFor, type Outfit } from '../utils/avatarWardrobe';
 import { logger } from '../utils/logger';
 import type { BodyLinkEnvelope, BrainState, PresenceData, PresenceState } from './bodyLinkCodec';
 import {
@@ -72,7 +73,15 @@ import {
   CupInfoGestureDetector,
   deriveCupListeningIndicator,
   resolveInfoShortcutAction,
+  type GesturePoint,
 } from './cupInfoPanel';
+import {
+  OUTFIT_IDLE_CHANGE_MS,
+  OUTFIT_KEEP_PICKED_MS,
+  outfitSwipeStep,
+  stepOutfit,
+  type Closet,
+} from './cupWardrobe';
 import {
   CupMcpUiDelegate,
   DEFAULT_CAMERA_TOOL_ENABLED,
@@ -117,6 +126,10 @@ import {
   getCupModelDiagnosticsMonitor,
   type CupModelDiagnosticsRaw,
 } from './cupModelDiagnostics';
+import { useAvatarGround } from '../composables/useAvatarGround';
+import { normalizeGroundWeather } from '../utils/groundWeather';
+import { CUP_WEATHER_TTL_MS, parseCupWeatherDetail } from './cupWeather';
+import type { GroundWeather } from '../utils/groundWeather';
 import {
   formatCupFpsWindowProgressLine,
   formatCupFpsWindowSummaryLines,
@@ -229,6 +242,7 @@ interface CupAvatarEngineApi {
 }
 
 interface CupMockHarnessApi {
+  changeOutfit: (step?: -1 | 1) => void;
   playGesture: (name: GestureName) => void;
   setExpression: (emotion: string, intensity?: number, holdMs?: number) => void;
   setListening: (active: boolean) => void;
@@ -271,6 +285,13 @@ interface CupMockHarnessApi {
   openPairForm: (notice?: string | null) => void;
   closePairForm: () => void;
 }
+
+/** Cỡ và khoảng đi của nhân vật trên bệ sáng của Cốc. */
+const CUP_AVATAR_SCALE_LANDSCAPE = 1.22;
+const CUP_AVATAR_SCALE_PORTRAIT = 1.08;
+const CUP_ROAM_RANGE = { minX: 0.36, maxX: 0.64 };
+const CUP_RING_POS = { x: 0.5, y: 0.96 };
+const CUP_GROUND_POS = { x: 0.5, y: 0.925 };
 
 const props = withDefaults(
   defineProps<{
@@ -393,6 +414,37 @@ let parallaxController: CupOffAxisParallaxController | null = null;
 let parallaxEverActivated = false;
 const parallaxOutput = ref<CupParallaxFrameOutput | null>(null);
 const subtitleText = ref<string | null>(null);
+// Cỡ nhân vật trên Cốc: khoảng 65 % chiều cao khung ngang, 57 % khung dọc (app máy tính giữ 0.48).
+const readCupAvatarScale = () =>
+  typeof window !== 'undefined' && Math.min(window.innerHeight, 2400) > Math.min(window.innerWidth, 1080)
+    ? CUP_AVATAR_SCALE_PORTRAIT
+    : CUP_AVATAR_SCALE_LANDSCAPE;
+const cupAvatarScale = ref(readCupAvatarScale());
+const handleCupAvatarScale = () => {
+  cupAvatarScale.value = readCupAvatarScale();
+};
+
+// Nền dưới chân theo thời tiết như app chính; Cốc chưa có lệnh hỏi thời tiết nên theo giờ máy.
+// `?ground=off|clear|rain|snow|...` ép kiểu nền (off = bệ sáng).
+const cupWeather = ref<GroundWeather | null>(null);
+const { ground: liveGround, start: startCupGround, stop: stopCupGround } = useAvatarGround(async () => null);
+const groundParam =
+  typeof window !== 'undefined' ? new URLSearchParams(window.location?.search ?? '').get('ground') : null;
+const forcedGround = groundParam ? normalizeGroundWeather({ kind: groundParam, isDay: true }) : null;
+const cupGround = computed(() =>
+  groundParam === 'off' ? null : (forcedGround ?? cupWeather.value ?? liveGround.value),
+);
+// Có mảnh đất thì nhấc chân lên để thành đất không bị mép dưới cắt ở cỡ nhân vật của Cốc.
+const cupScreenPos = computed(() => (cupGround.value === null ? CUP_RING_POS : CUP_GROUND_POS));
+onMounted(() => {
+  window.addEventListener('resize', handleCupAvatarScale);
+  startCupGround();
+});
+onUnmounted(() => {
+  window.removeEventListener('resize', handleCupAvatarScale);
+  stopCupGround();
+});
+
 const fpsHudEnabled = props.fpsHud !== undefined ? props.fpsHud : isCupFpsHudEnabled();
 const resolvedFpsWindowSec =
   props.fpsWindowSec !== undefined
@@ -437,6 +489,47 @@ const modelConfig = ref({
   path: BELLATRIX_VRM_RELATIVE_PATH,
   format: 'vrm',
 });
+// Trang phục: bảo bằng lời hoặc vuốt ngang để đổi bộ, để yên lâu thì tự đổi. Không có `tu-do.json` thì giữ nguyên một bộ.
+const wardrobe = useWardrobe();
+const wornModelConfig = computed(() =>
+  dressModel(modelConfig.value, wardrobe.outfits.value, wardrobe.selection.value),
+);
+let previousOutfit: Outfit | undefined;
+let outfitPickedAt = -Infinity;
+function getCloset(): Closet | null {
+  const closet = wardrobeFor(wardrobe.outfits.value, wardrobe.selection.value, modelConfig.value.filename);
+  return closet && { ...closet, previous: previousOutfit };
+}
+function wearOutfit(next: Outfit): void {
+  previousOutfit = getCloset()?.worn;
+  wardrobe.select(next.nhanVat, next.id);
+}
+function pickOutfit(next: Outfit): void {
+  outfitPickedAt = Date.now();
+  wearOutfit(next);
+}
+function changeOutfit(step: -1 | 1, wear = pickOutfit): void {
+  const closet = getCloset();
+  if (closet) wear(stepOutfit(closet.items, closet.worn, step));
+}
+// Hồ sơ trình duyệt của cốc nằm trong RAM nên cầu nối nhớ hộ bộ đang mặc. Chỉ nhận bộ đã nhớ ở lần nối
+// đầu; nối lại giữa chừng thì bộ trên màn mới hơn.
+let bridgeRemembersOutfit = false;
+function handleOutfitMemory(selection: Record<string, string>): void {
+  if (!bridgeRemembersOutfit) {
+    for (const [nhanVat, id] of Object.entries(selection)) wardrobe.select(nhanVat, id);
+  }
+  bridgeRemembersOutfit = true;
+  sendOutfitMemory();
+}
+function sendOutfitMemory(): void {
+  if (!bridgeRemembersOutfit || activeTransport.state !== 'connected') return;
+  activeTransport.sendControl({ type: 'outfit_changed', selection: { ...wardrobe.selection.value } });
+}
+watch(wardrobe.selection, sendOutfitMemory);
+function handleModelLoadFailed({ failed, displayed }: { failed: string; displayed: string | null }): void {
+  wardrobe.revert(failed, displayed, modelConfig.value.filename);
+}
 const bridgeStatus = ref<CupControlStatusInbound | null>(null);
 const bridgeError = ref<CupControlErrorInbound | null>(null);
 
@@ -940,6 +1033,7 @@ const mcpDelegate = new CupMcpUiDelegate({
     cameraNoticeVisible: cameraNotice.value.visible,
     shutterClosed: props.shutterClosed ?? false,
   }),
+  wardrobe: { closet: getCloset, wear: pickOutfit },
   onCameraNoticeChange: (next) => {
     cameraNotice.value = next;
   },
@@ -1036,6 +1130,12 @@ const activeCupStatus = computed<CupStatusPresetName>(() => {
   if (isBrainSpeaking.value) return 'speaking';
   return 'idle';
 });
+
+const outfitTimer = setInterval(() => {
+  if (activeCupStatus.value !== 'idle' || isInfoOpen.value) return;
+  if (Date.now() - outfitPickedAt >= OUTFIT_KEEP_PICKED_MS) changeOutfit(1, wearOutfit);
+}, OUTFIT_IDLE_CHANGE_MS);
+onUnmounted(() => clearInterval(outfitTimer));
 
 const activeStatusColor = computed(() => resolveCupStatusColor(activeCupStatus.value));
 
@@ -1182,14 +1282,21 @@ function getFrameRelativePoint(event: PointerEvent): { x: number; y: number } {
   return { x: event.clientX - rect.left, y: event.clientY - rect.top };
 }
 
+let swipeStart: GesturePoint | null = null;
+
 function handleFramePointerDown(event: PointerEvent): void {
   screenDimmer.wakeByInteraction();
   amoledGuard.notifyInteraction();
-  infoGesture.beginSwipe(getFrameRelativePoint(event));
+  swipeStart = getFrameRelativePoint(event);
+  infoGesture.beginSwipe(swipeStart);
 }
 
 function handleFramePointerUp(event: PointerEvent): void {
-  const action = infoGesture.endSwipe(getFrameRelativePoint(event), isInfoOpen.value);
+  const end = getFrameRelativePoint(event);
+  const step = isInfoOpen.value || isSleeping.value ? 0 : outfitSwipeStep(swipeStart, end);
+  swipeStart = null;
+  if (step) changeOutfit(step);
+  const action = infoGesture.endSwipe(end, isInfoOpen.value);
   if (action === 'open') {
     openInfoPanel();
   } else if (action === 'close') {
@@ -1198,6 +1305,7 @@ function handleFramePointerUp(event: PointerEvent): void {
 }
 
 function handleFramePointerCancel(): void {
+  swipeStart = null;
   infoGesture.cancelSwipe();
 }
 
@@ -1564,6 +1672,9 @@ function handleControl(message: CupControlInbound): void {
     case 'offline_command_result':
       offlineCommandResultController.handleInbound(message);
       break;
+    case 'outfit_memory':
+      handleOutfitMemory(message.selection);
+      break;
     case 'mcp_ui_request':
       void handleMcpUiRequest(message);
       break;
@@ -1571,6 +1682,19 @@ function handleControl(message: CupControlInbound): void {
       break;
   }
 }
+
+// Thời tiết lõi gửi; chưa có hoặc đã cũ (mất lõi) thì `cupGround` về theo giờ máy.
+let cupWeatherExpiry: ReturnType<typeof setTimeout> | null = null;
+function applyCupWeather(weather: GroundWeather): void {
+  cupWeather.value = weather;
+  if (cupWeatherExpiry) clearTimeout(cupWeatherExpiry);
+  cupWeatherExpiry = setTimeout(() => {
+    cupWeather.value = null;
+  }, CUP_WEATHER_TTL_MS);
+}
+onUnmounted(() => {
+  if (cupWeatherExpiry) clearTimeout(cupWeatherExpiry);
+});
 
 function handleEnvelope(envelope: BodyLinkEnvelope): void {
   const { message } = envelope;
@@ -1591,11 +1715,18 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
         if (emotion && epochGate.accepts(turn_epoch)) engineRef.value?.setExpression?.(emotion);
         break;
       }
+      // Lõi nhắc lại thời tiết khi trạng thái không đổi: chỉ cập nhật nền, không đụng phụ đề hay động tác.
+      const weather = parseCupWeatherDetail(detail);
+      if (weather && state === brainState.value) {
+        applyCupWeather(weather);
+        break;
+      }
       brainState.value = state;
       setAvatarRimState(mapBrainStateToRimState(state));
       engineRef.value?.setThinking?.(state === 'thinking');
       engineRef.value?.setListening?.(state === 'listening');
       engineRef.value?.setSpeaking?.(state === 'speaking');
+      if (weather) applyCupWeather(weather);
       const parsedTimer = parseCupTimerDetail(detail);
       if (parsedTimer) {
         cupTimerOverlay.value = parsedTimer.mode === 'clear' ? null : parsedTimer;
@@ -1731,6 +1862,7 @@ onMounted(() => {
         connectedTransport.emitControl(resolvedTransport.demoMockStatus);
         if (typeof window !== 'undefined') {
           const mockApi: CupMockHarnessApi = {
+            changeOutfit: (step = 1) => changeOutfit(step),
             playGesture: (name) => engineRef.value?.playGesture?.(name),
             setExpression: (emotion, intensity, holdMs) =>
               engineRef.value?.setExpression?.(emotion, intensity, holdMs),
@@ -2040,11 +2172,13 @@ defineExpose({
         :is-pi-profile="renderProfileConfig.profile === 'pi'"
         :max-fps="isStageResting ? REST_MAX_FPS : renderProfileConfig.maxFps"
         :amoled-snapshot="amoledSnapshot"
+        :hide-pedestal="cupGround !== null"
         @drift-change="handleStageDriftChange"
       />
 
       <!-- K223: Bệ phát sáng dưới chân nhân vật đồng tông với viền sáng & LED đế -->
       <div
+        v-show="cupGround === null"
         class="cup-pedestal-glow"
         :class="[`cup-pedestal-glow--${activeCupStatus}`]"
         data-testid="cup-pedestal-glow"
@@ -2061,14 +2195,18 @@ defineExpose({
         >
           <VRMEngine
             ref="engineRef"
-            :model-config="modelConfig"
+            :model-config="wornModelConfig"
             :full-screen="true"
-            :screen-pos="{ x: 0.5, y: 0.96 }"
-            :avatar-scale="0.72"
+            :screen-pos="cupScreenPos"
+            :fit-container="true"
+            :avatar-scale="cupAvatarScale"
+            :roam-range="CUP_ROAM_RANGE"
+            :ground="cupGround"
             :render-profile="renderProfileConfig"
             release-to="home"
             :camera-framing="cameraFramingMode"
             :cup-cool-rim="cupCoolRimEnabled"
+            @model-load-failed="handleModelLoadFailed"
           />
         </div>
       </div>
@@ -2391,13 +2529,20 @@ defineExpose({
 }
 
 /* K223: Bệ phát sáng dưới chân nhân vật đồng tông từ bảng màu nguồn duy nhất */
+/* Khung vẽ 3D theo khung cốc, không theo cửa sổ (nếu không, màn ngang lệch phải). */
+.cup-avatar-drift :deep(.vrm-container.full-screen) {
+  width: 100%;
+  height: 100%;
+}
+
+/* Đồng tâm với vòng sáng vẽ trên canvas sân khấu (cupStageScene: 94,6 % chiều cao). */
 .cup-pedestal-glow {
   position: absolute;
   left: 50%;
-  bottom: 132px;
+  top: 94.6%;
   width: min(76%, 360px);
   height: 54px;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
   border-radius: 50%;
   background: radial-gradient(
     ellipse at center,

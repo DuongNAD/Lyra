@@ -5,7 +5,7 @@ import type { ToolPanelView } from '../types/ui';
 import { prefersReducedMotion } from '../utils/avatarSky';
 import {
   HOLO_CLOSED, fitHolo, holoStep, placeHolo,
-  type HoloAnchor, type HoloEvent, type HoloSide, type Rect,
+  type HoloAct, type HoloAnchor, type HoloEvent, type HoloSide, type Rect,
 } from '../utils/holoScreen';
 
 export const HOLO_STORAGE_KEY = 'liva_ui_holo_screen';
@@ -51,6 +51,8 @@ export function useHoloScreen(options: UseHoloScreenOptions) {
   const rect = shallowRef<Rect>({ x: 0, y: 0, width: 0, height: 0 });
   const lean = shallowRef({ x: 0, y: 0 });
   const reducedMotion = ref(false);
+  /** Động tác tay vừa phát, để mặt màn phản ứng theo. */
+  const act = shallowRef<HoloAct>({ gesture: null, seq: 0 });
   const open = computed(() => enabled.value && state.value.phase !== 'closed' && view.value !== null);
   let timer: ReturnType<typeof setInterval> | null = null;
   let speakingSince: number | null = null;
@@ -90,6 +92,7 @@ export function useHoloScreen(options: UseHoloScreenOptions) {
     const { state: next, gesture } = holoStep(state.value, event, now);
     state.value = next;
     if (gesture) {
+      act.value = { gesture, seq: act.value.seq + 1 };
       const name = (side.value === 'right' ? `${gesture}_r` : gesture) as GestureName;
       options.engineRef.value?.playGesture?.(name);
     }
@@ -166,5 +169,5 @@ export function useHoloScreen(options: UseHoloScreenOptions) {
     window.removeEventListener('storage', onStorage);
   });
 
-  return { enabled, open, state, view, side, rect, lean, reducedMotion };
+  return { enabled, open, state, view, side, rect, lean, reducedMotion, act };
 }

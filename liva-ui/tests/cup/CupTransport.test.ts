@@ -138,7 +138,7 @@ describe('CupTransport.ts', () => {
     expect(states).toEqual(['connecting']);
     const ws = FakeWebSocket.instances[0];
     // Trang khai capability cho cầu nối ngay trên URL.
-    expect(ws.url).toBe('ws://127.0.0.1:9444/ws?caps=emotion_v1');
+    expect(ws.url).toBe('ws://127.0.0.1:9444/ws?caps=emotion_v1&caps=outfit_v1');
     expect(ws.url).not.toContain('token');
     expect(ws.protocols).toEqual(['liva-cup-v1', 'liva-token.a1b2c3d4e5f6']);
     expect(ws.binaryType).toBe('arraybuffer');

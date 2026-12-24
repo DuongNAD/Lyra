@@ -19,7 +19,9 @@ import type {
   CupControlMcpUiRequestInbound,
   CupControlMcpUiResponseOutbound,
 } from './CupTransport';
+import type { Outfit } from '../utils/avatarWardrobe';
 import { translateCup } from './cupI18n';
+import { findOutfit, type Closet } from './cupWardrobe';
 
 export const CUP_MCP_SERVER_NAME = 'cup';
 export const CUP_MCP_PROTOCOL_VERSION = '2024-11-05';
@@ -66,6 +68,9 @@ export const CUP_PHOTO_MIN_QUALITY = 40;
 export const CUP_PHOTO_MAX_QUALITY = 85;
 export const CUP_PHOTO_DEFAULT_QUALITY = 75;
 
+/** Khớp `MAX_OUTFIT_REQUEST_CHARS` trong `crates/liva-cup-bridge/src/mcp.rs`. */
+export const CUP_OUTFIT_MAX_REQUEST_CHARS = 80;
+
 /** Tắt cứng ở v1 theo `QD-BODYLINK` Q7 và `QD-D21-CUP-MCP` §2. */
 export const DEFAULT_CAMERA_TOOL_ENABLED = false;
 
@@ -89,7 +94,7 @@ export interface CupCameraNoticeState {
 }
 
 export interface CupMcpToolManifestItem {
-  name: 'cup_set_expression' | 'cup_set_led' | 'cup_get_status' | 'cup_take_photo';
+  name: 'cup_set_expression' | 'cup_set_led' | 'cup_set_outfit' | 'cup_get_status' | 'cup_take_photo';
   qualifiedName: string;
   execPolicy: 'auto' | 'ask';
   description: string;
@@ -159,10 +164,23 @@ export function buildCupMcpToolManifest(options?: {
       },
     },
     {
+      name: 'cup_set_outfit',
+      qualifiedName: `${CUP_MCP_SERVER_NAME}/cup_set_outfit`,
+      execPolicy: 'auto',
+      description: 'Thay trang phục của nhân vật trên màn hình cốc.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['outfit'],
+        properties: { outfit: { type: 'string', maxLength: CUP_OUTFIT_MAX_REQUEST_CHARS } },
+      },
+    },
+    {
       name: 'cup_get_status',
       qualifiedName: `${CUP_MCP_SERVER_NAME}/cup_get_status`,
       execPolicy: 'auto',
-      description: 'Đọc trạng thái hiện tại của cốc (kết nối UI, ngủ, biểu cảm, trạng thái tắt mic, WLED, camera).',
+      description:
+        'Đọc trạng thái hiện tại của cốc (kết nối UI, ngủ, biểu cảm, trang phục đang mặc và các bộ có sẵn, trạng thái tắt mic, WLED, camera).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -406,6 +424,8 @@ export interface CupMcpUiDelegateOptions {
   sleep?: (ms: number) => Promise<void>;
   applyExpression: (emotion: CupExpressionName, intensity: number, holdMs: number) => void;
   getUiState: () => CupUiStatusSnapshot;
+  /** Tủ đồ của nhân vật đang dùng; `closet` trả `null` khi không có bộ nào để đổi. */
+  wardrobe?: { closet: () => Closet | null; wear: (outfit: Outfit) => void };
   onCameraNoticeChange: (notice: CupCameraNoticeState) => void;
   /** Callback chụp đúng 1 khung ảnh khi được yêu cầu tường minh (GĐ5). */
   captureFrame?: (opts: { maxWidth: number; quality: number }) => Promise<CapturedJpegFrame | null>;
@@ -425,6 +445,7 @@ export class CupMcpUiDelegate {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly applyExpression: CupMcpUiDelegateOptions['applyExpression'];
   private readonly getUiState: CupMcpUiDelegateOptions['getUiState'];
+  private readonly wardrobe: CupMcpUiDelegateOptions['wardrobe'];
   private readonly onCameraNoticeChange: CupMcpUiDelegateOptions['onCameraNoticeChange'];
   private readonly captureFrame?: CupMcpUiDelegateOptions['captureFrame'];
 
@@ -442,6 +463,7 @@ export class CupMcpUiDelegate {
     this.sleep = options.sleep ?? DEFAULT_SLEEP;
     this.applyExpression = options.applyExpression;
     this.getUiState = options.getUiState;
+    this.wardrobe = options.wardrobe;
     this.onCameraNoticeChange = options.onCameraNoticeChange;
     this.captureFrame = options.captureFrame;
   }
@@ -477,6 +499,8 @@ export class CupMcpUiDelegate {
         return this.handleGetUiStatus(reqId);
       case 'set_expression':
         return this.handleSetExpression(reqId, request.params);
+      case 'set_outfit':
+        return this.handleSetOutfit(reqId, request.params);
       case 'camera_notice':
         return this.handleCameraNotice(reqId, request.params);
       case 'capture_frame':
@@ -494,11 +518,13 @@ export class CupMcpUiDelegate {
 
   private handleGetUiStatus(reqId: string): CupControlMcpUiResponseOutbound {
     const snapshot = this.getUiState();
+    const closet = this.wardrobe?.closet();
     return {
       type: 'mcp_ui_response',
       req_id: reqId,
       ok: true,
       result: {
+        ...(closet ? { outfit: closet.worn.ten, outfits: closet.items.map((outfit) => outfit.ten) } : {}),
         sleeping: snapshot.sleeping,
         connection_state: snapshot.connectionState,
         paired: snapshot.paired,
@@ -548,6 +574,45 @@ export class CupMcpUiDelegate {
         intensity,
         hold_ms: holdMs,
         applied: true,
+      },
+    };
+  }
+
+  private handleSetOutfit(
+    reqId: string,
+    params: Record<string, unknown> | undefined,
+  ): CupControlMcpUiResponseOutbound {
+    const refuse = (error_code: string, error: string): CupControlMcpUiResponseOutbound => ({
+      type: 'mcp_ui_response',
+      req_id: reqId,
+      ok: false,
+      error_code,
+      error,
+    });
+    const request = params?.outfit;
+    if (typeof request !== 'string' || request.length > CUP_OUTFIT_MAX_REQUEST_CHARS) {
+      return refuse('INVALID_PARAMS', 'Thiếu tên bộ đồ cho set_outfit');
+    }
+    const closet = this.wardrobe?.closet();
+    if (!closet) return refuse('NO_WARDROBE', 'Cốc này chưa có tủ đồ, chỉ có một bộ đang mặc');
+    const outfit = findOutfit(closet, request);
+    if (!outfit) {
+      const names = closet.items.map((item) => item.ten).join(', ');
+      return refuse(
+        'OUTFIT_NOT_FOUND',
+        // Lõi nhận câu theo từ khoá nên "đổi bộ sofa đi" cũng tới đây.
+        `Tủ đồ không có bộ như vậy. Các bộ đang có: ${names}. Nếu người dùng không nói về quần áo của Lyra thì bỏ qua tủ đồ và trả lời câu của họ.`,
+      );
+    }
+    const already = outfit === closet.worn;
+    if (!already) this.wardrobe?.wear(outfit);
+    return {
+      type: 'mcp_ui_response',
+      req_id: reqId,
+      ok: true,
+      result: {
+        outfit: outfit.ten,
+        message: already ? `Đang mặc sẵn bộ "${outfit.ten}"` : `Đang thay sang bộ "${outfit.ten}"`,
       },
     };
   }

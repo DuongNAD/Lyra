@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import {
@@ -16,6 +16,7 @@ import {
   computeAvatarArmRestPose,
   createDefaultAvatarArmRestPose,
   relativeArmDownZ,
+  skinnedPoint,
 } from '../../src/utils/avatarArmRest';
 
 interface SyntheticVrmSpec {
@@ -434,5 +435,49 @@ describe('avatarArmRest (K203)', () => {
     expect(pose.handInwardZ).toBeGreaterThanOrEqual(-0.08);
     expect(pose.leftHand).toEqual([0, 0, pose.handInwardZ]);
     expect(pose.rightHand).toEqual([0, 0, -pose.handInwardZ]);
+  });
+});
+
+describe('skinnedPoint', () => {
+  it('ra đúng vị trí đỉnh như three, kể cả khi trọng số không tròn 1 và lưới bị xoay', () => {
+    const bones = [new THREE.Bone(), new THREE.Bone(), new THREE.Bone()];
+    bones[0].add(bones[1]);
+    bones[1].add(bones[2]);
+    bones[1].position.y = 0.4;
+    bones[2].position.y = 0.3;
+    const geometry = new THREE.BufferGeometry();
+    const random = (seed: number) => Math.abs(Math.sin(seed * 12.9898) * 43758.5453) % 1;
+    const count = 40;
+    const fill = (size: number, value: (i: number) => number) => Array.from({ length: count * size }, (_, i) => value(i));
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(fill(3, (i) => random(i) - 0.5), 3));
+    geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(fill(4, (i) => Math.floor(random(i + 500) * 3)), 4));
+    geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(fill(4, (i) => (i % 4 === 3 ? 0 : random(i + 900) * 0.4)), 4));
+    const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial());
+    const root = new THREE.Object3D();
+    root.rotation.y = Math.PI;
+    root.add(bones[0], mesh);
+    root.updateMatrixWorld(true);
+    mesh.bind(new THREE.Skeleton(bones));
+    bones[1].rotation.set(0.5, 0.2, -0.3);
+    bones[2].rotation.z = 1.1;
+    root.position.set(0.3, 1, -2);
+    root.updateMatrixWorld(true);
+
+    const fast = skinnedPoint(mesh as unknown as Parameters<typeof skinnedPoint>[0]);
+    const expected = new THREE.Vector3();
+    const actual = { x: 0, y: 0, z: 0 };
+    for (let i = 0; i < count; i++) {
+      mesh.getVertexPosition(i, expected);
+      fast?.(i, actual);
+      expect(Math.hypot(actual.x - expected.x, actual.y - expected.y, actual.z - expected.z)).toBeLessThan(1e-9);
+    }
+  });
+
+  it('lưới đang có nét mặt thì dùng cách của three', () => {
+    const getVertexPosition = vi.fn((_: number, target: THREE.Vector3) => target.set(1, 2, 3));
+    const mesh = { geometry: { attributes: {} }, morphTargetInfluences: [0, 0.5], getVertexPosition };
+    const actual = { x: 0, y: 0, z: 0 };
+    skinnedPoint(mesh as unknown as Parameters<typeof skinnedPoint>[0])?.(0, actual);
+    expect(actual).toEqual({ x: 1, y: 2, z: 3 });
   });
 });

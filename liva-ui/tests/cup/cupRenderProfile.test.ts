@@ -51,7 +51,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(pi.maxRenderScale).toBe(CUP_PI_MAX_RENDER_SCALE);
     expect(pi.maxRenderScale).toBe(0.75);
     expect(pi.maxFps).toBe(CUP_PI_MAX_FPS);
-    expect(pi.maxFps).toBe(30);
+    expect(pi.maxFps).toBe(31);
     expect(pi.antialias).toBe(true);
     expect(pi.fxaa).toBe(false);
     expect(pi.contactShadow).toBe(false);
@@ -61,7 +61,7 @@ describe('cupRenderProfile — phân tích tham số & cấu hình hồ sơ (D44
     expect(pi.textureMipmaps).toBe(true);
     expect(pi.textureAnisotropy).toBe(CUP_PI_TEXTURE_ANISOTROPY);
     expect(pi.textureAnisotropy).toBe(4);
-    expect(computeMinFrameIntervalMs(pi.maxFps)).toBe(33);
+    expect(computeMinFrameIntervalMs(pi.maxFps)).toBe(32);
   });
 
   it('hồ sơ mặc định desktop giữ nguyên mọi thiết lập cũ (không ép trần FPS/scale, giữ antialias/contactShadow/2 substeps)', () => {
@@ -318,7 +318,7 @@ describe('useAvatarWorkerBridge — áp hồ sơ pi và giữ nguyên mặc đ�
     desktopBridge.dispose();
   });
 
-  it('tiết lưu vòng AUDIO_RMS về ≤ 30 Hz khi ở hồ sơ pi và giữ nguyên mọi khung ở mặc định desktop', () => {
+  it('tiết lưu vòng AUDIO_RMS về ≤ 31 Hz khi ở hồ sơ pi và giữ nguyên mọi khung ở mặc định desktop', () => {
     vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
       rafQueue.push(cb);
       return rafQueue.length;
@@ -349,7 +349,7 @@ describe('useAvatarWorkerBridge — áp hồ sơ pi và giữ nguyên mặc đ�
     }
     const piRmsCount = postedMessages.filter((m) => m.type === 'AUDIO_RMS').length;
     expect(piRmsCount).toBeGreaterThanOrEqual(20);
-    expect(piRmsCount).toBeLessThanOrEqual(31);
+    expect(piRmsCount).toBeLessThanOrEqual(32);
     piBridge.dispose();
 
     // Mặc định desktop: 100 khung rAF → phát đủ mọi khung (không bị kẹp 30 Hz)

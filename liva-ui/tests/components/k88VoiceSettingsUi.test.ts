@@ -66,6 +66,7 @@ import {
   VOICE_INPUT_DEVICE_STORAGE_KEY,
   VOICE_TTS_SPEED_STORAGE_KEY,
   VOICE_TTS_VOLUME_STORAGE_KEY,
+  WAKE_BY_NAME_STORAGE_KEY,
   WAKE_FLOOR_STORAGE_KEY,
 } from '../../src/composables/useVoiceAudioSettings';
 
@@ -77,6 +78,7 @@ describe('K88 PR 3 — VoiceManagementView Audio Devices & Speech Settings', () 
 
   beforeEach(() => {
     localStorage.clear();
+    localStorage.setItem(WAKE_BY_NAME_STORAGE_KEY, '1');
     userProfileRef.value = { name: 'Tester', language: 'vi-VN' };
     voiceAudioSettingsRef.value = null;
     mockSendMsg.mockReset();
@@ -330,5 +332,41 @@ describe('K88 PR 3 — VoiceManagementView Audio Devices & Speech Settings', () 
     });
     expect(mockGetUserMedia.mock.calls[1][0]).toEqual({ audio: true });
     wrapper.unmount();
+  });
+
+  it('nút gọi tên tắt sẵn, bật thì lưu và mới hiện phần chỉnh độ nhạy; đổi ở cửa sổ khác thì theo', async () => {
+    localStorage.clear();
+    const wrapper = mount(VoiceManagementView);
+    await flushPromises();
+    const box = wrapper.get<HTMLInputElement>('[data-testid="wake-by-name"]');
+    expect(box.element.checked).toBe(false);
+    expect(wrapper.find('[data-testid="wake-floor-slider"]').exists()).toBe(false);
+
+    await box.setValue(true);
+    expect(localStorage.getItem(WAKE_BY_NAME_STORAGE_KEY)).toBe('1');
+    expect(wrapper.find('[data-testid="wake-floor-slider"]').exists()).toBe(true);
+
+    window.dispatchEvent(new StorageEvent('storage', { key: WAKE_BY_NAME_STORAGE_KEY, newValue: '0' }));
+    await flushPromises();
+    expect(box.element.checked).toBe(false);
+
+    await box.setValue(true);
+    await wrapper.get('[data-testid="voice-settings-reset-btn"]').trigger('click');
+    await flushPromises();
+    expect(localStorage.getItem(WAKE_BY_NAME_STORAGE_KEY)).toBe('0');
+    expect(box.element.checked).toBe(false);
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', false],
+  ])('nhắc về "Hey Siri" chỉ trên macOS (%s)', async (userAgent, shown) => {
+    const spy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+    const wrapper = mount(VoiceManagementView);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="wake-by-name-siri"]').exists()).toBe(shown);
+    wrapper.unmount();
+    spy.mockRestore();
   });
 });

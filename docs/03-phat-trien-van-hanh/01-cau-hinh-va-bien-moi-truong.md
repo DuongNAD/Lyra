@@ -229,7 +229,7 @@ Ngưỡng 225 ms cho quyết định kết thúc lượt là hằng số trong m
 
 ### 3.9. Wake-word
 
-**[MỘT PHẦN]** Wake-word tắt mặc định: `LIVA_WAKE_MODE` không đặt (hoặc giá trị lạ) là `Off`, người dùng bấm mic để nói. Ở các chế độ khác, câu gọi chỉ cần khi mic của widget chưa mở: đã bấm mic (hoặc vừa gọi đúng) thì nói thẳng, không phải gọi tên lại (`liva-native-core/src/webrtc/voice_coordinator.rs#VoiceCoordinator::ingest_opened_mic_chunk`). Mic của Cốc luôn qua cổng này.
+**[MỘT PHẦN]** Wake-word tắt mặc định, người dùng bấm mic để nói. Có hai chỗ bật, độc lập nhau. Trên máy tính, công tắc "Gọi “Hey Lyra” để nói chuyện" ở trang Giọng nói quyết định widget có nghe tên gọi hay không (`liva-ui/src/composables/useVoiceAudioSettings.ts#readStoredWakeByName`); widget tự cắt câu rồi hỏi lõi, và lõi trả lời được cả khi `LIVA_WAKE_MODE` là `off`. `LIVA_WAKE_MODE` là cổng của lõi cho tiếng mic đã gửi tới: không đặt (hoặc giá trị lạ) là `Off`, tức nhận mọi câu. Ở các chế độ khác, câu gọi chỉ cần khi mic của widget chưa mở: đã bấm mic (hoặc vừa gọi đúng) thì nói thẳng, không phải gọi tên lại (`liva-native-core/src/webrtc/voice_coordinator.rs#VoiceCoordinator::ingest_opened_mic_chunk`). Mic của Cốc luôn qua cổng này.
 
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|
