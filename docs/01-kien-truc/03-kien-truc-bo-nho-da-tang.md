@@ -55,6 +55,7 @@ PRAGMA cho mọi kết nối (`crates/liva-storage/src/pragmas.rs#configure_conn
 | `temp_store` | `MEMORY` | mọi kết nối |
 | `journal_mode` | `WAL` | kết nối ghi |
 | `synchronous` | `NORMAL` | mọi kết nối |
+| `query_only` | `ON` | kết nối đọc |
 | `journal_size_limit` | `67108864` (64 MB) | kết nối ghi |
 | `wal_autocheckpoint` | `1000` (trang) | kết nối ghi |
 
