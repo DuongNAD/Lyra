@@ -1,0 +1,102 @@
+/* Khung màn ảo: chỉ phần khung, hoa văn trên mặt do HoloDecor lo. Chuột đi xuyên qua cả màn. Đổi dáng khung thì đổi ở đây và HoloScreen.vue. */
+.holo {
+  position: fixed;
+  z-index: 0;
+  pointer-events: none;
+  color: #f4fdfc;
+}
+.holo--left { --holo-toward: right; --holo-edge: 100%; --holo-out: -1; }
+.holo--right { --holo-toward: left; --holo-edge: 0%; --holo-out: 1; }
+
+.holo__tilt,
+.holo__fold,
+.holo__back,
+.holo__glass,
+.holo__frame { position: absolute; inset: 0; }
+.holo__fold { transform-origin: var(--holo-edge) 50%; }
+
+/* Tấm sau: lệch ra ngoài và lên trên, dịch nhẹ theo đầu nhân vật. */
+.holo__back {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: rgba(8, 18, 30, 0.16);
+  stroke: rgba(var(--holo-accent2), 0.34);
+  stroke-width: 1;
+  transform: translate(calc(var(--holo-out) * 12px + var(--holo-px, 0px)), calc(-10px + var(--holo-py, 0px)));
+  transition: transform 260ms ease-out;
+}
+/* Kính: dải sáng dọc ở chỗ tấm bắt đầu uốn, tối dần về phía ngả ra sau. */
+.holo__glass {
+  background:
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.12), transparent 30%),
+    linear-gradient(to var(--holo-toward),
+      rgba(3, 10, 24, 0.5), rgba(var(--holo-accent2), 0.1) 34%, rgba(var(--holo-accent), 0.34) 68%, rgba(var(--holo-accent), 0.2)),
+    rgba(6, 24, 40, 0.66);
+}
+/* Vệt sáng thỉnh thoảng lướt qua mặt kính. */
+.holo__glass::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 42%, rgba(255, 255, 255, 0.2) 50%, transparent 58%);
+  transform: translateX(-100%);
+  animation: holo-sheen 4.6s 0.9s ease-in-out infinite;
+}
+.holo__frame { width: 100%; height: 100%; overflow: visible; }
+.holo__edge { fill: none; stroke: rgba(var(--holo-accent), 0.85); stroke-width: 1.2; }
+.holo__edge--soft { stroke: rgba(var(--holo-accent), 0.16); stroke-width: 7; }
+.holo__corner { fill: none; stroke: rgb(var(--holo-accent)); stroke-width: 2; stroke-linecap: round; }
+.holo__scan {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 16 84;
+  animation: holo-scan 1.4s linear infinite;
+}
+.holo__spark {
+  position: absolute;
+  left: var(--holo-edge);
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 10px 3px rgb(var(--holo-accent));
+  opacity: 0;
+}
+
+/* Mở: điểm ở đầu ngón, kéo thành đường ngang, mở lên xuống. Tổng 0,7 s. */
+.holo--opening .holo__fold { animation: holo-open 700ms cubic-bezier(0.3, 0.7, 0.2, 1) both; }
+.holo--opening .holo__spark { animation: holo-spark 320ms ease-out both; }
+.holo--closing .holo__fold { animation: holo-close 300ms cubic-bezier(0.5, 0, 0.8, 0.4) both; }
+.holo--closing .holo__spark { animation: holo-spark 160ms 150ms ease-in reverse both; }
+.holo--closing.holo--dissolve .holo__fold { animation: holo-fade 250ms ease-in reverse both; }
+.holo--closing.holo--dissolve .holo__spark { animation: none; }
+
+@keyframes holo-open {
+  0% { opacity: 0; transform: scale(0.015, 0.012); }
+  14% { opacity: 1; transform: scale(0.015, 0.012); }
+  38% { transform: scale(1, 0.012); }
+  72%, 100% { opacity: 1; transform: scale(1, 1); }
+}
+@keyframes holo-close {
+  0% { opacity: 1; transform: scale(1, 1); }
+  45% { transform: scale(1, 0.012); }
+  85% { opacity: 1; transform: scale(0.015, 0.012); }
+  100% { opacity: 0; transform: scale(0.015, 0.012); }
+}
+@keyframes holo-sheen { 0% { transform: translateX(-100%); } 32%, 100% { transform: translateX(100%); } }
+@keyframes holo-spark { 0% { opacity: 0; } 30% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes holo-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes holo-scan { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+
+/* Giảm chuyển động: chỉ mờ dần, không điểm sáng, không vệt chạy. */
+.holo--reduced .holo__spark,
+.holo--reduced .holo__glass::after,
+.holo--reduced .holo__scan { display: none; }
+.holo--reduced .holo__back { transition: none; transform: translate(calc(var(--holo-out) * 12px), -10px); }
+.holo--reduced.holo--opening .holo__fold { animation: holo-fade 300ms ease-out both; }
+.holo--reduced.holo--closing .holo__fold { animation: holo-fade 250ms ease-in reverse both; }

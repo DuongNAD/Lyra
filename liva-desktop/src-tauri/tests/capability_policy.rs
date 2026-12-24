@@ -29,7 +29,9 @@ fn string_set(value: &Value, field: &str) -> BTreeSet<String> {
         .unwrap_or_else(|| panic!("thiếu mảng {field}"))
         .iter()
         .map(|item| {
+            // Quyền có phạm vi được viết thành object {identifier, allow}.
             item.as_str()
+                .or_else(|| item["identifier"].as_str())
                 .unwrap_or_else(|| panic!("{field} chỉ được chứa chuỗi"))
                 .to_string()
         })
@@ -307,4 +309,46 @@ fn test_tauri_ipc_channel_event_serialization_contract() {
     let t_json = serde_json::to_value(&text_event).expect("TextEvent serialize");
     assert_eq!(t_json["type"], "TextEvent");
     assert_eq!(t_json["data"]["event"], "transcription");
+}
+
+/// Chỉ cửa sổ setup có quyền kèm phạm vi, và phạm vi đó chỉ gồm trang nguồn/giấy phép:
+/// https, tên miền viết đủ, dấu `*` chỉ đứng cuối đường dẫn.
+#[test]
+fn quyen_mo_link_chi_o_setup_va_chi_toi_trang_nguon_model() {
+    let co_pham_vi = |name: &str| -> Vec<Value> {
+        capability(name)["permissions"]
+            .as_array()
+            .expect("permissions")
+            .iter()
+            .filter(|p| !p.is_string())
+            .cloned()
+            .collect()
+    };
+    for name in ["widget", "dashboard"] {
+        assert!(co_pham_vi(name).is_empty(), "{name} có quyền kèm phạm vi");
+    }
+    for name in ["widget", "dashboard", "setup"] {
+        let chuoi = string_set(&capability(name), "permissions");
+        assert!(!chuoi.contains("opener:default"), "{name} mở được mọi link");
+    }
+
+    let setup = co_pham_vi("setup");
+    assert_eq!(setup.len(), 1, "setup chỉ được có một quyền kèm phạm vi");
+    assert_eq!(setup[0]["identifier"], "opener:allow-open-url");
+    let allow = setup[0]["allow"].as_array().expect("allow");
+    assert!(
+        !allow.is_empty(),
+        "thiếu phạm vi thì quyền mở link là vô nghĩa"
+    );
+    for muc in allow {
+        let url = muc["url"].as_str().expect("url");
+        let sau = url.strip_prefix("https://").expect("chỉ cho https");
+        let (mien, duong) = sau.split_once('/').expect("phải có đường dẫn");
+        assert!(!mien.contains('*'), "tên miền không được có dấu sao: {url}");
+        assert_eq!(duong.find('*'), Some(duong.len() - 1), "sai mẫu: {url}");
+        assert!(
+            muc.get("app").is_none(),
+            "không chỉ định chương trình: {url}"
+        );
+    }
 }

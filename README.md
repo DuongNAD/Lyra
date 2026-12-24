@@ -31,7 +31,7 @@ LLM, speech and embedding models run on the local machine by default. The networ
 
 ## What works today
 
-"Default" means the feature is active after `npm run setup:models` without setting anything. Model profiles are defined in `data/models-manifest.json`: `minimal` (about 6.1 GB) and `full` (about 9.7 GB: the `minimal` files plus the `full` files). Entries marked `optional` or `none` are in neither and are fetched only by group, with `--only`. Code paths are relative to `liva-native-core/src/` unless they start with a top-level directory.
+"Default" means the feature is active after `npm run setup:models` without setting anything. Model profiles are defined in `data/models-manifest.json`: `minimal` (about 6.07 GB) and `full` (about 9.7 GB: the `minimal` files plus the `full` files). Entries marked `optional` or `none` are in neither and are fetched only by group, with `--only`. Code paths are relative to `liva-native-core/src/` unless they start with a top-level directory.
 
 | Feature | Status | Switch | Model files (profile) | Code |
 |---|---|---|---|---|
@@ -39,8 +39,8 @@ LLM, speech and embedding models run on the local machine by default. The networ
 | Prioritized LLM queue (High / Normal / Low, cancellable generation) | Started at boot but not on the chat path: chat and voice lock the shared engine directly, so requests run in lock order, not by priority | — | — | `crates/liva-llm/src/actor.rs#LlmActor`, `boot.rs#build_app_state`, `llm/service.rs#LlmService::require_router` |
 | Streaming speech-to-text (Nemotron) | Default, needs model download | `LIVA_STT_MODEL_DIR` (default `models/nemotron-asr`) | minimal | `boot.rs`, `stt/mod.rs` |
 | Vietnamese whole-utterance STT (Parakeet CTC) | Default when the model is present | `LIVA_STT_VI_ENGINE=nemotron` opts out | full | `stt/mod.rs#prefers_parakeet_vi` |
-| Text-to-speech, Piper (Vietnamese; English) | Default, needs model download and `espeak-ng` | `LIVA_TTS_PIPER_DIR` | Vietnamese: minimal; English: optional (`--only tts-en`, non-commercial license) | `tts/piper.rs` |
-| Text-to-speech, VieNeu (voice Trúc Ly) | Default when the model is present; otherwise Piper | `LIVA_TTS_VIENEU=0` (or `vieneuEnabled: false` in the config) disables | minimal | `tts/mod.rs#vieneu_settings` |
+| Text-to-speech, Piper (Vietnamese; English) | Fallback when downloaded; needs `espeak-ng` | `LIVA_TTS_PIPER_DIR` | Optional, non-commercial training data: Vietnamese `--only tts-vi` (or the "Gọn" bundle in the setup window), English `--only tts-en` | `tts/piper.rs` |
+| Text-to-speech, VieNeu (voice Trúc Ly) | Default when the model is present; otherwise Piper if downloaded | `LIVA_TTS_VIENEU=0` (or `vieneuEnabled: false` in the config) disables | minimal | `tts/mod.rs#vieneu_settings` |
 | Voice activity detection (Silero) | Default | `LIVA_VAD_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | Denoising before VAD (GTCRN) | Default; runs without denoising if the file is missing | `LIVA_DENOISE_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | Echo cancellation (Sonora AEC3) | Default on Windows; on macOS, on while the core captures the microphone | `LIVA_AEC_ENABLED` | — | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
@@ -141,9 +141,9 @@ The program reaches the network in these cases:
 - **Node.js:** 20 or newer (`engines` in `package.json`), with npm workspaces.
 - **C++ build tools:** Visual Studio 2022 C++ x64 build tools and CMake. llama.cpp is compiled from source; the first build takes a long time.
 - **LLVM/Clang:** needed for `libclang`. Set `LIBCLANG_PATH` to the LLVM `bin` directory (CI uses `C:\Program Files\LLVM\bin`).
-- **On `PATH` at runtime:** `espeak-ng` (phonemization for TTS) and `ffmpeg` (Telegram voice messages). The default Piper voice needs `espeak-ng`. Neither the installer nor `npm run setup:models` provides it, so install it separately. `LIVA_ESPEAK_PATH` can point to it instead of `PATH`.
+- **On `PATH` at runtime:** `espeak-ng` (phonemization for TTS) and `ffmpeg` (Telegram voice messages). The optional Piper voices need `espeak-ng`; the default VieNeu voice does not. Neither the installer nor `npm run setup:models` provides it, so install it separately. `LIVA_ESPEAK_PATH` can point to it instead of `PATH`.
 - **GPU (optional):** CUDA builds need the CUDA toolkit; Blackwell GPUs need CUDA 12.8 or newer (`liva-desktop/src-tauri/Cargo.toml`). CPU-only builds are the default.
-- **Disk:** about 6.1 GB for the `minimal` model profile, about 9.7 GB for `full`. The default chat model alone is about 4.2 GB.
+- **Disk:** about 6.07 GB for the `minimal` model profile, about 9.7 GB for `full`. The default chat model alone is about 4.2 GB.
 
 ---
 

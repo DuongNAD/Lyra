@@ -201,6 +201,8 @@ describe('WidgetApp.vue', () => {
   beforeEach(() => {
     mockSockets.length = 0;
     vi.clearAllMocks();
+    // Các ca thẻ công cụ bên dưới chạy với màn ảo đã tắt; ca màn ảo tự bật lại.
+    localStorage.setItem('liva_ui_holo_screen', '0');
     voiceMock.state.value = 'OFF';
     voiceMock.isReady.value = false;
     voiceMock.pipelineError.value = '';
@@ -296,6 +298,106 @@ describe('WidgetApp.vue', () => {
     await wrapper.get('button[aria-label="Đóng bảng công cụ"]').trigger('click');
     expect(vm.toolPanel).toBeNull();
     expect(wrapper.find('.tool-panel').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('màn ảo chỉ để Lyra nhìn: không chữ, không nút, chuột đi xuyên qua', async () => {
+    localStorage.removeItem('liva_ui_holo_screen');
+    const invokeBackend = vi.fn().mockResolvedValue(null);
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    const vm = wrapper.vm as unknown as {
+      toolPanel: { tool: string; state: 'loading' | 'done' | 'error'; payload: unknown } | null;
+      updateInteractiveZones: () => void;
+    };
+    vm.updateInteractiveZones();
+    const before = invokeBackend.mock.lastCall?.[1].zones;
+    for (const [state, payload] of [
+      ['loading', null],
+      ['done', { content: [{ type: 'text', text: 'Hà Nội, Vietnam: 24°C, có mây, độ ẩm 72%.' }] }],
+      ['error', { message: 'Không tìm thấy địa điểm' }],
+    ] as const) {
+      vm.toolPanel = { tool: 'get_weather', state, payload };
+      await nextTick();
+      const holo = wrapper.get('.holo');
+      expect(holo.find(`.holo-decor--${state}`).exists()).toBe(true);
+      expect(holo.text()).toBe('');
+      expect(holo.find('button').exists()).toBe(false);
+      expect(holo.attributes('aria-hidden')).toBe('true');
+    }
+    expect(wrapper.findAll('.holo')).toHaveLength(1);
+    expect(wrapper.find('.tool-panel').exists()).toBe(false);
+    vm.updateInteractiveZones();
+    expect(invokeBackend.mock.lastCall?.[1].zones).toEqual(before);
+    wrapper.unmount();
+  });
+
+  it('màn ảo: trò chuyện thường không mở màn; xong hay hỏng đều tự tan, kết quả tới muộn không mở lại', async () => {
+    localStorage.removeItem('liva_ui_holo_screen');
+    vi.useFakeTimers();
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = mockSockets[0];
+    const emit = async (event: string, payload: Record<string, unknown> = {}) => {
+      socket.onmessage?.({ data: JSON.stringify({ event, payload }) } as MessageEvent);
+      await nextTick();
+    };
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onopen?.(new Event('open'));
+
+    await emit('ai_thinking_start');
+    await emit('ai_stream_start');
+    await emit('ai_stream_end');
+    await emit('ai_thinking_end');
+    expect(wrapper.find('.holo').exists()).toBe(false);
+
+    await emit('tool_start', { tool: 'get_weather', label: 'Đang xem thời tiết…' });
+    expect(wrapper.find('.holo').exists()).toBe(true);
+    const vm = wrapper.vm as unknown as { toolPanel: unknown };
+    await emit('tool_result', { tool: 'get_weather', ok: false, reason: 'Không tìm thấy địa điểm' });
+    await vi.advanceTimersByTimeAsync(3_400);
+    expect(vm.toolPanel).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(vm.toolPanel).toBeNull();
+    await emit('tool_result', { tool: 'get_weather', ok: true, data: 'Hà Nội: 24°C' });
+    expect(vm.toolPanel).toBeNull();
+    expect(wrapper.findAll('.holo').every((h) => h.classes().includes('holo--closing'))).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('màn hẹn giờ đóng khi đúng hẹn đó đổ chuông, hẹn khác thì giữ', async () => {
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    await nextTick();
+    const socket = mockSockets[0];
+    const emit = async (event: string, payload: Record<string, unknown> = {}) => {
+      socket.onmessage?.({ data: JSON.stringify({ event, payload }) } as MessageEvent);
+      await nextTick();
+    };
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onopen?.(new Event('open'));
+    const vm = wrapper.vm as unknown as { toolPanel: unknown };
+    const text = JSON.stringify({ id: 'hen-2', label: 'tắt bếp', fire_at_ms: Date.now() + 60_000 });
+
+    await emit('tool_start', { tool: 'set_timer', label: 'Đang đặt hẹn giờ…' });
+    await emit('tool_result', { tool: 'set_timer', ok: true, data: { content: [{ type: 'text', text }] } });
+    await emit('timer:fired', { id: 'hen-1', kind: 'timer', label: 'nấu cơm' });
+    expect(vm.toolPanel).not.toBeNull();
+    await emit('timer:fired', { id: 'hen-2', kind: 'timer', label: 'tắt bếp' });
+    expect(vm.toolPanel).toBeNull();
     wrapper.unmount();
   });
 
@@ -736,7 +838,27 @@ describe('WidgetApp.vue', () => {
     wrapper.unmount();
   });
 
+  it.each([[null, 0], ['0', 0], ['1', 1]])('gọi tên lưu %s: mở app thì mở micro %i lần', async (saved, times) => {
+    localStorage.removeItem('liva_wake_by_name');
+    if (saved !== null) localStorage.setItem('liva_wake_by_name', saved);
+    voiceMock.isReady.value = true;
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    await nextTick();
+    mockSockets[0].readyState = MockWebSocket.OPEN;
+    mockSockets[0].onopen?.(new Event('open'));
+    await nextTick();
+    expect(voiceMock.startPipeline).toHaveBeenCalledTimes(times);
+    wrapper.unmount();
+    localStorage.removeItem('liva_wake_by_name');
+  });
+
   it('thực thi contract tương tác và các event gateway chính', async () => {
+    localStorage.setItem('liva_wake_by_name', '1');
     vi.useFakeTimers();
     const invokeBackend = vi.fn().mockResolvedValue(null);
     const wrapper = mount(WidgetApp, {
@@ -1325,6 +1447,68 @@ describe('WidgetApp.vue', () => {
       expect(avatarEngineMock.flush).toHaveBeenCalled();
 
       wrapper.unmount();
+    });
+
+    it('LD12-13: closes wakeWordAudioCtx and deletes window.sendLIVAMessage on unmount', async () => {
+      const closeAudioMock = vi.fn().mockResolvedValue(undefined);
+      const fakeOsc = {
+        connect: vi.fn(),
+        frequency: { setValueAtTime: vi.fn() },
+        start: vi.fn(),
+        stop: vi.fn(),
+      };
+      const fakeGain = {
+        connect: vi.fn(),
+        gain: {
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+      };
+      const prevAudioCtx = globalThis.AudioContext;
+      const FakeAudioContext = class {
+        state = 'running';
+        currentTime = 0;
+        destination = {};
+        resume = vi.fn().mockResolvedValue(undefined);
+        close = closeAudioMock;
+        createOscillator = vi.fn(() => fakeOsc);
+        createGain = vi.fn(() => fakeGain);
+      };
+      Object.defineProperty(globalThis, 'AudioContext', {
+        value: FakeAudioContext,
+        writable: true,
+        configurable: true,
+      });
+
+      try {
+        voiceMock.onWakeWordDetected.mockClear();
+        const wrapper = mount(WidgetApp, {
+          global: {
+            stubs: {
+              VRMEngine: true,
+              Live2DEngine: true,
+            },
+          },
+        });
+        await nextTick();
+
+        expect(typeof (window as unknown as Record<string, unknown>).sendLIVAMessage).toBe('function');
+        const wakeCb = voiceMock.onWakeWordDetected.mock.calls.at(-1)?.[0] as (() => void) | undefined;
+        expect(typeof wakeCb).toBe('function');
+        wakeCb?.();
+
+        wrapper.unmount();
+
+        expect(closeAudioMock).toHaveBeenCalledTimes(1);
+        expect((window as unknown as Record<string, unknown>).sendLIVAMessage).toBeUndefined();
+      } finally {
+        Object.defineProperty(globalThis, 'AudioContext', {
+          value: prevAudioCtx,
+          writable: true,
+          configurable: true,
+        });
+      }
     });
   });
 });

@@ -35,6 +35,7 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
   beforeEach(() => {
     vi.resetModules();
     localStorage.clear();
+    localStorage.setItem('liva_wake_by_name', '1');
     stopMic = vi.fn().mockResolvedValue(undefined);
     startNativeMic.mockReset().mockImplementation(async (_name: unknown, onFrame: OnFrame) => {
       feed = onFrame;
@@ -89,6 +90,20 @@ describe('useVoicePipeline với micro từ core (macOS)', () => {
     );
 
     await voice.stopPipeline();
+    expect(stopMic).toHaveBeenCalledTimes(1);
+  });
+
+  it('tắt gọi tên: tiếng rảnh không vào bộ đánh thức, và micro lõi được nhả để "Hey Siri" dùng', async () => {
+    localStorage.removeItem('liva_wake_by_name');
+    const voice = await pipeline();
+    await voice.startPipeline();
+    const worker = FakeWorker.last;
+    feed(new Float32Array(256).fill(0.5), new Float32Array(256).fill(0.5));
+    expect(worker.postMessage.mock.calls.some(([m]) => m.type === 'audio')).toBe(false);
+    expect(stopMic).not.toHaveBeenCalled();
+
+    // Đồng hồ thật: `MIC_IDLE_RELEASE_MS` = 1,5 s.
+    await vi.waitFor(() => expect(voice.state.value).toBe('OFF'), { timeout: 3000 });
     expect(stopMic).toHaveBeenCalledTimes(1);
   });
 

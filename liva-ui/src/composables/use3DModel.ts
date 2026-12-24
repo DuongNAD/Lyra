@@ -90,7 +90,8 @@ import {
   currentVisemeFromClock,
   DEFAULT_VISEME_ANTICIPATION_MS,
 } from '../utils/phonemeLipSync';
-import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
+import { MouthOpening, limitMouthOpening, readLinearAmplitude } from '../utils/mouthOpening';
+import { EmotionLayer, holdBackClashing, StateFaceYield } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
@@ -102,7 +103,7 @@ import {
   computeContactShadow,
 } from '../utils/contactShadow';
 import {
-  createAvatarGroundPatch,
+  createAvatarGroundPatch, PI_GROUND_BLADES,
   type AvatarGroundPatch,
 } from '../utils/avatarGroundPatch';
 import type { GroundWeather } from '../utils/groundWeather';
@@ -177,6 +178,8 @@ export interface Use3DModelReturn {
   setDangleState: (active: boolean, pointer?: ScruffPointer) => void;
   playGesture: (name: GestureName, source?: GestureSource) => void;
   setPending?: (active: boolean) => void;
+  /** Màn ảo đang mở: Lyra chỉ thở, chớp mắt, liếc; không chạy động tác đứng yên. */
+  setScreenOpen?: (open: boolean) => void;
   noteUserText?: (text: string) => void;
   requestMove?: (request: MoveRequest) => MoveRequest | null;
   setMoveHandler?: (handler: ((move: MoveRequest) => void) | null) => void;
@@ -334,6 +337,7 @@ export function use3DModel(
   let frameUpdate: ((delta: number) => void) | null = null;
 
   // Contact Shadow Mesh (Soft radial shadow blob beneath the feet)
+  type GroundLevel = { isAirborne: boolean; groundWorldY: number };
   let contactShadowMesh: THREE.Mesh | null = null;
   let contactShadowMaterial: (THREE.MeshBasicMaterial & { opacity: number }) | null = null;
   let shadowGroundScreenY: number | null = null;
@@ -373,7 +377,7 @@ export function use3DModel(
     } else if (groundPatch) {
       groundPatch.setWeather(weather);
     } else {
-      groundPatch = createAvatarGroundPatch(weather);
+      groundPatch = createAvatarGroundPatch(weather, activeProfile.profile === 'pi' ? PI_GROUND_BLADES : undefined);
       scene.add(groundPatch.group);
     }
   }
@@ -383,15 +387,8 @@ export function use3DModel(
     calm: prefersReducedMotion(),
   });
 
-  function updateContactShadow(deltaSeconds: number) {
-    if (!contactShadowMesh) return;
-
-    const currentVrm = vrm.value;
-    if (currentVrm !== shadowTrackedVrm) {
-      shadowTrackedVrm = currentVrm;
-      shadowAnkleOffsetY = null;
-    }
-
+  /** Mặt sàn và mảnh đất theo thời tiết; tách khỏi bóng chân vì hồ sơ `pi` tắt bóng nhưng vẫn cần đất. */
+  function trackGround(deltaSeconds: number): GroundLevel {
     const isAirborne = animation.getState() === 'jump' || dangleActive || scruff.airborne();
     if (!isAirborne || shadowGroundScreenY === null) {
       shadowGroundScreenY = avatarScreenY;
@@ -400,6 +397,26 @@ export function use3DModel(
     const view = getReferenceViewSize();
     const groundWorldY =
       DEFAULT_AVATAR_CAMERA_POSITION.y + view.height / 2 - shadowGroundScreenY * view.height;
+
+    groundPatch?.track(deltaSeconds, {
+      x: avatarRoot.position.x,
+      y: groundWorldY,
+      z: avatarRoot.position.z,
+      scale: avatarScale,
+      grounded: Boolean(vrm.value) && !isAirborne,
+      landed: scruff.phase() === 'land',
+    });
+    return { isAirborne, groundWorldY };
+  }
+
+  function updateContactShadow({ isAirborne, groundWorldY }: GroundLevel) {
+    if (!contactShadowMesh) return;
+
+    const currentVrm = vrm.value;
+    if (currentVrm !== shadowTrackedVrm) {
+      shadowTrackedVrm = currentVrm;
+      shadowAnkleOffsetY = null;
+    }
 
     const leftFootNode = currentVrm?.humanoid?.getNormalizedBoneNode('leftFoot');
     const rightFootNode = currentVrm?.humanoid?.getNormalizedBoneNode('rightFoot');
@@ -433,15 +450,6 @@ export function use3DModel(
         avatarRoot.position.z,
       );
     }
-
-    groundPatch?.track(deltaSeconds, {
-      x: avatarRoot.position.x,
-      y: groundWorldY,
-      z: avatarRoot.position.z,
-      scale: avatarScale,
-      grounded: Boolean(currentVrm) && !isAirborne,
-      landed: scruff.phase() === 'land',
-    });
 
     const height = Math.max(0, avatarRoot.position.y - groundWorldY + footLift);
     const shadow = computeContactShadow({
@@ -570,6 +578,7 @@ export function use3DModel(
 
   // Cảm xúc (setExpression) và phản ứng ngắn (triggerMotion): lên, giữ, tự tắt — cập nhật trong animate().
   const emotionLayer = new EmotionLayer();
+  const stateFaceYield = new StateFaceYield();
   const faceLife = createFaceLife();
   // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
   const mood = new AvatarMood();
@@ -1343,7 +1352,7 @@ export function use3DModel(
         resetUpperBodyRestPose(vrm.value);
 
         // ── 2. Base pose evaluation (retargeted clip thân trên + chi + FootPlantIK / fallback thủ tục) ──
-        animation.setIdleMood?.(mood.lingering());
+        animation.setIdleMood?.(director.idleMood());
         animation.update(vrm.value, delta);
 
         // ── 3. Locomotion upper-body procedural layer (clip thắng trên spine; giữ cân bằng đầu) ──
@@ -1436,7 +1445,7 @@ export function use3DModel(
         mixer.update(delta);
       }
 
-      updateContactShadow(delta);
+      updateContactShadow(trackGround(delta));
       if (profileTargetFrameIntervalMs <= 0) motionGate.sample(vrm.value, delta);
       weatherFx.update(delta, {
         vrm: vrm.value,
@@ -1650,6 +1659,8 @@ export function use3DModel(
       isLocomotionOrDangle ||
       inspecting;
     const isCalmIdle =
+      // Đang đứng cạnh màn ảo thì không đổi tư thế; thở, chớp mắt, liếc vẫn chạy.
+      !director.memory().signals.screen &&
       !isLocomotionOrDangle &&
       !isGesturePlaying &&
       thinkingWeight <= 0.01 &&
@@ -1900,6 +1911,15 @@ export function use3DModel(
       vrm.value.expressionManager,
     );
     holdBackClashing(vrm.value.expressionManager, mood.lingering());
+    // Đang nghe, nghĩ, chờ xác nhận thì mặt tâm trạng nhường; lớp này ghi sau mọi lớp mặt khác.
+    const signals = director.memory().signals;
+    const talking = signals.speaking || lipSyncActive || audioAnalyserActive;
+    stateFaceYield.update(
+      delta,
+      !talking && !faceTrackingActive && Boolean(signals.thinking || signals.listening || signals.pending),
+      vrm.value.expressionManager,
+      talking ? 0 : (lastBehaviorSample?.browRaise ?? 0),
+    );
   }
 
   // ═══════════════════════════════════════════
@@ -1996,6 +2016,8 @@ export function use3DModel(
   const BAND_EXPRESSIONS: ReadonlyArray<string> = ['aa', 'oh', 'ee', 'ih', 'ou'];
   /** Dead zone threshold — below this, treat as silence to prevent jitter */
   const RMS_DEAD_ZONE = 0.05;
+  const mouthOpening = new MouthOpening();
+  let audioTimeData = new Float32Array(0);
   /** Asymmetric attack/decay filter coefficients for real-time acoustic envelope tracking (F7) */
   const RMS_ATTACK_FACTOR = 0.8; // Fast rise: opening mouth quickly (<15ms)
   const RMS_DECAY_FACTOR = 0.65; // KA13: xả nhanh về <0.05 trong khoảng lặng dấu phẩy (~200 ms) thay vì giữ mở 330 ms
@@ -2033,6 +2055,8 @@ export function use3DModel(
 
     audioAnalyserNode = analyser;
     audioFreqData = new Uint8Array(analyser.frequencyBinCount); // 128 bins
+    audioTimeData = new Float32Array(analyser.fftSize);
+    mouthOpening.reset();
     audioAnalyserActive = true;
 
     // Zero out smoothed values for fresh start
@@ -2061,6 +2085,7 @@ export function use3DModel(
 
     // Read current frequency spectrum
     audioAnalyserNode.getByteFrequencyData(audioFreqData as unknown as Uint8Array<ArrayBuffer>);
+    const amplitude = readLinearAmplitude(audioAnalyserNode, audioTimeData);
 
     const viseme = currentVisemeFromClock(DEFAULT_VISEME_ANTICIPATION_MS);
     const values: number[] = new Array(BAND_EXPRESSIONS.length).fill(0);
@@ -2089,6 +2114,7 @@ export function use3DModel(
     }
 
     applyPhonemeVisemeToBands(values, BAND_EXPRESSIONS, viseme);
+    if (amplitude !== null) limitMouthOpening(values, mouthOpening.step(amplitude, performance.now()));
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
       const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;
@@ -2288,7 +2314,10 @@ export function use3DModel(
     const la = vrm.value.lookAt;
     if (la.applier) {
       // Additive fixational micro-saccades on top of primary gaze vector (tạm nhường khi clip lái đầu)
-      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
+      // Đang nghe, chờ xác nhận thì mắt không liếc chơi đi chỗ khác.
+      const { listening, pending } = director.memory().signals;
+      const glance = listening || pending ? 0 : faceLife.glanceDeg();
+      const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + glance;
       const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
       la.applier.applyYawPitch(finalYaw, finalPitch);
     }
@@ -2543,7 +2572,11 @@ export function use3DModel(
     playGesture: (name: GestureName, source?: GestureSource) => {
       director.gesture(name, source);
     },
-    setPending: (active: boolean) => director.signals({ pending: active }),
+    setPending: (active: boolean) => {
+      director.signals({ pending: active });
+      conversationalBehavior.setPending(active);
+    },
+    setScreenOpen: (open: boolean) => director.signals({ screen: open }),
     noteUserText: (text: string) => director.userText(text),
     requestMove: director.move,
     setMoveHandler: (handler: ((move: MoveRequest) => void) | null) => {

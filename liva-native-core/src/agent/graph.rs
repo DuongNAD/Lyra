@@ -225,6 +225,7 @@ impl StateGraph {
     }
 }
 
+mod clock;
 mod complexity;
 mod heard_reply;
 mod intent;
@@ -243,6 +244,7 @@ pub use heard_reply::{
     reconcile_interrupted_checkpoint, reconcile_interrupted_state, reconcile_interrupted_turn,
     restore_resumed_checkpoint_full_reply,
 };
+pub(crate) use intent::tach_doi_do;
 pub use intent::{Intent, route_intent};
 pub use memory_scope::{
     ConversationMemoryScope, ProfileWriteClearance, classify_profile_write_clearance,
@@ -945,6 +947,13 @@ mod rag_tests {
         );
         persist_turn_scoped(&state, "cau hoi", "cau tra loi", &scope).await;
         assert_eq!(dem_vector(&state), 0);
+    }
+
+    #[tokio::test]
+    async fn hoi_gio_co_dong_ho_ca_khi_khong_co_embedder() {
+        let state = state_khong_co_embedder();
+        let context = recall_context(&state, "Bây giờ là mấy giờ").await.unwrap();
+        assert!(context.starts_with("Đồng hồ máy"), "{context}");
     }
 
     #[tokio::test]

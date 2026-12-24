@@ -43,9 +43,9 @@ describe('M47 PI-PERF-CHECKLIST — cupFpsMonitor & ngưỡng 50 Hz', () => {
     getCupFpsMonitor().reset();
   });
 
-  it('giữ nguyên CUP_PI_MAX_FPS = 30 (khoảng 33 ms → 25 FPS ổn định trên màn 50 Hz, không hạ xuống 25)', () => {
-    expect(CUP_PI_MAX_FPS).toBe(30);
-    expect(computeMinFrameIntervalMs(CUP_PI_MAX_FPS)).toBe(33);
+  it('CUP_PI_MAX_FPS = 31 (khoảng 32 ms, dưới hai nhịp rAF của Pi; không hạ xuống 25)', () => {
+    expect(CUP_PI_MAX_FPS).toBe(31);
+    expect(computeMinFrameIntervalMs(CUP_PI_MAX_FPS)).toBe(32);
   });
 
   it('isCupFpsHudEnabled mặc định TẮT và chỉ bật khi query có ?fps=1/true/on', () => {
@@ -176,6 +176,59 @@ describe('M47 PI-PERF-CHECKLIST — cupFpsMonitor & ngưỡng 50 Hz', () => {
     uninstall!();
     expect(fakeGlobal.Worker).toBe(FakeWorker);
     expect(fakeGlobal.__LIVA_CUP_FPS__).toBeUndefined();
+  });
+
+  it('LD28-06: uninstall() gỡ sạch message listener trên các Worker đã khởi tạo và không ghi lại __LIVA_CUP_FPS__', () => {
+    const listeners = new Set<(ev: MessageEvent) => void>();
+    const removeSpy = vi.fn((type: string, cb: (ev: MessageEvent) => void) => {
+      if (type === 'message') listeners.delete(cb);
+    });
+    class TrackedFakeWorker {
+      scriptURL: string | URL;
+      constructor(url: string | URL) {
+        this.scriptURL = url;
+      }
+      addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+        if (type === 'message') listeners.add(cb);
+      }
+      removeEventListener(type: string, cb: (ev: MessageEvent) => void) {
+        removeSpy(type, cb);
+      }
+      emitMessage(data: unknown) {
+        for (const cb of [...listeners]) {
+          cb({ data } as MessageEvent);
+        }
+      }
+    }
+
+    const fakeGlobal: {
+      Worker?: new (u: string | URL, o?: WorkerOptions) => Worker;
+      __LIVA_CUP_FPS__?: CupFpsSnapshot | null;
+    } = {
+      Worker: TrackedFakeWorker as unknown as new (u: string | URL, o?: WorkerOptions) => Worker,
+    };
+    const monitor = new CupFpsMonitor();
+    const logs: string[] = [];
+
+    const uninstall = installCupFpsMonitorIfEnabled({
+      search: '?fps=1',
+      target: fakeGlobal,
+      monitor,
+      log: (line) => logs.push(line),
+    });
+    expect(uninstall).not.toBeNull();
+
+    const w = new fakeGlobal.Worker!('avatarWorker.ts') as unknown as TrackedFakeWorker;
+    expect(listeners.size).toBe(1);
+
+    uninstall!();
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
+
+    // Phát sự kiện FPS_METRICS muộn sau khi đã gỡ -> KHÔNG được ghi lại __LIVA_CUP_FPS__ hay log
+    w.emitMessage({ type: 'FPS_METRICS', currentFps: 30, frameTimeMs: 9.5, drawCalls: 4 });
+    expect(fakeGlobal.__LIVA_CUP_FPS__).toBeUndefined();
+    expect(logs).toHaveLength(0);
   });
 
   it('CupApp.vue ẩn cup-fps-hud theo mặc định và hiển thị số liệu worker thật khi bật fpsHud', async () => {

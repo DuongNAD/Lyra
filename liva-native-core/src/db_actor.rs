@@ -846,9 +846,22 @@ fn execute_write_operation(
 /// Name of the per-command SAVEPOINT used inside a batch transaction.
 const CMD_SAVEPOINT: &str = "liva_batch_cmd";
 
+/// Returns `true` when the connection is back in autocommit mode (no open
+/// transaction), i.e. safe to keep using for the next batch.
+fn connection_is_clean(conn: &rusqlite::Connection) -> bool {
+    if conn.is_autocommit() {
+        return true;
+    }
+    // Best-effort recovery: a transaction was left open.
+    let _ = conn.execute_batch("ROLLBACK;");
+    conn.is_autocommit()
+}
+
 /// One `BEGIN IMMEDIATE … COMMIT` per batch (single fsync); each command runs in its own
 /// SAVEPOINT so one failing command no longer fails its unrelated batch-mates.
 /// Replies/graph mutations of successful commands are delivered only after COMMIT.
+///
+/// Returns `false` if the connection could not be restored to autocommit.
 fn process_transactional_batch(
     conn: &rusqlite::Connection,
     cmds: Vec<DbWriteCommand>,
@@ -856,9 +869,9 @@ fn process_transactional_batch(
     shared_crypto: &Arc<ArcSwapOption<EncryptionEngine>>,
     csr_builder: &mut CsrGraph,
     last_stored_arc: &mut Option<Arc<CsrGraph>>,
-) {
+) -> bool {
     if cmds.is_empty() {
-        return;
+        return true;
     }
 
     if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE;") {
@@ -867,7 +880,7 @@ fn process_transactional_batch(
         for cmd in cmds {
             reject_command(cmd, &err_msg);
         }
-        return;
+        return connection_is_clean(conn);
     }
 
     let crypto_guard = shared_crypto.load_full();
@@ -891,7 +904,7 @@ fn process_transactional_batch(
             for remaining in $iter {
                 reject_command(remaining, &msg);
             }
-            return;
+            return connection_is_clean(conn);
         }};
     }
 
@@ -946,7 +959,7 @@ fn process_transactional_batch(
     if pending_notifications.is_empty() {
         // Every command failed (and was rolled back individually): nothing to commit.
         let _ = conn.execute_batch("ROLLBACK;");
-        return;
+        return connection_is_clean(conn);
     }
 
     // All operations in this batch succeeded; commit the transaction
@@ -1011,6 +1024,7 @@ fn process_transactional_batch(
             for notif in pending_notifications {
                 notif.respond(Ok(()));
             }
+            connection_is_clean(conn)
         }
         Err(commit_err) => {
             let _ = conn.execute_batch("ROLLBACK;");
@@ -1019,10 +1033,13 @@ fn process_transactional_batch(
             for notif in pending_notifications {
                 notif.respond(Err(err_msg.clone()));
             }
+            connection_is_clean(conn)
         }
     }
 }
 
+/// Processes one drained batch. Returns `false` when the connection could not be
+/// restored to autocommit and must be dropped by the writer loop.
 fn process_write_batch(
     conn: &rusqlite::Connection,
     batch: Vec<DbWriteCommand>,
@@ -1030,15 +1047,18 @@ fn process_write_batch(
     shared_crypto: &Arc<ArcSwapOption<EncryptionEngine>>,
     csr_builder: &mut CsrGraph,
     last_stored_arc: &mut Option<Arc<CsrGraph>>,
-) {
+) -> bool {
     if batch.is_empty() {
-        return;
+        return true;
     }
 
-    // Split batch around any CheckpointWal commands because PRAGMA wal_checkpoint cannot run in an open transaction
+    // Split batch around any CheckpointWal/Execute commands because PRAGMA wal_checkpoint
+    // and standalone Execute closures run outside the batch ambient transaction.
+    let mut healthy = true;
     let mut current_tx_batch: Vec<DbWriteCommand> = Vec::new();
+    let mut iter = batch.into_iter();
 
-    for cmd in batch {
+    while let Some(cmd) = iter.next() {
         if matches!(
             cmd,
             DbWriteCommand::CheckpointWal { .. } | DbWriteCommand::Execute { .. }
@@ -1046,7 +1066,7 @@ fn process_write_batch(
             // Flush any current transactional writes first
             if !current_tx_batch.is_empty() {
                 let tx_cmds = std::mem::take(&mut current_tx_batch);
-                process_transactional_batch(
+                healthy &= process_transactional_batch(
                     conn,
                     tx_cmds,
                     shared_csr_graph,
@@ -1054,18 +1074,39 @@ fn process_write_batch(
                     csr_builder,
                     last_stored_arc,
                 );
+                if !healthy {
+                    let msg = "Writer connection left in dirty transaction state";
+                    reject_command(cmd, msg);
+                    for remaining in iter {
+                        reject_command(remaining, msg);
+                    }
+                    return false;
+                }
             }
             // Execute checkpoint or standalone operation outside of ambient transaction
             let crypto_guard = shared_crypto.load_full();
             let (notif, res, _) = execute_write_operation(conn, cmd, crypto_guard.as_deref());
             notif.respond(res);
+            if !conn.is_autocommit() {
+                tracing::warn!(
+                    "[DbActor] Standalone command left an open transaction; attempting ROLLBACK"
+                );
+                healthy &= connection_is_clean(conn);
+                if !healthy {
+                    let msg = "Writer connection left in dirty transaction state";
+                    for remaining in iter {
+                        reject_command(remaining, msg);
+                    }
+                    return false;
+                }
+            }
         } else {
             current_tx_batch.push(cmd);
         }
     }
 
     if !current_tx_batch.is_empty() {
-        process_transactional_batch(
+        healthy &= process_transactional_batch(
             conn,
             current_tx_batch,
             shared_csr_graph,
@@ -1074,6 +1115,8 @@ fn process_write_batch(
             last_stored_arc,
         );
     }
+
+    healthy && connection_is_clean(conn)
 }
 
 impl DbActorHandle {
@@ -1170,7 +1213,7 @@ impl DbActorHandle {
                         }
                     }
 
-                    process_write_batch(
+                    let healthy = process_write_batch(
                         conn,
                         batch,
                         &shared_csr_graph,
@@ -1178,6 +1221,12 @@ impl DbActorHandle {
                         &mut csr_builder,
                         &mut last_stored_arc,
                     );
+                    if !healthy {
+                        tracing::warn!(
+                            "[DbActor] Writer connection left in a bad state, dropping it"
+                        );
+                        persistent_conn = None;
+                    }
                 }
                 tracing::info!("[DbActor] Dedicated SQLite writer thread terminated cleanly");
             })?;
@@ -2333,5 +2382,73 @@ mod batch_savepoint_side_table_tests {
     #[test]
     fn l3_triples_batch_partial_failure_encrypted() {
         l3_run(true);
+    }
+
+    #[test]
+    fn lg09_01_leaked_execute_transaction_does_not_wedge_subsequent_batch() {
+        let pool = DatabasePool::new_in_memory().expect("pool");
+        let graph = Arc::new(ArcSwap::from_pointee(CsrGraph::new()));
+        let actor =
+            DbActorHandle::try_new(pool.writer.clone(), graph, CsrGraph::new()).expect("actor");
+
+        // Standalone Execute leaks an open SQLite transaction and returns Err without rolling back.
+        let leak_res: Result<(), String> = actor.blocking_execute(|conn| {
+            conn.execute_batch("BEGIN IMMEDIATE;")
+                .map_err(|e| e.to_string())?;
+            Err("simulated leaked transaction".to_string())
+        });
+        assert!(leak_res.is_err());
+
+        // Subsequent transactional batch must still succeed instead of failing forever with
+        // "cannot start a transaction within a transaction".
+        let next_res = actor.insert_l3_node_sync(
+            "after-leak".to_string(),
+            "AfterLeak".to_string(),
+            "{}".to_string(),
+        );
+        assert_eq!(
+            next_res,
+            Ok(()),
+            "subsequent transactional write must recover after leaked Execute transaction"
+        );
+    }
+
+    #[test]
+    fn lg09_01_same_batch_execute_leak_does_not_wedge_following_tx() {
+        let pool = DatabasePool::new_in_memory().expect("pool");
+        let conn = pool.writer.get().expect("conn");
+        let mut e = env();
+        let (exec_tx, mut exec_rx) = oneshot::channel();
+        let leak_cmd = DbWriteCommand::Execute {
+            op: Box::new(|c| {
+                c.execute_batch("BEGIN IMMEDIATE;")
+                    .map_err(|err| err.to_string())?;
+                Err("simulated mid-batch tx leak".to_string())
+            }),
+            result_tx: Some(exec_tx),
+        };
+        let (after_tx, mut after_rx) = oneshot::channel();
+        let after_cmd = DbWriteCommand::SaveAgentCheckpoint {
+            thread_id: "after-mid-batch-leak".to_string(),
+            state_json: "{}".to_string(),
+            result_tx: Some(after_tx),
+        };
+
+        run(&conn, &mut e, vec![leak_cmd, after_cmd]);
+
+        assert!(exec_rx.try_recv().expect("exec_rx").is_err());
+        assert_eq!(
+            after_rx.try_recv().expect("after_rx"),
+            Ok(()),
+            "transactional write following a leaking Execute in the same batch must still commit"
+        );
+        assert_eq!(
+            n(
+                &conn,
+                "SELECT COUNT(*) FROM agent_checkpoints WHERE thread_id = 'after-mid-batch-leak'"
+            ),
+            1
+        );
+        assert!(conn.is_autocommit(), "connection must return to autocommit");
     }
 }

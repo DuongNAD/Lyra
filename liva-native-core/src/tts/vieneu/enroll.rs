@@ -82,17 +82,101 @@ fn default_store_version() -> u32 {
     1
 }
 
-/// Reject relative parent traversals (`..`) before touching disk.
+fn is_windows_reserved_device_name(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches([' ', '.']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Reject relative parent traversals (`..`), NT object paths (`\??\...`, `\??\GLOBALROOT\...`),
+/// mixed-slash UNC (`/\`, `\/`), reserved Windows device names (`CON`, `NUL`, `COM1`, ...), and
+/// any Windows prefix other than `Prefix::Disk` before touching disk (LD02-03).
 pub fn validate_safe_input_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err("audio path must not be empty".to_string());
     }
+    // Kiểm trực tiếp trên chuỗi thô để chặn UNC / NT `\??\` trên MỌI nền tảng
+    // (trên Unix `\\host` hay `\??\UNC\...` chỉ là thành phần thường; trên Windows `\??\` đi thẳng vào NT namespace).
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+        || trimmed.starts_with(r"/\")
+        || trimmed.starts_with(r"\/")
+        || lower.starts_with(r"\??\")
+        || lower.starts_with("/??/")
+        || lower.starts_with(r"\?\")
+        || lower.starts_with("/?/")
+    {
+        return Err(format!(
+            "đường dẫn UNC, NT hoặc thiết bị mạng không được phép: {}",
+            path.display()
+        ));
+    }
+    let mut prev_was_root = false;
     for comp in path.components() {
-        if matches!(comp, Component::ParentDir) {
-            return Err(format!(
-                "path traversal '..' is forbidden: {}",
-                path.display()
-            ));
+        match comp {
+            Component::ParentDir => {
+                return Err(format!(
+                    "path traversal '..' is forbidden: {}",
+                    path.display()
+                ));
+            }
+            Component::Prefix(prefix) => {
+                use std::path::Prefix;
+                if !matches!(prefix.kind(), Prefix::Disk(_)) {
+                    return Err(format!(
+                        "đường dẫn UNC hoặc thiết bị không được phép: {}",
+                        path.display()
+                    ));
+                }
+                prev_was_root = false;
+            }
+            Component::RootDir => {
+                prev_was_root = true;
+            }
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if prev_was_root && (s == "??" || s.eq_ignore_ascii_case("globalroot")) {
+                    return Err(format!("đường dẫn NT không được phép: {}", path.display()));
+                }
+                if s.split(['/', '\\']).any(is_windows_reserved_device_name) {
+                    return Err(format!(
+                        "tên thiết bị hệ thống không được phép: {}",
+                        path.display()
+                    ));
+                }
+                prev_was_root = false;
+            }
+            _ => {
+                prev_was_root = false;
+            }
         }
     }
     Ok(())
@@ -267,20 +351,163 @@ pub fn read_wav_bytes(bytes: &[u8]) -> Result<DecodedWav, String> {
     })
 }
 
-/// Read a WAV file from disk after path traversal & size checks.
-pub fn read_wav_file(path: &Path) -> Result<DecodedWav, String> {
-    validate_safe_input_path(path)?;
-    let meta = std::fs::metadata(path)
-        .map_err(|e| format!("không đọc được thông tin tệp {}: {e}", path.display()))?;
-    if meta.len() as usize > MAX_WAV_BYTES {
+/// Open an input file without blocking on Unix FIFOs (`O_NONBLOCK` on Linux/BSD/macOS, with a
+/// metadata pre-check fallback on other Unix targets).
+#[cfg(unix)]
+fn open_input_file_nonblocking(path: &Path) -> Result<std::fs::File, String> {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    const UNIX_O_NONBLOCK: i32 = 0x0004;
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ))]
+    const UNIX_O_NONBLOCK: i32 = 0o4000;
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        )
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(UNIX_O_NONBLOCK)
+            .open(path)
+            .map_err(|e| {
+                format!(
+                    "Không truy cập được tệp WAV {} (không mở được tệp): {e}",
+                    path.display()
+                )
+            })
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm",
+                target_arch = "riscv64"
+            )
+        )
+    )))]
+    {
+        let pre = std::fs::metadata(path).map_err(|e| {
+            format!(
+                "Không truy cập được tệp WAV {} (không đọc được thông tin tệp): {e}",
+                path.display()
+            )
+        })?;
+        if !pre.is_file() {
+            return Err(format!(
+                "đường dẫn không phải tệp thường: {}",
+                path.display()
+            ));
+        }
+        std::fs::File::open(path).map_err(|e| {
+            format!(
+                "Không truy cập được tệp WAV {} (không mở được tệp): {e}",
+                path.display()
+            )
+        })
+    }
+}
+
+#[cfg(not(unix))]
+fn open_input_file_nonblocking(path: &Path) -> Result<std::fs::File, String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(format!(
-            "tệp WAV vượt quá giới hạn {} MB ({} byte)",
+            "đường dẫn không phải tệp thường: {}",
+            path.display()
+        ));
+    }
+    std::fs::File::open(path).map_err(|e| {
+        format!(
+            "Không truy cập được tệp WAV {} (không mở được tệp): {e}",
+            path.display()
+        )
+    })
+}
+
+/// Read raw WAV bytes from disk after path traversal / UNC / NT prefix / Windows device checks,
+/// opening non-blocking on Unix (`O_NONBLOCK`) and checking `file.metadata().is_file()` +
+/// `take(MAX_WAV_BYTES + 1)` on the open handle to eliminate TOCTOU and reject directories,
+/// FIFOs, `/dev/zero`, or growing files without hanging (LD02-03).
+pub fn read_wav_file_bytes_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    validate_safe_input_path(path)?;
+    let file = open_input_file_nonblocking(path)?;
+    let meta = file.metadata().map_err(|e| {
+        format!(
+            "Không truy cập được tệp WAV {} (không đọc được thông tin tệp): {e}",
+            path.display()
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "đường dẫn không phải tệp thường: {}",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_WAV_BYTES as u64 {
+        return Err(format!(
+            "Tệp WAV quá lớn: vượt quá giới hạn {} MB ({} byte)",
             MAX_WAV_BYTES / (1024 * 1024),
             meta.len()
         ));
     }
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("không đọc được tệp {}: {e}", path.display()))?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_WAV_BYTES));
+    file.take((MAX_WAV_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("không đọc được tệp {}: {e}", path.display()))?;
+    if bytes.len() > MAX_WAV_BYTES {
+        return Err(format!(
+            "Tệp WAV quá lớn: vượt quá giới hạn {} MB (đọc vượt {} byte)",
+            MAX_WAV_BYTES / (1024 * 1024),
+            MAX_WAV_BYTES
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Read and decode a WAV file from disk via [`read_wav_file_bytes_bounded`] (LD02-03).
+pub fn read_wav_file(path: &Path) -> Result<DecodedWav, String> {
+    let bytes = read_wav_file_bytes_bounded(path)?;
     read_wav_bytes(&bytes)
 }
 
@@ -1161,4 +1388,119 @@ pub fn delete_custom_voice_entry_with_crypto(
 pub fn delete_custom_voice_entry(custom_path: &Path, name: &str) -> Result<(), String> {
     let crypto = resolve_voice_store_crypto()?;
     delete_custom_voice_entry_with_crypto(custom_path, name, &crypto)
+}
+
+#[cfg(test)]
+mod ld02_03_tests {
+    use super::*;
+
+    /// LD02-03: đường dẫn UNC (`\\\\host\\share`, `//host/share`) có thể kích hoạt SMB ra mạng
+    /// (rò băm NTLM) nên phải bị chặn trên MỌI nền tảng — kiểm trên chuỗi thô, không dựa vào
+    /// `Path::components` (trên Unix `\\host` chỉ là một thành phần thường).
+    #[test]
+    fn ld02_03_validate_safe_input_path_chan_duong_dan_unc() {
+        for unc in [
+            r"\\host\share\a.wav",
+            "//host/share/a.wav",
+            r"\\?\UNC\host\share\a.wav",
+        ] {
+            let err = validate_safe_input_path(Path::new(unc))
+                .expect_err(&format!("UNC phải bị chặn: {unc}"));
+            assert!(err.contains("UNC"), "lỗi bất ngờ cho {unc}: {err}");
+        }
+    }
+
+    #[test]
+    fn ld02_03_validate_safe_input_path_van_nhan_duong_dan_thuong() {
+        for ok in ["a.wav", "dir/a.wav", "/tmp/a.wav", r"C:\voices\a.wav"] {
+            assert!(
+                validate_safe_input_path(Path::new(ok)).is_ok(),
+                "đường dẫn hợp lệ bị chặn nhầm: {ok}"
+            );
+        }
+    }
+
+    /// `read_wav_file` phải từ chối tệp vượt trần mà không đọc cả tệp vào bộ nhớ.
+    #[test]
+    fn ld02_03_read_wav_file_tu_choi_tep_vuot_tran() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p = dir.path().join("big.wav");
+        let f = std::fs::File::create(&p).expect("create");
+        f.set_len(MAX_WAV_BYTES as u64 + 1).expect("set_len");
+        drop(f);
+        let err = read_wav_file(&p).expect_err("tệp > trần phải bị từ chối");
+        assert!(err.contains("vượt quá giới hạn"), "lỗi bất ngờ: {err}");
+    }
+
+    /// LD02-03: chặn đường dẫn NT `\??\UNC\...`, `\??\GLOBALROOT\...`, `/??/...` và dạng trộn `/\`.
+    #[test]
+    fn ld02_03_validate_safe_input_path_chan_tien_to_nt_va_globalroot() {
+        for bad in [
+            r"\??\UNC\attacker\share\a.wav",
+            r"\??\GLOBALROOT\Device\Mup\host\share\a.wav",
+            "/??/UNC/attacker/share/a.wav",
+            r"/\host\share\a.wav",
+            r"\/host/share/a.wav",
+        ] {
+            assert!(
+                validate_safe_input_path(Path::new(bad)).is_err(),
+                "LD02-03: đường dẫn NT/UNC phải bị chặn: {bad}"
+            );
+        }
+    }
+
+    /// LD02-03: tên thiết bị Windows (`NUL`, `CON`, `PRN`, `AUX`, `COM1`, `LPT1`, kể cả có đuôi
+    /// `.wav`) phải bị chặn ngay từ kiểm đường dẫn để không bao giờ treo khi mở `CON` hoặc đọc
+    /// thiết bị ký tự.
+    #[test]
+    fn ld02_03_chan_ten_thiet_bi_windows() {
+        for dev in [
+            "NUL",
+            "nul",
+            "CON",
+            "PRN",
+            "AUX",
+            "COM1",
+            "LPT1",
+            "NUL.wav",
+            r"dir\CON.wav",
+            "dir/aux.wav",
+        ] {
+            assert!(
+                validate_safe_input_path(Path::new(dev)).is_err(),
+                "LD02-03: tên thiết bị Windows phải bị chặn: {dev}"
+            );
+            assert!(
+                read_wav_file_bytes_bounded(Path::new(dev)).is_err(),
+                "LD02-03: read_wav_file_bytes_bounded phải từ chối thiết bị: {dev}"
+            );
+        }
+    }
+
+    /// LD02-03: trên Unix, mở FIFO phải dùng `O_NONBLOCK` để trả `Err` ngay thay vì treo vĩnh viễn
+    /// luồng `spawn_blocking`. Bọc trong luồng con + timeout 2 giây để ở commit đỏ không treo test runner.
+    #[cfg(unix)]
+    #[test]
+    fn ld02_03_read_wav_file_bytes_bounded_tu_choi_fifo_khong_treo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("hang.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("spawn mkfifo");
+        assert!(status.success(), "mkfifo phải thành công: {status}");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fifo_clone = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_wav_file_bytes_bounded(&fifo_clone));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("LD02-03: read_wav_file_bytes_bounded bị treo trên FIFO (thiếu O_NONBLOCK)");
+        assert!(
+            result.is_err(),
+            "LD02-03: FIFO phải bị từ chối bằng Err, nhận: {result:?}"
+        );
+    }
 }

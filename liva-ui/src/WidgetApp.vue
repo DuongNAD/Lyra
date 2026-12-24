@@ -34,6 +34,10 @@ import { useSpeakerPlayback } from './composables/useSpeakerPlayback';
 import { createIdleSuspender, IDLE_SUSPEND_MS } from './utils/idleAudioContext';
 import { logger } from './utils/logger';
 import { createCardHome } from './utils/widgetStage';
+import HoloScreen from './components/HoloScreen.vue';
+import HoloDecor from './components/HoloDecor.vue';
+import { useHoloScreen } from './composables/useHoloScreen';
+import { HOLO_ERROR_THEME, holoTheme } from './utils/holoScreen';
 import { readRichTextChannel, renderSafeRichText } from './utils/richText';
 import ToolPanel from './components/ToolPanel.vue';
 import {
@@ -73,6 +77,7 @@ import { attachFontSizeStorageSync, initFontSize } from './composables/useFontSi
 import {
   attachVoiceAudioSettingsSync,
   readStoredTtsVolume,
+  readStoredWakeByName,
 } from './composables/useVoiceAudioSettings';
 
 const platform = inject<IPlatformAdapter>('platform');
@@ -863,7 +868,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
     } else if (data.event === 'cua:emergency_stop_error') {
       pushAssistantLine(`${data.payload?.error || t('wg_cua_stop_failed')}`);
     } else if (data.event === 'timer:fired') {
-      pushTimerFired(data.payload);
+      onTimerFired(data.payload);
     } else if (data.event === 'ai_expert_suggestion') {
       const expertPayload = data.payload as { goi_y_expert?: boolean } | undefined;
       if (expertPayload?.goi_y_expert) {
@@ -955,6 +960,8 @@ const {
     sendMsg('get_user_profile');
     refreshPendingDraft();
     refreshSmartDrivePlans();
+    // Tắt gọi tên thì micro đợi tới khi người dùng bấm nút.
+    if (!readStoredWakeByName()) return;
     void (async () => {
       await voice.startPipeline(socket);
       if (
@@ -1102,6 +1109,14 @@ const {
   dismissTimerAlert,
 } = useTimerNotifications();
 
+/** Hết giờ: hiện thẻ báo, và đóng màn đang đếm đúng hẹn đó (hẹn khác thì giữ nguyên). */
+const onTimerFired = (raw: unknown) => {
+  const alert = pushTimerFired(raw);
+  const panel = toolPanel.value;
+  if (!alert || panel?.tool !== 'set_timer' || panel.state !== 'done') return;
+  if (JSON.stringify(panel.payload).includes(alert.id)) closeToolPanel();
+};
+
 /** Đang có việc chờ người dùng: hộp xác nhận hoặc chuông. */
 function isAwaitingUser() {
   return Boolean(pendingDraft.value) || Boolean(pendingSmartDrivePlan.value) || timerAlerts.value.length > 0;
@@ -1190,6 +1205,7 @@ const {
   miniIconsRef,
   toolPanelZoneRef,
   extraZoneRefs: [recordingBadgeRef],
+  besideAvatar: () => (holoOpen.value ? holoRectNow.value : null),
   engineRef,
   platform,
 });
@@ -1199,6 +1215,27 @@ logger.debug('Window controls initialized', { onDragMove, onDragEnd, snapToEdge 
 // ═══════════════════════════════════════════════════════
 //  Thinking → trigger avatar motion (Extracted to useWidgetAvatarControl)
 // ═══════════════════════════════════════════════════════
+
+// Màn hình ảo thay thẻ công cụ (V-1); tắt trong Cài đặt thì về thẻ cũ.
+const holo = useHoloScreen({
+  toolPanel,
+  engineRef,
+  avatarScale: () => avatarScale.value,
+  listening: voiceTurn.listening,
+  speaking: isSpeaking,
+  // Khung chat tự lùi qua màn (useWidgetWindow); ở đây chỉ tránh cụm nút.
+  obstacles: () => [miniIconsRef.value].flatMap((el) => {
+    const r = el?.getBoundingClientRect();
+    return r && r.width > 0 ? [{ x: r.left, y: r.top, width: r.width, height: r.height }] : [];
+  }),
+});
+const { enabled: holoEnabled, open: holoOpen, state: holoState, view: holoView } = holo;
+const holoColors = computed(() => (holoView.value?.state === 'error'
+  ? HOLO_ERROR_THEME
+  : holoTheme(JSON.stringify(wornModelConfig.value ?? ''))));
+const { side: holoSide, rect: holoRectNow, lean: holoLean, reducedMotion: holoReducedMotion, act: holoAct } = holo;
+/** Đo vùng bấm lại khi màn hiện, dời hay mất. */
+watch([holoOpen, holoRectNow], () => nextTick(updateInteractiveZones));
 
 /** Chỗ người dùng đặt Lyra, để trở về sau khi nhường chỗ cho bảng công cụ. */
 const cardHome = createCardHome();
@@ -1231,7 +1268,7 @@ const endToolPresentation = (outcome: 'done' | 'error' | 'closed') => {
   if (outcome === 'error') {
     // Mặt và thân cùng một ý: hỏng việc thì xin lỗi, không lắc đầu như từ chối.
     applyAvatarEmotion('sad', { intensity: 0.5, holdMs: 3_000, clipKey: 'apologize' });
-  } else if (outcome === 'done') {
+  } else if (outcome === 'done' && !holoEnabled.value) {
     engineRef.value?.playGesture?.('done');
   }
 };
@@ -1248,7 +1285,8 @@ const startToolPresentation = (payload: GatewayPayload) => {
   };
 
   nextTick(() => {
-    if (!toolPresentationActive.value || toolPanel.value?.tool !== tool) return;
+    // Màn ảo mở ngay cạnh Lyra, không phải đi tới đâu.
+    if (holoEnabled.value || !toolPresentationActive.value || toolPanel.value?.tool !== tool) return;
     const target = toolPanelTarget();
     cardHome.leave(engineRef.value?.locomotionSnapshot?.()?.x);
     engineRef.value?.moveTo?.(target.standX, 0.96, { reason: 'nhường-chỗ' });
@@ -1467,6 +1505,15 @@ onMounted(() => {
     onWakeSpeechFloorChange: (floor) => {
       voice.setWakeWordThreshold?.(floor, false);
     },
+    onWakeByNameChange: (enabled) => {
+      void Promise.resolve(voice.setWakeByName?.(enabled)).catch((err: unknown) => {
+        logger.warn(
+          '[Widget]',
+          'Failed to apply wake-by-name setting:',
+          err instanceof Error ? err.message : String(err)
+        );
+      });
+    },
   });
   globalThis.addEventListener('keydown', handleKeydown);
 
@@ -1570,7 +1617,7 @@ onMounted(() => {
 
         // K27 (BL-02): lắng nghe sự kiện hẹn giờ/báo thức hết giờ từ lõi.
         listen('timer:fired', (ev: { payload: unknown }) => {
-          pushTimerFired(ev.payload);
+          onTimerFired(ev.payload);
         })
           .then((unlisten) => {
             if (widgetUnmounted) {
@@ -1634,6 +1681,19 @@ onUnmounted(() => {
       });
   }
   globalThis.removeEventListener('keydown', handleKeydown);
+  if (wakeWordAudioCtx) {
+    const ctx = wakeWordAudioCtx;
+    wakeWordAudioCtx = null;
+    try {
+      Promise.resolve(ctx.close()).catch((err) => {
+        logger.warn('[Widget] Failed to close wakeWordAudioCtx:', err);
+      });
+    } catch (err) {
+      logger.warn('[Widget] Failed to close wakeWordAudioCtx:', err);
+    }
+  }
+  delete (window as Partial<LivaWindow>).sendLIVAMessage;
+  streamBatcher.reset();
   closeTransport();
   speaker.close();
   voice.stopPipeline();
@@ -1680,6 +1740,28 @@ onDeactivated(() => {
       </div>
       <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ widgetError }}</div>
     </div>
+    <!-- Màn ảo để Lyra nhìn: đứng trước khung 3D trong DOM, cùng lớp, nên nhân vật vẽ đè lên và tay chạm
+         vào mặt màn. Không chữ, không nút, chuột đi xuyên qua; tự tan sau khi xong hay hỏng. -->
+    <HoloScreen
+      v-if="holoOpen"
+      :rect="holoRectNow"
+      :side="holoSide"
+      :phase="holoState.phase"
+      :theme="holoColors"
+      :loading="holoView?.state === 'loading'"
+      :dissolve="holoState.dissolve"
+      :reducedMotion="holoReducedMotion"
+      :lean="holoLean"
+    >
+      <HoloDecor
+        :state="holoView!.state"
+        :side="holoSide"
+        :act="holoAct"
+        :reducedMotion="holoReducedMotion"
+        @close="closeToolPanel"
+      />
+    </HoloScreen>
+
     <!-- 3D/2D Engine — khung vẽ phủ trọn màn hình để nhân vật đi lại được.
          `pointer-events: none` giữ click xuyên qua; vùng bắt chuột của riêng thân
          nhân vật do updateInteractiveZones() đăng ký với Rust theo hộp bao thật. -->
@@ -1734,7 +1816,7 @@ onDeactivated(() => {
     </button>
 
     <Transition name="tool-panel-fade">
-      <div v-if="toolPanel" ref="toolPanelZoneRef" class="tool-panel-zone">
+      <div v-if="toolPanel && !holoEnabled" ref="toolPanelZoneRef" class="tool-panel-zone">
         <ToolPanel
           :tool="toolPanel.tool"
           :state="toolPanel.state"

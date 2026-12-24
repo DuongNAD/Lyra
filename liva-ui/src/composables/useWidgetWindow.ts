@@ -1,5 +1,5 @@
 import { createChatShift } from '../utils/widgetStage';
-import { ref, watch, nextTick, type Ref } from 'vue';
+import { ref, watch, nextTick, getCurrentInstance, onUnmounted, type Ref } from 'vue';
 import type { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import type { AvatarEngineApi } from './useWidgetAvatarControl';
 import type { ToolPanelView } from '../types/ui';
@@ -14,6 +14,8 @@ export interface UseWidgetWindowOptions {
   miniIconsRef: Ref<HTMLElement | null>;
   toolPanelZoneRef: Ref<HTMLElement | null>;
   extraZoneRefs?: Ref<HTMLElement | null>[];
+  /** Màn ảo đứng cạnh nhân vật, nếu đang mở: khung chat lùi qua cả hai. Không phải vùng bấm. */
+  besideAvatar?: () => { x: number; width: number } | null;
   engineRef: Ref<AvatarEngineApi | null>;
   platform: IPlatformAdapter | null | undefined;
 }
@@ -28,6 +30,7 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     miniIconsRef,
     toolPanelZoneRef,
     extraZoneRefs = [],
+    besideAvatar,
     engineRef,
     platform,
   } = options;
@@ -208,11 +211,18 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     }
 
     const focused = globalThis.document.activeElement;
+    const beside = besideAvatar?.() ?? null;
+    const left = avatarBounds && beside ? Math.min(avatarBounds.x, beside.x) : 0;
+    const occupied = avatarBounds && beside
+      ? { x: left, width: Math.max(avatarBounds.x + avatarBounds.width, beside.x + beside.width) - left }
+      : avatarBounds;
     chatShift.value = nextChatShift({
-      avatar: avatarBounds,
+      avatar: occupied,
       viewportWidth: window.innerWidth,
       open: !isCollapsed.value && dragOffset.value.x === 0 && dragOffset.value.y === 0,
-      typing: !!focused?.matches('input, textarea') && !!chatUIRef.value?.contains(focused),
+      // Vừa gửi câu hỏi thì con trỏ còn trong ô trống: vẫn phải lùi khỏi màn vừa mở.
+      typing: !!focused?.matches('input, textarea') && !!chatUIRef.value?.contains(focused)
+        && !(beside && !(focused as HTMLInputElement).value),
       dragging: !!isDraggingAvatar,
       now: performance.now(),
     });
@@ -266,6 +276,15 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     },
     { deep: true }
   );
+
+  if (getCurrentInstance()) {
+    onUnmounted(() => {
+      isDragging.value = false;
+      globalThis.document.removeEventListener('mousemove', onDragMove);
+      globalThis.document.removeEventListener('mouseup', onDragEnd);
+      pauseZonesInterval();
+    });
+  }
 
   return {
     dragOffset,

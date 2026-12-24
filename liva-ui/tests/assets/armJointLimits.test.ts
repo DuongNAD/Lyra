@@ -44,10 +44,13 @@ function fakeVrm(rig: HandRig): VRM {
 }
 
 const root = resolve(process.cwd(), 'public/animations');
-const files = readdirSync(root, { recursive: true })
+const found = readdirSync(root, { recursive: true })
   .map((f) => String(f).replaceAll('\\', '/'))
   .filter((f) => f.endsWith('.vrma'))
   .sort();
+/** `tripo/` không vào git (mỗi máy một khác) nên đứng ngoài danh sách nợ; chỉ kiểm riêng phần sau lớp chặn. */
+const files = found.filter((f) => !f.startsWith('tripo/'));
+const external = found.filter((f) => f.startsWith('tripo/'));
 
 const quat = (track: ArmTrack, i: number) => new THREE.Quaternion().fromArray(track.values, i * 4);
 /** Sai số do lưu float 32 bit. */
@@ -125,53 +128,79 @@ const DEBT: Record<Kind, string> = {
   'that-lung': `bow shy`,
 };
 
+/**
+ * Nợ riêng từng thân: tệp sạch trên thân dựng clip, chỉ lệch sau khi đặt lại tay. Khoá là nhãn thân ở `describe.each`.
+ * Màn ảo (V-1): giữ điểm chạm đứng yên trước mặt màn trên tay ngắn hoặc dài khác thì cổ tay phải bẻ ngang
+ * (0.2.5) hoặc xoắn (Taygeta) quá giới hạn một chút; lớp chặn đưa về lúc chạy (đã xem cận cảnh).
+ */
+const HOLO_CLIPS = ['open', 'touch', 'swipe', 'point', 'close'].flatMap((n) => [`lyra_holo_${n}`, `lyra_holo_${n}_r`]);
+const BODY_KHOP_DEBT: Record<string, readonly string[]> = {
+  'Bellatrix 0.2.5': HOLO_CLIPS,
+  Taygeta: HOLO_CLIPS,
+};
+
 async function load(file: string, rig: HandRig, off: boolean) {
   limiter.off = off;
   const data = readFileSync(resolve(root, file));
   return parseVrmaBuffer(new Uint8Array(data), fakeVrm(rig), `/animations/${file}`);
 }
 
+/**
+ * Nạp từng tệp có và không qua lớp chặn. `bad`: lỗi còn lại hoặc mới thêm sau lớp chặn; `drift`: chỗ chạm lệch xa
+ * nhất; `found`: clip nào có lỗi ngay trong tệp.
+ */
+async function afterLimiter(list: readonly string[], rig: HandRig) {
+  const bad: string[] = [];
+  const found: Record<Kind, Set<string>> = { khop: new Set(), buoc: new Set(), 'that-lung': new Set() };
+  let drift = { cm: 0, at: '' };
+  for (const file of list) {
+    const raw = await load(file, rig, true);
+    const done = await load(file, rig, false);
+    const before = raw.tracks as unknown as Tracks;
+    const after = done.tracks as unknown as Tracks;
+    const inFile = faults(raw.name, before, rig);
+    inFile.forEach((f) => found[f.kind].add(raw.name));
+    for (const f of faults(done.name, after, rig)) {
+      // Bậc và vùng thắt lưng có sẵn trong tệp thì tính là nợ; lớp chặn không được gây thêm.
+      const same = inFile.some((r) => r.kind === f.kind && r.side === f.side && Math.abs(r.time - f.time) < 0.2
+        && (f.kind !== 'buoc' || f.size <= r.size + 10));
+      if (f.kind === 'khop' || !same) bad.push(f.text);
+    }
+    for (const side of ['left', 'right'] as const) {
+      const hand = before[`${side}Hand`];
+      if (!hand || after[`${side}Hand`] === hand || !before[`${side}UpperArm`]) continue;
+      hand.times.forEach((time, i) => {
+        // Cần khuỷu gập quá mức người mới giữ được chỗ chạm: không với tới, là nợ của clip đó (tuck_hair).
+        if ([before, after].some((t) => elbowAngle(side, quat(t[`${side}LowerArm`]!, i)) > ARM_LIMITS.elbow - 1)) return;
+        const cm = 100 * knuckle(before, rig, side, i, hand.times.length).distanceTo(knuckle(after, rig, side, i, hand.times.length));
+        if (cm > drift.cm) drift = { cm, at: `${raw.name} ${side} ${time.toFixed(2)}s` };
+      });
+    }
+  }
+  return { bad, found, drift };
+}
+
 describe.each([
   ['thân dựng clip', AUTHORING_RIG],
   ['Bellatrix 0.2.5', BELLATRIX_025],
   ['Taygeta', TAYGETA],
-])('giới hạn khớp tay của mọi clip trên %s', (_label, rig) => {
+])('giới hạn khớp tay của mọi clip trên %s', (label, rig) => {
   it('lớp chặn đưa mọi khớp về giới hạn, không thêm bậc, chỗ chạm lệch ít; lỗi trong tệp nằm trong danh sách nợ', async () => {
     expect(files.length).toBeGreaterThan(60);
-    const bad: string[] = [];
-    const found: Record<Kind, Set<string>> = { khop: new Set(), buoc: new Set(), 'that-lung': new Set() };
-    let drift = { cm: 0, at: '' };
-    for (const file of files) {
-      const raw = await load(file, rig, true);
-      const done = await load(file, rig, false);
-      const before = raw.tracks as unknown as Tracks;
-      const after = done.tracks as unknown as Tracks;
-      const inFile = faults(raw.name, before, rig);
-      inFile.forEach((f) => found[f.kind].add(raw.name));
-      for (const f of faults(done.name, after, rig)) {
-        // Bậc và vùng thắt lưng có sẵn trong tệp thì tính là nợ; lớp chặn không được gây thêm.
-        const same = inFile.some((r) => r.kind === f.kind && r.side === f.side && Math.abs(r.time - f.time) < 0.2
-          && (f.kind !== 'buoc' || f.size <= r.size + 10));
-        if (f.kind === 'khop' || !same) bad.push(f.text);
-      }
-      for (const side of ['left', 'right'] as const) {
-        const hand = before[`${side}Hand`];
-        if (!hand || after[`${side}Hand`] === hand || !before[`${side}UpperArm`]) continue;
-        hand.times.forEach((time, i) => {
-          // Cần khuỷu gập quá mức người mới giữ được chỗ chạm: không với tới, là nợ của clip đó (tuck_hair).
-          if ([before, after].some((t) => elbowAngle(side, quat(t[`${side}LowerArm`]!, i)) > ARM_LIMITS.elbow - 1)) return;
-          const cm = 100 * knuckle(before, rig, side, i, hand.times.length).distanceTo(knuckle(after, rig, side, i, hand.times.length));
-          if (cm > drift.cm) drift = { cm, at: `${raw.name} ${side} ${time.toFixed(2)}s` };
-        });
-      }
-    }
+    const { bad, found, drift } = await afterLimiter(files, rig);
     expect(bad).toEqual([]);
     expect(drift.cm, drift.at).toBeLessThan(1.5);
     for (const kind of Object.keys(found) as Kind[]) {
-      const debt = new Set(DEBT[kind].split(/\s+/).filter(Boolean));
+      const debt = new Set([...DEBT[kind].split(/\s+/).filter(Boolean), ...(kind === 'khop' ? BODY_KHOP_DEBT[label] ?? [] : [])]);
       const extra = [...found[kind]].filter((n) => !debt.has(n)).sort();
       expect(extra, `nợ ${kind} chưa khai`).toEqual([]);
     }
+  }, 60_000);
+
+  it.skipIf(external.length === 0)('clip ngoài git (nếu máy có): lớp chặn đưa về giới hạn, chỗ chạm lệch ít', async () => {
+    const { bad, drift } = await afterLimiter(external, rig);
+    expect(bad).toEqual([]);
+    expect(drift.cm, drift.at).toBeLessThan(1.5);
   }, 60_000);
 });
 
@@ -185,6 +214,20 @@ describe('nợ clip', () => {
           return faults(clip.name, clip.tracks as unknown as Tracks, rig).some((f) => f.kind === kind);
         }));
         expect(hit.some(Boolean), `${name} (${kind}) đã hết lỗi, xoá khỏi nợ`).toBe(true);
+      }
+    }
+  }, 60_000);
+
+  it('nợ riêng từng thân vẫn còn lỗi trên đúng thân đó, và thân dựng clip không có nợ màn ảo', async () => {
+    const rigs: Record<string, HandRig> = { 'Bellatrix 0.2.5': BELLATRIX_025, Taygeta: TAYGETA };
+    for (const [label, names] of Object.entries(BODY_KHOP_DEBT)) {
+      for (const name of names) {
+        const file = files.find((f) => f.endsWith(`/${name}.vrma`))!;
+        const onBody = await load(file, rigs[label], true);
+        const onRef = await load(file, AUTHORING_RIG, true);
+        const khop = (tracks: unknown, rig: HandRig) => faults(name, tracks as Tracks, rig).filter((f) => f.kind === 'khop');
+        expect(khop(onBody.tracks, rigs[label]).length, `${name} hết lỗi trên ${label}, xoá khỏi nợ`).toBeGreaterThan(0);
+        expect(khop(onRef.tracks, AUTHORING_RIG), `${name} trên thân dựng clip`).toEqual([]);
       }
     }
   }, 60_000);

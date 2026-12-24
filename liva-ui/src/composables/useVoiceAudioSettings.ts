@@ -14,6 +14,7 @@ export const VOICE_INPUT_DEVICE_NAME_STORAGE_KEY = 'liva_voice_input_device_name
 export const VOICE_TTS_VOLUME_STORAGE_KEY = 'liva_voice_tts_volume';
 export const VOICE_TTS_SPEED_STORAGE_KEY = 'liva_voice_tts_speed';
 export const WAKE_FLOOR_STORAGE_KEY = 'liva_wake_speech_floor';
+export const WAKE_BY_NAME_STORAGE_KEY = 'liva_wake_by_name';
 
 export const MIN_WAKE_SPEECH_FLOOR = 0.004;
 export const MAX_WAKE_SPEECH_FLOOR = 0.08;
@@ -40,6 +41,7 @@ export interface VoiceAudioSettingsSyncHandlers {
   onTtsVolumeChange?: (volume: number) => void;
   onTtsSpeedChange?: (speed: number) => void;
   onWakeSpeechFloorChange?: (floor: number) => void;
+  onWakeByNameChange?: (enabled: boolean) => void;
 }
 
 export function normalizeInputDeviceId(raw: unknown): string {
@@ -204,6 +206,16 @@ export function writeStoredTtsSpeed(speed: number): number {
   return clamped;
 }
 
+/** Gọi "Hey Lyra" để nói. Mặc định tắt: bật thì micro phải thu cả lúc rảnh. */
+export function readStoredWakeByName(): boolean {
+  return readLocalStorageKey(WAKE_BY_NAME_STORAGE_KEY) === '1';
+}
+
+export function writeStoredWakeByName(enabled: boolean): boolean {
+  writeLocalStorageKey(WAKE_BY_NAME_STORAGE_KEY, enabled ? '1' : '0');
+  return enabled;
+}
+
 export function readStoredWakeSpeechFloor(): number {
   return clampWakeSpeechFloor(readLocalStorageKey(WAKE_FLOOR_STORAGE_KEY));
 }
@@ -285,6 +297,8 @@ export function attachVoiceAudioSettingsSync(
       handlers.onTtsSpeedChange?.(clampTtsSpeed(event.newValue));
     } else if (event.key === WAKE_FLOOR_STORAGE_KEY) {
       handlers.onWakeSpeechFloorChange?.(clampWakeSpeechFloor(event.newValue));
+    } else if (event.key === WAKE_BY_NAME_STORAGE_KEY) {
+      handlers.onWakeByNameChange?.(event.newValue === '1');
     }
   };
 

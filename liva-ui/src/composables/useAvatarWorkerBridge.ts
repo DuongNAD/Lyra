@@ -17,6 +17,7 @@
  * - Full backward compatibility with Use3DModelReturn and AvatarEngineApi
  */
 
+import { MouthOpening, readLinearAmplitude } from '../utils/mouthOpening';
 import type { GestureSource, MoveReason, MoveRequest } from '../utils/avatarDirector';
 import { maxRenderPixels } from '../utils/renderPixelBudget';
 import type { GroundWeather } from '../utils/groundWeather';
@@ -90,7 +91,7 @@ export type AvatarWorkerInbound =
   | { type: 'SYNC_CLOCK'; clockOffset: number }
   | { type: 'SCHEDULE_CHUNK'; startTimeSec: number; durationSec: number }
   | { type: 'SET_VISEME_TIMELINE'; turnEpoch: number; cues: VisemeCue[] }
-  | { type: 'AUDIO_RMS'; bands: Float32Array }
+  | { type: 'AUDIO_RMS'; bands: Float32Array; opening?: number }
   | { type: 'STOP_AUDIO_LIP_SYNC' }
   | { type: 'FLUSH'; seq_id?: number }
   | { type: 'SET_SCREEN_POS'; nx: number; ny: number }
@@ -103,9 +104,11 @@ export type AvatarWorkerInbound =
   | { type: 'LOCOMOTION_TELEPORT'; x: number; y: number }
   | { type: 'LOCOMOTION_JUMP' }
   | { type: 'LOCOMOTION_STOP' }
+  | { type: 'SET_ROAM_RANGE'; range: { minX: number; maxX: number } | null }
   | { type: 'SET_DANGLE'; active: boolean; pointer?: { x: number; y: number } }
   | { type: 'PLAY_GESTURE'; name: GestureName; source?: GestureSource }
   | { type: 'SET_PENDING'; active: boolean }
+  | { type: 'SET_SCREEN'; open: boolean }
   | { type: 'USER_TEXT'; text: string }
   | { type: 'SET_INSPECTING'; active: boolean }
   | { type: 'SET_THINKING'; active: boolean }
@@ -553,6 +556,7 @@ export interface AvatarWorkerDisposeOptions {
 }
 
 export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
+  setRoamRange?: (range: { minX: number; maxX: number } | null) => void;
   // Enhanced Reactive State
   isSupported: Ref<boolean>;
   isWorkerActive: Ref<boolean>;
@@ -850,6 +854,8 @@ export function useAvatarWorkerBridge(
   let audioFreqData: Uint8Array | null = null;
   let audioRafId: number | null = null;
   const audioRmsPacer = createFramePacer();
+  const mouthOpening = new MouthOpening();
+  let audioTimeData = new Float32Array(0);
   const audioRmsTargetIntervalMs = computeTargetFrameIntervalMs(options.renderProfile?.maxFps ?? null);
   const smoothedBandRMS = new Float32Array(5);
 
@@ -1080,6 +1086,7 @@ export function useAvatarWorkerBridge(
       }
     }
     (audioAnalyserNode.getByteFrequencyData as (arr: Uint8Array) => void)(audioFreqData);
+    const amplitude = readLinearAmplitude(audioAnalyserNode, audioTimeData);
 
     const bands = new Float32Array(5);
     for (let band = 0; band < BAND_RANGES.length; band++) {
@@ -1099,7 +1106,8 @@ export function useAvatarWorkerBridge(
       bands[band] = Math.min(smoothedBandRMS[band] * BAND_SENSITIVITY[band], 1.0);
     }
 
-    postToWorker({ type: 'AUDIO_RMS', bands });
+    if (amplitude === null) postToWorker({ type: 'AUDIO_RMS', bands });
+    else postToWorker({ type: 'AUDIO_RMS', bands, opening: mouthOpening.step(amplitude, performance.now()) });
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -1206,6 +1214,7 @@ export function useAvatarWorkerBridge(
       if (avatarScale !== 0.45) {
         postToWorker({ type: 'SET_SCALE', scale: avatarScale });
       }
+      if (roamRange) postToWorker({ type: 'SET_ROAM_RANGE', range: roamRange });
       if (groundWeather) {
         postToWorker({ type: 'SET_GROUND', weather: groundWeather });
       }
@@ -1327,6 +1336,13 @@ export function useAvatarWorkerBridge(
     postToWorker({ type: 'SET_SCALE', scale: avatarScale });
   }
 
+  let roamRange: { minX: number; maxX: number } | null = null;
+
+  function setRoamRange(range: { minX: number; maxX: number } | null) {
+    roamRange = range ? { minX: range.minX, maxX: range.maxX } : null;
+    if (isWorkerActive.value) postToWorker({ type: 'SET_ROAM_RANGE', range: roamRange });
+  }
+
   function setGround(weather: GroundWeather | null) {
     groundWeather = weather ? { kind: weather.kind, isDay: weather.isDay } : null;
     if (!isWorkerActive.value) {
@@ -1415,6 +1431,14 @@ export function useAvatarWorkerBridge(
       return;
     }
     postToWorker({ type: 'SET_PENDING', active });
+  }
+
+  function setScreenOpen(open: boolean) {
+    if (!isWorkerActive.value) {
+      runFallback((m) => m.setScreenOpen?.(open));
+      return;
+    }
+    postToWorker({ type: 'SET_SCREEN', open });
   }
 
   function noteUserText(text: string) {
@@ -1626,6 +1650,8 @@ export function useAvatarWorkerBridge(
     }
     audioAnalyserNode = analyser;
     audioFreqData = new Uint8Array(analyser.frequencyBinCount);
+    audioTimeData = new Float32Array(analyser.fftSize);
+    mouthOpening.reset();
     smoothedBandRMS.fill(0);
     if (audioRafId === null) {
       audioRmsPacer.reset();
@@ -1974,6 +2000,7 @@ export function useAvatarWorkerBridge(
     setScreenPosition,
     setScale,
     setGround,
+    setRoamRange,
     setFacing,
     setLocomotionState,
     stepLocomotion,
@@ -2004,6 +2031,7 @@ export function useAvatarWorkerBridge(
     setDangleState,
     playGesture,
     setPending,
+    setScreenOpen,
     noteUserText,
     requestMove,
     setMoveHandler,

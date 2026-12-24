@@ -138,6 +138,27 @@ pub async fn current_for_ground(refresh: bool) -> serde_json::Value {
     bo_nho_nen().tra_loi(Instant::now())
 }
 
+/// `detail` của STATE Idle gửi xuống cốc: `weather:{"kind":…,"isDay":…,"temperatureC":…}`.
+///
+/// Chỉ đọc bộ nhớ (không gọi mạng) và chỉ chép đúng ba trường này: tên nơi ở không bao giờ đi xuống
+/// cốc. Bộ nhớ chỉ có khi người dùng đã hỏi thời tiết hoặc bật nền "Theo thời tiết".
+pub fn cup_weather_detail() -> Option<String> {
+    detail_cho_coc(&bo_nho_nen().tra_loi(Instant::now()))
+}
+
+fn detail_cho_coc(tra_loi: &serde_json::Value) -> Option<String> {
+    let kind = tra_loi.get("kind")?.as_str()?;
+    let is_day = tra_loi.get("isDay")?.as_bool()?;
+    let mut gon = serde_json::json!({ "kind": kind, "isDay": is_day });
+    if let Some(nhiet) = tra_loi
+        .get("temperatureC")
+        .and_then(serde_json::Value::as_f64)
+    {
+        gon["temperatureC"] = serde_json::json!(nhiet.round() as i64);
+    }
+    Some(format!("weather:{gon}"))
+}
+
 fn loi_mang(ngu_canh: &str, e: impl std::fmt::Display) -> String {
     // Nói thẳng "cần Internet" trong thông điệp: người dùng LIVA hoàn toàn có
     // thể đang offline có chủ đích, và họ cần biết đây là giới hạn chứ không
@@ -266,6 +287,29 @@ async fn lay_thoi_tiet(dia_diem: Option<&str>) -> Result<(String, ThoiTiet), Str
 mod tests {
     use super::*;
     use crate::integrations::geolocation::choose_known_location;
+
+    #[test]
+    fn detail_cho_coc_chi_mang_ba_truong_va_bo_khi_khong_biet() {
+        let detail = detail_cho_coc(&serde_json::json!({
+            "available": true, "kind": "rain", "isDay": false, "temperatureC": 24.6,
+            "location": "Hà Nội",
+        }))
+        .expect("có thời tiết");
+        let json: serde_json::Value =
+            serde_json::from_str(detail.strip_prefix("weather:").expect("tiền tố")).expect("JSON");
+        assert_eq!(
+            json,
+            serde_json::json!({ "kind": "rain", "isDay": false, "temperatureC": 25 })
+        );
+        assert_eq!(
+            detail_cho_coc(&serde_json::json!({ "available": false })),
+            None
+        );
+        assert_eq!(
+            BoNhoNen::default().tra_loi(Instant::now())["available"],
+            false
+        );
+    }
 
     #[test]
     fn vi_tri_nhap_tay_va_profile_co_uu_tien_hon_ip_cache() {

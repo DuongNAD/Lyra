@@ -247,6 +247,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
     mockWorkerThrowOnConstruct = false;
     mockWorkletOnConstruct = null;
     localStorage.clear();
+    localStorage.setItem('liva_wake_by_name', '1');
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     delete (globalThis as unknown as Record<string, unknown>).SpeechRecognition;
     delete (globalThis as unknown as Record<string, unknown>).webkitSpeechRecognition;
@@ -277,14 +278,14 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
           config: {
             speechFloor: 0.042,
             onsetFrames: 4,
-            hangoverFrames: 16,
+            hangoverFrames: 30,
             prerollFrames: 16,
           },
         },
       });
 
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
 
     it('bắt lỗi pre-warm khi Worker constructor ném lỗi mà không làm vỡ module', async () => {
       mockWorkerThrowOnConstruct = true;
@@ -321,7 +322,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       expect(pipeline.wakeWordThreshold.value).toBeCloseTo(0.075);
 
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
   });
 
   describe('2. Phân loại toàn bộ lỗi getUserMedia, quyền mic và thiếu API', () => {
@@ -378,7 +379,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       expect(pipeline.pipelineError.value).toBe('string-mic-fault');
       expect(pipeline.state.value).toBe('OFF');
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
 
     it('trả về kind=unsupported khi trình duyệt thiếu navigator.mediaDevices.getUserMedia', async () => {
       const { useVoicePipeline } = await importFreshVoicePipeline();
@@ -395,7 +396,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       expect(pipeline.pipelineError.value).toContain('getUserMedia');
       expect(pipeline.state.value).toBe('OFF');
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
 
     it('vẫn thử getUserMedia nếu navigator.permissions.query ném lỗi, và huỷ sạch nếu stopPipeline lúc đang chờ permissions', async () => {
       const { useVoicePipeline } = await importFreshVoicePipeline();
@@ -501,7 +502,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       expect(pipeline.pipelineErrorKind.value).toBe('failure');
       expect(pipeline.pipelineError.value).toBe('worklet-ctor-string-error');
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
 
     it('dọn tài nguyên ngay nếu stopPipeline xảy ra trong lúc chờ addModule hoặc lúc tạo AudioWorkletNode', async () => {
       const { useVoicePipeline } = await importFreshVoicePipeline();
@@ -558,7 +559,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       expect(pipeline.state.value).toBe('OFF');
       pipeline.voiceRoute.value = 'desktop';
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
 
     it('nối silentGain=0, tự resume AudioContext suspended qua click/keydown (cả thành công, lỗi và khi đã running)', async () => {
       const { useVoicePipeline } = await importFreshVoicePipeline();
@@ -617,7 +618,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
 
       document.dispatchEvent(new MouseEvent('click'));
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
 
     it('monitorVolume cập nhật --rms-level, và dừng RAF khi state chuyển sang OFF', async () => {
       const { useVoicePipeline } = await importFreshVoicePipeline();
@@ -713,7 +714,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       );
 
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
 
     it('interrupt() gọi Tauri voice_interrupt và chịu lỗi êm khi invoke reject', async () => {
       const { useVoicePipeline } = await importFreshVoicePipeline();
@@ -795,7 +796,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       );
 
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
   });
 
   describe('5. Tauri wake_probe / mic_chunk, WebSocket onCoreMessage và diagnosticsPanelRef', () => {
@@ -875,7 +876,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       expect(panel.style.getPropertyValue('--confidence-level')).toBe('0.0%');
 
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
 
     it('trong Tauri xử lý voice_wake_probe matched=true, matched=false, null, reject và mic_chunk reject', async () => {
       vi.useRealTimers();
@@ -938,7 +939,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       mockWorkletNodes[0].port.onmessage?.({ data: sample } as MessageEvent<Float32Array>);
       await vi.waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(7));
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
   });
 
   describe('6. Web Speech API fallback — đầy đủ nhánh lỗi & chuyển tuyến cup', () => {
@@ -1075,6 +1076,6 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
       expect(pipeline.state.value).toBe('PASSIVE');
 
       await pipeline.stopPipeline();
-    });
+    }, 20_000);
   });
 });

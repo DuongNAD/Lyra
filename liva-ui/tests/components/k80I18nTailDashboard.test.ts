@@ -226,6 +226,9 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
 
     expect(missing).toEqual([
       "components/HelloWorld.vue",
+      // Màn ảo chỉ để Lyra nhìn: khung và hoa văn, không có chữ nào.
+      "components/HoloDecor.vue",
+      "components/HoloScreen.vue",
       "components/Live2DEngine.vue",
     ]);
   });

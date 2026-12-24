@@ -410,6 +410,10 @@ async fn ba_lenh_mcp_client_da_noi_vao_dispatch() {
     // Hai ca dưới đây chứng minh nối dây mà không cần server nào chạy: guard nổ
     // TRƯỚC khi spawn/kết nối, nên nếu nó không được gọi thì lỗi trả về sẽ là
     // "không có server MCP tên..." chứ không phải lỗi allowlist.
+    // Giữ khoá chung: test khác trong cùng binary cũng đổi `LIVA_MCP_AUTOEXEC`.
+    let _env_lock = crate::common::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::remove_var("LIVA_MCP_AUTOEXEC") };
     let loi = handle_command(
         Arc::clone(&state),

@@ -98,19 +98,51 @@ describe("ToolPanel", () => {
     expect(wrapper.find(".tool-panel__loading").exists()).toBe(false);
   });
 
-  it("renders an unknown tool with a readable generic payload", () => {
+  const card = (tool: string, payload: unknown) => mount(ToolPanel, { props: { tool, state: "done" as const, payload } })
+    .get(".tool-panel__default");
+  const envelope = (text: string) => ({ content: [{ type: "text", text }], isError: false });
+
+  it("thẻ cũ không in JSON: chỉ nói một câu theo nhãn công cụ", () => {
+    const note = card("read_markdown", { path: "notes/today.md", lines: 12 });
+    expect(note.get("strong").text()).toBe("Ghi chú");
+    expect(note.text()).toContain("Ghi chú: đã xong.");
+    expect(note.text()).not.toContain("notes/today.md");
+    const unknown = card("do_thing", envelope('[{"a":1}]'));
+    expect(unknown.get("strong").text()).toBe("Công cụ");
+    expect(unknown.text()).not.toMatch(/do_thing|content|"a"/);
+  });
+
+  it("thẻ cũ vẫn hiện kết quả chữ thường, không kèm vỏ JSON", () => {
+    const note = card("read_markdown", envelope("Mua gạo và trứng."));
+    expect(note.text()).toContain("Mua gạo và trứng.");
+    expect(note.text()).not.toContain("content");
+    expect(card("read_markdown", "Một dòng.").text()).toContain("Một dòng.");
+    expect(card("read_markdown", null).text()).toContain("Không có dữ liệu trả về.");
+  });
+
+  it("thẻ cũ của hẹn giờ có tên hẹn và giờ còn lại", async () => {
+    vi.useFakeTimers();
     const wrapper = mount(ToolPanel, {
       props: {
-        tool: "read_markdown",
-        state: "done",
-        payload: { path: "notes/today.md", lines: 12 },
+        tool: "set_timer",
+        state: "done" as const,
+        payload: envelope(JSON.stringify({ id: "t1", label: "nấu cơm", fire_at_ms: Date.now() + 10_800_000 })),
       },
     });
+    const body = wrapper.get(".tool-panel__default");
+    expect(body.get("strong").text()).toBe("Hẹn giờ");
+    expect(body.text()).toContain("nấu cơm");
+    expect(body.text()).toContain("Còn 3:00:00");
+    expect(body.text()).not.toMatch(/set_timer|fire_at_ms|\{/);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(body.text()).toContain("Còn 2:59:58");
+  });
 
-    const fallback = wrapper.get(".tool-panel__default");
-    expect(fallback.text()).toContain("read_markdown");
-    expect(fallback.text()).toContain("notes/today.md");
-    expect(fallback.text()).toContain("12");
+  it("thẻ cũ nói đã huỷ hẹn giờ nào", () => {
+    const body = card("cancel_timer", envelope(JSON.stringify({ id: "t1", label: "tắt bếp", cancelled: true })));
+    expect(body.text()).toContain("Đã huỷ hẹn giờ");
+    expect(body.text()).toContain("tắt bếp");
+    expect(body.text()).not.toMatch(/cancel_timer|\{/);
   });
 
   it("emits close when the user presses the close button", async () => {
@@ -137,6 +169,30 @@ describe("ToolPanel", () => {
     });
 
     await vi.advanceTimersByTimeAsync(9_999);
+    expect(wrapper.emitted("close")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  const timerResult = (data: Record<string, unknown>) => ({
+    content: [{ type: "text", text: JSON.stringify(data) }],
+  });
+
+  const mountTimer = (ms: number) => mount(ToolPanel, {
+    props: {
+      tool: "set_timer",
+      state: "done" as const,
+      payload: timerResult({ id: "t1", label: "nấu cơm", fire_at_ms: Date.now() + ms }),
+    },
+  });
+
+  it.each([
+    ["thẻ cũ có hẹn 1 phút vẫn đóng sau 10 giây", 60_000, 10_000],
+    ["thẻ cũ có hẹn 3 tiếng vẫn đóng sau 10 giây", 10_800_000, 10_000],
+  ] as const)("%s", async (_name, ms, closesAt) => {
+    vi.useFakeTimers();
+    const wrapper = mountTimer(ms);
+    await vi.advanceTimersByTimeAsync(closesAt - 1);
     expect(wrapper.emitted("close")).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     expect(wrapper.emitted("close")).toHaveLength(1);

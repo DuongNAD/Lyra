@@ -21,7 +21,7 @@ use liva_native_core::webrtc::session::{
     MicProcessingOutput, TurnAudioAction, TurnAudioBuffer, VoiceSessionAudio, VoiceSessionOptions,
 };
 use liva_native_core::webrtc::turn_shadow::AdaptiveTurnDecision;
-use liva_native_core::webrtc::turn_taking::{TURN_EXTEND_MAX_MS, turn_extend_enabled};
+use liva_native_core::webrtc::turn_taking::{turn_extend_enabled, turn_extend_max_ms};
 use liva_native_core::webrtc::vad::VadEvent;
 use liva_native_core::{VoiceCoordinator, VoiceIpcEvent};
 use serde::{Deserialize, Serialize};
@@ -947,7 +947,7 @@ async fn run_pipeline_wer_mode(args: &Args, clips: &[ClipSpec]) -> Result<String
 
         voice_session.reset_dsp();
         let mut turn_audio = TurnAudioBuffer::new(TurnAudioBuffer::PRE_ROLL_SAMPLES);
-        turn_audio.set_turn_extension(turn_extend_enabled(), TURN_EXTEND_MAX_MS);
+        turn_audio.set_turn_extension(turn_extend_enabled(), turn_extend_max_ms());
 
         let stats = replay_clip_through_turn_buffer(
             &samples,

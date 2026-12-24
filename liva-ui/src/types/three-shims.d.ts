@@ -54,6 +54,9 @@ declare module "three" {
     dispose: () => void;
     forceContextLoss: () => void;
     render: (scene: Scene, camera: PerspectiveCamera) => void;
+    compileAsync: (object: Object3D, camera: PerspectiveCamera, targetScene?: Scene) => Promise<unknown>;
+    initTexture: (texture: Texture) => void;
+    localClippingEnabled: boolean;
     setClearColor: (color: number, alpha?: number) => void;
     setPixelRatio: (ratio: number) => void;
     setSize: (width: number, height: number) => void;
@@ -98,6 +101,8 @@ declare module "three" {
     crossVectors: (a: Vector3, b: Vector3) => this;
     applyAxisAngle: (axis: Vector3, angle: number) => this;
     lengthSq: () => number;
+    setFromMatrixPosition: (m: Matrix4) => this;
+    transformDirection: (m: Matrix4) => this;
     unproject: (camera: PerspectiveCamera) => this;
     fromArray: (array: ArrayLike<number>, offset?: number) => this;
     clone: () => Vector3;
@@ -167,6 +172,14 @@ declare module "three" {
 
   export class Group extends Object3D {}
 
+  export class Plane {
+    constructor(normal?: Vector3, constant?: number);
+    normal: Vector3;
+    constant: number;
+    distanceToPoint: (point: Vector3) => number;
+    setFromNormalAndCoplanarPoint: (normal: Vector3, point: Vector3) => this;
+  }
+
   export class AnimationMixer {
     constructor(root: Object3D);
     clipAction: (clip: unknown) => { play: () => void };
@@ -191,7 +204,14 @@ declare module "three" {
     constructor(color: number, intensity?: number);
   }
 
+  /** Ảnh gốc của texture; nhiều texture dùng chung một `Source` thì chỉ đẩy lên chip đồ hoạ một lần. */
+  export class Source {
+    constructor(data?: unknown);
+    data: unknown;
+    version: number;
+  }
   export class Texture {
+    source: Source;
     dispose: () => void;
     needsUpdate: boolean;
     isTexture?: boolean;
@@ -218,9 +238,11 @@ declare module "three" {
   }
 
   export const DoubleSide: number;
+  export const AdditiveBlending: number;
   export const SRGBColorSpace: string;
 
   export class Color {
+    constructor(color?: number);
     r: number;
     g: number;
     b: number;
@@ -248,6 +270,16 @@ declare module "three" {
   }
   export class CircleGeometry extends BufferGeometry {
     constructor(radius?: number, segments?: number);
+  }
+  export class CylinderGeometry extends BufferGeometry {
+    constructor(
+      radiusTop: number,
+      radiusBottom: number,
+      height: number,
+      radialSegments?: number,
+      heightSegments?: number,
+      openEnded?: boolean,
+    );
   }
   export class RingGeometry extends BufferGeometry {
     constructor(innerRadius?: number, outerRadius?: number, thetaSegments?: number);
@@ -283,10 +315,28 @@ declare module "three" {
   }
 
   export class Material {
+    clippingPlanes: Plane[] | null;
     dispose: () => void;
   }
 
+  export class PointsMaterial extends Material {
+    constructor(parameters?: {
+      color?: Color;
+      size?: number;
+      transparent?: boolean;
+      opacity?: number;
+      blending?: number;
+      depthWrite?: boolean;
+    });
+    opacity: number;
+  }
+
+  export class Points extends Object3D {
+    constructor(geometry: BufferGeometry, material: PointsMaterial);
+  }
+
   export class ShaderMaterial extends Material {
+    uniforms: Record<string, { value: unknown }>;
     constructor(parameters?: {
       uniforms?: Record<string, { value: unknown }>;
       vertexShader?: string;
@@ -294,6 +344,7 @@ declare module "three" {
       transparent?: boolean;
       depthWrite?: boolean;
       side?: number;
+      blending?: number;
     });
   }
 }

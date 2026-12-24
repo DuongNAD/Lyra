@@ -14,6 +14,7 @@ import {
   LEGACY_BELLATRIX_K184_PATH,
   LEGACY_BELLATRIX_TO15_FILENAME,
   LEGACY_BELLATRIX_TO15_PATH,
+  LEGACY_BELLATRIX_026_PATH,
   LEGACY_BELLATRIX_025_PATH,
   LEGACY_DEFAULT_VRM_FILENAME,
   LEGACY_DEFAULT_VRM_PATH,
@@ -252,7 +253,7 @@ describe('KD9 — avatarDefaultModel chuẩn hoá đường dẫn & ưu tiên Be
     expect(shouldPreferBellatrix(undefined, { search: '?model=custom_other' })).toBe(BELLATRIX_DEFAULT_ENABLED);
   });
 
-  it('resolveAvatarModelCandidates tạo đúng chuỗi lùi 4 tầng và nhánh ép Liva tường minh', () => {
+  it('resolveAvatarModelCandidates tạo đúng chuỗi lùi đủ tầng và nhánh ép Liva tường minh', () => {
     expect(resolveAvatarModelCandidates(undefined, { preferBellatrix: false })).toEqual({
       primaryPath: null,
       candidates: [],
@@ -263,12 +264,13 @@ describe('KD9 — avatarDefaultModel chuẩn hoá đường dẫn & ưu tiên Be
       primaryPath: BELLATRIX_VRM_PATH,
       candidates: [
         BELLATRIX_VRM_PATH,
+        LEGACY_BELLATRIX_026_PATH,
         LEGACY_BELLATRIX_025_PATH,
         LEGACY_BELLATRIX_TO15_PATH,
         LEGACY_BELLATRIX_K184_PATH,
         LEGACY_DEFAULT_VRM_PATH,
       ],
-      reason: 'bellatrix default with 0.2.5, to15, k184 and legacy fallback',
+      reason: 'bellatrix default with 0.2.6, 0.2.5, to15, k184 and legacy fallback',
     });
 
     // Bellatrix nhưng người dùng ép ?model=liva -> rơi thẳng về Liva.vrm
@@ -280,13 +282,14 @@ describe('KD9 — avatarDefaultModel chuẩn hoá đường dẫn & ưu tiên Be
       reason: 'explicit legacy override',
     });
 
-    // Cấu hình cũ Liva.vrm?v=1 với preferBellatrix=true -> ưu tiên 0.2.6 -> 0.2.5-can-mat -> to15 -> k184 -> Liva.vrm?v=1
+    // Cấu hình cũ Liva.vrm?v=1 với preferBellatrix=true -> ưu tiên 0.2.7 -> 0.2.6 -> 0.2.5-can-mat -> to15 -> k184 -> Liva.vrm?v=1
     expect(
       resolveAvatarModelCandidates({ path: '/models/vrm/Liva.vrm?v=1' }, { preferBellatrix: true }),
     ).toEqual({
       primaryPath: BELLATRIX_VRM_PATH,
       candidates: [
         BELLATRIX_VRM_PATH,
+        LEGACY_BELLATRIX_026_PATH,
         LEGACY_BELLATRIX_025_PATH,
         LEGACY_BELLATRIX_TO15_PATH,
         LEGACY_BELLATRIX_K184_PATH,

@@ -338,6 +338,9 @@ Bảng tổng hợp tất cả `frame_type` của Body Link v1:
 | `TtsSpeaking` | `"speaking"` | Đồng bộ ánh sáng/trạng thái nói cùng `VISEME` |
 | `Interrupted` | `"interrupted"` | Cắt hiệu ứng nói, chuyển ngay sang lắng nghe |
 
+- **Nhãn cảm xúc (tuỳ chọn):** `"emotion": "happy" | "sad" | "angry" | "surprised" | "neutral" | "relaxed"`. Lõi lấy từ thẻ cảm xúc của câu trả lời và gửi **một khung riêng** trên đường media, đứng trước tiếng của mệnh đề đó; chỉ có nhãn, không kèm lời. Lõi **chỉ gửi khung này cho cốc khai capability `"emotion_v1"`** (`crates/liva-body-link/src/frame.rs#CAPABILITY_EMOTION`) trong `HELLO`: đầu đời cũ bỏ qua trường lạ nên sẽ đọc nó như trạng thái thật, mà khung đi đường media có thể tới sau `STATE idle` của đường điều khiển. Vì thế khung có `emotion` không phải trạng thái: đầu nhận hiểu `emotion_v1` không đổi trạng thái hay đèn theo nó; trang cốc bỏ cả khung nếu không hiểu nhãn hoặc `turn_epoch` đã bị `FLUSH`.
+- **Đường qua cầu cốc:** trang cốc khai bằng `?caps=emotion_v1` trên URL WebSocket cục bộ; cầu nối chỉ khai `emotion_v1` trong `HELLO` sau khi có trang khai (nối lại một lần nếu phiên đang chạy chưa khai) và không chuyển khung cảm xúc cho trang không khai.
+
 ### 4.10 `0x21` `PRESENCE` (sự kiện có người / người rời đi)
 
 - **Chiều:** Cốc → LIVA.
@@ -383,7 +386,7 @@ Bảng tổng hợp tất cả `frame_type` của Body Link v1:
   3. LIVA gửi notification `notifications/initialized`, sau đó gọi `tools/list` và `tools/call` theo lượt hội thoại.
 - **Chính sách tool phía Cốc & `ExecPolicy` (`QD-BODYLINK` Q7 — đã chốt):**
   - Mọi tool MCP của cốc dùng tiền tố **`cup_*`**, tách biệt hoàn toàn khỏi các tool trong `liva-native-core/src/mcp/server.rs`.
-  - **Tự chạy (không cần hỏi):** `cup_set_led`, `cup_set_expression`, `cup_get_status`.
+  - **Tự chạy (không cần hỏi):** `cup_set_led`, `cup_set_expression`, `cup_set_outfit`, `cup_get_status`.
   - **Luôn hỏi người dùng (`ask`):** bất kỳ tool nào chạm camera, micro hoặc âm lượng.
   - **Không có ở v1:** bản 1 **không có** tool chụp ảnh từ camera.
 - **Giới hạn vận hành `[Đề xuất]`:**
@@ -569,7 +572,7 @@ Toàn bộ 8 câu hỏi mở ở bản nháp đầu đã được lead chốt tr
 4. **Q4 — Định dạng PCM:** Chỉ dùng **`i16 LE` (`pcm_s16le`)** ở v1; trường phiên bản trong `HELLO` để dành nếu sau này cần định dạng khác.
 5. **Q5 — Chế độ B3 trước B5:** B3 được dùng TCP thuần chỉ trên loopback; chế độ không mã hoá **phải từ chối mọi địa chỉ không phải loopback** (có test chứng minh), và nằm sau feature hoặc cờ dành cho phát triển. B5 bọc TLS 1.3 + SPAKE2.
 6. **Q6 — Wake word & `hardware_aec`:** Cốc gửi `MIC_IN` 16 kHz, LIVA chạy `WakeGate`. `HELLO` mang cờ `"hardware_aec"`; khi cờ bật, LIVA tắt AEC3 phần mềm **cho riêng phiên đó**.
-7. **Q7 — Bộ tool MCP cốc & `ExecPolicy`:** Dùng tiền tố **`cup_*`** tách khỏi `mcp/server.rs`. `cup_set_led`, `cup_set_expression`, `cup_get_status` được tự chạy; tool chạm camera, micro hay âm lượng luôn hỏi người dùng; **bản 1 không có tool chụp ảnh từ camera**.
+7. **Q7 — Bộ tool MCP cốc & `ExecPolicy`:** Dùng tiền tố **`cup_*`** tách khỏi `mcp/server.rs`. `cup_set_led`, `cup_set_expression`, `cup_set_outfit`, `cup_get_status` được tự chạy; tool chạm camera, micro hay âm lượng luôn hỏi người dùng; **bản 1 không có tool chụp ảnh từ camera**.
 8. **Q8 — Server mặc định & Firewall Windows:** Server Body Link **tắt mặc định**, chỉ bật khi người dùng bật tính năng Cốc; rule Windows Firewall chỉ mở cho mạng **Private** và **gỡ khi tắt tính năng**.
 
 > *Lưu ý ngoài phạm vi dây dẫn:* Theo `DECISIONS.md` (`QD-CUP-P2`), việc **chọn nhân vật VRM** cho màn hình AMOLED vẫn thuộc quyết định của chủ dự án (`OWNER-GATE`).

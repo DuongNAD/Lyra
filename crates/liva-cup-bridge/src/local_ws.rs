@@ -11,6 +11,7 @@
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -29,11 +30,14 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
-use liva_body_link::{FrameType, HEADER_BYTES};
+use liva_body_link::{
+    BodyLinkMessage, CAPABILITY_EMOTION, FrameType, HEADER_BYTES, decode_envelope,
+};
 
 use crate::error::BridgeError;
 use crate::mcp::{UiMcpBroker, UiMcpResponse};
 use crate::mute::{MicMuteState, should_block_relay_frame};
+use crate::outfit::{CAPABILITY_OUTFIT, OutfitMemory};
 use crate::pairing_clap::PairingCameraHandle;
 use crate::protocol::{
     BridgeControlEvent, ClientControlCommand, ConnectionState, MAX_CONTROL_TEXT_BYTES,
@@ -75,6 +79,29 @@ pub(crate) struct LocalAppState {
     wake_audio_tx: Option<mpsc::Sender<Bytes>>,
     wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
+    page_emotion: Arc<AtomicBool>,
+    outfit_memory: Arc<OutfitMemory>,
+}
+
+/// Trang khai capability qua `?caps=a,b` trên URL WebSocket; cầu đời cũ bỏ qua tham số này.
+fn query_declares(query: Option<&str>, capability: &str) -> bool {
+    query.is_some_and(|q| {
+        q.split('&')
+            .filter_map(|pair| pair.strip_prefix("caps="))
+            .any(|caps| caps.split(',').any(|c| c == capability))
+    })
+}
+
+/// Khung `STATE` chỉ mang nhãn cảm xúc.
+fn is_emotion_frame(raw: &[u8]) -> bool {
+    if raw.get(1) != Some(&(FrameType::State as u8)) {
+        return false;
+    }
+    let mut buf = bytes::BytesMut::from(raw);
+    matches!(
+        decode_envelope(&mut buf),
+        Ok(Some(env)) if matches!(env.message, BodyLinkMessage::State(ref st) if st.emotion.is_some())
+    )
 }
 
 /// Bind listener loopback trên `bind_addr` và khởi chạy vòng phục vụ HTTP + WS tới khi tắt.
@@ -93,6 +120,8 @@ pub(crate) async fn bind_and_prepare(
     wake_audio_tx: Option<mpsc::Sender<Bytes>>,
     wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
+    page_emotion: Arc<AtomicBool>,
+    outfit_memory: Arc<OutfitMemory>,
 ) -> Result<(SocketAddr, TcpListener, Arc<LocalAppState>), BridgeError> {
     ensure_loopback_bind(bind_addr)?;
     if max_clients == 0 {
@@ -121,6 +150,8 @@ pub(crate) async fn bind_and_prepare(
         wake_audio_tx,
         wake_status_rx,
         pairing_gate,
+        page_emotion,
+        outfit_memory,
     });
     Ok((bound_addr, listener, state))
 }
@@ -427,6 +458,10 @@ async fn handle_ws_upgrade_request(
     let wake_audio_tx = state.wake_audio_tx.clone();
     let wake_status_rx = state.wake_status_rx.clone();
     let pairing_gate = state.pairing_gate.clone();
+    let wants_emotion = query_declares(req.uri().query(), CAPABILITY_EMOTION);
+    let page_emotion = Arc::clone(&state.page_emotion);
+    let outfit_memory = query_declares(req.uri().query(), CAPABILITY_OUTFIT)
+        .then(|| Arc::clone(&state.outfit_memory));
 
     tokio::spawn(async move {
         let _permit = permit;
@@ -439,6 +474,9 @@ async fn handle_ws_upgrade_request(
                 };
                 let ws_stream =
                     WebSocketStream::from_raw_socket(upgraded, Role::Server, Some(ws_cfg)).await;
+                if wants_emotion && !page_emotion.swap(true, Ordering::Relaxed) {
+                    let _ = cmd_tx.send(UpstreamCommand::PageCapabilities).await;
+                }
                 serve_ws_client(
                     ws_stream,
                     cmd_tx,
@@ -450,6 +488,8 @@ async fn handle_ws_upgrade_request(
                     wake_audio_tx,
                     wake_status_rx,
                     pairing_gate,
+                    wants_emotion,
+                    outfit_memory,
                 )
                 .await;
             }
@@ -487,6 +527,8 @@ async fn serve_ws_client(
     wake_audio_tx: Option<mpsc::Sender<Bytes>>,
     wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
+    wants_emotion: bool,
+    outfit_memory: Option<Arc<OutfitMemory>>,
 ) {
     let _ui_guard = ui_broker.on_client_connected();
     let (mut ws_sink, mut ws_source) = ws_stream.split();
@@ -509,12 +551,27 @@ async fn serve_ws_client(
     {
         return;
     }
+    if let Some(ref memory) = outfit_memory {
+        ui_broker.declare_wardrobe();
+        let remembered = BridgeControlEvent::OutfitMemory {
+            selection: memory.selection(),
+        };
+        if let Ok(json) = serde_json::to_string(&remembered)
+            && ws_sink.send(Message::Text(json)).await.is_err()
+        {
+            return;
+        }
+    }
 
     loop {
         tokio::select! {
             recv_down = downstream_rx.recv() => {
                 match recv_down {
                     Ok(DownstreamPacket::Frame(raw)) => {
+                        // Trang đời cũ (còn trong bộ đệm) sẽ đọc khung cảm xúc như trạng thái thật.
+                        if !wants_emotion && is_emotion_frame(&raw) {
+                            continue;
+                        }
                         if ws_sink.send(Message::Binary(raw.to_vec())).await.is_err() {
                             break;
                         }
@@ -659,6 +716,11 @@ async fn serve_ws_client(
                                     error,
                                     error_code,
                                 });
+                            }
+                            Ok(ClientControlCommand::OutfitChanged { selection }) => {
+                                if let Some(ref memory) = outfit_memory {
+                                    memory.remember(selection).await;
+                                }
                             }
                             Ok(ClientControlCommand::PairingWakeDetected) => {
                                 pairing_gate.try_wake_detected();

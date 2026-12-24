@@ -309,7 +309,7 @@ describe('CupApp.vue + cupAudioBridge.ts (D9 phần 1)', () => {
       await new Promise((r) => setTimeout(r, 10));
       expect(calls).toEqual([
         {
-          url: 'ws://127.0.0.1:9444/ws',
+          url: 'ws://127.0.0.1:9444/ws?caps=emotion_v1&caps=outfit_v1',
           protocols: ['liva-cup-v1', 'liva-token.feedface00112233'],
         },
       ]);
@@ -458,13 +458,13 @@ describe('CupApp.vue — D20 phần 2 (trạng thái nối, ngủ/tối dần, n
       vi.advanceTimersByTime(60_000);
       await nextTick();
       expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).not.toBe('rest');
-      expect(backdropFps()).toBe(30);
+      expect(backdropFps()).toBe(31);
 
       // Vừa ngủ: động tác ngủ còn chạy nên vẫn đủ nhịp. Rớt mạng thoáng qua không hạ nhịp.
       await setLink('reconnecting');
       vi.advanceTimersByTime(10_000);
       await nextTick();
-      expect(backdropFps()).toBe(30);
+      expect(backdropFps()).toBe(31);
       await setLink('connected');
       vi.advanceTimersByTime(60_000);
       await nextTick();
@@ -478,7 +478,7 @@ describe('CupApp.vue — D20 phần 2 (trạng thái nối, ngủ/tối dần, n
 
       await setLink('connected');
       expect(flags.LIVA_AVATAR_DEMOTE_LEVEL).toBe('normal');
-      expect(backdropFps()).toBe(30);
+      expect(backdropFps()).toBe(31);
 
       // Đóng trang lúc đang ngủ không để cờ chung lại cho trang khác.
       await setLink('reconnecting');
@@ -1063,7 +1063,7 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
       });
 
       expect(mockWsFactory).toHaveBeenCalledWith(
-        'ws://127.0.0.1:41999/ws',
+        'ws://127.0.0.1:41999/ws?caps=emotion_v1&caps=outfit_v1',
         ['liva-cup-v1', 'liva-token.abcdef0123456789'],
       );
       wrapper.unmount();
@@ -1265,6 +1265,36 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
     speakerMock.__options?.onQueueDrained?.();
     expect(engineMock.notifyTurnYield).toHaveBeenCalledTimes(1);
 
+    wrapper.unmount();
+  });
+
+  it('STATE mang nhãn cảm xúc chỉ đổi nét mặt, không kéo trạng thái nói hay phụ đề', async () => {
+    const transport = new MockCupTransport();
+    const wrapper = mount(CupApp, {
+      props: { transport },
+      global: { stubs: { VRMEngine: VRMEngineStub } },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    transport.emitEnvelope(1, { type: 'state', data: { state: 'thinking', turn_epoch: 4 } });
+    engineMock.setSpeaking.mockClear();
+    engineMock.setExpression.mockClear();
+
+    transport.emitEnvelope(2, { type: 'state', data: { state: 'speaking', turn_epoch: 4, emotion: 'sad' } });
+
+    expect(engineMock.setExpression).toHaveBeenCalledExactlyOnceWith('sad');
+    expect(engineMock.setSpeaking).not.toHaveBeenCalled();
+    expect(getAvatarRimState()).toBe('think');
+
+    // Nhãn lạ: bỏ cả khung.
+    transport.emitEnvelope(3, { type: 'state', data: { state: 'speaking', turn_epoch: 4, emotion: null } });
+    expect(getAvatarRimState()).toBe('think');
+
+    // Ngắt lời rồi mới tới khung còn trên đường truyền của lượt cũ.
+    transport.emitEnvelope(4, { type: 'flush', data: { min_turn_epoch: 5, reason: 'barge_in' } });
+    engineMock.setExpression.mockClear();
+    transport.emitEnvelope(5, { type: 'state', data: { state: 'speaking', turn_epoch: 4, emotion: 'happy' } });
+    expect(engineMock.setExpression).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 });

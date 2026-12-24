@@ -215,12 +215,14 @@ describe('K88 PR 2 — useVoiceAudioSettings & useVoicePipeline runtime', () => 
     const onTtsVolumeChange = vi.fn();
     const onTtsSpeedChange = vi.fn();
     const onWakeSpeechFloorChange = vi.fn();
+    const onWakeByNameChange = vi.fn();
 
     const detach = attachVoiceAudioSettingsSync({
       onInputDeviceChange,
       onTtsVolumeChange,
       onTtsSpeedChange,
       onWakeSpeechFloorChange,
+      onWakeByNameChange,
     });
 
     window.dispatchEvent(
@@ -240,6 +242,10 @@ describe('K88 PR 2 — useVoiceAudioSettings & useVoicePipeline runtime', () => 
     expect(onTtsVolumeChange).toHaveBeenCalledWith(0.35);
     expect(onTtsSpeedChange).toHaveBeenCalledWith(1.25);
     expect(onWakeSpeechFloorChange).toHaveBeenCalledWith(0.032);
+    for (const newValue of ['1', '0', null]) {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'liva_wake_by_name', newValue }));
+    }
+    expect(onWakeByNameChange.mock.calls).toEqual([[true], [false], [false]]);
 
     detach();
     window.dispatchEvent(

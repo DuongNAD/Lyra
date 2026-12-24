@@ -65,6 +65,10 @@ const props = defineProps<{
   avatarScale?: number;
   /** Mảnh đất dưới chân theo thời tiết; bỏ trống hoặc `null` = chỉ có bóng chân. */
   ground?: GroundWeather | null;
+  /** Vẽ vừa khung chứa thay vì cả cửa sổ (Cốc: khung hẹp hơn màn ngang nên vẽ theo cửa sổ bị lệch phải). */
+  fitContainer?: boolean;
+  /** Khoảng đi lại theo chiều ngang (phần bề rộng khung); bỏ trống = gần hết màn. */
+  roamRange?: { minX: number; maxX: number };
   /** Hồ sơ hiển thị tuỳ chọn (vd. `pi` cho Cốc trên Raspberry Pi 5); bỏ trống = mặc định desktop. */
   renderProfile?: AvatarRenderProfileConfig;
   /** Cờ bật đèn viền/phụ đổi màu theo trạng thái cho bản máy bàn (KM3, mặc định tắt). */
@@ -161,6 +165,7 @@ const {
   setScreenPosition,
   setScale,
   setGround,
+  setRoamRange,
   setFacing,
   lookAtScreenPoint,
   setInspecting,
@@ -187,6 +192,7 @@ const {
   setDangleState,
   playGesture,
   setPending,
+  setScreenOpen,
   noteUserText,
   requestMove,
   setMoveHandler,
@@ -558,8 +564,9 @@ function currentCanvasSize(): { width: number; height: number } {
   // canvas ra 0×0: avatar biến mất và getScreenBounds() trả null, nên vùng bắt
   // chuột không bao giờ được đăng ký. Rơi về kích thước container rồi mới tới
   // giá trị mặc định.
-  const width = window.innerWidth || canvas.value?.parentElement?.clientWidth || 1280;
-  const height = window.innerHeight || canvas.value?.parentElement?.clientHeight || 720;
+  const host = canvas.value?.parentElement;
+  const width = (props.fitContainer && host?.clientWidth) || window.innerWidth || host?.clientWidth || 1280;
+  const height = (props.fitContainer && host?.clientHeight) || window.innerHeight || host?.clientHeight || 720;
   return { width, height };
 }
 
@@ -755,6 +762,15 @@ watch(
 );
 
 watch(
+  () => props.roamRange,
+  (range) => {
+    locomotion.setRangeX(range ?? null);
+    setRoamRange?.(range ?? null);
+  },
+  { immediate: true }
+);
+
+watch(
   () => props.ground,
   (ground, previous) => {
     if (!ground && !previous) return;
@@ -914,7 +930,11 @@ function onAvatarPointerMove(e: PointerEvent) {
   }
 }
 
-const floorX = (clientX: number) => Math.min(Math.max(clientX / (window.innerWidth || 1280), 0.06), 0.94);
+const floorX = (clientX: number) => {
+  const box = props.fitContainer ? canvas.value?.getBoundingClientRect() : undefined;
+  const width = box?.width || window.innerWidth || 1280;
+  return Math.min(Math.max((clientX - (box?.left ?? 0)) / width, 0.06), 0.94);
+};
 
 function cancelHomeWalk() {
   if (homeTimer !== null) clearTimeout(homeTimer);
@@ -1056,6 +1076,7 @@ defineExpose({
   dockToCorner,
   playGesture,
   setPending,
+  setScreenOpen,
   noteUserText,
   setThinking: handleSetThinking,
   setListening: handleSetListening,

@@ -349,7 +349,11 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                     state.current_node = if crate::llm::engine::is_ticket_cancelled(turn_ticket) {
                         "chat_completion".to_string()
                     } else {
-                        match crate::llm::tool_calling::select_tool(&ss, &text).await {
+                        let call = match crate::llm::tool_calling::cup_outfit_call(&text) {
+                            Some(call) => Some(call),
+                            None => crate::llm::tool_calling::select_tool(&ss, &text).await,
+                        };
+                        match call {
                             Some(call) => {
                                 ap_dung_chinh_sach_tool(&ss, &turn_id_ctx, &mut state, call).await
                             }

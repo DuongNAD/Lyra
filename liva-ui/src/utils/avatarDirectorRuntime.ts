@@ -10,6 +10,7 @@ import {
   createDirector,
   direct,
   familyOf,
+  fitsThinking,
   profileFor,
   stanceOf,
   stateOf,
@@ -107,7 +108,7 @@ export function createDirectorRuntime(host: DirectorHost) {
   function lookAtSky(deltaS: number) {
     const sky = skyFor(memory.signals.weather, null).kind;
     const free =
-      !!sky && !sleeping && stateOf(memory, now()) === 'idle' && !host.animation.getActiveGesture?.() && !host.isWalking?.();
+      !!sky && !atScreen() && !sleeping && stateOf(memory, now()) === 'idle' && !host.animation.getActiveGesture?.() && !host.isWalking?.();
     if (free) {
       if (glance.left > 0) glance.left -= deltaS;
       else if ((glance.wait -= deltaS) <= 0) {
@@ -142,6 +143,11 @@ export function createDirectorRuntime(host: DirectorHost) {
   globalThis.window?.addEventListener?.('keydown', typed);
   const busyWithUser = () => memory.signals.listening || memory.signals.thinking;
 
+  /** Màn ảo đang mở thì Lyra chỉ thở, chớp mắt, liếc: không động tác rảnh, không ngước trời, không đi. */
+  const atScreen = () => memory.signals.screen === true;
+  const spare = (name: string) =>
+    name.startsWith('fidget_') || [...IDLE_SMALL, ...WEATHER_GESTURES, ...Object.keys(IDLE_GESTURES)].includes(name as never);
+
   /**
    * Người dùng kể chuyện buồn hay chê: cử chỉ vui đang chạy hoặc đang đợi nhả ngay, không đợi
    * `sad_comfort`. "Vui" = cử chỉ mà bảng tâm trạng buồn chặn hoặc đổi; gật, nghiêng, nghĩ thì giữ.
@@ -153,7 +159,31 @@ export function createDirectorRuntime(host: DirectorHost) {
     if (active && cheerful(active)) host.animation.releaseGesture?.();
   }
 
+  /**
+   * Vào suy nghĩ: cử chỉ còn chạy dở hay đang đợi (vẫy, giơ tay, chống hông…) nhả ngay, không để hai tay
+   * dang ra chen giữa đường vào dáng nghĩ. Gật, lắc, nghiêng đầu không đụng tay nên giữ.
+   */
+  function clearForThought(): void {
+    const stays = (name: GestureName) => fitsThinking(name) || isHeadGesture(name);
+    if (waiting && !stays(waiting.name)) waiting = null;
+    const active = host.animation.getActiveGesture?.();
+    if (active && !stays(active)) host.animation.releaseGesture?.();
+  }
+
+  /**
+   * Bắt đầu nghe hay chờ xác nhận: cử chỉ còn chạy dở hay đang đợi mà không diễn được lúc này (ngó quanh,
+   * vuốt tóc…) nhả ngay, để mặt hướng về người dùng và vào đúng dáng của trạng thái.
+   */
+  function dropUnfit(): void {
+    const fits = (name: GestureName) =>
+      direct(memory, { type: 'gesture', name, source: 'app' }, now()).verdict.gesture === name;
+    if (waiting && !fits(waiting.name)) waiting = null;
+    const active = host.animation.getActiveGesture?.();
+    if (active && !fits(active)) host.animation.releaseGesture?.();
+  }
+
   function gesture(name: GestureName, source: GestureSource = 'app'): boolean {
+    if (atScreen() && (source === 'idle' || name.startsWith('fidget_'))) return false;
     const allowed = send({ type: 'gesture', name, source }).gesture as GestureName | undefined;
     if (allowed) {
       if (allowed === 'sleep_in' || allowed === 'wake_up') sleeping = allowed === 'sleep_in';
@@ -198,7 +228,7 @@ export function createDirectorRuntime(host: DirectorHost) {
   /** Lịch động tác đứng yên (utils/avatarIdleVariety.ts). */
   function idle(): void {
     const at = now();
-    if (stateOf(memory, at) !== 'idle') {
+    if (atScreen() || stateOf(memory, at) !== 'idle') {
       variety = postpone(variety, at + AFTER_TALK_MS);
       return;
     }
@@ -223,6 +253,18 @@ export function createDirectorRuntime(host: DirectorHost) {
     signals: (signals: Partial<DirectorSignals>) => {
       if (signals.dragging || signals.listening || signals.speaking || signals.thinking || signals.pending) hush();
       send({ type: 'signals', signals });
+      if (signals.thinking) clearForThought();
+      if (signals.listening || signals.pending) dropUnfit();
+      if (signals.screen) {
+        hush();
+        const active = host.animation.getActiveGesture?.();
+        if (waiting && spare(waiting.name)) waiting = null;
+        if (active && spare(active)) host.animation.releaseGesture?.();
+      }
+      // Bị xách thì không để tay còn đang chạm màn đã tan.
+      if (signals.dragging && host.animation.getActiveGesture?.()?.startsWith('holo_')) {
+        host.animation.releaseGesture?.();
+      }
     },
     /** Vị trí con trỏ (tỉ lệ màn hình) mà engine đang nhìn theo. */
     pointer(x: number, y: number) {
@@ -250,6 +292,14 @@ export function createDirectorRuntime(host: DirectorHost) {
       dropCheer();
     },
     gesture,
+    /**
+     * Tâm trạng cho dáng đứng chờ. Đang nghe, nghĩ, chờ xác nhận thì không: clip tâm trạng có dáng tay,
+     * dáng đầu riêng, chen vào dáng của trạng thái.
+     */
+    idleMood: () => {
+      const { listening, thinking, pending } = memory.signals;
+      return listening || thinking || pending ? null : host.mood.lingering();
+    },
     /** Đang có gì rơi quanh nhân vật (xem `avatarSky.ts`). */
     sky: () => skyFor(memory.signals.weather, host.animation.getActiveGesture?.() ?? null),
     /** Góc ngẩng nhìn trời (radian) của khung này. */
@@ -279,7 +329,7 @@ export function createDirectorRuntime(host: DirectorHost) {
       // cử chỉ rảnh của bộ điều phối, chỉ chạy khi trời không đòi gì.
       const varied = IDLE_FIDGETS.some(has);
       const own = varied ? WEATHER_GESTURES : [...Object.keys(IDLE_GESTURES), ...WEATHER_GESTURES];
-      const available = busy || sleeping
+      const available = busy || atScreen() || sleeping
         ? []
         : host.mood.filterFidgets(
             own.filter(
@@ -291,7 +341,7 @@ export function createDirectorRuntime(host: DirectorHost) {
         variety = postpone(variety, now() + AFTER_TALK_MS * 2);
         play(verdict.gesture as GestureName);
       } else if (varied) idle();
-      return verdict.move ?? null;
+      return atScreen() ? null : (verdict.move ?? null);
     },
     /** Tâm trạng cho các nhịp mặt nhỏ: đang lo cho bạn hay đang nhận lỗi thì không cười. */
     faceMood: () => (stanceOf(memory, now()) === 'normal' ? host.mood.lingering() : ('sad' as const)),

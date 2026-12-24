@@ -340,6 +340,8 @@ export interface RenderCupStageFrameParams {
   drift: CupStageDriftSnapshot;
   particles: readonly CupDustParticle[];
   particleCountOverride?: number;
+  /** Không vẽ bệ sáng (đã có mảnh đất dưới chân). */
+  readonly hidePedestal?: boolean;
 }
 
 /**
@@ -369,75 +371,78 @@ export function renderCupStageFrame(params: RenderCupStageFrameParams): number {
 
   ctx.clearRect(0, 0, width, height);
 
-  // ── 1. Bệ phát sáng dưới chân nhân vật (đồng bộ 1:1 với driftX/driftY) ────
-  const pedX = width * 0.5 + drift.driftX * scale;
-  const pedY = height * 0.946 + drift.driftY * scale;
-  const breathGain = 0.52 + 0.48 * drift.breathPhase01;
-  const baseRx = width * 0.275 * preset.pedestalRadiusScale * (0.97 + 0.03 * drift.breathPhase01);
-  const aspectY = 0.21;
-  const [cr, cg, cb] = preset.pedestalCoreRgb;
-  const [rr, rg, rb] = preset.pedestalRingRgb;
-  const pedAlpha = preset.pedestalAlpha * breathGain;
+  // Có mảnh đất dưới chân thì ẩn bệ sáng.
+  if (!params.hidePedestal) {
+    // ── 1. Bệ phát sáng dưới chân nhân vật (đồng bộ 1:1 với driftX/driftY) ────
+    const pedX = width * 0.5 + drift.driftX * scale;
+    const pedY = height * 0.946 + drift.driftY * scale;
+    const breathGain = 0.52 + 0.48 * drift.breathPhase01;
+    const baseRx = width * 0.275 * preset.pedestalRadiusScale * (0.97 + 0.03 * drift.breathPhase01);
+    const aspectY = 0.21;
+    const [cr, cg, cb] = preset.pedestalCoreRgb;
+    const [rr, rg, rb] = preset.pedestalRingRgb;
+    const pedAlpha = preset.pedestalAlpha * breathGain;
 
-  // 1a. Quầng sáng mờ mềm hắt nhẹ từ bệ lên quanh cổ chân (elip mềm không cạnh gắt, giữ nền đen OLED)
-  const mistRx = baseRx * 0.92;
-  const mistRy = height * 0.11 * preset.pedestalRadiusScale;
-  ctx.save();
-  ctx.translate(pedX, pedY - mistRy * 0.35);
-  ctx.scale(1, mistRy / Math.max(1, mistRx));
-  const mistGrad = ctx.createRadialGradient(0, 0, mistRx * 0.05, 0, 0, mistRx);
-  mistGrad.addColorStop(0, `rgba(${rr}, ${rg}, ${rb}, ${(0.22 * pedAlpha).toFixed(3)})`);
-  mistGrad.addColorStop(0.55, `rgba(${rr}, ${rg}, ${rb}, ${(0.08 * pedAlpha).toFixed(3)})`);
-  mistGrad.addColorStop(1, `rgba(${rr}, ${rg}, ${rb}, 0)`);
-  ctx.fillStyle = mistGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, mistRx, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+    // 1a. Quầng sáng mờ mềm hắt nhẹ từ bệ lên quanh cổ chân (elip mềm không cạnh gắt, giữ nền đen OLED)
+    const mistRx = baseRx * 0.92;
+    const mistRy = height * 0.11 * preset.pedestalRadiusScale;
+    ctx.save();
+    ctx.translate(pedX, pedY - mistRy * 0.35);
+    ctx.scale(1, mistRy / Math.max(1, mistRx));
+    const mistGrad = ctx.createRadialGradient(0, 0, mistRx * 0.05, 0, 0, mistRx);
+    mistGrad.addColorStop(0, `rgba(${rr}, ${rg}, ${rb}, ${(0.22 * pedAlpha).toFixed(3)})`);
+    mistGrad.addColorStop(0.55, `rgba(${rr}, ${rg}, ${rb}, ${(0.08 * pedAlpha).toFixed(3)})`);
+    mistGrad.addColorStop(1, `rgba(${rr}, ${rg}, ${rb}, 0)`);
+    ctx.fillStyle = mistGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, mistRx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
 
-  // 1b. Đĩa phát sáng hình elip phối cảnh sàn
-  ctx.save();
-  ctx.translate(pedX, pedY);
-  ctx.scale(1, aspectY);
+    // 1b. Đĩa phát sáng hình elip phối cảnh sàn
+    ctx.save();
+    ctx.translate(pedX, pedY);
+    ctx.scale(1, aspectY);
 
-  const outerR = baseRx * 1.38;
-  const floorGrad = ctx.createRadialGradient(0, 0, baseRx * 0.08, 0, 0, outerR);
-  floorGrad.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${(0.48 * pedAlpha).toFixed(3)})`);
-  floorGrad.addColorStop(0.42, `rgba(${rr}, ${rg}, ${rb}, ${(0.28 * pedAlpha).toFixed(3)})`);
-  floorGrad.addColorStop(0.76, `rgba(${rr}, ${rg}, ${rb}, ${(0.1 * pedAlpha).toFixed(3)})`);
-  floorGrad.addColorStop(1, `rgba(${rr}, ${rg}, ${rb}, 0)`);
-  ctx.fillStyle = floorGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, outerR, 0, Math.PI * 2);
-  ctx.fill();
+    const outerR = baseRx * 1.38;
+    const floorGrad = ctx.createRadialGradient(0, 0, baseRx * 0.08, 0, 0, outerR);
+    floorGrad.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${(0.48 * pedAlpha).toFixed(3)})`);
+    floorGrad.addColorStop(0.42, `rgba(${rr}, ${rg}, ${rb}, ${(0.28 * pedAlpha).toFixed(3)})`);
+    floorGrad.addColorStop(0.76, `rgba(${rr}, ${rg}, ${rb}, ${(0.1 * pedAlpha).toFixed(3)})`);
+    floorGrad.addColorStop(1, `rgba(${rr}, ${rg}, ${rb}, 0)`);
+    ctx.fillStyle = floorGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+    ctx.fill();
 
-  // Vòng năng lượng chính mảnh sắc nét
-  ctx.lineWidth = Math.max(1.5, 4.2 * scale);
-  ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${(0.72 * pedAlpha).toFixed(3)})`;
-  ctx.beginPath();
-  ctx.arc(0, 0, baseRx * 0.88, 0, Math.PI * 2);
-  ctx.stroke();
+    // Vòng năng lượng chính mảnh sắc nét
+    ctx.lineWidth = Math.max(1.5, 4.2 * scale);
+    ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${(0.72 * pedAlpha).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, baseRx * 0.88, 0, Math.PI * 2);
+    ctx.stroke();
 
-  // Vòng ngoài mờ + 2 cung sáng xoay chậm (không điểm ảnh vòng nào đứng yên)
-  ctx.lineWidth = Math.max(1, 2.4 * scale);
-  ctx.strokeStyle = `rgba(${rr}, ${rg}, ${rb}, ${(0.34 * pedAlpha).toFixed(3)})`;
-  ctx.beginPath();
-  ctx.arc(0, 0, baseRx * 1.04, 0, Math.PI * 2);
-  ctx.stroke();
+    // Vòng ngoài mờ + 2 cung sáng xoay chậm (không điểm ảnh vòng nào đứng yên)
+    ctx.lineWidth = Math.max(1, 2.4 * scale);
+    ctx.strokeStyle = `rgba(${rr}, ${rg}, ${rb}, ${(0.34 * pedAlpha).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, baseRx * 1.04, 0, Math.PI * 2);
+    ctx.stroke();
 
-  const arcAngle = elapsedSec * preset.pedestalRingSpeedRadPerSec;
-  ctx.lineWidth = Math.max(2, 6.5 * scale);
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = `rgba(224, 242, 254, ${(0.84 * pedAlpha).toFixed(3)})`;
-  ctx.beginPath();
-  ctx.arc(0, 0, baseRx * 0.88, arcAngle, arcAngle + 0.95);
-  ctx.stroke();
+    const arcAngle = elapsedSec * preset.pedestalRingSpeedRadPerSec;
+    ctx.lineWidth = Math.max(2, 6.5 * scale);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = `rgba(224, 242, 254, ${(0.84 * pedAlpha).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, baseRx * 0.88, arcAngle, arcAngle + 0.95);
+    ctx.stroke();
 
-  ctx.beginPath();
-  ctx.arc(0, 0, baseRx * 0.88, arcAngle + Math.PI, arcAngle + Math.PI + 0.72);
-  ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, baseRx * 0.88, arcAngle + Math.PI, arcAngle + Math.PI + 0.72);
+    ctx.stroke();
 
-  ctx.restore();
+    ctx.restore();
+  }
 
   // ── 2. 20–60 hạt bụi sáng trôi nổi tự nhiên ────────────────────────────────
   const ySpanTop = height * 0.16;

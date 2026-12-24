@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { translateA11y } from "../composables/a11yLabels";
 import { useI18n } from "../composables/useI18n";
 
@@ -21,13 +21,6 @@ const clearAutoClose = () => {
   if (autoCloseTimer) clearTimeout(autoCloseTimer);
   autoCloseTimer = null;
 };
-
-watch(() => props.state, (state) => {
-  clearAutoClose();
-  if (state === "done") {
-    autoCloseTimer = setTimeout(() => emit("close"), 10_000);
-  }
-}, { immediate: true });
 
 onBeforeUnmount(clearAutoClose);
 
@@ -52,7 +45,7 @@ const toolText = computed(() => {
 const weather = computed(() => {
   const data = isRecord(props.payload) ? props.payload : {};
   const parsed = toolText.value.match(
-    /^(.+?):\s*(-?\d+(?:[.,]\d+)?)°C,\s*([^,.]+)(?:,\s*độ ẩm\s*(\d+(?:[.,]\d+)?)%)?\.?$/i,
+    /^(.+?):\s*(-?\d+(?:[.,]\d+)?)°C,\s*([^,.]+)(?:,\s*độ ẩm\s*\d+(?:[.,]\d+)?%)?\.?$/i,
   );
   const parsedDescription = parsed?.[3]?.trim() ?? "";
 
@@ -69,6 +62,59 @@ const weather = computed(() => {
       : parsedDescription || t("tp_weather_no_desc"),
   };
 });
+
+const toolTitle = computed(() => {
+  const key = /timer|alarm/.test(props.tool) ? "timer" : props.tool;
+  const label = t(`tp_title_${key}` as Parameters<typeof t>[0]);
+  return label.startsWith("tp_title_") ? props.tool : label;
+});
+
+const isTimer = computed(() => /timer|alarm/.test(props.tool));
+
+/** Dữ liệu hẹn giờ: đối tượng gửi thẳng, hoặc JSON nằm trong phần chữ của công cụ. */
+const timerData = computed<Record<string, unknown> | null>(() => {
+  if (!isTimer.value || props.state !== "done") return null;
+  let data: unknown = props.payload;
+  if (/^\{/.test(toolText.value)) {
+    try { data = JSON.parse(toolText.value); } catch { return null; }
+  }
+  return isRecord(data) ? data : null;
+});
+
+/** Việc cần nhắc; nhãn mặc định của lõi thì tiêu đề đã nói rồi. */
+const timerLabel = computed(() => {
+  const label = timerData.value?.label;
+  return typeof label === "string" && label !== "Hẹn giờ" && label !== "Báo thức" ? label.trim() : "";
+});
+const timerCancelled = computed(() => timerData.value?.cancelled === true);
+
+/** Mốc đổ chuông của hẹn giờ, nếu dữ liệu có; không có thì không vẽ đồng hồ. */
+const timerEnd = computed(() => {
+  const data = timerData.value;
+  if (!data) return null;
+  if (typeof data.fire_at_ms === "number") return data.fire_at_ms;
+  return typeof data.remaining_ms === "number" ? Date.now() + data.remaining_ms : null;
+});
+const now = ref(Date.now());
+let countdown: ReturnType<typeof setInterval> | null = null;
+watch(timerEnd, (end) => {
+  if (countdown) clearInterval(countdown);
+  now.value = Date.now();
+  countdown = end === null ? null : setInterval(() => { now.value = Date.now(); }, 250);
+}, { immediate: true });
+onBeforeUnmount(() => { if (countdown) clearInterval(countdown); });
+const countdownText = computed(() => {
+  const total = Math.max(0, Math.ceil(((timerEnd.value ?? 0) - now.value) / 1000));
+  const h = Math.floor(total / 3600);
+  const mmss = `${String(Math.floor(total / 60) % 60).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  return h ? `${h}:${mmss}` : mmss;
+});
+
+// Bảng tự đóng sau 10 giây.
+watch(() => props.state, (state) => {
+  clearAutoClose();
+  if (state === "done") autoCloseTimer = setTimeout(() => emit("close"), 10_000);
+}, { immediate: true });
 
 const errorMessage = computed(() => {
   if (typeof props.payload === "string" && props.payload.trim()) return props.payload;
@@ -88,14 +134,13 @@ const loadingLabel = computed(() => {
   return t("tp_loading_default", { tool: props.tool });
 });
 
-const formattedPayload = computed(() => {
+// Thẻ cũ: tiêu đề là nhãn đọc được, và không bao giờ in JSON ra cho người xem.
+const cardTitle = computed(() => (toolTitle.value === props.tool ? t("tp_title_generic") : toolTitle.value));
+const cardText = computed(() => {
+  const text = toolText.value;
+  if (text && !/^[[{]/.test(text)) return text;
   if (props.payload === null || props.payload === undefined) return t("tp_no_data");
-  if (typeof props.payload === "string") return props.payload;
-  try {
-    return JSON.stringify(props.payload, null, 2);
-  } catch {
-    return String(props.payload);
-  }
+  return t("tp_result_hidden", { tool: cardTitle.value });
 });
 </script>
 
@@ -130,9 +175,14 @@ const formattedPayload = computed(() => {
       </strong>
       <span class="tool-panel__description">{{ weather.description }}</span>
     </div>
+    <div v-else-if="timerEnd !== null || timerCancelled" class="tool-panel__default">
+      <strong>{{ timerCancelled ? t("tp_timer_cancelled") : cardTitle }}</strong>
+      <span v-if="timerLabel">{{ timerLabel }}</span>
+      <span v-if="!timerCancelled">{{ t("tp_timer_left", { countdown: countdownText }) }}</span>
+    </div>
     <div v-else class="tool-panel__default">
-      <strong>{{ tool }}</strong>
-      <pre>{{ formattedPayload }}</pre>
+      <strong>{{ cardTitle }}</strong>
+      <pre>{{ cardText }}</pre>
     </div>
   </section>
 </template>
@@ -306,4 +356,5 @@ const formattedPayload = computed(() => {
     transition: none;
   }
 }
+
 </style>

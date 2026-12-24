@@ -423,7 +423,8 @@ describe('KA85 (N84) — createCupBridgeReconnectController', () => {
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices: vi.fn().mockResolvedValue([]) } });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
+      // Mỗi lần gọi một `Response` mới như trình duyệt: thân chỉ đọc được một lần, mà tủ đồ cũng gọi `fetch`.
+      vi.fn().mockImplementation(async () =>
         makeHtmlResponse(`<html><head><meta name="liva-cup-token" content="${TOKEN_B}"></head></html>`),
       ),
     );
@@ -561,6 +562,113 @@ describe('KA85 (N84) — createCupBridgeReconnectController', () => {
     expect(onConnected).toHaveBeenCalledTimes(2);
     expect(ctrl.isRetryScheduled()).toBe(false);
     expect(created).toHaveLength(2);
+    ctrl.dispose();
+  });
+
+  it('LD28-03: fetchCupSessionToken hết hạn khi fetch/stream treo và không làm kẹt vòng reconnect (attemptInFlight)', async () => {
+    // 1. fetch treo vô hạn (half-open TCP) -> phải tự hết hạn, không treo mãi
+    let receivedSignal: AbortSignal | undefined;
+    const hangingFetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      receivedSignal = init?.signal ?? undefined;
+      return new Promise<Response>(() => {});
+    }) as unknown as typeof fetch;
+
+    const pendingFetch = fetchCupSessionToken({
+      fetchImpl: hangingFetch,
+      url: '/cup.html',
+    });
+    const fetchRejection = pendingFetch.then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    );
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(receivedSignal?.aborted).toBe(true);
+    const errMsg = await fetchRejection;
+    expect(errMsg).toMatch(/quá thời gian|timeout/i);
+
+    // 2. stream reader.read() treo giữa chừng -> cũng phải tự hết hạn và huỷ reader
+    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const hangingStreamFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      redirected: false,
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: () => new Promise<ReadableStreamReadResult<Uint8Array>>(() => {}),
+          cancel: cancelSpy,
+          releaseLock: vi.fn(),
+        }),
+      },
+    })) as unknown as typeof fetch;
+
+    const pendingStream = fetchCupSessionToken({
+      fetchImpl: hangingStreamFetch,
+      url: '/cup.html',
+    });
+    const streamRejection = pendingStream.then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    );
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(await streamRejection).toMatch(/quá thời gian|timeout/i);
+
+    // 3. Trong controller: lượt refreshToken treo không làm kẹt attemptInFlight, tự hẹn lại và nối thành công lượt kế
+    const t0 = new LeakyFakeTransport(TOKEN_A);
+    const created: LeakyFakeTransport[] = [];
+    const onConnected = vi.fn();
+    const onWarn = vi.fn();
+    let refreshAttempt = 0;
+    const htmlWithTokenB = `<html><head><meta name="liva-cup-token" content="${TOKEN_B}"></head></html>`;
+    const flakyFetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      refreshAttempt += 1;
+      if (refreshAttempt === 1) {
+        void init;
+        return new Promise<Response>(() => {});
+      }
+      return Promise.resolve(
+        new Response(htmlWithTokenB, { status: 200, headers: { 'content-type': 'text/html' } }),
+      );
+    }) as unknown as typeof fetch;
+
+    const ctrl = createCupBridgeReconnectController({
+      initialTransport: t0,
+      initialToken: TOKEN_A,
+      autoReconnect: true,
+      createTransport: (tok) => {
+        const next = new LeakyFakeTransport(tok);
+        created.push(next);
+        return next;
+      },
+      refreshToken: (signal) => fetchCupSessionToken({ fetchImpl: flakyFetch, signal }),
+      fastBackoffMs: [100, 200, 300],
+      slowBackoffMs: 2000,
+      onEnvelope: vi.fn(),
+      onControl: vi.fn(),
+      onStateChange: vi.fn(),
+      onError: vi.fn(),
+      onWarn,
+      onConnected,
+    });
+
+    await ctrl.start();
+    t0.connectBehavior = 'reject';
+    t0.emitState('disconnected');
+    // Lượt 1 thất bại bằng token cũ -> bật needsTokenRefresh
+    await vi.advanceTimersByTimeAsync(100);
+    // Lượt 2 gọi refreshToken bị treo -> hết timeout (10s) tự thoát attemptInFlight và hẹn lại lượt 3 (+300ms)
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onWarn).toHaveBeenCalledTimes(1);
+    expect(ctrl.isRetryScheduled()).toBe(true);
+
+    // Lượt 3 làm mới thành công TOKEN_B và kết nối lại
+    await vi.advanceTimersByTimeAsync(300);
+    expect(created).toHaveLength(1);
+    expect(created[0].token).toBe(TOKEN_B);
+    expect(onConnected).toHaveBeenCalledTimes(2);
+    expect(ctrl.isRetryScheduled()).toBe(false);
     ctrl.dispose();
   });
 });

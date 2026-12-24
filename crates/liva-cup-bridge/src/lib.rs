@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mute;
 pub mod offline_command;
 pub mod offline_mode;
+pub mod outfit;
 pub mod pairing_clap;
 pub mod protocol;
 pub mod session_audio;
@@ -479,6 +480,7 @@ impl BridgeServer {
             }
         };
         let mic_mute = std::sync::Arc::new(MicMuteState::new(initial_mic_muted));
+        let outfit_memory = std::sync::Arc::new(outfit::OutfitMemory::load(store.clone()));
 
         let initial_status = match store.load_paired_server()? {
             Some(rec) => BridgeControlEvent::Status {
@@ -555,6 +557,7 @@ impl BridgeServer {
         });
         let wake_status_in_rx = status_rx.clone();
 
+        let page_emotion = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (bound_addr, listener, local_state) = local_ws::bind_and_prepare(
             cfg.ws_bind,
             session_token.clone(),
@@ -569,6 +572,8 @@ impl BridgeServer {
             wake_audio_tx,
             wake_status_rx,
             pairing_gate.clone(),
+            std::sync::Arc::clone(&page_emotion),
+            outfit_memory,
         )
         .await?;
 
@@ -581,6 +586,7 @@ impl BridgeServer {
             hardware_aec_mode: cfg.hardware_aec,
             audio_probe_timeout: cfg.audio_probe_timeout,
             discovery: cfg.discovery,
+            page_emotion,
         };
         let upstream_identity = identity.clone();
         let upstream_shutdown = shutdown_rx.clone();

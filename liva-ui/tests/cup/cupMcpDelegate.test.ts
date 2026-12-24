@@ -64,11 +64,13 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     expect(v1Manifest.map((t) => t.name)).toEqual([
       'cup_set_expression',
       'cup_set_led',
+      'cup_set_outfit',
       'cup_get_status',
     ]);
     expect(v1Manifest.map((t) => t.qualifiedName)).toEqual([
       'cup/cup_set_expression',
       'cup/cup_set_led',
+      'cup/cup_set_outfit',
       'cup/cup_get_status',
     ]);
     expect(v1Manifest.every((t) => t.execPolicy === 'auto')).toBe(true);
@@ -88,6 +90,43 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     expect(photoTool).toBeDefined();
     expect(photoTool?.qualifiedName).toBe('cup/cup_take_photo');
     expect(photoTool?.execPolicy).toBe('ask');
+  });
+
+  it('set_outfit thay đúng bộ được gọi tên, không có thì kể các bộ đang có', async () => {
+    const outfit = (id: string, ten: string) => ({ id, ten, tep: `${id}.vrm`, nhanVat: 'lyra' });
+    const items = [outfit('goc', 'Đồ thường ngày'), outfit('cy-noel', 'Áo Noel')];
+    let worn = items[0];
+    const wear = vi.fn((next: (typeof items)[number]) => {
+      worn = next;
+    });
+    const options = { applyExpression: vi.fn(), getUiState: () => makeSnapshot(), onCameraNoticeChange: vi.fn() };
+    const delegate = new CupMcpUiDelegate({ ...options, wardrobe: { closet: () => ({ items, worn }), wear } });
+    const ask = (target: CupMcpUiDelegate, outfitName: unknown) =>
+      target.handleRequest({
+        type: 'mcp_ui_request',
+        req_id: 'o1',
+        action: 'set_outfit',
+        params: { outfit: outfitName },
+      });
+
+    expect(await ask(delegate, 'đồ noel đi')).toMatchObject({
+      ok: true,
+      result: { outfit: 'Áo Noel', message: 'Đang thay sang bộ "Áo Noel"' },
+    });
+    expect(await ask(delegate, 'áo noel')).toMatchObject({ ok: true, result: { message: 'Đang mặc sẵn bộ "Áo Noel"' } });
+    expect(wear).toHaveBeenCalledTimes(1);
+
+    const missing = await ask(delegate, 'áo dài');
+    expect(missing).toMatchObject({ ok: false, error_code: 'OUTFIT_NOT_FOUND' });
+    expect(missing.error).toContain('Đồ thường ngày, Áo Noel');
+    for (const bad of [undefined, 3, 'x'.repeat(81)]) {
+      expect(await ask(delegate, bad)).toMatchObject({ ok: false, error_code: 'INVALID_PARAMS' });
+    }
+    const empty = new CupMcpUiDelegate(options);
+    expect(await ask(empty, 'đồ noel')).toMatchObject({ ok: false, error_code: 'NO_WARDROBE' });
+
+    const status = await delegate.handleRequest({ type: 'mcp_ui_request', req_id: 's1', action: 'get_ui_status' });
+    expect(status.result).toMatchObject({ outfit: 'Áo Noel', outfits: ['Đồ thường ngày', 'Áo Noel'] });
   });
 
   it('set_expression chỉ nhận đúng 6 biểu cảm trong allowlist, kiểm biên tham số và từ chối khi cốc đang ngủ', async () => {
@@ -424,5 +463,147 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     expect(dataUrlToJpegBase64('data:image/png;base64,QUJD')).toBeNull();
     expect(dataUrlToJpegBase64('data:image/jpeg;base64,')).toBeNull();
     expect(dataUrlToJpegBase64('data:image/jpeg;base64,not valid!')).toBeNull();
+  });
+
+  it('LD28-01: kiểm lại shutterClosed và dispose() sau giấc ngủ cảnh báo 500ms, và không khoá camera khi đồng hồ NTP nhảy lùi', async () => {
+    // 1. Nắp che camera đóng giữa giấc ngủ cảnh báo -> KHÔNG được gọi captureFrame
+    let shutterClosed = false;
+    let resumeSleep!: () => void;
+    const captureSpy = vi.fn(async () => fakeJpegFrame(1024));
+    const notices: CupCameraNoticeState[] = [];
+    const shutterDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 500,
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          resumeSleep = resolve;
+        }),
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot({ shutterClosed }),
+      onCameraNoticeChange: (n) => notices.push(n),
+      captureFrame: captureSpy,
+    });
+
+    const shutterPromise = shutterDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-shutter',
+      action: 'capture_frame',
+    });
+    await Promise.resolve();
+    shutterClosed = true;
+    resumeSleep();
+    const shutterRes = await shutterPromise;
+    expect(shutterRes.ok).toBe(false);
+    expect(shutterRes.error_code).toBe('CAMERA_SHUTTER_CLOSED');
+    expect(captureSpy).not.toHaveBeenCalled();
+    expect(shutterDelegate.isCaptureInFlight).toBe(false);
+    expect(notices.at(-1)).toEqual({ visible: false, phase: 'idle', message: '' });
+
+    // 2. dispose() gọi giữa giấc ngủ cảnh báo -> KHÔNG được gọi captureFrame
+    let resumeDisposeSleep!: () => void;
+    const disposedCaptureSpy = vi.fn(async () => fakeJpegFrame(1024));
+    const disposeDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 500,
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          resumeDisposeSleep = resolve;
+        }),
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: vi.fn(),
+      captureFrame: disposedCaptureSpy,
+    });
+
+    const disposePromise = disposeDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-dispose',
+      action: 'capture_frame',
+    });
+    await Promise.resolve();
+    disposeDelegate.dispose();
+    resumeDisposeSleep();
+    const disposeRes = await disposePromise;
+    expect(disposeRes.ok).toBe(false);
+    expect(disposeRes.error_code).toBe('DELEGATE_DISPOSED');
+    expect(disposedCaptureSpy).not.toHaveBeenCalled();
+
+    // 3. Đồng hồ NTP nhảy lùi sau lượt chụp -> không khoá camera vô thời hạn
+    let clockMs = 1_700_000_000_000;
+    const ntpCaptureSpy = vi.fn(async () => fakeJpegFrame(1024));
+    const ntpDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      cooldownMs: 3_000,
+      now: () => clockMs,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: vi.fn(),
+      captureFrame: ntpCaptureSpy,
+    });
+
+    const first = await ntpDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-ntp-1',
+      action: 'capture_frame',
+    });
+    expect(first.ok).toBe(true);
+    // Đồng hồ tường nhảy lùi 10 phút sau khi đồng bộ NTP trên Pi không RTC
+    clockMs -= 600_000;
+    const second = await ntpDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-ntp-2',
+      action: 'capture_frame',
+    });
+    expect(second.ok).toBe(true);
+    expect(ntpCaptureSpy).toHaveBeenCalledTimes(2);
+
+    // 4. dispose() trong lúc await captureFrame() -> trả DELEGATE_DISPOSED và không phát khung ảnh
+    const midDisposeDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: vi.fn(),
+      captureFrame: async () => {
+        midDisposeDelegate.dispose();
+        return fakeJpegFrame(1024);
+      },
+    });
+    const midDisposeRes = await midDisposeDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-mid-dispose',
+      action: 'capture_frame',
+    });
+    expect(midDisposeRes.ok).toBe(false);
+    expect(midDisposeRes.error_code).toBe('DELEGATE_DISPOSED');
+
+    // 5. Nắp che đóng giữa vòng thử nén bậc thang -> dừng ngay trả CAMERA_SHUTTER_CLOSED
+    let shutterStepClosed = false;
+    let attempt = 0;
+    const stepShutterDelegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot({ shutterClosed: shutterStepClosed }),
+      onCameraNoticeChange: vi.fn(),
+      captureFrame: async () => {
+        attempt += 1;
+        shutterStepClosed = true;
+        // Lượt đầu quá cỡ để sang lượt thử chất lượng kế tiếp
+        return fakeJpegFrame(CUP_PHOTO_MAX_RAW_BYTES + 4096);
+      },
+    });
+    const stepShutterRes = await stepShutterDelegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'ld28-step-shutter',
+      action: 'capture_frame',
+    });
+    expect(attempt).toBe(1);
+    expect(stepShutterRes.ok).toBe(false);
+    expect(stepShutterRes.error_code).toBe('CAMERA_SHUTTER_CLOSED');
   });
 });

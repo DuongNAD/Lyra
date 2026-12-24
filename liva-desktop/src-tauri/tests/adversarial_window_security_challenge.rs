@@ -33,7 +33,9 @@ fn string_set(value: &Value, field: &str) -> BTreeSet<String> {
         .unwrap_or_else(|| panic!("Missing array field {field}"))
         .iter()
         .map(|item| {
+            // Quyền có phạm vi được viết thành object {identifier, allow}.
             item.as_str()
+                .or_else(|| item["identifier"].as_str())
                 .unwrap_or_else(|| panic!("{field} item must be a string"))
                 .to_string()
         })

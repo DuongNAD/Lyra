@@ -143,8 +143,22 @@ export function loadAvatarClip(path: string, targetVrm: VRM): Promise<Retargeted
   return isVrmaPath(path) ? loadVrmaClip(path, targetVrm) : loadMixamoClip(path, targetVrm);
 }
 
+/** Chờ vẽ xong một khung. Cửa sổ bị ẩn thì `requestAnimationFrame` không chạy, nên có hạn chờ. */
+export function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 50);
+    if (typeof requestAnimationFrame !== "function") return;
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      // Khung được vẽ sau các callback rAF, nên việc nặng kế tiếp phải sang lượt khác.
+      setTimeout(resolve, 0);
+    });
+  });
+}
+
 /**
- * Nạp bộ clip. Với trạng thái có trong `preferred`, thử clip ưu tiên trước; nạp lỗi (thiếu tệp ngoài git,
+ * Nạp bộ clip, lần lượt từng clip và nhường một khung hình sau mỗi clip: tính lại cả bộ cho thân hình
+ * mới tốn khoảng 1 giây, làm liền một mạch thì nhân vật đứng hình. Với trạng thái có trong `preferred`, thử clip ưu tiên trước; nạp lỗi (thiếu tệp ngoài git,
  * tệp hỏng) thì dùng `paths[state]` như cũ và ghi lý do vào `preferredMisses`, không tính là `failures`.
  * Clip ưu tiên chỉ áp cho trạng thái đã có đường dẫn mặc định trong `paths`.
  */
@@ -166,7 +180,7 @@ export async function loadMixamoAnimationSet(
   const entries = Object.entries(paths) as [AvatarClipState, string][];
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-  await Promise.all(entries.map(async ([state, path]) => {
+  const loadOne = async (state: AvatarClipState, path: string) => {
     const preferredPath = preferred[state];
     if (preferredPath && preferredPath !== path) {
       try {
@@ -182,7 +196,11 @@ export async function loadMixamoAnimationSet(
     } catch (error) {
       failures[state] = message(error);
     }
-  }));
+  };
+  for (const [state, path] of entries) {
+    await loadOne(state, path);
+    await nextFrame();
+  }
 
   preferredUsed.sort();
   return { clips, failures, preferredUsed, preferredMisses };

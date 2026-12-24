@@ -50,7 +50,7 @@ import {
   evaluateGestureEnvelope,
   smootherstep,
 } from "../utils/avatarMotionSoftener";
-import { gestureStateArms, armsFromHanging, isArmHanging, type ArmPathMemory, stateArms } from "../utils/avatarStatePath";
+import { gestureStateArms, armsFromHanging, isArmHanging, type ArmPathMemory, stateArms, lineArms, easeOffHips } from "../utils/avatarStatePath";
 import { ARM_BONE_PATTERN, ARM_CHAIN_MIN_S, ARM_FADE_MAX_S, ARM_FADE_MAX_SHARE, armFadeS, armShare, armStepM, armTravelM, gestureClipTime, isHeadGesture } from "../utils/avatarArmFade";
 
 export type { LocomotionState, LyraClipKey };
@@ -626,8 +626,14 @@ function overlayClip(base: Pose, clip: Pose, weight: number, legs: number): Pose
 
 /** Quãng rút tay tối thiểu khi bỏ cử chỉ: đường vòng ngoài hông dài hơn đường thẳng. */
 const RELEASE_ARM_S = 0.85;
+/** Rời chống hông đi đường thẳng, đầu đường nhanh: cho dài hơn để mỗi khung cổ tay không quá 4 cm. */
+const RELEASE_HIPS_S = 1.1;
+/** Cử chỉ ngắn (đóng màn ảo 1,3 s) nối từ chống hông: cho quãng vào dài hơn, không thì cổ tay quá 4 cm mỗi khung. */
+const HIPS_CHAIN_SHARE = 0.55;
 /** Cử chỉ giơ tay gần giữa mà đường hạ thường vẫn quét ngang eo. */
 const LOWER_WIDE: ReadonlySet<string> = new Set(['chuckle']);
+/** Giữ tay chờ cử chỉ kế: tách khỏi eo trong chừng này giây. */
+const EASE_OFF_HIPS_S = 0.25;
 /** Tay đang buông lúc nhả trả về dáng đứng nhanh gấp ngần này lần tay đang giơ. */
 const HANGING_RETURN = 4;
 
@@ -650,9 +656,10 @@ function armBonesOf(pose: Pose): Pose {
  * Nối cử chỉ: tay đi thẳng từ dáng đang có sang dáng của clip mới. Rút tay cũ về đứng yên cùng lúc
  * đưa tay mới vào thì giữa đường là dáng đứng yên, hai tay chúi xuống rồi mới lên lại.
  */
-function chainArms(base: Pose, out: Pose, from: Pose, clip: Pose, amplitude: number, progress: number): Pose {
+function chainArms(base: Pose, out: Pose, from: Pose, clip: Pose, amplitude: number, progress: number, straight: boolean): Pose {
   const target = blendPose(base, { ...base, ...clip }, amplitude);
-  const arms = blendPose({ ...base, ...from }, target, smootherstep(progress));
+  let arms = blendPose({ ...base, ...from }, target, smootherstep(progress));
+  if (straight) arms = lineArms(arms, { ...base, ...from }, target, progress);
   return { ...out, ...armBonesOf(arms) };
 }
 
@@ -877,6 +884,8 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
   let outgoingHoldS = 0;
   /** Cử chỉ bị bỏ mà không có cử chỉ kế: dáng tay lúc bỏ và mốc bắt đầu rút (xem `releaseArms`). */
   let released: { from: Pose; atS: number; memory: ArmPathMemory; hang: Pose } | null = null;
+  /** `armFrom` chụp lúc đang rời dáng chống hông. */
+  let armFromHips = false;
   /** Cử chỉ hết giờ khi đang giữ dáng nghĩ/nghe: dáng tay lúc bắt đầu trả về và mốc thời gian đó. */
   let returnArms: { hold: Pose; fromS: number; kind: "think" | "chat" | "idle" } | null = null;
 
@@ -961,7 +970,9 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         moodIdleTime = 0;
       }
     }
-    if (moodIdle) moodIdleTime += delta;
+    // Dáng vui đang rút thì đứng ở tư thế đang có: clip chạy tiếp là giơ nắm tay, dang tay giữa lúc rút.
+    // Dáng buồn, giận vẫn chạy: đường ra của chúng đã đo với clip đang chạy.
+    if (moodIdle && (moodIdle === moodIdleTarget || moodIdle !== MOOD_IDLE_CLIPS.happy)) moodIdleTime += delta;
   }
 
   function setSpeaking(active: boolean) {
@@ -1314,12 +1325,16 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     const crossfadeWeight = smootherstep(crossfade);
 
     const thinkingTarget = thinking ? 1 : 0;
+    // Tắt hết khi còn hai lớp dở dang: chia nhịp rút theo tỉ lệ. Tay tính theo tổng hai mức, mỗi lớp rút đủ nhịp
+    // thì tổng tụt nhanh gấp đôi và tay giật.
+    const stateSum = thinkingWeight + Math.min(1, listeningWeight + speakingWeight);
+    const offShare = (weight: number) => (thinking || listening || speaking || stateSum <= weight ? 1 : weight / stateSum);
     // Dáng nghĩ khoanh tay và chống cằm: đường tay dài hơn các trạng thái khác nên có thời gian chuyển riêng.
     const thinkingFade = resolveClipCrossfadeSeconds("thinking", CROSSFADE_SECONDS, CROSSFADE_SECONDS);
     if (thinkingWeight < thinkingTarget) {
       thinkingWeight = Math.min(thinkingTarget, thinkingWeight + safeDelta / thinkingFade.fadeInS);
     } else if (thinkingWeight > thinkingTarget) {
-      thinkingWeight = Math.max(thinkingTarget, thinkingWeight - safeDelta / thinkingFade.fadeOutS);
+      thinkingWeight = Math.max(thinkingTarget, thinkingWeight - (safeDelta / thinkingFade.fadeOutS) * offShare(thinkingWeight));
     }
     if (thinking || thinkingWeight > 0) thinkingTime += safeDelta;
     const smoothThinkingWeight = smootherstep(thinkingWeight);
@@ -1333,7 +1348,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     if (listeningWeight < listeningTarget) {
       listeningWeight = Math.min(listeningTarget, listeningWeight + safeDelta / chatFadeS);
     } else if (listeningWeight > listeningTarget) {
-      listeningWeight = Math.max(listeningTarget, listeningWeight - safeDelta / chatFadeS);
+      listeningWeight = Math.max(listeningTarget, listeningWeight - (safeDelta / chatFadeS) * offShare(listeningWeight));
     }
     if (listening || listeningWeight > 0) listeningTime += safeDelta;
     const smoothListeningWeight = smootherstep(listeningWeight);
@@ -1342,7 +1357,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
     if (speakingWeight < speakingTarget) {
       speakingWeight = Math.min(speakingTarget, speakingWeight + safeDelta / chatFadeS);
     } else if (speakingWeight > speakingTarget) {
-      speakingWeight = Math.max(speakingTarget, speakingWeight - safeDelta / chatFadeS);
+      speakingWeight = Math.max(speakingTarget, speakingWeight - (safeDelta / chatFadeS) * offShare(speakingWeight));
     }
     if (speaking || speakingWeight > 0) speakingTime += safeDelta;
     const smoothSpeakingWeight = smootherstep(speakingWeight);
@@ -1490,7 +1505,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       const chained = Boolean(outgoingGesture) && !head;
       // Giật mình giữ nhịp của riêng nó.
       const enter = chained && gesture !== "startle"
-        ? Math.max(inS, Math.min(ARM_CHAIN_MIN_S, real * ARM_FADE_MAX_SHARE))
+        ? Math.max(inS, Math.min(ARM_CHAIN_MIN_S, real * (outgoingGesture === "hands_on_hips" ? HIPS_CHAIN_SHARE : ARM_FADE_MAX_SHARE)))
         : inS;
       gestureArmFade = {
         inS: enter * gestureSpeed,
@@ -1499,6 +1514,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         share: head ? Math.min(armShare(travelIn, inS), armShare(travelOut, outS)) : 1,
       };
       armFrom = chained ? armBonesOf(lastApplied) : null;
+      armFromHips = chained && outgoingGesture === "hands_on_hips";
       returnArms = null;
       if (outgoingGesture) {
         if (head) {
@@ -1531,13 +1547,14 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
       // Bỏ hẳn cử chỉ lúc không có dáng trạng thái nào: tay đi đường rút riêng.
       const stateHeld = thinkingWeight > 0 || speakingWeight > 0 || listeningWeight > 0;
       // Còn đang giữ tay chờ cử chỉ kế thì chưa rút.
-      if (!gesture && !stateHeld && !isHeadGesture(outgoingGesture) && outgoingGestureElapsed >= outgoingHoldS) {
+      // Rời dáng chống hông thì đường thẳng dùng cho cả khi sắp vào dáng trạng thái.
+      if (!gesture && (!stateHeld || outgoingGesture === "hands_on_hips") && !isHeadGesture(outgoingGesture) && outgoingGestureElapsed >= outgoingHoldS) {
         released ??= { from: armBonesOf(lastApplied), atS: outgoingGestureElapsed, memory: new Map(), hang: armBonesOf(pose) };
       } else {
         released = null;
       }
       const left = released
-        ? 1 - (outgoingGestureElapsed - released.atS) / Math.max(outgoingArmFadeS, RELEASE_ARM_S)
+        ? 1 - (outgoingGestureElapsed - released.atS) / Math.max(outgoingArmFadeS, outgoingGesture === "hands_on_hips" ? RELEASE_HIPS_S : RELEASE_ARM_S)
         : 0;
       if (!outClip || (Math.max(outWeight, outArm) <= 1e-3 && left <= 0)) {
         released = null;
@@ -1547,8 +1564,16 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         const outTime = gestureClipTime(outgoingGesture, outgoingGestureTime);
         const sampledOut = sampleRetargetedClip(outClip, outTime, false);
         const under = pose;
-        pose = overlayGesture(pose, { ...sampledOut, ...outgoingHold }, outWeight, outArm, legs);
-        if (released && left > 0) pose = armsFromHanging(pose, under, released.from, left, false, released.memory, released.hang);
+        const held = outgoingHold && outgoingGesture === "hands_on_hips"
+          ? easeOffHips(outgoingHold, smootherstep(Math.min(1, outgoingGestureElapsed / EASE_OFF_HIPS_S)))
+          : outgoingHold;
+        pose = overlayGesture(pose, { ...sampledOut, ...held }, outWeight, outArm, legs);
+        // Từ eo về thì đi thẳng: đường rút vòng ngoài hông làm hai tay xoè ra.
+        if (released && left > 0) {
+          pose = outgoingGesture === "hands_on_hips"
+            ? { ...pose, ...armBonesOf(lineArms(pose, released.from, under, 1 - left)) }
+            : armsFromHanging(pose, under, released.from, left, false, released.memory, released.hang);
+        }
         if (released && left > 0) {
           // Tay vốn đang buông thì trả sớm về dáng đứng: tâm trạng buồn đưa tay ấy ngang bụng, còn trộn với dáng
           // buông thì tay đi ngang trước quần.
@@ -1596,7 +1621,7 @@ export function useAvatarAnimation(options: AvatarAnimationOptions = {}): Avatar
         if (armFrom && gestureTime < enterS) {
           // Đích là dáng của clip lúc trộn xong: clip mở đầu từ tư thế buông, bám theo từng hình thì tay lại chúi.
           const ahead = sampleRetargetedClip(gestureClip, gestureClipTime(gesture, enterS), false);
-          pose = chainArms(base, pose, armFrom, ahead, gestureAmplitude, gestureTime / enterS);
+          pose = chainArms(base, pose, armFrom, ahead, gestureAmplitude, gestureTime / enterS, armFromHips);
         } else {
           armFrom = null;
           // Vào từ tay buông (không nối cử chỉ, không có dáng trạng thái): đi đường sát sườn.

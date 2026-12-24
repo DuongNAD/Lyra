@@ -158,6 +158,27 @@ pub fn subscribe_voice_route() -> watch::Receiver<ActiveVoiceRoute> {
     VoiceRouteController::global().subscribe()
 }
 
+/// Nhịp xem lại thời tiết để báo cốc khi đang rảnh.
+const CUP_WEATHER_POLL: Duration = Duration::from_secs(60);
+
+/// Cốc bỏ nền sau 2 giờ không nghe gì, nên phải nhắc lại dù trời không đổi.
+const CUP_WEATHER_RESEND: Duration = Duration::from_secs(30 * 60);
+
+/// Chỉ gửi thêm STATE khi cốc đang rảnh, và thời tiết khác lần gửi trước hoặc đã tới hạn nhắc lại.
+fn weather_due(
+    brain: BrainState,
+    now_detail: Option<&str>,
+    sent: Option<&(String, Instant)>,
+    now: Instant,
+) -> bool {
+    brain == BrainState::Idle
+        && now_detail.is_some_and(|detail| {
+            sent.is_none_or(|(last, at)| {
+                last != detail || now.saturating_duration_since(*at) >= CUP_WEATHER_RESEND
+            })
+        })
+}
+
 /// Ánh xạ trạng thái `WebRTCActor` sang trạng thái dây dẫn `BrainState`.
 pub fn pipeline_state_to_brain_state(state: PipelineState) -> BrainState {
     match state {
@@ -743,6 +764,23 @@ pub(crate) fn log_cup_session_aec(device_id: &str, session_id: u64, mode: CupSes
     );
 }
 
+/// Tập nhãn đóng được phép đi sang cốc; trùng 6 thẻ cảm xúc của `tts::avatar_control`.
+const CUP_EMOTIONS: [&str; 6] = ["happy", "sad", "angry", "surprised", "neutral", "relaxed"];
+
+/// `STATE` mang nhãn cảm xúc của một mệnh đề. Chỉ lấy `turn_epoch` và nhãn; nhãn lạ thì bỏ.
+fn emotion_state_payload(state: BrainState, clause: &serde_json::Value) -> Option<StatePayload> {
+    let emotion = clause.get("emotion")?.as_str()?;
+    if !CUP_EMOTIONS.contains(&emotion) {
+        return None;
+    }
+    Some(StatePayload {
+        state,
+        turn_epoch: u32::try_from(clause.get("turn_epoch")?.as_u64()?).ok()?,
+        detail: None,
+        emotion: Some(emotion.to_string()),
+    })
+}
+
 pub(crate) struct CupAudioSession {
     device_id: String,
     session_id: u64,
@@ -778,6 +816,9 @@ impl CupAudioSession {
         #[cfg(any(test, feature = "test-voice-hooks"))] test_default_aec_on: bool,
     ) -> Self {
         let hardware_aec = hello_capabilities.iter().any(|cap| cap == "hardware_aec");
+        let wants_emotion = hello_capabilities
+            .iter()
+            .any(|cap| cap == liva_body_link::CAPABILITY_EMOTION);
         #[allow(unused_mut)]
         let mut options = VoiceSessionOptions::cup(hardware_aec);
         #[cfg(any(test, feature = "test-voice-hooks"))]
@@ -850,6 +891,7 @@ impl CupAudioSession {
 
         let worker_media_tx = media_tx;
         let worker_flush_signal = Arc::clone(&flush_signal);
+        let worker_coordinator = Arc::clone(&coordinator);
         let media_worker = tokio::spawn(async move {
             while let Some(evt) = cup_event_rx.recv().await {
                 match evt {
@@ -899,7 +941,24 @@ impl CupAudioSession {
                             }
                         }
                     }
-                    VoiceIpcEvent::Flush { .. } | VoiceIpcEvent::TextEvent { .. } => {}
+                    VoiceIpcEvent::TextEvent { event, payload } => {
+                        if !wants_emotion || event != "voice:reply_clause" {
+                            continue;
+                        }
+                        // Trạng thái THẬT lúc này: khung này không được kéo cốc về trạng thái cũ.
+                        let state = pipeline_state_to_brain_state(worker_coordinator.state());
+                        if let Some(frame) = emotion_state_payload(state, &payload)
+                            && !send_media_with_flush_preempt(
+                                &worker_media_tx,
+                                &worker_flush_signal,
+                                MediaFrame::StateAfterMedia(frame),
+                            )
+                            .await
+                        {
+                            break;
+                        }
+                    }
+                    VoiceIpcEvent::Flush { .. } => {}
                 }
             }
         });
@@ -929,23 +988,47 @@ impl CupAudioSession {
         let state_worker = tokio::spawn(async move {
             let mut rx = state_coordinator.subscribe_state_transitions();
             let mut last_sent = pipeline_state_to_brain_state(state_coordinator.state());
+            let mut weather_sent: Option<(String, Instant)> = None;
+            // Nhịp đầu nổ ngay (cốc vừa nối), sau đó mỗi phút xem đã đổi hoặc tới hạn nhắc lại chưa.
+            let mut weather_tick = tokio::time::interval(CUP_WEATHER_POLL);
             loop {
-                let next_state = match rx.recv().await {
-                    Ok(s) => s,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        state_coordinator.state()
+                let (brain, weather) = tokio::select! {
+                    next = rx.recv() => {
+                        let next_state = match next {
+                            Ok(s) => s,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                state_coordinator.state()
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        };
+                        let brain = pipeline_state_to_brain_state(next_state);
+                        if brain == last_sent {
+                            continue;
+                        }
+                        (brain, crate::integrations::weather::cup_weather_detail())
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    _ = weather_tick.tick() => {
+                        let weather = crate::integrations::weather::cup_weather_detail();
+                        if !weather_due(last_sent, weather.as_deref(), weather_sent.as_ref(), Instant::now()) {
+                            continue;
+                        }
+                        (last_sent, weather)
+                    }
                 };
-                let brain = pipeline_state_to_brain_state(next_state);
-                if brain == last_sent {
-                    continue;
-                }
                 last_sent = brain;
+                let detail = if brain == BrainState::Idle {
+                    weather
+                } else {
+                    None
+                };
+                if let Some(sent) = &detail {
+                    weather_sent = Some((sent.clone(), Instant::now()));
+                }
                 let payload = StatePayload {
                     state: brain,
                     turn_epoch: state_coordinator.current_turn_epoch(),
-                    detail: None,
+                    detail,
+                    emotion: None,
                 };
                 if state_ctrl_tx.send(CtrlFrame::State(payload)).await.is_err() {
                     break;
@@ -1074,6 +1157,25 @@ impl Drop for CupAudioSession {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nhan_cam_xuc_sang_coc_chi_gom_tap_dong_va_khong_kem_loi() {
+        let clause = |emotion: serde_json::Value| serde_json::json!({ "turn_epoch": 7, "text": "lời nói", "emotion": emotion });
+        for emotion in super::CUP_EMOTIONS {
+            let got = super::emotion_state_payload(
+                liva_body_link::BrainState::Speaking,
+                &clause(emotion.into()),
+            )
+            .expect("nhãn hợp lệ");
+            assert_eq!((got.turn_epoch, got.detail), (7, None));
+            assert_eq!(got.emotion.as_deref(), Some(emotion));
+        }
+        for bad in [serde_json::json!("bored"), serde_json::json!(3)] {
+            let got =
+                super::emotion_state_payload(liva_body_link::BrainState::Speaking, &clause(bad));
+            assert!(got.is_none());
+        }
+    }
+
     use super::*;
     use liva_body_link::{pcm_f32_to_i16, pcm_i16_to_f32};
 
@@ -1158,6 +1260,32 @@ mod tests {
     }
 
     #[test]
+    fn thoi_tiet_gui_ngay_khi_noi_va_nhac_lai_moi_30_phut() {
+        let start = Instant::now();
+        let mua = Some("weather:mua");
+        // Đồng hồ giả: chạy đúng nhịp một phút của state_worker trong 2 giờ rưỡi, trời không đổi.
+        let mut sent: Option<(String, Instant)> = None;
+        let mut minutes = Vec::new();
+        for minute in 0..=150u64 {
+            let now = start + Duration::from_secs(minute * 60);
+            if weather_due(BrainState::Idle, mua, sent.as_ref(), now) {
+                sent = Some(("weather:mua".to_string(), now));
+                minutes.push(minute);
+            }
+        }
+        assert_eq!(minutes, [0, 30, 60, 90, 120, 150]);
+        let at = sent.as_ref();
+        assert!(weather_due(
+            BrainState::Idle,
+            Some("weather:nang"),
+            at,
+            start
+        ));
+        assert!(!weather_due(BrainState::Speaking, mua, None, start));
+        assert!(!weather_due(BrainState::Idle, None, None, start));
+    }
+
+    #[test]
     fn pipeline_state_maps_cleanly_to_brain_state() {
         assert_eq!(
             pipeline_state_to_brain_state(PipelineState::Idle),
@@ -1211,6 +1339,7 @@ mod tests {
                     state: BrainState::Thinking,
                     turn_epoch: 1,
                     detail: Some(format!("fill-{i}")),
+                    emotion: None,
                 }))
                 .expect("ctrl_tx capacity");
         }
