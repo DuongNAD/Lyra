@@ -235,7 +235,7 @@ impl TtsChunker {
         }
     }
 
-    /// Cho giọng phải tổng hợp xong cả mẩu mới có tiếng (máy chậm, giọng dự phòng, tốc độ khác 1.0):
+    /// Cho giọng phải tổng hợp xong cả mẩu mới có tiếng (máy chậm, giọng dự phòng):
     /// cắt cả ở dấu phẩy để người nghe không phải chờ hết một câu dài.
     pub fn for_whole_clauses() -> Self {
         Self {
@@ -441,39 +441,71 @@ impl TtsSynthesisPlan {
     /// Như [`Self::synthesize`] nhưng giao sóng qua `on_audio(đoạn, tần số lấy mẫu)` ngay khi có,
     /// để câu dài không phải chờ tổng hợp xong mới ra tiếng.
     ///
-    /// Chỉ VieNeu ở tốc độ 1.0 mới phát dần; giọng khác hoặc tốc độ khác giao một lần. VieNeu hỏng
-    /// giữa chừng thì báo lỗi luôn, vì đổi sang giọng dự phòng lúc đó sẽ đọc lại từ đầu câu.
+    /// Chỉ VieNeu mới phát dần; giọng khác giao một lần. VieNeu hỏng giữa chừng thì báo lỗi luôn, vì
+    /// đổi sang giọng dự phòng lúc đó sẽ đọc lại từ đầu câu.
     pub(crate) fn synthesize_streaming(
         mut self,
         is_cancelled: impl Fn() -> bool,
         on_audio: &mut dyn FnMut(vieneu::AudioPart<'_>, u32) -> Result<(), String>,
     ) -> Result<TtsSynthesisOutcome, String> {
         let mut fallback_count = 0;
-        if clamp_tts_speed(self.speed) == 1.0
-            && let Some(engine) = self.vieneu.take()
-        {
+        if let Some(engine) = self.vieneu.take() {
             if is_cancelled() {
                 return Err("TTS synthesis cancelled".to_string());
             }
+            let speed = clamp_tts_speed(self.speed);
             let mut started = false;
             let result = match engine.lock() {
                 Ok(mut engine) => {
                     let sample_rate = engine.sample_rate();
+                    let mut stretcher = time_stretch::TimeStretcher::new(sample_rate, speed);
+                    let mut stretched = Vec::new();
+                    let mut total_ms = 0;
                     engine
                         .synthesize_streaming(
                             &self.text,
+                            speed,
                             &is_cancelled,
                             Some(&mut |part: vieneu::AudioPart<'_>| {
+                                let fresh = stretcher.push(part.samples);
+                                total_ms = (part.total_ms as f64 / f64::from(speed)) as u64;
+                                if fresh.is_empty() {
+                                    return Ok(());
+                                }
                                 started = true;
-                                on_audio(part, sample_rate)
+                                on_audio(
+                                    vieneu::AudioPart {
+                                        samples: &fresh,
+                                        phonemes: part.phonemes,
+                                        total_ms,
+                                    },
+                                    sample_rate,
+                                )?;
+                                stretched.extend(fresh);
+                                Ok(())
                             }),
                         )
-                        .map(|(samples, phonemes)| TtsSynthesisOutcome {
-                            samples,
-                            sample_rate,
-                            backend: TtsBackend::VieNeu,
-                            fallback_count: 0,
-                            phonemes: Some(phonemes),
+                        .and_then(|(_, phonemes)| {
+                            let rest = stretcher.finish();
+                            if !rest.is_empty() {
+                                started = true;
+                                on_audio(
+                                    vieneu::AudioPart {
+                                        samples: &rest,
+                                        phonemes: Some(&phonemes),
+                                        total_ms,
+                                    },
+                                    sample_rate,
+                                )?;
+                                stretched.extend(rest);
+                            }
+                            Ok(TtsSynthesisOutcome {
+                                samples: stretched,
+                                sample_rate,
+                                backend: TtsBackend::VieNeu,
+                                fallback_count: 0,
+                                phonemes: Some(phonemes),
+                            })
                         })
                 }
                 Err(_) => Err("VieNeu TTS mutex poisoned".to_string()),
@@ -1058,10 +1090,7 @@ impl TtsManager {
 
     /// Bộ cắt câu cho một lượt, theo việc giọng đang dùng có phát dần kịp hay không.
     pub(crate) fn chunker(&self) -> TtsChunker {
-        if self.vieneu.is_some()
-            && clamp_tts_speed(self.speech_rate) == 1.0
-            && vieneu::streams_in_time()
-        {
+        if self.vieneu.is_some() && vieneu::streams_in_time() {
             TtsChunker::new()
         } else {
             TtsChunker::for_whole_clauses()

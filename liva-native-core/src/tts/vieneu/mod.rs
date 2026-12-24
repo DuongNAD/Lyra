@@ -115,6 +115,8 @@ struct AudioStream<'a, 'b> {
     on_audio: &'a mut OnAudio<'b>,
     phonemes: &'a str,
     expected_ms: u64,
+    /// Nơi phát sẽ đọc nhanh gấp chừng này, nên tiếng hết sớm hơn chừng ấy.
+    speed: f32,
     samples: Vec<f32>,
     frames_sent: usize,
     started: std::time::Instant,
@@ -126,7 +128,7 @@ impl AudioStream<'_, '_> {
         if frames - self.frames_sent < stream_step(self.frames_sent) {
             return false;
         }
-        let rtf = self.started.elapsed().as_secs_f32() / (frames as f32 * FRAME_SECS);
+        let rtf = self.started.elapsed().as_secs_f32() / (frames as f32 * FRAME_SECS) * self.speed;
         self.frames_sent > 0 || rtf <= STREAM_MAX_RTF
     }
 }
@@ -656,7 +658,7 @@ impl VieNeuVoice {
     ///
     /// Trả kèm chuỗi phoneme từ sea-g2p — nguyên liệu cho timeline viseme (VC-8).
     pub fn synthesize(&mut self, text: &str) -> Result<(Vec<f32>, String), String> {
-        self.synthesize_streaming(text, &|| false, None)
+        self.synthesize_streaming(text, 1.0, &|| false, None)
     }
 
     /// Như [`Self::synthesize`], nhưng giao từng đoạn sóng cho `on_audio` ngay khi giải mã xong để
@@ -665,9 +667,12 @@ impl VieNeuVoice {
     /// huỷ nhả giọng cho lượt mới, không sinh nốt cả câu.
     ///
     /// Câu ngắn có trần độ dài có thể phải sinh lại từ đầu nên chỉ giao một lần, khi đã xong.
+    ///
+    /// Sóng luôn ở tốc độ gốc. `speed` là tốc độ nơi phát sẽ đổi sang, để biết máy có kịp phát dần.
     pub fn synthesize_streaming(
         &mut self,
         text: &str,
+        speed: f32,
         is_cancelled: &dyn Fn() -> bool,
         mut on_audio: Option<&mut OnAudio<'_>>,
     ) -> Result<(Vec<f32>, String), String> {
@@ -739,6 +744,7 @@ impl VieNeuVoice {
             on_audio,
             phonemes: &phonemes,
             expected_ms: syllable_count(text) as u64 * MS_PER_SYLLABLE,
+            speed,
             samples: Vec::new(),
             frames_sent: 0,
             started: std::time::Instant::now(),
