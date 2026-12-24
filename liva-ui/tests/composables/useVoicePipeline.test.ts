@@ -1035,6 +1035,35 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
       await pipeline.stopPipeline();
     });
 
+    it('Lyra đọc dài thì micro vẫn mở để ngắt lời; loa dứt mới tính giờ nhả', async () => {
+      const pipeline = useVoicePipeline({ bypassSoftwareMute: true });
+      await pipeline.stopPipeline();
+      await open(pipeline);
+      pipeline.toggleVoice();
+      pipeline.setProcessing();
+      pipeline.muteWakeWord();
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(pipeline.state.value).toBe('PROCESSING');
+      expect(micStreams[0].stop).not.toHaveBeenCalled();
+
+      pipeline.unmuteWakeWord();
+      await vi.advanceTimersByTimeAsync(15_000 + MIC_IDLE_RELEASE_MS + 20);
+      expect(pipeline.state.value).toBe('OFF');
+      expect(micStreams[0].stop).toHaveBeenCalledTimes(1);
+      await pipeline.stopPipeline();
+    });
+
+    it('mất tin loa dứt thì micro cũng không mở mãi', async () => {
+      const pipeline = useVoicePipeline({ bypassSoftwareMute: true });
+      await pipeline.stopPipeline();
+      await open(pipeline);
+      pipeline.toggleVoice();
+      pipeline.muteWakeWord();
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 15_000 + MIC_IDLE_RELEASE_MS + 20);
+      expect(pipeline.state.value).toBe('OFF');
+      await pipeline.stopPipeline();
+    });
+
     it('bật lên thì nghe ngay và không nhả; tắt lại thì nhả', async () => {
       const pipeline = useVoicePipeline();
       await pipeline.stopPipeline();
