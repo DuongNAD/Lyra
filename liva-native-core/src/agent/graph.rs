@@ -225,6 +225,7 @@ impl StateGraph {
     }
 }
 
+mod clock;
 mod complexity;
 mod heard_reply;
 mod intent;
@@ -945,6 +946,13 @@ mod rag_tests {
         );
         persist_turn_scoped(&state, "cau hoi", "cau tra loi", &scope).await;
         assert_eq!(dem_vector(&state), 0);
+    }
+
+    #[tokio::test]
+    async fn hoi_gio_co_dong_ho_ca_khi_khong_co_embedder() {
+        let state = state_khong_co_embedder();
+        let context = recall_context(&state, "Bây giờ là mấy giờ").await.unwrap();
+        assert!(context.starts_with("Đồng hồ máy"), "{context}");
     }
 
     #[tokio::test]
