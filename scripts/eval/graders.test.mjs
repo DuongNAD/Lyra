@@ -428,3 +428,12 @@ test('khopBoViec: chấp nhận cả LF lẫn CRLF (Windows core.autocrlf) và t
   assert.equal(khopBoViec(banCrlf, moi), true)
   assert.equal(khopBoViec(banCrlf.replace('"tach": "dev"', '"tach": "test"'), moi), false)
 })
+
+test('LD35-03: chuaDapAnChuanHoa không coi số thập phân "21.5" là khớp "21" hay "5", vẫn khớp đúng "21." và "21.5"', () => {
+  assert.equal(chuaDapAnChuanHoa('Kết quả là 21.5', ['21']).dat, false)
+  assert.equal(chuaDapAnChuanHoa('Kết quả là 21.5', ['5']).dat, false)
+  assert.equal(chuaDapAnChuanHoa('Nhiệt độ là 0.21 độ.', ['21']).dat, false)
+  assert.equal(chuaDapAnChuanHoa('Kết quả là 21.50.', ['21.5']).dat, false)
+  assert.equal(chuaDapAnChuanHoa('Kết quả là 21.5.', ['21.5']).dat, true)
+  assert.equal(chuaDapAnChuanHoa('Kết quả là 21.', ['21']).dat, true)
+})

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub const WAKE_KEYWORD: &str = "HEY LIVA";
+pub const MAX_WAV_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_SAMPLE_RATE_HZ: u32 = 192_000;
 const SAMPLE_RATE: u32 = 16_000;
 const CHANNELS: u16 = 1;
 const MFCC_SIZE: u16 = 16;
@@ -214,10 +216,14 @@ struct AudioClip {
     samples: Vec<f32>,
 }
 
-fn read_wav(path: &Path) -> Result<AudioClip, String> {
-    let mut reader = hound::WavReader::open(path)
-        .map_err(|error| format!("cannot read WAV {}: {error}", path.display()))?;
-    let spec = reader.spec();
+fn validate_wav_spec(path: &Path, spec: hound::WavSpec) -> Result<(), String> {
+    if spec.sample_rate == 0 || spec.sample_rate > MAX_SAMPLE_RATE_HZ {
+        return Err(format!(
+            "WAV sample rate out of range 1..={MAX_SAMPLE_RATE_HZ} ({} is {} Hz)",
+            path.display(),
+            spec.sample_rate
+        ));
+    }
     if spec.sample_rate != SAMPLE_RATE || spec.channels != CHANNELS {
         return Err(format!(
             "WAV must be 16 kHz mono ({} is {} Hz, {} channels)",
@@ -226,6 +232,47 @@ fn read_wav(path: &Path) -> Result<AudioClip, String> {
             spec.channels
         ));
     }
+    if !matches!(spec.bits_per_sample, 8 | 16 | 24 | 32) {
+        return Err(format!(
+            "WAV bits_per_sample must be one of 8, 16, 24, 32 ({} is {})",
+            path.display(),
+            spec.bits_per_sample
+        ));
+    }
+    if spec.sample_format == hound::SampleFormat::Float && spec.bits_per_sample != 32 {
+        return Err(format!(
+            "float WAV must be 32-bit ({} is {} bits)",
+            path.display(),
+            spec.bits_per_sample
+        ));
+    }
+    Ok(())
+}
+
+fn read_wav(path: &Path) -> Result<AudioClip, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("cannot read WAV {}: {error}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("cannot stat WAV {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "WAV path is not a regular file: {}",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_WAV_FILE_BYTES {
+        return Err(format!(
+            "WAV file exceeds maximum size of {} bytes ({} is {} bytes)",
+            MAX_WAV_FILE_BYTES,
+            path.display(),
+            metadata.len()
+        ));
+    }
+    let mut reader = hound::WavReader::new(std::io::BufReader::new(file))
+        .map_err(|error| format!("cannot read WAV {}: {error}", path.display()))?;
+    let spec = reader.spec();
+    validate_wav_spec(path, spec)?;
     let samples = match spec.sample_format {
         hound::SampleFormat::Float => reader
             .samples::<f32>()
@@ -280,5 +327,135 @@ mod tests {
     fn cau_goi_duy_nhat_la_hey_liva() {
         assert_eq!(WAKE_KEYWORD, "HEY LIVA");
         assert_eq!(PersonalWakeConfig::default().min_scores, 5);
+    }
+
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn unique_temp_dir(label: &str) -> TempDirGuard {
+        let dir = std::env::temp_dir().join(format!(
+            "liva_rp_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDirGuard(dir)
+    }
+
+    fn write_raw_wav(
+        path: &Path,
+        sample_rate: u32,
+        channels: u16,
+        audio_format: u16,
+        bits_per_sample: u16,
+        data: &[u8],
+        pad_to_len: Option<u64>,
+    ) {
+        let bytes_per_sample = bits_per_sample.div_ceil(8).max(1);
+        let byte_rate = sample_rate
+            .saturating_mul(channels as u32)
+            .saturating_mul(bytes_per_sample as u32);
+        let block_align = channels.saturating_mul(bytes_per_sample);
+        let riff_size = (36usize + data.len()) as u32;
+        let mut buf = Vec::with_capacity(44 + data.len());
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&riff_size.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&audio_format.to_le_bytes());
+        buf.extend_from_slice(&channels.to_le_bytes());
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&byte_rate.to_le_bytes());
+        buf.extend_from_slice(&block_align.to_le_bytes());
+        buf.extend_from_slice(&bits_per_sample.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(data);
+        let mut file = std::fs::File::create(path).unwrap();
+        use std::io::Write;
+        file.write_all(&buf).unwrap();
+        if let Some(len) = pad_to_len {
+            file.set_len(len).unwrap();
+        }
+    }
+
+    #[test]
+    fn ld34_01_read_wav_tu_choi_bits_per_sample_ngoai_tap_hop_le() {
+        let dir = unique_temp_dir("bps");
+        for bad_bps in [0u16, 1, 12, 64] {
+            let wav = dir.0.join(format!("bad_{bad_bps}.wav"));
+            write_raw_wav(&wav, 16_000, 1, 1, bad_bps, &[1, 0, 2, 0], None);
+            let res = read_wav(&wav);
+            assert!(
+                res.is_err(),
+                "bits_per_sample={bad_bps} must be rejected, got Ok"
+            );
+        }
+    }
+
+    #[test]
+    fn ld34_01_read_wav_tu_choi_tep_wav_vuot_tran_kich_thuoc() {
+        let dir = unique_temp_dir("oversize");
+        let wav = dir.0.join("oversize.wav");
+        write_raw_wav(&wav, 16_000, 1, 1, 16, &[], Some(64 * 1024 * 1024 + 1));
+        let err = read_wav(&wav)
+            .err()
+            .expect("oversized WAV file must be rejected");
+        assert!(
+            err.to_lowercase().contains("size")
+                || err.to_lowercase().contains("large")
+                || err.contains("64"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn ld34_01_validate_wav_spec_va_read_wav_hop_le() {
+        let p = Path::new("sample.wav");
+        for bad_bps in [0u16, 1, 7, 12, 20, 64] {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: bad_bps,
+                sample_format: hound::SampleFormat::Int,
+            };
+            assert!(validate_wav_spec(p, spec).is_err());
+        }
+        for bad_sr in [0u32, 192_001, u32::MAX] {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: bad_sr,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            assert!(validate_wav_spec(p, spec).is_err());
+        }
+        for ok_bps in [8u16, 16, 24, 32] {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: ok_bps,
+                sample_format: hound::SampleFormat::Int,
+            };
+            assert!(validate_wav_spec(p, spec).is_ok());
+        }
+        let dir = unique_temp_dir("ok_wav");
+        let wav = dir.0.join("ok.wav");
+        write_raw_wav(&wav, 16_000, 1, 1, 16, &[0, 0, 0xFF, 0x7F], None);
+        let clip = read_wav(&wav).expect("valid 16 kHz 16-bit mono WAV must succeed");
+        assert_eq!(clip.samples.len(), 2);
+        assert!(clip.samples.iter().all(|s| s.is_finite()));
+        let sub_dir = dir.0.join("fake.wav");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        assert!(read_wav(&sub_dir).is_err());
     }
 }

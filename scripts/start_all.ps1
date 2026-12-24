@@ -1,4 +1,4 @@
-# LIVA System - Start All Services (PowerShell)
+﻿# LIVA System - Start All Services (PowerShell)
 # Run: .\scripts\start_all.ps1
 
 param(
@@ -40,6 +40,30 @@ function Test-LivaOwnedProcess {
     ) -ge 0
     $isLivaDevServer = $commandLine -match "(?i)(vite|liva-ui)"
     return $isNode -and $referencesCheckout -and $isLivaDevServer
+}
+
+function Stop-ProcessTree {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$ParentPid
+    )
+
+    if ($ParentPid -le 0) {
+        return
+    }
+    # Dung tron cay tien trinh con (vi du npm.cmd -> node.exe/vite) de khong ro tien trinh chiem cong 5173 (LD29-05).
+    # Tren Windows PowerShell 5.1, chuyen huong stderr (2>$null) cua taskkill duoi $ErrorActionPreference = "Stop"
+    # se nem NativeCommandError khi PID da thoat truoc do va cat ngang khoi finally (bo qua don llama-server).
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        & taskkill.exe /PID $ParentPid /T /F 2>$null | Out-Null
+    } catch {
+        # Bo qua neu tien trinh da tu thoat truoc khi taskkill chay.
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue
 }
 
 function Clear-LivaPort {
@@ -145,7 +169,7 @@ Write-Host ""
 
 Write-Host "[Guard] Kiem tra va giai phong cac cong mang..." -ForegroundColor Yellow
 
-foreach ($port in @(5173, 8002)) {
+foreach ($port in @(5173)) {
     Clear-LivaPort -Port $port
 }
 
@@ -193,7 +217,7 @@ $uiProc = Start-Process -FilePath "npm.cmd" -ArgumentList "run dev" -WorkingDire
 try {
     Wait-LocalPort -Port 5173 -Process $uiProc
 } catch {
-    Stop-Process -Id $uiProc.Id -Force -ErrorAction SilentlyContinue
+    Stop-ProcessTree -ParentPid $uiProc.Id
     throw
 }
 
@@ -244,7 +268,7 @@ try {
     $daemonProcs = @($uiProc)
     foreach ($proc in $daemonProcs) {
         if ($proc) {
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            Stop-ProcessTree -ParentPid $proc.Id
         }
     }
 

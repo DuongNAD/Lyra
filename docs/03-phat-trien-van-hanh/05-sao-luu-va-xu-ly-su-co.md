@@ -1,7 +1,7 @@
 ---
 title: "Sao lưu dữ liệu và xử lý sự cố"
-updated: 2026-12-14
-commit: 6bdc937b
+updated: 2026-12-21
+commit: aa25b40a
 status: living
 covers:
   - liva-native-core/src/persistence_backup.rs
@@ -24,7 +24,7 @@ Tài liệu này mô tả dữ liệu cần giữ (database SQLite và khoá mã
 | Câu hỏi | Trả lời | Nguồn |
 |---|---|---|
 | Tệp nằm ở đâu | `LIVA_DB_PATH` nếu đặt; nếu không là `<data_dir>/agents/liva_core/structured_memory.sqlite` | `liva-native-core/src/paths.rs#database_path`, `liva-native-core/src/paths.rs#default_database_path`, `liva-native-core/src/boot.rs#build_app_state` |
-| `data_dir` là gì | Trong cây nguồn: thư mục `data/` chứa `data/liva-config.json` (dò ở thư mục hiện tại, `..`, `../..`). Ngoài cây nguồn: `<home>/data`, với `home` lần lượt là `LIVA_HOME`, `%LOCALAPPDATA%\com.liva.cognitive-os`, hoặc neo cũ `%LOCALAPPDATA%\LIVA` nếu dữ liệu thật còn ở đó. macOS: `~/Library/Application Support/com.liva.cognitive-os` | `liva-native-core/src/paths.rs#data_dir`, `liva-native-core/src/paths.rs#user_home_dir` |
+| `data_dir` là gì | Ưu tiên tuyệt đối `<LIVA_HOME>/data` nếu `LIVA_HOME` khác rỗng. Nếu không đặt `LIVA_HOME`: trong cây nguồn là thư mục `data/` chứa `data/liva-config.json` (dò ở thư mục hiện tại, `..`, `../..`); ngoài cây nguồn là `<home>/data` với `home` là `%LOCALAPPDATA%\com.liva.cognitive-os` (hoặc neo cũ `%LOCALAPPDATA%\LIVA` nếu dữ liệu thật còn ở đó) trên Windows, `~/Library/Application Support/com.liva.cognitive-os` trên macOS (`liva-native-core/src/paths.rs#mac_app_support_dir`), và `$XDG_DATA_HOME/com.liva.cognitive-os` hoặc `$HOME/.local/share/com.liva.cognitive-os` trên Linux | `liva-native-core/src/paths.rs#data_dir`, `liva-native-core/src/paths.rs#user_home_dir` |
 | Chế độ journal | WAL, `wal_autocheckpoint = 1000`, `busy_timeout = 5000` ms | `crates/liva-storage/src/pragmas.rs#configure_connection` |
 
 Ở chế độ WAL, dữ liệu đã commit có thể còn nằm trong tệp `-wal` cạnh tệp chính. Vì vậy chép riêng tệp `.sqlite` khi LIVA đang chạy, hoặc xoá `-wal`/`-shm`, đều có thể làm mất dữ liệu.

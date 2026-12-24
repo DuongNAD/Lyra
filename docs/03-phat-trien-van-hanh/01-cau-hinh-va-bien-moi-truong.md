@@ -1,7 +1,7 @@
 ---
 title: "Cấu hình và biến môi trường"
 updated: 2026-12-21
-commit: 5f23d1cb
+commit: aa25b40a
 status: living
 covers:
   - .env.example
@@ -40,9 +40,10 @@ Tài liệu này liệt kê mọi biến môi trường mà mã Rust được bu
 
 `liva-native-core/src/paths.rs#data_dir` chọn thư mục dữ liệu theo thứ tự:
 
-1. Thư mục chứa `data/liva-config.json` khi tìm thấy ở thư mục hiện tại, `..` hoặc `../..` — trường hợp chạy trong cây nguồn (`liva-native-core/src/paths.rs#CONFIG_REL_PATH`).
-2. `<gốc người dùng>\data`, với gốc người dùng lấy từ `liva-native-core/src/paths.rs#user_home_dir`: `LIVA_HOME` nếu đặt; không thì `%LOCALAPPDATA%\com.liva.cognitive-os` (`liva-native-core/src/paths.rs#APP_DATA_DIR_NAME`); nếu chỉ thư mục cũ `%LOCALAPPDATA%\LIVA` còn dữ liệu thật thì dùng nó (`liva-native-core/src/paths.rs#LEGACY_DATA_DIR_NAME`). Trên macOS, khi không có `LOCALAPPDATA`: `~/Library/Application Support/com.liva.cognitive-os` (`liva-native-core/src/paths.rs#mac_app_support_dir`). Linux không có mặc định; hãy đặt `LIVA_HOME`.
-3. `data` tương đối, khi không xác định được hai chỗ trên.
+1. `<LIVA_HOME>/data` khi biến `LIVA_HOME` được đặt và khác rỗng/khoảng trắng — **ưu tiên tuyệt đối**, kể cả khi chạy trong cây nguồn.
+2. Thư mục chứa `data/liva-config.json` khi tìm thấy ở thư mục hiện tại, `..` hoặc `../..` — trường hợp chạy trong cây nguồn không đặt `LIVA_HOME` (`liva-native-core/src/paths.rs#CONFIG_REL_PATH`).
+3. `<gốc người dùng>/data`, với gốc người dùng lấy từ `liva-native-core/src/paths.rs#user_home_dir`: trên Windows là `%LOCALAPPDATA%\com.liva.cognitive-os` (`liva-native-core/src/paths.rs#APP_DATA_DIR_NAME`, hoặc neo cũ `%LOCALAPPDATA%\LIVA` ở `liva-native-core/src/paths.rs#LEGACY_DATA_DIR_NAME` nếu chỉ thư mục cũ còn dữ liệu thật); trên macOS là `~/Library/Application Support/com.liva.cognitive-os` (`liva-native-core/src/paths.rs#mac_app_support_dir`); trên Linux là `$XDG_DATA_HOME/com.liva.cognitive-os` hoặc `$HOME/.local/share/com.liva.cognitive-os`.
+4. `data` tương đối, khi không xác định được các chỗ trên.
 
 Các đường dẫn suy ra từ đó:
 
@@ -64,9 +65,9 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 
 | Biến | Mặc định | Ý nghĩa | Nguồn |
 |---|---|---|---|
-| `LIVA_HOME` | (không đặt) | Gốc dữ liệu người dùng, ưu tiên hơn `%LOCALAPPDATA%` | `liva-native-core/src/paths.rs#user_home_dir` |
+| `LIVA_HOME` | (không đặt) | Gốc dữ liệu người dùng, **ưu tiên tuyệt đối** cho `data_dir()` (thắng cả cây nguồn, `%LOCALAPPDATA%` và `XDG_DATA_HOME`/`HOME`); bỏ qua nếu rỗng/khoảng trắng | `liva-native-core/src/paths.rs#data_dir`, `liva-native-core/src/paths.rs#user_home_dir` |
 | `LOCALAPPDATA` | do Windows đặt | Dùng để dựng `%LOCALAPPDATA%\com.liva.cognitive-os` | `liva-native-core/src/paths.rs#user_home_dir` |
-| `XDG_DATA_HOME` / `HOME` | do hệ điều hành Unix đặt | Dự phòng đường dẫn tuyệt đối trên Unix để ghim tệp đồng ý `consent.json` (fail-closed, không bao giờ rơi về `./data/consent.json`; ưu tiên sau `db_path` và `LIVA_HOME`) | `liva-native-core/src/consent.rs#resolve_consent_file_path_from_env`, `liva-native-core/src/consent.rs#consent_file_path` |
+| `XDG_DATA_HOME` / `HOME` | do hệ điều hành Unix đặt | Dự phòng gốc dữ liệu trên Unix (`$XDG_DATA_HOME/com.liva.cognitive-os` hoặc `$HOME/.local/share/com.liva.cognitive-os`) cho cả `user_home_dir()` lẫn `consent.json` (fail-closed, ưu tiên sau `LIVA_HOME`) | `liva-native-core/src/paths.rs#user_home_dir`, `liva-native-core/src/consent.rs#resolve_consent_file_path_from_env`, `liva-native-core/src/consent.rs#consent_file_path` |
 | `LIVA_DB_PATH` | `<data_dir>/agents/liva_core/structured_memory.sqlite` | Đường dẫn file SQLite | `liva-native-core/src/boot.rs#build_app_state` |
 | `LIVA_DB_IN_MEMORY` | `false` | `true` → DB chỉ trên RAM, không sinh khoá thiết bị (dùng cho test/CI) | `liva-native-core/src/boot.rs#build_app_state` |
 | `LIVA_DB_READER_POOL_SIZE` | `4` | Số kết nối đọc; ngoài khoảng 1–64 thì dùng 4. Ưu tiên hơn `LIVA_DB_READERS` | `liva-native-core/src/db.rs#get_reader_pool_size` |
@@ -218,7 +219,8 @@ Nhãn trạng thái chỉ ghi khi mức nối dây không hiển nhiên. Đườ
 | `LIVA_TURN_SHADOW_ENABLED` | `true` | Tên cũ của biến trên; chỉ có tác dụng khi có file model | `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | `LIVA_TURN_MODEL_PATH` | `models/smart_turn_v3.2_cpu.onnx` | Model Smart Turn | `liva-native-core/src/webrtc/turn_shadow.rs#resolve_model_path` |
 | `LIVA_TURN_CUTOFF_THRESHOLD` | `0.92` | K177 / K175-2 (`4d35959d`): ngưỡng `ImmediateCutoff` của Smart Turn. Chỉ nhận số hữu hạn thuộc khoảng mở `(0.50, 1.0)`; giá trị sai cú pháp, `NaN`, `±Inf`, `<= 0.50` hoặc `>= 1.0` ghi `WARN` và quay về mặc định `0.92` (fail-safe). Mặc định giữ `0.92` cho tới khi đo giọng hội thoại thật P4 | `liva-native-core/src/webrtc/turn_taking.rs#immediate_cutoff_threshold` |
-| `LIVA_TURN_EXTEND_ENABLED` | `false` | R5-3 (`cf9c5299`): bật thì khi lần hỏi Smart Turn gần nhất trả `p < 0.50` và VAD báo hết tiếng nói, bộ đệm giữ lượt thêm tối đa `TURN_EXTEND_MAX_MS` = 3000 ms (nói tiếp thì gộp vào cùng lượt, hết hạn thì chốt). Nhận `1`/`true`/`yes`/`on` và `0`/`false`/`no`/`off`. Tắt mặc định vì chưa đo trên giọng thật: câu tiếng Việt đã xong bị coi là chưa xong sẽ chờ tới trần thay vì 448 ms. Chỉ có tác dụng khi Smart Turn chạy | `liva-native-core/src/webrtc/turn_taking.rs#turn_extend_enabled` |
+| `LIVA_TURN_EXTEND_ENABLED` | `false` | R5-3 (`cf9c5299`): bật thì khi lần hỏi Smart Turn gần nhất trả `p < 0.50` và VAD báo hết tiếng nói, bộ đệm giữ lượt thêm tối đa `LIVA_TURN_EXTEND_MAX_MS` (nói tiếp thì gộp vào cùng lượt, hết hạn thì chốt). Nhận `1`/`true`/`yes`/`on` và `0`/`false`/`no`/`off`. Tắt mặc định vì chưa đo trên giọng thật: câu tiếng Việt đã xong bị coi là chưa xong sẽ chờ thêm hết khoảng đó thay vì chốt ở 448 ms. Chỉ có tác dụng khi Smart Turn chạy | `liva-native-core/src/webrtc/turn_taking.rs#turn_extend_enabled` |
+| `LIVA_TURN_EXTEND_MAX_MS` | `800` | Số ms chờ thêm khi người nói ngập ngừng, tính từ lúc VAD báo hết tiếng nói (đã qua 448 ms im lặng). Số nguyên, kẹp vào `[200, 3000]`; rỗng hoặc sai cú pháp thì dùng `800`. Chỉ có tác dụng khi `LIVA_TURN_EXTEND_ENABLED` bật | `liva-native-core/src/webrtc/turn_taking.rs#turn_extend_max_ms` |
 | `LIVA_AEC_ENABLED` | `true` trên Windows, `false` nơi khác | Khử tiếng vọng của chính LIVA khi người dùng nói chen | `liva-native-core/src/webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 
 Ngưỡng 225 ms cho quyết định kết thúc lượt là hằng số trong mã, không chỉnh bằng biến môi trường (`liva-native-core/src/webrtc/turn_taking.rs#SLA_DEADLINE_MS`), và chỉ dùng để ghi cờ `sla_met`. Biến `LIVA_TURN_SPECULATIVE_MS` (mặc định 140) từng được `ActiveTurnGate` đọc; struct đó không có lời gọi lúc chạy nên đã bị gỡ ở R55 (`11da2489`) và biến này không còn được mã nào đọc.

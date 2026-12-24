@@ -21,6 +21,8 @@ export type IpcClientCommand =
     | 'setup:status'
     | 'setup:paths'
     | 'setup:fetch'
+    | 'setup:find_local'
+    | 'setup:use_local'
     // Config
     | 'get_config'
     | 'update_config'

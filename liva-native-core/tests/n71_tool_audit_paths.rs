@@ -235,6 +235,11 @@ async fn p2_untrusted_turn_execute_call_records_success_error_and_respects_polic
 /// đồng thời giữ nguyên `guard_direct_call` cho `write_markdown`.
 #[tokio::test]
 async fn p3_ipc_mcp_call_tool_records_redacted_audit_success_and_error() {
+    // Bài này cần `write_markdown` bị chặn, nên không được chạy lúc bài khác đang mở
+    // quyền đó bằng `LIVA_MCP_AUTOEXEC`.
+    let _env_guard = crate::common::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let vault = make_temp_vault("p3");
     let state = build_test_state(&vault);
 

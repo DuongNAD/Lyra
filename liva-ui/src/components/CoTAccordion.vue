@@ -19,7 +19,7 @@ const localElapsedMs = ref(0);
 let timerHandle: ReturnType<typeof setInterval> | null = null;
 
 function getNow(): number {
-  return Date.now();
+  return performance.now();
 }
 
 function startTimer() {
