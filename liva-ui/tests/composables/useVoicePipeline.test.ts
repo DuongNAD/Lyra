@@ -832,6 +832,113 @@ describe('useVoicePipeline — Composable State & Lifecycle', () => {
         vi.doUnmock('@tauri-apps/api/core');
       }
     });
+
+    it.each([true, false])(
+      'nói liền sau tên trong lúc core đang xác minh: trúng tên thì gửi nốt, không thì bỏ (%s)',
+      async (matched) => {
+        vi.useRealTimers();
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+        let reply: (value: unknown) => void = () => {};
+        const invokeMock = vi.fn((command: string, _args?: { samples: number[] }) =>
+          command === 'voice_wake_probe'
+            ? new Promise((resolve) => (reply = resolve))
+            : Promise.resolve(null)
+        );
+        vi.doMock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
+        try {
+          mockGetUserMedia.mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
+          const { state, startPipeline, stopPipeline, onWakeWordDetected } = useVoicePipeline();
+          onWakeWordDetected(() => {});
+          await stopPipeline();
+          mockWorkers.length = 0;
+          mockAudioWorkletNodes.length = 0;
+          await startPipeline();
+          const speak = (level: number) =>
+            mockAudioWorkletNodes[0].port.onmessage?.({
+              data: new Float32Array(256).fill(level),
+            } as MessageEvent<Float32Array>);
+
+          speak(0.125);
+          mockWorkers[0].onmessage?.({
+            data: { type: 'candidate', audio: new Float32Array(256).buffer, ongoing: true },
+          } as MessageEvent);
+          await vi.waitFor(() =>
+            expect(invokeMock).toHaveBeenCalledWith(
+              'voice_wake_probe',
+              expect.objectContaining({ stillTalking: true })
+            )
+          );
+          speak(0.25);
+          speak(0.5);
+          reply({ matched, score: null, transcript: 'Hey Lyra' });
+          await vi.waitFor(() => expect(state.value).toBe(matched ? 'ACTIVE' : 'PASSIVE'));
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          if (matched) speak(0.75);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+
+          const samples = invokeMock.mock.calls
+            .filter(([command]) => command === 'voice_mic_chunk')
+            .flatMap(([, args]) => args?.samples ?? []);
+          expect(samples.length).toBe(matched ? 3 * 256 : 0);
+          expect(samples.filter((_, i) => i % 256 === 0)).toEqual(matched ? [0.25, 0.5, 0.75] : []);
+          await stopPipeline();
+        } finally {
+          delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+          vi.doUnmock('@tauri-apps/api/core');
+        }
+      }
+    );
+
+    it('phần tiếng giữ lại gửi từng đoạn một, khung mới xếp hàng sau, không đảo thứ tự', async () => {
+      vi.useRealTimers();
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      let reply: (value: unknown) => void = () => {};
+      let inFlight = 0;
+      let mostInFlight = 0;
+      const chunks: number[][] = [];
+      const speak = (index: number) =>
+        mockAudioWorkletNodes[0].port.onmessage?.({
+          data: new Float32Array(256).fill(index / 1024),
+        } as MessageEvent<Float32Array>);
+      const invokeMock = vi.fn((command: string, args?: { samples: number[] }) => {
+        if (command === 'voice_wake_probe') return new Promise((resolve) => (reply = resolve));
+        if (command !== 'voice_mic_chunk') return Promise.resolve(null);
+        chunks.push(args?.samples ?? []);
+        // Mic vẫn thu trong lúc phần giữ lại còn đang gửi.
+        if (chunks.length === 1) for (let i = 200; i < 210; i++) speak(i);
+        mostInFlight = Math.max(mostInFlight, ++inFlight);
+        return new Promise((resolve) => setTimeout(() => resolve(void inFlight--), 5));
+      });
+      vi.doMock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
+      try {
+        mockGetUserMedia.mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
+        const { state, startPipeline, stopPipeline, onWakeWordDetected } = useVoicePipeline();
+        onWakeWordDetected(() => {});
+        await stopPipeline();
+        mockWorkers.length = 0;
+        mockAudioWorkletNodes.length = 0;
+        await startPipeline();
+        mockWorkers[0].onmessage?.({
+          data: { type: 'candidate', audio: new Float32Array(256).buffer, ongoing: true },
+        } as MessageEvent);
+        await vi.waitFor(() =>
+          expect(invokeMock).toHaveBeenCalledWith('voice_wake_probe', expect.anything())
+        );
+        for (let i = 0; i < 200; i++) speak(i);
+        reply({ matched: true, score: null, transcript: 'Hey Lyra' });
+        await vi.waitFor(() => expect(chunks.flat()).toHaveLength(210 * 256));
+        expect(state.value).toBe('ACTIVE');
+        expect(chunks.flat().filter((_, i) => i % 256 === 0)).toEqual(
+          Array.from({ length: 210 }, (_, i) => i / 1024)
+        );
+        expect(mostInFlight).toBe(1);
+        expect(Math.max(...chunks.map((chunk) => chunk.length))).toBeLessThanOrEqual(32_768);
+        await stopPipeline();
+      } finally {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+        vi.doUnmock('@tauri-apps/api/core');
+      }
+    });
   });
 
   describe('D22 — Chuyển tuyến mic sang cốc và trả về desktop (DESKTOP-MIC-ROUTE)', () => {

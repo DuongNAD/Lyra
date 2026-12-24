@@ -5,6 +5,7 @@ pub mod lang;
 pub mod parakeet;
 pub mod qwen_asr;
 pub mod tokenizer;
+pub mod wake_crops;
 pub mod wake_spotter;
 
 use dsp::SttDsp;
