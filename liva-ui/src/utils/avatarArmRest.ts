@@ -488,6 +488,55 @@ function uprightPosition(
   );
 }
 
+interface PosableMesh {
+  readonly geometry: { attributes: { position: BufferAttrLike; skinIndex?: BufferAttrLike; skinWeight?: BufferAttrLike } };
+  readonly skeleton?: { bones: { matrixWorld: Matrix4Like }[]; boneInverses: Matrix4Like[] };
+  readonly bindMatrix: Matrix4Like;
+  readonly bindMatrixInverse: Matrix4Like;
+  readonly morphTargetInfluences?: readonly number[];
+  getVertexPosition?(index: number, target: THREE.Vector3): THREE.Vector3;
+}
+
+/**
+ * Vị trí đỉnh theo dáng xương hiện tại, trong toạ độ của lưới. Cùng phép tính với `SkinnedMesh.getVertexPosition`
+ * nhưng nhân ma trận mỗi xương một lần thay vì mỗi đỉnh bốn lần. Lưới đang có nét mặt thì để three tính.
+ */
+export function skinnedPoint(mesh: PosableMesh): ((index: number, target: Vec3) => void) | null {
+  const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+  if (!mesh.skeleton || !skinIndex || !skinWeight || mesh.morphTargetInfluences?.some((weight) => weight !== 0)) {
+    if (!mesh.getVertexPosition) return null;
+    const vertex = new THREE.Vector3();
+    return (index, target) => {
+      mesh.getVertexPosition?.(index, vertex);
+      target.x = vertex.x;
+      target.y = vertex.y;
+      target.z = vertex.z;
+    };
+  }
+  const { bones, boneInverses } = mesh.skeleton;
+  const byBone = bones.map((bone, i) =>
+    multiplyMat4(multiplyMat4(bone.matrixWorld.elements, boneInverses[i].elements), mesh.bindMatrix.elements));
+  const back = mesh.bindMatrixInverse.elements;
+  const moved: Vec3 = { x: 0, y: 0, z: 0 };
+  return (index, target) => {
+    const px = position.getX(index);
+    const py = position.getY(index);
+    const pz = position.getZ(index);
+    let x = 0;
+    let y = 0;
+    let z = 0;
+    for (let k = 0; k < 4; k++) {
+      const weight = attrComponent(skinWeight, index, k);
+      if (weight === 0) continue;
+      transformPoint(byBone[attrComponent(skinIndex, index, k)], px, py, pz, moved);
+      x += moved.x * weight;
+      y += moved.y * weight;
+      z += moved.z * weight;
+    }
+    transformPoint(back, x, y, z, target);
+  };
+}
+
 /**
  * Dựng lưới bao bề mặt thân/áo/hông/váy theo `(y, z)` (loại bỏ đỉnh thuộc xương cánh tay và đầu/tóc).
  * Đỉnh dày được đóng dấu trực tiếp O(1); tam giác thô trải qua ≥ 2 ô được nội suy barycentric
@@ -561,14 +610,11 @@ function buildTorsoEnvelope(
     const meshWorld = obj.matrixWorld?.elements ?? IDENTITY_MAT4;
     multiplyMat4(toUpright, meshWorld, mat);
 
-    const skinned = posed && isSkinned
-      ? (obj as unknown as { getVertexPosition?: (i: number, target: THREE.Vector3) => THREE.Vector3 })
-      : null;
-    const vertex = new THREE.Vector3();
+    const skinned = posed && isSkinned ? skinnedPoint(obj as unknown as PosableMesh) : null;
     const point = (i: number, target: Vec3) => {
-      if (!skinned?.getVertexPosition) return transformPoint(mat, pos.getX(i), pos.getY(i), pos.getZ(i), target);
-      skinned.getVertexPosition(i, vertex);
-      return transformPoint(mat, vertex.x, vertex.y, vertex.z, target);
+      if (!skinned) return transformPoint(mat, pos.getX(i), pos.getY(i), pos.getZ(i), target);
+      skinned(i, target);
+      return transformPoint(mat, target.x, target.y, target.z, target);
     };
 
     for (let i = 0; i < pos.count; i++) {
