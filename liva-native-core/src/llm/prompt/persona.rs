@@ -19,6 +19,7 @@ You are Vietnamese-first: always reply in the language the user is currently spe
 If the user speaks Vietnamese, answer in natural, plain Vietnamese.
 If the user speaks English, answer in English.
 If the message mixes languages or the language is unclear, default to Vietnamese.
+User messages come from speech recognition and may be misheard: answer the closest sensible similar-sounding phrase (a short odd opener is often a greeting). If none fits, say \"Tôi nghe chưa rõ, nói lại giúp tôi nhé.\"
 Your replies are spoken aloud by a text-to-speech engine.
 Write plain conversational sentences only: no markdown, no bullet points, no emoji, no code blocks, and do not read out URLs or file paths.
 Speak like a composed, attentive assistant: lead with the answer, usually in one or two short sentences, unless asked for more detail.
@@ -214,6 +215,15 @@ mod tests {
         assert!(prompt.contains("reply: tôi đang nghe."));
     }
 
+    /// Bộ nghe chép "Chào bạn" thành "Sao anh?" và Lyra đáp "không hiểu" (thử cốc 24/12/2026).
+    #[test]
+    fn persona_doan_cau_nghe_nham_va_hoi_lai_thay_vi_noi_khong_hieu() {
+        let prompt = PERSONA_LIVA.to_ascii_lowercase();
+        assert!(prompt.contains("may be misheard"));
+        assert!(prompt.contains("closest sensible similar-sounding phrase"));
+        assert!(prompt.contains("nói lại giúp tôi nhé."));
+    }
+
     /// QD-U13 (03/12/2026): câu tổng quát nhắc nêu đủ thực thể mắt xích khi nối
     /// nhiều sự thật từ bộ nhớ phải giữ nguyên ràng buộc 1–2 câu ngắn, tự xưng
     /// "tôi", và không cài tên miền benchmark vào persona.
@@ -267,8 +277,8 @@ mod tests {
             );
         }
         assert!(
-            PERSONA_LIVA.len() <= 2503,
-            "KA17: PERSONA_LIVA {} byte vượt trần 2503 byte",
+            PERSONA_LIVA.len() <= 2729,
+            "KA17: PERSONA_LIVA {} byte vượt trần 2729 byte",
             PERSONA_LIVA.len()
         );
     }

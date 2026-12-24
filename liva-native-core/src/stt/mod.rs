@@ -3,6 +3,7 @@ pub mod dsp;
 pub mod engine;
 pub mod lang;
 pub mod parakeet;
+pub mod qwen_asr;
 pub mod tokenizer;
 pub mod wake_spotter;
 
@@ -32,11 +33,34 @@ pub struct StreamingTranscript {
 pub(crate) fn prefers_parakeet_vi(configured_engine: Option<&str>) -> bool {
     match configured_engine.map(str::trim) {
         None | Some("") => true,
-        Some(engine) => engine.eq_ignore_ascii_case("parakeet"),
+        Some(engine) => engine.eq_ignore_ascii_case("parakeet") || prefers_qwen_final(Some(engine)),
+    }
+}
+
+/// `LIVA_STT_VI_ENGINE=qwen3`: Parakeet lo bản nháp và tên gọi, Qwen3-ASR chép bản cuối.
+fn prefers_qwen_final(configured_engine: Option<&str>) -> bool {
+    configured_engine.is_some_and(|engine| engine.trim().eq_ignore_ascii_case("qwen3"))
+}
+
+/// Ghép Qwen3-ASR lên trên Parakeet; thiếu tệp hay nạp hỏng thì trả lại Parakeet nguyên vẹn.
+fn with_qwen_final(draft: Box<dyn ParakeetRecognizer>) -> Box<dyn ParakeetRecognizer> {
+    let (model, mmproj) = qwen_asr::resolve_qwen_asr_paths();
+    match qwen_asr::QwenAsr::load(&model, &mmproj) {
+        Ok(last) => {
+            tracing::info!("Qwen3-ASR loaded from {model:?}");
+            Box::new(qwen_asr::DraftThenFinal::new(draft, Box::new(last)))
+        }
+        Err(e) => {
+            tracing::warn!("Qwen3-ASR disabled ({e}); using Parakeet for final transcripts");
+            draft
+        }
     }
 }
 
 pub trait ParakeetRecognizer: Send {
+    fn name(&self) -> &'static str {
+        "Parakeet-vi"
+    }
     fn transcribe(&mut self, samples: &[f32]) -> Result<String, String>;
     /// Chép một cụm ngắn để tìm tên gọi, không đụng bộ đệm của câu đang nói.
     fn transcribe_for_wake(&mut self, samples: &[f32]) -> Result<WakeHeard, String> {
@@ -233,7 +257,12 @@ impl SttManager {
         match ParakeetVi::load(&model_path, &vocab_path) {
             Ok(pk) => {
                 tracing::info!("Parakeet-CTC vi STT loaded from {:?}", model_path);
-                self.parakeet = Some(Box::new(pk));
+                let configured = std::env::var("LIVA_STT_VI_ENGINE").ok();
+                self.parakeet = Some(if prefers_qwen_final(configured.as_deref()) {
+                    with_qwen_final(Box::new(pk))
+                } else {
+                    Box::new(pk)
+                });
                 self.parakeet_fallback_reason = None;
                 self.last_used = Instant::now();
                 true
@@ -260,8 +289,8 @@ impl SttManager {
 
     /// Vietnamese engine currently ready.
     pub fn active_vietnamese_engine(&self) -> (&'static str, Option<&str>) {
-        if self.parakeet.is_some() {
-            ("Parakeet-vi", None)
+        if let Some(recognizer) = self.parakeet.as_ref() {
+            (recognizer.name(), None)
         } else if self.use_parakeet_vi && self.parakeet_fallback_reason.is_none() {
             ("chưa xác định", None)
         } else {
