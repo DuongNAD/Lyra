@@ -26,6 +26,7 @@ const OWNED: &[&str] = &[
     "integrations:list",
     "weather:current",
 ];
+const MAX_TELEGRAM_TEXT_BYTES: usize = 16_384;
 
 /// Lệnh này có thuộc miền tích hợp ngoài không.
 ///
@@ -85,6 +86,15 @@ fn send_text(payload: Value) -> Result<Value, String> {
              prefer message:draft + message:confirm"
                 .to_string(),
         );
+    }
+
+    if text.trim().is_empty() {
+        return Err("'text' không được rỗng".to_string());
+    }
+    if text.len() > MAX_TELEGRAM_TEXT_BYTES {
+        return Err(format!(
+            "'text' vượt giới hạn kích thước ({MAX_TELEGRAM_TEXT_BYTES} byte)"
+        ));
     }
 
     let token = crate::telegram::read_bot_token_from_env().ok_or("Bot token missing")?;
@@ -154,5 +164,19 @@ mod tests {
                 "error should explain confirmation requirement: {err}"
             );
         }
+    }
+
+    #[test]
+    fn ld02_11_send_text_rejects_oversized_text() {
+        let err = send_text(json!({
+            "chatId": "1234567",
+            "text": "a".repeat(20_000),
+            "confirmed": true
+        }))
+        .expect_err("LD02-11: text vượt trần phải bị từ chối");
+        assert!(
+            err.contains("text") || err.contains("giới hạn"),
+            "LD02-11: lỗi phải nêu giới hạn text, nhận: {err}"
+        );
     }
 }
