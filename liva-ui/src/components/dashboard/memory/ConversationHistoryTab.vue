@@ -175,18 +175,25 @@ const loadConversations = async (append = false) => {
   }
 };
 
+let selectRequestSeq = 0;
+
 const selectConversation = async (conversationId: string) => {
+  const reqSeq = ++selectRequestSeq;
   selectedConversationId.value = conversationId;
   detailError.value = '';
   isLoadingDetail.value = true;
   try {
     const detail = await historyApi.getConversation({ conversationId, limit: 50 });
+    if (reqSeq !== selectRequestSeq) return;
     selectedDetail.value = detail;
   } catch (err) {
+    if (reqSeq !== selectRequestSeq) return;
     detailError.value = err instanceof Error ? err.message : String(err);
     selectedDetail.value = null;
   } finally {
-    isLoadingDetail.value = false;
+    if (reqSeq === selectRequestSeq) {
+      isLoadingDetail.value = false;
+    }
   }
 };
 

@@ -1,5 +1,5 @@
 import { createChatShift } from '../utils/widgetStage';
-import { ref, watch, nextTick, type Ref } from 'vue';
+import { ref, watch, nextTick, getCurrentInstance, onUnmounted, type Ref } from 'vue';
 import type { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import type { AvatarEngineApi } from './useWidgetAvatarControl';
 import type { ToolPanelView } from '../types/ui';
@@ -208,8 +208,18 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     }
 
     const focused = globalThis.document.activeElement;
+    // Màn ảo đứng cạnh nhân vật: khung chat lùi qua cả hai.
+    const holo = toolPanelZoneRef.value?.classList.contains('holo-zone')
+      ? toolPanelZoneRef.value.getBoundingClientRect()
+      : null;
+    const occupied = avatarBounds && holo && holo.width > 0
+      ? {
+        x: Math.min(avatarBounds.x, holo.left),
+        width: Math.max(avatarBounds.x + avatarBounds.width, holo.right) - Math.min(avatarBounds.x, holo.left),
+      }
+      : avatarBounds;
     chatShift.value = nextChatShift({
-      avatar: avatarBounds,
+      avatar: occupied,
       viewportWidth: window.innerWidth,
       open: !isCollapsed.value && dragOffset.value.x === 0 && dragOffset.value.y === 0,
       typing: !!focused?.matches('input, textarea') && !!chatUIRef.value?.contains(focused),
@@ -266,6 +276,15 @@ export function useWidgetWindow(options: UseWidgetWindowOptions) {
     },
     { deep: true }
   );
+
+  if (getCurrentInstance()) {
+    onUnmounted(() => {
+      isDragging.value = false;
+      globalThis.document.removeEventListener('mousemove', onDragMove);
+      globalThis.document.removeEventListener('mouseup', onDragEnd);
+      pauseZonesInterval();
+    });
+  }
 
   return {
     dragOffset,

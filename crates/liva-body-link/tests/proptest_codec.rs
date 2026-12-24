@@ -342,6 +342,7 @@ fn arb_body_link_message() -> impl Strategy<Value = BodyLinkMessage> {
                     state,
                     turn_epoch,
                     detail,
+                    emotion: None,
                 })
             }),
         // 0x21 PRESENCE

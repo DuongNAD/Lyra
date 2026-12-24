@@ -12,6 +12,7 @@
  */
 
 import {
+  CAPABILITY_EMOTION,
   decodeEnvelope,
   encodeEnvelope,
   type BodyLinkEnvelope,
@@ -378,6 +379,8 @@ export class WebSocketCupTransport implements CupTransport {
     const baseUrl = options.url ?? DEFAULT_CUP_BRIDGE_WS_URL;
     const parsed = validateLoopbackWsUrl(baseUrl);
     this.token = (options.token ?? '').trim();
+    // Cầu nối chỉ xin lõi khung cảm xúc khi trang khai; cầu đời cũ bỏ qua tham số.
+    parsed.searchParams.set('caps', CAPABILITY_EMOTION);
     this.url = parsed.toString();
     this.wsFactory =
       options.webSocketFactory ??

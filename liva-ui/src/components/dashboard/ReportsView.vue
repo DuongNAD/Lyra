@@ -5,7 +5,7 @@
  * Danh sách báo cáo mới nhất trước, lọc chưa đọc, mở nội dung đầy đủ
  * (mở là đánh dấu đã đọc), đánh dấu tất cả đã đọc.
  */
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onActivated, onDeactivated } from 'vue';
 import { useI18n } from '../../composables/useI18n';
 import { useReports, type ReportItem, type ReportLevel } from './reports/useReports';
 
@@ -38,8 +38,21 @@ const onToggleUnread = (e: Event) => {
   void setUnreadOnly((e.target as HTMLInputElement).checked);
 };
 
+let hasBeenDeactivated = false;
+
 onMounted(() => {
   void load();
+});
+
+onDeactivated(() => {
+  hasBeenDeactivated = true;
+});
+
+onActivated(() => {
+  if (hasBeenDeactivated) {
+    hasBeenDeactivated = false;
+    void load();
+  }
 });
 </script>
 

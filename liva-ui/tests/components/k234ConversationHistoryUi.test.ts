@@ -552,4 +552,65 @@ describe('K234 — Giao diện Lịch sử hội thoại, Xoá 2 bước & Xuấ
     expect(wrapper.get('[data-testid="settings-export-notice"]').text()).toContain('liva-all.md');
     expect(toastSuccessMock).toHaveBeenCalled();
   });
+
+  it('LD12-16: selectConversation bỏ phản hồi cũ đến muộn không ghi đè hội thoại mới chọn', async () => {
+    const DETAIL_LOCKED: ConversationDetail = {
+      conversation: SAMPLE_PAGE_1.conversations[1],
+      messages: [
+        {
+          messageId: 'm-locked-1',
+          conversationId: 'conv-locked',
+          seq: 1,
+          role: 'user',
+          content: 'Nội dung hội thoại thứ hai',
+          locked: false,
+          createdAtMs: 1734154000000,
+        },
+      ],
+      hasMore: false,
+      lockedCount: 0,
+    };
+
+    let resolveFirst!: (val: ConversationDetail) => void;
+    let resolveSecond!: (val: ConversationDetail) => void;
+    let callCount = 0;
+
+    sendMsgAsyncMock.mockImplementation((cmd: string) => {
+      if (cmd === 'memory:list_conversations') return Promise.resolve(SAMPLE_PAGE_1);
+      if (cmd === 'memory:get_conversation') {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<ConversationDetail>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return new Promise<ConversationDetail>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      throw new Error(`Unexpected cmd ${cmd}`);
+    });
+
+    const wrapper = mount(ConversationHistoryTab, {
+      props: { currentLang: 'vi-VN', isConnected: true },
+    });
+    await flushPromises();
+
+    // Bấm chọn conv-alpha trước, rồi bấm ngay conv-locked trước khi lời gọi đầu xong
+    await wrapper.get('[data-testid="history-item-conv-alpha"]').trigger('click');
+    await wrapper.get('[data-testid="history-item-conv-locked"]').trigger('click');
+
+    // Phản hồi 2 (conv-locked) về trước, phản hồi 1 (conv-alpha) về muộn sau
+    resolveSecond(DETAIL_LOCKED);
+    await flushPromises();
+    expect(wrapper.text()).toContain('Nội dung hội thoại thứ hai');
+
+    resolveFirst(SAMPLE_DETAIL_ALPHA);
+    await flushPromises();
+
+    // Không được bị phản hồi cũ (conv-alpha) ghi đè
+    expect(wrapper.text()).toContain('Nội dung hội thoại thứ hai');
+    expect(wrapper.text()).not.toContain('Hôm nay làm xong phần lịch sử chưa?');
+    wrapper.unmount();
+  });
 });

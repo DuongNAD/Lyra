@@ -123,5 +123,6 @@ describe("BiAnalyticsView.vue", () => {
 
     await exportBtn!.trigger("click");
     expect(mockToast.success).toHaveBeenCalledWith("CSV exported successfully.");
+    expect(global.URL.revokeObjectURL).toHaveBeenCalledWith("blob:test");
   });
 });

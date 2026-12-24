@@ -18,7 +18,7 @@ import type { CupUiConnectionState, CupUiStateSnapshot } from './cupConnectionSt
 import type { CupMicMode } from './cupTalkButton';
 import { translateCup } from './cupI18n';
 
-export const CUP_APP_VERSION = '1.0.0';
+export const CUP_APP_VERSION = '0.9.0';
 export const CUP_PROTOCOL_VERSION = `Body Link v${PROTOCOL_VERSION_MAJOR}.${PROTOCOL_VERSION_MINOR}`;
 
 export interface CupListeningIndicatorInput {

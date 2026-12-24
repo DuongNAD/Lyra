@@ -283,6 +283,7 @@ const khongKiem = [] // trích dẫn không kết luận được (tên file mơ
 const deXuat = []    // gợi ý đổi toạ độ -> neo ký hiệu
 let total = 0
 let neoKyHieu = 0
+let boQuaNgoaiRepo = 0
 
 for (const abs of docs) {
   const relDoc = path.relative(ROOT, abs).replace(/\\/g, '/')
@@ -295,10 +296,13 @@ for (const abs of docs) {
       const [ca, file, startS, endS, sym] = m
       // Bỏ qua tự trích dẫn tài liệu (`docs/….md:12` hầu như không xuất hiện).
       if (file.endsWith('.md')) continue
-      total++
       const ctx = lines[i]?.trim().slice(0, 160)
       const { ds, ngoaiRepo } = ungVien(file)
-      if (ngoaiRepo) continue
+      if (ngoaiRepo) {
+        boQuaNgoaiRepo++
+        continue
+      }
+      total++
 
       // ── Neo ký hiệu ──────────────────────────────────────────────────────
       if (sym) {
@@ -447,7 +451,7 @@ const uncheckedByFile = Object.fromEntries(
 
 if (argv.includes('--json')) {
   console.log(JSON.stringify({
-    total, neoKyHieu, docs: docs.length,
+    total, neoKyHieu, boQuaNgoaiRepo, docs: docs.length,
     khongKiem: khongKiem.length, maxUnchecked, findings, deXuat: deXuat.length,
     frozenDocsSkipped, uncheckedByDoc, uncheckedByFile,
     // Vùng ngoài phạm vi kiểm. Đo để biết cổng KHÔNG thấy gì, không phải hạn
@@ -489,7 +493,8 @@ if (argv.includes('--json')) {
     console.log('  Chúng cần ghi rõ đường dẫn hoặc đổi sang neo ký hiệu bằng tay.')
   }
 } else {
-  console.log(`Đã quét ${docs.length} tài liệu, ${total} trích dẫn (${neoKyHieu} neo ký hiệu, ${total - neoKyHieu} toạ độ).\n`)
+  const ngoaiNote = boQuaNgoaiRepo > 0 ? `, bỏ qua ${boQuaNgoaiRepo} ngoài repo` : ''
+  console.log(`Đã quét ${docs.length} tài liệu, ${total} trích dẫn (${neoKyHieu} neo ký hiệu, ${total - neoKyHieu} toạ độ${ngoaiNote}).\n`)
 
   // Nói rõ phạm vi KHÔNG kiểm, ngay cạnh phạm vi có kiểm. Bản trước chỉ in
   // "đã bỏ qua N snapshot" — đúng nhưng không cho biết bỏ qua bao nhiêu trích

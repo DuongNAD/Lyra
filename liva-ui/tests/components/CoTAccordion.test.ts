@@ -32,8 +32,7 @@ describe('CoTAccordion.vue', () => {
   });
 
   it('advances elapsed timer while streaming is active', async () => {
-    vi.setSystemTime(1000);
-    const startTime = 1000;
+    const startTime = performance.now();
 
     const wrapper = mount(CoTAccordion, {
       props: {
@@ -49,6 +48,24 @@ describe('CoTAccordion.vue', () => {
     await wrapper.vm.$nextTick();
 
     expect(wrapper.find('[data-testid="cot-elapsed"]').text()).toBe('1.5s');
+  });
+
+  it('LD12-05: uses performance.now() origin matching startTime so elapsed is ~2.0s instead of ~56 years', async () => {
+    vi.setSystemTime(1_760_000_000_000);
+    vi.advanceTimersByTime(5_000);
+    const startTime = performance.now() - 2_000;
+
+    const wrapper = mount(CoTAccordion, {
+      props: {
+        thinking: 'Đang phân tích...',
+        isStreaming: true,
+        startTime,
+      },
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-testid="cot-elapsed"]').text()).toBe('2.0s');
+    wrapper.unmount();
   });
 
   it('toggles open/closed state on button click', async () => {

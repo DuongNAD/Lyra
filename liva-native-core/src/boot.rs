@@ -188,6 +188,19 @@ fn gpu_layers_theo_vram(vram_trong: u64, can: u64) -> u32 {
     99
 }
 
+fn non_empty_env_string(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn parse_maintenance_interval_secs(raw: Option<&str>, default: u64, min: u64, max: u64) -> u64 {
+    match raw.map(str::trim).and_then(|v| v.parse::<u64>().ok()) {
+        Some(v) if v >= min => v.min(max),
+        _ => default,
+    }
+}
+
 fn env_path(key: &str, mac_dinh: &str) -> String {
     crate::resolve_resource_path(&std::env::var(key).unwrap_or_else(|_| mac_dinh.to_string()))
         .to_string_lossy()
@@ -261,15 +274,20 @@ pub fn build_app_state() -> Result<Boot, BootError> {
     // `src-tauri/`) cho ba bản khác nhau cùng tồn tại. Người dùng thêm một liên
     // hệ rồi khởi động kiểu khác thì sổ danh bạ trống — không lỗi, không log.
     // Xem `crate::data_dir` để biết vì sao neo này khác bộ dò dùng cho model.
-    let db_path = std::env::var("LIVA_DB_PATH").unwrap_or_else(|_| {
-        crate::data_dir()
-            .join("agents")
-            .join("liva_core")
-            .join("structured_memory.sqlite")
-            .to_string_lossy()
-            .into_owned()
-    });
-    if let Some(parent) = std::path::Path::new(&db_path).parent() {
+    // LD25-03: bỏ qua `LIVA_DB_PATH` rỗng/chỉ gồm khoảng trắng để không mở DB tạm ẩn danh.
+    let db_path = non_empty_env_string(std::env::var("LIVA_DB_PATH").ok().as_deref())
+        .unwrap_or_else(|| {
+            crate::data_dir()
+                .join("agents")
+                .join("liva_core")
+                .join("structured_memory.sqlite")
+                .to_string_lossy()
+                .into_owned()
+        });
+    if let Some(parent) = std::path::Path::new(&db_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent).ok();
     }
 
@@ -464,10 +482,10 @@ pub fn build_app_state() -> Result<Boot, BootError> {
     let llm_handle = llm::LlmService::new(liva_llm::LlmActorHandle::new(llm_tx), llm_router);
 
     // Mặc định KHÔNG còn là đường dẫn tuyệt đối của máy dev: xem
-    // `crate::default_vault_path`. Trên máy người dùng, `E:\Project\LIVA\...` là
-    // một ổ đĩa không tồn tại, nên MCP khởi tạo xong là trỏ vào hư không.
-    let vault_path = std::env::var("LIVA_VAULT_PATH")
-        .unwrap_or_else(|_| crate::default_vault_path().to_string_lossy().into_owned());
+    // `crate::default_vault_path`. LD25-03: bỏ qua `LIVA_VAULT_PATH` rỗng/khoảng trắng
+    // để tránh biến CWD thành thư mục gốc của MCP và Telegram `/ls`, `/cat`.
+    let vault_path = non_empty_env_string(std::env::var("LIVA_VAULT_PATH").ok().as_deref())
+        .unwrap_or_else(|| crate::default_vault_path().to_string_lossy().into_owned());
     let mcp_server = Arc::new(crate::mcp::server::NativeMcpServer::new(&vault_path));
 
     let vision_manager = crate::vision::VisionManager::new(
@@ -740,14 +758,18 @@ pub fn spawn_background_services(
     {
         let state = state.clone();
         tasks.push(tokio::spawn(async move {
-            let interval_secs = std::env::var("LIVA_IDLE_CHECK_INTERVAL_SECS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(60);
-            let idle_timeout_secs = std::env::var("LIVA_MODEL_IDLE_TIMEOUT_SECS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(300); // Default: 300s (5 minutes)
+            let interval_secs = parse_maintenance_interval_secs(
+                std::env::var("LIVA_IDLE_CHECK_INTERVAL_SECS").ok().as_deref(),
+                60,
+                1,
+                86_400,
+            );
+            let idle_timeout_secs = parse_maintenance_interval_secs(
+                std::env::var("LIVA_MODEL_IDLE_TIMEOUT_SECS").ok().as_deref(),
+                300,
+                1,
+                86_400,
+            );
             let timeout = std::time::Duration::from_secs(idle_timeout_secs);
 
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
@@ -779,11 +801,14 @@ pub fn spawn_background_services(
     {
         let state = state.clone();
         tasks.push(tokio::spawn(async move {
-            let interval_secs = std::env::var("LIVA_VLM_IDLE_CHECK_INTERVAL_SECS")
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .filter(|&s| s >= 1)
-                .unwrap_or(5);
+            let interval_secs = parse_maintenance_interval_secs(
+                std::env::var("LIVA_VLM_IDLE_CHECK_INTERVAL_SECS")
+                    .ok()
+                    .as_deref(),
+                5,
+                1,
+                86_400,
+            );
             let mut interval =
                 tokio::time::interval(std::time::Duration::from_secs(interval_secs));
             interval.tick().await; // Bỏ nhịp đầu lúc boot
@@ -835,10 +860,14 @@ pub fn spawn_background_services(
     {
         let db = state.db.clone();
         tasks.push(tokio::spawn(async move {
-            let interval_secs = std::env::var("LIVA_WAL_CHECKPOINT_INTERVAL_SECS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(900); // Default: 15 minutes
+            let interval_secs = parse_maintenance_interval_secs(
+                std::env::var("LIVA_WAL_CHECKPOINT_INTERVAL_SECS")
+                    .ok()
+                    .as_deref(),
+                900,
+                1,
+                86_400,
+            );
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
             interval.tick().await; // Skip first tick so we don't checkpoint immediately at startup
 
@@ -1276,5 +1305,33 @@ mod tests {
                 | llm::VlmUnloadOutcome::AlreadyUnloaded
                 | llm::VlmUnloadOutcome::SkippedByGovernor
         ));
+    }
+
+    #[test]
+    fn ld25_03_05_non_empty_env_and_maintenance_interval_bounds() {
+        assert_eq!(non_empty_env_string(None), None);
+        assert_eq!(non_empty_env_string(Some("")), None);
+        assert_eq!(non_empty_env_string(Some("   \t\n ")), None);
+        assert_eq!(
+            non_empty_env_string(Some("  /tmp/liva.sqlite  ")),
+            Some("/tmp/liva.sqlite".to_string())
+        );
+
+        assert_eq!(
+            parse_maintenance_interval_secs(Some("0"), 60, 1, 86_400),
+            60
+        );
+        assert_eq!(
+            parse_maintenance_interval_secs(Some(" 0 "), 900, 1, 86_400),
+            900
+        );
+        assert_eq!(
+            parse_maintenance_interval_secs(Some("18446744073709551615"), 60, 1, 86_400),
+            86_400
+        );
+        assert_eq!(
+            parse_maintenance_interval_secs(Some(" 120 "), 60, 1, 86_400),
+            120
+        );
     }
 }
