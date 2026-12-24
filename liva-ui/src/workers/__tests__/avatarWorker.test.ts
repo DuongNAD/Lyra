@@ -449,6 +449,23 @@ describe('avatarWorker.ts', () => {
       expect(spheres).toEqual(['hình cầu lúc nghỉ', 'hình cầu lúc nghỉ']);
     });
 
+    it('vòng vẽ dừng giữa lúc quét (cửa sổ bị che) thì hết giờ vẫn đổi xong', async () => {
+      const first = latestVrm;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const done = dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath: '/b.vrm' });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(disposed(first)).toBe(false);
+        expect(loads()).toBe(1);
+        await vi.advanceTimersByTimeAsync(4000);
+        await done;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(disposed(first)).toBe(true);
+      expect(loads()).toBe(2);
+    });
+
     it('bộ mới hỏng lúc chuẩn bị thì người cũ vẫn đứng đó, báo lỗi một lần, lần sau vẫn đổi được', async () => {
       const first = latestVrm;
       mockCompileAsync?.mockRejectedValueOnce(new Error('shader hỏng'));
