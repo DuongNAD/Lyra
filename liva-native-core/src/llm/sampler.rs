@@ -1,5 +1,6 @@
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::{LlamaToken, logit_bias::LlamaLogitBias};
 
 /// Chuỗi sampler: grammar GBNF (gốc `root`) rồi greedy.
 pub fn create_grammar_sampler(model: &LlamaModel, grammar: &str) -> Result<LlamaSampler, String> {
@@ -8,18 +9,36 @@ pub fn create_grammar_sampler(model: &LlamaModel, grammar: &str) -> Result<Llama
 }
 
 pub fn create_sampler(temperature: f32, top_p: f32) -> LlamaSampler {
+    LlamaSampler::chain_simple(standard_steps(temperature, top_p))
+}
+
+/// Như [`create_sampler`] nhưng không bao giờ chọn `banned`.
+pub fn create_sampler_without(
+    model: &LlamaModel,
+    banned: LlamaToken,
+    temperature: f32,
+    top_p: f32,
+) -> LlamaSampler {
+    let ban = LlamaSampler::logit_bias(
+        model.n_vocab(),
+        &[LlamaLogitBias::new(banned, f32::NEG_INFINITY)],
+    );
+    LlamaSampler::chain_simple(std::iter::once(ban).chain(standard_steps(temperature, top_p)))
+}
+
+fn standard_steps(temperature: f32, top_p: f32) -> [LlamaSampler; 5] {
     // Standard sampler parameters
     let top_k = 40;
     let min_p = 0.05;
     let seed = rand::random::<u32>();
 
-    LlamaSampler::chain_simple([
+    [
         LlamaSampler::top_k(top_k),
         LlamaSampler::top_p(top_p, 1),
         LlamaSampler::min_p(min_p, 1),
         LlamaSampler::temp(temperature),
         LlamaSampler::dist(seed),
-    ])
+    ]
 }
 
 #[allow(dead_code)]
