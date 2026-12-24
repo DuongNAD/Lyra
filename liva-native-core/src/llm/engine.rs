@@ -7,6 +7,7 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::mtmd::{
     MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText, mtmd_default_marker,
 };
+use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
@@ -1112,6 +1113,7 @@ pub const TOOL_SELECTION_MAX_TOKENS: usize = 256;
 pub const THINK_TOKENS_DEFAULT: usize = 160;
 
 const THINK_OPEN: &str = "<|channel>thought\n";
+const THINK_CHANNEL: &str = "<|channel>";
 const THINK_CLOSE: &str = "<channel|>";
 /// Mồi cho phần nghĩ ngắn lại. Không có câu này thì model viết dàn ý dài và hết phần được nghĩ
 /// trước khi tính xong.
@@ -1125,9 +1127,10 @@ pub fn think_tokens_from(env_value: Option<&str>) -> Option<usize> {
     (tokens > 0).then_some(tokens)
 }
 
-/// Phần được nghĩ của lượt này, `None` nếu câu không khó.
-pub fn think_budget_for(do_kho: crate::agent::graph::DoKho) -> Option<usize> {
-    (do_kho == crate::agent::graph::DoKho::Kho)
+/// Phần được nghĩ của lượt này. Chỉ câu phải tính mới được nghĩ: trên 216 câu thường ngày
+/// (24/12/2026), nghĩ trước câu giải thích hay câu soạn thảo không đúng hơn mà chậm thêm 1,5 giây.
+pub fn think_budget_for(question: &str, do_kho: crate::agent::graph::DoKho) -> Option<usize> {
+    crate::agent::graph::can_nghi(question, do_kho)
         .then(|| think_tokens_from(std::env::var("LIVA_THINK_TOKENS").ok().as_deref()))
         .flatten()
 }
@@ -1142,6 +1145,9 @@ pub fn can_think() -> bool {
 #[derive(Debug, Clone, Copy)]
 struct Thinking {
     budget: usize,
+    /// Dấu mở phần nghĩ. Cấm model tự sinh: bị ép đóng rồi nó hay mở lại, và lượt đó không có
+    /// chữ nào cho người dùng.
+    open: LlamaToken,
     close: LlamaToken,
 }
 
@@ -1159,6 +1165,18 @@ impl Thinking {
         } else {
             sampled
         }
+    }
+}
+
+fn reply_sampler(
+    model: &LlamaModel,
+    thinking: Option<Thinking>,
+    temperature: f32,
+    top_p: f32,
+) -> LlamaSampler {
+    match thinking {
+        Some(t) => super::sampler::create_sampler_without(model, t.open, temperature, top_p),
+        None => super::sampler::create_sampler(temperature, top_p),
     }
 }
 
@@ -2117,9 +2135,12 @@ impl LlamaRouterManager {
         let (Some(budget), Some(engine), true) = (budget, self.engine.as_ref(), can_think()) else {
             return prompt;
         };
-        let close = match engine.model.str_to_token(THINK_CLOSE, AddBos::Never) {
-            Ok(tokens) if tokens.len() == 1 => tokens[0],
-            _ => return prompt,
+        let marker = |text| match engine.model.str_to_token(text, AddBos::Never) {
+            Ok(tokens) if tokens.len() == 1 => Some(tokens[0]),
+            _ => None,
+        };
+        let (Some(open), Some(close)) = (marker(THINK_CHANNEL), marker(THINK_CLOSE)) else {
+            return prompt;
         };
         let opened = format!("{prompt}{THINK_OPEN}{THINK_HINT}");
         let fits = engine
@@ -2130,7 +2151,11 @@ impl LlamaRouterManager {
             return prompt;
         }
         self.request_max_tokens = self.request_max_tokens.map(|cap| cap + budget);
-        self.thinking = Some(Thinking { budget, close });
+        self.thinking = Some(Thinking {
+            budget,
+            open,
+            close,
+        });
         opened
     }
 
@@ -2713,8 +2738,8 @@ impl LlamaRouterManager {
         let token_limit =
             max_new_tokens(self.n_ctx, prompt_tokens_len, env_max_tokens(), request_cap);
 
-        let mut sampler =
-            grammar_sampler.unwrap_or_else(|| super::sampler::create_sampler(temperature, top_p));
+        let mut sampler = grammar_sampler
+            .unwrap_or_else(|| reply_sampler(&engine.model, thinking, temperature, top_p));
         let mut decoder = encoding_rs::UTF_8.new_decoder();
         let mut response_text = String::with_capacity(1024);
         let mut raw_response_bytes = 0usize;
@@ -2924,7 +2949,7 @@ impl LlamaRouterManager {
         let token_limit =
             max_new_tokens(self.n_ctx, prompt_tokens_len, env_max_tokens(), request_cap);
 
-        let mut sampler = super::sampler::create_sampler(temperature, top_p);
+        let mut sampler = reply_sampler(&engine.model, thinking, temperature, top_p);
         let mut decoder = encoding_rs::UTF_8.new_decoder();
         let mut response_text = String::with_capacity(1024);
         let mut raw_response_bytes = 0usize;
@@ -3976,7 +4001,11 @@ mod tests {
     #[test]
     fn phan_nghi_luon_dong_truoc_khi_het_luot() {
         let (word, end, close) = (LlamaToken(1), LlamaToken(2), LlamaToken(3));
-        let t = Thinking { budget: 10, close };
+        let t = Thinking {
+            budget: 10,
+            open: LlamaToken(4),
+            close,
+        };
         assert_eq!(t.steer(word, false, true, 9), word);
         assert_eq!(t.steer(word, false, true, 10), close);
         // Model kết thúc lượt khi còn đang nghĩ thì người dùng không nghe được gì.
@@ -3993,7 +4022,7 @@ mod tests {
         assert_eq!(think_tokens_from(Some(" 80 ")), Some(80));
         assert_eq!(think_tokens_from(Some("0")), None);
         assert_eq!(think_tokens_from(Some("abc")), Some(THINK_TOKENS_DEFAULT));
-        assert_eq!(think_budget_for(DoKho::Thuong), None);
+        assert_eq!(think_budget_for("Chào bạn", DoKho::Kho), None);
     }
 
     #[test]

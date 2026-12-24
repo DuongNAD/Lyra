@@ -711,6 +711,7 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                 let as_gen = Arc::clone(&as_val);
                 let tracker_gen = tracker.clone();
                 let cue = thinking_phrase(&user_text);
+                let think_budget = crate::llm::engine::think_budget_for(&user_text, do_kho);
                 let gen_res = tokio::task::spawn_blocking(move || {
                     // N2-T5 / K278: Giao vé huỷ đã cấp cho luồng sinh để `GeneratingGuard::enter`
                     // kế thừa đúng vé của lượt thoại, đồng thời kiểm vé ngay sau khi lấy khoá.
@@ -735,7 +736,7 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                         );
                     }
                     let _ = model_tx.send(llm.current_model_path.to_string_lossy().to_string());
-                    llm.think_budget = crate::llm::engine::think_budget_for(do_kho);
+                    llm.think_budget = think_budget;
                     if llm.think_budget.is_some() && crate::llm::engine::can_think() {
                         // Nghĩ mất hơn một giây; nói trước một câu để người nghe biết Lyra đã
                         // nghe. Câu này không vào lịch sử, để model không bắt chước.

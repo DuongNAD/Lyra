@@ -1135,6 +1135,7 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
     // N14 / K264: Trần token sinh lấy từ payload (`max_tokens`/`maxTokens`), nếu thiếu
     // đọc từ `LivaConfig` (`ai.maxTokens`), chỉ về `None` khi cả hai đều thiếu hoặc sai.
     let request_cap = gen_params.max_tokens;
+    let think_budget = llm::engine::think_budget_for(&last_user_text, do_kho);
     let completion_res = tokio::task::spawn_blocking(move || {
         let _ticket_scope = llm::engine::adopt_turn_ticket(turn_ticket);
         let mut llm_manager = router.blocking_lock();
@@ -1144,7 +1145,7 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
             tracing::warn!("[AutoSwap] Tráo model thất bại, dùng model hiện có nếu còn: {e}");
         }
         let _ = model_tx.send(llm_manager.current_model_path.to_string_lossy().to_string());
-        llm_manager.think_budget = llm::engine::think_budget_for(do_kho);
+        llm_manager.think_budget = think_budget;
         log_chat_prompt_budget(
             &llm_manager,
             &slices_for_inference,

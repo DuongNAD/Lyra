@@ -225,6 +225,7 @@ impl StateGraph {
     }
 }
 
+mod can_tinh;
 mod clock;
 mod complexity;
 mod complexity_e5;
@@ -234,6 +235,7 @@ mod memory_scope;
 mod pipeline;
 pub(crate) mod turn_record;
 
+pub use can_tinh::can_nghi;
 pub use complexity::{
     COMPLEX_ABSOLUTE_THRESHOLD, ComplexityCentroids, DEFAULT_ROUTING_THRESHOLD, DoKho,
     EMBEDDING_DIM, RoutingTier, phan_loai_do_kho, phan_loai_do_kho_with_embedder, route_llm,
