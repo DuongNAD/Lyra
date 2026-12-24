@@ -1450,6 +1450,12 @@ fn hear_name(
     Ok(heard)
 }
 
+/// Tên nghe trong một khúc cắt phải rõ hơn mức thường chừng này. Khúc cắt giữa câu rồi đệm tiếng nền
+/// thì chữ giữa câu trông như đứng sau khoảng lặng: "hôm nay lại ra đường" thành "hây lai ra".
+/// Đo 25/12/2026: 256 câu gần âm nhận nhầm 41 còn 28, 72 câu gọi vẫn nhận 62, 223 câu gọi kèm câu hỏi
+/// liền sau từ 177 còn 170.
+const CROP_MARGIN: f32 = 2.0;
+
 /// Trong clip còn có tiếng người khác: nghe riêng từng khúc ngắn trượt dọc clip.
 fn hear_name_among_voices(
     stt: &mut crate::stt::SttManager,
@@ -1465,6 +1471,13 @@ fn hear_name_among_voices(
             return Ok(None);
         };
         let Some(end) = heard.name_end else { continue };
+        if heard.margin < CROP_MARGIN {
+            tracing::info!(
+                margin = heard.margin,
+                "Khúc cắt nghe chưa đủ rõ tên gọi, bỏ qua"
+            );
+            continue;
+        }
         let end = usize::try_from(origin + end as isize)
             .unwrap_or(0)
             .min(audio.len());
@@ -1856,7 +1869,7 @@ mod tests {
 
     /// Bộ nghe giả như Parakeet thật: có tiếng người khác trong clip thì không ra tên, nghe riêng khúc
     /// tiếng gọi (to nhất) thì ra.
-    struct LostAmongVoices(Arc<Mutex<Vec<usize>>>);
+    struct LostAmongVoices(Arc<Mutex<Vec<usize>>>, f32);
     impl crate::stt::ParakeetRecognizer for LostAmongVoices {
         fn transcribe(&mut self, _: &[f32]) -> Result<String, String> {
             Ok("mở nhạc đi".to_string())
@@ -1872,6 +1885,7 @@ mod tests {
                     text: "Hey Lyra".to_string(),
                     command_at: None,
                     name_end: Some(at + 12_800),
+                    margin: self.1,
                 },
                 _ => "mở nhạc đi".to_string().into(),
             })
@@ -1889,16 +1903,17 @@ mod tests {
     #[test]
     fn name_is_found_between_other_voices() {
         let part = |secs: f32, level: f32| vec![level; (secs * 16_000.0) as usize];
-        let hear = |audio: &[f32], still_talking| {
+        let hear_at = |audio: &[f32], still_talking, margin| {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let mut stt = crate::stt::SttManager::new("models/khong-ton-tai");
-            stt.install_parakeet_for_test(Box::new(LostAmongVoices(Arc::clone(&calls))));
+            stt.install_parakeet_for_test(Box::new(LostAmongVoices(Arc::clone(&calls), margin)));
             let heard = hear_name(&mut stt, audio, still_talking)
                 .unwrap()
                 .unwrap_or_default();
             let calls = calls.lock().unwrap().len();
             (heard, calls)
         };
+        let hear = |audio: &[f32], still_talking| hear_at(audio, still_talking, CROP_MARGIN);
 
         // TV 1,5 s, nghỉ, gọi 0,8 s, nghỉ.
         let tv_then_name = [
@@ -1918,6 +1933,14 @@ mod tests {
         // Gọi tên rồi hết clip: không có câu lệnh.
         let (heard, _) = hear(&tv_then_name[..44_000], false);
         assert_eq!((heard.text.as_str(), heard.command_at), ("Hey Lyra", None));
+
+        // Khúc cắt nghe mập mờ thì bỏ, còn nghe cả clip mà ra cùng mức đó thì vẫn nhận.
+        for still_talking in [false, true] {
+            let (heard, _) = hear_at(&tv_then_name, still_talking, CROP_MARGIN - 0.1);
+            assert_ne!(heard.text, "Hey Lyra", "{still_talking}");
+        }
+        let (heard, _) = hear_at(&tv_then_name[24_000..], false, 0.0);
+        assert_eq!(heard.text, "Hey Lyra");
 
         // Chỉ có TV: không có tên, và số lần nghe có hạn.
         let (heard, calls) = hear(&part(3.0, 0.1), false);

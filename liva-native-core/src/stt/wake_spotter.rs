@@ -48,19 +48,28 @@ const QUIET_FRAMES: usize = 4;
 /// Đo 24/12/2026 trên 72 câu gọi (6 câu giọng thật, còn lại giọng máy Việt và Anh) và 256 câu nói
 /// thường cố ý chọn gần âm: thêm ba cụm "hây lai rà", "hây li ra", "hê li ra" thì nhận 62 câu gọi, nhận
 /// nhầm 19 câu thường.
+///
+/// "Lai ra ơi" chặt hơn: 25/12/2026 Lyra tự thức hai lần trong 45 phút, cả hai do cụm này ở -7,3 và
+/// -7,5. Siết về -5,5 thì câu "Lai ra ơi" đọc bằng giọng máy tụt từ 3/8 còn 2/8,
+/// "Hây lai ra ơi" từ 10/10 còn 9/10, "Hây lai ra" không đổi.
 const PHRASES: &[(&str, &[Spellings], f32)] = &[
     ("hây lai ra", &[HEY, LY, RA], -8.0),
     ("hây lai rà", &[HEY, LAI, RA_LOAI], -8.0),
     ("hây li ra", &[HEY, LI, RA], -6.0),
     ("hê li ra", &[HE, LI, RA_SAU_LI], -4.0),
-    ("lai ra ơi", &[LY, RA, OI], -8.0),
+    ("lai ra ơi", &[LY, RA, OI], -5.5),
     ("chào lai ra", &[CHAO, LY, RA], -8.0),
 ];
+
+/// Trượt ngưỡng không quá chừng này thì ghi log, để biết vì sao phải gọi lần hai.
+const NEAR_MISS: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WakeHit {
     pub phrase: &'static str,
     pub score: f32,
+    /// Điểm vượt ngưỡng bao nhiêu, lấy theo cụm vượt nhiều nhất.
+    pub margin: f32,
     /// Khung ngay sau cụm.
     pub end: usize,
 }
@@ -141,20 +150,36 @@ impl WakeSpotter {
         };
         let blank = vocab_size - 1;
         let start = quiet_starts(rows.iter().map(|(row, best)| row[blank] >= *best));
-        self.phrases
+        let hits: Vec<WakeHit> = self
+            .phrases
             .iter()
             .map(|p| {
                 let (score, end) = phrase_score(&p.words, start.clone(), blank, &at);
                 WakeHit {
                     phrase: p.name,
                     score,
+                    margin: score - p.threshold,
                     end,
                 }
             })
-            .zip(&self.phrases)
-            .filter(|(hit, p)| hit.score >= p.threshold)
-            .map(|(hit, _)| hit)
+            .collect();
+        let clearest = hits.iter().max_by(|a, b| a.margin.total_cmp(&b.margin))?;
+        let found = hits
+            .iter()
+            .filter(|hit| hit.margin >= 0.0)
             .max_by(|a, b| a.score.total_cmp(&b.score))
+            .map(|hit| WakeHit {
+                margin: clearest.margin,
+                ..*hit
+            });
+        if found.is_none() && clearest.margin >= -NEAR_MISS {
+            tracing::info!(
+                score = clearest.score,
+                phrase = clearest.phrase,
+                "Suýt nghe ra tên gọi"
+            );
+        }
+        found
     }
 
     /// Khung có âm đầu tiên của câu lệnh nói liền sau tên gọi ("Hây lai ra, mở nhạc đi"). Phải có từ
@@ -302,6 +327,29 @@ mod tests {
         ] {
             assert_eq!(after(&with(rest)), None, "{rest:?}");
         }
+    }
+
+    /// "Lai ra ơi" nghe mập mờ thì bỏ, còn "hây lai ra" cùng mức đó vẫn nhận.
+    #[test]
+    fn lai_ra_oi_phai_nghe_ro_hon_hay_lai_ra() {
+        let blurred = |pieces: &[&str], loss: f32| {
+            let mut f = frames(pieces);
+            let v = VOCAB.len() + 1;
+            let last = pieces.len() - 1;
+            let id = VOCAB.iter().position(|x| x == &pieces[last]).unwrap();
+            f[last * v + id] = -loss;
+            f[last * v + v - 1] = 0.0;
+            spotter().detect(&f, pieces.len(), v)
+        };
+        let phrase = |hit: Option<WakeHit>| hit.map(|hit| hit.phrase);
+        let near = blurred(&["▁lại", "▁ra", "▁ơi"], 5.0);
+        assert_eq!(phrase(near), Some("lai ra ơi"));
+        assert!((near.unwrap().margin - 0.5).abs() < 0.01, "{near:?}");
+        assert_eq!(phrase(blurred(&["▁lại", "▁ra", "▁ơi"], 7.0)), None);
+        assert_eq!(
+            phrase(blurred(&["▁h", "ây", "▁l", "ai", "▁ra"], 7.0)),
+            Some("hây lai ra")
+        );
     }
 
     /// "Lại ra ngoài mua cà phê" là câu nói thường (C16), không được coi là gọi tên.

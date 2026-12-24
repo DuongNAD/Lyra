@@ -41,6 +41,8 @@ pub struct WakeHeard {
     pub command_at: Option<usize>,
     /// Mẫu ngay sau tên gọi, khi nghe ra tên theo âm.
     pub name_end: Option<usize>,
+    /// Tên nghe rõ hơn mức tối thiểu bao nhiêu; chỉ có nghĩa khi có `name_end`.
+    pub margin: f32,
 }
 
 impl From<String> for WakeHeard {
@@ -373,6 +375,7 @@ impl ParakeetVi {
                 command_at: command
                     .map(|first| quietest_point(samples, hit.end * frame, (first + 1) * frame)),
                 name_end: Some((hit.end * frame).min(samples.len())),
+                margin: hit.margin,
             });
         }
         let decoded = ctc_decode_with_stats(&self.vocab, &logprobs, out_t, vocab_size);
