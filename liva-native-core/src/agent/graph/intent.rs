@@ -511,11 +511,12 @@ const TU_DOI_DO: [&str; 6] = ["mặc", "đổi", "nổi", "thay", "trở", "quay
 /// Từ được đứng trước [`TU_DOI_DO`] trong câu bảo Lyra thay đồ. Có từ ngoài bảng thì câu đang kể chuyện
 /// khác ("hôm qua mẹ mặc áo dài", "nhắc tôi thay bộ lọc"). Tên Lyra có cả các kiểu nghe nhầm.
 #[rustfmt::skip]
-const TU_TRUOC_DOI_DO: [&str; 59] = [
+const TU_TRUOC_DOI_DO: [&str; 60] = [
     "lyra", "laira", "lai", "lay", "lại", "ra", "lyla", "em", "bạn", "cậu", "hey", "hây", "ê", "này", "nào", "à", "ừ",
     "ờ", "ok", "oke", "okay", "được", "rồi", "vậy", "thế", "thôi", "giờ", "bây", "hãy", "thử", "đi",
     "lên", "luôn", "giúp", "hộ", "cho", "xem", "nhìn", "thấy", "muốn", "thích", "có", "thể", "hôm", "nay",
     "sắp", "tới", "đến", "trời", "lạnh", "noel", "nô", "en", "giáng", "sinh", "tôi", "mình", "tớ", "anh",
+    "là",
 ];
 
 const NGUOI_NOI: [&str; 4] = ["tôi", "mình", "tớ", "anh"];
@@ -774,6 +775,7 @@ mod tests {
             ("Lay ra mặc áo nôen", "áo nôen"),
             ("Nổi bộ khác đi.", "bộ khác đi"),
             ("hôm nay Noel, mặc đồ Noel đi em", "đồ noel đi em"),
+            ("Lyra ơi giờ là Noel rồi mặc đồ Noel đi", "đồ noel đi"),
             (
                 "mặc thử cái áo gió cho mình xem",
                 "thử cái áo gió cho mình xem",
