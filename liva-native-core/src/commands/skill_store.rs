@@ -72,58 +72,56 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
             let query = payload
                 .get("query")
                 .and_then(Value::as_str)
-                .ok_or("Thiếu 'query'.")?;
+                .ok_or("Thiếu 'query'.")?
+                .to_string();
             let top_k = payload
                 .get("topK")
                 .and_then(Value::as_u64)
                 .unwrap_or(5)
                 .clamp(1, 50) as usize;
             let root = skills_root();
-            let entries = skills::load_skill_tree(&root)?;
-            let ids: Vec<String> = entries.iter().map(|skill| skill.skill_id.clone()).collect();
             let db = state.db.clone();
-            let ids_clone = ids.clone();
-            let tallies = tokio::task::spawn_blocking(move || {
-                skills::SkillStore::new(&db).signal_tallies(&ids_clone)
-            })
-            .await
-            .map_err(|e| format!("Blocking task panicked: {e}"))??;
-            let penalties: Vec<f32> = entries
-                .iter()
-                .map(|skill| {
-                    tallies
-                        .get(&skill.skill_id)
-                        .map(|tally| tally.hinh_phat())
-                        .unwrap_or(0.0)
-                })
-                .collect();
+            let engine_opt = state.embedder.clone();
+            tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let entries = skills::load_skill_tree(&root)?;
+                let ids: Vec<String> = entries.iter().map(|skill| skill.skill_id.clone()).collect();
+                let tallies = skills::SkillStore::new(&db).signal_tallies(&ids)?;
+                let penalties: Vec<f32> = entries
+                    .iter()
+                    .map(|skill| {
+                        tallies
+                            .get(&skill.skill_id)
+                            .map(|tally| tally.hinh_phat())
+                            .unwrap_or(0.0)
+                    })
+                    .collect();
 
-            let ranked = {
-                let engine_opt = state.embedder.clone();
-                skills::rank_skills_with_prior(
+                let ranked = skills::rank_skills_with_prior(
                     &entries,
-                    query,
+                    &query,
                     engine_opt
                         .as_deref()
                         .map(|e| e as &dyn crate::llm::tool_calling::ToolEmbedder),
                     top_k,
                     &penalties,
-                )
-            };
-            Ok(json!({
-                "query": query,
-                "reranked": ranked.first().is_some_and(|result| result.cosine.is_some()),
-                "priorApplied": ranked.iter().any(|result| result.hinh_phat > 0.0),
-                "results": ranked.iter().map(|result| json!({
-                    "skillId": entries[result.index].skill_id,
-                    "name": entries[result.index].name,
-                    "description": entries[result.index].description,
-                    "bm25": result.bm25,
-                    "cosine": result.cosine,
-                    "relevanceRank": result.rank_lien_quan,
-                    "qualityPenalty": result.hinh_phat,
-                })).collect::<Vec<_>>(),
-            }))
+                );
+                Ok(json!({
+                    "query": query,
+                    "reranked": ranked.first().is_some_and(|result| result.cosine.is_some()),
+                    "priorApplied": ranked.iter().any(|result| result.hinh_phat > 0.0),
+                    "results": ranked.iter().map(|result| json!({
+                        "skillId": entries[result.index].skill_id,
+                        "name": entries[result.index].name,
+                        "description": entries[result.index].description,
+                        "bm25": result.bm25,
+                        "cosine": result.cosine,
+                        "relevanceRank": result.rank_lien_quan,
+                        "qualityPenalty": result.hinh_phat,
+                    })).collect::<Vec<_>>(),
+                }))
+            })
+            .await
+            .map_err(|e| format!("Blocking task panicked: {e}"))?
         }
 
         "skills:signal" => {
@@ -217,7 +215,11 @@ pub async fn handle(state: Arc<AppState>, command: &str, payload: Value) -> Resu
 
         "skills:pin_ids" => {
             let root = skills_root();
-            let (pinned, skipped) = skills::pin_skill_ids(&root)?;
+            let root_clone = root.clone();
+            let (pinned, skipped) =
+                tokio::task::spawn_blocking(move || skills::pin_skill_ids(&root_clone))
+                    .await
+                    .map_err(|e| format!("Blocking task panicked: {e}"))??;
             Ok(json!({
                 "root": root.display().to_string(),
                 "pinned": pinned,
