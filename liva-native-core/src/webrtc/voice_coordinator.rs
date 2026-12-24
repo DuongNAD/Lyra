@@ -899,8 +899,7 @@ impl VoiceCoordinator {
             move |audio_for_stt| async move {
                 let transcript = tokio::task::spawn_blocking(move || {
                     let mut stt = state_probe.stt.blocking_lock();
-                    stt.transcribe_for_wake(&audio_for_stt)
-                        .map(|heard| (heard, audio_for_stt))
+                    hear_name(&mut stt, &audio_for_stt).map(|heard| (heard, audio_for_stt))
                 })
                 .await;
 
@@ -939,7 +938,8 @@ impl VoiceCoordinator {
         FutStt: std::future::Future<Output = Option<String>>,
     {
         const WAKE_PROBE_MIN_SECS: f32 = 0.3;
-        const WAKE_PROBE_MAX_SECS: f32 = 4.0;
+        // Gọi tên rồi hỏi liền một hơi: widget cắt tối đa 9 s nói cộng đoạn đệm đầu; lớp vỏ chặn ở 10 s.
+        const WAKE_PROBE_MAX_SECS: f32 = 10.0;
 
         let duration_secs = samples.len() as f32 / 16_000.0;
         if !(WAKE_PROBE_MIN_SECS..=WAKE_PROBE_MAX_SECS).contains(&duration_secs) {
@@ -974,7 +974,7 @@ impl VoiceCoordinator {
                     .map_err(|_| "WakeGate lock poisoned".to_string())?;
                 let uses_model = gate.uses_model();
                 let best_score = if uses_model {
-                    score_clip(&mut gate, &samples)
+                    score_clip(&mut gate, wake_head(&samples))
                 } else {
                     None
                 };
@@ -1387,6 +1387,31 @@ fn build_turn_arbitration_payload(
     })
 }
 
+/// Tên gọi nằm ở đầu câu, nên chỉ nghe từng này để tìm tên: người khác nói dài trong phòng không tốn
+/// thêm máy.
+const WAKE_HEAD_SAMPLES: usize = 4 * 16_000;
+
+fn wake_head(audio: &[f32]) -> &[f32] {
+    &audio[..audio.len().min(WAKE_HEAD_SAMPLES)]
+}
+
+/// Nghe phần đầu để tìm tên. Trúng tên mà phần đầu chưa thấy câu lệnh, trong khi câu còn dài, thì
+/// nghe cả câu để tìm chỗ câu lệnh bắt đầu.
+fn hear_name(
+    stt: &mut crate::stt::SttManager,
+    audio: &[f32],
+) -> Result<Option<crate::stt::WakeHeard>, String> {
+    let head = wake_head(audio);
+    let heard = stt.transcribe_for_wake(head)?;
+    let name_only = heard
+        .as_ref()
+        .is_some_and(|h| h.command_at.is_none() && h.text == crate::stt::parakeet::WAKE_TRANSCRIPT);
+    if name_only && head.len() < audio.len() {
+        return stt.transcribe_for_wake(audio);
+    }
+    Ok(heard)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1725,6 +1750,35 @@ mod tests {
                 coordinator.wake_gate.lock().unwrap().is_awake(),
                 fed,
                 "{text} {command_at:?}"
+            );
+        }
+    }
+
+    /// "Hey Laira, hôm nay ở Đà Nẵng bao nhiêu độ" nói liền một hơi dài hơn 4 giây: vẫn phải nhận tên,
+    /// và câu lệnh lấy từ cả câu chứ không phải từ 4 giây đầu.
+    #[tokio::test]
+    async fn wake_probe_keeps_a_long_sentence_said_in_one_breath() {
+        use crate::stt::{WakeHeard, test_support::manager_hearing};
+        use crate::wake::{WakeGate, WakeMode};
+
+        for (secs, command_at, matched) in [(8, 90_000, true), (11, 90_000, false)] {
+            let (stt, _) = manager_hearing(WakeHeard {
+                text: "Hey Lyra".to_string(),
+                command_at: Some(command_at),
+            });
+            let coordinator =
+                VoiceCoordinator::new(state_with_stt(stt), "wake-long".to_string()).await;
+            *coordinator.wake_gate.lock().unwrap() =
+                WakeGate::for_mode_for_test(WakeMode::AsrPrefix, 0.58);
+            let resp = coordinator
+                .evaluate_wake_probe(1, vec![0.0; secs * 16_000])
+                .await
+                .unwrap();
+            assert_eq!(resp.matched, matched, "{secs} s");
+            assert_eq!(
+                coordinator.wake_gate.lock().unwrap().is_awake(),
+                matched,
+                "{secs} s: câu lệnh phải vào đường mic"
             );
         }
     }

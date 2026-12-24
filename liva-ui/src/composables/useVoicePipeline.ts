@@ -248,14 +248,10 @@ function initWorker(): Promise<boolean> {
       if (type === 'loaded') {
         const saved =
           typeof localStorage !== 'undefined' ? localStorage.getItem(WAKE_FLOOR_STORAGE_KEY) : null;
-        const initConfig = saved
-          ? {
-              speechFloor: clampWakeSpeechFloor(saved),
-              onsetFrames: 4,
-              hangoverFrames: 16,
-              prerollFrames: 16,
-            }
-          : { onsetFrames: 4, hangoverFrames: 16, prerollFrames: 16 };
+        // Khung mic dài 16 ms. Chờ lặng 480 ms mới coi là dứt câu: chờ 256 ms thì "Hey Laira, hôm nay…"
+        // bị chặt ngay sau tên và mấy chữ đầu của câu hỏi rơi mất trong lúc core còn đang xác minh.
+        const cut = { onsetFrames: 4, hangoverFrames: 30, prerollFrames: 16 };
+        const initConfig = saved ? { speechFloor: clampWakeSpeechFloor(saved), ...cut } : cut;
         wakeWordWorker?.postMessage({ type: 'init', data: { config: initConfig } });
       } else if (type === 'ready') {
         complete(Boolean(success));
