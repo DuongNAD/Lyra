@@ -1,0 +1,5 @@
+/* `!important` và `*`: các nút tự đặt `cursor: pointer`, con trỏ vẫn hiện khi nằm trên nút. */
+html.cup-cursor-hidden,
+html.cup-cursor-hidden * {
+  cursor: none !important;
+}

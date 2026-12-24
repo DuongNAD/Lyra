@@ -30,7 +30,13 @@ pub const CUP_MCP_CAPABILITY: &str = "mcp_2024_11_05";
 pub const MAX_CUP_MCP_IN_FLIGHT: usize = 16;
 pub const CUP_MCP_TOOL_PREFIX: &str = "cup_";
 pub const MAX_CUP_TOOL_NAME_LEN: usize = 64;
-pub const CUP_MCP_AUTO_TOOLS: &[&str] = &["cup_set_expression", "cup_set_led", "cup_get_status"];
+pub const CUP_MCP_SET_OUTFIT_TOOL: &str = "cup_set_outfit";
+pub const CUP_MCP_AUTO_TOOLS: &[&str] = &[
+    "cup_set_expression",
+    "cup_set_led",
+    CUP_MCP_SET_OUTFIT_TOOL,
+    "cup_get_status",
+];
 pub const CUP_MCP_TAKE_PHOTO_TOOL: &str = "cup_take_photo";
 
 /// Kiểm tra tên tool đến từ Body Link: bắt buộc tiền tố `cup_`, dài 5..=64, `[a-z0-9_]`.
@@ -42,7 +48,7 @@ pub fn is_valid_cup_tool_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// Từ khoá gợi ý truy hồi semantic cho 3 tool cốc v1 (`DEFAULT_TOP_K = 11`, `QD-M26-B7` Q1).
+/// Từ khoá gợi ý truy hồi semantic cho các tool cốc v1 (`DEFAULT_TOP_K = 11`, `QD-M26-B7` Q1).
 pub fn cup_retrieval_examples() -> &'static [(&'static str, &'static str)] {
     &[
         (
@@ -54,8 +60,12 @@ pub fn cup_retrieval_examples() -> &'static [(&'static str, &'static str)] {
             "đổi màu đèn LED cốc, bật tắt vòng LED WLED trên cốc, nháy đèn cốc, cup LED color",
         ),
         (
+            CUP_MCP_SET_OUTFIT_TOOL,
+            "thay đồ, đổi trang phục, mặc áo khác, mặc bộ Noel, đổi quần áo nhân vật, change outfit",
+        ),
+        (
             "cup_get_status",
-            "kiểm tra trạng thái cốc, nhiệt độ pin kết nối phần cứng cốc, cup hardware status",
+            "đang mặc bộ gì, có những bộ đồ nào, kiểm tra trạng thái cốc, nhiệt độ pin kết nối phần cứng cốc, cup hardware status",
         ),
     ]
 }
