@@ -13,9 +13,10 @@ const CHU_SO: [&str; 36] = [
 
 /// Số đứng sau các từ này là tên gọi hoặc ngày tháng, không phải số để tính.
 #[rustfmt::skip]
-const TRUOC_SO_GOI_TEN: [&str; 22] = [
+const TRUOC_SO_GOI_TEN: [&str; 24] = [
     "ngày", "tháng", "năm", "thứ", "lớp", "tầng", "quận", "phòng", "trang", "chương", "bài", "tiết",
     "số", "đời", "khoá", "khóa", "top", "anh", "chị", "bạn", "cô", "chú",
+    "lộ", "điều",
 ];
 
 /// "Trong hai câu", "in 3 sentences": độ dài câu trả lời, không phải dữ kiện.
@@ -36,12 +37,19 @@ const MO_DAU_NHO_VIEC: [&str; 11] = [
     "gọi", "nhắn", "hẹn", "nhắc", "ghi", "lưu", "bật", "tắt", "mở", "remind", "call",
 ];
 
-const CUM_HOI: [(&str, &str); 8] = [
+/// Chỉ gặp trong bài toán: câu ngắn, một con số, bị xếp là câu thường vẫn nên tính.
+const CUM_TOAN: [(&str, &str); 4] = [
+    ("xác", "suất"),
+    ("phương", "trình"),
+    ("nhiêu", "cách"),
+    ("nhị", "phân"),
+];
+
+const CUM_HOI: [(&str, &str); 7] = [
     ("bao", "nhiêu"),
     ("bao", "lâu"),
-    ("xác", "suất"),
+    ("bao", "xa"),
     ("còn", "lại"),
-    ("phương", "trình"),
     ("how", "many"),
     ("how", "much"),
     ("how", "long"),
@@ -87,10 +95,13 @@ pub fn can_nghi(question: &str, do_kho: DoKho) -> bool {
     }
 
     let kho = do_kho == DoKho::Kho;
+    let so = dem_so(&goc, &tu);
+    if so >= 1 && CUM_TOAN.iter().any(|&(a, b)| co_cap(a, b)) {
+        return true;
+    }
     if !kho && tu.len() < DAI_NHIEU_DU_KIEN {
         return false;
     }
-    let so = dem_so(&goc, &tu);
     let hoi_luong =
         CUM_HOI.iter().any(|&(a, b)| co_cap(a, b)) || (0..tu.len()).any(|i| tu_hoi_luong(&tu, i));
     // "Phải đặt báo thức mấy giờ" cần tính khi câu cho sẵn từ hai số.
@@ -104,7 +115,7 @@ fn tai(tu: &[String], i: Option<usize>) -> &str {
 fn tu_hoi_luong(tu: &[String], i: usize) -> bool {
     let (truoc, sau) = (tai(tu, i.checked_sub(1)), tai(tu, Some(i + 1)));
     match tu[i].as_str() {
-        "lãi" | "dư" | "total" | "calculate" => true,
+        "lãi" | "dư" | "total" | "calculate" | "percent" => true,
         "mấy" => sau != "giờ",
         "tính" => !SAU_TINH.contains(&sau) && !TRUOC_TINH.contains(&truoc),
         "tổng" => !SAU_TONG.contains(&sau),
@@ -159,6 +170,8 @@ mod tests {
             "Gieo hai con xúc xắc, xác suất tổng bằng bảy là bao nhiêu?",
             "I earn fifteen million a month and spend nine, how long until I have ninety?",
             "Hôm nay là thứ tư. Một trăm ngày nữa là thứ mấy?",
+            "Một xe chạy 45 cây số trong 50 phút, vậy một giờ rưỡi đi được bao xa?",
+            "A shirt costs 40 dollars after a 20 percent discount, what was the original price?",
             "Tôi ngủ lúc mười một giờ kém mười lăm tối, muốn ngủ đủ bảy tiếng rưỡi. Phải đặt báo thức mấy giờ?",
         ] {
             assert!(can_nghi(cau, DoKho::Kho), "{cau}");
@@ -186,6 +199,7 @@ mod tests {
             "Bảo anh Ba tính tiền điện tháng 5 giúp tôi",
             "Giải thích trong hai câu lãi kép là gì",
             "Phòng 302 còn trống không, giá bao nhiêu",
+            "Quốc lộ 1 dài bao nhiêu cây số",
             "How long is the Great Wall of China, answer in 2 or 3 sentences",
         ] {
             assert!(!can_nghi(cau, DoKho::Kho), "{cau}");
@@ -195,6 +209,11 @@ mod tests {
     #[test]
     fn cau_thuong_chi_nghi_khi_nhieu_du_kien() {
         assert!(!can_nghi("Chín nhân tám bằng bao nhiêu?", DoKho::Thuong));
+        assert!(!can_nghi("Có bao nhiêu cách nấu trứng?", DoKho::Kho));
+        assert!(can_nghi(
+            "Có bao nhiêu cách xếp sáu người vào một hàng?",
+            DoKho::Thuong
+        ));
         assert!(can_nghi(
             "Mua 3 ly cà phê giá 35 nghìn một ly và đưa tờ 200 nghìn thì được trả lại bao nhiêu?",
             DoKho::Thuong
