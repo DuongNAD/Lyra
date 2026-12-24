@@ -1,10 +1,11 @@
 ---
 title: "Thay đồ trên cốc (24/12/2026): vòng sáng quét, vuốt để đổi, tủ đồ nhiều bộ khác dáng"
 updated: 2026-12-24
-commit: eab7fe419
+commit: 4aa84d77c
 status: living
 covers:
   - liva-ui/src/utils/avatarOutfitScan.ts
+  - liva-ui/src/utils/avatarSharedTextures.ts
   - liva-ui/src/cup/cupWardrobe.ts
 ---
 
@@ -56,7 +57,20 @@ Khoảng cách dài nhất giữa hai khung khi đổi, trong Chrome trên Mac M
 
 Cột chip đồ hoạ đo sau khi lớp hạt nền trên Pi hạ còn 15 lần vẽ mỗi giây; trước đó đồ gốc tốn 63–66%. Số này dao động khoảng 10 điểm giữa các lần đo.
 
-Lúc đổi bộ vẫn còn khựng: khung lâu nhất 264–738 ms (lưới đầy đủ là 513–705 ms). Đây là phần phải làm tiếp.
+#### Khựng lúc đổi bộ
+
+Đo tối 24/12/2026 trên cùng màn, mỗi bản đổi năm lần liên tiếp, bộ nào cũng mặc lần đầu:
+
+| Bản | Khung lâu nhất mỗi lần đổi | Tổng các khung quá 60 ms, trung bình |
+|---|---|---|
+| Trước | 761, 87, 131, 142, 121 ms | 1.257 ms |
+| Sau | 129, 95, 78, 100, 128 ms | 520 ms |
+
+- Chín bộ đồ có ảnh tóc, mặt, phụ kiện giống nhau từng byte. Bộ mới dùng lại ảnh đã có trên chip đồ hoạ (`avatarSharedTextures.ts`), chỉ đẩy ảnh của riêng bộ đồ. Dựng bộ mới thì giữ nguyên các ảnh này, đừng nén lại.
+- Lần vẽ đầu three tính hình cầu bao của lưới gắn xương trên từng đỉnh, 110 ms trong một khung, chỉ để xếp thứ tự vẽ. Nay đặt sẵn hình cầu của lưới lúc nghỉ.
+- Dọn lưới của bộ mới chia ra nhiều khung.
+
+Khung 761 ms chỉ gặp một lần, ở lần đổi đầu sau khi mở trang; ép biên dịch lại chương trình vẽ không làm nó lặp lại, nên chưa rõ nguyên nhân. Phần còn lại chủ yếu là tính động tác cho thân mới, 40–60 ms mỗi động tác, chỉ xảy ra lần đầu mặc bộ đó; mặc lại chỉ còn một khung 71 ms.
 
 Giảm lưới chỉ gộp một đỉnh vào đỉnh cạnh nó và không gộp ngang đường nối của ảnh màu, nên đỉnh còn lại giữ nguyên màu, xương và pháp tuyến gốc. Cách giảm bằng Blender làm rách viền neon ở khuỷu tay Nashira nên không dùng.
 
@@ -77,6 +91,6 @@ Khung cảnh nền: ảnh tĩnh toàn màn tốn thêm khoảng 1% chip đồ ho
 
 ## Còn lại
 
-1. Bớt khựng lúc đổi bộ trên Pi (264–738 ms); đo thời gian từ lúc vuốt tới lúc quét.
+1. Tính sẵn động tác cho mọi bộ lúc cốc rảnh, để lần đầu mặc cũng không khựng; đo thời gian từ lúc bảo tới lúc quét.
 2. Đổi đồ bằng lời nói; tự chọn theo thời tiết và giờ.
 3. Các tệp nhân vật và trang phục nằm ngoài git (giấy phép), không vào bộ cài.
