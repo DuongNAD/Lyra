@@ -104,6 +104,7 @@ export type AvatarWorkerInbound =
   | { type: 'LOCOMOTION_TELEPORT'; x: number; y: number }
   | { type: 'LOCOMOTION_JUMP' }
   | { type: 'LOCOMOTION_STOP' }
+  | { type: 'SET_ROAM_RANGE'; range: { minX: number; maxX: number } | null }
   | { type: 'SET_DANGLE'; active: boolean; pointer?: { x: number; y: number } }
   | { type: 'PLAY_GESTURE'; name: GestureName; source?: GestureSource }
   | { type: 'SET_PENDING'; active: boolean }
@@ -555,6 +556,7 @@ export interface AvatarWorkerDisposeOptions {
 }
 
 export interface UseAvatarWorkerBridgeReturn extends Use3DModelReturn {
+  setRoamRange?: (range: { minX: number; maxX: number } | null) => void;
   // Enhanced Reactive State
   isSupported: Ref<boolean>;
   isWorkerActive: Ref<boolean>;
@@ -1212,6 +1214,7 @@ export function useAvatarWorkerBridge(
       if (avatarScale !== 0.45) {
         postToWorker({ type: 'SET_SCALE', scale: avatarScale });
       }
+      if (roamRange) postToWorker({ type: 'SET_ROAM_RANGE', range: roamRange });
       if (groundWeather) {
         postToWorker({ type: 'SET_GROUND', weather: groundWeather });
       }
@@ -1331,6 +1334,13 @@ export function useAvatarWorkerBridge(
       return;
     }
     postToWorker({ type: 'SET_SCALE', scale: avatarScale });
+  }
+
+  let roamRange: { minX: number; maxX: number } | null = null;
+
+  function setRoamRange(range: { minX: number; maxX: number } | null) {
+    roamRange = range ? { minX: range.minX, maxX: range.maxX } : null;
+    if (isWorkerActive.value) postToWorker({ type: 'SET_ROAM_RANGE', range: roamRange });
   }
 
   function setGround(weather: GroundWeather | null) {
@@ -1990,6 +2000,7 @@ export function useAvatarWorkerBridge(
     setScreenPosition,
     setScale,
     setGround,
+    setRoamRange,
     setFacing,
     setLocomotionState,
     stepLocomotion,

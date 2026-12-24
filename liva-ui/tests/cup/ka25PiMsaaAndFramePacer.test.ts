@@ -68,11 +68,11 @@ function simulateLegacyFloorThrottle(timestamps: number[], maxFps: number): numb
 }
 
 describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <meta liva-cup-maxfps>', () => {
-  it('hồ sơ pi bật MSAA mặc định và giữ nguyên CUP_PI_MAX_FPS = 30; ?aa=off|fxaa vẫn ghi đè được', () => {
+  it('hồ sơ pi bật MSAA mặc định và đặt CUP_PI_MAX_FPS = 31; ?aa=off|fxaa vẫn ghi đè được', () => {
     expect(PI_AVATAR_RENDER_PROFILE.antialias).toBe(true);
     expect(PI_AVATAR_RENDER_PROFILE.fxaa).toBe(false);
-    expect(CUP_PI_MAX_FPS).toBe(30);
-    expect(PI_AVATAR_RENDER_PROFILE.maxFps).toBe(30);
+    expect(CUP_PI_MAX_FPS).toBe(31);
+    expect(PI_AVATAR_RENDER_PROFILE.maxFps).toBe(31);
 
     const defPi = resolveCupRenderProfile({ search: '?profile=pi', metaContent: '' });
     expect(defPi).toBe(PI_AVATAR_RENDER_PROFILE);
@@ -101,9 +101,9 @@ describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <
     expect(resolveCupRenderProfile({ search: '?aa=msaa', doc })).toBe(PI_AVATAR_RENDER_PROFILE);
   });
 
-  it('parseCupPiMaxFps chỉ nhận 25|30|50|60 và resolveCupRenderProfile ưu tiên ?maxfps= > <meta liva-cup-maxfps> > 30', () => {
-    expect(CUP_PI_ALLOWED_MAX_FPS).toEqual([25, 30, 50, 60]);
-    for (const valid of [25, 30, 50, 60]) {
+  it('parseCupPiMaxFps chỉ nhận 25|30|50|60 và resolveCupRenderProfile ưu tiên ?maxfps= > <meta liva-cup-maxfps> > 31', () => {
+    expect(CUP_PI_ALLOWED_MAX_FPS).toEqual([25, 30, 40, 50, 60]);
+    for (const valid of [25, 30, 40, 50, 60]) {
       expect(parseCupPiMaxFps(String(valid))).toBe(valid);
       expect(parseCupPiMaxFps(`  ${valid} `)).toBe(valid);
     }
@@ -126,14 +126,12 @@ describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <
     }
 
     // Query ?maxfps= trên hồ sơ pi
-    for (const cap of [25, 30, 50, 60]) {
+    for (const cap of [25, 30, 40, 50, 60]) {
       const cfg = resolveCupRenderProfile({ search: `?profile=pi&maxfps=${cap}`, metaContent: '' });
       expect(cfg.maxFps).toBe(cap);
       expect(cfg.antialias).toBe(true);
     }
-    expect(resolveCupRenderProfile({ search: '?profile=pi&maxfps=30', metaContent: '' })).toBe(
-      PI_AVATAR_RENDER_PROFILE
-    );
+    expect(resolveCupRenderProfile({ search: '?profile=pi&maxfps=30', metaContent: '' }).maxFps).toBe(30);
 
     // Giá trị lạ bị bỏ qua -> giữ 30
     for (const bad of ['?profile=pi&maxfps=99', '?profile=pi&maxfps=abc', '?profile=pi&maxfps=']) {
@@ -155,7 +153,7 @@ describe('KA25 (A & C) — MSAA mặc định cho Pi + ?maxfps=25|30|50|60 và <
     expect(resolveCupRenderProfile({ search: '', doc }).maxFps).toBe(50);
     expect(resolveCupRenderProfile({ search: '?maxfps=25', doc }).maxFps).toBe(25);
     // Query truyền giá trị lạ vẫn rơi về mặc định 30 (không lén lấy meta 50)
-    expect(resolveCupRenderProfile({ search: '?maxfps=invalid', doc }).maxFps).toBe(30);
+    expect(resolveCupRenderProfile({ search: '?maxfps=invalid', doc }).maxFps).toBe(31);
     // Option maxFpsMetaContent truyền thẳng
     expect(
       resolveCupRenderProfile({ profileProp: 'pi', search: '', maxFpsMetaContent: '60' }).maxFps
@@ -224,7 +222,7 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
     const legacyFps30 = simulateLegacyFloorThrottle(timestamps, 30);
     expect(legacyFps30).toBeLessThan(27); // Tụt rõ rệt khỏi 30 FPS giống số đo 23,3 FPS trên Pi
 
-    for (const cap of [25, 30, 50, 60]) {
+    for (const cap of [25, 30, 40, 50, 60]) {
       const pacer = createFramePacer();
       const interval = computeTargetFrameIntervalMs(cap);
       let rendered = 0;
@@ -246,7 +244,7 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
     const timestamps = generateJitteredVsyncTimestamps(50, 10, 0.5, 2002);
     const elapsedSec = (timestamps[timestamps.length - 1] - timestamps[0]) / 1000;
 
-    for (const cap of [25, 30, 50, 60]) {
+    for (const cap of [25, 30, 40, 50, 60]) {
       const pacer = createFramePacer();
       const interval = computeTargetFrameIntervalMs(cap);
       let rendered = 0;
@@ -300,7 +298,7 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
     expect(pacer.shouldRun(110, computeTargetFrameIntervalMs(30))).toBe(false);
   });
 
-  it('CupStageBackdrop.vue dùng createFramePacer đạt ~30 FPS và ~50 FPS trên màn 60 Hz ±0,5 ms', () => {
+  it('CupStageBackdrop.vue dùng createFramePacer: máy bàn đúng trần được giao, Pi không quá 15 FPS (24/12/2026)', () => {
     const rafQueue: Array<(t: number) => void> = [];
     const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
       rafQueue.push(cb);
@@ -338,12 +336,17 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
       const timestamps = generateJitteredVsyncTimestamps(60, 3, 0.5, 3003);
       const elapsedSec = (timestamps[timestamps.length - 1] - timestamps[0]) / 1000;
 
-      for (const maxFps of [30, 50]) {
+      for (const [isPiProfile, maxFps, expected] of [
+        [false, 30, 30],
+        [false, 50, 50],
+        [true, 30, 15],
+        [true, 5, 5],
+      ] as const) {
         rafQueue.length = 0;
         const wrapper = mount(CupStageBackdrop, {
           props: {
             mode: 'idle',
-            isPiProfile: true,
+            isPiProfile,
             maxFps,
           },
         });
@@ -357,7 +360,7 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
         }
         const deltaFrames = vm.getTelemetry().framesRendered - beforeFrames;
         const actualFps = (deltaFrames - 1) / elapsedSec;
-        expect(Math.abs(actualFps - maxFps)).toBeLessThanOrEqual(1);
+        expect(Math.abs(actualFps - expected)).toBeLessThanOrEqual(1);
         wrapper.unmount();
       }
     } finally {

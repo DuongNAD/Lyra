@@ -7,6 +7,7 @@ interface MockExpressionManager {
   setValue: ReturnType<typeof vi.fn>;
   getValue: ReturnType<typeof vi.fn>;
   getExpression?: ReturnType<typeof vi.fn>;
+  expressions: unknown[];
 }
 
 interface MockBoneNode {
@@ -23,6 +24,8 @@ interface MockVrmInstance {
   };
   humanoid: {
     getNormalizedBoneNode: (name: string) => MockBoneNode | null;
+    normalizedHumanBones: Record<string, unknown>;
+    normalizedRestPose: Record<string, unknown>;
   };
   expressionManager: MockExpressionManager;
   lookAt: {
@@ -49,6 +52,8 @@ const mockRendererSetClearColor = vi.fn<() => void>();
 const mockRendererSetPixelRatio = vi.fn<() => void>();
 const mockRendererSetSize = vi.fn<() => void>();
 let mockRendererShouldThrow = false;
+/** Có thì worker đổi đồ bằng vòng quét; mặc định không có nên thay thẳng. */
+let mockCompileAsync: ReturnType<typeof vi.fn> | undefined;
 let lastWebGLRendererParams: Record<string, unknown> | undefined;
 
 let mockDeltaQueue: number[] = [0.016];
@@ -100,8 +105,11 @@ function createMockVrm(): MockVrmInstance {
       getWorldPosition: (out) => out.set(0.12, footY, 0),
     };
   }
+  const sphere = { clone: () => 'hình cầu lúc nghỉ' };
   const meshChild = {
-    geometry: { dispose: vi.fn() },
+    isSkinnedMesh: true,
+    boundingSphere: null as unknown,
+    geometry: { dispose: vi.fn(), computeBoundingSphere: vi.fn(), boundingSphere: sphere },
     material: {
       dispose: vi.fn(),
       map: { isTexture: true, dispose: vi.fn() },
@@ -119,9 +127,12 @@ function createMockVrm(): MockVrmInstance {
     },
     humanoid: {
       getNormalizedBoneNode: (name: string) => bones[name] ?? null,
+      normalizedHumanBones: {},
+      normalizedRestPose: {},
     },
     expressionManager: {
       values,
+      expressions: [],
       setValue: vi.fn((name: string, val: number) => {
         values[name] = val;
       }),
@@ -151,6 +162,8 @@ vi.mock('three', async () => {
     render = mockRendererRender;
     dispose = mockRendererDispose;
     forceContextLoss = mockRendererForceContextLoss;
+    compileAsync = mockCompileAsync;
+    initTexture = vi.fn();
 
     constructor(params?: Record<string, unknown>) {
       if (mockRendererShouldThrow) {
@@ -237,6 +250,9 @@ vi.mock('../../composables/useAvatarAnimation', async () => {
 
 vi.mock('../../composables/mixamoClipLoader', () => ({
   loadMixamoAnimationSet: (...args: unknown[]) => mockLoadMixamoAnimationSet(...args),
+  nextFrame: () => Promise.resolve(),
+  DEFAULT_FULL_AVATAR_CLIP_PATHS: {},
+  getPreferredClipPaths: () => ({}),
 }));
 
 async function dispatchWorkerMessage(msg: AvatarWorkerInbound): Promise<void> {
@@ -260,6 +276,7 @@ describe('avatarWorker.ts', () => {
     mockDeltaQueue = [0.016];
     mockLoadBehavior = 'ok';
     mockRendererShouldThrow = false;
+    mockCompileAsync = undefined;
     lastWebGLRendererParams = undefined;
     latestVrm = null;
     mockSupportedExpressions = null;
@@ -374,6 +391,76 @@ describe('avatarWorker.ts', () => {
     expect(mockPostMessage).toHaveBeenCalledWith({ type: 'GRAPHICS_LOST' });
     listeners.webglcontextrestored?.();
     expect(mockPostMessage).toHaveBeenCalledWith({ type: 'GRAPHICS_RESET' });
+  });
+
+  describe('đổi đồ bằng vòng quét', () => {
+    const disposed = (instance: MockVrmInstance | null) => {
+      let count = 0;
+      instance?.scene.traverse((o) => { count += (o as { geometry: { dispose: ReturnType<typeof vi.fn> } }).geometry.dispose.mock.calls.length; });
+      return count > 0;
+    };
+    const loads = () => mockPostMessage.mock.calls.filter(([m]) => m.type === 'MODEL_LOADED').length;
+
+    async function wear(modelPath: string): Promise<number> {
+      let finished = false;
+      const done = dispatchWorkerMessage({ type: 'LOAD_MODEL', modelPath }).then(() => { finished = true; });
+      let frames = 0;
+      while (!finished && frames < 400) {
+        for (let i = 0; i < 40; i++) await Promise.resolve();
+        nowMs += 50;
+        for (const cb of rafQueue.splice(0)) cb(nowMs);
+        frames += 1;
+      }
+      await done;
+      return frames;
+    }
+
+    beforeEach(async () => {
+      mockCompileAsync = vi.fn().mockResolvedValue(undefined);
+      mockDeltaQueue = [0.05];
+      mockLoadMixamoAnimationSet.mockResolvedValue({ clips: { idle: { name: 'idle' } }, failures: {} });
+      await dispatchWorkerMessage({ type: 'INIT', canvas: {} as OffscreenCanvas, width: 800, height: 600, dpr: 1 });
+      await wear('/a.vrm');
+    });
+
+    it('giữ người cũ tới khi quét xong rồi mới dọn; mặc lại bộ cũ thì không tính lại clip', async () => {
+      const first = latestVrm;
+      const frames = await wear('/b.vrm');
+      // 1,7 giây quét ở 0,05 giây mỗi khung.
+      expect(frames).toBeGreaterThanOrEqual(34);
+      expect(disposed(first)).toBe(true);
+      expect(disposed(latestVrm)).toBe(false);
+      expect(loads()).toBe(2);
+
+      const parsed = mockLoadMixamoAnimationSet.mock.calls.length;
+      await wear('/c.vrm');
+      expect(mockLoadMixamoAnimationSet.mock.calls.length).toBe(parsed + 1);
+      await wear('/b.vrm');
+      expect(mockLoadMixamoAnimationSet.mock.calls.length).toBe(parsed + 1);
+      expect(loads()).toBe(4);
+    });
+
+    it('đặt sẵn hình cầu bao để lần vẽ đầu không phải duyệt từng đỉnh theo xương', async () => {
+      const spheres: unknown[] = [];
+      const look = () => latestVrm?.scene.traverse((o) => { spheres.push((o as { boundingSphere: unknown }).boundingSphere); });
+      look();
+      await wear('/b.vrm');
+      look();
+      expect(spheres).toEqual(['hình cầu lúc nghỉ', 'hình cầu lúc nghỉ']);
+    });
+
+    it('bộ mới hỏng lúc chuẩn bị thì người cũ vẫn đứng đó, báo lỗi một lần, lần sau vẫn đổi được', async () => {
+      const first = latestVrm;
+      mockCompileAsync?.mockRejectedValueOnce(new Error('shader hỏng'));
+      await wear('/b.vrm');
+      expect(disposed(first)).toBe(false);
+      expect(disposed(latestVrm)).toBe(true);
+      expect(mockPostMessage.mock.calls.filter(([m]) => m.type === 'ERROR')).toHaveLength(1);
+
+      await wear('/b.vrm');
+      expect(disposed(first)).toBe(true);
+      expect(loads()).toBe(2);
+    });
   });
 
   it('xử lý INIT (không model, có model, lỗi WebGL), LOAD_MODEL và LOAD_ANIMATIONS', async () => {
@@ -1511,7 +1598,7 @@ describe('avatarWorker.ts', () => {
     await dispatchWorkerMessage({ type: 'DISPOSE' });
   });
 
-  it('D44: hồ sơ pi kẹp ≤ 30 FPS ngay cả khi đang nói, tắt antialias/boundsPolling và giới hạn 1 bước vật lý; mặc định desktop giữ nguyên', async () => {
+  it('D44: hồ sơ pi kẹp ≤ 31 FPS ngay cả khi đang nói, tắt antialias/boundsPolling và giới hạn 1 bước vật lý; mặc định desktop giữ nguyên', async () => {
     const { PI_AVATAR_RENDER_PROFILE } = await import('../../cup/cupRenderProfile');
 
     await dispatchWorkerMessage({
@@ -1554,7 +1641,7 @@ describe('avatarWorker.ts', () => {
     }
     const piRendersIn1Sec = mockRendererRender.mock.calls.length - rendersBefore;
     expect(piRendersIn1Sec).toBeGreaterThanOrEqual(25);
-    expect(piRendersIn1Sec).toBeLessThanOrEqual(30);
+    expect(piRendersIn1Sec).toBeLessThanOrEqual(31);
 
     // boundsPolling = false → không phát BOUNDS_UPDATED suốt toàn bộ vòng đời pi
     const piBoundsMsgs = mockPostMessage.mock.calls

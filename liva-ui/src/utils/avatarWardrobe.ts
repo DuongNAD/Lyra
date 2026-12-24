@@ -17,6 +17,8 @@ export interface Outfit {
   nhanVat: string;
   anhNho?: string;
   soTamGiac?: number;
+  /** Tên gọi khác khi nói: "giáng sinh", "nô en". */
+  tenKhac?: string[];
 }
 
 /** Nhân vật → id bộ đang mặc. */
@@ -39,7 +41,8 @@ export function parseWardrobe(raw: unknown): Outfit[] {
   if ((schemaVersion !== 'liva-tu-do-v1' && schemaVersion !== 1) || !Array.isArray(danhSachBo)) return [];
   const seen = new Set<string>();
   return danhSachBo.flatMap((entry) => {
-    const { id, ten, tep, nhan_vat: nhanVat, anh_nho: anhNho, so_tam_giac: soTamGiac } = asRecord(entry);
+    const { id, ten, tep, nhan_vat: nhanVat, anh_nho: anhNho, so_tam_giac: soTamGiac, ten_khac: tenKhac } =
+      asRecord(entry);
     if (!isText(id) || !isText(ten) || !isText(nhanVat) || !isFile(tep, MODEL_FILE) || seen.has(id)) return [];
     seen.add(id);
     return [{
@@ -49,6 +52,7 @@ export function parseWardrobe(raw: unknown): Outfit[] {
       nhanVat,
       ...(isFile(anhNho, IMAGE_FILE) ? { anhNho } : {}),
       ...(typeof soTamGiac === 'number' ? { soTamGiac } : {}),
+      ...(Array.isArray(tenKhac) ? { tenKhac: tenKhac.filter(isText) } : {}),
     }];
   });
 }
@@ -64,15 +68,30 @@ export async function loadWardrobe(): Promise<Outfit[]> {
   }
 }
 
+const fileOf = (path: string | null | undefined): string =>
+  (path ?? '').replace(/^\/?models\/vrm\//, '').toLowerCase();
+
 /** Bộ ứng với đường dẫn model (`x.vrm` hoặc `[/]models/vrm/x.vrm`). */
 export function outfitByPath(outfits: Outfit[], path: string | null | undefined): Outfit | undefined {
-  const file = (path ?? '').replace(/^\/?models\/vrm\//, '').toLowerCase();
+  const file = fileOf(path);
   return outfits.find((outfit) => outfit.tep.toLowerCase() === file);
+}
+
+const DEFAULT_MODEL_VERSION = /^bellatrix-\d[^/]*\.vrm$/i;
+
+/**
+ * Bộ gốc của model trong cấu hình. App lên bản mới thì tên tệp mặc định đổi (`bellatrix-0.2.6` thành `0.2.7`)
+ * còn `tu-do.json` trên máy vẫn ghi tên cũ: vẫn là bộ đó, không được mất cả tủ đồ.
+ */
+function baseOutfit(outfits: Outfit[], modelPath: string | null | undefined): Outfit | undefined {
+  const exact = outfitByPath(outfits, modelPath);
+  if (exact || !DEFAULT_MODEL_VERSION.test(fileOf(modelPath))) return exact;
+  return outfits.find((outfit) => DEFAULT_MODEL_VERSION.test(outfit.tep));
 }
 
 /** Các bộ của nhân vật đang dùng và bộ đang mặc; `null` khi không đủ hai bộ để chọn. */
 export function wardrobeFor(outfits: Outfit[], selection: OutfitSelection, modelPath: string | null | undefined) {
-  const base = outfitByPath(outfits, modelPath);
+  const base = baseOutfit(outfits, modelPath);
   if (!base) return null;
   const items = outfits.filter((outfit) => outfit.nhanVat === base.nhanVat);
   if (items.length < 2) return null;
@@ -86,7 +105,7 @@ export function dressModel<T extends { filename?: string }>(
   selection: OutfitSelection,
 ): T {
   const worn = wardrobeFor(outfits, selection, model.filename)?.worn;
-  if (!worn || worn === outfitByPath(outfits, model.filename)) return model;
+  if (!worn || worn === baseOutfit(outfits, model.filename)) return model;
   return { ...model, filename: `models/vrm/${worn.tep}` };
 }
 

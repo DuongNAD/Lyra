@@ -65,6 +65,8 @@ Cấu hình khác trong `liva-ui/vite.config.ts`:
 - Không có đồng ý dùng camera hoặc nắp che đang đóng thì module xoá trạng thái theo dõi (fail-closed). Từ hai người xem gần trở lên thì tắt dần thị sai.
 - Module **chưa được nối** vào `CupApp.vue` hay đường vẽ; việc nối cần camera trên Pi. Test: `liva-ui/tests/cup/cupOffAxisParallax.test.ts`.
 
+**Nền dưới chân trên Cốc.** Lõi gửi `STATE` với `detail` dạng `weather:{"kind","isDay","temperatureC"}` khi Cốc đang rảnh, ngay lúc nối và nhắc lại mỗi 30 phút dù trời không đổi (`liva-native-core/src/cup/audio.rs#weather_due`). Lõi chỉ đọc bộ nhớ thời tiết người dùng đã bật, không tự gọi mạng và không gửi tên nơi ở. Cốc bỏ phần sai kiểu, không hiện chuỗi này thành phụ đề (`liva-ui/src/cup/cupWeather.ts#parseCupWeatherDetail`); quá 2 giờ không nghe lại thì nền về theo giờ máy. Hồ sơ `pi` vẽ cỏ nhẹ (`liva-ui/src/utils/avatarGroundPatch.ts#PI_GROUND_BLADES` = `360` ngọn, máy khác `900`). Cỏ nhẹ **chưa được chứng minh là nhanh hơn**: đo ba lần nạp trên Pi 23/12/2026, p95 là `40,7/47,9/48,0 ms` (cỏ đủ) và `39,8/48,0/39,0 ms` (cỏ nhẹ).
+
 ## 3. Lớp nền tảng và vận chuyển lệnh
 
 ### 3.1 Phát hiện Tauri và adapter
@@ -168,7 +170,9 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
 
 Mỗi bộ đồ là một tệp VRM hoàn chỉnh, đổi đồ là đổi cả tệp. `liva-ui/src/utils/avatarWardrobe.ts#parseWardrobe` kiểm `/models/vrm/tu-do.json` (schema `liva-tu-do-v1`, mẫu `tu-do.mau.json`; danh sách, ảnh nhỏ và model đều ngoài git), chỉ nhận tên tệp trần; thiếu hoặc hỏng thì không có tủ đồ. Dashboard hiện mục Trang phục (`AvatarWardrobe.vue` trong trang Avatar) khi nhân vật đang dùng có từ hai bộ. Lựa chọn theo từng nhân vật lưu ở `localStorage` khoá `liva_avatar_outfit`, widget nhận qua sự kiện `storage` (không cần `config_updated`).
 
-Model cũ ở trên màn tới khi model mới nạp xong; nạp hỏng thì giữ model cũ, lựa chọn được trả lại và widget hiện một câu ngắn. `liva-ui/src/components/VRMEngine.vue#loadSelectedModel` nạp lần lượt nên lần chọn sau cùng thắng. Trang Cốc chưa áp dụng tủ đồ. **[MỘT PHẦN]** — chưa chạy trong bản build Tauri (hai cửa sổ thật).
+Model cũ ở trên màn tới khi model mới nạp xong; nạp hỏng thì giữ model cũ, lựa chọn được trả lại và widget hiện một câu ngắn. `liva-ui/src/components/VRMEngine.vue#loadSelectedModel` nạp lần lượt nên lần chọn sau cùng thắng. **[MỘT PHẦN]** — chưa chạy trong bản build Tauri (hai cửa sổ thật).
+
+Trang Cốc đổi bộ theo ba cách: bảo bằng lời, vuốt ngang, và tự thay sau 30 phút để yên. Bộ người dùng tự chọn được giữ 12 giờ rồi mới tự thay tiếp. Lời bảo tới qua công cụ MCP `cup_set_outfit`; `liva-ui/src/cup/cupWardrobe.ts#findOutfit` khớp lời đó với tên bộ (`ten`) và các tên gọi khác (`ten_khac`, ví dụ "giáng sinh" cho bộ Noel) trong `tu-do.json`, không có bộ như vậy thì trả lỗi kèm danh sách bộ đang có. Cầu nối nhớ hộ bộ đang mặc (`outfit_memory` / `outfit_changed`), trang chỉ nhận bộ đã nhớ ở lần nối đầu. **[OK]**
 
 ## 5. Dashboard
 
