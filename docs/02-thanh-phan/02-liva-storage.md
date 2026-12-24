@@ -2,7 +2,7 @@
 title: "Crate liva-storage"
 updated: 2026-12-07
 commit: d86c441c
-stale-ok: f52f6806
+stale-ok: 85e3417d
 status: living
 covers:
   - crates/liva-storage/Cargo.toml

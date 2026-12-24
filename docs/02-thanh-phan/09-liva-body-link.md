@@ -2,6 +2,7 @@
 title: "Crate liva-body-link và liva-body-sim: giao thức Body Link v1"
 updated: 2026-12-23
 commit: cf4473a23
+stale-ok: 85e3417d
 status: living
 covers:
   - crates/liva-body-link/Cargo.toml
