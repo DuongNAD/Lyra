@@ -682,7 +682,8 @@ impl VieNeuVoice {
         mut on_audio: Option<&mut OnAudio<'_>>,
     ) -> Result<(Vec<f32>, String), String> {
         self.ensure_sessions()?;
-        let phonemes = self.g2p.phonemize(&punc::apply_punc_norm(text));
+        let (phonemes, temperature) =
+            with_lyra_name(text, self.g2p.phonemize(&punc::apply_punc_norm(text)));
         if phonemes.trim().is_empty() {
             return Err(format!("no phonemes produced for text: {:?}", text));
         }
@@ -722,12 +723,14 @@ impl VieNeuVoice {
 
         let budget = FrameBudget::for_text(text);
         for _ in 0..OVERRUN_RETRIES {
-            let Some(cap) = budget.overrun else { break };
+            if budget.overrun.is_none() {
+                break;
+            }
             if let Some(frames) = self.generate_frames(
                 &prompt_embeds,
                 t_prompt,
-                budget.min,
-                Some(cap),
+                budget,
+                temperature,
                 is_cancelled,
                 None,
             )? {
@@ -758,8 +761,11 @@ impl VieNeuVoice {
             .generate_frames(
                 &prompt_embeds,
                 t_prompt,
-                budget.min,
-                None,
+                FrameBudget {
+                    overrun: None,
+                    ..budget
+                },
+                temperature,
                 is_cancelled,
                 stream.as_mut(),
             )?
@@ -810,14 +816,14 @@ impl VieNeuVoice {
         Ok(())
     }
 
-    /// Prefill rồi decode tự hồi quy. `None` = vượt `overrun_cap` mà model vẫn
+    /// Prefill rồi decode tự hồi quy. `None` = vượt `budget.overrun` mà model vẫn
     /// chưa dừng, tức đang nói thừa chữ.
     fn generate_frames(
         &mut self,
         prompt_embeds: &[f32],
         t_prompt: usize,
-        min_frames: usize,
-        overrun_cap: Option<usize>,
+        budget: FrameBudget,
+        temperature: f32,
         is_cancelled: &dyn Fn() -> bool,
         mut stream: Option<&mut AudioStream<'_, '_>>,
     ) -> Result<Option<Vec<Vec<i64>>>, String> {
@@ -866,12 +872,13 @@ impl VieNeuVoice {
             if is_cancelled() {
                 return Err("TTS synthesis cancelled".to_string());
             }
-            let (codes, eos_margin) = self.acoustic_frame(&h, &mut hist, frame_temperature(t))?;
+            let (codes, eos_margin) =
+                self.acoustic_frame(&h, &mut hist, frame_temperature(t, temperature))?;
             frames.push(codes.clone());
-            if should_stop(eos_margin, frames.len(), min_frames) {
+            if should_stop(eos_margin, frames.len(), budget.min) {
                 break;
             }
-            if overrun_cap.is_some_and(|cap| frames.len() >= cap) {
+            if budget.overrun.is_some_and(|cap| frames.len() >= cap) {
                 return Ok(None);
             }
             if let Some(stream) = stream.as_deref_mut()
@@ -1237,12 +1244,32 @@ fn softmax(logits: &[f32]) -> Vec<f32> {
     exps
 }
 
+/// Tên Lyra sau khi normalizer viết lại, và phoneme mà từ điển cho ra.
+const LYRA_SPOKEN: &str = "Lai-ra";
+const LYRA_DICTIONARY_PHONEMES: &str = "lˈaːj ɹˈaː";
+/// Các giọng Bắc đọc `ɹ` của từ tiếng Việt thành "d" ("lai da"). Ghi theo âm tiếng Anh thì giữ được r
+/// và đọc liền hơi. Chủ dự án nghe chọn ngày 24/12/2026.
+const LYRA_PHONEMES: &str = "lˈaɪɹə";
+/// Câu có tên Lyra đọc ở [`TEMPERATURE`] hay hụt tiếng giữa "lai" và "ra": 5 trên 24 câu, ở mức này
+/// còn 1 trên 18.
+const LYRA_TEMPERATURE: f32 = 0.4;
+
+/// Đổi cách đọc tên Lyra, kèm độ ngẫu nhiên cho thân câu. Chữ "lai ra" thường không bị đụng tới.
+fn with_lyra_name(text: &str, phonemes: String) -> (String, f32) {
+    if text.contains(LYRA_SPOKEN) {
+        let phonemes = phonemes.replace(LYRA_DICTIONARY_PHONEMES, LYRA_PHONEMES);
+        (phonemes, LYRA_TEMPERATURE)
+    } else {
+        (phonemes, TEMPERATURE)
+    }
+}
+
 /// Độ ngẫu nhiên của khung thứ `frame` trong câu.
-fn frame_temperature(frame: usize) -> f32 {
+fn frame_temperature(frame: usize, body: f32) -> f32 {
     if frame < START_FRAMES {
         START_TEMPERATURE
     } else {
-        TEMPERATURE
+        body
     }
 }
 
@@ -2303,13 +2330,27 @@ mod pure_and_store_tests {
     }
 
     #[test]
+    fn ten_lyra_giu_am_r_con_chu_thuong_thi_khong_doi() {
+        let name = crate::tts::normalizer::normalize("Mình là Lyra.", "vi");
+        assert!(name.contains(LYRA_SPOKEN), "{name}");
+        let spoken = with_lyra_name(&name, format!("lˌaː2 {LYRA_DICTIONARY_PHONEMES}."));
+        assert_eq!(
+            spoken,
+            (format!("lˌaː2 {LYRA_PHONEMES}."), LYRA_TEMPERATURE)
+        );
+
+        let plain = with_lyra_name("giống mới lai ra", LYRA_DICTIONARY_PHONEMES.to_string());
+        assert_eq!(plain, (LYRA_DICTIONARY_PHONEMES.to_string(), TEMPERATURE));
+    }
+
+    #[test]
     fn dau_cau_boc_it_ngau_nhien_hon_than_cau() {
         // Hai mã gần ngang nhau: đầu câu phải gần như luôn chọn mã đứng đầu.
         let miss = |frame: usize| {
             (0..400)
                 .filter(|&seed| {
                     let mut rng = StdRng::seed_from_u64(seed);
-                    let temperature = frame_temperature(frame);
+                    let temperature = frame_temperature(frame, TEMPERATURE);
                     sample(&mut [2.0, 1.0], &HashSet::new(), temperature, &mut rng) != 0
                 })
                 .count()
