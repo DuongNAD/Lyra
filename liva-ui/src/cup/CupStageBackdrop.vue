@@ -16,7 +16,6 @@ import {
 import {
   computeTargetFrameIntervalMs,
   createFramePacer,
-  CUP_PI_MAX_FPS,
 } from './cupRenderProfile';
 import { useI18n } from './cupI18n';
 import {
@@ -75,13 +74,14 @@ let drawSampleCursor = 0;
 let lastDrawMs = 0;
 let framesRendered = 0;
 
+// Hạt nền trôi chậm. Mỗi lần vẽ lại, trình duyệt phải ghép cả màn 1080x2400, lệch nhịp với khung của nhân vật:
+// trên Pi 5, 30 lần/giây tốn khoảng 13% chip đồ hoạ (đo 24/12/2026).
+const PI_BACKDROP_MAX_FPS = 15;
+
 function getTargetIntervalMs(): number {
-  if (typeof props.maxFps === 'number' && Number.isFinite(props.maxFps) && props.maxFps > 0) {
-    return computeTargetFrameIntervalMs(props.maxFps);
-  }
-  return props.isPiProfile
-    ? computeTargetFrameIntervalMs(CUP_PI_MAX_FPS)
-    : computeTargetFrameIntervalMs(60);
+  const cap = props.isPiProfile ? PI_BACKDROP_MAX_FPS : 60;
+  const asked = typeof props.maxFps === 'number' && Number.isFinite(props.maxFps) && props.maxFps > 0 ? props.maxFps : cap;
+  return computeTargetFrameIntervalMs(props.isPiProfile ? Math.min(asked, cap) : asked);
 }
 
 function syncCanvasBackingSize(): void {

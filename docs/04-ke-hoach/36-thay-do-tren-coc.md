@@ -39,10 +39,44 @@ Khoảng cách dài nhất giữa hai khung khi đổi, trong Chrome trên Mac M
 | Hồ sơ máy bàn | 717 ms | 55 ms |
 | Hồ sơ Pi (chạy trên Mac) | chưa đo | 59 ms |
 
-Trên Pi thật: **chưa đo**. Các bộ thử có 115–175 nghìn tam giác, bản đang chạy trên cốc khoảng 49 nghìn, nên có thể phải giảm lưới.
+### Trên Pi 5 thật
+
+Đo ngày 24/12/2026, màn 1080x2400 ở 53 Hz, trang `cup.html?profile=pi&maxfps=30&mock=1`. Mỗi số đo 4 giây khi đứng yên, có ảnh chụp màn kèm theo để chắc đúng bộ.
+
+| Bộ | Lưới đầy đủ (tam giác) | Khung/giây | Lưới giảm | Khung/giây | Chip đồ hoạ vẽ |
+|---|---|---|---|---|---|
+| Đồ gốc | 50 nghìn | 29,9 | giữ nguyên | 29,9 | 49% |
+| Taygeta | 131 nghìn | 29,9 | 55 nghìn | 29,9 | 58% |
+| Tarazed | 136 nghìn | 25,9 | 55 nghìn | 29,8 | 54% |
+| Kochab | 132 nghìn | 27,0 | 55 nghìn | 29,9 | 55% |
+| Alhena | 161 nghìn | 29,8 | 55 nghìn | 29,8 | 57% |
+| Nashira | 172 nghìn | 24,5 | 55 nghìn | 29,8 | 55% |
+| Deneb | 175 nghìn | 27,6 (lượt đo trước, 13:57) | 60 nghìn | 29,9 | 54% |
+| Ascella | 115 nghìn | chưa đo | 55 nghìn | 29,9 | 52% |
+
+Cột chip đồ hoạ đo sau khi lớp hạt nền trên Pi hạ còn 15 lần vẽ mỗi giây; trước đó đồ gốc tốn 63–66%. Số này dao động khoảng 10 điểm giữa các lần đo.
+
+Lúc đổi bộ vẫn còn khựng: khung lâu nhất 264–738 ms (lưới đầy đủ là 513–705 ms). Đây là phần phải làm tiếp.
+
+Giảm lưới chỉ gộp một đỉnh vào đỉnh cạnh nó và không gộp ngang đường nối của ảnh màu, nên đỉnh còn lại giữ nguyên màu, xương và pháp tuyến gốc. Cách giảm bằng Blender làm rách viền neon ở khuỷu tay Nashira nên không dùng.
+
+### Chỗ nghẽn của Pi
+
+Cùng ngày, cùng trang, đo khi Lyra đang đứng yên:
+
+| Thêm vào | Khung/giây | Ghi chú |
+|---|---|---|
+| Không gì | 29,8 | CPU 9% |
+| 2 nhân CPU tính liên tục | 29,9 | CPU 59% |
+| 3 nhân CPU tính liên tục, ưu tiên thấp | 29,9 | CPU 83% |
+| 1 luồng chép bộ nhớ liên tục | 21,5 | chip đồ hoạ 91% |
+
+Nghẽn ở băng thông bộ nhớ, không ở sức tính. Mô hình học máy nhỏ thì thêm được; mô hình đọc bộ nhớ liên tục (như mô hình ngôn ngữ chạy ngay trên Pi) sẽ làm hình khựng.
+
+Khung cảnh nền: ảnh tĩnh toàn màn tốn thêm khoảng 1% chip đồ hoạ; thêm hai lớp lớn trôi liên tục thì tốn thêm khoảng 19% và nhịp trang tụt từ 53 xuống 40.
 
 ## Còn lại
 
-1. Đo trên Pi: khung hình từng bộ khi đứng yên, độ khựng khi đổi, thời gian từ lúc vuốt tới lúc quét.
+1. Bớt khựng lúc đổi bộ trên Pi (264–738 ms); đo thời gian từ lúc vuốt tới lúc quét.
 2. Đổi đồ bằng lời nói; tự chọn theo thời tiết và giờ.
 3. Các tệp nhân vật và trang phục nằm ngoài git (giấy phép), không vào bộ cài.

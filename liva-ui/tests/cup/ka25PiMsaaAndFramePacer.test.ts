@@ -300,7 +300,7 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
     expect(pacer.shouldRun(110, computeTargetFrameIntervalMs(30))).toBe(false);
   });
 
-  it('CupStageBackdrop.vue dùng createFramePacer đạt ~30 FPS và ~50 FPS trên màn 60 Hz ±0,5 ms', () => {
+  it('CupStageBackdrop.vue dùng createFramePacer: máy bàn đúng trần được giao, Pi không quá 15 FPS (24/12/2026)', () => {
     const rafQueue: Array<(t: number) => void> = [];
     const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
       rafQueue.push(cb);
@@ -338,12 +338,17 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
       const timestamps = generateJitteredVsyncTimestamps(60, 3, 0.5, 3003);
       const elapsedSec = (timestamps[timestamps.length - 1] - timestamps[0]) / 1000;
 
-      for (const maxFps of [30, 50]) {
+      for (const [isPiProfile, maxFps, expected] of [
+        [false, 30, 30],
+        [false, 50, 50],
+        [true, 30, 15],
+        [true, 5, 5],
+      ] as const) {
         rafQueue.length = 0;
         const wrapper = mount(CupStageBackdrop, {
           props: {
             mode: 'idle',
-            isPiProfile: true,
+            isPiProfile,
             maxFps,
           },
         });
@@ -357,7 +362,7 @@ describe('KA25 (B) — createFramePacer & computeTargetFrameIntervalMs trên nh�
         }
         const deltaFrames = vm.getTelemetry().framesRendered - beforeFrames;
         const actualFps = (deltaFrames - 1) / elapsedSec;
-        expect(Math.abs(actualFps - maxFps)).toBeLessThanOrEqual(1);
+        expect(Math.abs(actualFps - expected)).toBeLessThanOrEqual(1);
         wrapper.unmount();
       }
     } finally {
