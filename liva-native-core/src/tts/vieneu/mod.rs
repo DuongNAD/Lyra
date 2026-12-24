@@ -37,6 +37,11 @@ use tokenizers::Tokenizer;
 
 // Default sampling parameters (match VieNeu's `infer` defaults).
 const TEMPERATURE: f32 = 0.8;
+/// Vài khung đầu câu chưa có tiếng nào đứng trước để bám theo nên dễ sai âm và dấu: "Chào" thành
+/// "Cháo", "Đêm" thành "Lêm". Bốc ít ngẫu nhiên hơn ở đó. Đo giọng Trúc Ly, 126 câu mỗi mức
+/// (24/12/2026): câu bị máy nghe sai chữ đầu giảm từ 30 xuống 13.
+const START_TEMPERATURE: f32 = 0.3;
+const START_FRAMES: usize = 3;
 const TOP_K: usize = 25;
 const TOP_P: f32 = 0.95;
 const REP_PEN: f32 = 1.2;
@@ -861,7 +866,7 @@ impl VieNeuVoice {
             if is_cancelled() {
                 return Err("TTS synthesis cancelled".to_string());
             }
-            let (codes, eos_margin) = self.acoustic_frame(&h, &mut hist)?;
+            let (codes, eos_margin) = self.acoustic_frame(&h, &mut hist, frame_temperature(t))?;
             frames.push(codes.clone());
             if should_stop(eos_margin, frames.len(), min_frames) {
                 break;
@@ -996,6 +1001,7 @@ impl VieNeuVoice {
         &mut self,
         h: &[f32],
         hist: &mut [std::collections::HashSet<i64>],
+        temperature: f32,
     ) -> Result<(Vec<i64>, f32), String> {
         let hdim = self.cfg.hidden;
         let loc_heads = self.cfg.loc_heads;
@@ -1038,7 +1044,7 @@ impl VieNeuVoice {
         let mut codes: Vec<i64> = Vec::with_capacity(self.cfg.n_vq);
         let codebook_zero_hidden =
             checked_tensor_window(&hidden, hdim, hdim, "acoustic seed hidden slot 1")?;
-        let c0 = self.sample_codebook(0, codebook_zero_hidden, &mut hist[0]);
+        let c0 = self.sample_codebook(0, codebook_zero_hidden, &mut hist[0], temperature);
         codes.push(c0);
 
         // Cùng lý do với vòng decode chính: past_len là độ dài KV-cache của
@@ -1071,7 +1077,7 @@ impl VieNeuVoice {
             pv = extract_f32(&out, "present_v_0")?;
             let hvec = checked_tensor_window(&hd, 0, hdim, "acoustic step hidden")?.to_vec();
             drop(out);
-            let code = self.sample_codebook(ch, &hvec, &mut hist[ch]);
+            let code = self.sample_codebook(ch, &hvec, &mut hist[ch], temperature);
             codes.push(code);
             past_len += 1;
         }
@@ -1095,10 +1101,11 @@ impl VieNeuVoice {
         ch: usize,
         vec: &[f32],
         seen: &mut std::collections::HashSet<i64>,
+        temperature: f32,
     ) -> i64 {
         let v = ArrayView1::from(vec);
         let mut logits = self.audio_emb.index_axis(Axis(0), ch).dot(&v).to_vec();
-        let code = sample(&mut logits, seen, &mut self.rng);
+        let code = sample(&mut logits, seen, temperature, &mut self.rng);
         seen.insert(code);
         code
     }
@@ -1230,9 +1237,23 @@ fn softmax(logits: &[f32]) -> Vec<f32> {
     exps
 }
 
+/// Độ ngẫu nhiên của khung thứ `frame` trong câu.
+fn frame_temperature(frame: usize) -> f32 {
+    if frame < START_FRAMES {
+        START_TEMPERATURE
+    } else {
+        TEMPERATURE
+    }
+}
+
 /// Sample an index from `logits` with repetition penalty → temperature →
 /// top-k → top-p → multinomial (mirror `_sample`).
-fn sample(logits: &mut [f32], prev: &std::collections::HashSet<i64>, rng: &mut StdRng) -> i64 {
+fn sample(
+    logits: &mut [f32],
+    prev: &std::collections::HashSet<i64>,
+    temperature: f32,
+    rng: &mut StdRng,
+) -> i64 {
     if (REP_PEN - 1.0).abs() > f32::EPSILON && !prev.is_empty() {
         for &idx in prev.iter() {
             let i = idx as usize;
@@ -1242,11 +1263,11 @@ fn sample(logits: &mut [f32], prev: &std::collections::HashSet<i64>, rng: &mut S
             }
         }
     }
-    if TEMPERATURE <= 0.0 {
+    if temperature <= 0.0 {
         return argmax(logits) as i64;
     }
     for l in logits.iter_mut() {
-        *l /= TEMPERATURE;
+        *l /= temperature;
     }
     // top-k: keep the k largest, others → -inf.
     if TOP_K > 0 && TOP_K < logits.len() {
@@ -2282,6 +2303,26 @@ mod pure_and_store_tests {
     }
 
     #[test]
+    fn dau_cau_boc_it_ngau_nhien_hon_than_cau() {
+        // Hai mã gần ngang nhau: đầu câu phải gần như luôn chọn mã đứng đầu.
+        let miss = |frame: usize| {
+            (0..400)
+                .filter(|&seed| {
+                    let mut rng = StdRng::seed_from_u64(seed);
+                    let temperature = frame_temperature(frame);
+                    sample(&mut [2.0, 1.0], &HashSet::new(), temperature, &mut rng) != 0
+                })
+                .count()
+        };
+        assert!(miss(0) < 25, "khung đầu lệch {} lần", miss(0));
+        assert!(
+            miss(START_FRAMES) > 60,
+            "thân câu lệch {} lần",
+            miss(START_FRAMES)
+        );
+    }
+
+    #[test]
     fn sample_tat_dinh_theo_seed_ap_repetition_penalty_top_k_top_p_va_nan() {
         // 1. Deterministic given same seed (including top-k > 25 & top-p truncation).
         let base_logits: Vec<f32> = (0..40).map(|i| (i as f32) * 0.15 - 2.0).collect();
@@ -2289,11 +2330,11 @@ mod pure_and_store_tests {
 
         let mut l1 = base_logits.clone();
         let mut rng1 = StdRng::seed_from_u64(42);
-        let s1 = sample(&mut l1, &prev, &mut rng1);
+        let s1 = sample(&mut l1, &prev, TEMPERATURE, &mut rng1);
 
         let mut l2 = base_logits.clone();
         let mut rng2 = StdRng::seed_from_u64(42);
-        let s2 = sample(&mut l2, &prev, &mut rng2);
+        let s2 = sample(&mut l2, &prev, TEMPERATURE, &mut rng2);
 
         assert_eq!(s1, s2, "same seed and logits must sample identically");
         assert!((0..40).contains(&s1), "sampled index out of bounds: {s1}");
@@ -2302,7 +2343,7 @@ mod pure_and_store_tests {
         let mut rep_logits = vec![2.4f32, -2.0f32];
         let rep_prev = HashSet::from([0i64, 1i64]);
         let mut rng_rep = StdRng::seed_from_u64(7);
-        let _ = sample(&mut rep_logits, &rep_prev, &mut rng_rep);
+        let _ = sample(&mut rep_logits, &rep_prev, TEMPERATURE, &mut rng_rep);
         // After rep_pen (1.2) and / temperature (0.8):
         // 2.4 / 1.2 / 0.8 = 2.5; -2.0 * 1.2 / 0.8 = -3.0 (or -inf if pruned by top-p).
         assert!((rep_logits[0] - 2.5).abs() < 1e-4, "got {}", rep_logits[0]);
@@ -2317,19 +2358,25 @@ mod pure_and_store_tests {
             let mut peaked = vec![-100.0f32; 32];
             peaked[17] = 50.0;
             let mut rng = StdRng::seed_from_u64(seed);
-            assert_eq!(sample(&mut peaked, &HashSet::new(), &mut rng), 17);
+            assert_eq!(
+                sample(&mut peaked, &HashSet::new(), TEMPERATURE, &mut rng),
+                17
+            );
         }
 
         // 3. NaN logits never panic and return a valid in-range index.
         let mut nan_logits = vec![f32::NAN, 1.0, f32::NAN, 2.0];
         let mut rng_nan = StdRng::seed_from_u64(123);
-        let out_nan = sample(&mut nan_logits, &HashSet::new(), &mut rng_nan);
+        let out_nan = sample(&mut nan_logits, &HashSet::new(), TEMPERATURE, &mut rng_nan);
         assert!((0..4).contains(&out_nan), "out_nan={out_nan}");
 
         // 4. All-NaN logits hit fallback `(probs.len() - 1) as i64` without panicking.
         let mut all_nan = vec![f32::NAN; 3];
         let mut rng_all_nan = StdRng::seed_from_u64(99);
-        assert_eq!(sample(&mut all_nan, &HashSet::new(), &mut rng_all_nan), 2);
+        assert_eq!(
+            sample(&mut all_nan, &HashSet::new(), TEMPERATURE, &mut rng_all_nan),
+            2
+        );
     }
 
     #[test]
@@ -2586,7 +2633,8 @@ mod pure_and_store_tests {
 
         // 8b. sample_codebook (pure ndarray + sample) and empty-phoneme / unloaded decode guards.
         let mut seen = HashSet::new();
-        let sampled_code = engine.sample_codebook(0, &[1.0_f32, 0.5, 0.25, 0.1], &mut seen);
+        let sampled_code =
+            engine.sample_codebook(0, &[1.0_f32, 0.5, 0.25, 0.1], &mut seen, TEMPERATURE);
         assert!((0..3).contains(&sampled_code));
         assert!(seen.contains(&sampled_code));
 

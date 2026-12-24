@@ -1790,6 +1790,55 @@ mod tts_manager_tests {
         assert!((mgr.player.volume() - 0.3).abs() < 1e-6);
     }
 
+    /// Đổi tốc độ mà vẫn phát dần, với model VieNeu thật. Chạy thủ công như bài K88 bên dưới, thêm
+    /// `--release`: bản debug sinh tiếng chậm hơn thời gian thực nên không phát dần được.
+    #[test]
+    #[ignore = "Yêu cầu model VieNeu có sẵn trên đĩa (WIN1)"]
+    fn vieneu_that_phat_dan_o_toc_do_1_1() {
+        let root = std::env::var("LIVA_RESOURCE_ROOT")
+            .map_or_else(|_| ".".into(), std::path::PathBuf::from);
+        let voice = super::vieneu::VieNeuVoice::load(&root.join("models/vieneu"), None)
+            .expect("nạp VieNeu thật");
+        let kokoro =
+            TtsManager::from_bin("khong-co.onnx", "khong-co.bin", None).expect("TtsManager");
+        let plan = super::TtsSynthesisPlan {
+            text: "Ngoài phố, mấy quán phở đã mở cửa từ sớm, khói bay nghi ngút, mùi quế, mùi hồi \
+                   thơm khắp cả con ngõ nhỏ."
+                .to_string(),
+            speed: 1.1,
+            vieneu: Some(super::Arc::new(super::Mutex::new(voice))),
+            piper: None,
+            kokoro: kokoro.engine.clone(),
+        };
+        let started = std::time::Instant::now();
+        let mut first_ms = None;
+        let mut played_until_ms = 0.0_f64;
+        let mut worst_gap_ms = 0.0_f64;
+        let mut parts = Vec::new();
+        let outcome = plan
+            .synthesize_streaming(|| false, &mut |part, sample_rate| {
+                let now = started.elapsed().as_secs_f64() * 1000.0;
+                if first_ms.is_some() {
+                    worst_gap_ms = worst_gap_ms.max(now - played_until_ms);
+                }
+                first_ms.get_or_insert(now);
+                played_until_ms = played_until_ms.max(now)
+                    + part.samples.len() as f64 / f64::from(sample_rate) * 1000.0;
+                parts.push(part.samples.to_vec());
+                Ok(())
+            })
+            .expect("VieNeu tổng hợp");
+        let total_ms = outcome.samples.len() as f64 / f64::from(outcome.sample_rate) * 1000.0;
+        println!(
+            "[TOC-DO] tiếng đầu {:.0} ms, {} đoạn, cả câu {total_ms:.0} ms, hụt nhất {worst_gap_ms:.0} ms",
+            first_ms.expect("phải có tiếng"),
+            parts.len()
+        );
+        assert_eq!(outcome.backend, super::TtsBackend::VieNeu);
+        assert!(parts.len() > 2, "phải phát dần, được {} đoạn", parts.len());
+        assert_eq!(parts.concat(), outcome.samples);
+    }
+
     /// Kiểm chứng tổng hợp âm thanh thật trên WIN1 với model Piper và VieNeu (WSOLA)
     /// trên câu tiếng Việt đủ 6 thanh ở tốc độ 0.80x / 1.00x / 1.25x.
     /// Chạy thủ công với `LIVA_RESOURCE_ROOT=<đường dẫn chứa models/>`:
