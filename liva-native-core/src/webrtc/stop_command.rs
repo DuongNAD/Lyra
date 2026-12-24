@@ -184,6 +184,9 @@ pub fn is_short_stop_command(transcript: &str) -> bool {
 /// hai bộ nghe (24/12/2026): "dừng" ra "rừng", "râng", "chân"; "dừng lại" ra "rừng lài", "từng lại";
 /// "Lai ra, dừng" ra "tay ra dừng", "Liza dừng".
 ///
+/// 25/12/2026 thêm "thôi dừng" ra "thôi rừng" (lần nào cũng vậy), và chữ lạ sau "dừng lại" khi khử vọng gọt
+/// mất đuôi câu ("dừng lại đi" ra "dừng lại nghi").
+///
 /// Chỉ dùng cho câu chen ngang lúc Lyra đang nói: lúc đó cả câu chỉ có chừng ấy chữ thì gần như chắc là
 /// bảo dừng (90 đoạn ngắn cắt từ tiếng người đọc: không đoạn nào khớp). Lúc khác "sốt" hay "rừng" là câu
 /// trả lời thật.
@@ -191,7 +194,7 @@ fn sounds_like_stop(n: &str) -> bool {
     const NAME_END: [&str; 9] = [
         "ra", "rà", "già", "liza", "lisa", "laisa", "lyra", "laira", "lira",
     ];
-    const DUNG: [&str; 20] = [
+    const DUNG: [&str; 24] = [
         "dừng",
         "rừng",
         "râng",
@@ -212,6 +215,10 @@ fn sounds_like_stop(n: &str) -> bool {
         "dưng",
         "dứng",
         "vừng",
+        "dự",
+        "dử",
+        "dồng",
+        "giâng",
     ];
     const STOP: [&str; 10] = [
         "stop", "sốt", "sốc", "sóc", "tốp", "tóp", "xốp", "stốp", "súp", "tóc",
@@ -223,6 +230,8 @@ fn sounds_like_stop(n: &str) -> bool {
         .unwrap_or(0);
     match &words[after_name..] {
         [w] => DUNG.contains(w) || STOP.contains(w),
+        ["thôi" | "th" | "ôi" | "ô", w] => DUNG.contains(w),
+        ["dừng" | "rừng", "lại", _] => true,
         [w, "lại" | "lài" | "lái" | "là" | "đi"]
         | [w, "lại" | "nói" | "đọc", "đi"]
         | [w, "nói" | "đọc", "nữa"] => DUNG.contains(w),
@@ -549,6 +558,10 @@ mod tests {
             "Liza dừng",
             "Lai già rừng.",
             "giường nói đi",
+            "Thôi rừng.",
+            "Th rừng.",
+            "Dừng lại nghi.",
+            "Dự.",
         ] {
             assert!(is_short_stop_command(text), "{text}");
             assert_eq!(
@@ -566,6 +579,10 @@ mod tests {
             "ra",
             "đúng rồi",
             "nói lại đi",
+            "thôi được",
+            "thôi mà",
+            "dự báo thế nào",
+            "dừng xe lại đi",
         ] {
             assert!(!is_short_stop_command(text), "{text}");
         }
