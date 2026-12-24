@@ -251,6 +251,7 @@ fn valid_specs() -> Vec<ValidFixtureSpec> {
                 state: BrainState::Speaking,
                 turn_epoch: 7,
                 detail: Some("tts_streaming".to_string()),
+                emotion: None,
             }),
         },
         ValidFixtureSpec {
@@ -530,4 +531,38 @@ fn kiem_chung_bo_khung_mau_hop_le_va_tu_choi() {
             );
         }
     }
+}
+
+/// Nhãn cảm xúc trong `STATE` phải đi qua dây nguyên vẹn, và cốc bản cũ (không biết trường này)
+/// vẫn giải mã được khung.
+#[test]
+fn state_mang_nhan_cam_xuc_tuong_thich_hai_chieu() {
+    #[derive(serde::Deserialize)]
+    struct StateCu {
+        state: liva_body_link::BrainState,
+        turn_epoch: u32,
+        detail: Option<String>,
+    }
+    let wire = br#"{"state":"speaking","turn_epoch":3,"emotion":"sad"}"#;
+    let raw = liva_body_link::RawFrame::new(
+        liva_body_link::FrameType::State,
+        1,
+        bytes::Bytes::from_static(wire),
+    );
+    let msg = BodyLinkMessage::from_raw(&raw).expect("giải mã STATE mới");
+    let json = serde_json::to_value(&msg).unwrap();
+    assert_eq!(json["data"]["emotion"], "sad");
+
+    let cu: StateCu = serde_json::from_slice(wire).expect("cốc cũ bỏ qua trường lạ");
+    assert_eq!(cu.state, liva_body_link::BrainState::Speaking);
+    assert_eq!((cu.turn_epoch, cu.detail), (3, None));
+
+    // Lõi cũ không gửi trường này.
+    let old = liva_body_link::RawFrame::new(
+        liva_body_link::FrameType::State,
+        2,
+        bytes::Bytes::from_static(br#"{"state":"idle","turn_epoch":1}"#),
+    );
+    let json = serde_json::to_value(BodyLinkMessage::from_raw(&old).unwrap()).unwrap();
+    assert!(json["data"].get("emotion").is_none());
 }

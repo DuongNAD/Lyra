@@ -1585,7 +1585,12 @@ function handleEnvelope(envelope: BodyLinkEnvelope): void {
     }
 
     case 'state': {
-      const { state, detail } = message.data;
+      const { state, detail, emotion, turn_epoch } = message.data;
+      if (emotion !== undefined) {
+        // Đi chung đường media nên có thể tới sau `idle`: chỉ đổi mặt (và dáng theo tâm trạng).
+        if (emotion && epochGate.accepts(turn_epoch)) engineRef.value?.setExpression?.(emotion);
+        break;
+      }
       brainState.value = state;
       setAvatarRimState(mapBrainStateToRimState(state));
       engineRef.value?.setThinking?.(state === 'thinking');

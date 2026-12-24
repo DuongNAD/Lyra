@@ -1150,3 +1150,122 @@ async fn sec_cup_04_http_cup_html_serves_strict_csp_header() {
 
     bridge.shutdown().await;
 }
+
+/// Trạng thái ghép + nối xong với sim, điều khiển qua `ws`.
+async fn pair_with_sim(ws: &mut WebSocketStream<TcpStream>) -> SimServer {
+    let sim_id = SelfSignedIdentity::generate("liva-sim", IdentityRole::Server).expect("sim id");
+    let fp = sim_id.fingerprint_hex();
+    let sim = SimServer::bind_tls(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        sim_id,
+        fast_sim_config(),
+    )
+    .await
+    .expect("bind SimServer TLS");
+    let code = sim.open_pairing_window(Duration::from_secs(120));
+    for cmd in [
+        ClientControlCommand::PairBegin,
+        ClientControlCommand::PairSubmit {
+            host: "127.0.0.1".to_string(),
+            port: sim.local_addr().port(),
+            code,
+            server_fp: Some(fp),
+        },
+    ] {
+        ws.send(Message::Text(serde_json::to_string(&cmd).unwrap()))
+            .await
+            .unwrap();
+    }
+    sim
+}
+
+async fn open_page(bridge: &BridgeHandle, query: &str) -> WebSocketStream<TcpStream> {
+    let addr = bridge.local_addr();
+    let host = format!("127.0.0.1:{}", addr.port());
+    let protocols = format!(
+        "{WS_SUBPROTOCOL}, {WS_TOKEN_PREFIX}{}",
+        bridge.session_token()
+    );
+    let req = build_ws_request(
+        &format!("ws://{host}{WS_PATH}{query}"),
+        &host,
+        Some(&format!("http://{host}")),
+        Some(&protocols),
+        None,
+    );
+    connect_ws_raw(addr, req).await.expect("WS upgrade").0
+}
+
+fn declared(ev: &BridgeControlEvent, expected: bool) -> bool {
+    matches!(
+        ev,
+        BridgeControlEvent::Status {
+            connection: ConnectionState::Connected,
+            capabilities,
+            ..
+        } if capabilities.iter().any(|c| c == "emotion_v1") == expected
+    )
+}
+
+/// Nói một lượt từ `ws` rồi đọc khung tới hết tiếng: số khung `STATE` mang nhãn cảm xúc.
+async fn emotion_frames_in_turn(
+    speaker: &mut WebSocketStream<TcpStream>,
+    listener: Option<&mut WebSocketStream<TcpStream>>,
+) -> (usize, usize) {
+    async fn count(ws: &mut WebSocketStream<TcpStream>) -> usize {
+        let mut emotions = 0;
+        let mut spoke = false;
+        let wait = |spoke| Duration::from_millis(if spoke { 500 } else { 5_000 });
+        while let Ok(Some(Ok(msg))) = timeout(wait(spoke), ws.next()).await {
+            let Message::Binary(raw) = msg else { continue };
+            let mut buf = bytes::BytesMut::from(raw.as_slice());
+            match decode_envelope(&mut buf).unwrap().unwrap().message {
+                BodyLinkMessage::State(st) if st.emotion.is_some() => emotions += 1,
+                BodyLinkMessage::SpeakerOut(_) => spoke = true,
+                _ => {}
+            }
+        }
+        assert!(spoke, "lượt phải có tiếng");
+        emotions
+    }
+    for seq in 1..=2u32 {
+        let mic = encode_envelope(
+            seq,
+            &BodyLinkMessage::MicIn(MicIn {
+                timestamp_ms: u64::from(seq) * 20,
+                samples: vec![120i16; 160],
+            }),
+        )
+        .unwrap();
+        speaker.send(Message::Binary(mic.to_vec())).await.unwrap();
+    }
+    match listener {
+        Some(other) => tokio::join!(count(speaker), count(other)),
+        None => (count(speaker).await, 0),
+    }
+}
+
+/// `emotion_v1` do TRANG khai, cầu chuyển vào `HELLO`; trang đời cũ không khai thì cầu không khai
+/// thay và cũng không chuyển khung cảm xúc cho nó.
+#[tokio::test]
+async fn e2e_emotion_capability_comes_from_the_page() {
+    let state_dir = tempfile::tempdir().expect("state");
+    let bridge = start_bridge(state_dir.path(), None, 2).await;
+
+    let mut old_page = open_page(&bridge, "").await;
+    let sim = pair_with_sim(&mut old_page).await;
+    recv_control_until(&mut old_page, |ev| declared(ev, false)).await;
+    assert_eq!(emotion_frames_in_turn(&mut old_page, None).await, (0, 0));
+
+    let mut new_page = open_page(&bridge, "?caps=emotion_v1").await;
+    recv_control_until(&mut new_page, |ev| declared(ev, true)).await;
+    recv_control_until(&mut old_page, |ev| declared(ev, true)).await;
+    assert_eq!(
+        emotion_frames_in_turn(&mut new_page, Some(&mut old_page)).await,
+        (1, 0),
+        "(trang mới, trang cũ)"
+    );
+
+    sim.shutdown();
+    bridge.shutdown().await;
+}
