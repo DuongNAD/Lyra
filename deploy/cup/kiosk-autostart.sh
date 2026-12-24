@@ -220,6 +220,7 @@ CHROMIUM_BIN="$(find_chromium)"
 
 CHROMIUM_ARGS=(
   --kiosk
+  --force-dark-mode # nền chờ của Chromium màu đen, không chớp trắng lúc mở
   --ozone-platform=wayland
   --noerrdialogs
   --disable-infobars
