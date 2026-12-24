@@ -197,7 +197,7 @@ export function holoCorners(w: number, h: number, side: HoloSide, arm = 22, q = 
   return side === 'left' ? d : mirror(d, w);
 }
 
-// ── Màu và biểu tượng ─────────────────────────────────────
+// ── Màu ─────────────────────────────────────
 export interface HoloTheme { accent: string; accent2: string }
 const DEFAULT_THEME: HoloTheme = { accent: '94, 231, 216', accent2: '150, 210, 255' };
 /** Công cụ hỏng: cả viền lẫn hoa văn đổi sang màu này. */
@@ -207,30 +207,6 @@ const THEMES: ReadonlyArray<readonly [RegExp, HoloTheme]> = [
 ];
 export function holoTheme(model: string | null | undefined): HoloTheme {
   return THEMES.find(([re]) => re.test(model ?? ''))?.[1] ?? DEFAULT_THEME;
-}
-
-export type WeatherIcon = 'clear' | 'cloud' | 'fog' | 'rain' | 'snow' | 'storm' | 'unknown';
-/** Theo mô tả mà lõi trả (`mo_ta_wmo` trong `integrations/weather.rs`). */
-export function weatherIcon(description: string): WeatherIcon {
-  const d = description.toLowerCase();
-  if (/dông|giông|storm|thunder/.test(d)) return 'storm';
-  if (/tuyết|snow/.test(d)) return 'snow';
-  if (/mưa|rain|drizzle/.test(d)) return 'rain';
-  if (/sương|fog|mist/.test(d)) return 'fog';
-  if (/mây|cloud/.test(d)) return 'cloud';
-  if (/quang|nắng|clear|sunny/.test(d)) return 'clear';
-  return 'unknown';
-}
-
-// ── Lỗi ──────────────────────────────────────────────────
-/** Lý do lỗi để hiện: loại đã biết thì nói cho dễ hiểu, lạ thì giữ lý do gốc rút gọn. */
-export function holoErrorText(tool: string, reason: string, vietnamese: boolean): string {
-  // `integrations/weather.rs`: lỗi mạng kèm "Chi tiết:" của reqwest; chỉ lỗi gửi yêu cầu mới là mất mạng.
-  if (tool === 'get_weather' && /error sending request|dns error|failed to lookup|network is unreachable/i.test(reason)) {
-    return vietnamese ? 'Chưa xem được thời tiết: máy đang không có mạng.' : "Can't get the weather: no network connection.";
-  }
-  const short = reason.split(/\s+Chi tiết:/)[0].trim();
-  return short.length > 120 ? `${short.slice(0, 119).trimEnd()}…` : short;
 }
 
 // ── Máy trạng thái ────────────────────────────────────────

@@ -1193,6 +1193,7 @@ const {
   miniIconsRef,
   toolPanelZoneRef,
   extraZoneRefs: [recordingBadgeRef],
+  besideAvatar: () => (holoOpen.value ? holoRectNow.value : null),
   engineRef,
   platform,
 });

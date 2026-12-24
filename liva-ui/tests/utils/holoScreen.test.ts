@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  HOLO_CLOSED, HOLO_MIN_HOLD_MS, holoErrorText, holoOutline, holoPoint, holoStep, holoTheme, placeHolo, fitHolo, projectAvatarPoint, weatherIcon,
+  HOLO_CLOSED, HOLO_MIN_HOLD_MS, holoOutline, holoPoint, holoStep, holoTheme, placeHolo, fitHolo, projectAvatarPoint,
   type HoloEvent, type HoloState,
 } from '../../src/utils/holoScreen';
 
@@ -93,24 +93,8 @@ describe('hình học màn ảo', () => {
     }
   });
 
-  it('màu theo nhân vật và biểu tượng theo mô tả của lõi', () => {
+  it('màu theo nhân vật', () => {
     expect(holoTheme('taygeta-v3c.vrm')).not.toEqual(holoTheme('bellatrix.vrm'));
-    expect(['trời quang', 'có mây', 'sương mù', 'mưa rào', 'mưa tuyết', 'dông', 'không rõ'].map(weatherIcon))
-      .toEqual(['clear', 'cloud', 'fog', 'rain', 'snow', 'storm', 'unknown']);
-  });
-});
-
-describe('lỗi hiện trên màn ảo', () => {
-  const offline = 'Không lấy được thời tiết (tra toạ độ) — tool này cần Internet, mọi phần khác của LIVA vẫn chạy offline bình thường. Chi tiết: error sending request for url (https://x)';
-
-  it('mất mạng thì nói dễ hiểu', () => {
-    expect(holoErrorText('get_weather', offline, true)).toBe('Chưa xem được thời tiết: máy đang không có mạng.');
-  });
-
-  it('lỗi lạ giữ lý do gốc rút gọn, không đoán là mất mạng', () => {
-    expect(holoErrorText('get_weather', "Không tìm thấy địa điểm 'Xyz'.", true)).toBe("Không tìm thấy địa điểm 'Xyz'.");
-    expect(holoErrorText('search_vault', `Vault hỏng. Chi tiết: os error 2`, true)).toBe('Vault hỏng.');
-    expect(holoErrorText('x', 'a'.repeat(300), true)).toHaveLength(120);
   });
 });
 
