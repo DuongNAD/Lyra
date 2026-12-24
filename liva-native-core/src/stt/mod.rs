@@ -5,6 +5,7 @@ pub mod lang;
 pub mod parakeet;
 pub mod qwen_asr;
 pub mod tokenizer;
+pub mod wake_crops;
 pub mod wake_spotter;
 
 use dsp::SttDsp;
@@ -147,6 +148,14 @@ pub struct SttManager {
     accumulated_tokens: Vec<u32>,
     has_run_encoder: bool,
     is_streaming: bool,
+    /// Các mẫu mà bản thăm dò gần nhất của `feed_full_utterance` đã đưa cho Nemotron.
+    utterance_fed: Vec<f32>,
+}
+
+/// Số mẫu đã nghe rồi nếu `audio` nối tiếp đúng `fed`; `None` nếu phải nghe lại từ đầu.
+fn continued_from(fed: &[f32], audio: &[f32]) -> Option<usize> {
+    let done = fed.len();
+    (done > 0 && audio.len() >= done && audio[..done] == *fed).then_some(done)
 }
 
 /// Resolve the Parakeet STT model and vocab paths with priority:
@@ -200,6 +209,7 @@ impl SttManager {
             accumulated_tokens: Vec::new(),
             has_run_encoder: false,
             is_streaming: false,
+            utterance_fed: Vec::new(),
         }
     }
 
@@ -396,6 +406,7 @@ impl SttManager {
         self.accumulated_tokens.clear();
         self.has_run_encoder = false;
         self.is_streaming = false;
+        self.utterance_fed.clear();
     }
 
     /// Process streaming audio frame and return a structured `StreamingTranscript`.
@@ -426,33 +437,61 @@ impl SttManager {
     }
 
     /// Khúc mic trực tiếp trong lúc người dùng đang nói; kết quả không ai đọc.
-    /// Với Parakeet (chạy cả câu lúc `VadEnd`) thì bỏ qua hẳn: mỗi khúc sẽ chạy
-    /// ONNX trên cửa sổ trượt rồi vứt kết quả, lại nối mẫu vào bộ đệm mà lượt
-    /// cuối đằng nào cũng nhận lại toàn bộ câu. Trả `true` nếu có chạy suy luận
-    /// (đường Nemotron streaming giữ nguyên).
-    pub fn feed_live_chunk(&mut self, pcm_chunk: &[f32]) -> bool {
-        if self.should_use_parakeet() {
-            return false;
-        }
-        let _ = self.feed_chunk(pcm_chunk, false);
-        true
+    /// Bỏ qua hẳn với cả hai bộ nghe: bản thăm dò và bản cuối đều nhận cả câu,
+    /// nên chạy ONNX ở đây chỉ tốn máy rồi vứt kết quả. Trước 23/12/2026 Nemotron
+    /// vẫn chạy và để lại chữ trong luồng, làm câu bị chép lặp ở bản cuối.
+    /// Luôn trả `false` (không chạy suy luận).
+    pub fn feed_live_chunk(&mut self, _pcm_chunk: &[f32]) -> bool {
+        false
     }
 
     /// Nhận dạng theo kiểu "cả câu tới lúc này" (bản thăm dò hoặc bản cuối của
-    /// đường thoại). Xoá bộ đệm Parakeet trước: nếu không, bản thăm dò
-    /// (`is_last = false`) để câu lại trong bộ đệm và bản cuối nối thêm lần nữa.
+    /// đường thoại). `audio` luôn là cả câu tính từ đầu, KHÔNG phải khúc nối thêm.
+    ///
+    /// Parakeet xoá bộ đệm rồi chạy lại. Nemotron nghe theo khối nên giữ được phần
+    /// đã nghe: câu mới bắt đầu đúng bằng các mẫu bản thăm dò đã nhận thì chỉ nghe
+    /// tiếp phần đuôi, khác đi thì xoá luồng và nghe lại từ đầu. Không có bước này,
+    /// mỗi lần người dùng ngập ngừng lại nối thêm cả câu vào luồng: câu 36 chữ cái
+    /// ra 75, và thời gian nghe tăng theo số lần ngập ngừng (đo 23/12/2026).
     /// `feed_audio` thường (khúc nối thêm, như IPC `voice:stt_chunk`) giữ nguyên.
     pub fn feed_full_utterance(
         &mut self,
         audio: &[f32],
         is_last: bool,
     ) -> Result<Option<String>, String> {
-        if self.should_use_parakeet() {
+        if self.should_use_parakeet() && self.ensure_parakeet_loaded() {
+            self.utterance_fed.clear();
             if let Some(pk) = self.parakeet.as_mut() {
                 pk.reset_stream();
             }
+            return self.feed_audio(audio, is_last);
         }
-        self.feed_audio(audio, is_last)
+
+        let tail = match continued_from(&self.utterance_fed, audio) {
+            Some(done) if self.is_streaming => &audio[done..],
+            _ => {
+                self.reset_stream();
+                audio
+            }
+        };
+        // `reset_stream` xoá luôn `utterance_fed`, nên giữ bản mới qua lời gọi.
+        let mut fed = std::mem::take(&mut self.utterance_fed);
+        let result = self.feed_audio(tail, is_last);
+        if !is_last && result.is_ok() {
+            fed.extend_from_slice(tail);
+            self.utterance_fed = fed;
+        } else {
+            self.utterance_fed.clear();
+        }
+        // Bản thăm dò không có khối mới vẫn trả chữ đã nghe được tới lúc này.
+        match result {
+            Ok(None) if !is_last && !self.accumulated_tokens.is_empty() => self
+                .tokenizer
+                .as_ref()
+                .map(|t| t.decode(&self.accumulated_tokens))
+                .transpose(),
+            other => other,
+        }
     }
 
     pub fn feed_audio(&mut self, audio: &[f32], is_last: bool) -> Result<Option<String>, String> {
@@ -472,6 +511,8 @@ impl SttManager {
                 return pk.transcribe_for_wake(audio).map(Some);
             }
         }
+        // Bản thăm dò của lượt trước có thể còn chữ dở trong luồng.
+        self.reset_stream();
         let text = self.feed_audio_inner(audio, true, false)?;
         Ok(text.map(WakeHeard::from))
     }
@@ -747,6 +788,56 @@ mod tests {
             cap.expect("phai co lan cuoi"),
             full[full.len() - max..].to_vec()
         );
+    }
+
+    #[test]
+    fn nghe_tiep_chi_khi_cau_moi_noi_dung_phan_da_nghe() {
+        let full = utterance(4_000);
+        assert_eq!(continued_from(&full[..1_000], &full), Some(1_000));
+        assert_eq!(continued_from(&full, &full), Some(4_000));
+        // Chưa nghe gì, câu ngắn hơn (VAD cắt đuôi), hay câu khác: nghe lại từ đầu.
+        assert_eq!(continued_from(&[], &full), None);
+        assert_eq!(continued_from(&full, &full[..3_000]), None);
+        let mut khac = full.clone();
+        khac[10] += 0.5;
+        assert_eq!(continued_from(&full[..1_000], &khac), None);
+    }
+
+    #[test]
+    fn khuc_mic_truc_tiep_khong_de_lai_gi_trong_luong_nemotron() {
+        let mut stt = SttManager::new("models/nonexistent_model_dir");
+        stt.use_parakeet_vi = false;
+        for c in utterance(16_000).chunks(512) {
+            assert!(!stt.feed_live_chunk(c));
+        }
+        assert!(!stt.is_streaming);
+        assert!(stt.residual_samples.is_empty());
+        assert!(stt.accumulated_tokens.is_empty());
+    }
+
+    /// Chạy với model thật: `LIVA_STT_MODEL_DIR=… LIVA_STT_TEST_WAV=… cargo test
+    /// -p liva-native-core nemotron_that -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "cần model Nemotron thật và một WAV 16 kHz"]
+    fn nemotron_that_ngap_ngung_nhieu_lan_khong_chep_lap() {
+        let dir = std::env::var("LIVA_STT_MODEL_DIR").expect("LIVA_STT_MODEL_DIR");
+        let wav = std::env::var("LIVA_STT_TEST_WAV").expect("LIVA_STT_TEST_WAV");
+        let audio = crate::tts::vieneu::enroll::read_wav_file(std::path::Path::new(&wav))
+            .expect("mở WAV")
+            .samples;
+        let mut stt = SttManager::new(&dir);
+        stt.use_parakeet_vi = false;
+        stt.set_language("vi").expect("vi");
+        let mot_lan = stt.feed_full_utterance(&audio, true).unwrap().unwrap();
+        for phan in [3, 2] {
+            stt.feed_live_chunk(&audio[..512]);
+            stt.feed_full_utterance(&audio[..audio.len() / phan], false)
+                .unwrap();
+        }
+        let ngap_ngung = stt.feed_full_utterance(&audio, true).unwrap().unwrap();
+        println!("một lần: {mot_lan}\nngập ngừng: {ngap_ngung}");
+        assert!(!mot_lan.trim().is_empty());
+        assert_eq!(ngap_ngung, mot_lan);
     }
 
     #[test]

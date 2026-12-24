@@ -334,7 +334,7 @@ async fn k274_stop_commands_always_cancel_and_never_resume() {
 /// Chuỗi rỗng không làm gì: ở đường ngắn (< N24) TTS chạy tiếp không đổi `session_id`;
 /// ở đường vượt N24 (`SpeechSustained` + `VadEnd`) về `Idle`, không nói tiếp mù và không gọi LLM.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn k274_empty_transcript_does_nothing_on_both_paths() {
+async fn k274_empty_transcript_keeps_answer_on_both_paths() {
     // 1. Đường ngắn (< N24): chuỗi rỗng không huỷ, session_id không đổi
     for empty in [None, Some(""), Some("   ")] {
         let (stt, _) = fake_stt(empty);
@@ -364,7 +364,7 @@ async fn k274_empty_transcript_does_nothing_on_both_paths() {
         actor_task.abort();
     }
 
-    // 2. Đường vượt N24: chuỗi rỗng không gọi LLM, không ép nói tiếp, trở về Idle
+    // 2. Đường vượt N24: tiếng động không ra chữ thì nói tiếp từ chỗ dở, không gọi LLM
     let tracker = SpokenTracker::new();
     record_sent_clause(&tracker, "Mệnh đề một.", 0, 2);
     record_sent_clause(&tracker, "Mệnh đề hai.", 2, 5);
@@ -396,11 +396,15 @@ async fn k274_empty_transcript_does_nothing_on_both_paths() {
         .await
         .expect("OP_FLUSH timeout");
     handle.on_vad_end(vec![0.05f32; 6_400]).unwrap();
-    tokio::time::sleep(Duration::from_millis(160)).await;
-
-    assert_eq!(handle.state(), PipelineState::Idle);
-    assert!(spoken_clauses.lock().unwrap().is_empty());
-    assert!(sp_rx.try_recv().is_err());
+    tokio::time::timeout(Duration::from_secs(2), sp_rx.recv())
+        .await
+        .expect("phải nói tiếp")
+        .expect("speaker closed");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        *spoken_clauses.lock().unwrap(),
+        vec!["Mệnh đề một.".to_string(), "Mệnh đề hai.".to_string()]
+    );
     let mut states = Vec::new();
     while let Ok(st) = state_rx.try_recv() {
         states.push(st);

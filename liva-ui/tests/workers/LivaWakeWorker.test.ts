@@ -126,11 +126,11 @@ describe('LivaWakeWorker', () => {
     expect(candidates()).toHaveLength(0);
   });
 
-  it('đoạn giọng quá ngắn 320 ms không được gửi sang STT', async () => {
+  it('đoạn giọng quá ngắn 256 ms không được gửi sang STT', async () => {
     await onmessage({ data: { type: 'init' } });
 
     await feed(onmessage, [
-      ...Array.from({ length: 10 }, () => speechFrame()), // 320 ms
+      ...Array.from({ length: 8 }, () => speechFrame()), // 256 ms
       ...Array.from({ length: 8 }, silentFrame),
     ]);
 
@@ -161,32 +161,96 @@ describe('LivaWakeWorker', () => {
    * cần ~1,96 s mới chạy, STT cần ≳1,3 s mới ra chữ. Một cụm "hey Liva" chỉ dài
    * ~0,7 s nên nếu không nới ngược thì cả hai tầng đều im lặng.
    */
-  it('gọi tên rồi hỏi liền 6 giây vẫn gửi đủ cả câu, kể cả phần đầu', async () => {
-    await onmessage({ data: { type: 'init', data: {} } });
-    const frames = Math.ceil((6 * 16000) / FRAME);
-    // Lời nói thật có khe hở giữa các tiếng; một tiếng đều đều 6 giây là quạt chứ không phải câu nói.
-    const loud = Array.from({ length: frames }, (_, i) =>
-      speechFrame(i < 10 ? 0.5 : i % 20 < 3 ? 0.002 : 0.1)
+  /** Nói liên tục như TV: có khe hở giữa các tiếng nhưng không bao giờ im đủ lâu để dứt câu. */
+  const talk = (seconds: number) =>
+    Array.from({ length: Math.ceil((seconds * 16000) / FRAME) }, (_, i) =>
+      speechFrame(i % 20 < 3 ? 0.002 : 0.1)
     );
-    await feed(onmessage, [...Array.from({ length: 10 }, silentFrame), ...loud]);
+  const answer = (accepted: boolean) =>
+    onmessage({ data: { type: 'probeResult', data: { accepted } } });
+
+  it('gọi tên rồi hỏi liền một hơi: hỏi core ngay giữa câu, clip có trọn phần đầu', async () => {
+    await onmessage({ data: { type: 'init', data: {} } });
     await feed(onmessage, Array.from({ length: 10 }, silentFrame));
+    await feed(onmessage, Array.from({ length: 10 }, () => speechFrame(0.5)));
+    await feed(onmessage, talk(2.4));
 
     const sent = candidates();
     expect(sent).toHaveLength(1);
+    expect(sent[0].ongoing).toBe(true);
     const audio = new Float32Array(sent[0].audio);
-    expect(audio.length).toBeGreaterThanOrEqual(frames * FRAME);
     const first = audio.findIndex((x) => Math.abs(x) > 0.3);
     expect(first).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThan(FRAME * 10);
   });
 
+  it('TV nói mãi không dứt: vẫn hỏi đều, hai lần liền nhau gối lên nhau đủ một tên gọi', async () => {
+    await onmessage({ data: { type: 'init', data: {} } });
+    const ends: number[] = [];
+    let heard = 0;
+    for (const frame of talk(12)) {
+      heard += FRAME;
+      vi.advanceTimersByTime(32);
+      const before = candidates().length;
+      await feed(onmessage, [frame]);
+      if (candidates().length > before) {
+        ends.push(heard);
+        await answer(false);
+      }
+    }
+    const sent = candidates();
+    expect(sent.length).toBeGreaterThanOrEqual(6);
+    for (let i = 1; i < sent.length; i++) {
+      const start = ends[i] - sent[i].audio.byteLength / 4;
+      expect(ends[i - 1] - start).toBeGreaterThanOrEqual(1.4 * 16000);
+      expect(ends[i] - ends[i - 1]).toBeLessThanOrEqual(1.6 * 16000);
+    }
+  });
+
+  it('core đang bận thì không gửi chồng; câu dứt trong lúc đó được giữ lại rồi hỏi sau', async () => {
+    await onmessage({ data: { type: 'init', data: {} } });
+    await feed(onmessage, talk(6));
+    await feed(onmessage, Array.from({ length: 10 }, silentFrame));
+    expect(candidates()).toHaveLength(1);
+
+    await answer(false);
+    expect(candidates()).toHaveLength(2);
+    expect(candidates()[1].ongoing).toBe(false);
+    await answer(false);
+    expect(candidates()).toHaveLength(2);
+  });
+
+  it('core quá hạn không trả lời: câu đang giữ đã cũ thì bỏ, không hỏi lại sau câu mới', async () => {
+    await onmessage({ data: { type: 'init', data: {} } });
+    await feed(onmessage, talk(6));
+    await feed(onmessage, Array.from({ length: 10 }, silentFrame));
+    expect(candidates()).toHaveLength(1);
+
+    vi.advanceTimersByTime(6_000);
+    await feed(onmessage, talk(1));
+    await feed(onmessage, Array.from({ length: 10 }, silentFrame));
+    expect(candidates()).toHaveLength(2);
+    await answer(false);
+    expect(candidates()).toHaveLength(2);
+  });
+
+  it('đã trúng tên thì bỏ câu đang giữ, không đánh thức lần hai', async () => {
+    await onmessage({ data: { type: 'init', data: {} } });
+    await feed(onmessage, talk(6));
+    await feed(onmessage, Array.from({ length: 10 }, silentFrame));
+    await answer(true);
+    expect(candidates()).toHaveLength(1);
+  });
+
   it('phòng ồn hơn sàn cố định thì vẫn dứt câu và gửi lời gọi đi', async () => {
     await onmessage({ data: { type: 'init', data: {} } });
     const fan = (n: number) => Array.from({ length: n }, () => speechFrame(0.03)); // RMS ≈ 0,021 > sàn 0,015
-    // Quạt chạy sẵn: mất 3 giây để biết đó là tiếng ồn, đoạn đầu bị đem đi hỏi một lần là cùng.
+    // Quạt chạy sẵn: mất 3 giây để biết đó là tiếng ồn, đoạn đầu bị đem đi hỏi hai lần là cùng.
     await feed(onmessage, fan(160));
     expect(candidates().length).toBeLessThanOrEqual(1);
-    await onmessage({ data: { type: 'probeResult', data: { accepted: false } } });
+    await answer(false);
+    await answer(false);
+    expect(candidates().length).toBeLessThanOrEqual(2);
     postMessageMock.mockClear();
 
     await feed(onmessage, [...Array.from({ length: 25 }, () => speechFrame(0.3)), ...fan(10)]);

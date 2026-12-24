@@ -39,13 +39,15 @@ pub struct WakeHeard {
     pub text: String,
     /// Mẫu bắt đầu câu lệnh nói liền sau tên gọi, nếu có.
     pub command_at: Option<usize>,
+    /// Mẫu ngay sau tên gọi, khi nghe ra tên theo âm.
+    pub name_end: Option<usize>,
 }
 
 impl From<String> for WakeHeard {
     fn from(text: String) -> Self {
         Self {
             text,
-            command_at: None,
+            ..Self::default()
         }
     }
 }
@@ -362,15 +364,15 @@ impl ParakeetVi {
                 phrase = hit.phrase,
                 "Nghe ra tên gọi theo âm"
             );
+            let frame = samples.len() / out_t.max(1);
             let command = self
                 .wake_spotter
                 .command_after(&logprobs, vocab_size, hit.end);
             return Ok(WakeHeard {
                 text: WAKE_TRANSCRIPT.to_string(),
-                command_at: command.map(|first| {
-                    let frame = samples.len() / out_t.max(1);
-                    quietest_point(samples, hit.end * frame, (first + 1) * frame)
-                }),
+                command_at: command
+                    .map(|first| quietest_point(samples, hit.end * frame, (first + 1) * frame)),
+                name_end: Some((hit.end * frame).min(samples.len())),
             });
         }
         let decoded = ctc_decode_with_stats(&self.vocab, &logprobs, out_t, vocab_size);

@@ -61,6 +61,7 @@ async fn test_100_consecutive_rapid_speech_interruptions() {
     let aec = Arc::new(std::sync::Mutex::new(None));
 
     let (pipeline_handle, actor) = WebRTCActor::new(state, outbound, conversation_id, aec);
+    let actor = actor.with_barge_in_hold(Duration::ZERO);
     let actor_task = tokio::spawn(actor.run());
 
     let mut latencies = Vec::with_capacity(100);
@@ -235,6 +236,7 @@ async fn test_concurrent_interruption_races() {
     let aec = Arc::new(std::sync::Mutex::new(None));
 
     let (pipeline_handle, actor) = WebRTCActor::new(state, outbound, conversation_id, aec);
+    let actor = actor.with_barge_in_hold(Duration::ZERO);
     let actor_task = tokio::spawn(actor.run());
 
     // Spawn 20 tasks simultaneously issuing interleaved VAD events

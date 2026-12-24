@@ -131,6 +131,15 @@ describe('mặt màn cong', () => {
     expect(spans.every((d, i) => d > 0 && (i === 0 || d < spans[i - 1]))).toBe(true);
   });
 
+  it('mép trên võng xuống giữa hai góc, mép dưới vẫn phồng ra', () => {
+    const [near, far] = [holoPoint(1, 0), holoPoint(0, 0)];
+    for (const u of [0.8, 0.5, 0.2]) {
+      const p = holoPoint(u, 0);
+      expect(p.y).toBeGreaterThan(near.y + (far.y - near.y) * (1 - p.x) + 0.015);
+    }
+    expect(holoPoint(0.5, 1).y).toBeGreaterThan((holoPoint(0, 1).y + 1) / 2);
+  });
+
   it('viền không ra ngoài khung, và hai bên đối xứng gương', () => {
     const xs = (d: string) => [...d.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
     const left = xs(holoOutline(200, 120, 'left'));
