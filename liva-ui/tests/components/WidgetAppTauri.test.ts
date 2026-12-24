@@ -503,7 +503,7 @@ describe('WidgetApp.vue trong Tauri (không MockWebSocket)', () => {
     await nextTick();
 
     expect(vm.engineMode).toBe('3D');
-    expect(vm.activeModelConfig?.filename).toBe('models/vrm/bellatrix-0.2.6.vrm');
+    expect(vm.activeModelConfig?.filename).toBe('models/vrm/bellatrix-0.2.7.vrm');
     expect(vm.activeModelConfig?.filename).not.toContain('live2d');
   });
 
