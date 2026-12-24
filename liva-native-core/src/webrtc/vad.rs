@@ -346,9 +346,12 @@ pub fn resolve_model_path(stt_model_dir: &str) -> std::path::PathBuf {
     candidate
 }
 
-/// Số khung liên tiếp có tiếng để mở đoạn nói lúc bận (8 khung = 256 ms). Đo 23/12/2026:
-/// nền phòng khuếch đại 8 lần không còn kích hoạt, "dừng"/"thôi"/"khoan đã" vẫn bắt được.
-const BUSY_START_FRAMES: usize = 8;
+/// Số khung liên tiếp có tiếng để mở đoạn nói lúc bận (5 khung = 160 ms). Từng là 8, nhưng AEC3 gọt
+/// bớt giọng người dùng khi loa đang phát nên một chữ "dừng" hay thiếu khung. Đo 25/12/2026, 70 lần
+/// nói chen giọng máy mỗi mức: vọng loa 0,35 lần thì nghe thấy 50 lên 60, không vọng 61 lên 67; tiếng
+/// Lyra không tự mở lần nào. 300 tiếng va chạm giả lập và nền phòng thật: 0 lần; nền phòng khuếch đại
+/// 8 lần: một lần mỗi phút, chưa đủ 0,3 giây để ngắt.
+const BUSY_START_FRAMES: usize = 5;
 
 /// Cấu hình bắt đầu đoạn nói lúc bận: bỏ kích hoạt nhanh một khung, cần đủ khung liên tiếp.
 fn strict_start_config(mut config: VadConfig) -> VadConfig {

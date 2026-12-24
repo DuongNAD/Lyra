@@ -381,7 +381,7 @@ impl TurnAudioBuffer {
     /// (FLEURS vi, 23/12/2026); tỉ lệ sai chung gần như không đổi.
     pub const PRE_ROLL_SAMPLES: usize = 16_000 * 4 / 10; // 400 ms @ 16kHz
     /// Khi Lyra đang nói thì giữ ít thôi: phần trước tiếng người dùng là tiếng Lyra còn sót trong mic.
-    pub const PRE_ROLL_WHILE_SPEAKING_SAMPLES: usize = 5120; // 320 ms @ 16kHz, đủ 8 khung bắt đầu chặt
+    pub const PRE_ROLL_WHILE_SPEAKING_SAMPLES: usize = 5120; // 320 ms @ 16kHz, đủ các khung bắt đầu chặt và phần đầu chữ
 
     pub const MAX_TURN_SAMPLES: usize = 16_000 * 20; // 20 seconds @ 16kHz
     pub const MIN_TURN_SAMPLES: usize = 16_000 / 10; // 100ms @ 16kHz (1600 samples)
