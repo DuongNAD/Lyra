@@ -320,3 +320,11 @@ test('external weights ONNX dung ten _data khong the bi commit nham', () => {
   const gitignore = fs.readFileSync(path.join(REPO, '.gitignore'), 'utf8')
   assert.match(gitignore, /^\*\.onnx_data$/mu)
 })
+
+test('lenh dung bo cai CPU don DLL CUDA con lai truoc khi dong goi', () => {
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'))
+  const lenh = scripts['installer:windows'].split(' && ')
+  const don = lenh.indexOf('node scripts/stage-cuda-redist.mjs --clean')
+  const goi = lenh.findIndex((l) => l.includes('tauri-build-phat-hanh.mjs'))
+  assert.ok(don >= 0 && don < goi, scripts['installer:windows'])
+})

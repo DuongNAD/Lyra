@@ -584,6 +584,30 @@ fn pad_for_stt(audio: &[f32]) -> Vec<f32> {
     padded
 }
 
+/// Khử vọng hay làm méo chữ "dừng" ngắn. `heard` chưa phải lệnh dừng thì nghe lại đúng đoạn đó từ tiếng
+/// mic gốc `raw`. Tiếng gốc còn lẫn tiếng Lyra nên trùng câu Lyra đang nói thì bỏ.
+fn hear_stop_again(
+    heard: Option<String>,
+    raw: Option<Vec<f32>>,
+    spoken: &[String],
+    hear: impl FnOnce(&[f32]) -> Result<Option<String>, String>,
+) -> Option<String> {
+    use super::stop_command::{echoes_spoken, is_short_stop_command};
+    if heard.as_deref().is_some_and(is_short_stop_command) {
+        return heard;
+    }
+    let Some(raw) = raw else {
+        return heard;
+    };
+    match hear(&raw) {
+        Ok(Some(text)) if is_short_stop_command(&text) && !echoes_spoken(&text, spoken) => {
+            info!("[StopCommand] Stop command heard in the raw microphone audio.");
+            Some(text)
+        }
+        _ => heard,
+    }
+}
+
 /// Prefill trước chờ khoá engine tối đa chừng này (≈ một khúc `n_ubatch` của lần
 /// prefill trước đang bị huỷ); lượt thật giữ khoá thì bỏ, không giành.
 const AHEAD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
@@ -1559,6 +1583,12 @@ impl WebRTCActor {
         self.spawn_turn_stt(session_id, turn_t0, audio_data, has_pending_resume);
     }
 
+    /// `len` mẫu cuối của mic, chưa khử vọng. Không khử vọng thì không có gì để nghe lại.
+    fn recent_raw_mic(&self, len: usize) -> Option<Vec<f32>> {
+        let guard = self.session_aec.lock().ok()?;
+        Some(guard.as_ref()?.recent_mic(len)).filter(|raw| !raw.is_empty())
+    }
+
     /// Chép trọn đoạn nói của lượt `session_id`. `turn_t0` là lúc dứt lời.
     fn spawn_turn_stt(
         &mut self,
@@ -1584,6 +1614,16 @@ impl WebRTCActor {
         } else {
             None
         };
+        let (mut raw, mut spoken) = (None, Vec::new());
+        if let Some(suspended) = &self.suspended_turn
+            && has_pending_resume
+            && audio_data.len() <= super::stop_command::STOP_CHECK_MAX_SAMPLES
+        {
+            raw = self.recent_raw_mic(audio_data.len());
+            spoken.extend_from_slice(&suspended.already_heard);
+            spoken.extend_from_slice(&suspended.remaining_clauses);
+            spoken.push(suspended.full_reply_text.clone());
+        }
         #[cfg(any(test, feature = "test-voice-hooks"))]
         let test_stt = self.test_hooks.as_ref().and_then(|h| h.stt.clone());
 
@@ -1597,13 +1637,18 @@ impl WebRTCActor {
                     return hook(&audio_data);
                 }
                 if let Some(hook) = stop_stt_resume {
-                    return hook(&audio_data);
+                    let heard = hook(&audio_data)?;
+                    return Ok(hear_stop_again(heard, raw, &spoken, |raw| hook(raw)));
                 }
                 let mut manager = state_shared.stt.blocking_lock();
                 if active_session_id_stt.load(std::sync::atomic::Ordering::SeqCst) != session_id {
                     return Err("STT cancelled post-lock".to_string());
                 }
-                manager.feed_full_utterance(&audio_data, true)
+                let heard = manager.feed_full_utterance(&audio_data, true)?;
+                Ok(hear_stop_again(heard, raw, &spoken, |raw| {
+                    manager.reset_stream();
+                    manager.feed_full_utterance(&pad_for_stt(raw), true)
+                }))
             })
             .await
             .map_err(|e| format!("STT task panicked: {}", e))
@@ -1629,21 +1674,28 @@ impl WebRTCActor {
         let injected = self.stop_stt.clone();
         let state_shared = Arc::clone(&self.state_shared);
         let active = Arc::clone(&self.active_session_id);
+        let raw = self.recent_raw_mic(audio.len());
+        let (clauses, _) = self.tracker.snapshot();
+        let spoken: Vec<String> = clauses.into_iter().map(|c| c.text).collect();
         tokio::spawn(async move {
-            let audio = pad_for_stt(&audio);
             let result = tokio::task::spawn_blocking(move || {
-                if active.load(std::sync::atomic::Ordering::SeqCst) != session_id {
-                    return Err("stop-check cancelled".to_string());
-                }
-                if let Some(f) = injected {
-                    return f(&audio);
-                }
-                let Ok(mut manager) = state_shared.stt.try_lock() else {
-                    return Err("stop-check skipped: STT busy".to_string());
+                let hear = |audio: &[f32]| {
+                    if active.load(std::sync::atomic::Ordering::SeqCst) != session_id {
+                        return Err("stop-check cancelled".to_string());
+                    }
+                    let audio = pad_for_stt(audio);
+                    if let Some(f) = &injected {
+                        return f(&audio);
+                    }
+                    let Ok(mut manager) = state_shared.stt.try_lock() else {
+                        return Err("stop-check skipped: STT busy".to_string());
+                    };
+                    let r = manager.feed_full_utterance(&audio, true);
+                    manager.reset_stream();
+                    r
                 };
-                let r = manager.feed_full_utterance(&audio, true);
-                manager.reset_stream();
-                r
+                let heard = hear(&audio)?;
+                Ok(hear_stop_again(heard, raw, &spoken, hear))
             })
             .await
             .map_err(|e| format!("stop-check task panicked: {}", e))
