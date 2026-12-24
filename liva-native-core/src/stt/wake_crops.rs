@@ -42,6 +42,30 @@ pub fn crop(audio: &[f32], from: usize) -> (Vec<f32>, isize) {
     (out, from as isize - PAD as isize)
 }
 
+/// Cả clip chép ra rõ một câu thường có "... hay lại ra ..." ở giữa. Cắt khúc ngay trước cụm đó thì
+/// phần đệm giả làm khoảng lặng, và cụm bị tưởng là lời gọi.
+///
+/// Đo 25/12/2026: 62 câu "anh ấy hay lại ra ngoài" nghe cả clip nhầm 1, thêm khúc trượt thì nhầm 45,
+/// bỏ khúc trượt khi gặp câu như vậy thì còn 2. 25 clip có lời gọi thật chen giữa tiếng người đọc mà
+/// chỉ khúc trượt mới nghe ra: không clip nào bị chặn.
+pub fn is_plain_sentence(whole_clip: &str) -> bool {
+    const LY: [&str; 8] = ["lại", "lai", "lái", "lay", "lây", "loại", "lãi", "lài"];
+    let text = whole_clip.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    // "Hây lai ra" ở đầu câu thì vẫn có thể là lời gọi.
+    let called = words
+        .first()
+        .is_some_and(|w| w.starts_with('h') || matches!(*w, "ê" | "e"));
+    let first = if called { 2 } else { 1 };
+    words
+        .windows(2)
+        .skip(first)
+        .any(|w| LY.contains(&w[0]) && (w[1].starts_with(['r', 'd']) || w[1].starts_with("gi")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +91,30 @@ mod tests {
         assert_eq!(clip.len(), LEN + 2 * PAD);
         assert_eq!(clip[PAD], audio[(origin + PAD as isize) as usize]);
         assert_eq!(crop(&audio[..8_000], 0).0.len(), 8_000 + 2 * PAD);
+    }
+
+    #[test]
+    fn cau_thuong_co_hay_lai_ra_o_giua_thi_khong_cat_khuc() {
+        for text in [
+            "Anh ấy hay lại ra ngoài hút thuốc.",
+            "Máy hay loại ra tiếng kêu lạ.",
+            "Hôm nay lại ra muộn.",
+            "Ông hay lái ra biển câu cá.",
+            "Cửa hàng hay lại gia mẫu mới.",
+        ] {
+            assert!(is_plain_sentence(text), "{text}");
+        }
+        for text in [
+            "",
+            "Hây lai ra",
+            "Hãy lại ra.",
+            "Ê lai ra, mở nhạc đi",
+            "Hay là rồi.",
+            "Số người có mặt quá rõ việc mọi.",
+            "Lại ra",
+            "Anh ấy đã quay lại đây",
+        ] {
+            assert!(!is_plain_sentence(text), "{text}");
+        }
     }
 }

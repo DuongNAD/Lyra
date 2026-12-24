@@ -68,8 +68,6 @@ const NEAR_MISS: f32 = 6.0;
 pub struct WakeHit {
     pub phrase: &'static str,
     pub score: f32,
-    /// Điểm vượt ngưỡng bao nhiêu, lấy theo cụm vượt nhiều nhất.
-    pub margin: f32,
     /// Khung ngay sau cụm.
     pub end: usize,
 }
@@ -150,32 +148,31 @@ impl WakeSpotter {
         };
         let blank = vocab_size - 1;
         let start = quiet_starts(rows.iter().map(|(row, best)| row[blank] >= *best));
-        let hits: Vec<WakeHit> = self
+        let hits: Vec<(WakeHit, f32)> = self
             .phrases
             .iter()
             .map(|p| {
                 let (score, end) = phrase_score(&p.words, start.clone(), blank, &at);
-                WakeHit {
+                let hit = WakeHit {
                     phrase: p.name,
                     score,
-                    margin: score - p.threshold,
                     end,
-                }
+                };
+                (hit, score - p.threshold)
             })
             .collect();
-        let clearest = hits.iter().max_by(|a, b| a.margin.total_cmp(&b.margin))?;
         let found = hits
             .iter()
-            .filter(|hit| hit.margin >= 0.0)
-            .max_by(|a, b| a.score.total_cmp(&b.score))
-            .map(|hit| WakeHit {
-                margin: clearest.margin,
-                ..*hit
-            });
-        if found.is_none() && clearest.margin >= -NEAR_MISS {
+            .filter(|(_, margin)| *margin >= 0.0)
+            .max_by(|a, b| a.0.score.total_cmp(&b.0.score))
+            .map(|(hit, _)| *hit);
+        if found.is_none()
+            && let Some((hit, margin)) = hits.iter().max_by(|a, b| a.1.total_cmp(&b.1))
+            && *margin >= -NEAR_MISS
+        {
             tracing::info!(
-                score = clearest.score,
-                phrase = clearest.phrase,
+                score = hit.score,
+                phrase = hit.phrase,
                 "Suýt nghe ra tên gọi"
             );
         }
@@ -339,15 +336,12 @@ mod tests {
             let id = VOCAB.iter().position(|x| x == &pieces[last]).unwrap();
             f[last * v + id] = -loss;
             f[last * v + v - 1] = 0.0;
-            spotter().detect(&f, pieces.len(), v)
+            spotter().detect(&f, pieces.len(), v).map(|hit| hit.phrase)
         };
-        let phrase = |hit: Option<WakeHit>| hit.map(|hit| hit.phrase);
-        let near = blurred(&["▁lại", "▁ra", "▁ơi"], 5.0);
-        assert_eq!(phrase(near), Some("lai ra ơi"));
-        assert!((near.unwrap().margin - 0.5).abs() < 0.01, "{near:?}");
-        assert_eq!(phrase(blurred(&["▁lại", "▁ra", "▁ơi"], 7.0)), None);
+        assert_eq!(blurred(&["▁lại", "▁ra", "▁ơi"], 5.0), Some("lai ra ơi"));
+        assert_eq!(blurred(&["▁lại", "▁ra", "▁ơi"], 7.0), None);
         assert_eq!(
-            phrase(blurred(&["▁h", "ây", "▁l", "ai", "▁ra"], 7.0)),
+            blurred(&["▁h", "ây", "▁l", "ai", "▁ra"], 7.0),
             Some("hây lai ra")
         );
     }
