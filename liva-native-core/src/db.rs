@@ -70,6 +70,14 @@ impl r2d2::ManageConnection for CustomSqliteManager {
 
 pub use liva_storage::pragmas::configure_connection;
 
+/// Chuyển tệp mới sang WAL bằng một kết nối trước khi pool mở nhiều kết nối cùng lúc: hai kết nối
+/// cùng chuyển thì SQLite báo khoá ngay, không đợi `busy_timeout`. Lỗi ở đây để pool tự thử lại.
+fn enable_wal_before_pooling(manager: &CustomSqliteManager) {
+    if let Err(error) = r2d2::ManageConnection::connect(manager) {
+        tracing::warn!("Chưa mở được cơ sở dữ liệu lần đầu, pool sẽ thử lại: {error}");
+    }
+}
+
 /// Determines whether a rusqlite error represents a transient lock or concurrency contention
 /// that can be safely retried (e.g. SQLITE_LOCKED, SQLITE_BUSY, or shared-cache table locks).
 pub fn is_transient_sqlite_lock_error(err: &rusqlite::Error) -> bool {
@@ -130,13 +138,15 @@ impl DatabasePool {
         let read_manager = SqliteConnectionManager::file(path.as_ref())
             .with_flags(OpenFlags::SQLITE_OPEN_READ_ONLY);
 
+        let write_manager = CustomSqliteManager {
+            inner: Arc::new(write_manager),
+            read_only: false,
+        };
+        enable_wal_before_pooling(&write_manager);
         let writer = Pool::builder()
             .max_size(2)
             .connection_timeout(std::time::Duration::from_secs(3))
-            .build(CustomSqliteManager {
-                inner: Arc::new(write_manager),
-                read_only: false,
-            })?;
+            .build(write_manager)?;
 
         let readers_size = get_reader_pool_size();
         let readers = Pool::builder()
