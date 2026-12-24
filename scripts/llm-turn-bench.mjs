@@ -97,14 +97,28 @@ function inBang(hang) {
   return ra.join('\n')
 }
 
-async function chay({ bin, turns, json, timeoutS }) {
+export const MAX_STDERR_BYTES = 256 * 1024
+
+export function appendBoundedStderr(current, chunk, maxBytes = MAX_STDERR_BYTES) {
+  const next = current + String(chunk ?? '')
+  if (next.length <= maxBytes) return next
+  return next.slice(next.length - maxBytes)
+}
+
+export function defaultBinPath(platform = process.platform) {
+  const name = platform === 'win32' ? 'liva-native-core.exe' : 'liva-native-core'
+  return path.join('target', 'debug', name)
+}
+
+export async function chay({ bin, turns, json, timeoutS }, deps = {}) {
+  const spawnImpl = deps.spawnImpl ?? spawn
   const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   const BIN = path.resolve(ROOT, bin)
-  if (!fs.existsSync(BIN)) {
+  if (!deps.spawnImpl && !fs.existsSync(BIN)) {
     console.error(`Không thấy binary: ${BIN}`)
     return 1
   }
-  const core = spawn(BIN, [], {
+  const core = spawnImpl(BIN, [], {
     cwd: ROOT,
     stdio: ['pipe', 'pipe', 'pipe'], // stdin phải là pipe và giữ mở
     env: {
@@ -122,20 +136,35 @@ async function chay({ bin, turns, json, timeoutS }) {
     try { core.stdin.end() } catch { /* đã đóng */ }
     try { core.kill('SIGKILL') } catch { /* đã chết */ }
   }
+  // Phải thoát hẳn: nếu chỉ gán exitCode thì vòng chờ bên dưới vẫn chạy tới hết --timeout-s.
+  const onSigint = () => {
+    tat()
+    process.exit(130)
+  }
   process.on('exit', tat)
-  process.on('SIGINT', () => process.exit(130))
+  process.on('SIGINT', onSigint)
 
+  const quyetDinh =
+    /Router model loaded|Failed to load router model|Từ chối nạp router model|skipping router model load/
+  let daThayQuyetDinh = false
   let stderr = ''
   let dongLoDo = ''
   const luot = [] // các dòng `llm turn` đã parse, theo thứ tự
   core.stderr.on('data', (d) => {
-    stderr += d
-    dongLoDo += d
+    const s = String(d)
+    stderr = appendBoundedStderr(stderr, s)
+    if (!daThayQuyetDinh && quyetDinh.test(s)) daThayQuyetDinh = true
+    dongLoDo += s
     let i
     while ((i = dongLoDo.indexOf('\n')) >= 0) {
-      const p = parseLlmTurnLine(dongLoDo.slice(0, i))
+      const dong = dongLoDo.slice(0, i)
       dongLoDo = dongLoDo.slice(i + 1)
+      if (!daThayQuyetDinh && quyetDinh.test(dong)) daThayQuyetDinh = true
+      const p = parseLlmTurnLine(dong)
       if (p) luot.push(p)
+    }
+    if (dongLoDo.length > MAX_STDERR_BYTES) {
+      dongLoDo = dongLoDo.slice(dongLoDo.length - MAX_STDERR_BYTES)
     }
   })
 
@@ -160,8 +189,12 @@ async function chay({ bin, turns, json, timeoutS }) {
       }
     }
   })
-  const goi = (command, payload = {}, timeoutMs = 30000) =>
-    new Promise((resolve) => {
+  let thoatSom = null
+  const goi = (command, payload = {}, timeoutMs = 30000) => {
+    if (thoatSom !== null) {
+      return Promise.resolve({ id: `bench-${++dem}`, status: 'exited', code: thoatSom })
+    }
+    return new Promise((resolve) => {
       const id = `bench-${++dem}`
       const hen = setTimeout(() => {
         choTraLoi.delete(id)
@@ -171,39 +204,49 @@ async function chay({ bin, turns, json, timeoutS }) {
         clearTimeout(hen)
         resolve(m)
       })
-      core.stdin.write(JSON.stringify({ id, command, payload }) + '\n')
+      try {
+        core.stdin.write(JSON.stringify({ id, command, payload }) + '\n')
+      } catch {
+        clearTimeout(hen)
+        choTraLoi.delete(id)
+        resolve({ id, status: 'exited', code: thoatSom ?? 1 })
+      }
     })
+  }
 
   const t0 = Date.now()
   const conLai = () => timeoutS * 1000 - (Date.now() - t0)
   const quaGio = () => conLai() <= 0
-  let thoatSom = null
   core.on('exit', (ma) => {
     if (!dangTat) {
-      thoatSom = ma
+      thoatSom = ma ?? 1
       console.error(`Lõi thoát sớm (mã ${ma}).`)
       const vet = stderr.split('\n').filter((l) => /panicked|error/i.test(l)).slice(-5)
       if (vet.length) console.error(vet.join('\n'))
-      process.exit(1)
+      for (const [id, xong] of choTraLoi.entries()) {
+        choTraLoi.delete(id)
+        xong({ id, status: 'exited', code: thoatSom })
+      }
     }
   })
 
   try {
     // Chờ lõi trả lời.
     let suc = { status: 'timeout' }
-    while (!quaGio()) {
+    while (!quaGio() && thoatSom === null) {
       suc = await goi('llm:health_check', {}, 5000)
       if (suc.status !== 'timeout') break
     }
+    if (thoatSom !== null) return 1
     if (suc.status !== 'ok') {
       console.error('Lõi không trả lời health_check trong thời hạn.')
       return 1
     }
     // Chờ autoload quyết định rồi mới đọc trạng thái model.
-    const quyetDinh =
-      /Router model loaded|Failed to load router model|Từ chối nạp router model|skipping router model load/
-    while (!quaGio() && !quyetDinh.test(stderr)) await cho(500)
+    while (!quaGio() && thoatSom === null && !daThayQuyetDinh) await cho(500)
+    if (thoatSom !== null) return 1
     const health = (await goi('llm:health_check')).data
+    if (thoatSom !== null) return 1
     if (health?.model_loaded !== true) {
       console.error('Không có model (model_loaded=false / "No model loaded") — không đo được.')
       return 2
@@ -265,32 +308,71 @@ async function chay({ bin, turns, json, timeoutS }) {
     }
     return 0
   } finally {
-    void thoatSom
+    process.off('exit', tat)
+    process.off('SIGINT', onSigint)
     tat()
+    // Tiến trình cháu của lõi có thể còn giữ đầu ghi của pipe và treo vòng sự kiện.
+    core.stdout.destroy()
+    core.stderr.destroy()
   }
 }
 
-function docThamSo(argv) {
-  const lay = (ten) => {
-    const i = argv.indexOf(ten)
-    return i > -1 ? argv[i + 1] : null
+export function docThamSo(argv, platform = process.platform) {
+  let bin = null
+  let turns = 5
+  let timeoutS = 600
+  let json = false
+
+  const readVal = (idx, flag) => {
+    const val = argv[idx + 1]
+    if (val === undefined || val === '' || val.startsWith('--')) {
+      throw new Error(`Thiếu giá trị cho ${flag}`)
+    }
+    return val
   }
-  const turns = lay('--turns') === null ? 5 : Number(lay('--turns'))
-  const timeoutS = lay('--timeout-s') === null ? 600 : Number(lay('--timeout-s'))
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i]
+    if (a === '--json') {
+      json = true
+    } else if (a === '--bin' || a.startsWith('--bin=')) {
+      const raw = a === '--bin' ? readVal(i, '--bin') : a.slice('--bin='.length)
+      if (!raw) throw new Error('Thiếu giá trị cho --bin')
+      if (a === '--bin') i += 1
+      bin = raw
+    } else if (a === '--turns' || a.startsWith('--turns=')) {
+      const raw = a === '--turns' ? readVal(i, '--turns') : a.slice('--turns='.length)
+      if (!raw) throw new Error('Thiếu giá trị cho --turns')
+      if (a === '--turns') i += 1
+      turns = Number(raw)
+    } else if (a === '--timeout-s' || a.startsWith('--timeout-s=')) {
+      const raw = a === '--timeout-s' ? readVal(i, '--timeout-s') : a.slice('--timeout-s='.length)
+      if (!raw) throw new Error('Thiếu giá trị cho --timeout-s')
+      if (a === '--timeout-s') i += 1
+      timeoutS = Number(raw)
+    } else {
+      throw new Error(`Tham số không hỗ trợ: ${a}`)
+    }
+  }
   return {
-    bin: lay('--bin') || path.join('target', 'debug', 'liva-native-core.exe'),
+    bin: bin || defaultBinPath(platform),
     turns,
     timeoutS,
-    json: argv.includes('--json'),
+    json,
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const a = docThamSo(process.argv.slice(2))
-  if (!Number.isInteger(a.turns) || a.turns < 1 || !(a.timeoutS > 0)) {
-    console.error('--turns phải là số nguyên ≥ 1 và --timeout-s phải > 0.')
-    process.exit(1)
+  try {
+    const a = docThamSo(process.argv.slice(2))
+    if (!Number.isInteger(a.turns) || a.turns < 1 || !Number.isFinite(a.timeoutS) || !(a.timeoutS > 0)) {
+      console.error('--turns phải là số nguyên ≥ 1 và --timeout-s phải > 0.')
+      process.exitCode = 1
+    } else {
+      process.exitCode = await chay(a)
+    }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exitCode = 1
   }
-  const ma = await chay(a)
-  process.exit(ma)
 }

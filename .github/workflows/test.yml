@@ -10,6 +10,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # `onnxruntime-node` đã kèm sẵn bản CPU; bước cài của nó trên Linux còn tải thêm gói CUDA từ
+  # nuget.org mà CI không dùng. Tải hỏng là `npm ci` hỏng (main đỏ ngày 23/12/2026 vì vậy).
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 jobs:
   docs-gates:
     name: Docs Gates
@@ -74,6 +79,9 @@ jobs:
 
     - name: Validate installer config
       run: npm run check:installer
+
+    - name: Check version sync (K290)
+      run: npm run check:version-sync && npm run test:version-sync
 
     - name: Installer config tests
       run: npm run test:installer

@@ -113,6 +113,19 @@ describe("AISettings.vue", () => {
     wrapper.unmount();
   });
 
+  it("does not invent a models folder: empty stays empty and is not saved over the core default", async () => {
+    configDataRef.value = { ai: { provider: "local", routerModel: "r.gguf", expertModel: "e.gguf" } };
+    const wrapper = mount(AISettings);
+    await flushPromises();
+    expect((wrapper.get("#local-models-dir").element as HTMLInputElement).value).toBe("");
+
+    await (wrapper.vm as unknown as { saveConfig: () => Promise<void> }).saveConfig();
+    const gui = gatewayMock.updateConfig.mock.calls.at(-1)?.[0] as { ai: Record<string, unknown> };
+    expect(gui.ai.routerModel).toBe("r.gguf");
+    expect(gui.ai).not.toHaveProperty("localModelsDir");
+    wrapper.unmount();
+  });
+
   it("picks GGUF files via Tauri dialog (win/unix/plain paths & cancel) and falls back to file input", async () => {
     const wrapper = mount(AISettings);
     await flushPromises();

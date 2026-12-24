@@ -71,7 +71,7 @@ test('fetch --profile full loại toàn bộ mục profile none và optional, gi
     { cwd: root, encoding: 'utf8' },
   )
   assert.equal(fullRes.status, 0, fullRes.stderr)
-  assert.match(fullRes.stdout, /Cần tải\s*:\s*36 file/u)
+  assert.match(fullRes.stdout, /Cần tải\s*:\s*34 file/u)
   assert.doesNotMatch(fullRes.stdout, /Nemotron-SEA-LION-v5-E4B-Q4_K_M\.gguf/u)
   assert.doesNotMatch(fullRes.stdout, /Qwen3-VL-2B-Instruct-Q4_K_M\.gguf/u)
   assert.doesNotMatch(fullRes.stdout, /Qwen3-VL-2B-Instruct-GGUF\/mmproj-F16\.gguf/u)
@@ -84,9 +84,11 @@ test('fetch --profile full loại toàn bộ mục profile none và optional, gi
     { cwd: root, encoding: 'utf8' },
   )
   assert.equal(minRes.status, 0, minRes.stderr)
-  // 14 file cơ bản + 11 file giọng Trúc Ly (chủ dự án đưa vào gói mặc định 22/12/2026).
-  assert.match(minRes.stdout, /Cần tải\s*:\s*25 file/u)
+  // 12 file cơ bản + 11 file giọng Trúc Ly (chủ dự án đưa vào gói mặc định 22/12/2026).
+  assert.match(minRes.stdout, /Cần tải\s*:\s*23 file/u)
   assert.match(minRes.stdout, /models\/vieneu\/voices_v3_turbo\.json/u)
+  // Piper tinh chỉnh từ giọng Lessac (phi thương mại) nên không được tải mặc định.
+  assert.doesNotMatch(minRes.stdout + fullRes.stdout, /models\/piper\//u)
   assert.match(minRes.stdout, /gemma-4-E4B-it-qat-UD-Q4_K_XL\.gguf/u)
   assert.doesNotMatch(minRes.stdout, /Nemotron-SEA-LION-v5-E4B-Q4_K_M\.gguf/u)
   assert.doesNotMatch(minRes.stdout, /en_US-lessac-medium\.onnx/u)
@@ -241,4 +243,15 @@ test('fetch: 206 có Content-Range đúng vị trí vẫn được nối tiếp 
   assert.equal(kq.status, 0, kq.out)
   assert.match(kq.out, /tải tiếp/u)
   assert.ok(fs.readFileSync(kq.dich).equals(NOI_DUNG))
+})
+
+test('trang hướng dẫn tải mô hình ghi đủ link và chỗ đặt của mọi tệp trong các gói', () => {
+  const goc = path.resolve(import.meta.dirname, '..')
+  const trang = fs.readFileSync(path.join(goc, 'docs/03-phat-trien-van-hanh/07-cai-dat-va-tai-mo-hinh.md'), 'utf8')
+  const { files } = JSON.parse(fs.readFileSync(path.join(goc, 'data/models-manifest.json'), 'utf8'))
+  const can = files.filter((f) => ['minimal', 'full'].includes(f.profile) || f.group === 'tts-vi')
+  for (const f of can) {
+    assert.ok(trang.includes(`](${f.url})`), `thiếu link ${f.dest}`)
+    assert.ok(trang.includes(`<${f.llm ? 'LLM' : 'GỐC'}>/${f.dest}\``), `thiếu chỗ đặt ${f.dest}`)
+  }
 })

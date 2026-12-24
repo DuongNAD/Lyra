@@ -68,9 +68,9 @@
     },
     "tts-vi": {
       "name": "Nói tiếng Việt (Piper)",
-      "required": true,
-      "broken": "Không có giọng tiếng Việt.",
-      "note": "Override thư mục: LIVA_TTS_PIPER_DIR."
+      "required": false,
+      "broken": "Chưa có giọng Piper; giọng Trúc Ly (VieNeu) không cần nó.",
+      "note": "Chỉ tải ở gói Gọn, cho máy ít chỗ. Dùng phi thương mại vì được tinh chỉnh từ giọng Lessac. Override thư mục: LIVA_TTS_PIPER_DIR."
     },
     "tts-en": {
       "name": "Nói tiếng Anh (Piper)",
@@ -87,7 +87,7 @@
     "tts-premium": {
       "name": "Giọng đẹp VieNeu (Trúc Ly)",
       "required": false,
-      "broken": "Lyra nói bằng giọng Piper thay cho Trúc Ly.",
+      "broken": "Chưa có giọng Trúc Ly. Không có cả giọng Piper thì Lyra chỉ trả lời bằng chữ.",
       "note": "Tự hồi quy, tốn CPU hơn Piper (nhất là khi chạy cùng LLM) — bật mặc định khi có model; tắt bằng LIVA_TTS_VIENEU=0."
     },
     "tts-voice-clone": {
@@ -284,21 +284,23 @@
     },
     {
       "group": "tts-vi",
-      "profile": "minimal",
+      "profile": "optional",
       "dest": "models/piper/vi_VN-vais1000-medium.onnx",
       "url": "https://huggingface.co/rhasspy/piper-voices/resolve/0d907f158acc877ddeebcbf827659ee13bea8bcd/vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx",
-      "license": "CC-BY-4.0",
+      "license": "CC-BY-4.0 AND LicenseRef-Lessac-Blizzard-2013",
       "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "note": "Phi thương mại — dữ liệu VAIS-1000 là CC-BY-4.0, nhưng MODEL_CARD của giọng ghi tinh chỉnh từ giọng en_US lessac, mà dữ liệu Lessac chỉ cho nghiên cứu và dùng cá nhân. Vì vậy không nằm trong gói mặc định; chỉ tải khi người dùng chọn gói Gọn.",
       "bytes": 63201294,
       "sha256": "ec7c89e2c85f4d1edc24b6120c18aaf1bda614f06b511567eb9c7c0de15e2dab"
     },
     {
       "group": "tts-vi",
-      "profile": "minimal",
+      "profile": "optional",
       "dest": "models/piper/vi_VN-vais1000-medium.onnx.json",
       "url": "https://huggingface.co/rhasspy/piper-voices/resolve/0d907f158acc877ddeebcbf827659ee13bea8bcd/vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx.json",
-      "license": "CC-BY-4.0",
+      "license": "CC-BY-4.0 AND LicenseRef-Lessac-Blizzard-2013",
       "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "note": "Phi thương mại — dữ liệu VAIS-1000 là CC-BY-4.0, nhưng MODEL_CARD của giọng ghi tinh chỉnh từ giọng en_US lessac, mà dữ liệu Lessac chỉ cho nghiên cứu và dùng cá nhân. Vì vậy không nằm trong gói mặc định; chỉ tải khi người dùng chọn gói Gọn.",
       "bytes": 4860,
       "sha256": "fafb9da1354ed4b77c31af228ed41fb41cd825c14cffa105454b25e6ae751ee0"
     },
