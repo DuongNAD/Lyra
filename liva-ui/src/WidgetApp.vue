@@ -75,6 +75,7 @@ import { attachFontSizeStorageSync, initFontSize } from './composables/useFontSi
 import {
   attachVoiceAudioSettingsSync,
   readStoredTtsVolume,
+  readStoredWakeByName,
 } from './composables/useVoiceAudioSettings';
 
 const platform = inject<IPlatformAdapter>('platform');
@@ -949,6 +950,8 @@ const {
     sendMsg('get_user_profile');
     refreshPendingDraft();
     refreshSmartDrivePlans();
+    // Tắt gọi tên thì micro đợi tới khi người dùng bấm nút.
+    if (!readStoredWakeByName()) return;
     void (async () => {
       await voice.startPipeline(socket);
       if (
@@ -1488,6 +1491,15 @@ onMounted(() => {
     },
     onWakeSpeechFloorChange: (floor) => {
       voice.setWakeWordThreshold?.(floor, false);
+    },
+    onWakeByNameChange: (enabled) => {
+      void Promise.resolve(voice.setWakeByName?.(enabled)).catch((err: unknown) => {
+        logger.warn(
+          '[Widget]',
+          'Failed to apply wake-by-name setting:',
+          err instanceof Error ? err.message : String(err)
+        );
+      });
     },
   });
   globalThis.addEventListener('keydown', handleKeydown);

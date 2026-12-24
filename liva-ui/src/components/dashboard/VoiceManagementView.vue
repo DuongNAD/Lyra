@@ -23,10 +23,12 @@ import {
   readStoredInputDeviceId,
   readStoredTtsSpeed,
   readStoredTtsVolume,
+  readStoredWakeByName,
   readStoredWakeSpeechFloor,
   writeStoredInputDeviceId,
   writeStoredTtsSpeed,
   writeStoredTtsVolume,
+  writeStoredWakeByName,
   writeStoredWakeSpeechFloor,
   type AudioInputDeviceOption,
 } from "../../composables/useVoiceAudioSettings";
@@ -110,6 +112,8 @@ const audioInputDevices = ref<AudioInputDeviceOption[]>([
   { deviceId: "", label: t("vm_mic_default"), isDefault: true },
 ]);
 const selectedInputDeviceId = ref<string>(readStoredInputDeviceId());
+const isMac = /Macintosh/.test(globalThis.navigator?.userAgent ?? "");
+const wakeByName = ref(readStoredWakeByName());
 const wakeSpeechFloor = ref<number>(readStoredWakeSpeechFloor());
 const wakeModelThreshold = ref<number>(DEFAULT_WAKE_MODEL_THRESHOLD);
 const wakeMode = ref<string>("asr_prefix");
@@ -217,6 +221,11 @@ const onSelectInputDevice = async (deviceId: string) => {
   await persistVoiceAudioSettings({ inputDeviceId: normalized });
 };
 
+const onToggleWakeByName = (enabled: boolean) => {
+  wakeByName.value = writeStoredWakeByName(enabled);
+  showToast(t("vm_audio_saved_toast"));
+};
+
 const onChangeWakeSpeechFloor = async (floor: number) => {
   const clamped = Number(clampWakeSpeechFloor(floor).toFixed(3));
   wakeSpeechFloor.value = writeStoredWakeSpeechFloor(clamped);
@@ -250,6 +259,7 @@ const resetAudioSettingsDefaults = async () => {
     wakeSpeechFloor: DEFAULT_WAKE_SPEECH_FLOOR,
   };
   selectedInputDeviceId.value = writeStoredInputDeviceId("");
+  wakeByName.value = writeStoredWakeByName(false);
   wakeSpeechFloor.value = writeStoredWakeSpeechFloor(DEFAULT_WAKE_SPEECH_FLOOR);
   if (!envLocked.value.speechRate) {
     ttsSpeed.value = writeStoredTtsSpeed(DEFAULT_TTS_SPEED);
@@ -722,6 +732,9 @@ onMounted(() => {
     onWakeSpeechFloorChange: (floor) => {
       wakeSpeechFloor.value = floor;
     },
+    onWakeByNameChange: (enabled) => {
+      wakeByName.value = enabled;
+    },
   });
   if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.addEventListener === "function") {
     navigator.mediaDevices.addEventListener("devicechange", handleMediaDeviceChange);
@@ -1096,8 +1109,23 @@ onUnmounted(() => {
         <p class="hint">{{ t('vm_mic_desktop_hint') }}</p>
       </div>
 
-      <!-- 2. Độ nhạy từ đánh thức (2 tầng trung thực) -->
+      <!-- 2. Gọi tên: tắt thì micro chỉ mở lúc trò chuyện -->
       <div class="audio-setting-group">
+        <label class="wake-by-name-row">
+          <input
+            type="checkbox"
+            data-testid="wake-by-name"
+            :checked="wakeByName"
+            @change="onToggleWakeByName(($event.target as HTMLInputElement).checked)"
+          />
+          <span class="form-label">{{ t('vm_wake_by_name_label') }}</span>
+        </label>
+        <p class="hint">{{ t('vm_wake_by_name_hint') }}</p>
+        <p v-if="isMac" class="hint" data-testid="wake-by-name-siri">{{ t('vm_wake_by_name_siri') }}</p>
+      </div>
+
+      <!-- 2b. Độ nhạy từ đánh thức (2 tầng trung thực); tắt gọi tên thì không có gì để chỉnh -->
+      <div v-if="wakeByName" class="audio-setting-group">
         <div class="audio-setting-header">
           <span class="form-label">{{ t('vm_wake_title') }} — {{ t('vm_wake_floor_label') }}</span>
           <span class="audio-value-badge" data-testid="wake-floor-value">{{ wakeSpeechFloor.toFixed(3) }}</span>
@@ -1676,6 +1704,13 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 700;
   color: var(--color-primary, #7c6fe6);
+}
+
+.wake-by-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
 }
 
 .audio-mic-row {

@@ -840,7 +840,27 @@ describe('WidgetApp.vue', () => {
     wrapper.unmount();
   });
 
+  it.each([[null, 0], ['0', 0], ['1', 1]])('gọi tên lưu %s: mở app thì mở micro %i lần', async (saved, times) => {
+    localStorage.removeItem('liva_wake_by_name');
+    if (saved !== null) localStorage.setItem('liva_wake_by_name', saved);
+    voiceMock.isReady.value = true;
+    const wrapper = mount(WidgetApp, {
+      global: {
+        provide: { platform: { platformName: 'web', invokeBackend: vi.fn().mockResolvedValue(null) } },
+        stubs: { Live2DEngine: true, VRMEngine: true, VisionSensor: true, ResourceMeter: true },
+      },
+    });
+    await nextTick();
+    mockSockets[0].readyState = MockWebSocket.OPEN;
+    mockSockets[0].onopen?.(new Event('open'));
+    await nextTick();
+    expect(voiceMock.startPipeline).toHaveBeenCalledTimes(times);
+    wrapper.unmount();
+    localStorage.removeItem('liva_wake_by_name');
+  });
+
   it('thực thi contract tương tác và các event gateway chính', async () => {
+    localStorage.setItem('liva_wake_by_name', '1');
     vi.useFakeTimers();
     const invokeBackend = vi.fn().mockResolvedValue(null);
     const wrapper = mount(WidgetApp, {
