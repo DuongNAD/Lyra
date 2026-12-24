@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  HOLO_CLOSED, HOLO_MIN_HOLD_MS, holoErrorText, holoStep, holoTheme, placeHolo, fitHolo, projectAvatarPoint, weatherIcon,
+  HOLO_CLOSED, HOLO_MIN_HOLD_MS, holoErrorText, holoOutline, holoPoint, holoStep, holoTheme, placeHolo, fitHolo, projectAvatarPoint, weatherIcon,
   type HoloEvent, type HoloState,
 } from '../../src/utils/holoScreen';
 
@@ -131,5 +131,35 @@ describe('màn không sát mép cửa sổ', () => {
     }
     expect(placeHolo({ x: 0.02, y: 1, scale: 0.48, viewportWidth: 1440, viewportHeight: 900 }).side).toBe('right');
     expect(placeHolo({ x: 0.98, y: 1, scale: 0.48, viewportWidth: 1440, viewportHeight: 900 }).side).toBe('left');
+  });
+});
+
+describe('mặt màn cong', () => {
+  const height = (u: number) => holoPoint(u, 1).y - holoPoint(u, 0).y;
+
+  it('mép phía nhân vật giữ nguyên, càng ra xa càng thấp và dày lại: tấm ngả về phía sau', () => {
+    expect(holoPoint(1, 0)).toEqual({ x: 1, y: 0 });
+    expect(holoPoint(0, 0.5)).toEqual({ x: 0, y: 0.5 });
+    const u = [1, 0.75, 0.5, 0.25, 0];
+    const drops = u.slice(1).map((at, i) => height(u[i]) - height(at));
+    const spans = u.slice(1).map((at, i) => holoPoint(u[i], 0.5).x - holoPoint(at, 0.5).x);
+    expect(drops.every((d) => d > 0)).toBe(true);
+    expect(spans.every((d, i) => d > 0 && (i === 0 || d < spans[i - 1]))).toBe(true);
+  });
+
+  it('viền không ra ngoài khung, và hai bên đối xứng gương', () => {
+    const xs = (d: string) => [...d.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    const left = xs(holoOutline(200, 120, 'left'));
+    const right = xs(holoOutline(200, 120, 'right'));
+    for (const [x, y] of left) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThanOrEqual(200);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThanOrEqual(120);
+    }
+    right.forEach(([x, y], i) => {
+      expect(x).toBeCloseTo(200 - left[i][0], 1);
+      expect(y).toBe(left[i][1]);
+    });
   });
 });

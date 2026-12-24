@@ -301,7 +301,7 @@ describe('WidgetApp.vue', () => {
     wrapper.unmount();
   });
 
-  it('màn ảo thay thẻ: một khung, nút đóng bấm được, vùng bấm chỉ quanh màn', async () => {
+  it('màn ảo chỉ để Lyra nhìn: không chữ, không nút, chuột đi xuyên qua', async () => {
     localStorage.removeItem('liva_ui_holo_screen');
     const invokeBackend = vi.fn().mockResolvedValue(null);
     const wrapper = mount(WidgetApp, {
@@ -314,36 +314,29 @@ describe('WidgetApp.vue', () => {
       toolPanel: { tool: string; state: 'loading' | 'done' | 'error'; payload: unknown } | null;
       updateInteractiveZones: () => void;
     };
-
-    vm.toolPanel = { tool: 'get_weather', state: 'loading', payload: null };
-    await nextTick();
-    vm.toolPanel = { tool: 'get_weather', state: 'done', payload: { content: [{ type: 'text', text: 'Hà Nội, Vietnam: 24°C, có mây, độ ẩm 72%.' }] } };
-    await nextTick();
-
-    expect(wrapper.find('.tool-panel').exists()).toBe(false);
-    expect(wrapper.findAll('.holo-data')).toHaveLength(1);
-    // Kính sau khung nhân vật, chữ và nút ở lớp trước.
-    expect(wrapper.findAll('.holo').map((h) => h.classes().includes('holo--front'))).toEqual([false, true]);
-    expect(wrapper.get('.holo--front').find('button.holo-data__close').exists()).toBe(true);
-    expect(wrapper.get('.holo-data__weather').text()).toContain('Hà Nội');
-    expect(wrapper.get('.holo-data__weather').text()).toContain('72%');
-    const zone = wrapper.get('.holo-zone').element as HTMLElement;
-    vi.spyOn(zone, 'getBoundingClientRect').mockReturnValue({
-      x: 40, y: 90, left: 40, top: 90, right: 240, bottom: 210, width: 200, height: 120, toJSON: () => ({}),
-    });
-    invokeBackend.mockClear();
     vm.updateInteractiveZones();
-    const zones = invokeBackend.mock.lastCall?.[1].zones as Array<{ width: number; height: number }>;
-    expect(zones).toContainEqual({ x: 40, y: 90, width: 200, height: 120 });
-    // Không vùng nào phủ cả cửa sổ: chỗ trống quanh nhân vật vẫn cho chuột xuyên xuống.
-    expect(zones.some((z) => z.width >= window.innerWidth && z.height >= window.innerHeight)).toBe(false);
-
-    await wrapper.get('button[aria-label="Đóng bảng công cụ"]').trigger('click');
-    expect(vm.toolPanel).toBeNull();
+    const before = invokeBackend.mock.lastCall?.[1].zones;
+    for (const [state, payload] of [
+      ['loading', null],
+      ['done', { content: [{ type: 'text', text: 'Hà Nội, Vietnam: 24°C, có mây, độ ẩm 72%.' }] }],
+      ['error', { message: 'Không tìm thấy địa điểm' }],
+    ] as const) {
+      vm.toolPanel = { tool: 'get_weather', state, payload };
+      await nextTick();
+      const holo = wrapper.get('.holo');
+      expect(holo.find(`.holo-decor--${state}`).exists()).toBe(true);
+      expect(holo.text()).toBe('');
+      expect(holo.find('button').exists()).toBe(false);
+      expect(holo.attributes('aria-hidden')).toBe('true');
+    }
+    expect(wrapper.findAll('.holo')).toHaveLength(1);
+    expect(wrapper.find('.tool-panel').exists()).toBe(false);
+    vm.updateInteractiveZones();
+    expect(invokeBackend.mock.lastCall?.[1].zones).toEqual(before);
     wrapper.unmount();
   });
 
-  it('màn ảo: trò chuyện thường không mở màn; bấm X rồi thì kết quả cũ không mở lại', async () => {
+  it('màn ảo: trò chuyện thường không mở màn; xong hay hỏng đều tự tan, kết quả tới muộn không mở lại', async () => {
     localStorage.removeItem('liva_ui_holo_screen');
     vi.useFakeTimers();
     const wrapper = mount(WidgetApp, {
@@ -369,9 +362,14 @@ describe('WidgetApp.vue', () => {
 
     await emit('tool_start', { tool: 'get_weather', label: 'Đang xem thời tiết…' });
     expect(wrapper.find('.holo').exists()).toBe(true);
-    await wrapper.get('button[aria-label="Đóng bảng công cụ"]').trigger('click');
+    const vm = wrapper.vm as unknown as { toolPanel: unknown };
+    await emit('tool_result', { tool: 'get_weather', ok: false, reason: 'Không tìm thấy địa điểm' });
+    await vi.advanceTimersByTimeAsync(3_400);
+    expect(vm.toolPanel).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(vm.toolPanel).toBeNull();
     await emit('tool_result', { tool: 'get_weather', ok: true, data: 'Hà Nội: 24°C' });
-    expect((wrapper.vm as unknown as { toolPanel: unknown }).toolPanel).toBeNull();
+    expect(vm.toolPanel).toBeNull();
     expect(wrapper.findAll('.holo').every((h) => h.classes().includes('holo--closing'))).toBe(true);
     wrapper.unmount();
   });
