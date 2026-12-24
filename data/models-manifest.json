@@ -138,6 +138,12 @@
       "broken": "Không ảnh hưởng gì khi thiếu: đây là router DỰ PHÒNG/TUỲ CHỌN, chỉ cần khi bạn tự trỏ ai.routerModel sang nó.",
       "note": "Giữ trong manifest (profile: none, không tải mặc định) để verify_model_artifact vẫn tin các router thay thế (Qwen3-VL-2B và Nemotron-SEA-LION-v5-E4B). Gemma 4 E4B vẫn là router mặc định."
     },
+    "chat-expert": {
+      "name": "Chat — model lớn cho câu khó (không tải mặc định)",
+      "required": false,
+      "broken": "Câu khó vẫn do model router trả lời, thường kém chính xác hơn.",
+      "note": "profile: none. Cần GPU còn trống khoảng 9 GB."
+    },
     "vision-alt": {
       "name": "Vision — projector thay thế (không tải mặc định)",
       "required": false,
@@ -630,6 +636,19 @@
       "license_url": "https://developer.download.nvidia.com/licenses/nvidia-open-model-license-agreement-june-2024.pdf",
       "bytes": 11016,
       "sha256": "444bd313fa42719dd976e66515ae33cea5a375f45da8a7d7158f7db704799a77"
+    },
+    {
+      "group": "chat-expert",
+      "profile": "none",
+      "llm": true,
+      "dest": "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+      "url": "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/980b060c40a8539ac159e0501a3e0f66a6365af3/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+      "license": "Apache-2.0",
+      "license_url": "https://ai.google.dev/gemma/docs/gemma_4_license",
+      "bytes": 6716356800,
+      "exactSize": true,
+      "note": "Expert cho câu khó (hàng U14). Thiếu mục này thì ai.expertModel mặc định có tệp cũng bị từ chối nạp. Tuỳ chọn, không tự tải: cần GPU đủ bộ nhớ.",
+      "sha256": "90fd44e29e0d7cffeb0fd00dc73cfdab9ed0b0e95306ecf7821ea634c940c370"
     }
   ]
 }

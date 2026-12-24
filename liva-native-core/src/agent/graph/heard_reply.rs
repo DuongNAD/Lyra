@@ -149,6 +149,19 @@ struct TrackerInner {
     /// `Some(false)` = huỷ không phải ngắt lời (`session_cancelled`), `None` = chưa đánh dấu.
     /// Chỉ ghi lần đầu khi actor huỷ lượt cũ.
     barge_in_cancel: Option<bool>,
+    /// Câu nói trong lúc model nghĩ. Người dùng nghe thấy, nhưng không thuộc câu trả lời.
+    filler: Option<&'static str>,
+}
+
+impl TrackerInner {
+    /// Phần của mệnh đề thuộc câu trả lời. Rỗng nếu cả mệnh đề là câu nói lúc chờ; mệnh đề rỗng
+    /// không được tính là đã nghe và không được nói tiếp.
+    fn reply_part(&self, clause: String) -> String {
+        match self.filler.and_then(|f| clause.trim().strip_prefix(f)) {
+            Some(rest) => rest.trim_start().to_string(),
+            None => clause,
+        }
+    }
 }
 
 /// Bộ ghi dùng chung giữa nơi phát (đường thoại) và đồ thị: nơi phát ghi
@@ -169,18 +182,28 @@ impl SpokenTracker {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Báo trước câu sẽ nói trong lúc model nghĩ, để nó không vào lịch sử hội thoại.
+    pub fn set_filler(&self, filler: &'static str) {
+        self.lock().filler = Some(filler.trim());
+    }
+
+    pub fn is_filler(&self, text: &str) -> bool {
+        self.lock().filler.is_some_and(|f| f == text.trim())
+    }
+
     pub fn record_clause(&self, text: impl Into<String>, last_seq_id: Option<u32>) {
-        self.lock()
-            .clauses
-            .push(SpokenClause::new(text, last_seq_id));
+        let mut g = self.lock();
+        let text = g.reply_part(text.into());
+        g.clauses.push(SpokenClause::new(text, last_seq_id));
     }
 
     /// Bắt đầu gửi tiếng của một mệnh đề. Ghi ngay từ gói đầu: bị ngắt lời lúc còn đang tổng hợp
     /// thì mệnh đề vẫn nằm trong phần cần nói tiếp. Chưa có `last_seq_id` nên chưa tính là đã nghe.
     pub fn begin_clause(&self, text: impl Into<String>, first_seq_id: u32) {
-        let mut clause = SpokenClause::new(text, None);
+        let mut g = self.lock();
+        let mut clause = SpokenClause::new(g.reply_part(text.into()), None);
         clause.first_seq_id = Some(first_seq_id);
-        self.lock().clauses.push(clause);
+        g.clauses.push(clause);
     }
 
     /// Gửi xong mệnh đề mở bằng [`Self::begin_clause`].
@@ -529,6 +552,37 @@ mod tests {
         t.mark_played(24);
         assert!(t.all_clauses_heard());
         assert_eq!(t.heard_reply().unwrap().message["content"], cau);
+    }
+
+    #[test]
+    fn cau_noi_luc_cho_khong_vao_lich_su_va_khong_noi_lai() {
+        let t = SpokenTracker::new();
+        t.set_filler("Để tôi nghĩ một chút. ");
+        assert!(t.is_filler("Để tôi nghĩ một chút. "));
+        t.begin_clause("Để tôi nghĩ một chút.", 0);
+        t.finish_clause(Some(2));
+        t.mark_played(2);
+        assert_eq!(t.heard_reply(), None);
+        assert_eq!(t.split_for_resume(), (vec![], vec![]));
+
+        t.record_clause("Hết 890 nghìn.", Some(5));
+        t.mark_played(5);
+        t.mark_tts_finished();
+        assert_eq!(
+            t.heard_reply().unwrap().message["content"],
+            "Hết 890 nghìn."
+        );
+        assert!(t.all_clauses_heard());
+
+        // Bộ cắt câu có thể gộp câu chờ với câu trả lời đầu.
+        let t = SpokenTracker::new();
+        t.set_filler("Để tôi nghĩ một chút.");
+        t.record_clause("Để tôi nghĩ một chút. Hết 890 nghìn.", Some(1));
+        t.mark_played(1);
+        assert_eq!(
+            t.heard_reply().unwrap().message["content"],
+            "Hết 890 nghìn."
+        );
     }
 
     #[test]
