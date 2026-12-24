@@ -1707,7 +1707,7 @@ impl WebRTCActor {
             return;
         }
         match classify_barge_in_utterance(Some(&text), 0) {
-            BargeInUtteranceClass::StopCommand => self.handle_interrupted().await,
+            BargeInUtteranceClass::StopCommand => self.stop_or_hand_over(text).await,
             BargeInUtteranceClass::FalseBargeIn => self.merge.forget_segment(segment),
             BargeInUtteranceClass::RealBargeIn => {
                 // Chưa có chữ nghĩa là đồ thị chưa chạy, không có gì phải bỏ.
@@ -1774,7 +1774,26 @@ impl WebRTCActor {
             chars = text.chars().count(),
             "🛑 [StopCommand] Short stop command while TTS speaking; interrupting."
         );
-        self.handle_interrupted().await;
+        self.stop_or_hand_over(text).await;
+    }
+
+    /// Đang bấm chuột, gõ phím hộ: "dừng" có thể là bảo dừng tay, phải tới được
+    /// `cua_emergency_halt`.
+    fn cua_may_be_working(&self) -> bool {
+        self.state_shared.cua.acted_within(CUA_RECENT)
+    }
+
+    /// Bảo dừng: im ngay. Đang điều khiển máy thì câu đó còn đi tiếp tới model.
+    async fn stop_or_hand_over(&mut self, text: String) {
+        if !self.cua_may_be_working() {
+            self.handle_interrupted().await;
+            return;
+        }
+        let session_id = self
+            .cancel_active_operations(VoiceCancelReason::BargeIn, true)
+            .await;
+        self.transition_to(PipelineState::SttProcessing);
+        self.handle_stt_completed(session_id, Ok(Some(text))).await;
     }
 
     async fn handle_interrupted(&mut self) {
@@ -1917,6 +1936,7 @@ impl WebRTCActor {
                 use super::stop_command::{BargeInUtteranceClass, classify_barge_in_utterance};
                 let within_window = suspended.ended_in_window;
                 match classify_barge_in_utterance(text_opt.as_deref(), suspended.vad_speech_ms) {
+                    BargeInUtteranceClass::StopCommand if self.cua_may_be_working() => {}
                     BargeInUtteranceClass::StopCommand => {
                         info!(
                             turn_epoch = session_id,
@@ -1967,11 +1987,8 @@ impl WebRTCActor {
 
         match self.merge.rescue(session_id, result) {
             // Lyra vừa đọc xong, hay loa còn vang nốt: bảo dừng thì thôi, không trả lời câu đó.
-            // Đang bấm chuột, gõ phím hộ thì khác: câu đó có thể là bảo dừng tay, phải tới được
-            // `cua_emergency_halt`.
             Ok(Some(text))
-                if super::stop_command::is_stop_call(&text)
-                    && !self.state_shared.cua.acted_within(CUA_RECENT) =>
+                if super::stop_command::is_stop_call(&text) && !self.cua_may_be_working() =>
             {
                 info!("🛑 [StopCommand] Stop command as a whole turn; staying quiet.");
                 self.reset_turn_dsp();
@@ -3014,12 +3031,20 @@ mod outbound_tests {
     /// Vừa bấm chuột hộ mà nghe "dừng lại ngay" thì không được nuốt: model phải nghe để dừng tay.
     #[tokio::test]
     async fn bao_dung_thi_im_khong_tra_loi_cau_do() {
-        for (heard, speaking, driving, answered) in [
-            ("Lyra, dừng lại đi.", true, false, false),
-            ("Lyra, dừng lại đi.", false, false, false),
-            ("Dừng xe ở đâu?", false, false, true),
-            ("Dừng lại ngay!", false, true, true),
+        use PipelineState::{Idle, LlmGenerating, TtsSpeaking};
+        // Câu nghe được, Lyra đang làm gì, đoạn nói có đủ dài, đang điều khiển máy, có tới model.
+        for (heard, doing, long, driving, answered) in [
+            ("Lyra, dừng lại đi.", TtsSpeaking, true, false, false),
+            ("Lyra, dừng lại đi.", Idle, true, false, false),
+            ("Dừng lại!", TtsSpeaking, false, false, false),
+            ("Dừng lại!", LlmGenerating, true, false, false),
+            ("Dừng xe ở đâu?", Idle, true, false, true),
+            ("Dừng lại ngay!", Idle, true, true, true),
+            ("Dừng lại!", TtsSpeaking, true, true, true),
+            ("Dừng lại!", TtsSpeaking, false, true, true),
+            ("Dừng lại!", LlmGenerating, true, true, true),
         ] {
+            let case = format!("{heard} {doing:?} dài={long} điều khiển={driving}");
             let mut state = super::aec_render_pacing_tests::build_minimal_test_app_state();
             if driving {
                 Arc::get_mut(&mut state).unwrap().cua = cua_vua_bam().await;
@@ -3041,29 +3066,33 @@ mod outbound_tests {
                 "bao-dung".to_string(),
                 Arc::new(std::sync::Mutex::new(None)),
             );
-            let mut actor = actor.with_test_hooks(hooks);
-            if speaking {
+            let mut actor = actor
+                .with_test_hooks(hooks)
+                .with_state_for_test(doing)
+                .with_stop_stt_for_test(Arc::new(move |_: &[f32]| Ok(Some(heard.to_string()))));
+            if doing == TtsSpeaking {
                 let tracker = SpokenTracker::new();
                 record_sent_clause(&tracker, "Hà Nội là thủ đô của Việt Nam.", 0, 3);
-                actor = actor
-                    .with_state_for_test(PipelineState::TtsSpeaking)
-                    .with_tracker_for_test(tracker);
+                actor = actor.with_tracker_for_test(tracker);
             }
             let mut states = handle.subscribe_state_transitions();
             let task = tokio::spawn(actor.run());
             handle.on_vad_start().unwrap();
-            handle.on_speech_sustained().unwrap();
+            if long {
+                handle.on_speech_sustained().unwrap();
+            }
             handle.on_vad_end(vec![0.05; 16_000]).unwrap();
             if answered {
                 let asked = tokio::time::timeout(Duration::from_secs(5), asked_rx.recv()).await;
-                assert_eq!(asked.unwrap().unwrap(), heard);
+                let asked = asked.unwrap_or_else(|_| panic!("model phải nghe: {case}"));
+                assert_eq!(asked.unwrap(), heard);
             } else {
                 let idle = async { while states.recv().await.unwrap() != PipelineState::Idle {} };
                 tokio::time::timeout(Duration::from_secs(5), idle)
                     .await
-                    .expect("phải về nghỉ");
+                    .unwrap_or_else(|_| panic!("phải về nghỉ: {case}"));
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                assert!(asked_rx.try_recv().is_err(), "không được hỏi model");
+                assert!(asked_rx.try_recv().is_err(), "không được hỏi model: {case}");
             }
             task.abort();
         }
