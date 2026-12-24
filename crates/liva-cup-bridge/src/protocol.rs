@@ -9,6 +9,7 @@ use liva_body_link::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::BridgeError;
+use crate::outfit::OutfitSelection;
 
 /// Subprotocol WebSocket chuẩn giữa `cup.html` và `liva-cup-bridge` (`QD-CUP-CLIENT`).
 pub const WS_SUBPROTOCOL: &str = "liva-cup-v1";
@@ -154,6 +155,8 @@ pub enum BridgeControlEvent {
     },
     /// Đã phát hiện từ đánh thức cục bộ khi đang ghép đôi (N86 PR 3, KA96).
     WakeDetected { score: f32 },
+    /// Bộ đồ đã nhớ, gửi một lần khi trang (có khai `outfit_v1`) nối vào.
+    OutfitMemory { selection: OutfitSelection },
 }
 
 /// Lệnh điều khiển JSON từ trang web gửi lên cầu nối (`Web -> Bridge`).
@@ -191,6 +194,10 @@ pub enum ClientControlCommand {
     /// Tuyệt đối không bao giờ chuyển tiếp lên kết nối upstream PC / LIVA.
     WakePcm {
         pcm_b64: String,
+    },
+    /// Trang vừa thay đồ: nhớ hộ để lần mở sau mặc lại.
+    OutfitChanged {
+        selection: OutfitSelection,
     },
 }
 
@@ -232,6 +239,10 @@ impl fmt::Debug for ClientControlCommand {
             Self::WakePcm { pcm_b64 } => f
                 .debug_struct("WakePcm")
                 .field("pcm_b64_len", &pcm_b64.len())
+                .finish(),
+            Self::OutfitChanged { selection } => f
+                .debug_struct("OutfitChanged")
+                .field("selection", selection)
                 .finish(),
         }
     }

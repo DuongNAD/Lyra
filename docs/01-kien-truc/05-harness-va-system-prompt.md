@@ -2,7 +2,7 @@
 title: "Harness LLM và system prompt của trợ lý"
 updated: 2026-12-15
 commit: 70f69847
-stale-ok: 9c8b1f428
+stale-ok: b9bb988f1
 status: living
 covers:
   - liva-native-core/src/webrtc/prefill_ahead.rs
@@ -91,7 +91,7 @@ Các bước, theo code:
 3. `Weather` → `mcp_tool_exec` gọi `get_weather`.
 4. `OsControl` (âm lượng/nhạc, chỉ từ vựng tiếng Việt) → `mcp_tool_exec` (`control_volume`/`control_media`).
 5. `SmartHome` (thiết bị + hành động) → `tool_exec`.
-6. `Chat` — phân loại `DoKho` (`liva-native-core/src/agent/graph/complexity.rs#phan_loai_do_kho_with_embedder`), rồi `liva-native-core/src/llm/tool_calling.rs#select_tool`; hàm này trả `None` ngay nếu `LIVA_TOOL_CALLING` tắt, nên mặc định đi thẳng `chat_completion`.
+6. `Chat` — câu bảo thay đồ (`liva-native-core/src/agent/graph/intent.rs#tach_doi_do`) khi cốc đang nối có `cup_set_outfit` thì sang thẳng `mcp_tool_exec`, không tốn lượt LLM chọn công cụ và không cần bật `LIVA_TOOL_CALLING`. Còn lại: phân loại `DoKho` (`liva-native-core/src/agent/graph/complexity.rs#phan_loai_do_kho_with_embedder`), rồi `liva-native-core/src/llm/tool_calling.rs#select_tool`; hàm này trả `None` ngay nếu `LIVA_TOOL_CALLING` tắt, nên mặc định đi thẳng `chat_completion`.
 
 Ba nhánh công cụ đều đẩy kết quả vào hội thoại dưới role `tool`; `chat_completion` sinh câu nói lại cho người dùng. `compile_prompt` bọc tin `tool` giữa hội thoại trong `<tool_result>…</tool_result>` (mục 7). Từ N26 (`c367280e`) mọi chỗ đẩy kết quả vào hội thoại cắt qua `liva-native-core/src/llm/prompt/chat_prompt.rs#cap_tool_result`: tối đa `MAX_TOOL_RESULT_CHARS` = 1 500 ký tự (cắt đúng ranh giới UTF-8, nối `TOOL_RESULT_TRUNCATED_MARK`); kết quả của các lượt trước chỉ bị rút xuống `TRIMMED_TOOL_RESULT_CHARS` = 300 ký tự lúc `trim_messages` cắt bậc (điểm 14 của mục 10). Hai trần chọn tay, chưa đo.
 
