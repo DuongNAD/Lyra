@@ -423,7 +423,8 @@ describe('KA85 (N84) — createCupBridgeReconnectController', () => {
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia, enumerateDevices: vi.fn().mockResolvedValue([]) } });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
+      // Mỗi lần gọi một `Response` mới như trình duyệt: thân chỉ đọc được một lần, mà tủ đồ cũng gọi `fetch`.
+      vi.fn().mockImplementation(async () =>
         makeHtmlResponse(`<html><head><meta name="liva-cup-token" content="${TOKEN_B}"></head></html>`),
       ),
     );

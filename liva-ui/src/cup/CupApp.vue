@@ -38,6 +38,7 @@ import {
   setVisemeTimeline,
 } from '../utils/phonemeLipSync';
 import { BELLATRIX_VRM_RELATIVE_PATH } from '../utils/avatarDefaultModel';
+import { dressModel, useWardrobe, wardrobeFor } from '../utils/avatarWardrobe';
 import { logger } from '../utils/logger';
 import type { BodyLinkEnvelope, BrainState, PresenceData, PresenceState } from './bodyLinkCodec';
 import {
@@ -72,7 +73,9 @@ import {
   CupInfoGestureDetector,
   deriveCupListeningIndicator,
   resolveInfoShortcutAction,
+  type GesturePoint,
 } from './cupInfoPanel';
+import { OUTFIT_IDLE_CHANGE_MS, outfitSwipeStep, stepOutfit } from './cupWardrobe';
 import {
   CupMcpUiDelegate,
   DEFAULT_CAMERA_TOOL_ENABLED,
@@ -229,6 +232,7 @@ interface CupAvatarEngineApi {
 }
 
 interface CupMockHarnessApi {
+  changeOutfit: (step?: -1 | 1) => void;
   playGesture: (name: GestureName) => void;
   setExpression: (emotion: string, intensity?: number, holdMs?: number) => void;
   setListening: (active: boolean) => void;
@@ -437,6 +441,20 @@ const modelConfig = ref({
   path: BELLATRIX_VRM_RELATIVE_PATH,
   format: 'vrm',
 });
+// Trang phục: vuốt ngang để đổi bộ, để yên lâu thì tự đổi. Không có `tu-do.json` thì giữ nguyên một bộ.
+const wardrobe = useWardrobe();
+const wornModelConfig = computed(() =>
+  dressModel(modelConfig.value, wardrobe.outfits.value, wardrobe.selection.value),
+);
+function changeOutfit(step: -1 | 1): void {
+  const closet = wardrobeFor(wardrobe.outfits.value, wardrobe.selection.value, modelConfig.value.filename);
+  if (!closet) return;
+  const next = stepOutfit(closet.items, closet.worn, step);
+  wardrobe.select(next.nhanVat, next.id);
+}
+function handleModelLoadFailed({ failed, displayed }: { failed: string; displayed: string | null }): void {
+  wardrobe.revert(failed, displayed, modelConfig.value.filename);
+}
 const bridgeStatus = ref<CupControlStatusInbound | null>(null);
 const bridgeError = ref<CupControlErrorInbound | null>(null);
 
@@ -1037,6 +1055,11 @@ const activeCupStatus = computed<CupStatusPresetName>(() => {
   return 'idle';
 });
 
+const outfitTimer = setInterval(() => {
+  if (activeCupStatus.value === 'idle' && !isInfoOpen.value) changeOutfit(1);
+}, OUTFIT_IDLE_CHANGE_MS);
+onUnmounted(() => clearInterval(outfitTimer));
+
 const activeStatusColor = computed(() => resolveCupStatusColor(activeCupStatus.value));
 
 const CUP_PALETTE_CSS_VARS: Readonly<Record<string, string>> = {
@@ -1182,14 +1205,21 @@ function getFrameRelativePoint(event: PointerEvent): { x: number; y: number } {
   return { x: event.clientX - rect.left, y: event.clientY - rect.top };
 }
 
+let swipeStart: GesturePoint | null = null;
+
 function handleFramePointerDown(event: PointerEvent): void {
   screenDimmer.wakeByInteraction();
   amoledGuard.notifyInteraction();
-  infoGesture.beginSwipe(getFrameRelativePoint(event));
+  swipeStart = getFrameRelativePoint(event);
+  infoGesture.beginSwipe(swipeStart);
 }
 
 function handleFramePointerUp(event: PointerEvent): void {
-  const action = infoGesture.endSwipe(getFrameRelativePoint(event), isInfoOpen.value);
+  const end = getFrameRelativePoint(event);
+  const step = isInfoOpen.value || isSleeping.value ? 0 : outfitSwipeStep(swipeStart, end);
+  swipeStart = null;
+  if (step) changeOutfit(step);
+  const action = infoGesture.endSwipe(end, isInfoOpen.value);
   if (action === 'open') {
     openInfoPanel();
   } else if (action === 'close') {
@@ -1198,6 +1228,7 @@ function handleFramePointerUp(event: PointerEvent): void {
 }
 
 function handleFramePointerCancel(): void {
+  swipeStart = null;
   infoGesture.cancelSwipe();
 }
 
@@ -1731,6 +1762,7 @@ onMounted(() => {
         connectedTransport.emitControl(resolvedTransport.demoMockStatus);
         if (typeof window !== 'undefined') {
           const mockApi: CupMockHarnessApi = {
+            changeOutfit: (step = 1) => changeOutfit(step),
             playGesture: (name) => engineRef.value?.playGesture?.(name),
             setExpression: (emotion, intensity, holdMs) =>
               engineRef.value?.setExpression?.(emotion, intensity, holdMs),
@@ -2061,7 +2093,7 @@ defineExpose({
         >
           <VRMEngine
             ref="engineRef"
-            :model-config="modelConfig"
+            :model-config="wornModelConfig"
             :full-screen="true"
             :screen-pos="{ x: 0.5, y: 0.96 }"
             :avatar-scale="0.72"
@@ -2069,6 +2101,7 @@ defineExpose({
             release-to="home"
             :camera-framing="cameraFramingMode"
             :cup-cool-rim="cupCoolRimEnabled"
+            @model-load-failed="handleModelLoadFailed"
           />
         </div>
       </div>

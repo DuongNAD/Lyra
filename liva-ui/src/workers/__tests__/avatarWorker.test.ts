@@ -237,6 +237,7 @@ vi.mock('../../composables/useAvatarAnimation', async () => {
 
 vi.mock('../../composables/mixamoClipLoader', () => ({
   loadMixamoAnimationSet: (...args: unknown[]) => mockLoadMixamoAnimationSet(...args),
+  nextFrame: () => Promise.resolve(),
 }));
 
 async function dispatchWorkerMessage(msg: AvatarWorkerInbound): Promise<void> {
