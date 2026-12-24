@@ -1,7 +1,7 @@
 ---
 title: "Thay đồ trên cốc (24/12/2026): vòng sáng quét, vuốt để đổi, tủ đồ nhiều bộ khác dáng"
 updated: 2026-12-24
-commit: 4aa84d77c
+commit: ed172ec29
 status: living
 covers:
   - liva-ui/src/utils/avatarOutfitScan.ts
