@@ -283,8 +283,8 @@ async fn test_wake_probe_boundaries_and_concurrency() {
     assert_eq!(resp.tier, "length_rejected");
     assert_eq!(resp.seq_id, 1);
 
-    // 2. Too long: > 4.0s (> 64000 samples at 16kHz)
-    let long_samples = vec![0.0_f32; 65000]; // ~4.06s
+    // 2. Too long: > 10.0s (> 160000 samples at 16kHz)
+    let long_samples = vec![0.0_f32; 161_000]; // ~10.06s
     let resp_long = coordinator
         .evaluate_wake_probe(2, long_samples)
         .await
@@ -302,8 +302,8 @@ async fn test_wake_probe_boundaries_and_concurrency() {
     // Not length rejected
     assert_ne!(resp_min.tier, "length_rejected");
 
-    // 4. Exactly maximum duration: 4.0s = 64000 samples
-    let max_samples = vec![0.0_f32; 64000];
+    // 4. Exactly maximum duration: 10.0s = 160000 samples
+    let max_samples = vec![0.0_f32; 160_000];
     let resp_max = coordinator
         .evaluate_wake_probe(4, max_samples)
         .await

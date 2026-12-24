@@ -277,7 +277,7 @@ describe('K65 — useVoicePipeline edge & error branches', () => {
           config: {
             speechFloor: 0.042,
             onsetFrames: 4,
-            hangoverFrames: 16,
+            hangoverFrames: 30,
             prerollFrames: 16,
           },
         },
