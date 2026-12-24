@@ -64,4 +64,41 @@ describe("loadMixamoClip", () => {
     expect(result.failures.run).toBe("missing run");
     expect(fakeLoader).toHaveBeenCalledTimes(6);
   });
+
+  it("prepares one clip at a time and lets a frame be drawn between clips", async () => {
+    const log: string[] = [];
+    vi.stubGlobal("requestAnimationFrame", (draw: FrameRequestCallback) => {
+      setTimeout(() => {
+        log.push("frame");
+        draw(0);
+      }, 0);
+      return 1;
+    });
+    const loader = async (path: string) => {
+      log.push(`start ${path}`);
+      await Promise.resolve();
+      log.push(`end ${path}`);
+      return { name: path, duration: 1, tracks: {} };
+    };
+
+    try {
+      await loadMixamoAnimationSet({} as never, { idle: "a", walk: "b" }, loader);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(log).toEqual(["start a", "end a", "frame", "start b", "end b", "frame"]);
+  });
+
+  it("still finishes when the window is hidden and no frame is ever drawn", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    const loader = async (path: string) => ({ name: path, duration: 1, tracks: {} });
+
+    try {
+      const { clips } = await loadMixamoAnimationSet({} as never, { idle: "a", walk: "b" }, loader);
+      expect(Object.keys(clips)).toEqual(["idle", "walk"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
