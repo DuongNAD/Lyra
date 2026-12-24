@@ -37,6 +37,11 @@ use tokenizers::Tokenizer;
 
 // Default sampling parameters (match VieNeu's `infer` defaults).
 const TEMPERATURE: f32 = 0.8;
+/// Vài khung đầu câu chưa có tiếng nào đứng trước để bám theo nên dễ sai âm và dấu: "Chào" thành
+/// "Cháo", "Đêm" thành "Lêm". Bốc ít ngẫu nhiên hơn ở đó. Đo giọng Trúc Ly, 126 câu mỗi mức
+/// (24/12/2026): câu bị máy nghe sai chữ đầu giảm từ 30 xuống 13.
+const START_TEMPERATURE: f32 = 0.3;
+const START_FRAMES: usize = 3;
 const TOP_K: usize = 25;
 const TOP_P: f32 = 0.95;
 const REP_PEN: f32 = 1.2;
@@ -115,6 +120,8 @@ struct AudioStream<'a, 'b> {
     on_audio: &'a mut OnAudio<'b>,
     phonemes: &'a str,
     expected_ms: u64,
+    /// Nơi phát sẽ đọc nhanh gấp chừng này, nên tiếng hết sớm hơn chừng ấy.
+    speed: f32,
     samples: Vec<f32>,
     frames_sent: usize,
     started: std::time::Instant,
@@ -126,7 +133,7 @@ impl AudioStream<'_, '_> {
         if frames - self.frames_sent < stream_step(self.frames_sent) {
             return false;
         }
-        let rtf = self.started.elapsed().as_secs_f32() / (frames as f32 * FRAME_SECS);
+        let rtf = self.started.elapsed().as_secs_f32() / (frames as f32 * FRAME_SECS) * self.speed;
         self.frames_sent > 0 || rtf <= STREAM_MAX_RTF
     }
 }
@@ -656,7 +663,7 @@ impl VieNeuVoice {
     ///
     /// Trả kèm chuỗi phoneme từ sea-g2p — nguyên liệu cho timeline viseme (VC-8).
     pub fn synthesize(&mut self, text: &str) -> Result<(Vec<f32>, String), String> {
-        self.synthesize_streaming(text, &|| false, None)
+        self.synthesize_streaming(text, 1.0, &|| false, None)
     }
 
     /// Như [`Self::synthesize`], nhưng giao từng đoạn sóng cho `on_audio` ngay khi giải mã xong để
@@ -665,14 +672,18 @@ impl VieNeuVoice {
     /// huỷ nhả giọng cho lượt mới, không sinh nốt cả câu.
     ///
     /// Câu ngắn có trần độ dài có thể phải sinh lại từ đầu nên chỉ giao một lần, khi đã xong.
+    ///
+    /// Sóng luôn ở tốc độ gốc. `speed` là tốc độ nơi phát sẽ đổi sang, để biết máy có kịp phát dần.
     pub fn synthesize_streaming(
         &mut self,
         text: &str,
+        speed: f32,
         is_cancelled: &dyn Fn() -> bool,
         mut on_audio: Option<&mut OnAudio<'_>>,
     ) -> Result<(Vec<f32>, String), String> {
         self.ensure_sessions()?;
-        let phonemes = self.g2p.phonemize(&punc::apply_punc_norm(text));
+        let (phonemes, temperature) =
+            with_lyra_name(text, self.g2p.phonemize(&punc::apply_punc_norm(text)));
         if phonemes.trim().is_empty() {
             return Err(format!("no phonemes produced for text: {:?}", text));
         }
@@ -712,12 +723,14 @@ impl VieNeuVoice {
 
         let budget = FrameBudget::for_text(text);
         for _ in 0..OVERRUN_RETRIES {
-            let Some(cap) = budget.overrun else { break };
+            if budget.overrun.is_none() {
+                break;
+            }
             if let Some(frames) = self.generate_frames(
                 &prompt_embeds,
                 t_prompt,
-                budget.min,
-                Some(cap),
+                budget,
+                temperature,
                 is_cancelled,
                 None,
             )? {
@@ -739,6 +752,7 @@ impl VieNeuVoice {
             on_audio,
             phonemes: &phonemes,
             expected_ms: syllable_count(text) as u64 * MS_PER_SYLLABLE,
+            speed,
             samples: Vec::new(),
             frames_sent: 0,
             started: std::time::Instant::now(),
@@ -747,8 +761,11 @@ impl VieNeuVoice {
             .generate_frames(
                 &prompt_embeds,
                 t_prompt,
-                budget.min,
-                None,
+                FrameBudget {
+                    overrun: None,
+                    ..budget
+                },
+                temperature,
                 is_cancelled,
                 stream.as_mut(),
             )?
@@ -799,14 +816,14 @@ impl VieNeuVoice {
         Ok(())
     }
 
-    /// Prefill rồi decode tự hồi quy. `None` = vượt `overrun_cap` mà model vẫn
+    /// Prefill rồi decode tự hồi quy. `None` = vượt `budget.overrun` mà model vẫn
     /// chưa dừng, tức đang nói thừa chữ.
     fn generate_frames(
         &mut self,
         prompt_embeds: &[f32],
         t_prompt: usize,
-        min_frames: usize,
-        overrun_cap: Option<usize>,
+        budget: FrameBudget,
+        temperature: f32,
         is_cancelled: &dyn Fn() -> bool,
         mut stream: Option<&mut AudioStream<'_, '_>>,
     ) -> Result<Option<Vec<Vec<i64>>>, String> {
@@ -855,12 +872,13 @@ impl VieNeuVoice {
             if is_cancelled() {
                 return Err("TTS synthesis cancelled".to_string());
             }
-            let (codes, eos_margin) = self.acoustic_frame(&h, &mut hist)?;
+            let (codes, eos_margin) =
+                self.acoustic_frame(&h, &mut hist, frame_temperature(t, temperature))?;
             frames.push(codes.clone());
-            if should_stop(eos_margin, frames.len(), min_frames) {
+            if should_stop(eos_margin, frames.len(), budget.min) {
                 break;
             }
-            if overrun_cap.is_some_and(|cap| frames.len() >= cap) {
+            if budget.overrun.is_some_and(|cap| frames.len() >= cap) {
                 return Ok(None);
             }
             if let Some(stream) = stream.as_deref_mut()
@@ -990,6 +1008,7 @@ impl VieNeuVoice {
         &mut self,
         h: &[f32],
         hist: &mut [std::collections::HashSet<i64>],
+        temperature: f32,
     ) -> Result<(Vec<i64>, f32), String> {
         let hdim = self.cfg.hidden;
         let loc_heads = self.cfg.loc_heads;
@@ -1032,7 +1051,7 @@ impl VieNeuVoice {
         let mut codes: Vec<i64> = Vec::with_capacity(self.cfg.n_vq);
         let codebook_zero_hidden =
             checked_tensor_window(&hidden, hdim, hdim, "acoustic seed hidden slot 1")?;
-        let c0 = self.sample_codebook(0, codebook_zero_hidden, &mut hist[0]);
+        let c0 = self.sample_codebook(0, codebook_zero_hidden, &mut hist[0], temperature);
         codes.push(c0);
 
         // Cùng lý do với vòng decode chính: past_len là độ dài KV-cache của
@@ -1065,7 +1084,7 @@ impl VieNeuVoice {
             pv = extract_f32(&out, "present_v_0")?;
             let hvec = checked_tensor_window(&hd, 0, hdim, "acoustic step hidden")?.to_vec();
             drop(out);
-            let code = self.sample_codebook(ch, &hvec, &mut hist[ch]);
+            let code = self.sample_codebook(ch, &hvec, &mut hist[ch], temperature);
             codes.push(code);
             past_len += 1;
         }
@@ -1089,10 +1108,11 @@ impl VieNeuVoice {
         ch: usize,
         vec: &[f32],
         seen: &mut std::collections::HashSet<i64>,
+        temperature: f32,
     ) -> i64 {
         let v = ArrayView1::from(vec);
         let mut logits = self.audio_emb.index_axis(Axis(0), ch).dot(&v).to_vec();
-        let code = sample(&mut logits, seen, &mut self.rng);
+        let code = sample(&mut logits, seen, temperature, &mut self.rng);
         seen.insert(code);
         code
     }
@@ -1224,9 +1244,43 @@ fn softmax(logits: &[f32]) -> Vec<f32> {
     exps
 }
 
+/// Tên Lyra sau khi normalizer viết lại, và phoneme mà từ điển cho ra.
+const LYRA_SPOKEN: &str = "Lai-ra";
+const LYRA_DICTIONARY_PHONEMES: &str = "lˈaːj ɹˈaː";
+/// Các giọng Bắc đọc `ɹ` của từ tiếng Việt thành "d" ("lai da"). Ghi theo âm tiếng Anh thì giữ được r
+/// và đọc liền hơi. Chủ dự án nghe chọn ngày 24/12/2026.
+const LYRA_PHONEMES: &str = "lˈaɪɹə";
+/// Câu có tên Lyra đọc ở [`TEMPERATURE`] hay hụt tiếng giữa "lai" và "ra": 5 trên 24 câu, ở mức này
+/// còn 1 trên 18.
+const LYRA_TEMPERATURE: f32 = 0.4;
+
+/// Đổi cách đọc tên Lyra, kèm độ ngẫu nhiên cho thân câu. Chữ "lai ra" thường không bị đụng tới.
+fn with_lyra_name(text: &str, phonemes: String) -> (String, f32) {
+    if text.contains(LYRA_SPOKEN) {
+        let phonemes = phonemes.replace(LYRA_DICTIONARY_PHONEMES, LYRA_PHONEMES);
+        (phonemes, LYRA_TEMPERATURE)
+    } else {
+        (phonemes, TEMPERATURE)
+    }
+}
+
+/// Độ ngẫu nhiên của khung thứ `frame` trong câu.
+fn frame_temperature(frame: usize, body: f32) -> f32 {
+    if frame < START_FRAMES {
+        START_TEMPERATURE
+    } else {
+        body
+    }
+}
+
 /// Sample an index from `logits` with repetition penalty → temperature →
 /// top-k → top-p → multinomial (mirror `_sample`).
-fn sample(logits: &mut [f32], prev: &std::collections::HashSet<i64>, rng: &mut StdRng) -> i64 {
+fn sample(
+    logits: &mut [f32],
+    prev: &std::collections::HashSet<i64>,
+    temperature: f32,
+    rng: &mut StdRng,
+) -> i64 {
     if (REP_PEN - 1.0).abs() > f32::EPSILON && !prev.is_empty() {
         for &idx in prev.iter() {
             let i = idx as usize;
@@ -1236,11 +1290,11 @@ fn sample(logits: &mut [f32], prev: &std::collections::HashSet<i64>, rng: &mut S
             }
         }
     }
-    if TEMPERATURE <= 0.0 {
+    if temperature <= 0.0 {
         return argmax(logits) as i64;
     }
     for l in logits.iter_mut() {
-        *l /= TEMPERATURE;
+        *l /= temperature;
     }
     // top-k: keep the k largest, others → -inf.
     if TOP_K > 0 && TOP_K < logits.len() {
@@ -2276,6 +2330,40 @@ mod pure_and_store_tests {
     }
 
     #[test]
+    fn ten_lyra_giu_am_r_con_chu_thuong_thi_khong_doi() {
+        let name = crate::tts::normalizer::normalize("Mình là Lyra.", "vi");
+        assert!(name.contains(LYRA_SPOKEN), "{name}");
+        let spoken = with_lyra_name(&name, format!("lˌaː2 {LYRA_DICTIONARY_PHONEMES}."));
+        assert_eq!(
+            spoken,
+            (format!("lˌaː2 {LYRA_PHONEMES}."), LYRA_TEMPERATURE)
+        );
+
+        let plain = with_lyra_name("giống mới lai ra", LYRA_DICTIONARY_PHONEMES.to_string());
+        assert_eq!(plain, (LYRA_DICTIONARY_PHONEMES.to_string(), TEMPERATURE));
+    }
+
+    #[test]
+    fn dau_cau_boc_it_ngau_nhien_hon_than_cau() {
+        // Hai mã gần ngang nhau: đầu câu phải gần như luôn chọn mã đứng đầu.
+        let miss = |frame: usize| {
+            (0..400)
+                .filter(|&seed| {
+                    let mut rng = StdRng::seed_from_u64(seed);
+                    let temperature = frame_temperature(frame, TEMPERATURE);
+                    sample(&mut [2.0, 1.0], &HashSet::new(), temperature, &mut rng) != 0
+                })
+                .count()
+        };
+        assert!(miss(0) < 25, "khung đầu lệch {} lần", miss(0));
+        assert!(
+            miss(START_FRAMES) > 60,
+            "thân câu lệch {} lần",
+            miss(START_FRAMES)
+        );
+    }
+
+    #[test]
     fn sample_tat_dinh_theo_seed_ap_repetition_penalty_top_k_top_p_va_nan() {
         // 1. Deterministic given same seed (including top-k > 25 & top-p truncation).
         let base_logits: Vec<f32> = (0..40).map(|i| (i as f32) * 0.15 - 2.0).collect();
@@ -2283,11 +2371,11 @@ mod pure_and_store_tests {
 
         let mut l1 = base_logits.clone();
         let mut rng1 = StdRng::seed_from_u64(42);
-        let s1 = sample(&mut l1, &prev, &mut rng1);
+        let s1 = sample(&mut l1, &prev, TEMPERATURE, &mut rng1);
 
         let mut l2 = base_logits.clone();
         let mut rng2 = StdRng::seed_from_u64(42);
-        let s2 = sample(&mut l2, &prev, &mut rng2);
+        let s2 = sample(&mut l2, &prev, TEMPERATURE, &mut rng2);
 
         assert_eq!(s1, s2, "same seed and logits must sample identically");
         assert!((0..40).contains(&s1), "sampled index out of bounds: {s1}");
@@ -2296,7 +2384,7 @@ mod pure_and_store_tests {
         let mut rep_logits = vec![2.4f32, -2.0f32];
         let rep_prev = HashSet::from([0i64, 1i64]);
         let mut rng_rep = StdRng::seed_from_u64(7);
-        let _ = sample(&mut rep_logits, &rep_prev, &mut rng_rep);
+        let _ = sample(&mut rep_logits, &rep_prev, TEMPERATURE, &mut rng_rep);
         // After rep_pen (1.2) and / temperature (0.8):
         // 2.4 / 1.2 / 0.8 = 2.5; -2.0 * 1.2 / 0.8 = -3.0 (or -inf if pruned by top-p).
         assert!((rep_logits[0] - 2.5).abs() < 1e-4, "got {}", rep_logits[0]);
@@ -2311,19 +2399,25 @@ mod pure_and_store_tests {
             let mut peaked = vec![-100.0f32; 32];
             peaked[17] = 50.0;
             let mut rng = StdRng::seed_from_u64(seed);
-            assert_eq!(sample(&mut peaked, &HashSet::new(), &mut rng), 17);
+            assert_eq!(
+                sample(&mut peaked, &HashSet::new(), TEMPERATURE, &mut rng),
+                17
+            );
         }
 
         // 3. NaN logits never panic and return a valid in-range index.
         let mut nan_logits = vec![f32::NAN, 1.0, f32::NAN, 2.0];
         let mut rng_nan = StdRng::seed_from_u64(123);
-        let out_nan = sample(&mut nan_logits, &HashSet::new(), &mut rng_nan);
+        let out_nan = sample(&mut nan_logits, &HashSet::new(), TEMPERATURE, &mut rng_nan);
         assert!((0..4).contains(&out_nan), "out_nan={out_nan}");
 
         // 4. All-NaN logits hit fallback `(probs.len() - 1) as i64` without panicking.
         let mut all_nan = vec![f32::NAN; 3];
         let mut rng_all_nan = StdRng::seed_from_u64(99);
-        assert_eq!(sample(&mut all_nan, &HashSet::new(), &mut rng_all_nan), 2);
+        assert_eq!(
+            sample(&mut all_nan, &HashSet::new(), TEMPERATURE, &mut rng_all_nan),
+            2
+        );
     }
 
     #[test]
@@ -2580,7 +2674,8 @@ mod pure_and_store_tests {
 
         // 8b. sample_codebook (pure ndarray + sample) and empty-phoneme / unloaded decode guards.
         let mut seen = HashSet::new();
-        let sampled_code = engine.sample_codebook(0, &[1.0_f32, 0.5, 0.25, 0.1], &mut seen);
+        let sampled_code =
+            engine.sample_codebook(0, &[1.0_f32, 0.5, 0.25, 0.1], &mut seen, TEMPERATURE);
         assert!((0..3).contains(&sampled_code));
         assert!(seen.contains(&sampled_code));
 

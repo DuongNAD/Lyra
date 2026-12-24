@@ -571,6 +571,41 @@ describe('useAvatarWorkerBridge & Clock Synchronization Test Suite', () => {
       cancelSpy.mockRestore();
     });
 
+    it('gửi kèm độ mở miệng theo biên độ thật khi analyser đọc được miền thời gian', () => {
+      const queue: FrameRequestCallback[] = [];
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => queue.push(cb));
+      const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(1000);
+      const bridge = useAvatarWorkerBridge({ width: 400, height: 700, modelPath: 'models/avatar.vrm' });
+      bridge.initBridge(document.createElement('canvas'));
+      let level = 0.3;
+      const analyser = {
+        fftSize: 0,
+        smoothingTimeConstant: 0,
+        frequencyBinCount: 128,
+        // Phổ luôn chạm trần, đúng như giọng to đều ngoài thực tế.
+        getByteFrequencyData: vi.fn((arr: Uint8Array) => arr.fill(255)),
+        getFloatTimeDomainData: vi.fn((arr: Float32Array) => arr.fill(level)),
+      } as unknown as AnalyserNode;
+      const run = (frames: number, from: number) => {
+        for (let i = 0; i < frames; i += 1) {
+          nowSpy.mockReturnValue(from + i * 16);
+          queue.shift()!(from + i * 16);
+        }
+        return (MockWorker.lastMessage as { opening: number }).opening;
+      };
+
+      bridge.startAudioDrivenLipSync(analyser);
+      const speaking = run(20, 1016);
+      expect(speaking).toBeGreaterThan(0.4);
+      expect(speaking).toBeLessThanOrEqual(0.55);
+      level = 0.005; // giữa hai tiếng: phổ vẫn chạm trần nhưng miệng phải khép
+      expect(run(16, 1400)).toBeLessThan(0.1);
+
+      bridge.dispose();
+      nowSpy.mockRestore();
+      rafSpy.mockRestore();
+    });
+
     it('sends ON_BARGE_IN without duplicating FLUSH when onBargeIn is triggered', () => {
       const canvas = document.createElement('canvas');
       const bridge = useAvatarWorkerBridge({

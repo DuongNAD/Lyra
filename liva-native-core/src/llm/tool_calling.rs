@@ -1866,6 +1866,29 @@ pub async fn execute_call_with_source(
     dispatch_call_raw(state, call, event_sender, "agent_pipeline", source_event_id).await
 }
 
+/// Câu bảo thay đồ khi có cốc biết thay đồ đang nối: gọi thẳng, không để model chọn tool. Model nhỏ hay
+/// bỏ lỡ hoặc chọn nhầm, và vòng chọn tool tắt theo mặc định.
+pub(crate) fn cup_outfit_call(text: &str) -> Option<ResolvedCall> {
+    let outfit = crate::agent::graph::tach_doi_do(text)?;
+    cup_outfit_call_in(&crate::mcp::client::global_registry(), &outfit)
+}
+
+fn cup_outfit_call_in(
+    registry: &crate::mcp::client::McpClientRegistry,
+    outfit: &str,
+) -> Option<ResolvedCall> {
+    use crate::cup::mcp::{CUP_MCP_SERVER_NAME, CUP_MCP_SET_OUTFIT_TOOL};
+    let co_tu_do = registry.dynamic_tools().iter().any(|(server, tools)| {
+        server == CUP_MCP_SERVER_NAME && tools.iter().any(|t| t.name == CUP_MCP_SET_OUTFIT_TOOL)
+    });
+    co_tu_do.then(|| ResolvedCall {
+        server: CUP_MCP_SERVER_NAME.to_string(),
+        name: CUP_MCP_SET_OUTFIT_TOOL.to_string(),
+        arguments: json!({ "outfit": outfit }),
+        policy: ExecPolicy::for_tool(CUP_MCP_SERVER_NAME, CUP_MCP_SET_OUTFIT_TOOL),
+    })
+}
+
 /// Câu hỏi thời tiết gõ chữ: chạy `get_weather` và trả nội dung cho lượt `tool` của prompt.
 ///
 /// Đường nói định tuyến qua đồ thị; đường chữ đi thẳng tới model nên trước đây model tự bịa nhiệt độ
@@ -3121,6 +3144,39 @@ mod tests {
         let serialized = ev.to_string();
         assert!(!serialized.contains(raw_b64));
         assert!(serialized.contains("[ảnh image/jpeg, 56 bytes]"));
+    }
+
+    #[tokio::test]
+    async fn cau_thay_do_chi_thanh_loi_goi_khi_coc_co_tu_do() {
+        let registry = crate::mcp::client::McpClientRegistry::new("khong-co.json".into());
+        assert!(cup_outfit_call_in(&registry, "đồ noel").is_none());
+
+        let coc_noi = |name: &str| {
+            let (tx, _rx) = tokio::sync::mpsc::channel(1);
+            let client = crate::cup::mcp::BodyLinkMcpClient::new(
+                "cup-test".into(),
+                tx,
+                std::time::Duration::from_secs(1),
+            );
+            let tool = crate::mcp::protocol::Tool {
+                name: name.to_string(),
+                description: String::new(),
+                input_schema: Default::default(),
+            };
+            registry.register_dynamic("cup", 1, std::sync::Arc::new(client), vec![tool]);
+        };
+        // Cốc đời cũ không có công cụ này: câu rơi về Chat như trước.
+        coc_noi("cup_set_expression");
+        assert!(cup_outfit_call_in(&registry, "đồ noel").is_none());
+
+        coc_noi("cup_set_outfit");
+        let call = cup_outfit_call_in(&registry, "đồ noel").expect("cốc có tủ đồ");
+        assert_eq!(call.qualified(), "cup/cup_set_outfit");
+        assert_eq!(call.arguments, json!({ "outfit": "đồ noel" }));
+        assert_eq!(
+            ExecPolicy::default_for_tool("cup", "cup_set_outfit"),
+            ExecPolicy::Auto
+        );
     }
 
     #[test]

@@ -214,24 +214,27 @@ export function stateArms<P extends Readonly<Partial<Record<string, readonly [nu
   listen: StateLayer,
 ): P {
   const chat = mixArms(listen, speak);
+  // Hai lớp dở dang cộng đủ 1 vẫn phải ra dáng trộn: `phaseArms` ở đúng 1 trả `out`, mà `out` còn lớp nghe, nói
+  // chồng lên dáng nghĩ, tay nhảy một khung.
+  const along = (base: P, target: P, progress: number) => phaseArms(out, base, target, Math.min(progress, 1 - 1e-9));
   const thinking = think.pose !== null && think.weight > 0;
   const chatting = chat.pose !== null && chat.weight > 0;
   if (!thinking && !chatting) return out;
   const path = (layer: StateLayer, share: number) => {
     const total = Math.min(1, layer.weight);
     const bow = bowShape(smoother(total));
-    return bowArms(phaseArms(out, rest, { ...rest, ...layer.pose }, total), bow * share, bow * (1 - share));
+    return bowArms(along(rest, { ...rest, ...layer.pose }, total), bow * share, bow * (1 - share));
   };
   const chatOnly = path(chat, 0);
   if (!thinking) return chatOnly;
   if (!chatting) return path(think, 1);
   const direct = path(mixArms(think, chat), think.weight / (think.weight + chat.weight));
-  const chatRest = phaseArms(out, rest, { ...rest, ...chat.pose }, Math.min(1, chat.weight));
+  const chatRest = along(rest, { ...rest, ...chat.pose }, chat.weight);
   // Đường rời dáng nghĩ lấy dáng nói/nghe làm chỗ đến, nên hết dáng nghĩ là khớp đúng dáng đó.
   const total = Math.min(1, think.weight);
   const solo = bowArms(
     // Không lấy `chatOnly`: vòng tay của nói/nghe tính cho đường đi từ đứng yên, cộng ở đây là hai tay dang ra.
-    phaseArms(out, chatRest, { ...rest, ...think.pose }, total), bowShape(smoother(total)),
+    along(chatRest, { ...rest, ...think.pose }, total), bowShape(smoother(total)),
     bowShape(smoother(Math.min(1, chat.weight))) * (1 - smoother(Math.min(1, total * 3))),
   ) as unknown as Record<string, Angles>;
   const next: Record<string, Angles> = { ...(direct as unknown as Record<string, Angles>) };
@@ -373,6 +376,157 @@ export function armsFromHanging<P extends Readonly<Partial<Record<string, readon
       }
       e.setFromQuaternion(qa, 'XYZ');
       next[bone] = [e.x, e.y, e.z];
+    }
+  }
+  return next as unknown as P;
+}
+
+const MAX_SPREAD_DEG = 28;
+const CHEST_CLEAR = 0.35;
+/** Cổ tay đích lệch vào giữa thân từ mức đầu thì bắt đầu tính là đi vào, từ mức sau là đi vào hẳn. */
+const INWARD_FROM_M = 0.02;
+const INWARD_FULL_M = 0.11;
+const smoothstep = (x: number) => { const k = Math.min(1, Math.max(0, x)); return k * k * (3 - 2 * k); };
+/** Độ cao cổ tay đích so với vai: tới mức đầu còn là ngang bụng, từ mức sau là lên ngực. */
+const BELLY_TOP_Y = -0.14;
+const CHEST_Y = -0.12;
+/** Đích cao tới đây là lên mặt: tay đi lối trước như khi ngang bụng, không thì quệt qua vạt áo ngực. */
+const FACE_Y = -0.02;
+/** Lúc mới rời eo bàn tay tách ra ngoài chừng này rồi mới đi. */
+const LEAVE_HIP = 0.025;
+
+/** Xoay khuỷu quanh trục vai-cổ tay (cổ tay đứng yên) góc nhỏ nhất đủ để cánh tay trên dang không quá `limit`. */
+function tuckElbow(u: THREE.Quaternion, axis: THREE.Vector3, limit: number, spread: (q: THREE.Quaternion) => number): void {
+  if (spread(u) <= limit) return;
+  const turned = (deg: number) => new THREE.Quaternion().setFromAxisAngle(axis, deg * DEG).multiply(u);
+  let best = 0;
+  let least = spread(u);
+  for (let deg = 3; deg <= 90; deg += 3) {
+    for (const side of [deg, -deg]) {
+      const now = spread(turned(side));
+      if (now <= limit) {
+        let inside = side;
+        let outside = side - Math.sign(side) * 3;
+        for (let i = 0; i < 6; i += 1) {
+          const mid = (inside + outside) / 2;
+          if (spread(turned(mid)) <= limit) inside = mid;
+          else outside = mid;
+        }
+        u.copy(turned(inside));
+        return;
+      }
+      if (now < least) {
+        least = now;
+        best = side;
+      }
+    }
+  }
+  u.copy(turned(best));
+}
+
+const spreadDeg = (s: number, q: THREE.Quaternion) => {
+  const d = new THREE.Vector3(s, 0, 0).applyQuaternion(q);
+  return Math.atan2(s * d.x, -d.y) / DEG;
+};
+
+/** Cổ tay (tính từ vai) của cánh tay trên `u` và cẳng tay `l`. */
+function wristAt(s: number, u: THREE.Quaternion, l: THREE.Quaternion): THREE.Vector3 {
+  return new THREE.Vector3(s * (DEFAULT_ARM_LENGTHS.lower + DEFAULT_ARM_LENGTHS.hand), 0, 0)
+    .applyQuaternion(l)
+    .add(new THREE.Vector3(s * DEFAULT_ARM_LENGTHS.upper, 0, 0))
+    .applyQuaternion(u);
+}
+
+/** Sửa `u`, `l` cho cổ tay tới `target`: gập khuỷu đủ tầm, xoay cả cánh tay, giữ độ dang không quá `limit`. */
+function reachWrist(side: 'left' | 'right', u: THREE.Quaternion, l: THREE.Quaternion, target: THREE.Vector3, limit: number): void {
+  const s = side === 'left' ? 1 : -1;
+  const upper = DEFAULT_ARM_LENGTHS.upper;
+  const fore = DEFAULT_ARM_LENGTHS.lower + DEFAULT_ARM_LENGTHS.hand;
+  const along = new THREE.Vector3(s, 0, 0);
+  const bent = along.clone().applyQuaternion(l);
+  const hinge = new THREE.Vector3().crossVectors(along, bent);
+  if (hinge.lengthSq() > 1e-8) {
+    const cos = (target.lengthSq() - upper * upper - fore * fore) / (2 * upper * fore);
+    const delta = Math.acos(Math.min(1, Math.max(-1, cos))) - along.angleTo(bent);
+    l.premultiply(new THREE.Quaternion().setFromAxisAngle(hinge.normalize(), delta));
+  }
+  const toward = target.clone().normalize();
+  u.premultiply(new THREE.Quaternion().setFromUnitVectors(wristAt(s, u, l).normalize(), toward));
+  tuckElbow(u, toward, limit, (q) => spreadDeg(s, q));
+}
+
+/** Lúc còn giữ dáng chống hông để chờ cử chỉ kế: bàn tay tách khỏi eo, thân đổi tư thế thì không lún vào hông. */
+export function easeOffHips<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(held: P, k: number): P {
+  const next: Record<string, Angles> = { ...(held as unknown as Record<string, Angles>) };
+  for (const side of ['left', 'right'] as const) {
+    const s = side === 'left' ? 1 : -1;
+    const read = (bone: string) => {
+      const a = held[`${side}${bone}`] ?? [0, 0, 0];
+      return new THREE.Quaternion().setFromEuler(new THREE.Euler(a[0], a[1], a[2], 'XYZ'));
+    };
+    const u = read('UpperArm');
+    const l = read('LowerArm');
+    const want = wristAt(s, u, l);
+    want.x += s * LEAVE_HIP * k;
+    reachWrist(side, u, l, want, spreadDeg(s, u));
+    for (const [bone, q] of [['UpperArm', u], ['LowerArm', l]] as const) {
+      e.setFromQuaternion(q, 'XYZ');
+      next[`${side}${bone}`] = [e.x, e.y, e.z];
+    }
+  }
+  return next as unknown as P;
+}
+
+/**
+ * Rời dáng chống hông: cổ tay đi từ eo tới đích gần như đường thẳng, khuỷu gập theo. Trộn góc khớp thì tay đưa
+ * ra trước ngang thắt lưng rồi mới lên. Vào giữa thân thì ra trước xong mới sang ngang.
+ * Chỉ đổi cánh tay trên và cẳng tay.
+ */
+export function lineArms<P extends Readonly<Partial<Record<string, readonly [number, number, number]>>>>(
+  out: P,
+  from: P,
+  to: P,
+  progress: number,
+): P {
+  const t = smoother(Math.min(1, Math.max(0, progress)));
+  const next: Record<string, Angles> = { ...(out as unknown as Record<string, Angles>) };
+  for (const side of ['left', 'right'] as const) {
+    const s = side === 'left' ? 1 : -1;
+    const read = (pose: P, bone: string) => {
+      const a = pose[`${side}${bone}`] ?? [0, 0, 0];
+      return new THREE.Quaternion().setFromEuler(new THREE.Euler(a[0], a[1], a[2], 'XYZ'));
+    };
+    const [u0, l0, u1, l1] = [read(from, 'UpperArm'), read(from, 'LowerArm'), read(to, 'UpperArm'), read(to, 'LowerArm')];
+    const a = wristAt(s, u0, l0);
+    const b = wristAt(s, u1, l1);
+    // Lên trước; ra xa giữa thân thì sang ngang sớm, vào giữa thì ra trước xong mới sang.
+    const early = 1 - (1 - t) ** 4;
+    // Tay đi vào phía giữa thân (0..1). Đích còn đổi trong lúc đi (dáng trạng thái đang vào) nên phải liên tục:
+    // bật tắt theo một ngưỡng thì cổ tay nhảy đúng khung đích vượt ngưỡng.
+    const inward = smoothstep((s * (a.x - b.x) - INWARD_FROM_M) / (INWARD_FULL_M - INWARD_FROM_M));
+    const depth = t + (early - t) * inward;
+    const want = a.clone().lerp(b, t);
+    // Đích ngang ngực thì sang ngang luôn (thân ở cao hơn đã có đoạn vồng ra trước), ngang tầm bụng thì sang sau.
+    const rise = smoothstep((b.y - BELLY_TOP_Y) / (CHEST_Y - BELLY_TOP_Y)) * smoothstep((FACE_Y - b.y) / (FACE_Y - CHEST_Y));
+    want.x = a.x + (b.x - a.x) * (early + (t * t + (early - t * t) * rise - early) * inward);
+    want.z = a.z + (b.z - a.z) * depth;
+    want.x += s * LEAVE_HIP * Math.sin(Math.PI * Math.min(1, 2 * t)) ** 2;
+    if (b.y > a.y) {
+      want.y = a.y + (b.y - a.y) * early;
+      // Lên tới ngực thì vồng ra trước một chút, không thì bàn tay đi xuyên ngực áo.
+      want.z += (b.y - a.y) * CHEST_CLEAR * Math.sin(Math.PI * t) ** 2;
+    }
+    const spread = (q: THREE.Quaternion) => spreadDeg(s, q);
+    // Cánh tay trên dang không quá mức đang có, khép dần về ngưỡng (đích rộng hơn thì theo đích).
+    const from0 = spread(u0);
+    const limit = from0 + (Math.max(MAX_SPREAD_DEG, spread(u1)) - from0) * t;
+    // Vào giữa thân thì khuỷu cũng đi trước theo, không thì giữa cẳng tay cắt qua bụng.
+    const u = u0.clone().slerp(u1, depth);
+    const l = l0.clone().slerp(l1, depth);
+    reachWrist(side, u, l, want, limit);
+    for (const [bone, q] of [['UpperArm', u], ['LowerArm', l]] as const) {
+      e.setFromQuaternion(q, 'XYZ');
+      next[`${side}${bone}`] = [e.x, e.y, e.z];
     }
   }
   return next as unknown as P;

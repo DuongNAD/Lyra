@@ -10,6 +10,7 @@ import {
   LEGACY_BELLATRIX_K184_FILENAME,
   LEGACY_BELLATRIX_K184_PATH,
   LEGACY_BELLATRIX_TO15_FILENAME,
+  LEGACY_BELLATRIX_026_PATH,
   LEGACY_BELLATRIX_025_PATH,
   LEGACY_BELLATRIX_TO15_PATH,
   LEGACY_DEFAULT_VRM_PATH,
@@ -20,18 +21,19 @@ import {
 
 const EXPECTED_BELLATRIX_FALLBACK_CHAIN = [
   BELLATRIX_VRM_PATH,
+  LEGACY_BELLATRIX_026_PATH,
   LEGACY_BELLATRIX_025_PATH,
   LEGACY_BELLATRIX_TO15_PATH,
   LEGACY_BELLATRIX_K184_PATH,
   LEGACY_DEFAULT_VRM_PATH,
 ];
 
-describe('avatarDefaultModel (mặc định Bellatrix 0.2.6 kèm chuỗi lùi 0.2.5-can-mat → to15 → k184 → Liva.vrm)', () => {
-  it('bật mặc định Bellatrix 0.2.6 ở cả WidgetApp và CupApp kèm đủ chuỗi đường lùi 0.2.5-can-mat → to15 → k184 → Liva.vrm', () => {
+describe('avatarDefaultModel (mặc định Bellatrix 0.2.7 kèm chuỗi lùi 0.2.6 → 0.2.5-can-mat → to15 → k184 → Liva.vrm)', () => {
+  it('bật mặc định Bellatrix 0.2.7 ở cả WidgetApp và CupApp kèm đủ chuỗi đường lùi 0.2.6 → 0.2.5-can-mat → to15 → k184 → Liva.vrm', () => {
     expect(BELLATRIX_DEFAULT_ENABLED).toBe(true);
-    expect(BELLATRIX_VRM_FILENAME).toBe('bellatrix-0.2.6.vrm');
-    expect(BELLATRIX_VRM_PATH).toBe('/models/vrm/bellatrix-0.2.6.vrm');
-    expect(BELLATRIX_VRM_RELATIVE_PATH).toBe('models/vrm/bellatrix-0.2.6.vrm');
+    expect(BELLATRIX_VRM_FILENAME).toBe('bellatrix-0.2.7.vrm');
+    expect(BELLATRIX_VRM_PATH).toBe('/models/vrm/bellatrix-0.2.7.vrm');
+    expect(BELLATRIX_VRM_RELATIVE_PATH).toBe('models/vrm/bellatrix-0.2.7.vrm');
     expect(LEGACY_BELLATRIX_TO15_FILENAME).toBe('bellatrix-0.2.3-mieng-to15.vrm');
     expect(LEGACY_BELLATRIX_TO15_PATH).toBe('/models/vrm/bellatrix-0.2.3-mieng-to15.vrm');
     expect(LEGACY_BELLATRIX_K184_FILENAME).toBe('bellatrix-0.2.0-k184.vrm');
@@ -43,6 +45,9 @@ describe('avatarDefaultModel (mặc định Bellatrix 0.2.6 kèm chuỗi lùi 0.
     );
     expect(fromBellatrixPath.primaryPath).toBe(BELLATRIX_VRM_PATH);
     expect(fromBellatrixPath.candidates).toEqual(EXPECTED_BELLATRIX_FALLBACK_CHAIN);
+
+    const from026 = resolveAvatarModelCandidates({ filename: 'models/vrm/bellatrix-0.2.6.vrm' }, { search: '' });
+    expect(from026.candidates).toEqual(EXPECTED_BELLATRIX_FALLBACK_CHAIN);
 
     const from025 = resolveAvatarModelCandidates({ filename: LEGACY_BELLATRIX_025_PATH }, { search: '' });
     expect(from025.candidates).toEqual(EXPECTED_BELLATRIX_FALLBACK_CHAIN);

@@ -324,6 +324,7 @@ mod tests {
             ("native", "cua_run_profile"),
             ("cup", "cup_set_led"),
             ("cup", "cup_set_expression"),
+            ("cup", "cup_set_outfit"),
             ("cup", "cup_take_photo"),
             ("smart_drive", "ssd_clean"),
             ("external_github", "create_issue"),

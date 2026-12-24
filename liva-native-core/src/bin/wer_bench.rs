@@ -19,6 +19,7 @@ const DEFAULT_MIN_SAMPLES: usize = 100;
 enum Engine {
     Nemotron,
     Parakeet,
+    Qwen3,
 }
 
 impl Engine {
@@ -26,6 +27,7 @@ impl Engine {
         match self {
             Self::Nemotron => "nemotron",
             Self::Parakeet => "parakeet",
+            Self::Qwen3 => "qwen3",
         }
     }
 }
@@ -207,7 +209,7 @@ fn validate_engine_assets(engine: Engine, model_dir: &Path) -> Result<(), String
             return Err(format!("thiếu model Nemotron {:?}", path));
         }
     }
-    if engine == Engine::Parakeet {
+    if engine != Engine::Nemotron {
         let model = std::env::var_os("LIVA_PARAKEET_MODEL_PATH")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("models/parakeet_vi.onnx"));
@@ -295,11 +297,16 @@ fn validate_active_engine(
     active: &str,
     fallback_reason: Option<&str>,
 ) -> Result<(), String> {
-    if requested != Engine::Parakeet || active == "Parakeet-vi" {
+    let expected = match requested {
+        Engine::Nemotron => return Ok(()),
+        Engine::Parakeet => "Parakeet-vi",
+        Engine::Qwen3 => "Qwen3-ASR",
+    };
+    if active == expected {
         return Ok(());
     }
     Err(format!(
-        "yêu cầu benchmark Parakeet nhưng runtime đang dùng {active}{}",
+        "yêu cầu benchmark {expected} nhưng runtime đang dùng {active}{}",
         fallback_reason
             .map(|reason| format!(" · đã lùi engine: {reason}"))
             .unwrap_or_default()
@@ -333,6 +340,9 @@ fn run_engine(
             validate_active_engine(engine, active, fallback_reason)?;
         }
         end_of_turn_latencies.push(vad_ended.elapsed());
+        if std::env::var_os("WER_BENCH_PRINT").is_some() {
+            eprintln!("NGHE\t{:?}\t{hypothesis}", vad_ended.elapsed());
+        }
         let dual = calculate_dual_wer(&sample.transcript, &hypothesis);
         agg_o_wer.add(&dual.o_wer);
         agg_n_wer.add(&dual.n_wer);
@@ -390,6 +400,7 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 engines = match value(&mut args, "--engine")?.as_str() {
                     "nemotron" => vec![Engine::Nemotron],
                     "parakeet" => vec![Engine::Parakeet],
+                    "qwen3" => vec![Engine::Qwen3],
                     "both" => vec![Engine::Nemotron, Engine::Parakeet],
                     other => return Err(format!("engine không hợp lệ: {other}")),
                 }
@@ -469,6 +480,13 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
+    if std::env::var_os("RUST_LOG").is_some() {
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .init();
+    }
     if let Err(error) = run() {
         eprintln!("wer_bench: {error}");
         std::process::exit(2);

@@ -188,7 +188,9 @@ interface Object3DWithMatrix extends THREE.Object3D {
   skeleton?: {
     dispose: () => void;
     bones?: THREE.Object3D[];
+    boneInverses?: Matrix4Like[];
   };
+  bindMatrix?: Matrix4Like;
 }
 
 interface TorsoEnvelope {
@@ -498,6 +500,7 @@ function buildTorsoEnvelope(
   headBones: ReadonlySet<THREE.Object3D>,
   yMin: number,
   yMax: number,
+  posed = false,
 ): TorsoEnvelope {
   const ny = GRID_NY;
   const nz = GRID_NZ;
@@ -558,9 +561,19 @@ function buildTorsoEnvelope(
     const meshWorld = obj.matrixWorld?.elements ?? IDENTITY_MAT4;
     multiplyMat4(toUpright, meshWorld, mat);
 
+    const skinned = posed && isSkinned
+      ? (obj as unknown as { getVertexPosition?: (i: number, target: THREE.Vector3) => THREE.Vector3 })
+      : null;
+    const vertex = new THREE.Vector3();
+    const point = (i: number, target: Vec3) => {
+      if (!skinned?.getVertexPosition) return transformPoint(mat, pos.getX(i), pos.getY(i), pos.getZ(i), target);
+      skinned.getVertexPosition(i, vertex);
+      return transformPoint(mat, vertex.x, vertex.y, vertex.z, target);
+    };
+
     for (let i = 0; i < pos.count; i++) {
       if (excluded[i]) continue;
-      transformPoint(mat, pos.getX(i), pos.getY(i), pos.getZ(i), a);
+      point(i, a);
       recordPoint(a.x, a.y, a.z);
     }
 
@@ -573,9 +586,9 @@ function buildTorsoEnvelope(
         const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
         if (excluded[i0] || excluded[i1] || excluded[i2]) continue;
 
-        transformPoint(mat, pos.getX(i0), pos.getY(i0), pos.getZ(i0), a);
-        transformPoint(mat, pos.getX(i1), pos.getY(i1), pos.getZ(i1), b);
-        transformPoint(mat, pos.getX(i2), pos.getY(i2), pos.getZ(i2), c);
+        point(i0, a);
+        point(i1, b);
+        point(i2, c);
 
         const tMinY = Math.min(a.y, b.y, c.y);
         const tMaxY = Math.max(a.y, b.y, c.y);
@@ -620,6 +633,225 @@ function buildTorsoEnvelope(
   });
 
   return { posX, negX, yMin, yMax, zMin, zMax, ny, nz, invY, invZ, sampleCount };
+}
+
+const FACE_CELL = 0.004;
+const HAND_RISE_MAX = 0.06;
+/** Lưới ô mặt trước phủ từ `-FACE_HALF` tới `FACE_HALF` ngang và `FACE_LOW`..`FACE_HIGH` dọc, tính từ xương đầu. */
+const FACE_HALF = 0.12;
+const FACE_LOW = -0.2;
+const FACE_HIGH = 0.2;
+const FACE_COLUMNS = Math.round((2 * FACE_HALF) / FACE_CELL) + 1;
+const FACE_ROWS = Math.round((FACE_HIGH - FACE_LOW) / FACE_CELL) + 1;
+/** Số đỉnh bàn tay nhiều nhất đem đo: lưới dày hơn thì lấy cách quãng, đủ để thấy chỗ sát mặt nhất. */
+const HAND_POINTS_MAX = 4000;
+
+/** Một lưới có da: đỉnh đã đưa về không gian gắn lưới, kèm xương chính của từng đỉnh. */
+interface SkinPart {
+  obj: Object3DWithMatrix;
+  bones: THREE.Object3D[];
+  inverses: Matrix4Like[];
+  points: { at: Vec3; main: number; joints: number[]; weights: number[] }[];
+}
+
+/**
+ * Đo khe (m) giữa bàn tay phải và mặt trước khuôn mặt ở dáng `pose` (quay cục bộ xương chuẩn hoá), tính
+ * trên lưới thật, trong khung đầu: âm là tay lún vào mặt. Mặt đo lúc miệng khép, há miệng chỉ làm môi
+ * lùi lại nên khe thật không nhỏ hơn số trả về. `null` khi model không đo được; `Infinity` khi tay không
+ * nằm trước mặt. Tư thế xương được trả lại.
+ *
+ * `mouthY`: cao độ miệng tính từ xương đầu. `rise` là khoảng phải nâng bàn tay cho giữa bàn tay ngang
+ * miệng (không hạ, tối đa `HAND_RISE_MAX`), và `gap` đo với bàn tay đã nâng chừng đó.
+ */
+export function measureMouthGap(
+  vrm: VRM,
+): ((pose: Record<string, THREE.Quaternion>, mouthY: number) => { gap: number; rise: number }) | null {
+  const humanoid = vrm.humanoid;
+  const headNode = humanoid?.getRawBoneNode?.('head');
+  if (!vrm.scene || !headNode) return null;
+  const head = new Set<THREE.Object3D>();
+  const hand = new Set<THREE.Object3D>();
+  const springs = new Set<THREE.Object3D>();
+  collectSubtree(headNode, head);
+  collectSubtree(humanoid.getRawBoneNode('rightHand'), hand);
+  for (const joint of vrm.springBoneManager?.joints ?? []) collectSubtree(joint.bone, springs);
+  const sign = vrm.meta?.metaVersion === '0' ? -1 : 1;
+  const front = new Float32Array(FACE_COLUMNS * FACE_ROWS).fill(-Infinity);
+  let faces = 0;
+  let headRest: Float64Array | undefined;
+  let headOf: ArrayLike<number> | undefined;
+  const hands: SkinPart[] = [];
+  let headInverse: ArrayLike<number> | undefined;
+  vrm.scene.traverse((raw) => {
+    const obj = raw as Object3DWithMatrix;
+    const { position, skinIndex, skinWeight } = obj.geometry?.attributes ?? {};
+    const bones = obj.skeleton?.bones;
+    const inverses = obj.skeleton?.boneInverses;
+    if (!obj.isSkinnedMesh || !position || !skinIndex || !skinWeight || !bones || !inverses) return;
+    const own = inverses[bones.indexOf(headNode)]?.elements;
+    if (own) headInverse = own;
+    const bind = obj.bindMatrix?.elements ?? IDENTITY_MAT4;
+    const part: SkinPart = { obj, bones, inverses, points: [] };
+    if (own && own !== headOf) {
+      headOf = own;
+      headRest = invertAffineMat4(own);
+    }
+    const isFace = bones.map((bone) => !!own && head.has(bone) && !springs.has(bone));
+    const isHand = bones.map((bone) => hand.has(bone));
+    const at: Vec3 = { x: 0, y: 0, z: 0 };
+    for (let i = 0; i < position.count; i += 1) {
+      let main = 0;
+      let heaviest = -1;
+      for (let k = 0; k < 4; k += 1) {
+        const w = attrComponent(skinWeight, i, k);
+        if (w > heaviest) {
+          heaviest = w;
+          main = attrComponent(skinIndex, i, k);
+        }
+      }
+      if (!isFace[main] && !isHand[main]) continue;
+      transformPoint(bind, position.getX(i), position.getY(i), position.getZ(i), at);
+      if (isHand[main]) {
+        const joints = [0, 1, 2, 3].map((k) => attrComponent(skinIndex, i, k));
+        const weights = [0, 1, 2, 3].map((k) => attrComponent(skinWeight, i, k));
+        part.points.push({ at: { ...at }, main, joints, weights });
+        continue;
+      }
+      // Mặt: toạ độ tính từ xương đầu lúc gắn lưới. Ghi cả tám ô quanh, lúc đo chỉ đọc một ô.
+      const column = Math.round(((at.x - headRest![12]) * sign + FACE_HALF) / FACE_CELL);
+      const row = Math.round((at.y - headRest![13] - FACE_LOW) / FACE_CELL);
+      const z = (at.z - headRest![14]) * sign;
+      for (let c = Math.max(0, column - 1); c <= Math.min(FACE_COLUMNS - 1, column + 1); c += 1) {
+        for (let r = Math.max(0, row - 1); r <= Math.min(FACE_ROWS - 1, row + 1); r += 1) {
+          const cell = r * FACE_COLUMNS + c;
+          if (z > front[cell]) front[cell] = z;
+        }
+      }
+      faces += 1;
+    }
+    if (part.points.length) hands.push(part);
+  });
+  if (!faces || !hands.length || !headInverse) return null;
+  const stride = Math.ceil(hands.reduce((sum, part) => sum + part.points.length, 0) / HAND_POINTS_MAX);
+  for (const part of hands) part.points = part.points.filter((_, i) => i % stride === 0);
+  const rest = invertAffineMat4(headInverse);
+  const faceAt = (x: number, y: number) => {
+    const column = Math.round((x + FACE_HALF) / FACE_CELL);
+    const row = Math.round((y - FACE_LOW) / FACE_CELL);
+    if (column < 0 || column >= FACE_COLUMNS || row < 0 || row >= FACE_ROWS) return -Infinity;
+    return front[row * FACE_COLUMNS + column];
+  };
+
+  return (pose, mouthY) => {
+    const saved = Object.entries(pose).flatMap(([name, q]) => {
+      const node = humanoid.getNormalizedBoneNode(name as VRMHumanBoneName);
+      if (!node) return [];
+      const before = node.quaternion.clone();
+      node.quaternion.copy(q);
+      return [{ node, before }];
+    });
+    const apply = () => {
+      humanoid.update();
+      vrm.scene.updateMatrixWorld(true);
+    };
+    try {
+      apply();
+      // Đưa đỉnh đã tạo dáng về "đầu đứng yên": gắn-đầu * nghịch(đầu đang đứng) * xương * nghịch gắn.
+      const world = (node: THREE.Object3D) => (node as Object3DWithMatrix).matrixWorld?.elements ?? IDENTITY_MAT4;
+      const toHead = multiplyMat4(rest, invertAffineMat4(world(headNode)));
+      const posed: Vec3[] = [];
+      const p: Vec3 = { x: 0, y: 0, z: 0 };
+      for (const part of hands) {
+        const matrices = new Map<number, Float64Array>();
+        const matrix = (joint: number) => {
+          let m = matrices.get(joint);
+          if (!m) {
+            m = multiplyMat4(toHead, multiplyMat4(world(part.bones[joint]), part.inverses[joint].elements));
+            matrices.set(joint, m);
+          }
+          return m;
+        };
+        for (const point of part.points) {
+          let x = 0;
+          let y = 0;
+          let z = 0;
+          point.joints.forEach((joint, k) => {
+            const w = point.weights[k];
+            if (!w) return;
+            transformPoint(matrix(joint), point.at.x, point.at.y, point.at.z, p);
+            x += w * p.x;
+            y += w * p.y;
+            z += w * p.z;
+          });
+          posed.push({ x: (x - rest[12]) * sign, y: y - rest[13], z: (z - rest[14]) * sign });
+        }
+      }
+      const middle = posed.reduce((sum, at) => sum + at.y, 0) / posed.length;
+      const rise = Math.min(HAND_RISE_MAX, Math.max(0, mouthY - middle));
+      const gaps = posed.map((at) => at.z - faceAt(at.x, at.y + rise)).filter(Number.isFinite).sort((a, b) => a - b);
+      // Bỏ vài đỉnh lẻ nhất.
+      return { rise, gap: gaps.length ? gaps[Math.min(3, gaps.length - 1)] : Infinity };
+    } finally {
+      for (const { node, before } of saved) node.quaternion.copy(before);
+      apply();
+    }
+  };
+}
+
+/**
+ * Bề ngang thân (cả trang phục, không tính tay, đầu, đồ treo lò xo) quanh hông ở dáng `pose` (quay cục bộ
+ * xương chuẩn hoá): `(bên, cao, trước-sau)` theo mét trong khung hông quy về toạ độ model lúc nghỉ, trả
+ * khoảng cách từ mặt giữa thân ra mặt ngoài. `null` khi model không đo được. Tư thế xương được trả lại.
+ */
+export function measureHipSides(
+  vrm: VRM,
+  pose: Record<string, THREE.Quaternion> = {},
+): ((sign: 1 | -1, y: number, z: number) => number) | null {
+  const humanoid = vrm.humanoid;
+  const hips = humanoid?.getRawBoneNode?.('hips');
+  if (!vrm.scene || !hips) return null;
+  const arms = new Set<THREE.Object3D>();
+  const head = new Set<THREE.Object3D>();
+  collectSubtree(humanoid.getRawBoneNode('leftUpperArm'), arms);
+  collectSubtree(humanoid.getRawBoneNode('rightUpperArm'), arms);
+  collectSubtree(humanoid.getRawBoneNode('head'), head);
+  // Dây đeo, bao treo chạy bằng lò xo đung đưa theo trọng lực, không phải mặt hông để tì tay.
+  for (const joint of vrm.springBoneManager?.joints ?? []) collectSubtree(joint.bone, arms);
+  const toUpright = buildUprightSpaceMatrix(vrm.scene);
+  const at = uprightPosition(hips, toUpright);
+
+  const saved = Object.entries(pose).flatMap(([name, q]) => {
+    const node = humanoid.getNormalizedBoneNode(name as VRMHumanBoneName);
+    if (!node) return [];
+    const before = node.quaternion.clone();
+    node.quaternion.copy(q);
+    return [{ node, before }];
+  });
+  const apply = () => {
+    if (!saved.length) return;
+    humanoid.update();
+    vrm.scene.updateMatrixWorld(true);
+  };
+  try {
+    apply();
+    // Bỏ phần quay của hông: đo trong khung đi theo hông.
+    const turn = pose.hips?.clone() ?? new THREE.Quaternion();
+    if (vrm.meta?.metaVersion === '0') turn.set(-turn.x, turn.y, -turn.z, turn.w);
+    const posed = uprightPosition(hips, toUpright);
+    // v' = at + R⁻¹(v - posed), ma trận cột.
+    const inverse = turn.invert();
+    const [x, y, z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(([i, j, k]) => new THREE.Vector3(i, j, k).applyQuaternion(inverse));
+    const move = new THREE.Vector3(-posed.x, -posed.y, -posed.z).applyQuaternion(inverse);
+    const unturn = [x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, at.x + move.x, at.y + move.y, at.z + move.z, 1];
+    const envelope = buildTorsoEnvelope(
+      vrm, multiplyMat4(unturn, toUpright), arms, head, at.y - 0.2, at.y + 0.3, saved.length > 0,
+    );
+    if (!envelope.sampleCount) return null;
+    return (sign, y, z) => queryTorsoExtent(envelope, sign, y, z, 0.008);
+  } finally {
+    for (const { node, before } of saved) node.quaternion.copy(before);
+    apply();
+  }
 }
 
 function queryTorsoExtent(

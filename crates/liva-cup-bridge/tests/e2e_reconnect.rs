@@ -231,7 +231,8 @@ fn assert_clean_reconnecting_events_with_capped_backoff(
             | BridgeControlEvent::PairingCameraOpen { .. }
             | BridgeControlEvent::PairingCameraClose { .. }
             | BridgeControlEvent::WakeModeStatus { .. }
-            | BridgeControlEvent::WakeDetected { .. } => {}
+            | BridgeControlEvent::WakeDetected { .. }
+            | BridgeControlEvent::OutfitMemory { .. } => {}
         }
     }
 

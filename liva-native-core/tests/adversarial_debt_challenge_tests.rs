@@ -171,10 +171,13 @@ fn test_avatar_animations_not_embedded_in_persona() {
 /// nên mỗi byte thừa là chi phí trả lại nhiều lần. Trần = số byte đo được sau
 /// N19 (`PERSONA_BYTES_SAU_N19`) cộng dư 10% làm tròn lên. Muốn tăng trần thì
 /// phải có lý do rõ ràng (ghi trong commit) chứ không chỉ nâng số cho test qua.
+/// Ngày 24/12/2026 thêm 226 byte: câu dặn đoán câu do bộ nghe chép sai, vì "Chào bạn" bị chép thành
+/// "Sao anh?" và Lyra đáp "không hiểu".
 #[test]
 fn test_persona_size_ceiling() {
     const PERSONA_BYTES_SAU_N19: usize = 2275;
-    const TRAN: usize = (PERSONA_BYTES_SAU_N19 * 110).div_ceil(100);
+    const CAU_DAN_NGHE_NHAM: usize = 226;
+    const TRAN: usize = (PERSONA_BYTES_SAU_N19 * 110).div_ceil(100) + CAU_DAN_NGHE_NHAM;
     assert!(
         PERSONA_LIVA.len() <= TRAN,
         "PERSONA_LIVA {} byte vượt trần {TRAN} byte",

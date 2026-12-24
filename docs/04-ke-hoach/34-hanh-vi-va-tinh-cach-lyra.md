@@ -118,6 +118,10 @@ Bellatrix là mốc đã được chủ dự án duyệt động tác nên biên
 - Lõi báo mệnh đề và `idle` lúc gửi xong, không phải lúc loa phát: mỗi mệnh đề được giữ tới khi gói tiếng `seq_id` của nó tới lượt phát, rồi mới thành cử chỉ, cảm xúc, hành động. Chen ngang hay xả loa thì bỏ phần chưa phát. "Đang nói" theo loa, không theo `voice:state`.
 - "Đang nghe" lấy từ `voice:state`; thiếu thì từ tiếng người dùng (`userSpeaking` ở `composables/useVoicePipeline.ts`), không phải micro đang mở.
 - Cử chỉ đáp lại (`console`, `apologize`, `relief`, `startle`, `chuckle`) tới lúc còn đang nghe hay nghĩ thì để dành tối đa 15 s.
+- Vào suy nghĩ (`utils/avatarDirectorRuntime.ts`): cử chỉ đụng tay còn chạy dở hay đang đợi thì nhả ngay, gật/lắc/nghiêng đầu giữ; dáng đứng chờ theo tâm trạng tắt trong lúc nghĩ (dáng vui đang rút thì đứng ở tư thế đang có), để hai tay không dang ra trước khi vào dáng chống cằm.
+- Đang nghe, nghĩ, chờ xác nhận mà không nói thì nét vui, buồn, giận, ngạc nhiên nhường cho nét của trạng thái trong 0,5 giây và miệng khép; hết trạng thái mà tâm trạng còn hạn thì trở lại. Đang nói giữ như cũ. Nhãn cảm xúc gửi cốc không đổi (`StateFaceYield` trong `utils/avatarEmotionLayer.ts`).
+- Vừa bật nghĩ, trước khi tay đưa lên (mốc 2 giây giữ nguyên): mắt liếc lên chếch, đầu nghiêng khẽ chừng 5 độ, mày hơi nhướng (`utils/conversationalBehavior.ts`).
+- Bắt đầu nghe hay chờ xác nhận: cử chỉ không diễn được lúc đó (ngó quanh, vuốt tóc, vươn vai…) nhả ngay, dáng chờ theo tâm trạng tắt, mắt không liếc chơi; đầu cộng mắt lệch ngang không quá 12 độ (`utils/avatarDirectorRuntime.ts`). Tay đang giơ cao thì hạ mất gần 1 giây.
 - Đường worker (OffscreenCanvas) và đường luồng chính cho cùng 18 quyết định với cùng kịch bản.
 - Đi bộ (`WalkFootLock`, `composables/footPlantIK.ts`):
 
