@@ -355,12 +355,11 @@ describe('Adversarial M3 Challenger Stress Suite', () => {
     });
 
     it('stops CoTAccordion elapsed timer cleanly on unmount with zero orphan intervals', () => {
-      vi.setSystemTime(1000);
       const wrapper = mount(CoTAccordion, {
         props: {
           thinking: 'Deep reasoning in progress...',
           isStreaming: true,
-          startTime: 1000,
+          startTime: performance.now(),
         },
       });
 
@@ -381,12 +380,11 @@ describe('Adversarial M3 Challenger Stress Suite', () => {
     });
 
     it('handles rapid isStreaming toggle jitter without creating stacked intervals', async () => {
-      vi.setSystemTime(1000);
       const wrapper = mount(CoTAccordion, {
         props: {
           thinking: 'Deep reasoning...',
           isStreaming: true,
-          startTime: 1000,
+          startTime: performance.now(),
         },
       });
 
