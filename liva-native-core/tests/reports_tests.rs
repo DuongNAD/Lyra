@@ -456,6 +456,9 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCaptureBuf {
 
 #[test]
 fn sec_a2_01_va_02_log_warn_khi_gia_tri_la_va_che_token_khi_gui_loi() {
+    // Khi cả tiến trình chỉ có một bộ nhận log, tracing hỏi bộ của luồng gặp dòng log đầu tiên;
+    // đó là bài khác chạy song song, không có bộ nhận, thì dòng log bị tắt hẳn. Giữ thêm một bộ.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let buf = LogCaptureBuf::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
