@@ -216,6 +216,7 @@ impl CupAnnounceChannel {
                 state: BrainState::Speaking,
                 turn_epoch,
                 detail,
+                emotion: None,
             }))
             .await
             .is_err()
@@ -264,6 +265,7 @@ impl CupAnnounceChannel {
                     state: BrainState::Idle,
                     turn_epoch,
                     detail: None,
+                    emotion: None,
                 }),
             )
             .await;

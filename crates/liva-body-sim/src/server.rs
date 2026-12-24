@@ -771,6 +771,12 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 
     info!(%peer_addr, device_id = %hello.device_id, session_id, "cốc đã kết nối tới liva-sim");
 
+    // Như lõi thật: chỉ cốc khai `emotion_v1` mới nhận khung cảm xúc.
+    let wants_emotion = hello
+        .capabilities
+        .iter()
+        .any(|c| c == liva_body_link::CAPABILITY_EMOTION);
+
     // 3. Gửi HELLO_ACK + STATE(Idle)
     let hello_ack = BodyLinkMessage::HelloAck(HelloAck {
         protocol_major: PROTOCOL_VERSION_MAJOR,
@@ -793,6 +799,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             state: BrainState::Idle,
             turn_epoch: 0,
             detail: Some("ready".to_string()),
+            emotion: None,
         }),
     )
     .await?;
@@ -906,11 +913,13 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             state: BrainState::Interrupted,
                             turn_epoch: current_epoch,
                             detail: Some("flush".to_string()),
+                            emotion: None,
                         })).await;
                         let _ = hi_tx.send(BodyLinkMessage::State(StatePayload {
                             state: BrainState::Idle,
                             turn_epoch: current_epoch,
                             detail: None,
+                            emotion: None,
                         })).await;
                     }
                     BodyLinkMessage::MicIn(_) => {
@@ -930,6 +939,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     state: BrainState::Listening,
                                     turn_epoch: current_epoch,
                                     detail: Some("mic_stream".to_string()),
+                                    emotion: None,
                                 })).await;
                             }
                             if mic_in_turn >= shared.config.mic_trigger_frames {
@@ -943,6 +953,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     shared.config.clone(),
                                     lo_tx.clone(),
                                     cancel_rx,
+                                    wants_emotion,
                                 ));
                             }
                         }
@@ -1021,6 +1032,7 @@ fn spawn_reply_turn(
     config: SimConfig,
     lo_tx: mpsc::Sender<BodyLinkMessage>,
     mut cancel_rx: watch::Receiver<bool>,
+    wants_emotion: bool,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         if lo_tx
@@ -1028,6 +1040,7 @@ fn spawn_reply_turn(
                 state: BrainState::Thinking,
                 turn_epoch,
                 detail: Some("sim_llm".to_string()),
+                emotion: None,
             }))
             .await
             .is_err()
@@ -1050,9 +1063,24 @@ fn spawn_reply_turn(
                 state: BrainState::Speaking,
                 turn_epoch,
                 detail: Some("sim_wav".to_string()),
+                emotion: None,
             }))
             .await
             .is_err()
+        {
+            return;
+        }
+
+        if wants_emotion
+            && lo_tx
+                .send(BodyLinkMessage::State(StatePayload {
+                    state: BrainState::Speaking,
+                    turn_epoch,
+                    detail: None,
+                    emotion: Some("happy".to_string()),
+                }))
+                .await
+                .is_err()
         {
             return;
         }
@@ -1102,6 +1130,7 @@ fn spawn_reply_turn(
                     state: BrainState::Idle,
                     turn_epoch,
                     detail: Some("turn_done".to_string()),
+                    emotion: None,
                 }))
                 .await;
         }

@@ -311,7 +311,7 @@ describe('K67 — CupApp.vue mất kết nối, nối lại, hết hạn, ghép 
         props: { faceTracking: makeMockFaceTracking().api },
         global: { stubs: { VRMEngine: VRMEngineStub } },
       });
-      expect(mockWsFactory).toHaveBeenCalledWith('wss://127.0.0.1:41999/ws', [
+      expect(mockWsFactory).toHaveBeenCalledWith('wss://127.0.0.1:41999/ws?caps=emotion_v1', [
         'liva-cup-v1',
         'liva-token.tok1234567890',
       ]);
@@ -325,7 +325,7 @@ describe('K67 — CupApp.vue mất kết nối, nối lại, hết hạn, ghép 
         props: { faceTracking: makeMockFaceTracking().api },
         global: { stubs: { VRMEngine: VRMEngineStub } },
       });
-      expect(mockWsFactory).toHaveBeenLastCalledWith('ws://127.0.0.1:9448/ws', [
+      expect(mockWsFactory).toHaveBeenLastCalledWith('ws://127.0.0.1:9448/ws?caps=emotion_v1', [
         'liva-cup-v1',
         'liva-token.tok1234567890',
       ]);

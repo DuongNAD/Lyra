@@ -24,6 +24,10 @@ pub const ALPN_PROTOCOL: &[u8] = b"liva-body-link/1";
 /// khi cả hai phía đều quảng bá `"mic_status_v1"`, cầu nối gửi khung `0x22 MIC_STATUS`.
 pub const CAPABILITY_MIC_STATUS: &str = "mic_status_v1";
 
+/// Trang cốc hiểu khung `STATE` chỉ mang nhãn cảm xúc (`emotion`). Lõi chỉ gửi khung đó khi
+/// `HELLO` khai khả năng này: đầu đời cũ sẽ đọc nó như một trạng thái thật.
+pub const CAPABILITY_EMOTION: &str = "emotion_v1";
+
 /// Mã loại gói (`frame_type`) được Body Link v1 chấp nhận.
 ///
 /// Giá trị `0x05` cố ý không nằm trong enum để đồng bộ vị trí với `OP_WAKE_PROBE`
