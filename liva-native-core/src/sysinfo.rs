@@ -36,6 +36,8 @@ pub fn process_uptime_secs() -> Option<u64> {
         dwHighDateTime: 0,
     };
     let (mut created, mut exited, mut kernel, mut user) = (ZERO, ZERO, ZERO, ZERO);
+    // SAFETY: `GetCurrentProcess()` returns the valid pseudo-handle for this process and all four
+    // `FILETIME` out-pointers point to live stack locals.
     if unsafe {
         GetProcessTimes(
             GetCurrentProcess(),
@@ -70,8 +72,12 @@ pub const FILETIME_UNIX_EPOCH_100NS: u64 = 11_644_473_600 * 10_000_000;
 pub fn ram_bytes() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 
+    // SAFETY: `PERFORMANCE_INFORMATION` is a plain-old-data Win32 C struct where all-zero bits
+    // are valid; `cb` is set to its exact byte size immediately below before calling Win32.
     let mut info: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
     info.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+    // SAFETY: `&mut info` is a valid aligned `PERFORMANCE_INFORMATION` pointer with `info.cb`
+    // equal to `size_of::<PERFORMANCE_INFORMATION>()`.
     if unsafe { GetPerformanceInfo(&mut info, info.cb) } == 0 {
         return None;
     }
@@ -101,8 +107,12 @@ pub fn process_memory_bytes() -> Option<(u64, u64)> {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+    // SAFETY: `PROCESS_MEMORY_COUNTERS` is a plain-old-data Win32 C struct where all-zero bits
+    // are valid; `cb` is initialized to its exact byte size below.
     let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
     pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle and `&mut pmc` is an aligned
+    // `PROCESS_MEMORY_COUNTERS` with matching `pmc.cb`.
     if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) } == 0 {
         return None;
     }
@@ -130,8 +140,12 @@ pub fn process_memory_snapshot() -> Option<ProcessMemorySnapshot> {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+    // SAFETY: `PROCESS_MEMORY_COUNTERS` is a plain-old-data Win32 C struct where all-zero bits
+    // are valid; `cb` is initialized to its exact byte size below.
     let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
     pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle and `&mut pmc` is an aligned
+    // `PROCESS_MEMORY_COUNTERS` with matching `pmc.cb`.
     if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) } == 0 {
         return None;
     }
