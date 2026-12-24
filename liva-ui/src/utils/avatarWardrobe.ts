@@ -17,6 +17,8 @@ export interface Outfit {
   nhanVat: string;
   anhNho?: string;
   soTamGiac?: number;
+  /** Tên gọi khác khi nói: "giáng sinh", "nô en". */
+  tenKhac?: string[];
 }
 
 /** Nhân vật → id bộ đang mặc. */
@@ -39,7 +41,8 @@ export function parseWardrobe(raw: unknown): Outfit[] {
   if ((schemaVersion !== 'liva-tu-do-v1' && schemaVersion !== 1) || !Array.isArray(danhSachBo)) return [];
   const seen = new Set<string>();
   return danhSachBo.flatMap((entry) => {
-    const { id, ten, tep, nhan_vat: nhanVat, anh_nho: anhNho, so_tam_giac: soTamGiac } = asRecord(entry);
+    const { id, ten, tep, nhan_vat: nhanVat, anh_nho: anhNho, so_tam_giac: soTamGiac, ten_khac: tenKhac } =
+      asRecord(entry);
     if (!isText(id) || !isText(ten) || !isText(nhanVat) || !isFile(tep, MODEL_FILE) || seen.has(id)) return [];
     seen.add(id);
     return [{
@@ -49,6 +52,7 @@ export function parseWardrobe(raw: unknown): Outfit[] {
       nhanVat,
       ...(isFile(anhNho, IMAGE_FILE) ? { anhNho } : {}),
       ...(typeof soTamGiac === 'number' ? { soTamGiac } : {}),
+      ...(Array.isArray(tenKhac) ? { tenKhac: tenKhac.filter(isText) } : {}),
     }];
   });
 }

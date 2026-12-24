@@ -309,7 +309,7 @@ describe('CupApp.vue + cupAudioBridge.ts (D9 phần 1)', () => {
       await new Promise((r) => setTimeout(r, 10));
       expect(calls).toEqual([
         {
-          url: 'ws://127.0.0.1:9444/ws?caps=emotion_v1',
+          url: 'ws://127.0.0.1:9444/ws?caps=emotion_v1&caps=outfit_v1',
           protocols: ['liva-cup-v1', 'liva-token.feedface00112233'],
         },
       ]);
@@ -1063,7 +1063,7 @@ describe('CupApp.vue — M32 ACK_PLAYING & loopback WebSocket URL', () => {
       });
 
       expect(mockWsFactory).toHaveBeenCalledWith(
-        'ws://127.0.0.1:41999/ws?caps=emotion_v1',
+        'ws://127.0.0.1:41999/ws?caps=emotion_v1&caps=outfit_v1',
         ['liva-cup-v1', 'liva-token.abcdef0123456789'],
       );
       wrapper.unmount();

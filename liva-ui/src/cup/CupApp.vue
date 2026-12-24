@@ -38,7 +38,7 @@ import {
   setVisemeTimeline,
 } from '../utils/phonemeLipSync';
 import { BELLATRIX_VRM_RELATIVE_PATH } from '../utils/avatarDefaultModel';
-import { dressModel, useWardrobe, wardrobeFor } from '../utils/avatarWardrobe';
+import { dressModel, useWardrobe, wardrobeFor, type Outfit } from '../utils/avatarWardrobe';
 import { logger } from '../utils/logger';
 import type { BodyLinkEnvelope, BrainState, PresenceData, PresenceState } from './bodyLinkCodec';
 import {
@@ -75,7 +75,13 @@ import {
   resolveInfoShortcutAction,
   type GesturePoint,
 } from './cupInfoPanel';
-import { OUTFIT_IDLE_CHANGE_MS, outfitSwipeStep, stepOutfit } from './cupWardrobe';
+import {
+  OUTFIT_IDLE_CHANGE_MS,
+  OUTFIT_KEEP_PICKED_MS,
+  outfitSwipeStep,
+  stepOutfit,
+  type Closet,
+} from './cupWardrobe';
 import {
   CupMcpUiDelegate,
   DEFAULT_CAMERA_TOOL_ENABLED,
@@ -441,17 +447,44 @@ const modelConfig = ref({
   path: BELLATRIX_VRM_RELATIVE_PATH,
   format: 'vrm',
 });
-// Trang phục: vuốt ngang để đổi bộ, để yên lâu thì tự đổi. Không có `tu-do.json` thì giữ nguyên một bộ.
+// Trang phục: bảo bằng lời hoặc vuốt ngang để đổi bộ, để yên lâu thì tự đổi. Không có `tu-do.json` thì giữ nguyên một bộ.
 const wardrobe = useWardrobe();
 const wornModelConfig = computed(() =>
   dressModel(modelConfig.value, wardrobe.outfits.value, wardrobe.selection.value),
 );
-function changeOutfit(step: -1 | 1): void {
+let previousOutfit: Outfit | undefined;
+let outfitPickedAt = -Infinity;
+function getCloset(): Closet | null {
   const closet = wardrobeFor(wardrobe.outfits.value, wardrobe.selection.value, modelConfig.value.filename);
-  if (!closet) return;
-  const next = stepOutfit(closet.items, closet.worn, step);
+  return closet && { ...closet, previous: previousOutfit };
+}
+function wearOutfit(next: Outfit): void {
+  previousOutfit = getCloset()?.worn;
   wardrobe.select(next.nhanVat, next.id);
 }
+function pickOutfit(next: Outfit): void {
+  outfitPickedAt = Date.now();
+  wearOutfit(next);
+}
+function changeOutfit(step: -1 | 1, wear = pickOutfit): void {
+  const closet = getCloset();
+  if (closet) wear(stepOutfit(closet.items, closet.worn, step));
+}
+// Hồ sơ trình duyệt của cốc nằm trong RAM nên cầu nối nhớ hộ bộ đang mặc. Chỉ nhận bộ đã nhớ ở lần nối
+// đầu; nối lại giữa chừng thì bộ trên màn mới hơn.
+let bridgeRemembersOutfit = false;
+function handleOutfitMemory(selection: Record<string, string>): void {
+  if (!bridgeRemembersOutfit) {
+    for (const [nhanVat, id] of Object.entries(selection)) wardrobe.select(nhanVat, id);
+  }
+  bridgeRemembersOutfit = true;
+  sendOutfitMemory();
+}
+function sendOutfitMemory(): void {
+  if (!bridgeRemembersOutfit || activeTransport.state !== 'connected') return;
+  activeTransport.sendControl({ type: 'outfit_changed', selection: { ...wardrobe.selection.value } });
+}
+watch(wardrobe.selection, sendOutfitMemory);
 function handleModelLoadFailed({ failed, displayed }: { failed: string; displayed: string | null }): void {
   wardrobe.revert(failed, displayed, modelConfig.value.filename);
 }
@@ -958,6 +991,7 @@ const mcpDelegate = new CupMcpUiDelegate({
     cameraNoticeVisible: cameraNotice.value.visible,
     shutterClosed: props.shutterClosed ?? false,
   }),
+  wardrobe: { closet: getCloset, wear: pickOutfit },
   onCameraNoticeChange: (next) => {
     cameraNotice.value = next;
   },
@@ -1056,7 +1090,8 @@ const activeCupStatus = computed<CupStatusPresetName>(() => {
 });
 
 const outfitTimer = setInterval(() => {
-  if (activeCupStatus.value === 'idle' && !isInfoOpen.value) changeOutfit(1);
+  if (activeCupStatus.value !== 'idle' || isInfoOpen.value) return;
+  if (Date.now() - outfitPickedAt >= OUTFIT_KEEP_PICKED_MS) changeOutfit(1, wearOutfit);
 }, OUTFIT_IDLE_CHANGE_MS);
 onUnmounted(() => clearInterval(outfitTimer));
 
@@ -1594,6 +1629,9 @@ function handleControl(message: CupControlInbound): void {
       break;
     case 'offline_command_result':
       offlineCommandResultController.handleInbound(message);
+      break;
+    case 'outfit_memory':
+      handleOutfitMemory(message.selection);
       break;
     case 'mcp_ui_request':
       void handleMcpUiRequest(message);

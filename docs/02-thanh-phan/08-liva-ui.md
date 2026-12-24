@@ -168,7 +168,9 @@ Trong Tauri, widget nhận từ lõi hai nguồn: sự kiện của kênh thoạ
 
 Mỗi bộ đồ là một tệp VRM hoàn chỉnh, đổi đồ là đổi cả tệp. `liva-ui/src/utils/avatarWardrobe.ts#parseWardrobe` kiểm `/models/vrm/tu-do.json` (schema `liva-tu-do-v1`, mẫu `tu-do.mau.json`; danh sách, ảnh nhỏ và model đều ngoài git), chỉ nhận tên tệp trần; thiếu hoặc hỏng thì không có tủ đồ. Dashboard hiện mục Trang phục (`AvatarWardrobe.vue` trong trang Avatar) khi nhân vật đang dùng có từ hai bộ. Lựa chọn theo từng nhân vật lưu ở `localStorage` khoá `liva_avatar_outfit`, widget nhận qua sự kiện `storage` (không cần `config_updated`).
 
-Model cũ ở trên màn tới khi model mới nạp xong; nạp hỏng thì giữ model cũ, lựa chọn được trả lại và widget hiện một câu ngắn. `liva-ui/src/components/VRMEngine.vue#loadSelectedModel` nạp lần lượt nên lần chọn sau cùng thắng. Trang Cốc chưa áp dụng tủ đồ. **[MỘT PHẦN]** — chưa chạy trong bản build Tauri (hai cửa sổ thật).
+Model cũ ở trên màn tới khi model mới nạp xong; nạp hỏng thì giữ model cũ, lựa chọn được trả lại và widget hiện một câu ngắn. `liva-ui/src/components/VRMEngine.vue#loadSelectedModel` nạp lần lượt nên lần chọn sau cùng thắng. **[MỘT PHẦN]** — chưa chạy trong bản build Tauri (hai cửa sổ thật).
+
+Trang Cốc đổi bộ theo ba cách: bảo bằng lời, vuốt ngang, và tự thay sau 30 phút để yên. Bộ người dùng tự chọn được giữ 12 giờ rồi mới tự thay tiếp. Lời bảo tới qua công cụ MCP `cup_set_outfit`; `liva-ui/src/cup/cupWardrobe.ts#findOutfit` khớp lời đó với tên bộ (`ten`) và các tên gọi khác (`ten_khac`, ví dụ "giáng sinh" cho bộ Noel) trong `tu-do.json`, không có bộ như vậy thì trả lỗi kèm danh sách bộ đang có. Cầu nối nhớ hộ bộ đang mặc (`outfit_memory` / `outfit_changed`), trang chỉ nhận bộ đã nhớ ở lần nối đầu. **[OK]**
 
 ## 5. Dashboard
 
