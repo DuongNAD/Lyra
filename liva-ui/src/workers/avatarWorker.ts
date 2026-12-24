@@ -1762,23 +1762,34 @@ let outfitScan: OutfitScan | null = null;
 const OUTFIT_REACTIONS: readonly GestureName[] = ['happy', 'fidget_sway', 'fidget_check_hand', 'hands_on_hips'];
 let outfitsWorn = 0;
 
-function prepareVRM(loadedVRM: VRM, gltfScene: THREE.Object3D) {
+/** Dọn nhân vật vừa nạp. Mỗi `yield` là chỗ nghỉ được: đang đổi đồ thì cho vẽ một khung rồi mới làm tiếp. */
+function* prepareSteps(loadedVRM: VRM, gltfScene: THREE.Object3D): Generator<void> {
   VRMUtils.removeUnnecessaryVertices(gltfScene);
+  yield;
   VRMUtils.combineSkeletons(gltfScene);
   VRMUtils.rotateVRM0(loadedVRM);
   // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
+  const skins: SkinnedPart[] = [];
   loadedVRM.scene.traverse?.((o) => {
     o.frustumCulled = false;
-    // Lần vẽ đầu three duyệt từng đỉnh theo xương để có hình cầu bao, chỉ để xếp thứ tự vẽ: trên Pi một khung
-    // mất 110 ms. Hình cầu của lưới lúc nghỉ là đủ.
-    const skin = o as unknown as { isSkinnedMesh?: boolean; boundingSphere?: unknown; geometry: { computeBoundingSphere?(): void; boundingSphere?: { clone(): unknown } | null } };
-    if (!skin.isSkinnedMesh) return;
-    skin.geometry.computeBoundingSphere?.();
-    skin.boundingSphere = skin.geometry.boundingSphere?.clone() ?? null;
+    if ((o as unknown as SkinnedPart).isSkinnedMesh) skins.push(o as unknown as SkinnedPart);
   });
   if (loadedVRM.lookAt) {
     loadedVRM.lookAt.target = undefined;
   }
+  // Lần vẽ đầu three duyệt từng đỉnh theo xương để có hình cầu bao, chỉ để xếp thứ tự vẽ: trên Pi một khung mất
+  // 110 ms. Hình cầu của lưới lúc nghỉ là đủ.
+  for (const skin of skins) {
+    yield;
+    skin.geometry.computeBoundingSphere();
+    skin.boundingSphere = skin.geometry.boundingSphere?.clone() ?? null;
+  }
+}
+
+interface SkinnedPart {
+  readonly isSkinnedMesh?: boolean;
+  readonly geometry: { computeBoundingSphere(): void; boundingSphere: { clone(): unknown } | null };
+  boundingSphere: unknown;
 }
 
 function announceModel() {
@@ -1801,7 +1812,9 @@ async function changeOutfit(incoming: VRM, gltf: { scene: THREE.Object3D }, mode
   const active = renderer as THREE.WebGLRenderer;
   // Cúi nhìn tay áo trong lúc bộ mới được chuẩn bị, để người vừa vuốt thấy nhân vật đáp lại ngay.
   director.gesture('fix_sleeve', 'idle');
-  prepareVRM(incoming, gltfScene);
+  const steps = prepareSteps(incoming, gltfScene);
+  while (!steps.next().done) await nextFrame();
+  await nextFrame();
   incoming.scene.visible = false;
   avatarRoot.add(incoming.scene);
   applySpringRadiusScale(incoming, avatarScale);
@@ -1933,7 +1946,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         }
         // Không reset cảm xúc, tâm trạng và trạng thái nghe/nói: đổi trang phục phải giữ nguyên.
 
-        prepareVRM(loadedVRM, gltf.scene);
+        Array.from(prepareSteps(loadedVRM, gltf.scene));
         naturalBlink.reset();
         blinkTracker.reset();
         currentAutoBlinkWeight = 0;

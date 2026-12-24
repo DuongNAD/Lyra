@@ -105,8 +105,11 @@ function createMockVrm(): MockVrmInstance {
       getWorldPosition: (out) => out.set(0.12, footY, 0),
     };
   }
+  const sphere = { clone: () => 'hình cầu lúc nghỉ' };
   const meshChild = {
-    geometry: { dispose: vi.fn() },
+    isSkinnedMesh: true,
+    boundingSphere: null as unknown,
+    geometry: { dispose: vi.fn(), computeBoundingSphere: vi.fn(), boundingSphere: sphere },
     material: {
       dispose: vi.fn(),
       map: { isTexture: true, dispose: vi.fn() },
@@ -435,6 +438,15 @@ describe('avatarWorker.ts', () => {
       await wear('/b.vrm');
       expect(mockLoadMixamoAnimationSet.mock.calls.length).toBe(parsed + 1);
       expect(loads()).toBe(4);
+    });
+
+    it('đặt sẵn hình cầu bao để lần vẽ đầu không phải duyệt từng đỉnh theo xương', async () => {
+      const spheres: unknown[] = [];
+      const look = () => latestVrm?.scene.traverse((o) => { spheres.push((o as { boundingSphere: unknown }).boundingSphere); });
+      look();
+      await wear('/b.vrm');
+      look();
+      expect(spheres).toEqual(['hình cầu lúc nghỉ', 'hình cầu lúc nghỉ']);
     });
 
     it('bộ mới hỏng lúc chuẩn bị thì người cũ vẫn đứng đó, báo lỗi một lần, lần sau vẫn đổi được', async () => {
