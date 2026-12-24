@@ -204,7 +204,14 @@ declare module "three" {
     constructor(color: number, intensity?: number);
   }
 
+  /** Ảnh gốc của texture; nhiều texture dùng chung một `Source` thì chỉ đẩy lên chip đồ hoạ một lần. */
+  export class Source {
+    constructor(data?: unknown);
+    data: unknown;
+    version: number;
+  }
   export class Texture {
+    source: Source;
     dispose: () => void;
     needsUpdate: boolean;
     isTexture?: boolean;

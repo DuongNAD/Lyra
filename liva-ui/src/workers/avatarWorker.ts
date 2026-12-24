@@ -144,6 +144,7 @@ import {
 import { limitHumanoidArms } from '../utils/avatarArmLimits';
 import { createButterfly } from '../utils/avatarButterfly';
 import { createHairBlow } from '../utils/avatarHairBlow';
+import { shareImages, type SharedImages } from '../utils/avatarSharedTextures';
 import { createOutfitScan, mirrorPose, OUTFIT_SCAN_SECONDS, OUTFIT_SCAN_STYLES, setClipping, texturesOf, type OutfitScan } from '../utils/avatarOutfitScan';
 import {
   createConversationalBehaviorController,
@@ -1730,6 +1731,8 @@ function renderLoop(now: number) {
 /** Bộ động tác đã tính cho từng tệp nhân vật: tính một lần mất hơn 1 giây, mặc lại bộ cũ thì dùng luôn. */
 const clipSets = new Map<string, Awaited<ReturnType<typeof loadMixamoAnimationSet>>>();
 let shownModelPath = '';
+/** Ảnh bề mặt của nhân vật đang đứng trên màn, cho bộ đồ kế tiếp dùng lại. */
+let shownImages: Promise<SharedImages> = Promise.resolve(new Map());
 
 /** Bộ mặc định: thử clip ưu tiên ngoài git trước (Tripo). */
 async function defaultClipsFor(target: VRM, modelPath: string) {
@@ -1764,7 +1767,15 @@ function prepareVRM(loadedVRM: VRM, gltfScene: THREE.Object3D) {
   VRMUtils.combineSkeletons(gltfScene);
   VRMUtils.rotateVRM0(loadedVRM);
   // Hộp bao của mesh gắn xương tính một lần nên lệch khi đầu cử động: cận cảnh bị mất mắt.
-  loadedVRM.scene.traverse?.((o) => { o.frustumCulled = false; });
+  loadedVRM.scene.traverse?.((o) => {
+    o.frustumCulled = false;
+    // Lần vẽ đầu three duyệt từng đỉnh theo xương để có hình cầu bao, chỉ để xếp thứ tự vẽ: trên Pi một khung
+    // mất 110 ms. Hình cầu của lưới lúc nghỉ là đủ.
+    const skin = o as unknown as { isSkinnedMesh?: boolean; boundingSphere?: unknown; geometry: { computeBoundingSphere?(): void; boundingSphere?: { clone(): unknown } | null } };
+    if (!skin.isSkinnedMesh) return;
+    skin.geometry.computeBoundingSphere?.();
+    skin.boundingSphere = skin.geometry.boundingSphere?.clone() ?? null;
+  });
   if (loadedVRM.lookAt) {
     loadedVRM.lookAt.target = undefined;
   }
@@ -1785,7 +1796,8 @@ function canScanOutfit(modelPath: string): boolean {
  * Đổi đồ có hoạt cảnh: chuẩn bị nhân vật mới trong lúc nhân vật cũ vẫn cử động (chia nhỏ việc nặng, mỗi khung
  * một ít), rồi mới quét. Trả về khi bộ mới đã thay hẳn.
  */
-async function changeOutfit(incoming: VRM, gltfScene: THREE.Object3D, modelPath: string): Promise<void> {
+async function changeOutfit(incoming: VRM, gltf: { scene: THREE.Object3D }, modelPath: string): Promise<void> {
+  const gltfScene = gltf.scene;
   const active = renderer as THREE.WebGLRenderer;
   // Cúi nhìn tay áo trong lúc bộ mới được chuẩn bị, để người vừa vuốt thấy nhân vật đáp lại ngay.
   director.gesture('fix_sleeve', 'idle');
@@ -1795,13 +1807,17 @@ async function changeOutfit(incoming: VRM, gltfScene: THREE.Object3D, modelPath:
   applySpringRadiusScale(incoming, avatarScale);
   anchorFaceHairToHead(incoming);
   applyAvatarTexturePolicy(incoming.scene, active, activeRenderProfile);
+  const worn = await shownImages;
+  const images = await shareImages(gltf, worn);
+  const onGpu = new Set(worn.values());
   for (const texture of texturesOf(incoming.scene)) {
-    await nextFrame();
+    if (!onGpu.has(texture.source)) await nextFrame();
     if (isDisposed) {
       deepDispose(incoming.scene);
       return;
     }
     active.initTexture(texture);
+    onGpu.add(texture.source);
   }
   const scan = outfitScan = createOutfitScan(avatarRoot, OUTFIT_SCAN_STYLES[outfitsWorn % OUTFIT_SCAN_STYLES.length]);
   active.localClippingEnabled = true;
@@ -1842,6 +1858,7 @@ async function changeOutfit(incoming: VRM, gltfScene: THREE.Object3D, modelPath:
   outfitChange = null;
   vrm = incoming;
   shownModelPath = modelPath;
+  shownImages = Promise.resolve(images);
   animation.setArmRestPose?.(armRest);
   for (const [state, clip] of Object.entries(clips.clips)) {
     if (clip) animation.registerClip(state as AvatarClipState, clip);
@@ -1897,7 +1914,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         }
 
         if (canScanOutfit(modelPath)) {
-          changeOutfit(loadedVRM, gltf.scene, modelPath).then(resolve, (error: unknown) => {
+          changeOutfit(loadedVRM, gltf, modelPath).then(resolve, (error: unknown) => {
             // Chuẩn bị hỏng giữa chừng: bỏ bộ mới, nhân vật cũ vẫn trên màn.
             avatarRoot.remove(loadedVRM.scene);
             deepDispose(loadedVRM.scene);
@@ -1943,6 +1960,7 @@ async function loadVRMModel(modelPath: string): Promise<void> {
         aliveElapsed = 0;
         applyLightRig(lightRigForModel(gltf.scene));
         applyAvatarTexturePolicy(loadedVRM.scene, renderer, activeRenderProfile);
+        shownImages = shareImages(gltf).catch(() => new Map());
         applyScreenPosition();
         // Tóc mái và các lọn trước mặt tính spring theo đầu, để không bị hất qua mắt khi bị kéo (xem vrmHairAnchor.ts).
         anchorFaceHairToHead(loadedVRM);
