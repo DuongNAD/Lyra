@@ -106,6 +106,18 @@ test('thư mục nhân vật chỉ nhận nhân vật được phép và tệp m
   assert.match(loi[0], /tu-do\.json: tệp riêng của máy này/);
 });
 
+test('thư mục con của thư mục nhân vật cũng bị soi, thư mục tên gần giống thì không', () => {
+  const goc = kho({
+    'liva-ui/public/models/vrm/anh/rieng.glb': 'x',
+    'liva-ui/dist/models/vrm/a/b/tu-do.json': '{}',
+    'liva-ui/public/models/vrm-khac/anh.png': 'x',
+  });
+  const { loi } = kiemGoiVrm(goc, { choPhep });
+  assert.equal(loi.length, 2);
+  assert.match(loi.join('\n'), /rieng\.glb: tệp riêng của máy này/);
+  assert.match(loi.join('\n'), /b.tu-do\.json: tệp riêng của máy này/);
+});
+
 test('--phai-co đòi đủ và đúng từng tệp ngoài git', () => {
   const phaiCo = { 'a/walk.vrma': sha('dung'), 'a/bow.vrma': sha('dung') };
   assert.deepEqual(thieuTepPhaiCo(kho({ 'a/walk.vrma': 'dung', 'a/bow.vrma': 'dung' }), phaiCo), []);

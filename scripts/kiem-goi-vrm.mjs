@@ -35,6 +35,10 @@ export const THU_MUC_DONG_GOI = Object.freeze([
 const THU_MUC_NHAN_VAT = path.join('models', 'vrm');
 const TEP_KEM_NHAN_VAT = new Set(['tu-do.mau.json']);
 
+/** Đúng thư mục nhân vật hay bất kỳ thư mục con nào của nó. */
+const trongThuMucNhanVat = (dir) =>
+  `${dir}${path.sep}`.includes(path.sep + THU_MUC_NHAN_VAT + path.sep);
+
 const bamTep = (tep) => crypto.createHash('sha256').update(fs.readFileSync(tep)).digest('hex');
 
 function duyet(dir, loi, choPhep, dem) {
@@ -53,7 +57,7 @@ function duyet(dir, loi, choPhep, dem) {
       } else {
         dem.push(full);
       }
-    } else if (dir.endsWith(path.sep + THU_MUC_NHAN_VAT) && !TEP_KEM_NHAN_VAT.has(entry.name)) {
+    } else if (trongThuMucNhanVat(dir) && !TEP_KEM_NHAN_VAT.has(entry.name)) {
       loi.push(`${full}: tệp riêng của máy này trong thư mục nhân vật`);
     }
   }
