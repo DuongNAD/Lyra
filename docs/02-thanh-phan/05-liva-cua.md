@@ -2,7 +2,7 @@
 title: "Crate liva-cua: tự động hoá máy tính (CUA)"
 updated: 2026-12-08
 commit: 6d951fdb
-stale-ok: c924724f
+stale-ok: e75ec631
 status: living
 covers:
   - crates/liva-cua/Cargo.toml
@@ -89,16 +89,16 @@ Mỗi thao tác (kể cả bị chặn) thành một `CuaAuditEvent` (`crates/li
 
 ## 4. Kiểm thử
 
-- Cargo.toml tắt `autotests` và khai báo 5 target test: `cua_harness`, `perception_tests`, `som_perception_challenge`, `execution_profile_tests`, `adb_driver_tests` (`crates/liva-cua/Cargo.toml:38-56`).
+- Cargo.toml tắt `autotests` (`crates/liva-cua/Cargo.toml:8`) và khai báo 5 target test: `cua_harness`, `perception_tests`, `som_perception_challenge`, `execution_profile_tests`, `adb_driver_tests` (`crates/liva-cua/Cargo.toml:49-67`).
 - `tests/harness.rs` gom 25 module test (toạ độ/DPI, guard trạng thái, dừng khẩn cấp, chính sách bảo mật, UIPI, sổ kiểm toán, router, perception, profile, ADB…); file ghi cách chạy `cargo test -j 2 -p liva-cua -- --test-threads 2`.
 - Module `live_win32` gọi API hệ thống thật (số đo màn hình ảo, DPI, integrity level), nên chỉ có ý nghĩa khi chạy trên Windows; phần lớn các module còn lại dùng `MockCuaDriver`.
 
 ## 5. Hạn chế đã biết
 
-- **Test của crate: bước CI đã thêm, chưa chạy lần nào.** Job `native-core-and-tauri` (Windows) có bước "Run CUA Tests" chạy `cargo test -p liva-cua -j 2 -- --test-threads 2`, đặt sau test của lõi (`.github/workflows/test.yml:379-380`). Bước này chưa từng chạy trên CI; nghiệm thu N20 (a) là một lần chạy xanh trên PR thật.
+- **Test của crate trên CI và rủi ro `SendInput` trên máy Windows đang dùng.** Job `native-core-and-tauri` (Windows) có bước "Run CUA Tests" chạy `cargo test -p liva-cua -j 2 -- --test-threads 2` (`.github/workflows/test.yml:387-388`), đã nghiệm thu xanh trên PR thật ở N20 (xem [lộ trình](../04-ke-hoach/01-lo-trinh.md) §4.4, PR `#54` run `46813749653`, 357 passed / 0 failed / 2 ignored). **Cảnh báo vận hành trên máy phát triển Windows:** trong `crates/liva-cua/src/kill_switch.rs:231,276,305,497`, `trigger_halt` gọi `release_all_synthetic_inputs` phát `SendInput` thật trên Windows, nên **không** tự chạy `cargo test -p liva-cua` trên máy Windows đang có người dùng hoặc phiên làm việc tương tác.
 - **Clippy `-D warnings` ngoài Windows — đã sửa trong code, chưa xác minh bằng lần chạy CI.** Ngày 28/11/2026 `cargo clippy --all-targets -- -D warnings` trong `liva-native-core/` trên macOS báo 20 lỗi, đều đến từ import/biến trong `crates/liva-cua` chỉ được dùng ở nhánh `#[cfg(windows)]`. Commit `976ee526` đặt `#[cfg(windows)]` lên các import và mục đó (kể cả `AGENT_INTEGRITY` trong `crates/liva-cua/src/input/uipi.rs`) và đã vào `liva-body` qua merge nhánh fix-ci-red (`ac84ac27`). Thân các commit N13c, N18, N19 và N22a ghi cổng `rust/clippy=ok` (kết quả của người điều phối, không phải phép đo của đợt cập nhật tài liệu này); job `rust-check` trên CI vẫn chưa có lần chạy xanh trên một PR thật (xem N1 trong [lộ trình](../04-ke-hoach/01-lo-trinh.md)). Trên Windows chưa đo lại.
 - **Giao diện chưa hiển thị sổ kiểm toán CUA.** **[THIẾU]** Cửa sổ dashboard được cấp quyền `cua:query_audit_logs` (`liva-native-core/src/authorization/mod.rs#DASHBOARD_COMMANDS`) nhưng `liva-ui/src` không có chỗ nào gọi lệnh `cua:*`.
-- **Allowlist mặc định lẫn tên tiến trình dùng cho test — đã khắc phục ở N20b (`74b4c6e5`).** `crates/liva-cua/src/types.rs#CuaConfig::default` nay chỉ còn 5 tên: `notepad.exe`, `calc.exe`, `calculatorapp.exe`, `msedge.exe`, `chrome.exe`; mười tên giả (`test.exe`, `test2.exe`, `app.exe`, `app2.exe`, `bank.exe`, `low.exe`, `med.exe`, `high.exe`, `sys.exe`, `storm.exe`) đã bỏ, và test `crates/liva-cua/src/types.rs#default_allowlist_khong_co_ten_tien_trinh_test` khoá cả danh sách lẫn việc vắng mười tên đó. Các test cần tên giả tự dựng cấu hình qua `crates/liva-cua/tests/harness.rs#test_config` (cộng mười tên giả vào bản sao của mặc định; commit sửa 11 file). Lõi vẫn dùng nguyên mặc định qua `..Default::default()`. Phần (a) của N20, chạy `cargo test -p liva-cua` trong CI, đã có bước nhưng chưa được nghiệm thu (mục đầu của danh sách này).
+- **Allowlist mặc định lẫn tên tiến trình dùng cho test — đã khắc phục ở N20b (`74b4c6e5`).** `crates/liva-cua/src/types.rs#CuaConfig::default` nay chỉ còn 5 tên: `notepad.exe`, `calc.exe`, `calculatorapp.exe`, `msedge.exe`, `chrome.exe`; mười tên giả (`test.exe`, `test2.exe`, `app.exe`, `app2.exe`, `bank.exe`, `low.exe`, `med.exe`, `high.exe`, `sys.exe`, `storm.exe`) đã bỏ, và test `crates/liva-cua/src/types.rs#default_allowlist_khong_co_ten_tien_trinh_test` khoá cả danh sách lẫn việc vắng mười tên đó. Các test cần tên giả tự dựng cấu hình qua `crates/liva-cua/tests/harness.rs#test_config` (cộng mười tên giả vào bản sao của mặc định; commit sửa 11 file). Lõi vẫn dùng nguyên mặc định qua `..Default::default()`. Phần (a) của N20, chạy `cargo test -p liva-cua` trong CI, đã nghiệm thu xanh trên PR thật (xem mục đầu của danh sách này và [lộ trình](../04-ke-hoach/01-lo-trinh.md) §4.4).
 - **Ngoài Windows** nhiều phương thức của `Win32CuaDriver` là no-op trả `Ok(())` (`crates/liva-cua/src/lib.rs#Win32CuaDriver::restore_window`), nên kết quả "thành công" trên macOS/Linux không chứng minh thao tác đã xảy ra.
 - `System1ActionRouter` (định tuyến kèm `PreCheckPipeline` và leo thang lỗi) chỉ được dùng trong crate và test của nó; lõi gọi thẳng `CuaEngine`.
 

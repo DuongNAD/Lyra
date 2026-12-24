@@ -229,6 +229,8 @@ pub fn is_process_handle_elevated_or_inaccessible(
 
     let mut elevation = TOKEN_ELEVATION::default();
     let mut returned_len: u32 = 0;
+    // SAFETY: `token` is a valid open handle from `OpenProcessToken` above, `&mut elevation`
+    // has the exact byte size passed to `GetTokenInformation`, and `&mut returned_len` is valid.
     let ok = unsafe {
         GetTokenInformation(
             token,
@@ -238,6 +240,7 @@ pub fn is_process_handle_elevated_or_inaccessible(
             &mut returned_len,
         )
     };
+    // SAFETY: `token` was opened by `OpenProcessToken` above and is closed exactly once here.
     let _ = unsafe { CloseHandle(token) };
 
     match ok {
@@ -309,6 +312,8 @@ fn capture_foreground_impl(
             String::new()
         } else {
             let mut buf = vec![0u16; (len as usize) + 2];
+            // SAFETY: `buf` is a live writable UTF-16 slice passed to `GetWindowTextW` with its
+            // length automatically bounded by the `windows` crate slice wrapper.
             let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
             String::from_utf16_lossy(&buf[..copied.max(0) as usize])
         }
@@ -324,11 +329,14 @@ fn capture_foreground_impl(
         };
         let elevated = is_process_handle_elevated_or_inaccessible(handle);
         if elevated {
+            // SAFETY: `handle` was opened by `OpenProcess` above and is closed once before early return.
             let _ = unsafe { CloseHandle(handle) };
             return Ok(None);
         }
         let mut buf = vec![0u16; 512];
         let mut size = buf.len() as u32;
+        // SAFETY: `handle` is open and valid; `buf` holds `size` writable UTF-16 code units and
+        // `&mut size` is a valid in/out length pointer.
         let ok = unsafe {
             QueryFullProcessImageNameW(
                 handle,
@@ -337,6 +345,7 @@ fn capture_foreground_impl(
                 &mut size,
             )
         };
+        // SAFETY: `handle` was opened by `OpenProcess` above and is closed exactly once here.
         let _ = unsafe { CloseHandle(handle) };
         if ok.is_err() || size == 0 {
             return Ok(None);
@@ -377,6 +386,7 @@ fn capture_foreground_impl(
     if let Ok(auto2) = automation.cast::<IUIAutomation2>() {
         // SAFETY: đặt timeout kết nối + giao dịch để chống treo khi app đích không phản hồi.
         let _ = unsafe { auto2.SetConnectionTimeout(UIA_CONNECTION_TIMEOUT_MS) };
+        // SAFETY: `auto2` is a valid COM `IUIAutomation2` interface setting transaction timeout.
         let _ = unsafe { auto2.SetTransactionTimeout(UIA_TRANSACTION_TIMEOUT_MS) };
     }
 
@@ -408,6 +418,7 @@ fn capture_foreground_impl(
         let is_password = unsafe { elem.CurrentIsPassword() }
             .map(|b| b.as_bool())
             .unwrap_or(true); // fail-closed: nếu không đọc được thuộc tính mật khẩu thì coi là mật khẩu.
+        // SAFETY: `elem` is a live COM `IUIAutomationElement` and `CurrentIsOffscreen` is read-only.
         let is_offscreen = unsafe { elem.CurrentIsOffscreen() }
             .map(|b| b.as_bool())
             .unwrap_or(false);
@@ -418,12 +429,15 @@ fn capture_foreground_impl(
         }
 
         if !is_offscreen {
+            // SAFETY: `elem` is a live COM `IUIAutomationElement` and `CurrentName` is read-only.
             let name = unsafe { elem.CurrentName() }
                 .map(|b| b.to_string())
                 .unwrap_or_default();
+            // SAFETY: `elem` is a live COM `IUIAutomationElement` and `CurrentAutomationId` is read-only.
             let automation_id = unsafe { elem.CurrentAutomationId() }
                 .map(|b| b.to_string())
                 .unwrap_or_default();
+            // SAFETY: `elem` is a live COM `IUIAutomationElement` and `CurrentControlType` is read-only.
             let control_type = unsafe { elem.CurrentControlType() }
                 .map(|ct| format!("{:?}", ct.0))
                 .unwrap_or_default();
@@ -443,6 +457,7 @@ fn capture_foreground_impl(
         }
 
         if budget.can_enqueue_child(depth, queue.len(), Instant::now()) {
+            // SAFETY: `walker` and `elem` are live COM interfaces on an initialized MTA thread.
             if let Ok(mut child) = unsafe { walker.GetFirstChildElement(&elem) } {
                 loop {
                     if !budget.can_enqueue_child(depth, queue.len(), Instant::now()) {
@@ -452,6 +467,7 @@ fn capture_foreground_impl(
                     if !budget.can_enqueue_child(depth, queue.len(), Instant::now()) {
                         break;
                     }
+                    // SAFETY: `walker` and `child` are live COM interfaces on an initialized MTA thread.
                     match unsafe { walker.GetNextSiblingElement(&child) } {
                         Ok(next) => child = next,
                         Err(_) => break,
@@ -540,6 +556,7 @@ fn read_hwnd_title_win(hwnd: windows::Win32::Foundation::HWND) -> String {
         return String::new();
     }
     let mut buf = vec![0u16; (len as usize) + 2];
+    // SAFETY: `buf` is a live writable UTF-16 slice passed to `GetWindowTextW` with bounded length.
     let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
     String::from_utf16_lossy(&buf[..copied.max(0) as usize])
 }
@@ -574,6 +591,7 @@ fn read_window_metadata_win(
             if unsafe { !IsWindow(Some(h)).as_bool() } {
                 return Err(WindowReadError::WindowNotFound(raw));
             }
+            // SAFETY: `h` was verified to be a valid window via `IsWindow`; both queries are read-only.
             if unsafe { !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() } {
                 return Err(WindowReadError::WindowMinimizedOrHidden(raw));
             }
@@ -612,6 +630,7 @@ fn read_window_metadata_win(
 
     let elevated = is_process_handle_elevated_or_inaccessible(handle);
     if elevated {
+        // SAFETY: `handle` was opened by `OpenProcess` above and is closed once before early return.
         let _ = unsafe { CloseHandle(handle) };
         return Ok(WindowTargetMetadata {
             hwnd: hwnd_u64,
@@ -624,6 +643,8 @@ fn read_window_metadata_win(
 
     let mut buf = vec![0u16; 512];
     let mut size = buf.len() as u32;
+    // SAFETY: `handle` is open and valid; `buf` holds `size` writable UTF-16 code units and
+    // `&mut size` is a valid in/out length pointer.
     let ok = unsafe {
         QueryFullProcessImageNameW(
             handle,
@@ -632,6 +653,7 @@ fn read_window_metadata_win(
             &mut size,
         )
     };
+    // SAFETY: `handle` was opened by `OpenProcess` above and is closed exactly once here.
     let _ = unsafe { CloseHandle(handle) };
 
     let process_name = if ok.is_ok() && size > 0 {
@@ -669,11 +691,15 @@ fn extract_safe_element_text_win(
         || control_type == UIA_EditControlTypeId
         || control_type == UIA_CustomControlTypeId
     {
-        // SAFETY: truy vấn pattern chỉ-đọc trên phần tử COM hợp lệ, giới hạn ký tự ở phía UIA.
         if let Ok(text_pattern) =
-            unsafe { elem.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+            // SAFETY: truy vấn pattern chỉ-đọc trên phần tử COM hợp lệ, giới hạn ký tự ở phía UIA.
+            unsafe {
+                elem.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            }
         {
+            // SAFETY: `text_pattern` is a live COM `IUIAutomationTextPattern` interface.
             if let Ok(range) = unsafe { text_pattern.DocumentRange() } {
+                // SAFETY: `range` is a live COM `IUIAutomationTextRange` and `limit` is clamped to `64..=16_384`.
                 if let Ok(bstr) = unsafe { range.GetText(limit as i32) } {
                     let normalized = normalize_uia_text_line_endings(&bstr.to_string());
                     if !normalized.trim().is_empty() {
@@ -691,10 +717,13 @@ fn extract_safe_element_text_win(
         || control_type == UIA_TextControlTypeId
         || control_type == UIA_CustomControlTypeId
     {
-        // SAFETY: truy vấn ValuePattern chỉ-đọc trên phần tử không-phải-mật-khẩu đã kiểm lớp 2.
         if let Ok(val_pattern) =
-            unsafe { elem.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+            // SAFETY: truy vấn ValuePattern chỉ-đọc trên phần tử không-phải-mật-khẩu đã kiểm lớp 2.
+            unsafe {
+                elem.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            }
         {
+            // SAFETY: `val_pattern` is a live COM `IUIAutomationValuePattern` interface.
             if let Ok(bstr) = unsafe { val_pattern.CurrentValue() } {
                 let normalized = normalize_uia_text_line_endings(&bstr.to_string());
                 let trimmed = normalized.trim();
@@ -765,6 +794,7 @@ fn walk_window_uia_text_win(
     if let Ok(auto2) = automation.cast::<IUIAutomation2>() {
         // SAFETY: đặt timeout kết nối + giao dịch chống treo khi ứng dụng đích đóng băng.
         let _ = unsafe { auto2.SetConnectionTimeout(UIA_CONNECTION_TIMEOUT_MS) };
+        // SAFETY: `auto2` is a live COM `IUIAutomation2` interface setting transaction timeout.
         let _ = unsafe { auto2.SetTransactionTimeout(UIA_TRANSACTION_TIMEOUT_MS) };
     }
 
@@ -802,6 +832,7 @@ fn walk_window_uia_text_win(
             continue;
         }
 
+        // SAFETY: `elem` is a live COM `IUIAutomationElement` and `CurrentIsOffscreen` is read-only.
         let is_offscreen = unsafe { elem.CurrentIsOffscreen() }
             .map(|b| b.as_bool())
             .unwrap_or(false);
@@ -809,12 +840,15 @@ fn walk_window_uia_text_win(
         if is_offscreen {
             uia_stats.skipped_offscreen_nodes += 1;
         } else {
+            // SAFETY: `elem` is a live COM `IUIAutomationElement` and `CurrentName` is read-only.
             let name = unsafe { elem.CurrentName() }
                 .map(|b| b.to_string())
                 .unwrap_or_default();
+            // SAFETY: `elem` is a live COM `IUIAutomationElement` and `CurrentAutomationId` is read-only.
             let automation_id = unsafe { elem.CurrentAutomationId() }
                 .map(|b| b.to_string())
                 .unwrap_or_default();
+            // SAFETY: `elem` is a live COM `IUIAutomationElement` and `CurrentControlType` is read-only.
             let ct = unsafe { elem.CurrentControlType() }.unwrap_or(UIA_CONTROLTYPE_ID(0));
             let control_type = format!("{:?}", ct.0);
 
@@ -859,6 +893,7 @@ fn walk_window_uia_text_win(
         }
 
         if budget.can_enqueue_child(depth, queue.len(), Instant::now()) {
+            // SAFETY: `walker` and `elem` are live COM interfaces on an initialized MTA thread.
             if let Ok(mut child) = unsafe { walker.GetFirstChildElement(&elem) } {
                 loop {
                     if !budget.can_enqueue_child(depth, queue.len(), Instant::now()) {
@@ -870,6 +905,7 @@ fn walk_window_uia_text_win(
                         uia_stats.truncated_by_budget = true;
                         break;
                     }
+                    // SAFETY: `walker` and `child` are live COM interfaces on an initialized MTA thread.
                     match unsafe { walker.GetNextSiblingElement(&child) } {
                         Ok(next) => child = next,
                         Err(_) => break,
@@ -883,6 +919,7 @@ fn walk_window_uia_text_win(
     // Tái kiểm TOCTOU ngay sau khi duyệt xong: nếu cửa sổ đổi PID hoặc chuyển sang tab nhạy cảm
     // (ngân hàng / ẩn danh / đăng nhập) giữa lúc đang duyệt UIA thì huỷ bỏ toàn bộ kết quả ngay lập tức.
     let mut pid_after: u32 = 0;
+    // SAFETY: `&mut pid_after` is a valid aligned stack out-pointer for read-only Win32 PID query.
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid_after));
     }

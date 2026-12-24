@@ -83,6 +83,9 @@ pub const MAX_TIMER_ID_CHARS: usize = 64;
 /// Trần số hẹn giờ/báo thức đang hoạt động đồng thời nhằm tránh cạn kiệt tài nguyên.
 pub const MAX_ACTIVE_TIMERS: usize = 128;
 
+/// Trần số bản ghi trả về cho `timer:list` (kể cả khi `include_inactive: true`).
+pub const MAX_TIMER_LIST_ROWS: i64 = 500;
+
 /// Chu kỳ quét mặc định của vòng đếm giờ nền (ms).
 pub const DEFAULT_TIMER_TICK_MS: u64 = 1_000;
 
@@ -487,14 +490,14 @@ async fn list_timers_inner(
         let sql = if include_inactive {
             "SELECT id, kind, label, fire_at_ms, duration_ms, status, created_at_ms, \
                     fired_at_ms, cancelled_at_ms \
-             FROM timers ORDER BY fire_at_ms ASC, created_at_ms ASC"
+             FROM timers ORDER BY fire_at_ms ASC, created_at_ms ASC LIMIT ?1"
         } else {
             "SELECT id, kind, label, fire_at_ms, duration_ms, status, created_at_ms, \
                     fired_at_ms, cancelled_at_ms \
-             FROM timers WHERE status = 'active' ORDER BY fire_at_ms ASC, created_at_ms ASC"
+             FROM timers WHERE status = 'active' ORDER BY fire_at_ms ASC, created_at_ms ASC LIMIT ?1"
         };
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([MAX_TIMER_LIST_ROWS], |row| {
             let fire_at_ms: i64 = row.get(3)?;
             let status: String = row.get(5)?;
             let remaining_ms = if status == "active" {
@@ -1180,5 +1183,31 @@ mod tests {
                 .expect("fire migrated timer");
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].label, "Họp bác sĩ lúc 10:30:00");
+    }
+
+    #[tokio::test]
+    async fn ld02_11_list_timers_include_inactive_is_bounded() {
+        let db = DatabasePool::new_in_memory().expect("in-memory db");
+        db.writer_actor
+            .execute(|conn| {
+                for i in 0..600i64 {
+                    conn.execute(
+                        "INSERT INTO timers (id, kind, label, fire_at_ms, duration_ms, status, created_at_ms)
+                         VALUES (?1, 'timer', 'done', ?2, 1000, 'fired', ?2)",
+                        rusqlite::params![format!("tmr_hist_{i:04}"), 10_000 + i],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })
+            .await
+            .expect("seed 600 fired timers");
+
+        let rows = list_timers(&db, true, 100_000).await.expect("list_timers");
+        assert!(
+            rows.len() <= 500,
+            "LD02-11: timer:list include_inactive phải có LIMIT <= 500, nhận {}",
+            rows.len()
+        );
     }
 }

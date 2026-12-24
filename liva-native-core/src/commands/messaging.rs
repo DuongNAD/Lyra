@@ -38,6 +38,22 @@ const OWNED: &[&str] = &[
     "messenger:status",
 ];
 
+const MAX_CONTACT_NAME_BYTES: usize = 256;
+const MAX_CONTACT_HANDLE_BYTES: usize = 256;
+const MAX_CONTACT_NOTE_BYTES: usize = 1_024;
+const MAX_MESSAGE_TO_BYTES: usize = 256;
+const MAX_MESSAGE_TEXT_BYTES: usize = 16_384;
+const MAX_MESSAGING_ID_BYTES: usize = 128;
+
+fn check_max_len(field: &str, value: &str, max_bytes: usize) -> Result<(), String> {
+    if value.len() > max_bytes {
+        return Err(format!(
+            "Trường '{field}' vượt giới hạn kích thước ({max_bytes} byte)"
+        ));
+    }
+    Ok(())
+}
+
 pub fn owns(command: &str) -> bool {
     OWNED.contains(&command)
 }
@@ -98,6 +114,10 @@ async fn upsert(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
         .unwrap_or("")
         .to_string();
 
+    check_max_len("name", &ten, MAX_CONTACT_NAME_BYTES)?;
+    check_max_len("handle", &handle, MAX_CONTACT_HANDLE_BYTES)?;
+    check_max_len("note", &note, MAX_CONTACT_NOTE_BYTES)?;
+
     let crypto = state.crypto.clone();
     let c = state
         .db
@@ -110,6 +130,7 @@ async fn upsert(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
 
 async fn delete(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
     let id = chuoi_bat_buoc(&payload, "contactId")?;
+    check_max_len("contactId", &id, MAX_MESSAGING_ID_BYTES)?;
     let xoa_duoc = state
         .db
         .writer_actor
@@ -129,6 +150,11 @@ async fn delete(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
 async fn draft(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
     let to = chuoi_bat_buoc(&payload, "to")?;
     let text = chuoi_bat_buoc(&payload, "text")?;
+    check_max_len("to", &to, MAX_MESSAGE_TO_BYTES)?;
+    check_max_len("text", &text, MAX_MESSAGE_TEXT_BYTES)?;
+    if let Some(turn_id) = payload.get("turnId").and_then(Value::as_str) {
+        check_max_len("turnId", turn_id, MAX_MESSAGING_ID_BYTES)?;
+    }
     if text.trim().is_empty() {
         return Err("Nội dung tin nhắn rỗng".to_string());
     }
@@ -188,6 +214,7 @@ async fn draft(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
 /// Xác nhận và gửi. Đây là **lệnh duy nhất** đẩy chữ ra khỏi máy theo đường này.
 async fn confirm(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
     let id = chuoi_bat_buoc(&payload, "draftId")?;
+    check_max_len("draftId", &id, MAX_MESSAGING_ID_BYTES)?;
     let crypto = state.crypto.clone();
     let id_cho_db = id.clone();
     let result = state
@@ -230,6 +257,7 @@ async fn confirm(state: Arc<AppState>, payload: Value) -> Result<Value, String> 
 
 async fn cancel(state: Arc<AppState>, payload: Value) -> Result<Value, String> {
     let id = chuoi_bat_buoc(&payload, "draftId")?;
+    check_max_len("draftId", &id, MAX_MESSAGING_ID_BYTES)?;
     let id_cho_db = id.clone();
     let cancelled = state
         .db
@@ -582,5 +610,40 @@ mod tests {
             outbox::take(&state.db.writer.get().unwrap(), &wrong_crypto, &draft_id).unwrap(),
             outbox::TakeResult::Locked
         ));
+    }
+
+    #[tokio::test]
+    async fn ld02_14_contacts_upsert_and_message_draft_reject_oversized_fields() {
+        let state = state_co_danh_ba().await;
+        let err_name = handle(
+            Arc::clone(&state),
+            "contacts:upsert",
+            json!({
+                "name": "n".repeat(500),
+                "platform": "telegram",
+                "handle": "12345"
+            }),
+        )
+        .await
+        .expect_err("LD02-14: contacts:upsert với name vượt trần phải trả Err");
+        assert!(
+            err_name.contains("name") || err_name.contains("giới hạn"),
+            "LD02-14: lỗi phải nêu giới hạn name, nhận: {err_name}"
+        );
+
+        let err_text = handle(
+            Arc::clone(&state),
+            "message:draft",
+            json!({
+                "to": "Minh",
+                "text": "m".repeat(20_000)
+            }),
+        )
+        .await
+        .expect_err("LD02-14: message:draft với text vượt trần phải trả Err");
+        assert!(
+            err_text.contains("text") || err_text.contains("giới hạn"),
+            "LD02-14: lỗi phải nêu giới hạn text, nhận: {err_text}"
+        );
     }
 }
