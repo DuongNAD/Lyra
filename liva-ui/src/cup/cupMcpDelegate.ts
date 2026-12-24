@@ -598,7 +598,11 @@ export class CupMcpUiDelegate {
     const outfit = findOutfit(closet, request);
     if (!outfit) {
       const names = closet.items.map((item) => item.ten).join(', ');
-      return refuse('OUTFIT_NOT_FOUND', `Tủ đồ không có bộ như vậy. Các bộ đang có: ${names}`);
+      return refuse(
+        'OUTFIT_NOT_FOUND',
+        // Lõi nhận câu theo từ khoá nên "đổi bộ sofa đi" cũng tới đây.
+        `Tủ đồ không có bộ như vậy. Các bộ đang có: ${names}. Nếu người dùng không nói về quần áo của Lyra thì bỏ qua tủ đồ và trả lời câu của họ.`,
+      );
     }
     const already = outfit === closet.worn;
     if (!already) this.wardrobe?.wear(outfit);
