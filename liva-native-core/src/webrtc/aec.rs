@@ -29,11 +29,73 @@ fn is_valid_source_rate(rate: u32) -> bool {
 }
 const FRAME_SIZE: usize = (SAMPLE_RATE / 100) as usize; // 10ms, Sonora's required frame size
 const SILENCE_EPSILON: f32 = 1e-5;
+/// Tiếng mic chưa khử vọng giữ lại để nghe lại lệnh dừng ngắn: đủ một đoạn dài nhất cộng độ trễ.
+const RECENT_MIC_SAMPLES: usize = crate::webrtc::stop_command::STOP_CHECK_MAX_SAMPLES + 8_000;
+
+/// Đo xem loa có lọt vào mic không. Lúc loa phát, tiếng mic luôn gồm cả tiếng vọng, nên tỉ số mic trên
+/// loa của khoảng yên nhất là mức vọng cao nhất có thể có.
+#[derive(Default)]
+struct EchoLevel {
+    render_energy: f64,
+    mic_energy: f64,
+    frames: usize,
+    /// Năng lượng loa và mic của khoảng ngay trước.
+    previous: Option<(f64, f64)>,
+    /// Tỉ số năng lượng mic trên loa của các khoảng gần nhất.
+    ratios: VecDeque<f64>,
+}
+
+impl EchoLevel {
+    const BLOCK_FRAMES: usize = 50; // 0,5 giây
+    const BLOCKS: usize = 4;
+    const MIN_BLOCKS: usize = 2;
+    /// Khoảng loa phát nhỏ hơn chừng này (-46 dBFS) thì không đủ để kết luận.
+    const MIN_RENDER_POWER: f64 = 2.5e-5;
+    /// Dưới mức này coi như mic không có vọng.
+    const NO_ECHO_DB: f64 = -40.0;
+
+    fn push(&mut self, render: &[f32], mic: &[f32]) {
+        let energy = |x: &[f32]| x.iter().map(|&s| f64::from(s * s)).sum::<f64>();
+        self.render_energy += energy(render);
+        self.mic_energy += energy(mic);
+        self.frames += 1;
+        if self.frames < Self::BLOCK_FRAMES {
+            return;
+        }
+        let block = (self.render_energy, self.mic_energy);
+        // Vọng tới mic trễ, có khi vài trăm mili giây: so loa của một khoảng với mic của khoảng đó và
+        // khoảng kế tiếp.
+        if let Some((render, mic)) = self.previous.replace(block)
+            && render > Self::MIN_RENDER_POWER * (self.frames * FRAME_SIZE) as f64
+        {
+            self.ratios.push_back((mic + block.1) / render);
+            if self.ratios.len() > Self::BLOCKS {
+                self.ratios.pop_front();
+            }
+        }
+        (self.render_energy, self.mic_energy, self.frames) = (0.0, 0.0, 0);
+    }
+
+    fn db(&self) -> Option<f64> {
+        if self.ratios.len() < Self::MIN_BLOCKS {
+            return None;
+        }
+        let quietest = self.ratios.iter().copied().fold(f64::INFINITY, f64::min);
+        Some(10.0 * quietest.max(1e-12).log10())
+    }
+
+    fn no_echo(&self) -> bool {
+        self.db().is_some_and(|db| db < Self::NO_ECHO_DB)
+    }
+}
 
 pub struct SelfEchoCanceller {
     apm: AudioProcessing,
+    echo_level: EchoLevel,
     render_queue: VecDeque<f32>,
     capture_pending: VecDeque<f32>,
+    /// Tiếng mic gần nhất, chưa khử vọng.
+    recent_mic: VecDeque<f32>,
     tts_queued: usize,
     /// Số mẫu im lặng bù trễ đầu mỗi lượt phát TTS (0 cho desktop; mặc định 150 ms = 2 400 mẫu
     /// @ 16 kHz cho phiên Cốc không có `hardware_aec`, thẻ `KM14-2` / `N42`).
@@ -79,8 +141,10 @@ impl SelfEchoCanceller {
 
         Self {
             apm,
+            echo_level: EchoLevel::default(),
             render_queue: VecDeque::new(),
             capture_pending: VecDeque::new(),
+            recent_mic: VecDeque::new(),
             tts_queued: 0,
             render_delay_samples,
         }
@@ -256,8 +320,21 @@ impl SelfEchoCanceller {
         self.tts_queued = 0;
     }
 
+    /// `len` mẫu mic cuối cùng, chưa khử vọng. Không đủ thì trả phần đang có.
+    pub fn recent_mic(&self, len: usize) -> Vec<f32> {
+        let skip = self.recent_mic.len().saturating_sub(len);
+        self.recent_mic.iter().skip(skip).copied().collect()
+    }
+
     /// Reset both render queue and capture pending buffers.
     pub fn reset(&mut self) {
+        if let Some(db) = self.echo_level.db() {
+            tracing::info!(
+                echo_at_most_db = db.round(),
+                bypassed = self.echo_level.no_echo(),
+                "[AEC] Mức vọng loa vào mic trong lượt vừa rồi"
+            );
+        }
         self.render_queue.clear();
         self.capture_pending.clear();
         self.tts_queued = 0;
@@ -285,7 +362,10 @@ impl SelfEchoCanceller {
                 0.0
             };
             self.capture_pending.push_back(sanitized);
+            self.recent_mic.push_back(sanitized);
         }
+        let excess = self.recent_mic.len().saturating_sub(RECENT_MIC_SAMPLES);
+        self.recent_mic.drain(..excess);
         let mut out = Vec::with_capacity(samples.len());
 
         while self.capture_pending.len() >= FRAME_SIZE {
@@ -297,8 +377,8 @@ impl SelfEchoCanceller {
             // Register whatever far-end audio is queued for this tick before
             // cancelling — if nothing is playing, there's no echo to model,
             // so we simply skip the render call for this frame.
+            let mut render_frame = [0.0f32; FRAME_SIZE];
             if self.render_queue.len() >= FRAME_SIZE {
-                let mut render_frame = [0.0f32; FRAME_SIZE];
                 for sample in &mut render_frame {
                     *sample = self.render_queue.pop_front().unwrap_or(0.0);
                 }
@@ -312,11 +392,17 @@ impl SelfEchoCanceller {
                     .map_err(|e| format!("AEC3 process_render failed: {:?}", e))?;
             }
 
+            self.echo_level.push(&render_frame, &mic_frame);
+
             let mut capture_out = [0.0f32; FRAME_SIZE];
             self.apm
                 .process_capture_f32(&[&mic_frame[..]], &mut [&mut capture_out[..]])
                 .map_err(|e| format!("AEC3 process_capture failed: {:?}", e))?;
 
+            // Mic không có vọng (đeo tai nghe): AEC3 chỉ làm mất tiếng người dùng, nên giữ tiếng gốc.
+            if self.echo_level.no_echo() {
+                capture_out = mic_frame;
+            }
             for sample in &mut capture_out {
                 if !sample.is_finite() {
                     *sample = 0.0;
@@ -880,6 +966,95 @@ mod tests {
         assert!((aec.render_queue[320] - 0.3).abs() < 1e-4);
         assert!((aec.render_queue[480] - 0.4).abs() < 1e-4);
         assert!((aec.render_queue[640] - 0.5).abs() < 1e-4);
+    }
+
+    fn noise(seed: u32) -> impl FnMut() -> f32 {
+        let mut rng = seed;
+        move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+        }
+    }
+
+    /// Đeo tai nghe: Lyra vừa nói hơn một giây thì câu ngắn đầu tiên của người dùng phải còn nguyên.
+    #[test]
+    fn no_echo_keeps_the_first_short_word() {
+        let mut aec = SelfEchoCanceller::new();
+        let mut noise = noise(0x1234_5678);
+        let voice = |t: usize| {
+            let phase = std::f32::consts::TAU * 140.0 * t as f32 / SAMPLE_RATE as f32;
+            (1..20)
+                .map(|k| (phase * k as f32).sin() / k as f32)
+                .sum::<f32>()
+                * 0.05
+        };
+        let (mut spoken, mut kept) = (0.0f64, 0.0f64);
+        for frame in 0..190usize {
+            let talking = frame >= 160;
+            let render: Vec<f32> = (0..FRAME_SIZE).map(|_| 0.3 * noise()).collect();
+            let mic: Vec<f32> = (0..FRAME_SIZE)
+                .map(|i| {
+                    0.0003 * noise()
+                        + if talking {
+                            voice(frame * FRAME_SIZE + i)
+                        } else {
+                            0.0
+                        }
+                })
+                .collect();
+            aec.push_render(&render, SAMPLE_RATE);
+            let out = aec.process_capture(&mic).expect("process_capture");
+            if talking {
+                spoken += mic.iter().map(|&x| f64::from(x * x)).sum::<f64>();
+                kept += out.iter().map(|&x| f64::from(x * x)).sum::<f64>();
+            }
+        }
+        let lost_db = 10.0 * (spoken / kept.max(1e-12)).log10();
+        assert!(lost_db < 1.0, "giọng người dùng bị gọt {lost_db:.1} dB");
+    }
+
+    /// Lyra nói từng tiếng ngắn mà vọng tới trễ: mỗi tiếng vọng rơi vào lúc loa đang im.
+    #[test]
+    fn late_echo_of_broken_speech_is_still_echo() {
+        for delay in [100usize, 1600, 4800, 7680] {
+            let mut aec = SelfEchoCanceller::new();
+            let mut noise = noise(0x0BAD_CAFE);
+            let far: Vec<f32> = (0..96_000)
+                .map(|t| if t % 7300 < 1500 { 0.3 * noise() } else { 0.0 })
+                .collect();
+            for (t, render) in far.chunks(FRAME_SIZE).enumerate() {
+                let mic: Vec<f32> = (0..FRAME_SIZE)
+                    .map(|i| {
+                        (t * FRAME_SIZE + i)
+                            .checked_sub(delay)
+                            .map_or(0.0, |at| 0.1 * far[at])
+                    })
+                    .collect();
+                aec.push_render(render, SAMPLE_RATE);
+                aec.process_capture(&mic).expect("process_capture");
+                assert!(!aec.echo_level.no_echo(), "trễ {delay} mẫu, khung {t}");
+            }
+        }
+    }
+
+    /// Có vọng thật, kể cả vọng nhỏ, thì vẫn khử; đang đeo tai nghe mà chuyển sang loa thì khử lại.
+    #[test]
+    fn echo_is_never_mistaken_for_a_headset() {
+        for (before, after, bypassed) in [(0.03, 0.03, false), (0.0, 0.3, false), (0.3, 0.0, true)]
+        {
+            let mut aec = SelfEchoCanceller::new();
+            let mut noise = noise(0x0BAD_CAFE);
+            for frame in 0..600usize {
+                let gain = if frame < 300 { before } else { after };
+                let render: Vec<f32> = (0..FRAME_SIZE).map(|_| 0.3 * noise()).collect();
+                let mic: Vec<f32> = render.iter().map(|x| gain * x + 0.0003 * noise()).collect();
+                aec.push_render(&render, SAMPLE_RATE);
+                aec.process_capture(&mic).expect("process_capture");
+            }
+            assert_eq!(aec.echo_level.no_echo(), bypassed, "{before} rồi {after}");
+        }
     }
 
     #[test]

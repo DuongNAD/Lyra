@@ -5,6 +5,7 @@
 
 use liva_native_core::agent::graph::SpokenTracker;
 use liva_native_core::crypto::EncryptionEngine;
+use liva_native_core::webrtc::aec::SelfEchoCanceller;
 use liva_native_core::webrtc::frame::{OP_FLUSH, VoiceFrame};
 use liva_native_core::webrtc::pipeline::{
     PipelineState, StopStt, VoiceOutbound, WebRTCActor, WebRTCPipelineHandle,
@@ -67,13 +68,22 @@ fn spawn_actor(
     stt: StopStt,
     tracker: Option<SpokenTracker>,
 ) -> (WebRTCPipelineHandle, mpsc::Receiver<VoiceFrame>) {
+    spawn_actor_with_aec(state, stt, tracker, None)
+}
+
+fn spawn_actor_with_aec(
+    state: PipelineState,
+    stt: StopStt,
+    tracker: Option<SpokenTracker>,
+    aec: Option<SelfEchoCanceller>,
+) -> (WebRTCPipelineHandle, mpsc::Receiver<VoiceFrame>) {
     let (speaker_tx, _speaker_rx) = mpsc::channel::<VoiceFrame>(128);
     let (control_tx, control_rx) = mpsc::channel::<VoiceFrame>(128);
     let (handle, actor) = WebRTCActor::new(
         build_test_app_state(),
         VoiceOutbound::new(speaker_tx, control_tx),
         "stop_command".to_string(),
-        Arc::new(std::sync::Mutex::new(None)),
+        Arc::new(std::sync::Mutex::new(aec)),
     );
     let mut actor = actor
         .with_barge_in_hold(HOLD)
@@ -140,6 +150,65 @@ async fn stop_word_matching_spoken_clause_is_treated_as_echo() {
     short_segment(&handle).await;
     assert!(control_rx.try_recv().is_err());
     assert_eq!(handle.state(), PipelineState::TtsSpeaking);
+}
+
+/// Khử vọng làm méo chữ: nghe lại từ tiếng mic gốc. Tiếng gốc còn lẫn tiếng Lyra nên phải đúng chữ, và
+/// trùng câu Lyra đang nói thì bỏ.
+#[tokio::test]
+async fn garbled_stop_word_is_heard_again_from_the_raw_mic() {
+    for (raw_text, spoken, interrupts) in [
+        ("Dừng.", "Hà Nội có lịch sử lâu đời.", true),
+        ("rừng", "Hà Nội có lịch sử lâu đời.", false),
+        ("Dừng.", "Mình sẽ dừng ở đây nhé.", false),
+    ] {
+        let stt: StopStt = Arc::new(move |audio| {
+            let raw = audio.iter().any(|s| (s - 0.4).abs() < 1e-4);
+            Ok(Some(if raw { raw_text } else { "chừ" }.to_string()))
+        });
+        let tracker = SpokenTracker::new();
+        tracker.record_clause(spoken, Some(3));
+        let mut aec = SelfEchoCanceller::new();
+        aec.process_capture(&[0.4f32; 3200]).unwrap();
+        let (handle, mut control_rx) =
+            spawn_actor_with_aec(PipelineState::TtsSpeaking, stt, Some(tracker), Some(aec));
+        short_segment(&handle).await;
+        assert_eq!(
+            control_rx.try_recv().is_ok(),
+            interrupts,
+            "{raw_text} / {spoken}"
+        );
+    }
+}
+
+/// Cùng lỗi đó khi chữ "dừng" kéo đủ dài để Lyra ngừng nói: câu chép méo không được gửi đi như câu hỏi.
+#[tokio::test]
+async fn garbled_sustained_stop_word_is_not_sent_to_the_model() {
+    for (raw_text, spoken, stops) in [
+        ("Dừng lại.", "Hà Nội có lịch sử lâu đời.", true),
+        ("Hà Nội ở đâu", "Hà Nội có lịch sử lâu đời.", false),
+        ("Dừng lại.", "Mình sẽ dừng lại ở đây nhé.", false),
+    ] {
+        let stt: StopStt = Arc::new(move |audio| {
+            let raw = audio.iter().any(|s| (s - 0.4).abs() < 1e-4);
+            Ok(Some(if raw { raw_text } else { "chừ là" }.to_string()))
+        });
+        let tracker = SpokenTracker::new();
+        tracker.record_clause(spoken, Some(3));
+        let mut aec = SelfEchoCanceller::new();
+        aec.process_capture(&[0.4f32; 3200]).unwrap();
+        let (handle, _control_rx) =
+            spawn_actor_with_aec(PipelineState::TtsSpeaking, stt, Some(tracker), Some(aec));
+        let mut states = handle.subscribe_state_transitions();
+        handle.on_vad_start().unwrap();
+        handle.on_speech_sustained().unwrap();
+        handle.on_vad_end(vec![0.05f32; 6400]).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut asked_model = false;
+        while let Ok(state) = states.try_recv() {
+            asked_model |= state == PipelineState::LlmGenerating;
+        }
+        assert_eq!(asked_model, !stops, "{raw_text} / {spoken}");
+    }
 }
 
 /// Câu dài thường: `SpeechSustained` huỷ như N24 và STT dừng-lệnh không chạy.
