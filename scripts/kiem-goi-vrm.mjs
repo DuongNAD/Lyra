@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const VRM_DUOC_DONG_GOI = Object.freeze({
-  'bellatrix-0.2.6.vrm': '2f013f285c52fabd0856969caef67f7f9c03ca5851a754f8e9b2d797f6490d79',
+  'bellatrix-0.2.7.vrm': '1db007e6e9bf2199ea1e20f4bcaffda04f7677b30cfdaadeb1950e811d5b0769',
 });
 
 /** `public` là nguồn vite chép sang `dist`; hai thư mục cuối là tài nguyên Tauri đóng kèm. */
@@ -49,7 +49,7 @@ function duyet(dir, loi, choPhep, dem) {
 }
 
 /** Đường dẫn app nạp bản mặc định; `--phai-co` đòi đúng tệp này. */
-export const TEP_BAT_BUOC = 'liva-ui/public/models/vrm/bellatrix-0.2.6.vrm';
+export const TEP_BAT_BUOC = 'liva-ui/public/models/vrm/bellatrix-0.2.7.vrm';
 
 export const BIEN_TAI_MAY = 'LIVA_BAN_DUNG_TAI_MAY';
 

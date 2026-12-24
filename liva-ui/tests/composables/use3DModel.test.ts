@@ -1479,6 +1479,16 @@ describe('use3DModel', () => {
       const initialAa = expressions.get('aa') ?? 0;
       expect(initialAa).toBeGreaterThan(0.5);
 
+      // Phổ chạm trần nhưng biên độ thật gần bằng 0 (giữa hai tiếng) thì miệng phải khép
+      audioLevel = 255;
+      model.startAudioDrivenLipSync({
+        ...mockAnalyser,
+        getFloatTimeDomainData: vi.fn((arr: Float32Array) => arr.fill(0.001)),
+      } as any);
+      model.startRenderLoop();
+      model.stopRenderLoop();
+      expect(expressions.get('aa')).toBe(0);
+
       model.dispose();
     });
   });

@@ -70,12 +70,13 @@ import {
   DEFAULT_VISEME_ANTICIPATION_MS,
   TimelineQueue,
 } from '../utils/phonemeLipSync';
+import { limitMouthOpening } from '../utils/mouthOpening';
 import type { VisemeCue } from '../utils/speakerFrame';
 import {
   createAvatarFxaaComposer,
   type AvatarFxaaComposerHandle,
 } from '../utils/avatarFxaaComposer';
-import { EmotionLayer, holdBackClashing } from '../utils/avatarEmotionLayer';
+import { EmotionLayer, holdBackClashing, StateFaceYield } from '../utils/avatarEmotionLayer';
 import { createFaceLife } from '../utils/avatarFaceLife';
 import { AFTERGLOW_CLASH_MIN, ExpressionAfterglow } from '../utils/avatarExpressionAfterglow';
 import { AvatarMood, gestureEmotion, keepFaceWithGesture } from '../utils/avatarMood';
@@ -187,7 +188,7 @@ export type AvatarWorkerInbound =
   | { type: 'SYNC_CLOCK'; clockOffset: number }
   | { type: 'SCHEDULE_CHUNK'; startTimeSec: number; durationSec: number }
   | { type: 'SET_VISEME_TIMELINE'; turnEpoch: number; cues: VisemeCue[] }
-  | { type: 'AUDIO_RMS'; bands: Float32Array }
+  | { type: 'AUDIO_RMS'; bands: Float32Array; opening?: number }
   | { type: 'STOP_AUDIO_LIP_SYNC' }
   | { type: 'FLUSH'; seq_id?: number }
   | { type: 'SET_LOCOMOTION'; state: LocomotionState; motionWeight?: number }
@@ -822,6 +823,7 @@ const ALIVE_BREATH_BONES = ['chest', 'upperChest', 'leftShoulder', 'rightShoulde
 const ALIVE_HEAD_BONES = ['neck', 'head'] as const;
 // Cảm xúc do LLM (SET_EXPRESSION) hoặc phản ứng ngắn (TRIGGER_MOTION): lên, giữ, tự tắt.
 const emotionLayer = new EmotionLayer();
+const stateFaceYield = new StateFaceYield();
 const faceLife = createFaceLife();
 // Tâm trạng chung của mặt, động tác, cử động vặt và vi biểu cảm.
 const mood = new AvatarMood();
@@ -853,6 +855,8 @@ const BARGE_IN_DURATION_S = 0.35;
 const BAND_EXPRESSIONS: ReadonlyArray<string> = ['aa', 'oh', 'ee', 'ih', 'ou'];
 const smoothedBandRMS = new Float32Array(5);
 let hasIncomingRms = false;
+/** Độ mở miệng theo nhịp tiếng nói do bridge đo; `null` khi nguồn âm không cho đọc miền thời gian. */
+let incomingOpening: number | null = null;
 let proceduralLipSyncActive = false;
 let proceduralLipTime = 0;
 
@@ -1271,6 +1275,15 @@ function updateFaceLife(delta: number) {
     vrm.expressionManager,
   );
   holdBackClashing(vrm.expressionManager, mood.lingering());
+  // Đang nghe, nghĩ, chờ xác nhận thì mặt tâm trạng nhường; lớp này ghi sau mọi lớp mặt khác.
+  const signals = director.memory().signals;
+  const talking = signals.speaking || isAudioActive || proceduralLipSyncActive;
+  stateFaceYield.update(
+    delta,
+    !talking && !faceTrackingActive && Boolean(signals.thinking || signals.listening || signals.pending),
+    vrm?.expressionManager,
+    talking ? 0 : (lastBehaviorSample?.browRaise ?? 0),
+  );
 }
 
 function updateEyeSaccades(delta: number) {
@@ -1343,7 +1356,10 @@ function updateSpringLookAt(delta: number) {
   currentPitch = eyes.pitchDeg;
   if (eyes.blink) naturalBlink.requestContextualBlink(0);
 
-  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + faceLife.glanceDeg();
+  // Đang nghe, chờ xác nhận thì mắt không liếc chơi đi chỗ khác.
+  const { listening, pending } = director.memory().signals;
+  const glance = listening || pending ? 0 : faceLife.glanceDeg();
+  const finalYaw = clipDrivesHead ? currentYaw : currentYaw + saccadeYaw + glance;
   const finalPitch = clipDrivesHead ? currentPitch : currentPitch + saccadePitch;
   vrm.lookAt.applier.applyYawPitch(finalYaw, finalPitch);
 }
@@ -1369,6 +1385,7 @@ function updateAudioLipSync(delta: number) {
     }
 
     applyPhonemeVisemeToBands(values, BAND_EXPRESSIONS, phonemeViseme);
+    if (incomingOpening !== null) limitMouthOpening(values, incomingOpening);
 
     for (let band = 0; band < BAND_EXPRESSIONS.length; band++) {
       const expr = BAND_EXPRESSIONS[band] as LipSyncExpressionName;
@@ -1575,7 +1592,7 @@ function renderLoop(now: number) {
     resetUpperBodyRestPose(vrm);
 
     // Step 2: Base pose evaluation (retargeted clip + procedural fallback + FootPlantIK)
-    animation.setIdleMood?.(mood.lingering());
+    animation.setIdleMood?.(director.idleMood());
     animation.update(vrm, delta);
 
     // Step 3: Locomotion upper-body procedural layer (motionWeight > 0; clip wins on spine)
@@ -2361,6 +2378,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'SET_PENDING': {
       director.signals({ pending: msg.active });
+      conversationalBehavior.setPending(msg.active);
       break;
     }
 
@@ -2587,6 +2605,7 @@ workerScope.onmessage = async (e: MessageEvent<AvatarWorkerInbound>) => {
 
     case 'AUDIO_RMS': {
       hasIncomingRms = true;
+      incomingOpening = typeof msg.opening === 'number' && Number.isFinite(msg.opening) ? msg.opening : null;
       let peakRms = 0;
       for (let i = 0; i < 5 && i < msg.bands.length; i++) {
         const raw = msg.bands[i];

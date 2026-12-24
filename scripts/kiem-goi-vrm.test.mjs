@@ -21,7 +21,7 @@ const envSach = () => {
 };
 const chay = (args, them = {}) =>
   spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...envSach(), ...them } });
-const choPhep = { 'bellatrix-0.2.6.vrm': sha('dung') };
+const choPhep = { 'bellatrix-0.2.7.vrm': sha('dung') };
 
 function kho(files) {
   const goc = fs.mkdtempSync(path.join(os.tmpdir(), 'kiem-vrm-'));
@@ -33,7 +33,7 @@ function kho(files) {
 }
 
 test('đúng tên đúng băm thì đạt; không có thư mục nào cũng đạt', () => {
-  const goc = kho({ 'liva-ui/public/models/vrm/bellatrix-0.2.6.vrm': 'dung' });
+  const goc = kho({ 'liva-ui/public/models/vrm/bellatrix-0.2.7.vrm': 'dung' });
   assert.deepEqual(kiemGoiVrm(goc, { choPhep }).loi, []);
   assert.equal(kiemGoiVrm(goc, { choPhep }).dat.length, 1);
   assert.deepEqual(kiemGoiVrm(kho({}), { choPhep }).loi, []);
@@ -41,8 +41,8 @@ test('đúng tên đúng băm thì đạt; không có thư mục nào cũng đ�
 
 test('đúng tên sai băm bị chặn, ở cả public lẫn dist', () => {
   const goc = kho({
-    'liva-ui/public/models/vrm/bellatrix-0.2.6.vrm': 'khac',
-    'liva-ui/dist/models/vrm/bellatrix-0.2.6.vrm': 'khac',
+    'liva-ui/public/models/vrm/bellatrix-0.2.7.vrm': 'khac',
+    'liva-ui/dist/models/vrm/bellatrix-0.2.7.vrm': 'khac',
   });
   const { loi } = kiemGoiVrm(goc, { choPhep });
   assert.equal(loi.length, 2);
@@ -58,16 +58,16 @@ test('tệp ngoài danh sách (kể cả đuôi viết hoa) bị chặn', () => 
 });
 
 test('symlink tệp, thư mục con hay chính thư mục đóng gói đều bị chặn', { skip: process.platform === 'win32' }, () => {
-  const ngoai = kho({ 'm/bellatrix-0.2.6.vrm': 'dung' });
+  const ngoai = kho({ 'm/bellatrix-0.2.7.vrm': 'dung' });
   const goc = kho({ 'liva-ui/public/models/x.txt': 'x' });
-  fs.symlinkSync(path.join(ngoai, 'm/bellatrix-0.2.6.vrm'), path.join(goc, 'liva-ui/public/models/bellatrix-0.2.6.vrm'));
+  fs.symlinkSync(path.join(ngoai, 'm/bellatrix-0.2.7.vrm'), path.join(goc, 'liva-ui/public/models/bellatrix-0.2.7.vrm'));
   fs.symlinkSync(path.join(ngoai, 'm'), path.join(goc, 'liva-ui/public/vrm'));
   fs.symlinkSync(path.join(ngoai, 'm'), path.join(goc, 'liva-ui/dist'));
   assert.equal(kiemGoiVrm(goc, { choPhep }).loi.length, 3);
 });
 
 test('chạy như lệnh: thoát 1 khi sai, 0 khi sạch', () => {
-  const xau = kho({ 'liva-ui/public/models/vrm/bellatrix-0.2.6.vrm': 'khong phai ban that' });
+  const xau = kho({ 'liva-ui/public/models/vrm/bellatrix-0.2.7.vrm': 'khong phai ban that' });
   const r = chay([xau]);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /CHẶN đóng gói/);
@@ -82,9 +82,9 @@ test('chế độ chặt không thấy tệp nào: chỉ cảnh báo, thoát 0',
 test('--phai-co: thiếu bản mặc định thì thoát 1 và chỉ chỗ đặt; có đúng tệp thì 0', () => {
   const r = chay(['--phai-co', kho({})]);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /đặt tệp đúng sha256 vào .*liva-ui.public.models.vrm.bellatrix-0\.2\.6\.vrm/);
+  assert.match(r.stderr, /đặt tệp đúng sha256 vào .*liva-ui.public.models.vrm.bellatrix-0\.2\.7\.vrm/);
   // Chỉ có ở dist, hoặc đúng tên sai băm ở đúng chỗ, đều không tính là có.
-  assert.equal(chay(['--phai-co', kho({ 'liva-ui/public/models/vrm/bellatrix-0.2.6.vrm': 'x' })]).status, 1);
+  assert.equal(chay(['--phai-co', kho({ 'liva-ui/public/models/vrm/bellatrix-0.2.7.vrm': 'x' })]).status, 1);
   const goc = kho({ [TEP_BAT_BUOC]: 'dung' });
   const dat = kiemGoiVrm(goc, { choPhep }).dat;
   assert.deepEqual(dat, [path.join(goc, TEP_BAT_BUOC)]);

@@ -13,10 +13,10 @@ import {
   type RetargetedPositionTrack,
   type Vector3Tuple,
 } from "./mixamoRetarget";
-import { extractVrmaChannels } from "../utils/avatarVrmaChannels";
-import { computeAvatarArmRestPose } from "../utils/avatarArmRest";
+import { extractVrmaChannels, closeClipMouth, MOUTH_CEILINGS, MOUTH_KEPT_CLIPS } from "../utils/avatarVrmaChannels";
+import { computeAvatarArmRestPose, measureHipSides, measureMouthGap } from "../utils/avatarArmRest";
 import {
-  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, type HandRig,
+  AUTHORED_ON_REFERENCE, AUTHORING_RIG, buildHandRig, readVrmaRig, retargetHandsToBody, spreadArms, fitHandsToHips, fitHandToMouth, MOUTH_COVERS, isAuthoringBody, HIP_RESTS, type HandRig,
 } from "../utils/avatarHandRetarget";
 import { limitClipArms } from "../utils/avatarArmLimits";
 
@@ -224,6 +224,20 @@ function hangAngleOf(targetVrm: VRM): number | undefined {
   return hangAngles.get(targetVrm);
 }
 
+/** `tayHongRa`, `tayHongCao` của thân: một số cho cả hai tay, hoặc `[trái, phải]`. */
+function perSide(value: unknown): number | [number, number] {
+  const meters = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  return Array.isArray(value) ? [meters(value[0]), meters(value[1])] : meters(value);
+}
+
+const mouthGaps = new WeakMap<object, ReturnType<typeof measureMouthGap>>();
+
+/** Phép đo tay che miệng của thân này: quét lưới một lần, mọi clip che miệng dùng chung. */
+function mouthGapOf(targetVrm: VRM): ReturnType<typeof measureMouthGap> {
+  if (!mouthGaps.has(targetVrm)) mouthGaps.set(targetVrm, measureMouthGap(targetVrm));
+  return mouthGaps.get(targetVrm) ?? null;
+}
+
 /**
  * Giữ chỗ chạm mặt/ngực của clip trên thân đích. Khung nguồn: thân dựng cho clip `lyra_*` của dự án,
  * còn lại lấy khung trong tệp. Không đọc được khung nguồn hay đích thì để nguyên góc khớp.
@@ -236,7 +250,32 @@ export function adaptClipToBody(clip: RetargetedClip, targetVrm: VRM, fileJson?:
   const vrm0 = targetVrm.meta?.metaVersion === "0";
   const rig = rest && buildHandRig(rest, vrm0);
   if (!rig || !source) return clip;
-  return retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
+  const retargeted = retargetHandsToBody(clip, rig, { source, hangAngle: hangAngleOf(targetVrm), vrm0 });
+  // Khai báo riêng của nhân vật trong `scenes[0].extras`; không khai thì giữ nguyên clip.
+  const own = (targetVrm.scene as { userData?: { dangTay?: unknown; tayTuaHong?: unknown; tayHongRa?: unknown; khuyuHongRa?: unknown; tayHongCao?: unknown } } | undefined)?.userData;
+  let adapted = spreadArms(retargeted, rig, Number(own?.dangTay) || 0, vrm0);
+  if (MOUTH_COVERS.has(clip.name) && !isAuthoringBody(rig)) {
+    try {
+      const gapOf = mouthGapOf(targetVrm);
+      if (gapOf) adapted = fitHandToMouth(adapted, rig, gapOf, vrm0);
+    } catch {
+      // Lưới hay rig lạ không đo được thì tay giữ chỗ cũ.
+    }
+  }
+  const hipRest = HIP_RESTS[clip.name];
+  if (!hipRest || (hipRest.declaredOnly && !own?.tayTuaHong)) return adapted;
+  return fitHandsToHips(adapted, rig, (pose) => {
+    try {
+      return measureHipSides(targetVrm, pose);
+    } catch {
+      // Lưới hay rig lạ không đo được thì giữ clip, clip vẫn phải nạp.
+      return null;
+    }
+  }, vrm0, hipRest, {
+    out: perSide(own?.tayHongRa),
+    elbow: Number(own?.khuyuHongRa) || 0,
+    raise: perSide(own?.tayHongCao),
+  });
 }
 
 /** Chặn cổ tay, cẳng tay, khuỷu trong giới hạn người (sau khi đã đặt lại tay theo thân). */
@@ -270,7 +309,11 @@ export function extractVrmaRetargetedClip(
     targetVrm,
   ) as unknown as VrmaAnimationClipLike;
   const clip = adaptClipToBody(vrmAnimationClipToRetargetedClip(animationClip, targetVrm, clipName), targetVrm, fileJson);
-  return limitClipToJoints(clip, targetVrm);
+  const aux = clip.auxChannels;
+  if (!aux || MOUTH_KEPT_CLIPS.has(clip.name)) return limitClipToJoints(clip, targetVrm);
+  const manager = targetVrm.expressionManager as { getExpression?: (name: string) => unknown } | undefined;
+  const auxChannels = closeClipMouth(aux, (name) => !!manager?.getExpression?.(name), MOUTH_CEILINGS[clip.name]);
+  return limitClipToJoints({ ...clip, auxChannels }, targetVrm);
 }
 
 function resolveClipName(pathHint?: string, gltf?: GltfSceneResult): string {
