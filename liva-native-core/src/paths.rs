@@ -23,13 +23,28 @@ pub fn config_file_path() -> std::path::PathBuf {
     data_dir().join(CONFIG_FILE_NAME)
 }
 
+fn non_empty_env_path(var_name: &str) -> Option<std::path::PathBuf> {
+    let raw = std::env::var_os(var_name)?;
+    if let Some(s) = raw.to_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return Some(std::path::PathBuf::from(trimmed));
+    }
+    (!raw.is_empty()).then(|| std::path::PathBuf::from(raw))
+}
+
 /// Thư mục dữ liệu ghi được, không phụ thuộc working directory.
 ///
-/// Trong cây nguồn, ưu tiên thư mục chứa `data/liva-config.json`. Bản đóng gói
-/// dùng `%LOCALAPPDATA%\com.liva.cognitive-os\data` (macOS:
-/// `~/Library/Application Support/com.liva.cognitive-os/data`), trừ khi
-/// `LIVA_HOME` đặt một neo rõ ràng hoặc dữ liệu thật vẫn còn ở neo cũ.
+/// Ưu tiên tuyệt đối biến môi trường `LIVA_HOME` khi được đặt tường minh (LD25-04).
+/// Khi không có `LIVA_HOME`, trong cây nguồn ưu tiên thư mục chứa `data/liva-config.json`,
+/// còn bản đóng gói dùng `%LOCALAPPDATA%\com.liva.cognitive-os\data` (macOS:
+/// `~/Library/Application Support/com.liva.cognitive-os/data`; Linux: XDG/HOME).
 pub fn data_dir() -> std::path::PathBuf {
+    if let Some(home) = non_empty_env_path("LIVA_HOME") {
+        return home.join("data");
+    }
     for prefix in ["", "..", "../.."] {
         let candidate = std::path::Path::new(prefix).join(CONFIG_REL_PATH);
         if candidate.exists()
@@ -52,13 +67,11 @@ pub fn default_database_path() -> std::path::PathBuf {
         .join("structured_memory.sqlite")
 }
 
-/// Đường dẫn database đang hiệu lực: ưu tiên `LIVA_DB_PATH` (nếu khác rỗng),
+/// Đường dẫn database đang hiệu lực: ưu tiên `LIVA_DB_PATH` (nếu khác rỗng/khoảng trắng),
 /// ngược lại dùng [`default_database_path`].
 pub fn database_path() -> std::path::PathBuf {
-    if let Some(env_path) = std::env::var_os("LIVA_DB_PATH")
-        && !env_path.is_empty()
-    {
-        return std::path::PathBuf::from(env_path);
+    if let Some(env_path) = non_empty_env_path("LIVA_DB_PATH") {
+        return env_path;
     }
     default_database_path()
 }
@@ -96,21 +109,37 @@ fn mac_app_support_dir(home: Option<&std::path::Path>) -> Option<std::path::Path
     )
 }
 
+/// Gốc dữ liệu khi không có `LOCALAPPDATA`. macOS bỏ qua `xdg` và không bao giờ rơi
+/// về `~/.local/share`: dữ liệu phải nằm cùng chỗ với `app_local_data_dir` của Tauri.
+fn unix_home_dir(
+    mac: bool,
+    home: Option<std::path::PathBuf>,
+    xdg: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    if mac {
+        return mac_app_support_dir(home.as_deref());
+    }
+    xdg.or_else(|| home.map(|h| h.join(".local").join("share")))
+        .map(|goc| goc.join(APP_DATA_DIR_NAME))
+}
+
 /// Gốc dữ liệu người dùng: `LIVA_HOME` → neo mới → neo cũ → neo mới trống.
 ///
-/// Không có `LOCALAPPDATA` thì macOS dùng [`mac_app_support_dir`]; Linux trả
-/// `None` như trước (thiết bị cốc đặt đường dẫn rõ ràng khi triển khai).
+/// Không có `LOCALAPPDATA` thì macOS dùng [`mac_app_support_dir`], Unix khác dùng
+/// `XDG_DATA_HOME` rồi `~/.local/share`; Windows trả `None`. Biến rỗng coi như không đặt.
 pub fn user_home_dir() -> Option<std::path::PathBuf> {
-    if let Some(h) = std::env::var_os("LIVA_HOME")
-        && !h.is_empty()
-    {
-        return Some(std::path::PathBuf::from(h));
+    if let Some(h) = non_empty_env_path("LIVA_HOME") {
+        return Some(h);
     }
-    let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) else {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        return cfg!(target_os = "macos")
-            .then(|| mac_app_support_dir(home.as_deref()))
-            .flatten();
+    let Some(local) = non_empty_env_path("LOCALAPPDATA") else {
+        if cfg!(windows) {
+            return None;
+        }
+        return unix_home_dir(
+            cfg!(target_os = "macos"),
+            non_empty_env_path("HOME"),
+            non_empty_env_path("XDG_DATA_HOME"),
+        );
     };
     let moi = local.join(APP_DATA_DIR_NAME);
     if co_du_lieu_nguoi_dung(&moi) {
@@ -197,15 +226,20 @@ pub fn resource_candidate_paths(
 }
 
 /// Resolve đường dẫn tương đối của repo từ mọi entry point và bản cài.
-/// Đường dẫn tuyệt đối đi qua nguyên vẹn.
+/// Đường dẫn tuyệt đối đi qua nguyên vẹn; chuỗi rỗng/khoảng trắng trả `PathBuf::new()`
+/// thay vì trỏ về thư mục cha `".."` (LD25-03).
 pub fn resolve_resource_path(rel: &str) -> std::path::PathBuf {
-    let raw = std::path::Path::new(rel);
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return std::path::PathBuf::new();
+    }
+    let raw = std::path::Path::new(trimmed);
     if raw.is_absolute() {
         return raw.to_path_buf();
     }
     let user_root = resource_write_root();
     let exe = exe_dir();
-    for candidate in resource_candidate_paths(rel, Some(&user_root), exe.as_deref()) {
+    for candidate in resource_candidate_paths(trimmed, Some(&user_root), exe.as_deref()) {
         if candidate.exists() {
             return candidate;
         }
@@ -268,6 +302,29 @@ mod mac_app_support_tests {
             None
         );
         assert_eq!(mac_app_support_dir(Some(std::path::Path::new(""))), None);
+    }
+
+    #[test]
+    fn mac_khong_roi_ve_local_share_con_linux_theo_xdg_roi_home() {
+        let home = std::env::temp_dir().join("nha");
+        let xdg = std::env::temp_dir().join("xdg");
+        let app_support = home.join("Library/Application Support/com.liva.cognitive-os");
+        for x in [None, Some(xdg.clone())] {
+            assert_eq!(
+                unix_home_dir(true, Some(home.clone()), x),
+                Some(app_support.clone())
+            );
+        }
+        assert_eq!(unix_home_dir(true, None, Some(xdg.clone())), None);
+        assert_eq!(
+            unix_home_dir(false, Some(home.clone()), Some(xdg.clone())),
+            Some(xdg.join("com.liva.cognitive-os"))
+        );
+        assert_eq!(
+            unix_home_dir(false, Some(home.clone()), None),
+            Some(home.join(".local/share/com.liva.cognitive-os"))
+        );
+        assert_eq!(unix_home_dir(false, None, None), None);
     }
 }
 
@@ -844,5 +901,76 @@ mod mmproj_path_tests {
             }
         });
         assert_eq!(configured_mmproj_path_from_config(&cfg), None);
+    }
+
+    #[test]
+    fn ld25_03_resolve_resource_path_empty_and_whitespace_must_not_return_parent_dir() {
+        let empty = resolve_resource_path("");
+        assert_ne!(
+            empty,
+            std::path::Path::new(".."),
+            "resolve_resource_path(\"\") không được trả về thư mục cha '..'"
+        );
+        let blank = resolve_resource_path("   ");
+        assert_ne!(
+            blank,
+            std::path::Path::new(".."),
+            "resolve_resource_path(\"   \") không được trả về thư mục cha '..'"
+        );
+    }
+
+    #[test]
+    fn ld25_03_database_path_ignores_whitespace_only_env() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct RestoreEnv(&'static str, Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.1 {
+                        Some(v) => std::env::set_var(self.0, v),
+                        None => std::env::remove_var(self.0),
+                    }
+                }
+            }
+        }
+        let prev = std::env::var_os("LIVA_DB_PATH");
+        let _restore = RestoreEnv("LIVA_DB_PATH", prev);
+        unsafe {
+            std::env::set_var("LIVA_DB_PATH", "   \t ");
+        }
+        assert_eq!(
+            database_path(),
+            default_database_path(),
+            "LIVA_DB_PATH chỉ gồm khoảng trắng phải rơi về default_database_path()"
+        );
+    }
+
+    #[test]
+    fn ld25_04_data_dir_honors_explicit_liva_home_over_cwd_config() {
+        static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct RestoreEnv(&'static str, Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.1 {
+                        Some(v) => std::env::set_var(self.0, v),
+                        None => std::env::remove_var(self.0),
+                    }
+                }
+            }
+        }
+        let prev = std::env::var_os("LIVA_HOME");
+        let _restore = RestoreEnv("LIVA_HOME", prev);
+        let isolated = tempfile::tempdir().expect("isolated LIVA_HOME");
+        unsafe {
+            std::env::set_var("LIVA_HOME", isolated.path());
+        }
+        assert_eq!(
+            data_dir(),
+            isolated.path().join("data"),
+            "LIVA_HOME đặt tường minh phải thắng vòng dò CWD/.. trong data_dir()"
+        );
     }
 }
