@@ -51,6 +51,8 @@ impl EchoLevel {
     const MIN_BLOCKS: usize = 2;
     /// Khoảng loa phát nhỏ hơn chừng này (-46 dBFS) thì không đủ để kết luận.
     const MIN_RENDER_POWER: f64 = 2.5e-5;
+    /// Mic nhỏ hơn chừng này (-100 dBFS) là đang bị tắt câm: không nghe được gì nên không nói lên mức vọng.
+    const MIN_MIC_POWER: f64 = 1e-10;
     /// Dưới mức này coi như mic không có vọng.
     const NO_ECHO_DB: f64 = -40.0;
 
@@ -65,8 +67,10 @@ impl EchoLevel {
         let block = (self.render_energy, self.mic_energy);
         // Vọng tới mic trễ, có khi vài trăm mili giây: so loa của một khoảng với mic của khoảng đó và
         // khoảng kế tiếp.
+        let samples = (self.frames * FRAME_SIZE) as f64;
         if let Some((render, mic)) = self.previous.replace(block)
-            && render > Self::MIN_RENDER_POWER * (self.frames * FRAME_SIZE) as f64
+            && render > Self::MIN_RENDER_POWER * samples
+            && mic.min(block.1) > Self::MIN_MIC_POWER * samples
         {
             self.ratios.push_back((mic + block.1) / render);
             if self.ratios.len() > Self::BLOCKS {
@@ -1054,6 +1058,24 @@ mod tests {
                 aec.process_capture(&mic).expect("process_capture");
             }
             assert_eq!(aec.echo_level.no_echo(), bypassed, "{before} rồi {after}");
+        }
+    }
+
+    /// Micro bị tắt câm lúc Lyra đang nói ra loa: tắt câm không có nghĩa là không có vọng, nên bật lại thì
+    /// vẫn khử ngay từ khung đầu.
+    #[test]
+    fn muted_mic_says_nothing_about_echo() {
+        let mut aec = SelfEchoCanceller::new();
+        let mut noise = noise(0x0BAD_CAFE);
+        for frame in 0..600usize {
+            let render: Vec<f32> = (0..FRAME_SIZE).map(|_| 0.3 * noise()).collect();
+            let mic: Vec<f32> = render
+                .iter()
+                .map(|x| if frame < 420 { 0.0 } else { 0.3 * x })
+                .collect();
+            aec.push_render(&render, SAMPLE_RATE);
+            aec.process_capture(&mic).expect("process_capture");
+            assert!(!aec.echo_level.no_echo(), "khung {frame}");
         }
     }
 

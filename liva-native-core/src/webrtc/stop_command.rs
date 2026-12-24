@@ -272,12 +272,6 @@ pub fn is_stop_call(transcript: &str) -> bool {
         && words.iter().all(|w| STOP.contains(w) || TAIL.contains(w)))
 }
 
-/// Lệnh dừng chép ra đúng chữ, không tính các chữ nghe lệch. Dùng cho tiếng mic chưa khử vọng, vì ở đó
-/// còn lẫn tiếng Lyra.
-pub fn is_exact_stop_command(transcript: &str) -> bool {
-    classify(transcript) == StopCheck::Command || is_stop_call(transcript)
-}
-
 /// Kiểm tra một câu đã chuẩn hoá có khớp tập đóng tiếng đệm K40 + N35 `BACKCHANNELS` không.
 /// Luôn từ chối nếu câu thuộc lệnh dừng.
 pub fn is_k40_filler(transcript: &str) -> bool {

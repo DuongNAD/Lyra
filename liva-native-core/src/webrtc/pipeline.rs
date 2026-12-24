@@ -585,14 +585,14 @@ fn pad_for_stt(audio: &[f32]) -> Vec<f32> {
 }
 
 /// Khử vọng hay làm méo chữ "dừng" ngắn. `heard` chưa phải lệnh dừng thì nghe lại đúng đoạn đó từ tiếng
-/// mic gốc `raw`. Tiếng gốc còn lẫn tiếng Lyra nên phải ra đúng chữ, và trùng câu Lyra đang nói thì bỏ.
+/// mic gốc `raw`. Tiếng gốc còn lẫn tiếng Lyra nên trùng câu Lyra đang nói thì bỏ.
 fn hear_stop_again(
     heard: Option<String>,
     raw: Option<Vec<f32>>,
     spoken: &[String],
     hear: impl FnOnce(&[f32]) -> Result<Option<String>, String>,
 ) -> Option<String> {
-    use super::stop_command::{echoes_spoken, is_exact_stop_command, is_short_stop_command};
+    use super::stop_command::{echoes_spoken, is_short_stop_command};
     if heard.as_deref().is_some_and(is_short_stop_command) {
         return heard;
     }
@@ -600,7 +600,7 @@ fn hear_stop_again(
         return heard;
     };
     match hear(&raw) {
-        Ok(Some(text)) if is_exact_stop_command(&text) && !echoes_spoken(&text, spoken) => {
+        Ok(Some(text)) if is_short_stop_command(&text) && !echoes_spoken(&text, spoken) => {
             info!("[StopCommand] Stop command heard in the raw microphone audio.");
             Some(text)
         }

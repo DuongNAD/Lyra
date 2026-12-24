@@ -152,14 +152,16 @@ async fn stop_word_matching_spoken_clause_is_treated_as_echo() {
     assert_eq!(handle.state(), PipelineState::TtsSpeaking);
 }
 
-/// Khử vọng làm méo chữ: nghe lại từ tiếng mic gốc. Tiếng gốc còn lẫn tiếng Lyra nên phải đúng chữ, và
-/// trùng câu Lyra đang nói thì bỏ.
+/// Khử vọng làm méo chữ: nghe lại từ tiếng mic gốc. Tiếng gốc còn lẫn tiếng Lyra nên trùng câu Lyra đang
+/// nói thì bỏ, kể cả chữ nghe lệch.
 #[tokio::test]
 async fn garbled_stop_word_is_heard_again_from_the_raw_mic() {
     for (raw_text, spoken, interrupts) in [
         ("Dừng.", "Hà Nội có lịch sử lâu đời.", true),
-        ("rừng", "Hà Nội có lịch sử lâu đời.", false),
+        ("Rừng.", "Hà Nội có lịch sử lâu đời.", true),
+        ("Vâng.", "Hà Nội có lịch sử lâu đời.", false),
         ("Dừng.", "Mình sẽ dừng ở đây nhé.", false),
+        ("Rừng.", "Cúc Phương là rừng lâu đời.", false),
     ] {
         let stt: StopStt = Arc::new(move |audio| {
             let raw = audio.iter().any(|s| (s - 0.4).abs() < 1e-4);
