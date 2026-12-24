@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mute;
 pub mod offline_command;
 pub mod offline_mode;
+pub mod outfit;
 pub mod pairing_clap;
 pub mod protocol;
 pub mod session_audio;
@@ -479,6 +480,7 @@ impl BridgeServer {
             }
         };
         let mic_mute = std::sync::Arc::new(MicMuteState::new(initial_mic_muted));
+        let outfit_memory = std::sync::Arc::new(outfit::OutfitMemory::load(store.clone()));
 
         let initial_status = match store.load_paired_server()? {
             Some(rec) => BridgeControlEvent::Status {
@@ -571,6 +573,7 @@ impl BridgeServer {
             wake_status_rx,
             pairing_gate.clone(),
             std::sync::Arc::clone(&page_emotion),
+            outfit_memory,
         )
         .await?;
 

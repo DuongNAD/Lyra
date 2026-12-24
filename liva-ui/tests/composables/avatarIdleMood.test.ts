@@ -81,7 +81,7 @@ describe('dáng đứng chờ theo tâm trạng', () => {
   it('cả worker lẫn engine dự phòng đều đưa tâm trạng vào trước khi tính tư thế', () => {
     for (const f of ['src/workers/avatarWorker.ts', 'src/composables/use3DModel.ts']) {
       const src = readFileSync(resolve(__dirname, '../..', f), 'utf8');
-      expect(src).toMatch(/setIdleMood\?\.\(mood\.lingering\(\)\);\s+animation\.update\(/);
+      expect(src).toMatch(/setIdleMood\?\.\(director\.idleMood\(\)\);\s+animation\.update\(/);
     }
   });
 });

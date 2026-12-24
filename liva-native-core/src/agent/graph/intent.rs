@@ -543,6 +543,98 @@ fn chon_noi(text: &str, nghe_nham: bool) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Động từ của câu bảo thay đồ. Bộ nghe hay chép "đổi" thành "nổi"; "trở lại đồ cũ", "quay về đồ cũ".
+const TU_DOI_DO: [&str; 6] = ["mặc", "đổi", "nổi", "thay", "trở", "quay"];
+
+/// Từ được đứng trước [`TU_DOI_DO`] trong câu bảo Lyra thay đồ. Có từ ngoài bảng thì câu đang kể chuyện
+/// khác ("hôm qua mẹ mặc áo dài", "nhắc tôi thay bộ lọc"). Tên Lyra có cả các kiểu nghe nhầm.
+#[rustfmt::skip]
+const TU_TRUOC_DOI_DO: [&str; 60] = [
+    "lyra", "laira", "lai", "lay", "lại", "ra", "lyla", "em", "bạn", "cậu", "hey", "hây", "ê", "này", "nào", "à", "ừ",
+    "ờ", "ok", "oke", "okay", "được", "rồi", "vậy", "thế", "thôi", "giờ", "bây", "hãy", "thử", "đi",
+    "lên", "luôn", "giúp", "hộ", "cho", "xem", "nhìn", "thấy", "muốn", "thích", "có", "thể", "hôm", "nay",
+    "sắp", "tới", "đến", "trời", "lạnh", "noel", "nô", "en", "giáng", "sinh", "tôi", "mình", "tớ", "anh",
+    "là",
+];
+
+const NGUOI_NOI: [&str; 4] = ["tôi", "mình", "tớ", "anh"];
+
+/// Từ được chen giữa động từ và tên món đồ: "đổi lại sang bộ…", "mặc thử cho mình xem cái áo…".
+const TU_CHEN_TRUOC_DO: [&str; 14] = [
+    "lại", "thử", "cái", "luôn", "sang", "qua", "về", "thành", "cho", "tôi", "mình", "xem", "một",
+    "chiếc",
+];
+
+const MON_DO: [&str; 9] = [
+    "đồ", "bộ", "áo", "váy", "đầm", "quần", "trang", "hoodie", "parka",
+];
+
+/// "Đổi bộ nhớ", "thay đồ ăn", "quay lại bộ phim" không phải thay quần áo.
+#[rustfmt::skip]
+const KHONG_PHAI_MON_DO: [&str; 30] = [
+    "nhớ", "lọc", "nguồn", "sạc", "phận", "máy", "gõ", "phát", "chuyển", "xử", "vi", "mã", "ăn", "uống",
+    "chơi", "họa", "hoạ", "thị", "án", "đạc", "vật", "dùng", "web", "chủ",
+    "phim", "truyện", "sách", "ảnh", "bài", "tranh",
+];
+
+/// Có một trong các từ này thì câu đang hỏi hoặc đang kể, không phải bảo.
+const TU_HOI_KE_DOI_DO: [&str; 13] = [
+    "gì", "sao", "mấy", "bao", "chưa", "đâu", "ai", "hay", "hơn", "xong", "hả", "ư", "đừng",
+];
+
+/// Câu bảo Lyra thay trang phục: `Some(phần tả bộ đồ)`, ví dụ "đồ noel đi".
+///
+/// Đi đường nhanh cùng lý do với [`Intent::OsControl`], nhưng không nằm trong [`route_intent`]: câu này
+/// chỉ có nghĩa khi có cốc biết thay đồ đang nối, còn không thì phải rơi về Chat như cũ.
+pub(crate) fn tach_doi_do(text: &str) -> Option<String> {
+    let tokens = tokenize(text);
+    // Gọi tên xong mới tới lệnh: "Lai ra ơi, …" (tên bị nghe thành đủ kiểu).
+    let dau = tokens.iter().rposition(|t| t == "ơi").map_or(0, |i| i + 1);
+    let tu = &tokens[dau..];
+    if tu.len() > 20 || TU_HOI_KE_DOI_DO.iter().any(|t| has_word(tu, t)) {
+        return None;
+    }
+    let nho_va = has_phrase(tu, &["được", "không"]) || has_phrase(tu, &["có", "thể"]);
+    if has_word(tu, "không") && !nho_va {
+        return None;
+    }
+
+    let mon_sau = |i: usize| {
+        let mon = (i + 1..tu.len()).find(|&k| !TU_CHEN_TRUOC_DO.contains(&tu[k].as_str()))?;
+        let ke = tu.get(mon + 1).map_or("", String::as_str);
+        let la_do = MON_DO.contains(&tu[mon].as_str())
+            && !KHONG_PHAI_MON_DO.contains(&ke)
+            && (tu[mon] != "trang" || ke == "phục");
+        la_do.then_some(mon)
+    };
+    let (lenh, mon) = (0..tu.len())
+        .filter(|&i| TU_DOI_DO.contains(&tu[i].as_str()))
+        .find_map(|i| mon_sau(i).map(|mon| (i, mon)))?;
+
+    let truoc = &tu[..lenh];
+    if !truoc.iter().all(|t| TU_TRUOC_DOI_DO.contains(&t.as_str())) {
+        return None;
+    }
+    // "Tôi đi thay đồ đây" nói về người nói; "tôi muốn em mặc…", "giúp tôi đổi đồ" thì bảo Lyra.
+    let ve_minh = (0..lenh).rfind(|&i| {
+        NGUOI_NOI.contains(&truoc[i].as_str())
+            && !(i > 0 && matches!(truoc[i - 1].as_str(), "giúp" | "hộ" | "cho"))
+    });
+    if ve_minh.is_some_and(|i| {
+        !truoc[i..]
+            .iter()
+            .any(|t| matches!(t.as_str(), "em" | "bạn" | "cậu" | "lyra" | "laira"))
+    }) {
+        return None;
+    }
+    // "Thay đồ rồi à": hỏi việc đã làm. "Bộ nào đẹp hơn": hỏi, còn "đổi đồ đi nào" thì bảo.
+    let duoi = &tu[mon..];
+    if has_word(duoi, "rồi") || duoi.iter().rev().skip(1).any(|t| t == "nào") {
+        return None;
+    }
+    Some(tu[lenh + 1..].join(" ").chars().take(80).collect())
+}
+
 /// Suy ý định từ câu của người dùng.
 ///
 /// # Vì sao không dùng `contains()`
@@ -697,6 +789,70 @@ pub fn route_intent(text: &str) -> Intent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cau_bao_thay_do_lay_dung_phan_ta_bo_do() {
+        for (cau, mong) in [
+            ("mặc đồ Noel đi", "đồ noel đi"),
+            ("Lai-ra ơi, mặc áo khoác đen vào", "áo khoác đen vào"),
+            ("đổi bộ khác đi nào", "bộ khác đi nào"),
+            ("Lyra thay đồ đi", "đồ đi"),
+            ("em mặc lại đồ cũ nhé", "lại đồ cũ nhé"),
+            ("đổi sang bộ đồ đua", "sang bộ đồ đua"),
+            (
+                "thôi đổi về trang phục thường ngày",
+                "về trang phục thường ngày",
+            ),
+            ("em có thể mặc đồ Noel không?", "đồ noel không"),
+            ("đổi đồ được không", "đồ được không"),
+            ("tôi muốn em mặc áo Noel", "áo noel"),
+            ("giúp mình đổi trang phục", "trang phục"),
+            ("trở lại đồ thường ngày nhé", "lại đồ thường ngày nhé"),
+            ("quay về bộ lúc nãy đi", "về bộ lúc nãy đi"),
+            // Chữ bộ nghe chép ra từ "Lai ra, mặc áo Noel", "đổi bộ khác đi".
+            ("Lay ra mặc áo nôen", "áo nôen"),
+            ("Nổi bộ khác đi.", "bộ khác đi"),
+            ("hôm nay Noel, mặc đồ Noel đi em", "đồ noel đi em"),
+            ("Lyra ơi giờ là Noel rồi mặc đồ Noel đi", "đồ noel đi"),
+            (
+                "mặc thử cái áo gió cho mình xem",
+                "thử cái áo gió cho mình xem",
+            ),
+        ] {
+            assert_eq!(tach_doi_do(cau).as_deref(), Some(mong), "{cau}");
+            assert_eq!(route_intent(cau), Intent::Chat, "{cau}");
+        }
+    }
+
+    #[test]
+    fn cau_ke_hoac_hoi_ve_quan_ao_khong_phai_lenh_thay_do() {
+        for cau in [
+            "hôm nay tôi nên mặc áo gì",
+            "tôi đi thay đồ đây",
+            "tôi muốn mặc áo khoác",
+            "mình vừa thay đồ xong",
+            "hôm qua mẹ mặc áo dài",
+            "mặc áo khoác có nóng không",
+            "em đang mặc bộ gì thế",
+            "sao em lại mặc áo khoác",
+            "đừng đổi đồ nữa",
+            "nhắc tôi thay bộ lọc nước",
+            "thay bộ lọc đi",
+            "đổi bộ nhớ sang 32 GB",
+            "đổi đồ ăn đi",
+            "đổi trang web khác đi",
+            "quay lại bộ phim hôm trước",
+            "trở lại trang trước đi",
+            "mặc kệ đi",
+            "mặc dù trời mưa",
+            "đổi giọng khác đi",
+            "bộ nào đẹp nhất",
+            "đổi đồ rồi à",
+            "mặc áo Noel hay áo khoác thì đẹp",
+        ] {
+            assert_eq!(tach_doi_do(cau), None, "{cau}");
+        }
+    }
 
     #[test]
     fn test_weather_intent_routing() {

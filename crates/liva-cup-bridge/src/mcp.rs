@@ -3,13 +3,13 @@
 //! Phương án C:
 //! - Cầu nối làm MCP Server JSON-RPC 2.0, đàm phán capability `mcp_2024_11_05` ở `HELLO`.
 //! - `cup_set_led` và `cup_get_status` (phần WLED) chạy thẳng từ cầu nối bằng HTTP LAN chống SSRF.
-//! - `cup_set_expression` và thông báo riêng tư camera (`camera_notice` / `capture_frame`) uỷ quyền
+//! - `cup_set_expression`, `cup_set_outfit` và thông báo riêng tư camera (`camera_notice` / `capture_frame`) uỷ quyền
 //!   xuống `cup.html` qua kênh WebSocket localhost (`mcp_ui_request` / `mcp_ui_response`).
 //! - `cup_take_photo` tắt cứng ở v1 (`camera_tool_enabled = false`, trả `-32601 TOOL_DISABLED_IN_V1`).
 //! - Giới hạn cứng 16 request in-flight (`-32001 CUP_MCP_BUSY`) và deadline từng tool dưới 30 s.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -51,6 +51,9 @@ pub const CUP_MCP_ERR_TOO_LARGE: i64 = -32002;
 pub const CUP_MCP_ERR_SHUTTER_CLOSED: i64 = -32003;
 pub const CUP_MCP_ERR_TIMEOUT: i64 = -32004;
 
+/// Trần độ dài câu tả bộ đồ (`cup_set_outfit`).
+pub const MAX_OUTFIT_REQUEST_CHARS: usize = 80;
+
 pub const EXPRESSION_ALLOWLIST: &[&str] =
     &["neutral", "happy", "angry", "sad", "relaxed", "surprised"];
 
@@ -79,6 +82,7 @@ pub enum UiBrokerError {
 /// Điều phối yêu cầu `mcp_ui_request` ↔ `mcp_ui_response` qua localhost WebSocket.
 pub struct UiMcpBroker {
     connected_ui_clients: AtomicUsize,
+    wardrobe: AtomicBool,
     req_seq: AtomicU64,
     pending: Mutex<HashMap<String, oneshot::Sender<UiMcpResponse>>>,
     downstream_tx: broadcast::Sender<DownstreamPacket>,
@@ -113,6 +117,7 @@ impl UiMcpBroker {
     pub fn new(downstream_tx: broadcast::Sender<DownstreamPacket>) -> Self {
         Self {
             connected_ui_clients: AtomicUsize::new(0),
+            wardrobe: AtomicBool::new(false),
             req_seq: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             downstream_tx,
@@ -124,6 +129,15 @@ impl UiMcpBroker {
         UiClientGuard {
             broker: Arc::clone(self),
         }
+    }
+
+    /// Trang vừa khai là biết thay đồ.
+    pub fn declare_wardrobe(&self) {
+        self.wardrobe.store(true, Ordering::SeqCst);
+    }
+
+    pub fn has_wardrobe(&self) -> bool {
+        self.wardrobe.load(Ordering::SeqCst)
     }
 
     pub fn connected_ui_count(&self) -> usize {
@@ -466,6 +480,7 @@ impl CupMcpServer {
         match tool_name {
             "cup_set_expression" => self.call_set_expression(id, &args).await,
             "cup_set_led" => self.call_set_led(id, &args).await,
+            "cup_set_outfit" => self.call_set_outfit(id, &args).await,
             "cup_get_status" => self.call_get_status(id, &args).await,
             "cup_take_photo" => self.call_take_photo(id, &args).await,
             unknown => jsonrpc_error(
@@ -557,23 +572,46 @@ impl CupMcpServer {
             "hold_ms": hold_ms,
         });
 
-        match self
-            .ui_broker
-            .request_ui(
-                "set_expression",
-                Some(ui_params),
-                self.config.ui_expression_timeout,
-            )
+        self.ask_page(id, "set_expression", ui_params).await
+    }
+
+    async fn call_set_outfit(&self, id: &Value, args: &serde_json::Map<String, Value>) -> Value {
+        if let Some(key) = args.keys().find(|key| key.as_str() != "outfit") {
+            return jsonrpc_error(
+                id.clone(),
+                JSONRPC_INVALID_PARAMS,
+                format!("tham số không hợp lệ cho cup_set_outfit: '{key}'"),
+            );
+        }
+        let outfit = args
+            .get("outfit")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= MAX_OUTFIT_REQUEST_CHARS)
+            .filter(|s| !s.contains(char::is_control));
+        let Some(outfit) = outfit else {
+            return jsonrpc_error(
+                id.clone(),
+                JSONRPC_INVALID_PARAMS,
+                format!("outfit phải là chuỗi 1..={MAX_OUTFIT_REQUEST_CHARS} ký tự"),
+            );
+        };
+        if self.ui_broker.connected_ui_count() > 0 && !self.ui_broker.has_wardrobe() {
+            return tool_err_text(id, "trang giao diện cốc đời cũ, chưa biết thay đồ");
+        }
+        self.ask_page(id, "set_outfit", json!({ "outfit": outfit }))
             .await
-        {
+    }
+
+    /// Uỷ quyền một hành động cho trang cốc và đổi kết quả thành phản hồi `tools/call`.
+    async fn ask_page(&self, id: &Value, action: &str, params: Value) -> Value {
+        let wait = self.config.ui_expression_timeout;
+        match self.ui_broker.request_ui(action, Some(params), wait).await {
             Ok(res) => tool_ok_json(id, &res),
             Err(UiBrokerError::Timeout) => jsonrpc_error(
                 id.clone(),
                 CUP_MCP_ERR_TIMEOUT,
-                format!(
-                    "MCP_TOOL_TIMEOUT: trang cốc không hồi âm sau {:?}",
-                    self.config.ui_expression_timeout
-                ),
+                format!("MCP_TOOL_TIMEOUT: trang cốc không hồi âm sau {wait:?}"),
             ),
             Err(UiBrokerError::NoUiConnected) => {
                 tool_err_text(id, "trang giao diện cốc chưa kết nối qua WebSocket")
@@ -657,6 +695,7 @@ impl CupMcpServer {
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| EXPRESSION_ALLOWLIST.contains(&s.as_str()));
         let active_expression = raw_expression.as_deref().unwrap_or("neutral");
+        let from_page = |key: &str| ui_snapshot.as_ref().and_then(|v| v.get(key));
 
         tool_ok_json(
             id,
@@ -664,6 +703,8 @@ impl CupMcpServer {
                 "ui_connected": ui_connected,
                 "sleeping": sleeping,
                 "active_expression": active_expression,
+                "outfit": from_page("outfit"),
+                "outfits": from_page("outfits"),
                 "mic_muted": self.mic_mute.is_muted(),
                 "wled_configured": self.wled.is_some(),
                 "wled_reachable": wled_reachable,
@@ -925,8 +966,24 @@ fn build_tools_list(camera_tool_enabled: bool) -> Vec<Value> {
             }
         }),
         json!({
+            "name": "cup_set_outfit",
+            "description": "Thay trang phục của nhân vật trên màn hình cốc.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["outfit"],
+                "properties": {
+                    "outfit": {
+                        "type": "string",
+                        "maxLength": MAX_OUTFIT_REQUEST_CHARS,
+                        "description": "Tên bộ đồ (ví dụ: Noel, áo khoác đen); \"khác\" để đổi sang bộ kế."
+                    }
+                }
+            }
+        }),
+        json!({
             "name": "cup_get_status",
-            "description": "Đọc trạng thái hiện tại của cốc (kết nối UI, ngủ, biểu cảm, trạng thái tắt mic, WLED, camera).",
+            "description": "Đọc trạng thái hiện tại của cốc (kết nối UI, ngủ, biểu cảm, trang phục đang mặc và các bộ có sẵn, trạng thái tắt mic, WLED, camera).",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

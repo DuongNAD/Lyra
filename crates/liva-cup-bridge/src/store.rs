@@ -18,10 +18,12 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::BridgeError;
+use crate::outfit::OutfitSelection;
 
 const IDENTITY_FILE_NAME: &str = "cup_identity.json";
 const PAIRED_SERVER_FILE_NAME: &str = "paired_server.json";
 const MIC_MUTE_FILE_NAME: &str = "mic_mute_state.json";
+const OUTFIT_FILE_NAME: &str = "outfit_state.json";
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 struct StoredIdentityJson {
@@ -248,6 +250,21 @@ impl BridgeStore {
         let payload = StoredMicMuteJson { mic_muted };
         let json_bytes = serde_json::to_vec_pretty(&payload)?;
         write_secret_file_atomic(&path, &json_bytes, true)
+    }
+
+    /// Nạp bộ đồ đang mặc từ `outfit_state.json` (chưa có tệp trả rỗng).
+    pub fn load_outfit_selection(&self) -> Result<OutfitSelection, BridgeError> {
+        let path = self.state_dir.join(OUTFIT_FILE_NAME);
+        if !path.exists() {
+            return Ok(OutfitSelection::new());
+        }
+        Ok(serde_json::from_slice(&fs::read(&path)?)?)
+    }
+
+    /// Lưu bộ đồ đang mặc nguyên tử xuống `outfit_state.json` với quyền `0600`.
+    pub fn save_outfit_selection(&self, selection: &OutfitSelection) -> Result<(), BridgeError> {
+        let path = self.state_dir.join(OUTFIT_FILE_NAME);
+        write_secret_file_atomic(&path, &serde_json::to_vec_pretty(selection)?, true)
     }
 }
 

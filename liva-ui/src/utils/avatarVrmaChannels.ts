@@ -760,8 +760,11 @@ export function blendVrmaExpressions(input: BlendVrmaExpressionsInput): BlendedV
   }
 
   // Model có hình cười riêng thì thay cho hình ghép, không chồng hai lớp.
+  // Clip tự đánh dấu chồng (`SMILE_STACK`) thì giữ cả hai theo đúng mức của kênh: bật/tắt làm khoé miệng giật.
+  const stacked = clamp01(clipSample?.expressions[SMILE_STACK] ?? 0);
+  delete weights[SMILE_STACK];
   if (input.hasExpression?.("smile_soft") && clipSample?.expressions.smile_soft !== undefined) {
-    weights.relaxed_mouth = 0;
+    weights.relaxed_mouth = (weights.relaxed_mouth ?? 0) * stacked;
   }
   if (input.hasExpression?.("smile_eyes") && (clipSample?.expressions.smile_eyes ?? 0) > 0) {
     weights.blink_smile = 0;
@@ -921,4 +924,79 @@ export function createSpringBoneDtStepper(
       clipChangeCount = 0;
     },
   };
+}
+
+/**
+ * Độ hở môi của từng biểu cảm so với `aa` = 1, đo trên morph của Lyra. Không có viseme (`aa`, `oh`...):
+ * kênh đó của clip không tới mặt, khẩu hình lip-sync ghi đè (`blendVrmaExpressions`).
+ */
+export const MOUTH_OPENNESS: Readonly<Record<string, number>> = {
+  happy: 0.68, happy_mouth: 0.68, surprised: 0.53, surprised_mouth: 0.53, happy_mouth_R: 0.36, happy_mouth_L: 0.31,
+};
+
+/** Trần độ hở khi không nói: mặc định khép miệng, clip mà há miệng là một phần động tác thì cao hơn. */
+export const CLOSED_MOUTH_CEILING = 0.03;
+export const MOUTH_CEILINGS: Readonly<Record<string, number>> = {
+  lyra_laugh: 0.5, lyra_jump_small: 0.35, lyra_surprised_react: 0.35, lyra_chuckle: 0.25,
+};
+
+/** Kênh đánh dấu (không phải biểu cảm): cho `relaxed_mouth` chồng lên `smile_soft` để khoé miệng nhếch rõ. */
+export const SMILE_STACK = 'smileStack';
+/** `happy` (hoặc `happy_mouth`) tới mức này thì nụ cười trả lại đã đủ. */
+const SMILE_FULL_AT = 0.3;
+/** Nụ cười khép môi: [mặt nghỉ (`REST_FACE`), lúc clip vui nhất]. */
+const CLOSED_SMILE: Readonly<Record<string, readonly [number, number]>> = {
+  smile_soft: [0.38, 1], relaxed_mouth: [0.95, 1], brow_happy: [0.55, 1], happy_eye: [0.22, 0.6],
+};
+
+/**
+ * Clip giữ nguyên miệng: dáng chủ dự án đã duyệt, và clip mà há/chu miệng chính là động tác
+ * (ngáp, thổi tóc, thổi cho mát).
+ */
+export const MOUTH_KEPT_CLIPS: ReadonlySet<string> = new Set([
+  'hands_on_hips', 'lyra_apologize', 'lyra_bow_thanks', 'lyra_startle', 'lyra_warm_hands', 'lyra_happy_v2',
+  'lyra_shrug_dunno', 'lyra_wave_hello', 'lyra_thinking', 'lyra_thinking_chin_rest', 'lyra_talk_idle',
+  'lyra_listen_attentive', 'lyra_rain_catch', 'lyra_sad_comfort',
+  'lyra_yawn', 'lyra_idle_blow_hair', 'lyra_fan_hot',
+]);
+
+/** Độ hở miệng tại giây `timeS` do các kênh biểu cảm của clip. */
+export function clipMouthOpening(channels: VrmaAuxChannels, timeS: number): number {
+  return Object.entries(channels.expressions).reduce(
+    (sum, [name, track]) => sum + (MOUTH_OPENNESS[name] ?? 0) * clamp01(sampleScalarTrack(track, timeS, false)), 0);
+}
+
+/**
+ * Co các kênh mở miệng của clip cho độ hở không quá `ceiling`. Clip vốn cười bằng `happy` được trả lại
+ * nụ cười khép môi theo đúng nhịp đó, không thấp hơn mặt nghỉ. Khẩu hình lúc nói chạy riêng nên không
+ * bị ảnh hưởng.
+ */
+export function closeClipMouth(
+  channels: VrmaAuxChannels, has: (name: string) => boolean, ceiling = CLOSED_MOUTH_CEILING,
+): VrmaAuxChannels {
+  const tracks = Object.entries(channels.expressions);
+  const times = tracks.filter(([name]) => MOUTH_OPENNESS[name]).flatMap(([, track]) => track.times);
+  const peak = times.reduce((max, time) => Math.max(max, clipMouthOpening(channels, time)), 0);
+  if (peak <= ceiling) return channels;
+  const keep = ceiling / peak;
+  const expressions = Object.fromEntries(tracks.map(([name, track]) => [name, MOUTH_OPENNESS[name]
+    ? { times: track.times, values: track.values.map((v) => v * keep) }
+    : track]));
+  const grins = [channels.expressions.happy, channels.expressions.happy_mouth].filter(Boolean);
+  if (grins.length && has('smile_soft')) {
+    const at = [...new Set(tracks.flatMap(([, track]) => track.times))].sort((a, b) => a - b);
+    const joy = at.map((time) => Math.min(1, grins.reduce(
+      (sum, track) => sum + sampleScalarTrack(track, time, false), 0) / SMILE_FULL_AT));
+    for (const [name, [rest, full]] of Object.entries(CLOSED_SMILE)) {
+      if (!has(name)) continue;
+      const own = channels.expressions[name];
+      expressions[name] = {
+        times: at,
+        values: at.map((time, i) => clamp01(Math.max(
+          own ? sampleScalarTrack(own, time, false) : 0, rest + (full - rest) * joy[i]))),
+      };
+    }
+    expressions[SMILE_STACK] = { times: at, values: joy };
+  }
+  return { ...channels, expressions };
 }

@@ -247,6 +247,7 @@ pub use heard_reply::{
     reconcile_interrupted_checkpoint, reconcile_interrupted_state, reconcile_interrupted_turn,
     restore_resumed_checkpoint_full_reply,
 };
+pub(crate) use intent::tach_doi_do;
 pub use intent::{Intent, route_intent};
 pub use memory_scope::{
     ConversationMemoryScope, ProfileWriteClearance, classify_profile_write_clearance,

@@ -44,11 +44,13 @@ describe('K241 (KA5 Bước 2) — ConversationalBehaviorController & K212 conte
     const sAck = ctrl.update(0.2);
     expect(sAck.state).toBe('thinking');
     expect(sAck.thinkingTier).toBe('ack');
-    expect(sAck.isEyeContact).toBe(true);
+    // Liếc lên chếch ngay để thấy đã bắt đầu nghĩ.
+    expect(sAck.isEyeContact).toBe(false);
+    expect(sAck.gazeDirection).toBe('up');
     expect(sAck.thinkingPoseActive).toBe(false);
     expect(sAck.triggeredClip).toBeNull();
     expect(sAck.headPitchRad).toBeGreaterThan(0);
-    expect(sAck.headRollRad).toBeGreaterThan(0);
+    expect(Math.abs(sAck.headRollRad)).toBeGreaterThan(0);
     // Chớp cuối lượt người nghe qua K212 trong [0,25..0,50 s]
     expect(sAck.contextualBlinkDelayS).not.toBeNull();
     expect(sAck.contextualBlinkDelayS!).toBeGreaterThanOrEqual(0.25);

@@ -44,7 +44,15 @@ async fn connect_ws(
     addr: SocketAddr,
     token: &str,
 ) -> tokio_tungstenite::WebSocketStream<TcpStream> {
-    let uri = format!("ws://127.0.0.1:{}{WS_PATH}", addr.port());
+    connect_ws_with(addr, token, "").await
+}
+
+async fn connect_ws_with(
+    addr: SocketAddr,
+    token: &str,
+    query: &str,
+) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+    let uri = format!("ws://127.0.0.1:{}{WS_PATH}{query}", addr.port());
     let host = format!("127.0.0.1:{}", addr.port());
     let req = Request::builder()
         .uri(uri)
@@ -339,7 +347,7 @@ async fn t1_hello_capability_and_mcp_handshake() {
     )
     .await;
 
-    // 3. tools/list -> đúng 3 tool v1 (không có cup_take_photo)
+    // 3. tools/list -> đúng 4 tool v1 (không có cup_take_photo)
     write_frame(
         &mut tls,
         &mut seq,
@@ -359,7 +367,12 @@ async fn t1_hello_capability_and_mcp_handshake() {
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         names,
-        vec!["cup_set_expression", "cup_set_led", "cup_get_status"]
+        vec![
+            "cup_set_expression",
+            "cup_set_led",
+            "cup_set_outfit",
+            "cup_get_status"
+        ]
     );
 
     bridge.shutdown().await;
@@ -489,6 +502,114 @@ async fn t2_cup_set_expression_ws_delegation_and_get_status() {
 
     let _ws = ws_task.await.unwrap();
     sim.shutdown();
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn cup_set_outfit_asks_page_and_remembers_across_restart() {
+    let (state_dir, bridge, sim, _old_page) =
+        start_paired_with_sim(McpServerConfig::default()).await;
+    let set_outfit = |id: &'static str, args: Value| {
+        sim.call_mcp(
+            id,
+            "tools/call",
+            Some(json!({ "name": "cup_set_outfit", "arguments": args })),
+            Duration::from_secs(5),
+        )
+    };
+
+    // Trang đời cũ không biết thay đồ: báo ngay, không chờ hết giờ.
+    let old = set_outfit("old", json!({ "outfit": "Noel" }))
+        .await
+        .unwrap();
+    assert_eq!(old["result"]["isError"], true);
+
+    let mut page = connect_ws_with(
+        bridge.local_addr(),
+        bridge.session_token(),
+        "?caps=outfit_v1",
+    )
+    .await;
+    let is_memory = |ev: &BridgeControlEvent| matches!(ev, BridgeControlEvent::OutfitMemory { .. });
+    let BridgeControlEvent::OutfitMemory { selection } =
+        recv_control_until(&mut page, is_memory).await
+    else {
+        unreachable!()
+    };
+    assert!(selection.is_empty());
+
+    for bad in [
+        json!({}),
+        json!({ "outfit": "  " }),
+        json!({ "outfit": 3 }),
+        json!({ "outfit": "x".repeat(81) }),
+        json!({ "outfit": "Noel", "url": "http://10.0.0.1" }),
+    ] {
+        let resp = set_outfit("bad", bad.clone()).await.unwrap();
+        assert_eq!(resp["error"]["code"], -32602, "{bad}");
+    }
+
+    let answer = async {
+        let BridgeControlEvent::McpUiRequest {
+            req_id,
+            action,
+            params,
+        } = recv_control_until(&mut page, |ev| {
+            matches!(ev, BridgeControlEvent::McpUiRequest { .. })
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(action, "set_outfit");
+        assert_eq!(params, Some(json!({ "outfit": "đồ Noel đi" })));
+        for command in [
+            ClientControlCommand::OutfitChanged {
+                selection: [("lyra".to_string(), "cy-noel".to_string())].into(),
+            },
+            ClientControlCommand::McpUiResponse {
+                req_id,
+                ok: true,
+                result: Some(json!({ "outfit": "Áo Noel" })),
+                error: None,
+                error_code: None,
+            },
+        ] {
+            let text = serde_json::to_string(&command).unwrap();
+            page.send(Message::Text(text)).await.unwrap();
+        }
+    };
+    let (_, worn) = tokio::join!(
+        answer,
+        set_outfit("ok", json!({ "outfit": " đồ Noel đi " }))
+    );
+    let worn = worn.unwrap();
+    assert_eq!(worn["result"]["isError"], false);
+    assert!(worn.to_string().contains("Áo Noel"));
+
+    sim.shutdown();
+    bridge.shutdown().await;
+
+    // Mở lại cầu nối: trang mới nhận đúng bộ đã mặc.
+    let bridge = BridgeServer::start(BridgeConfig {
+        ws_bind: loopback_ephemeral(),
+        state_dir: state_dir.path().to_path_buf(),
+        ..BridgeConfig::default()
+    })
+    .await
+    .unwrap();
+    let mut page = connect_ws_with(
+        bridge.local_addr(),
+        bridge.session_token(),
+        "?caps=emotion_v1,outfit_v1",
+    )
+    .await;
+    let BridgeControlEvent::OutfitMemory { selection } =
+        recv_control_until(&mut page, is_memory).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(selection["lyra"], "cy-noel");
     bridge.shutdown().await;
 }
 
