@@ -138,16 +138,25 @@ const BENT = (() => {
   const full = raw[raw.length - 1].x;
   return raw.map((p) => ({ x: p.x / full, k: p.k }));
 })();
+/** Mép trên võng xuống giữa hai góc chừng này (phần chiều cao tấm); mép dưới giữ nguyên. */
+const TOP_SAG = 0.07;
+/** Tỉ lệ cao ở đầu xa nhân vật. */
+const FAR_K = BENT[BENT.length - 1].k;
 
 /**
  * Điểm trên mặt màn (0..1) ra chỗ vẽ (0..1), cho màn bên trái nhân vật: `u` = 1 là mép phía nhân vật.
- * Mép đó giữ nguyên chỗ và chiều cao nên tay vẫn chạm đúng.
+ * Mép đó giữ nguyên chỗ và chiều cao nên tay vẫn chạm đúng. Mép trên võng xuống (chủ dự án chọn 25/12).
  */
 export function holoPoint(u: number, v: number): { x: number; y: number } {
   const at = Math.max(0, Math.min(1, 1 - u)) * BEND.steps;
   const i = Math.min(BEND.steps - 1, Math.floor(at));
   const a = BENT[i], b = BENT[i + 1], f = at - i;
-  return { x: 1 - (a.x + (b.x - a.x) * f), y: 0.5 + (v - 0.5) * (a.k + (b.k - a.k) * f) };
+  const out = a.x + (b.x - a.x) * f;
+  const k = a.k + (b.k - a.k) * f;
+  // Mép trên đi theo dây cung nối hai góc rồi võng xuống; càng xuống dưới càng ít lệch.
+  const top = 0.5 - 0.5 * (1 + (FAR_K - 1) * out) + TOP_SAG * 4 * out * (1 - out);
+  const bottom = 0.5 + 0.5 * k;
+  return { x: 1 - out, y: top + (bottom - top) * v };
 }
 
 export type SurfacePoint = readonly [number, number];
