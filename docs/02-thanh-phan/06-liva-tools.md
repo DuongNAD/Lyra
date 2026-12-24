@@ -109,7 +109,7 @@ Thư mục `liva-native-core/src/bin/` có 31 file (`verify_round2.rs`, `voice_s
 - `probe wakeword` mặc định tìm `models/hey_liva_v3.onnx`, file không có trong `data/models-manifest.json` (manifest dùng `models/wake_liva_en_v3.onnx`), nên mặc định lệnh rơi vào "simulation mode".
 - `probe tts` và `probe vision` chỉ kiểm khởi tạo/đường mã, không kiểm đầu ra thật.
 - `bench ttft` mặc định là dry-run; kết quả không phản ánh tốc độ model nếu thiếu `--live`.
-- Test của crate chạy trong CI ở bước "Test small crates" của job `rust-workspace-check` (`.github/workflows/test.yml:278`: `cargo test -p liva-core-types -p liva-storage -p liva-llm -p liva-tools -j 2 -- --test-threads 2`); hiện có 17 test đơn vị (`#[test]`/`#[tokio::test]`) trong `crates/liva-tools/src/main.rs` (gồm 5 test WAV `load_audio_wav` thêm ở `LA03`/`#485`, 11 test parse CLI và `test_doctor_execution`).
+- Test của crate chạy trong CI ở bước "Test small crates" của job `rust-workspace-check` (`.github/workflows/test.yml:286`: `cargo test -p liva-core-types -p liva-storage -p liva-llm -p liva-tools -j 2 -- --test-threads 2`); hiện có 17 test đơn vị (`#[test]`/`#[tokio::test]`) trong `crates/liva-tools/src/main.rs` (gồm 5 test WAV `load_audio_wav` thêm ở `LA03`/`#485`, 11 test parse CLI và `test_doctor_execution`).
 
 ## Liên quan
 
