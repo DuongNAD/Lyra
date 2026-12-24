@@ -32,6 +32,8 @@ static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 unsafe fn vk_to_char(vk: u32, _scan_code: u32) -> Option<char> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
+    // SAFETY: `MapVirtualKeyW` with `MAPVK_VK_TO_CHAR` (2) takes plain integer arguments and
+    // has no pointer or lifetime preconditions.
     let raw_char = unsafe { MapVirtualKeyW(vk, 2) };
     if raw_char == 0 {
         return None;
@@ -40,7 +42,9 @@ unsafe fn vk_to_char(vk: u32, _scan_code: u32) -> Option<char> {
     let c = (raw_char & 0xFFFF) as u32;
     let mut ch = std::char::from_u32(c)?;
 
+    // SAFETY: `GetKeyState` reads key toggle/press bits for a virtual-key constant; no pointers.
     let is_shift = unsafe { GetKeyState(VK_SHIFT as i32) < 0 };
+    // SAFETY: `GetKeyState` reads Caps Lock toggle state for a virtual-key constant; no pointers.
     let is_caps = unsafe { GetKeyState(VK_CAPITAL as i32) & 1 != 0 };
 
     if ch.is_ascii_alphabetic() {
@@ -87,12 +91,15 @@ unsafe fn get_active_window_info() -> (String, String) {
         GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
     };
 
+    // SAFETY: `GetForegroundWindow` takes no arguments and returns 0 when no window is active.
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd == 0 {
         return ("".to_string(), "".to_string());
     }
 
     let mut title_buf = [0u16; 512];
+    // SAFETY: `title_buf` is a live writable UTF-16 buffer of exact length `title_buf.len()`;
+    // `GetWindowTextW` writes at most that many code units and returns the written length.
     let len = unsafe { GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32) };
     let title = if len > 0 {
         String::from_utf16_lossy(&title_buf[..len as usize])
@@ -101,6 +108,7 @@ unsafe fn get_active_window_info() -> (String, String) {
     };
 
     let mut pid: u32 = 0;
+    // SAFETY: `&mut pid` is a valid aligned out-pointer for `GetWindowThreadProcessId`.
     unsafe {
         GetWindowThreadProcessId(hwnd, &mut pid);
     }
@@ -109,6 +117,8 @@ unsafe fn get_active_window_info() -> (String, String) {
     }
 
     // PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` returns either 0 or an
+    // owned handle that is checked for 0 and closed below via `CloseHandle`.
     let process_handle = unsafe { OpenProcess(0x1000, 0, pid) };
     if process_handle == 0 {
         return (title, "".to_string());
@@ -116,8 +126,11 @@ unsafe fn get_active_window_info() -> (String, String) {
 
     let mut path_buf = [0u16; 1024];
     let mut size = path_buf.len() as u32;
+    // SAFETY: `process_handle` is non-null and open; `path_buf` has `size` UTF-16 elements and
+    // `&mut size` is a valid in/out length pointer.
     let success =
         unsafe { QueryFullProcessImageNameW(process_handle, 0, path_buf.as_mut_ptr(), &mut size) };
+    // SAFETY: `process_handle` is non-null, owned by this function, and closed exactly once here.
     unsafe {
         CloseHandle(process_handle);
     }
@@ -154,6 +167,8 @@ unsafe extern "system" fn keyboard_proc(
     };
 
     if lparam == 0 {
+        // SAFETY: Forwarding raw hook arguments to `CallNextHookEx` inside a Win32 LL hook
+        // callback follows the Windows hook chain contract.
         return unsafe { CallNextHookEx(0, code, wparam, lparam) };
     }
 
@@ -161,15 +176,21 @@ unsafe extern "system" fn keyboard_proc(
         let msg = wparam as u32;
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
             let kb_struct = lparam as *const KBDLLHOOKSTRUCT;
+            // SAFETY: For `WH_KEYBOARD_LL` with `code == HC_ACTION` and non-null `lparam`,
+            // Windows passes a valid aligned pointer to `KBDLLHOOKSTRUCT` for the callback duration.
             let vk = unsafe { (*kb_struct).vkCode };
+            // SAFETY: Same non-null `KBDLLHOOKSTRUCT` provided by Windows for this callback.
             let scan_code = unsafe { (*kb_struct).scanCode };
 
+            // SAFETY: `vk_to_char` only calls stateless Win32 key mapping APIs on integer inputs.
             let key_str = unsafe { vk_to_char(vk, scan_code) }
                 .map(|c| c.to_string())
                 .unwrap_or_default();
 
             let is_special = vk == 0x08 || vk == 0x0D || vk == 0x09; // Backspace, Enter, Tab
             if !key_str.is_empty() || is_special {
+                // SAFETY: `get_active_window_info` only calls Win32 foreground/process query APIs
+                // using local stack buffers and closes any opened handle before returning.
                 let (window_title, process_name) = unsafe { get_active_window_info() };
                 let event = RawEvent::KeyPress {
                     key: key_str,
@@ -182,6 +203,7 @@ unsafe extern "system" fn keyboard_proc(
         }
     }
 
+    // SAFETY: Forwarding hook parameters to `CallNextHookEx` at the end of `keyboard_proc`.
     unsafe { CallNextHookEx(0, code, wparam, lparam) }
 }
 
@@ -196,6 +218,8 @@ unsafe extern "system" fn mouse_proc(
     };
 
     if lparam == 0 {
+        // SAFETY: Forwarding raw hook arguments to `CallNextHookEx` inside a Win32 LL hook
+        // callback follows the Windows hook chain contract.
         return unsafe { CallNextHookEx(0, code, wparam, lparam) };
     }
 
@@ -212,8 +236,12 @@ unsafe extern "system" fn mouse_proc(
 
         if let Some(btn) = button {
             let ms = lparam as *const MSLLHOOKSTRUCT;
+            // SAFETY: For `WH_MOUSE_LL` with `code == HC_ACTION` and non-null `lparam`,
+            // Windows passes a valid aligned pointer to `MSLLHOOKSTRUCT` for the callback duration.
             let (x, y) = unsafe { ((*ms).pt.x, (*ms).pt.y) };
 
+            // SAFETY: `get_active_window_info` only calls Win32 foreground/process query APIs
+            // using local stack buffers and closes any opened handle before returning.
             let (window_title, process_name) = unsafe { get_active_window_info() };
             let event = RawEvent::MouseClick {
                 button: btn,
@@ -226,6 +254,7 @@ unsafe extern "system" fn mouse_proc(
         }
     }
 
+    // SAFETY: Forwarding hook parameters to `CallNextHookEx` at the end of `mouse_proc`.
     unsafe { CallNextHookEx(0, code, wparam, lparam) }
 }
 
@@ -241,6 +270,9 @@ pub fn start_os_hook(tx: Sender<RawEvent>) -> Result<(), String> {
         return Err("Event sender already initialized".to_string());
     }
 
+    // SAFETY: Dedicated OS thread installs low-level hooks (`keyboard_proc`/`mouse_proc` have
+    // valid `extern "system"` signatures), pumps Win32 `MSG` (plain-old-data `zeroed()`), and
+    // unhooks handles atomically swapped to 0 on exit so each handle is unhooked at most once.
     std::thread::spawn(move || unsafe {
         let h_instance = GetModuleHandleW(std::ptr::null());
         let k_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), h_instance, 0);
@@ -291,6 +323,8 @@ pub fn stop_os_hook() -> Result<(), String> {
 
     let thread_id = HOOK_THREAD_ID.swap(0, Ordering::SeqCst);
     if thread_id != 0 {
+        // SAFETY: `thread_id` is a non-zero Win32 thread ID previously recorded by the hook
+        // thread; `PostThreadMessageW(WM_QUIT)` safely returns 0 if the thread already exited.
         unsafe {
             PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
         }
@@ -298,6 +332,7 @@ pub fn stop_os_hook() -> Result<(), String> {
 
     let k_hook = KEYBOARD_HOOK.swap(0, Ordering::SeqCst);
     if k_hook != 0 {
+        // SAFETY: Atomic swap to 0 ensures this non-null HHOOK is unhooked at most once.
         unsafe {
             UnhookWindowsHookEx(k_hook);
         }
@@ -305,6 +340,7 @@ pub fn stop_os_hook() -> Result<(), String> {
 
     let m_hook = MOUSE_HOOK.swap(0, Ordering::SeqCst);
     if m_hook != 0 {
+        // SAFETY: Atomic swap to 0 ensures this non-null HHOOK is unhooked at most once.
         unsafe {
             UnhookWindowsHookEx(m_hook);
         }
@@ -336,12 +372,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_vk_to_char_mapping() {
+        // SAFETY: `vk_to_char` only invokes stateless Win32 virtual-key lookup APIs.
         unsafe {
             let ch = vk_to_char(0x41, 0);
             if let Some(c) = ch {
                 assert!(c == 'a' || c == 'A');
             }
         }
+        // SAFETY: `vk_to_char` only invokes stateless Win32 virtual-key lookup APIs.
         unsafe {
             let ch = vk_to_char(0x31, 0);
             if let Some(c) = ch {

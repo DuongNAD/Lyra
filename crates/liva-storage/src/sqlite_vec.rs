@@ -20,6 +20,9 @@ static REGISTRATION_RESULT: OnceLock<Result<(), (ffi::Error, String)>> = OnceLoc
 /// so subsequent calls consistently return the error rather than a masked Ok(()).
 pub fn register_sqlite_vec() -> Result<(), rusqlite::Error> {
     match REGISTRATION_RESULT.get_or_init(|| {
+        // SAFETY: `sqlite3_vec_init` has the exact C signature expected by SQLite auto-extension
+        // registration and is linked statically for the lifetime of the process; `OnceLock`
+        // guarantees registration executes at most once across threads.
         let rc = unsafe { ffi::sqlite3_auto_extension(Some(sqlite3_vec_init)) };
         if rc != ffi::SQLITE_OK {
             Err((
@@ -37,8 +40,12 @@ pub fn register_sqlite_vec() -> Result<(), rusqlite::Error> {
 
 /// Explicitly initializes sqlite-vec on an existing SQLite connection handle.
 pub fn register_connection_sqlite_vec(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
+    // SAFETY: `conn` is a live shared reference to a rusqlite Connection, so `handle()`
+    // returns a valid, non-null `sqlite3*` for the duration of this call.
     let raw_db = unsafe { conn.handle() };
     let mut err_msg: *mut c_char = std::ptr::null_mut();
+    // SAFETY: `raw_db` is a valid open `sqlite3*`, `&mut err_msg` is a valid writable out-pointer,
+    // and passing null `pThunk` is valid for statically linked sqlite-vec initialization.
     let rc = unsafe {
         sqlite3_vec_init(
             raw_db,
@@ -48,9 +55,13 @@ pub fn register_connection_sqlite_vec(conn: &rusqlite::Connection) -> Result<(),
     };
     if rc != ffi::SQLITE_OK {
         let msg = if !err_msg.is_null() {
+            // SAFETY: Checked non-null above; `sqlite3_vec_init` writes a NUL-terminated
+            // SQLite-allocated C string to `err_msg` on error, valid until `sqlite3_free`.
             let s = unsafe { CStr::from_ptr(err_msg) }
                 .to_string_lossy()
                 .into_owned();
+            // SAFETY: `err_msg` was allocated by SQLite's allocator (`sqlite3_mprintf`) and is
+            // freed exactly once here after copying the message into an owned `String`.
             unsafe { ffi::sqlite3_free(err_msg as *mut _) };
             Some(s)
         } else {
