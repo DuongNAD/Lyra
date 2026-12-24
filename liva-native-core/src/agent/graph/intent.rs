@@ -287,25 +287,40 @@ fn hoi_do_ngoai_troi(text: &str) -> Option<Option<String>> {
 
 /// Từ đứng ngay sau "nhiệt độ" cho biết đang nói về một vật, không phải ngoài trời.
 #[rustfmt::skip]
-const NHIET_DO_CUA_VAT: [&str; 17] = [
-    "cpu", "gpu", "card", "chip", "ổ", "máy", "pin", "lò", "nước", "cơ", "thân", "sôi", "nóng",
-    "tủ", "phòng", "màu", "đông",
+const NHIET_DO_CUA_VAT: [&str; 15] = [
+    "cpu", "gpu", "card", "chip", "ổ", "máy", "pin", "lò", "nước", "cơ", "thân", "sôi",
+    "tủ", "phòng", "màu",
+];
+
+/// "Trên 30 độ", "có 30 độ không": hỏi có tới mức đó không, chưa phải số đo.
+#[rustfmt::skip]
+const TRUOC_MUC_HOI: [&str; 13] = [
+    "trên", "dưới", "quá", "hơn", "tới", "đến", "lên", "xuống", "khoảng", "có", "được", "đạt", "vượt",
 ];
 
 /// Có hỏi "nhiệt độ" ngoài trời. Câu tự đưa số đo ("sáng 22 độ, trưa tăng 9 độ") là bài toán, và
 /// "nhiệt độ CPU" là nhiệt độ của một vật.
 fn hoi_nhiet_do_troi(tokens: &[String]) -> bool {
-    let da_cho_so = tokens
-        .windows(2)
-        .any(|w| w[1] == "độ" && w[0].starts_with(|c: char| c.is_ascii_digit()));
-    !da_cho_so
-        && tokens.windows(2).enumerate().any(|(i, w)| {
-            w[0] == "nhiệt"
-                && w[1] == "độ"
-                && !tokens
-                    .get(i + 2)
-                    .is_some_and(|sau| NHIET_DO_CUA_VAT.contains(&sau.as_str()))
-        })
+    let so_do: Vec<usize> = (0..tokens.len().saturating_sub(1))
+        .filter(|&i| tokens[i + 1] == "độ" && tokens[i].starts_with(|c: char| c.is_ascii_digit()))
+        .collect();
+    let la_bai_toan = match so_do[..] {
+        [] => false,
+        [i] => i == 0 || !TRUOC_MUC_HOI.contains(&tokens[i - 1].as_str()),
+        _ => true,
+    };
+    let cua_vat = |i: usize| match tokens.get(i).map(String::as_str) {
+        // "Đông Hà", "nóng nhất hôm nay" vẫn là hỏi trời.
+        Some("đông") => tokens.get(i + 1).is_some_and(|t| t == "đặc" || t == "đá"),
+        Some("nóng") => tokens.get(i + 1).is_some_and(|t| t == "chảy"),
+        Some(sau) => NHIET_DO_CUA_VAT.contains(&sau),
+        None => false,
+    };
+    !la_bai_toan
+        && tokens
+            .windows(2)
+            .enumerate()
+            .any(|(i, w)| w[0] == "nhiệt" && w[1] == "độ" && !cua_vat(i + 2))
 }
 
 /// Tách ý định và địa điểm thời tiết nếu có.
@@ -739,6 +754,12 @@ mod tests {
                 Some("thành phố hồ chí minh"),
             ),
             ("Ngoài trời nóng mấy độ", None),
+            ("Nhiệt độ hôm nay có trên 30 độ không", None),
+            ("Nhiệt độ Đông Hà hôm nay thế nào", Some("Đông Hà")),
+            (
+                "Nhiệt độ nóng nhất hôm nay ở Hà Nội là bao nhiêu",
+                Some("Hà Nội"),
+            ),
             (
                 "Thành phố Hồ Chí Minh bây giờ nhiệt độ thế nào",
                 Some("Hồ Chí Minh"),
@@ -771,6 +792,9 @@ mod tests {
             "Nhiệt độ buổi sáng là 22 độ C, trưa tăng 9 độ C, tối giảm 6 độ C. Buổi tối là mấy độ?",
             "Kiểm tra giúp tôi nhiệt độ CPU ngay lúc này là bao nhiêu độ",
             "Nhiệt độ sôi của nước là bao nhiêu",
+            "Nhiệt độ đông đặc của rượu là bao nhiêu",
+            "Nhiệt độ nóng chảy của sắt là bao nhiêu",
+            "Nhiệt độ sáng nay 22 độ, trưa tăng thêm 9 thì là bao nhiêu",
             "Trời, tiết kiệm điện kiểu gì",
         ] {
             assert!(

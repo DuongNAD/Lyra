@@ -740,6 +740,7 @@ pub fn build_pipeline_graph_with_tracker_and_ticket(
                     if llm.think_budget.is_some() && crate::llm::engine::can_think() {
                         // Nghĩ mất hơn một giây; nói trước một câu để người nghe biết Lyra đã
                         // nghe. Câu này không vào lịch sử, để model không bắt chước.
+                        tracker_gen.set_filler(cue);
                         let _ = token_tx.blocking_send(cue.to_string());
                     }
                     // Ngân sách prompt: lát RAG/lịch sử bị cắt cho vừa n_ctx thay vì

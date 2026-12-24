@@ -1146,6 +1146,8 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
         }
         let _ = model_tx.send(llm_manager.current_model_path.to_string_lossy().to_string());
         llm_manager.think_budget = think_budget;
+        // Phần nghĩ ngầm chỉ là phép tính nháp của Lyra, không phải để người dùng đọc.
+        let hide_thought = think_budget.is_some() && llm::engine::can_think();
         log_chat_prompt_budget(
             &llm_manager,
             &slices_for_inference,
@@ -1166,6 +1168,10 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
                             temperature,
                             top_p,
                             |piece, is_thought| {
+                                if is_thought && hide_thought {
+                                    return !llm::engine::is_cancel_requested()
+                                        && !tx_inner.is_closed();
+                                }
                                 let chunk_response = IpcTokenChunkRef {
                                     id: &req_id_inner,
                                     status: "ok",
@@ -1203,6 +1209,8 @@ pub(crate) async fn handle_chat_completion_for_principal_with_config_path(
                 |piece, is_thought| {
                     if llm::engine::is_cancel_requested() {
                         false
+                    } else if is_thought && hide_thought {
+                        true
                     } else {
                         push_partial_reply_piece(
                             &mut partial_buf,
