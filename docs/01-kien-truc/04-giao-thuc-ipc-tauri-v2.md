@@ -104,7 +104,7 @@ Diễn biến lượt nói, để nhân vật bám theo, là ba `TextEvent`. Pay
 
 | `event` | Payload ngoài `turn_epoch` | Lúc gửi |
 |---|---|---|
-| `voice:state` | `state`: `idle`, `user_speaking`, `thinking`, `speaking`; `reason` khi về nghỉ hoặc bị ngắt: `done`, `barge_in`, `error` | Khi trạng thái nhìn thấy được thật sự đổi (`liva-native-core/src/webrtc/pipeline.rs#ui_state`). `idle` với `done` nghĩa là lõi đã gửi hết tiếng; loa còn phát tiếp phần đã nhận |
+| `voice:state` | `state`: `idle`, `user_speaking`, `thinking`, `speaking`; `reason` khi về nghỉ hoặc bị ngắt: `done`, `barge_in`, `error`; với `error` có thêm `failed`: khâu hỏng, `stt`, `llm` hoặc `tts` | Khi trạng thái nhìn thấy được thật sự đổi (`liva-native-core/src/webrtc/pipeline.rs#ui_state`). `idle` với `done` nghĩa là lõi đã gửi hết tiếng; loa còn phát tiếp phần đã nhận |
 | `voice:user_text` | `text`, `replaces_epoch`? | Một lần mỗi lượt, bản nhận chữ cuối, sau khi lọc tiếng đệm và lệnh dừng. Có `replaces_epoch` thì đây là câu đã ghép, thay cho chữ của lượt `replaces_epoch`; nơi nhận không biết trường này vẫn chạy như cũ |
 | `voice:reply_clause` | `seq_id`, `text` đã bỏ thẻ, `emotion`?, `action`? | Ngay trước tiếng của mệnh đề trong cùng hàng đợi, tức lúc lõi GỬI chứ không phải lúc loa phát tới; muốn khớp lời thì canh theo `seq_id` đang phát (`liva-native-core/src/webrtc/frame.rs#OP_REPLY_CLAUSE`). Phiên cốc không nhận sự kiện này: lõi chỉ chuyển `emotion` thành trường `STATE.emotion` của Body Link, không kèm chữ |
 

@@ -9,13 +9,25 @@ function setup() {
   const speaking = ref(false);
   const onUserText = vi.fn();
   const onReplyClause = vi.fn();
-  const turn = useVoiceTurnEvents({ userVoice, thinking, speaking, onUserText, onReplyClause });
-  return { turn, userVoice, thinking, speaking, onUserText, onReplyClause };
+  const onFailed = vi.fn();
+  const turn = useVoiceTurnEvents({ userVoice, thinking, speaking, onUserText, onReplyClause, onFailed });
+  return { turn, userVoice, thinking, speaking, onUserText, onReplyClause, onFailed };
 }
 
 describe('useVoiceTurnEvents', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it('lượt hỏng: báo đúng khâu; lượt xong bình thường, lượt cũ hay khâu lạ thì không báo', () => {
+    const { turn, onFailed } = setup();
+    turn.handle('voice:state', { turn_epoch: 5, state: 'idle', reason: 'done' });
+    turn.handle('voice:state', { turn_epoch: 5, state: 'idle', reason: 'error' });
+    turn.handle('voice:state', { turn_epoch: 5, state: 'idle', reason: 'error', failed: 'gpu' });
+    turn.handle('voice:state', { turn_epoch: 4, state: 'idle', reason: 'error', failed: 'stt' });
+    expect(onFailed).not.toHaveBeenCalled();
+    turn.handle('voice:state', { turn_epoch: 6, state: 'idle', reason: 'error', failed: 'tts' });
+    expect(onFailed.mock.calls).toEqual([['tts']]);
+  });
 
   it('lõi chưa có sự kiện: dùng tín hiệu có sẵn', () => {
     const { turn, userVoice, thinking, speaking } = setup();
