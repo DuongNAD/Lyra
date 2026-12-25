@@ -59,11 +59,19 @@ pub struct WakeProbeResponse {
 }
 
 /// RAM trống tối thiểu để nạp sẵn model. Nạp xong tốn thêm khoảng 2 GB (đo 23/12/2026: 6467 lên
-/// 8521 MB), phần còn lại chừa cho máy. Thiếu thì model nạp ở lượt nói đầu.
+/// 8521 MB), phần còn lại chừa cho máy. Thiếu thì đợi người dùng bắt đầu nói mới nạp.
 const WARM_UP_MIN_FREE_RAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 fn enough_ram_to_warm_up(ram: Option<(u64, u64)>) -> bool {
     ram.is_none_or(|(_, free)| free >= WARM_UP_MIN_FREE_RAM_BYTES)
+}
+
+fn ram_now() -> Option<(u64, u64)> {
+    #[cfg(test)]
+    if let Some(ram) = tests::FAKE_RAM.get() {
+        return Some(ram);
+    }
+    crate::sysinfo::ram_bytes()
 }
 
 /// Ước lượng loa còn phát tới khi nào. Lõi gửi tiếng nhanh hơn thời gian thực nên trạng thái đã về
@@ -353,13 +361,19 @@ impl VoiceCoordinator {
         }
     }
 
-    /// Nạp sẵn model nghe và giọng đọc ở nền. Gọi khi mở mic và khi vừa nghe thấy tiếng nói; model
-    /// đã nạp rồi thì gần như không tốn gì.
+    /// Mở mic thì nạp sẵn model nghe và giọng đọc. Người dùng có thể mở rồi không nói, nên máy còn ít
+    /// RAM thì chưa nạp vội.
     pub fn warm_up_models(&self) {
-        if !enough_ram_to_warm_up(crate::sysinfo::ram_bytes()) {
-            info!("RAM trống ít, không nạp sẵn model giọng nói");
+        if !enough_ram_to_warm_up(ram_now()) {
+            info!("RAM trống ít, đợi có tiếng nói mới nạp model giọng nói");
             return;
         }
+        self.load_voice_models();
+    }
+
+    /// Nạp ở nền; model đã nạp rồi thì gần như không tốn gì. Gọi thẳng khi vừa nghe thấy tiếng nói: lượt
+    /// này đằng nào cũng cần model, nạp trong lúc người dùng còn đang nói thì đỡ phải chờ sau đó.
+    fn load_voice_models(&self) {
         let state = Arc::clone(&self.state);
         tokio::task::spawn_blocking(move || {
             let warm_up_tts = state
@@ -586,7 +600,7 @@ impl VoiceCoordinator {
                     }
                     let is_awake = self.wake_gate.lock().map(|g| g.is_awake()).unwrap_or(true);
                     if is_awake {
-                        self.warm_up_models();
+                        self.load_voice_models();
                         if let Err(e) = self.pipeline_handle.on_vad_start() {
                             error!("Failed on_vad_start: {e}");
                         }
@@ -1497,6 +1511,12 @@ fn hear_name_among_voices(
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// RAM `(tổng, trống)` giả cho bài kiểm chạy trên luồng này.
+        pub(super) static FAKE_RAM: std::cell::Cell<Option<(u64, u64)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     #[test]
     fn voice_ipc_event_serialization_round_trip() {
         let speaker_event = VoiceIpcEvent::Speaker {
@@ -1621,6 +1641,46 @@ mod tests {
             enough_ram_to_warm_up(None),
             "không đọc được RAM thì nạp như cũ"
         );
+    }
+
+    /// RAM ít: mở mic chưa nạp gì, nhưng nghe thấy tiếng nói thì phải nạp ngay chứ không đợi nói xong.
+    #[tokio::test]
+    async fn it_ram_thi_nap_model_ngay_khi_nghe_tieng_noi() {
+        FAKE_RAM.set(Some((8 << 30, 2 << 30)));
+        let state = state_with_stt(crate::stt::SttManager::new("non-existent-model"));
+        state.stt.lock().await.record_parakeet_pending_for_test();
+        let coordinator = VoiceCoordinator::with_options_and_test_hooks(
+            Arc::clone(&state),
+            "it-ram".to_string(),
+            VoiceSessionOptions::desktop(),
+            None,
+            crate::webrtc::pipeline::TestVoiceHooks {
+                vad: Some(Arc::new(|_: &[f32]| {
+                    vec![(crate::webrtc::vad::VadEvent::SpeechStart, 0.9)]
+                })),
+                ..Default::default()
+            },
+        )
+        .await;
+        let untouched = || async {
+            state.stt.lock().await.active_vietnamese_engine().0 == "chưa xác định"
+        };
+
+        coordinator.warm_up_models();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(untouched().await, "mới mở mic mà đã nạp");
+
+        coordinator
+            .ingest_mic_chunk(1, vec![0.25; 256])
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while untouched().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("nghe tiếng nói rồi mà chưa nạp");
     }
 
     #[test]
