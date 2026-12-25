@@ -66,7 +66,7 @@ Dòng cụ thể trong manifest: Nemotron `data/models-manifest.json:222`, Piper
 - Tuỳ chọn khác: `--only <nhóm,...>` (lọc trên toàn bộ manifest, nên dùng `npm run setup:models -- --only chat-alt` hoặc `node scripts/models.mjs fetch --only vision-alt` để tải tường minh các model `profile: "none"`), `--llm-dir <đường dẫn>` (khi `ai.localModelsDir` trỏ vào ổ không tồn tại), `--dry-run`, `--force` (`scripts/models.mjs:15-22`).
 - Nguồn tải là URL gốc trên HuggingFace và GitHub, phần lớn ghim theo commit; không có kho riêng của dự án.
 - Mỗi file tải về được băm SHA-256 trong lúc ghi và bị từ chối nếu lệch; mục có URL mà thiếu hash hợp lệ thì script dừng (fail closed) (`scripts/models.mjs#docManifest`, `scripts/models.mjs#taiMotFile`). Toàn bộ `47/47` mục trong `data/models-manifest.json` đều khai báo trường `license` bắt buộc (`42/47` kèm `license_url`; `5` mục gắn `unknown` gồm 4 classifier wake cục bộ `url: null` và `wakeword_embedding.onnx`), được `scripts/license-policy.test.mjs` kiểm tự động (K122 `#286`). Ngoài ra `data/liva-config.json` trong repo đặt mặc định opt-in `system.geolocationEnabled = false` (`data/liva-config.json:42`, K131 `#289`); `tts.vieneuEnabled = true` (`data/liva-config.json:53`) vì chủ dự án chọn giọng Trúc Ly làm mặc định ngày 22/12/2026.
-- Tải có resume và thử lại; chỉ tải file thiếu hoặc sai kích thước.
+- Tải có resume và thử lại; chỉ tải file thiếu hoặc sai kích thước. Trong cửa sổ setup, 30 giây không nhận thêm byte nào thì lượt tải báo lỗi và giữ phần đã có.
 
 ### 2.2. Từ bộ cài: cửa sổ setup
 

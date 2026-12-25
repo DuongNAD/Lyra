@@ -258,16 +258,17 @@ pub async fn nap_thoai_con_thieu(state: &Arc<AppState>) -> Result<Option<String>
 
     state.stt.lock().await.doc_lai_model(&stt_dir);
     {
-        let mut vad = state.vad.lock().await;
-        *vad = vad.take().or(thoai.vad);
-    }
-    {
         let mut denoiser = state.denoiser.lock().await;
         *denoiser = denoiser.take().or(thoai.denoiser);
     }
     {
         let mut turn_shadow = state.turn_shadow.lock().await;
         *turn_shadow = turn_shadow.take().or(thoai.turn_shadow);
+    }
+    // VAD đặt sau cùng: phiên thoại đang mở thấy có VAD là nhận luôn cả ba, và chỉ nhận một lần.
+    {
+        let mut vad = state.vad.lock().await;
+        *vad = vad.take().or(thoai.vad);
     }
 
     let mut tts = state.tts.lock().await;
