@@ -2,7 +2,7 @@
 title: "Giao thức IPC Tauri v2 và giao thức stdin/stdout"
 updated: 2026-12-23
 commit: 5743534e8
-stale-ok: 04023340
+stale-ok: e3b9d091b
 status: living
 covers:
   - liva-desktop/src-tauri/src/lib.rs
@@ -30,9 +30,9 @@ Tài liệu này mô tả cách giao diện và các tiến trình khác gửi l
 
 Chế độ "ghost" của widget không dùng hook chuột hệ thống: một luồng nền hỏi `cursor_position()` định kỳ, so với các vùng tương tác do UI gửi lên (`liva-desktop/src-tauri/src/lib.rs#check_cursor_in_zones`) rồi bật/tắt `set_ignore_cursor_events` cho cửa sổ `widget`.
 
-## 2. Mười bảy lệnh Tauri
+## 2. Hai mươi mốt lệnh Tauri
 
-`invoke_handler` trong `liva-desktop/src-tauri/src/lib.rs#run` đăng ký đúng 17 lệnh (thêm `get_global_shortcut_status` chỉ-dashboard ở K49 và cặp `get_timer_notification_enabled` / `set_timer_notification_enabled` chỉ-dashboard ở K64), cũng là danh sách trong app manifest của `liva-desktop/src-tauri/build.rs#main`. Mỗi file capability chỉ cấp một phần cho từng cửa sổ (`liva-desktop/src-tauri/capabilities/*.json`).
+`invoke_handler` trong `liva-desktop/src-tauri/src/lib.rs#run` đăng ký đúng 21 lệnh (thêm `get_global_shortcut_status` chỉ-dashboard ở K49 và cặp `get_timer_notification_enabled` / `set_timer_notification_enabled` chỉ-dashboard ở K64), cũng là danh sách trong app manifest của `liva-desktop/src-tauri/build.rs#main`. Mỗi file capability chỉ cấp một phần cho từng cửa sổ (`liva-desktop/src-tauri/capabilities/*.json`).
 
 | Lệnh | Cửa sổ được cấp (capability) | Kiểm nhãn trong code Rust | Việc làm |
 |---|---|---|---|
@@ -40,6 +40,8 @@ Chế độ "ghost" của widget không dùng hook chuột hệ thống: một l
 | `native_ipc_call_stream` | widget, dashboard, setup | Có, qua `validate_stream_command`, `validate_stream_req_id` và `authorize_tauri_principal` | Như trên, kèm luồng mảnh trả lời (mục 4); chỉ cho phép danh sách trắng 4 lệnh stream (`chat:completion`, `task_plan_chat`, `setup:fetch`, `setup:use_local`) qua `liva-desktop/src-tauri/src/lib.rs#validate_stream_command` và kiểm `req_id` (`1..=128` byte `[A-Za-z0-9_-]`) qua `liva-desktop/src-tauri/src/lib.rs#validate_stream_req_id`, chặn mọi lệnh khác gồm `consent:*` |
 | `voice_subscribe` | widget | Có, chỉ `widget` | Đăng ký `Channel<VoiceIpcEvent>` (mục 5) |
 | `voice_mic_chunk` | widget | Có, chỉ `widget` | Đẩy khung micro `{ seq_id, samples }` (kiểm trần mẫu, tuần tự hoá qua khoá ingest riêng không chặn `voice_interrupt`/`voice:ack_playing`) vào bộ điều phối thoại |
+| `voice_mic_start` | widget | Có, chỉ `widget` | macOS: lõi tự mở micro và đẩy khung 16 ms (256 mẫu thô rồi 256 mẫu đã khử ồn) qua `Channel`; hệ khác trả lỗi `unsupported` để giao diện dùng `getUserMedia` (`liva-desktop/src-tauri/src/native_mic.rs#voice_mic_start`) |
+| `voice_mic_stop` | widget | Có, chỉ `widget` | Đóng micro của đúng lần mở `session` (`liva-desktop/src-tauri/src/native_mic.rs#voice_mic_stop`) |
 | `voice_wake_probe` | widget | Có, chỉ `widget` | Kiểm từ đánh thức trên một đoạn âm thanh `{ seq_id, samples, still_talking? }` (`still_talking`: đoạn cắt lúc còn tiếng nói; kiểm trần mẫu, tuần tự hoá qua khoá ingest riêng) |
 | `voice_interrupt` | widget | Có, chỉ `widget` | Ngắt lượt thoại đang phát (không chờ khoá ingest); **không nhận tham số** |
 | `toggle_ghost_mode`, `set_eco_mode`, `update_interactive_zones` | widget | Có, chỉ `widget` qua `liva-desktop/src-tauri/src/lib.rs#authorize_widget_only_command` | Điều khiển chế độ ghost, chế độ tiết kiệm, vùng tương tác (tối đa `MAX_INTERACTIVE_ZONES` = 256 vùng hữu hạn) |

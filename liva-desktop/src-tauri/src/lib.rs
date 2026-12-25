@@ -14,6 +14,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use tauri_plugin_notification::NotificationExt;
 
 mod monitors;
+mod native_mic;
 mod webview_check;
 
 /// K49 (BL-26 phần 1): Khởi động cùng hệ thống mặc định TẮT; vỏ desktop tuyệt đối
@@ -1371,6 +1372,8 @@ async fn voice_subscribe(
             let current = route_rx.borrow().clone();
             if matches!(current, liva_native_core::cup::ActiveVoiceRoute::Cup { .. }) {
                 let _ = route_coord.interrupt();
+                // Không đợi giao diện: cốc giữ tuyến thoại thì micro của máy phải đóng ngay.
+                let _ = tauri::async_runtime::spawn_blocking(native_mic::stop_native_mic).await;
             }
             if channel.send(route_changed_event(&current)).is_err() {
                 break;
@@ -2079,7 +2082,6 @@ pub fn run() {
         crypto_source,
         crypto_rekeyed,
         crypto_locked,
-        audio_stream,
         llm_n_gpu_layers,
     } = boot;
 
@@ -2097,12 +2099,16 @@ pub fn run() {
 
     let native_state = NativeCoreState(state);
 
-    // Giữ OutputStream sống suốt đời tiến trình — drop nó là LIVA câm.
-    if let Some(s) = audio_stream {
-        std::mem::forget(s);
-    }
-
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .on_web_content_process_terminate(|webview| native_mic::on_page_gone(webview.label()));
+    builder
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                native_mic::on_page_gone(webview.label());
+            }
+        })
         .manage(native_state)
         .manage(BackgroundServicesState::default())
         .manage(InteractiveZones::default())
@@ -2428,6 +2434,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                native_mic::on_page_gone(window.label());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let quitting = window
                     .app_handle()
@@ -2454,6 +2463,8 @@ pub fn run() {
             delete_vault_secret,
             voice_subscribe,
             voice_mic_chunk,
+            native_mic::voice_mic_start,
+            native_mic::voice_mic_stop,
             voice_wake_probe,
             voice_interrupt,
             native_ipc_call,

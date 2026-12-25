@@ -484,7 +484,6 @@ fn format_pipeline_state(s: PipelineState) -> &'static str {
 async fn run_turn_mode(args: &Args, clips: &[ClipSpec]) -> Result<String, String> {
     let boot_out =
         boot::build_app_state().map_err(|e| format!("boot::build_app_state lỗi: {e}"))?;
-    let _audio_stream = boot_out.audio_stream;
     let state = boot_out.state;
 
     if let Some(ref lang) = args.lang {
@@ -662,7 +661,6 @@ async fn run_turn_mode(args: &Args, clips: &[ClipSpec]) -> Result<String, String
 async fn run_wake_mode(args: &Args, clips: &[ClipSpec]) -> Result<String, String> {
     let boot_out =
         boot::build_app_state().map_err(|e| format!("boot::build_app_state lỗi: {e}"))?;
-    let _audio_stream = boot_out.audio_stream;
     let state = boot_out.state;
 
     if let Some(ref lang) = args.lang {
@@ -914,7 +912,6 @@ async fn run_pipeline_wer_mode(args: &Args, clips: &[ClipSpec]) -> Result<String
 
     let boot_out =
         boot::build_app_state().map_err(|e| format!("boot::build_app_state lỗi: {e}"))?;
-    let _audio_stream = boot_out.audio_stream;
     let state = boot_out.state;
 
     if let Some(ref lang) = args.lang {

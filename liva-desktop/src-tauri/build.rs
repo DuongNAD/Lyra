@@ -75,6 +75,8 @@ fn main() {
                 "delete_vault_secret",
                 "voice_subscribe",
                 "voice_mic_chunk",
+                "voice_mic_start",
+                "voice_mic_stop",
                 "voice_wake_probe",
                 "voice_interrupt",
                 "native_ipc_call",

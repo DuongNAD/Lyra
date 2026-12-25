@@ -82,10 +82,6 @@ pub struct Boot {
     pub crypto_source: &'static str,
     pub crypto_rekeyed: usize,
     pub crypto_locked: usize,
-    /// `OutputStream` của rodio. **Drop nó là LIVA câm** — vỏ phải giữ sống
-    /// suốt đời tiến trình. Trả về đây thay vì tự `mem::forget` bên trong: một
-    /// hàm thư viện rò rỉ bộ nhớ sau lưng người gọi là thứ không nên có.
-    pub audio_stream: Option<rodio::OutputStream>,
     /// Số lớp GPU ở chế độ thường, đọc một lần lúc dựng LLM. Truyền tiếp vào
     /// [`ServiceOptions`] để vòng hạ-lớp-khi-chơi-game so đúng với cấu hình đã
     /// dùng, thay vì đọc lại env và có cơ hội lệch.
@@ -400,25 +396,6 @@ pub fn build_app_state() -> Result<Boot, BootError> {
         tracing::warn!(%err, "Không dựng lại được đồ thị tri thức L3 sau khi gắn khoá mã hoá");
     }
 
-    let (audio_stream, audio_handle) = match rodio::OutputStream::try_default() {
-        Ok((s, h)) => (Some(s), Some(h)),
-        // Không có thiết bị ra âm thanh KHÔNG phải lỗi chí mạng: chat, bộ nhớ,
-        // vision vẫn chạy; chỉ là không nghe được tiếng.
-        Err(e) => {
-            error!("Không mở được thiết bị âm thanh mặc định: {e}. LIVA sẽ không phát tiếng.");
-            (None, None)
-        }
-    };
-    let sink = audio_handle
-        .as_ref()
-        .and_then(|h| match rodio::Sink::try_new(h) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                error!("Không tạo được rodio Sink: {e}. LIVA sẽ không phát tiếng.");
-                None
-            }
-        });
-
     // Đường dẫn model tương đối phải resolve theo gốc repo THẬT: gateway chạy
     // từ repo root hoặc liva-native-core, còn Tauri chạy với cwd =
     // liva-desktop/src-tauri.
@@ -432,8 +409,7 @@ pub fn build_app_state() -> Result<Boot, BootError> {
     }
 
     let stt_manager = stt::SttManager::new(&stt_model_dir);
-    let shared_sink = sink.map(Arc::new);
-    let tts_player = tts::audio::TtsAudioPlayer::new(shared_sink);
+    let tts_player = tts::audio::TtsAudioPlayer::on_demand();
     tts_player.set_volume(tts::configured_tts_volume().0);
     let tts_manager = match dung_tts(tts_player.clone(), &boot_crypto.engine) {
         Ok(m) => Some(m),
@@ -588,7 +564,6 @@ pub fn build_app_state() -> Result<Boot, BootError> {
         crypto_source: boot_crypto.source,
         crypto_rekeyed: boot_crypto.rekeyed + boot_crypto.personal_data_rekeyed,
         crypto_locked: boot_crypto.locked + boot_crypto.personal_data_locked,
-        audio_stream,
         llm_n_gpu_layers,
     })
 }

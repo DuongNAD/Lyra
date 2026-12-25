@@ -718,7 +718,9 @@ impl VoiceSessionAudio {
         };
 
         let aec_arc = Arc::new(Mutex::new(aec));
-        let loopback = if options.enable_wasapi_loopback
+        // Chỉ WASAPI mới thu lại được đầu ra; nơi khác lệnh này mở nhầm chính thiết bị loa.
+        let loopback = if cfg!(target_os = "windows")
+            && options.enable_wasapi_loopback
             && aec_arc.lock().map(|g| g.is_some()).unwrap_or(false)
         {
             match WasapiLoopbackCapturer::start(Arc::clone(&aec_arc)) {
@@ -817,6 +819,25 @@ impl VoiceSessionAudio {
     /// Kiểm tra phiên này có đang bật AEC3 phần mềm hay không.
     pub fn has_aec(&self) -> bool {
         self.aec.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// Bật AEC3 cho phiên khi micro đi thẳng từ lõi, không còn khử vọng của trình duyệt.
+    /// Trả `true` nếu chính lần gọi này bật, để nơi gọi biết mà tắt lại khi micro đóng.
+    pub fn enable_aec(&self) -> bool {
+        match self.aec.lock() {
+            Ok(mut guard) if guard.is_none() => {
+                *guard = Some(SelfEchoCanceller::new());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Tắt AEC3 của phiên, đối xứng với [`Self::enable_aec`].
+    pub fn disable_aec(&self) {
+        if let Ok(mut guard) = self.aec.lock() {
+            *guard = None;
+        }
     }
 
     /// Độ trễ bù tham chiếu render (ms) của bộ AEC3 trên phiên này; `None` nếu AEC3 tắt.
@@ -1006,6 +1027,19 @@ mod tests {
             !Arc::ptr_eq(&aec_a, &aec_b),
             "TTS render/capture state must be owned by one WebSocket only"
         );
+    }
+
+    #[test]
+    fn bat_aec_khi_micro_di_thang_tu_loi_roi_tat_lai() {
+        let session = VoiceSessionAudio::new(None, None, None);
+        assert!(session.enable_aec());
+        assert!(session.has_aec());
+        assert!(
+            !session.enable_aec(),
+            "đã bật sẵn thì không nhận là mình bật"
+        );
+        session.disable_aec();
+        assert!(!session.has_aec());
     }
 
     #[test]

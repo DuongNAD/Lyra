@@ -1,3 +1,4 @@
+import { createIdleSuspender } from "../utils/idleAudioContext";
 import { onUnmounted } from "vue";
 import { logger } from "../utils/logger";
 import { parseSpeakerPayload } from "../utils/speakerFrame";
@@ -43,6 +44,11 @@ export interface UseSpeakerPlaybackOptions {
    * Prevents inter-clause stutter and repeated pre-roll hold when the LLM pauses briefly between clauses.
    */
   graceTimeoutMs?: number;
+  /**
+   * Im lặng bao nhiêu ms thì `suspend()` AudioContext để trả loa cho hệ điều
+   * hành (xem `utils/idleAudioContext`). Bỏ trống = giữ context chạy mãi.
+   */
+  idleSuspendMs?: number;
   /**
    * Insert a persistent AnalyserNode at the head of the output chain so a
    * consumer can drive lip-sync from the audio that is actually audible.
@@ -147,6 +153,14 @@ export function useSpeakerPlayback(
   let queueEpoch = 0;
   let blocked = false;
   let playing = false;
+  const idleSuspender =
+    options.idleSuspendMs === undefined
+      ? null
+      : createIdleSuspender(
+          () => audioCtx,
+          () => activeSources.length > 0,
+          options.idleSuspendMs
+        );
 
   function ensureContext(): AudioContext {
     if (!audioCtx) {
@@ -154,6 +168,7 @@ export function useSpeakerPlayback(
         globalThis.AudioContext ||
         (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       audioCtx = new AudioContextCls();
+      idleSuspender?.touch();
     }
     return audioCtx;
   }
@@ -222,6 +237,7 @@ export function useSpeakerPlayback(
     }
 
     if (activeSources.length > 0) return;
+    idleSuspender?.touch();
 
     if (graceTimeoutMs <= 0) {
       if (options.onQueueDrained) options.onQueueDrained();
@@ -421,6 +437,7 @@ export function useSpeakerPlayback(
     }
 
     nextStartTime = audioCtx ? audioCtx.currentTime : 0;
+    if (audioCtx) idleSuspender?.touch();
 
     if (options.onQueueDrained) options.onQueueDrained();
     if (playing) {
@@ -459,6 +476,7 @@ export function useSpeakerPlayback(
 
   function close(): void {
     stop();
+    idleSuspender?.cancel();
     if (audioCtx && audioCtx.state !== "closed") {
       audioCtx.close().catch(() => {
         // Context already closing/closed — nothing to release.

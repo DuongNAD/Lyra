@@ -4,6 +4,7 @@ pub mod engine;
 pub mod espeak;
 pub mod g2p;
 pub mod normalizer;
+mod output_device;
 pub mod piper;
 pub mod time_stretch;
 pub mod tokenizer;

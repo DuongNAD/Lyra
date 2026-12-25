@@ -1,6 +1,7 @@
 pub mod aec;
 pub mod denoise;
 pub mod frame;
+pub mod mic_capture;
 pub mod pipeline;
 pub mod prefill_ahead;
 pub mod session;

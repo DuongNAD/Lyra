@@ -435,6 +435,18 @@
           "markdownDescription": "Enables the voice_mic_chunk command without any pre-configured scope."
         },
         {
+          "description": "Enables the voice_mic_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-mic-start",
+          "markdownDescription": "Enables the voice_mic_start command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the voice_mic_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-mic-stop",
+          "markdownDescription": "Enables the voice_mic_stop command without any pre-configured scope."
+        },
+        {
           "description": "Enables the voice_subscribe command without any pre-configured scope.",
           "type": "string",
           "const": "allow-voice-subscribe",
@@ -547,6 +559,18 @@
           "type": "string",
           "const": "deny-voice-mic-chunk",
           "markdownDescription": "Denies the voice_mic_chunk command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_mic_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-mic-start",
+          "markdownDescription": "Denies the voice_mic_start command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_mic_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-mic-stop",
+          "markdownDescription": "Denies the voice_mic_stop command without any pre-configured scope."
         },
         {
           "description": "Denies the voice_subscribe command without any pre-configured scope.",

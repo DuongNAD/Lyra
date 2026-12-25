@@ -21,6 +21,7 @@ import {
   MIN_WAKE_SPEECH_FLOOR,
   normalizeInputDeviceId,
   readStoredInputDeviceId,
+  rememberInputDeviceName,
   readStoredTtsSpeed,
   readStoredTtsVolume,
   readStoredWakeByName,
@@ -216,6 +217,8 @@ const persistVoiceAudioSettings = async (patch: Record<string, unknown>) => {
 };
 
 const onSelectInputDevice = async (deviceId: string) => {
+  // Nhớ tên trước: widget mở lại micro ngay khi thấy `deviceId` đổi.
+  await rememberInputDeviceName(normalizeInputDeviceId(deviceId));
   const normalized = writeStoredInputDeviceId(deviceId);
   selectedInputDeviceId.value = normalized;
   await persistVoiceAudioSettings({ inputDeviceId: normalized });

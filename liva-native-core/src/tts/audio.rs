@@ -1,3 +1,4 @@
+use super::output_device::OnDemandOutput;
 use rodio::{Sink, buffer::SamplesBuffer};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -5,6 +6,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct TtsAudioPlayer {
     sink: Option<Arc<Sink>>,
+    /// `Some` khi player tự mở/đóng loa theo nhu cầu; `None` khi người gọi tự lo
+    /// thiết bị (hoặc không có thiết bị nào).
+    output: Option<Arc<OnDemandOutput>>,
     stop_id: Arc<AtomicUsize>,
     lock: Arc<Mutex<()>>,
     /// Âm lượng mục tiêu `[0.0, 1.0]` lưu dạng `f32::to_bits()` để chia sẻ giữa
@@ -32,9 +36,24 @@ impl TtsAudioPlayer {
     pub fn new(sink: Option<Arc<Sink>>) -> Self {
         Self {
             sink,
+            output: None,
             stop_id: Arc::new(AtomicUsize::new(0)),
             lock: Arc::new(Mutex::new(())),
             volume: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
+        }
+    }
+
+    /// Player nối với loa mặc định, chỉ chiếm loa trong lúc có tiếng để phát.
+    /// Xem [`super::output_device`].
+    pub fn on_demand() -> Self {
+        let (sink, output) = OnDemandOutput::system_default();
+        Self::with_output(sink, output)
+    }
+
+    pub(super) fn with_output(sink: Arc<Sink>, output: Arc<OnDemandOutput>) -> Self {
+        Self {
+            output: Some(output),
+            ..Self::new(Some(sink))
         }
     }
 
@@ -98,6 +117,9 @@ impl TtsAudioPlayer {
             sink.set_volume(effective);
             let source = SamplesBuffer::new(1, sample_rate, samples);
             sink.append(source);
+            if let Some(ref output) = self.output {
+                output.notify(sink);
+            }
         }
         val
     }

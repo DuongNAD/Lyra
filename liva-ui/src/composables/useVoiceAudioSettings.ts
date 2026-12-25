@@ -9,6 +9,8 @@
  */
 
 export const VOICE_INPUT_DEVICE_STORAGE_KEY = 'liva_voice_input_device_id';
+/** Tên micro đã chọn: lõi mở micro theo tên, còn `deviceId` chỉ có nghĩa trong WebView. */
+export const VOICE_INPUT_DEVICE_NAME_STORAGE_KEY = 'liva_voice_input_device_name';
 export const VOICE_TTS_VOLUME_STORAGE_KEY = 'liva_voice_tts_volume';
 export const VOICE_TTS_SPEED_STORAGE_KEY = 'liva_voice_tts_speed';
 export const WAKE_FLOOR_STORAGE_KEY = 'liva_wake_speech_floor';
@@ -126,6 +128,62 @@ export function writeStoredInputDeviceId(deviceId: string | null | undefined): s
   const normalized = normalizeInputDeviceId(deviceId);
   writeLocalStorageKey(VOICE_INPUT_DEVICE_STORAGE_KEY, normalized);
   return normalized;
+}
+
+/** Tên của micro `deviceId`, hoặc `''` nếu chưa biết (WebView giấu tên khi chưa có quyền micro). */
+export function readStoredInputDeviceName(deviceId: string): string {
+  const raw = readLocalStorageKey(VOICE_INPUT_DEVICE_NAME_STORAGE_KEY);
+  if (!raw || !deviceId) return '';
+  try {
+    const saved = JSON.parse(raw) as { id?: unknown; name?: unknown };
+    return saved.id === deviceId && typeof saved.name === 'string' ? saved.name : '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredInputDeviceName(deviceId: string, name: string): void {
+  writeLocalStorageKey(
+    VOICE_INPUT_DEVICE_NAME_STORAGE_KEY,
+    JSON.stringify({ id: deviceId, name })
+  );
+}
+
+export async function rememberInputDeviceName(deviceId: string): Promise<void> {
+  if (!deviceId || typeof navigator === 'undefined') return;
+  try {
+    const devices = (await navigator.mediaDevices?.enumerateDevices?.()) ?? [];
+    const name = devices
+      .find((d) => d.kind === 'audioinput' && d.deviceId === deviceId)
+      ?.label?.trim();
+    if (name) writeStoredInputDeviceName(deviceId, name);
+  } catch {
+    // Không đọc được danh sách thì giữ tên đã nhớ trước đó.
+  }
+}
+
+/**
+ * Tên của micro `deviceId`, tự tra và nhớ lại nếu chưa biết: lựa chọn lưu từ bản cũ chỉ có id.
+ * WebView giấu tên cho tới khi trang mở micro, nên lần đầu phải mở micro đó một thoáng.
+ * Tắt khử vọng để macOS không làm nhỏ tiếng app khác. Trả `''` nếu không tra được.
+ */
+export async function resolveInputDeviceName(deviceId: string): Promise<string> {
+  if (!deviceId) return '';
+  if (!readStoredInputDeviceName(deviceId)) await rememberInputDeviceName(deviceId);
+  const known = readStoredInputDeviceName(deviceId);
+  if (known) return known;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { deviceId: { exact: deviceId }, echoCancellation: false },
+    });
+    const tracks = stream.getTracks();
+    const name = tracks[0]?.label?.trim() ?? '';
+    tracks.forEach((track) => track.stop());
+    if (name) writeStoredInputDeviceName(deviceId, name);
+    return name;
+  } catch {
+    return '';
+  }
 }
 
 export function readStoredTtsVolume(): number {

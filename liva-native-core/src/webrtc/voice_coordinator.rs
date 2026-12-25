@@ -392,6 +392,16 @@ impl VoiceCoordinator {
         }
     }
 
+    /// Bật AEC3 cho phiên này; xem [`VoiceSessionAudio::enable_aec`].
+    pub fn enable_aec(&self) -> bool {
+        self.voice_session.enable_aec()
+    }
+
+    /// Tắt AEC3 của phiên này; xem [`VoiceSessionAudio::disable_aec`].
+    pub fn disable_aec(&self) {
+        self.voice_session.disable_aec();
+    }
+
     /// Dispatch an arbitrary text event through the IPC event sink.
     pub fn send_text_event(&self, event: &str, payload: serde_json::Value) {
         self.emit_event(VoiceIpcEvent::TextEvent {

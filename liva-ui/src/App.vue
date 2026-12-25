@@ -2,6 +2,7 @@
 import { ref, shallowRef, triggerRef, onMounted, onUnmounted, nextTick, watch, inject } from "vue";
 import { logger } from "./utils/logger";
 import { useSpeakerPlayback } from "./composables/useSpeakerPlayback";
+import { IDLE_SUSPEND_MS } from "./utils/idleAudioContext";
 import type { Application } from "pixi.js";
 import type { Live2DModel } from "pixi-live2d-display/cubism2";
 import CoTAccordion from "./components/CoTAccordion.vue";
@@ -67,6 +68,7 @@ let pixiApp: Application | null = null; // 🔒 [Memory Fix #4] Lưu handle PIXI
 
 const speaker = useSpeakerPlayback({
   channel: '[App]',
+  idleSuspendMs: IDLE_SUSPEND_MS,
   onPlaybackStarted: () => sendMsg("audio_play_started"),
   onPlaybackFinished: () => sendMsg("audio_play_finished"),
   onSourceStarted: () => {
