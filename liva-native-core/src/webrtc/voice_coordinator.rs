@@ -513,6 +513,7 @@ impl VoiceCoordinator {
                     | PipelineState::LlmGenerating
                     | PipelineState::TtsSpeaking
             );
+        self.voice_session.adopt_missing_models(&self.state);
         self.voice_session.set_vad_strict_start(hold_on && busy);
 
         let voice_session_capture = self.voice_session.clone();
