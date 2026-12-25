@@ -9,7 +9,7 @@
  */
 import { useAvatarGround } from "./composables/useAvatarGround";
 import { useAvatarSituations } from "./composables/useAvatarSituations";
-import { useVoiceTurnEvents } from "./composables/useVoiceTurnEvents";
+import { useVoiceTurnEvents, type VoiceTurnFailure } from "./composables/useVoiceTurnEvents";
 import { AVATAR_ACTIONS } from "./utils/avatarControlTags";
 import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
 import {
@@ -480,7 +480,20 @@ const voiceTurn = useVoiceTurnEvents({
     engineRef.value?.setSpeechText?.(text, undefined, true);
     avatarSituations.onSpokenText(`${text} `);
   },
+  onFailed: showVoiceTurnFailure,
 });
+
+/** Lượt nói hỏng thì không có tiếng nào: phải nói ra bằng chữ, và mở khung chat nếu đang thu gọn. */
+function showVoiceTurnFailure(stage: VoiceTurnFailure) {
+  const text = t(`wg_voice_failed_${stage}`);
+  if (messages.value.at(-1)?.text === text) return;
+  messages.value = [
+    ...messages.value,
+    { id: generateMsgId(), role: 'assistant', text, action: 'open_setup' },
+  ];
+  if (isCollapsed.value) toggleCollapse();
+  scrollToBottom();
+}
 // Lượt nghĩ do lõi báo (lượt chat vẫn đi qua useWidgetAvatarControl).
 watch(voiceTurn.thinking, (val) => {
   engineRef.value?.setThinking?.(val);

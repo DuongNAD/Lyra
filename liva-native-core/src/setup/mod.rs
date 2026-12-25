@@ -481,6 +481,20 @@ pub struct FetchSummary {
     pub failed: Vec<String>,
 }
 
+/// Đang tải mà chừng này không nhận thêm byte nào thì coi như mất mạng.
+const CHO_BYTE_TIEP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Không đặt timeout tổng: một file 1 GB trên mạng chậm là bình thường, và timeout tổng sẽ giết đúng những
+/// lượt tải cần nhất. Chỉ chặn khâu kết nối và quãng không nhận được byte nào: rút mạng giữa chừng thì
+/// kết nối không tự báo lỗi, màn tải đứng yên mãi.
+fn may_tai(cho_byte_tiep: std::time::Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .read_timeout(cho_byte_tiep)
+        .build()
+        .unwrap_or_default()
+}
+
 /// Tải một file, có RESUME và RETRY.
 ///
 /// Không dùng `bytes()` gộp cả file vào RAM: file lớn nhất ở đây 1,03 GB (bật
@@ -851,14 +865,11 @@ async fn fetch_missing_with_trust_resolver(
     let mut downloaded = 0usize;
     let mut failed = Vec::new();
 
-    let client = reqwest::Client::builder()
-        // Không đặt timeout tổng: một file 1 GB trên mạng chậm là bình thường,
-        // và timeout tổng sẽ giết đúng những lượt tải cần nhất. Chỉ chặn ở khâu
-        // kết nối, nơi treo thật sự có nghĩa là hỏng.
-        .connect_timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_default();
+    let client = may_tai(CHO_BYTE_TIEP);
 
+    // Tệp trước vừa hỏng thì mạng có thể đã mất: các tệp sau chỉ thử một lần, để không phải chờ hết
+    // quãng nghỉ giữa các lần thử của từng tệp rồi màn tải mới báo.
+    let mut vua_hong = false;
     let tong_file = can_tai.len();
     for (i, f) in can_tai.iter().enumerate() {
         if let Err(e) = validate_manifest_dest(&f.dest) {
@@ -887,7 +898,7 @@ async fn fetch_missing_with_trust_resolver(
             &trusted.url,
             &dich,
             &trusted.sha256,
-            3,
+            if vua_hong { 1 } else { 3 },
             |da, tong, chunk_bytes| {
                 session_downloaded = session_downloaded.saturating_add(chunk_bytes);
                 bao_tien_do(Progress {
@@ -904,6 +915,7 @@ async fn fetch_missing_with_trust_resolver(
         )
         .await;
 
+        vua_hong = kq.is_err();
         match kq {
             Ok(n) => {
                 downloaded += 1;
@@ -1405,6 +1417,35 @@ mod tests {
             hits,
             handle,
         )
+    }
+
+    /// Mất mạng giữa chừng: máy chủ thôi gửi mà không đóng kết nối. Lượt tải phải báo lỗi và giữ phần đã có.
+    #[tokio::test]
+    async fn mat_mang_giua_chung_thi_bao_loi_va_giu_phan_da_tai() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a.onnx", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0u8; 2048]).await;
+            let head = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789";
+            stream.write_all(head).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let dich = dir.path().join("a.onnx");
+        let client = may_tai(std::time::Duration::from_millis(300));
+        let ket = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            tai_mot_file(&client, &url, &dich, &"0".repeat(64), 1, |_, _, _| {}),
+        )
+        .await
+        .expect("lượt tải phải tự dừng");
+        server.abort();
+        assert!(ket.is_err());
+        assert!(!dich.exists());
+        let tam = dir.path().join(format!("a.onnx{DUOI_TAM}"));
+        assert_eq!(std::fs::read(tam).unwrap(), b"0123456789");
     }
 
     /// K41 / R6-8: Tái hiện kịch bản sửa URL + SHA-256 của một model ONNX thật trong manifest trên đĩa.

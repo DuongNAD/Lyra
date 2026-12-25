@@ -635,6 +635,8 @@ pub struct VoiceSessionAudio {
     vad: Arc<Mutex<Option<VadEngine>>>,
     denoiser: Arc<Mutex<Option<GtcrnDenoiser>>>,
     denoise_vad_only: bool,
+    /// Phiên này được dùng bộ khử ồn khi có model.
+    denoise_allowed: bool,
     turn_shadow: Arc<Mutex<Option<SmartTurnClassifier>>>,
     aec: SessionAec,
     loopback: Arc<Mutex<Option<WasapiLoopbackCapturer>>>,
@@ -664,6 +666,7 @@ impl VoiceSessionAudio {
             vad: Arc::new(Mutex::new(vad)),
             denoiser: Arc::new(Mutex::new(denoiser)),
             denoise_vad_only: false,
+            denoise_allowed: true,
             turn_shadow: Arc::new(Mutex::new(turn_shadow)),
             aec: Arc::new(Mutex::new(aec)),
             loopback: Arc::new(Mutex::new(loopback)),
@@ -743,6 +746,7 @@ impl VoiceSessionAudio {
             vad: Arc::new(Mutex::new(vad)),
             denoiser: Arc::new(Mutex::new(denoiser)),
             denoise_vad_only,
+            denoise_allowed: should_enable_session_denoiser(&options, true),
             turn_shadow: Arc::new(Mutex::new(turn_shadow)),
             aec: aec_arc,
             loopback: Arc::new(Mutex::new(loopback)),
@@ -751,6 +755,43 @@ impl VoiceSessionAudio {
             #[cfg(any(test, feature = "test-voice-hooks"))]
             test_denoiser: None,
         }
+    }
+
+    /// Phiên dựng lúc chưa có model thì lấy phần còn thiếu ngay khi `state` có.
+    ///
+    /// Widget mở phiên lúc khởi động. Lần chạy đầu model tải xong sau đó, nên không lấy lại thì mic
+    /// không nghe thấy gì tới khi mở lại Lyra. Đã có VAD thì trả về ngay; khoá đang bận thì chờ
+    /// khối tiếng sau.
+    pub fn adopt_missing_models(&self, state: &AppState) {
+        let Ok(mut vad) = self.vad.lock() else {
+            return;
+        };
+        if vad.is_some() {
+            return;
+        }
+        let (Ok(new_vad), Ok(new_denoiser), Ok(new_shadow)) = (
+            state.vad.try_lock(),
+            state.denoiser.try_lock(),
+            state.turn_shadow.try_lock(),
+        ) else {
+            return;
+        };
+        let Some(new_vad) = new_vad.as_ref() else {
+            return;
+        };
+        *vad = Some(new_vad.fork_session());
+        if self.denoise_allowed
+            && let Ok(mut denoiser) = self.denoiser.lock()
+            && denoiser.is_none()
+        {
+            *denoiser = new_denoiser.as_ref().map(GtcrnDenoiser::fork_session);
+        }
+        if let Ok(mut shadow) = self.turn_shadow.lock()
+            && shadow.is_none()
+        {
+            *shadow = new_shadow.as_ref().map(SmartTurnClassifier::fork_session);
+        }
+        tracing::info!("Phiên thoại đã nhận model vừa tải");
     }
 
     /// Cấu hình cờ `denoise_vad_only` trực tiếp cho phiên (tiện cho test và pipeline-wer).
@@ -1115,6 +1156,32 @@ mod tests {
             panic!("Expected Ended turn from helper");
         };
         assert_eq!(audio.len(), 2400);
+    }
+
+    /// Lần chạy đầu: widget mở phiên khi chưa có model, tải xong thì mic phải nghe được luôn.
+    #[tokio::test]
+    async fn open_session_adopts_models_downloaded_later() {
+        let model = crate::webrtc::vad::resolve_model_path("models/nemotron-asr");
+        if !model.exists() {
+            eprintln!("skip: Silero VAD model not present");
+            return;
+        }
+        let state =
+            crate::webrtc::pipeline::aec_render_pacing_tests::build_minimal_test_app_state();
+        *state.vad.lock().await = None;
+        let options = super::VoiceSessionOptions {
+            enable_wasapi_loopback: false,
+            ..super::VoiceSessionOptions::desktop()
+        };
+        let session = VoiceSessionAudio::from_app_state_with_options(&state, options).await;
+        let has_vad = || session.vad.lock().unwrap().is_some();
+        session.adopt_missing_models(&state);
+        assert!(!has_vad(), "chưa tải thì chưa có gì để nhận");
+
+        let engine = super::VadEngine::new(&model, Default::default()).expect("nạp Silero VAD");
+        *state.vad.lock().await = Some(engine);
+        session.adopt_missing_models(&state);
+        assert!(has_vad(), "phiên đang mở phải nhận VAD vừa tải");
     }
 
     #[test]

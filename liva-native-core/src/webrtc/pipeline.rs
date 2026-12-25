@@ -536,10 +536,10 @@ pub struct WebRTCActor {
     /// Bộ ghi mệnh đề đã gửi / đã được client xác nhận phát của lượt hiện tại
     /// (N23b). Mỗi lượt một bộ mới; đồ thị và luồng TTS giữ bản sao riêng.
     tracker: SpokenTracker,
+    /// Khâu làm hỏng lượt hiện tại (`stt`, `llm` hoặc `tts`): lần về `Idle` kế tiếp báo `error`.
+    turn_failed: Option<&'static str>,
     /// Tác vụ canh việc đồ thị của lượt bị huỷ chạy nốt móc phục hồi (ghi tin
     /// "đã nghe" vào checkpoint). Lượt sau đợi nó trước khi đọc checkpoint.
-    /// Lượt hiện tại hỏng (STT, LLM hoặc TTS lỗi): lần về `Idle` kế tiếp báo `error`.
-    turn_failed: bool,
     draining_llm: Option<JoinHandle<()>>,
     #[cfg(any(test, feature = "test-voice-hooks"))]
     test_hooks: Option<TestVoiceHooks>,
@@ -1019,7 +1019,7 @@ impl WebRTCActor {
             resumed_full_reply: None,
             resume_tracker_observer: None,
             tracker: SpokenTracker::new(),
-            turn_failed: false,
+            turn_failed: None,
             draining_llm: None,
             #[cfg(any(test, feature = "test-voice-hooks"))]
             test_hooks: None,
@@ -1245,16 +1245,19 @@ impl WebRTCActor {
             old,
             PipelineState::LlmGenerating | PipelineState::TtsSpeaking
         );
-        let failed = std::mem::take(&mut self.turn_failed);
+        let failed = self.turn_failed.take();
         let reason = match state {
             _ if new == PipelineState::Interrupted => Some("barge_in"),
             "user_speaking" if answering => Some("barge_in"),
-            "idle" if failed => Some("error"),
+            "idle" if failed.is_some() => Some("error"),
             "idle" => Some("done"),
             _ => None,
         };
         if let Some(reason) = reason {
             payload["reason"] = reason.into();
+        }
+        if reason == Some("error") {
+            payload["failed"] = failed.into();
         }
         self.outgoing.try_send_text_event("voice:state", payload);
     }
@@ -2067,7 +2070,7 @@ impl WebRTCActor {
             }
             Err(e) => {
                 error!("[STT] Error: {}. Returning to Idle.", e);
-                self.turn_failed = true;
+                self.turn_failed = Some("stt");
                 self.reset_turn_dsp();
                 self.transition_to(PipelineState::Idle);
             }
@@ -2515,7 +2518,7 @@ impl WebRTCActor {
         }
         if let Err(e) = result {
             error!("[LLM] Error: {}", e);
-            self.turn_failed = true;
+            self.turn_failed = Some("llm");
             self.cancel_active_operations(VoiceCancelReason::SessionCancelled, true)
                 .await;
             self.reset_turn_dsp();
@@ -2529,7 +2532,7 @@ impl WebRTCActor {
         }
         if let Err(e) = &result {
             error!("[TTS] Error: {}", e);
-            self.turn_failed = true;
+            self.turn_failed = Some("tts");
         } else if let Some((rsid, full_text)) = self.resumed_full_reply.take()
             && rsid == session_id
         {
@@ -3228,6 +3231,59 @@ mod outbound_tests {
             ]
         );
         task.abort();
+    }
+
+    /// Lượt hỏng báo rõ khâu nào hỏng; lỗi báo muộn không dính sang lượt sau.
+    #[tokio::test]
+    async fn failed_turn_names_its_stage_and_does_not_taint_the_next_turn() {
+        let (speaker_tx, _speaker_rx) = mpsc::channel(8);
+        let (control_tx, _control_rx) = mpsc::channel(8);
+        let (text_tx, mut text_rx) = mpsc::channel(32);
+        let (_handle, mut actor) = WebRTCActor::new(
+            super::aec_render_pacing_tests::build_minimal_test_app_state(),
+            VoiceOutbound::new(speaker_tx, control_tx).with_text_events(text_tx),
+            "voice-failed-turn".to_string(),
+            Arc::new(std::sync::Mutex::new(None)),
+        );
+        let mut idle = || {
+            let mut last = None;
+            while let Ok(text) = text_rx.try_recv() {
+                let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if event["event"] == "voice:state" && event["payload"]["state"] == "idle" {
+                    last = Some((
+                        event["payload"]["reason"].as_str().map(str::to_string),
+                        event["payload"]["failed"].as_str().map(str::to_string),
+                    ));
+                }
+            }
+            last
+        };
+        let error = |stage: &str| Some((Some("error".to_string()), Some(stage.to_string())));
+
+        actor.transition_to(PipelineState::LlmGenerating);
+        let sid = actor.session_id;
+        actor
+            .handle_tts_completed(sid, Err("no voice".to_string()))
+            .await;
+        assert_eq!(idle(), error("tts"));
+
+        // Khâu đọc hỏng làm khâu nghĩ hỏng theo, nhưng lúc đó lượt đã nghỉ.
+        actor
+            .handle_llm_completed(sid, Err("receiver closed".to_string()))
+            .await;
+        assert_eq!(idle(), None);
+
+        actor.transition_to(PipelineState::LlmGenerating);
+        let sid = actor.session_id;
+        actor.handle_tts_completed(sid, Ok(())).await;
+        assert_eq!(idle(), Some((Some("done".to_string()), None)));
+
+        actor.transition_to(PipelineState::LlmGenerating);
+        let sid = actor.session_id;
+        actor
+            .handle_llm_completed(sid, Err("no model".to_string()))
+            .await;
+        assert_eq!(idle(), error("llm"));
     }
 
     #[test]

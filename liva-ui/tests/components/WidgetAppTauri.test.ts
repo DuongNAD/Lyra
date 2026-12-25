@@ -752,6 +752,29 @@ describe('WidgetApp.vue trong Tauri (không MockWebSocket)', () => {
     expect(micBtn.attributes('disabled')).toBeUndefined();
   });
 
+  it('lượt nói hỏng: mở khung chat đang thu gọn, nói rõ bằng chữ kèm nút tải model, không lặp dòng y hệt', async () => {
+    const { w, vm } = await mountTauriWidget();
+    vm.isCollapsed = true;
+    await nextTick();
+    const fail = async (turn_epoch: number, failed: string) => {
+      voiceChannel?.onmessage?.({
+        type: 'TextEvent',
+        data: { event: 'voice:state', payload: { turn_epoch, state: 'idle', reason: 'error', failed } },
+      });
+      await nextTick();
+    };
+
+    await fail(1, 'tts');
+    expect(lastAssistantBubble(w)).toContain('wg_voice_failed_tts');
+    expect(w.findAll('[data-testid="open-setup-btn"]')).toHaveLength(1);
+
+    await fail(2, 'tts');
+    expect(w.findAll('[data-testid="open-setup-btn"]')).toHaveLength(1);
+
+    await fail(3, 'stt');
+    expect(lastAssistantBubble(w)).toContain('wg_voice_failed_stt');
+  });
+
   it('đang gõ, có thẻ chờ xác nhận hoặc có chuông hẹn giờ thì Lyra không tự đi sang màn khác', async () => {
     const { w, vm } = await mountTauriWidget();
     const isBusy = () => monitorTravelOptions.current!.isBusy();

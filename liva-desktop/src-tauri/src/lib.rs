@@ -1569,13 +1569,13 @@ pub fn requires_native_grant_confirmation(command: &str) -> bool {
 /// Độ dài tối đa (byte) của `req_id` trên kênh stream IPC (LD03-04).
 pub const MAX_STREAM_REQ_ID_BYTES: usize = 128;
 
-/// Chỉ cho phép đúng 3 lệnh thật sự hỗ trợ stream trên `native_ipc_call_stream`
-/// (`chat:completion`, `task_plan_chat`, `setup:fetch`); mọi lệnh khác — gồm `consent:*`,
+/// Chỉ cho phép đúng 4 lệnh thật sự hỗ trợ stream trên `native_ipc_call_stream`
+/// (`chat:completion`, `task_plan_chat`, `setup:fetch`, `setup:use_local`); mọi lệnh khác — gồm `consent:*`,
 /// `voice:set_settings` — bắt buộc đi qua `native_ipc_call` (LD03-04).
 pub fn validate_stream_command(command: &str) -> Result<(), String> {
     if matches!(
         command,
-        "chat:completion" | "task_plan_chat" | "setup:fetch"
+        "chat:completion" | "task_plan_chat" | "setup:fetch" | "setup:use_local"
     ) {
         Ok(())
     } else {
@@ -3946,10 +3946,35 @@ mod ld03_desktop_hardening_tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// Màn cài gửi lệnh nào qua đường stream thì vỏ phải nhận lệnh đó, và cửa sổ `setup` phải có quyền gọi.
+    /// Bài kiểm của `setup.js` giả lập lớp gọi này nên không thấy khi hai bên lệch nhau.
+    #[test]
+    fn setup_page_stream_commands_are_accepted() {
+        let js = include_str!("../../../liva-ui/public/setup.js");
+        let commands: Vec<&str> = js
+            .split("invoke('native_ipc_call_stream', {")
+            .skip(1)
+            .map(|rest| {
+                let rest = rest.split_once("command: '").expect("có command").1;
+                rest.split_once('\'').expect("đóng nháy").0
+            })
+            .collect();
+        assert_eq!(commands, ["setup:use_local", "setup:fetch"]);
+        for command in commands {
+            validate_stream_command(command).expect("đường stream");
+            authorize_tauri_principal("setup", command).expect("quyền của cửa sổ setup");
+        }
+    }
+
     #[test]
     fn ld03_04_validate_stream_command_allowlist_and_req_id_check() {
-        // Chỉ 3 lệnh thực sự stream được phép đi qua native_ipc_call_stream.
-        for allowed in ["chat:completion", "task_plan_chat", "setup:fetch"] {
+        // Chỉ 4 lệnh thực sự stream được phép đi qua native_ipc_call_stream.
+        for allowed in [
+            "chat:completion",
+            "task_plan_chat",
+            "setup:fetch",
+            "setup:use_local",
+        ] {
             assert!(
                 validate_stream_command(allowed).is_ok(),
                 "{allowed} phải được phép trên đường stream"

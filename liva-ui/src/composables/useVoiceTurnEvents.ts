@@ -8,12 +8,17 @@ import { computed, shallowRef, type Ref } from 'vue';
 export type VoiceTurnState = 'idle' | 'user_speaking' | 'thinking' | 'speaking';
 const STATES: readonly string[] = ['idle', 'user_speaking', 'thinking', 'speaking'];
 
+/** Khâu làm hỏng lượt nói: nghe, nghĩ hay đọc thành tiếng. */
+export type VoiceTurnFailure = 'stt' | 'llm' | 'tts';
+const FAILURES: readonly unknown[] = ['stt', 'llm', 'tts'];
+
 export interface UseVoiceTurnEventsOptions {
   userVoice: Ref<boolean>;
   thinking: Ref<boolean>;
   speaking: Ref<boolean>;
   onUserText: (text: string) => void;
   onReplyClause: (text: string, emotion?: string, action?: string) => void;
+  onFailed?: (stage: VoiceTurnFailure) => void;
 }
 
 export function useVoiceTurnEvents(options: UseVoiceTurnEventsOptions) {
@@ -58,6 +63,9 @@ export function useVoiceTurnEvents(options: UseVoiceTurnEventsOptions) {
       // `idle` chỉ là lõi đã gửi xong, loa còn phát: mệnh đề đang giữ vẫn chờ tới lượt.
       if (core.value === 'idle' || core.value === 'user_speaking') clausesSeen.value = false;
       if (core.value === 'user_speaking' || data.reason === 'barge_in') drop();
+      if (data.reason === 'error' && FAILURES.includes(data.failed)) {
+        options.onFailed?.(data.failed as VoiceTurnFailure);
+      }
     } else {
       if (typeof data.text !== 'string' || !data.text.trim()) return true;
       if (event === 'voice:user_text') {
