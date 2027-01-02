@@ -575,6 +575,10 @@ printf 'cmd_line: tool %s %s %s %s %s %s %s %s %s %s\n' \
 printf 'cmd_line2: tool %s %s %s "%s" %s \x27%s\x27\n' \
   "$f_at" "atok""42" "$f_pk" "my wifi ""psk" "$f_pr" "priv val ""1"
 printf 'legacy_kv: %s=%s %s: %s\n' "pass""word" "eqsec""ret1" "api_""key" "colon""sec2"
+printf 'url_cred: http://%s:%s@192.168.1.5/json\n' "u""1" "p""1"
+printf 'meta_a: <meta name="liva-cup-token" content="%s">\n' "meta_tok""_a"
+printf 'meta_b: <meta content="%s" name="liva-cup-token">\n' "meta_tok""_b"
+printf 'pin_line: PIN code: %s-%s\n' "654" "321"
 echo "safe_flag: --session-token-file /tmp/benign-path.txt"
 exit 0
 EOF
@@ -657,10 +661,21 @@ with open(sys.argv[1], "wb") as f:
     printf '%s\n' "$health_txt" >&2
     return 1
   fi
-  local leak
-  for leak in "abcdef" "pass99" "tok12345" "mysec77" "key_short_88" "atok42" "my wifi psk" "priv val 1" "eqsecret1" "colonsec2"; do
+  local leak expected
+  for leak in "abcdef" "pass99" "tok12345" "mysec77" "key_short_88" "atok42" "my wifi psk" "priv val 1" "eqsecret1" "colonsec2" "u1:p1" "meta_tok_a" "meta_tok_b" "654-321"; do
     if printf '%s\n' "$health_txt" | grep -Fq "$leak"; then
       fail_case "SEC-A2-09b1: lọt bí mật '${leak}' trong 04-bridge-health.txt!"
+      printf '%s\n' "$health_txt" >&2
+      return 1
+    fi
+  done
+  for expected in \
+    "http://[REDACTED_CREDENTIALS]@192.168.1.5/json" \
+    '<meta name="liva-cup-token" content="[REDACTED_TOKEN]">' \
+    '<meta content="[REDACTED_TOKEN]" name="liva-cup-token">' \
+    "PIN code: [REDACTED_PIN]"; do
+    if ! printf '%s\n' "$health_txt" | grep -Fq "$expected"; then
+      fail_case "SEC-A2-09b1: nhánh Python làm mất phần đầu/nhãn che '${expected}'!"
       printf '%s\n' "$health_txt" >&2
       return 1
     fi
@@ -670,7 +685,7 @@ with open(sys.argv[1], "wb") as f:
     printf '%s\n' "$health_txt" >&2
     return 1
   fi
-  pass_case "SEC-A2-09b1: RE_KV_SECRET (Python) che 10/10 bí mật dạng khoảng trắng & kv, không false-positive --session-token-file"
+  pass_case "SEC-A2-09b1: RE_KV_SECRET (Python) che đủ bí mật và giữ phần đầu URL, meta, PIN, không false-positive --session-token-file"
 
   # (b2) Kiểm tra nhánh dự phòng Perl (ẩn python3 khỏi PATH nếu hệ thống có perl).
   if command -v perl >/dev/null 2>&1; then
@@ -707,9 +722,20 @@ with open(sys.argv[1], "wb") as f:
       printf '%s\n' "$health_perl" >&2
       return 1
     fi
-    for leak in "abcdef" "pass99" "tok12345" "mysec77" "key_short_88" "atok42" "my wifi psk" "priv val 1" "eqsecret1" "colonsec2"; do
+    for leak in "abcdef" "pass99" "tok12345" "mysec77" "key_short_88" "atok42" "my wifi psk" "priv val 1" "eqsecret1" "colonsec2" "u1:p1" "meta_tok_a" "meta_tok_b" "654-321"; do
       if printf '%s\n' "$health_perl" | grep -Fq "$leak"; then
         fail_case "SEC-A2-09b2: nhánh Perl lọt bí mật '${leak}'!"
+        printf '%s\n' "$health_perl" >&2
+        return 1
+      fi
+    done
+    for expected in \
+      "http://[REDACTED_CREDENTIALS]@192.168.1.5/json" \
+      '<meta name="liva-cup-token" content="[REDACTED_TOKEN]">' \
+      '<meta content="[REDACTED_TOKEN]" name="liva-cup-token">' \
+      "PIN code: [REDACTED_PIN]"; do
+      if ! printf '%s\n' "$health_perl" | grep -Fq "$expected"; then
+        fail_case "SEC-A2-09b2: nhánh Perl làm mất phần đầu/nhãn che '${expected}'!"
         printf '%s\n' "$health_perl" >&2
         return 1
       fi
@@ -719,7 +745,7 @@ with open(sys.argv[1], "wb") as f:
       printf '%s\n' "$health_perl" >&2
       return 1
     fi
-    pass_case "SEC-A2-09b2: nhánh dự phòng Perl cũng che 10/10 bí mật dạng khoảng trắng & kv"
+    pass_case "SEC-A2-09b2: nhánh dự phòng Perl che đủ bí mật và giữ phần đầu URL, meta, PIN"
   else
     echo "[skip] SEC-A2-09b2: không có perl để kiểm nhánh dự phòng"
   fi

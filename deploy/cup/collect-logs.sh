@@ -408,12 +408,12 @@ PY
         my $sd = $ENV{LIVA_REDACT_STATE_DIR} // "/var/lib/liva-cup-bridge";
         s/-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----/[REDACTED_PEM]/gs;
         s/\bliva-pair:\/\/[^\s"\x27<>`,;)}\]]+/liva-pair:\/\/[REDACTED_PAIR_URI]/gi;
-        s/(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s\/"\x27<>@:]+:[^\s\/"\x27<>@]+@/$1[REDACTED_CREDENTIALS]@/g;
-        s/(<meta\b[^>]*\bname\s*=\s*["\x27]liva-cup-token["\x27][^>]*\bcontent\s*=\s*["\x27])([^"\x27]*)(["\x27])/$1[REDACTED_TOKEN]$3/gi;
-        s/(<meta\b[^>]*\bcontent\s*=\s*["\x27])([^"\x27]*)(["\x27][^>]*\bname\s*=\s*["\x27]liva-cup-token["\x27])/$1[REDACTED_TOKEN]$3/gi;
+        s/(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s\/"\x27<>@:]+:[^\s\/"\x27<>@]+@/${1}[REDACTED_CREDENTIALS]@/g;
+        s/(<meta\b[^>]*\bname\s*=\s*["\x27]liva-cup-token["\x27][^>]*\bcontent\s*=\s*["\x27])([^"\x27]*)(["\x27])/${1}[REDACTED_TOKEN]$3/gi;
+        s/(<meta\b[^>]*\bcontent\s*=\s*["\x27])([^"\x27]*)(["\x27][^>]*\bname\s*=\s*["\x27]liva-cup-token["\x27])/${1}[REDACTED_TOKEN]$3/gi;
         s/\b(Bearer|Basic)[ \t]+[^\s"\x27<>`,;]+/$1 [REDACTED_TOKEN]/gi;
         s/\bliva-token\.[^\s"\x27<>`,;]+/liva-token.[REDACTED_TOKEN]/gi;
-        s/\b(PIN(?:[ _-]?code)?|pair(?:ing)?[_-]?code|code)\b(["\x27]?[ \t:=#-]*["\x27]?)[0-9]{3}[- ]?[0-9]{3}(?![0-9])/$1$2[REDACTED_PIN]/gi;
+        s/\b(PIN(?:[ _-]?code)?|pair(?:ing)?[_-]?code|code)\b(["\x27]?[ \t:=#-]*["\x27]?)[0-9]{3}[- ]?[0-9]{3}(?![0-9])/${1}${2}[REDACTED_PIN]/gi;
         s/((?:--(?:psk|password|passwd|wifi[_-]?pass(?:word)?|auth[_-]?token|session[_-]?token|device[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)[ \t]+|\b(?:psk|password|passwd|wifi[_-]?pass(?:word)?|auth[_-]?token|session[_-]?token|device[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)\b["\x27]?[ \t]*[:=][ \t]*))(?:"[^"\r\n]*"|\x27[^\x27\r\n]*\x27|[^\s"\x27,;&)}\]]+)/${1}[REDACTED_SECRET]/gi;
         s!\Q/var/lib/liva-cup-bridge\E(?:/[^\s"\x27<>`,;)}\]]*)?![REDACTED_STATE_DIR]!g;
         if (length($sd) && $sd ne "/var/lib/liva-cup-bridge") {
