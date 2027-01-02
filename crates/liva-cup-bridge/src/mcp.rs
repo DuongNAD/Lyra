@@ -823,14 +823,18 @@ impl CupMcpServer {
         }
 
         // 1. Bật đèn WLED cảnh báo qua tác vụ LED duy nhất (N98) & hiện biểu ngữ màn hình trước khi kích màn trập.
-        let led_alert_on = if let Some(ref led) = self.led {
-            if let Err(err) = led.acquire_camera_alert().await {
-                return tool_err_text(id, format!("không bật được đèn báo camera WLED: {err}"));
+        let mut camera_alert_guard = self
+            .led
+            .as_ref()
+            .map(LedControllerHandle::camera_alert_guard);
+        if let Some(ref led) = self.led
+            && let Err(err) = led.acquire_camera_alert().await
+        {
+            if let Some(ref mut guard) = camera_alert_guard {
+                guard.disarm();
             }
-            true
-        } else {
-            false
-        };
+            return tool_err_text(id, format!("không bật được đèn báo camera WLED: {err}"));
+        }
 
         let notice_res = self
             .ui_broker
@@ -934,11 +938,13 @@ impl CupMcpServer {
                 self.config.ui_status_timeout,
             )
             .await;
-        if led_alert_on
-            && let Some(ref led) = self.led
-            && let Err(err) = led.release_camera_alert().await
-        {
-            warn!(error = %err, "không cập nhật lại được đèn WLED sau khi dọn cảnh báo camera");
+        if let Some(ref led) = self.led {
+            if let Err(err) = led.release_camera_alert().await {
+                warn!(error = %err, "không cập nhật lại được đèn WLED sau khi dọn cảnh báo camera");
+            }
+            if let Some(ref mut guard) = camera_alert_guard {
+                guard.disarm();
+            }
         }
 
         response

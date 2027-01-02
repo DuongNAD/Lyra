@@ -148,7 +148,7 @@ enum LedCommand {
         reply: oneshot::Sender<Result<(), String>>,
     },
     ReleaseCameraAlert {
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: Option<oneshot::Sender<Result<(), String>>>,
     },
 }
 
@@ -257,15 +257,51 @@ impl LedControllerHandle {
             .map_err(|_| "tác vụ điều phối đèn WLED đã đóng khi bật đèn báo camera".to_string())?
     }
 
+    /// Tạo guard RAII tự động gửi `ReleaseCameraAlert` không chặn khi bị `Drop` mà chưa `disarm`.
+    #[must_use = "giữ guard tới khi chụp xong hoặc gọi disarm"]
+    pub fn camera_alert_guard(&self) -> CameraAlertGuard {
+        CameraAlertGuard {
+            handle: Some(self.clone()),
+        }
+    }
+
+    /// Trả quyền cảnh báo camera không chặn (dùng trong `Drop` của [`CameraAlertGuard`]).
+    pub fn release_camera_alert_nowait(&self) {
+        let _ = self.tx.send(LedCommand::ReleaseCameraAlert { reply: None });
+    }
+
     /// Trả quyền cảnh báo camera để tính lại màu LED theo trạng thái ưu tiên hiện hành.
     pub async fn release_camera_alert(&self) -> Result<(), String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
-            .send(LedCommand::ReleaseCameraAlert { reply: reply_tx })
+            .send(LedCommand::ReleaseCameraAlert {
+                reply: Some(reply_tx),
+            })
             .map_err(|_| "tác vụ điều phối đèn WLED đã dừng".to_string())?;
         reply_rx
             .await
             .map_err(|_| "tác vụ điều phối đèn WLED đã đóng khi trả đèn báo camera".to_string())?
+    }
+}
+
+/// RAII guard đảm bảo trả quyền đèn cảnh báo camera không chặn khi tác vụ chụp ảnh
+/// bị huỷ giữa chừng (kể cả khi đang chờ `acquire_camera_alert`).
+pub struct CameraAlertGuard {
+    handle: Option<LedControllerHandle>,
+}
+
+impl CameraAlertGuard {
+    /// Gỡ chốt bảo vệ sau khi `acquire_camera_alert` trả lỗi hoặc `release_camera_alert` đã xong.
+    pub fn disarm(&mut self) {
+        self.handle = None;
+    }
+}
+
+impl Drop for CameraAlertGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.release_camera_alert_nowait();
+        }
     }
 }
 
@@ -524,6 +560,12 @@ impl ActorState {
                 self.desired.brain_preset = "idle";
                 if !connected {
                     self.desired.error_active = false;
+                    self.desired.camera_alert = false;
+                    if let Some(acq) = self.pending_cam_acquire.take() {
+                        let _ = acq.reply.send(Err(
+                            "yêu cầu bật đèn báo camera bị huỷ do mất kết nối với LIVA".to_string(),
+                        ));
+                    }
                     self.desired.manual = None;
                     fail_pending_manual(
                         &mut self.pending_manual,
@@ -613,15 +655,19 @@ impl ActorState {
                 let next = select_led_target(&self.desired, now, self.max_brightness);
                 if self.in_flight.is_none() && self.applied_payload.as_ref() == Some(&next.payload)
                 {
-                    let _ = reply.send(Ok(()));
-                } else {
-                    if let Some(old) = self.pending_cam_release.take() {
-                        let _ = old.reply.send(Ok(()));
+                    if let Some(reply) = reply {
+                        let _ = reply.send(Ok(()));
                     }
-                    self.pending_cam_release = Some(PendingCameraRelease {
-                        reply,
-                        needs_attempt: true,
-                    });
+                } else {
+                    if let Some(reply) = reply {
+                        if let Some(old) = self.pending_cam_release.take() {
+                            let _ = old.reply.send(Ok(()));
+                        }
+                        self.pending_cam_release = Some(PendingCameraRelease {
+                            reply,
+                            needs_attempt: true,
+                        });
+                    }
                     self.reset_degraded_and_retry();
                 }
                 return;
@@ -707,7 +753,11 @@ impl ActorState {
                     error = %err_msg,
                     "POST WLED gặp lỗi cố định; dừng thử lại và đánh dấu suy giảm"
                 );
-                self.mark_degraded(outcome.sent_payload);
+                if select_led_target(&self.desired, now, self.max_brightness).payload
+                    == outcome.sent_payload
+                {
+                    self.mark_degraded(outcome.sent_payload);
+                }
                 match outcome.tag {
                     InFlightTag::CameraAcquire => {
                         self.desired.camera_alert = false;

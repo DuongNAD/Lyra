@@ -17,8 +17,8 @@ use liva_body_sim::{SimConfig, SimServer};
 use liva_cup_bridge::{
     BridgeConfig, BridgeControlEvent, BridgeHandle, BridgeServer, BridgeStore, CUP_MCP_CAPABILITY,
     ClientControlCommand, ConnectionState, DEFAULT_MUTE_DEBOUNCE, McpServerConfig,
-    MockMuteButtonHandle, PairedServerRecord, WS_PATH, WS_SUBPROTOCOL, WS_TOKEN_PREFIX, WledConfig,
-    build_mic_muted_wled_payload, build_preset_wled_payload,
+    MockMuteButtonHandle, PairedServerRecord, WS_PATH, WS_SUBPROTOCOL, WS_TOKEN_PREFIX, WledClient,
+    WledConfig, build_mic_muted_wled_payload, build_preset_wled_payload, spawn_led_controller,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -836,4 +836,248 @@ async fn n98_cup_set_led_masked_by_mute_and_camera_alert_failure_aborts_capture(
     wled_task.abort();
     sim.shutdown();
     bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn n98_camera_alert_released_when_session_drops_mid_capture() {
+    let listener = TcpListener::bind(loopback_ephemeral()).await.unwrap();
+    let wled_addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = mpsc::channel::<Value>(16);
+    let wled_task = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let body = read_http_post_json(&mut sock).await;
+            write_http_response(&mut sock, "200 OK", r#"{"ok":true,"on":true,"bri":30}"#).await;
+            if let Some(v) = body {
+                let _ = tx.send(v).await;
+            }
+        }
+    });
+
+    let (_tmp, bridge, sim, mut ws) = start_paired_sim_bridge(
+        McpServerConfig {
+            wled: Some(WledConfig::for_loopback_test(format!(
+                "http://127.0.0.1:{}",
+                wled_addr.port()
+            ))),
+            camera_tool_enabled: true,
+            shutter_closed: false,
+            photo_pre_notice_delay: Duration::from_secs(3),
+            ..McpServerConfig::default()
+        },
+        None,
+    )
+    .await;
+    let sim = Arc::new(sim);
+
+    let camera_notice_seen = Arc::new(Notify::new());
+    let notice_notify = Arc::clone(&camera_notice_seen);
+    let reconnected_count = Arc::new(AtomicUsize::new(0));
+    let recon_counter = Arc::clone(&reconnected_count);
+    let ws_task = tokio::spawn(async move {
+        while let Some(Ok(msg)) = ws.next().await {
+            let Message::Text(txt) = msg else {
+                continue;
+            };
+            let Ok(ev) = serde_json::from_str::<BridgeControlEvent>(&txt) else {
+                continue;
+            };
+            match ev {
+                BridgeControlEvent::McpUiRequest { req_id, action, .. } => {
+                    if action == "camera_notice" {
+                        notice_notify.notify_one();
+                    }
+                    let resp = ClientControlCommand::McpUiResponse {
+                        req_id,
+                        ok: true,
+                        result: Some(json!({})),
+                        error: None,
+                        error_code: None,
+                    };
+                    ws.send(Message::Text(serde_json::to_string(&resp).unwrap()))
+                        .await
+                        .unwrap();
+                }
+                BridgeControlEvent::Status {
+                    connection: ConnectionState::Connected,
+                    ..
+                } => {
+                    recon_counter.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let sim_for_photo = Arc::clone(&sim);
+    let photo_task = tokio::spawn(async move {
+        sim_for_photo
+            .call_mcp(
+                "cam-drop",
+                "tools/call",
+                Some(json!({ "name": "cup_take_photo", "arguments": {} })),
+                Duration::from_secs(6),
+            )
+            .await
+    });
+
+    let alert_payload = build_preset_wled_payload("alert", 128).unwrap();
+    let idle_payload = build_preset_wled_payload("idle", 128).unwrap();
+    assert_eq!(
+        recv_wled(&mut rx, "alert trước khi đứt phiên").await,
+        alert_payload
+    );
+    timeout(Duration::from_secs(2), camera_notice_seen.notified())
+        .await
+        .expect("cup_take_photo phải gửi camera_notice trước khi ngủ pre-notice");
+
+    let sessions_before = sim.total_sessions();
+    reconnected_count.store(0, Ordering::SeqCst);
+    assert!(
+        sim.disconnect_active_with_error(
+            ErrorCode::ErrHeartbeatTimeout,
+            "ngắt phiên giữa lúc chụp ảnh"
+        ),
+        "phải ngắt được phiên đang hoạt động"
+    );
+
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let payload = rx
+                .recv()
+                .await
+                .expect("kênh mock WLED đóng khi chờ idle sau đứt phiên");
+            if payload == idle_payload {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("WLED phải nhận idle trong 4 giây sau khi đứt phiên giữa lúc chụp");
+
+    timeout(Duration::from_secs(5), async {
+        while sim.total_sessions() <= sessions_before
+            || reconnected_count.load(Ordering::SeqCst) < 1
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("cầu nối phải tự nối lại sau ErrHeartbeatTimeout");
+
+    let led_ok = sim
+        .call_mcp(
+            "led-after-drop",
+            "tools/call",
+            Some(json!({
+                "name": "cup_set_led",
+                "arguments": { "on": true, "color": [12, 34, 56] }
+            })),
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        led_ok["result"]["isError"], false,
+        "cup_set_led phải thành công sau khi nối lại: {led_ok}"
+    );
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let payload = rx
+                .recv()
+                .await
+                .expect("kênh mock WLED đóng khi chờ màu thủ công");
+            if payload.pointer("/seg/0/col/0") == Some(&json!([12, 34, 56])) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("WLED phải nhận màu thủ công [12, 34, 56] sau khi nối lại");
+
+    photo_task.abort();
+    ws_task.abort();
+    wled_task.abort();
+    bridge.shutdown().await;
+    drop(sim);
+}
+
+#[tokio::test]
+async fn n98_camera_alert_guard_releases_when_cancelled_during_acquire() {
+    let listener = TcpListener::bind(loopback_ephemeral()).await.unwrap();
+    let wled_addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = mpsc::channel::<Value>(8);
+    let first_entered = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let hit_no = Arc::new(AtomicUsize::new(0));
+
+    let s_first = Arc::clone(&first_entered);
+    let s_release = Arc::clone(&release_first);
+    let s_hit = Arc::clone(&hit_no);
+    let wled_task = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let body = read_http_post_json(&mut sock).await;
+            let idx = s_hit.fetch_add(1, Ordering::SeqCst);
+            if idx == 0 {
+                s_first.notify_one();
+                s_release.notified().await;
+            }
+            write_http_response(&mut sock, "200 OK", r#"{"ok":true,"on":true,"bri":30}"#).await;
+            if let Some(v) = body {
+                let _ = tx.send(v).await;
+            }
+        }
+    });
+
+    let wled = WledClient::new(&WledConfig::for_loopback_test(format!(
+        "http://127.0.0.1:{}",
+        wled_addr.port()
+    )))
+    .unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (handle, led_task) = spawn_led_controller(wled, false, shutdown_rx);
+    handle.set_upstream_connected(true);
+
+    let h = handle.clone();
+    let acquire_task = tokio::spawn(async move {
+        let mut guard = h.camera_alert_guard();
+        let res = h.acquire_camera_alert().await;
+        if res.is_err() {
+            guard.disarm();
+        }
+        let _ = res;
+        guard.disarm();
+    });
+
+    timeout(Duration::from_secs(3), first_entered.notified())
+        .await
+        .expect("POST alert đầu tiên phải tới mock WLED");
+
+    acquire_task.abort();
+    let _ = acquire_task.await;
+    release_first.notify_one();
+
+    let alert_payload = build_preset_wled_payload("alert", 128).unwrap();
+    let idle_payload = build_preset_wled_payload("idle", 128).unwrap();
+    assert_eq!(
+        recv_wled(&mut rx, "alert đang chờ in-flight").await,
+        alert_payload
+    );
+    assert_eq!(
+        recv_wled(&mut rx, "idle sau khi huỷ lúc chờ acquire").await,
+        idle_payload
+    );
+
+    let manual_payload = json!({ "on": true, "bri": 30, "seg": [{ "col": [[12, 34, 56]] }] });
+    handle
+        .set_manual(manual_payload.clone())
+        .await
+        .expect("set_manual phải thành công sau khi guard giải phóng camera_alert");
+    assert_eq!(
+        recv_wled(&mut rx, "manual sau khi huỷ acquire").await,
+        manual_payload
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = led_task.await;
+    wled_task.abort();
 }
