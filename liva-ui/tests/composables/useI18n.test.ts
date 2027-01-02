@@ -12,6 +12,13 @@
  * we must vi.resetModules() + dynamic import() for tests that switch language.
  */
 import { describe, it, expect, vi, beforeAll } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '../../..');
 
 // ─── Helpers ───
 async function loadI18nWithLang(lang: string | undefined) {
@@ -132,5 +139,76 @@ describe('useI18n — Unknown Locale Fallback', () => {
     expect(t('nav_settings')).toBe('Cài đặt hệ thống');
     expect(t('connected')).toBe('Đã kết nối');
     expect(t('lang_code')).toBe('vi-VN');
+  });
+});
+
+describe('KD24 — Privacy & installer copy guardrails (vi-VN, en-US, tauri.conf.json, setup.html, README)', () => {
+  const DISALLOWED_PRIVACY_RE =
+    /không gửi dữ liệu ra ngoài|never leaves your machine|hoàn toàn offline|100% offline|completely offline|chạy offline|hoàn toàn trên máy|mọi dữ liệu đều mã hoá|all data is encrypted|xoá sạch|xóa sạch|tuân thủ luật|chống được lệnh cài cắm|chạy trên mọi máy|gọi tên luôn trúng|đã ký số|nhân vật dùng tự do/i;
+
+  it('tauri.conf.json descriptions avoid disallowed offline/no-outbound promises and state actual network uses', () => {
+    const conf = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'liva-desktop/src-tauri/tauri.conf.json'), 'utf8'),
+    );
+    const shortDesc = String(conf.bundle?.shortDescription ?? '');
+    const longDesc = String(conf.bundle?.longDescription ?? '');
+    expect(shortDesc.length).toBeGreaterThan(0);
+    expect(longDesc.length).toBeGreaterThan(0);
+    expect(shortDesc).not.toMatch(DISALLOWED_PRIVACY_RE);
+    expect(longDesc).not.toMatch(DISALLOWED_PRIVACY_RE);
+    expect(longDesc).toContain('SHA-256');
+    expect(longDesc).toContain('thời tiết');
+  });
+
+  it('useI18n.ts privacy copy in vi-VN and en-US avoids disallowed claims and matches L3/timers/events/backup code', async () => {
+    const vi = await loadI18nWithLang('vi-VN');
+    const en = await loadI18nWithLang('en-US');
+
+    const keys = [
+      'priv_subtitle',
+      'priv_no_telemetry_updater',
+      'priv_disclaimer',
+      'priv_net_loopback_note',
+      'priv_store_db_desc',
+      'priv_store_obsidian_desc',
+      'priv_del_subject_desc',
+      'priv_del_consent_title',
+      'priv_del_consent_desc',
+      'priv_sens_vieneu_desc',
+      'sys_btn_wipe_desc',
+      'set_wipe_modal_desc',
+      'vm_vieneu_intro',
+      'vm_clone_title',
+      'vm_clone_consent_body',
+    ];
+    for (const key of keys) {
+      expect(vi.t(key), `vi:${key}`).not.toMatch(DISALLOWED_PRIVACY_RE);
+      expect(en.t(key), `en:${key}`).not.toMatch(DISALLOWED_PRIVACY_RE);
+    }
+
+    // Đồ thị tri thức L3 & hẹn giờ đã mã hoá; bảng events & ghi chú Markdown lưu thường
+    expect(vi.t('priv_store_db_desc')).toContain('đồ thị tri thức (L3)');
+    expect(vi.t('priv_store_db_desc')).toContain('events');
+    expect(vi.t('priv_store_obsidian_desc')).toContain('không mã hoá');
+    expect(vi.t('priv_del_subject_desc')).toContain('SHA-256');
+
+    expect(en.t('priv_store_db_desc')).toContain('knowledge graph (L3)');
+    expect(en.t('priv_store_db_desc')).toContain('events table');
+    expect(en.t('priv_store_obsidian_desc')).toContain('unencrypted');
+    expect(en.t('priv_del_subject_desc')).toContain('SHA-256');
+  });
+
+  it('setup.html and README.md avoid disallowed claims and stale Live2D/Hey Liva/demo-2026-07 references', () => {
+    const setupHtml = fs.readFileSync(path.join(REPO_ROOT, 'liva-ui/public/setup.html'), 'utf8');
+    expect(setupHtml).not.toMatch(DISALLOWED_PRIVACY_RE);
+    expect(setupHtml).toContain('Open-Meteo');
+    expect(setupHtml).toContain('ghi chú Markdown');
+
+    const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+    expect(readme).not.toMatch(DISALLOWED_PRIVACY_RE);
+    expect(readme).not.toContain('Hey Liva');
+    expect(readme).not.toContain('live2d.min.js');
+    expect(readme).not.toContain('models/pio');
+    expect(readme).not.toContain('releases/tag/demo-2026-07');
   });
 });

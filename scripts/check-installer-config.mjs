@@ -123,6 +123,11 @@ export function kiemTra(root = ROOT) {
         'chuẩn bị model không biết phải tải gì, và người dùng không có Node để chạy scripts/',
     )
   }
+  if (!dich.some((d) => path.basename(d) === 'THIRD_PARTY_NOTICES.md')) {
+    loi.push(
+      'bundle.resources thiếu THIRD_PARTY_NOTICES.md — bộ cài Windows phải đóng kèm ghi công bên thứ ba (KD25)',
+    )
+  }
   for (const [src, d] of Object.entries(res)) {
     if (path.basename(d) === 'liva-config.json' || path.basename(src) === 'liva-config.json') {
       loi.push(
