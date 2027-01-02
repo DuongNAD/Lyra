@@ -97,7 +97,8 @@ pub use crate::protocol::{
 };
 use crate::static_files::StaticWebDir;
 pub use crate::store::{
-    BridgeStore, PairedServerRecord, ct_eq_str, generate_session_token, write_session_token_file,
+    BridgeStore, MicMuteStore, PairedServerRecord, ct_eq_str, generate_session_token,
+    write_session_token_file,
 };
 use crate::upstream::{DownstreamPacket, UpstreamConfig, run_upstream_manager};
 pub use crate::upstream::{MIN_BACKOFF_FLOOR, compute_backoff_with_jitter};
@@ -422,6 +423,30 @@ impl BridgeServer {
         .await
     }
 
+    /// Khởi chạy cầu nối với kho trạng thái tắt mic tuỳ biến (dùng kiểm thử lỗi ghi đĩa tất định).
+    pub async fn start_with_mute_store(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        mute_store: std::sync::Arc<dyn MicMuteStore>,
+    ) -> Result<BridgeHandle, BridgeError> {
+        let probe = std::sync::Arc::new(crate::session_audio::SessionAudioProbe::new(
+            cfg.session_audio_socket.clone(),
+        ));
+        let volume = std::sync::Arc::new(crate::session_audio::SessionAudioVolumeExecutor::new(
+            cfg.session_audio_socket.clone(),
+        ));
+        Self::start_inner(
+            cfg,
+            button_reader,
+            probe,
+            std::sync::Arc::new(SystemLanCandidateProvider),
+            std::sync::Arc::new(SystemOfflineClock),
+            volume,
+            Some(mute_store),
+        )
+        .await
+    }
+
     /// Khởi chạy cầu nối với toàn bộ provider và bộ thực thi ngoại tuyến (đồng hồ, âm lượng) tiêm vào cho kiểm thử.
     pub async fn start_with_offline_executors(
         cfg: BridgeConfig,
@@ -430,6 +455,27 @@ impl BridgeServer {
         candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
         offline_clock: std::sync::Arc<dyn OfflineClock>,
         volume_executor: std::sync::Arc<dyn VolumeExecutor>,
+    ) -> Result<BridgeHandle, BridgeError> {
+        Self::start_inner(
+            cfg,
+            button_reader,
+            audio_probe,
+            candidate_provider,
+            offline_clock,
+            volume_executor,
+            None,
+        )
+        .await
+    }
+
+    async fn start_inner(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        audio_probe: std::sync::Arc<dyn AudioProbe>,
+        candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
+        offline_clock: std::sync::Arc<dyn OfflineClock>,
+        volume_executor: std::sync::Arc<dyn VolumeExecutor>,
+        mute_store_override: Option<std::sync::Arc<dyn MicMuteStore>>,
     ) -> Result<BridgeHandle, BridgeError> {
         let static_web = match &cfg.web_dir {
             Some(dir) => Some(StaticWebDir::open(dir)?),
@@ -462,14 +508,28 @@ impl BridgeServer {
         };
 
         let store = BridgeStore::new(verified_state_dir);
+        let mute_store: std::sync::Arc<dyn MicMuteStore> =
+            mute_store_override.unwrap_or_else(|| std::sync::Arc::new(store.clone()));
         let identity = store.load_or_generate_identity(&cfg.device_name)?;
         let session_token = generate_session_token();
         if let Some(ref token_path) = verified_token_path {
             write_session_token_file(token_path, &session_token)?;
         }
 
-        let initial_mic_muted = match store.load_mic_muted() {
-            Ok(v) => v,
+        let initial_mic_muted = match mute_store.load_mute_state() {
+            Ok(true) => true,
+            Ok(false) => match mute_store.check_writable() {
+                Ok(()) => false,
+                Err(err) => {
+                    // Fail-closed: thư mục trạng thái không ghi được thì coi là đang tắt mic
+                    // để tránh trạng thái tắt mic bị mất khi khởi động lại (N90).
+                    tracing::warn!(
+                        error = %err,
+                        "thư mục trạng thái không ghi được; bật chế độ fail-closed (mic_muted = true)"
+                    );
+                    true
+                }
+            },
             Err(err) => {
                 // Fail-closed: nếu tệp trạng thái mic hỏng thì giữ tắt mic để bảo vệ quyền riêng tư.
                 tracing::warn!(
@@ -619,7 +679,7 @@ impl BridgeServer {
             mute::run_mute_controller(
                 button_reader,
                 mute_debounce,
-                store,
+                mute_store,
                 mute_mic_state,
                 mute_wled,
                 status_tx,

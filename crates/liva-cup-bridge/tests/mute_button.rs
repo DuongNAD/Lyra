@@ -1150,3 +1150,284 @@ async fn unmute_restores_led_to_current_brain_state_not_hardcoded_idle() {
     bridge.shutdown().await;
     wled_task.abort();
 }
+
+/// Kho trạng thái tắt mic giả lập lỗi ghi đĩa tất định (đúng kể cả khi chạy dưới quyền root).
+#[derive(Clone)]
+struct MockMuteStore {
+    inner: liva_cup_bridge::BridgeStore,
+    fail_writes: Arc<std::sync::atomic::AtomicBool>,
+    fail_remaining: Arc<AtomicUsize>,
+    saved_history: Arc<std::sync::Mutex<Vec<bool>>>,
+    write_attempts: Arc<AtomicUsize>,
+}
+
+impl MockMuteStore {
+    fn new(state_dir: &std::path::Path) -> Self {
+        Self {
+            inner: liva_cup_bridge::BridgeStore::new(state_dir.to_path_buf()),
+            fail_writes: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fail_remaining: Arc::new(AtomicUsize::new(0)),
+            saved_history: Arc::new(std::sync::Mutex::new(Vec::new())),
+            write_attempts: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn set_fail_all_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, Ordering::SeqCst);
+    }
+
+    fn set_fail_next_writes(&self, count: usize) {
+        self.fail_remaining.store(count, Ordering::SeqCst);
+    }
+}
+
+impl liva_cup_bridge::MicMuteStore for MockMuteStore {
+    fn load_mute_state(&self) -> Result<bool, liva_cup_bridge::BridgeError> {
+        self.inner.load_mic_muted()
+    }
+
+    fn save_mute_state(&self, mic_muted: bool) -> Result<(), liva_cup_bridge::BridgeError> {
+        self.write_attempts.fetch_add(1, Ordering::SeqCst);
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(liva_cup_bridge::BridgeError::Io(std::io::Error::new(
+                std::io::ErrorKind::ReadOnlyFilesystem,
+                "mock read-only state_dir",
+            )));
+        }
+        let rem = self.fail_remaining.load(Ordering::SeqCst);
+        if rem > 0 {
+            self.fail_remaining.fetch_sub(1, Ordering::SeqCst);
+            return Err(liva_cup_bridge::BridgeError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "mock transient write failure",
+            )));
+        }
+        self.saved_history.lock().unwrap().push(mic_muted);
+        self.inner.save_mic_muted(mic_muted)
+    }
+
+    fn check_writable(&self) -> Result<(), liva_cup_bridge::BridgeError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(liva_cup_bridge::BridgeError::Io(std::io::Error::new(
+                std::io::ErrorKind::ReadOnlyFilesystem,
+                "mock read-only state_dir",
+            )));
+        }
+        self.inner.check_writable()
+    }
+}
+
+async fn start_paired_bridge_with_store(
+    state_dir: &std::path::Path,
+    button_reader: Option<Box<dyn liva_cup_bridge::MuteButtonReader>>,
+    mute_store: Arc<dyn liva_cup_bridge::MicMuteStore>,
+) -> BridgeHandle {
+    let cfg = BridgeConfig {
+        ws_bind: loopback_ephemeral(),
+        state_dir: state_dir.to_path_buf(),
+        max_clients: 4,
+        device_name: "cup-n90".to_string(),
+        initial_backoff: Duration::from_millis(250),
+        max_backoff: Duration::from_millis(1000),
+        mute_debounce: DEFAULT_MUTE_DEBOUNCE,
+        ..BridgeConfig::default()
+    };
+    BridgeServer::start_with_mute_store(cfg, button_reader, mute_store)
+        .await
+        .expect("start BridgeServer with MockMuteStore")
+}
+
+/// N90(1): Bấm tắt mic khi ghi đĩa lỗi (thư mục chỉ đọc), rồi khởi động lại với cùng state_dir
+/// không ghi được -> mic vẫn phải tắt và 0 khung MIC_IN được chuyển lên upstream.
+#[tokio::test]
+async fn n90_mute_write_failure_keeps_mic_muted_across_restart() {
+    let state_dir = tempfile::tempdir().expect("tempdir");
+    let spy = SpyUpstreamServer::start().await;
+    seed_paired_store(state_dir.path(), &spy);
+    // Đĩa ban đầu ghi trạng thái mở mic (false) như kịch bản tệp cũ trước khi thư mục lỗi ghi.
+    liva_cup_bridge::BridgeStore::new(state_dir.path().to_path_buf())
+        .save_mic_muted(false)
+        .expect("seed mic_muted=false");
+
+    let mock_store = MockMuteStore::new(state_dir.path());
+    {
+        let (reader, button) = MockMuteButtonHandle::channel();
+        let bridge1 = start_paired_bridge_with_store(
+            state_dir.path(),
+            Some(Box::new(reader)),
+            Arc::new(mock_store.clone()),
+        )
+        .await;
+        let mut ws1 = connect_ws(bridge1.local_addr(), bridge1.session_token()).await;
+        recv_control_until(&mut ws1, |ev| {
+            matches!(
+                ev,
+                BridgeControlEvent::Status {
+                    connection: ConnectionState::Connected,
+                    mic_muted: false,
+                    ..
+                }
+            )
+        })
+        .await;
+
+        mock_store.set_fail_all_writes(true);
+        button.press();
+        recv_control_until(&mut ws1, |ev| {
+            matches!(
+                ev,
+                BridgeControlEvent::Status {
+                    mic_muted: true,
+                    ..
+                }
+            )
+        })
+        .await;
+        assert!(bridge1.is_mic_muted());
+        bridge1.shutdown().await;
+    }
+
+    // Khởi động lại với cùng state_dir vẫn lỗi ghi -> phải fail-closed (mic_muted = true).
+    let bridge2 =
+        start_paired_bridge_with_store(state_dir.path(), None, Arc::new(mock_store)).await;
+    assert!(
+        bridge2.is_mic_muted(),
+        "khi ghi lỗi và khởi động lại với state_dir không ghi được, mic phải vẫn tắt (N90)"
+    );
+    let mut ws2 = connect_ws(bridge2.local_addr(), bridge2.session_token()).await;
+    recv_control_until(&mut ws2, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Connected,
+                mic_muted: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    send_mic_frame(&mut ws2, 200).await;
+    send_presence_sentinel(&mut ws2, 201).await;
+    spy.wait_presence_sentinel().await;
+    assert_eq!(
+        spy.mic_frames_received(),
+        0,
+        "sau khi khởi động lại fail-closed, 0 khung MIC_IN được phép lên upstream"
+    );
+
+    bridge2.shutdown().await;
+}
+
+/// N90: Khi ghi lỗi tạm thời, vòng điều khiển thử lại nền và luôn ghi giá trị mới nhất trong RAM.
+#[tokio::test]
+async fn n90_mute_write_failure_retries_in_background_with_latest_value() {
+    let state_dir = tempfile::tempdir().expect("tempdir");
+    let plain_store = liva_cup_bridge::BridgeStore::new(state_dir.path().to_path_buf());
+    plain_store.save_mic_muted(false).expect("seed false");
+
+    let mock_store = MockMuteStore::new(state_dir.path());
+    mock_store.set_fail_next_writes(3);
+
+    let (reader, button) = MockMuteButtonHandle::channel();
+    let bridge = start_paired_bridge_with_store(
+        state_dir.path(),
+        Some(Box::new(reader)),
+        Arc::new(mock_store.clone()),
+    )
+    .await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    recv_control_until(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                mic_muted: false,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // 3 lần bấm khi đĩa đang lỗi ghi: true -> false -> true.
+    let t0 = Instant::now();
+    button.press_at(t0);
+    recv_control_until(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                mic_muted: true,
+                ..
+            }
+        )
+    })
+    .await;
+    button.press_at(t0 + DEFAULT_MUTE_DEBOUNCE + Duration::from_millis(10));
+    recv_control_until(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                mic_muted: false,
+                ..
+            }
+        )
+    })
+    .await;
+    button.press_at(t0 + (DEFAULT_MUTE_DEBOUNCE + Duration::from_millis(10)) * 2);
+    recv_control_until(&mut ws, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                mic_muted: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // Không bấm thêm nút nào: bộ thử lại nền phải tự ghi được giá trị mới nhất (true) xuống đĩa.
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if plain_store.load_mic_muted().ok() == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("ghi nền phải tự thử lại và lưu mic_muted=true xuống đĩa mà không cần bấm thêm");
+
+    assert_eq!(
+        mock_store.saved_history.lock().unwrap().last().copied(),
+        Some(true)
+    );
+    bridge.shutdown().await;
+
+    // Khởi động lại bằng BridgeStore thường -> mic vẫn tắt.
+    let bridge2 = start_paired_bridge(state_dir.path(), None, None).await;
+    assert!(bridge2.is_mic_muted());
+    bridge2.shutdown().await;
+}
+
+/// N90(2)(3): Tệp trạng thái hỏng vẫn fail-closed (true), còn lần chạy đầu trên thư mục ghi được vẫn mở (false).
+#[tokio::test]
+async fn n90_corrupt_mute_file_fail_closed_and_first_boot_unmuted() {
+    // 1. Lần chạy đầu, thư mục trống và ghi được -> giữ mặc định mở mic (false).
+    let fresh_dir = tempfile::tempdir().expect("fresh dir");
+    let bridge_fresh = start_paired_bridge(fresh_dir.path(), None, None).await;
+    assert!(
+        !bridge_fresh.is_mic_muted(),
+        "lần chạy đầu với thư mục ghi được phải giữ mặc định mở mic (false)"
+    );
+    bridge_fresh.shutdown().await;
+
+    // 2. Tệp mic_mute_state.json hỏng -> fail-closed (true).
+    let corrupt_dir = tempfile::tempdir().expect("corrupt dir");
+    std::fs::write(corrupt_dir.path().join("mic_mute_state.json"), b"{bad-json")
+        .expect("write corrupt json");
+    let bridge_corrupt = start_paired_bridge(corrupt_dir.path(), None, None).await;
+    assert!(
+        bridge_corrupt.is_mic_muted(),
+        "tệp mic_mute_state.json hỏng phải fail-closed (mic_muted = true)"
+    );
+    bridge_corrupt.shutdown().await;
+}
