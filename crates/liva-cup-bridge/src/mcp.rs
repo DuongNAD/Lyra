@@ -20,13 +20,11 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::{debug, warn};
 
+use crate::led::LedControllerHandle;
 use crate::mute::MicMuteState;
 use crate::protocol::BridgeControlEvent;
 use crate::upstream::DownstreamPacket;
-use crate::wled::{
-    WLED_ALLOWED_PRESETS, WledClient, WledConfig, build_preset_wled_payload,
-    build_wled_state_payload,
-};
+use crate::wled::{WLED_ALLOWED_PRESETS, WledClient, WledConfig, build_wled_state_payload};
 
 pub const CUP_MCP_CAPABILITY: &str = "mcp_2024_11_05";
 pub const CUP_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -257,6 +255,7 @@ impl Default for McpServerConfig {
 pub struct CupMcpServer {
     config: McpServerConfig,
     wled: Option<WledClient>,
+    led: Option<LedControllerHandle>,
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
     in_flight: Arc<Semaphore>,
@@ -272,6 +271,15 @@ impl CupMcpServer {
         config: McpServerConfig,
         ui_broker: Arc<UiMcpBroker>,
         mic_mute: Arc<MicMuteState>,
+    ) -> Result<Self, String> {
+        Self::new_with_led_controller(config, ui_broker, mic_mute, None)
+    }
+
+    pub fn new_with_led_controller(
+        config: McpServerConfig,
+        ui_broker: Arc<UiMcpBroker>,
+        mic_mute: Arc<MicMuteState>,
+        led: Option<LedControllerHandle>,
     ) -> Result<Self, String> {
         if config.max_in_flight == 0 || config.max_in_flight > MAX_CUP_MCP_IN_FLIGHT {
             return Err(format!(
@@ -290,6 +298,7 @@ impl CupMcpServer {
         Ok(Self {
             config,
             wled,
+            led,
             ui_broker,
             mic_mute,
             in_flight: Arc::new(Semaphore::new(permits)),
@@ -297,8 +306,8 @@ impl CupMcpServer {
         })
     }
 
-    pub fn wled_client(&self) -> Option<WledClient> {
-        self.wled.clone()
+    pub fn led_controller(&self) -> Option<&LedControllerHandle> {
+        self.led.as_ref()
     }
 
     pub fn ui_broker(&self) -> &Arc<UiMcpBroker> {
@@ -649,14 +658,14 @@ impl CupMcpServer {
             Err(err) => return jsonrpc_error(id.clone(), JSONRPC_INVALID_PARAMS, err),
         };
 
-        let Some(ref wled) = self.wled else {
+        let Some(ref led) = self.led else {
             return tool_err_text(
                 id,
                 "chưa cấu hình địa chỉ WLED (--wled-url) trên liva-cup-bridge",
             );
         };
 
-        match wled.post_state(&payload).await {
+        match led.set_manual(payload.clone()).await {
             Ok(wled_res) => {
                 let mut filtered = serde_json::Map::new();
                 filtered.insert("ok".to_string(), Value::Bool(true));
@@ -813,11 +822,9 @@ impl CupMcpServer {
             }
         }
 
-        // 1. Bật đèn WLED cảnh báo (đồng bộ preset `alert` từ nguồn màu chung K223) & hiện biểu ngữ màn hình trước khi kích màn trập.
-        let led_alert_on = if let Some(ref wled) = self.wled {
-            let alert = build_preset_wled_payload("alert", wled.max_brightness())
-                .unwrap_or_else(|_| json!({ "on": true, "bri": wled.max_brightness().min(30) }));
-            if let Err(err) = wled.post_state(&alert).await {
+        // 1. Bật đèn WLED cảnh báo qua tác vụ LED duy nhất (N98) & hiện biểu ngữ màn hình trước khi kích màn trập.
+        let led_alert_on = if let Some(ref led) = self.led {
+            if let Err(err) = led.acquire_camera_alert().await {
                 return tool_err_text(id, format!("không bật được đèn báo camera WLED: {err}"));
             }
             true
@@ -927,11 +934,11 @@ impl CupMcpServer {
                 self.config.ui_status_timeout,
             )
             .await;
-        if led_alert_on && let Some(ref wled) = self.wled {
-            let off_payload = json!({ "on": false });
-            if let Err(err) = wled.post_state(&off_payload).await {
-                warn!(error = %err, "không tắt được đèn báo camera WLED khi dọn dẹp");
-            }
+        if led_alert_on
+            && let Some(ref led) = self.led
+            && let Err(err) = led.release_camera_alert().await
+        {
+            warn!(error = %err, "không cập nhật lại được đèn WLED sau khi dọn cảnh báo camera");
         }
 
         response

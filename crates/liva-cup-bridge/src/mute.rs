@@ -21,10 +21,10 @@ use liva_body_link::FrameType;
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{info, warn};
 
+use crate::led::LedControllerHandle;
 use crate::protocol::BridgeControlEvent;
-use crate::store::BridgeStore;
+use crate::store::MicMuteStore;
 use crate::upstream::DownstreamPacket;
-use crate::wled::{WledClient, build_mic_muted_wled_payload, build_preset_wled_payload};
 
 /// Ngưỡng chống dội mặc định cho nút nhấn PBS-11B (ms, nằm trong khoảng 30–50 ms theo M34).
 pub const DEFAULT_MUTE_DEBOUNCE_MS: u64 = 40;
@@ -40,6 +40,10 @@ const GPIO_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
 /// Chu kỳ tối thiểu giữa hai dòng log cảnh báo lỗi GPIO.
 const GPIO_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Khoảng chờ thử lại ghi `mic_mute_state.json` đầu tiên và trần backoff (N90).
+const INITIAL_PERSIST_RETRY_BACKOFF: Duration = Duration::from_millis(50);
+const MAX_PERSIST_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 
 /// Chính sách chặn duy nhất cho chiều `web -> liva`: khi `mic_muted == true`,
 /// **chặn toàn bộ khung `FrameType::MicIn` (`0x01`)**, vẫn giữ nguyên `AckPlaying` và `Presence`.
@@ -412,22 +416,15 @@ pub fn open_platform_mute_button(
 pub(crate) async fn run_mute_controller(
     reader: Option<Box<dyn MuteButtonReader>>,
     debounce: Duration,
-    store: BridgeStore,
+    store: Arc<dyn MicMuteStore>,
     mic_mute: Arc<MicMuteState>,
-    wled: Option<WledClient>,
+    led: Option<LedControllerHandle>,
     status_tx: watch::Sender<BridgeControlEvent>,
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    // Nếu trạng thái đã lưu từ trước khi khởi động lại là đang tắt mic, đồng bộ đèn LED ngay khi bật.
-    if mic_mute.is_muted()
-        && let Some(ref client) = wled
-    {
-        let payload = build_mic_muted_wled_payload(true, client.max_brightness());
-        if let Err(err) = client.post_state(&payload).await {
-            warn!(error = %err, "không đồng bộ được LED WLED trạng thái mic tắt lúc khởi động");
-        }
-    }
+    // Trạng thái tắt mic lúc khởi động được tác vụ điều phối LED duy nhất (`crate::led`)
+    // tự động đồng bộ và thử lại nền (`N98`).
 
     let Some(mut button_reader) = reader else {
         return;
@@ -459,12 +456,70 @@ pub(crate) async fn run_mute_controller(
 
     let mut debouncer = MuteDebouncer::new(debounce);
     let mut last_err_log: Option<Instant> = None;
+    let mut persist_dirty = false;
+    let mut retry_at: Option<Instant> = None;
+    let mut retry_backoff = INITIAL_PERSIST_RETRY_BACKOFF;
 
     loop {
+        let retry_sleep = async {
+            if persist_dirty && let Some(at) = retry_at {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     break;
+                }
+            }
+            _ = retry_sleep => {
+                let desired = mic_mute.is_muted();
+                let store_clone = Arc::clone(&store);
+                match tokio::task::spawn_blocking(move || store_clone.save_mute_state(desired)).await {
+                    Ok(Ok(())) => {
+                        if mic_mute.is_muted() == desired {
+                            persist_dirty = false;
+                            retry_at = None;
+                            retry_backoff = INITIAL_PERSIST_RETRY_BACKOFF;
+                            info!(
+                                mic_muted = desired,
+                                "đã ghi bù thành công mic_mute_state.json xuống đĩa"
+                            );
+                        } else {
+                            persist_dirty = true;
+                            retry_backoff = INITIAL_PERSIST_RETRY_BACKOFF;
+                            retry_at = Some(Instant::now());
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        warn!(
+                            mic_muted = desired,
+                            error = %err,
+                            delay_ms = retry_backoff.as_millis() as u64,
+                            "thử lại ghi mic_mute_state.json vẫn lỗi; sẽ thử lại sau"
+                        );
+                        persist_dirty = true;
+                        retry_at = Some(Instant::now() + retry_backoff);
+                        retry_backoff = retry_backoff
+                            .saturating_mul(2)
+                            .min(MAX_PERSIST_RETRY_BACKOFF);
+                    }
+                    Err(join_err) => {
+                        warn!(
+                            mic_muted = desired,
+                            error = %join_err,
+                            delay_ms = retry_backoff.as_millis() as u64,
+                            "tác vụ ghi bù mic_mute_state.json lỗi; sẽ thử lại sau"
+                        );
+                        persist_dirty = true;
+                        retry_at = Some(Instant::now() + retry_backoff);
+                        retry_backoff = retry_backoff
+                            .saturating_mul(2)
+                            .min(MAX_PERSIST_RETRY_BACKOFF);
+                    }
                 }
             }
             maybe_item = ev_rx.recv() => {
@@ -478,12 +533,25 @@ pub(crate) async fn run_mute_controller(
                         }
                         let next_muted = !mic_mute.is_muted();
                         mic_mute.set_muted(next_muted);
-                        if let Err(err) = store.save_mic_muted(next_muted) {
-                            warn!(
-                                mic_muted = next_muted,
-                                error = %err,
-                                "không lưu được mic_mute_state.json xuống đĩa (vẫn giữ trạng thái trong RAM)"
-                            );
+                        match store.save_mute_state(next_muted) {
+                            Ok(()) => {
+                                persist_dirty = false;
+                                retry_at = None;
+                                retry_backoff = INITIAL_PERSIST_RETRY_BACKOFF;
+                            }
+                            Err(err) => {
+                                persist_dirty = true;
+                                retry_backoff = INITIAL_PERSIST_RETRY_BACKOFF;
+                                retry_at = Some(Instant::now() + retry_backoff);
+                                retry_backoff = retry_backoff
+                                    .saturating_mul(2)
+                                    .min(MAX_PERSIST_RETRY_BACKOFF);
+                                warn!(
+                                    mic_muted = next_muted,
+                                    error = %err,
+                                    "không lưu được mic_mute_state.json xuống đĩa (vẫn giữ trạng thái trong RAM và thử lại nền)"
+                                );
+                            }
                         }
                         info!(mic_muted = next_muted, "nút vật lý đã đổi trạng thái tắt mic");
 
@@ -498,26 +566,8 @@ pub(crate) async fn run_mute_controller(
                             let _ = downstream_tx.send(DownstreamPacket::Control(ev));
                         }
 
-                        if let Some(ref client) = wled {
-                            // Tắt mic: màu `muted`. Bật lại: preset của trạng thái não hiện tại (LA18).
-                            let payload = if next_muted {
-                                build_mic_muted_wled_payload(true, client.max_brightness())
-                            } else {
-                                build_preset_wled_payload(
-                                    mic_mute.brain_led_preset(),
-                                    client.max_brightness(),
-                                )
-                                .unwrap_or_else(|_| {
-                                    build_mic_muted_wled_payload(false, client.max_brightness())
-                                })
-                            };
-                            if let Err(err) = client.post_state(&payload).await {
-                                warn!(
-                                    mic_muted = next_muted,
-                                    error = %err,
-                                    "không cập nhật được LED WLED sau khi đổi trạng thái mic"
-                                );
-                            }
+                        if let Some(ref led) = led {
+                            led.set_muted(next_muted);
                         }
                     }
                     Err(err) => {
@@ -536,6 +586,17 @@ pub(crate) async fn run_mute_controller(
                     }
                 }
             }
+        }
+    }
+
+    if persist_dirty {
+        let final_muted = mic_mute.is_muted();
+        if let Err(err) = store.save_mute_state(final_muted) {
+            warn!(
+                mic_muted = final_muted,
+                error = %err,
+                "không lưu được mic_mute_state.json lần cuối khi dừng cầu nối"
+            );
         }
     }
 
