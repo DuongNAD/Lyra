@@ -840,6 +840,147 @@ describe('CupApp.vue — D21 MCP UI Delegate (QD-D21-CUP-MCP Phương án C)', (
     }
   });
 
+  it('N7: camera_notice có duration_ms tự ẩn khi mất kết nối mà không nhận visible=false', async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new MockCupTransport();
+      const ft = makeMockFaceTracking();
+      const wrapper = mount(CupApp, {
+        props: { transport, faceTracking: ft.api },
+        global: { stubs: { VRMEngine: VRMEngineStub } },
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      transport.emitControl({ type: 'status', connection: 'connected', paired: true });
+      await nextTick();
+
+      transport.emitControl({
+        type: 'mcp_ui_request',
+        req_id: 'n7-notice-drop',
+        action: 'camera_notice',
+        params: {
+          visible: true,
+          phase: 'preparing',
+          message: 'Đang chụp ảnh theo yêu cầu…',
+          duration_ms: 11_500,
+        },
+      });
+      await Promise.resolve();
+      await nextTick();
+      expect(wrapper.find('[data-testid="cup-camera-notice"]').exists()).toBe(true);
+
+      // Mất kết nối trước khi nhận capture_frame hay visible=false
+      transport.emitControl({ type: 'status', connection: 'reconnecting', paired: true });
+      await nextTick();
+
+      await vi.advanceTimersByTimeAsync(11_499);
+      await nextTick();
+      expect(wrapper.find('[data-testid="cup-camera-notice"]').exists()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await nextTick();
+      expect(wrapper.find('[data-testid="cup-camera-notice"]').exists()).toBe(false);
+
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('N7: biểu ngữ camera_notice không bị ẩn sớm khi capture_frame đang chạy quá duration_ms', async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new MockCupTransport();
+      const ft = makeMockFaceTracking();
+      let resolveFrame!: (frame: {
+        mimeType: 'image/jpeg';
+        base64: string;
+        width: number;
+        height: number;
+        bytes: number;
+      }) => void;
+      const capturePhotoFrame = vi.fn(
+        () =>
+          new Promise<{
+            mimeType: 'image/jpeg';
+            base64: string;
+            width: number;
+            height: number;
+            bytes: number;
+          }>((resolve) => {
+            resolveFrame = resolve;
+          }),
+      );
+
+      const wrapper = mount(CupApp, {
+        props: {
+          transport,
+          faceTracking: ft.api,
+          cameraToolEnabled: true,
+          capturePhotoFrame,
+        },
+        global: { stubs: { VRMEngine: VRMEngineStub } },
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      transport.emitControl({ type: 'status', connection: 'connected', paired: true });
+      await nextTick();
+
+      transport.emitControl({
+        type: 'mcp_ui_request',
+        req_id: 'n7-notice-pre',
+        action: 'camera_notice',
+        params: {
+          visible: true,
+          phase: 'preparing',
+          message: 'Đang chụp ảnh theo yêu cầu…',
+          duration_ms: 1_500,
+        },
+      });
+      await Promise.resolve();
+      await nextTick();
+      expect(wrapper.find('[data-testid="cup-camera-notice"]').exists()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(500);
+      transport.emitControl({
+        type: 'mcp_ui_request',
+        req_id: 'n7-cap-slow',
+        action: 'capture_frame',
+        params: { max_width: 640, quality: 75 },
+      });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(500);
+      await nextTick();
+      expect(capturePhotoFrame).toHaveBeenCalledTimes(1);
+
+      // Giữ capture_frame chạy quá 1_500 ms (tới 3_000 ms) -> biểu ngữ vẫn hiện
+      await vi.advanceTimersByTimeAsync(1_000);
+      await nextTick();
+      expect(wrapper.find('[data-testid="cup-camera-notice"]').exists()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await nextTick();
+      expect(wrapper.find('[data-testid="cup-camera-notice"]').exists()).toBe(true);
+
+      resolveFrame({
+        mimeType: 'image/jpeg',
+        base64: 'QUJDRA==',
+        width: 640,
+        height: 480,
+        bytes: 4,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await nextTick();
+      expect(wrapper.find('[data-testid="cup-camera-notice"]').exists()).toBe(false);
+
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('M34: hiện biểu ngữ "Mic đang tắt", tắt đèn đang nghe và chặn gửi MIC_IN khi cầu nối báo mic_muted=true', async () => {
     const transport = new MockCupTransport();
     const wrapper = mount(CupApp, {

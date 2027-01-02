@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use bytes::{Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use liva_body_link::{
-    BodyLinkMessage, ClientCertPolicy, FrameType, HelloAck, IdentityRole, McpMessage, RawFrame,
-    SelfSignedIdentity, build_server_config, decode_envelope, encode_envelope,
+    BodyLinkMessage, ClientCertPolicy, ErrorCode, FrameType, HelloAck, IdentityRole, McpMessage,
+    RawFrame, SelfSignedIdentity, build_server_config, decode_envelope, encode_envelope,
 };
 use liva_body_sim::{SimConfig, SimServer};
 use liva_cup_bridge::{
@@ -1294,4 +1294,110 @@ async fn t6_gd5_camera_privacy_sequence_and_limits() {
     wled_task.abort();
     sim2.shutdown();
     bridge2.shutdown().await;
+}
+
+#[tokio::test]
+async fn n7_camera_notice_carries_bounded_duration_ms_for_auto_hide() {
+    for (label, pre_delay, photo_to, ui_to, expected_ms) in [
+        (
+            "default",
+            Duration::from_millis(500),
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+            11_500_u64,
+        ),
+        (
+            "clamped",
+            Duration::from_secs(10),
+            Duration::from_secs(25),
+            Duration::from_secs(5),
+            30_000_u64,
+        ),
+    ] {
+        let (_tmp, bridge, sim, mut ws) = start_paired_with_sim(McpServerConfig {
+            camera_tool_enabled: true,
+            shutter_closed: false,
+            photo_pre_notice_delay: pre_delay,
+            photo_timeout: photo_to,
+            ui_status_timeout: ui_to,
+            ..McpServerConfig::default()
+        })
+        .await;
+        let sim = Arc::new(sim);
+
+        let (notice_tx, mut notice_rx) = tokio::sync::mpsc::channel::<Value>(8);
+        let ws_task = tokio::spawn(async move {
+            while let Some(Ok(msg)) = ws.next().await {
+                let tokio_tungstenite::tungstenite::Message::Text(txt) = msg else {
+                    continue;
+                };
+                let Ok(BridgeControlEvent::McpUiRequest {
+                    req_id,
+                    action,
+                    params,
+                }) = serde_json::from_str::<BridgeControlEvent>(&txt)
+                else {
+                    continue;
+                };
+                if action == "camera_notice" {
+                    let _ = notice_tx.send(params.unwrap_or(Value::Null)).await;
+                }
+                let resp = ClientControlCommand::McpUiResponse {
+                    req_id,
+                    ok: true,
+                    result: Some(json!({})),
+                    error: None,
+                    error_code: None,
+                };
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(
+                    serde_json::to_string(&resp).unwrap(),
+                ))
+                .await
+                .unwrap();
+            }
+        });
+
+        let sim_for_photo = Arc::clone(&sim);
+        let req_id = format!("n7-{label}");
+        let photo_task = tokio::spawn(async move {
+            sim_for_photo
+                .call_mcp(
+                    &req_id,
+                    "tools/call",
+                    Some(json!({ "name": "cup_take_photo", "arguments": {} })),
+                    Duration::from_secs(3),
+                )
+                .await
+        });
+
+        let params = timeout(Duration::from_secs(2), notice_rx.recv())
+            .await
+            .expect("phải nhận camera_notice đầu tiên")
+            .expect("kênh notice không được đóng");
+        assert!(
+            sim.disconnect_active_with_error(
+                ErrorCode::ErrHeartbeatTimeout,
+                "mất phiên giữa lúc chờ pre-notice"
+            ),
+            "phải ngắt được phiên ({label})"
+        );
+
+        assert_eq!(params["visible"], json!(true), "ca {label}: {params}");
+        assert_eq!(
+            params["duration_ms"],
+            json!(expected_ms),
+            "ca {label}: camera_notice phải mang duration_ms={expected_ms}, got: {params}"
+        );
+        assert!(
+            timeout(Duration::from_millis(200), notice_rx.recv())
+                .await
+                .is_err(),
+            "ca {label}: khi mất phiên giữa pre-notice không có visible=false"
+        );
+
+        photo_task.abort();
+        ws_task.abort();
+        bridge.shutdown().await;
+        drop(sim);
+    }
 }
