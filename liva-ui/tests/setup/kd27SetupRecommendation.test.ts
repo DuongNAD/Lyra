@@ -3,9 +3,40 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const PUBLIC_DIR = path.resolve(__dirname, '../../public');
+const SRC_DIR = path.resolve(__dirname, '../../src');
 const SETUP_HTML_PATH = path.join(PUBLIC_DIR, 'setup.html');
 const SETUP_CSS_PATH = path.join(PUBLIC_DIR, 'setup.css');
 const SETUP_JS_PATH = path.join(PUBLIC_DIR, 'setup.js');
+
+const TEXT_EXTENSIONS = new Set([
+  '.html',
+  '.htm',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.tsx',
+  '.vue',
+  '.css',
+  '.scss',
+  '.json',
+  '.md',
+  '.txt',
+  '.svg',
+]);
+
+function collectTextFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectTextFiles(full));
+    } else if (entry.isFile() && TEXT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 interface HardwareRecommendation {
   recommendedId: string | null;
@@ -97,24 +128,29 @@ describe('KD27 — Gợi ý chọn gói cài trên màn hình setup trước khi
     delete (window as unknown as Record<string, unknown>).__LIVA_SETUP__;
   });
 
-  it('hiển thị khung gợi ý trước nút Tải, chỉ dùng số từ BANG-SO-LIEU.md và tuân thủ CSP', () => {
+  it('hiển thị khung gợi ý trước nút Tải, giữ dung lượng gói + 16 GB RAM, bỏ nhãn nháp và số đo cũ, tuân thủ CSP', () => {
     const html = fs.readFileSync(SETUP_HTML_PATH, 'utf8');
     const css = fs.readFileSync(SETUP_CSS_PATH, 'utf8');
+    const normalizedHtml = html.replace(/\s+/g, ' ');
 
     const idxGoiY = html.indexOf('id="goi-y-may"');
     const idxTai = html.indexOf('id="tai"');
     expect(idxGoiY).toBeGreaterThan(-1);
     expect(idxTai).toBeGreaterThan(idxGoiY);
 
-    // Đủ 3 nội dung bắt buộc: dung lượng, RAM cần, có card NVIDIA thì nhanh hơn ra sao
+    // Giữ dung lượng gói, mức RAM khuyên dùng 16 GB và lời so sánh NVIDIA vs không card theo KD27B
     expect(html).toContain('6,1 GB');
     expect(html).toContain('9,7 GB');
     expect(html).toContain('16 GB RAM');
-    expect(html).toContain('NVIDIA');
-    expect(html).toContain('[CHỜ ĐO LẠI]');
+    expect(normalizedHtml).toContain(
+      'Có card NVIDIA thì Lyra trả lời nhanh hơn. Không có card vẫn dùng được, mỗi câu có thể phải chờ vài giây.',
+    );
 
-    // Không ghi các con số tốc độ chưa có trong BANG-SO-LIEU.md (VD: 6–14 giây laptop, số nhánh Mac)
-    expect(html).not.toMatch(/6–14|6-14|734|443 MB|5,15|86,3|7\/9/);
+    // Bỏ mọi nhãn [CHỜ ĐO LẠI] và mọi con số tốc độ / RAM đo cũ khỏi màn cài đặt
+    expect(normalizedHtml).not.toMatch(/chờ\s+đo\s+lại/i);
+    expect(normalizedHtml).not.toMatch(
+      /26,8|30,3|1\.510|11,9|2,8\s+đến\s+3,9|6,7\s+đến\s+7,0|5060|14600|6–14|6-14|734|443 MB|5,15|86,3|7\/9/i,
+    );
 
     // CSP: không inline style / script
     expect(html).not.toMatch(/<style(?:\s|>)/i);
@@ -122,6 +158,20 @@ describe('KD27 — Gợi ý chọn gói cài trên màn hình setup trước khi
     expect(css).toContain('.goi-y-may');
     expect(css).toContain('.profile-hw');
     expect(css).toContain('.profile-badge');
+  });
+
+  it('KD27B: chặn chuỗi CHỜ ĐO LẠI trong toàn bộ liva-ui/public/ và liva-ui/src/', () => {
+    const files = [...collectTextFiles(PUBLIC_DIR), ...collectTextFiles(SRC_DIR)];
+    expect(files.length).toBeGreaterThan(10);
+
+    const hits: string[] = [];
+    for (const file of files) {
+      const text = fs.readFileSync(file, 'utf8');
+      if (/chờ\s+đo\s+lại/i.test(text)) {
+        hits.push(path.relative(path.resolve(__dirname, '../..'), file));
+      }
+    }
+    expect(hits).toEqual([]);
   });
 
   it('khi lõi chưa trả trường hardware, vẫn hiển thị ổ trống và thông báo trung thực trước khi tải', async () => {
