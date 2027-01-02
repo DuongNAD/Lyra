@@ -11,22 +11,14 @@ import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } fro
 import { useGateway } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
 import { profileHardware, type HardwareProfile } from "../../utils/HardwareDetector";
+import {
+  isSystemServiceHealthy,
+  summarizeSystemServices,
+  type SystemHealthChecks,
+  type SystemServiceId,
+  type SystemServiceStatus,
+} from "../../utils/systemServices";
 
-interface HealthProbe { status?: string; latencyMs?: number; detail?: string }
-interface HealthChecks {
-  gateway?: HealthProbe & { wsClients?: number; skillsLoaded?: number };
-  aiEngine?: HealthProbe;
-  orchestrator?: HealthProbe;
-  voiceEngine?: HealthProbe;
-  memory?: HealthProbe;
-  vramGuard?: HealthProbe & { isYielded?: boolean };
-  whisper?: HealthProbe;
-  remoteControl?: {
-    enabled?: boolean;
-    telegram?: { status?: string };
-    zalo?: { status?: string };
-  };
-}
 interface OsStats {
   networkStatus?: string;
   diskInfo?: string;
@@ -35,7 +27,7 @@ interface OsStats {
 }
 interface TelemetryEntry { level: string; time: number | string; message: string }
 interface SystemStatusExt {
-  healthChecks?: HealthChecks;
+  healthChecks?: SystemHealthChecks;
   osStats?: OsStats;
   telemetry?: TelemetryEntry[];
   engineMode?: string;
@@ -54,18 +46,10 @@ const osStats = computed<OsStats>(() => (gateway.systemStatus.value as SystemSta
 const telemetry = computed<TelemetryEntry[]>(() => (gateway.systemStatus.value as SystemStatusExt)?.telemetry || []);
 const preflightReport = computed(() => gateway.preflightReport.value);
 
-type ServiceStatus =
-  | 'online'
-  | 'offline'
-  | 'degraded'
-  | 'loading'
-  | 'standby'
-  | 'not_configured'
-  | 'busy'
-  | 'unknown';
+type ServiceStatus = SystemServiceStatus;
 
 interface SvcCard {
-  id: string;
+  id: SystemServiceId;
   name: string;
   status: ServiceStatus;
   latencyMs: number;
@@ -158,82 +142,49 @@ function humanizeProbeDetail(
   return raw ? formatDecimalText(raw) : '--';
 }
 
-function makeCard(
-  id: string,
-  name: string,
-  status: string | undefined,
-  latencyMs: number | undefined,
-  rawDetail: string | undefined,
-  critical: boolean,
-  optional: boolean,
-): SvcCard {
-  const st = (status || 'offline') as ServiceStatus;
-  return {
-    id,
-    name,
-    status: st,
-    latencyMs: latencyMs ?? -1,
-    detail: humanizeProbeDetail(id, st, rawDetail),
-    rawDetail: rawDetail ? formatDecimalText(rawDetail) : '--',
-    critical,
-    optional,
-  };
-}
+const SERVICE_NAME_KEYS: Record<SystemServiceId, string> = {
+  ai: 'sys_svc_ai',
+  memory: 'sys_svc_memory',
+  voice: 'sys_svc_voice',
+  stt: 'sys_svc_stt',
+  vram: 'sys_svc_gpu',
+  telegram: 'sys_svc_remote',
+};
 
-function defaultCards(s: ServiceStatus): SvcCard[] {
-  const raw = s === 'loading' ? t('sys_checking') : t('sys_status_disconnected');
-  return [
-    makeCard('ai', t('sys_svc_ai'), s, -1, raw, true, false),
-    makeCard('memory', t('sys_svc_memory'), s, -1, raw, true, false),
-    makeCard('voice', t('sys_svc_voice'), s, -1, raw, true, false),
-    makeCard('stt', t('sys_svc_stt'), s, -1, raw, false, false),
-    makeCard('vram', t('sys_svc_gpu'), s, -1, raw, false, true),
-    makeCard('telegram', t('sys_svc_remote'), s, -1, raw, false, true),
-  ];
-}
+// Dùng chung `summarizeSystemServices` với `DashboardApp.vue` để hai màn luôn cùng số đếm (KD38).
+const serviceSummary = computed(() =>
+  summarizeSystemServices(hc.value, gateway.isConnected.value),
+);
 
-// Chỉ giữ 6 thành phần có nguồn đo thật trong `liva-native-core/src/system_status.rs`.
-// Không hiển thị thẻ "Gateway" (đã bỏ từ 09/2026) hay "Orchestrator" (không tồn tại trong lõi).
-const services = computed<SvcCard[]>(() => {
-  const h = hc.value;
-  const conn = gateway.isConnected.value;
-  if (!conn) return defaultCards('offline');
-  if (!h) return defaultCards('loading');
+const services = computed<SvcCard[]>(() =>
+  serviceSummary.value.entries.map((entry) => {
+    const rawDetail =
+      entry.rawDetail ??
+      (entry.status === 'loading'
+        ? t('sys_checking')
+        : entry.status === 'not_configured' && entry.id === 'telegram'
+          ? t('sys_not_enabled')
+          : entry.status === 'offline'
+            ? t('sys_status_disconnected')
+            : undefined);
+    return {
+      id: entry.id,
+      name: t(SERVICE_NAME_KEYS[entry.id]),
+      status: entry.status,
+      latencyMs: entry.latencyMs,
+      detail: humanizeProbeDetail(entry.id, entry.status, rawDetail),
+      rawDetail: rawDetail ? formatDecimalText(rawDetail) : '--',
+      critical: entry.critical,
+      optional: entry.optional,
+    };
+  }),
+);
 
-  const tgEnabled = Boolean(h.remoteControl?.enabled);
-  const tgStatus: ServiceStatus = tgEnabled
-    ? (h.remoteControl?.telegram?.status === 'online' ? 'online' : 'standby')
-    : 'not_configured';
-  const tgRaw = tgEnabled
-    ? `Telegram: ${h.remoteControl?.telegram?.status || 'standby'}`
-    : t('sys_not_enabled');
-
-  return [
-    makeCard('ai', t('sys_svc_ai'), h.aiEngine?.status, h.aiEngine?.latencyMs, h.aiEngine?.detail, true, false),
-    makeCard('memory', t('sys_svc_memory'), h.memory?.status, -1, h.memory?.detail, true, false),
-    makeCard('voice', t('sys_svc_voice'), h.voiceEngine?.status, h.voiceEngine?.latencyMs, h.voiceEngine?.detail, true, false),
-    makeCard('stt', t('sys_svc_stt'), h.whisper?.status, -1, h.whisper?.detail, false, false),
-    makeCard(
-      'vram',
-      t('sys_svc_gpu'),
-      h.vramGuard?.status || (h.vramGuard?.isYielded ? 'degraded' : 'online'),
-      -1,
-      h.vramGuard?.detail,
-      false,
-      true,
-    ),
-    makeCard('telegram', t('sys_svc_remote'), tgStatus, -1, tgRaw, false, true),
-  ];
-});
-
-// 'busy' tính là khoẻ: lõi đang bận vì đang phục vụ lượt trò chuyện.
-const KHOE = new Set<ServiceStatus>(['online', 'busy']);
-
-const activeCount = computed(() => services.value.filter((s) => KHOE.has(s.status)).length);
+const activeCount = computed(() => serviceSummary.value.online);
 
 const healthScore = computed(() => {
   const crit = services.value.filter((s) => s.critical);
-  const ok = crit.filter((s) => KHOE.has(s.status)).length;
+  const ok = crit.filter((s) => isSystemServiceHealthy(s.status)).length;
   const pct = Math.round((ok / Math.max(crit.length, 1)) * 100);
   return {
     score: pct,

@@ -180,13 +180,23 @@ describe("DashboardApp.vue", () => {
     expect(initMock).toHaveBeenCalledTimes(1);
     const syncBadge = wrapper.get(".dashboard-sync-badge");
     expect(syncBadge.text()).toContain("dash_provider_local");
-    expect(syncBadge.text()).toContain("dash_services_ratio(online=3,total=5)");
+    expect(syncBadge.text()).toContain("dash_services_ratio(online=3,total=6)");
+
+    // Bật Telegram online -> đếm thống nhất 4/6 cùng nguồn với SystemView (KD38)
+    systemStatusRef.value = {
+      healthChecks: {
+        ...(systemStatusRef.value.healthChecks as Record<string, unknown>),
+        remoteControl: { enabled: true, telegram: { status: "online" } },
+      },
+    };
+    await nextTick();
+    expect(syncBadge.text()).toContain("dash_services_ratio(online=4,total=6)");
 
     configDataRef.value = { ai: { provider: "cloud" } };
     systemStatusRef.value = {};
     await nextTick();
     expect(syncBadge.text()).toContain("dash_provider_cloud");
-    expect(syncBadge.text()).toContain("dash_services_ratio(online=0,total=5)");
+    expect(syncBadge.text()).toContain("dash_services_ratio(online=0,total=6)");
 
     wrapper.unmount();
     expect(destroyMock).toHaveBeenCalledTimes(1);

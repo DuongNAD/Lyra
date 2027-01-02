@@ -5,6 +5,11 @@ import type { MemoryFactItem } from '../../composables/useGateway';
 import { useI18n } from '../../composables/useI18n';
 import { useToast } from '../../composables/useToast';
 import { mapUiLanguageToVoiceCore } from '../../utils/voiceLanguage';
+import {
+  buildCleanUserProfilePayload,
+  sanitizeOptionalBirthYear,
+  sanitizeOptionalText,
+} from '../../utils/userProfile';
 
 const emit = defineEmits<{
   (e: 'navigate', page: string): void;
@@ -59,14 +64,17 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const applyProfileToForm = (profile: Record<string, unknown>) => {
   isSyncingFromGateway = true;
   try {
-    if (profile.name !== undefined && form.value.name !== String(profile.name ?? '')) {
-      form.value.name = String(profile.name ?? '');
+    const nextName = sanitizeOptionalText(profile.name) ?? '';
+    if (profile.name !== undefined && form.value.name !== nextName) {
+      form.value.name = nextName;
     }
-    if (profile.birthYear !== undefined && form.value.birthYear !== String(profile.birthYear ?? '')) {
-      form.value.birthYear = String(profile.birthYear ?? '');
+    const nextBirthYear = sanitizeOptionalBirthYear(profile.birthYear) ?? '';
+    if (form.value.birthYear !== nextBirthYear) {
+      form.value.birthYear = nextBirthYear;
     }
-    if (profile.nationality !== undefined && form.value.nationality !== String(profile.nationality ?? '')) {
-      form.value.nationality = String(profile.nationality ?? '');
+    const nextNationality = sanitizeOptionalText(profile.nationality) ?? '';
+    if (form.value.nationality !== nextNationality) {
+      form.value.nationality = nextNationality;
     }
     if (profile.language !== undefined && form.value.language !== String(profile.language ?? '')) {
       form.value.language = String(profile.language ?? '');
@@ -111,7 +119,7 @@ const saveProfile = async () => {
   saveIsError.value = false;
 
   try {
-    await gateway.saveUserProfile({ ...form.value });
+    await gateway.saveUserProfile(buildCleanUserProfilePayload(form.value));
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     const errMsg = t('pr_save_err', { error: detail });
@@ -165,7 +173,7 @@ watch(() => form.value.language, (newLang, oldLang) => {
     if (currentGatewayLang !== newLang) {
       void (async () => {
         try {
-          await gateway.saveUserProfile({ ...form.value, language: newLang });
+          await gateway.saveUserProfile(buildCleanUserProfilePayload({ ...form.value, language: newLang }));
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err);
           toast.error(t('pr_save_err', { error: detail }));
@@ -209,7 +217,7 @@ watch(() => form.value.language, (newLang, oldLang) => {
 
       <div class="grid-2">
         <div class="form-group">
-          <label for="profileBirthYear" class="form-label">{{ t('pr_year') }} <span class="required">*</span></label>
+          <label for="profileBirthYear" class="form-label">{{ t('pr_year') }}</label>
           <input 
             id="profileBirthYear"
             name="profileBirthYear"
@@ -222,7 +230,7 @@ watch(() => form.value.language, (newLang, oldLang) => {
         </div>
 
         <div class="form-group">
-          <label for="profileNationality" class="form-label">{{ t('pr_nat') }} <span class="required">*</span></label>
+          <label for="profileNationality" class="form-label">{{ t('pr_nat') }}</label>
           <input 
             id="profileNationality"
             name="profileNationality"
@@ -270,7 +278,7 @@ watch(() => form.value.language, (newLang, oldLang) => {
 
     <!-- Save Button -->
     <div class="save-bar">
-      <button class="btn btn-primary" @click="saveProfile" :disabled="isSaving || !form.name || !form.birthYear || !form.nationality">
+      <button class="btn btn-primary" @click="saveProfile" :disabled="isSaving || !form.name.trim()">
         {{ isSaving ? t('pr_saving') : t('pr_save') }}
       </button>
       <span v-if="saveMessage" class="save-message animate-fadeIn" :class="{ 'is-error': saveIsError }">{{ saveMessage }}</span>
