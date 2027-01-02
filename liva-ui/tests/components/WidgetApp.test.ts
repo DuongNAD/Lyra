@@ -474,9 +474,21 @@ describe('WidgetApp.vue', () => {
 
     const feedback = wrapper.find('[data-testid="wake-probe-feedback"]');
     expect(feedback.exists()).toBe(true);
-    expect(feedback.text()).toContain('Đã nghe nhưng chưa khớp');
+    expect(feedback.text()).toContain('wg_diag_wake_rejected');
     expect(feedback.text()).toContain('37.2%');
-    expect(feedback.text()).toContain('STT không ra chữ');
+    expect(feedback.text()).toContain('wg_diag_no_transcript');
+
+    // KD40: nhãn RMS đọc dữ liệu thật từ voice.volumeLevel, không còn "Live 60 FPS"
+    const micReadout = wrapper.get('[data-testid="diag-mic-level-readout"]');
+    expect(wrapper.text()).not.toContain('Live 60 FPS');
+    expect(micReadout.text()).toBe('wg_diag_mic_off');
+    voiceMock.state.value = 'ACTIVE';
+    voiceMock.volumeLevel.value = 0.42;
+    await nextTick();
+    expect(micReadout.text()).toBe('42%');
+    voiceMock.state.value = 'OFF';
+    voiceMock.volumeLevel.value = 0;
+
     wrapper.unmount();
   });
 

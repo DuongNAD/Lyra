@@ -225,7 +225,7 @@ interface MemoryResetPreview {
     expiresAtMs?: number;
     requiredPhrase?: string;
     preserveUserEdited: boolean;
-    tableCount: number;
+    tableCount: number | null;
     totalRows: number;
     factsUserEdited: number;
     counts?: Record<string, number>;
@@ -513,12 +513,18 @@ const onMemoryResetResult = (payload: unknown) => {
     if (res.dryRun === true || res.phase === 'preview') {
         isLoadingResetPreview.value = false;
         if (res.success && res.confirmationToken) {
+            const realTableCount =
+                typeof res.tableCount === 'number' && Number.isFinite(res.tableCount)
+                    ? res.tableCount
+                    : res.counts
+                        ? Object.keys(res.counts).length
+                        : null;
             resetPreview.value = {
                 confirmationToken: res.confirmationToken,
                 expiresAtMs: res.expiresAtMs,
                 requiredPhrase: res.requiredPhrase,
                 preserveUserEdited: Boolean(res.preserveUserEdited),
-                tableCount: res.tableCount ?? 28,
+                tableCount: realTableCount,
                 totalRows: res.totalRows ?? 0,
                 factsUserEdited: res.factsUserEdited ?? 0,
                 counts: res.counts,
@@ -1048,7 +1054,7 @@ const cancelReset = () => {
                 {{
                   t('set_wipe_preview_summary', {
                     rows: String(resetPreview.totalRows),
-                    tables: String(resetPreview.tableCount),
+                    tables: resetPreview.tableCount === null ? '--' : String(resetPreview.tableCount),
                   })
                 }}
               </p>

@@ -1183,6 +1183,8 @@ export function useVoicePipeline(options: UseVoicePipelineOptions = {}): UseVoic
     }
     state.value = 'OFF';
     userSpeaking.value = false;
+    volumeLevel.value = 0;
+    triggerRef(volumeLevel);
     if (voiceEndTimer) clearTimeout(voiceEndTimer);
     isReady.value = false;
     pipelineError.value = '';

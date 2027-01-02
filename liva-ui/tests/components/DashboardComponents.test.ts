@@ -145,7 +145,7 @@ describe("Dashboard Components Test Suite", () => {
       configDataRef.value = { ai: { routerModel: "router-model-v1" }, avatar: { engineMode: "auto" } };
     });
 
-    it("maps latency thresholds across green, lime, warning, and danger colors and resets to 0ms when disconnected", async () => {
+    it("maps latency thresholds across green, lime, warning, and danger colors and hides fake 0ms when disconnected or unmeasured", async () => {
       const wrapper = mount(StatusBar);
       const badge = () => wrapper.get(".latency-badge").attributes("style") || "";
 
@@ -165,10 +165,18 @@ describe("Dashboard Components Test Suite", () => {
       await wrapper.vm.$nextTick();
       expect(badge()).toContain("var(--color-danger)");
 
+      // KD40: khi lõi chưa gửi latencyMs (null/vắng) hoặc mất kết nối -> không bịa 0ms
+      systemStatusRef.value = { model: "m" };
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find(".latency-badge").exists()).toBe(false);
+      expect(wrapper.text()).not.toContain("0ms");
+
       isConnectedRef.value = false;
+      systemStatusRef.value = { model: "m", latencyMs: 50 };
       await wrapper.vm.$nextTick();
       expect(wrapper.text()).toContain("translated_disconnected");
-      expect(wrapper.text()).toContain("0ms");
+      expect(wrapper.find(".latency-badge").exists()).toBe(false);
+      expect(wrapper.text()).not.toContain("0ms");
 
       isConnectedRef.value = true;
       systemStatusRef.value = { model: "active-model", latencyMs: 50 };
