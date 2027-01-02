@@ -21,9 +21,9 @@ Lyra (formerly called LIVA) is a desktop assistant for Windows 10/11 x64. The pr
 
 - **`liva-native-core`** — a Rust engine for chat (llama.cpp), speech-to-text, text-to-speech, memory, screen capture and desktop automation.
 - **`liva-desktop/src-tauri`** — a Tauri v2 shell that embeds the core **in the same process**.
-- **`liva-ui`** — a Vue 3 interface: a transparent widget window with a VRM (three.js) or Live2D avatar, and a dashboard.
+- **`liva-ui`** — a Vue 3 interface: a transparent widget window with a VRM (three.js) avatar, and a dashboard.
 
-Status: under development. No release has been published; the only git tag is `demo-2026-07`. See [CHANGELOG.md](CHANGELOG.md).
+Status: under development. No release has been published yet. See [CHANGELOG.md](CHANGELOG.md).
 
 LLM, speech and embedding models run on the local machine by default. The network is used for the cases listed in [Privacy and network access](#privacy-and-network-access).
 
@@ -45,7 +45,7 @@ LLM, speech and embedding models run on the local machine by default. The networ
 | Denoising before VAD (GTCRN) | Default; runs without denoising if the file is missing | `LIVA_DENOISE_ENABLED=0` disables | minimal | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | Echo cancellation (Sonora AEC3) | Default on Windows, off on other platforms | `LIVA_AEC_ENABLED` | — | `webrtc/session.rs#VoiceRuntimeConfig::from_env` |
 | End-of-turn gate (Smart Turn v3.2) | Default when the model is present | `LIVA_TURN_GATE_ENABLED=0` disables | full | `webrtc/session.rs#VoiceRuntimeConfig::from_env`, `webrtc/turn_shadow.rs` |
-| Wake word ("Hey Liva") | Off by default | `LIVA_WAKE_MODE` | `trained_model` / `hybrid` need the wake classifier, which has no download URL in the manifest, and `wakeword_embedding.onnx`, which is in no profile (`--only wake`) | `wake.rs#WakeGate::from_env` |
+| Wake word ("Hey Lyra") | Off by default | `LIVA_WAKE_MODE` | `trained_model` / `hybrid` need the wake classifier, which has no download URL in the manifest, and `wakeword_embedding.onnx`, which is in no profile (`--only wake`) | `wake.rs#WakeGate::from_env` |
 | Long-term memory (sqlite-vec + FTS5 + graph retrieval) | Default when the embedding model is present; otherwise off, with a `WARN` at startup | `LIVA_EMBEDDING_MODEL_DIR`, `LIVA_RAG_TOP_K` | minimal | `llm/embedder.rs#resolve_model_dir`, `agent/graph/memory_scope.rs#recall_context_scoped` |
 | Active recall (quiz on stored facts before calling the LLM) | Opt-in | `LIVA_ENABLE_ACTIVE_RECALL=1` | — | `active_recall.rs#ActiveRecallConfig::from_env` |
 | Screen capture and changed-region detection | Default | — | — | `commands/vision.rs#handle` |
@@ -124,11 +124,13 @@ Database writes go through one writer thread (`liva-native-core/src/db_actor.rs`
 
 ## Privacy and network access
 
-Data stays in the local SQLite database; personal fields are encrypted with AES-256-GCM. On Windows the per-device key is generated on first start and sealed with DPAPI (`liva-native-core/src/keystore.rs`).
+By default, voice, chat and memory are processed and stored locally on your machine. There is no background telemetry, no automatic crash reporting, no background auto-updater, and the desktop app opens no network ports by default. The microphone opens only when you press it, unless you enable wake word.
+
+Conversation turns, remembered facts, the knowledge graph (L3), timers/tasks, session checkpoints, queued drafts, user profile and screen observations are encrypted on disk with AES-256-GCM (on Windows, using a per-device key generated on first start and sealed with DPAPI in `liva-native-core/src/keystore.rs`, or `LIVA_ENCRYPTION_KEY`); the `events` table and local Markdown notes are stored unencrypted.
 
 The program reaches the network in these cases:
 
-- **Model downloads:** `npm run setup:models` and the in-app setup window download the files listed in `data/models-manifest.json`.
+- **Model downloads:** `npm run setup:models` and the in-app setup window download the files listed in `data/models-manifest.json` and verify every downloaded file against its manifest SHA-256.
 - **Weather tool:** `get_weather` calls `open-meteo.com` when it is invoked (`liva-native-core/src/integrations/weather.rs#get_weather`).
 - **Opt-in integrations:** Telegram (`TELEGRAM_BOT_TOKEN`), IP-based location through `ipwho.is` (`LIVA_GEOLOCATION_ENABLED`) and external MCP servers (`LIVA_TOOL_CALLING_SERVERS`). The dashboard also has fields for cloud API endpoints; at this commit they are only saved to `data/liva-config.json`, and neither the core nor the UI sends requests to them.
 
@@ -307,7 +309,7 @@ Both scripts run `npm run check:installer` and build `liva-ui` first. The instal
   <img src="docs/assets/task_manager.png" width="48%" alt="Task view">
 </p>
 
-A screen recording is attached to the `demo-2026-07` tag: <https://github.com/DuongNAD/Lyra/releases/tag/demo-2026-07>.
+*(Note: screenshots above show earlier development builds while UI copy and branding are being updated to Lyra.)*
 
 ---
 
@@ -321,7 +323,7 @@ Lead Architect & Developer of Lyra
 
 - **Source code and documentation**: All original source code and documentation in this repository are dual-licensed under the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (see summary in [`LICENSE`](LICENSE)). You may use, modify, and redistribute the source code and documentation under either license.
 - **Exceptions / Third-party models and assets (Ngoại lệ)**:
-  - **Third-party models and assets**: Model weights, voices, avatars, runtimes, and datasets (GGUF, ONNX, VRM, Piper, VieNeu-TTS, etc.) are **not** covered by LIVA's MIT or Apache-2.0 licenses and remain under the license terms of their respective publishers. Weights are downloaded separately (see [`models/README.md`](models/README.md)). Third-party assets stored in this repository — such as the Live2D runtime (`liva-ui/public/assets/live2d.min.js`), the `pio` Live2D model (`liva-ui/public/assets/models/pio/`), and MediaPipe face landmarker assets — keep the terms of their publishers.
+  - **Third-party models and assets**: Model weights, voices, avatars, runtimes, and datasets (GGUF, ONNX, VRM, Piper, VieNeu-TTS, etc.) are **not** covered by Lyra's MIT or Apache-2.0 licenses and remain under the license terms of their respective publishers. Weights are downloaded separately (see [`models/README.md`](models/README.md)). Any bundled third-party assets (such as MediaPipe face landmarker assets or VRM avatar assets) keep the terms of their publishers (see `LICENSE-ASSETS.md` and `THIRD_PARTY_NOTICES.md`).
   - **Models trained on Non-Commercial (NC) data**: Wake-word models trained using Non-Commercial datasets — specifically ACAV100M features (`CC-BY-NC-SA`), including `wake_liva_en_v3` and C28 wake-word models — are **excluded** from the MIT and Apache-2.0 licenses and **must not be redistributed publicly** (personal, non-commercial local use only; `url: null` — see the `manual` notes of the wake-word entries in `data/models-manifest.json`).
 - **Contributions**: Forks and Pull Requests are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
