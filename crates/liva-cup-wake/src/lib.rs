@@ -424,3 +424,193 @@ pub fn run_stream<R: Read, W: Write, S: FrameScorer>(
     )?;
     Ok(state.stats)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct CaptureScorer {
+        samples: Vec<f32>,
+        calls: u64,
+        score_to_return: Option<f32>,
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("lỗi scorer giả")]
+    struct DummyScorerErr;
+
+    impl FrameScorer for CaptureScorer {
+        type Error = DummyScorerErr;
+
+        fn score_samples(&mut self, samples: &[f32]) -> Result<Option<f32>, DummyScorerErr> {
+            self.samples.extend_from_slice(samples);
+            self.calls = self.calls.saturating_add(1);
+            Ok(self.score_to_return)
+        }
+    }
+
+    struct OneByteInterruptedReader {
+        data: Vec<u8>,
+        pos: usize,
+        interrupt_next: bool,
+        inject_eintr: bool,
+    }
+
+    impl Read for OneByteInterruptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            if self.inject_eintr && self.interrupt_next {
+                self.interrupt_next = false;
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "eintr"));
+            }
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            buf[0] = self.data[self.pos];
+            self.pos += 1;
+            self.interrupt_next = true;
+            Ok(1)
+        }
+    }
+
+    struct FailWriter {
+        fail_on_write: bool,
+        fail_on_flush: bool,
+        kind: io::ErrorKind,
+    }
+
+    impl Write for FailWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.fail_on_write {
+                Err(io::Error::new(self.kind, "lỗi ghi giả"))
+            } else {
+                Ok(buf.len())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_on_flush {
+                Err(io::Error::new(self.kind, "lỗi flush giả"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn run_stream_handles_one_byte_reads_interrupted_and_odd_eof() {
+        let count = STEP_SAMPLES + 7;
+        let pcm: Vec<i16> = (0..count)
+            .map(|i| (((i as i32) * 197) % 65_536 - 32_768) as i16)
+            .collect();
+        let expected: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32_768.0).collect();
+        let mut raw: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+        raw.push(0xcd); // byte lẻ cuối luồng phải bị bỏ qua sạch
+
+        let cfg = DetectorConfig::default();
+
+        let mut full_scorer = CaptureScorer {
+            score_to_return: Some(0.1),
+            ..CaptureScorer::default()
+        };
+        let mut full_out = Vec::new();
+        let full_stats =
+            run_stream(&raw[..], &mut full_out, &mut full_scorer, cfg).expect("đọc cả khúc");
+
+        let mut byte_scorer = CaptureScorer {
+            score_to_return: Some(0.1),
+            ..CaptureScorer::default()
+        };
+        let mut byte_out = Vec::new();
+        let byte_stats = run_stream(
+            OneByteInterruptedReader {
+                data: raw.clone(),
+                pos: 0,
+                interrupt_next: false,
+                inject_eintr: false,
+            },
+            &mut byte_out,
+            &mut byte_scorer,
+            cfg,
+        )
+        .expect("đọc từng 1 byte");
+
+        let mut eintr_scorer = CaptureScorer {
+            score_to_return: Some(0.1),
+            ..CaptureScorer::default()
+        };
+        let mut eintr_out = Vec::new();
+        let eintr_stats = run_stream(
+            OneByteInterruptedReader {
+                data: raw,
+                pos: 0,
+                interrupt_next: true,
+                inject_eintr: true,
+            },
+            &mut eintr_out,
+            &mut eintr_scorer,
+            cfg,
+        )
+        .expect("đọc 1 byte kèm Interrupted sau carry byte");
+
+        assert_eq!(full_scorer.samples, expected);
+        assert_eq!(byte_scorer.samples, expected);
+        assert_eq!(eintr_scorer.samples, expected);
+        assert_eq!(full_scorer.calls, 2);
+        assert_eq!(byte_scorer.calls, 2);
+        assert_eq!(eintr_scorer.calls, 2);
+        assert_eq!(full_stats.infer_count, 2);
+        assert_eq!(byte_stats.infer_count, 2);
+        assert_eq!(eintr_stats.infer_count, 2);
+        assert_eq!(full_stats.wake_count, 0);
+        assert_eq!(byte_stats.wake_count, 0);
+        assert_eq!(eintr_stats.wake_count, 0);
+    }
+
+    #[test]
+    fn run_stream_propagates_write_and_flush_errors() {
+        let pcm_bytes = 123i16.to_le_bytes();
+        let cfg = DetectorConfig::default();
+
+        let mut write_scorer = CaptureScorer {
+            score_to_return: Some(0.95),
+            ..CaptureScorer::default()
+        };
+        let err_write = run_stream(
+            &pcm_bytes[..],
+            FailWriter {
+                fail_on_write: true,
+                fail_on_flush: false,
+                kind: io::ErrorKind::BrokenPipe,
+            },
+            &mut write_scorer,
+            cfg,
+        )
+        .expect_err("lỗi write phải trả StreamError::Io");
+        assert!(
+            matches!(err_write, StreamError::Io(ref e) if e.kind() == io::ErrorKind::BrokenPipe)
+        );
+
+        let mut flush_scorer = CaptureScorer {
+            score_to_return: Some(0.1),
+            ..CaptureScorer::default()
+        };
+        let err_flush = run_stream(
+            &pcm_bytes[..],
+            FailWriter {
+                fail_on_write: false,
+                fail_on_flush: true,
+                kind: io::ErrorKind::WriteZero,
+            },
+            &mut flush_scorer,
+            cfg,
+        )
+        .expect_err("lỗi flush cuối luồng phải trả StreamError::Io");
+        assert!(
+            matches!(err_flush, StreamError::Io(ref e) if e.kind() == io::ErrorKind::WriteZero)
+        );
+    }
+}

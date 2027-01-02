@@ -449,4 +449,167 @@ mod tests {
             GRAMMAR_VI_JSON.len()
         );
     }
+
+    #[derive(Default)]
+    struct CaptureEngine {
+        samples: Vec<i16>,
+        emit_on_finish: Option<Utterance>,
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("lỗi giả")]
+    struct DummyErr;
+
+    impl AsrEngine for CaptureEngine {
+        type Error = DummyErr;
+
+        fn accept(&mut self, pcm: &[i16]) -> Result<Option<Utterance>, DummyErr> {
+            self.samples.extend_from_slice(pcm);
+            Ok(None)
+        }
+
+        fn finish(&mut self) -> Result<Option<Utterance>, DummyErr> {
+            Ok(self.emit_on_finish.take())
+        }
+    }
+
+    struct OneByteInterruptedReader {
+        data: Vec<u8>,
+        pos: usize,
+        interrupt_next: bool,
+        inject_eintr: bool,
+    }
+
+    impl Read for OneByteInterruptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            if self.inject_eintr && self.interrupt_next {
+                self.interrupt_next = false;
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "eintr"));
+            }
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            buf[0] = self.data[self.pos];
+            self.pos += 1;
+            self.interrupt_next = true;
+            Ok(1)
+        }
+    }
+
+    struct FailWriter {
+        fail_on_write: bool,
+        fail_on_flush: bool,
+        kind: io::ErrorKind,
+    }
+
+    impl Write for FailWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.fail_on_write {
+                Err(io::Error::new(self.kind, "lỗi ghi giả"))
+            } else {
+                Ok(buf.len())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_on_flush {
+                Err(io::Error::new(self.kind, "lỗi flush giả"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn run_stream_handles_one_byte_reads_interrupted_and_odd_eof() {
+        let expected: Vec<i16> = vec![-32_768, -1, 0, 1, 12_345, -23_456, 32_767];
+        let mut raw: Vec<u8> = expected.iter().flat_map(|s| s.to_le_bytes()).collect();
+        raw.push(0xab); // byte lẻ cuối luồng phải bị bỏ qua sạch
+
+        let mut full_eng = CaptureEngine::default();
+        let mut full_out = Vec::new();
+        let full_stats = run_stream(&raw[..], &mut full_out, &mut full_eng).expect("đọc cả khúc");
+
+        let mut byte_eng = CaptureEngine::default();
+        let mut byte_out = Vec::new();
+        let byte_stats = run_stream(
+            OneByteInterruptedReader {
+                data: raw.clone(),
+                pos: 0,
+                interrupt_next: false,
+                inject_eintr: false,
+            },
+            &mut byte_out,
+            &mut byte_eng,
+        )
+        .expect("đọc từng 1 byte");
+
+        let mut eintr_eng = CaptureEngine::default();
+        let mut eintr_out = Vec::new();
+        let eintr_stats = run_stream(
+            OneByteInterruptedReader {
+                data: raw.clone(),
+                pos: 0,
+                interrupt_next: true,
+                inject_eintr: true,
+            },
+            &mut eintr_out,
+            &mut eintr_eng,
+        )
+        .expect("đọc 1 byte kèm Interrupted sau carry byte");
+
+        assert_eq!(full_eng.samples, expected);
+        assert_eq!(byte_eng.samples, expected);
+        assert_eq!(eintr_eng.samples, expected);
+        assert_eq!(full_stats.bytes_in, raw.len() as u64);
+        assert_eq!(byte_stats.bytes_in, raw.len() as u64);
+        assert_eq!(eintr_stats.bytes_in, raw.len() as u64);
+        assert_eq!(full_stats.samples_in, expected.len() as u64);
+        assert_eq!(byte_stats.samples_in, expected.len() as u64);
+        assert_eq!(eintr_stats.samples_in, expected.len() as u64);
+    }
+
+    #[test]
+    fn run_stream_propagates_write_and_flush_errors() {
+        let pcm_bytes = 42i16.to_le_bytes();
+
+        let mut write_eng = CaptureEngine {
+            emit_on_finish: Some(Utterance {
+                text: "mấy giờ rồi".to_string(),
+                confidence: 0.8,
+            }),
+            ..CaptureEngine::default()
+        };
+        let err_write = run_stream(
+            &pcm_bytes[..],
+            FailWriter {
+                fail_on_write: true,
+                fail_on_flush: false,
+                kind: io::ErrorKind::BrokenPipe,
+            },
+            &mut write_eng,
+        )
+        .expect_err("lỗi write phải trả StreamError::Io");
+        assert!(
+            matches!(err_write, StreamError::Io(ref e) if e.kind() == io::ErrorKind::BrokenPipe)
+        );
+
+        let mut flush_eng = CaptureEngine::default();
+        let err_flush = run_stream(
+            &pcm_bytes[..],
+            FailWriter {
+                fail_on_write: false,
+                fail_on_flush: true,
+                kind: io::ErrorKind::WriteZero,
+            },
+            &mut flush_eng,
+        )
+        .expect_err("lỗi flush cuối luồng phải trả StreamError::Io");
+        assert!(
+            matches!(err_flush, StreamError::Io(ref e) if e.kind() == io::ErrorKind::WriteZero)
+        );
+    }
 }
