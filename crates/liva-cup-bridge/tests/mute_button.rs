@@ -1062,7 +1062,10 @@ async fn unmute_after_upstream_disconnect_restores_idle_not_stale_brain_preset()
         )
     })
     .await;
-    while wled_rx.try_recv().is_ok() {}
+    assert_eq!(
+        recv_wled(&mut wled_rx, "mất PC về idle").await,
+        expect("idle")
+    );
 
     let t0 = Instant::now();
     button.press_at(t0);

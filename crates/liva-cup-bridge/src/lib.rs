@@ -10,6 +10,7 @@
 pub mod discovery;
 pub mod error;
 pub mod health;
+pub mod led;
 pub mod local_ws;
 pub mod mcp;
 pub mod mute;
@@ -58,6 +59,11 @@ pub use crate::health::{
     WledHealth, XVF3800_SINK_NODE_PREFIX, XVF3800_SOURCE_NODE_PREFIX, decide_hardware_aec,
     format_health_report, is_xvf3800_pair, is_xvf3800_sink, run_health_check,
     run_health_check_with_audio,
+};
+pub use crate::led::{
+    DEFAULT_MANUAL_LED_TTL, INITIAL_WLED_RETRY_BACKOFF, LedControllerHandle, LedDesiredState,
+    LedSource, LedTarget, MAX_WLED_RETRY_BACKOFF, ManualLedOverride, select_led_target,
+    spawn_led_controller,
 };
 pub use crate::local_ws::is_allowed_peer_ip;
 pub use crate::mcp::{
@@ -114,9 +120,9 @@ pub use crate::wake_mode::{
 pub use crate::wled::{
     DEFAULT_WLED_MAX_BRIGHTNESS, DEFAULT_WLED_TIMEOUT, SCREEN_ACTIVE_LED_BRIGHTNESS_MAX,
     SCREEN_ACTIVE_LED_BRIGHTNESS_MIN, StatusColorPalette, StatusColorSpec, WLED_ALLOWED_PATHS,
-    WLED_ALLOWED_PRESETS, WLED_MIC_MUTED_PRESET, WledConfig, brain_state_to_wled_preset,
-    build_mic_muted_wled_payload, build_preset_wled_payload, status_color_palette,
-    status_color_spec,
+    WLED_ALLOWED_PRESETS, WLED_MIC_MUTED_PRESET, WledClient, WledConfig, WledErrorKind,
+    WledPostError, brain_state_to_wled_preset, build_mic_muted_wled_payload,
+    build_preset_wled_payload, status_color_palette, status_color_spec,
 };
 
 /// Trả `true` cho mọi target thuộc `tungstenite`, `tokio_tungstenite` hoặc `hyper`.
@@ -574,16 +580,27 @@ impl BridgeServer {
         let (downstream_tx, _) = broadcast::channel::<DownstreamPacket>(128);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
+        let (led_handle, led_task) = match &cfg.mcp.wled {
+            Some(wcfg) => {
+                let wled_client = WledClient::new(wcfg).map_err(BridgeError::InvalidConfig)?;
+                let (handle, task) =
+                    led::spawn_led_controller(wled_client, initial_mic_muted, shutdown_rx.clone());
+                (Some(handle), Some(task))
+            }
+            None => (None, None),
+        };
+        let mute_led = led_handle.clone();
+
         let ui_broker = std::sync::Arc::new(UiMcpBroker::new(downstream_tx.clone()));
         let mcp_server = std::sync::Arc::new(
-            CupMcpServer::new_with_mute_state(
+            CupMcpServer::new_with_led_controller(
                 cfg.mcp,
                 std::sync::Arc::clone(&ui_broker),
                 std::sync::Arc::clone(&mic_mute),
+                led_handle,
             )
             .map_err(BridgeError::InvalidConfig)?,
         );
-        let mute_wled = mcp_server.wled_client();
 
         let (pairing_gate, pairing_task) = spawn_pairing_camera_controller(
             cfg.pairing_camera,
@@ -681,7 +698,7 @@ impl BridgeServer {
                 mute_debounce,
                 mute_store,
                 mute_mic_state,
-                mute_wled,
+                mute_led,
                 status_tx,
                 mute_downstream_tx,
                 mute_shutdown,
@@ -690,6 +707,9 @@ impl BridgeServer {
         });
 
         let mut tasks = vec![upstream_task, mute_task];
+        if let Some(task) = led_task {
+            tasks.push(task);
+        }
         if let Some(audio_rx) = offline_audio_rx {
             let offline_cfg = cfg.offline_asr;
             let offline_mic = std::sync::Arc::clone(&mic_mute);

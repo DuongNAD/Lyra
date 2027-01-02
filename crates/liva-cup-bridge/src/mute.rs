@@ -21,10 +21,10 @@ use liva_body_link::FrameType;
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{info, warn};
 
+use crate::led::LedControllerHandle;
 use crate::protocol::BridgeControlEvent;
 use crate::store::MicMuteStore;
 use crate::upstream::DownstreamPacket;
-use crate::wled::{WledClient, build_mic_muted_wled_payload, build_preset_wled_payload};
 
 /// Ngưỡng chống dội mặc định cho nút nhấn PBS-11B (ms, nằm trong khoảng 30–50 ms theo M34).
 pub const DEFAULT_MUTE_DEBOUNCE_MS: u64 = 40;
@@ -418,20 +418,13 @@ pub(crate) async fn run_mute_controller(
     debounce: Duration,
     store: Arc<dyn MicMuteStore>,
     mic_mute: Arc<MicMuteState>,
-    wled: Option<WledClient>,
+    led: Option<LedControllerHandle>,
     status_tx: watch::Sender<BridgeControlEvent>,
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    // Nếu trạng thái đã lưu từ trước khi khởi động lại là đang tắt mic, đồng bộ đèn LED ngay khi bật.
-    if mic_mute.is_muted()
-        && let Some(ref client) = wled
-    {
-        let payload = build_mic_muted_wled_payload(true, client.max_brightness());
-        if let Err(err) = client.post_state(&payload).await {
-            warn!(error = %err, "không đồng bộ được LED WLED trạng thái mic tắt lúc khởi động");
-        }
-    }
+    // Trạng thái tắt mic lúc khởi động được tác vụ điều phối LED duy nhất (`crate::led`)
+    // tự động đồng bộ và thử lại nền (`N98`).
 
     let Some(mut button_reader) = reader else {
         return;
@@ -573,26 +566,8 @@ pub(crate) async fn run_mute_controller(
                             let _ = downstream_tx.send(DownstreamPacket::Control(ev));
                         }
 
-                        if let Some(ref client) = wled {
-                            // Tắt mic: màu `muted`. Bật lại: preset của trạng thái não hiện tại (LA18).
-                            let payload = if next_muted {
-                                build_mic_muted_wled_payload(true, client.max_brightness())
-                            } else {
-                                build_preset_wled_payload(
-                                    mic_mute.brain_led_preset(),
-                                    client.max_brightness(),
-                                )
-                                .unwrap_or_else(|_| {
-                                    build_mic_muted_wled_payload(false, client.max_brightness())
-                                })
-                            };
-                            if let Err(err) = client.post_state(&payload).await {
-                                warn!(
-                                    mic_muted = next_muted,
-                                    error = %err,
-                                    "không cập nhật được LED WLED sau khi đổi trạng thái mic"
-                                );
-                            }
+                        if let Some(ref led) = led {
+                            led.set_muted(next_muted);
                         }
                     }
                     Err(err) => {
