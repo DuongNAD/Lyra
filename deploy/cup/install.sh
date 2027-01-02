@@ -270,7 +270,7 @@ fetch_pinned_zip() {
       echo "[error] Cần curl để tải $name (hoặc truyền --asr-cache-dir)." >&2
       return 1
     fi
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$out" "$url"
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 -o "$out" "$url"
   fi
   if ! echo "$sha  $out" | sha256sum -c --status -; then
     echo "[error] Sai SHA-256 của $name (mong đợi $sha). Không cài nhận lệnh ngoại tuyến." >&2
@@ -311,6 +311,23 @@ ${exec_start} \\
   --offline-asr-model-sha256 ${ASR_MODEL_SHA256}
 ReadOnlyPaths=${ASR_ROOT}
 DROPIN_EOF
+}
+
+cleanup_stale_offline_asr_dropin() {
+  if [[ ! -e "$SERVICE_DROPIN" && ! -L "$SERVICE_DROPIN" ]]; then
+    return 0
+  fi
+  if [[ -L "$SERVICE_DROPIN" || ! -f "$SERVICE_DROPIN" ]]; then
+    echo "[warn] Giữ nguyên $SERVICE_DROPIN (không phải tệp thường do install.sh sinh)." >&2
+    return 0
+  fi
+  if grep -Fq '# Sinh bởi install.sh --offline-asr' "$SERVICE_DROPIN"; then
+    rm -f "$SERVICE_DROPIN"
+    rmdir "$SERVICE_DROPIN_DIR" 2>/dev/null || true
+    echo "[info] Đã gỡ drop-in nhận lệnh ngoại tuyến do install.sh sinh trước đó: $SERVICE_DROPIN"
+  else
+    echo "[warn] Giữ nguyên $SERVICE_DROPIN (không có dấu hiệu do install.sh sinh)." >&2
+  fi
 }
 
 if [[ "$OFFLINE_ASR" -eq 1 ]]; then
@@ -361,6 +378,8 @@ if [[ "$OFFLINE_ASR" -eq 1 ]]; then
   chmod 0644 "${SERVICE_DROPIN}.tmp"
   mv -f "${SERVICE_DROPIN}.tmp" "$SERVICE_DROPIN"
   echo "[info] Đã bật nhận lệnh ngoại tuyến: $ASR_BIN_DEST + $ASR_LIB_DEST + $ASR_MODEL_DIR (SHA-256 thư mục $ASR_MODEL_SHA256)."
+else
+  cleanup_stale_offline_asr_dropin
 fi
 
 if [[ "$NO_SYSTEMCTL" -eq 0 && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
