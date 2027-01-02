@@ -49,6 +49,18 @@ systemctl() {
     *) return 1 ;;
   esac
 }
+# id giả để chạy ổn định dưới cả user thường lẫn root (unshare -r); NC riêng thử FAKE_UID=0.
+FAKE_UID=1000
+id() {
+  if [[ "${1:-}" == "-u" && $# -eq 1 ]]; then
+    echo "$FAKE_UID"
+    return 0
+  fi
+  if [[ "${1:-}" == "-u" && "${2:-}" == "$SERVICE_USER" ]]; then
+    return 1
+  fi
+  command id "$@"
+}
 report() { # present, paired, dòng thêm
   printf 'version              : 0\ncup_identity_present : %s\npaired               : %s\n%s\n' "$1" "$2" "${3:-}" >"$FAKE_OUT"
 }
@@ -88,6 +100,15 @@ run "dịch vụ bật và chạy, có định danh" PASS
 SVC_ACTIVE=0
 run "đã bật nhưng không chạy, định danh còn" FAIL
 SVC_ENABLED=0
+FAKE_RC=1
+report no no
+
+# Đối chứng âm (SEC-A2-08): chạy với uid 0 mà thiếu user liva thì phải FAIL (fail-closed).
+FAKE_UID=0
+FAKE_RC=0
+report yes no
+run "NC: uid 0 thiếu user liva phải fail-closed" FAIL
+FAKE_UID=1000
 FAKE_RC=1
 report no no
 

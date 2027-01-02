@@ -152,6 +152,8 @@ done
 # systemd-analyze --user verify chạy trên Pi (xem tài liệu chạy N88); máy dev thường không có.
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck" "shellcheck '$LAUNCH' '$SCRIPT_DIR/test-n88-supervisor.sh'"
+else
+  echo "[skip] không có shellcheck"
 fi
 
 if [[ "$fail" -eq 0 ]]; then echo "[OK] Toàn bộ test N88 giám sát đều PASS."; fi

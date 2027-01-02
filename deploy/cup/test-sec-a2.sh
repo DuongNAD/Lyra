@@ -473,55 +473,78 @@ MOCK_RUNUSER_TARGET="$target_user" exec "$@"
 EOF
     chmod 0755 "$mock_bin/id" "$mock_bin/sudo"
 
+    local selftest_copy="$case_dir/selftest.sh"
+    cp "$DEPLOY_DIR/selftest.sh" "$selftest_copy"
+    chmod 0644 "$selftest_copy"
+
     local run_as_nonroot=()
-    if [[ "$(/usr/bin/id -u)" -eq 0 ]] && command -v runuser >/dev/null 2>&1 && /usr/bin/id -u nobody >/dev/null 2>&1; then
-      chmod 0755 "$WORK_ROOT" "$case_dir" "$mock_bin"
-      chmod 0755 "$mock_bin"/*
-      touch "$bridge_log" "$sudo_log" "$run_log"
-      chmod 0666 "$bridge_log" "$sudo_log" "$run_log"
-      run_as_nonroot=(runuser -u nobody --)
+    local skip_b34=""
+    if [[ "$(/usr/bin/id -u)" -eq 0 ]]; then
+      if /usr/bin/id -u nobody >/dev/null 2>&1; then
+        if command -v runuser >/dev/null 2>&1 && runuser -u nobody -- true 2>/dev/null; then
+          chmod 0755 "$WORK_ROOT" "$case_dir" "$mock_bin"
+          chmod 0755 "$mock_bin"/*
+          touch "$bridge_log" "$sudo_log" "$run_log"
+          chmod 0666 "$bridge_log" "$sudo_log" "$run_log"
+          run_as_nonroot=(runuser -u nobody --)
+        elif command -v su >/dev/null 2>&1 && su -s /bin/sh nobody -c true 2>/dev/null; then
+          chmod 0755 "$WORK_ROOT" "$case_dir" "$mock_bin"
+          chmod 0755 "$mock_bin"/*
+          touch "$bridge_log" "$sudo_log" "$run_log"
+          chmod 0666 "$bridge_log" "$sudo_log" "$run_log"
+          run_as_nonroot=(su -s /bin/sh nobody -c 'exec "$@"' --)
+        else
+          skip_b34="uid 0 trong user namespace không hạ được quyền xuống nobody (runuser/su bị từ chối)"
+        fi
+      else
+        skip_b34="uid 0 và không có user nobody để hạ quyền"
+      fi
     else
       chmod 0000 "$locked_state"
     fi
 
-    : >"$bridge_log"
-    : >"$sudo_log"
-    rc=0
-    "${run_as_nonroot[@]+"${run_as_nonroot[@]}"}" env PATH="$mock_bin:$PATH" \
-      MOCK_SUDO_ALLOW=1 \
-      MOCK_SUDO_LOG="$sudo_log" \
-      MOCK_BRIDGE_LOG="$bridge_log" \
-      bash "$DEPLOY_DIR/selftest.sh" --non-interactive --skip-audio --skip-button --skip-led \
-        --state-dir "$locked_state" \
-        --bridge-bin "$mock_bin/liva-cup-bridge" >"$run_log" 2>&1 || rc=$?
-    if [[ "$rc" -ne 0 ]] || ! grep -q -- "-n -u liva -- " "$sudo_log" 2>/dev/null || ! grep -q "^user=liva " "$bridge_log" 2>/dev/null; then
-      chmod 0700 "$locked_state" 2>/dev/null || true
-      fail_case "SEC-A2-08b3 (K25): non-root gặp state-dir 0700 liva:liva không chuyển qua sudo -n -u liva (rc=$rc)"
-      cat "$run_log" >&2
-      cat "$sudo_log" >&2 || true
-      cat "$bridge_log" >&2 || true
-      return 1
-    fi
-    pass_case "SEC-A2-08b3 (K25): non-root gặp state-dir 0700 liva:liva tự chạy --health qua sudo -n -u liva"
+    if [[ -n "$skip_b34" ]]; then
+      echo "[skip] SEC-A2-08b3/b4: ${skip_b34}"
+    else
+      : >"$bridge_log"
+      : >"$sudo_log"
+      rc=0
+      "${run_as_nonroot[@]+"${run_as_nonroot[@]}"}" env PATH="$mock_bin:$PATH" \
+        MOCK_SUDO_ALLOW=1 \
+        MOCK_SUDO_LOG="$sudo_log" \
+        MOCK_BRIDGE_LOG="$bridge_log" \
+        bash "$selftest_copy" --non-interactive --skip-audio --skip-button --skip-led \
+          --state-dir "$locked_state" \
+          --bridge-bin "$mock_bin/liva-cup-bridge" >"$run_log" 2>&1 || rc=$?
+      if [[ "$rc" -ne 0 ]] || ! grep -q -- "-n -u liva -- " "$sudo_log" 2>/dev/null || ! grep -q "^user=liva " "$bridge_log" 2>/dev/null; then
+        chmod 0700 "$locked_state" 2>/dev/null || true
+        fail_case "SEC-A2-08b3 (K25): non-root gặp state-dir 0700 liva:liva không chuyển qua sudo -n -u liva (rc=$rc)"
+        cat "$run_log" >&2
+        cat "$sudo_log" >&2 || true
+        cat "$bridge_log" >&2 || true
+        return 1
+      fi
+      pass_case "SEC-A2-08b3 (K25): non-root gặp state-dir 0700 liva:liva tự chạy --health qua sudo -n -u liva"
 
-    : >"$bridge_log"
-    : >"$sudo_log"
-    rc=0
-    "${run_as_nonroot[@]+"${run_as_nonroot[@]}"}" env PATH="$mock_bin:$PATH" \
-      MOCK_SUDO_ALLOW=0 \
-      MOCK_SUDO_LOG="$sudo_log" \
-      MOCK_BRIDGE_LOG="$bridge_log" \
-      bash "$DEPLOY_DIR/selftest.sh" --non-interactive --skip-audio --skip-button --skip-led \
-        --state-dir "$locked_state" \
-        --bridge-bin "$mock_bin/liva-cup-bridge" >"$run_log" 2>&1 || rc=$?
-    chmod 0700 "$locked_state" 2>/dev/null || true
-    if [[ "$rc" -eq 0 ]] || ! grep -qE '^\[FAIL\] 7\.' "$run_log" || [[ -s "$bridge_log" ]]; then
-      fail_case "SEC-A2-08b4 (K25): non-root thiếu quyền đọc state-dir và không có sudo -n lại báo PASS giả (rc=$rc)"
-      cat "$run_log" >&2
-      cat "$bridge_log" >&2 || true
-      return 1
+      : >"$bridge_log"
+      : >"$sudo_log"
+      rc=0
+      "${run_as_nonroot[@]+"${run_as_nonroot[@]}"}" env PATH="$mock_bin:$PATH" \
+        MOCK_SUDO_ALLOW=0 \
+        MOCK_SUDO_LOG="$sudo_log" \
+        MOCK_BRIDGE_LOG="$bridge_log" \
+        bash "$selftest_copy" --non-interactive --skip-audio --skip-button --skip-led \
+          --state-dir "$locked_state" \
+          --bridge-bin "$mock_bin/liva-cup-bridge" >"$run_log" 2>&1 || rc=$?
+      chmod 0700 "$locked_state" 2>/dev/null || true
+      if [[ "$rc" -eq 0 ]] || ! grep -qE '^\[FAIL\] 7\.' "$run_log" || [[ -s "$bridge_log" ]]; then
+        fail_case "SEC-A2-08b4 (K25): non-root thiếu quyền đọc state-dir và không có sudo -n lại báo PASS giả (rc=$rc)"
+        cat "$run_log" >&2
+        cat "$bridge_log" >&2 || true
+        return 1
+      fi
+      pass_case "SEC-A2-08b4 (K25): non-root thiếu quyền đọc state-dir và không có sudo -n báo FAIL rõ ràng (0 lần gọi bridge mù)"
     fi
-    pass_case "SEC-A2-08b4 (K25): non-root thiếu quyền đọc state-dir và không có sudo -n báo FAIL rõ ràng (0 lần gọi bridge mù)"
   fi
 }
 
@@ -697,6 +720,8 @@ with open(sys.argv[1], "wb") as f:
       return 1
     fi
     pass_case "SEC-A2-09b2: nhánh dự phòng Perl cũng che 10/10 bí mật dạng khoảng trắng & kv"
+  else
+    echo "[skip] SEC-A2-09b2: không có perl để kiểm nhánh dự phòng"
   fi
 }
 
