@@ -965,8 +965,13 @@ async fn e2e_fatal_error_after_hello_ack_keeps_exponential_backoff() {
     let v: serde_json::Value = serde_json::from_str(&raw_paired).unwrap();
     let dev_id = v["device_id"].as_str().unwrap().to_string();
 
-    // unpair_device gửi ERROR(fatal: true) sau HELLO_ACK -> backoff tăng lên bậc >= 2 (375..500 ms > sàn 250 ms)
-    sim.unpair_device(&dev_id);
+    let _ = dev_id;
+    // Dùng lỗi fatal khác ErrUnauthorized (vì ErrUnauthorized giờ gỡ ghép đôi ngay theo C3):
+    // ERROR(ErrInternal, fatal: true) sau HELLO_ACK -> backoff tăng lên bậc >= 2 (375..500 ms > sàn 250 ms)
+    assert!(sim.disconnect_active_with_error(
+        liva_body_link::ErrorCode::ErrInternal,
+        "lỗi nội bộ fatal sau HELLO_ACK",
+    ));
 
     let reconnecting = recv_control_until(&mut ws, |ev| {
         matches!(
@@ -1266,6 +1271,71 @@ async fn e2e_emotion_capability_comes_from_the_page() {
         "(trang mới, trang cũ)"
     );
 
+    sim.shutdown();
+    bridge.shutdown().await;
+}
+
+/// C3: `execute_pairing` phải kiểm ALPN `liva-body-link/1` sau bắt tay TLS 1.3.
+#[tokio::test]
+async fn c3_pairing_rejects_server_without_alpn() {
+    let state_dir = tempfile::tempdir().expect("state");
+    let bridge = start_bridge(state_dir.path(), None, 2).await;
+    let mut ws = open_page(&bridge, "").await;
+
+    let sim_id = SelfSignedIdentity::generate("liva-c3-no-alpn", IdentityRole::Server).unwrap();
+    let sim_fp = sim_id.fingerprint_hex();
+    let sim = SimServer::bind_tls_with_alpn(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        sim_id,
+        SimConfig::default(),
+        false,
+    )
+    .await
+    .expect("bind SimServer without ALPN");
+    let code = sim.open_pairing_window(Duration::from_secs(60));
+
+    ws.send(Message::Text(
+        serde_json::to_string(&ClientControlCommand::PairSubmit {
+            host: "127.0.0.1".to_string(),
+            port: sim.local_addr().port(),
+            code,
+            server_fp: Some(sim_fp),
+        })
+        .unwrap(),
+    ))
+    .await
+    .unwrap();
+
+    let pair_ev = recv_control_until(&mut ws, |ev| {
+        matches!(ev, BridgeControlEvent::PairingResult { .. })
+    })
+    .await;
+    match pair_ev {
+        BridgeControlEvent::PairingResult {
+            ok,
+            error_code,
+            message,
+            ..
+        } => {
+            assert!(!ok, "ghép đôi với máy chủ thiếu ALPN phải thất bại");
+            let detail = format!(
+                "{} {}",
+                error_code.unwrap_or_default(),
+                message.unwrap_or_default()
+            );
+            assert!(
+                detail.to_ascii_lowercase().contains("alpn"),
+                "lỗi ghép đôi phải nêu rõ ALPN: {detail}"
+            );
+        }
+        other => panic!("mong đợi PairingResult, nhận {other:?}"),
+    }
+    assert!(
+        !state_dir.path().join("paired_server.json").exists(),
+        "không được lưu paired_server.json khi thiếu ALPN"
+    );
+
+    ws.close(None).await.ok();
     sim.shutdown();
     bridge.shutdown().await;
 }

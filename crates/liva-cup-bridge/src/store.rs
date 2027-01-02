@@ -268,6 +268,46 @@ impl BridgeStore {
     }
 }
 
+/// Giao diện lưu/nạp trạng thái tắt mic để kiểm thử lỗi ghi đĩa một cách tất định (kể cả khi chạy root).
+pub trait MicMuteStore: Send + Sync + 'static {
+    fn load_mute_state(&self) -> Result<bool, BridgeError>;
+    fn save_mute_state(&self, mic_muted: bool) -> Result<(), BridgeError>;
+    fn check_writable(&self) -> Result<(), BridgeError>;
+}
+
+impl MicMuteStore for BridgeStore {
+    fn load_mute_state(&self) -> Result<bool, BridgeError> {
+        self.load_mic_muted()
+    }
+
+    fn save_mute_state(&self, mic_muted: bool) -> Result<(), BridgeError> {
+        self.save_mic_muted(mic_muted)
+    }
+
+    fn check_writable(&self) -> Result<(), BridgeError> {
+        let mut suffix = [0u8; 8];
+        OsRng.fill_bytes(&mut suffix);
+        let probe_path = self
+            .state_dir
+            .join(format!(".mic_mute_probe.{}.tmp", hex::encode(suffix)));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let write_res = (|| -> Result<(), std::io::Error> {
+            let mut file = opts.open(&probe_path)?;
+            file.write_all(b"1")?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(&probe_path);
+        write_res.map_err(BridgeError::from)
+    }
+}
+
 /// Sinh session token cục bộ CSPRNG 32 byte dạng 64 ký tự hex thường (bọc `Zeroizing`, `SEC-CUP-03`).
 pub fn generate_session_token() -> Zeroizing<String> {
     let mut bytes = Zeroizing::new([0u8; 32]);

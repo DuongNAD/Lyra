@@ -828,3 +828,182 @@ async fn k2_reconnect_rejects_wrong_server_fingerprint_and_preserves_pairing() {
     sim2.shutdown();
     bridge.shutdown().await;
 }
+
+/// C3: `ErrUnauthorized` giữa phiên phải gỡ ghép đôi ngay và không nối lại;
+/// lỗi fatal khác (`ErrInternal`) giữ nguyên `paired_server.json` và tự nối lại.
+#[tokio::test]
+async fn c3_mid_session_err_unauthorized_unpairs_without_reconnect_and_other_fatal_reconnects() {
+    // Phần 1: ErrUnauthorized giữa phiên -> Unpaired, xoá paired_server.json, 0 lần nối lại.
+    let tmp1 = tempfile::tempdir().expect("tempdir 1");
+    let state1 = tmp1.path().join("state");
+    let web1 = tmp1.path().join("web");
+    std::fs::create_dir_all(&web1).expect("mkdir web1");
+    std::fs::write(web1.join("cup.html"), "<html><head></head></html>").expect("cup.html");
+    let bridge1 = start_reconnect_bridge(&state1, &web1).await;
+    let mut ws1 = connect_cup_html_ws(bridge1.local_addr()).await;
+
+    let id1 = SelfSignedIdentity::generate("liva-c3-unpair", IdentityRole::Server).unwrap();
+    let fp1 = id1.fingerprint_hex();
+    let sim1 = SimServer::bind_tls(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        id1,
+        fast_sim_config(),
+    )
+    .await
+    .unwrap();
+    let code1 = sim1.open_pairing_window(Duration::from_secs(60));
+    ws1.send(Message::Text(
+        serde_json::to_string(&ClientControlCommand::PairSubmit {
+            host: "127.0.0.1".to_string(),
+            port: sim1.local_addr().port(),
+            code: code1,
+            server_fp: Some(fp1),
+        })
+        .unwrap(),
+    ))
+    .await
+    .unwrap();
+
+    let mut evs1 = Vec::new();
+    recv_control_collecting(&mut ws1, Duration::from_secs(5), &mut evs1, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Connected,
+                paired: true,
+                ..
+            }
+        )
+    })
+    .await;
+    assert_eq!(sim1.total_sessions(), 1);
+    let device_id1 = sim1.stats().active_device_id.expect("active device_id");
+    assert!(state1.join("paired_server.json").exists());
+    let _ = device_id1;
+
+    // Dùng disconnect_active_with_error (không xoá paired_devices trên SimServer) để chứng minh
+    // bridge tự gỡ ghép đôi ngay từ khung ErrUnauthorized giữa phiên chứ không nhờ từ chối ở HELLO sau.
+    assert!(sim1.disconnect_active_with_error(
+        liva_body_link::ErrorCode::ErrUnauthorized,
+        "thiết bị vừa bị gỡ ghép đôi giữa phiên",
+    ));
+    let mut after_unpair = Vec::new();
+    recv_control_collecting(&mut ws1, Duration::from_secs(3), &mut after_unpair, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Unpaired,
+                paired: false,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(
+        after_unpair.iter().all(|ev| !matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Reconnecting | ConnectionState::Connecting,
+                ..
+            }
+        )),
+        "không được phát Reconnecting/Connecting sau ErrUnauthorized giữa phiên: {after_unpair:?}"
+    );
+    assert!(
+        !state1.join("paired_server.json").exists(),
+        "ErrUnauthorized giữa phiên phải xoá paired_server.json"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        sim1.total_sessions(),
+        1,
+        "sau ErrUnauthorized giữa phiên cầu nối không được nối lại"
+    );
+    ws1.close(None).await.ok();
+    sim1.shutdown();
+    bridge1.shutdown().await;
+
+    // Phần 2: lỗi fatal khác (`ErrInternal`) -> giữ paired_server.json và nối lại.
+    let tmp2 = tempfile::tempdir().expect("tempdir 2");
+    let state2 = tmp2.path().join("state");
+    let web2 = tmp2.path().join("web");
+    std::fs::create_dir_all(&web2).expect("mkdir web2");
+    std::fs::write(web2.join("cup.html"), "<html><head></head></html>").expect("cup.html");
+    let bridge2 = start_reconnect_bridge(&state2, &web2).await;
+    let mut ws2 = connect_cup_html_ws(bridge2.local_addr()).await;
+
+    let id2 = SelfSignedIdentity::generate("liva-c3-fatal", IdentityRole::Server).unwrap();
+    let fp2 = id2.fingerprint_hex();
+    let sim2 = SimServer::bind_tls(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        id2,
+        fast_sim_config(),
+    )
+    .await
+    .unwrap();
+    let code2 = sim2.open_pairing_window(Duration::from_secs(60));
+    ws2.send(Message::Text(
+        serde_json::to_string(&ClientControlCommand::PairSubmit {
+            host: "127.0.0.1".to_string(),
+            port: sim2.local_addr().port(),
+            code: code2,
+            server_fp: Some(fp2),
+        })
+        .unwrap(),
+    ))
+    .await
+    .unwrap();
+
+    let mut evs2 = Vec::new();
+    recv_control_collecting(&mut ws2, Duration::from_secs(5), &mut evs2, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Connected,
+                paired: true,
+                ..
+            }
+        )
+    })
+    .await;
+    assert_eq!(sim2.total_sessions(), 1);
+    assert!(sim2.disconnect_active_with_error(
+        liva_body_link::ErrorCode::ErrInternal,
+        "lỗi nội bộ tạm thời",
+    ));
+
+    let mut after_fatal = Vec::new();
+    recv_control_collecting(&mut ws2, Duration::from_secs(5), &mut after_fatal, |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Connected,
+                paired: true,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(
+        after_fatal.iter().all(|ev| !matches!(
+            ev,
+            BridgeControlEvent::Status {
+                connection: ConnectionState::Unpaired,
+                ..
+            }
+        )),
+        "lỗi fatal khác ErrUnauthorized không được chuyển về Unpaired: {after_fatal:?}"
+    );
+    assert!(
+        state2.join("paired_server.json").exists(),
+        "lỗi fatal khác ErrUnauthorized không được xoá paired_server.json"
+    );
+    assert!(
+        sim2.total_sessions() >= 2,
+        "cầu nối phải nối lại sau ErrInternal fatal"
+    );
+
+    ws2.close(None).await.ok();
+    sim2.shutdown();
+    bridge2.shutdown().await;
+}

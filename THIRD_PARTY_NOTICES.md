@@ -1437,7 +1437,7 @@ Toàn văn nguyên bản **Apache License, Version 2.0** (January 2004, https://
 | `isexe` | `2.0.0` | `ISC` |
 | `jiti` | `2.6.1` | `MIT` |
 | `jose` | `6.2.2` | `MIT` |
-| `js-yaml` | `4.3.2` | `MIT` |
+| `js-yaml` | `4.4.1` | `MIT` |
 | `json-schema-traverse` | `1.0.0` | `MIT` |
 | `json-schema-typed` | `8.0.2` | `BSD-2-Clause` |
 | `lightningcss` | `1.32.0` | `MPL-2.0` |
