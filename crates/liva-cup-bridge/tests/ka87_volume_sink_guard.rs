@@ -48,14 +48,24 @@ fn ka87_child_exec_volume() {
         .enable_all()
         .build()
         .expect("tokio rt");
-    let res = rt.block_on(WpctlVolumeExecutor.execute(VolumeCommand::SetPercent(40)));
+    let res = rt.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            WpctlVolumeExecutor.execute(VolumeCommand::SetPercent(40)),
+        )
+        .await
+    });
     match res {
-        Ok(msg) => {
+        Ok(Ok(msg)) => {
             eprintln!("OK: {msg}");
         }
-        Err(err) => {
+        Ok(Err(err)) => {
             eprintln!("ERR: {err}");
             std::process::exit(42);
+        }
+        Err(_) => {
+            eprintln!("ERR: outer test guard timed out waiting for wpctl");
+            std::process::exit(43);
         }
     }
 }
@@ -130,4 +140,70 @@ fn ka87_allows_xvf3800_and_blocks_hdmi_or_probe_error() {
         !calls3.contains("set-volume") && !calls3.contains("set-mute"),
         "Ca 3 tuyệt đối KHÔNG được chỉnh âm lượng khi dò lỗi: {calls3}"
     );
+}
+
+#[test]
+fn c4_wpctl_inspect_and_set_volume_time_out_instead_of_hanging() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    // Ca 4: wpctl inspect treo -> quá hạn ~3s (AUDIO_PROBE_CMD_TIMEOUT), không gọi set-volume.
+    let dir_hang_inspect = tmp.path().join("hang_inspect");
+    fs::create_dir_all(&dir_hang_inspect).unwrap();
+    let log_inspect = tmp.path().join("hang_inspect.log");
+    let script_inspect = dir_hang_inspect.join("wpctl");
+    fs::write(
+        &script_inspect,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = \"inspect\" ]; then\n  exec /bin/sleep 30\nfi\nexit 0\n",
+            log_inspect.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script_inspect, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let t0 = std::time::Instant::now();
+    let (code4, stderr4) = run_child_volume_cmd(&dir_hang_inspect);
+    assert_eq!(
+        code4,
+        Some(42),
+        "Ca 4 inspect treo phải tự quá hạn (không treo chờ guard ngoài): {stderr4}"
+    );
+    assert!(
+        stderr4.contains("quá hạn"),
+        "Ca 4 lỗi phải nêu quá hạn: {stderr4}"
+    );
+    assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+    let calls4 = fs::read_to_string(&log_inspect).unwrap_or_default();
+    assert!(
+        !calls4.contains("set-volume"),
+        "inspect quá hạn không được gọi set-volume"
+    );
+
+    // Ca 5: inspect xong nhanh nhưng set-volume treo -> quá hạn ~3s.
+    let dir_hang_set = tmp.path().join("hang_set");
+    fs::create_dir_all(&dir_hang_set).unwrap();
+    let log_set = tmp.path().join("hang_set.log");
+    let script_set = dir_hang_set.join("wpctl");
+    fs::write(
+        &script_set,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = \"inspect\" ]; then\n  printf '  * node.name = \"alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800-00.analog-stereo\"\\n'\n  exit 0\nfi\nexec /bin/sleep 30\n",
+            log_set.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script_set, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let t1 = std::time::Instant::now();
+    let (code5, stderr5) = run_child_volume_cmd(&dir_hang_set);
+    assert_eq!(
+        code5,
+        Some(42),
+        "Ca 5 set-volume treo phải tự quá hạn (không treo chờ guard ngoài): {stderr5}"
+    );
+    assert!(
+        stderr5.contains("quá hạn"),
+        "Ca 5 lỗi phải nêu quá hạn: {stderr5}"
+    );
+    assert!(t1.elapsed() < std::time::Duration::from_secs(5));
 }
