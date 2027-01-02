@@ -195,6 +195,122 @@ const moTaProfile = (id) => {
   return 'Gói ' + id
 }
 
+const moTaYeuCauProfile = (id) => {
+  if (id === 'minimal')
+    return 'Khuyến nghị: 16 GB RAM · Ổ trống từ 10 GB · Phù hợp đa số máy (có card NVIDIA hoặc chạy CPU).'
+  if (id === 'gọn')
+    return 'Khuyến nghị: 16 GB RAM · Tải nhẹ hơn gói Cơ bản · Cần espeak-ng, giọng tiêu chuẩn chỉ dùng phi thương mại.'
+  if (id === 'full')
+    return 'Khuyến nghị: 16 GB RAM · Ổ trống dư hơn 10 GB · Nên có card NVIDIA nếu dùng tính năng Nhìn màn hình.'
+  return 'Khuyến nghị: 16 GB RAM.'
+}
+
+const GIB = 1024 ** 3
+
+const goiYProfileTheoCauHinh = (hardware, disk, profiles) => {
+  const dsId = Array.isArray(profiles) ? profiles.map((p) => p.id) : []
+  const coProfile = (id) => dsId.includes(id)
+  const oTrongText =
+    disk && typeof disk.resourceFreeBytes === 'number' && Number.isFinite(disk.resourceFreeBytes)
+      ? 'Ổ còn trống: ' + co(disk.resourceFreeBytes)
+      : ''
+
+  if (!hardware || typeof hardware !== 'object') {
+    return {
+      recommendedId: coProfile('minimal') ? 'minimal' : (dsId[0] ?? null),
+      coPhanCungTuDong: false,
+      tomTatPhanCung:
+        'Lõi hiện tại chưa trả tự động RAM và card đồ hoạ tại màn hình này' +
+        (oTrongText ? ' (' + oTrongText + ')' : '') +
+        '. Hãy đối chiếu cấu hình máy với bảng gợi ý bên dưới trước khi tải.',
+      canhBaoRam: '',
+    }
+  }
+
+  const totalRam =
+    typeof hardware.totalRamBytes === 'number' && Number.isFinite(hardware.totalRamBytes) && hardware.totalRamBytes > 0
+      ? hardware.totalRamBytes
+      : null
+  const availRam =
+    typeof hardware.availableRamBytes === 'number' && Number.isFinite(hardware.availableRamBytes) && hardware.availableRamBytes >= 0
+      ? hardware.availableRamBytes
+      : null
+  const vramTotal =
+    typeof hardware.vramTotalBytes === 'number' && Number.isFinite(hardware.vramTotalBytes) && hardware.vramTotalBytes > 0
+      ? hardware.vramTotalBytes
+      : null
+  const vramFree =
+    typeof hardware.vramFreeBytes === 'number' && Number.isFinite(hardware.vramFreeBytes) && hardware.vramFreeBytes >= 0
+      ? hardware.vramFreeBytes
+      : null
+  const gpuName = typeof hardware.gpuName === 'string' && hardware.gpuName.trim() ? hardware.gpuName.trim() : ''
+  const gpuVendor = typeof hardware.gpuVendor === 'string' ? hardware.gpuVendor.trim().toLowerCase() : ''
+  const laNvidia = gpuVendor.includes('nvidia') || /nvidia|geforce|rtx|gtx|quadro/i.test(gpuName)
+  const laBanCuda = hardware.cudaBuild === true
+  const laBanCpu = hardware.cudaBuild === false
+
+  const phan = []
+  if (totalRam !== null) {
+    phan.push('RAM máy: ' + co(totalRam) + (availRam !== null ? ' (đang trống ' + co(availRam) + ')' : ''))
+  }
+  if (gpuName || vramTotal !== null) {
+    const tenGpu = gpuName || (laNvidia ? 'Card NVIDIA' : 'Card đồ hoạ')
+    const vramText =
+      vramTotal !== null
+        ? ' (VRAM ' + co(vramTotal) + (vramFree !== null ? ', trống ' + co(vramFree) : '') + ')'
+        : ''
+    phan.push('Card đồ hoạ: ' + tenGpu + vramText)
+  } else {
+    phan.push('Card đồ hoạ: không thấy card NVIDIA rời (chạy bằng CPU)')
+  }
+  if (oTrongText) phan.push(oTrongText)
+
+  let recommendedId = coProfile('minimal') ? 'minimal' : (dsId[0] ?? null)
+  let lyDo = 'Gợi ý bắt đầu với gói Cơ bản.'
+  let canhBaoRam = ''
+
+  if (totalRam !== null && totalRam < 12 * GIB) {
+    canhBaoRam =
+      'Cảnh báo RAM: máy dưới 16 GB RAM (máy 8 GB chưa được thử và nhiều khả năng thiếu bộ nhớ). Nên đóng bớt ứng dụng nền và chỉ dùng gói Cơ bản.'
+    lyDo = 'Gợi ý gói Cơ bản vì RAM máy dưới mức khuyến nghị 16 GB.'
+  } else if (laNvidia && laBanCpu) {
+    canhBaoRam =
+      'Phát hiện card NVIDIA nhưng bạn đang dùng bản cài CPU. Bạn vẫn tải gói Cơ bản để dùng được, hoặc chuyển sang bản cài CUDA để tận dụng card nhanh hơn.'
+    lyDo = 'Gợi ý gói Cơ bản (hoặc chuyển sang bản CUDA nếu muốn dùng thêm Nhìn màn hình).'
+  } else if (laNvidia && laBanCuda && vramTotal !== null && vramTotal >= 8 * GIB) {
+    const duDiaFull = !(disk && disk.enough === false)
+    if (coProfile('full') && duDiaFull) {
+      recommendedId = 'full'
+      lyDo = 'Máy có đủ RAM và card NVIDIA dung lượng VRAM lớn: hợp gói Đầy đủ (hoặc chọn Cơ bản nếu muốn tải gọn hơn).'
+    } else {
+      lyDo = 'Gợi ý gói Cơ bản để tiết kiệm dung lượng ổ đĩa.'
+    }
+  } else if (laNvidia && vramTotal !== null && vramTotal < 8 * GIB) {
+    lyDo = 'Máy có card NVIDIA 4–6 GB VRAM: nên bắt đầu với gói Cơ bản để chạy ổn định hơn.'
+  } else if (!laNvidia) {
+    lyDo = 'Máy chạy bằng CPU: nên chọn gói Cơ bản (gói Đầy đủ thêm Nhìn màn hình nặng hơn khi không có card NVIDIA).'
+  }
+
+  return {
+    recommendedId,
+    coPhanCungTuDong: true,
+    tomTatPhanCung: phan.join(' · ') + '. ' + lyDo,
+    canhBaoRam,
+  }
+}
+
+function veGoiYMay(st, goiY) {
+  const cauHinhEl = $('goi-y-cauhinh')
+  const canhBaoEl = $('goi-y-canhbao')
+  if (cauHinhEl) {
+    cauHinhEl.textContent = goiY.tomTatPhanCung
+  }
+  if (canhBaoEl) {
+    canhBaoEl.textContent = goiY.canhBaoRam || ''
+    canhBaoEl.hidden = !goiY.canhBaoRam
+  }
+}
+
 const TEN_GIAY_PHEP = {
   'LicenseRef-OpenMDW-1.1': 'OpenMDW 1.1',
   'LicenseRef-NVIDIA-Open-Model-License': 'NVIDIA Open Model License',
@@ -388,13 +504,15 @@ function veMoTa({ text, html }) {
   else $('mota').textContent = text
 }
 
-function veDanhSachProfile(profiles) {
+function veDanhSachProfile(profiles, goiY) {
   const host = $('profile-list')
   if (!host || !Array.isArray(profiles) || !profiles.length) return
 
   if (!profiles.some((p) => p.id === profileDangChon)) {
     profileDangChon = profiles[0].id
   }
+
+  const goiYId = goiY && goiY.recommendedId ? goiY.recommendedId : null
 
   host.innerHTML = profiles
     .map((p) => {
@@ -404,12 +522,14 @@ function veDanhSachProfile(profiles) {
         ? 'cần tải thêm ~' + co(p.missingBytes) + ' (' + p.missingDownloadableFiles + '/' + p.downloadableFiles + ' file)'
         : 'đã đủ toàn bộ file tải được'
       const thuCong = p.manualFiles > 0 ? ' · ' + p.manualFiles + ' file tự chuẩn bị' : ''
+      const huyHieu = goiYId === p.id ? '<span class="profile-badge">Gợi ý</span>' : ''
       return (
         '<label class="profile-opt">' +
         '<input type="radio" name="setup-profile" value="' + thoatHtml(p.id) + '"' + chon + khoa + ' />' +
         '<div class="profile-meta">' +
-        '<span class="profile-title">' + thoatHtml(moTaProfile(p.id)) + '</span>' +
+        '<span class="profile-title">' + thoatHtml(moTaProfile(p.id)) + huyHieu + '</span>' +
         '<span class="profile-size">Tổng dung lượng: ~' + co(p.totalBytes) + ' · ' + conThieu + thuCong + '</span>' +
+        '<span class="profile-hw">' + thoatHtml(moTaYeuCauProfile(p.id)) + '</span>' +
         '</div></label>'
       )
     })
@@ -450,7 +570,9 @@ async function veTrangThai() {
   if (st.profile) {
     profileDangChon = st.profile
   }
-  veDanhSachProfile(st.profiles)
+  const goiY = goiYProfileTheoCauHinh(st.hardware, st.disk, st.profiles)
+  veDanhSachProfile(st.profiles, goiY)
+  veGoiYMay(st, goiY)
   veNguon(st.sources)
 
   $('danhsach').innerHTML = st.groups
@@ -821,6 +943,8 @@ window.__LIVA_SETUP__ = {
   dinhDangEta,
   chuoiTocDoVaEta,
   lenhTai,
+  moTaYeuCauProfile,
+  goiYProfileTheoCauHinh,
   chonProfile: (p) => {
     profileDangChon = p
   },

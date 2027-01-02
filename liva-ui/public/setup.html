@@ -25,6 +25,38 @@
       <div id="profile-list"></div>
     </fieldset>
 
+    <section class="goi-y-may" id="goi-y-may" aria-labelledby="goi-y-tieude">
+      <h2 class="goi-y-tieude" id="goi-y-tieude">Gợi ý chọn gói trước khi tải</h2>
+      <p class="goi-y-cauhinh" id="goi-y-cauhinh">
+        Đang kiểm tra thông tin ổ đĩa và cấu hình máy…
+      </p>
+      <div class="goi-y-canhbao" id="goi-y-canhbao" role="status" hidden></div>
+      <ul class="goi-y-chitiet" id="goi-y-chitiet">
+        <li>
+          <strong>Dung lượng tải &amp; ổ trống:</strong> Gói <strong>Cơ bản</strong> khoảng 6,1 GB
+          (Windows hiện 5,65 GB), gói <strong>Đầy đủ</strong> khoảng 9,7 GB (Windows hiện 9,00 GB).
+          Nên để ổ đĩa trống từ 10 GB trở lên (dư hơn nếu chọn gói Đầy đủ).
+        </li>
+        <li>
+          <strong>RAM cần có:</strong> Khuyến nghị <strong>16 GB RAM</strong> (bản thử trước dùng
+          cao nhất 6,7 đến 7,0 GB [CHỜ ĐO LẠI]; máy 8 GB chưa thử và nhiều khả năng thiếu).
+        </li>
+        <li>
+          <strong>Có card rời NVIDIA thì nhanh hơn ra sao:</strong> Bản cài CUDA chạy trên card
+          <strong>NVIDIA</strong> phản hồi nhanh hơn nhiều so với chạy CPU (đo cũ trên RTX 5060 Ti:
+          chữ đầu tiên 26,8 ms, p95 30,3 ms [CHỜ ĐO LẠI]; tiếng đầu tiên 1.510 ms [CHỜ ĐO LẠI]).
+          Máy không có card NVIDIA (hoặc dùng card AMD / Intel) chạy bằng CPU (đo cũ trên máy bàn
+          i5-14600KF: trả lời trọn câu 2,8 đến 3,9 giây [CHỜ ĐO LẠI]; câu nói đầu trong máy ảo
+          không card 11,9 giây [CHỜ ĐO LẠI]; tốc độ laptop không card chưa đo).
+        </li>
+        <li>
+          <strong>Nên chọn gói nào:</strong> Đa số máy nên chọn gói <strong>Cơ bản</strong> trước.
+          Chỉ chọn <strong>Đầy đủ</strong> khi bạn cần thêm Nhìn màn hình và nghe Parakeet (hiệu
+          quả nhất khi có card NVIDIA và ổ trống dư hơn 10 GB).
+        </li>
+      </ul>
+    </section>
+
     <div id="danhsach"></div>
 
     <div id="canhbao-dia" class="canhbao-dia" role="alert" hidden></div>
