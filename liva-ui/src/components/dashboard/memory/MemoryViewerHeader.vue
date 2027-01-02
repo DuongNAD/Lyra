@@ -82,4 +82,10 @@ const { t } = useI18n(() => props.currentLang);
 .vua-nho-banner { display: flex; align-items: center; gap: 0.65rem; padding: 0.75rem 1rem; border: 1px solid rgba(16, 185, 129, 0.35); border-radius: var(--radius-md); background: rgba(16, 185, 129, 0.08); color: var(--text-primary); }
 .vua-nho-banner.loi { border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.08); }
 .vua-nho-hint { color: var(--text-secondary); font-size: 0.8rem; }
+@media (max-height: 680px), (max-width: 1120px) {
+  .page-header { padding-bottom: 0.6rem; }
+  .section-title { font-size: 1.35rem; margin-bottom: 0.15rem; }
+  .page-desc { font-size: 0.8rem; }
+  .btn { padding: 0.35rem 0.75rem; font-size: 0.78rem; }
+}
 </style>

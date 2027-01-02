@@ -30,16 +30,16 @@
         "label": "dashboard",
         "title": "Lyra Dashboard",
         "url": "/dashboard.html",
-        "width": 1200,
-        "height": 800,
+        "width": 1080,
+        "height": 680,
         "center": true,
         "transparent": false,
         "decorations": false,
         "alwaysOnTop": false,
         "visible": false,
         "resizable": true,
-        "minWidth": 900,
-        "minHeight": 600
+        "minWidth": 780,
+        "minHeight": 460
       }
     ],
     "security": {

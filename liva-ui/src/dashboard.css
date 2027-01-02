@@ -336,6 +336,33 @@ body {
 }
 
 /* ═══════════════════════════════════════════════════════
+ *  Laptop Compact Screens (1366x768 @ 125%/150%, 1920x1080 @ 150%)
+ * ═══════════════════════════════════════════════════════ */
+@media screen and (max-width: 1120px), screen and (max-height: 680px) {
+  :root {
+    --space-md: 12px;
+    --space-lg: 16px;
+    --space-xl: 20px;
+  }
+  .section-title {
+    font-size: 16px;
+    margin-bottom: var(--space-sm);
+  }
+}
+
+@media screen and (max-height: 680px) {
+  :root {
+    --titlebar-height: 32px;
+  }
+}
+
+@media screen and (max-width: 1024px) {
+  .grid-3 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════
  *  Mobile Responsiveness
  * ═══════════════════════════════════════════════════════ */
 @media screen and (max-width: 768px) {

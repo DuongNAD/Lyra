@@ -713,7 +713,19 @@ const toolDisplayName = (name: string): string => {
 /* Per-Integration Accordion */
 .skills-container { padding-bottom: var(--space-xl); }
 .skill-store { margin-bottom: var(--space-lg); }
+.skill-store h3 { font-size: 14px; margin-bottom: 8px; }
 .skill-store-list { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.skill-store-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-default);
+}
+.skill-store-list .page-desc { margin-top: 0; }
 .skill-store-error { color: var(--status-error, #e5484d); display: flex; gap: 8px; align-items: center; }
 
 .integration-accordion {
@@ -1074,11 +1086,14 @@ const toolDisplayName = (name: string): string => {
 }
 
 /* Responsive */
+@media screen and (max-width: 960px) {
+  .tool-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .skill-actions { margin-left: 0; width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .skill-desc { white-space: normal; }
+}
 @media screen and (max-width: 768px) {
   .header-row { flex-direction: column; }
   .header-actions { width: 100%; }
-  .tool-row { flex-direction: column; align-items: flex-start; gap: 10px; }
-  .skill-actions { margin-left: 0; width: 100%; justify-content: flex-end; }
   .stats-bar { flex-direction: column; align-items: stretch; }
   .search-box { max-width: none; margin-left: 0; }
 }

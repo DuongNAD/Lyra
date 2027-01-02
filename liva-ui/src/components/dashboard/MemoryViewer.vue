@@ -2241,10 +2241,28 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
+.facts-toolbar .search-box {
+  flex: 1 1 260px;
+  min-width: 220px;
+}
+
 .facts-toolbar-actions {
   display: flex;
   gap: 0.5rem;
   flex-wrap: wrap;
+}
+
+@media (max-height: 680px), (max-width: 1120px) {
+  .memory-viewer {
+    padding: 1rem 1.25rem;
+    gap: 0.75rem;
+  }
+  .filter-bar {
+    margin-bottom: 0.75rem;
+  }
+  .fact-filter-pills {
+    margin-bottom: 0.65rem;
+  }
 }
 
 .btn-fact-action {

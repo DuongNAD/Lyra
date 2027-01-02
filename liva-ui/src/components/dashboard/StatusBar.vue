@@ -108,12 +108,23 @@ const latencyColor = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+
+.statusbar-left {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.statusbar-right {
+  flex-shrink: 0;
 }
 
 .status-item {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 
 .status-dot {
@@ -139,6 +150,18 @@ const latencyColor = computed(() => {
 
 .status-text {
   color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-height: 680px), (max-width: 1120px) {
+  .statusbar {
+    height: 26px;
+    margin: 4px 10px 6px 10px;
+    padding: 0 12px;
+    font-size: 10.5px;
+  }
 }
 
 .status-icon {

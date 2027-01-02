@@ -167,3 +167,36 @@ button.huy {
   font-size: 12px;
   color: #9aa0a6;
 }
+
+/* KD28: giữ nút tải và bố cục gọn trên màn hình laptop 1366x768 @ 125%/150% và 1920x1080 @ 150% */
+@media (max-height: 700px), (max-width: 960px) {
+  body {
+    padding: 14px 18px 0;
+    font-size: 13.5px;
+  }
+  .sub {
+    margin-bottom: 12px;
+  }
+  .profiles {
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .profile-opt {
+    padding: 8px 10px;
+  }
+  .nhom {
+    padding: 3px 0;
+  }
+  .hang {
+    position: sticky;
+    bottom: 0;
+    background: #14161a;
+    border-top: 1px solid #2b3038;
+    margin-top: 12px;
+    padding: 10px 0 14px;
+    z-index: 10;
+  }
+  button {
+    padding: 8px 14px;
+  }
+}

@@ -424,7 +424,14 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
 /* Hardware */
 .hw-card { padding:var(--space-md); }
 .hw-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:var(--space-md); }
-@media(max-width:768px) { .hw-grid { grid-template-columns:1fr; } .health-banner { flex-wrap:wrap; } .h-meta { margin-left:0; width:100%; justify-content:space-around; } }
+@media(max-width:1024px) {
+  .hw-grid { grid-template-columns:repeat(2,1fr); }
+  .health-banner { flex-wrap:wrap; gap:var(--space-md); padding:var(--space-md); }
+  .h-meta { margin-left:0; width:100%; justify-content:space-between; }
+  .hm { align-items:flex-start; }
+  .model-t { max-width:220px; }
+}
+@media(max-width:768px) { .hw-grid { grid-template-columns:1fr; } .h-meta { justify-content:space-around; } }
 .hw-box { display:flex; flex-direction:column; gap:6px; padding:var(--space-sm) var(--space-md); background:var(--bg-inset); border:1px solid var(--border-subtle); border-radius:var(--radius-sm); }
 .hw-hdr { display:flex; align-items:center; gap:6px; margin-bottom:2px; }
 .hw-title { font-size:9px; font-weight:700; text-transform:uppercase; letter-spacing:1px; color:var(--text-muted); }
