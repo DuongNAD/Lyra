@@ -1,6 +1,6 @@
 ---
 title: "Crate liva-body-link và liva-body-sim: giao thức Body Link v1"
-updated: 2026-12-23
+updated: 2027-01-02
 commit: cf4473a23
 stale-ok: ee04f168
 status: living
@@ -21,7 +21,7 @@ covers:
 
 # Crate `liva-body-link` và `liva-body-sim`: giao thức Body Link v1
 
-`crates/liva-body-link` là thư viện thuần Rust (edition 2024, 0 `unsafe`, không phụ thuộc OS) định nghĩa giao thức dây dẫn **Body Link v1**, mã hoá khung nhị phân 12 byte, xác thực TLS 1.3 mTLS ghim vân tay SHA-256, ghép đôi mật mã SPAKE2, và các trait ranh giới hệ điều hành giữa lõi LIVA và phần cứng ngoài ("Lyra trong cốc"). `crates/liva-body-sim` (binary `liva-sim`) là máy chủ/khách giả lập xây trực tiếp trên `liva-body-link` dùng cho kiểm thử E2E và phát triển cục bộ không cần phần cứng Pi. Tài liệu này mô tả hiện trạng tại commit `92f8e045` (đặc tả gốc nằm tại [10-body-link-spec.md](../04-ke-hoach/10-body-link-spec.md)).
+`crates/liva-body-link` là thư viện thuần Rust (edition 2024, 0 `unsafe`, không phụ thuộc OS) định nghĩa giao thức dây dẫn **Body Link v1**, mã hoá khung nhị phân 12 byte, xác thực TLS 1.3 mTLS ghim vân tay SHA-256, ghép đôi mật mã SPAKE2, và các trait ranh giới hệ điều hành giữa lõi LIVA và phần cứng ngoài ("Lyra trong cốc"). `crates/liva-body-sim` (binary `liva-sim`) là máy chủ/khách giả lập xây trực tiếp trên `liva-body-link` dùng cho kiểm thử E2E và phát triển cục bộ không cần phần cứng Pi. Tài liệu này phản ánh mã theo mốc commit ghi ở front-matter (đặc tả gốc nằm tại [10-body-link-spec.md](../04-ke-hoach/10-body-link-spec.md)).
 
 ## 1. Vai trò và vị trí trong workspace
 
@@ -56,14 +56,14 @@ Byte 12..    : payload (payload_len byte)
 | Âm thanh & đồng bộ | `0x04` | `ACK_PLAYING` | `AckPlaying` (nhị phân 8 B: `turn_epoch: u32`, `played_seq_id: u32`) | `8` B |
 | Âm thanh & đồng bộ | `0x06` | `VISEME` | `Viseme` (JSON: `turn_epoch`, `base_seq_id`, danh sách `VisemeCue` / `VisemeKind`) | `262_144` B |
 | Phiên & sống | `0x10` | `HELLO` | `Hello` (JSON: phiên bản, `device_id`, `auth_token`, `capabilities`) | `262_144` B |
-| Phiên & sống | `0x11` | `HELLO_ACK` | `HelloAck` (JSON: `accepted`, `session_id`, `capabilities`, `heartbeat_interval_ms`) | `262_144` B |
+| Phiên & sống | `0x11` | `HELLO_ACK` | `HelloAck` (JSON: `protocol_major`, `protocol_minor`, `server_id`, `heartbeat_interval_ms`, `max_payload_bytes`, `capabilities`) | `262_144` B |
 | Phiên & sống | `0x12` | `PING` | `HeartbeatPacket` (nhị phân 16 B) | `16` B |
 | Phiên & sống | `0x13` | `PONG` | `HeartbeatPacket` (nhị phân 16 B) | `16` B |
 | Phiên & sống | `0x14` | `ERROR` | `ErrorPayload` (JSON: `code: ErrorCode`, `message`) | `262_144` B |
 | Ghép đôi | `0x15` | `PAIR_START` | `PairStart` (JSON: `device_name`, thông điệp SPAKE2 khách) | `262_144` B |
-| Ghép đôi | `0x16` | `PAIR_CHALLENGE` | `PairChallenge` (JSON: thông điệp SPAKE2 chủ + nonce) | `262_144` B |
+| Ghép đôi | `0x16` | `PAIR_CHALLENGE` | `PairChallenge` (JSON: `spake_msg_b` — thông điệp SPAKE2 phía chủ) | `262_144` B |
 | Ghép đôi | `0x17` | `PAIR_CONFIRM` | `PairConfirm` (JSON: HMAC xác nhận khoá chung) | `262_144` B |
-| Ghép đôi | `0x18` | `PAIR_RESULT` | `PairResult` (JSON: `ok`, `device_id`, `auth_token`, HMAC máy chủ) | `262_144` B |
+| Ghép đôi | `0x18` | `PAIR_RESULT` | `PairResult` (JSON: `accepted`, `device_id`, `device_token`, `pinned_cert_sha256`, `server_confirm`) | `262_144` B |
 | Trạng thái | `0x20` | `STATE` | `StatePayload` (JSON: `BrainState`, `turn_epoch`, `detail`?, `emotion`? — nhãn cảm xúc của câu sắp đọc, lõi chỉ gửi cho cốc khai `CAPABILITY_EMOTION` = `emotion_v1`; khung có trường này không phải trạng thái thật) | `262_144` B |
 | Trạng thái | `0x21` | `PRESENCE` | `PresencePayload` (JSON: `PresenceState`, `PresenceSource`, `confidence`) | `262_144` B |
 | Trạng thái | `0x22` | `MIC_STATUS` | `MicStatusPayload` (JSON: `mic_muted`, `seq >= 1`; một chiều Cốc → LIVA, chỉ gửi khi cả hai phía quảng bá `CAPABILITY_MIC_STATUS` = `mic_status_v1`, M38) | `262_144` B |
@@ -75,9 +75,9 @@ Hàm đóng/mở cấp cao: `crates/liva-body-link/src/message.rs#encode_envelop
 
 ### 3.1. TLS 1.3 & ghim vân tay (`tls.rs`)
 
-- Mỗi bên tự sinh cặp khoá Ed25519 / chứng chỉ X.509 tự ký qua `crates/liva-body-link/src/tls.rs#SelfSignedIdentity::generate` (`IdentityRole::Server` hoặc `IdentityRole::Client`), tái nạp từ DER bằng `SelfSignedIdentity::from_der` (bọc `Zeroizing` cho khoá PKCS#8 ngay khi vào hàm và truy cập không sao chép qua `crates/liva-body-link/src/tls.rs#SelfSignedIdentity::private_key_pkcs8_der_bytes`).
+- Mỗi bên tự sinh cặp khoá ECDSA P-256 (`PKCS_ECDSA_P256_SHA256`) / chứng chỉ X.509 tự ký qua `crates/liva-body-link/src/tls.rs#SelfSignedIdentity::generate` (`IdentityRole::Server` hoặc `IdentityRole::Client`), tái nạp từ DER bằng `SelfSignedIdentity::from_der` (bọc `Zeroizing` cho khoá PKCS#8 ngay khi vào hàm và truy cập không sao chép qua `crates/liva-body-link/src/tls.rs#SelfSignedIdentity::private_key_pkcs8_der_bytes`).
 - Cấu hình TLS (`crates/liva-body-link/src/tls.rs#build_server_config`, `crates/liva-body-link/src/tls.rs#build_client_config`) ép **chỉ TLS 1.3**, ALPN `b"liva-body-link/1"`, SNI cố định `BODY_LINK_SNI = "liva.body-link.local"`, và so vân tay SHA-256 ở thời gian hằng (`crates/liva-body-link/src/tls.rs#ct_eq_32`):
-  - `ServerCertPolicy`: `Pinned(CertFingerprint)` (ghim vân tay chứng chỉ máy chủ).
+  - `ServerCertPolicy`: `Pinned(CertFingerprint)` (ghim vân tay chứng chỉ máy chủ) hoặc `TrustOnFirstUseForPairing` (chỉ dùng lúc ghép thủ công chưa quét QR, ràng buộc vân tay vào SPAKE2).
   - `ClientCertPolicy`: yêu cầu chứng chỉ khách (mTLS) khớp danh sách vân tay đã ghép, hoặc chấp nhận tạm trong cửa sổ ghép đôi để ràng buộc vào bản ghi SPAKE2 (`extract_peer_fingerprint`).
 - Chế độ TCP không TLS chỉ được phép trên loopback khi qua kiểm tra `crates/liva-body-link/src/transport.rs#validate_plaintext_loopback_addr` (từ chối mọi địa chỉ khác loopback). **[OK]**
 
