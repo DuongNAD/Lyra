@@ -315,8 +315,12 @@ RE_META_TOKEN_A = re.compile(
 RE_META_TOKEN_B = re.compile(
     r"""(?i)(<meta\b[^>]*\bcontent\s*=\s*["'])([^"']*)(["'][^>]*\bname\s*=\s*["']liva-cup-token["'])"""
 )
-# 4. Bearer token
-RE_BEARER = re.compile(r"(?i)\b(Bearer)[ \t]+([^\s\"'<>`,;]+)")
+# 4. Authorization Bearer / Basic token
+RE_AUTH_SCHEME = re.compile(r"(?i)\b(Bearer|Basic)[ \t]+([^\s\"'<>`,;]+)")
+# 4b. Thông tin đăng nhập trong URL (scheme://user:pass@host)
+RE_URL_CRED = re.compile(
+    r"""(\b[a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/"'<>@:]+):([^\s/"'<>@]+)@"""
+)
 # 5. Subprotocol token của cầu nối cục bộ
 RE_LIVA_TOKEN = re.compile(r"(?i)\bliva-token\.([^\s\"'<>`,;]+)")
 # 6. Mã PIN 6 chữ số (123456, 123-456, 123 456) sau PIN / pair_code / code (cả JSON lẫn ngoặc kép/đơn)
@@ -371,9 +375,10 @@ def replace_seg(m: re.Match) -> str:
 def redact_text(text: str) -> str:
     text = RE_PEM.sub("[REDACTED_PEM]", text)
     text = RE_PAIR_URI.sub("liva-pair://[REDACTED_PAIR_URI]", text)
+    text = RE_URL_CRED.sub(r"\1[REDACTED_CREDENTIALS]@", text)
     text = RE_META_TOKEN_A.sub(r"\1[REDACTED_TOKEN]\3", text)
     text = RE_META_TOKEN_B.sub(r"\1[REDACTED_TOKEN]\3", text)
-    text = RE_BEARER.sub(r"\1 [REDACTED_TOKEN]", text)
+    text = RE_AUTH_SCHEME.sub(r"\1 [REDACTED_TOKEN]", text)
     text = RE_LIVA_TOKEN.sub("liva-token.[REDACTED_TOKEN]", text)
     text = RE_PIN.sub(r"\1\2[REDACTED_PIN]", text)
     text = RE_KV_SECRET.sub(r"\1[REDACTED_SECRET]", text)
@@ -403,9 +408,10 @@ PY
         my $sd = $ENV{LIVA_REDACT_STATE_DIR} // "/var/lib/liva-cup-bridge";
         s/-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----/[REDACTED_PEM]/gs;
         s/\bliva-pair:\/\/[^\s"\x27<>`,;)}\]]+/liva-pair:\/\/[REDACTED_PAIR_URI]/gi;
+        s/(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s\/"\x27<>@:]+:[^\s\/"\x27<>@]+@/$1[REDACTED_CREDENTIALS]@/g;
         s/(<meta\b[^>]*\bname\s*=\s*["\x27]liva-cup-token["\x27][^>]*\bcontent\s*=\s*["\x27])([^"\x27]*)(["\x27])/$1[REDACTED_TOKEN]$3/gi;
         s/(<meta\b[^>]*\bcontent\s*=\s*["\x27])([^"\x27]*)(["\x27][^>]*\bname\s*=\s*["\x27]liva-cup-token["\x27])/$1[REDACTED_TOKEN]$3/gi;
-        s/\b(Bearer)[ \t]+[^\s"\x27<>`,;]+/$1 [REDACTED_TOKEN]/gi;
+        s/\b(Bearer|Basic)[ \t]+[^\s"\x27<>`,;]+/$1 [REDACTED_TOKEN]/gi;
         s/\bliva-token\.[^\s"\x27<>`,;]+/liva-token.[REDACTED_TOKEN]/gi;
         s/\b(PIN(?:[ _-]?code)?|pair(?:ing)?[_-]?code|code)\b(["\x27]?[ \t:=#-]*["\x27]?)[0-9]{3}[- ]?[0-9]{3}(?![0-9])/$1$2[REDACTED_PIN]/gi;
         s/((?:--(?:psk|password|passwd|wifi[_-]?pass(?:word)?|auth[_-]?token|session[_-]?token|device[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)[ \t]+|\b(?:psk|password|passwd|wifi[_-]?pass(?:word)?|auth[_-]?token|session[_-]?token|device[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key|secret|token)\b["\x27]?[ \t]*[:=][ \t]*))(?:"[^"\r\n]*"|\x27[^\x27\r\n]*\x27|[^\s"\x27,;&)}\]]+)/${1}[REDACTED_SECRET]/gi;
@@ -427,16 +433,23 @@ PY
 
 redact_bundle_dir "$BUNDLE_DIR" "$STATE_DIR"
 
-# 9. Đóng gói tar.gz an toàn với quyền 0600 (từ chối OUT_FILE là symlink, tạo tạm qua mktemp O_EXCL).
-if [[ -L "$OUT_FILE" ]]; then
-  die "Từ chối ghi ra đường dẫn symlink: ${OUT_FILE}"
+# 9. Đóng gói tar.gz an toàn với quyền 0600 (từ chối OUT_FILE là symlink/thư mục, tạo tạm qua mktemp O_EXCL).
+if [[ -L "$OUT_FILE" || -d "$OUT_FILE" ]]; then
+  die "Từ chối ghi ra đường dẫn symlink hoặc thư mục: ${OUT_FILE}"
 fi
 OUT_PARENT="$(dirname "$OUT_FILE")"
 mkdir -p "$OUT_PARENT"
 TMP_OUT="$(mktemp "${OUT_PARENT}/.liva-cup-logs.XXXXXX")"
 tar -czf "$TMP_OUT" -C "$STAGE_ROOT" "$BUNDLE_NAME"
 chmod 0600 "$TMP_OUT"
-mv -f -- "$TMP_OUT" "$OUT_FILE"
+if mv --version >/dev/null 2>&1; then
+  mv -f -T -- "$TMP_OUT" "$OUT_FILE"
+else
+  if [[ -L "$OUT_FILE" || -d "$OUT_FILE" ]]; then
+    die "Từ chối ghi đè symlink hoặc thư mục: ${OUT_FILE}"
+  fi
+  mv -f -- "$TMP_OUT" "$OUT_FILE"
+fi
 TMP_OUT=""
 
 echo "[OK] Đã tạo gói log chẩn đoán (đã che bí mật, quyền 0600): ${OUT_FILE}"

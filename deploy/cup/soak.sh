@@ -106,15 +106,29 @@ else
   fi
 fi
 
+CSV_HEADER="timestamp_utc,sample_idx,temp_c,throttled_hex,under_voltage_now,arm_freq_capped_now,throttled_now,soft_temp_limit_now,under_voltage_occurred,arm_freq_capped_occurred,throttled_occurred,soft_temp_limit_occurred,chromium_cpu_pct,chromium_rss_kib,bridge_cpu_pct,bridge_rss_kib,mem_available_mib,mem_free_mib,v3d_clock_mhz,pmic_temp_c"
 if [[ -z "$OUT_CSV" ]]; then
   STAMP="$(date +%Y%m%d-%H%M%S)"
-  OUT_CSV="/var/tmp/liva-cup-soak-${STAMP}.csv"
+  mkdir -p /var/tmp
+  OUT_CSV="$(mktemp "/var/tmp/liva-cup-soak-${STAMP}.XXXXXX")"
+  chmod 0600 "$OUT_CSV"
+  printf '%s\n' "$CSV_HEADER" >"$OUT_CSV"
+else
+  if [[ -L "$OUT_CSV" || -d "$OUT_CSV" ]]; then
+    echo "[error] Từ chối ghi CSV vào symlink hoặc thư mục: ${OUT_CSV}" >&2
+    exit 1
+  fi
+  if [[ -e "$OUT_CSV" && ! -f "$OUT_CSV" ]]; then
+    echo "[error] Đường dẫn --output không phải tệp thường: ${OUT_CSV}" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$OUT_CSV")"
+  if [[ -f "$OUT_CSV" ]]; then
+    printf '%s\n' "$CSV_HEADER" >"$OUT_CSV"
+  else
+    (set -C; printf '%s\n' "$CSV_HEADER" >"$OUT_CSV")
+  fi
 fi
-
-mkdir -p "$(dirname "$OUT_CSV")"
-
-CSV_HEADER="timestamp_utc,sample_idx,temp_c,throttled_hex,under_voltage_now,arm_freq_capped_now,throttled_now,soft_temp_limit_now,under_voltage_occurred,arm_freq_capped_occurred,throttled_occurred,soft_temp_limit_occurred,chromium_cpu_pct,chromium_rss_kib,bridge_cpu_pct,bridge_rss_kib,mem_available_mib,mem_free_mib,v3d_clock_mhz,pmic_temp_c"
-printf '%s\n' "$CSV_HEADER" >"$OUT_CSV"
 
 read_temp_c() {
   local raw
@@ -247,28 +261,30 @@ now_seconds() {
 }
 # END cpu-delta
 
-# Tệp lưu mẫu trước để tính delta (read_proc_stats chạy trong $(...) nên không giữ được biến).
+# Thư mục tạm 0700 lưu mẫu trước để tính delta (read_proc_stats chạy trong $(...) nên không giữ được biến).
+CPU_STATE_DIR=""
 CPU_STATE_FILE=""
 cleanup_cpu_state() {
-  if [[ -n "$CPU_STATE_FILE" ]]; then
-    rm -f "$CPU_STATE_FILE" "$CPU_STATE_FILE.cur" "$CPU_STATE_FILE.prev"
+  if [[ -n "$CPU_STATE_DIR" ]]; then
+    rm -rf "$CPU_STATE_DIR"
   fi
 }
 
 read_proc_stats() {
   # In "ch_cpu ch_rss br_cpu br_rss": %CPU theo delta so với lần gọi trước (mẫu đầu tiên: 0.0),
   # RSS (KiB) tổng theo hai nhóm chromium* và liva-cup-bridge.
-  # CPU_STATE_FILE phải được tạo ở phạm vi chính trước vòng lặp (gán trong $(...) sẽ mất).
-  local cur="$CPU_STATE_FILE.cur"
+  # CPU_STATE_DIR phải được tạo ở phạm vi chính trước vòng lặp (gán trong $(...) sẽ mất).
+  local cur="${CPU_STATE_DIR}/cur"
+  local prev="${CPU_STATE_DIR}/prev"
   snapshot_proc_ticks >"$cur"
   local now hz elapsed ch_cpu=0.0 br_cpu=0.0 prev_ts
   now="$(now_seconds)"
   hz="$(getconf CLK_TCK 2>/dev/null || echo 100)"
   if [[ -s "$CPU_STATE_FILE" ]]; then
     prev_ts="$(head -n 1 "$CPU_STATE_FILE")"
-    tail -n +2 "$CPU_STATE_FILE" >"$CPU_STATE_FILE.prev"
+    tail -n +2 "$CPU_STATE_FILE" >"$prev"
     elapsed="$(awk -v a="$now" -v b="$prev_ts" 'BEGIN { printf "%.3f", a - b }')"
-    read -r ch_cpu br_cpu <<<"$(cpu_pct_delta "$CPU_STATE_FILE.prev" "$cur" "$elapsed" "$hz")"
+    read -r ch_cpu br_cpu <<<"$(cpu_pct_delta "$prev" "$cur" "$elapsed" "$hz")"
   fi
   { printf '%s\n' "$now"; cat "$cur"; } >"$CPU_STATE_FILE"
   awk -v ch_cpu="$ch_cpu" -v br_cpu="$br_cpu" '
@@ -448,7 +464,9 @@ on_interrupt() {
 trap on_interrupt INT TERM
 trap cleanup_cpu_state EXIT
 
-CPU_STATE_FILE="$(mktemp "${TMPDIR:-/tmp}/liva-soak-cpu.XXXXXX")"
+CPU_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/liva-soak-cpu.XXXXXX")"
+chmod 0700 "$CPU_STATE_DIR"
+CPU_STATE_FILE="${CPU_STATE_DIR}/state"
 
 echo "[soak] Bắt đầu đo bền: ${TOTAL_SAMPLES} mẫu (minutes=${MINUTES}, interval=${INTERVAL}s) -> ${OUT_CSV}"
 

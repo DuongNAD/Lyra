@@ -115,6 +115,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --button-timeout)
       [[ $# -ge 2 && -n "${2:-}" ]] || { echo "[error] --button-timeout cần số giây." >&2; exit 2; }
+      if [[ ! "$2" =~ ^[1-9][0-9]*$ ]]; then
+        echo "[error] --button-timeout phải là số nguyên dương (giây): '${2}'." >&2
+        exit 2
+      fi
       BUTTON_TIMEOUT_SECS="$2"
       shift 2
       ;;
@@ -144,6 +148,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --temp-max-c)
       [[ $# -ge 2 && -n "${2:-}" ]] || { echo "[error] --temp-max-c cần số." >&2; exit 2; }
+      if [[ ! "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v t="$2" 'BEGIN { exit !(t + 0 > 0) }'; then
+        echo "[error] --temp-max-c phải là số dương (°C): '${2}'." >&2
+        exit 2
+      fi
       TEMP_MAX_C="$2"
       shift 2
       ;;

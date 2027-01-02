@@ -166,12 +166,14 @@ fi
 if [[ "$SSH_USER" == -* || ! "$SSH_USER" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "Giá trị --user không hợp lệ: $SSH_USER"
 fi
-if [[ ! "$SSH_PORT" =~ ^[0-9]+$ ]] || (( SSH_PORT < 1 || SSH_PORT > 65535 )); then
+if [[ ! "$SSH_PORT" =~ ^[0-9]+$ ]] || (( 10#$SSH_PORT < 1 || 10#$SSH_PORT > 65535 )); then
   die "Giá trị --port không hợp lệ: $SSH_PORT"
 fi
-if [[ ! "$HEALTH_TIMEOUT" =~ ^[0-9]+$ ]] || (( HEALTH_TIMEOUT < 1 || HEALTH_TIMEOUT > 600 )); then
+SSH_PORT=$((10#$SSH_PORT))
+if [[ ! "$HEALTH_TIMEOUT" =~ ^[0-9]+$ ]] || (( 10#$HEALTH_TIMEOUT < 1 || 10#$HEALTH_TIMEOUT > 600 )); then
   die "Giá trị --health-timeout phải là số nguyên từ 1 đến 600 giây: $HEALTH_TIMEOUT"
 fi
+HEALTH_TIMEOUT=$((10#$HEALTH_TIMEOUT))
 if [[ "$SERVICE_NAME" == -* || ! "$SERVICE_NAME" =~ ^[A-Za-z0-9_.@-]+$ ]]; then
   die "Tên dịch vụ không hợp lệ (không được bắt đầu bằng '-'): $SERVICE_NAME"
 fi
