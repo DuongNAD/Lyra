@@ -225,6 +225,9 @@ printf 'url_cred: https://%s:%s@example.local/api\n' "ali""ce" "s3cr""3t"
 printf 'url_cred2: http://%s:%s@192.168.1.5:8080/x\n' "bo""b" "pw""99"
 printf 'url_plain: https://example.local/public\n'
 printf 'auth_bearer: Authorization: %s %s\n' "Bear""er" "tok_""xyz"
+printf 'meta_a: <meta name="liva-cup-token" content="%s">\n' "tok_meta""_1"
+printf 'meta_b: <meta content="%s" name="liva-cup-token">\n' "tok_meta""_2"
+printf 'pin_line: PIN code: %s-%s\n' "123" "456"
 exit 0
 EOF
   chmod +x "$mock_bin/mock-bridge"
@@ -239,17 +242,29 @@ EOF
     tar -xzf "$tar_py" -C "$ex_py"
     local txt_py
     txt_py="$(find "$ex_py" -name '04-bridge-health.txt' -exec cat {} +)"
-    local leaked=0 leak
-    for leak in "dXNlcjpwYXNz" "s3cr3t" "pw99" "tok_xyz"; do
+    local leaked=0 missing_lbl=0 leak expected
+    for leak in "dXNlcjpwYXNz" "s3cr3t" "pw99" "tok_xyz" "tok_meta_1" "tok_meta_2" "123-456"; do
       if printf '%s\n' "$txt_py" | grep -Fq "$leak"; then
         leaked=1
         bad "collect-logs.sh (Python) lọt bí mật '$leak'"
       fi
     done
-    if [[ "$leaked" -eq 0 ]] && printf '%s\n' "$txt_py" | grep -Fq "https://example.local/public"; then
-      ok "collect-logs.sh (Python) che Basic, Bearer, user:pass@host và giữ URL thường"
-    elif [[ "$leaked" -eq 0 ]]; then
-      bad "collect-logs.sh (Python) làm hỏng URL không có thông tin đăng nhập"
+    for expected in \
+      "https://[REDACTED_CREDENTIALS]@example.local/api" \
+      "http://[REDACTED_CREDENTIALS]@192.168.1.5:8080/x" \
+      "Authorization: Basic [REDACTED_TOKEN]" \
+      "Authorization: Bearer [REDACTED_TOKEN]" \
+      '<meta name="liva-cup-token" content="[REDACTED_TOKEN]">' \
+      '<meta content="[REDACTED_TOKEN]" name="liva-cup-token">' \
+      "PIN code: [REDACTED_PIN]" \
+      "https://example.local/public"; do
+      if ! printf '%s\n' "$txt_py" | grep -Fq "$expected"; then
+        missing_lbl=1
+        bad "collect-logs.sh (Python) làm mất phần đầu/nhãn che: '$expected'"
+      fi
+    done
+    if [[ "$leaked" -eq 0 && "$missing_lbl" -eq 0 ]]; then
+      ok "collect-logs.sh (Python) che đủ bí mật và giữ nguyên phần đầu URL, meta, PIN"
     fi
   else
     bad "collect-logs.sh (Python) chạy thất bại"
@@ -275,17 +290,29 @@ EOF
       tar -xzf "$tar_pl" -C "$ex_pl"
       local txt_pl
       txt_pl="$(find "$ex_pl" -name '04-bridge-health.txt' -exec cat {} +)"
-      local leaked_pl=0
-      for leak in "dXNlcjpwYXNz" "s3cr3t" "pw99" "tok_xyz"; do
+      local leaked_pl=0 missing_lbl_pl=0
+      for leak in "dXNlcjpwYXNz" "s3cr3t" "pw99" "tok_xyz" "tok_meta_1" "tok_meta_2" "123-456"; do
         if printf '%s\n' "$txt_pl" | grep -Fq "$leak"; then
           leaked_pl=1
           bad "collect-logs.sh (Perl) lọt bí mật '$leak'"
         fi
       done
-      if [[ "$leaked_pl" -eq 0 ]] && printf '%s\n' "$txt_pl" | grep -Fq "https://example.local/public"; then
-        ok "collect-logs.sh (Perl) che Basic, Bearer, user:pass@host và giữ URL thường"
-      elif [[ "$leaked_pl" -eq 0 ]]; then
-        bad "collect-logs.sh (Perl) làm hỏng URL không có thông tin đăng nhập"
+      for expected in \
+        "https://[REDACTED_CREDENTIALS]@example.local/api" \
+        "http://[REDACTED_CREDENTIALS]@192.168.1.5:8080/x" \
+        "Authorization: Basic [REDACTED_TOKEN]" \
+        "Authorization: Bearer [REDACTED_TOKEN]" \
+        '<meta name="liva-cup-token" content="[REDACTED_TOKEN]">' \
+        '<meta content="[REDACTED_TOKEN]" name="liva-cup-token">' \
+        "PIN code: [REDACTED_PIN]" \
+        "https://example.local/public"; do
+        if ! printf '%s\n' "$txt_pl" | grep -Fq "$expected"; then
+          missing_lbl_pl=1
+          bad "collect-logs.sh (Perl) làm mất phần đầu/nhãn che: '$expected'"
+        fi
+      done
+      if [[ "$leaked_pl" -eq 0 && "$missing_lbl_pl" -eq 0 ]]; then
+        ok "collect-logs.sh (Perl) che đủ bí mật và giữ nguyên phần đầu URL, meta, PIN"
       fi
     else
       bad "collect-logs.sh (Perl) chạy thất bại"
