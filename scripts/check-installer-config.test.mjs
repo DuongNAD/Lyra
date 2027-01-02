@@ -31,6 +31,7 @@ function repoGia(sua = () => {}) {
   }
   chep('data/models-manifest.json')
   chep('LICENSE')
+  chep('THIRD_PARTY_NOTICES.md')
   chep('liva-ui/public/setup.html')
   chep('liva-ui/public/setup.css')
   chep('liva-ui/public/setup.js')
@@ -101,9 +102,31 @@ test('bắt được licenseFile trỏ vào chỗ không có', () => {
 
 test('bắt được thiếu manifest model — màn hình chuẩn bị sẽ rỗng', () => {
   const { loi } = chay((c) => {
-    c.bundle.resources = { 'cuda-redist': './', 'vc-runtime': './' }
+    c.bundle.resources = {
+      '../../THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES.md',
+      'cuda-redist': './',
+      'vc-runtime': './',
+    }
   })
   assert.ok(cham(loi, 'models-manifest.json'), loi.join('\n'))
+})
+
+test('bắt được thiếu THIRD_PARTY_NOTICES.md trong bundle.resources (KD25)', () => {
+  const { loi } = chay((c) => {
+    delete c.bundle.resources['../../THIRD_PARTY_NOTICES.md']
+  })
+  assert.ok(cham(loi, 'THIRD_PARTY_NOTICES.md'), loi.join('\n'))
+})
+
+test('THIRD_PARTY_NOTICES.md có đủ nguyên văn giấy phép sqlite-vec, ONNX Runtime và libsodium từ nguồn chính thức (KD25)', () => {
+  const notices = fs.readFileSync(path.join(REPO, 'THIRD_PARTY_NOTICES.md'), 'utf8')
+  assert.match(notices, /Copyright \(c\) 2024 Alex Garcia/)
+  assert.match(notices, /Copyright \(c\) Microsoft Corporation/)
+  assert.match(notices, /Copyright \(c\) 2013-2027\s*\r?\n\s*\*\s*Frank Denis/)
+  assert.match(notices, /https:\/\/raw\.githubusercontent\.com\/asg017\/sqlite-vec\/e9f598abfa0c06b328d8fe5da9c3760cce74be10\/LICENSE-MIT/)
+  assert.match(notices, /https:\/\/raw\.githubusercontent\.com\/microsoft\/onnxruntime\/v1\.23\.2\/LICENSE/)
+  assert.match(notices, /https:\/\/raw\.githubusercontent\.com\/jedisct1\/libsodium\/master\/LICENSE/)
+  assert.match(notices, /Không phải ý kiến pháp lý/i)
 })
 
 test('bắt được thiếu vc-runtime cạnh exe — máy Windows sạch không chạy được (QD-VCRT)', () => {

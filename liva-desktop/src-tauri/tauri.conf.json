@@ -72,6 +72,7 @@
     ],
     "resources": {
       "../../data/models-manifest.json": "data/models-manifest.json",
+      "../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
       "cuda-redist": "./",
       "vc-runtime": "./"
     },
