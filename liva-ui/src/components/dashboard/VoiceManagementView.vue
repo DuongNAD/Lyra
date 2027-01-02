@@ -639,7 +639,7 @@ const saveVoice = async () => {
     } else {
       const sent = gateway.sendMsg("update_config", payload);
       if (sent === false) {
-        throw new Error("Chưa kết nối tới Lyra Core.");
+        throw new Error(t("err_core_disconnected"));
       }
     }
     showStatusToast(t("vm_toast_saved"), false);
@@ -665,7 +665,7 @@ const selectProfile = async (id: string) => {
     } else {
       const sent = gateway.sendMsg("select_voice_profile", { profile: id });
       if (sent === false) {
-        throw new Error("Chưa kết nối tới Lyra Core.");
+        throw new Error(t("err_core_disconnected"));
       }
     }
     activeProfile.value = id;

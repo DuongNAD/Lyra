@@ -14,6 +14,7 @@
  */
 
 import { getCurrentInstance, inject, ref } from 'vue';
+import { useI18n } from '../../../composables/useI18n';
 import { detectPlatform } from '../../../platform';
 import type { IPlatformAdapter } from '../../../platform/IPlatformAdapter';
 import {
@@ -81,7 +82,7 @@ function extractErrorMessage(err: unknown): string {
     const val = (err as { message?: unknown }).message;
     if (typeof val === 'string' && val.trim()) return val.trim();
   }
-  return 'Lỗi không xác định từ lõi LIVA.';
+  return useI18n().t('vieneu_err_unknown');
 }
 
 function parseCloneModels(raw: unknown): VieNeuCloneModelsStatus | null {
@@ -240,8 +241,7 @@ export function useVieneuClone(platformOverride?: IPlatformAdapter) {
 
     // Cổng đồng ý chủ giọng bắt buộc theo QD-U17B — chặn tuyệt đối trước khi gửi IPC.
     if (req.consentConfirmed !== true) {
-      error.value =
-        'Bắt buộc tích xác nhận đồng ý của chủ giọng trước khi nhân bản (xử lý 100% cục bộ).';
+      error.value = useI18n().t('vieneu_err_consent');
       return null;
     }
 
@@ -287,7 +287,7 @@ export function useVieneuClone(platformOverride?: IPlatformAdapter) {
         source: 'custom',
       };
       lastEnrolledVoice.value = created;
-      notice.value = `Đã nhân bản và lưu giọng "${created.name}" cục bộ trên máy.`;
+      notice.value = useI18n().t('vieneu_notice_enrolled', { name: created.name });
       return created;
     } catch (err) {
       error.value = extractErrorMessage(err);
@@ -303,7 +303,7 @@ export function useVieneuClone(platformOverride?: IPlatformAdapter) {
 
     const existing = voices.value.find((v) => v.name === name);
     if (existing && existing.source !== 'custom') {
-      error.value = 'Không thể xoá giọng mặc định đi kèm hệ thống.';
+      error.value = useI18n().t('vieneu_err_delete_default');
       return false;
     }
 
@@ -320,7 +320,7 @@ export function useVieneuClone(platformOverride?: IPlatformAdapter) {
       if (lastEnrolledVoice.value?.name === name) {
         lastEnrolledVoice.value = null;
       }
-      notice.value = `Đã xoá giọng tuỳ chỉnh "${name}".`;
+      notice.value = useI18n().t('vieneu_notice_deleted', { name });
       return true;
     } catch (err) {
       error.value = extractErrorMessage(err);

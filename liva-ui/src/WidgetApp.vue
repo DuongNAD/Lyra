@@ -1328,7 +1328,7 @@ const startToolPresentation = (payload: GatewayPayload) => {
   toolPanel.value = {
     tool,
     state: 'loading',
-    payload: { label: payload.label || `Đang dùng ${tool}…` },
+    payload: { label: payload.label || t('wg_tool_running', { tool }) },
   };
 
   nextTick(() => {
@@ -1346,7 +1346,7 @@ const startToolPresentation = (payload: GatewayPayload) => {
     toolPanel.value = {
       tool,
       state: 'error',
-      payload: { message: 'Công cụ không phản hồi sau 30 giây.' },
+      payload: { message: t('wg_tool_timeout') },
     };
     endToolPresentation('error');
   }, TOOL_PRESENTATION_TIMEOUT_MS);
@@ -1363,7 +1363,7 @@ const finishToolPresentation = (payload: GatewayPayload) => {
   toolPanel.value = {
     tool: payload.tool,
     state: 'error',
-    payload: { message: payload.reason || 'Công cụ không hoàn tất.' },
+    payload: { message: payload.reason || t('wg_tool_failed') },
   };
   endToolPresentation('error');
 };
