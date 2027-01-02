@@ -1,7 +1,7 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
 updated: 2027-01-02
-commit: ee04f168
+commit: f911a1b3
 status: living
 covers:
   - crates/liva-cup-bridge/Cargo.toml
@@ -192,6 +192,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 - `status_colors_parity.rs`: đối chiếu từng preset giữa nguồn duy nhất `packages/liva-common/status-colors.json` và `wled.rs` (RGB, hiệu ứng, độ sáng khi màn hình bật `10..=30 / 255`, ánh xạ trạng thái não sang WLED). **[OK]**
 - `trace_redaction.rs`: xác minh `SafeBridgeFilter` không rò `liva-token.*` kể cả khi `RUST_LOG=trace`. **[OK]**
 - `wake_mode_sidecar.rs` (`crates/liva-cup-bridge/src/wake_mode.rs`, KA96 / N86 PR 3): nối sidecar `liva-cup-wake` mặc định TẮT (`--wake-sidecar`); `wake_pcm` chỉ đi cục bộ vào stdin sidecar (không bao giờ lên PC/`SimServer`); kiểm SHA-256 cả ba model và chặn symlink thoát gốc fail-closed trước `spawn`, `env_clear()`, tự hồi có trần; tắt mic đóng stdin và thu hồi PID thật (`stop_and_reap`); ghi stdin có hạn `WAKE_STDIN_WRITE_TIMEOUT` 2 s, sidecar treo không đọc bị thu hồi và khởi chạy lại theo cùng hạn mức tự hồi; `wake` khi chưa ghép đôi mở `pairing_gate`, khi đã ghép đôi phát `WakeDetected`. **[OK]**
+- `fuzz_dau_vao.rs` (C9): test ngẫu nhiên hạt giống cố định (`0x4c59524143555009`, dùng `rand::rngs::StdRng` có sẵn) kiểm `validate_relay_frame`, `resolve_safe_path`, `parse_offline_command`, `parse_proc_net_arp` và `parse_ip_addr_output` (đã siết kiểm tiền tố CIDR `0..=32` không có dấu `/` thừa và áp `is_allowed_lan_ipv4` để loại `.0`/`.255`). **[OK]**
 
 ## 9. Giới hạn còn lại
 
