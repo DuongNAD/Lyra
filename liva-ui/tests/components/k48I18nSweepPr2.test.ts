@@ -130,7 +130,7 @@ describe("K48 PR 2 — I18N-SWEEP (VisionView & VoiceManagementView)", () => {
     expect(wrapper.get("h2").text()).toBe("Nhìn màn hình");
     expect(wrapper.get("h3").text()).toBe("Canh chừng màn hình");
     expect(wrapper.get(".vision-error").text()).toContain("Chưa cài đặt mô hình thị giác");
-    expect(wrapper.get(".watch-status").text()).toContain("15.0%");
+    expect(wrapper.get(".watch-status").text()).toContain("15,0%");
 
     userProfileRef.value = { name: "LyraUser", language: "en-US" };
     await nextTick();

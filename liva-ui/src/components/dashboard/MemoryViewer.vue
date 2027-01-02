@@ -423,7 +423,7 @@ const l0_5Size = computed(() => {
   const bytes = new Blob([content]).size;
   if (bytes < 1024) return `${bytes} B`;
   const kb = (bytes / 1024).toFixed(1);
-  return `${currentLang.value === "en-US" ? kb : kb.replace(".", ",")} KB`;
+  return `${currentLang?.value === "en-US" ? kb : kb.replace(".", ",")} KB`;
 });
 
 /**

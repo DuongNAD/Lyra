@@ -19,7 +19,7 @@ const MAX_BYTES_QUOTA = 50 * 1024 * 1024;
 
 const gateway = useGateway();
 const { currentLang } = useI18n();
-const vi = computed(() => currentLang.value === "vi-VN");
+const vi = computed(() => currentLang?.value !== "en-US");
 
 const consent = computed(() => gateway.observationConsent.value);
 

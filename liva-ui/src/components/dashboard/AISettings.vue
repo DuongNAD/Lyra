@@ -166,7 +166,7 @@ const gateway = useGateway();
 const { t, currentLang } = useI18n();
 const toast = useToast();
 const formatDec = (v: number) =>
-  currentLang.value === 'en-US' ? String(v) : String(v).replace('.', ',');
+  currentLang?.value === 'en-US' ? String(v) : String(v).replace('.', ',');
 
 // Watch for external config updates (e.g. from backend on initial load)
 watch(() => gateway.configData.value, (newVal) => {

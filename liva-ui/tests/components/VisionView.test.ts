@@ -91,9 +91,9 @@ describe("VisionView", () => {
     const wrapper = mount(VisionView);
 
     expect(wrapper.find(".vision-answer").text()).toContain("terminal đang build");
-    expect(wrapper.find(".watch-status").text()).toContain("12.6%");
+    expect(wrapper.find(".watch-status").text()).toContain("12,6%");
     expect(wrapper.findAll(".watch-events li")).toHaveLength(2);
-    expect(wrapper.find(".watch-events").text()).toContain("25.0%");
+    expect(wrapper.find(".watch-events").text()).toContain("25,0%");
 
     await wrapper.find(".watch-toggle").trigger("click");
     expect(stopScreenWatch).toHaveBeenCalledOnce();

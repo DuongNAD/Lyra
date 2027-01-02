@@ -57,7 +57,7 @@ const gateway = useGateway();
 const { t, currentLang } = useI18n();
 const fmtDec = (val: number, digits: number): string => {
   const s = val.toFixed(digits);
-  return currentLang.value === "en-US" ? s : s.replace(".", ",");
+  return currentLang?.value === "en-US" ? s : s.replace(".", ",");
 };
 const clone = useVieneuClone();
 const activeProfile = ref("vi-VN-HoaiMyNeural");

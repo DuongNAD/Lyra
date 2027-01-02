@@ -73,7 +73,7 @@ describe('ObservationConsentPanel.vue (U20 PR 3/3)', () => {
     expect(w.get('[data-testid="u20-consent-status"]').text()).toContain('ĐÃ CHO PHÉP');
     expect(w.get('[data-testid="u20-live-indicator"]').text()).toContain('Đang ghi');
     expect(w.get('[data-testid="u20-storage-stats"]').text()).toContain('42');
-    expect(w.get('[data-testid="u20-storage-stats"]').text()).toContain('80.0 KB');
+    expect(w.get('[data-testid="u20-storage-stats"]').text()).toContain('80,0 KB');
     expect(w.get('[data-testid="u20-purge-btn"]').attributes('disabled')).toBeUndefined();
 
     await w.get('[data-testid="u20-purge-btn"]').trigger('click');

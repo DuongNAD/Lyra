@@ -19,7 +19,7 @@ const { t, currentLang } = useI18n();
 const question = ref('');
 const formatPct = (ratio: number): string => {
   const s = (ratio * 100).toFixed(1);
-  return currentLang.value === 'en-US' ? s : s.replace('.', ',');
+  return currentLang?.value === 'en-US' ? s : s.replace('.', ',');
 };
 
 const onAsk = () => {

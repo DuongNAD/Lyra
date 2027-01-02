@@ -317,7 +317,7 @@ const categoryLabel = (cat: string): string => {
 };
 
 const toolDisplayName = (name: string): string => {
-  const isEn = currentLang.value === "en-US";
+  const isEn = currentLang?.value === "en-US";
   const names: Record<string, { vi: string; en: string }> = {
     read_markdown: { vi: "Đọc ghi chú Markdown", en: "Read Markdown note" },
     search_vault: { vi: "Tìm kiếm trong ghi chú", en: "Search Vault notes" },

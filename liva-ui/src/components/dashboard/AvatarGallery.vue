@@ -30,7 +30,7 @@ const formatModelSize = (raw: string): string => {
   if (!trimmed) return '';
   if (/^\d+$/.test(trimmed)) {
     const bytes = Number(trimmed);
-    const isVi = currentLang.value !== 'en-US';
+    const isVi = currentLang?.value !== 'en-US';
     if (bytes >= 1024 * 1024) {
       const mb = (bytes / (1024 * 1024)).toFixed(1);
       return `${isVi ? mb.replace('.', ',') : mb} MB`;
@@ -40,7 +40,7 @@ const formatModelSize = (raw: string): string => {
     }
     return `${bytes} B`;
   }
-  return currentLang.value !== 'en-US' ? trimmed.replace(/(\d+)\.(\d+)/g, '$1,$2') : trimmed;
+  return currentLang?.value !== 'en-US' ? trimmed.replace(/(\d+)\.(\d+)/g, '$1,$2') : trimmed;
 };
 
 const engineMode = ref<EnginePreference>('auto');

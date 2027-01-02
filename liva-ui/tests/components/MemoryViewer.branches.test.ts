@@ -265,7 +265,7 @@ describe("MemoryViewer.vue — D30 branch coverage (tabs, filters, locks, restar
 
     memoryDataRef.value = { ...memoryDataRef.value, l0_5: bigSession };
     await nextTick();
-    expect(wrapper.text()).toContain("1.5 KB");
+    expect(wrapper.text()).toContain("1,5 KB");
 
     memoryDataRef.value = { ...memoryDataRef.value, l0_5: "" };
     await nextTick();

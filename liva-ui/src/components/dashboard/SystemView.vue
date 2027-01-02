@@ -47,7 +47,7 @@ interface SystemStatusExt {
 
 const gateway = useGateway();
 const { t, currentLang } = useI18n();
-const isVi = computed(() => currentLang.value !== 'en-US');
+const isVi = computed(() => currentLang?.value !== 'en-US');
 const hardware = ref<HardwareProfile | null>(null);
 const hc = computed(() => (gateway.systemStatus.value as SystemStatusExt)?.healthChecks || null);
 const osStats = computed<OsStats>(() => (gateway.systemStatus.value as SystemStatusExt)?.osStats || {});
