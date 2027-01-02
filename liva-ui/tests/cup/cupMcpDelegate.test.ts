@@ -606,4 +606,52 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     expect(stepShutterRes.ok).toBe(false);
     expect(stepShutterRes.error_code).toBe('CAMERA_SHUTTER_CLOSED');
   });
+
+  it('camera_notice có duration_ms không tự ẩn biểu ngữ khi capture_frame đang chạy (N7)', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseCapture!: (frame: CapturedJpegFrame) => void;
+      const notices: CupCameraNoticeState[] = [];
+      const delegate = new CupMcpUiDelegate({
+        cameraToolEnabled: true,
+        preCaptureNoticeMs: 0,
+        sleep: async () => undefined,
+        applyExpression: vi.fn(),
+        getUiState: () => makeSnapshot(),
+        onCameraNoticeChange: (n) => notices.push(n),
+        captureFrame: () =>
+          new Promise<CapturedJpegFrame>((resolve) => {
+            releaseCapture = resolve;
+          }),
+      });
+
+      const capturePromise = delegate.handleRequest({
+        type: 'mcp_ui_request',
+        req_id: 'n7-cap',
+        action: 'capture_frame',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(delegate.isCaptureInFlight).toBe(true);
+
+      const noticeRes = await delegate.handleRequest({
+        type: 'mcp_ui_request',
+        req_id: 'n7-notice',
+        action: 'camera_notice',
+        params: { visible: true, phase: 'capturing', duration_ms: 500 },
+      });
+      expect(noticeRes.ok).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(notices.at(-1)?.visible).toBe(true);
+
+      releaseCapture(fakeJpegFrame(1024));
+      const captureRes = await capturePromise;
+      expect(captureRes.ok).toBe(true);
+      expect(notices.at(-1)).toEqual({ visible: false, phase: 'idle', message: '' });
+      delegate.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

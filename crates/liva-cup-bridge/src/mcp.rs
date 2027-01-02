@@ -38,6 +38,21 @@ pub const DEFAULT_PHOTO_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_PHOTO_PRE_NOTICE_DELAY: Duration = Duration::from_millis(500);
 pub const DEFAULT_PHOTO_COOLDOWN: Duration = Duration::from_secs(10);
 pub const MAX_PHOTO_RAW_BYTES: usize = 184_320; // 180 KiB -> base64 + JSON <= 246 KiB < 256 KiB
+/// Trần tự ẩn biểu ngữ `camera_notice` khớp `parseCameraNoticeParams` ở `liva-ui` (`0..=30_000 ms`).
+pub const MAX_CAMERA_NOTICE_DURATION_MS: u64 = 30_000;
+
+/// Tính thời gian tự ẩn dự phòng cho `camera_notice` (`visible: true`):
+/// `photo_pre_notice_delay + photo_timeout + ui_status_timeout`, chặn trên `30_000 ms`.
+pub fn compute_camera_notice_duration_ms(config: &McpServerConfig) -> u64 {
+    let total_ms = config
+        .photo_pre_notice_delay
+        .saturating_add(config.photo_timeout)
+        .saturating_add(config.ui_status_timeout)
+        .as_millis();
+    u64::try_from(total_ms)
+        .unwrap_or(u64::MAX)
+        .min(MAX_CAMERA_NOTICE_DURATION_MS)
+}
 
 pub const JSONRPC_PARSE_ERROR: i64 = -32700;
 pub const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -844,6 +859,7 @@ impl CupMcpServer {
                     "visible": true,
                     "phase": "preparing",
                     "message": "Đang chụp ảnh theo yêu cầu…",
+                    "duration_ms": compute_camera_notice_duration_ms(&self.config),
                 })),
                 self.config.ui_status_timeout,
             )
@@ -1189,5 +1205,30 @@ mod tests {
             res.expect("task clean");
         }
         assert_eq!(server.available_permits(), MAX_CUP_MCP_IN_FLIGHT);
+    }
+
+    #[test]
+    fn compute_camera_notice_duration_ms_clamps_to_protocol_bounds() {
+        assert_eq!(
+            compute_camera_notice_duration_ms(&McpServerConfig::default()),
+            11_500
+        );
+        let over = McpServerConfig {
+            photo_pre_notice_delay: Duration::from_secs(10),
+            photo_timeout: Duration::from_secs(25),
+            ui_status_timeout: Duration::from_secs(5),
+            ..McpServerConfig::default()
+        };
+        assert_eq!(
+            compute_camera_notice_duration_ms(&over),
+            MAX_CAMERA_NOTICE_DURATION_MS
+        );
+        let zero = McpServerConfig {
+            photo_pre_notice_delay: Duration::ZERO,
+            photo_timeout: Duration::ZERO,
+            ui_status_timeout: Duration::ZERO,
+            ..McpServerConfig::default()
+        };
+        assert_eq!(compute_camera_notice_duration_ms(&zero), 0);
     }
 }

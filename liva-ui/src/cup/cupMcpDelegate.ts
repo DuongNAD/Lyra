@@ -639,6 +639,7 @@ export class CupMcpUiDelegate {
     if (visible && durationMs !== null && durationMs > 0) {
       this.noticeAutoHideTimer = setTimeout(() => {
         this.noticeAutoHideTimer = null;
+        if (this.captureInFlight) return;
         this.onCameraNoticeChange({ visible: false, phase: 'idle', message: '' });
       }, durationMs);
     }
