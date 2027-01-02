@@ -1,8 +1,7 @@
 ---
 title: "Crate liva-cup-bridge: cầu nối cốc Lyra trên Raspberry Pi"
-updated: 2026-12-24
-commit: 485dcb210
-stale-ok: c3918d2e
+updated: 2027-01-02
+commit: abc19b8a
 status: living
 covers:
   - crates/liva-cup-bridge/Cargo.toml
@@ -87,7 +86,7 @@ covers:
 
 ## 4. Các cờ dòng lệnh (`main.rs`)
 
-Tất cả 26 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs#Cli`:
+Tất cả 38 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs#Cli`:
 
 | Cờ dòng lệnh | Mặc định | Ý nghĩa |
 |---|---|---|
@@ -104,8 +103,17 @@ Tất cả 26 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs#Cli`:
 | `--wled-timeout-ms <MS>` | `2500` (kẹp ≥ 250) | Timeout mỗi yêu cầu HTTP tới WLED |
 | `--mute-button-gpio <LINE>` | *(tắt)* | Số dòng GPIO Linux đọc nút tắt mic phần cứng (ví dụ `17` trên Pi 5) |
 | `--mute-button-chip <PATH>` | *(tự dò)* | Đường dẫn device GPIO (`pinctrl-rp1` / `/dev/gpiochip0`) |
-| `--wake-sidecar <PATH>` | *(tắt)* | Sidecar dò từ đánh thức `liva-cup-wake`; khi bật cần `--wake-model-dir` và ba cờ `--wake-melspec-sha256` / `--wake-embedding-sha256` / `--wake-classifier-sha256` (thêm `--wake-classifier-name`, `--wake-threshold`, `--wake-refractory-ms`) |
+| `--wake-sidecar <PATH>` | *(tắt)* | Sidecar dò từ đánh thức `liva-cup-wake` |
+| `--wake-model-dir <DIR>` | *(tắt)* | Thư mục chứa 3 tệp model `.onnx` cho `liva-cup-wake` |
+| `--wake-melspec-sha256 <HEX>` | *(tắt)* | SHA-256 (64 hex) của `wakeword_melspec.onnx` |
+| `--wake-embedding-sha256 <HEX>` | *(tắt)* | SHA-256 (64 hex) của `wakeword_embedding.onnx` |
+| `--wake-classifier-sha256 <HEX>` | *(tắt)* | SHA-256 (64 hex) của classifier `.onnx` |
+| `--wake-classifier-name <FILE>` | `wake_liva_en_v3.onnx` | Tên tệp classifier đơn lẻ trong `--wake-model-dir` |
+| `--wake-threshold <F32>` | `DEFAULT_WAKE_THRESHOLD` | Ngưỡng kích hoạt classifier `[0.30, 0.95]` |
+| `--wake-refractory-ms <MS>` | `DEFAULT_WAKE_REFRACTORY_MS` | Khoảng chống lặp sau mỗi lần phát hiện từ gọi (ms) |
 | `--session-audio-socket <PATH>` | `/run/liva-cup-audio/audio.sock` | Socket của helper âm thanh trong phiên người dùng (N89 phần 2) |
+| `--session-audio-helper` | `false` | Chạy chế độ helper âm thanh trong phiên user kiosk (`systemd --user`) |
+| `--session-audio-peer-user <USER>` | `liva` | Tên user chạy bridge được phép nối vào socket helper (`SO_PEERCRED`) |
 | `--health` (bí danh `--status`) | `false` | Chế độ chỉ-đọc in báo cáo tình trạng cốc rồi thoát (`health.rs`) |
 | `--health-timeout-ms <MS>` | `2000` (kẹp ≥ 200) | Timeout thăm dò TCP tới LIVA trong `--health` |
 | `--hardware-aec <auto\|off\|on>` | `auto` (`HardwareAecMode::Auto`) | Chính sách quảng bá capability `hardware_aec` trong `HELLO` (`auto`: chỉ khi cả sink và source mặc định là XVF3800; `off`: tắt; `on`: ép bật cho kiểm thử) |
@@ -113,6 +121,7 @@ Tất cả 26 cờ CLI khai báo tại `crates/liva-cup-bridge/src/main.rs#Cli`:
 | `--offline-asr-sidecar <PATH>` | *(tắt)* | Đường dẫn tệp thực thi sidecar ASR ngoại tuyến (stdin PCM16 16 kHz mono → stdout JSON; mặc định TẮT, K252) |
 | `--offline-asr-model-dir <DIR>` | *(tắt)* | Thư mục model ASR cục bộ (bắt buộc khi bật `--offline-asr-sidecar`) |
 | `--offline-asr-model-sha256 <HEX>` | *(tắt)* | Mã băm SHA-256 (64 hex) của thư mục model; lệch là từ chối fail-closed không sinh tiến trình |
+| `--offline-asr-min-confidence <F32>` | `0.0` | Ngưỡng độ tin cậy tối thiểu `[0.0, 1.0]` của dòng JSON từ sidecar ASR (KA90 / N94) |
 | `--offline-grace-secs <S>` | `30` | Thời gian mất nối PC liên tục trước khi bật chế độ ngoại tuyến (K109 §4) |
 | `--offline-cold-boot-grace-secs <S>` | `20` | Thời gian chờ khi khởi động lạnh mà PC đang tắt sẵn (K109 §4) |
 | `--offline-drain-timeout-ms <MS>` | `3000` (kẹp ≤ 3000) | Hạn tối đa cho lệnh ngoại tuyến đang chạy xong khi PC nối lại |
@@ -128,7 +137,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 |---|---|---|
 | `cup_identity.json` | Chứng chỉ X.509 tự ký + khoá riêng Ed25519 của cốc (`load_or_generate_identity`) | Quyền `0600`, bộ đệm bọc `Zeroizing` |
 | `paired_server.json` | `PairedServerRecord`: `host` đang dùng, `pinned_host` gốc lúc ghép đôi (tương thích ngược JSON cũ), `port`, vân tay máy chủ, `device_id`, `auth_token` | Quyền `0600`, `auth_token` bọc `Zeroizing`, cập nhật nguyên tử qua `update_active_host_atomic`, xoá khi `unpair` |
-| `mic_mute_state.json` | Trạng thái `mic_muted: bool` của nút tắt mic phần cứng (`load_mic_muted` / `save_mic_muted`) | Quyền `0600` (giữ trạng thái tắt mic qua khởi động lại) |
+| `mic_mute_state.json` | Trạng thái `mic_muted: bool` của nút tắt mic phần cứng (`load_mic_muted` / `save_mic_muted` qua trait `MicMuteStore`) | Quyền `0600` (giữ qua khởi động lại; ghi lỗi thì thử lại nền giá trị mới nhất; khởi động mà `check_writable` lỗi hoặc tệp hỏng thì fail-closed `mic_muted = true`; lần đầu ghi được vẫn `false`) |
 | `outfit_state.json` | Bộ đồ đang mặc của từng nhân vật (`load_outfit_selection` / `save_outfit_selection`) | Quyền `0600`; hỏng hoặc thiếu thì coi như chưa nhớ bộ nào |
 | `--session-token-file` *(tuỳ chọn)* | Token phiên WS cục bộ sinh ngẫu nhiên mỗi lần chạy (`generate_session_token`) | Quyền `0600`, ghi nguyên tử, tuyệt đối không in ra log |
 
@@ -148,7 +157,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 
 ## 7. Nút tắt mic phần cứng GPIO và lệnh `--health` (`mute.rs`, `health.rs`)
 
-- **Nút tắt mic vật lý (`crates/liva-cup-bridge/src/mute.rs`):** **[MỘT PHẦN]** (tắt mặc định khi không truyền `--mute-button-gpio`). Trên Linux dùng `gpiocdev 0.8` (`LinuxGpioButtonReader::open`, `open_platform_mute_button`), chống rung `DEFAULT_MUTE_DEBOUNCE_MS = 40 ms` (`MuteDebouncer`), lưu trạng thái vào `mic_mute_state.json`, cập nhật `MicMuteState` để chặn cứng mọi khung `MIC_IN` ở cầu nối, đẩy `BridgeControlEvent::Status { mic_muted }` ra `cup.html`, và đặt WLED sang preset đỏ tĩnh `muted`. Nền tảng ngoài Linux dùng `NoopPlatformButtonReader`.
+- **Nút tắt mic vật lý (`crates/liva-cup-bridge/src/mute.rs`):** **[MỘT PHẦN]** (tắt mặc định khi không truyền `--mute-button-gpio`). Trên Linux dùng `gpiocdev 0.8` (`LinuxGpioButtonReader::open`, `open_platform_mute_button`), chống rung `DEFAULT_MUTE_DEBOUNCE_MS = 40 ms` (`MuteDebouncer`), lưu trạng thái vào `mic_mute_state.json` qua `crates/liva-cup-bridge/src/store.rs#MicMuteStore` (ghi lỗi thì thử lại nền với backoff `50 ms` → `5 s` và luôn ghi giá trị mới nhất; khởi động mà `check_writable` lỗi thì fail-closed `mic_muted = true`, N90), cập nhật `MicMuteState` để chặn cứng mọi khung `MIC_IN` ở cầu nối, đẩy `BridgeControlEvent::Status { mic_muted }` ra `cup.html`, và đặt WLED sang preset đỏ tĩnh `muted`. Nền tảng ngoài Linux dùng `NoopPlatformButtonReader`.
 - **Chế độ kiểm tra sức khoẻ (`crates/liva-cup-bridge/src/health.rs`):** **[OK]** — chạy `liva-cup-bridge --health [--web-dir <DIR>]` (`run_health_check`, `format_health_report`, `HealthReport::is_healthy`) kiểm chỉ-đọc: định danh đọc được (`IdentityHealth`: `cup_identity_present`, `cup_identity_readable`), gói web có `cup.html` (`WebBundleHealth`: `present`/`missing`/`unknown`), trạng thái ghép đôi (`PairingHealth`, in đủ cả `liva_pinned_endpoint` và `liva_endpoint`), nối TCP tới LIVA (`LivaReachability`), WLED (`WledHealth`), trạng thái tắt mic tách `mic_muted_saved` và `mic_muted_applied` (`unknown` khi chỉ-đọc), thiết bị âm thanh mặc định (`SessionAudioProbe`, hỏi helper trong phiên người dùng, xem mục "Helper âm thanh trong phiên người dùng" dưới đây; `SystemAudioProbe` gọi `wpctl` trực tiếp và chỉ còn dùng trong tiến trình helper và test), trường `health_ok: yes|no`, và thoát mã `1` khi thiếu/hỏng định danh, ghép đôi/mic hỏng, WLED `invalid_config`, hoặc thiếu `cup.html` (khi truyền `--web-dir`). Riêng `deploy/cup/selftest.sh` bước 7 ghi SKIP thay vì FAIL khi mã thoát 1 đi cùng `cup_identity_present: no`, `paired: no`, không có dấu hiệu tệp hỏng hay WLED sai cấu hình, và dịch vụ `liva-cup-bridge.service` chưa được bật cũng không chạy. Dịch vụ đã bật mà không chạy, hoặc đang chạy mà thiếu định danh, là FAIL kèm gợi ý xem `journalctl`. Mỗi lệnh dò âm thanh (`wpctl`, `pactl`) chạy ở helper qua `crates/liva-cup-bridge/src/health.rs#run_command_bounded` (hạn 1,5 s mỗi lệnh; hằng `AUDIO_PROBE_CMD_TIMEOUT` 3 s cho đường gọi trực tiếp): lệnh treo thì bị giết và mục đó báo "không đo được (quá hạn)" thay vì làm `--health` treo theo. Không bao giờ in bí mật hay token *(KA82 / N91, LA15)*.
 - **Bộ phân tích & chế độ lệnh tiếng Việt ngoại tuyến (`crates/liva-cup-bridge/src/offline_command.rs`, `crates/liva-cup-bridge/src/offline_mode.rs`):** **[MỘT PHẦN — cầu nối và sidecar `liva-cup-asr` đã nối, chờ nghiệm thu trên Pi 5]** *(N44 / K89, K106, K109 Phương án A, K252, KA71)*:
   - Bộ phân tích thuần Rust, tất định (`crates/liva-cup-bridge/src/offline_command.rs#parse_offline_command`, `crates/liva-cup-bridge/src/offline_command.rs#OfflineCommand`) chuẩn hoá chuỗi tiếng Việt (hoa/thường, có dấu/không dấu/NFD/lỗi dấu nhẹ, bỏ từ đệm lịch sự, đọc chữ số và số bằng chữ gồm `"mốt"`, `"tư"`, `"lăm"`, `"linh"`, `"lẻ"`, `"chục"`, `"hăm"`, `"rưỡi"`, `"nửa tiếng"`) và phân tích 3 nhóm lệnh: hỏi giờ (`GetTime`), chỉnh âm lượng loa (`VolumeCommand`, biên `0..=100`), hẹn giờ cục bộ (`TimerCommand`, biên `5 s..=24 h`), trả `None` với câu mơ hồ/ngoài phạm vi. Hai ngoại lệ còn dấu được giữ thành token riêng trước khi bỏ dấu (`crates/liva-cup-bridge/src/offline_command.rs#normalize_to_tokens`): `"sáu"` và `"mốt"`.
@@ -174,7 +183,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 - `lan_discovery.rs`: tự dò máy chủ LIVA trên LAN khi đổi IP (K195) — từ chối ứng viên sai vân tay với 0 byte ứng dụng/token, đóng TLS `close_notify` sạch với máy chủ khớp vân tay, chặn loopback/public/link-local ở production, tách nhánh `Tier1Only` (`ECONNREFUSED`) vs `Tier1ThenFullSubnet` (`timeout`/`EHOSTUNREACH`), tự nối lại + cập nhật nguyên tử `paired_server.json`, không dò khi `UnpairedByServer`. **[OK]**
 - `led_state_consistency.rs`: nhất quán trạng thái LED giữa `STATE`, `cup_set_led`, và ưu tiên `mic_muted`. **[OK]**
 - `mcp_server.rs`: 5 công cụ MCP, thay đồ và nhớ bộ đang mặc qua lần chạy lại, uỷ quyền `UiMcpBroker`, kẹp sáng WLED, khoá cứng `cup_take_photo` ở v1, giới hạn đồng thời. **[OK]**
-- `mute_button.rs`: chống rung `MuteDebouncer`, chặn khung `MIC_IN`, lưu/đọc `mic_mute_state.json`, WLED đỏ tĩnh. **[OK]**
+- `mute_button.rs`: chống rung `MuteDebouncer`, chặn khung `MIC_IN`, lưu/đọc `mic_mute_state.json`, WLED đỏ tĩnh, thử lại ghi nền giá trị mới nhất khi ghi lỗi và fail-closed khi `state_dir` không ghi được hoặc tệp hỏng (N90, dùng `MockMuteStore`). **[OK]**
 - `offline_command_grammar.rs`: bộ dữ liệu 1511 câu ngữ pháp Vosk K105/K106 (`tests/data/vosk_ngu_phap_mong_doi.jsonl`), 12 câu bẫy K105, 24 chốt chặn mơ hồ K106 và 60 câu ngoài miền. **[OK]**
 - `offline_mode_sidecar.rs`: sidecar ASR giả qua stdin/stdout kiểm mặc định TẮT, đủ 3 nhóm lệnh (`GetTime`, `Volume` kẹp `0..=100`, `Timer`), câu ngoài miền không làm gì, từ chối fail-closed khi sai SHA-256 thư mục model, dừng & thu hồi PID thật khi `MicMuteState::Muted` hoặc PC nối lại (`Connected`, có drain lệnh đang chạy ≤ 3 s), hẹn giờ cục bộ tiếp tục kêu sau khi PC nối lại (K252), và kiểm tự hồi có trần + xả PCM cũ + lỗi băm không thử lại + dòng JSON tách đôi giữa các khung PCM + CLI `--offline-asr-min-confidence` (KA90). **[OK]**
 - `offline_model_sha_cli.rs`: kiểm cờ `--print-offline-model-sha256` trả đúng SHA-256 theo thuật toán cầu nối và từ chối đường dẫn lỗi (KA71). **[OK]**
@@ -187,7 +196,7 @@ Trên Raspberry Pi không có OS keystore phần cứng mặc định, nên `cra
 
 - **WLED loopback (`SEC-CUP-01`):** đã đóng ở `M43` — production chặn tuyệt đối `127.0.0.0/8`, `::1`, `localhost` và cấm `*.local` phân giải về loopback.
 - **Phần cứng Pi 5 & GPIO thật:** `LinuxGpioButtonReader` và unit systemd duy nhất (`deploy/cup/liva-cup-bridge.service`, đã gỡ bản sao cũ trùng lặp trong `crates/liva-cup-bridge/deploy/` ở `SEC-CUP-02`) mới được kiểm bằng mock/container; chờ nghiệm thu trên phần cứng Pi 5 + màn DFR1262 + vòng LED ESP32 thật (xem `deploy/cup/RUNBOOK.md`).
-- **Không có nút bật lại mic từ xa:** theo nguyên tắc riêng tư, trạng thái `mic_muted` chỉ đổi bằng nút vật lý trên đế cốc; đồng bộ chỉ-đọc trạng thái `mic_muted` ngược lên LIVA Dashboard nằm ở đợt mở rộng tiếp theo.
+- **Không có nút bật lại mic từ xa:** theo nguyên tắc riêng tư, trạng thái `mic_muted` chỉ đổi bằng nút vật lý trên đế cốc. Đồng bộ chỉ-đọc trạng thái `mic_muted` lên lõi LIVA đã có qua khung `0x22 MIC_STATUS` khi hai phía quảng bá `CAPABILITY_MIC_STATUS` (`mic_status_v1`, M38); cầu nối không nhận lệnh bật/tắt mic ngược từ PC.
 - **`cup_take_photo`:** tắt cứng ở v1 (`camera_tool_enabled = false`).
 
 ## Liên quan
