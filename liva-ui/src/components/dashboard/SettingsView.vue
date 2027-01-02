@@ -225,7 +225,7 @@ interface MemoryResetPreview {
     expiresAtMs?: number;
     requiredPhrase?: string;
     preserveUserEdited: boolean;
-    tableCount: number;
+    tableCount: number | null;
     totalRows: number;
     factsUserEdited: number;
     counts?: Record<string, number>;
@@ -492,7 +492,9 @@ const startResetTimeout = () => {
             isResetting.value = false;
             const timeoutRaw = t('set_wipe_timeout');
             const msg = timeoutRaw === 'set_wipe_timeout'
-                ? 'Timeout — không nhận được phản hồi từ Lyra Core.'
+                ? (currentLang?.value === 'en-US'
+                    ? 'Timeout — no response received from Lyra Core.'
+                    : 'Timeout — không nhận được phản hồi từ Lyra Core.')
                 : timeoutRaw;
             resetResult.value = { success: false, error: msg };
             toast.error(msg);
@@ -513,18 +515,26 @@ const onMemoryResetResult = (payload: unknown) => {
     if (res.dryRun === true || res.phase === 'preview') {
         isLoadingResetPreview.value = false;
         if (res.success && res.confirmationToken) {
+            const realTableCount =
+                typeof res.tableCount === 'number' && Number.isFinite(res.tableCount)
+                    ? res.tableCount
+                    : res.counts
+                        ? Object.keys(res.counts).length
+                        : null;
             resetPreview.value = {
                 confirmationToken: res.confirmationToken,
                 expiresAtMs: res.expiresAtMs,
                 requiredPhrase: res.requiredPhrase,
                 preserveUserEdited: Boolean(res.preserveUserEdited),
-                tableCount: res.tableCount ?? 28,
+                tableCount: realTableCount,
                 totalRows: res.totalRows ?? 0,
                 factsUserEdited: res.factsUserEdited ?? 0,
                 counts: res.counts,
             };
         } else {
-            const errMsg = res.error || 'Không lấy được số liệu xem trước từ lõi.';
+            const errMsg = res.error || (currentLang?.value === 'en-US'
+                ? 'Could not load preview statistics from core.'
+                : 'Không lấy được số liệu xem trước từ lõi.');
             resetResult.value = { success: false, error: errMsg };
             toast.error(t('set_wipe_error', { error: errMsg }));
         }
@@ -547,7 +557,9 @@ const handleResetDisconnected = () => {
     onMemoryResetResult({
         success: false,
         error: disconnectedRaw === 'set_wipe_disconnected'
-            ? 'Chưa kết nối tới Lyra Core. Vui lòng thử lại trong ứng dụng desktop.'
+            ? (currentLang?.value === 'en-US'
+                ? 'Not connected to Lyra Core. Please try again in the desktop app.'
+                : 'Chưa kết nối tới Lyra Core. Vui lòng thử lại trong ứng dụng desktop.')
             : disconnectedRaw,
     });
 };
@@ -887,8 +899,8 @@ const cancelReset = () => {
                 <p class="text-xs text-gray-400">
                     {{
                         currentLang === 'vi-VN'
-                            ? 'Mở lại màn tải mô hình để đổi gói (minimal / full), kiểm tra file còn thiếu hoặc tải bổ sung.'
-                            : 'Reopen the model downloader to switch profiles (minimal / full), check missing files, or download optional packages.'
+                            ? 'Mở lại màn tải mô hình để đổi gói (Cơ bản / Đầy đủ), kiểm tra tệp còn thiếu hoặc tải bổ sung.'
+                            : 'Reopen the model downloader to switch packages (Basic / Full), check missing files, or download optional packages.'
                     }}
                 </p>
             </div>
@@ -1048,7 +1060,7 @@ const cancelReset = () => {
                 {{
                   t('set_wipe_preview_summary', {
                     rows: String(resetPreview.totalRows),
-                    tables: String(resetPreview.tableCount),
+                    tables: resetPreview.tableCount === null ? '--' : String(resetPreview.tableCount),
                   })
                 }}
               </p>

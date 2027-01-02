@@ -5,6 +5,7 @@ export interface PrivacyNetworkItem {
   targetKey: string;
   defaultStatus: 'off' | 'on_demand' | 'local_only';
   statusKey: string;
+  plainKey: string;
   dataKey: string;
   /** Các tên miền ngoài đã được đối chiếu trong mã nguồn / manifest (phục vụ kiểm tự động R6-9). */
   coveredHosts: readonly string[];
@@ -17,6 +18,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_models_target',
     defaultStatus: 'on_demand',
     statusKey: 'priv_status_on_demand',
+    plainKey: 'priv_net_models_plain',
     dataKey: 'priv_net_models_data',
     coveredHosts: ['huggingface.co', 'github.com', 'raw.githubusercontent.com'],
   },
@@ -26,6 +28,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_weather_target',
     defaultStatus: 'on_demand',
     statusKey: 'priv_status_on_demand',
+    plainKey: 'priv_net_weather_plain',
     dataKey: 'priv_net_weather_data',
     coveredHosts: ['geocoding-api.open-meteo.com', 'api.open-meteo.com'],
   },
@@ -35,6 +38,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_geo_target',
     defaultStatus: 'off',
     statusKey: 'priv_status_off',
+    plainKey: 'priv_net_geo_plain',
     dataKey: 'priv_net_geo_data',
     coveredHosts: ['ipwho.is'],
   },
@@ -44,6 +48,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_telegram_target',
     defaultStatus: 'off',
     statusKey: 'priv_status_off',
+    plainKey: 'priv_net_telegram_plain',
     dataKey: 'priv_net_telegram_data',
     coveredHosts: ['api.telegram.org'],
   },
@@ -53,6 +58,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_mcp_target',
     defaultStatus: 'off',
     statusKey: 'priv_status_off',
+    plainKey: 'priv_net_mcp_plain',
     dataKey: 'priv_net_mcp_data',
     coveredHosts: [],
   },
@@ -62,6 +68,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_openai_target',
     defaultStatus: 'off',
     statusKey: 'priv_status_off',
+    plainKey: 'priv_net_openai_plain',
     dataKey: 'priv_net_openai_data',
     coveredHosts: [],
   },
@@ -71,6 +78,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_cup_target',
     defaultStatus: 'off',
     statusKey: 'priv_status_off',
+    plainKey: 'priv_net_cup_plain',
     dataKey: 'priv_net_cup_data',
     coveredHosts: [],
   },
@@ -80,6 +88,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_messenger_target',
     defaultStatus: 'off',
     statusKey: 'priv_status_off',
+    plainKey: 'priv_net_messenger_plain',
     dataKey: 'priv_net_messenger_data',
     coveredHosts: ['www.messenger.com'],
   },
@@ -89,6 +98,7 @@ export const PRIVACY_NETWORK_ITEMS: readonly PrivacyNetworkItem[] = [
     targetKey: 'priv_net_cloud_target',
     defaultStatus: 'local_only',
     statusKey: 'priv_status_local_only',
+    plainKey: 'priv_net_cloud_plain',
     dataKey: 'priv_net_cloud_data',
     coveredHosts: [],
   },
@@ -152,13 +162,12 @@ const badgeClassFor = (status: PrivacyNetworkItem['defaultStatus']): string => {
       <p class="priv-block-desc">{{ t('priv_net_intro') }}</p>
 
       <div class="priv-table-wrap">
-        <table class="priv-table">
+        <table class="priv-table priv-table-plain" data-testid="privacy-network-plain-table">
           <thead>
             <tr>
               <th scope="col">{{ t('priv_col_feature') }}</th>
-              <th scope="col">{{ t('priv_col_target') }}</th>
               <th scope="col">{{ t('priv_col_default') }}</th>
-              <th scope="col">{{ t('priv_col_data') }}</th>
+              <th scope="col">{{ t('priv_col_plain') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -168,17 +177,43 @@ const badgeClassFor = (status: PrivacyNetworkItem['defaultStatus']): string => {
               :data-testid="`privacy-net-${item.id}`"
             >
               <td class="priv-cell-name">{{ t(item.nameKey) }}</td>
-              <td class="priv-cell-target"><code>{{ t(item.targetKey) }}</code></td>
               <td>
                 <span :class="badgeClassFor(item.defaultStatus)">
                   {{ t(item.statusKey) }}
                 </span>
               </td>
-              <td class="priv-cell-data">{{ t(item.dataKey) }}</td>
+              <td class="priv-cell-data">{{ t(item.plainKey) }}</td>
             </tr>
           </tbody>
         </table>
       </div>
+
+      <details class="priv-tech-details" data-testid="privacy-network-tech-details">
+        <summary class="priv-tech-summary">{{ t('priv_net_tech_summary') }}</summary>
+        <div class="priv-table-wrap priv-tech-table-wrap">
+          <table class="priv-table priv-table-tech">
+            <thead>
+              <tr>
+                <th scope="col">{{ t('priv_col_feature') }}</th>
+                <th scope="col">{{ t('priv_col_target') }}</th>
+                <th scope="col">{{ t('priv_col_data') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="item in PRIVACY_NETWORK_ITEMS"
+                :key="`tech-${item.id}`"
+                :data-testid="`privacy-net-tech-${item.id}`"
+              >
+                <td class="priv-cell-name">{{ t(item.nameKey) }}</td>
+                <td class="priv-cell-target"><code>{{ t(item.targetKey) }}</code></td>
+                <td class="priv-cell-data">{{ t(item.dataKey) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+
       <p class="priv-footnote">{{ t('priv_net_loopback_note') }}</p>
     </div>
 
@@ -353,6 +388,30 @@ const badgeClassFor = (status: PrivacyNetworkItem['defaultStatus']): string => {
 .priv-cell-data {
   color: var(--text-muted, #cbd5e1);
   line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.priv-tech-details {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.28);
+  padding: 0.55rem 0.75rem;
+}
+
+.priv-tech-summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary, #cbd5e1);
+  user-select: none;
+}
+
+.priv-tech-summary:hover {
+  color: var(--text-primary, #f1f5f9);
+}
+
+.priv-tech-table-wrap {
+  margin-top: 0.6rem;
 }
 
 .priv-badge {

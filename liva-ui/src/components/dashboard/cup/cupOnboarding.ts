@@ -77,15 +77,17 @@ export function diagnoseCupNetwork(
   status: CupStatus | null,
   translate?: CupDiagTranslateFn,
 ): CupNetworkDiagnostic {
+  const t: CupDiagTranslateFn = translate ?? useI18n().t;
+
   if (!status) {
     return {
       kind: 'unknown',
       severity: 'error',
-      headline: 'Chưa đọc được trạng thái mạng Body Link từ lõi.',
-      detail: 'Không nhận được phản hồi cup:status từ LIVA Core.',
+      headline: t('cup_diag_unknown_headline'),
+      detail: t('cup_diag_unknown_detail'),
       fixSteps: [
-        'Đảm bảo LIVA Core đang chạy ở nền.',
-        'Nhấn "Kiểm tra lại" để đọc trạng thái mới nhất.',
+        t('cup_diag_unknown_fix1'),
+        t('cup_diag_unknown_fix2'),
       ],
       canProceed: false,
     };
@@ -95,11 +97,11 @@ export function diagnoseCupNetwork(
     return {
       kind: 'disabled',
       severity: 'error',
-      headline: 'Tính năng Cốc đang tắt — chưa thể kiểm tra mạng LAN.',
-      detail: 'Hãy hoàn tất Bước 1 để bật máy chủ Body Link trước.',
+      headline: t('cup_diag_disabled_headline'),
+      detail: t('cup_diag_disabled_detail'),
       fixSteps: [
-        'Đặt LIVA_CUP_ENABLE=true và LIVA_CUP_BIND=lan:9443.',
-        'Khởi động lại Lyra rồi quay lại kiểm tra mạng.',
+        t('cup_diag_disabled_fix1'),
+        t('cup_diag_disabled_fix2'),
       ],
       canProceed: false,
     };
@@ -119,11 +121,11 @@ export function diagnoseCupNetwork(
       return {
         kind: 'uac_cancelled',
         severity: 'error',
-        headline: 'Chưa cấp quy tắc Windows Firewall cho mạng Private (UAC bị huỷ hoặc thiếu quyền).',
+        headline: t('cup_diag_uac_headline'),
         detail: errRaw,
         fixSteps: [
-          'Bật lại tính năng Cốc và bấm "Yes" khi hộp thoại UAC hỏi tạo quy tắc "LIVA Body Link (Private LAN)" (chỉ profile=private, remoteip=localsubnet, edge=no).',
-          'Hoặc mở PowerShell/Terminal bằng quyền Administrator để chạy lệnh netsh được lõi gợi ý, sau đó nhấn "Kiểm tra lại".',
+          t('cup_diag_uac_fix1'),
+          t('cup_diag_uac_fix2'),
         ],
         canProceed: false,
       };
@@ -137,11 +139,11 @@ export function diagnoseCupNetwork(
       return {
         kind: 'wildcard_rejected',
         severity: 'error',
-        headline: 'Địa chỉ bind 0.0.0.0 bị chặn theo chính sách an toàn Private-only (C22).',
+        headline: t('cup_diag_wildcard_rej_headline'),
         detail: errRaw,
         fixSteps: [
-          'Đổi LIVA_CUP_BIND thành lan:9443 (tự chọn card Wi-Fi Private) hoặc IP LAN Private cụ thể (VD: 192.168.1.42:9443).',
-          'Khởi động lại Lyra và nhấn "Kiểm tra lại".',
+          t('cup_diag_wildcard_rej_fix1'),
+          t('cup_diag_wildcard_rej_fix2'),
         ],
         canProceed: false,
       };
@@ -155,13 +157,13 @@ export function diagnoseCupNetwork(
       return {
         kind: 'public_network',
         severity: 'error',
-        headline: 'Mạng Wi-Fi hiện tại đang ở chế độ Public — LIVA từ chối mở cổng LAN.',
+        headline: t('cup_diag_public_headline'),
         detail: errRaw,
         fixSteps: [
-          'Mở Windows Settings → Network & internet → Wi-Fi (hoặc Ethernet).',
-          'Chọn mạng Wi-Fi gia đình đang kết nối.',
-          'Ở mục "Network profile type", đổi từ Public sang Private network.',
-          'Khởi động lại Lyra rồi nhấn "Kiểm tra lại".',
+          t('cup_diag_public_fix1'),
+          t('cup_diag_public_fix2'),
+          t('cup_diag_public_fix3'),
+          t('cup_diag_public_fix4'),
         ],
         canProceed: false,
       };
@@ -175,11 +177,11 @@ export function diagnoseCupNetwork(
       return {
         kind: 'ambiguous_private',
         severity: 'error',
-        headline: 'Phát hiện nhiều giao diện mạng Private cùng hoạt động.',
+        headline: t('cup_diag_ambiguous_headline'),
         detail: errRaw,
         fixSteps: [
-          'Xem danh sách IP trong thông báo lỗi và chọn đúng IP cùng mạng Wi-Fi với Cốc.',
-          'Đặt LIVA_CUP_BIND=<ip-lan-cua-ban>:9443 rồi khởi động lại Lyra.',
+          t('cup_diag_ambiguous_fix1'),
+          t('cup_diag_ambiguous_fix2'),
         ],
         canProceed: false,
       };
@@ -188,12 +190,12 @@ export function diagnoseCupNetwork(
     return {
       kind: 'startup_error',
       severity: 'error',
-      headline: 'Máy chủ Body Link gặp lỗi khởi động mạng.',
+      headline: t('cup_diag_startup_headline'),
       detail: errRaw,
       fixSteps: [
-        'Kiểm tra cổng TCP 9443 không bị ứng dụng khác chiếm.',
-        'Đảm bảo LIVA_CUP_BIND=lan:9443 và mạng Wi-Fi đang ở chế độ Private.',
-        'Khởi động lại Lyra rồi nhấn "Kiểm tra lại".',
+        t('cup_diag_startup_fix1'),
+        t('cup_diag_startup_fix2'),
+        t('cup_diag_startup_fix3'),
       ],
       canProceed: false,
     };
@@ -203,11 +205,11 @@ export function diagnoseCupNetwork(
     return {
       kind: 'startup_error',
       severity: 'error',
-      headline: 'Máy chủ Body Link chưa chạy.',
-      detail: 'Tính năng Cốc đã bật nhưng máy chủ chưa lắng nghe kết nối.',
+      headline: t('cup_diag_not_running_headline'),
+      detail: t('cup_diag_not_running_detail'),
       fixSteps: [
-        'Khởi động lại Lyra để khởi tạo máy chủ Body Link.',
-        'Nhấn "Kiểm tra lại" sau khi lõi sẵn sàng.',
+        t('cup_diag_not_running_fix1'),
+        t('cup_diag_not_running_fix2'),
       ],
       canProceed: false,
     };
@@ -217,12 +219,11 @@ export function diagnoseCupNetwork(
     return {
       kind: 'loopback_only',
       severity: 'warning',
-      headline: `Đang chỉ lắng nghe nội bộ (${status.bindAddr}) — Cốc qua Wi-Fi chưa nối được.`,
-      detail:
-        'Chế độ mặc định 127.0.0.1 chỉ dùng để thử mô phỏng trên cùng máy tính. Để kết nối Cốc thật qua Wi-Fi nhà, cần chế độ LAN Private.',
+      headline: t('cup_diag_loopback_headline', { addr: status.bindAddr ?? '' }),
+      detail: t('cup_diag_loopback_detail'),
       fixSteps: [
-        'Đổi mạng Wi-Fi nhà sang chế độ Private trong Windows Settings → Network & internet → Wi-Fi → Network profile type.',
-        'Đặt LIVA_CUP_BIND=lan:9443 rồi khởi động lại Lyra để mở cổng chỉ trên mạng LAN Private.',
+        t('cup_diag_loopback_fix1'),
+        t('cup_diag_loopback_fix2'),
       ],
       canProceed: true,
     };
@@ -232,15 +233,13 @@ export function diagnoseCupNetwork(
     return {
       kind: 'private_lan_ready',
       severity: 'ok',
-      headline: `Mạng LAN Private đã sẵn sàng (${status.bindAddr}).`,
-      detail:
-        'Máy chủ Body Link đang lắng nghe trên địa chỉ LAN Private và được bảo vệ bằng TLS 1.3 + quy tắc tường lửa Private.',
+      headline: t('cup_diag_private_ready_headline', { addr: status.bindAddr ?? '' }),
+      detail: t('cup_diag_private_ready_detail'),
       fixSteps: [],
       canProceed: true,
     };
   }
 
-  const t: CupDiagTranslateFn = translate ?? useI18n().t;
   const trimmedAddr = (status.bindAddr ?? '').trim();
 
   if (!trimmedAddr) {

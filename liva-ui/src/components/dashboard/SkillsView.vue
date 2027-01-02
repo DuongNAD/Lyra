@@ -252,7 +252,7 @@ const dispatchSkillMutation = async (
     } else {
       const sent = gateway.sendMsg(command, payload);
       if (sent === false) {
-        throw new Error("Chưa kết nối tới Lyra Core.");
+        throw new Error(t("err_core_disconnected"));
       }
     }
     gateway.sendMsg("get_skills_list");

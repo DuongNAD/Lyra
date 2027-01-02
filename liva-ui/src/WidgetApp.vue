@@ -269,6 +269,14 @@ const pipelineErrorKind = voice.pipelineErrorKind;
 const showDiagnostics = ref(false);
 const isListening = computed(() => voice.state.value === 'ACTIVE');
 const isCupRouteActive = computed(() => voice.voiceRoute?.value === 'cup');
+const micLevelReadout = computed(() => {
+  if (voice.state.value === 'OFF') return t('wg_diag_mic_off');
+  const raw =
+    typeof volumeLevel?.value === 'number' && Number.isFinite(volumeLevel.value)
+      ? volumeLevel.value
+      : 0;
+  return `${Math.round(Math.max(0, Math.min(1, raw)) * 100)}%`;
+});
 const isSpeaking = ref(false);
 
 // Silence TS unused variable check for diagnosticsPanelRef (used in Vue template ref)
@@ -1320,7 +1328,7 @@ const startToolPresentation = (payload: GatewayPayload) => {
   toolPanel.value = {
     tool,
     state: 'loading',
-    payload: { label: payload.label || `Đang dùng ${tool}…` },
+    payload: { label: payload.label || t('wg_tool_running', { tool }) },
   };
 
   nextTick(() => {
@@ -1338,7 +1346,7 @@ const startToolPresentation = (payload: GatewayPayload) => {
     toolPanel.value = {
       tool,
       state: 'error',
-      payload: { message: 'Công cụ không phản hồi sau 30 giây.' },
+      payload: { message: t('wg_tool_timeout') },
     };
     endToolPresentation('error');
   }, TOOL_PRESENTATION_TIMEOUT_MS);
@@ -1355,7 +1363,7 @@ const finishToolPresentation = (payload: GatewayPayload) => {
   toolPanel.value = {
     tool: payload.tool,
     state: 'error',
-    payload: { message: payload.reason || 'Công cụ không hoàn tất.' },
+    payload: { message: payload.reason || t('wg_tool_failed') },
   };
   endToolPresentation('error');
 };
@@ -2069,7 +2077,7 @@ onDeactivated(() => {
       >
         <div class="flex justify-between items-center border-b border-white/10 pb-2">
           <strong class="text-purple-400 font-semibold tracking-wide flex items-center gap-1.5">
-            Lyra WAKE DIAGNOSTICS
+            {{ t('wg_diag_title') }}
           </strong>
           <span
             class="px-2 py-0.5 rounded-full text-[10px] uppercase font-bold tracking-wider"
@@ -2100,39 +2108,39 @@ onDeactivated(() => {
           "
         >
           <strong>{{
-            pipelineErrorKind === 'failure' ? 'Lỗi thiết bị âm thanh:' : 'Chưa nghe được:'
+            pipelineErrorKind === 'failure' ? t('wg_diag_err_audio') : t('wg_diag_err_unheard')
           }}</strong>
           {{ pipelineError }}
           <div class="mt-1 opacity-80 text-[9px]">
             <template v-if="pipelineErrorKind === 'permission'">
-              Cấp quyền Micro trong Windows Settings → Privacy → Microphone (và trong trình duyệt),
-              rồi bật lại mic. Trình duyệt nhúng của các công cụ dev thường chặn cứng quyền này — mở
-              Lyra bằng trình duyệt thường hoặc app desktop để dùng giọng nói.
+              {{ t('wg_diag_hint_permission') }}
             </template>
             <template v-else-if="pipelineErrorKind === 'no-device'">
-              Cắm micro vào rồi bật lại mic.
+              {{ t('wg_diag_hint_no_device') }}
             </template>
             <template v-else-if="pipelineErrorKind === 'busy'">
-              Đóng ứng dụng đang giữ micro (Zoom, Teams, OBS…) rồi bật lại mic.
+              {{ t('wg_diag_hint_busy') }}
             </template>
             <template v-else-if="pipelineErrorKind === 'unsupported'">
-              Mở Lyra bằng app desktop hoặc một trình duyệt hỗ trợ thu âm.
+              {{ t('wg_diag_hint_unsupported') }}
             </template>
             <template v-else>
-              Kiểm tra quyền Micro trong Windows Settings → Privacy → Microphone, hoặc trong cài đặt
-              trình duyệt.
+              {{ t('wg_diag_hint_other') }}
             </template>
             <span v-if="pipelineErrorKind !== 'failure'">
-              Mọi thứ khác của Lyra vẫn chạy bình thường.</span
+              {{ ' ' + t('wg_diag_hint_rest_ok') }}</span
             >
           </div>
         </div>
 
-        <!-- Mic Volume Meter -->
+        <!-- Mic Volume Meter (KD40: đọc mức RMS thật từ AnalyserNode, không dùng nhãn tốc độ khung hình tĩnh) -->
         <div class="flex flex-col gap-1.5">
           <div class="flex justify-between text-slate-400">
-            <span>Microphone Level (RMS)</span>
-            <span class="font-mono text-[10px] text-blue-400">Live 60 FPS</span>
+            <span>{{ t('wg_diag_mic_level') }}</span>
+            <span
+              data-testid="diag-mic-level-readout"
+              class="font-mono text-[10px] text-blue-400"
+            >{{ micLevelReadout }}</span>
           </div>
           <div
             class="h-2 w-full bg-black/40 rounded-full overflow-hidden border border-white/5 relative"
@@ -2157,29 +2165,29 @@ onDeactivated(() => {
           <strong>
             {{
               wakeProbeFeedback.outcome === 'accepted'
-                ? 'Đã nhận “Hey Liva”'
-                : 'Đã nghe nhưng chưa khớp'
+                ? t('wg_diag_wake_accepted')
+                : t('wg_diag_wake_rejected')
             }}
           </strong>
           <div class="mt-1 opacity-90">
-            Điểm:
+            {{ t('wg_diag_score_label') }}
             <b>{{
               wakeProbeFeedback.score === null
-                ? 'không có'
+                ? t('wg_diag_score_none')
                 : `${(wakeProbeFeedback.score * 100).toFixed(1)}%`
             }}</b>
             <template v-if="wakeProbeFeedback.transcript">
-              · Core nghe: “{{ wakeProbeFeedback.transcript }}”
+              · {{ t('wg_diag_heard_prefix') }} “{{ wakeProbeFeedback.transcript }}”
             </template>
-            <template v-else> · STT không ra chữ; classifier quyết định theo điểm. </template>
+            <template v-else> · {{ t('wg_diag_no_transcript') }} </template>
           </div>
         </div>
 
         <!-- Kết quả xác minh cụm đánh thức (core trả về, không phải điểm model) -->
         <div class="flex flex-col gap-1.5">
           <div class="flex justify-between text-slate-400">
-            <span>Câu gọi duy nhất: “Hey Liva”</span>
-            <span class="font-mono text-[10px] text-purple-400">core STT</span>
+            <span>{{ t('wg_diag_wake_phrase') }}</span>
+            <span class="font-mono text-[10px] text-purple-400">{{ t('wg_diag_wake_source') }}</span>
           </div>
           <div
             class="h-2 w-full bg-black/40 rounded-full overflow-hidden border border-white/5 relative"
@@ -2194,7 +2202,7 @@ onDeactivated(() => {
         <!-- Sàn RMS của bộ cắt câu -->
         <div class="flex flex-col gap-1.5 bg-white/5 p-2.5 rounded-xl border border-white/5">
           <div class="flex justify-between items-center">
-            <span class="text-slate-300">Sàn tiếng nói (RMS)</span>
+            <span class="text-slate-300">{{ t('wg_diag_rms_floor') }}</span>
             <span class="font-mono font-bold text-purple-300">{{
               wakeWordThreshold.toFixed(3)
             }}</span>
@@ -2209,8 +2217,7 @@ onDeactivated(() => {
             class="w-full accent-purple-500 cursor-pointer h-1.5 bg-black/30 rounded-lg appearance-none"
           />
           <p class="text-[10px] text-slate-400 leading-normal mt-0.5">
-            Đây chỉ là cổng "có ai đang nói không" để cắt câu; nội dung do core nghe lại và quyết
-            định. Hạ xuống nếu mic yếu, nâng lên nếu phòng ồn khiến nó gửi đi quá nhiều.
+            {{ t('wg_diag_rms_floor_hint') }}
           </p>
         </div>
 
@@ -2220,14 +2227,13 @@ onDeactivated(() => {
             @click="forceTriggerWakeWord"
             class="flex-1 py-1.5 px-3 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/30 text-[11px] font-semibold text-purple-200 transition-all active:scale-95 flex items-center justify-center gap-1.5"
           >
-            Force Trigger
+            {{ t('wg_diag_force_trigger') }}
           </button>
         </div>
 
         <!-- Architecture info -->
         <div class="text-[10px] text-slate-500 leading-relaxed border-t border-white/5 pt-2">
-          Model chạy local offline trong Rust core; âm thanh chỉ đi qua Tauri IPC nội bộ, không
-          gửi lên cloud.
+          {{ t('wg_diag_arch_note') }}
         </div>
       </div>
 

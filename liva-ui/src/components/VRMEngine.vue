@@ -1144,7 +1144,7 @@ defineExpose({
       class="camera-toggle"
       :class="{ active: isCameraOn }"
       @click="toggleCamera"
-      :title="isCameraOn ? 'Tắt Camera' : 'Bật Camera (Face Tracking)'"
+      :title="isCameraOn ? t('vrm_cam_off') : t('vrm_cam_on')"
     >
       {{ isCameraOn ? '👁️' : '👁️‍🗨️' }}
     </button>

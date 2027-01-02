@@ -255,7 +255,7 @@ watch(
           data-test="cup-onboarding-toggle"
           @click="toggleOnboarding"
         >
-          {{ isOnboardingVisible ? 'Ẩn hướng dẫn' : 'Thiết lập lần đầu' }}
+          {{ isOnboardingVisible ? t('cup_wiz_toggle_hide') : t('cup_wiz_toggle_show') }}
         </button>
         <button
           type="button"

@@ -31,14 +31,19 @@ const engineMode = computed(() => {
   const displayMode = mode.toUpperCase() === '2D' ? '2D' : mode.toUpperCase() === '3D' ? '3D' : mode;
   return t('status_engine_mode', { mode: displayMode });
 });
-const latency = computed<number>(() => {
-  if (!gateway.isConnected.value) return 0;
-  const status = gateway.systemStatus.value;
-  return Number(('latencyMs' in (status ?? {}) ? (status as Record<string, unknown>).latencyMs : 0) ?? 0);
+// KD40: chỉ hiện độ trễ khi lõi thật sự trả về số đo hữu hạn (không bịa 0ms khi chưa đo hoặc mất kết nối).
+const latency = computed<number | null>(() => {
+  if (!gateway.isConnected.value) return null;
+  const status = gateway.systemStatus.value as Record<string, unknown> | null | undefined;
+  if (!status || !('latencyMs' in status)) return null;
+  const raw = status.latencyMs;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null;
+  return raw;
 });
 
 const latencyColor = computed(() => {
   const ms = latency.value;
+  if (ms === null) return 'var(--text-muted)';
   if (ms <= 80) return 'var(--color-success)';
   if (ms <= 150) return '#84cc16'; // lime
   if (ms <= 300) return 'var(--color-warning)';
@@ -72,14 +77,16 @@ const latencyColor = computed(() => {
         <span class="status-text">{{ engineMode }}</span>
       </div>
 
-      <span class="status-divider">│</span>
+      <!-- Latency (chỉ hiện khi có số đo thật từ lõi) -->
+      <template v-if="latency !== null">
+        <span class="status-divider">│</span>
 
-      <!-- Latency -->
-      <div class="status-item">
-        <span class="status-text latency-badge" :style="{ color: latencyColor, borderColor: latencyColor + '33' }">
-          {{ latency }}ms
-        </span>
-      </div>
+        <div class="status-item">
+          <span class="status-text latency-badge" :style="{ color: latencyColor, borderColor: latencyColor + '33' }">
+            {{ latency }}ms
+          </span>
+        </div>
+      </template>
     </div>
   </footer>
 </template>

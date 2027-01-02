@@ -75,7 +75,9 @@ const triggerConsolidation = async () => {
   const sent = gateway.sendMsg("consolidate_memory", { force: true });
   if (sent === false) {
     isConsolidating.value = false;
-    consolidateError.value = t("mem_consolidate_err", { error: "Chưa kết nối tới Lyra Core." });
+    consolidateError.value = t("mem_consolidate_err", {
+      error: currentLang?.value === "en-US" ? "Not connected to Lyra Core." : "Chưa kết nối tới Lyra Core.",
+    });
     return;
   }
   if (consolidateTimer) clearTimeout(consolidateTimer);

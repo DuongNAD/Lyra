@@ -24,23 +24,23 @@ import { logger } from "../../utils/logger";
 
 const gateway = useGateway();
 const { t, currentLang } = useI18n();
+const isVi = computed(() => currentLang?.value !== 'en-US');
 
 const formatModelSize = (raw: string): string => {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return '';
   if (/^\d+$/.test(trimmed)) {
     const bytes = Number(trimmed);
-    const isVi = currentLang?.value !== 'en-US';
     if (bytes >= 1024 * 1024) {
       const mb = (bytes / (1024 * 1024)).toFixed(1);
-      return `${isVi ? mb.replace('.', ',') : mb} MB`;
+      return `${isVi.value ? mb.replace('.', ',') : mb} MB`;
     }
     if (bytes >= 1024) {
       return `${Math.round(bytes / 1024)} KB`;
     }
     return `${bytes} B`;
   }
-  return currentLang?.value !== 'en-US' ? trimmed.replace(/(\d+)\.(\d+)/g, '$1,$2') : trimmed;
+  return isVi.value ? trimmed.replace(/(\d+)\.(\d+)/g, '$1,$2') : trimmed;
 };
 
 const engineMode = ref<EnginePreference>('auto');
@@ -134,7 +134,9 @@ const pushConfig = async (patch: Record<string, unknown>) => {
     const detail = e instanceof Error ? e.message : String(e);
     logger.error('[AvatarGallery]', 'Config update failed', detail);
     syncFromGateway();
-    uploadError.value = `Không thể lưu cấu hình avatar: ${detail}`;
+    uploadError.value = isVi.value
+      ? `Không thể lưu cấu hình avatar: ${detail}`
+      : `Could not save avatar settings: ${detail}`;
   }
 };
 
@@ -177,7 +179,10 @@ const triggerFolderPick = async () => {
   let selected: string | string[] | null;
   try {
     const { open } = await import('@tauri-apps/plugin-dialog');
-    selected = await open({ directory: true, title: 'Chọn thư mục chứa model (.fbx/.vrm)' });
+    selected = await open({
+      directory: true,
+      title: isVi.value ? 'Chọn thư mục chứa model (.fbx/.vrm)' : 'Choose model folder (.fbx/.vrm)',
+    });
   } catch (e) {
     // Tauri dialog not available — show instruction
     logger.error('[AvatarGallery]', 'Folder import failed', e instanceof Error ? e.message : String(e));
@@ -201,7 +206,7 @@ const triggerFolderPick = async () => {
     } else {
       const sent = gateway.sendMsg('import_avatar_folder', { folderPath: selected });
       if (sent === false) {
-        throw new Error('Chưa kết nối tới Lyra Core.');
+        throw new Error(isVi.value ? 'Chưa kết nối tới Lyra Core.' : 'Not connected to Lyra Core.');
       }
       loadProgress.value = 80;
       // Wait a moment then refresh
@@ -215,7 +220,9 @@ const triggerFolderPick = async () => {
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     logger.error('[AvatarGallery]', 'Folder import IPC failed', detail);
-    selectFolderError.value = `Không thể nhập thư mục model: ${detail}`;
+    selectFolderError.value = isVi.value
+      ? `Không thể nhập thư mục model: ${detail}`
+      : `Could not import model folder: ${detail}`;
     isLoading.value = false;
     loadProgress.value = 0;
   }
@@ -223,10 +230,15 @@ const triggerFolderPick = async () => {
 
 const deleteModel = async (model: AvatarModelInfo) => {
   if (model.isActive) {
-    uploadError.value = 'Không thể xóa model đang được sử dụng!';
+    uploadError.value = isVi.value
+      ? 'Không thể xóa model đang được sử dụng!'
+      : 'Cannot delete the currently active model.';
     return;
   }
-  if (!confirm(`Bạn có chắc chắn muốn xóa model ${resolveModelLabel(model)}?`)) return;
+  const confirmMsg = isVi.value
+    ? `Bạn có chắc chắn muốn xóa model ${resolveModelLabel(model)}?`
+    : `Are you sure you want to delete model ${resolveModelLabel(model)}?`;
+  if (!confirm(confirmMsg)) return;
 
   isLoading.value = true;
   uploadError.value = '';
@@ -238,7 +250,7 @@ const deleteModel = async (model: AvatarModelInfo) => {
     } else {
       const sent = gateway.sendMsg('delete_avatar_model', { filename: model.filename });
       if (sent === false) {
-        throw new Error('Chưa kết nối tới Lyra Core.');
+        throw new Error(isVi.value ? 'Chưa kết nối tới Lyra Core.' : 'Not connected to Lyra Core.');
       }
       scheduleTimer(() => {
         gateway.sendMsg('get_avatar_models');
@@ -248,7 +260,9 @@ const deleteModel = async (model: AvatarModelInfo) => {
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     logger.error('[AvatarGallery]', 'Delete failed', detail);
-    uploadError.value = detail ? `Không thể xóa model. (${detail})` : 'Không thể xóa model.';
+    uploadError.value = isVi.value
+      ? (detail ? `Không thể xóa model. (${detail})` : 'Không thể xóa model.')
+      : (detail ? `Could not delete model. (${detail})` : 'Could not delete model.');
     isLoading.value = false;
   }
 };
