@@ -163,8 +163,10 @@ const onFileSelected = (e: Event) => {
 };
 
 const gateway = useGateway();
-const { t } = useI18n();
+const { t, currentLang } = useI18n();
 const toast = useToast();
+const formatDec = (v: number) =>
+  currentLang.value === 'en-US' ? String(v) : String(v).replace('.', ',');
 
 // Watch for external config updates (e.g. from backend on initial load)
 watch(() => gateway.configData.value, (newVal) => {
@@ -286,7 +288,7 @@ onMounted(() => {
 
       <div class="grid-2">
         <div class="form-group">
-          <label class="form-label" for="router-model">Router Model (Light)</label>
+          <label class="form-label" for="router-model">{{ t('ai_router_title') }}</label>
           <div class="input-with-btn">
             <input id="router-model" v-model="routerModel" class="input" placeholder="gemma-4..." />
             <button class="btn btn-secondary" @click="openModelPicker('router')" :title="t('ai_pick_gguf')" :aria-label="t('a11y_pick_router_model')">
@@ -297,9 +299,9 @@ onMounted(() => {
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="expert-model">Expert Model (Heavy)</label>
+          <label class="form-label" for="expert-model">{{ t('ai_expert_title') }}</label>
           <div class="input-with-btn">
-            <input id="expert-model" v-model="expertModel" class="input" placeholder="(optional)" />
+            <input id="expert-model" v-model="expertModel" class="input" :placeholder="t('ai_optional_ph')" />
             <button class="btn btn-secondary" @click="openModelPicker('expert')" :title="t('ai_pick_gguf')" :aria-label="t('a11y_pick_expert_model')">
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
             </button>
@@ -365,7 +367,7 @@ onMounted(() => {
               disabled
               aria-disabled="true"
             />
-            <span class="slider-value">{{ temperature }}</span>
+            <span class="slider-value">{{ formatDec(temperature) }}</span>
           </div>
           <span class="form-help">{{ t('ai_temp_hint') }}</span>
         </div>
@@ -389,7 +391,7 @@ onMounted(() => {
               disabled
               aria-disabled="true"
             />
-            <span class="slider-value">{{ topP }}</span>
+            <span class="slider-value">{{ formatDec(topP) }}</span>
           </div>
         </div>
       </div>
@@ -451,8 +453,8 @@ onMounted(() => {
             </div>
           </div>
           <div class="feature-status">
-            <span v-if="isFBX" class="badge badge-info">FBX Mixer</span>
-            <span v-else class="badge badge-success">Procedural</span>
+            <span v-if="isFBX" class="badge badge-info">{{ t('ai_idle_fbx') }}</span>
+            <span v-else class="badge badge-success">{{ t('ai_idle_vrm') }}</span>
           </div>
         </div>
       </div>

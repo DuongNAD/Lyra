@@ -588,7 +588,7 @@ describe("Dashboard Views", () => {
     expect(wrapper.get("[data-testid='preflight-report']").text()).toContain("Nhìn màn hình");
     expect(wrapper.get("[data-testid='preflight-report']").text()).toContain("build DEBUG");
     expect(wrapper.get("[data-testid='preflight-report']").text()).toContain("Cần cargo build --release");
-    expect(wrapper.get("[data-testid='preflight-report']").text()).toContain("Chưa cấu hình");
+    expect(wrapper.get("[data-testid='preflight-report']").text()).toContain("sys_pf_unconfigured");
   });
 
   it("should mount and exercise TaskManager.vue", async () => {

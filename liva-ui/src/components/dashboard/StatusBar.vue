@@ -19,16 +19,17 @@ const aiModel = computed<string>(() => {
   }
   const config = gateway.configData.value;
   if (config?.ai) {
-    return String(config.ai.routerModel || 'Loading...');
+    return String(config.ai.routerModel || t('status_loading'));
   }
-  return 'Loading...';
+  return t('status_loading');
 });
 const engineMode = computed(() => {
   const config = gateway.configData.value;
   const avatarConfig = config?.avatar;
   const mode = String(avatarConfig?.engineMode ?? 'auto');
   if (mode.toLowerCase() === 'auto') return t('engine_auto');
-  return `Engine: ${mode.toUpperCase() === '2D' ? '2D' : mode.toUpperCase() === '3D' ? '3D' : mode}`;
+  const displayMode = mode.toUpperCase() === '2D' ? '2D' : mode.toUpperCase() === '3D' ? '3D' : mode;
+  return t('status_engine_mode', { mode: displayMode });
 });
 const latency = computed<number>(() => {
   if (!gateway.isConnected.value) return 0;

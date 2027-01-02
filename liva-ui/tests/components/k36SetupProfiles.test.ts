@@ -169,10 +169,10 @@ describe("K36 SETUP-PROFILES (BL-32 / BL-33)", () => {
       expect(document.querySelectorAll('input[name="setup-profile"]').length).toBe(2);
     });
 
-    // Hiển thị đúng dung lượng từ manifest (5.18 GB cho minimal, 9.12 GB cho full)
+    // Hiển thị đúng dung lượng từ manifest (5,18 GB cho Cơ bản, 9,12 GB cho Đầy đủ)
     const profileListText = document.getElementById("profile-list")?.textContent ?? "";
-    expect(profileListText).toContain("5.18 GB");
-    expect(profileListText).toContain("9.12 GB");
+    expect(profileListText).toContain("5,18 GB");
+    expect(profileListText).toContain("9,12 GB");
 
     // Chuyển sang gói `full` -> gọi lại setup:status với { profile: "full" }
     const fullRadio = document.querySelector(

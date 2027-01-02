@@ -384,11 +384,11 @@ onUnmounted(() => {
     <div class="quick-section">
       <span class="section-subtitle">{{ t('tm_quick') }}</span>
       <div class="quick-btns">
-        <button class="q-btn" @click="quickAdd('Check email')">{{ t('tm_q_email') }}</button>
-        <button class="q-btn" @click="quickAdd('News')">{{ t('tm_q_news') }}</button>
-        <button class="q-btn" @click="quickAdd('Weather')">{{ t('tm_q_weather') }}</button>
-        <button class="q-btn" @click="quickAdd('Plan tomorrow')">{{ t('tm_q_plan') }}</button>
-        <button class="q-btn" @click="quickAdd('AI News')">{{ t('tm_q_ai') }}</button>
+        <button class="q-btn" @click="quickAdd(t('tm_q_email'))">{{ t('tm_q_email') }}</button>
+        <button class="q-btn" @click="quickAdd(t('tm_q_news'))">{{ t('tm_q_news') }}</button>
+        <button class="q-btn" @click="quickAdd(t('tm_q_weather'))">{{ t('tm_q_weather') }}</button>
+        <button class="q-btn" @click="quickAdd(t('tm_q_plan'))">{{ t('tm_q_plan') }}</button>
+        <button class="q-btn" @click="quickAdd(t('tm_q_ai'))">{{ t('tm_q_ai') }}</button>
       </div>
     </div>
 
@@ -537,7 +537,7 @@ onUnmounted(() => {
       <!-- Empty State -->
       <div v-if="filteredTasks.length === 0" class="empty-state">
         <p v-if="_filter === 'all'">{{ t('tm_empty_all') }}</p>
-        <p v-else>{{ t('tm_empty_filter', { status: _filter }) }}</p>
+        <p v-else>{{ t('tm_empty_filter', { status: statusIcon(_filter) }) }}</p>
       </div>
     </div>
   </div>

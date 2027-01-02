@@ -189,15 +189,55 @@ describe('KD27 — Gợi ý chọn gói cài trên màn hình setup trước khi
     });
 
     const cauHinhText = document.getElementById('goi-y-cauhinh')?.textContent ?? '';
-    expect(cauHinhText).toContain('chưa trả tự động RAM và card đồ hoạ');
-    expect(cauHinhText).toContain('35.00 GB');
+    expect(cauHinhText).toContain('Lyra chưa đọc được RAM và card đồ hoạ của máy này');
+    expect(cauHinhText).not.toContain('Lõi hiện tại');
+    expect(cauHinhText).toContain('35,00 GB');
     expect(document.getElementById('goi-y-canhbao')?.hidden).toBe(true);
+
+    // KD34: nút tải phải ghi tên gói người dùng thấy ("gói Cơ bản"), không ghi "gói minimal", và dùng dấu phẩy thập phân
+    const taiText = document.getElementById('tai')?.textContent ?? '';
+    expect(taiText).toContain('gói Cơ bản');
+    expect(taiText).not.toContain('gói minimal');
+    expect(taiText).toMatch(/~\d+,\d{2} GB/);
 
     // Mỗi thẻ profile đều có dòng yêu cầu cấu hình trước khi tải
     const hwLines = document.querySelectorAll('#profile-list .profile-hw');
     expect(hwLines.length).toBe(3);
     expect(hwLines[0].textContent).toContain('16 GB RAM');
     expect(document.querySelector('#profile-list .profile-badge')?.textContent).toBe('Gợi ý');
+  });
+
+  it('KD34: dòng gói đang chọn và nút Tải hiển thị khớp dung lượng khi dữ liệu setup:status nhất quán', async () => {
+    const EXACT_MINIMAL = 6_066_641_306; // 5,65 GiB
+    loadSetup({
+      profile: 'minimal',
+      blocking: true,
+      profiles: [
+        {
+          id: 'minimal',
+          totalBytes: EXACT_MINIMAL,
+          missingBytes: EXACT_MINIMAL,
+          downloadableFiles: 2,
+          missingDownloadableFiles: 2,
+          manualFiles: 0,
+        },
+      ],
+      groups: [{ key: 'chat', name: 'Chat', required: true, ready: false, broken: '' }],
+      missing: [
+        { group: 'chat', dest: 'gemma.gguf', bytes: 4_215_695_776, downloadable: true },
+        { group: 'stt', dest: 'stt.onnx', bytes: EXACT_MINIMAL - 4_215_695_776, downloadable: true },
+      ],
+      disk: { enough: true, resourceFreeBytes: 58 * 1024 ** 3, warning: '' },
+    });
+
+    await vi.waitFor(() => {
+      expect(document.getElementById('tai')?.textContent).toContain('5,65 GB');
+    });
+
+    const profileSizeText = document.querySelector('#profile-list .profile-size')?.textContent ?? '';
+    const taiBtnText = document.getElementById('tai')?.textContent ?? '';
+    expect(profileSizeText).toContain('cần tải thêm ~5,65 GB');
+    expect(taiBtnText).toBe('Tải 2 tệp gói Cơ bản (~5,65 GB)');
   });
 
   it('khi lõi trả trường hardware, tính đúng gợi ý cho máy 8 GB RAM, laptop 4–6 GB VRAM, GPU lớn, bản CPU có NVIDIA và máy không có card', async () => {
@@ -222,7 +262,7 @@ describe('KD27 — Gợi ý chọn gói cài trên màn hình setup trước khi
     await vi.waitFor(() => {
       expect(document.getElementById('goi-y-cauhinh')?.textContent ?? '').toContain('RTX 5060 Ti');
     });
-    expect(document.getElementById('goi-y-cauhinh')?.textContent).toContain('16.00 GB');
+    expect(document.getElementById('goi-y-cauhinh')?.textContent).toContain('16,00 GB');
 
     const diskOk = { enough: true, resourceFreeBytes: 50 * 1024 ** 3 };
 

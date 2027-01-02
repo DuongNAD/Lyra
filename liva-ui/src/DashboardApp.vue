@@ -94,9 +94,7 @@ const activeServicesOnline = computed(() => {
   const healthChecks = (gateway.systemStatus.value as SystemStatusWithHealth)?.healthChecks;
   if (!healthChecks) return 0;
   return [
-    healthChecks.gateway,
     healthChecks.aiEngine,
-    healthChecks.orchestrator,
     healthChecks.voiceEngine,
     healthChecks.memory,
     healthChecks.vramGuard,
@@ -105,7 +103,7 @@ const activeServicesOnline = computed(() => {
   ].filter((svc: HealthCheckEntry | undefined) => svc?.status === 'online' || svc?.status === 'busy').length;
 });
 
-const activeServicesTotal = computed(() => 7);
+const activeServicesTotal = computed(() => 5);
 const aiProviderLabel = computed(() =>
   gateway.configData.value?.ai?.provider === 'cloud'
     ? t('dash_provider_cloud')

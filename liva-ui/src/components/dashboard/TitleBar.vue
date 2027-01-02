@@ -68,7 +68,7 @@ watch(isLightMode, (val) => {
       <div class="titlebar-logo">
         <img src="/liva-logo.png" alt="Lyra" class="w-5 h-5 object-contain drop-shadow-[0_0_8px_rgba(107,92,246,0.5)]" />
         <span class="logo-text">Lyra</span>
-        <span class="logo-badge">Dashboard</span>
+        <span class="logo-badge">{{ t('tb_badge') }}</span>
       </div>
     </div>
 

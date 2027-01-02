@@ -174,7 +174,13 @@ describe("K66 — TaskManager.vue", () => {
 
     const quickBtns = wrapper.findAll(".q-btn");
     expect(quickBtns).toHaveLength(5);
-    const expectedTitles = ["Check email", "News", "Weather", "Plan tomorrow", "AI News"];
+    const expectedTitles = [
+      "Kiểm tra email",
+      "Tin tức",
+      "Thời tiết",
+      "Lên kế hoạch ngày mai",
+      "Tin tức AI",
+    ];
     for (let i = 0; i < quickBtns.length; i++) {
       await quickBtns[i].trigger("click");
       expect(sendMsgMock).toHaveBeenCalledWith("add_task", {
@@ -262,7 +268,7 @@ describe("K66 — TaskManager.vue", () => {
     tasksListRef.value = [{ id: "only-pending", title: "Chỉ chờ", status: "pending" }];
     await nextTick();
     expect(wrapper.find(".empty-state").exists()).toBe(true);
-    expect(wrapper.get(".empty-state p").text()).toContain("done");
+    expect(wrapper.get(".empty-state p").text()).toContain("Hoàn thành");
 
     // Quay lại all
     await chips[0].trigger("click");
@@ -459,7 +465,7 @@ describe("K66 — SystemView.vue", () => {
     vi.useRealTimers();
   });
 
-  it("hiển thị trạng thái mất kết nối (isConnected=false) với 8 thẻ Offline và điểm Critical 0", async () => {
+  it("hiển thị trạng thái mất kết nối (isConnected=false) với 6 thẻ có thật đang tắt và điểm 0", async () => {
     isConnectedRef.value = false;
     systemStatusRef.value = null;
     preflightReportRef.value = null;
@@ -467,12 +473,13 @@ describe("K66 — SystemView.vue", () => {
     const wrapper = mount(SystemView);
     expect(sendMsgMock).toHaveBeenCalledWith("get_preflight_status");
     expect(wrapper.get(".h-score").text()).toBe("0");
-    expect(wrapper.get(".h-label").text()).toBe("Critical");
-    expect(wrapper.findAll(".svc-card")).toHaveLength(8);
-    expect(wrapper.findAll(".svc-card.offline")).toHaveLength(8);
-    expect(wrapper.findAll(".svc-detail")[0].text()).toBe("Disconnected");
-    expect(wrapper.findAll(".badge-danger")).toHaveLength(8);
-    expect(wrapper.findAll(".svc-bottom .badge")[0].text()).toBe("Offline");
+    expect(wrapper.get(".h-label").text()).toBe("NGỪNG HOẠT ĐỘNG");
+    expect(wrapper.findAll(".svc-card")).toHaveLength(6);
+    expect(wrapper.findAll(".svc-card.offline")).toHaveLength(6);
+    expect(wrapper.findAll(".badge-danger")).toHaveLength(6);
+    expect(wrapper.findAll(".svc-bottom .badge")[0].text()).toBe("Đang tắt");
+    expect(wrapper.text()).not.toContain("Gateway");
+    expect(wrapper.text()).not.toContain("Orchestrator");
     expect(wrapper.get("[data-testid='preflight-report']").text()).toContain(
       "Đang kiểm tra môi trường chạy…",
     );
@@ -481,7 +488,7 @@ describe("K66 — SystemView.vue", () => {
     wrapper.unmount();
   });
 
-  it("hiển thị trạng thái đang tải khi đã kết nối nhưng thiếu healthChecks và thiếu mọi trường số liệu", async () => {
+  it("hiển thị trạng thái đang kiểm tra khi đã kết nối nhưng thiếu healthChecks và gom thông số kỹ thuật vào mục mở rộng", async () => {
     isConnectedRef.value = true;
     systemStatusRef.value = {};
     preflightReportRef.value = { items: [] };
@@ -496,49 +503,52 @@ describe("K66 — SystemView.vue", () => {
 
     const wrapper = mount(SystemView);
     await nextTick();
-    expect(wrapper.findAll(".svc-card.loading")).toHaveLength(8);
-    expect(wrapper.findAll(".svc-bottom .badge")[0].text()).toBe("Checking");
-    expect(wrapper.findAll(".svc-bottom .badge-info")).toHaveLength(8);
+    expect(wrapper.findAll(".svc-card.loading")).toHaveLength(6);
+    expect(wrapper.findAll(".svc-bottom .badge")[0].text()).toBe("Đang kiểm tra");
+    expect(wrapper.findAll(".svc-bottom .badge-info")).toHaveLength(6);
 
-    // Các trường bị thiếu rơi về fallback '--' và '...'
+    // Các trường thân thiện trên banner rơi về fallback '--'
     const metaVals = wrapper.findAll(".hm-v").map((n) => n.text());
-    expect(metaVals).toEqual(["--", "--", "--", "--", "--"]);
-    expect(wrapper.text()).toContain("...");
-    expect(wrapper.text()).toContain("16 GB");
-    expect(wrapper.text()).toContain("ONBOARD");
+    expect(metaVals).toEqual(["--", "--", "--"]);
+
+    // Phần kỹ thuật nằm trong <details data-testid="sys-tech-details">
+    const techText = wrapper.get("[data-testid='sys-tech-details']").text();
+    expect(techText).toContain("...");
+    expect(techText).toContain("16 GB");
+    expect(techText).toContain("Card tích hợp");
     expect(wrapper.get("[data-testid='preflight-report']").text()).toContain(
-      "Không nhận được dữ liệu preflight.",
+      "Chưa có dữ liệu kiểm tra tài nguyên.",
     );
 
     wrapper.unmount();
   });
 
-  it("hiển thị đầy đủ 100% Healthy (online + busy), uptime giờ/phút, preflight 3 trạng thái và telemetry logs", async () => {
+  it("hiển thị 100% BÌNH THƯỜNG (online + busy), tiếng Việt dễ hiểu, bỏ Gateway/Orchestrator/Zalo và giữ chi tiết kỹ thuật trong mục mở rộng", async () => {
     isConnectedRef.value = true;
     systemStatusRef.value = {
       engineMode: "native",
-      uptime: 7325, // 2h 2m
+      uptime: 7325, // 2 giờ 2 phút
       memoryUsage: 104_857_600, // 100 MB
       rssMemory: 209_715_200, // 200 MB
       model: "gemma-4-E4B-it-qat",
       osStats: {
         networkStatus: "LAN 1Gbps",
-        diskInfo: "E: 80 GB free",
+        diskInfo: "E: 80.5 GB free",
         cpuModel: "Intel Core i5-14600KF",
         totalRamGB: 48,
       },
       healthChecks: {
-        gateway: { status: "online", detail: "In-process ready" },
-        aiEngine: { status: "busy", latencyMs: 18, detail: "Generating reply" },
-        orchestrator: { status: "online", detail: "DAG idle" },
-        voiceEngine: { status: "online", latencyMs: 7, detail: "Duplex ready" },
-        memory: { status: "online", detail: "SQLite WAL ok" },
-        vramGuard: { isYielded: false, detail: "14.5 GB free" },
+        gateway: { status: "online", detail: "0 client · 7 kỹ năng · 14 công cụ MCP" },
+        aiEngine: { status: "busy", latencyMs: 18, detail: "đang sinh chữ" },
+        orchestrator: { status: "online", detail: "dispatch in-process" },
+        voiceEngine: { status: "online", latencyMs: 7, detail: "TTS: VieNeu · VAD có" },
+        memory: { status: "online", detail: "journal wal · vec0 có · 18 ký ức · RAG có" },
+        vramGuard: { isYielded: false, detail: "VRAM 14.5/16.0 GB (91%)" },
         whisper: { status: "unknown", detail: "Probe unavailable" },
         remoteControl: {
           enabled: true,
           telegram: { status: "online" },
-          zalo: { status: "offline" },
+          zalo: { status: "not_configured" },
         },
       },
       telemetry: [
@@ -563,44 +573,48 @@ describe("K66 — SystemView.vue", () => {
     const wrapper = mount(SystemView);
     await nextTick();
     expect(wrapper.get(".h-score").text()).toBe("100");
-    // Healthy dùng bản dịch `t('sys_healthy')`
-    expect(wrapper.get(".h-label").text().length).toBeGreaterThan(0);
-    expect(wrapper.get(".h-label").text()).not.toBe("Degraded");
-    expect(wrapper.get(".h-label").text()).not.toBe("Critical");
+    expect(wrapper.get(".h-label").text()).toBe("BÌNH THƯỜNG");
+    expect(wrapper.get(".h-sub").text()).toBe("5/6 thành phần đang chạy");
 
+    // Banner chính chỉ hiển thị 3 chỉ số dễ hiểu (không đưa HEAP/RSS/ENGINE ra ngoài)
     const metaVals = wrapper.findAll(".hm-v").map((n) => n.text());
     expect(metaVals).toEqual([
-      "2h 2m",
-      "Native (in-process)",
-      "100 MB",
+      "2 giờ 2 phút",
       "200 MB",
       "gemma-4-E4B-it-qat",
     ]);
 
-    // Badge văn bản cho online, busy, unknown
+    // Badge tiếng Việt cho Đang chạy, Đang xử lý, Không áp dụng; không còn Zalo/Gateway/Orchestrator
     const badges = wrapper.findAll(".svc-bottom .badge").map((n) => n.text());
-    expect(badges).toContain("Online");
-    expect(badges).toContain("Busy");
-    expect(badges).toContain("Unknown");
-    expect(wrapper.findAll(".svc-lat").map((n) => n.text())).toEqual(["18ms", "7ms"]);
-    expect(wrapper.text()).toContain("TG: online · Zalo: offline");
+    expect(badges).toContain("Đang chạy");
+    expect(badges).toContain("Đang xử lý");
+    expect(badges).toContain("Không áp dụng");
+    expect(wrapper.findAll(".svc-lat").map((n) => n.text())).toEqual(["18 ms", "7 ms"]);
+    expect(wrapper.text()).not.toContain("Zalo");
+    expect(wrapper.text()).not.toContain("Gateway");
+    expect(wrapper.text()).not.toContain("Orchestrator");
+    expect(wrapper.text()).toContain("14,5 / 16,0 GB");
 
-    // Hardware & OS stats
-    expect(wrapper.text()).toContain("LAN 1Gbps");
-    expect(wrapper.text()).toContain("E: 80 GB free");
-    expect(wrapper.text()).toContain("Intel Core i5-14600KF");
-    expect(wrapper.text()).toContain("48 GB");
-    expect(wrapper.text()).toContain("DISCRETE");
+    // Phần kỹ thuật nằm trong <details>
+    const techText = wrapper.get("[data-testid='sys-tech-details']").text();
+    expect(techText).toContain("Native (in-process)");
+    expect(techText).toContain("100 MB");
+    expect(techText).toContain("200 MB");
+    expect(techText).toContain("LAN 1Gbps");
+    expect(techText).toContain("E: 80,5 GB free");
+    expect(techText).toContain("Intel Core i5-14600KF");
+    expect(techText).toContain("48 GB");
+    expect(techText).toContain("Card rời");
 
-    // Preflight 3 trạng thái: ok / missing + consequence / unknown
+    // Preflight 3 trạng thái
     const pfRows = wrapper.findAll(".preflight-row");
     expect(pfRows).toHaveLength(3);
     expect(pfRows[0].text()).toContain("Sẵn sàng");
-    expect(pfRows[1].text()).toContain("Mất năng lực");
+    expect(pfRows[1].text()).toContain("Thiếu tài nguyên");
     expect(pfRows[1].text()).toContain("Tắt bộ nhớ dài hạn");
     expect(pfRows[2].text()).toContain("Chưa cấu hình");
 
-    // Telemetry 3 dòng log
+    // Telemetry 3 dòng log trong phần kỹ thuật
     const logs = wrapper.findAll(".log-item");
     expect(logs).toHaveLength(3);
     expect(logs[0].text()).toContain("Core booted");
@@ -610,48 +624,55 @@ describe("K66 — SystemView.vue", () => {
     wrapper.unmount();
   });
 
-  it("hiển thị trạng thái Degraded (50%), uptime dưới 1 giờ, vramGuard isYielded, remoteControl standby/not_configured", async () => {
+  it("hiển thị giải thích rõ dịch vụ tắt do người dùng khi điểm 100 và xử lý trạng thái Hạn chế, Đang chờ, Chưa bật", async () => {
     isConnectedRef.value = true;
     systemStatusRef.value = {
       engineMode: "legacy",
-      uptime: 125, // 2m 5s
+      uptime: 125, // 2 phút 5 giây
       healthChecks: {
-        gateway: { status: "online" },
         aiEngine: { status: "online" },
-        orchestrator: { status: "degraded", detail: "High queue" },
+        voiceEngine: { status: "online" },
         memory: { status: "offline", detail: "DB locked" },
         vramGuard: { isYielded: true, detail: "Yielded to game" },
         whisper: { status: "not_configured" },
         remoteControl: {
           enabled: true,
           telegram: { status: "offline" },
-          zalo: { status: "online" },
+          zalo: { status: "not_configured" },
         },
       },
     };
 
     const wrapper = mount(SystemView);
-    expect(wrapper.get(".h-score").text()).toBe("50");
-    expect(wrapper.get(".h-label").text()).toBe("Degraded");
-    expect(wrapper.findAll(".hm-v")[0].text()).toBe("2m 5s");
-    expect(wrapper.findAll(".hm-v")[1].text()).toBe("--");
+    expect(wrapper.get(".h-score").text()).toBe("67");
+    expect(wrapper.get(".h-label").text()).toBe("HOẠT ĐỘNG HẠN CHẾ");
+    expect(wrapper.findAll(".hm-v")[0].text()).toBe("2 phút 5 giây");
 
     const badges = wrapper.findAll(".svc-bottom .badge").map((n) => n.text());
-    expect(badges).toContain("Degraded");
-    expect(badges).toContain("Standby");
-    expect(badges).toContain("N/A");
-    expect(badges).toContain("Offline");
+    expect(badges).toContain("Hạn chế");
+    expect(badges).toContain("Đang chờ");
+    expect(badges).toContain("Chưa bật");
+    expect(badges).toContain("Đang tắt");
 
-    // Chuyển remoteControl.enabled = false -> not_configured + sys_not_enabled
+    // Chuyển memory online + remoteControl.enabled = false -> điểm 100 + giải thích rõ Telegram do người dùng chưa bật
     systemStatusRef.value = {
       ...(systemStatusRef.value || {}),
       healthChecks: {
-        ...((systemStatusRef.value?.healthChecks as Record<string, unknown>) || {}),
+        aiEngine: { status: "online" },
+        voiceEngine: { status: "online" },
+        memory: { status: "online", detail: "journal wal · vec0 có · 5 ký ức · RAG có" },
+        vramGuard: { status: "online", detail: "VRAM 1.2/2.0 GB (60%)" },
+        whisper: { status: "online", detail: "Nemotron · model có sẵn" },
         remoteControl: { enabled: false },
       },
     };
     await nextTick();
-    expect(wrapper.findAll(".svc-bottom .badge")[7].text()).toBe("N/A");
+    expect(wrapper.get(".h-score").text()).toBe("100");
+    expect(wrapper.get(".h-sub").text()).toBe("5/6 thành phần đang chạy");
+    expect(wrapper.get("[data-testid='sys-inactive-summary']").text()).toContain(
+      "Chưa bật (tuỳ chọn do bạn chưa kích hoạt): Điều khiển từ xa (Telegram).",
+    );
+    expect(wrapper.findAll(".svc-bottom .badge")[5].text()).toBe("Chưa bật");
 
     wrapper.unmount();
   });

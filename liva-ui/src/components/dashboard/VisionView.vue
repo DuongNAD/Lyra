@@ -15,8 +15,12 @@ const {
   watchActive, watchStarting, watchError, watchLastDiff, watchEvents,
   startScreenWatch, stopScreenWatch,
 } = useGateway();
-const { t } = useI18n();
+const { t, currentLang } = useI18n();
 const question = ref('');
+const formatPct = (ratio: number): string => {
+  const s = (ratio * 100).toFixed(1);
+  return currentLang.value === 'en-US' ? s : s.replace('.', ',');
+};
 
 const onAsk = () => {
   if (visionBusy.value) return;
@@ -98,13 +102,13 @@ const errorText = (code: string): string => {
 
       <div v-if="watchActive" class="watch-status">
         <span class="watch-dot" aria-hidden="true"></span>
-        {{ t('vis_watch_active', { pct: (watchLastDiff * 100).toFixed(1) }) }}
+        {{ t('vis_watch_active', { pct: formatPct(watchLastDiff) }) }}
       </div>
 
       <ul v-if="watchEvents.length" class="watch-events">
         <li v-for="(ev, i) in watchEvents" :key="`${ev.time}-${i}`">
           <span class="watch-time">{{ ev.time }}</span>
-          <span>{{ t('vis_watch_event', { pct: (ev.difference * 100).toFixed(1) }) }}</span>
+          <span>{{ t('vis_watch_event', { pct: formatPct(ev.difference) }) }}</span>
         </li>
       </ul>
       <p v-else-if="watchActive" class="vision-hint">{{ t('vis_watch_empty') }}</p>

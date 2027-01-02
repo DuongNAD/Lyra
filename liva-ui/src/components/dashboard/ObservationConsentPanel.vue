@@ -44,8 +44,12 @@ const dangTamDungGame = computed(
 const formatBytes = (bytes: number | null | undefined): string => {
   if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "—";
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024) {
+    const kb = (bytes / 1024).toFixed(1);
+    return `${vi.value ? kb.replace(".", ",") : kb} KB`;
+  }
+  const mb = (bytes / (1024 * 1024)).toFixed(2);
+  return `${vi.value ? mb.replace(".", ",") : mb} MB`;
 };
 
 const dungLuongHienTai = computed(() => formatBytes(consent.value.totalBytes));
@@ -59,7 +63,7 @@ const coDuLieuDeXoa = computed(() => (consent.value.rows ?? 0) > 0);
 <template>
   <div class="consent-panel card" data-testid="u20-consent-panel">
     <div class="tieu-de">
-      <h3>{{ vi ? "Quan sát thụ động (chỉ chữ UIA)" : "Passive observation (text-only UIA)" }}</h3>
+      <h3>{{ vi ? "Đọc chữ trên cửa sổ đang mở (tuỳ chọn)" : "Passive observation (text-only UIA)" }}</h3>
       <span class="trang-thai" :class="consent.granted ? 'bat' : 'tat'" data-testid="u20-consent-status">
         {{ consent.granted ? (vi ? "ĐÃ CHO PHÉP" : "ALLOWED") : (vi ? "ĐANG TẮT" : "OFF") }}
       </span>
@@ -68,18 +72,18 @@ const coDuLieuDeXoa = computed(() => (consent.value.rows ?? 0) > 0);
     <p class="mo-ta">
       {{
         vi
-          ? "Cho phép Lyra đọc cấu trúc chữ UI cục bộ qua Windows UIAutomation (tên cửa sổ, tiến trình, văn bản hiển thị) để ghi nhớ ngữ cảnh làm việc. Tuyệt đối KHÔNG chụp ảnh màn hình, KHÔNG móc bàn phím, và dữ liệu không rời khỏi máy bạn."
-          : "Let Lyra read local UI text via Windows UIAutomation (window title, process name, visible text) to recall work context. Never captures screenshots, never installs keyboard hooks, and never leaves your machine."
+          ? "Cho phép Lyra đọc tiêu đề cửa sổ và phần chữ hiển thị trên màn hình để hiểu bạn đang làm việc gì. Lyra không chụp ảnh màn hình, không theo dõi phím gõ và chỉ lưu mã hoá trên máy."
+          : "Let Lyra read local UI text via Windows UIAutomation (window title, process name, visible text) to recall work context. Never captures screenshots, never installs keyboard hooks, and stores data encrypted locally."
       }}
     </p>
 
     <!-- Hàng rào riêng tư 4 lớp & hạn mức lưu trữ -->
     <div class="chua-co-note">
-      <strong>{{ vi ? "Bảo vệ 4 lớp & hạn mức lưu trữ:" : "4-layer privacy & storage quotas:" }}</strong>
+      <strong>{{ vi ? "Bảo vệ 4 lớp & giới hạn lưu trữ:" : "4-layer privacy & storage quotas:" }}</strong>
       {{
         vi
-          ? "Tự chặn trình quản lý mật khẩu, cửa sổ ẩn danh/ngân hàng, ô mật khẩu, và tẩy bí mật/PII trước khi mã hoá AES-256-GCM (không tạo FTS5 chữ rõ). Tự tạm dừng khi chơi game; giữ tối đa 7 ngày hoặc 20 000 bản ghi / 50 MB. Bấm Thu hồi sẽ dừng ngay và xoá sạch dữ liệu ở mức byte."
-          : "Blocks password managers, private/banking windows, password fields, and scrubs secrets/PII before AES-256-GCM encryption (no plaintext FTS5). Auto-pauses in game mode; keeps up to 7 days or 20,000 rows / 50 MB. Revoking immediately stops capture and byte-level purges all stored records."
+          ? "Tự chặn trình quản lý mật khẩu, cửa sổ ẩn danh/ngân hàng, ô nhập mật khẩu và lọc thông tin nhạy cảm trước khi mã hoá. Tự tạm dừng khi chơi game; giữ tối đa 7 ngày hoặc 20.000 mục / 50 MB. Bấm Thu hồi sẽ dừng ngay và xoá dữ liệu đã lưu."
+          : "Blocks password managers, private/banking windows, password fields, and scrubs secrets/PII before AES-256-GCM encryption (no plaintext FTS5). Auto-pauses in game mode; keeps up to 7 days or 20,000 rows / 50 MB. Revoking immediately stops capture and purges stored records."
       }}
     </div>
 

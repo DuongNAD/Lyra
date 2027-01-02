@@ -62,10 +62,10 @@ describe('useI18n — Translation vi-VN', () => {
   it('should translate keys correctly in vi-VN', async () => {
     const { t } = await loadI18nWithLang('vi-VN');
 
-    expect(t('nav_settings')).toBe('Cài đặt hệ thống');
+    expect(t('nav_settings')).toBe('Mô hình AI');
     expect(t('connected')).toBe('Đã kết nối');
     expect(t('lang_code')).toBe('vi-VN');
-    expect(t('nav_avatar')).toBe('Avatar');
+    expect(t('nav_avatar')).toBe('Nhân vật');
     expect(t('ai_mmproj_title')).toContain('mmproj');
     expect(t('ai_mmproj_ph')).toContain('tự động');
     expect(t('ai_mmproj_label')).toContain('Để trống');
@@ -77,7 +77,7 @@ describe('useI18n — Translation en-US', () => {
   it('should translate keys correctly in en-US', async () => {
     const { t } = await loadI18nWithLang('en-US');
 
-    expect(t('nav_settings')).toBe('System Settings');
+    expect(t('nav_settings')).toBe('AI Models');
     expect(t('connected')).toBe('Connected');
     expect(t('lang_code')).toBe('en-US');
     expect(t('nav_avatar')).toBe('Avatar');
@@ -102,15 +102,15 @@ describe('useI18n — Param Interpolation', () => {
   it('should interpolate {params} in translations', async () => {
     const { t } = await loadI18nWithLang('vi-VN');
 
-    const result = t('sys_service_health', { count: 5 });
-    expect(result).toBe('TRẠNG THÁI DỊCH VỤ (5 ONLINE)');
+    const result = t('sys_service_health', { count: 5, total: 6 });
+    expect(result).toBe('TRẠNG THÁI THÀNH PHẦN (5/6 ĐANG CHẠY)');
   });
 
   it('should interpolate {params} in en-US translations', async () => {
     const { t } = await loadI18nWithLang('en-US');
 
-    const result = t('sys_service_health', { count: 3 });
-    expect(result).toBe('SERVICE HEALTH (3 ONLINE)');
+    const result = t('sys_service_health', { count: 3, total: 6 });
+    expect(result).toBe('COMPONENT STATUS (3/6 RUNNING)');
   });
 
   it('should interpolate multiple params', async () => {
@@ -118,15 +118,15 @@ describe('useI18n — Param Interpolation', () => {
 
     // tm_empty_filter has {status}
     const result = t('tm_empty_filter', { status: 'Đang chạy' });
-    expect(result).toBe('Không có task nào trong trạng thái "Đang chạy".');
+    expect(result).toBe('Không có công việc nào ở trạng thái "Đang chạy".');
   });
 
   it('should leave text unchanged when no params are provided', async () => {
     const { t } = await loadI18nWithLang('en-US');
 
-    // The raw string still has {count} placeholder
+    // The raw string still has placeholders
     const result = t('sys_service_health');
-    expect(result).toBe('SERVICE HEALTH ({count} ONLINE)');
+    expect(result).toBe('COMPONENT STATUS ({count}/{total} RUNNING)');
   });
 });
 
@@ -136,7 +136,7 @@ describe('useI18n — Unknown Locale Fallback', () => {
 
     // currentLang is 'ja-JP' but dictionary doesn't exist, so t() should fallback to vi-VN
     expect(currentLang.value).toBe('ja-JP');
-    expect(t('nav_settings')).toBe('Cài đặt hệ thống');
+    expect(t('nav_settings')).toBe('Mô hình AI');
     expect(t('connected')).toBe('Đã kết nối');
     expect(t('lang_code')).toBe('vi-VN');
   });
