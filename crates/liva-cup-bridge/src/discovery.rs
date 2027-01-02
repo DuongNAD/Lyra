@@ -396,22 +396,38 @@ pub fn parse_proc_net_arp(content: &str, local_ip: Ipv4Addr) -> Vec<Ipv4Addr> {
     out
 }
 
-/// Phân tích đầu ra `ip -4 -o addr show scope global` để tìm địa chỉ IPv4 LAN RFC1918 đầu tiên.
+/// Phân tích đầu ra `ip -4 -o addr show scope global` để tìm địa chỉ IPv4 LAN RFC1918 hợp lệ đầu tiên.
 pub fn parse_ip_addr_output(stdout: &str) -> Option<Ipv4Addr> {
     for line in stdout.lines() {
         let mut tokens = line.split_whitespace();
         while let Some(tok) = tokens.next() {
             if tok == "inet"
                 && let Some(cidr) = tokens.next()
-                && let Some(ip_str) = cidr.split('/').next()
-                && let Ok(ip) = ip_str.parse::<Ipv4Addr>()
-                && is_rfc1918_host_ipv4(ip)
+                && let Some(ip) = parse_lan_ipv4_or_cidr(cidr)
             {
                 return Some(ip);
             }
         }
     }
     None
+}
+
+fn parse_lan_ipv4_or_cidr(token: &str) -> Option<Ipv4Addr> {
+    let ip_str = match token.split_once('/') {
+        Some((ip_part, prefix_part)) => {
+            if prefix_part.is_empty() || !prefix_part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let prefix: u8 = prefix_part.parse().ok()?;
+            if prefix > 32 {
+                return None;
+            }
+            ip_part
+        }
+        None => token,
+    };
+    let ip = ip_str.parse::<Ipv4Addr>().ok()?;
+    is_allowed_lan_ipv4(ip).then_some(ip)
 }
 
 /// Dò địa chỉ IPv4 LAN riêng của chính máy chạy cầu nối (không `unsafe`, không gửi gói mạng).
@@ -856,6 +872,24 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(
             parse_ip_addr_output(sample),
             Some(Ipv4Addr::new(192, 168, 1, 55))
+        );
+    }
+
+    #[test]
+    fn parse_ip_addr_output_rejects_network_broadcast_and_malformed_cidr() {
+        for bad in [
+            "2: wlan0 inet 192.168.1.0/24 scope global wlan0\n",
+            "2: wlan0 inet 192.168.1.255/24 scope global wlan0\n",
+            "2: wlan0 inet 192.168.1.5/999 scope global wlan0\n",
+            "2: wlan0 inet 192.168.1.5/abc scope global wlan0\n",
+            "2: wlan0 inet 192.168.1.5/24/extra scope global wlan0\n",
+            "2: wlan0 inet 192.168.1.5/ scope global wlan0\n",
+        ] {
+            assert_eq!(parse_ip_addr_output(bad), None, "phải từ chối {bad:?}");
+        }
+        assert_eq!(
+            parse_ip_addr_output("2: wlan0 inet 10.0.0.12 scope global wlan0\n"),
+            Some(Ipv4Addr::new(10, 0, 0, 12))
         );
     }
 
