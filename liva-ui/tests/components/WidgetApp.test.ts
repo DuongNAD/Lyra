@@ -721,7 +721,7 @@ describe('WidgetApp.vue', () => {
     expect(vm.toolPanel?.state).toBe('loading');
     await vi.advanceTimersByTimeAsync(1);
     expect(vm.toolPanel?.state).toBe('error');
-    expect(wrapper.get('.tool-panel__error').text()).toContain('30 giây');
+    expect(wrapper.get('.tool-panel__error').text()).toContain('wg_tool_timeout');
     expect(avatarEngineMock.clearInspection).toHaveBeenCalled();
     expect(avatarEngineMock.playGesture).toHaveBeenLastCalledWith('apologize', 'model');
     expect(avatarEngineMock.setExpression).toHaveBeenLastCalledWith('sad', 0.5, 3_000);
