@@ -9,6 +9,7 @@
  */
 import { useAvatarGround } from "./composables/useAvatarGround";
 import { useAvatarSituations } from "./composables/useAvatarSituations";
+import { useSlowReplyNotice } from "./composables/useSlowReplyNotice";
 import { useVoiceTurnEvents, type VoiceTurnFailure } from "./composables/useVoiceTurnEvents";
 import { AVATAR_ACTIONS } from "./utils/avatarControlTags";
 import { dressModel, useWardrobe } from "./utils/avatarWardrobe";
@@ -201,6 +202,7 @@ const messages = shallowRef<Message[]>([
 const chatContainer = ref<HTMLElement | null>(null);
 
 const startNewChat = () => {
+  slowReplyNotice.cancelWaiting();
   widgetHistory.startNewConversation(Boolean(ws.value));
   messages.value = [
     {
@@ -383,6 +385,7 @@ const speaker = useSpeakerPlayback({
   },
   onPlaybackStarted: () => {
     isSpeaking.value = true;
+    slowReplyNotice.markFirstOutput();
     // Mic đang mở nghe wake-word; giọng TTS vọng vào nó là nguồn dương-tính-giả
     // số một (xem khối "Chống tự nghe" trong useVoicePipeline.ts).
     voice.muteWakeWord();
@@ -434,15 +437,6 @@ const speaker = useSpeakerPlayback({
   },
 });
 
-const avatarRimState = computed(() =>
-  deriveAvatarRimState({
-    isListening: isListening.value,
-    isThinking: isThinking.value || voice.state.value === 'PROCESSING',
-    isSpeaking: isSpeaking.value,
-  })
-);
-watch(avatarRimState, (state) => setAvatarRimState(state), { immediate: true });
-
 // ═══════════════════════════════════════════════════════
 //  Engine ref for triggering motions
 // ═══════════════════════════════════════════════════════
@@ -462,6 +456,12 @@ const {
   engineRef,
 });
 
+// KD32: sau 1,5 giây chưa có chữ hoặc tiếng thì hiện câu báo ngắn, ẩn ngay khi có chữ/tiếng.
+const slowReplyNotice = useSlowReplyNotice();
+const slowReplyText = computed(() =>
+  t(slowReplyNotice.kind.value === 'first' ? 'wg_slow_reply_first' : 'wg_slow_reply_next')
+);
+
 // "Đang nghe" là đang có TIẾNG người dùng (VAD), không phải micro đang mở: rảnh tay không bị kẹt.
 const isUserVoice = computed(
   () => voice.userSpeaking?.value === true && ['ACTIVE', 'PROCESSING'].includes(voice.state.value),
@@ -480,11 +480,30 @@ const voiceTurn = useVoiceTurnEvents({
     engineRef.value?.setSpeechText?.(text, undefined, true);
     avatarSituations.onSpokenText(`${text} `);
   },
+  onStateChange: (state) => {
+    if (state === 'thinking') {
+      slowReplyNotice.beginWaiting();
+    } else if (state === 'speaking') {
+      slowReplyNotice.markFirstOutput();
+    } else if (state === 'idle' || state === 'user_speaking') {
+      slowReplyNotice.cancelWaiting();
+    }
+  },
   onFailed: showVoiceTurnFailure,
 });
 
+const avatarRimState = computed(() =>
+  deriveAvatarRimState({
+    isListening: isListening.value,
+    isThinking: isThinking.value || voiceTurn.thinking.value || voice.state.value === 'PROCESSING',
+    isSpeaking: isSpeaking.value,
+  })
+);
+watch(avatarRimState, (state) => setAvatarRimState(state), { immediate: true });
+
 /** Lượt nói hỏng thì không có tiếng nào: phải nói ra bằng chữ, và mở khung chat nếu đang thu gọn. */
 function showVoiceTurnFailure(stage: VoiceTurnFailure) {
+  slowReplyNotice.cancelWaiting();
   const text = t(`wg_voice_failed_${stage}`);
   if (messages.value.at(-1)?.text === text) return;
   messages.value = [
@@ -497,6 +516,11 @@ function showVoiceTurnFailure(stage: VoiceTurnFailure) {
 // Lượt nghĩ do lõi báo (lượt chat vẫn đi qua useWidgetAvatarControl).
 watch(voiceTurn.thinking, (val) => {
   engineRef.value?.setThinking?.(val);
+});
+watch(slowReplyNotice.visible, (shown) => {
+  if (shown && !isCollapsed.value) {
+    scrollToBottom();
+  }
 });
 watch(voiceTurn.listening, (val) => {
   engineRef.value?.setListening?.(val);
@@ -658,18 +682,21 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       resetAvatarEmotionStream();
       isThinking.value = true;
       isStreaming.value = false;
+      slowReplyNotice.beginWaiting();
       speaker.stop();
       scrollToBottom();
       voice.setProcessing();
     } else if (data.event === 'ai_thinking_end') {
       isThinking.value = false;
       isStreaming.value = false;
+      slowReplyNotice.cancelWaiting();
       streamBatcher.finishThinking();
     } else if (data.event === 'ai_stream_reset') {
       if (speaker.isPlaying()) {
         engineRef.value?.onBargeIn?.();
       }
       isStreaming.value = false;
+      slowReplyNotice.cancelWaiting();
       avatarControlStream.reset();
       resetAvatarEmotionStream();
       streamBatcher.reset();
@@ -742,9 +769,13 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
     } else if (data.event === 'ai_stream_chunk') {
       const chunk = data.payload.textChunk as string;
       const isThoughtChunk = !!data.payload.isThought;
+      if (!isThoughtChunk && typeof chunk === 'string' && chunk.trim().length > 0) {
+        slowReplyNotice.markFirstOutput();
+      }
       streamBatcher.pushChunk(chunk, isThoughtChunk);
       voice.keepAlive(); // [v26] Reset 15s timeout on AI stream activity
     } else if (data.event === 'ai_spoken_response') {
+      slowReplyNotice.markFirstOutput();
       streamBatcher.flush();
       streamBatcher.finishThinking();
       speaker.unblock();
@@ -913,6 +944,7 @@ const handleGatewayMessage = async (data: GatewayMessage) => {
       });
     } else if (data.event === 'ai_audio_chunk') {
       if (speaker.isBlocked()) return;
+      slowReplyNotice.markFirstOutput();
       try {
         const binaryStr = atob(data.payload.audio);
         const bytes = new Uint8Array(binaryStr.length);
@@ -986,6 +1018,7 @@ const {
   onDisconnected: () => {
     isThinking.value = false;
     isStreaming.value = false;
+    slowReplyNotice.cancelWaiting();
     widgetHistory.resetForReconnect();
     const cleanup = voice.stopPipeline().catch((error) => {
       logger.warn(
@@ -998,6 +1031,7 @@ const {
   },
   onSpeakerBinary: (payload, turnEpoch, seqId) => {
     if (speakerEpochGate.accepts(turnEpoch)) {
+      slowReplyNotice.markFirstOutput();
       speaker.enqueueSpeakerPayload(payload, seqId !== undefined ? { seqId } : undefined);
     }
   },
@@ -1011,6 +1045,7 @@ const {
   onFlushBinary: (turnEpoch) => {
     speakerEpochGate.observeFlush(turnEpoch);
     voiceTurn.drop();
+    slowReplyNotice.cancelWaiting();
     resetVisemes(); // VC-8: barge-in xoá cả timeline viseme đang treo
     engineRef.value?.flush?.();
     speaker.flush();
@@ -1427,6 +1462,7 @@ const toggleVoice = () => {
 // Interrupt: if user clicks stop while LIVA is thinking, streaming, or speaking
 const interruptLIVA = () => {
   const shouldCancelLlm = isGenerating.value;
+  slowReplyNotice.cancelWaiting();
   speaker.stop();
   voice.interrupt();
   transportInterrupt(0);
@@ -1698,6 +1734,7 @@ onUnmounted(() => {
   }
   delete (window as Partial<LivaWindow>).sendLIVAMessage;
   streamBatcher.reset();
+  slowReplyNotice.dispose();
   closeTransport();
   speaker.close();
   voice.stopPipeline();
@@ -1951,7 +1988,7 @@ onDeactivated(() => {
       <!-- Messages (scrollable) -->
       <div
         ref="chatContainer"
-        v-if="!isCollapsed && (hasConversationMessages || isThinking)"
+        v-if="!isCollapsed && (hasConversationMessages || isThinking || voiceTurn.thinking.value || slowReplyNotice.visible.value)"
         :class="[
           'absolute w-full scrollbar-hide max-h-[300px] overflow-y-auto flex flex-col gap-2 px-2 py-1',
           verticalSnapPosition === 'top' ? 'top-full mt-4' : 'bottom-full mb-4',
@@ -2001,14 +2038,25 @@ onDeactivated(() => {
             </button>
           </div>
         </template>
-        <!-- Thinking indicator -->
+        <!-- Thinking indicator (KD32: sau 1,5 giây chưa có chữ/tiếng thì hiện câu báo ngắn) -->
         <div
-          v-if="isThinking"
+          v-if="isThinking || voiceTurn.thinking.value || slowReplyNotice.visible.value"
           class="self-start chat-bubble-ai px-4 py-2.5 rounded-[22px] rounded-bl-[6px] text-sm flex items-center gap-2 msg-enter"
         >
-          <span class="thinking-dot text-purple-400" style="animation-delay: 0s">●</span>
-          <span class="thinking-dot text-purple-400" style="animation-delay: 0.2s">●</span>
-          <span class="thinking-dot text-purple-400" style="animation-delay: 0.4s">●</span>
+          <span class="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
+            <span class="thinking-dot text-purple-400" style="animation-delay: 0s">●</span>
+            <span class="thinking-dot text-purple-400" style="animation-delay: 0.2s">●</span>
+            <span class="thinking-dot text-purple-400" style="animation-delay: 0.4s">●</span>
+          </span>
+          <span
+            v-if="slowReplyNotice.visible.value"
+            data-testid="slow-reply-notice"
+            role="status"
+            aria-live="polite"
+            class="text-xs leading-snug opacity-90"
+          >
+            {{ slowReplyText }}
+          </span>
         </div>
       </div>
 
@@ -2572,6 +2620,28 @@ onDeactivated(() => {
         v-else
         class="chat-capsule collapsed-capsule w-12 h-12 flex items-center justify-center relative rounded-full shadow-lg ml-auto"
       >
+        <!-- KD32: Câu báo chờ khi widget đang thu gọn (luồng nói rảnh tay); pointer-events: none để giữ Ghost Mode -->
+        <div
+          v-if="slowReplyNotice.visible.value"
+          data-testid="slow-reply-notice"
+          role="status"
+          aria-live="polite"
+          class="pointer-events-none absolute w-max max-w-[300px] px-3.5 py-2 rounded-2xl text-xs font-medium leading-snug border backdrop-blur-md shadow-lg flex items-center gap-2 msg-enter"
+          :class="[
+            snapPosition === 'left' ? 'left-0' : 'right-0',
+            verticalSnapPosition === 'top' ? 'top-full mt-2.5' : 'bottom-full mb-2.5',
+            isLightMode
+              ? 'bg-white/90 border-indigo-300/60 text-slate-800'
+              : 'bg-slate-900/85 border-purple-400/35 text-purple-100',
+          ]"
+        >
+          <span class="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+            <span class="thinking-dot text-purple-400" style="animation-delay: 0s">●</span>
+            <span class="thinking-dot text-purple-400" style="animation-delay: 0.2s">●</span>
+            <span class="thinking-dot text-purple-400" style="animation-delay: 0.4s">●</span>
+          </span>
+          <span>{{ slowReplyText }}</span>
+        </div>
         <!-- Outer Drag Ring -->
         <div class="absolute inset-0 rounded-full border-[2px] border-white/10 hover:border-purple-400/40 cursor-move transition-colors duration-300 z-10" @mousedown.stop="onDragStart" :title="t('wg_drag')"></div>
 
