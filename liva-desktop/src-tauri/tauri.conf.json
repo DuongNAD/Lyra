@@ -60,8 +60,8 @@
     "copyright": "Copyright (c) 2026 DuongNAD",
     "category": "Productivity",
     "homepage": "https://github.com/DuongNAD/Lyra",
-    "shortDescription": "Trợ lý AI chạy hoàn toàn trên máy bạn",
-    "longDescription": "Lyra là trợ lý AI cá nhân chạy offline trên Windows: nghe, nói, nhìn màn hình và ghi nhớ — mọi suy luận đều diễn ra trên máy bạn, không gửi dữ liệu ra ngoài. Model được tải riêng ở lần chạy đầu.",
+    "shortDescription": "Trợ lý AI chạy mặc định trên máy bạn (Windows)",
+    "longDescription": "Lyra là trợ lý AI cá nhân cho Windows: nghe, nói, nhìn màn hình và ghi nhớ. Theo cài đặt sẵn, giọng nói, câu chuyện và trí nhớ được xử lý và lưu trên máy bạn; không có thống kê ngầm, không tự gửi báo lỗi và không tự cập nhật. Mạng chỉ dùng khi tải mô hình (đối chiếu SHA-256), xem thời tiết, hoặc khi bạn bật tích hợp.",
     "licenseFile": "../../LICENSE",
     "icon": [
       "icons/32x32.png",
