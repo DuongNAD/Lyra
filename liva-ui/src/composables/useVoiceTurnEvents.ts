@@ -18,6 +18,7 @@ export interface UseVoiceTurnEventsOptions {
   speaking: Ref<boolean>;
   onUserText: (text: string) => void;
   onReplyClause: (text: string, emotion?: string, action?: string) => void;
+  onStateChange?: (state: VoiceTurnState, reason?: string) => void;
   onFailed?: (stage: VoiceTurnFailure) => void;
 }
 
@@ -60,6 +61,7 @@ export function useVoiceTurnEvents(options: UseVoiceTurnEventsOptions) {
     if (event === 'voice:state') {
       if (typeof data.state !== 'string' || !STATES.includes(data.state)) return true;
       core.value = data.state as VoiceTurnState;
+      options.onStateChange?.(core.value, typeof data.reason === 'string' ? data.reason : undefined);
       // `idle` chỉ là lõi đã gửi xong, loa còn phát: mệnh đề đang giữ vẫn chờ tới lượt.
       if (core.value === 'idle' || core.value === 'user_speaking') clausesSeen.value = false;
       if (core.value === 'user_speaking' || data.reason === 'barge_in') drop();
@@ -91,6 +93,7 @@ export function useVoiceTurnEvents(options: UseVoiceTurnEventsOptions) {
     chunkQueued,
     drop,
     hasClauses: () => clausesSeen.value,
+    coreState: computed(() => core.value),
     /** Lõi đã phát sự kiện thì VAD của lõi là chuẩn. */
     listening: computed(() => (core.value === null ? options.userVoice.value : core.value === 'user_speaking')),
     thinking: computed(() => options.thinking.value || core.value === 'thinking'),
