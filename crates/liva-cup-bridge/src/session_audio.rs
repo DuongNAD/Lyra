@@ -41,7 +41,9 @@ use tokio::sync::Semaphore;
 
 use crate::health::{AudioProbe, NodeInspect, inspect_default_node};
 use crate::offline_command::{MAX_VOLUME_PERCENT, VolumeCommand};
-use crate::offline_mode::{VolumeExecutor, execute_volume_with_wpctl, format_volume_result_text};
+use crate::offline_mode::{
+    VolumeExecutor, execute_volume_with_wpctl_with_timeout, format_volume_result_text,
+};
 
 /// Phiên bản giao thức đang nói.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -461,7 +463,7 @@ async fn handle_op(cfg: &HelperConfig, op: Op) -> Response {
             Err(e) => Response::err(e),
             Ok(cmd) => match tokio::time::timeout(
                 CLIENT_TIMEOUT.saturating_sub(Duration::from_millis(300)),
-                execute_volume_with_wpctl(&cfg.wpctl_bin, cmd),
+                execute_volume_with_wpctl_with_timeout(&cfg.wpctl_bin, cmd, HELPER_CMD_TIMEOUT),
             )
             .await
             {

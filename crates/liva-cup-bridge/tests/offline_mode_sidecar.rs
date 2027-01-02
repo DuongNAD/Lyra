@@ -56,6 +56,7 @@ const CODE_VOL_SET_CLAMP_OVER: i16 = 109;
 const CODE_DRAIN_ON_EOF: i16 = 110;
 const CODE_CRASH_ONCE: i16 = 111;
 const CODE_SPLIT_JSON_LINE: i16 = 112;
+const CODE_STALL_STDIN: i16 = 113;
 const CODE_NOOP_PCM: i16 = 0;
 
 fn main() {
@@ -131,6 +132,14 @@ fn main() {
         ("ka90_min_confidence_cli_validates_bounds", || {
             Box::pin(test_ka90_min_confidence_cli_validates_bounds())
         }),
+        (
+            "c4_stalled_sidecar_times_out_keeps_timer_and_mute_responsive",
+            || Box::pin(test_c4_stalled_sidecar_times_out_keeps_timer_and_mute_responsive()),
+        ),
+        (
+            "c5_late_joining_client_receives_offline_mode_status_snapshot",
+            || Box::pin(test_c5_late_joining_client_receives_offline_mode_status_snapshot()),
+        ),
     ];
 
     let mut ran = 0usize;
@@ -216,6 +225,21 @@ fn run_mock_sidecar_worker(args: &[String]) {
                         std::process::exit(1);
                     }
                     continue;
+                }
+                if code == CODE_STALL_STDIN {
+                    let line = serde_json::json!({
+                        "text": "hẹn giờ 5 giây",
+                        "confidence": 0.96,
+                        "decode_ms": 10
+                    });
+                    {
+                        let mut stdout = std::io::stdout().lock();
+                        let _ = writeln!(stdout, "{line}");
+                        let _ = stdout.flush();
+                    }
+                    // Ngừng đọc stdin hoàn toàn để mô phỏng sidecar bị kẹt.
+                    std::thread::sleep(Duration::from_secs(60));
+                    break;
                 }
                 if code == CODE_SPLIT_JSON_LINE {
                     // Ghi nửa đầu dòng JSON, chờ 200 ms (luồng chính vẫn đọc PCM mỗi 20 ms) rồi ghi nửa sau.
@@ -1656,4 +1680,259 @@ async fn test_ka90_min_confidence_cli_validates_bounds() {
             "CLI phải từ chối --offline-asr-min-confidence {bad}"
         );
     }
+}
+
+async fn test_c4_stalled_sidecar_times_out_keeps_timer_and_mute_responsive() {
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let (model_dir, sha) = create_mock_model_dir();
+    let (mute_reader, mute_handle) = MockMuteButtonHandle::channel();
+
+    let offline_cfg = OfflineAsrConfig {
+        sidecar_bin: Some(current_test_bin()),
+        sidecar_args: vec![WORKER_FLAG.to_string()],
+        model_dir: Some(model_dir.path().to_path_buf()),
+        model_sha256: Some(sha),
+        offline_grace: Duration::from_millis(120),
+        cold_boot_grace: Duration::from_millis(100),
+        max_restarts: 1,
+        restart_backoffs: vec![Duration::from_secs(10)],
+        ..OfflineAsrConfig::default()
+    };
+
+    let bridge = start_bridge_with_offline(
+        state_dir.path(),
+        offline_cfg,
+        Some(Box::new(mute_reader)),
+        Arc::new(FixedClock {
+            unix_secs: 1_797_255_005,
+        }),
+        Arc::new(RecordingVolumeExecutor::default()),
+    )
+    .await;
+    let mut ws = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+
+    recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: true,
+                sidecar_running: true,
+                ..
+            }
+        )
+    })
+    .await;
+    let stalled_pid = bridge.offline_sidecar_pid().expect("sidecar pid");
+
+    // 1. Khởi động hẹn giờ 5 giây rồi sidecar ngừng đọc stdin hoàn toàn.
+    ws.send(Message::Binary(make_trigger_mic_frame(1, CODE_STALL_STDIN)))
+        .await
+        .expect("send stall trigger");
+    recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineCommandResult {
+                kind,
+                ok: true,
+                timer_state: Some(s),
+                ..
+            } if kind == "timer" && s == "running"
+        )
+    })
+    .await;
+
+    // 2. Bơm nhiều khung PCM16 16 KiB (256 KiB > pipe buffer 64 KiB) để ép write_pcm16 bị chặn.
+    let big_samples = vec![0i16; 8192];
+    for seq in 2..=18u32 {
+        let frame = encode_envelope(
+            seq,
+            &BodyLinkMessage::MicIn(MicIn {
+                timestamp_ms: u64::from(seq) * 20,
+                samples: big_samples.clone(),
+            }),
+        )
+        .expect("encode big mic frame")
+        .to_vec();
+        let _ = ws.send(Message::Binary(frame)).await;
+    }
+
+    // 3. Bridge phải phát hiện stdin quá hạn, thu hồi PID sidecar kẹt và báo sidecar_stalled qua RestartTracker.
+    let stalled_ev = recv_control_until(&mut ws, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: false,
+                sidecar_running: false,
+                reason: Some(r),
+            } if r == "sidecar_stalled"
+        )
+    })
+    .await;
+    assert!(matches!(
+        stalled_ev,
+        BridgeControlEvent::OfflineModeStatus {
+            active: false,
+            sidecar_running: false,
+            ..
+        }
+    ));
+    assert!(
+        wait_pid_dead(stalled_pid, Duration::from_secs(2)).await,
+        "sidecar kẹt PID {stalled_pid} phải bị thu hồi thật"
+    );
+
+    // 4. Hẹn giờ cục bộ 5 giây VẪN reo đúng lúc dù sidecar đã kẹt trước đó.
+    recv_control_until(&mut ws, Duration::from_secs(7), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineCommandResult {
+                kind,
+                ok: true,
+                timer_state: Some(s),
+                ..
+            } if kind == "timer" && s == "ringing"
+        )
+    })
+    .await;
+
+    // 5. Nút tắt mic vẫn phản hồi tức thì sau sự cố.
+    mute_handle.press_at(std::time::Instant::now());
+    timeout(Duration::from_millis(400), async {
+        while !bridge.is_mic_muted() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("mute phải đổi ngay dù sidecar kẹt");
+
+    bridge.shutdown().await;
+}
+
+async fn test_c5_late_joining_client_receives_offline_mode_status_snapshot() {
+    let state_dir = tempfile::tempdir().expect("state_dir");
+    let (model_dir, sha) = create_mock_model_dir();
+    let (mute_reader, mute_handle) = MockMuteButtonHandle::channel();
+
+    let offline_cfg = OfflineAsrConfig {
+        sidecar_bin: Some(current_test_bin()),
+        sidecar_args: vec![WORKER_FLAG.to_string()],
+        model_dir: Some(model_dir.path().to_path_buf()),
+        model_sha256: Some(sha),
+        offline_grace: Duration::from_millis(120),
+        cold_boot_grace: Duration::from_millis(100),
+        ..OfflineAsrConfig::default()
+    };
+
+    let bridge = start_bridge_with_offline(
+        state_dir.path(),
+        offline_cfg,
+        Some(Box::new(mute_reader)),
+        Arc::new(FixedClock {
+            unix_secs: 1_797_255_005,
+        }),
+        Arc::new(RecordingVolumeExecutor::default()),
+    )
+    .await;
+
+    let mut ws1 = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    recv_control_until(&mut ws1, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: true,
+                sidecar_running: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // Client 2 nối sau khi chế độ ngoại tuyến ĐANG bật -> nhận ngay offline_mode_status sau status.
+    let mut ws2 = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    let first_ws2 = timeout(Duration::from_millis(800), async {
+        while let Some(Ok(Message::Text(txt))) = ws2.next().await {
+            if let Ok(ev) = serde_json::from_str::<BridgeControlEvent>(&txt) {
+                return ev;
+            }
+        }
+        panic!("ws2 đóng sớm");
+    })
+    .await
+    .expect("ws2 phải nhận status đầu tiên");
+    assert!(
+        matches!(first_ws2, BridgeControlEvent::Status { .. }),
+        "thông điệp đầu tiên phải là status, nhận {first_ws2:?}"
+    );
+    let second_ws2 = timeout(Duration::from_millis(800), async {
+        while let Some(Ok(Message::Text(txt))) = ws2.next().await {
+            if let Ok(ev) = serde_json::from_str::<BridgeControlEvent>(&txt) {
+                return ev;
+            }
+        }
+        panic!("ws2 đóng sớm trước offline_mode_status");
+    })
+    .await
+    .expect("ws2 phải nhận ảnh chụp offline_mode_status ngay sau status");
+    assert!(
+        matches!(
+            second_ws2,
+            BridgeControlEvent::OfflineModeStatus {
+                active: true,
+                sidecar_running: true,
+                reason: None,
+            }
+        ),
+        "client nối sau phải nhận active=true ngay sau status, nhận {second_ws2:?}"
+    );
+    drop(ws2);
+
+    // Tắt mic -> ngoại tuyến dừng (mic_muted); client 3 nối sau nhận active=false, reason=mic_muted ngay.
+    mute_handle.press_at(std::time::Instant::now());
+    recv_control_until(&mut ws1, Duration::from_secs(3), |ev| {
+        matches!(
+            ev,
+            BridgeControlEvent::OfflineModeStatus {
+                active: false,
+                sidecar_running: false,
+                reason: Some(r),
+            } if r == "mic_muted"
+        )
+    })
+    .await;
+
+    let mut ws3 = connect_ws(bridge.local_addr(), bridge.session_token()).await;
+    let first_ws3 = timeout(Duration::from_millis(800), async {
+        while let Some(Ok(Message::Text(txt))) = ws3.next().await {
+            if let Ok(ev) = serde_json::from_str::<BridgeControlEvent>(&txt) {
+                return ev;
+            }
+        }
+        panic!("ws3 đóng sớm");
+    })
+    .await
+    .expect("ws3 phải nhận status đầu tiên");
+    assert!(matches!(first_ws3, BridgeControlEvent::Status { .. }));
+    let second_ws3 = timeout(Duration::from_millis(800), async {
+        while let Some(Ok(Message::Text(txt))) = ws3.next().await {
+            if let Ok(ev) = serde_json::from_str::<BridgeControlEvent>(&txt) {
+                return ev;
+            }
+        }
+        panic!("ws3 đóng sớm trước offline_mode_status");
+    })
+    .await
+    .expect("ws3 phải nhận ảnh chụp offline_mode_status ngay sau status");
+    assert!(
+        matches!(
+            second_ws3,
+            BridgeControlEvent::OfflineModeStatus {
+                active: false,
+                sidecar_running: false,
+                reason: Some(ref r),
+            } if r == "mic_muted"
+        ),
+        "client 3 nối sau phải nhận active=false, reason=mic_muted ngay sau status, nhận {second_ws3:?}"
+    );
+
+    bridge.shutdown().await;
 }
