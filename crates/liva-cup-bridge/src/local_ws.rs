@@ -76,6 +76,7 @@ pub(crate) struct LocalAppState {
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
     offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    offline_status_rx: watch::Receiver<Option<BridgeControlEvent>>,
     wake_audio_tx: Option<mpsc::Sender<Bytes>>,
     wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
@@ -117,6 +118,7 @@ pub(crate) async fn bind_and_prepare(
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
     offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    offline_status_rx: watch::Receiver<Option<BridgeControlEvent>>,
     wake_audio_tx: Option<mpsc::Sender<Bytes>>,
     wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
@@ -147,6 +149,7 @@ pub(crate) async fn bind_and_prepare(
         ui_broker,
         mic_mute,
         offline_audio_tx,
+        offline_status_rx,
         wake_audio_tx,
         wake_status_rx,
         pairing_gate,
@@ -455,6 +458,7 @@ async fn handle_ws_upgrade_request(
     let ui_broker = Arc::clone(&state.ui_broker);
     let mic_mute = Arc::clone(&state.mic_mute);
     let offline_audio_tx = state.offline_audio_tx.clone();
+    let offline_status_rx = state.offline_status_rx.clone();
     let wake_audio_tx = state.wake_audio_tx.clone();
     let wake_status_rx = state.wake_status_rx.clone();
     let pairing_gate = state.pairing_gate.clone();
@@ -485,6 +489,7 @@ async fn handle_ws_upgrade_request(
                     ui_broker,
                     mic_mute,
                     offline_audio_tx,
+                    offline_status_rx,
                     wake_audio_tx,
                     wake_status_rx,
                     pairing_gate,
@@ -524,6 +529,7 @@ async fn serve_ws_client(
     ui_broker: Arc<UiMcpBroker>,
     mic_mute: Arc<MicMuteState>,
     offline_audio_tx: Option<mpsc::Sender<Bytes>>,
+    offline_status_rx: watch::Receiver<Option<BridgeControlEvent>>,
     wake_audio_tx: Option<mpsc::Sender<Bytes>>,
     wake_status_rx: watch::Receiver<BridgeControlEvent>,
     pairing_gate: PairingCameraHandle,
@@ -541,6 +547,13 @@ async fn serve_ws_client(
         *mic_muted = mic_mute.is_muted();
     }
     if let Ok(json) = serde_json::to_string(&initial_status)
+        && ws_sink.send(Message::Text(json)).await.is_err()
+    {
+        return;
+    }
+    let initial_offline_status = offline_status_rx.borrow().clone();
+    if let Some(ref offline_status) = initial_offline_status
+        && let Ok(json) = serde_json::to_string(offline_status)
         && ws_sink.send(Message::Text(json)).await.is_err()
     {
         return;

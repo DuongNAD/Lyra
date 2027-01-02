@@ -1288,12 +1288,29 @@ impl RestartTracker {
     }
 }
 
+fn publish_offline_status(
+    offline_status_tx: &watch::Sender<Option<BridgeControlEvent>>,
+    downstream_tx: &broadcast::Sender<DownstreamPacket>,
+    active: bool,
+    sidecar_running: bool,
+    reason: Option<&str>,
+) {
+    let ev = BridgeControlEvent::OfflineModeStatus {
+        active,
+        sidecar_running,
+        reason: reason.map(str::to_string),
+    };
+    offline_status_tx.send_replace(Some(ev.clone()));
+    let _ = downstream_tx.send(DownstreamPacket::Control(ev));
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn try_spawn_sidecar(
     cfg: &OfflineAsrConfig,
     mic_mute: &MicMuteState,
     status_rx: &watch::Receiver<BridgeControlEvent>,
     audio_rx: &mut mpsc::Receiver<Bytes>,
+    offline_status_tx: &watch::Sender<Option<BridgeControlEvent>>,
     downstream_tx: &broadcast::Sender<DownstreamPacket>,
     clock: &dyn OfflineClock,
     volume_exec: &dyn VolumeExecutor,
@@ -1335,13 +1352,7 @@ async fn try_spawn_sidecar(
                 "bật chế độ lệnh ngoại tuyến cục bộ (sidecar ASR đã chạy)"
             );
             *sidecar = Some(proc_handle);
-            let _ = downstream_tx.send(DownstreamPacket::Control(
-                BridgeControlEvent::OfflineModeStatus {
-                    active: true,
-                    sidecar_running: true,
-                    reason: None,
-                },
-            ));
+            publish_offline_status(offline_status_tx, downstream_tx, true, true, None);
         }
         Err(err) => {
             telemetry.set_active(false);
@@ -1350,13 +1361,13 @@ async fn try_spawn_sidecar(
                 *hash_failed_for_session = true;
                 restarts.pending_at = None;
                 warn!(error = %err, reason = reason_code, "từ chối khởi chạy sidecar ASR ngoại tuyến (fail-closed)");
-                let _ = downstream_tx.send(DownstreamPacket::Control(
-                    BridgeControlEvent::OfflineModeStatus {
-                        active: false,
-                        sidecar_running: false,
-                        reason: Some(reason_code.to_string()),
-                    },
-                ));
+                publish_offline_status(
+                    offline_status_tx,
+                    downstream_tx,
+                    false,
+                    false,
+                    Some(reason_code),
+                );
             } else if let Some(delay) = restarts.record_failure(cfg, Instant::now()) {
                 warn!(
                     error = %err,
@@ -1365,26 +1376,26 @@ async fn try_spawn_sidecar(
                     delay_ms = delay.as_millis() as u64,
                     "khởi chạy sidecar ASR ngoại tuyến thất bại tạm thời, hẹn thử lại"
                 );
-                let _ = downstream_tx.send(DownstreamPacket::Control(
-                    BridgeControlEvent::OfflineModeStatus {
-                        active: false,
-                        sidecar_running: false,
-                        reason: Some("sidecar_spawn_failed".to_string()),
-                    },
-                ));
+                publish_offline_status(
+                    offline_status_tx,
+                    downstream_tx,
+                    false,
+                    false,
+                    Some("sidecar_spawn_failed"),
+                );
             } else {
                 warn!(
                     error = %err,
                     max_restarts = cfg.max_restarts,
                     "hết lượt khởi chạy lại sidecar ASR ngoại tuyến sau lỗi khởi chạy"
                 );
-                let _ = downstream_tx.send(DownstreamPacket::Control(
-                    BridgeControlEvent::OfflineModeStatus {
-                        active: false,
-                        sidecar_running: false,
-                        reason: Some("sidecar_crashed".to_string()),
-                    },
-                ));
+                publish_offline_status(
+                    offline_status_tx,
+                    downstream_tx,
+                    false,
+                    false,
+                    Some("sidecar_crashed"),
+                );
             }
         }
     }
@@ -1397,6 +1408,7 @@ pub(crate) async fn run_offline_controller(
     mic_mute: Arc<MicMuteState>,
     mut status_rx: watch::Receiver<BridgeControlEvent>,
     mut audio_rx: mpsc::Receiver<Bytes>,
+    offline_status_tx: watch::Sender<Option<BridgeControlEvent>>,
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     clock: Arc<dyn OfflineClock>,
     volume_exec: Arc<dyn VolumeExecutor>,
@@ -1432,6 +1444,7 @@ pub(crate) async fn run_offline_controller(
                         mic_mute.as_ref(),
                         &status_rx,
                         &mut audio_rx,
+                        &offline_status_tx,
                         &downstream_tx,
                         clock.as_ref(),
                         volume_exec.as_ref(),
@@ -1478,13 +1491,13 @@ pub(crate) async fn run_offline_controller(
                         reason,
                         "đã dừng sidecar ASR ngoại tuyến và thu hồi tiến trình"
                     );
-                    let _ = downstream_tx.send(DownstreamPacket::Control(
-                        BridgeControlEvent::OfflineModeStatus {
-                            active: false,
-                            sidecar_running: false,
-                            reason: Some(reason.to_string()),
-                        },
-                    ));
+                    publish_offline_status(
+                        &offline_status_tx,
+                        &downstream_tx,
+                        false,
+                        false,
+                        Some(reason),
+                    );
                 }
                 if conn == ConnectionState::Connected {
                     hash_failed_for_session = false;
@@ -1502,6 +1515,7 @@ pub(crate) async fn run_offline_controller(
                 mic_mute.as_ref(),
                 &status_rx,
                 &mut audio_rx,
+                &offline_status_tx,
                 &downstream_tx,
                 clock.as_ref(),
                 volume_exec.as_ref(),
@@ -1600,13 +1614,13 @@ pub(crate) async fn run_offline_controller(
                             } else {
                                 "sidecar_exited"
                             };
-                            let _ = downstream_tx.send(DownstreamPacket::Control(
-                                BridgeControlEvent::OfflineModeStatus {
-                                    active: false,
-                                    sidecar_running: false,
-                                    reason: Some(reason.to_string()),
-                                },
-                            ));
+                            publish_offline_status(
+                                &offline_status_tx,
+                                &downstream_tx,
+                                false,
+                                false,
+                                Some(reason),
+                            );
                         }
                     }
                 }
@@ -1665,13 +1679,13 @@ pub(crate) async fn run_offline_controller(
                             } else {
                                 "sidecar_exited"
                             };
-                            let _ = downstream_tx.send(DownstreamPacket::Control(
-                                BridgeControlEvent::OfflineModeStatus {
-                                    active: false,
-                                    sidecar_running: false,
-                                    reason: Some(reason.to_string()),
-                                },
-                            ));
+                            publish_offline_status(
+                                &offline_status_tx,
+                                &downstream_tx,
+                                false,
+                                false,
+                                Some(reason),
+                            );
                         }
                     }
                 }

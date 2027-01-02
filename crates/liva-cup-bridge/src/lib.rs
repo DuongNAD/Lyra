@@ -541,6 +541,8 @@ impl BridgeServer {
             (None, None)
         };
         let offline_status_rx = status_rx.clone();
+        let (offline_mode_status_tx, offline_mode_status_rx) =
+            watch::channel::<Option<BridgeControlEvent>>(None);
 
         let wake_enabled = cfg.wake_word.is_enabled();
         let wake_telemetry = std::sync::Arc::new(WakeRuntimeTelemetry::new());
@@ -569,6 +571,7 @@ impl BridgeServer {
             ui_broker,
             std::sync::Arc::clone(&mic_mute),
             offline_audio_tx,
+            offline_mode_status_rx,
             wake_audio_tx,
             wake_status_rx,
             pairing_gate.clone(),
@@ -642,6 +645,7 @@ impl BridgeServer {
                     offline_mic,
                     offline_status_rx,
                     audio_rx,
+                    offline_mode_status_tx,
                     offline_downstream,
                     offline_clock,
                     volume_executor,
