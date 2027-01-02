@@ -11,6 +11,7 @@ import type { SystemStatus } from "liva-common";
 import { useGateway } from "./composables/useGateway";
 import { useI18n } from "./composables/useI18n";
 import { attachFontSizeStorageSync, initFontSize } from "./composables/useFontSize";
+import { summarizeSystemServices, type SystemHealthChecks } from "./utils/systemServices";
 import { logger } from "./utils/logger";
 
 const globalError = ref<string | null>(null);
@@ -83,29 +84,18 @@ const gateway = useGateway();
 const { t } = useI18n();
 
 // Backend gửi kèm healthChecks ngoài các trường khai báo trong SystemStatus
-interface HealthCheckEntry {
-  status?: string;
-}
 interface SystemStatusWithHealth extends Partial<SystemStatus> {
-  healthChecks?: Record<string, HealthCheckEntry | undefined>;
+  healthChecks?: SystemHealthChecks;
 }
 
-const activeServicesOnline = computed(() => {
+const serviceSummary = computed(() => {
   const healthChecks = (gateway.systemStatus.value as SystemStatusWithHealth)?.healthChecks;
-  if (!healthChecks) return 0;
-  return [
-    healthChecks.gateway,
-    healthChecks.aiEngine,
-    healthChecks.orchestrator,
-    healthChecks.voiceEngine,
-    healthChecks.memory,
-    healthChecks.vramGuard,
-    healthChecks.whisper,
-    // 'busy' = lõi đang giữ lock vì đang làm việc — vẫn tính là đang chạy.
-  ].filter((svc: HealthCheckEntry | undefined) => svc?.status === 'online' || svc?.status === 'busy').length;
+  const isConnected = gateway.isConnected ? gateway.isConnected.value : true;
+  return summarizeSystemServices(healthChecks, isConnected);
 });
 
-const activeServicesTotal = computed(() => 7);
+const activeServicesOnline = computed(() => serviceSummary.value.online);
+const activeServicesTotal = computed(() => serviceSummary.value.total);
 const aiProviderLabel = computed(() =>
   gateway.configData.value?.ai?.provider === 'cloud'
     ? t('dash_provider_cloud')

@@ -137,7 +137,7 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
         restartError: "",
       },
     });
-    expect(hdr.get("h1").text()).toContain("Không gian Trí nhớ");
+    expect(hdr.get("h1").text()).toContain("Bộ nhớ của Lyra");
     expect(hdr.text()).toContain("Lyra vừa nhớ thêm 3 điều");
 
     await hdr.setProps({ currentLang: "en-US", isRestartArmed: true });
@@ -158,7 +158,7 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
         vectorsCount: 4,
       },
     });
-    expect(stats.text()).toContain("Trí nhớ RAM L0");
+    expect(stats.text()).toContain("Hội thoại hiện tại");
     expect(stats.text()).toContain("chưa có");
     await stats.setProps({ currentLang: "en-US" });
     expect(stats.text()).toContain("L0 RAM Cache");
@@ -168,7 +168,7 @@ describe("K80 PR A — I18N-TAIL (Dashboard & Widget 5 tệp)", () => {
     const tabs = mount(MemoryViewerTabs, {
       props: { activeTab: "facts", currentLang: "vi-VN" },
     });
-    expect(tabs.text()).toContain("L3 Sự thật");
+    expect(tabs.text()).toContain("Thông tin đã nhớ");
     await tabs.setProps({ currentLang: "en-US" });
     expect(tabs.text()).toContain("L3 Facts");
     tabs.unmount();

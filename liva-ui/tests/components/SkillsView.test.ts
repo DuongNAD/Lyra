@@ -116,7 +116,7 @@ describe("SkillsView.vue — governance policies, filters, accordions, store & K
     // Error stat chip and error message displayed for custom_plugin
     expect(wrapper.find(".stat-error").exists()).toBe(true);
     expect(wrapper.text()).toContain("Plugin init failed");
-    expect(wrapper.text()).toContain("No description");
+    expect(wrapper.text()).toContain("sk_no_desc");
 
     // Make 2 exceptions in docs to exercise plural exceptions badge
     skillsListRef.value[0] = {

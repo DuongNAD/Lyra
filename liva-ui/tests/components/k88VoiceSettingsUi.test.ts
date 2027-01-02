@@ -239,7 +239,7 @@ describe('K88 PR 3 — VoiceManagementView Audio Devices & Speech Settings', () 
     await flushPromises();
     expect(localStorage.getItem(VOICE_TTS_SPEED_STORAGE_KEY)).toBe('1.2');
     expect(mockSendMsgAsync).toHaveBeenCalledWith('voice:set_settings', { speechRate: 1.2 });
-    expect(wrapper.get('[data-testid="tts-speed-value"]').text()).toBe('1.20×');
+    expect(wrapper.get('[data-testid="tts-speed-value"]').text()).toBe('1,20×');
 
     const volSlider = wrapper.get('[data-testid="tts-volume-slider"]');
     await volSlider.setValue('45');

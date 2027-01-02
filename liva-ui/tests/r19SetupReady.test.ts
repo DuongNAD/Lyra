@@ -206,7 +206,7 @@ describe('R19 — tải lỗi và huỷ', () => {
     });
     await download();
     expect(bar()).toBe(30);
-    expect(text('mota')).toContain('1 file tải hỏng');
+    expect(text('mota')).toContain('1 tệp tải hỏng');
     expect(text('tiendo')).toContain('HTTP 500');
   });
 });

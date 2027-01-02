@@ -9,6 +9,7 @@ import {
   mapUiLanguageToVoiceCore,
   type VoiceCoreLanguageCode,
 } from "../utils/voiceLanguage";
+import { buildCleanUserProfilePayload } from "../utils/userProfile";
 import {
   createConsentStateSync,
   createInitialObservationConsentState,
@@ -467,9 +468,12 @@ const mapTauriResponse = (
     case 'update_user_profile':
       // Prevent { success: true } from wiping userProfile store
       if (res && typeof res === 'object' && !Array.isArray(res) && ('name' in res || 'language' in res || 'preferences' in res)) {
-        userProfile.value = res as Record<string, unknown>;
+        userProfile.value = buildCleanUserProfilePayload(res as Record<string, unknown>);
       } else if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        userProfile.value = { ...(userProfile.value ?? {}), ...(payload as Record<string, unknown>) };
+        userProfile.value = buildCleanUserProfilePayload({
+          ...(userProfile.value ?? {}),
+          ...(payload as Record<string, unknown>),
+        });
       }
       isProfileLoading.value = false;
       break;
@@ -1016,8 +1020,9 @@ export function useGateway() {
   };
 
   const saveUserProfile = async (profile: Record<string, unknown>): Promise<void> => {
-    await sendMsgAsync('update_user_profile', profile);
-    userProfile.value = { ...(profile ?? {}) };
+    const cleanProfile = buildCleanUserProfilePayload(profile);
+    await sendMsgAsync('update_user_profile', cleanProfile);
+    userProfile.value = cleanProfile;
   };
 
   const setVoiceLanguage = async (uiLang: string): Promise<VoiceCoreLanguageCode> =>

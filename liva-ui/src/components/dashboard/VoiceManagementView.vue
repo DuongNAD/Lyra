@@ -54,7 +54,11 @@ interface ProfileLike {
 }
 
 const gateway = useGateway();
-const { t } = useI18n();
+const { t, currentLang } = useI18n();
+const fmtDec = (val: number, digits: number): string => {
+  const s = val.toFixed(digits);
+  return currentLang?.value === "en-US" ? s : s.replace(".", ",");
+};
 const clone = useVieneuClone();
 const activeProfile = ref("vi-VN-HoaiMyNeural");
 const provider = ref("hybrid");
@@ -592,7 +596,7 @@ const confirmDeleteCustomVoice = async (name: string) => {
 };
 
 const cloneSampleSizeKb = computed(() =>
-  cloneWavBytes.value ? `${(cloneWavBytes.value.byteLength / 1024).toFixed(1)} KB` : "",
+  cloneWavBytes.value ? `${fmtDec(cloneWavBytes.value.byteLength / 1024, 1)} KB` : "",
 );
 
 const syncFromGateway = () => {
@@ -1128,7 +1132,7 @@ onUnmounted(() => {
       <div v-if="wakeByName" class="audio-setting-group">
         <div class="audio-setting-header">
           <span class="form-label">{{ t('vm_wake_title') }} — {{ t('vm_wake_floor_label') }}</span>
-          <span class="audio-value-badge" data-testid="wake-floor-value">{{ wakeSpeechFloor.toFixed(3) }}</span>
+          <span class="audio-value-badge" data-testid="wake-floor-value">{{ fmtDec(wakeSpeechFloor, 3) }}</span>
         </div>
         <div class="audio-preset-row">
           <button
@@ -1138,7 +1142,7 @@ onUnmounted(() => {
             data-testid="wake-preset-high"
             @click="onChangeWakeSpeechFloor(0.008)"
           >
-            {{ t('vm_wake_preset_high') }} (0.008)
+            {{ t('vm_wake_preset_high') }} ({{ fmtDec(0.008, 3) }})
           </button>
           <button
             type="button"
@@ -1147,7 +1151,7 @@ onUnmounted(() => {
             data-testid="wake-preset-balanced"
             @click="onChangeWakeSpeechFloor(0.015)"
           >
-            {{ t('vm_wake_preset_balanced') }} (0.015)
+            {{ t('vm_wake_preset_balanced') }} ({{ fmtDec(0.015, 3) }})
           </button>
           <button
             type="button"
@@ -1156,7 +1160,7 @@ onUnmounted(() => {
             data-testid="wake-preset-noisy"
             @click="onChangeWakeSpeechFloor(0.03)"
           >
-            {{ t('vm_wake_preset_noisy') }} (0.030)
+            {{ t('vm_wake_preset_noisy') }} ({{ fmtDec(0.03, 3) }})
           </button>
         </div>
         <input
@@ -1175,7 +1179,7 @@ onUnmounted(() => {
         <div class="audio-sub-group">
           <div class="audio-setting-header">
             <span class="form-label">{{ t('vm_wake_model_label') }}</span>
-            <span class="audio-value-badge" data-testid="wake-model-value">{{ wakeModelThreshold.toFixed(2) }}</span>
+            <span class="audio-value-badge" data-testid="wake-model-value">{{ fmtDec(wakeModelThreshold, 2) }}</span>
           </div>
           <input
             type="range"
@@ -1203,7 +1207,7 @@ onUnmounted(() => {
         <div class="audio-setting-group">
           <div class="audio-setting-header">
             <span class="form-label">{{ t('vm_tts_speed_label') }}</span>
-            <span class="audio-value-badge" data-testid="tts-speed-value">{{ ttsSpeed.toFixed(2) }}×</span>
+            <span class="audio-value-badge" data-testid="tts-speed-value">{{ fmtDec(ttsSpeed, 2) }}×</span>
           </div>
           <div class="audio-preset-row">
             <button
@@ -1214,7 +1218,7 @@ onUnmounted(() => {
               :disabled="envLocked.speechRate"
               @click="onChangeTtsSpeed(0.85)"
             >
-              0.85× {{ t('vm_tts_speed_slow') }}
+              {{ fmtDec(0.85, 2) }}× {{ t('vm_tts_speed_slow') }}
             </button>
             <button
               type="button"
@@ -1224,7 +1228,7 @@ onUnmounted(() => {
               :disabled="envLocked.speechRate"
               @click="onChangeTtsSpeed(1.0)"
             >
-              1.00× {{ t('vm_tts_speed_normal') }}
+              {{ fmtDec(1.0, 2) }}× {{ t('vm_tts_speed_normal') }}
             </button>
             <button
               type="button"
@@ -1234,7 +1238,7 @@ onUnmounted(() => {
               :disabled="envLocked.speechRate"
               @click="onChangeTtsSpeed(1.2)"
             >
-              1.20× {{ t('vm_tts_speed_fast') }}
+              {{ fmtDec(1.2, 2) }}× {{ t('vm_tts_speed_fast') }}
             </button>
           </div>
           <input

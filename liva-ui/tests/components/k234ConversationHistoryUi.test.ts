@@ -446,7 +446,7 @@ describe('K234 — Giao diện Lịch sử hội thoại, Xoá 2 bước & Xuấ
       limit: 30,
       channel: 'telegram',
     });
-    expect(wrapper.get('[data-testid="history-empty-state"]').text()).toContain('PR #231');
+    expect(wrapper.get('[data-testid="history-empty-state"]').text()).toContain('đang được hoàn thiện');
   });
 
   it('HistorySettingsCard lưu/rollback history.*, dọn quá hạn 2 bước và xuất toàn bộ JSON/Markdown (VI & EN)', async () => {

@@ -45,4 +45,11 @@ describe('onboarding layout CSS contract', () => {
     expect(block(app, '.onboarding-overlay')).toContain('inset: var(--titlebar-height, 38px) 0 0 0');
     expect(block(source('TitleBar.vue'), '.titlebar')).toContain('height: var(--titlebar-height, 38px)');
   });
+
+  it('KD38: aligns Language and Tone columns to the top edge instead of inheriting global align-items: center', () => {
+    const formRow = block(onboarding, '.form-row');
+    expect(formRow).toMatch(/align-items:\s*(?:start|flex-start)/);
+    expect(formRow).toContain('grid-template-columns: repeat(2, minmax(0, 1fr))');
+    expect(block(onboarding, '.form-group')).toContain('margin-bottom: 0');
+  });
 });

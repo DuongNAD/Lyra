@@ -42,7 +42,7 @@ describe('N9: màn dashboard không còn giả lập', () => {
   it('màn giữ chỗ chỉ có tên màn và dòng "Đang phát triển", không có số liệu', () => {
     const w = mount(UnderDevelopmentView, { props: { titleKey: 'nav_bi' } });
     expect(w.get('[data-testid="under-development"]').text()).toContain('Đang phát triển');
-    expect(w.text()).toContain('Phân tích BI');
+    expect(w.text()).toContain('Thống kê');
     expect(w.text()).not.toMatch(/\d/);
     expect(w.findAll('button')).toHaveLength(0);
   });
@@ -59,10 +59,16 @@ describe('N9: màn dashboard không còn giả lập', () => {
   it('giọng: nút Lưu voice và Refresh vẫn gửi đúng lệnh lõi', async () => {
     const w = mount(VoiceManagementView);
     const byLabel = (l: string) => w.findAll('button').find((b) => b.text().includes(l));
-    await byLabel('Lưu voice')!.trigger('click');
+    await byLabel('Lưu giọng nói')!.trigger('click');
     expect(commandsSent()).toContain('update_config');
     gw.sendMsg.mockClear();
-    await (byLabel('Tải lại hồ sơ') ?? byLabel('Refresh profiles'))!.trigger('click');
+    const refreshBtn = w
+      .findAll('.actions button')
+      .filter(
+        (b) => b.text().includes('Tải lại danh sách') || b.text().includes('Refresh profiles'),
+      )
+      .at(-1);
+    await refreshBtn!.trigger('click');
     expect(commandsSent()).toEqual(['get_voice_profiles', 'get_voice_status']);
   });
 

@@ -66,7 +66,7 @@ const inferActionKind = (name: string, raw?: SkillActionKind): SkillActionKind =
 };
 
 const gateway = useGateway();
-const { t } = useI18n();
+const { t, currentLang } = useI18n();
 const searchQuery = ref("");
 const filterMode = ref<"all" | "enabled" | "disabled" | "auto" | "ask">("all");
 const collapsedCategories = ref<Set<string>>(new Set());
@@ -152,7 +152,7 @@ const skills = computed<Skill[]>(() => {
         : policy !== defaultPolicy;
     return {
       name: s.name,
-      description: s.description || s.short_desc || s.summary || "No description",
+      description: s.description || s.short_desc || s.summary || t("sk_no_desc"),
       category: s.category || (s.isCoreSkill ? "core" : "extension"),
       isCoreSkill: s.isCoreSkill || false,
       status: s.status || (!enabled ? "disabled" : "active"),
@@ -317,16 +317,19 @@ const categoryLabel = (cat: string): string => {
 };
 
 const toolDisplayName = (name: string): string => {
-  const namesVi: Record<string, string> = {
-    read_markdown: "Read Markdown note",
-    search_vault: "Search Vault notes",
-    write_markdown: "Create or overwrite Markdown note",
-    control_smarthome: "Control SmartHome device",
-    control_volume: "Adjust or mute system volume",
-    control_media: "Play / Pause / Skip media track",
-    get_weather: "Get current outdoor weather",
+  const isEn = currentLang?.value === "en-US";
+  const names: Record<string, { vi: string; en: string }> = {
+    read_markdown: { vi: "Đọc ghi chú Markdown", en: "Read Markdown note" },
+    search_vault: { vi: "Tìm kiếm trong ghi chú", en: "Search Vault notes" },
+    write_markdown: { vi: "Tạo hoặc cập nhật ghi chú", en: "Create or overwrite Markdown note" },
+    control_smarthome: { vi: "Điều khiển thiết bị nhà thông minh", en: "Control SmartHome device" },
+    control_volume: { vi: "Chỉnh hoặc tắt âm lượng máy", en: "Adjust or mute system volume" },
+    control_media: { vi: "Phát / Tạm dừng / Chuyển bài nhạc", en: "Play / Pause / Skip media track" },
+    get_weather: { vi: "Xem thời tiết hiện tại", en: "Get current outdoor weather" },
   };
-  return namesVi[name] || name;
+  const entry = names[name];
+  if (!entry) return name;
+  return isEn ? entry.en : entry.vi;
 };
 </script>
 
@@ -713,7 +716,19 @@ const toolDisplayName = (name: string): string => {
 /* Per-Integration Accordion */
 .skills-container { padding-bottom: var(--space-xl); }
 .skill-store { margin-bottom: var(--space-lg); }
+.skill-store h3 { font-size: 14px; margin-bottom: 8px; }
 .skill-store-list { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.skill-store-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-default);
+}
+.skill-store-list .page-desc { margin-top: 0; }
 .skill-store-error { color: var(--status-error, #e5484d); display: flex; gap: 8px; align-items: center; }
 
 .integration-accordion {
@@ -1074,11 +1089,14 @@ const toolDisplayName = (name: string): string => {
 }
 
 /* Responsive */
+@media screen and (max-width: 960px) {
+  .tool-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .skill-actions { margin-left: 0; width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .skill-desc { white-space: normal; }
+}
 @media screen and (max-width: 768px) {
   .header-row { flex-direction: column; }
   .header-actions { width: 100%; }
-  .tool-row { flex-direction: column; align-items: flex-start; gap: 10px; }
-  .skill-actions { margin-left: 0; width: 100%; justify-content: flex-end; }
   .stats-bar { flex-direction: column; align-items: stretch; }
   .search-box { max-width: none; margin-left: 0; }
 }

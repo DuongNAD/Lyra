@@ -1,7 +1,10 @@
 const $ = (id) => document.getElementById(id)
+const dinhDangThapPhan = (so, le) => so.toFixed(le).replace('.', ',')
+const chuanHoaSoTrongChuoi = (chuoi) =>
+  String(chuoi ?? '').replace(/(\d+)\.(\d+)(\s*(?:GB|MB|KB|GiB|MiB|%))/g, '$1,$2$3')
 const co = (n) => {
-  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GB'
-  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MB'
+  if (n >= 1024 ** 3) return dinhDangThapPhan(n / 1024 ** 3, 2) + ' GB'
+  if (n >= 1024 ** 2) return dinhDangThapPhan(n / 1024 ** 2, 1) + ' MB'
   return (n / 1024).toFixed(0) + ' KB'
 }
 
@@ -118,8 +121,8 @@ const coTocDo = (bytesPerSec) => {
     return null
   }
   if (bytesPerSec === 0) return '0 KB/s'
-  if (bytesPerSec >= 1024 ** 3) return (bytesPerSec / 1024 ** 3).toFixed(2) + ' GB/s'
-  if (bytesPerSec >= 1024 ** 2) return (bytesPerSec / 1024 ** 2).toFixed(1) + ' MB/s'
+  if (bytesPerSec >= 1024 ** 3) return dinhDangThapPhan(bytesPerSec / 1024 ** 3, 2) + ' GB/s'
+  if (bytesPerSec >= 1024 ** 2) return dinhDangThapPhan(bytesPerSec / 1024 ** 2, 1) + ' MB/s'
   if (bytesPerSec >= 1024) return (bytesPerSec / 1024).toFixed(0) + ' KB/s'
   return Math.round(bytesPerSec) + ' B/s'
 }
@@ -185,6 +188,13 @@ const layTauri = () => window.__TAURI__
 const goi = (command, payload = {}) =>
   layTauri().core.invoke('native_ipc_call', { command, payload })
 
+const tenProfile = (id) => {
+  if (id === 'minimal') return 'Cơ bản'
+  if (id === 'gọn') return 'Gọn'
+  if (id === 'full') return 'Đầy đủ'
+  return String(id || 'Cơ bản')
+}
+
 const moTaProfile = (id) => {
   if (id === 'minimal')
     return 'Cơ bản — đủ trò chuyện, nghe (Nemotron), nói bằng giọng Trúc Ly và bộ nhớ dài hạn'
@@ -220,9 +230,9 @@ const goiYProfileTheoCauHinh = (hardware, disk, profiles) => {
       recommendedId: coProfile('minimal') ? 'minimal' : (dsId[0] ?? null),
       coPhanCungTuDong: false,
       tomTatPhanCung:
-        'Lõi hiện tại chưa trả tự động RAM và card đồ hoạ tại màn hình này' +
+        'Lyra chưa đọc được RAM và card đồ hoạ của máy này' +
         (oTrongText ? ' (' + oTrongText + ')' : '') +
-        '. Hãy đối chiếu cấu hình máy với bảng gợi ý bên dưới trước khi tải.',
+        '. Bạn so với bảng bên dưới nhé.',
       canhBaoRam: '',
     }
   }
@@ -475,8 +485,9 @@ function moTaTrangThai(st) {
       text: 'Lyra còn thiếu mô hình bắt buộc. Ứng dụng vẫn mở để bạn tải lại hoặc trỏ tới thư mục có sẵn; các tính năng ở nhóm chưa có sẽ tạm chưa dùng được.',
     }
   }
+  const tenGoi = tenProfile(profileDangChon)
   const conThieu = st.missing.length
-    ? ' Phần còn thiếu của gói ' + profileDangChon + ' là tính năng tuỳ chọn.'
+    ? ' Phần còn thiếu của gói ' + tenGoi + ' là tính năng tuỳ chọn.'
     : ''
   if (chatDuoc) {
     let giong = ''
@@ -490,7 +501,7 @@ function moTaTrangThai(st) {
   }
   const daTai = st.missing.length
     ? 'Đã tải đủ mô hình bắt buộc.'
-    : 'Đã tải đủ mô hình cho gói ' + profileDangChon + '.'
+    : 'Đã tải đủ mô hình cho gói ' + tenGoi + '.'
   return {
     text:
       daTai +
@@ -519,9 +530,9 @@ function veDanhSachProfile(profiles, goiY) {
       const chon = p.id === profileDangChon ? ' checked' : ''
       const khoa = dangTai ? ' disabled' : ''
       const conThieu = p.missingBytes > 0
-        ? 'cần tải thêm ~' + co(p.missingBytes) + ' (' + p.missingDownloadableFiles + '/' + p.downloadableFiles + ' file)'
-        : 'đã đủ toàn bộ file tải được'
-      const thuCong = p.manualFiles > 0 ? ' · ' + p.manualFiles + ' file tự chuẩn bị' : ''
+        ? 'cần tải thêm ~' + co(p.missingBytes) + ' (' + p.missingDownloadableFiles + '/' + p.downloadableFiles + ' tệp)'
+        : 'đã đủ toàn bộ tệp tải được'
+      const thuCong = p.manualFiles > 0 ? ' · ' + p.manualFiles + ' tệp tự chuẩn bị' : ''
       const huyHieu = goiYId === p.id ? '<span class="profile-badge">Gợi ý</span>' : ''
       return (
         '<label class="profile-opt">' +
@@ -551,7 +562,7 @@ async function veTrangThai() {
   try {
     st = await goi('setup:status', { profile: profileDangChon })
   } catch (e) {
-    const loi = '<span class="loi">Không đọc được danh sách model: ' + thoatHtml(e) + '</span>'
+    const loi = '<span class="loi">Không đọc được danh sách mô hình: ' + thoatHtml(e) + '</span>'
     if (ketQuaLuot) {
       veMoTa(ketQuaLuot)
       $('mota').insertAdjacentHTML('beforeend', ' ' + loi)
@@ -599,7 +610,7 @@ async function veTrangThai() {
     if (thieuChoDia) {
       canhBaoDia.hidden = false
       canhBaoDia.textContent =
-        st.disk.warning || 'Không đủ chỗ trống trên ổ đĩa để tải gói mô hình này.'
+        chuanHoaSoTrongChuoi(st.disk.warning) || 'Không đủ chỗ trống trên ổ đĩa để tải gói mô hình này.'
     } else {
       canhBaoDia.hidden = true
       canhBaoDia.textContent = ''
@@ -609,7 +620,7 @@ async function veTrangThai() {
   veMoTa(moTaTrangThai(st))
   if (!st.missing.length) {
     $('tai').disabled = true
-    $('tai').textContent = 'Đã đủ model'
+    $('tai').textContent = 'Đã đủ mô hình'
     $('bo').textContent = 'Đóng'
   } else {
     $('bo').textContent = 'Bỏ qua, dùng luôn'
@@ -617,14 +628,15 @@ async function veTrangThai() {
 
   if (taiDuoc.length && !dangTai) {
     $('tai').disabled = thieuChoDia
-    $('tai').textContent = 'Tải ' + taiDuoc.length + ' file gói ' + profileDangChon + ' (~' + co(soByte) + ')'
+    $('tai').textContent =
+      'Tải ' + taiDuoc.length + ' tệp gói ' + tenProfile(profileDangChon) + ' (~' + co(soByte) + ')'
   } else if (!taiDuoc.length && !dangTai) {
     $('tai').disabled = true
   }
 
   const tuTay = st.missing.filter((f) => !f.downloadable)
   $('ghichu').textContent = tuTay.length
-    ? tuTay.length + ' file phải tự chuẩn bị (không có nguồn tải công khai).'
+    ? tuTay.length + ' tệp phải tự chuẩn bị (không có nguồn tải công khai).'
     : ''
 
   try {
@@ -633,10 +645,10 @@ async function veTrangThai() {
       ? '\nỔ còn trống: ' + co(st.disk.resourceFreeBytes)
       : ''
     $('duongdan').textContent =
-      'Model     : ' + p.resourceRoot + '\n' +
-      'Model LLM : ' + p.llmDir + '\n' +
-      'Dữ liệu   : ' + p.dataDir + '\n' +
-      'Cấu hình  : ' + p.configFile + freeNote
+      'Thư mục mô hình    : ' + p.resourceRoot + '\n' +
+      'Mô hình trò chuyện : ' + p.llmDir + '\n' +
+      'Dữ liệu            : ' + p.dataDir + '\n' +
+      'Cấu hình           : ' + p.configFile + freeNote
   } catch { /* không quan trọng bằng phần trên */ }
 }
 
@@ -824,7 +836,7 @@ async function tai() {
   ketQuaLuot = null
   capNhatDongTocDo('')
   $('mota').textContent =
-    'Đang tải gói ' + profileDangChon + '. Có thể đóng cửa sổ hoặc bấm Huỷ tải — phần đã tải được giữ lại để tải tiếp.'
+    'Đang tải gói ' + tenProfile(profileDangChon) + '. Có thể đóng cửa sổ hoặc bấm Huỷ tải — phần đã tải được giữ lại để tải tiếp.'
 
   const tauri = layTauri()
   const reqId = 'setup-' + Date.now()
@@ -869,7 +881,7 @@ async function tai() {
       ketQuaLuot = {
         html:
           '<span class="loi">' + kq.failed.length +
-          ' file tải hỏng. Bấm lại để tải tiếp — phần đã tải được giữ lại.</span>',
+          ' tệp tải hỏng. Bấm lại để tải tiếp — phần đã tải được giữ lại.</span>',
       }
       $('tiendo').innerHTML = '<pre class="loi">' + thoatHtml(kq.failed.join('\n')) + '</pre>'
     } else {
@@ -943,6 +955,8 @@ window.__LIVA_SETUP__ = {
   dinhDangEta,
   chuoiTocDoVaEta,
   lenhTai,
+  tenProfile,
+  co,
   moTaYeuCauProfile,
   goiYProfileTheoCauHinh,
   chonProfile: (p) => {

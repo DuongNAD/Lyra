@@ -3,6 +3,7 @@ import { ref, watch, onMounted, nextTick } from 'vue';
 import { useGateway } from '../../composables/useGateway';
 import { useI18n } from '../../composables/useI18n';
 import { useToast } from '../../composables/useToast';
+import { buildCleanUserProfilePayload } from '../../utils/userProfile';
 
 const emit = defineEmits<{
   (e: 'complete'): void;
@@ -35,7 +36,7 @@ const syncOnboardingVoiceLanguage = async (lang: string): Promise<void> => {
 const form = ref({
   name: '',
   birthYear: '',
-  nationality: 'Việt Nam',
+  nationality: '',
   language: 'vi-VN',
   hobbies: '',
   preferences: 'Friendly' // Maps to AI Tone
@@ -61,10 +62,6 @@ onMounted(() => {
     form.value.language = normalizeLocale(navigator.language);
   }
   setPreviewLanguage(form.value.language);
-  // Also default nationality based on language
-  if (form.value.language === 'en-US') {
-    form.value.nationality = '';
-  }
   void nextTick(() => {
     isInitializingLanguage = false;
   });
@@ -91,18 +88,10 @@ const submitForm = async () => {
     errorMsg.value = t('ob_name_err');
     return;
   }
-  if (!String(form.value.birthYear).trim()) {
-    errorMsg.value = t('ob_year_err');
-    return;
-  }
-  if (!form.value.nationality.trim()) {
-    errorMsg.value = t('ob_nat_err');
-    return;
-  }
 
   isSubmitting.value = true;
   try {
-    await gateway.saveUserProfile({ ...form.value });
+    await gateway.saveUserProfile(buildCleanUserProfilePayload(form.value));
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     errorMsg.value = t('ob_save_err', { error: detail });
@@ -154,7 +143,7 @@ const submitForm = async () => {
 
         <div class="form-row">
           <div class="form-group half">
-            <label for="birthYear">{{ t('pr_year') }} <span class="required">*</span></label>
+            <label for="birthYear">{{ t('pr_year') }}</label>
             <input 
               id="birthYear"
               name="birthYear"
@@ -166,7 +155,7 @@ const submitForm = async () => {
           </div>
 
           <div class="form-group half">
-            <label for="nationality">{{ t('pr_nat') }} <span class="required">*</span></label>
+            <label for="nationality">{{ t('pr_nat') }}</label>
             <input 
               id="nationality"
               name="nationality"
@@ -304,16 +293,19 @@ const submitForm = async () => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  margin-bottom: 0;
   text-align: left;
 }
 
 .form-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 20px;
 }
 
 .half {
-  flex: 1;
+  min-width: 0;
 }
 
 label {
@@ -439,5 +431,100 @@ input:disabled, select:disabled, textarea:disabled {
   .form-group { gap: 6px; }
   input, select, textarea { padding: 9px 12px; }
   .submit-btn { margin-top: 4px; padding: 11px; }
+}
+
+/* Laptop compact heights (1366x768 @ 125% = 614px, 1366x768 @ 150% = 512px) */
+@media (max-height: 680px) {
+  .onboarding-container {
+    --statusbar-reserve: 36px;
+    padding: 8px 14px;
+  }
+  .onboarding-card {
+    padding: 14px 22px;
+    max-width: 560px;
+  }
+  .onboarding-header {
+    margin-bottom: 10px;
+  }
+  .logo-icon {
+    font-size: 24px;
+    margin-bottom: 4px;
+  }
+  .onboarding-title {
+    font-size: 20px;
+    margin-bottom: 2px;
+  }
+  .onboarding-subtitle {
+    font-size: 12.5px;
+  }
+  .onboarding-form {
+    gap: 8px;
+  }
+  .form-row {
+    gap: 12px;
+  }
+  .form-group {
+    gap: 4px;
+  }
+  label {
+    font-size: 12px;
+  }
+  .hint {
+    font-size: 11px;
+  }
+  input, select, textarea {
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+  textarea {
+    min-height: 38px;
+    max-height: 46px;
+  }
+  .submit-btn {
+    margin-top: 2px;
+    padding: 9px 14px;
+    font-size: 14px;
+  }
+  .skip-btn {
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+}
+
+@media (max-height: 550px) {
+  .onboarding-card {
+    padding: 10px 18px;
+  }
+  .onboarding-header {
+    margin-bottom: 6px;
+  }
+  .onboarding-title {
+    font-size: 18px;
+  }
+  .onboarding-form {
+    gap: 5px;
+  }
+  .form-group {
+    gap: 2px;
+  }
+  .hint {
+    display: none;
+  }
+  input, select, textarea {
+    padding: 5px 9px;
+    font-size: 12.5px;
+  }
+  textarea {
+    min-height: 30px;
+    max-height: 34px;
+  }
+  .submit-btn {
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+  .skip-btn {
+    padding: 5px 10px;
+    font-size: 12.5px;
+  }
 }
 </style>

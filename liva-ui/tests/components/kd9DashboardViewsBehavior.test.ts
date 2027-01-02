@@ -74,11 +74,11 @@ describe('KD9 — Hành vi OnboardingForm.vue', () => {
     vi.restoreAllMocks();
   });
 
-  it('kiểm tra đủ 3 lỗi hợp lệ (name/birthYear/nationality), lỗi lưu, lỗi đồng bộ giọng và hoàn tất', async () => {
+  it('chỉ bắt buộc tên gọi (KD38), bỏ trống năm sinh & quốc tịch vẫn lưu sạch, kiểm lỗi lưu, lỗi đồng bộ giọng và hoàn tất', async () => {
     const wrapper = mount(OnboardingForm);
     await nextTick();
 
-    // Locale en-GB -> tự chuẩn hoá sang en-US và xoá mặc định nationality
+    // Locale en-GB -> tự chuẩn hoá sang en-US và để trống nationality
     expect((wrapper.find('#language').element as HTMLSelectElement).value).toBe('en-US');
     expect((wrapper.find('#nationality').element as HTMLInputElement).value).toBe('');
     expect(setPreviewLanguageMock).toHaveBeenCalledWith('en-US');
@@ -87,17 +87,21 @@ describe('KD9 — Hành vi OnboardingForm.vue', () => {
     await wrapper.find('form').trigger('submit.prevent');
     expect(wrapper.find('.error-msg').text()).toBe('ob_name_err');
 
-    // 2. Có tên nhưng thiếu năm sinh -> báo ob_year_err
+    // 2. Có tên, bỏ trống năm sinh & quốc tịch -> không báo lỗi và lưu không có 0 / "undefined"
     await wrapper.find('#name').setValue('An');
     await wrapper.find('form').trigger('submit.prevent');
-    expect(wrapper.find('.error-msg').text()).toBe('ob_year_err');
+    await flushPromises();
+    expect(wrapper.find('.error-msg').exists()).toBe(false);
+    expect(gatewayMock.saveUserProfile).toHaveBeenCalledTimes(1);
+    const firstPayload = gatewayMock.saveUserProfile.mock.calls[0][0] as Record<string, unknown>;
+    expect(firstPayload.name).toBe('An');
+    expect('birthYear' in firstPayload).toBe(false);
+    expect('nationality' in firstPayload).toBe(false);
+    expect(JSON.stringify(firstPayload)).not.toContain('undefined');
+    expect(wrapper.emitted('complete')).toHaveLength(1);
 
-    // 3. Có tên + năm sinh nhưng thiếu quốc tịch -> báo ob_nat_err
+    // 3. Điền thêm năm sinh, quốc tịch, preferences & hobbies, giả lập saveUserProfile lỗi (cả Error lẫn chuỗi)
     await wrapper.find('#birthYear').setValue('1999');
-    await wrapper.find('form').trigger('submit.prevent');
-    expect(wrapper.find('.error-msg').text()).toBe('ob_nat_err');
-
-    // 4. Điền đủ + chỉnh preferences & hobbies, giả lập saveUserProfile lỗi (cả Error lẫn chuỗi)
     await wrapper.find('#nationality').setValue('Vietnam');
     await wrapper.find('#preferences').setValue('Concise');
     await wrapper.find('#hobbies').setValue('Reading');
@@ -112,6 +116,12 @@ describe('KD9 — Hành vi OnboardingForm.vue', () => {
     await flushPromises();
     expect(wrapper.find('.error-msg').text()).toBe('ob_save_err:raw_failure');
 
+    // 4. Đổi ngôn ngữ trực tiếp -> đồng bộ voice thất bại hiện toast lỗi
+    gatewayMock.setVoiceLanguage.mockRejectedValueOnce(new Error('ipc down'));
+    await wrapper.find('#language').setValue('vi-VN');
+    await flushPromises();
+    expect(toastMock.error).toHaveBeenCalledWith('pr_voice_lang_err:ipc down');
+
     // 5. Lưu thành công nhưng setVoiceLanguage lỗi chuỗi -> báo lỗi & toast
     gatewayMock.saveUserProfile.mockResolvedValueOnce(undefined);
     gatewayMock.setVoiceLanguage.mockRejectedValueOnce('voice_offline');
@@ -120,18 +130,12 @@ describe('KD9 — Hành vi OnboardingForm.vue', () => {
     expect(wrapper.find('.error-msg').text()).toBe('pr_voice_lang_err:voice_offline');
     expect(toastMock.error).toHaveBeenCalledWith('pr_voice_lang_err:voice_offline');
 
-    // 6. Đổi ngôn ngữ trực tiếp -> đồng bộ voice thất bại hiện toast lỗi
-    gatewayMock.setVoiceLanguage.mockRejectedValueOnce(new Error('ipc down'));
-    await wrapper.find('#language').setValue('vi-VN');
-    await flushPromises();
-    expect(toastMock.error).toHaveBeenCalledWith('pr_voice_lang_err:ipc down');
-
-    // 7. Submit lại thành công -> phát sự kiện complete và xoá preview language
+    // 6. Submit lại thành công -> phát thêm sự kiện complete và xoá preview language
     gatewayMock.saveUserProfile.mockResolvedValueOnce(undefined);
     gatewayMock.setVoiceLanguage.mockResolvedValueOnce(undefined);
     await wrapper.find('form').trigger('submit.prevent');
     await flushPromises();
-    expect(wrapper.emitted('complete')).toHaveLength(1);
+    expect(wrapper.emitted('complete')).toHaveLength(2);
     expect(setPreviewLanguageMock).toHaveBeenLastCalledWith(null);
   });
 

@@ -129,8 +129,8 @@ describe('K86 — setup.js hiển thị tốc độ trung bình trượt, ETA v�
     expect(api.coTocDo(0)).toBe('0 KB/s');
     expect(api.coTocDo(512)).toBe('512 B/s');
     expect(api.coTocDo(48 * 1024)).toBe('48 KB/s');
-    expect(api.coTocDo(12.5 * 1024 ** 2)).toBe('12.5 MB/s');
-    expect(api.coTocDo(1.25 * 1024 ** 3)).toBe('1.25 GB/s');
+    expect(api.coTocDo(12.5 * 1024 ** 2)).toBe('12,5 MB/s');
+    expect(api.coTocDo(1.25 * 1024 ** 3)).toBe('1,25 GB/s');
 
     expect(api.dinhDangEta(null)).toBeNull();
     expect(api.dinhDangEta(-5)).toBeNull();
@@ -180,9 +180,9 @@ describe('K86 — setup.js hiển thị tốc độ trung bình trượt, ETA v�
       eta_seconds: 9,
     });
     expect(thanh.value).toBe(60);
-    expect(tienDo.textContent).toBe('[1/2] models/silero_vad_v6.onnx — 60.0 MB / 100.0 MB');
+    expect(tienDo.textContent).toBe('[1/2] models/silero_vad_v6.onnx — 60,0 MB / 100,0 MB');
     expect(dongTocDo.hidden).toBe(false);
-    expect(dongTocDo.textContent).toBe('Tốc độ: 10.0 MB/s · Còn lại: ~9 giây');
+    expect(dongTocDo.textContent).toBe('Tốc độ: 10,0 MB/s · Còn lại: ~9 giây');
 
     // 3. Chưa biết tổng dung lượng (overall_total = 0, eta_seconds = null)
     emitProgress({

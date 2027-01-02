@@ -205,9 +205,9 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     expect(radiosBefore).toHaveLength(2);
     expect(radiosBefore[0].checked).toBe(true);
     expect(document.getElementById('danhsach')?.innerHTML).toContain('checksum mismatch');
-    expect(document.getElementById('duongdan')?.textContent).toContain('Ổ còn trống: 42.00 GB');
+    expect(document.getElementById('duongdan')?.textContent).toContain('Ổ còn trống: 42,00 GB');
     expect((document.getElementById('tai') as HTMLButtonElement).disabled).toBe(false);
-    expect(document.getElementById('tai')?.textContent).toContain('Tải 2 file gói minimal (~512.0 MB)');
+    expect(document.getElementById('tai')?.textContent).toContain('Tải 2 tệp gói Cơ bản (~512,0 MB)');
 
     // Chuyển sang gói `full` -> gọi lại `setup:status` với `{ profile: 'full' }`
     radiosBefore[1].checked = true;
@@ -221,13 +221,13 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     });
     expect(document.getElementById('profile-list')?.textContent).toContain('Gói custom-lab');
     expect(document.getElementById('profile-list')?.textContent).toContain('512 KB');
-    expect(document.getElementById('profile-list')?.textContent).toContain('đã đủ toàn bộ file tải được');
-    expect(document.getElementById('profile-list')?.textContent).toContain('1 file tự chuẩn bị');
+    expect(document.getElementById('profile-list')?.textContent).toContain('đã đủ toàn bộ tệp tải được');
+    expect(document.getElementById('profile-list')?.textContent).toContain('1 tệp tự chuẩn bị');
     expect(document.getElementById('mota')?.textContent).toContain('tính năng tuỳ chọn');
-    expect(document.getElementById('ghichu')?.textContent).toContain('1 file phải tự chuẩn bị');
+    expect(document.getElementById('ghichu')?.textContent).toContain('1 tệp phải tự chuẩn bị');
     expect((document.getElementById('tai') as HTMLButtonElement).disabled).toBe(true);
 
-    // Chuyển sang profile đã đủ 100% file (missing = []) -> nút Tải thành "Đã đủ model", nút Bỏ qua thành "Đóng"
+    // Chuyển sang profile đã đủ 100% file (missing = []) -> nút Tải thành "Đã đủ mô hình", nút Bỏ qua thành "Đóng"
     tauri.invoke.mockImplementationOnce(async () =>
       makeStatusPayload({
         profile: 'unknown-id',
@@ -239,7 +239,7 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     api.chonProfile('unknown-id');
     await api.veTrangThai();
     expect(api.getProfile()).toBe('minimal'); // fallback profiles[0].id khi id không có trong danh sách
-    expect(document.getElementById('tai')?.textContent).toBe('Đã đủ model');
+    expect(document.getElementById('tai')?.textContent).toBe('Đã đủ mô hình');
     expect((document.getElementById('tai') as HTMLButtonElement).disabled).toBe(true);
     expect(document.getElementById('bo')?.textContent).toBe('Đóng');
   });
@@ -251,7 +251,7 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     });
     await loadSetupScript();
     await flushMicrotasks();
-    expect(document.getElementById('mota')?.innerHTML).toContain('Không đọc được danh sách model');
+    expect(document.getElementById('mota')?.innerHTML).toContain('Không đọc được danh sách mô hình');
     expect(document.getElementById('mota')?.innerHTML).toContain('ECONNRESET');
     expect(tauriFailStatus.invoke).toHaveBeenCalledTimes(1);
 
@@ -281,7 +281,7 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     await api.tai();
     expect(tauri.unlisten).toHaveBeenCalledTimes(1);
     // Làm mới trạng thái sau lượt tải không được ghi đè thông báo hỏng.
-    expect(document.getElementById('mota')?.textContent).toContain('2 file tải hỏng');
+    expect(document.getElementById('mota')?.textContent).toContain('2 tệp tải hỏng');
     expect((document.getElementById('thanh') as HTMLProgressElement).value).not.toBe(100);
     tauri.invoke.mockImplementation(async (cmd, args) => {
       if (cmd === 'native_ipc_call_stream' && args?.command === 'setup:fetch') {
@@ -307,7 +307,7 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     });
     await api.tai();
     expect(document.getElementById('mota')?.innerHTML).toContain('Tải hỏng: Error: socket hang up');
-    expect(document.getElementById('mota')?.innerHTML).toContain('Không đọc được danh sách model');
+    expect(document.getElementById('mota')?.innerHTML).toContain('Không đọc được danh sách mô hình');
     expect((document.getElementById('huy') as HTMLButtonElement).hidden).toBe(true);
     const radios = document.querySelectorAll<HTMLInputElement>('input[name="setup-profile"]');
     radios.forEach((r) => expect(r.disabled).toBe(false));
@@ -335,7 +335,7 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
     const warnEl = document.getElementById('canhbao-dia') as HTMLElement;
     const taiBtn = document.getElementById('tai') as HTMLButtonElement;
     expect(warnEl.hidden).toBe(false);
-    expect(warnEl.textContent).toBe('Ổ E: chỉ còn 800 MB, cần ít nhất 3.5 GB.');
+    expect(warnEl.textContent).toBe('Ổ E: chỉ còn 800 MB, cần ít nhất 3,5 GB.');
     expect(taiBtn.disabled).toBe(true);
 
     // Không có chuỗi warning riêng -> dùng thông báo mặc định
@@ -437,7 +437,7 @@ describe('K67 — public/setup.js DOM tests (đủ 5 nhánh: profile, lỗi mạ
       },
     });
     expect(thanh.value).toBe(50);
-    expect(tienDo.textContent).toBe('[1/2] router.gguf — 1.00 GB / 2.00 GB');
+    expect(tienDo.textContent).toBe('[1/2] router.gguf — 1,00 GB / 2,00 GB');
 
     // Bấm nút Huỷ tải -> nút đổi "Đang huỷ…" & gửi `setup:fetch { cancel: true }`
     huyBtn.click();

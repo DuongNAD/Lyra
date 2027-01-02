@@ -203,7 +203,7 @@ describe("AvatarGallery.vue", () => {
     await addCard.trigger("click");
     await flushPromises();
     expect(loggerErrorMock).toHaveBeenCalled();
-    expect(wrapper.text()).toContain("Chức năng import folder cần chạy trong Tauri Desktop.");
+    expect(wrapper.text()).toContain("av_import_desktop_only");
 
     wrapper.unmount();
   });

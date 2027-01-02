@@ -53,6 +53,11 @@ const { t } = useI18n(() => props.currentLang);
 .stat-info h3 { font-size: 1.25rem; font-weight: 700; margin: 0; }
 .stat-info p { font-size: 0.7rem; color: var(--text-muted); margin: 0.1rem 0 0; }
 .chua-co-badge { margin-left: 0.2rem; padding: 0.05rem 0.3rem; border-radius: 999px; background: var(--bg-tertiary); font-size: 0.58rem; }
+@media (max-height: 680px), (max-width: 1120px) {
+  .stats-grid { gap: 0.5rem; }
+  .stat-card { padding: 0.55rem 0.75rem; }
+  .stat-info h3 { font-size: 1.05rem; }
+}
 @media (max-width: 900px) { .stats-grid.five-cols { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 600px) { .stats-grid.five-cols { grid-template-columns: repeat(2, 1fr); } }
 </style>

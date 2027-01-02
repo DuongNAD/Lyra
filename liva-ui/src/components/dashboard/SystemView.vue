@@ -1,32 +1,24 @@
 <script setup lang="ts">
 /**
- * SystemView.vue — LIVA System Health Monitor (v2)
- * =================================================
- * 8 deep health probes with live latency, memory metrics,
- * remote control status, and event telemetry.
+ * SystemView.vue — Giám sát Hệ thống (KD34: ngôn ngữ dễ hiểu cho người mới)
+ * =========================================================================
+ * Chỉ hiển thị 6 thành phần có nguồn đo thật từ lõi Rust (`system_status.rs`),
+ * bỏ hẳn hai thẻ ảo cũ ("Gateway" đã gỡ từ 09/2026 và "Orchestrator" không tồn
+ * tại trong lõi). Nói rõ thành phần nào đang tắt do người dùng chưa bật hay
+ * không áp dụng trên máy. Mọi thông số kỹ thuật nằm trong mục mở rộng.
  */
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
 import { useGateway } from "../../composables/useGateway";
 import { useI18n } from "../../composables/useI18n";
 import { profileHardware, type HardwareProfile } from "../../utils/HardwareDetector";
+import {
+  isSystemServiceHealthy,
+  summarizeSystemServices,
+  type SystemHealthChecks,
+  type SystemServiceId,
+  type SystemServiceStatus,
+} from "../../utils/systemServices";
 
-// Hình dạng tối thiểu của payload system_status mà view này thật sự đọc tới
-// (SystemStatus trong liva-common chưa khai báo các trường mở rộng bên dưới).
-interface HealthProbe { status?: string; latencyMs?: number; detail?: string }
-interface HealthChecks {
-  gateway?: HealthProbe & { wsClients?: number; skillsLoaded?: number };
-  aiEngine?: HealthProbe;
-  orchestrator?: HealthProbe;
-  voiceEngine?: HealthProbe;
-  memory?: HealthProbe;
-  vramGuard?: HealthProbe & { isYielded?: boolean };
-  whisper?: HealthProbe;
-  remoteControl?: {
-    enabled?: boolean;
-    telegram?: { status?: string };
-    zalo?: { status?: string };
-  };
-}
 interface OsStats {
   networkStatus?: string;
   diskInfo?: string;
@@ -35,7 +27,7 @@ interface OsStats {
 }
 interface TelemetryEntry { level: string; time: number | string; message: string }
 interface SystemStatusExt {
-  healthChecks?: HealthChecks;
+  healthChecks?: SystemHealthChecks;
   osStats?: OsStats;
   telemetry?: TelemetryEntry[];
   engineMode?: string;
@@ -46,121 +38,234 @@ interface SystemStatusExt {
 }
 
 const gateway = useGateway();
-const { t } = useI18n();
+const { t, currentLang } = useI18n();
+const isVi = computed(() => currentLang?.value !== 'en-US');
 const hardware = ref<HardwareProfile | null>(null);
 const hc = computed(() => (gateway.systemStatus.value as SystemStatusExt)?.healthChecks || null);
 const osStats = computed<OsStats>(() => (gateway.systemStatus.value as SystemStatusExt)?.osStats || {});
 const telemetry = computed<TelemetryEntry[]>(() => (gateway.systemStatus.value as SystemStatusExt)?.telemetry || []);
 const preflightReport = computed(() => gateway.preflightReport.value);
 
-// 'busy'    — lõi đang giữ lock (LLM sinh chữ, TTS đang phát). Đang CHẠY.
-// 'unknown' — không đo được (vd VRAM trên máy không NVIDIA). Khác hẳn 'offline':
-//             'offline' là "có mà tắt", 'unknown' là "không biết được".
+type ServiceStatus = SystemServiceStatus;
+
 interface SvcCard {
-  id: string; name: string; icon: string;
-  status: 'online' | 'offline' | 'degraded' | 'loading' | 'standby' | 'not_configured' | 'busy' | 'unknown';
-  latencyMs: number; detail: string; port: string; critical: boolean;
+  id: SystemServiceId;
+  name: string;
+  status: ServiceStatus;
+  latencyMs: number;
+  detail: string;
+  rawDetail: string;
+  critical: boolean;
+  optional: boolean;
 }
 
-const services = computed<SvcCard[]>(() => {
-  const h = hc.value;
-  const conn = gateway.isConnected.value;
-  if (!conn) return defaultCards('offline');
-  if (!h) return defaultCards('loading');
-  return [
-    // latencyMs `undefined` (→ -1 → ẩn) chứ KHÔNG phải 0: "0ms" là một con số
-    // đo được, mà ở đây chưa hề đo gì. Detail lấy thẳng từ backend để hai bên
-    // không tự dựng hai chuỗi khác nhau từ cùng dữ liệu.
-    card('gateway', '', 'Gateway', h.gateway?.status, undefined, h.gateway?.detail, '--', true),
-    // Lõi chạy IN-PROCESS, không nghe cổng nào riêng: cột "port" cũ (8100/8000)
-    // là cổng của kiến trúc Node.js đã bỏ từ lâu.
-    card('ai', '', 'AI Engine', h.aiEngine?.status, h.aiEngine?.latencyMs, h.aiEngine?.detail, '--', true),
-    card('orchestrator', '', 'Orchestrator', h.orchestrator?.status, -1, h.orchestrator?.detail, '--', true),
-    card('voice', '', 'Voice Engine', h.voiceEngine?.status, h.voiceEngine?.latencyMs, h.voiceEngine?.detail, '--', false),
-    card('memory', '', 'Memory DB', h.memory?.status, -1, h.memory?.detail, '--', true),
-    card('vram', '', 'VRAM Guard', h.vramGuard?.status || (h.vramGuard?.isYielded ? 'degraded' : 'online'), -1, h.vramGuard?.detail, '--', false),
-    card('whisper', '', 'Whisper STT', h.whisper?.status, -1, h.whisper?.detail, '--', false),
-    card('telegram', '', 'Remote Control',
-      h.remoteControl?.enabled ? (h.remoteControl.telegram?.status === 'online' ? 'online' : 'standby') : 'not_configured',
-      -1,
-      h.remoteControl?.enabled
-        ? `TG: ${h.remoteControl.telegram?.status} · Zalo: ${h.remoteControl.zalo?.status}`
-        : t('sys_not_enabled'),
-      '--', false),
-  ];
-});
-
-function card(id: string, icon: string, name: string, status: string | undefined, latencyMs: number | undefined, detail: string | undefined, port: string, critical: boolean): SvcCard {
-  return { id, icon, name, status: (status || 'offline') as SvcCard['status'], latencyMs: latencyMs ?? -1, detail: detail || '--', port, critical };
+function formatDecimalText(text: string): string {
+  if (!isVi.value) return text;
+  return text.replace(/(\d+)\.(\d+)/g, '$1,$2');
 }
 
-function defaultCards(s: SvcCard['status']): SvcCard[] {
-  return [
-    card('gateway','','Gateway',s,-1,s === 'loading' ? t('sys_checking') : 'Disconnected','--',true),
-    card('ai','','AI Engine',s,-1,'--','--',true),
-    card('orchestrator','','Orchestrator',s,-1,'--','--',true),
-    card('voice','','Voice Engine',s,-1,'--','--',false),
-    card('memory','','Memory DB',s,-1,'--','--',true),
-    card('vram','','VRAM Guard',s,-1,'--','--',false),
-    card('whisper','','Whisper STT',s,-1,'--','--',false),
-    card('telegram','','Remote Control',s,-1,'--','--',false),
-  ];
+function formatBytesFriendly(bytes: number | undefined): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '--';
+  if (bytes >= 1024 ** 3) {
+    const gb = (bytes / 1024 ** 3).toFixed(2);
+    return `${isVi.value ? gb.replace('.', ',') : gb} GB`;
+  }
+  return `${Math.round(bytes / 1048576)} MB`;
 }
 
-// Overall health — 'busy' tính là khoẻ: lõi đang bận vì đang LÀM VIỆC.
-const KHOE = new Set(['online', 'busy']);
+function humanizeProbeDetail(
+  id: string,
+  status: ServiceStatus,
+  rawDetail: string | undefined,
+): string {
+  const raw = (rawDetail ?? '').trim();
+  if (status === 'loading') return t('sys_checking');
+  if (status === 'offline' && !raw) return t('sys_status_disconnected');
+
+  if (id === 'ai') {
+    if (status === 'busy') return t('sys_detail_ai_busy');
+    if (status === 'offline') return t('sys_detail_ai_offline');
+    if (raw) {
+      const gpuMatch = /(\d+)\s*lớp\s*GPU/i.exec(raw);
+      if (gpuMatch && Number(gpuMatch[1]) > 0) return t('sys_detail_ai_gpu');
+      if (gpuMatch && Number(gpuMatch[1]) === 0) return t('sys_detail_ai_cpu');
+    }
+    return t('sys_detail_ai_ready');
+  }
+
+  if (id === 'memory') {
+    if (status === 'offline') return t('sys_detail_mem_offline');
+    const factsMatch = /(\d+)\s*ký\s*ức/i.exec(raw);
+    if (factsMatch) {
+      return status === 'degraded'
+        ? t('sys_detail_mem_limited', { count: factsMatch[1] })
+        : t('sys_detail_mem_ready_count', { count: factsMatch[1] });
+    }
+    return status === 'degraded' ? t('sys_detail_mem_degraded') : t('sys_detail_mem_ready');
+  }
+
+  if (id === 'voice') {
+    if (status === 'busy') return t('sys_detail_voice_busy');
+    if (status === 'degraded' || status === 'offline') return t('sys_detail_voice_limited');
+    return t('sys_detail_voice_ready');
+  }
+
+  if (id === 'stt') {
+    if (status === 'busy') return t('sys_detail_stt_busy');
+    if (status === 'offline') return t('sys_detail_stt_offline');
+    if (status === 'not_configured') return t('sys_not_enabled');
+    if (status === 'unknown') return t('sys_detail_stt_unknown');
+    if (/parakeet/i.test(raw)) return t('sys_detail_stt_parakeet');
+    if (/nemotron/i.test(raw)) return t('sys_detail_stt_nemotron');
+    return t('sys_detail_stt_ready');
+  }
+
+  if (id === 'vram') {
+    if (status === 'unknown') return t('sys_detail_gpu_cpu_only');
+    if (status === 'degraded') return t('sys_detail_gpu_yielded');
+    const vramMatch = /VRAM\s+(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)\s*GB\s*\((\d+)%\)/i.exec(raw);
+    if (vramMatch) {
+      const used = isVi.value ? vramMatch[1].replace('.', ',') : vramMatch[1];
+      const total = isVi.value ? vramMatch[2].replace('.', ',') : vramMatch[2];
+      return t('sys_detail_gpu_vram', { used, total, pct: vramMatch[3] });
+    }
+    return raw ? formatDecimalText(raw) : t('sys_detail_gpu_ready');
+  }
+
+  if (id === 'telegram') {
+    if (status === 'not_configured') return t('sys_detail_remote_off');
+    if (status === 'online') return t('sys_detail_remote_on');
+    if (status === 'standby') return t('sys_detail_remote_standby');
+    return t('sys_detail_remote_off');
+  }
+
+  return raw ? formatDecimalText(raw) : '--';
+}
+
+const SERVICE_NAME_KEYS: Record<SystemServiceId, string> = {
+  ai: 'sys_svc_ai',
+  memory: 'sys_svc_memory',
+  voice: 'sys_svc_voice',
+  stt: 'sys_svc_stt',
+  vram: 'sys_svc_gpu',
+  telegram: 'sys_svc_remote',
+};
+
+// Dùng chung `summarizeSystemServices` với `DashboardApp.vue` để hai màn luôn cùng số đếm (KD38).
+const serviceSummary = computed(() =>
+  summarizeSystemServices(hc.value, gateway.isConnected.value),
+);
+
+const services = computed<SvcCard[]>(() =>
+  serviceSummary.value.entries.map((entry) => {
+    const rawDetail =
+      entry.rawDetail ??
+      (entry.status === 'loading'
+        ? t('sys_checking')
+        : entry.status === 'not_configured' && entry.id === 'telegram'
+          ? t('sys_not_enabled')
+          : entry.status === 'offline'
+            ? t('sys_status_disconnected')
+            : undefined);
+    return {
+      id: entry.id,
+      name: t(SERVICE_NAME_KEYS[entry.id]),
+      status: entry.status,
+      latencyMs: entry.latencyMs,
+      detail: humanizeProbeDetail(entry.id, entry.status, rawDetail),
+      rawDetail: rawDetail ? formatDecimalText(rawDetail) : '--',
+      critical: entry.critical,
+      optional: entry.optional,
+    };
+  }),
+);
+
+const activeCount = computed(() => serviceSummary.value.online);
+
 const healthScore = computed(() => {
-  const crit = services.value.filter(s => s.critical);
-  const ok = crit.filter(s => KHOE.has(s.status)).length;
+  const crit = services.value.filter((s) => s.critical);
+  const ok = crit.filter((s) => isSystemServiceHealthy(s.status)).length;
   const pct = Math.round((ok / Math.max(crit.length, 1)) * 100);
   return {
     score: pct,
-    label: pct === 100 ? 'Healthy' : pct >= 50 ? 'Degraded' : 'Critical',
+    kind: pct === 100 ? 'healthy' : pct >= 50 ? 'degraded' : 'critical',
+    label: pct === 100 ? t('sys_healthy') : pct >= 50 ? t('sys_degraded') : t('sys_critical'),
     color: pct === 100 ? 'var(--color-success)' : pct >= 50 ? 'var(--color-warning)' : 'var(--color-danger)',
   };
 });
 
-// Metrics
+// Giải thích minh bạch các thành phần không chạy cùng lúc với điểm sức khoẻ (KD34 mục 4)
+const inactiveExplanations = computed<string[]>(() => {
+  if (!gateway.isConnected.value) return [t('sys_note_disconnected')];
+  if (!hc.value) return [];
+
+  const notes: string[] = [];
+  const userOff = services.value.filter((s) => s.status === 'not_configured');
+  if (userOff.length) {
+    notes.push(t('sys_note_user_disabled', { names: userOff.map((s) => s.name).join(', ') }));
+  }
+  const notApplicable = services.value.filter((s) => s.status === 'unknown');
+  if (notApplicable.length) {
+    notes.push(t('sys_note_not_applicable', { names: notApplicable.map((s) => s.name).join(', ') }));
+  }
+  const standby = services.value.filter((s) => s.status === 'standby');
+  if (standby.length) {
+    notes.push(t('sys_note_standby', { names: standby.map((s) => s.name).join(', ') }));
+  }
+  const troubled = services.value.filter((s) => s.status === 'offline' || s.status === 'degraded');
+  if (troubled.length) {
+    notes.push(t('sys_note_troubled', { names: troubled.map((s) => s.name).join(', ') }));
+  }
+  return notes;
+});
+
+// Metrics thân thiện & kỹ thuật
 const uptime = computed(() => {
   const u = (gateway.systemStatus.value as SystemStatusExt)?.uptime;
   if (!u) return '--';
-  const h = Math.floor(u / 3600), m = Math.floor((u % 3600) / 60), s = Math.floor(u % 60);
+  const h = Math.floor(u / 3600);
+  const m = Math.floor((u % 3600) / 60);
+  const s = Math.floor(u % 60);
+  if (isVi.value) {
+    return h > 0 ? `${h} giờ ${m} phút` : `${m} phút ${s} giây`;
+  }
   return h > 0 ? `${h}h ${m}m` : `${m}m ${s}s`;
 });
-const heapMB = computed(() => {
-  const v = (gateway.systemStatus.value as SystemStatusExt)?.memoryUsage;
-  return v ? `${Math.round(v / 1048576)} MB` : '--';
+const ramUsingFriendly = computed(() =>
+  formatBytesFriendly((gateway.systemStatus.value as SystemStatusExt)?.rssMemory),
+);
+const commitMem = computed(() =>
+  formatBytesFriendly((gateway.systemStatus.value as SystemStatusExt)?.memoryUsage),
+);
+const rssMem = computed(() =>
+  formatBytesFriendly((gateway.systemStatus.value as SystemStatusExt)?.rssMemory),
+);
+const engineMode = computed(() =>
+  (gateway.systemStatus.value as SystemStatusExt)?.engineMode === 'native'
+    ? 'Native (in-process)'
+    : '--',
+);
+const aiModel = computed<string>(() =>
+  String((gateway.systemStatus.value as SystemStatusExt)?.model || '--'),
+);
+const capabilityMeta = computed<string>(() => {
+  const detail = hc.value?.gateway?.detail;
+  return detail ? detail.replace(/^0\s*client\s*·\s*/i, '') : '--';
 });
-const rssMB = computed(() => {
-  const v = (gateway.systemStatus.value as SystemStatusExt)?.rssMemory;
-  return v ? `${Math.round(v / 1048576)} MB` : '--';
-});
-// Không có gRPC lẫn HTTP nào: lõi Rust chạy 100% in-process trong vỏ Tauri
-// qua Tauri IPC native channels. Nhãn "Native gRPC" cũ là di sản kiến
-// trúc Node.js đã bỏ từ lâu.
-const engineMode = computed(() => (gateway.systemStatus.value as SystemStatusExt)?.engineMode === 'native' ? 'Native (in-process)' : '--');
-const aiModel = computed<string>(() => String((gateway.systemStatus.value as SystemStatusExt)?.model || '--'));
 
-// Khối "System Management" (4 nút) đã bị GỠ 26/07/2026.
-//
-// Cả bốn lệnh nó gửi — `force_gc`, `trigger_gitnexus_index`, `reload_skills`,
-// `reset_memory` — đều KHÔNG có nhánh nào trong `handle_command` (grep toàn
-// repo: 0 hit). Mỗi nút chỉ quay spinner theo `setTimeout` rồi tự tắt, nên bấm
-// xong người dùng tin là đã làm xong một việc chưa từng xảy ra.
-//
-// Vì sao gỡ chứ không nối:
-// - `force_gc` — Rust không có GC để ép chạy.
-// - `trigger_gitnexus_index` — công cụ của người phát triển, chạy bằng npm.
-// - `reload_skills` — "skills" là một danh sách tĩnh; không có gì để nạp lại.
-// - `reset_memory` — thao tác xóa không hoàn tác được trên 28 bảng ký ức
-//   (đã cài đặt trong K225 kèm sao lưu SQLite có SHA-256 trước khi xóa và
-//   xác nhận hai pha). Lối vào duy nhất đặt tại SettingsView (Vùng nguy hiểm)
-//   và chỉ mở cho Dashboard cục bộ; xóa từng ký ức ở Dashboard → Memory.
-
-// Polling
 let timer: ReturnType<typeof setInterval> | null = null;
-const startPoll = () => { if (!timer) { gateway.sendMsg('get_system_status'); timer = setInterval(() => gateway.sendMsg('get_system_status'), 3000); } };
-const stopPoll = () => { if (timer) { clearInterval(timer); timer = null; } };
+const startPoll = () => {
+  if (!timer) {
+    gateway.sendMsg('get_system_status');
+    timer = setInterval(() => gateway.sendMsg('get_system_status'), 3000);
+  }
+};
+const stopPoll = () => {
+  if (timer) {
+    clearInterval(timer);
+    timer = null;
+  }
+};
 onMounted(() => {
   hardware.value = profileHardware();
   gateway.sendMsg('get_preflight_status');
@@ -169,10 +274,26 @@ onActivated(startPoll);
 onDeactivated(stopPoll);
 onUnmounted(stopPoll);
 
-function badgeCls(s: string) { return s === 'online' ? 'badge-success' : s === 'busy' ? 'badge-success' : s === 'degraded' ? 'badge-warning' : s === 'loading' ? 'badge-info' : s === 'standby' ? 'badge-info' : s === 'unknown' ? 'badge-info' : s === 'not_configured' ? 'badge-warning' : 'badge-danger'; }
-// 'unknown' KHÔNG được hiện "Offline": đó là hai sự thật khác nhau, và gộp
-// chúng lại chính là kiểu nói dối mà bảng này vừa được sửa để thôi mắc phải.
-function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ? 'Busy' : s === 'degraded' ? 'Degraded' : s === 'loading' ? 'Checking' : s === 'standby' ? 'Standby' : s === 'unknown' ? 'Unknown' : s === 'not_configured' ? 'N/A' : 'Offline'; }
+function badgeCls(s: ServiceStatus) {
+  if (s === 'online' || s === 'busy') return 'badge-success';
+  if (s === 'degraded') return 'badge-warning';
+  if (s === 'loading' || s === 'standby' || s === 'unknown') return 'badge-info';
+  if (s === 'not_configured') return 'badge-muted';
+  return 'badge-danger';
+}
+
+function badgeTxt(s: ServiceStatus) {
+  switch (s) {
+    case 'online': return t('sys_status_online');
+    case 'busy': return t('sys_status_busy');
+    case 'degraded': return t('sys_status_degraded');
+    case 'loading': return t('sys_status_loading');
+    case 'standby': return t('sys_status_standby');
+    case 'unknown': return t('sys_status_unknown');
+    case 'not_configured': return t('sys_status_not_configured');
+    default: return t('sys_status_offline');
+  }
+}
 </script>
 
 <template>
@@ -190,46 +311,47 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
         <span class="h-score">{{ healthScore.score }}</span>
       </div>
       <div class="h-info">
-        <span class="h-label" :style="{ color: healthScore.color }">{{ healthScore.label === 'Healthy' ? t('sys_healthy') : healthScore.label }}</span>
-        <span class="h-sub">{{ services.filter(s => KHOE.has(s.status)).length }}/{{ services.length }} {{ t('sys_services') }}</span>
+        <span class="h-label" :style="{ color: healthScore.color }">{{ healthScore.label }}</span>
+        <span class="h-sub">{{ t('sys_running_ratio', { active: activeCount, total: services.length }) }}</span>
+        <ul v-if="inactiveExplanations.length" class="h-notes" data-testid="sys-inactive-summary">
+          <li v-for="(note, idx) in inactiveExplanations" :key="idx">{{ note }}</li>
+        </ul>
       </div>
       <div class="h-meta">
         <div class="hm"><span class="hm-l">{{ t('sys_uptime') }}</span><span class="hm-v">{{ uptime }}</span></div>
-        <div class="hm"><span class="hm-l">{{ t('sys_engine') }}</span><span class="hm-v">{{ engineMode }}</span></div>
-        <div class="hm"><span class="hm-l">{{ t('sys_heap') }}</span><span class="hm-v">{{ heapMB }}</span></div>
-        <div class="hm"><span class="hm-l">{{ t('sys_rss') }}</span><span class="hm-v">{{ rssMB }}</span></div>
+        <div class="hm"><span class="hm-l">{{ t('sys_ram_used') }}</span><span class="hm-v">{{ ramUsingFriendly }}</span></div>
         <div class="hm"><span class="hm-l">{{ t('sys_model') }}</span><span class="hm-v model-t" :title="aiModel">{{ aiModel }}</span></div>
       </div>
     </div>
 
-    <!-- Khối "System Operations Control" đã gỡ 26/07/2026 — xem ghi chú trong
-         <script>: cả 4 nút gửi lệnh mà lõi không có handler. -->
-
-    <!-- Service Cards -->
-    <div class="section-subtitle" style="margin-top:var(--space-lg)">{{ t('sys_service_health', { count: services.filter(s=>KHOE.has(s.status)).length }) }}</div>
+    <!-- Service Cards (chỉ 6 thành phần có thật từ lõi) -->
+    <div class="section-subtitle" style="margin-top:var(--space-lg)">
+      {{ t('sys_service_health', { count: activeCount, total: services.length }) }}
+    </div>
     <div class="svc-grid">
-      <div v-for="svc in services" :key="svc.id" :class="['svc-card', svc.status]">
+      <div v-for="svc in services" :key="svc.id" :class="['svc-card', svc.status]" :data-testid="`svc-card-${svc.id}`">
         <div :class="['svc-strip', svc.status]"></div>
         <div class="svc-body">
           <div class="svc-top">
-            <div class="svc-info"><h3 class="svc-name">{{ svc.name }}</h3><p class="svc-detail">{{ svc.detail }}</p></div>
+            <div class="svc-info">
+              <h3 class="svc-name">{{ svc.name }}</h3>
+              <p class="svc-detail" :title="svc.detail">{{ svc.detail }}</p>
+            </div>
             <span :class="['dot', svc.status]"></span>
           </div>
           <div class="svc-bottom">
             <span :class="['badge', badgeCls(svc.status)]">{{ badgeTxt(svc.status) }}</span>
-            <span class="svc-port" v-if="svc.port !== '--'">:{{ svc.port }}</span>
-            <span class="svc-lat" v-if="svc.latencyMs >= 0">{{ svc.latencyMs }}ms</span>
+            <span class="svc-lat" v-if="svc.latencyMs >= 0">{{ svc.latencyMs }} ms</span>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- Cùng dữ liệu với `liva-native-core --preflight`; frontend không tự
-         suy diễn lại trạng thái tài nguyên. -->
-    <div class="section-subtitle" style="margin-top:var(--space-lg)">Kiểm tra tài nguyên trước khi chạy</div>
+    <!-- Kiểm tra tài nguyên trước khi chạy -->
+    <div class="section-subtitle" style="margin-top:var(--space-lg)">{{ t('sys_preflight_title') }}</div>
     <div class="card preflight-card" data-testid="preflight-report">
-      <div v-if="!preflightReport" class="preflight-empty">Đang kiểm tra môi trường chạy…</div>
-      <div v-else-if="!preflightReport.items.length" class="preflight-empty">Không nhận được dữ liệu preflight.</div>
+      <div v-if="!preflightReport" class="preflight-empty">{{ t('sys_preflight_loading') }}</div>
+      <div v-else-if="!preflightReport.items.length" class="preflight-empty">{{ t('sys_preflight_empty') }}</div>
       <div v-else class="preflight-list">
         <div v-for="item in preflightReport.items" :key="item.name" class="preflight-row">
           <span :class="['preflight-mark', item.available === true ? 'ok' : item.available === false ? 'missing' : 'unknown']">
@@ -237,52 +359,76 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
           </span>
           <div class="preflight-body">
             <div class="preflight-name">{{ item.name }}</div>
-            <div class="preflight-status">{{ item.status }}</div>
+            <div class="preflight-status">{{ formatDecimalText(item.status) }}</div>
             <div v-if="item.consequence" class="preflight-consequence">{{ item.consequence }}</div>
           </div>
           <span :class="['badge', item.available === true ? 'badge-success' : item.available === false ? 'badge-danger' : 'badge-warning']">
-            {{ item.available === true ? 'Sẵn sàng' : item.available === false ? 'Mất năng lực' : 'Chưa cấu hình' }}
+            {{ item.available === true ? t('sys_pf_ready') : item.available === false ? t('sys_pf_missing') : t('sys_pf_unconfigured') }}
           </span>
         </div>
       </div>
     </div>
 
-    <!-- Hardware -->
-    <div class="section-subtitle" style="margin-top:var(--space-lg)">{{ t('sys_hardware') }}</div>
-    <div class="card hw-card" v-if="hardware">
-      <div class="hw-grid">
-        <div class="hw-box">
-          <div class="hw-hdr"><span class="hw-title">{{ t('sys_system').toUpperCase() }}</span></div>
-          <div class="hw-row"><span class="hw-l">OS</span><span class="hw-v">{{ hardware.os }}</span></div>
-          <div class="hw-row"><span class="hw-l">{{ t('sys_network') }}</span><span class="hw-v">{{ osStats.networkStatus || '...' }}</span></div>
-          <div class="hw-row"><span class="hw-l">{{ t('sys_disk') }}</span><span class="hw-v hw-sm" :title="osStats.diskInfo">{{ osStats.diskInfo || '...' }}</span></div>
-        </div>
-        <div class="hw-box">
-          <div class="hw-hdr"><span class="hw-title">{{ t('sys_cpu').toUpperCase() }}</span></div>
-          <div class="hw-row"><span class="hw-l">CPU</span><span class="hw-v hw-sm" :title="osStats.cpuModel">{{ osStats.cpuModel || '...' }}</span></div>
-          <div class="hw-row"><span class="hw-l">{{ t('sys_cores') }}</span><span class="hw-v">{{ hardware.cores }}</span></div>
-          <div class="hw-row"><span class="hw-l">{{ t('sys_ram') }}</span><span class="hw-v">{{ osStats.totalRamGB || hardware.ram }} GB</span></div>
-        </div>
-        <div class="hw-box">
-          <div class="hw-hdr"><span class="hw-title">{{ t('sys_gpu').toUpperCase() }}</span></div>
-          <div class="hw-row"><span class="hw-l">GPU</span><span class="hw-v hw-sm" :title="hardware.gpu">{{ hardware.gpu }}</span></div>
-          <div class="hw-row"><span class="hw-l">{{ t('sys_type') }}</span><span :class="['badge', hardware.isWeakGPU ? 'badge-warning' : 'badge-success']" style="font-size:10px">{{ hardware.isWeakGPU ? 'ONBOARD' : 'DISCRETE' }}</span></div>
-          <div class="hw-row"><span class="hw-l">{{ t('sys_api') }}</span><span class="hw-v">{{ hardware.webglVersion }}</span></div>
-        </div>
-      </div>
-    </div>
+    <!-- Chi tiết kỹ thuật (thu gọn mặc định để người mới không bị ngợp) -->
+    <details class="card tech-details" data-testid="sys-tech-details">
+      <summary class="tech-summary">{{ t('sys_tech_details_title') }}</summary>
+      <div class="tech-body">
+        <div class="tech-metrics-grid">
+          <div class="hw-box">
+            <div class="hw-hdr"><span class="hw-title">{{ t('sys_tech_runtime') }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_engine') }}</span><span class="hw-v">{{ engineMode }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_heap') }}</span><span class="hw-v">{{ commitMem }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_rss') }}</span><span class="hw-v">{{ rssMem }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_tech_capabilities') }}</span><span class="hw-v hw-sm" :title="capabilityMeta">{{ capabilityMeta }}</span></div>
+          </div>
 
-    <!-- Telemetry -->
-    <div class="section-subtitle" style="margin-top:var(--space-lg)">{{ t('sys_event') }}</div>
-    <div class="card logs-card">
-      <div v-if="!telemetry.length" class="empty-logs">{{ t('sys_stable') }}</div>
-      <div v-else class="log-list">
-        <div v-for="(log, i) in telemetry" :key="i" :class="['log-item', log.level]">
-          <span class="log-t">{{ new Date(log.time).toLocaleTimeString() }}</span>
-          <span class="log-m">{{ log.message }}</span>
+          <div class="hw-box" v-if="hardware">
+            <div class="hw-hdr"><span class="hw-title">{{ t('sys_system') }} &amp; {{ t('sys_cpu') }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_os') }}</span><span class="hw-v">{{ hardware.os }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_network') }}</span><span class="hw-v">{{ osStats.networkStatus || '...' }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_disk') }}</span><span class="hw-v hw-sm" :title="osStats.diskInfo">{{ osStats.diskInfo ? formatDecimalText(osStats.diskInfo) : '...' }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_cpu') }}</span><span class="hw-v hw-sm" :title="osStats.cpuModel">{{ osStats.cpuModel || '...' }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_cores') }}</span><span class="hw-v">{{ hardware.cores }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_ram') }}</span><span class="hw-v">{{ osStats.totalRamGB || hardware.ram }} GB</span></div>
+          </div>
+
+          <div class="hw-box" v-if="hardware">
+            <div class="hw-hdr"><span class="hw-title">{{ t('sys_gpu') }}</span></div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_gpu') }}</span><span class="hw-v hw-sm" :title="hardware.gpu">{{ hardware.gpu }}</span></div>
+            <div class="hw-row">
+              <span class="hw-l">{{ t('sys_type') }}</span>
+              <span :class="['badge', hardware.isWeakGPU ? 'badge-warning' : 'badge-success']" style="font-size:10px">
+                {{ hardware.isWeakGPU ? t('sys_gpu_integrated') : t('sys_gpu_discrete') }}
+              </span>
+            </div>
+            <div class="hw-row"><span class="hw-l">{{ t('sys_api') }}</span><span class="hw-v">{{ hardware.webglVersion }}</span></div>
+          </div>
+        </div>
+
+        <div class="tech-probes">
+          <div class="tech-sub-heading">{{ t('sys_tech_raw_probes') }}</div>
+          <ul class="tech-probe-list">
+            <li v-for="svc in services" :key="`raw-${svc.id}`">
+              <strong>{{ svc.name }}:</strong>
+              <span>{{ svc.rawDetail }}</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="tech-logs">
+          <div class="tech-sub-heading">{{ t('sys_event') }}</div>
+          <div class="logs-card">
+            <div v-if="!telemetry.length" class="empty-logs">{{ t('sys_stable') }}</div>
+            <div v-else class="log-list">
+              <div v-for="(log, i) in telemetry" :key="i" :class="['log-item', log.level]">
+                <span class="log-t">{{ new Date(log.time).toLocaleTimeString() }}</span>
+                <span class="log-m">{{ log.message }}</span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
+    </details>
   </div>
 </template>
 
@@ -303,80 +449,6 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
 .preflight-consequence { color: var(--text-muted); font-size: 11px; line-height: 1.45; margin-top: 4px; }
 .preflight-empty { color: var(--text-muted); font-size: 12px; padding: var(--space-sm) 0; }
 
-/* Control Card & Actions */
-.control-card { padding: var(--space-md); margin-bottom: var(--space-md); }
-.control-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-sm); }
-.btn-control {
-  display: flex;
-  align-items: center;
-  gap: var(--space-md);
-  padding: var(--space-md);
-  background: var(--bg-inset);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  text-align: left;
-  transition: all var(--transition-fast);
-  position: relative;
-  outline: none;
-  width: 100%;
-}
-.btn-control:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--accent-start);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-glow);
-}
-.btn-control:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-.btn-icon {
-  font-size: 24px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  background: var(--bg-secondary);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-}
-.btn-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-}
-.btn-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-.btn-desc {
-  font-size: 10px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.btn-danger-action:hover:not(:disabled) {
-  border-color: var(--color-danger) !important;
-  box-shadow: 0 0 16px rgba(248, 81, 73, 0.15) !important;
-}
-.control-spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid var(--border-default);
-  border-top-color: var(--accent-start);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-  position: absolute;
-  right: 12px;
-  top: 12px;
-}
 .page-header { margin-bottom: var(--space-md); }
 .page-desc { color: var(--text-secondary); font-size: 13px; margin-top: 4px; }
 
@@ -386,55 +458,70 @@ function badgeTxt(s: string) { return s === 'online' ? 'Online' : s === 'busy' ?
 .h-ring { position:relative; width:64px; height:64px; flex-shrink:0; }
 .h-ring svg { width:100%; height:100%; }
 .h-score { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); font-size:16px; font-weight:800; color:var(--text-primary); }
-.h-info { display:flex; flex-direction:column; gap:2px; }
+.h-info { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1 1 auto; }
 .h-label { font-size:18px; font-weight:700; text-transform:uppercase; letter-spacing:1px; }
-.h-sub { font-size:12px; color:var(--text-secondary); }
-.h-meta { margin-left:auto; display:flex; gap:var(--space-md); flex-wrap:wrap; }
+.h-sub { font-size:12.5px; color:var(--text-secondary); font-weight:500; }
+.h-notes { list-style:none; margin:4px 0 0; padding:0; display:flex; flex-direction:column; gap:2px; font-size:11.5px; color:var(--text-muted); line-height:1.4; }
+.h-meta { margin-left:auto; display:flex; gap:var(--space-md); flex-wrap:wrap; flex-shrink:0; }
 .hm { display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
 .hm-l { font-size:10px; color:var(--text-muted); text-transform:uppercase; letter-spacing:.5px; font-weight:600; }
 .hm-v { font-size:12px; font-weight:600; color:var(--text-primary); }
-.model-t { max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.model-t { max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* Service Grid */
-.svc-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:var(--space-sm); }
+.svc-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:var(--space-sm); }
 .svc-card { display:flex; background:var(--bg-secondary); border:1px solid var(--border-default); border-radius:var(--radius-md); overflow:hidden; transition:all var(--transition-fast); }
 .svc-card:hover { border-color:rgba(124,58,237,.3); box-shadow:var(--shadow-glow); }
 .svc-strip { width:3px; flex-shrink:0; }
-.svc-strip.online { background:var(--color-success); }
+.svc-strip.online, .svc-strip.busy { background:var(--color-success); }
 .svc-strip.degraded { background:var(--color-warning); }
-.svc-strip.loading,.svc-strip.standby { background:var(--color-info); animation:pulse 1.5s infinite; }
+.svc-strip.loading, .svc-strip.standby, .svc-strip.unknown { background:var(--color-info); }
 .svc-strip.offline { background:var(--color-danger); }
 .svc-strip.not_configured { background:var(--text-muted); }
-.svc-body { flex:1; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
-.svc-top { display:flex; align-items:center; gap:var(--space-sm); }
-.svc-icon { font-size:20px; }
+.svc-body { flex:1; padding:10px 12px; display:flex; flex-direction:column; gap:8px; min-width:0; }
+.svc-top { display:flex; align-items:flex-start; gap:var(--space-sm); }
 .svc-info { flex:1; min-width:0; }
-.svc-name { font-size:12px; font-weight:600; color:var(--text-primary); }
-.svc-detail { font-size:10px; color:var(--text-muted); margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
-.dot.online { background:var(--color-success); box-shadow:0 0 6px var(--color-success); }
-.dot.degraded { background:var(--color-warning); animation:pulse 1.5s infinite; }
-.dot.loading,.dot.standby { background:var(--color-info); animation:pulse 1s infinite; }
+.svc-name { font-size:13px; font-weight:600; color:var(--text-primary); }
+.svc-detail { font-size:11px; color:var(--text-secondary); margin-top:2px; line-height:1.4; }
+.dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; margin-top:4px; }
+.dot.online, .dot.busy { background:var(--color-success); box-shadow:0 0 6px var(--color-success); }
+.dot.degraded { background:var(--color-warning); }
+.dot.loading, .dot.standby, .dot.unknown { background:var(--color-info); }
 .dot.offline { background:var(--color-danger); }
 .dot.not_configured { background:var(--text-muted); }
 .svc-bottom { display:flex; align-items:center; gap:var(--space-sm); }
-.svc-port { font-size:10px; color:var(--text-muted); font-family:'JetBrains Mono',monospace; }
 .svc-lat { margin-left:auto; font-size:10px; font-family:'JetBrains Mono',monospace; color:var(--color-success); font-weight:600; }
+.badge-muted { background:rgba(148,163,184,.16); color:var(--text-secondary); border:1px solid var(--border-default); }
 
-/* Hardware */
-.hw-card { padding:var(--space-md); }
-.hw-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:var(--space-md); }
-@media(max-width:768px) { .hw-grid { grid-template-columns:1fr; } .health-banner { flex-wrap:wrap; } .h-meta { margin-left:0; width:100%; justify-content:space-around; } }
+/* Technical Details Disclosure */
+.tech-details { margin-top:var(--space-lg); padding:var(--space-sm) var(--space-md); }
+.tech-summary { cursor:pointer; font-size:13px; font-weight:600; color:var(--text-secondary); padding:4px 0; user-select:none; }
+.tech-summary:hover { color:var(--text-primary); }
+.tech-body { margin-top:var(--space-md); display:flex; flex-direction:column; gap:var(--space-md); }
+.tech-metrics-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:var(--space-md); }
+.tech-sub-heading { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.6px; color:var(--text-muted); margin-bottom:6px; }
+.tech-probe-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; font-size:11.5px; color:var(--text-secondary); }
+.tech-probe-list li { display:flex; gap:6px; flex-wrap:wrap; }
+.tech-probe-list strong { color:var(--text-primary); }
+
+@media(max-width:1024px) {
+  .tech-metrics-grid { grid-template-columns:repeat(2,1fr); }
+  .health-banner { flex-wrap:wrap; gap:var(--space-md); padding:var(--space-md); }
+  .h-meta { margin-left:0; width:100%; justify-content:space-between; }
+  .hm { align-items:flex-start; }
+  .model-t { max-width:220px; }
+}
+@media(max-width:768px) { .tech-metrics-grid { grid-template-columns:1fr; } .h-meta { justify-content:space-around; } }
 .hw-box { display:flex; flex-direction:column; gap:6px; padding:var(--space-sm) var(--space-md); background:var(--bg-inset); border:1px solid var(--border-subtle); border-radius:var(--radius-sm); }
 .hw-hdr { display:flex; align-items:center; gap:6px; margin-bottom:2px; }
-.hw-title { font-size:9px; font-weight:700; text-transform:uppercase; letter-spacing:1px; color:var(--text-muted); }
+.hw-title { font-size:9.5px; font-weight:700; text-transform:uppercase; letter-spacing:.8px; color:var(--text-muted); }
 .hw-row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
 .hw-l { font-size:11px; color:var(--text-muted); white-space:nowrap; }
 .hw-v { font-size:11px; font-weight:500; color:var(--text-primary); text-align:right; }
 .hw-sm { max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* Logs */
-.logs-card { padding:var(--space-md); max-height:180px; overflow-y:auto; background:var(--bg-inset); }
+.logs-card { padding:var(--space-sm) var(--space-md); max-height:180px; overflow-y:auto; background:var(--bg-inset); border-radius:var(--radius-sm); border:1px solid var(--border-subtle); }
 .empty-logs { font-size:12px; color:var(--color-success); text-align:center; padding:var(--space-sm) 0; }
 .log-list { display:flex; flex-direction:column; gap:4px; }
 .log-item { display:flex; gap:var(--space-md); font-size:11px; font-family:'JetBrains Mono',monospace; padding:3px 6px; border-radius:3px; }

@@ -422,7 +422,8 @@ const l0_5Size = computed(() => {
   if (!content) return "--";
   const bytes = new Blob([content]).size;
   if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
+  const kb = (bytes / 1024).toFixed(1);
+  return `${currentLang?.value === "en-US" ? kb : kb.replace(".", ",")} KB`;
 });
 
 /**
@@ -702,7 +703,7 @@ onUnmounted(() => {
             {{
               showProfilePreview
                 ? (currentLang === 'vi-VN' ? 'Đóng xem trước' : 'Hide preview')
-                : (currentLang === 'vi-VN' ? 'Xem trước <user_profile>' : 'Preview <user_profile>')
+                : (currentLang === 'vi-VN' ? 'Xem hồ sơ Lyra đang đọc' : 'Preview active profile')
             }}
           </button>
         </div>
@@ -726,7 +727,7 @@ onUnmounted(() => {
           data-testid="filter-pill-in_prompt"
           @click="factFilter = 'in_prompt'"
         >
-          {{ currentLang === 'vi-VN' ? 'Trong hồ sơ prompt' : 'In prompt profile' }}
+          {{ currentLang === 'vi-VN' ? 'Đang dùng khi trò chuyện' : 'In active profile' }}
         </button>
         <button
           type="button"
@@ -812,7 +813,7 @@ onUnmounted(() => {
       <div v-if="showProfilePreview" class="card profile-preview-panel" data-testid="profile-preview-panel">
         <div class="preview-header">
           <div>
-            <strong>{{ currentLang === 'vi-VN' ? 'Khối <user_profile> đang đưa vào prompt' : 'Active <user_profile> prompt block' }}</strong>
+            <strong>{{ currentLang === 'vi-VN' ? 'Hồ sơ Lyra đang dùng khi trò chuyện' : 'Active profile used in chat' }}</strong>
             <span v-if="profilePreview" class="preview-stats" data-testid="profile-preview-stats">
               {{
                 currentLang === 'vi-VN'
@@ -879,7 +880,7 @@ onUnmounted(() => {
                 class="fact-prompt-badge"
                 data-testid="fact-in-prompt-badge"
               >
-                {{ currentLang === 'vi-VN' ? 'Trong hồ sơ prompt' : 'In prompt profile' }}
+                {{ currentLang === 'vi-VN' ? 'Đang dùng khi trò chuyện' : 'In active profile' }}
               </span>
               <span
                 v-if="(fact.supersededCount ?? 0) > 0"
@@ -1049,8 +1050,8 @@ onUnmounted(() => {
 
             <!-- Meta telemetry data -->
             <div class="fact-meta">
-              <span>Source: {{ fact.source }}</span>
-              <span>Created: {{ formatISO(fact.createdAt) }}</span>
+              <span>{{ currentLang === 'vi-VN' ? 'Nguồn' : 'Source' }}: {{ fact.source || '—' }}</span>
+              <span>{{ currentLang === 'vi-VN' ? 'Tạo lúc' : 'Created' }}: {{ formatISO(fact.createdAt) }}</span>
             </div>
           </div>
         </div>
@@ -2241,10 +2242,28 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
+.facts-toolbar .search-box {
+  flex: 1 1 260px;
+  min-width: 220px;
+}
+
 .facts-toolbar-actions {
   display: flex;
   gap: 0.5rem;
   flex-wrap: wrap;
+}
+
+@media (max-height: 680px), (max-width: 1120px) {
+  .memory-viewer {
+    padding: 1rem 1.25rem;
+    gap: 0.75rem;
+  }
+  .filter-bar {
+    margin-bottom: 0.75rem;
+  }
+  .fact-filter-pills {
+    margin-bottom: 0.65rem;
+  }
 }
 
 .btn-fact-action {

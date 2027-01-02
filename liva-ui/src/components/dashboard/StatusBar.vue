@@ -19,16 +19,17 @@ const aiModel = computed<string>(() => {
   }
   const config = gateway.configData.value;
   if (config?.ai) {
-    return String(config.ai.routerModel || 'Loading...');
+    return String(config.ai.routerModel || t('status_loading'));
   }
-  return 'Loading...';
+  return t('status_loading');
 });
 const engineMode = computed(() => {
   const config = gateway.configData.value;
   const avatarConfig = config?.avatar;
   const mode = String(avatarConfig?.engineMode ?? 'auto');
   if (mode.toLowerCase() === 'auto') return t('engine_auto');
-  return `Engine: ${mode.toUpperCase() === '2D' ? '2D' : mode.toUpperCase() === '3D' ? '3D' : mode}`;
+  const displayMode = mode.toUpperCase() === '2D' ? '2D' : mode.toUpperCase() === '3D' ? '3D' : mode;
+  return t('status_engine_mode', { mode: displayMode });
 });
 const latency = computed<number>(() => {
   if (!gateway.isConnected.value) return 0;
@@ -108,12 +109,23 @@ const latencyColor = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+
+.statusbar-left {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.statusbar-right {
+  flex-shrink: 0;
 }
 
 .status-item {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 
 .status-dot {
@@ -139,6 +151,18 @@ const latencyColor = computed(() => {
 
 .status-text {
   color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-height: 680px), (max-width: 1120px) {
+  .statusbar {
+    height: 26px;
+    margin: 4px 10px 6px 10px;
+    padding: 0 12px;
+    font-size: 10.5px;
+  }
 }
 
 .status-icon {

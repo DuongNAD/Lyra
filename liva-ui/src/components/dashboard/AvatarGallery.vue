@@ -23,7 +23,25 @@ import { detectOptimalEngine } from "../../utils/HardwareDetector";
 import { logger } from "../../utils/logger";
 
 const gateway = useGateway();
-const { t } = useI18n();
+const { t, currentLang } = useI18n();
+
+const formatModelSize = (raw: string): string => {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  if (/^\d+$/.test(trimmed)) {
+    const bytes = Number(trimmed);
+    const isVi = currentLang?.value !== 'en-US';
+    if (bytes >= 1024 * 1024) {
+      const mb = (bytes / (1024 * 1024)).toFixed(1);
+      return `${isVi ? mb.replace('.', ',') : mb} MB`;
+    }
+    if (bytes >= 1024) {
+      return `${Math.round(bytes / 1024)} KB`;
+    }
+    return `${bytes} B`;
+  }
+  return currentLang?.value !== 'en-US' ? trimmed.replace(/(\d+)\.(\d+)/g, '$1,$2') : trimmed;
+};
 
 const engineMode = ref<EnginePreference>('auto');
 const activeTab = ref<'3d' | '2d'>('3d');
@@ -163,7 +181,7 @@ const triggerFolderPick = async () => {
   } catch (e) {
     // Tauri dialog not available — show instruction
     logger.error('[AvatarGallery]', 'Folder import failed', e instanceof Error ? e.message : String(e));
-    selectFolderError.value = 'Chức năng import folder cần chạy trong Tauri Desktop.';
+    selectFolderError.value = t('av_import_desktop_only');
     isLoading.value = false;
     loadProgress.value = 0;
     return;
@@ -336,7 +354,7 @@ onUnmounted(() => {
 
 
     <div class="active-model-banner" v-if="gateway.configData.value?.ui?.activeModel">
-      <span class="active-model-label">Active model</span>
+      <span class="active-model-label">{{ t('av_active_model_label') }}</span>
       <code class="active-model-code">{{ String(gateway.configData.value?.ui?.activeModel?.filename ?? '') }}</code>
     </div>
 
@@ -370,7 +388,7 @@ onUnmounted(() => {
         <div class="model-info">
           <h3 class="model-name">{{ resolveModelLabel(model) }}</h3>
           <p class="model-file">{{ model.filename }}</p>
-          <p class="model-size">{{ model.size }}</p>
+          <p class="model-size">{{ formatModelSize(model.size) }}</p>
         </div>
 
         <!-- Actions -->
@@ -400,8 +418,8 @@ onUnmounted(() => {
       <!-- Add Model Card -->
       <div class="model-card card add-card" @click="triggerFolderPick">
         <div class="add-icon">+</div>
-        <p class="add-text">Thêm Folder Model</p>
-        <p class="add-hint">Chọn thư mục chứa .fbx/.vrm</p>
+        <p class="add-text">{{ t('av_add_folder') }}</p>
+        <p class="add-hint">{{ t('av_add_folder_hint') }}</p>
       </div>
     </div>
 

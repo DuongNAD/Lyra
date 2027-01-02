@@ -123,22 +123,22 @@ describe("Dashboard Components Test Suite", () => {
       expect(wrapper.text()).toContain("translated_engine_auto");
     });
 
-    it("falls back from systemStatus.model to configData.ai.routerModel and finally Loading...", async () => {
+    it("falls back from systemStatus.model to configData.ai.routerModel and finally localized loading text", async () => {
       systemStatusRef.value = { latencyMs: 40 };
       configDataRef.value = { ai: { routerModel: "gemma-4-router" }, avatar: { engineMode: "2d" } };
       const wrapper = mount(StatusBar);
       expect(wrapper.text()).toContain("gemma-4-router");
-      expect(wrapper.text()).toContain("Engine: 2D");
+      expect(wrapper.text()).toContain("translated_status_engine_mode");
 
       configDataRef.value = { ai: {}, avatar: { engineMode: "3d" } };
       await wrapper.vm.$nextTick();
-      expect(wrapper.text()).toContain("Loading...");
-      expect(wrapper.text()).toContain("Engine: 3D");
+      expect(wrapper.text()).toContain("translated_status_loading");
+      expect(wrapper.text()).toContain("translated_status_engine_mode");
 
       configDataRef.value = { avatar: { engineMode: "hybrid" } };
       await wrapper.vm.$nextTick();
-      expect(wrapper.text()).toContain("Loading...");
-      expect(wrapper.text()).toContain("Engine: hybrid");
+      expect(wrapper.text()).toContain("translated_status_loading");
+      expect(wrapper.text()).toContain("translated_status_engine_mode");
 
       // Restore defaults for sibling tests
       systemStatusRef.value = { model: "active-model", latencyMs: 50 };

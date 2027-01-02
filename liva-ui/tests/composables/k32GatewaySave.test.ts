@@ -54,5 +54,24 @@ describe("K32 BL-15: useGateway updateConfig & saveUserProfile await core IPC", 
     tauriInvokeSpy.mockResolvedValueOnce({ ok: true });
     await expect(gw.saveUserProfile({ name: "An", language: "vi-VN" })).resolves.toBeUndefined();
     expect(gw.userProfile.value).toEqual({ name: "An", language: "vi-VN" });
+
+    // KD38: bỏ trống năm sinh / quốc tịch không bao giờ gửi số 0 hay chuỗi "undefined"
+    tauriInvokeSpy.mockClear();
+    tauriInvokeSpy.mockResolvedValueOnce({ ok: true });
+    await expect(
+      gw.saveUserProfile({
+        name: "  Lan  ",
+        birthYear: "",
+        nationality: "undefined",
+        language: "vi-VN",
+      }),
+    ).resolves.toBeUndefined();
+    expect(tauriInvokeSpy).toHaveBeenCalledWith("native_ipc_call", {
+      command: "update_user_profile",
+      payload: { name: "Lan", language: "vi-VN" },
+    });
+    expect(gw.userProfile.value).toEqual({ name: "Lan", language: "vi-VN" });
+    expect("birthYear" in (gw.userProfile.value ?? {})).toBe(false);
+    expect("nationality" in (gw.userProfile.value ?? {})).toBe(false);
   });
 });

@@ -181,11 +181,30 @@ const navigate = (page: string) => {
 .sidebar-label {
   font-size: 9px;
   font-weight: 500;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.15;
+  text-align: center;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  padding: 0 2px;
-  opacity: 0.8;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  padding: 0 4px 0 6px;
+  opacity: 0.85;
+}
+
+@media (max-height: 680px) {
+  .sidebar {
+    padding: 4px 0;
+  }
+  .sidebar-btn {
+    height: 48px;
+    gap: 1px;
+  }
+  .sidebar-footer {
+    margin-top: 2px;
+    padding-top: 4px;
+  }
 }
 </style>
