@@ -1,7 +1,7 @@
-# Third-Party Notices (Bản nháp — LIVA / Lyra Windows Beta)
+# Third-Party Notices — LIVA / Lyra Windows
 
-> **Trạng thái:** Bản nháp kỹ thuật được tạo tại thẻ **K42 (`VEC0-NOTICES`, `BL-39 / R6-10`)** từ `cargo metadata --format-version 1 --locked`, `package-lock.json`, `data/models-manifest.json`, `scripts/dll-allowlist.json`, `liva-desktop/src-tauri/tauri.conf.json` và các tài liệu nghiên cứu hiện hành trong `docs/04-ke-hoach/`.
-> **Không phải ý kiến pháp lý.** Mọi mục có ghi **`chưa rõ`** là những thành phần mà kho mã chưa có nguyên văn giấy phép hoặc còn câu hỏi mở về điều khoản phân phối lại — **bắt buộc chủ dự án rà soát trước khi phát hành Beta công khai** và trước khi đưa tệp này vào `bundle.resources` của bộ cài NSIS.
+> **Trạng thái:** Cập nhật ngày **02/01/2027 (KD25)** từ bản K42 (`VEC0-NOTICES`, `BL-39 / R6-10`): đã bổ sung nguyên văn giấy phép từ nguồn chính thức cho các thư viện C/C++ liên kết tĩnh (`sqlite-vec`, `ONNX Runtime`, `libsodium`, `llama.cpp`) ở mục **1.1** và đóng gói tệp này vào `bundle.resources` của `liva-desktop/src-tauri/tauri.conf.json`.
+> **Không phải ý kiến pháp lý.** Tệp này chỉ tổng hợp thông tin kỹ thuật và nguyên văn giấy phép công khai; không thay cho ý kiến pháp lý. Mọi mục còn ghi **`chưa rõ`** hoặc còn câu hỏi mở được liệt kê rõ tại **mục 5** để chủ dự án rà soát trước khi phát hành rộng.
 > **Cách tái lập danh sách crate & gói npm (chỉ dùng công cụ sẵn có trên máy):** `cargo metadata --format-version 1 --locked` và đọc trực tiếp `package-lock.json`. Đề xuất công cụ bổ sung về sau (chưa tự cài trong K42): `cargo-about` để tự động gom nguyên văn văn bản `LICENSE` của từng crate trong CI.
 
 ---
@@ -15,13 +15,352 @@ Theo `liva-desktop/src-tauri/tauri.conf.json` (`bundle.resources` và `bundle.wi
 | **Microsoft VC++ Runtime (4 DLL retail x64)** | `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` (`scripts/stage-vc-runtime.mjs` → `bundle.resources: vc-runtime`) | Được phát hành kèm ứng dụng (Visual Studio 2022, gồm bản Community) | Trang *Distributable Code for Visual Studio 2022*, mục *Visual C++ Runtime Files*, cho phép đi kèm chương trình các tệp **không sửa đổi** trong `VC\redist`, trừ `debug_nonredist` (đọc trang gốc 23/12/2026). Trang không liệt kê từng tên DLL. `scripts/stage-vc-runtime.mjs`, `scripts/dll-allowlist.json`. |
 | **NVIDIA CUDA Runtime & cuBLAS (3 DLL, chỉ bản `--features cuda`)** | `cudart64_12.dll`, `cublas64_12.dll`, `cublasLt64_12.dll` (`scripts/stage-cuda-redist.mjs` → `bundle.resources: cuda-redist`) | NVIDIA CUDA EULA 12.8, Attachment A | Bản EULA 12.8 liệt kê `cudart.dll`, `cublas.dll`, `cublasLt.dll` và chấp nhận biến thể tên có số phiên bản (đọc trang gốc 23/12/2026). Điều kiện: chỉ ứng dụng LIVA dùng các tệp này, không phát hành riêng, điều khoản của ứng dụng phải phù hợp với EULA. |
 | **Microsoft Edge WebView2 Offline Installer** | Nhúng qua `tauri.conf.json` → `bundle.windows.webviewInstallMode.type = "offlineInstaller"` | Được đóng kèm bộ cài | Trang *Distribute your app and the WebView2 Runtime*, mục *Offline deployment*, hướng dẫn đưa Evergreen Standalone Installer vào bộ cài (đọc trang gốc 23/12/2026); chưa đọc điều khoản nằm trong chính tệp đó. |
-| **sqlite-vec (mã C biên dịch tĩnh)** | `crates/liva-storage/c/sqlite-vec.c` + `sqlite-vec.h` (link tĩnh, không còn `vec0.dll` rời) | `Apache-2.0` hoặc `MIT` | Tệp `LICENSE-APACHE` và mục License của `asg017/sqlite-vec` (đọc trang gốc 23/12/2026). Còn thiếu: chép nguyên văn vào thư mục giấy phép đi kèm. |
-| **ONNX Runtime (link tĩnh qua `ort-sys`)** | Link tĩnh vào `liva-native-core.exe` qua `ort 2.0.0-rc.11` / `ort-sys 2.0.0-rc.11` (không có `onnxruntime.dll` rời; bản Windows tải binary `ms@1.23.2` lúc build) | `MIT` | Tệp `LICENSE` của `microsoft/onnxruntime` (đọc trang gốc 23/12/2026); lớp bọc `ort` là `MIT OR Apache-2.0`. Còn thiếu: chép nguyên văn vào thư mục giấy phép đi kèm. |
-| **llama.cpp (link tĩnh qua `llama-cpp-sys-2`)** | Link tĩnh vào `liva-native-core.exe` qua `llama-cpp-2 0.1.156` / `llama-cpp-sys-2 0.1.156` | Crate wrapper: `MIT OR Apache-2.0`; thượng nguồn `ggml-org/llama.cpp`: `MIT` | `cargo metadata --format-version 1 --locked`; `docs/04-ke-hoach/07-nghien-cuu-llm-nho-tieng-viet.md` nguồn C1, C2. |
-| **libsodium (link tĩnh qua `libsodium-sys-stable`)** | Link tĩnh qua `libsodium-sys-stable 1.24.0` (giải nén bản phát hành MSVC đã xác minh chữ ký minisign lúc build) | `ISC` | Tệp `LICENSE` của `jedisct1/libsodium` (đọc trang gốc 23/12/2026). Còn thiếu: chép nguyên văn vào thư mục giấy phép đi kèm. |
+| **sqlite-vec (mã C biên dịch tĩnh, `v0.1.9`)** | `crates/liva-storage/c/sqlite-vec.c` + `sqlite-vec.h` (commit `e9f598abfa0c06b328d8fe5da9c3760cce74be10`, link tĩnh, không còn `vec0.dll` rời) | `MIT OR Apache-2.0` | Đã bổ sung nguyên văn `LICENSE-MIT` và `LICENSE-APACHE` từ nguồn chính thức `asg017/sqlite-vec` tại **mục 1.1** (lấy ngày 02/01/2027). |
+| **ONNX Runtime (link tĩnh qua `ort-sys`, `v1.23.2`)** | Link tĩnh vào `liva-native-core.exe` qua `ort 2.0.0-rc.11` / `ort-sys 2.0.0-rc.11` (không có `onnxruntime.dll` rời; bản Windows tải binary `ms@1.23.2` lúc build) | `MIT` | Đã bổ sung nguyên văn `LICENSE` từ nguồn chính thức `microsoft/onnxruntime` (`v1.23.2`) tại **mục 1.1** (lấy ngày 02/01/2027); lớp bọc `ort` là `MIT OR Apache-2.0`. |
+| **llama.cpp (link tĩnh qua `llama-cpp-sys-2`)** | Link tĩnh vào `liva-native-core.exe` qua `llama-cpp-2 0.1.156` / `llama-cpp-sys-2 0.1.156` | Crate wrapper: `MIT OR Apache-2.0`; thượng nguồn `ggml-org/llama.cpp`: `MIT` | Đã bổ sung nguyên văn `LICENSE` từ nguồn chính thức `ggml-org/llama.cpp` tại **mục 1.1** (lấy ngày 02/01/2027). |
+| **libsodium (link tĩnh qua `libsodium-sys-stable 1.24.0`)** | Link tĩnh qua `libsodium-sys-stable 1.24.0` (giải nén bản phát hành MSVC đã xác minh chữ ký minisign lúc build) | `ISC` | Đã bổ sung nguyên văn `LICENSE` từ nguồn chính thức `jedisct1/libsodium` tại **mục 1.1** (lấy ngày 02/01/2027). |
 | **SQLite (bundled qua `libsqlite3-sys`)** | Link tĩnh qua `libsqlite3-sys 0.28.0` (`features = ["bundled"]` trong `crates/liva-storage/Cargo.toml`) | Crate wrapper: `MIT`; mã C SQLite bundled đi kèm crate (miền công cộng theo thượng nguồn, nhưng chưa đính kèm nguyên văn tuyên bố trong repo) | `cargo metadata --format-version 1 --locked`; `crates/liva-storage/Cargo.toml`. |
 | **Công cụ ngoài tiến trình `espeak-ng` / `ffmpeg` (nếu máy người dùng có sẵn)** | Không đóng kèm bộ cài NSIS; lõi gọi ngoài tiến trình nếu có trên `PATH` | **chưa rõ** (chưa kiểm trong đợt nghiên cứu 06; không phân phối cùng bộ cài) | `docs/04-ke-hoach/06-nghien-cuu-asr-tts-tieng-viet.md` mục 2.2. |
 
+
+### 1.1. Nguyên văn giấy phép các thư viện C/C++ liên kết tĩnh trong bộ cài (KD25, lấy ngày 02/01/2027)
+
+Các văn bản dưới đây được chép nguyên văn từ kho chính thức của từng dự án thượng nguồn (không chỉnh sửa nội dung điều khoản):
+
+1. **`sqlite-vec` (`v0.1.9`, ghim nguồn `e9f598abfa0c06b328d8fe5da9c3760cce74be10` — `MIT OR Apache-2.0`):**
+   - Nguồn `LICENSE-MIT`: https://raw.githubusercontent.com/asg017/sqlite-vec/e9f598abfa0c06b328d8fe5da9c3760cce74be10/LICENSE-MIT
+   - Nguồn `LICENSE-APACHE`: https://raw.githubusercontent.com/asg017/sqlite-vec/e9f598abfa0c06b328d8fe5da9c3760cce74be10/LICENSE-APACHE
+
+<details>
+<summary>Nguyên văn <code>sqlite-vec</code> — <code>LICENSE-MIT</code> (Copyright (c) 2024 Alex Garcia)</summary>
+
+```text
+MIT License
+
+Copyright (c) 2024 Alex Garcia
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>
+
+<details>
+<summary>Nguyên văn <code>sqlite-vec</code> — <code>LICENSE-APACHE</code> (Apache License, Version 2.0)</summary>
+
+```text
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1.  Definitions.
+
+    "License" shall mean the terms and conditions for use, reproduction,
+    and distribution as defined by Sections 1 through 9 of this document.
+
+    "Licensor" shall mean the copyright owner or entity authorized by
+    the copyright owner that is granting the License.
+
+    "Legal Entity" shall mean the union of the acting entity and all
+    other entities that control, are controlled by, or are under common
+    control with that entity. For the purposes of this definition,
+    "control" means (i) the power, direct or indirect, to cause the
+    direction or management of such entity, whether by contract or
+    otherwise, or (ii) ownership of fifty percent (50%) or more of the
+    outstanding shares, or (iii) beneficial ownership of such entity.
+
+    "You" (or "Your") shall mean an individual or Legal Entity
+    exercising permissions granted by this License.
+
+    "Source" form shall mean the preferred form for making modifications,
+    including but not limited to software source code, documentation
+    source, and configuration files.
+
+    "Object" form shall mean any form resulting from mechanical
+    transformation or translation of a Source form, including but
+    not limited to compiled object code, generated documentation,
+    and conversions to other media types.
+
+    "Work" shall mean the work of authorship, whether in Source or
+    Object form, made available under the License, as indicated by a
+    copyright notice that is included in or attached to the work
+    (an example is provided in the Appendix below).
+
+    "Derivative Works" shall mean any work, whether in Source or Object
+    form, that is based on (or derived from) the Work and for which the
+    editorial revisions, annotations, elaborations, or other modifications
+    represent, as a whole, an original work of authorship. For the purposes
+    of this License, Derivative Works shall not include works that remain
+    separable from, or merely link (or bind by name) to the interfaces of,
+    the Work and Derivative Works thereof.
+
+    "Contribution" shall mean any work of authorship, including
+    the original version of the Work and any modifications or additions
+    to that Work or Derivative Works thereof, that is intentionally
+    submitted to Licensor for inclusion in the Work by the copyright owner
+    or by an individual or Legal Entity authorized to submit on behalf of
+    the copyright owner. For the purposes of this definition, "submitted"
+    means any form of electronic, verbal, or written communication sent
+    to the Licensor or its representatives, including but not limited to
+    communication on electronic mailing lists, source code control systems,
+    and issue tracking systems that are managed by, or on behalf of, the
+    Licensor for the purpose of discussing and improving the Work, but
+    excluding communication that is conspicuously marked or otherwise
+    designated in writing by the copyright owner as "Not a Contribution."
+
+    "Contributor" shall mean Licensor and any individual or Legal Entity
+    on behalf of whom a Contribution has been received by Licensor and
+    subsequently incorporated within the Work.
+
+2.  Grant of Copyright License. Subject to the terms and conditions of
+    this License, each Contributor hereby grants to You a perpetual,
+    worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+    copyright license to reproduce, prepare Derivative Works of,
+    publicly display, publicly perform, sublicense, and distribute the
+    Work and such Derivative Works in Source or Object form.
+
+3.  Grant of Patent License. Subject to the terms and conditions of
+    this License, each Contributor hereby grants to You a perpetual,
+    worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+    (except as stated in this section) patent license to make, have made,
+    use, offer to sell, sell, import, and otherwise transfer the Work,
+    where such license applies only to those patent claims licensable
+    by such Contributor that are necessarily infringed by their
+    Contribution(s) alone or by combination of their Contribution(s)
+    with the Work to which such Contribution(s) was submitted. If You
+    institute patent litigation against any entity (including a
+    cross-claim or counterclaim in a lawsuit) alleging that the Work
+    or a Contribution incorporated within the Work constitutes direct
+    or contributory patent infringement, then any patent licenses
+    granted to You under this License for that Work shall terminate
+    as of the date such litigation is filed.
+
+4.  Redistribution. You may reproduce and distribute copies of the
+    Work or Derivative Works thereof in any medium, with or without
+    modifications, and in Source or Object form, provided that You
+    meet the following conditions:
+
+    (a) You must give any other recipients of the Work or
+    Derivative Works a copy of this License; and
+
+    (b) You must cause any modified files to carry prominent notices
+    stating that You changed the files; and
+
+    (c) You must retain, in the Source form of any Derivative Works
+    that You distribute, all copyright, patent, trademark, and
+    attribution notices from the Source form of the Work,
+    excluding those notices that do not pertain to any part of
+    the Derivative Works; and
+
+    (d) If the Work includes a "NOTICE" text file as part of its
+    distribution, then any Derivative Works that You distribute must
+    include a readable copy of the attribution notices contained
+    within such NOTICE file, excluding those notices that do not
+    pertain to any part of the Derivative Works, in at least one
+    of the following places: within a NOTICE text file distributed
+    as part of the Derivative Works; within the Source form or
+    documentation, if provided along with the Derivative Works; or,
+    within a display generated by the Derivative Works, if and
+    wherever such third-party notices normally appear. The contents
+    of the NOTICE file are for informational purposes only and
+    do not modify the License. You may add Your own attribution
+    notices within Derivative Works that You distribute, alongside
+    or as an addendum to the NOTICE text from the Work, provided
+    that such additional attribution notices cannot be construed
+    as modifying the License.
+
+    You may add Your own copyright statement to Your modifications and
+    may provide additional or different license terms and conditions
+    for use, reproduction, or distribution of Your modifications, or
+    for any such Derivative Works as a whole, provided Your use,
+    reproduction, and distribution of the Work otherwise complies with
+    the conditions stated in this License.
+
+5.  Submission of Contributions. Unless You explicitly state otherwise,
+    any Contribution intentionally submitted for inclusion in the Work
+    by You to the Licensor shall be under the terms and conditions of
+    this License, without any additional terms or conditions.
+    Notwithstanding the above, nothing herein shall supersede or modify
+    the terms of any separate license agreement you may have executed
+    with Licensor regarding such Contributions.
+
+6.  Trademarks. This License does not grant permission to use the trade
+    names, trademarks, service marks, or product names of the Licensor,
+    except as required for reasonable and customary use in describing the
+    origin of the Work and reproducing the content of the NOTICE file.
+
+7.  Disclaimer of Warranty. Unless required by applicable law or
+    agreed to in writing, Licensor provides the Work (and each
+    Contributor provides its Contributions) on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+    implied, including, without limitation, any warranties or conditions
+    of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+    PARTICULAR PURPOSE. You are solely responsible for determining the
+    appropriateness of using or redistributing the Work and assume any
+    risks associated with Your exercise of permissions under this License.
+
+8.  Limitation of Liability. In no event and under no legal theory,
+    whether in tort (including negligence), contract, or otherwise,
+    unless required by applicable law (such as deliberate and grossly
+    negligent acts) or agreed to in writing, shall any Contributor be
+    liable to You for damages, including any direct, indirect, special,
+    incidental, or consequential damages of any character arising as a
+    result of this License or out of the use or inability to use the
+    Work (including but not limited to damages for loss of goodwill,
+    work stoppage, computer failure or malfunction, or any and all
+    other commercial damages or losses), even if such Contributor
+    has been advised of the possibility of such damages.
+
+9.  Accepting Warranty or Additional Liability. While redistributing
+    the Work or Derivative Works thereof, You may choose to offer,
+    and charge a fee for, acceptance of support, warranty, indemnity,
+    or other liability obligations and/or rights consistent with this
+    License. However, in accepting such obligations, You may act only
+    on Your own behalf and on Your sole responsibility, not on behalf
+    of any other Contributor, and only if You agree to indemnify,
+    defend, and hold each Contributor harmless for any liability
+    incurred by, or claims asserted against, such Contributor by reason
+    of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+Copyright 2024 Alex Garcia
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+</details>
+
+2. **`ONNX Runtime` (`v1.23.2`, liên kết tĩnh qua `ort-sys 2.0.0-rc.11` — `MIT`):**
+   - Nguồn `LICENSE`: https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/LICENSE
+
+<details>
+<summary>Nguyên văn <code>ONNX Runtime</code> — <code>LICENSE</code> (Copyright (c) Microsoft Corporation)</summary>
+
+```text
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>
+
+3. **`libsodium` (liên kết tĩnh qua `libsodium-sys-stable 1.24.0` — `ISC`):**
+   - Nguồn `LICENSE`: https://raw.githubusercontent.com/jedisct1/libsodium/master/LICENSE
+
+<details>
+<summary>Nguyên văn <code>libsodium</code> — <code>LICENSE</code> (ISC License, Copyright (c) 2013-2027 Frank Denis)</summary>
+
+```text
+/*
+ * ISC License
+ *
+ * Copyright (c) 2013-2027
+ * Frank Denis <j at pureftpd dot org>
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+```
+
+</details>
+
+4. **`llama.cpp` (liên kết tĩnh qua `llama-cpp-sys-2 0.1.156` — `MIT`):**
+   - Nguồn `LICENSE`: https://raw.githubusercontent.com/ggml-org/llama.cpp/master/LICENSE
+
+<details>
+<summary>Nguyên văn <code>llama.cpp</code> — <code>LICENSE</code> (Copyright (c) 2023-2026 The ggml authors)</summary>
+
+```text
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>
 ---
 
 ## 2. Mô hình AI trong `data/models-manifest.json` (16 nhóm, 41 mục tệp)
@@ -1569,7 +1908,17 @@ Màn hình Cốc (`cup.html`) nhúng cục bộ phông tiếng Việt **Be Vietn
 
 ---
 
-## 5. Đề xuất hoàn thiện trước Beta công khai (không tự cài công cụ trong K42)
+## 5. Các mục chưa rõ và việc cần rà trước phát hành công khai (không phải ý kiến pháp lý)
 
-1. **Các mục còn mở sau lượt đọc ngày 23/12/2026:** chép nguyên văn tệp `LICENSE` của `sqlite-vec`, `ONNX Runtime`, `libsodium`; giấy phép riêng của tệp `sea_g2p.bin` (kho `sea-g2p` ghi `Apache-2.0`); điều khoản của `espeak-ng`/`ffmpeg` nếu sau này đóng kèm. Hai giọng Piper gốc Lessac đã ra khỏi `minimal` và `full`.
-2. **Tự động hoá sinh nguyên văn `LICENSE`:** hiện máy chỉ có sẵn `cargo metadata` và `cargo-deny` (chưa cài `cargo-about`, `cargo-license`, `license-checker`). Khi chuẩn bị phát hành Beta rộng, đề xuất chủ dự án duyệt cài `cargo-about` trong CI để xuất nguyên văn toàn bộ thông báo bản quyền crate Rust, kèm một script Node đọc `package-lock.json` để gắn nguyên văn giấy phép gói UI, rồi bổ sung `THIRD_PARTY_NOTICES.md` vào `bundle.resources` của `liva-desktop/src-tauri/tauri.conf.json`.
+Đã hoàn tất ở **KD25 (02/01/2027):** bổ sung nguyên văn giấy phép từ nguồn chính thức cho `sqlite-vec` (`MIT` + `Apache-2.0`), `ONNX Runtime` (`MIT`), `libsodium` (`ISC`) và `llama.cpp` (`MIT`) ở mục **1.1**, và đưa `THIRD_PARTY_NOTICES.md` vào `bundle.resources` của `liva-desktop/src-tauri/tauri.conf.json`.
+
+Các mục **còn chưa rõ hoặc chưa đủ nguyên văn** cần chủ dự án (hoặc chuyên gia pháp lý) kiểm trước khi phát hành rộng:
+
+1. **`sea_g2p.bin` (nhóm `tts-premium`, tải lúc setup):** kho `pnnbao97/sea-g2p` ghi `Apache-2.0`, nhưng chưa thấy giấy phép riêng cho tệp nhị phân `sea_g2p.bin`.
+2. **`wakeword_embedding.onnx` (nhóm `wake`, `profile: "optional"`):** không tải mặc định, trang gốc Google không ghi mã giấy phép (`license: "unknown"` trong manifest).
+3. **Microsoft Edge WebView2 Offline Installer:** trang tài liệu Microsoft hướng dẫn đóng kèm Evergreen Standalone Installer, nhưng chưa trích đọc văn bản EULA nằm bên trong chính tệp cài đặt ngoại tuyến đó.
+4. **SQLite bundled (`libsqlite3-sys 0.28.0`):** SQLite thượng nguồn công bố miễn bản quyền (Public Domain Dedication), nhưng chưa chép nguyên văn tuyên bố từ sqlite.org vào tệp này.
+5. **`espeak-ng` và `ffmpeg`:** không đóng kèm bộ cài (chỉ gọi ngoài tiến trình nếu máy người dùng có sẵn); chưa kiểm đầy đủ điều khoản phân phối (GPL/LGPL) nếu sau này có ý định đóng kèm.
+6. **Tài sản nhân vật 3D (Bellatrix & 26 biểu cảm `EA_*` từ Charakuru):** thuộc `LICENSE-ASSETS.md`, vẫn đang chờ chủ dự án chốt quyền phát hành lại.
+7. **Nguyên văn giấy phép toàn bộ crate Rust và gói npm:** mục 3 và mục 4 mới liệt kê tên, phiên bản và mã SPDX từ `cargo metadata` / `package-lock.json` (chưa chạy `cargo-about` hay trình gom toàn văn `LICENSE` cho từng crate/gói npm).
+8. **Chênh lệch giấy phép SEA-LION v5 E4B/E2B:** nếu sau này cân nhắc đổi sang SEA-LION v5 (chưa dùng mặc định), cần đối chiếu lại giữa thẻ model Hugging Face (`MIT`) và tầng nền NVIDIA (`OpenMDW-1.1`).
