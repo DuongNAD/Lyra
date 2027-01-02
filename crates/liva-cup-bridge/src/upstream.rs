@@ -1160,6 +1160,15 @@ async fn run_pinned_session(
                                                 fatal: err_payload.fatal,
                                             },
                                         );
+                                        if err_payload.code == ErrorCode::ErrUnauthorized {
+                                            shutdown_bounded(&mut tls_write).await;
+                                            return SessionOutcome::UnpairedByServer {
+                                                reason: format!(
+                                                    "LIVA gỡ ghép đôi giữa phiên ({:?}): {}",
+                                                    err_payload.code, err_payload.message
+                                                ),
+                                            };
+                                        }
                                         if err_payload.fatal {
                                             fatal_reason = Some(format!(
                                                 "LIVA báo lỗi nghiêm trọng ({:?}): {}",
@@ -1251,6 +1260,9 @@ async fn execute_pairing(
             .connect(body_link_server_name(), tcp)
             .await
             .map_err(|e| format!("bắt tay TLS 1.3 ghép đôi thất bại: {e}"))?;
+        if tls.get_ref().1.alpn_protocol() != Some(ALPN_PROTOCOL) {
+            return Err("máy chủ ghép đôi không đàm phán đúng ALPN liva-body-link/1".to_string());
+        }
         Ok::<_, String>(tls)
     })
     .await

@@ -658,3 +658,89 @@ async fn unpaired_by_server_never_triggers_lan_discovery() {
     handle.shutdown().await;
     sim.shutdown();
 }
+
+/// C3: khi `shutdown_rx.changed()` thức dậy nhưng giá trị vẫn là `false`,
+/// `discover_pinned_server` tuyệt đối không được bỏ sót ứng viên đang xét.
+#[tokio::test]
+async fn c3_non_shutdown_watch_update_does_not_drop_next_candidate() {
+    let client_id =
+        SelfSignedIdentity::generate("cup-c3-watch", IdentityRole::Client).expect("client id");
+    let sim_id = SelfSignedIdentity::generate("liva-c3-watch", IdentityRole::Server).unwrap();
+    let sim_fp = sim_id.fingerprint();
+    let sim_fp_hex = sim_id.fingerprint_hex();
+    let sim = SimServer::bind_tls(loopback_ephemeral(), sim_id, SimConfig::default())
+        .await
+        .expect("bind SimServer");
+
+    // Ứng viên 1: nhận TCP nhưng im lặng để giữ permit duy nhất trong lúc gửi `shutdown_tx.send(false)`.
+    let stall_listener = TcpListener::bind(loopback_ephemeral()).await.unwrap();
+    let stall_addr = stall_listener.local_addr().unwrap();
+    let stall_entered = Arc::new(tokio::sync::Notify::new());
+    let stall_entered_srv = Arc::clone(&stall_entered);
+    let _stall_task = tokio::spawn(async move {
+        if let Ok((_sock, _)) = stall_listener.accept().await {
+            stall_entered_srv.notify_one();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+
+    let rec = PairedServerRecord {
+        host: "127.0.0.1".to_string(),
+        pinned_host: "127.0.0.1".to_string(),
+        port: sim.local_addr().port(),
+        server_fp: sim_fp,
+        server_fp_hex: sim_fp_hex,
+        device_id: "cup-c3-watch".to_string(),
+        auth_token: Zeroizing::new("tok".to_string()),
+    };
+
+    let target1 = ProbeTarget {
+        host: stall_addr.ip(),
+        port: stall_addr.port(),
+    };
+    let target2 = ProbeTarget {
+        host: sim.local_addr().ip(),
+        port: sim.local_addr().port(),
+    };
+    let provider = MockCandidateProvider {
+        candidates: DiscoveryCandidates {
+            tier1: vec![target1, target2],
+            tier2_subnet: Vec::new(),
+            allow_loopback_for_test: true,
+        },
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let cfg = DiscoveryConfig {
+        max_concurrent_probes: 1,
+        tcp_probe_timeout: Duration::from_millis(500),
+        tls_probe_timeout: Duration::from_millis(500),
+        ..DiscoveryConfig::default()
+    };
+
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let notifier = tokio::spawn(async move {
+        stall_entered.notified().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = shutdown_tx.send(false);
+        // Giữ Sender sống tới khi xong để không kích hoạt nhánh Err trên bản cũ.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+
+    let outcome = discover_pinned_server(
+        &rec,
+        &client_id,
+        &cfg,
+        DiscoveryPlan::Tier1Only,
+        &provider,
+        &mut shutdown_rx,
+    )
+    .await;
+
+    notifier.abort();
+    assert_eq!(
+        outcome.found,
+        Some(target2),
+        "cập nhật shutdown_rx=false không được làm rơi ứng viên target2"
+    );
+    sim.shutdown();
+}

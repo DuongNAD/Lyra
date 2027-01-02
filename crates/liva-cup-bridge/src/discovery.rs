@@ -606,32 +606,40 @@ async fn probe_batch(
     let mut set: JoinSet<Option<ProbeTarget>> = JoinSet::new();
     let mut probed_count: usize = 0;
 
+    let mut shutdown_open = true;
     for target in filtered {
         if *shutdown_rx.borrow() {
             set.abort_all();
             return (None, probed_count);
         }
-        let permit = tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    set.abort_all();
-                    return (None, probed_count);
+        let permit = loop {
+            tokio::select! {
+                changed = shutdown_rx.changed(), if shutdown_open => {
+                    match changed {
+                        Ok(()) => {
+                            if *shutdown_rx.borrow() {
+                                set.abort_all();
+                                return (None, probed_count);
+                            }
+                        }
+                        Err(_) => {
+                            shutdown_open = false;
+                        }
+                    }
                 }
-                continue;
-            }
-            p = Arc::clone(&sem).acquire_owned() => match p {
-                Ok(p) => p,
-                Err(_) => break,
-            },
-            Some(done) = set.join_next(), if !set.is_empty() => {
-                probed_count = probed_count.saturating_add(1);
-                if let Ok(Some(matched)) = done {
-                    set.abort_all();
-                    return (Some(matched), probed_count);
-                }
-                match Arc::clone(&sem).acquire_owned().await {
-                    Ok(p) => p,
-                    Err(_) => break,
+                p = Arc::clone(&sem).acquire_owned() => match p {
+                    Ok(p) => break p,
+                    Err(_) => {
+                        set.abort_all();
+                        return (None, probed_count);
+                    }
+                },
+                Some(done) = set.join_next(), if !set.is_empty() => {
+                    probed_count = probed_count.saturating_add(1);
+                    if let Ok(Some(matched)) = done {
+                        set.abort_all();
+                        return (Some(matched), probed_count);
+                    }
                 }
             }
         };
