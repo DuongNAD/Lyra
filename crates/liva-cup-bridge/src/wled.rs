@@ -413,6 +413,49 @@ fn validate_wled_host(host: &str, allow_loopback_for_test: bool) -> Result<(bool
     Ok((true, false))
 }
 
+/// Phân loại lỗi khi gọi HTTP tới ESP32 WLED để tác vụ LED quyết định thử lại hay dừng (`N98`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WledErrorKind {
+    /// Lỗi tạm thời (5xx, 408, 429, hết giờ, DNS/TCP/IO, phản hồi cắt cụt): cần gửi lại theo backoff.
+    Retryable,
+    /// Lỗi cố định (3xx redirect, 4xx trừ 408/429, SSRF, quá trần kích thước, cấu hình): dừng thử lại.
+    Permanent,
+}
+
+/// Lỗi có phân loại từ `WledClient::post_state`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WledPostError {
+    pub kind: WledErrorKind,
+    pub status_code: Option<u16>,
+    pub message: String,
+}
+
+impl WledPostError {
+    fn retryable(status_code: Option<u16>, message: impl Into<String>) -> Self {
+        Self {
+            kind: WledErrorKind::Retryable,
+            status_code,
+            message: message.into(),
+        }
+    }
+
+    fn permanent(status_code: Option<u16>, message: impl Into<String>) -> Self {
+        Self {
+            kind: WledErrorKind::Permanent,
+            status_code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for WledPostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for WledPostError {}
+
 /// Client HTTP/1.1 cố định host, chống redirect và chống SSRF cho WLED ESP32.
 #[derive(Debug, Clone)]
 pub struct WledClient {
@@ -447,14 +490,18 @@ impl WledClient {
 
     /// Gửi `GET /json/info` để kiểm tra WLED trên ESP32 có phản hồi.
     pub async fn get_info(&self) -> Result<serde_json::Value, String> {
-        self.request_json("GET", WledPath::Info, None).await
+        self.request_json("GET", WledPath::Info, None)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     /// Gửi `POST /json/state` với payload JSON đã qua xác thực schema & kẹp độ sáng.
+    ///
+    /// Theo `N98`, trong vận hành chỉ tác vụ điều phối LED duy nhất (`crate::led`) được gọi hàm này.
     pub async fn post_state(
         &self,
         payload: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, WledPostError> {
         self.request_json("POST", WledPath::State, Some(payload))
             .await
     }
@@ -464,10 +511,15 @@ impl WledClient {
         method: &str,
         path: WledPath,
         body: Option<&serde_json::Value>,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, WledPostError> {
         tokio::time::timeout(self.timeout, self.request_json_inner(method, path, body))
             .await
-            .map_err(|_| format!("quá hạn {:?} khi gọi WLED {}", self.timeout, path.as_str()))?
+            .map_err(|_| {
+                WledPostError::retryable(
+                    None,
+                    format!("quá hạn {:?} khi gọi WLED {}", self.timeout, path.as_str()),
+                )
+            })?
     }
 
     async fn request_json_inner(
@@ -475,27 +527,35 @@ impl WledClient {
         method: &str,
         path: WledPath,
         body: Option<&serde_json::Value>,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, WledPostError> {
         let addrs: Vec<SocketAddr> =
             tokio::net::lookup_host((self.endpoint.host.as_str(), self.endpoint.port))
                 .await
                 .map_err(|e| {
-                    format!(
-                        "không phân giải được địa chỉ WLED '{}': {e}",
-                        self.endpoint.host
+                    WledPostError::retryable(
+                        None,
+                        format!(
+                            "không phân giải được địa chỉ WLED '{}': {e}",
+                            self.endpoint.host
+                        ),
                     )
                 })?
                 .collect();
-        validate_resolved_wled_addrs(&self.endpoint, &addrs)?;
+        validate_resolved_wled_addrs(&self.endpoint, &addrs)
+            .map_err(|msg| WledPostError::permanent(None, msg))?;
 
         let target_addr = addrs[0];
-        let mut stream = TcpStream::connect(target_addr)
-            .await
-            .map_err(|e| format!("không kết nối được tới WLED {target_addr}: {e}"))?;
+        let mut stream = TcpStream::connect(target_addr).await.map_err(|e| {
+            WledPostError::retryable(
+                None,
+                format!("không kết nối được tới WLED {target_addr}: {e}"),
+            )
+        })?;
         let _ = stream.set_nodelay(true);
 
         let body_bytes = match body {
-            Some(v) => serde_json::to_vec(v).map_err(|e| format!("lỗi JSON WLED: {e}"))?,
+            Some(v) => serde_json::to_vec(v)
+                .map_err(|e| WledPostError::permanent(None, format!("lỗi JSON WLED: {e}")))?,
             None => Vec::new(),
         };
 
@@ -513,33 +573,33 @@ impl WledClient {
         }
         req.push_str("\r\n");
 
-        stream
-            .write_all(req.as_bytes())
-            .await
-            .map_err(|e| format!("lỗi ghi HTTP request tới WLED: {e}"))?;
+        stream.write_all(req.as_bytes()).await.map_err(|e| {
+            WledPostError::retryable(None, format!("lỗi ghi HTTP request tới WLED: {e}"))
+        })?;
         if !body_bytes.is_empty() {
-            stream
-                .write_all(&body_bytes)
-                .await
-                .map_err(|e| format!("lỗi ghi HTTP body tới WLED: {e}"))?;
+            stream.write_all(&body_bytes).await.map_err(|e| {
+                WledPostError::retryable(None, format!("lỗi ghi HTTP body tới WLED: {e}"))
+            })?;
         }
         stream
             .flush()
             .await
-            .map_err(|e| format!("lỗi flush tới WLED: {e}"))?;
+            .map_err(|e| WledPostError::retryable(None, format!("lỗi flush tới WLED: {e}")))?;
 
         let mut raw_resp = Vec::with_capacity(2048);
         let mut chunk = [0u8; 4096];
         loop {
-            let n = stream
-                .read(&mut chunk)
-                .await
-                .map_err(|e| format!("lỗi đọc phản hồi WLED: {e}"))?;
+            let n = stream.read(&mut chunk).await.map_err(|e| {
+                WledPostError::retryable(None, format!("lỗi đọc phản hồi WLED: {e}"))
+            })?;
             if n == 0 {
                 break;
             }
             if raw_resp.len() + n > MAX_WLED_RESPONSE_BYTES {
-                return Err("phản hồi từ WLED vượt quá giới hạn 64 KiB".to_string());
+                return Err(WledPostError::permanent(
+                    None,
+                    "phản hồi từ WLED vượt quá giới hạn 64 KiB",
+                ));
             }
             raw_resp.extend_from_slice(&chunk[..n]);
         }
@@ -548,29 +608,43 @@ impl WledClient {
     }
 }
 
-fn parse_http_json_response(raw: &[u8]) -> Result<serde_json::Value, String> {
+fn parse_http_json_response(raw: &[u8]) -> Result<serde_json::Value, WledPostError> {
     let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err("phản hồi HTTP từ WLED thiếu kết thúc header".to_string());
+        return Err(WledPostError::retryable(
+            None,
+            "phản hồi HTTP từ WLED thiếu kết thúc header",
+        ));
     };
     let head = std::str::from_utf8(&raw[..header_end])
-        .map_err(|_| "header HTTP từ WLED không phải UTF-8".to_string())?;
+        .map_err(|_| WledPostError::retryable(None, "header HTTP từ WLED không phải UTF-8"))?;
     let mut lines = head.split("\r\n");
     let status_line = lines
         .next()
-        .ok_or_else(|| "thiếu dòng trạng thái HTTP từ WLED".to_string())?;
+        .ok_or_else(|| WledPostError::retryable(None, "thiếu dòng trạng thái HTTP từ WLED"))?;
     let status_code: u16 = status_line
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| format!("dòng trạng thái HTTP không hợp lệ: '{status_line}'"))?;
+        .ok_or_else(|| {
+            WledPostError::retryable(
+                None,
+                format!("dòng trạng thái HTTP không hợp lệ: '{status_line}'"),
+            )
+        })?;
 
     if (300..400).contains(&status_code) {
-        return Err(format!(
-            "WLED trả về HTTP redirect {status_code} (chặn theo chính sách chống SSRF)"
+        return Err(WledPostError::permanent(
+            Some(status_code),
+            format!("WLED trả về HTTP redirect {status_code} (chặn theo chính sách chống SSRF)"),
         ));
     }
     if !(200..300).contains(&status_code) {
-        return Err(format!("WLED trả về mã lỗi HTTP {status_code}"));
+        let msg = format!("WLED trả về mã lỗi HTTP {status_code}");
+        return if status_code >= 500 || status_code == 408 || status_code == 429 {
+            Err(WledPostError::retryable(Some(status_code), msg))
+        } else {
+            Err(WledPostError::permanent(Some(status_code), msg))
+        };
     }
 
     let is_chunked = lines.any(|line| {
@@ -584,19 +658,29 @@ fn parse_http_json_response(raw: &[u8]) -> Result<serde_json::Value, String> {
 
     let raw_body = &raw[header_end + 4..];
     let decoded_body = if is_chunked {
-        decode_chunked_body(raw_body)?
+        decode_chunked_body(raw_body).map_err(|msg| {
+            if msg.contains("vượt trần") {
+                WledPostError::permanent(Some(status_code), msg)
+            } else {
+                WledPostError::retryable(Some(status_code), msg)
+            }
+        })?
     } else {
         raw_body.to_vec()
     };
 
     let body_str = std::str::from_utf8(&decoded_body)
-        .map_err(|_| "nội dung WLED không phải UTF-8".to_string())?
+        .map_err(|_| WledPostError::retryable(Some(status_code), "nội dung WLED không phải UTF-8"))?
         .trim();
     if body_str.is_empty() {
         return Ok(serde_json::json!({ "ok": true }));
     }
-    serde_json::from_str::<serde_json::Value>(body_str)
-        .map_err(|e| format!("WLED trả JSON không hợp lệ: {e}"))
+    serde_json::from_str::<serde_json::Value>(body_str).map_err(|e| {
+        WledPostError::retryable(
+            Some(status_code),
+            format!("WLED trả JSON không hợp lệ: {e}"),
+        )
+    })
 }
 
 fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, String> {

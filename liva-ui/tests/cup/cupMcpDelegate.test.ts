@@ -14,6 +14,7 @@ import {
   dataUrlToJpegBase64,
   DEFAULT_CAMERA_TOOL_ENABLED,
   estimateBase64DecodedBytes,
+  getDefaultCameraNoticeMessage,
   parseCameraNoticeParams,
   parseCaptureFrameParams,
   parseSetExpressionParams,
@@ -605,5 +606,217 @@ describe('cupMcpDelegate.ts — Hợp đồng MCP UI & Quyền riêng tư (QD-D2
     expect(attempt).toBe(1);
     expect(stepShutterRes.ok).toBe(false);
     expect(stepShutterRes.error_code).toBe('CAMERA_SHUTTER_CLOSED');
+  });
+
+  it('camera_notice có duration_ms không tự ẩn biểu ngữ khi capture_frame đang chạy (N7)', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseCapture!: (frame: CapturedJpegFrame) => void;
+      const notices: CupCameraNoticeState[] = [];
+      const delegate = new CupMcpUiDelegate({
+        cameraToolEnabled: true,
+        preCaptureNoticeMs: 0,
+        sleep: async () => undefined,
+        applyExpression: vi.fn(),
+        getUiState: () => makeSnapshot(),
+        onCameraNoticeChange: (n) => notices.push(n),
+        captureFrame: () =>
+          new Promise<CapturedJpegFrame>((resolve) => {
+            releaseCapture = resolve;
+          }),
+      });
+
+      const capturePromise = delegate.handleRequest({
+        type: 'mcp_ui_request',
+        req_id: 'n7-cap',
+        action: 'capture_frame',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(delegate.isCaptureInFlight).toBe(true);
+
+      const noticeRes = await delegate.handleRequest({
+        type: 'mcp_ui_request',
+        req_id: 'n7-notice',
+        action: 'camera_notice',
+        params: { visible: true, phase: 'capturing', duration_ms: 500 },
+      });
+      expect(noticeRes.ok).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(notices.at(-1)?.visible).toBe(true);
+
+      releaseCapture(fakeJpegFrame(1024));
+      const captureRes = await capturePromise;
+      expect(captureRes.ok).toBe(true);
+      expect(notices.at(-1)).toEqual({ visible: false, phase: 'idle', message: '' });
+      delegate.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('KD22: camera_notice visible=false giữa lúc chụp bị từ chối và giữ nguyên biểu ngữ tới khi chụp xong', async () => {
+    let releaseCapture!: (frame: CapturedJpegFrame) => void;
+    const notices: CupCameraNoticeState[] = [];
+    const delegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: (n) => notices.push(n),
+      captureFrame: () =>
+        new Promise<CapturedJpegFrame>((resolve) => {
+          releaseCapture = resolve;
+        }),
+    });
+
+    const capturePromise = delegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'kd22-cap-ok',
+      action: 'capture_frame',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(delegate.isCaptureInFlight).toBe(true);
+    const countBeforeHide = notices.length;
+    const expectedCapturing = {
+      visible: true,
+      phase: 'capturing' as const,
+      message: getDefaultCameraNoticeMessage('capturing'),
+    };
+    expect(notices.at(-1)).toEqual(expectedCapturing);
+
+    // Bridge hết giờ photo_timeout gửi lệnh ẩn tường minh trong lúc UI vẫn đang chụp -> phải từ chối
+    const hideRes = await delegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'kd22-hide-mid',
+      action: 'camera_notice',
+      params: { visible: false, phase: 'idle', message: '' },
+    });
+    expect(hideRes.ok).toBe(false);
+    expect(hideRes.error_code).toBe('CAPTURE_IN_PROGRESS');
+    expect(hideRes.error).toBeTruthy();
+    expect(notices.length).toBe(countBeforeHide);
+    expect(notices.at(-1)).toEqual(expectedCapturing);
+
+    // Chụp xong -> biểu ngữ tự tắt trong finally; sau đó lệnh ẩn hoạt động lại bình thường
+    releaseCapture(fakeJpegFrame(1024));
+    const captureRes = await capturePromise;
+    expect(captureRes.ok).toBe(true);
+    expect(delegate.isCaptureInFlight).toBe(false);
+    expect(notices.at(-1)).toEqual({ visible: false, phase: 'idle', message: '' });
+
+    const hideAfterRes = await delegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'kd22-hide-after',
+      action: 'camera_notice',
+      params: { visible: false },
+    });
+    expect(hideAfterRes.ok).toBe(true);
+    delegate.dispose();
+  });
+
+  it('KD22: từ chối ẩn giữa lúc chụp nhưng vẫn tắt biểu ngữ khi chụp lỗi', async () => {
+    let failCapture!: (err: Error) => void;
+    const notices: CupCameraNoticeState[] = [];
+    const delegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: (n) => notices.push(n),
+      captureFrame: () =>
+        new Promise<CapturedJpegFrame>((_resolve, reject) => {
+          failCapture = reject;
+        }),
+    });
+
+    const capturePromise = delegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'kd22-cap-err',
+      action: 'capture_frame',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(delegate.isCaptureInFlight).toBe(true);
+
+    const hideRes = await delegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'kd22-hide-during-err',
+      action: 'camera_notice',
+      params: { visible: false },
+    });
+    expect(hideRes.ok).toBe(false);
+    expect(hideRes.error_code).toBe('CAPTURE_IN_PROGRESS');
+    expect(notices.at(-1)?.visible).toBe(true);
+
+    failCapture(new Error('camera io timeout'));
+    const captureRes = await capturePromise;
+    expect(captureRes.ok).toBe(false);
+    expect(captureRes.error_code).toBe('CAMERA_CAPTURE_FAILED');
+    expect(delegate.isCaptureInFlight).toBe(false);
+    expect(notices.at(-1)).toEqual({ visible: false, phase: 'idle', message: '' });
+    delegate.dispose();
+  });
+
+  it('KD22: camera_notice visible=true với chữ hoặc pha khác giữa lúc chụp không làm mất chữ đang báo chụp', async () => {
+    let releaseCapture!: (frame: CapturedJpegFrame) => void;
+    const notices: CupCameraNoticeState[] = [];
+    const delegate = new CupMcpUiDelegate({
+      cameraToolEnabled: true,
+      preCaptureNoticeMs: 0,
+      sleep: async () => undefined,
+      applyExpression: vi.fn(),
+      getUiState: () => makeSnapshot(),
+      onCameraNoticeChange: (n) => notices.push(n),
+      captureFrame: () =>
+        new Promise<CapturedJpegFrame>((resolve) => {
+          releaseCapture = resolve;
+        }),
+    });
+
+    const capturePromise = delegate.handleRequest({
+      type: 'mcp_ui_request',
+      req_id: 'kd22-cap-overwrite',
+      action: 'capture_frame',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(delegate.isCaptureInFlight).toBe(true);
+    const expectedCapturing = {
+      visible: true,
+      phase: 'capturing' as const,
+      message: getDefaultCameraNoticeMessage('capturing'),
+    };
+    const countBeforeOverwrite = notices.length;
+    expect(notices.at(-1)).toEqual(expectedCapturing);
+
+    const overwritePayloads: Array<Record<string, unknown>> = [
+      { visible: true, phase: 'capturing', message: 'Đang đồng bộ dữ liệu' },
+      { visible: true, phase: 'done' },
+      { visible: true, phase: 'idle', message: 'Đã xong' },
+      { visible: true, phase: 'capturing', message: '   ' },
+    ];
+    for (const [idx, params] of overwritePayloads.entries()) {
+      const res = await delegate.handleRequest({
+        type: 'mcp_ui_request',
+        req_id: `kd22-overwrite-${idx}`,
+        action: 'camera_notice',
+        params,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error_code).toBe('CAPTURE_IN_PROGRESS');
+      expect(notices.length).toBe(countBeforeOverwrite);
+      expect(notices.at(-1)).toEqual(expectedCapturing);
+    }
+
+    releaseCapture(fakeJpegFrame(1024));
+    const captureRes = await capturePromise;
+    expect(captureRes.ok).toBe(true);
+    expect(notices.at(-1)).toEqual({ visible: false, phase: 'idle', message: '' });
+    delegate.dispose();
   });
 });

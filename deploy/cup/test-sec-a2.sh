@@ -473,55 +473,78 @@ MOCK_RUNUSER_TARGET="$target_user" exec "$@"
 EOF
     chmod 0755 "$mock_bin/id" "$mock_bin/sudo"
 
+    local selftest_copy="$case_dir/selftest.sh"
+    cp "$DEPLOY_DIR/selftest.sh" "$selftest_copy"
+    chmod 0644 "$selftest_copy"
+
     local run_as_nonroot=()
-    if [[ "$(/usr/bin/id -u)" -eq 0 ]] && command -v runuser >/dev/null 2>&1 && /usr/bin/id -u nobody >/dev/null 2>&1; then
-      chmod 0755 "$WORK_ROOT" "$case_dir" "$mock_bin"
-      chmod 0755 "$mock_bin"/*
-      touch "$bridge_log" "$sudo_log" "$run_log"
-      chmod 0666 "$bridge_log" "$sudo_log" "$run_log"
-      run_as_nonroot=(runuser -u nobody --)
+    local skip_b34=""
+    if [[ "$(/usr/bin/id -u)" -eq 0 ]]; then
+      if /usr/bin/id -u nobody >/dev/null 2>&1; then
+        if command -v runuser >/dev/null 2>&1 && runuser -u nobody -- true 2>/dev/null; then
+          chmod 0755 "$WORK_ROOT" "$case_dir" "$mock_bin"
+          chmod 0755 "$mock_bin"/*
+          touch "$bridge_log" "$sudo_log" "$run_log"
+          chmod 0666 "$bridge_log" "$sudo_log" "$run_log"
+          run_as_nonroot=(runuser -u nobody --)
+        elif command -v su >/dev/null 2>&1 && su -s /bin/sh nobody -c true 2>/dev/null; then
+          chmod 0755 "$WORK_ROOT" "$case_dir" "$mock_bin"
+          chmod 0755 "$mock_bin"/*
+          touch "$bridge_log" "$sudo_log" "$run_log"
+          chmod 0666 "$bridge_log" "$sudo_log" "$run_log"
+          run_as_nonroot=(su -s /bin/sh nobody -c 'exec "$@"' --)
+        else
+          skip_b34="uid 0 trong user namespace không hạ được quyền xuống nobody (runuser/su bị từ chối)"
+        fi
+      else
+        skip_b34="uid 0 và không có user nobody để hạ quyền"
+      fi
     else
       chmod 0000 "$locked_state"
     fi
 
-    : >"$bridge_log"
-    : >"$sudo_log"
-    rc=0
-    "${run_as_nonroot[@]+"${run_as_nonroot[@]}"}" env PATH="$mock_bin:$PATH" \
-      MOCK_SUDO_ALLOW=1 \
-      MOCK_SUDO_LOG="$sudo_log" \
-      MOCK_BRIDGE_LOG="$bridge_log" \
-      bash "$DEPLOY_DIR/selftest.sh" --non-interactive --skip-audio --skip-button --skip-led \
-        --state-dir "$locked_state" \
-        --bridge-bin "$mock_bin/liva-cup-bridge" >"$run_log" 2>&1 || rc=$?
-    if [[ "$rc" -ne 0 ]] || ! grep -q -- "-n -u liva -- " "$sudo_log" 2>/dev/null || ! grep -q "^user=liva " "$bridge_log" 2>/dev/null; then
-      chmod 0700 "$locked_state" 2>/dev/null || true
-      fail_case "SEC-A2-08b3 (K25): non-root gặp state-dir 0700 liva:liva không chuyển qua sudo -n -u liva (rc=$rc)"
-      cat "$run_log" >&2
-      cat "$sudo_log" >&2 || true
-      cat "$bridge_log" >&2 || true
-      return 1
-    fi
-    pass_case "SEC-A2-08b3 (K25): non-root gặp state-dir 0700 liva:liva tự chạy --health qua sudo -n -u liva"
+    if [[ -n "$skip_b34" ]]; then
+      echo "[skip] SEC-A2-08b3/b4: ${skip_b34}"
+    else
+      : >"$bridge_log"
+      : >"$sudo_log"
+      rc=0
+      "${run_as_nonroot[@]+"${run_as_nonroot[@]}"}" env PATH="$mock_bin:$PATH" \
+        MOCK_SUDO_ALLOW=1 \
+        MOCK_SUDO_LOG="$sudo_log" \
+        MOCK_BRIDGE_LOG="$bridge_log" \
+        bash "$selftest_copy" --non-interactive --skip-audio --skip-button --skip-led \
+          --state-dir "$locked_state" \
+          --bridge-bin "$mock_bin/liva-cup-bridge" >"$run_log" 2>&1 || rc=$?
+      if [[ "$rc" -ne 0 ]] || ! grep -q -- "-n -u liva -- " "$sudo_log" 2>/dev/null || ! grep -q "^user=liva " "$bridge_log" 2>/dev/null; then
+        chmod 0700 "$locked_state" 2>/dev/null || true
+        fail_case "SEC-A2-08b3 (K25): non-root gặp state-dir 0700 liva:liva không chuyển qua sudo -n -u liva (rc=$rc)"
+        cat "$run_log" >&2
+        cat "$sudo_log" >&2 || true
+        cat "$bridge_log" >&2 || true
+        return 1
+      fi
+      pass_case "SEC-A2-08b3 (K25): non-root gặp state-dir 0700 liva:liva tự chạy --health qua sudo -n -u liva"
 
-    : >"$bridge_log"
-    : >"$sudo_log"
-    rc=0
-    "${run_as_nonroot[@]+"${run_as_nonroot[@]}"}" env PATH="$mock_bin:$PATH" \
-      MOCK_SUDO_ALLOW=0 \
-      MOCK_SUDO_LOG="$sudo_log" \
-      MOCK_BRIDGE_LOG="$bridge_log" \
-      bash "$DEPLOY_DIR/selftest.sh" --non-interactive --skip-audio --skip-button --skip-led \
-        --state-dir "$locked_state" \
-        --bridge-bin "$mock_bin/liva-cup-bridge" >"$run_log" 2>&1 || rc=$?
-    chmod 0700 "$locked_state" 2>/dev/null || true
-    if [[ "$rc" -eq 0 ]] || ! grep -qE '^\[FAIL\] 7\.' "$run_log" || [[ -s "$bridge_log" ]]; then
-      fail_case "SEC-A2-08b4 (K25): non-root thiếu quyền đọc state-dir và không có sudo -n lại báo PASS giả (rc=$rc)"
-      cat "$run_log" >&2
-      cat "$bridge_log" >&2 || true
-      return 1
+      : >"$bridge_log"
+      : >"$sudo_log"
+      rc=0
+      "${run_as_nonroot[@]+"${run_as_nonroot[@]}"}" env PATH="$mock_bin:$PATH" \
+        MOCK_SUDO_ALLOW=0 \
+        MOCK_SUDO_LOG="$sudo_log" \
+        MOCK_BRIDGE_LOG="$bridge_log" \
+        bash "$selftest_copy" --non-interactive --skip-audio --skip-button --skip-led \
+          --state-dir "$locked_state" \
+          --bridge-bin "$mock_bin/liva-cup-bridge" >"$run_log" 2>&1 || rc=$?
+      chmod 0700 "$locked_state" 2>/dev/null || true
+      if [[ "$rc" -eq 0 ]] || ! grep -qE '^\[FAIL\] 7\.' "$run_log" || [[ -s "$bridge_log" ]]; then
+        fail_case "SEC-A2-08b4 (K25): non-root thiếu quyền đọc state-dir và không có sudo -n lại báo PASS giả (rc=$rc)"
+        cat "$run_log" >&2
+        cat "$bridge_log" >&2 || true
+        return 1
+      fi
+      pass_case "SEC-A2-08b4 (K25): non-root thiếu quyền đọc state-dir và không có sudo -n báo FAIL rõ ràng (0 lần gọi bridge mù)"
     fi
-    pass_case "SEC-A2-08b4 (K25): non-root thiếu quyền đọc state-dir và không có sudo -n báo FAIL rõ ràng (0 lần gọi bridge mù)"
   fi
 }
 
@@ -552,6 +575,10 @@ printf 'cmd_line: tool %s %s %s %s %s %s %s %s %s %s\n' \
 printf 'cmd_line2: tool %s %s %s "%s" %s \x27%s\x27\n' \
   "$f_at" "atok""42" "$f_pk" "my wifi ""psk" "$f_pr" "priv val ""1"
 printf 'legacy_kv: %s=%s %s: %s\n' "pass""word" "eqsec""ret1" "api_""key" "colon""sec2"
+printf 'url_cred: http://%s:%s@192.168.1.5/json\n' "u""1" "p""1"
+printf 'meta_a: <meta name="liva-cup-token" content="%s">\n' "meta_tok""_a"
+printf 'meta_b: <meta content="%s" name="liva-cup-token">\n' "meta_tok""_b"
+printf 'pin_line: PIN code: %s-%s\n' "654" "321"
 echo "safe_flag: --session-token-file /tmp/benign-path.txt"
 exit 0
 EOF
@@ -634,10 +661,21 @@ with open(sys.argv[1], "wb") as f:
     printf '%s\n' "$health_txt" >&2
     return 1
   fi
-  local leak
-  for leak in "abcdef" "pass99" "tok12345" "mysec77" "key_short_88" "atok42" "my wifi psk" "priv val 1" "eqsecret1" "colonsec2"; do
+  local leak expected
+  for leak in "abcdef" "pass99" "tok12345" "mysec77" "key_short_88" "atok42" "my wifi psk" "priv val 1" "eqsecret1" "colonsec2" "u1:p1" "meta_tok_a" "meta_tok_b" "654-321"; do
     if printf '%s\n' "$health_txt" | grep -Fq "$leak"; then
       fail_case "SEC-A2-09b1: lọt bí mật '${leak}' trong 04-bridge-health.txt!"
+      printf '%s\n' "$health_txt" >&2
+      return 1
+    fi
+  done
+  for expected in \
+    "http://[REDACTED_CREDENTIALS]@192.168.1.5/json" \
+    '<meta name="liva-cup-token" content="[REDACTED_TOKEN]">' \
+    '<meta content="[REDACTED_TOKEN]" name="liva-cup-token">' \
+    "PIN code: [REDACTED_PIN]"; do
+    if ! printf '%s\n' "$health_txt" | grep -Fq "$expected"; then
+      fail_case "SEC-A2-09b1: nhánh Python làm mất phần đầu/nhãn che '${expected}'!"
       printf '%s\n' "$health_txt" >&2
       return 1
     fi
@@ -647,7 +685,7 @@ with open(sys.argv[1], "wb") as f:
     printf '%s\n' "$health_txt" >&2
     return 1
   fi
-  pass_case "SEC-A2-09b1: RE_KV_SECRET (Python) che 10/10 bí mật dạng khoảng trắng & kv, không false-positive --session-token-file"
+  pass_case "SEC-A2-09b1: RE_KV_SECRET (Python) che đủ bí mật và giữ phần đầu URL, meta, PIN, không false-positive --session-token-file"
 
   # (b2) Kiểm tra nhánh dự phòng Perl (ẩn python3 khỏi PATH nếu hệ thống có perl).
   if command -v perl >/dev/null 2>&1; then
@@ -684,9 +722,20 @@ with open(sys.argv[1], "wb") as f:
       printf '%s\n' "$health_perl" >&2
       return 1
     fi
-    for leak in "abcdef" "pass99" "tok12345" "mysec77" "key_short_88" "atok42" "my wifi psk" "priv val 1" "eqsecret1" "colonsec2"; do
+    for leak in "abcdef" "pass99" "tok12345" "mysec77" "key_short_88" "atok42" "my wifi psk" "priv val 1" "eqsecret1" "colonsec2" "u1:p1" "meta_tok_a" "meta_tok_b" "654-321"; do
       if printf '%s\n' "$health_perl" | grep -Fq "$leak"; then
         fail_case "SEC-A2-09b2: nhánh Perl lọt bí mật '${leak}'!"
+        printf '%s\n' "$health_perl" >&2
+        return 1
+      fi
+    done
+    for expected in \
+      "http://[REDACTED_CREDENTIALS]@192.168.1.5/json" \
+      '<meta name="liva-cup-token" content="[REDACTED_TOKEN]">' \
+      '<meta content="[REDACTED_TOKEN]" name="liva-cup-token">' \
+      "PIN code: [REDACTED_PIN]"; do
+      if ! printf '%s\n' "$health_perl" | grep -Fq "$expected"; then
+        fail_case "SEC-A2-09b2: nhánh Perl làm mất phần đầu/nhãn che '${expected}'!"
         printf '%s\n' "$health_perl" >&2
         return 1
       fi
@@ -696,7 +745,9 @@ with open(sys.argv[1], "wb") as f:
       printf '%s\n' "$health_perl" >&2
       return 1
     fi
-    pass_case "SEC-A2-09b2: nhánh dự phòng Perl cũng che 10/10 bí mật dạng khoảng trắng & kv"
+    pass_case "SEC-A2-09b2: nhánh dự phòng Perl che đủ bí mật và giữ phần đầu URL, meta, PIN"
+  else
+    echo "[skip] SEC-A2-09b2: không có perl để kiểm nhánh dự phòng"
   fi
 }
 

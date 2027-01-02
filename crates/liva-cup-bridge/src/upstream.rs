@@ -295,8 +295,11 @@ pub async fn run_upstream_manager(
         )
         .await;
         // Phiên đã kết thúc (mọi kết cục): không còn não nào đứng sau preset cuối cùng. Xoá về `idle`
-        // để bật lại mic lúc mất kết nối không đưa LED về màu `speaking`/`thinking` cũ (LA18).
+        // để bật lại mic lúc mất kết nối không đưa LED về màu `speaking`/`thinking` cũ (LA18, N98).
         mic_mute.set_brain_led_preset("idle");
+        if let Some(led) = mcp_server.led_controller() {
+            led.set_upstream_connected(false);
+        }
 
         match session_outcome {
             SessionOutcome::Shutdown => break,
@@ -971,12 +974,11 @@ async fn run_pinned_session(
     let mut ping_nonce: u64 = 1;
     let (mcp_reply_tx, mut mcp_reply_rx) = mpsc::channel::<BodyLinkMessage>(64);
     let mut mcp_tasks: JoinSet<()> = JoinSet::new();
-    let mut led_sync_tasks: JoinSet<()> = JoinSet::new();
-    // Trạng thái khởi đầu sau handshake là `idle`; chỉ đẩy WLED khi trạng thái thực sự chuyển đổi
-    // để tránh bắn HTTP thừa trên khung `STATE: idle` khởi tạo hay khung lặp cùng trạng thái.
-    let mut last_synced_led_preset: &'static str = "idle";
-    // Phiên mới bắt đầu ở trạng thái não `idle`; xoá preset não còn sót từ phiên trước (LA18).
+    // Phiên mới bắt đầu ở trạng thái não `idle`; xoá preset não còn sót từ phiên trước (LA18, N98).
     mic_mute.set_brain_led_preset("idle");
+    if let Some(led) = mcp_server.led_controller() {
+        led.set_upstream_connected(true);
+    }
 
     loop {
         tokio::select! {
@@ -1014,7 +1016,6 @@ async fn run_pinned_session(
                 }
             }
             Some(_) = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {}
-            Some(_) = led_sync_tasks.join_next(), if !led_sync_tasks.is_empty() => {}
             _ = ping_ticker.tick() => {
                 if last_activity.elapsed() > HEARTBEAT_MISS_TIMEOUT {
                     shutdown_bounded(&mut tls_write).await;
@@ -1125,23 +1126,18 @@ async fn run_pinned_session(
                             }
                             ft if is_allowed_liva_to_web(ft) => {
                                 let mut fatal_reason: Option<String> = None;
-                                let mut synced_led_preset: Option<&'static str> = None;
                                 if ft == FrameType::State {
                                     let mut parse_buf = BytesMut::from(exact_bytes.as_ref());
                                     if let Ok(Some(env)) = decode_envelope(&mut parse_buf)
                                         && let BodyLinkMessage::State(st) = env.message
                                     {
-                                        // LA18: luôn ghi nhớ trạng thái não, kể cả khi đang tắt mic.
-                                        // Đang tắt mic thì KHÔNG đẩy LED (giữ màu `muted`); khi bật lại,
-                                        // `run_mute_controller` đẩy đúng preset này. Đồng bộ
-                                        // `last_synced_led_preset` để khung lặp không bị đẩy trùng.
+                                        // LA18, N98: luôn ghi nhớ trạng thái não và gửi vào tác vụ LED duy nhất,
+                                        // kể cả khi đang tắt mic (hàm chọn màu ưu tiên giữ `muted`).
                                         // Khung cảm xúc không phải trạng thái thật nên bỏ qua cả hai.
                                         if let Some(preset) = led_preset_for_state(&st) {
                                             mic_mute.set_brain_led_preset(preset);
-                                            if mic_mute.is_muted() {
-                                                last_synced_led_preset = preset;
-                                            } else {
-                                                synced_led_preset = Some(preset);
+                                            if let Some(led) = mcp_server.led_controller() {
+                                                led.set_brain_preset(preset);
                                             }
                                         }
                                     }
@@ -1151,8 +1147,10 @@ async fn run_pinned_session(
                                     if let Ok(Some(env)) = decode_envelope(&mut parse_buf)
                                         && let BodyLinkMessage::Error(err_payload) = env.message
                                     {
-                                        if !mic_mute.is_muted() {
-                                            synced_led_preset = Some("alert");
+                                        // N98: luôn ghi nhận lỗi đang hiệu lực kể cả khi mic đang tắt,
+                                        // để khi bỏ mute đèn chuyển ngay sang màu cảnh báo.
+                                        if let Some(led) = mcp_server.led_controller() {
+                                            led.set_error_active(true);
                                         }
                                         emit_control(
                                             downstream_tx,
@@ -1162,6 +1160,15 @@ async fn run_pinned_session(
                                                 fatal: err_payload.fatal,
                                             },
                                         );
+                                        if err_payload.code == ErrorCode::ErrUnauthorized {
+                                            shutdown_bounded(&mut tls_write).await;
+                                            return SessionOutcome::UnpairedByServer {
+                                                reason: format!(
+                                                    "LIVA gỡ ghép đôi giữa phiên ({:?}): {}",
+                                                    err_payload.code, err_payload.message
+                                                ),
+                                            };
+                                        }
                                         if err_payload.fatal {
                                             fatal_reason = Some(format!(
                                                 "LIVA báo lỗi nghiêm trọng ({:?}): {}",
@@ -1171,29 +1178,6 @@ async fn run_pinned_session(
                                     }
                                 }
                                 let _ = downstream_tx.send(DownstreamPacket::Frame(exact_bytes));
-                                // K223: đồng bộ vòng LED WLED cùng lúc khi màn Cốc chuyển trạng thái
-                                // (độ sáng 10–30/255 từ bảng màu nguồn duy nhất; chạy trên JoinSet riêng).
-                                if let (Some(preset), Some(wled_client)) =
-                                    (synced_led_preset, mcp_server.wled_client())
-                                    && preset != last_synced_led_preset
-                                {
-                                    last_synced_led_preset = preset;
-                                    if let Ok(payload) = crate::wled::build_preset_wled_payload(
-                                        preset,
-                                        wled_client.max_brightness(),
-                                    ) {
-                                        led_sync_tasks.spawn(async move {
-                                            if let Err(err) = wled_client.post_state(&payload).await
-                                            {
-                                                debug!(
-                                                    preset,
-                                                    error = %err,
-                                                    "không đồng bộ được màu WLED theo trạng thái Body Link"
-                                                );
-                                            }
-                                        });
-                                    }
-                                }
                                 if let Some(reason) = fatal_reason {
                                     shutdown_bounded(&mut tls_write).await;
                                     return SessionOutcome::Disconnected {
@@ -1276,6 +1260,9 @@ async fn execute_pairing(
             .connect(body_link_server_name(), tcp)
             .await
             .map_err(|e| format!("bắt tay TLS 1.3 ghép đôi thất bại: {e}"))?;
+        if tls.get_ref().1.alpn_protocol() != Some(ALPN_PROTOCOL) {
+            return Err("máy chủ ghép đôi không đàm phán đúng ALPN liva-body-link/1".to_string());
+        }
         Ok::<_, String>(tls)
     })
     .await

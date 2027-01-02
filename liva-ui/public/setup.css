@@ -87,6 +87,65 @@ summary { cursor: pointer; color: #9aa0a6; }
   color: #9aa0a6;
   font-size: 12.5px;
 }
+.profile-hw {
+  color: #aeb6bf;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.profile-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(67, 181, 129, 0.18);
+  border: 1px solid rgba(67, 181, 129, 0.45);
+  color: #7fe0b2;
+  font-size: 11.5px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.goi-y-may {
+  margin: 0 0 14px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  background: #181c23;
+  border: 1px solid #2b3442;
+}
+.goi-y-tieude {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #e6e8ea;
+}
+.goi-y-cauhinh {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: #cfe4ff;
+  line-height: 1.5;
+}
+.goi-y-canhbao {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(255, 194, 122, 0.12);
+  border: 1px solid rgba(255, 194, 122, 0.4);
+  color: #ffd59e;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.goi-y-chitiet {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: #c7ccd1;
+  line-height: 1.5;
+}
+.goi-y-chitiet strong {
+  color: #e6e8ea;
+}
 .canhbao-dia {
   margin: 10px 0 0;
   padding: 9px 12px;

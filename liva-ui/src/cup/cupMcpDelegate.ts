@@ -632,13 +632,53 @@ export class CupMcpUiDelegate {
       };
     }
 
-    this.clearNoticeTimer();
     const { visible, phase, message, durationMs } = parsed.value;
+    if (this.captureInFlight) {
+      if (!visible) {
+        return {
+          type: 'mcp_ui_response',
+          req_id: reqId,
+          ok: false,
+          error_code: 'CAPTURE_IN_PROGRESS',
+          error: 'Đang chụp ảnh, giữ nguyên biểu ngữ cảnh báo riêng tư cho tới khi chụp xong',
+        };
+      }
+      const rawMessage = typeof params?.message === 'string' ? params.message.trim() : undefined;
+      const isMatchingCaptureNotice =
+        (phase === 'preparing' || phase === 'capturing') &&
+        (rawMessage === undefined || rawMessage === getDefaultCameraNoticeMessage(phase));
+      if (!isMatchingCaptureNotice) {
+        return {
+          type: 'mcp_ui_response',
+          req_id: reqId,
+          ok: false,
+          error_code: 'CAPTURE_IN_PROGRESS',
+          error: 'Đang chụp ảnh, không cho phép đổi nội dung hoặc pha của biểu ngữ cảnh báo riêng tư',
+        };
+      }
+      this.clearNoticeTimer();
+      if (durationMs !== null && durationMs > 0) {
+        this.noticeAutoHideTimer = setTimeout(() => {
+          this.noticeAutoHideTimer = null;
+          if (this.captureInFlight) return;
+          this.onCameraNoticeChange({ visible: false, phase: 'idle', message: '' });
+        }, durationMs);
+      }
+      return {
+        type: 'mcp_ui_response',
+        req_id: reqId,
+        ok: true,
+        result: { visible: true, phase },
+      };
+    }
+
+    this.clearNoticeTimer();
     this.onCameraNoticeChange({ visible, phase, message });
 
     if (visible && durationMs !== null && durationMs > 0) {
       this.noticeAutoHideTimer = setTimeout(() => {
         this.noticeAutoHideTimer = null;
+        if (this.captureInFlight) return;
         this.onCameraNoticeChange({ visible: false, phase: 'idle', message: '' });
       }, durationMs);
     }

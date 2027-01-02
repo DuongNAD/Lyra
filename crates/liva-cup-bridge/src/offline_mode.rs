@@ -87,6 +87,12 @@ const GRACEFUL_EXIT_WAIT: Duration = Duration::from_millis(250);
 /// Chu kỳ kiểm tra ngưỡng thời gian mất nối khi không có sự kiện mới.
 const STATE_TICK_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Hạn mỗi lệnh con `wpctl` khi chỉnh âm lượng trực tiếp (dùng chung `health::AUDIO_PROBE_CMD_TIMEOUT`).
+pub const WPCTL_VOLUME_CMD_TIMEOUT: Duration = crate::health::AUDIO_PROBE_CMD_TIMEOUT;
+
+/// Hạn ngắn cho mỗi lần ghi khung PCM16 vào stdin sidecar ASR ngoại tuyến.
+pub const DEFAULT_OFFLINE_STDIN_WRITE_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// Lỗi xác thực / vận hành chế độ ngoại tuyến cục bộ.
 #[derive(Debug, Error)]
 pub enum OfflineError {
@@ -130,6 +136,8 @@ pub struct OfflineAsrConfig {
     pub restart_window: Duration,
     /// Giãn cách theo từng lần thử lại (vượt quá chiều dài thì lặp phần tử cuối).
     pub restart_backoffs: Vec<Duration>,
+    /// Hạn ghi mỗi khung PCM16 vào stdin sidecar (mặc định 500 ms).
+    pub stdin_write_timeout: Duration,
 }
 
 impl Default for OfflineAsrConfig {
@@ -147,6 +155,7 @@ impl Default for OfflineAsrConfig {
             max_restarts: DEFAULT_OFFLINE_MAX_RESTARTS,
             restart_window: DEFAULT_OFFLINE_RESTART_WINDOW,
             restart_backoffs: DEFAULT_OFFLINE_RESTART_BACKOFFS.to_vec(),
+            stdin_write_timeout: DEFAULT_OFFLINE_STDIN_WRITE_TIMEOUT,
         }
     }
 }
@@ -330,26 +339,83 @@ pub fn build_wpctl_args(cmd: VolumeCommand) -> Vec<String> {
     }
 }
 
+async fn run_wpctl_bounded(
+    wpctl_bin: &Path,
+    args: &[&str],
+    capture_stdout: bool,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    use tokio::io::AsyncReadExt;
+
+    let subcmd = args.first().copied().unwrap_or("cmd");
+    let mut cmd = Command::new(wpctl_bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(if capture_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("không gọi được wpctl {subcmd}: {err}"))?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let wait_res = tokio::time::timeout(timeout, async {
+        let out_fut = async {
+            let mut buf = Vec::new();
+            if let Some(ref mut pipe) = stdout_pipe {
+                let _ = pipe.read_to_end(&mut buf).await;
+            }
+            buf
+        };
+        let err_fut = async {
+            let mut buf = Vec::new();
+            if let Some(ref mut pipe) = stderr_pipe {
+                let _ = pipe.read_to_end(&mut buf).await;
+            }
+            buf
+        };
+        let (status_res, stdout, stderr) = tokio::join!(child.wait(), out_fut, err_fut);
+        status_res.map(|status| (status, stdout, stderr))
+    })
+    .await;
+
+    match wait_res {
+        Ok(Ok(tuple)) => Ok(tuple),
+        Ok(Err(err)) => Err(format!("không gọi được wpctl {subcmd}: {err}")),
+        Err(_) => {
+            drop(stdout_pipe);
+            drop(stderr_pipe);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(format!("wpctl {subcmd} quá hạn sau {timeout:?}"))
+        }
+    }
+}
+
 /// Kiểm tra sink mặc định hiện tại là ReSpeaker XVF3800 bằng đúng quy tắc dùng chung với
 /// `/health` (`health::parse_wpctl_inspect_value` + `health::is_xvf3800_sink`) trước khi
 /// chỉnh âm lượng (KA87 / N89 phần 3). Giữ gọn tại đây để dễ chuyển sang tiến trình phiên người dùng.
-async fn ensure_default_sink_is_xvf3800(wpctl_bin: &Path) -> Result<(), String> {
-    let output = Command::new(wpctl_bin)
-        .args(["inspect", "@DEFAULT_AUDIO_SINK@"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|err| format!("từ chối chỉnh âm lượng: không gọi được wpctl inspect: {err}"))?;
-    if !output.status.success() {
+async fn ensure_default_sink_is_xvf3800(wpctl_bin: &Path, timeout: Duration) -> Result<(), String> {
+    let (status, stdout_bytes, _stderr) = run_wpctl_bounded(
+        wpctl_bin,
+        &["inspect", "@DEFAULT_AUDIO_SINK@"],
+        true,
+        timeout,
+    )
+    .await
+    .map_err(|err| format!("từ chối chỉnh âm lượng: {err}"))?;
+    if !status.success() {
         return Err(format!(
             "từ chối chỉnh âm lượng: không dò được sink mặc định qua wpctl (exit {:?})",
-            output.status.code()
+            status.code()
         ));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     let sink_name =
         crate::health::parse_wpctl_inspect_value(&stdout, "node.name").ok_or_else(|| {
             "từ chối chỉnh âm lượng: không đọc được node.name của sink mặc định".to_string()
@@ -362,6 +428,29 @@ async fn ensure_default_sink_is_xvf3800(wpctl_bin: &Path) -> Result<(), String> 
     Ok(())
 }
 
+/// Chạy một lệnh âm lượng bằng `wpctl_bin` với hạn giờ riêng cho từng lệnh con (`inspect` và `set-*`).
+pub(crate) async fn execute_volume_with_wpctl_with_timeout(
+    wpctl_bin: &Path,
+    cmd: VolumeCommand,
+    timeout: Duration,
+) -> Result<String, String> {
+    ensure_default_sink_is_xvf3800(wpctl_bin, timeout).await?;
+    let args = build_wpctl_args(cmd);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (status, _stdout, stderr_bytes) =
+        run_wpctl_bounded(wpctl_bin, &arg_refs, false, timeout).await?;
+    if status.success() {
+        Ok(format_volume_result_text(cmd))
+    } else {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        Err(format!(
+            "wpctl thoát lỗi ({:?}): {}",
+            status.code(),
+            stderr.trim()
+        ))
+    }
+}
+
 /// Chạy một lệnh âm lượng bằng `wpctl_bin` (không qua shell) sau khi qua cổng chặn sink XVF3800.
 /// Đây là phần chạy THẬT, chỉ được gọi trong tiến trình có PipeWire của phiên người dùng
 /// (`session_audio` helper, N89 phần 2); bridge hệ thống gọi nó qua `SessionAudioVolumeExecutor`.
@@ -369,27 +458,7 @@ pub(crate) async fn execute_volume_with_wpctl(
     wpctl_bin: &Path,
     cmd: VolumeCommand,
 ) -> Result<String, String> {
-    ensure_default_sink_is_xvf3800(wpctl_bin).await?;
-    let args = build_wpctl_args(cmd);
-    let output = Command::new(wpctl_bin)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|err| format!("không gọi được wpctl: {err}"))?;
-    if output.status.success() {
-        Ok(format_volume_result_text(cmd))
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!(
-            "wpctl thoát lỗi ({:?}): {}",
-            output.status.code(),
-            stderr.trim()
-        ))
-    }
+    execute_volume_with_wpctl_with_timeout(wpctl_bin, cmd, WPCTL_VOLUME_CMD_TIMEOUT).await
 }
 
 /// Bộ thực thi âm lượng gọi TRỰC TIẾP `wpctl` trong chính tiến trình này, không qua shell.
@@ -941,10 +1010,15 @@ impl RunningSidecar {
         })
     }
 
-    async fn write_pcm16(&mut self, pcm: &[u8]) -> std::io::Result<()> {
+    /// Lỗi (kể cả quá hạn) có thể để lại khung ghi dở làm lệch luồng byte, nên bên gọi phải thu hồi sidecar.
+    async fn write_pcm16(&mut self, pcm: &[u8], timeout: Duration) -> std::io::Result<()> {
         if let Some(ref mut stdin) = self.stdin {
-            stdin.write_all(pcm).await?;
-            stdin.flush().await?;
+            tokio::time::timeout(timeout, async {
+                stdin.write_all(pcm).await?;
+                stdin.flush().await
+            })
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
         }
         Ok(())
     }
@@ -1214,12 +1288,29 @@ impl RestartTracker {
     }
 }
 
+fn publish_offline_status(
+    offline_status_tx: &watch::Sender<Option<BridgeControlEvent>>,
+    downstream_tx: &broadcast::Sender<DownstreamPacket>,
+    active: bool,
+    sidecar_running: bool,
+    reason: Option<&str>,
+) {
+    let ev = BridgeControlEvent::OfflineModeStatus {
+        active,
+        sidecar_running,
+        reason: reason.map(str::to_string),
+    };
+    offline_status_tx.send_replace(Some(ev.clone()));
+    let _ = downstream_tx.send(DownstreamPacket::Control(ev));
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn try_spawn_sidecar(
     cfg: &OfflineAsrConfig,
     mic_mute: &MicMuteState,
     status_rx: &watch::Receiver<BridgeControlEvent>,
     audio_rx: &mut mpsc::Receiver<Bytes>,
+    offline_status_tx: &watch::Sender<Option<BridgeControlEvent>>,
     downstream_tx: &broadcast::Sender<DownstreamPacket>,
     clock: &dyn OfflineClock,
     volume_exec: &dyn VolumeExecutor,
@@ -1261,13 +1352,7 @@ async fn try_spawn_sidecar(
                 "bật chế độ lệnh ngoại tuyến cục bộ (sidecar ASR đã chạy)"
             );
             *sidecar = Some(proc_handle);
-            let _ = downstream_tx.send(DownstreamPacket::Control(
-                BridgeControlEvent::OfflineModeStatus {
-                    active: true,
-                    sidecar_running: true,
-                    reason: None,
-                },
-            ));
+            publish_offline_status(offline_status_tx, downstream_tx, true, true, None);
         }
         Err(err) => {
             telemetry.set_active(false);
@@ -1276,13 +1361,13 @@ async fn try_spawn_sidecar(
                 *hash_failed_for_session = true;
                 restarts.pending_at = None;
                 warn!(error = %err, reason = reason_code, "từ chối khởi chạy sidecar ASR ngoại tuyến (fail-closed)");
-                let _ = downstream_tx.send(DownstreamPacket::Control(
-                    BridgeControlEvent::OfflineModeStatus {
-                        active: false,
-                        sidecar_running: false,
-                        reason: Some(reason_code.to_string()),
-                    },
-                ));
+                publish_offline_status(
+                    offline_status_tx,
+                    downstream_tx,
+                    false,
+                    false,
+                    Some(reason_code),
+                );
             } else if let Some(delay) = restarts.record_failure(cfg, Instant::now()) {
                 warn!(
                     error = %err,
@@ -1291,26 +1376,26 @@ async fn try_spawn_sidecar(
                     delay_ms = delay.as_millis() as u64,
                     "khởi chạy sidecar ASR ngoại tuyến thất bại tạm thời, hẹn thử lại"
                 );
-                let _ = downstream_tx.send(DownstreamPacket::Control(
-                    BridgeControlEvent::OfflineModeStatus {
-                        active: false,
-                        sidecar_running: false,
-                        reason: Some("sidecar_spawn_failed".to_string()),
-                    },
-                ));
+                publish_offline_status(
+                    offline_status_tx,
+                    downstream_tx,
+                    false,
+                    false,
+                    Some("sidecar_spawn_failed"),
+                );
             } else {
                 warn!(
                     error = %err,
                     max_restarts = cfg.max_restarts,
                     "hết lượt khởi chạy lại sidecar ASR ngoại tuyến sau lỗi khởi chạy"
                 );
-                let _ = downstream_tx.send(DownstreamPacket::Control(
-                    BridgeControlEvent::OfflineModeStatus {
-                        active: false,
-                        sidecar_running: false,
-                        reason: Some("sidecar_crashed".to_string()),
-                    },
-                ));
+                publish_offline_status(
+                    offline_status_tx,
+                    downstream_tx,
+                    false,
+                    false,
+                    Some("sidecar_crashed"),
+                );
             }
         }
     }
@@ -1323,6 +1408,7 @@ pub(crate) async fn run_offline_controller(
     mic_mute: Arc<MicMuteState>,
     mut status_rx: watch::Receiver<BridgeControlEvent>,
     mut audio_rx: mpsc::Receiver<Bytes>,
+    offline_status_tx: watch::Sender<Option<BridgeControlEvent>>,
     downstream_tx: broadcast::Sender<DownstreamPacket>,
     clock: Arc<dyn OfflineClock>,
     volume_exec: Arc<dyn VolumeExecutor>,
@@ -1358,6 +1444,7 @@ pub(crate) async fn run_offline_controller(
                         mic_mute.as_ref(),
                         &status_rx,
                         &mut audio_rx,
+                        &offline_status_tx,
                         &downstream_tx,
                         clock.as_ref(),
                         volume_exec.as_ref(),
@@ -1404,13 +1491,13 @@ pub(crate) async fn run_offline_controller(
                         reason,
                         "đã dừng sidecar ASR ngoại tuyến và thu hồi tiến trình"
                     );
-                    let _ = downstream_tx.send(DownstreamPacket::Control(
-                        BridgeControlEvent::OfflineModeStatus {
-                            active: false,
-                            sidecar_running: false,
-                            reason: Some(reason.to_string()),
-                        },
-                    ));
+                    publish_offline_status(
+                        &offline_status_tx,
+                        &downstream_tx,
+                        false,
+                        false,
+                        Some(reason),
+                    );
                 }
                 if conn == ConnectionState::Connected {
                     hash_failed_for_session = false;
@@ -1428,6 +1515,7 @@ pub(crate) async fn run_offline_controller(
                 mic_mute.as_ref(),
                 &status_rx,
                 &mut audio_rx,
+                &offline_status_tx,
                 &downstream_tx,
                 clock.as_ref(),
                 volume_exec.as_ref(),
@@ -1471,10 +1559,68 @@ pub(crate) async fn run_offline_controller(
                 }
                 maybe_pcm = audio_rx.recv() => {
                     if let Some(pcm) = maybe_pcm {
-                        if !mic_mute.is_muted() && !pcm.is_empty()
-                            && let Err(err) = proc_handle.write_pcm16(&pcm).await
+                        if mic_mute.is_muted() {
+                            drain_stale_pcm(&mut audio_rx);
+                        } else if !pcm.is_empty()
+                            && let Err(err) = proc_handle.write_pcm16(&pcm, cfg.stdin_write_timeout).await
                         {
-                            debug!(error = %err, "lỗi ghi PCM16 vào stdin sidecar");
+                            let timed_out = err.kind() == std::io::ErrorKind::TimedOut;
+                            warn!(
+                                error = %err,
+                                timed_out,
+                                "ghi PCM16 vào stdin sidecar ASR ngoại tuyến lỗi/quá hạn; thu hồi sidecar"
+                            );
+                            if let Some(dead) = sidecar.take() {
+                                dead.stop_and_reap(
+                                    Duration::from_millis(50),
+                                    false,
+                                    &cfg,
+                                    mic_mute.as_ref(),
+                                    clock.as_ref(),
+                                    volume_exec.as_ref(),
+                                    &mut timer,
+                                    &downstream_tx,
+                                )
+                                .await;
+                            }
+                            telemetry.set_sidecar_pid(None);
+                            telemetry.set_active(false);
+                            drain_stale_pcm(&mut audio_rx);
+                            let reason = if machine.is_active()
+                                && !mic_mute.is_muted()
+                                && !hash_failed_for_session
+                            {
+                                if let Some(delay) = restarts.record_failure(&cfg, Instant::now()) {
+                                    warn!(
+                                        attempt = restarts.attempts.len(),
+                                        max_restarts = cfg.max_restarts,
+                                        delay_ms = delay.as_millis() as u64,
+                                        "sidecar ASR ngoại tuyến bị kẹt/lỗi ghi stdin, hẹn khởi chạy lại"
+                                    );
+                                    if timed_out {
+                                        "sidecar_stalled"
+                                    } else {
+                                        "sidecar_exited"
+                                    }
+                                } else {
+                                    warn!(
+                                        max_restarts = cfg.max_restarts,
+                                        "sidecar ASR ngoại tuyến vượt trần khởi chạy lại sau lỗi ghi stdin"
+                                    );
+                                    "sidecar_crashed"
+                                }
+                            } else if timed_out {
+                                "sidecar_stalled"
+                            } else {
+                                "sidecar_exited"
+                            };
+                            publish_offline_status(
+                                &offline_status_tx,
+                                &downstream_tx,
+                                false,
+                                false,
+                                Some(reason),
+                            );
                         }
                     }
                 }
@@ -1533,13 +1679,13 @@ pub(crate) async fn run_offline_controller(
                             } else {
                                 "sidecar_exited"
                             };
-                            let _ = downstream_tx.send(DownstreamPacket::Control(
-                                BridgeControlEvent::OfflineModeStatus {
-                                    active: false,
-                                    sidecar_running: false,
-                                    reason: Some(reason.to_string()),
-                                },
-                            ));
+                            publish_offline_status(
+                                &offline_status_tx,
+                                &downstream_tx,
+                                false,
+                                false,
+                                Some(reason),
+                            );
                         }
                     }
                 }

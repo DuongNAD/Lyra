@@ -134,6 +134,7 @@ struct ServerShared {
     stats: Mutex<SimStats>,
     active_session: Mutex<Option<ActiveSessionHandle>>,
     next_session_id: AtomicU64,
+    total_sessions: AtomicU64,
     pending_mcp: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     conn_handles: Mutex<Vec<tokio::task::AbortHandle>>,
 }
@@ -158,6 +159,7 @@ impl SimServer {
             stats: Mutex::new(SimStats::default()),
             active_session: Mutex::new(None),
             next_session_id: AtomicU64::new(1),
+            total_sessions: AtomicU64::new(0),
             pending_mcp: Mutex::new(HashMap::new()),
             conn_handles: Mutex::new(Vec::new()),
         })
@@ -227,9 +229,26 @@ impl SimServer {
         identity: SelfSignedIdentity,
         config: SimConfig,
     ) -> Result<Self, String> {
+        Self::bind_tls_with_alpn(addr, identity, config, true).await
+    }
+
+    /// Móc kiểm thử: mở listener TLS 1.3 với tuỳ chọn quảng bá hoặc bỏ ALPN `liva-body-link/1`.
+    pub async fn bind_tls_with_alpn(
+        addr: SocketAddr,
+        identity: SelfSignedIdentity,
+        config: SimConfig,
+        advertise_alpn: bool,
+    ) -> Result<Self, String> {
         let server_fp = identity.fingerprint();
         let tls_cfg = build_server_config(&identity, ClientCertPolicy::AnySelfSignedWithKeyProof)
             .map_err(|e| e.to_string())?;
+        let tls_cfg = if advertise_alpn {
+            tls_cfg
+        } else {
+            let mut stripped = (*tls_cfg).clone();
+            stripped.alpn_protocols.clear();
+            Arc::new(stripped)
+        };
         let acceptor = TlsAcceptor::from(tls_cfg);
 
         let listener = TcpListener::bind(addr)
@@ -343,6 +362,20 @@ impl SimServer {
             )));
         }
         removed
+    }
+
+    /// Móc kiểm thử: ngắt phiên đang hoạt động bằng mã lỗi `ERROR` tuỳ chọn mà không gỡ `paired_devices`.
+    pub fn disconnect_active_with_error(&self, code: ErrorCode, reason: &'static str) -> bool {
+        let active = lock_unpoisoned(&self.shared.active_session);
+        if let Some(sess) = active.as_ref() {
+            return sess.disconnect_tx.send(Some((code, reason))).is_ok();
+        }
+        false
+    }
+
+    /// Móc kiểm thử: tổng số phiên `HELLO` hợp lệ đã được máy chủ chấp nhận.
+    pub fn total_sessions(&self) -> u64 {
+        self.shared.total_sessions.load(Ordering::SeqCst)
     }
 
     pub fn stats(&self) -> SimStats {
@@ -727,6 +760,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         )));
     }
 
+    shared.total_sessions.fetch_add(1, Ordering::SeqCst);
     {
         let mut st = lock_unpoisoned(&shared.stats);
         st.active_device_id = Some(hello.device_id.clone());

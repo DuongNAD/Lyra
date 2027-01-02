@@ -10,6 +10,7 @@
 pub mod discovery;
 pub mod error;
 pub mod health;
+pub mod led;
 pub mod local_ws;
 pub mod mcp;
 pub mod mute;
@@ -59,6 +60,11 @@ pub use crate::health::{
     format_health_report, is_xvf3800_pair, is_xvf3800_sink, run_health_check,
     run_health_check_with_audio,
 };
+pub use crate::led::{
+    DEFAULT_MANUAL_LED_TTL, INITIAL_WLED_RETRY_BACKOFF, LedControllerHandle, LedDesiredState,
+    LedSource, LedTarget, MAX_WLED_RETRY_BACKOFF, ManualLedOverride, select_led_target,
+    spawn_led_controller,
+};
 pub use crate::local_ws::is_allowed_peer_ip;
 pub use crate::mcp::{
     CUP_MCP_CAPABILITY, CUP_MCP_PROTOCOL_VERSION, CUP_MCP_SERVER_NAME, CupMcpServer,
@@ -97,7 +103,8 @@ pub use crate::protocol::{
 };
 use crate::static_files::StaticWebDir;
 pub use crate::store::{
-    BridgeStore, PairedServerRecord, ct_eq_str, generate_session_token, write_session_token_file,
+    BridgeStore, MicMuteStore, PairedServerRecord, ct_eq_str, generate_session_token,
+    write_session_token_file,
 };
 use crate::upstream::{DownstreamPacket, UpstreamConfig, run_upstream_manager};
 pub use crate::upstream::{MIN_BACKOFF_FLOOR, compute_backoff_with_jitter};
@@ -113,9 +120,9 @@ pub use crate::wake_mode::{
 pub use crate::wled::{
     DEFAULT_WLED_MAX_BRIGHTNESS, DEFAULT_WLED_TIMEOUT, SCREEN_ACTIVE_LED_BRIGHTNESS_MAX,
     SCREEN_ACTIVE_LED_BRIGHTNESS_MIN, StatusColorPalette, StatusColorSpec, WLED_ALLOWED_PATHS,
-    WLED_ALLOWED_PRESETS, WLED_MIC_MUTED_PRESET, WledConfig, brain_state_to_wled_preset,
-    build_mic_muted_wled_payload, build_preset_wled_payload, status_color_palette,
-    status_color_spec,
+    WLED_ALLOWED_PRESETS, WLED_MIC_MUTED_PRESET, WledClient, WledConfig, WledErrorKind,
+    WledPostError, brain_state_to_wled_preset, build_mic_muted_wled_payload,
+    build_preset_wled_payload, status_color_palette, status_color_spec,
 };
 
 /// Trả `true` cho mọi target thuộc `tungstenite`, `tokio_tungstenite` hoặc `hyper`.
@@ -422,6 +429,30 @@ impl BridgeServer {
         .await
     }
 
+    /// Khởi chạy cầu nối với kho trạng thái tắt mic tuỳ biến (dùng kiểm thử lỗi ghi đĩa tất định).
+    pub async fn start_with_mute_store(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        mute_store: std::sync::Arc<dyn MicMuteStore>,
+    ) -> Result<BridgeHandle, BridgeError> {
+        let probe = std::sync::Arc::new(crate::session_audio::SessionAudioProbe::new(
+            cfg.session_audio_socket.clone(),
+        ));
+        let volume = std::sync::Arc::new(crate::session_audio::SessionAudioVolumeExecutor::new(
+            cfg.session_audio_socket.clone(),
+        ));
+        Self::start_inner(
+            cfg,
+            button_reader,
+            probe,
+            std::sync::Arc::new(SystemLanCandidateProvider),
+            std::sync::Arc::new(SystemOfflineClock),
+            volume,
+            Some(mute_store),
+        )
+        .await
+    }
+
     /// Khởi chạy cầu nối với toàn bộ provider và bộ thực thi ngoại tuyến (đồng hồ, âm lượng) tiêm vào cho kiểm thử.
     pub async fn start_with_offline_executors(
         cfg: BridgeConfig,
@@ -430,6 +461,27 @@ impl BridgeServer {
         candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
         offline_clock: std::sync::Arc<dyn OfflineClock>,
         volume_executor: std::sync::Arc<dyn VolumeExecutor>,
+    ) -> Result<BridgeHandle, BridgeError> {
+        Self::start_inner(
+            cfg,
+            button_reader,
+            audio_probe,
+            candidate_provider,
+            offline_clock,
+            volume_executor,
+            None,
+        )
+        .await
+    }
+
+    async fn start_inner(
+        cfg: BridgeConfig,
+        button_reader: Option<Box<dyn MuteButtonReader>>,
+        audio_probe: std::sync::Arc<dyn AudioProbe>,
+        candidate_provider: std::sync::Arc<dyn LanCandidateProvider>,
+        offline_clock: std::sync::Arc<dyn OfflineClock>,
+        volume_executor: std::sync::Arc<dyn VolumeExecutor>,
+        mute_store_override: Option<std::sync::Arc<dyn MicMuteStore>>,
     ) -> Result<BridgeHandle, BridgeError> {
         let static_web = match &cfg.web_dir {
             Some(dir) => Some(StaticWebDir::open(dir)?),
@@ -462,14 +514,28 @@ impl BridgeServer {
         };
 
         let store = BridgeStore::new(verified_state_dir);
+        let mute_store: std::sync::Arc<dyn MicMuteStore> =
+            mute_store_override.unwrap_or_else(|| std::sync::Arc::new(store.clone()));
         let identity = store.load_or_generate_identity(&cfg.device_name)?;
         let session_token = generate_session_token();
         if let Some(ref token_path) = verified_token_path {
             write_session_token_file(token_path, &session_token)?;
         }
 
-        let initial_mic_muted = match store.load_mic_muted() {
-            Ok(v) => v,
+        let initial_mic_muted = match mute_store.load_mute_state() {
+            Ok(true) => true,
+            Ok(false) => match mute_store.check_writable() {
+                Ok(()) => false,
+                Err(err) => {
+                    // Fail-closed: thư mục trạng thái không ghi được thì coi là đang tắt mic
+                    // để tránh trạng thái tắt mic bị mất khi khởi động lại (N90).
+                    tracing::warn!(
+                        error = %err,
+                        "thư mục trạng thái không ghi được; bật chế độ fail-closed (mic_muted = true)"
+                    );
+                    true
+                }
+            },
             Err(err) => {
                 // Fail-closed: nếu tệp trạng thái mic hỏng thì giữ tắt mic để bảo vệ quyền riêng tư.
                 tracing::warn!(
@@ -514,16 +580,27 @@ impl BridgeServer {
         let (downstream_tx, _) = broadcast::channel::<DownstreamPacket>(128);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
+        let (led_handle, led_task) = match &cfg.mcp.wled {
+            Some(wcfg) => {
+                let wled_client = WledClient::new(wcfg).map_err(BridgeError::InvalidConfig)?;
+                let (handle, task) =
+                    led::spawn_led_controller(wled_client, initial_mic_muted, shutdown_rx.clone());
+                (Some(handle), Some(task))
+            }
+            None => (None, None),
+        };
+        let mute_led = led_handle.clone();
+
         let ui_broker = std::sync::Arc::new(UiMcpBroker::new(downstream_tx.clone()));
         let mcp_server = std::sync::Arc::new(
-            CupMcpServer::new_with_mute_state(
+            CupMcpServer::new_with_led_controller(
                 cfg.mcp,
                 std::sync::Arc::clone(&ui_broker),
                 std::sync::Arc::clone(&mic_mute),
+                led_handle,
             )
             .map_err(BridgeError::InvalidConfig)?,
         );
-        let mute_wled = mcp_server.wled_client();
 
         let (pairing_gate, pairing_task) = spawn_pairing_camera_controller(
             cfg.pairing_camera,
@@ -541,6 +618,8 @@ impl BridgeServer {
             (None, None)
         };
         let offline_status_rx = status_rx.clone();
+        let (offline_mode_status_tx, offline_mode_status_rx) =
+            watch::channel::<Option<BridgeControlEvent>>(None);
 
         let wake_enabled = cfg.wake_word.is_enabled();
         let wake_telemetry = std::sync::Arc::new(WakeRuntimeTelemetry::new());
@@ -569,6 +648,7 @@ impl BridgeServer {
             ui_broker,
             std::sync::Arc::clone(&mic_mute),
             offline_audio_tx,
+            offline_mode_status_rx,
             wake_audio_tx,
             wake_status_rx,
             pairing_gate.clone(),
@@ -619,9 +699,9 @@ impl BridgeServer {
             mute::run_mute_controller(
                 button_reader,
                 mute_debounce,
-                store,
+                mute_store,
                 mute_mic_state,
-                mute_wled,
+                mute_led,
                 status_tx,
                 mute_downstream_tx,
                 mute_shutdown,
@@ -630,6 +710,9 @@ impl BridgeServer {
         });
 
         let mut tasks = vec![upstream_task, mute_task];
+        if let Some(task) = led_task {
+            tasks.push(task);
+        }
         if let Some(audio_rx) = offline_audio_rx {
             let offline_cfg = cfg.offline_asr;
             let offline_mic = std::sync::Arc::clone(&mic_mute);
@@ -642,6 +725,7 @@ impl BridgeServer {
                     offline_mic,
                     offline_status_rx,
                     audio_rx,
+                    offline_mode_status_tx,
                     offline_downstream,
                     offline_clock,
                     volume_executor,

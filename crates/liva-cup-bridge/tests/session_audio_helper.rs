@@ -324,3 +324,34 @@ async fn peer_with_other_uid_is_refused() {
     assert!(!log.exists(), "uid lạ không được kích hoạt wpctl");
     helper.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn c4_hanging_wpctl_times_out_within_helper_cmd_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wpctl = tmp.path().join("wpctl");
+    fs::write(&wpctl, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    fs::set_permissions(&wpctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let helper = Helper::start(tmp.path(), wpctl, my_uid(tmp.path())).await;
+    let exec = SessionAudioVolumeExecutor::new(&helper.socket);
+    let t0 = Instant::now();
+    let err = exec
+        .execute(VolumeCommand::SetPercent(40))
+        .await
+        .unwrap_err();
+    let elapsed = t0.elapsed();
+    assert!(err.contains("quá hạn"), "lỗi phải báo quá hạn: {err}");
+    assert!(
+        elapsed < Duration::from_millis(2600),
+        "mỗi lệnh wpctl trong helper phải cắt ở HELPER_CMD_TIMEOUT (1.5s), không chờ 3.7s (đo {elapsed:?})"
+    );
+    // Sau timeout helper vẫn phục vụ ping bình thường.
+    let sock = helper.socket.clone();
+    let ping = tokio::task::spawn_blocking(move || {
+        request_blocking(&sock, &Op::Ping, Duration::from_secs(2))
+    })
+    .await
+    .unwrap();
+    assert!(ping.is_ok(), "helper phải còn sống sau timeout: {ping:?}");
+    helper.stop().await;
+}

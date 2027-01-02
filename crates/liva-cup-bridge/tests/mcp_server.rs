@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use bytes::{Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use liva_body_link::{
-    BodyLinkMessage, ClientCertPolicy, FrameType, HelloAck, IdentityRole, McpMessage, RawFrame,
-    SelfSignedIdentity, build_server_config, decode_envelope, encode_envelope,
+    BodyLinkMessage, ClientCertPolicy, ErrorCode, FrameType, HelloAck, IdentityRole, McpMessage,
+    RawFrame, SelfSignedIdentity, build_server_config, decode_envelope, encode_envelope,
 };
 use liva_body_sim::{SimConfig, SimServer};
 use liva_cup_bridge::{
@@ -925,37 +925,25 @@ async fn t4_malformed_unknown_and_v1_camera_disabled() {
 
 #[tokio::test]
 async fn t5_in_flight_cap_16_and_timeout() {
-    // Mock WLED giữ đúng 16 lời gọi đồng thời qua Barrier(17)
+    // Theo N98(2), WLED chỉ cho phép tối đa 1 POST đang chờ nên test dùng 16 lệnh
+    // cup_set_expression qua WS Barrier(17) để lấp đầy đúng 16 permit in-flight của MCP.
     let listener = TcpListener::bind(loopback_ephemeral()).await.unwrap();
     let wled_addr = listener.local_addr().unwrap();
-    let entered = Arc::new(AtomicUsize::new(0));
-    let gate = Arc::new(Barrier::new(MAX_CUP_MCP_IN_FLIGHT + 1));
-
-    let srv_entered = Arc::clone(&entered);
-    let srv_gate = Arc::clone(&gate);
     let wled_task = tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
-            let e = Arc::clone(&srv_entered);
-            let g = Arc::clone(&srv_gate);
-            tokio::spawn(async move {
-                let _ = read_http_request_body(&mut sock).await;
-                let idx = e.fetch_add(1, Ordering::SeqCst);
-                if idx < MAX_CUP_MCP_IN_FLIGHT {
-                    g.wait().await;
-                }
-                let b = r#"{"ok":true}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    b.len(),
-                    b
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-                let _ = sock.shutdown().await;
-            });
+            let _ = read_http_request_body(&mut sock).await;
+            let b = r#"{"ok":true}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                b.len(),
+                b
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
         }
     });
 
-    let (_tmp, bridge, sim, _ws_silent) = start_paired_with_sim(McpServerConfig {
+    let (_tmp, bridge, sim, mut ws) = start_paired_with_sim(McpServerConfig {
         wled: Some(WledConfig {
             base_url: format!("http://127.0.0.1:{}", wled_addr.port()),
             timeout: Duration::from_secs(5),
@@ -963,9 +951,60 @@ async fn t5_in_flight_cap_16_and_timeout() {
             allow_loopback_for_test: true,
         }),
         ui_expression_timeout: Duration::from_millis(200),
+        request_timeout: Duration::from_secs(5),
         ..McpServerConfig::default()
     })
     .await;
+
+    let entered = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Barrier::new(MAX_CUP_MCP_IN_FLIGHT + 1));
+    let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<ClientControlCommand>(32);
+
+    let ws_entered = Arc::clone(&entered);
+    let ws_gate = Arc::clone(&gate);
+    let ws_task = tokio::spawn(async move {
+        let mut seen = 0usize;
+        loop {
+            tokio::select! {
+                Some(resp) = reply_rx.recv() => {
+                    ws.send(Message::Text(serde_json::to_string(&resp).unwrap()))
+                        .await
+                        .unwrap();
+                }
+                maybe_msg = ws.next() => {
+                    let Some(Ok(msg)) = maybe_msg else {
+                        break;
+                    };
+                    let Message::Text(txt) = msg else {
+                        continue;
+                    };
+                    let Ok(BridgeControlEvent::McpUiRequest { req_id, .. }) =
+                        serde_json::from_str::<BridgeControlEvent>(&txt)
+                    else {
+                        continue;
+                    };
+                    if seen < MAX_CUP_MCP_IN_FLIGHT {
+                        seen += 1;
+                        let e = Arc::clone(&ws_entered);
+                        let g = Arc::clone(&ws_gate);
+                        let tx = reply_tx.clone();
+                        tokio::spawn(async move {
+                            e.fetch_add(1, Ordering::SeqCst);
+                            g.wait().await;
+                            let _ = tx.send(ClientControlCommand::McpUiResponse {
+                                req_id,
+                                ok: true,
+                                result: Some(json!({ "ok": true })),
+                                error: None,
+                                error_code: None,
+                            }).await;
+                        });
+                    }
+                    // Sau 16 lượt: giữ kết nối WS im lặng để kiểm tra timeout -32004.
+                }
+            }
+        }
+    });
 
     let sim_arc = Arc::new(sim);
     let mut handles = Vec::new();
@@ -976,8 +1015,8 @@ async fn t5_in_flight_cap_16_and_timeout() {
                 &format!("inflight-{i}"),
                 "tools/call",
                 Some(json!({
-                    "name": "cup_set_led",
-                    "arguments": { "on": true }
+                    "name": "cup_set_expression",
+                    "arguments": { "emotion": "happy" }
                 })),
                 Duration::from_secs(5),
             )
@@ -1054,6 +1093,7 @@ async fn t5_in_flight_cap_16_and_timeout() {
         .unwrap();
     assert_eq!(after["result"]["isError"], false);
 
+    ws_task.abort();
     wled_task.abort();
     if let Ok(sim_owned) = Arc::try_unwrap(sim_arc) {
         sim_owned.shutdown();
@@ -1223,11 +1263,19 @@ async fn t6_gd5_camera_privacy_sequence_and_limits() {
     assert!(log[2].0.contains("camera_notice") && log[2].0.contains(r#""visible":false"#));
     drop(log);
 
-    // Kiểm tra WLED bật -> tắt cho cả 2 lượt
+    // Kiểm tra WLED bật cảnh báo -> trả quyền tính lại `idle` (không tắt cả dải, N98(5)) cho cả 2 lượt.
     let wled_log = wled_events.lock().await;
     assert_eq!(wled_log.len(), 4);
-    assert!(wled_log[0].contains(r#""on":true"#));
-    assert!(wled_log[1].contains(r#""on":false"#));
+    let expected_alert = liva_cup_bridge::build_preset_wled_payload("alert", 128).unwrap();
+    let expected_idle = liva_cup_bridge::build_preset_wled_payload("idle", 128).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&wled_log[0]).unwrap(),
+        expected_alert
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&wled_log[1]).unwrap(),
+        expected_idle
+    );
     drop(wled_log);
 
     // Lượt 3: gọi ngay trong cooldown -> -32001 CAMERA_COOLDOWN
@@ -1246,4 +1294,110 @@ async fn t6_gd5_camera_privacy_sequence_and_limits() {
     wled_task.abort();
     sim2.shutdown();
     bridge2.shutdown().await;
+}
+
+#[tokio::test]
+async fn n7_camera_notice_carries_bounded_duration_ms_for_auto_hide() {
+    for (label, pre_delay, photo_to, ui_to, expected_ms) in [
+        (
+            "default",
+            Duration::from_millis(500),
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+            11_500_u64,
+        ),
+        (
+            "clamped",
+            Duration::from_secs(10),
+            Duration::from_secs(25),
+            Duration::from_secs(5),
+            30_000_u64,
+        ),
+    ] {
+        let (_tmp, bridge, sim, mut ws) = start_paired_with_sim(McpServerConfig {
+            camera_tool_enabled: true,
+            shutter_closed: false,
+            photo_pre_notice_delay: pre_delay,
+            photo_timeout: photo_to,
+            ui_status_timeout: ui_to,
+            ..McpServerConfig::default()
+        })
+        .await;
+        let sim = Arc::new(sim);
+
+        let (notice_tx, mut notice_rx) = tokio::sync::mpsc::channel::<Value>(8);
+        let ws_task = tokio::spawn(async move {
+            while let Some(Ok(msg)) = ws.next().await {
+                let tokio_tungstenite::tungstenite::Message::Text(txt) = msg else {
+                    continue;
+                };
+                let Ok(BridgeControlEvent::McpUiRequest {
+                    req_id,
+                    action,
+                    params,
+                }) = serde_json::from_str::<BridgeControlEvent>(&txt)
+                else {
+                    continue;
+                };
+                if action == "camera_notice" {
+                    let _ = notice_tx.send(params.unwrap_or(Value::Null)).await;
+                }
+                let resp = ClientControlCommand::McpUiResponse {
+                    req_id,
+                    ok: true,
+                    result: Some(json!({})),
+                    error: None,
+                    error_code: None,
+                };
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(
+                    serde_json::to_string(&resp).unwrap(),
+                ))
+                .await
+                .unwrap();
+            }
+        });
+
+        let sim_for_photo = Arc::clone(&sim);
+        let req_id = format!("n7-{label}");
+        let photo_task = tokio::spawn(async move {
+            sim_for_photo
+                .call_mcp(
+                    &req_id,
+                    "tools/call",
+                    Some(json!({ "name": "cup_take_photo", "arguments": {} })),
+                    Duration::from_secs(3),
+                )
+                .await
+        });
+
+        let params = timeout(Duration::from_secs(2), notice_rx.recv())
+            .await
+            .expect("phải nhận camera_notice đầu tiên")
+            .expect("kênh notice không được đóng");
+        assert!(
+            sim.disconnect_active_with_error(
+                ErrorCode::ErrHeartbeatTimeout,
+                "mất phiên giữa lúc chờ pre-notice"
+            ),
+            "phải ngắt được phiên ({label})"
+        );
+
+        assert_eq!(params["visible"], json!(true), "ca {label}: {params}");
+        assert_eq!(
+            params["duration_ms"],
+            json!(expected_ms),
+            "ca {label}: camera_notice phải mang duration_ms={expected_ms}, got: {params}"
+        );
+        assert!(
+            timeout(Duration::from_millis(200), notice_rx.recv())
+                .await
+                .is_err(),
+            "ca {label}: khi mất phiên giữa pre-notice không có visible=false"
+        );
+
+        photo_task.abort();
+        ws_task.abort();
+        bridge.shutdown().await;
+        drop(sim);
+    }
 }
